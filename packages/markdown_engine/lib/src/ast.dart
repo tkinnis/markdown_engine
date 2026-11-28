@@ -739,20 +739,25 @@ final class _ContentHashCounter {
   int count = 0;
 }
 
-/// Internal identity token and lazy content-hash cache attached to each
-/// freshly parsed [MarkdownBlockNode].
-final class _BlockIdentity {
-  int _contentHash = 0;
-  bool _hasContentHash = false;
+final Expando<int> _contentHashCache = Expando<int>();
+
+@pragma('vm:prefer-inline')
+T _copyCachedContentHash<T extends MarkdownBlockNode>(
+  MarkdownBlockNode source,
+  T copy,
+) {
+  final int? cached = _contentHashCache[source];
+  if (cached != null) {
+    _contentHashCache[copy] = cached;
+  }
+  return copy;
 }
 
-/// Returns whether [node] holds a memoized [MarkdownBlockNode.contentHash]
-/// inside a parser-allocated identity token.
+/// Returns whether [node] holds a cached [MarkdownBlockNode.contentHash] entry
+/// in `_contentHashCache`.
 @visibleForTesting
-bool hasCachedBlockContentHash(MarkdownBlockNode node) {
-  final Object? id = node._identity;
-  return id is _BlockIdentity && id._hasContentHash;
-}
+bool hasCachedBlockContentHash(MarkdownBlockNode node) =>
+    _contentHashCache[node] != null;
 
 /// Runs [action] and returns its result paired with the number of uncached
 /// `_computeContentHash` evaluations performed inside [action].
@@ -786,30 +791,21 @@ sealed class MarkdownBlockNode {
 
   /// Opaque identity token representing this block's parsed content.
   ///
-  /// Copied unchanged by [shiftSpan] and preserved on matched blocks by
-  /// `reconcileBlockIds`, while every fresh parse allocates a new token.
+  /// Defaults to the block instance itself (`this`) on a fresh parse without
+  /// allocating a separate token, and is carried unchanged across [shiftSpan]
+  /// and matched `reconcileBlockIds` blocks so span-shifted or reconciled
+  /// copies remain `identical` on [contentIdentity] to their source block.
   Object get contentIdentity => _identity ?? this;
 
   /// Lazy structural hash of this block's content, excluding [SourceSpan]s,
   /// source offsets, and `blockId`s.
+  ///
+  /// Computed on first access and cached per node in an internal [Expando],
+  /// with cached entries copied across [shiftSpan] and block rebinding.
   int get contentHash {
-    final Object? id = _identity;
-    if (id is _BlockIdentity) {
-      if (id._hasContentHash) {
-        return id._contentHash;
-      }
-      assert(() {
-        final _ContentHashCounter? counter =
-            Zone.current[_contentHashCounterZoneKey] as _ContentHashCounter?;
-        if (counter != null) {
-          counter.count++;
-        }
-        return true;
-      }());
-      final int computed = _computeContentHash();
-      id._contentHash = computed;
-      id._hasContentHash = true;
-      return computed;
+    final int? cached = _contentHashCache[this];
+    if (cached != null) {
+      return cached;
     }
     assert(() {
       final _ContentHashCounter? counter =
@@ -819,7 +815,9 @@ sealed class MarkdownBlockNode {
       }
       return true;
     }());
-    return _computeContentHash();
+    final int computed = _computeContentHash();
+    _contentHashCache[this] = computed;
+    return computed;
   }
 
   int _computeContentHash();
@@ -865,11 +863,14 @@ final class FrontmatterNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return FrontmatterNode(
-      blockId: blockId,
-      frontmatter: frontmatter,
-      span: span.shift(offsetDelta, lineDelta),
-      contentIdentity: contentIdentity,
+    return _copyCachedContentHash(
+      this,
+      FrontmatterNode(
+        blockId: blockId,
+        frontmatter: frontmatter,
+        span: span.shift(offsetDelta, lineDelta),
+        contentIdentity: contentIdentity,
+      ),
     );
   }
 
@@ -996,19 +997,22 @@ final class HeadingNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return HeadingNode._shifted(
-      blockId: blockId,
-      level: level,
-      text: text,
-      slug: _slug,
-      lazySlug: _lazySlug,
-      explicitId: explicitId,
-      children: _children,
-      isSetext: isSetext,
-      span: span.shift(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+    return _copyCachedContentHash(
+      this,
+      HeadingNode._shifted(
+        blockId: blockId,
+        level: level,
+        text: text,
+        slug: _slug,
+        lazySlug: _lazySlug,
+        explicitId: explicitId,
+        children: _children,
+        isSetext: isSetext,
+        span: span.shift(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        contentIdentity: contentIdentity,
+      ),
     );
   }
 
@@ -1114,13 +1118,16 @@ final class ParagraphNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return ParagraphNode._shifted(
-      blockId: blockId,
-      children: _children,
-      span: span.shift(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+    return _copyCachedContentHash(
+      this,
+      ParagraphNode._shifted(
+        blockId: blockId,
+        children: _children,
+        span: span.shift(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        contentIdentity: contentIdentity,
+      ),
     );
   }
 
@@ -1197,15 +1204,18 @@ final class CodeBlockNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return CodeBlockNode(
-      blockId: blockId,
-      literal: literal,
-      info: info,
-      language: language,
-      isFenced: isFenced,
-      codeUnitOffset: codeUnitOffset + offsetDelta,
-      span: span.shift(offsetDelta, lineDelta),
-      contentIdentity: contentIdentity,
+    return _copyCachedContentHash(
+      this,
+      CodeBlockNode(
+        blockId: blockId,
+        literal: literal,
+        info: info,
+        language: language,
+        isFenced: isFenced,
+        codeUnitOffset: codeUnitOffset + offsetDelta,
+        span: span.shift(offsetDelta, lineDelta),
+        contentIdentity: contentIdentity,
+      ),
     );
   }
 
@@ -1296,13 +1306,16 @@ final class BlockQuoteNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return BlockQuoteNode._shifted(
-      blockId: blockId,
-      children: _children,
-      span: span.shift(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+    return _copyCachedContentHash(
+      this,
+      BlockQuoteNode._shifted(
+        blockId: blockId,
+        children: _children,
+        span: span.shift(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        contentIdentity: contentIdentity,
+      ),
     );
   }
 
@@ -1414,15 +1427,18 @@ final class AlertNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return AlertNode._shifted(
-      blockId: blockId,
-      kind: kind,
-      title: title,
-      children: _children,
-      span: span.shift(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+    return _copyCachedContentHash(
+      this,
+      AlertNode._shifted(
+        blockId: blockId,
+        kind: kind,
+        title: title,
+        children: _children,
+        span: span.shift(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        contentIdentity: contentIdentity,
+      ),
     );
   }
 
@@ -1552,17 +1568,20 @@ final class ListNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return ListNode._shifted(
-      blockId: blockId,
-      ordered: ordered,
-      start: start,
-      tight: tight,
-      delimiter: delimiter,
-      items: _items,
-      span: span.shift(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+    return _copyCachedContentHash(
+      this,
+      ListNode._shifted(
+        blockId: blockId,
+        ordered: ordered,
+        start: start,
+        tight: tight,
+        delimiter: delimiter,
+        items: _items,
+        span: span.shift(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        contentIdentity: contentIdentity,
+      ),
     );
   }
 
@@ -1686,14 +1705,17 @@ final class ListItemNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return ListItemNode._shifted(
-      blockId: blockId,
-      taskState: taskState,
-      children: _children,
-      span: span.shift(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+    return _copyCachedContentHash(
+      this,
+      ListItemNode._shifted(
+        blockId: blockId,
+        taskState: taskState,
+        children: _children,
+        span: span.shift(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        contentIdentity: contentIdentity,
+      ),
     );
   }
 
@@ -1864,15 +1886,18 @@ final class TableNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return TableNode._shifted(
-      blockId: blockId,
-      alignments: _alignments,
-      headers: _headers,
-      rows: _rows,
-      span: span.shift(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+    return _copyCachedContentHash(
+      this,
+      TableNode._shifted(
+        blockId: blockId,
+        alignments: _alignments,
+        headers: _headers,
+        rows: _rows,
+        span: span.shift(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        contentIdentity: contentIdentity,
+      ),
     );
   }
 
@@ -1933,10 +1958,13 @@ final class ThematicBreakNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return ThematicBreakNode(
-      blockId: blockId,
-      span: span.shift(offsetDelta, lineDelta),
-      contentIdentity: contentIdentity,
+    return _copyCachedContentHash(
+      this,
+      ThematicBreakNode(
+        blockId: blockId,
+        span: span.shift(offsetDelta, lineDelta),
+        contentIdentity: contentIdentity,
+      ),
     );
   }
 
@@ -1986,12 +2014,15 @@ final class HtmlBlockNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return HtmlBlockNode(
-      blockId: blockId,
-      literal: literal,
-      blockType: blockType,
-      span: span.shift(offsetDelta, lineDelta),
-      contentIdentity: contentIdentity,
+    return _copyCachedContentHash(
+      this,
+      HtmlBlockNode(
+        blockId: blockId,
+        literal: literal,
+        blockType: blockType,
+        span: span.shift(offsetDelta, lineDelta),
+        contentIdentity: contentIdentity,
+      ),
     );
   }
 
@@ -2111,16 +2142,19 @@ final class DetailsBlockNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return DetailsBlockNode._shifted(
-      blockId: blockId,
-      summary: summary,
-      summaryInlines: _summaryInlines,
-      initiallyOpen: initiallyOpen,
-      children: _children,
-      span: span.shift(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+    return _copyCachedContentHash(
+      this,
+      DetailsBlockNode._shifted(
+        blockId: blockId,
+        summary: summary,
+        summaryInlines: _summaryInlines,
+        initiallyOpen: initiallyOpen,
+        children: _children,
+        span: span.shift(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        contentIdentity: contentIdentity,
+      ),
     );
   }
 
@@ -2231,14 +2265,17 @@ final class AlignedBlockNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return AlignedBlockNode._shifted(
-      blockId: blockId,
-      alignment: alignment,
-      children: _children,
-      span: span.shift(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+    return _copyCachedContentHash(
+      this,
+      AlignedBlockNode._shifted(
+        blockId: blockId,
+        alignment: alignment,
+        children: _children,
+        span: span.shift(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        contentIdentity: contentIdentity,
+      ),
     );
   }
 
@@ -2368,15 +2405,18 @@ final class FigureBlockNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return FigureBlockNode._shifted(
-      blockId: blockId,
-      children: _children,
-      caption: caption,
-      captionInlines: _captionInlines,
-      span: span.shift(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+    return _copyCachedContentHash(
+      this,
+      FigureBlockNode._shifted(
+        blockId: blockId,
+        children: _children,
+        caption: caption,
+        captionInlines: _captionInlines,
+        span: span.shift(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        contentIdentity: contentIdentity,
+      ),
     );
   }
 
@@ -2437,11 +2477,14 @@ final class MathBlockNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return MathBlockNode(
-      blockId: blockId,
-      latex: latex,
-      span: span.shift(offsetDelta, lineDelta),
-      contentIdentity: contentIdentity,
+    return _copyCachedContentHash(
+      this,
+      MathBlockNode(
+        blockId: blockId,
+        latex: latex,
+        span: span.shift(offsetDelta, lineDelta),
+        contentIdentity: contentIdentity,
+      ),
     );
   }
 
@@ -2536,13 +2579,16 @@ final class DefinitionListNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return DefinitionListNode._shifted(
-      blockId: blockId,
-      groups: _groups,
-      span: span.shift(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+    return _copyCachedContentHash(
+      this,
+      DefinitionListNode._shifted(
+        blockId: blockId,
+        groups: _groups,
+        span: span.shift(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        contentIdentity: contentIdentity,
+      ),
     );
   }
 
@@ -2657,16 +2703,19 @@ final class FootnoteDefinitionNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return FootnoteDefinitionNode._shifted(
-      blockId: blockId,
-      label: label,
-      index: index,
-      referenceCount: referenceCount,
-      children: _children,
-      span: span.shift(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+    return _copyCachedContentHash(
+      this,
+      FootnoteDefinitionNode._shifted(
+        blockId: blockId,
+        label: label,
+        index: index,
+        referenceCount: referenceCount,
+        children: _children,
+        span: span.shift(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        contentIdentity: contentIdentity,
+      ),
     );
   }
 
@@ -2775,13 +2824,16 @@ final class FootnoteSectionNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return FootnoteSectionNode._shifted(
-      blockId: blockId,
-      definitions: _definitions,
-      span: span.shift(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+    return _copyCachedContentHash(
+      this,
+      FootnoteSectionNode._shifted(
+        blockId: blockId,
+        definitions: _definitions,
+        span: span.shift(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        contentIdentity: contentIdentity,
+      ),
     );
   }
 
@@ -4003,7 +4055,7 @@ FrontmatterNode createFrozenFrontmatterNode({
   blockId: blockId,
   frontmatter: frontmatter,
   span: span,
-  contentIdentity: contentIdentity ?? _BlockIdentity(),
+  contentIdentity: contentIdentity,
 );
 
 ParagraphNode createFrozenParagraphNode({
@@ -4015,7 +4067,7 @@ ParagraphNode createFrozenParagraphNode({
   blockId: blockId,
   children: children,
   span: span,
-  contentIdentity: contentIdentity ?? _BlockIdentity(),
+  contentIdentity: contentIdentity,
 );
 
 HeadingNode createFrozenHeadingNode({
@@ -4039,7 +4091,7 @@ HeadingNode createFrozenHeadingNode({
   children: children,
   isSetext: isSetext,
   span: span,
-  contentIdentity: contentIdentity ?? _BlockIdentity(),
+  contentIdentity: contentIdentity,
 );
 
 CodeBlockNode createFrozenCodeBlockNode({
@@ -4059,7 +4111,7 @@ CodeBlockNode createFrozenCodeBlockNode({
   isFenced: isFenced,
   codeUnitOffset: codeUnitOffset,
   span: span,
-  contentIdentity: contentIdentity ?? _BlockIdentity(),
+  contentIdentity: contentIdentity,
 );
 
 ThematicBreakNode createFrozenThematicBreakNode({
@@ -4069,7 +4121,7 @@ ThematicBreakNode createFrozenThematicBreakNode({
 }) => ThematicBreakNode(
   blockId: blockId,
   span: span,
-  contentIdentity: contentIdentity ?? _BlockIdentity(),
+  contentIdentity: contentIdentity,
 );
 
 HtmlBlockNode createFrozenHtmlBlockNode({
@@ -4083,7 +4135,7 @@ HtmlBlockNode createFrozenHtmlBlockNode({
   literal: literal,
   blockType: blockType,
   span: span,
-  contentIdentity: contentIdentity ?? _BlockIdentity(),
+  contentIdentity: contentIdentity,
 );
 
 MathBlockNode createFrozenMathBlockNode({
@@ -4095,7 +4147,7 @@ MathBlockNode createFrozenMathBlockNode({
   blockId: blockId,
   latex: latex,
   span: span,
-  contentIdentity: contentIdentity ?? _BlockIdentity(),
+  contentIdentity: contentIdentity,
 );
 
 BlockQuoteNode createFrozenBlockQuoteNode({
@@ -4107,7 +4159,7 @@ BlockQuoteNode createFrozenBlockQuoteNode({
   blockId: blockId,
   children: children,
   span: span,
-  contentIdentity: contentIdentity ?? _BlockIdentity(),
+  contentIdentity: contentIdentity,
 );
 
 AlertNode createFrozenAlertNode({
@@ -4123,7 +4175,7 @@ AlertNode createFrozenAlertNode({
   title: title,
   children: children,
   span: span,
-  contentIdentity: contentIdentity ?? _BlockIdentity(),
+  contentIdentity: contentIdentity,
 );
 
 ListNode createFrozenListNode({
@@ -4143,7 +4195,7 @@ ListNode createFrozenListNode({
   delimiter: delimiter,
   items: items,
   span: span,
-  contentIdentity: contentIdentity ?? _BlockIdentity(),
+  contentIdentity: contentIdentity,
 );
 
 ListItemNode createFrozenListItemNode({
@@ -4157,7 +4209,7 @@ ListItemNode createFrozenListItemNode({
   taskState: taskState,
   children: children,
   span: span,
-  contentIdentity: contentIdentity ?? _BlockIdentity(),
+  contentIdentity: contentIdentity,
 );
 
 TableCellNode createFrozenTableCellNode({
@@ -4180,7 +4232,7 @@ TableNode createFrozenTableNode({
   headers: headers,
   rows: rows,
   span: span,
-  contentIdentity: contentIdentity ?? _BlockIdentity(),
+  contentIdentity: contentIdentity,
 );
 
 DetailsBlockNode createFrozenDetailsBlockNode({
@@ -4198,7 +4250,7 @@ DetailsBlockNode createFrozenDetailsBlockNode({
   initiallyOpen: initiallyOpen,
   children: children,
   span: span,
-  contentIdentity: contentIdentity ?? _BlockIdentity(),
+  contentIdentity: contentIdentity,
 );
 
 AlignedBlockNode createFrozenAlignedBlockNode({
@@ -4212,7 +4264,7 @@ AlignedBlockNode createFrozenAlignedBlockNode({
   alignment: alignment,
   children: children,
   span: span,
-  contentIdentity: contentIdentity ?? _BlockIdentity(),
+  contentIdentity: contentIdentity,
 );
 
 FigureBlockNode createFrozenFigureBlockNode({
@@ -4228,7 +4280,7 @@ FigureBlockNode createFrozenFigureBlockNode({
   caption: caption,
   captionInlines: captionInlines,
   span: span,
-  contentIdentity: contentIdentity ?? _BlockIdentity(),
+  contentIdentity: contentIdentity,
 );
 
 DefinitionGroup createFrozenDefinitionGroup({
@@ -4246,7 +4298,7 @@ DefinitionListNode createFrozenDefinitionListNode({
   blockId: blockId,
   groups: groups,
   span: span,
-  contentIdentity: contentIdentity ?? _BlockIdentity(),
+  contentIdentity: contentIdentity,
 );
 
 FootnoteDefinitionNode createFrozenFootnoteDefinitionNode({
@@ -4264,7 +4316,7 @@ FootnoteDefinitionNode createFrozenFootnoteDefinitionNode({
   referenceCount: referenceCount,
   children: children,
   span: span,
-  contentIdentity: contentIdentity ?? _BlockIdentity(),
+  contentIdentity: contentIdentity,
 );
 
 FootnoteSectionNode createFrozenFootnoteSectionNode({
@@ -4276,7 +4328,7 @@ FootnoteSectionNode createFrozenFootnoteSectionNode({
   blockId: blockId,
   definitions: definitions,
   span: span,
-  contentIdentity: contentIdentity ?? _BlockIdentity(),
+  contentIdentity: contentIdentity,
 );
 
 EmphasisNode createFrozenEmphasisNode({
@@ -4851,9 +4903,9 @@ List<MarkdownBlockNode> _rebindMatchedBlockList(
   return out == null ? prevList : freezeFreshList(out);
 }
 
-/// Package-internal helper transferring [prev]'s `blockId` and
-/// `contentIdentity` (recursively across nested blocks and list items) onto
-/// [next]'s exact [SourceSpan]s.
+/// Package-internal helper transferring [prev]'s `blockId`,
+/// `contentIdentity`, and cached `contentHash` (recursively across nested
+/// blocks and list items) onto [next]'s exact [SourceSpan]s.
 MarkdownBlockNode rebindMatchedBlock(
   MarkdownBlockNode prev,
   MarkdownBlockNode next,
@@ -4861,6 +4913,27 @@ MarkdownBlockNode rebindMatchedBlock(
   if (identical(prev, next)) {
     return prev;
   }
+  final MarkdownBlockNode result = _rebindMatchedBlockBody(prev, next);
+  if (identical(result, prev)) {
+    if (_contentHashCache[prev] == null) {
+      final int? nextHash = _contentHashCache[next];
+      if (nextHash != null) {
+        _contentHashCache[prev] = nextHash;
+      }
+    }
+    return prev;
+  }
+  final int? cached = _contentHashCache[prev] ?? _contentHashCache[next];
+  if (cached != null) {
+    _contentHashCache[result] = cached;
+  }
+  return result;
+}
+
+MarkdownBlockNode _rebindMatchedBlockBody(
+  MarkdownBlockNode prev,
+  MarkdownBlockNode next,
+) {
   switch (prev) {
     case FrontmatterNode():
       next as FrontmatterNode;
@@ -5269,8 +5342,25 @@ List<MarkdownBlockNode> _rebindBlockListIds(
 
 /// Package-internal helper ensuring [node] and its nested block children have
 /// collision-free `blockId`s via [allocateId] while keeping each node's
-/// `contentIdentity` and [SourceSpan] unchanged.
+/// `contentIdentity`, cached `contentHash`, and [SourceSpan] unchanged.
 MarkdownBlockNode rebindBlockIdsWithAllocator(
+  MarkdownBlockNode node,
+  String Function(String currentId) allocateId,
+) {
+  final MarkdownBlockNode result = _rebindBlockIdsWithAllocatorBody(
+    node,
+    allocateId,
+  );
+  if (!identical(result, node)) {
+    final int? cached = _contentHashCache[node];
+    if (cached != null) {
+      _contentHashCache[result] = cached;
+    }
+  }
+  return result;
+}
+
+MarkdownBlockNode _rebindBlockIdsWithAllocatorBody(
   MarkdownBlockNode node,
   String Function(String currentId) allocateId,
 ) {

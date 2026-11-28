@@ -255,6 +255,107 @@ Citation[^fn1].
       );
     });
 
+    test(
+      'fresh parse allocates no identity objects and leaves hash cache empty',
+      () {
+        // Mutation: allocate a separate identity object in createFrozen* again or populate _contentHashCache during parse.
+        const String kitchenSink = '''---
+title: Zero Alloc Identity
+---
+
+# Heading One {#h1}
+
+Simple paragraph with *emphasis* and `code`.
+
+```dart
+void main() {}
+```
+
+> Quoted paragraph.
+
+> [!NOTE]
+> Alert paragraph.
+
+- [ ] First item
+- [x] Second item
+
+| Col A | Col B |
+| :--- | ---: |
+| 1 | 2 |
+
+---
+
+<div class="raw-box">raw html</div>
+
+<details open>
+<summary>Summary title</summary>
+
+Inside details.
+</details>
+
+<div align="center">
+
+Centered paragraph.
+</div>
+
+<figure>
+
+![Alt](local.png)
+
+<figcaption>Caption text</figcaption>
+</figure>
+
+\$\$
+E = mc^2
+\$\$
+
+Term
+: Definition body
+
+Citation[^fn1].
+
+[^fn1]: Footnote body.
+[^uncited]: Uncited footnote body.
+''';
+
+        final (MarkdownDocument doc, int parseHashCalls) =
+            countBlockContentHashComputations(() => engine.parse(kitchenSink));
+        expect(parseHashCalls, equals(0));
+
+        final List<MarkdownBlockNode> allBlocks = _allDocumentBlocks(doc);
+        final Set<Type> seenTypes = <Type>{};
+        for (final MarkdownBlockNode block in allBlocks) {
+          seenTypes.add(block.runtimeType);
+          expect(identical(block.contentIdentity, block), isTrue);
+          expect(hasCachedBlockContentHash(block), isFalse);
+        }
+        expect(seenTypes.length, equals(18));
+
+        final StreamingMarkdownController stream = StreamingMarkdownController(
+          engine: engine,
+        );
+        stream.append('# Stream Heading\n\nStream ');
+        stream.append('paragraph.\n\n```dart\nint x = 1;\n');
+        final MarkdownDocument streamedDoc = stream.append('int y = 2;\n');
+        for (final MarkdownBlockNode block in _allDocumentBlocks(streamedDoc)) {
+          expect(identical(block.contentIdentity, block), isTrue);
+          expect(hasCachedBlockContentHash(block), isFalse);
+        }
+
+        const ParagraphNode constPara = ParagraphNode(
+          blockId: 'fresh-const-p',
+          children: <MarkdownInlineNode>[TextNode('const text')],
+        );
+        const ThematicBreakNode constHr = ThematicBreakNode(
+          blockId: 'fresh-const-hr',
+        );
+        expect(identical(constPara.contentIdentity, constPara), isTrue);
+        expect(hasCachedBlockContentHash(constPara), isFalse);
+        expect(identical(constHr.contentIdentity, constHr), isTrue);
+        expect(hasCachedBlockContentHash(constHr), isFalse);
+      },
+    );
+
     test('shiftSpan keeps contentIdentity on blocks, items, and const', () {
       // Mutation: omit contentIdentity forwarding in shiftSpan so shifted blocks allocate a new token.
       const String source = '''---
@@ -535,8 +636,8 @@ Ref[^1].
       );
     });
 
-    test('memoizes contentHash on parser and streaming identity tokens', () {
-      // Mutation: set _hasContentHash = false in MarkdownBlockNode.contentHash or omit _BlockIdentity on parsed/streamed blocks.
+    test('memoizes contentHash on parsed and streamed block nodes', () {
+      // Mutation: omit storing computed hashes in _contentHashCache or drop the cache copy in shiftSpan.
       const String kitchenSink = '''---
 title: Memo Suite
 ---
@@ -629,7 +730,7 @@ Cite[^m1].
       });
       expect(secondCount, equals(0));
 
-      // Verify streaming open-fenced-code fast path (streaming.dart) also attaches _BlockIdentity and memoizes.
+      // Verify streaming open-fenced-code fast path (streaming.dart) also caches contentHash per node.
       final StreamingMarkdownController stream = StreamingMarkdownController(
         engine: engine,
       );
@@ -651,6 +752,177 @@ Cite[^m1].
       expect(hash2, equals(hash1));
       expect(codeRun2, equals(0));
     });
+
+    test(
+      'reuses cached contentHash on second read, shiftSpan, const, and rebind',
+      () {
+        // Mutation: drop the _contentHashCache copy in shiftSpan or rebind*, or recompute _computeContentHash on a second read.
+        int countHashes(void Function() fn) {
+          return countBlockContentHashComputations(fn).$2;
+        }
+
+        const ParagraphNode constPara = ParagraphNode(
+          blockId: 'const-hash-p',
+          children: <MarkdownInlineNode>[TextNode('const hash payload')],
+          span: SourceSpan(
+            startOffset: 0,
+            endOffset: 18,
+            startLine: 1,
+            endLine: 1,
+          ),
+        );
+        const HeadingNode constHeading = HeadingNode(
+          blockId: 'const-hash-h',
+          level: 2,
+          text: 'Const Heading',
+          slug: 'const-heading',
+          children: <MarkdownInlineNode>[TextNode('Const Heading')],
+          span: SourceSpan(
+            startOffset: 20,
+            endOffset: 36,
+            startLine: 3,
+            endLine: 3,
+          ),
+        );
+
+        expect(hasCachedBlockContentHash(constPara), isFalse);
+        expect(hasCachedBlockContentHash(constHeading), isFalse);
+
+        late final int pHash;
+        final int pFirstCalls = countHashes(() {
+          pHash = constPara.contentHash;
+        });
+        late final int hHash;
+        final int hFirstCalls = countHashes(() {
+          hHash = constHeading.contentHash;
+        });
+        expect(pFirstCalls, equals(1));
+        expect(hFirstCalls, equals(1));
+        expect(hasCachedBlockContentHash(constPara), isTrue);
+        expect(hasCachedBlockContentHash(constHeading), isTrue);
+
+        final int constRepeatAndShiftCalls = countHashes(() {
+          expect(constPara.contentHash, equals(pHash));
+          expect(constHeading.contentHash, equals(hHash));
+
+          final ParagraphNode shiftedP1 = constPara.shiftSpan(10, 2);
+          final ParagraphNode shiftedP2 = shiftedP1.shiftSpan(6, 1);
+          expect(identical(shiftedP1.contentIdentity, constPara), isTrue);
+          expect(identical(shiftedP2.contentIdentity, constPara), isTrue);
+          expect(hasCachedBlockContentHash(shiftedP1), isTrue);
+          expect(hasCachedBlockContentHash(shiftedP2), isTrue);
+          expect(shiftedP1.contentHash, equals(pHash));
+          expect(shiftedP2.contentHash, equals(pHash));
+
+          final HeadingNode shiftedH = constHeading.shiftSpan(14, 3);
+          expect(identical(shiftedH.contentIdentity, constHeading), isTrue);
+          expect(hasCachedBlockContentHash(shiftedH), isTrue);
+          expect(shiftedH.contentHash, equals(hHash));
+        });
+        expect(constRepeatAndShiftCalls, equals(0));
+
+        // Nested containers also copy cached hashes to shifted child blocks.
+        const String nestedSource = '''> Quoted child
+
+- List child
+
+<details>
+<summary>Sum</summary>
+
+Details child
+</details>
+
+Term
+: Definition child
+
+Cite[^n1].
+
+[^n1]: Footnote child.
+''';
+        final MarkdownDocument nestedDoc = engine.parse(nestedSource);
+        final int initialNestedCalls = countHashes(() {
+          for (final MarkdownBlockNode b in nestedDoc.blocks) {
+            b.contentHash;
+          }
+        });
+        expect(initialNestedCalls, greaterThan(nestedDoc.blocks.length));
+
+        final int shiftedNestedCalls = countHashes(() {
+          for (final MarkdownBlockNode b in nestedDoc.blocks) {
+            final int expected = b.contentHash;
+            final MarkdownBlockNode shifted = b.shiftSpan(32, 4);
+            expect(identical(shifted.contentIdentity, b), isTrue);
+            expect(hasCachedBlockContentHash(shifted), isTrue);
+            expect(shifted.contentHash, equals(expected));
+
+            if (shifted is BlockQuoteNode) {
+              final MarkdownBlockNode child = shifted.children.single;
+              expect(hasCachedBlockContentHash(child), isTrue);
+              child.contentHash;
+            } else if (shifted is ListNode) {
+              final ListItemNode item = shifted.items.single;
+              expect(hasCachedBlockContentHash(item), isTrue);
+              item.contentHash;
+              final MarkdownBlockNode itemChild = item.children.single;
+              expect(hasCachedBlockContentHash(itemChild), isTrue);
+              itemChild.contentHash;
+            } else if (shifted is DetailsBlockNode) {
+              final MarkdownBlockNode child = shifted.children.single;
+              expect(hasCachedBlockContentHash(child), isTrue);
+              child.contentHash;
+            } else if (shifted is DefinitionListNode) {
+              final MarkdownBlockNode child =
+                  shifted.groups.single.definitions.single.single;
+              expect(hasCachedBlockContentHash(child), isTrue);
+              child.contentHash;
+            } else if (shifted is FootnoteSectionNode) {
+              final FootnoteDefinitionNode def = shifted.definitions.single;
+              expect(hasCachedBlockContentHash(def), isTrue);
+              def.contentHash;
+              final MarkdownBlockNode defChild = def.children.single;
+              expect(hasCachedBlockContentHash(defChild), isTrue);
+              defChild.contentHash;
+            }
+          }
+        });
+        expect(shiftedNestedCalls, equals(0));
+
+        // Cached hashes survive across reconcileBlockIds (rebindMatchedBlock and rebindBlockIdsWithAllocator).
+        const String r1Source =
+            '# Top v1\n\nReplaced v1.\n\nKeep alpha.\n\n'
+            '```dart\nint k = 1;\n```\n\nFooter v1.\n';
+        const String r2Source =
+            '# Top v2\n\nFresh middle.\n\nKeep alpha.\n\n'
+            '```dart\nint k = 1;\n```\n\nFooter v2.\n';
+        const String r3Source =
+            '# Top v3\n\nFresh middle.\n\nKeep alpha.\n\n'
+            '```dart\nint k = 1;\n```\n\nFooter v3.\n';
+
+        final MarkdownDocument doc1 = engine.parse(r1Source);
+        final MarkdownDocument doc2 = engine.parse(r2Source);
+        final MarkdownDocument rec1 = reconcileBlockIds(doc1, doc2);
+        for (final MarkdownBlockNode b in rec1.blocks) {
+          expect(hasCachedBlockContentHash(b), isTrue);
+        }
+        final int rec1ReadCalls = countHashes(() {
+          for (final MarkdownBlockNode b in rec1.blocks) {
+            b.contentHash;
+          }
+        });
+        expect(rec1ReadCalls, equals(0));
+
+        final MarkdownDocument doc3 = engine.parse(r3Source);
+        late final MarkdownDocument rec2;
+        final int nextKeystrokeCalls = countHashes(() {
+          rec2 = reconcileBlockIds(rec1, doc3);
+        });
+        expect(nextKeystrokeCalls, equals(doc3.blocks.length));
+        expect(rec2.blocks[1].blockId, equals(rec1.blocks[1].blockId));
+        _expectSameIdentity(rec2.blocks[1], rec1.blocks[1]);
+        expect(rec2.blocks[2].blockId, equals(doc1.blocks[2].blockId));
+        _expectSameIdentity(rec2.blocks[2], doc1.blocks[2]);
+      },
+    );
 
     test(
       'hashes every structural field across all 18 MarkdownBlockNode subtypes',
