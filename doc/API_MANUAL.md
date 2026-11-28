@@ -109,12 +109,13 @@ Pure-Dart **CommonMark** and *GFM* with `code`, ~~old~~, and ==highlight==.
 | `abbreviations` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Extracts `*[ABBR]: Expansion` definitions and wraps matching text in `AbbrInlineNode`. |
 | `inlineBreaks` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses inline `<br>` / `<br />` HTML tags into `InlineBreakNode`s. |
 | `sanitizeHtml` | `bool` | `false` | Strips dangerous raw HTML elements, `on*` event attributes, `srcdoc`, unsafe CSS styles, and disallowed URI attributes. |
-| `sanitizeUrls` | `bool` | `true` | Validates link, image, and `<picture>` destinations against `urlPolicy`. |
+| `sanitizeUrls` | `bool` | `true` | Validates link destinations against `urlPolicy` and image/`<picture>` destinations against `effectiveImageUrlPolicy`. |
 | `collapseNestedStrong` | `bool` | `false` | Collapses nested `<strong>` tags during HTML rendering to match `cmark 0.29` output. |
 | `maxInputLength` | `int` (getter) | `500000` | Optional override merged into `effectiveBudgets.maxInputLength`. |
 | `maxNestingDepth` | `int` (getter) | `64` | Optional override merged into `effectiveBudgets.maxNestingDepth`. |
 | `budgets` | `MarkdownBudgets` | `const MarkdownBudgets()` | Full resource and complexity limit bundle (`effectiveBudgets` merges top-level overrides). |
-| `urlPolicy` | `MarkdownUrlPolicy` | `const MarkdownUrlPolicy.strict()` | Scheme and host validation policy applied when `sanitizeUrls` is `true` (`.commonMark()` and `.gfm()` default to `const MarkdownUrlPolicy()`). |
+| `urlPolicy` | `MarkdownUrlPolicy` | `const MarkdownUrlPolicy.strict()` | Scheme and host validation policy applied to links (and images when `imageUrlPolicy` is `null`) when `sanitizeUrls` is `true` (`.commonMark()` and `.gfm()` default to `const MarkdownUrlPolicy()`). |
+| `imageUrlPolicy` | `MarkdownUrlPolicy?` | `null` | Optional image-specific validation policy applied across inline/reference/HTML images, `<picture>` sources, `remoteImageAddresses`, and `HtmlRenderer`; falls back to `urlPolicy` via `effectiveImageUrlPolicy` when `null`. |
 
 ---
 
@@ -135,9 +136,9 @@ Configure deterministic limits on untrusted Markdown inputs via `MarkdownBudgets
 | `maxTokens` | `defaultMaxTokens` | `500000` | Maximum inline scanner and delimiter-stack work units per document. |
 | `maxOutputBytes` | `defaultMaxOutputBytes` | `4194304` | Maximum cumulative rendered HTML output and reference/abbreviation expansion budget. |
 
-### `MarkdownUrlPolicy`
+### `MarkdownUrlPolicy` & `isRemoteImageAddress`
 
-`MarkdownUrlPolicy` validates URI destinations after stripping control, Unicode whitespace, and zero-width characters to neutralize obfuscated schemes, backslashes (`/\`, `\/`, `\\`), and authority userinfo.
+`MarkdownUrlPolicy` validates URI destinations after stripping control, Unicode whitespace, and zero-width characters to neutralize obfuscated schemes, backslashes (`/\`, `\/`, `\\`), and authority userinfo. Use `MarkdownOptions.imageUrlPolicy` when image sources require distinct scheme, `data:`, or local Windows drive-letter rules from hyperlinks, and use `isRemoteImageAddress` to classify whether an image destination targets a remote or external URI.
 
 | Member | Type / Signature | Default & Behavior |
 | :--- | :--- | :--- |
@@ -149,10 +150,12 @@ Configure deterministic limits on untrusted Markdown inputs via `MarkdownBudgets
 | `allowRelative` | `bool` | `true` — permits scheme-less relative paths and empty destinations. |
 | `allowFragments` | `bool` | `true` — permits `#section` fragment links. |
 | `allowSafeImageDataUrls` | `bool` | `false` — allows base64 `data:image/(png|jpeg|jpg|gif|webp)` URIs while keeping SVG and HTML `data:` URIs blocked. |
-| `allowProtocolRelative` | `bool` | `false` — controls whether protocol-relative authority URLs (`//host/path`) are accepted. |
+| `allowProtocolRelative` | `bool` | `false` — controls whether protocol-relative and UNC authority URLs (`//host/path`, `\\server\share`) are accepted. |
 | `allowUserInfo` | `bool` | `false` — controls whether authority userinfo (`user:pass@host`) is accepted. |
+| `allowDriveLetterPaths` | `bool` | `false` — controls whether Windows drive-letter paths (`C:/...` and `C:\...`) are accepted. |
 | `isAllowed` | `bool isAllowed(String url)` | Returns `true` if `url` satisfies the policy. |
 | `sanitize` | `String sanitize(String url, {String fallback = ''})` | Returns `url` if allowed, otherwise returns `fallback`. |
+| `isRemoteImageAddress` | `bool isRemoteImageAddress(String address)` | Top-level predicate returning `true` for external non-`data:` URI schemes (`http:`, `https:`, `ftp:`, `smb:`, `file:`, etc.) and authority prefixes (`//`, `\\`, `/\`, `\/`), and `false` for `data:`, `#fragment`, relative paths, and Windows drive-letter paths (`C:/...`, `C:\...`). |
 
 ```dart
 import 'package:markdown_engine/markdown_engine.dart';
@@ -357,12 +360,12 @@ Generate deterministic GitHub-style heading anchor slugs via `HeadingSlugGenerat
 
 `package:markdown_engine_flutter/markdown_engine_flutter.dart` wraps `markdown_engine` in virtualized Flutter widgets, built-in OpenType TeX math (`tex_math_flutter`) and Mermaid diagram (`pele_dart` + `vector_graphics`) renderers, Material and widgets-first theming, background isolate document reading, and native text selection (requiring Dart `^3.13.0` and Flutter `>=3.47.0`).
 
-Importing `markdown_engine_flutter` also re-exports 19 core types from `markdown_engine`:
+Importing `markdown_engine_flutter` also re-exports 20 core symbols from `markdown_engine`:
 
 | Re-Export Category | Symbols |
 | :--- | :--- |
 | **Engine, Options & Document** | `MarkdownEngine`, `MarkdownOptions`, `MarkdownDocument`, `MarkdownOutlineItem`, `MarkdownFrontmatter` |
-| **Security & Budgets** | `MarkdownBudgets`, `MarkdownUrlPolicy` |
+| **Security & Budgets** | `MarkdownBudgets`, `MarkdownUrlPolicy`, `isRemoteImageAddress` |
 | **Incremental & Streaming** | `IncrementalMarkdownParser`, `IncrementalParseResult`, `StreamingMarkdownController` |
 | **AST Nodes & Value Types** | `MarkdownBlockNode`, `MarkdownInlineNode`, `CodeBlockNode`, `ImageNode`, `MathBlockNode`, `MathInlineNode`, `AlertKind`, `TableAlignment`, `SourceSpan` |
 
@@ -454,7 +457,7 @@ When `usePersistentMermaidIsolate` is true (default), cold Mermaid compiles reus
 | `MarkdownImagePolicy` | `block`, `ask`, `load` | Controls whether remote/external images render a non-network placeholder (`block`, default), prompt for consent (`ask`), or load automatically (`load`). |
 | `MarkdownBuilderDelegates` (policies) | `imagePolicy`, `remoteImagesApproved`, `onLoadRemoteImages`, `autoScrollToAnchors`, `urlPolicy` | Configures remote image consent (`MarkdownImagePolicy.block` default), automatic `#fragment` scrolling (`true`), and URI validation (`MarkdownUrlPolicy`). |
 | `MarkdownBuilderDelegates` (builders) | `enableBuiltInMath`, `enableBuiltInMermaid`, `mathInlineBuilder`, `mathBlockBuilder`, `diagramBuilder`, `codeBlockBuilder`, `imageBuilder` | Controls built-in math/Mermaid opt-outs (`true` by default) and custom block/inline widget overrides. |
-| `MarkdownBuilderDelegates` (links & helpers) | `onTapLink`, `onOpenWebLink`, `onTapMermaid`, `copyWith(...)`, `resolveUrlPolicy(fallback)`, `normalizeUrlDestination(destination)`, `isRemoteImageUrl(destination)` | Link tap callbacks, interactive Mermaid tap-to-zoom hook, and policy normalization/inspection utilities. |
+| `MarkdownBuilderDelegates` (links & helpers) | `onTapLink`, `onOpenWebLink`, `onTapMermaid`, `copyWith(...)`, `resolveUrlPolicy(fallback)`, `normalizeUrlDestination(destination)`, `isRemoteImageUrl(destination)` | Link tap callbacks, interactive Mermaid tap-to-zoom hook, URL normalization, and `isRemoteImageUrl` forwarding to `isRemoteImageAddress`. |
 | `MarkdownMermaidDiagram` | `code`, `compiledBytes`, `svg`, `logicalSize`, `semanticsLabel`, `brightness` | Immutable compiled Mermaid payload handed to `onTapMermaid` carrying trimmed source, `vector_graphics` bytes, flattened SVG 1.1 markup, intrinsic viewBox size, accessible label, and theme brightness. |
 | `MarkdownMathInlineBuilder` | `InlineSpan Function(BuildContext context, MathInlineNode node, TextStyle style, GestureRecognizer? linkRecognizer)` | Custom override for inline `$...$` / `\(...\)` math nodes (takes precedence over built-in `tex_math_flutter`), receiving `linkRecognizer` inside links. |
 | `MarkdownMathBlockBuilder` | `Widget Function(BuildContext context, MathBlockNode node)` | Custom override for display `$$...$$` / `\[...\]` math blocks (takes precedence over built-in `tex_math_flutter`). |

@@ -744,8 +744,8 @@ List<MarkdownBlockNode> _visitBlockList(
   return copy == null ? list : freezeFreshList(copy);
 }
 
-/// Collects deduplicated remote (`http://`, `https://`, or protocol-relative
-/// `//`) image URLs across [blocks] using exhaustive AST walks.
+/// Collects deduplicated remote/external image addresses across [blocks] using
+/// exhaustive AST walks and [isRemoteImageAddress].
 List<String> collectRemoteImagesFromBlocks(
   List<MarkdownBlockNode> blocks, {
   MarkdownOptions? options,
@@ -756,8 +756,8 @@ List<String> collectRemoteImagesFromBlocks(
   return freezeFreshList(result);
 }
 
-/// Appends deduplicated remote image URLs from [blocks] into [result] using
-/// [seen] to preserve uniqueness.
+/// Appends deduplicated remote/external image addresses from [blocks] into
+/// [result] using [seen] to preserve uniqueness.
 void collectRemoteImagesInto(
   List<MarkdownBlockNode> blocks,
   List<String> result,
@@ -768,20 +768,16 @@ void collectRemoteImagesInto(
     if (url.isEmpty) {
       return;
     }
-    final String cleaned = stripControlAndWhitespaceForUrl(url);
-    if (cleaned.isEmpty) {
+    final String cleaned = normalizeUrlDestinationForCheck(url);
+    if (!isRemoteImageAddress(cleaned)) {
       return;
     }
     if (options != null &&
         options.sanitizeUrls &&
-        !options.urlPolicy.isAllowed(cleaned)) {
+        !options.effectiveImageUrlPolicy.isAllowed(cleaned)) {
       return;
     }
-    final String lower = cleaned.toLowerCase();
-    if ((lower.startsWith('http://') ||
-            lower.startsWith('https://') ||
-            lower.startsWith('//')) &&
-        seen.add(cleaned)) {
+    if (seen.add(cleaned)) {
       result.add(cleaned);
     }
   }

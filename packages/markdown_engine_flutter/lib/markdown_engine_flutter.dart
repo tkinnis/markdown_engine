@@ -23,7 +23,8 @@ export 'package:markdown_engine/markdown_engine.dart'
         MathInlineNode,
         SourceSpan,
         StreamingMarkdownController,
-        TableAlignment;
+        TableAlignment,
+        isRemoteImageAddress;
 
 export 'src/built_in_renderers.dart' show MarkdownBuiltInRenderers;
 export 'src/controller.dart' show MarkdownController, MarkdownReadingPlace;

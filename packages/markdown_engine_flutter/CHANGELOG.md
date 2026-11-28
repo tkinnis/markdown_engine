@@ -1,3 +1,13 @@
+## Unreleased
+
+### Added
+
+- **Re-Exported `isRemoteImageAddress`**: Re-exported `isRemoteImageAddress` from `package:markdown_engine_flutter/markdown_engine_flutter.dart`, alongside `MarkdownOptions.imageUrlPolicy` and `MarkdownUrlPolicy.allowDriveLetterPaths` on re-exported core configuration types.
+
+### Fixed
+
+- **Single Remote-Image Rule (`MarkdownBuilderDelegates.isRemoteImageUrl`)**: Forwarded `MarkdownBuilderDelegates.isRemoteImageUrl` directly to core `isRemoteImageAddress`, removing duplicate scheme/authority parsing and keeping local Windows drive-letter paths (`C:/...` and `C:\...`) in agreement with `MarkdownDocument.remoteImageAddresses`.
+
 ## 0.2.1
 
 Improved footnote back-link placement/rendering and fixed underline decoration painting across linked images.

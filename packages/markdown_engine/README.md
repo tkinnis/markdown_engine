@@ -134,12 +134,12 @@ const MarkdownOptions hardenedOptions = MarkdownOptions.gfm(
 );
 ```
 
-* **`MarkdownUrlPolicy`**: Defaults to `MarkdownUrlPolicy.strict()` on `MarkdownOptions()`, enforcing allowlist and obfuscation checks across link, image, and HTML URI attributes:
+* **`MarkdownUrlPolicy` & `imageUrlPolicy`**: Defaults to `MarkdownUrlPolicy.strict()` on `MarkdownOptions()`, enforcing allowlist and obfuscation checks across link, image, and HTML URI attributes, with optional `MarkdownOptions.imageUrlPolicy` for separate image source rules, `allowDriveLetterPaths` for Windows `C:/` and `C:\` paths, and `isRemoteImageAddress` for external image classification:
 
 | Policy Rule | Default Behavior (`MarkdownUrlPolicy.strict()`) |
 | :--- | :--- |
-| **Allowed** | Explicit `http`, `https`, and `mailto` schemes, scheme-less relative paths, and `#fragment` links. |
-| **Blocked** | Executable or unsafe schemes (`javascript:`, `vbscript:`, `data:`), protocol-relative (`//`), userinfo (`@`), and control-character obfuscation. |
+| **Allowed** | Explicit `http`, `https`, and `mailto` schemes, scheme-less relative paths, `#fragment` links, and optional Windows `C:/` / `C:\` paths when `allowDriveLetterPaths` is `true`. |
+| **Blocked** | Executable or unsafe schemes (`javascript:`, `vbscript:`, `data:`), protocol-relative (`//`), UNC (`\\`), userinfo (`@`), and control-character obfuscation. |
 
 * **GFM `tagfilter` & HTML Sanitizer**: Escapes disallowed GFM tags by default (`gfmTagFilter: true`), and when `sanitizeHtml: true` strips active HTML elements, inline event handlers, `srcdoc`, and unsafe URI attributes using a linear-time state machine.
 * **`MarkdownBudgets`**: Caps document size, nesting depth, AST block count, table dimensions, raw HTML size, token count, and output bytes:
@@ -160,7 +160,8 @@ const MarkdownOptions hardenedOptions = MarkdownOptions.gfm(
 | Symbol | Role |
 | :--- | :--- |
 | `MarkdownEngine` | Stateless entry point exposing `parse`, `renderToHtml`, and `toPlainText`. |
-| `MarkdownOptions` | Configures presets (`.commonMark()`, `.gfm()`, `.extended()`), 23 individually toggleable extensions, sanitization flags, `budgets`, and `urlPolicy`. |
+| `MarkdownOptions` | Configures presets (`.commonMark()`, `.gfm()`, `.extended()`), 23 individually toggleable extensions, sanitization flags, `budgets`, `urlPolicy`, and optional `imageUrlPolicy`. |
+| `MarkdownUrlPolicy` / `isRemoteImageAddress` | Validates allowed/blocked URI schemes, hosts, relative/fragment links, safe `data:` images, and Windows drive-letter paths, and classifies remote/external image addresses. |
 | `MarkdownDocument` | Immutable parsed output exposing `blocks`, lazy document metadata (frontmatter, outline, footnotes, links, abbreviations, remote images), and HTML, plain-text, and JSON exporters. |
 | `HtmlRenderer` | Renders `List<MarkdownBlockNode>` to CommonMark/GFM HTML while enforcing sanitization and output budgets. |
 | `IncrementalMarkdownParser` | Reuses unchanged prefix and suffix AST blocks across live edits with preserved `blockId` and `contentIdentity` tokens and `IncrementalParseResult` reuse metrics. |

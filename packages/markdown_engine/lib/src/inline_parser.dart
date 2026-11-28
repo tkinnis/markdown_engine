@@ -1088,7 +1088,7 @@ final class _InlineResolver {
     if (!options.sanitizeUrls) {
       return url;
     }
-    return options.urlPolicy.sanitize(url);
+    return options.effectiveImageUrlPolicy.sanitize(url);
   }
 
   LinkNode _makeLinkNode({
@@ -1134,7 +1134,8 @@ final class _InlineResolver {
     required List<MarkdownInlineNode> children,
     required SourceSpan span,
   }) {
-    if (!options.sanitizeUrls || options.urlPolicy.isAllowed(rawDestination)) {
+    if (!options.sanitizeUrls ||
+        options.effectiveImageUrlPolicy.isAllowed(rawDestination)) {
       return createFrozenImageNode(
         destination: rawDestination,
         alt: alt,

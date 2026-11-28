@@ -60,6 +60,6 @@ export 'src/incremental.dart'
     show IncrementalMarkdownParser, IncrementalParseResult;
 export 'src/options.dart' show MarkdownOptions;
 export 'src/reconcile.dart' show reconcileBlockIds;
-export 'src/security.dart' show MarkdownUrlPolicy;
+export 'src/security.dart' show MarkdownUrlPolicy, isRemoteImageAddress;
 export 'src/slugs.dart' show HeadingSlugGenerator, slugifyHeadingText;
 export 'src/streaming.dart' show StreamingMarkdownController;

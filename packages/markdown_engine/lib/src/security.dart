@@ -18,6 +18,7 @@ final class MarkdownUrlPolicy {
     this.allowSafeImageDataUrls = false,
     this.allowProtocolRelative = false,
     this.allowUserInfo = false,
+    this.allowDriveLetterPaths = false,
   });
 
   /// Creates a strict allowlist [MarkdownUrlPolicy] permitting only `http`,
@@ -32,6 +33,7 @@ final class MarkdownUrlPolicy {
     this.allowSafeImageDataUrls = false,
     this.allowProtocolRelative = false,
     this.allowUserInfo = false,
+    this.allowDriveLetterPaths = false,
   });
 
   /// Default blocked URI schemes (`javascript`, `vbscript`, `data`).
@@ -74,6 +76,9 @@ final class MarkdownUrlPolicy {
 
   /// Whether authority userinfo (`user:pass@host`) is allowed.
   final bool allowUserInfo;
+
+  /// Whether Windows drive-letter paths (`C:/...` and `C:\...`) are allowed.
+  final bool allowDriveLetterPaths;
 
   static final RegExp _safeImageDataPattern = RegExp(
     r'^data:image/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=]+$',
@@ -174,6 +179,9 @@ final class MarkdownUrlPolicy {
     }
     if (cleaned.codeUnitAt(0) == 0x23) {
       return allowFragments;
+    }
+    if (allowDriveLetterPaths && _isDriveLetterPath(cleaned)) {
+      return true;
     }
 
     final int colonIndex = _schemeColonIndex(cleaned);
@@ -342,7 +350,8 @@ final class MarkdownUrlPolicy {
           allowFragments == other.allowFragments &&
           allowSafeImageDataUrls == other.allowSafeImageDataUrls &&
           allowProtocolRelative == other.allowProtocolRelative &&
-          allowUserInfo == other.allowUserInfo;
+          allowUserInfo == other.allowUserInfo &&
+          allowDriveLetterPaths == other.allowDriveLetterPaths;
 
   @override
   int get hashCode => Object.hash(
@@ -354,7 +363,62 @@ final class MarkdownUrlPolicy {
     allowSafeImageDataUrls,
     allowProtocolRelative,
     allowUserInfo,
+    allowDriveLetterPaths,
   );
+}
+
+/// Normalizes [destination] by stripping control, whitespace, and invisible
+/// zero-width characters and unwrapping optional `<...>` angle brackets.
+String normalizeUrlDestinationForCheck(String destination) {
+  String working = stripControlAndWhitespaceForUrl(destination);
+  if (working.length >= 2 &&
+      working.codeUnitAt(0) == 0x3C &&
+      working.codeUnitAt(working.length - 1) == 0x3E) {
+    working = stripControlAndWhitespaceForUrl(
+      working.substring(1, working.length - 1),
+    );
+  }
+  return working;
+}
+
+/// Returns whether [address] targets a remote or external URI destination
+/// rather than an inline `data:` resource, `#fragment`, relative path, or
+/// Windows drive-letter path (`C:/...` or `C:\...`).
+///
+/// Unwraps optional `<...>` angle brackets and strips ASCII/Unicode control,
+/// whitespace, and zero-width obfuscation characters before inspecting
+/// authority prefixes (`//`, `\\`, `/\`, `\/`) and RFC 3986 URI schemes
+/// (`http:`, `https:`, `ftp:`, `smb:`, `file:`, and other non-`data:`
+/// schemes).
+bool isRemoteImageAddress(String address) {
+  final String normalized = normalizeUrlDestinationForCheck(address);
+  if (normalized.isEmpty || normalized.codeUnitAt(0) == 0x23) {
+    return false;
+  }
+  if (_isDriveLetterPath(normalized)) {
+    return false;
+  }
+  if (_startsWithAuthorityPrefix(normalized)) {
+    return true;
+  }
+  final int colonIndex = _schemeColonIndex(normalized);
+  if (colonIndex < 0) {
+    return false;
+  }
+  if (colonIndex == 4 && _equalsAsciiLowerLiteral(normalized, 4, 'data')) {
+    return false;
+  }
+  return true;
+}
+
+bool _isDriveLetterPath(String cleaned) {
+  if (cleaned.length < 3 ||
+      !_isAsciiAlpha(cleaned.codeUnitAt(0)) ||
+      cleaned.codeUnitAt(1) != 0x3A) {
+    return false;
+  }
+  final int slash = cleaned.codeUnitAt(2);
+  return slash == 0x2F || slash == 0x5C;
 }
 
 /// Strips ASCII/Unicode control, whitespace, and invisible zero-width/bidi
@@ -772,11 +836,17 @@ const Set<String> _blockedAttributes = <String>{
 /// (`<script>`, `<style>`, `<iframe>`, `<object>`, `<embed>`, `<svg>`, `<math>`,
 /// `<noscript>`, `<template>`, `<form>`, `<meta>`, etc.), `on*` event handlers,
 /// `srcdoc`, unsafe CSS `url(...)`/`expression(...)`, and disallowed URI
-/// attributes according to [urlPolicy].
-String sanitizeRawHtml(String html, MarkdownUrlPolicy urlPolicy) {
+/// attributes according to [urlPolicy] (and [imageUrlPolicy] on `<img>` and
+/// `<source>` elements when provided).
+String sanitizeRawHtml(
+  String html,
+  MarkdownUrlPolicy urlPolicy, {
+  MarkdownUrlPolicy? imageUrlPolicy,
+}) {
   if (html.isEmpty || !html.contains('<')) {
     return html;
   }
+  final MarkdownUrlPolicy effectiveImagePolicy = imageUrlPolicy ?? urlPolicy;
 
   final StringBuffer out = StringBuffer();
   final int len = html.length;
@@ -944,11 +1014,20 @@ String sanitizeRawHtml(String html, MarkdownUrlPolicy urlPolicy) {
             continue;
           }
         } else if (_singleUrlAttributes.contains(lowerName)) {
-          if (decoded.trim().isEmpty || !urlPolicy.isAllowed(decoded)) {
+          final MarkdownUrlPolicy attrPolicy =
+              (lowerTag == 'img' || lowerTag == 'source') &&
+                  (lowerName == 'src' || lowerName == 'longdesc')
+              ? effectiveImagePolicy
+              : urlPolicy;
+          if (decoded.trim().isEmpty || !attrPolicy.isAllowed(decoded)) {
             continue;
           }
         } else if (lowerName == 'srcset') {
-          if (!_isAllowedSrcset(decoded, urlPolicy)) {
+          final MarkdownUrlPolicy srcsetPolicy =
+              (lowerTag == 'img' || lowerTag == 'source')
+              ? effectiveImagePolicy
+              : urlPolicy;
+          if (!_isAllowedSrcset(decoded, srcsetPolicy)) {
             continue;
           }
         } else if (lowerName == 'ping') {

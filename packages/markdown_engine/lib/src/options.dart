@@ -39,6 +39,7 @@ final class MarkdownOptions {
     int? maxNestingDepth,
     this.budgets = const MarkdownBudgets(),
     this.urlPolicy = const MarkdownUrlPolicy.strict(),
+    this.imageUrlPolicy,
   }) : _maxInputLength = maxInputLength,
        _maxNestingDepth = maxNestingDepth,
        assert(
@@ -59,6 +60,7 @@ final class MarkdownOptions {
     int? maxNestingDepth,
     this.budgets = const MarkdownBudgets(),
     this.urlPolicy = const MarkdownUrlPolicy(),
+    this.imageUrlPolicy,
   }) : gfmTables = false,
        gfmStrikethrough = false,
        gfmTaskLists = false,
@@ -120,6 +122,7 @@ final class MarkdownOptions {
     int? maxNestingDepth,
     this.budgets = const MarkdownBudgets(),
     this.urlPolicy = const MarkdownUrlPolicy(),
+    this.imageUrlPolicy,
   }) : gfmTables = true,
        gfmStrikethrough = true,
        gfmTaskLists = true,
@@ -145,6 +148,7 @@ final class MarkdownOptions {
     int? maxNestingDepth,
     this.budgets = const MarkdownBudgets(),
     this.urlPolicy = const MarkdownUrlPolicy.strict(),
+    this.imageUrlPolicy,
   }) : gfmTables = true,
        gfmStrikethrough = true,
        gfmTaskLists = true,
@@ -275,6 +279,16 @@ final class MarkdownOptions {
   /// URL scheme and host validation policy used when [sanitizeUrls] is true.
   final MarkdownUrlPolicy urlPolicy;
 
+  /// Optional URL scheme and host validation policy applied to image sources
+  /// when [sanitizeUrls] is true.
+  ///
+  /// When `null`, image validation falls back to [urlPolicy].
+  final MarkdownUrlPolicy? imageUrlPolicy;
+
+  /// Effective [MarkdownUrlPolicy] applied to image sources ([imageUrlPolicy]
+  /// when non-null, otherwise [urlPolicy]).
+  MarkdownUrlPolicy get effectiveImageUrlPolicy => imageUrlPolicy ?? urlPolicy;
+
   /// Maximum accepted Markdown input length in UTF-16 code units.
   int get maxInputLength => _maxInputLength ?? budgets.maxInputLength;
 
@@ -325,6 +339,7 @@ final class MarkdownOptions {
     int? maxNestingDepth,
     MarkdownBudgets? budgets,
     MarkdownUrlPolicy? urlPolicy,
+    MarkdownUrlPolicy? imageUrlPolicy,
   }) {
     return MarkdownOptions(
       gfmTables: gfmTables ?? this.gfmTables,
@@ -357,6 +372,7 @@ final class MarkdownOptions {
       maxNestingDepth: maxNestingDepth ?? _maxNestingDepth,
       budgets: budgets ?? this.budgets,
       urlPolicy: urlPolicy ?? this.urlPolicy,
+      imageUrlPolicy: imageUrlPolicy ?? this.imageUrlPolicy,
     );
   }
 
@@ -393,7 +409,8 @@ final class MarkdownOptions {
           maxInputLength == other.maxInputLength &&
           maxNestingDepth == other.maxNestingDepth &&
           budgets == other.budgets &&
-          urlPolicy == other.urlPolicy;
+          urlPolicy == other.urlPolicy &&
+          imageUrlPolicy == other.imageUrlPolicy;
 
   @override
   int get hashCode => Object.hashAll(<Object?>[
@@ -427,6 +444,7 @@ final class MarkdownOptions {
     maxNestingDepth,
     budgets,
     urlPolicy,
+    imageUrlPolicy,
   ]);
 
   @override

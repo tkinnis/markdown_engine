@@ -119,7 +119,8 @@ final class MarkdownDocument {
   List<FootnoteDefinitionNode> get footnotes =>
       _collectionsFrozen ? _footnotes : _unmodifiableList(_footnotes);
 
-  /// Deduplicated remote (`http:`/`https:`/`//`) image addresses referenced in AST.
+  /// Deduplicated remote or external image addresses referenced in the AST
+  /// according to `isRemoteImageAddress` and [MarkdownOptions.effectiveImageUrlPolicy].
   List<String> get remoteImageAddresses {
     final _DocumentLazyState? lazy = _lazy;
     if (lazy != null && lazy.lazyRemoteImages) {

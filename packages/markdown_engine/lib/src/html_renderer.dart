@@ -517,7 +517,7 @@ final class _HtmlRenderState {
             isBlockedImageNode(node) ||
             (options.sanitizeUrls &&
                 node.destination.isNotEmpty &&
-                !options.urlPolicy.isAllowed(node.destination));
+                !options.effectiveImageUrlPolicy.isAllowed(node.destination));
         buffer.write('<img');
         if (!blocked) {
           buffer
@@ -580,10 +580,10 @@ final class _HtmlRenderState {
         buffer.write('"></a>');
       case PictureInlineNode():
         final String light = options.sanitizeUrls
-            ? options.urlPolicy.sanitize(node.lightSource)
+            ? options.effectiveImageUrlPolicy.sanitize(node.lightSource)
             : node.lightSource;
         final String dark = options.sanitizeUrls
-            ? options.urlPolicy.sanitize(node.darkSource)
+            ? options.effectiveImageUrlPolicy.sanitize(node.darkSource)
             : node.darkSource;
         buffer.write('<picture>');
         if (dark.isNotEmpty) {
@@ -619,7 +619,11 @@ final class _HtmlRenderState {
 
     String output = raw;
     if (options.sanitizeHtml) {
-      output = sanitizeRawHtml(output, options.urlPolicy);
+      output = sanitizeRawHtml(
+        output,
+        options.urlPolicy,
+        imageUrlPolicy: options.effectiveImageUrlPolicy,
+      );
       if (output.isEmpty) {
         return;
       }

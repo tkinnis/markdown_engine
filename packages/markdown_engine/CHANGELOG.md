@@ -4,6 +4,13 @@
 
 - **Block Identity & Memoized Structural Content Hashing**: Added `MarkdownBlockNode.contentIdentity` (`Object` token allocated per fresh parse and carried across `shiftSpan`) and `MarkdownBlockNode.contentHash` (lazy memoized structural hash across all 18 block subtypes excluding `SourceSpan`s, source offsets, and `blockId`s).
 - **Linear-Time Block, List-Item & Footnote Reconciliation (`reconcileBlockIds`)**: Added `reconcileBlockIds(previous, next)` to match top-level blocks, `ListItemNode`s, item children, and footnotes in linear time by prefix, suffix, and cursor-indexed `contentHash` buckets, pairing modified lists on shared items and modified items or footnotes when at least half of their child blocks match while reserving all preserved IDs (including uncited footnotes) before allocating fresh `inc<gen>-<n>` IDs for unmatched nodes.
+- **Dedicated Image URL Policy (`MarkdownOptions.imageUrlPolicy`)**: Added optional `imageUrlPolicy` (with `effectiveImageUrlPolicy` falling back to `urlPolicy` when `null`) honoured across inline Markdown/reference/HTML images, `<picture>` sources, `MarkdownDocument.remoteImageAddresses`, and `HtmlRenderer` (including sanitized raw HTML `<img>` and `<source>` attributes).
+- **Windows Drive-Letter Path Option (`MarkdownUrlPolicy.allowDriveLetterPaths`)**: Added `allowDriveLetterPaths` (default `false`) admitting `C:/...` and `C:\...` drive-letter paths across forward and backslash forms.
+- **Public Remote-Image Predicate (`isRemoteImageAddress`)**: Exported `isRemoteImageAddress(String)` as the single canonical remote/external image URI classifier across `markdown_engine` and `markdown_engine_flutter`.
+
+### Fixed
+
+- **Unified Remote-Image Collector (`MarkdownDocument.remoteImageAddresses`)**: Routed `MarkdownDocument.remoteImageAddresses` through `isRemoteImageAddress` and `MarkdownOptions.effectiveImageUrlPolicy`, widening collected addresses beyond `http://`, `https://`, and `//` to include `ftp:`, `smb:`, `file:`, other non-`data:` URI schemes, and UNC authority prefixes (`\\`, `/\`, `\/`) permitted by the effective image policy while excluding local Windows drive-letter paths (`C:/...` and `C:\...`).
 
 ## 0.2.1
 

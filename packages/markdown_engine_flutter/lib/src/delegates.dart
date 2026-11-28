@@ -9,7 +9,8 @@ import 'package:markdown_engine/markdown_engine.dart'
         ImageNode,
         MarkdownUrlPolicy,
         MathBlockNode,
-        MathInlineNode;
+        MathInlineNode,
+        isRemoteImageAddress;
 
 /// Policy governing whether remote (`http://`, `https://`, or protocol-relative)
 /// images are blocked, require explicit user consent, or load automatically.
@@ -276,23 +277,9 @@ final class MarkdownBuilderDelegates {
   }
 
   /// Returns whether [destination] points to a remote or external URI address
-  /// (`http://`, `https://`, `ftp://`, `smb://`, `file://`, other non-`data:`
-  /// schemes, or authority-relative `//`, `\\`, `/\`, `\/`) after normalizing
-  /// angle brackets and stripping control/whitespace obfuscation.
-  static bool isRemoteImageUrl(String destination) {
-    final String normalized = normalizeUrlDestination(destination);
-    if (normalized.isEmpty || normalized.startsWith('#')) {
-      return false;
-    }
-    if (_startsWithAuthorityPrefix(normalized)) {
-      return true;
-    }
-    final String? scheme = _extractUrlScheme(normalized);
-    if (scheme == null || scheme == 'data') {
-      return false;
-    }
-    return true;
-  }
+  /// by forwarding to [isRemoteImageAddress].
+  static bool isRemoteImageUrl(String destination) =>
+      isRemoteImageAddress(destination);
 
   @override
   bool operator ==(Object other) =>
@@ -377,42 +364,3 @@ bool _isStrippedUrlChar(int cu) {
       cu == 0x3000 ||
       cu == 0xFEFF;
 }
-
-bool _startsWithAuthorityPrefix(String cleaned) {
-  if (cleaned.length < 2) {
-    return false;
-  }
-  final int c0 = cleaned.codeUnitAt(0);
-  final int c1 = cleaned.codeUnitAt(1);
-  return (c0 == 0x2F || c0 == 0x5C) && (c1 == 0x2F || c1 == 0x5C);
-}
-
-String? _extractUrlScheme(String cleaned) {
-  if (cleaned.isEmpty) {
-    return null;
-  }
-  final int first = cleaned.codeUnitAt(0);
-  if (!_isAsciiAlpha(first)) {
-    return null;
-  }
-  for (int i = 1; i < cleaned.length; i++) {
-    final int cu = cleaned.codeUnitAt(i);
-    if (cu == 0x3A) {
-      return cleaned.substring(0, i).toLowerCase();
-    }
-    if (cu == 0x2F || cu == 0x5C || cu == 0x3F || cu == 0x23) {
-      return null;
-    }
-    if (!(_isAsciiAlpha(cu) ||
-        (cu >= 0x30 && cu <= 0x39) ||
-        cu == 0x2B ||
-        cu == 0x2D ||
-        cu == 0x2E)) {
-      return null;
-    }
-  }
-  return null;
-}
-
-bool _isAsciiAlpha(int cu) =>
-    (cu >= 0x41 && cu <= 0x5A) || (cu >= 0x61 && cu <= 0x7A);

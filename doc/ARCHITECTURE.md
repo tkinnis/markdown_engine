@@ -75,13 +75,14 @@ flowchart TD
 
 Untrusted Markdown introduces three threat classes: executable URI schemes, raw HTML/XSS injection, and algorithmic complexity attacks. `markdown_engine` enforces layered controls across `security.dart`, `budgets.dart`, and `html_renderer.dart`:
 
-### URL Security Gate (`MarkdownUrlPolicy`)
+### URL Security Gate (`MarkdownUrlPolicy` & `isRemoteImageAddress`)
 
-When `MarkdownOptions.sanitizeUrls` is enabled (the default across all presets), links, images, `<picture>` sources, and sanitized HTML URI attributes pass through `MarkdownUrlPolicy`:
+When `MarkdownOptions.sanitizeUrls` is enabled (the default across all presets), hyperlinks and non-image HTML URI attributes pass through `MarkdownOptions.urlPolicy`, while Markdown/reference/inline-HTML images, `<picture>` sources, `MarkdownDocument.remoteImageAddresses`, and sanitized HTML `<img>`/`<source>` attributes pass through `MarkdownOptions.effectiveImageUrlPolicy` (`imageUrlPolicy ?? urlPolicy`):
 
 * **Obfuscation Stripping & ASCII Fast Path**: Strips ASCII control characters (`<= 0x20`, `0x7F`), Unicode whitespace, and zero-width characters (`stripControlAndWhitespaceForUrl`), decodes HTML5 entities before scheme inspection, and fast-paths clean HTTP/HTTPS and `#fragment` URIs inside `MarkdownUrlPolicy.isAllowed`.
 * **Strict vs. Blocklist Constructors**: `MarkdownUrlPolicy.strict()` (default on `MarkdownOptions()`) allows explicit HTTP, HTTPS, and mailto schemes plus relative and fragment URLs while rejecting protocol-relative and userinfo authority forms; `MarkdownUrlPolicy()` enforces `defaultBlockedSchemes` (`javascript`, `vbscript`, `data`).
-* **Custom Policy Controls**: Supports custom `allowedSchemes` and case-insensitive `allowedHosts` (stripping ports and IPv6 brackets), relative/fragment toggles, and `allowSafeImageDataUrls` for base64 raster images while keeping SVG and HTML data URIs blocked.
+* **Custom Policy Controls & Windows Paths**: Supports custom `allowedSchemes` and case-insensitive `allowedHosts` (stripping ports and IPv6 brackets), relative/fragment toggles, `allowSafeImageDataUrls` for base64 raster images while keeping SVG and HTML data URIs blocked, and `allowDriveLetterPaths` (default `false`) for local Windows `C:/` and `C:\` paths.
+* **Single Remote-Image Predicate (`isRemoteImageAddress`)**: Both `MarkdownDocument.remoteImageAddresses` in core and `MarkdownBuilderDelegates.isRemoteImageUrl` in `markdown_engine_flutter` delegate to `isRemoteImageAddress`, classifying external non-`data:` schemes (`http:`, `https:`, `ftp:`, `smb:`, `file:`, custom schemes) and authority/UNC prefixes (`//`, `\\`, `/\`, `\/`) as remote while treating `data:`, `#fragment`, relative paths, and Windows drive-letter paths as local/inline.
 
 ### GFM Tagfilter & Linear HTML5 Sanitizer
 
@@ -92,7 +93,7 @@ When `MarkdownOptions.sanitizeUrls` is enabled (the default across all presets),
 | :--- | :--- |
 | **Stripped Elements** | Raw-text and container subtrees (script, style, iframe, svg, math, object, applet, template, form, noscript, title, textarea, xmp, noembed, noframes, frameset, plaintext) plus non-allowlisted tags (embed, base, link, meta, frame). |
 | **Stripped Attributes** | Inline `on*` event handlers, `srcdoc`, `http-equiv`, `formaction`, `dynsrc`, `lowsrc`, `xmlns`, and unsafe CSS `style` values (`url(...)`, `expression(...)`). |
-| **Validated URI Attributes** | Checks `href`, `src`, `srcset`, `ping`, and media/form URI attributes (such as action, poster, cite, background, longdesc, and `xlink:href`) against `urlPolicy.isAllowed`. |
+| **Validated URI Attributes** | Checks `src`, `srcset`, and `longdesc` on `<img>` and `<source>` against `effectiveImageUrlPolicy.isAllowed`, and checks `href`, `ping`, CSS `url(...)`, and remaining media/form URI attributes against `urlPolicy.isAllowed`. |
 
 ### Resource & Complexity Budgets (`MarkdownBudgets`)
 
