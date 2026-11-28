@@ -15,6 +15,7 @@ const Map<String, double> _sanityCeilingsUs = <String, double>{
   'medium_doc_parse_and_html': 30000.0, // 30.0 ms for ~25 KB parse + HTML
   'large_doc_5000_lines_parse': 200000.0, // 200.0 ms for ~5,000-line parse
   'incremental_single_paragraph_edit': 25000.0, // 25.0 ms incremental edit
+  'incremental_top_paragraph_edit': 25000.0, // 25.0 ms top edit & suffix shift
   'streaming_llm_50_chunks_per_chunk': 5000.0, // 5.0 ms average per chunk
 };
 
@@ -279,6 +280,9 @@ _SuiteRun _executeSuite() {
   final String smallDoc = _buildSmallDocument();
   final String mediumDoc = _buildMediumDocument();
   final _LargeFixture largeFixture = _buildLargeDocumentFixture();
+  final _LargeFixture topEditFixture = _buildLargeDocumentFixture(
+    targetSection: 1,
+  );
   final _StreamingFixture streamingFixture = _buildStreamingFixture();
 
   final int smallBytes = utf8.encode(smallDoc).length;
@@ -306,6 +310,33 @@ _SuiteRun _executeSuite() {
   }
   if (verifiedInc.reusedBlockCount <= 0) {
     throw StateError('Incremental parse reused zero blocks on large fixture.');
+  }
+
+  final MarkdownDocument expectedTopEditedDoc = engine.parse(
+    topEditFixture.editedSource,
+  );
+  final IncrementalParseResult verifiedTopInc = incrementalParser
+      .parseIncremental(
+        topEditFixture.editedSource,
+        previousDocument: baseLargeDoc,
+        editStartOffset: topEditFixture.editStartOffset,
+        editOldEndOffset: topEditFixture.editOldEndOffset,
+        editNewEndOffset: topEditFixture.editNewEndOffset,
+      );
+  if (verifiedTopInc.document.toHtml() != expectedTopEditedDoc.toHtml()) {
+    throw StateError(
+      'Top-edit incremental parse HTML diverged from full parse HTML.',
+    );
+  }
+  for (int i = 5; i < baseLargeDoc.blocks.length; i++) {
+    if (!identical(
+      baseLargeDoc.blocks[i].contentIdentity,
+      verifiedTopInc.document.blocks[i].contentIdentity,
+    )) {
+      throw StateError(
+        'Top-edit incremental suffix block $i lost contentIdentity.',
+      );
+    }
   }
 
   final StreamingMarkdownController verifyStream = StreamingMarkdownController(
@@ -407,6 +438,31 @@ _SuiteRun _executeSuite() {
     },
   );
 
+  // 4b. Incremental edit-at-top in the 5,000-line document (suffix shift + identity carry-over).
+  final _BenchmarkResult incrementalTopResult = _measure(
+    id: 'incremental_top_paragraph_edit',
+    label: 'Incremental top-of-doc edit',
+    description:
+        'Single-paragraph top-of-document edit in the ${topEditFixture.lineCount}-line '
+        'document shifting trailing blocks via shiftSpan with preserved contentIdentity '
+        '(${verifiedTopInc.reusedBlockCount}/${verifiedTopInc.document.blocks.length} blocks reused)',
+    payloadBytes: largeBytes,
+    lineCount: topEditFixture.lineCount,
+    warmupSamples: 4,
+    samples: 25,
+    batchIterations: 25,
+    operation: () {
+      final IncrementalParseResult res = incrementalParser.parseIncremental(
+        topEditFixture.editedSource,
+        previousDocument: baseLargeDoc,
+        editStartOffset: topEditFixture.editStartOffset,
+        editOldEndOffset: topEditFixture.editOldEndOffset,
+        editNewEndOffset: topEditFixture.editNewEndOffset,
+      );
+      sink ^= res.reusedBlockCount;
+    },
+  );
+
   // 5. Streaming LLM chunked append over 50 chunks (per-chunk tail latency).
   final StreamingMarkdownController benchStream = StreamingMarkdownController(
     engine: engine,
@@ -476,6 +532,7 @@ _SuiteRun _executeSuite() {
       mediumResult,
       largeResult,
       incrementalResult,
+      incrementalTopResult,
       streamingResult,
     ],
     incremental: incrementalTelemetry,
@@ -665,9 +722,8 @@ String _buildMediumDocument() {
   return out.toString();
 }
 
-_LargeFixture _buildLargeDocumentFixture() {
+_LargeFixture _buildLargeDocumentFixture({int targetSection = 104}) {
   const int totalSections = 208;
-  const int targetSection = 104;
 
   final StringBuffer base = StringBuffer()
     ..writeln('# Enterprise Architecture & Specification Corpus')
@@ -835,6 +891,7 @@ String _renderBenchmarksMarkdown({
   final _BenchmarkResult medium = suite.byId('medium_doc_parse_and_html');
   final _BenchmarkResult large = suite.byId('large_doc_5000_lines_parse');
   final _BenchmarkResult inc = suite.byId('incremental_single_paragraph_edit');
+  final _BenchmarkResult incTop = suite.byId('incremental_top_paragraph_edit');
   final _BenchmarkResult stream = suite.byId(
     'streaming_llm_50_chunks_per_chunk',
   );
@@ -886,7 +943,7 @@ String _renderBenchmarksMarkdown({
 
   _writeHorizontalMedianChart(
     out,
-    <_BenchmarkResult>[small, medium, inc, stream],
+    <_BenchmarkResult>[small, medium, inc, incTop, stream],
     title:
         'Native AOT Median Latency (Sub-Millisecond & Interactive Workloads)',
     stepUs: 100.0,
@@ -894,7 +951,7 @@ String _renderBenchmarksMarkdown({
 
   _writeHorizontalMedianChart(
     out,
-    <_BenchmarkResult>[large, inc],
+    <_BenchmarkResult>[large, inc, incTop],
     title:
         '5,000-Line Document: Full Parse vs Incremental Single-Paragraph Edit',
     stepUs: 500.0,

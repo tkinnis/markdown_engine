@@ -1,25 +1,237 @@
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
+
 import 'ast.dart';
 import 'document.dart';
 
-/// Reconciles block and list-item identifiers from [previous] onto [next]
-/// across a full reparse.
+const int _maxCollisionProbes = 8;
+const int _maxCandidateFanout = 16;
+
+/// Work counters recorded during [reconcileBlockIdsForTesting].
+@visibleForTesting
+final class ReconcileTelemetry {
+  /// Number of `blockContentEquals` structural comparisons executed.
+  int contentComparisons = 0;
+
+  /// Number of candidate probes across hash buckets, list indices, and pools.
+  int bucketProbes = 0;
+
+  /// Combined comparison and candidate-probe count.
+  int get totalWork => contentComparisons + bucketProbes;
+}
+
+/// Runs [reconcileBlockIds] while recording deterministic work counts in
+/// [ReconcileTelemetry].
+@visibleForTesting
+(MarkdownDocument, ReconcileTelemetry) reconcileBlockIdsForTesting(
+  MarkdownDocument previous,
+  MarkdownDocument next,
+) {
+  final ReconcileTelemetry telemetry = ReconcileTelemetry();
+  final MarkdownDocument doc = _reconcileBlockIdsImpl(
+    previous,
+    next,
+    telemetry,
+  );
+  return (doc, telemetry);
+}
+
+/// Reconciles block, list-item, and footnote identifiers from [previous] onto
+/// [next] across a full reparse.
 ///
-/// Matches top-level [MarkdownBlockNode]s and [ListItemNode]s by common prefix,
-/// common suffix, and then structural [MarkdownBlockNode.contentHash]. Each
-/// matched node preserves [previous]'s [MarkdownBlockNode.blockId] and
-/// [MarkdownBlockNode.contentIdentity] while taking [next]'s [SourceSpan]s.
+/// Matches top-level [MarkdownBlockNode]s, [ListItemNode]s, item children, and
+/// [FootnoteDefinitionNode]s in linear time by common prefix, common suffix,
+/// and cursor-indexed [MarkdownBlockNode.contentHash] buckets. Unmatched
+/// containers and items pair only on content evidence (shared items or at least
+/// half of child blocks matching by [MarkdownBlockNode.contentHash]); all other
+/// unmatched nodes receive fresh collision-free identifiers after every
+/// preserved identifier (including uncited footnotes) is reserved.
 MarkdownDocument reconcileBlockIds(
   MarkdownDocument previous,
   MarkdownDocument next,
+) => _reconcileBlockIdsImpl(previous, next, null);
+
+bool _compareBlocks(
+  MarkdownBlockNode a,
+  MarkdownBlockNode b,
+  ReconcileTelemetry? telemetry,
+) {
+  if (telemetry != null) {
+    telemetry.contentComparisons++;
+  }
+  return blockContentEquals(a, b);
+}
+
+final class _IndexBucket {
+  final List<int> indices = <int>[];
+  int cursor = 0;
+}
+
+final class _PoolItemRef {
+  const _PoolItemRef(this.listSlot, this.itemIndex);
+
+  final int listSlot;
+  final int itemIndex;
+}
+
+final class _PoolBucket {
+  final List<_PoolItemRef> entries = <_PoolItemRef>[];
+  int cursor = 0;
+}
+
+Map<int, _IndexBucket> _buildIndexBuckets<T extends MarkdownBlockNode>(
+  List<T> nodes,
+  int start,
+  int endInclusive,
+) {
+  final Map<int, _IndexBucket> buckets = <int, _IndexBucket>{};
+  for (int i = start; i <= endInclusive; i++) {
+    final int h = nodes[i].contentHash;
+    (buckets[h] ??= _IndexBucket()).indices.add(i);
+  }
+  return buckets;
+}
+
+int _takeFromIndexBucket<T extends MarkdownBlockNode>(
+  _IndexBucket bucket,
+  List<T> prevNodes,
+  Uint8List prevUsed,
+  T candidate,
+  ReconcileTelemetry? telemetry,
+) {
+  final List<int> indices = bucket.indices;
+  final int len = indices.length;
+  while (bucket.cursor < len && prevUsed[indices[bucket.cursor]] != 0) {
+    bucket.cursor++;
+  }
+  if (bucket.cursor >= len) {
+    return -1;
+  }
+  final int firstIdx = indices[bucket.cursor];
+  if (telemetry != null) {
+    telemetry.bucketProbes++;
+  }
+  if (_compareBlocks(prevNodes[firstIdx], candidate, telemetry)) {
+    prevUsed[firstIdx] = 1;
+    bucket.cursor++;
+    return firstIdx;
+  }
+  int probes = 0;
+  for (
+    int k = bucket.cursor + 1;
+    k < len && probes < _maxCollisionProbes;
+    k++
+  ) {
+    final int idx = indices[k];
+    if (prevUsed[idx] != 0) {
+      continue;
+    }
+    probes++;
+    if (telemetry != null) {
+      telemetry.bucketProbes++;
+    }
+    if (_compareBlocks(prevNodes[idx], candidate, telemetry)) {
+      prevUsed[idx] = 1;
+      return idx;
+    }
+  }
+  return -1;
+}
+
+bool _bucketContainsEqualItem(
+  _IndexBucket bucket,
+  List<ListItemNode> prevItems,
+  ListItemNode candidate,
+  ReconcileTelemetry? telemetry,
+) {
+  final List<int> indices = bucket.indices;
+  final int limit = indices.length < _maxCollisionProbes
+      ? indices.length
+      : _maxCollisionProbes;
+  for (int k = 0; k < limit; k++) {
+    if (telemetry != null) {
+      telemetry.bucketProbes++;
+    }
+    if (_compareBlocks(prevItems[indices[k]], candidate, telemetry)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+({int prefixLen, int prevEnd, int nextEnd})
+_matchPrefixSuffixHash<T extends MarkdownBlockNode>({
+  required List<T> prevNodes,
+  required List<T> nextNodes,
+  required Int32List matchPrevForNext,
+  required Uint8List prevUsed,
+  Map<int, _IndexBucket>? prebuiltPrevBuckets,
+  required ReconcileTelemetry? telemetry,
+}) {
+  final int prevLen = prevNodes.length;
+  final int nextLen = nextNodes.length;
+
+  int prefixLen = 0;
+  final int minLen = prevLen < nextLen ? prevLen : nextLen;
+  while (prefixLen < minLen &&
+      _compareBlocks(prevNodes[prefixLen], nextNodes[prefixLen], telemetry)) {
+    matchPrevForNext[prefixLen] = prefixLen;
+    prevUsed[prefixLen] = 1;
+    prefixLen++;
+  }
+
+  int prevEnd = prevLen - 1;
+  int nextEnd = nextLen - 1;
+  while (prevEnd >= prefixLen &&
+      nextEnd >= prefixLen &&
+      _compareBlocks(prevNodes[prevEnd], nextNodes[nextEnd], telemetry)) {
+    matchPrevForNext[nextEnd] = prevEnd;
+    prevUsed[prevEnd] = 1;
+    prevEnd--;
+    nextEnd--;
+  }
+
+  if (prefixLen <= prevEnd && prefixLen <= nextEnd) {
+    final Map<int, _IndexBucket> buckets =
+        prebuiltPrevBuckets ??
+        _buildIndexBuckets(prevNodes, prefixLen, prevEnd);
+    for (int n = prefixLen; n <= nextEnd; n++) {
+      final T candidate = nextNodes[n];
+      final _IndexBucket? bucket = buckets[candidate.contentHash];
+      if (bucket == null) {
+        continue;
+      }
+      final int p = _takeFromIndexBucket(
+        bucket,
+        prevNodes,
+        prevUsed,
+        candidate,
+        telemetry,
+      );
+      if (p >= 0) {
+        matchPrevForNext[n] = p;
+      }
+    }
+  }
+
+  return (prefixLen: prefixLen, prevEnd: prevEnd, nextEnd: nextEnd);
+}
+
+MarkdownDocument _reconcileBlockIdsImpl(
+  MarkdownDocument previous,
+  MarkdownDocument next,
+  ReconcileTelemetry? telemetry,
 ) {
   if (identical(previous, next)) {
     return next;
   }
   final List<MarkdownBlockNode> prevBlocks = rawDocumentBlocks(previous);
   final List<MarkdownBlockNode> nextBlocks = rawDocumentBlocks(next);
-  if (prevBlocks.isEmpty || nextBlocks.isEmpty) {
+  final List<FootnoteDefinitionNode> prevFootnotes = previous.footnotes;
+  final List<FootnoteDefinitionNode> nextFootnotes = next.footnotes;
+  if ((prevBlocks.isEmpty && prevFootnotes.isEmpty) ||
+      (nextBlocks.isEmpty && nextFootnotes.isEmpty)) {
     return next;
   }
 
@@ -29,54 +241,20 @@ MarkdownDocument reconcileBlockIds(
     ..fillRange(0, nextLen, -1);
   final Uint8List prevUsed = Uint8List(prevLen);
 
-  // 1. Prefix match.
-  int prefixLen = 0;
-  final int minLen = prevLen < nextLen ? prevLen : nextLen;
-  while (prefixLen < minLen &&
-      blockContentEquals(prevBlocks[prefixLen], nextBlocks[prefixLen])) {
-    matchPrevForNext[prefixLen] = prefixLen;
-    prevUsed[prefixLen] = 1;
-    prefixLen++;
-  }
+  // 1-3. Prefix, suffix, and cursor-bucket middle structural hash match.
+  final ({int prefixLen, int prevEnd, int nextEnd}) window =
+      _matchPrefixSuffixHash<MarkdownBlockNode>(
+        prevNodes: prevBlocks,
+        nextNodes: nextBlocks,
+        matchPrevForNext: matchPrevForNext,
+        prevUsed: prevUsed,
+        telemetry: telemetry,
+      );
+  final int prefixLen = window.prefixLen;
+  final int prevEnd = window.prevEnd;
+  final int nextEnd = window.nextEnd;
 
-  // 2. Suffix match.
-  int prevEnd = prevLen - 1;
-  int nextEnd = nextLen - 1;
-  while (prevEnd >= prefixLen &&
-      nextEnd >= prefixLen &&
-      blockContentEquals(prevBlocks[prevEnd], nextBlocks[nextEnd])) {
-    matchPrevForNext[nextEnd] = prevEnd;
-    prevUsed[prevEnd] = 1;
-    prevEnd--;
-    nextEnd--;
-  }
-
-  // 3. Middle structural hash match.
-  if (prefixLen <= prevEnd && prefixLen <= nextEnd) {
-    final Map<int, List<int>> buckets = <int, List<int>>{};
-    for (int p = prefixLen; p <= prevEnd; p++) {
-      final int h = prevBlocks[p].contentHash;
-      (buckets[h] ??= <int>[]).add(p);
-    }
-    for (int n = prefixLen; n <= nextEnd; n++) {
-      final MarkdownBlockNode candidate = nextBlocks[n];
-      final List<int>? bucket = buckets[candidate.contentHash];
-      if (bucket == null) {
-        continue;
-      }
-      for (int k = 0; k < bucket.length; k++) {
-        final int p = bucket[k];
-        if (prevUsed[p] == 0 && blockContentEquals(prevBlocks[p], candidate)) {
-          matchPrevForNext[n] = p;
-          prevUsed[p] = 1;
-          break;
-        }
-      }
-    }
-  }
-
-  // 4. Reconcile ListItemNodes across unmatched ListNodes in the middle window
-  //    (and FootnoteDefinitionNodes if an unmatched FootnoteSectionNode remains).
+  // 4a. Plan ListItemNode and FootnoteSectionNode reconciliation in the middle window.
   final Map<int, _PendingListReconcile> listPlans =
       <int, _PendingListReconcile>{};
   _PendingFootnoteSectionReconcile? footnoteSectionPlan;
@@ -115,6 +293,7 @@ MarkdownDocument reconcileBlockIds(
         prevListIndices: prevListIndices,
         nextListIndices: nextListIndices,
         plansOut: listPlans,
+        telemetry: telemetry,
       );
     }
 
@@ -123,11 +302,23 @@ MarkdownDocument reconcileBlockIds(
         prevBlocks[prevFnSecIdx] as FootnoteSectionNode,
         nextBlocks[nextFnSecIdx] as FootnoteSectionNode,
         nextFnSecIdx,
+        telemetry,
       );
     }
   }
 
-  // 5. Reserve all preserved blockIds from previous before assigning unmatched IDs.
+  // 4b. Plan uncited document.footnotes reconciliation BEFORE reserving IDs.
+  final _PendingDocumentFootnotesPlan? docFootnotesPlan =
+      nextFootnotes.isNotEmpty
+      ? _planDocumentFootnotes(
+          prevFootnotes,
+          nextFootnotes,
+          nextBlocks,
+          telemetry,
+        )
+      : null;
+
+  // 5. Reserve every preserved blockId (including uncited footnotes) before allocating.
   final Set<String> reservedIds = <String>{};
   int maxGen = _maxGeneration(previous, next);
 
@@ -204,23 +395,17 @@ MarkdownDocument reconcileBlockIds(
     plan.reservePreservedIds(collectPreservedIds, reservedIds);
   }
   if (footnoteSectionPlan != null) {
-    reservedIds.add(footnoteSectionPlan.prevSection.blockId);
-    for (final FootnoteDefinitionNode? matchedDef
-        in footnoteSectionPlan.matchedPrevDefs) {
-      if (matchedDef != null) {
-        collectPreservedIds(matchedDef);
-      }
-    }
+    footnoteSectionPlan.reservePreservedIds(collectPreservedIds, reservedIds);
+  }
+  if (docFootnotesPlan != null) {
+    docFootnotesPlan.reservePreservedIds(collectPreservedIds, reservedIds);
   }
 
   final int nextIdGen = maxGen + 1;
   int freshCounter = 0;
   bool allocatedFreshId = false;
 
-  String allocateUnmatchedId(String candidate) {
-    if (reservedIds.add(candidate)) {
-      return candidate;
-    }
+  String allocateFreshId(String _) {
     allocatedFreshId = true;
     while (true) {
       final String fresh = 'inc$nextIdGen-${freshCounter++}';
@@ -239,12 +424,12 @@ MarkdownDocument reconcileBlockIds(
     if (p >= 0) {
       resolved = rebindMatchedBlock(prevBlocks[p], nextBlock);
     } else if (listPlans.containsKey(n)) {
-      resolved = listPlans[n]!.materialize(allocateUnmatchedId);
+      resolved = listPlans[n]!.materialize(allocateFreshId);
     } else if (footnoteSectionPlan != null &&
         footnoteSectionPlan.nextIndex == n) {
-      resolved = footnoteSectionPlan.materialize(allocateUnmatchedId);
+      resolved = footnoteSectionPlan.materialize(allocateFreshId);
     } else {
-      resolved = rebindBlockIdsWithAllocator(nextBlock, allocateUnmatchedId);
+      resolved = rebindBlockIdsWithAllocator(nextBlock, allocateFreshId);
     }
     if (!identical(resolved, nextBlock)) {
       outBlocks ??= List<MarkdownBlockNode>.of(nextBlocks);
@@ -256,17 +441,9 @@ MarkdownDocument reconcileBlockIds(
       ? nextBlocks
       : freezeFreshList(outBlocks);
 
-  // 7. Reconcile document.footnotes if present so cited FootnoteDefinitionNodes
-  //    stay aligned with FootnoteSectionNode.definitions.
-  List<FootnoteDefinitionNode>? finalFootnotes;
-  if (next.footnotes.isNotEmpty && previous.footnotes.isNotEmpty) {
-    finalFootnotes = _reconcileDocumentFootnotes(
-      previous.footnotes,
-      next.footnotes,
-      finalBlocks,
-      allocateUnmatchedId,
-    );
-  }
+  // 7. Materialize document.footnotes aligned with FootnoteSectionNode and reserved uncited IDs.
+  final List<FootnoteDefinitionNode>? finalFootnotes = docFootnotesPlan
+      ?.materialize(finalBlocks, allocateFreshId);
 
   final int? prevGen = cachedIdGeneration(previous);
   final int? nextDocGen = cachedIdGeneration(next);
@@ -288,227 +465,752 @@ void _planUnmatchedListReconciliation({
   required List<int> prevListIndices,
   required List<int> nextListIndices,
   required Map<int, _PendingListReconcile> plansOut,
+  required ReconcileTelemetry? telemetry,
 }) {
-  final Uint8List prevListPaired = Uint8List(prevListIndices.length);
-  final Int32List pairedPrevSlotForNextSlot = Int32List(nextListIndices.length)
-    ..fillRange(0, nextListIndices.length, -1);
+  final int prevCount = prevListIndices.length;
+  final int nextCount = nextListIndices.length;
 
-  // Pass A: pair lists sharing at least one ListItemNode by content.
-  for (int ni = 0; ni < nextListIndices.length; ni++) {
-    final ListNode nextList = nextBlocks[nextListIndices[ni]] as ListNode;
-    final List<ListItemNode> nextItems = rawListItems(nextList);
+  final List<ListNode> prevLists = List<ListNode>.generate(
+    prevCount,
+    (int pi) => prevBlocks[prevListIndices[pi]] as ListNode,
+    growable: false,
+  );
+  final List<ListNode> nextLists = List<ListNode>.generate(
+    nextCount,
+    (int ni) => nextBlocks[nextListIndices[ni]] as ListNode,
+    growable: false,
+  );
+
+  final List<List<ListItemNode>> prevItemsBySlot =
+      List<List<ListItemNode>>.generate(
+        prevCount,
+        (int pi) => prevLists[pi].items,
+        growable: false,
+      );
+  final List<List<ListItemNode>> nextItemsBySlot =
+      List<List<ListItemNode>>.generate(
+        nextCount,
+        (int ni) => nextLists[ni].items,
+        growable: false,
+      );
+
+  final List<Uint8List> prevItemUsedBySlot = List<Uint8List>.generate(
+    prevCount,
+    (int pi) => Uint8List(prevItemsBySlot[pi].length),
+    growable: false,
+  );
+
+  // Build one item-hash bucket map per previous list, plus a single inverted
+  // hash -> prevListSlot index across all previous lists.
+  final List<Map<int, _IndexBucket>> prevItemBucketsBySlot =
+      List<Map<int, _IndexBucket>>.generate(prevCount, (int pi) {
+        final List<ListItemNode> items = prevItemsBySlot[pi];
+        return items.isEmpty
+            ? const <int, _IndexBucket>{}
+            : _buildIndexBuckets(items, 0, items.length - 1);
+      }, growable: false);
+
+  final Map<int, _IndexBucket> itemHashToListSlots = <int, _IndexBucket>{};
+  for (int pi = 0; pi < prevCount; pi++) {
+    for (final int h in prevItemBucketsBySlot[pi].keys) {
+      (itemHashToListSlots[h] ??= _IndexBucket()).indices.add(pi);
+    }
+  }
+
+  final Uint8List prevListPaired = Uint8List(prevCount);
+  final Int32List pairedPrevForNext = Int32List(nextCount)
+    ..fillRange(0, nextCount, -1);
+
+  // Pass 1: Pair ListNodes that share at least one exact ListItemNode (same ordered kind).
+  final Int32List sharedCounts = Int32List(prevCount);
+  final List<int> touchedSlots = <int>[];
+  for (int ni = 0; ni < nextCount; ni++) {
+    final ListNode nextList = nextLists[ni];
+    final List<ListItemNode> nextItems = nextItemsBySlot[ni];
     if (nextItems.isEmpty) {
       continue;
     }
-    for (int pi = 0; pi < prevListIndices.length; pi++) {
-      if (prevListPaired[pi] != 0) {
+    int overflowSlot = -1;
+    for (int j = 0; j < nextItems.length; j++) {
+      final ListItemNode item = nextItems[j];
+      final int h = item.contentHash;
+      final _IndexBucket? slotBucket = itemHashToListSlots[h];
+      if (slotBucket == null) {
         continue;
       }
-      final ListNode prevList = prevBlocks[prevListIndices[pi]] as ListNode;
-      if (_listsShareAnyItem(rawListItems(prevList), nextItems)) {
-        pairedPrevSlotForNextSlot[ni] = pi;
-        prevListPaired[pi] = 1;
-        break;
+      final List<int> slots = slotBucket.indices;
+      if (slots.length <= _maxCandidateFanout) {
+        for (int k = 0; k < slots.length; k++) {
+          final int pi = slots[k];
+          if (prevListPaired[pi] != 0 ||
+              prevLists[pi].ordered != nextList.ordered) {
+            continue;
+          }
+          final _IndexBucket itemBucket = prevItemBucketsBySlot[pi][h]!;
+          if (_bucketContainsEqualItem(
+            itemBucket,
+            prevItemsBySlot[pi],
+            item,
+            telemetry,
+          )) {
+            if (sharedCounts[pi] == 0) {
+              touchedSlots.add(pi);
+            }
+            sharedCounts[pi]++;
+          }
+        }
+      } else if (overflowSlot < 0) {
+        while (slotBucket.cursor < slots.length &&
+            prevListPaired[slots[slotBucket.cursor]] != 0) {
+          slotBucket.cursor++;
+        }
+        int probes = 0;
+        for (
+          int k = slotBucket.cursor;
+          k < slots.length && probes < _maxCollisionProbes;
+          k++
+        ) {
+          final int pi = slots[k];
+          if (prevListPaired[pi] != 0 ||
+              prevLists[pi].ordered != nextList.ordered) {
+            continue;
+          }
+          probes++;
+          final _IndexBucket itemBucket = prevItemBucketsBySlot[pi][h]!;
+          if (_bucketContainsEqualItem(
+            itemBucket,
+            prevItemsBySlot[pi],
+            item,
+            telemetry,
+          )) {
+            overflowSlot = pi;
+            break;
+          }
+        }
       }
+    }
+
+    int bestPi = -1;
+    int bestCount = 0;
+    for (int t = 0; t < touchedSlots.length; t++) {
+      final int pi = touchedSlots[t];
+      final int count = sharedCounts[pi];
+      if (count > bestCount || (count == bestCount && pi < bestPi)) {
+        bestCount = count;
+        bestPi = pi;
+      }
+      sharedCounts[pi] = 0;
+    }
+    touchedSlots.clear();
+    if (bestPi < 0) {
+      bestPi = overflowSlot;
+    }
+    if (bestPi >= 0) {
+      pairedPrevForNext[ni] = bestPi;
+      prevListPaired[bestPi] = 1;
     }
   }
 
-  // Pass B: pair remaining lists of the same ordered/bullet kind in order.
-  for (int ni = 0; ni < nextListIndices.length; ni++) {
-    if (pairedPrevSlotForNextSlot[ni] >= 0) {
+  final List<List<ListItemNode?>> matchedPrevItemsBySlot =
+      List<List<ListItemNode?>>.generate(
+        nextCount,
+        (int ni) => List<ListItemNode?>.filled(
+          nextItemsBySlot[ni].length,
+          null,
+          growable: false,
+        ),
+        growable: false,
+      );
+  final List<Map<int, _PendingItemNestedReconcile>> nestedPlansBySlot =
+      List<Map<int, _PendingItemNestedReconcile>>.generate(
+        nextCount,
+        (_) => <int, _PendingItemNestedReconcile>{},
+        growable: false,
+      );
+
+  // Pass 2a: Exact prefix, suffix, and cursor-bucket item match within paired lists.
+  for (int ni = 0; ni < nextCount; ni++) {
+    final int pi = pairedPrevForNext[ni];
+    if (pi < 0) {
       continue;
     }
-    final ListNode nextList = nextBlocks[nextListIndices[ni]] as ListNode;
-    for (int pi = 0; pi < prevListIndices.length; pi++) {
-      if (prevListPaired[pi] != 0) {
-        continue;
-      }
-      final ListNode prevList = prevBlocks[prevListIndices[pi]] as ListNode;
-      if (prevList.ordered == nextList.ordered) {
-        pairedPrevSlotForNextSlot[ni] = pi;
-        prevListPaired[pi] = 1;
-        break;
+    final List<ListItemNode> prevItems = prevItemsBySlot[pi];
+    final List<ListItemNode> nextItems = nextItemsBySlot[ni];
+    final Int32List itemMatches = Int32List(nextItems.length)
+      ..fillRange(0, nextItems.length, -1);
+    _matchPrefixSuffixHash<ListItemNode>(
+      prevNodes: prevItems,
+      nextNodes: nextItems,
+      matchPrevForNext: itemMatches,
+      prevUsed: prevItemUsedBySlot[pi],
+      prebuiltPrevBuckets: prevItemBucketsBySlot[pi],
+      telemetry: telemetry,
+    );
+    final List<ListItemNode?> matchedOut = matchedPrevItemsBySlot[ni];
+    for (int n = 0; n < nextItems.length; n++) {
+      final int p = itemMatches[n];
+      if (p >= 0) {
+        matchedOut[n] = prevItems[p];
       }
     }
   }
 
-  final List<Uint8List> prevItemUsedByListSlot = <Uint8List>[
-    for (int pi = 0; pi < prevListIndices.length; pi++)
-      Uint8List(
-        rawListItems(prevBlocks[prevListIndices[pi]] as ListNode).length,
-      ),
-  ];
-
-  // Primary prefix/suffix/hash item match within each paired list.
-  final List<_PendingListReconcile> createdPlans = <_PendingListReconcile>[];
-  for (int ni = 0; ni < nextListIndices.length; ni++) {
-    final int nBlockIdx = nextListIndices[ni];
-    final ListNode nextList = nextBlocks[nBlockIdx] as ListNode;
-    final int pi = pairedPrevSlotForNextSlot[ni];
-    final ListNode? pairedPrev = pi >= 0
-        ? prevBlocks[prevListIndices[pi]] as ListNode
-        : null;
-    final _PendingListReconcile plan = _buildListReconcilePlan(
-      pairedPrev: pairedPrev,
-      prevItemUsed: pi >= 0 ? prevItemUsedByListSlot[pi] : null,
-      nextList: nextList,
-    );
-    plansOut[nBlockIdx] = plan;
-    createdPlans.add(plan);
-  }
-
-  // Leftover pool across split/merged lists in the middle window.
-  Map<int, List<ListItemNode>>? leftoverItemBuckets;
-  for (int pi = 0; pi < prevListIndices.length; pi++) {
-    final List<ListItemNode> pItems = rawListItems(
-      prevBlocks[prevListIndices[pi]] as ListNode,
-    );
-    final Uint8List used = prevItemUsedByListSlot[pi];
-    for (int k = 0; k < pItems.length; k++) {
-      if (used[k] == 0) {
-        leftoverItemBuckets ??= <int, List<ListItemNode>>{};
-        (leftoverItemBuckets[pItems[k].contentHash] ??= <ListItemNode>[]).add(
-          pItems[k],
+  // Pass 2b: Exact leftover item pool across split or merged lists BEFORE partial item pairing.
+  Map<int, _PoolBucket>? leftoverPool;
+  for (int pi = 0; pi < prevCount; pi++) {
+    final List<ListItemNode> pItems = prevItemsBySlot[pi];
+    final Uint8List used = prevItemUsedBySlot[pi];
+    for (int p = 0; p < pItems.length; p++) {
+      if (used[p] == 0) {
+        leftoverPool ??= <int, _PoolBucket>{};
+        (leftoverPool[pItems[p].contentHash] ??= _PoolBucket()).entries.add(
+          _PoolItemRef(pi, p),
         );
       }
     }
   }
 
-  if (leftoverItemBuckets != null) {
-    for (final _PendingListReconcile plan in createdPlans) {
-      plan.matchRemainingFromPool(leftoverItemBuckets);
-    }
-  }
-}
-
-bool _listsShareAnyItem(
-  List<ListItemNode> prevItems,
-  List<ListItemNode> nextItems,
-) {
-  if (prevItems.isEmpty || nextItems.isEmpty) {
-    return false;
-  }
-  final Map<int, List<ListItemNode>> byHash = <int, List<ListItemNode>>{};
-  for (int i = 0; i < prevItems.length; i++) {
-    final ListItemNode p = prevItems[i];
-    (byHash[p.contentHash] ??= <ListItemNode>[]).add(p);
-  }
-  for (int j = 0; j < nextItems.length; j++) {
-    final ListItemNode n = nextItems[j];
-    final List<ListItemNode>? bucket = byHash[n.contentHash];
-    if (bucket != null) {
-      for (int k = 0; k < bucket.length; k++) {
-        if (blockContentEquals(bucket[k], n)) {
-          return true;
+  if (leftoverPool != null) {
+    for (int ni = 0; ni < nextCount; ni++) {
+      final List<ListItemNode> nextItems = nextItemsBySlot[ni];
+      final List<ListItemNode?> matchedOut = matchedPrevItemsBySlot[ni];
+      for (int n = 0; n < nextItems.length; n++) {
+        if (matchedOut[n] != null) {
+          continue;
         }
-      }
-    }
-  }
-  return false;
-}
-
-_PendingListReconcile _buildListReconcilePlan({
-  required ListNode? pairedPrev,
-  required Uint8List? prevItemUsed,
-  required ListNode nextList,
-}) {
-  final List<ListItemNode> nextItems = nextList.items;
-  final List<ListItemNode?> matchedPrevItems = List<ListItemNode?>.filled(
-    nextItems.length,
-    null,
-    growable: false,
-  );
-  final Map<int, _PendingItemNestedReconcile> nestedPlans =
-      <int, _PendingItemNestedReconcile>{};
-
-  if (pairedPrev != null && prevItemUsed != null) {
-    final List<ListItemNode> prevItems = pairedPrev.items;
-    final int pLen = prevItems.length;
-    final int nLen = nextItems.length;
-
-    int prefix = 0;
-    final int minLen = pLen < nLen ? pLen : nLen;
-    while (prefix < minLen &&
-        blockContentEquals(prevItems[prefix], nextItems[prefix])) {
-      matchedPrevItems[prefix] = prevItems[prefix];
-      prevItemUsed[prefix] = 1;
-      prefix++;
-    }
-
-    int pEnd = pLen - 1;
-    int nEnd = nLen - 1;
-    while (pEnd >= prefix &&
-        nEnd >= prefix &&
-        blockContentEquals(prevItems[pEnd], nextItems[nEnd])) {
-      matchedPrevItems[nEnd] = prevItems[pEnd];
-      prevItemUsed[pEnd] = 1;
-      pEnd--;
-      nEnd--;
-    }
-
-    if (prefix <= pEnd && prefix <= nEnd) {
-      final Map<int, List<int>> buckets = <int, List<int>>{};
-      for (int p = prefix; p <= pEnd; p++) {
-        (buckets[prevItems[p].contentHash] ??= <int>[]).add(p);
-      }
-      for (int n = prefix; n <= nEnd; n++) {
         final ListItemNode candidate = nextItems[n];
-        final List<int>? bucket = buckets[candidate.contentHash];
+        final _PoolBucket? bucket = leftoverPool[candidate.contentHash];
         if (bucket == null) {
           continue;
         }
-        for (int k = 0; k < bucket.length; k++) {
-          final int p = bucket[k];
-          if (prevItemUsed[p] == 0 &&
-              blockContentEquals(prevItems[p], candidate)) {
-            matchedPrevItems[n] = prevItems[p];
-            prevItemUsed[p] = 1;
+        final _PoolItemRef? hit = _takeFromPoolBucket(
+          bucket,
+          prevItemsBySlot,
+          prevItemUsedBySlot,
+          candidate,
+          telemetry,
+        );
+        if (hit != null) {
+          matchedOut[n] = prevItemsBySlot[hit.listSlot][hit.itemIndex];
+        }
+      }
+    }
+  }
+
+  // Pass 3: Pair remaining unmatched ListItemNodes only when at least half of
+  // their child blocks match by contentHash (>= 50% content evidence).
+  // 3a: Within already-paired lists first.
+  for (int ni = 0; ni < nextCount; ni++) {
+    final int pi = pairedPrevForNext[ni];
+    if (pi < 0) {
+      continue;
+    }
+    _pairPartialItemsInPairedList(
+      prevItems: prevItemsBySlot[pi],
+      prevUsed: prevItemUsedBySlot[pi],
+      nextItems: nextItemsBySlot[ni],
+      matchedPrevItems: matchedPrevItemsBySlot[ni],
+      nestedPlansOut: nestedPlansBySlot[ni],
+      telemetry: telemetry,
+    );
+  }
+
+  // 3b: Across remaining unused items in all lists (handles inserted lists
+  // beside partially-edited lists and split lists with edited items).
+  _pairPartialItemsAcrossLists(
+    prevLists: prevLists,
+    nextLists: nextLists,
+    prevItemsBySlot: prevItemsBySlot,
+    prevItemUsedBySlot: prevItemUsedBySlot,
+    nextItemsBySlot: nextItemsBySlot,
+    matchedPrevItemsBySlot: matchedPrevItemsBySlot,
+    nestedPlansBySlot: nestedPlansBySlot,
+    pairedPrevForNext: pairedPrevForNext,
+    prevListPaired: prevListPaired,
+    telemetry: telemetry,
+  );
+
+  for (int ni = 0; ni < nextCount; ni++) {
+    final int pi = pairedPrevForNext[ni];
+    plansOut[nextListIndices[ni]] = _PendingListReconcile(
+      pairedPrevList: pi >= 0 ? prevLists[pi] : null,
+      nextList: nextLists[ni],
+      matchedPrevItems: matchedPrevItemsBySlot[ni],
+      nestedItemPlans: nestedPlansBySlot[ni],
+    );
+  }
+}
+
+_PoolItemRef? _takeFromPoolBucket(
+  _PoolBucket bucket,
+  List<List<ListItemNode>> prevItemsBySlot,
+  List<Uint8List> prevItemUsedBySlot,
+  ListItemNode candidate,
+  ReconcileTelemetry? telemetry,
+) {
+  final List<_PoolItemRef> entries = bucket.entries;
+  final int len = entries.length;
+  while (bucket.cursor < len) {
+    final _PoolItemRef ref = entries[bucket.cursor];
+    if (prevItemUsedBySlot[ref.listSlot][ref.itemIndex] == 0) {
+      break;
+    }
+    bucket.cursor++;
+  }
+  if (bucket.cursor >= len) {
+    return null;
+  }
+  final _PoolItemRef first = entries[bucket.cursor];
+  if (telemetry != null) {
+    telemetry.bucketProbes++;
+  }
+  if (_compareBlocks(
+    prevItemsBySlot[first.listSlot][first.itemIndex],
+    candidate,
+    telemetry,
+  )) {
+    prevItemUsedBySlot[first.listSlot][first.itemIndex] = 1;
+    bucket.cursor++;
+    return first;
+  }
+  int probes = 0;
+  for (
+    int k = bucket.cursor + 1;
+    k < len && probes < _maxCollisionProbes;
+    k++
+  ) {
+    final _PoolItemRef ref = entries[k];
+    if (prevItemUsedBySlot[ref.listSlot][ref.itemIndex] != 0) {
+      continue;
+    }
+    probes++;
+    if (telemetry != null) {
+      telemetry.bucketProbes++;
+    }
+    if (_compareBlocks(
+      prevItemsBySlot[ref.listSlot][ref.itemIndex],
+      candidate,
+      telemetry,
+    )) {
+      prevItemUsedBySlot[ref.listSlot][ref.itemIndex] = 1;
+      return ref;
+    }
+  }
+  return null;
+}
+
+void _collectItemEvidenceHashes(ListItemNode item, List<int> hashesOut) {
+  final List<MarkdownBlockNode> children = rawListItemChildren(item);
+  for (int i = 0; i < children.length; i++) {
+    final MarkdownBlockNode child = children[i];
+    hashesOut.add(child.contentHash);
+    if (child is ListNode) {
+      final List<ListItemNode> subItems = rawListItems(child);
+      for (int j = 0; j < subItems.length; j++) {
+        hashesOut.add(subItems[j].contentHash);
+      }
+    }
+  }
+}
+
+void _indexItemEvidence(
+  ListItemNode item,
+  int refIndex,
+  Map<int, _IndexBucket> indexOut,
+  List<int> scratchHashes,
+) {
+  scratchHashes.clear();
+  _collectItemEvidenceHashes(item, scratchHashes);
+  for (int i = 0; i < scratchHashes.length; i++) {
+    final int h = scratchHashes[i];
+    final _IndexBucket bucket = indexOut[h] ??= _IndexBucket();
+    if (bucket.indices.isEmpty || bucket.indices.last != refIndex) {
+      bucket.indices.add(refIndex);
+    }
+  }
+}
+
+int _countSharedExactBlocks<T extends MarkdownBlockNode>(
+  List<T> a,
+  List<T> b,
+  Uint8List? aUsedOut,
+  Uint8List? bUsedOut,
+  ReconcileTelemetry? telemetry,
+) {
+  if (a.isEmpty || b.isEmpty) {
+    return 0;
+  }
+  final Uint8List aUsed = aUsedOut ?? Uint8List(a.length);
+  int shared = 0;
+  if (a.length <= 4 && b.length <= 4) {
+    for (int j = 0; j < b.length; j++) {
+      final T nb = b[j];
+      final int nh = nb.contentHash;
+      for (int i = 0; i < a.length; i++) {
+        if (aUsed[i] == 0 && a[i].contentHash == nh) {
+          if (telemetry != null) {
+            telemetry.bucketProbes++;
+          }
+          if (_compareBlocks(a[i], nb, telemetry)) {
+            aUsed[i] = 1;
+            if (bUsedOut != null) {
+              bUsedOut[j] = 1;
+            }
+            shared++;
             break;
           }
         }
       }
+    }
+    return shared;
+  }
 
-      // Pair remaining unmatched items that both contain nested ListNodes.
-      final List<int> unmatchedPrevItems = <int>[
-        for (int p = prefix; p <= pEnd; p++)
-          if (prevItemUsed[p] == 0 && _itemHasNestedList(prevItems[p])) p,
-      ];
-      int upCursor = 0;
-      for (
-        int n = prefix;
-        n <= nEnd && upCursor < unmatchedPrevItems.length;
-        n++
-      ) {
-        if (matchedPrevItems[n] == null && _itemHasNestedList(nextItems[n])) {
-          final int p = unmatchedPrevItems[upCursor++];
-          prevItemUsed[p] = 1;
-          nestedPlans[n] = _buildNestedItemPlan(prevItems[p], nextItems[n]);
+  final Map<int, _IndexBucket> buckets = _buildIndexBuckets(a, 0, a.length - 1);
+  for (int j = 0; j < b.length; j++) {
+    final _IndexBucket? bucket = buckets[b[j].contentHash];
+    if (bucket == null) {
+      continue;
+    }
+    final int p = _takeFromIndexBucket(bucket, a, aUsed, b[j], telemetry);
+    if (p >= 0) {
+      if (bUsedOut != null) {
+        bUsedOut[j] = 1;
+      }
+      shared++;
+    }
+  }
+  return shared;
+}
+
+/// Counts shared child blocks between [prevItem] and [nextItem]. A nested
+/// [ListNode] child counts as shared when it has the same `ordered` kind and
+/// shares at least half of its own items.
+int _sharedItemChildCount(
+  ListItemNode prevItem,
+  ListItemNode nextItem,
+  ReconcileTelemetry? telemetry,
+) {
+  final List<MarkdownBlockNode> prevChildren = rawListItemChildren(prevItem);
+  final List<MarkdownBlockNode> nextChildren = rawListItemChildren(nextItem);
+  if (prevChildren.isEmpty || nextChildren.isEmpty) {
+    return 0;
+  }
+  final Uint8List prevUsed = Uint8List(prevChildren.length);
+  final Uint8List nextUsed = Uint8List(nextChildren.length);
+  int shared = _countSharedExactBlocks<MarkdownBlockNode>(
+    prevChildren,
+    nextChildren,
+    prevUsed,
+    nextUsed,
+    telemetry,
+  );
+
+  for (int n = 0; n < nextChildren.length; n++) {
+    if (nextUsed[n] != 0) {
+      continue;
+    }
+    final MarkdownBlockNode nc = nextChildren[n];
+    if (nc is! ListNode) {
+      continue;
+    }
+    final List<ListItemNode> nSub = rawListItems(nc);
+    if (nSub.isEmpty) {
+      continue;
+    }
+    for (int p = 0; p < prevChildren.length; p++) {
+      if (prevUsed[p] != 0) {
+        continue;
+      }
+      final MarkdownBlockNode pc = prevChildren[p];
+      if (pc is! ListNode || pc.ordered != nc.ordered) {
+        continue;
+      }
+      final List<ListItemNode> pSub = rawListItems(pc);
+      final int maxSub = pSub.length > nSub.length ? pSub.length : nSub.length;
+      if (maxSub == 0) {
+        continue;
+      }
+      final int sharedSub = _countSharedExactBlocks<ListItemNode>(
+        pSub,
+        nSub,
+        null,
+        null,
+        telemetry,
+      );
+      if (sharedSub > 0 && sharedSub * 2 >= maxSub) {
+        prevUsed[p] = 1;
+        nextUsed[n] = 1;
+        shared++;
+        break;
+      }
+    }
+  }
+  return shared;
+}
+
+bool _meetsChildShareThreshold(
+  ListItemNode prevItem,
+  ListItemNode nextItem,
+  int sharedChildren,
+) {
+  if (sharedChildren <= 0) {
+    return false;
+  }
+  final int pLen = rawListItemChildren(prevItem).length;
+  final int nLen = rawListItemChildren(nextItem).length;
+  final int maxLen = pLen > nLen ? pLen : nLen;
+  return sharedChildren * 2 >= maxLen;
+}
+
+void _pairPartialItemsInPairedList({
+  required List<ListItemNode> prevItems,
+  required Uint8List prevUsed,
+  required List<ListItemNode> nextItems,
+  required List<ListItemNode?> matchedPrevItems,
+  required Map<int, _PendingItemNestedReconcile> nestedPlansOut,
+  required ReconcileTelemetry? telemetry,
+}) {
+  final List<int> unusedPrev = <int>[
+    for (int p = 0; p < prevItems.length; p++)
+      if (prevUsed[p] == 0) p,
+  ];
+  if (unusedPrev.isEmpty) {
+    return;
+  }
+  bool hasUnmatchedNext = false;
+  for (int n = 0; n < nextItems.length; n++) {
+    if (matchedPrevItems[n] == null && !nestedPlansOut.containsKey(n)) {
+      hasUnmatchedNext = true;
+      break;
+    }
+  }
+  if (!hasUnmatchedNext) {
+    return;
+  }
+
+  final Map<int, _IndexBucket> evidenceIndex = <int, _IndexBucket>{};
+  final List<int> scratchHashes = <int>[];
+  for (int r = 0; r < unusedPrev.length; r++) {
+    _indexItemEvidence(
+      prevItems[unusedPrev[r]],
+      r,
+      evidenceIndex,
+      scratchHashes,
+    );
+  }
+
+  final Uint8List refUsed = Uint8List(unusedPrev.length);
+  final Uint8List candidateSeen = Uint8List(unusedPrev.length);
+  final List<int> candidates = <int>[];
+
+  for (int n = 0; n < nextItems.length; n++) {
+    if (matchedPrevItems[n] != null || nestedPlansOut.containsKey(n)) {
+      continue;
+    }
+    final ListItemNode nextItem = nextItems[n];
+    scratchHashes.clear();
+    _collectItemEvidenceHashes(nextItem, scratchHashes);
+    for (int i = 0; i < scratchHashes.length; i++) {
+      final _IndexBucket? bucket = evidenceIndex[scratchHashes[i]];
+      if (bucket == null) {
+        continue;
+      }
+      final List<int> refs = bucket.indices;
+      if (refs.length <= _maxCollisionProbes) {
+        for (int k = 0; k < refs.length; k++) {
+          final int r = refs[k];
+          if (refUsed[r] == 0 && candidateSeen[r] == 0) {
+            candidateSeen[r] = 1;
+            candidates.add(r);
+          }
+        }
+      } else {
+        while (bucket.cursor < refs.length &&
+            refUsed[refs[bucket.cursor]] != 0) {
+          bucket.cursor++;
+        }
+        if (bucket.cursor < refs.length) {
+          final int r = refs[bucket.cursor++];
+          if (candidateSeen[r] == 0) {
+            candidateSeen[r] = 1;
+            candidates.add(r);
+          }
+        }
+      }
+    }
+
+    int bestRef = -1;
+    int bestShared = 0;
+    for (int c = 0; c < candidates.length; c++) {
+      final int r = candidates[c];
+      candidateSeen[r] = 0;
+      if (telemetry != null) {
+        telemetry.bucketProbes++;
+      }
+      final ListItemNode prevItem = prevItems[unusedPrev[r]];
+      final int shared = _sharedItemChildCount(prevItem, nextItem, telemetry);
+      if (_meetsChildShareThreshold(prevItem, nextItem, shared) &&
+          (shared > bestShared || (shared == bestShared && r < bestRef))) {
+        bestShared = shared;
+        bestRef = r;
+      }
+    }
+    candidates.clear();
+
+    if (bestRef >= 0) {
+      final int p = unusedPrev[bestRef];
+      refUsed[bestRef] = 1;
+      prevUsed[p] = 1;
+      nestedPlansOut[n] = _buildNestedItemPlan(
+        prevItems[p],
+        nextItem,
+        telemetry,
+      );
+    }
+  }
+}
+
+void _pairPartialItemsAcrossLists({
+  required List<ListNode> prevLists,
+  required List<ListNode> nextLists,
+  required List<List<ListItemNode>> prevItemsBySlot,
+  required List<Uint8List> prevItemUsedBySlot,
+  required List<List<ListItemNode>> nextItemsBySlot,
+  required List<List<ListItemNode?>> matchedPrevItemsBySlot,
+  required List<Map<int, _PendingItemNestedReconcile>> nestedPlansBySlot,
+  required Int32List pairedPrevForNext,
+  required Uint8List prevListPaired,
+  required ReconcileTelemetry? telemetry,
+}) {
+  final List<_PoolItemRef> remainingRefs = <_PoolItemRef>[];
+  for (int pi = 0; pi < prevLists.length; pi++) {
+    final List<ListItemNode> items = prevItemsBySlot[pi];
+    final Uint8List used = prevItemUsedBySlot[pi];
+    for (int p = 0; p < items.length; p++) {
+      if (used[p] == 0) {
+        remainingRefs.add(_PoolItemRef(pi, p));
+      }
+    }
+  }
+  if (remainingRefs.isEmpty) {
+    return;
+  }
+
+  bool anyUnmatchedNext = false;
+  for (int ni = 0; ni < nextLists.length && !anyUnmatchedNext; ni++) {
+    final List<ListItemNode?> matched = matchedPrevItemsBySlot[ni];
+    final Map<int, _PendingItemNestedReconcile> nested = nestedPlansBySlot[ni];
+    for (int n = 0; n < matched.length; n++) {
+      if (matched[n] == null && !nested.containsKey(n)) {
+        anyUnmatchedNext = true;
+        break;
+      }
+    }
+  }
+  if (!anyUnmatchedNext) {
+    return;
+  }
+
+  final Map<int, _IndexBucket> evidenceIndex = <int, _IndexBucket>{};
+  final List<int> scratchHashes = <int>[];
+  for (int r = 0; r < remainingRefs.length; r++) {
+    final _PoolItemRef ref = remainingRefs[r];
+    _indexItemEvidence(
+      prevItemsBySlot[ref.listSlot][ref.itemIndex],
+      r,
+      evidenceIndex,
+      scratchHashes,
+    );
+  }
+
+  final Uint8List refUsed = Uint8List(remainingRefs.length);
+  final Uint8List candidateSeen = Uint8List(remainingRefs.length);
+  final List<int> candidates = <int>[];
+
+  for (int ni = 0; ni < nextLists.length; ni++) {
+    final List<ListItemNode> nextItems = nextItemsBySlot[ni];
+    final List<ListItemNode?> matched = matchedPrevItemsBySlot[ni];
+    final Map<int, _PendingItemNestedReconcile> nested = nestedPlansBySlot[ni];
+    for (int n = 0; n < nextItems.length; n++) {
+      if (matched[n] != null || nested.containsKey(n)) {
+        continue;
+      }
+      final ListItemNode nextItem = nextItems[n];
+      scratchHashes.clear();
+      _collectItemEvidenceHashes(nextItem, scratchHashes);
+      for (int i = 0; i < scratchHashes.length; i++) {
+        final _IndexBucket? bucket = evidenceIndex[scratchHashes[i]];
+        if (bucket == null) {
+          continue;
+        }
+        final List<int> refs = bucket.indices;
+        if (refs.length <= _maxCollisionProbes) {
+          for (int k = 0; k < refs.length; k++) {
+            final int r = refs[k];
+            if (refUsed[r] == 0 && candidateSeen[r] == 0) {
+              candidateSeen[r] = 1;
+              candidates.add(r);
+            }
+          }
+        } else {
+          while (bucket.cursor < refs.length &&
+              refUsed[refs[bucket.cursor]] != 0) {
+            bucket.cursor++;
+          }
+          if (bucket.cursor < refs.length) {
+            final int r = refs[bucket.cursor++];
+            if (candidateSeen[r] == 0) {
+              candidateSeen[r] = 1;
+              candidates.add(r);
+            }
+          }
+        }
+      }
+
+      int bestRef = -1;
+      int bestShared = 0;
+      for (int c = 0; c < candidates.length; c++) {
+        final int r = candidates[c];
+        candidateSeen[r] = 0;
+        if (telemetry != null) {
+          telemetry.bucketProbes++;
+        }
+        final _PoolItemRef ref = remainingRefs[r];
+        final ListItemNode prevItem =
+            prevItemsBySlot[ref.listSlot][ref.itemIndex];
+        final int shared = _sharedItemChildCount(prevItem, nextItem, telemetry);
+        if (_meetsChildShareThreshold(prevItem, nextItem, shared) &&
+            (shared > bestShared || (shared == bestShared && r < bestRef))) {
+          bestShared = shared;
+          bestRef = r;
+        }
+      }
+      candidates.clear();
+
+      if (bestRef >= 0) {
+        final _PoolItemRef ref = remainingRefs[bestRef];
+        refUsed[bestRef] = 1;
+        prevItemUsedBySlot[ref.listSlot][ref.itemIndex] = 1;
+        nested[n] = _buildNestedItemPlan(
+          prevItemsBySlot[ref.listSlot][ref.itemIndex],
+          nextItem,
+          telemetry,
+        );
+        if (pairedPrevForNext[ni] < 0 &&
+            prevListPaired[ref.listSlot] == 0 &&
+            prevLists[ref.listSlot].ordered == nextLists[ni].ordered) {
+          pairedPrevForNext[ni] = ref.listSlot;
+          prevListPaired[ref.listSlot] = 1;
         }
       }
     }
   }
-
-  return _PendingListReconcile(
-    pairedPrevList: pairedPrev,
-    nextList: nextList,
-    matchedPrevItems: matchedPrevItems,
-    nestedItemPlans: nestedPlans,
-  );
-}
-
-bool _itemHasNestedList(ListItemNode item) {
-  final List<MarkdownBlockNode> children = rawListItemChildren(item);
-  for (int i = 0; i < children.length; i++) {
-    if (children[i] is ListNode) {
-      return true;
-    }
-  }
-  return false;
 }
 
 _PendingItemNestedReconcile _buildNestedItemPlan(
   ListItemNode prevItem,
   ListItemNode nextItem,
+  ReconcileTelemetry? telemetry,
 ) {
   final List<MarkdownBlockNode> prevChildren = prevItem.children;
   final List<MarkdownBlockNode> nextChildren = nextItem.children;
@@ -516,37 +1218,25 @@ _PendingItemNestedReconcile _buildNestedItemPlan(
     ..fillRange(0, nextChildren.length, -1);
   final Uint8List prevUsed = Uint8List(prevChildren.length);
 
-  int prefix = 0;
-  final int minLen = prevChildren.length < nextChildren.length
-      ? prevChildren.length
-      : nextChildren.length;
-  while (prefix < minLen &&
-      blockContentEquals(prevChildren[prefix], nextChildren[prefix])) {
-    matchPrevForNext[prefix] = prefix;
-    prevUsed[prefix] = 1;
-    prefix++;
-  }
-
-  int pEnd = prevChildren.length - 1;
-  int nEnd = nextChildren.length - 1;
-  while (pEnd >= prefix &&
-      nEnd >= prefix &&
-      blockContentEquals(prevChildren[pEnd], nextChildren[nEnd])) {
-    matchPrevForNext[nEnd] = pEnd;
-    prevUsed[pEnd] = 1;
-    pEnd--;
-    nEnd--;
-  }
+  final ({int prefixLen, int prevEnd, int nextEnd}) window =
+      _matchPrefixSuffixHash<MarkdownBlockNode>(
+        prevNodes: prevChildren,
+        nextNodes: nextChildren,
+        matchPrevForNext: matchPrevForNext,
+        prevUsed: prevUsed,
+        telemetry: telemetry,
+      );
 
   final Map<int, _PendingListReconcile> childListPlans =
       <int, _PendingListReconcile>{};
-  if (prefix <= pEnd && prefix <= nEnd) {
+  if (window.prefixLen <= window.prevEnd &&
+      window.prefixLen <= window.nextEnd) {
     final List<int> pLists = <int>[
-      for (int p = prefix; p <= pEnd; p++)
+      for (int p = window.prefixLen; p <= window.prevEnd; p++)
         if (prevUsed[p] == 0 && prevChildren[p] is ListNode) p,
     ];
     final List<int> nLists = <int>[
-      for (int n = prefix; n <= nEnd; n++)
+      for (int n = window.prefixLen; n <= window.nextEnd; n++)
         if (matchPrevForNext[n] < 0 && nextChildren[n] is ListNode) n,
     ];
     if (pLists.isNotEmpty && nLists.isNotEmpty) {
@@ -556,6 +1246,7 @@ _PendingItemNestedReconcile _buildNestedItemPlan(
         prevListIndices: pLists,
         nextListIndices: nLists,
         plansOut: childListPlans,
+        telemetry: telemetry,
       );
     }
   }
@@ -603,7 +1294,7 @@ final class _PendingItemNestedReconcile {
     }
   }
 
-  ListItemNode materialize(String Function(String) allocateUnmatchedId) {
+  ListItemNode materialize(String Function(String) allocateFreshId) {
     final List<MarkdownBlockNode> built = List<MarkdownBlockNode>.generate(
       nextChildren.length,
       (int n) {
@@ -613,12 +1304,9 @@ final class _PendingItemNestedReconcile {
         }
         final _PendingListReconcile? childPlan = childListPlans[n];
         if (childPlan != null) {
-          return childPlan.materialize(allocateUnmatchedId);
+          return childPlan.materialize(allocateFreshId);
         }
-        return rebindBlockIdsWithAllocator(
-          nextChildren[n],
-          allocateUnmatchedId,
-        );
+        return rebindBlockIdsWithAllocator(nextChildren[n], allocateFreshId);
       },
       growable: false,
     );
@@ -645,26 +1333,6 @@ final class _PendingListReconcile {
   final List<ListItemNode?> matchedPrevItems;
   final Map<int, _PendingItemNestedReconcile> nestedItemPlans;
 
-  void matchRemainingFromPool(Map<int, List<ListItemNode>> pool) {
-    final List<ListItemNode> nextItems = nextList.items;
-    for (int n = 0; n < nextItems.length; n++) {
-      if (matchedPrevItems[n] != null || nestedItemPlans.containsKey(n)) {
-        continue;
-      }
-      final ListItemNode candidate = nextItems[n];
-      final List<ListItemNode>? bucket = pool[candidate.contentHash];
-      if (bucket == null || bucket.isEmpty) {
-        continue;
-      }
-      for (int k = 0; k < bucket.length; k++) {
-        if (blockContentEquals(bucket[k], candidate)) {
-          matchedPrevItems[n] = bucket.removeAt(k);
-          break;
-        }
-      }
-    }
-  }
-
   void reservePreservedIds(
     void Function(MarkdownBlockNode) collectPreservedIds,
     Set<String> reservedIds,
@@ -683,10 +1351,10 @@ final class _PendingListReconcile {
     }
   }
 
-  ListNode materialize(String Function(String) allocateUnmatchedId) {
+  ListNode materialize(String Function(String) allocateFreshId) {
     final String listId = pairedPrevList != null
         ? pairedPrevList!.blockId
-        : allocateUnmatchedId(nextList.blockId);
+        : allocateFreshId(nextList.blockId);
     final List<ListItemNode> nextItems = nextList.items;
     final List<ListItemNode> builtItems = List<ListItemNode>.generate(
       nextItems.length,
@@ -697,11 +1365,11 @@ final class _PendingListReconcile {
         }
         final _PendingItemNestedReconcile? nested = nestedItemPlans[i];
         if (nested != null) {
-          return nested.materialize(allocateUnmatchedId);
+          return nested.materialize(allocateFreshId);
         }
         final MarkdownBlockNode rebound = rebindBlockIdsWithAllocator(
           nextItems[i],
-          allocateUnmatchedId,
+          allocateFreshId,
         );
         return rebound as ListItemNode;
       },
@@ -720,35 +1388,147 @@ final class _PendingListReconcile {
   }
 }
 
+final class _PendingFootnoteDefReconcile {
+  _PendingFootnoteDefReconcile({
+    required this.prevDef,
+    required this.nextDef,
+    required this.prevChildren,
+    required this.nextChildren,
+    required this.matchPrevForNext,
+  });
+
+  final FootnoteDefinitionNode prevDef;
+  final FootnoteDefinitionNode nextDef;
+  final List<MarkdownBlockNode> prevChildren;
+  final List<MarkdownBlockNode> nextChildren;
+  final Int32List matchPrevForNext;
+
+  void reservePreservedIds(
+    void Function(MarkdownBlockNode) collectPreservedIds,
+    Set<String> reservedIds,
+  ) {
+    reservedIds.add(prevDef.blockId);
+    for (int n = 0; n < nextChildren.length; n++) {
+      final int p = matchPrevForNext[n];
+      if (p >= 0) {
+        collectPreservedIds(prevChildren[p]);
+      }
+    }
+  }
+
+  FootnoteDefinitionNode materialize(String Function(String) allocateFreshId) {
+    final List<MarkdownBlockNode> built = List<MarkdownBlockNode>.generate(
+      nextChildren.length,
+      (int n) {
+        final int p = matchPrevForNext[n];
+        if (p >= 0) {
+          return rebindMatchedBlock(prevChildren[p], nextChildren[n]);
+        }
+        return rebindBlockIdsWithAllocator(nextChildren[n], allocateFreshId);
+      },
+      growable: false,
+    );
+    return createFrozenFootnoteDefinitionNode(
+      blockId: prevDef.blockId,
+      label: nextDef.label,
+      index: nextDef.index,
+      referenceCount: nextDef.referenceCount,
+      children: freezeFreshList(built),
+      span: nextDef.span,
+      contentIdentity: nextDef.contentIdentity,
+    );
+  }
+}
+
+_PendingFootnoteDefReconcile? _tryBuildPartialFootnoteDefPlan(
+  FootnoteDefinitionNode prevDef,
+  FootnoteDefinitionNode nextDef,
+  ReconcileTelemetry? telemetry,
+) {
+  final List<MarkdownBlockNode> prevChildren = prevDef.children;
+  final List<MarkdownBlockNode> nextChildren = nextDef.children;
+  final int maxLen = prevChildren.length > nextChildren.length
+      ? prevChildren.length
+      : nextChildren.length;
+  if (maxLen == 0) {
+    return null;
+  }
+  final int shared = _countSharedExactBlocks<MarkdownBlockNode>(
+    prevChildren,
+    nextChildren,
+    null,
+    null,
+    telemetry,
+  );
+  if (shared <= 0 || shared * 2 < maxLen) {
+    return null;
+  }
+  final Int32List matchPrevForNext = Int32List(nextChildren.length)
+    ..fillRange(0, nextChildren.length, -1);
+  final Uint8List prevUsed = Uint8List(prevChildren.length);
+  _matchPrefixSuffixHash<MarkdownBlockNode>(
+    prevNodes: prevChildren,
+    nextNodes: nextChildren,
+    matchPrevForNext: matchPrevForNext,
+    prevUsed: prevUsed,
+    telemetry: telemetry,
+  );
+  return _PendingFootnoteDefReconcile(
+    prevDef: prevDef,
+    nextDef: nextDef,
+    prevChildren: prevChildren,
+    nextChildren: nextChildren,
+    matchPrevForNext: matchPrevForNext,
+  );
+}
+
 final class _PendingFootnoteSectionReconcile {
   _PendingFootnoteSectionReconcile({
     required this.prevSection,
     required this.nextSection,
     required this.nextIndex,
     required this.matchedPrevDefs,
+    required this.partialDefPlans,
   });
 
   final FootnoteSectionNode prevSection;
   final FootnoteSectionNode nextSection;
   final int nextIndex;
   final List<FootnoteDefinitionNode?> matchedPrevDefs;
+  final Map<int, _PendingFootnoteDefReconcile> partialDefPlans;
 
-  FootnoteSectionNode materialize(String Function(String) allocateUnmatchedId) {
-    final List<FootnoteDefinitionNode> nextDefs = nextSection.definitions;
-    final List<FootnoteDefinitionNode> builtDefs = <FootnoteDefinitionNode>[];
-    for (int i = 0; i < nextDefs.length; i++) {
+  void reservePreservedIds(
+    void Function(MarkdownBlockNode) collectPreservedIds,
+    Set<String> reservedIds,
+  ) {
+    reservedIds.add(prevSection.blockId);
+    for (int i = 0; i < matchedPrevDefs.length; i++) {
       final FootnoteDefinitionNode? pd = matchedPrevDefs[i];
       if (pd != null) {
-        final MarkdownBlockNode r = rebindMatchedBlock(pd, nextDefs[i]);
-        builtDefs.add(r as FootnoteDefinitionNode);
-      } else {
-        final MarkdownBlockNode r = rebindBlockIdsWithAllocator(
-          nextDefs[i],
-          allocateUnmatchedId,
-        );
-        builtDefs.add(r as FootnoteDefinitionNode);
+        collectPreservedIds(pd);
       }
     }
+    for (final _PendingFootnoteDefReconcile partial in partialDefPlans.values) {
+      partial.reservePreservedIds(collectPreservedIds, reservedIds);
+    }
+  }
+
+  FootnoteSectionNode materialize(String Function(String) allocateFreshId) {
+    final List<FootnoteDefinitionNode> nextDefs = nextSection.definitions;
+    final List<FootnoteDefinitionNode> builtDefs =
+        List<FootnoteDefinitionNode>.generate(nextDefs.length, (int i) {
+          final FootnoteDefinitionNode? pd = matchedPrevDefs[i];
+          if (pd != null) {
+            return rebindMatchedBlock(pd, nextDefs[i])
+                as FootnoteDefinitionNode;
+          }
+          final _PendingFootnoteDefReconcile? partial = partialDefPlans[i];
+          if (partial != null) {
+            return partial.materialize(allocateFreshId);
+          }
+          return rebindBlockIdsWithAllocator(nextDefs[i], allocateFreshId)
+              as FootnoteDefinitionNode;
+        }, growable: false);
     return createFrozenFootnoteSectionNode(
       blockId: prevSection.blockId,
       definitions: freezeFreshList(builtDefs),
@@ -762,133 +1542,278 @@ _PendingFootnoteSectionReconcile _planFootnoteSectionReconcile(
   FootnoteSectionNode prevSection,
   FootnoteSectionNode nextSection,
   int nextIndex,
+  ReconcileTelemetry? telemetry,
 ) {
   final List<FootnoteDefinitionNode> pDefs = prevSection.definitions;
   final List<FootnoteDefinitionNode> nDefs = nextSection.definitions;
-  final List<FootnoteDefinitionNode?> matched =
-      List<FootnoteDefinitionNode?>.filled(nDefs.length, null, growable: false);
+  final Int32List matchIdx = Int32List(nDefs.length)
+    ..fillRange(0, nDefs.length, -1);
   final Uint8List used = Uint8List(pDefs.length);
 
-  int prefix = 0;
-  final int minLen = pDefs.length < nDefs.length ? pDefs.length : nDefs.length;
-  while (prefix < minLen && blockContentEquals(pDefs[prefix], nDefs[prefix])) {
-    matched[prefix] = pDefs[prefix];
-    used[prefix] = 1;
-    prefix++;
-  }
-  int pEnd = pDefs.length - 1;
-  int nEnd = nDefs.length - 1;
-  while (pEnd >= prefix &&
-      nEnd >= prefix &&
-      blockContentEquals(pDefs[pEnd], nDefs[nEnd])) {
-    matched[nEnd] = pDefs[pEnd];
-    used[pEnd] = 1;
-    pEnd--;
-    nEnd--;
-  }
-  if (prefix <= pEnd && prefix <= nEnd) {
-    final Map<int, List<int>> buckets = <int, List<int>>{};
-    for (int p = prefix; p <= pEnd; p++) {
-      (buckets[pDefs[p].contentHash] ??= <int>[]).add(p);
+  _matchPrefixSuffixHash<FootnoteDefinitionNode>(
+    prevNodes: pDefs,
+    nextNodes: nDefs,
+    matchPrevForNext: matchIdx,
+    prevUsed: used,
+    telemetry: telemetry,
+  );
+
+  final List<FootnoteDefinitionNode?> matched =
+      List<FootnoteDefinitionNode?>.filled(nDefs.length, null, growable: false);
+  for (int i = 0; i < nDefs.length; i++) {
+    final int p = matchIdx[i];
+    if (p >= 0) {
+      matched[i] = pDefs[p];
     }
-    for (int n = prefix; n <= nEnd; n++) {
-      final List<int>? bucket = buckets[nDefs[n].contentHash];
-      if (bucket == null) {
+  }
+
+  // Pair remaining cited footnotes of the same label if >= 50% of child blocks match.
+  final Map<String, int> unusedPrevByLabel = <String, int>{};
+  for (int p = 0; p < pDefs.length; p++) {
+    if (used[p] == 0) {
+      unusedPrevByLabel[pDefs[p].label] = p;
+    }
+  }
+  final Map<int, _PendingFootnoteDefReconcile> partialPlans =
+      <int, _PendingFootnoteDefReconcile>{};
+  if (unusedPrevByLabel.isNotEmpty) {
+    for (int n = 0; n < nDefs.length; n++) {
+      if (matched[n] != null) {
         continue;
       }
-      for (int k = 0; k < bucket.length; k++) {
-        final int p = bucket[k];
-        if (used[p] == 0 && blockContentEquals(pDefs[p], nDefs[n])) {
-          matched[n] = pDefs[p];
+      final int? p = unusedPrevByLabel[nDefs[n].label];
+      if (p != null && used[p] == 0) {
+        final _PendingFootnoteDefReconcile? plan =
+            _tryBuildPartialFootnoteDefPlan(pDefs[p], nDefs[n], telemetry);
+        if (plan != null) {
           used[p] = 1;
-          break;
+          partialPlans[n] = plan;
         }
       }
     }
   }
+
   return _PendingFootnoteSectionReconcile(
     prevSection: prevSection,
     nextSection: nextSection,
     nextIndex: nextIndex,
     matchedPrevDefs: matched,
+    partialDefPlans: partialPlans,
   );
 }
 
-List<FootnoteDefinitionNode> _reconcileDocumentFootnotes(
-  List<FootnoteDefinitionNode> prevFootnotes,
-  List<FootnoteDefinitionNode> nextFootnotes,
-  List<MarkdownBlockNode> reconciledBlocks,
-  String Function(String) allocateUnmatchedId,
-) {
-  final Map<String, FootnoteDefinitionNode> citedByLabel =
-      <String, FootnoteDefinitionNode>{};
-  if (reconciledBlocks.isNotEmpty &&
-      reconciledBlocks.last is FootnoteSectionNode) {
-    final FootnoteSectionNode sec =
-        reconciledBlocks.last as FootnoteSectionNode;
-    for (final FootnoteDefinitionNode d in sec.definitions) {
-      citedByLabel[d.label] = d;
-    }
-  }
+final class _PendingDocumentFootnotesPlan {
+  _PendingDocumentFootnotesPlan({
+    required this.nextFootnotes,
+    required this.matchedUncitedPrevDefs,
+    required this.partialUncitedPlans,
+  });
 
-  final Map<String, FootnoteDefinitionNode> prevUncitedByLabel =
-      <String, FootnoteDefinitionNode>{};
-  for (final FootnoteDefinitionNode d in prevFootnotes) {
-    if (!citedByLabel.containsKey(d.label)) {
-      prevUncitedByLabel[d.label] = d;
-    }
-  }
+  final List<FootnoteDefinitionNode> nextFootnotes;
+  final List<FootnoteDefinitionNode?> matchedUncitedPrevDefs;
+  final Map<int, _PendingFootnoteDefReconcile> partialUncitedPlans;
 
-  List<FootnoteDefinitionNode>? out;
-  for (int i = 0; i < nextFootnotes.length; i++) {
-    final FootnoteDefinitionNode nextDef = nextFootnotes[i];
-    FootnoteDefinitionNode? resolved = citedByLabel[nextDef.label];
-    if (resolved == null) {
-      final FootnoteDefinitionNode? prevDef = prevUncitedByLabel[nextDef.label];
-      if (prevDef != null && blockContentEquals(prevDef, nextDef)) {
-        final String assigned = allocateUnmatchedId(prevDef.blockId);
-        final MarkdownBlockNode rebound = assigned == prevDef.blockId
-            ? rebindMatchedBlock(prevDef, nextDef)
-            : rebindBlockIdsWithAllocator(nextDef, (_) => assigned);
-        resolved = rebound as FootnoteDefinitionNode;
-      } else {
-        final MarkdownBlockNode rebound = rebindBlockIdsWithAllocator(
-          nextDef,
-          allocateUnmatchedId,
-        );
-        resolved = rebound as FootnoteDefinitionNode;
+  void reservePreservedIds(
+    void Function(MarkdownBlockNode) collectPreservedIds,
+    Set<String> reservedIds,
+  ) {
+    for (int i = 0; i < matchedUncitedPrevDefs.length; i++) {
+      final FootnoteDefinitionNode? pd = matchedUncitedPrevDefs[i];
+      if (pd != null) {
+        collectPreservedIds(pd);
       }
     }
-    if (!identical(resolved, nextDef)) {
-      out ??= List<FootnoteDefinitionNode>.of(nextFootnotes);
-      out[i] = resolved;
+    for (final _PendingFootnoteDefReconcile partial
+        in partialUncitedPlans.values) {
+      partial.reservePreservedIds(collectPreservedIds, reservedIds);
     }
   }
-  return out == null ? nextFootnotes : freezeFreshList(out);
+
+  List<FootnoteDefinitionNode> materialize(
+    List<MarkdownBlockNode> reconciledBlocks,
+    String Function(String) allocateFreshId,
+  ) {
+    final Map<String, FootnoteDefinitionNode> citedByLabel =
+        <String, FootnoteDefinitionNode>{};
+    if (reconciledBlocks.isNotEmpty &&
+        reconciledBlocks.last is FootnoteSectionNode) {
+      final FootnoteSectionNode sec =
+          reconciledBlocks.last as FootnoteSectionNode;
+      for (final FootnoteDefinitionNode d in sec.definitions) {
+        citedByLabel[d.label] = d;
+      }
+    }
+
+    List<FootnoteDefinitionNode>? out;
+    for (int i = 0; i < nextFootnotes.length; i++) {
+      final FootnoteDefinitionNode nextDef = nextFootnotes[i];
+      FootnoteDefinitionNode? resolved = citedByLabel[nextDef.label];
+      if (resolved == null) {
+        final FootnoteDefinitionNode? prevDef = matchedUncitedPrevDefs[i];
+        if (prevDef != null) {
+          final MarkdownBlockNode rebound = rebindMatchedBlock(
+            prevDef,
+            nextDef,
+          );
+          resolved = rebound as FootnoteDefinitionNode;
+        } else if (partialUncitedPlans.containsKey(i)) {
+          resolved = partialUncitedPlans[i]!.materialize(allocateFreshId);
+        } else {
+          final MarkdownBlockNode rebound = rebindBlockIdsWithAllocator(
+            nextDef,
+            allocateFreshId,
+          );
+          resolved = rebound as FootnoteDefinitionNode;
+        }
+      }
+      if (!identical(resolved, nextDef)) {
+        out ??= List<FootnoteDefinitionNode>.of(nextFootnotes);
+        out[i] = resolved;
+      }
+    }
+    return out == null ? nextFootnotes : freezeFreshList(out);
+  }
+}
+
+_PendingDocumentFootnotesPlan _planDocumentFootnotes(
+  List<FootnoteDefinitionNode> prevFootnotes,
+  List<FootnoteDefinitionNode> nextFootnotes,
+  List<MarkdownBlockNode> nextBlocks,
+  ReconcileTelemetry? telemetry,
+) {
+  final List<FootnoteDefinitionNode?> matchedUncited =
+      List<FootnoteDefinitionNode?>.filled(
+        nextFootnotes.length,
+        null,
+        growable: false,
+      );
+  final Map<int, _PendingFootnoteDefReconcile> partialUncited =
+      <int, _PendingFootnoteDefReconcile>{};
+
+  if (prevFootnotes.isNotEmpty) {
+    final Set<String> citedInNext = <String>{};
+    if (nextBlocks.isNotEmpty && nextBlocks.last is FootnoteSectionNode) {
+      final FootnoteSectionNode sec = nextBlocks.last as FootnoteSectionNode;
+      for (final FootnoteDefinitionNode d in rawFootnoteSectionDefs(sec)) {
+        citedInNext.add(d.label);
+      }
+    }
+    final Map<String, FootnoteDefinitionNode> prevByLabel =
+        <String, FootnoteDefinitionNode>{
+          for (final FootnoteDefinitionNode d in prevFootnotes) d.label: d,
+        };
+    for (int i = 0; i < nextFootnotes.length; i++) {
+      final FootnoteDefinitionNode nextDef = nextFootnotes[i];
+      if (citedInNext.contains(nextDef.label)) {
+        // Cited definitions are reconciled via FootnoteSectionNode.
+        continue;
+      }
+      final FootnoteDefinitionNode? prevDef = prevByLabel[nextDef.label];
+      if (prevDef == null) {
+        continue;
+      }
+      if (_compareBlocks(prevDef, nextDef, telemetry)) {
+        matchedUncited[i] = prevDef;
+      } else {
+        final _PendingFootnoteDefReconcile? partial =
+            _tryBuildPartialFootnoteDefPlan(prevDef, nextDef, telemetry);
+        if (partial != null) {
+          partialUncited[i] = partial;
+        }
+      }
+    }
+  }
+
+  return _PendingDocumentFootnotesPlan(
+    nextFootnotes: nextFootnotes,
+    matchedUncitedPrevDefs: matchedUncited,
+    partialUncitedPlans: partialUncited,
+  );
 }
 
 int _maxGeneration(MarkdownDocument a, MarkdownDocument b) {
   int maxGen = 0;
-  final int? ga = cachedIdGeneration(a);
-  if (ga != null && ga > maxGen) {
-    maxGen = ga;
-  }
-  final int? gb = cachedIdGeneration(b);
-  if (gb != null && gb > maxGen) {
-    maxGen = gb;
-  }
-  for (final MarkdownBlockNode block in rawDocumentBlocks(a)) {
+
+  void scanBlockTree(MarkdownBlockNode block) {
     final int g = _parseIncGeneration(block.blockId);
     if (g > maxGen) {
       maxGen = g;
     }
-  }
-  for (final MarkdownBlockNode block in rawDocumentBlocks(b)) {
-    final int g = _parseIncGeneration(block.blockId);
-    if (g > maxGen) {
-      maxGen = g;
+    switch (block) {
+      case FrontmatterNode():
+      case HeadingNode():
+      case ParagraphNode():
+      case CodeBlockNode():
+      case TableNode():
+      case ThematicBreakNode():
+      case HtmlBlockNode():
+      case MathBlockNode():
+        break;
+      case BlockQuoteNode():
+        for (final MarkdownBlockNode c in rawBlockQuoteChildren(block)) {
+          scanBlockTree(c);
+        }
+      case AlertNode():
+        for (final MarkdownBlockNode c in rawAlertChildren(block)) {
+          scanBlockTree(c);
+        }
+      case ListNode():
+        for (final ListItemNode item in rawListItems(block)) {
+          scanBlockTree(item);
+        }
+      case ListItemNode():
+        for (final MarkdownBlockNode c in rawListItemChildren(block)) {
+          scanBlockTree(c);
+        }
+      case DetailsBlockNode():
+        for (final MarkdownBlockNode c in rawDetailsChildren(block)) {
+          scanBlockTree(c);
+        }
+      case AlignedBlockNode():
+        for (final MarkdownBlockNode c in rawAlignedChildren(block)) {
+          scanBlockTree(c);
+        }
+      case FigureBlockNode():
+        for (final MarkdownBlockNode c in rawFigureChildren(block)) {
+          scanBlockTree(c);
+        }
+      case DefinitionListNode():
+        for (final DefinitionGroup grp in rawDefinitionGroups(block)) {
+          for (final List<MarkdownBlockNode> def in rawDefinitionBodies(grp)) {
+            for (final MarkdownBlockNode c in def) {
+              scanBlockTree(c);
+            }
+          }
+        }
+      case FootnoteDefinitionNode():
+        for (final MarkdownBlockNode c in rawFootnoteDefChildren(block)) {
+          scanBlockTree(c);
+        }
+      case FootnoteSectionNode():
+        for (final FootnoteDefinitionNode d in rawFootnoteSectionDefs(block)) {
+          scanBlockTree(d);
+        }
     }
   }
+
+  void scanDoc(MarkdownDocument doc) {
+    final int? cached = cachedIdGeneration(doc);
+    if (cached != null) {
+      if (cached > maxGen) {
+        maxGen = cached;
+      }
+      return;
+    }
+    for (final MarkdownBlockNode block in rawDocumentBlocks(doc)) {
+      scanBlockTree(block);
+    }
+    for (final FootnoteDefinitionNode fn in doc.footnotes) {
+      scanBlockTree(fn);
+    }
+  }
+
+  scanDoc(a);
+  scanDoc(b);
   return maxGen;
 }
 

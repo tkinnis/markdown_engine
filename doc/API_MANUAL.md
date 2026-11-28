@@ -185,7 +185,7 @@ Reuse unchanged top-level AST blocks (preserving stable `blockId` and `contentId
 | `IncrementalMarkdownParser` | `const IncrementalMarkdownParser({MarkdownEngine engine = const MarkdownEngine()})` | Stateless incremental parser wrapping a `MarkdownEngine`. |
 | `parseIncremental` | `IncrementalParseResult parseIncremental(String newSource, {MarkdownDocument? previousDocument, IncrementalParseResult? previousResult, int? editStartOffset, int? editOldEndOffset, int? editNewEndOffset, MarkdownOptions? options})` | Diffs `newSource` against the previous document, reuses blank-line-isolated prefix and suffix blocks, parses only the dirty slice, and falls back safely when definitions or frontmatter change. |
 | `IncrementalParseResult` | `document`, `reusedBlockCount`, `reparsedBlockCount` | Immutable result pairing the updated `MarkdownDocument` with block reuse counts. |
-| `reconcileBlockIds` | `MarkdownDocument reconcileBlockIds(MarkdownDocument previous, MarkdownDocument next)` | Matches top-level `MarkdownBlockNode`s and `ListItemNode`s across a full reparse by prefix, suffix, and `contentHash`; matched nodes keep `previous`'s `blockId` and `contentIdentity` while taking `next`'s `SourceSpan`s without ID collisions. |
+| `reconcileBlockIds` | `MarkdownDocument reconcileBlockIds(MarkdownDocument previous, MarkdownDocument next)` | Matches top-level `MarkdownBlockNode`s, `ListItemNode`s, item children, and `FootnoteDefinitionNode`s in linear time by prefix, suffix, and cursor-indexed `contentHash` buckets; pairs modified lists on shared items and modified items or footnotes only when at least half of their child blocks match by `contentHash`, reserves all preserved IDs (including uncited `footnotes`) before allocating fresh `inc<gen>-<n>` IDs for unmatched nodes, and keeps unresolved `outline` and `remoteImageAddresses` deferred. |
 
 ```dart
 import 'package:markdown_engine/markdown_engine.dart';
@@ -258,7 +258,7 @@ MarkdownDocument consumeStream(Iterable<String> chunks) {
 
 ### Block AST Nodes (`sealed class MarkdownBlockNode`)
 
-Every `MarkdownBlockNode` exposes `blockId`, `span`, `contentIdentity` (`Object` token preserved across `shiftSpan` and `reconcileBlockIds`, newly allocated on each fresh parse), `contentHash` (lazy structural hash excluding spans, source offsets, and `blockId`s), `toPlainText()`, and `shiftSpan(offsetDelta, lineDelta)`:
+Every `MarkdownBlockNode` exposes `blockId`, `span`, `contentIdentity` (`Object` token preserved across `shiftSpan` and `reconcileBlockIds`, newly allocated on each fresh parse), `contentHash` (lazy memoized structural hash across all 18 subtypes excluding spans, source offsets, and `blockId`s), `toPlainText()`, and `shiftSpan(offsetDelta, lineDelta)`:
 
 | Subtype | Specific Members | Markdown Construct |
 | :--- | :--- | :--- |

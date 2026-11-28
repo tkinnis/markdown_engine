@@ -2,8 +2,8 @@
 
 ### Added
 
-- **Block Identity & Structural Content Hashing**: Added `MarkdownBlockNode.contentIdentity` (`Object` token allocated per fresh parse and carried across `shiftSpan`) and `MarkdownBlockNode.contentHash` (lazy structural hash excluding `SourceSpan`s, source offsets, and `blockId`s).
-- **Full-Reparse Block & List-Item Reconciliation (`reconcileBlockIds`)**: Added `reconcileBlockIds(previous, next)` to match top-level blocks and `ListItemNode`s by prefix, suffix, and `contentHash`, preserving `previous` `blockId`s and `contentIdentity` tokens while adopting `next` `SourceSpan`s without ID collisions.
+- **Block Identity & Memoized Structural Content Hashing**: Added `MarkdownBlockNode.contentIdentity` (`Object` token allocated per fresh parse and carried across `shiftSpan`) and `MarkdownBlockNode.contentHash` (lazy memoized structural hash across all 18 block subtypes excluding `SourceSpan`s, source offsets, and `blockId`s).
+- **Linear-Time Block, List-Item & Footnote Reconciliation (`reconcileBlockIds`)**: Added `reconcileBlockIds(previous, next)` to match top-level blocks, `ListItemNode`s, item children, and footnotes in linear time by prefix, suffix, and cursor-indexed `contentHash` buckets, pairing modified lists on shared items and modified items or footnotes when at least half of their child blocks match while reserving all preserved IDs (including uncited footnotes) before allocating fresh `inc<gen>-<n>` IDs for unmatched nodes.
 
 ## 0.2.1
 

@@ -65,7 +65,7 @@ The pure-Dart engine parses Markdown source through two synchronous phases into 
 
 ### Incremental Block Reuse (`IncrementalMarkdownParser` & `reconcileBlockIds`)
 
-In live editors, `IncrementalMarkdownParser` isolates edited lines in constant time using optional edit offsets, reuses unchanged prefix and suffix blocks with preserved `blockId` and `contentIdentity` values, and shifts trailing `SourceSpan` positions lazily. When a full reparse runs (for example on a background isolate), `reconcileBlockIds(previous, next)` matches top-level blocks and `ListItemNode`s by prefix, suffix, and lazy `contentHash` so unchanged blocks keep their `blockId` and `contentIdentity` while adopting the new spans:
+In live editors, `IncrementalMarkdownParser` isolates edited lines in constant time using optional edit offsets, reuses unchanged prefix and suffix blocks with preserved `blockId` and `contentIdentity` values, and shifts trailing `SourceSpan` positions lazily. When a full reparse runs (for example on a background isolate), `reconcileBlockIds(previous, next)` matches top-level blocks, `ListItemNode`s, item children, and footnotes in linear time by prefix, suffix, and memoized `contentHash` so unchanged blocks keep their `blockId` and `contentIdentity` while unmatched blocks receive fresh collision-free IDs:
 
 ```dart
 import 'package:markdown_engine/markdown_engine.dart';

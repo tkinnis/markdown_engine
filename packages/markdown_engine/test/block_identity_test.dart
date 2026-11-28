@@ -1,5 +1,116 @@
+import 'dart:math' show Random;
+
 import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/ast.dart';
+import 'package:markdown_engine/src/document.dart';
+import 'package:markdown_engine/src/reconcile.dart';
 import 'package:test/test.dart';
+
+typedef _TestRun = (MarkdownDocument, ReconcileTelemetry);
+typedef _BlockBuckets = Map<int, List<MarkdownBlockNode>>;
+typedef _FootnotesByLabel = Map<String, FootnoteDefinitionNode>;
+
+void _expectSameIdentity(MarkdownBlockNode a, MarkdownBlockNode b) {
+  expect(identical(a.contentIdentity, b.contentIdentity), isTrue);
+}
+
+final class _HashMutation {
+  const _HashMutation({required this.label, required this.variant});
+
+  final String label;
+  final MarkdownBlockNode variant;
+}
+
+final class _BlockHashCase {
+  const _BlockHashCase({
+    required this.name,
+    required this.base,
+    required this.shiftedTwin,
+    required this.mutations,
+  });
+
+  final String name;
+  final MarkdownBlockNode base;
+  final MarkdownBlockNode shiftedTwin;
+  final List<_HashMutation> mutations;
+}
+
+List<MarkdownBlockNode> _allDocumentBlocks(MarkdownDocument doc) {
+  final List<MarkdownBlockNode> out = <MarkdownBlockNode>[];
+  final Set<Object> citedDefs = Set<Object>.identity();
+
+  void walk(MarkdownBlockNode b) {
+    out.add(b);
+    switch (b) {
+      case FrontmatterNode():
+      case HeadingNode():
+      case ParagraphNode():
+      case CodeBlockNode():
+      case TableNode():
+      case ThematicBreakNode():
+      case HtmlBlockNode():
+      case MathBlockNode():
+        break;
+      case BlockQuoteNode():
+        for (final MarkdownBlockNode c in b.children) {
+          walk(c);
+        }
+      case AlertNode():
+        for (final MarkdownBlockNode c in b.children) {
+          walk(c);
+        }
+      case ListNode():
+        for (final ListItemNode item in b.items) {
+          walk(item);
+        }
+      case ListItemNode():
+        for (final MarkdownBlockNode c in b.children) {
+          walk(c);
+        }
+      case DetailsBlockNode():
+        for (final MarkdownBlockNode c in b.children) {
+          walk(c);
+        }
+      case AlignedBlockNode():
+        for (final MarkdownBlockNode c in b.children) {
+          walk(c);
+        }
+      case FigureBlockNode():
+        for (final MarkdownBlockNode c in b.children) {
+          walk(c);
+        }
+      case DefinitionListNode():
+        for (final DefinitionGroup g in b.groups) {
+          for (final List<MarkdownBlockNode> def in g.definitions) {
+            for (final MarkdownBlockNode c in def) {
+              walk(c);
+            }
+          }
+        }
+      case FootnoteDefinitionNode():
+        for (final MarkdownBlockNode c in b.children) {
+          walk(c);
+        }
+      case FootnoteSectionNode():
+        for (final FootnoteDefinitionNode d in b.definitions) {
+          citedDefs.add(d);
+          walk(d);
+        }
+    }
+  }
+
+  for (final MarkdownBlockNode b in doc.blocks) {
+    walk(b);
+  }
+  for (final FootnoteDefinitionNode d in doc.footnotes) {
+    if (d.index > 0) {
+      expect(citedDefs.contains(d), isTrue);
+    } else {
+      walk(d);
+    }
+  }
+  return out;
+}
 
 Set<String> _blockIdSet(Iterable<MarkdownBlockNode> blocks) {
   final Set<String> ids = <String>{};
@@ -423,6 +534,1255 @@ Ref[^1].
         isNot(equals(dupHeadings.blocks[1].contentHash)),
       );
     });
+
+    test('memoizes contentHash on parser and streaming identity tokens', () {
+      // Mutation: set _hasContentHash = false in MarkdownBlockNode.contentHash or omit _BlockIdentity on parsed/streamed blocks.
+      const String kitchenSink = '''---
+title: Memo Suite
+---
+
+# Heading
+
+Paragraph text.
+
+```dart
+int a = 1;
+```
+
+> Quote
+
+> [!NOTE]
+> Alert
+
+- Item
+
+| A |
+| - |
+| 1 |
+
+---
+
+<div>html</div>
+
+<details>
+<summary>Sum</summary>
+
+Body
+</details>
+
+<div align="center">
+
+Aligned
+</div>
+
+<figure>
+
+Fig body
+
+<figcaption>Cap</figcaption>
+</figure>
+
+\$\$
+x + 1
+\$\$
+
+Term
+: Def
+
+Cite[^m1].
+
+[^m1]: Footnote text.
+''';
+
+      int countHashes(void Function() fn) {
+        return countBlockContentHashComputations(fn).$2;
+      }
+
+      late final MarkdownDocument doc;
+      final int parseCount = countHashes(() {
+        doc = engine.parse(kitchenSink);
+      });
+      expect(parseCount, equals(0));
+
+      for (final MarkdownBlockNode block in doc.blocks) {
+        expect(hasCachedBlockContentHash(block), isFalse);
+      }
+
+      final int firstCount = countHashes(() {
+        for (final MarkdownBlockNode block in doc.blocks) {
+          block.contentHash;
+        }
+      });
+      expect(firstCount, greaterThanOrEqualTo(doc.blocks.length));
+
+      for (final MarkdownBlockNode block in doc.blocks) {
+        expect(hasCachedBlockContentHash(block), isTrue);
+      }
+
+      final int secondCount = countHashes(() {
+        for (final MarkdownBlockNode block in doc.blocks) {
+          final int h = block.contentHash;
+          final MarkdownBlockNode shifted = block.shiftSpan(16, 2);
+          expect(hasCachedBlockContentHash(shifted), isTrue);
+          expect(shifted.contentHash, equals(h));
+        }
+      });
+      expect(secondCount, equals(0));
+
+      // Verify streaming open-fenced-code fast path (streaming.dart) also attaches _BlockIdentity and memoizes.
+      final StreamingMarkdownController stream = StreamingMarkdownController(
+        engine: engine,
+      );
+      stream.append('```dart\nfinal int x = 1;\n');
+      final MarkdownDocument streamedDoc = stream.append('final int y = 2;\n');
+      final MarkdownBlockNode activeCode = streamedDoc.blocks.single;
+      expect(activeCode, isA<CodeBlockNode>());
+      expect(hasCachedBlockContentHash(activeCode), isFalse);
+      late final int hash1;
+      final int codeRun1 = countHashes(() {
+        hash1 = activeCode.contentHash;
+      });
+      expect(codeRun1, equals(1));
+      expect(hasCachedBlockContentHash(activeCode), isTrue);
+      late final int hash2;
+      final int codeRun2 = countHashes(() {
+        hash2 = activeCode.contentHash;
+      });
+      expect(hash2, equals(hash1));
+      expect(codeRun2, equals(0));
+    });
+
+    test(
+      'hashes every structural field across all 18 MarkdownBlockNode subtypes',
+      () {
+        // Mutation: drop any structural field or subtype discriminator tag from _computeContentHash on any of the 18 MarkdownBlockNode subtypes.
+        const SourceSpan spanA = SourceSpan(
+          startOffset: 0,
+          endOffset: 10,
+          startLine: 1,
+          endLine: 2,
+        );
+        const SourceSpan spanB = SourceSpan(
+          startOffset: 120,
+          endOffset: 160,
+          startLine: 15,
+          endLine: 19,
+        );
+
+        const ParagraphNode childAlpha = ParagraphNode(
+          blockId: 'c-1',
+          children: <MarkdownInlineNode>[TextNode('Alpha')],
+          span: spanA,
+        );
+        const ParagraphNode childAlphaShifted = ParagraphNode(
+          blockId: 'c-99',
+          children: <MarkdownInlineNode>[TextNode('Alpha', span: spanB)],
+          span: spanB,
+        );
+        const ParagraphNode childBeta = ParagraphNode(
+          blockId: 'c-1',
+          children: <MarkdownInlineNode>[TextNode('Beta')],
+          span: spanA,
+        );
+
+        const Map<String, Object?> fm1 = <String, Object?>{'title': 'One'};
+        const Map<String, Object?> fm2 = <String, Object?>{'title': 'Two'};
+
+        final List<_BlockHashCase> cases = <_BlockHashCase>[
+          _BlockHashCase(
+            name: 'FrontmatterNode',
+            base: FrontmatterNode(
+              blockId: 'fm-a',
+              frontmatter: MarkdownFrontmatter(
+                format: 'yaml',
+                raw: 'title: One',
+                entries: fm1,
+              ),
+              span: spanA,
+            ),
+            shiftedTwin: FrontmatterNode(
+              blockId: 'fm-b',
+              frontmatter: MarkdownFrontmatter(
+                format: 'yaml',
+                raw: 'title: One',
+                entries: fm1,
+              ),
+              span: spanB,
+            ),
+            mutations: <_HashMutation>[
+              _HashMutation(
+                label: 'drop FrontmatterNode.format',
+                variant: FrontmatterNode(
+                  blockId: 'fm-a',
+                  frontmatter: MarkdownFrontmatter(
+                    format: 'toml',
+                    raw: 'title: One',
+                    entries: fm1,
+                  ),
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop FrontmatterNode.raw',
+                variant: FrontmatterNode(
+                  blockId: 'fm-a',
+                  frontmatter: MarkdownFrontmatter(
+                    format: 'yaml',
+                    raw: 'title: "One"',
+                    entries: fm1,
+                  ),
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop FrontmatterNode.entries',
+                variant: FrontmatterNode(
+                  blockId: 'fm-a',
+                  frontmatter: MarkdownFrontmatter(
+                    format: 'yaml',
+                    raw: 'title: One',
+                    entries: fm2,
+                  ),
+                  span: spanA,
+                ),
+              ),
+            ],
+          ),
+          const _BlockHashCase(
+            name: 'HeadingNode',
+            base: HeadingNode(
+              blockId: 'h-a',
+              level: 2,
+              text: 'Intro',
+              slug: 'intro',
+              explicitId: 'custom-intro',
+              children: <MarkdownInlineNode>[TextNode('Intro')],
+              isSetext: false,
+              span: spanA,
+            ),
+            shiftedTwin: HeadingNode(
+              blockId: 'h-b',
+              level: 2,
+              text: 'Intro',
+              slug: 'intro',
+              explicitId: 'custom-intro',
+              children: <MarkdownInlineNode>[TextNode('Intro', span: spanB)],
+              isSetext: false,
+              span: spanB,
+            ),
+            mutations: <_HashMutation>[
+              _HashMutation(
+                label: 'drop HeadingNode.level',
+                variant: HeadingNode(
+                  blockId: 'h-a',
+                  level: 3,
+                  text: 'Intro',
+                  slug: 'intro',
+                  explicitId: 'custom-intro',
+                  children: <MarkdownInlineNode>[TextNode('Intro')],
+                  isSetext: false,
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop HeadingNode.text',
+                variant: HeadingNode(
+                  blockId: 'h-a',
+                  level: 2,
+                  text: 'Intro!',
+                  slug: 'intro',
+                  explicitId: 'custom-intro',
+                  children: <MarkdownInlineNode>[TextNode('Intro')],
+                  isSetext: false,
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop HeadingNode.slug',
+                variant: HeadingNode(
+                  blockId: 'h-a',
+                  level: 2,
+                  text: 'Intro',
+                  slug: 'intro-1',
+                  explicitId: 'custom-intro',
+                  children: <MarkdownInlineNode>[TextNode('Intro')],
+                  isSetext: false,
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop HeadingNode.explicitId',
+                variant: HeadingNode(
+                  blockId: 'h-a',
+                  level: 2,
+                  text: 'Intro',
+                  slug: 'intro',
+                  explicitId: 'other-id',
+                  children: <MarkdownInlineNode>[TextNode('Intro')],
+                  isSetext: false,
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop HeadingNode.isSetext',
+                variant: HeadingNode(
+                  blockId: 'h-a',
+                  level: 2,
+                  text: 'Intro',
+                  slug: 'intro',
+                  explicitId: 'custom-intro',
+                  children: <MarkdownInlineNode>[TextNode('Intro')],
+                  isSetext: true,
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop HeadingNode.children',
+                variant: HeadingNode(
+                  blockId: 'h-a',
+                  level: 2,
+                  text: 'Intro',
+                  slug: 'intro',
+                  explicitId: 'custom-intro',
+                  children: <MarkdownInlineNode>[
+                    EmphasisNode(
+                      delimiter: '*',
+                      children: <MarkdownInlineNode>[TextNode('Intro')],
+                    ),
+                  ],
+                  isSetext: false,
+                  span: spanA,
+                ),
+              ),
+            ],
+          ),
+          const _BlockHashCase(
+            name: 'ParagraphNode',
+            base: ParagraphNode(
+              blockId: 'p-a',
+              children: <MarkdownInlineNode>[TextNode('Hello world')],
+              span: spanA,
+            ),
+            shiftedTwin: ParagraphNode(
+              blockId: 'p-b',
+              children: <MarkdownInlineNode>[
+                TextNode('Hello world', span: spanB),
+              ],
+              span: spanB,
+            ),
+            mutations: <_HashMutation>[
+              _HashMutation(
+                label: 'drop ParagraphNode.children',
+                variant: ParagraphNode(
+                  blockId: 'p-a',
+                  children: <MarkdownInlineNode>[TextNode('Hello there')],
+                  span: spanA,
+                ),
+              ),
+            ],
+          ),
+          const _BlockHashCase(
+            name: 'CodeBlockNode',
+            base: CodeBlockNode(
+              blockId: 'cb-a',
+              literal: 'fn main() {}\n',
+              info: 'rust edition=2024',
+              language: 'rust',
+              isFenced: true,
+              codeUnitOffset: 4,
+              span: spanA,
+            ),
+            shiftedTwin: CodeBlockNode(
+              blockId: 'cb-b',
+              literal: 'fn main() {}\n',
+              info: 'rust edition=2024',
+              language: 'rust',
+              isFenced: true,
+              codeUnitOffset: 240,
+              span: spanB,
+            ),
+            mutations: <_HashMutation>[
+              _HashMutation(
+                label: 'drop CodeBlockNode.info',
+                variant: CodeBlockNode(
+                  blockId: 'cb-a',
+                  literal: 'fn main() {}\n',
+                  info: 'rust edition=2021',
+                  language: 'rust',
+                  isFenced: true,
+                  codeUnitOffset: 4,
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop CodeBlockNode.language',
+                variant: CodeBlockNode(
+                  blockId: 'cb-a',
+                  literal: 'fn main() {}\n',
+                  info: 'rust edition=2024',
+                  language: 'rs',
+                  isFenced: true,
+                  codeUnitOffset: 4,
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop CodeBlockNode.literal',
+                variant: CodeBlockNode(
+                  blockId: 'cb-a',
+                  literal: 'fn other() {}\n',
+                  info: 'rust edition=2024',
+                  language: 'rust',
+                  isFenced: true,
+                  codeUnitOffset: 4,
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop CodeBlockNode.isFenced',
+                variant: CodeBlockNode(
+                  blockId: 'cb-a',
+                  literal: 'fn main() {}\n',
+                  info: 'rust edition=2024',
+                  language: 'rust',
+                  isFenced: false,
+                  codeUnitOffset: 4,
+                  span: spanA,
+                ),
+              ),
+            ],
+          ),
+          const _BlockHashCase(
+            name: 'BlockQuoteNode',
+            base: BlockQuoteNode(
+              blockId: 'bq-a',
+              children: <MarkdownBlockNode>[childAlpha],
+              span: spanA,
+            ),
+            shiftedTwin: BlockQuoteNode(
+              blockId: 'bq-b',
+              children: <MarkdownBlockNode>[childAlphaShifted],
+              span: spanB,
+            ),
+            mutations: <_HashMutation>[
+              _HashMutation(
+                label: 'drop BlockQuoteNode.children',
+                variant: BlockQuoteNode(
+                  blockId: 'bq-a',
+                  children: <MarkdownBlockNode>[childBeta],
+                  span: spanA,
+                ),
+              ),
+            ],
+          ),
+          const _BlockHashCase(
+            name: 'AlertNode',
+            base: AlertNode(
+              blockId: 'al-a',
+              kind: AlertKind.note,
+              title: 'Callout',
+              children: <MarkdownBlockNode>[childAlpha],
+              span: spanA,
+            ),
+            shiftedTwin: AlertNode(
+              blockId: 'al-b',
+              kind: AlertKind.note,
+              title: 'Callout',
+              children: <MarkdownBlockNode>[childAlphaShifted],
+              span: spanB,
+            ),
+            mutations: <_HashMutation>[
+              _HashMutation(
+                label: 'drop AlertNode.kind',
+                variant: AlertNode(
+                  blockId: 'al-a',
+                  kind: AlertKind.warning,
+                  title: 'Callout',
+                  children: <MarkdownBlockNode>[childAlpha],
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop AlertNode.title',
+                variant: AlertNode(
+                  blockId: 'al-a',
+                  kind: AlertKind.note,
+                  title: 'Different Title',
+                  children: <MarkdownBlockNode>[childAlpha],
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop AlertNode.children',
+                variant: AlertNode(
+                  blockId: 'al-a',
+                  kind: AlertKind.note,
+                  title: 'Callout',
+                  children: <MarkdownBlockNode>[childBeta],
+                  span: spanA,
+                ),
+              ),
+            ],
+          ),
+          const _BlockHashCase(
+            name: 'ListNode',
+            base: ListNode(
+              blockId: 'ls-a',
+              ordered: true,
+              start: 1,
+              tight: true,
+              delimiter: '.',
+              items: <ListItemNode>[
+                ListItemNode(
+                  blockId: 'li-1',
+                  children: <MarkdownBlockNode>[childAlpha],
+                  span: spanA,
+                ),
+              ],
+              span: spanA,
+            ),
+            shiftedTwin: ListNode(
+              blockId: 'ls-b',
+              ordered: true,
+              start: 1,
+              tight: true,
+              delimiter: '.',
+              items: <ListItemNode>[
+                ListItemNode(
+                  blockId: 'li-9',
+                  children: <MarkdownBlockNode>[childAlphaShifted],
+                  span: spanB,
+                ),
+              ],
+              span: spanB,
+            ),
+            mutations: <_HashMutation>[
+              _HashMutation(
+                label: 'drop ListNode.ordered',
+                variant: ListNode(
+                  blockId: 'ls-a',
+                  ordered: false,
+                  start: 1,
+                  tight: true,
+                  delimiter: '.',
+                  items: <ListItemNode>[
+                    ListItemNode(
+                      blockId: 'li-1',
+                      children: <MarkdownBlockNode>[childAlpha],
+                      span: spanA,
+                    ),
+                  ],
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop ListNode.start',
+                variant: ListNode(
+                  blockId: 'ls-a',
+                  ordered: true,
+                  start: 4,
+                  tight: true,
+                  delimiter: '.',
+                  items: <ListItemNode>[
+                    ListItemNode(
+                      blockId: 'li-1',
+                      children: <MarkdownBlockNode>[childAlpha],
+                      span: spanA,
+                    ),
+                  ],
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop ListNode.tight',
+                variant: ListNode(
+                  blockId: 'ls-a',
+                  ordered: true,
+                  start: 1,
+                  tight: false,
+                  delimiter: '.',
+                  items: <ListItemNode>[
+                    ListItemNode(
+                      blockId: 'li-1',
+                      children: <MarkdownBlockNode>[childAlpha],
+                      span: spanA,
+                    ),
+                  ],
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop ListNode.delimiter',
+                variant: ListNode(
+                  blockId: 'ls-a',
+                  ordered: true,
+                  start: 1,
+                  tight: true,
+                  delimiter: ')',
+                  items: <ListItemNode>[
+                    ListItemNode(
+                      blockId: 'li-1',
+                      children: <MarkdownBlockNode>[childAlpha],
+                      span: spanA,
+                    ),
+                  ],
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop ListNode.items',
+                variant: ListNode(
+                  blockId: 'ls-a',
+                  ordered: true,
+                  start: 1,
+                  tight: true,
+                  delimiter: '.',
+                  items: <ListItemNode>[
+                    ListItemNode(
+                      blockId: 'li-1',
+                      children: <MarkdownBlockNode>[childBeta],
+                      span: spanA,
+                    ),
+                  ],
+                  span: spanA,
+                ),
+              ),
+            ],
+          ),
+          const _BlockHashCase(
+            name: 'ListItemNode',
+            base: ListItemNode(
+              blockId: 'li-a',
+              taskState: false,
+              children: <MarkdownBlockNode>[childAlpha],
+              span: spanA,
+            ),
+            shiftedTwin: ListItemNode(
+              blockId: 'li-b',
+              taskState: false,
+              children: <MarkdownBlockNode>[childAlphaShifted],
+              span: spanB,
+            ),
+            mutations: <_HashMutation>[
+              _HashMutation(
+                label: 'drop ListItemNode.taskState',
+                variant: ListItemNode(
+                  blockId: 'li-a',
+                  taskState: true,
+                  children: <MarkdownBlockNode>[childAlpha],
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop ListItemNode.children',
+                variant: ListItemNode(
+                  blockId: 'li-a',
+                  taskState: false,
+                  children: <MarkdownBlockNode>[childBeta],
+                  span: spanA,
+                ),
+              ),
+            ],
+          ),
+          const _BlockHashCase(
+            name: 'TableNode',
+            base: TableNode(
+              blockId: 'tb-a',
+              alignments: <TableAlignment>[TableAlignment.left],
+              headers: <TableCellNode>[
+                TableCellNode(
+                  alignment: TableAlignment.left,
+                  children: <MarkdownInlineNode>[TextNode('H1')],
+                  span: spanA,
+                ),
+              ],
+              rows: <List<TableCellNode>>[
+                <TableCellNode>[
+                  TableCellNode(
+                    alignment: TableAlignment.left,
+                    children: <MarkdownInlineNode>[TextNode('R1')],
+                    span: spanA,
+                  ),
+                ],
+              ],
+              span: spanA,
+            ),
+            shiftedTwin: TableNode(
+              blockId: 'tb-b',
+              alignments: <TableAlignment>[TableAlignment.left],
+              headers: <TableCellNode>[
+                TableCellNode(
+                  alignment: TableAlignment.left,
+                  children: <MarkdownInlineNode>[TextNode('H1', span: spanB)],
+                  span: spanB,
+                ),
+              ],
+              rows: <List<TableCellNode>>[
+                <TableCellNode>[
+                  TableCellNode(
+                    alignment: TableAlignment.left,
+                    children: <MarkdownInlineNode>[TextNode('R1', span: spanB)],
+                    span: spanB,
+                  ),
+                ],
+              ],
+              span: spanB,
+            ),
+            mutations: <_HashMutation>[
+              _HashMutation(
+                label: 'drop TableNode.alignments',
+                variant: TableNode(
+                  blockId: 'tb-a',
+                  alignments: <TableAlignment>[TableAlignment.right],
+                  headers: <TableCellNode>[
+                    TableCellNode(
+                      alignment: TableAlignment.left,
+                      children: <MarkdownInlineNode>[TextNode('H1')],
+                      span: spanA,
+                    ),
+                  ],
+                  rows: <List<TableCellNode>>[
+                    <TableCellNode>[
+                      TableCellNode(
+                        alignment: TableAlignment.left,
+                        children: <MarkdownInlineNode>[TextNode('R1')],
+                        span: spanA,
+                      ),
+                    ],
+                  ],
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop TableNode.headers',
+                variant: TableNode(
+                  blockId: 'tb-a',
+                  alignments: <TableAlignment>[TableAlignment.left],
+                  headers: <TableCellNode>[
+                    TableCellNode(
+                      alignment: TableAlignment.left,
+                      children: <MarkdownInlineNode>[TextNode('H2')],
+                      span: spanA,
+                    ),
+                  ],
+                  rows: <List<TableCellNode>>[
+                    <TableCellNode>[
+                      TableCellNode(
+                        alignment: TableAlignment.left,
+                        children: <MarkdownInlineNode>[TextNode('R1')],
+                        span: spanA,
+                      ),
+                    ],
+                  ],
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop TableNode.rows',
+                variant: TableNode(
+                  blockId: 'tb-a',
+                  alignments: <TableAlignment>[TableAlignment.left],
+                  headers: <TableCellNode>[
+                    TableCellNode(
+                      alignment: TableAlignment.left,
+                      children: <MarkdownInlineNode>[TextNode('H1')],
+                      span: spanA,
+                    ),
+                  ],
+                  rows: <List<TableCellNode>>[
+                    <TableCellNode>[
+                      TableCellNode(
+                        alignment: TableAlignment.left,
+                        children: <MarkdownInlineNode>[TextNode('R2')],
+                        span: spanA,
+                      ),
+                    ],
+                  ],
+                  span: spanA,
+                ),
+              ),
+            ],
+          ),
+          const _BlockHashCase(
+            name: 'ThematicBreakNode',
+            base: ThematicBreakNode(blockId: 'hr-a', span: spanA),
+            shiftedTwin: ThematicBreakNode(blockId: 'hr-b', span: spanB),
+            mutations: <_HashMutation>[
+              _HashMutation(
+                label: 'drop ThematicBreakNode subtype tag',
+                variant: ParagraphNode(
+                  blockId: 'hr-a',
+                  children: <MarkdownInlineNode>[],
+                  span: spanA,
+                ),
+              ),
+            ],
+          ),
+          const _BlockHashCase(
+            name: 'HtmlBlockNode',
+            base: HtmlBlockNode(
+              blockId: 'hb-a',
+              literal: '<div>box</div>\n',
+              blockType: 6,
+              span: spanA,
+            ),
+            shiftedTwin: HtmlBlockNode(
+              blockId: 'hb-b',
+              literal: '<div>box</div>\n',
+              blockType: 6,
+              span: spanB,
+            ),
+            mutations: <_HashMutation>[
+              _HashMutation(
+                label: 'drop HtmlBlockNode.blockType',
+                variant: HtmlBlockNode(
+                  blockId: 'hb-a',
+                  literal: '<div>box</div>\n',
+                  blockType: 7,
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop HtmlBlockNode.literal',
+                variant: HtmlBlockNode(
+                  blockId: 'hb-a',
+                  literal: '<div>other</div>\n',
+                  blockType: 6,
+                  span: spanA,
+                ),
+              ),
+            ],
+          ),
+          const _BlockHashCase(
+            name: 'DetailsBlockNode',
+            base: DetailsBlockNode(
+              blockId: 'dt-a',
+              summary: 'More',
+              summaryInlines: <MarkdownInlineNode>[
+                EmphasisNode(
+                  delimiter: '*',
+                  children: <MarkdownInlineNode>[TextNode('More')],
+                ),
+              ],
+              initiallyOpen: false,
+              children: <MarkdownBlockNode>[childAlpha],
+              span: spanA,
+            ),
+            shiftedTwin: DetailsBlockNode(
+              blockId: 'dt-b',
+              summary: 'More',
+              summaryInlines: <MarkdownInlineNode>[
+                EmphasisNode(
+                  delimiter: '*',
+                  children: <MarkdownInlineNode>[TextNode('More', span: spanB)],
+                  span: spanB,
+                ),
+              ],
+              initiallyOpen: false,
+              children: <MarkdownBlockNode>[childAlphaShifted],
+              span: spanB,
+            ),
+            mutations: <_HashMutation>[
+              _HashMutation(
+                label: 'drop DetailsBlockNode.initiallyOpen',
+                variant: DetailsBlockNode(
+                  blockId: 'dt-a',
+                  summary: 'More',
+                  summaryInlines: <MarkdownInlineNode>[
+                    EmphasisNode(
+                      delimiter: '*',
+                      children: <MarkdownInlineNode>[TextNode('More')],
+                    ),
+                  ],
+                  initiallyOpen: true,
+                  children: <MarkdownBlockNode>[childAlpha],
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop DetailsBlockNode.summary',
+                variant: DetailsBlockNode(
+                  blockId: 'dt-a',
+                  summary: 'Less',
+                  summaryInlines: <MarkdownInlineNode>[
+                    EmphasisNode(
+                      delimiter: '*',
+                      children: <MarkdownInlineNode>[TextNode('More')],
+                    ),
+                  ],
+                  initiallyOpen: false,
+                  children: <MarkdownBlockNode>[childAlpha],
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop DetailsBlockNode.summaryInlines',
+                variant: DetailsBlockNode(
+                  blockId: 'dt-a',
+                  summary: 'More',
+                  summaryInlines: <MarkdownInlineNode>[
+                    EmphasisNode(
+                      delimiter: '_',
+                      children: <MarkdownInlineNode>[TextNode('More')],
+                    ),
+                  ],
+                  initiallyOpen: false,
+                  children: <MarkdownBlockNode>[childAlpha],
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop DetailsBlockNode.children',
+                variant: DetailsBlockNode(
+                  blockId: 'dt-a',
+                  summary: 'More',
+                  summaryInlines: <MarkdownInlineNode>[
+                    EmphasisNode(
+                      delimiter: '*',
+                      children: <MarkdownInlineNode>[TextNode('More')],
+                    ),
+                  ],
+                  initiallyOpen: false,
+                  children: <MarkdownBlockNode>[childBeta],
+                  span: spanA,
+                ),
+              ),
+            ],
+          ),
+          const _BlockHashCase(
+            name: 'AlignedBlockNode',
+            base: AlignedBlockNode(
+              blockId: 'ag-a',
+              alignment: TableAlignment.center,
+              children: <MarkdownBlockNode>[childAlpha],
+              span: spanA,
+            ),
+            shiftedTwin: AlignedBlockNode(
+              blockId: 'ag-b',
+              alignment: TableAlignment.center,
+              children: <MarkdownBlockNode>[childAlphaShifted],
+              span: spanB,
+            ),
+            mutations: <_HashMutation>[
+              _HashMutation(
+                label: 'drop AlignedBlockNode.alignment',
+                variant: AlignedBlockNode(
+                  blockId: 'ag-a',
+                  alignment: TableAlignment.right,
+                  children: <MarkdownBlockNode>[childAlpha],
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop AlignedBlockNode.children',
+                variant: AlignedBlockNode(
+                  blockId: 'ag-a',
+                  alignment: TableAlignment.center,
+                  children: <MarkdownBlockNode>[childBeta],
+                  span: spanA,
+                ),
+              ),
+            ],
+          ),
+          const _BlockHashCase(
+            name: 'FigureBlockNode',
+            base: FigureBlockNode(
+              blockId: 'fg-a',
+              children: <MarkdownBlockNode>[childAlpha],
+              caption: 'Diagram',
+              captionInlines: <MarkdownInlineNode>[
+                EmphasisNode(
+                  delimiter: '*',
+                  children: <MarkdownInlineNode>[TextNode('Diagram')],
+                ),
+              ],
+              span: spanA,
+            ),
+            shiftedTwin: FigureBlockNode(
+              blockId: 'fg-b',
+              children: <MarkdownBlockNode>[childAlphaShifted],
+              caption: 'Diagram',
+              captionInlines: <MarkdownInlineNode>[
+                EmphasisNode(
+                  delimiter: '*',
+                  children: <MarkdownInlineNode>[
+                    TextNode('Diagram', span: spanB),
+                  ],
+                  span: spanB,
+                ),
+              ],
+              span: spanB,
+            ),
+            mutations: <_HashMutation>[
+              _HashMutation(
+                label: 'drop FigureBlockNode.caption',
+                variant: FigureBlockNode(
+                  blockId: 'fg-a',
+                  children: <MarkdownBlockNode>[childAlpha],
+                  caption: 'Figure 2',
+                  captionInlines: <MarkdownInlineNode>[
+                    EmphasisNode(
+                      delimiter: '*',
+                      children: <MarkdownInlineNode>[TextNode('Diagram')],
+                    ),
+                  ],
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop FigureBlockNode.captionInlines',
+                variant: FigureBlockNode(
+                  blockId: 'fg-a',
+                  children: <MarkdownBlockNode>[childAlpha],
+                  caption: 'Diagram',
+                  captionInlines: <MarkdownInlineNode>[
+                    EmphasisNode(
+                      delimiter: '_',
+                      children: <MarkdownInlineNode>[TextNode('Diagram')],
+                    ),
+                  ],
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop FigureBlockNode.children',
+                variant: FigureBlockNode(
+                  blockId: 'fg-a',
+                  children: <MarkdownBlockNode>[childBeta],
+                  caption: 'Diagram',
+                  captionInlines: <MarkdownInlineNode>[
+                    EmphasisNode(
+                      delimiter: '*',
+                      children: <MarkdownInlineNode>[TextNode('Diagram')],
+                    ),
+                  ],
+                  span: spanA,
+                ),
+              ),
+            ],
+          ),
+          const _BlockHashCase(
+            name: 'MathBlockNode',
+            base: MathBlockNode(
+              blockId: 'mb-a',
+              latex: r'\sum_{i=0}^n i',
+              span: spanA,
+            ),
+            shiftedTwin: MathBlockNode(
+              blockId: 'mb-b',
+              latex: r'\sum_{i=0}^n i',
+              span: spanB,
+            ),
+            mutations: <_HashMutation>[
+              _HashMutation(
+                label: 'drop MathBlockNode.latex',
+                variant: MathBlockNode(
+                  blockId: 'mb-a',
+                  latex: r'\prod_{i=0}^n i',
+                  span: spanA,
+                ),
+              ),
+            ],
+          ),
+          const _BlockHashCase(
+            name: 'DefinitionListNode',
+            base: DefinitionListNode(
+              blockId: 'dl-a',
+              groups: <DefinitionGroup>[
+                DefinitionGroup(
+                  term: <MarkdownInlineNode>[TextNode('AST')],
+                  definitions: <List<MarkdownBlockNode>>[
+                    <MarkdownBlockNode>[childAlpha],
+                  ],
+                  span: spanA,
+                ),
+              ],
+              span: spanA,
+            ),
+            shiftedTwin: DefinitionListNode(
+              blockId: 'dl-b',
+              groups: <DefinitionGroup>[
+                DefinitionGroup(
+                  term: <MarkdownInlineNode>[TextNode('AST', span: spanB)],
+                  definitions: <List<MarkdownBlockNode>>[
+                    <MarkdownBlockNode>[childAlphaShifted],
+                  ],
+                  span: spanB,
+                ),
+              ],
+              span: spanB,
+            ),
+            mutations: <_HashMutation>[
+              _HashMutation(
+                label: 'drop DefinitionGroup.term',
+                variant: DefinitionListNode(
+                  blockId: 'dl-a',
+                  groups: <DefinitionGroup>[
+                    DefinitionGroup(
+                      term: <MarkdownInlineNode>[TextNode('DOM')],
+                      definitions: <List<MarkdownBlockNode>>[
+                        <MarkdownBlockNode>[childAlpha],
+                      ],
+                      span: spanA,
+                    ),
+                  ],
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop DefinitionGroup.definitions',
+                variant: DefinitionListNode(
+                  blockId: 'dl-a',
+                  groups: <DefinitionGroup>[
+                    DefinitionGroup(
+                      term: <MarkdownInlineNode>[TextNode('AST')],
+                      definitions: <List<MarkdownBlockNode>>[
+                        <MarkdownBlockNode>[childBeta],
+                      ],
+                      span: spanA,
+                    ),
+                  ],
+                  span: spanA,
+                ),
+              ),
+            ],
+          ),
+          const _BlockHashCase(
+            name: 'FootnoteDefinitionNode',
+            base: FootnoteDefinitionNode(
+              blockId: 'fd-a',
+              label: 'note1',
+              index: 1,
+              referenceCount: 2,
+              children: <MarkdownBlockNode>[childAlpha],
+              span: spanA,
+            ),
+            shiftedTwin: FootnoteDefinitionNode(
+              blockId: 'fd-b',
+              label: 'note1',
+              index: 1,
+              referenceCount: 2,
+              children: <MarkdownBlockNode>[childAlphaShifted],
+              span: spanB,
+            ),
+            mutations: <_HashMutation>[
+              _HashMutation(
+                label: 'drop FootnoteDefinitionNode.label',
+                variant: FootnoteDefinitionNode(
+                  blockId: 'fd-a',
+                  label: 'note2',
+                  index: 1,
+                  referenceCount: 2,
+                  children: <MarkdownBlockNode>[childAlpha],
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop FootnoteDefinitionNode.index',
+                variant: FootnoteDefinitionNode(
+                  blockId: 'fd-a',
+                  label: 'note1',
+                  index: 3,
+                  referenceCount: 2,
+                  children: <MarkdownBlockNode>[childAlpha],
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop FootnoteDefinitionNode.referenceCount',
+                variant: FootnoteDefinitionNode(
+                  blockId: 'fd-a',
+                  label: 'note1',
+                  index: 1,
+                  referenceCount: 5,
+                  children: <MarkdownBlockNode>[childAlpha],
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop FootnoteDefinitionNode.children',
+                variant: FootnoteDefinitionNode(
+                  blockId: 'fd-a',
+                  label: 'note1',
+                  index: 1,
+                  referenceCount: 2,
+                  children: <MarkdownBlockNode>[childBeta],
+                  span: spanA,
+                ),
+              ),
+            ],
+          ),
+          const _BlockHashCase(
+            name: 'FootnoteSectionNode',
+            base: FootnoteSectionNode(
+              blockId: 'fs-a',
+              definitions: <FootnoteDefinitionNode>[
+                FootnoteDefinitionNode(
+                  blockId: 'fd-1',
+                  label: 'n1',
+                  index: 1,
+                  referenceCount: 1,
+                  children: <MarkdownBlockNode>[childAlpha],
+                  span: spanA,
+                ),
+              ],
+              span: spanA,
+            ),
+            shiftedTwin: FootnoteSectionNode(
+              blockId: 'fs-b',
+              definitions: <FootnoteDefinitionNode>[
+                FootnoteDefinitionNode(
+                  blockId: 'fd-9',
+                  label: 'n1',
+                  index: 1,
+                  referenceCount: 1,
+                  children: <MarkdownBlockNode>[childAlphaShifted],
+                  span: spanB,
+                ),
+              ],
+              span: spanB,
+            ),
+            mutations: <_HashMutation>[
+              _HashMutation(
+                label: 'drop FootnoteSectionNode.definitions',
+                variant: FootnoteSectionNode(
+                  blockId: 'fs-a',
+                  definitions: <FootnoteDefinitionNode>[
+                    FootnoteDefinitionNode(
+                      blockId: 'fd-1',
+                      label: 'n1',
+                      index: 1,
+                      referenceCount: 1,
+                      children: <MarkdownBlockNode>[childBeta],
+                      span: spanA,
+                    ),
+                  ],
+                  span: spanA,
+                ),
+              ),
+            ],
+          ),
+        ];
+
+        final Set<Type> seenTypes = <Type>{};
+        for (final _BlockHashCase c in cases) {
+          seenTypes.add(c.base.runtimeType);
+          expect(
+            c.shiftedTwin.contentHash,
+            equals(c.base.contentHash),
+            reason: '${c.name} shifted twin must match base contentHash',
+          );
+          for (final _HashMutation m in c.mutations) {
+            expect(
+              m.variant.contentHash,
+              isNot(equals(c.base.contentHash)),
+              reason: 'Failed to detect mutation: ${m.label}',
+            );
+          }
+        }
+        expect(seenTypes.length, equals(18));
+      },
+    );
   });
 
   group('reconcileBlockIds', () {
@@ -762,19 +2122,495 @@ Footer note.
       expect(splitSecond.items[2].blockId, equals(prevList.items[4].blockId));
     });
 
+    test('reconciles inserted item with nested list and middle blocks', () {
+      // Mutation: pair unmatched ListItemNodes by index order without checking shared child blocks, or omit middle contentHash matching on ListItemNode.children.
+      const String s1 = '- Item B\n  - Sub B1\n  - Sub B2 v1\n';
+      const String s2 =
+          '- Brand New\n  - Sub New\n- Item B\n  - Sub B1\n  - Sub B2 v2\n';
+      final MarkdownDocument prev = engine.parse(s1);
+      final MarkdownDocument rawNext = engine.parse(s2);
+      final MarkdownDocument reconciled = reconcileBlockIds(prev, rawNext);
+
+      final ListNode prevList = prev.blocks.single as ListNode;
+      final ListItemNode prevItemB = prevList.items.single;
+      final ParagraphNode prevParaB = prevItemB.children[0] as ParagraphNode;
+      final ListNode prevNested = prevItemB.children[1] as ListNode;
+      final ListItemNode prevSubB1 = prevNested.items[0];
+
+      final ListNode rawNextList = rawNext.blocks.single as ListNode;
+      final ListNode recList = reconciled.blocks.single as ListNode;
+
+      expect(recList.blockId, equals(prevList.blockId));
+
+      // Inserted 'Brand New' item at index 0 must receive fresh IDs, never Item B's IDs.
+      final ListItemNode recBrandNew = recList.items[0];
+      final ListNode recBrandNewSub = recBrandNew.children[1] as ListNode;
+      expect(recBrandNew.blockId, isNot(equals(prevItemB.blockId)));
+      expect(recBrandNewSub.blockId, isNot(equals(prevNested.blockId)));
+      _expectSameIdentity(recBrandNew, rawNextList.items[0]);
+
+      // 'Item B' at index 1 keeps its blockId, its unchanged 'Item B' paragraph, nested ListNode id, and 'Sub B1' item.
+      final ListItemNode recItemB = recList.items[1];
+      expect(recItemB.blockId, equals(prevItemB.blockId));
+      _expectSameIdentity(recItemB, rawNextList.items[1]);
+
+      final ParagraphNode recParaB = recItemB.children[0] as ParagraphNode;
+      expect(recParaB.blockId, equals(prevParaB.blockId));
+      _expectSameIdentity(recParaB, prevParaB);
+
+      final ListNode recNested = recItemB.children[1] as ListNode;
+      expect(recNested.blockId, equals(prevNested.blockId));
+      expect(recNested.items[0].blockId, equals(prevSubB1.blockId));
+      _expectSameIdentity(recNested.items[0], prevSubB1);
+      final String prevSub1Id = prevNested.items[1].blockId;
+      expect(recNested.items[1].blockId, isNot(equals(prevSub1Id)));
+
+      final Set<String> seenIds = <String>{};
+      for (final MarkdownBlockNode n in _allDocumentBlocks(reconciled)) {
+        expect(seenIds.add(n.blockId), isTrue);
+      }
+
+      // Also verify middle contentHash matching on non-list and list children inside a partially edited ListItemNode.
+      const String mcPrevSrc = '''- Opener v1
+
+  Middle paragraph A.
+
+  Middle paragraph B.
+
+  - Nested unchanged 1
+  - Nested unchanged 2
+
+  Closer v1
+''';
+      const String mcNextSrc = '''- Opener v2
+
+  Inserted note.
+
+  Middle paragraph B.
+
+  Middle paragraph A.
+
+  - Nested unchanged 1
+  - Nested unchanged 2
+
+  Closer v2
+''';
+      final MarkdownDocument mcPrev = engine.parse(mcPrevSrc);
+      final MarkdownDocument mcNext = engine.parse(mcNextSrc);
+      final MarkdownDocument mcRec = reconcileBlockIds(mcPrev, mcNext);
+      final ListNode mcPrevList = mcPrev.blocks.single as ListNode;
+      final ListNode mcRecList = mcRec.blocks.single as ListNode;
+      final ListItemNode pItem = mcPrevList.items.single;
+      final ListItemNode rItem = mcRecList.items.single;
+
+      expect(rItem.blockId, equals(pItem.blockId));
+      // Reordered Middle paragraph B (prev child 2 -> rec child 2) and Middle paragraph A (prev child 1 -> rec child 3) match by contentHash.
+      expect(rItem.children[2].blockId, equals(pItem.children[2].blockId));
+      _expectSameIdentity(rItem.children[2], pItem.children[2]);
+      expect(rItem.children[3].blockId, equals(pItem.children[1].blockId));
+      _expectSameIdentity(rItem.children[3], pItem.children[1]);
+      // Unchanged nested ListNode (prev child 3 -> rec child 4) matches in the middle hash pass and keeps its contentIdentity.
+      expect(rItem.children[4].blockId, equals(pItem.children[3].blockId));
+      _expectSameIdentity(rItem.children[4], pItem.children[3]);
+    });
+
+    test('preserves split-out nested items across inserted sublists', () {
+      // Mutation: pair unmatched nested items before exact split-list item matching, consuming split-out items on unrelated insertions.
+      const String prevSrc = '''- Intro
+- Section 1
+  - Sub 1a old
+- Section 2
+  - Sub 2a
+''';
+      const String nextSrc = '''- Intro
+- Section 1
+  - Sub 1a new
+- Brand New
+  - Sub new
+
+## Divider
+
+- Section 2
+  - Sub 2a
+''';
+
+      final MarkdownDocument prev = engine.parse(prevSrc);
+      final MarkdownDocument rawNext = engine.parse(nextSrc);
+      final MarkdownDocument reconciled = reconcileBlockIds(prev, rawNext);
+
+      final ListNode prevList = prev.blocks.single as ListNode;
+      final ListItemNode prevIntro = prevList.items[0];
+      final ListItemNode prevSec1 = prevList.items[1];
+      final ListItemNode prevSec2 = prevList.items[2];
+
+      final ListNode recFirst = reconciled.blocks[0] as ListNode;
+      final ListNode recSecond = reconciled.blocks[2] as ListNode;
+
+      expect(recFirst.blockId, equals(prevList.blockId));
+      expect(recSecond.blockId, isNot(equals(prevList.blockId)));
+
+      // 'Intro' matched exactly.
+      expect(recFirst.items[0].blockId, equals(prevIntro.blockId));
+      _expectSameIdentity(recFirst.items[0], prevIntro);
+
+      // 'Section 1' matched by shared child paragraph ('Section 1' = 1/2 >= 50%).
+      final MarkdownBlockNode recSec1Child = recFirst.items[1].children[0];
+      final MarkdownBlockNode prevSec1Child = prevSec1.children[0];
+      expect(recFirst.items[1].blockId, equals(prevSec1.blockId));
+      expect(recSec1Child.blockId, equals(prevSec1Child.blockId));
+      _expectSameIdentity(recSec1Child, prevSec1Child);
+
+      // 'Brand New' must not steal 'Section 2's blockId or contentIdentity.
+      expect(recFirst.items[2].blockId, isNot(equals(prevSec2.blockId)));
+
+      // Split-out 'Section 2' in the second list keeps both blockId and contentIdentity.
+      expect(recSecond.items.single.blockId, equals(prevSec2.blockId));
+      _expectSameIdentity(recSecond.items.single, prevSec2);
+
+      final Set<String> seenIds = <String>{};
+      for (final MarkdownBlockNode n in _allDocumentBlocks(reconciled)) {
+        expect(seenIds.add(n.blockId), isTrue);
+      }
+    });
+
+    test('assigns fresh ids to inserted list beside unchanged list', () {
+      // Mutation: pair unmatched ListNodes blindly by ordered flag or reuse previous blockIds on unrelated lists.
+      const String prevASrc = '''# Doc v1
+
+- Keep A
+- Keep B
+
+Footer v1
+''';
+      const String nextASrc = '''# Doc v2
+
+- Inserted 1
+- Inserted 2
+
+---
+
+- Keep A
+- Keep B
+
+Footer v2
+''';
+
+      final MarkdownDocument prevA = engine.parse(prevASrc);
+      final MarkdownDocument nextA = engine.parse(nextASrc);
+      final MarkdownDocument recA = reconcileBlockIds(prevA, nextA);
+
+      final ListNode prevKeep = prevA.blocks[1] as ListNode;
+      final ListNode recInserted = recA.blocks[1] as ListNode;
+      final ListNode recKeep = recA.blocks[3] as ListNode;
+
+      expect(recKeep.blockId, equals(prevKeep.blockId));
+      _expectSameIdentity(recKeep, prevKeep);
+      expect(recInserted.blockId, isNot(equals(prevKeep.blockId)));
+      expect(recInserted.blockId, startsWith('inc'));
+
+      // Also verify inserting a list before a partially edited nested list: Pass B must not steal prevList's id onto the inserted list.
+      const String prevBSrc = '- Item B\n  - Sub B1\n  - Sub B2 v1\n';
+      const String nextBSrc = '''- Inserted list
+  - Sub I1
+
+## Sep
+
+- Item B
+  - Sub B1
+  - Sub B2 v2
+''';
+
+      final MarkdownDocument prevB = engine.parse(prevBSrc);
+      final MarkdownDocument nextB = engine.parse(nextBSrc);
+      final MarkdownDocument recB = reconcileBlockIds(prevB, nextB);
+
+      final ListNode prevListB = prevB.blocks.single as ListNode;
+      final ListNode recInsertedB = recB.blocks[0] as ListNode;
+      final ListNode recMatchedB = recB.blocks[2] as ListNode;
+      final ListItemNode prevItemB = prevListB.items.single;
+      final ListItemNode recItemB = recMatchedB.items.single;
+
+      expect(recInsertedB.blockId, startsWith('inc'));
+      expect(recInsertedB.blockId, isNot(equals(prevListB.blockId)));
+      expect(recMatchedB.blockId, equals(prevListB.blockId));
+      expect(recItemB.blockId, equals(prevItemB.blockId));
+    });
+
+    test('reserves uncited footnote ids with distinct child blockIds', () {
+      // Mutation: omit uncited previous.footnotes from Step 5 reservation or pass (_) => assigned to rebindBlockIdsWithAllocator.
+      const String prevFnSrc = '''Body paragraph.
+
+[^unused]: Unused note.
+
+    Second note para.
+''';
+      const String nextFnSrc = '''New para 1.
+
+New para 2.
+
+Body paragraph.
+
+[^unused]: Unused note.
+
+    Second note para.
+''';
+      final MarkdownDocument prev = engine.parse(prevFnSrc);
+      final MarkdownDocument rawNext = engine.parse(nextFnSrc);
+      final MarkdownDocument reconciled = reconcileBlockIds(prev, rawNext);
+
+      expect(reconciled.blocks[2].blockId, equals(prev.blocks[0].blockId));
+      _expectSameIdentity(reconciled.blocks[2], prev.blocks[0]);
+
+      final FootnoteDefinitionNode prevNote = prev.footnotes.single;
+      final FootnoteDefinitionNode recNote = reconciled.footnotes.single;
+      expect(recNote.blockId, equals(prevNote.blockId));
+      _expectSameIdentity(recNote, prevNote);
+      expect(recNote.children[0].blockId, equals(prevNote.children[0].blockId));
+      _expectSameIdentity(recNote.children[0], prevNote.children[0]);
+      expect(recNote.children[1].blockId, equals(prevNote.children[1].blockId));
+      _expectSameIdentity(recNote.children[1], prevNote.children[1]);
+
+      final Set<String> allIds = <String>{};
+      for (final MarkdownBlockNode n in _allDocumentBlocks(reconciled)) {
+        expect(allIds.add(n.blockId), isTrue);
+      }
+      expect(allIds.length, equals(6));
+    });
+
+    test('property: random edits keep ids unique and unchanged stable', () {
+      // Mutation: skip reserving any preserved block/item/footnote id or reuse an id across multiple nodes during reconciliation.
+      final Random rng = Random(0x5EED2026);
+      List<String> sections = <String>[
+        '---\ntitle: Seed Doc\n---',
+        '# Main Heading',
+        'Lead paragraph with *emphasis* and citation[^c1].',
+        '```dart\nfinal int seed = 42;\n```',
+        '> [!NOTE]\n> Alert callout paragraph.',
+        '- Alpha task\n- Nested owner\n  - Sub one\n  - Sub two\n- Omega',
+        '| Key | Val |\n| :--- | ---: |\n| a | 1 |',
+        '---',
+        '<details>\n<summary>Summary</summary>\n\nDetails body.\n</details>',
+        'Citation two[^c2] and trailing prose.',
+        '[^c1]: Cited note one.\n\n    Cited note one second para.',
+        '[^c2]: Cited note two.',
+        '[^u1]: Uncited note alpha.\n\n    Uncited alpha para two.',
+        '[^u2]: Uncited note beta.',
+      ];
+
+      final String initialSrc = '${sections.join('\n\n')}\n';
+      MarkdownDocument currentDoc = engine.parse(initialSrc);
+      int editSeq = 0;
+
+      for (int step = 0; step < 60; step++) {
+        final List<String> nextSections = List<String>.of(sections);
+        final int op = rng.nextInt(6);
+        editSeq++;
+
+        switch (op) {
+          case 0:
+            // Insert a new block or uncited footnote at a random index (often 0, after frontmatter if present).
+            final bool nonEmpty = nextSections.isNotEmpty;
+            final bool hasFm = nonEmpty && nextSections[0].startsWith('---');
+            final int minIdx = hasFm ? 1 : 0;
+            final int span = nextSections.length - minIdx + 1;
+            final int idx = minIdx + rng.nextInt(span);
+            final List<String> templates = <String>[
+              'Inserted paragraph $editSeq.',
+              '## Inserted Heading $editSeq',
+              '- Fresh item $editSeq\n  - Fresh sub $editSeq',
+              '---',
+              '[^u_$editSeq]: Uncited $editSeq.\n\n    Extra $editSeq.',
+            ];
+            final String picked = templates[rng.nextInt(templates.length)];
+            nextSections.insert(idx, picked);
+          case 1:
+            // Delete a non-frontmatter section if enough sections remain.
+            if (nextSections.length > 5) {
+              final int idx = 1 + rng.nextInt(nextSections.length - 1);
+              nextSections.removeAt(idx);
+            }
+          case 2:
+            // Modify one non-footnote section in place.
+            final int idx = 1 + rng.nextInt(nextSections.length - 1);
+            if (!nextSections[idx].startsWith('[^')) {
+              nextSections[idx] = 'Edited block $editSeq replacing content.';
+            }
+          case 3:
+            // Swap two body sections (excluding frontmatter at 0).
+            if (nextSections.length > 4) {
+              final int a = 1 + rng.nextInt(nextSections.length - 1);
+              final int b = 1 + rng.nextInt(nextSections.length - 1);
+              final String tmp = nextSections[a];
+              nextSections[a] = nextSections[b];
+              nextSections[b] = tmp;
+            }
+          case 4:
+            // Edit a list or split a list.
+            const String listTpl = '- Shared Anchor Item';
+            nextSections.insert(1, '- List $editSeq\n  - Sub\n$listTpl');
+          case 5:
+            // Toggle whether [^u1] is cited in body text.
+            bool hasMarker(String s) => s.contains('Cite u1[^u1]');
+            if (nextSections.any(hasMarker)) {
+              nextSections.removeWhere(hasMarker);
+            } else {
+              nextSections.insert(1, 'Cite u1[^u1] in step $editSeq.');
+            }
+        }
+
+        final String nextSource = '${nextSections.join('\n\n')}\n';
+        final MarkdownDocument rawNext = engine.parse(nextSource);
+        final MarkdownDocument rec = reconcileBlockIds(currentDoc, rawNext);
+
+        expect(rec.toHtml(), equals(rawNext.toHtml()));
+
+        // 1. Every distinct block node across blocks and uncited footnotes has a unique blockId.
+        final Set<String> seenIds = <String>{};
+        for (final MarkdownBlockNode node in _allDocumentBlocks(rec)) {
+          expect(seenIds.add(node.blockId), isTrue);
+        }
+
+        // 2. Every top-level block whose contentHash appeared uniquely in currentDoc and rawNext keeps its id and contentIdentity.
+        final _BlockBuckets prevByHash = <int, List<MarkdownBlockNode>>{};
+        for (final MarkdownBlockNode pb in currentDoc.blocks) {
+          (prevByHash[pb.contentHash] ??= <MarkdownBlockNode>[]).add(pb);
+        }
+        final _BlockBuckets recByHash = <int, List<MarkdownBlockNode>>{};
+        for (final MarkdownBlockNode rb in rec.blocks) {
+          (recByHash[rb.contentHash] ??= <MarkdownBlockNode>[]).add(rb);
+        }
+        for (final int hash in recByHash.keys) {
+          final List<MarkdownBlockNode> recGroup = recByHash[hash]!;
+          final List<MarkdownBlockNode>? prevGroup = prevByHash[hash];
+          if (prevGroup == null || prevGroup.length != 1) {
+            continue;
+          }
+          if (recGroup.length != 1) {
+            continue;
+          }
+          final MarkdownBlockNode pNode = prevGroup.single;
+          final MarkdownBlockNode rNode = recGroup.single;
+          if (pNode.runtimeType == rNode.runtimeType) {
+            expect(rNode.blockId, equals(pNode.blockId));
+            _expectSameIdentity(rNode, pNode);
+          }
+        }
+
+        // 3. Every uncited footnote unchanged between currentDoc and reconciled keeps its blockId and contentIdentity.
+        final _FootnotesByLabel prevUnc = <String, FootnoteDefinitionNode>{};
+        for (final FootnoteDefinitionNode d in currentDoc.footnotes) {
+          if (d.index == 0) {
+            prevUnc[d.label] = d;
+          }
+        }
+        for (final FootnoteDefinitionNode d in rec.footnotes) {
+          if (d.index == 0) {
+            final FootnoteDefinitionNode? pd = prevUnc[d.label];
+            if (pd != null && pd.contentHash == d.contentHash) {
+              expect(d.blockId, equals(pd.blockId));
+              _expectSameIdentity(d, pd);
+            }
+          }
+        }
+
+        sections = nextSections;
+        currentDoc = rec;
+      }
+    });
+
+    test('scales linearly on 2,000 lists and 5,000 duplicate breaks', () {
+      // Mutation: scan all prevLists per nextList in O(L^2), restart hash buckets from k = 0 without a cursor, or call bucket.removeAt(k).
+      final StringBuffer listsPrevBuf = StringBuffer('# Opener v1\n\n');
+      final StringBuffer listsNextBuf = StringBuffer('# Opener v2\n\n');
+      for (int i = 0; i < 2000; i++) {
+        listsPrevBuf.write('### S$i\n\n- old $i\n\n');
+        listsNextBuf.write('### S$i\n\n- new $i\n\n');
+      }
+      listsPrevBuf.write('Footer v1\n');
+      listsNextBuf.write('Footer v2\n');
+
+      final MarkdownDocument lpDoc = engine.parse(listsPrevBuf.toString());
+      final MarkdownDocument lnDoc = engine.parse(listsNextBuf.toString());
+      final _TestRun listsRun = reconcileBlockIdsForTesting(lpDoc, lnDoc);
+      final MarkdownDocument listsRec = listsRun.$1;
+      final ReconcileTelemetry listsTelemetry = listsRun.$2;
+
+      expect(listsRec.blocks.length, equals(4002));
+      // Every unchanged '### S$i' heading (odd indices 1, 3, ..., 3999) keeps its blockId and contentIdentity.
+      for (int i = 0; i < 2000; i++) {
+        final int hIdx = 1 + i * 2;
+        final MarkdownBlockNode prevH = lpDoc.blocks[hIdx];
+        final MarkdownBlockNode recH = listsRec.blocks[hIdx];
+        expect(recH.blockId, equals(prevH.blockId));
+        _expectSameIdentity(recH, prevH);
+        // Unmatched '- new $i' list gets a fresh blockId distinct from '- old $i'.
+        final int lIdx = 2 + i * 2;
+        final String prevListId = lpDoc.blocks[lIdx].blockId;
+        expect(listsRec.blocks[lIdx].blockId, isNot(equals(prevListId)));
+      }
+      expect(listsTelemetry.totalWork, lessThan(20000));
+
+      // 5,000 identical '---' ThematicBreakNodes surrounded by top/bottom edits.
+      final StringBuffer breaksPrevBuf = StringBuffer('# Top v1\n\n');
+      final StringBuffer breaksNextBuf = StringBuffer('# Top v2\n\n');
+      for (int i = 0; i < 5000; i++) {
+        breaksPrevBuf.write('---\n\n');
+        breaksNextBuf.write('---\n\n');
+      }
+      breaksPrevBuf.write('Bottom v1\n');
+      breaksNextBuf.write('Bottom v2\n');
+
+      final MarkdownDocument bpDoc = engine.parse(breaksPrevBuf.toString());
+      final MarkdownDocument bnDoc = engine.parse(breaksNextBuf.toString());
+      final _TestRun breaksRun = reconcileBlockIdsForTesting(bpDoc, bnDoc);
+      final MarkdownDocument breaksRec = breaksRun.$1;
+      final ReconcileTelemetry breaksTelemetry = breaksRun.$2;
+
+      expect(breaksRec.blocks.length, equals(5002));
+      for (int i = 1; i <= 5000; i++) {
+        expect(breaksRec.blocks[i].blockId, equals(bpDoc.blocks[i].blockId));
+        _expectSameIdentity(breaksRec.blocks[i], bpDoc.blocks[i]);
+      }
+      expect(breaksTelemetry.bucketProbes, lessThanOrEqualTo(5005));
+      expect(breaksTelemetry.totalWork, lessThan(20000));
+
+      // Split list with 2,000 identical items across two lists (exercises leftover item pool without removeAt(k)).
+      final StringBuffer dupListPrev = StringBuffer('# List v1\n\n');
+      final StringBuffer dupListNext = StringBuffer('# List v2\n\n');
+      for (int i = 0; i < 2000; i++) {
+        dupListPrev.writeln('- Duplicate item');
+        if (i == 1000) {
+          dupListNext.write('\n## Split\n\n');
+        }
+        dupListNext.writeln('- Duplicate item');
+      }
+      dupListPrev.write('\nEnd v1\n');
+      dupListNext.write('\nEnd v2\n');
+
+      final MarkdownDocument dlPrev = engine.parse(dupListPrev.toString());
+      final MarkdownDocument dlNext = engine.parse(dupListNext.toString());
+      final _TestRun dlRun = reconcileBlockIdsForTesting(dlPrev, dlNext);
+      final MarkdownDocument dlRec = dlRun.$1;
+      final ReconcileTelemetry dlTelemetry = dlRun.$2;
+      expect(dlRec.toHtml(), equals(dlNext.toHtml()));
+      expect(dlTelemetry.totalWork, lessThan(15000));
+    });
+
     test('preserves metadata, footnotes, and HTML on reconcile', () {
-      // Mutation: drop document metadata or alter rendered HTML during reconcileBlockIds.
+      // Mutation: delete _PendingFootnoteSectionReconcile, _reconcileDocumentFootnotes, or the lazy outline/remoteImageAddresses guards in replaceDocumentBlocks.
       const String docV1 = '''---
 title: Guide
 ---
 
 # Intro
 
-See ![diagram](https://example.com/a.png), [ref], HTML, and note[^n1].
+See ![img](https://a.example/1.png), [ref], HTML, [^n1], and [^n2].
 
 [ref]: https://example.com/ref
 *[HTML]: HyperText Markup Language
-[^n1]: Footnote body.
+[^n1]: Unchanged cited footnote.
+[^n2]: Second footnote v1.
+[^unused]: Unchanged uncited footnote.
 ''';
       const String docV2 = '''---
 title: Guide
@@ -782,16 +2618,49 @@ title: Guide
 
 # Intro
 
-Updated lead with ![diagram2](https://example.com/b.png), [ref], HTML, and note[^n1].
+New ![img](https://a.example/2.png), [ref], HTML, [^n1], and [^n2].
 
 [ref]: https://example.com/ref
 *[HTML]: HyperText Markup Language
-[^n1]: Footnote body.
+[^n1]: Unchanged cited footnote.
+[^n2]: Second footnote v2.
+[^unused]: Unchanged uncited footnote.
 ''';
 
       final MarkdownDocument prev = engine.parse(docV1);
       final MarkdownDocument next = engine.parse(docV2);
+      expect(hasResolvedDocumentOutline(next), isFalse);
+      expect(hasResolvedDocumentRemoteImages(next), isFalse);
+
       final MarkdownDocument reconciled = reconcileBlockIds(prev, next);
+
+      // Outline and remoteImageAddresses must stay deferred across reconcileBlockIds when unresolved on next.
+      expect(hasResolvedDocumentOutline(reconciled), isFalse);
+      expect(hasResolvedDocumentRemoteImages(reconciled), isFalse);
+
+      // Partial FootnoteSectionNode reconciliation preserves [^n1] and section blockId while refreshing edited [^n2].
+      final MarkdownBlockNode prevLast = prev.blocks.last;
+      final MarkdownBlockNode nextLast = next.blocks.last;
+      final MarkdownBlockNode recLast = reconciled.blocks.last;
+      final FootnoteSectionNode prevSec = prevLast as FootnoteSectionNode;
+      final FootnoteSectionNode nextSec = nextLast as FootnoteSectionNode;
+      final FootnoteSectionNode recSec = recLast as FootnoteSectionNode;
+      expect(recSec.blockId, equals(prevSec.blockId));
+      _expectSameIdentity(recSec, nextSec);
+      final FootnoteDefinitionNode prevDef0 = prevSec.definitions[0];
+      final FootnoteDefinitionNode recDef0 = recSec.definitions[0];
+      expect(recDef0.blockId, equals(prevDef0.blockId));
+      _expectSameIdentity(recDef0, prevDef0);
+      _expectSameIdentity(recSec.definitions[1], nextSec.definitions[1]);
+
+      // document.footnotes aligns cited footnotes identically with FootnoteSectionNode and preserves uncited [^unused].
+      expect(reconciled.footnotes.length, equals(3));
+      expect(identical(reconciled.footnotes[0], recSec.definitions[0]), isTrue);
+      expect(identical(reconciled.footnotes[1], recSec.definitions[1]), isTrue);
+      final FootnoteDefinitionNode prevUncited = prev.footnotes[2];
+      final FootnoteDefinitionNode recUncited = reconciled.footnotes[2];
+      expect(recUncited.blockId, equals(prevUncited.blockId));
+      _expectSameIdentity(recUncited, prevUncited);
 
       expect(reconciled.source, equals(next.source));
       expect(reconciled.options, equals(next.options));
@@ -801,9 +2670,10 @@ Updated lead with ![diagram2](https://example.com/b.png), [ref], HTML, and note[
         reconciled.remoteImageAddresses,
         equals(next.remoteImageAddresses),
       );
+      expect(hasResolvedDocumentOutline(reconciled), isTrue);
+      expect(hasResolvedDocumentRemoteImages(reconciled), isTrue);
       expect(reconciled.linkDefinitions, equals(next.linkDefinitions));
       expect(reconciled.abbreviations, equals(next.abbreviations));
-      expect(reconciled.footnotes.length, equals(next.footnotes.length));
       expect(reconciled.toHtml(), equals(next.toHtml()));
       expect(reconciled.toPlainText(), equals(next.toPlainText()));
       expect(reconciled.toJson(), equals(next.toJson()));

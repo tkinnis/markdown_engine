@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:math' as math;
 
@@ -732,11 +733,37 @@ final class DefinitionGroup {
   }
 }
 
+final Object _contentHashCounterZoneKey = Object();
+
+final class _ContentHashCounter {
+  int count = 0;
+}
+
 /// Internal identity token and lazy content-hash cache attached to each
 /// freshly parsed [MarkdownBlockNode].
 final class _BlockIdentity {
   int _contentHash = 0;
   bool _hasContentHash = false;
+}
+
+/// Returns whether [node] holds a memoized [MarkdownBlockNode.contentHash]
+/// inside a parser-allocated identity token.
+@visibleForTesting
+bool hasCachedBlockContentHash(MarkdownBlockNode node) {
+  final Object? id = node._identity;
+  return id is _BlockIdentity && id._hasContentHash;
+}
+
+/// Runs [action] and returns its result paired with the number of uncached
+/// `_computeContentHash` evaluations performed inside [action].
+@visibleForTesting
+(T, int) countBlockContentHashComputations<T>(T Function() action) {
+  final _ContentHashCounter counter = _ContentHashCounter();
+  final T result = runZoned<T>(
+    action,
+    zoneValues: <Object?, Object?>{_contentHashCounterZoneKey: counter},
+  );
+  return (result, counter.count);
 }
 
 /// Base class for all immutable block-level Markdown AST nodes.
@@ -771,11 +798,27 @@ sealed class MarkdownBlockNode {
       if (id._hasContentHash) {
         return id._contentHash;
       }
+      assert(() {
+        final _ContentHashCounter? counter =
+            Zone.current[_contentHashCounterZoneKey] as _ContentHashCounter?;
+        if (counter != null) {
+          counter.count++;
+        }
+        return true;
+      }());
       final int computed = _computeContentHash();
       id._contentHash = computed;
       id._hasContentHash = true;
       return computed;
     }
+    assert(() {
+      final _ContentHashCounter? counter =
+          Zone.current[_contentHashCounterZoneKey] as _ContentHashCounter?;
+      if (counter != null) {
+        counter.count++;
+      }
+      return true;
+    }());
     return _computeContentHash();
   }
 
