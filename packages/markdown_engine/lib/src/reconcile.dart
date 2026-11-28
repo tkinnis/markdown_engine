@@ -42,10 +42,14 @@ final class ReconcileTelemetry {
 ///
 /// Matches top-level [MarkdownBlockNode]s, [ListItemNode]s, item children, and
 /// [FootnoteDefinitionNode]s in linear time by common prefix, common suffix,
-/// and cursor-indexed [MarkdownBlockNode.contentHash] buckets. Unmatched
-/// containers and items pair only on content evidence (shared items or at least
-/// half of child blocks matching by [MarkdownBlockNode.contentHash]); all other
-/// unmatched nodes receive fresh collision-free identifiers after every
+/// and cursor-indexed [MarkdownBlockNode.contentHash] buckets. Exact-matched
+/// nodes preserve both [MarkdownBlockNode.blockId] and
+/// [MarkdownBlockNode.contentIdentity]. Unmatched containers, items, and
+/// footnotes pair only on content evidence (shared items or at least half of
+/// child blocks matching by [MarkdownBlockNode.contentHash]), keeping the
+/// previous logical [MarkdownBlockNode.blockId] while taking a fresh
+/// [MarkdownBlockNode.contentIdentity] (the materialized node itself); all
+/// other unmatched nodes receive fresh collision-free identifiers after every
 /// preserved identifier (including uncited footnotes) is reserved.
 MarkdownDocument reconcileBlockIds(
   MarkdownDocument previous,
@@ -1315,7 +1319,6 @@ final class _PendingItemNestedReconcile {
       taskState: nextItem.taskState,
       children: freezeFreshList(built),
       span: nextItem.span,
-      contentIdentity: nextItem.contentIdentity,
     );
   }
 }
@@ -1383,7 +1386,6 @@ final class _PendingListReconcile {
       delimiter: nextList.delimiter,
       items: freezeFreshList(builtItems),
       span: nextList.span,
-      contentIdentity: nextList.contentIdentity,
     );
   }
 }
@@ -1435,7 +1437,6 @@ final class _PendingFootnoteDefReconcile {
       referenceCount: nextDef.referenceCount,
       children: freezeFreshList(built),
       span: nextDef.span,
-      contentIdentity: nextDef.contentIdentity,
     );
   }
 }
@@ -1533,7 +1534,6 @@ final class _PendingFootnoteSectionReconcile {
       blockId: prevSection.blockId,
       definitions: freezeFreshList(builtDefs),
       span: nextSection.span,
-      contentIdentity: nextSection.contentIdentity,
     );
   }
 }

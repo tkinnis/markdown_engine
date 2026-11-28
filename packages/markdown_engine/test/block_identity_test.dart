@@ -9,6 +9,8 @@ import 'package:test/test.dart';
 typedef _TestRun = (MarkdownDocument, ReconcileTelemetry);
 typedef _BlockBuckets = Map<int, List<MarkdownBlockNode>>;
 typedef _FootnotesByLabel = Map<String, FootnoteDefinitionNode>;
+typedef _IdentitySeenMap = Map<Object, List<MarkdownBlockNode>>;
+typedef _BlocksById = Map<String, MarkdownBlockNode>;
 
 void _expectSameIdentity(MarkdownBlockNode a, MarkdownBlockNode b) {
   expect(identical(a.contentIdentity, b.contentIdentity), isTrue);
@@ -318,8 +320,10 @@ Citation[^fn1].
 [^uncited]: Uncited footnote body.
 ''';
 
-        final (MarkdownDocument doc, int parseHashCalls) =
-            countBlockContentHashComputations(() => engine.parse(kitchenSink));
+        late final MarkdownDocument doc;
+        final int parseHashCalls = countBlockContentHashComputations(() {
+          doc = engine.parse(kitchenSink);
+        }).$2;
         expect(parseHashCalls, equals(0));
 
         final List<MarkdownBlockNode> allBlocks = _allDocumentBlocks(doc);
@@ -637,7 +641,7 @@ Ref[^1].
     });
 
     test('memoizes contentHash on parsed and streamed block nodes', () {
-      // Mutation: omit storing computed hashes in _contentHashCache or drop the cache copy in shiftSpan.
+      // Mutation: omit storing computed hashes in _contentHashCache[contentIdentity] or fail to forward contentIdentity in shiftSpan.
       const String kitchenSink = '''---
 title: Memo Suite
 ---
@@ -756,7 +760,7 @@ Cite[^m1].
     test(
       'reuses cached contentHash on second read, shiftSpan, const, and rebind',
       () {
-        // Mutation: drop the _contentHashCache copy in shiftSpan or rebind*, or recompute _computeContentHash on a second read.
+        // Mutation: key _contentHashCache by node without forwarding contentIdentity, or recompute _computeContentHash on a second read.
         int countHashes(void Function() fn) {
           return countBlockContentHashComputations(fn).$2;
         }
@@ -888,15 +892,10 @@ Cite[^n1].
         expect(shiftedNestedCalls, equals(0));
 
         // Cached hashes survive across reconcileBlockIds (rebindMatchedBlock and rebindBlockIdsWithAllocator).
-        const String r1Source =
-            '# Top v1\n\nReplaced v1.\n\nKeep alpha.\n\n'
-            '```dart\nint k = 1;\n```\n\nFooter v1.\n';
-        const String r2Source =
-            '# Top v2\n\nFresh middle.\n\nKeep alpha.\n\n'
-            '```dart\nint k = 1;\n```\n\nFooter v2.\n';
-        const String r3Source =
-            '# Top v3\n\nFresh middle.\n\nKeep alpha.\n\n'
-            '```dart\nint k = 1;\n```\n\nFooter v3.\n';
+        const String codeTail = 'Keep alpha.\n\n```dart\nint k = 1;\n```';
+        const String r1Source = '# Top v1\n\nOld.\n\n$codeTail\n\nFooter v1.\n';
+        const String r2Source = '# Top v2\n\nNew.\n\n$codeTail\n\nFooter v2.\n';
+        const String r3Source = '# Top v3\n\nNew.\n\n$codeTail\n\nFooter v3.\n';
 
         final MarkdownDocument doc1 = engine.parse(r1Source);
         final MarkdownDocument doc2 = engine.parse(r2Source);
@@ -921,6 +920,203 @@ Cite[^n1].
         _expectSameIdentity(rec2.blocks[1], rec1.blocks[1]);
         expect(rec2.blocks[2].blockId, equals(doc1.blocks[2].blockId));
         _expectSameIdentity(rec2.blocks[2], doc1.blocks[2]);
+      },
+    );
+
+    test(
+      'shiftSpan and rebind* touch the hash cache zero times and reuse hashes',
+      () {
+        // Mutation: copy the _contentHashCache entry again in shiftSpan, rebindMatchedBlock, or rebindBlockIdsWithAllocator.
+        int seq = 0;
+
+        int countHashes(void Function() fn) {
+          return countBlockContentHashComputations(fn).$2;
+        }
+
+        int countTouches(void Function() fn) {
+          return countBlockContentHashCacheTouches(fn).$2;
+        }
+
+        String keepId(String id) {
+          return id;
+        }
+
+        String allocId(String _) {
+          return 'r-${seq++}';
+        }
+
+        final List<MarkdownBlockNode> targets = <MarkdownBlockNode>[];
+        final List<int> targetHashes = <int>[];
+
+        void addTarget(MarkdownBlockNode node, int expected) {
+          targets.add(node);
+          targetHashes.add(expected);
+        }
+
+        const String body = '''# Heading One {#h1}
+
+Paragraph with *emphasis* and `code`.
+
+```dart
+int x = 1;
+```
+
+> Quoted paragraph.
+
+> [!NOTE]
+> Alert paragraph.
+
+- [ ] First task
+- [x] Second task
+
+| Col A | Col B |
+| :--- | ---: |
+| 1 | 2 |
+
+---
+
+<div class="raw-box">raw html</div>
+
+<details open>
+<summary>Summary title</summary>
+
+Inside details.
+</details>
+
+<div align="center">
+
+Centered paragraph.
+</div>
+
+<figure>
+
+![Alt](local.png)
+
+<figcaption>Caption text</figcaption>
+</figure>
+
+\$\$
+E = mc^2
+\$\$
+
+Term
+: Definition body
+
+Citation[^fn1].
+
+[^fn1]: Cited footnote body.
+[^uncited]: Uncited footnote body.
+''';
+        const String kitchenSink = '---\ntitle: Zero Touch\n---\n\n$body';
+
+        final MarkdownDocument doc = engine.parse(kitchenSink);
+        final MarkdownDocument docSame = engine.parse(kitchenSink);
+        final MarkdownDocument docLead = engine.parse('Lead.\n\n$body');
+
+        const ParagraphNode constPara = ParagraphNode(
+          blockId: 'const-zt-p',
+          children: <MarkdownInlineNode>[TextNode('const zero-touch text')],
+          span: SourceSpan(
+            startOffset: 0,
+            endOffset: 21,
+            startLine: 1,
+            endLine: 1,
+          ),
+        );
+
+        // 1. Before any hash is cached: shiftSpan and rebind* touch the cache 0 times.
+        final int preTouches = countTouches(() {
+          final int preHashes = countHashes(() {
+            constPara.shiftSpan(12, 2);
+            for (int i = 0; i < doc.blocks.length; i++) {
+              final MarkdownBlockNode b = doc.blocks[i];
+              b.shiftSpan(24, 3);
+              rebindMatchedBlock(b, docSame.blocks[i]);
+              rebindMatchedBlock(b, docSame.blocks[i].shiftSpan(24, 3));
+              if (i > 0) {
+                rebindMatchedBlock(b, docLead.blocks[i]);
+              }
+              rebindBlockIdsWithAllocator(b, keepId);
+              rebindBlockIdsWithAllocator(b, allocId);
+            }
+            for (final FootnoteDefinitionNode fn in doc.footnotes) {
+              if (fn.index == 0) {
+                fn.shiftSpan(24, 3);
+                rebindBlockIdsWithAllocator(fn, allocId);
+              }
+            }
+          });
+          expect(preHashes, equals(0));
+        });
+        expect(preTouches, equals(0));
+
+        // 2. Compute every block's contentHash once (proving the cache-touch hook records accesses).
+        final List<int> expectedHashes = <int>[];
+        late final int expectedUncitedHash;
+        late final int expectedConstHash;
+        int populateHashes = 0;
+        final int populateTouches = countTouches(() {
+          final int hashes = countHashes(() {
+            expectedConstHash = constPara.contentHash;
+            for (final MarkdownBlockNode b in doc.blocks) {
+              expectedHashes.add(b.contentHash);
+            }
+            expectedUncitedHash = doc.footnotes.last.contentHash;
+          });
+          populateHashes = hashes;
+        });
+        expect(populateHashes, greaterThan(doc.blocks.length));
+        expect(populateTouches, greaterThanOrEqualTo(populateHashes * 2));
+
+        // 3. With hashes cached: shiftSpan and rebind* touch cache 0 times.
+        final int shiftTouches = countTouches(() {
+          final int shiftHashes = countHashes(() {
+            final ParagraphNode sc1 = constPara.shiftSpan(18, 2);
+            final ParagraphNode sc2 = sc1.shiftSpan(9, 1);
+            addTarget(sc1, expectedConstHash);
+            addTarget(sc2, expectedConstHash);
+
+            for (int i = 0; i < doc.blocks.length; i++) {
+              final MarkdownBlockNode b = doc.blocks[i];
+              final int exp = expectedHashes[i];
+              final MarkdownBlockNode s1 = b.shiftSpan(32, 4);
+              final MarkdownBlockNode s2 = s1.shiftSpan(16, 2);
+              addTarget(s1, exp);
+              addTarget(s2, exp);
+              final MarkdownBlockNode m1 = docSame.blocks[i];
+              final MarkdownBlockNode r1 = rebindMatchedBlock(b, m1);
+              addTarget(r1, exp);
+              if (i > 0) {
+                final MarkdownBlockNode m2 = docLead.blocks[i];
+                final MarkdownBlockNode r2 = rebindMatchedBlock(b, m2);
+                addTarget(r2, exp);
+              }
+              final Object sameId = rebindBlockIdsWithAllocator(b, keepId);
+              expect(identical(sameId, b), isTrue);
+              addTarget(rebindBlockIdsWithAllocator(b, allocId), exp);
+            }
+
+            final FootnoteDefinitionNode u = doc.footnotes.last;
+            final int uExp = expectedUncitedHash;
+            addTarget(u.shiftSpan(28, 3), uExp);
+            addTarget(rebindBlockIdsWithAllocator(u, allocId), uExp);
+          });
+          expect(shiftHashes, equals(0));
+        });
+        expect(shiftTouches, equals(0));
+
+        // 4. Cached hashes are reused across shifts and rebinds with 0 work.
+        int reuseHashes = 0;
+        final int reuseTouches = countTouches(() {
+          final int hashes = countHashes(() {
+            for (int i = 0; i < targets.length; i++) {
+              expect(targets[i].contentHash, equals(targetHashes[i]));
+            }
+          });
+          reuseHashes = hashes;
+        });
+        expect(reuseHashes, equals(0));
+        expect(reuseTouches, equals(targets.length));
       },
     );
 
@@ -2295,16 +2491,13 @@ Footer note.
       final ListNode rawNextList = rawNext.blocks[1] as ListNode;
       final ListNode recList = reconciled.blocks[1] as ListNode;
 
-      // Enclosing ListNode changed items, so it keeps prevList.blockId with rawNextList's fresh contentIdentity.
+      // Enclosing ListNode changed items, so it keeps prevList.blockId with a fresh contentIdentity (itself).
       expect(recList.blockId, equals(prevList.blockId));
       expect(
         identical(recList.contentIdentity, prevList.contentIdentity),
         isFalse,
       );
-      expect(
-        identical(recList.contentIdentity, rawNextList.contentIdentity),
-        isTrue,
-      );
+      expect(identical(recList.contentIdentity, recList), isTrue);
       expect(recList.span, equals(rawNextList.span));
 
       // Suffix item (Epsilon, index 4 -> 5) matched by suffix.
@@ -2421,10 +2614,14 @@ Footer note.
       expect(recBrandNewSub.blockId, isNot(equals(prevNested.blockId)));
       _expectSameIdentity(recBrandNew, rawNextList.items[0]);
 
-      // 'Item B' at index 1 keeps its blockId, its unchanged 'Item B' paragraph, nested ListNode id, and 'Sub B1' item.
+      // 'Item B' at index 1 keeps its blockId, gets a fresh contentIdentity (itself), and preserves its unchanged 'Item B' paragraph, nested ListNode id, and 'Sub B1' item.
       final ListItemNode recItemB = recList.items[1];
       expect(recItemB.blockId, equals(prevItemB.blockId));
-      _expectSameIdentity(recItemB, rawNextList.items[1]);
+      expect(
+        identical(recItemB.contentIdentity, prevItemB.contentIdentity),
+        isFalse,
+      );
+      expect(identical(recItemB.contentIdentity, recItemB), isTrue);
 
       final ParagraphNode recParaB = recItemB.children[0] as ParagraphNode;
       expect(recParaB.blockId, equals(prevParaB.blockId));
@@ -2432,6 +2629,11 @@ Footer note.
 
       final ListNode recNested = recItemB.children[1] as ListNode;
       expect(recNested.blockId, equals(prevNested.blockId));
+      expect(
+        identical(recNested.contentIdentity, prevNested.contentIdentity),
+        isFalse,
+      );
+      expect(identical(recNested.contentIdentity, recNested), isTrue);
       expect(recNested.items[0].blockId, equals(prevSubB1.blockId));
       _expectSameIdentity(recNested.items[0], prevSubB1);
       final String prevSub1Id = prevNested.items[1].blockId;
@@ -2790,6 +2992,182 @@ Body paragraph.
       }
     });
 
+    test(
+      'property: any two nodes sharing contentIdentity are blockContentEquals',
+      () {
+        // Mutation: keep the previous identity on a partially matched item, list, footnote definition, or footnote section.
+        final Random rng = Random(0xC0DE2026);
+        bool parentTaskChecked = false;
+        bool splitMainList = false;
+        int subMutableVer = 0;
+        int citedFnVer = 0;
+        int uncitedFnVer = 0;
+        bool citeUncitedInBody = false;
+        int editSeq = 0;
+
+        String buildListBlock() {
+          final String box = parentTaskChecked ? '[x]' : '[ ]';
+          final String sep = splitMainList ? '\n\n### List Divider\n\n' : '\n';
+          return '''- Alpha task$sep- $box Parent item header
+
+  Parent item stable body.
+
+  - Sub stable 1
+  - Sub mutable $subMutableVer
+- Omega anchor''';
+        }
+
+        String buildCitedFn1() {
+          return '[^c1]: Cited opener.\n\n    Cited closer $citedFnVer.';
+        }
+
+        String buildUncitedFn1() {
+          return '[^u1]: Uncited head.\n\n    Uncited tail $uncitedFnVer.';
+        }
+
+        final List<String> extraBlocks = <String>[
+          '> [!NOTE]\n> Callout paragraph.',
+          '| Col 1 | Col 2 |\n| :--- | ---: |\n| x | 1 |',
+          '---',
+          '<details>\n<summary>More</summary>\n\nDetails content.\n</details>',
+        ];
+
+        String composeDocument() {
+          const String opt = 'Optional citation of uncited[^u1] and [^c1].';
+          final List<String> parts = <String>[
+            '---\ntitle: Identity Property\n---',
+            '# Main Document Heading',
+            'Lead paragraph with citation[^c1] and second[^c2].',
+            '```dart\nfinal int base = 1;\n```',
+            buildListBlock(),
+            ...extraBlocks,
+            buildCitedFn1(),
+            '[^c2]: Secondary cited footnote.',
+            buildUncitedFn1(),
+          ];
+          if (citeUncitedInBody) {
+            parts.insert(3, opt);
+          }
+          return '${parts.join('\n\n')}\n';
+        }
+
+        final _IdentitySeenMap seenByIdentity = _IdentitySeenMap.identity();
+
+        void recordAndVerify(Iterable<MarkdownBlockNode> nodes) {
+          for (final MarkdownBlockNode node in nodes) {
+            final int hash = node.contentHash;
+            final Object id = node.contentIdentity;
+            final List<MarkdownBlockNode>? existing = seenByIdentity[id];
+            if (existing == null) {
+              seenByIdentity[id] = <MarkdownBlockNode>[node];
+            } else {
+              bool alreadySeen = false;
+              for (final MarkdownBlockNode prior in existing) {
+                if (identical(prior, node)) {
+                  alreadySeen = true;
+                }
+                expect(identical(prior.contentIdentity, id), isTrue);
+                expect(blockContentEquals(prior, node), isTrue);
+                expect(debugBlockStructuralContentEquals(prior, node), isTrue);
+                expect(hash, equals(prior.contentHash));
+              }
+              if (!alreadySeen) {
+                existing.add(node);
+              }
+            }
+          }
+        }
+
+        MarkdownDocument doc = engine.parse(composeDocument());
+        recordAndVerify(_allDocumentBlocks(doc));
+        int partialSameIdFreshIdentityCount = 0;
+
+        for (int step = 0; step < 80; step++) {
+          final int op = step < 8 ? step : rng.nextInt(8);
+          editSeq++;
+
+          switch (op) {
+            case 0:
+              subMutableVer++;
+              if (step.isOdd) {
+                parentTaskChecked = !parentTaskChecked;
+              }
+            case 1:
+              splitMainList = !splitMainList;
+              subMutableVer++;
+            case 2:
+              citedFnVer++;
+            case 3:
+              uncitedFnVer++;
+            case 4:
+              citeUncitedInBody = !citeUncitedInBody;
+            case 5:
+              if (extraBlocks.length < 10) {
+                final List<String> templates = <String>[
+                  'Inserted prose block $editSeq.',
+                  '## Inserted Section $editSeq',
+                  '```dart\nint added$editSeq = $editSeq;\n```',
+                  '---',
+                ];
+                final int at = rng.nextInt(extraBlocks.length + 1);
+                final String tpl = templates[rng.nextInt(templates.length)];
+                extraBlocks.insert(at, tpl);
+              }
+            case 6:
+              if (extraBlocks.length > 2) {
+                extraBlocks.removeAt(rng.nextInt(extraBlocks.length));
+              }
+            case 7:
+              if (extraBlocks.length >= 2) {
+                final int a = rng.nextInt(extraBlocks.length);
+                final int b = rng.nextInt(extraBlocks.length);
+                final String tmp = extraBlocks[a];
+                extraBlocks[a] = extraBlocks[b];
+                extraBlocks[b] = tmp;
+              }
+          }
+
+          final MarkdownDocument rawNext = engine.parse(composeDocument());
+          final MarkdownDocument rec = reconcileBlockIds(doc, rawNext);
+          expect(rec.toHtml(), equals(rawNext.toHtml()));
+
+          final List<MarkdownBlockNode> pAll = _allDocumentBlocks(doc);
+          final List<MarkdownBlockNode> nAll = _allDocumentBlocks(rawNext);
+          final List<MarkdownBlockNode> rAll = _allDocumentBlocks(rec);
+
+          recordAndVerify(nAll);
+          recordAndVerify(rAll);
+          if (rec.blocks.isNotEmpty) {
+            final MarkdownBlockNode last = rec.blocks.last;
+            final MarkdownBlockNode s = last.shiftSpan(14, 2);
+            recordAndVerify(<MarkdownBlockNode>[s]);
+          }
+
+          final _BlocksById prevById = <String, MarkdownBlockNode>{};
+          for (final MarkdownBlockNode b in pAll) {
+            prevById[b.blockId] = b;
+          }
+          for (final MarkdownBlockNode rNode in rAll) {
+            final MarkdownBlockNode? pNode = prevById[rNode.blockId];
+            if (pNode == null) {
+              continue;
+            }
+            if (debugBlockStructuralContentEquals(pNode, rNode)) {
+              continue;
+            }
+            final Object pId = pNode.contentIdentity;
+            expect(identical(pId, rNode.contentIdentity), isFalse);
+            expect(identical(rNode.contentIdentity, rNode), isTrue);
+            partialSameIdFreshIdentityCount++;
+          }
+
+          doc = rec;
+        }
+
+        expect(partialSameIdFreshIdentityCount, greaterThan(20));
+      },
+    );
+
     test('scales linearly on 2,000 lists and 5,000 duplicate breaks', () {
       // Mutation: scan all prevLists per nextList in O(L^2), restart hash buckets from k = 0 without a cursor, or call bucket.removeAt(k).
       final StringBuffer listsPrevBuf = StringBuffer('# Opener v1\n\n');
@@ -2910,7 +3288,7 @@ New ![img](https://a.example/2.png), [ref], HTML, [^n1], and [^n2].
       expect(hasResolvedDocumentOutline(reconciled), isFalse);
       expect(hasResolvedDocumentRemoteImages(reconciled), isFalse);
 
-      // Partial FootnoteSectionNode reconciliation preserves [^n1] and section blockId while refreshing edited [^n2].
+      // Partial FootnoteSectionNode reconciliation preserves [^n1] and section blockId while giving the modified section a fresh contentIdentity (itself) and refreshing edited [^n2].
       final MarkdownBlockNode prevLast = prev.blocks.last;
       final MarkdownBlockNode nextLast = next.blocks.last;
       final MarkdownBlockNode recLast = reconciled.blocks.last;
@@ -2918,7 +3296,11 @@ New ![img](https://a.example/2.png), [ref], HTML, [^n1], and [^n2].
       final FootnoteSectionNode nextSec = nextLast as FootnoteSectionNode;
       final FootnoteSectionNode recSec = recLast as FootnoteSectionNode;
       expect(recSec.blockId, equals(prevSec.blockId));
-      _expectSameIdentity(recSec, nextSec);
+      expect(
+        identical(recSec.contentIdentity, prevSec.contentIdentity),
+        isFalse,
+      );
+      expect(identical(recSec.contentIdentity, recSec), isTrue);
       final FootnoteDefinitionNode prevDef0 = prevSec.definitions[0];
       final FootnoteDefinitionNode recDef0 = recSec.definitions[0];
       expect(recDef0.blockId, equals(prevDef0.blockId));
