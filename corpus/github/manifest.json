@@ -245,9 +245,9 @@
       ],
       "description": "Inline $$...$$ delimiter pair renders as math rather than literal dollar signs.",
       "capturedAt": "2026-11-28",
-      "capturedMode": "markdown",
+      "capturedMode": "gfm",
       "inputSha256": "293986f5d83ce81419bb9b40fe2a5c8e33eff7a6e493472fd57369ae1943e859",
-      "expectedSha256": "d059e7bdc99b353cce12af4d33c5dfc50646ff786b0f63f0e3cc3ee59d9d73b0"
+      "expectedSha256": "93af4e6633f5497521aeadec8bceaf8ba6a90ca465ef40e283f381b0c7358bd4"
     },
     {
       "id": "math-escaped-parens-brackets",
@@ -263,9 +263,9 @@
       ],
       "description": "Backslash-escaped \\(z\\) and \\[w\\] stay literal punctuation rather than LaTeX math.",
       "capturedAt": "2026-11-28",
-      "capturedMode": "markdown",
+      "capturedMode": "gfm",
       "inputSha256": "8a2e6dc240c6338abee29a3abc8cd174cce506d0268d3025827cd1001569f6a5",
-      "expectedSha256": "86800c8653cb0c5daee3283217668ba168304cff0b0d40f719aca1ee976179e8"
+      "expectedSha256": "6ae8913392c7664ea5d021fa6dfb2bae8a2e1a11a8d8e4ed1eb15cab24ff9f94"
     },
     {
       "id": "math-dollar-currency-probe",
@@ -280,9 +280,9 @@
       ],
       "description": "GitHub dollar-delimiter scanning when currency amounts precede inline $$y$$.",
       "capturedAt": "2026-11-28",
-      "capturedMode": "markdown",
+      "capturedMode": "gfm",
       "inputSha256": "c82af44c413d6ad65b4aabcfa697385ec26bb353683554b9abd2e48db66cb22a",
-      "expectedSha256": "f7dd4d7584bda39e291eab6532a4f483365ffb73091a70f49a4f1c883773f5b5"
+      "expectedSha256": "92e24a30eda94de4933f8684dd60e596c361dfce95b4338a3046425f8d0d1a86"
     },
     {
       "id": "math-dollar-spacing-rules",
@@ -298,9 +298,9 @@
       ],
       "description": "Single-dollar and double-dollar spacing, trailing-digit, currency, and link interactions.",
       "capturedAt": "2026-11-28",
-      "capturedMode": "markdown",
+      "capturedMode": "gfm",
       "inputSha256": "697d7c089e48337f7d99994863f248a3509852d0256868fadc9d9391729fe75a",
-      "expectedSha256": "23ce469c6c57ae188ee764052785f339fd4cb6bb438ba991d391e17850e306d5"
+      "expectedSha256": "7eb044f5cd9fd8b792784f3e6f15060971704179ac6f486ebb338ad65169c009"
     },
     {
       "id": "math-backtick-inline",
@@ -315,9 +315,9 @@
       ],
       "description": "GitHub $`...`$ inline code-math delimiter syntax.",
       "capturedAt": "2026-11-28",
-      "capturedMode": "markdown",
+      "capturedMode": "gfm",
       "inputSha256": "271d66701332c5a0f5f85f74fc902bbb4f1a00bc44d87876876896cf46fac356",
-      "expectedSha256": "bdd4504fa93672d8a7d5ab3c6d7a2ac15279a5f2572a36d951761d51209eec56"
+      "expectedSha256": "ebba57240e8783e18563688d3baeee9d991ee840a993732901d804d34d8a1bbe"
     },
     {
       "id": "math-fenced-code-block",
@@ -332,9 +332,9 @@
       ],
       "description": "Fenced ```math code block renders as display math on GitHub.",
       "capturedAt": "2026-11-28",
-      "capturedMode": "markdown",
+      "capturedMode": "gfm",
       "inputSha256": "fbb3d2ad17c0fa2127fbe925a708c05c65025e65023db1b4a3be40686ccf6709",
-      "expectedSha256": "99c930fe55a0dfa49a5157adc68c7d6bc275764672c6c8686d52d615d95a6e17"
+      "expectedSha256": "42b49b0c5ae346f44ee58f1c6ccd7a73505d65c0ebb93c42800c562c1ec361b7"
     },
     {
       "id": "tilde-spaced-strikethrough",
@@ -438,9 +438,9 @@
       ],
       "description": "Case-insensitive > [!note] on its own line renders as a GitHub alert.",
       "capturedAt": "2026-11-28",
-      "capturedMode": "markdown",
+      "capturedMode": "gfm",
       "inputSha256": "37eb5458d3c57cf1645545ca98b8cec39f7e259b94b8a050d05eab98072e34b9",
-      "expectedSha256": "8c40e0c5159ae8ca79907b367e676ec2aed6648b72dff37049dd24c73bfa9fe4"
+      "expectedSha256": "b956ce212df2a7df07fce2f7812f819b456c80c434fbd325a5c6d9307ce2114d"
     },
     {
       "id": "alert-text-on-marker-line",
@@ -455,9 +455,9 @@
       ],
       "description": "Blockquote with text on the same line as [!NOTE] remains a plain blockquote.",
       "capturedAt": "2026-11-28",
-      "capturedMode": "markdown",
-      "inputSha256": "e28e0f3c94bfe5407063c1ab5ec2b6d9625595226ff30dee9610965859a5d50d",
-      "expectedSha256": "ea44e08447e126c6edc0657a95e4c6657fa2d43f08213075af736a71641917c7"
+      "capturedMode": "gfm",
+      "inputSha256": "9bc86b39aaa4f9c0643f1259981b95928338f3300bcbca996e1c315621016036",
+      "expectedSha256": "bed25020b18c620e874cbace4dca9055b298ff294e54684bf5ce60ed1f22a81f"
     },
     {
       "id": "alert-nested-in-list",
@@ -472,9 +472,9 @@
       ],
       "description": "Alert marker nested inside a list item remains a plain blockquote under top-level alert placement.",
       "capturedAt": "2026-11-28",
-      "capturedMode": "markdown",
-      "inputSha256": "959ab7ddef4750d7d81e7389995d7f3a49fe841d71cab3ad6765839049df4fd8",
-      "expectedSha256": "61d0f7527add1cc94b27bdbfe2fea048dc6ad9ba09065cbdcf280f64c539828d"
+      "capturedMode": "gfm",
+      "inputSha256": "b19a6554ce956a54c21a0b380315008f8160b7669d089f11c7ecc9757ac0fcda",
+      "expectedSha256": "9f5770b6d86659681c99ab8a2410ba91f681d5fac0aec24a1df665c639fc745d"
     },
     {
       "id": "alert-nested-in-blockquote",
@@ -489,9 +489,9 @@
       ],
       "description": "Alert marker nested inside an outer blockquote remains a plain blockquote.",
       "capturedAt": "2026-11-28",
-      "capturedMode": "markdown",
-      "inputSha256": "c5a87aad89fb079bedef50e4f6975f6269c3bf7cdbfac01096036f91e01cd34d",
-      "expectedSha256": "118d9d1abde3fb4ce1f8f2736e1a2c0c84dcd88fc11561074acb3348dcf1e157"
+      "capturedMode": "gfm",
+      "inputSha256": "101c46beb00b123d5c710b11d81e1b595098cb7e1520738cf83308d0dbcc0f4c",
+      "expectedSha256": "174bce9ad1b95be8a24cb5782a77325999b46d2aeea447b3cc3afbdbff1f4aac"
     },
     {
       "id": "footnote-case-insensitive-label",
@@ -542,8 +542,8 @@
       "description": "Blockquotes nested 68 levels deep and bullet lists nested 35 items deep (70 container levels) exceeding defaultMaxNestingDepth (64).",
       "capturedAt": "2026-11-28",
       "capturedMode": "markdown",
-      "inputSha256": "f10a7d1b025d6faec26289f1b196beda2095497bcc806fe944b4bdcd1ecc39f4",
-      "expectedSha256": "c7cc2a1191dd63887bdb164b48cf4f59a9973748072718ba5398b0dfaf56a0a3"
+      "inputSha256": "f22963cf46c3f89fcef1e0e3798b29efdfedbbcdb2a9a62ecbde3abece98ceac",
+      "expectedSha256": "f996877b36a797ae401323e398db8b532804f0083b25ad152e972a696c21beb5"
     },
     {
       "id": "heading-explicit-id-atx",
@@ -679,8 +679,8 @@
       "description": "Duplicate headings append -1, -2 while skipping already-taken explicit suffixes.",
       "capturedAt": "2026-11-28",
       "capturedMode": "markdown",
-      "inputSha256": "027abf34271d43c684a7e9bd232801f3e4efc567520c0b1025d28efae1418b1f",
-      "expectedSha256": "fb34bc64085bf8e81fc5335193bd457535bccc44762b1fbe0d7708073c50bfc9"
+      "inputSha256": "36e5051241c37943ff973792d9ff67257088cff65d5353456f29f603bf1d4153",
+      "expectedSha256": "2224946d13827f4db08bc8da458963dc5049c301c5fafc558d9fa1e4727fb610"
     },
     {
       "id": "smart-punctuation-literal",
@@ -1053,8 +1053,8 @@
       "description": "HTML <table> exceeding 500 rows with colspan and cell alignment while stripping disallowed <caption> tags.",
       "capturedAt": "2026-11-28",
       "capturedMode": "markdown",
-      "inputSha256": "d01b232820dc5289c4c6a44f16d3e31a0fbf51c95a66e90669efd6cca147a3d0",
-      "expectedSha256": "03b8004440f091d617ddeb4fac1118dfb99de51eee76894127150c803d7f6e24"
+      "inputSha256": "5b5cebf1002eeb37d96d0790ffde6d600b6cc6aff8ba9468677d00b221338f17",
+      "expectedSha256": "48a8849ee783885f05de2c76c1641f20800610ed319c85cf3e1904347b503d48"
     },
     {
       "id": "html-ol-start-leading-digits",
@@ -1140,8 +1140,8 @@
       "description": "HTML block nested 40 <div> levels deep exceeding maxHtmlBlockDepth (32).",
       "capturedAt": "2026-11-28",
       "capturedMode": "markdown",
-      "inputSha256": "17422ae3a40918095d44aa4df2657eb258a22f8d1857c9cf1fea20cddd3c8772",
-      "expectedSha256": "17422ae3a40918095d44aa4df2657eb258a22f8d1857c9cf1fea20cddd3c8772"
+      "inputSha256": "8fa6b70c56c84947e51eeb42d39d8a8a2e5427c60d670819f4b7b7fac5a8106e",
+      "expectedSha256": "8fa6b70c56c84947e51eeb42d39d8a8a2e5427c60d670819f4b7b7fac5a8106e"
     },
     {
       "id": "mailto-links-live",
@@ -1258,9 +1258,9 @@
       ],
       "description": "GFM task list checkboxes for theme metric scaling and HTML parity.",
       "capturedAt": "2026-11-28",
-      "capturedMode": "markdown",
+      "capturedMode": "gfm",
       "inputSha256": "7168596085b398bc80bf5307a8f18c6d8e43c5faf6e14ba44b6a38d97ea1e9a7",
-      "expectedSha256": "f9acf687f579cadeef558e6fef0ccd455f93143963531e71b2261d0a9147cf21"
+      "expectedSha256": "b62fbd2685a6c1daba3562f2aee5e879f777deb16668e0ad58af96b507da947b"
     },
     {
       "id": "look-list-marker-alignment",
@@ -1367,9 +1367,9 @@
       ],
       "description": "Right-to-left GitHub alert callout for directional border and corner radii.",
       "capturedAt": "2026-11-28",
-      "capturedMode": "markdown",
+      "capturedMode": "gfm",
       "inputSha256": "a130cc22849f8d106750fd15cfcc9721f8565c840976b5525e2190186df96ded",
-      "expectedSha256": "e45d9ab6e8816cdc3bc2bde108c67f8d219036a978e3f91eff1fe0ce1f2129b1"
+      "expectedSha256": "eed398bb66f38cb161f765dc4cad3f92959943269605cc9ab721e0c5805d4bd1"
     },
     {
       "id": "rtl-definition-list-indent",
@@ -1459,9 +1459,9 @@
       ],
       "description": "Alert title DOM text and list marker / checkbox exclusion under GitHub innerText copy rules.",
       "capturedAt": "2026-11-28",
-      "capturedMode": "markdown",
+      "capturedMode": "gfm",
       "inputSha256": "e70a6c580792e05ef6766ffd64942e3cd4d42dfba9d31ee8f1f2e485a837a052",
-      "expectedSha256": "dbda84cf4d735bcf749892ce2ca445b47fef599b24acd531b33a8ac400415f65"
+      "expectedSha256": "2141ac6b4f33fdad978389e01cc521d69692b08505e55d9ca8bcf62b4ff4aed9"
     },
     {
       "id": "copy-frontmatter-and-footnote-backlinks",
@@ -1589,8 +1589,8 @@
       "description": "Headings nested inside blockquotes and list items receive anchors on GitHub.",
       "capturedAt": "2026-11-28",
       "capturedMode": "markdown",
-      "inputSha256": "a5ceb5eac673f88e58ce43dc63799e49d8d12b87609aee33458a757d3250e694",
-      "expectedSha256": "301734081889ee73904ff2e59769e8d4055ad801c904e8e3d083185fdff0e58d"
+      "inputSha256": "0f5a1ad6d191f90a7d47bff1d6099b81361ac0b6db97e0356f9c43615b998537",
+      "expectedSha256": "19f571a2445098bc5dca12d6eafc2746462a36141e65ee62a7d508910a2b4ace"
     },
     {
       "id": "outline-cr-normalisation-lines",
