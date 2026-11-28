@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:test/test.dart';
 
+import '../../../tool/benchmark_suite.dart' hide main;
 import '../../../tool/src/benchmark_gate.dart';
 import '../../../tool/src/default_options_golden.dart';
 import '../../../tool/src/github_corpus.dart';
@@ -1618,6 +1619,185 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
     );
 
     test(
+      'runBenchmarkWorkloads builds each workload fixture only after the previous workload finishes',
+      () {
+        // Mutation: build all fixtures upfront again.
+        final List<String> events = <String>[];
+        final List<String> builtIds = <String>[];
+        final Map<String, int> runCounts = <String, int>{
+          'stub_1': 0,
+          'stub_2': 0,
+          'stub_3': 0,
+        };
+        const Map<String, int> expectedTotalRuns = <String, int>{
+          'stub_1': 6, // (1 warmup + 2 samples) * 2 batchIterations
+          'stub_2': 6, // (1 warmup + 2 samples) * 2 batchIterations
+          'stub_3': 2, // (0 warmup + 2 samples) * 1 batchIteration
+        };
+
+        BenchmarkWorkload makeStub({
+          required String id,
+          required String? previousId,
+          required int warmupSamples,
+          required int samples,
+          required int batchIterations,
+        }) {
+          return BenchmarkWorkload(
+            id: id,
+            label: id,
+            warmupSamples: warmupSamples,
+            samples: samples,
+            batchIterations: batchIterations,
+            buildFixture: () {
+              if (previousId != null) {
+                expect(
+                  runCounts[previousId],
+                  expectedTotalRuns[previousId],
+                  reason:
+                      '$id built its fixture before $previousId finished all iterations.',
+                );
+              }
+              expect(builtIds, isNot(contains(id)));
+              builtIds.add(id);
+              events.add('build:$id');
+              final String fixturePayload = '$id-payload';
+              return PreparedBenchmarkWorkload(
+                description: 'Stub $id',
+                payloadBytes: fixturePayload.length,
+                lineCount: 1,
+                operation: () {
+                  expect(
+                    builtIds.last,
+                    id,
+                    reason:
+                        'A subsequent workload built its fixture while $id was still running.',
+                  );
+                  final int nextCount = (runCounts[id] ?? 0) + 1;
+                  runCounts[id] = nextCount;
+                  events.add('run:$id:$nextCount');
+                  return fixturePayload.length;
+                },
+              );
+            },
+          );
+        }
+
+        final List<BenchmarkWorkload> stubs = <BenchmarkWorkload>[
+          makeStub(
+            id: 'stub_1',
+            previousId: null,
+            warmupSamples: 1,
+            samples: 2,
+            batchIterations: 2,
+          ),
+          makeStub(
+            id: 'stub_2',
+            previousId: 'stub_1',
+            warmupSamples: 1,
+            samples: 2,
+            batchIterations: 2,
+          ),
+          makeStub(
+            id: 'stub_3',
+            previousId: 'stub_2',
+            warmupSamples: 0,
+            samples: 2,
+            batchIterations: 1,
+          ),
+        ];
+
+        expect(builtIds, isEmpty);
+        expect(events, isEmpty);
+
+        final List<BenchmarkResult> results = runBenchmarkWorkloads(stubs);
+        expect(results.map((BenchmarkResult r) => r.id).toList(), <String>[
+          'stub_1',
+          'stub_2',
+          'stub_3',
+        ]);
+        expect(events, <String>[
+          'build:stub_1',
+          'run:stub_1:1',
+          'run:stub_1:2',
+          'run:stub_1:3',
+          'run:stub_1:4',
+          'run:stub_1:5',
+          'run:stub_1:6',
+          'build:stub_2',
+          'run:stub_2:1',
+          'run:stub_2:2',
+          'run:stub_2:3',
+          'run:stub_2:4',
+          'run:stub_2:5',
+          'run:stub_2:6',
+          'build:stub_3',
+          'run:stub_3:1',
+          'run:stub_3:2',
+        ]);
+
+        // Verify the production suite descriptor list also defers every
+        // workload's buildFixture until the preceding workload finishes, and
+        // warms each isolated workload in --tiny mode before timed sampling.
+        final List<String> suiteLifecycle = <String>[];
+        final List<BenchmarkWorkload> rawSuite = buildSuiteWorkloads(
+          tiny: true,
+        );
+        expect(rawSuite.length, 10);
+        for (final BenchmarkWorkload w in rawSuite) {
+          expect(w.warmupSamples, greaterThanOrEqualTo(2));
+          expect(w.samples, greaterThanOrEqualTo(3));
+          expect(w.batchIterations, 1);
+        }
+        final List<BenchmarkWorkload> instrumentedSuite = <BenchmarkWorkload>[
+          for (final BenchmarkWorkload w in rawSuite)
+            BenchmarkWorkload(
+              id: w.id,
+              label: w.label,
+              warmupSamples: w.warmupSamples,
+              samples: w.samples,
+              batchIterations: w.batchIterations,
+              buildFixture: () {
+                suiteLifecycle.add('build:${w.id}');
+                final PreparedBenchmarkWorkload inner = w.buildFixture();
+                int completedRuns = 0;
+                final int totalRuns =
+                    (w.warmupSamples + w.samples) * w.batchIterations;
+                return PreparedBenchmarkWorkload(
+                  description: inner.description,
+                  payloadBytes: inner.payloadBytes,
+                  lineCount: inner.lineCount,
+                  unitDivisor: inner.unitDivisor,
+                  throughputBytesPerUnit: inner.throughputBytesPerUnit,
+                  operation: () {
+                    final int value = inner.operation();
+                    completedRuns++;
+                    suiteLifecycle.add('run:${w.id}:$completedRuns/$totalRuns');
+                    return value;
+                  },
+                );
+              },
+            ),
+        ];
+        expect(suiteLifecycle, isEmpty);
+        final List<BenchmarkResult> suiteResults = runBenchmarkWorkloads(
+          instrumentedSuite,
+        );
+        expect(suiteResults.length, 10);
+        expect(suiteLifecycle, <String>[
+          for (final BenchmarkWorkload w in rawSuite) ...<String>[
+            'build:${w.id}',
+            for (
+              int r = 1;
+              r <= (w.warmupSamples + w.samples) * w.batchIterations;
+              r++
+            )
+              'run:${w.id}:$r/${(w.warmupSamples + w.samples) * w.batchIterations}',
+          ],
+        ]);
+      },
+    );
+
+    test(
       'doc/COVERAGE.md matches computeCoverageMarkdown from live evaluation',
       () {
         // Mutation: commit hand-edited or stale pending-capture rows in doc/COVERAGE.md.
@@ -1704,7 +1884,11 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
             '--relative-report-only',
             '--baseline=$repoRoot/tool/benchmark_baseline.json',
           ]);
-          expect(benchOk.exitCode, 0, reason: '${benchOk.stderr}');
+          expect(
+            benchOk.exitCode,
+            0,
+            reason: 'stdout:\n${benchOk.stdout}\nstderr:\n${benchOk.stderr}',
+          );
 
           final File impossibleBenchBaseline = File(
             '${temp.path}/impossible_bench.json',

@@ -28,6 +28,8 @@ const Map<String, double> _sanityCeilingsUs = <String, double>{
 
 const double _minIncrementalReusedRatio = 0.90;
 const double _minIncrementalSpeedup = 2.0;
+const int _tinyWarmupSamples = 2;
+const int _tinyMeasuredSamples = 3;
 
 void main(List<String> args) {
   if (args.contains('--help') || args.contains('-h')) {
@@ -141,7 +143,7 @@ int _runBenchmarksEntry(List<String> args) {
   RelativeBenchmarkGateReport? relativeReport;
   if (checkRegressions) {
     final double multiplier = toleranceOverride ?? 1.0;
-    for (final _BenchmarkResult result in suite.results) {
+    for (final BenchmarkResult result in suite.results) {
       final double ceilingUs =
           (_sanityCeilingsUs[result.id] ?? result.medianUs * 5.0) * multiplier;
       final bool ok = result.medianUs <= ceilingUs;
@@ -233,7 +235,7 @@ int _runBenchmarksEntry(List<String> args) {
       if (rawBaseline is Map<String, Object?>) {
         relativeReport = evaluateRelativeBaselineChecks(
           measuredMediansUs: <String, double>{
-            for (final _BenchmarkResult r in suite.results) r.id: r.medianUs,
+            for (final BenchmarkResult r in suite.results) r.id: r.medianUs,
           },
           baselineJson: rawBaseline,
           currentCpuBrand: hardware.cpuBrand,
@@ -269,7 +271,7 @@ int _runBenchmarksEntry(List<String> args) {
       '${hardware.cpuBrand}, ${hardware.os} ${hardware.arch}, '
       'Dart ${hardware.dartVersion}):',
     );
-    for (final _BenchmarkResult r in suite.results) {
+    for (final BenchmarkResult r in suite.results) {
       stdout.writeln(
         '  ${r.id}: median=${_fmtUs(r.medianUs)}, mean=${_fmtUs(r.meanUs)}, '
         'p95=${_fmtUs(r.p95Us)}, throughput=${r.throughputMbPerSec.toStringAsFixed(2)} MB/s '
@@ -354,9 +356,7 @@ Map<String, Object?> _buildJsonPayload({
     'schemaVersion': 2,
     'processMaxRssMb': _round2(ProcessInfo.maxRss / (1024.0 * 1024.0)),
     'hardware': hardware.toJson(),
-    'benchmarks': suite.results
-        .map((_BenchmarkResult r) => r.toJson())
-        .toList(),
+    'benchmarks': suite.results.map((BenchmarkResult r) => r.toJson()).toList(),
     'incremental': suite.incremental.toJson(),
     'suffixIdentity': suite.suffixIdentity.toJson(),
     'streaming': suite.streaming.toJson(),
@@ -369,7 +369,192 @@ Map<String, Object?> _buildJsonPayload({
   };
 }
 
+/// Prepared metadata and single-iteration operation produced by a
+/// [BenchmarkWorkload.buildFixture] callback immediately before execution.
+final class PreparedBenchmarkWorkload {
+  /// Creates a [PreparedBenchmarkWorkload].
+  const PreparedBenchmarkWorkload({
+    required this.description,
+    required this.payloadBytes,
+    required this.lineCount,
+    required this.operation,
+    this.unitDivisor = 1,
+    this.throughputBytesPerUnit,
+  });
+
+  /// Human-readable workload description recorded in JSON output.
+  final String description;
+
+  /// UTF-8 byte length of the benchmarked input payload.
+  final int payloadBytes;
+
+  /// 1-based line count of the benchmarked input payload.
+  final int lineCount;
+
+  /// Single timed iteration body; returns an integer folded into the dead-code
+  /// elimination sink.
+  final int Function() operation;
+
+  /// Per-operation sub-unit divisor (for example `50` chunks per stream pass).
+  final int unitDivisor;
+
+  /// Optional effective byte count per sub-unit used for throughput math.
+  final double? throughputBytesPerUnit;
+}
+
+/// Isolated benchmark workload whose [buildFixture] constructs the workload's
+/// fixture immediately before warmup and timed sampling and lets it go out of
+/// scope as soon as the workload completes.
+final class BenchmarkWorkload {
+  /// Creates a [BenchmarkWorkload].
+  const BenchmarkWorkload({
+    required this.id,
+    required this.label,
+    required this.warmupSamples,
+    required this.samples,
+    required this.batchIterations,
+    required this.buildFixture,
+  });
+
+  /// Stable workload identifier matched against `tool/benchmark_baseline.json`.
+  final String id;
+
+  /// Short human-readable chart label.
+  final String label;
+
+  /// Unmeasured warmup sample batches executed before timed sampling.
+  final int warmupSamples;
+
+  /// Number of timed samples collected to compute `p50`, `p95`, and `mean`.
+  final int samples;
+
+  /// Consecutive calls to [PreparedBenchmarkWorkload.operation] per sample.
+  final int batchIterations;
+
+  /// Builds this workload's fixture and returns its prepared timed operation
+  /// immediately before execution.
+  final PreparedBenchmarkWorkload Function() buildFixture;
+}
+
+/// Executes [workloads] sequentially in isolated per-workload scopes so that
+/// each workload's fixture is built immediately before it runs and goes out of
+/// scope before the next workload begins.
+List<BenchmarkResult> runBenchmarkWorkloads(List<BenchmarkWorkload> workloads) {
+  final List<BenchmarkResult> results = <BenchmarkResult>[];
+  int sink = 0;
+  for (final BenchmarkWorkload workload in workloads) {
+    final (BenchmarkResult result, int workloadSink) = _runIsolatedWorkload(
+      workload,
+    );
+    sink ^= workloadSink;
+    results.add(result);
+  }
+  // Prevent compiler dead-code elimination of the sink accumulator.
+  if (sink == -1) {
+    stderr.writeln('unreachable sink guard: $sink');
+  }
+  return results;
+}
+
+@pragma('vm:never-inline')
+(BenchmarkResult, int) _runIsolatedWorkload(BenchmarkWorkload workload) {
+  final PreparedBenchmarkWorkload prepared = workload.buildFixture();
+  return _measurePrepared(workload: workload, prepared: prepared);
+}
+
+/// Builds the suite's isolated [BenchmarkWorkload] descriptors without
+/// constructing any workload fixtures upfront.
+List<BenchmarkWorkload> buildSuiteWorkloads({bool tiny = false}) {
+  return _buildSuiteWorkloads(tiny: tiny);
+}
+
 _SuiteRun _executeSuite({bool tiny = false}) {
+  _IncrementalFixtureStats? incrementalStats;
+  SuffixIdentityTelemetry? suffixTelemetry;
+  _StreamingFixtureStats? streamingStats;
+
+  final List<BenchmarkWorkload> workloads = _buildSuiteWorkloads(
+    tiny: tiny,
+    onIncrementalStats: (_IncrementalFixtureStats stats) {
+      incrementalStats = stats;
+    },
+    onSuffixTelemetry: (SuffixIdentityTelemetry telemetry) {
+      suffixTelemetry = telemetry;
+    },
+    onStreamingStats: (_StreamingFixtureStats stats) {
+      streamingStats = stats;
+    },
+  );
+
+  final List<BenchmarkResult> results = runBenchmarkWorkloads(workloads);
+  final BenchmarkResult largeResult = _resultById(
+    results,
+    'large_doc_5000_lines_parse',
+  );
+  final BenchmarkResult incrementalResult = _resultById(
+    results,
+    'incremental_single_paragraph_edit',
+  );
+  final BenchmarkResult streamingResult = _resultById(
+    results,
+    'streaming_llm_50_chunks_per_chunk',
+  );
+
+  final _IncrementalFixtureStats incStats = incrementalStats!;
+  final SuffixIdentityTelemetry verifiedSuffixTelemetry = suffixTelemetry!;
+  final _StreamingFixtureStats streamStats = streamingStats!;
+
+  final double speedupFactor = incrementalResult.medianUs > 0
+      ? largeResult.medianUs / incrementalResult.medianUs
+      : 0.0;
+  final double reusedRatio = incStats.totalBlocks > 0
+      ? incStats.reusedBlocks / incStats.totalBlocks
+      : 0.0;
+
+  final _IncrementalTelemetry incrementalTelemetry = _IncrementalTelemetry(
+    fullParseMedianUs: largeResult.medianUs,
+    incrementalMedianUs: incrementalResult.medianUs,
+    speedupFactor: _round2(speedupFactor),
+    totalBlocks: incStats.totalBlocks,
+    reusedBlocks: incStats.reusedBlocks,
+    reparsedBlocks: incStats.reparsedBlocks,
+    reusedRatio: reusedRatio,
+    editedLineNumber: incStats.editedLineNumber,
+  );
+
+  final _StreamingTelemetry streamingTelemetry = _StreamingTelemetry(
+    chunkCount: streamStats.chunkCount,
+    totalPayloadBytes: streamStats.totalPayloadBytes,
+    perChunkMedianUs: streamingResult.medianUs,
+    perChunkMeanUs: streamingResult.meanUs,
+    totalSessionMedianUs: _round2(
+      streamingResult.medianUs * streamStats.chunkCount,
+    ),
+    totalSessionMeanUs: _round2(
+      streamingResult.meanUs * streamStats.chunkCount,
+    ),
+    settledBlocksBeforeFinish: streamStats.settledBlocksBeforeFinish,
+    finalBlockCount: streamStats.finalBlockCount,
+  );
+
+  return _SuiteRun(
+    results: results,
+    incremental: incrementalTelemetry,
+    suffixIdentity: verifiedSuffixTelemetry,
+    streaming: streamingTelemetry,
+  );
+}
+
+BenchmarkResult _resultById(List<BenchmarkResult> results, String id) {
+  return results.firstWhere((BenchmarkResult r) => r.id == id);
+}
+
+List<BenchmarkWorkload> _buildSuiteWorkloads({
+  required bool tiny,
+  void Function(_IncrementalFixtureStats stats)? onIncrementalStats,
+  void Function(SuffixIdentityTelemetry telemetry)? onSuffixTelemetry,
+  void Function(_StreamingFixtureStats stats)? onStreamingStats,
+}) {
   const MarkdownOptions gfmOptions = MarkdownOptions.gfm();
   const MarkdownEngine engine = MarkdownEngine(defaultOptions: gfmOptions);
   const IncrementalMarkdownParser incrementalParser = IncrementalMarkdownParser(
@@ -383,49 +568,229 @@ _SuiteRun _executeSuite({bool tiny = false}) {
     budgets: guide550KbBudgets,
   );
 
+  return <BenchmarkWorkload>[
+    // 1. Small document (~1 KB) full parse + toHtml().
+    BenchmarkWorkload(
+      id: 'small_doc_parse_and_html',
+      label: 'Small doc (~1 KB) parse + toHtml',
+      warmupSamples: tiny ? _tinyWarmupSamples : 5,
+      samples: tiny ? _tinyMeasuredSamples : 25,
+      batchIterations: tiny ? 1 : 400,
+      buildFixture: () => _prepareSmallWorkload(engine),
+    ),
+    // 2. Medium document (~25 KB README) full parse + toHtml().
+    BenchmarkWorkload(
+      id: 'medium_doc_parse_and_html',
+      label: 'Medium README (~25 KB) parse + toHtml',
+      warmupSamples: tiny ? _tinyWarmupSamples : 4,
+      samples: tiny ? _tinyMeasuredSamples : 25,
+      batchIterations: tiny ? 1 : 25,
+      buildFixture: () => _prepareMediumWorkload(engine),
+    ),
+    // 3. HTML-heavy README (~28 KB) full parse + toHtml().
+    BenchmarkWorkload(
+      id: 'html_heavy_readme_parse_and_html',
+      label: 'HTML-heavy README parse + toHtml',
+      warmupSamples: tiny ? _tinyWarmupSamples : 4,
+      samples: tiny ? _tinyMeasuredSamples : 25,
+      batchIterations: tiny ? 1 : 20,
+      buildFixture: () => _prepareHtmlHeavyWorkload(extendedEngine),
+    ),
+    // 4. Large document (~5,000 lines / ~200 KB) full parse.
+    BenchmarkWorkload(
+      id: 'large_doc_5000_lines_parse',
+      label: 'Large doc (5k lines) full parse',
+      warmupSamples: tiny ? _tinyWarmupSamples : 3,
+      samples: tiny ? _tinyMeasuredSamples : 21,
+      batchIterations: tiny ? 1 : 4,
+      buildFixture: () => _prepareLargeParseWorkload(engine),
+    ),
+    // 5. K56 5,000-line multi-feature document full parse.
+    BenchmarkWorkload(
+      id: 'k56_5000_lines_parse',
+      label: 'K56 (5k lines) full parse',
+      warmupSamples: tiny ? _tinyWarmupSamples : 3,
+      samples: tiny ? _tinyMeasuredSamples : 21,
+      batchIterations: tiny ? 1 : 4,
+      buildFixture: () => _prepareK56ParseWorkload(extendedEngine),
+    ),
+    // 6. Guide-sized (~550 KB) document full parse.
+    BenchmarkWorkload(
+      id: 'guide_550kb_parse',
+      label: 'Guide (~550 KB) full parse',
+      warmupSamples: tiny ? _tinyWarmupSamples : 2,
+      samples: tiny ? _tinyMeasuredSamples : 15,
+      batchIterations: tiny ? 1 : 2,
+      buildFixture: () =>
+          _prepareGuide550KbWorkload(extendedEngine, guideOptions),
+    ),
+    // 7. Incremental single-paragraph edit in the 5,000-line document.
+    BenchmarkWorkload(
+      id: 'incremental_single_paragraph_edit',
+      label: 'Incremental 1-paragraph edit',
+      warmupSamples: tiny ? _tinyWarmupSamples : 4,
+      samples: tiny ? _tinyMeasuredSamples : 25,
+      batchIterations: tiny ? 1 : 25,
+      buildFixture: () => _prepareIncrementalMidEditWorkload(
+        engine: engine,
+        incrementalParser: incrementalParser,
+        onStats: onIncrementalStats,
+      ),
+    ),
+    // 8. Incremental edit-at-top in the 5,000-line document (suffix shift + identity carry-over).
+    BenchmarkWorkload(
+      id: 'incremental_top_paragraph_edit',
+      label: 'Incremental top-of-doc edit',
+      warmupSamples: tiny ? _tinyWarmupSamples : 4,
+      samples: tiny ? _tinyMeasuredSamples : 25,
+      batchIterations: tiny ? 1 : 25,
+      buildFixture: () => _prepareIncrementalTopEditWorkload(
+        engine: engine,
+        incrementalParser: incrementalParser,
+      ),
+    ),
+    // 9. Suffix identity after a top-of-document 1-character edit on K56.
+    BenchmarkWorkload(
+      id: 'suffix_identity_after_edit',
+      label: 'Suffix identity edit (K56)',
+      warmupSamples: tiny ? _tinyWarmupSamples : 4,
+      samples: tiny ? _tinyMeasuredSamples : 25,
+      batchIterations: tiny ? 1 : 25,
+      buildFixture: () => _prepareSuffixIdentityWorkload(
+        extendedEngine: extendedEngine,
+        extendedIncremental: extendedIncremental,
+        onTelemetry: onSuffixTelemetry,
+      ),
+    ),
+    // 10. Streaming LLM chunked append over 50 chunks (per-chunk tail latency).
+    BenchmarkWorkload(
+      id: 'streaming_llm_50_chunks_per_chunk',
+      label: 'Streaming LLM (avg / 50 chunks)',
+      warmupSamples: tiny ? _tinyWarmupSamples : 4,
+      samples: tiny ? _tinyMeasuredSamples : 25,
+      batchIterations: tiny ? 1 : 100,
+      buildFixture: () => _prepareStreamingWorkload(
+        engine: engine,
+        gfmOptions: gfmOptions,
+        onStats: onStreamingStats,
+      ),
+    ),
+  ];
+}
+
+PreparedBenchmarkWorkload _prepareSmallWorkload(MarkdownEngine engine) {
   final String smallDoc = _buildSmallDocument();
-  final String mediumDoc = _buildMediumDocument();
-  final String htmlHeavyDoc = buildHtmlHeavyReadmeDocument();
-  final _LargeFixture largeFixture = _buildLargeDocumentFixture();
-  final _LargeFixture topEditFixture = _buildLargeDocumentFixture(
-    targetSection: 1,
-  );
-  final K56EditFixture k56Fixture = buildK56DocumentFixture();
-  final String guide550KbDoc = buildGuide550KbDocument();
-  final _StreamingFixture streamingFixture = _buildStreamingFixture();
-
   final int smallBytes = utf8.encode(smallDoc).length;
+  final int lineCount = _countLines(smallDoc);
+  return PreparedBenchmarkWorkload(
+    description:
+        'Full GFM parse and HTML serialization of a ${_fmtBytes(smallBytes)} '
+        '($lineCount lines) technical Markdown snippet',
+    payloadBytes: smallBytes,
+    lineCount: lineCount,
+    operation: () => engine.parse(smallDoc).toHtml().length,
+  );
+}
+
+PreparedBenchmarkWorkload _prepareMediumWorkload(MarkdownEngine engine) {
+  final String mediumDoc = _buildMediumDocument();
   final int mediumBytes = utf8.encode(mediumDoc).length;
+  final int lineCount = _countLines(mediumDoc);
+  return PreparedBenchmarkWorkload(
+    description:
+        'Full GFM parse and HTML serialization of a ${_fmtBytes(mediumBytes)} '
+        '($lineCount lines) README with tables, code, lists, and links',
+    payloadBytes: mediumBytes,
+    lineCount: lineCount,
+    operation: () => engine.parse(mediumDoc).toHtml().length,
+  );
+}
+
+PreparedBenchmarkWorkload _prepareHtmlHeavyWorkload(
+  MarkdownEngine extendedEngine,
+) {
+  final String htmlHeavyDoc = buildHtmlHeavyReadmeDocument();
   final int htmlHeavyBytes = utf8.encode(htmlHeavyDoc).length;
-  final int largeBytes = utf8.encode(largeFixture.baseSource).length;
-  final int k56Bytes = utf8.encode(k56Fixture.baseSource).length;
+  final int lineCount = _countLines(htmlHeavyDoc);
+  return PreparedBenchmarkWorkload(
+    description:
+        'Extended parse and HTML serialization of a ${_fmtBytes(htmlHeavyBytes)} '
+        '($lineCount lines) HTML-rich README (<picture>, <table>, <details>, <figure>)',
+    payloadBytes: htmlHeavyBytes,
+    lineCount: lineCount,
+    operation: () => extendedEngine.parse(htmlHeavyDoc).toHtml().length,
+  );
+}
+
+PreparedBenchmarkWorkload _prepareLargeParseWorkload(MarkdownEngine engine) {
+  final _LargeFixture largeFixture = _buildLargeDocumentFixture();
+  final String baseSource = largeFixture.baseSource;
+  final int lineCount = largeFixture.lineCount;
+  final int largeBytes = utf8.encode(baseSource).length;
+  final int blockCount = engine.parse(baseSource).blocks.length;
+  return PreparedBenchmarkWorkload(
+    description:
+        'Full GFM AST parse of a ${_fmtBytes(largeBytes)} '
+        '($lineCount lines, $blockCount blocks) document',
+    payloadBytes: largeBytes,
+    lineCount: lineCount,
+    operation: () => engine.parse(baseSource).blocks.length,
+  );
+}
+
+PreparedBenchmarkWorkload _prepareK56ParseWorkload(
+  MarkdownEngine extendedEngine,
+) {
+  final K56EditFixture k56Fixture = buildK56DocumentFixture();
+  final String baseSource = k56Fixture.baseSource;
+  final int lineCount = k56Fixture.lineCount;
+  final int k56Bytes = utf8.encode(baseSource).length;
+  final int blockCount = extendedEngine.parse(baseSource).blocks.length;
+  return PreparedBenchmarkWorkload(
+    description:
+        'Extended AST parse of the K56 ${_fmtBytes(k56Bytes)} '
+        '($lineCount lines, $blockCount blocks) document',
+    payloadBytes: k56Bytes,
+    lineCount: lineCount,
+    operation: () => extendedEngine.parse(baseSource).blocks.length,
+  );
+}
+
+PreparedBenchmarkWorkload _prepareGuide550KbWorkload(
+  MarkdownEngine extendedEngine,
+  MarkdownOptions guideOptions,
+) {
+  final String guide550KbDoc = buildGuide550KbDocument();
   final int guide550KbBytes = utf8.encode(guide550KbDoc).length;
-  final int streamBytes = utf8.encode(streamingFixture.fullSource).length;
-
-  final MarkdownDocument baseK56Doc = extendedEngine.parse(
-    k56Fixture.baseSource,
+  final int lineCount = _countLines(guide550KbDoc);
+  return PreparedBenchmarkWorkload(
+    description:
+        'Extended AST parse of a ${_fmtBytes(guide550KbBytes)} '
+        '($lineCount lines) user-guide document',
+    payloadBytes: guide550KbBytes,
+    lineCount: lineCount,
+    operation: () => extendedEngine
+        .parse(guide550KbDoc, options: guideOptions)
+        .blocks
+        .length,
   );
-  final ({IncrementalParseResult result, SuffixIdentityTelemetry telemetry})
-  verifiedSuffixEdit = measureSuffixIdentityEdit(k56Fixture);
-  if (verifiedSuffixEdit.result.document.toHtml() !=
-      extendedEngine.parse(k56Fixture.editedSource).toHtml()) {
-    throw StateError(
-      'Incremental K56 edit HTML diverged from full parse HTML.',
-    );
-  }
+}
 
-  // Validate correctness of incremental and streaming fixtures outside timed
-  // loops so benchmark timings reflect verified semantics.
-  final MarkdownDocument baseLargeDoc = engine.parse(largeFixture.baseSource);
-  final MarkdownDocument expectedEditedDoc = engine.parse(
-    largeFixture.editedSource,
-  );
+_IncrementalFixtureStats _verifyIncrementalMidEdit({
+  required MarkdownEngine engine,
+  required IncrementalMarkdownParser incrementalParser,
+  required _LargeFixture fixture,
+  required MarkdownDocument baseDoc,
+}) {
+  // Validate correctness outside timed loops and return scalar counts so
+  // temporary verification ASTs do not stay live during timed iterations.
+  final MarkdownDocument expectedEditedDoc = engine.parse(fixture.editedSource);
   final IncrementalParseResult verifiedInc = incrementalParser.parseIncremental(
-    largeFixture.editedSource,
-    previousDocument: baseLargeDoc,
-    editStartOffset: largeFixture.editStartOffset,
-    editOldEndOffset: largeFixture.editOldEndOffset,
-    editNewEndOffset: largeFixture.editNewEndOffset,
+    fixture.editedSource,
+    previousDocument: baseDoc,
+    editStartOffset: fixture.editStartOffset,
+    editOldEndOffset: fixture.editOldEndOffset,
+    editNewEndOffset: fixture.editNewEndOffset,
   );
   if (verifiedInc.document.toHtml() != expectedEditedDoc.toHtml()) {
     throw StateError(
@@ -435,26 +800,78 @@ _SuiteRun _executeSuite({bool tiny = false}) {
   if (verifiedInc.reusedBlockCount <= 0) {
     throw StateError('Incremental parse reused zero blocks on large fixture.');
   }
+  return _IncrementalFixtureStats(
+    totalBlocks: verifiedInc.document.blocks.length,
+    reusedBlocks: verifiedInc.reusedBlockCount,
+    reparsedBlocks: verifiedInc.reparsedBlockCount,
+    editedLineNumber: fixture.editedLineNumber,
+  );
+}
 
+PreparedBenchmarkWorkload _prepareIncrementalMidEditWorkload({
+  required MarkdownEngine engine,
+  required IncrementalMarkdownParser incrementalParser,
+  void Function(_IncrementalFixtureStats stats)? onStats,
+}) {
+  final _LargeFixture largeFixture = _buildLargeDocumentFixture();
+  final int largeBytes = utf8.encode(largeFixture.baseSource).length;
+  final MarkdownDocument baseLargeDoc = engine.parse(largeFixture.baseSource);
+  final _IncrementalFixtureStats stats = _verifyIncrementalMidEdit(
+    engine: engine,
+    incrementalParser: incrementalParser,
+    fixture: largeFixture,
+    baseDoc: baseLargeDoc,
+  );
+  onStats?.call(stats);
+  final String editedSource = largeFixture.editedSource;
+  final int editStartOffset = largeFixture.editStartOffset;
+  final int editOldEndOffset = largeFixture.editOldEndOffset;
+  final int editNewEndOffset = largeFixture.editNewEndOffset;
+  final int lineCount = largeFixture.lineCount;
+  return PreparedBenchmarkWorkload(
+    description:
+        'Single-paragraph mid-document edit in the $lineCount-line '
+        'document via IncrementalMarkdownParser '
+        '(${stats.reusedBlocks}/${stats.totalBlocks} blocks reused)',
+    payloadBytes: largeBytes,
+    lineCount: lineCount,
+    operation: () => incrementalParser
+        .parseIncremental(
+          editedSource,
+          previousDocument: baseLargeDoc,
+          editStartOffset: editStartOffset,
+          editOldEndOffset: editOldEndOffset,
+          editNewEndOffset: editNewEndOffset,
+        )
+        .reusedBlockCount,
+  );
+}
+
+(int, int) _verifyIncrementalTopEdit({
+  required MarkdownEngine engine,
+  required IncrementalMarkdownParser incrementalParser,
+  required _LargeFixture fixture,
+  required MarkdownDocument baseDoc,
+}) {
   final MarkdownDocument expectedTopEditedDoc = engine.parse(
-    topEditFixture.editedSource,
+    fixture.editedSource,
   );
   final IncrementalParseResult verifiedTopInc = incrementalParser
       .parseIncremental(
-        topEditFixture.editedSource,
-        previousDocument: baseLargeDoc,
-        editStartOffset: topEditFixture.editStartOffset,
-        editOldEndOffset: topEditFixture.editOldEndOffset,
-        editNewEndOffset: topEditFixture.editNewEndOffset,
+        fixture.editedSource,
+        previousDocument: baseDoc,
+        editStartOffset: fixture.editStartOffset,
+        editOldEndOffset: fixture.editOldEndOffset,
+        editNewEndOffset: fixture.editNewEndOffset,
       );
   if (verifiedTopInc.document.toHtml() != expectedTopEditedDoc.toHtml()) {
     throw StateError(
       'Top-edit incremental parse HTML diverged from full parse HTML.',
     );
   }
-  for (int i = 5; i < baseLargeDoc.blocks.length; i++) {
+  for (int i = 5; i < baseDoc.blocks.length; i++) {
     if (!identical(
-      baseLargeDoc.blocks[i].contentIdentity,
+      baseDoc.blocks[i].contentIdentity,
       verifiedTopInc.document.blocks[i].contentIdentity,
     )) {
       throw StateError(
@@ -462,7 +879,109 @@ _SuiteRun _executeSuite({bool tiny = false}) {
       );
     }
   }
+  return (
+    verifiedTopInc.reusedBlockCount,
+    verifiedTopInc.document.blocks.length,
+  );
+}
 
+PreparedBenchmarkWorkload _prepareIncrementalTopEditWorkload({
+  required MarkdownEngine engine,
+  required IncrementalMarkdownParser incrementalParser,
+}) {
+  final _LargeFixture topEditFixture = _buildLargeDocumentFixture(
+    targetSection: 1,
+  );
+  final int largeBytes = utf8.encode(topEditFixture.baseSource).length;
+  final MarkdownDocument baseLargeDoc = engine.parse(topEditFixture.baseSource);
+  final (int reusedBlocks, int totalBlocks) = _verifyIncrementalTopEdit(
+    engine: engine,
+    incrementalParser: incrementalParser,
+    fixture: topEditFixture,
+    baseDoc: baseLargeDoc,
+  );
+  final String editedSource = topEditFixture.editedSource;
+  final int editStartOffset = topEditFixture.editStartOffset;
+  final int editOldEndOffset = topEditFixture.editOldEndOffset;
+  final int editNewEndOffset = topEditFixture.editNewEndOffset;
+  final int lineCount = topEditFixture.lineCount;
+  return PreparedBenchmarkWorkload(
+    description:
+        'Single-paragraph top-of-document edit in the $lineCount-line '
+        'document shifting trailing blocks via shiftSpan with preserved contentIdentity '
+        '($reusedBlocks/$totalBlocks blocks reused)',
+    payloadBytes: largeBytes,
+    lineCount: lineCount,
+    operation: () => incrementalParser
+        .parseIncremental(
+          editedSource,
+          previousDocument: baseLargeDoc,
+          editStartOffset: editStartOffset,
+          editOldEndOffset: editOldEndOffset,
+          editNewEndOffset: editNewEndOffset,
+        )
+        .reusedBlockCount,
+  );
+}
+
+SuffixIdentityTelemetry _verifySuffixIdentityEdit(
+  MarkdownEngine extendedEngine,
+  K56EditFixture k56Fixture,
+) {
+  final ({IncrementalParseResult result, SuffixIdentityTelemetry telemetry})
+  verifiedSuffixEdit = measureSuffixIdentityEdit(k56Fixture);
+  if (verifiedSuffixEdit.result.document.toHtml() !=
+      extendedEngine.parse(k56Fixture.editedSource).toHtml()) {
+    throw StateError(
+      'Incremental K56 edit HTML diverged from full parse HTML.',
+    );
+  }
+  return verifiedSuffixEdit.telemetry;
+}
+
+PreparedBenchmarkWorkload _prepareSuffixIdentityWorkload({
+  required MarkdownEngine extendedEngine,
+  required IncrementalMarkdownParser extendedIncremental,
+  void Function(SuffixIdentityTelemetry telemetry)? onTelemetry,
+}) {
+  final K56EditFixture k56Fixture = buildK56DocumentFixture();
+  final int k56Bytes = utf8.encode(k56Fixture.baseSource).length;
+  final SuffixIdentityTelemetry telemetry = _verifySuffixIdentityEdit(
+    extendedEngine,
+    k56Fixture,
+  );
+  onTelemetry?.call(telemetry);
+  final MarkdownDocument baseK56Doc = extendedEngine.parse(
+    k56Fixture.baseSource,
+  );
+  final String editedSource = k56Fixture.editedSource;
+  final int editStartOffset = k56Fixture.editStartOffset;
+  final int editOldEndOffset = k56Fixture.editOldEndOffset;
+  final int editNewEndOffset = k56Fixture.editNewEndOffset;
+  final int lineCount = k56Fixture.lineCount;
+  return PreparedBenchmarkWorkload(
+    description:
+        'Top-of-document 1-char edit in K56 ($lineCount lines) '
+        'preserving ${telemetry.preservedBlockIds}/${telemetry.suffixBlocks} suffix blockIds',
+    payloadBytes: k56Bytes,
+    lineCount: lineCount,
+    operation: () => extendedIncremental
+        .parseIncremental(
+          editedSource,
+          previousDocument: baseK56Doc,
+          editStartOffset: editStartOffset,
+          editOldEndOffset: editOldEndOffset,
+          editNewEndOffset: editNewEndOffset,
+        )
+        .reusedBlockCount,
+  );
+}
+
+(int, int) _verifyStreamingFixture({
+  required MarkdownEngine engine,
+  required MarkdownOptions gfmOptions,
+  required _StreamingFixture streamingFixture,
+}) {
   final StreamingMarkdownController verifyStream = StreamingMarkdownController(
     engine: engine,
     options: gfmOptions,
@@ -480,292 +999,80 @@ _SuiteRun _executeSuite({bool tiny = false}) {
       'Streaming finish() HTML diverged from full parse HTML on 50-chunk fixture.',
     );
   }
+  return (settledBeforeFinish, finalStreamDoc.blocks.length);
+}
 
-  int sink = 0;
-
-  // 1. Small document (~1 KB) full parse + toHtml().
-  final _BenchmarkResult smallResult = _measure(
-    id: 'small_doc_parse_and_html',
-    label: 'Small doc (~1 KB) parse + toHtml',
-    description:
-        'Full GFM parse and HTML serialization of a ${_fmtBytes(smallBytes)} '
-        '(${_countLines(smallDoc)} lines) technical Markdown snippet',
-    payloadBytes: smallBytes,
-    lineCount: _countLines(smallDoc),
-    warmupSamples: tiny ? 0 : 5,
-    samples: tiny ? 1 : 25,
-    batchIterations: tiny ? 1 : 400,
-    operation: () {
-      final String html = engine.parse(smallDoc).toHtml();
-      sink ^= html.length;
-    },
+PreparedBenchmarkWorkload _prepareStreamingWorkload({
+  required MarkdownEngine engine,
+  required MarkdownOptions gfmOptions,
+  void Function(_StreamingFixtureStats stats)? onStats,
+}) {
+  final _StreamingFixture streamingFixture = _buildStreamingFixture();
+  final int streamBytes = utf8.encode(streamingFixture.fullSource).length;
+  final int lineCount = _countLines(streamingFixture.fullSource);
+  final (int settled, int finalBlocks) = _verifyStreamingFixture(
+    engine: engine,
+    gfmOptions: gfmOptions,
+    streamingFixture: streamingFixture,
   );
-
-  // 2. Medium document (~25 KB README) full parse + toHtml().
-  final _BenchmarkResult mediumResult = _measure(
-    id: 'medium_doc_parse_and_html',
-    label: 'Medium README (~25 KB) parse + toHtml',
-    description:
-        'Full GFM parse and HTML serialization of a ${_fmtBytes(mediumBytes)} '
-        '(${_countLines(mediumDoc)} lines) README with tables, code, lists, and links',
-    payloadBytes: mediumBytes,
-    lineCount: _countLines(mediumDoc),
-    warmupSamples: tiny ? 0 : 4,
-    samples: tiny ? 1 : 25,
-    batchIterations: tiny ? 1 : 25,
-    operation: () {
-      final String html = engine.parse(mediumDoc).toHtml();
-      sink ^= html.length;
-    },
+  final List<String> chunks = streamingFixture.chunks;
+  final int chunkCount = chunks.length;
+  onStats?.call(
+    _StreamingFixtureStats(
+      chunkCount: chunkCount,
+      totalPayloadBytes: streamBytes,
+      settledBlocksBeforeFinish: settled,
+      finalBlockCount: finalBlocks,
+    ),
   );
-
-  // 3. Large document (~5,000 lines / ~200 KB) full parse.
-  final _BenchmarkResult largeResult = _measure(
-    id: 'large_doc_5000_lines_parse',
-    label: 'Large doc (5k lines) full parse',
-    description:
-        'Full GFM AST parse of a ${_fmtBytes(largeBytes)} '
-        '(${largeFixture.lineCount} lines, ${baseLargeDoc.blocks.length} blocks) document',
-    payloadBytes: largeBytes,
-    lineCount: largeFixture.lineCount,
-    warmupSamples: tiny ? 0 : 3,
-    samples: tiny ? 1 : 21,
-    batchIterations: tiny ? 1 : 4,
-    operation: () {
-      final MarkdownDocument doc = engine.parse(largeFixture.baseSource);
-      sink ^= doc.blocks.length;
-    },
-  );
-
-  // 4. Incremental single-paragraph edit in the 5,000-line document.
-  final _BenchmarkResult incrementalResult = _measure(
-    id: 'incremental_single_paragraph_edit',
-    label: 'Incremental 1-paragraph edit',
-    description:
-        'Single-paragraph mid-document edit in the ${largeFixture.lineCount}-line '
-        'document via IncrementalMarkdownParser '
-        '(${verifiedInc.reusedBlockCount}/${verifiedInc.document.blocks.length} blocks reused)',
-    payloadBytes: largeBytes,
-    lineCount: largeFixture.lineCount,
-    warmupSamples: tiny ? 0 : 4,
-    samples: tiny ? 1 : 25,
-    batchIterations: tiny ? 1 : 25,
-    operation: () {
-      final IncrementalParseResult res = incrementalParser.parseIncremental(
-        largeFixture.editedSource,
-        previousDocument: baseLargeDoc,
-        editStartOffset: largeFixture.editStartOffset,
-        editOldEndOffset: largeFixture.editOldEndOffset,
-        editNewEndOffset: largeFixture.editNewEndOffset,
-      );
-      sink ^= res.reusedBlockCount;
-    },
-  );
-
-  // 4b. Incremental edit-at-top in the 5,000-line document (suffix shift + identity carry-over).
-  final _BenchmarkResult incrementalTopResult = _measure(
-    id: 'incremental_top_paragraph_edit',
-    label: 'Incremental top-of-doc edit',
-    description:
-        'Single-paragraph top-of-document edit in the ${topEditFixture.lineCount}-line '
-        'document shifting trailing blocks via shiftSpan with preserved contentIdentity '
-        '(${verifiedTopInc.reusedBlockCount}/${verifiedTopInc.document.blocks.length} blocks reused)',
-    payloadBytes: largeBytes,
-    lineCount: topEditFixture.lineCount,
-    warmupSamples: 4,
-    samples: 25,
-    batchIterations: 25,
-    operation: () {
-      final IncrementalParseResult res = incrementalParser.parseIncremental(
-        topEditFixture.editedSource,
-        previousDocument: baseLargeDoc,
-        editStartOffset: topEditFixture.editStartOffset,
-        editOldEndOffset: topEditFixture.editOldEndOffset,
-        editNewEndOffset: topEditFixture.editNewEndOffset,
-      );
-      sink ^= res.reusedBlockCount;
-    },
-  );
-
-  // 5. Streaming LLM chunked append over 50 chunks (per-chunk tail latency).
   final StreamingMarkdownController benchStream = StreamingMarkdownController(
     engine: engine,
     options: gfmOptions,
   );
-  final int chunkCount = streamingFixture.chunks.length;
-  final _BenchmarkResult streamingResult = _measure(
-    id: 'streaming_llm_50_chunks_per_chunk',
-    label: 'Streaming LLM (avg / 50 chunks)',
+  return PreparedBenchmarkWorkload(
     description:
         'Average per-chunk tail latency across $chunkCount streamed chunks '
-        '(${_fmtBytes(streamBytes)} total, $settledBeforeFinish settled blocks before finish)',
+        '(${_fmtBytes(streamBytes)} total, $settled settled blocks before finish)',
     payloadBytes: streamBytes,
-    lineCount: _countLines(streamingFixture.fullSource),
-    warmupSamples: tiny ? 0 : 4,
-    samples: tiny ? 1 : 25,
-    batchIterations: tiny ? 1 : 100,
+    lineCount: lineCount,
     unitDivisor: chunkCount,
     throughputBytesPerUnit: streamBytes / chunkCount,
     operation: () {
+      int acc = 0;
       benchStream.reset();
-      for (final String chunk in streamingFixture.chunks) {
+      for (final String chunk in chunks) {
         final MarkdownDocument doc = benchStream.append(chunk);
-        sink ^= doc.blocks.length;
+        acc ^= doc.blocks.length;
       }
+      return acc;
     },
-  );
-
-  // 6. HTML-heavy README (~28 KB) full parse + toHtml().
-  final _BenchmarkResult htmlHeavyResult = _measure(
-    id: 'html_heavy_readme_parse_and_html',
-    label: 'HTML-heavy README parse + toHtml',
-    description:
-        'Extended parse and HTML serialization of a ${_fmtBytes(htmlHeavyBytes)} '
-        '(${_countLines(htmlHeavyDoc)} lines) HTML-rich README (<picture>, <table>, <details>, <figure>)',
-    payloadBytes: htmlHeavyBytes,
-    lineCount: _countLines(htmlHeavyDoc),
-    warmupSamples: tiny ? 0 : 4,
-    samples: tiny ? 1 : 25,
-    batchIterations: tiny ? 1 : 20,
-    operation: () {
-      final String html = extendedEngine.parse(htmlHeavyDoc).toHtml();
-      sink ^= html.length;
-    },
-  );
-
-  // 7. K56 5,000-line multi-feature document full parse.
-  final _BenchmarkResult k56Result = _measure(
-    id: 'k56_5000_lines_parse',
-    label: 'K56 (5k lines) full parse',
-    description:
-        'Extended AST parse of the K56 ${_fmtBytes(k56Bytes)} '
-        '(${k56Fixture.lineCount} lines, ${baseK56Doc.blocks.length} blocks) document',
-    payloadBytes: k56Bytes,
-    lineCount: k56Fixture.lineCount,
-    warmupSamples: tiny ? 0 : 3,
-    samples: tiny ? 1 : 21,
-    batchIterations: tiny ? 1 : 4,
-    operation: () {
-      final MarkdownDocument doc = extendedEngine.parse(k56Fixture.baseSource);
-      sink ^= doc.blocks.length;
-    },
-  );
-
-  // 8. Guide-sized (~550 KB) document full parse.
-  final _BenchmarkResult guide550KbResult = _measure(
-    id: 'guide_550kb_parse',
-    label: 'Guide (~550 KB) full parse',
-    description:
-        'Extended AST parse of a ${_fmtBytes(guide550KbBytes)} '
-        '(${_countLines(guide550KbDoc)} lines) user-guide document',
-    payloadBytes: guide550KbBytes,
-    lineCount: _countLines(guide550KbDoc),
-    warmupSamples: tiny ? 0 : 2,
-    samples: tiny ? 1 : 15,
-    batchIterations: tiny ? 1 : 2,
-    operation: () {
-      final MarkdownDocument doc = extendedEngine.parse(
-        guide550KbDoc,
-        options: guideOptions,
-      );
-      sink ^= doc.blocks.length;
-    },
-  );
-
-  // 9. Suffix identity after a top-of-document 1-character edit on K56.
-  final _BenchmarkResult suffixIdentityResult = _measure(
-    id: 'suffix_identity_after_edit',
-    label: 'Suffix identity edit (K56)',
-    description:
-        'Top-of-document 1-char edit in K56 (${k56Fixture.lineCount} lines) '
-        'preserving ${verifiedSuffixEdit.telemetry.preservedBlockIds}/${verifiedSuffixEdit.telemetry.suffixBlocks} suffix blockIds',
-    payloadBytes: k56Bytes,
-    lineCount: k56Fixture.lineCount,
-    warmupSamples: tiny ? 0 : 4,
-    samples: tiny ? 1 : 25,
-    batchIterations: tiny ? 1 : 25,
-    operation: () {
-      final IncrementalParseResult res = extendedIncremental.parseIncremental(
-        k56Fixture.editedSource,
-        previousDocument: baseK56Doc,
-        editStartOffset: k56Fixture.editStartOffset,
-        editOldEndOffset: k56Fixture.editOldEndOffset,
-        editNewEndOffset: k56Fixture.editNewEndOffset,
-      );
-      sink ^= res.reusedBlockCount;
-    },
-  );
-
-  // Prevent compiler dead-code elimination of the sink accumulator.
-  if (sink == -1) {
-    stderr.writeln('unreachable sink guard: $sink');
-  }
-
-  final double speedupFactor = incrementalResult.medianUs > 0
-      ? largeResult.medianUs / incrementalResult.medianUs
-      : 0.0;
-  final int totalBlocks = verifiedInc.document.blocks.length;
-  final double reusedRatio = totalBlocks > 0
-      ? verifiedInc.reusedBlockCount / totalBlocks
-      : 0.0;
-
-  final _IncrementalTelemetry incrementalTelemetry = _IncrementalTelemetry(
-    fullParseMedianUs: largeResult.medianUs,
-    incrementalMedianUs: incrementalResult.medianUs,
-    speedupFactor: _round2(speedupFactor),
-    totalBlocks: totalBlocks,
-    reusedBlocks: verifiedInc.reusedBlockCount,
-    reparsedBlocks: verifiedInc.reparsedBlockCount,
-    reusedRatio: reusedRatio,
-    editedLineNumber: largeFixture.editedLineNumber,
-  );
-
-  final _StreamingTelemetry streamingTelemetry = _StreamingTelemetry(
-    chunkCount: chunkCount,
-    totalPayloadBytes: streamBytes,
-    perChunkMedianUs: streamingResult.medianUs,
-    perChunkMeanUs: streamingResult.meanUs,
-    totalSessionMedianUs: _round2(streamingResult.medianUs * chunkCount),
-    totalSessionMeanUs: _round2(streamingResult.meanUs * chunkCount),
-    settledBlocksBeforeFinish: settledBeforeFinish,
-    finalBlockCount: finalStreamDoc.blocks.length,
-  );
-
-  return _SuiteRun(
-    results: <_BenchmarkResult>[
-      smallResult,
-      mediumResult,
-      htmlHeavyResult,
-      largeResult,
-      k56Result,
-      guide550KbResult,
-      incrementalResult,
-      incrementalTopResult,
-      suffixIdentityResult,
-      streamingResult,
-    ],
-    incremental: incrementalTelemetry,
-    suffixIdentity: verifiedSuffixEdit.telemetry,
-    streaming: streamingTelemetry,
   );
 }
 
-_BenchmarkResult _measure({
-  required String id,
-  required String label,
-  required String description,
-  required int payloadBytes,
-  required int lineCount,
-  required int warmupSamples,
-  required int samples,
-  required int batchIterations,
-  required void Function() operation,
-  int unitDivisor = 1,
-  double? throughputBytesPerUnit,
+(BenchmarkResult, int) _measurePrepared({
+  required BenchmarkWorkload workload,
+  required PreparedBenchmarkWorkload prepared,
 }) {
+  final int warmupSamples = workload.warmupSamples;
+  final int samples = workload.samples;
+  final int batchIterations = workload.batchIterations;
+  final int unitDivisor = prepared.unitDivisor;
+  if (samples <= 0) {
+    throw ArgumentError.value(samples, 'samples', 'Must be positive.');
+  }
+  if (batchIterations <= 0) {
+    throw ArgumentError.value(
+      batchIterations,
+      'batchIterations',
+      'Must be positive.',
+    );
+  }
+  final int Function() operation = prepared.operation;
+  int sink = 0;
+
   for (int w = 0; w < warmupSamples; w++) {
     for (int i = 0; i < batchIterations; i++) {
-      operation();
+      sink ^= operation();
     }
   }
 
@@ -778,7 +1085,7 @@ _BenchmarkResult _measure({
       ..reset()
       ..start();
     for (int i = 0; i < batchIterations; i++) {
-      operation();
+      sink ^= operation();
     }
     sw.stop();
     perUnitUs.add(sw.elapsedMicroseconds / (batchIterations * unitDivisor));
@@ -796,30 +1103,33 @@ _BenchmarkResult _measure({
   final double maxUs = perUnitUs.last;
 
   final double effectiveBytes =
-      throughputBytesPerUnit ?? payloadBytes.toDouble();
+      prepared.throughputBytesPerUnit ?? prepared.payloadBytes.toDouble();
   final double throughputMbPerSec = medianUs > 0
       ? (effectiveBytes / (1024.0 * 1024.0)) / (medianUs / 1000000.0)
       : 0.0;
 
-  return _BenchmarkResult(
-    id: id,
-    label: label,
-    description: description,
-    payloadBytes: payloadBytes,
-    lineCount: lineCount,
-    warmupSamples: warmupSamples,
-    samples: samples,
-    batchIterations: batchIterations,
-    unitDivisor: unitDivisor,
-    meanUs: _roundTimingUs(meanUs),
-    medianUs: _roundTimingUs(medianUs),
-    p95Us: _roundTimingUs(p95Us),
-    minUs: _roundTimingUs(minUs),
-    maxUs: _roundTimingUs(maxUs),
-    throughputMbPerSec: _round2(throughputMbPerSec),
-    rssMb: _round2(rssAfter / (1024.0 * 1024.0)),
-    rssDeltaKb: _round2((rssAfter - rssBefore) / 1024.0),
-    maxRssMb: _round2(maxRss / (1024.0 * 1024.0)),
+  return (
+    BenchmarkResult(
+      id: workload.id,
+      label: workload.label,
+      description: prepared.description,
+      payloadBytes: prepared.payloadBytes,
+      lineCount: prepared.lineCount,
+      warmupSamples: warmupSamples,
+      samples: samples,
+      batchIterations: batchIterations,
+      unitDivisor: unitDivisor,
+      meanUs: _roundTimingUs(meanUs),
+      medianUs: _roundTimingUs(medianUs),
+      p95Us: _roundTimingUs(p95Us),
+      minUs: _roundTimingUs(minUs),
+      maxUs: _roundTimingUs(maxUs),
+      throughputMbPerSec: _round2(throughputMbPerSec),
+      rssMb: _round2(rssAfter / (1024.0 * 1024.0)),
+      rssDeltaKb: _round2((rssAfter - rssBefore) / 1024.0),
+      maxRssMb: _round2(maxRss / (1024.0 * 1024.0)),
+    ),
+    sink,
   );
 }
 
@@ -1097,12 +1407,12 @@ String _renderBenchmarksMarkdown({
   required _HardwareInfo hardware,
   required _SuiteRun suite,
 }) {
-  final _BenchmarkResult small = suite.byId('small_doc_parse_and_html');
-  final _BenchmarkResult medium = suite.byId('medium_doc_parse_and_html');
-  final _BenchmarkResult large = suite.byId('large_doc_5000_lines_parse');
-  final _BenchmarkResult inc = suite.byId('incremental_single_paragraph_edit');
-  final _BenchmarkResult incTop = suite.byId('incremental_top_paragraph_edit');
-  final _BenchmarkResult stream = suite.byId(
+  final BenchmarkResult small = suite.byId('small_doc_parse_and_html');
+  final BenchmarkResult medium = suite.byId('medium_doc_parse_and_html');
+  final BenchmarkResult large = suite.byId('large_doc_5000_lines_parse');
+  final BenchmarkResult inc = suite.byId('incremental_single_paragraph_edit');
+  final BenchmarkResult incTop = suite.byId('incremental_top_paragraph_edit');
+  final BenchmarkResult stream = suite.byId(
     'streaming_llm_50_chunks_per_chunk',
   );
 
@@ -1139,7 +1449,7 @@ String _renderBenchmarksMarkdown({
     )
     ..writeln('| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
 
-  for (final _BenchmarkResult r in suite.results) {
+  for (final BenchmarkResult r in suite.results) {
     final double ceilingUs = _sanityCeilingsUs[r.id] ?? 0.0;
     final String payloadSummary = r.unitDivisor > 1
         ? '${_fmtBytes(r.payloadBytes)} / ${r.unitDivisor} chunks'
@@ -1153,7 +1463,7 @@ String _renderBenchmarksMarkdown({
 
   _writeHorizontalMedianChart(
     out,
-    <_BenchmarkResult>[small, medium, inc, incTop, stream],
+    <BenchmarkResult>[small, medium, inc, incTop, stream],
     title:
         'Native AOT Median Latency (Sub-Millisecond & Interactive Workloads)',
     stepUs: 100.0,
@@ -1161,7 +1471,7 @@ String _renderBenchmarksMarkdown({
 
   _writeHorizontalMedianChart(
     out,
-    <_BenchmarkResult>[large, inc, incTop],
+    <BenchmarkResult>[large, inc, incTop],
     title:
         '5,000-Line Document: Full Parse vs Incremental Single-Paragraph Edit',
     stepUs: 500.0,
@@ -1233,7 +1543,7 @@ String _renderBenchmarksMarkdown({
     ..writeln('## Methodology & Regression Ceilings')
     ..writeln()
     ..writeln(
-      'Each benchmark executes deterministic in-memory fixtures (`MarkdownOptions.gfm()` for core GFM and streaming workloads; `MarkdownOptions()` and `guide550KbBudgets` for extended HTML, K56, 550 KB guide, and suffix-identity workloads) with zero filesystem or network I/O during timed loops. Each timed sample wraps `batchIterations` consecutive calls in a single `Stopwatch` window and divides elapsed microseconds by `batchIterations` (and by `50` chunks for `streaming_llm_50_chunks_per_chunk`) to eliminate clock-quantization jitter. Throughput (`MB/s`) divides the UTF-8 payload byte count (in MiB, `1024 * 1024` bytes) by median latency in seconds.',
+      'Each benchmark executes deterministic in-memory fixtures (`MarkdownOptions.gfm()` for core GFM and streaming workloads; `MarkdownOptions()` and `guide550KbBudgets` for extended HTML, K56, 550 KB guide, and suffix-identity workloads) with zero filesystem or network I/O during timed loops. `runBenchmarkWorkloads` builds each workload\'s fixture immediately before warmup and timed sampling and releases it before the next workload begins so no fixture outlives its own workload. Each timed sample wraps `batchIterations` consecutive calls in a single `Stopwatch` window and divides elapsed microseconds by `batchIterations` (and by `50` chunks for `streaming_llm_50_chunks_per_chunk`) to eliminate clock-quantization jitter. Throughput (`MB/s`) divides the UTF-8 payload byte count (in MiB, `1024 * 1024` bytes) by median latency in seconds.',
     )
     ..writeln()
     ..writeln(
@@ -1258,22 +1568,22 @@ String _renderBenchmarksMarkdown({
 
 void _writeHorizontalMedianChart(
   StringBuffer out,
-  List<_BenchmarkResult> subset, {
+  List<BenchmarkResult> subset, {
   required String title,
   required double stepUs,
 }) {
   double maxUs = stepUs;
-  for (final _BenchmarkResult r in subset) {
+  for (final BenchmarkResult r in subset) {
     if (r.medianUs > maxUs) {
       maxUs = r.medianUs;
     }
   }
   final int yAxisMax = (((maxUs * 1.2) / stepUs).ceil() * stepUs).toInt();
   final String xLabels = subset
-      .map((_BenchmarkResult r) => '"${r.label}"')
+      .map((BenchmarkResult r) => '"${r.label}"')
       .join(', ');
   final String values = subset
-      .map((_BenchmarkResult r) => r.medianUs.toStringAsFixed(2))
+      .map((BenchmarkResult r) => r.medianUs.toStringAsFixed(2))
       .join(', ');
 
   out
@@ -1452,6 +1762,34 @@ final class _StreamingFixture {
   final List<String> chunks;
 }
 
+final class _IncrementalFixtureStats {
+  const _IncrementalFixtureStats({
+    required this.totalBlocks,
+    required this.reusedBlocks,
+    required this.reparsedBlocks,
+    required this.editedLineNumber,
+  });
+
+  final int totalBlocks;
+  final int reusedBlocks;
+  final int reparsedBlocks;
+  final int editedLineNumber;
+}
+
+final class _StreamingFixtureStats {
+  const _StreamingFixtureStats({
+    required this.chunkCount,
+    required this.totalPayloadBytes,
+    required this.settledBlocksBeforeFinish,
+    required this.finalBlockCount,
+  });
+
+  final int chunkCount;
+  final int totalPayloadBytes;
+  final int settledBlocksBeforeFinish;
+  final int finalBlockCount;
+}
+
 final class _SuiteRun {
   const _SuiteRun({
     required this.results,
@@ -1460,13 +1798,13 @@ final class _SuiteRun {
     required this.streaming,
   });
 
-  final List<_BenchmarkResult> results;
+  final List<BenchmarkResult> results;
   final _IncrementalTelemetry incremental;
   final SuffixIdentityTelemetry suffixIdentity;
   final _StreamingTelemetry streaming;
 
-  _BenchmarkResult byId(String id) {
-    return results.firstWhere((_BenchmarkResult r) => r.id == id);
+  BenchmarkResult byId(String id) {
+    return results.firstWhere((BenchmarkResult r) => r.id == id);
   }
 }
 
@@ -1508,8 +1846,10 @@ final class _HardwareInfo {
   };
 }
 
-final class _BenchmarkResult {
-  const _BenchmarkResult({
+/// Timing, throughput, and RSS summary for a single benchmark workload.
+final class BenchmarkResult {
+  /// Creates a [BenchmarkResult].
+  const BenchmarkResult({
     required this.id,
     required this.label,
     required this.description,
@@ -1530,25 +1870,61 @@ final class _BenchmarkResult {
     required this.maxRssMb,
   });
 
+  /// Stable workload identifier matched against `tool/benchmark_baseline.json`.
   final String id;
+
+  /// Short human-readable chart label.
   final String label;
+
+  /// Human-readable workload description emitted in JSON output.
   final String description;
+
+  /// UTF-8 byte length of the benchmarked input payload.
   final int payloadBytes;
+
+  /// 1-based line count of the benchmarked input payload.
   final int lineCount;
+
+  /// Unmeasured warmup sample batches executed before timed sampling.
   final int warmupSamples;
+
+  /// Number of timed samples collected.
   final int samples;
+
+  /// Consecutive operations executed per sample batch.
   final int batchIterations;
+
+  /// Per-operation sub-unit divisor (for example `50` chunks per stream pass).
   final int unitDivisor;
+
+  /// Mean latency in microseconds.
   final double meanUs;
+
+  /// Median (`p50`) latency in microseconds.
   final double medianUs;
+
+  /// `p95` latency in microseconds.
   final double p95Us;
+
+  /// Minimum sample latency in microseconds.
   final double minUs;
+
+  /// Maximum sample latency in microseconds.
   final double maxUs;
+
+  /// Median UTF-8 throughput in MiB/s (`MB/s` key preserved for schema compatibility).
   final double throughputMbPerSec;
+
+  /// Process resident set size after the workload in MiB.
   final double rssMb;
+
+  /// Resident set delta across timed sampling in KiB.
   final double rssDeltaKb;
+
+  /// Process peak resident set size observed up to workload completion in MiB.
   final double maxRssMb;
 
+  /// Serializes this result to the `benchmark_baseline.json` entry format.
   Map<String, Object?> toJson() => <String, Object?>{
     'id': id,
     'description': description,
