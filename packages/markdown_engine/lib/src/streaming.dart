@@ -888,7 +888,7 @@ final class StreamingMarkdownController {
       endLine: prevCode.span.endLine + newLines,
     );
     _activeBlocks = freezeFreshList(<MarkdownBlockNode>[
-      CodeBlockNode(
+      createFrozenCodeBlockNode(
         blockId: prevCode.blockId,
         info: prevCode.info,
         language: prevCode.language,

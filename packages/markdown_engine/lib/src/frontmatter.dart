@@ -73,7 +73,7 @@ ParsedFrontmatter? tryParseFrontmatter(String source) {
       final Map<String, Object?> entries = format == 'yaml'
           ? _parseYamlEntries(raw)
           : _parseTomlEntries(raw);
-      final FrontmatterNode node = FrontmatterNode(
+      final FrontmatterNode node = createFrozenFrontmatterNode(
         blockId: 'frontmatter-0',
         frontmatter: MarkdownFrontmatter(
           raw: raw.endsWith('\n') ? raw.substring(0, raw.length - 1) : raw,

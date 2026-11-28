@@ -67,7 +67,7 @@ flowchart TD
 
 * **18 `MarkdownBlockNode` Subtypes**: Covers core CommonMark blocks (headings, paragraphs, code blocks, blockquotes, lists, list items, thematic breaks, raw HTML blocks) plus GFM pipe tables, GitHub alerts, frontmatter, display math, definition lists, `<details>`, aligned containers, `<figure>`, and footnotes; see the [API Manual](API_MANUAL.md#5-sealed-ast-reference-and-supporting-types) for the full subtype table.
 * **20 `MarkdownInlineNode` Subtypes**: Covers core CommonMark inlines (text, soft/hard breaks, code spans, emphasis, strong, links, images, raw HTML) plus GFM strikethrough, highlight, subscript/superscript, inline math, footnote refs, `<kbd>`, `<abbr>`, anchors, `<picture>`, and inline `<br>` breaks; see the [API Manual](API_MANUAL.md#5-sealed-ast-reference-and-supporting-types) for the full subtype table.
-* **Pooled `blockId` Identity**: Every `MarkdownBlockNode` carries a deterministic `blockId` string drawn from precomputed `_precomputedBlockIds` (`b-0`..`b-4095`) to avoid hot string interpolation and keep UI widget state, selection anchors, and scroll positions stable across incremental updates.
+* **Pooled `blockId`, `contentIdentity` & Lazy `contentHash`**: Every `MarkdownBlockNode` carries a deterministic `blockId` string drawn from precomputed `_precomputedBlockIds` (`b-0`..`b-4095`), an opaque `contentIdentity` `Object` token (freshly allocated per parse and preserved unchanged across `shiftSpan` and matched `reconcileBlockIds` nodes), and a lazy structural `contentHash` excluding `SourceSpan`s, source offsets, and `blockId`s so UI widget caches, selection anchors, and scroll positions stay stable across edits.
 
 ---
 
@@ -129,6 +129,7 @@ flowchart LR
 2. **Binary-Search Isolation & Container Guards**: Binary-searches leading and trailing reusable blocks in `O(log B)` and guards blank-line boundaries around `ListNode`, `DefinitionListNode`, `DetailsBlockNode`, `FigureBlockNode`, `AlignedBlockNode`, and `HtmlBlockNode` so edits cannot split or miss adjacent merges.
 3. **Dirty Slice Parsing & `O(1)` Lazy Span Shifting**: Runs Phase 1 and Phase 2 only on the dirty slice (propagating `previousDocument.linkDefinitions` and `abbreviations`), shifts suffix blocks lazily while keeping every `blockId`, and updates `outline` and `remoteImageAddresses` incrementally.
 4. **Safe Full-Reparse Fallbacks**: Falls back to `MarkdownEngine.parse` if `options` changed, frontmatter was touched or added, footnotes are active, or the dirty slice introduces or modifies definitions (`]:`).
+5. **Post-Reparse Identity Reconciliation (`reconcileBlockIds`)**: After an asynchronous or fallback full reparse (`reconcile.dart`), `reconcileBlockIds(previous, next)` matches top-level blocks and `ListItemNode`s by prefix, suffix, and `contentHash`, transferring `previous`'s `blockId` and `contentIdentity` onto `next`'s exact `SourceSpan`s while guaranteeing collision-free IDs for newly inserted blocks.
 
 ### Streaming Token Accumulation (`StreamingMarkdownController`)
 

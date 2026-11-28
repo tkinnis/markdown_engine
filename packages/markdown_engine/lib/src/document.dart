@@ -441,6 +441,72 @@ List<MarkdownOutlineItem> rawDocumentOutline(MarkdownDocument doc) =>
 List<String> rawDocumentRemoteImages(MarkdownDocument doc) =>
     doc.remoteImageAddresses;
 
+/// Package-internal helper returning a copy of [doc] with updated [blocks]
+/// (and optional [footnotes] and [idGeneration]), preserving deferred
+/// [MarkdownDocument.source], [MarkdownDocument.outline], and
+/// [MarkdownDocument.remoteImageAddresses] without forcing eager AST walks.
+MarkdownDocument replaceDocumentBlocks(
+  MarkdownDocument doc, {
+  required List<MarkdownBlockNode> blocks,
+  List<FootnoteDefinitionNode>? footnotes,
+  int? idGeneration,
+}) {
+  final List<FootnoteDefinitionNode> nextFootnotes =
+      footnotes ?? doc._footnotes;
+  final int? currentGen = cachedIdGeneration(doc);
+  final int? nextGen = idGeneration ?? currentGen;
+  if (identical(blocks, doc._blocks) &&
+      identical(nextFootnotes, doc._footnotes) &&
+      nextGen == currentGen) {
+    return doc;
+  }
+
+  final _DocumentLazyState? prevLazy = doc._lazy;
+  final String? explicitSource;
+  final List<String>? sourceChunks;
+  final int sourceChunkCount;
+  final int sourceLength;
+  if (!doc._sourceDeferred) {
+    explicitSource = doc._source;
+    sourceChunks = null;
+    sourceChunkCount = 0;
+    sourceLength = 0;
+  } else if (prevLazy != null && prevLazy._resolvedSource != null) {
+    explicitSource = prevLazy._resolvedSource;
+    sourceChunks = null;
+    sourceChunkCount = 0;
+    sourceLength = 0;
+  } else {
+    explicitSource = null;
+    sourceChunks = prevLazy?.sourceChunks;
+    sourceChunkCount = prevLazy?.sourceChunkCount ?? 0;
+    sourceLength = prevLazy?.sourceLength ?? 0;
+  }
+
+  final List<MarkdownOutlineItem>? resolvedOutline =
+      hasResolvedDocumentOutline(doc) ? doc.outline : null;
+  final List<String>? resolvedRemoteImages =
+      hasResolvedDocumentRemoteImages(doc) ? doc.remoteImageAddresses : null;
+
+  return createFrozenDocument(
+    source: explicitSource,
+    sourceChunks: sourceChunks,
+    sourceChunkCount: sourceChunkCount,
+    sourceLength: sourceLength,
+    options: doc.options,
+    blocks: blocks,
+    frontmatter: doc.frontmatter,
+    outline: resolvedOutline,
+    footnotes: freezeList(nextFootnotes),
+    remoteImageAddresses: resolvedRemoteImages,
+    linkDefinitions: doc._linkDefinitions,
+    abbreviations: doc._abbreviations,
+    normalizedSource: cachedNormalizedSource(doc),
+    html: doc._html,
+    idGeneration: nextGen,
+  );
+}
+
 List<T> _unmodifiableList<T>(List<T> list) {
   if (list.isEmpty) {
     return const <Never>[];

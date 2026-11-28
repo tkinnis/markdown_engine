@@ -59,6 +59,7 @@ export 'src/html_renderer.dart' show HtmlRenderer;
 export 'src/incremental.dart'
     show IncrementalMarkdownParser, IncrementalParseResult;
 export 'src/options.dart' show MarkdownOptions;
+export 'src/reconcile.dart' show reconcileBlockIds;
 export 'src/security.dart' show MarkdownUrlPolicy;
 export 'src/slugs.dart' show HeadingSlugGenerator, slugifyHeadingText;
 export 'src/streaming.dart' show StreamingMarkdownController;

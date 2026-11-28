@@ -176,15 +176,16 @@ const MarkdownOptions strictUserContent = MarkdownOptions.gfm(
 
 ## 4. Incremental Editing and Streaming APIs
 
-### `IncrementalMarkdownParser` & `IncrementalParseResult`
+### `IncrementalMarkdownParser`, `IncrementalParseResult` & `reconcileBlockIds`
 
-Reuse unchanged top-level AST blocks (preserving stable `blockId` values) across live editor edits while shifting suffix spans cleanly:
+Reuse unchanged top-level AST blocks (preserving stable `blockId` and `contentIdentity` values) across live editor edits and full reparses while shifting suffix spans cleanly:
 
 | Symbol | Signature / Members | Behavior |
 | :--- | :--- | :--- |
 | `IncrementalMarkdownParser` | `const IncrementalMarkdownParser({MarkdownEngine engine = const MarkdownEngine()})` | Stateless incremental parser wrapping a `MarkdownEngine`. |
 | `parseIncremental` | `IncrementalParseResult parseIncremental(String newSource, {MarkdownDocument? previousDocument, IncrementalParseResult? previousResult, int? editStartOffset, int? editOldEndOffset, int? editNewEndOffset, MarkdownOptions? options})` | Diffs `newSource` against the previous document, reuses blank-line-isolated prefix and suffix blocks, parses only the dirty slice, and falls back safely when definitions or frontmatter change. |
 | `IncrementalParseResult` | `document`, `reusedBlockCount`, `reparsedBlockCount` | Immutable result pairing the updated `MarkdownDocument` with block reuse counts. |
+| `reconcileBlockIds` | `MarkdownDocument reconcileBlockIds(MarkdownDocument previous, MarkdownDocument next)` | Matches top-level `MarkdownBlockNode`s and `ListItemNode`s across a full reparse by prefix, suffix, and `contentHash`; matched nodes keep `previous`'s `blockId` and `contentIdentity` while taking `next`'s `SourceSpan`s without ID collisions. |
 
 ```dart
 import 'package:markdown_engine/markdown_engine.dart';
@@ -257,7 +258,7 @@ MarkdownDocument consumeStream(Iterable<String> chunks) {
 
 ### Block AST Nodes (`sealed class MarkdownBlockNode`)
 
-Every `MarkdownBlockNode` exposes `blockId`, `span`, `toPlainText()`, and `shiftSpan(offsetDelta, lineDelta)`:
+Every `MarkdownBlockNode` exposes `blockId`, `span`, `contentIdentity` (`Object` token preserved across `shiftSpan` and `reconcileBlockIds`, newly allocated on each fresh parse), `contentHash` (lazy structural hash excluding spans, source offsets, and `blockId`s), `toPlainText()`, and `shiftSpan(offsetDelta, lineDelta)`:
 
 | Subtype | Specific Members | Markdown Construct |
 | :--- | :--- | :--- |

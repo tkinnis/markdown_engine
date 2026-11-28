@@ -537,7 +537,7 @@ final class _InlineResolver {
           isSetext: raw.isSetext,
         );
       case RawCodeBlock():
-        return CodeBlockNode(
+        return createFrozenCodeBlockNode(
           blockId: raw.blockId,
           span: raw.span,
           info: raw.info,
@@ -547,16 +547,19 @@ final class _InlineResolver {
           codeUnitOffset: raw.codeUnitOffset,
         );
       case RawThematicBreak():
-        return ThematicBreakNode(blockId: raw.blockId, span: raw.span);
+        return createFrozenThematicBreakNode(
+          blockId: raw.blockId,
+          span: raw.span,
+        );
       case RawHtmlBlock():
-        return HtmlBlockNode(
+        return createFrozenHtmlBlockNode(
           blockId: raw.blockId,
           span: raw.span,
           literal: raw.literal,
           blockType: raw.blockType,
         );
       case RawMathBlock():
-        return MathBlockNode(
+        return createFrozenMathBlockNode(
           blockId: raw.blockId,
           span: raw.span,
           latex: raw.latex,

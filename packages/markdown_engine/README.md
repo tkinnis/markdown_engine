@@ -63,9 +63,9 @@ The pure-Dart engine parses Markdown source through two synchronous phases into 
 
 ## Incremental Editing & Streaming
 
-### Incremental Block Reuse (`IncrementalMarkdownParser`)
+### Incremental Block Reuse (`IncrementalMarkdownParser` & `reconcileBlockIds`)
 
-In live editors, `IncrementalMarkdownParser` isolates edited lines in constant time using optional edit offsets, reuses unchanged prefix and suffix blocks with preserved `blockId` values, and shifts trailing `SourceSpan` positions lazily:
+In live editors, `IncrementalMarkdownParser` isolates edited lines in constant time using optional edit offsets, reuses unchanged prefix and suffix blocks with preserved `blockId` and `contentIdentity` values, and shifts trailing `SourceSpan` positions lazily. When a full reparse runs (for example on a background isolate), `reconcileBlockIds(previous, next)` matches top-level blocks and `ListItemNode`s by prefix, suffix, and lazy `contentHash` so unchanged blocks keep their `blockId` and `contentIdentity` while adopting the new spans:
 
 ```dart
 import 'package:markdown_engine/markdown_engine.dart';
@@ -163,9 +163,10 @@ const MarkdownOptions hardenedOptions = MarkdownOptions.gfm(
 | `MarkdownOptions` | Configures presets (`.commonMark()`, `.gfm()`, `.extended()`), 23 individually toggleable extensions, sanitization flags, `budgets`, and `urlPolicy`. |
 | `MarkdownDocument` | Immutable parsed output exposing `blocks`, lazy document metadata (frontmatter, outline, footnotes, links, abbreviations, remote images), and HTML, plain-text, and JSON exporters. |
 | `HtmlRenderer` | Renders `List<MarkdownBlockNode>` to CommonMark/GFM HTML while enforcing sanitization and output budgets. |
-| `IncrementalMarkdownParser` | Reuses unchanged prefix and suffix AST blocks across live edits with preserved `blockId` identity and `IncrementalParseResult` reuse metrics. |
+| `IncrementalMarkdownParser` | Reuses unchanged prefix and suffix AST blocks across live edits with preserved `blockId` and `contentIdentity` tokens and `IncrementalParseResult` reuse metrics. |
+| `reconcileBlockIds` | Reconciles `previous` and `next` `MarkdownDocument`s across full reparses by prefix, suffix, and `contentHash` for top-level blocks and `ListItemNode`s. |
 | `StreamingMarkdownController` | Accumulates streamed chunks with frozen `settledBlocks`, `settledPrefixBlockCount` alignment, push listeners, `replaceText()`, and full-parity `finish()`. |
-| `MarkdownBlockNode` / `MarkdownInlineNode` | Sealed Dart 3 AST hierarchies (18 block subtypes and 20 inline subtypes) with `SourceSpan`, `blockId`, `toPlainText()`, and `shiftSpan()`. |
+| `MarkdownBlockNode` / `MarkdownInlineNode` | Sealed Dart 3 AST hierarchies (18 block subtypes and 20 inline subtypes) with `SourceSpan`, `blockId`, `contentIdentity`, `contentHash`, `toPlainText()`, and `shiftSpan()`. |
 | `HeadingSlugGenerator` / `slugifyHeadingText` | Generates deterministic GitHub-style heading anchor slugs with collision deduplication. |
 
 ## Companion Packages

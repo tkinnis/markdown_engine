@@ -732,17 +732,54 @@ final class DefinitionGroup {
   }
 }
 
+/// Internal identity token and lazy content-hash cache attached to each
+/// freshly parsed [MarkdownBlockNode].
+final class _BlockIdentity {
+  int _contentHash = 0;
+  bool _hasContentHash = false;
+}
+
 /// Base class for all immutable block-level Markdown AST nodes.
 @immutable
 sealed class MarkdownBlockNode {
   /// Creates a [MarkdownBlockNode].
-  const MarkdownBlockNode({required this.blockId, this.span = SourceSpan.zero});
+  const MarkdownBlockNode({
+    required this.blockId,
+    this.span = SourceSpan.zero,
+    Object? contentIdentity,
+  }) : _identity = contentIdentity;
+
+  final Object? _identity;
 
   /// Stable block identifier preserved across incremental reuses.
   final String blockId;
 
   /// Source span covering this block node.
   final SourceSpan span;
+
+  /// Opaque identity token representing this block's parsed content.
+  ///
+  /// Copied unchanged by [shiftSpan] and preserved on matched blocks by
+  /// `reconcileBlockIds`, while every fresh parse allocates a new token.
+  Object get contentIdentity => _identity ?? this;
+
+  /// Lazy structural hash of this block's content, excluding [SourceSpan]s,
+  /// source offsets, and `blockId`s.
+  int get contentHash {
+    final Object? id = _identity;
+    if (id is _BlockIdentity) {
+      if (id._hasContentHash) {
+        return id._contentHash;
+      }
+      final int computed = _computeContentHash();
+      id._contentHash = computed;
+      id._hasContentHash = true;
+      return computed;
+    }
+    return _computeContentHash();
+  }
+
+  int _computeContentHash();
 
   /// Extracts normalized plain text representation of this block.
   String toPlainText();
@@ -758,6 +795,7 @@ final class FrontmatterNode extends MarkdownBlockNode {
     required super.blockId,
     required this.frontmatter,
     super.span,
+    super.contentIdentity,
   });
 
   /// Parsed frontmatter payload.
@@ -773,6 +811,10 @@ final class FrontmatterNode extends MarkdownBlockNode {
   Map<String, Object?> get entries => frontmatter.entries;
 
   @override
+  int _computeContentHash() =>
+      _hashFinish(_hashCombine(1, _frontmatterContentHash(frontmatter)));
+
+  @override
   String toPlainText() => '';
 
   @override
@@ -784,6 +826,7 @@ final class FrontmatterNode extends MarkdownBlockNode {
       blockId: blockId,
       frontmatter: frontmatter,
       span: span.shift(offsetDelta, lineDelta),
+      contentIdentity: contentIdentity,
     );
   }
 
@@ -811,6 +854,7 @@ final class HeadingNode extends MarkdownBlockNode {
     List<MarkdownInlineNode> children = const <MarkdownInlineNode>[],
     this.isSetext = false,
     super.span,
+    super.contentIdentity,
     // ignore: prefer_initializing_formals
   }) : _slug = slug,
        _lazySlug = null,
@@ -829,6 +873,7 @@ final class HeadingNode extends MarkdownBlockNode {
     required List<MarkdownInlineNode> children,
     required this.isSetext,
     required super.span,
+    super.contentIdentity,
   }) : _slug = slug,
        _lazySlug = lazySlug,
        _children = children,
@@ -848,6 +893,7 @@ final class HeadingNode extends MarkdownBlockNode {
     required super.span,
     required int childOffsetDelta,
     required int childLineDelta,
+    super.contentIdentity,
   }) : _slug = slug,
        _lazySlug = lazySlug,
        _children = children,
@@ -889,6 +935,17 @@ final class HeadingNode extends MarkdownBlockNode {
   final bool isSetext;
 
   @override
+  int _computeContentHash() {
+    int h = _hashCombine(2, level);
+    h = _hashCombine(h, text.hashCode);
+    h = _hashCombine(h, _nullableStringHash(slug));
+    h = _hashCombine(h, _nullableStringHash(explicitId));
+    h = _hashCombine(h, isSetext ? 1 : 0);
+    h = _hashCombine(h, _inlinesContentHash(_children));
+    return _hashFinish(h);
+  }
+
+  @override
   String toPlainText() => _inlinesToPlainText(_children);
 
   @override
@@ -908,6 +965,7 @@ final class HeadingNode extends MarkdownBlockNode {
       span: span.shift(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
+      contentIdentity: contentIdentity,
     );
   }
 
@@ -957,6 +1015,7 @@ final class ParagraphNode extends MarkdownBlockNode {
     required super.blockId,
     List<MarkdownInlineNode> children = const <MarkdownInlineNode>[],
     super.span,
+    super.contentIdentity,
     // ignore: prefer_initializing_formals
   }) : _children = children,
        _childOffsetDelta = 0,
@@ -967,6 +1026,7 @@ final class ParagraphNode extends MarkdownBlockNode {
     required super.blockId,
     required List<MarkdownInlineNode> children,
     required super.span,
+    super.contentIdentity,
   }) : _children = children,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
@@ -978,6 +1038,7 @@ final class ParagraphNode extends MarkdownBlockNode {
     required super.span,
     required int childOffsetDelta,
     required int childLineDelta,
+    super.contentIdentity,
   }) : _children = children,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
@@ -999,6 +1060,10 @@ final class ParagraphNode extends MarkdownBlockNode {
   }
 
   @override
+  int _computeContentHash() =>
+      _hashFinish(_hashCombine(3, _inlinesContentHash(_children)));
+
+  @override
   String toPlainText() => _inlinesToPlainText(_children);
 
   @override
@@ -1012,6 +1077,7 @@ final class ParagraphNode extends MarkdownBlockNode {
       span: span.shift(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
+      contentIdentity: contentIdentity,
     );
   }
 
@@ -1051,6 +1117,7 @@ final class CodeBlockNode extends MarkdownBlockNode {
     this.isFenced = false,
     this.codeUnitOffset = 0,
     super.span,
+    super.contentIdentity,
   });
 
   /// Full unescaped info string from a fenced code block (or `''`).
@@ -1067,6 +1134,15 @@ final class CodeBlockNode extends MarkdownBlockNode {
 
   /// UTF-16 offset where [literal] starts in the normalized document source.
   final int codeUnitOffset;
+
+  @override
+  int _computeContentHash() {
+    int h = _hashCombine(4, info.hashCode);
+    h = _hashCombine(h, _nullableStringHash(language));
+    h = _hashCombine(h, literal.hashCode);
+    h = _hashCombine(h, isFenced ? 1 : 0);
+    return _hashFinish(h);
+  }
 
   @override
   String toPlainText() => literal.endsWith('\n')
@@ -1086,6 +1162,7 @@ final class CodeBlockNode extends MarkdownBlockNode {
       isFenced: isFenced,
       codeUnitOffset: codeUnitOffset + offsetDelta,
       span: span.shift(offsetDelta, lineDelta),
+      contentIdentity: contentIdentity,
     );
   }
 
@@ -1120,6 +1197,7 @@ final class BlockQuoteNode extends MarkdownBlockNode {
     required super.blockId,
     List<MarkdownBlockNode> children = const <MarkdownBlockNode>[],
     super.span,
+    super.contentIdentity,
     // ignore: prefer_initializing_formals
   }) : _children = children,
        _childOffsetDelta = 0,
@@ -1130,6 +1208,7 @@ final class BlockQuoteNode extends MarkdownBlockNode {
     required super.blockId,
     required List<MarkdownBlockNode> children,
     required super.span,
+    super.contentIdentity,
   }) : _children = children,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
@@ -1141,6 +1220,7 @@ final class BlockQuoteNode extends MarkdownBlockNode {
     required super.span,
     required int childOffsetDelta,
     required int childLineDelta,
+    super.contentIdentity,
   }) : _children = children,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
@@ -1162,6 +1242,10 @@ final class BlockQuoteNode extends MarkdownBlockNode {
   }
 
   @override
+  int _computeContentHash() =>
+      _hashFinish(_hashCombine(5, _blocksContentHash(_children)));
+
+  @override
   String toPlainText() => _blocksToPlainText(_children);
 
   @override
@@ -1175,6 +1259,7 @@ final class BlockQuoteNode extends MarkdownBlockNode {
       span: span.shift(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
+      contentIdentity: contentIdentity,
     );
   }
 
@@ -1212,6 +1297,7 @@ final class AlertNode extends MarkdownBlockNode {
     required this.title,
     List<MarkdownBlockNode> children = const <MarkdownBlockNode>[],
     super.span,
+    super.contentIdentity,
     // ignore: prefer_initializing_formals
   }) : _children = children,
        _childOffsetDelta = 0,
@@ -1224,6 +1310,7 @@ final class AlertNode extends MarkdownBlockNode {
     required this.title,
     required List<MarkdownBlockNode> children,
     required super.span,
+    super.contentIdentity,
   }) : _children = children,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
@@ -1237,6 +1324,7 @@ final class AlertNode extends MarkdownBlockNode {
     required super.span,
     required int childOffsetDelta,
     required int childLineDelta,
+    super.contentIdentity,
   }) : _children = children,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
@@ -1265,6 +1353,14 @@ final class AlertNode extends MarkdownBlockNode {
   }
 
   @override
+  int _computeContentHash() {
+    int h = _hashCombine(6, kind.index);
+    h = _hashCombine(h, title.hashCode);
+    h = _hashCombine(h, _blocksContentHash(_children));
+    return _hashFinish(h);
+  }
+
+  @override
   String toPlainText() {
     final String body = _blocksToPlainText(_children);
     return body.isEmpty ? title : '$title\n$body';
@@ -1283,6 +1379,7 @@ final class AlertNode extends MarkdownBlockNode {
       span: span.shift(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
+      contentIdentity: contentIdentity,
     );
   }
 
@@ -1324,6 +1421,7 @@ final class ListNode extends MarkdownBlockNode {
     this.delimiter = '-',
     List<ListItemNode> items = const <ListItemNode>[],
     super.span,
+    super.contentIdentity,
     // ignore: prefer_initializing_formals
   }) : _items = items,
        _childOffsetDelta = 0,
@@ -1338,6 +1436,7 @@ final class ListNode extends MarkdownBlockNode {
     required this.delimiter,
     required List<ListItemNode> items,
     required super.span,
+    super.contentIdentity,
   }) : _items = items,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
@@ -1353,6 +1452,7 @@ final class ListNode extends MarkdownBlockNode {
     required super.span,
     required int childOffsetDelta,
     required int childLineDelta,
+    super.contentIdentity,
   }) : _items = items,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
@@ -1391,6 +1491,16 @@ final class ListNode extends MarkdownBlockNode {
   }
 
   @override
+  int _computeContentHash() {
+    int h = _hashCombine(7, ordered ? 1 : 0);
+    h = _hashCombine(h, start);
+    h = _hashCombine(h, tight ? 1 : 0);
+    h = _hashCombine(h, delimiter.hashCode);
+    h = _hashCombine(h, _blocksContentHash(_items));
+    return _hashFinish(h);
+  }
+
+  @override
   String toPlainText() =>
       _items.map((ListItemNode item) => item.toPlainText()).join('\n');
 
@@ -1409,6 +1519,7 @@ final class ListNode extends MarkdownBlockNode {
       span: span.shift(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
+      contentIdentity: contentIdentity,
     );
   }
 
@@ -1457,6 +1568,7 @@ final class ListItemNode extends MarkdownBlockNode {
     bool? taskState,
     List<MarkdownBlockNode> children = const <MarkdownBlockNode>[],
     super.span,
+    super.contentIdentity,
     // ignore: prefer_initializing_formals
   }) : _taskStateCode = taskState == null ? -1 : (taskState ? 1 : 0),
        _children = children,
@@ -1469,6 +1581,7 @@ final class ListItemNode extends MarkdownBlockNode {
     required bool? taskState,
     required List<MarkdownBlockNode> children,
     required super.span,
+    super.contentIdentity,
   }) : _taskStateCode = taskState == null ? -1 : (taskState ? 1 : 0),
        _children = children,
        _childOffsetDelta = 0,
@@ -1482,6 +1595,7 @@ final class ListItemNode extends MarkdownBlockNode {
     required super.span,
     required int childOffsetDelta,
     required int childLineDelta,
+    super.contentIdentity,
   }) : _taskStateCode = taskState == null ? -1 : (taskState ? 1 : 0),
        _children = children,
        _childOffsetDelta = childOffsetDelta,
@@ -1515,6 +1629,13 @@ final class ListItemNode extends MarkdownBlockNode {
   }
 
   @override
+  int _computeContentHash() {
+    int h = _hashCombine(8, _taskStateCode + 2);
+    h = _hashCombine(h, _blocksContentHash(_children));
+    return _hashFinish(h);
+  }
+
+  @override
   String toPlainText() => _blocksToPlainText(_children);
 
   @override
@@ -1529,6 +1650,7 @@ final class ListItemNode extends MarkdownBlockNode {
       span: span.shift(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
+      contentIdentity: contentIdentity,
     );
   }
 
@@ -1567,6 +1689,7 @@ final class TableNode extends MarkdownBlockNode {
     List<TableCellNode> headers = const <TableCellNode>[],
     List<List<TableCellNode>> rows = const <List<TableCellNode>>[],
     super.span,
+    super.contentIdentity,
     // ignore: prefer_initializing_formals
   }) : _alignments = alignments,
        _headers = headers,
@@ -1581,6 +1704,7 @@ final class TableNode extends MarkdownBlockNode {
     required List<TableCellNode> headers,
     required List<List<TableCellNode>> rows,
     required super.span,
+    super.contentIdentity,
   }) : _alignments = alignments,
        _headers = headers,
        _rows = rows,
@@ -1596,6 +1720,7 @@ final class TableNode extends MarkdownBlockNode {
     required super.span,
     required int childOffsetDelta,
     required int childLineDelta,
+    super.contentIdentity,
   }) : _alignments = alignments,
        _headers = headers,
        _rows = rows,
@@ -1664,6 +1789,20 @@ final class TableNode extends MarkdownBlockNode {
   }
 
   @override
+  int _computeContentHash() {
+    int h = _hashCombine(9, _alignments.length);
+    for (int i = 0; i < _alignments.length; i++) {
+      h = _hashCombine(h, _alignments[i].index);
+    }
+    h = _hashCombine(h, _tableRowContentHash(_headers));
+    h = _hashCombine(h, _rows.length);
+    for (int r = 0; r < _rows.length; r++) {
+      h = _hashCombine(h, _tableRowContentHash(_rows[r]));
+    }
+    return _hashFinish(h);
+  }
+
+  @override
   String toPlainText() {
     final StringBuffer out = StringBuffer()
       ..write(
@@ -1690,6 +1829,7 @@ final class TableNode extends MarkdownBlockNode {
       span: span.shift(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
+      contentIdentity: contentIdentity,
     );
   }
 
@@ -1733,7 +1873,14 @@ final class TableNode extends MarkdownBlockNode {
 /// Thematic break (`<hr />`).
 final class ThematicBreakNode extends MarkdownBlockNode {
   /// Creates a [ThematicBreakNode].
-  const ThematicBreakNode({required super.blockId, super.span});
+  const ThematicBreakNode({
+    required super.blockId,
+    super.span,
+    super.contentIdentity,
+  });
+
+  @override
+  int _computeContentHash() => _hashFinish(10);
 
   @override
   String toPlainText() => '---';
@@ -1746,6 +1893,7 @@ final class ThematicBreakNode extends MarkdownBlockNode {
     return ThematicBreakNode(
       blockId: blockId,
       span: span.shift(offsetDelta, lineDelta),
+      contentIdentity: contentIdentity,
     );
   }
 
@@ -1768,6 +1916,7 @@ final class HtmlBlockNode extends MarkdownBlockNode {
     required this.literal,
     this.blockType = 6,
     super.span,
+    super.contentIdentity,
   });
 
   /// Raw HTML block lines preserving line breaks.
@@ -1778,6 +1927,13 @@ final class HtmlBlockNode extends MarkdownBlockNode {
 
   /// CommonMark HTML block condition number (`1` through `7`).
   final int blockType;
+
+  @override
+  int _computeContentHash() {
+    int h = _hashCombine(11, blockType);
+    h = _hashCombine(h, literal.hashCode);
+    return _hashFinish(h);
+  }
 
   @override
   String toPlainText() => literal.trimRight();
@@ -1792,6 +1948,7 @@ final class HtmlBlockNode extends MarkdownBlockNode {
       literal: literal,
       blockType: blockType,
       span: span.shift(offsetDelta, lineDelta),
+      contentIdentity: contentIdentity,
     );
   }
 
@@ -1818,6 +1975,7 @@ final class DetailsBlockNode extends MarkdownBlockNode {
     this.initiallyOpen = false,
     List<MarkdownBlockNode> children = const <MarkdownBlockNode>[],
     super.span,
+    super.contentIdentity,
     // ignore: prefer_initializing_formals
   }) : _summaryInlines = summaryInlines,
        _children = children,
@@ -1832,6 +1990,7 @@ final class DetailsBlockNode extends MarkdownBlockNode {
     required this.initiallyOpen,
     required List<MarkdownBlockNode> children,
     required super.span,
+    super.contentIdentity,
   }) : _summaryInlines = summaryInlines,
        _children = children,
        _childOffsetDelta = 0,
@@ -1847,6 +2006,7 @@ final class DetailsBlockNode extends MarkdownBlockNode {
     required super.span,
     required int childOffsetDelta,
     required int childLineDelta,
+    super.contentIdentity,
   }) : _summaryInlines = summaryInlines,
        _children = children,
        _childOffsetDelta = childOffsetDelta,
@@ -1889,6 +2049,15 @@ final class DetailsBlockNode extends MarkdownBlockNode {
   }
 
   @override
+  int _computeContentHash() {
+    int h = _hashCombine(12, summary.hashCode);
+    h = _hashCombine(h, initiallyOpen ? 1 : 0);
+    h = _hashCombine(h, _inlinesContentHash(_summaryInlines));
+    h = _hashCombine(h, _blocksContentHash(_children));
+    return _hashFinish(h);
+  }
+
+  @override
   String toPlainText() {
     final String body = _blocksToPlainText(_children);
     return body.isEmpty ? summary : '$summary\n$body';
@@ -1908,6 +2077,7 @@ final class DetailsBlockNode extends MarkdownBlockNode {
       span: span.shift(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
+      contentIdentity: contentIdentity,
     );
   }
 
@@ -1954,6 +2124,7 @@ final class AlignedBlockNode extends MarkdownBlockNode {
     required this.alignment,
     List<MarkdownBlockNode> children = const <MarkdownBlockNode>[],
     super.span,
+    super.contentIdentity,
     // ignore: prefer_initializing_formals
   }) : _children = children,
        _childOffsetDelta = 0,
@@ -1965,6 +2136,7 @@ final class AlignedBlockNode extends MarkdownBlockNode {
     required this.alignment,
     required List<MarkdownBlockNode> children,
     required super.span,
+    super.contentIdentity,
   }) : _children = children,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
@@ -1977,6 +2149,7 @@ final class AlignedBlockNode extends MarkdownBlockNode {
     required super.span,
     required int childOffsetDelta,
     required int childLineDelta,
+    super.contentIdentity,
   }) : _children = children,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
@@ -2001,6 +2174,13 @@ final class AlignedBlockNode extends MarkdownBlockNode {
   }
 
   @override
+  int _computeContentHash() {
+    int h = _hashCombine(13, alignment.index);
+    h = _hashCombine(h, _blocksContentHash(_children));
+    return _hashFinish(h);
+  }
+
+  @override
   String toPlainText() => _blocksToPlainText(_children);
 
   @override
@@ -2015,6 +2195,7 @@ final class AlignedBlockNode extends MarkdownBlockNode {
       span: span.shift(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
+      contentIdentity: contentIdentity,
     );
   }
 
@@ -2053,6 +2234,7 @@ final class FigureBlockNode extends MarkdownBlockNode {
     this.caption,
     List<MarkdownInlineNode> captionInlines = const <MarkdownInlineNode>[],
     super.span,
+    super.contentIdentity,
     // ignore: prefer_initializing_formals
   }) : _children = children,
        _captionInlines = captionInlines,
@@ -2066,6 +2248,7 @@ final class FigureBlockNode extends MarkdownBlockNode {
     required this.caption,
     required List<MarkdownInlineNode> captionInlines,
     required super.span,
+    super.contentIdentity,
   }) : _children = children,
        _captionInlines = captionInlines,
        _childOffsetDelta = 0,
@@ -2080,6 +2263,7 @@ final class FigureBlockNode extends MarkdownBlockNode {
     required super.span,
     required int childOffsetDelta,
     required int childLineDelta,
+    super.contentIdentity,
   }) : _children = children,
        _captionInlines = captionInlines,
        _childOffsetDelta = childOffsetDelta,
@@ -2119,6 +2303,14 @@ final class FigureBlockNode extends MarkdownBlockNode {
   }
 
   @override
+  int _computeContentHash() {
+    int h = _hashCombine(14, _nullableStringHash(caption));
+    h = _hashCombine(h, _inlinesContentHash(_captionInlines));
+    h = _hashCombine(h, _blocksContentHash(_children));
+    return _hashFinish(h);
+  }
+
+  @override
   String toPlainText() {
     final String body = _blocksToPlainText(_children);
     final String? cap = caption;
@@ -2141,6 +2333,7 @@ final class FigureBlockNode extends MarkdownBlockNode {
       span: span.shift(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
+      contentIdentity: contentIdentity,
     );
   }
 
@@ -2184,10 +2377,14 @@ final class MathBlockNode extends MarkdownBlockNode {
     required super.blockId,
     required this.latex,
     super.span,
+    super.contentIdentity,
   });
 
   /// Raw LaTeX expression content.
   final String latex;
+
+  @override
+  int _computeContentHash() => _hashFinish(_hashCombine(15, latex.hashCode));
 
   @override
   String toPlainText() => latex;
@@ -2201,6 +2398,7 @@ final class MathBlockNode extends MarkdownBlockNode {
       blockId: blockId,
       latex: latex,
       span: span.shift(offsetDelta, lineDelta),
+      contentIdentity: contentIdentity,
     );
   }
 
@@ -2223,6 +2421,7 @@ final class DefinitionListNode extends MarkdownBlockNode {
     required super.blockId,
     List<DefinitionGroup> groups = const <DefinitionGroup>[],
     super.span,
+    super.contentIdentity,
     // ignore: prefer_initializing_formals
   }) : _groups = groups,
        _childOffsetDelta = 0,
@@ -2233,6 +2432,7 @@ final class DefinitionListNode extends MarkdownBlockNode {
     required super.blockId,
     required List<DefinitionGroup> groups,
     required super.span,
+    super.contentIdentity,
   }) : _groups = groups,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
@@ -2244,6 +2444,7 @@ final class DefinitionListNode extends MarkdownBlockNode {
     required super.span,
     required int childOffsetDelta,
     required int childLineDelta,
+    super.contentIdentity,
   }) : _groups = groups,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
@@ -2270,6 +2471,20 @@ final class DefinitionListNode extends MarkdownBlockNode {
   }
 
   @override
+  int _computeContentHash() {
+    int h = _hashCombine(16, _groups.length);
+    for (int i = 0; i < _groups.length; i++) {
+      final DefinitionGroup g = _groups[i];
+      h = _hashCombine(h, _inlinesContentHash(g._term));
+      h = _hashCombine(h, g._definitions.length);
+      for (int j = 0; j < g._definitions.length; j++) {
+        h = _hashCombine(h, _blocksContentHash(g._definitions[j]));
+      }
+    }
+    return _hashFinish(h);
+  }
+
+  @override
   String toPlainText() =>
       _groups.map((DefinitionGroup g) => g.toPlainText()).join('\n\n');
 
@@ -2284,6 +2499,7 @@ final class DefinitionListNode extends MarkdownBlockNode {
       span: span.shift(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
+      contentIdentity: contentIdentity,
     );
   }
 
@@ -2322,6 +2538,7 @@ final class FootnoteDefinitionNode extends MarkdownBlockNode {
     List<MarkdownBlockNode> children = const <MarkdownBlockNode>[],
     this.referenceCount = 0,
     super.span,
+    super.contentIdentity,
     // ignore: prefer_initializing_formals
   }) : _children = children,
        _childOffsetDelta = 0,
@@ -2335,6 +2552,7 @@ final class FootnoteDefinitionNode extends MarkdownBlockNode {
     required List<MarkdownBlockNode> children,
     required this.referenceCount,
     required super.span,
+    super.contentIdentity,
   }) : _children = children,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
@@ -2349,6 +2567,7 @@ final class FootnoteDefinitionNode extends MarkdownBlockNode {
     required super.span,
     required int childOffsetDelta,
     required int childLineDelta,
+    super.contentIdentity,
   }) : _children = children,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
@@ -2379,6 +2598,15 @@ final class FootnoteDefinitionNode extends MarkdownBlockNode {
   }
 
   @override
+  int _computeContentHash() {
+    int h = _hashCombine(17, label.hashCode);
+    h = _hashCombine(h, index);
+    h = _hashCombine(h, referenceCount);
+    h = _hashCombine(h, _blocksContentHash(_children));
+    return _hashFinish(h);
+  }
+
+  @override
   String toPlainText() => _blocksToPlainText(_children);
 
   @override
@@ -2395,6 +2623,7 @@ final class FootnoteDefinitionNode extends MarkdownBlockNode {
       span: span.shift(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
+      contentIdentity: contentIdentity,
     );
   }
 
@@ -2440,6 +2669,7 @@ final class FootnoteSectionNode extends MarkdownBlockNode {
     required super.blockId,
     List<FootnoteDefinitionNode> definitions = const <FootnoteDefinitionNode>[],
     super.span,
+    super.contentIdentity,
     // ignore: prefer_initializing_formals
   }) : _definitions = definitions,
        _childOffsetDelta = 0,
@@ -2450,6 +2680,7 @@ final class FootnoteSectionNode extends MarkdownBlockNode {
     required super.blockId,
     required List<FootnoteDefinitionNode> definitions,
     required super.span,
+    super.contentIdentity,
   }) : _definitions = definitions,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
@@ -2461,6 +2692,7 @@ final class FootnoteSectionNode extends MarkdownBlockNode {
     required super.span,
     required int childOffsetDelta,
     required int childLineDelta,
+    super.contentIdentity,
   }) : _definitions = definitions,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
@@ -2487,6 +2719,10 @@ final class FootnoteSectionNode extends MarkdownBlockNode {
   }
 
   @override
+  int _computeContentHash() =>
+      _hashFinish(_hashCombine(18, _blocksContentHash(_definitions)));
+
+  @override
   String toPlainText() => _definitions
       .map((FootnoteDefinitionNode d) => '${d.index}. ${d.toPlainText()}')
       .join('\n');
@@ -2502,6 +2738,7 @@ final class FootnoteSectionNode extends MarkdownBlockNode {
       span: span.shift(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
+      contentIdentity: contentIdentity,
     );
   }
 
@@ -3714,11 +3951,29 @@ ImageNode createBlockedImageNode({
 
 /// Package-internal constructors creating AST nodes backed by already-frozen
 /// lists so getters return O(1) without wrapping in [UnmodifiableListView].
+FrontmatterNode createFrozenFrontmatterNode({
+  required String blockId,
+  required MarkdownFrontmatter frontmatter,
+  required SourceSpan span,
+  Object? contentIdentity,
+}) => FrontmatterNode(
+  blockId: blockId,
+  frontmatter: frontmatter,
+  span: span,
+  contentIdentity: contentIdentity ?? _BlockIdentity(),
+);
+
 ParagraphNode createFrozenParagraphNode({
   required String blockId,
   required List<MarkdownInlineNode> children,
   required SourceSpan span,
-}) => ParagraphNode._frozen(blockId: blockId, children: children, span: span);
+  Object? contentIdentity,
+}) => ParagraphNode._frozen(
+  blockId: blockId,
+  children: children,
+  span: span,
+  contentIdentity: contentIdentity ?? _BlockIdentity(),
+);
 
 HeadingNode createFrozenHeadingNode({
   required String blockId,
@@ -3730,6 +3985,7 @@ HeadingNode createFrozenHeadingNode({
   required List<MarkdownInlineNode> children,
   required bool isSetext,
   required SourceSpan span,
+  Object? contentIdentity,
 }) => HeadingNode._frozen(
   blockId: blockId,
   level: level,
@@ -3740,13 +3996,76 @@ HeadingNode createFrozenHeadingNode({
   children: children,
   isSetext: isSetext,
   span: span,
+  contentIdentity: contentIdentity ?? _BlockIdentity(),
+);
+
+CodeBlockNode createFrozenCodeBlockNode({
+  required String blockId,
+  required String literal,
+  String info = '',
+  String? language,
+  bool isFenced = false,
+  int codeUnitOffset = 0,
+  required SourceSpan span,
+  Object? contentIdentity,
+}) => CodeBlockNode(
+  blockId: blockId,
+  literal: literal,
+  info: info,
+  language: language,
+  isFenced: isFenced,
+  codeUnitOffset: codeUnitOffset,
+  span: span,
+  contentIdentity: contentIdentity ?? _BlockIdentity(),
+);
+
+ThematicBreakNode createFrozenThematicBreakNode({
+  required String blockId,
+  required SourceSpan span,
+  Object? contentIdentity,
+}) => ThematicBreakNode(
+  blockId: blockId,
+  span: span,
+  contentIdentity: contentIdentity ?? _BlockIdentity(),
+);
+
+HtmlBlockNode createFrozenHtmlBlockNode({
+  required String blockId,
+  required String literal,
+  int blockType = 6,
+  required SourceSpan span,
+  Object? contentIdentity,
+}) => HtmlBlockNode(
+  blockId: blockId,
+  literal: literal,
+  blockType: blockType,
+  span: span,
+  contentIdentity: contentIdentity ?? _BlockIdentity(),
+);
+
+MathBlockNode createFrozenMathBlockNode({
+  required String blockId,
+  required String latex,
+  required SourceSpan span,
+  Object? contentIdentity,
+}) => MathBlockNode(
+  blockId: blockId,
+  latex: latex,
+  span: span,
+  contentIdentity: contentIdentity ?? _BlockIdentity(),
 );
 
 BlockQuoteNode createFrozenBlockQuoteNode({
   required String blockId,
   required List<MarkdownBlockNode> children,
   required SourceSpan span,
-}) => BlockQuoteNode._frozen(blockId: blockId, children: children, span: span);
+  Object? contentIdentity,
+}) => BlockQuoteNode._frozen(
+  blockId: blockId,
+  children: children,
+  span: span,
+  contentIdentity: contentIdentity ?? _BlockIdentity(),
+);
 
 AlertNode createFrozenAlertNode({
   required String blockId,
@@ -3754,12 +4073,14 @@ AlertNode createFrozenAlertNode({
   required String title,
   required List<MarkdownBlockNode> children,
   required SourceSpan span,
+  Object? contentIdentity,
 }) => AlertNode._frozen(
   blockId: blockId,
   kind: kind,
   title: title,
   children: children,
   span: span,
+  contentIdentity: contentIdentity ?? _BlockIdentity(),
 );
 
 ListNode createFrozenListNode({
@@ -3770,6 +4091,7 @@ ListNode createFrozenListNode({
   required String delimiter,
   required List<ListItemNode> items,
   required SourceSpan span,
+  Object? contentIdentity,
 }) => ListNode._frozen(
   blockId: blockId,
   ordered: ordered,
@@ -3778,6 +4100,7 @@ ListNode createFrozenListNode({
   delimiter: delimiter,
   items: items,
   span: span,
+  contentIdentity: contentIdentity ?? _BlockIdentity(),
 );
 
 ListItemNode createFrozenListItemNode({
@@ -3785,11 +4108,13 @@ ListItemNode createFrozenListItemNode({
   required bool? taskState,
   required List<MarkdownBlockNode> children,
   required SourceSpan span,
+  Object? contentIdentity,
 }) => ListItemNode._frozen(
   blockId: blockId,
   taskState: taskState,
   children: children,
   span: span,
+  contentIdentity: contentIdentity ?? _BlockIdentity(),
 );
 
 TableCellNode createFrozenTableCellNode({
@@ -3805,12 +4130,14 @@ TableNode createFrozenTableNode({
   required List<TableCellNode> headers,
   required List<List<TableCellNode>> rows,
   required SourceSpan span,
+  Object? contentIdentity,
 }) => TableNode._frozen(
   blockId: blockId,
   alignments: alignments,
   headers: headers,
   rows: rows,
   span: span,
+  contentIdentity: contentIdentity ?? _BlockIdentity(),
 );
 
 DetailsBlockNode createFrozenDetailsBlockNode({
@@ -3820,6 +4147,7 @@ DetailsBlockNode createFrozenDetailsBlockNode({
   required bool initiallyOpen,
   required List<MarkdownBlockNode> children,
   required SourceSpan span,
+  Object? contentIdentity,
 }) => DetailsBlockNode._frozen(
   blockId: blockId,
   summary: summary,
@@ -3827,6 +4155,7 @@ DetailsBlockNode createFrozenDetailsBlockNode({
   initiallyOpen: initiallyOpen,
   children: children,
   span: span,
+  contentIdentity: contentIdentity ?? _BlockIdentity(),
 );
 
 AlignedBlockNode createFrozenAlignedBlockNode({
@@ -3834,11 +4163,13 @@ AlignedBlockNode createFrozenAlignedBlockNode({
   required TableAlignment alignment,
   required List<MarkdownBlockNode> children,
   required SourceSpan span,
+  Object? contentIdentity,
 }) => AlignedBlockNode._frozen(
   blockId: blockId,
   alignment: alignment,
   children: children,
   span: span,
+  contentIdentity: contentIdentity ?? _BlockIdentity(),
 );
 
 FigureBlockNode createFrozenFigureBlockNode({
@@ -3847,12 +4178,14 @@ FigureBlockNode createFrozenFigureBlockNode({
   required String? caption,
   required List<MarkdownInlineNode> captionInlines,
   required SourceSpan span,
+  Object? contentIdentity,
 }) => FigureBlockNode._frozen(
   blockId: blockId,
   children: children,
   caption: caption,
   captionInlines: captionInlines,
   span: span,
+  contentIdentity: contentIdentity ?? _BlockIdentity(),
 );
 
 DefinitionGroup createFrozenDefinitionGroup({
@@ -3865,7 +4198,13 @@ DefinitionListNode createFrozenDefinitionListNode({
   required String blockId,
   required List<DefinitionGroup> groups,
   required SourceSpan span,
-}) => DefinitionListNode._frozen(blockId: blockId, groups: groups, span: span);
+  Object? contentIdentity,
+}) => DefinitionListNode._frozen(
+  blockId: blockId,
+  groups: groups,
+  span: span,
+  contentIdentity: contentIdentity ?? _BlockIdentity(),
+);
 
 FootnoteDefinitionNode createFrozenFootnoteDefinitionNode({
   required String blockId,
@@ -3874,6 +4213,7 @@ FootnoteDefinitionNode createFrozenFootnoteDefinitionNode({
   required int referenceCount,
   required List<MarkdownBlockNode> children,
   required SourceSpan span,
+  Object? contentIdentity,
 }) => FootnoteDefinitionNode._frozen(
   blockId: blockId,
   label: label,
@@ -3881,16 +4221,19 @@ FootnoteDefinitionNode createFrozenFootnoteDefinitionNode({
   referenceCount: referenceCount,
   children: children,
   span: span,
+  contentIdentity: contentIdentity ?? _BlockIdentity(),
 );
 
 FootnoteSectionNode createFrozenFootnoteSectionNode({
   required String blockId,
   required List<FootnoteDefinitionNode> definitions,
   required SourceSpan span,
+  Object? contentIdentity,
 }) => FootnoteSectionNode._frozen(
   blockId: blockId,
   definitions: definitions,
   span: span,
+  contentIdentity: contentIdentity ?? _BlockIdentity(),
 );
 
 EmphasisNode createFrozenEmphasisNode({
@@ -4013,3 +4356,1222 @@ SourceSpan createUncheckedSpan({
   startLine: startLine,
   endLine: endLine,
 );
+
+int _hashCombine(int hash, int value) {
+  int h = 0x1fffffff & (hash + value);
+  h = 0x1fffffff & (h + ((0x0007ffff & h) << 10));
+  return h ^ (h >> 6);
+}
+
+int _hashFinish(int hash) {
+  int h = 0x1fffffff & (hash + ((0x03ffffff & hash) << 3));
+  h = h ^ (h >> 11);
+  return 0x1fffffff & (h + ((0x00003fff & h) << 15));
+}
+
+int _nullableStringHash(String? s) =>
+    s == null ? 0 : _hashFinish(_hashCombine(1, s.hashCode));
+
+int _nullableIntHash(int? n) => n == null ? 0 : _hashFinish(_hashCombine(1, n));
+
+int _frontmatterValueHash(Object? value) {
+  if (value == null) {
+    return 0;
+  }
+  if (value is bool) {
+    return value ? 2 : 1;
+  }
+  if (value is int) {
+    return _hashFinish(_hashCombine(3, value));
+  }
+  if (value is double) {
+    return _hashFinish(_hashCombine(4, value.hashCode));
+  }
+  if (value is String) {
+    return _hashFinish(_hashCombine(5, value.hashCode));
+  }
+  if (value is List<Object?>) {
+    int h = _hashCombine(6, value.length);
+    for (int i = 0; i < value.length; i++) {
+      h = _hashCombine(h, _frontmatterValueHash(value[i]));
+    }
+    return _hashFinish(h);
+  }
+  if (value is Map<Object?, Object?>) {
+    return _frontmatterMapHash(value);
+  }
+  return value.hashCode;
+}
+
+int _frontmatterMapHash(Map<Object?, Object?> map) {
+  int sum = 0;
+  int xor = 0;
+  for (final MapEntry<Object?, Object?> e in map.entries) {
+    final int entryHash = _hashFinish(
+      _hashCombine(
+        _frontmatterValueHash(e.key),
+        _frontmatterValueHash(e.value),
+      ),
+    );
+    sum = (sum + entryHash) & 0x1fffffff;
+    xor ^= entryHash;
+  }
+  int h = _hashCombine(map.length, sum);
+  h = _hashCombine(h, xor);
+  return _hashFinish(h);
+}
+
+int _frontmatterContentHash(MarkdownFrontmatter fm) {
+  int h = _hashCombine(fm.format.hashCode, fm.raw.hashCode);
+  h = _hashCombine(h, _frontmatterMapHash(fm._entries));
+  return _hashFinish(h);
+}
+
+int _blocksContentHash(List<MarkdownBlockNode> blocks) {
+  int h = blocks.length;
+  for (int i = 0; i < blocks.length; i++) {
+    h = _hashCombine(h, blocks[i].contentHash);
+  }
+  return _hashFinish(h);
+}
+
+int _tableRowContentHash(List<TableCellNode> cells) {
+  int h = cells.length;
+  for (int i = 0; i < cells.length; i++) {
+    final TableCellNode cell = cells[i];
+    h = _hashCombine(h, cell.alignment.index);
+    h = _hashCombine(h, _inlinesContentHash(cell._children));
+  }
+  return _hashFinish(h);
+}
+
+int _inlinesContentHash(List<MarkdownInlineNode> nodes) {
+  int h = nodes.length;
+  for (int i = 0; i < nodes.length; i++) {
+    h = _hashCombine(h, _inlineContentHash(nodes[i]));
+  }
+  return _hashFinish(h);
+}
+
+int _inlineContentHash(MarkdownInlineNode node) {
+  switch (node) {
+    case TextNode():
+      return _hashFinish(_hashCombine(101, node.text.hashCode));
+    case SoftBreakNode():
+      return _hashFinish(102);
+    case HardBreakNode():
+      return _hashFinish(103);
+    case CodeSpanNode():
+      return _hashFinish(_hashCombine(104, node.literal.hashCode));
+    case EmphasisNode():
+      int h = _hashCombine(105, node.delimiter.hashCode);
+      h = _hashCombine(h, _inlinesContentHash(node._children));
+      return _hashFinish(h);
+    case StrongNode():
+      int h = _hashCombine(106, node.delimiter.hashCode);
+      h = _hashCombine(h, _inlinesContentHash(node._children));
+      return _hashFinish(h);
+    case StrikethroughNode():
+      return _hashFinish(
+        _hashCombine(107, _inlinesContentHash(node._children)),
+      );
+    case HighlightNode():
+      return _hashFinish(
+        _hashCombine(108, _inlinesContentHash(node._children)),
+      );
+    case SubscriptNode():
+      return _hashFinish(
+        _hashCombine(109, _inlinesContentHash(node._children)),
+      );
+    case SuperscriptNode():
+      return _hashFinish(
+        _hashCombine(110, _inlinesContentHash(node._children)),
+      );
+    case LinkNode():
+      int h = _hashCombine(111, node.destination.hashCode);
+      h = _hashCombine(h, node._hasTitle ? 1 : 0);
+      h = _hashCombine(h, node._title.hashCode);
+      h = _hashCombine(h, node.isAutolink ? 1 : 0);
+      h = _hashCombine(h, node._blockedDestination ? 1 : 0);
+      h = _hashCombine(h, _inlinesContentHash(node._children));
+      return _hashFinish(h);
+    case ImageNode():
+      int h = _hashCombine(112, node.destination.hashCode);
+      h = _hashCombine(h, node.alt.hashCode);
+      h = _hashCombine(h, _nullableStringHash(node.title));
+      h = _hashCombine(h, _nullableIntHash(node.width));
+      h = _hashCombine(h, _nullableIntHash(node.height));
+      h = _hashCombine(h, node._blockedDestination ? 1 : 0);
+      h = _hashCombine(h, _inlinesContentHash(node._children));
+      return _hashFinish(h);
+    case MathInlineNode():
+      return _hashFinish(_hashCombine(113, node.latex.hashCode));
+    case FootnoteRefNode():
+      int h = _hashCombine(114, node.label.hashCode);
+      h = _hashCombine(h, node.index);
+      h = _hashCombine(h, node.occurrenceIndex);
+      return _hashFinish(h);
+    case KbdInlineNode():
+      return _hashFinish(
+        _hashCombine(115, _inlinesContentHash(node._children)),
+      );
+    case AbbrInlineNode():
+      int h = _hashCombine(116, node.title.hashCode);
+      h = _hashCombine(h, _inlinesContentHash(node._children));
+      return _hashFinish(h);
+    case AnchorInlineNode():
+      return _hashFinish(_hashCombine(117, node.id.hashCode));
+    case PictureInlineNode():
+      int h = _hashCombine(118, node.lightSource.hashCode);
+      h = _hashCombine(h, node.darkSource.hashCode);
+      h = _hashCombine(h, node.alt.hashCode);
+      return _hashFinish(h);
+    case InlineBreakNode():
+      return _hashFinish(119);
+    case RawHtmlInlineNode():
+      return _hashFinish(_hashCombine(120, node.html.hashCode));
+  }
+}
+
+bool _inlinesContentEqual(
+  List<MarkdownInlineNode> a,
+  List<MarkdownInlineNode> b,
+) {
+  if (identical(a, b)) {
+    return true;
+  }
+  if (a.length != b.length) {
+    return false;
+  }
+  for (int i = 0; i < a.length; i++) {
+    if (!_inlineContentEqual(a[i], b[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool _inlineContentEqual(MarkdownInlineNode a, MarkdownInlineNode b) {
+  if (identical(a, b)) {
+    return true;
+  }
+  switch (a) {
+    case TextNode():
+      return b is TextNode && a.text == b.text;
+    case SoftBreakNode():
+      return b is SoftBreakNode;
+    case HardBreakNode():
+      return b is HardBreakNode;
+    case CodeSpanNode():
+      return b is CodeSpanNode && a.literal == b.literal;
+    case EmphasisNode():
+      return b is EmphasisNode &&
+          a.delimiter == b.delimiter &&
+          _inlinesContentEqual(a._children, b._children);
+    case StrongNode():
+      return b is StrongNode &&
+          a.delimiter == b.delimiter &&
+          _inlinesContentEqual(a._children, b._children);
+    case StrikethroughNode():
+      return b is StrikethroughNode &&
+          _inlinesContentEqual(a._children, b._children);
+    case HighlightNode():
+      return b is HighlightNode &&
+          _inlinesContentEqual(a._children, b._children);
+    case SubscriptNode():
+      return b is SubscriptNode &&
+          _inlinesContentEqual(a._children, b._children);
+    case SuperscriptNode():
+      return b is SuperscriptNode &&
+          _inlinesContentEqual(a._children, b._children);
+    case LinkNode():
+      return b is LinkNode &&
+          a.destination == b.destination &&
+          a._hasTitle == b._hasTitle &&
+          a._title == b._title &&
+          a.isAutolink == b.isAutolink &&
+          a._blockedDestination == b._blockedDestination &&
+          _inlinesContentEqual(a._children, b._children);
+    case ImageNode():
+      return b is ImageNode &&
+          a.destination == b.destination &&
+          a.alt == b.alt &&
+          a.title == b.title &&
+          a.width == b.width &&
+          a.height == b.height &&
+          a._blockedDestination == b._blockedDestination &&
+          _inlinesContentEqual(a._children, b._children);
+    case MathInlineNode():
+      return b is MathInlineNode && a.latex == b.latex;
+    case FootnoteRefNode():
+      return b is FootnoteRefNode &&
+          a.label == b.label &&
+          a.index == b.index &&
+          a.occurrenceIndex == b.occurrenceIndex;
+    case KbdInlineNode():
+      return b is KbdInlineNode &&
+          _inlinesContentEqual(a._children, b._children);
+    case AbbrInlineNode():
+      return b is AbbrInlineNode &&
+          a.title == b.title &&
+          _inlinesContentEqual(a._children, b._children);
+    case AnchorInlineNode():
+      return b is AnchorInlineNode && a.id == b.id;
+    case PictureInlineNode():
+      return b is PictureInlineNode &&
+          a.lightSource == b.lightSource &&
+          a.darkSource == b.darkSource &&
+          a.alt == b.alt;
+    case InlineBreakNode():
+      return b is InlineBreakNode;
+    case RawHtmlInlineNode():
+      return b is RawHtmlInlineNode && a.html == b.html;
+  }
+}
+
+bool _tableRowContentEqual(List<TableCellNode> a, List<TableCellNode> b) {
+  if (identical(a, b)) {
+    return true;
+  }
+  if (a.length != b.length) {
+    return false;
+  }
+  for (int i = 0; i < a.length; i++) {
+    if (a[i].alignment != b[i].alignment ||
+        !_inlinesContentEqual(a[i]._children, b[i]._children)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool _tableRowsContentEqual(
+  List<List<TableCellNode>> a,
+  List<List<TableCellNode>> b,
+) {
+  if (identical(a, b)) {
+    return true;
+  }
+  if (a.length != b.length) {
+    return false;
+  }
+  for (int i = 0; i < a.length; i++) {
+    if (!_tableRowContentEqual(a[i], b[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool _defGroupsContentEqual(List<DefinitionGroup> a, List<DefinitionGroup> b) {
+  if (identical(a, b)) {
+    return true;
+  }
+  if (a.length != b.length) {
+    return false;
+  }
+  for (int i = 0; i < a.length; i++) {
+    final DefinitionGroup ga = a[i];
+    final DefinitionGroup gb = b[i];
+    if (!_inlinesContentEqual(ga._term, gb._term) ||
+        ga._definitions.length != gb._definitions.length) {
+      return false;
+    }
+    for (int j = 0; j < ga._definitions.length; j++) {
+      if (!_blocksContentEqual(ga._definitions[j], gb._definitions[j])) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+bool _blocksContentEqual(List<MarkdownBlockNode> a, List<MarkdownBlockNode> b) {
+  if (identical(a, b)) {
+    return true;
+  }
+  if (a.length != b.length) {
+    return false;
+  }
+  for (int i = 0; i < a.length; i++) {
+    if (!blockContentEquals(a[i], b[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Package-internal structural content comparison excluding [SourceSpan]s,
+/// source offsets, and `blockId`s.
+bool blockContentEquals(MarkdownBlockNode a, MarkdownBlockNode b) {
+  if (identical(a, b) || identical(a.contentIdentity, b.contentIdentity)) {
+    return true;
+  }
+  if (a.runtimeType != b.runtimeType || a.contentHash != b.contentHash) {
+    return false;
+  }
+  switch (a) {
+    case FrontmatterNode():
+      return b is FrontmatterNode && a.frontmatter == b.frontmatter;
+    case HeadingNode():
+      return b is HeadingNode &&
+          a.level == b.level &&
+          a.text == b.text &&
+          a.slug == b.slug &&
+          a.explicitId == b.explicitId &&
+          a.isSetext == b.isSetext &&
+          _inlinesContentEqual(a._children, b._children);
+    case ParagraphNode():
+      return b is ParagraphNode &&
+          _inlinesContentEqual(a._children, b._children);
+    case CodeBlockNode():
+      return b is CodeBlockNode &&
+          a.info == b.info &&
+          a.language == b.language &&
+          a.literal == b.literal &&
+          a.isFenced == b.isFenced;
+    case BlockQuoteNode():
+      return b is BlockQuoteNode &&
+          _blocksContentEqual(a._children, b._children);
+    case AlertNode():
+      return b is AlertNode &&
+          a.kind == b.kind &&
+          a.title == b.title &&
+          _blocksContentEqual(a._children, b._children);
+    case ListNode():
+      return b is ListNode &&
+          a.ordered == b.ordered &&
+          a.start == b.start &&
+          a.tight == b.tight &&
+          a.delimiter == b.delimiter &&
+          _blocksContentEqual(a._items, b._items);
+    case ListItemNode():
+      return b is ListItemNode &&
+          a._taskStateCode == b._taskStateCode &&
+          _blocksContentEqual(a._children, b._children);
+    case TableNode():
+      return b is TableNode &&
+          _listEquals(a._alignments, b._alignments) &&
+          _tableRowContentEqual(a._headers, b._headers) &&
+          _tableRowsContentEqual(a._rows, b._rows);
+    case ThematicBreakNode():
+      return b is ThematicBreakNode;
+    case HtmlBlockNode():
+      return b is HtmlBlockNode &&
+          a.blockType == b.blockType &&
+          a.literal == b.literal;
+    case DetailsBlockNode():
+      return b is DetailsBlockNode &&
+          a.summary == b.summary &&
+          a.initiallyOpen == b.initiallyOpen &&
+          _inlinesContentEqual(a._summaryInlines, b._summaryInlines) &&
+          _blocksContentEqual(a._children, b._children);
+    case AlignedBlockNode():
+      return b is AlignedBlockNode &&
+          a.alignment == b.alignment &&
+          _blocksContentEqual(a._children, b._children);
+    case FigureBlockNode():
+      return b is FigureBlockNode &&
+          a.caption == b.caption &&
+          _inlinesContentEqual(a._captionInlines, b._captionInlines) &&
+          _blocksContentEqual(a._children, b._children);
+    case MathBlockNode():
+      return b is MathBlockNode && a.latex == b.latex;
+    case DefinitionListNode():
+      return b is DefinitionListNode &&
+          _defGroupsContentEqual(a._groups, b._groups);
+    case FootnoteDefinitionNode():
+      return b is FootnoteDefinitionNode &&
+          a.label == b.label &&
+          a.index == b.index &&
+          a.referenceCount == b.referenceCount &&
+          _blocksContentEqual(a._children, b._children);
+    case FootnoteSectionNode():
+      return b is FootnoteSectionNode &&
+          _blocksContentEqual(a._definitions, b._definitions);
+  }
+}
+
+List<MarkdownBlockNode> _rebindMatchedBlockList(
+  List<MarkdownBlockNode> prevList,
+  List<MarkdownBlockNode> nextList,
+) {
+  List<MarkdownBlockNode>? out;
+  for (int i = 0; i < prevList.length; i++) {
+    final MarkdownBlockNode p = prevList[i];
+    final MarkdownBlockNode rebound = rebindMatchedBlock(p, nextList[i]);
+    if (!identical(rebound, p)) {
+      out ??= List<MarkdownBlockNode>.of(prevList);
+      out[i] = rebound;
+    }
+  }
+  return out == null ? prevList : freezeFreshList(out);
+}
+
+/// Package-internal helper transferring [prev]'s `blockId` and
+/// `contentIdentity` (recursively across nested blocks and list items) onto
+/// [next]'s exact [SourceSpan]s.
+MarkdownBlockNode rebindMatchedBlock(
+  MarkdownBlockNode prev,
+  MarkdownBlockNode next,
+) {
+  if (identical(prev, next)) {
+    return prev;
+  }
+  switch (prev) {
+    case FrontmatterNode():
+      next as FrontmatterNode;
+      if (prev.span == next.span) {
+        return prev;
+      }
+      return FrontmatterNode(
+        blockId: prev.blockId,
+        frontmatter: next.frontmatter,
+        span: next.span,
+        contentIdentity: prev.contentIdentity,
+      );
+    case HeadingNode():
+      next as HeadingNode;
+      if (prev.span == next.span &&
+          prev._childOffsetDelta == next._childOffsetDelta &&
+          prev._childLineDelta == next._childLineDelta &&
+          _listEquals(prev._children, next._children)) {
+        return prev;
+      }
+      if (next._childOffsetDelta == 0 && next._childLineDelta == 0) {
+        return HeadingNode._frozen(
+          blockId: prev.blockId,
+          level: next.level,
+          text: next.text,
+          slug: next._slug,
+          lazySlug: next._lazySlug,
+          explicitId: next.explicitId,
+          children: freezeList(next._children),
+          isSetext: next.isSetext,
+          span: next.span,
+          contentIdentity: prev.contentIdentity,
+        );
+      }
+      return HeadingNode._shifted(
+        blockId: prev.blockId,
+        level: next.level,
+        text: next.text,
+        slug: next._slug,
+        lazySlug: next._lazySlug,
+        explicitId: next.explicitId,
+        children: next._children,
+        isSetext: next.isSetext,
+        span: next.span,
+        childOffsetDelta: next._childOffsetDelta,
+        childLineDelta: next._childLineDelta,
+        contentIdentity: prev.contentIdentity,
+      );
+    case ParagraphNode():
+      next as ParagraphNode;
+      if (prev.span == next.span &&
+          prev._childOffsetDelta == next._childOffsetDelta &&
+          prev._childLineDelta == next._childLineDelta &&
+          _listEquals(prev._children, next._children)) {
+        return prev;
+      }
+      if (next._childOffsetDelta == 0 && next._childLineDelta == 0) {
+        return ParagraphNode._frozen(
+          blockId: prev.blockId,
+          children: freezeList(next._children),
+          span: next.span,
+          contentIdentity: prev.contentIdentity,
+        );
+      }
+      return ParagraphNode._shifted(
+        blockId: prev.blockId,
+        children: next._children,
+        span: next.span,
+        childOffsetDelta: next._childOffsetDelta,
+        childLineDelta: next._childLineDelta,
+        contentIdentity: prev.contentIdentity,
+      );
+    case CodeBlockNode():
+      next as CodeBlockNode;
+      if (prev.span == next.span &&
+          prev.codeUnitOffset == next.codeUnitOffset) {
+        return prev;
+      }
+      return CodeBlockNode(
+        blockId: prev.blockId,
+        literal: next.literal,
+        info: next.info,
+        language: next.language,
+        isFenced: next.isFenced,
+        codeUnitOffset: next.codeUnitOffset,
+        span: next.span,
+        contentIdentity: prev.contentIdentity,
+      );
+    case BlockQuoteNode():
+      next as BlockQuoteNode;
+      final List<MarkdownBlockNode> prevChildren = prev.children;
+      final List<MarkdownBlockNode> rebound = _rebindMatchedBlockList(
+        prevChildren,
+        next.children,
+      );
+      if (identical(rebound, prevChildren) && prev.span == next.span) {
+        return prev;
+      }
+      return BlockQuoteNode._frozen(
+        blockId: prev.blockId,
+        children: rebound,
+        span: next.span,
+        contentIdentity: prev.contentIdentity,
+      );
+    case AlertNode():
+      next as AlertNode;
+      final List<MarkdownBlockNode> prevChildren = prev.children;
+      final List<MarkdownBlockNode> rebound = _rebindMatchedBlockList(
+        prevChildren,
+        next.children,
+      );
+      if (identical(rebound, prevChildren) && prev.span == next.span) {
+        return prev;
+      }
+      return AlertNode._frozen(
+        blockId: prev.blockId,
+        kind: next.kind,
+        title: next.title,
+        children: rebound,
+        span: next.span,
+        contentIdentity: prev.contentIdentity,
+      );
+    case ListNode():
+      next as ListNode;
+      final List<ListItemNode> prevItems = prev.items;
+      final List<ListItemNode> nextItems = next.items;
+      List<ListItemNode>? reboundItems;
+      for (int i = 0; i < prevItems.length; i++) {
+        final ListItemNode pItem = prevItems[i];
+        final MarkdownBlockNode r = rebindMatchedBlock(pItem, nextItems[i]);
+        final ListItemNode rItem = r as ListItemNode;
+        if (!identical(rItem, pItem)) {
+          reboundItems ??= List<ListItemNode>.of(prevItems);
+          reboundItems[i] = rItem;
+        }
+      }
+      if (reboundItems == null && prev.span == next.span) {
+        return prev;
+      }
+      final List<ListItemNode> finalItems = reboundItems == null
+          ? prevItems
+          : freezeFreshList(reboundItems);
+      return ListNode._frozen(
+        blockId: prev.blockId,
+        ordered: next.ordered,
+        start: next.start,
+        tight: next.tight,
+        delimiter: next.delimiter,
+        items: finalItems,
+        span: next.span,
+        contentIdentity: prev.contentIdentity,
+      );
+    case ListItemNode():
+      next as ListItemNode;
+      final List<MarkdownBlockNode> prevChildren = prev.children;
+      final List<MarkdownBlockNode> rebound = _rebindMatchedBlockList(
+        prevChildren,
+        next.children,
+      );
+      if (identical(rebound, prevChildren) && prev.span == next.span) {
+        return prev;
+      }
+      return ListItemNode._frozen(
+        blockId: prev.blockId,
+        taskState: next.taskState,
+        children: rebound,
+        span: next.span,
+        contentIdentity: prev.contentIdentity,
+      );
+    case TableNode():
+      next as TableNode;
+      if (prev.span == next.span &&
+          prev._childOffsetDelta == next._childOffsetDelta &&
+          prev._childLineDelta == next._childLineDelta &&
+          _listEquals(prev._headers, next._headers) &&
+          _nestedCellListEquals(prev._rows, next._rows)) {
+        return prev;
+      }
+      if (next._childOffsetDelta == 0 && next._childLineDelta == 0) {
+        return TableNode._frozen(
+          blockId: prev.blockId,
+          alignments: freezeList(next._alignments),
+          headers: freezeList(next._headers),
+          rows: next.rows,
+          span: next.span,
+          contentIdentity: prev.contentIdentity,
+        );
+      }
+      return TableNode._shifted(
+        blockId: prev.blockId,
+        alignments: next._alignments,
+        headers: next._headers,
+        rows: next._rows,
+        span: next.span,
+        childOffsetDelta: next._childOffsetDelta,
+        childLineDelta: next._childLineDelta,
+        contentIdentity: prev.contentIdentity,
+      );
+    case ThematicBreakNode():
+      next as ThematicBreakNode;
+      if (prev.span == next.span) {
+        return prev;
+      }
+      return ThematicBreakNode(
+        blockId: prev.blockId,
+        span: next.span,
+        contentIdentity: prev.contentIdentity,
+      );
+    case HtmlBlockNode():
+      next as HtmlBlockNode;
+      if (prev.span == next.span) {
+        return prev;
+      }
+      return HtmlBlockNode(
+        blockId: prev.blockId,
+        literal: next.literal,
+        blockType: next.blockType,
+        span: next.span,
+        contentIdentity: prev.contentIdentity,
+      );
+    case DetailsBlockNode():
+      next as DetailsBlockNode;
+      final List<MarkdownBlockNode> prevChildren = prev.children;
+      final List<MarkdownBlockNode> rebound = _rebindMatchedBlockList(
+        prevChildren,
+        next.children,
+      );
+      final List<MarkdownInlineNode> nextSummary = next.summaryInlines;
+      if (identical(rebound, prevChildren) &&
+          prev.span == next.span &&
+          _listEquals(prev.summaryInlines, nextSummary)) {
+        return prev;
+      }
+      return DetailsBlockNode._frozen(
+        blockId: prev.blockId,
+        summary: next.summary,
+        summaryInlines: nextSummary,
+        initiallyOpen: next.initiallyOpen,
+        children: rebound,
+        span: next.span,
+        contentIdentity: prev.contentIdentity,
+      );
+    case AlignedBlockNode():
+      next as AlignedBlockNode;
+      final List<MarkdownBlockNode> prevChildren = prev.children;
+      final List<MarkdownBlockNode> rebound = _rebindMatchedBlockList(
+        prevChildren,
+        next.children,
+      );
+      if (identical(rebound, prevChildren) && prev.span == next.span) {
+        return prev;
+      }
+      return AlignedBlockNode._frozen(
+        blockId: prev.blockId,
+        alignment: next.alignment,
+        children: rebound,
+        span: next.span,
+        contentIdentity: prev.contentIdentity,
+      );
+    case FigureBlockNode():
+      next as FigureBlockNode;
+      final List<MarkdownBlockNode> prevChildren = prev.children;
+      final List<MarkdownBlockNode> rebound = _rebindMatchedBlockList(
+        prevChildren,
+        next.children,
+      );
+      final List<MarkdownInlineNode> nextCaption = next.captionInlines;
+      if (identical(rebound, prevChildren) &&
+          prev.span == next.span &&
+          _listEquals(prev.captionInlines, nextCaption)) {
+        return prev;
+      }
+      return FigureBlockNode._frozen(
+        blockId: prev.blockId,
+        children: rebound,
+        caption: next.caption,
+        captionInlines: nextCaption,
+        span: next.span,
+        contentIdentity: prev.contentIdentity,
+      );
+    case MathBlockNode():
+      next as MathBlockNode;
+      if (prev.span == next.span) {
+        return prev;
+      }
+      return MathBlockNode(
+        blockId: prev.blockId,
+        latex: next.latex,
+        span: next.span,
+        contentIdentity: prev.contentIdentity,
+      );
+    case DefinitionListNode():
+      next as DefinitionListNode;
+      final List<DefinitionGroup> prevGroups = prev.groups;
+      final List<DefinitionGroup> nextGroups = next.groups;
+      List<DefinitionGroup>? reboundGroups;
+      for (int gi = 0; gi < prevGroups.length; gi++) {
+        final DefinitionGroup pg = prevGroups[gi];
+        final DefinitionGroup ng = nextGroups[gi];
+        final List<List<MarkdownBlockNode>> pDefs = pg.definitions;
+        final List<List<MarkdownBlockNode>> nDefs = ng.definitions;
+        List<List<MarkdownBlockNode>>? reboundDefs;
+        for (int di = 0; di < pDefs.length; di++) {
+          final List<MarkdownBlockNode> reboundDef = _rebindMatchedBlockList(
+            pDefs[di],
+            nDefs[di],
+          );
+          if (!identical(reboundDef, pDefs[di])) {
+            reboundDefs ??= List<List<MarkdownBlockNode>>.of(pDefs);
+            reboundDefs[di] = reboundDef;
+          }
+        }
+        final List<MarkdownInlineNode> nTerm = ng.term;
+        if (reboundDefs != null ||
+            pg.span != ng.span ||
+            !_listEquals(pg.term, nTerm)) {
+          reboundGroups ??= List<DefinitionGroup>.of(prevGroups);
+          final List<List<MarkdownBlockNode>> finalDefs = reboundDefs == null
+              ? pDefs
+              : freezeFreshList(reboundDefs);
+          reboundGroups[gi] = DefinitionGroup._frozen(
+            term: nTerm,
+            definitions: finalDefs,
+            span: ng.span,
+          );
+        }
+      }
+      if (reboundGroups == null && prev.span == next.span) {
+        return prev;
+      }
+      final List<DefinitionGroup> finalGroups = reboundGroups == null
+          ? prevGroups
+          : freezeFreshList(reboundGroups);
+      return DefinitionListNode._frozen(
+        blockId: prev.blockId,
+        groups: finalGroups,
+        span: next.span,
+        contentIdentity: prev.contentIdentity,
+      );
+    case FootnoteDefinitionNode():
+      next as FootnoteDefinitionNode;
+      final List<MarkdownBlockNode> prevChildren = prev.children;
+      final List<MarkdownBlockNode> rebound = _rebindMatchedBlockList(
+        prevChildren,
+        next.children,
+      );
+      if (identical(rebound, prevChildren) && prev.span == next.span) {
+        return prev;
+      }
+      return FootnoteDefinitionNode._frozen(
+        blockId: prev.blockId,
+        label: next.label,
+        index: next.index,
+        referenceCount: next.referenceCount,
+        children: rebound,
+        span: next.span,
+        contentIdentity: prev.contentIdentity,
+      );
+    case FootnoteSectionNode():
+      next as FootnoteSectionNode;
+      final List<FootnoteDefinitionNode> prevDefs = prev.definitions;
+      final List<FootnoteDefinitionNode> nextDefs = next.definitions;
+      List<FootnoteDefinitionNode>? reboundDefs;
+      for (int i = 0; i < prevDefs.length; i++) {
+        final FootnoteDefinitionNode pd = prevDefs[i];
+        final MarkdownBlockNode r = rebindMatchedBlock(pd, nextDefs[i]);
+        final FootnoteDefinitionNode rd = r as FootnoteDefinitionNode;
+        if (!identical(rd, pd)) {
+          reboundDefs ??= List<FootnoteDefinitionNode>.of(prevDefs);
+          reboundDefs[i] = rd;
+        }
+      }
+      if (reboundDefs == null && prev.span == next.span) {
+        return prev;
+      }
+      final List<FootnoteDefinitionNode> finalDefs = reboundDefs == null
+          ? prevDefs
+          : freezeFreshList(reboundDefs);
+      return FootnoteSectionNode._frozen(
+        blockId: prev.blockId,
+        definitions: finalDefs,
+        span: next.span,
+        contentIdentity: prev.contentIdentity,
+      );
+  }
+}
+
+List<MarkdownBlockNode> _rebindBlockListIds(
+  List<MarkdownBlockNode> list,
+  String Function(String currentId) allocateId,
+) {
+  List<MarkdownBlockNode>? out;
+  for (int i = 0; i < list.length; i++) {
+    final MarkdownBlockNode b = list[i];
+    final MarkdownBlockNode rebound = rebindBlockIdsWithAllocator(
+      b,
+      allocateId,
+    );
+    if (!identical(rebound, b)) {
+      out ??= List<MarkdownBlockNode>.of(list);
+      out[i] = rebound;
+    }
+  }
+  return out == null ? list : freezeFreshList(out);
+}
+
+/// Package-internal helper ensuring [node] and its nested block children have
+/// collision-free `blockId`s via [allocateId] while keeping each node's
+/// `contentIdentity` and [SourceSpan] unchanged.
+MarkdownBlockNode rebindBlockIdsWithAllocator(
+  MarkdownBlockNode node,
+  String Function(String currentId) allocateId,
+) {
+  final String assignedId = allocateId(node.blockId);
+  switch (node) {
+    case FrontmatterNode():
+      if (assignedId == node.blockId) {
+        return node;
+      }
+      return FrontmatterNode(
+        blockId: assignedId,
+        frontmatter: node.frontmatter,
+        span: node.span,
+        contentIdentity: node.contentIdentity,
+      );
+    case HeadingNode():
+      if (assignedId == node.blockId) {
+        return node;
+      }
+      if (node._childOffsetDelta == 0 && node._childLineDelta == 0) {
+        return HeadingNode._frozen(
+          blockId: assignedId,
+          level: node.level,
+          text: node.text,
+          slug: node._slug,
+          lazySlug: node._lazySlug,
+          explicitId: node.explicitId,
+          children: freezeList(node._children),
+          isSetext: node.isSetext,
+          span: node.span,
+          contentIdentity: node.contentIdentity,
+        );
+      }
+      return HeadingNode._shifted(
+        blockId: assignedId,
+        level: node.level,
+        text: node.text,
+        slug: node._slug,
+        lazySlug: node._lazySlug,
+        explicitId: node.explicitId,
+        children: node._children,
+        isSetext: node.isSetext,
+        span: node.span,
+        childOffsetDelta: node._childOffsetDelta,
+        childLineDelta: node._childLineDelta,
+        contentIdentity: node.contentIdentity,
+      );
+    case ParagraphNode():
+      if (assignedId == node.blockId) {
+        return node;
+      }
+      if (node._childOffsetDelta == 0 && node._childLineDelta == 0) {
+        return ParagraphNode._frozen(
+          blockId: assignedId,
+          children: freezeList(node._children),
+          span: node.span,
+          contentIdentity: node.contentIdentity,
+        );
+      }
+      return ParagraphNode._shifted(
+        blockId: assignedId,
+        children: node._children,
+        span: node.span,
+        childOffsetDelta: node._childOffsetDelta,
+        childLineDelta: node._childLineDelta,
+        contentIdentity: node.contentIdentity,
+      );
+    case CodeBlockNode():
+      if (assignedId == node.blockId) {
+        return node;
+      }
+      return CodeBlockNode(
+        blockId: assignedId,
+        literal: node.literal,
+        info: node.info,
+        language: node.language,
+        isFenced: node.isFenced,
+        codeUnitOffset: node.codeUnitOffset,
+        span: node.span,
+        contentIdentity: node.contentIdentity,
+      );
+    case BlockQuoteNode():
+      final List<MarkdownBlockNode> children = node.children;
+      final List<MarkdownBlockNode> rebound = _rebindBlockListIds(
+        children,
+        allocateId,
+      );
+      if (assignedId == node.blockId && identical(rebound, children)) {
+        return node;
+      }
+      return BlockQuoteNode._frozen(
+        blockId: assignedId,
+        children: rebound,
+        span: node.span,
+        contentIdentity: node.contentIdentity,
+      );
+    case AlertNode():
+      final List<MarkdownBlockNode> children = node.children;
+      final List<MarkdownBlockNode> rebound = _rebindBlockListIds(
+        children,
+        allocateId,
+      );
+      if (assignedId == node.blockId && identical(rebound, children)) {
+        return node;
+      }
+      return AlertNode._frozen(
+        blockId: assignedId,
+        kind: node.kind,
+        title: node.title,
+        children: rebound,
+        span: node.span,
+        contentIdentity: node.contentIdentity,
+      );
+    case ListNode():
+      final List<ListItemNode> items = node.items;
+      List<ListItemNode>? reboundItems;
+      for (int i = 0; i < items.length; i++) {
+        final ListItemNode item = items[i];
+        final MarkdownBlockNode r = rebindBlockIdsWithAllocator(
+          item,
+          allocateId,
+        );
+        final ListItemNode rItem = r as ListItemNode;
+        if (!identical(rItem, item)) {
+          reboundItems ??= List<ListItemNode>.of(items);
+          reboundItems[i] = rItem;
+        }
+      }
+      if (assignedId == node.blockId && reboundItems == null) {
+        return node;
+      }
+      final List<ListItemNode> finalItems = reboundItems == null
+          ? items
+          : freezeFreshList(reboundItems);
+      return ListNode._frozen(
+        blockId: assignedId,
+        ordered: node.ordered,
+        start: node.start,
+        tight: node.tight,
+        delimiter: node.delimiter,
+        items: finalItems,
+        span: node.span,
+        contentIdentity: node.contentIdentity,
+      );
+    case ListItemNode():
+      final List<MarkdownBlockNode> children = node.children;
+      final List<MarkdownBlockNode> rebound = _rebindBlockListIds(
+        children,
+        allocateId,
+      );
+      if (assignedId == node.blockId && identical(rebound, children)) {
+        return node;
+      }
+      return ListItemNode._frozen(
+        blockId: assignedId,
+        taskState: node.taskState,
+        children: rebound,
+        span: node.span,
+        contentIdentity: node.contentIdentity,
+      );
+    case TableNode():
+      if (assignedId == node.blockId) {
+        return node;
+      }
+      if (node._childOffsetDelta == 0 && node._childLineDelta == 0) {
+        return TableNode._frozen(
+          blockId: assignedId,
+          alignments: freezeList(node._alignments),
+          headers: freezeList(node._headers),
+          rows: node.rows,
+          span: node.span,
+          contentIdentity: node.contentIdentity,
+        );
+      }
+      return TableNode._shifted(
+        blockId: assignedId,
+        alignments: node._alignments,
+        headers: node._headers,
+        rows: node._rows,
+        span: node.span,
+        childOffsetDelta: node._childOffsetDelta,
+        childLineDelta: node._childLineDelta,
+        contentIdentity: node.contentIdentity,
+      );
+    case ThematicBreakNode():
+      if (assignedId == node.blockId) {
+        return node;
+      }
+      return ThematicBreakNode(
+        blockId: assignedId,
+        span: node.span,
+        contentIdentity: node.contentIdentity,
+      );
+    case HtmlBlockNode():
+      if (assignedId == node.blockId) {
+        return node;
+      }
+      return HtmlBlockNode(
+        blockId: assignedId,
+        literal: node.literal,
+        blockType: node.blockType,
+        span: node.span,
+        contentIdentity: node.contentIdentity,
+      );
+    case DetailsBlockNode():
+      final List<MarkdownBlockNode> children = node.children;
+      final List<MarkdownBlockNode> rebound = _rebindBlockListIds(
+        children,
+        allocateId,
+      );
+      if (assignedId == node.blockId && identical(rebound, children)) {
+        return node;
+      }
+      return DetailsBlockNode._frozen(
+        blockId: assignedId,
+        summary: node.summary,
+        summaryInlines: node.summaryInlines,
+        initiallyOpen: node.initiallyOpen,
+        children: rebound,
+        span: node.span,
+        contentIdentity: node.contentIdentity,
+      );
+    case AlignedBlockNode():
+      final List<MarkdownBlockNode> children = node.children;
+      final List<MarkdownBlockNode> rebound = _rebindBlockListIds(
+        children,
+        allocateId,
+      );
+      if (assignedId == node.blockId && identical(rebound, children)) {
+        return node;
+      }
+      return AlignedBlockNode._frozen(
+        blockId: assignedId,
+        alignment: node.alignment,
+        children: rebound,
+        span: node.span,
+        contentIdentity: node.contentIdentity,
+      );
+    case FigureBlockNode():
+      final List<MarkdownBlockNode> children = node.children;
+      final List<MarkdownBlockNode> rebound = _rebindBlockListIds(
+        children,
+        allocateId,
+      );
+      if (assignedId == node.blockId && identical(rebound, children)) {
+        return node;
+      }
+      return FigureBlockNode._frozen(
+        blockId: assignedId,
+        children: rebound,
+        caption: node.caption,
+        captionInlines: node.captionInlines,
+        span: node.span,
+        contentIdentity: node.contentIdentity,
+      );
+    case MathBlockNode():
+      if (assignedId == node.blockId) {
+        return node;
+      }
+      return MathBlockNode(
+        blockId: assignedId,
+        latex: node.latex,
+        span: node.span,
+        contentIdentity: node.contentIdentity,
+      );
+    case DefinitionListNode():
+      final List<DefinitionGroup> groups = node.groups;
+      List<DefinitionGroup>? reboundGroups;
+      for (int gi = 0; gi < groups.length; gi++) {
+        final DefinitionGroup g = groups[gi];
+        final List<List<MarkdownBlockNode>> defs = g.definitions;
+        List<List<MarkdownBlockNode>>? reboundDefs;
+        for (int di = 0; di < defs.length; di++) {
+          final List<MarkdownBlockNode> rDef = _rebindBlockListIds(
+            defs[di],
+            allocateId,
+          );
+          if (!identical(rDef, defs[di])) {
+            reboundDefs ??= List<List<MarkdownBlockNode>>.of(defs);
+            reboundDefs[di] = rDef;
+          }
+        }
+        if (reboundDefs != null) {
+          reboundGroups ??= List<DefinitionGroup>.of(groups);
+          reboundGroups[gi] = DefinitionGroup._frozen(
+            term: g.term,
+            definitions: freezeFreshList(reboundDefs),
+            span: g.span,
+          );
+        }
+      }
+      if (assignedId == node.blockId && reboundGroups == null) {
+        return node;
+      }
+      final List<DefinitionGroup> finalGroups = reboundGroups == null
+          ? groups
+          : freezeFreshList(reboundGroups);
+      return DefinitionListNode._frozen(
+        blockId: assignedId,
+        groups: finalGroups,
+        span: node.span,
+        contentIdentity: node.contentIdentity,
+      );
+    case FootnoteDefinitionNode():
+      final List<MarkdownBlockNode> children = node.children;
+      final List<MarkdownBlockNode> rebound = _rebindBlockListIds(
+        children,
+        allocateId,
+      );
+      if (assignedId == node.blockId && identical(rebound, children)) {
+        return node;
+      }
+      return FootnoteDefinitionNode._frozen(
+        blockId: assignedId,
+        label: node.label,
+        index: node.index,
+        referenceCount: node.referenceCount,
+        children: rebound,
+        span: node.span,
+        contentIdentity: node.contentIdentity,
+      );
+    case FootnoteSectionNode():
+      final List<FootnoteDefinitionNode> defs = node.definitions;
+      List<FootnoteDefinitionNode>? reboundDefs;
+      for (int i = 0; i < defs.length; i++) {
+        final FootnoteDefinitionNode d = defs[i];
+        final MarkdownBlockNode r = rebindBlockIdsWithAllocator(d, allocateId);
+        final FootnoteDefinitionNode rd = r as FootnoteDefinitionNode;
+        if (!identical(rd, d)) {
+          reboundDefs ??= List<FootnoteDefinitionNode>.of(defs);
+          reboundDefs[i] = rd;
+        }
+      }
+      if (assignedId == node.blockId && reboundDefs == null) {
+        return node;
+      }
+      final List<FootnoteDefinitionNode> finalDefs = reboundDefs == null
+          ? defs
+          : freezeFreshList(reboundDefs);
+      return FootnoteSectionNode._frozen(
+        blockId: assignedId,
+        definitions: finalDefs,
+        span: node.span,
+        contentIdentity: node.contentIdentity,
+      );
+  }
+}

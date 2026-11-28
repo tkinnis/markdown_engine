@@ -1,3 +1,10 @@
+## Unreleased
+
+### Added
+
+- **Block Identity & Structural Content Hashing**: Added `MarkdownBlockNode.contentIdentity` (`Object` token allocated per fresh parse and carried across `shiftSpan`) and `MarkdownBlockNode.contentHash` (lazy structural hash excluding `SourceSpan`s, source offsets, and `blockId`s).
+- **Full-Reparse Block & List-Item Reconciliation (`reconcileBlockIds`)**: Added `reconcileBlockIds(previous, next)` to match top-level blocks and `ListItemNode`s by prefix, suffix, and `contentHash`, preserving `previous` `blockId`s and `contentIdentity` tokens while adopting `next` `SourceSpan`s without ID collisions.
+
 ## 0.2.1
 
 Lockstep patch release aligned with `markdown_engine_flutter` 0.2.1.
