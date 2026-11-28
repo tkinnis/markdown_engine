@@ -261,7 +261,7 @@ MarkdownDocument consumeStream(Iterable<String> chunks) {
 
 ### Block AST Nodes (`sealed class MarkdownBlockNode`)
 
-Every `MarkdownBlockNode` exposes `blockId`, `span`, `contentIdentity` (`Object` token preserved across `shiftSpan` and `reconcileBlockIds`, newly allocated on each fresh parse), `contentHash` (lazy memoized structural hash across all 18 subtypes excluding spans, source offsets, and `blockId`s), `toPlainText()`, and `shiftSpan(offsetDelta, lineDelta)`:
+Every `MarkdownBlockNode` exposes `blockId`, `span`, `contentIdentity` (`Object` content token: a fresh node is its own identity, shifted and rebound copies from `shiftSpan` and exact-matched `reconcileBlockIds` blocks carry their source's identity, and a partially matched block whose content changed keeps its `blockId` while taking itself as a fresh identity), `contentHash` (lazy structural hash across all 18 subtypes excluding spans, source offsets, and `blockId`s, memoized in an `Expando` cache keyed by `contentIdentity`), `toPlainText()`, and `shiftSpan(offsetDelta, lineDelta)`:
 
 | Subtype | Specific Members | Markdown Construct |
 | :--- | :--- | :--- |

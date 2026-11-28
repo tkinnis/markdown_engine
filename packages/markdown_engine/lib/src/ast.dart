@@ -835,11 +835,13 @@ sealed class MarkdownBlockNode {
   ///
   /// While [blockId] identifies the same logical block across edits,
   /// [contentIdentity] identifies the same content: any two nodes with
-  /// `identical` [contentIdentity] have equal structural content. Defaults to
-  /// the block instance itself (`this`) on a fresh parse or when a partially
-  /// matched block changes content during `reconcileBlockIds`, and is carried
-  /// unchanged across [shiftSpan], `rebindBlockIdsWithAllocator`, and
-  /// exact-matched `reconcileBlockIds` blocks.
+  /// `identical` [contentIdentity] have equal structural content. A fresh
+  /// block is its own [contentIdentity] (`this`), shifted and rebound copies
+  /// ([shiftSpan], `rebindBlockIdsWithAllocator`, and exact-matched
+  /// `reconcileBlockIds` blocks) carry their source's [contentIdentity], and
+  /// a partially matched block whose content changed during
+  /// `reconcileBlockIds` keeps its [blockId] while taking itself as a fresh
+  /// [contentIdentity].
   Object get contentIdentity => _identity ?? this;
 
   /// Lazy structural hash of this block's content, excluding [SourceSpan]s,
@@ -880,6 +882,12 @@ final class FrontmatterNode extends MarkdownBlockNode {
     required super.blockId,
     required this.frontmatter,
     super.span,
+  });
+
+  const FrontmatterNode._frozen({
+    required super.blockId,
+    required this.frontmatter,
+    required super.span,
     super.contentIdentity,
   });
 
@@ -907,7 +915,7 @@ final class FrontmatterNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return FrontmatterNode(
+    return FrontmatterNode._frozen(
       blockId: blockId,
       frontmatter: frontmatter,
       span: span.shift(offsetDelta, lineDelta),
@@ -939,7 +947,6 @@ final class HeadingNode extends MarkdownBlockNode {
     List<MarkdownInlineNode> children = const <MarkdownInlineNode>[],
     this.isSetext = false,
     super.span,
-    super.contentIdentity,
     // ignore: prefer_initializing_formals
   }) : _slug = slug,
        _lazySlug = null,
@@ -1100,7 +1107,6 @@ final class ParagraphNode extends MarkdownBlockNode {
     required super.blockId,
     List<MarkdownInlineNode> children = const <MarkdownInlineNode>[],
     super.span,
-    super.contentIdentity,
     // ignore: prefer_initializing_formals
   }) : _children = children,
        _childOffsetDelta = 0,
@@ -1202,6 +1208,16 @@ final class CodeBlockNode extends MarkdownBlockNode {
     this.isFenced = false,
     this.codeUnitOffset = 0,
     super.span,
+  });
+
+  const CodeBlockNode._frozen({
+    required super.blockId,
+    required this.literal,
+    this.info = '',
+    this.language,
+    this.isFenced = false,
+    this.codeUnitOffset = 0,
+    required super.span,
     super.contentIdentity,
   });
 
@@ -1239,7 +1255,7 @@ final class CodeBlockNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return CodeBlockNode(
+    return CodeBlockNode._frozen(
       blockId: blockId,
       literal: literal,
       info: info,
@@ -1282,7 +1298,6 @@ final class BlockQuoteNode extends MarkdownBlockNode {
     required super.blockId,
     List<MarkdownBlockNode> children = const <MarkdownBlockNode>[],
     super.span,
-    super.contentIdentity,
     // ignore: prefer_initializing_formals
   }) : _children = children,
        _childOffsetDelta = 0,
@@ -1382,7 +1397,6 @@ final class AlertNode extends MarkdownBlockNode {
     required this.title,
     List<MarkdownBlockNode> children = const <MarkdownBlockNode>[],
     super.span,
-    super.contentIdentity,
     // ignore: prefer_initializing_formals
   }) : _children = children,
        _childOffsetDelta = 0,
@@ -1506,7 +1520,6 @@ final class ListNode extends MarkdownBlockNode {
     this.delimiter = '-',
     List<ListItemNode> items = const <ListItemNode>[],
     super.span,
-    super.contentIdentity,
     // ignore: prefer_initializing_formals
   }) : _items = items,
        _childOffsetDelta = 0,
@@ -1653,7 +1666,6 @@ final class ListItemNode extends MarkdownBlockNode {
     bool? taskState,
     List<MarkdownBlockNode> children = const <MarkdownBlockNode>[],
     super.span,
-    super.contentIdentity,
     // ignore: prefer_initializing_formals
   }) : _taskStateCode = taskState == null ? -1 : (taskState ? 1 : 0),
        _children = children,
@@ -1774,7 +1786,6 @@ final class TableNode extends MarkdownBlockNode {
     List<TableCellNode> headers = const <TableCellNode>[],
     List<List<TableCellNode>> rows = const <List<TableCellNode>>[],
     super.span,
-    super.contentIdentity,
     // ignore: prefer_initializing_formals
   }) : _alignments = alignments,
        _headers = headers,
@@ -1958,9 +1969,11 @@ final class TableNode extends MarkdownBlockNode {
 /// Thematic break (`<hr />`).
 final class ThematicBreakNode extends MarkdownBlockNode {
   /// Creates a [ThematicBreakNode].
-  const ThematicBreakNode({
+  const ThematicBreakNode({required super.blockId, super.span});
+
+  const ThematicBreakNode._frozen({
     required super.blockId,
-    super.span,
+    required super.span,
     super.contentIdentity,
   });
 
@@ -1975,7 +1988,7 @@ final class ThematicBreakNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return ThematicBreakNode(
+    return ThematicBreakNode._frozen(
       blockId: blockId,
       span: span.shift(offsetDelta, lineDelta),
       contentIdentity: contentIdentity,
@@ -2001,6 +2014,13 @@ final class HtmlBlockNode extends MarkdownBlockNode {
     required this.literal,
     this.blockType = 6,
     super.span,
+  });
+
+  const HtmlBlockNode._frozen({
+    required super.blockId,
+    required this.literal,
+    this.blockType = 6,
+    required super.span,
     super.contentIdentity,
   });
 
@@ -2028,7 +2048,7 @@ final class HtmlBlockNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return HtmlBlockNode(
+    return HtmlBlockNode._frozen(
       blockId: blockId,
       literal: literal,
       blockType: blockType,
@@ -2060,7 +2080,6 @@ final class DetailsBlockNode extends MarkdownBlockNode {
     this.initiallyOpen = false,
     List<MarkdownBlockNode> children = const <MarkdownBlockNode>[],
     super.span,
-    super.contentIdentity,
     // ignore: prefer_initializing_formals
   }) : _summaryInlines = summaryInlines,
        _children = children,
@@ -2209,7 +2228,6 @@ final class AlignedBlockNode extends MarkdownBlockNode {
     required this.alignment,
     List<MarkdownBlockNode> children = const <MarkdownBlockNode>[],
     super.span,
-    super.contentIdentity,
     // ignore: prefer_initializing_formals
   }) : _children = children,
        _childOffsetDelta = 0,
@@ -2319,7 +2337,6 @@ final class FigureBlockNode extends MarkdownBlockNode {
     this.caption,
     List<MarkdownInlineNode> captionInlines = const <MarkdownInlineNode>[],
     super.span,
-    super.contentIdentity,
     // ignore: prefer_initializing_formals
   }) : _children = children,
        _captionInlines = captionInlines,
@@ -2462,6 +2479,12 @@ final class MathBlockNode extends MarkdownBlockNode {
     required super.blockId,
     required this.latex,
     super.span,
+  });
+
+  const MathBlockNode._frozen({
+    required super.blockId,
+    required this.latex,
+    required super.span,
     super.contentIdentity,
   });
 
@@ -2479,7 +2502,7 @@ final class MathBlockNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return MathBlockNode(
+    return MathBlockNode._frozen(
       blockId: blockId,
       latex: latex,
       span: span.shift(offsetDelta, lineDelta),
@@ -2506,7 +2529,6 @@ final class DefinitionListNode extends MarkdownBlockNode {
     required super.blockId,
     List<DefinitionGroup> groups = const <DefinitionGroup>[],
     super.span,
-    super.contentIdentity,
     // ignore: prefer_initializing_formals
   }) : _groups = groups,
        _childOffsetDelta = 0,
@@ -2623,7 +2645,6 @@ final class FootnoteDefinitionNode extends MarkdownBlockNode {
     List<MarkdownBlockNode> children = const <MarkdownBlockNode>[],
     this.referenceCount = 0,
     super.span,
-    super.contentIdentity,
     // ignore: prefer_initializing_formals
   }) : _children = children,
        _childOffsetDelta = 0,
@@ -2754,7 +2775,6 @@ final class FootnoteSectionNode extends MarkdownBlockNode {
     required super.blockId,
     List<FootnoteDefinitionNode> definitions = const <FootnoteDefinitionNode>[],
     super.span,
-    super.contentIdentity,
     // ignore: prefer_initializing_formals
   }) : _definitions = definitions,
        _childOffsetDelta = 0,
@@ -4041,7 +4061,7 @@ FrontmatterNode createFrozenFrontmatterNode({
   required MarkdownFrontmatter frontmatter,
   required SourceSpan span,
   Object? contentIdentity,
-}) => FrontmatterNode(
+}) => FrontmatterNode._frozen(
   blockId: blockId,
   frontmatter: frontmatter,
   span: span,
@@ -4093,7 +4113,7 @@ CodeBlockNode createFrozenCodeBlockNode({
   int codeUnitOffset = 0,
   required SourceSpan span,
   Object? contentIdentity,
-}) => CodeBlockNode(
+}) => CodeBlockNode._frozen(
   blockId: blockId,
   literal: literal,
   info: info,
@@ -4108,7 +4128,7 @@ ThematicBreakNode createFrozenThematicBreakNode({
   required String blockId,
   required SourceSpan span,
   Object? contentIdentity,
-}) => ThematicBreakNode(
+}) => ThematicBreakNode._frozen(
   blockId: blockId,
   span: span,
   contentIdentity: contentIdentity,
@@ -4120,7 +4140,7 @@ HtmlBlockNode createFrozenHtmlBlockNode({
   int blockType = 6,
   required SourceSpan span,
   Object? contentIdentity,
-}) => HtmlBlockNode(
+}) => HtmlBlockNode._frozen(
   blockId: blockId,
   literal: literal,
   blockType: blockType,
@@ -4133,7 +4153,7 @@ MathBlockNode createFrozenMathBlockNode({
   required String latex,
   required SourceSpan span,
   Object? contentIdentity,
-}) => MathBlockNode(
+}) => MathBlockNode._frozen(
   blockId: blockId,
   latex: latex,
   span: span,
@@ -4955,7 +4975,7 @@ MarkdownBlockNode rebindMatchedBlock(
       if (prev.span == next.span) {
         return prev;
       }
-      return FrontmatterNode(
+      return FrontmatterNode._frozen(
         blockId: prev.blockId,
         frontmatter: next.frontmatter,
         span: next.span,
@@ -5027,7 +5047,7 @@ MarkdownBlockNode rebindMatchedBlock(
           prev.codeUnitOffset == next.codeUnitOffset) {
         return prev;
       }
-      return CodeBlockNode(
+      return CodeBlockNode._frozen(
         blockId: prev.blockId,
         literal: next.literal,
         info: next.info,
@@ -5152,7 +5172,7 @@ MarkdownBlockNode rebindMatchedBlock(
       if (prev.span == next.span) {
         return prev;
       }
-      return ThematicBreakNode(
+      return ThematicBreakNode._frozen(
         blockId: prev.blockId,
         span: next.span,
         contentIdentity: prev.contentIdentity,
@@ -5162,7 +5182,7 @@ MarkdownBlockNode rebindMatchedBlock(
       if (prev.span == next.span) {
         return prev;
       }
-      return HtmlBlockNode(
+      return HtmlBlockNode._frozen(
         blockId: prev.blockId,
         literal: next.literal,
         blockType: next.blockType,
@@ -5234,7 +5254,7 @@ MarkdownBlockNode rebindMatchedBlock(
       if (prev.span == next.span) {
         return prev;
       }
-      return MathBlockNode(
+      return MathBlockNode._frozen(
         blockId: prev.blockId,
         latex: next.latex,
         span: next.span,
@@ -5369,7 +5389,7 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
       if (assignedId == node.blockId) {
         return node;
       }
-      return FrontmatterNode(
+      return FrontmatterNode._frozen(
         blockId: assignedId,
         frontmatter: node.frontmatter,
         span: node.span,
@@ -5431,7 +5451,7 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
       if (assignedId == node.blockId) {
         return node;
       }
-      return CodeBlockNode(
+      return CodeBlockNode._frozen(
         blockId: assignedId,
         literal: node.literal,
         info: node.info,
@@ -5548,7 +5568,7 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
       if (assignedId == node.blockId) {
         return node;
       }
-      return ThematicBreakNode(
+      return ThematicBreakNode._frozen(
         blockId: assignedId,
         span: node.span,
         contentIdentity: node.contentIdentity,
@@ -5557,7 +5577,7 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
       if (assignedId == node.blockId) {
         return node;
       }
-      return HtmlBlockNode(
+      return HtmlBlockNode._frozen(
         blockId: assignedId,
         literal: node.literal,
         blockType: node.blockType,
@@ -5619,7 +5639,7 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
       if (assignedId == node.blockId) {
         return node;
       }
-      return MathBlockNode(
+      return MathBlockNode._frozen(
         blockId: assignedId,
         latex: node.latex,
         span: node.span,

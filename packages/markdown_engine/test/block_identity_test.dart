@@ -11,6 +11,155 @@ typedef _BlockBuckets = Map<int, List<MarkdownBlockNode>>;
 typedef _FootnotesByLabel = Map<String, FootnoteDefinitionNode>;
 typedef _IdentitySeenMap = Map<Object, List<MarkdownBlockNode>>;
 typedef _BlocksById = Map<String, MarkdownBlockNode>;
+typedef _FrontmatterCtor =
+    FrontmatterNode Function({
+      required String blockId,
+      required MarkdownFrontmatter frontmatter,
+      SourceSpan span,
+    });
+typedef _HeadingCtor =
+    HeadingNode Function({
+      required String blockId,
+      required int level,
+      required String text,
+      String? slug,
+      String? explicitId,
+      List<MarkdownInlineNode> children,
+      bool isSetext,
+      SourceSpan span,
+    });
+typedef _ParagraphCtor =
+    ParagraphNode Function({
+      required String blockId,
+      List<MarkdownInlineNode> children,
+      SourceSpan span,
+    });
+typedef _CodeBlockCtor =
+    CodeBlockNode Function({
+      required String blockId,
+      required String literal,
+      String info,
+      String? language,
+      bool isFenced,
+      int codeUnitOffset,
+      SourceSpan span,
+    });
+typedef _BlockQuoteCtor =
+    BlockQuoteNode Function({
+      required String blockId,
+      List<MarkdownBlockNode> children,
+      SourceSpan span,
+    });
+typedef _AlertCtor =
+    AlertNode Function({
+      required String blockId,
+      required AlertKind kind,
+      required String title,
+      List<MarkdownBlockNode> children,
+      SourceSpan span,
+    });
+typedef _ListCtor =
+    ListNode Function({
+      required String blockId,
+      required bool ordered,
+      int start,
+      bool tight,
+      String delimiter,
+      List<ListItemNode> items,
+      SourceSpan span,
+    });
+typedef _ListItemCtor =
+    ListItemNode Function({
+      required String blockId,
+      bool? taskState,
+      List<MarkdownBlockNode> children,
+      SourceSpan span,
+    });
+typedef _TableCtor =
+    TableNode Function({
+      required String blockId,
+      List<TableAlignment> alignments,
+      List<TableCellNode> headers,
+      List<List<TableCellNode>> rows,
+      SourceSpan span,
+    });
+typedef _ThematicBreakCtor =
+    ThematicBreakNode Function({required String blockId, SourceSpan span});
+typedef _HtmlBlockCtor =
+    HtmlBlockNode Function({
+      required String blockId,
+      required String literal,
+      int blockType,
+      SourceSpan span,
+    });
+typedef _DetailsBlockCtor =
+    DetailsBlockNode Function({
+      required String blockId,
+      required String summary,
+      List<MarkdownInlineNode> summaryInlines,
+      bool initiallyOpen,
+      List<MarkdownBlockNode> children,
+      SourceSpan span,
+    });
+typedef _AlignedBlockCtor =
+    AlignedBlockNode Function({
+      required String blockId,
+      required TableAlignment alignment,
+      List<MarkdownBlockNode> children,
+      SourceSpan span,
+    });
+typedef _FigureBlockCtor =
+    FigureBlockNode Function({
+      required String blockId,
+      List<MarkdownBlockNode> children,
+      String? caption,
+      List<MarkdownInlineNode> captionInlines,
+      SourceSpan span,
+    });
+typedef _MathBlockCtor =
+    MathBlockNode Function({
+      required String blockId,
+      required String latex,
+      SourceSpan span,
+    });
+typedef _DefinitionListCtor =
+    DefinitionListNode Function({
+      required String blockId,
+      List<DefinitionGroup> groups,
+      SourceSpan span,
+    });
+typedef _FootnoteDefinitionCtor =
+    FootnoteDefinitionNode Function({
+      required String blockId,
+      required String label,
+      int index,
+      List<MarkdownBlockNode> children,
+      int referenceCount,
+      SourceSpan span,
+    });
+typedef _FootnoteSectionCtor =
+    FootnoteSectionNode Function({
+      required String blockId,
+      List<FootnoteDefinitionNode> definitions,
+      SourceSpan span,
+    });
+
+final class _ExactSignature<T extends Object> {
+  const _ExactSignature();
+}
+
+extension _ExactConstructorSignatureExt<T extends Object> on T {
+  _ExactSignature<T Function(T)> get _exactSignature =>
+      _ExactSignature<T Function(T)>();
+}
+
+void _expectExactConstructor<Expected extends Object>(
+  _ExactSignature<Expected Function(Expected)> witness,
+  Expected ctor,
+) {
+  expect(ctor, isA<Expected>());
+  expect(witness, isA<_ExactSignature<Expected Function(Expected)>>());
+}
 
 void _expectSameIdentity(MarkdownBlockNode a, MarkdownBlockNode b) {
   expect(identical(a.contentIdentity, b.contentIdentity), isTrue);
@@ -357,6 +506,432 @@ Citation[^fn1].
         expect(hasCachedBlockContentHash(constPara), isFalse);
         expect(identical(constHr.contentIdentity, constHr), isTrue);
         expect(hasCachedBlockContentHash(constHr), isFalse);
+      },
+    );
+
+    test(
+      'public block constructors omit contentIdentity and support contentHash',
+      () {
+        // Mutation: put the contentIdentity parameter back on one public MarkdownBlockNode subtype constructor.
+        const SourceSpan spanA = SourceSpan(
+          startOffset: 0,
+          endOffset: 12,
+          startLine: 1,
+          endLine: 1,
+        );
+        const SourceSpan spanB = SourceSpan(
+          startOffset: 80,
+          endOffset: 110,
+          startLine: 9,
+          endLine: 10,
+        );
+
+        const List<MarkdownBlockNode> constDefaults = <MarkdownBlockNode>[
+          FrontmatterNode(
+            blockId: 'pub-const-fm',
+            frontmatter: MarkdownFrontmatter(raw: 'title: Public'),
+          ),
+          HeadingNode(blockId: 'pub-const-h', level: 2, text: 'Public Heading'),
+          ParagraphNode(blockId: 'pub-const-p'),
+          CodeBlockNode(blockId: 'pub-const-cb', literal: 'int x = 1;\n'),
+          BlockQuoteNode(blockId: 'pub-const-bq'),
+          AlertNode(blockId: 'pub-const-al', kind: AlertKind.tip, title: 'Tip'),
+          ListNode(blockId: 'pub-const-ls', ordered: false),
+          ListItemNode(blockId: 'pub-const-li'),
+          TableNode(blockId: 'pub-const-tb'),
+          ThematicBreakNode(blockId: 'pub-const-hr'),
+          HtmlBlockNode(blockId: 'pub-const-hb', literal: '<div>pub</div>\n'),
+          DetailsBlockNode(blockId: 'pub-const-dt', summary: 'Summary'),
+          AlignedBlockNode(
+            blockId: 'pub-const-ag',
+            alignment: TableAlignment.center,
+          ),
+          FigureBlockNode(blockId: 'pub-const-fg'),
+          MathBlockNode(blockId: 'pub-const-mb', latex: 'a + b'),
+          DefinitionListNode(blockId: 'pub-const-dl'),
+          FootnoteDefinitionNode(blockId: 'pub-const-fd', label: 'pub1'),
+          FootnoteSectionNode(blockId: 'pub-const-fs'),
+        ];
+
+        // Exhaustively verify all 18 sealed MarkdownBlockNode subtypes expose
+        // exact public constructor parameter lists without contentIdentity.
+        final Set<Type> seenTypes = <Type>{};
+        for (final MarkdownBlockNode node in constDefaults) {
+          seenTypes.add(node.runtimeType);
+          switch (node) {
+            case FrontmatterNode():
+              _expectExactConstructor<_FrontmatterCtor>(
+                (FrontmatterNode.new)._exactSignature,
+                FrontmatterNode.new,
+              );
+            case HeadingNode():
+              _expectExactConstructor<_HeadingCtor>(
+                (HeadingNode.new)._exactSignature,
+                HeadingNode.new,
+              );
+            case ParagraphNode():
+              _expectExactConstructor<_ParagraphCtor>(
+                (ParagraphNode.new)._exactSignature,
+                ParagraphNode.new,
+              );
+            case CodeBlockNode():
+              _expectExactConstructor<_CodeBlockCtor>(
+                (CodeBlockNode.new)._exactSignature,
+                CodeBlockNode.new,
+              );
+            case BlockQuoteNode():
+              _expectExactConstructor<_BlockQuoteCtor>(
+                (BlockQuoteNode.new)._exactSignature,
+                BlockQuoteNode.new,
+              );
+            case AlertNode():
+              _expectExactConstructor<_AlertCtor>(
+                (AlertNode.new)._exactSignature,
+                AlertNode.new,
+              );
+            case ListNode():
+              _expectExactConstructor<_ListCtor>(
+                (ListNode.new)._exactSignature,
+                ListNode.new,
+              );
+            case ListItemNode():
+              _expectExactConstructor<_ListItemCtor>(
+                (ListItemNode.new)._exactSignature,
+                ListItemNode.new,
+              );
+            case TableNode():
+              _expectExactConstructor<_TableCtor>(
+                (TableNode.new)._exactSignature,
+                TableNode.new,
+              );
+            case ThematicBreakNode():
+              _expectExactConstructor<_ThematicBreakCtor>(
+                (ThematicBreakNode.new)._exactSignature,
+                ThematicBreakNode.new,
+              );
+            case HtmlBlockNode():
+              _expectExactConstructor<_HtmlBlockCtor>(
+                (HtmlBlockNode.new)._exactSignature,
+                HtmlBlockNode.new,
+              );
+            case DetailsBlockNode():
+              _expectExactConstructor<_DetailsBlockCtor>(
+                (DetailsBlockNode.new)._exactSignature,
+                DetailsBlockNode.new,
+              );
+            case AlignedBlockNode():
+              _expectExactConstructor<_AlignedBlockCtor>(
+                (AlignedBlockNode.new)._exactSignature,
+                AlignedBlockNode.new,
+              );
+            case FigureBlockNode():
+              _expectExactConstructor<_FigureBlockCtor>(
+                (FigureBlockNode.new)._exactSignature,
+                FigureBlockNode.new,
+              );
+            case MathBlockNode():
+              _expectExactConstructor<_MathBlockCtor>(
+                (MathBlockNode.new)._exactSignature,
+                MathBlockNode.new,
+              );
+            case DefinitionListNode():
+              _expectExactConstructor<_DefinitionListCtor>(
+                (DefinitionListNode.new)._exactSignature,
+                DefinitionListNode.new,
+              );
+            case FootnoteDefinitionNode():
+              _expectExactConstructor<_FootnoteDefinitionCtor>(
+                (FootnoteDefinitionNode.new)._exactSignature,
+                FootnoteDefinitionNode.new,
+              );
+            case FootnoteSectionNode():
+              _expectExactConstructor<_FootnoteSectionCtor>(
+                (FootnoteSectionNode.new)._exactSignature,
+                FootnoteSectionNode.new,
+              );
+          }
+          expect(identical(node.contentIdentity, node), isTrue);
+          expect(hasCachedBlockContentHash(node), isFalse);
+        }
+        expect(seenTypes.length, equals(18));
+
+        for (final MarkdownBlockNode node in constDefaults) {
+          late final int hash;
+          final int firstCalls = countBlockContentHashComputations(() {
+            hash = node.contentHash;
+          }).$2;
+          expect(firstCalls, equals(1));
+          expect(hasCachedBlockContentHash(node), isTrue);
+
+          final int repeatCalls = countBlockContentHashComputations(() {
+            expect(node.contentHash, equals(hash));
+            final MarkdownBlockNode shifted = node.shiftSpan(14, 2);
+            expect(identical(shifted.contentIdentity, node), isTrue);
+            expect(hasCachedBlockContentHash(shifted), isTrue);
+            expect(shifted.contentHash, equals(hash));
+          }).$2;
+          expect(repeatCalls, equals(0));
+        }
+
+        // Build all 18 subtypes at runtime through the public constructor
+        // tear-offs with populated children and verify contentHash and
+        // reconcileBlockIds work cleanly on public-constructed trees.
+        List<MarkdownBlockNode> buildPublicSuite(String tag, SourceSpan span) {
+          ParagraphNode leaf(String suffix, String text) => (ParagraphNode.new)(
+            blockId: '$tag-leaf-$suffix',
+            children: <MarkdownInlineNode>[TextNode(text, span: span)],
+            span: span,
+          );
+
+          final ListItemNode listChildItem = (ListItemNode.new)(
+            blockId: '$tag-ls-item',
+            taskState: true,
+            children: <MarkdownBlockNode>[leaf('ls', 'Public list item')],
+            span: span,
+          );
+          final FootnoteDefinitionNode citedDef = (FootnoteDefinitionNode.new)(
+            blockId: '$tag-fs-def',
+            label: 'pub-cited',
+            index: 1,
+            referenceCount: 1,
+            children: <MarkdownBlockNode>[leaf('fs', 'Public cited note')],
+            span: span,
+          );
+
+          return <MarkdownBlockNode>[
+            (FrontmatterNode.new)(
+              blockId: '$tag-fm',
+              frontmatter: const MarkdownFrontmatter(
+                raw: 'mode: public',
+                entries: <String, Object?>{'mode': 'public'},
+              ),
+              span: span,
+            ),
+            (HeadingNode.new)(
+              blockId: '$tag-h',
+              level: 3,
+              text: 'Public Section',
+              slug: 'public-section',
+              explicitId: 'pub-sec',
+              children: <MarkdownInlineNode>[
+                TextNode('Public Section', span: span),
+              ],
+              span: span,
+            ),
+            (ParagraphNode.new)(
+              blockId: '$tag-p',
+              children: <MarkdownInlineNode>[
+                TextNode('Public body', span: span),
+              ],
+              span: span,
+            ),
+            (CodeBlockNode.new)(
+              blockId: '$tag-cb',
+              literal: 'return 42;\n',
+              info: 'dart',
+              language: 'dart',
+              isFenced: true,
+              codeUnitOffset: span.startOffset,
+              span: span,
+            ),
+            (BlockQuoteNode.new)(
+              blockId: '$tag-bq',
+              children: <MarkdownBlockNode>[leaf('bq', 'Quoted')],
+              span: span,
+            ),
+            (AlertNode.new)(
+              blockId: '$tag-al',
+              kind: AlertKind.important,
+              title: 'Important',
+              children: <MarkdownBlockNode>[leaf('al', 'Alert body')],
+              span: span,
+            ),
+            (ListNode.new)(
+              blockId: '$tag-ls',
+              ordered: true,
+              start: 2,
+              tight: false,
+              delimiter: '.',
+              items: <ListItemNode>[listChildItem],
+              span: span,
+            ),
+            (ListItemNode.new)(
+              blockId: '$tag-li',
+              taskState: false,
+              children: <MarkdownBlockNode>[leaf('li', 'Standalone item')],
+              span: span,
+            ),
+            (TableNode.new)(
+              blockId: '$tag-tb',
+              alignments: const <TableAlignment>[TableAlignment.left],
+              headers: <TableCellNode>[
+                TableCellNode(
+                  alignment: TableAlignment.left,
+                  children: <MarkdownInlineNode>[TextNode('Col', span: span)],
+                  span: span,
+                ),
+              ],
+              rows: <List<TableCellNode>>[
+                <TableCellNode>[
+                  TableCellNode(
+                    alignment: TableAlignment.left,
+                    children: <MarkdownInlineNode>[TextNode('Val', span: span)],
+                    span: span,
+                  ),
+                ],
+              ],
+              span: span,
+            ),
+            (ThematicBreakNode.new)(blockId: '$tag-hr', span: span),
+            (HtmlBlockNode.new)(
+              blockId: '$tag-hb',
+              literal: '<section>ok</section>\n',
+              blockType: 6,
+              span: span,
+            ),
+            (DetailsBlockNode.new)(
+              blockId: '$tag-dt',
+              summary: 'Open',
+              summaryInlines: <MarkdownInlineNode>[
+                TextNode('Open', span: span),
+              ],
+              initiallyOpen: true,
+              children: <MarkdownBlockNode>[leaf('dt', 'Details body')],
+              span: span,
+            ),
+            (AlignedBlockNode.new)(
+              blockId: '$tag-ag',
+              alignment: TableAlignment.right,
+              children: <MarkdownBlockNode>[leaf('ag', 'Right body')],
+              span: span,
+            ),
+            (FigureBlockNode.new)(
+              blockId: '$tag-fg',
+              children: <MarkdownBlockNode>[leaf('fg', 'Figure body')],
+              caption: 'Fig 1',
+              captionInlines: <MarkdownInlineNode>[
+                TextNode('Fig 1', span: span),
+              ],
+              span: span,
+            ),
+            (MathBlockNode.new)(
+              blockId: '$tag-mb',
+              latex: r'\alpha + \beta',
+              span: span,
+            ),
+            (DefinitionListNode.new)(
+              blockId: '$tag-dl',
+              groups: <DefinitionGroup>[
+                DefinitionGroup(
+                  term: <MarkdownInlineNode>[TextNode('Term', span: span)],
+                  definitions: <List<MarkdownBlockNode>>[
+                    <MarkdownBlockNode>[leaf('dl', 'Definition body')],
+                  ],
+                  span: span,
+                ),
+              ],
+              span: span,
+            ),
+            (FootnoteDefinitionNode.new)(
+              blockId: '$tag-fd',
+              label: 'pub-uncited',
+              index: 0,
+              referenceCount: 0,
+              children: <MarkdownBlockNode>[leaf('fd', 'Uncited note')],
+              span: span,
+            ),
+            (FootnoteSectionNode.new)(
+              blockId: '$tag-fs',
+              definitions: <FootnoteDefinitionNode>[citedDef],
+              span: span,
+            ),
+          ];
+        }
+
+        final List<MarkdownBlockNode> suiteA = buildPublicSuite('pub-a', spanA);
+        final List<MarkdownBlockNode> suiteB = buildPublicSuite('pub-b', spanB);
+        expect(suiteA.length, equals(18));
+        expect(suiteB.length, equals(18));
+
+        for (int i = 0; i < suiteA.length; i++) {
+          final MarkdownBlockNode a = suiteA[i];
+          final MarkdownBlockNode b = suiteB[i];
+          expect(identical(a.contentIdentity, a), isTrue);
+          expect(identical(b.contentIdentity, b), isTrue);
+          expect(identical(a.contentIdentity, b.contentIdentity), isFalse);
+          expect(hasCachedBlockContentHash(a), isFalse);
+          expect(hasCachedBlockContentHash(b), isFalse);
+
+          final int hashA = a.contentHash;
+          final int hashB = b.contentHash;
+          expect(hashB, equals(hashA));
+          expect(hasCachedBlockContentHash(a), isTrue);
+          expect(hasCachedBlockContentHash(b), isTrue);
+        }
+
+        final List<MarkdownBlockNode> topA = <MarkdownBlockNode>[
+          for (final MarkdownBlockNode n in suiteA)
+            if (n is! ListItemNode && n is! FootnoteDefinitionNode) n,
+        ];
+        final List<MarkdownBlockNode> topB = <MarkdownBlockNode>[
+          for (final MarkdownBlockNode n in suiteB)
+            if (n is! ListItemNode && n is! FootnoteDefinitionNode) n,
+        ];
+        expect(topA.length, equals(16));
+
+        final FootnoteDefinitionNode uncitedA =
+            suiteA[16] as FootnoteDefinitionNode;
+        final FootnoteDefinitionNode uncitedB =
+            suiteB[16] as FootnoteDefinitionNode;
+
+        final MarkdownDocument docPrev = MarkdownDocument(
+          source: 'prev',
+          blocks: <MarkdownBlockNode>[
+            const HeadingNode(
+              blockId: 'pub-lead-prev',
+              level: 1,
+              text: 'Prev Lead',
+            ),
+            ...topA,
+            const ParagraphNode(
+              blockId: 'pub-tail-prev',
+              children: <MarkdownInlineNode>[TextNode('Prev Tail')],
+            ),
+          ],
+          footnotes: <FootnoteDefinitionNode>[uncitedA],
+        );
+        final MarkdownDocument docNext = MarkdownDocument(
+          source: 'next',
+          blocks: <MarkdownBlockNode>[
+            const HeadingNode(
+              blockId: 'pub-lead-next',
+              level: 1,
+              text: 'Next Lead',
+            ),
+            ...topB,
+            const ParagraphNode(
+              blockId: 'pub-tail-next',
+              children: <MarkdownInlineNode>[TextNode('Next Tail')],
+            ),
+          ],
+          footnotes: <FootnoteDefinitionNode>[uncitedB],
+        );
+
+        final MarkdownDocument reconciled = reconcileBlockIds(docPrev, docNext);
+        expect(reconciled.blocks.length, equals(18));
+        for (int i = 0; i < topA.length; i++) {
+          final MarkdownBlockNode prevNode = topA[i];
+          final MarkdownBlockNode recNode = reconciled.blocks[i + 1];
+          expect(recNode.blockId, equals(prevNode.blockId));
+          expect(recNode.span, equals(topB[i].span));
+          _expectSameIdentity(recNode, prevNode);
+          final int cachedReads = countBlockContentHashComputations(() {
+            expect(recNode.contentHash, equals(prevNode.contentHash));
+          }).$2;
+          expect(cachedReads, equals(0));
+        }
+        expect(reconciled.footnotes.single.blockId, equals(uncitedA.blockId));
+        _expectSameIdentity(reconciled.footnotes.single, uncitedA);
       },
     );
 
