@@ -18,8 +18,8 @@
 /// 6. [stripFootnoteSectionHeadingChrome] & [canonicalizeElementChrome]:
 ///    screen-reader `<h2 id="footnote-label" class="sr-only">` heading, scoped
 ///    footnote/task-list/code chrome classes and `data-footnote*` attributes,
-///    and element-scoped `dir="auto"`, `rel="nofollow"`, `aria-*`, and
-///    `tabindex="0"`.
+///    and element-scoped `dir="auto"`, `rel="nofollow"`, `aria-*`,
+///    `tabindex="0"`, and task-checkbox `id=""`.
 String normalizeGithubHtmlForComparison(String html, {required String mode}) {
   String out = html.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
   out = stripHeadingPermalinkChrome(out);
@@ -261,7 +261,9 @@ String canonicalizeElementChrome(String segment) {
         (hrefVal.startsWith('http://') || hrefVal.startsWith('https://'));
     final bool isTaskCheckboxInput =
         tagName == 'input' &&
-        _firstAttrValue(parsedAttrs, 'type')?.toLowerCase() == 'checkbox';
+        _firstAttrValue(parsedAttrs, 'type')?.trim().toLowerCase() ==
+            'checkbox' &&
+        _hasClassToken(parsedAttrs, 'task-list-item-checkbox');
 
     final List<_HtmlAttr> filtered = <_HtmlAttr>[];
 
@@ -277,6 +279,7 @@ String canonicalizeElementChrome(String segment) {
         isFootnoteRefLink: isFootnoteRefLink,
         isFootnoteBackrefLink: isFootnoteBackrefLink,
         isExternalHttpAnchor: isExternalHttpAnchor,
+        isTaskCheckboxInput: isTaskCheckboxInput,
       )) {
         continue;
       }
@@ -359,6 +362,11 @@ final RegExp _githubResponsiveImgStyle = RegExp(
   caseSensitive: false,
 );
 
+const Set<String> _taskCheckboxChromeAriaLabels = <String>{
+  'Completed task',
+  'Incomplete task',
+};
+
 bool _shouldStripScopedChromeAttr({
   required String tagName,
   required String attrName,
@@ -367,6 +375,7 @@ bool _shouldStripScopedChromeAttr({
   required bool isFootnoteRefLink,
   required bool isFootnoteBackrefLink,
   required bool isExternalHttpAnchor,
+  required bool isTaskCheckboxInput,
 }) {
   if (attrName == 'dir') {
     return _autoDirChromeTags.contains(tagName) &&
@@ -382,15 +391,26 @@ bool _shouldStripScopedChromeAttr({
   if (attrName == 'tabindex') {
     return tagName == 'pre' && attrValue != null && attrValue.trim() == '0';
   }
+  if (attrName == 'id') {
+    return isTaskCheckboxInput && attrValue != null && attrValue.isEmpty;
+  }
   if (attrName == 'aria-describedby') {
     return isFootnoteRefLink &&
         attrValue != null &&
         attrValue.trim() == 'footnote-label';
   }
   if (attrName == 'aria-label') {
-    return isFootnoteBackrefLink &&
+    if (isFootnoteBackrefLink &&
         attrValue != null &&
-        attrValue.trim().startsWith('Back to reference');
+        attrValue.trim().startsWith('Back to reference')) {
+      return true;
+    }
+    if (isTaskCheckboxInput &&
+        attrValue != null &&
+        _taskCheckboxChromeAriaLabels.contains(attrValue.trim())) {
+      return true;
+    }
+    return false;
   }
   if (attrName == 'data-footnotes') {
     return isFootnoteSection;
@@ -517,6 +537,23 @@ String _restoreCanonicalSourceSrcset(String rawAttrs) {
     (Match _) => 'srcset="$canonical"',
   );
   return updated;
+}
+
+bool _hasClassToken(
+  List<({String name, String? value})> attrs,
+  String targetClass,
+) {
+  for (final ({String name, String? value}) attr in attrs) {
+    if (attr.name.toLowerCase() != 'class' || attr.value == null) {
+      continue;
+    }
+    for (final String token in attr.value!.split(RegExp(r'\s+'))) {
+      if (token == targetClass) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 String? _firstAttrValue(

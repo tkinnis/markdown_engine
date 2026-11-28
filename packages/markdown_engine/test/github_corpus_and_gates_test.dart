@@ -423,6 +423,170 @@ void main() {
     );
 
     test(
+      'Rule 6 (task-list checkbox chrome) strips injected id="" and aria-label on captured gfm task-list fixtures',
+      () {
+        // Mutation: omit isTaskCheckboxInput id="" or Completed/Incomplete task aria-label stripping in _shouldStripScopedChromeAttr.
+        final GithubCorpusManifest manifest = loadGithubCorpusManifest(
+          manifestPath,
+        );
+        final Map<String, GithubCorpusFixture> byId = _fixturesById(manifest);
+        const MarkdownEngine engine = MarkdownEngine();
+
+        for (final String fixtureId in const <String>[
+          'look-task-checkbox-sizing',
+          'copy-alert-title-and-list-markers',
+        ]) {
+          final GithubCorpusFixture fixture = byId[fixtureId]!;
+          final String markdown = File(
+            '$repoRoot/${fixture.inputPath}',
+          ).readAsStringSync();
+          final String capturedHtml = File(
+            '$repoRoot/${fixture.expectedPath}',
+          ).readAsStringSync();
+          expect(capturedHtml, contains('class="task-list-item-checkbox"'));
+          expect(capturedHtml, contains('id=""'));
+          expect(capturedHtml, contains('aria-label="Completed task"'));
+
+          final String engineHtml = engine.renderToHtml(
+            markdown,
+            options: defaultOptionsForGithubFixture(fixture),
+          );
+          expect(
+            normalizeGithubHtmlForComparison(capturedHtml, mode: fixture.mode),
+            normalizeGithubHtmlForComparison(engineHtml, mode: fixture.mode),
+            reason: '$fixtureId should match engine cmark-gfm task-list HTML.',
+          );
+        }
+
+        final GithubCorpusEvaluation eval = evaluateGithubCorpus(
+          manifestPath: manifestPath,
+          workspaceRoot: repoRoot,
+          engine: engine,
+        );
+        expect(
+          eval.failures.any(
+            (GithubFixtureFailure f) =>
+                f.id == 'look-task-checkbox-sizing' ||
+                f.id == 'copy-alert-title-and-list-markers',
+          ),
+          isFalse,
+        );
+      },
+    );
+
+    test(
+      'preserves id="" and task aria-label attributes as differences on non-task-checkbox elements',
+      () {
+        // Mutation: strip id="" or task aria-label globally or on inputs lacking class="task-list-item-checkbox".
+        final String divWithTaskAttrs = normalizeGithubHtmlForComparison(
+          '<div id="" aria-label="Completed task">x</div>',
+          mode: 'gfm',
+        );
+        final String plainDiv = normalizeGithubHtmlForComparison(
+          '<div>x</div>',
+          mode: 'gfm',
+        );
+        expect(
+          divWithTaskAttrs,
+          '<div aria-label="Completed task" id="">x</div>',
+        );
+        expect(divWithTaskAttrs, isNot(equals(plainDiv)));
+
+        expect(
+          normalizeGithubHtmlForComparison('<span id="">x</span>', mode: 'gfm'),
+          isNot(
+            equals(
+              normalizeGithubHtmlForComparison('<span>x</span>', mode: 'gfm'),
+            ),
+          ),
+        );
+        expect(
+          normalizeGithubHtmlForComparison(
+            '<span aria-label="Incomplete task">x</span>',
+            mode: 'gfm',
+          ),
+          isNot(
+            equals(
+              normalizeGithubHtmlForComparison('<span>x</span>', mode: 'gfm'),
+            ),
+          ),
+        );
+
+        final String textInputWithAttrs = normalizeGithubHtmlForComparison(
+          '<input type="text" id="" aria-label="Completed task">',
+          mode: 'gfm',
+        );
+        final String plainTextInput = normalizeGithubHtmlForComparison(
+          '<input type="text">',
+          mode: 'gfm',
+        );
+        expect(
+          textInputWithAttrs,
+          '<input aria-label="Completed task" id="" type="text">',
+        );
+        expect(textInputWithAttrs, isNot(equals(plainTextInput)));
+
+        expect(
+          normalizeGithubHtmlForComparison(
+            '<p><input type="checkbox" id="">x</p>',
+            mode: 'gfm',
+          ),
+          isNot(
+            equals(
+              normalizeGithubHtmlForComparison(
+                '<p><input type="checkbox">x</p>',
+                mode: 'gfm',
+              ),
+            ),
+          ),
+        );
+        expect(
+          normalizeGithubHtmlForComparison(
+            '<p><input type="checkbox" aria-label="Completed task">x</p>',
+            mode: 'gfm',
+          ),
+          isNot(
+            equals(
+              normalizeGithubHtmlForComparison(
+                '<p><input type="checkbox">x</p>',
+                mode: 'gfm',
+              ),
+            ),
+          ),
+        );
+
+        expect(
+          normalizeGithubHtmlForComparison(
+            '<input type="checkbox" class="task-list-item-checkbox" id="task-1" disabled="">',
+            mode: 'gfm',
+          ),
+          isNot(
+            equals(
+              normalizeGithubHtmlForComparison(
+                '<input type="checkbox" disabled="">',
+                mode: 'gfm',
+              ),
+            ),
+          ),
+        );
+        expect(
+          normalizeGithubHtmlForComparison(
+            '<input type="checkbox" class="task-list-item-checkbox" aria-label="Select item" disabled="">',
+            mode: 'gfm',
+          ),
+          isNot(
+            equals(
+              normalizeGithubHtmlForComparison(
+                '<input type="checkbox" disabled="">',
+                mode: 'gfm',
+              ),
+            ),
+          ),
+        );
+      },
+    );
+
+    test(
       'never strips dir="rtl" vs dir="ltr" or non-chrome rel, aria-*, and tabindex attributes',
       () {
         // Mutation: strip dir, rel, aria-*, or tabindex unconditionally on all elements.
