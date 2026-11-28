@@ -6,7 +6,7 @@
 
 ### Fixed
 
-- **Single Remote-Image Rule (`MarkdownBuilderDelegates.isRemoteImageUrl`)**: Forwarded `MarkdownBuilderDelegates.isRemoteImageUrl` directly to core `isRemoteImageAddress`, removing duplicate scheme/authority parsing and classifying local Windows drive-letter paths (`[A-Za-z]:/` and `[A-Za-z]:\` with a single separator) as local while keeping single-letter authority URIs (`x://host`) remote in agreement with `MarkdownDocument.remoteImageAddresses`.
+- **Single Remote-Image Rule (`MarkdownBuilderDelegates.isRemoteImageUrl`)**: Forwarded `MarkdownBuilderDelegates.isRemoteImageUrl` directly to core `isRemoteImageAddress` and aligned rendered image validation on control/whitespace stripping without `<...>` unwrapping, removing duplicate scheme/authority parsing and classifying local Windows drive-letter paths (`[A-Za-z]:/` and `[A-Za-z]:\` with a single separator) and literal `<...>`-prefixed relative destinations as local while keeping single-letter authority URIs (`x://host`) remote in agreement with `MarkdownDocument.remoteImageAddresses`.
 
 ## 0.2.1
 

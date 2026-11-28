@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart' show ParagraphNode;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
@@ -37,9 +38,9 @@ String _encodeHtmlAttr(String value) {
 void main() {
   const MarkdownEngine engine = MarkdownEngine();
 
-  group('Unified remote-image rule & shared normaliser', () {
-    test('collector, delegate, and policy agree across URL forms', () {
-      // Mutation: restore a separate remote-image predicate or normaliser in ast_walkers.dart, security.dart, or delegates.dart, or misclassify C:/, C:\, or x://host.
+  group('Unified remote-image rule & 0.2.1 normalisation', () {
+    test('collector, delegate, and predicate agree on wrapped forms', () {
+      // Mutation: unwrap <...> in isRemoteImageAddress, collectRemoteImagesInto, or isRemoteImageUrl, restore a separate remote-image predicate, or misclassify C:/, C:\, or x://host.
       const List<_RemoteCase> rows = <_RemoteCase>[
         _RemoteCase('http', 'http://example.com/a.png', expected: true),
         _RemoteCase('https', 'https://example.com/a.png', expected: true),
@@ -111,27 +112,37 @@ void main() {
           r'\/server\share\a.png',
           expected: true,
         ),
-        _RemoteCase('angle-UNC', r'<\\server\share\a.png>', expected: true),
-        _RemoteCase(
-          'angle-proto-rel',
-          '<//cdn.example.com/a.png>',
-          expected: true,
-        ),
-        _RemoteCase(
-          'double-angle-proto-rel',
-          '<<//cdn.example.com/a.png>>',
-          expected: true,
-        ),
-        _RemoteCase('angle-js', '<javascript:alert(1)>', expected: true),
-        _RemoteCase(
-          'angle-bracketed https URL',
-          '<https://cdn.example.com/a.png>',
-          expected: true,
-        ),
         _RemoteCase(
           'control/zero-width obfuscated https',
           ' \u200Bht\ttps://cdn.example.com/a.png\n ',
           expected: true,
+        ),
+        _RemoteCase('angle-UNC', r'<\\server\share\a.png>', expected: false),
+        _RemoteCase(
+          'angle-proto-rel',
+          '<//cdn.example.com/a.png>',
+          expected: false,
+        ),
+        _RemoteCase(
+          'double-angle-proto-rel',
+          '<<//cdn.example.com/a.png>>',
+          expected: false,
+        ),
+        _RemoteCase('angle-js', '<javascript:alert(1)>', expected: false),
+        _RemoteCase(
+          'angle-bracketed https URL',
+          '<https://cdn.example.com/a.png>',
+          expected: false,
+        ),
+        _RemoteCase(
+          'double-angle-bracketed https URL',
+          '<<https://cdn.example.com/a.png>>',
+          expected: false,
+        ),
+        _RemoteCase(
+          'spaced angle-bracketed https URL',
+          '< https://evil.example/b.png >',
+          expected: false,
         ),
         _RemoteCase(
           'data:image/png base64',
@@ -200,6 +211,31 @@ void main() {
           reason: 'Unexpected verdict on ${row.label}',
         );
 
+        // Wrapping any form in literal `<...>` or `<<...>>` must agree across
+        // collector, delegate, and predicate (always false / local relative).
+        for (final String wrapped in <String>['<$addr>', '<<$addr>>']) {
+          final String wrappedEncoded = _encodeHtmlAttr(wrapped);
+          final MarkdownDocument wrappedDoc = engine.parse(
+            'See <img src="$wrappedEncoded" alt="x">.',
+            options: const MarkdownOptions(sanitizeUrls: false),
+          );
+          expect(
+            wrappedDoc.remoteImageAddresses,
+            isEmpty,
+            reason: 'Collector wrapped mismatch on ${row.label}',
+          );
+          expect(
+            MarkdownBuilderDelegates.isRemoteImageUrl(wrapped),
+            isFalse,
+            reason: 'Delegate wrapped mismatch on ${row.label}',
+          );
+          expect(
+            isRemoteImageAddress(wrapped),
+            isFalse,
+            reason: 'Predicate wrapped mismatch on ${row.label}',
+          );
+        }
+
         final MarkdownDocument sanDoc = engine.parse(
           'See <img src="$encoded" alt="x">.',
         );
@@ -221,5 +257,88 @@ void main() {
         );
       }
     });
+
+    testWidgets(
+      'MarkdownView validates emitted image destinations without <...> unwrapping and agrees with remoteImageAddresses',
+      (WidgetTester tester) async {
+        // Mutation: call normalizeUrlDestination inside buildMarkdownImageWidget (unwrapping <...> before urlPolicy.isAllowed / isRemoteImageUrl while passing node wrapped to imageBuilder), or loop in normalizeUrlDestination.
+        expect(
+          MarkdownBuilderDelegates.normalizeUrlDestination(
+            '< https://cdn.example.com/a.png >',
+          ),
+          equals('https://cdn.example.com/a.png'),
+        );
+        expect(
+          MarkdownBuilderDelegates.normalizeUrlDestination(
+            '<<https://cdn.example.com/a.png>>',
+          ),
+          equals('<https://cdn.example.com/a.png>'),
+        );
+
+        final List<String> noRelBuilt = <String>[];
+        const MarkdownUrlPolicy strictNoRel = MarkdownUrlPolicy.strict(
+          allowRelative: false,
+        );
+        const String noRelMd =
+            '![esc](\\<https://cdn.example.com/a.png\\>)\n\n'
+            '<img src="&lt;https://cdn.example.com/b.png&gt;" alt="raw">';
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(
+                noRelMd,
+                options: const MarkdownOptions(sanitizeUrls: false),
+                scrollable: false,
+                delegates: MarkdownBuilderDelegates(
+                  imagePolicy: MarkdownImagePolicy.load,
+                  urlPolicy: strictNoRel,
+                  imageBuilder: (BuildContext context, ImageNode node) {
+                    noRelBuilt.add(node.destination);
+                    return Text('BUILT:${node.destination}');
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(noRelBuilt, isEmpty);
+        expect(find.text('Disallowed URL scheme'), findsNWidgets(2));
+
+        // Under default allowRelative: true + MarkdownImagePolicy.block,
+        // CommonMark `<...>` syntax is unwrapped and blocked as remote, whereas
+        // literal `\<...\>` and `&lt;...&gt;` match remoteImageAddresses (local).
+        const String mixedMd =
+            '![cm](<https://cdn.example.com/cm.png>)\n\n'
+            '![lit](\\<https://cdn.example.com/lit.png\\>)\n\n'
+            '<img src="&lt;https://cdn.example.com/html.png&gt;" alt="html">';
+        final MarkdownDocument parsed = engine.parse(mixedMd);
+        expect(parsed.remoteImageAddresses, <String>[
+          'https://cdn.example.com/cm.png',
+        ]);
+
+        final List<String> blockModeBuilt = <String>[];
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownView.document(
+                document: parsed,
+                scrollable: false,
+                delegates: MarkdownBuilderDelegates(
+                  imagePolicy: MarkdownImagePolicy.block,
+                  imageBuilder: (BuildContext context, ImageNode node) {
+                    blockModeBuilt.add(node.destination);
+                    return Text('LOCAL:${node.destination}');
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(blockModeBuilt, <String>[
+          '<https://cdn.example.com/lit.png>',
+          '<https://cdn.example.com/html.png>',
+        ]);
+      },
+    );
   });
 }

@@ -139,7 +139,7 @@ const MarkdownOptions hardenedOptions = MarkdownOptions.gfm(
 | Policy Rule | Default Behavior (`MarkdownUrlPolicy.strict()`) |
 | :--- | :--- |
 | **Allowed** | Explicit `http`, `https`, and `mailto` schemes, scheme-less relative paths, `#fragment` links, and optional local Windows `[A-Za-z]:/` / `[A-Za-z]:\` paths (single separator) when `allowDriveLetterPaths` is `true`. |
-| **Blocked** | Executable or unsafe schemes (`javascript:`, `vbscript:`, `data:`), protocol-relative (`//`), UNC (`\\`), single-letter authority URIs (`x://host`) outside `allowedSchemes`, userinfo (`@`), and `<...>` or control-character obfuscation. |
+| **Blocked** | Executable or unsafe schemes (`javascript:`, `vbscript:`, `data:`), protocol-relative (`//`), UNC (`\\`), single-letter authority URIs (`x://host`) outside `allowedSchemes`, userinfo (`@`), and control-character or zero-width obfuscation. |
 
 * **GFM `tagfilter` & HTML Sanitizer**: Escapes disallowed GFM tags by default (`gfmTagFilter: true`), and when `sanitizeHtml: true` strips active HTML elements, inline event handlers, `srcdoc`, and unsafe URI attributes using a linear-time state machine.
 * **`MarkdownBudgets`**: Caps document size, nesting depth, AST block count, table dimensions, raw HTML size, token count, and output bytes:

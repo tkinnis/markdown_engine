@@ -1,5 +1,7 @@
 import 'package:markdown_engine/markdown_engine.dart';
-import 'package:markdown_engine/src/url_utils.dart' show percentEncodeUrl;
+import 'package:markdown_engine/src/security.dart' show sanitizeRawHtml;
+import 'package:markdown_engine/src/url_utils.dart'
+    show escapeHtmlText, percentEncodeUrl;
 import 'package:test/test.dart';
 
 final class _RemoteCase {
@@ -60,9 +62,8 @@ String _escapeBackslashesForMarkdown(String url) => url.replaceAll(r'\', r'\\');
 List<T> _inlinesOf<T>(ParagraphNode paragraph) =>
     paragraph.children.whereType<T>().toList();
 
-// Exact 0.2.1 URL policy reference implementation from origin/main
-// (`packages/markdown_engine/lib/src/security.dart`), plus optional `<...>`
-// unwrapping from 0.2.1 `MarkdownBuilderDelegates.normalizeUrlDestination`.
+// Verbatim 0.2.1 URL policy implementation from origin/main
+// (`packages/markdown_engine/lib/src/security.dart`), with no extra parameters.
 final RegExp _safeImageDataPattern021 = RegExp(
   r'^data:image/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=]+$',
   caseSensitive: false,
@@ -92,19 +93,6 @@ String _stripControlAndWhitespace021(String input) {
     out.writeCharCode(cu);
   }
   return out.toString();
-}
-
-String _unwrapAngleBrackets021(String input) {
-  final String stripped = _stripControlAndWhitespace021(input);
-  int start = 0;
-  int end = stripped.length;
-  while (end - start >= 2 &&
-      stripped.codeUnitAt(start) == 0x3C &&
-      stripped.codeUnitAt(end - 1) == 0x3E) {
-    start++;
-    end--;
-  }
-  return start == 0 ? stripped : stripped.substring(start, end);
 }
 
 bool _isAsciiAlpha021(int cu) =>
@@ -194,14 +182,97 @@ bool _isAllowedHost021(MarkdownUrlPolicy policy, String authorityAndRest) {
   return hosts.any((String h) => h.toLowerCase() == normalizedHost);
 }
 
-bool _isAllowed021(
-  MarkdownUrlPolicy policy,
-  String url, {
-  bool unwrapAngles = false,
-}) {
-  final String cleaned = unwrapAngles
-      ? _unwrapAngleBrackets021(url)
-      : _stripControlAndWhitespace021(url);
+bool _isAllowed021(MarkdownUrlPolicy policy, String url) {
+  final int rawLen = url.length;
+  if (rawLen >= 8 &&
+      url.codeUnitAt(0) == 0x68 &&
+      url.codeUnitAt(1) == 0x74 &&
+      url.codeUnitAt(2) == 0x74 &&
+      url.codeUnitAt(3) == 0x70 &&
+      policy.allowedHosts == null &&
+      !policy.allowUserInfo &&
+      (identical(
+            policy.allowedSchemes,
+            MarkdownUrlPolicy.defaultStrictSchemes,
+          ) ||
+          (policy.allowedSchemes == null &&
+              identical(
+                policy.blockedSchemes,
+                MarkdownUrlPolicy.defaultBlockedSchemes,
+              )))) {
+    int authStart = 0;
+    if (url.codeUnitAt(4) == 0x73 &&
+        url.codeUnitAt(5) == 0x3A &&
+        url.codeUnitAt(6) == 0x2F &&
+        url.codeUnitAt(7) == 0x2F) {
+      authStart = 8;
+    } else if (url.codeUnitAt(4) == 0x3A &&
+        url.codeUnitAt(5) == 0x2F &&
+        url.codeUnitAt(6) == 0x2F) {
+      authStart = 7;
+    }
+    if (authStart != 0) {
+      bool inAuthority = true;
+      bool clean = true;
+      for (int i = authStart; i < rawLen; i++) {
+        final int cu = url.codeUnitAt(i);
+        if (cu <= 0x20 || cu >= 0x7F || cu == 0x5C) {
+          clean = false;
+          break;
+        }
+        if (inAuthority) {
+          if (cu == 0x40) {
+            return false;
+          }
+          if (cu == 0x2F || cu == 0x3F || cu == 0x23) {
+            inAuthority = false;
+          }
+        }
+      }
+      if (clean) {
+        return true;
+      }
+    }
+  } else if (rawLen > 0) {
+    final int c0 = url.codeUnitAt(0);
+    if (c0 == 0x23) {
+      if (policy.allowFragments) {
+        bool clean = true;
+        for (int i = 1; i < rawLen; i++) {
+          final int cu = url.codeUnitAt(i);
+          if (cu <= 0x20 || cu >= 0x7F) {
+            clean = false;
+            break;
+          }
+        }
+        if (clean) {
+          return true;
+        }
+      }
+    } else if (c0 > 0x20 &&
+        c0 < 0x7F &&
+        c0 != 0x5C &&
+        policy.allowRelative &&
+        policy.allowedHosts == null &&
+        !(c0 == 0x2F && rawLen > 1 && url.codeUnitAt(1) == 0x2F)) {
+      bool cleanRelative = true;
+      for (int i = 0; i < rawLen; i++) {
+        final int cu = url.codeUnitAt(i);
+        if (cu <= 0x20 || cu >= 0x7F || cu == 0x3A || cu == 0x5C) {
+          cleanRelative = false;
+          break;
+        }
+      }
+      if (cleanRelative) {
+        return true;
+      }
+    }
+  }
+  return _isAllowedSlow021(policy, url);
+}
+
+bool _isAllowedSlow021(MarkdownUrlPolicy policy, String url) {
+  final String cleaned = _stripControlAndWhitespace021(url);
   final int len = cleaned.length;
   if (len == 0) {
     return policy.allowRelative;
@@ -271,11 +342,7 @@ bool _isAllowed021(
 }
 
 String _expected021LinkAndImageHtml(MarkdownOptions options, String url) {
-  final bool policyOk = _isAllowed021(
-    options.urlPolicy,
-    url,
-    unwrapAngles: true,
-  );
+  final bool policyOk = _isAllowed021(options.urlPolicy, url);
   final bool allowed = !options.sanitizeUrls || policyOk;
   final String linkOpen;
   final String imgTag;
@@ -293,6 +360,17 @@ String _expected021LinkAndImageHtml(MarkdownOptions options, String url) {
   return '<p>${linkOpen}l</a> $imgTag</p>\n';
 }
 
+String _expected021SanitizedDivHtml(MarkdownOptions options, String url) {
+  final bool allowed =
+      url.trim().isNotEmpty && _isAllowed021(options.urlPolicy, url);
+  final String escaped = escapeHtmlText(url);
+  final String aOpen = allowed ? '<a href="$escaped">' : '<a>';
+  final String imgTag = allowed
+      ? '<img src="$escaped" alt="i">'
+      : '<img alt="i">';
+  return '<div>${aOpen}l</a>$imgTag</div>\n';
+}
+
 void main() {
   const MarkdownEngine engine = MarkdownEngine();
 
@@ -300,7 +378,7 @@ void main() {
     test(
       'matches 0.2.1 URL decisions and rendered HTML byte-for-byte across drive letters, UNC, file:, x://host, <...>-wrapped, and mixed case',
       () {
-        // Mutation: alter default allowDriveLetterPaths/imageUrlPolicy or short-circuit _isDriveLetterPath to false when allowDriveLetterPaths is false.
+        // Mutation: unwrap <...> in MarkdownUrlPolicy._isAllowedSlow, exclude c0 == 0x3C from the relative fast path, or alter default allowDriveLetterPaths/imageUrlPolicy.
         const List<_ParityRow> table = <_ParityRow>[
           _ParityRow('C:/ drive path', 'C:/Users/alice/diagram.png'),
           _ParityRow('c:/ lowercase drive path', 'c:/lower/diagram.png'),
@@ -337,6 +415,10 @@ void main() {
         const List<_NamedPolicy> policies = <_NamedPolicy>[
           _NamedPolicy('default blocklist', MarkdownUrlPolicy()),
           _NamedPolicy('strict default', MarkdownUrlPolicy.strict()),
+          _NamedPolicy(
+            'strict no-fragments',
+            MarkdownUrlPolicy.strict(allowFragments: false),
+          ),
           _NamedPolicy(
             'strict no-relative',
             MarkdownUrlPolicy.strict(
@@ -381,8 +463,14 @@ void main() {
             final String wrapped = '<${row.url}>';
             expect(
               policy.isAllowed(wrapped),
-              equals(_isAllowed021(policy, wrapped, unwrapAngles: true)),
+              equals(_isAllowed021(policy, wrapped)),
               reason: '$policyName <...>-wrapped mismatch on ${row.label}',
+            );
+            final String doubleWrapped = '<<${row.url}>>';
+            expect(
+              policy.isAllowed(doubleWrapped),
+              equals(_isAllowed021(policy, doubleWrapped)),
+              reason: '$policyName <<...>>-wrapped mismatch on ${row.label}',
             );
           }
         }
@@ -405,11 +493,23 @@ void main() {
           final MarkdownOptions opts = preset.options;
           for (final _ParityRow row in table) {
             final String escaped = _escapeBackslashesForMarkdown(row.url);
-            final String wrappedMd = '[l](<$escaped>) ![i](<$escaped>)';
+
+            // CommonMark `<...>` destination syntax (unwrapped by parser).
+            final String syntaxAngleMd = '[l](<$escaped>) ![i](<$escaped>)';
             expect(
-              engine.renderToHtml(wrappedMd, options: opts),
+              engine.renderToHtml(syntaxAngleMd, options: opts),
               equals(_expected021LinkAndImageHtml(opts, row.url)),
-              reason: '$presetName wrapped HTML mismatch on ${row.label}',
+              reason: '$presetName CommonMark <...> mismatch on ${row.label}',
+            );
+
+            // Literal `<...>`-wrapped destination (`\<...\>` stays wrapped).
+            final String literalWrapped = '<${row.url}>';
+            final String literalAngleMd =
+                r'[l](\<' + escaped + r'\>) ![i](\<' + escaped + r'\>)';
+            expect(
+              engine.renderToHtml(literalAngleMd, options: opts),
+              equals(_expected021LinkAndImageHtml(opts, literalWrapped)),
+              reason: '$presetName literal \\<...\\> mismatch on ${row.label}',
             );
 
             if (row.url.isNotEmpty) {
@@ -420,6 +520,309 @@ void main() {
                 reason: '$presetName bare HTML mismatch on ${row.label}',
               );
             }
+          }
+        }
+      },
+    );
+
+    test(
+      'blocks <...>-wrapped bypass sequence under allowRelative: false so validated value equals emitted value',
+      () {
+        // Mutation: unwrap <...> in MarkdownUrlPolicy.isAllowed while _makeLinkNode, _makeImageNode, HtmlRenderer, or sanitizeRawHtml emits the still-wrapped relative URL.
+        const MarkdownUrlPolicy strictNoRel = MarkdownUrlPolicy.strict(
+          allowRelative: false,
+        );
+        const MarkdownOptions noRelOptions = MarkdownOptions(
+          sanitizeHtml: true,
+          urlPolicy: strictNoRel,
+        );
+
+        // Percent-encoded `%3Chttps://...%3E` is not a valid RFC 3986 `https:`
+        // URI (`Uri.parse` throws `FormatException` because `%` cannot start a
+        // scheme before `:`, while HTML user agents resolve `%3C...` as a
+        // scheme-less relative path against the base URL).
+        expect(
+          percentEncodeUrl('<https://cdn.example.com/a.png>'),
+          equals('%3Chttps://cdn.example.com/a.png%3E'),
+        );
+        expect(
+          () => Uri.parse('%3Chttps://cdn.example.com/a.png%3E'),
+          throwsFormatException,
+        );
+        expect(Uri.parse('%3C/cdn.example.com/a.png%3E').hasScheme, isFalse);
+        expect(
+          strictNoRel.isAllowed('<https://cdn.example.com/a.png>'),
+          isFalse,
+        );
+        expect(
+          strictNoRel.isAllowed('<<https://cdn.example.com/a.png>>'),
+          isFalse,
+        );
+        expect(strictNoRel.isAllowed('<mailto:ops@example.com>'), isFalse);
+
+        // Exact review bypass sequence: escaped Markdown link & image, reference
+        // definitions, and entity-encoded raw HTML attributes.
+        expect(
+          engine.renderToHtml(
+            r'[l](\<https://cdn.example.com/a.png\>)',
+            options: const MarkdownOptions(urlPolicy: strictNoRel),
+          ),
+          equals('<p><a>l</a></p>\n'),
+        );
+        expect(
+          engine.renderToHtml(
+            r'![i](\<https://cdn.example.com/a.png\>)',
+            options: const MarkdownOptions(urlPolicy: strictNoRel),
+          ),
+          equals('<p><img alt="i" /></p>\n'),
+        );
+        const String doubleAngleEscaped =
+            r'[l](<\<https://cdn.example.com/a.png\>>) '
+            r'![i](<\<https://cdn.example.com/a.png\>>)';
+        expect(
+          engine.renderToHtml(
+            doubleAngleEscaped,
+            options: const MarkdownOptions(urlPolicy: strictNoRel),
+          ),
+          equals('<p><a>l</a> <img alt="i" /></p>\n'),
+        );
+
+        const String refBypassMd =
+            '[r1]: \\<https://cdn.example.com/a.png\\>\n'
+            '[r2]: <\\<https://cdn.example.com/a.png\\>>\n\n'
+            '[l1][r1] ![i1][r1] [l2][r2] ![i2][r2]';
+        final MarkdownDocument refBypassDoc = engine.parse(
+          refBypassMd,
+          options: noRelOptions,
+        );
+        expect(
+          refBypassDoc.linkDefinitions['r1']!.destination,
+          equals('<https://cdn.example.com/a.png>'),
+        );
+        expect(
+          refBypassDoc.linkDefinitions['r2']!.destination,
+          equals('<https://cdn.example.com/a.png>'),
+        );
+        expect(
+          refBypassDoc.toHtml(),
+          equals(
+            '<p><a>l1</a> <img alt="i1" /> <a>l2</a> <img alt="i2" /></p>\n',
+          ),
+        );
+        expect(refBypassDoc.remoteImageAddresses, isEmpty);
+
+        expect(
+          sanitizeRawHtml(
+            '<a href="&lt;https://cdn.example.com/a.png&gt;">l</a>',
+            strictNoRel,
+          ),
+          equals('<a>l</a>'),
+        );
+        const String inlineRawBypass =
+            '<a href="&lt;https://cdn.example.com/a.png&gt;">l</a> '
+            '<img src="&lt;https://cdn.example.com/a.png&gt;" alt="i"> '
+            '<picture>'
+            '<source media="(prefers-color-scheme: dark)" srcset="&lt;https://cdn.example.com/dark.png&gt; 2x">'
+            '<img src="&lt;https://cdn.example.com/light.png&gt;" alt="p">'
+            '</picture>';
+        expect(
+          engine.renderToHtml(inlineRawBypass, options: noRelOptions),
+          equals(
+            '<p><a>l</a> <img alt="i" /> <picture><img alt="p"></picture></p>\n',
+          ),
+        );
+        const String blockRawBypass =
+            '<div>'
+            '<a href="&lt;https://cdn.example.com/a.png&gt;" ping="&lt;https://cdn.example.com/ping&gt;">l</a>'
+            '<img src="&lt;https://cdn.example.com/a.png&gt;" srcset="&lt;https://cdn.example.com/a.png&gt; 1x" alt="x">'
+            '</div>\n';
+        expect(
+          engine.renderToHtml(blockRawBypass, options: noRelOptions),
+          equals('<div><a>l</a><img alt="x"></div>\n'),
+        );
+
+        // With allowDriveLetterPaths: true and allowRelative: false, `<C:/...>`
+        // and `<C:\...>` must also be rejected rather than unwrapped.
+        const MarkdownUrlPolicy driveNoRel = MarkdownUrlPolicy.strict(
+          allowRelative: false,
+          allowDriveLetterPaths: true,
+        );
+        expect(driveNoRel.isAllowed('C:/Users/alice/diagram.png'), isTrue);
+        expect(driveNoRel.isAllowed('<C:/Users/alice/diagram.png>'), isFalse);
+        expect(driveNoRel.isAllowed(r'<C:\Users\alice\diagram.png>'), isFalse);
+        const String driveWrappedMd =
+            r'![i](\<C:/Users/alice/diagram.png\>) '
+            r'![b](\<C:\\Users\\alice\\diagram.png\>)';
+        expect(
+          engine.renderToHtml(
+            driveWrappedMd,
+            options: const MarkdownOptions(
+              urlPolicy: driveNoRel,
+              imageUrlPolicy: driveNoRel,
+            ),
+          ),
+          equals('<p><img alt="i" /> <img alt="b" /></p>\n'),
+        );
+      },
+    );
+
+    test(
+      'agrees with 0.2.1 on <...>-wrapped destinations across links, images, reference definitions, and raw HTML attributes',
+      () {
+        // Mutation: exclude c0 == 0x3C from the relative fast path, unwrap <...> in _isAllowedSlow, or diverge between validated and emitted values on links, images, reference definitions, or raw HTML attributes.
+        expect(
+          const MarkdownUrlPolicy.strict().isAllowed('<javascript:alert(1)>'),
+          isTrue,
+        );
+        expect(
+          const MarkdownUrlPolicy().isAllowed('<javascript:alert(1)>'),
+          isTrue,
+        );
+        expect(
+          const MarkdownUrlPolicy.strict().isAllowed(
+            '<//cdn.example.com/a.png>',
+          ),
+          isTrue,
+        );
+        expect(
+          const MarkdownUrlPolicy.strict().isAllowed(
+            '<C:/Users/alice/diagram.png>',
+          ),
+          isTrue,
+        );
+        expect(
+          const MarkdownUrlPolicy.strict(
+            allowFragments: false,
+          ).isAllowed('<#section-1>'),
+          isTrue,
+        );
+        expect(
+          engine.renderToHtml(
+            'See <img src="&lt;C:/Users/alice/diagram.png&gt;" alt="x">.',
+          ),
+          equals(
+            '<p>See <img src="%3CC:/Users/alice/diagram.png%3E" alt="x" />.</p>\n',
+          ),
+        );
+
+        const List<_ParityRow> innerTargets = <_ParityRow>[
+          _ParityRow('https', 'https://cdn.example.com/a.png'),
+          _ParityRow('javascript', 'javascript:alert(1)'),
+          _ParityRow('protocol-relative', '//cdn.example.com/a.png'),
+          _ParityRow('UNC', r'\\server\share\a.png'),
+          _ParityRow('C:/ drive', 'C:/Users/alice/diagram.png'),
+          _ParityRow(r'C:\ drive', r'C:\Users\alice\diagram.png'),
+          _ParityRow('fragment', '#section-1'),
+          _ParityRow('relative', './assets/a.png'),
+          _ParityRow('safe png data', 'data:image/png;base64,iVBORw0KGgo='),
+        ];
+
+        const List<_NamedOptions> optionMatrix = <_NamedOptions>[
+          _NamedOptions(
+            'strict + sanitizeHtml',
+            MarkdownOptions(sanitizeHtml: true),
+          ),
+          _NamedOptions(
+            'gfm blocklist + sanitizeHtml',
+            MarkdownOptions.gfm(sanitizeHtml: true),
+          ),
+          _NamedOptions(
+            'strict no-fragments + sanitizeHtml',
+            MarkdownOptions(
+              sanitizeHtml: true,
+              urlPolicy: MarkdownUrlPolicy.strict(allowFragments: false),
+            ),
+          ),
+          _NamedOptions(
+            'strict no-relative + sanitizeHtml',
+            MarkdownOptions(
+              sanitizeHtml: true,
+              urlPolicy: MarkdownUrlPolicy.strict(allowRelative: false),
+            ),
+          ),
+        ];
+
+        for (final _NamedOptions cfg in optionMatrix) {
+          final String cfgName = cfg.name;
+          final MarkdownOptions opts = cfg.options;
+          for (final _ParityRow row in innerTargets) {
+            final String escaped = _escapeBackslashesForMarkdown(row.url);
+            final String literalWrapped = '<${row.url}>';
+            final String htmlEncodedWrapped = _encodeHtmlAttr(literalWrapped);
+
+            // 1. CommonMark `<dest>` syntax: unwrapped by parser in inline and
+            // reference definitions; validated and emitted as `row.url`.
+            final String expectedUnwrappedHtml = _expected021LinkAndImageHtml(
+              opts,
+              row.url,
+            );
+            expect(
+              engine.renderToHtml(
+                '[l](<$escaped>) ![i](<$escaped>)',
+                options: opts,
+              ),
+              equals(expectedUnwrappedHtml),
+              reason: '$cfgName inline <dest> on ${row.label}',
+            );
+            expect(
+              engine.renderToHtml(
+                '[ref]: <$escaped>\n\n[l][ref] ![i][ref]',
+                options: opts,
+              ),
+              equals(expectedUnwrappedHtml),
+              reason: '$cfgName ref <dest> on ${row.label}',
+            );
+
+            // 2. Literal `<dest>` destination: stays wrapped in inline links,
+            // inline images, and reference definitions (both `\<dest\>` and
+            // `<\<dest\>>`); validated and emitted as `literalWrapped`.
+            final String expectedWrappedHtml = _expected021LinkAndImageHtml(
+              opts,
+              literalWrapped,
+            );
+            expect(
+              engine.renderToHtml(
+                r'[l](\<' + escaped + r'\>) ![i](\<' + escaped + r'\>)',
+                options: opts,
+              ),
+              equals(expectedWrappedHtml),
+              reason: '$cfgName inline \\<dest\\> on ${row.label}',
+            );
+            expect(
+              engine.renderToHtml(
+                r'[l](<\<' + escaped + r'\>>) ![i](<\<' + escaped + r'\>>)',
+                options: opts,
+              ),
+              equals(expectedWrappedHtml),
+              reason: '$cfgName inline <\\<dest\\>> on ${row.label}',
+            );
+            expect(
+              engine.renderToHtml(
+                '[ref]: \\<$escaped\\>\n\n[l][ref] ![i][ref]',
+                options: opts,
+              ),
+              equals(expectedWrappedHtml),
+              reason: '$cfgName ref \\<dest\\> on ${row.label}',
+            );
+            expect(
+              engine.renderToHtml(
+                '[ref]: <\\<$escaped\\>>\n\n[l][ref] ![i][ref]',
+                options: opts,
+              ),
+              equals(expectedWrappedHtml),
+              reason: '$cfgName ref <\\<dest\\>> on ${row.label}',
+            );
+
+            // 3. Raw HTML attributes (`<a>` and `<img>`) with entity-encoded
+            // `&lt;...&gt;` agree byte-for-byte with 0.2.1.
+            final String rawDiv =
+                '<div><a href="$htmlEncodedWrapped">l</a>'
+                '<img src="$htmlEncodedWrapped" alt="i"></div>\n';
+            expect(
+              engine.renderToHtml(rawDiv, options: opts),
+              equals(_expected021SanitizedDivHtml(opts, literalWrapped)),
+              reason: '$cfgName raw HTML <div> on ${row.label}',
+            );
           }
         }
       },
@@ -1089,57 +1492,74 @@ void main() {
 
   group('Shared normaliser & remote-image agreement', () {
     test(
-      'unwraps <...> identically across MarkdownUrlPolicy and isRemoteImageAddress',
+      'shares 0.2.1 control/whitespace normalisation without <...> unwrapping across MarkdownUrlPolicy and isRemoteImageAddress',
       () {
-        // Mutation: omit <...> unwrapping from MarkdownUrlPolicy._isAllowedSlow or omit c0 != 0x3C from the ASCII fast path.
+        // Mutation: unwrap <...> in isRemoteImageAddress or collectRemoteImagesInto, or drop control/whitespace/zero-width stripping.
         const MarkdownUrlPolicy defaultStrict = MarkdownUrlPolicy.strict();
-        expect(defaultStrict.isAllowed('<//cdn.example.com/a.png>'), isFalse);
-        expect(defaultStrict.isAllowed('<<//cdn.example.com/a.png>>'), isFalse);
-        expect(defaultStrict.isAllowed('<javascript:alert(1)>'), isFalse);
         expect(
-          defaultStrict.isAllowed(' < \tjavascript:alert(1)\n > '),
+          defaultStrict.isAllowed(' \u200Bjava\tscript:alert(1)\n '),
           isFalse,
         );
-
-        const MarkdownUrlPolicy noRelDrivePolicy = MarkdownUrlPolicy(
-          allowedSchemes: <String>{'https'},
-          allowRelative: false,
-          allowFragments: false,
-          allowDriveLetterPaths: true,
-        );
         expect(
-          noRelDrivePolicy.isAllowed('<https://cdn.example.com/a.png>'),
+          defaultStrict.isAllowed(' \u200Bht\ttps://cdn.example.com/a.png\n '),
           isTrue,
         );
         expect(
-          noRelDrivePolicy.isAllowed(r'<C:\Workspace\Docs\a.png>'),
+          isRemoteImageAddress(' \u200Bht\ttps://cdn.example.com/a.png\n '),
           isTrue,
         );
-        expect(noRelDrivePolicy.isAllowed('<c:/workspace/docs/a.png>'), isTrue);
 
-        final MarkdownDocument protoDoc = engine.parse(
-          'See <img src="&lt;//cdn.example.com/a.png&gt;" alt="x">.',
-        );
-        final ParagraphNode protoPara = protoDoc.blocks.single as ParagraphNode;
-        final ImageNode protoImg = protoPara.children[1] as ImageNode;
-        expect(protoImg.destination, isEmpty);
-        expect(isRemoteImageAddress(protoImg.destination), isFalse);
-        expect(protoDoc.remoteImageAddresses, isEmpty);
+        // Literal `<...>` and `<<...>>` wrappers stay scheme-less relative
+        // paths across both MarkdownUrlPolicy and isRemoteImageAddress.
+        for (final String wrapped in <String>[
+          '<https://cdn.example.com/a.png>',
+          '<<https://cdn.example.com/a.png>>',
+          '<//cdn.example.com/a.png>',
+          '<<//cdn.example.com/a.png>>',
+          r'<\\server\share\a.png>',
+          '<javascript:alert(1)>',
+          ' < \tjavascript:alert(1)\n > ',
+          '< https://evil.example/b.png >',
+        ]) {
+          expect(defaultStrict.isAllowed(wrapped), isTrue, reason: wrapped);
+          expect(
+            const MarkdownUrlPolicy.strict(
+              allowRelative: false,
+            ).isAllowed(wrapped),
+            isFalse,
+            reason: wrapped,
+          );
+          expect(isRemoteImageAddress(wrapped), isFalse, reason: wrapped);
+        }
 
-        final MarkdownDocument jsDoc = engine.parse(
-          'See <img src="&lt;javascript:alert(1)&gt;" alt="x">.',
+        // CommonMark `<...>` syntax unwraps at parse time (remote), whereas
+        // literal `\<...\>` and `&lt;...&gt;` remain wrapped (local relative).
+        const String mixedSource =
+            '![cm](<https://cdn.example.com/cm.png>) '
+            r'![esc](\<https://cdn.example.com/esc.png\>) '
+            '<img src="&lt;https://cdn.example.com/html.png&gt;" alt="x">';
+        final MarkdownDocument mDoc = engine.parse(mixedSource);
+        final ParagraphNode mPara = mDoc.blocks.single as ParagraphNode;
+        final List<ImageNode> mixedImgs = _inlinesOf<ImageNode>(mPara);
+        expect(
+          mixedImgs.map((ImageNode n) => n.destination).toList(),
+          equals(<String>[
+            'https://cdn.example.com/cm.png',
+            '<https://cdn.example.com/esc.png>',
+            '<https://cdn.example.com/html.png>',
+          ]),
         );
-        final ParagraphNode jsPara = jsDoc.blocks.single as ParagraphNode;
-        final ImageNode jsImg = jsPara.children[1] as ImageNode;
-        expect(jsImg.destination, isEmpty);
-        expect(jsDoc.remoteImageAddresses, isEmpty);
+        expect(
+          mDoc.remoteImageAddresses,
+          equals(<String>['https://cdn.example.com/cm.png']),
+        );
       },
     );
 
     test(
       'agrees between MarkdownUrlPolicy, isRemoteImageAddress, and MarkdownDocument.remoteImageAddresses across schemes, Windows forms, and <...>-wrapped forms',
       () {
-        // Mutation: normalise <...> differently between MarkdownUrlPolicy and isRemoteImageAddress, keep http/https///-only matching in ast_walkers.dart, or misclassify C:/, C:\, or x://host.
+        // Mutation: unwrap <...> in isRemoteImageAddress or collectRemoteImagesInto, keep http/https///-only matching in ast_walkers.dart, or misclassify C:/, C:\, or x://host.
         const List<_RemoteCase> cases = <_RemoteCase>[
           _RemoteCase(
             'https URL',
@@ -1210,39 +1630,44 @@ void main() {
             expected: true,
           ),
           _RemoteCase(
+            'whitespace-obfuscated http',
+            ' \tht\ntp://cdn.example.com/img.png ',
+            expected: true,
+          ),
+          _RemoteCase(
             'angle-bracketed https',
             '<https://cdn.example.com/img.png>',
-            expected: true,
+            expected: false,
           ),
           _RemoteCase(
             'double-angle-bracketed https',
             '<<https://cdn.example.com/img.png>>',
-            expected: true,
+            expected: false,
           ),
           _RemoteCase(
             'angle-bracketed protocol-relative //',
             '<//cdn.example.com/img.png>',
-            expected: true,
+            expected: false,
           ),
           _RemoteCase(
             'angle-bracketed UNC',
             r'<\\server\share\img.png>',
-            expected: true,
+            expected: false,
           ),
           _RemoteCase(
             'angle-bracketed javascript',
             '<javascript:alert(1)>',
-            expected: true,
+            expected: false,
           ),
           _RemoteCase(
             'angle-bracketed x://host',
             '<x://cdn.example.com/img.png>',
-            expected: true,
+            expected: false,
           ),
           _RemoteCase(
-            'whitespace-obfuscated http',
-            ' \tht\ntp://cdn.example.com/img.png ',
-            expected: true,
+            'spaced angle-bracketed https',
+            '< https://evil.example/img.png >',
+            expected: false,
           ),
           _RemoteCase(
             'base64 data URI',
@@ -1307,9 +1732,19 @@ void main() {
         for (final _RemoteCase row in cases) {
           final bool predicateResult = isRemoteImageAddress(row.address);
           expect(
+            predicateResult,
+            equals(row.expected),
+            reason: 'Unexpected verdict on ${row.label}',
+          );
+          expect(
             isRemoteImageAddress('<${row.address}>'),
-            equals(predicateResult),
-            reason: 'isRemoteImageAddress wrapping invariance on ${row.label}',
+            isFalse,
+            reason: 'isRemoteImageAddress single-wrapped on ${row.label}',
+          );
+          expect(
+            isRemoteImageAddress('<<${row.address}>>'),
+            isFalse,
+            reason: 'isRemoteImageAddress double-wrapped on ${row.label}',
           );
 
           final String encoded = _encodeHtmlAttr(row.address);
@@ -1326,10 +1761,16 @@ void main() {
             equals(predicateResult),
             reason: 'Unsanitized collector mismatch on ${row.label}',
           );
+
+          final String wrappedEncoded = _encodeHtmlAttr('<${row.address}>');
+          final MarkdownDocument wrappedRawDoc = engine.parse(
+            'See <img src="$wrappedEncoded" alt="x">.',
+            options: const MarkdownOptions(sanitizeUrls: false),
+          );
           expect(
-            predicateResult,
-            equals(row.expected),
-            reason: 'Unexpected verdict on ${row.label}',
+            wrappedRawDoc.remoteImageAddresses,
+            isEmpty,
+            reason: 'Unsanitized collector wrapped mismatch on ${row.label}',
           );
 
           for (final _NamedOptions cfg in configs) {
@@ -1338,8 +1779,8 @@ void main() {
             final MarkdownUrlPolicy imgPolicy = opts.effectiveImageUrlPolicy;
             expect(
               imgPolicy.isAllowed('<${row.address}>'),
-              equals(imgPolicy.isAllowed(row.address)),
-              reason: '$cfgName policy wrapping invariance on ${row.label}',
+              equals(_isAllowed021(imgPolicy, '<${row.address}>')),
+              reason: '$cfgName policy <...>-wrapped parity on ${row.label}',
             );
 
             final MarkdownDocument sanDoc = engine.parse(
@@ -1358,6 +1799,16 @@ void main() {
               sanDoc.remoteImageAddresses.isNotEmpty,
               equals(imgPolicy.isAllowed(row.address) && predicateResult),
               reason: '$cfgName collector vs policy&&predicate on ${row.label}',
+            );
+
+            final MarkdownDocument wrappedSanDoc = engine.parse(
+              'See <img src="$wrappedEncoded" alt="x">.',
+              options: opts,
+            );
+            expect(
+              wrappedSanDoc.remoteImageAddresses,
+              isEmpty,
+              reason: '$cfgName collector wrapped mismatch on ${row.label}',
             );
           }
         }

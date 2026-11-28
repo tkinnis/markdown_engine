@@ -151,7 +151,6 @@ final class MarkdownUrlPolicy {
       } else if (c0 > 0x20 &&
           c0 < 0x7F &&
           c0 != 0x5C &&
-          c0 != 0x3C &&
           allowRelative &&
           allowedHosts == null &&
           !(c0 == 0x2F && rawLen > 1 && url.codeUnitAt(1) == 0x2F)) {
@@ -174,7 +173,7 @@ final class MarkdownUrlPolicy {
 
   @pragma('vm:never-inline')
   bool _isAllowedSlow(String url) {
-    final String cleaned = normalizeUrlDestinationForCheck(url);
+    final String cleaned = stripControlAndWhitespaceForUrl(url);
     final int len = cleaned.length;
     if (len == 0) {
       return allowRelative;
@@ -369,33 +368,18 @@ final class MarkdownUrlPolicy {
   );
 }
 
-/// Normalizes [destination] by stripping control, whitespace, and invisible
-/// zero-width characters and unwrapping optional outer `<...>` angle brackets.
-String normalizeUrlDestinationForCheck(String destination) {
-  final String stripped = stripControlAndWhitespaceForUrl(destination);
-  int start = 0;
-  int end = stripped.length;
-  while (end - start >= 2 &&
-      stripped.codeUnitAt(start) == 0x3C &&
-      stripped.codeUnitAt(end - 1) == 0x3E) {
-    start++;
-    end--;
-  }
-  return start == 0 ? stripped : stripped.substring(start, end);
-}
-
 /// Returns whether [address] targets a remote or external URI destination
 /// rather than an inline `data:` resource, `#fragment`, relative path, or
 /// local Windows drive-letter path (`C:/...` or `C:\...` with a single
 /// separator after `:`).
 ///
-/// Unwraps optional `<...>` angle brackets and strips ASCII/Unicode control,
-/// whitespace, and zero-width obfuscation characters before inspecting
-/// authority prefixes (`//`, `\\`, `/\`, `\/`) and RFC 3986 URI schemes
-/// (`http:`, `https:`, `ftp:`, `smb:`, `file:`, single-letter authority URIs
-/// such as `x://host`, and other non-`data:` schemes).
+/// Strips ASCII/Unicode control, whitespace, and zero-width obfuscation
+/// characters using the same normalisation as [MarkdownUrlPolicy] before
+/// inspecting authority prefixes (`//`, `\\`, `/\`, `\/`) and RFC 3986 URI
+/// schemes (`http:`, `https:`, `ftp:`, `smb:`, `file:`, single-letter
+/// authority URIs such as `x://host`, and other non-`data:` schemes).
 bool isRemoteImageAddress(String address) {
-  final String normalized = normalizeUrlDestinationForCheck(address);
+  final String normalized = stripControlAndWhitespaceForUrl(address);
   if (normalized.isEmpty || normalized.codeUnitAt(0) == 0x23) {
     return false;
   }

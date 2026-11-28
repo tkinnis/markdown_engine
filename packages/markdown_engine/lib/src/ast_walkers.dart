@@ -768,7 +768,7 @@ void collectRemoteImagesInto(
     if (url.isEmpty) {
       return;
     }
-    final String cleaned = normalizeUrlDestinationForCheck(url);
+    final String cleaned = stripControlAndWhitespaceForUrl(url);
     if (!isRemoteImageAddress(cleaned)) {
       return;
     }

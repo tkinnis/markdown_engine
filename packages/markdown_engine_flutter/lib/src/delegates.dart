@@ -265,16 +265,15 @@ final class MarkdownBuilderDelegates {
   /// Normalizes [destination] by unwrapping optional angle brackets (`<...>`)
   /// and stripping control, whitespace, and invisible zero-width characters.
   static String normalizeUrlDestination(String destination) {
-    final String stripped = _stripControlAndWhitespaceForUrl(destination);
-    int start = 0;
-    int end = stripped.length;
-    while (end - start >= 2 &&
-        stripped.codeUnitAt(start) == 0x3C &&
-        stripped.codeUnitAt(end - 1) == 0x3E) {
-      start++;
-      end--;
+    String working = _stripControlAndWhitespaceForUrl(destination);
+    if (working.length >= 2 &&
+        working.codeUnitAt(0) == 0x3C &&
+        working.codeUnitAt(working.length - 1) == 0x3E) {
+      working = _stripControlAndWhitespaceForUrl(
+        working.substring(1, working.length - 1),
+      );
     }
-    return start == 0 ? stripped : stripped.substring(start, end);
+    return working;
   }
 
   /// Returns whether [destination] points to a remote or external URI address
@@ -321,6 +320,11 @@ final class MarkdownBuilderDelegates {
     urlPolicy,
   );
 }
+
+/// Strips ASCII/Unicode control, whitespace, and invisible zero-width
+/// characters from [input] without unwrapping `<...>` angle brackets.
+String stripUrlControlAndWhitespace(String input) =>
+    _stripControlAndWhitespaceForUrl(input);
 
 String _stripControlAndWhitespaceForUrl(String input) {
   StringBuffer? out;

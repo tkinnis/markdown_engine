@@ -791,7 +791,7 @@ Logo: <picture><source media="(prefers-color-scheme: dark)" srcset="https://exam
     );
 
     testWidgets(
-      'normalizes obfuscated, bracketed, protocol-relative, ftp, smb, and file image URLs before imageBuilder',
+      'normalizes obfuscated, protocol-relative, ftp, smb, and file image URLs before imageBuilder',
       (WidgetTester tester) async {
         expect(
           MarkdownBuilderDelegates.isRemoteImageUrl(
@@ -801,9 +801,21 @@ Logo: <picture><source media="(prefers-color-scheme: dark)" srcset="https://exam
         );
         expect(
           MarkdownBuilderDelegates.isRemoteImageUrl(
-            '< https://evil.example/b.png >',
+            ' \u200Bhttps://evil.example/b.png\n ',
           ),
           isTrue,
+        );
+        expect(
+          MarkdownBuilderDelegates.isRemoteImageUrl(
+            '< https://evil.example/b.png >',
+          ),
+          isFalse,
+        );
+        expect(
+          MarkdownBuilderDelegates.normalizeUrlDestination(
+            '< https://evil.example/b.png >',
+          ),
+          'https://evil.example/b.png',
         );
         expect(
           MarkdownBuilderDelegates.isRemoteImageUrl('//evil.example/c.png'),

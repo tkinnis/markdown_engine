@@ -1939,9 +1939,7 @@ Widget buildMarkdownImageWidget({
   required bool remoteImagesApproved,
   VoidCallback? onRequestLoadRemoteImages,
 }) {
-  final String destination = MarkdownBuilderDelegates.normalizeUrlDestination(
-    node.destination,
-  );
+  final String destination = stripUrlControlAndWhitespace(node.destination);
   if (destination.isEmpty || !urlPolicy.isAllowed(destination)) {
     return _ImagePlaceholderCard(
       theme: theme,
