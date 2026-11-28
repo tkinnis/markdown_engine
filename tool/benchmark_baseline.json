@@ -191,6 +191,26 @@
       "rssMb": 59.06,
       "rssDeltaKb": 0.0,
       "maxRssMb": 64.06
+    },
+    {
+      "id": "incremental_top_paragraph_edit",
+      "description": "Single-paragraph top-of-document edit in the 4996-line document shifting trailing blocks via shiftSpan with preserved contentIdentity (1457/1458 blocks reused)",
+      "unit": "us",
+      "payloadBytes": 172979,
+      "lineCount": 4996,
+      "warmupSamples": 4,
+      "samples": 25,
+      "batchIterations": 25,
+      "unitDivisor": 1,
+      "meanUs": 22.32,
+      "medianUs": 21.84,
+      "p95Us": 25.47,
+      "minUs": 20.92,
+      "maxUs": 25.84,
+      "throughputMbPerSec": 7553.37,
+      "rssMb": 57.3,
+      "rssDeltaKb": 512.0,
+      "maxRssMb": 59.8
     }
   ],
   "incremental": {
