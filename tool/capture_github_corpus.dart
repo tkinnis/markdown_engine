@@ -4,6 +4,7 @@ import 'dart:io';
 import 'src/cli_args.dart';
 import 'src/github_corpus.dart';
 import 'src/github_corpus_capture.dart';
+import 'verify_spec.dart';
 
 void main(List<String> args) {
   if (args.contains('--help') || args.contains('-h')) {
@@ -43,6 +44,17 @@ void main(List<String> args) {
     updateReference: updateReference,
     dryRun: dryRun,
   );
+
+  final File coverageDoc = File('doc/COVERAGE.md');
+  if (!dryRun &&
+      updateReference &&
+      report.capturedNow > 0 &&
+      manifestPath == defaultGithubManifestPath &&
+      coverageDoc.existsSync()) {
+    coverageDoc.writeAsStringSync(
+      computeCoverageMarkdown(manifestPath: manifestPath),
+    );
+  }
 
   if (jsonOutput) {
     stdout.writeln(

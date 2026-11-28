@@ -42,8 +42,9 @@ dart analyze --fatal-infos
 dart run tool/check_versions.dart
 dart run tool/check_versions.dart --tag "vX.Y.Z"
 dart run tool/check_api_diff.dart
-dart run tool/sync_reference.dart --verify
+dart run tool/sync_reference.dart --verify --require-github-captured
 dart run tool/verify_spec.dart --strict
+dart run tool/verify_spec.dart --github
 dart run tool/benchmark_suite.dart --check-regressions
 ```
 

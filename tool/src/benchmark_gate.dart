@@ -24,17 +24,19 @@ final class RelativeBenchmarkCheck {
   /// Recorded baseline median (`p50`) latency in microseconds.
   final double baselineMedianUs;
 
-  /// Maximum allowed median (`baselineMedianUs * (1 + tolerance)`).
+  /// Exact relative ceiling (`baselineMedianUs * (1 + tolerance)`), never
+  /// rounded to a fixed microsecond step before comparison.
   final double maxAllowedMedianUs;
 
   /// Signed relative change `(measured - baseline) / baseline`.
   final double deltaRatio;
 
-  /// Whether [measuredMedianUs] stayed at or below [maxAllowedMedianUs].
+  /// Whether [deltaRatio] stayed at or below the relative tolerance.
   final bool withinTolerance;
 
-  /// Whether a breach is informational (`true` on CI or mismatched hardware)
-  /// rather than failing the gate (`false` on the matching idle reference host).
+  /// Whether a breach is informational (`true` on CI, mismatched hardware, or
+  /// non-idle hosts) rather than failing the gate (`false` on the idle
+  /// reference host).
   final bool reportOnly;
 
   /// Whether this check passes the regression gate.
@@ -45,7 +47,7 @@ final class RelativeBenchmarkCheck {
     'id': id,
     'measuredMedianUs': measuredMedianUs,
     'baselineMedianUs': baselineMedianUs,
-    'maxAllowedMedianUs': maxAllowedMedianUs,
+    'maxAllowedMedianUs': _round4(maxAllowedMedianUs),
     'deltaPercent': _round2(deltaRatio * 100.0),
     'withinTolerance': withinTolerance,
     'reportOnly': reportOnly,
@@ -59,10 +61,12 @@ final class RelativeBenchmarkGateReport {
   const RelativeBenchmarkGateReport({
     required this.tolerance,
     required this.hostMatchesBaseline,
+    required this.hostIsIdle,
     required this.isCiEnvironment,
     required this.reportOnly,
     required this.checks,
     required this.unbaselinedIds,
+    this.loadAvg1m,
   });
 
   /// Configured relative tolerance fraction (for example `0.15` for `+15%`).
@@ -70,6 +74,12 @@ final class RelativeBenchmarkGateReport {
 
   /// Whether CPU brand, architecture, OS, and execution mode match baseline.
   final bool hostMatchesBaseline;
+
+  /// Whether the host 1-minute load average indicates an idle machine.
+  final bool hostIsIdle;
+
+  /// Measured 1-minute OS load average when available.
+  final double? loadAvg1m;
 
   /// Whether `CI` or `GITHUB_ACTIONS` environment variables indicate a shared runner.
   final bool isCiEnvironment;
@@ -84,13 +94,18 @@ final class RelativeBenchmarkGateReport {
   /// in `tool/benchmark_baseline.json`.
   final List<String> unbaselinedIds;
 
-  /// Whether all enforced relative checks passed.
-  bool get passed => checks.every((RelativeBenchmarkCheck c) => c.passed);
+  /// Whether all enforced relative checks passed and (when enforced) every
+  /// measured workload has a recorded baseline entry.
+  bool get passed =>
+      checks.every((RelativeBenchmarkCheck c) => c.passed) &&
+      (reportOnly || unbaselinedIds.isEmpty);
 
   /// Serializes this report to JSON.
   Map<String, Object?> toJson() => <String, Object?>{
     'tolerance': tolerance,
     'hostMatchesBaseline': hostMatchesBaseline,
+    'hostIsIdle': hostIsIdle,
+    if (loadAvg1m != null) 'loadAvg1m': _round2(loadAvg1m!),
     'isCiEnvironment': isCiEnvironment,
     'reportOnly': reportOnly,
     'passed': passed,
@@ -100,7 +115,7 @@ final class RelativeBenchmarkGateReport {
 }
 
 /// Evaluates measured benchmark medians (`id -> medianUs`) against a decoded
-/// `tool/benchmark_baseline.json` payload.
+/// `tool/benchmark_baseline.json` payload using strictly relative ratios.
 RelativeBenchmarkGateReport evaluateRelativeBaselineChecks({
   required Map<String, double> measuredMediansUs,
   required Map<String, Object?> baselineJson,
@@ -108,6 +123,8 @@ RelativeBenchmarkGateReport evaluateRelativeBaselineChecks({
   required String currentArch,
   required String currentOs,
   required String currentExecutionMode,
+  bool currentHostIsIdle = true,
+  double? currentLoadAvg1m,
   Map<String, String> environment = const <String, String>{},
   double tolerance = defaultRelativeBenchmarkTolerance,
   bool enforceRelative = false,
@@ -127,7 +144,8 @@ RelativeBenchmarkGateReport evaluateRelativeBaselineChecks({
       _isTruthyEnv(environment['GITHUB_ACTIONS']);
 
   final bool reportOnly =
-      forceReportOnly || (!enforceRelative && (isCi || !hostMatches));
+      forceReportOnly ||
+      (!enforceRelative && (isCi || !hostMatches || !currentHostIsIdle));
 
   final Map<String, double> baselineMedians = <String, double>{};
   final List<Object?> rawBenchmarks =
@@ -152,9 +170,9 @@ RelativeBenchmarkGateReport evaluateRelativeBaselineChecks({
       unbaselined.add(entry.key);
       continue;
     }
-    final double maxAllowed = _round2(baseMedian * (1.0 + tolerance));
+    final double maxAllowed = baseMedian * (1.0 + tolerance);
     final double deltaRatio = (entry.value - baseMedian) / baseMedian;
-    final bool withinTolerance = entry.value <= maxAllowed;
+    final bool withinTolerance = deltaRatio <= tolerance + 1e-9;
     checks.add(
       RelativeBenchmarkCheck(
         id: entry.key,
@@ -171,6 +189,8 @@ RelativeBenchmarkGateReport evaluateRelativeBaselineChecks({
   return RelativeBenchmarkGateReport(
     tolerance: tolerance,
     hostMatchesBaseline: hostMatches,
+    hostIsIdle: currentHostIsIdle,
+    loadAvg1m: currentLoadAvg1m,
     isCiEnvironment: isCi,
     reportOnly: reportOnly,
     checks: checks,
@@ -187,3 +207,5 @@ bool _isTruthyEnv(String? value) {
 }
 
 double _round2(double value) => (value * 100.0).roundToDouble() / 100.0;
+
+double _round4(double value) => (value * 10000.0).roundToDouble() / 10000.0;

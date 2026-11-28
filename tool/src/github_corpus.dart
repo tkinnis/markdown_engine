@@ -25,7 +25,9 @@ final class GithubCorpusFixture {
     required this.description,
     this.previewDecision,
     this.recordedException,
+    this.expectedEngineHtml,
     this.capturedAt,
+    this.capturedMode,
     this.inputSha256,
     this.expectedSha256,
   });
@@ -46,7 +48,9 @@ final class GithubCorpusFixture {
       description: json['description'] as String,
       previewDecision: json['previewDecision'] as String?,
       recordedException: json['recordedException'] as String?,
+      expectedEngineHtml: json['expectedEngineHtml'] as String?,
       capturedAt: json['capturedAt'] as String?,
+      capturedMode: json['capturedMode'] as String?,
       inputSha256: json['inputSha256'] as String?,
       expectedSha256: json['expectedSha256'] as String?,
     );
@@ -85,8 +89,14 @@ final class GithubCorpusFixture {
   /// Documented intentional divergence from GitHub's HTML output, if any.
   final String? recordedException;
 
+  /// Expected HTML rendered by `MarkdownEngine` when [recordedException] is set.
+  final String? expectedEngineHtml;
+
   /// ISO-8601 UTC date (`YYYY-MM-DD`) when [expectedPath] was captured.
   final String? capturedAt;
+
+  /// API mode (`markdown` or `gfm`) passed when [expectedPath] was captured.
+  final String? capturedMode;
 
   /// Lowercase SHA-256 digest of [inputPath] at capture time.
   final String? inputSha256;
@@ -96,23 +106,33 @@ final class GithubCorpusFixture {
 
   /// Returns a copy of this fixture with updated capture metadata.
   GithubCorpusFixture copyWith({
+    String? mode,
+    String? targetCard,
+    List<String>? differenceIds,
+    String? description,
+    String? previewDecision,
+    String? recordedException,
+    String? expectedEngineHtml,
     String? capturedAt,
+    String? capturedMode,
     String? inputSha256,
     String? expectedSha256,
   }) {
     return GithubCorpusFixture(
       id: id,
-      mode: mode,
+      mode: mode ?? this.mode,
       authority: authority,
       section: section,
-      targetCard: targetCard,
+      targetCard: targetCard ?? this.targetCard,
       inputPath: inputPath,
       expectedPath: expectedPath,
-      differenceIds: differenceIds,
-      description: description,
-      previewDecision: previewDecision,
-      recordedException: recordedException,
+      differenceIds: differenceIds ?? this.differenceIds,
+      description: description ?? this.description,
+      previewDecision: previewDecision ?? this.previewDecision,
+      recordedException: recordedException ?? this.recordedException,
+      expectedEngineHtml: expectedEngineHtml ?? this.expectedEngineHtml,
       capturedAt: capturedAt ?? this.capturedAt,
+      capturedMode: capturedMode ?? this.capturedMode,
       inputSha256: inputSha256 ?? this.inputSha256,
       expectedSha256: expectedSha256 ?? this.expectedSha256,
     );
@@ -126,6 +146,7 @@ final class GithubCorpusFixture {
       'authority': authority,
       if (previewDecision != null) 'previewDecision': previewDecision,
       if (recordedException != null) 'recordedException': recordedException,
+      if (expectedEngineHtml != null) 'expectedEngineHtml': expectedEngineHtml,
       'section': section,
       'targetCard': targetCard,
       'inputPath': inputPath,
@@ -133,6 +154,7 @@ final class GithubCorpusFixture {
       'differenceIds': differenceIds,
       'description': description,
       if (capturedAt != null) 'capturedAt': capturedAt,
+      if (capturedMode != null) 'capturedMode': capturedMode,
       if (inputSha256 != null) 'inputSha256': inputSha256,
       if (expectedSha256 != null) 'expectedSha256': expectedSha256,
     };
@@ -262,25 +284,65 @@ void saveGithubCorpusManifest(
   File(manifestPath).writeAsStringSync('$encoded\n');
 }
 
+/// Extracts all GitHub corpus rows under [githubReferenceHeading] from
+/// [referenceContent].
+List<GithubReferenceRow> extractAllGithubReferenceRows(
+  String referenceContent,
+) {
+  final String? section = _extractGithubReferenceSectionSlice(referenceContent);
+  if (section == null) {
+    return const <GithubReferenceRow>[];
+  }
+  final RegExp rowPattern = RegExp(
+    r'^\|\s*`([^`\n|]+)`\s*\|\s*`([^`\n|]+)`\s*\|\s*`([^`\n|]+)`\s*\|\s*`([^`\n|]+)`\s*\|\s*`([^`\n|]+)`\s*\|',
+    multiLine: true,
+  );
+  final List<GithubReferenceRow> rows = <GithubReferenceRow>[];
+  for (final RegExpMatch match in rowPattern.allMatches(section)) {
+    rows.add(
+      GithubReferenceRow(
+        id: match.group(1)!.trim(),
+        mode: match.group(2)!.trim(),
+        authority: match.group(3)!.trim(),
+        capturedAt: match.group(4)!.trim(),
+        expectedSha256: match.group(5)!.trim().toLowerCase(),
+      ),
+    );
+  }
+  return rows;
+}
+
 /// Extracts a GitHub corpus row for [fixtureId] from [referenceContent].
 GithubReferenceRow? extractGithubReferenceRow(
   String referenceContent,
   String fixtureId,
 ) {
-  final RegExp rowPattern = RegExp(
-    '^\\|\\s*`${RegExp.escape(fixtureId)}`\\s*\\|\\s*`([^`\\n|]+)`\\s*\\|\\s*`([^`\\n|]+)`\\s*\\|\\s*`([^`\\n|]+)`\\s*\\|\\s*`([^`\\n|]+)`\\s*\\|',
-    multiLine: true,
-  );
-  final RegExpMatch? match = rowPattern.firstMatch(referenceContent);
-  if (match == null) {
+  for (final GithubReferenceRow row in extractAllGithubReferenceRows(
+    referenceContent,
+  )) {
+    if (row.id == fixtureId) {
+      return row;
+    }
+  }
+  return null;
+}
+
+String? _extractGithubReferenceSectionSlice(String referenceContent) {
+  final int headingIndex = referenceContent.indexOf(githubReferenceHeading);
+  if (headingIndex == -1) {
     return null;
   }
-  return GithubReferenceRow(
-    id: fixtureId,
-    mode: match.group(1)!.trim(),
-    authority: match.group(2)!.trim(),
-    capturedAt: match.group(3)!.trim(),
-    expectedSha256: match.group(4)!.trim().toLowerCase(),
+  final int afterHeading = headingIndex + githubReferenceHeading.length;
+  final RegExp nextBoundary = RegExp(r'\n---\n|\n## ', multiLine: true);
+  final RegExpMatch? boundaryMatch = nextBoundary.firstMatch(
+    referenceContent.substring(afterHeading),
+  );
+  if (boundaryMatch == null) {
+    return referenceContent.substring(headingIndex);
+  }
+  return referenceContent.substring(
+    headingIndex,
+    afterHeading + boundaryMatch.start,
   );
 }
 
@@ -296,7 +358,7 @@ String renderGithubReferenceSection(GithubCorpusManifest manifest) {
     ..writeln(githubReferenceHeading)
     ..writeln()
     ..writeln(
-      '`tool/capture_github_corpus.dart` records verbatim HTML from `gh api markdown` (`X-GitHub-Api-Version: 2022-11-28`) across `${manifest.fixtures.length}` fixtures (`$capturedCount` captured, `${manifest.fixtures.length - capturedCount}` pending), and `tool/sync_reference.dart --verify` validates every captured digest below:',
+      '`tool/capture_github_corpus.dart` records verbatim HTML from `gh api markdown` (`X-GitHub-Api-Version: 2022-11-28`) across `${manifest.fixtures.length}` fixtures (`$capturedCount` captured, `${manifest.fixtures.length - capturedCount}` pending), and `tool/sync_reference.dart --verify --require-github-captured` validates every captured digest below:',
     )
     ..writeln()
     ..writeln(
@@ -313,8 +375,9 @@ String renderGithubReferenceSection(GithubCorpusManifest manifest) {
         (fixture.expectedSha256 != null && fixture.expectedSha256!.isNotEmpty)
         ? fixture.expectedSha256!.toLowerCase()
         : 'pending';
+    final String recordedMode = fixture.capturedMode ?? fixture.mode;
     out.writeln(
-      '| `${fixture.id}` | `${fixture.mode}` | `${fixture.authority}` | `$date` | `$sha` |',
+      '| `${fixture.id}` | `$recordedMode` | `${fixture.authority}` | `$date` | `$sha` |',
     );
   }
   return out.toString().trimRight();
@@ -326,32 +389,42 @@ String updateReferenceMarkdownGithubSection(
   String referenceContent,
   GithubCorpusManifest manifest,
 ) {
+  final String updated = referenceContent.replaceAllMapped(
+    RegExp(
+      r'(\|\s*\*\*GitHub Renderer\*\*\s*\|\s*`corpus/github/`\s*\|\s*)`\d+`(\s+recorded GitHub)',
+    ),
+    (Match m) => '${m.group(1)!}`${manifest.fixtures.length}`${m.group(2)!}',
+  );
+
   final String renderedSection = renderGithubReferenceSection(manifest);
-  final int headingIndex = referenceContent.indexOf(githubReferenceHeading);
+  final int headingIndex = updated.indexOf(githubReferenceHeading);
   if (headingIndex == -1) {
-    final String trimmed = referenceContent.trimRight();
+    final String trimmed = updated.trimRight();
     return '$trimmed\n\n---\n\n$renderedSection\n';
   }
 
   final int afterHeading = headingIndex + githubReferenceHeading.length;
   final RegExp nextBoundary = RegExp(r'\n---\n|\n## ', multiLine: true);
   final RegExpMatch? boundaryMatch = nextBoundary.firstMatch(
-    referenceContent.substring(afterHeading),
+    updated.substring(afterHeading),
   );
   if (boundaryMatch == null) {
-    final String prefix = referenceContent.substring(0, headingIndex);
+    final String prefix = updated.substring(0, headingIndex);
     return '$prefix$renderedSection\n';
   }
 
   final int boundaryOffset = afterHeading + boundaryMatch.start;
-  final String prefix = referenceContent.substring(0, headingIndex);
-  final String suffix = referenceContent.substring(boundaryOffset);
+  final String prefix = updated.substring(0, headingIndex);
+  final String suffix = updated.substring(boundaryOffset);
   return '$prefix$renderedSection$suffix';
 }
 
 /// Resolves a workspace-relative [relativePath] under [workspaceRoot].
 String resolveWorkspacePath(String workspaceRoot, String relativePath) {
-  if (workspaceRoot == '.' || workspaceRoot.isEmpty) {
+  if (relativePath.startsWith('/') ||
+      RegExp(r'^[a-zA-Z]:[/\\]').hasMatch(relativePath) ||
+      workspaceRoot == '.' ||
+      workspaceRoot.isEmpty) {
     return relativePath;
   }
   if (workspaceRoot.endsWith('/')) {
@@ -361,7 +434,7 @@ String resolveWorkspacePath(String workspaceRoot, String relativePath) {
 }
 
 /// Verifies `corpus/github/manifest.json`, input files, captured expected HTML
-/// files, and `REFERENCE.md` table rows.
+/// files, and `REFERENCE.md` table rows and summary counts.
 GithubCorpusIntegrityResult verifyGithubCorpusIntegrity({
   required String manifestPath,
   required String referenceText,
@@ -391,6 +464,19 @@ GithubCorpusIntegrityResult verifyGithubCorpusIntegrity({
     );
   }
 
+  final List<GithubReferenceRow> allRows = extractAllGithubReferenceRows(
+    referenceText,
+  );
+  final Map<String, GithubReferenceRow> rowsById =
+      <String, GithubReferenceRow>{};
+  for (final GithubReferenceRow r in allRows) {
+    if (rowsById.containsKey(r.id)) {
+      errors.add('Duplicate GitHub corpus row `${r.id}` in REFERENCE.md.');
+    } else {
+      rowsById[r.id] = r;
+    }
+  }
+
   final Set<String> seenIds = <String>{};
   final RegExp datePattern = RegExp(r'^\d{4}-\d{2}-\d{2}$');
   final RegExp shaPattern = RegExp(r'^[0-9a-f]{64}$');
@@ -413,30 +499,38 @@ GithubCorpusIntegrityResult verifyGithubCorpusIntegrity({
         '(expected `github` or `preview`).',
       );
     }
+    if (fixture.recordedException != null &&
+        fixture.recordedException!.trim().isNotEmpty &&
+        (fixture.expectedEngineHtml == null ||
+            fixture.expectedEngineHtml!.trim().isEmpty)) {
+      errors.add(
+        'Fixture `${fixture.id}` declares `recordedException` without `expectedEngineHtml`.',
+      );
+    }
 
     final String inputDiskPath = resolveWorkspacePath(
       workspaceRoot,
       fixture.inputPath,
     );
     final File inputFile = File(inputDiskPath);
+    String? actualInputSha;
     if (!inputFile.existsSync()) {
       errors.add(
         'Missing input Markdown file `${fixture.inputPath}` for `${fixture.id}`.',
       );
-    } else if (fixture.inputSha256 != null && fixture.inputSha256!.isNotEmpty) {
-      final String? actualInputSha = computeFileSha256(inputDiskPath);
-      if (actualInputSha != fixture.inputSha256!.toLowerCase()) {
-        errors.add(
-          'Input SHA-256 mismatch for `${fixture.inputPath}`: '
-          'actual=$actualInputSha, manifest=${fixture.inputSha256}.',
-        );
+    } else {
+      actualInputSha = computeFileSha256(inputDiskPath);
+      if (fixture.inputSha256 != null && fixture.inputSha256!.isNotEmpty) {
+        if (actualInputSha != fixture.inputSha256!.toLowerCase()) {
+          errors.add(
+            'Input SHA-256 mismatch for `${fixture.inputPath}`: '
+            'actual=$actualInputSha, manifest=${fixture.inputSha256}.',
+          );
+        }
       }
     }
 
-    final GithubReferenceRow? row = extractGithubReferenceRow(
-      referenceText,
-      fixture.id,
-    );
+    final GithubReferenceRow? row = rowsById[fixture.id];
     if (row == null) {
       errors.add(
         'Missing GitHub corpus row for `${fixture.id}` in REFERENCE.md.',
@@ -469,6 +563,20 @@ GithubCorpusIntegrityResult verifyGithubCorpusIntegrity({
           'Unable to compute SHA-256 digest of `${fixture.expectedPath}`.',
         );
         continue;
+      }
+      if (fixture.inputSha256 == null ||
+          !shaPattern.hasMatch(fixture.inputSha256!.toLowerCase())) {
+        errors.add(
+          'Captured fixture `${fixture.id}` is missing a 64-character lowercase '
+          '`inputSha256` digest in manifest.json.',
+        );
+      }
+      if (fixture.capturedMode != null &&
+          fixture.capturedMode != fixture.mode) {
+        errors.add(
+          'Stale captured mode on `${fixture.id}`: manifest mode=${fixture.mode}, '
+          'capturedMode=${fixture.capturedMode}.',
+        );
       }
       if (fixture.capturedAt == null ||
           !datePattern.hasMatch(fixture.capturedAt!)) {
@@ -521,6 +629,60 @@ GithubCorpusIntegrityResult verifyGithubCorpusIntegrity({
           'REFERENCE.md (found `${row.expectedSha256}`).',
         );
       }
+    }
+  }
+
+  for (final String rowId in rowsById.keys) {
+    if (!seenIds.contains(rowId)) {
+      errors.add(
+        'Extra orphan GitHub corpus row `$rowId` in REFERENCE.md not present in manifest.json.',
+      );
+    }
+  }
+
+  final String? sectionSlice = _extractGithubReferenceSectionSlice(
+    referenceText,
+  );
+  if (sectionSlice == null) {
+    errors.add('Missing `$githubReferenceHeading` section in REFERENCE.md.');
+  } else {
+    final RegExp summaryPattern = RegExp(
+      r'across `(\d+)` fixtures \(`(\d+)` captured, `(\d+)` pending\)',
+    );
+    final RegExpMatch? summaryMatch = summaryPattern.firstMatch(sectionSlice);
+    if (summaryMatch == null) {
+      errors.add(
+        'Missing fixture count summary line under `$githubReferenceHeading` in REFERENCE.md.',
+      );
+    } else {
+      final int docTotal = int.parse(summaryMatch.group(1)!);
+      final int docCaptured = int.parse(summaryMatch.group(2)!);
+      final int docPending = int.parse(summaryMatch.group(3)!);
+      if (docTotal != manifest.fixtures.length ||
+          docCaptured != capturedCount ||
+          docPending != pendingCount) {
+        errors.add(
+          'GitHub corpus summary count mismatch in REFERENCE.md: '
+          'documented=($docTotal total, $docCaptured captured, $docPending pending), '
+          'actual=(${manifest.fixtures.length} total, $capturedCount captured, $pendingCount pending).',
+        );
+      }
+    }
+  }
+
+  final RegExp overviewRowPattern = RegExp(
+    r'\|\s*\*\*GitHub Renderer\*\*\s*\|\s*`corpus/github/`\s*\|\s*`(\d+)`\s+recorded GitHub',
+  );
+  final RegExpMatch? overviewMatch = overviewRowPattern.firstMatch(
+    referenceText,
+  );
+  if (overviewMatch != null) {
+    final int overviewCount = int.parse(overviewMatch.group(1)!);
+    if (overviewCount != manifest.fixtures.length) {
+      errors.add(
+        'GitHub Renderer overview row count mismatch in REFERENCE.md: '
+        'documented=$overviewCount, manifest=${manifest.fixtures.length}.',
+      );
     }
   }
 

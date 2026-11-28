@@ -20,7 +20,8 @@ final class GithubCorpusCaptureReport {
   /// Number of fixtures captured in this run.
   final int capturedNow;
 
-  /// Number of already-captured fixtures skipped because `refreshAll` was false.
+  /// Number of already-captured fixtures skipped because input hash, mode, and
+  /// expected HTML hash all matched `manifest.json`.
   final int skippedExisting;
 
   /// Errors encountered while invoking `gh api markdown` or writing files.
@@ -32,6 +33,13 @@ final class GithubCorpusCaptureReport {
 
 /// Captures expected HTML outputs for fixtures in [manifestPath] by calling
 /// `<ghExecutable> api markdown` and updates [manifestPath] and [referencePath].
+///
+/// A fixture whose `expectedPath` already exists is skipped only when
+/// `refreshAll` is false, `onlyFixtureIds` is null, and its live input SHA-256,
+/// expected HTML SHA-256, and `capturedMode` all match [manifestPath]. Whenever
+/// an input's bytes or `mode` changed, [captureGithubCorpus] recaptures that
+/// fixture from `gh api markdown` or records an error without overwriting the
+/// stale hash metadata.
 GithubCorpusCaptureReport captureGithubCorpus({
   String manifestPath = defaultGithubManifestPath,
   String referencePath = 'REFERENCE.md',
@@ -75,22 +83,31 @@ GithubCorpusCaptureReport captureGithubCorpus({
         continue;
       }
 
+      final List<int> inputBytes = inputFile.readAsBytesSync();
+      final String currentInputSha = sha256Hex(inputBytes);
+
       final String expectedDiskPath = resolveWorkspacePath(
         workspaceRoot,
         fixture.expectedPath,
       );
       final File expectedFile = File(expectedDiskPath);
-      if (expectedFile.existsSync() && !refreshAll && onlyFixtureIds == null) {
+      final String? currentExpectedSha = expectedFile.existsSync()
+          ? sha256Hex(expectedFile.readAsBytesSync())
+          : null;
+
+      final bool upToDateOnDisk =
+          currentExpectedSha != null &&
+          fixture.inputSha256 != null &&
+          fixture.inputSha256!.toLowerCase() == currentInputSha &&
+          fixture.expectedSha256 != null &&
+          fixture.expectedSha256!.toLowerCase() == currentExpectedSha &&
+          fixture.capturedMode == fixture.mode &&
+          fixture.capturedAt != null &&
+          fixture.capturedAt!.isNotEmpty;
+
+      if (upToDateOnDisk && !refreshAll && onlyFixtureIds == null) {
         skippedExisting++;
-        final String inputSha = sha256Hex(inputFile.readAsBytesSync());
-        final String expectedSha = sha256Hex(expectedFile.readAsBytesSync());
-        updatedFixtures.add(
-          fixture.copyWith(
-            capturedAt: fixture.capturedAt ?? todayUtc,
-            inputSha256: inputSha,
-            expectedSha256: expectedSha,
-          ),
-        );
+        updatedFixtures.add(fixture);
         continue;
       }
 
@@ -100,7 +117,6 @@ GithubCorpusCaptureReport captureGithubCorpus({
         continue;
       }
 
-      final List<int> inputBytes = inputFile.readAsBytesSync();
       final String rawMarkdown = utf8.decode(inputBytes, allowMalformed: true);
       final String requestJson = jsonEncode(<String, Object?>{
         'text': rawMarkdown,
@@ -149,13 +165,13 @@ GithubCorpusCaptureReport captureGithubCorpus({
       expectedFile.parent.createSync(recursive: true);
       expectedFile.writeAsBytesSync(htmlBytes);
 
-      final String inputSha = sha256Hex(inputBytes);
       final String expectedSha = sha256Hex(htmlBytes);
       capturedNow++;
       updatedFixtures.add(
         fixture.copyWith(
           capturedAt: todayUtc,
-          inputSha256: inputSha,
+          capturedMode: fixture.mode,
+          inputSha256: currentInputSha,
           expectedSha256: expectedSha,
         ),
       );

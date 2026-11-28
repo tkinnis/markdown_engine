@@ -27,12 +27,16 @@ enum _BenchPhase { idle, scrolling, streaming, keystroke, done }
 final class _ProfileBenchmarkAppState extends State<_ProfileBenchmarkApp> {
   static const double _jankThresholdMs = 1000.0 / 60.0; // 16.6667 ms
   static const int _keystrokeCount = 30;
+  static const MarkdownThemeData _theme = MarkdownThemeData.light();
+  static const MarkdownBuilderDelegates _defaultDelegates =
+      MarkdownBuilderDelegates(imagePolicy: MarkdownImagePolicy.block);
 
   late final String _doc500;
   late String _activeDoc;
   late final ScrollController _scrollController;
   late final MarkdownController _markdownController;
   late final StreamingMarkdownController _streamController;
+  late final MarkdownBuilderDelegates _keystrokeDelegates;
 
   final List<FrameTiming> _scrollTimings = <FrameTiming>[];
   final List<FrameTiming> _streamTimings = <FrameTiming>[];
@@ -53,10 +57,36 @@ final class _ProfileBenchmarkAppState extends State<_ProfileBenchmarkApp> {
     _streamController = StreamingMarkdownController(
       options: const MarkdownOptions.extended(),
     );
+    _keystrokeDelegates = MarkdownBuilderDelegates(
+      imagePolicy: MarkdownImagePolicy.load,
+      codeBlockBuilder: _buildKeystrokeCodeBlock,
+      imageBuilder: _buildKeystrokeImage,
+    );
     SchedulerBinding.instance.addTimingsCallback(_onFrameTimings);
     WidgetsBinding.instance.addPostFrameCallback((Duration _) {
       unawaited(_runBenchmarks());
     });
+  }
+
+  Widget _buildKeystrokeCodeBlock(BuildContext ctx, CodeBlockNode node) {
+    if (_recordingActive) {
+      _keystrokeCodeBuilderCalls++;
+    }
+    return Container(
+      padding: const EdgeInsets.all(12.0),
+      color: _theme.codeBackground,
+      child: Text(node.literal, style: _theme.codeTextStyle()),
+    );
+  }
+
+  Widget _buildKeystrokeImage(BuildContext ctx, ImageNode node) {
+    if (_recordingActive) {
+      _keystrokeImageBuilderCalls++;
+    }
+    return SizedBox(
+      height: 48.0,
+      child: Align(alignment: Alignment.centerLeft, child: Text(node.alt)),
+    );
   }
 
   @override
@@ -359,48 +389,21 @@ final class _ProfileBenchmarkAppState extends State<_ProfileBenchmarkApp> {
 
   @override
   Widget build(BuildContext context) {
-    const MarkdownThemeData theme = MarkdownThemeData.light();
     final MarkdownBuilderDelegates delegates = _phase == _BenchPhase.keystroke
-        ? MarkdownBuilderDelegates(
-            imagePolicy: MarkdownImagePolicy.load,
-            codeBlockBuilder: (BuildContext ctx, CodeBlockNode node) {
-              if (_recordingActive) {
-                _keystrokeCodeBuilderCalls++;
-              }
-              return Container(
-                padding: const EdgeInsets.all(12.0),
-                color: theme.codeBackground,
-                child: Text(node.literal, style: theme.codeTextStyle()),
-              );
-            },
-            imageBuilder: (BuildContext ctx, ImageNode node) {
-              if (_recordingActive) {
-                _keystrokeImageBuilderCalls++;
-              }
-              return SizedBox(
-                height: 48.0,
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(node.alt),
-                ),
-              );
-            },
-          )
-        : const MarkdownBuilderDelegates(
-            imagePolicy: MarkdownImagePolicy.block,
-          );
+        ? _keystrokeDelegates
+        : _defaultDelegates;
 
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       home: Scaffold(
         backgroundColor: Colors.white,
         body: MarkdownTheme(
-          data: theme,
+          data: _theme,
           child: switch (_phase) {
             _BenchPhase.streaming => MarkdownView.streaming(
               controller: _streamController,
               scrollController: _scrollController,
-              theme: theme,
+              theme: _theme,
               delegates: delegates,
               padding: const EdgeInsets.all(24.0),
             ),
@@ -409,7 +412,7 @@ final class _ProfileBenchmarkAppState extends State<_ProfileBenchmarkApp> {
               options: const MarkdownOptions.extended(),
               controller: _markdownController,
               scrollController: _scrollController,
-              theme: theme,
+              theme: _theme,
               delegates: delegates,
               padding: const EdgeInsets.all(24.0),
             ),
@@ -418,7 +421,7 @@ final class _ProfileBenchmarkAppState extends State<_ProfileBenchmarkApp> {
               options: const MarkdownOptions.extended(),
               controller: _markdownController,
               scrollController: _scrollController,
-              theme: theme,
+              theme: _theme,
               delegates: delegates,
               padding: const EdgeInsets.all(24.0),
             ),

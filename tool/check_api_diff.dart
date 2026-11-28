@@ -23,14 +23,18 @@ void main(List<String> args) {
   if (args.contains('--help') || args.contains('-h')) {
     stdout.writeln(
       'Usage: dart run tool/check_api_diff.dart '
-      '[--baseline=<path>] [--update-baseline] '
+      '[--workspace-root=<dir>] [--baseline=<path>] [--update-baseline] '
       '[--require-dart-apitool | --no-dart-apitool] [--json]',
     );
     return;
   }
 
+  final String workspaceRoot = parseStringFlag(args, 'workspace-root') ?? '.';
   final String baselinePath =
-      parseStringFlag(args, 'baseline') ?? _defaultBaselinePath;
+      parseStringFlag(args, 'baseline') ??
+      (workspaceRoot == '.'
+          ? _defaultBaselinePath
+          : '$workspaceRoot/$_defaultBaselinePath');
   final bool updateBaseline = args.contains('--update-baseline');
   final bool requireDartApitool = args.contains('--require-dart-apitool');
   final bool noDartApitool = args.contains('--no-dart-apitool');
@@ -40,10 +44,13 @@ void main(List<String> args) {
       <String, PackageApiSnapshot>{};
   for (final ({String packageName, String entryPath}) pkg
       in _monorepoPackages) {
+    final String resolvedEntry = workspaceRoot == '.'
+        ? pkg.entryPath
+        : '$workspaceRoot/${pkg.entryPath}';
     currentSnapshots[pkg.packageName] = extractPackageApi(
       packageName: pkg.packageName,
       version: 'current',
-      entryFilePath: pkg.entryPath,
+      entryFilePath: resolvedEntry,
     );
   }
 

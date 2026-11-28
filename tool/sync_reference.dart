@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'src/cli_args.dart';
 import 'src/github_corpus.dart';
 import 'src/reference_markdown.dart';
 import 'src/sha256.dart';
@@ -16,7 +17,8 @@ Future<void> main(List<String> args) async {
   if (args.contains('--help') || args.contains('-h')) {
     stdout.writeln(
       'Usage: dart run tool/sync_reference.dart '
-      '[--verify [--require-github-captured] [--json] | --check [--json]]',
+      '[--verify [--require-github-captured] [--workspace-root=<dir>] '
+      '[--reference=<path>] [--manifest=<path>] [--json] | --check [--json]]',
     );
     return;
   }
@@ -25,6 +27,13 @@ Future<void> main(List<String> args) async {
   final bool checkMode = args.contains('--check');
   final bool jsonMode = args.contains('--json');
   final bool requireGithubCaptured = args.contains('--require-github-captured');
+  final String workspaceRoot = parseStringFlag(args, 'workspace-root') ?? '.';
+  final String referencePath =
+      parseStringFlag(args, 'reference') ??
+      resolveWorkspacePath(workspaceRoot, 'REFERENCE.md');
+  final String manifestPath =
+      parseStringFlag(args, 'manifest') ??
+      resolveWorkspacePath(workspaceRoot, defaultGithubManifestPath);
 
   if (!verifyMode && !checkMode) {
     stderr.writeln('ERROR: Specify --verify or --check.');
@@ -40,6 +49,9 @@ Future<void> main(List<String> args) async {
     final bool ok = _verifyReference(
       jsonOutput: jsonMode && !checkMode,
       requireGithubCaptured: requireGithubCaptured,
+      workspaceRoot: workspaceRoot,
+      referencePath: referencePath,
+      manifestPath: manifestPath,
     );
     if (!ok) {
       exitCode = 1;
@@ -59,10 +71,13 @@ Future<void> main(List<String> args) async {
 bool _verifyReference({
   required bool jsonOutput,
   required bool requireGithubCaptured,
+  required String workspaceRoot,
+  required String referencePath,
+  required String manifestPath,
 }) {
-  final File referenceFile = File('REFERENCE.md');
+  final File referenceFile = File(referencePath);
   if (!referenceFile.existsSync()) {
-    stderr.writeln('ERROR: Missing REFERENCE.md.');
+    stderr.writeln('ERROR: Missing REFERENCE.md at $referencePath.');
     return false;
   }
 
@@ -86,13 +101,14 @@ bool _verifyReference({
   }
 
   for (final ({String path, int expectedExamples}) fixture in _specFixtures) {
-    final File file = File(fixture.path);
+    final String diskPath = resolveWorkspacePath(workspaceRoot, fixture.path);
+    final File file = File(diskPath);
     if (!file.existsSync()) {
       errors.add('Missing spec fixture: ${fixture.path}.');
       continue;
     }
 
-    final String? computedSha = computeFileSha256(fixture.path);
+    final String? computedSha = computeFileSha256(diskPath);
     if (computedSha == null) {
       errors.add('Unable to compute SHA-256 digest of ${fixture.path}.');
       continue;
@@ -136,8 +152,9 @@ bool _verifyReference({
 
   final GithubCorpusIntegrityResult githubIntegrity =
       verifyGithubCorpusIntegrity(
-        manifestPath: defaultGithubManifestPath,
+        manifestPath: manifestPath,
         referenceText: referenceText,
+        workspaceRoot: workspaceRoot,
         requireAllCaptured: requireGithubCaptured,
       );
   errors.addAll(githubIntegrity.errors);

@@ -7,10 +7,16 @@ import 'src/cli_args.dart';
 import 'src/github_corpus.dart';
 import 'src/github_corpus_eval.dart';
 
-const String _commonMarkSpecPath = 'corpus/spec/commonmark_0.31.2.json';
-const String _gfmSpecPath = 'corpus/spec/gfm_0.29.0_spec.txt';
-const String _gfmExtensionsPath = 'corpus/spec/gfm_0.29.0_extensions.txt';
-const String _coverageDocPath = 'doc/COVERAGE.md';
+/// Workspace-relative path to the vendored CommonMark 0.31.2 JSON fixture.
+const String commonMarkSpecPath = 'corpus/spec/commonmark_0.31.2.json';
+
+/// Workspace-relative path to the vendored GFM 0.29.0.gfm.13 spec fixture.
+const String gfmSpecPath = 'corpus/spec/gfm_0.29.0_spec.txt';
+
+/// Workspace-relative path to the vendored GFM extensions fixture.
+const String gfmExtensionsPath = 'corpus/spec/gfm_0.29.0_extensions.txt';
+
+const String _defaultCoverageDocPath = 'doc/COVERAGE.md';
 
 /// Parsed CommonMark or GFM specification example.
 final class SpecTestCase {
@@ -56,7 +62,8 @@ void main(List<String> args) {
     stdout.writeln(
       'Usage: dart run tool/verify_spec.dart '
       '[--suite=all|commonmark|gfm|extensions|github] '
-      '[--github] [--raw-github] [--update-coverage] [--strict] [--json]',
+      '[--github] [--raw-github] [--update-coverage] [--strict] '
+      '[--workspace-root=<dir>] [--manifest=<path>] [--coverage=<path>] [--json]',
     );
     return;
   }
@@ -71,31 +78,35 @@ void main(List<String> args) {
   final bool strict = args.contains('--strict');
   final bool jsonOutput = args.contains('--json');
   final bool verbose = args.contains('--verbose');
+  final String workspaceRoot = parseStringFlag(args, 'workspace-root') ?? '.';
+  final String manifestPath =
+      parseStringFlag(args, 'manifest') ??
+      resolveWorkspacePath(workspaceRoot, defaultGithubManifestPath);
+  final String coverageDocPath =
+      parseStringFlag(args, 'coverage') ??
+      resolveWorkspacePath(workspaceRoot, _defaultCoverageDocPath);
 
   const MarkdownEngine engine = MarkdownEngine();
-  final Map<String, _SuiteStats> statsBySuite = <String, _SuiteStats>{};
+  final Map<String, SuiteStats> statsBySuite = <String, SuiteStats>{};
   int totalActive = 0;
   int totalPassed = 0;
 
   if (runSpecSuites) {
-    final List<SpecTestCase> commonmarkCases = _loadCommonMarkJson(
-      _commonMarkSpecPath,
-    );
-    final List<SpecTestCase> gfmSpecCases = _loadCmarkTxtSpec(
-      _gfmSpecPath,
-      suite: 'gfm_spec',
-    );
-    final List<SpecTestCase> gfmExtensionCases = _loadCmarkTxtSpec(
-      _gfmExtensionsPath,
-      suite: 'gfm_extensions',
-    );
-
     final List<SpecTestCase> selected = <SpecTestCase>[
       if (suiteFilter == 'all' || suiteFilter == 'commonmark')
-        ...commonmarkCases,
-      if (suiteFilter == 'all' || suiteFilter == 'gfm') ...gfmSpecCases,
+        ...loadCommonMarkSpecJson(
+          resolveWorkspacePath(workspaceRoot, commonMarkSpecPath),
+        ),
+      if (suiteFilter == 'all' || suiteFilter == 'gfm')
+        ...loadCmarkTxtSpec(
+          resolveWorkspacePath(workspaceRoot, gfmSpecPath),
+          suite: 'gfm_spec',
+        ),
       if (suiteFilter == 'all' || suiteFilter == 'extensions')
-        ...gfmExtensionCases,
+        ...loadCmarkTxtSpec(
+          resolveWorkspacePath(workspaceRoot, gfmExtensionsPath),
+          suite: 'gfm_extensions',
+        ),
     ];
 
     if (selected.isEmpty) {
@@ -105,9 +116,9 @@ void main(List<String> args) {
     }
 
     for (final SpecTestCase testCase in selected) {
-      final _SuiteStats suiteStats = statsBySuite.putIfAbsent(
+      final SuiteStats suiteStats = statsBySuite.putIfAbsent(
         testCase.suite,
-        () => _SuiteStats(testCase.suite),
+        () => SuiteStats(testCase.suite),
       );
       suiteStats.total++;
 
@@ -152,7 +163,8 @@ void main(List<String> args) {
   GithubCorpusEvaluation? githubEval;
   if (runGithubSuite || updateCoverage) {
     githubEval = evaluateGithubCorpus(
-      manifestPath: defaultGithubManifestPath,
+      manifestPath: manifestPath,
+      workspaceRoot: workspaceRoot,
       engine: engine,
       rawHtmlComparison: rawGithub,
     );
@@ -167,15 +179,17 @@ void main(List<String> args) {
   }
 
   if (updateCoverage) {
-    final String markdown = _renderCoverageMarkdown(
+    final String markdown = renderCoverageMarkdown(
       commonmarkStats: statsBySuite['commonmark'],
       gfmSpecStats: statsBySuite['gfm_spec'],
       gfmExtStats: statsBySuite['gfm_extensions'],
       githubEval: githubEval,
     );
-    File(_coverageDocPath).writeAsStringSync(markdown);
+    final File outFile = File(coverageDocPath);
+    outFile.parent.createSync(recursive: true);
+    outFile.writeAsStringSync(markdown);
     if (!jsonOutput) {
-      stdout.writeln('Updated $_coverageDocPath.');
+      stdout.writeln('Updated $coverageDocPath.');
     }
   }
 
@@ -186,7 +200,7 @@ void main(List<String> args) {
         'activeCases': totalActive,
         'passedCases': totalPassed,
         'suites': <String, Object?>{
-          for (final _SuiteStats s in statsBySuite.values)
+          for (final SuiteStats s in statsBySuite.values)
             s.name: <String, Object?>{
               'total': s.total,
               'passed': s.passed,
@@ -206,7 +220,7 @@ void main(List<String> args) {
       }),
     );
   } else {
-    for (final _SuiteStats s in statsBySuite.values) {
+    for (final SuiteStats s in statsBySuite.values) {
       final int active = s.total - s.disabled;
       stdout.writeln(
         '${s.name}: ${s.passed}/$active passed '
@@ -216,8 +230,8 @@ void main(List<String> args) {
     if (runGithubSuite && githubEval != null) {
       stdout.writeln(
         'github: ${githubEval.passed}/${githubEval.total} passed '
-        '(failed: ${githubEval.failed}, uncaptured: ${githubEval.uncaptured}, '
-        'recordedExceptions: ${githubEval.recordedExceptions})',
+        '(recordedExceptions: ${githubEval.recordedExceptions}, '
+        'failed: ${githubEval.failed}, uncaptured: ${githubEval.uncaptured})',
       );
     }
   }
@@ -236,7 +250,8 @@ void main(List<String> args) {
   }
 }
 
-List<SpecTestCase> _loadCommonMarkJson(String path) {
+/// Loads CommonMark JSON examples from [path].
+List<SpecTestCase> loadCommonMarkSpecJson(String path) {
   final File file = File(path);
   if (!file.existsSync()) {
     throw StateError('Missing CommonMark spec JSON: $path');
@@ -259,7 +274,8 @@ List<SpecTestCase> _loadCommonMarkJson(String path) {
   return cases;
 }
 
-List<SpecTestCase> _loadCmarkTxtSpec(String path, {required String suite}) {
+/// Loads `cmark-gfm` text specification examples from [path].
+List<SpecTestCase> loadCmarkTxtSpec(String path, {required String suite}) {
   final File file = File(path);
   if (!file.existsSync()) {
     throw StateError('Missing GFM spec fixture: $path');
@@ -361,20 +377,80 @@ List<SpecTestCase> _loadCmarkTxtSpec(String path, {required String suite}) {
   return cases;
 }
 
-String _renderCoverageMarkdown({
-  _SuiteStats? commonmarkStats,
-  _SuiteStats? gfmSpecStats,
-  _SuiteStats? gfmExtStats,
+/// Evaluates all specification suites and [manifestPath] under [workspaceRoot]
+/// and returns the exact `doc/COVERAGE.md` Markdown content.
+String computeCoverageMarkdown({
+  String workspaceRoot = '.',
+  String? manifestPath,
+  MarkdownEngine engine = const MarkdownEngine(),
+}) {
+  final String resolvedManifest =
+      manifestPath ??
+      resolveWorkspacePath(workspaceRoot, defaultGithubManifestPath);
+  final List<SpecTestCase> cases = <SpecTestCase>[
+    ...loadCommonMarkSpecJson(
+      resolveWorkspacePath(workspaceRoot, commonMarkSpecPath),
+    ),
+    ...loadCmarkTxtSpec(
+      resolveWorkspacePath(workspaceRoot, gfmSpecPath),
+      suite: 'gfm_spec',
+    ),
+    ...loadCmarkTxtSpec(
+      resolveWorkspacePath(workspaceRoot, gfmExtensionsPath),
+      suite: 'gfm_extensions',
+    ),
+  ];
+  final Map<String, SuiteStats> statsBySuite = <String, SuiteStats>{};
+  for (final SpecTestCase testCase in cases) {
+    final SuiteStats stats = statsBySuite.putIfAbsent(
+      testCase.suite,
+      () => SuiteStats(testCase.suite),
+    );
+    stats.total++;
+    if (testCase.disabled) {
+      stats.disabled++;
+      continue;
+    }
+    final MarkdownOptions options = _optionsForCase(testCase);
+    final String actualHtml = engine.renderToHtml(
+      testCase.markdown,
+      options: options,
+    );
+    if (testCase.ignored) {
+      stats.ignored++;
+      stats.passed++;
+    } else if (actualHtml == testCase.expectedHtml) {
+      stats.passed++;
+    } else {
+      stats.failed++;
+    }
+  }
+  final GithubCorpusEvaluation githubEval = evaluateGithubCorpus(
+    manifestPath: resolvedManifest,
+    workspaceRoot: workspaceRoot,
+    engine: engine,
+  );
+  return renderCoverageMarkdown(
+    commonmarkStats: statsBySuite['commonmark'],
+    gfmSpecStats: statsBySuite['gfm_spec'],
+    gfmExtStats: statsBySuite['gfm_extensions'],
+    githubEval: githubEval,
+  );
+}
+
+/// Renders `doc/COVERAGE.md` directly from evaluated specification and GitHub
+/// corpus statistics.
+String renderCoverageMarkdown({
+  SuiteStats? commonmarkStats,
+  SuiteStats? gfmSpecStats,
+  SuiteStats? gfmExtStats,
   GithubCorpusEvaluation? githubEval,
 }) {
   final StringBuffer out = StringBuffer()
     ..writeln('# Specification Coverage Matrix')
     ..writeln()
     ..writeln(
-      'This report is generated by `dart run tool/verify_spec.dart '
-      '--update-coverage` against the vendored CommonMark `0.31.2` and '
-      '`cmark-gfm 0.29.0.gfm.13` fixtures in `corpus/spec/` and the recorded '
-      'GitHub `/markdown` renderer corpus in `corpus/github/`.',
+      'This report is generated by `dart run tool/verify_spec.dart --update-coverage` against the vendored CommonMark `0.31.2` and `cmark-gfm 0.29.0.gfm.13` fixtures in `corpus/spec/` and the recorded GitHub `/markdown` renderer corpus in `corpus/github/`.',
     )
     ..writeln()
     ..writeln('## Summary by Suite')
@@ -382,7 +458,7 @@ String _renderCoverageMarkdown({
     ..writeln('| Suite | Passed | Failed | Disabled | Total | Pass Rate |')
     ..writeln('| :--- | ---: | ---: | ---: | ---: | ---: |');
 
-  for (final _SuiteStats? s in <_SuiteStats?>[
+  for (final SuiteStats? s in <SuiteStats?>[
     commonmarkStats,
     gfmSpecStats,
     gfmExtStats,
@@ -407,20 +483,22 @@ String _renderCoverageMarkdown({
     );
 
   if (githubEval != null) {
+    final int nonExceptionTotal =
+        githubEval.total - githubEval.recordedExceptions;
     final String ghRate = githubEval.uncaptured == githubEval.total
         ? 'pending capture'
-        : '${(githubEval.passed * 100.0 / githubEval.total).toStringAsFixed(1)}%';
+        : '${(githubEval.passed * 100.0 / (nonExceptionTotal > 0 ? nonExceptionTotal : githubEval.total)).toStringAsFixed(1)}%';
     out
       ..writeln()
       ..writeln('## GitHub Renderer Corpus (`corpus/github/`)')
       ..writeln()
       ..writeln(
-        '| Suite | Passed | Failed | Uncaptured | Recorded Exceptions | Total | Status |',
+        '| Suite | Passed | Recorded Exceptions | Failed | Uncaptured | Total | Pass Rate |',
       )
       ..writeln('| :--- | ---: | ---: | ---: | ---: | ---: | ---: |')
       ..writeln(
-        '| `github` | ${githubEval.passed} | ${githubEval.failed} | '
-        '${githubEval.uncaptured} | ${githubEval.recordedExceptions} | '
+        '| `github` | ${githubEval.passed} | ${githubEval.recordedExceptions} | '
+        '${githubEval.failed} | ${githubEval.uncaptured} | '
         '${githubEval.total} | $ghRate |',
       )
       ..writeln()
@@ -432,14 +510,27 @@ String _renderCoverageMarkdown({
   return out.toString();
 }
 
-final class _SuiteStats {
-  _SuiteStats(this.name);
+/// Per-suite verification counts collected by `verify_spec.dart`.
+final class SuiteStats {
+  /// Creates a [SuiteStats] accumulator for [name].
+  SuiteStats(this.name);
 
+  /// Suite identifier.
   final String name;
+
+  /// Total examples in the suite.
   int total = 0;
+
+  /// Passing examples.
   int passed = 0;
+
+  /// Failing examples.
   int failed = 0;
+
+  /// Upstream disabled examples.
   int disabled = 0;
+
+  /// Upstream `<IGNORE>` crash-regression examples.
   int ignored = 0;
 }
 

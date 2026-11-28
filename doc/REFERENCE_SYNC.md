@@ -31,14 +31,19 @@ dart run tool/sync_reference.dart --verify --json
 
 ### Capturing & Verifying the GitHub Renderer Corpus (`corpus/github/`)
 
-Populate missing `corpus/github/expected/<id>.html` fixtures (or pass `--all` to refresh every fixture) using an authenticated `gh` CLI session, then run the GitHub parity gate:
+Populate missing or stale `corpus/github/expected/<id>.html` fixtures (whenever a fixture's live `inputSha256` or `mode` differs from `capturedMode` / `inputSha256` in `manifest.json`, or pass `--all` to refresh every fixture) using an authenticated `gh` CLI session, then run the GitHub parity gate:
 
 ```bash
 dart run tool/capture_github_corpus.dart
+dart run tool/sync_reference.dart --verify --require-github-captured
 dart run tool/verify_spec.dart --github
 ```
 
-CI executes `dart run tool/check_api_diff.dart`, `dart run tool/sync_reference.dart --verify`, and `dart run tool/verify_spec.dart --strict` on every push and pull request in `.github/workflows/ci.yml`.
+GitHub's `POST /markdown` endpoint disables alert (`markdown-alert`), math (`<math-renderer>`), and GFM task-checkbox filters in `mode="markdown"`, enabling them only in `mode="gfm"` alongside `hard_wrap` soft line breaks; fixtures that target alerts, math, or task checkboxes therefore run in `mode="gfm"` and avoid soft line breaks inside paragraphs unless line breaks are under test.
+
+Neither `mode="markdown"` nor `mode="gfm"` on `POST /markdown` strips YAML frontmatter (which `github.com` processes in its repository blob viewer above `/markdown`, so `/markdown` renders `---` fences as `<hr>` and Setext `<h2>`); frontmatter fixtures (`frontmatter-nested-yaml` and `copy-frontmatter-and-footnote-backlinks`) therefore remain in `mode="markdown"` and document `/markdown`'s `<hr>`/`<h2>` output alongside file-preview `FrontmatterNode` parsing.
+
+CI executes `dart run tool/check_api_diff.dart`, `dart run tool/sync_reference.dart --verify --require-github-captured`, and `dart run tool/verify_spec.dart --strict` on every push and pull request in `.github/workflows/ci.yml`, while `tool/default_options_golden_0.2.1.json` (generated from `origin/main` commit `3ab36c9` via `dart run tool/generate_default_options_golden.dart`) locks `const MarkdownOptions()` HTML output across all `1,467` corpus inputs.
 
 ### Upstream Release Checks (`--check`)
 
@@ -153,7 +158,7 @@ dart analyze --fatal-infos
 (cd studio && flutter test)
 dart run tool/check_versions.dart
 dart run tool/check_api_diff.dart
-dart run tool/sync_reference.dart --verify
+dart run tool/sync_reference.dart --verify --require-github-captured
 dart run tool/verify_spec.dart --strict
 dart run tool/verify_spec.dart --github
 dart run tool/benchmark_suite.dart --check-regressions

@@ -35,7 +35,7 @@ void main(List<String> args) {
       'Usage: dart run tool/benchmark_suite.dart '
       '[--update-docs] [--update-baseline] [--check-regressions] '
       '[--relative-tolerance=<0.15>] [--enforce-relative] '
-      '[--relative-report-only] [--no-aot] [--json]',
+      '[--relative-report-only] [--tiny] [--no-aot] [--json]',
     );
     return;
   }
@@ -96,6 +96,7 @@ int _runBenchmarksEntry(List<String> args) {
   final bool checkRegressions = args.contains('--check-regressions');
   final bool jsonOutput = args.contains('--json');
   final bool isAot = args.contains('--aot-worker');
+  final bool tiny = args.contains('--tiny');
   final double? toleranceOverride = parseDoubleFlag(args, 'tolerance');
   final double relativeTolerance =
       parseDoubleFlag(args, 'relative-tolerance') ??
@@ -106,7 +107,7 @@ int _runBenchmarksEntry(List<String> args) {
       parseStringFlag(args, 'baseline') ?? _baselinePath;
 
   final _HardwareInfo hardware = _collectHardwareInfo(isAot: isAot);
-  final _SuiteRun suite = _executeSuite();
+  final _SuiteRun suite = _executeSuite(tiny: tiny);
 
   if (updateBaseline) {
     final Map<String, Object?> payload = _buildJsonPayload(
@@ -239,6 +240,8 @@ int _runBenchmarksEntry(List<String> args) {
           currentArch: hardware.arch,
           currentOs: hardware.os,
           currentExecutionMode: hardware.executionMode,
+          currentHostIsIdle: hardware.isIdle,
+          currentLoadAvg1m: hardware.loadAvg1m,
           environment: Platform.environment,
           tolerance: relativeTolerance,
           enforceRelative: enforceRelative,
@@ -306,9 +309,12 @@ int _runBenchmarksEntry(List<String> args) {
         );
       }
       if (relativeReport != null) {
+        final String loadSuffix = relativeReport.loadAvg1m != null
+            ? ', load1m=${relativeReport.loadAvg1m!.toStringAsFixed(2)}'
+            : '';
         final String modeLabel = relativeReport.reportOnly
-            ? 'report-only'
-            : 'enforced';
+            ? 'report-only$loadSuffix'
+            : 'enforced$loadSuffix';
         stdout.writeln(
           '  relative baseline checks (+${(relativeReport.tolerance * 100.0).toStringAsFixed(0)}%, $modeLabel):',
         );
@@ -321,6 +327,13 @@ int _runBenchmarksEntry(List<String> args) {
           stdout.writeln(
             '    [$status] ${rc.id}: ${_fmtUs(rc.measuredMedianUs)} vs '
             '${_fmtUs(rc.baselineMedianUs)} ($pct, limit ${_fmtUs(rc.maxAllowedMedianUs)})',
+          );
+        }
+        if (relativeReport.unbaselinedIds.isNotEmpty) {
+          final String unbStatus = relativeReport.reportOnly ? 'WARN' : 'FAIL';
+          stdout.writeln(
+            '    [$unbStatus] unbaselined workloads: '
+            '${relativeReport.unbaselinedIds.join(', ')}',
           );
         }
       }
@@ -356,7 +369,7 @@ Map<String, Object?> _buildJsonPayload({
   };
 }
 
-_SuiteRun _executeSuite() {
+_SuiteRun _executeSuite({bool tiny = false}) {
   const MarkdownOptions gfmOptions = MarkdownOptions.gfm();
   const MarkdownEngine engine = MarkdownEngine(defaultOptions: gfmOptions);
   const IncrementalMarkdownParser incrementalParser = IncrementalMarkdownParser(
@@ -479,9 +492,9 @@ _SuiteRun _executeSuite() {
         '(${_countLines(smallDoc)} lines) technical Markdown snippet',
     payloadBytes: smallBytes,
     lineCount: _countLines(smallDoc),
-    warmupSamples: 5,
-    samples: 25,
-    batchIterations: 400,
+    warmupSamples: tiny ? 0 : 5,
+    samples: tiny ? 1 : 25,
+    batchIterations: tiny ? 1 : 400,
     operation: () {
       final String html = engine.parse(smallDoc).toHtml();
       sink ^= html.length;
@@ -497,9 +510,9 @@ _SuiteRun _executeSuite() {
         '(${_countLines(mediumDoc)} lines) README with tables, code, lists, and links',
     payloadBytes: mediumBytes,
     lineCount: _countLines(mediumDoc),
-    warmupSamples: 4,
-    samples: 25,
-    batchIterations: 25,
+    warmupSamples: tiny ? 0 : 4,
+    samples: tiny ? 1 : 25,
+    batchIterations: tiny ? 1 : 25,
     operation: () {
       final String html = engine.parse(mediumDoc).toHtml();
       sink ^= html.length;
@@ -515,9 +528,9 @@ _SuiteRun _executeSuite() {
         '(${largeFixture.lineCount} lines, ${baseLargeDoc.blocks.length} blocks) document',
     payloadBytes: largeBytes,
     lineCount: largeFixture.lineCount,
-    warmupSamples: 3,
-    samples: 21,
-    batchIterations: 4,
+    warmupSamples: tiny ? 0 : 3,
+    samples: tiny ? 1 : 21,
+    batchIterations: tiny ? 1 : 4,
     operation: () {
       final MarkdownDocument doc = engine.parse(largeFixture.baseSource);
       sink ^= doc.blocks.length;
@@ -534,9 +547,9 @@ _SuiteRun _executeSuite() {
         '(${verifiedInc.reusedBlockCount}/${verifiedInc.document.blocks.length} blocks reused)',
     payloadBytes: largeBytes,
     lineCount: largeFixture.lineCount,
-    warmupSamples: 4,
-    samples: 25,
-    batchIterations: 25,
+    warmupSamples: tiny ? 0 : 4,
+    samples: tiny ? 1 : 25,
+    batchIterations: tiny ? 1 : 25,
     operation: () {
       final IncrementalParseResult res = incrementalParser.parseIncremental(
         largeFixture.editedSource,
@@ -588,9 +601,9 @@ _SuiteRun _executeSuite() {
         '(${_fmtBytes(streamBytes)} total, $settledBeforeFinish settled blocks before finish)',
     payloadBytes: streamBytes,
     lineCount: _countLines(streamingFixture.fullSource),
-    warmupSamples: 4,
-    samples: 25,
-    batchIterations: 15,
+    warmupSamples: tiny ? 0 : 4,
+    samples: tiny ? 1 : 25,
+    batchIterations: tiny ? 1 : 100,
     unitDivisor: chunkCount,
     throughputBytesPerUnit: streamBytes / chunkCount,
     operation: () {
@@ -611,9 +624,9 @@ _SuiteRun _executeSuite() {
         '(${_countLines(htmlHeavyDoc)} lines) HTML-rich README (<picture>, <table>, <details>, <figure>)',
     payloadBytes: htmlHeavyBytes,
     lineCount: _countLines(htmlHeavyDoc),
-    warmupSamples: 4,
-    samples: 25,
-    batchIterations: 20,
+    warmupSamples: tiny ? 0 : 4,
+    samples: tiny ? 1 : 25,
+    batchIterations: tiny ? 1 : 20,
     operation: () {
       final String html = extendedEngine.parse(htmlHeavyDoc).toHtml();
       sink ^= html.length;
@@ -629,9 +642,9 @@ _SuiteRun _executeSuite() {
         '(${k56Fixture.lineCount} lines, ${baseK56Doc.blocks.length} blocks) document',
     payloadBytes: k56Bytes,
     lineCount: k56Fixture.lineCount,
-    warmupSamples: 3,
-    samples: 21,
-    batchIterations: 4,
+    warmupSamples: tiny ? 0 : 3,
+    samples: tiny ? 1 : 21,
+    batchIterations: tiny ? 1 : 4,
     operation: () {
       final MarkdownDocument doc = extendedEngine.parse(k56Fixture.baseSource);
       sink ^= doc.blocks.length;
@@ -647,9 +660,9 @@ _SuiteRun _executeSuite() {
         '(${_countLines(guide550KbDoc)} lines) user-guide document',
     payloadBytes: guide550KbBytes,
     lineCount: _countLines(guide550KbDoc),
-    warmupSamples: 2,
-    samples: 15,
-    batchIterations: 2,
+    warmupSamples: tiny ? 0 : 2,
+    samples: tiny ? 1 : 15,
+    batchIterations: tiny ? 1 : 2,
     operation: () {
       final MarkdownDocument doc = extendedEngine.parse(
         guide550KbDoc,
@@ -668,9 +681,9 @@ _SuiteRun _executeSuite() {
         'preserving ${verifiedSuffixEdit.telemetry.preservedBlockIds}/${verifiedSuffixEdit.telemetry.suffixBlocks} suffix blockIds',
     payloadBytes: k56Bytes,
     lineCount: k56Fixture.lineCount,
-    warmupSamples: 4,
-    samples: 25,
-    batchIterations: 25,
+    warmupSamples: tiny ? 0 : 4,
+    samples: tiny ? 1 : 25,
+    batchIterations: tiny ? 1 : 25,
     operation: () {
       final IncrementalParseResult res = extendedIncremental.parseIncremental(
         k56Fixture.editedSource,
@@ -798,11 +811,11 @@ _BenchmarkResult _measure({
     samples: samples,
     batchIterations: batchIterations,
     unitDivisor: unitDivisor,
-    meanUs: _round2(meanUs),
-    medianUs: _round2(medianUs),
-    p95Us: _round2(p95Us),
-    minUs: _round2(minUs),
-    maxUs: _round2(maxUs),
+    meanUs: _roundTimingUs(meanUs),
+    medianUs: _roundTimingUs(medianUs),
+    p95Us: _roundTimingUs(p95Us),
+    minUs: _roundTimingUs(minUs),
+    maxUs: _roundTimingUs(maxUs),
     throughputMbPerSec: _round2(throughputMbPerSec),
     rssMb: _round2(rssAfter / (1024.0 * 1024.0)),
     rssDeltaKb: _round2((rssAfter - rssBefore) / 1024.0),
@@ -1097,7 +1110,7 @@ String _renderBenchmarksMarkdown({
     ..writeln('# Benchmarks (Native AOT)')
     ..writeln()
     ..writeln(
-      'These timings are measured from a self-compiled native AOT binary built with `dart compile exe tool/benchmark_suite.dart` and executed directly against the pure-Dart `markdown_engine` package (`MarkdownOptions.gfm()`).',
+      'These timings are measured from a self-compiled native AOT binary built with `dart compile exe tool/benchmark_suite.dart` and executed directly against the pure-Dart `markdown_engine` package (`MarkdownOptions.gfm()` for core GFM and streaming workloads; `MarkdownOptions()` and `guide550KbBudgets` for the HTML-heavy README, K56, 550 KB guide, and suffix-identity workloads).',
     )
     ..writeln()
     ..writeln(
@@ -1203,14 +1216,28 @@ String _renderBenchmarksMarkdown({
       '| Settled Prefix Blocks Frozen Before `finish()` | `${suite.streaming.settledBlocksBeforeFinish} / ${suite.streaming.finalBlockCount}` |',
     )
     ..writeln()
+    ..writeln('### Suffix Identity After Top-of-Document Edit (K56)')
+    ..writeln()
+    ..writeln('| Metric | Measured Value |')
+    ..writeln('| :--- | ---: |')
+    ..writeln(
+      '| Untouched Suffix Blocks | `${suite.suffixIdentity.suffixBlocks}` |',
+    )
+    ..writeln(
+      '| Preserved `blockId` Count | `${suite.suffixIdentity.preservedBlockIds} / ${suite.suffixIdentity.suffixBlocks}` (**${(suite.suffixIdentity.preservedIdRatio * 100.0).toStringAsFixed(2)}%**) |',
+    )
+    ..writeln(
+      '| Identical Node Instances | `${suite.suffixIdentity.identicalInstances} / ${suite.suffixIdentity.suffixBlocks}` |',
+    )
+    ..writeln()
     ..writeln('## Methodology & Regression Ceilings')
     ..writeln()
     ..writeln(
-      'Each benchmark executes deterministic in-memory fixtures under `MarkdownOptions.gfm()` with zero filesystem or network I/O during timed loops. Each timed sample wraps `batchIterations` consecutive calls in a single `Stopwatch` window and divides elapsed microseconds by `batchIterations` (and by `50` chunks for `streaming_llm_50_chunks_per_chunk`) to eliminate clock-quantization jitter. Throughput (`MB/s`) divides the UTF-8 payload byte count (in MiB, `1024 * 1024` bytes) by median latency in seconds.',
+      'Each benchmark executes deterministic in-memory fixtures (`MarkdownOptions.gfm()` for core GFM and streaming workloads; `MarkdownOptions()` and `guide550KbBudgets` for extended HTML, K56, 550 KB guide, and suffix-identity workloads) with zero filesystem or network I/O during timed loops. Each timed sample wraps `batchIterations` consecutive calls in a single `Stopwatch` window and divides elapsed microseconds by `batchIterations` (and by `50` chunks for `streaming_llm_50_chunks_per_chunk`) to eliminate clock-quantization jitter. Throughput (`MB/s`) divides the UTF-8 payload byte count (in MiB, `1024 * 1024` bytes) by median latency in seconds.',
     )
     ..writeln()
     ..writeln(
-      '`dart run tool/benchmark_suite.dart --check-regressions` enforces generous latency ceilings (plus minimum `>= 90%` block reuse, `>= 2.0x` incremental speedup, and `>= 1` settled streaming block) so CI catches catastrophic `O(N^2)` algorithmic regressions without flaking across heterogeneous shared runner hardware.',
+      '`dart run tool/benchmark_suite.dart --check-regressions` enforces generous CI latency ceilings (plus minimum `>= 90%` block reuse, `>= 2.0x` incremental speedup, `>= 95%` suffix `blockId` preservation, and `>= 1` settled streaming block) alongside relative `+15%` median checks against `tool/benchmark_baseline.json` on the idle reference host (report-only on CI or busy hosts).',
     )
     ..writeln()
     ..writeln('## Running Locally')
@@ -1264,6 +1291,7 @@ _HardwareInfo _collectHardwareInfo({required bool isAot}) {
   String cpuBrand = '${Platform.operatingSystem} CPU';
   String arch = 'unknown';
   String memorySummary = 'unknown';
+  double? loadAvg1m;
 
   try {
     final ProcessResult unameResult = Process.runSync('uname', <String>['-m']);
@@ -1292,6 +1320,18 @@ _HardwareInfo _collectHardwareInfo({required bool isAot}) {
         if (bytes != null && bytes > 0) {
           final double gib = bytes / (1024 * 1024 * 1024);
           memorySummary = '${gib.toStringAsFixed(0)} GiB';
+        }
+      }
+      final ProcessResult loadRes = Process.runSync('sysctl', <String>[
+        '-n',
+        'vm.loadavg',
+      ]);
+      if (loadRes.exitCode == 0) {
+        final RegExpMatch? m = RegExp(
+          r'\{\s*([0-9]+(?:\.[0-9]+)?)',
+        ).firstMatch(loadRes.stdout as String);
+        if (m != null) {
+          loadAvg1m = double.tryParse(m.group(1)!);
         }
       }
     } on ProcessException {
@@ -1324,18 +1364,31 @@ _HardwareInfo _collectHardwareInfo({required bool isAot}) {
         }
       }
     }
+    final File loadInfo = File('/proc/loadavg');
+    if (loadInfo.existsSync()) {
+      final String firstToken = loadInfo
+          .readAsStringSync()
+          .trim()
+          .split(RegExp(r'\s+'))
+          .first;
+      loadAvg1m = double.tryParse(firstToken);
+    }
   }
 
+  final int cores = Platform.numberOfProcessors;
+  final bool isIdle = loadAvg1m == null || loadAvg1m <= cores * 0.25;
   final String dartVersion = Platform.version.split(' ').first;
   return _HardwareInfo(
     cpuBrand: cpuBrand,
     arch: arch,
     os: Platform.operatingSystem,
     osVersion: Platform.operatingSystemVersion.trim(),
-    cores: Platform.numberOfProcessors,
+    cores: cores,
     memory: memorySummary,
     dartVersion: dartVersion,
     executionMode: isAot ? 'Native AOT' : 'Dart JIT VM',
+    loadAvg1m: loadAvg1m,
+    isIdle: isIdle,
   );
 }
 
@@ -1355,6 +1408,8 @@ int _countLines(String text) {
 double _round2(double value) => (value * 100.0).roundToDouble() / 100.0;
 
 double _round4(double value) => (value * 10000.0).roundToDouble() / 10000.0;
+
+double _roundTimingUs(double us) => us < 10.0 ? _round4(us) : _round2(us);
 
 String _fmtUs(double us) {
   if (us >= 1000.0) {
@@ -1425,6 +1480,8 @@ final class _HardwareInfo {
     required this.memory,
     required this.dartVersion,
     required this.executionMode,
+    this.loadAvg1m,
+    this.isIdle = true,
   });
 
   final String cpuBrand;
@@ -1435,6 +1492,8 @@ final class _HardwareInfo {
   final String memory;
   final String dartVersion;
   final String executionMode;
+  final double? loadAvg1m;
+  final bool isIdle;
 
   Map<String, Object?> toJson() => <String, Object?>{
     'cpuBrand': cpuBrand,
@@ -1445,6 +1504,7 @@ final class _HardwareInfo {
     'memory': memory,
     'dartVersion': dartVersion,
     'executionMode': executionMode,
+    if (loadAvg1m != null) 'loadAvg1m': _round2(loadAvg1m!),
   };
 }
 

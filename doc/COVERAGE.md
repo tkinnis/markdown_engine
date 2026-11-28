@@ -14,8 +14,8 @@ Note: `gfm_extensions` (30/30) includes 1 `<IGNORE>` crash-regression fixture fr
 
 ## GitHub Renderer Corpus (`corpus/github/`)
 
-| Suite | Passed | Failed | Uncaptured | Recorded Exceptions | Total | Status |
+| Suite | Passed | Recorded Exceptions | Failed | Uncaptured | Total | Pass Rate |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `github` | 0 | 0 | 95 | 0 | 95 | pending capture |
+| `github` | 19 | 1 | 75 | 0 | 95 | 20.2% |
 
 Populate or refresh `corpus/github/expected/*.html` with `dart run tool/capture_github_corpus.dart` and enforce parity with `dart run tool/verify_spec.dart --github`.

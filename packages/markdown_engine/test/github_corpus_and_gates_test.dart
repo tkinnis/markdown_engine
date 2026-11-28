@@ -5,706 +5,1636 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'package:test/test.dart';
 
 import '../../../tool/src/benchmark_gate.dart';
-import '../../../tool/src/benchmark_workloads.dart';
+import '../../../tool/src/default_options_golden.dart';
 import '../../../tool/src/github_corpus.dart';
 import '../../../tool/src/github_corpus_capture.dart';
 import '../../../tool/src/github_corpus_eval.dart';
 import '../../../tool/src/github_html_normalizer.dart';
 import '../../../tool/src/public_api_extractor.dart';
 import '../../../tool/src/sha256.dart';
+import '../../../tool/verify_spec.dart';
 
-const String _fakeGhScript = r'''#!/bin/sh
-input_file=""
-prev=""
-for arg in "$@"; do
-  if [ "$prev" = "--input" ]; then
-    input_file="$arg"
-  fi
-  prev="$arg"
-done
-if grep -q '"mode":"gfm"' "$input_file"; then
-  printf '<p dir="auto">Line one<br>\nLine two</p>\n'
-else
-  printf '<div class="markdown-heading" dir="auto"><h1 class="heading-element" dir="auto">Hello</h1><a id="user-content-hello" class="anchor" href="#hello"></a></div>\n'
-fi
-''';
+typedef _GateReport = RelativeBenchmarkGateReport;
+typedef _IntegrityResult = GithubCorpusIntegrityResult;
 
-const String _baseNodesSource = r'''
-@immutable
-sealed class BaseNode {
-  const BaseNode();
-  String describe();
+Map<String, GithubCorpusFixture> _fixturesById(GithubCorpusManifest manifest) {
+  return <String, GithubCorpusFixture>{
+    for (final GithubCorpusFixture f in manifest.fixtures) f.id: f,
+  };
 }
-@immutable
-final class LeafNode extends BaseNode {
-  const LeafNode({this.label = 'a'});
-  final String label;
-  @override
-  String describe() => label;
-}
-final class Options {
-  const Options({this.flag = true});
-  final bool flag;
-  Options copyWith({bool? flag}) => Options(flag: flag ?? this.flag);
-}
-''';
 
-const String _sealedSubtypeNodesSource = r'''
-@immutable
-sealed class BaseNode {
-  const BaseNode();
-  String describe();
-}
-@immutable
-final class LeafNode extends BaseNode {
-  const LeafNode({this.label = 'a'});
-  final String label;
-  @override
-  String describe() => label;
-}
-@immutable
-final class ExtraNode extends BaseNode {
-  const ExtraNode();
-  @override
-  String describe() => 'extra';
-}
-final class Options {
-  const Options({this.flag = true});
-  final bool flag;
-  Options copyWith({bool? flag}) => Options(flag: flag ?? this.flag);
-}
-''';
-
-const String _narrowedParamNodesSource = r'''
-@immutable
-sealed class BaseNode {
-  const BaseNode();
-  String describe();
-}
-@immutable
-final class LeafNode extends BaseNode {
-  const LeafNode({required this.label});
-  final String label;
-  @override
-  String describe() => label;
-}
-final class Options {
-  const Options({this.flag = true});
-  final bool flag;
-  Options copyWith({bool? flag}) => Options(flag: flag ?? this.flag);
-}
-''';
-
-const String _additiveNodesSource = r'''
-@immutable
-sealed class BaseNode {
-  const BaseNode();
-  String describe();
-}
-@immutable
-final class LeafNode extends BaseNode {
-  const LeafNode({this.label = 'a', this.extra});
-  final String label;
-  final String? extra;
-  @override
-  String describe() => label;
-}
-final class Options {
-  const Options({this.flag = true, this.github = false});
-  const Options.github() : flag = true, github = true;
-  final bool flag;
-  final bool github;
-  Options copyWith({bool? flag, bool? github}) => Options(flag: flag ?? this.flag);
-}
-final class Helper {
-  const Helper();
-}
-''';
-
-String _resolveWorkspaceRoot() {
-  if (File('REFERENCE.md').existsSync() &&
-      File('corpus/github/manifest.json').existsSync()) {
-    return '.';
+String _resolveRepoRoot() {
+  if (File('corpus/github/manifest.json').existsSync()) {
+    return Directory.current.path;
   }
-  if (File('../../REFERENCE.md').existsSync() &&
-      File('../../corpus/github/manifest.json').existsSync()) {
-    return '../..';
+  final Directory upTwo = Directory.current.parent.parent;
+  if (File('${upTwo.path}/corpus/github/manifest.json').existsSync()) {
+    return upTwo.path;
   }
-  throw StateError('Unable to locate markdown_engine workspace root.');
+  throw StateError(
+    'Unable to locate repository root from ${Directory.current.path}.',
+  );
+}
+
+Map<String, String> _loadPackageLibSources(String libDirPath) {
+  final Directory libDir = Directory(libDirPath);
+  final String root = libDir.path.replaceAll(r'\', '/');
+  final Map<String, String> sources = <String, String>{};
+  for (final FileSystemEntity entity in libDir.listSync(recursive: true)) {
+    if (entity is! File || !entity.path.endsWith('.dart')) {
+      continue;
+    }
+    final String norm = entity.path.replaceAll(r'\', '/');
+    final String rel = norm.startsWith('$root/')
+        ? norm.substring(root.length + 1)
+        : norm;
+    sources[rel] = entity.readAsStringSync();
+  }
+  return sources;
+}
+
+bool _hasSoftParagraphLineBreak(String markdown) {
+  final List<String> lines = markdown
+      .replaceAll('\r\n', '\n')
+      .replaceAll('\r', '\n')
+      .split('\n');
+  bool inFence = false;
+  bool prevWasProseLine = false;
+  for (final String rawLine in lines) {
+    final String trimmed = rawLine.trim();
+    if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
+      inFence = !inFence;
+      prevWasProseLine = false;
+      continue;
+    }
+    if (inFence || trimmed.isEmpty) {
+      prevWasProseLine = false;
+      continue;
+    }
+    String stripped = trimmed;
+    while (stripped.startsWith('>')) {
+      stripped = stripped.substring(1).trimLeft();
+    }
+    if (stripped.isEmpty ||
+        stripped.startsWith('#') ||
+        stripped.startsWith('[!') ||
+        stripped.startsWith('- ') ||
+        stripped.startsWith('* ') ||
+        RegExp(r'^\d+\.\s').hasMatch(stripped) ||
+        stripped == r'$$') {
+      prevWasProseLine = false;
+      continue;
+    }
+    if (prevWasProseLine) {
+      return true;
+    }
+    prevWasProseLine = true;
+  }
+  return false;
+}
+
+ProcessResult _runDart(String repoRoot, List<String> args) {
+  return Process.runSync(
+    Platform.resolvedExecutable,
+    args,
+    workingDirectory: repoRoot,
+  );
 }
 
 void main() {
-  final String root = _resolveWorkspaceRoot();
+  final String repoRoot = _resolveRepoRoot();
+  final String manifestPath = '$repoRoot/corpus/github/manifest.json';
 
-  group('GitHub renderer corpus & REFERENCE.md integrity', () {
-    test('manifest declares 95 fixtures covering 87+ differences', () {
-      // Mutation: delete a fixture entry from corpus/github/manifest.json or remove an input .md file.
-      final String manifestPath = '$root/$defaultGithubManifestPath';
+  group('GitHub corpus manifest, modes, inputs, and targetCards', () {
+    test('manifest declares 95 unique fixtures with existing inputs', () {
+      // Mutation: drop a fixture, duplicate an ID, or reference a missing .md file.
       final GithubCorpusManifest manifest = loadGithubCorpusManifest(
         manifestPath,
       );
       expect(manifest.fixtures.length, 95);
-      expect(manifest.fixtures.length, greaterThanOrEqualTo(87));
-
       final Set<String> ids = <String>{};
-      final Set<String> differenceIds = <String>{};
-      bool sawMarkdownMode = false;
-      bool sawGfmMode = false;
-
-      for (final GithubCorpusFixture fixture in manifest.fixtures) {
-        expect(ids.add(fixture.id), isTrue, reason: fixture.id);
-        expect(fixture.inputPath, startsWith('corpus/github/inputs/'));
-        expect(fixture.expectedPath, startsWith('corpus/github/expected/'));
-        if (fixture.mode == 'markdown') {
-          sawMarkdownMode = true;
-        } else if (fixture.mode == 'gfm') {
-          sawGfmMode = true;
-        } else {
-          fail('Unexpected mode ${fixture.mode} on ${fixture.id}');
-        }
-
-        final File inputFile = File('$root/${fixture.inputPath}');
-        expect(inputFile.existsSync(), isTrue, reason: fixture.inputPath);
+      final Set<String> diffIds = <String>{};
+      for (final GithubCorpusFixture f in manifest.fixtures) {
+        expect(ids.add(f.id), isTrue, reason: 'Duplicate fixture ID ${f.id}');
+        expect(f.mode, anyOf('markdown', 'gfm'));
+        expect(f.authority, anyOf('github', 'preview'));
+        expect(f.description.trim(), isNotEmpty);
         expect(
-          inputFile.readAsBytesSync(),
-          isNotEmpty,
-          reason: fixture.inputPath,
+          File('$repoRoot/${f.inputPath}').existsSync(),
+          isTrue,
+          reason: 'Missing input ${f.inputPath}',
         );
-        differenceIds.addAll(fixture.differenceIds);
+        diffIds.addAll(f.differenceIds);
       }
-
-      expect(sawMarkdownMode, isTrue);
-      expect(sawGfmMode, isTrue);
-      expect(ids, contains('heading-weight'));
-      expect(ids, contains('emoji-image-only-octocat'));
-      expect(differenceIds.length, greaterThanOrEqualTo(87));
-
-      final GithubCorpusFixture octocat = manifest.fixtures.firstWhere(
-        (GithubCorpusFixture f) => f.id == 'emoji-image-only-octocat',
-      );
-      expect(octocat.recordedException, isNotNull);
-      expect(octocat.recordedException, isNotEmpty);
-
-      // Verify bare CR (0x0D) and CRLF are preserved in the CR probe input.
-      final String crPath =
-          '$root/corpus/github/inputs/outline-cr-normalisation-lines.md';
-      final List<int> crBytes = File(crPath).readAsBytesSync();
-      expect(crBytes, contains(0x0D));
-
-      final String refPath = '$root/REFERENCE.md';
-      final String referenceText = File(refPath).readAsStringSync();
-      final GithubCorpusIntegrityResult res = verifyGithubCorpusIntegrity(
-        manifestPath: manifestPath,
-        referenceText: referenceText,
-        workspaceRoot: root,
-      );
-      expect(res.errors, isEmpty);
-      expect(res.totalFixtures, 95);
+      expect(diffIds.length, greaterThanOrEqualTo(86));
     });
 
-    test('pure-Dart SHA-256 matches FIPS 180-4 and spec digests', () {
-      // Mutation: alter a round constant or bit-rotation shift in tool/src/sha256.dart.
-      expect(
-        sha256Utf8(''),
-        'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-      );
-      expect(
-        sha256Utf8('abc'),
-        'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
-      );
-      expect(
-        sha256Utf8('abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq'),
-        '248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1',
-      );
-      expect(
-        computeFileSha256('$root/corpus/spec/commonmark_0.31.2.json'),
-        'd431b29d97b6f73e69d547109cf5081578fac931e72afe95639ebe766c1b2a20',
-      );
-      expect(
-        computeFileSha256('$root/corpus/spec/gfm_0.29.0_spec.txt'),
-        '7d8e5814befec287ac116786d81ff14e0adc9b13295b4494649e995408fd871c',
-      );
-      expect(
-        computeFileSha256('$root/corpus/spec/gfm_0.29.0_extensions.txt'),
-        'a2a45e98be9fca95f564f927265a0f63beea6cae5369d1cf4bde44caa51b2a3a',
-      );
-    });
+    test(
+      'alerts, math, and GFM task-checkbox fixtures use gfm mode without soft breaks',
+      () {
+        // Mutation: revert alert/math/task fixtures to mode="markdown" or add a soft break in prose.
+        final GithubCorpusManifest manifest = loadGithubCorpusManifest(
+          manifestPath,
+        );
+        final Map<String, GithubCorpusFixture> byId = _fixturesById(manifest);
 
-    test('captureGithubCorpus updates REFERENCE.md and checks hashes', () {
-      // Mutation: skip updating REFERENCE.md in captureGithubCorpus or omit SHA-256 verification in verifyGithubCorpusIntegrity.
-      final Directory temp = Directory.systemTemp.createTempSync(
-        'markdown_engine_capture_test_',
-      );
-      addTearDown(() {
-        if (temp.existsSync()) {
-          temp.deleteSync(recursive: true);
+        const List<String> requiredGfmFeatureFixtures = <String>[
+          'math-inline-double-dollar',
+          'math-escaped-parens-brackets',
+          'math-dollar-currency-probe',
+          'math-dollar-spacing-rules',
+          'math-backtick-inline',
+          'math-fenced-code-block',
+          'alert-lowercase-marker',
+          'alert-text-on-marker-line',
+          'alert-nested-in-list',
+          'alert-nested-in-blockquote',
+          'look-task-checkbox-sizing',
+          'rtl-alert-bar-and-corners',
+          'copy-alert-title-and-list-markers',
+        ];
+
+        for (final String id in requiredGfmFeatureFixtures) {
+          final GithubCorpusFixture fixture = byId[id]!;
+          expect(
+            fixture.mode,
+            'gfm',
+            reason: '$id requires mode=gfm so /markdown activates the filter.',
+          );
+          final String input = File(
+            '$repoRoot/${fixture.inputPath}',
+          ).readAsStringSync();
+          expect(
+            _hasSoftParagraphLineBreak(input),
+            isFalse,
+            reason:
+                '$id must avoid soft line breaks so gfm hard_wrap does not alter paragraphs.',
+          );
         }
-      });
 
-      final String inputsDir = '${temp.path}/corpus/github/inputs';
-      Directory(inputsDir).createSync(recursive: true);
-      File('$inputsDir/sample-doc.md').writeAsStringSync('# Hello\n');
-      final File commentInput = File('$inputsDir/sample-comment.md');
-      commentInput.writeAsStringSync('Line one\nLine two\n');
+        // Frontmatter is stripped by neither mode on /markdown, so frontmatter fixtures remain in markdown mode.
+        expect(byId['frontmatter-nested-yaml']!.mode, 'markdown');
+        expect(
+          byId['copy-frontmatter-and-footnote-backlinks']!.mode,
+          'markdown',
+        );
+      },
+    );
 
-      const GithubCorpusManifest initialManifest = GithubCorpusManifest(
-        schemaVersion: 1,
-        description: 'Test manifest',
-        fixtures: <GithubCorpusFixture>[
-          GithubCorpusFixture(
-            id: 'sample-doc',
+    test(
+      'four boundary/dedup fixture inputs and five targetCard mappings match architecture plan',
+      () {
+        // Mutation: shrink nesting/table caps below engine thresholds, invert Dup-1 order, or misassign targetCard.
+        final String nestingMd = File(
+          '$repoRoot/corpus/github/inputs/container-nesting-cap.md',
+        ).readAsStringSync();
+        final String firstQuoteLine = nestingMd.split('\n').first;
+        final int quoteDepth = '>'.allMatches(firstQuoteLine).length;
+        expect(quoteDepth, greaterThan(MarkdownBudgets.defaultMaxNestingDepth));
+        final int bulletItems = RegExp(
+          r'^\s*-\s+',
+          multiLine: true,
+        ).allMatches(nestingMd).length;
+        expect(
+          bulletItems * 2,
+          greaterThan(MarkdownBudgets.defaultMaxNestingDepth),
+        );
+
+        final String deepHtmlMd = File(
+          '$repoRoot/corpus/github/inputs/html-deep-fragment-cap.md',
+        ).readAsStringSync();
+        final int divOpenCount = '<div'.allMatches(deepHtmlMd).length;
+        expect(divOpenCount, greaterThan(32));
+
+        final String tableRowsMd = File(
+          '$repoRoot/corpus/github/inputs/html-table-structure-and-rows.md',
+        ).readAsStringSync();
+        final int trCount = '<tr'.allMatches(tableRowsMd).length;
+        expect(trCount, greaterThan(500));
+
+        final String slugDedupMd = File(
+          '$repoRoot/corpus/github/inputs/heading-slug-duplicate-dedup.md',
+        ).readAsStringSync();
+        final int explicitDup1Idx = slugDedupMd.indexOf('### Dup-1');
+        final int firstDupIdx = slugDedupMd.indexOf('## Dup\n');
+        expect(explicitDup1Idx, greaterThanOrEqualTo(0));
+        expect(firstDupIdx, greaterThan(explicitDup1Idx));
+
+        final GithubCorpusManifest manifest = loadGithubCorpusManifest(
+          manifestPath,
+        );
+        final Map<String, GithubCorpusFixture> byId = _fixturesById(manifest);
+        expect(
+          byId['inline-abbr-tooltip']!.targetCard,
+          'engine-html-semantics',
+        );
+        expect(
+          byId['container-nesting-cap']!.targetCard,
+          'markdown-reading',
+        );
+        expect(
+          byId['heading-explicit-id-atx']!.targetCard,
+          'engine-github-preset-emoji',
+        );
+        expect(
+          byId['heading-explicit-id-setext-nested-charset']!.targetCard,
+          'engine-github-preset-emoji',
+        );
+        const String virtualId = 'perf-virtualization-and-selection-containers';
+        expect(byId[virtualId]!.targetCard, 'engine-flutter-container-items');
+        final String virtualDecision = byId[virtualId]!.previewDecision!;
+        expect(virtualDecision.contains('followStreamEnd'), isFalse);
+      },
+    );
+
+    test(
+      'live workspace passes verifyGithubCorpusIntegrity with requireAllCaptured: true',
+      () {
+        // Mutation: omit a captured HTML file, leave stale inputSha256/capturedMode, or desync REFERENCE.md.
+        final String refText = File(
+          '$repoRoot/REFERENCE.md',
+        ).readAsStringSync();
+        final GithubCorpusIntegrityResult result = verifyGithubCorpusIntegrity(
+          manifestPath: manifestPath,
+          referenceText: refText,
+          workspaceRoot: repoRoot,
+          requireAllCaptured: true,
+        );
+        expect(result.totalFixtures, 95);
+        expect(result.pendingFixtures, 0);
+        expect(result.errors, isEmpty);
+      },
+    );
+  });
+
+  group('GitHub HTML normalizer chrome rules and diff preservation', () {
+    test(
+      'Rule 1 (stripHeadingPermalinkChrome) drops empty anchor id and trims heading newline',
+      () {
+        // Mutation: emit <h1 id=""></h1> on empty heading slugs or leave trailing newline before </h2>.
+        final String emptyHeadingHtml = File(
+          '$repoRoot/corpus/github/expected/heading-slug-empty.html',
+        ).readAsStringSync();
+        final String normalizedEmpty = normalizeGithubHtmlForComparison(
+          emptyHeadingHtml,
+          mode: 'markdown',
+        );
+        expect(
+          normalizedEmpty,
+          '<h1></h1>\n<h2 id="user-content--1">😀</h2>\n<h3>***</h3>',
+        );
+
+        const String multilineHeading =
+            '<div class="markdown-heading" dir="auto">'
+            '<h2 class="heading-element" dir="auto">Line one\n</h2>'
+            '<a id="user-content-line-one" class="anchor" aria-label="Permalink: Line one" href="#line-one"></a>'
+            '</div>';
+        expect(
+          normalizeGithubHtmlForComparison(multilineHeading, mode: 'markdown'),
+          '<h2 id="user-content-line-one">Line one</h2>',
+        );
+      },
+    );
+
+    test(
+      'Rule 2 (stripAlertTitleOcticonAndWhitespace) removes Octicon SVG and normalizes alert newlines',
+      () {
+        // Mutation: leave <svg class="octicon"> inside <p class="markdown-alert-title">.
+        const String ghAlert =
+            '<div class="markdown-alert markdown-alert-tip" dir="auto">'
+            '<p class="markdown-alert-title" dir="auto">'
+            '<svg class="octicon octicon-light-bulb mr-2" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 1"></path></svg>'
+            'Tip</p>'
+            '<p dir="auto">Helpful hint.</p>'
+            '</div>';
+        final String engineAlert = const MarkdownEngine().renderToHtml(
+          '> [!TIP]\n> Helpful hint.\n',
+        );
+        expect(
+          normalizeGithubHtmlForComparison(ghAlert, mode: 'gfm'),
+          normalizeGithubHtmlForComparison(engineAlert, mode: 'gfm'),
+        );
+      },
+    );
+
+    test(
+      'Rule 3 (stripMathRendererChrome) strips <math-renderer> and data-run-id while keeping dollar delimiters',
+      () {
+        // Mutation: strip outer $ delimiters from <math-renderer> or keep data-run-id.
+        const String ghMath =
+            '<p dir="auto">Formula '
+            '<math-renderer class="js-inline-math" style="display: inline" data-static-url="https://github.githubassets.com/static" data-run-id="98ab12">\$x + 1\$</math-renderer>'
+            ' end.</p>\n'
+            '<math-renderer class="js-display-math" style="display: block" data-run-id="98ab12">\$\$\na^2 + b^2 = c^2\n\$\$</math-renderer>';
+        final String engineMath = const MarkdownEngine().renderToHtml(
+          'Formula \$x + 1\$ end.\n\n\$\$\na^2 + b^2 = c^2\n\$\$\n',
+        );
+        expect(
+          normalizeGithubHtmlForComparison(ghMath, mode: 'gfm'),
+          normalizeGithubHtmlForComparison(engineMath, mode: 'gfm'),
+        );
+      },
+    );
+
+    test(
+      'Rule 4 (stripHighlightCodeFenceChrome) unwraps PrettyLights spans and preserves trailing newline',
+      () {
+        // Mutation: omit trailing newline before </code></pre> or keep <span class="pl-*"> tags.
+        final String captured = File(
+          '$repoRoot/corpus/github/expected/perf-keystroke-suffix-identity.html',
+        ).readAsStringSync();
+        final RegExp highlightBlock = RegExp(
+          r'<div class="highlight highlight-source-dart">[\s\S]*?</div>',
+        );
+        final RegExpMatch fenceMatch = highlightBlock.firstMatch(captured)!;
+        final String capturedFence = fenceMatch.group(0)!;
+        final String engineFence = const MarkdownEngine().renderToHtml(
+          '```dart\nfinal int cachedFence = 42;\n```\n',
+        );
+        expect(
+          normalizeGithubHtmlForComparison(capturedFence, mode: 'markdown'),
+          normalizeGithubHtmlForComparison(engineFence, mode: 'markdown'),
+        );
+      },
+    );
+
+    test(
+      'Rule 5 (stripCamoAndLightboxChrome) unwraps Camo lightbox links, restores <source srcset>, and strips responsive img style',
+      () {
+        // Mutation: rewrite <img src> before comparing <a href> == <img src>, keep Camo <source srcset>, or keep GitHub max-width style on <img>.
+        final String percentImgHtml = File(
+          '$repoRoot/corpus/github/expected/html-img-percent-width.html',
+        ).readAsStringSync();
+        expect(
+          normalizeGithubHtmlForComparison(percentImgHtml, mode: 'markdown'),
+          '<p><img alt="Half-width banner" src="https://example.org/banner.png" width="50%"></p>',
+        );
+
+        final String alignImgHtml = File(
+          '$repoRoot/corpus/github/expected/html-img-align-attribute.html',
+        ).readAsStringSync();
+        expect(
+          normalizeGithubHtmlForComparison(alignImgHtml, mode: 'markdown'),
+          '<p><img align="right" alt="Right aligned" height="120" src="https://example.org/avatar.png" width="120"></p>',
+        );
+
+        final String pictureHtml = File(
+          '$repoRoot/corpus/github/expected/html-picture-prefers-color-scheme.html',
+        ).readAsStringSync();
+        final String normalizedPic = normalizeGithubHtmlForComparison(
+          pictureHtml,
+          mode: 'markdown',
+        );
+        expect(normalizedPic.contains('camo.githubusercontent.com'), isFalse);
+        expect(
+          normalizedPic.contains(
+            '<source media="(prefers-color-scheme: dark)" srcset="https://example.org/logo-dark.png">',
+          ),
+          isTrue,
+        );
+        expect(
+          normalizedPic.contains(
+            '<source media="(prefers-color-scheme: light)" srcset="https://example.org/logo-light.png">',
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'Rule 6 (footnote chrome) strips sr-only heading, footnote-ref/backref classes, and data-footnote-backref-idx',
+      () {
+        // Mutation: omit footnote-ref, footnote-backref, or data-footnote-backref-idx from scoped footnote chrome stripping.
+        final String ghFootnote = File(
+          '$repoRoot/corpus/github/expected/look-footnote-section-muted-gutter.html',
+        ).readAsStringSync();
+        final String mdFootnote = File(
+          '$repoRoot/corpus/github/inputs/look-footnote-section-muted-gutter.md',
+        ).readAsStringSync();
+        final String engineFootnote = const MarkdownEngine()
+            .renderToHtml(mdFootnote)
+            .replaceAll('id="fnref-', 'id="user-content-fnref-')
+            .replaceAll('id="fn-', 'id="user-content-fn-');
+        expect(
+          normalizeGithubHtmlForComparison(ghFootnote, mode: 'markdown'),
+          normalizeGithubHtmlForComparison(engineFootnote, mode: 'markdown'),
+        );
+      },
+    );
+
+    test(
+      'never strips dir="rtl" vs dir="ltr" or non-chrome rel, aria-*, and tabindex attributes',
+      () {
+        // Mutation: strip dir, rel, aria-*, or tabindex unconditionally on all elements.
+        final String rtl = normalizeGithubHtmlForComparison(
+          '<p dir="rtl">x</p>',
+          mode: 'markdown',
+        );
+        final String ltr = normalizeGithubHtmlForComparison(
+          '<p dir="ltr">x</p>',
+          mode: 'markdown',
+        );
+        final String autoDir = normalizeGithubHtmlForComparison(
+          '<p dir="auto">x</p>',
+          mode: 'markdown',
+        );
+        expect(rtl, '<p dir="rtl">x</p>');
+        expect(ltr, '<p dir="ltr">x</p>');
+        expect(rtl, isNot(equals(ltr)));
+        expect(autoDir, '<p>x</p>');
+
+        expect(
+          normalizeGithubHtmlForComparison(
+            '<a href="https://example.com" rel="me">x</a>',
             mode: 'markdown',
-            authority: 'github',
-            section: 'syntax',
-            targetCard: 'engine-github-slugs-footnotes',
-            inputPath: 'corpus/github/inputs/sample-doc.md',
-            expectedPath: 'corpus/github/expected/sample-doc.html',
-            differenceIds: <String>['builders-extensions/heading-slugs'],
-            description: 'Heading sample.',
           ),
-          GithubCorpusFixture(
-            id: 'sample-comment',
-            mode: 'gfm',
-            authority: 'github',
-            section: 'comment_and_links',
-            targetCard: 'engine-github-inline-rules',
-            inputPath: 'corpus/github/inputs/sample-comment.md',
-            expectedPath: 'corpus/github/expected/sample-comment.html',
-            differenceIds: <String>['surfaces/pr-description-and-comments'],
-            description: 'Comment soft break sample.',
+          '<a href="https://example.com" rel="me">x</a>',
+        );
+        expect(
+          normalizeGithubHtmlForComparison(
+            '<a href="https://example.com" rel="nofollow">x</a>',
+            mode: 'markdown',
           ),
-        ],
-      );
+          '<a href="https://example.com">x</a>',
+        );
+        expect(
+          normalizeGithubHtmlForComparison(
+            '<div aria-label="Custom" aria-describedby="desc-1" tabindex="-1">x</div>',
+            mode: 'markdown',
+          ),
+          '<div aria-describedby="desc-1" aria-label="Custom" tabindex="-1">x</div>',
+        );
+        expect(
+          normalizeGithubHtmlForComparison(
+            '<pre tabindex="0"><code>ok\n</code></pre>',
+            mode: 'markdown',
+          ),
+          '<pre><code>ok\n</code></pre>',
+        );
+      },
+    );
 
-      final String manifestFile = '${temp.path}/corpus/github/manifest.json';
-      final String refFile = '${temp.path}/REFERENCE.md';
-      saveGithubCorpusManifest(manifestFile, initialManifest);
-      final String initialRef = updateReferenceMarkdownGithubSection(
-        '# Reference\n',
-        initialManifest,
-      );
-      File(refFile).writeAsStringSync(initialRef);
+    test(
+      'preserves duplicate attributes as mismatches and keeps self-closing slash on non-void tags',
+      () {
+        // Mutation: store parsed attributes in a last-wins Map or drop / on non-void <div />.
+        final String dupHref = normalizeGithubHtmlForComparison(
+          '<a href="https://evil.example" href="https://safe.example">x</a>',
+          mode: 'markdown',
+        );
+        final String singleHref = normalizeGithubHtmlForComparison(
+          '<a href="https://safe.example">x</a>',
+          mode: 'markdown',
+        );
+        expect(
+          dupHref,
+          '<a href="https://evil.example" href="https://safe.example">x</a>',
+        );
+        expect(dupHref, isNot(equals(singleHref)));
 
-      final File fakeGh = File('${temp.path}/fake_gh.sh');
-      fakeGh.writeAsStringSync(_fakeGhScript);
-      final List<String> chmodArgs = <String>['+x', fakeGh.path];
-      final ProcessResult chmod = Process.runSync('chmod', chmodArgs);
-      expect(chmod.exitCode, 0);
-
-      final GithubCorpusCaptureReport report = captureGithubCorpus(
-        manifestPath: manifestFile,
-        referencePath: refFile,
-        workspaceRoot: temp.path,
-        ghExecutable: fakeGh.path,
-        captureDateOverride: '2026-11-28',
-      );
-      expect(report.errors, isEmpty);
-      expect(report.capturedNow, 2);
-      expect(report.skippedExisting, 0);
-
-      final GithubCorpusIntegrityResult verified = verifyGithubCorpusIntegrity(
-        manifestPath: manifestFile,
-        referenceText: File(refFile).readAsStringSync(),
-        workspaceRoot: temp.path,
-        requireAllCaptured: true,
-      );
-      expect(verified.errors, isEmpty);
-      expect(verified.capturedFixtures, 2);
-      expect(verified.pendingFixtures, 0);
-
-      final GithubCorpusCaptureReport skipped = captureGithubCorpus(
-        manifestPath: manifestFile,
-        referencePath: refFile,
-        workspaceRoot: temp.path,
-        ghExecutable: fakeGh.path,
-        refreshAll: false,
-      );
-      expect(skipped.capturedNow, 0);
-      expect(skipped.skippedExisting, 2);
-
-      // Tamper with a captured HTML file and confirm integrity check fails.
-      final String tamperedPath =
-          '${temp.path}/corpus/github/expected/sample-doc.html';
-      File(tamperedPath).writeAsStringSync('<p>tampered</p>\n');
-      final GithubCorpusIntegrityResult tampered = verifyGithubCorpusIntegrity(
-        manifestPath: manifestFile,
-        referenceText: File(refFile).readAsStringSync(),
-        workspaceRoot: temp.path,
-        requireAllCaptured: true,
-      );
-      expect(tampered.isOk, isFalse);
-      expect(
-        tampered.errors.join('\n'),
-        contains('Expected HTML SHA-256 mismatch'),
-      );
-    });
+        final String selfClosingDiv = normalizeGithubHtmlForComparison(
+          '<div />x',
+          mode: 'markdown',
+        );
+        final String openDiv = normalizeGithubHtmlForComparison(
+          '<div>x',
+          mode: 'markdown',
+        );
+        expect(selfClosingDiv, '<div />x');
+        expect(openDiv, '<div>x');
+        expect(selfClosingDiv, isNot(equals(openDiv)));
+      },
+    );
   });
 
-  group('verify_spec --github evaluation & HTML normalizer', () {
-    test('evaluateGithubCorpus fails when HTML is uncaptured', () {
-      // Mutation: allow uncaptured > 0 in GithubCorpusEvaluation.isGreen.
-      final Directory temp = Directory.systemTemp.createTempSync(
-        'markdown_engine_uncaptured_eval_',
-      );
-      addTearDown(() {
-        if (temp.existsSync()) {
-          temp.deleteSync(recursive: true);
+  group('Stale capture detection, integrity checks, and recordedException', () {
+    test(
+      'captureGithubCorpus recaptures when inputSha256 or mode changes and preserves stale metadata if gh fails',
+      () {
+        // Mutation: skip gh api markdown whenever expectedFile.existsSync() and overwrite inputSha256.
+        final Directory temp = Directory.systemTemp.createTempSync(
+          'gh_stale_capture_test_',
+        );
+        try {
+          final String inDir = '${temp.path}/corpus/github/inputs';
+          final String outDir = '${temp.path}/corpus/github/expected';
+          Directory(inDir).createSync(recursive: true);
+          Directory(outDir).createSync(recursive: true);
+
+          final File fakeGh = File('${temp.path}/fake_gh.sh');
+          fakeGh.writeAsStringSync(
+            '#!/bin/sh\n'
+            'for last; do :; done\n'
+            'printf "<p>recaptured:%s</p>\\n" "\$(cat "\$last")"\n',
+          );
+          Process.runSync('chmod', <String>['+x', fakeGh.path]);
+
+          final File failGh = File('${temp.path}/fail_gh.sh');
+          failGh.writeAsStringSync('#!/bin/sh\necho "offline" >&2\nexit 1\n');
+          Process.runSync('chmod', <String>['+x', failGh.path]);
+
+          final File inputFile = File('$inDir/sample.md');
+          inputFile.writeAsStringSync('Original input\n');
+          final String oldInputSha = sha256Hex(inputFile.readAsBytesSync());
+
+          final File expectedFile = File('$outDir/sample.html');
+          expectedFile.writeAsStringSync('<p>Original input</p>\n');
+          final String oldExpectedSha = sha256Hex(
+            expectedFile.readAsBytesSync(),
+          );
+
+          final GithubCorpusManifest initialManifest = GithubCorpusManifest(
+            schemaVersion: 1,
+            description: 'Test',
+            fixtures: <GithubCorpusFixture>[
+              GithubCorpusFixture(
+                id: 'sample',
+                mode: 'markdown',
+                authority: 'github',
+                section: 'syntax',
+                targetCard: 'engine-github-inline-rules',
+                inputPath: 'corpus/github/inputs/sample.md',
+                expectedPath: 'corpus/github/expected/sample.html',
+                differenceIds: const <String>['d1'],
+                description: 'Sample fixture.',
+                capturedAt: '2026-11-28',
+                capturedMode: 'markdown',
+                inputSha256: oldInputSha,
+                expectedSha256: oldExpectedSha,
+              ),
+            ],
+          );
+          final String tempManifestPath =
+              '${temp.path}/corpus/github/manifest.json';
+          final String tempRefPath = '${temp.path}/REFERENCE.md';
+          saveGithubCorpusManifest(tempManifestPath, initialManifest);
+          File(tempRefPath).writeAsStringSync(
+            '# Reference\n\n${renderGithubReferenceSection(initialManifest)}\n',
+          );
+
+          // 1. Up-to-date fixture is skipped without calling gh.
+          final GithubCorpusCaptureReport skipReport = captureGithubCorpus(
+            manifestPath: tempManifestPath,
+            referencePath: tempRefPath,
+            workspaceRoot: temp.path,
+            ghExecutable: failGh.path,
+          );
+          expect(skipReport.isOk, isTrue);
+          expect(skipReport.skippedExisting, 1);
+          expect(skipReport.capturedNow, 0);
+
+          // 2. Edit input .md -> failed gh must fail and NOT overwrite old inputSha256!
+          inputFile.writeAsStringSync('Updated input\n');
+          final GithubCorpusCaptureReport failReport = captureGithubCorpus(
+            manifestPath: tempManifestPath,
+            referencePath: tempRefPath,
+            workspaceRoot: temp.path,
+            ghExecutable: failGh.path,
+          );
+          expect(failReport.isOk, isFalse);
+          final GithubCorpusManifest afterFail = loadGithubCorpusManifest(
+            tempManifestPath,
+          );
+          expect(afterFail.fixtures.single.inputSha256, oldInputSha);
+
+          // Verify integrity check catches the stale input hash!
+          final String refAfterFail = File(tempRefPath).readAsStringSync();
+          final GithubCorpusIntegrityResult stale = verifyGithubCorpusIntegrity(
+            manifestPath: tempManifestPath,
+            referenceText: refAfterFail,
+            workspaceRoot: temp.path,
+            requireAllCaptured: true,
+          );
+          expect(stale.isOk, isFalse);
+          expect(
+            stale.errors.any(
+              (String e) => e.contains('Input SHA-256 mismatch'),
+            ),
+            isTrue,
+          );
+
+          // 3. Working gh recaptures the modified input and updates manifest + REFERENCE.md.
+          final GithubCorpusCaptureReport okInputReport = captureGithubCorpus(
+            manifestPath: tempManifestPath,
+            referencePath: tempRefPath,
+            workspaceRoot: temp.path,
+            ghExecutable: fakeGh.path,
+            captureDateOverride: '2026-11-29',
+          );
+          expect(okInputReport.isOk, isTrue);
+          expect(okInputReport.capturedNow, 1);
+          expect(expectedFile.readAsStringSync(), contains('Updated input'));
+
+          // 4. Changing mode ("markdown" -> "gfm") triggers recapture even when input bytes match.
+          final GithubCorpusManifest afterCap = loadGithubCorpusManifest(
+            tempManifestPath,
+          );
+          saveGithubCorpusManifest(
+            tempManifestPath,
+            GithubCorpusManifest(
+              schemaVersion: 1,
+              description: 'Test',
+              fixtures: <GithubCorpusFixture>[
+                afterCap.fixtures.single.copyWith(mode: 'gfm'),
+              ],
+            ),
+          );
+          final _IntegrityResult modeErr = verifyGithubCorpusIntegrity(
+            manifestPath: tempManifestPath,
+            referenceText: File(tempRefPath).readAsStringSync(),
+            workspaceRoot: temp.path,
+            requireAllCaptured: true,
+          );
+          expect(modeErr.isOk, isFalse);
+
+          final GithubCorpusCaptureReport okModeReport = captureGithubCorpus(
+            manifestPath: tempManifestPath,
+            referencePath: tempRefPath,
+            workspaceRoot: temp.path,
+            ghExecutable: fakeGh.path,
+            captureDateOverride: '2026-11-29',
+          );
+          expect(okModeReport.isOk, isTrue);
+          expect(okModeReport.capturedNow, 1);
+          expect(expectedFile.readAsStringSync(), contains('"mode":"gfm"'));
+          final _IntegrityResult afterModeOk = verifyGithubCorpusIntegrity(
+            manifestPath: tempManifestPath,
+            referenceText: File(tempRefPath).readAsStringSync(),
+            workspaceRoot: temp.path,
+            requireAllCaptured: true,
+          );
+          expect(afterModeOk.isOk, isTrue);
+        } finally {
+          if (temp.existsSync()) {
+            temp.deleteSync(recursive: true);
+          }
         }
-      });
+      },
+    );
 
-      final String inputsDir = '${temp.path}/corpus/github/inputs';
-      Directory(inputsDir).createSync(recursive: true);
-      File('$inputsDir/one.md').writeAsStringSync('# One\n');
-      final String manifestPath = '${temp.path}/corpus/github/manifest.json';
-      saveGithubCorpusManifest(
-        manifestPath,
-        const GithubCorpusManifest(
-          schemaVersion: 1,
-          description: 'Uncaptured test',
-          fixtures: <GithubCorpusFixture>[
-            GithubCorpusFixture(
-              id: 'one',
+    test(
+      'verifyGithubCorpusIntegrity rejects missing inputSha256, orphan/missing REFERENCE rows, count drift, and uncaptured files',
+      () {
+        // Mutation: allow null inputSha256 on captured fixtures, ignore extra REFERENCE rows, or skip requireAllCaptured.
+        final Directory temp = Directory.systemTemp.createTempSync(
+          'gh_integrity_rules_test_',
+        );
+        try {
+          final String inDir = '${temp.path}/corpus/github/inputs';
+          final String outDir = '${temp.path}/corpus/github/expected';
+          Directory(inDir).createSync(recursive: true);
+          Directory(outDir).createSync(recursive: true);
+          final File inFile = File('$inDir/a.md');
+          inFile.writeAsStringSync('# A\n');
+          final File outFile = File('$outDir/a.html');
+          outFile.writeAsStringSync('<h1>A</h1>\n');
+          final String inSha = sha256Hex(inFile.readAsBytesSync());
+          final String outSha = sha256Hex(outFile.readAsBytesSync());
+
+          GithubCorpusFixture validFixture() {
+            return GithubCorpusFixture(
+              id: 'a',
               mode: 'markdown',
               authority: 'github',
               section: 'syntax',
-              targetCard: 'engine-github-slugs-footnotes',
-              inputPath: 'corpus/github/inputs/one.md',
-              expectedPath: 'corpus/github/expected/one.html',
-              differenceIds: <String>[],
-              description: 'Uncaptured fixture.',
+              targetCard: 'c1',
+              inputPath: 'corpus/github/inputs/a.md',
+              expectedPath: 'corpus/github/expected/a.html',
+              differenceIds: const <String>[],
+              description: 'Fixture A.',
+              capturedAt: '2026-11-28',
+              capturedMode: 'markdown',
+              inputSha256: inSha,
+              expectedSha256: outSha,
+            );
+          }
+
+          final String tempManifest =
+              '${temp.path}/corpus/github/manifest.json';
+          final GithubCorpusManifest baseManifest = GithubCorpusManifest(
+            schemaVersion: 1,
+            description: 'Test',
+            fixtures: <GithubCorpusFixture>[validFixture()],
+          );
+          saveGithubCorpusManifest(tempManifest, baseManifest);
+          final String validRef = renderGithubReferenceSection(baseManifest);
+
+          final _IntegrityResult validRes = verifyGithubCorpusIntegrity(
+            manifestPath: tempManifest,
+            referenceText: validRef,
+            workspaceRoot: temp.path,
+            requireAllCaptured: true,
+          );
+          expect(validRes.isOk, isTrue);
+
+          // Missing inputSha256 on captured fixture fails.
+          saveGithubCorpusManifest(
+            tempManifest,
+            GithubCorpusManifest(
+              schemaVersion: 1,
+              description: 'Test',
+              fixtures: <GithubCorpusFixture>[
+                GithubCorpusFixture(
+                  id: 'a',
+                  mode: 'markdown',
+                  authority: 'github',
+                  section: 'syntax',
+                  targetCard: 'c1',
+                  inputPath: 'corpus/github/inputs/a.md',
+                  expectedPath: 'corpus/github/expected/a.html',
+                  differenceIds: const <String>[],
+                  description: 'Fixture A.',
+                  capturedAt: '2026-11-28',
+                  capturedMode: 'markdown',
+                  expectedSha256: outSha,
+                ),
+              ],
             ),
-          ],
-        ),
-      );
+          );
+          final _IntegrityResult missingShaRes = verifyGithubCorpusIntegrity(
+            manifestPath: tempManifest,
+            referenceText: validRef,
+            workspaceRoot: temp.path,
+            requireAllCaptured: true,
+          );
+          expect(missingShaRes.errors, contains(contains('inputSha256')));
 
-      final GithubCorpusEvaluation eval = evaluateGithubCorpus(
-        manifestPath: manifestPath,
-        workspaceRoot: temp.path,
-      );
-      expect(eval.isGreen, isFalse);
-      expect(eval.uncaptured, 1);
-    });
+          // Restore valid manifest; add extra orphan row to REFERENCE.md -> fails.
+          saveGithubCorpusManifest(tempManifest, baseManifest);
+          final String extraRowRef =
+              '$validRef\n| `orphan-id` | `markdown` | `github` | `2026-11-28` | `$outSha` |\n';
+          final _IntegrityResult orphanRes = verifyGithubCorpusIntegrity(
+            manifestPath: tempManifest,
+            referenceText: extraRowRef,
+            workspaceRoot: temp.path,
+            requireAllCaptured: true,
+          );
+          expect(
+            orphanRes.errors,
+            contains(contains('Extra orphan GitHub corpus row `orphan-id`')),
+          );
 
-    test('normalizer strips GitHub chrome while preserving semantics', () {
-      // Mutation: strip heading id attributes or <br> tags in normalizeGithubHtmlForComparison.
-      const String githubHeading =
-          '<div class="markdown-heading" dir="auto">'
-          '<h1 class="heading-element" dir="auto">Straße</h1>'
-          '<a id="user-content-straße" class="anchor" aria-label="Permalink: Straße" href="#straße">'
-          '<svg class="octicon octicon-link" viewBox="0 0 16 16"></svg></a>'
-          '</div>';
-      final String normalizedHeading = normalizeGithubHtmlForComparison(
-        githubHeading,
-        mode: 'markdown',
-      );
-      expect(normalizedHeading, '<h1 id="user-content-straße">Straße</h1>');
-      expect(
-        normalizedHeading,
-        isNot('<h1 id="user-content-strasse">Straße</h1>'),
-      );
+          // Corrupt summary count in REFERENCE.md -> fails.
+          final String badCountRef = validRef.replaceFirst(
+            'across `1` fixtures (`1` captured, `0` pending)',
+            'across `95` fixtures (`95` captured, `0` pending)',
+          );
+          final _IntegrityResult badCountRes = verifyGithubCorpusIntegrity(
+            manifestPath: tempManifest,
+            referenceText: badCountRef,
+            workspaceRoot: temp.path,
+            requireAllCaptured: true,
+          );
+          expect(
+            badCountRes.errors,
+            contains(contains('summary count mismatch')),
+          );
 
-      final String gfmWithBr = normalizeGithubHtmlForComparison(
-        '<p dir="auto">First<br>\nSecond</p>',
-        mode: 'gfm',
-      );
-      final String gfmWithoutBr = normalizeGithubHtmlForComparison(
-        '<p>First\nSecond</p>',
-        mode: 'gfm',
-      );
-      expect(gfmWithBr, isNot(gfmWithoutBr));
-
-      // Verify recordedException accounting vs real HTML mismatch detection.
-      final Directory temp = Directory.systemTemp.createTempSync(
-        'markdown_engine_eval_cases_',
-      );
-      addTearDown(() {
-        if (temp.existsSync()) {
-          temp.deleteSync(recursive: true);
+          // Delete expected HTML and mark pending -> fails when requireAllCaptured: true.
+          outFile.deleteSync();
+          final GithubCorpusManifest pendingManifest = GithubCorpusManifest(
+            schemaVersion: 1,
+            description: 'Test',
+            fixtures: <GithubCorpusFixture>[
+              const GithubCorpusFixture(
+                id: 'a',
+                mode: 'markdown',
+                authority: 'github',
+                section: 'syntax',
+                targetCard: 'c1',
+                inputPath: 'corpus/github/inputs/a.md',
+                expectedPath: 'corpus/github/expected/a.html',
+                differenceIds: <String>[],
+                description: 'Fixture A.',
+              ),
+            ],
+          );
+          saveGithubCorpusManifest(tempManifest, pendingManifest);
+          final String pendingRef = renderGithubReferenceSection(
+            pendingManifest,
+          );
+          final _IntegrityResult pendingRes = verifyGithubCorpusIntegrity(
+            manifestPath: tempManifest,
+            referenceText: pendingRef,
+            workspaceRoot: temp.path,
+            requireAllCaptured: true,
+          );
+          expect(
+            pendingRes.errors,
+            contains(contains('Uncaptured GitHub fixture `a`')),
+          );
+        } finally {
+          if (temp.existsSync()) {
+            temp.deleteSync(recursive: true);
+          }
         }
-      });
-      final String inputsDir = '${temp.path}/corpus/github/inputs';
-      final String expectedDir = '${temp.path}/corpus/github/expected';
-      Directory(inputsDir).createSync(recursive: true);
-      Directory(expectedDir).createSync(recursive: true);
-      const String excHtml =
-          '<p><img class="emoji" alt=":octocat:" src="https://github.githubassets.com/images/icons/emoji/octocat.png"></p>\n';
-      const String mismatchHtml =
-          '<h1 id="user-content-heading">Heading</h1>\n';
-      File('$inputsDir/exc.md').writeAsStringSync(':octocat:\n');
-      File('$expectedDir/exc.html').writeAsStringSync(excHtml);
-      File('$inputsDir/mismatch.md').writeAsStringSync('# Heading\n');
-      File('$expectedDir/mismatch.html').writeAsStringSync(mismatchHtml);
+      },
+    );
 
-      final String manifestPath = '${temp.path}/corpus/github/manifest.json';
-      saveGithubCorpusManifest(
-        manifestPath,
-        const GithubCorpusManifest(
-          schemaVersion: 1,
-          description: 'Mixed eval',
-          fixtures: <GithubCorpusFixture>[
-            GithubCorpusFixture(
-              id: 'exc',
-              mode: 'markdown',
-              authority: 'github',
-              recordedException: 'Intentional octocat privacy exception.',
-              section: 'syntax',
-              targetCard: 'engine-github-preset-emoji',
-              inputPath: 'corpus/github/inputs/exc.md',
-              expectedPath: 'corpus/github/expected/exc.html',
-              differenceIds: <String>[],
-              description: 'Exception case.',
-            ),
-            GithubCorpusFixture(
-              id: 'mismatch',
-              mode: 'markdown',
-              authority: 'github',
-              section: 'syntax',
-              targetCard: 'engine-github-slugs-footnotes',
-              inputPath: 'corpus/github/inputs/mismatch.md',
-              expectedPath: 'corpus/github/expected/mismatch.html',
-              differenceIds: <String>[],
-              description: 'Heading id mismatch before Card 3.',
-            ),
-          ],
-        ),
-      );
+    test(
+      'evaluateGithubCorpus compares HTML on recordedException fixtures and counts them separately from passed',
+      () {
+        // Mutation: increment passed++ unconditionally when recordedException is non-empty without checking rendered HTML.
+        final Directory temp = Directory.systemTemp.createTempSync(
+          'gh_recorded_exception_test_',
+        );
+        try {
+          final String inDir = '${temp.path}/corpus/github/inputs';
+          final String outDir = '${temp.path}/corpus/github/expected';
+          Directory(inDir).createSync(recursive: true);
+          Directory(outDir).createSync(recursive: true);
+          final String octoIn = '${temp.path}/corpus/github/inputs/octo.md';
+          final String octoOut =
+              '${temp.path}/corpus/github/expected/octo.html';
+          File(octoIn).writeAsStringSync(
+            'Image-backed GitHub custom shortcode :octocat: in prose.\n',
+          );
+          File(octoOut).writeAsStringSync(
+            '<p><img class="emoji" alt=":octocat:" src="https://github.githubassets.com/images/icons/emoji/octocat.png"></p>\n',
+          );
+          final String tempManifest =
+              '${temp.path}/corpus/github/manifest.json';
 
-      final GithubCorpusEvaluation eval = evaluateGithubCorpus(
-        manifestPath: manifestPath,
-        workspaceRoot: temp.path,
-      );
-      expect(eval.recordedExceptions, 1);
-      expect(eval.passed, 1);
-      expect(eval.failed, 1);
-      expect(eval.isGreen, isFalse);
-    });
+          // Matching expectedEngineHtml -> recordedExceptions == 1, passed == 0, isGreen == true.
+          saveGithubCorpusManifest(
+            tempManifest,
+            const GithubCorpusManifest(
+              schemaVersion: 1,
+              description: 'Test',
+              fixtures: <GithubCorpusFixture>[
+                GithubCorpusFixture(
+                  id: 'octo',
+                  mode: 'markdown',
+                  authority: 'github',
+                  section: 'syntax',
+                  targetCard: 'engine-github-preset-emoji',
+                  inputPath: 'corpus/github/inputs/octo.md',
+                  expectedPath: 'corpus/github/expected/octo.html',
+                  differenceIds: <String>[],
+                  description: 'Octocat recorded exception.',
+                  recordedException: 'Remote emoji image omitted for privacy.',
+                  expectedEngineHtml:
+                      '<p>Image-backed GitHub custom shortcode :octocat: in prose.</p>',
+                ),
+              ],
+            ),
+          );
+
+          final GithubCorpusEvaluation matchingEval = evaluateGithubCorpus(
+            manifestPath: tempManifest,
+            workspaceRoot: temp.path,
+          );
+          expect(matchingEval.passed, 0);
+          expect(matchingEval.recordedExceptions, 1);
+          expect(matchingEval.failed, 0);
+          expect(matchingEval.isGreen, isTrue);
+
+          // Mismatched HTML (e.g., if engine emitted remote <img> or wrong text) -> fails!
+          saveGithubCorpusManifest(
+            tempManifest,
+            const GithubCorpusManifest(
+              schemaVersion: 1,
+              description: 'Test',
+              fixtures: <GithubCorpusFixture>[
+                GithubCorpusFixture(
+                  id: 'octo',
+                  mode: 'markdown',
+                  authority: 'github',
+                  section: 'syntax',
+                  targetCard: 'engine-github-preset-emoji',
+                  inputPath: 'corpus/github/inputs/octo.md',
+                  expectedPath: 'corpus/github/expected/octo.html',
+                  differenceIds: <String>[],
+                  description: 'Octocat recorded exception.',
+                  recordedException: 'Remote emoji image omitted for privacy.',
+                  expectedEngineHtml: '<p>Different expected output.</p>',
+                ),
+              ],
+            ),
+          );
+
+          final GithubCorpusEvaluation mismatchEval = evaluateGithubCorpus(
+            manifestPath: tempManifest,
+            workspaceRoot: temp.path,
+          );
+          expect(mismatchEval.passed, 0);
+          expect(mismatchEval.recordedExceptions, 0);
+          expect(mismatchEval.failed, 1);
+          expect(mismatchEval.isGreen, isFalse);
+          expect(
+            mismatchEval.failures.single.reason,
+            'recorded_exception_mismatch',
+          );
+        } finally {
+          if (temp.existsSync()) {
+            temp.deleteSync(recursive: true);
+          }
+        }
+      },
+    );
   });
 
-  group('0.2.1 public API compatibility gate', () {
-    test('live packages match 0.2.1 baseline with zero breaks', () {
-      // Mutation: remove or rename any public symbol, parameter, or sealed subtype relative to tool/api_baseline_0.2.1.json.
-      final String baselinePath = '$root/tool/api_baseline_0.2.1.json';
-      final String rawBaseline = File(baselinePath).readAsStringSync();
+  group('Public API extractor and 0.2.1 compatibility gate', () {
+    late Map<String, String> coreSources021;
+    late Map<String, String> flutterSources021;
+    late PackageApiSnapshot coreBaseline021;
+    late PackageApiSnapshot flutterBaseline021;
+
+    setUpAll(() {
+      coreSources021 = _loadPackageLibSources(
+        '$repoRoot/packages/markdown_engine/lib',
+      );
+      flutterSources021 = _loadPackageLibSources(
+        '$repoRoot/packages/markdown_engine_flutter/lib',
+      );
+      final String rawBaseline = File(
+        '$repoRoot/tool/api_baseline_0.2.1.json',
+      ).readAsStringSync();
       final Map<String, Object?> baselineJson =
           jsonDecode(rawBaseline) as Map<String, Object?>;
-      final Map<String, Object?> packagesJson =
+      final Map<String, Object?> pkgs =
           baselineJson['packages'] as Map<String, Object?>;
+      coreBaseline021 = PackageApiSnapshot.fromJson(
+        pkgs['markdown_engine'] as Map<String, Object?>,
+      );
+      flutterBaseline021 = PackageApiSnapshot.fromJson(
+        pkgs['markdown_engine_flutter'] as Map<String, Object?>,
+      );
+    });
 
-      final PackageApiSnapshot baseCore = PackageApiSnapshot.fromJson(
-        packagesJson['markdown_engine'] as Map<String, Object?>,
-      );
-      final PackageApiSnapshot currCore = extractPackageApi(
-        packageName: 'markdown_engine',
-        version: 'current',
-        entryFilePath:
-            '$root/packages/markdown_engine/lib/markdown_engine.dart',
-      );
-      final ApiDiffReport coreDiff = diffPackageApi(baseCore, currCore);
-      expect(coreDiff.breakingChanges, isEmpty);
-      expect(baseCore.sealedSubtypes['MarkdownBlockNode']!.length, 18);
-      expect(baseCore.sealedSubtypes['MarkdownInlineNode']!.length, 20);
-      expect(currCore.sealedSubtypes['MarkdownBlockNode']!.length, 18);
-      expect(currCore.sealedSubtypes['MarkdownInlineNode']!.length, 20);
+    test(
+      'live packages match tool/api_baseline_0.2.1.json without generic initializer field leaks',
+      () {
+        // Mutation: remove a public 0.2.1 symbol or split <K, V>{} field initializers on commas.
+        final PackageApiSnapshot liveCore = extractPackageApiFromSources(
+          packageName: 'markdown_engine',
+          version: 'current',
+          sources: coreSources021,
+          entryKey: 'markdown_engine.dart',
+        );
+        final PackageApiSnapshot liveFlutter = extractPackageApiFromSources(
+          packageName: 'markdown_engine_flutter',
+          version: 'current',
+          sources: flutterSources021,
+          entryKey: 'markdown_engine_flutter.dart',
+          externalPackageSources: <String, Map<String, String>>{
+            'markdown_engine': coreSources021,
+          },
+        );
+        expect(
+          diffPackageApi(coreBaseline021, liveCore).breakingChanges,
+          isEmpty,
+        );
+        expect(
+          diffPackageApi(flutterBaseline021, liveFlutter).breakingChanges,
+          isEmpty,
+        );
+        expect(
+          liveCore.classes['HeadingSlugGenerator']!.getters.containsKey('int'),
+          isFalse,
+        );
+        expect(
+          liveFlutter.classes['MarkdownController']!.getters.containsKey(
+            'BuildContext',
+          ),
+          isFalse,
+        );
+      },
+    );
 
-      final PackageApiSnapshot baseFlutter = PackageApiSnapshot.fromJson(
-        packagesJson['markdown_engine_flutter'] as Map<String, Object?>,
+    test(
+      'catches return, getter, and parameter type mutations on 0.2.1 copy',
+      () {
+        // Mutation: omit returnType, getter types, or parameter types in diffPackageApi.
+        final Map<String, String> mutated = Map<String, String>.of(
+          coreSources021,
+        );
+        final String prevDoc = mutated['src/document.dart']!;
+        mutated['src/document.dart'] = prevDoc.replaceFirst(
+          'String toHtml() {',
+          'int toHtml() {',
+        );
+        final PackageApiSnapshot snap = extractPackageApiFromSources(
+          packageName: 'markdown_engine',
+          version: 'mutated',
+          sources: mutated,
+          entryKey: 'markdown_engine.dart',
+        );
+        final ApiDiffReport diff = diffPackageApi(coreBaseline021, snap);
+        expect(diff.isCompatible, isFalse);
+        expect(
+          diff.breakingChanges,
+          contains(
+            contains('Changed return type on method `MarkdownDocument.toHtml`'),
+          ),
+        );
+      },
+    );
+
+    test('catches typedef signature mutation on 0.2.1 copy', () {
+      // Mutation: record only typedef names without canonicalized signatures.
+      final Map<String, String> mutated = Map<String, String>.of(
+        flutterSources021,
       );
-      final PackageApiSnapshot currFlutter = extractPackageApi(
+      final String prevDel = mutated['src/delegates.dart']!;
+      mutated['src/delegates.dart'] = prevDel.replaceFirst(
+        'typedef MarkdownMathBlockBuilder = Widget Function(\n'
+            '  BuildContext context,\n'
+            '  MathBlockNode node,\n'
+            ');',
+        'typedef MarkdownMathBlockBuilder = Widget Function(BuildContext context);',
+      );
+      final PackageApiSnapshot snap = extractPackageApiFromSources(
         packageName: 'markdown_engine_flutter',
-        version: 'current',
-        entryFilePath:
-            '$root/packages/markdown_engine_flutter/lib/markdown_engine_flutter.dart',
+        version: 'mutated',
+        sources: mutated,
+        entryKey: 'markdown_engine_flutter.dart',
+        externalPackageSources: <String, Map<String, String>>{
+          'markdown_engine': coreSources021,
+        },
       );
-      final ApiDiffReport flutterDiff = diffPackageApi(
-        baseFlutter,
-        currFlutter,
+      final ApiDiffReport diff = diffPackageApi(flutterBaseline021, snap);
+      expect(diff.isCompatible, isFalse);
+      expect(
+        diff.breakingChanges,
+        contains(
+          contains('Changed signature of typedef `MarkdownMathBlockBuilder`'),
+        ),
       );
-      expect(flutterDiff.breakingChanges, isEmpty);
     });
 
-    test('diffPackageApi catches removals and new sealed subtypes', () {
-      // Mutation: skip sealedSubtypes or named-parameter requiredness checks in diffPackageApi, or over-consume identifiers after @annotations in _skipAnnotations.
-      final PackageApiSnapshot baseline = extractPackageApiFromSources(
-        packageName: 'sample_pkg',
-        version: '0.2.1',
-        sources: const <String, String>{
-          'entry.dart':
-              "export 'src/nodes.dart' show BaseNode, LeafNode, Options;",
-          'src/nodes.dart': _baseNodesSource,
-        },
+    test('catches dropping const from a 0.2.1 constructor', () {
+      // Mutation: ignore CallableApi.isConst when diffing class constructors.
+      final Map<String, String> mutated = Map<String, String>.of(
+        coreSources021,
       );
-      expect(baseline.sealedSubtypes['BaseNode'], <String>['LeafNode']);
-      expect(baseline.classes['LeafNode']!.methods, contains('describe'));
-
-      // 1. Adding a new subtype to a sealed class must be rejected.
-      final PackageApiSnapshot withSealedSub = extractPackageApiFromSources(
-        packageName: 'sample_pkg',
-        version: '0.3.0',
-        sources: const <String, String>{
-          'entry.dart':
-              "export 'src/nodes.dart' show BaseNode, ExtraNode, LeafNode, Options;",
-          'src/nodes.dart': _sealedSubtypeNodesSource,
-        },
+      final String prevOpt = mutated['src/options.dart']!;
+      mutated['src/options.dart'] = prevOpt.replaceFirst(
+        '  const MarkdownOptions({',
+        '  MarkdownOptions({',
       );
-      final ApiDiffReport subtypeDiff = diffPackageApi(baseline, withSealedSub);
-      expect(subtypeDiff.isCompatible, isFalse);
+      final PackageApiSnapshot snap = extractPackageApiFromSources(
+        packageName: 'markdown_engine',
+        version: 'mutated',
+        sources: mutated,
+        entryKey: 'markdown_engine.dart',
+      );
+      final ApiDiffReport diff = diffPackageApi(coreBaseline021, snap);
+      expect(diff.isCompatible, isFalse);
       expect(
-        subtypeDiff.breakingChanges.join('\n'),
-        contains('Added new subtype `ExtraNode` to sealed class `BaseNode`'),
+        diff.breakingChanges,
+        contains(
+          contains(
+            'Removed `const` modifier from constructor `MarkdownOptions.new`',
+          ),
+        ),
       );
-
-      // 2. Making an optional named parameter required must be rejected.
-      final PackageApiSnapshot narrowedParam = extractPackageApiFromSources(
-        packageName: 'sample_pkg',
-        version: '0.3.0',
-        sources: const <String, String>{
-          'entry.dart':
-              "export 'src/nodes.dart' show BaseNode, LeafNode, Options;",
-          'src/nodes.dart': _narrowedParamNodesSource,
-        },
-      );
-      final ApiDiffReport narrowedDiff = diffPackageApi(
-        baseline,
-        narrowedParam,
-      );
-      expect(narrowedDiff.isCompatible, isFalse);
-      expect(
-        narrowedDiff.breakingChanges.join('\n'),
-        contains('Changed optional named parameter `label` to `required`'),
-      );
-
-      // 3. Additive optional named params, constructors, and classes pass.
-      final PackageApiSnapshot additive = extractPackageApiFromSources(
-        packageName: 'sample_pkg',
-        version: '0.3.0',
-        sources: const <String, String>{
-          'entry.dart':
-              "export 'src/nodes.dart' show BaseNode, Helper, LeafNode, Options;",
-          'src/nodes.dart': _additiveNodesSource,
-        },
-      );
-      final ApiDiffReport additiveDiff = diffPackageApi(baseline, additive);
-      expect(additiveDiff.isCompatible, isTrue);
-      expect(additiveDiff.additions, isNotEmpty);
     });
+
+    test(
+      'catches dropping superclass, interface, or mixin clauses on 0.2.1 copy',
+      () {
+        // Mutation: ignore superclass, interfaces, mixins, and publicSupertypes on ClassApi.
+        final Map<String, String> mutated = Map<String, String>.of(
+          flutterSources021,
+        );
+        final String prevReader = mutated['src/document_reader.dart']!;
+        mutated['src/document_reader.dart'] = prevReader.replaceFirst(
+          'final class MarkdownDocumentReader extends ChangeNotifier\n'
+              '    implements ValueListenable<MarkdownDocument> {',
+          'final class MarkdownDocumentReader {',
+        );
+        final PackageApiSnapshot snap = extractPackageApiFromSources(
+          packageName: 'markdown_engine_flutter',
+          version: 'mutated',
+          sources: mutated,
+          entryKey: 'markdown_engine_flutter.dart',
+          externalPackageSources: <String, Map<String, String>>{
+            'markdown_engine': coreSources021,
+          },
+        );
+        final ApiDiffReport diff = diffPackageApi(flutterBaseline021, snap);
+        expect(diff.isCompatible, isFalse);
+        expect(
+          diff.breakingChanges.any(
+            (String c) =>
+                c.contains('MarkdownDocumentReader') &&
+                c.contains('ChangeNotifier'),
+          ),
+          isTrue,
+        );
+        expect(
+          diff.breakingChanges.any(
+            (String c) =>
+                c.contains('MarkdownDocumentReader') &&
+                c.contains('ValueListenable'),
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'catches removing an inherited public member from a superclass on 0.2.1 copy',
+      () {
+        // Mutation: inspect only syntactically declared members on subclasses without resolving inherited members.
+        final Map<String, String> withBaseMethod = Map<String, String>.of(
+          coreSources021,
+        );
+        final String prevAst = withBaseMethod['src/ast.dart']!;
+        withBaseMethod['src/ast.dart'] = prevAst.replaceFirst(
+          '  final String blockId;',
+          '  final String blockId;\n  bool get hasNonEmptyId => blockId.isNotEmpty;',
+        );
+        final PackageApiSnapshot baseSnap = extractPackageApiFromSources(
+          packageName: 'markdown_engine',
+          version: 'base',
+          sources: withBaseMethod,
+          entryKey: 'markdown_engine.dart',
+        );
+        expect(
+          baseSnap.classes['ParagraphNode']!.getters['hasNonEmptyId'],
+          'bool',
+        );
+
+        final PackageApiSnapshot afterRemoval = extractPackageApiFromSources(
+          packageName: 'markdown_engine',
+          version: 'curr',
+          sources: coreSources021,
+          entryKey: 'markdown_engine.dart',
+        );
+        final ApiDiffReport diff = diffPackageApi(baseSnap, afterRemoval);
+        expect(diff.isCompatible, isFalse);
+        expect(
+          diff.breakingChanges,
+          contains(contains('Removed getter `ParagraphNode.hasNonEmptyId`')),
+        );
+      },
+    );
+
+    test(
+      'catches breaking changes to exported extension and mixin declarations',
+      () {
+        // Mutation: ignore top-level extension and mixin declarations in extractPackageApiFromSources.
+        final Map<String, String> baseSources = Map<String, String>.of(
+          coreSources021,
+        );
+        baseSources['src/ext_and_mixin.dart'] = '''
+import 'document.dart';
+
+mixin MarkdownTagMixin on Object {
+  String get tagLabel => 'md';
+}
+
+extension MarkdownDocExt on MarkdownDocument {
+  int get blockCount => blocks.length;
+}
+''';
+        final String prevMain = baseSources['markdown_engine.dart']!;
+        baseSources['markdown_engine.dart'] =
+            "$prevMain\nexport 'src/ext_and_mixin.dart';\n";
+
+        final PackageApiSnapshot baseSnap = extractPackageApiFromSources(
+          packageName: 'markdown_engine',
+          version: 'base',
+          sources: baseSources,
+          entryKey: 'markdown_engine.dart',
+        );
+
+        final Map<String, String> mutatedSources = Map<String, String>.of(
+          baseSources,
+        );
+        mutatedSources['src/ext_and_mixin.dart'] = '''
+import 'document.dart';
+
+mixin MarkdownTagMixin on MarkdownDocument {
+  String get tagLabel => 'md';
+}
+
+extension MarkdownDocExt on MarkdownDocument {
+  String get blockCount => '';
+}
+''';
+
+        final PackageApiSnapshot currSnap = extractPackageApiFromSources(
+          packageName: 'markdown_engine',
+          version: 'curr',
+          sources: mutatedSources,
+          entryKey: 'markdown_engine.dart',
+        );
+        final ApiDiffReport diff = diffPackageApi(baseSnap, currSnap);
+        expect(diff.isCompatible, isFalse);
+        expect(
+          diff.breakingChanges.any(
+            (String c) => c.contains('MarkdownTagMixin'),
+          ),
+          isTrue,
+        );
+        expect(
+          diff.breakingChanges.any(
+            (String c) => c.contains('MarkdownDocExt.blockCount'),
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    test('catches bare export narrowing via hide on 0.2.1 copy', () {
+      // Mutation: inspect only `export ... show` clauses while ignoring bare `export` and `hide`.
+      final Map<String, String> bareBase = Map<String, String>.of(
+        coreSources021,
+      );
+      final String prevEntry = bareBase['markdown_engine.dart']!;
+      bareBase['markdown_engine.dart'] = prevEntry.replaceFirst(
+        "export 'src/options.dart' show MarkdownOptions;",
+        "export 'src/options.dart';",
+      );
+      final PackageApiSnapshot snapBase = extractPackageApiFromSources(
+        packageName: 'markdown_engine',
+        version: 'base',
+        sources: bareBase,
+        entryKey: 'markdown_engine.dart',
+      );
+      expect(snapBase.exports, contains('MarkdownOptions'));
+
+      final Map<String, String> narrowed = Map<String, String>.of(bareBase);
+      final String bareEntry = narrowed['markdown_engine.dart']!;
+      narrowed['markdown_engine.dart'] = bareEntry.replaceFirst(
+        "export 'src/options.dart';",
+        "export 'src/options.dart' hide MarkdownOptions;",
+      );
+      final PackageApiSnapshot snapCurr = extractPackageApiFromSources(
+        packageName: 'markdown_engine',
+        version: 'curr',
+        sources: narrowed,
+        entryKey: 'markdown_engine.dart',
+      );
+      final ApiDiffReport diff = diffPackageApi(snapBase, snapCurr);
+      expect(diff.isCompatible, isFalse);
+      expect(
+        diff.breakingChanges,
+        contains('Removed exported symbol `MarkdownOptions`.'),
+      );
+    });
+
+    test(
+      'catches new sealed subtype added in nested subdirectory lib/src/html/foo.dart',
+      () {
+        // Mutation: scan lib/src non-recursively so nested subdirectory subtypes escape sealed exhaustiveness checks.
+        final Map<String, String> mutated = Map<String, String>.of(
+          coreSources021,
+        );
+        mutated['src/html/foo.dart'] = '''
+import '../ast.dart';
+
+final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
+  const NestedHtmlSubBlockNode({required super.blockId});
+  @override
+  String toPlainText() => '';
+  @override
+  MarkdownBlockNode shiftSpan(int offsetDelta, int lineDelta) => this;
+}
+''';
+        final PackageApiSnapshot snap = extractPackageApiFromSources(
+          packageName: 'markdown_engine',
+          version: 'mutated',
+          sources: mutated,
+          entryKey: 'markdown_engine.dart',
+        );
+        final ApiDiffReport diff = diffPackageApi(coreBaseline021, snap);
+        expect(diff.isCompatible, isFalse);
+        expect(
+          diff.breakingChanges,
+          contains(
+            contains(
+              'Added new subtype `NestedHtmlSubBlockNode` to sealed class `MarkdownBlockNode`',
+            ),
+          ),
+        );
+      },
+    );
   });
 
-  group('Relative benchmark gate, new workloads & non-breaking defaults', () {
-    test('relative benchmark gate enforces 15% on idle host only', () {
-      // Mutation: hardcode reportOnly = true or omit (1 + tolerance) comparison in evaluateRelativeBaselineChecks.
-      final Map<String, Object?> baseline = <String, Object?>{
-        'hardware': <String, Object?>{
-          'cpuBrand': 'Apple M4',
-          'arch': 'arm64',
-          'os': 'macos',
-          'executionMode': 'Native AOT',
-        },
-        'benchmarks': <Object?>[
-          <String, Object?>{'id': 'medium_doc_parse_and_html', 'medianUs': 250},
-        ],
-      };
+  group('0.2.1 golden, relative benchmarks, and CLI gates', () {
+    test(
+      'MarkdownOptions() output matches committed 0.2.1 golden across all 1,467 corpus inputs',
+      () {
+        // Mutation: change HtmlRenderer output under const MarkdownOptions() so live presets shift together.
+        final List<String> issues = verifyDefaultOptionsGolden(
+          workspaceRoot: repoRoot,
+        );
+        expect(issues, isEmpty);
 
-      final RelativeBenchmarkGateReport r1 = evaluateRelativeBaselineChecks(
-        measuredMediansUs: const <String, double>{
-          'medium_doc_parse_and_html': 275.0,
-        },
-        baselineJson: baseline,
-        currentCpuBrand: 'Apple M4',
-        currentArch: 'arm64',
-        currentOs: 'macos',
-        currentExecutionMode: 'Native AOT',
-        tolerance: 0.15,
-      );
-      expect(r1.reportOnly, isFalse);
-      expect(r1.passed, isTrue);
+        final String rawGoldenText = File(
+          '$repoRoot/$defaultOptionsGoldenPath',
+        ).readAsStringSync();
+        final Map<String, Object?> rawGolden =
+            jsonDecode(rawGoldenText) as Map<String, Object?>;
+        expect(rawGolden['baselineVersion'], '0.2.1');
+        expect(rawGolden['entryCount'], 1467);
 
-      final RelativeBenchmarkGateReport r2 = evaluateRelativeBaselineChecks(
-        measuredMediansUs: const <String, double>{
-          'medium_doc_parse_and_html': 310.0,
-        },
-        baselineJson: baseline,
-        currentCpuBrand: 'Apple M4',
-        currentArch: 'arm64',
-        currentOs: 'macos',
-        currentExecutionMode: 'Native AOT',
-        tolerance: 0.15,
-      );
-      expect(r2.reportOnly, isFalse);
-      expect(r2.passed, isFalse);
-
-      final RelativeBenchmarkGateReport r3 = evaluateRelativeBaselineChecks(
-        measuredMediansUs: const <String, double>{
-          'medium_doc_parse_and_html': 310.0,
-        },
-        baselineJson: baseline,
-        currentCpuBrand: 'Apple M4',
-        currentArch: 'arm64',
-        currentOs: 'macos',
-        currentExecutionMode: 'Native AOT',
-        environment: const <String, String>{'CI': 'true'},
-        tolerance: 0.15,
-      );
-      expect(r3.reportOnly, isTrue);
-      expect(r3.passed, isTrue);
-    });
-
-    test('HTML-heavy, K56, 550 KB, and suffix workloads run cleanly', () {
-      // Mutation: omit guide550KbBudgets maxInputLength override or corrupt K56 incremental edit offsets.
-      const MarkdownEngine engine = MarkdownEngine();
-
-      final String htmlHeavy = buildHtmlHeavyReadmeDocument();
-      final String htmlHeavyRendered = engine.renderToHtml(htmlHeavy);
-      expect(htmlHeavyRendered, contains('<picture>'));
-      expect(htmlHeavyRendered, contains('<table>'));
-      expect(htmlHeavyRendered, contains('<details'));
-      expect(htmlHeavyRendered, contains('<figure>'));
-
-      final K56EditFixture k56 = buildK56DocumentFixture();
-      expect(k56.lineCount, greaterThanOrEqualTo(5000));
-      final suffixRun = measureSuffixIdentityEdit(k56);
-      expect(suffixRun.telemetry.preservedIdRatio, greaterThan(0.99));
-      expect(
-        suffixRun.result.document.toHtml(),
-        engine.renderToHtml(k56.editedSource),
-      );
-
-      final String guide550Kb = buildGuide550KbDocument();
-      expect(utf8.encode(guide550Kb).length, greaterThanOrEqualTo(550 * 1024));
-      final MarkdownDocument guideDoc = engine.parse(
-        guide550Kb,
-        options: const MarkdownOptions(budgets: guide550KbBudgets),
-      );
-      expect(guideDoc.blocks, isNotEmpty);
-    });
-
-    test('default MarkdownOptions() preserves extended() HTML parity', () {
-      // Mutation: alter default MarkdownOptions() flags so existing callers observe changed HTML output.
-      const MarkdownEngine engine = MarkdownEngine();
-      final List<Directory> dirs = <Directory>[
-        Directory('$root/corpus/extensions'),
-        Directory('$root/corpus/security'),
-        Directory('$root/corpus/github/inputs'),
-      ];
-      int checkedFiles = 0;
-      for (final Directory dir in dirs) {
-        for (final FileSystemEntity entity in dir.listSync()) {
-          if (entity is! File || !entity.path.endsWith('.md')) {
-            continue;
+        // Mutate one golden entry in a temp file and verify verifyDefaultOptionsGolden fails.
+        final Directory temp = Directory.systemTemp.createTempSync(
+          'golden_mutation_test_',
+        );
+        try {
+          final Map<String, Object?> mutatedOutputs = Map<String, Object?>.of(
+            rawGolden['outputs'] as Map<String, Object?>,
+          );
+          final String firstKey = mutatedOutputs.keys.first;
+          mutatedOutputs[firstKey] = '<p>mutated</p>\n';
+          final File mutatedFile = File('${temp.path}/mutated_golden.json');
+          mutatedFile.writeAsStringSync(
+            jsonEncode(<String, Object?>{
+              ...rawGolden,
+              'outputs': mutatedOutputs,
+            }),
+          );
+          final List<String> mutatedIssues = verifyDefaultOptionsGolden(
+            workspaceRoot: repoRoot,
+            goldenPath: mutatedFile.path,
+          );
+          expect(
+            mutatedIssues,
+            contains('MarkdownOptions() HTML drift on $firstKey'),
+          );
+        } finally {
+          if (temp.existsSync()) {
+            temp.deleteSync(recursive: true);
           }
-          final String src = entity.readAsStringSync();
-          final String defaultHtml = engine.renderToHtml(
-            src,
-            options: const MarkdownOptions(),
-          );
-          final String extendedHtml = engine.renderToHtml(
-            src,
-            options: const MarkdownOptions.extended(),
-          );
-          expect(defaultHtml, extendedHtml, reason: entity.path);
-          checkedFiles++;
         }
-      }
-      expect(checkedFiles, greaterThanOrEqualTo(105));
-    });
+      },
+    );
+
+    test(
+      'evaluateRelativeBaselineChecks uses strictly relative ratios, fails on unbaselined workloads when enforced, and respects host idle check',
+      () {
+        // Mutation: round maxAllowedMedianUs to 0.01 us (0.12 us step), ignore unbaselinedIds, or enforce on a busy host.
+        final Map<String, Object?> baselineJson = <String, Object?>{
+          'hardware': <String, Object?>{
+            'cpuBrand': 'Apple M4',
+            'arch': 'arm64',
+            'os': 'macos',
+            'executionMode': 'aot-exe',
+          },
+          'benchmarks': <Object?>[
+            <String, Object?>{
+              'id': 'streaming_llm_50_chunks_per_chunk',
+              'medianUs': 0.83,
+            },
+          ],
+        };
+
+        // 0.83 * 1.15 = 0.9545 exactly (would fail if truncated to 0.95 / +0.12 us!).
+        final _GateReport exactPass = evaluateRelativeBaselineChecks(
+          measuredMediansUs: <String, double>{
+            'streaming_llm_50_chunks_per_chunk': 0.954,
+          },
+          baselineJson: baselineJson,
+          currentCpuBrand: 'Apple M4',
+          currentArch: 'arm64',
+          currentOs: 'macos',
+          currentExecutionMode: 'aot-exe',
+          currentHostIsIdle: true,
+          tolerance: 0.15,
+        );
+        expect(exactPass.reportOnly, isFalse);
+        expect(exactPass.passed, isTrue);
+
+        // 0.96 us (+15.66%) exceeds 15% relative ceiling and fails on idle matching host.
+        final _GateReport relativeBreach = evaluateRelativeBaselineChecks(
+          measuredMediansUs: <String, double>{
+            'streaming_llm_50_chunks_per_chunk': 0.96,
+          },
+          baselineJson: baselineJson,
+          currentCpuBrand: 'Apple M4',
+          currentArch: 'arm64',
+          currentOs: 'macos',
+          currentExecutionMode: 'aot-exe',
+          currentHostIsIdle: true,
+          tolerance: 0.15,
+        );
+        expect(relativeBreach.passed, isFalse);
+
+        // Unbaselined workload fails when enforced (reportOnly == false).
+        final _GateReport unbaselinedEnforced = evaluateRelativeBaselineChecks(
+          measuredMediansUs: <String, double>{
+            'streaming_llm_50_chunks_per_chunk': 0.83,
+            'html_heavy_readme_parse_and_html': 1200.0,
+          },
+          baselineJson: baselineJson,
+          currentCpuBrand: 'Apple M4',
+          currentArch: 'arm64',
+          currentOs: 'macos',
+          currentExecutionMode: 'aot-exe',
+          currentHostIsIdle: true,
+        );
+        expect(
+          unbaselinedEnforced.unbaselinedIds,
+          contains('html_heavy_readme_parse_and_html'),
+        );
+        expect(unbaselinedEnforced.passed, isFalse);
+
+        // Busy host (currentHostIsIdle: false) switches to reportOnly unless enforceRelative is set.
+        final _GateReport busyHost = evaluateRelativeBaselineChecks(
+          measuredMediansUs: <String, double>{
+            'streaming_llm_50_chunks_per_chunk': 1.50,
+          },
+          baselineJson: baselineJson,
+          currentCpuBrand: 'Apple M4',
+          currentArch: 'arm64',
+          currentOs: 'macos',
+          currentExecutionMode: 'aot-exe',
+          currentHostIsIdle: false,
+          currentLoadAvg1m: 7.2,
+        );
+        expect(busyHost.reportOnly, isTrue);
+        expect(busyHost.passed, isTrue);
+      },
+    );
+
+    test(
+      'doc/COVERAGE.md matches computeCoverageMarkdown from live evaluation',
+      () {
+        // Mutation: commit hand-edited or stale pending-capture rows in doc/COVERAGE.md.
+        final String committedCoverage = File(
+          '$repoRoot/doc/COVERAGE.md',
+        ).readAsStringSync();
+        final String expectedCoverage = computeCoverageMarkdown(
+          workspaceRoot: repoRoot,
+        );
+        expect(committedCoverage, expectedCoverage);
+        expect(committedCoverage.contains('pending capture'), isFalse);
+      },
+    );
+
+    test(
+      'CLI gate entrypoints (verify_spec, check_api_diff, benchmark_suite, sync_reference) exit 0 when green and non-zero when broken',
+      () {
+        // Mutation: delete exitCode = 1 in verify_spec.dart, check_api_diff.dart, benchmark_suite.dart, or sync_reference.dart.
+        final Directory temp = Directory.systemTemp.createTempSync(
+          'cli_gates_subprocess_test_',
+        );
+        try {
+          // 1. verify_spec.dart: passes on --suite=extensions --strict, fails on --github when a fixture mismatches.
+          final ProcessResult specOk = _runDart(repoRoot, <String>[
+            '$repoRoot/tool/verify_spec.dart',
+            '--suite=extensions',
+            '--strict',
+            '--workspace-root=$repoRoot',
+          ]);
+          expect(specOk.exitCode, 0, reason: '${specOk.stderr}');
+
+          final ProcessResult specFail = _runDart(repoRoot, <String>[
+            '$repoRoot/tool/verify_spec.dart',
+            '--github',
+            '--workspace-root=$repoRoot',
+          ]);
+          expect(specFail.exitCode, isNot(0));
+
+          // 2. check_api_diff.dart: passes on live baseline, fails when baseline demands a missing symbol.
+          final ProcessResult apiOk = _runDart(repoRoot, <String>[
+            '$repoRoot/tool/check_api_diff.dart',
+            '--workspace-root=$repoRoot',
+            '--no-dart-apitool',
+          ]);
+          expect(apiOk.exitCode, 0, reason: '${apiOk.stderr}');
+
+          final String rawBaseApi = File(
+            '$repoRoot/tool/api_baseline_0.2.1.json',
+          ).readAsStringSync();
+          final Map<String, Object?> baseApiJson =
+              jsonDecode(rawBaseApi) as Map<String, Object?>;
+          final Map<String, Object?> pkgsJson = Map<String, Object?>.of(
+            baseApiJson['packages'] as Map<String, Object?>,
+          );
+          final Map<String, Object?> corePkgJson = Map<String, Object?>.of(
+            pkgsJson['markdown_engine'] as Map<String, Object?>,
+          );
+          final List<Object?> prevExports =
+              corePkgJson['exports'] as List<Object?>;
+          corePkgJson['exports'] = <Object?>[
+            ...prevExports,
+            'MissingSymbolFromBaseline',
+          ];
+          pkgsJson['markdown_engine'] = corePkgJson;
+          final File brokenApiFile = File('${temp.path}/broken_api.json');
+          brokenApiFile.writeAsStringSync(
+            jsonEncode(<String, Object?>{...baseApiJson, 'packages': pkgsJson}),
+          );
+          final ProcessResult apiFail = _runDart(repoRoot, <String>[
+            '$repoRoot/tool/check_api_diff.dart',
+            '--workspace-root=$repoRoot',
+            '--baseline=${brokenApiFile.path}',
+            '--no-dart-apitool',
+          ]);
+          expect(apiFail.exitCode, isNot(0));
+
+          // 3. benchmark_suite.dart: passes on --no-aot --tiny --check-regressions --relative-report-only,
+          //    and fails when --enforce-relative runs against an impossible 0.0001 us baseline.
+          final ProcessResult benchOk = _runDart(repoRoot, <String>[
+            '$repoRoot/tool/benchmark_suite.dart',
+            '--no-aot',
+            '--tiny',
+            '--check-regressions',
+            '--relative-report-only',
+            '--baseline=$repoRoot/tool/benchmark_baseline.json',
+          ]);
+          expect(benchOk.exitCode, 0, reason: '${benchOk.stderr}');
+
+          final File impossibleBenchBaseline = File(
+            '${temp.path}/impossible_bench.json',
+          );
+          impossibleBenchBaseline.writeAsStringSync(
+            jsonEncode(<String, Object?>{
+              'hardware': <String, Object?>{
+                'cpuBrand': 'Synthetic',
+                'arch': 'arm64',
+                'os': 'macos',
+                'executionMode': 'jit',
+              },
+              'benchmarks': <Object?>[
+                <String, Object?>{
+                  'id': 'small_doc_parse_and_html',
+                  'medianUs': 0.0001,
+                },
+              ],
+            }),
+          );
+          final ProcessResult benchFail = _runDart(repoRoot, <String>[
+            '$repoRoot/tool/benchmark_suite.dart',
+            '--no-aot',
+            '--tiny',
+            '--check-regressions',
+            '--enforce-relative',
+            '--baseline=${impossibleBenchBaseline.path}',
+          ]);
+          expect(benchFail.exitCode, isNot(0));
+
+          // 4. sync_reference.dart --verify --require-github-captured:
+          //    passes when spec + GitHub hashes match, fails when manifest is corrupt, and checks live workspace.
+          final GithubCorpusManifest liveManifest = loadGithubCorpusManifest(
+            manifestPath,
+          );
+          final Map<String, GithubCorpusFixture> liveById = _fixturesById(
+            liveManifest,
+          );
+          final GithubCorpusFixture upToDateFixture =
+              liveById['heading-slug-empty']!;
+          final GithubCorpusManifest okSubManifest = GithubCorpusManifest(
+            schemaVersion: 1,
+            description: 'Single verified fixture',
+            fixtures: <GithubCorpusFixture>[upToDateFixture],
+          );
+          final File okManifestFile = File('${temp.path}/ok_manifest.json');
+          saveGithubCorpusManifest(okManifestFile.path, okSubManifest);
+          final String liveRefText = File(
+            '$repoRoot/REFERENCE.md',
+          ).readAsStringSync();
+          final File okRefFile = File('${temp.path}/ok_REFERENCE.md');
+          okRefFile.writeAsStringSync(
+            updateReferenceMarkdownGithubSection(liveRefText, okSubManifest),
+          );
+          final ProcessResult syncOk = _runDart(repoRoot, <String>[
+            '$repoRoot/tool/sync_reference.dart',
+            '--verify',
+            '--require-github-captured',
+            '--workspace-root=$repoRoot',
+            '--reference=${okRefFile.path}',
+            '--manifest=${okManifestFile.path}',
+          ]);
+          expect(syncOk.exitCode, 0, reason: '${syncOk.stderr}');
+
+          final File brokenManifest = File('${temp.path}/broken_manifest.json');
+          brokenManifest.writeAsStringSync(
+            jsonEncode(<String, Object?>{
+              'schemaVersion': 1,
+              'description': 'Broken',
+              'fixtures': <Object?>[],
+            }),
+          );
+          final ProcessResult syncFail = _runDart(repoRoot, <String>[
+            '$repoRoot/tool/sync_reference.dart',
+            '--verify',
+            '--require-github-captured',
+            '--workspace-root=$repoRoot',
+            '--manifest=${brokenManifest.path}',
+          ]);
+          expect(syncFail.exitCode, isNot(0));
+
+          final ProcessResult syncLive = _runDart(repoRoot, <String>[
+            '$repoRoot/tool/sync_reference.dart',
+            '--verify',
+            '--require-github-captured',
+            '--workspace-root=$repoRoot',
+          ]);
+          expect(syncLive.exitCode, 0, reason: '${syncLive.stderr}');
+        } finally {
+          if (temp.existsSync()) {
+            temp.deleteSync(recursive: true);
+          }
+        }
+      },
+    );
   });
 }

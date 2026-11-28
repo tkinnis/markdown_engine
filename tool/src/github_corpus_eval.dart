@@ -22,7 +22,7 @@ final class GithubFixtureFailure {
   /// Fixture mode (`markdown` or `gfm`).
   final String mode;
 
-  /// Failure summary (`uncaptured` or `html_mismatch`).
+  /// Failure summary (`uncaptured`, `html_mismatch`, or `recorded_exception_mismatch`).
   final String reason;
 
   /// Normalized (or raw) expected HTML when captured.
@@ -47,33 +47,34 @@ final class GithubCorpusEvaluation {
   /// Total fixtures in `manifest.json`.
   final int total;
 
-  /// Count of passing fixtures (including verified recorded exceptions).
+  /// Count of non-exception fixtures whose rendered HTML matched GitHub.
   final int passed;
 
-  /// Count of captured fixtures whose rendered HTML mismatched GitHub.
+  /// Count of captured fixtures whose rendered HTML mismatched expectations.
   final int failed;
 
   /// Count of fixtures whose `expected/*.html` has not yet been captured.
   final int uncaptured;
 
-  /// Count of captured fixtures marked with a `recordedException`.
+  /// Count of `recordedException` fixtures whose rendered HTML matched
+  /// `expectedEngineHtml` (counted separately from [passed]).
   final int recordedExceptions;
 
   /// Detailed list of uncaptured or mismatching fixtures.
   final List<GithubFixtureFailure> failures;
 
-  /// Whether every fixture in `manifest.json` is captured and passing.
-  bool get isGreen => uncaptured == 0 && failed == 0 && passed == total;
+  /// Whether every fixture in `manifest.json` is captured and matches its
+  /// expected GitHub or recorded-exception HTML.
+  bool get isGreen =>
+      uncaptured == 0 && failed == 0 && (passed + recordedExceptions == total);
 }
 
 /// Evaluates `corpus/github/manifest.json` against [engine].
 ///
 /// Until `MarkdownOptions.github()` and `MarkdownOptions.githubComment()` land
-/// in Card 1, `markdown` mode maps to `MarkdownOptions()` (extended GitHub-like
-/// defaults) and `gfm` comment mode maps to
+/// in Card 10 (`engine-github-preset-emoji`), `markdown` mode maps to
+/// `MarkdownOptions()` and `gfm` mode maps to
 /// `MarkdownOptions(headingSlugs: false, frontmatter: false, inlineBreaks: true)`.
-/// A future card switches these presets to `MarkdownOptions.github()` and
-/// `MarkdownOptions.githubComment()`.
 GithubCorpusEvaluation evaluateGithubCorpus({
   required String manifestPath,
   String workspaceRoot = '.',
@@ -129,20 +130,53 @@ GithubCorpusEvaluation evaluateGithubCorpus({
         ? optionsResolver(fixture)
         : defaultOptionsForGithubFixture(fixture);
     final String rawActual = engine.renderToHtml(markdown, options: options);
+    final String actualComparable = rawHtmlComparison
+        ? rawActual.trim()
+        : normalizeGithubHtmlForComparison(rawActual, mode: fixture.mode);
 
-    if (fixture.recordedException != null &&
-        fixture.recordedException!.trim().isNotEmpty) {
-      recordedExceptions++;
-      passed++;
+    final bool hasRecordedException =
+        fixture.recordedException != null &&
+        fixture.recordedException!.trim().isNotEmpty;
+    if (hasRecordedException) {
+      final String? rawExpectedEngine = fixture.expectedEngineHtml;
+      if (rawExpectedEngine == null || rawExpectedEngine.trim().isEmpty) {
+        failed++;
+        failures.add(
+          GithubFixtureFailure(
+            id: fixture.id,
+            mode: fixture.mode,
+            reason: 'missing_expected_engine_html',
+            actualHtml: actualComparable,
+          ),
+        );
+        continue;
+      }
+      final String expectedEngineComparable = rawHtmlComparison
+          ? rawExpectedEngine.trim()
+          : normalizeGithubHtmlForComparison(
+              rawExpectedEngine,
+              mode: fixture.mode,
+            );
+      if (actualComparable == expectedEngineComparable) {
+        recordedExceptions++;
+      } else {
+        failed++;
+        failures.add(
+          GithubFixtureFailure(
+            id: fixture.id,
+            mode: fixture.mode,
+            reason: 'recorded_exception_mismatch',
+            expectedHtml: expectedEngineComparable,
+            actualHtml: actualComparable,
+          ),
+        );
+      }
       continue;
     }
 
     final String expectedComparable = rawHtmlComparison
         ? rawExpected.trim()
         : normalizeGithubHtmlForComparison(rawExpected, mode: fixture.mode);
-    final String actualComparable = rawHtmlComparison
-        ? rawActual.trim()
-        : normalizeGithubHtmlForComparison(rawActual, mode: fixture.mode);
 
     if (actualComparable == expectedComparable) {
       passed++;

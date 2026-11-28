@@ -85,7 +85,7 @@ jobs:
                   code_changed=true
                   compare_pkg=true
                   ;;
-                tool/benchmark*)
+                tool/benchmark*|tool/src/benchmark_*)
                   code_changed=true
                   tool_scripts=true
                   bench=true
@@ -220,7 +220,7 @@ jobs:
 
       - name: Verify REFERENCE.md pins and spec SHA-256 digests
         if: steps.changes.outputs.code_changed == 'true'
-        run: dart run tool/sync_reference.dart --verify
+        run: dart run tool/sync_reference.dart --verify --require-github-captured
 
       - name: Verify CommonMark & GFM specification parity
         if: steps.changes.outputs.core_pkg == 'true' || steps.changes.outputs.tool_scripts == 'true'
