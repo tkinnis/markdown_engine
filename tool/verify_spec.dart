@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:markdown_engine/markdown_engine.dart';
 
 import 'src/cli_args.dart';
+import 'src/github_corpus.dart';
+import 'src/github_corpus_eval.dart';
 
 const String _commonMarkSpecPath = 'corpus/spec/commonmark_0.31.2.json';
 const String _gfmSpecPath = 'corpus/spec/gfm_0.29.0_spec.txt';
@@ -53,88 +55,112 @@ void main(List<String> args) {
   if (args.contains('--help') || args.contains('-h')) {
     stdout.writeln(
       'Usage: dart run tool/verify_spec.dart '
-      '[--suite=all|commonmark|gfm|extensions] '
-      '[--update-coverage] [--strict] [--json]',
+      '[--suite=all|commonmark|gfm|extensions|github] '
+      '[--github] [--raw-github] [--update-coverage] [--strict] [--json]',
     );
     return;
   }
 
-  final String suiteFilter = parseStringFlag(args, 'suite') ?? 'all';
+  final bool githubFlag = args.contains('--github');
+  final bool rawGithub = args.contains('--raw-github');
+  final String? explicitSuite = parseStringFlag(args, 'suite');
+  final String suiteFilter = explicitSuite ?? (githubFlag ? 'github' : 'all');
+  final bool runGithubSuite = githubFlag || suiteFilter == 'github';
+  final bool runSpecSuites = suiteFilter != 'github';
   final bool updateCoverage = args.contains('--update-coverage');
   final bool strict = args.contains('--strict');
   final bool jsonOutput = args.contains('--json');
   final bool verbose = args.contains('--verbose');
-
-  final List<SpecTestCase> commonmarkCases = _loadCommonMarkJson(
-    _commonMarkSpecPath,
-  );
-  final List<SpecTestCase> gfmSpecCases = _loadCmarkTxtSpec(
-    _gfmSpecPath,
-    suite: 'gfm_spec',
-  );
-  final List<SpecTestCase> gfmExtensionCases = _loadCmarkTxtSpec(
-    _gfmExtensionsPath,
-    suite: 'gfm_extensions',
-  );
-
-  final List<SpecTestCase> selected = <SpecTestCase>[
-    if (suiteFilter == 'all' || suiteFilter == 'commonmark') ...commonmarkCases,
-    if (suiteFilter == 'all' || suiteFilter == 'gfm') ...gfmSpecCases,
-    if (suiteFilter == 'all' || suiteFilter == 'extensions')
-      ...gfmExtensionCases,
-  ];
-
-  if (selected.isEmpty) {
-    stderr.writeln('ERROR: Unknown or empty --suite filter "$suiteFilter".');
-    exitCode = 2;
-    return;
-  }
 
   const MarkdownEngine engine = MarkdownEngine();
   final Map<String, _SuiteStats> statsBySuite = <String, _SuiteStats>{};
   int totalActive = 0;
   int totalPassed = 0;
 
-  for (final SpecTestCase testCase in selected) {
-    final _SuiteStats suiteStats = statsBySuite.putIfAbsent(
-      testCase.suite,
-      () => _SuiteStats(testCase.suite),
+  if (runSpecSuites) {
+    final List<SpecTestCase> commonmarkCases = _loadCommonMarkJson(
+      _commonMarkSpecPath,
     );
-    suiteStats.total++;
+    final List<SpecTestCase> gfmSpecCases = _loadCmarkTxtSpec(
+      _gfmSpecPath,
+      suite: 'gfm_spec',
+    );
+    final List<SpecTestCase> gfmExtensionCases = _loadCmarkTxtSpec(
+      _gfmExtensionsPath,
+      suite: 'gfm_extensions',
+    );
 
-    if (testCase.disabled) {
-      suiteStats.disabled++;
-      continue;
+    final List<SpecTestCase> selected = <SpecTestCase>[
+      if (suiteFilter == 'all' || suiteFilter == 'commonmark')
+        ...commonmarkCases,
+      if (suiteFilter == 'all' || suiteFilter == 'gfm') ...gfmSpecCases,
+      if (suiteFilter == 'all' || suiteFilter == 'extensions')
+        ...gfmExtensionCases,
+    ];
+
+    if (selected.isEmpty) {
+      stderr.writeln('ERROR: Unknown or empty --suite filter "$suiteFilter".');
+      exitCode = 2;
+      return;
     }
 
-    final MarkdownOptions options = _optionsForCase(testCase);
+    for (final SpecTestCase testCase in selected) {
+      final _SuiteStats suiteStats = statsBySuite.putIfAbsent(
+        testCase.suite,
+        () => _SuiteStats(testCase.suite),
+      );
+      suiteStats.total++;
 
-    final String actualHtml = engine.renderToHtml(
-      testCase.markdown,
-      options: options,
-    );
+      if (testCase.disabled) {
+        suiteStats.disabled++;
+        continue;
+      }
 
-    if (testCase.ignored) {
-      suiteStats.ignored++;
-      suiteStats.passed++;
+      final MarkdownOptions options = _optionsForCase(testCase);
+      final String actualHtml = engine.renderToHtml(
+        testCase.markdown,
+        options: options,
+      );
+
+      if (testCase.ignored) {
+        suiteStats.ignored++;
+        suiteStats.passed++;
+        totalActive++;
+        totalPassed++;
+        continue;
+      }
+
       totalActive++;
-      totalPassed++;
-      continue;
+      if (actualHtml == testCase.expectedHtml) {
+        suiteStats.passed++;
+        totalPassed++;
+      } else {
+        suiteStats.failed++;
+        if (verbose && !jsonOutput) {
+          stderr.writeln(
+            'FAIL [${testCase.suite} #${testCase.exampleNumber} '
+            '(${testCase.section})]:\n'
+            '  MD:  ${jsonEncode(testCase.markdown)}\n'
+            '  EXP: ${jsonEncode(testCase.expectedHtml)}\n'
+            '  ACT: ${jsonEncode(actualHtml)}',
+          );
+        }
+      }
     }
+  }
 
-    totalActive++;
-    if (actualHtml == testCase.expectedHtml) {
-      suiteStats.passed++;
-      totalPassed++;
-    } else {
-      suiteStats.failed++;
-      if (verbose && !jsonOutput) {
+  GithubCorpusEvaluation? githubEval;
+  if (runGithubSuite || updateCoverage) {
+    githubEval = evaluateGithubCorpus(
+      manifestPath: defaultGithubManifestPath,
+      engine: engine,
+      rawHtmlComparison: rawGithub,
+    );
+    if (runGithubSuite && verbose && !jsonOutput) {
+      for (final GithubFixtureFailure failure in githubEval.failures) {
         stderr.writeln(
-          'FAIL [${testCase.suite} #${testCase.exampleNumber} '
-          '(${testCase.section})]:\n'
-          '  MD:  ${jsonEncode(testCase.markdown)}\n'
-          '  EXP: ${jsonEncode(testCase.expectedHtml)}\n'
-          '  ACT: ${jsonEncode(actualHtml)}',
+          'FAIL [github ${failure.id} (${failure.mode})]: ${failure.reason}'
+          '${failure.expectedHtml != null ? '\n  EXP: ${jsonEncode(failure.expectedHtml)}\n  ACT: ${jsonEncode(failure.actualHtml)}' : ''}',
         );
       }
     }
@@ -145,6 +171,7 @@ void main(List<String> args) {
       commonmarkStats: statsBySuite['commonmark'],
       gfmSpecStats: statsBySuite['gfm_spec'],
       gfmExtStats: statsBySuite['gfm_extensions'],
+      githubEval: githubEval,
     );
     File(_coverageDocPath).writeAsStringSync(markdown);
     if (!jsonOutput) {
@@ -167,6 +194,14 @@ void main(List<String> args) {
               'disabled': s.disabled,
               'ignored': s.ignored,
             },
+          if (runGithubSuite && githubEval != null)
+            'github': <String, Object?>{
+              'total': githubEval.total,
+              'passed': githubEval.passed,
+              'failed': githubEval.failed,
+              'uncaptured': githubEval.uncaptured,
+              'recordedExceptions': githubEval.recordedExceptions,
+            },
         },
       }),
     );
@@ -178,9 +213,25 @@ void main(List<String> args) {
         '(failed: ${s.failed}, disabled: ${s.disabled}, ignored: ${s.ignored})',
       );
     }
+    if (runGithubSuite && githubEval != null) {
+      stdout.writeln(
+        'github: ${githubEval.passed}/${githubEval.total} passed '
+        '(failed: ${githubEval.failed}, uncaptured: ${githubEval.uncaptured}, '
+        'recordedExceptions: ${githubEval.recordedExceptions})',
+      );
+    }
   }
 
-  if (totalPassed != totalActive && (!updateCoverage || strict)) {
+  final bool specFailed =
+      runSpecSuites &&
+      totalPassed != totalActive &&
+      (!updateCoverage || strict);
+  final bool githubFailed =
+      runGithubSuite &&
+      githubEval != null &&
+      !githubEval.isGreen &&
+      (!updateCoverage || strict || githubFlag || suiteFilter == 'github');
+  if (specFailed || githubFailed) {
     exitCode = 1;
   }
 }
@@ -272,7 +323,6 @@ List<SpecTestCase> _loadCmarkTxtSpec(String path, {required String suite}) {
       continue;
     }
 
-    // Fallback support for bare `.\n...\n.\n...\n.` test blocks if present.
     if (line == '.') {
       exampleNumber++;
       final List<String> mdLines = <String>[];
@@ -315,6 +365,7 @@ String _renderCoverageMarkdown({
   _SuiteStats? commonmarkStats,
   _SuiteStats? gfmSpecStats,
   _SuiteStats? gfmExtStats,
+  GithubCorpusEvaluation? githubEval,
 }) {
   final StringBuffer out = StringBuffer()
     ..writeln('# Specification Coverage Matrix')
@@ -322,7 +373,8 @@ String _renderCoverageMarkdown({
     ..writeln(
       'This report is generated by `dart run tool/verify_spec.dart '
       '--update-coverage` against the vendored CommonMark `0.31.2` and '
-      '`cmark-gfm 0.29.0.gfm.13` fixtures in `corpus/spec/`.',
+      '`cmark-gfm 0.29.0.gfm.13` fixtures in `corpus/spec/` and the recorded '
+      'GitHub `/markdown` renderer corpus in `corpus/github/`.',
     )
     ..writeln()
     ..writeln('## Summary by Suite')
@@ -347,6 +399,36 @@ String _renderCoverageMarkdown({
       '${s.total} | $pct |',
     );
   }
+
+  out
+    ..writeln()
+    ..writeln(
+      'Note: `gfm_extensions` (30/30) includes 1 `<IGNORE>` crash-regression fixture from upstream `cmark-gfm` (`test/extensions.txt`), matching [`REFERENCE.md`](../REFERENCE.md).',
+    );
+
+  if (githubEval != null) {
+    final String ghRate = githubEval.uncaptured == githubEval.total
+        ? 'pending capture'
+        : '${(githubEval.passed * 100.0 / githubEval.total).toStringAsFixed(1)}%';
+    out
+      ..writeln()
+      ..writeln('## GitHub Renderer Corpus (`corpus/github/`)')
+      ..writeln()
+      ..writeln(
+        '| Suite | Passed | Failed | Uncaptured | Recorded Exceptions | Total | Status |',
+      )
+      ..writeln('| :--- | ---: | ---: | ---: | ---: | ---: | ---: |')
+      ..writeln(
+        '| `github` | ${githubEval.passed} | ${githubEval.failed} | '
+        '${githubEval.uncaptured} | ${githubEval.recordedExceptions} | '
+        '${githubEval.total} | $ghRate |',
+      )
+      ..writeln()
+      ..writeln(
+        'Populate or refresh `corpus/github/expected/*.html` with `dart run tool/capture_github_corpus.dart` and enforce parity with `dart run tool/verify_spec.dart --github`.',
+      );
+  }
+
   return out.toString();
 }
 

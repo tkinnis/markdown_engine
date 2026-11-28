@@ -5,7 +5,8 @@ import 'dart:io';
 import 'src/cli_args.dart';
 
 /// Runs the real macOS `--profile` frame-time benchmark in
-/// `studio/lib/profile_benchmark_main.dart`.
+/// `studio/lib/profile_benchmark_main.dart` (500-section scroll, 60Hz live
+/// streaming, and 30-edit top-of-document keystroke rebuild telemetry).
 Future<void> main(List<String> args) async {
   if (args.contains('--help') || args.contains('-h')) {
     stdout.writeln(

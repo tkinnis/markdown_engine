@@ -63,7 +63,7 @@ jobs:
               case "$file" in
                 README.md|CONTRIBUTING.md|CODE_OF_CONDUCT.md|SECURITY.md|AGENTS.md|LICENSE|doc/*|corpus/README.md|studio/README.md|packages/markdown_engine/LICENSE|packages/markdown_engine_flutter/LICENSE|.github/ISSUE_TEMPLATE/*|.github/PULL_REQUEST_TEMPLATE.md|.github/copilot-instructions.md|.github/workflows/pages.yml|.github/workflows/reference-monitor.yml|.github/dependabot.yml)
                   ;;
-                pubspec.yaml|pubspec.lock|analysis_options.yaml|.github/workflows/ci.yml|packages/markdown_engine/*|corpus/spec/*|corpus/extensions/*|corpus/security/*|corpus/streaming/*)
+                pubspec.yaml|pubspec.lock|analysis_options.yaml|.github/workflows/ci.yml|packages/markdown_engine/*|corpus/spec/*|corpus/github/*|corpus/extensions/*|corpus/security/*|corpus/streaming/*)
                   set_all_true
                   ;;
                 packages/markdown_engine_flutter/example/*)
@@ -209,6 +209,10 @@ jobs:
       - name: Verify lockstep versions
         if: steps.changes.outputs.code_changed == 'true'
         run: dart run tool/check_versions.dart
+
+      - name: Verify public API compatibility against 0.2.1
+        if: steps.changes.outputs.core_pkg == 'true' || steps.changes.outputs.flutter_pkg == 'true' || steps.changes.outputs.tool_scripts == 'true'
+        run: dart run tool/check_api_diff.dart
 
       - name: Verify release git tag matches lockstep version
         if: github.ref_type == 'tag'

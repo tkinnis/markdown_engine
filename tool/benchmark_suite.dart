@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:markdown_engine/markdown_engine.dart';
 
+import 'src/benchmark_gate.dart';
+import 'src/benchmark_workloads.dart';
 import 'src/cli_args.dart';
 
 const String _baselinePath = 'tool/benchmark_baseline.json';
@@ -13,9 +15,14 @@ const String _docsPath = 'doc/BENCHMARKS.md';
 const Map<String, double> _sanityCeilingsUs = <String, double>{
   'small_doc_parse_and_html': 2000.0, // 2.0 ms for ~1 KB parse + HTML
   'medium_doc_parse_and_html': 30000.0, // 30.0 ms for ~25 KB parse + HTML
+  'html_heavy_readme_parse_and_html':
+      50000.0, // 50.0 ms for ~28 KB HTML-heavy README
   'large_doc_5000_lines_parse': 200000.0, // 200.0 ms for ~5,000-line parse
+  'k56_5000_lines_parse': 250000.0, // 250.0 ms for K56 ~5,000-line parse
+  'guide_550kb_parse': 600000.0, // 600.0 ms for ~550 KB guide parse
   'incremental_single_paragraph_edit': 25000.0, // 25.0 ms incremental edit
   'incremental_top_paragraph_edit': 25000.0, // 25.0 ms top edit & suffix shift
+  'suffix_identity_after_edit': 35000.0, // 35.0 ms top-of-doc edit on K56
   'streaming_llm_50_chunks_per_chunk': 5000.0, // 5.0 ms average per chunk
 };
 
@@ -27,7 +34,8 @@ void main(List<String> args) {
     stdout.writeln(
       'Usage: dart run tool/benchmark_suite.dart '
       '[--update-docs] [--update-baseline] [--check-regressions] '
-      '[--no-aot] [--json]',
+      '[--relative-tolerance=<0.15>] [--enforce-relative] '
+      '[--relative-report-only] [--no-aot] [--json]',
     );
     return;
   }
@@ -89,6 +97,13 @@ int _runBenchmarksEntry(List<String> args) {
   final bool jsonOutput = args.contains('--json');
   final bool isAot = args.contains('--aot-worker');
   final double? toleranceOverride = parseDoubleFlag(args, 'tolerance');
+  final double relativeTolerance =
+      parseDoubleFlag(args, 'relative-tolerance') ??
+      defaultRelativeBenchmarkTolerance;
+  final bool enforceRelative = args.contains('--enforce-relative');
+  final bool forceRelativeReportOnly = args.contains('--relative-report-only');
+  final String baselinePath =
+      parseStringFlag(args, 'baseline') ?? _baselinePath;
 
   final _HardwareInfo hardware = _collectHardwareInfo(isAot: isAot);
   final _SuiteRun suite = _executeSuite();
@@ -98,13 +113,14 @@ int _runBenchmarksEntry(List<String> args) {
       hardware: hardware,
       suite: suite,
       checks: null,
+      relativeReport: null,
       passed: null,
     );
-    File(_baselinePath).writeAsStringSync(
+    File(baselinePath).writeAsStringSync(
       '${const JsonEncoder.withIndent('  ').convert(payload)}\n',
     );
     if (!jsonOutput) {
-      stdout.writeln('Updated $_baselinePath.');
+      stdout.writeln('Updated $baselinePath.');
     }
   }
 
@@ -121,6 +137,7 @@ int _runBenchmarksEntry(List<String> args) {
 
   bool passed = true;
   final List<_RegressionCheck> checks = <_RegressionCheck>[];
+  RelativeBenchmarkGateReport? relativeReport;
   if (checkRegressions) {
     final double multiplier = toleranceOverride ?? 1.0;
     for (final _BenchmarkResult result in suite.results) {
@@ -192,6 +209,46 @@ int _runBenchmarksEntry(List<String> args) {
         passed: settledOk,
       ),
     );
+
+    final bool suffixIdOk = suite.suffixIdentity.preservedIdRatio >= 0.95;
+    if (!suffixIdOk) {
+      passed = false;
+    }
+    checks.add(
+      _RegressionCheck(
+        id: 'suffix_identity_preserved_ids',
+        metric: 'preservedIdRatio',
+        measured: _round4(suite.suffixIdentity.preservedIdRatio),
+        threshold: 0.95,
+        comparator: '>=',
+        unit: 'ratio',
+        passed: suffixIdOk,
+      ),
+    );
+
+    final File baselineFile = File(baselinePath);
+    if (baselineFile.existsSync()) {
+      final Object? rawBaseline = jsonDecode(baselineFile.readAsStringSync());
+      if (rawBaseline is Map<String, Object?>) {
+        relativeReport = evaluateRelativeBaselineChecks(
+          measuredMediansUs: <String, double>{
+            for (final _BenchmarkResult r in suite.results) r.id: r.medianUs,
+          },
+          baselineJson: rawBaseline,
+          currentCpuBrand: hardware.cpuBrand,
+          currentArch: hardware.arch,
+          currentOs: hardware.os,
+          currentExecutionMode: hardware.executionMode,
+          environment: Platform.environment,
+          tolerance: relativeTolerance,
+          enforceRelative: enforceRelative,
+          forceReportOnly: forceRelativeReportOnly,
+        );
+        if (!relativeReport.passed) {
+          passed = false;
+        }
+      }
+    }
   }
 
   if (jsonOutput) {
@@ -199,6 +256,7 @@ int _runBenchmarksEntry(List<String> args) {
       hardware: hardware,
       suite: suite,
       checks: checkRegressions ? checks : null,
+      relativeReport: relativeReport,
       passed: checkRegressions ? passed : null,
     );
     stdout.writeln(const JsonEncoder.withIndent('  ').convert(payload));
@@ -223,6 +281,12 @@ int _runBenchmarksEntry(List<String> args) {
       'reparsed=${suite.incremental.reparsedBlocks}',
     );
     stdout.writeln(
+      '  suffix identity telemetry: '
+      'preservedIds=${suite.suffixIdentity.preservedBlockIds}/${suite.suffixIdentity.suffixBlocks} '
+      '(${(suite.suffixIdentity.preservedIdRatio * 100.0).toStringAsFixed(1)}%), '
+      'identicalInstances=${suite.suffixIdentity.identicalInstances}/${suite.suffixIdentity.suffixBlocks}',
+    );
+    stdout.writeln(
       '  streaming telemetry: ${suite.streaming.chunkCount} chunks, '
       'total=${_fmtUs(suite.streaming.totalSessionMedianUs)}, '
       'per-chunk median=${_fmtUs(suite.streaming.perChunkMedianUs)}, '
@@ -241,6 +305,25 @@ int _runBenchmarksEntry(List<String> args) {
           '  [$status] ${c.id}: $measuredStr ${c.comparator} $thresholdStr',
         );
       }
+      if (relativeReport != null) {
+        final String modeLabel = relativeReport.reportOnly
+            ? 'report-only'
+            : 'enforced';
+        stdout.writeln(
+          '  relative baseline checks (+${(relativeReport.tolerance * 100.0).toStringAsFixed(0)}%, $modeLabel):',
+        );
+        for (final RelativeBenchmarkCheck rc in relativeReport.checks) {
+          final String status = rc.withinTolerance
+              ? 'PASS'
+              : (rc.reportOnly ? 'WARN' : 'FAIL');
+          final String pct =
+              '${rc.deltaRatio >= 0 ? '+' : ''}${(rc.deltaRatio * 100.0).toStringAsFixed(1)}%';
+          stdout.writeln(
+            '    [$status] ${rc.id}: ${_fmtUs(rc.measuredMedianUs)} vs '
+            '${_fmtUs(rc.baselineMedianUs)} ($pct, limit ${_fmtUs(rc.maxAllowedMedianUs)})',
+          );
+        }
+      }
     }
   }
 
@@ -251,6 +334,7 @@ Map<String, Object?> _buildJsonPayload({
   required _HardwareInfo hardware,
   required _SuiteRun suite,
   required List<_RegressionCheck>? checks,
+  required RelativeBenchmarkGateReport? relativeReport,
   required bool? passed,
 }) {
   return <String, Object?>{
@@ -261,11 +345,13 @@ Map<String, Object?> _buildJsonPayload({
         .map((_BenchmarkResult r) => r.toJson())
         .toList(),
     'incremental': suite.incremental.toJson(),
+    'suffixIdentity': suite.suffixIdentity.toJson(),
     'streaming': suite.streaming.toJson(),
     if (checks != null)
       'regressionChecks': checks
           .map((_RegressionCheck c) => c.toJson())
           .toList(),
+    if (relativeReport != null) 'relativeBaseline': relativeReport.toJson(),
     'passed': ?passed,
   };
 }
@@ -277,18 +363,43 @@ _SuiteRun _executeSuite() {
     engine: engine,
   );
 
+  const MarkdownEngine extendedEngine = MarkdownEngine();
+  const IncrementalMarkdownParser extendedIncremental =
+      IncrementalMarkdownParser(engine: extendedEngine);
+  const MarkdownOptions guideOptions = MarkdownOptions(
+    budgets: guide550KbBudgets,
+  );
+
   final String smallDoc = _buildSmallDocument();
   final String mediumDoc = _buildMediumDocument();
+  final String htmlHeavyDoc = buildHtmlHeavyReadmeDocument();
   final _LargeFixture largeFixture = _buildLargeDocumentFixture();
   final _LargeFixture topEditFixture = _buildLargeDocumentFixture(
     targetSection: 1,
   );
+  final K56EditFixture k56Fixture = buildK56DocumentFixture();
+  final String guide550KbDoc = buildGuide550KbDocument();
   final _StreamingFixture streamingFixture = _buildStreamingFixture();
 
   final int smallBytes = utf8.encode(smallDoc).length;
   final int mediumBytes = utf8.encode(mediumDoc).length;
+  final int htmlHeavyBytes = utf8.encode(htmlHeavyDoc).length;
   final int largeBytes = utf8.encode(largeFixture.baseSource).length;
+  final int k56Bytes = utf8.encode(k56Fixture.baseSource).length;
+  final int guide550KbBytes = utf8.encode(guide550KbDoc).length;
   final int streamBytes = utf8.encode(streamingFixture.fullSource).length;
+
+  final MarkdownDocument baseK56Doc = extendedEngine.parse(
+    k56Fixture.baseSource,
+  );
+  final ({IncrementalParseResult result, SuffixIdentityTelemetry telemetry})
+  verifiedSuffixEdit = measureSuffixIdentityEdit(k56Fixture);
+  if (verifiedSuffixEdit.result.document.toHtml() !=
+      extendedEngine.parse(k56Fixture.editedSource).toHtml()) {
+    throw StateError(
+      'Incremental K56 edit HTML diverged from full parse HTML.',
+    );
+  }
 
   // Validate correctness of incremental and streaming fixtures outside timed
   // loops so benchmark timings reflect verified semantics.
@@ -491,6 +602,87 @@ _SuiteRun _executeSuite() {
     },
   );
 
+  // 6. HTML-heavy README (~28 KB) full parse + toHtml().
+  final _BenchmarkResult htmlHeavyResult = _measure(
+    id: 'html_heavy_readme_parse_and_html',
+    label: 'HTML-heavy README parse + toHtml',
+    description:
+        'Extended parse and HTML serialization of a ${_fmtBytes(htmlHeavyBytes)} '
+        '(${_countLines(htmlHeavyDoc)} lines) HTML-rich README (<picture>, <table>, <details>, <figure>)',
+    payloadBytes: htmlHeavyBytes,
+    lineCount: _countLines(htmlHeavyDoc),
+    warmupSamples: 4,
+    samples: 25,
+    batchIterations: 20,
+    operation: () {
+      final String html = extendedEngine.parse(htmlHeavyDoc).toHtml();
+      sink ^= html.length;
+    },
+  );
+
+  // 7. K56 5,000-line multi-feature document full parse.
+  final _BenchmarkResult k56Result = _measure(
+    id: 'k56_5000_lines_parse',
+    label: 'K56 (5k lines) full parse',
+    description:
+        'Extended AST parse of the K56 ${_fmtBytes(k56Bytes)} '
+        '(${k56Fixture.lineCount} lines, ${baseK56Doc.blocks.length} blocks) document',
+    payloadBytes: k56Bytes,
+    lineCount: k56Fixture.lineCount,
+    warmupSamples: 3,
+    samples: 21,
+    batchIterations: 4,
+    operation: () {
+      final MarkdownDocument doc = extendedEngine.parse(k56Fixture.baseSource);
+      sink ^= doc.blocks.length;
+    },
+  );
+
+  // 8. Guide-sized (~550 KB) document full parse.
+  final _BenchmarkResult guide550KbResult = _measure(
+    id: 'guide_550kb_parse',
+    label: 'Guide (~550 KB) full parse',
+    description:
+        'Extended AST parse of a ${_fmtBytes(guide550KbBytes)} '
+        '(${_countLines(guide550KbDoc)} lines) user-guide document',
+    payloadBytes: guide550KbBytes,
+    lineCount: _countLines(guide550KbDoc),
+    warmupSamples: 2,
+    samples: 15,
+    batchIterations: 2,
+    operation: () {
+      final MarkdownDocument doc = extendedEngine.parse(
+        guide550KbDoc,
+        options: guideOptions,
+      );
+      sink ^= doc.blocks.length;
+    },
+  );
+
+  // 9. Suffix identity after a top-of-document 1-character edit on K56.
+  final _BenchmarkResult suffixIdentityResult = _measure(
+    id: 'suffix_identity_after_edit',
+    label: 'Suffix identity edit (K56)',
+    description:
+        'Top-of-document 1-char edit in K56 (${k56Fixture.lineCount} lines) '
+        'preserving ${verifiedSuffixEdit.telemetry.preservedBlockIds}/${verifiedSuffixEdit.telemetry.suffixBlocks} suffix blockIds',
+    payloadBytes: k56Bytes,
+    lineCount: k56Fixture.lineCount,
+    warmupSamples: 4,
+    samples: 25,
+    batchIterations: 25,
+    operation: () {
+      final IncrementalParseResult res = extendedIncremental.parseIncremental(
+        k56Fixture.editedSource,
+        previousDocument: baseK56Doc,
+        editStartOffset: k56Fixture.editStartOffset,
+        editOldEndOffset: k56Fixture.editOldEndOffset,
+        editNewEndOffset: k56Fixture.editNewEndOffset,
+      );
+      sink ^= res.reusedBlockCount;
+    },
+  );
+
   // Prevent compiler dead-code elimination of the sink accumulator.
   if (sink == -1) {
     stderr.writeln('unreachable sink guard: $sink');
@@ -530,12 +722,17 @@ _SuiteRun _executeSuite() {
     results: <_BenchmarkResult>[
       smallResult,
       mediumResult,
+      htmlHeavyResult,
       largeResult,
+      k56Result,
+      guide550KbResult,
       incrementalResult,
       incrementalTopResult,
+      suffixIdentityResult,
       streamingResult,
     ],
     incremental: incrementalTelemetry,
+    suffixIdentity: verifiedSuffixEdit.telemetry,
     streaming: streamingTelemetry,
   );
 }
@@ -1204,11 +1401,13 @@ final class _SuiteRun {
   const _SuiteRun({
     required this.results,
     required this.incremental,
+    required this.suffixIdentity,
     required this.streaming,
   });
 
   final List<_BenchmarkResult> results;
   final _IncrementalTelemetry incremental;
+  final SuffixIdentityTelemetry suffixIdentity;
   final _StreamingTelemetry streaming;
 
   _BenchmarkResult byId(String id) {

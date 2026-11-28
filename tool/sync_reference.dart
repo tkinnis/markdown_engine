@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'src/github_corpus.dart';
 import 'src/reference_markdown.dart';
+import 'src/sha256.dart';
 
 const List<({String path, int expectedExamples})> _specFixtures =
     <({String path, int expectedExamples})>[
@@ -13,7 +15,8 @@ const List<({String path, int expectedExamples})> _specFixtures =
 Future<void> main(List<String> args) async {
   if (args.contains('--help') || args.contains('-h')) {
     stdout.writeln(
-      'Usage: dart run tool/sync_reference.dart [--verify [--json] | --check [--json]]',
+      'Usage: dart run tool/sync_reference.dart '
+      '[--verify [--require-github-captured] [--json] | --check [--json]]',
     );
     return;
   }
@@ -21,18 +24,23 @@ Future<void> main(List<String> args) async {
   final bool verifyMode = args.contains('--verify');
   final bool checkMode = args.contains('--check');
   final bool jsonMode = args.contains('--json');
+  final bool requireGithubCaptured = args.contains('--require-github-captured');
 
   if (!verifyMode && !checkMode) {
     stderr.writeln('ERROR: Specify --verify or --check.');
     stderr.writeln(
-      'Usage: dart run tool/sync_reference.dart [--verify [--json] | --check [--json]]',
+      'Usage: dart run tool/sync_reference.dart '
+      '[--verify [--require-github-captured] [--json] | --check [--json]]',
     );
     exitCode = 2;
     return;
   }
 
   if (verifyMode) {
-    final bool ok = _verifyReference(jsonOutput: jsonMode && !checkMode);
+    final bool ok = _verifyReference(
+      jsonOutput: jsonMode && !checkMode,
+      requireGithubCaptured: requireGithubCaptured,
+    );
     if (!ok) {
       exitCode = 1;
       return;
@@ -48,7 +56,10 @@ Future<void> main(List<String> args) async {
   }
 }
 
-bool _verifyReference({required bool jsonOutput}) {
+bool _verifyReference({
+  required bool jsonOutput,
+  required bool requireGithubCaptured,
+}) {
   final File referenceFile = File('REFERENCE.md');
   if (!referenceFile.existsSync()) {
     stderr.writeln('ERROR: Missing REFERENCE.md.');
@@ -81,7 +92,7 @@ bool _verifyReference({required bool jsonOutput}) {
       continue;
     }
 
-    final String? computedSha = _computeFileSha256(fixture.path);
+    final String? computedSha = computeFileSha256(fixture.path);
     if (computedSha == null) {
       errors.add('Unable to compute SHA-256 digest of ${fixture.path}.');
       continue;
@@ -123,6 +134,14 @@ bool _verifyReference({required bool jsonOutput}) {
     };
   }
 
+  final GithubCorpusIntegrityResult githubIntegrity =
+      verifyGithubCorpusIntegrity(
+        manifestPath: defaultGithubManifestPath,
+        referenceText: referenceText,
+        requireAllCaptured: requireGithubCaptured,
+      );
+  errors.addAll(githubIntegrity.errors);
+
   if (errors.isNotEmpty) {
     for (final String error in errors) {
       stderr.writeln('ERROR: $error');
@@ -137,12 +156,18 @@ bool _verifyReference({required bool jsonOutput}) {
         'commonmark': commonmarkVersion,
         'cmarkGfm': gfmVersion,
         'files': verifiedFiles,
+        'githubCorpus': <String, Object?>{
+          'total': githubIntegrity.totalFixtures,
+          'captured': githubIntegrity.capturedFixtures,
+          'pending': githubIntegrity.pendingFixtures,
+        },
       }),
     );
   } else {
     stdout.writeln(
       'REFERENCE.md verified: CommonMark $commonmarkVersion, '
-      'cmark-gfm $gfmVersion (${_specFixtures.length} spec fixtures).',
+      'cmark-gfm $gfmVersion (${_specFixtures.length} spec fixtures; '
+      'GitHub corpus ${githubIntegrity.capturedFixtures}/${githubIntegrity.totalFixtures} captured).',
     );
   }
   return true;
@@ -427,35 +452,4 @@ int _compareDotSegments(
     }
   }
   return 0;
-}
-
-String? _computeFileSha256(String path) {
-  final List<List<String>> candidates = <List<String>>[
-    <String>['shasum', '-a', '256', path],
-    <String>['sha256sum', path],
-    <String>[
-      'python3',
-      '-c',
-      'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())',
-      path,
-    ],
-  ];
-
-  for (final List<String> cmd in candidates) {
-    try {
-      final ProcessResult result = Process.runSync(cmd.first, cmd.sublist(1));
-      if (result.exitCode == 0) {
-        final String output = (result.stdout as String).trim();
-        final RegExpMatch? match = RegExp(
-          r'([0-9a-fA-F]{64})',
-        ).firstMatch(output);
-        if (match != null) {
-          return match.group(1)!.toLowerCase();
-        }
-      }
-    } on ProcessException {
-      continue;
-    }
-  }
-  return null;
 }

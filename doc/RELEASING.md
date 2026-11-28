@@ -41,6 +41,7 @@ dart analyze --fatal-infos
 (cd studio && flutter test)
 dart run tool/check_versions.dart
 dart run tool/check_versions.dart --tag "vX.Y.Z"
+dart run tool/check_api_diff.dart
 dart run tool/sync_reference.dart --verify
 dart run tool/verify_spec.dart --strict
 dart run tool/benchmark_suite.dart --check-regressions

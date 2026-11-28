@@ -1,6 +1,6 @@
 # API Manual
 
-This manual documents the public API exported by **`package:markdown_engine/markdown_engine.dart`** (pure Dart) and **`package:markdown_engine_flutter/markdown_engine_flutter.dart`** (Flutter widgets and theming).
+This manual documents the public API exported by **`package:markdown_engine/markdown_engine.dart`** (pure Dart) and **`package:markdown_engine_flutter/markdown_engine_flutter.dart`** (Flutter widgets and theming). Public symbols, parameter optionality, and the sealed `MarkdownBlockNode` (18 subtypes) and `MarkdownInlineNode` (20 subtypes) hierarchies are verified for backwards compatibility against `0.2.1` by `dart run tool/check_api_diff.dart`.
 
 ## Contents
 

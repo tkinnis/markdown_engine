@@ -7,6 +7,10 @@
 ### Fixed
 
 - **Single Remote-Image Rule (`MarkdownBuilderDelegates.isRemoteImageUrl`)**: Forwarded `MarkdownBuilderDelegates.isRemoteImageUrl` directly to core `isRemoteImageAddress` and aligned rendered image validation on control/whitespace stripping without `<...>` unwrapping, removing duplicate scheme/authority parsing and classifying local Windows drive-letter paths (`[A-Za-z]:/` and `[A-Za-z]:\` with a single separator) and literal `<...>`-prefixed relative destinations as local while keeping single-letter authority URIs (`x://host`) remote in agreement with `MarkdownDocument.remoteImageAddresses`.
+### Verification Gates & Keystroke Profile Telemetry
+
+- **Non-Breaking `0.2.1` Public API Gate (`tool/check_api_diff.dart`)**: Added automated public API and re-export verification against `0.2.1` in `tool/api_baseline_0.2.1.json`.
+- **Keystroke Rebuild Profile Phase (`studio/lib/profile_benchmark_main.dart`)**: Added a 30-edit top-of-document keystroke `FrameTiming` and custom `codeBlockBuilder` / `imageBuilder` rebuild phase to `tool/run_macos_profile_benchmark.dart`.
 
 ## 0.2.1
 

@@ -22,18 +22,23 @@ final class _ProfileBenchmarkApp extends StatefulWidget {
   State<_ProfileBenchmarkApp> createState() => _ProfileBenchmarkAppState();
 }
 
-enum _BenchPhase { idle, scrolling, streaming, done }
+enum _BenchPhase { idle, scrolling, streaming, keystroke, done }
 
 final class _ProfileBenchmarkAppState extends State<_ProfileBenchmarkApp> {
   static const double _jankThresholdMs = 1000.0 / 60.0; // 16.6667 ms
+  static const int _keystrokeCount = 30;
 
   late final String _doc500;
+  late String _activeDoc;
   late final ScrollController _scrollController;
   late final MarkdownController _markdownController;
   late final StreamingMarkdownController _streamController;
 
   final List<FrameTiming> _scrollTimings = <FrameTiming>[];
   final List<FrameTiming> _streamTimings = <FrameTiming>[];
+  final List<FrameTiming> _keystrokeTimings = <FrameTiming>[];
+  int _keystrokeCodeBuilderCalls = 0;
+  int _keystrokeImageBuilderCalls = 0;
 
   _BenchPhase _phase = _BenchPhase.idle;
   bool _recordingActive = false;
@@ -42,6 +47,7 @@ final class _ProfileBenchmarkAppState extends State<_ProfileBenchmarkApp> {
   void initState() {
     super.initState();
     _doc500 = _build500SectionBenchmarkDocument();
+    _activeDoc = _doc500;
     _scrollController = ScrollController();
     _markdownController = MarkdownController();
     _streamController = StreamingMarkdownController(
@@ -70,6 +76,8 @@ final class _ProfileBenchmarkAppState extends State<_ProfileBenchmarkApp> {
       _scrollTimings.addAll(timings);
     } else if (_phase == _BenchPhase.streaming) {
       _streamTimings.addAll(timings);
+    } else if (_phase == _BenchPhase.keystroke) {
+      _keystrokeTimings.addAll(timings);
     }
   }
 
@@ -160,6 +168,41 @@ final class _ProfileBenchmarkAppState extends State<_ProfileBenchmarkApp> {
     await Future<void>.delayed(const Duration(milliseconds: 300));
     _recordingActive = false;
 
+    // Phase C: 30 sequential top-of-document keystroke edits on the 500-section doc.
+    _keystrokeTimings.clear();
+    setState(() {
+      _activeDoc = _doc500;
+      _phase = _BenchPhase.keystroke;
+    });
+    await _waitNextFrame();
+    if (_scrollController.hasClients) {
+      _scrollController.jumpTo(0.0);
+    }
+    await _waitNextFrame();
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+
+    _keystrokeCodeBuilderCalls = 0;
+    _keystrokeImageBuilderCalls = 0;
+    _recordingActive = true;
+
+    final int insertAnchor = _doc500.indexOf('\n\n') + 2;
+    final String prefix = _doc500.substring(0, insertAnchor);
+    final String suffix = _doc500.substring(insertAnchor);
+    final StringBuffer typed = StringBuffer();
+    for (int step = 1; step <= _keystrokeCount; step++) {
+      typed.writeCharCode(0x61 + (step % 26));
+      setState(() {
+        _activeDoc = '$prefix${typed.toString()} $suffix';
+      });
+      await _waitNextFrame();
+    }
+
+    for (int i = 0; i < 4; i++) {
+      await _waitNextFrame();
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    _recordingActive = false;
+
     if (mounted) {
       setState(() {
         _phase = _BenchPhase.done;
@@ -175,6 +218,7 @@ final class _ProfileBenchmarkAppState extends State<_ProfileBenchmarkApp> {
   void _printReport(int chunkCount) {
     final _FrameStats scrollStats = _computeStats(_scrollTimings);
     final _FrameStats streamStats = _computeStats(_streamTimings);
+    final _FrameStats keystrokeStats = _computeStats(_keystrokeTimings);
 
     stdout.writeln('=== macOS --profile FrameTiming Benchmark ===');
     stdout.writeln(
@@ -206,6 +250,23 @@ final class _ProfileBenchmarkAppState extends State<_ProfileBenchmarkApp> {
       'jank(>16.67ms): build=${streamStats.buildJankCount} '
       'raster=${streamStats.rasterJankCount} '
       'total=${streamStats.totalJankCount}',
+    );
+    stdout.writeln(
+      'Keystroke ($_keystrokeCount top-of-doc edits, 500 sections): '
+      'frames=${keystrokeStats.frameCount} | '
+      'build p50=${keystrokeStats.buildP50Ms.toStringAsFixed(2)}ms '
+      'p95=${keystrokeStats.buildP95Ms.toStringAsFixed(2)}ms '
+      'p99=${keystrokeStats.buildP99Ms.toStringAsFixed(2)}ms '
+      'max=${keystrokeStats.buildMaxMs.toStringAsFixed(2)}ms | '
+      'raster p50=${keystrokeStats.rasterP50Ms.toStringAsFixed(2)}ms '
+      'p95=${keystrokeStats.rasterP95Ms.toStringAsFixed(2)}ms '
+      'p99=${keystrokeStats.rasterP99Ms.toStringAsFixed(2)}ms '
+      'max=${keystrokeStats.rasterMaxMs.toStringAsFixed(2)}ms | '
+      'jank(>16.67ms): build=${keystrokeStats.buildJankCount} '
+      'raster=${keystrokeStats.rasterJankCount} '
+      'total=${keystrokeStats.totalJankCount} | '
+      'builderRebuilds: code=$_keystrokeCodeBuilderCalls '
+      'image=$_keystrokeImageBuilderCalls',
     );
     stdout.writeln(
       'Cache Telemetry: '
@@ -299,9 +360,35 @@ final class _ProfileBenchmarkAppState extends State<_ProfileBenchmarkApp> {
   @override
   Widget build(BuildContext context) {
     const MarkdownThemeData theme = MarkdownThemeData.light();
-    const MarkdownBuilderDelegates delegates = MarkdownBuilderDelegates(
-      imagePolicy: MarkdownImagePolicy.block,
-    );
+    final MarkdownBuilderDelegates delegates = _phase == _BenchPhase.keystroke
+        ? MarkdownBuilderDelegates(
+            imagePolicy: MarkdownImagePolicy.load,
+            codeBlockBuilder: (BuildContext ctx, CodeBlockNode node) {
+              if (_recordingActive) {
+                _keystrokeCodeBuilderCalls++;
+              }
+              return Container(
+                padding: const EdgeInsets.all(12.0),
+                color: theme.codeBackground,
+                child: Text(node.literal, style: theme.codeTextStyle()),
+              );
+            },
+            imageBuilder: (BuildContext ctx, ImageNode node) {
+              if (_recordingActive) {
+                _keystrokeImageBuilderCalls++;
+              }
+              return SizedBox(
+                height: 48.0,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(node.alt),
+                ),
+              );
+            },
+          )
+        : const MarkdownBuilderDelegates(
+            imagePolicy: MarkdownImagePolicy.block,
+          );
 
     return MaterialApp(
       debugShowCheckedModeBanner: false,
@@ -312,6 +399,15 @@ final class _ProfileBenchmarkAppState extends State<_ProfileBenchmarkApp> {
           child: switch (_phase) {
             _BenchPhase.streaming => MarkdownView.streaming(
               controller: _streamController,
+              scrollController: _scrollController,
+              theme: theme,
+              delegates: delegates,
+              padding: const EdgeInsets.all(24.0),
+            ),
+            _BenchPhase.keystroke => MarkdownView(
+              _activeDoc,
+              options: const MarkdownOptions.extended(),
+              controller: _markdownController,
               scrollController: _scrollController,
               theme: theme,
               delegates: delegates,
@@ -383,7 +479,15 @@ String _build500SectionBenchmarkDocument() {
       )
       ..writeln();
 
-    if (i % 25 == 0) {
+    if (i == 2) {
+      out
+        ..writeln('```dart')
+        ..writeln('int stableViewportCodeBlock(int x) => x * 42;')
+        ..writeln('```')
+        ..writeln()
+        ..writeln('![Viewport Diagram](diagram-local.png)')
+        ..writeln();
+    } else if (i % 25 == 0) {
       out
         ..writeln('```mermaid')
         ..writeln('flowchart LR')

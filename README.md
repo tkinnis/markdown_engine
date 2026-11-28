@@ -188,7 +188,7 @@ Native Dart AOT measurements on Apple M4 (arm64, macOS 15.6, Dart 3.13.5) under 
 | **`markdown_engine_flutter`** | [`packages/markdown_engine_flutter/`](packages/markdown_engine_flutter/README.md) | Flutter `MarkdownView`, `SliverMarkdownDocument`, built-in math and Mermaid renderers, theming, `MarkdownController`, `MarkdownDocumentReader`, and selection (`>=3.47.0`, Dart `^3.13.0`). |
 | **Flutter Example** | [`packages/markdown_engine_flutter/example/`](https://github.com/tkinnis/markdown_engine/blob/main/packages/markdown_engine_flutter/example/lib/main.dart) | Standalone Flutter application demonstrating `MarkdownView` and `MarkdownTheme`. |
 | **Markdown Studio** | [`studio/`](studio/README.md) | `markdown_engine Studio` macOS desktop inspection and streaming workbench (`>=3.47.0`, Dart `^3.13.0`). |
-| **Verification Corpus** | [`corpus/`](corpus/README.md) | Vendored CommonMark `0.31.2` (`652` examples) and GFM `0.29.0.gfm.13` (`672` + `30` examples) fixtures plus extension, security, and streaming suites. |
+| **Verification Corpus** | [`corpus/`](corpus/README.md) | Vendored CommonMark `0.31.2` (`652` examples), GFM `0.29.0.gfm.13` (`672` + `30` examples), and recorded GitHub `/markdown` (`95` fixtures) suites plus extension, security, and streaming fixtures. |
 | **Reference & Coverage** | [`REFERENCE.md`](REFERENCE.md) · [`doc/COVERAGE.md`](doc/COVERAGE.md) | Pinned upstream specifications, SHA-256 integrity hashes, and live spec compliance reports. |
 
 ## Markdown Studio

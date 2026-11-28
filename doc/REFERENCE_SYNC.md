@@ -4,15 +4,16 @@
 
 ---
 
-## 1. Tracked Upstream Fixtures
+## 1. Tracked Upstream Fixtures & GitHub Renderer Corpus
 
-`tool/sync_reference.dart` and `tool/verify_spec.dart` validate three vendored specification files under `corpus/spec/`:
+`tool/sync_reference.dart`, `tool/capture_github_corpus.dart`, and `tool/verify_spec.dart` validate the three vendored specification files under `corpus/spec/` alongside the recorded GitHub `/markdown` REST API corpus under `corpus/github/`:
 
 | Fixture Path | Upstream Source | Example Count | Verification Role |
 | :--- | :--- | ---: | :--- |
 | `corpus/spec/commonmark_0.31.2.json` | `https://spec.commonmark.org/0.31.2/spec.json` | 652 | Official CommonMark 0.31.2 compliance suite evaluated under `MarkdownOptions.commonMark()`. |
 | `corpus/spec/gfm_0.29.0_spec.txt` | `github/cmark-gfm` (`0.29.0.gfm.13`) `test/spec.txt` | 672 (670 active, 2 disabled) | Full GFM specification covering core CommonMark 0.29 examples and tagged `table`, `strikethrough`, `autolink`, and `tagfilter` cases. |
 | `corpus/spec/gfm_0.29.0_extensions.txt` | `github/cmark-gfm` (`0.29.0.gfm.13`) `test/extensions.txt` | 30 (29 exact + 1 `<IGNORE>`) | Dedicated GFM extension interoperability and crash-regression suite evaluated under `MarkdownOptions.gfm(headingSlugs: false)`. |
+| `corpus/github/manifest.json` | `gh api markdown` (`X-GitHub-Api-Version: 2022-11-28`) | 95 (`markdown` & `gfm` modes) | Recorded GitHub renderer oracle corpus captured via `tool/capture_github_corpus.dart` and verified via `tool/verify_spec.dart --github`. |
 
 ---
 
@@ -20,14 +21,24 @@
 
 ### Integrity Verification (`--verify`)
 
-`tool/sync_reference.dart --verify` reads [`REFERENCE.md`](../REFERENCE.md), confirms `commonmark` and `cmark-gfm` pins exist, checks example counts, and verifies the live SHA-256 digest of each file in `corpus/spec/`:
+`tool/sync_reference.dart --verify` reads [`REFERENCE.md`](../REFERENCE.md), confirms `commonmark` and `cmark-gfm` pins exist, checks example counts, verifies the live SHA-256 digest of each file in `corpus/spec/`, and validates `corpus/github/manifest.json` capture dates and expected HTML SHA-256 digests:
 
 ```bash
 dart run tool/sync_reference.dart --verify
+dart run tool/sync_reference.dart --verify --require-github-captured
 dart run tool/sync_reference.dart --verify --json
 ```
 
-CI executes `dart run tool/sync_reference.dart --verify` and `dart run tool/verify_spec.dart --strict` on every push and pull request in `.github/workflows/ci.yml`.
+### Capturing & Verifying the GitHub Renderer Corpus (`corpus/github/`)
+
+Populate missing `corpus/github/expected/<id>.html` fixtures (or pass `--all` to refresh every fixture) using an authenticated `gh` CLI session, then run the GitHub parity gate:
+
+```bash
+dart run tool/capture_github_corpus.dart
+dart run tool/verify_spec.dart --github
+```
+
+CI executes `dart run tool/check_api_diff.dart`, `dart run tool/sync_reference.dart --verify`, and `dart run tool/verify_spec.dart --strict` on every push and pull request in `.github/workflows/ci.yml`.
 
 ### Upstream Release Checks (`--check`)
 
@@ -141,7 +152,9 @@ dart analyze --fatal-infos
 (cd packages/markdown_engine_flutter/example && flutter test)
 (cd studio && flutter test)
 dart run tool/check_versions.dart
+dart run tool/check_api_diff.dart
 dart run tool/sync_reference.dart --verify
 dart run tool/verify_spec.dart --strict
+dart run tool/verify_spec.dart --github
 dart run tool/benchmark_suite.dart --check-regressions
 ```

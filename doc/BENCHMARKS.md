@@ -173,7 +173,7 @@ Measured via `dart run tool/run_macos_profile_benchmark.dart --no-pub --timeout=
 | 500-section scroll (`TexMath` + Mermaid + tables + alerts) | 152 | **0.77 ms** / 1.81 ms / 1.95 ms / 2.16 ms | **0.52 ms** / 1.25 ms / 1.35 ms / 1.39 ms | **0** build, **0** raster, **0** total |
 | 60Hz live streaming (48 chunks with math & Mermaid) | 51 | **0.29 ms** / 0.65 ms / 3.44 ms / 3.52 ms | **0.28 ms** / 0.62 ms / 1.56 ms / 2.06 ms | **0** build, **0** raster, **0** total |
 
-Across both `--profile` phases (152 scroll frames + 51 streaming frames), `MarkdownBuiltInRenderers` (with 1,024-entry / 8 MiB math and 128-entry / 16 MiB Mermaid LRU caches) recorded 312 math layouts (23 cache hits) and 12 Mermaid renders (1 cache hit) with zero jank frames against the 60 Hz (16.67 ms) budget.
+Across both `--profile` phases (152 scroll frames + 51 streaming frames), `MarkdownBuiltInRenderers` (with 1,024-entry / 8 MiB math and 128-entry / 16 MiB Mermaid LRU caches) recorded 312 math layouts (23 cache hits) and 12 Mermaid renders (1 cache hit) with zero jank frames against the 60 Hz (16.67 ms) budget. `studio/lib/profile_benchmark_main.dart` also includes a third `Keystroke` phase executing 30 sequential top-of-document edits across the 500-section document while tracking `codeBlockBuilder` and `imageBuilder` rebuild counts alongside `FrameTiming` percentiles.
 
 ## Mermaid Worker Isolate (`tool/compare/test/mermaid_worker_bench_test.dart`)
 
@@ -189,9 +189,9 @@ Since that baseline, `usePersistentMermaidIsolate = true` keeps one pre-warmed p
 
 * **Concurrent burst suite**: Re-run `mermaid_worker_bench_test.dart` on an idle host to compare lazy burst, warm burst, single-worker (`cap=1`), and one-shot `compute()` concurrency.
 
-## CI Regression Ceilings & Structural Telemetry (`tool/benchmark_suite.dart`)
+## CI Regression Ceilings, Relative Baseline Checks & Structural Telemetry (`tool/benchmark_suite.dart`)
 
-`dart run tool/benchmark_suite.dart --check-regressions` runs a standalone Native AOT regression gate (updating [`tool/benchmark_baseline.json`](https://github.com/tkinnis/markdown_engine/blob/main/tool/benchmark_baseline.json) when `--update-baseline` is passed) to verify memory bounds, block reuse, prefix settling, and generous `O(N^2)` sanity ceilings. Canonical parser comparisons live in the interleaved `compare_parsers_aot.dart` section above.
+`dart run tool/benchmark_suite.dart --check-regressions` runs a standalone Native AOT regression gate (updating [`tool/benchmark_baseline.json`](https://github.com/tkinnis/markdown_engine/blob/main/tool/benchmark_baseline.json) when `--update-baseline` is passed) to verify memory bounds, block reuse, suffix identity, prefix settling, generous `O(N^2)` sanity ceilings, and relative median bounds (`<= +15%` default via `--relative-tolerance`, configurable to `0.10`–`0.15`, enforced automatically on the matching idle reference host and report-only on shared CI runners). In addition to the five core GFM workloads below, `tool/benchmark_suite.dart` runs four extended workloads (`html_heavy_readme_parse_and_html`, `k56_5000_lines_parse`, `guide_550kb_parse`, and `suffix_identity_after_edit`). Canonical parser comparisons live in the interleaved `compare_parsers_aot.dart` section above.
 
 | CI Check / Telemetry Metric | Measured Value | CI Gate / Threshold | Status / Notes |
 | :--- | ---: | ---: | :--- |

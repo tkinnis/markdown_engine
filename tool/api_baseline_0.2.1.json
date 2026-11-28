@@ -1,0 +1,2975 @@
+{
+  "baselineVersion": "0.2.1",
+  "packages": {
+    "markdown_engine": {
+      "packageName": "markdown_engine",
+      "version": "0.2.1",
+      "exports": [
+        "AbbrInlineNode",
+        "AlertKind",
+        "AlertNode",
+        "AlignedBlockNode",
+        "AnchorInlineNode",
+        "BlockQuoteNode",
+        "CodeBlockNode",
+        "CodeSpanNode",
+        "DefinitionGroup",
+        "DefinitionListNode",
+        "DetailsBlockNode",
+        "EmphasisNode",
+        "FigureBlockNode",
+        "FootnoteDefinitionNode",
+        "FootnoteRefNode",
+        "FootnoteSectionNode",
+        "FrontmatterNode",
+        "HardBreakNode",
+        "HeadingNode",
+        "HeadingSlugGenerator",
+        "HighlightNode",
+        "HtmlBlockNode",
+        "HtmlRenderer",
+        "ImageNode",
+        "IncrementalMarkdownParser",
+        "IncrementalParseResult",
+        "InlineBreakNode",
+        "KbdInlineNode",
+        "LinkNode",
+        "ListItemNode",
+        "ListNode",
+        "MarkdownBlockNode",
+        "MarkdownBudgets",
+        "MarkdownDocument",
+        "MarkdownEngine",
+        "MarkdownFrontmatter",
+        "MarkdownInlineNode",
+        "MarkdownLinkDefinition",
+        "MarkdownOptions",
+        "MarkdownOutlineItem",
+        "MarkdownUrlPolicy",
+        "MathBlockNode",
+        "MathInlineNode",
+        "ParagraphNode",
+        "PictureInlineNode",
+        "RawHtmlInlineNode",
+        "SoftBreakNode",
+        "SourceSpan",
+        "StreamingMarkdownController",
+        "StrikethroughNode",
+        "StrongNode",
+        "SubscriptNode",
+        "SuperscriptNode",
+        "TableAlignment",
+        "TableCellNode",
+        "TableNode",
+        "TextNode",
+        "ThematicBreakNode",
+        "slugifyHeadingText"
+      ],
+      "reExports": [],
+      "sealedSubtypes": {
+        "MarkdownBlockNode": [
+          "AlertNode",
+          "AlignedBlockNode",
+          "BlockQuoteNode",
+          "CodeBlockNode",
+          "DefinitionListNode",
+          "DetailsBlockNode",
+          "FigureBlockNode",
+          "FootnoteDefinitionNode",
+          "FootnoteSectionNode",
+          "FrontmatterNode",
+          "HeadingNode",
+          "HtmlBlockNode",
+          "ListItemNode",
+          "ListNode",
+          "MathBlockNode",
+          "ParagraphNode",
+          "TableNode",
+          "ThematicBreakNode"
+        ],
+        "MarkdownInlineNode": [
+          "AbbrInlineNode",
+          "AnchorInlineNode",
+          "CodeSpanNode",
+          "EmphasisNode",
+          "FootnoteRefNode",
+          "HardBreakNode",
+          "HighlightNode",
+          "ImageNode",
+          "InlineBreakNode",
+          "KbdInlineNode",
+          "LinkNode",
+          "MathInlineNode",
+          "PictureInlineNode",
+          "RawHtmlInlineNode",
+          "SoftBreakNode",
+          "StrikethroughNode",
+          "StrongNode",
+          "SubscriptNode",
+          "SuperscriptNode",
+          "TextNode"
+        ]
+      },
+      "enums": {
+        "AlertKind": [
+          "note",
+          "tip",
+          "important",
+          "warning",
+          "caution"
+        ],
+        "TableAlignment": [
+          "none",
+          "left",
+          "center",
+          "right"
+        ]
+      },
+      "typedefs": [],
+      "functions": {
+        "slugifyHeadingText": {
+          "minPos": 1,
+          "maxPos": 1,
+          "named": {}
+        }
+      },
+      "classes": {
+        "AbbrInlineNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "children": false,
+                "span": false,
+                "title": true
+              }
+            }
+          },
+          "getters": [
+            "children",
+            "title"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "AlertNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "blockId": true,
+                "children": false,
+                "kind": true,
+                "span": false,
+                "title": true
+              }
+            }
+          },
+          "getters": [
+            "children",
+            "kind",
+            "title"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "AlignedBlockNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "alignment": true,
+                "blockId": true,
+                "children": false,
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "alignment",
+            "children"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "AnchorInlineNode": {
+          "constructors": {
+            "": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "id"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "BlockQuoteNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "blockId": true,
+                "children": false,
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "children"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "CodeBlockNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "blockId": true,
+                "codeUnitOffset": false,
+                "info": false,
+                "isFenced": false,
+                "language": false,
+                "literal": true,
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "codeUnitOffset",
+            "info",
+            "isFenced",
+            "language",
+            "literal"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "CodeSpanNode": {
+          "constructors": {
+            "": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "code",
+            "literal"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "DefinitionGroup": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "definitions": false,
+                "span": false,
+                "term": false
+              }
+            }
+          },
+          "getters": [
+            "definitions",
+            "span",
+            "term"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "DefinitionListNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "blockId": true,
+                "groups": false,
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "groups"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "DetailsBlockNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "blockId": true,
+                "children": false,
+                "initiallyOpen": false,
+                "span": false,
+                "summary": true,
+                "summaryInlines": false
+              }
+            }
+          },
+          "getters": [
+            "children",
+            "initiallyOpen",
+            "summary",
+            "summaryInlines"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "EmphasisNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "children": false,
+                "delimiter": false,
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "children",
+            "delimiter"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "FigureBlockNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "blockId": true,
+                "caption": false,
+                "captionInlines": false,
+                "children": false,
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "caption",
+            "captionInlines",
+            "children"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "FootnoteDefinitionNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "blockId": true,
+                "children": false,
+                "index": false,
+                "label": true,
+                "referenceCount": false,
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "children",
+            "index",
+            "label",
+            "referenceCount"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "FootnoteRefNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "index": true,
+                "label": true,
+                "occurrenceIndex": false,
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "index",
+            "label",
+            "occurrenceIndex"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "FootnoteSectionNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "blockId": true,
+                "definitions": false,
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "definitions"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "FrontmatterNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "blockId": true,
+                "frontmatter": true,
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "entries",
+            "format",
+            "frontmatter",
+            "raw"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "HardBreakNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "span": false
+              }
+            }
+          },
+          "getters": [],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "HeadingNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "blockId": true,
+                "children": false,
+                "explicitId": false,
+                "isSetext": false,
+                "level": true,
+                "slug": false,
+                "span": false,
+                "text": true
+              }
+            }
+          },
+          "getters": [
+            "children",
+            "explicitId",
+            "isSetext",
+            "level",
+            "slug",
+            "text"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "HeadingSlugGenerator": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          },
+          "getters": [
+            "isNotEmpty"
+          ],
+          "methods": {
+            "clone": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            },
+            "generate": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {}
+            },
+            "reset": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "HighlightNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "children": false,
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "children"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "HtmlBlockNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "blockId": true,
+                "blockType": false,
+                "literal": true,
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "blockType",
+            "html",
+            "literal"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "HtmlRenderer": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "options": false
+              }
+            }
+          },
+          "getters": [
+            "options"
+          ],
+          "methods": {
+            "render": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {}
+            }
+          }
+        },
+        "ImageNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "alt": true,
+                "children": false,
+                "destination": true,
+                "height": false,
+                "span": false,
+                "title": false,
+                "width": false
+              }
+            }
+          },
+          "getters": [
+            "alt",
+            "children",
+            "destination",
+            "height",
+            "title",
+            "width"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "IncrementalMarkdownParser": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "engine": false
+              }
+            }
+          },
+          "getters": [
+            "engine"
+          ],
+          "methods": {
+            "parseIncremental": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {
+                "editNewEndOffset": false,
+                "editOldEndOffset": false,
+                "editStartOffset": false,
+                "options": false,
+                "previousDocument": false,
+                "previousResult": false
+              }
+            }
+          }
+        },
+        "IncrementalParseResult": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "document": true,
+                "reparsedBlockCount": true,
+                "reusedBlockCount": true
+              }
+            }
+          },
+          "getters": [
+            "document",
+            "reparsedBlockCount",
+            "reusedBlockCount"
+          ],
+          "methods": {}
+        },
+        "InlineBreakNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "span": false
+              }
+            }
+          },
+          "getters": [],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "KbdInlineNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "children": false,
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "children"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "LinkNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "children": false,
+                "destination": true,
+                "isAutolink": false,
+                "span": false,
+                "title": false
+              }
+            }
+          },
+          "getters": [
+            "children",
+            "destination",
+            "isAutolink",
+            "title"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "ListItemNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "blockId": true,
+                "children": false,
+                "span": false,
+                "taskState": false
+              }
+            }
+          },
+          "getters": [
+            "children",
+            "isChecked",
+            "isTaskItem",
+            "taskState"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "ListNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "blockId": true,
+                "delimiter": false,
+                "items": false,
+                "ordered": true,
+                "span": false,
+                "start": false,
+                "tight": false
+              }
+            }
+          },
+          "getters": [
+            "delimiter",
+            "items",
+            "ordered",
+            "start",
+            "tight"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "MarkdownBlockNode": {
+          "isSealed": true,
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "blockId": true,
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "blockId",
+            "span"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "MarkdownBudgets": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "maxBlocks": false,
+                "maxHtmlBytes": false,
+                "maxInputLength": false,
+                "maxNestingDepth": false,
+                "maxOutputBytes": false,
+                "maxTableColumns": false,
+                "maxTableRows": false,
+                "maxTokens": false
+              }
+            }
+          },
+          "getters": [
+            "maxBlocks",
+            "maxHtmlBytes",
+            "maxInputLength",
+            "maxNestingDepth",
+            "maxOutputBytes",
+            "maxTableColumns",
+            "maxTableRows",
+            "maxTokens"
+          ],
+          "staticGetters": [
+            "defaultMaxBlocks",
+            "defaultMaxHtmlBytes",
+            "defaultMaxInputLength",
+            "defaultMaxNestingDepth",
+            "defaultMaxOutputBytes",
+            "defaultMaxTableColumns",
+            "defaultMaxTableRows",
+            "defaultMaxTokens"
+          ],
+          "methods": {
+            "copyWith": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "maxBlocks": false,
+                "maxHtmlBytes": false,
+                "maxInputLength": false,
+                "maxNestingDepth": false,
+                "maxOutputBytes": false,
+                "maxTableColumns": false,
+                "maxTableRows": false,
+                "maxTokens": false
+              }
+            }
+          }
+        },
+        "MarkdownDocument": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "abbreviations": false,
+                "blocks": false,
+                "footnotes": false,
+                "frontmatter": false,
+                "html": false,
+                "idGeneration": false,
+                "linkDefinitions": false,
+                "normalizedSource": false,
+                "options": false,
+                "outline": false,
+                "remoteImageAddresses": false,
+                "source": true
+              }
+            }
+          },
+          "getters": [
+            "abbreviations",
+            "blocks",
+            "footnotes",
+            "frontmatter",
+            "isEmpty",
+            "linkDefinitions",
+            "options",
+            "outline",
+            "remoteImageAddresses",
+            "source"
+          ],
+          "methods": {
+            "toHtml": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            },
+            "toJson": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "MarkdownEngine": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "defaultOptions": false
+              }
+            }
+          },
+          "getters": [
+            "defaultOptions"
+          ],
+          "methods": {
+            "parse": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {
+                "options": false
+              }
+            },
+            "renderToHtml": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {
+                "options": false
+              }
+            },
+            "toPlainText": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {
+                "options": false
+              }
+            }
+          }
+        },
+        "MarkdownFrontmatter": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "entries": false,
+                "format": false,
+                "raw": true
+              }
+            }
+          },
+          "getters": [
+            "entries",
+            "format",
+            "raw"
+          ],
+          "methods": {},
+          "operators": [
+            "[]"
+          ]
+        },
+        "MarkdownInlineNode": {
+          "isSealed": true,
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "span"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "MarkdownLinkDefinition": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "destination": true,
+                "label": true,
+                "normalizedLabel": true,
+                "span": false,
+                "title": false
+              }
+            }
+          },
+          "getters": [
+            "destination",
+            "label",
+            "normalizedLabel",
+            "span",
+            "title"
+          ],
+          "methods": {}
+        },
+        "MarkdownOptions": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "abbreviations": false,
+                "alerts": false,
+                "alignedBlocks": false,
+                "budgets": false,
+                "collapseNestedStrong": false,
+                "definitionLists": false,
+                "detailsBlocks": false,
+                "emoji": false,
+                "explicitHeadingIds": false,
+                "figureBlocks": false,
+                "footnotes": false,
+                "frontmatter": false,
+                "gfmAutolinks": false,
+                "gfmStrikethrough": false,
+                "gfmTables": false,
+                "gfmTagFilter": false,
+                "gfmTaskLists": false,
+                "headingSlugs": false,
+                "highlight": false,
+                "inlineBreaks": false,
+                "kbd": false,
+                "math": false,
+                "maxInputLength": false,
+                "maxNestingDepth": false,
+                "sanitizeHtml": false,
+                "sanitizeUrls": false,
+                "smartPunctuation": false,
+                "subscript": false,
+                "superscript": false,
+                "urlPolicy": false
+              }
+            },
+            "commonMark": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "budgets": false,
+                "collapseNestedStrong": false,
+                "maxInputLength": false,
+                "maxNestingDepth": false,
+                "sanitizeHtml": false,
+                "sanitizeUrls": false,
+                "urlPolicy": false
+              }
+            },
+            "extended": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "budgets": false,
+                "collapseNestedStrong": false,
+                "maxInputLength": false,
+                "maxNestingDepth": false,
+                "sanitizeHtml": false,
+                "sanitizeUrls": false,
+                "urlPolicy": false
+              }
+            },
+            "gfm": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "abbreviations": false,
+                "alerts": false,
+                "alignedBlocks": false,
+                "budgets": false,
+                "collapseNestedStrong": false,
+                "definitionLists": false,
+                "detailsBlocks": false,
+                "emoji": false,
+                "explicitHeadingIds": false,
+                "figureBlocks": false,
+                "footnotes": false,
+                "frontmatter": false,
+                "headingSlugs": false,
+                "highlight": false,
+                "inlineBreaks": false,
+                "kbd": false,
+                "math": false,
+                "maxInputLength": false,
+                "maxNestingDepth": false,
+                "sanitizeHtml": false,
+                "sanitizeUrls": false,
+                "smartPunctuation": false,
+                "subscript": false,
+                "superscript": false,
+                "urlPolicy": false
+              }
+            }
+          },
+          "getters": [
+            "abbreviations",
+            "alerts",
+            "alignedBlocks",
+            "budgets",
+            "collapseNestedStrong",
+            "definitionLists",
+            "detailsBlocks",
+            "effectiveBudgets",
+            "emoji",
+            "explicitHeadingIds",
+            "figureBlocks",
+            "footnotes",
+            "frontmatter",
+            "gfmAutolinks",
+            "gfmStrikethrough",
+            "gfmTables",
+            "gfmTagFilter",
+            "gfmTaskLists",
+            "headingSlugs",
+            "highlight",
+            "inlineBreaks",
+            "kbd",
+            "math",
+            "maxInputLength",
+            "maxNestingDepth",
+            "sanitizeHtml",
+            "sanitizeUrls",
+            "smartPunctuation",
+            "subscript",
+            "superscript",
+            "urlPolicy"
+          ],
+          "staticGetters": [
+            "defaultMaxInputLength",
+            "defaultMaxNestingDepth"
+          ],
+          "methods": {
+            "copyWith": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "abbreviations": false,
+                "alerts": false,
+                "alignedBlocks": false,
+                "budgets": false,
+                "collapseNestedStrong": false,
+                "definitionLists": false,
+                "detailsBlocks": false,
+                "emoji": false,
+                "explicitHeadingIds": false,
+                "figureBlocks": false,
+                "footnotes": false,
+                "frontmatter": false,
+                "gfmAutolinks": false,
+                "gfmStrikethrough": false,
+                "gfmTables": false,
+                "gfmTagFilter": false,
+                "gfmTaskLists": false,
+                "headingSlugs": false,
+                "highlight": false,
+                "inlineBreaks": false,
+                "kbd": false,
+                "math": false,
+                "maxInputLength": false,
+                "maxNestingDepth": false,
+                "sanitizeHtml": false,
+                "sanitizeUrls": false,
+                "smartPunctuation": false,
+                "subscript": false,
+                "superscript": false,
+                "urlPolicy": false
+              }
+            }
+          }
+        },
+        "MarkdownOutlineItem": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "level": true,
+                "line": true,
+                "slug": true,
+                "span": false,
+                "text": true
+              }
+            }
+          },
+          "getters": [
+            "level",
+            "line",
+            "slug",
+            "span",
+            "text"
+          ],
+          "methods": {}
+        },
+        "MarkdownUrlPolicy": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "allowFragments": false,
+                "allowProtocolRelative": false,
+                "allowRelative": false,
+                "allowSafeImageDataUrls": false,
+                "allowUserInfo": false,
+                "allowedHosts": false,
+                "allowedSchemes": false,
+                "blockedSchemes": false
+              }
+            },
+            "strict": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "allowFragments": false,
+                "allowProtocolRelative": false,
+                "allowRelative": false,
+                "allowSafeImageDataUrls": false,
+                "allowUserInfo": false,
+                "allowedHosts": false,
+                "allowedSchemes": false,
+                "blockedSchemes": false
+              }
+            }
+          },
+          "getters": [
+            "allowFragments",
+            "allowProtocolRelative",
+            "allowRelative",
+            "allowSafeImageDataUrls",
+            "allowUserInfo",
+            "allowedHosts",
+            "allowedSchemes",
+            "blockedSchemes"
+          ],
+          "staticGetters": [
+            "defaultBlockedSchemes",
+            "defaultStrictSchemes"
+          ],
+          "methods": {
+            "isAllowed": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {}
+            },
+            "sanitize": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {
+                "fallback": false
+              }
+            }
+          }
+        },
+        "MathBlockNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "blockId": true,
+                "latex": true,
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "latex"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "MathInlineNode": {
+          "constructors": {
+            "": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "latex"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "ParagraphNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "blockId": true,
+                "children": false,
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "children"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "PictureInlineNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "alt": true,
+                "darkSource": true,
+                "lightSource": true,
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "alt",
+            "darkSource",
+            "lightSource"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "RawHtmlInlineNode": {
+          "constructors": {
+            "": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "html",
+            "literal"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "SoftBreakNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "span": false
+              }
+            }
+          },
+          "getters": [],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "SourceSpan": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "endLine": true,
+                "endOffset": true,
+                "startLine": true,
+                "startOffset": true
+              }
+            }
+          },
+          "getters": [
+            "endLine",
+            "endOffset",
+            "length",
+            "startLine",
+            "startOffset"
+          ],
+          "staticGetters": [
+            "zero"
+          ],
+          "methods": {
+            "shift": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            }
+          }
+        },
+        "StreamingMarkdownController": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "engine": false,
+                "options": false
+              }
+            }
+          },
+          "getters": [
+            "activeBlocks",
+            "buffer",
+            "currentDocument",
+            "document",
+            "effectiveOptions",
+            "engine",
+            "html",
+            "isFinished",
+            "settledBlockCount",
+            "settledBlocks",
+            "settledPrefixBlockCount"
+          ],
+          "methods": {
+            "addListener": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {}
+            },
+            "append": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {}
+            },
+            "dispose": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            },
+            "finish": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            },
+            "removeListener": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {}
+            },
+            "replaceText": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {}
+            },
+            "reset": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "StrikethroughNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "children": false,
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "children"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "StrongNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "children": false,
+                "delimiter": false,
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "children",
+            "delimiter"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "SubscriptNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "children": false,
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "children"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "SuperscriptNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "children": false,
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "children"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "TableCellNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "alignment": false,
+                "children": false,
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "alignment",
+            "children",
+            "span"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "TableNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "alignments": false,
+                "blockId": true,
+                "headers": false,
+                "rows": false,
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "alignments",
+            "headers",
+            "rows"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "TextNode": {
+          "constructors": {
+            "": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {
+                "span": false
+              }
+            }
+          },
+          "getters": [
+            "text"
+          ],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "ThematicBreakNode": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "blockId": true,
+                "span": false
+              }
+            }
+          },
+          "getters": [],
+          "methods": {
+            "shiftSpan": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "toPlainText": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        }
+      }
+    },
+    "markdown_engine_flutter": {
+      "packageName": "markdown_engine_flutter",
+      "version": "0.2.1",
+      "exports": [
+        "MarkdownAlertColors",
+        "MarkdownAlertPalette",
+        "MarkdownBuilderDelegates",
+        "MarkdownBuiltInRenderers",
+        "MarkdownCodeBlockBuilder",
+        "MarkdownController",
+        "MarkdownDiagramBuilder",
+        "MarkdownDocumentReader",
+        "MarkdownImageBuilder",
+        "MarkdownImagePolicy",
+        "MarkdownLinkTapCallback",
+        "MarkdownMathBlockBuilder",
+        "MarkdownMathInlineBuilder",
+        "MarkdownMermaidDiagram",
+        "MarkdownMermaidTapCallback",
+        "MarkdownReadingPlace",
+        "MarkdownRichText",
+        "MarkdownTheme",
+        "MarkdownThemeData",
+        "MarkdownView",
+        "MarkdownWebLinkCallback",
+        "SliverMarkdownDocument"
+      ],
+      "reExports": [
+        "AlertKind",
+        "CodeBlockNode",
+        "ImageNode",
+        "IncrementalMarkdownParser",
+        "IncrementalParseResult",
+        "MarkdownBlockNode",
+        "MarkdownBudgets",
+        "MarkdownDocument",
+        "MarkdownEngine",
+        "MarkdownFrontmatter",
+        "MarkdownInlineNode",
+        "MarkdownOptions",
+        "MarkdownOutlineItem",
+        "MarkdownUrlPolicy",
+        "MathBlockNode",
+        "MathInlineNode",
+        "SourceSpan",
+        "StreamingMarkdownController",
+        "TableAlignment"
+      ],
+      "sealedSubtypes": {},
+      "enums": {
+        "MarkdownImagePolicy": [
+          "block",
+          "ask",
+          "load"
+        ]
+      },
+      "typedefs": [
+        "MarkdownCodeBlockBuilder",
+        "MarkdownDiagramBuilder",
+        "MarkdownImageBuilder",
+        "MarkdownLinkTapCallback",
+        "MarkdownMathBlockBuilder",
+        "MarkdownMathInlineBuilder",
+        "MarkdownMermaidTapCallback",
+        "MarkdownWebLinkCallback"
+      ],
+      "functions": {},
+      "classes": {
+        "MarkdownAlertColors": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "background": true,
+                "border": true,
+                "foreground": true
+              }
+            }
+          },
+          "getters": [
+            "background",
+            "border",
+            "foreground"
+          ],
+          "methods": {
+            "copyWith": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "background": false,
+                "border": false,
+                "foreground": false
+              }
+            },
+            "lerp": {
+              "isStatic": true,
+              "minPos": 3,
+              "maxPos": 3,
+              "named": {}
+            }
+          }
+        },
+        "MarkdownAlertPalette": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "caution": true,
+                "important": true,
+                "note": true,
+                "tip": true,
+                "warning": true
+              }
+            },
+            "dark": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            },
+            "light": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          },
+          "getters": [
+            "caution",
+            "important",
+            "note",
+            "tip",
+            "warning"
+          ],
+          "methods": {
+            "copyWith": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "caution": false,
+                "important": false,
+                "note": false,
+                "tip": false,
+                "warning": false
+              }
+            },
+            "forKind": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {}
+            },
+            "lerp": {
+              "isStatic": true,
+              "minPos": 3,
+              "maxPos": 3,
+              "named": {}
+            }
+          }
+        },
+        "MarkdownBuilderDelegates": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "autoScrollToAnchors": false,
+                "codeBlockBuilder": false,
+                "diagramBuilder": false,
+                "enableBuiltInMath": false,
+                "enableBuiltInMermaid": false,
+                "imageBuilder": false,
+                "imagePolicy": false,
+                "mathBlockBuilder": false,
+                "mathInlineBuilder": false,
+                "onLoadRemoteImages": false,
+                "onOpenWebLink": false,
+                "onTapLink": false,
+                "onTapMermaid": false,
+                "remoteImagesApproved": false,
+                "urlPolicy": false
+              }
+            }
+          },
+          "getters": [
+            "autoScrollToAnchors",
+            "codeBlockBuilder",
+            "diagramBuilder",
+            "enableBuiltInMath",
+            "enableBuiltInMermaid",
+            "imageBuilder",
+            "imagePolicy",
+            "mathBlockBuilder",
+            "mathInlineBuilder",
+            "onLoadRemoteImages",
+            "onOpenWebLink",
+            "onTapLink",
+            "onTapMermaid",
+            "remoteImagesApproved",
+            "urlPolicy"
+          ],
+          "methods": {
+            "copyWith": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "autoScrollToAnchors": false,
+                "codeBlockBuilder": false,
+                "diagramBuilder": false,
+                "enableBuiltInMath": false,
+                "enableBuiltInMermaid": false,
+                "imageBuilder": false,
+                "imagePolicy": false,
+                "mathBlockBuilder": false,
+                "mathInlineBuilder": false,
+                "onLoadRemoteImages": false,
+                "onOpenWebLink": false,
+                "onTapLink": false,
+                "onTapMermaid": false,
+                "remoteImagesApproved": false,
+                "urlPolicy": false
+              }
+            },
+            "isRemoteImageUrl": {
+              "isStatic": true,
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {}
+            },
+            "normalizeUrlDestination": {
+              "isStatic": true,
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {}
+            },
+            "resolveUrlPolicy": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {}
+            }
+          }
+        },
+        "MarkdownBuiltInRenderers": {
+          "constructors": {},
+          "getters": [],
+          "staticGetters": [
+            "activeMermaidWorkerCount",
+            "debugForceAsyncMermaidInTests",
+            "defaultMaxMermaidConcurrentWorkers",
+            "isMermaidWorkerActive",
+            "mathCacheBytes",
+            "mathCacheHitCount",
+            "mathCacheLength",
+            "mathLayoutCount",
+            "mathMaxBytes",
+            "mathMaxEntries",
+            "maxMermaidConcurrentWorkers",
+            "mermaidCacheBytes",
+            "mermaidCacheHitCount",
+            "mermaidCacheLength",
+            "mermaidMaxBytes",
+            "mermaidMaxEntries",
+            "mermaidRenderCount",
+            "usePersistentMermaidIsolate"
+          ],
+          "staticSetters": [
+            "debugForceAsyncMermaidInTests",
+            "maxMermaidConcurrentWorkers",
+            "usePersistentMermaidIsolate"
+          ],
+          "methods": {
+            "clearCaches": {
+              "isStatic": true,
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            },
+            "configureCaches": {
+              "isStatic": true,
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "mathMaxBytes": false,
+                "mathMaxEntries": false,
+                "mermaidMaxBytes": false,
+                "mermaidMaxEntries": false
+              }
+            },
+            "dispose": {
+              "isStatic": true,
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            },
+            "resetCacheDefaults": {
+              "isStatic": true,
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            },
+            "warmUp": {
+              "isStatic": true,
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "MarkdownController": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "initialDocument": false
+              }
+            }
+          },
+          "getters": [
+            "document",
+            "outline",
+            "parseCount",
+            "readingPlace",
+            "readingPlaceNotifier",
+            "scrollController",
+            "showFrontmatter"
+          ],
+          "methods": {
+            "attachScrollController": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {
+                "owner": false,
+                "showFrontmatter": false
+              }
+            },
+            "detachScrollController": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {
+                "owner": false
+              }
+            },
+            "dispose": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            },
+            "jumpToPlace": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {
+                "curve": false,
+                "duration": false
+              }
+            },
+            "registerAnchor": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "registerBlock": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "scrollToAnchor": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {
+                "curve": false,
+                "duration": false
+              }
+            },
+            "scrollToLine": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {
+                "curve": false,
+                "duration": false
+              }
+            },
+            "unregisterAnchor": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "unregisterBlock": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            },
+            "updateDocument": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {
+                "incrementParseCount": false,
+                "showFrontmatter": false
+              }
+            }
+          }
+        },
+        "MarkdownDocumentReader": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "engine": false,
+                "initialDocument": false,
+                "syncThreshold": false
+              }
+            }
+          },
+          "getters": [
+            "backgroundParseCount",
+            "document",
+            "engine",
+            "hasRead",
+            "isParsing",
+            "lastError",
+            "lastStackTrace",
+            "parseCount",
+            "syncThreshold",
+            "value"
+          ],
+          "staticGetters": [
+            "defaultSyncThreshold"
+          ],
+          "methods": {
+            "clear": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            },
+            "dispose": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            },
+            "update": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {
+                "options": false
+              }
+            }
+          }
+        },
+        "MarkdownMermaidDiagram": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "brightness": true,
+                "code": true,
+                "compiledBytes": true,
+                "logicalSize": true,
+                "semanticsLabel": true,
+                "svg": true
+              }
+            }
+          },
+          "getters": [
+            "brightness",
+            "code",
+            "compiledBytes",
+            "logicalSize",
+            "semanticsLabel",
+            "svg"
+          ],
+          "methods": {}
+        },
+        "MarkdownReadingPlace": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "blockId": false,
+                "blockIndex": true,
+                "offsetFraction": false
+              }
+            }
+          },
+          "getters": [
+            "blockId",
+            "blockIndex",
+            "offsetFraction"
+          ],
+          "staticGetters": [
+            "start"
+          ],
+          "methods": {
+            "copyWith": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "blockId": false,
+                "blockIndex": false,
+                "offsetFraction": false
+              }
+            }
+          }
+        },
+        "MarkdownRichText": {
+          "constructors": {
+            "": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {
+                "key": false,
+                "locale": false,
+                "maxLines": false,
+                "overflow": false,
+                "selectionColor": false,
+                "semanticsIdentifier": false,
+                "semanticsLabel": false,
+                "softWrap": false,
+                "strutStyle": false,
+                "style": false,
+                "textAlign": false,
+                "textDirection": false,
+                "textHeightBehavior": false,
+                "textScaleFactor": false,
+                "textScaler": false,
+                "textWidthBasis": false
+              }
+            },
+            "rich": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {
+                "key": false,
+                "locale": false,
+                "maxLines": false,
+                "overflow": false,
+                "selectionColor": false,
+                "semanticsIdentifier": false,
+                "semanticsLabel": false,
+                "softWrap": false,
+                "strutStyle": false,
+                "style": false,
+                "textAlign": false,
+                "textDirection": false,
+                "textHeightBehavior": false,
+                "textScaleFactor": false,
+                "textScaler": false,
+                "textWidthBasis": false
+              }
+            }
+          },
+          "getters": [],
+          "methods": {
+            "build": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {}
+            }
+          }
+        },
+        "MarkdownTheme": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "child": true,
+                "data": true,
+                "key": false
+              }
+            }
+          },
+          "getters": [
+            "data"
+          ],
+          "methods": {
+            "maybeOf": {
+              "isStatic": true,
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {}
+            },
+            "of": {
+              "isStatic": true,
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {}
+            },
+            "updateShouldNotify": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {}
+            },
+            "wrap": {
+              "minPos": 2,
+              "maxPos": 2,
+              "named": {}
+            }
+          }
+        },
+        "MarkdownThemeData": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "accent": true,
+                "alertPalette": false,
+                "blockSpacing": false,
+                "blockquoteBackground": false,
+                "blockquoteBorder": false,
+                "border": true,
+                "brightness": false,
+                "codeBackground": true,
+                "codeFontFamily": false,
+                "codeFontSize": false,
+                "codeForeground": false,
+                "codeLineHeight": false,
+                "fontFamily": false,
+                "fontSize": false,
+                "foreground": true,
+                "h1Scale": false,
+                "h2Scale": false,
+                "h3Scale": false,
+                "h4Scale": false,
+                "h5Scale": false,
+                "h6Scale": false,
+                "headingLineHeight": false,
+                "highlightFill": false,
+                "lineHeight": false,
+                "linkColor": false,
+                "muted": true,
+                "tableBorder": false,
+                "tableHeaderBackground": false,
+                "tableStripeBackground": false
+              }
+            },
+            "dark": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "blockSpacing": false,
+                "codeFontFamily": false,
+                "codeFontSize": false,
+                "codeLineHeight": false,
+                "fontFamily": false,
+                "fontSize": false,
+                "h1Scale": false,
+                "h2Scale": false,
+                "h3Scale": false,
+                "h4Scale": false,
+                "h5Scale": false,
+                "h6Scale": false,
+                "headingLineHeight": false,
+                "lineHeight": false
+              }
+            },
+            "fromColorScheme": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {
+                "codeFontFamily": false,
+                "fontFamily": false,
+                "fontSize": false
+              }
+            },
+            "fromTheme": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {
+                "codeFontFamily": false,
+                "fontSize": false
+              }
+            },
+            "light": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "blockSpacing": false,
+                "codeFontFamily": false,
+                "codeFontSize": false,
+                "codeLineHeight": false,
+                "fontFamily": false,
+                "fontSize": false,
+                "h1Scale": false,
+                "h2Scale": false,
+                "h3Scale": false,
+                "h4Scale": false,
+                "h5Scale": false,
+                "h6Scale": false,
+                "headingLineHeight": false,
+                "lineHeight": false
+              }
+            }
+          },
+          "getters": [
+            "accent",
+            "alertPalette",
+            "blockSpacing",
+            "blockquoteBackground",
+            "blockquoteBorder",
+            "border",
+            "brightness",
+            "codeBackground",
+            "codeFontFamily",
+            "codeFontSize",
+            "codeForeground",
+            "codeLineHeight",
+            "effectiveBlockquoteBackground",
+            "effectiveBlockquoteBorder",
+            "effectiveCodeFontFamily",
+            "effectiveCodeForeground",
+            "effectiveLinkColor",
+            "effectiveTableBorder",
+            "effectiveTableHeaderBackground",
+            "effectiveTableStripeBackground",
+            "fontFamily",
+            "fontSize",
+            "foreground",
+            "h1Scale",
+            "h2Scale",
+            "h3Scale",
+            "h4Scale",
+            "h5Scale",
+            "h6Scale",
+            "headingLineHeight",
+            "highlightFill",
+            "lineHeight",
+            "linkColor",
+            "muted",
+            "tableBorder",
+            "tableHeaderBackground",
+            "tableStripeBackground"
+          ],
+          "staticGetters": [
+            "defaultCodeFontFallback",
+            "fallback"
+          ],
+          "methods": {
+            "bodyTextStyle": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "color": false
+              }
+            },
+            "codeTextStyle": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "fontSizeOverride": false
+              }
+            },
+            "copyWith": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "accent": false,
+                "alertPalette": false,
+                "blockSpacing": false,
+                "blockquoteBackground": false,
+                "blockquoteBorder": false,
+                "border": false,
+                "brightness": false,
+                "codeBackground": false,
+                "codeFontFamily": false,
+                "codeFontSize": false,
+                "codeForeground": false,
+                "codeLineHeight": false,
+                "fontFamily": false,
+                "fontSize": false,
+                "foreground": false,
+                "h1Scale": false,
+                "h2Scale": false,
+                "h3Scale": false,
+                "h4Scale": false,
+                "h5Scale": false,
+                "h6Scale": false,
+                "headingLineHeight": false,
+                "highlightFill": false,
+                "lineHeight": false,
+                "linkColor": false,
+                "muted": false,
+                "tableBorder": false,
+                "tableHeaderBackground": false,
+                "tableStripeBackground": false
+              }
+            },
+            "headingFontSize": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {}
+            },
+            "headingTextStyle": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {}
+            },
+            "lerp": {
+              "isStatic": true,
+              "minPos": 3,
+              "maxPos": 3,
+              "named": {}
+            }
+          }
+        },
+        "MarkdownView": {
+          "constructors": {
+            "": {
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {
+                "cacheExtent": false,
+                "controller": false,
+                "delegates": false,
+                "engine": false,
+                "focusNode": false,
+                "key": false,
+                "options": false,
+                "padding": false,
+                "physics": false,
+                "remoteImagesApproved": false,
+                "scrollController": false,
+                "scrollable": false,
+                "selectable": false,
+                "showFrontmatter": false,
+                "shrinkWrap": false,
+                "theme": false
+              }
+            },
+            "document": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "cacheExtent": false,
+                "controller": false,
+                "delegates": false,
+                "document": true,
+                "focusNode": false,
+                "key": false,
+                "padding": false,
+                "physics": false,
+                "remoteImagesApproved": false,
+                "scrollController": false,
+                "scrollable": false,
+                "selectable": false,
+                "showFrontmatter": false,
+                "shrinkWrap": false,
+                "theme": false
+              }
+            },
+            "streaming": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "cacheExtent": false,
+                "controller": true,
+                "delegates": false,
+                "focusNode": false,
+                "key": false,
+                "listenable": false,
+                "markdownController": false,
+                "padding": false,
+                "physics": false,
+                "pollInterval": false,
+                "remoteImagesApproved": false,
+                "scrollController": false,
+                "scrollable": false,
+                "selectable": false,
+                "showFrontmatter": false,
+                "shrinkWrap": false,
+                "theme": false
+              }
+            }
+          },
+          "getters": [
+            "cacheExtent",
+            "controller",
+            "data",
+            "delegates",
+            "document",
+            "engine",
+            "focusNode",
+            "options",
+            "padding",
+            "physics",
+            "remoteImagesApproved",
+            "scrollController",
+            "scrollable",
+            "selectable",
+            "showFrontmatter",
+            "shrinkWrap",
+            "streamListenable",
+            "streamPollInterval",
+            "streamingController",
+            "theme"
+          ],
+          "methods": {
+            "createState": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            }
+          }
+        },
+        "SliverMarkdownDocument": {
+          "constructors": {
+            "": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {
+                "addAutomaticKeepAlives": false,
+                "addRepaintBoundaries": false,
+                "controller": false,
+                "delegates": false,
+                "document": true,
+                "endBlockIndex": false,
+                "key": false,
+                "onRequestLoadRemoteImages": false,
+                "padding": false,
+                "remoteImagesApproved": false,
+                "showFrontmatter": false,
+                "startBlockIndex": false,
+                "streamingNormalizedSource": false,
+                "theme": false,
+                "trailingBlockSpacing": false
+              }
+            }
+          },
+          "getters": [
+            "addAutomaticKeepAlives",
+            "addRepaintBoundaries",
+            "controller",
+            "delegates",
+            "document",
+            "endBlockIndex",
+            "onRequestLoadRemoteImages",
+            "padding",
+            "remoteImagesApproved",
+            "showFrontmatter",
+            "startBlockIndex",
+            "streamingNormalizedSource",
+            "theme",
+            "trailingBlockSpacing"
+          ],
+          "methods": {
+            "createState": {
+              "minPos": 0,
+              "maxPos": 0,
+              "named": {}
+            },
+            "visibleBlocksFor": {
+              "isStatic": true,
+              "minPos": 1,
+              "maxPos": 1,
+              "named": {
+                "endBlockIndex": false,
+                "showFrontmatter": true,
+                "startBlockIndex": false
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

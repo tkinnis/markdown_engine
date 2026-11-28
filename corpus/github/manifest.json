@@ -1,0 +1,1597 @@
+{
+  "schemaVersion": 1,
+  "description": "GitHub /markdown oracle corpus covering 87+ engine behavior differences and parity probes across markdown and gfm modes.",
+  "fixtures": [
+    {
+      "id": "inline-html-a-href-paragraph",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "links_inline_html",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/inline-html-a-href-paragraph.md",
+      "expectedPath": "corpus/github/expected/inline-html-a-href-paragraph.html",
+      "differenceIds": [
+        "images-links/html-link-address-gate",
+        "html-document/html-links-and-author-anchors",
+        "html-document/html-readme-corpus"
+      ],
+      "description": "Inline <a href> inside a Markdown paragraph renders as an interactive hyperlink.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "fa25d5bf00974eed9f988ae90c4cdcec04a34502aacda455b5862bc6d7fe00f6",
+      "expectedSha256": "96b60924934a7c491f33d3dcd575528ef834405be49768e41abc7764d688363a"
+    },
+    {
+      "id": "inline-html-a-href-containers",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "links_inline_html",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/inline-html-a-href-containers.md",
+      "expectedPath": "corpus/github/expected/inline-html-a-href-containers.html",
+      "differenceIds": [
+        "images-links/html-link-address-gate"
+      ],
+      "description": "Inline <a href> inside headings, list items, blockquotes, and table cells renders as a hyperlink.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "441d0a8d2c8dfb1d06f354abceba774b0c5075a1a10def7f65e2b834f19c145e",
+      "expectedSha256": "88e9febc1b081968a2d7df11e4ed220fb42f93da5e4fd309c0eaa6934e45446d"
+    },
+    {
+      "id": "nested-links-html-block",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "links_inline_html",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/nested-links-html-block.md",
+      "expectedPath": "corpus/github/expected/nested-links-html-block.html",
+      "differenceIds": [
+        "images-links/nested-link-collapse",
+        "html-document/html-link-gate"
+      ],
+      "description": "Nested HTML <a href> inside an outer <a href> resolves so the inner link wins.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "2db69d3fccb3d7a49cd6f7107a3bbbe98362f772851dbf528f11fc67a1b12500",
+      "expectedSha256": "1234245a9443031fc3ba2964bc4dca5d8fbe3d9abc9ec23e1a34f52f59c37830"
+    },
+    {
+      "id": "nested-links-inline-and-markdown",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "links_inline_html",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/nested-links-inline-and-markdown.md",
+      "expectedPath": "corpus/github/expected/nested-links-inline-and-markdown.html",
+      "differenceIds": [
+        "images-links/nested-link-collapse",
+        "html-document/html-link-gate"
+      ],
+      "description": "Markdown link inside raw <a href> and nested Markdown link brackets resolve so the inner link wins.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "387348c661ec60b1c8c88b59d04d372efe567bb913a9070b6ff596d735465adc",
+      "expectedSha256": "027394d6b3935c517ad15092efd133f9a9f3c1d3e9c01bc46345fdad28da325e"
+    },
+    {
+      "id": "inline-unknown-tags-dropped",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "links_inline_html",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/inline-unknown-tags-dropped.md",
+      "expectedPath": "corpus/github/expected/inline-unknown-tags-dropped.html",
+      "differenceIds": [
+        "html-document/html-unknown-inline-typed"
+      ],
+      "description": "Unknown inline tags such as <foo> drop the tag while preserving inner text.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "390852ee1f4ded1788aa48e615a764b4fe8f0e32744347679d288b03b9cf48ce",
+      "expectedSha256": "69e54a67fe02c45c5f6f0038046cb2333203caa3acfd9d93825194adabe9066a"
+    },
+    {
+      "id": "inline-pi-decl-cdata",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "links_inline_html",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/inline-pi-decl-cdata.md",
+      "expectedPath": "corpus/github/expected/inline-pi-decl-cdata.html",
+      "differenceIds": [
+        "html-document/html-inline-passthrough"
+      ],
+      "description": "Inline processing instructions, declarations, and CDATA sections follow GitHub sanitization.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "c4922a7bc90aa078b244188329182c0a07027e2792588992433444c2d246c95f",
+      "expectedSha256": "3569b7e11cc1ca15bc49e00d79ccc681f9be553d0c0b1061ee87db7da00baf49"
+    },
+    {
+      "id": "inline-unclosed-formatting-tag",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "links_inline_html",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/inline-unclosed-formatting-tag.md",
+      "expectedPath": "corpus/github/expected/inline-unclosed-formatting-tag.html",
+      "differenceIds": [
+        "html-document/html-inline-tag-pairing"
+      ],
+      "description": "Unclosed opening <b>, <i>, and <u> tags style through the end of the paragraph.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "f9dee98b91a6a9c20583c201814cc9dd7f13ad283f8d5b3f77984004f3b4ebf3",
+      "expectedSha256": "ef77f6beca0efc9f9e2b11daf1f128baf8741a931e7b925d3e7c82733cef80e0"
+    },
+    {
+      "id": "inline-crossed-formatting-tags",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "links_inline_html",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/inline-crossed-formatting-tags.md",
+      "expectedPath": "corpus/github/expected/inline-crossed-formatting-tags.html",
+      "differenceIds": [
+        "html-document/html-inline-tag-pairing"
+      ],
+      "description": "Crossed inline formatting tags and stray closing tags match GitHub HTML tree reconstruction.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "6bb1fa1af404257d0d2089d001ec832b770a42691c82fcfcc8bae381db065b92",
+      "expectedSha256": "14e2b08efbe6edd62ea12a42422c75b4b64f42cb8eb8c6eb7cf1b84afef4a1b6"
+    },
+    {
+      "id": "inline-cite-dfn-tt",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "links_inline_html",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/inline-cite-dfn-tt.md",
+      "expectedPath": "corpus/github/expected/inline-cite-dfn-tt.html",
+      "differenceIds": [
+        "html-document/html-inline-formatting-map"
+      ],
+      "description": "Inline <cite>, <dfn>, and <tt> elements preserve GitHub allowlist semantics.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "55289a73822cb8e9ac90bf476be08417612cf6f92f7a41fba2449a83a1da9ea3",
+      "expectedSha256": "36be8337d20ed15950d1999bac0bedc8eeef5c83fbad624f4d6980d76775eb9a"
+    },
+    {
+      "id": "inline-kbd-bare-vs-attributed",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "links_inline_html",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/inline-kbd-bare-vs-attributed.md",
+      "expectedPath": "corpus/github/expected/inline-kbd-bare-vs-attributed.html",
+      "differenceIds": [
+        "builders-extensions/html-inline-tags"
+      ],
+      "description": "Bare and attributed <kbd> tags render as <kbd> elements with disallowed attributes stripped.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "1daea9884984f48834ce21240ca07af8f7b6980a9fd0c5a9d6010ce3e87e62f3",
+      "expectedSha256": "292034fdc8fd8321aaec943d17afefb943a18f19076a6903c69c94099054c15a"
+    },
+    {
+      "id": "inline-abbr-tooltip",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "links_inline_html",
+      "targetCard": "engine-flutter-block-builders",
+      "inputPath": "corpus/github/inputs/inline-abbr-tooltip.md",
+      "expectedPath": "corpus/github/expected/inline-abbr-tooltip.html",
+      "differenceIds": [
+        "builders-extensions/html-inline-tags"
+      ],
+      "description": "Inline <abbr title> sanitization and rendering behavior on GitHub.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "2dcda4dd1322c8639260a50b9ab95d02bc2d3c43a8cb13aef45ded06d94a81f2",
+      "expectedSha256": "30c8ceec245779395067e98814fe058d4910c3820e733a3f480eb644673fc8c0"
+    },
+    {
+      "id": "inline-widget-span-runs",
+      "mode": "markdown",
+      "authority": "preview",
+      "previewDecision": "Preview inline span flow, wrapping, and semantics for sub, sup, kbd, abbr, and footnote citations.",
+      "section": "links_inline_html",
+      "targetCard": "engine-flutter-block-builders",
+      "inputPath": "corpus/github/inputs/inline-widget-span-runs.md",
+      "expectedPath": "corpus/github/expected/inline-widget-span-runs.html",
+      "differenceIds": [
+        "builders-extensions/inline-spans-one-run",
+        "builders-extensions/footnote-reference-rendering",
+        "builders-extensions/subsup-rendering"
+      ],
+      "description": "Mixed sub, sup, kbd, abbr, and footnote reference inlines within a single paragraph.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "09f884cee57df52193ffde9a7fd567895fa6d36273726ac2bb41220a65943381",
+      "expectedSha256": "eacc902baa166cd25376fdaa1817dbd0673a7e10b16f28bb56e3cd1428475b63"
+    },
+    {
+      "id": "linked-image-focus",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "links_inline_html",
+      "targetCard": "engine-flutter-links-images",
+      "inputPath": "corpus/github/inputs/linked-image-focus.md",
+      "expectedPath": "corpus/github/expected/linked-image-focus.html",
+      "differenceIds": [
+        "images-links/linked-image"
+      ],
+      "description": "Markdown image wrapped inside an enclosing hyperlink.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "1d52ed7a73c4068e5e637e49e4090ef84d72257f02562600b8ce5119a877eae4",
+      "expectedSha256": "502cfa0c579883dafe2bbf8ae72824da4a722504cd0b7b17015b18c0a16bc56d"
+    },
+    {
+      "id": "math-inline-double-dollar",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-inline-rules",
+      "inputPath": "corpus/github/inputs/math-inline-double-dollar.md",
+      "expectedPath": "corpus/github/expected/math-inline-double-dollar.html",
+      "differenceIds": [
+        "builders-extensions/latex-syntax",
+        "widgets/math-href-gate",
+        "surfaces/rendered-syntax-surface"
+      ],
+      "description": "Inline $$...$$ delimiter pair renders as math rather than literal dollar signs.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "293986f5d83ce81419bb9b40fe2a5c8e33eff7a6e493472fd57369ae1943e859",
+      "expectedSha256": "d059e7bdc99b353cce12af4d33c5dfc50646ff786b0f63f0e3cc3ee59d9d73b0"
+    },
+    {
+      "id": "math-escaped-parens-brackets",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-inline-rules",
+      "inputPath": "corpus/github/inputs/math-escaped-parens-brackets.md",
+      "expectedPath": "corpus/github/expected/math-escaped-parens-brackets.html",
+      "differenceIds": [
+        "builders-extensions/latex-syntax",
+        "builders-extensions/extension-set-composition"
+      ],
+      "description": "Backslash-escaped \\(z\\) and \\[w\\] stay literal punctuation rather than LaTeX math.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "8a2e6dc240c6338abee29a3abc8cd174cce506d0268d3025827cd1001569f6a5",
+      "expectedSha256": "86800c8653cb0c5daee3283217668ba168304cff0b0d40f719aca1ee976179e8"
+    },
+    {
+      "id": "math-dollar-currency-probe",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-inline-rules",
+      "inputPath": "corpus/github/inputs/math-dollar-currency-probe.md",
+      "expectedPath": "corpus/github/expected/math-dollar-currency-probe.html",
+      "differenceIds": [
+        "builders-extensions/latex-syntax"
+      ],
+      "description": "GitHub dollar-delimiter scanning when currency amounts precede inline $$y$$.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "c82af44c413d6ad65b4aabcfa697385ec26bb353683554b9abd2e48db66cb22a",
+      "expectedSha256": "f7dd4d7584bda39e291eab6532a4f483365ffb73091a70f49a4f1c883773f5b5"
+    },
+    {
+      "id": "math-dollar-spacing-rules",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-inline-rules",
+      "inputPath": "corpus/github/inputs/math-dollar-spacing-rules.md",
+      "expectedPath": "corpus/github/expected/math-dollar-spacing-rules.html",
+      "differenceIds": [
+        "builders-extensions/latex-syntax",
+        "widgets/math-href-gate"
+      ],
+      "description": "Single-dollar and double-dollar spacing, trailing-digit, currency, and link interactions.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "697d7c089e48337f7d99994863f248a3509852d0256868fadc9d9391729fe75a",
+      "expectedSha256": "23ce469c6c57ae188ee764052785f339fd4cb6bb438ba991d391e17850e306d5"
+    },
+    {
+      "id": "math-backtick-inline",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-inline-rules",
+      "inputPath": "corpus/github/inputs/math-backtick-inline.md",
+      "expectedPath": "corpus/github/expected/math-backtick-inline.html",
+      "differenceIds": [
+        "builders-extensions/latex-syntax"
+      ],
+      "description": "GitHub $`...`$ inline code-math delimiter syntax.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "271d66701332c5a0f5f85f74fc902bbb4f1a00bc44d87876876896cf46fac356",
+      "expectedSha256": "bdd4504fa93672d8a7d5ab3c6d7a2ac15279a5f2572a36d951761d51209eec56"
+    },
+    {
+      "id": "math-fenced-code-block",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-inline-rules",
+      "inputPath": "corpus/github/inputs/math-fenced-code-block.md",
+      "expectedPath": "corpus/github/expected/math-fenced-code-block.html",
+      "differenceIds": [
+        "builders-extensions/latex-syntax"
+      ],
+      "description": "Fenced ```math code block renders as display math on GitHub.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "fbb3d2ad17c0fa2127fbe925a708c05c65025e65023db1b4a3be40686ccf6709",
+      "expectedSha256": "99c930fe55a0dfa49a5157adc68c7d6bc275764672c6c8686d52d615d95a6e17"
+    },
+    {
+      "id": "tilde-spaced-strikethrough",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-inline-rules",
+      "inputPath": "corpus/github/inputs/tilde-spaced-strikethrough.md",
+      "expectedPath": "corpus/github/expected/tilde-spaced-strikethrough.html",
+      "differenceIds": [
+        "builders-extensions/tilde-sub-strike"
+      ],
+      "description": "Spaced and marked-up single-tilde ~a phrase~ renders as GFM <del> strikethrough.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "2940c9861b7fd588a9aa2276478711de8eff61a922dc2d69b7f27df4e8ce4740",
+      "expectedSha256": "0fbd68baf267cba4d7df143585a98399ac5c107c2aaf1a7541497e0add9d0e82"
+    },
+    {
+      "id": "tilde-tight-subscript-vs-strike",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-inline-rules",
+      "inputPath": "corpus/github/inputs/tilde-tight-subscript-vs-strike.md",
+      "expectedPath": "corpus/github/expected/tilde-tight-subscript-vs-strike.html",
+      "differenceIds": [
+        "builders-extensions/tilde-sub-strike"
+      ],
+      "description": "Tight single-tilde H~2~O renders as GFM <del> on GitHub when subscript is disabled.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "3e12c9d625c1d359d75b487c5192754550c0696adc726350dafd08be373a4f41",
+      "expectedSha256": "68bd7de3ea4ae6858c26ebcbefdaee60b4349c3949e299bf308a5d8b9765b511"
+    },
+    {
+      "id": "superscript-spaces-and-brackets",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-preset-emoji",
+      "inputPath": "corpus/github/inputs/superscript-spaces-and-brackets.md",
+      "expectedPath": "corpus/github/expected/superscript-spaces-and-brackets.html",
+      "differenceIds": [
+        "builders-extensions/superscript-syntax"
+      ],
+      "description": "Caret ^...^ and bracketed x^[1]^ stay literal text under GitHub rendering.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "68cfc30d44bd213f3cc052a7e5d7550bfc15186dee92a0cc1a555f277b735178",
+      "expectedSha256": "07c36631d2234f72d38b97e6e7f16b9053a0978ad86d8b196b55a9cc64594cc3"
+    },
+    {
+      "id": "emoji-gemoji-sparkles",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-preset-emoji",
+      "inputPath": "corpus/github/inputs/emoji-gemoji-sparkles.md",
+      "expectedPath": "corpus/github/expected/emoji-gemoji-sparkles.html",
+      "differenceIds": [
+        "builders-extensions/emoji-shortcodes",
+        "surfaces/rendered-syntax-surface"
+      ],
+      "description": "Full Unicode gemoji shortcodes (:sparkles:, :smiley:, :white_circle:) expand while unknown codes stay literal.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "e1942dfb06575151c0d7d9c2a120e85dd7860ffa8ac08fdc055a2c7aa8ec876e",
+      "expectedSha256": "d9d2ef62df4c4e8ea19b9138de9bd83b56638657a7413c93e6617579316fd479"
+    },
+    {
+      "id": "emoji-image-only-octocat",
+      "mode": "markdown",
+      "authority": "github",
+      "recordedException": "GitHub renders :octocat: as a remote githubassets.com <img>; image-only gemoji stay literal text to preserve remote-image privacy.",
+      "section": "syntax",
+      "targetCard": "engine-github-preset-emoji",
+      "inputPath": "corpus/github/inputs/emoji-image-only-octocat.md",
+      "expectedPath": "corpus/github/expected/emoji-image-only-octocat.html",
+      "differenceIds": [
+        "builders-extensions/emoji-shortcodes"
+      ],
+      "description": "Image-only GitHub custom emoji shortcode (:octocat:) recorded exception.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "d05e8c338cec0976bda68978e83f24f58032b24f553cfc82474e9ce1ca293024",
+      "expectedSha256": "6dc5662f1563f053f0dfe8f875ae29f540662be1d26beee1ec02233d4e2a244e"
+    },
+    {
+      "id": "alert-lowercase-marker",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-inline-rules",
+      "inputPath": "corpus/github/inputs/alert-lowercase-marker.md",
+      "expectedPath": "corpus/github/expected/alert-lowercase-marker.html",
+      "differenceIds": [
+        "builders-extensions/alert-syntax",
+        "surfaces/rendered-syntax-surface"
+      ],
+      "description": "Case-insensitive > [!note] on its own line renders as a GitHub alert.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "37eb5458d3c57cf1645545ca98b8cec39f7e259b94b8a050d05eab98072e34b9",
+      "expectedSha256": "8c40e0c5159ae8ca79907b367e676ec2aed6648b72dff37049dd24c73bfa9fe4"
+    },
+    {
+      "id": "alert-text-on-marker-line",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-inline-rules",
+      "inputPath": "corpus/github/inputs/alert-text-on-marker-line.md",
+      "expectedPath": "corpus/github/expected/alert-text-on-marker-line.html",
+      "differenceIds": [
+        "builders-extensions/alert-syntax"
+      ],
+      "description": "Blockquote with text on the same line as [!NOTE] remains a plain blockquote.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "e28e0f3c94bfe5407063c1ab5ec2b6d9625595226ff30dee9610965859a5d50d",
+      "expectedSha256": "ea44e08447e126c6edc0657a95e4c6657fa2d43f08213075af736a71641917c7"
+    },
+    {
+      "id": "alert-nested-in-list",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-inline-rules",
+      "inputPath": "corpus/github/inputs/alert-nested-in-list.md",
+      "expectedPath": "corpus/github/expected/alert-nested-in-list.html",
+      "differenceIds": [
+        "builders-extensions/alert-syntax"
+      ],
+      "description": "Alert marker nested inside a list item remains a plain blockquote under top-level alert placement.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "959ab7ddef4750d7d81e7389995d7f3a49fe841d71cab3ad6765839049df4fd8",
+      "expectedSha256": "61d0f7527add1cc94b27bdbfe2fea048dc6ad9ba09065cbdcf280f64c539828d"
+    },
+    {
+      "id": "alert-nested-in-blockquote",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-inline-rules",
+      "inputPath": "corpus/github/inputs/alert-nested-in-blockquote.md",
+      "expectedPath": "corpus/github/expected/alert-nested-in-blockquote.html",
+      "differenceIds": [
+        "builders-extensions/alert-syntax"
+      ],
+      "description": "Alert marker nested inside an outer blockquote remains a plain blockquote.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "c5a87aad89fb079bedef50e4f6975f6269c3bf7cdbfac01096036f91e01cd34d",
+      "expectedSha256": "118d9d1abde3fb4ce1f8f2736e1a2c0c84dcd88fc11561074acb3348dcf1e157"
+    },
+    {
+      "id": "footnote-case-insensitive-label",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-slugs-footnotes",
+      "inputPath": "corpus/github/inputs/footnote-case-insensitive-label.md",
+      "expectedPath": "corpus/github/expected/footnote-case-insensitive-label.html",
+      "differenceIds": [
+        "builders-extensions/footnote-reference-index",
+        "surfaces/rendered-syntax-surface"
+      ],
+      "description": "Footnote citation [^Note] resolves case-insensitively against [^note]:.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "3728e06ef9161ca3b32b4a69efb491e1a9cf062f98a0b5027bb7be7e34654ce0",
+      "expectedSha256": "0e011b7df1ab6cdc8054c3ddd62e2211bc485c5742a3c2e41305787c8fcd8e24"
+    },
+    {
+      "id": "footnote-undefined-reference",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-slugs-footnotes",
+      "inputPath": "corpus/github/inputs/footnote-undefined-reference.md",
+      "expectedPath": "corpus/github/expected/footnote-undefined-reference.html",
+      "differenceIds": [
+        "builders-extensions/footnote-reference-index"
+      ],
+      "description": "Undefined footnote citation [^nope] remains literal text in rendered output.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "0c5074bf9cfdbbcdd4a61245cf0ad72fe9e9f179f0b84f2b8c6542ae8e27f2e7",
+      "expectedSha256": "e90af04d1962fb66dcba848b1dd07d2f8b1b5411afbe6ceeaebe00d9f5569ed3"
+    },
+    {
+      "id": "container-nesting-cap",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-preset-emoji",
+      "inputPath": "corpus/github/inputs/container-nesting-cap.md",
+      "expectedPath": "corpus/github/expected/container-nesting-cap.html",
+      "differenceIds": [
+        "builders-extensions/container-nesting-limit"
+      ],
+      "description": "Deeply nested blockquotes and lists parse cleanly within container depth budgets.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "f10a7d1b025d6faec26289f1b196beda2095497bcc806fe944b4bdcd1ecc39f4",
+      "expectedSha256": "c7cc2a1191dd63887bdb164b48cf4f59a9973748072718ba5398b0dfaf56a0a3"
+    },
+    {
+      "id": "heading-explicit-id-atx",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-slugs-footnotes",
+      "inputPath": "corpus/github/inputs/heading-explicit-id-atx.md",
+      "expectedPath": "corpus/github/expected/heading-explicit-id-atx.html",
+      "differenceIds": [
+        "images-links/slug-dedup-and-custom-ids"
+      ],
+      "description": "ATX heading with trailing {#my-id} keeps literal braces and generates slug custom-my-id.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "d77cec80ae7e5bb96c89ca51dc982a2e16e9580f525abdffece5c66e59ed90fb",
+      "expectedSha256": "d6364a23ad55e9ef268e046273f00bc5bba00ea30a62c9ad3a44bf1d2a38c6dc"
+    },
+    {
+      "id": "heading-explicit-id-setext-nested-charset",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-slugs-footnotes",
+      "inputPath": "corpus/github/inputs/heading-explicit-id-setext-nested-charset.md",
+      "expectedPath": "corpus/github/expected/heading-explicit-id-setext-nested-charset.html",
+      "differenceIds": [
+        "builders-extensions/heading-source-rows-and-custom-ids"
+      ],
+      "description": "Setext, nested, and dot/colon {#id} suffixes stay literal text on GitHub.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "de12de2b2d40c0bfbcdb2bde1d545bd41ec8c6f0896bfc95b1be6a6040bfd861",
+      "expectedSha256": "11923745d520982fcda8f27cb3f954e04c148d5b65a467f5cf66e010bec89bf4"
+    },
+    {
+      "id": "heading-slug-underscore-and-spaces",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-slugs-footnotes",
+      "inputPath": "corpus/github/inputs/heading-slug-underscore-and-spaces.md",
+      "expectedPath": "corpus/github/expected/heading-slug-underscore-and-spaces.html",
+      "differenceIds": [
+        "builders-extensions/heading-slugs"
+      ],
+      "description": "GitHub heading slugs preserve underscores and map each space to its own hyphen.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "30d517e94acbb5f15772ec52cdc352f044e4d2004a95822f43a26b53b723aebe",
+      "expectedSha256": "e27bbe889304518c3a985467e945d8076e842fd36311697d8df6de3d65dcf356"
+    },
+    {
+      "id": "heading-slug-strasse",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-slugs-footnotes",
+      "inputPath": "corpus/github/inputs/heading-slug-strasse.md",
+      "expectedPath": "corpus/github/expected/heading-slug-strasse.html",
+      "differenceIds": [
+        "builders-extensions/heading-slugs"
+      ],
+      "description": "GitHub heading slug lowercases Straße to straße rather than case-folding to strasse.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "99768a9f2c6788c0c71aac64367db23b986aac81a086c93abe34b68c50c88a90",
+      "expectedSha256": "f90e139cef1f29e4eac2e6506ca4963042f6831eafdca5b0c459206bf397b9b5"
+    },
+    {
+      "id": "heading-slug-emoji",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-slugs-footnotes",
+      "inputPath": "corpus/github/inputs/heading-slug-emoji.md",
+      "expectedPath": "corpus/github/expected/heading-slug-emoji.html",
+      "differenceIds": [
+        "builders-extensions/heading-slugs"
+      ],
+      "description": "Leading emoji in '# 😀 Emoji' strips the emoji and preserves the leading hyphen (-emoji).",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "17e480b4650531f837ac1e1a673b6db0cd3d8ef3eb13fa00e518e9364d4ca7f2",
+      "expectedSha256": "fee5264122dc7d2013796bf00c84e1d63b1cf2aa8e8104655133cd4cf332c3d7"
+    },
+    {
+      "id": "heading-slug-tab",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-slugs-footnotes",
+      "inputPath": "corpus/github/inputs/heading-slug-tab.md",
+      "expectedPath": "corpus/github/expected/heading-slug-tab.html",
+      "differenceIds": [
+        "builders-extensions/heading-slugs"
+      ],
+      "description": "Literal tab inside '# Tab\\there' is stripped to produce slug tabhere rather than tab-here.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "fcae29845d118bab47e96b265583e41c7e4794441a747770a44cb9456394c49a",
+      "expectedSha256": "9b925469ea378129ca496859bc473cf5735dad73304f4d21ecaaa6c02fa90b10"
+    },
+    {
+      "id": "heading-slug-empty",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-slugs-footnotes",
+      "inputPath": "corpus/github/inputs/heading-slug-empty.md",
+      "expectedPath": "corpus/github/expected/heading-slug-empty.html",
+      "differenceIds": [
+        "builders-extensions/heading-slugs",
+        "html-document/outline-extraction"
+      ],
+      "description": "Empty or punctuation-only headings receive an empty slug rather than 'section'.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "3730b5fa596e33fa1f02b81c15a72cb8d674e461e14e45edd758975bf15a3464",
+      "expectedSha256": "0348a692675f0de1e7b6e3e95daaebb2d066b01de1e8186ed59b567406feff4a"
+    },
+    {
+      "id": "heading-slug-duplicate-dedup",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-slugs-footnotes",
+      "inputPath": "corpus/github/inputs/heading-slug-duplicate-dedup.md",
+      "expectedPath": "corpus/github/expected/heading-slug-duplicate-dedup.html",
+      "differenceIds": [
+        "images-links/slug-dedup-and-custom-ids"
+      ],
+      "description": "Duplicate headings append -1, -2 while skipping already-taken explicit suffixes.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "027abf34271d43c684a7e9bd232801f3e4efc567520c0b1025d28efae1418b1f",
+      "expectedSha256": "fb34bc64085bf8e81fc5335193bd457535bccc44762b1fbe0d7708073c50bfc9"
+    },
+    {
+      "id": "smart-punctuation-literal",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-preset-emoji",
+      "inputPath": "corpus/github/inputs/smart-punctuation-literal.md",
+      "expectedPath": "corpus/github/expected/smart-punctuation-literal.html",
+      "differenceIds": [
+        "builders-extensions/extension-set-composition"
+      ],
+      "description": "ASCII dashes, ellipses, and straight quotes remain literal without typographic substitution.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "36969f392ef254c66cf883569b790464ca4bb9128c6ccc9a8793ed7d2bf264b8",
+      "expectedSha256": "8ada27970ccb148af76ba6446535b612c8c6c3f557411a44985b54d51e680d43"
+    },
+    {
+      "id": "abbreviations-literal",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-preset-emoji",
+      "inputPath": "corpus/github/inputs/abbreviations-literal.md",
+      "expectedPath": "corpus/github/expected/abbreviations-literal.html",
+      "differenceIds": [
+        "builders-extensions/extension-set-composition"
+      ],
+      "description": "Abbreviation definitions '*[HTML]: ...' stay visible text on GitHub.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "ac5a441711249d567b5db6fd2df9e22d473aedf4f45df0c874a30fef2ee1e59f",
+      "expectedSha256": "65e888c00b471d342ae3f128e60f9614f26bf1a7c48e26905c9dc74b6a22619a"
+    },
+    {
+      "id": "highlight-and-deflist-literal",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "syntax",
+      "targetCard": "engine-github-preset-emoji",
+      "inputPath": "corpus/github/inputs/highlight-and-deflist-literal.md",
+      "expectedPath": "corpus/github/expected/highlight-and-deflist-literal.html",
+      "differenceIds": [
+        "builders-extensions/extension-set-composition"
+      ],
+      "description": "Markdown ==highlight== and PHP-Extra definition lists remain literal prose on GitHub.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "747cdee2c39524fed9b6c505d7f389334168e4df92b2c66321c4ec28cfab6b7d",
+      "expectedSha256": "15b92d3b9feb56882bb3cf423686ed26a10bc54df6db788ecd3ddd049a790145"
+    },
+    {
+      "id": "html-type6-no-markdown",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "html_blocks",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/html-type6-no-markdown.md",
+      "expectedPath": "corpus/github/expected/html-type6-no-markdown.html",
+      "differenceIds": [
+        "html-document/html-markdown-inside-blocks"
+      ],
+      "description": "Single-line type-6 HTML block <p align=center>**x**</p> leaves Markdown syntax literal.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "9ac1f570c50a91f13ef2280d0f26eb0396079cc0ba854dc0d5299afb523c31d0",
+      "expectedSha256": "c72e59190289ca1528d237d52bbf376199e19cf424333ac68506c9630f0affc1"
+    },
+    {
+      "id": "html-td-and-li-no-markdown",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "html_blocks",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/html-td-and-li-no-markdown.md",
+      "expectedPath": "corpus/github/expected/html-td-and-li-no-markdown.html",
+      "differenceIds": [
+        "html-document/html-markdown-inside-blocks"
+      ],
+      "description": "Inline Markdown inside HTML <td> and <li> without blank lines stays literal.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "84779b0338b4066aed403f3b322adf3fc6c1fc8162f4e002615f93422e8284c6",
+      "expectedSha256": "38f8b1ceb48a217750bcd5be6e52b2d33227be81b6794fd1439fb1fcf7ac4995"
+    },
+    {
+      "id": "html-div-align-blank-lines",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "html_blocks",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/html-div-align-blank-lines.md",
+      "expectedPath": "corpus/github/expected/html-div-align-blank-lines.html",
+      "differenceIds": [
+        "builders-extensions/html-aligned-containers"
+      ],
+      "description": "<div align=\"center\"> with surrounding blank lines parses inner Markdown and preserves alignment.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "60688ec5ae929449458bfab55386d9034320c3e91335b5ca09cbb824bff34b40",
+      "expectedSha256": "27f6e2ca348f16830940d3ff2a40cfe7c6eb17c48b1839649d80814d7ba363f5"
+    },
+    {
+      "id": "html-multi-attr-align-blank-lines",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "html_blocks",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/html-multi-attr-align-blank-lines.md",
+      "expectedPath": "corpus/github/expected/html-multi-attr-align-blank-lines.html",
+      "differenceIds": [
+        "builders-extensions/html-aligned-containers",
+        "html-document/html-self-contained-blocks"
+      ],
+      "description": "Multi-attribute <div align id>, <p align>, and <center> keep alignment across blank lines.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "1e2dbae264bfdcda8ad938dbb4ecbd576ab8ce073b47294052d3edacfc2b68d4",
+      "expectedSha256": "ac80a5d48c5d1bb45fd06c587166dbeba53e59199839f7aa1038b07f651db1f1"
+    },
+    {
+      "id": "html-containers-in-list-and-quote",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "html_blocks",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/html-containers-in-list-and-quote.md",
+      "expectedPath": "corpus/github/expected/html-containers-in-list-and-quote.html",
+      "differenceIds": [
+        "html-document/html-in-containers",
+        "html-document/html-self-contained-blocks"
+      ],
+      "description": "<details> and <div align> spanning blank lines inside list items and blockquotes.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "fe2ab5eed57119bed449394b3e1e26f5b99f78821bb13e03d94bf6f66237cea5",
+      "expectedSha256": "36fbb9bebba5c4e68ab62cc81617fdf5ea3dc4bc163463caf4a9d0df5baba1f3"
+    },
+    {
+      "id": "html-unknown-block-elements",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "html_blocks",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/html-unknown-block-elements.md",
+      "expectedPath": "corpus/github/expected/html-unknown-block-elements.html",
+      "differenceIds": [
+        "builders-extensions/html-block-source",
+        "html-document/html-source-fallback"
+      ],
+      "description": "Unknown or non-allowlisted HTML elements drop their tags while keeping inner text.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "7a6ef4f99a393b9daadd78dda83ea26ac69aa32500cdb1845c6d6e47e8d25a3c",
+      "expectedSha256": "80ce2acf44294975953737800f22c52ec8f023f0c4ac68bbfb6a05670b819ff6"
+    },
+    {
+      "id": "html-svg-stripped",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "html_blocks",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/html-svg-stripped.md",
+      "expectedPath": "corpus/github/expected/html-svg-stripped.html",
+      "differenceIds": [
+        "html-document/inline-svg-handling"
+      ],
+      "description": "Raw <svg> blocks and inline <svg> markup are sanitized per GitHub HTML filter.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "7dcfb70541003e1140b880cd2206b15aa81f2cfbd5a33d81b8d50f489d083c47",
+      "expectedSha256": "09613e18984dd2d3e7da8cebac059d612aa45a36b36b0af41fb88c70579a4f24"
+    },
+    {
+      "id": "html-inline-script-and-style",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "html_blocks",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/html-inline-script-and-style.md",
+      "expectedPath": "corpus/github/expected/html-inline-script-and-style.html",
+      "differenceIds": [
+        "html-document/html-dropped-tags"
+      ],
+      "description": "Inline <script> and <style> inside paragraphs are neutralized by GFM tagfilter and sanitization.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "7c63517708b8d1129effbe292ae3e9d6f365aef5f65367f9d5d4d33deba3ac70",
+      "expectedSha256": "47f0a19c3ff95499204963032d225875daee449df03776d3cc117bfd819a012c"
+    },
+    {
+      "id": "html-fieldset-and-label",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "html_blocks",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/html-fieldset-and-label.md",
+      "expectedPath": "corpus/github/expected/html-fieldset-and-label.html",
+      "differenceIds": [
+        "html-document/html-tag-allow-table",
+        "html-document/html-dropped-tags"
+      ],
+      "description": "HTML form-related <fieldset>, <legend>, and <label> tags strip wrappers while preserving inner text.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "484a751434e49cd7374ef2f030171c067cc79df1542353c263df16e3b1db019a",
+      "expectedSha256": "b03c02e37610064208c193490efcc29679db5d7c3e194df4ff42c5f9c23e22ff"
+    },
+    {
+      "id": "html-headings-anchors-and-dedup",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "html_blocks",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/html-headings-anchors-and-dedup.md",
+      "expectedPath": "corpus/github/expected/html-headings-anchors-and-dedup.html",
+      "differenceIds": [
+        "images-links/outline-scope",
+        "html-document/html-headings",
+        "builders-extensions/heading-slugs"
+      ],
+      "description": "HTML <h1>-<h6> headings receive anchors and participate in the shared slug deduplication sequence.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "429033eb6f7c9a1ae2588ea5eefef320dff2971e1491de911892211250c32bb3",
+      "expectedSha256": "3847da8609517ece4992e8f6a48dfc71fe02556586c8cc0f99563d399a618e08"
+    },
+    {
+      "id": "html-block-anchor-id",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "html_blocks",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/html-block-anchor-id.md",
+      "expectedPath": "corpus/github/expected/html-block-anchor-id.html",
+      "differenceIds": [
+        "builders-extensions/anchor-registry",
+        "html-document/anchor-index",
+        "widgets/anchor-scroll-reveal"
+      ],
+      "description": "Explicit <a id> inside an HTML block emits a reachable user-content- prefixed anchor.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "14297f63f46f3aad744e1ba67dd6244eea8f5cfb9f7b2640285e4aa60f1ecb5c",
+      "expectedSha256": "9b28a5a9cc48de8c3b4d16dfeb5f609e41c485da1b30e9171a888d12d15a359c"
+    },
+    {
+      "id": "html-inline-anchor-name",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "html_blocks",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/html-inline-anchor-name.md",
+      "expectedPath": "corpus/github/expected/html-inline-anchor-name.html",
+      "differenceIds": [
+        "builders-extensions/anchor-line-reveal",
+        "html-document/anchor-index",
+        "html-document/html-links-and-author-anchors"
+      ],
+      "description": "Paragraph <a name> and <a id name> anchors with inner text.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "95c59542449d86ef538debc729431509f0f993e8dbebe804afca0aec22f847eb",
+      "expectedSha256": "cc07d935e7df3313488fcc6eaaf6384ee207291aabd2c6153a236666aab915c9"
+    },
+    {
+      "id": "html-pre-leading-newline",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "html_blocks",
+      "targetCard": "engine-html-core-model",
+      "inputPath": "corpus/github/inputs/html-pre-leading-newline.md",
+      "expectedPath": "corpus/github/expected/html-pre-leading-newline.html",
+      "differenceIds": [
+        "html-document/html-pre-code-block"
+      ],
+      "description": "HTML5 <pre> leading newline stripping and <pre><code class=\"language-...\"> handling.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "2e56bc85b19b757d27290e890061ba466524ac07410703c024cac0510f47b014",
+      "expectedSha256": "a2faaeb67215671e9d85070ade06f3af9bf9cd66b726cc14f5d7596b010fe073"
+    },
+    {
+      "id": "html-named-entities-full",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "html_blocks",
+      "targetCard": "engine-html-core-model",
+      "inputPath": "corpus/github/inputs/html-named-entities-full.md",
+      "expectedPath": "corpus/github/expected/html-named-entities-full.html",
+      "differenceIds": [
+        "html-document/html-entities"
+      ],
+      "description": "Full HTML5 named character references (&hearts;, &check;, long entity names) decode in HTML blocks and attributes.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "6307ecea41ac9b07c79cad09c76100d468cb2b86ee325a738243dcc89e275448",
+      "expectedSha256": "2924362a4d511aa1454404c39ef086b70d720bb6da21430b814b4f34f0e1dd1c"
+    },
+    {
+      "id": "html-img-percent-width",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "html_blocks",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/html-img-percent-width.md",
+      "expectedPath": "corpus/github/expected/html-img-percent-width.html",
+      "differenceIds": [
+        "images-links/image-request-attributes",
+        "images-links/remote-address-set",
+        "html-document/html-img",
+        "html-document/remote-image-addresses"
+      ],
+      "description": "HTML <img width=\"50%\"> preserves percentage width and counts toward remote image addresses.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "2cc888bd7764e797fa076d43f318c06080611ffc8b2faf5d25dceabd4cc88fc2",
+      "expectedSha256": "e4d12136ea20e504139adee989b8ce16a36d4da93e5473003ffebd5912fbe7d8"
+    },
+    {
+      "id": "html-img-align-attribute",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "html_blocks",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/html-img-align-attribute.md",
+      "expectedPath": "corpus/github/expected/html-img-align-attribute.html",
+      "differenceIds": [
+        "images-links/image-request-attributes",
+        "html-document/html-img"
+      ],
+      "description": "HTML <img align=\"right\"> preserves alignment alongside explicit pixel dimensions.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "62adf23b9a17a9e71b697e5dc461f82d71d36645b4dff7dec6150427188d1d79",
+      "expectedSha256": "0314f61da49b49088c2e5a9a968673904db5ad78d1ae1b38232e2e5837658a3e"
+    },
+    {
+      "id": "html-picture-prefers-color-scheme",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "html_blocks",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/html-picture-prefers-color-scheme.md",
+      "expectedPath": "corpus/github/expected/html-picture-prefers-color-scheme.html",
+      "differenceIds": [
+        "images-links/remote-address-set",
+        "html-document/remote-image-addresses",
+        "html-document/document-single-parse",
+        "html-document/html-readme-corpus"
+      ],
+      "description": "Theme-aware <picture> preserves dark and light <source> elements and fallback <img> width, height, title, and align.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "33c8c26a2aa6117c40477611e24659c9266df8520525c99c12260b167447e5a9",
+      "expectedSha256": "eeb2b777049884ec5d821f676ee428c2123fc69f5be4261658f0ce055784525d"
+    },
+    {
+      "id": "html-table-structure-and-rows",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "html_blocks",
+      "targetCard": "engine-html-core-model",
+      "inputPath": "corpus/github/inputs/html-table-structure-and-rows.md",
+      "expectedPath": "corpus/github/expected/html-table-structure-and-rows.html",
+      "differenceIds": [
+        "html-document/html-tables"
+      ],
+      "description": "HTML <table> with <caption>, colspan, and cell alignment.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "d01b232820dc5289c4c6a44f16d3e31a0fbf51c95a66e90669efd6cca147a3d0",
+      "expectedSha256": "03b8004440f091d617ddeb4fac1118dfb99de51eee76894127150c803d7f6e24"
+    },
+    {
+      "id": "html-ol-start-leading-digits",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "html_blocks",
+      "targetCard": "engine-html-core-model",
+      "inputPath": "corpus/github/inputs/html-ol-start-leading-digits.md",
+      "expectedPath": "corpus/github/expected/html-ol-start-leading-digits.html",
+      "differenceIds": [
+        "html-document/html-lists"
+      ],
+      "description": "HTML <ol start> parsing for trailing non-digits and signed integers.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "d29766557e36be85435ddc6cb8275b518b0937d4977d26c17244de278a406fa2",
+      "expectedSha256": "a5b4295fc13adde95b50fc742ea9850fc7316458aa7d80869f1018c497a9b6f0"
+    },
+    {
+      "id": "html-details-no-summary",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "html_blocks",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/html-details-no-summary.md",
+      "expectedPath": "corpus/github/expected/html-details-no-summary.html",
+      "differenceIds": [
+        "builders-extensions/details-collapsible",
+        "html-document/html-details-summary"
+      ],
+      "description": "<details> block without an explicit <summary> element.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "bcb21bbca6dda0a8fcb26d84e1753f8cb7045ba339f11357dbee0573944c8553",
+      "expectedSha256": "d15ada9c4062ecd4c49ae7b6828bccf69c4f90f9907be506e8c023ab402c49f0"
+    },
+    {
+      "id": "html-details-open-attribute",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "html_blocks",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/html-details-open-attribute.md",
+      "expectedPath": "corpus/github/expected/html-details-open-attribute.html",
+      "differenceIds": [
+        "builders-extensions/details-collapsible",
+        "html-document/html-details-summary"
+      ],
+      "description": "<details open> with <summary> and Markdown body content.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "ae69ba26fd42c788aa9bcb68a587175b5a7d6099867019ff56143ad3b6729d2e",
+      "expectedSha256": "ca981e6fe56f18b3cf7503d3df9a70886676a30f6cc42202236b6d1a2c1e5d72"
+    },
+    {
+      "id": "html-img-control-and-bidi-attrs",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "html_blocks",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/html-img-control-and-bidi-attrs.md",
+      "expectedPath": "corpus/github/expected/html-img-control-and-bidi-attrs.html",
+      "differenceIds": [
+        "html-document/html-attribute-sanitiser"
+      ],
+      "description": "Entity-encoded javascript: href neutralization and control/bidi characters in alt and title attributes.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "ab6621ca771adb1cfb8a52170ddc1ea156a3ca8cd4f128c62056d60ae73b3711",
+      "expectedSha256": "c82ac14dfc969f143343d6e6ed83d10b7384b50ff6b63ac5de7bb4d5b2aeb783"
+    },
+    {
+      "id": "html-deep-fragment-cap",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "html_blocks",
+      "targetCard": "engine-html-core-model",
+      "inputPath": "corpus/github/inputs/html-deep-fragment-cap.md",
+      "expectedPath": "corpus/github/expected/html-deep-fragment-cap.html",
+      "differenceIds": [
+        "html-document/html-cost-bounds"
+      ],
+      "description": "Deeply nested HTML block containers stay linear and bounded.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "17422ae3a40918095d44aa4df2657eb258a22f8d1857c9cf1fea20cddd3c8772",
+      "expectedSha256": "17422ae3a40918095d44aa4df2657eb258a22f8d1857c9cf1fea20cddd3c8772"
+    },
+    {
+      "id": "mailto-links-live",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "comment_and_links",
+      "targetCard": "engine-url-policies",
+      "inputPath": "corpus/github/inputs/mailto-links-live.md",
+      "expectedPath": "corpus/github/expected/mailto-links-live.html",
+      "differenceIds": [],
+      "description": "Email autolinks and explicit mailto: links emit live <a href=\"mailto:...\"> anchors.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "980ae3e83c10bc852fe2632c3cb5814fdef4215cbce22d7c18ecd50a55a0e2f3",
+      "expectedSha256": "cb28d0c24d44ed61e974a1f362e3151db28e4bd7d6d3626347639c782225f9b5"
+    },
+    {
+      "id": "comment-soft-break-br",
+      "mode": "gfm",
+      "authority": "github",
+      "section": "comment_and_links",
+      "targetCard": "engine-github-inline-rules",
+      "inputPath": "corpus/github/inputs/comment-soft-break-br.md",
+      "expectedPath": "corpus/github/expected/comment-soft-break-br.html",
+      "differenceIds": [
+        "surfaces/pr-description-and-comments"
+      ],
+      "description": "In GitHub gfm comment mode, a soft newline inside a paragraph renders as <br>.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "b00a953ec24099a68db5be4073214465607ba79fb9b8c34278dbf0deb27ff5f9",
+      "expectedSha256": "a5cf790d705e375b9450b4c2ed869bb3ec15b59585f8f6aa4edae251394addaf"
+    },
+    {
+      "id": "comment-headings-no-anchors",
+      "mode": "gfm",
+      "authority": "github",
+      "section": "comment_and_links",
+      "targetCard": "engine-github-preset-emoji",
+      "inputPath": "corpus/github/inputs/comment-headings-no-anchors.md",
+      "expectedPath": "corpus/github/expected/comment-headings-no-anchors.html",
+      "differenceIds": [
+        "surfaces/pr-description-and-comments"
+      ],
+      "description": "In GitHub gfm comment mode, headings render without permalink anchor elements.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "7926391a76a38b178e4add2ea4a56b051ecdd86acbf00fef0959a0cc944f2ed1",
+      "expectedSha256": "b40fbc867cc8823121ec8c857a012edaf6c9106f7d988cea1dd6453bf1c74ac9"
+    },
+    {
+      "id": "comment-extensions-alerts-math-details-kbd",
+      "mode": "gfm",
+      "authority": "github",
+      "section": "comment_and_links",
+      "targetCard": "engine-github-preset-emoji",
+      "inputPath": "corpus/github/inputs/comment-extensions-alerts-math-details-kbd.md",
+      "expectedPath": "corpus/github/expected/comment-extensions-alerts-math-details-kbd.html",
+      "differenceIds": [
+        "surfaces/pr-description-and-comments"
+      ],
+      "description": "In GitHub gfm comment mode, alerts, math, <details>, <kbd>, and <br> all render.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "40f8764964a4892e9868dd30cd0d73cac2f58fcd5f24152944d59fa55cd8eccc",
+      "expectedSha256": "3ff6e7f4ee46c961826c9167a8ab62dae669f79110682141e562f063b0f0c639"
+    },
+    {
+      "id": "comment-frontmatter-not-stripped",
+      "mode": "gfm",
+      "authority": "github",
+      "section": "comment_and_links",
+      "targetCard": "engine-github-preset-emoji",
+      "inputPath": "corpus/github/inputs/comment-frontmatter-not-stripped.md",
+      "expectedPath": "corpus/github/expected/comment-frontmatter-not-stripped.html",
+      "differenceIds": [
+        "surfaces/pr-description-and-comments"
+      ],
+      "description": "In GitHub gfm comment mode, leading YAML delimiters render as thematic break / setext heading rather than hidden frontmatter.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "ac65752b8e563bb57162a2a880aafc8a9d29506ef05ad37a0c1873e2783b341a",
+      "expectedSha256": "87f96958dd49ee22fbe80c56ef4c5537242c0755b22d3dddaeb9595e37a56d14"
+    },
+    {
+      "id": "comment-inline-html-a-href",
+      "mode": "gfm",
+      "authority": "github",
+      "section": "comment_and_links",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/comment-inline-html-a-href.md",
+      "expectedPath": "corpus/github/expected/comment-inline-html-a-href.html",
+      "differenceIds": [
+        "surfaces/pr-description-and-comments"
+      ],
+      "description": "Inline <a href> inside a pull-request comment paragraph renders as a live hyperlink.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "15621e708b12e5b461078b13fac17fd588b37a33fe7a380782d94dcf5eeef131",
+      "expectedSha256": "3b23c21777a817200056bf3045712ce9761cf9808651f7f7859fd398a42e189e"
+    },
+    {
+      "id": "look-task-checkbox-sizing",
+      "mode": "markdown",
+      "authority": "preview",
+      "previewDecision": "Task checkbox size, border, check colour, and base-font scaling come from MarkdownListMetrics.",
+      "section": "look_rtl",
+      "targetCard": "engine-flutter-render-options-theme",
+      "inputPath": "corpus/github/inputs/look-task-checkbox-sizing.md",
+      "expectedPath": "corpus/github/expected/look-task-checkbox-sizing.html",
+      "differenceIds": [
+        "builders-extensions/task-list-checkboxes",
+        "widgets/base-font-scale"
+      ],
+      "description": "GFM task list checkboxes for theme metric scaling and HTML parity.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "7168596085b398bc80bf5307a8f18c6d8e43c5faf6e14ba44b6a38d97ea1e9a7",
+      "expectedSha256": "f9acf687f579cadeef558e6fef0ccd455f93143963531e71b2261d0a9147cf21"
+    },
+    {
+      "id": "look-list-marker-alignment",
+      "mode": "markdown",
+      "authority": "preview",
+      "previewDecision": "List marker widths derive from start number plus item count and align end-directionally.",
+      "section": "look_rtl",
+      "targetCard": "engine-flutter-render-options-theme",
+      "inputPath": "corpus/github/inputs/look-list-marker-alignment.md",
+      "expectedPath": "corpus/github/expected/look-list-marker-alignment.html",
+      "differenceIds": [
+        "builders-extensions/list-markers",
+        "surfaces/preview-zoom"
+      ],
+      "description": "Multi-digit ordered list markers and nested bullet lists.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "8f121c4ae0318fd8bb591945eaf26f3c104e8e88ed724713456708c751eebab9",
+      "expectedSha256": "6e627b982d698286565d6f0f12396a6f10970fa40ebdb16070e554d4562dd365"
+    },
+    {
+      "id": "heading-weight",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "look_rtl",
+      "targetCard": "engine-flutter-render-options-theme",
+      "inputPath": "corpus/github/inputs/heading-weight.md",
+      "expectedPath": "corpus/github/expected/heading-weight.html",
+      "differenceIds": [
+        "builders-extensions/heading-rendering",
+        "widgets/base-font-scale"
+      ],
+      "description": "Heading levels H1-H6 rendered with GitHub semibold (weight 600) typography and user-content- slugs.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "2fb1ee0bf24d1cbb1115fcfee05cb00d04ac579a9a81dd14018c16bd6756d4d5",
+      "expectedSha256": "00f881f2d990be5eb26151512926d5dc80b1cc749230989a8b4c3874a56289bc"
+    },
+    {
+      "id": "look-inline-code-run-colour",
+      "mode": "markdown",
+      "authority": "preview",
+      "previewDecision": "Inline code foreground in muted headings, quotes, and footnotes is governed by theme tokens.",
+      "section": "look_rtl",
+      "targetCard": "engine-flutter-render-options-theme",
+      "inputPath": "corpus/github/inputs/look-inline-code-run-colour.md",
+      "expectedPath": "corpus/github/expected/look-inline-code-run-colour.html",
+      "differenceIds": [
+        "builders-extensions/inline-code"
+      ],
+      "description": "Inline code spans inside H6 headings, blockquotes, and footnotes.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "c938649694daffa5bc7a71288c83021562c3293c48d5ee0ce38980692b390625",
+      "expectedSha256": "a97a8257b9d9e0e0108ffd8adfcc13766f24dd6eb0e89824814ee23acbd92bb4"
+    },
+    {
+      "id": "look-footnote-section-muted-gutter",
+      "mode": "markdown",
+      "authority": "preview",
+      "previewDecision": "Footnote section note colour and ordinal gutter width come from theme metrics and footnoteSectionBuilder.",
+      "section": "look_rtl",
+      "targetCard": "engine-flutter-render-options-theme",
+      "inputPath": "corpus/github/inputs/look-footnote-section-muted-gutter.md",
+      "expectedPath": "corpus/github/expected/look-footnote-section-muted-gutter.html",
+      "differenceIds": [
+        "builders-extensions/footnote-section"
+      ],
+      "description": "Footnote section with multiple notes and repeated back-references.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "fc24d5fbb7fdb29795d049b352ab9d9ac4e03e07c795502e70a70bbc5ce5ab9e",
+      "expectedSha256": "899f106232554c09ea6e6cd482b44d27af1524c66011f182f4b0055c10ddd88d"
+    },
+    {
+      "id": "rtl-blockquote-bar",
+      "mode": "markdown",
+      "authority": "preview",
+      "previewDecision": "Blockquote accent bar and padding use directional geometry in RTL.",
+      "section": "look_rtl",
+      "targetCard": "engine-flutter-render-options-theme",
+      "inputPath": "corpus/github/inputs/rtl-blockquote-bar.md",
+      "expectedPath": "corpus/github/expected/rtl-blockquote-bar.html",
+      "differenceIds": [
+        "builders-extensions/rtl-directional-layout"
+      ],
+      "description": "Right-to-left blockquote for directional border mirroring.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "ddadb88aaea02ff3fa048f62f4ab21ba9168f426b3478fc4e56b106063947d6d",
+      "expectedSha256": "c75b051144fef5056bca66c9782727a435e2bd002295c8120a07b23e73f66d9f"
+    },
+    {
+      "id": "rtl-alert-bar-and-corners",
+      "mode": "markdown",
+      "authority": "preview",
+      "previewDecision": "Alert border and end-side corner radii mirror directionally in RTL.",
+      "section": "look_rtl",
+      "targetCard": "engine-flutter-render-options-theme",
+      "inputPath": "corpus/github/inputs/rtl-alert-bar-and-corners.md",
+      "expectedPath": "corpus/github/expected/rtl-alert-bar-and-corners.html",
+      "differenceIds": [
+        "builders-extensions/rtl-directional-layout"
+      ],
+      "description": "Right-to-left GitHub alert callout for directional border and corner radii.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "a130cc22849f8d106750fd15cfcc9721f8565c840976b5525e2190186df96ded",
+      "expectedSha256": "e45d9ab6e8816cdc3bc2bde108c67f8d219036a978e3f91eff1fe0ce1f2129b1"
+    },
+    {
+      "id": "rtl-definition-list-indent",
+      "mode": "markdown",
+      "authority": "preview",
+      "previewDecision": "Definition list indent and leading bar use directional insets in RTL.",
+      "section": "look_rtl",
+      "targetCard": "engine-flutter-render-options-theme",
+      "inputPath": "corpus/github/inputs/rtl-definition-list-indent.md",
+      "expectedPath": "corpus/github/expected/rtl-definition-list-indent.html",
+      "differenceIds": [
+        "builders-extensions/definition-list-rendering"
+      ],
+      "description": "Right-to-left definition list term and indented definition.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "14aa529e812258aafecaffd1f6cfbb25e4e2cdd8020af2d0c29ede58481a0616",
+      "expectedSha256": "6b2732e9b8047a8bcdac5138cfe523e58b1cf17954c15284fc9beceb107ee109"
+    },
+    {
+      "id": "rtl-footnote-backlink-gap",
+      "mode": "markdown",
+      "authority": "preview",
+      "previewDecision": "Footnote back-link spacing uses EdgeInsetsDirectional.only(start: ...) in RTL.",
+      "section": "look_rtl",
+      "targetCard": "engine-flutter-render-options-theme",
+      "inputPath": "corpus/github/inputs/rtl-footnote-backlink-gap.md",
+      "expectedPath": "corpus/github/expected/rtl-footnote-backlink-gap.html",
+      "differenceIds": [
+        "builders-extensions/footnote-section"
+      ],
+      "description": "Right-to-left footnote note and inline back-reference arrow.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "82e467742915924fbfe45de393859dc42d6f3b966b435504bd5eec5ed1033bdf",
+      "expectedSha256": "ed5c4b53a1096548f821964ad6b9835e1dcab64f8a5c505f2bf7037106e0664c"
+    },
+    {
+      "id": "rtl-unaligned-table-cells",
+      "mode": "markdown",
+      "authority": "preview",
+      "previewDecision": "Unaligned table cells default to TextAlign.start so RTL tables align to the right edge.",
+      "section": "look_rtl",
+      "targetCard": "engine-flutter-render-options-theme",
+      "inputPath": "corpus/github/inputs/rtl-unaligned-table-cells.md",
+      "expectedPath": "corpus/github/expected/rtl-unaligned-table-cells.html",
+      "differenceIds": [
+        "builders-extensions/rtl-directional-layout"
+      ],
+      "description": "Right-to-left GFM pipe table with unaligned columns.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "1a8783b4834daa61083726cc8b751fa0c206da8dc2ed1cc60c3c824e95136642",
+      "expectedSha256": "313f4fa1ca1402201c003d629b3e2af308e073e56a16ece6ce3d184fcbd366a5"
+    },
+    {
+      "id": "copy-soft-break-as-space",
+      "mode": "markdown",
+      "authority": "preview",
+      "previewDecision": "MarkdownTextStyle.rendered copies soft line breaks as spaces matching browser innerText.",
+      "section": "copy",
+      "targetCard": "engine-text-and-lines",
+      "inputPath": "corpus/github/inputs/copy-soft-break-as-space.md",
+      "expectedPath": "corpus/github/expected/copy-soft-break-as-space.html",
+      "differenceIds": [
+        "images-links/soft-line-breaks",
+        "widgets/virtual-selection-copy",
+        "surfaces/preview-select-all-copy"
+      ],
+      "description": "Soft-wrapped paragraph lines for rendered innerText copy vs source newline plain text.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "e88cf295a54ef96c114697bbc3f7221119794f9bbc7f7ab6b9bed5ebf7c8b34a",
+      "expectedSha256": "219df0dd66ce057988d63b94ed80fc05acdf1ef0292ba39e7b4a9fb4f35c0d25"
+    },
+    {
+      "id": "copy-alert-title-and-list-markers",
+      "mode": "markdown",
+      "authority": "preview",
+      "previewDecision": "Browser innerText includes DOM alert titles (<p>) and omits CSS ::marker bullets and <input> checkboxes.",
+      "section": "copy",
+      "targetCard": "engine-text-and-lines",
+      "inputPath": "corpus/github/inputs/copy-alert-title-and-list-markers.md",
+      "expectedPath": "corpus/github/expected/copy-alert-title-and-list-markers.html",
+      "differenceIds": [
+        "widgets/block-copy-text"
+      ],
+      "description": "Alert title DOM text and list marker / checkbox exclusion under GitHub innerText copy rules.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "e70a6c580792e05ef6766ffd64942e3cd4d42dfba9d31ee8f1f2e485a837a052",
+      "expectedSha256": "dbda84cf4d735bcf749892ce2ca445b47fef599b24acd531b33a8ac400415f65"
+    },
+    {
+      "id": "copy-frontmatter-and-footnote-backlinks",
+      "mode": "markdown",
+      "authority": "preview",
+      "previewDecision": "Rendered copy includes visible frontmatter and footnote back-link arrows while matching Select All and drag copy.",
+      "section": "copy",
+      "targetCard": "engine-text-and-lines",
+      "inputPath": "corpus/github/inputs/copy-frontmatter-and-footnote-backlinks.md",
+      "expectedPath": "corpus/github/expected/copy-frontmatter-and-footnote-backlinks.html",
+      "differenceIds": [
+        "builders-extensions/footnote-copy-text-walk"
+      ],
+      "description": "Frontmatter, inline <q>, and footnote back-reference arrows in rendered text extraction.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "968f560e6a3e4c547440e67b332c631db8797638788e4848fec50af33573984c",
+      "expectedSha256": "83df90d1ad1f2f6fe3a7561e95f10178fd658e8b33c882545063e8d60f32e15b"
+    },
+    {
+      "id": "copy-keyboard-extend-unbuilt",
+      "mode": "markdown",
+      "authority": "preview",
+      "previewDecision": "Keyboard selection extension across virtualized slivers preserves full-document selection.",
+      "section": "copy",
+      "targetCard": "engine-flutter-find-copy",
+      "inputPath": "corpus/github/inputs/copy-keyboard-extend-unbuilt.md",
+      "expectedPath": "corpus/github/expected/copy-keyboard-extend-unbuilt.html",
+      "differenceIds": [
+        "widgets/virtual-selection-copy"
+      ],
+      "description": "Multi-section document for selection extension across off-screen blocks.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "7f4f1fa4f882f7ca7d60d4f2a6a0c6c3cca5022785a9eb17883dedce3593b3c8",
+      "expectedSha256": "64ad8613b43c6b65f9c8e92adbfedc69e45939b416b824b08734248cbef3e35e"
+    },
+    {
+      "id": "nav-anchor-case-sensitivity",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "navigation_outline",
+      "targetCard": "engine-flutter-navigation",
+      "inputPath": "corpus/github/inputs/nav-anchor-case-sensitivity.md",
+      "expectedPath": "corpus/github/expected/nav-anchor-case-sensitivity.html",
+      "differenceIds": [
+        "builders-extensions/anchor-registry",
+        "widgets/controller-outline-nav"
+      ],
+      "description": "Distinct-case <a id=\"Setup\"> and <a id=\"setup\"> anchors on GitHub.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "da1d6962324cd1df7352905be0b4e41b0c2a279680b447645fa288dc8d21312c",
+      "expectedSha256": "754c3cd3f3867b7badfa6a94a261c265218ac194643f975eddc96da0b77f605d"
+    },
+    {
+      "id": "nav-footnote-anchor-namespace",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "navigation_outline",
+      "targetCard": "engine-flutter-navigation",
+      "inputPath": "corpus/github/inputs/nav-footnote-anchor-namespace.md",
+      "expectedPath": "corpus/github/expected/nav-footnote-anchor-namespace.html",
+      "differenceIds": [
+        "widgets/footnote-own-links"
+      ],
+      "description": "Heading '# fn-1' and author '<a id=\"fn-2\">' alongside footnote citations [^1] and [^2].",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "e1f54a003f63cf11bfc5c5660fca65282465a65e2adbf435ef88032e51195bdc",
+      "expectedSha256": "a59649a4be4b4ddbf8fbf200a174cdc302ccca09974713a13be81ca4e0d64e96"
+    },
+    {
+      "id": "nav-jump-to-place-fraction",
+      "mode": "markdown",
+      "authority": "preview",
+      "previewDecision": "jumpToPlace honours offsetFraction on mounted blocks, converges over frames for unmounted blocks, and supports initialPlace.",
+      "section": "navigation_outline",
+      "targetCard": "engine-flutter-navigation",
+      "inputPath": "corpus/github/inputs/nav-jump-to-place-fraction.md",
+      "expectedPath": "corpus/github/expected/nav-jump-to-place-fraction.html",
+      "differenceIds": [
+        "widgets/reading-place",
+        "surfaces/preview-place-kept",
+        "surfaces/navigate-back-into-preview",
+        "surfaces/opportunity-line-anchored-scroll-sync"
+      ],
+      "description": "Multi-line block and distant section for fractional place restoration and line-anchored sync.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "ae449a19df6ec3d2b1eca51551659ed5bb8a07f551f059a852a7c9f92913b00f",
+      "expectedSha256": "f243ed0d55fcc318c9d2610555ac2b01f43716f042095ad22a4f733e27b07e11"
+    },
+    {
+      "id": "nav-details-closed-anchor-reveal",
+      "mode": "markdown",
+      "authority": "preview",
+      "previewDecision": "scrollToAnchor(..., revealCollapsed: true) opens ancestor <details> disclosures per HTML fragment navigation.",
+      "section": "navigation_outline",
+      "targetCard": "engine-flutter-navigation",
+      "inputPath": "corpus/github/inputs/nav-details-closed-anchor-reveal.md",
+      "expectedPath": "corpus/github/expected/nav-details-closed-anchor-reveal.html",
+      "differenceIds": [
+        "widgets/anchor-scroll-reveal"
+      ],
+      "description": "Fragment link targeting a heading inside a collapsed <details> disclosure.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "ea8fdd7e853ee13edd192071b3fdf27fb26018a14a43f8aa99ddb50841ad3ee9",
+      "expectedSha256": "cdc41969c96f00915f9d038da8e42471eb4fb4bfe5de9134c67ab1f39ee9a58a"
+    },
+    {
+      "id": "outline-nested-headings-quotes-lists",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "navigation_outline",
+      "targetCard": "engine-github-slugs-footnotes",
+      "inputPath": "corpus/github/inputs/outline-nested-headings-quotes-lists.md",
+      "expectedPath": "corpus/github/expected/outline-nested-headings-quotes-lists.html",
+      "differenceIds": [
+        "images-links/outline-item-model",
+        "html-document/outline-extraction",
+        "widgets/controller-outline-nav"
+      ],
+      "description": "Headings nested inside blockquotes, list items, and alerts receive anchors on GitHub.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "a5ceb5eac673f88e58ce43dc63799e49d8d12b87609aee33458a757d3250e694",
+      "expectedSha256": "301734081889ee73904ff2e59769e8d4055ad801c904e8e3d083185fdff0e58d"
+    },
+    {
+      "id": "outline-cr-normalisation-lines",
+      "mode": "markdown",
+      "authority": "preview",
+      "previewDecision": "MarkdownDocument.sourceOffsetOf maps normalized offsets back to raw CR/CRLF buffer offsets.",
+      "section": "navigation_outline",
+      "targetCard": "engine-text-and-lines",
+      "inputPath": "corpus/github/inputs/outline-cr-normalisation-lines.md",
+      "expectedPath": "corpus/github/expected/outline-cr-normalisation-lines.html",
+      "differenceIds": [
+        "images-links/outline-item-model"
+      ],
+      "description": "Mixed LF, bare CR, and CRLF line endings preceding a heading.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "3ff7b05fcffb34504b744d4b84d4ad18dc17dd0e1d15802f7f05de1808f0b9f2",
+      "expectedSha256": "50cd401396ed813142c229dc94c90955a7232db4110cad2e4e98e1e0fb901acf"
+    },
+    {
+      "id": "frontmatter-nested-yaml",
+      "mode": "markdown",
+      "authority": "github",
+      "section": "navigation_outline",
+      "targetCard": "engine-flutter-block-builders",
+      "inputPath": "corpus/github/inputs/frontmatter-nested-yaml.md",
+      "expectedPath": "corpus/github/expected/frontmatter-nested-yaml.html",
+      "differenceIds": [
+        "html-document/frontmatter"
+      ],
+      "description": "Leading YAML frontmatter with nested mapping and block scalar stripped from HTML body.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "eca7eae1939cee988e14feaa0af3090ebf2148d080081c7c74fddb7c6e5c9d5e",
+      "expectedSha256": "aeffc3b37ea6cce7bb3ca8d66f39ba124a548c233f714a09728f10609f0b5be8"
+    },
+    {
+      "id": "perf-keystroke-suffix-identity",
+      "mode": "markdown",
+      "authority": "preview",
+      "previewDecision": "shiftSpan preserves contentIdentity and reconcileBlockIds stabilizes blockIds across full parses.",
+      "section": "keystroke_cost",
+      "targetCard": "engine-block-identity",
+      "inputPath": "corpus/github/inputs/perf-keystroke-suffix-identity.md",
+      "expectedPath": "corpus/github/expected/perf-keystroke-suffix-identity.html",
+      "differenceIds": [
+        "widgets/incremental-blocks",
+        "widgets/code-block-builder-hook",
+        "images-links/image-keystroke-stability",
+        "surfaces/live-preview-from-buffer"
+      ],
+      "description": "Lead paragraph followed by fenced code and image blocks for suffix identity reuse.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "192e6308976a77f0bf667b9b7ceefc7d267766dc264305d1dee1c6c673d6b63e",
+      "expectedSha256": "cdc0d4fb2e269f9237c54dd1fb2d2c02c851396a78f42321d2b90eccea41927b"
+    },
+    {
+      "id": "perf-virtualization-and-selection-containers",
+      "mode": "markdown",
+      "authority": "preview",
+      "previewDecision": "Per-block SelectionContainer boundaries, opt-in virtualizeContainerItems, and followStreamEnd.",
+      "section": "keystroke_cost",
+      "targetCard": "engine-flutter-block-reuse",
+      "inputPath": "corpus/github/inputs/perf-virtualization-and-selection-containers.md",
+      "expectedPath": "corpus/github/expected/perf-virtualization-and-selection-containers.html",
+      "differenceIds": [
+        "widgets/per-block-selection-container",
+        "widgets/block-column",
+        "widgets/block-sliver-virtualization",
+        "widgets/chrome-caching",
+        "surfaces/long-document-virtualization"
+      ],
+      "description": "List and aligned HTML container blocks for per-block selection and item virtualization.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "7dbf361535075694ff460b15efa7c141867c650c582eff5457a3fcf44b4dcea7",
+      "expectedSha256": "4c0611f62d883189fcf6f22264e2502009469f2330d013fcc5c8cb779ebfeb1f"
+    },
+    {
+      "id": "perf-heading-semantics-platform",
+      "mode": "markdown",
+      "authority": "preview",
+      "previewDecision": "MarkdownRenderOptions.headingSemantics controls Semantics(header: true) emission per platform.",
+      "section": "keystroke_cost",
+      "targetCard": "engine-flutter-render-options-theme",
+      "inputPath": "corpus/github/inputs/perf-heading-semantics-platform.md",
+      "expectedPath": "corpus/github/expected/perf-heading-semantics-platform.html",
+      "differenceIds": [
+        "builders-extensions/heading-semantics",
+        "widgets/block-semantics"
+      ],
+      "description": "Top-level heading and list-item heading for configurable header semantics.",
+      "capturedAt": "2026-11-28",
+      "inputSha256": "fc7fc14abc3d8b2adda95fa137c888985db0077b200be67b350b0dfb6e0e97c5",
+      "expectedSha256": "1568b373fce67d005752479cc5f99c63e87147793209aaf9b1564aa3b588bf5c"
+    }
+  ]
+}

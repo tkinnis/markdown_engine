@@ -25,7 +25,7 @@ flowchart LR
 | `studio/lib/studio_outline_panel.dart` | Implements `StudioOutlinePanel`, following `MarkdownController.readingPlaceNotifier` without scroll-frame rebuilds and jumping to headings via `controller.scrollToAnchor`. |
 | `studio/lib/studio_builders.dart` | Supplies `buildStudioDelegates` (built-in math and Mermaid rendering plus syntax-highlighted code blocks) and memoized `auditDocumentLinks` metrics. |
 | `studio/lib/studio_inspector.dart` | Implements `StudioInspectorPane` with tabs for an expandable AST and `SourceSpan` tree, memoized `toHtml()`, and memoized `toPlainText()` with copy actions. |
-| `studio/lib/profile_benchmark_main.dart` | Headless macOS `--profile` `FrameTiming` benchmark measuring 500-section scrolling and 60Hz streaming via `tool/run_macos_profile_benchmark.dart`. |
+| `studio/lib/profile_benchmark_main.dart` | Headless macOS `--profile` `FrameTiming` benchmark measuring 500-section scrolling, 60Hz streaming, and 30-edit top-of-document keystroke rebuilds via `tool/run_macos_profile_benchmark.dart`. |
 
 ![markdown_engine Studio multi-pane workbench in Light mode](images/studio_workbench_light.png)
 
@@ -84,14 +84,16 @@ flutter pub get
 Use the CLI scripts under `tool/` to check CommonMark/GFM parity, `REFERENCE.md` hashes, lockstep versions, and native AOT performance:
 
 ```bash
-# Verify CommonMark 0.31.2 and GFM 0.29.0.gfm.13 parity (add --verbose to inspect diffs)
+# Verify CommonMark 0.31.2, GFM 0.29.0.gfm.13, and GitHub corpus parity
 dart run tool/verify_spec.dart --strict
+dart run tool/verify_spec.dart --github
 
-# Verify vendored corpus/spec/ SHA-256 hashes against REFERENCE.md
+# Verify vendored corpus/spec/ and corpus/github/ SHA-256 hashes against REFERENCE.md
 dart run tool/sync_reference.dart --verify
 
-# Verify lockstep package versions across pubspecs and changelogs
+# Verify lockstep package versions and non-breaking public API compatibility
 dart run tool/check_versions.dart
+dart run tool/check_api_diff.dart
 
 # Run native AOT benchmarks (add --json for machine-readable output)
 dart run tool/benchmark_suite.dart --check-regressions
