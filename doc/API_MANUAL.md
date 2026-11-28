@@ -115,7 +115,7 @@ Pure-Dart **CommonMark** and *GFM* with `code`, ~~old~~, and ==highlight==.
 | `maxNestingDepth` | `int` (getter) | `64` | Optional override merged into `effectiveBudgets.maxNestingDepth`. |
 | `budgets` | `MarkdownBudgets` | `const MarkdownBudgets()` | Full resource and complexity limit bundle (`effectiveBudgets` merges top-level overrides). |
 | `urlPolicy` | `MarkdownUrlPolicy` | `const MarkdownUrlPolicy.strict()` | Scheme and host validation policy applied to links (and images when `imageUrlPolicy` is `null`) when `sanitizeUrls` is `true` (`.commonMark()` and `.gfm()` default to `const MarkdownUrlPolicy()`). |
-| `imageUrlPolicy` | `MarkdownUrlPolicy?` | `null` | Optional image-specific validation policy applied across inline/reference/HTML images, `<picture>` sources, `remoteImageAddresses`, and `HtmlRenderer`; falls back to `urlPolicy` via `effectiveImageUrlPolicy` when `null`. |
+| `imageUrlPolicy` | `MarkdownUrlPolicy?` | `null` | Optional image-specific validation policy applied across inline/reference/HTML images, `<picture>` `<img src>` and per-candidate `<source srcset>` entries, `remoteImageAddresses`, and `HtmlRenderer`; falls back to `urlPolicy` via `effectiveImageUrlPolicy` when `null`. |
 
 ---
 
@@ -138,7 +138,7 @@ Configure deterministic limits on untrusted Markdown inputs via `MarkdownBudgets
 
 ### `MarkdownUrlPolicy` & `isRemoteImageAddress`
 
-`MarkdownUrlPolicy` validates URI destinations after stripping control, Unicode whitespace, and zero-width characters to neutralize obfuscated schemes, backslashes (`/\`, `\/`, `\\`), and authority userinfo. Use `MarkdownOptions.imageUrlPolicy` when image sources require distinct scheme, `data:`, or local Windows drive-letter rules from hyperlinks, and use `isRemoteImageAddress` to classify whether an image destination targets a remote or external URI.
+`MarkdownUrlPolicy` and `isRemoteImageAddress` share one destination normaliser that strips ASCII/Unicode control, whitespace, and zero-width characters and unwraps optional outer `<...>` angle brackets before evaluating schemes, backslashes (`/\`, `\/`, `\\`), and authority userinfo. Use `MarkdownOptions.imageUrlPolicy` when image sources (including per-candidate `<picture>` `<source srcset>` entries) require distinct scheme, `data:`, or local Windows drive-letter rules from hyperlinks, and use `isRemoteImageAddress` to classify whether an image destination targets a remote or external URI.
 
 | Member | Type / Signature | Default & Behavior |
 | :--- | :--- | :--- |
@@ -152,10 +152,10 @@ Configure deterministic limits on untrusted Markdown inputs via `MarkdownBudgets
 | `allowSafeImageDataUrls` | `bool` | `false` — allows base64 `data:image/(png|jpeg|jpg|gif|webp)` URIs while keeping SVG and HTML `data:` URIs blocked. |
 | `allowProtocolRelative` | `bool` | `false` — controls whether protocol-relative and UNC authority URLs (`//host/path`, `\\server\share`) are accepted. |
 | `allowUserInfo` | `bool` | `false` — controls whether authority userinfo (`user:pass@host`) is accepted. |
-| `allowDriveLetterPaths` | `bool` | `false` — controls whether Windows drive-letter paths (`C:/...` and `C:\...`) are accepted. |
-| `isAllowed` | `bool isAllowed(String url)` | Returns `true` if `url` satisfies the policy. |
+| `allowDriveLetterPaths` | `bool` | `false` — preserves standard scheme/backslash evaluation when `false`, and when `true` admits local Windows drive-letter paths (`[A-Za-z]:/` and `[A-Za-z]:\` with a single separator, excluding `x://host` and `c:/\host` authority URIs). |
+| `isAllowed` | `bool isAllowed(String url)` | Returns `true` if `url` satisfies the policy after stripping control/whitespace characters and unwrapping outer `<...>` brackets. |
 | `sanitize` | `String sanitize(String url, {String fallback = ''})` | Returns `url` if allowed, otherwise returns `fallback`. |
-| `isRemoteImageAddress` | `bool isRemoteImageAddress(String address)` | Top-level predicate returning `true` for external non-`data:` URI schemes (`http:`, `https:`, `ftp:`, `smb:`, `file:`, etc.) and authority prefixes (`//`, `\\`, `/\`, `\/`), and `false` for `data:`, `#fragment`, relative paths, and Windows drive-letter paths (`C:/...`, `C:\...`). |
+| `isRemoteImageAddress` | `bool isRemoteImageAddress(String address)` | Top-level predicate returning `true` for external non-`data:` URI schemes (`http:`, `https:`, `ftp:`, `smb:`, `file:`, single-letter authority URIs such as `x://host`, etc.) and authority prefixes (`//`, `\\`, `/\`, `\/`), and `false` for `data:`, `#fragment`, relative paths, and local Windows drive-letter paths (`[A-Za-z]:/` and `[A-Za-z]:\` with a single separator). |
 
 ```dart
 import 'package:markdown_engine/markdown_engine.dart';

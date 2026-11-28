@@ -792,7 +792,20 @@ void collectRemoteImagesInto(
           walkInlines(n.children);
         case PictureInlineNode():
           addUrl(n.lightSource);
-          addUrl(n.darkSource);
+          if (n.darkSource.isNotEmpty &&
+              (options == null ||
+                  !options.sanitizeUrls ||
+                  isAllowedSrcset(
+                    n.darkSource,
+                    options.effectiveImageUrlPolicy,
+                  ))) {
+            final List<SrcsetCandidate> candidates = parseSrcsetCandidates(
+              n.darkSource,
+            );
+            for (int c = 0; c < candidates.length; c++) {
+              addUrl(candidates[c].url);
+            }
+          }
         case LinkNode():
           walkInlines(n.children);
         case EmphasisNode():

@@ -1091,6 +1091,13 @@ final class _InlineResolver {
     return options.effectiveImageUrlPolicy.sanitize(url);
   }
 
+  String _sanitizeSrcset(String srcset) {
+    if (!options.sanitizeUrls) {
+      return srcset;
+    }
+    return sanitizeSrcset(srcset, options.effectiveImageUrlPolicy);
+  }
+
   LinkNode _makeLinkNode({
     required String rawDestination,
     String? title,
@@ -2020,7 +2027,7 @@ final class _InlineScanner {
         : decodeHtmlEntities(altMatch.group(1)!);
     return PictureInlineNode(
       lightSource: resolver._sanitizeDestination(rawLight),
-      darkSource: resolver._sanitizeDestination(rawDark),
+      darkSource: resolver._sanitizeSrcset(rawDark),
       alt: alt,
       span: span,
     );

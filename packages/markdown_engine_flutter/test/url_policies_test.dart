@@ -37,9 +37,9 @@ String _encodeHtmlAttr(String value) {
 void main() {
   const MarkdownEngine engine = MarkdownEngine();
 
-  group('Unified remote-image rule', () {
-    test('collector and delegate agree across schemes and Windows forms', () {
-      // Mutation: restore a separate remote-image predicate in ast_walkers.dart or delegates.dart, or treat C:/ / C:\ as remote schemes.
+  group('Unified remote-image rule & shared normaliser', () {
+    test('collector, delegate, and policy agree across URL forms', () {
+      // Mutation: restore a separate remote-image predicate or normaliser in ast_walkers.dart, security.dart, or delegates.dart, or misclassify C:/, C:\, or x://host.
       const List<_RemoteCase> rows = <_RemoteCase>[
         _RemoteCase('http', 'http://example.com/a.png', expected: true),
         _RemoteCase('https', 'https://example.com/a.png', expected: true),
@@ -71,6 +71,21 @@ void main() {
           'file://server/share/a.png',
           expected: true,
         ),
+        _RemoteCase(
+          '1-letter authority x://host',
+          'x://cdn.example.com/img.png',
+          expected: true,
+        ),
+        _RemoteCase(
+          '1-letter mixed-slash c:/\\host',
+          r'c:/\evil.example.com/img.png',
+          expected: true,
+        ),
+        _RemoteCase(
+          '1-letter backslash x:\\\\host',
+          r'x:\\evil.example.com\img.png',
+          expected: true,
+        ),
         _RemoteCase('mailto', 'mailto:security@example.com', expected: true),
         _RemoteCase('javascript', 'javascript:alert(1)', expected: true),
         _RemoteCase('vbscript', 'vbscript:msgbox(1)', expected: true),
@@ -98,6 +113,17 @@ void main() {
         ),
         _RemoteCase('angle-UNC', r'<\\server\share\a.png>', expected: true),
         _RemoteCase(
+          'angle-proto-rel',
+          '<//cdn.example.com/a.png>',
+          expected: true,
+        ),
+        _RemoteCase(
+          'double-angle-proto-rel',
+          '<<//cdn.example.com/a.png>>',
+          expected: true,
+        ),
+        _RemoteCase('angle-js', '<javascript:alert(1)>', expected: true),
+        _RemoteCase(
           'angle-bracketed https URL',
           '<https://cdn.example.com/a.png>',
           expected: true,
@@ -122,6 +148,11 @@ void main() {
         _RemoteCase('c:/', 'c:/users/alice/a.png', expected: false),
         _RemoteCase(r'D:\', r'D:\Workspace\Docs\a.png', expected: false),
         _RemoteCase(
+          'angle-bracketed C:/ path',
+          '<C:/Workspace/Docs/a.png>',
+          expected: false,
+        ),
+        _RemoteCase(
           'angle-bracketed C:\\ path',
           r'<C:\Workspace\Docs\a.png>',
           expected: false,
@@ -133,21 +164,23 @@ void main() {
         _RemoteCase('backslash-rel', r'\images\a.png', expected: false),
         _RemoteCase('fragment', '#figure-1', expected: false),
         _RemoteCase('empty', '', expected: false),
+        _RemoteCase('empty-angles', '<>', expected: false),
         _RemoteCase('whitespace-only', ' \t\u200B ', expected: false),
       ];
 
       for (final _RemoteCase row in rows) {
         final String addr = row.address;
         final String encoded = _encodeHtmlAttr(addr);
-        final MarkdownDocument doc = engine.parse(
+
+        final MarkdownDocument rawDoc = engine.parse(
           'See <img src="$encoded" alt="x">.',
           options: const MarkdownOptions(sanitizeUrls: false),
         );
-        final ParagraphNode para = doc.blocks.single as ParagraphNode;
-        final ImageNode img = para.children[1] as ImageNode;
-        expect(img.destination, equals(addr), reason: row.label);
+        final ParagraphNode rawPara = rawDoc.blocks.single as ParagraphNode;
+        final ImageNode rawImg = rawPara.children[1] as ImageNode;
+        expect(rawImg.destination, equals(addr), reason: row.label);
 
-        final bool fromCore = doc.remoteImageAddresses.isNotEmpty;
+        final bool fromCore = rawDoc.remoteImageAddresses.isNotEmpty;
         final bool fromUi = MarkdownBuilderDelegates.isRemoteImageUrl(addr);
         final bool fromPredicate = isRemoteImageAddress(addr);
 
@@ -165,6 +198,26 @@ void main() {
           fromPredicate,
           equals(row.expected),
           reason: 'Unexpected verdict on ${row.label}',
+        );
+
+        final MarkdownDocument sanDoc = engine.parse(
+          'See <img src="$encoded" alt="x">.',
+        );
+        final ParagraphNode sanPara = sanDoc.blocks.single as ParagraphNode;
+        final ImageNode sanImg = sanPara.children[1] as ImageNode;
+        final bool sanUi = MarkdownBuilderDelegates.isRemoteImageUrl(
+          sanImg.destination,
+        );
+        final bool sanPred = isRemoteImageAddress(sanImg.destination);
+        expect(
+          sanDoc.remoteImageAddresses.isNotEmpty,
+          equals(sanUi),
+          reason: 'Sanitized delegate mismatch on ${row.label}',
+        );
+        expect(
+          sanDoc.remoteImageAddresses.isNotEmpty,
+          equals(sanPred),
+          reason: 'Sanitized predicate mismatch on ${row.label}',
         );
       }
     });

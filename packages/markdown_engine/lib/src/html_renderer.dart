@@ -583,14 +583,26 @@ final class _HtmlRenderState {
             ? options.effectiveImageUrlPolicy.sanitize(node.lightSource)
             : node.lightSource;
         final String dark = options.sanitizeUrls
-            ? options.effectiveImageUrlPolicy.sanitize(node.darkSource)
+            ? sanitizeSrcset(node.darkSource, options.effectiveImageUrlPolicy)
             : node.darkSource;
+        final List<SrcsetCandidate> darkCandidates = dark.isEmpty
+            ? const <SrcsetCandidate>[]
+            : parseSrcsetCandidates(dark);
         buffer.write('<picture>');
-        if (dark.isNotEmpty) {
-          buffer
-            ..write('<source media="(prefers-color-scheme: dark)" srcset="')
-            ..write(percentEncodeUrl(dark))
-            ..write('">');
+        if (darkCandidates.isNotEmpty) {
+          buffer.write('<source media="(prefers-color-scheme: dark)" srcset="');
+          for (int i = 0; i < darkCandidates.length; i++) {
+            if (i > 0) {
+              buffer.write(', ');
+            }
+            final SrcsetCandidate candidate = darkCandidates[i];
+            buffer.write(percentEncodeUrl(candidate.url));
+            if (candidate.descriptor.isNotEmpty) {
+              buffer.write(' ');
+              writeEscapedHtml(buffer, candidate.descriptor);
+            }
+          }
+          buffer.write('">');
         }
         buffer.write('<img');
         if (light.isNotEmpty) {

@@ -53,7 +53,7 @@ Use `MarkdownView.document(document: preParsed)` to display a pre-parsed `Markdo
 * **Push-Based Streaming Views**: `MarkdownView.streaming` binds directly to `StreamingMarkdownController` without polling timers while freezing settled rich blocks.
 * **Background Isolate Reader**: `MarkdownDocumentReader` parses short edits synchronously and offloads inputs of 4096 or more code units to an isolate with latest-wins coalescing.
 * **Selection & Accessibility**: Integrates with `SelectionArea` and `SelectableRegion`, supports full-document Cmd+A across off-screen slivers, and exposes screen-reader `Semantics`.
-* **Defense-in-Depth Security**: Enforces `MarkdownUrlPolicy` (and optional `MarkdownOptions.imageUrlPolicy`) on links and images, gates external images via `MarkdownImagePolicy`, and shares `isRemoteImageAddress` (`MarkdownBuilderDelegates.isRemoteImageUrl`) with the core AST collector.
+* **Defense-in-Depth Security**: Enforces `MarkdownUrlPolicy` (`delegates.urlPolicy ?? document.options.urlPolicy`) on interactive links and rendered images, gates external images via `MarkdownImagePolicy`, and shares `isRemoteImageAddress` (`MarkdownBuilderDelegates.isRemoteImageUrl`) with the core AST collector.
 * **Rich Native Widgets**: Renders headings with anchor navigation, GFM tables, task lists, GitHub alerts, frontmatter cards, disclosures, figures, definition lists, footnotes, and HTML blocks natively.
 
 ## Rendered Showcase

@@ -77,7 +77,8 @@ final class MarkdownUrlPolicy {
   /// Whether authority userinfo (`user:pass@host`) is allowed.
   final bool allowUserInfo;
 
-  /// Whether Windows drive-letter paths (`C:/...` and `C:\...`) are allowed.
+  /// Whether local Windows drive-letter paths (`C:/...` and `C:\...`, with a
+  /// single separator after `:`) are explicitly admitted.
   final bool allowDriveLetterPaths;
 
   static final RegExp _safeImageDataPattern = RegExp(
@@ -150,6 +151,7 @@ final class MarkdownUrlPolicy {
       } else if (c0 > 0x20 &&
           c0 < 0x7F &&
           c0 != 0x5C &&
+          c0 != 0x3C &&
           allowRelative &&
           allowedHosts == null &&
           !(c0 == 0x2F && rawLen > 1 && url.codeUnitAt(1) == 0x2F)) {
@@ -172,7 +174,7 @@ final class MarkdownUrlPolicy {
 
   @pragma('vm:never-inline')
   bool _isAllowedSlow(String url) {
-    final String cleaned = stripControlAndWhitespaceForUrl(url);
+    final String cleaned = normalizeUrlDestinationForCheck(url);
     final int len = cleaned.length;
     if (len == 0) {
       return allowRelative;
@@ -368,28 +370,30 @@ final class MarkdownUrlPolicy {
 }
 
 /// Normalizes [destination] by stripping control, whitespace, and invisible
-/// zero-width characters and unwrapping optional `<...>` angle brackets.
+/// zero-width characters and unwrapping optional outer `<...>` angle brackets.
 String normalizeUrlDestinationForCheck(String destination) {
-  String working = stripControlAndWhitespaceForUrl(destination);
-  if (working.length >= 2 &&
-      working.codeUnitAt(0) == 0x3C &&
-      working.codeUnitAt(working.length - 1) == 0x3E) {
-    working = stripControlAndWhitespaceForUrl(
-      working.substring(1, working.length - 1),
-    );
+  final String stripped = stripControlAndWhitespaceForUrl(destination);
+  int start = 0;
+  int end = stripped.length;
+  while (end - start >= 2 &&
+      stripped.codeUnitAt(start) == 0x3C &&
+      stripped.codeUnitAt(end - 1) == 0x3E) {
+    start++;
+    end--;
   }
-  return working;
+  return start == 0 ? stripped : stripped.substring(start, end);
 }
 
 /// Returns whether [address] targets a remote or external URI destination
 /// rather than an inline `data:` resource, `#fragment`, relative path, or
-/// Windows drive-letter path (`C:/...` or `C:\...`).
+/// local Windows drive-letter path (`C:/...` or `C:\...` with a single
+/// separator after `:`).
 ///
 /// Unwraps optional `<...>` angle brackets and strips ASCII/Unicode control,
 /// whitespace, and zero-width obfuscation characters before inspecting
 /// authority prefixes (`//`, `\\`, `/\`, `\/`) and RFC 3986 URI schemes
-/// (`http:`, `https:`, `ftp:`, `smb:`, `file:`, and other non-`data:`
-/// schemes).
+/// (`http:`, `https:`, `ftp:`, `smb:`, `file:`, single-letter authority URIs
+/// such as `x://host`, and other non-`data:` schemes).
 bool isRemoteImageAddress(String address) {
   final String normalized = normalizeUrlDestinationForCheck(address);
   if (normalized.isEmpty || normalized.codeUnitAt(0) == 0x23) {
@@ -417,8 +421,17 @@ bool _isDriveLetterPath(String cleaned) {
       cleaned.codeUnitAt(1) != 0x3A) {
     return false;
   }
-  final int slash = cleaned.codeUnitAt(2);
-  return slash == 0x2F || slash == 0x5C;
+  final int sep = cleaned.codeUnitAt(2);
+  if (sep != 0x2F && sep != 0x5C) {
+    return false;
+  }
+  if (cleaned.length >= 4) {
+    final int next = cleaned.codeUnitAt(3);
+    if (next == 0x2F || next == 0x5C) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /// Strips ASCII/Unicode control, whitespace, and invisible zero-width/bidi
@@ -1027,7 +1040,7 @@ String sanitizeRawHtml(
               (lowerTag == 'img' || lowerTag == 'source')
               ? effectiveImagePolicy
               : urlPolicy;
-          if (!_isAllowedSrcset(decoded, srcsetPolicy)) {
+          if (!isAllowedSrcset(decoded, srcsetPolicy)) {
             continue;
           }
         } else if (lowerName == 'ping') {
@@ -1301,14 +1314,20 @@ bool _isSafeAttrName(String lowerName) {
   return true;
 }
 
-bool _isAllowedSrcset(String srcset, MarkdownUrlPolicy urlPolicy) {
+/// Single parsed `(url, descriptor)` image candidate from an HTML `srcset`
+/// attribute.
+typedef SrcsetCandidate = ({String url, String descriptor});
+
+/// Parses an HTML `srcset` attribute into comma-separated `(url, descriptor)`
+/// candidates.
+List<SrcsetCandidate> parseSrcsetCandidates(String srcset) {
   final String trimmed = srcset.trim();
   if (trimmed.isEmpty) {
-    return false;
+    return const <SrcsetCandidate>[];
   }
+  final List<SrcsetCandidate> candidates = <SrcsetCandidate>[];
   int i = 0;
   final int len = trimmed.length;
-  bool foundAny = false;
   while (i < len) {
     while (i < len &&
         (isAsciiWhitespace(trimmed.codeUnitAt(i)) ||
@@ -1319,9 +1338,16 @@ bool _isAllowedSrcset(String srcset, MarkdownUrlPolicy urlPolicy) {
       break;
     }
     final int urlStart = i;
-    // Handle `data:...` candidate which may contain a comma after `;base64,`.
+    // Handle `data:...` candidate which contains one comma after metadata.
     if (_equalsLowerAt(trimmed, i, 'data:')) {
+      bool sawDataComma = false;
       while (i < len && !isAsciiWhitespace(trimmed.codeUnitAt(i))) {
+        if (trimmed.codeUnitAt(i) == 0x2C) {
+          if (sawDataComma) {
+            break;
+          }
+          sawDataComma = true;
+        }
         i++;
       }
     } else {
@@ -1332,19 +1358,78 @@ bool _isAllowedSrcset(String srcset, MarkdownUrlPolicy urlPolicy) {
       }
     }
     final String candidateUrl = trimmed.substring(urlStart, i);
-    if (candidateUrl.isEmpty || !urlPolicy.isAllowed(candidateUrl)) {
-      return false;
-    }
-    foundAny = true;
-    // Consume optional width/density descriptor until next `,`.
-    while (i < len && trimmed.codeUnitAt(i) != 0x2C) {
+    while (i < len && isAsciiWhitespace(trimmed.codeUnitAt(i))) {
       i++;
+    }
+    final int descStart = i;
+    int parenDepth = 0;
+    while (i < len) {
+      final int cu = trimmed.codeUnitAt(i);
+      if (cu == 0x28) {
+        parenDepth++;
+      } else if (cu == 0x29 && parenDepth > 0) {
+        parenDepth--;
+      } else if (cu == 0x2C && parenDepth == 0) {
+        break;
+      }
+      i++;
+    }
+    final String descriptor = trimmed.substring(descStart, i).trim();
+    if (candidateUrl.isNotEmpty) {
+      candidates.add((url: candidateUrl, descriptor: descriptor));
     }
     if (i < len && trimmed.codeUnitAt(i) == 0x2C) {
       i++;
     }
   }
-  return foundAny;
+  return candidates;
+}
+
+/// Returns whether [srcset] contains at least one candidate and every
+/// candidate URL and descriptor satisfies [urlPolicy].
+bool isAllowedSrcset(String srcset, MarkdownUrlPolicy urlPolicy) {
+  final List<SrcsetCandidate> candidates = parseSrcsetCandidates(srcset);
+  if (candidates.isEmpty) {
+    return false;
+  }
+  for (int i = 0; i < candidates.length; i++) {
+    final SrcsetCandidate candidate = candidates[i];
+    if (!_isValidSrcsetDescriptor(candidate.descriptor) ||
+        !urlPolicy.isAllowed(candidate.url)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Returns [srcset] if every candidate URL is permitted by [urlPolicy], or
+/// [fallback] otherwise.
+String sanitizeSrcset(
+  String srcset,
+  MarkdownUrlPolicy urlPolicy, {
+  String fallback = '',
+}) {
+  return isAllowedSrcset(srcset, urlPolicy) ? srcset : fallback;
+}
+
+bool _isValidSrcsetDescriptor(String descriptor) {
+  if (descriptor.isEmpty) {
+    return true;
+  }
+  for (int i = 0; i < descriptor.length; i++) {
+    final int cu = descriptor.codeUnitAt(i);
+    if (isAsciiWhitespace(cu) ||
+        cu == 0x3A ||
+        cu == 0x2F ||
+        cu == 0x5C ||
+        cu == 0x3C ||
+        cu == 0x3E ||
+        cu == 0x22 ||
+        cu == 0x27) {
+      return false;
+    }
+  }
+  return true;
 }
 
 bool _isAllowedPing(String ping, MarkdownUrlPolicy urlPolicy) {
