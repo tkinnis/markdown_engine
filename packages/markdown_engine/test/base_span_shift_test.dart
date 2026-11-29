@@ -31,9 +31,5 @@ void main() {
       expect(link.children.first.span, fresh);
       expect(after.renderedTextOf(heading).text, 'www.w.org y');
     },
-    skip:
-        'SourceSpan.shift moves the offsets of SourceSpan.zero, the span a '
-        'GFM extended autolink gives its child, below 0 when its block '
-        'shifts left; the span-shift fix makes this pass',
   );
 }

@@ -282,6 +282,8 @@ final class SourceSpan {
   });
 
   /// Empty synthetic span at offset `0`, line `0`.
+  ///
+  /// [shift] returns this span, and any span equal to it, unchanged.
   static const SourceSpan zero = SourceSpan._unchecked(
     startOffset: 0,
     endOffset: 0,
@@ -305,8 +307,18 @@ final class SourceSpan {
   int get length => endOffset - startOffset;
 
   /// Returns a shifted copy of this span for incremental AST reuse.
+  ///
+  /// [SourceSpan.zero], the span of a synthetic node, and any span equal to
+  /// it come back unchanged, so a synthetic node in a shifted block keeps the
+  /// span a fresh parse gives it. Every other span shifts its offsets, and
+  /// each line that is not `0`, by the deltas; that includes a line-`0` span
+  /// with offsets.
   SourceSpan shift(int offsetDelta, int lineDelta) {
-    if (offsetDelta == 0 && lineDelta == 0) {
+    if ((offsetDelta == 0 && lineDelta == 0) ||
+        (startLine == 0 &&
+            endLine == 0 &&
+            startOffset == 0 &&
+            endOffset == 0)) {
       return this;
     }
     return _shiftNonZero(offsetDelta, lineDelta);
@@ -321,6 +333,10 @@ final class SourceSpan {
   /// before this allocation, with its other field reads, so the identity is
   /// not reloaded after it; ListItemNode's copy runs fewer instructions
   /// reading it last.
+  ///
+  /// It keeps no [SourceSpan.zero] rule: [shift] applies that before calling
+  /// it, and a parsed block's span starts on line `1` or later, so a block
+  /// copy never holds a span equal to [SourceSpan.zero].
   @pragma('vm:prefer-inline')
   SourceSpan _shiftNonZero(int offsetDelta, int lineDelta) => SourceSpan(
     startOffset: startOffset + offsetDelta,
