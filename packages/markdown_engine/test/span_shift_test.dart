@@ -30,11 +30,25 @@ List<MarkdownInlineNode> inlinesOf(MarkdownBlockNode b) => switch (b) {
   _ => const <MarkdownInlineNode>[],
 };
 
+/// Checks that the block at [blockIndex], reused and shifted by the edit from
+/// [before] to [after], has the same line-0 inline spans as a fresh parse.
 void expectShiftedLikeFresh(String before, String after, int blockIndex) {
   final MarkdownDocument prev = engine.parse(before);
-  final MarkdownDocument inc = incremental
-      .parseIncremental(after, previousDocument: prev)
-      .document;
+  final IncrementalParseResult result = incremental.parseIncremental(
+    after,
+    previousDocument: prev,
+  );
+  // The block must be reused, not reparsed, or the shift is never exercised.
+  expect(result.reusedBlockCount, greaterThan(0));
+  final MarkdownDocument inc = result.document;
+  expect(
+    identical(
+      inc.blocks[blockIndex].contentIdentity,
+      prev.blocks[blockIndex].contentIdentity,
+    ),
+    isTrue,
+    reason: 'block $blockIndex is the previous block, shifted',
+  );
   final MarkdownDocument fresh = engine.parse(after);
   final List<SourceSpan> incSpans = lineZeroSpans(
     inlinesOf(inc.blocks[blockIndex]),
