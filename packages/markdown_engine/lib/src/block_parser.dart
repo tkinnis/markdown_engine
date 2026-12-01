@@ -1619,8 +1619,9 @@ final class _BlockEngine {
   /// Streaming only (a recording tail parse): per root-child slot, the
   /// blocks opened once that top-level block closed (`2 * slot`) and whether
   /// a definition list or an HTML container was still open after it
-  /// (`2 * slot + 1`). A removed and replaced child's slot is rewritten when
-  /// its replacement closes.
+  /// (`2 * slot + 1`), written when a stack pop leaves only the root. A
+  /// removed and replaced child's slot is rewritten when its replacement
+  /// closes.
   Int32List? topCloseLog;
   int topCloseCount = 0;
 
@@ -3561,6 +3562,9 @@ final class _BlockEngine {
     }
     final _OpenBlock closed = _stack.removeLast();
     _finalizeOpenBlock(closed);
+    if (topCloseLog != null && _stack.length == 1) {
+      _logTopClose();
+    }
   }
 
   void _closeTopBlock() {
@@ -3569,6 +3573,9 @@ final class _BlockEngine {
     }
     final _OpenBlock closed = _stack.removeLast();
     _finalizeOpenBlock(closed);
+    if (topCloseLog != null && _stack.length == 1) {
+      _logTopClose();
+    }
   }
 
   void _closeStackDownTo(int targetDepth) {
@@ -3677,16 +3684,12 @@ final class _BlockEngine {
       if (block.endLine > parent.endLine) {
         parent.endLine = block.endLine;
       }
-    } else if (recordBoundaries) {
-      if (_hasTopLevelFinalizeOptions &&
-          (_inTopLevelDefList ||
-              block is _HtmlOpenBlock ||
-              (block is _ParagraphOpenBlock && block.hasDefListStarter))) {
-        _onTopLevelBlockFinalized(block);
-      }
-      if (topCloseLog != null) {
-        _logTopClose();
-      }
+    } else if (recordBoundaries &&
+        _hasTopLevelFinalizeOptions &&
+        (_inTopLevelDefList ||
+            block is _HtmlOpenBlock ||
+            (block is _ParagraphOpenBlock && block.hasDefListStarter))) {
+      _onTopLevelBlockFinalized(block);
     }
   }
 
