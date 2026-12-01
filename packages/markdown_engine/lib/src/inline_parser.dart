@@ -678,6 +678,58 @@ final class ReusableBlockInlineResolver {
     );
   }
 
+  /// Streaming: as [parse] for a definition-free recording slice. Fills the
+  /// slice's boundary records as a full parse does, and writes the inline
+  /// tokens and expanded bytes used after each top-level block into [after]
+  /// (two ints per block; grown when short and returned).
+  (Phase2Result, Int32List) parseStreaming(
+    Phase1Result phase1,
+    Int32List after, {
+    List<String>? seedHeadingTexts,
+    int seedHeadingCount = 0,
+  }) {
+    final _InlineResolver r = _resolver;
+    r.resetForDocument(
+      phase1,
+      seedHeadingTexts: seedHeadingTexts,
+      seedHeadingCount: seedHeadingCount,
+    );
+    final List<RawBlock> raw = phase1.blocks;
+    final int len = raw.length;
+    final Int32List a = after.length >= len * 2
+        ? after
+        : Int32List(len * 2 + 64);
+    final Int32List? records = phase1.boundaryRecords;
+    final int end = phase1.boundaryRecordCount * boundaryRecordStride;
+    int slot = 0;
+    int nextOffset = records != null && end > 0 ? records[0] : _noRecordOffset;
+    final List<MarkdownBlockNode> out = <MarkdownBlockNode>[];
+    for (int i = 0; i < len; i++) {
+      final RawBlock b = raw[i];
+      if (nextOffset < b.span.endOffset) {
+        slot = r._fillRecordsBefore(records!, slot, end, b.span.endOffset, i);
+        nextOffset = slot < end ? records[slot] : _noRecordOffset;
+      }
+      out.add(r._resolveBlockFresh(b));
+      a[2 * i] = r._totalTokens;
+      a[2 * i + 1] = r._expandedOutputBytes;
+    }
+    if (records != null) {
+      r._fillRemainingRecords(records, slot, end, len);
+    }
+    return (
+      Phase2Result(
+        blocks: len == 0 ? emptyFrozenBlockList : freezeFreshList(out),
+        footnotes: const <FootnoteDefinitionNode>[],
+        totalTokens: r._totalTokens,
+        expandedOutputBytes: r._expandedOutputBytes,
+        budgetTruncated: r._budgetTruncated,
+        headingCount: r._resolvedHeadingCount,
+      ),
+      a,
+    );
+  }
+
   /// Resolves inline nodes for a single paragraph string reusing internal
   /// scratch buffers.
   List<MarkdownInlineNode> parseParagraph(String input, SourceSpan span) {

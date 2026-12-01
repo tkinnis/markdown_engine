@@ -641,16 +641,39 @@ final class ReusableNormalizedBlockParser {
   _BlockEngine? _engine;
   Int32List _lineRanges = Int32List(128);
 
+  /// Whether parses record resumable boundaries with the block parser's own
+  /// rule and log each top-level block's close (streaming boundary tables).
+  bool streamRecording = false;
+
+  /// The last parse's close log (see `_BlockEngine.topCloseLog`).
+  Int32List? get lastTopCloseLog => _engine?.topCloseLog;
+
+  /// Root-child slots the last parse's close log covers.
+  int get lastTopCloseCount => _engine?.topCloseCount ?? 0;
+
+  /// Top-level blocks the last parse opened, before any post-pass.
+  int get lastRootChildCount => _engine?.rootChildCount ?? 0;
+
+  /// Whether the last parse started at the document start on an unclosed
+  /// frontmatter opener, which keeps a full parse from ever being idle.
+  bool lastHadUnclosedFrontmatter = false;
+
   /// Parses already-normalized [normalizedSource] reusing scratch buffers.
+  ///
+  /// With [streamRecording], a parse from the document start records
+  /// resumable boundaries as a full parse does, and a parse past it records
+  /// only at line starts after [recordAfter].
   Phase1Result parse(
     String normalizedSource, {
     int baseOffset = 0,
     int baseLine = 1,
     String idPrefix = '',
+    int recordAfter = -1,
   }) {
     FrontmatterNode? frontmatterNode;
     int bodyStartOffset = 0;
     int bodyStartLine = baseLine;
+    bool unclosedFrontmatter = false;
     if (options.frontmatter &&
         baseOffset == 0 &&
         normalizedSource.length >= 3 &&
@@ -661,8 +684,12 @@ final class ReusableNormalizedBlockParser {
         frontmatterNode = parsed.node;
         bodyStartOffset = parsed.bodyStartOffset;
         bodyStartLine = parsed.bodyStartLine;
+      } else if (streamRecording &&
+          hasFrontmatterOpenerLine(normalizedSource)) {
+        unclosedFrontmatter = true;
       }
     }
+    lastHadUnclosedFrontmatter = unclosedFrontmatter;
     final int lineCount = _splitNormalizedLinesIntoScratch(
       normalizedSource,
       bodyStartOffset,
@@ -677,6 +704,8 @@ final class ReusableNormalizedBlockParser {
         options: options,
         budgets: budgets,
         idPrefix: idPrefix,
+        recordBoundaries: streamRecording,
+        hasUnclosedFrontmatter: unclosedFrontmatter,
       );
       _engine = engine;
     } else {
@@ -686,7 +715,27 @@ final class ReusableNormalizedBlockParser {
         baseOffset: baseOffset,
         startLine: bodyStartLine,
         idPrefix: idPrefix,
+        recordBoundaries: streamRecording,
+        hasUnclosedFrontmatter: unclosedFrontmatter,
       );
+    }
+    if (streamRecording) {
+      engine.topCloseLog ??= Int32List(128);
+      engine.topCloseCount = 0;
+      if (baseOffset == 0) {
+        // The document start, seeded exactly as a full parse seeds it.
+        engine._recordBoundary(0, 1);
+        engine._recordedIdleInBlankRun = bodyStartOffset == 0;
+        engine._afterBlankLine =
+            bodyStartOffset == 0 ||
+            normalizedSource.codeUnitAt(bodyStartOffset - 1) == 0x0A;
+      } else {
+        // A streaming tail starts after a blank line. The parse that settled
+        // the blocks before it decided every line up to [recordAfter].
+        engine._afterBlankLine = true;
+        engine._recordedIdleInBlankRun = true;
+        engine._lastRecordedOffset = recordAfter;
+      }
     }
     engine.processLines(_lineRanges);
     return engine.finalize(
@@ -1566,6 +1615,37 @@ final class _BlockEngine {
 
   bool _inTopLevelDefList = false;
   int _htmlContainerState = 0;
+
+  /// Streaming only (a recording tail parse): per root-child slot, the
+  /// blocks opened once that top-level block closed (`2 * slot`) and whether
+  /// a definition list or an HTML container was still open after it
+  /// (`2 * slot + 1`). A removed and replaced child's slot is rewritten when
+  /// its replacement closes.
+  Int32List? topCloseLog;
+  int topCloseCount = 0;
+
+  /// Top-level blocks opened so far.
+  int get rootChildCount => _root.children.length;
+
+  /// Writes the close log entry of the top-level block closing now, the
+  /// root's last child.
+  @pragma('vm:never-inline')
+  void _logTopClose() {
+    final int slot = _root.children.length - 1;
+    Int32List log = topCloseLog!;
+    if (2 * slot + 1 >= log.length) {
+      final Int32List grown = Int32List(2 * slot + 64)
+        ..setRange(0, log.length, log);
+      topCloseLog = log = grown;
+    }
+    log[2 * slot] = _blockCount;
+    log[2 * slot + 1] = (_inTopLevelDefList || _htmlContainerState != 0)
+        ? 1
+        : 0;
+    if (slot + 1 > topCloseCount) {
+      topCloseCount = slot + 1;
+    }
+  }
 
   /// Whether the first line [processLines] records at follows a blank line.
   bool _afterBlankLine = true;
@@ -3597,12 +3677,16 @@ final class _BlockEngine {
       if (block.endLine > parent.endLine) {
         parent.endLine = block.endLine;
       }
-    } else if (recordBoundaries &&
-        _hasTopLevelFinalizeOptions &&
-        (_inTopLevelDefList ||
-            block is _HtmlOpenBlock ||
-            (block is _ParagraphOpenBlock && block.hasDefListStarter))) {
-      _onTopLevelBlockFinalized(block);
+    } else if (recordBoundaries) {
+      if (_hasTopLevelFinalizeOptions &&
+          (_inTopLevelDefList ||
+              block is _HtmlOpenBlock ||
+              (block is _ParagraphOpenBlock && block.hasDefListStarter))) {
+        _onTopLevelBlockFinalized(block);
+      }
+      if (topCloseLog != null) {
+        _logTopClose();
+      }
     }
   }
 

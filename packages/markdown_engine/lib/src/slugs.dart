@@ -23,8 +23,9 @@ final class HeadingSlugGenerator {
   bool get isNotEmpty => _counts.isNotEmpty;
 
   /// Computes a unique GitHub-style slug for heading [text].
-  String generate(String text) {
-    final String base = slugifyHeadingText(text);
+  String generate(String text) => _generateFromBase(slugifyHeadingText(text));
+
+  String _generateFromBase(String base) {
     final int? seen = _counts[base];
     if (seen == null) {
       _counts[base] = 1;
@@ -96,3 +97,8 @@ String slugifyHeadingText(String text) {
   final String result = out.toString();
   return result.isEmpty ? 'section' : result;
 }
+
+/// Package-internal: [HeadingSlugGenerator.generate] for a heading whose
+/// slug base `slugifyHeadingText(text)` is already known.
+String generateSlugFromBase(HeadingSlugGenerator g, String base) =>
+    g._generateFromBase(base);

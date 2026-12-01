@@ -228,7 +228,18 @@ final class HeadingSlugBatch {
     final HeadingSlugGenerator gen =
         _initialGenerator ?? HeadingSlugGenerator();
     final List<String> seedTexts = _seedHeadingTexts;
-    if (_seedHeadingCount > 0 && seedTexts.isNotEmpty) {
+    final List<String?>? memo = _seedHeadingCount > 0 && seedTexts.isNotEmpty
+        ? settledSlugBaseMemo[seedTexts]
+        : null;
+    if (memo != null) {
+      for (int i = 0; i < _seedHeadingCount; i++) {
+        while (memo.length <= i) {
+          memo.add(null);
+        }
+        generateSlugFromBase(gen, memo[i] ??= slugifyHeadingText(seedTexts[i]));
+      }
+      _seedHeadingTexts = _emptySeedTexts;
+    } else if (_seedHeadingCount > 0 && seedTexts.isNotEmpty) {
       for (int i = 0; i < _seedHeadingCount; i++) {
         gen.generate(seedTexts[i]);
       }
@@ -242,6 +253,11 @@ final class HeadingSlugBatch {
     _initialGenerator = null;
   }
 }
+
+/// Streaming only: slug bases memoized per settled-heading list, keyed by
+/// the list a streaming controller passes as seeds, so each settled heading
+/// is slugified once however many slug batches replay it.
+final Expando<List<String?>> settledSlugBaseMemo = Expando<List<String?>>();
 
 final class _LazyHeadingSlug {
   _LazyHeadingSlug(this._batch, this._text);

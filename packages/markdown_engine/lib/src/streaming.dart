@@ -1,6 +1,8 @@
 import 'dart:collection';
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
+
 import 'ast.dart';
 import 'ast_walkers.dart';
 import 'block_parser.dart';
@@ -153,7 +155,17 @@ final class StreamingMarkdownController {
   bool _fastCodeEndedWithNl = false;
   int _fastTableLastLineStart = 0;
   bool _fastTableEndedWithNl = false;
-  List<String> _settledHeadingTexts = <String>[];
+  List<String> _settledHeadingTexts = _newSettledHeadingTexts();
+
+  /// A fresh settled-heading list, registered with [settledSlugBaseMemo] so
+  /// every slug batch seeded with it slugifies each settled heading once.
+  /// The list is only ever appended to.
+  static List<String> _newSettledHeadingTexts() {
+    final List<String> texts = <String>[];
+    settledSlugBaseMemo[texts] = <String?>[];
+    return texts;
+  }
+
   final List<void Function()> _listeners = <void Function()>[];
   bool _isDisposed = false;
   late MarkdownDocument _currentDocument;
@@ -167,7 +179,159 @@ final class StreamingMarkdownController {
       _reusableBlockResolver ??= ReusableBlockInlineResolver(effectiveOptions);
 
   ReusableNormalizedBlockParser get _blockParser =>
-      _reusableBlockParser ??= ReusableNormalizedBlockParser(effectiveOptions);
+      _reusableBlockParser ??= ReusableNormalizedBlockParser(effectiveOptions)
+        ..streamRecording = true;
+
+  /// Disables the settle deferral for HTML blocks and definition lists that
+  /// `_mustDeferBoundary` applies, so tests can reach the boundary table's
+  /// open-state fallback, which that deferral otherwise keeps unreachable.
+  @visibleForTesting
+  static bool debugDisableSettleDeferral = false;
+
+  // The boundary table of the settled prefix. Each tail parse records
+  // resumable boundaries with the block parser's own rule; the controller
+  // copies the records the settled blocks decide, rebased onto the settled
+  // prefix, and keeps the budget use before the settled offset.
+
+  /// Boundary records of the settled prefix, [boundaryRecordStride] integers
+  /// each, the first [_tbN] in use.
+  Int32List _tb = Int32List(boundaryRecordStride * 64);
+  int _tbN = 0;
+
+  /// Whether the settled prefix's table is exact. Once cleared, it stays
+  /// cleared until `_clearParsingState`, and [finish] attaches no table.
+  bool _tbValid = true;
+
+  /// Blocks opened, inline tokens used and reference bytes expanded before
+  /// the settled offset.
+  int _tbBlocks = 0;
+  int _tbTokens = 0;
+  int _tbBytes = 0;
+
+  /// The line start up to which the settled records decide every line; the
+  /// next tail parse records only past it, or from the document start while
+  /// negative.
+  int _tbHorizon = -1;
+
+  /// Inline tokens and expanded bytes after each top-level block of the last
+  /// tail parse, two integers per block.
+  Int32List _tbAfter = Int32List(128);
+
+  void _tbReset() {
+    _tbN = 0;
+    _tbValid = true;
+    _tbBlocks = 0;
+    _tbTokens = 0;
+    _tbBytes = 0;
+    _tbHorizon = -1;
+  }
+
+  /// Appends [phase1]'s records with offsets up to [limit] (all of them when
+  /// [limit] is negative), rebased onto the settled prefix.
+  void _tbTake(
+    Phase1Result phase1,
+    int limit,
+    int settledBase,
+    List<MarkdownBlockNode> tailBlocks,
+    int baseOff,
+  ) {
+    final Int32List? rec = phase1.boundaryRecords;
+    final int count = phase1.boundaryRecordCount;
+    if (rec == null) {
+      return;
+    }
+    if (baseOff > 0 && count > 0) {
+      // The block parser stores no blocks-before for its first record,
+      // which is zero from the document start. A tail's first record follows
+      // the tail blocks that end at or before it: take the blocks opened
+      // when the last of them closed.
+      final Int32List log = _blockParser.lastTopCloseLog!;
+      int j = 0;
+      while (j < tailBlocks.length && tailBlocks[j].span.endOffset <= rec[0]) {
+        j++;
+      }
+      rec[boundaryBlocksBeforeSlot] = j == 0 ? 0 : log[2 * (j - 1)];
+    }
+    for (int q = 0; q < count; q++) {
+      final int src = q * boundaryRecordStride;
+      final int off = rec[src];
+      if (limit >= 0 && off > limit) {
+        break;
+      }
+      final int dst = _tbN * boundaryRecordStride;
+      if (dst + boundaryRecordStride > _tb.length) {
+        _tb = Int32List(_tb.length * 2)..setRange(0, dst, _tb);
+      }
+      _tb[dst] = off;
+      _tb[dst + 1] = rec[src + 1];
+      _tb[dst + 2] = rec[src + 2] + settledBase;
+      _tb[dst + 3] = rec[src + 3] + _tbBlocks;
+      _tb[dst + 4] = rec[src + 4] + _tbTokens;
+      _tb[dst + 5] = rec[src + 5] + _tbBytes;
+      _tbN++;
+    }
+  }
+
+  /// Whether the last tail parse's close log maps one-to-one onto its [n]
+  /// top-level blocks ([fm] of them frontmatter), no post-pass opened blocks
+  /// after its last close, and it hit no state the table cannot carry;
+  /// clears [_tbValid] otherwise.
+  bool _tbCheck(Phase1Result phase1, Phase2Result phase2, int n, int fm) {
+    final ReusableNormalizedBlockParser bp = _blockParser;
+    final int roots = bp.lastRootChildCount;
+    if (bp.lastHadUnclosedFrontmatter ||
+        phase1.budgetExceeded ||
+        phase2.budgetTruncated ||
+        bp.lastTopCloseCount != roots ||
+        roots + fm != n ||
+        (roots > 0 &&
+            bp.lastTopCloseLog![2 * (roots - 1)] != phase1.totalBlockCount)) {
+      _tbValid = false;
+    }
+    return _tbValid;
+  }
+
+  /// Takes the records the first [k] settled blocks decide, up to the line
+  /// where block [k] starts, and advances the budget base past them.
+  void _tbSettle(
+    String tail,
+    int baseOff,
+    List<MarkdownBlockNode> tailBlocks,
+    int k,
+    int settledBase,
+    Phase1Result phase1,
+    Phase2Result phase2,
+  ) {
+    final int n = tailBlocks.length;
+    final int fm = baseOff == 0 && n > 0 && tailBlocks[0] is FrontmatterNode
+        ? 1
+        : 0;
+    if (!_tbCheck(phase1, phase2, n, fm)) {
+      return;
+    }
+    final Int32List log = _blockParser.lastTopCloseLog!;
+    final int lastSlot = k - 1 - fm;
+    if (lastSlot >= 0 && log[2 * lastSlot + 1] != 0) {
+      // A definition list or HTML container is still open after the last
+      // settled block, so the next tail parse cannot start from the idle
+      // state a full parse has there. The settle deferral for HTML blocks and
+      // definition lists keeps this unreachable; this check backs it up.
+      _tbValid = false;
+      return;
+    }
+    int h = tailBlocks[k].span.startOffset - baseOff;
+    while (h > 0 && tail.codeUnitAt(h - 1) != 0x0A) {
+      h--;
+    }
+    final int horizon = baseOff + h;
+    _tbTake(phase1, horizon, settledBase, tailBlocks, baseOff);
+    _tbHorizon = horizon;
+    if (lastSlot >= 0) {
+      _tbBlocks += log[2 * lastSlot];
+    }
+    _tbTokens += _tbAfter[2 * (k - 1)];
+    _tbBytes += _tbAfter[2 * (k - 1) + 1];
+  }
 
   /// Raw accumulated Markdown source text received so far.
   String get buffer {
@@ -933,7 +1097,6 @@ final class StreamingMarkdownController {
     final String newNorm = normalizeMarkdownSource(fullText);
     _rawChunks = fullText.isEmpty ? <String>[] : <String>[fullText];
     _rawLength = fullText.length;
-    _sawNormalization = !identical(newNorm, fullText);
     _pendingCr = false;
 
     if (_settledOffset > 0 &&
@@ -948,6 +1111,11 @@ final class StreamingMarkdownController {
       _clearParsingState();
       _tail = newNorm;
     }
+    // Set after the clear above, which resets it.
+    _sawNormalization = !identical(newNorm, fullText);
+    // A replaced text gets no boundary table until reset(): its first edit
+    // takes the exact full reparse.
+    _tbValid = false;
     if (_rawLength == 0 ||
         _hasDefinitions ||
         (_tail.isEmpty && _settledBlocks.isEmpty)) {
@@ -973,6 +1141,28 @@ final class StreamingMarkdownController {
   /// Finalizes the stream, producing the exact same semantic AST and HTML as
   /// `MarkdownEngine.parse(buffer)` while preserving settled block IDs when
   /// possible.
+  ///
+  /// The finished document carries the resumable boundary table and budget
+  /// totals a full parse records, so the first
+  /// `IncrementalMarkdownParser.parseIncremental` edit of it resumes at a
+  /// boundary instead of reparsing the whole document. When the stream holds
+  /// link reference, footnote or abbreviation definitions, or no block ever
+  /// settled, the finished document is a full parse and carries that parse's
+  /// table. Otherwise each tail parse records boundaries with the block
+  /// parser's own rule, and the controller assembles the table from them.
+  /// It attaches none, and the first edit reparses the whole document
+  /// exactly, when:
+  ///
+  /// * the document starts with a frontmatter opener that never closes;
+  /// * a tail parse reached a block, token or expanded-output budget, or
+  ///   the document's totals reach a budget limit;
+  /// * a definition-list post-pass opened blocks in a tail parse after its
+  ///   last top-level block closed, or merged top-level blocks (a closed
+  ///   `<details>`, `<figure>` or aligned container, or a definition list
+  ///   joining following blocks), for that tail and the rest of the stream;
+  /// * a definition list or HTML container is still open where blocks
+  ///   settle;
+  /// * [replaceText] ran since the last [reset].
   MarkdownDocument finish() {
     _isFinished = true;
     _fastTailKind = _fastNone;
@@ -1019,6 +1209,7 @@ final class StreamingMarkdownController {
       baseOffset: _settledOffset,
       baseLine: _settledLine,
       idPrefix: _tailIdPrefix,
+      recordAfter: _tbHorizon,
     );
 
     if (phase1.linkDefinitions.isNotEmpty ||
@@ -1039,16 +1230,56 @@ final class StreamingMarkdownController {
       return finalDoc;
     }
 
-    final Phase2Result phase2 = _blockInlineResolver.parse(
-      phase1,
-      seedHeadingTexts: phase1.hasHeading && _settledHeadingTexts.isNotEmpty
-          ? _settledHeadingTexts
-          : null,
-      seedHeadingCount: _settledHeadingTexts.length,
-    );
+    final (Phase2Result phase2, Int32List after) = _blockInlineResolver
+        .parseStreaming(
+          phase1,
+          _tbAfter,
+          seedHeadingTexts: phase1.hasHeading && _settledHeadingTexts.isNotEmpty
+              ? _settledHeadingTexts
+              : null,
+          seedHeadingCount: _settledHeadingTexts.length,
+        );
+    _tbAfter = after;
+    final int settledBase = _settledBlocks.length;
     _settledBlocks.addAll(phase2.blocks);
     _settledSnapshotDirty = true;
     _activeBlocks = emptyFrozenBlockList;
+
+    // The final tail decides every remaining record. finish() may be
+    // followed by append(), so the settled table state is left as it was.
+    ResumableBoundaryTable? table;
+    int totBlocks = 0;
+    int totTokens = 0;
+    int totBytes = 0;
+    final int fm =
+        _settledOffset == 0 &&
+            phase2.blocks.isNotEmpty &&
+            phase2.blocks[0] is FrontmatterNode
+        ? 1
+        : 0;
+    final bool validBefore = _tbValid;
+    if (_tbValid && _tbCheck(phase1, phase2, phase2.blocks.length, fm)) {
+      final int savedN = _tbN;
+      _tbTake(phase1, -1, settledBase, phase2.blocks, _settledOffset);
+      totBlocks = _tbBlocks + phase1.totalBlockCount;
+      totTokens = _tbTokens + phase2.totalTokens;
+      totBytes = _tbBytes + phase2.expandedOutputBytes;
+      final MarkdownBudgets budgets = opts.effectiveBudgets;
+      if (totBlocks < budgets.maxBlocks &&
+          totTokens < budgets.maxTokens &&
+          totBytes <= budgets.maxOutputBytes) {
+        table = ResumableBoundaryTable.flat(
+          Int32List.fromList(
+            Int32List.sublistView(_tb, 0, _tbN * boundaryRecordStride),
+          ),
+          _tbN,
+        );
+      }
+      _tbN = savedN;
+    }
+    // A failed check above must not outlive this finish(): the settled
+    // state it guards is unchanged.
+    _tbValid = validBefore;
 
     _currentDocument = createFrozenDocument(
       source: fullSource,
@@ -1059,6 +1290,11 @@ final class StreamingMarkdownController {
       linkDefinitions: phase1.linkDefinitions,
       abbreviations: phase1.abbreviations,
       normalizedSource: _sawNormalization ? null : fullSource,
+      idGeneration: table == null ? null : 0,
+      resumableBoundaries: table,
+      totalBlockCount: table == null ? 0 : totBlocks,
+      inlineTokenCount: table == null ? 0 : totTokens,
+      expandedOutputBytes: table == null ? 0 : totBytes,
     );
     _notifyListeners();
     return _currentDocument;
@@ -1102,7 +1338,8 @@ final class StreamingMarkdownController {
     _fastParaRawStart = 0;
     _fastTableLastLineStart = 0;
     _fastTableEndedWithNl = false;
-    _settledHeadingTexts = <String>[];
+    _settledHeadingTexts = _newSettledHeadingTexts();
+    _tbReset();
   }
 
   @pragma('vm:never-inline')
@@ -1165,6 +1402,7 @@ final class StreamingMarkdownController {
       baseOffset: _settledOffset,
       baseLine: _settledLine,
       idPrefix: _tailIdPrefix,
+      recordAfter: _tbHorizon,
     );
 
     if (phase1.linkDefinitions.isNotEmpty ||
@@ -1180,13 +1418,16 @@ final class StreamingMarkdownController {
     }
 
     final bool trackHeadings = opts.headingSlugs && phase1.hasHeading;
-    final Phase2Result phase2 = _blockInlineResolver.parse(
-      phase1,
-      seedHeadingTexts: trackHeadings && _settledHeadingTexts.isNotEmpty
-          ? _settledHeadingTexts
-          : null,
-      seedHeadingCount: _settledHeadingTexts.length,
-    );
+    final (Phase2Result phase2, Int32List after) = _blockInlineResolver
+        .parseStreaming(
+          phase1,
+          _tbAfter,
+          seedHeadingTexts: trackHeadings && _settledHeadingTexts.isNotEmpty
+              ? _settledHeadingTexts
+              : null,
+          seedHeadingCount: _settledHeadingTexts.length,
+        );
+    _tbAfter = after;
     final List<MarkdownBlockNode> tailBlocks = phase2.blocks;
 
     if (tailBlocks.length > 1) {
@@ -1195,6 +1436,8 @@ final class StreamingMarkdownController {
         tailSlice,
         opts,
         tailHadHeading: trackHeadings,
+        phase1: phase1,
+        phase2: phase2,
       );
     } else {
       _activeBlocks = tailBlocks;
@@ -1443,6 +1686,8 @@ final class StreamingMarkdownController {
     String tailSlice,
     MarkdownOptions opts, {
     required bool tailHadHeading,
+    required Phase1Result phase1,
+    required Phase2Result phase2,
   }) {
     int newlySettled = 0;
     final int baseOff = _settledOffset;
@@ -1464,6 +1709,7 @@ final class StreamingMarkdownController {
         }
         if ((candidate is ListNode && nextBlock is ListNode) ||
             ((candidate is HtmlBlockNode || candidate is DefinitionListNode) &&
+                !debugDisableSettleDeferral &&
                 _mustDeferBoundary(candidate, opts))) {
           break;
         }
@@ -1484,6 +1730,17 @@ final class StreamingMarkdownController {
     }
 
     if (newlySettled > 0) {
+      if (_tbValid) {
+        _tbSettle(
+          tailSlice,
+          baseOff,
+          tailBlocks,
+          newlySettled,
+          _settledBlocks.length - newlySettled,
+          phase1,
+          phase2,
+        );
+      }
       final int consumed = nextSettledOffset - baseOff;
       _advanceSettledTailState(
         consumed > 0 && consumed <= tailLen
@@ -1563,7 +1820,7 @@ final class StreamingMarkdownController {
       _settledOffset = 0;
       _settledLine = 1;
       _frontmatter = doc.frontmatter;
-      _settledHeadingTexts = <String>[];
+      _settledHeadingTexts = _newSettledHeadingTexts();
       _fastTailKind = _fastNone;
       _currentDocument = doc;
       return;
