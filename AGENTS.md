@@ -14,7 +14,7 @@ This document defines the architectural invariants, monorepo boundaries, referen
 | `packages/markdown_engine_flutter/` | Flutter `MarkdownView` / sliver / selection / theming widgets, built-in `tex_math_flutter` OpenType math & `pele_dart` + `vector_graphics` Mermaid renderers, streaming controller, and interactive hooks built atop `markdown_engine`. | Flutter (`>=3.47.0`, Dart `^3.13.0`), depends on `markdown_engine`, `tex_math_flutter`, `pele_dart`, `vector_graphics`, and `vector_graphics_compiler`, published to pub.dev. |
 | `packages/markdown_engine_flutter/example/` | Standalone Flutter example app exercising `MarkdownView`, built-in math/Mermaid rendering, custom builder overrides, and `MarkdownTheme`. | Flutter (`>=3.47.0`, Dart `^3.13.0`), `publish_to: none`. |
 | `studio/` | macOS desktop comparison and inspection workbench (`studio/macos/`). | Flutter (`>=3.47.0`, Dart `^3.13.0`), `publish_to: none`. |
-| `tool/` | Lockstep version checks (`check_versions.dart`), spec verification and coverage generation (`verify_spec.dart`), reference hash checks (`sync_reference.dart`), native AOT benchmarks (`benchmark_suite.dart`), macOS profile benchmark runner (`run_macos_profile_benchmark.dart`), and head-to-head comparison suite (`tool/compare/`). | Dart CLI dev tooling. |
+| `tool/` | Lockstep version checks (`check_versions.dart`), spec verification and coverage generation (`verify_spec.dart`), reference hash checks (`sync_reference.dart`), native AOT benchmarks (`benchmark_suite.dart`), macOS profile benchmark runner (`run_macos_profile_benchmark.dart`), head-to-head comparison suite (`tool/compare/`), and `v0.2.1` release regression gate (`release_compare.dart`, `tool/release_compare/`). | Dart CLI dev tooling. |
 | `corpus/` | Vendored official `CommonMark 0.31.2` (`652` examples) and `GFM 0.29.0.gfm.13` (`672` spec + `30` extension examples) fixtures plus extension, security, and streaming test suites. | Verification fixtures. |
 | `doc/` | Engineering documentation and Docsify portal (`ARCHITECTURE.md`, `API_MANUAL.md`, `COVERAGE.md`, `BENCHMARKS.md`, `STUDIO_GUIDE.md`, `REFERENCE_SYNC.md`, `RELEASING.md`). | GitHub Pages site source. |
 
@@ -81,7 +81,12 @@ Before completing any task or committing changes, verify all workspace gates pas
    heavy.sh gate-new-api build/benchmark_new_api
    heavy.sh gate-query-retention dart run --enable-vm-service=0 --enable-asserts tool/check_query_retention.dart
    ```
-5. **Publish Readiness**:
+5. **Release Regression Gate Against `v0.2.1` (Local Only, Idle Host)**:
+   ```bash
+   (cd tool/release_compare && flutter pub get && flutter test)
+   dart run tool/release_compare.dart --purpose release --wait-for-idle=30m
+   ```
+6. **Publish Readiness**:
    ```bash
    (cd packages/markdown_engine && dart pub publish --dry-run)
    (cd packages/markdown_engine_flutter && flutter pub publish --dry-run)

@@ -46,6 +46,8 @@ dart run tool/sync_reference.dart --verify --require-github-captured
 dart run tool/verify_spec.dart --strict
 dart run tool/verify_spec.dart --github
 dart run tool/benchmark_suite.dart --check-regressions
+(cd tool/release_compare && flutter pub get && flutter test)
+dart run tool/release_compare.dart --purpose release --wait-for-idle=30m
 ```
 
 The query-API gates run on an idle host through `heavy.sh` with a `gate` label, not in CI: `tool/benchmark_new_api.dart` (AOT) holds `blockPathAtLine` and `lineOf` to 50 µs per call at p99, the first call on a fresh document version included; shuffled footnotes at F=5,000 to a median of 100 µs and a p99 of 150 µs per line class, and F=20,000 to at most 4.5x F=5,000; `renderedTextOf` over every top-level block to 0.6x a full parse, fresh and after an edit; find over rendered text to 1x a parse; and rendered `toPlainText` to 0.5x a parse. `tool/check_query_retention.dart` checks through the VM service that querying documents retains no heap beyond 1% (plus 4 bytes per CR on a CRLF source). Both exit 1 when a budget is missed.
@@ -55,6 +57,8 @@ dart compile exe tool/benchmark_new_api.dart -o build/benchmark_new_api
 heavy.sh gate-new-api build/benchmark_new_api
 heavy.sh gate-query-retention dart run --enable-vm-service=0 --enable-asserts tool/check_query_retention.dart
 ```
+
+Run `dart run tool/release_compare.dart --purpose release --wait-for-idle=30m` on an idle local host against the `v0.2.1` reference checkout. Tag only on a PASS, or on LISTED rows the owner has accepted; BLOCK and REVIEW stop the release.
 
 ### Step 3: Validate `pub publish --dry-run`
 

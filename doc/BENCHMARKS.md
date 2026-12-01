@@ -2,17 +2,18 @@
 
 This report presents the performance profile for `markdown_engine` (0.1.0) and `markdown_engine_flutter` (0.1.0) on Apple Silicon (Apple M4, macOS 15.6).
 
-It combines five suites:
+It combines six suites:
 
 * **Native Dart AOT**: Interleaved parser benchmarks (`tool/compare/bin/compare_parsers_aot.dart`) under `MarkdownOptions.gfm()`.
 * **Flutter Test JIT & Widget Pumps**: Headless `800x600` benchmarks (`tool/compare/test/compare_flutter_bench_test.dart`) against `package:markdown` 7.3.1, `flutter_md` 0.3.1, and `flutter_markdown_plus` 1.0.12.
-* **Mermaid Worker Isolate**: Single-worker persistent baseline vs. one-shot `compute()` measurements (`tool/compare/test/mermaid_worker_bench_test.dart`, which now supports all 4 bounded burst-pool modes).
+* **Mermaid Worker Isolate**: Single-worker persistent baseline vs. one-shot `compute()` measurements (`tool/compare/test/mermaid_worker_bench_test.dart`, supporting all 4 bounded burst-pool modes).
 * **macOS `--profile` Impeller**: Live MetalSDF frame-timing telemetry (`studio/lib/profile_benchmark_main.dart`).
 * **CI Regression Gate**: Standalone AOT bounds verified by `tool/benchmark_suite.dart` and `tool/benchmark_baseline.json`.
+* **Release Regression Gate Against Published 0.2.1**: Head-to-head Native AOT and headless Flutter widget gate (`tool/release_compare.dart` and `tool/release_compare/`) comparing candidate builds against `v0.2.1`.
 
 ## Host Environment & Dependency Pins
 
-All five suites below ran sequentially on an idle Apple M4 host with zero concurrent Dart or Flutter workloads.
+All six suites target an idle Apple M4 host with zero concurrent Dart or Flutter workloads (suites 1–5 record the baseline tables below; suite 6 runs live head-to-head checks against `v0.2.1`).
 
 | Property | Value |
 | :--- | :--- |
@@ -205,6 +206,28 @@ Since that baseline, `usePersistentMermaidIsolate = true` keeps one pre-warmed p
 | `incremental_vs_full_speedup` | **87.20x** standalone CI (87.38x canonical interleaved) | >= 2.00x | **PASS** |
 | `streaming_settled_blocks` | **14 / 15** frozen before `finish()` | >= 1 block | **PASS** (`finalBlockCount: 15`) |
 
+## Release Regression Gate Against Published 0.2.1 (`tool/release_compare.dart`)
+
+`dart run tool/release_compare.dart` enforces head-to-head non-regression against the published `v0.2.1` release on the same host, complementing the relative baseline checks in `tool/benchmark_suite.dart`. `tool/release_compare/README.md` holds the full protocol; in short:
+
+* **Purposes**: `release` (head against `0.2.1`), `card` (a card's head against its base and against `0.2.1`) and `calibration` (`0.2.1` against itself on three disjoint seed sets). Every purpose shares the gate layout set, so calibration measures the R layouts every card and release run uses.
+* **Core layouts**: 28 pure-Dart workloads (three of them type into the 5,000-line fixture carrying 500 link definitions) timed as `dartaotruntime` on AOT snapshots of the worker built in 49 pad layouts per side. Three guarded, SDK-free pad sites (a `noSuchMethod` override the precompiler places before all other code, a `toString` override, a function after `main`) shift code in 4-byte steps; every build must keep its side's plain (name, size) sequence outside the pad bodies, and every hot function must take at least 8 of 16 mod-64 classes. Rotating palindromes of the sides balance position and self-precedence; time pools over 25 layouts (49 when the H/R or H/B SE exceeds `0.25%`). `--guard <side>=<dir>` requires every timed `.nm` of a side to equal a reference run's; a card or release run without a reference for R (and in card runs for R′ and B) is DIAGNOSTIC.
+* **Core verdict (the work rule)**: work is timed-region retired instructions per op from counted builds of `L0`-`L7`, 3 rounds per side, each run's figure the median over its timed samples (so the work of a rare GC pause no longer counts; a change that allocates more still shows in its own instructions and in the RSS bound). An R′/R delta outside `±0.10%` or a non-finite delta voids the row's work (REVIEW); a counter that reads no instructions stops the run (exit `2`); RSS above `1.10` blocks. A card run judges the card on its own cost: a pooled H/B work delta of `+0.10%` or more blocks (cause `card`), time never blocks, an H/B estimate above `1.010` or upper bound above `1.020` lists the row, and an H/R estimate above `1.03` lists it as "over 3% vs 0.2.1, same card work"; B/R and H/R work at the line and H/R or B/R time above `1.010` go to a base-debt section (`base` or `card + base`), held for `0.3.0`, that never changes the verdict. A release run blocks on H/R work of `+0.10%` or more, lists an H/R estimate above `1.03` with the same work and blocks it otherwise, and lists a row above `1.010` or with an upper bound above `1.020`.
+* **Flutter**: index-paired Hodges-Lehmann estimate with a two-stage round count; an estimate above `1.03` blocks, above `1.010` is listed.
+* **Run verdict**: BLOCK > REVIEW > LISTED > PASS, exiting `1`, `3`, `4` and `0`; errors exit `2`. Only PASS is clean.
+* **Host**: foreign CPU from host-wide ticks minus the gate's own rusage, a `2.5`-core bound, per-unit repeats, and VOID (statistics withheld, exit `3`) when more than 10% of a suite's units stay over the bound.
+* **Ledger**: every run, DIAGNOSTIC ones included, appends a line keyed by the head, base and harness git trees; a second gating run on content with a PASS, LISTED, BLOCK or FAIL is refused.
+* **Limitations**: allocations are not counted directly (memory is bounded by peak RSS only); a side without an identity reference is unguarded; Flutter card runs compare H with B only, and Flutter rows have no work count.
+
+The tests pin the rule's simulated rates: a core family-wise null rate of crossing the `1.03` line `<= 2%` over the 28 workloads at per-layout SD `0.8`-`2.11%`, Gaussian and with one-sided `+10%` and `+26%` tails, and `+4%` at SD `2.11%` crosses it at least `95%` of the time; Flutter null BLOCK `<= 0.1%` at per-round SD `1.5`-`3%`, and `+4%` blocks at least `90%` of the time.
+
+```bash
+(cd tool/release_compare && flutter pub get && flutter test)
+dart run tool/release_compare.dart --purpose calibration --wait-for-idle=30m
+dart run tool/release_compare.dart --purpose card --card <id> --base <base checkout> --wait-for-idle=30m
+dart run tool/release_compare.dart --purpose release --wait-for-idle=30m
+```
+
 ## Methodology & Fairness Invariants
 
 Every parser and widget benchmark runs deterministic in-memory fixtures with zero filesystem or network I/O inside timed windows, checking HTML/AST parity outside timed sampling.
@@ -235,4 +258,8 @@ rm -f /tmp/compare_parsers.exe
 
 # 5. Run real macOS --profile Impeller frame-time benchmark (500-section scroll + 60Hz streaming)
 dart run tool/run_macos_profile_benchmark.dart --no-pub --timeout=180
+
+# 6. Run head-to-head release regression gate against published v0.2.1 on an idle host
+(cd tool/release_compare && flutter pub get && flutter test)
+dart run tool/release_compare.dart
 ```

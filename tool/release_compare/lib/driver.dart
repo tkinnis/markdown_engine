@@ -1,0 +1,1662 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
+
+import 'core_workloads.dart';
+import 'gate_report.dart';
+import 'host_cpu.dart';
+import 'layouts.dart';
+import 'ledger.dart';
+import 'pooled_verdict.dart';
+import 'verdict.dart';
+import 'work_counts.dart';
+import 'workspace_builder.dart';
+
+/// Default even number of alternating `(ref, cand)` / `(cand, ref)` rounds
+/// executed per workload so each side runs first equally often.
+const int defaultReleaseCompareRounds = 10;
+
+/// Usage banner printed for `--help` / `-h`.
+const String releaseCompareUsage =
+    'Usage: dart run tool/release_compare.dart '
+    '[--purpose card|release|calibration] [--card <id>] [--base <path>] '
+    '[--candidate <path>] [--reference <path>] [--run-dir <dir>] '
+    '[--ledger <path>] [--workload <id>] [--rounds <N>] '
+    '[--core-only | --flutter-only] [--tiny] [--skip-idle-check] '
+    '[--wait-for-idle <dur>] [--guard <side>=<dir>]... [--json]';
+
+/// Everything a run's suites need, handed to a [GateSuitesExecutor].
+final class GateRunPlan {
+  /// Creates a [GateRunPlan].
+  const GateRunPlan({
+    required this.options,
+    required this.selected,
+    required this.referencePaths,
+    required this.candidatePaths,
+    required this.runDir,
+    required this.templatePackageDir,
+    required this.runner,
+    this.basePaths,
+    this.guardReferences = const <String, String>{},
+  });
+
+  /// Parsed options.
+  final ReleaseCompareCliOptions options;
+
+  /// Selected workloads.
+  final SelectedGateWorkloads selected;
+
+  /// `0.2.1` reference packages.
+  final PackagePairPaths referencePaths;
+
+  /// Head packages (the reference itself in calibration).
+  final PackagePairPaths candidatePaths;
+
+  /// Base packages (card runs).
+  final PackagePairPaths? basePaths;
+
+  /// Kept run directory.
+  final String runDir;
+
+  /// The harness package the workers are staged from.
+  final String templatePackageDir;
+
+  /// CPU unit runner.
+  final CpuUnitRunner runner;
+
+  /// The identity guard's resolved reference directory per side.
+  final Map<String, String> guardReferences;
+}
+
+/// Runs a [GateRunPlan]'s suites; injectable in tests.
+typedef GateSuitesExecutor =
+    Future<
+      ({
+        List<CoreLayoutResult> core,
+        LayoutBuildSummary? layouts,
+        List<WorkloadComparisonResult> flutter,
+        List<RssComparisonResult> flutterRss,
+      })
+    >
+    Function(GateRunPlan plan);
+
+/// Parsed command-line options for the `release_compare` driver.
+final class ReleaseCompareCliOptions {
+  /// Creates a [ReleaseCompareCliOptions].
+  const ReleaseCompareCliOptions({
+    this.help = false,
+    this.purpose = LayoutPurpose.release,
+    this.card,
+    this.basePath,
+    this.runDir,
+    this.ledgerPath,
+    this.jsonOutput = false,
+    this.skipIdleCheck = false,
+    this.tiny = false,
+    this.coreOnly = false,
+    this.flutterOnly = false,
+    this.rounds = defaultReleaseCompareRounds,
+    this.candidatePath,
+    this.referencePath,
+    this.workloadIds = const <String>[],
+    this.waitForIdle = Duration.zero,
+    this.repoRoot,
+    this.invocationCwd,
+    this.guardReferences = const <String, String>{},
+  });
+
+  /// Whether `--help` or `-h` was requested.
+  final bool help;
+
+  /// Purpose of the run (`--purpose`, `release` by default).
+  final LayoutPurpose purpose;
+
+  /// Card id (`--card`, required for card runs).
+  final String? card;
+
+  /// Base checkout or `packages/` directory (`--base`, card runs).
+  final String? basePath;
+
+  /// Kept run directory (`--run-dir`).
+  final String? runDir;
+
+  /// Ledger path (`--ledger`); a non-default path makes the run DIAGNOSTIC.
+  final String? ledgerPath;
+
+  /// Whether this is a calibration run (`0.2.1` against itself).
+  bool get selfCheck => purpose == LayoutPurpose.calibration;
+
+  /// Whether `--json` output was requested.
+  final bool jsonOutput;
+
+  /// Whether `--skip-idle-check` was requested.
+  final bool skipIdleCheck;
+
+  /// Whether `--tiny` smoke-run iteration counts were requested.
+  final bool tiny;
+
+  /// Whether `--core-only` was requested.
+  final bool coreOnly;
+
+  /// Whether `--flutter-only` was requested.
+  final bool flutterOnly;
+
+  /// Number of interleaved rounds (`>= 1`).
+  final int rounds;
+
+  /// Optional explicit `--candidate` directory path.
+  final String? candidatePath;
+
+  /// Optional explicit `--reference` directory path.
+  final String? referencePath;
+
+  /// Optional `--workload` filter identifiers.
+  final List<String> workloadIds;
+
+  /// How long the pre-flight retries a busy host (`--wait-for-idle`,
+  /// `<n>[s|m|h]`), every 30 s, before giving up.
+  final Duration waitForIdle;
+
+  /// Optional forwarded `--repo-root` directory path.
+  final String? repoRoot;
+
+  /// Optional forwarded `--invocation-cwd` directory path.
+  final String? invocationCwd;
+
+  /// The identity guard's reference directory per side (`--guard`, as
+  /// `side=dir`, repeatable): every timed `.nm` of the side must equal the
+  /// directory's. A side without one is unguarded.
+  final Map<String, String> guardReferences;
+}
+
+/// Core and Flutter workloads selected for execution after applying suite and
+/// `--workload` filters.
+final class SelectedGateWorkloads {
+  /// Creates a [SelectedGateWorkloads].
+  const SelectedGateWorkloads({
+    required this.coreWorkloads,
+    required this.flutterWorkloads,
+  });
+
+  /// Selected pure-Dart core workloads.
+  final List<CoreWorkloadSpec> coreWorkloads;
+
+  /// Selected Flutter widget workload descriptors.
+  final List<FlutterWorkloadDescriptor> flutterWorkloads;
+}
+
+/// Parses and validates CLI flags for `tool/release_compare.dart`.
+///
+/// Throws a [FormatException] when conflicting flags, invalid integers, missing
+/// option values, or unknown flags are passed.
+ReleaseCompareCliOptions parseReleaseCompareArgs(List<String> args) {
+  if (args.contains('--help') || args.contains('-h')) {
+    return const ReleaseCompareCliOptions(help: true);
+  }
+
+  LayoutPurpose purpose = LayoutPurpose.release;
+  String? card;
+  String? basePath;
+  String? runDir;
+  String? ledgerPath;
+  bool jsonOutput = false;
+  bool skipIdleCheck = false;
+  bool tiny = false;
+  bool coreOnly = false;
+  bool flutterOnly = false;
+  int rounds = defaultReleaseCompareRounds;
+  String? candidatePath;
+  String? referencePath;
+  String? repoRoot;
+  String? invocationCwd;
+  Duration waitForIdle = Duration.zero;
+  final List<String> workloadIds = <String>[];
+  final Map<String, String> guardReferences = <String, String>{};
+
+  String readRequiredValue(String flag, int index, {bool allowMinus = false}) {
+    if (index >= args.length) {
+      throw FormatException('$flag requires a value.');
+    }
+    final String next = args[index];
+    if (next.startsWith('--') || (!allowMinus && next.startsWith('-'))) {
+      throw FormatException('$flag requires a value.');
+    }
+    final String trimmed = next.trim();
+    if (trimmed.isEmpty) {
+      throw FormatException('$flag requires a non-empty value.');
+    }
+    return trimmed;
+  }
+
+  String readInlineValue(String flag, String rawArg) {
+    final String trimmed = rawArg.substring(flag.length + 1).trim();
+    if (trimmed.isEmpty) {
+      throw FormatException('$flag requires a non-empty value.');
+    }
+    return trimmed;
+  }
+
+  void addWorkloads(String raw) {
+    final List<String> tokens = raw
+        .split(',')
+        .map((String s) => s.trim())
+        .where((String s) => s.isNotEmpty)
+        .toList(growable: false);
+    if (tokens.isEmpty) {
+      throw const FormatException('--workload requires a non-empty id.');
+    }
+    workloadIds.addAll(tokens);
+  }
+
+  void addGuard(String raw) {
+    final int eq = raw.indexOf('=');
+    final String side = eq < 0 ? '' : raw.substring(0, eq).trim();
+    final String dir = eq < 0 ? '' : raw.substring(eq + 1).trim();
+    if (side.isEmpty || dir.isEmpty) {
+      throw FormatException('--guard takes <side>=<dir> (got "$raw").');
+    }
+    if (guardReferences.containsKey(side)) {
+      throw FormatException('--guard names side $side twice.');
+    }
+    guardReferences[side] = dir;
+  }
+
+  int parseRoundsValue(String raw) {
+    final int? parsed = int.tryParse(raw);
+    if (parsed == null) {
+      throw FormatException('Invalid integer value "$raw" for --rounds.');
+    }
+    if (parsed < 2 || parsed.isOdd) {
+      throw FormatException(
+        '--rounds must be an even number >= 2, so each side runs first '
+        'equally often (got $parsed).',
+      );
+    }
+    return parsed;
+  }
+
+  for (int i = 0; i < args.length; i++) {
+    final String arg = args[i];
+    if (arg == '--purpose' || arg.startsWith('--purpose=')) {
+      final String v = arg == '--purpose'
+          ? readRequiredValue('--purpose', ++i)
+          : readInlineValue('--purpose', arg);
+      purpose = LayoutPurpose.values.firstWhere(
+        (LayoutPurpose p) => p.name == v,
+        orElse: () => throw FormatException(
+          'Unknown --purpose "$v" (card, release or calibration).',
+        ),
+      );
+    } else if (arg == '--card') {
+      card = readRequiredValue('--card', ++i);
+    } else if (arg.startsWith('--card=')) {
+      card = readInlineValue('--card', arg);
+    } else if (arg == '--base') {
+      basePath = readRequiredValue('--base', ++i);
+    } else if (arg.startsWith('--base=')) {
+      basePath = readInlineValue('--base', arg);
+    } else if (arg == '--run-dir') {
+      runDir = readRequiredValue('--run-dir', ++i);
+    } else if (arg.startsWith('--run-dir=')) {
+      runDir = readInlineValue('--run-dir', arg);
+    } else if (arg == '--ledger') {
+      ledgerPath = readRequiredValue('--ledger', ++i);
+    } else if (arg.startsWith('--ledger=')) {
+      ledgerPath = readInlineValue('--ledger', arg);
+    } else if (arg == '--json') {
+      jsonOutput = true;
+    } else if (arg == '--skip-idle-check') {
+      skipIdleCheck = true;
+    } else if (arg == '--tiny') {
+      tiny = true;
+    } else if (arg == '--core-only') {
+      coreOnly = true;
+    } else if (arg == '--flutter-only') {
+      flutterOnly = true;
+    } else if (arg == '--candidate') {
+      candidatePath = readRequiredValue('--candidate', ++i);
+    } else if (arg.startsWith('--candidate=')) {
+      candidatePath = readInlineValue('--candidate', arg);
+    } else if (arg == '--reference') {
+      referencePath = readRequiredValue('--reference', ++i);
+    } else if (arg.startsWith('--reference=')) {
+      referencePath = readInlineValue('--reference', arg);
+    } else if (arg == '--rounds') {
+      rounds = parseRoundsValue(
+        readRequiredValue('--rounds', ++i, allowMinus: true),
+      );
+    } else if (arg.startsWith('--rounds=')) {
+      rounds = parseRoundsValue(readInlineValue('--rounds', arg));
+    } else if (arg == '--workload') {
+      addWorkloads(readRequiredValue('--workload', ++i));
+    } else if (arg.startsWith('--workload=')) {
+      addWorkloads(readInlineValue('--workload', arg));
+    } else if (arg == '--wait-for-idle') {
+      waitForIdle = parseWaitDuration(
+        readRequiredValue('--wait-for-idle', ++i),
+      );
+    } else if (arg.startsWith('--wait-for-idle=')) {
+      waitForIdle = parseWaitDuration(readInlineValue('--wait-for-idle', arg));
+    } else if (arg == '--guard') {
+      addGuard(readRequiredValue('--guard', ++i));
+    } else if (arg.startsWith('--guard=')) {
+      addGuard(readInlineValue('--guard', arg));
+    } else if (arg == '--repo-root') {
+      repoRoot = readRequiredValue('--repo-root', ++i);
+    } else if (arg.startsWith('--repo-root=')) {
+      repoRoot = readInlineValue('--repo-root', arg);
+    } else if (arg == '--invocation-cwd') {
+      invocationCwd = readRequiredValue('--invocation-cwd', ++i);
+    } else if (arg.startsWith('--invocation-cwd=')) {
+      invocationCwd = readInlineValue('--invocation-cwd', arg);
+    } else {
+      throw FormatException('Unknown argument "$arg".');
+    }
+  }
+
+  if (coreOnly && flutterOnly) {
+    throw const FormatException(
+      'Cannot combine --core-only and --flutter-only.',
+    );
+  }
+  if (purpose == LayoutPurpose.calibration && candidatePath != null) {
+    throw const FormatException(
+      'Cannot combine --purpose calibration and --candidate '
+      '(calibration compares the reference checkout against itself).',
+    );
+  }
+  if (purpose == LayoutPurpose.card && (card == null || basePath == null)) {
+    throw const FormatException(
+      '--purpose card requires --card <id> and --base <path>.',
+    );
+  }
+  if (purpose != LayoutPurpose.card && basePath != null) {
+    throw const FormatException('--base applies to --purpose card only.');
+  }
+  final List<String> sides = layoutSides(purpose);
+  for (final String side in guardReferences.keys) {
+    if (!sides.contains(side)) {
+      throw FormatException(
+        '--guard names side $side, which a ${purpose.name} run does not have '
+        '(sides: ${sides.join(' ')}).',
+      );
+    }
+  }
+
+  return ReleaseCompareCliOptions(
+    purpose: purpose,
+    card: card,
+    basePath: basePath,
+    runDir: runDir,
+    ledgerPath: ledgerPath,
+    jsonOutput: jsonOutput,
+    skipIdleCheck: skipIdleCheck,
+    tiny: tiny,
+    coreOnly: coreOnly,
+    flutterOnly: flutterOnly,
+    rounds: rounds,
+    candidatePath: candidatePath,
+    referencePath: referencePath,
+    workloadIds: List<String>.unmodifiable(workloadIds),
+    waitForIdle: waitForIdle,
+    repoRoot: repoRoot,
+    invocationCwd: invocationCwd,
+    guardReferences: Map<String, String>.unmodifiable(guardReferences),
+  );
+}
+
+/// [rawPath] resolved against [cwd], with a leading `~/` expanded from
+/// [env]'s `HOME`.
+String resolveGuardDir(String rawPath, String cwd, Map<String, String> env) {
+  final String home = env['HOME'] ?? '';
+  final String expanded = rawPath == '~'
+      ? home
+      : rawPath.startsWith('~/')
+      ? '$home/${rawPath.substring(2)}'
+      : rawPath;
+  return _resolveAgainstCwd(expanded, cwd);
+}
+
+/// Parses a `--wait-for-idle` duration: `<n>` seconds, or `<n>s`, `<n>m`,
+/// `<n>h`.
+///
+/// Throws a [FormatException] on any other form.
+Duration parseWaitDuration(String raw) {
+  final RegExpMatch? m = RegExp(r'^(\d+)([smh]?)$').firstMatch(raw.trim());
+  if (m == null) {
+    throw FormatException(
+      'Invalid --wait-for-idle duration "$raw" (use <n>, <n>s, <n>m or <n>h).',
+    );
+  }
+  final int n = int.parse(m.group(1)!);
+  switch (m.group(2)) {
+    case 'm':
+      return Duration(minutes: n);
+    case 'h':
+      return Duration(hours: n);
+    default:
+      return Duration(seconds: n);
+  }
+}
+
+/// Resolves the core and Flutter workloads to execute for [options].
+///
+/// Throws an [ArgumentError] listing every valid workload identifier in the
+/// enabled suite(s) when any requested `--workload` identifier is unknown.
+SelectedGateWorkloads selectGateWorkloads({
+  required ReleaseCompareCliOptions options,
+  List<CoreWorkloadSpec>? availableCoreWorkloads,
+  List<FlutterWorkloadDescriptor>? availableFlutterWorkloads,
+}) {
+  final List<CoreWorkloadSpec> corePool = options.flutterOnly
+      ? const <CoreWorkloadSpec>[]
+      : (availableCoreWorkloads ?? buildCoreWorkloadSpecs(tiny: options.tiny));
+  final List<FlutterWorkloadDescriptor> flutterPool = options.coreOnly
+      ? const <FlutterWorkloadDescriptor>[]
+      : (availableFlutterWorkloads ?? flutterWorkloadDescriptors);
+
+  if (options.workloadIds.isEmpty) {
+    return SelectedGateWorkloads(
+      coreWorkloads: List<CoreWorkloadSpec>.unmodifiable(corePool),
+      flutterWorkloads: List<FlutterWorkloadDescriptor>.unmodifiable(
+        flutterPool,
+      ),
+    );
+  }
+
+  final List<String> availableIds = <String>[
+    for (final CoreWorkloadSpec spec in corePool) spec.id,
+    for (final FlutterWorkloadDescriptor spec in flutterPool) spec.id,
+  ];
+  final Set<String> availableSet = availableIds.toSet();
+  final Set<String> requested = <String>{};
+
+  for (final String id in options.workloadIds) {
+    if (!availableSet.contains(id)) {
+      throw ArgumentError(
+        'Unknown workload id "$id". '
+        'Available workload ids: ${availableIds.join(', ')}',
+      );
+    }
+    requested.add(id);
+  }
+
+  return SelectedGateWorkloads(
+    coreWorkloads: corePool
+        .where((CoreWorkloadSpec spec) => requested.contains(spec.id))
+        .toList(growable: false),
+    flutterWorkloads: flutterPool
+        .where((FlutterWorkloadDescriptor spec) => requested.contains(spec.id))
+        .toList(growable: false),
+  );
+}
+
+/// Default ledger path: `~/.markdown_engine/release_compare/ledger.jsonl`.
+String defaultLedgerPath(Map<String, String> env) =>
+    '${env['HOME'] ?? '.'}/.markdown_engine/release_compare/ledger.jsonl';
+
+/// Default kept run directory for a run started at [now] for [purpose].
+String defaultRunDir(
+  Map<String, String> env,
+  DateTime now,
+  LayoutPurpose purpose,
+) {
+  final String stamp = now
+      .toUtc()
+      .toIso8601String()
+      .replaceAll(':', '')
+      .replaceAll('-', '')
+      .split('.')
+      .first;
+  return '${env['HOME'] ?? '.'}/.markdown_engine/release_compare/runs/'
+      '$stamp-${purpose.name}';
+}
+
+/// Why a run with [options] is DIAGNOSTIC: the flags and host states that
+/// make it unfit for gating.
+List<String> diagnosticReasonsFor(
+  ReleaseCompareCliOptions options, {
+  required bool hostIsMacOS,
+  required String defaultLedger,
+  required Map<String, TreeState> trees,
+}) => <String>[
+  if (options.workloadIds.isNotEmpty) '--workload subset',
+  if (options.tiny) '--tiny',
+  if (options.skipIdleCheck) '--skip-idle-check',
+  if (options.coreOnly) '--core-only',
+  if (options.flutterOnly) '--flutter-only',
+  if (!hostIsMacOS) 'non-macOS host',
+  if (options.ledgerPath != null && options.ledgerPath != defaultLedger)
+    'non-default --ledger',
+  for (final MapEntry<String, TreeState> e in trees.entries)
+    if (e.value.tree == null) '${e.key} is not a clean git tree',
+  for (final String side in requiredGuardSides(options.purpose))
+    if (!options.guardReferences.containsKey(side))
+      'no --guard reference for $side',
+];
+
+/// The sides a gating run must guard ([checkIdentityGuard]): R in card and
+/// release runs, and R′ and B too in card runs. A card's H may stay
+/// unguarded (a new head has no reference) and is disclosed in the report.
+/// Calibration builds the references, so it guards none.
+List<String> requiredGuardSides(LayoutPurpose purpose) => switch (purpose) {
+  LayoutPurpose.card => const <String>['R', sideAa, 'B'],
+  LayoutPurpose.release => const <String>['R'],
+  LayoutPurpose.calibration => const <String>[],
+};
+
+String _packagesDirOf(PackagePairPaths p) =>
+    Directory(p.corePackagePath).parent.path;
+
+/// Executes the head-to-head `0.2.1` release regression gate CLI and returns
+/// its exit code: `0` PASS; `1` BLOCK and DIAGNOSTIC; `2` CLI, reference,
+/// ledger and layout-build errors (an identity-guard refusal included); `3`
+/// REVIEW and VOID (including a pre-flight refusal); `4` LISTED.
+///
+/// [cpuClock] reads host-wide ticks and the gate's own CPU ([HostCpuClock] by
+/// default); [idlePreflightWindow] is the length of the pre-flight window and
+/// [idleRetryInterval] the wait between attempts under `--wait-for-idle`.
+/// [treeStateOf], [hostIsMacOS] and [now] are injectable for tests.
+Future<int> runReleaseCompareCli(
+  List<String> args, {
+  CpuClock? cpuClock,
+  Duration idlePreflightWindow = defaultIdlePreflightWindow,
+  Duration idleRetryInterval = defaultIdleRetryInterval,
+  int? hostCores,
+  Map<String, String>? environment,
+  GateSuitesExecutor? executeSuites,
+  List<CpuUnitRecord> injectedCpuUnits = const <CpuUnitRecord>[],
+  TreeState Function(String dir)? treeStateOf,
+  bool? hostIsMacOS,
+  DateTime Function()? now,
+}) async {
+  final ReleaseCompareCliOptions options;
+  try {
+    options = parseReleaseCompareArgs(args);
+  } on FormatException catch (e) {
+    stderr.writeln('ERROR: ${e.message}');
+    return 2;
+  }
+  if (options.help) {
+    stdout.writeln(releaseCompareUsage);
+    return 0;
+  }
+  final SelectedGateWorkloads selected;
+  try {
+    selected = selectGateWorkloads(options: options);
+  } on ArgumentError catch (e) {
+    stderr.writeln('ERROR: ${e.message}');
+    return 2;
+  }
+
+  final Map<String, String> env = environment ?? Platform.environment;
+  final String invocationCwd = options.invocationCwd ?? Directory.current.path;
+  final String repoRoot = options.repoRoot ?? _inferRepoRootFromCwd();
+  final String templatePackageDir = '$repoRoot/tool/release_compare';
+
+  // 1. Resolve and validate the reference, head and base package directories.
+  final PackagePairPaths referencePaths;
+  final PackagePairPaths candidatePaths;
+  PackagePairPaths? basePaths;
+  try {
+    final String rawRefDir = options.referencePath != null
+        ? _resolveAgainstCwd(options.referencePath!, invocationCwd)
+        : resolveDefaultReferenceDir(
+            repoRoot,
+            invocationCwd: invocationCwd,
+            environment: environment,
+          );
+    referencePaths = resolvePackagePairPaths(
+      rawRefDir,
+      roleLabel: 'reference (v0.2.1)',
+    );
+    if (options.selfCheck) {
+      candidatePaths = referencePaths;
+    } else {
+      candidatePaths = resolvePackagePairPaths(
+        options.candidatePath != null
+            ? _resolveAgainstCwd(options.candidatePath!, invocationCwd)
+            : '$repoRoot/packages',
+        roleLabel: 'candidate',
+      );
+    }
+    validateComparisonPackagePairs(
+      referencePaths: referencePaths,
+      candidatePaths: candidatePaths,
+      selfCheck: options.selfCheck,
+    );
+    if (options.basePath != null) {
+      basePaths = resolvePackagePairPaths(
+        _resolveAgainstCwd(options.basePath!, invocationCwd),
+        roleLabel: 'base',
+      );
+      if (_packagesDirOf(basePaths) == _packagesDirOf(candidatePaths)) {
+        throw StateError('--base must differ from the candidate checkout.');
+      }
+    }
+  } on Object catch (error) {
+    stderr.writeln('ERROR: $error');
+    return 2;
+  }
+
+  // 2. Content trees, DIAGNOSTIC reasons and the ledger.
+  final TreeState Function(String) tree = treeStateOf ?? gitTreeState;
+  final TreeState headTree = tree(_packagesDirOf(candidatePaths));
+  final TreeState? baseTree = basePaths == null
+      ? null
+      : tree(_packagesDirOf(basePaths));
+  final TreeState harnessTree = tree(templatePackageDir);
+  final String ledgerDefault = defaultLedgerPath(env);
+  final List<String> reasons = diagnosticReasonsFor(
+    options,
+    hostIsMacOS: hostIsMacOS ?? Platform.isMacOS,
+    defaultLedger: ledgerDefault,
+    trees: <String, TreeState>{
+      'the head checkout': headTree,
+      'the base checkout': ?baseTree,
+      'the harness': harnessTree,
+    },
+  );
+  final RunLedger ledger = RunLedger(options.ledgerPath ?? ledgerDefault);
+  final DateTime startedAt = (now ?? DateTime.now)();
+  final String sdk = Platform.version.split(' ').first;
+  LedgerEntry entry(
+    String verdict, {
+    String? runDir,
+    int? attempt,
+    String? error,
+    Map<String, Object?> workloads = const <String, Object?>{},
+  }) => LedgerEntry(
+    time: startedAt.toUtc().toIso8601String(),
+    purpose: options.purpose.name,
+    card: options.card,
+    headTree: headTree.tree,
+    baseTree: baseTree?.tree,
+    harnessTree: harnessTree.tree,
+    headSha: headTree.headSha,
+    dirty: !headTree.clean,
+    sdk: sdk,
+    runDir: runDir,
+    verdict: verdict,
+    diagnostic: reasons.isNotEmpty,
+    clean: verdict == 'PASS' && reasons.isEmpty,
+    attempt: attempt,
+    error: error,
+    workloads: workloads,
+  );
+  final LedgerCheck check = checkLedger(ledger.read(), entry('PLANNED'));
+  if (reasons.isEmpty && check.refusal != null) {
+    stderr.writeln('ERROR: ${check.refusal}');
+    return 2;
+  }
+  final int? attempt = reasons.isEmpty ? check.attempt : null;
+  final String header = reasons.isEmpty
+      ? '${check.header}; card ${options.card ?? options.purpose.name}'
+      : 'DIAGNOSTIC (not an attempt); diagnostic runs on this head tree: '
+            '${check.diagnosticRunsOnHeadTree}; gating attempts for this card: '
+            '${check.previous.length}';
+  (options.jsonOutput ? stderr : stdout).writeln('Ledger: $header');
+  // Once admitted, every run leaves a ledger line: an error from here on
+  // exits 2 and records ERROR with the error's class.
+  Future<int> admitted() async {
+    final _HostMetadata host = _collectHostMetadata(coresOverride: hostCores);
+    final String hostSummary =
+        '${host.cpuBrand} (${host.arch}), ${host.os}, ${host.cores} cores, '
+        'Dart ${host.dartVersion}';
+    final String runDir =
+        options.runDir ?? defaultRunDir(env, startedAt, options.purpose);
+
+    void emit(GateRunReport report) {
+      if (options.jsonOutput) {
+        stdout.writeln(
+          const JsonEncoder.withIndent('  ')
+              .convert(report.toJson(host: host.toJson())),
+        );
+      } else {
+        stdout.write(
+          report.formatText(
+            referenceSummary:
+                '${referencePaths.version ?? 'v0.2.1'} (${referencePaths.rootOrPackagesDir})',
+            candidateSummary:
+                '${candidatePaths.version ?? 'candidate'} (${candidatePaths.rootOrPackagesDir})'
+                '${basePaths != null ? '; base ${basePaths.rootOrPackagesDir}' : ''}',
+          ),
+        );
+      }
+    }
+
+    // 3. Pre-flight.
+    final CpuClock clock = cpuClock ?? HostCpuClock();
+    final ({double? foreignCores, bool idle}) preflight = await awaitIdleHost(
+      clock,
+      window: idlePreflightWindow,
+      waitForIdle: options.waitForIdle,
+      retry: idleRetryInterval,
+    );
+    if (!options.skipIdleCheck && !preflight.idle) {
+      stderr.writeln(
+        'Refusing to time on a busy host: foreign CPU '
+        '${preflight.foreignCores!.toStringAsFixed(2)} cores exceeds the '
+        '${defaultForeignCpuBoundCores.toStringAsFixed(2)}-core bound.',
+      );
+      final GateRunReport voidReport = GateRunReport(
+        purpose: options.purpose,
+        hostSummary: hostSummary,
+        card: options.card,
+        ledgerHeader: header,
+        ledgerAttempt: attempt,
+        diagnosticReasons: reasons,
+        preflightForeignCores: preflight.foreignCores,
+        preflightIdle: false,
+        topProcessesAtVoid: topForeignProcesses(),
+      );
+      emit(voidReport);
+      ledger.append(entry('VOID', attempt: attempt));
+      return voidReport.exitCode;
+    }
+
+    // 4. Suites.
+    Directory(runDir).createSync(recursive: true);
+    final CpuUnitRunner runner = CpuUnitRunner(
+      clock: clock,
+      log: stderr.writeln,
+    );
+    final GateRunPlan plan = GateRunPlan(
+      options: options,
+      selected: selected,
+      referencePaths: referencePaths,
+      candidatePaths: candidatePaths,
+      basePaths: basePaths,
+      runDir: runDir,
+      templatePackageDir: templatePackageDir,
+      runner: runner,
+      guardReferences: <String, String>{
+        for (final MapEntry<String, String> e
+            in options.guardReferences.entries)
+          e.key: resolveGuardDir(e.value, invocationCwd, env),
+      },
+    );
+    final ({
+      List<CoreLayoutResult> core,
+      LayoutBuildSummary? layouts,
+      List<WorkloadComparisonResult> flutter,
+      List<RssComparisonResult> flutterRss,
+    })
+    suites;
+    suites = await (executeSuites ?? _executeGateSuites)(plan);
+    runner.records.addAll(injectedCpuUnits);
+
+    final bool cpuVoid = !options.skipIdleCheck && runner.voidsRun;
+    final GateRunReport report = GateRunReport(
+      purpose: options.purpose,
+      hostSummary: hostSummary,
+      card: options.card,
+      runDir: runDir,
+      ledgerHeader: header,
+      ledgerAttempt: attempt,
+      diagnosticReasons: reasons,
+      preflightForeignCores: preflight.foreignCores,
+      preflightIdle: true,
+      cpuUnits: List<CpuUnitRecord>.unmodifiable(runner.records),
+      cpuVoid: cpuVoid,
+      topProcessesAtVoid: cpuVoid ? topForeignProcesses() : const <String>[],
+      layouts: suites.layouts,
+      core: suites.core,
+      flutter: suites.flutter.isEmpty && suites.flutterRss.isEmpty
+          ? null
+          : ReleaseGateReport(
+              rounds: options.rounds,
+              maxRounds: math.max(options.rounds, defaultMaxAdaptiveRounds),
+              workloads: suites.flutter,
+              rssChecks: suites.flutterRss,
+              selfCheck: options.selfCheck,
+            ),
+    );
+    emit(report);
+    ledger.append(
+      entry(
+        report.verdictLabel,
+        runDir: runDir,
+        attempt: attempt,
+        workloads: report.voided
+            ? const <String, Object?>{}
+            : <String, Object?>{
+                for (final CoreLayoutResult r in suites.core)
+                  r.id: <String, Object?>{
+                    for (final MapEntry<String, PooledStats> e
+                        in r.pools.entries)
+                      e.key: <String, Object?>{
+                        'ratio': math.exp(e.value.mean),
+                        'se': e.value.se,
+                        'work': r.work[e.key]?.delta,
+                      },
+                    'verdict': r.verdict.label,
+                    'labels': r.decision.labels,
+                  },
+                for (final WorkloadComparisonResult w in suites.flutter)
+                  w.id: <String, Object?>{
+                    'ratio': w.ratio,
+                    'verdict': w.verdict.label,
+                  },
+              },
+      ),
+    );
+    return report.exitCode;
+  }
+
+  try {
+    return await admitted();
+  } on Object catch (error) {
+    stderr.writeln('ERROR: ${error is StateError ? error.message : error}');
+    ledger.append(
+      entry('ERROR', attempt: attempt, error: error.runtimeType.toString()),
+    );
+    return 2;
+  }
+}
+
+Future<
+  ({
+    List<CoreLayoutResult> core,
+    LayoutBuildSummary? layouts,
+    List<WorkloadComparisonResult> flutter,
+    List<RssComparisonResult> flutterRss,
+  })
+>
+_executeGateSuites(GateRunPlan plan) async {
+  final ReleaseCompareCliOptions options = plan.options;
+  final LayoutPurpose purpose = options.purpose;
+  List<CoreLayoutResult> core = const <CoreLayoutResult>[];
+  LayoutBuildSummary? layouts;
+  if (plan.selected.coreWorkloads.isNotEmpty) {
+    final String? aotRuntime = findDartAotRuntime();
+    if (aotRuntime == null || findNm() == null) {
+      throw LayoutBuildError('dartaotruntime or nm not found.');
+    }
+    final Map<String, PackagePairPaths> packages = <String, PackagePairPaths>{
+      'R': plan.referencePaths,
+      if (purpose != LayoutPurpose.calibration) 'H': plan.candidatePaths,
+      if (plan.basePaths != null) 'B': plan.basePaths!,
+    };
+    final Map<String, String> staged = <String, String>{};
+    for (final MapEntry<String, PackagePairPaths> e in packages.entries) {
+      final Directory dir = Directory('${plan.runDir}/stage/${e.key}');
+      stageSingleComparisonPackage(
+        targetDir: dir,
+        templatePackageDir: plan.templatePackageDir,
+        packagePaths: e.value,
+      );
+      final ProcessResult pub = await runFlutterPubGet(dir.path);
+      if (pub.exitCode != 0) {
+        throw LayoutBuildError(
+          'flutter pub get failed for ${e.key}:\n${pub.stdout}\n${pub.stderr}',
+        );
+      }
+      staged[e.key] = dir.path;
+    }
+    String stagedDirOf(String side) => staged[side] ?? staged['R']!;
+    final LayoutBuildSummary built = await buildRunLayouts(
+      purpose: purpose,
+      stagedDirOf: stagedDirOf,
+      runDir: plan.runDir,
+      log: options.jsonOutput ? null : stdout.writeln,
+    );
+    layouts = LayoutBuildSummary(
+      sides: built.sides,
+      prePadDifferences: built.prePadDifferences,
+      identityGuard: checkIdentityGuard(
+        purpose: purpose,
+        runDir: plan.runDir,
+        references: plan.guardReferences,
+      ),
+    );
+    final LayoutBuildSummary summary = layouts;
+    final String Function(String side, int slot) countAotOf =
+        await buildCountLayouts(
+          purpose: purpose,
+          stagedDirOf: stagedDirOf,
+          runDir: plan.runDir,
+          log: options.jsonOutput ? null : stdout.writeln,
+        );
+    final CountedWorkerRunner countRunner = processCountedWorkerRunner(
+      aotRuntime: aotRuntime,
+      tmpDir: plan.runDir,
+      extraArgs: <String>[if (options.tiny) '--tiny'],
+    );
+    final List<String> ids = <String>[
+      for (final CoreWorkloadSpec w in plan.selected.coreWorkloads) w.id,
+    ];
+    int call = 0;
+    core = await runLayoutSuite(
+      purpose: purpose,
+      workloads: ids,
+      gated: <String>{
+        for (final String id in ids)
+          if (purpose != LayoutPurpose.card || !reportedInCard.contains(id)) id,
+      },
+      aotRuntime: aotRuntime,
+      aotPathOf: (String side, int slot) => summary.side(side).aotPath(slot),
+      countWork: (String w) => measureInstructionDelta(
+        aotOf: countAotOf,
+        pairs: layoutPairs(purpose),
+        workload: w,
+        run: countRunner,
+      ),
+      cpu: plan.runner,
+      log: options.jsonOutput ? null : stdout.writeln,
+      invoke: ({required String side, required int slot, String? workload}) =>
+          _invokeLayoutWorker(
+            aotRuntime: aotRuntime,
+            aotPath: summary.side(side).aotPath(slot),
+            outJsonPath: '${plan.runDir}/out_${call++ % 4}.json',
+            workload: workload,
+            tiny: options.tiny,
+          ),
+    );
+  }
+
+  List<WorkloadComparisonResult> flutter = const <WorkloadComparisonResult>[];
+  List<RssComparisonResult> flutterRss = const <RssComparisonResult>[];
+  if (plan.selected.flutterWorkloads.isNotEmpty) {
+    final (PackagePairPaths ref, PackagePairPaths cand) = switch (purpose) {
+      LayoutPurpose.card => (plan.basePaths!, plan.candidatePaths),
+      LayoutPurpose.release => (plan.referencePaths, plan.candidatePaths),
+      LayoutPurpose.calibration => (plan.referencePaths, plan.referencePaths),
+    };
+    final Directory tempRoot = Directory.systemTemp.createTempSync(
+      'markdown_engine_release_compare_',
+    );
+    try {
+      final StagedComparisonWorkspaces staged = stageComparisonWorkspaces(
+        tempRoot: tempRoot,
+        templatePackageDir: plan.templatePackageDir,
+        referencePaths: ref,
+        candidatePaths: cand,
+      );
+      for (final Directory d in <Directory>[
+        staged.referenceDir,
+        staged.candidateDir,
+      ]) {
+        final ProcessResult pub = await runFlutterPubGet(d.path);
+        if (pub.exitCode != 0) {
+          throw LayoutBuildError(
+            'flutter pub get failed in ${d.path}:\n${pub.stdout}\n${pub.stderr}',
+          );
+        }
+      }
+      final ({
+        List<WorkloadComparisonResult> workloads,
+        List<RssComparisonResult> rssChecks,
+      })
+      outcome = await _runFlutterInterleavedSuite(
+        staged: staged,
+        workloads: plan.selected.flutterWorkloads,
+        rounds: options.rounds,
+        tiny: options.tiny,
+        jsonOutput: options.jsonOutput,
+        cpu: plan.runner,
+      );
+      flutter = outcome.workloads;
+      flutterRss = outcome.rssChecks;
+    } finally {
+      if (tempRoot.existsSync()) {
+        tempRoot.deleteSync(recursive: true);
+      }
+    }
+  }
+  return (
+    core: core,
+    layouts: layouts,
+    flutter: flutter,
+    flutterRss: flutterRss,
+  );
+}
+
+Future<WorkerRoundPayload> _invokeLayoutWorker({
+  required String aotRuntime,
+  required String aotPath,
+  required String outJsonPath,
+  required String? workload,
+  required bool tiny,
+}) async {
+  final ProcessResult res = await Process.run(aotRuntime, <String>[
+    aotPath,
+    if (workload != null) '--workload=$workload',
+    if (workload == null || tiny) '--tiny',
+    '--out=$outJsonPath',
+  ]);
+  if (res.exitCode != 0) {
+    throw StateError(
+      'Core worker exited with ${res.exitCode} ($aotPath --workload=$workload):\n'
+      '${res.stdout}\n${res.stderr}',
+    );
+  }
+  final File outFile = File(outJsonPath);
+  final Object? decoded = jsonDecode(outFile.readAsStringSync());
+  outFile.deleteSync();
+  return WorkerRoundPayload.fromJson(decoded! as Map<String, Object?>);
+}
+
+/// Executes an unmeasured warmup pass across [targetIds] followed by [rounds]
+/// alternating measured rounds, invoking [invokeSide] for each side.
+///
+/// During warmup, each target in [targetIds] runs once per side (unmeasured)
+/// following [buildRoundOrderSchedule] across [targetIds]. During measured
+/// rounds (`1..rounds`), odd rounds (`1, 3, ...`) execute `reference` then
+/// `candidate` for every target in [targetIds], and even rounds (`2, 4, ...`)
+/// execute `candidate` then `reference` for every target.
+Future<
+  ({
+    Map<String, List<T>> referenceByTarget,
+    Map<String, List<T>> candidateByTarget,
+    List<RoundExecutionOrder> schedule,
+  })
+>
+runInterleavedSchedule<T>({
+  required List<String> targetIds,
+  required int rounds,
+  required Future<T> Function(
+    String targetId,
+    ComparisonSide side, {
+    required bool isWarmup,
+    required int roundNumber,
+  })
+  invokeSide,
+  void Function(RoundExecutionOrder order, int totalRounds)? onRoundStart,
+}) async {
+  final List<RoundExecutionOrder> schedule = buildRoundOrderSchedule(rounds);
+  final Map<String, List<T>> refByTarget = <String, List<T>>{
+    for (final String id in targetIds) id: <T>[],
+  };
+  final Map<String, List<T>> candByTarget = <String, List<T>>{
+    for (final String id in targetIds) id: <T>[],
+  };
+
+  if (targetIds.isEmpty) {
+    return (
+      referenceByTarget: refByTarget,
+      candidateByTarget: candByTarget,
+      schedule: schedule,
+    );
+  }
+
+  final List<RoundExecutionOrder> warmupOrders = buildRoundOrderSchedule(
+    targetIds.length,
+  );
+  for (int i = 0; i < targetIds.length; i++) {
+    final String id = targetIds[i];
+    final RoundExecutionOrder warmupOrder = warmupOrders[i];
+    await invokeSide(id, warmupOrder.first, isWarmup: true, roundNumber: 0);
+    await invokeSide(id, warmupOrder.second, isWarmup: true, roundNumber: 0);
+  }
+
+  for (final RoundExecutionOrder order in schedule) {
+    onRoundStart?.call(order, rounds);
+    for (final String id in targetIds) {
+      final T firstResult = await invokeSide(
+        id,
+        order.first,
+        isWarmup: false,
+        roundNumber: order.roundNumber,
+      );
+      final T secondResult = await invokeSide(
+        id,
+        order.second,
+        isWarmup: false,
+        roundNumber: order.roundNumber,
+      );
+      if (order.first == ComparisonSide.reference) {
+        refByTarget[id]!.add(firstResult);
+        candByTarget[id]!.add(secondResult);
+      } else {
+        candByTarget[id]!.add(firstResult);
+        refByTarget[id]!.add(secondResult);
+      }
+    }
+  }
+
+  return (
+    referenceByTarget: refByTarget,
+    candidateByTarget: candByTarget,
+    schedule: schedule,
+  );
+}
+
+/// Runs the two-stage schedule: an unmeasured warmup pass across [targetIds],
+/// [initialRounds] alternating rounds across all of them, then each target up
+/// to its own [plannedRounds] (computed once, after the initial rounds).
+///
+/// A target's round `i` runs `ref -> cand` when `i` is odd and `cand -> ref`
+/// when it is even, so every target alternates whatever its round count. When
+/// [cpu] is set, each target's two-side pair runs as one CPU unit under its
+/// repeat rule.
+Future<
+  ({
+    Map<String, List<T>> referenceByTarget,
+    Map<String, List<T>> candidateByTarget,
+  })
+>
+runTwoStageInterleavedSchedule<T>({
+  required String suite,
+  required List<String> targetIds,
+  required int initialRounds,
+  required Future<T> Function(
+    String targetId,
+    ComparisonSide side, {
+    required bool isWarmup,
+    required int roundNumber,
+  })
+  invokeSide,
+  required int Function(String targetId, List<T> reference, List<T> candidate)
+  plannedRounds,
+  CpuUnitRunner? cpu,
+  void Function(String phase, List<String> activeTargetIds)? onWave,
+}) async {
+  if (initialRounds < 1) {
+    throw ArgumentError.value(initialRounds, 'initialRounds', 'Must be >= 1.');
+  }
+  final Map<String, List<T>> refByTarget = <String, List<T>>{
+    for (final String id in targetIds) id: <T>[],
+  };
+  final Map<String, List<T>> candByTarget = <String, List<T>>{
+    for (final String id in targetIds) id: <T>[],
+  };
+  if (targetIds.isEmpty) {
+    return (referenceByTarget: refByTarget, candidateByTarget: candByTarget);
+  }
+
+  final List<RoundExecutionOrder> warmupOrders = buildRoundOrderSchedule(
+    targetIds.length,
+  );
+  for (int i = 0; i < targetIds.length; i++) {
+    final String id = targetIds[i];
+    await invokeSide(id, warmupOrders[i].first, isWarmup: true, roundNumber: 0);
+    await invokeSide(
+      id,
+      warmupOrders[i].second,
+      isWarmup: true,
+      roundNumber: 0,
+    );
+  }
+
+  Future<void> runRound(String id) async {
+    final RoundExecutionOrder order = buildRoundOrderForNumber(
+      refByTarget[id]!.length + 1,
+    );
+    Future<(T, T)> pair() async {
+      final T first = await invokeSide(
+        id,
+        order.first,
+        isWarmup: false,
+        roundNumber: order.roundNumber,
+      );
+      final T second = await invokeSide(
+        id,
+        order.second,
+        isWarmup: false,
+        roundNumber: order.roundNumber,
+      );
+      return (first, second);
+    }
+
+    final (T first, T second) = cpu == null
+        ? await pair()
+        : await cpu.run<(T, T)>(
+            suite: suite,
+            label: '$id r${order.roundNumber}',
+            launches: 2,
+            unit: pair,
+          );
+    if (order.first == ComparisonSide.reference) {
+      refByTarget[id]!.add(first);
+      candByTarget[id]!.add(second);
+    } else {
+      candByTarget[id]!.add(first);
+      refByTarget[id]!.add(second);
+    }
+  }
+
+  final Map<String, int> target = <String, int>{
+    for (final String id in targetIds) id: initialRounds,
+  };
+  Future<void> runUntilTargets(String phase) async {
+    while (true) {
+      final List<String> active = targetIds
+          .where((String id) => refByTarget[id]!.length < target[id]!)
+          .toList(growable: false);
+      if (active.isEmpty) {
+        return;
+      }
+      onWave?.call(phase, active);
+      for (final String id in active) {
+        await runRound(id);
+      }
+    }
+  }
+
+  await runUntilTargets('initial');
+  for (final String id in targetIds) {
+    target[id] = math.max(
+      initialRounds,
+      plannedRounds(id, refByTarget[id]!, candByTarget[id]!),
+    );
+  }
+  await runUntilTargets('two-stage');
+
+  return (referenceByTarget: refByTarget, candidateByTarget: candByTarget);
+}
+
+/// The paired per-round log ratios of [workloadId] across
+/// [referencePayloads] and [candidatePayloads].
+List<double> workloadRoundLogRatios({
+  required String workloadId,
+  required List<WorkerRoundPayload> referencePayloads,
+  required List<WorkerRoundPayload> candidatePayloads,
+}) {
+  WorkloadRoundSample pick(WorkerRoundPayload p) =>
+      p.samples.firstWhere((WorkloadRoundSample s) => s.id == workloadId);
+  final List<WorkloadRoundSample> ref = referencePayloads
+      .map(pick)
+      .toList(growable: false);
+  final List<WorkloadRoundSample> cand = candidatePayloads
+      .map(pick)
+      .toList(growable: false);
+  return computeRoundLogRatios(
+    referenceRoundMedians: <double>[
+      for (final WorkloadRoundSample s in ref) s.medianUs,
+    ],
+    candidateRoundMedians: <double>[
+      for (final WorkloadRoundSample s in cand) s.medianUs,
+    ],
+    referenceRoundSamples: <List<double>?>[
+      for (final WorkloadRoundSample s in ref) s.samplesUs,
+    ],
+    candidateRoundSamples: <List<double>?>[
+      for (final WorkloadRoundSample s in cand) s.samplesUs,
+    ],
+  );
+}
+
+/// The two-stage round count of [workloadId] from its initial rounds (see
+/// [twoStageRounds]).
+int workloadTwoStageRounds({
+  required String workloadId,
+  required List<WorkerRoundPayload> referencePayloads,
+  required List<WorkerRoundPayload> candidatePayloads,
+}) {
+  final List<double> logs = workloadRoundLogRatios(
+    workloadId: workloadId,
+    referencePayloads: referencePayloads,
+    candidatePayloads: candidatePayloads,
+  );
+  if (logs.isEmpty) {
+    return 0;
+  }
+  return twoStageRounds(
+    computePairedRatioInterval(roundLogRatios: logs).halfWidth,
+    initialRounds: logs.length,
+  );
+}
+
+Future<
+  ({
+    List<WorkloadComparisonResult> workloads,
+    List<RssComparisonResult> rssChecks,
+  })
+>
+_runFlutterInterleavedSuite({
+  required StagedComparisonWorkspaces staged,
+  required List<FlutterWorkloadDescriptor> workloads,
+  required int rounds,
+  required bool tiny,
+  required bool jsonOutput,
+  CpuUnitRunner? cpu,
+}) async {
+  if (!jsonOutput) {
+    stdout.writeln(
+      'Pre-warming reference and candidate Flutter workload processes '
+      '(${workloads.length} workloads per side)...',
+    );
+  }
+
+  final List<String> workloadIds = <String>[
+    for (final FlutterWorkloadDescriptor descriptor in workloads) descriptor.id,
+  ];
+  final ({
+    Map<String, List<WorkerRoundPayload>> referenceByTarget,
+    Map<String, List<WorkerRoundPayload>> candidateByTarget,
+  })
+  executed = await runTwoStageInterleavedSchedule<WorkerRoundPayload>(
+    suite: 'flutter',
+    targetIds: workloadIds,
+    initialRounds: rounds,
+    cpu: cpu,
+    onWave: (String phase, List<String> active) {
+      if (!jsonOutput) {
+        stdout.writeln(
+          'Running Flutter $phase wave (${active.length} '
+          '${active.length == 1 ? 'workload' : 'workloads'}, one pair each)...',
+        );
+      }
+    },
+    plannedRounds:
+        (
+          String workloadId,
+          List<WorkerRoundPayload> refSamples,
+          List<WorkerRoundPayload> candSamples,
+        ) => workloadTwoStageRounds(
+          workloadId: workloadId,
+          referencePayloads: refSamples,
+          candidatePayloads: candSamples,
+        ),
+    invokeSide:
+        (
+          String workloadId,
+          ComparisonSide side, {
+          required bool isWarmup,
+          required int roundNumber,
+        }) {
+          final String workingDir = side == ComparisonSide.reference
+              ? staged.referenceDir.path
+              : staged.candidateDir.path;
+          final String phaseTag = isWarmup ? 'warmup' : 'r$roundNumber';
+          final String outPath =
+              '${staged.tempRoot.path}/flutter_${side.shortLabel}_${phaseTag}_$workloadId.json';
+          return _invokeFlutterBench(
+            workingDirectory: workingDir,
+            outJsonPath: outPath,
+            workloadFilter: workloadId,
+            tiny: tiny,
+          );
+        },
+  );
+
+  final ({
+    List<WorkloadComparisonResult> workloads,
+    List<RssComparisonResult> rssChecks,
+  })
+  aggregated = aggregateFlutterWorkloadRounds(
+    workloads: workloads,
+    referencePayloadsByWorkload: executed.referenceByTarget,
+    candidatePayloadsByWorkload: executed.candidateByTarget,
+  );
+  return (workloads: aggregated.workloads, rssChecks: aggregated.rssChecks);
+}
+
+Future<WorkerRoundPayload> _invokeFlutterBench({
+  required String workingDirectory,
+  required String outJsonPath,
+  required bool tiny,
+  String? workloadFilter,
+}) async {
+  final ProcessResult res = await Process.run(
+    'flutter',
+    const <String>['test', '--no-pub', 'test/flutter_bench_test.dart'],
+    workingDirectory: workingDirectory,
+    environment: <String, String>{
+      'RELEASE_COMPARE_OUT': outJsonPath,
+      'RELEASE_COMPARE_TINY': tiny ? '1' : '0',
+      'RELEASE_COMPARE_WORKLOAD': ?workloadFilter,
+    },
+  );
+  if (res.exitCode != 0) {
+    throw StateError(
+      'Flutter benchmark failed in $workingDirectory (exit ${res.exitCode}):\n'
+      '${res.stdout}\n${res.stderr}',
+    );
+  }
+  final File outFile = File(outJsonPath);
+  if (!outFile.existsSync()) {
+    throw StateError(
+      'Flutter benchmark in $workingDirectory did not write $outJsonPath.',
+    );
+  }
+  final Object? decoded = jsonDecode(outFile.readAsStringSync());
+  outFile.deleteSync();
+  return WorkerRoundPayload.fromJson(decoded! as Map<String, Object?>);
+}
+
+/// Aggregates per-workload latency and per-workload peak RSS across rounds from
+/// isolated `flutter_tester` processes (`RELEASE_COMPARE_WORKLOAD=<id>`).
+({
+  List<WorkloadComparisonResult> workloads,
+  List<RssComparisonResult> rssChecks,
+})
+aggregateFlutterWorkloadRounds({
+  required List<FlutterWorkloadDescriptor> workloads,
+  required Map<String, List<WorkerRoundPayload>> referencePayloadsByWorkload,
+  required Map<String, List<WorkerRoundPayload>> candidatePayloadsByWorkload,
+}) {
+  final List<WorkloadComparisonResult> comparisons =
+      <WorkloadComparisonResult>[];
+  final List<RssComparisonResult> rssChecks = <RssComparisonResult>[];
+
+  for (final FlutterWorkloadDescriptor descriptor in workloads) {
+    final List<WorkerRoundPayload> refPayloads =
+        referencePayloadsByWorkload[descriptor.id]!;
+    final List<WorkerRoundPayload> candPayloads =
+        candidatePayloadsByWorkload[descriptor.id]!;
+
+    final List<double> refMedians = <double>[];
+    final List<double> candMedians = <double>[];
+    final List<List<double>?> refTimedSamples = <List<double>?>[];
+    final List<List<double>?> candTimedSamples = <List<double>?>[];
+    final List<double> refRssSamples = <double>[];
+    final List<double> candRssSamples = <double>[];
+
+    for (int r = 0; r < refPayloads.length; r++) {
+      final WorkloadRoundSample refSample = refPayloads[r].samples.firstWhere(
+        (WorkloadRoundSample s) => s.id == descriptor.id,
+      );
+      final WorkloadRoundSample candSample = candPayloads[r].samples.firstWhere(
+        (WorkloadRoundSample s) => s.id == descriptor.id,
+      );
+      refMedians.add(refSample.medianUs);
+      candMedians.add(candSample.medianUs);
+      refTimedSamples.add(refSample.samplesUs);
+      candTimedSamples.add(candSample.samplesUs);
+      refRssSamples.add(
+        (refSample.peakRssBytes ?? refPayloads[r].maxRssBytes).toDouble(),
+      );
+      candRssSamples.add(
+        (candSample.peakRssBytes ?? candPayloads[r].maxRssBytes).toDouble(),
+      );
+    }
+
+    comparisons.add(
+      evaluateWorkloadVerdict(
+        suite: 'flutter',
+        id: descriptor.id,
+        label: descriptor.label,
+        referenceRoundMedians: refMedians,
+        candidateRoundMedians: candMedians,
+        referenceRoundSamples: refTimedSamples,
+        candidateRoundSamples: candTimedSamples,
+        schedule: buildRoundOrderSchedule(refMedians.length),
+      ),
+    );
+
+    rssChecks.add(
+      evaluateRssVerdict(
+        suite: 'flutter',
+        workloadId: descriptor.id,
+        label: descriptor.label,
+        referencePeakRssBytes: computeMedian(refRssSamples).round(),
+        candidatePeakRssBytes: computeMedian(candRssSamples).round(),
+      ),
+    );
+  }
+
+  return (workloads: comparisons, rssChecks: rssChecks);
+}
+
+/// Aggregates Flutter widget benchmark medians and per-workload peak RSS across
+/// interleaved `flutter test` rounds (ordered smallest-to-largest footprint so
+/// heavy `550 KB` guide builds never mask smaller workloads' peak RSS).
+({
+  List<WorkloadComparisonResult> workloads,
+  List<RssComparisonResult> rssChecks,
+})
+aggregateFlutterSuiteRounds({
+  required List<FlutterWorkloadDescriptor> workloads,
+  required List<WorkerRoundPayload> refRounds,
+  required List<WorkerRoundPayload> candRounds,
+  List<RoundExecutionOrder>? schedule,
+}) {
+  final List<WorkloadComparisonResult> comparisons =
+      <WorkloadComparisonResult>[];
+  final List<RssComparisonResult> rssChecks = <RssComparisonResult>[];
+
+  for (final FlutterWorkloadDescriptor descriptor in workloads) {
+    final List<double> refMedians = <double>[];
+    final List<double> candMedians = <double>[];
+    final List<List<double>?> refTimedSamples = <List<double>?>[];
+    final List<List<double>?> candTimedSamples = <List<double>?>[];
+    final List<double> refRssSamples = <double>[];
+    final List<double> candRssSamples = <double>[];
+
+    for (int r = 0; r < refRounds.length; r++) {
+      final WorkloadRoundSample refSample = refRounds[r].samples.firstWhere(
+        (WorkloadRoundSample s) => s.id == descriptor.id,
+      );
+      final WorkloadRoundSample candSample = candRounds[r].samples.firstWhere(
+        (WorkloadRoundSample s) => s.id == descriptor.id,
+      );
+      refMedians.add(refSample.medianUs);
+      candMedians.add(candSample.medianUs);
+      refTimedSamples.add(refSample.samplesUs);
+      candTimedSamples.add(candSample.samplesUs);
+      refRssSamples.add(
+        (refSample.peakRssBytes ?? refRounds[r].maxRssBytes).toDouble(),
+      );
+      candRssSamples.add(
+        (candSample.peakRssBytes ?? candRounds[r].maxRssBytes).toDouble(),
+      );
+    }
+
+    comparisons.add(
+      evaluateWorkloadVerdict(
+        suite: 'flutter',
+        id: descriptor.id,
+        label: descriptor.label,
+        referenceRoundMedians: refMedians,
+        candidateRoundMedians: candMedians,
+        referenceRoundSamples: refTimedSamples,
+        candidateRoundSamples: candTimedSamples,
+        schedule: schedule,
+      ),
+    );
+
+    rssChecks.add(
+      evaluateRssVerdict(
+        suite: 'flutter',
+        workloadId: descriptor.id,
+        label: descriptor.label,
+        referencePeakRssBytes: computeMedian(refRssSamples).round(),
+        candidatePeakRssBytes: computeMedian(candRssSamples).round(),
+      ),
+    );
+  }
+
+  return (workloads: comparisons, rssChecks: rssChecks);
+}
+
+String _resolveAgainstCwd(String rawPath, String cwd) {
+  final File testAbsolute = File(rawPath);
+  if (testAbsolute.isAbsolute) {
+    return Directory(rawPath).absolute.path;
+  }
+  return Directory('$cwd/$rawPath').absolute.path;
+}
+
+String _inferRepoRootFromCwd() {
+  Directory dir = Directory.current.absolute;
+  for (int depth = 0; depth < 5; depth++) {
+    final File marker = File(
+      '${dir.path}/packages/markdown_engine/pubspec.yaml',
+    );
+    if (marker.existsSync()) {
+      return dir.path;
+    }
+    final Directory parent = dir.parent;
+    if (parent.path == dir.path) {
+      break;
+    }
+    dir = parent;
+  }
+  return Directory.current.absolute.path;
+}
+
+final class _HostMetadata {
+  const _HostMetadata({
+    required this.cpuBrand,
+    required this.arch,
+    required this.os,
+    required this.cores,
+    required this.dartVersion,
+  });
+
+  final String cpuBrand;
+  final String arch;
+  final String os;
+  final int cores;
+  final String dartVersion;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'cpuBrand': cpuBrand,
+    'arch': arch,
+    'os': os,
+    'cores': cores,
+    'dartVersion': dartVersion,
+  };
+}
+
+_HostMetadata _collectHostMetadata({int? coresOverride}) {
+  String cpuBrand = '${Platform.operatingSystem} CPU';
+  String arch = 'unknown';
+
+  try {
+    final ProcessResult uname = Process.runSync('uname', const <String>['-m']);
+    if (uname.exitCode == 0) {
+      arch = (uname.stdout as String).trim();
+    }
+  } on ProcessException {
+    arch = 'unknown';
+  }
+
+  if (Platform.isMacOS) {
+    try {
+      const List<String> sysctlArgs = <String>[
+        '-n',
+        'machdep.cpu.brand_string',
+      ];
+      final ProcessResult cpu = Process.runSync('sysctl', sysctlArgs);
+      if (cpu.exitCode == 0 && (cpu.stdout as String).trim().isNotEmpty) {
+        cpuBrand = (cpu.stdout as String).trim();
+      }
+    } on ProcessException {
+      // Keep fallback label.
+    }
+  } else if (Platform.isLinux) {
+    final File cpuInfo = File('/proc/cpuinfo');
+    if (cpuInfo.existsSync()) {
+      for (final String line in cpuInfo.readAsLinesSync()) {
+        if (line.startsWith('model name')) {
+          final int colon = line.indexOf(':');
+          if (colon != -1) {
+            cpuBrand = line.substring(colon + 1).trim();
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  return _HostMetadata(
+    cpuBrand: cpuBrand,
+    arch: arch,
+    os: Platform.operatingSystem,
+    cores: coresOverride ?? Platform.numberOfProcessors,
+    dartVersion: Platform.version.split(' ').first,
+  );
+}

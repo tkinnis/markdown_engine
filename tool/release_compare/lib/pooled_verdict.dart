@@ -1,0 +1,596 @@
+import 'dart:math' as math;
+
+import 'verdict.dart';
+
+/// Pooled standard error (`0.25%`) above which a workload gets the 24-layout
+/// extension.
+const double extensionSeThreshold = 0.0025;
+
+/// Base layouts of a run (plain plus 24 pads).
+const int baseLayoutCount = 25;
+
+/// Layouts after the extension (plain plus 48 pads).
+const int extendedLayoutCount = 49;
+
+/// Work line: a pooled timed-instructions-per-op delta of `+0.10%` or more
+/// blocks, on H/B in card runs and on H/R otherwise.
+const double workLine = 0.001;
+
+/// Work A/A band: an R′/R instructions-per-op delta outside `±0.10%` voids
+/// the row's work result, and the row is REVIEW.
+const double workVoidBand = 0.001;
+
+/// Layouts (`L0`-`L7`) the work count measures per side.
+const int workCountSlots = 8;
+
+/// Rounds per side and layout of the work count.
+const int workCountRounds = 3;
+
+/// Time line against `0.2.1`: a pooled H/R estimate above `1.03` lists the
+/// row ([overReferenceLabel] in a release run, [cardOverReferenceLabel] in a
+/// card run) when the work is the same, and in a release run blocks it
+/// otherwise.
+const double timeBlockRatio = 1.03;
+
+/// A pooled estimate above `1.010` lists the row (H/B in card runs, H/R
+/// otherwise), and puts H/R or B/R time in a card run's base debt.
+const double timeListEstimate = 1.010;
+
+/// A pooled upper bound (`estimate·exp(t·SE)`) above `1.020` lists the row
+/// (H/B in card runs, H/R otherwise).
+const double timeListUpper = 1.020;
+
+/// The `p` quantile of Student's t with [df] degrees of freedom.
+double tQuantile(double p, int df) {
+  if (df < 1 || p <= 0.0 || p >= 1.0) {
+    throw ArgumentError('tQuantile needs df >= 1 and 0 < p < 1.');
+  }
+  if (p < 0.5) {
+    return -tQuantile(1.0 - p, df);
+  }
+  double lo = 0.0;
+  double hi = 1.0;
+  while (tCdf(hi, df) < p) {
+    hi *= 2.0;
+  }
+  for (int i = 0; i < 200; i++) {
+    final double mid = (lo + hi) * 0.5;
+    if (tCdf(mid, df) < p) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return (lo + hi) * 0.5;
+}
+
+/// `P(T <= t)` for Student's t with [df] degrees of freedom.
+double tCdf(double t, int df) {
+  final double x = df / (df + t * t);
+  final double tail = 0.5 * _regularizedBeta(x, df / 2.0, 0.5);
+  return t >= 0 ? 1.0 - tail : tail;
+}
+
+double _regularizedBeta(double x, double a, double b) {
+  if (x <= 0.0) {
+    return 0.0;
+  }
+  if (x >= 1.0) {
+    return 1.0;
+  }
+  final double lnFront =
+      _lnGamma(a + b) -
+      _lnGamma(a) -
+      _lnGamma(b) +
+      a * math.log(x) +
+      b * math.log(1.0 - x);
+  final double front = math.exp(lnFront);
+  if (x < (a + 1.0) / (a + b + 2.0)) {
+    return front * _betaContinuedFraction(x, a, b) / a;
+  }
+  return 1.0 - front * _betaContinuedFraction(1.0 - x, b, a) / b;
+}
+
+double _betaContinuedFraction(double x, double a, double b) {
+  const double tiny = 1e-300;
+  double c = 1.0;
+  double d = 1.0 - (a + b) * x / (a + 1.0);
+  if (d.abs() < tiny) {
+    d = tiny;
+  }
+  d = 1.0 / d;
+  double h = d;
+  for (int m = 1; m <= 300; m++) {
+    final int m2 = 2 * m;
+    double aa = m * (b - m) * x / ((a - 1.0 + m2) * (a + m2));
+    d = 1.0 + aa * d;
+    if (d.abs() < tiny) {
+      d = tiny;
+    }
+    c = 1.0 + aa / c;
+    if (c.abs() < tiny) {
+      c = tiny;
+    }
+    d = 1.0 / d;
+    h *= d * c;
+    aa = -(a + m) * (a + b + m) * x / ((a + m2) * (a + 1.0 + m2));
+    d = 1.0 + aa * d;
+    if (d.abs() < tiny) {
+      d = tiny;
+    }
+    c = 1.0 + aa / c;
+    if (c.abs() < tiny) {
+      c = tiny;
+    }
+    d = 1.0 / d;
+    final double del = d * c;
+    h *= del;
+    if ((del - 1.0).abs() < 1e-15) {
+      break;
+    }
+  }
+  return h;
+}
+
+double _lnGamma(double x) {
+  const List<double> coef = <double>[
+    76.18009172947146,
+    -86.50532032941677,
+    24.01409824083091,
+    -1.231739572450155,
+    0.1208650973866179e-2,
+    -0.5395239384953e-5,
+  ];
+  double y = x;
+  final double tmp = x + 5.5 - (x + 0.5) * math.log(x + 5.5);
+  double ser = 1.000000000190015;
+  for (final double c in coef) {
+    y += 1.0;
+    ser += c / y;
+  }
+  return -tmp + math.log(2.5066282746310005 * ser / x);
+}
+
+/// Pooled statistics of one workload's per-layout log ratios for one pair.
+final class PooledStats {
+  /// Creates a [PooledStats].
+  const PooledStats({
+    required this.n,
+    required this.mean,
+    required this.sd,
+    required this.median,
+    required this.t,
+  });
+
+  /// Layouts pooled.
+  final int n;
+
+  /// Mean of the per-layout log ratios (the log of their geometric mean, the
+  /// pooled estimate).
+  final double mean;
+
+  /// Sample standard deviation of the per-layout log ratios.
+  final double sd;
+
+  /// Median of the per-layout log ratios.
+  final double median;
+
+  /// The 97.5% t quantile at `n − 1` degrees of freedom.
+  final double t;
+
+  /// Standard error of [mean].
+  double get se => n > 0 ? sd / math.sqrt(n) : double.infinity;
+
+  /// `mean + t·SE`.
+  double get upper => mean + t * se;
+
+  /// The pooled estimate as a ratio, `exp(mean)`.
+  double get estimate => math.exp(mean);
+
+  /// Serializes these statistics to JSON (ratios, not logs).
+  Map<String, Object?> toJson() => <String, Object?>{
+    'n': n,
+    'geomean': _r6(math.exp(mean)),
+    'upper': _r6(math.exp(upper)),
+    'median': _r6(math.exp(median)),
+    'sd': _r6(sd),
+    'se': _r6(se),
+    't': _r6(t),
+  };
+}
+
+/// Pools [logValues] (one per layout): mean, t interval and median.
+///
+/// [requireGateDf] asserts the gate's layout counts (df 24 or 48).
+PooledStats poolLayoutValues(
+  List<double> logValues, {
+  bool requireGateDf = true,
+}) {
+  final int n = logValues.length;
+  if (requireGateDf && n != baseLayoutCount && n != extendedLayoutCount) {
+    throw ArgumentError(
+      'A gate pool has $baseLayoutCount or $extendedLayoutCount layouts '
+      '(got $n).',
+    );
+  }
+  if (n < 2) {
+    return PooledStats(
+      n: n,
+      mean: n == 1 ? logValues.first : 0.0,
+      sd: double.infinity,
+      median: n == 1 ? logValues.first : 0.0,
+      t: double.infinity,
+    );
+  }
+  double mean = 0.0;
+  for (final double v in logValues) {
+    mean += v;
+  }
+  mean /= n;
+  double ss = 0.0;
+  for (final double v in logValues) {
+    ss += (v - mean) * (v - mean);
+  }
+  return PooledStats(
+    n: n,
+    mean: mean,
+    sd: math.sqrt(ss / (n - 1)),
+    median: computeMedian(logValues),
+    t: tQuantile(0.975, n - 1),
+  );
+}
+
+/// Whether a workload gets the extension: the pooled H/R SE (and, in card
+/// runs, the H/B SE) above [extensionSeThreshold].
+bool needsLayoutExtension({
+  required PooledStats headVsRef,
+  PooledStats? headVsBase,
+}) =>
+    headVsRef.se > extensionSeThreshold ||
+    (headVsBase != null && headVsBase.se > extensionSeThreshold);
+
+/// One pair's work: the pooled log delta of timed instructions per op over
+/// the work-count layouts, and each layout's log delta.
+final class WorkDelta {
+  /// Creates a [WorkDelta].
+  const WorkDelta({
+    required this.logDelta,
+    required this.perLayout,
+    this.meanLogDelta,
+    this.meanPerLayout,
+  });
+
+  /// Mean over the layouts of `log(numerator / denominator)` instructions
+  /// per op, each run's figure the median over its timed samples.
+  final double logDelta;
+
+  /// Per-layout log deltas, by slot.
+  final List<double> perLayout;
+
+  /// The same pool with each run's figure the mean over its timed samples;
+  /// reported beside [logDelta] and never judged.
+  final double? meanLogDelta;
+
+  /// Per-layout log deltas of [meanLogDelta], by slot.
+  final List<double>? meanPerLayout;
+
+  /// The pooled delta as a fraction (`0.001` is `+0.10%`).
+  double get delta => math.exp(logDelta) - 1.0;
+
+  /// [meanLogDelta] as a fraction, when present.
+  double? get meanDelta =>
+      meanLogDelta == null ? null : math.exp(meanLogDelta!) - 1.0;
+
+  /// Serializes this delta.
+  Map<String, Object?> toJson() => <String, Object?>{
+    'delta': _r6(delta),
+    'perLayout': <double?>[
+      for (final double v in perLayout) _r6(math.exp(v) - 1.0),
+    ],
+    if (meanDelta != null) 'meanDelta': _r6(meanDelta!),
+    if (meanPerLayout != null)
+      'meanPerLayout': <double?>[
+        for (final double v in meanPerLayout!) _r6(math.exp(v) - 1.0),
+      ],
+  };
+}
+
+/// One entry of a card run's base debt: work or time against `0.2.1` that
+/// the card's own H/B does not account for. It is held for `0.3.0` and never
+/// changes the card's verdict.
+final class BaseDebt {
+  /// Creates a [BaseDebt].
+  const BaseDebt({
+    required this.measure,
+    required this.cause,
+    required this.headVsRef,
+    required this.baseVsRef,
+  });
+
+  /// `work` (pooled instructions-per-op deltas, as fractions) or `time`
+  /// (pooled estimates, as ratios).
+  final String measure;
+
+  /// `base` when B/R crosses on its own; `card + base` when H/R crosses and
+  /// neither H/B nor B/R does.
+  final String cause;
+
+  /// The H/R value.
+  final double headVsRef;
+
+  /// The B/R value.
+  final double baseVsRef;
+
+  /// One line for the report's base-debt section.
+  String get label {
+    String value(double v) => measure == 'work'
+        ? '${v >= 0 ? '+' : ''}${(v * 100).toStringAsFixed(3)}%'
+        : '${v.toStringAsFixed(4)}x';
+    return '$measure H/R ${value(headVsRef)} B/R ${value(baseVsRef)} '
+        '($cause)';
+  }
+
+  /// Serializes this entry.
+  Map<String, Object?> toJson() => <String, Object?>{
+    'measure': measure,
+    'cause': cause,
+    'H/R': _r6(headVsRef),
+    'B/R': _r6(baseVsRef),
+  };
+}
+
+/// The base-debt cause of a measure in a card run: `base` when B/R crosses
+/// its line, `card + base` when H/R does and neither H/B nor B/R does, and
+/// `null` otherwise (nothing crosses, or H/R crosses because the card's H/B
+/// does, which the card's own verdict covers).
+String? baseDebtCause({
+  required bool headVsRef,
+  required bool headVsBase,
+  required bool baseVsRef,
+}) => baseVsRef
+    ? 'base'
+    : headVsRef && !headVsBase
+    ? 'card + base'
+    : null;
+
+/// The label of a release row listed for an H/R estimate above
+/// [timeBlockRatio] with the H/R work under the line.
+const String overReferenceLabel = 'over 3% vs 0.2.1, same work';
+
+/// The label of a card row listed for an H/R estimate above
+/// [timeBlockRatio] with the card's own (H/B) work under the line.
+const String cardOverReferenceLabel = 'over 3% vs 0.2.1, same card work';
+
+/// The verdict of one core workload under the work rule, and the evidence.
+final class CoreWorkRuleDecision {
+  /// Creates a [CoreWorkRuleDecision].
+  const CoreWorkRuleDecision({
+    required this.work,
+    required this.time,
+    required this.rssRatio,
+    required this.workBlocks,
+    required this.workVoid,
+    required this.workCause,
+    required this.timeBlocks,
+    required this.timeListed,
+    required this.verdict,
+    this.timeOverReference = false,
+    this.baseDebt = const <BaseDebt>[],
+  });
+
+  /// Work deltas per pair (`H/R`, `H/B`, `B/R`, `R'/R`).
+  final Map<String, WorkDelta> work;
+
+  /// Pooled time statistics per pair.
+  final Map<String, PooledStats> time;
+
+  /// Peak RSS ratio of the RSS pair (H/B in card runs, H/R otherwise).
+  final double rssRatio;
+
+  /// Whether the gated work delta (H/B in card runs, H/R otherwise) is at or
+  /// above [workLine] (never with [workVoid]).
+  final bool workBlocks;
+
+  /// Whether the work result is void: R′/R work lies outside
+  /// `±`[workVoidBand], or the H/R, H/B or R′/R delta is not finite (a
+  /// count that read nothing).
+  final bool workVoid;
+
+  /// `card` for a work block in a card run.
+  final String? workCause;
+
+  /// Whether time blocks: in a release run, an H/R estimate above
+  /// [timeBlockRatio] without the same work. A card run never blocks on
+  /// time.
+  final bool timeBlocks;
+
+  /// Whether the H/R time estimate exceeds [timeBlockRatio].
+  final bool timeOverReference;
+
+  /// Whether the listing pair's time (H/B in card runs, H/R otherwise) has
+  /// an estimate above [timeListEstimate] or an upper bound above
+  /// [timeListUpper].
+  final bool timeListed;
+
+  /// A card run's base debt for this row, held for `0.3.0`; it never
+  /// changes [verdict].
+  final List<BaseDebt> baseDebt;
+
+  /// The row's verdict.
+  final WorkloadVerdict verdict;
+
+  /// Whether the RSS ratio exceeds `1.10`.
+  bool get rssBlocks => rssRatio > defaultMaxRssRatio + 1e-12;
+
+  /// Whether the H/R, H/B and R′/R work deltas present are all finite.
+  bool get workCountsFinite => _workCountsFinite(work);
+
+  /// Whether the work is under the line and its A/A holds.
+  bool get sameWork => !workBlocks && !workVoid;
+
+  bool get _card => work.containsKey('H/B');
+
+  /// The row's labels: what blocks it, why it is REVIEW, why it is listed.
+  /// Base debt is not among them.
+  List<String> get labels => <String>[
+    if (workBlocks) 'work${workCause != null ? ' ($workCause)' : ''}',
+    if (timeBlocks) 'time',
+    if (rssBlocks) 'RSS > 1.10',
+    if (workVoid)
+      workCountsFinite
+          ? "work void: R'/R outside ±0.10%"
+          : 'work void: a work count is not finite',
+    if (timeOverReference && !timeBlocks)
+      sameWork
+          ? (_card ? cardOverReferenceLabel : overReferenceLabel)
+          : 'over 3% vs 0.2.1',
+    if (timeListed && _card) 'listed: time (card)',
+    if (timeListed && !_card && !timeOverReference) 'listed: time',
+  ];
+
+  /// Serializes this decision.
+  Map<String, Object?> toJson() => <String, Object?>{
+    'verdict': verdict.label,
+    'labels': labels,
+    'workBlocks': workBlocks,
+    'workVoid': workVoid,
+    'workCause': ?workCause,
+    'timeBlocks': timeBlocks,
+    'timeOverReference': timeOverReference,
+    'timeListed': timeListed,
+    if (_card)
+      'baseDebt': baseDebt
+          .map((BaseDebt d) => d.toJson())
+          .toList(growable: false),
+    'rssRatio': _r6(rssRatio),
+    'rssBlocks': rssBlocks,
+    'work': <String, Object?>{
+      for (final MapEntry<String, WorkDelta> e in work.entries)
+        e.key: e.value.toJson(),
+    },
+  };
+}
+
+/// Decides one core workload under the work rule from its pooled [time]
+/// statistics and [work] deltas per pair (`H/R`, `R'/R`, and in card runs
+/// `H/B` and `B/R`) and its [rssRatio].
+///
+/// A card run (with `H/B`) judges the card on its own extra work and time:
+/// - Work blocks, with cause `card`, when the pooled H/B delta is at or
+///   above [workLine].
+/// - Time never blocks. An H/B estimate above [timeListEstimate] or an
+///   upper bound above [timeListUpper] lists the row, and so does an H/R
+///   estimate above [timeBlockRatio] ([cardOverReferenceLabel]).
+/// - B/R and H/R work at the line, and H/R or B/R time estimates above
+///   [timeListEstimate], go into [CoreWorkRuleDecision.baseDebt] with
+///   [baseDebtCause]; base debt never changes the verdict.
+///
+/// A release or calibration run judges H against `0.2.1`:
+/// - Work blocks when the pooled H/R delta is at or above [workLine].
+/// - An H/R estimate above [timeBlockRatio] lists the row with the same
+///   work ([overReferenceLabel]) and blocks it otherwise.
+/// - An H/R estimate above [timeListEstimate] or an upper bound above
+///   [timeListUpper] lists the row.
+///
+/// In both, an R′/R work delta outside `±`[workVoidBand], or a non-finite
+/// H/R, H/B or R′/R delta, voids the work result and makes the row REVIEW
+/// (a void row never has the same work); RSS above `1.10` blocks; and the
+/// verdict is BLOCK, then REVIEW, then LISTED, then PASS.
+CoreWorkRuleDecision decideWorkRule({
+  required Map<String, PooledStats> time,
+  required Map<String, WorkDelta> work,
+  double rssRatio = 1.0,
+}) {
+  final bool card = work.containsKey('H/B');
+  bool atLine(String pair) => work[pair]!.delta >= workLine - 1e-12;
+  final bool workVoid =
+      !_workCountsFinite(work) ||
+      work["R'/R"]!.delta.abs() > workVoidBand + 1e-12;
+  final bool workBlocks = !workVoid && atLine(card ? 'H/B' : 'H/R');
+  final bool sameWork = !workBlocks && !workVoid;
+  bool estimateOver(String pair, double ratio) =>
+      time[pair]!.mean > math.log(ratio) + 1e-12;
+  final bool timeOverReference = estimateOver('H/R', timeBlockRatio);
+  final bool timeBlocks = !card && timeOverReference && !sameWork;
+  final PooledStats listing = time[card ? 'H/B' : 'H/R']!;
+  final bool timeListed =
+      listing.mean > math.log(timeListEstimate) + 1e-12 ||
+      listing.upper > math.log(timeListUpper) + 1e-12;
+  final List<BaseDebt> baseDebt = <BaseDebt>[];
+  if (card) {
+    final String? workDebt = workVoid
+        ? null
+        : baseDebtCause(
+            headVsRef: atLine('H/R'),
+            headVsBase: atLine('H/B'),
+            baseVsRef: atLine('B/R'),
+          );
+    if (workDebt != null) {
+      baseDebt.add(
+        BaseDebt(
+          measure: 'work',
+          cause: workDebt,
+          headVsRef: work['H/R']!.delta,
+          baseVsRef: work['B/R']!.delta,
+        ),
+      );
+    }
+    final String? timeDebt = baseDebtCause(
+      headVsRef: estimateOver('H/R', timeListEstimate),
+      headVsBase: estimateOver('H/B', timeListEstimate),
+      baseVsRef: estimateOver('B/R', timeListEstimate),
+    );
+    if (timeDebt != null) {
+      baseDebt.add(
+        BaseDebt(
+          measure: 'time',
+          cause: timeDebt,
+          headVsRef: time['H/R']!.estimate,
+          baseVsRef: time['B/R']!.estimate,
+        ),
+      );
+    }
+  }
+  final bool rssBlocks = rssRatio > defaultMaxRssRatio + 1e-12;
+  final WorkloadVerdict verdict = workBlocks || timeBlocks || rssBlocks
+      ? WorkloadVerdict.block
+      : workVoid
+      ? WorkloadVerdict.review
+      : timeListed || timeOverReference
+      ? WorkloadVerdict.listed
+      : WorkloadVerdict.pass;
+  return CoreWorkRuleDecision(
+    work: work,
+    time: time,
+    rssRatio: rssRatio,
+    workBlocks: workBlocks,
+    workVoid: workVoid,
+    workCause: workBlocks && card ? 'card' : null,
+    timeBlocks: timeBlocks,
+    timeOverReference: timeOverReference,
+    timeListed: timeListed,
+    baseDebt: List<BaseDebt>.unmodifiable(baseDebt),
+    verdict: verdict,
+  );
+}
+
+bool _workCountsFinite(Map<String, WorkDelta> work) => <String>[
+  'H/R',
+  'H/B',
+  "R'/R",
+].every((String p) => work[p]?.logDelta.isFinite ?? true);
+
+double? _r6(double v) =>
+    v.isFinite ? (v * 1000000.0).roundToDouble() / 1000000.0 : null;
+
+/// Overall verdict over [verdicts] of gated rows, in the order BLOCK >
+/// REVIEW > LISTED > PASS. Reported workloads are left out by the caller.
+WorkloadVerdict overallLayoutVerdict(Iterable<WorkloadVerdict> verdicts) {
+  WorkloadVerdict worst = WorkloadVerdict.pass;
+  for (final WorkloadVerdict v in verdicts) {
+    if (v.index > worst.index) {
+      worst = v;
+    }
+  }
+  return worst;
+}
