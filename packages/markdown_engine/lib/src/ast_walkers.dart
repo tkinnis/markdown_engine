@@ -769,7 +769,7 @@ void collectRemoteImagesInto(
       return;
     }
     final String cleaned = stripControlAndWhitespaceForUrl(url);
-    if (!isRemoteImageAddress(cleaned)) {
+    if (!isStrippedRemoteImageAddress(cleaned)) {
       return;
     }
     if (options != null &&

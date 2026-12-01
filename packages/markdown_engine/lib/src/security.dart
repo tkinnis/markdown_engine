@@ -378,8 +378,16 @@ final class MarkdownUrlPolicy {
 /// inspecting authority prefixes (`//`, `\\`, `/\`, `\/`) and RFC 3986 URI
 /// schemes (`http:`, `https:`, `ftp:`, `smb:`, `file:`, single-letter
 /// authority URIs such as `x://host`, and other non-`data:` schemes).
-bool isRemoteImageAddress(String address) {
-  final String normalized = stripControlAndWhitespaceForUrl(address);
+bool isRemoteImageAddress(String address) =>
+    isStrippedRemoteImageAddress(stripControlAndWhitespaceForUrl(address));
+
+/// [isRemoteImageAddress] for an address that
+/// [stripControlAndWhitespaceForUrl] has already normalised.
+///
+/// The strip removes every code unit it matches in one pass and keeps the
+/// rest, so stripping its own output returns that output unchanged; a caller
+/// holding the stripped string skips the second scan.
+bool isStrippedRemoteImageAddress(String normalized) {
   if (normalized.isEmpty || normalized.codeUnitAt(0) == 0x23) {
     return false;
   }
