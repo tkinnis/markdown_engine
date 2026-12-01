@@ -312,13 +312,25 @@ final class SourceSpan {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return SourceSpan(
-      startOffset: startOffset + offsetDelta,
-      endOffset: endOffset + offsetDelta,
-      startLine: startLine == 0 ? 0 : startLine + lineDelta,
-      endLine: endLine == 0 ? 0 : endLine + lineDelta,
-    );
+    return _shiftNonZero(offsetDelta, lineDelta);
   }
+
+  /// [shift] for a delta the caller has already found non-zero.
+  ///
+  /// Every block `shiftSpan` returns itself for `(0, 0)` before it copies, so
+  /// its copy calls this instead of [shift]: inlined there, the span
+  /// arithmetic runs without a call or a second zero test. Every block copy
+  /// but ListItemNode's reads its source's `contentIdentity` into a local
+  /// before this allocation, with its other field reads, so the identity is
+  /// not reloaded after it; ListItemNode's copy runs fewer instructions
+  /// reading it last.
+  @pragma('vm:prefer-inline')
+  SourceSpan _shiftNonZero(int offsetDelta, int lineDelta) => SourceSpan(
+    startOffset: startOffset + offsetDelta,
+    endOffset: endOffset + offsetDelta,
+    startLine: startLine == 0 ? 0 : startLine + lineDelta,
+    endLine: endLine == 0 ? 0 : endLine + lineDelta,
+  );
 
   @override
   bool operator ==(Object other) =>
@@ -931,11 +943,12 @@ final class FrontmatterNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
+    final Object id = contentIdentity;
     return FrontmatterNode._frozen(
       blockId: blockId,
       frontmatter: frontmatter,
-      span: span.shift(offsetDelta, lineDelta),
-      contentIdentity: contentIdentity,
+      span: span._shiftNonZero(offsetDelta, lineDelta),
+      contentIdentity: id,
     );
   }
 
@@ -1061,6 +1074,7 @@ final class HeadingNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
+    final Object id = contentIdentity;
     return HeadingNode._shifted(
       blockId: blockId,
       level: level,
@@ -1070,10 +1084,10 @@ final class HeadingNode extends MarkdownBlockNode {
       explicitId: explicitId,
       children: _children,
       isSetext: isSetext,
-      span: span.shift(offsetDelta, lineDelta),
+      span: span._shiftNonZero(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+      contentIdentity: id,
     );
   }
 
@@ -1178,13 +1192,14 @@ final class ParagraphNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
+    final Object id = contentIdentity;
     return ParagraphNode._shifted(
       blockId: blockId,
       children: _children,
-      span: span.shift(offsetDelta, lineDelta),
+      span: span._shiftNonZero(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+      contentIdentity: id,
     );
   }
 
@@ -1271,6 +1286,7 @@ final class CodeBlockNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
+    final Object id = contentIdentity;
     return CodeBlockNode._frozen(
       blockId: blockId,
       literal: literal,
@@ -1278,8 +1294,8 @@ final class CodeBlockNode extends MarkdownBlockNode {
       language: language,
       isFenced: isFenced,
       codeUnitOffset: codeUnitOffset + offsetDelta,
-      span: span.shift(offsetDelta, lineDelta),
-      contentIdentity: contentIdentity,
+      span: span._shiftNonZero(offsetDelta, lineDelta),
+      contentIdentity: id,
     );
   }
 
@@ -1369,13 +1385,14 @@ final class BlockQuoteNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
+    final Object id = contentIdentity;
     return BlockQuoteNode._shifted(
       blockId: blockId,
       children: _children,
-      span: span.shift(offsetDelta, lineDelta),
+      span: span._shiftNonZero(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+      contentIdentity: id,
     );
   }
 
@@ -1486,15 +1503,16 @@ final class AlertNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
+    final Object id = contentIdentity;
     return AlertNode._shifted(
       blockId: blockId,
       kind: kind,
       title: title,
       children: _children,
-      span: span.shift(offsetDelta, lineDelta),
+      span: span._shiftNonZero(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+      contentIdentity: id,
     );
   }
 
@@ -1623,6 +1641,7 @@ final class ListNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
+    final Object id = contentIdentity;
     return ListNode._shifted(
       blockId: blockId,
       ordered: ordered,
@@ -1630,10 +1649,10 @@ final class ListNode extends MarkdownBlockNode {
       tight: tight,
       delimiter: delimiter,
       items: _items,
-      span: span.shift(offsetDelta, lineDelta),
+      span: span._shiftNonZero(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+      contentIdentity: id,
     );
   }
 
@@ -1760,7 +1779,7 @@ final class ListItemNode extends MarkdownBlockNode {
       blockId: blockId,
       taskState: taskState,
       children: _children,
-      span: span.shift(offsetDelta, lineDelta),
+      span: span._shiftNonZero(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
       contentIdentity: contentIdentity,
@@ -1933,15 +1952,16 @@ final class TableNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
+    final Object id = contentIdentity;
     return TableNode._shifted(
       blockId: blockId,
       alignments: _alignments,
       headers: _headers,
       rows: _rows,
-      span: span.shift(offsetDelta, lineDelta),
+      span: span._shiftNonZero(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+      contentIdentity: id,
     );
   }
 
@@ -2004,10 +2024,11 @@ final class ThematicBreakNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
+    final Object id = contentIdentity;
     return ThematicBreakNode._frozen(
       blockId: blockId,
-      span: span.shift(offsetDelta, lineDelta),
-      contentIdentity: contentIdentity,
+      span: span._shiftNonZero(offsetDelta, lineDelta),
+      contentIdentity: id,
     );
   }
 
@@ -2064,12 +2085,13 @@ final class HtmlBlockNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
+    final Object id = contentIdentity;
     return HtmlBlockNode._frozen(
       blockId: blockId,
       literal: literal,
       blockType: blockType,
-      span: span.shift(offsetDelta, lineDelta),
-      contentIdentity: contentIdentity,
+      span: span._shiftNonZero(offsetDelta, lineDelta),
+      contentIdentity: id,
     );
   }
 
@@ -2188,16 +2210,17 @@ final class DetailsBlockNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
+    final Object id = contentIdentity;
     return DetailsBlockNode._shifted(
       blockId: blockId,
       summary: summary,
       summaryInlines: _summaryInlines,
       initiallyOpen: initiallyOpen,
       children: _children,
-      span: span.shift(offsetDelta, lineDelta),
+      span: span._shiftNonZero(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+      contentIdentity: id,
     );
   }
 
@@ -2307,14 +2330,15 @@ final class AlignedBlockNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
+    final Object id = contentIdentity;
     return AlignedBlockNode._shifted(
       blockId: blockId,
       alignment: alignment,
       children: _children,
-      span: span.shift(offsetDelta, lineDelta),
+      span: span._shiftNonZero(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+      contentIdentity: id,
     );
   }
 
@@ -2443,15 +2467,16 @@ final class FigureBlockNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
+    final Object id = contentIdentity;
     return FigureBlockNode._shifted(
       blockId: blockId,
       children: _children,
       caption: caption,
       captionInlines: _captionInlines,
-      span: span.shift(offsetDelta, lineDelta),
+      span: span._shiftNonZero(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+      contentIdentity: id,
     );
   }
 
@@ -2518,11 +2543,12 @@ final class MathBlockNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
+    final Object id = contentIdentity;
     return MathBlockNode._frozen(
       blockId: blockId,
       latex: latex,
-      span: span.shift(offsetDelta, lineDelta),
-      contentIdentity: contentIdentity,
+      span: span._shiftNonZero(offsetDelta, lineDelta),
+      contentIdentity: id,
     );
   }
 
@@ -2616,13 +2642,14 @@ final class DefinitionListNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
+    final Object id = contentIdentity;
     return DefinitionListNode._shifted(
       blockId: blockId,
       groups: _groups,
-      span: span.shift(offsetDelta, lineDelta),
+      span: span._shiftNonZero(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+      contentIdentity: id,
     );
   }
 
@@ -2736,16 +2763,17 @@ final class FootnoteDefinitionNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
+    final Object id = contentIdentity;
     return FootnoteDefinitionNode._shifted(
       blockId: blockId,
       label: label,
       index: index,
       referenceCount: referenceCount,
       children: _children,
-      span: span.shift(offsetDelta, lineDelta),
+      span: span._shiftNonZero(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+      contentIdentity: id,
     );
   }
 
@@ -2853,13 +2881,14 @@ final class FootnoteSectionNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
+    final Object id = contentIdentity;
     return FootnoteSectionNode._shifted(
       blockId: blockId,
       definitions: _definitions,
-      span: span.shift(offsetDelta, lineDelta),
+      span: span._shiftNonZero(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+      contentIdentity: id,
     );
   }
 

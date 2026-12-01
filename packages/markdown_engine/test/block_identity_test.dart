@@ -1138,6 +1138,178 @@ Ref[^1].
         );
       }
     });
+
+    test('every block type carries contentIdentity through fresh, shifted, '
+        'and rebound copies without recomputing contentHash', () {
+      // Mutation: drop `contentIdentity:` from CodeBlockNode.shiftSpan, so a
+      // shifted code block becomes its own identity.
+      const String source = '''---
+title: Carry Suite
+---
+
+# Heading {#h}
+
+Paragraph with `code`.
+
+```dart
+final int x = 1;
+```
+
+    indented code
+
+> Quote.
+
+> [!NOTE]
+> Alert.
+
+- [ ] Task
+- [x] Done
+  - Nested
+
+| A | B |
+| :- | -: |
+| 1 | 2 |
+
+---
+
+<div>raw</div>
+
+<details open>
+<summary>Sum</summary>
+
+Body.
+</details>
+
+<div align="center">
+
+Centered.
+</div>
+
+<figure>
+
+Figure text.
+
+<figcaption>Cap</figcaption>
+</figure>
+
+\$\$
+x^2
+\$\$
+
+Term
+: Definition
+
+Ref[^1].
+
+[^1]: Note.
+''';
+      final MarkdownDocument doc = engine.parse(source);
+      final List<MarkdownBlockNode> all = _allDocumentBlocks(doc);
+      final Set<Type> seenTypes = <Type>{};
+      // Each copy is shifted forward and then back by the negated delta.
+      const List<(int, int)> deltas = <(int, int)>[
+        (7, 0),
+        (0, 2),
+        (5, 3),
+        (1 << 40, 1 << 20),
+      ];
+
+      void expectShifted(
+        MarkdownBlockNode copy,
+        SourceSpan from,
+        int d,
+        int l,
+      ) {
+        expect(copy.span.startOffset, equals(from.startOffset + d));
+        expect(copy.span.endOffset, equals(from.endOffset + d));
+        expect(
+          copy.span.startLine,
+          equals(from.startLine == 0 ? 0 : from.startLine + l),
+        );
+        expect(
+          copy.span.endLine,
+          equals(from.endLine == 0 ? 0 : from.endLine + l),
+        );
+        expect(copy.span, equals(from.shift(d, l)));
+      }
+
+      for (final MarkdownBlockNode fresh in all) {
+        seenTypes.add(fresh.runtimeType);
+        expect(identical(fresh.contentIdentity, fresh), isTrue);
+        expect(identical(fresh.shiftSpan(0, 0), fresh), isTrue);
+        final int hash = fresh.contentHash;
+
+        final MarkdownBlockNode rebound = rebindBlockIdsWithAllocator(
+          fresh,
+          (String id) => '$id-r',
+        );
+        expect(identical(rebound.contentIdentity, fresh), isTrue);
+
+        for (final (int d, int l) in deltas) {
+          final (
+            List<MarkdownBlockNode> copies,
+            int recomputed,
+          ) = countBlockContentHashComputations(() {
+            final MarkdownBlockNode shifted = fresh.shiftSpan(d, l);
+            final MarkdownBlockNode shiftedTwice = shifted.shiftSpan(-d, -l);
+            final MarkdownBlockNode reboundShifted = rebound.shiftSpan(d, l);
+            for (final MarkdownBlockNode c in <MarkdownBlockNode>[
+              shifted,
+              shiftedTwice,
+              reboundShifted,
+            ]) {
+              expect(c.contentHash, equals(hash));
+            }
+            return <MarkdownBlockNode>[shifted, shiftedTwice, reboundShifted];
+          });
+          expect(recomputed, equals(0), reason: '${fresh.runtimeType}');
+          final [
+            MarkdownBlockNode shifted,
+            MarkdownBlockNode shiftedTwice,
+            MarkdownBlockNode reboundShifted,
+          ] = copies;
+          for (final MarkdownBlockNode c in copies) {
+            expect(c.runtimeType, equals(fresh.runtimeType));
+            expect(
+              identical(c.contentIdentity, fresh),
+              isTrue,
+              reason: '${fresh.runtimeType} shifted by ($d, $l)',
+            );
+          }
+          expect(shifted.blockId, equals(fresh.blockId));
+          expect(reboundShifted.blockId, equals(rebound.blockId));
+          expectShifted(shifted, fresh.span, d, l);
+          expectShifted(shiftedTwice, shifted.span, -d, -l);
+          expect(shiftedTwice.span, equals(fresh.span));
+          expectShifted(reboundShifted, rebound.span, d, l);
+          expect(shifted.toPlainText(), equals(fresh.toPlainText()));
+        }
+      }
+
+      expect(
+        seenTypes,
+        containsAll(<Type>[
+          FrontmatterNode,
+          HeadingNode,
+          ParagraphNode,
+          CodeBlockNode,
+          BlockQuoteNode,
+          AlertNode,
+          ListNode,
+          ListItemNode,
+          TableNode,
+          ThematicBreakNode,
+          HtmlBlockNode,
+          DetailsBlockNode,
+          AlignedBlockNode,
+          FigureBlockNode,
+          MathBlockNode,
+          DefinitionListNode,
+          FootnoteDefinitionNode,
+          FootnoteSectionNode,
+        ]),
+      );
+    });
   });
 
   group('MarkdownBlockNode.contentHash', () {
