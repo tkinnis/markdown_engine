@@ -353,24 +353,31 @@ final class _RenderedTextAstBuilder {
         _emitRun('\t');
       }
       final TableCellNode cell = cells[c];
-      final (int tcOff, int tcLine) = tableCellChildDeltas(cell);
-      _writeInlines(rawTableCellInlines(cell), offD + tcOff, lineD + tcLine);
+      _writeInlines(
+        rawTableCellInlines(cell),
+        offD + rawTableCellChildOffsetDelta(cell),
+        lineD + rawTableCellChildLineDelta(cell),
+      );
     }
   }
 
   void _writeBlock(MarkdownBlockNode block, int offD, int lineD) {
     _countVisit();
-    final (int cOff, int cLine) = blockChildDeltas(block);
-    final int nextOffD = offD + cOff;
-    final int nextLineD = lineD + cLine;
-
     switch (block) {
       case FrontmatterNode():
         _emitRun(block.raw.trim());
       case HeadingNode():
-        _writeInlines(rawHeadingInlines(block), nextOffD, nextLineD);
+        _writeInlines(
+          rawHeadingInlines(block),
+          offD + rawHeadingChildOffsetDelta(block),
+          lineD + rawHeadingChildLineDelta(block),
+        );
       case ParagraphNode():
-        _writeInlines(rawParagraphInlines(block), nextOffD, nextLineD);
+        _writeInlines(
+          rawParagraphInlines(block),
+          offD + rawParagraphChildOffsetDelta(block),
+          lineD + rawParagraphChildLineDelta(block),
+        );
       case CodeBlockNode():
         final String lit = block.literal;
         _emitRun(
@@ -384,8 +391,14 @@ final class _RenderedTextAstBuilder {
       case MathBlockNode():
         _emitRun(block.latex);
       case BlockQuoteNode():
-        _writeBlockList(rawBlockQuoteChildren(block), nextOffD, nextLineD);
+        _writeBlockList(
+          rawBlockQuoteChildren(block),
+          offD + rawBlockQuoteChildOffsetDelta(block),
+          lineD + rawBlockQuoteChildLineDelta(block),
+        );
       case AlertNode():
+        final int nextOffD = offD + rawAlertChildOffsetDelta(block);
+        final int nextLineD = lineD + rawAlertChildLineDelta(block);
         final List<MarkdownBlockNode> children = rawAlertChildren(block);
         if (block.title.isEmpty) {
           _writeBlockList(children, nextOffD, nextLineD);
@@ -397,6 +410,8 @@ final class _RenderedTextAstBuilder {
           );
         }
       case ListNode():
+        final int nextOffD = offD + rawListChildOffsetDelta(block);
+        final int nextLineD = lineD + rawListChildLineDelta(block);
         final List<ListItemNode> items = rawListItems(block);
         for (int i = 0; i < items.length; i++) {
           if (i > 0) {
@@ -405,8 +420,14 @@ final class _RenderedTextAstBuilder {
           _writeBlock(items[i], nextOffD, nextLineD);
         }
       case ListItemNode():
-        _writeBlockList(rawListItemChildren(block), nextOffD, nextLineD);
+        _writeBlockList(
+          rawListItemChildren(block),
+          offD + rawListItemChildOffsetDelta(block),
+          lineD + rawListItemChildLineDelta(block),
+        );
       case TableNode():
+        final int nextOffD = offD + rawTableChildOffsetDelta(block);
+        final int nextLineD = lineD + rawTableChildLineDelta(block);
         _writeTableRow(rawTableHeaders(block), nextOffD, nextLineD);
         final List<List<TableCellNode>> rows = rawTableRows(block);
         for (int r = 0; r < rows.length; r++) {
@@ -414,6 +435,8 @@ final class _RenderedTextAstBuilder {
           _writeTableRow(rows[r], nextOffD, nextLineD);
         }
       case DetailsBlockNode():
+        final int nextOffD = offD + rawDetailsChildOffsetDelta(block);
+        final int nextLineD = lineD + rawDetailsChildLineDelta(block);
         final List<MarkdownInlineNode> sumInlines = rawDetailsSummaryInlines(
           block,
         );
@@ -433,8 +456,14 @@ final class _RenderedTextAstBuilder {
           _writeBlockList(children, nextOffD, nextLineD);
         }
       case AlignedBlockNode():
-        _writeBlockList(rawAlignedChildren(block), nextOffD, nextLineD);
+        _writeBlockList(
+          rawAlignedChildren(block),
+          offD + rawAlignedChildOffsetDelta(block),
+          lineD + rawAlignedChildLineDelta(block),
+        );
       case FigureBlockNode():
+        final int nextOffD = offD + rawFigureChildOffsetDelta(block);
+        final int nextLineD = lineD + rawFigureChildLineDelta(block);
         final int beforeBody = _renderedLen;
         _writeBlockList(rawFigureChildren(block), nextOffD, nextLineD);
         final bool hadBody = _renderedLen > beforeBody;
@@ -458,15 +487,16 @@ final class _RenderedTextAstBuilder {
           }
         }
       case DefinitionListNode():
+        final int nextOffD = offD + rawDefinitionListChildOffsetDelta(block);
+        final int nextLineD = lineD + rawDefinitionListChildLineDelta(block);
         final List<DefinitionGroup> groups = rawDefinitionGroups(block);
         for (int i = 0; i < groups.length; i++) {
           if (i > 0) {
             _emitRun('\n\n');
           }
           final DefinitionGroup g = groups[i];
-          final (int dgOff, int dgLine) = definitionGroupChildDeltas(g);
-          final int gOffD = nextOffD + dgOff;
-          final int gLineD = nextLineD + dgLine;
+          final int gOffD = nextOffD + rawDefinitionGroupOffsetDelta(g);
+          final int gLineD = nextLineD + rawDefinitionGroupLineDelta(g);
           _writeInlines(rawDefinitionTerm(g), gOffD, gLineD);
           final List<List<MarkdownBlockNode>> defs = rawDefinitionBodies(g);
           for (int d = 0; d < defs.length; d++) {
@@ -483,7 +513,11 @@ final class _RenderedTextAstBuilder {
       case FootnoteDefinitionNode():
         final List<MarkdownBlockNode> children = rawFootnoteDefChildren(block);
         final int beforeBody = _renderedLen;
-        _writeBlockList(children, nextOffD, nextLineD);
+        _writeBlockList(
+          children,
+          offD + rawFootnoteDefChildOffsetDelta(block),
+          lineD + rawFootnoteDefChildLineDelta(block),
+        );
         final String backrefs = formatFootnoteBackrefs(block.referenceCount);
         if (_renderedLen == beforeBody) {
           _emitRun(backrefs);
@@ -493,6 +527,8 @@ final class _RenderedTextAstBuilder {
           _emitRun('${endsWithPara ? ' ' : '\n'}$backrefs');
         }
       case FootnoteSectionNode():
+        final int nextOffD = offD + rawFootnoteSectionChildOffsetDelta(block);
+        final int nextLineD = lineD + rawFootnoteSectionChildLineDelta(block);
         final List<FootnoteDefinitionNode> defs = rawFootnoteSectionDefs(block);
         for (int i = 0; i < defs.length; i++) {
           if (i > 0) {

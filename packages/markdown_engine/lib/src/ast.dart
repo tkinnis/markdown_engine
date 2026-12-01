@@ -335,8 +335,10 @@ final class SourceSpan {
   /// reading it last.
   ///
   /// It keeps no [SourceSpan.zero] rule: [shift] applies that before calling
-  /// it, and a parsed block's span starts on line `1` or later, so a block
-  /// copy never holds a span equal to [SourceSpan.zero].
+  /// it. A parsed block's span starts on line `1` or later, so no block of a
+  /// parsed document holds a span equal to [SourceSpan.zero]. A block built
+  /// through a public constructor defaults its span to [SourceSpan.zero], and
+  /// its `shiftSpan` moves that span by the deltas like any other.
   @pragma('vm:prefer-inline')
   SourceSpan _shiftNonZero(int offsetDelta, int lineDelta) => SourceSpan(
     startOffset: startOffset + offsetDelta,
@@ -4889,39 +4891,6 @@ String formatFootnoteBackrefs(int referenceCount) {
   return out.toString();
 }
 
-/// Package-internal accessor returning accumulated `(offsetDelta, lineDelta)`
-/// held on a lazily shifted [MarkdownBlockNode].
-(int, int) blockChildDeltas(MarkdownBlockNode node) {
-  return switch (node) {
-    HeadingNode() => (node._childOffsetDelta, node._childLineDelta),
-    ParagraphNode() => (node._childOffsetDelta, node._childLineDelta),
-    BlockQuoteNode() => (node._childOffsetDelta, node._childLineDelta),
-    AlertNode() => (node._childOffsetDelta, node._childLineDelta),
-    ListNode() => (node._childOffsetDelta, node._childLineDelta),
-    ListItemNode() => (node._childOffsetDelta, node._childLineDelta),
-    TableNode() => (node._childOffsetDelta, node._childLineDelta),
-    DetailsBlockNode() => (node._childOffsetDelta, node._childLineDelta),
-    AlignedBlockNode() => (node._childOffsetDelta, node._childLineDelta),
-    FigureBlockNode() => (node._childOffsetDelta, node._childLineDelta),
-    DefinitionListNode() => (node._childOffsetDelta, node._childLineDelta),
-    FootnoteDefinitionNode() => (node._childOffsetDelta, node._childLineDelta),
-    FootnoteSectionNode() => (node._childOffsetDelta, node._childLineDelta),
-    FrontmatterNode() ||
-    CodeBlockNode() ||
-    ThematicBreakNode() ||
-    HtmlBlockNode() ||
-    MathBlockNode() => (0, 0),
-  };
-}
-
-/// Package-internal accessor returning `(offsetDelta, lineDelta)` on [cell].
-(int, int) tableCellChildDeltas(TableCellNode cell) =>
-    (cell._childOffsetDelta, cell._childLineDelta);
-
-/// Package-internal accessor returning `(offsetDelta, lineDelta)` on [group].
-(int, int) definitionGroupChildDeltas(DefinitionGroup group) =>
-    (group._childOffsetDelta, group._childLineDelta);
-
 final Object _lineQueryWorkZoneKey = Object();
 
 /// Span reads counted by [countLineQueryWork].
@@ -5959,36 +5928,14 @@ int resolveLineOfBlockPath(List<MarkdownBlockNode> blockPath, double fraction) {
   return 1;
 }
 
-int rawContainerChildOffsetDelta(MarkdownBlockNode n) => switch (n) {
-  BlockQuoteNode() => n._childOffsetDelta,
-  AlertNode() => n._childOffsetDelta,
-  ListNode() => n._childOffsetDelta,
-  ListItemNode() => n._childOffsetDelta,
-  DetailsBlockNode() => n._childOffsetDelta,
-  AlignedBlockNode() => n._childOffsetDelta,
-  FigureBlockNode() => n._childOffsetDelta,
-  DefinitionListNode() => n._childOffsetDelta,
-  FootnoteDefinitionNode() => n._childOffsetDelta,
-  FootnoteSectionNode() => n._childOffsetDelta,
-  _ => 0,
-};
-
-int rawContainerChildLineDelta(MarkdownBlockNode n) => switch (n) {
-  BlockQuoteNode() => n._childLineDelta,
-  AlertNode() => n._childLineDelta,
-  ListNode() => n._childLineDelta,
-  ListItemNode() => n._childLineDelta,
-  DetailsBlockNode() => n._childLineDelta,
-  AlignedBlockNode() => n._childLineDelta,
-  FigureBlockNode() => n._childLineDelta,
-  DefinitionListNode() => n._childLineDelta,
-  FootnoteDefinitionNode() => n._childLineDelta,
-  FootnoteSectionNode() => n._childLineDelta,
-  _ => 0,
-};
-
-/// Typed child-delta accessors for walkers that already know the container
-/// kind, so they read the field without the generic type switch.
+/// The child deltas of a lazily shifted node: the offset and line deltas its
+/// children's parse-time spans still need. Every walker that reads raw
+/// children reads their deltas through these accessors, one pair per node
+/// kind, so it reads the field without a type switch.
+int rawHeadingChildOffsetDelta(HeadingNode n) => n._childOffsetDelta;
+int rawHeadingChildLineDelta(HeadingNode n) => n._childLineDelta;
+int rawParagraphChildOffsetDelta(ParagraphNode n) => n._childOffsetDelta;
+int rawParagraphChildLineDelta(ParagraphNode n) => n._childLineDelta;
 int rawBlockQuoteChildOffsetDelta(BlockQuoteNode n) => n._childOffsetDelta;
 int rawBlockQuoteChildLineDelta(BlockQuoteNode n) => n._childLineDelta;
 int rawAlertChildOffsetDelta(AlertNode n) => n._childOffsetDelta;
@@ -5997,6 +5944,10 @@ int rawListChildOffsetDelta(ListNode n) => n._childOffsetDelta;
 int rawListChildLineDelta(ListNode n) => n._childLineDelta;
 int rawListItemChildOffsetDelta(ListItemNode n) => n._childOffsetDelta;
 int rawListItemChildLineDelta(ListItemNode n) => n._childLineDelta;
+int rawTableChildOffsetDelta(TableNode n) => n._childOffsetDelta;
+int rawTableChildLineDelta(TableNode n) => n._childLineDelta;
+int rawTableCellChildOffsetDelta(TableCellNode n) => n._childOffsetDelta;
+int rawTableCellChildLineDelta(TableCellNode n) => n._childLineDelta;
 int rawDetailsChildOffsetDelta(DetailsBlockNode n) => n._childOffsetDelta;
 int rawDetailsChildLineDelta(DetailsBlockNode n) => n._childLineDelta;
 int rawAlignedChildOffsetDelta(AlignedBlockNode n) => n._childOffsetDelta;
@@ -6006,6 +5957,8 @@ int rawFigureChildLineDelta(FigureBlockNode n) => n._childLineDelta;
 int rawDefinitionListChildOffsetDelta(DefinitionListNode n) =>
     n._childOffsetDelta;
 int rawDefinitionListChildLineDelta(DefinitionListNode n) => n._childLineDelta;
+int rawDefinitionGroupOffsetDelta(DefinitionGroup g) => g._childOffsetDelta;
+int rawDefinitionGroupLineDelta(DefinitionGroup g) => g._childLineDelta;
 int rawFootnoteDefChildOffsetDelta(FootnoteDefinitionNode n) =>
     n._childOffsetDelta;
 int rawFootnoteDefChildLineDelta(FootnoteDefinitionNode n) => n._childLineDelta;
@@ -6013,9 +5966,6 @@ int rawFootnoteSectionChildOffsetDelta(FootnoteSectionNode n) =>
     n._childOffsetDelta;
 int rawFootnoteSectionChildLineDelta(FootnoteSectionNode n) =>
     n._childLineDelta;
-
-int rawDefinitionGroupOffsetDelta(DefinitionGroup g) => g._childOffsetDelta;
-int rawDefinitionGroupLineDelta(DefinitionGroup g) => g._childLineDelta;
 
 SourceSpan createUncheckedSpan({
   required int startOffset,

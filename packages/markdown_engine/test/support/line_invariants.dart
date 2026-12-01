@@ -208,18 +208,9 @@ List<String> renderedTextFailures(MarkdownDocument doc, String label) {
     try {
       rt = doc.renderedTextOf(b);
     } on AssertionError catch (e) {
-      // Shifting an inline node whose span is zero below offset 0 fails
-      // SourceSpan's assert; the public getters of the same block fail it
-      // too when that is the cause.
-      bool getterFails = false;
-      try {
-        touchInlines(b);
-      } on AssertionError {
-        getterFails = true;
-      }
-      out.add(
-        '${getterFails ? '~base-zero-span-shift' : 'crash'} $label ${_ids(path)} $e',
-      );
+      // An assert that fails while building a block's rendered text reports
+      // as a crash of that block.
+      out.add('crash $label ${_ids(path)} $e');
       continue;
     }
     if (path.length == 1 && rt.text.isNotEmpty) {
@@ -252,26 +243,62 @@ List<String> renderedTextFailures(MarkdownDocument doc, String label) {
     }
   }
   final String whole = doc.toPlainText(style: MarkdownTextStyle.rendered);
-  if (!out.any((String f) => f.startsWith('~base-zero-span-shift')) &&
-      parts.join('\n\n') != whole) {
+  if (parts.join('\n\n') != whole) {
     out.add('copy-text $label document');
   }
   return out;
 }
 
-List<MarkdownInlineNode> _inlineChildren(MarkdownInlineNode n) => switch (n) {
-  EmphasisNode() => n.children,
-  StrongNode() => n.children,
-  StrikethroughNode() => n.children,
-  HighlightNode() => n.children,
-  SubscriptNode() => n.children,
-  SuperscriptNode() => n.children,
-  LinkNode() => n.children,
-  ImageNode() => n.children,
-  KbdInlineNode() => n.children,
-  AbbrInlineNode() => n.children,
-  _ => const <MarkdownInlineNode>[],
-};
+/// The parity of [doc] with [fresh], a fresh parse of the same source: every
+/// block, nested ones included, has the same kind and span, the same
+/// rendered text with the same spans and mapped inline nodes, and every line
+/// resolves to a path of the same kinds and spans.
+List<String> freshParityFailures(
+  MarkdownDocument doc,
+  MarkdownDocument fresh,
+  String label,
+) {
+  final List<String> out = <String>[];
+  final List<List<MarkdownBlockNode>> paths = allPaths(doc);
+  final List<List<MarkdownBlockNode>> freshPaths = allPaths(fresh);
+  if (paths.length != freshPaths.length) {
+    out.add(
+      'fresh-blocks $label ${paths.length} blocks, fresh ${freshPaths.length}',
+    );
+    return out;
+  }
+  for (int i = 0; i < paths.length; i++) {
+    final MarkdownBlockNode b = paths[i].last;
+    final MarkdownBlockNode f = freshPaths[i].last;
+    if (b.runtimeType != f.runtimeType || b.span != f.span) {
+      out.add('fresh-blocks $label ${_ids(paths[i])} ${b.span} vs ${f.span}');
+      continue;
+    }
+    final MarkdownRenderedText rt;
+    try {
+      rt = doc.renderedTextOf(b);
+    } on AssertionError catch (e) {
+      out.add('crash $label ${_ids(paths[i])} $e');
+      continue;
+    }
+    if (rt != fresh.renderedTextOf(f)) {
+      out.add('fresh-rendered $label ${_ids(paths[i])}');
+    }
+  }
+  String shape(List<MarkdownBlockNode> path) => <String>[
+    for (final MarkdownBlockNode n in path) '${n.runtimeType}${n.span}',
+  ].join(' > ');
+  final int lines = _norm(doc.source).split('\n').length + 1;
+  for (int line = 1; line <= lines; line++) {
+    final String got = shape(doc.blockPathAtLine(line));
+    final String want = shape(fresh.blockPathAtLine(line));
+    if (got != want) {
+      out.add('fresh-path $label line $line: $got vs $want');
+      break;
+    }
+  }
+  return out;
+}
 
 /// The inline lists of [b] itself through the public getters.
 List<List<MarkdownInlineNode>> blockInlines(MarkdownBlockNode b) => switch (b) {
@@ -289,15 +316,3 @@ List<List<MarkdownInlineNode>> blockInlines(MarkdownBlockNode b) => switch (b) {
   ],
   _ => const <List<MarkdownInlineNode>>[],
 };
-
-/// Reads every inline node of [b]'s subtree through the public getters.
-void touchInlines(MarkdownBlockNode b) {
-  void inline(MarkdownInlineNode n) {
-    _inlineChildren(n).forEach(inline);
-  }
-
-  for (final List<MarkdownInlineNode> list in blockInlines(b)) {
-    list.forEach(inline);
-  }
-  blockChildren(b).forEach(touchInlines);
-}

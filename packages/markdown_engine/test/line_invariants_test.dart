@@ -59,7 +59,8 @@ String _escape(String s) =>
 
 /// Parses [source] fresh, then walks it through [edits] edit steps by
 /// incremental parsing and by reconcileBlockIds, and streams the last
-/// version in random chunks, checking every document reached.
+/// version in random chunks, checking every document reached. Each
+/// incremental document also answers as a fresh parse of its source does.
 void _checkChain(
   _Failures failures,
   String source,
@@ -77,6 +78,10 @@ void _checkChain(
         .parseIncremental(next, previousDocument: prev)
         .document;
     failures.check(inc, '$label inc$e');
+    failures.addAll(
+      freshParityFailures(inc, _engine.parse(next), '$label inc$e'),
+      next,
+    );
     failures.check(
       reconcileBlockIds(prev, _engine.parse(next)),
       '$label rec$e',

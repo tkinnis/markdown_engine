@@ -1,31 +1,26 @@
 import 'package:markdown_engine/markdown_engine.dart';
-import 'package:markdown_engine/src/ast.dart';
 
-/// The outline walk as it stood before the single-pass walker: it descends
-/// into every container and reads child deltas through the generic
-/// accessors. Tests compare the engine's outline against it.
+/// The outline walk through the public getters, which hand back every child
+/// already shifted, so it reads no child delta. Tests compare the engine's
+/// outline against it.
 List<MarkdownOutlineItem> referenceOutline(
   List<MarkdownBlockNode> blocks, {
   required MarkdownOptions options,
 }) {
   final List<MarkdownOutlineItem> out = <MarkdownOutlineItem>[];
 
-  void walk(List<MarkdownBlockNode> list, int offsetDelta, int lineDelta) {
-    for (int i = 0; i < list.length; i++) {
-      final MarkdownBlockNode b = list[i];
+  void walk(List<MarkdownBlockNode> list) {
+    for (final MarkdownBlockNode b in list) {
       switch (b) {
         case HeadingNode():
           if (options.headingSlugs || b.explicitId != null) {
-            final SourceSpan span = (offsetDelta == 0 && lineDelta == 0)
-                ? b.span
-                : b.span.shift(offsetDelta, lineDelta);
             out.add(
               MarkdownOutlineItem(
                 text: b.text,
                 level: b.level,
-                line: span.startLine,
+                line: b.span.startLine,
                 slug: b.slug ?? slugifyHeadingText(b.text),
-                span: span,
+                span: b.span,
               ),
             );
           }
@@ -38,88 +33,37 @@ List<MarkdownOutlineItem> referenceOutline(
         case MathBlockNode():
           break;
         case BlockQuoteNode():
-          walk(
-            rawBlockQuoteChildren(b),
-            offsetDelta + rawContainerChildOffsetDelta(b),
-            lineDelta + rawContainerChildLineDelta(b),
-          );
+          walk(b.children);
         case AlertNode():
-          walk(
-            rawAlertChildren(b),
-            offsetDelta + rawContainerChildOffsetDelta(b),
-            lineDelta + rawContainerChildLineDelta(b),
-          );
+          walk(b.children);
         case ListNode():
-          final int listOff = offsetDelta + rawContainerChildOffsetDelta(b);
-          final int listLine = lineDelta + rawContainerChildLineDelta(b);
-          final List<ListItemNode> items = rawListItems(b);
-          for (int j = 0; j < items.length; j++) {
-            final ListItemNode item = items[j];
-            walk(
-              rawListItemChildren(item),
-              listOff + rawContainerChildOffsetDelta(item),
-              listLine + rawContainerChildLineDelta(item),
-            );
+          for (final ListItemNode item in b.items) {
+            walk(item.children);
           }
         case ListItemNode():
-          walk(
-            rawListItemChildren(b),
-            offsetDelta + rawContainerChildOffsetDelta(b),
-            lineDelta + rawContainerChildLineDelta(b),
-          );
+          walk(b.children);
         case DetailsBlockNode():
-          walk(
-            rawDetailsChildren(b),
-            offsetDelta + rawContainerChildOffsetDelta(b),
-            lineDelta + rawContainerChildLineDelta(b),
-          );
+          walk(b.children);
         case AlignedBlockNode():
-          walk(
-            rawAlignedChildren(b),
-            offsetDelta + rawContainerChildOffsetDelta(b),
-            lineDelta + rawContainerChildLineDelta(b),
-          );
+          walk(b.children);
         case FigureBlockNode():
-          walk(
-            rawFigureChildren(b),
-            offsetDelta + rawContainerChildOffsetDelta(b),
-            lineDelta + rawContainerChildLineDelta(b),
-          );
+          walk(b.children);
         case DefinitionListNode():
-          final int dlOff = offsetDelta + rawContainerChildOffsetDelta(b);
-          final int dlLine = lineDelta + rawContainerChildLineDelta(b);
-          final List<DefinitionGroup> groups = rawDefinitionGroups(b);
-          for (int j = 0; j < groups.length; j++) {
-            final DefinitionGroup g = groups[j];
-            final int gOff = dlOff + rawDefinitionGroupOffsetDelta(g);
-            final int gLine = dlLine + rawDefinitionGroupLineDelta(g);
-            final List<List<MarkdownBlockNode>> defs = rawDefinitionBodies(g);
-            for (int k = 0; k < defs.length; k++) {
-              walk(defs[k], gOff, gLine);
+          for (final DefinitionGroup g in b.groups) {
+            for (final List<MarkdownBlockNode> body in g.definitions) {
+              walk(body);
             }
           }
         case FootnoteDefinitionNode():
-          walk(
-            rawFootnoteDefChildren(b),
-            offsetDelta + rawContainerChildOffsetDelta(b),
-            lineDelta + rawContainerChildLineDelta(b),
-          );
+          walk(b.children);
         case FootnoteSectionNode():
-          final int secOff = offsetDelta + rawContainerChildOffsetDelta(b);
-          final int secLine = lineDelta + rawContainerChildLineDelta(b);
-          final List<FootnoteDefinitionNode> defs = rawFootnoteSectionDefs(b);
-          for (int j = 0; j < defs.length; j++) {
-            final FootnoteDefinitionNode d = defs[j];
-            walk(
-              rawFootnoteDefChildren(d),
-              secOff + rawContainerChildOffsetDelta(d),
-              secLine + rawContainerChildLineDelta(d),
-            );
+          for (final FootnoteDefinitionNode d in b.definitions) {
+            walk(d.children);
           }
       }
     }
   }
 
-  walk(blocks, 0, 0);
+  walk(blocks);
   return out;
 }
