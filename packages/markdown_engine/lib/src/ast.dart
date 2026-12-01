@@ -1702,11 +1702,10 @@ final class ListItemNode extends MarkdownBlockNode {
     List<MarkdownBlockNode> children = const <MarkdownBlockNode>[],
     super.span,
     // ignore: prefer_initializing_formals
-  }) : _taskStateCode = taskState == null ? -1 : (taskState ? 1 : 0),
+  }) : _state = taskState == null ? 1 : (taskState ? 3 : 2),
        _children = children,
        _childOffsetDelta = 0,
-       _childLineDelta = 0,
-       _frozen = false;
+       _childLineDelta = 0;
 
   const ListItemNode._frozen({
     required super.blockId,
@@ -1714,11 +1713,10 @@ final class ListItemNode extends MarkdownBlockNode {
     required List<MarkdownBlockNode> children,
     required super.span,
     super.contentIdentity,
-  }) : _taskStateCode = taskState == null ? -1 : (taskState ? 1 : 0),
+  }) : _state = taskState == null ? 5 : (taskState ? 7 : 6),
        _children = children,
        _childOffsetDelta = 0,
-       _childLineDelta = 0,
-       _frozen = true;
+       _childLineDelta = 0;
 
   const ListItemNode._shifted({
     required super.blockId,
@@ -1728,13 +1726,22 @@ final class ListItemNode extends MarkdownBlockNode {
     required int childOffsetDelta,
     required int childLineDelta,
     super.contentIdentity,
-  }) : _taskStateCode = taskState == null ? -1 : (taskState ? 1 : 0),
+  }) : _state = taskState == null ? 1 : (taskState ? 3 : 2),
        _children = children,
        _childOffsetDelta = childOffsetDelta,
-       _childLineDelta = childLineDelta,
-       _frozen = false;
+       _childLineDelta = childLineDelta;
 
-  final int _taskStateCode;
+  /// The task state in the low two bits (`1` none, `2` unchecked, `3`
+  /// checked) and the frozen-children flag in bit `2` (value `4`). One field
+  /// holds both, so each item allocates one field fewer. Every value lies in
+  /// `1..7`, so the bit operations are exact on the VM and the web.
+  final int _state;
+
+  /// `-1` for no task, `0` unchecked, `1` checked.
+  int get _taskStateCode => (_state & 3) - 2;
+
+  /// Whether [_children] is already frozen and is returned as is.
+  bool get _frozen => _state >= 4;
 
   /// GFM task checkbox state (`true` checked, `false` unchecked, `null` normal).
   bool? get taskState => _taskStateCode < 0 ? null : _taskStateCode != 0;
@@ -1748,7 +1755,6 @@ final class ListItemNode extends MarkdownBlockNode {
   final List<MarkdownBlockNode> _children;
   final int _childOffsetDelta;
   final int _childLineDelta;
-  final bool _frozen;
 
   /// Nested blocks inside this list item.
   List<MarkdownBlockNode> get children {
