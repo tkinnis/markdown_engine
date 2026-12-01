@@ -61,9 +61,23 @@ final class MarkdownEngine {
     return parse(source, options: options).toHtml();
   }
 
-  /// Parses [source] and returns normalized plain text.
-  String toPlainText(String source, {MarkdownOptions? options}) {
-    return parse(source, options: options).toPlainText();
+  /// Parses [source] and returns normalized plain text using [style].
+  ///
+  /// When [style] is [MarkdownTextStyle.rendered], leading [FrontmatterNode]
+  /// blocks are included only when [showFrontmatter] is `true`.
+  String toPlainText(
+    String source, {
+    MarkdownOptions? options,
+    MarkdownTextStyle style = MarkdownTextStyle.source,
+    bool showFrontmatter = true,
+  }) {
+    final MarkdownDocument doc = parse(source, options: options);
+    return style == MarkdownTextStyle.rendered
+        ? doc.toPlainText(
+            style: MarkdownTextStyle.rendered,
+            showFrontmatter: showFrontmatter,
+          )
+        : doc.toPlainText();
   }
 
   @override

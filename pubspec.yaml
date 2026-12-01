@@ -14,3 +14,4 @@ dev_dependencies:
   lints: ^6.0.0
   test: ^1.27.0
   markdown_engine: any
+  vm_service: ^15.0.0

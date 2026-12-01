@@ -370,6 +370,22 @@ enum TableAlignment {
   right,
 }
 
+/// Plain-text serialization mode for `MarkdownDocument.toPlainText` and
+/// `MarkdownEngine.toPlainText`.
+enum MarkdownTextStyle {
+  /// Source-oriented plain text preserving soft line breaks as `'\n'`,
+  /// numbered footnote prefixes (`'1. '`), thematic break `'---'` markers, and
+  /// omitting frontmatter.
+  source,
+
+  /// Rendered plain text matching GitHub browser `innerText` copy semantics:
+  /// soft breaks collapse to single spaces (`' '`), alert titles are included,
+  /// list markers, task checkboxes, footnote ordinal prefixes, and `<hr>`
+  /// rules are omitted, frontmatter is included when shown, and footnote
+  /// back-link arrows (`'↩'`) are preserved.
+  rendered,
+}
+
 /// Parsed document frontmatter extracted from leading YAML (`---`) or TOML
 /// (`+++`) blocks.
 @immutable
@@ -4449,6 +4465,1103 @@ List<MarkdownBlockNode> rawFootnoteDefChildren(FootnoteDefinitionNode n) =>
     n._children;
 List<FootnoteDefinitionNode> rawFootnoteSectionDefs(FootnoteSectionNode n) =>
     n._definitions;
+
+List<MarkdownInlineNode> rawEmphasisChildren(EmphasisNode n) => n._children;
+List<MarkdownInlineNode> rawStrongChildren(StrongNode n) => n._children;
+List<MarkdownInlineNode> rawStrikethroughChildren(StrikethroughNode n) =>
+    n._children;
+List<MarkdownInlineNode> rawHighlightChildren(HighlightNode n) => n._children;
+List<MarkdownInlineNode> rawSubscriptChildren(SubscriptNode n) => n._children;
+List<MarkdownInlineNode> rawSuperscriptChildren(SuperscriptNode n) =>
+    n._children;
+List<MarkdownInlineNode> rawLinkChildren(LinkNode n) => n._children;
+List<MarkdownInlineNode> rawKbdChildren(KbdInlineNode n) => n._children;
+List<MarkdownInlineNode> rawAbbrChildren(AbbrInlineNode n) => n._children;
+
+/// Formats GitHub-style footnote back-reference arrows (`'↩'`, `'↩ ↩2'`, ...).
+String formatFootnoteBackrefs(int referenceCount) {
+  final int count = referenceCount > 0 ? referenceCount : 1;
+  if (count == 1) {
+    return '↩';
+  }
+  final StringBuffer out = StringBuffer('↩');
+  for (int occ = 2; occ <= count; occ++) {
+    out
+      ..write(' ↩')
+      ..write(occ);
+  }
+  return out.toString();
+}
+
+/// Package-internal accessor returning accumulated `(offsetDelta, lineDelta)`
+/// held on a lazily shifted [MarkdownBlockNode].
+(int, int) blockChildDeltas(MarkdownBlockNode node) {
+  return switch (node) {
+    HeadingNode() => (node._childOffsetDelta, node._childLineDelta),
+    ParagraphNode() => (node._childOffsetDelta, node._childLineDelta),
+    BlockQuoteNode() => (node._childOffsetDelta, node._childLineDelta),
+    AlertNode() => (node._childOffsetDelta, node._childLineDelta),
+    ListNode() => (node._childOffsetDelta, node._childLineDelta),
+    ListItemNode() => (node._childOffsetDelta, node._childLineDelta),
+    TableNode() => (node._childOffsetDelta, node._childLineDelta),
+    DetailsBlockNode() => (node._childOffsetDelta, node._childLineDelta),
+    AlignedBlockNode() => (node._childOffsetDelta, node._childLineDelta),
+    FigureBlockNode() => (node._childOffsetDelta, node._childLineDelta),
+    DefinitionListNode() => (node._childOffsetDelta, node._childLineDelta),
+    FootnoteDefinitionNode() => (node._childOffsetDelta, node._childLineDelta),
+    FootnoteSectionNode() => (node._childOffsetDelta, node._childLineDelta),
+    FrontmatterNode() ||
+    CodeBlockNode() ||
+    ThematicBreakNode() ||
+    HtmlBlockNode() ||
+    MathBlockNode() => (0, 0),
+  };
+}
+
+/// Package-internal accessor returning `(offsetDelta, lineDelta)` on [cell].
+(int, int) tableCellChildDeltas(TableCellNode cell) =>
+    (cell._childOffsetDelta, cell._childLineDelta);
+
+/// Package-internal accessor returning `(offsetDelta, lineDelta)` on [group].
+(int, int) definitionGroupChildDeltas(DefinitionGroup group) =>
+    (group._childOffsetDelta, group._childLineDelta);
+
+final Object _lineQueryWorkZoneKey = Object();
+
+/// Span reads counted by [countLineQueryWork].
+@visibleForTesting
+final class LineQueryWork {
+  /// Reads of a block's or definition group's span, at every level of a
+  /// line query.
+  int childSpanReads = 0;
+
+  /// Reads of a footnote definition's span in the footnote section's scans.
+  int footnoteSpanReads = 0;
+
+  /// Linear passes over the footnote section's definitions.
+  int footnoteScans = 0;
+
+  /// Levels of the descent whose line fell in a gap that was checked for a
+  /// footnote definition.
+  int footnoteGapChecks = 0;
+
+  /// Definitions a `lineOf` call compared while finding its block in a run
+  /// of definitions sharing one span.
+  int runScanSteps = 0;
+}
+
+/// Runs [action] and returns its result paired with the span reads the line
+/// queries (`resolveBlockPathAtLine` and `resolveLineOfBlockPath`) made
+/// inside [action]. Counted in debug builds only.
+@visibleForTesting
+(T, LineQueryWork) countLineQueryWork<T>(T Function() action) {
+  final LineQueryWork work = LineQueryWork();
+  final T result = runZoned<T>(
+    action,
+    zoneValues: <Object?, Object?>{_lineQueryWorkZoneKey: work},
+  );
+  return (result, work);
+}
+
+@pragma('vm:prefer-inline')
+void _countChildSpanRead() {
+  assert(() {
+    final LineQueryWork? work =
+        Zone.current[_lineQueryWorkZoneKey] as LineQueryWork?;
+    if (work != null) {
+      work.childSpanReads++;
+    }
+    return true;
+  }());
+}
+
+@pragma('vm:prefer-inline')
+void _countFootnoteScan(int definitions) {
+  assert(() {
+    final LineQueryWork? work =
+        Zone.current[_lineQueryWorkZoneKey] as LineQueryWork?;
+    if (work != null) {
+      work.footnoteScans++;
+      work.footnoteSpanReads += definitions;
+    }
+    return true;
+  }());
+}
+
+@pragma('vm:prefer-inline')
+void _countRunScanStep() {
+  assert(() {
+    final LineQueryWork? work =
+        Zone.current[_lineQueryWorkZoneKey] as LineQueryWork?;
+    if (work != null) {
+      work.runScanSteps++;
+    }
+    return true;
+  }());
+}
+
+@pragma('vm:prefer-inline')
+void _countFootnoteGapCheck() {
+  assert(() {
+    final LineQueryWork? work =
+        Zone.current[_lineQueryWorkZoneKey] as LineQueryWork?;
+    if (work != null) {
+      work.footnoteGapChecks++;
+    }
+    return true;
+  }());
+}
+
+int _shiftedLine(int rawLine, int lineDelta) =>
+    rawLine == 0 ? 0 : rawLine + lineDelta;
+
+/// The lines a line query uses for a direct child of [parent] whose
+/// parse-time lines, in document coordinates, are [startLine] to [endLine].
+/// This is the only place a line query corrects a parse-time line.
+///
+/// R1: a child of an [AlertNode] that starts on the alert's first line is
+/// the body carried on in the marker paragraph, whose first body line is the
+/// next line, so it starts one line later.
+///
+/// R2: inside a [DefinitionGroup], the definitions whose first children
+/// share one parse-time span were carved from one paragraph, which ends with
+/// their `:` lines. For the first child of definition [runIndex] (1-based)
+/// of such a run of [runLength], the lines are bottom-aligned, one per
+/// definition, and the first definition also takes the term lines. A run of
+/// one, and every later child of a definition, keeps its own lines.
+///
+/// Every other child keeps its parse-time lines. A line before a
+/// container's first child or after its last child resolves to the container
+/// (R3), which the descent applies with these lines.
+(int, int) _effectiveLines(
+  MarkdownBlockNode? parent,
+  int startLine,
+  int endLine, {
+  int runLength = 1,
+  int runIndex = 1,
+}) {
+  switch (parent) {
+    case AlertNode():
+      if (startLine == parent.span.startLine) {
+        assert(endLine > startLine, 'an alert body starts after its marker');
+        return (startLine + 1, endLine);
+      }
+    case DefinitionListNode():
+      assert(
+        runLength <= endLine - startLine + 1,
+        'a run of definitions has one line per definition',
+      );
+      final int end = endLine - runLength + runIndex;
+      return (runIndex == 1 ? startLine : end, end);
+    default:
+  }
+  return (startLine, endLine);
+}
+
+/// The effective lines of [rawChild], a direct child of [parent] stored with
+/// [parent]'s child line delta [lineDelta].
+@pragma('vm:prefer-inline')
+(int, int) _childLines(
+  MarkdownBlockNode? parent,
+  MarkdownBlockNode rawChild,
+  int lineDelta,
+) {
+  _countChildSpanRead();
+  final SourceSpan s = rawChild.span;
+  return _effectiveLines(
+    parent,
+    _shiftedLine(s.startLine, lineDelta),
+    _shiftedLine(s.endLine, lineDelta),
+  );
+}
+
+int _binarySearchFirstEndAtOrAfter<T extends MarkdownBlockNode>(
+  MarkdownBlockNode? parent,
+  List<T> items,
+  int len,
+  int targetLine,
+  int lineDelta,
+) {
+  int low = 0;
+  int high = len - 1;
+  int found = -1;
+  while (low <= high) {
+    final int mid = (low + high) >>> 1;
+    final (_, int endLine) = _childLines(parent, items[mid], lineDelta);
+    if (endLine >= targetLine) {
+      found = mid;
+      high = mid - 1;
+    } else {
+      low = mid + 1;
+    }
+  }
+  return found;
+}
+
+int _binarySearchFirstGroupEndAtOrAfter(
+  List<DefinitionGroup> groups,
+  int len,
+  int targetLine,
+  int lineDelta,
+) {
+  int low = 0;
+  int high = len - 1;
+  int found = -1;
+  while (low <= high) {
+    final int mid = (low + high) >>> 1;
+    _countChildSpanRead();
+    final int endLine = _shiftedLine(groups[mid].span.endLine, lineDelta);
+    if (endLine >= targetLine) {
+      found = mid;
+      high = mid - 1;
+    } else {
+      low = mid + 1;
+    }
+  }
+  return found;
+}
+
+int _binarySearchLastGroupStartAtOrBefore(
+  List<DefinitionGroup> groups,
+  int targetLine,
+  int lineDelta,
+) {
+  int low = 0;
+  int high = groups.length - 1;
+  int found = -1;
+  while (low <= high) {
+    final int mid = (low + high) >>> 1;
+    _countChildSpanRead();
+    final int startLine = _shiftedLine(groups[mid].span.startLine, lineDelta);
+    if (startLine <= targetLine) {
+      found = mid;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return found;
+}
+
+int _binarySearchFirstDefEndAtOrAfter(
+  List<List<MarkdownBlockNode>> defs,
+  int targetLine,
+  int lineDelta,
+) {
+  int low = 0;
+  int high = defs.length - 1;
+  int found = -1;
+  while (low <= high) {
+    final int mid = (low + high) >>> 1;
+    int probe = mid;
+    while (probe <= high && defs[probe].isEmpty) {
+      probe++;
+    }
+    if (probe > high) {
+      high = mid - 1;
+      continue;
+    }
+    _countChildSpanRead();
+    final int endLine = _shiftedLine(defs[probe].last.span.endLine, lineDelta);
+    if (endLine >= targetLine) {
+      found = probe;
+      high = mid - 1;
+    } else {
+      low = probe + 1;
+    }
+  }
+  return found;
+}
+
+/// The span of definition [i]'s first child, or `null` when it is empty.
+@pragma('vm:prefer-inline')
+SourceSpan? _firstChildSpan(List<List<MarkdownBlockNode>> defs, int i) {
+  final List<MarkdownBlockNode> d = defs[i];
+  if (d.isEmpty) {
+    return null;
+  }
+  _countChildSpanRead();
+  return d.first.span;
+}
+
+/// The bounds `(first, last)` of the run of definitions around [index] in
+/// [defs] whose first children have [span]: two binary searches, since
+/// source order sorts first children by start offset and one span's run is
+/// contiguous.
+(int, int) _definitionRunBounds(
+  List<List<MarkdownBlockNode>> defs,
+  int index,
+  SourceSpan span,
+) {
+  int low = 0;
+  int high = index;
+  while (low < high) {
+    final int mid = (low + high) >>> 1;
+    final SourceSpan? s = _firstChildSpan(defs, mid);
+    if (s != null && s == span) {
+      high = mid;
+    } else {
+      low = mid + 1;
+    }
+  }
+  final int first = low;
+  low = index;
+  high = defs.length - 1;
+  while (low < high) {
+    final int mid = (low + high + 1) >>> 1;
+    final SourceSpan? s = _firstChildSpan(defs, mid);
+    if (s != null && s == span) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return (first, low);
+}
+
+/// Stateless lookups over a footnote section's definitions, each one linear
+/// pass over the stored definitions reading only their line numbers.
+final class _FootnoteLookupContext {
+  _FootnoteLookupContext({required this.section});
+
+  final FootnoteSectionNode section;
+
+  bool mayOverlap(int minLine, int maxLine) {
+    if (minLine > maxLine) {
+      return false;
+    }
+    final SourceSpan s = section.span;
+    if (s.startLine > 0) {
+      return s.endLine >= minLine && s.startLine <= maxLine;
+    }
+    return section._definitions.isNotEmpty;
+  }
+
+  FootnoteDefinitionNode _shifted(FootnoteDefinitionNode raw) =>
+      raw.shiftSpan(section._childOffsetDelta, section._childLineDelta);
+
+  /// The innermost definition whose lines contain [targetLine].
+  FootnoteDefinitionNode? findExactAt(int targetLine) {
+    if (!mayOverlap(targetLine, targetLine)) {
+      return null;
+    }
+    final List<FootnoteDefinitionNode> defs = section._definitions;
+    final int lineD = section._childLineDelta;
+    _countFootnoteScan(defs.length);
+    final _InnermostPick pick = _InnermostPick(this);
+    for (int i = 0; i < defs.length; i++) {
+      final SourceSpan sp = defs[i].span;
+      final int start = _shiftedLine(sp.startLine, lineD);
+      final int end = _shiftedLine(sp.endLine, lineD);
+      if (start <= 0 || start > targetLine || end < targetLine) {
+        continue;
+      }
+      pick.offer(defs[i], start, end);
+    }
+    return pick.result;
+  }
+
+  /// The first definition starting at or after [minStartLine]: the earliest
+  /// start line, then the innermost of those starting on it.
+  FootnoteDefinitionNode? _firstStartingAtOrAfter(int minStartLine) {
+    final List<FootnoteDefinitionNode> defs = section._definitions;
+    final int lineD = section._childLineDelta;
+    _countFootnoteScan(defs.length);
+    final _InnermostPick pick = _InnermostPick(this);
+    for (int i = 0; i < defs.length; i++) {
+      final SourceSpan sp = defs[i].span;
+      final int start = _shiftedLine(sp.startLine, lineD);
+      if (start <= 0 || start < minStartLine) {
+        continue;
+      }
+      if (pick.best != null && start > pick.start) {
+        continue;
+      }
+      if (pick.best != null && start < pick.start) {
+        pick.best = null;
+      }
+      pick.offer(defs[i], start, _shiftedLine(sp.endLine, lineD));
+    }
+    return pick.result;
+  }
+
+  FootnoteDefinitionNode? findFirstInRange(int minStartLine, int maxStartLine) {
+    _countFootnoteGapCheck();
+    if (!mayOverlap(minStartLine, maxStartLine)) {
+      return null;
+    }
+    final FootnoteDefinitionNode? fn = _firstStartingAtOrAfter(minStartLine);
+    if (fn != null && fn.span.startLine <= maxStartLine) {
+      return fn;
+    }
+    return null;
+  }
+
+  FootnoteDefinitionNode? findFirstAtOrAfter(int minStartLine) {
+    _countFootnoteGapCheck();
+    final SourceSpan s = section.span;
+    if (s.startLine > 0 && s.endLine < minStartLine) {
+      return null;
+    }
+    return _firstStartingAtOrAfter(minStartLine);
+  }
+
+  /// The innermost of the definitions with the latest end line.
+  FootnoteDefinitionNode? findLatest() {
+    final List<FootnoteDefinitionNode> defs = section._definitions;
+    final int lineD = section._childLineDelta;
+    _countFootnoteScan(defs.length);
+    final _InnermostPick pick = _InnermostPick(this);
+    for (int i = 0; i < defs.length; i++) {
+      final SourceSpan sp = defs[i].span;
+      if (sp.startLine <= 0) {
+        continue;
+      }
+      final int end = _shiftedLine(sp.endLine, lineD);
+      if (pick.best != null && end < pick.end) {
+        continue;
+      }
+      if (pick.best != null && end > pick.end) {
+        pick.best = null;
+      }
+      pick.offer(defs[i], _shiftedLine(sp.startLine, lineD), end);
+    }
+    return pick.result;
+  }
+}
+
+/// The innermost of the definitions one pass offers: the later start line,
+/// then the earlier end line, then, of two with the same lines,
+/// [_holdsContent], then the later stored.
+final class _InnermostPick {
+  _InnermostPick(this.ctx);
+
+  final _FootnoteLookupContext ctx;
+  FootnoteDefinitionNode? best;
+  int start = 0;
+  int end = 0;
+
+  void offer(FootnoteDefinitionNode d, int s, int e) {
+    final FootnoteDefinitionNode? b = best;
+    if (b == null || s > start || (s == start && e < end)) {
+      best = d;
+      start = s;
+      end = e;
+      return;
+    }
+    if (s != start || e != end) {
+      return;
+    }
+    final bool dHolds = _holdsContent(d);
+    final bool bHolds = _holdsContent(b);
+    if ((dHolds && !bHolds) ||
+        (dHolds == bHolds && d.span.startOffset >= b.span.startOffset)) {
+      best = d;
+    }
+  }
+
+  FootnoteDefinitionNode? get result {
+    final FootnoteDefinitionNode? b = best;
+    return b == null ? null : ctx._shifted(b);
+  }
+}
+
+/// Of two footnote definitions with the same lines, the outer one holds
+/// only what the inner one was moved out of: nothing, or a single chain of
+/// block quotes, lists and list items, each with one child, ending in one
+/// with no children. Whether [def] holds anything else: a block of another
+/// type, or a container with two or more children. Reads only child-list
+/// lengths, O(depth).
+bool _holdsContent(FootnoteDefinitionNode def) {
+  List<MarkdownBlockNode> kids = def._children;
+  while (kids.length == 1) {
+    final MarkdownBlockNode b = kids.first;
+    switch (b) {
+      case BlockQuoteNode():
+        kids = b._children;
+      case ListNode():
+        kids = b._items;
+      case ListItemNode():
+        kids = b._children;
+      default:
+        return true;
+    }
+  }
+  return kids.isNotEmpty;
+}
+
+/// Whether a block of [b]'s type can hold blocks, and so can have a
+/// footnote definition on its first line that the parse moved to the
+/// footnote section. The one owner of the leaf set: the descent stops at
+/// exactly these blocks.
+bool _holdsBlocks(MarkdownBlockNode b) => switch (b) {
+  FrontmatterNode() ||
+  HeadingNode() ||
+  ParagraphNode() ||
+  CodeBlockNode() ||
+  TableNode() ||
+  ThematicBreakNode() ||
+  HtmlBlockNode() ||
+  MathBlockNode() => false,
+  BlockQuoteNode() ||
+  AlertNode() ||
+  ListNode() ||
+  ListItemNode() ||
+  DetailsBlockNode() ||
+  AlignedBlockNode() ||
+  FigureBlockNode() ||
+  DefinitionListNode() ||
+  FootnoteDefinitionNode() ||
+  FootnoteSectionNode() => true,
+};
+
+void _redirectToFootnote(
+  List<MarkdownBlockNode> path,
+  FootnoteDefinitionNode fn,
+  _FootnoteLookupContext fnCtx,
+) {
+  path
+    ..clear()
+    ..add(fnCtx.section)
+    ..add(fn);
+  _descendBlockAtLine(path, fn, fn.span.startLine, fnCtx);
+}
+
+void _descendBlockListAtLine<T extends MarkdownBlockNode>(
+  List<MarkdownBlockNode> path,
+  MarkdownBlockNode parent,
+  List<T> rawChildren,
+  int offD,
+  int lineD,
+  int line,
+  _FootnoteLookupContext? fnCtx, {
+  required bool allowLeadingGapFootnote,
+  required int trailingGapMaxLine,
+}) {
+  if (rawChildren.isEmpty) {
+    if (allowLeadingGapFootnote && fnCtx != null && trailingGapMaxLine > line) {
+      final FootnoteDefinitionNode? gapFn = fnCtx.findFirstInRange(
+        line + 1,
+        trailingGapMaxLine,
+      );
+      if (gapFn != null) {
+        _redirectToFootnote(path, gapFn, fnCtx);
+      }
+    }
+    return;
+  }
+  final (int firstStart, _) = _childLines(parent, rawChildren.first, lineD);
+  final (_, int lastEnd) = _childLines(parent, rawChildren.last, lineD);
+  if (firstStart <= 0) {
+    return;
+  }
+  if (line < firstStart) {
+    final int upper = _holdsBlocks(rawChildren.first)
+        ? firstStart
+        : firstStart - 1;
+    if (allowLeadingGapFootnote && fnCtx != null && upper > line) {
+      final FootnoteDefinitionNode? gapFn = fnCtx.findFirstInRange(
+        line + 1,
+        upper,
+      );
+      if (gapFn != null) {
+        _redirectToFootnote(path, gapFn, fnCtx);
+      }
+    }
+    return;
+  }
+  if (line > lastEnd) {
+    if (fnCtx != null && trailingGapMaxLine > line) {
+      final FootnoteDefinitionNode? gapFn = fnCtx.findFirstInRange(
+        line + 1,
+        trailingGapMaxLine,
+      );
+      if (gapFn != null) {
+        _redirectToFootnote(path, gapFn, fnCtx);
+      }
+    }
+    return;
+  }
+  final int idx = _binarySearchFirstEndAtOrAfter(
+    parent,
+    rawChildren,
+    rawChildren.length,
+    line,
+    lineD,
+  );
+  final T raw = rawChildren[idx];
+  final (int childStart, _) = _childLines(parent, raw, lineD);
+  if (fnCtx != null && childStart > line) {
+    final FootnoteDefinitionNode? gapFn = fnCtx.findFirstInRange(
+      line + 1,
+      _holdsBlocks(raw) ? childStart : childStart - 1,
+    );
+    if (gapFn != null) {
+      _redirectToFootnote(path, gapFn, fnCtx);
+      return;
+    }
+  }
+  final MarkdownBlockNode child = raw.shiftSpan(offD, lineD);
+  path.add(child);
+  _descendBlockAtLine(
+    path,
+    child,
+    childStart > line ? childStart : line,
+    fnCtx,
+  );
+}
+
+void _descendBlockAtLine(
+  List<MarkdownBlockNode> path,
+  MarkdownBlockNode parent,
+  int line,
+  _FootnoteLookupContext? fnCtx,
+) {
+  if (!_holdsBlocks(parent)) {
+    return;
+  }
+  switch (parent) {
+    case BlockQuoteNode():
+      _descendBlockListAtLine(
+        path,
+        parent,
+        parent._children,
+        parent._childOffsetDelta,
+        parent._childLineDelta,
+        line,
+        fnCtx,
+        allowLeadingGapFootnote: true,
+        trailingGapMaxLine: parent.span.endLine,
+      );
+    case AlertNode():
+      _descendBlockListAtLine(
+        path,
+        parent,
+        parent._children,
+        parent._childOffsetDelta,
+        parent._childLineDelta,
+        line,
+        fnCtx,
+        allowLeadingGapFootnote: line > parent.span.startLine,
+        trailingGapMaxLine: parent.span.endLine,
+      );
+    case ListNode():
+      _descendBlockListAtLine(
+        path,
+        parent,
+        parent._items,
+        parent._childOffsetDelta,
+        parent._childLineDelta,
+        line,
+        fnCtx,
+        allowLeadingGapFootnote: true,
+        trailingGapMaxLine: parent.span.endLine,
+      );
+    case ListItemNode():
+      _descendBlockListAtLine(
+        path,
+        parent,
+        parent._children,
+        parent._childOffsetDelta,
+        parent._childLineDelta,
+        line,
+        fnCtx,
+        allowLeadingGapFootnote: true,
+        trailingGapMaxLine: parent.span.endLine,
+      );
+    case DetailsBlockNode():
+      _descendBlockListAtLine(
+        path,
+        parent,
+        parent._children,
+        parent._childOffsetDelta,
+        parent._childLineDelta,
+        line,
+        fnCtx,
+        allowLeadingGapFootnote: false,
+        trailingGapMaxLine: 0,
+      );
+    case AlignedBlockNode():
+      final bool onAlignedTagLine =
+          line <= parent.span.startLine || line >= parent.span.endLine;
+      _descendBlockListAtLine(
+        path,
+        parent,
+        parent._children,
+        parent._childOffsetDelta,
+        parent._childLineDelta,
+        line,
+        fnCtx,
+        allowLeadingGapFootnote: !onAlignedTagLine,
+        trailingGapMaxLine: onAlignedTagLine ? 0 : parent.span.endLine - 1,
+      );
+    case FigureBlockNode():
+      _descendBlockListAtLine(
+        path,
+        parent,
+        parent._children,
+        parent._childOffsetDelta,
+        parent._childLineDelta,
+        line,
+        fnCtx,
+        allowLeadingGapFootnote: false,
+        trailingGapMaxLine: 0,
+      );
+    case DefinitionListNode():
+      _descendDefinitionListAtLine(path, parent, line, fnCtx);
+    case FootnoteDefinitionNode():
+      _descendBlockListAtLine(
+        path,
+        parent,
+        parent._children,
+        parent._childOffsetDelta,
+        parent._childLineDelta,
+        line,
+        fnCtx,
+        allowLeadingGapFootnote: true,
+        trailingGapMaxLine: parent.span.endLine,
+      );
+    case FootnoteSectionNode():
+      // The section is entered only through its lookups, which add a
+      // definition and descend from there.
+      assert(false, 'a line query never descends into the footnote section');
+    default:
+      // [_holdsBlocks] owns the set of blocks that hold none; every other
+      // type has its arm above.
+      assert(!_holdsBlocks(parent), 'a block that holds blocks has no arm');
+  }
+}
+
+void _descendDefinitionListAtLine(
+  List<MarkdownBlockNode> path,
+  DefinitionListNode parent,
+  int line,
+  _FootnoteLookupContext? fnCtx,
+) {
+  final List<DefinitionGroup> groups = parent._groups;
+  if (groups.isEmpty) {
+    return;
+  }
+  final int pOffD = parent._childOffsetDelta;
+  final int pLineD = parent._childLineDelta;
+  _countChildSpanRead();
+  final int firstStart = _shiftedLine(groups.first.span.startLine, pLineD);
+  _countChildSpanRead();
+  final int lastEnd = _shiftedLine(groups.last.span.endLine, pLineD);
+  if (firstStart <= 0 || line < firstStart || line > lastEnd) {
+    return;
+  }
+  final int gIdx = _binarySearchFirstGroupEndAtOrAfter(
+    groups,
+    groups.length,
+    line,
+    pLineD,
+  );
+  final DefinitionGroup group = groups[gIdx];
+  _countChildSpanRead();
+  final int gStart = _shiftedLine(group.span.startLine, pLineD);
+  if (fnCtx != null && gStart > line + 1) {
+    final FootnoteDefinitionNode? gapFn = fnCtx.findFirstInRange(
+      line + 1,
+      gStart - 1,
+    );
+    if (gapFn != null) {
+      _redirectToFootnote(path, gapFn, fnCtx);
+      return;
+    }
+  }
+  final List<List<MarkdownBlockNode>> defs = group._definitions;
+  if (defs.isEmpty) {
+    return;
+  }
+  final int effectiveGroupLine = gStart > line ? gStart : line;
+  final int totalOffD = pOffD + group._childOffsetDelta;
+  final int totalLineD = pLineD + group._childLineDelta;
+  int dIdx = _binarySearchFirstDefEndAtOrAfter(
+    defs,
+    effectiveGroupLine,
+    totalLineD,
+  );
+  int defLookupLine = effectiveGroupLine;
+  if (dIdx < 0) {
+    for (int i = defs.length - 1; i >= 0; i--) {
+      if (defs[i].isNotEmpty) {
+        dIdx = i;
+        _countChildSpanRead();
+        final int de = _shiftedLine(defs[i].last.span.endLine, totalLineD);
+        if (de > 0) {
+          defLookupLine = de;
+        }
+        break;
+      }
+    }
+  }
+  if (dIdx < 0) {
+    return;
+  }
+  List<MarkdownBlockNode> targetDef = defs[dIdx];
+  final int bIdx = _binarySearchFirstEndAtOrAfter(
+    parent,
+    targetDef,
+    targetDef.length,
+    defLookupLine,
+    totalLineD,
+  );
+  if (bIdx < 0) {
+    return;
+  }
+  int childStart;
+  if (bIdx == 0) {
+    final SourceSpan s = targetDef.first.span;
+    final (int first, int last) = _definitionRunBounds(defs, dIdx, s);
+    final int runLength = last - first + 1;
+    final int runEnd = _shiftedLine(s.endLine, totalLineD);
+    final int offset = defLookupLine - (runEnd - runLength);
+    final int runIndex = offset < 1
+        ? 1
+        : (offset > runLength ? runLength : offset);
+    dIdx = first + runIndex - 1;
+    targetDef = defs[dIdx];
+    (childStart, _) = _effectiveLines(
+      parent,
+      _shiftedLine(s.startLine, totalLineD),
+      runEnd,
+      runLength: runLength,
+      runIndex: runIndex,
+    );
+  } else {
+    (childStart, _) = _childLines(parent, targetDef[bIdx], totalLineD);
+  }
+  if (fnCtx != null && (dIdx > 0 || bIdx > 0) && childStart > defLookupLine) {
+    final FootnoteDefinitionNode? gapFn = fnCtx.findFirstInRange(
+      defLookupLine + 1,
+      _holdsBlocks(targetDef[bIdx]) ? childStart : childStart - 1,
+    );
+    if (gapFn != null) {
+      _redirectToFootnote(path, gapFn, fnCtx);
+      return;
+    }
+  }
+  final MarkdownBlockNode child = targetDef[bIdx].shiftSpan(
+    totalOffD,
+    totalLineD,
+  );
+  path.add(child);
+  _descendBlockAtLine(
+    path,
+    child,
+    childStart > defLookupLine ? childStart : defLookupLine,
+    fnCtx,
+  );
+}
+
+/// Package-internal logarithmic search resolving the outer-to-inner block
+/// path at 1-based normalized [line], from parse-time spans through
+/// [_effectiveLines]. Keeps no state between calls.
+List<MarkdownBlockNode> resolveBlockPathAtLine(
+  List<MarkdownBlockNode> blocks,
+  int line,
+) {
+  if (blocks.isEmpty) {
+    return const <MarkdownBlockNode>[];
+  }
+  final int targetLine = line < 1 ? 1 : line;
+  final int totalLen = blocks.length;
+  final MarkdownBlockNode lastBlock = blocks[totalLen - 1];
+  final FootnoteSectionNode? fnSection = lastBlock is FootnoteSectionNode
+      ? lastBlock
+      : null;
+  final int regularLen = fnSection != null ? totalLen - 1 : totalLen;
+  final _FootnoteLookupContext? fnCtx = fnSection != null
+      ? _FootnoteLookupContext(section: fnSection)
+      : null;
+
+  final List<MarkdownBlockNode> path = <MarkdownBlockNode>[];
+
+  if (fnCtx != null) {
+    final FootnoteDefinitionNode? exactFn = fnCtx.findExactAt(targetLine);
+    if (exactFn != null) {
+      path
+        ..add(fnSection!)
+        ..add(exactFn);
+      _descendBlockAtLine(path, exactFn, targetLine, fnCtx);
+      return freezeFreshList(path);
+    }
+  }
+
+  final int regIdx = regularLen > 0
+      ? _binarySearchFirstEndAtOrAfter(null, blocks, regularLen, targetLine, 0)
+      : -1;
+  if (regIdx >= 0) {
+    final MarkdownBlockNode candidate = blocks[regIdx];
+    _countChildSpanRead();
+    final SourceSpan cSpan = candidate.span;
+    if (cSpan.startLine > 0 && targetLine >= cSpan.startLine) {
+      path.add(candidate);
+      _descendBlockAtLine(path, candidate, targetLine, fnCtx);
+      return freezeFreshList(path);
+    }
+    if (fnCtx != null && cSpan.startLine > 0) {
+      final FootnoteDefinitionNode? gapFn = fnCtx.findFirstInRange(
+        targetLine + 1,
+        _holdsBlocks(candidate) ? cSpan.startLine : cSpan.startLine - 1,
+      );
+      if (gapFn != null) {
+        path
+          ..add(fnSection!)
+          ..add(gapFn);
+        _descendBlockAtLine(path, gapFn, gapFn.span.startLine, fnCtx);
+        return freezeFreshList(path);
+      }
+    }
+    path.add(candidate);
+    final int effectiveLine = cSpan.startLine > targetLine
+        ? cSpan.startLine
+        : targetLine;
+    _descendBlockAtLine(path, candidate, effectiveLine, fnCtx);
+    return freezeFreshList(path);
+  }
+
+  if (fnCtx != null) {
+    final FootnoteDefinitionNode? nextFn = fnCtx.findFirstAtOrAfter(
+      targetLine + 1,
+    );
+    if (nextFn != null) {
+      path
+        ..add(fnSection!)
+        ..add(nextFn);
+      _descendBlockAtLine(path, nextFn, nextFn.span.startLine, fnCtx);
+      return freezeFreshList(path);
+    }
+    _countChildSpanRead();
+    final int lastRegularEnd = regularLen > 0
+        ? blocks[regularLen - 1].span.endLine
+        : 0;
+    final FootnoteDefinitionNode? latestFn = fnCtx.findLatest();
+    if (latestFn != null && latestFn.span.endLine > lastRegularEnd) {
+      path
+        ..add(fnSection!)
+        ..add(latestFn);
+      _descendBlockAtLine(path, latestFn, latestFn.span.endLine, fnCtx);
+      return freezeFreshList(path);
+    }
+    if (regularLen == 0) {
+      // No definition with lines: the section itself.
+      path.add(fnSection!);
+      return freezeFreshList(path);
+    }
+  }
+
+  _countChildSpanRead();
+  final MarkdownBlockNode fallback = blocks[regularLen - 1].span.endLine > 0
+      ? blocks[regularLen - 1]
+      : blocks[0];
+  path.add(fallback);
+  if (fallback.span.endLine > 0) {
+    _descendBlockAtLine(path, fallback, fallback.span.endLine, fnCtx);
+  }
+  return freezeFreshList(path);
+}
+
+/// The R2 lines of [block] when it is the first child of a definition in
+/// [parent], found by a binary search over the groups by start line, one
+/// over the definitions by first-child span, and a scan of that span's run
+/// for [block]'s [MarkdownBlockNode.contentIdentity] and
+/// [MarkdownBlockNode.blockId]; `null` otherwise.
+(int, int)? _definitionRunLinesOf(
+  DefinitionListNode parent,
+  MarkdownBlockNode block,
+) {
+  final List<DefinitionGroup> groups = parent._groups;
+  final int pLineD = parent._childLineDelta;
+  final int gIdx = _binarySearchLastGroupStartAtOrBefore(
+    groups,
+    block.span.startLine,
+    pLineD,
+  );
+  if (gIdx < 0) {
+    return null;
+  }
+  final DefinitionGroup group = groups[gIdx];
+  final List<List<MarkdownBlockNode>> defs = group._definitions;
+  final int totalOffD = parent._childOffsetDelta + group._childOffsetDelta;
+  final int totalLineD = pLineD + group._childLineDelta;
+  final int rawStart = block.span.startOffset - totalOffD;
+  int low = 0;
+  int high = defs.length;
+  while (low < high) {
+    final int mid = (low + high) >>> 1;
+    final SourceSpan? s = _firstChildSpan(defs, mid);
+    if (s == null || s.startOffset < rawStart) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  if (low >= defs.length) {
+    return null;
+  }
+  final SourceSpan? s = _firstChildSpan(defs, low);
+  if (s == null ||
+      s.startOffset != rawStart ||
+      s.endOffset != block.span.endOffset - totalOffD ||
+      _shiftedLine(s.startLine, totalLineD) != block.span.startLine ||
+      _shiftedLine(s.endLine, totalLineD) != block.span.endLine) {
+    return null;
+  }
+  final (int first, int last) = _definitionRunBounds(defs, low, s);
+  for (int k = first; k <= last; k++) {
+    _countRunScanStep();
+    final MarkdownBlockNode c = defs[k].first;
+    if (identical(c.contentIdentity, block.contentIdentity) &&
+        c.blockId == block.blockId) {
+      return _effectiveLines(
+        parent,
+        block.span.startLine,
+        block.span.endLine,
+        runLength: last - first + 1,
+        runIndex: k - first + 1,
+      );
+    }
+  }
+  return null;
+}
+
+/// The lines of [blockPath] entry [i]: its own span, through
+/// [_effectiveLines] for its parent entry.
+(int, int) _pathEntryLines(List<MarkdownBlockNode> blockPath, int i) {
+  final MarkdownBlockNode block = blockPath[i];
+  _countChildSpanRead();
+  final SourceSpan s = block.span;
+  if (i == 0) {
+    return (s.startLine, s.endLine);
+  }
+  final MarkdownBlockNode parent = blockPath[i - 1];
+  if (parent is DefinitionListNode) {
+    final (int, int)? run = _definitionRunLinesOf(parent, block);
+    if (run != null) {
+      return run;
+    }
+  }
+  return _effectiveLines(parent, s.startLine, s.endLine);
+}
+
+/// Package-internal reverse mapping from [blockPath] and intra-block [fraction]
+/// (`0.0..1.0`) to a 1-based normalized source line, using the same lines as
+/// [resolveBlockPathAtLine].
+int resolveLineOfBlockPath(List<MarkdownBlockNode> blockPath, double fraction) {
+  if (blockPath.isEmpty) {
+    return 1;
+  }
+  final double clamped = fraction.isNaN ? 0.0 : fraction.clamp(0.0, 1.0);
+  for (int i = blockPath.length - 1; i >= 0; i--) {
+    final (int start, int end) = _pathEntryLines(blockPath, i);
+    if (start > 0) {
+      return start + ((end - start) * clamped).round();
+    }
+  }
+  return 1;
+}
 
 SourceSpan createUncheckedSpan({
   required int startOffset,

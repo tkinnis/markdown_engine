@@ -49,7 +49,7 @@ Pure-Dart **CommonMark 0.31.2** and **GFM** with ==highlight==, H~2~O, x^2^, and
 
 * **Two-Phase Spec Parity**: Achieves 100.0% compliance against vendored CommonMark 0.31.2 (652/652) and GFM 0.29.0.gfm.13 (670/670 spec + 30/30 extension) test suites.
 * **23 Opt-Out Extensions & Strict Presets**: Enables tables, alerts, frontmatter, math, definition lists, footnotes, and extended inline syntax by default on `MarkdownOptions()`, with strict `.commonMark()` and `.gfm()` presets.
-* **Immutable Dart 3 Sealed AST**: Produces 18 `MarkdownBlockNode` and 20 `MarkdownInlineNode` subtypes with `SourceSpan` ranges, structural equality, and lazy document metadata.
+* **Immutable Dart 3 Sealed AST & Source Mapping**: Produces 18 `MarkdownBlockNode` and 20 `MarkdownInlineNode` subtypes with `SourceSpan` ranges, structural equality, lazy document metadata, `.source` and GitHub-style `.rendered` plain-text modes, per-block `renderedTextOf` text with inline maps, lazy CRLF offset translation (`sourceOffsetOf` / `normalizedOffsetOf`), and logarithmic `blockPathAtLine` / `lineOf` navigation.
 * **Incremental & Streaming Engines**: `IncrementalMarkdownParser` reuses unchanged blocks in live editors, while `StreamingMarkdownController` freezes settled prefix blocks across token feeds.
 * **Defense-in-Depth Hardening**: Guards untrusted inputs with `MarkdownUrlPolicy.strict()`, GFM `tagfilter`, a linear-time HTML5 sanitizer, and deterministic `MarkdownBudgets` limits.
 
@@ -159,10 +159,11 @@ const MarkdownOptions hardenedOptions = MarkdownOptions.gfm(
 
 | Symbol | Role |
 | :--- | :--- |
-| `MarkdownEngine` | Stateless entry point exposing `parse`, `renderToHtml`, and `toPlainText`. |
+| `MarkdownEngine` | Stateless entry point exposing `parse`, `renderToHtml`, and `toPlainText` (with `MarkdownTextStyle` and `showFrontmatter` options). |
 | `MarkdownOptions` | Configures presets (`.commonMark()`, `.gfm()`, `.extended()`), 23 individually toggleable extensions, sanitization flags, `budgets`, `urlPolicy`, and optional `imageUrlPolicy`. |
 | `MarkdownUrlPolicy` / `isRemoteImageAddress` | Validates allowed/blocked URI schemes, hosts, relative/fragment links, safe `data:` images, and Windows drive-letter paths, and classifies remote/external image addresses. |
-| `MarkdownDocument` | Immutable parsed output exposing `blocks`, lazy document metadata (frontmatter, outline, footnotes, links, abbreviations, remote images), and HTML, plain-text, and JSON exporters. |
+| `MarkdownDocument` | Immutable parsed output exposing `blocks`, lazy document metadata (frontmatter, outline, footnotes, links, abbreviations, remote images), HTML/plain-text/JSON exporters, `renderedTextOf(block)`, lazy CRLF `sourceOffsetOf`/`normalizedOffsetOf` mappings, and `blockPathAtLine`/`lineOf` lookups. |
+| `MarkdownTextStyle` / `MarkdownRenderedText` / `MarkdownRenderedSpan` | Selects `.source` vs GitHub-style `.rendered` plain text and maps rendered UTF-16 character slices to the leaf `MarkdownInlineNode`s that produced them. |
 | `HtmlRenderer` | Renders `List<MarkdownBlockNode>` to CommonMark/GFM HTML while enforcing sanitization and output budgets. |
 | `IncrementalMarkdownParser` | Reuses unchanged prefix and suffix AST blocks across live edits with preserved `blockId` and `contentIdentity` tokens and `IncrementalParseResult` reuse metrics. |
 | `reconcileBlockIds` | Reconciles `previous` and `next` `MarkdownDocument`s across full reparses by prefix, suffix, and `contentHash` for top-level blocks and `ListItemNode`s. |

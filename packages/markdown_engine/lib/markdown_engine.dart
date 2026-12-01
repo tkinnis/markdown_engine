@@ -36,6 +36,7 @@ export 'src/ast.dart'
         MarkdownInlineNode,
         MarkdownLinkDefinition,
         MarkdownOutlineItem,
+        MarkdownTextStyle,
         MathBlockNode,
         MathInlineNode,
         ParagraphNode,
@@ -60,6 +61,7 @@ export 'src/incremental.dart'
     show IncrementalMarkdownParser, IncrementalParseResult;
 export 'src/options.dart' show MarkdownOptions;
 export 'src/reconcile.dart' show reconcileBlockIds;
+export 'src/rendered_text.dart' show MarkdownRenderedSpan, MarkdownRenderedText;
 export 'src/security.dart' show MarkdownUrlPolicy, isRemoteImageAddress;
 export 'src/slugs.dart' show HeadingSlugGenerator, slugifyHeadingText;
 export 'src/streaming.dart' show StreamingMarkdownController;

@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:collection';
+import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 
@@ -6,6 +8,7 @@ import 'ast.dart';
 import 'ast_walkers.dart';
 import 'html_renderer.dart';
 import 'options.dart';
+import 'rendered_text.dart';
 
 /// Immutable parsed Markdown document containing original source, effective
 /// options, AST blocks, frontmatter, outline, footnotes, link definitions,
@@ -152,8 +155,17 @@ final class MarkdownDocument {
     return HtmlRenderer(options: options).render(_blocks);
   }
 
-  /// Extracts normalized plain text from this document.
-  String toPlainText() {
+  /// Extracts normalized plain text from this document using [style].
+  ///
+  /// When [style] is [MarkdownTextStyle.rendered], leading [FrontmatterNode]
+  /// blocks are included only when [showFrontmatter] is `true`.
+  String toPlainText({
+    MarkdownTextStyle style = MarkdownTextStyle.source,
+    bool showFrontmatter = true,
+  }) {
+    if (style == MarkdownTextStyle.rendered) {
+      return renderDocumentPlainText(_blocks, showFrontmatter: showFrontmatter);
+    }
     if (_blocks.isEmpty) {
       return '';
     }
@@ -166,6 +178,120 @@ final class MarkdownDocument {
     }
     return parts.join('\n\n');
   }
+
+  /// Returns the rendered plain text of [block] and the map from rendered
+  /// offsets to the inline nodes that produced them.
+  ///
+  /// Built in one walk of [block]'s subtree, in `O(nodes and text of the
+  /// subtree)`, with no parse and no read of [source]. Nothing is cached:
+  /// each call returns a new [MarkdownRenderedText], and the caller decides
+  /// how long to keep it. `toPlainText(style: MarkdownTextStyle.rendered)`
+  /// is the same walk without the map.
+  MarkdownRenderedText renderedTextOf(MarkdownBlockNode block) =>
+      buildRenderedText(block);
+
+  /// Maps a UTF-16 [normalizedOffset] in the CR-normalized source text to its
+  /// corresponding UTF-16 offset in raw [source], building the `\r\n` offset
+  /// index lazily on first call when [source] contains CRLF pairs.
+  int sourceOffsetOf(int normalizedOffset) {
+    final int rawLen = _sourceDeferred ? _lazy!.sourceLength : _source.length;
+    if (!_normDeferred && rawLen == _normalizedSource.length) {
+      return normalizedOffset.clamp(0, rawLen);
+    }
+    final _CrOffsetIndex index = _resolveCrIndex();
+    return index.sourceOffsetOf(normalizedOffset);
+  }
+
+  /// Inverse of [sourceOffsetOf], mapping a UTF-16 [sourceOffset] in raw
+  /// [source] to its corresponding UTF-16 offset in the CR-normalized source
+  /// text.
+  int normalizedOffsetOf(int sourceOffset) {
+    final int rawLen = _sourceDeferred ? _lazy!.sourceLength : _source.length;
+    if (!_normDeferred && rawLen == _normalizedSource.length) {
+      return sourceOffset.clamp(0, rawLen);
+    }
+    final _CrOffsetIndex index = _resolveCrIndex();
+    return index.normalizedOffsetOf(sourceOffset);
+  }
+
+  _CrOffsetIndex _resolveCrIndex() {
+    final _CrOffsetIndex? cached = _readCrIndexExpando(this);
+    if (cached != null) {
+      return cached;
+    }
+    final String raw = source;
+    final int? knownCount = _normDeferred
+        ? null
+        : raw.length - _normalizedSource.length;
+    final _CrOffsetIndex built = _CrOffsetIndex.build(
+      raw,
+      knownCount: knownCount,
+    );
+    _writeCrIndexExpando(this, built);
+    return built;
+  }
+
+  /// Returns the outer-to-inner [MarkdownBlockNode] path of the blocks
+  /// containing 1-based normalized source [line], by binary searches over
+  /// parse-time spans, with no parse and no state kept between calls.
+  ///
+  /// A line inside no block (a blank line between blocks, a line before the
+  /// first block, or a line past the last) resolves to the first block
+  /// ending at or after it, or else to the last block; a [line] of `0` or
+  /// less resolves as line `1`. Returns an empty list only when [blocks] is
+  /// empty.
+  ///
+  /// Three rules correct parse-time lines:
+  /// - An alert body carried on in the marker paragraph starts on the line
+  ///   after the marker; the marker line resolves to the alert.
+  /// - The definitions carved from one paragraph get one line each, aligned
+  ///   to the paragraph's last lines; a term line resolves to its first
+  ///   definition.
+  /// - A line before a details or figure block's first child, or after its
+  ///   last child (the tag, `<summary>` and `<figcaption>` lines), resolves
+  ///   to the container.
+  ///
+  /// These cases keep parse-time lines: an alert whose quote opens with
+  /// blank `>` lines before the marker maps the marker line to the body; in
+  /// a definition paragraph, lines other than the `:` lines after a
+  /// definition (continuation lines, link reference or abbreviation
+  /// definitions) shift the definitions before them; and the blank line
+  /// after a definition ending in indented code belongs to that
+  /// definition's group. When footnote definitions nest on one line and
+  /// share all their lines, and the innermost holds nothing (no children,
+  /// or only empty block quotes, lists and items), the later-cited one
+  /// answers.
+  ///
+  /// A line that holds a footnote definition resolves to that definition,
+  /// the innermost when definitions nest, even inside a container whose
+  /// first line it is; so for such a container [lineOf] gives a line whose
+  /// path is the footnote's. A gap line resolves to the first footnote
+  /// definition starting after it when that comes before the next block,
+  /// or on the first line of a next block that holds blocks (a definition
+  /// the parse moved out of it), choosing among definitions on one line the
+  /// innermost, as that line itself does; this does not apply before a
+  /// details or figure block's first child or after its last. A footnote
+  /// definition's lines are found by linear passes over [footnotes]: one for
+  /// [line] itself and one for each gap the descent crosses that a
+  /// definition could start in, so a call costs `O(log N)` plus `O(F)` per
+  /// pass for `F` definitions, plus an `O(depth)` walk of each candidate in
+  /// a full tie.
+  ///
+  /// The innermost of nested footnote definitions is the one with the later
+  /// start line, then the earlier end line. Of definitions sharing all their
+  /// lines, it is the one holding something besides the chain of block
+  /// quotes, lists and items (or nothing) that the inner definition was
+  /// moved out of.
+  List<MarkdownBlockNode> blockPathAtLine(int line) =>
+      resolveBlockPathAtLine(_blocks, line);
+
+  /// Reverse of [blockPathAtLine], mapping [blockPath] and an intra-block
+  /// [fraction] (`0.0` to `1.0`) to a 1-based normalized source line, using
+  /// the same lines, in `O(depth)`, plus `O(log G + log K + m)` for `G`
+  /// groups and `K` definitions when the last entry is a definition's first
+  /// child in a run of `m` definitions sharing one paragraph.
+  int lineOf(List<MarkdownBlockNode> blockPath, [double fraction = 0.0]) =>
+      resolveLineOfBlockPath(blockPath, fraction);
 
   /// Serializes this document metadata and AST structure into a JSON-compatible
   /// map.
@@ -245,6 +371,156 @@ final class MarkdownDocument {
   String toString() {
     final int len = _sourceDeferred ? _lazy!.sourceLength : _source.length;
     return 'MarkdownDocument(blocks: ${_blocks.length}, length: $len)';
+  }
+}
+
+final Object _crIndexBuildCounterZoneKey = Object();
+
+final class _CrIndexBuildCounter {
+  int count = 0;
+}
+
+/// Runs [action] and returns its result paired with the number of lazy CRLF
+/// offset index constructions performed inside [action].
+@visibleForTesting
+(T, int) countCrOffsetIndexBuilds<T>(T Function() action) {
+  final _CrIndexBuildCounter counter = _CrIndexBuildCounter();
+  final T result = runZoned<T>(
+    action,
+    zoneValues: <Object?, Object?>{_crIndexBuildCounterZoneKey: counter},
+  );
+  return (result, counter.count);
+}
+
+final class _CrOffsetIndex {
+  const _CrOffsetIndex({required this.rawLength, required this.crPositions});
+
+  static final Int32List _emptyPositions = Int32List(0);
+
+  factory _CrOffsetIndex.empty(int rawLength) =>
+      _CrOffsetIndex(rawLength: rawLength, crPositions: _emptyPositions);
+
+  factory _CrOffsetIndex.build(String raw, {int? knownCount}) {
+    assert(() {
+      final _CrIndexBuildCounter? counter =
+          Zone.current[_crIndexBuildCounterZoneKey] as _CrIndexBuildCounter?;
+      if (counter != null) {
+        counter.count++;
+      }
+      return true;
+    }());
+
+    final int rawLen = raw.length;
+    final int limit = rawLen - 1;
+    if (knownCount != null) {
+      if (knownCount <= 0) {
+        return _CrOffsetIndex.empty(rawLen);
+      }
+      final Int32List positions = Int32List(knownCount);
+      int k = 0;
+      for (int i = 0; i < limit; i++) {
+        if (raw.codeUnitAt(i) == 0x0D && raw.codeUnitAt(i + 1) == 0x0A) {
+          if (k < knownCount) {
+            positions[k] = i;
+          }
+          k++;
+          i++;
+        }
+      }
+      if (k == knownCount) {
+        return _CrOffsetIndex(rawLength: rawLen, crPositions: positions);
+      }
+      if (k < knownCount) {
+        return _CrOffsetIndex(
+          rawLength: rawLen,
+          crPositions: Int32List.sublistView(positions, 0, k),
+        );
+      }
+    }
+
+    int count = 0;
+    for (int i = 0; i < limit; i++) {
+      if (raw.codeUnitAt(i) == 0x0D && raw.codeUnitAt(i + 1) == 0x0A) {
+        count++;
+        i++;
+      }
+    }
+    if (count == 0) {
+      return _CrOffsetIndex.empty(rawLen);
+    }
+    final Int32List positions = Int32List(count);
+    int k = 0;
+    for (int i = 0; i < limit; i++) {
+      if (raw.codeUnitAt(i) == 0x0D && raw.codeUnitAt(i + 1) == 0x0A) {
+        positions[k++] = i;
+        i++;
+      }
+    }
+    return _CrOffsetIndex(rawLength: rawLen, crPositions: positions);
+  }
+
+  final int rawLength;
+  final Int32List crPositions;
+
+  int get normalizedLength => rawLength - crPositions.length;
+
+  int sourceOffsetOf(int normalizedOffset) {
+    final int n = normalizedOffset.clamp(0, normalizedLength);
+    final int count = crPositions.length;
+    if (count == 0) {
+      return n;
+    }
+    int low = 0;
+    int high = count;
+    while (low < high) {
+      final int mid = (low + high) >>> 1;
+      if (crPositions[mid] - mid < n) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    return n + low;
+  }
+
+  int normalizedOffsetOf(int sourceOffset) {
+    final int s = sourceOffset.clamp(0, rawLength);
+    final int count = crPositions.length;
+    if (count == 0) {
+      return s;
+    }
+    int low = 0;
+    int high = count;
+    while (low < high) {
+      final int mid = (low + high) >>> 1;
+      if (crPositions[mid] < s) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    return s - low;
+  }
+}
+
+final Expando<_CrOffsetIndex> _crIndexExpando = Expando<_CrOffsetIndex>(
+  'MarkdownCrOffsetIndex',
+);
+
+_CrOffsetIndex? _readCrIndexExpando(MarkdownDocument doc) {
+  try {
+    return _crIndexExpando[doc];
+  } on ArgumentError {
+    return null;
+  }
+}
+
+void _writeCrIndexExpando(MarkdownDocument doc, _CrOffsetIndex index) {
+  try {
+    _crIndexExpando[doc] = index;
+  } on ArgumentError {
+    // Compile-time const MarkdownDocument instances cannot host Expando values
+    // on all Dart runtimes; skip caching gracefully.
   }
 }
 
