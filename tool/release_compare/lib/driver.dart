@@ -941,6 +941,7 @@ _executeGateSuites(GateRunPlan plan) async {
         pairs: layoutPairs(purpose),
         workload: w,
         run: countRunner,
+        tiny: options.tiny,
       ),
       cpu: plan.runner,
       log: options.jsonOutput ? null : stdout.writeln,

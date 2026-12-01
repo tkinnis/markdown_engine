@@ -20,6 +20,10 @@ const double workLine = 0.001;
 /// the row's work result, and the row is REVIEW.
 const double workVoidBand = 0.001;
 
+/// For a row in `countRuntimeFlags`, a steady sample more than this fraction
+/// from the steady samples' median voids the row's work (REVIEW).
+const double steadySpreadLimit = 0.10;
+
 /// Layouts (`L0`-`L7`) the work count measures per side.
 const int workCountSlots = 8;
 
@@ -258,6 +262,9 @@ final class WorkDelta {
     required this.perLayout,
     this.meanLogDelta,
     this.meanPerLayout,
+    this.steadySpread,
+    this.stepMissing = false,
+    this.fullSampleFallback = false,
   });
 
   /// Mean over the layouts of `log(numerator / denominator)` instructions
@@ -273,6 +280,26 @@ final class WorkDelta {
 
   /// Per-layout log deltas of [meanLogDelta], by slot.
   final List<double>? meanPerLayout;
+
+  /// For a row in `countRuntimeFlags`, the largest steady spread
+  /// (`steadyRunFigure`) of both sides' runs; `null` for other rows.
+  final double? steadySpread;
+
+  /// Whether a steady sample lies more than [steadySpreadLimit] from its
+  /// run's steady median, which voids the row's work.
+  bool get spreadVoid =>
+      steadySpread != null && !(steadySpread! <= steadySpreadLimit + 1e-12);
+
+  /// For a row in `countRuntimeFlags`, whether a run of either side had no
+  /// sample before its steady samples more than [steadySpreadLimit] above
+  /// their median: the step was not seen before the window, so the window
+  /// may lie on the high side of it. It voids the row's work.
+  final bool stepMissing;
+
+  /// For a row in `countRuntimeFlags` in a tiny run with fewer than
+  /// `steadySampleCount` samples: the run figures are full-sample medians,
+  /// with no steady spread and no step check.
+  final bool fullSampleFallback;
 
   /// The pooled delta as a fraction (`0.001` is `+0.10%`).
   double get delta => math.exp(logDelta) - 1.0;
@@ -292,6 +319,9 @@ final class WorkDelta {
       'meanPerLayout': <double?>[
         for (final double v in meanPerLayout!) _r6(math.exp(v) - 1.0),
       ],
+    if (steadySpread != null) 'steadySpread': _r6(steadySpread!),
+    if (stepMissing) 'stepMissing': true,
+    if (fullSampleFallback) 'fullSampleFallback': true,
   };
 }
 
@@ -392,8 +422,11 @@ final class CoreWorkRuleDecision {
   final bool workBlocks;
 
   /// Whether the work result is void: R′/R work lies outside
-  /// `±`[workVoidBand], or the H/R, H/B or R′/R delta is not finite (a
-  /// count that read nothing).
+  /// `±`[workVoidBand], the H/R, H/B or R′/R delta is not finite (a
+  /// count that read nothing), or a steady sample of a row in
+  /// `countRuntimeFlags` lies more than [steadySpreadLimit] from its run's
+  /// steady median ([WorkDelta.spreadVoid]) or a run did not see the step
+  /// before its steady samples ([WorkDelta.stepMissing]).
   final bool workVoid;
 
   /// `card` for a work block in a card run.
@@ -425,6 +458,13 @@ final class CoreWorkRuleDecision {
   /// Whether the H/R, H/B and R′/R work deltas present are all finite.
   bool get workCountsFinite => _workCountsFinite(work);
 
+  /// Whether a pair's steady samples spread more than [steadySpreadLimit].
+  bool get workSpreadVoid => _workSpreadVoid(work);
+
+  /// Whether a run of a listed row did not see the step before its steady
+  /// samples.
+  bool get workStepMissing => work.values.any((WorkDelta d) => d.stepMissing);
+
   /// Whether the work is under the line and its A/A holds.
   bool get sameWork => !workBlocks && !workVoid;
 
@@ -437,9 +477,14 @@ final class CoreWorkRuleDecision {
     if (timeBlocks) 'time',
     if (rssBlocks) 'RSS > 1.10',
     if (workVoid)
-      workCountsFinite
-          ? "work void: R'/R outside ±0.10%"
-          : 'work void: a work count is not finite',
+      !workCountsFinite
+          ? 'work void: a work count is not finite'
+          : workSpreadVoid
+          ? 'work void: steady samples spread over '
+                '${(steadySpreadLimit * 100).toStringAsFixed(0)}%'
+          : workStepMissing
+          ? 'work void: no step before the steady samples'
+          : "work void: R'/R outside ±0.10%",
     if (timeOverReference && !timeBlocks)
       sameWork
           ? (_card ? cardOverReferenceLabel : overReferenceLabel)
@@ -505,6 +550,8 @@ CoreWorkRuleDecision decideWorkRule({
   bool atLine(String pair) => work[pair]!.delta >= workLine - 1e-12;
   final bool workVoid =
       !_workCountsFinite(work) ||
+      _workSpreadVoid(work) ||
+      work.values.any((WorkDelta d) => d.stepMissing) ||
       work["R'/R"]!.delta.abs() > workVoidBand + 1e-12;
   final bool workBlocks = !workVoid && atLine(card ? 'H/B' : 'H/R');
   final bool sameWork = !workBlocks && !workVoid;
@@ -573,6 +620,9 @@ CoreWorkRuleDecision decideWorkRule({
     verdict: verdict,
   );
 }
+
+bool _workSpreadVoid(Map<String, WorkDelta> work) =>
+    work.values.any((WorkDelta d) => d.spreadVoid);
 
 bool _workCountsFinite(Map<String, WorkDelta> work) => <String>[
   'H/R',

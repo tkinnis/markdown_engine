@@ -792,6 +792,16 @@ void main() {
         ),
       );
       expect(text, contains('to the base-debt section'));
+      expect(
+        text,
+        contains(
+          'core_incremental_first_edit_only counts its work with '
+          '--new_gen_semi_max_size=512: its work excludes GC, and its '
+          'allocation shows only through the RSS bound. The large heap '
+          'leaves a first-touch step at a build-dependent sample, so a '
+          "run's figure is the median of its last 7 counted samples",
+        ),
+      );
       expect(text, contains('2 rows'));
       expect(text, contains('time H/R 1.0350x B/R 1.0350x (base)'));
       final String withMean = GateRunReport(
@@ -824,6 +834,23 @@ void main() {
       expect(text, contains('Identity guard H: unguarded (no reference)'));
       expect(text, contains('Identity guard R: every timed .nm equals /ref/R'));
       expect(text, contains('Allocations are not counted directly'));
+      const String gcLimitation =
+          'core_incremental_first_edit_only counts its work with '
+          '--new_gen_semi_max_size=512: its work excludes GC, its allocation '
+          'is bounded only by peak RSS, and it is judged on the median of its '
+          'last 7 counted samples';
+      expect(text, contains(gcLimitation));
+      expect(
+        (GateRunReport(
+                  purpose: LayoutPurpose.card,
+                  hostSummary: 'Test Host',
+                  core: results,
+                ).toJson()['limitations']!
+                as List<Object?>)
+            .whereType<String>()
+            .where((String l) => l.startsWith(gcLimitation)),
+        hasLength(1),
+      );
       expect(text, contains('H has no identity reference'));
       expect(text, contains('Flutter in a card run compares H with B only'));
       expect(text, contains('Overall verdict: BLOCK (exit 1)'));
@@ -1003,6 +1030,314 @@ void main() {
       expect(time.verdict, WorkloadVerdict.listed);
       expect(time.baseDebt.single.measure, 'time');
       expect(time.baseDebt.single.cause, 'base');
+    });
+
+    test('the large-young-generation runtime flags reach exactly the count workers of the rows countRuntimeFlags lists, before the snapshot path, and every listed row is a core workload '
+        '(Mutation: give the flags to every row\'s count worker)', () async {
+      // Mutation: give the flags to every row's count worker.
+      final Directory tmp = Directory.systemTemp.createTempSync('rc_flags_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final File log = File('${tmp.path}/args.log');
+      final File runtime = File('${tmp.path}/fake_aot_runtime.sh')
+        ..writeAsStringSync(
+          '#!/bin/sh\n'
+          'echo "\$*" >> "${log.path}"\n'
+          'for a in "\$@"; do case "\$a" in --out=*) out="\${a#--out=}";; '
+          'esac; done\n'
+          'printf \'{"samples":[{"timedOpsPerSample":1,'
+          '"timedSampleInstructions":[5,5,5],'
+          '"timedSampleCycles":[1,1,1]}]}\' > "\$out"\n',
+        );
+      Process.runSync('chmod', <String>['+x', runtime.path]);
+      final CountedWorkerRunner run = processCountedWorkerRunner(
+        aotRuntime: runtime.path,
+        tmpDir: tmp.path,
+      );
+      final List<String> ids = <String>[
+        for (final CoreWorkloadSpec w in buildCoreWorkloadSpecs(tiny: true))
+          w.id,
+      ];
+      expect(ids.toSet(), containsAll(countRuntimeFlags.keys));
+      expect(countRuntimeFlags.keys, <String>[
+        'core_incremental_first_edit_only',
+      ]);
+      for (final String id in ids) {
+        await run('/run/R/count/L0.aot', id);
+      }
+      final List<String> lines = log.readAsLinesSync();
+      expect(lines, hasLength(ids.length));
+      for (int i = 0; i < ids.length; i++) {
+        final List<String> flags = countRuntimeFlags[ids[i]] ?? <String>[];
+        expect(
+          lines[i],
+          startsWith(
+            '${<String>[...flags, '/run/R/count/L0.aot'].join(' ')} '
+            '--workload=${ids[i]} --out=',
+          ),
+          reason: ids[i],
+        );
+      }
+      expect(
+        lines.where((String l) => l.contains('--new_gen_semi_max_size')),
+        hasLength(1),
+      );
+    });
+
+    group('steady statistic of the rows countRuntimeFlags lists', () {
+      const String listed = 'core_incremental_first_edit_only';
+      const String unlisted = 'core_incremental_edit_middle';
+
+      /// 15 samples per run: [high] samples at 1.4x [level], then the rest
+      /// at [level], with sample [outlierAt] scaled by [outlier].
+      List<double> run(
+        int high,
+        double level, {
+        int outlierAt = -1,
+        double outlier = 1.0,
+      }) => <double>[
+        for (int i = 0; i < 15; i++)
+          (i < high ? level * 1.4 : level) * (i == outlierAt ? outlier : 1.0),
+      ];
+
+      /// H steps after 8 samples and B after 5, both to 600k per op; H's
+      /// sample [outlierAt] is scaled by [outlier].
+      Future<Map<String, WorkDelta>> count(
+        String workload, {
+        int outlierAt = -1,
+        double outlier = 1.0,
+      }) => measureInstructionDelta(
+        aotOf: (String side, int slot) => '$side/L$slot',
+        pairs: layoutPairs(LayoutPurpose.card),
+        workload: workload,
+        run: (String aot, String w) async => _samples(
+          aot.startsWith('H/')
+              ? run(8, 600000, outlierAt: outlierAt, outlier: outlier)
+              : run(5, 600000),
+        ),
+      );
+
+      CoreWorkRuleDecision decide(Map<String, WorkDelta> work) =>
+          decideWorkRule(
+            time: <String, PooledStats>{
+              'H/R': _time(1.0),
+              'H/B': _time(1.0),
+              'B/R': _time(1.0),
+              "R'/R": _time(1.0),
+            },
+            work: work,
+          );
+
+      test(
+        'a run with 8 high and 7 low samples is judged on the 7 low, so a head that steps later than its base reads the same work '
+        '(Mutation: take the listed row\'s median over all samples)',
+        () async {
+          // Mutation: take the listed row's median over all samples.
+          expect(steadySampleCount, 7);
+          final ({double perOp, double spread, bool stepSeen}) f =
+              steadyRunFigure(_samples(run(8, 600000)));
+          expect(f.perOp, 600000);
+          expect(f.spread, 0.0);
+          // The full-sample median would land on the high side of the step.
+          expect(_samples(run(8, 600000)).instructionsPerOp, 840000);
+          final Map<String, WorkDelta> work = await count(listed);
+          expect(work['H/B']!.delta, closeTo(0.0, 1e-12));
+          expect(work['H/B']!.steadySpread, 0.0);
+          expect(decide(work).verdict, WorkloadVerdict.pass);
+          // The all-sample mean beside it still carries the step.
+          expect(work['H/B']!.meanDelta, greaterThan(0.05));
+        },
+      );
+
+      test(
+        'an 11% outlier among the last 7 samples voids the row (REVIEW, "work void: steady samples spread over 10%"); 9% does not '
+        '(Mutation: drop the steady spread check from the work void)',
+        () async {
+          // Mutation: drop the steady spread check from the work void.
+          final Map<String, WorkDelta> out = await count(
+            listed,
+            outlierAt: 12,
+            outlier: 1.11,
+          );
+          expect(out['H/B']!.delta, closeTo(0.0, 1e-12));
+          expect(out['H/B']!.steadySpread, closeTo(0.11, 1e-9));
+          final CoreWorkRuleDecision voided = decide(out);
+          expect(voided.workVoid, isTrue);
+          expect(voided.verdict, WorkloadVerdict.review);
+          expect(voided.labels, <String>[
+            'work void: steady samples spread over 10%',
+          ]);
+          expect(
+            decide(await count(listed, outlierAt: 12, outlier: 1.09)).verdict,
+            WorkloadVerdict.pass,
+          );
+        },
+      );
+
+      test('the steady figure is the sorted middle of the last 7 distinct, unsorted samples, not their unsorted index 3, minimum or lower neighbour '
+          '(Mutation: drop the sort, take the minimum, or take index 2)', () {
+        // Mutation: drop the sort, take the minimum, or take index 2.
+        const List<double> window = <double>[
+          1.05,
+          0.97,
+          1.02,
+          0.95,
+          1.00,
+          1.03,
+          0.98,
+        ];
+        final ({double perOp, double spread, bool stepSeen}) f =
+            steadyRunFigure(
+              _samples(<double>[
+                for (int i = 0; i < 8; i++) 840000,
+                for (final double w in window) 600000 * w,
+              ]),
+            );
+        expect(f.perOp, closeTo(600000, 1e-6));
+        expect(f.spread, closeTo(0.05, 1e-9));
+        expect(f.stepSeen, isTrue);
+      });
+
+      test('a run whose step falls inside the window (4 high and 3 low steady samples) has a steady spread over 10% and voids, and so does a single -11% outlier '
+          '(Mutation: drop the abs from the steady spread)', () async {
+        // Mutation: drop the abs from the steady spread.
+        final ({double perOp, double spread, bool stepSeen}) late =
+            steadyRunFigure(_samples(run(12, 600000)));
+        expect(late.perOp, closeTo(840000, 1e-6));
+        expect(late.spread, closeTo(0.4 / 1.4, 1e-9));
+        final Map<String, WorkDelta> low = await count(
+          listed,
+          outlierAt: 12,
+          outlier: 0.89,
+        );
+        expect(low['H/B']!.steadySpread, closeTo(0.11, 1e-9));
+        final CoreWorkRuleDecision d = decide(low);
+        expect(d.verdict, WorkloadVerdict.review);
+        expect(d.labels, <String>['work void: steady samples spread over 10%']);
+      });
+
+      test(
+        'a steady outlier on R only, with H flat, voids H/R in a release run '
+        '(Mutation: take each pair\'s steady spread from its numerator only)',
+        () async {
+          // Mutation: take each pair's steady spread from its numerator only.
+          final Map<String, WorkDelta> work = await measureInstructionDelta(
+            aotOf: (String side, int slot) => '$side/L$slot',
+            pairs: layoutPairs(LayoutPurpose.release),
+            workload: listed,
+            run: (String aot, String w) async => _samples(
+              aot.startsWith('R/')
+                  ? run(5, 600000, outlierAt: 12, outlier: 1.11)
+                  : run(5, 600000),
+            ),
+          );
+          expect(work['H/R']!.steadySpread, closeTo(0.11, 1e-9));
+          final CoreWorkRuleDecision d = decideWorkRule(
+            time: <String, PooledStats>{'H/R': _time(1.0), "R'/R": _time(1.0)},
+            work: work,
+          );
+          expect(d.verdict, WorkloadVerdict.review);
+          expect(d.labels, <String>[
+            'work void: steady samples spread over 10%',
+          ]);
+        },
+      );
+
+      test('a run that never steps (all 15 samples high) voids the row: the step was not seen before the window '
+          '(Mutation: drop the step guard from the work void)', () async {
+        // Mutation: drop the step guard from the work void.
+        expect(steadyRunFigure(_samples(run(15, 600000))).stepSeen, isFalse);
+        expect(steadyRunFigure(_samples(run(8, 600000))).stepSeen, isTrue);
+        final Map<String, WorkDelta> work = await measureInstructionDelta(
+          aotOf: (String side, int slot) => '$side/L$slot',
+          pairs: layoutPairs(LayoutPurpose.card),
+          workload: listed,
+          run: (String aot, String w) async =>
+              _samples(aot.startsWith('B/') ? run(15, 600000) : run(5, 600000)),
+        );
+        expect(work['H/B']!.steadySpread, 0.0);
+        expect(work['H/B']!.stepMissing, isTrue);
+        expect(work["R'/R"]!.stepMissing, isFalse);
+        final CoreWorkRuleDecision d = decide(work);
+        expect(d.verdict, WorkloadVerdict.review);
+        expect(d.labels, <String>[
+          'work void: no step before the steady samples',
+        ]);
+      });
+
+      test('a listed row\'s run with fewer than 7 samples stops a non-tiny run with an error '
+          '(Mutation: take the window as sublist(max(0, n - 7)) without the guard)', () async {
+        // Mutation: take the window as sublist(max(0, n - 7)) without the
+        // guard.
+        expect(
+          () => steadyRunFigure(_samples(<double>[1, 1, 1, 1, 1, 1])),
+          throwsStateError,
+        );
+        await expectLater(
+          measureInstructionDelta(
+            aotOf: (String side, int slot) => '$side/L$slot',
+            pairs: layoutPairs(LayoutPurpose.release),
+            workload: listed,
+            run: (String aot, String w) async =>
+                _samples(<double>[600000, 600000, 600000]),
+          ),
+          throwsStateError,
+        );
+      });
+
+      test(
+        'in a tiny run a listed row with fewer than 7 samples takes the full-sample median, and the report says so '
+        '(Mutation: ignore the tiny run and take the steady figure)',
+        () async {
+          // Mutation: ignore the tiny run and take the steady figure.
+          final Map<String, WorkDelta> work = await measureInstructionDelta(
+            aotOf: (String side, int slot) => '$side/L$slot',
+            pairs: layoutPairs(LayoutPurpose.release),
+            workload: listed,
+            tiny: true,
+            run: (String aot, String w) async => _samples(
+              aot.startsWith('H/')
+                  ? <double>[606000, 606000, 900000]
+                  : <double>[600000, 600000, 600000],
+            ),
+          );
+          expect(work['H/R']!.fullSampleFallback, isTrue);
+          expect(work['H/R']!.steadySpread, isNull);
+          expect(work['H/R']!.delta, closeTo(0.01, 1e-9));
+          final CoreWorkRuleDecision d = decideWorkRule(
+            time: <String, PooledStats>{'H/R': _time(1.0), "R'/R": _time(1.0)},
+            work: work,
+          );
+          expect(d.workVoid, isFalse);
+          final String text = GateRunReport(
+            purpose: LayoutPurpose.release,
+            hostSummary: 'h',
+            core: <CoreLayoutResult>[_row(listed, d)],
+          ).formatText(referenceSummary: 'r', candidateSummary: 'c');
+          expect(
+            text,
+            contains(
+              'full-sample median (tiny run: fewer than 7 samples, no steady '
+              'check)',
+            ),
+          );
+        },
+      );
+
+      test('unlisted rows are unaffected: the full-sample median, no steady spread and no spread void '
+          '(Mutation: judge every row on its steady samples)', () async {
+        // Mutation: judge every row on its steady samples.
+        final Map<String, WorkDelta> work = await count(
+          unlisted,
+          outlierAt: 12,
+          outlier: 1.5,
+        );
+        // H's median of 15 sits on its 8 high samples; B's on its 10 low.
+        expect(work['H/B']!.delta, closeTo(0.4, 1e-9));
+        expect(work['H/B']!.steadySpread, isNull);
+        final CoreWorkRuleDecision d = decide(work);
+        expect(d.workVoid, isFalse);
+        expect(d.labels, <String>['work (card)']);
+      });
     });
 
     test('a card run whose only signals are base-debt rows is PASS and exits 0; a card BLOCK beside them still exits 1 '

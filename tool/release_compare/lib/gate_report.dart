@@ -4,6 +4,7 @@ import 'host_cpu.dart';
 import 'layouts.dart';
 import 'pooled_verdict.dart';
 import 'verdict.dart';
+import 'work_counts.dart';
 
 /// JSON schema version of the run report.
 const int gateReportSchemaVersion = 8;
@@ -183,6 +184,11 @@ final class GateRunReport {
         if (e.value == null)
           '${e.key} has no identity reference: its timed builds are checked '
               'only by the layout invariant.',
+    for (final MapEntry<String, List<String>> e in countRuntimeFlags.entries)
+      '${e.key} counts its work with ${e.value.join(' ')}: its work excludes '
+          'GC, its allocation is bounded only by peak RSS, and it is judged '
+          'on the median of its last $steadySampleCount counted samples, '
+          'the steady regime after the large heap\'s first-touch step.',
     if (purpose == LayoutPurpose.card)
       'Flutter in a card run compares H with B only: a base-only Flutter '
           'slowdown does not hold the card, and a Flutter H/B above 1.03 '
@@ -355,14 +361,26 @@ final class GateRunReport {
         'more still shows in its own instructions and in the RSS bound. '
         "R'/R work outside ±${(workVoidBand * 100).toStringAsFixed(2)}% "
         'voids the row (REVIEW).',
-      )
-      ..writeln(
-        '$rss RSS <= 1.10; 49 layouts when the H/R'
-        '${card ? ' or H/B' : ''} SE > 0.25%. Time is the geomean of '
-        'per-layout values [its t upper bound], each round the median of '
-        'index-paired sample log ratios, with the mean of those logs beside '
-        'it.',
       );
+    for (final MapEntry<String, List<String>> e in countRuntimeFlags.entries) {
+      out.writeln(
+        '${e.key} counts its work with ${e.value.join(' ')}: its work '
+        'excludes GC, and its allocation shows only through the RSS bound. '
+        'The large heap leaves a first-touch step at a build-dependent '
+        'sample, so a run\'s figure is the median of its last '
+        '$steadySampleCount counted samples, the steady regime after the '
+        'step; a steady sample more than '
+        '${(steadySpreadLimit * 100).toStringAsFixed(0)}% from their median '
+        'voids its work (REVIEW). The mean beside it is over all samples.',
+      );
+    }
+    out.writeln(
+      '$rss RSS <= 1.10; 49 layouts when the H/R'
+      '${card ? ' or H/B' : ''} SE > 0.25%. Time is the geomean of '
+      'per-layout values [its t upper bound], each round the median of '
+      'index-paired sample log ratios, with the mean of those logs beside '
+      'it.',
+    );
     for (final CoreLayoutResult r in core) {
       final List<String> labels = r.decision.labels;
       out.writeln(
@@ -385,6 +403,22 @@ final class GateRunReport {
         work.write(
           '  $p ${pct(d.delta)}'
           '${d.meanDelta == null ? '' : ' mean ${pct(d.meanDelta!)}'}',
+        );
+      }
+      final List<double> spreads = <double>[
+        for (final WorkDelta d in r.work.values)
+          if (d.steadySpread != null) d.steadySpread!,
+      ];
+      if (spreads.isNotEmpty) {
+        work.write(
+          '  steady spread '
+          '${(spreads.reduce(math.max) * 100).toStringAsFixed(2)}%',
+        );
+      }
+      if (r.work.values.any((WorkDelta d) => d.fullSampleFallback)) {
+        work.write(
+          '  full-sample median (tiny run: fewer than $steadySampleCount '
+          'samples, no steady check)',
         );
       }
       out
