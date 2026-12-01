@@ -58,7 +58,11 @@ export 'src/document.dart' show MarkdownDocument;
 export 'src/engine.dart' show MarkdownEngine;
 export 'src/html_renderer.dart' show HtmlRenderer;
 export 'src/incremental.dart'
-    show IncrementalMarkdownParser, IncrementalParseResult;
+    show
+        IncrementalMarkdownParser,
+        IncrementalParseResult,
+        MarkdownReparsePlan,
+        MarkdownTextEdit;
 export 'src/options.dart' show MarkdownOptions;
 export 'src/reconcile.dart' show reconcileBlockIds;
 export 'src/rendered_text.dart' show MarkdownRenderedSpan, MarkdownRenderedText;

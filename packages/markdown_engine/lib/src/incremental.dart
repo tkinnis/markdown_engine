@@ -1,12 +1,119 @@
+import 'dart:typed_data';
+
 import 'package:meta/meta.dart';
 
 import 'ast.dart';
 import 'ast_walkers.dart';
 import 'block_parser.dart';
+import 'budgets.dart';
 import 'document.dart';
 import 'engine.dart';
 import 'inline_parser.dart';
+import 'link_definitions.dart';
 import 'options.dart';
+import 'reconcile.dart';
+
+/// Maximum normalized UTF-16 distance between enclosing resumable boundaries
+/// for which [IncrementalMarkdownParser.plan] recommends a synchronous
+/// [MarkdownReparsePlan.incremental] update rather than isolate offload.
+const int _maxPlanBoundedDistance = 4096;
+
+final Expando<Int32List> _crlfIndexCache = Expando<Int32List>('crlfLfIndex');
+
+final List<String> _precomputedIncPrefixes = List<String>.generate(
+  64,
+  (int i) => 'inc$i-',
+  growable: false,
+);
+
+/// Routing decision returned by [IncrementalMarkdownParser.plan].
+///
+/// Estimates whether an edit to a [MarkdownDocument] lies within a small
+/// bounded window between recorded resumable boundaries ([incremental]) or
+/// warrants scheduling a background full reparse ([full]).
+/// [IncrementalMarkdownParser.parseIncremental] produces a full-parity
+/// [MarkdownDocument] for every [MarkdownReparsePlan] verdict.
+enum MarkdownReparsePlan {
+  /// The edit lies within a bounded distance between recorded resumable
+  /// boundaries so synchronous incremental parsing is expected to do minimal
+  /// work.
+  incremental,
+
+  /// The edit spans a wide region, lacks recorded resumable boundaries, has
+  /// footnotes, or touches link reference or abbreviation definitions, making
+  /// an isolate full parse (followed by [reconcileBlockIds]) preferable.
+  full,
+}
+
+/// Half-open UTF-16 edit coordinates describing a single replacement from
+/// `[startOffset, oldEndOffset)` in the previous source to
+/// `[startOffset, newEndOffset)` in the updated source.
+@immutable
+final class MarkdownTextEdit {
+  /// Creates a [MarkdownTextEdit] from half-open UTF-16 range endpoints.
+  const MarkdownTextEdit({
+    required this.startOffset,
+    required this.oldEndOffset,
+    required this.newEndOffset,
+  }) : assert(startOffset >= 0, 'startOffset must be non-negative'),
+       assert(
+         oldEndOffset >= startOffset,
+         'oldEndOffset must be >= startOffset',
+       ),
+       assert(
+         newEndOffset >= startOffset,
+         'newEndOffset must be >= startOffset',
+       );
+
+  /// Creates a [MarkdownTextEdit] from [startOffset], [deletedLength], and
+  /// [insertedLength].
+  const MarkdownTextEdit.lengths({
+    required this.startOffset,
+    int deletedLength = 0,
+    int insertedLength = 0,
+  }) : assert(startOffset >= 0, 'startOffset must be non-negative'),
+       assert(deletedLength >= 0, 'deletedLength must be non-negative'),
+       assert(insertedLength >= 0, 'insertedLength must be non-negative'),
+       oldEndOffset = startOffset + deletedLength,
+       newEndOffset = startOffset + insertedLength;
+
+  /// UTF-16 start offset of the edit in both old and new source strings.
+  final int startOffset;
+
+  /// Exclusive UTF-16 end offset of the replaced range in the old source.
+  final int oldEndOffset;
+
+  /// Exclusive UTF-16 end offset of the inserted range in the new source.
+  final int newEndOffset;
+
+  /// Number of UTF-16 code units removed from the old source.
+  int get deletedLength => oldEndOffset - startOffset;
+
+  /// Number of UTF-16 code units inserted into the new source.
+  int get insertedLength => newEndOffset - startOffset;
+
+  /// Net UTF-16 length change (`insertedLength - deletedLength`).
+  int get delta => newEndOffset - oldEndOffset;
+
+  /// Whether both [deletedLength] and [insertedLength] are zero.
+  bool get isNoOp => startOffset == oldEndOffset && startOffset == newEndOffset;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MarkdownTextEdit &&
+          startOffset == other.startOffset &&
+          oldEndOffset == other.oldEndOffset &&
+          newEndOffset == other.newEndOffset;
+
+  @override
+  int get hashCode => Object.hash(startOffset, oldEndOffset, newEndOffset);
+
+  @override
+  String toString() =>
+      'MarkdownTextEdit(start: $startOffset, oldEnd: $oldEndOffset, '
+      'newEnd: $newEndOffset)';
+}
 
 /// Result returned by [IncrementalMarkdownParser.parseIncremental], reporting
 /// the resulting [MarkdownDocument] and block reuse telemetry.
@@ -17,7 +124,14 @@ final class IncrementalParseResult {
     required this.document,
     required this.reusedBlockCount,
     required this.reparsedBlockCount,
-  });
+  }) : _fellBackToFullParse = false;
+
+  const IncrementalParseResult._({
+    required this.document,
+    required this.reusedBlockCount,
+    required this.reparsedBlockCount,
+    required bool fellBackToFullParse,
+  }) : _fellBackToFullParse = fellBackToFullParse;
 
   /// Resulting parsed document.
   final MarkdownDocument document;
@@ -27,6 +141,8 @@ final class IncrementalParseResult {
 
   /// Number of newly parsed top-level AST blocks in this update.
   final int reparsedBlockCount;
+
+  final bool _fellBackToFullParse;
 
   @override
   bool operator ==(Object other) =>
@@ -46,22 +162,177 @@ final class IncrementalParseResult {
       'reused: $reusedBlockCount, reparsed: $reparsedBlockCount)';
 }
 
-/// Incremental Markdown parser that reuses unchanged top-level AST blocks
-/// (preserving their stable [MarkdownBlockNode.blockId]s) when edits stay
-/// isolated from frontmatter, link definitions, and footnote definitions.
+/// Returns whether [result] was produced by falling back to a full document
+/// parse inside [IncrementalMarkdownParser.parseIncremental].
+@visibleForTesting
+bool fellBackToFullParse(IncrementalParseResult result) =>
+    result._fellBackToFullParse;
+
+/// Incremental Markdown parser that resumes at the last idle boundary recorded
+/// by the block parser at or before an edit, reparses forward until an idle
+/// boundary in the new parse aligns with an idle boundary of the previous
+/// document, and splices unchanged prefix and suffix AST blocks.
 final class IncrementalMarkdownParser {
   /// Creates an [IncrementalMarkdownParser].
   const IncrementalMarkdownParser({this.engine = const MarkdownEngine()});
 
-  /// Underlying [MarkdownEngine] used to parse dirty slices or full fallbacks.
+  /// Underlying [MarkdownEngine] used for full-document parses when needed.
   final MarkdownEngine engine;
+
+  /// Estimates from recorded resumable boundaries whether updating [previous]
+  /// to [newSource] is bounded ([MarkdownReparsePlan.incremental]) or better
+  /// routed to a full document parse ([MarkdownReparsePlan.full]), without
+  /// running block or inline parsing.
+  ///
+  /// Returns [MarkdownReparsePlan.incremental] when [previous] carries
+  /// block-parser-recorded resumable boundaries, has matching [options], has
+  /// no footnotes (`previous.footnotes.isEmpty`), stays within
+  /// [MarkdownBudgets], and the edit lies between two resumable boundaries (or
+  /// between a non-zero prefix boundary and end-of-document) spanning at most
+  /// `4096` normalized UTF-16 code units with at least one reusable block
+  /// outside the window and no `[...]:` definition sequence in either the old
+  /// or new window. Documents with link reference definitions or abbreviations
+  /// stay [MarkdownReparsePlan.incremental] when neither window contains a
+  /// definition token. Returns [MarkdownReparsePlan.full] otherwise.
+  ///
+  /// [parseIncremental] produces a correct, full-parity [MarkdownDocument] for
+  /// every [MarkdownReparsePlan] answer.
+  MarkdownReparsePlan plan(
+    MarkdownDocument? previous,
+    String newSource, {
+    MarkdownTextEdit? edit,
+    MarkdownOptions? options,
+  }) {
+    final MarkdownOptions effective =
+        options ?? previous?.options ?? engine.defaultOptions;
+    if (previous == null ||
+        newSource.isEmpty ||
+        newSource.length > effective.maxInputLength ||
+        previous.options != effective) {
+      return MarkdownReparsePlan.full;
+    }
+    final String? eagerPrev = eagerDocumentSource(previous);
+    if (eagerPrev != null && identical(eagerPrev, newSource)) {
+      return MarkdownReparsePlan.incremental;
+    }
+    if (previous.footnotes.isNotEmpty) {
+      return MarkdownReparsePlan.full;
+    }
+    final ResumableBoundaryTable? prevBoundaries = cachedResumableBoundaries(
+      previous,
+    );
+    final List<MarkdownBlockNode> prevBlocks = rawDocumentBlocks(previous);
+    if (prevBoundaries == null ||
+        prevBoundaries.isEmpty ||
+        prevBlocks.isEmpty) {
+      return MarkdownReparsePlan.full;
+    }
+
+    final _EditWindow win = _resolveEditWindow(
+      prevDoc: previous,
+      newSource: newSource,
+      editStartOffset: edit?.startOffset,
+      editOldEndOffset: edit?.oldEndOffset,
+      editNewEndOffset: edit?.newEndOffset,
+      materializeNewNorm: false,
+    );
+    if (win.isNoOp ||
+        (win.normStart == win.normOldEnd && win.normStart == win.normNewEnd)) {
+      return MarkdownReparsePlan.incremental;
+    }
+
+    final MarkdownBudgets budgets = effective.effectiveBudgets;
+    final int prevBlockCount = documentTotalBlockCount(previous);
+    if (hasDocumentHitBudget(previous) ||
+        !_withinPlanBudgets(win.normNewLength, prevBlockCount, budgets)) {
+      return MarkdownReparsePlan.full;
+    }
+
+    final int boundaryCount = prevBoundaries.length;
+    final int mStart = prevBoundaries.lastAtOrBefore(win.normStart);
+    final int startBoundary = prevBoundaries.offsetAt(mStart);
+    final int prefixBlockCount = prevBoundaries.blockIndexAt(mStart);
+
+    int mEnd = prevBoundaries.firstAtOrAfter(mStart, win.normOldEnd);
+    while (mEnd < boundaryCount &&
+        !_isPrecededByBlankLine(
+          win,
+          prevBoundaries.offsetAt(mEnd) + win.offsetDelta,
+        )) {
+      mEnd++;
+    }
+
+    if (mEnd < boundaryCount) {
+      final int endBoundary = prevBoundaries.offsetAt(mEnd);
+      final int endBlockIndex = prevBoundaries.blockIndexAt(mEnd);
+      final int reparseDistance =
+          (endBoundary - startBoundary) + win.offsetDelta;
+      final bool hasReusableOutside =
+          prefixBlockCount > 0 || endBlockIndex < prevBlocks.length;
+      if (!hasReusableOutside ||
+          reparseDistance > _maxPlanBoundedDistance ||
+          prevBlockCount + reparseDistance * 2 >= budgets.maxBlocks) {
+        return MarkdownReparsePlan.full;
+      }
+      if (mightContainDefinitionInRange(
+            win.oldNorm,
+            startBoundary,
+            endBoundary,
+          ) ||
+          win.newRangeMightContainDefinition(
+            startBoundary,
+            startBoundary + reparseDistance,
+          )) {
+        return MarkdownReparsePlan.full;
+      }
+      return MarkdownReparsePlan.incremental;
+    }
+
+    final int tailDistance = win.normNewLength - startBoundary;
+    if (prefixBlockCount <= 0 ||
+        tailDistance > _maxPlanBoundedDistance ||
+        prevBlockCount + tailDistance * 2 >= budgets.maxBlocks) {
+      return MarkdownReparsePlan.full;
+    }
+    if (mightContainDefinitionInRange(
+          win.oldNorm,
+          startBoundary,
+          win.oldNorm.length,
+        ) ||
+        win.newRangeMightContainDefinition(startBoundary, win.normNewLength)) {
+      return MarkdownReparsePlan.full;
+    }
+    return MarkdownReparsePlan.incremental;
+  }
 
   /// Incrementally parses [newSource] against [previousDocument] (or
   /// [previousResult]).
+  ///
+  /// Resumes at the last recorded resumable boundary at or before the edit,
+  /// reparses forward until an idle boundary in the updated parse aligns (after
+  /// the edit shift) with a recorded resumable boundary of the prior document
+  /// (or completes to end-of-document when unclosed constructs extend to EOF),
+  /// resolves the dirty window against [MarkdownDocument.linkDefinitions] and
+  /// [MarkdownDocument.abbreviations], reconciles multi-block or [ListNode]
+  /// dirty windows, and splices unchanged prefix and suffix blocks and boundary
+  /// segments. Falls back to a window-aware full document parse that carries
+  /// outside-window [MarkdownBlockNode.blockId] and
+  /// [MarkdownBlockNode.contentIdentity] values at parse time and reconciles
+  /// inside-window blocks and footnotes (or runs [MarkdownEngine.parse] and
+  /// [reconcileBlockIds] when options change or recorded boundaries are absent)
+  /// whenever footnotes are present, a definition might lie in either dirty
+  /// window, or document-wide [MarkdownBudgets] limits are reached,
+  /// guaranteeing exact parity with [MarkdownEngine.parse] for every input and
+  /// every [plan] verdict.
+  ///
+  /// Callers may supply edit bounds via [edit] or via [editStartOffset],
+  /// [editOldEndOffset], and [editNewEndOffset]; when [edit] is provided, its
+  /// coordinates populate any omitted offset parameters.
   IncrementalParseResult parseIncremental(
     String newSource, {
     MarkdownDocument? previousDocument,
     IncrementalParseResult? previousResult,
+    MarkdownTextEdit? edit,
     int? editStartOffset,
     int? editOldEndOffset,
     int? editNewEndOffset,
@@ -80,389 +351,294 @@ final class IncrementalMarkdownParser {
       );
     }
 
-    if (prevDoc == null ||
-        prevDoc.options != effective ||
-        prevDoc.blocks.isEmpty ||
-        newSource.isEmpty) {
+    if (prevDoc == null) {
       final MarkdownDocument full = engine.parse(newSource, options: effective);
-      return IncrementalParseResult(
+      return IncrementalParseResult._(
         document: full,
         reusedBlockCount: 0,
         reparsedBlockCount: full.blocks.length,
+        fellBackToFullParse: true,
       );
     }
 
-    if (identical(prevDoc.source, newSource)) {
+    if (newSource.isEmpty || prevDoc.options != effective) {
+      return _fullReparseUnwindowed(newSource, effective, prevDoc: prevDoc);
+    }
+
+    final List<MarkdownBlockNode> prevBlocks = rawDocumentBlocks(prevDoc);
+    final String? eagerPrev = eagerDocumentSource(prevDoc);
+    if (eagerPrev != null &&
+        identical(eagerPrev, newSource) &&
+        cachedNormalizedSource(prevDoc) != null) {
       return IncrementalParseResult(
         document: prevDoc,
-        reusedBlockCount: prevDoc.blocks.length,
+        reusedBlockCount: prevBlocks.length,
         reparsedBlockCount: 0,
       );
     }
 
-    final String oldNorm =
-        cachedNormalizedSource(prevDoc) ??
-        normalizeMarkdownSource(prevDoc.source);
-    final bool oldNormUnchanged = identical(oldNorm, prevDoc.source);
+    final ResumableBoundaryTable? prevBoundaries = cachedResumableBoundaries(
+      prevDoc,
+    );
+    if (prevBoundaries == null) {
+      return _fullReparseUnwindowed(newSource, effective, prevDoc: prevDoc);
+    }
 
-    late final String newNorm;
-    int prefixLen;
-    int oldDirtyEndLimit;
-    int newDirtyEndLimit;
+    final int? reqStart = editStartOffset ?? edit?.startOffset;
+    final int? reqOldEnd = editOldEndOffset ?? edit?.oldEndOffset;
+    final int? reqNewEnd = editNewEndOffset ?? edit?.newEndOffset;
 
-    if (oldNormUnchanged &&
-        editStartOffset != null &&
-        editOldEndOffset != null &&
-        editNewEndOffset != null &&
-        editStartOffset >= 0 &&
-        editStartOffset <= editOldEndOffset &&
-        editStartOffset <= editNewEndOffset &&
-        editOldEndOffset <= oldNorm.length &&
-        editNewEndOffset <= newSource.length &&
-        oldNorm.length - editOldEndOffset ==
-            newSource.length - editNewEndOffset &&
-        _hasNoCrOrNul(newSource, editStartOffset, editNewEndOffset)) {
-      if (editStartOffset == editOldEndOffset &&
-          editStartOffset == editNewEndOffset &&
-          prevDoc.source == newSource) {
+    final _EditWindow win = _resolveEditWindow(
+      prevDoc: prevDoc,
+      newSource: newSource,
+      editStartOffset: reqStart,
+      editOldEndOffset: reqOldEnd,
+      editNewEndOffset: reqNewEnd,
+      materializeNewNorm: true,
+    );
+    if (win.isNoOp) {
+      if (eagerPrev != null && cachedNormalizedSource(prevDoc) != null) {
         return IncrementalParseResult(
           document: prevDoc,
-          reusedBlockCount: prevDoc.blocks.length,
+          reusedBlockCount: prevBlocks.length,
           reparsedBlockCount: 0,
         );
       }
-      newNorm = newSource;
-      prefixLen = editStartOffset;
-      oldDirtyEndLimit = editOldEndOffset;
-      newDirtyEndLimit = editNewEndOffset;
-    } else if (oldNormUnchanged &&
-        editStartOffset != null &&
-        editOldEndOffset == null &&
-        editNewEndOffset == null &&
-        editStartOffset >= 0 &&
-        editStartOffset <= oldNorm.length &&
-        editStartOffset <= newSource.length) {
-      final int minLen = oldNorm.length < newSource.length
-          ? oldNorm.length
-          : newSource.length;
-      final int suffixLen = _commonSuffixLen(
-        oldNorm,
-        newSource,
-        minLen - editStartOffset,
+      return IncrementalParseResult(
+        document: _rewrapUnchangedDocument(
+          prevDoc: prevDoc,
+          newSource: newSource,
+          effective: effective,
+          prevBlocks: prevBlocks,
+          newNorm: win.oldNorm,
+          prevBoundaries: prevBoundaries,
+        ),
+        reusedBlockCount: prevBlocks.length,
+        reparsedBlockCount: 0,
       );
-      final int candidateNewDirtyEnd = newSource.length - suffixLen;
-      if (_hasNoCrOrNul(newSource, editStartOffset, candidateNewDirtyEnd)) {
-        newNorm = newSource;
-        prefixLen = editStartOffset;
-        oldDirtyEndLimit = oldNorm.length - suffixLen;
-        newDirtyEndLimit = candidateNewDirtyEnd;
-      } else {
-        newNorm = normalizeMarkdownSource(newSource);
-        final int normMinLen = oldNorm.length < newNorm.length
-            ? oldNorm.length
-            : newNorm.length;
-        prefixLen = _commonPrefixLen(oldNorm, newNorm);
-        if (editStartOffset < prefixLen) {
-          prefixLen = editStartOffset;
-        }
-        final int normSuffixLen = _commonSuffixLen(
-          oldNorm,
-          newNorm,
-          normMinLen - prefixLen,
-        );
-        oldDirtyEndLimit = oldNorm.length - normSuffixLen;
-        newDirtyEndLimit = newNorm.length - normSuffixLen;
-      }
-    } else if (oldNormUnchanged && editStartOffset == null) {
-      prefixLen = _commonPrefixLen(oldNorm, newSource);
-      if (prefixLen == oldNorm.length && oldNorm.length == newSource.length) {
-        return IncrementalParseResult(
-          document: prevDoc,
-          reusedBlockCount: prevDoc.blocks.length,
-          reparsedBlockCount: 0,
-        );
-      }
-      final int minLen = oldNorm.length < newSource.length
-          ? oldNorm.length
-          : newSource.length;
-      final int suffixLen = _commonSuffixLen(
-        oldNorm,
-        newSource,
-        minLen - prefixLen,
+    }
+    final String oldNorm = win.oldNorm;
+    final String newNorm = win.newNorm!;
+    final int normStart = win.normStart;
+    final int normOldEnd = win.normOldEnd;
+    final int normNewEnd = win.normNewEnd;
+    if (normStart == normOldEnd && normStart == normNewEnd) {
+      return IncrementalParseResult(
+        document: _rewrapUnchangedDocument(
+          prevDoc: prevDoc,
+          newSource: newSource,
+          effective: effective,
+          prevBlocks: prevBlocks,
+          newNorm: newNorm,
+          prevBoundaries: prevBoundaries,
+        ),
+        reusedBlockCount: prevBlocks.length,
+        reparsedBlockCount: 0,
       );
-      final int candidateNewDirtyEnd = newSource.length - suffixLen;
-      if (_hasNoCrOrNul(newSource, prefixLen, candidateNewDirtyEnd)) {
-        newNorm = newSource;
-        oldDirtyEndLimit = oldNorm.length - suffixLen;
-        newDirtyEndLimit = candidateNewDirtyEnd;
-      } else {
-        newNorm = normalizeMarkdownSource(newSource);
-        final int normMinLen = oldNorm.length < newNorm.length
-            ? oldNorm.length
-            : newNorm.length;
-        prefixLen = _commonPrefixLen(oldNorm, newNorm);
-        final int normSuffixLen = _commonSuffixLen(
-          oldNorm,
-          newNorm,
-          normMinLen - prefixLen,
-        );
-        oldDirtyEndLimit = oldNorm.length - normSuffixLen;
-        newDirtyEndLimit = newNorm.length - normSuffixLen;
-      }
-    } else {
-      newNorm = normalizeMarkdownSource(newSource);
-      if (oldNorm == newNorm && prevDoc.source == newSource) {
-        return IncrementalParseResult(
-          document: prevDoc,
-          reusedBlockCount: prevDoc.blocks.length,
-          reparsedBlockCount: 0,
-        );
-      }
-      final int minLen = oldNorm.length < newNorm.length
-          ? oldNorm.length
-          : newNorm.length;
-      prefixLen = _commonPrefixLen(oldNorm, newNorm);
-      if (editStartOffset != null && editStartOffset < prefixLen) {
-        prefixLen = editStartOffset < 0 ? 0 : editStartOffset;
-      }
-      final int suffixLen = _commonSuffixLen(
-        oldNorm,
-        newNorm,
-        minLen - prefixLen,
-      );
-      oldDirtyEndLimit = oldNorm.length - suffixLen;
-      newDirtyEndLimit = newNorm.length - suffixLen;
     }
 
-    // Binary-search reusable prefix/suffix blocks in O(log B) instead of
-    // linearly scanning all document blocks.
-    final List<MarkdownBlockNode> prevBlocks = rawDocumentBlocks(prevDoc);
-    final int searchLimit =
-        prevBlocks.isNotEmpty && prevBlocks.last is FootnoteSectionNode
-        ? prevBlocks.length - 1
-        : prevBlocks.length;
-
-    int lo = 0;
-    int hi = searchLimit;
-    while (lo < hi) {
-      final int mid = (lo + hi) >> 1;
-      if (prevBlocks[mid].span.endOffset < prefixLen) {
-        lo = mid + 1;
-      } else {
-        hi = mid;
-      }
-    }
-    int prefixCount = lo;
-    while (prefixCount > 0 &&
-        !_isSafePrefixReuse(
-          prevBlocks[prefixCount - 1],
-          oldNorm,
-          newNorm,
-          prefixLen,
-        )) {
-      prefixCount--;
-    }
-
-    // Check if frontmatter was touched or newly introduced.
-    if (effective.frontmatter &&
-        prefixCount == 0 &&
-        (prevDoc.frontmatter != null ||
-            newNorm.startsWith('---') ||
-            newNorm.startsWith('+++'))) {
-      return _fullReparse(newSource, effective);
-    }
-
-    int dirtyOldStart = 0;
-    int dirtyStartLine = 1;
-    if (prefixCount > 0) {
-      final MarkdownBlockNode lastPrefix = prevBlocks[prefixCount - 1];
-      dirtyOldStart = lastPrefix.span.endOffset;
-      dirtyStartLine = lastPrefix.span.endLine + 1;
-      while (dirtyOldStart < prefixLen &&
-          oldNorm.codeUnitAt(dirtyOldStart) == 0x0A) {
-        dirtyOldStart++;
-        dirtyStartLine++;
-      }
-    }
-
-    // Identify reusable suffix blocks in O(log B).
-    final int offsetDelta = newNorm.length - oldNorm.length;
-    lo = prefixCount;
-    hi = searchLimit;
-    while (lo < hi) {
-      final int mid = (lo + hi) >> 1;
-      final int s = prevBlocks[mid].span.startOffset;
-      if (s > oldDirtyEndLimit && s > dirtyOldStart) {
-        hi = mid;
-      } else {
-        lo = mid + 1;
-      }
-    }
-    int suffixStartIdx = lo;
-    while (suffixStartIdx < searchLimit &&
-        !_isSafeSuffixReuse(
-          prevBlocks[suffixStartIdx],
-          oldNorm,
-          oldDirtyEndLimit,
-          dirtyOldStart,
-        )) {
-      suffixStartIdx++;
-    }
-
-    // Apply container-merge boundary guards at prefix/suffix edges so loose
-    // lists, definition lists, and HTML containers (<details>/<figure>/<div align>)
-    // cannot fail to merge or pair across the dirty slice boundary.
-    while (prefixCount > 0 &&
-        (isPotentialHtmlContainerBoundary(
-              prevBlocks[prefixCount - 1],
-              effective,
-            ) ||
-            _mayInteractWithPrefixContainer(
-              prevBlocks[prefixCount - 1],
-              oldNorm,
-              newNorm,
-              dirtyOldStart,
-              oldDirtyEndLimit,
-              newDirtyEndLimit,
-            ))) {
-      prefixCount--;
-      if (prefixCount > 0) {
-        final MarkdownBlockNode b = prevBlocks[prefixCount - 1];
-        dirtyOldStart = b.span.endOffset;
-        dirtyStartLine = b.span.endLine + 1;
-        while (dirtyOldStart < prefixLen &&
-            oldNorm.codeUnitAt(dirtyOldStart) == 0x0A) {
-          dirtyOldStart++;
-          dirtyStartLine++;
-        }
-      } else {
-        dirtyOldStart = 0;
-        dirtyStartLine = 1;
-      }
-    }
-
-    int dirtyOldEnd = suffixStartIdx < searchLimit
-        ? prevBlocks[suffixStartIdx].span.startOffset
-        : oldNorm.length;
-    while (dirtyOldEnd > oldDirtyEndLimit &&
-        oldNorm.codeUnitAt(dirtyOldEnd - 1) == 0x0A) {
-      dirtyOldEnd--;
-    }
-
-    while (suffixStartIdx < searchLimit &&
-        (isPotentialHtmlContainerBoundary(
-              prevBlocks[suffixStartIdx],
-              effective,
-            ) ||
-            _mayInteractWithSuffixContainer(
-              prevBlocks[suffixStartIdx],
-              oldNorm,
-              newNorm,
-              dirtyOldStart,
-              dirtyOldEnd,
-              dirtyOldEnd + offsetDelta,
-            ))) {
-      suffixStartIdx++;
-      dirtyOldEnd = suffixStartIdx < searchLimit
-          ? prevBlocks[suffixStartIdx].span.startOffset
-          : oldNorm.length;
-      while (dirtyOldEnd > oldDirtyEndLimit &&
-          oldNorm.codeUnitAt(dirtyOldEnd - 1) == 0x0A) {
-        dirtyOldEnd--;
-      }
-    }
-
-    final int dirtyNewStart = dirtyOldStart;
-    final int dirtyNewEnd = dirtyOldEnd + offsetDelta;
-    final int suffixCount = searchLimit - suffixStartIdx;
-    if (dirtyNewStart > dirtyNewEnd ||
-        dirtyNewEnd > newNorm.length ||
-        dirtyOldStart > dirtyOldEnd ||
-        dirtyOldEnd > oldNorm.length ||
-        (prefixCount == 0 && suffixCount == 0)) {
-      return _fullReparse(newSource, effective);
-    }
-
-    final String oldDirtySlice = oldNorm.substring(dirtyOldStart, dirtyOldEnd);
-    final String newDirtySlice = newNorm.substring(dirtyNewStart, dirtyNewEnd);
-
-    // If link/footnote/abbreviation definitions might reside in or be affected
-    // by the dirty slice, fall back cleanly to full parse.
     if (prevDoc.footnotes.isNotEmpty ||
-        mightContainDefinitionLine(oldDirtySlice) ||
-        mightContainDefinitionLine(newDirtySlice)) {
-      return _fullReparse(newSource, effective);
+        hasDocumentHitBudget(prevDoc) ||
+        prevBoundaries.isEmpty ||
+        prevBlocks.isEmpty) {
+      return _fullReparseWithWindow(
+        newSource,
+        effective,
+        prevDoc: prevDoc,
+        win: win,
+      );
     }
 
-    if ((effective.detailsBlocks ||
-            effective.figureBlocks ||
-            effective.alignedBlocks) &&
-        (oldDirtySlice.contains('<') || newDirtySlice.contains('<'))) {
-      for (int k = 0; k < prefixCount; k++) {
-        if (prevBlocks[k] is HtmlBlockNode) {
-          return _fullReparse(newSource, effective);
-        }
-      }
-      for (int k = suffixStartIdx; k < searchLimit; k++) {
-        if (prevBlocks[k] is HtmlBlockNode) {
-          return _fullReparse(newSource, effective);
-        }
-      }
+    final MarkdownBudgets budgets = effective.effectiveBudgets;
+    final int prevBlockCount = documentTotalBlockCount(prevDoc);
+    final int prevExpandedBytes = documentExpandedOutputBytes(prevDoc);
+    final int prevTokenCount = documentInlineTokenCount(prevDoc);
+    if (prevBlockCount >= budgets.maxBlocks ||
+        prevTokenCount >= budgets.maxTokens ||
+        prevExpandedBytes > budgets.maxOutputBytes) {
+      return _fullReparseWithWindow(
+        newSource,
+        effective,
+        prevDoc: prevDoc,
+        win: win,
+      );
     }
 
-    final int? prevIdGen = cachedIdGeneration(prevDoc);
-    final int nextIdGen = prevIdGen != null ? prevIdGen + 1 : 0;
-    final String dirtyIdPrefix = prevIdGen != null
-        ? 'inc$nextIdGen-'
-        : _pickDisjointIdPrefix(
-            prevBlocks,
-            prefixCount,
-            suffixStartIdx,
-            searchLimit,
-          );
+    final int mStart = prevBoundaries.lastAtOrBefore(normStart);
+    final int resumeOffset = prevBoundaries.offsetAt(mStart);
+    final int resumeLine = prevBoundaries.lineAt(mStart);
+    final int prefixCount = prevBoundaries.blockIndexAt(mStart);
 
-    // Parse only the dirty slice (avoiding frontmatter unless dirtyStart == 0).
-    final MarkdownOptions sliceOptions = dirtyNewStart == 0
-        ? effective
-        : effective.copyWith(frontmatter: false);
-    final Phase1Result dirtyPhase1 = parseBlocks(
-      newDirtySlice,
-      sliceOptions,
-      baseOffset: dirtyNewStart,
-      baseLine: dirtyStartLine,
+    // Each side's scan state is kept so the post-convergence check below
+    // resumes from it instead of scanning the same characters again.
+    final int oldScan = definitionScanState(oldNorm, resumeOffset, normOldEnd);
+    final int newScan = oldScan == definitionScanFound
+        ? definitionScanNone
+        : definitionScanState(newNorm, resumeOffset, normNewEnd);
+    if (oldScan == definitionScanFound || newScan == definitionScanFound) {
+      return _fullReparseWithWindow(
+        newSource,
+        effective,
+        prevDoc: prevDoc,
+        win: win,
+      );
+    }
+
+    final int baseGen = maxIdGenerationInDoc(prevDoc);
+    int nextIdGen = baseGen + 1;
+    final String dirtyIdPrefix =
+        nextIdGen >= 0 && nextIdGen < _precomputedIncPrefixes.length
+        ? _precomputedIncPrefixes[nextIdGen]
+        : 'inc$nextIdGen-';
+    final int offsetDelta = normNewEnd - normOldEnd;
+
+    final IncrementalBlockConvergenceResult conv = parseBlocksWithConvergence(
+      newNorm: newNorm,
+      options: effective,
+      resumeOffset: resumeOffset,
+      resumeLine: resumeLine,
+      minConvergeNewOffset: normNewEnd,
+      offsetDelta: offsetDelta,
+      prevBoundaries: prevBoundaries,
       idPrefix: dirtyIdPrefix,
-      alreadyNormalized: true,
     );
+    final Phase1Result dirtyPhase1 = conv.phase1;
 
-    if (dirtyPhase1.linkDefinitions.isNotEmpty ||
+    final int suffixStartIdx = conv.converged
+        ? conv.convergedOldBlockIndex
+        : prevBlocks.length;
+    final int suffixCount = prevBlocks.length - suffixStartIdx;
+    final int dirtyOldEnd = conv.converged
+        ? conv.convergedOldOffset
+        : oldNorm.length;
+    final int dirtyNewEnd = conv.converged
+        ? conv.convergedNewOffset
+        : newNorm.length;
+
+    // The replaced blocks' budget use is the difference between the records
+    // at the resume boundary and at the convergence boundary (or the
+    // document's end), so each total stays exact across edits.
+    final int replacedEnd = conv.converged
+        ? conv.convergedOldBoundaryIndex
+        : -1;
+    final int nextBlockCount =
+        prevBlockCount -
+        (replacedEnd < 0
+            ? prevBlockCount
+            : prevBoundaries.blocksBeforeAt(replacedEnd)) +
+        prevBoundaries.blocksBeforeAt(mStart) +
+        dirtyPhase1.totalBlockCount;
+    if (dirtyPhase1.budgetExceeded ||
+        dirtyPhase1.linkDefinitions.isNotEmpty ||
         dirtyPhase1.footnoteDefinitions.isNotEmpty ||
-        dirtyPhase1.abbreviations.isNotEmpty) {
-      return _fullReparse(newSource, effective);
+        dirtyPhase1.abbreviations.isNotEmpty ||
+        nextBlockCount >= budgets.maxBlocks ||
+        (dirtyOldEnd > normOldEnd &&
+            resumeDefinitionScan(
+                  oldNorm,
+                  resumeOffset,
+                  normOldEnd,
+                  dirtyOldEnd,
+                  oldScan,
+                ) ==
+                definitionScanFound) ||
+        (dirtyNewEnd > normNewEnd &&
+            resumeDefinitionScan(
+                  newNorm,
+                  resumeOffset,
+                  normNewEnd,
+                  dirtyNewEnd,
+                  newScan,
+                ) ==
+                definitionScanFound)) {
+      return _fullReparseWithWindow(
+        newSource,
+        effective,
+        prevDoc: prevDoc,
+        win: win,
+      );
     }
 
-    // Resolve inlines inside the dirty slice using document link definitions
-    // AND document abbreviations.
-    final Phase1Result resolvedSlicePhase1 = Phase1Result(
-      blocks: dirtyPhase1.blocks,
-      frontmatter: dirtyPhase1.frontmatter,
-      linkDefinitions: prevDoc.linkDefinitions,
-      footnoteDefinitions: const <String, RawFootnoteDef>{},
-      abbreviations: prevDoc.abbreviations,
-      normalizedSource: dirtyPhase1.normalizedSource,
-      idPrefix: dirtyPhase1.idPrefix,
-      hasHeading: dirtyPhase1.hasHeading,
-    );
     final Phase2Result dirtyPhase2 = parseInlines(
-      resolvedSlicePhase1,
-      sliceOptions,
+      dirtyPhase1,
+      effective,
+      linkDefinitionsOverride: prevDoc.linkDefinitions.isEmpty
+          ? null
+          : linkDefinitionsForLookup(prevDoc.linkDefinitions),
+      abbreviationsOverride: prevDoc.abbreviations.isEmpty
+          ? null
+          : prevDoc.abbreviations,
     );
+    final int nextExpandedBytes =
+        prevExpandedBytes -
+        (replacedEnd < 0
+            ? prevExpandedBytes
+            : prevBoundaries.expandedBytesBeforeAt(replacedEnd)) +
+        prevBoundaries.expandedBytesBeforeAt(mStart) +
+        dirtyPhase2.expandedOutputBytes;
+    final int nextTokenCount =
+        prevTokenCount -
+        (replacedEnd < 0
+            ? prevTokenCount
+            : prevBoundaries.tokensBeforeAt(replacedEnd)) +
+        prevBoundaries.tokensBeforeAt(mStart) +
+        dirtyPhase2.totalTokens;
+    if (dirtyPhase2.budgetTruncated ||
+        nextExpandedBytes > budgets.maxOutputBytes ||
+        nextTokenCount >= budgets.maxTokens) {
+      return _fullReparseWithWindow(
+        newSource,
+        effective,
+        prevDoc: prevDoc,
+        win: win,
+      );
+    }
+    List<MarkdownBlockNode> dirtyBlocks = dirtyPhase2.blocks;
 
-    // Compute line delta for shifted suffix blocks (O(1) lazy shift per block).
-    final int oldDirtyLines = _countNewlines(oldDirtySlice);
-    final int newDirtyLines = _countNewlines(newDirtySlice);
-    final int lineDelta = newDirtyLines - oldDirtyLines;
+    final int lineDelta = conv.converged
+        ? (conv.convergedNewLine - conv.convergedOldLine)
+        : 0;
 
-    final List<MarkdownBlockNode> dirtyBlocks = dirtyPhase2.blocks;
+    final int oldMiddleLen = suffixStartIdx - prefixCount;
+    if (oldMiddleLen > 0 && dirtyBlocks.isNotEmpty) {
+      if (oldMiddleLen == 1 && dirtyBlocks.length == 1) {
+        final MarkdownBlockNode oldSingle = prevBlocks[prefixCount];
+        final MarkdownBlockNode newSingle = dirtyBlocks[0];
+        if (oldSingle is ListNode || newSingle is ListNode) {
+          final ({List<MarkdownBlockNode> blocks, int nextIdGen}) reconciled =
+              reconcileBlockSlice(
+                prevBlocks: prevBlocks,
+                prevStart: prefixCount,
+                prevEnd: suffixStartIdx,
+                nextBlocks: dirtyBlocks,
+                initialMaxGen: nextIdGen,
+              );
+          dirtyBlocks = reconciled.blocks;
+          if (reconciled.nextIdGen > nextIdGen) {
+            nextIdGen = reconciled.nextIdGen;
+          }
+        } else if (oldSingle.runtimeType == newSingle.runtimeType &&
+            blockContentEqualsNoHash(oldSingle, newSingle)) {
+          dirtyBlocks = freezeFreshList(<MarkdownBlockNode>[
+            rebindMatchedBlock(oldSingle, newSingle),
+          ]);
+        }
+      } else {
+        final ({List<MarkdownBlockNode> blocks, int nextIdGen}) reconciled =
+            reconcileBlockSlice(
+              prevBlocks: prevBlocks,
+              prevStart: prefixCount,
+              prevEnd: suffixStartIdx,
+              nextBlocks: dirtyBlocks,
+              initialMaxGen: nextIdGen,
+            );
+        dirtyBlocks = reconciled.blocks;
+        if (reconciled.nextIdGen > nextIdGen) {
+          nextIdGen = reconciled.nextIdGen;
+        }
+      }
+    }
+
     final int dirtyCount = dirtyBlocks.length;
     final int totalLen = prefixCount + dirtyCount + suffixCount;
     final List<MarkdownBlockNode> combined;
@@ -510,7 +686,6 @@ final class IncrementalMarkdownParser {
       outline = hasResolvedDocumentOutline(prevDoc)
           ? _shiftUnchangedOutline(
               rawDocumentOutline(prevDoc),
-              dirtyOldStart: dirtyOldStart,
               dirtyOldEnd: dirtyOldEnd,
               offsetDelta: offsetDelta,
               lineDelta: lineDelta,
@@ -522,11 +697,13 @@ final class IncrementalMarkdownParser {
         List<MarkdownOutlineItem> outline,
       })
       rebuilt = recomputeSlugsAndOutline(combined, effective);
-      finalBlocks = freezeList(rebuilt.blocks);
-      outline = freezeList(rebuilt.outline);
+      finalBlocks = rebuilt.blocks;
+      outline = hasResolvedDocumentOutline(prevDoc) ? rebuilt.outline : null;
     } else {
       finalBlocks = wrapFixedUnmodifiableList(combined);
-      outline = null;
+      outline = hasResolvedDocumentOutline(prevDoc)
+          ? collectOutlineFromBlocks(finalBlocks, options: effective)
+          : null;
     }
 
     final List<String>? remoteImages;
@@ -542,293 +719,200 @@ final class IncrementalMarkdownParser {
         remoteImages = const <String>[];
       } else {
         final List<String> oldMiddleImages = suffixStartIdx > prefixCount
-            ? collectRemoteImagesFromBlocks(
-                prevBlocks.sublist(prefixCount, suffixStartIdx),
+            ? collectRemoteImagesFromBlockRange(
+                prevBlocks,
+                prefixCount,
+                suffixStartIdx,
                 options: effective,
               )
             : const <String>[];
-        if (oldMiddleImages.isEmpty && dirtyImages.isEmpty) {
-          remoteImages = prevRemoteImages;
-        } else {
-          remoteImages = freezeFreshList(
-            collectRemoteImagesFromBlocks(finalBlocks, options: effective),
-          );
-        }
+        remoteImages = _stringListEquals(oldMiddleImages, dirtyImages)
+            ? prevRemoteImages
+            : freezeFreshList(
+                collectRemoteImagesFromBlocks(finalBlocks, options: effective),
+              );
       }
     }
+
+    final ResumableBoundaryTable nextBoundaries = prevBoundaries.splice(
+      prefixBoundaryCount: mStart,
+      prefixBlockCount: prefixCount,
+      dirtyBlockCount: dirtyCount,
+      conv: conv,
+      offsetDelta: offsetDelta,
+      lineDelta: lineDelta,
+      dirtyBlocks: dirtyPhase1.totalBlockCount,
+      dirtyTokens: dirtyPhase2.totalTokens,
+      dirtyBytes: dirtyPhase2.expandedOutputBytes,
+    );
+
+    final MarkdownFrontmatter? nextFrontmatter = resumeOffset == 0
+        ? dirtyPhase1.frontmatter?.frontmatter
+        : prevDoc.frontmatter;
+    final Map<String, MarkdownLinkDefinition> prevLinkDefinitions =
+        prevDoc.linkDefinitions;
+    final Map<String, MarkdownLinkDefinition> nextLinkDefinitions =
+        prevLinkDefinitions is LinkDefinitionMap
+        ? prevLinkDefinitions.shiftSuffix(dirtyOldEnd, offsetDelta, lineDelta)
+        : LinkDefinitionMap.shiftPlainMap(
+            prevLinkDefinitions,
+            dirtyOldEnd: dirtyOldEnd,
+            offsetDelta: offsetDelta,
+            lineDelta: lineDelta,
+          );
 
     final MarkdownDocument resultDoc = createFrozenDocument(
       source: newSource,
       options: effective,
       blocks: finalBlocks,
-      frontmatter: prevDoc.frontmatter,
+      frontmatter: nextFrontmatter,
       outline: outline,
       footnotes: prevDoc.footnotes,
       remoteImageAddresses: remoteImages,
-      linkDefinitions: prevDoc.linkDefinitions,
+      linkDefinitions: nextLinkDefinitions,
       abbreviations: prevDoc.abbreviations,
       normalizedSource: newNorm,
-      idGeneration: prevIdGen != null ? nextIdGen : null,
+      idGeneration: nextIdGen,
+      resumableBoundaries: nextBoundaries,
+      budgetHit: false,
+      totalBlockCount: nextBlockCount,
+      expandedOutputBytes: nextExpandedBytes,
+      inlineTokenCount: nextTokenCount,
     );
 
-    final int _ = newDirtyEndLimit;
-    return IncrementalParseResult(
+    return IncrementalParseResult._(
       document: resultDoc,
       reusedBlockCount: prefixCount + suffixCount,
       reparsedBlockCount: dirtyCount,
+      fellBackToFullParse: false,
     );
   }
 
-  IncrementalParseResult _fullReparse(
+  IncrementalParseResult _fullReparseUnwindowed(
     String newSource,
-    MarkdownOptions effective,
-  ) {
+    MarkdownOptions effective, {
+    required MarkdownDocument prevDoc,
+  }) {
     final MarkdownDocument full = engine.parse(newSource, options: effective);
-    return IncrementalParseResult(
-      document: full,
+    if (newSource.isEmpty) {
+      final int prevGen = maxIdGenerationInDoc(prevDoc);
+      final MarkdownDocument emptyDoc = prevGen > 0
+          ? replaceDocumentBlocks(
+              full,
+              blocks: emptyFrozenBlockList,
+              idGeneration: prevGen,
+            )
+          : full;
+      return IncrementalParseResult._(
+        document: emptyDoc,
+        reusedBlockCount: 0,
+        reparsedBlockCount: 0,
+        fellBackToFullParse: true,
+      );
+    }
+    final MarkdownDocument resolved = reconcileBlockIds(prevDoc, full);
+    return IncrementalParseResult._(
+      document: resolved,
       reusedBlockCount: 0,
-      reparsedBlockCount: full.blocks.length,
+      reparsedBlockCount: resolved.blocks.length,
+      fellBackToFullParse: true,
     );
   }
 
-  bool _isSafePrefixReuse(
-    MarkdownBlockNode block,
-    String oldNorm,
-    String newNorm,
-    int prefixLen,
+  IncrementalParseResult _fullReparseWithWindow(
+    String newSource,
+    MarkdownOptions effective, {
+    required MarkdownDocument prevDoc,
+    required _EditWindow win,
+  }) {
+    final String newNorm = win.newNorm!;
+    final Phase1Result phase1 = parseBlocks(
+      newNorm,
+      effective,
+      alreadyNormalized: true,
+    );
+    final List<MarkdownBlockNode> prevBlocks = rawDocumentBlocks(prevDoc);
+    final FallbackIdCarryOver carry = FallbackIdCarryOver(
+      prevBlocks: prevBlocks,
+      prevLinkDefinitions: linkDefinitionsForLookup(prevDoc.linkDefinitions),
+      prevAbbreviations: prevDoc.abbreviations,
+      prevFootnotes: prevDoc.footnotes,
+      nextLinkDefinitions: linkDefinitionsForLookup(phase1.linkDefinitions),
+      nextAbbreviations: phase1.abbreviations,
+      nextRawFootnotes: phase1.footnoteDefinitions,
+      normStart: win.normStart,
+      normOldEnd: win.normOldEnd,
+      normNewEnd: win.normNewEnd,
+      oldWithinBudgets: !hasDocumentHitBudget(prevDoc),
+    );
+    final Phase2Result phase2 = parseInlines(
+      phase1,
+      effective,
+      idCarryOver: carry,
+    );
+    final ({
+      List<MarkdownBlockNode> blocks,
+      List<FootnoteDefinitionNode> footnotes,
+      int nextIdGen,
+    })
+    reconciled = reconcileFallbackWindow(
+      previous: prevDoc,
+      nextBlocks: phase2.blocks,
+      nextFootnotes: phase2.footnotes,
+      carry: carry,
+    );
+    final MarkdownDocument resolved = createFrozenDocument(
+      source: newSource,
+      options: effective,
+      blocks: reconciled.blocks,
+      frontmatter: phase1.frontmatter?.frontmatter,
+      knownNoHeadings: !phase1.hasHeading,
+      footnotes: reconciled.footnotes,
+      linkDefinitions: phase1.linkDefinitions,
+      abbreviations: phase1.abbreviations,
+      normalizedSource: phase1.normalizedSource,
+      idGeneration: reconciled.nextIdGen,
+      resumableBoundaries: phase1.resumableBoundaries,
+      budgetHit: phase1.budgetExceeded || phase2.budgetTruncated,
+      totalBlockCount: phase1.totalBlockCount,
+      expandedOutputBytes: phase2.expandedOutputBytes,
+      inlineTokenCount: phase2.totalTokens,
+    );
+    return IncrementalParseResult._(
+      document: resolved,
+      reusedBlockCount: 0,
+      reparsedBlockCount: resolved.blocks.length,
+      fellBackToFullParse: true,
+    );
+  }
+
+  static bool _withinPlanBudgets(
+    int normLength,
+    int prevBlockCount,
+    MarkdownBudgets budgets,
   ) {
-    final int end = block.span.endOffset;
-    if (end <= 0 || end >= prefixLen) {
-      return false;
-    }
-    // Must end on a newline AND have a blank line strictly inside common prefix
-    // after the block so the edit cannot convert the trailing line into a
-    // setext heading, table header, list continuation, or paragraph merge.
-    if (end >= oldNorm.length ||
-        oldNorm.codeUnitAt(end - 1) != 0x0A ||
-        oldNorm.codeUnitAt(end) != 0x0A ||
-        newNorm.codeUnitAt(end) != 0x0A) {
-      return false;
-    }
-    return prefixLen > end;
+    return normLength <= budgets.maxTokens &&
+        normLength <= budgets.maxOutputBytes &&
+        prevBlockCount < budgets.maxBlocks;
   }
 
-  bool _isSafeSuffixReuse(
-    MarkdownBlockNode block,
-    String oldNorm,
-    int oldDirtyEndLimit,
-    int dirtyOldStart,
-  ) {
-    final int start = block.span.startOffset;
-    if (start <= dirtyOldStart || start <= oldDirtyEndLimit) {
-      return false;
-    }
-    // Require a blank line strictly after `oldDirtyEndLimit` and immediately
-    // before `block.span.startOffset`.
-    if (start < 2 ||
-        oldNorm.codeUnitAt(start - 1) != 0x0A ||
-        oldNorm.codeUnitAt(start - 2) != 0x0A) {
-      return false;
-    }
-    return start - 2 >= oldDirtyEndLimit;
-  }
-
-  bool _mayInteractWithPrefixContainer(
-    MarkdownBlockNode block,
-    String oldNorm,
-    String newNorm,
-    int dirtyOldStart,
-    int oldDirtyEndLimit,
-    int newDirtyEndLimit,
-  ) {
-    if (block is ListNode) {
-      return _firstNonSpaceLineCouldMergeList(
-            oldNorm,
-            dirtyOldStart,
-            oldDirtyEndLimit,
-          ) ||
-          _firstNonSpaceLineCouldMergeList(
-            newNorm,
-            dirtyOldStart,
-            newDirtyEndLimit,
-          );
-    }
-    if (block is DefinitionListNode) {
-      return _firstNonSpaceLineCouldMergeDefList(
-            oldNorm,
-            dirtyOldStart,
-            oldDirtyEndLimit,
-          ) ||
-          _firstNonSpaceLineCouldMergeDefList(
-            newNorm,
-            dirtyOldStart,
-            newDirtyEndLimit,
-          );
-    }
-    return false;
-  }
-
-  bool _mayInteractWithSuffixContainer(
-    MarkdownBlockNode block,
-    String oldNorm,
-    String newNorm,
-    int dirtyOldStart,
-    int dirtyOldEnd,
-    int dirtyNewEnd,
-  ) {
-    if (block is ListNode) {
-      return _lastNonEmptyLineCouldMergeList(
-            oldNorm,
-            dirtyOldStart,
-            dirtyOldEnd,
-          ) ||
-          _lastNonEmptyLineCouldMergeList(newNorm, dirtyOldStart, dirtyNewEnd);
-    }
-    return false;
-  }
-
-  bool _firstNonSpaceLineCouldMergeList(String text, int start, int limit) {
-    int i = start;
-    while (i < limit && text.codeUnitAt(i) == 0x0A) {
-      i++;
-    }
-    if (i >= limit) {
-      return false;
-    }
-    return _lineStartsWithListOrIndent(text, i, limit);
-  }
-
-  bool _lastNonEmptyLineCouldMergeList(String text, int start, int end) {
-    if (end <= start) {
-      return false;
-    }
-    int i = end;
-    while (i > start && text.codeUnitAt(i - 1) == 0x0A) {
-      i--;
-    }
-    if (i <= start) {
-      return false;
-    }
-    // Check last block in dirty slice (after last `\n\n` or from start).
-    int blockStart = text.lastIndexOf('\n\n', i - 1);
-    blockStart = blockStart < start ? start : blockStart + 2;
-    while (blockStart < i && text.codeUnitAt(blockStart) == 0x0A) {
-      blockStart++;
-    }
-    if (blockStart >= i) {
-      return false;
-    }
-    return _lineStartsWithListOrIndent(text, blockStart, i);
-  }
-
-  bool _lineStartsWithListOrIndent(String text, int lineStart, int limit) {
-    int i = lineStart;
-    int spaces = 0;
-    while (i < limit && i < text.length) {
-      final int cu = text.codeUnitAt(i);
-      if (cu == 0x20) {
-        spaces++;
-        i++;
-      } else if (cu == 0x09) {
-        return true;
-      } else {
-        break;
-      }
-    }
-    if (spaces >= 2) {
-      return true;
-    }
-    if (i >= limit || i >= text.length) {
-      return false;
-    }
-    final int first = text.codeUnitAt(i);
-    if (first == 0x2D || first == 0x2B || first == 0x2A) {
-      return i + 1 >= text.length ||
-          text.codeUnitAt(i + 1) == 0x20 ||
-          text.codeUnitAt(i + 1) == 0x09 ||
-          text.codeUnitAt(i + 1) == 0x0A;
-    }
-    if (first >= 0x30 && first <= 0x39) {
-      int k = i;
-      int digits = 0;
-      while (k < limit &&
-          k < text.length &&
-          digits < 9 &&
-          text.codeUnitAt(k) >= 0x30 &&
-          text.codeUnitAt(k) <= 0x39) {
-        k++;
-        digits++;
-      }
-      if (k < text.length &&
-          (text.codeUnitAt(k) == 0x2E || text.codeUnitAt(k) == 0x29)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  bool _firstNonSpaceLineCouldMergeDefList(String text, int start, int limit) {
-    int i = start;
-    while (i < limit && text.codeUnitAt(i) == 0x0A) {
-      i++;
-    }
-    if (i >= limit || i >= text.length) {
-      return false;
-    }
-    final int cu = text.codeUnitAt(i);
-    return cu == 0x3A || cu == 0x20 || cu == 0x09;
-  }
-
-  int _countNewlines(String s) {
-    int count = 0;
-    for (int i = 0; i < s.length; i++) {
-      if (s.codeUnitAt(i) == 0x0A) {
-        count++;
-      }
-    }
-    return count;
-  }
-
-  String _pickDisjointIdPrefix(
-    List<MarkdownBlockNode> blocks,
-    int prefixEnd,
-    int suffixStart,
-    int suffixEnd,
-  ) {
-    int maxGen = 0;
-    void scanRange(int from, int to) {
-      for (int i = from; i < to; i++) {
-        final String id = blocks[i].blockId;
-        if (id.length > 4 &&
-            id.codeUnitAt(0) == 0x69 &&
-            id.codeUnitAt(1) == 0x6E &&
-            id.codeUnitAt(2) == 0x63) {
-          final int dash = id.indexOf('-', 3);
-          if (dash > 3) {
-            final int? g = int.tryParse(id.substring(3, dash));
-            if (g != null && g > maxGen) {
-              maxGen = g;
-            }
-          }
-        }
-      }
-    }
-
-    scanRange(0, prefixEnd);
-    scanRange(suffixStart, suffixEnd);
-    return 'inc${maxGen + 1}-';
-  }
-
-  List<MarkdownOutlineItem> _shiftUnchangedOutline(
+  static List<MarkdownOutlineItem> _shiftUnchangedOutline(
     List<MarkdownOutlineItem> prevOutline, {
-    required int dirtyOldStart,
     required int dirtyOldEnd,
     required int offsetDelta,
     required int lineDelta,
   }) {
-    if (prevOutline.isEmpty ||
-        (offsetDelta == 0 && lineDelta == 0) ||
-        prevOutline.last.span.startOffset < dirtyOldEnd) {
+    if (prevOutline.isEmpty || (offsetDelta == 0 && lineDelta == 0)) {
+      return prevOutline;
+    }
+    bool anyNeedsShift = false;
+    for (int i = prevOutline.length - 1; i >= 0; i--) {
+      if (prevOutline[i].span.startOffset >= dirtyOldEnd) {
+        anyNeedsShift = true;
+        break;
+      }
+    }
+    if (!anyNeedsShift) {
       return prevOutline;
     }
     final int len = prevOutline.length;
@@ -839,18 +923,592 @@ final class IncrementalMarkdownParser {
     );
     for (int i = 0; i < len; i++) {
       final MarkdownOutlineItem item = prevOutline[i];
-      out[i] = item.span.startOffset >= dirtyOldEnd
-          ? MarkdownOutlineItem(
-              text: item.text,
-              level: item.level,
-              line: item.line + lineDelta,
-              slug: item.slug,
-              span: item.span.shift(offsetDelta, lineDelta),
-            )
-          : item;
+      if (item.span.startOffset >= dirtyOldEnd) {
+        final SourceSpan shifted = item.span.shift(offsetDelta, lineDelta);
+        out[i] = MarkdownOutlineItem(
+          text: item.text,
+          level: item.level,
+          line: shifted.startLine,
+          slug: item.slug,
+          span: shifted,
+        );
+      } else {
+        out[i] = item;
+      }
     }
     return wrapFixedUnmodifiableList(out);
   }
+}
+
+bool _isPrecededByBlankLine(_EditWindow win, int newOffset) {
+  if (newOffset == 0) {
+    return true;
+  }
+  if (newOffset > win.normNewLength ||
+      win.normCodeUnitAt(newOffset - 1) != 0x0A) {
+    return false;
+  }
+  for (int i = newOffset - 2; i >= 0; i--) {
+    final int cu = win.normCodeUnitAt(i);
+    if (cu == 0x0A) {
+      return true;
+    }
+    if (cu != 0x20 && cu != 0x09) {
+      return false;
+    }
+  }
+  return true;
+}
+
+final class _EditWindow {
+  const _EditWindow({
+    required this.isNoOp,
+    required this.oldNorm,
+    required this.newNorm,
+    required this.normStart,
+    required this.normOldEnd,
+    required this.normNewEnd,
+    required this.normNewLength,
+    this.normStartBase = 0,
+    this.normOldEndBase = 0,
+    this.normInserted = '',
+  });
+
+  static const _EditWindow noOp = _EditWindow(
+    isNoOp: true,
+    oldNorm: '',
+    newNorm: '',
+    normStart: 0,
+    normOldEnd: 0,
+    normNewEnd: 0,
+    normNewLength: 0,
+  );
+
+  final bool isNoOp;
+  final String oldNorm;
+  final String? newNorm;
+  final int normStart;
+  final int normOldEnd;
+  final int normNewEnd;
+  final int normNewLength;
+  final int normStartBase;
+  final int normOldEndBase;
+  final String normInserted;
+
+  int get offsetDelta => normNewEnd - normOldEnd;
+
+  int normCodeUnitAt(int index) {
+    final String? direct = newNorm;
+    if (direct != null) {
+      return direct.codeUnitAt(index);
+    }
+    final int insStart = normStartBase;
+    if (index < insStart) {
+      return oldNorm.codeUnitAt(index);
+    }
+    final int insEnd = insStart + normInserted.length;
+    if (index < insEnd) {
+      return normInserted.codeUnitAt(index - insStart);
+    }
+    return oldNorm.codeUnitAt(index - offsetDelta);
+  }
+
+  bool newRangeMightContainDefinition(int start, int end) {
+    if (start + 2 > end) {
+      return false;
+    }
+    final String? direct = newNorm;
+    if (direct != null) {
+      return mightContainDefinitionInRange(direct, start, end);
+    }
+    final int insStart = normStartBase;
+    final int insLen = normInserted.length;
+    final int insEnd = insStart + insLen;
+    final int a0 = start < insStart ? start : insStart;
+    final int a1 = end < insStart ? end : insStart;
+    final String partA = a0 < a1 ? oldNorm.substring(a0, a1) : '';
+    final int b0 = start > insStart ? start - insStart : 0;
+    final int b1 = end < insEnd ? end - insStart : insLen;
+    final String partB = b0 < b1 ? normInserted.substring(b0, b1) : '';
+    final int delta = offsetDelta;
+    final int c0 = start > insEnd ? start - delta : normOldEndBase;
+    final int c1 = end > insEnd ? end - delta : normOldEndBase;
+    final String partC = c0 < c1 ? oldNorm.substring(c0, c1) : '';
+    final String slice = '$partA$partB$partC';
+    return mightContainDefinitionInRange(slice, 0, slice.length);
+  }
+}
+
+MarkdownDocument _rewrapUnchangedDocument({
+  required MarkdownDocument prevDoc,
+  required String newSource,
+  required MarkdownOptions effective,
+  required List<MarkdownBlockNode> prevBlocks,
+  required String newNorm,
+  required ResumableBoundaryTable prevBoundaries,
+}) {
+  return createFrozenDocument(
+    source: newSource,
+    options: effective,
+    blocks: prevBlocks,
+    frontmatter: prevDoc.frontmatter,
+    outline: hasResolvedDocumentOutline(prevDoc)
+        ? rawDocumentOutline(prevDoc)
+        : null,
+    footnotes: prevDoc.footnotes,
+    remoteImageAddresses: hasResolvedDocumentRemoteImages(prevDoc)
+        ? rawDocumentRemoteImages(prevDoc)
+        : null,
+    linkDefinitions: prevDoc.linkDefinitions,
+    abbreviations: prevDoc.abbreviations,
+    normalizedSource: newNorm,
+    idGeneration: cachedIdGeneration(prevDoc),
+    resumableBoundaries: prevBoundaries,
+    budgetHit: hasDocumentHitBudget(prevDoc),
+    totalBlockCount: documentTotalBlockCount(prevDoc),
+    expandedOutputBytes: documentExpandedOutputBytes(prevDoc),
+    inlineTokenCount: documentInlineTokenCount(prevDoc),
+  );
+}
+
+_EditWindow _resolveEditWindow({
+  required MarkdownDocument prevDoc,
+  required String newSource,
+  required int? editStartOffset,
+  required int? editOldEndOffset,
+  required int? editNewEndOffset,
+  required bool materializeNewNorm,
+}) {
+  final String? eagerPrev = eagerDocumentSource(prevDoc);
+  final String? cachedNorm = cachedNormalizedSource(prevDoc);
+  final String oldNorm;
+  final bool oldIsCleanLf;
+  String? resolvedPrev = eagerPrev;
+  if (cachedNorm != null) {
+    oldNorm = cachedNorm;
+    oldIsCleanLf = eagerPrev != null
+        ? identical(oldNorm, eagerPrev)
+        : (documentSourceLength(prevDoc) == oldNorm.length &&
+              isDeferredDocumentSourceCleanLf(prevDoc));
+  } else {
+    final String raw = eagerPrev ?? prevDoc.source;
+    resolvedPrev = raw;
+    oldNorm = normalizeMarkdownSource(raw);
+    oldIsCleanLf = identical(oldNorm, raw);
+  }
+
+  final int prevRawLength = oldIsCleanLf
+      ? oldNorm.length
+      : (resolvedPrev != null
+            ? resolvedPrev.length
+            : documentSourceLength(prevDoc));
+
+  if (editStartOffset != null &&
+      editOldEndOffset != null &&
+      editNewEndOffset != null &&
+      editStartOffset >= 0 &&
+      editStartOffset <= editOldEndOffset &&
+      editStartOffset <= editNewEndOffset &&
+      editOldEndOffset <= prevRawLength &&
+      editNewEndOffset <= newSource.length &&
+      prevRawLength - editOldEndOffset == newSource.length - editNewEndOffset) {
+    if (oldIsCleanLf &&
+        _hasNoCrOrNul(newSource, editStartOffset, editNewEndOffset)) {
+      int p = editStartOffset;
+      while (p < editOldEndOffset &&
+          p < editNewEndOffset &&
+          oldNorm.codeUnitAt(p) == newSource.codeUnitAt(p)) {
+        p++;
+      }
+      int oldEnd = editOldEndOffset;
+      int newEnd = editNewEndOffset;
+      while (oldEnd > p &&
+          newEnd > p &&
+          oldNorm.codeUnitAt(oldEnd - 1) == newSource.codeUnitAt(newEnd - 1)) {
+        oldEnd--;
+        newEnd--;
+      }
+      if (p == oldEnd && p == newEnd) {
+        return _EditWindow.noOp;
+      }
+      return _EditWindow(
+        isNoOp: false,
+        oldNorm: oldNorm,
+        newNorm: newSource,
+        normStart: p,
+        normOldEnd: oldEnd,
+        normNewEnd: newEnd,
+        normNewLength: newSource.length,
+      );
+    }
+
+    final String rawPrev = oldIsCleanLf
+        ? oldNorm
+        : (resolvedPrev ?? prevDoc.source);
+    return _resolveCrlfOrNulSliceWindow(
+      prevDoc: prevDoc,
+      rawPrev: rawPrev,
+      oldNorm: oldNorm,
+      oldIsCleanLf: oldIsCleanLf,
+      newSource: newSource,
+      rawStart: editStartOffset,
+      rawOldEnd: editOldEndOffset,
+      rawNewEnd: editNewEndOffset,
+      materializeNewNorm: materializeNewNorm,
+    );
+  }
+
+  if (oldIsCleanLf &&
+      editStartOffset != null &&
+      editOldEndOffset == null &&
+      editNewEndOffset == null &&
+      editStartOffset >= 0 &&
+      editStartOffset <= oldNorm.length &&
+      editStartOffset <= newSource.length) {
+    final int minLen = oldNorm.length < newSource.length
+        ? oldNorm.length
+        : newSource.length;
+    final int suffixLen = _commonSuffixLen(
+      oldNorm,
+      newSource,
+      minLen - editStartOffset,
+    );
+    final int rawOldEnd = oldNorm.length - suffixLen;
+    final int rawNewEnd = newSource.length - suffixLen;
+    int p = editStartOffset;
+    while (p < rawOldEnd &&
+        p < rawNewEnd &&
+        oldNorm.codeUnitAt(p) == newSource.codeUnitAt(p)) {
+      p++;
+    }
+    if (p == rawOldEnd && p == rawNewEnd) {
+      return _EditWindow.noOp;
+    }
+    if (_hasNoCrOrNul(newSource, p, rawNewEnd)) {
+      return _EditWindow(
+        isNoOp: false,
+        oldNorm: oldNorm,
+        newNorm: newSource,
+        normStart: p,
+        normOldEnd: rawOldEnd,
+        normNewEnd: rawNewEnd,
+        normNewLength: newSource.length,
+      );
+    }
+    return _resolveCrlfOrNulSliceWindow(
+      prevDoc: prevDoc,
+      rawPrev: oldNorm,
+      oldNorm: oldNorm,
+      oldIsCleanLf: true,
+      newSource: newSource,
+      rawStart: p,
+      rawOldEnd: rawOldEnd,
+      rawNewEnd: rawNewEnd,
+      materializeNewNorm: materializeNewNorm,
+    );
+  }
+
+  if (oldIsCleanLf) {
+    final int rawStart = _commonPrefixLen(oldNorm, newSource);
+    if (rawStart == oldNorm.length && oldNorm.length == newSource.length) {
+      return _EditWindow.noOp;
+    }
+    final int minLen = oldNorm.length < newSource.length
+        ? oldNorm.length
+        : newSource.length;
+    final int suffixLen = _commonSuffixLen(
+      oldNorm,
+      newSource,
+      minLen - rawStart,
+    );
+    final int rawOldEnd = oldNorm.length - suffixLen;
+    final int rawNewEnd = newSource.length - suffixLen;
+    if (_hasNoCrOrNul(newSource, rawStart, rawNewEnd)) {
+      return _EditWindow(
+        isNoOp: false,
+        oldNorm: oldNorm,
+        newNorm: newSource,
+        normStart: rawStart,
+        normOldEnd: rawOldEnd,
+        normNewEnd: rawNewEnd,
+        normNewLength: newSource.length,
+      );
+    }
+    return _resolveCrlfOrNulSliceWindow(
+      prevDoc: prevDoc,
+      rawPrev: oldNorm,
+      oldNorm: oldNorm,
+      oldIsCleanLf: true,
+      newSource: newSource,
+      rawStart: rawStart,
+      rawOldEnd: rawOldEnd,
+      rawNewEnd: rawNewEnd,
+      materializeNewNorm: materializeNewNorm,
+    );
+  }
+
+  final String rawPrev = resolvedPrev ?? prevDoc.source;
+  final int rawStart = _commonPrefixLen(rawPrev, newSource);
+  if (rawStart == rawPrev.length && rawPrev.length == newSource.length) {
+    return _EditWindow.noOp;
+  }
+  final int minRawLen = rawPrev.length < newSource.length
+      ? rawPrev.length
+      : newSource.length;
+  final int rawSuffix = _commonSuffixLen(
+    rawPrev,
+    newSource,
+    minRawLen - rawStart,
+  );
+  return _resolveCrlfOrNulSliceWindow(
+    prevDoc: prevDoc,
+    rawPrev: rawPrev,
+    oldNorm: oldNorm,
+    oldIsCleanLf: false,
+    newSource: newSource,
+    rawStart: rawStart,
+    rawOldEnd: rawPrev.length - rawSuffix,
+    rawNewEnd: newSource.length - rawSuffix,
+    materializeNewNorm: materializeNewNorm,
+  );
+}
+
+_EditWindow _resolveCrlfOrNulSliceWindow({
+  required MarkdownDocument prevDoc,
+  required String rawPrev,
+  required String oldNorm,
+  required bool oldIsCleanLf,
+  required String newSource,
+  required int rawStart,
+  required int rawOldEnd,
+  required int rawNewEnd,
+  required bool materializeNewNorm,
+}) {
+  // Expand across any adjacent `\r\n` pair straddling the dirty slice edges
+  // and map raw offsets in O(log CRs) via the cached CR-LF index.
+  int expandedStart = rawStart;
+  while (expandedStart > 0 && rawPrev.codeUnitAt(expandedStart - 1) == 0x0D) {
+    expandedStart--;
+  }
+  int expandedOldEnd = rawOldEnd;
+  int expandedNewEnd = rawNewEnd;
+  if (expandedOldEnd < rawPrev.length &&
+      rawPrev.codeUnitAt(expandedOldEnd) == 0x0A) {
+    expandedOldEnd++;
+    expandedNewEnd++;
+  }
+  if (expandedStart == expandedOldEnd && expandedStart == expandedNewEnd) {
+    return _EditWindow.noOp;
+  }
+
+  final int normStartBase;
+  final int normOldEndBase;
+  if (oldIsCleanLf) {
+    normStartBase = expandedStart;
+    normOldEndBase = expandedOldEnd;
+  } else {
+    final Int32List crlfIndex = _getOrBuildCrlfLfOffsets(prevDoc, rawPrev);
+    final int crlfLen = crlfIndex.length;
+    normStartBase =
+        expandedStart - _countBefore(crlfIndex, crlfLen, expandedStart);
+    normOldEndBase =
+        expandedOldEnd - _countBefore(crlfIndex, crlfLen, expandedOldEnd);
+  }
+  final String normInserted = normalizeMarkdownSource(
+    newSource.substring(expandedStart, expandedNewEnd),
+  );
+
+  final int oldSliceLen = normOldEndBase - normStartBase;
+  final int newSliceLen = normInserted.length;
+  final int minSliceLen = oldSliceLen < newSliceLen ? oldSliceLen : newSliceLen;
+
+  int localP = 0;
+  if (minSliceLen >= 1024) {
+    const int step = 512;
+    while (localP + step <= minSliceLen &&
+        oldNorm.startsWith(
+          normInserted.substring(localP, localP + step),
+          normStartBase + localP,
+        )) {
+      localP += step;
+    }
+  }
+  final int minSlice8 = minSliceLen - 7;
+  while (localP < minSlice8) {
+    final int oi = normStartBase + localP;
+    final int diff =
+        (oldNorm.codeUnitAt(oi) ^ normInserted.codeUnitAt(localP)) |
+        (oldNorm.codeUnitAt(oi + 1) ^ normInserted.codeUnitAt(localP + 1)) |
+        (oldNorm.codeUnitAt(oi + 2) ^ normInserted.codeUnitAt(localP + 2)) |
+        (oldNorm.codeUnitAt(oi + 3) ^ normInserted.codeUnitAt(localP + 3)) |
+        (oldNorm.codeUnitAt(oi + 4) ^ normInserted.codeUnitAt(localP + 4)) |
+        (oldNorm.codeUnitAt(oi + 5) ^ normInserted.codeUnitAt(localP + 5)) |
+        (oldNorm.codeUnitAt(oi + 6) ^ normInserted.codeUnitAt(localP + 6)) |
+        (oldNorm.codeUnitAt(oi + 7) ^ normInserted.codeUnitAt(localP + 7));
+    if (diff != 0) {
+      break;
+    }
+    localP += 8;
+  }
+  while (localP < minSliceLen &&
+      oldNorm.codeUnitAt(normStartBase + localP) ==
+          normInserted.codeUnitAt(localP)) {
+    localP++;
+  }
+
+  final int maxLocalSuffix = minSliceLen - localP;
+  int localS = 0;
+  if (maxLocalSuffix >= 1024) {
+    const int step = 512;
+    while (localS + step <= maxLocalSuffix &&
+        oldNorm.startsWith(
+          normInserted.substring(
+            newSliceLen - localS - step,
+            newSliceLen - localS,
+          ),
+          normOldEndBase - localS - step,
+        )) {
+      localS += step;
+    }
+  }
+  int oi = normOldEndBase - 1 - localS;
+  int ni = newSliceLen - 1 - localS;
+  final int maxLocalS8 = maxLocalSuffix - 7;
+  while (localS < maxLocalS8) {
+    final int diff =
+        (oldNorm.codeUnitAt(oi) ^ normInserted.codeUnitAt(ni)) |
+        (oldNorm.codeUnitAt(oi - 1) ^ normInserted.codeUnitAt(ni - 1)) |
+        (oldNorm.codeUnitAt(oi - 2) ^ normInserted.codeUnitAt(ni - 2)) |
+        (oldNorm.codeUnitAt(oi - 3) ^ normInserted.codeUnitAt(ni - 3)) |
+        (oldNorm.codeUnitAt(oi - 4) ^ normInserted.codeUnitAt(ni - 4)) |
+        (oldNorm.codeUnitAt(oi - 5) ^ normInserted.codeUnitAt(ni - 5)) |
+        (oldNorm.codeUnitAt(oi - 6) ^ normInserted.codeUnitAt(ni - 6)) |
+        (oldNorm.codeUnitAt(oi - 7) ^ normInserted.codeUnitAt(ni - 7));
+    if (diff != 0) {
+      break;
+    }
+    localS += 8;
+    oi -= 8;
+    ni -= 8;
+  }
+  while (localS < maxLocalSuffix &&
+      oldNorm.codeUnitAt(oi) == normInserted.codeUnitAt(ni)) {
+    localS++;
+    oi--;
+    ni--;
+  }
+
+  final int normStart = normStartBase + localP;
+  final int normOldEnd = normOldEndBase - localS;
+  final int normNewEnd = normStartBase + newSliceLen - localS;
+  final int normNewLength = oldNorm.length - oldSliceLen + newSliceLen;
+  if (normStart == normOldEnd &&
+      normStart == normNewEnd &&
+      expandedOldEnd - expandedStart == expandedNewEnd - expandedStart &&
+      _slicesEqual(
+        rawPrev,
+        expandedStart,
+        newSource,
+        expandedStart,
+        expandedOldEnd - expandedStart,
+      )) {
+    return _EditWindow.noOp;
+  }
+
+  final String? splicedNewNorm;
+  if (!materializeNewNorm) {
+    splicedNewNorm = null;
+  } else if (normStart == normOldEnd && normStart == normNewEnd) {
+    splicedNewNorm = oldNorm;
+  } else {
+    final String tightenedInserted = (localP == 0 && localS == 0)
+        ? normInserted
+        : normInserted.substring(localP, newSliceLen - localS);
+    splicedNewNorm =
+        '${oldNorm.substring(0, normStart)}'
+        '$tightenedInserted'
+        '${oldNorm.substring(normOldEnd)}';
+  }
+
+  return _EditWindow(
+    isNoOp: false,
+    oldNorm: oldNorm,
+    newNorm: splicedNewNorm,
+    normStart: normStart,
+    normOldEnd: normOldEnd,
+    normNewEnd: normNewEnd,
+    normNewLength: normNewLength,
+    normStartBase: normStartBase,
+    normOldEndBase: normOldEndBase,
+    normInserted: normInserted,
+  );
+}
+
+bool _slicesEqual(String a, int aStart, String b, int bStart, int len) {
+  for (int i = 0; i < len; i++) {
+    if (a.codeUnitAt(aStart + i) != b.codeUnitAt(bStart + i)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+final Int32List _emptyCrlfIndex = Int32List(0);
+
+Int32List _getOrBuildCrlfLfOffsets(MarkdownDocument doc, String rawSource) {
+  final Int32List? cached = _crlfIndexCache[doc];
+  if (cached != null) {
+    return cached;
+  }
+  final int len = rawSource.length;
+  Int32List buf = Int32List(64);
+  int count = 0;
+  for (int i = 0; i + 1 < len; i++) {
+    if (rawSource.codeUnitAt(i) == 0x0D &&
+        rawSource.codeUnitAt(i + 1) == 0x0A) {
+      if (count >= buf.length) {
+        final Int32List grown = Int32List(buf.length * 2);
+        grown.setRange(0, count, buf);
+        buf = grown;
+      }
+      buf[count++] = i + 1;
+      i++;
+    }
+  }
+  final Int32List compact = count == 0
+      ? _emptyCrlfIndex
+      : Int32List.sublistView(buf, 0, count);
+  _crlfIndexCache[doc] = compact;
+  return compact;
+}
+
+int _countBefore(Int32List sortedOffsets, int len, int target) {
+  int lo = 0;
+  int hi = len;
+  while (lo < hi) {
+    final int mid = (lo + hi) >> 1;
+    if (sortedOffsets[mid] < target) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+bool _stringListEquals(List<String> a, List<String> b) {
+  if (identical(a, b)) {
+    return true;
+  }
+  if (a.length != b.length) {
+    return false;
+  }
+  for (int i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) {
+      return false;
+    }
+  }
+  return true;
 }
 
 bool _hasNoCrOrNul(String text, int start, int end) {
@@ -865,11 +1523,43 @@ bool _hasNoCrOrNul(String text, int start, int end) {
 
 int _commonPrefixLen(String a, String b) {
   final int minLen = a.length < b.length ? a.length : b.length;
+  if (minLen == 0) {
+    return 0;
+  }
   int p = 0;
-  if (minLen >= 16384) {
-    const int step = 8192;
-    while (p + step <= minLen && b.startsWith(a.substring(p, p + step), p)) {
-      p += step;
+  if (minLen >= 8) {
+    final int firstDiff =
+        (a.codeUnitAt(0) ^ b.codeUnitAt(0)) |
+        (a.codeUnitAt(1) ^ b.codeUnitAt(1)) |
+        (a.codeUnitAt(2) ^ b.codeUnitAt(2)) |
+        (a.codeUnitAt(3) ^ b.codeUnitAt(3)) |
+        (a.codeUnitAt(4) ^ b.codeUnitAt(4)) |
+        (a.codeUnitAt(5) ^ b.codeUnitAt(5)) |
+        (a.codeUnitAt(6) ^ b.codeUnitAt(6)) |
+        (a.codeUnitAt(7) ^ b.codeUnitAt(7));
+    if (firstDiff != 0) {
+      while (a.codeUnitAt(p) == b.codeUnitAt(p)) {
+        p++;
+      }
+      return p;
+    }
+    p = 8;
+  }
+  if (minLen - p >= 1024) {
+    const int smallStep = 512;
+    if (b.startsWith(a.substring(p, p + smallStep), p)) {
+      p += smallStep;
+      if (minLen - p >= 16384) {
+        const int bigStep = 8192;
+        while (p + bigStep <= minLen &&
+            b.startsWith(a.substring(p, p + bigStep), p)) {
+          p += bigStep;
+        }
+      }
+      while (p + smallStep <= minLen &&
+          b.startsWith(a.substring(p, p + smallStep), p)) {
+        p += smallStep;
+      }
     }
   }
   final int minLen8 = minLen - 7;
@@ -895,22 +1585,63 @@ int _commonPrefixLen(String a, String b) {
 }
 
 int _commonSuffixLen(String a, String b, int maxSuffix) {
-  if (maxSuffix <= 0) {
-    return 0;
-  }
   final int aLen = a.length;
   final int bLen = b.length;
+  final int minLen = aLen < bLen ? aLen : bLen;
+  final int limit = maxSuffix < minLen ? maxSuffix : minLen;
+  if (limit <= 0) {
+    return 0;
+  }
   int s = 0;
-  if (maxSuffix >= 16384) {
-    const int step = 8192;
-    while (s + step <= maxSuffix &&
-        b.startsWith(a.substring(aLen - s - step, aLen - s), bLen - s - step)) {
-      s += step;
+  if (limit >= 8) {
+    final int ai0 = aLen - 1;
+    final int bi0 = bLen - 1;
+    final int firstDiff =
+        (a.codeUnitAt(ai0) ^ b.codeUnitAt(bi0)) |
+        (a.codeUnitAt(ai0 - 1) ^ b.codeUnitAt(bi0 - 1)) |
+        (a.codeUnitAt(ai0 - 2) ^ b.codeUnitAt(bi0 - 2)) |
+        (a.codeUnitAt(ai0 - 3) ^ b.codeUnitAt(bi0 - 3)) |
+        (a.codeUnitAt(ai0 - 4) ^ b.codeUnitAt(bi0 - 4)) |
+        (a.codeUnitAt(ai0 - 5) ^ b.codeUnitAt(bi0 - 5)) |
+        (a.codeUnitAt(ai0 - 6) ^ b.codeUnitAt(bi0 - 6)) |
+        (a.codeUnitAt(ai0 - 7) ^ b.codeUnitAt(bi0 - 7));
+    if (firstDiff != 0) {
+      while (a.codeUnitAt(ai0 - s) == b.codeUnitAt(bi0 - s)) {
+        s++;
+      }
+      return s;
+    }
+    s = 8;
+  }
+  if (limit - s >= 1024) {
+    const int smallStep = 512;
+    if (b.startsWith(
+      a.substring(aLen - s - smallStep, aLen - s),
+      bLen - s - smallStep,
+    )) {
+      s += smallStep;
+      if (limit - s >= 16384) {
+        const int bigStep = 8192;
+        while (s + bigStep <= limit &&
+            b.startsWith(
+              a.substring(aLen - s - bigStep, aLen - s),
+              bLen - s - bigStep,
+            )) {
+          s += bigStep;
+        }
+      }
+      while (s + smallStep <= limit &&
+          b.startsWith(
+            a.substring(aLen - s - smallStep, aLen - s),
+            bLen - s - smallStep,
+          )) {
+        s += smallStep;
+      }
     }
   }
   int ai = aLen - 1 - s;
   int bi = bLen - 1 - s;
-  final int maxS8 = maxSuffix - 7;
+  final int maxS8 = limit - 7;
   while (s < maxS8) {
     final int diff =
         (a.codeUnitAt(ai) ^ b.codeUnitAt(bi)) |
@@ -928,7 +1659,7 @@ int _commonSuffixLen(String a, String b, int maxSuffix) {
     ai -= 8;
     bi -= 8;
   }
-  while (s < maxSuffix && a.codeUnitAt(ai) == b.codeUnitAt(bi)) {
+  while (s < limit && a.codeUnitAt(ai) == b.codeUnitAt(bi)) {
     s++;
     ai--;
     bi--;

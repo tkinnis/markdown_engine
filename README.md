@@ -92,7 +92,7 @@ Native HTML tables with captions and `<kbd>` badges, description lists (`<dl>`),
 
 ### Incremental Document Diffing (`IncrementalMarkdownParser`)
 
-Avoid full-document reparses in live editors. `IncrementalMarkdownParser` isolates edited lines via constant-time edit offsets, reuses unchanged prefix and suffix AST blocks with stable `blockId` and `contentIdentity` tokens, and shifts trailing spans lazily, while `reconcileBlockIds(previous, next)` preserves block, `ListItemNode`, and footnote identities in linear time across background full reparses:
+Avoid full-document reparses in live editors. `IncrementalMarkdownParser.plan(previous, newSource, {edit})` estimates in `O(log B)` from block-parser-recorded resumable boundaries whether an edit is bounded (`MarkdownReparsePlan.incremental`) or better routed to an isolate full parse (`MarkdownReparsePlan.full`), while `parseIncremental` resumes at the last idle boundary at or before the edit, reparses forward until idle boundaries converge, splices unchanged prefix and suffix AST blocks with stable `blockId` and `contentIdentity` tokens, maintains `outline`, heading `slug`s, and `remoteImageAddresses` incrementally, and reconciles `ListItemNode` and definition/footnote fallback block identities through `reconcileBlockIds(previous, next)`:
 
 ```dart
 import 'package:markdown_engine/markdown_engine.dart';

@@ -9,6 +9,7 @@ import 'ast_walkers.dart';
 import 'html_renderer.dart';
 import 'options.dart';
 import 'rendered_text.dart';
+import 'resumable_boundaries.dart' show ResumableBoundaryTable;
 
 /// Immutable parsed Markdown document containing original source, effective
 /// options, AST blocks, frontmatter, outline, footnotes, link definitions,
@@ -47,6 +48,7 @@ final class MarkdownDocument {
        _normDeferred = normalizedSource == null,
        _html = html,
        _idGeneration = idGeneration ?? -1,
+       _totals = null,
        _collectionsFrozen = false,
        _lazy = null;
 
@@ -63,6 +65,7 @@ final class MarkdownDocument {
     required String? normalizedSource,
     required String? html,
     required int? idGeneration,
+    required _DocumentTotals? totals,
     required _DocumentLazyState? lazy,
   }) : _source = source ?? '',
        _sourceDeferred = source == null,
@@ -76,6 +79,7 @@ final class MarkdownDocument {
        _normDeferred = normalizedSource == null,
        _html = html,
        _idGeneration = idGeneration ?? -1,
+       _totals = totals,
        _collectionsFrozen = true,
        _lazy = lazy;
 
@@ -102,6 +106,10 @@ final class MarkdownDocument {
   final bool _normDeferred;
   final String? _html;
   final int _idGeneration;
+
+  /// The resumable boundary table and exact budget totals, or `null` for a
+  /// document with no table, no budget hit, and zero totals.
+  final _DocumentTotals? _totals;
   final bool _collectionsFrozen;
   final _DocumentLazyState? _lazy;
 
@@ -166,17 +174,7 @@ final class MarkdownDocument {
     if (style == MarkdownTextStyle.rendered) {
       return renderDocumentPlainText(_blocks, showFrontmatter: showFrontmatter);
     }
-    if (_blocks.isEmpty) {
-      return '';
-    }
-    final List<String> parts = <String>[];
-    for (int i = 0; i < _blocks.length; i++) {
-      final String text = _blocks[i].toPlainText();
-      if (text.isNotEmpty) {
-        parts.add(text);
-      }
-    }
-    return parts.join('\n\n');
+    return blocksToPlainText(_blocks);
   }
 
   /// Returns the rendered plain text of [block] and the map from rendered
@@ -524,6 +522,25 @@ void _writeCrIndexExpando(MarkdownDocument doc, _CrOffsetIndex index) {
   }
 }
 
+/// The incremental bookkeeping of a parsed [MarkdownDocument]: its resumable
+/// boundary table and its exact block, expanded-byte, and inline-token
+/// totals.
+final class _DocumentTotals {
+  const _DocumentTotals({
+    required this.resumableBoundaries,
+    required this.budgetHit,
+    required this.totalBlockCount,
+    required this.expandedOutputBytes,
+    required this.inlineTokenCount,
+  });
+
+  final ResumableBoundaryTable? resumableBoundaries;
+  final bool budgetHit;
+  final int totalBlockCount;
+  final int expandedOutputBytes;
+  final int inlineTokenCount;
+}
+
 final class _DocumentLazyState {
   _DocumentLazyState({
     List<String>? sourceChunks,
@@ -531,7 +548,10 @@ final class _DocumentLazyState {
     this.sourceLength = 0,
     required this.lazyOutline,
     required this.lazyRemoteImages,
-  }) : sourceChunks = sourceChunks ?? _emptySourceChunks;
+    this.knownNoHeadings = false,
+    int headingCount = -1,
+  }) : sourceChunks = sourceChunks ?? _emptySourceChunks,
+       _headingCount = headingCount;
 
   static final List<String> _emptySourceChunks = <String>[];
 
@@ -540,9 +560,34 @@ final class _DocumentLazyState {
   final int sourceLength;
   final bool lazyOutline;
   final bool lazyRemoteImages;
+  final bool knownNoHeadings;
+
+  /// Headings in the whole document, or `-1` when unknown. Only a fresh
+  /// `MarkdownEngine.parse` knows it.
+  final int _headingCount;
   String? _resolvedSource;
+  int _cleanLfState = 0;
   List<MarkdownOutlineItem>? _resolvedOutline;
   List<String>? _resolvedRemoteImages;
+
+  bool isCleanLfChunks() {
+    if (_cleanLfState != 0) {
+      return _cleanLfState > 0;
+    }
+    final List<String> chunks = sourceChunks;
+    for (int i = 0; i < sourceChunkCount; i++) {
+      final String chunk = chunks[i];
+      for (int j = 0; j < chunk.length; j++) {
+        final int cu = chunk.codeUnitAt(j);
+        if (cu == 0x0D || cu == 0x00) {
+          _cleanLfState = -1;
+          return false;
+        }
+      }
+    }
+    _cleanLfState = 1;
+    return true;
+  }
 
   String resolveSource() {
     final String? cached = _resolvedSource;
@@ -570,6 +615,19 @@ final class _DocumentLazyState {
     final List<MarkdownOutlineItem>? cached = _resolvedOutline;
     if (cached != null) {
       return cached;
+    }
+    if (knownNoHeadings) {
+      return _resolvedOutline = const <MarkdownOutlineItem>[];
+    }
+    if (_headingCount >= 0) {
+      final List<MarkdownOutlineItem>? topLevel = collectTopLevelOutline(
+        blocks,
+        options: options,
+        headingCount: _headingCount,
+      );
+      if (topLevel != null) {
+        return _resolvedOutline = topLevel;
+      }
     }
     return _resolvedOutline = collectOutlineFromBlocks(
       blocks,
@@ -603,6 +661,8 @@ MarkdownDocument createFrozenDocument({
   List<MarkdownBlockNode>? blocks,
   MarkdownFrontmatter? frontmatter,
   List<MarkdownOutlineItem>? outline,
+  bool knownNoHeadings = false,
+  int headingCount = -1,
   List<FootnoteDefinitionNode> footnotes = const <FootnoteDefinitionNode>[],
   List<String>? remoteImageAddresses,
   Map<String, MarkdownLinkDefinition> linkDefinitions =
@@ -611,6 +671,11 @@ MarkdownDocument createFrozenDocument({
   String? normalizedSource,
   String? html,
   int? idGeneration,
+  ResumableBoundaryTable? resumableBoundaries,
+  bool budgetHit = false,
+  int totalBlockCount = 0,
+  int expandedOutputBytes = 0,
+  int inlineTokenCount = 0,
 }) {
   final List<MarkdownBlockNode> resolvedBlocks = blocks ?? emptyFrozenBlockList;
   final bool lazyOutline = outline == null && resolvedBlocks.isNotEmpty;
@@ -630,6 +695,20 @@ MarkdownDocument createFrozenDocument({
     normalizedSource: normalizedSource,
     html: html,
     idGeneration: idGeneration,
+    totals:
+        resumableBoundaries == null &&
+            !budgetHit &&
+            totalBlockCount == 0 &&
+            expandedOutputBytes == 0 &&
+            inlineTokenCount == 0
+        ? null
+        : _DocumentTotals(
+            resumableBoundaries: resumableBoundaries,
+            budgetHit: budgetHit,
+            totalBlockCount: totalBlockCount,
+            expandedOutputBytes: expandedOutputBytes,
+            inlineTokenCount: inlineTokenCount,
+          ),
     lazy: needsLazy
         ? _DocumentLazyState(
             sourceChunks: sourceChunks,
@@ -637,6 +716,8 @@ MarkdownDocument createFrozenDocument({
             sourceLength: sourceLength,
             lazyOutline: lazyOutline,
             lazyRemoteImages: lazyRemoteImages,
+            knownNoHeadings: knownNoHeadings,
+            headingCount: headingCount,
           )
         : null,
   );
@@ -673,6 +754,7 @@ MarkdownDocument createStreamingDocument({
     normalizedSource: normalizedSource,
     html: null,
     idGeneration: null,
+    totals: null,
     lazy: _DocumentLazyState(
       sourceChunks: sourceChunks,
       sourceChunkCount: sourceChunkCount,
@@ -697,6 +779,44 @@ bool hasResolvedDocumentRemoteImages(MarkdownDocument doc) {
       lazy._resolvedRemoteImages != null;
 }
 
+/// Package-internal accessor returning [doc]'s raw source string when already
+/// materialized (or empty / single-chunk), or `null` when deferred across
+/// multiple chunks.
+String? eagerDocumentSource(MarkdownDocument doc) {
+  if (!doc._sourceDeferred) {
+    return doc._source;
+  }
+  final _DocumentLazyState lazy = doc._lazy!;
+  final String? resolved = lazy._resolvedSource;
+  if (resolved != null) {
+    return resolved;
+  }
+  if (lazy.sourceChunkCount == 0) {
+    return lazy._resolvedSource = '';
+  }
+  if (lazy.sourceChunkCount == 1) {
+    return lazy._resolvedSource = lazy.sourceChunks[0];
+  }
+  return null;
+}
+
+/// Package-internal accessor returning the UTF-16 length of [doc]'s raw source
+/// without materializing deferred multi-chunk buffers.
+int documentSourceLength(MarkdownDocument doc) =>
+    doc._sourceDeferred ? doc._lazy!.sourceLength : doc._source.length;
+
+/// Package-internal check returning whether [doc]'s deferred source chunks
+/// contain neither `\r` nor `\u0000`, caching the result without concatenating
+/// chunks.
+bool isDeferredDocumentSourceCleanLf(MarkdownDocument doc) =>
+    doc._sourceDeferred && doc._lazy!.isCleanLfChunks();
+
+/// Returns whether [doc]'s raw [MarkdownDocument.source] string is
+/// materialized rather than deferred across multiple chunks.
+@visibleForTesting
+bool hasMaterializedDocumentSource(MarkdownDocument doc) =>
+    !doc._sourceDeferred || doc._lazy?._resolvedSource != null;
+
 /// Package-internal accessor returning the cached normalized source string if
 /// previously computed for [doc].
 String? cachedNormalizedSource(MarkdownDocument doc) =>
@@ -706,6 +826,38 @@ String? cachedNormalizedSource(MarkdownDocument doc) =>
 /// counter for [doc], or `null` if constructed externally.
 int? cachedIdGeneration(MarkdownDocument doc) =>
     doc._idGeneration < 0 ? null : doc._idGeneration;
+
+/// Package-internal accessor returning the resumable boundary table recorded
+/// by the block parser for [doc].
+ResumableBoundaryTable? cachedResumableBoundaries(MarkdownDocument doc) =>
+    doc._totals?.resumableBoundaries;
+
+/// Package-internal accessor returning whether [doc] reached a block, token,
+/// or expanded-output budget during parsing.
+bool hasDocumentHitBudget(MarkdownDocument doc) =>
+    doc._totals?.budgetHit ?? false;
+
+/// Package-internal accessor returning the blocks opened in [doc], nested
+/// blocks included, which is the count `MarkdownBudgets.maxBlocks` limits.
+/// Incremental edits keep it exact.
+int documentTotalBlockCount(MarkdownDocument doc) =>
+    doc._totals?.totalBlockCount ?? 0;
+
+/// Package-internal accessor returning the expanded reference-link and
+/// abbreviation code units in [doc]. Incremental edits keep it exact.
+int documentExpandedOutputBytes(MarkdownDocument doc) =>
+    doc._totals?.expandedOutputBytes ?? 0;
+
+/// Package-internal accessor returning the inline scanner tokens in [doc].
+/// Incremental edits keep it exact.
+int documentInlineTokenCount(MarkdownDocument doc) =>
+    doc._totals?.inlineTokenCount ?? 0;
+
+/// Returns the active slice-segment count of [doc]'s resumable boundary table
+/// (`0` when absent or empty, `1` when flat).
+@visibleForTesting
+int debugBoundarySegmentCount(MarkdownDocument doc) =>
+    doc._totals?.resumableBoundaries?.segmentCount ?? 0;
 
 /// Package-internal accessor returning the raw top-level blocks list of [doc].
 List<MarkdownBlockNode> rawDocumentBlocks(MarkdownDocument doc) => doc._blocks;
@@ -781,6 +933,11 @@ MarkdownDocument replaceDocumentBlocks(
     normalizedSource: cachedNormalizedSource(doc),
     html: doc._html,
     idGeneration: nextGen,
+    resumableBoundaries: doc._totals?.resumableBoundaries,
+    budgetHit: doc._totals?.budgetHit ?? false,
+    totalBlockCount: doc._totals?.totalBlockCount ?? 0,
+    expandedOutputBytes: doc._totals?.expandedOutputBytes ?? 0,
+    inlineTokenCount: doc._totals?.inlineTokenCount ?? 0,
   );
 }
 

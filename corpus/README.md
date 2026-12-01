@@ -10,6 +10,6 @@ The `corpus/` directory stores vendored CommonMark and GitHub Flavored Markdown 
 | `corpus/github/` | `manifest.json`, `inputs/*.md` (`95` fixtures), `expected/*.html` | Recorded GitHub `/markdown` REST API corpus (`mode=markdown` and `mode=gfm`) captured via `tool/capture_github_corpus.dart`, tracked in [`REFERENCE.md`](../REFERENCE.md), and evaluated via `tool/verify_spec.dart --github`. |
 | `corpus/extensions/` | `alerts.md`, `definition_lists.md`, `footnotes.md`, `formatting.md`, `frontmatter.md`, `heading_slugs.md`, `html_blocks.md`, `math.md` | Extended Markdown block and inline syntax fixtures. |
 | `corpus/security/` | `deep_nesting.md`, `large_table.md`, `unsafe_urls.md`, `xss_vectors.md` | HTML/XSS sanitization, URL scheme filtering, nesting depth limits, and table complexity guards. |
-| `corpus/streaming/` | `incremental_edits.json`, `llm_response_chunks.json` | Progressive chunked streaming and incremental editor edit sequences. |
+| `corpus/streaming/` | `incremental_edits.json` (`14` edit sequences), `llm_response_chunks.json` | Progressive chunked streaming and differential incremental editor sequences (inserts, deletes, and replacements across top/middle/end, setext headings, frontmatter, definitions, empty documents, display math, footnotes, lists, fences, tables, HTML blocks and containers, and CRLF). |
 
 See [`REFERENCE.md`](../REFERENCE.md), [`doc/COVERAGE.md`](../doc/COVERAGE.md), and [`doc/REFERENCE_SYNC.md`](../doc/REFERENCE_SYNC.md) for integrity hashes, live parity totals, and fixture synchronization steps.

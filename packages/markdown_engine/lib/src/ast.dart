@@ -76,54 +76,16 @@ mixin PackageUnmodifiableListMixin<T> on ListBase<T> {
   void sort([int Function(T a, T b)? compare]) => _unsupported();
 }
 
-/// Compact single-element unmodifiable [List] avoiding both a growable array
-/// allocation and an [UnmodifiableListView] wrapper.
-final class _SingletonList<T> extends ListBase<T>
-    with PackageUnmodifiableListMixin<T> {
-  const _SingletonList(this._element);
-
-  final T _element;
-
-  @override
-  int get length => 1;
-
-  @override
-  T get first => _element;
-
-  @override
-  T get last => _element;
-
-  @override
-  T get single => _element;
-
-  @override
-  bool get isEmpty => false;
-
-  @override
-  bool get isNotEmpty => true;
-
-  @override
-  T operator [](int index) {
-    if (index != 0) {
-      throw RangeError.index(index, this, 'index', null, 1);
-    }
-    return _element;
-  }
-}
-
 /// Returns an unmodifiable view of [list] in O(1), avoiding redundant wrapping
-/// when [list] is already empty, a [_SingletonList], or an [UnmodifiableListView].
+/// when [list] is already empty or an [UnmodifiableListView].
 List<T> freezeList<T>(List<T> list) {
   if (list.isEmpty) {
     return const <Never>[];
   }
-  if (list is _SingletonList<T> || list is UnmodifiableListView<T>) {
+  if (list is UnmodifiableListView<T>) {
     return list;
   }
-  if (list.length == 1) {
-    return _SingletonList<T>(list[0]);
-  }
-  return List<T>.unmodifiable(list);
+  return UnmodifiableListView<T>(List<T>.of(list, growable: false));
 }
 
 /// Returns a single-element unmodifiable [List] containing [element] in one
@@ -142,6 +104,35 @@ final List<MarkdownInlineNode> emptyFrozenInlineList =
 final List<TableCellNode> emptyFrozenTableCellList =
     UnmodifiableListView<TableCellNode>(<TableCellNode>[]);
 
+/// Shared empty unmodifiable table row list preserving a uniform backing list type.
+final List<List<TableCellNode>> emptyFrozenTableRowList =
+    UnmodifiableListView<List<TableCellNode>>(<List<TableCellNode>>[]);
+
+final List<TableAlignment> _emptyFrozenTableAlignments =
+    UnmodifiableListView<TableAlignment>(<TableAlignment>[]);
+
+final List<ListItemNode> _emptyFrozenListItems =
+    UnmodifiableListView<ListItemNode>(<ListItemNode>[]);
+
+final List<DefinitionGroup> _emptyFrozenDefGroups =
+    UnmodifiableListView<DefinitionGroup>(<DefinitionGroup>[]);
+
+final List<List<MarkdownBlockNode>> _emptyFrozenDefBodies =
+    UnmodifiableListView<List<MarkdownBlockNode>>(<List<MarkdownBlockNode>>[]);
+
+final List<FootnoteDefinitionNode> _emptyFrozenFootnoteDefs =
+    UnmodifiableListView<FootnoteDefinitionNode>(<FootnoteDefinitionNode>[]);
+
+List<T> _toUniformFrozenList<T>(List<T> list, List<T> emptyView) {
+  if (list.isEmpty) {
+    return emptyView;
+  }
+  if (list is UnmodifiableListView<T>) {
+    return list;
+  }
+  return UnmodifiableListView<T>(List<T>.of(list, growable: false));
+}
+
 /// Freezes a freshly created, non-escaped [list] into an immutable [List] with
 /// minimal allocation overhead.
 List<T> freezeFreshList<T>(List<T> list) {
@@ -151,17 +142,23 @@ List<T> freezeFreshList<T>(List<T> list) {
   return UnmodifiableListView<T>(list);
 }
 
+/// Freezes a freshly created, non-escaped [map] into an immutable [Map]
+/// without copying its entries.
+Map<K, V> freezeFreshMap<K, V>(Map<K, V> map) {
+  if (map.isEmpty) {
+    return const <Never, Never>{};
+  }
+  return UnmodifiableMapView<K, V>(map);
+}
+
 /// Wraps an already-fixed-length, non-escaped [fixedList] directly in an
 /// [UnmodifiableListView] without allocating a duplicate copy.
 List<T> wrapFixedUnmodifiableList<T>(List<T> fixedList) {
   if (fixedList.isEmpty) {
     return const <Never>[];
   }
-  if (fixedList is _SingletonList<T> || fixedList is UnmodifiableListView<T>) {
+  if (fixedList is UnmodifiableListView<T>) {
     return fixedList;
-  }
-  if (fixedList.length == 1) {
-    return _SingletonList<T>(fixedList[0]);
   }
   return UnmodifiableListView<T>(fixedList);
 }
@@ -181,7 +178,7 @@ List<T> _asUnmodifiableListView<T>(List<T> list) {
   if (list.isEmpty) {
     return const <Never>[];
   }
-  if (list is _SingletonList<T> || list is UnmodifiableListView<T>) {
+  if (list is UnmodifiableListView<T>) {
     return list;
   }
   return UnmodifiableListView<T>(list);
@@ -1633,8 +1630,23 @@ final class ListNode extends MarkdownBlockNode {
   }
 
   @override
-  String toPlainText() =>
-      _items.map((ListItemNode item) => item.toPlainText()).join('\n');
+  String toPlainText() {
+    final int len = _items.length;
+    if (len == 0) {
+      return '';
+    }
+    if (len == 1) {
+      return _items[0].toPlainText();
+    }
+    final StringBuffer out = StringBuffer();
+    for (int i = 0; i < len; i++) {
+      if (i > 0) {
+        out.write('\n');
+      }
+      out.write(_items[i].toPlainText());
+    }
+    return out.toString();
+  }
 
   @override
   ListNode shiftSpan(int offsetDelta, int lineDelta) {
@@ -1909,7 +1921,7 @@ final class TableNode extends MarkdownBlockNode {
             .toList(growable: false),
       );
     }
-    return List<List<TableCellNode>>.unmodifiable(
+    return UnmodifiableListView<List<TableCellNode>>(
       _rows
           .map(
             (List<TableCellNode> r) => freezeFreshList(
@@ -1941,14 +1953,22 @@ final class TableNode extends MarkdownBlockNode {
 
   @override
   String toPlainText() {
-    final StringBuffer out = StringBuffer()
-      ..write(
-        _headers.map((TableCellNode cell) => cell.toPlainText()).join('\t'),
-      );
-    for (final List<TableCellNode> row in _rows) {
-      out
-        ..write('\n')
-        ..write(row.map((TableCellNode cell) => cell.toPlainText()).join('\t'));
+    final StringBuffer out = StringBuffer();
+    for (int c = 0; c < _headers.length; c++) {
+      if (c > 0) {
+        out.write('\t');
+      }
+      _writeInlinesPlainText(out, _headers[c]._children);
+    }
+    for (int r = 0; r < _rows.length; r++) {
+      out.write('\n');
+      final List<TableCellNode> row = _rows[r];
+      for (int c = 0; c < row.length; c++) {
+        if (c > 0) {
+          out.write('\t');
+        }
+        _writeInlinesPlainText(out, row[c]._children);
+      }
     }
     return out.toString();
   }
@@ -2640,8 +2660,23 @@ final class DefinitionListNode extends MarkdownBlockNode {
   }
 
   @override
-  String toPlainText() =>
-      _groups.map((DefinitionGroup g) => g.toPlainText()).join('\n\n');
+  String toPlainText() {
+    final int len = _groups.length;
+    if (len == 0) {
+      return '';
+    }
+    if (len == 1) {
+      return _groups[0].toPlainText();
+    }
+    final StringBuffer out = StringBuffer();
+    for (int i = 0; i < len; i++) {
+      if (i > 0) {
+        out.write('\n\n');
+      }
+      out.write(_groups[i].toPlainText());
+    }
+    return out.toString();
+  }
 
   @override
   DefinitionListNode shiftSpan(int offsetDelta, int lineDelta) {
@@ -2878,9 +2913,24 @@ final class FootnoteSectionNode extends MarkdownBlockNode {
       _hashFinish(_hashCombine(18, _blocksContentHash(_definitions)));
 
   @override
-  String toPlainText() => _definitions
-      .map((FootnoteDefinitionNode d) => '${d.index}. ${d.toPlainText()}')
-      .join('\n');
+  String toPlainText() {
+    final int len = _definitions.length;
+    if (len == 0) {
+      return '';
+    }
+    final StringBuffer out = StringBuffer();
+    for (int i = 0; i < len; i++) {
+      if (i > 0) {
+        out.write('\n');
+      }
+      final FootnoteDefinitionNode d = _definitions[i];
+      out
+        ..write(d.index)
+        ..write('. ')
+        ..write(d.toPlainText());
+    }
+    return out.toString();
+  }
 
   @override
   FootnoteSectionNode shiftSpan(int offsetDelta, int lineDelta) {
@@ -3886,6 +3936,129 @@ final class RawHtmlInlineNode extends MarkdownInlineNode {
   int get hashCode => Object.hash(html, span);
 }
 
+bool _hasNonEmptyInlinePlainText(List<MarkdownInlineNode> nodes) {
+  final int len = nodes.length;
+  for (int i = 0; i < len; i++) {
+    final MarkdownInlineNode node = nodes[i];
+    switch (node) {
+      case TextNode():
+        if (node.text.isNotEmpty) {
+          return true;
+        }
+      case SoftBreakNode():
+      case HardBreakNode():
+      case InlineBreakNode():
+      case FootnoteRefNode():
+        return true;
+      case CodeSpanNode():
+        if (node.literal.isNotEmpty) {
+          return true;
+        }
+      case ImageNode():
+        if (node.alt.isNotEmpty) {
+          return true;
+        }
+      case MathInlineNode():
+        if (node.latex.isNotEmpty) {
+          return true;
+        }
+      case PictureInlineNode():
+        if (node.alt.isNotEmpty) {
+          return true;
+        }
+      case EmphasisNode():
+        if (_hasNonEmptyInlinePlainText(node._children)) {
+          return true;
+        }
+      case StrongNode():
+        if (_hasNonEmptyInlinePlainText(node._children)) {
+          return true;
+        }
+      case StrikethroughNode():
+        if (_hasNonEmptyInlinePlainText(node._children)) {
+          return true;
+        }
+      case HighlightNode():
+        if (_hasNonEmptyInlinePlainText(node._children)) {
+          return true;
+        }
+      case SubscriptNode():
+        if (_hasNonEmptyInlinePlainText(node._children)) {
+          return true;
+        }
+      case SuperscriptNode():
+        if (_hasNonEmptyInlinePlainText(node._children)) {
+          return true;
+        }
+      case LinkNode():
+        if (_hasNonEmptyInlinePlainText(node._children)) {
+          return true;
+        }
+      case KbdInlineNode():
+        if (_hasNonEmptyInlinePlainText(node._children)) {
+          return true;
+        }
+      case AbbrInlineNode():
+        if (_hasNonEmptyInlinePlainText(node._children)) {
+          return true;
+        }
+      case AnchorInlineNode():
+      case RawHtmlInlineNode():
+        break;
+    }
+  }
+  return false;
+}
+
+void _writeInlinesPlainText(StringBuffer out, List<MarkdownInlineNode> nodes) {
+  final int len = nodes.length;
+  for (int i = 0; i < len; i++) {
+    final MarkdownInlineNode node = nodes[i];
+    switch (node) {
+      case TextNode():
+        out.write(node.text);
+      case SoftBreakNode():
+      case HardBreakNode():
+      case InlineBreakNode():
+        out.write('\n');
+      case CodeSpanNode():
+        out.write(node.literal);
+      case EmphasisNode():
+        _writeInlinesPlainText(out, node._children);
+      case StrongNode():
+        _writeInlinesPlainText(out, node._children);
+      case StrikethroughNode():
+        _writeInlinesPlainText(out, node._children);
+      case HighlightNode():
+        _writeInlinesPlainText(out, node._children);
+      case SubscriptNode():
+        _writeInlinesPlainText(out, node._children);
+      case SuperscriptNode():
+        _writeInlinesPlainText(out, node._children);
+      case LinkNode():
+        _writeInlinesPlainText(out, node._children);
+      case ImageNode():
+        out.write(node.alt);
+      case MathInlineNode():
+        out.write(node.latex);
+      case FootnoteRefNode():
+        out
+          ..write('[')
+          ..write(node.index)
+          ..write(']');
+      case KbdInlineNode():
+        _writeInlinesPlainText(out, node._children);
+      case AbbrInlineNode():
+        _writeInlinesPlainText(out, node._children);
+      case PictureInlineNode():
+        out.write(node.alt);
+      case AnchorInlineNode():
+      case RawHtmlInlineNode():
+        break;
+    }
+  }
+}
+
 String _inlinesToPlainText(List<MarkdownInlineNode> nodes) {
   final int len = nodes.length;
   if (len == 0) {
@@ -3895,11 +4068,198 @@ String _inlinesToPlainText(List<MarkdownInlineNode> nodes) {
     return nodes[0].toPlainText();
   }
   final StringBuffer out = StringBuffer();
-  for (int i = 0; i < len; i++) {
-    out.write(nodes[i].toPlainText());
-  }
+  _writeInlinesPlainText(out, nodes);
   return out.toString();
 }
+
+bool _writeBlockPlainTextIfNonEmpty(
+  StringBuffer out,
+  MarkdownBlockNode block, {
+  required bool hasWritten,
+  required String separator,
+}) {
+  switch (block) {
+    case FrontmatterNode():
+      return false;
+    case ParagraphNode():
+      final List<MarkdownInlineNode> inlines = block._children;
+      if (!_hasNonEmptyInlinePlainText(inlines)) {
+        return false;
+      }
+      if (hasWritten) {
+        out.write(separator);
+      }
+      _writeInlinesPlainText(out, inlines);
+      return true;
+    case HeadingNode():
+      final List<MarkdownInlineNode> inlines = block._children;
+      if (!_hasNonEmptyInlinePlainText(inlines)) {
+        return false;
+      }
+      if (hasWritten) {
+        out.write(separator);
+      }
+      _writeInlinesPlainText(out, inlines);
+      return true;
+    case CodeBlockNode():
+      final String lit = block.literal;
+      final int end = lit.endsWith('\n') ? lit.length - 1 : lit.length;
+      if (end <= 0) {
+        return false;
+      }
+      if (hasWritten) {
+        out.write(separator);
+      }
+      if (end == lit.length) {
+        out.write(lit);
+      } else {
+        out.write(lit.substring(0, end));
+      }
+      return true;
+    case ThematicBreakNode():
+      if (hasWritten) {
+        out.write(separator);
+      }
+      out.write('---');
+      return true;
+    case MathBlockNode():
+      if (block.latex.isEmpty) {
+        return false;
+      }
+      if (hasWritten) {
+        out.write(separator);
+      }
+      out.write(block.latex);
+      return true;
+    case TableNode():
+      final List<TableCellNode> headers = block._headers;
+      final List<List<TableCellNode>> rows = block._rows;
+      final bool nonEmpty =
+          rows.isNotEmpty ||
+          headers.length > 1 ||
+          (headers.length == 1 &&
+              _hasNonEmptyInlinePlainText(headers[0]._children));
+      if (!nonEmpty) {
+        return false;
+      }
+      if (hasWritten) {
+        out.write(separator);
+      }
+      for (int c = 0; c < headers.length; c++) {
+        if (c > 0) {
+          out.write('\t');
+        }
+        _writeInlinesPlainText(out, headers[c]._children);
+      }
+      for (int r = 0; r < rows.length; r++) {
+        out.write('\n');
+        final List<TableCellNode> row = rows[r];
+        for (int c = 0; c < row.length; c++) {
+          if (c > 0) {
+            out.write('\t');
+          }
+          _writeInlinesPlainText(out, row[c]._children);
+        }
+      }
+      return true;
+    case ListNode():
+      final List<ListItemNode> items = block._items;
+      final int itemLen = items.length;
+      if (itemLen == 0) {
+        return false;
+      }
+      if (itemLen == 1) {
+        return _writeBlockListPlainTextIfNonEmpty(
+          out,
+          items[0]._children,
+          hasWritten: hasWritten,
+          outerSeparator: separator,
+        );
+      }
+      if (hasWritten) {
+        out.write(separator);
+      }
+      for (int i = 0; i < itemLen; i++) {
+        if (i > 0) {
+          out.write('\n');
+        }
+        _writeBlockListPlainText(out, items[i]._children);
+      }
+      return true;
+    case BlockQuoteNode():
+      return _writeBlockListPlainTextIfNonEmpty(
+        out,
+        block._children,
+        hasWritten: hasWritten,
+        outerSeparator: separator,
+      );
+    case AlignedBlockNode():
+      return _writeBlockListPlainTextIfNonEmpty(
+        out,
+        block._children,
+        hasWritten: hasWritten,
+        outerSeparator: separator,
+      );
+    case ListItemNode():
+    case AlertNode():
+    case HtmlBlockNode():
+    case DetailsBlockNode():
+    case FigureBlockNode():
+    case DefinitionListNode():
+    case FootnoteDefinitionNode():
+    case FootnoteSectionNode():
+      final String text = block.toPlainText();
+      if (text.isEmpty) {
+        return false;
+      }
+      if (hasWritten) {
+        out.write(separator);
+      }
+      out.write(text);
+      return true;
+  }
+}
+
+void _writeBlockListPlainText(
+  StringBuffer out,
+  List<MarkdownBlockNode> blocks,
+) {
+  bool innerWritten = false;
+  for (int i = 0; i < blocks.length; i++) {
+    if (_writeBlockPlainTextIfNonEmpty(
+      out,
+      blocks[i],
+      hasWritten: innerWritten,
+      separator: '\n\n',
+    )) {
+      innerWritten = true;
+    }
+  }
+}
+
+bool _writeBlockListPlainTextIfNonEmpty(
+  StringBuffer out,
+  List<MarkdownBlockNode> blocks, {
+  required bool hasWritten,
+  required String outerSeparator,
+}) {
+  bool innerWritten = false;
+  for (int i = 0; i < blocks.length; i++) {
+    if (_writeBlockPlainTextIfNonEmpty(
+      out,
+      blocks[i],
+      hasWritten: innerWritten ? true : hasWritten,
+      separator: innerWritten ? '\n\n' : outerSeparator,
+    )) {
+      innerWritten = true;
+    }
+  }
+  return innerWritten;
+}
+
+/// Package-internal single-buffer plain-text serializer for [blocks].
+String blocksToPlainText(List<MarkdownBlockNode> blocks) =>
+    _blocksToPlainText(blocks);
 
 String _blocksToPlainText(List<MarkdownBlockNode> blocks) {
   final int len = blocks.length;
@@ -3909,14 +4269,9 @@ String _blocksToPlainText(List<MarkdownBlockNode> blocks) {
   if (len == 1) {
     return blocks[0].toPlainText();
   }
-  final List<String> parts = <String>[];
-  for (int i = 0; i < len; i++) {
-    final String text = blocks[i].toPlainText();
-    if (text.isNotEmpty) {
-      parts.add(text);
-    }
-  }
-  return parts.join('\n\n');
+  final StringBuffer out = StringBuffer();
+  _writeBlockListPlainText(out, blocks);
+  return out.toString();
 }
 
 List<MarkdownInlineNode> _shiftInlines(
@@ -3926,14 +4281,9 @@ List<MarkdownInlineNode> _shiftInlines(
 ) {
   final int len = nodes.length;
   if (len == 0) {
-    return const <MarkdownInlineNode>[];
+    return emptyFrozenInlineList;
   }
-  if (len == 1) {
-    return _SingletonList<MarkdownInlineNode>(
-      nodes[0].shiftSpan(offsetDelta, lineDelta),
-    );
-  }
-  return List<MarkdownInlineNode>.unmodifiable(
+  return UnmodifiableListView<MarkdownInlineNode>(
     List<MarkdownInlineNode>.generate(
       len,
       (int i) => nodes[i].shiftSpan(offsetDelta, lineDelta),
@@ -3949,14 +4299,9 @@ List<MarkdownBlockNode> _shiftBlocks(
 ) {
   final int len = blocks.length;
   if (len == 0) {
-    return const <MarkdownBlockNode>[];
+    return emptyFrozenBlockList;
   }
-  if (len == 1) {
-    return _SingletonList<MarkdownBlockNode>(
-      blocks[0].shiftSpan(offsetDelta, lineDelta),
-    );
-  }
-  return List<MarkdownBlockNode>.unmodifiable(
+  return UnmodifiableListView<MarkdownBlockNode>(
     List<MarkdownBlockNode>.generate(
       len,
       (int i) => blocks[i].shiftSpan(offsetDelta, lineDelta),
@@ -5598,6 +5943,64 @@ int resolveLineOfBlockPath(List<MarkdownBlockNode> blockPath, double fraction) {
   return 1;
 }
 
+int rawContainerChildOffsetDelta(MarkdownBlockNode n) => switch (n) {
+  BlockQuoteNode() => n._childOffsetDelta,
+  AlertNode() => n._childOffsetDelta,
+  ListNode() => n._childOffsetDelta,
+  ListItemNode() => n._childOffsetDelta,
+  DetailsBlockNode() => n._childOffsetDelta,
+  AlignedBlockNode() => n._childOffsetDelta,
+  FigureBlockNode() => n._childOffsetDelta,
+  DefinitionListNode() => n._childOffsetDelta,
+  FootnoteDefinitionNode() => n._childOffsetDelta,
+  FootnoteSectionNode() => n._childOffsetDelta,
+  _ => 0,
+};
+
+int rawContainerChildLineDelta(MarkdownBlockNode n) => switch (n) {
+  BlockQuoteNode() => n._childLineDelta,
+  AlertNode() => n._childLineDelta,
+  ListNode() => n._childLineDelta,
+  ListItemNode() => n._childLineDelta,
+  DetailsBlockNode() => n._childLineDelta,
+  AlignedBlockNode() => n._childLineDelta,
+  FigureBlockNode() => n._childLineDelta,
+  DefinitionListNode() => n._childLineDelta,
+  FootnoteDefinitionNode() => n._childLineDelta,
+  FootnoteSectionNode() => n._childLineDelta,
+  _ => 0,
+};
+
+/// Typed child-delta accessors for walkers that already know the container
+/// kind, so they read the field without the generic type switch.
+int rawBlockQuoteChildOffsetDelta(BlockQuoteNode n) => n._childOffsetDelta;
+int rawBlockQuoteChildLineDelta(BlockQuoteNode n) => n._childLineDelta;
+int rawAlertChildOffsetDelta(AlertNode n) => n._childOffsetDelta;
+int rawAlertChildLineDelta(AlertNode n) => n._childLineDelta;
+int rawListChildOffsetDelta(ListNode n) => n._childOffsetDelta;
+int rawListChildLineDelta(ListNode n) => n._childLineDelta;
+int rawListItemChildOffsetDelta(ListItemNode n) => n._childOffsetDelta;
+int rawListItemChildLineDelta(ListItemNode n) => n._childLineDelta;
+int rawDetailsChildOffsetDelta(DetailsBlockNode n) => n._childOffsetDelta;
+int rawDetailsChildLineDelta(DetailsBlockNode n) => n._childLineDelta;
+int rawAlignedChildOffsetDelta(AlignedBlockNode n) => n._childOffsetDelta;
+int rawAlignedChildLineDelta(AlignedBlockNode n) => n._childLineDelta;
+int rawFigureChildOffsetDelta(FigureBlockNode n) => n._childOffsetDelta;
+int rawFigureChildLineDelta(FigureBlockNode n) => n._childLineDelta;
+int rawDefinitionListChildOffsetDelta(DefinitionListNode n) =>
+    n._childOffsetDelta;
+int rawDefinitionListChildLineDelta(DefinitionListNode n) => n._childLineDelta;
+int rawFootnoteDefChildOffsetDelta(FootnoteDefinitionNode n) =>
+    n._childOffsetDelta;
+int rawFootnoteDefChildLineDelta(FootnoteDefinitionNode n) => n._childLineDelta;
+int rawFootnoteSectionChildOffsetDelta(FootnoteSectionNode n) =>
+    n._childOffsetDelta;
+int rawFootnoteSectionChildLineDelta(FootnoteSectionNode n) =>
+    n._childLineDelta;
+
+int rawDefinitionGroupOffsetDelta(DefinitionGroup g) => g._childOffsetDelta;
+int rawDefinitionGroupLineDelta(DefinitionGroup g) => g._childLineDelta;
+
 SourceSpan createUncheckedSpan({
   required int startOffset,
   required int endOffset,
@@ -5988,6 +6391,36 @@ bool blockContentEquals(MarkdownBlockNode a, MarkdownBlockNode b) {
   return _blockFieldsContentEqual(a, b, _blocksContentEqual);
 }
 
+/// Package-internal structural content comparison for one-to-one block checks
+/// that avoids evaluating or caching [MarkdownBlockNode.contentHash].
+bool blockContentEqualsNoHash(MarkdownBlockNode a, MarkdownBlockNode b) {
+  if (identical(a, b) || identical(a.contentIdentity, b.contentIdentity)) {
+    return true;
+  }
+  if (a.runtimeType != b.runtimeType) {
+    return false;
+  }
+  return _blockFieldsContentEqual(a, b, _blocksContentEqualNoHash);
+}
+
+bool _blocksContentEqualNoHash(
+  List<MarkdownBlockNode> a,
+  List<MarkdownBlockNode> b,
+) {
+  if (identical(a, b)) {
+    return true;
+  }
+  if (a.length != b.length) {
+    return false;
+  }
+  for (int i = 0; i < a.length; i++) {
+    if (!blockContentEqualsNoHash(a[i], b[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /// Verifies structural content equality of [a] and [b] across all fields and
 /// descendants without short-circuiting on [MarkdownBlockNode.contentIdentity]
 /// or cached [MarkdownBlockNode.contentHash] entries.
@@ -6091,6 +6524,24 @@ bool _blockFieldsContentEqual(
   }
 }
 
+List<List<TableCellNode>> _toUniformFrozenTableRows(
+  List<List<TableCellNode>> rows,
+) {
+  if (rows.isEmpty) {
+    return emptyFrozenTableRowList;
+  }
+  if (rows is UnmodifiableListView<List<TableCellNode>>) {
+    return rows;
+  }
+  return UnmodifiableListView<List<TableCellNode>>(
+    List<List<TableCellNode>>.generate(
+      rows.length,
+      (int i) => _toUniformFrozenList(rows[i], emptyFrozenTableCellList),
+      growable: false,
+    ),
+  );
+}
+
 List<MarkdownBlockNode> _rebindMatchedBlockList(
   List<MarkdownBlockNode> prevList,
   List<MarkdownBlockNode> nextList,
@@ -6104,7 +6555,9 @@ List<MarkdownBlockNode> _rebindMatchedBlockList(
       out[i] = rebound;
     }
   }
-  return out == null ? prevList : freezeFreshList(out);
+  return out == null
+      ? _toUniformFrozenList(prevList, emptyFrozenBlockList)
+      : _toUniformFrozenList(out, emptyFrozenBlockList);
 }
 
 /// Package-internal helper transferring [prev]'s `blockId` and
@@ -6145,7 +6598,7 @@ MarkdownBlockNode rebindMatchedBlock(
           slug: next._slug,
           lazySlug: next._lazySlug,
           explicitId: next.explicitId,
-          children: freezeList(next._children),
+          children: _toUniformFrozenList(next._children, emptyFrozenInlineList),
           isSetext: next.isSetext,
           span: next.span,
           contentIdentity: prev.contentIdentity,
@@ -6176,7 +6629,7 @@ MarkdownBlockNode rebindMatchedBlock(
       if (next._childOffsetDelta == 0 && next._childLineDelta == 0) {
         return ParagraphNode._frozen(
           blockId: prev.blockId,
-          children: freezeList(next._children),
+          children: _toUniformFrozenList(next._children, emptyFrozenInlineList),
           span: next.span,
           contentIdentity: prev.contentIdentity,
         );
@@ -6256,9 +6709,10 @@ MarkdownBlockNode rebindMatchedBlock(
       if (reboundItems == null && prev.span == next.span) {
         return prev;
       }
-      final List<ListItemNode> finalItems = reboundItems == null
-          ? prevItems
-          : freezeFreshList(reboundItems);
+      final List<ListItemNode> finalItems = _toUniformFrozenList(
+        reboundItems ?? prevItems,
+        _emptyFrozenListItems,
+      );
       return ListNode._frozen(
         blockId: prev.blockId,
         ordered: next.ordered,
@@ -6298,9 +6752,15 @@ MarkdownBlockNode rebindMatchedBlock(
       if (next._childOffsetDelta == 0 && next._childLineDelta == 0) {
         return TableNode._frozen(
           blockId: prev.blockId,
-          alignments: freezeList(next._alignments),
-          headers: freezeList(next._headers),
-          rows: next.rows,
+          alignments: _toUniformFrozenList(
+            next._alignments,
+            _emptyFrozenTableAlignments,
+          ),
+          headers: _toUniformFrozenList(
+            next._headers,
+            emptyFrozenTableCellList,
+          ),
+          rows: _toUniformFrozenTableRows(next._rows),
           span: next.span,
           contentIdentity: prev.contentIdentity,
         );
@@ -6353,7 +6813,10 @@ MarkdownBlockNode rebindMatchedBlock(
       return DetailsBlockNode._frozen(
         blockId: prev.blockId,
         summary: next.summary,
-        summaryInlines: nextSummary,
+        summaryInlines: _toUniformFrozenList(
+          nextSummary,
+          emptyFrozenInlineList,
+        ),
         initiallyOpen: next.initiallyOpen,
         children: rebound,
         span: next.span,
@@ -6393,7 +6856,10 @@ MarkdownBlockNode rebindMatchedBlock(
         blockId: prev.blockId,
         children: rebound,
         caption: next.caption,
-        captionInlines: nextCaption,
+        captionInlines: _toUniformFrozenList(
+          nextCaption,
+          emptyFrozenInlineList,
+        ),
         span: next.span,
         contentIdentity: prev.contentIdentity,
       );
@@ -6434,11 +6900,12 @@ MarkdownBlockNode rebindMatchedBlock(
             pg.span != ng.span ||
             !_listEquals(pg.term, nTerm)) {
           reboundGroups ??= List<DefinitionGroup>.of(prevGroups);
-          final List<List<MarkdownBlockNode>> finalDefs = reboundDefs == null
-              ? pDefs
-              : freezeFreshList(reboundDefs);
+          final List<List<MarkdownBlockNode>> finalDefs = _toUniformFrozenList(
+            reboundDefs ?? pDefs,
+            _emptyFrozenDefBodies,
+          );
           reboundGroups[gi] = DefinitionGroup._frozen(
-            term: nTerm,
+            term: _toUniformFrozenList(nTerm, emptyFrozenInlineList),
             definitions: finalDefs,
             span: ng.span,
           );
@@ -6447,9 +6914,10 @@ MarkdownBlockNode rebindMatchedBlock(
       if (reboundGroups == null && prev.span == next.span) {
         return prev;
       }
-      final List<DefinitionGroup> finalGroups = reboundGroups == null
-          ? prevGroups
-          : freezeFreshList(reboundGroups);
+      final List<DefinitionGroup> finalGroups = _toUniformFrozenList(
+        reboundGroups ?? prevGroups,
+        _emptyFrozenDefGroups,
+      );
       return DefinitionListNode._frozen(
         blockId: prev.blockId,
         groups: finalGroups,
@@ -6492,9 +6960,10 @@ MarkdownBlockNode rebindMatchedBlock(
       if (reboundDefs == null && prev.span == next.span) {
         return prev;
       }
-      final List<FootnoteDefinitionNode> finalDefs = reboundDefs == null
-          ? prevDefs
-          : freezeFreshList(reboundDefs);
+      final List<FootnoteDefinitionNode> finalDefs = _toUniformFrozenList(
+        reboundDefs ?? prevDefs,
+        _emptyFrozenFootnoteDefs,
+      );
       return FootnoteSectionNode._frozen(
         blockId: prev.blockId,
         definitions: finalDefs,
@@ -6520,7 +6989,9 @@ List<MarkdownBlockNode> _rebindBlockListIds(
       out[i] = rebound;
     }
   }
-  return out == null ? list : freezeFreshList(out);
+  return out == null
+      ? _toUniformFrozenList(list, emptyFrozenBlockList)
+      : _toUniformFrozenList(out, emptyFrozenBlockList);
 }
 
 /// Package-internal helper ensuring [node] and its nested block children have
@@ -6555,7 +7026,7 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
           slug: node._slug,
           lazySlug: node._lazySlug,
           explicitId: node.explicitId,
-          children: freezeList(node._children),
+          children: _toUniformFrozenList(node._children, emptyFrozenInlineList),
           isSetext: node.isSetext,
           span: node.span,
           contentIdentity: node.contentIdentity,
@@ -6582,7 +7053,7 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
       if (node._childOffsetDelta == 0 && node._childLineDelta == 0) {
         return ParagraphNode._frozen(
           blockId: assignedId,
-          children: freezeList(node._children),
+          children: _toUniformFrozenList(node._children, emptyFrozenInlineList),
           span: node.span,
           contentIdentity: node.contentIdentity,
         );
@@ -6659,9 +7130,10 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
       if (assignedId == node.blockId && reboundItems == null) {
         return node;
       }
-      final List<ListItemNode> finalItems = reboundItems == null
-          ? items
-          : freezeFreshList(reboundItems);
+      final List<ListItemNode> finalItems = _toUniformFrozenList(
+        reboundItems ?? items,
+        _emptyFrozenListItems,
+      );
       return ListNode._frozen(
         blockId: assignedId,
         ordered: node.ordered,
@@ -6695,9 +7167,15 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
       if (node._childOffsetDelta == 0 && node._childLineDelta == 0) {
         return TableNode._frozen(
           blockId: assignedId,
-          alignments: freezeList(node._alignments),
-          headers: freezeList(node._headers),
-          rows: node.rows,
+          alignments: _toUniformFrozenList(
+            node._alignments,
+            _emptyFrozenTableAlignments,
+          ),
+          headers: _toUniformFrozenList(
+            node._headers,
+            emptyFrozenTableCellList,
+          ),
+          rows: _toUniformFrozenTableRows(node._rows),
           span: node.span,
           contentIdentity: node.contentIdentity,
         );
@@ -6744,7 +7222,10 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
       return DetailsBlockNode._frozen(
         blockId: assignedId,
         summary: node.summary,
-        summaryInlines: node.summaryInlines,
+        summaryInlines: _toUniformFrozenList(
+          node.summaryInlines,
+          emptyFrozenInlineList,
+        ),
         initiallyOpen: node.initiallyOpen,
         children: rebound,
         span: node.span,
@@ -6779,7 +7260,10 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
         blockId: assignedId,
         children: rebound,
         caption: node.caption,
-        captionInlines: node.captionInlines,
+        captionInlines: _toUniformFrozenList(
+          node.captionInlines,
+          emptyFrozenInlineList,
+        ),
         span: node.span,
         contentIdentity: node.contentIdentity,
       );
@@ -6813,8 +7297,11 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
         if (reboundDefs != null) {
           reboundGroups ??= List<DefinitionGroup>.of(groups);
           reboundGroups[gi] = DefinitionGroup._frozen(
-            term: g.term,
-            definitions: freezeFreshList(reboundDefs),
+            term: _toUniformFrozenList(g.term, emptyFrozenInlineList),
+            definitions: _toUniformFrozenList(
+              reboundDefs,
+              _emptyFrozenDefBodies,
+            ),
             span: g.span,
           );
         }
@@ -6822,9 +7309,10 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
       if (assignedId == node.blockId && reboundGroups == null) {
         return node;
       }
-      final List<DefinitionGroup> finalGroups = reboundGroups == null
-          ? groups
-          : freezeFreshList(reboundGroups);
+      final List<DefinitionGroup> finalGroups = _toUniformFrozenList(
+        reboundGroups ?? groups,
+        _emptyFrozenDefGroups,
+      );
       return DefinitionListNode._frozen(
         blockId: assignedId,
         groups: finalGroups,
@@ -6864,9 +7352,10 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
       if (assignedId == node.blockId && reboundDefs == null) {
         return node;
       }
-      final List<FootnoteDefinitionNode> finalDefs = reboundDefs == null
-          ? defs
-          : freezeFreshList(reboundDefs);
+      final List<FootnoteDefinitionNode> finalDefs = _toUniformFrozenList(
+        reboundDefs ?? defs,
+        _emptyFrozenFootnoteDefs,
+      );
       return FootnoteSectionNode._frozen(
         blockId: assignedId,
         definitions: finalDefs,

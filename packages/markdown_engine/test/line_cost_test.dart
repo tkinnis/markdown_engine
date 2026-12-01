@@ -285,9 +285,13 @@ void main() {
 
   group('static checks', () {
     test(
-      'rendered_text.dart and ast.dart import neither parser, so no query path parses',
+      'rendered_text.dart, ast.dart and resumable_boundaries.dart import neither parser, and document.dart imports no block parser, so no query path parses',
       () {
-        for (final String name in <String>['rendered_text.dart', 'ast.dart']) {
+        for (final String name in <String>[
+          'rendered_text.dart',
+          'ast.dart',
+          'resumable_boundaries.dart',
+        ]) {
           final String src = _libSource(name);
           expect(
             src,

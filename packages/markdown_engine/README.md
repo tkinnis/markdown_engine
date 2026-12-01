@@ -63,9 +63,9 @@ The pure-Dart engine parses Markdown source through two synchronous phases into 
 
 ## Incremental Editing & Streaming
 
-### Incremental Block Reuse (`IncrementalMarkdownParser` & `reconcileBlockIds`)
+### Incremental Routing & Block Reuse (`IncrementalMarkdownParser`, `MarkdownTextEdit` & `reconcileBlockIds`)
 
-In live editors, `IncrementalMarkdownParser` isolates edited lines in constant time using optional edit offsets, reuses unchanged prefix and suffix blocks with preserved `blockId` and `contentIdentity` values, and shifts trailing `SourceSpan` positions lazily. When a full reparse runs (for example on a background isolate), `reconcileBlockIds(previous, next)` matches top-level blocks, `ListItemNode`s, item children, and footnotes in linear time by prefix, suffix, and memoized `contentHash` so unchanged blocks keep their `blockId` and `contentIdentity` while unmatched blocks receive fresh collision-free IDs:
+In live editors, `IncrementalMarkdownParser.plan(previous, newSource, {edit})` estimates in `O(log B)` from block-parser-recorded resumable boundaries whether an edit lies within a bounded window (`MarkdownReparsePlan.incremental`) or warrants an isolate full parse (`MarkdownReparsePlan.full`) without running block or inline parsing. `parseIncremental` produces an exact full-parity `MarkdownDocument` for every `plan` answer: it resumes at the last recorded idle boundary at or before the edit, reparses forward until an idle boundary in the updated parse converges with a shifted boundary of the prior document, resolves prose edits against existing link reference definitions and abbreviations, splices unchanged prefix and suffix blocks with preserved `blockId` and `contentIdentity` tokens, updates `outline`, heading `slug`s, and `remoteImageAddresses` incrementally while keeping unresolved lazy metadata deferred, and reconciles `ListNode` items and footnote or definition-edit full-parse fallbacks through `reconcileBlockIds(previous, next)`:
 
 ```dart
 import 'package:markdown_engine/markdown_engine.dart';
@@ -78,12 +78,20 @@ void editInPlace() {
   final IncrementalParseResult v1 = parser.parseIncremental(
     '# Guide\n\nParagraph one.\n\nParagraph two.\n',
   );
+  const String nextSource = '# Guide\n\nParagraph one (updated).\n\nParagraph two.\n';
+  const MarkdownTextEdit edit = MarkdownTextEdit(
+    startOffset: 9,
+    oldEndOffset: 23,
+    newEndOffset: 33,
+  );
+  assert(
+    parser.plan(v1.document, nextSource, edit: edit) ==
+        MarkdownReparsePlan.incremental,
+  );
   final IncrementalParseResult v2 = parser.parseIncremental(
-    '# Guide\n\nParagraph one (updated).\n\nParagraph two.\n',
+    nextSource,
     previousResult: v1,
-    editStartOffset: 9,
-    editOldEndOffset: 23,
-    editNewEndOffset: 33,
+    edit: edit,
   );
 
   assert(v2.reusedBlockCount == 2);
@@ -165,7 +173,8 @@ const MarkdownOptions hardenedOptions = MarkdownOptions.gfm(
 | `MarkdownDocument` | Immutable parsed output exposing `blocks`, lazy document metadata (frontmatter, outline, footnotes, links, abbreviations, remote images), HTML/plain-text/JSON exporters, `renderedTextOf(block)`, lazy CRLF `sourceOffsetOf`/`normalizedOffsetOf` mappings, and `blockPathAtLine`/`lineOf` lookups. |
 | `MarkdownTextStyle` / `MarkdownRenderedText` / `MarkdownRenderedSpan` | Selects `.source` vs GitHub-style `.rendered` plain text and maps rendered UTF-16 character slices to the leaf `MarkdownInlineNode`s that produced them. |
 | `HtmlRenderer` | Renders `List<MarkdownBlockNode>` to CommonMark/GFM HTML while enforcing sanitization and output budgets. |
-| `IncrementalMarkdownParser` | Reuses unchanged prefix and suffix AST blocks across live edits with preserved `blockId` and `contentIdentity` tokens and `IncrementalParseResult` reuse metrics. |
+| `IncrementalMarkdownParser` | Classifies edits via zero-parse `plan(...) -> MarkdownReparsePlan` and reuses unchanged prefix/suffix AST blocks, reference definitions, and metadata via `parseIncremental(..., {edit})`. |
+| `MarkdownTextEdit` / `MarkdownReparsePlan` | Half-open UTF-16 edit descriptor (`startOffset`, `oldEndOffset`, `newEndOffset`) and routing enum (`incremental`, `full`) for `IncrementalMarkdownParser`. |
 | `reconcileBlockIds` | Reconciles `previous` and `next` `MarkdownDocument`s across full reparses by prefix, suffix, and `contentHash` for top-level blocks and `ListItemNode`s. |
 | `StreamingMarkdownController` | Accumulates streamed chunks with frozen `settledBlocks`, `settledPrefixBlockCount` alignment, push listeners, `replaceText()`, and full-parity `finish()`. |
 | `MarkdownBlockNode` / `MarkdownInlineNode` | Sealed Dart 3 AST hierarchies (18 block subtypes and 20 inline subtypes) with `SourceSpan`, `blockId`, `contentIdentity`, `contentHash`, `toPlainText()`, and `shiftSpan()`. |

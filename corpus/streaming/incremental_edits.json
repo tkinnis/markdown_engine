@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "description": "Incremental text-edit sequences exercising block reuse, fence closure, and paragraph splitting.",
+  "description": "Incremental text-edit sequences exercising top, middle, and end inserts, deletes, and replacements across paragraphs, setext headings, frontmatter, definitions, empty documents, display math, lists, fences, tables, HTML blocks and containers, and CRLF.",
   "sequences": [
     {
       "id": "edit_paragraph_and_split",
@@ -30,6 +30,285 @@
         }
       ],
       "expectedFinalBlocks": 2
+    },
+    {
+      "id": "top_middle_end_headings_and_images",
+      "initialSource": "# Guide\n\nMiddle paragraph ![one](https://example.com/1.png).\n\n## Guide\n\nEnd paragraph.\n",
+      "edits": [
+        {
+          "startOffset": 0,
+          "deleteLength": 0,
+          "insertText": "# Guide\n\n![top](https://example.com/top.png)\n\n"
+        },
+        {
+          "startOffset": 99,
+          "deleteLength": 1,
+          "insertText": "2"
+        },
+        {
+          "startOffset": 116,
+          "deleteLength": 16,
+          "insertText": ""
+        },
+        {
+          "startOffset": 117,
+          "deleteLength": 0,
+          "insertText": "\nTail paragraph.\n"
+        }
+      ],
+      "expectedFinalBlocks": 6
+    },
+    {
+      "id": "footnotes_incremental_renumber_and_def_edit",
+      "initialSource": "# Notes\n\nLead paragraph.\n\nSecond paragraph[^a].\n\n[^a]: Alpha note.\n[^b]: Beta ![fn](https://example.com/fn.png).\n",
+      "edits": [
+        {
+          "startOffset": 9,
+          "deleteLength": 4,
+          "insertText": "Intro"
+        },
+        {
+          "startOffset": 24,
+          "deleteLength": 0,
+          "insertText": "[^b]"
+        },
+        {
+          "startOffset": 24,
+          "deleteLength": 4,
+          "insertText": "[^a]"
+        },
+        {
+          "startOffset": 60,
+          "deleteLength": 5,
+          "insertText": "Updated alpha"
+        }
+      ],
+      "expectedFinalBlocks": 4
+    },
+    {
+      "id": "lists_insert_replace_delete_and_merge",
+      "initialSource": "# Tasks\n\n- [ ] Alpha\n- [x] Beta\n\nBridge.\n\n- Gamma\n\nFooter.\n",
+      "edits": [
+        {
+          "startOffset": 12,
+          "deleteLength": 8,
+          "insertText": "x] Alpha done"
+        },
+        {
+          "startOffset": 26,
+          "deleteLength": 0,
+          "insertText": "- [ ] Middle\n"
+        },
+        {
+          "startOffset": 51,
+          "deleteLength": 9,
+          "insertText": ""
+        }
+      ],
+      "expectedFinalBlocks": 3
+    },
+    {
+      "id": "fences_inside_unclosed_and_reclosed",
+      "initialSource": "# Code\n\n```dart\nint x = 1;\n```\n\nAfter fence.\n",
+      "edits": [
+        {
+          "startOffset": 24,
+          "deleteLength": 1,
+          "insertText": "42\nint y = 2"
+        },
+        {
+          "startOffset": 38,
+          "deleteLength": 4,
+          "insertText": ""
+        },
+        {
+          "startOffset": 38,
+          "deleteLength": 0,
+          "insertText": "```\n"
+        }
+      ],
+      "expectedFinalBlocks": 3
+    },
+    {
+      "id": "tables_and_html_blocks_edits",
+      "initialSource": "# Data\n\n| Key | Val |\n| :-- | --: |\n| a | 1 |\n\n<div>\n  hello\n</div>\n\n<!-- note -->\n\nTail.\n",
+      "edits": [
+        {
+          "startOffset": 46,
+          "deleteLength": 0,
+          "insertText": "| b | 2 |\n"
+        },
+        {
+          "startOffset": 65,
+          "deleteLength": 5,
+          "insertText": "world"
+        },
+        {
+          "startOffset": 89,
+          "deleteLength": 3,
+          "insertText": ""
+        },
+        {
+          "startOffset": 89,
+          "deleteLength": 0,
+          "insertText": "-->"
+        }
+      ],
+      "expectedFinalBlocks": 5
+    },
+    {
+      "id": "crlf_edits_across_constructs",
+      "initialSource": "# Doc\r\n\r\nBody[^1] ![i](https://example.com/a.png).\r\n\r\n```sh\r\necho 1\r\n```\r\n\r\n[^1]: Note.\r\n",
+      "edits": [
+        {
+          "startOffset": 43,
+          "deleteLength": 1,
+          "insertText": "b"
+        },
+        {
+          "startOffset": 66,
+          "deleteLength": 1,
+          "insertText": "2\r\necho 3"
+        },
+        {
+          "startOffset": 9,
+          "deleteLength": 0,
+          "insertText": "## Sub\r\n\r\n"
+        },
+        {
+          "startOffset": 107,
+          "deleteLength": 0,
+          "insertText": "\r\nEnd CRLF.\r\n"
+        }
+      ],
+      "expectedFinalBlocks": 6
+    },
+    {
+      "id": "display_math_unclose_and_reclose",
+      "initialSource": "# Math\n\n$$\na + b\n$$\n\n## Trailing\n\nEnd.\n",
+      "edits": [
+        {
+          "startOffset": 16,
+          "deleteLength": 3,
+          "insertText": ""
+        },
+        {
+          "startOffset": 16,
+          "deleteLength": 0,
+          "insertText": "\n$$"
+        },
+        {
+          "startOffset": 11,
+          "deleteLength": 5,
+          "insertText": "x^2 + y^2"
+        }
+      ],
+      "expectedFinalBlocks": 4
+    },
+    {
+      "id": "setext_and_frontmatter_transitions",
+      "initialSource": "Section Title\n\nBody text.\n\nOutro\n",
+      "edits": [
+        {
+          "startOffset": 13,
+          "deleteLength": 0,
+          "insertText": "\n==="
+        },
+        {
+          "startOffset": 0,
+          "deleteLength": 0,
+          "insertText": "---\ntitle: Guide\n---\n\n"
+        },
+        {
+          "startOffset": 59,
+          "deleteLength": 0,
+          "insertText": "---\n"
+        }
+      ],
+      "expectedFinalBlocks": 5
+    },
+    {
+      "id": "link_and_abbreviation_definitions",
+      "initialSource": "# Spec\n\nRead [docs] about AST.\n\n[docs]: https://example.com/v1\n",
+      "edits": [
+        {
+          "startOffset": 60,
+          "deleteLength": 2,
+          "insertText": "v2"
+        },
+        {
+          "startOffset": 63,
+          "deleteLength": 0,
+          "insertText": "\n*[AST]: Abstract Syntax Tree\n"
+        },
+        {
+          "startOffset": 8,
+          "deleteLength": 4,
+          "insertText": "Check"
+        }
+      ],
+      "expectedFinalBlocks": 3
+    },
+    {
+      "id": "empty_document_wipe_and_rebuild",
+      "initialSource": "# Temp\n\nShort note.\n",
+      "edits": [
+        {
+          "startOffset": 0,
+          "deleteLength": 20,
+          "insertText": ""
+        },
+        {
+          "startOffset": 0,
+          "deleteLength": 0,
+          "insertText": "\n  \n"
+        },
+        {
+          "startOffset": 0,
+          "deleteLength": 4,
+          "insertText": "# Fresh\n\nRebuilt body.\n"
+        }
+      ],
+      "expectedFinalBlocks": 2
+    },
+    {
+      "id": "html_containers_details_figure_aligned",
+      "initialSource": "<details>\n<summary>One</summary>\n\nBody 1\n</details>\n\n<figure>\n\n![pic](https://example.com/p.png)\n\n<figcaption>Cap</figcaption>\n</figure>\n\n<div align=\"center\">\n\nCentered.\n\n</div>\n",
+      "edits": [
+        {
+          "startOffset": 34,
+          "deleteLength": 6,
+          "insertText": "<div>Body 1</div>"
+        },
+        {
+          "startOffset": 52,
+          "deleteLength": 0,
+          "insertText": "\n"
+        },
+        {
+          "startOffset": 122,
+          "deleteLength": 3,
+          "insertText": "Diagram"
+        }
+      ],
+      "expectedFinalBlocks": 9
+    },
+    {
+      "id": "paragraph_list_merge_and_indented_absorption",
+      "initialSource": "# Section\n\nIntro paragraph.\n\n- Second\n\nBridge.\n\n    indented line\n",
+      "edits": [
+        {
+          "startOffset": 27,
+          "deleteLength": 0,
+          "insertText": "\n- First"
+        },
+        {
+          "startOffset": 47,
+          "deleteLength": 7,
+          "insertText": "Term\n: Definition"
+        }
+      ],
+      "expectedFinalBlocks": 5
     }
   ]
 }

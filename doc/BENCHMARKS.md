@@ -206,6 +206,8 @@ Since that baseline, `usePersistentMermaidIsolate = true` keeps one pre-warmed p
 | `incremental_vs_full_speedup` | **87.20x** standalone CI (87.38x canonical interleaved) | >= 2.00x | **PASS** |
 | `streaming_settled_blocks` | **14 / 15** frozen before `finish()` | >= 1 block | **PASS** (`finalBlockCount: 15`) |
 
+`tool/benchmark_suite.dart` also registers stable incremental regression IDs for `incremental_plan_routing` (`<= 5.000 ms`), `incremental_top_paragraph_edit` (`<= 25.000 ms`), `incremental_footnote_doc_edit` (`<= 25.000 ms`), and `incremental_metadata_edit` (`<= 25.000 ms`), refreshed on an idle reference host via `--update-baseline` and `--update-docs`.
+
 ## Release Regression Gate Against Published 0.2.1 (`tool/release_compare.dart`)
 
 `dart run tool/release_compare.dart` enforces head-to-head non-regression against the published `v0.2.1` release on the same host, complementing the relative baseline checks in `tool/benchmark_suite.dart`. `tool/release_compare/README.md` holds the full protocol; in short:

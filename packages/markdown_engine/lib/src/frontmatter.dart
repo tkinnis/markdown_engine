@@ -19,6 +19,39 @@ final class ParsedFrontmatter {
   final int bodyStartLine;
 }
 
+/// Returns whether normalized [source] begins with a valid YAML (`---`) or
+/// TOML (`+++`) frontmatter opening fence line followed by a newline.
+bool hasFrontmatterOpenerLine(String source) {
+  if (source.length < 4) {
+    return false;
+  }
+  final int c0 = source.codeUnitAt(0);
+  if (c0 != 0x2D && c0 != 0x2B) {
+    return false;
+  }
+  if (source.codeUnitAt(1) != c0 || source.codeUnitAt(2) != c0) {
+    return false;
+  }
+  final int c3 = source.codeUnitAt(3);
+  if (c3 == 0x0A) {
+    return true;
+  }
+  if (c3 < 0x80 && c3 != 0x20 && c3 != 0x09 && !(c3 >= 0x0B && c3 <= 0x0D)) {
+    return false;
+  }
+  final int firstNl = source.indexOf('\n', 3);
+  if (firstNl == -1) {
+    return false;
+  }
+  for (int i = 3; i < firstNl; i++) {
+    final int cu = source.codeUnitAt(i);
+    if (cu != 0x20 && cu != 0x09) {
+      return source.substring(3, firstNl).trimRight().isEmpty;
+    }
+  }
+  return true;
+}
+
 /// Attempts to parse leading YAML (`---`) or TOML (`+++`) frontmatter at the
 /// very beginning of normalized [source].
 ParsedFrontmatter? tryParseFrontmatter(String source) {

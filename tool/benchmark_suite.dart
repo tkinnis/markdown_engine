@@ -20,8 +20,11 @@ const Map<String, double> _sanityCeilingsUs = <String, double>{
   'large_doc_5000_lines_parse': 200000.0, // 200.0 ms for ~5,000-line parse
   'k56_5000_lines_parse': 250000.0, // 250.0 ms for K56 ~5,000-line parse
   'guide_550kb_parse': 600000.0, // 600.0 ms for ~550 KB guide parse
+  'incremental_plan_routing': 5000.0, // 5.0 ms zero-parse plan()
   'incremental_single_paragraph_edit': 25000.0, // 25.0 ms incremental edit
   'incremental_top_paragraph_edit': 25000.0, // 25.0 ms top edit & suffix shift
+  'incremental_footnote_doc_edit': 25000.0, // 25.0 ms footnote incremental edit
+  'incremental_metadata_edit': 25000.0, // 25.0 ms metadata incremental edit
   'suffix_identity_after_edit': 35000.0, // 35.0 ms top-of-doc edit on K56
   'streaming_llm_50_chunks_per_chunk': 5000.0, // 5.0 ms average per chunk
 };
@@ -624,7 +627,19 @@ List<BenchmarkWorkload> _buildSuiteWorkloads({
       buildFixture: () =>
           _prepareGuide550KbWorkload(extendedEngine, guideOptions),
     ),
-    // 7. Incremental single-paragraph edit in the 5,000-line document.
+    // 7. Zero-parse plan() routing check on the 5,000-line document.
+    BenchmarkWorkload(
+      id: 'incremental_plan_routing',
+      label: 'Incremental plan() routing',
+      warmupSamples: tiny ? _tinyWarmupSamples : 5,
+      samples: tiny ? _tinyMeasuredSamples : 25,
+      batchIterations: tiny ? 1 : 400,
+      buildFixture: () => _prepareIncrementalPlanWorkload(
+        engine: engine,
+        incrementalParser: incrementalParser,
+      ),
+    ),
+    // 8. Incremental single-paragraph edit in the 5,000-line document.
     BenchmarkWorkload(
       id: 'incremental_single_paragraph_edit',
       label: 'Incremental 1-paragraph edit',
@@ -637,7 +652,7 @@ List<BenchmarkWorkload> _buildSuiteWorkloads({
         onStats: onIncrementalStats,
       ),
     ),
-    // 8. Incremental edit-at-top in the 5,000-line document (suffix shift + identity carry-over).
+    // 9. Incremental edit-at-top in the 5,000-line document (suffix shift + identity carry-over).
     BenchmarkWorkload(
       id: 'incremental_top_paragraph_edit',
       label: 'Incremental top-of-doc edit',
@@ -649,7 +664,33 @@ List<BenchmarkWorkload> _buildSuiteWorkloads({
         incrementalParser: incrementalParser,
       ),
     ),
-    // 9. Suffix identity after a top-of-document 1-character edit on K56.
+    // 10. Incremental edit in a 5,000-line document with footnotes (full
+    // reparse with block IDs carried over).
+    BenchmarkWorkload(
+      id: 'incremental_footnote_doc_edit',
+      label: 'Incremental footnote doc edit',
+      warmupSamples: tiny ? _tinyWarmupSamples : 4,
+      samples: tiny ? _tinyMeasuredSamples : 25,
+      batchIterations: tiny ? 1 : 25,
+      buildFixture: () => _prepareIncrementalFootnoteWorkload(
+        engine: engine,
+        incrementalParser: incrementalParser,
+      ),
+    ),
+    // 11. Incremental heading and remote-image metadata maintenance in a
+    // 5,000-line document.
+    BenchmarkWorkload(
+      id: 'incremental_metadata_edit',
+      label: 'Incremental metadata edit',
+      warmupSamples: tiny ? _tinyWarmupSamples : 4,
+      samples: tiny ? _tinyMeasuredSamples : 25,
+      batchIterations: tiny ? 1 : 25,
+      buildFixture: () => _prepareIncrementalMetadataWorkload(
+        engine: engine,
+        incrementalParser: incrementalParser,
+      ),
+    ),
+    // 12. Suffix identity after a top-of-document 1-character edit on K56.
     BenchmarkWorkload(
       id: 'suffix_identity_after_edit',
       label: 'Suffix identity edit (K56)',
@@ -662,7 +703,7 @@ List<BenchmarkWorkload> _buildSuiteWorkloads({
         onTelemetry: onSuffixTelemetry,
       ),
     ),
-    // 10. Streaming LLM chunked append over 50 chunks (per-chunk tail latency).
+    // 13. Streaming LLM chunked append over 50 chunks (per-chunk tail latency).
     BenchmarkWorkload(
       id: 'streaming_llm_50_chunks_per_chunk',
       label: 'Streaming LLM (avg / 50 chunks)',
@@ -784,13 +825,18 @@ _IncrementalFixtureStats _verifyIncrementalMidEdit({
 }) {
   // Validate correctness outside timed loops and return scalar counts so
   // temporary verification ASTs do not stay live during timed iterations.
+  final MarkdownTextEdit edit = fixture.edit;
+  if (incrementalParser.plan(baseDoc, fixture.editedSource, edit: edit) !=
+      MarkdownReparsePlan.incremental) {
+    throw StateError(
+      'Incremental plan() did not return incremental on large fixture.',
+    );
+  }
   final MarkdownDocument expectedEditedDoc = engine.parse(fixture.editedSource);
   final IncrementalParseResult verifiedInc = incrementalParser.parseIncremental(
     fixture.editedSource,
     previousDocument: baseDoc,
-    editStartOffset: fixture.editStartOffset,
-    editOldEndOffset: fixture.editOldEndOffset,
-    editNewEndOffset: fixture.editNewEndOffset,
+    edit: edit,
   );
   if (verifiedInc.document.toHtml() != expectedEditedDoc.toHtml()) {
     throw StateError(
@@ -824,9 +870,7 @@ PreparedBenchmarkWorkload _prepareIncrementalMidEditWorkload({
   );
   onStats?.call(stats);
   final String editedSource = largeFixture.editedSource;
-  final int editStartOffset = largeFixture.editStartOffset;
-  final int editOldEndOffset = largeFixture.editOldEndOffset;
-  final int editNewEndOffset = largeFixture.editNewEndOffset;
+  final MarkdownTextEdit edit = largeFixture.edit;
   final int lineCount = largeFixture.lineCount;
   return PreparedBenchmarkWorkload(
     description:
@@ -839,11 +883,136 @@ PreparedBenchmarkWorkload _prepareIncrementalMidEditWorkload({
         .parseIncremental(
           editedSource,
           previousDocument: baseLargeDoc,
-          editStartOffset: editStartOffset,
-          editOldEndOffset: editOldEndOffset,
-          editNewEndOffset: editNewEndOffset,
+          edit: edit,
         )
         .reusedBlockCount,
+  );
+}
+
+PreparedBenchmarkWorkload _prepareIncrementalPlanWorkload({
+  required MarkdownEngine engine,
+  required IncrementalMarkdownParser incrementalParser,
+}) {
+  final _LargeFixture largeFixture = _buildLargeDocumentFixture();
+  final int largeBytes = utf8.encode(largeFixture.baseSource).length;
+  final MarkdownDocument baseLargeDoc = engine.parse(largeFixture.baseSource);
+  final String editedSource = largeFixture.editedSource;
+  final MarkdownTextEdit edit = largeFixture.edit;
+  if (incrementalParser.plan(baseLargeDoc, editedSource, edit: edit) !=
+      MarkdownReparsePlan.incremental) {
+    throw StateError(
+      'Incremental plan() did not return incremental on large fixture.',
+    );
+  }
+  final int lineCount = largeFixture.lineCount;
+  return PreparedBenchmarkWorkload(
+    description:
+        'Zero-parse IncrementalMarkdownParser.plan routing check on the '
+        '$lineCount-line document with MarkdownTextEdit',
+    payloadBytes: largeBytes,
+    lineCount: lineCount,
+    operation: () =>
+        incrementalParser.plan(baseLargeDoc, editedSource, edit: edit).index,
+  );
+}
+
+PreparedBenchmarkWorkload _prepareIncrementalFootnoteWorkload({
+  required MarkdownEngine engine,
+  required IncrementalMarkdownParser incrementalParser,
+}) {
+  final _LargeFixture footnoteFixture = _buildLargeFootnoteDocumentFixture();
+  final int footnoteBytes = utf8.encode(footnoteFixture.baseSource).length;
+  final MarkdownDocument baseFootnoteDoc = engine.parse(
+    footnoteFixture.baseSource,
+  );
+  final String editedSource = footnoteFixture.editedSource;
+  final MarkdownTextEdit edit = footnoteFixture.edit;
+  // Validate correctness outside timed loops; only the block count stays live.
+  final int verifiedBlocks = () {
+    final IncrementalParseResult verified = incrementalParser.parseIncremental(
+      editedSource,
+      previousDocument: baseFootnoteDoc,
+      edit: edit,
+    );
+    if (verified.document.toHtml() != engine.parse(editedSource).toHtml()) {
+      throw StateError(
+        'Footnote incremental parse diverged from full parse HTML.',
+      );
+    }
+    return verified.document.blocks.length;
+  }();
+  final int lineCount = footnoteFixture.lineCount;
+  return PreparedBenchmarkWorkload(
+    description:
+        'Mid-document edit in a $lineCount-line footnote-bearing document '
+        'via IncrementalMarkdownParser ($verifiedBlocks blocks)',
+    payloadBytes: footnoteBytes,
+    lineCount: lineCount,
+    operation: () => incrementalParser
+        .parseIncremental(
+          editedSource,
+          previousDocument: baseFootnoteDoc,
+          edit: edit,
+        )
+        .document
+        .blocks
+        .length,
+  );
+}
+
+PreparedBenchmarkWorkload _prepareIncrementalMetadataWorkload({
+  required MarkdownEngine engine,
+  required IncrementalMarkdownParser incrementalParser,
+}) {
+  final _LargeFixture metadataFixture = _buildLargeMetadataDocumentFixture();
+  final int metadataBytes = utf8.encode(metadataFixture.baseSource).length;
+  final MarkdownDocument baseMetadataDoc = engine.parse(
+    metadataFixture.baseSource,
+  );
+  baseMetadataDoc.outline;
+  baseMetadataDoc.remoteImageAddresses;
+  final String editedSource = metadataFixture.editedSource;
+  final MarkdownTextEdit edit = metadataFixture.edit;
+  if (incrementalParser.plan(baseMetadataDoc, editedSource, edit: edit) !=
+      MarkdownReparsePlan.incremental) {
+    throw StateError(
+      'Incremental plan() did not return incremental on metadata fixture.',
+    );
+  }
+  // Validate correctness outside timed loops; no verification AST stays live.
+  () {
+    final MarkdownDocument expected = engine.parse(editedSource);
+    final IncrementalParseResult verified = incrementalParser.parseIncremental(
+      editedSource,
+      previousDocument: baseMetadataDoc,
+      edit: edit,
+    );
+    if (verified.document.toHtml() != expected.toHtml() ||
+        verified.document.outline.length != expected.outline.length ||
+        verified.document.remoteImageAddresses.length !=
+            expected.remoteImageAddresses.length) {
+      throw StateError(
+        'Metadata incremental parse diverged from full parse metadata.',
+      );
+    }
+  }();
+  final int lineCount = metadataFixture.lineCount;
+  return PreparedBenchmarkWorkload(
+    description:
+        'Heading slug deduplication, outline, and remoteImageAddresses '
+        'incremental maintenance in a $lineCount-line document',
+    payloadBytes: metadataBytes,
+    lineCount: lineCount,
+    operation: () {
+      final MarkdownDocument doc = incrementalParser
+          .parseIncremental(
+            editedSource,
+            previousDocument: baseMetadataDoc,
+            edit: edit,
+          )
+          .document;
+      return doc.outline.length ^ doc.remoteImageAddresses.length;
+    },
   );
 }
 
@@ -1340,6 +1509,67 @@ _LargeFixture _buildLargeDocumentFixture({int targetSection = 104}) {
   );
 }
 
+_LargeFixture _buildLargeFootnoteDocumentFixture() {
+  final _LargeFixture core = _buildLargeDocumentFixture();
+  final StringBuffer defs = StringBuffer();
+  for (int k = 1; k <= 12; k++) {
+    defs.writeln('[^fn$k]: Footnote $k reference details and verification.');
+  }
+  final String suffixDefs = defs.toString();
+  const String needle = 'Invariant 104 states';
+  final int start = core.baseSource.indexOf(needle);
+  const String insert = 'Invariant 104 cites [^fn3] and states';
+  final String baseWithFootnotes =
+      '${core.baseSource.replaceFirst('Invariant 10 states', 'Invariant 10 cites [^fn1] and states')}'
+      '$suffixDefs';
+  final int adjustedStart = baseWithFootnotes.indexOf(needle);
+  if (start < 0 || adjustedStart < 0) {
+    throw StateError('Target paragraph missing in footnote benchmark fixture.');
+  }
+  final String editedWithFootnotes =
+      '${baseWithFootnotes.substring(0, adjustedStart)}'
+      '$insert'
+      '${baseWithFootnotes.substring(adjustedStart + needle.length)}';
+  return _LargeFixture(
+    baseSource: baseWithFootnotes,
+    editedSource: editedWithFootnotes,
+    editStartOffset: adjustedStart,
+    editOldEndOffset: adjustedStart + needle.length,
+    editNewEndOffset: adjustedStart + insert.length,
+    editedLineNumber: core.editedLineNumber,
+    lineCount: _countLines(baseWithFootnotes),
+  );
+}
+
+_LargeFixture _buildLargeMetadataDocumentFixture() {
+  final _LargeFixture core = _buildLargeDocumentFixture();
+  final String baseWithImages = core.baseSource.replaceFirst(
+    'Invariant 20 states',
+    'Invariant 20 ![d](https://example.com/20.png) states',
+  );
+  const String oldHeading = '## Section 104: Pipeline Stage & Storage';
+  const String newHeading =
+      '## Section 1: Pipeline Stage & Storage\n\n'
+      '![added](https://example.com/104.png)';
+  final int start = baseWithImages.indexOf(oldHeading);
+  if (start < 0) {
+    throw StateError('Target heading missing in metadata benchmark fixture.');
+  }
+  final String edited =
+      '${baseWithImages.substring(0, start)}'
+      '$newHeading'
+      '${baseWithImages.substring(start + oldHeading.length)}';
+  return _LargeFixture(
+    baseSource: baseWithImages,
+    editedSource: edited,
+    editStartOffset: start,
+    editOldEndOffset: start + oldHeading.length,
+    editNewEndOffset: start + newHeading.length,
+    editedLineNumber: core.editedLineNumber,
+    lineCount: _countLines(baseWithImages),
+  );
+}
+
 _StreamingFixture _buildStreamingFixture() {
   const String full = '''# Streaming Response Walkthrough
 
@@ -1410,8 +1640,11 @@ String _renderBenchmarksMarkdown({
   final BenchmarkResult small = suite.byId('small_doc_parse_and_html');
   final BenchmarkResult medium = suite.byId('medium_doc_parse_and_html');
   final BenchmarkResult large = suite.byId('large_doc_5000_lines_parse');
+  final BenchmarkResult incPlan = suite.byId('incremental_plan_routing');
   final BenchmarkResult inc = suite.byId('incremental_single_paragraph_edit');
   final BenchmarkResult incTop = suite.byId('incremental_top_paragraph_edit');
+  final BenchmarkResult incFn = suite.byId('incremental_footnote_doc_edit');
+  final BenchmarkResult incMeta = suite.byId('incremental_metadata_edit');
   final BenchmarkResult stream = suite.byId(
     'streaming_llm_50_chunks_per_chunk',
   );
@@ -1463,7 +1696,16 @@ String _renderBenchmarksMarkdown({
 
   _writeHorizontalMedianChart(
     out,
-    <BenchmarkResult>[small, medium, inc, incTop, stream],
+    <BenchmarkResult>[
+      small,
+      medium,
+      incPlan,
+      inc,
+      incTop,
+      incFn,
+      incMeta,
+      stream,
+    ],
     title:
         'Native AOT Median Latency (Sub-Millisecond & Interactive Workloads)',
     stepUs: 100.0,
@@ -1471,7 +1713,7 @@ String _renderBenchmarksMarkdown({
 
   _writeHorizontalMedianChart(
     out,
-    <BenchmarkResult>[large, inc, incTop],
+    <BenchmarkResult>[large, inc, incTop, incFn, incMeta],
     title:
         '5,000-Line Document: Full Parse vs Incremental Single-Paragraph Edit',
     stepUs: 500.0,
@@ -1753,6 +1995,13 @@ final class _LargeFixture {
   final int editNewEndOffset;
   final int editedLineNumber;
   final int lineCount;
+
+  /// The fixture's edit as a [MarkdownTextEdit].
+  MarkdownTextEdit get edit => MarkdownTextEdit(
+    startOffset: editStartOffset,
+    oldEndOffset: editOldEndOffset,
+    newEndOffset: editNewEndOffset,
+  );
 }
 
 final class _StreamingFixture {

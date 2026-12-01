@@ -129,6 +129,73 @@ bool containsHeadingInBlocks(List<MarkdownBlockNode> blocks) {
   return false;
 }
 
+/// Returns whether normalized `text[start..end)` contains a `[...]:` token
+/// sequence capable of forming a link reference, footnote, or abbreviation
+/// definition.
+bool mightContainDefinitionInRange(String text, int start, int end) {
+  final int limit = end < text.length ? end : text.length;
+  bool sawOpen = false;
+  for (int i = start < 0 ? 0 : start; i < limit - 1; i++) {
+    final int c = text.codeUnitAt(i);
+    if (c == 0x5B) {
+      sawOpen = true;
+    } else if (c == 0x5D && sawOpen && text.codeUnitAt(i + 1) == 0x3A) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// A definition scan that has seen no `[`.
+const int definitionScanNone = 0;
+
+/// A definition scan that has seen a `[` and no `]:` after it yet.
+const int definitionScanSawOpen = 1;
+
+/// A definition scan that has found a `[` followed later by `]:`.
+const int definitionScanFound = 2;
+
+/// Scans normalized `text[start..end)` as [mightContainDefinitionInRange]
+/// does and returns where the scan stands: [definitionScanFound] exactly when
+/// that function returns `true`, otherwise [definitionScanSawOpen] or
+/// [definitionScanNone]. Allocates nothing.
+int definitionScanState(String text, int start, int end) =>
+    _scanDefinitionRange(text, start < 0 ? 0 : start, end, false);
+
+/// Continues a scan of `text[start..firstEnd)` whose result was [state] so
+/// that it covers `text[start..end)`, for `firstEnd <= end`, and returns the
+/// state one [definitionScanState] of `text[start..end)` would return.
+///
+/// The first scan never examined `text[firstEnd - 1]`, which needs the
+/// character after it, so the scan resumes there, carrying whether it saw a
+/// `[`, and never before [start].
+int resumeDefinitionScan(
+  String text,
+  int start,
+  int firstEnd,
+  int end,
+  int state,
+) {
+  if (state == definitionScanFound) {
+    return state;
+  }
+  final int from = firstEnd - 1 > start ? firstEnd - 1 : start;
+  return _scanDefinitionRange(text, from, end, state == definitionScanSawOpen);
+}
+
+int _scanDefinitionRange(String text, int from, int end, bool sawOpen) {
+  final int limit = end < text.length ? end : text.length;
+  for (int i = from; i < limit - 1; i++) {
+    final int c = text.codeUnitAt(i);
+    if (c == 0x5B) {
+      sawOpen = true;
+    } else if (c == 0x5D && sawOpen && text.codeUnitAt(i + 1) == 0x3A) {
+      return definitionScanFound;
+    }
+  }
+  return sawOpen ? definitionScanSawOpen : definitionScanNone;
+}
+
 /// Appends raw heading plain texts from [block] (excluding explicit IDs) in
 /// Phase 2 order so settled headings can be seeded lazily into a slug batch.
 void collectSettledHeadingTexts(
@@ -140,19 +207,6 @@ void collectSettledHeadingTexts(
     return;
   }
   _walkSettledHeadingTexts(block, options, out.add);
-}
-
-/// Advances [slugGenerator] across any headings contained inside [block]
-/// (matching Phase 2 slug generation order) without constructing outline items.
-void collectSettledBlockSlugs(
-  MarkdownBlockNode block,
-  MarkdownOptions options,
-  HeadingSlugGenerator slugGenerator,
-) {
-  if (!options.headingSlugs || !blockContainsHeading(block)) {
-    return;
-  }
-  _walkSettledHeadingTexts(block, options, slugGenerator.generate);
 }
 
 void _walkSettledHeadingTexts(
@@ -250,31 +304,85 @@ void _walkSettledHeadingTexts(
   walkBlock(block);
 }
 
-/// Advances [slugGenerator] across any headings contained inside [block]
-/// (matching Phase 2 slug generation order) and appends outline items to
-/// [outlineOut] when outline tracking is active for [options].
-void collectSettledBlockOutlineAndSlugs(
-  MarkdownBlockNode block,
+MarkdownOutlineItem _outlineItemForHeading(
+  HeadingNode heading, {
+  String? slug,
+}) {
+  return MarkdownOutlineItem(
+    text: heading.text,
+    level: heading.level,
+    line: heading.span.startLine,
+    slug: slug ?? heading.slug ?? slugifyHeadingText(heading.text),
+    span: heading.span,
+  );
+}
+
+/// Collects heading outline entries across [blocks] (including nested
+/// containers), respecting `options.headingSlugs` and explicit heading IDs.
+List<MarkdownOutlineItem> collectOutlineFromBlocks(
+  List<MarkdownBlockNode> blocks, {
+  required MarkdownOptions options,
+}) {
+  final List<MarkdownOutlineItem> out = <MarkdownOutlineItem>[];
+  _collectOutlineInto(blocks, 0, 0, options, out);
+  return freezeFreshList(out);
+}
+
+/// Collects the outline from the top-level [blocks] alone, or returns `null`
+/// when they hold a different number of headings than the document's
+/// [headingCount]: some heading then sits in a container or a footnote body,
+/// and [collectOutlineFromBlocks] has to walk them.
+List<MarkdownOutlineItem>? collectTopLevelOutline(
+  List<MarkdownBlockNode> blocks, {
+  required MarkdownOptions options,
+  required int headingCount,
+}) {
+  int found = 0;
+  List<MarkdownOutlineItem>? out;
+  for (int i = 0; i < blocks.length; i++) {
+    final MarkdownBlockNode b = blocks[i];
+    if (b is HeadingNode) {
+      found++;
+      if (options.headingSlugs || b.explicitId != null) {
+        (out ??= <MarkdownOutlineItem>[]).add(_outlineItemForHeading(b));
+      }
+    }
+  }
+  assert(
+    found <= headingCount,
+    'top-level headings outnumber the headings Phase 2 resolved',
+  );
+  if (headingCount == found) {
+    return out == null ? const <MarkdownOutlineItem>[] : freezeFreshList(out);
+  }
+  return null;
+}
+
+/// Appends the outline entries of [list] to [out] in document order, shifting
+/// each heading's span by the accumulated container child deltas
+/// [offsetDelta] and [lineDelta].
+void _collectOutlineInto(
+  List<MarkdownBlockNode> list,
+  int offsetDelta,
+  int lineDelta,
   MarkdownOptions options,
-  HeadingSlugGenerator slugGenerator,
-  List<MarkdownOutlineItem> outlineOut,
+  List<MarkdownOutlineItem> out,
 ) {
-  void walkBlock(MarkdownBlockNode b) {
+  for (int i = 0; i < list.length; i++) {
+    final MarkdownBlockNode b = list[i];
     switch (b) {
       case HeadingNode():
-        final bool hasExplicit =
-            options.explicitHeadingIds && b.explicitId != null;
-        if (!hasExplicit && options.headingSlugs) {
-          slugGenerator.generate(b.text);
-        }
         if (options.headingSlugs || b.explicitId != null) {
-          outlineOut.add(
+          final SourceSpan span = (offsetDelta == 0 && lineDelta == 0)
+              ? b.span
+              : b.span.shift(offsetDelta, lineDelta);
+          out.add(
             MarkdownOutlineItem(
               text: b.text,
               level: b.level,
-              line: b.span.startLine,
+              line: span.startLine,
               slug: b.slug ?? slugifyHeadingText(b.text),
-              span: b.span,
+              span: span,
             ),
           );
         }
@@ -287,179 +395,104 @@ void collectSettledBlockOutlineAndSlugs(
       case MathBlockNode():
         break;
       case BlockQuoteNode():
-        if (blockContainsHeading(b)) {
-          final List<MarkdownBlockNode> children = b.children;
-          for (int i = 0; i < children.length; i++) {
-            walkBlock(children[i]);
-          }
-        }
+        _collectOutlineInto(
+          rawBlockQuoteChildren(b),
+          offsetDelta + rawBlockQuoteChildOffsetDelta(b),
+          lineDelta + rawBlockQuoteChildLineDelta(b),
+          options,
+          out,
+        );
       case AlertNode():
-        if (blockContainsHeading(b)) {
-          final List<MarkdownBlockNode> children = b.children;
-          for (int i = 0; i < children.length; i++) {
-            walkBlock(children[i]);
-          }
-        }
+        _collectOutlineInto(
+          rawAlertChildren(b),
+          offsetDelta + rawAlertChildOffsetDelta(b),
+          lineDelta + rawAlertChildLineDelta(b),
+          options,
+          out,
+        );
       case ListNode():
-        if (blockContainsHeading(b)) {
-          final List<ListItemNode> items = b.items;
-          for (int i = 0; i < items.length; i++) {
-            final List<MarkdownBlockNode> children = items[i].children;
-            for (int j = 0; j < children.length; j++) {
-              walkBlock(children[j]);
-            }
-          }
+        final int listOff = offsetDelta + rawListChildOffsetDelta(b);
+        final int listLine = lineDelta + rawListChildLineDelta(b);
+        final List<ListItemNode> items = rawListItems(b);
+        for (int j = 0; j < items.length; j++) {
+          final ListItemNode item = items[j];
+          _collectOutlineInto(
+            rawListItemChildren(item),
+            listOff + rawListItemChildOffsetDelta(item),
+            listLine + rawListItemChildLineDelta(item),
+            options,
+            out,
+          );
         }
       case ListItemNode():
-        if (blockContainsHeading(b)) {
-          final List<MarkdownBlockNode> children = b.children;
-          for (int i = 0; i < children.length; i++) {
-            walkBlock(children[i]);
-          }
-        }
+        _collectOutlineInto(
+          rawListItemChildren(b),
+          offsetDelta + rawListItemChildOffsetDelta(b),
+          lineDelta + rawListItemChildLineDelta(b),
+          options,
+          out,
+        );
       case DetailsBlockNode():
-        if (blockContainsHeading(b)) {
-          final List<MarkdownBlockNode> children = b.children;
-          for (int i = 0; i < children.length; i++) {
-            walkBlock(children[i]);
-          }
-        }
+        _collectOutlineInto(
+          rawDetailsChildren(b),
+          offsetDelta + rawDetailsChildOffsetDelta(b),
+          lineDelta + rawDetailsChildLineDelta(b),
+          options,
+          out,
+        );
       case AlignedBlockNode():
-        if (blockContainsHeading(b)) {
-          final List<MarkdownBlockNode> children = b.children;
-          for (int i = 0; i < children.length; i++) {
-            walkBlock(children[i]);
-          }
-        }
+        _collectOutlineInto(
+          rawAlignedChildren(b),
+          offsetDelta + rawAlignedChildOffsetDelta(b),
+          lineDelta + rawAlignedChildLineDelta(b),
+          options,
+          out,
+        );
       case FigureBlockNode():
-        if (blockContainsHeading(b)) {
-          final List<MarkdownBlockNode> children = b.children;
-          for (int i = 0; i < children.length; i++) {
-            walkBlock(children[i]);
-          }
-        }
+        _collectOutlineInto(
+          rawFigureChildren(b),
+          offsetDelta + rawFigureChildOffsetDelta(b),
+          lineDelta + rawFigureChildLineDelta(b),
+          options,
+          out,
+        );
       case DefinitionListNode():
-        if (blockContainsHeading(b)) {
-          final List<DefinitionGroup> groups = b.groups;
-          for (int i = 0; i < groups.length; i++) {
-            final List<List<MarkdownBlockNode>> defs = groups[i].definitions;
-            for (int j = 0; j < defs.length; j++) {
-              final List<MarkdownBlockNode> def = defs[j];
-              for (int k = 0; k < def.length; k++) {
-                walkBlock(def[k]);
-              }
-            }
+        final int dlOff = offsetDelta + rawDefinitionListChildOffsetDelta(b);
+        final int dlLine = lineDelta + rawDefinitionListChildLineDelta(b);
+        final List<DefinitionGroup> groups = rawDefinitionGroups(b);
+        for (int j = 0; j < groups.length; j++) {
+          final DefinitionGroup g = groups[j];
+          final int gOff = dlOff + rawDefinitionGroupOffsetDelta(g);
+          final int gLine = dlLine + rawDefinitionGroupLineDelta(g);
+          final List<List<MarkdownBlockNode>> defs = rawDefinitionBodies(g);
+          for (int k = 0; k < defs.length; k++) {
+            _collectOutlineInto(defs[k], gOff, gLine, options, out);
           }
         }
       case FootnoteDefinitionNode():
-        if (blockContainsHeading(b)) {
-          final List<MarkdownBlockNode> children = b.children;
-          for (int i = 0; i < children.length; i++) {
-            walkBlock(children[i]);
-          }
-        }
+        _collectOutlineInto(
+          rawFootnoteDefChildren(b),
+          offsetDelta + rawFootnoteDefChildOffsetDelta(b),
+          lineDelta + rawFootnoteDefChildLineDelta(b),
+          options,
+          out,
+        );
       case FootnoteSectionNode():
-        if (blockContainsHeading(b)) {
-          final List<FootnoteDefinitionNode> defs = b.definitions;
-          for (int i = 0; i < defs.length; i++) {
-            final List<MarkdownBlockNode> children = defs[i].children;
-            for (int j = 0; j < children.length; j++) {
-              walkBlock(children[j]);
-            }
-          }
+        final int secOff = offsetDelta + rawFootnoteSectionChildOffsetDelta(b);
+        final int secLine = lineDelta + rawFootnoteSectionChildLineDelta(b);
+        final List<FootnoteDefinitionNode> defs = rawFootnoteSectionDefs(b);
+        for (int j = 0; j < defs.length; j++) {
+          final FootnoteDefinitionNode d = defs[j];
+          _collectOutlineInto(
+            rawFootnoteDefChildren(d),
+            secOff + rawFootnoteDefChildOffsetDelta(d),
+            secLine + rawFootnoteDefChildLineDelta(d),
+            options,
+            out,
+          );
         }
     }
   }
-
-  walkBlock(block);
-}
-
-/// Collects heading outline entries across [blocks] (including nested
-/// containers), respecting `options.headingSlugs` and explicit heading IDs.
-List<MarkdownOutlineItem> collectOutlineFromBlocks(
-  List<MarkdownBlockNode> blocks, {
-  required MarkdownOptions options,
-}) {
-  final List<MarkdownOutlineItem> out = <MarkdownOutlineItem>[];
-
-  void walk(List<MarkdownBlockNode> list) {
-    for (int i = 0; i < list.length; i++) {
-      final MarkdownBlockNode b = list[i];
-      switch (b) {
-        case HeadingNode():
-          if (options.headingSlugs || b.explicitId != null) {
-            out.add(
-              MarkdownOutlineItem(
-                text: b.text,
-                level: b.level,
-                line: b.span.startLine,
-                slug: b.slug ?? slugifyHeadingText(b.text),
-                span: b.span,
-              ),
-            );
-          }
-        case FrontmatterNode():
-        case ParagraphNode():
-        case CodeBlockNode():
-        case TableNode():
-        case ThematicBreakNode():
-        case HtmlBlockNode():
-        case MathBlockNode():
-          break;
-        case BlockQuoteNode():
-          if (blockContainsHeading(b)) {
-            walk(b.children);
-          }
-        case AlertNode():
-          if (blockContainsHeading(b)) {
-            walk(b.children);
-          }
-        case ListNode():
-          if (blockContainsHeading(b)) {
-            for (final ListItemNode item in b.items) {
-              walk(item.children);
-            }
-          }
-        case ListItemNode():
-          if (blockContainsHeading(b)) {
-            walk(b.children);
-          }
-        case DetailsBlockNode():
-          if (blockContainsHeading(b)) {
-            walk(b.children);
-          }
-        case AlignedBlockNode():
-          if (blockContainsHeading(b)) {
-            walk(b.children);
-          }
-        case FigureBlockNode():
-          if (blockContainsHeading(b)) {
-            walk(b.children);
-          }
-        case DefinitionListNode():
-          if (blockContainsHeading(b)) {
-            for (final DefinitionGroup g in b.groups) {
-              for (final List<MarkdownBlockNode> def in g.definitions) {
-                walk(def);
-              }
-            }
-          }
-        case FootnoteDefinitionNode():
-          if (blockContainsHeading(b)) {
-            walk(b.children);
-          }
-        case FootnoteSectionNode():
-          if (blockContainsHeading(b)) {
-            for (final FootnoteDefinitionNode d in b.definitions) {
-              walk(d.children);
-            }
-          }
-      }
-    }
-  }
-
-  walk(blocks);
-  return freezeFreshList(out);
 }
 
 /// Recomputes deduplicated heading slugs and outline items recursively across
@@ -467,9 +500,10 @@ List<MarkdownOutlineItem> collectOutlineFromBlocks(
 ({List<MarkdownBlockNode> blocks, List<MarkdownOutlineItem> outline})
 recomputeSlugsAndOutline(
   List<MarkdownBlockNode> blocks,
-  MarkdownOptions options,
-) {
-  final HeadingSlugGenerator gen = HeadingSlugGenerator();
+  MarkdownOptions options, {
+  HeadingSlugGenerator? slugGenerator,
+}) {
+  final HeadingSlugGenerator gen = slugGenerator ?? HeadingSlugGenerator();
   final List<MarkdownOutlineItem> outline = <MarkdownOutlineItem>[];
 
   MarkdownBlockNode visitBlock(MarkdownBlockNode b) {
@@ -479,15 +513,7 @@ recomputeSlugsAndOutline(
             ? b.explicitId!
             : gen.generate(b.text);
         if (options.headingSlugs || b.explicitId != null) {
-          outline.add(
-            MarkdownOutlineItem(
-              text: b.text,
-              level: b.level,
-              line: b.span.startLine,
-              slug: slug,
-              span: b.span,
-            ),
-          );
+          outline.add(_outlineItemForHeading(b, slug: slug));
         }
         if (slug == b.slug) {
           return b;
@@ -514,11 +540,12 @@ recomputeSlugsAndOutline(
         if (!blockContainsHeading(b)) {
           return b;
         }
+        final List<MarkdownBlockNode> prevChildren = b.children;
         final List<MarkdownBlockNode> updated = _visitBlockList(
-          b.children,
+          prevChildren,
           visitBlock,
         );
-        if (identical(updated, b.children)) {
+        if (identical(updated, prevChildren)) {
           return b;
         }
         return createFrozenBlockQuoteNode(
@@ -530,11 +557,12 @@ recomputeSlugsAndOutline(
         if (!blockContainsHeading(b)) {
           return b;
         }
+        final List<MarkdownBlockNode> prevChildren = b.children;
         final List<MarkdownBlockNode> updated = _visitBlockList(
-          b.children,
+          prevChildren,
           visitBlock,
         );
-        if (identical(updated, b.children)) {
+        if (identical(updated, prevChildren)) {
           return b;
         }
         return createFrozenAlertNode(
@@ -574,11 +602,12 @@ recomputeSlugsAndOutline(
         if (!blockContainsHeading(b)) {
           return b;
         }
+        final List<MarkdownBlockNode> prevChildren = b.children;
         final List<MarkdownBlockNode> updated = _visitBlockList(
-          b.children,
+          prevChildren,
           visitBlock,
         );
-        if (identical(updated, b.children)) {
+        if (identical(updated, prevChildren)) {
           return b;
         }
         return createFrozenListItemNode(
@@ -591,11 +620,12 @@ recomputeSlugsAndOutline(
         if (!blockContainsHeading(b)) {
           return b;
         }
+        final List<MarkdownBlockNode> prevChildren = b.children;
         final List<MarkdownBlockNode> updated = _visitBlockList(
-          b.children,
+          prevChildren,
           visitBlock,
         );
-        if (identical(updated, b.children)) {
+        if (identical(updated, prevChildren)) {
           return b;
         }
         return createFrozenDetailsBlockNode(
@@ -610,11 +640,12 @@ recomputeSlugsAndOutline(
         if (!blockContainsHeading(b)) {
           return b;
         }
+        final List<MarkdownBlockNode> prevChildren = b.children;
         final List<MarkdownBlockNode> updated = _visitBlockList(
-          b.children,
+          prevChildren,
           visitBlock,
         );
-        if (identical(updated, b.children)) {
+        if (identical(updated, prevChildren)) {
           return b;
         }
         return createFrozenAlignedBlockNode(
@@ -627,11 +658,12 @@ recomputeSlugsAndOutline(
         if (!blockContainsHeading(b)) {
           return b;
         }
+        final List<MarkdownBlockNode> prevChildren = b.children;
         final List<MarkdownBlockNode> updated = _visitBlockList(
-          b.children,
+          prevChildren,
           visitBlock,
         );
-        if (identical(updated, b.children)) {
+        if (identical(updated, prevChildren)) {
           return b;
         }
         return createFrozenFigureBlockNode(
@@ -683,11 +715,12 @@ recomputeSlugsAndOutline(
         if (!blockContainsHeading(b)) {
           return b;
         }
+        final List<MarkdownBlockNode> prevChildren = b.children;
         final List<MarkdownBlockNode> updated = _visitBlockList(
-          b.children,
+          prevChildren,
           visitBlock,
         );
-        if (identical(updated, b.children)) {
+        if (identical(updated, prevChildren)) {
           return b;
         }
         return createFrozenFootnoteDefinitionNode(
@@ -725,7 +758,10 @@ recomputeSlugsAndOutline(
   }
 
   final List<MarkdownBlockNode> updated = _visitBlockList(blocks, visitBlock);
-  return (blocks: freezeList(updated), outline: freezeFreshList(outline));
+  return (
+    blocks: wrapFixedUnmodifiableList(updated),
+    outline: freezeFreshList(outline),
+  );
 }
 
 List<MarkdownBlockNode> _visitBlockList(
@@ -749,11 +785,30 @@ List<MarkdownBlockNode> _visitBlockList(
 List<String> collectRemoteImagesFromBlocks(
   List<MarkdownBlockNode> blocks, {
   MarkdownOptions? options,
+}) => collectRemoteImagesFromBlockRange(
+  blocks,
+  0,
+  blocks.length,
+  options: options,
+);
+
+/// Collects deduplicated remote/external image addresses across
+/// `blocks[start .. end)` without allocating a sublist or empty scratch sets.
+List<String> collectRemoteImagesFromBlockRange(
+  List<MarkdownBlockNode> blocks,
+  int start,
+  int end, {
+  MarkdownOptions? options,
 }) {
-  final List<String> result = <String>[];
-  final Set<String> seen = <String>{};
-  collectRemoteImagesInto(blocks, result, seen, options: options);
-  return freezeFreshList(result);
+  if (start >= end) {
+    return const <String>[];
+  }
+  final _LazyRemoteImageCollector collector = _LazyRemoteImageCollector(
+    options,
+  );
+  collector.walkBlockRange(blocks, start, end);
+  final List<String>? collected = collector.result;
+  return collected == null ? const <String>[] : freezeFreshList(collected);
 }
 
 /// Appends deduplicated remote/external image addresses from [blocks] into
@@ -764,6 +819,24 @@ void collectRemoteImagesInto(
   Set<String> seen, {
   MarkdownOptions? options,
 }) {
+  if (blocks.isEmpty) {
+    return;
+  }
+  final _LazyRemoteImageCollector collector = _LazyRemoteImageCollector(
+    options,
+    result: result,
+    seen: seen,
+  );
+  collector.walkBlockRange(blocks, 0, blocks.length);
+}
+
+final class _LazyRemoteImageCollector {
+  _LazyRemoteImageCollector(this.options, {this.result, this.seen});
+
+  final MarkdownOptions? options;
+  List<String>? result;
+  Set<String>? seen;
+
   void addUrl(String url) {
     if (url.isEmpty) {
       return;
@@ -772,13 +845,15 @@ void collectRemoteImagesInto(
     if (!isStrippedRemoteImageAddress(cleaned)) {
       return;
     }
-    if (options != null &&
-        options.sanitizeUrls &&
-        !options.effectiveImageUrlPolicy.isAllowed(cleaned)) {
+    final MarkdownOptions? opts = options;
+    if (opts != null &&
+        opts.sanitizeUrls &&
+        !opts.effectiveImageUrlPolicy.isAllowed(cleaned)) {
       return;
     }
-    if (seen.add(cleaned)) {
-      result.add(cleaned);
+    final Set<String> seenSet = seen ??= <String>{};
+    if (seenSet.add(cleaned)) {
+      (result ??= <String>[]).add(cleaned);
     }
   }
 
@@ -792,12 +867,13 @@ void collectRemoteImagesInto(
           walkInlines(n.children);
         case PictureInlineNode():
           addUrl(n.lightSource);
+          final MarkdownOptions? opts = options;
           if (n.darkSource.isNotEmpty &&
-              (options == null ||
-                  !options.sanitizeUrls ||
+              (opts == null ||
+                  !opts.sanitizeUrls ||
                   isAllowedSrcset(
                     n.darkSource,
-                    options.effectiveImageUrlPolicy,
+                    opts.effectiveImageUrlPolicy,
                   ))) {
             final List<SrcsetCandidate> candidates = parseSrcsetCandidates(
               n.darkSource,
@@ -838,9 +914,11 @@ void collectRemoteImagesInto(
     }
   }
 
-  void walkBlocks(List<MarkdownBlockNode> list) {
-    final int len = list.length;
-    for (int i = 0; i < len; i++) {
+  void walkBlocks(List<MarkdownBlockNode> list) =>
+      walkBlockRange(list, 0, list.length);
+
+  void walkBlockRange(List<MarkdownBlockNode> list, int start, int end) {
+    for (int i = start; i < end; i++) {
       final MarkdownBlockNode b = list[i];
       switch (b) {
         case ParagraphNode():
@@ -904,82 +982,4 @@ void collectRemoteImagesInto(
       }
     }
   }
-
-  walkBlocks(blocks);
-}
-
-/// Returns whether [slice] contains a line starting with a link, footnote, or
-/// abbreviation definition marker (`[...]:` or `*[...]:`) after optional leading
-/// blockquote markers (`>`) and up to 3 spaces.
-bool mightContainDefinitionLine(String slice) {
-  if (!slice.contains(']:')) {
-    return false;
-  }
-  int lineStart = 0;
-  final int len = slice.length;
-  while (lineStart < len) {
-    final int nl = slice.indexOf('\n', lineStart);
-    final int lineEnd = nl == -1 ? len : nl;
-    if (lineLooksLikeDefinition(slice, lineStart, lineEnd)) {
-      return true;
-    }
-    if (nl == -1) {
-      break;
-    }
-    lineStart = nl + 1;
-  }
-  return false;
-}
-
-/// Checks if `text[start..end)` looks like a link/footnote/abbreviation
-/// definition line (`[label]:` or `*[label]:`).
-bool lineLooksLikeDefinition(String text, int start, int end) {
-  int i = start;
-  while (i < end) {
-    int spaces = 0;
-    while (i < end && spaces < 3 && text.codeUnitAt(i) == 0x20) {
-      spaces++;
-      i++;
-    }
-    if (i < end && text.codeUnitAt(i) == 0x3E) {
-      i++;
-      if (i < end &&
-          (text.codeUnitAt(i) == 0x20 || text.codeUnitAt(i) == 0x09)) {
-        i++;
-      }
-      continue;
-    }
-    break;
-  }
-  if (i >= end) {
-    return false;
-  }
-  final int cu = text.codeUnitAt(i);
-  if (cu == 0x5B) {
-    final int closeIdx = text.indexOf(']:', i + 1);
-    return closeIdx != -1 && closeIdx < end;
-  }
-  if (cu == 0x2A && i + 1 < end && text.codeUnitAt(i + 1) == 0x5B) {
-    final int closeIdx = text.indexOf(']:', i + 2);
-    return closeIdx != -1 && closeIdx < end;
-  }
-  return false;
-}
-
-/// Returns whether [block] is a raw HTML container opener/closer tag when
-/// structured HTML container extensions (`<details>`, `<figure>`, `<div align>`)
-/// are enabled.
-bool isPotentialHtmlContainerBoundary(
-  MarkdownBlockNode block,
-  MarkdownOptions options,
-) {
-  if (!options.detailsBlocks &&
-      !options.figureBlocks &&
-      !options.alignedBlocks) {
-    return false;
-  }
-  if (block is HtmlBlockNode) {
-    return true;
-  }
-  return false;
 }

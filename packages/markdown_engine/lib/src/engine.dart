@@ -37,6 +37,7 @@ final class MarkdownEngine {
         remoteImageAddresses: const <String>[],
         normalizedSource: '',
         html: '',
+        resumableBoundaries: emptyDocResumableBoundaries,
       );
     }
 
@@ -48,11 +49,18 @@ final class MarkdownEngine {
       options: effective,
       blocks: phase2.blocks,
       frontmatter: phase1.frontmatter?.frontmatter,
+      knownNoHeadings: !phase1.hasHeading,
+      headingCount: phase2.headingCount,
       footnotes: phase2.footnotes,
       linkDefinitions: phase1.linkDefinitions,
       abbreviations: phase1.abbreviations,
       normalizedSource: phase1.normalizedSource,
       idGeneration: 0,
+      resumableBoundaries: phase1.resumableBoundaries,
+      budgetHit: phase1.budgetExceeded || phase2.budgetTruncated,
+      totalBlockCount: phase1.totalBlockCount,
+      expandedOutputBytes: phase2.expandedOutputBytes,
+      inlineTokenCount: phase2.totalTokens,
     );
   }
 

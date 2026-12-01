@@ -1,0 +1,151 @@
+import 'dart:math';
+
+import 'package:markdown_engine/src/block_parser.dart'
+    show debugSplitLineRanges, debugTrySplitCleanNormalizedLines;
+import 'package:markdown_engine/src/frontmatter.dart' show tryParseFrontmatter;
+import 'package:test/test.dart';
+
+/// The `(start, end)` pairs of a split, as a flat list.
+List<int> _pairs(({List<int> ranges, int lineCount}) split) =>
+    split.ranges.sublist(0, split.lineCount * 2);
+
+/// A clean document of [length] code units drawn from line feeds, spaces,
+/// Markdown punctuation, a two-byte letter and a surrogate pair, so both
+/// one-byte and two-byte strings are split.
+String _cleanDocument(Random random, int length, {required bool wide}) {
+  const List<String> narrow = <String>[
+    'a',
+    'b',
+    ' ',
+    '\n',
+    '\n',
+    '#',
+    '-',
+    ':',
+  ];
+  const List<String> extra = <String>['é', '中', '\u{1F600}'];
+  final StringBuffer out = StringBuffer();
+  while (out.length < length) {
+    if (wide && random.nextInt(8) == 0) {
+      out.write(extra[random.nextInt(extra.length)]);
+    } else {
+      out.write(narrow[random.nextInt(narrow.length)]);
+    }
+  }
+  return out.toString();
+}
+
+void main() {
+  group('The clean line split', () {
+    const List<String> shapes = <String>[
+      '',
+      '\n',
+      '\n\n',
+      'a',
+      'a\n',
+      'a\nb',
+      'a\n\nb\n',
+      '\n\na',
+      '# T\n\n- x\n',
+      '中\n\u{1F600}\n',
+    ];
+
+    test('from the start equals the line-feed search on fixed shapes', () {
+      // Mutation: start the loop at 1, or drop the last line when the text
+      // ends without a line feed.
+      for (final String s in shapes) {
+        expect(
+          _pairs(debugTrySplitCleanNormalizedLines(s)!),
+          equals(_pairs(debugSplitLineRanges(s, 0))),
+          reason: '${s.codeUnits}',
+        );
+        expect(
+          _pairs(debugTrySplitCleanNormalizedLines(s, startOffset: 0)!),
+          equals(_pairs(debugSplitLineRanges(s, 0))),
+          reason: '${s.codeUnits}',
+        );
+      }
+    });
+
+    test(
+      'from the start and from every offset equals the line-feed search on random documents',
+      () {
+        // Mutation: begin the first line at 0 instead of the start offset, or
+        // size the ranges from the whole length instead of the remainder.
+        final Random random = Random(20261130);
+        int checked = 0;
+        for (int doc = 0; doc < 600; doc++) {
+          final String s = _cleanDocument(
+            random,
+            random.nextInt(doc.isEven ? 40 : 700),
+            wide: doc % 3 == 0,
+          );
+          expect(
+            _pairs(debugTrySplitCleanNormalizedLines(s)!),
+            equals(_pairs(debugSplitLineRanges(s, 0))),
+            reason: 'doc $doc from the start',
+          );
+          for (int k = 0; k < 6; k++) {
+            final int start = k == 0 ? s.length : random.nextInt(s.length + 1);
+            expect(
+              _pairs(debugTrySplitCleanNormalizedLines(s, startOffset: start)!),
+              equals(_pairs(debugSplitLineRanges(s, start))),
+              reason: 'doc $doc from $start',
+            );
+            checked++;
+          }
+        }
+        expect(checked, 3600);
+      },
+    );
+
+    test('from a frontmatter body equals the line-feed search', () {
+      // Mutation: split a frontmatter body from 0, or from the body start
+      // minus one.
+      const List<String> documents = <String>[
+        '---\ntitle: A\n---\n# Body\n\ntext\n',
+        '---\ntitle: A\n---\n',
+        '---\ntitle: A\n---\nno trailing feed',
+        '+++\ntitle = "A"\n+++\n\n- item\n',
+        '---\nk: 中\n---\n\u{1F600} body\n\n',
+      ];
+      for (final String s in documents) {
+        final int start = tryParseFrontmatter(s)!.bodyStartOffset;
+        expect(start, greaterThan(0), reason: s);
+        expect(
+          _pairs(debugTrySplitCleanNormalizedLines(s, startOffset: start)!),
+          equals(_pairs(debugSplitLineRanges(s, start))),
+          reason: s,
+        );
+      }
+    });
+
+    test(
+      'returns null for a carriage return or NUL in the split part only',
+      () {
+        // Mutation: return a split for text holding a carriage return, or scan
+        // the part before the start offset.
+        expect(debugTrySplitCleanNormalizedLines('a\r\nb'), isNull);
+        expect(debugTrySplitCleanNormalizedLines('a\u0000b'), isNull);
+        expect(
+          _pairs(
+            debugTrySplitCleanNormalizedLines('a\r\nb\nc', startOffset: 3)!,
+          ),
+          equals(<int>[3, 4, 5, 6]),
+        );
+      },
+    );
+
+    test('throws a RangeError for a negative start offset', () {
+      // Mutation: clamp a negative start offset to 0.
+      expect(
+        () => debugTrySplitCleanNormalizedLines('a\nb', startOffset: -1),
+        throwsRangeError,
+      );
+      expect(
+        () => debugTrySplitCleanNormalizedLines('', startOffset: -3),
+        throwsRangeError,
+      );
+    });
+  });
+}

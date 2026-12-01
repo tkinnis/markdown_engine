@@ -1,21 +1,569 @@
 import 'dart:typed_data';
 
 import 'ast.dart';
+import 'ast_walkers.dart';
 import 'block_parser.dart';
 import 'budgets.dart';
 import 'emoji.dart';
 import 'entities.dart';
+import 'link_definitions.dart';
 import 'options.dart';
 import 'security.dart';
 import 'slugs.dart';
 import 'unicode.dart';
 import 'url_utils.dart';
 
-/// Phase 2 resolution output containing finalized immutable AST blocks and
-/// ordered footnotes.
+/// Window-aware identifier carry-over state passed into [parseInlines] during
+/// an incremental full-reparse fallback so top-level blocks and footnote
+/// definitions outside `[normStart, normNewEnd)` take their previous `blockId`
+/// (and unchanged `contentIdentity`) directly at node creation time without
+/// node copying or `contentHash` evaluation.
+final class FallbackIdCarryOver {
+  /// Creates a [FallbackIdCarryOver] context for a full-reparse fallback.
+  factory FallbackIdCarryOver({
+    required List<MarkdownBlockNode> prevBlocks,
+    required Map<String, MarkdownLinkDefinition> prevLinkDefinitions,
+    required Map<String, String> prevAbbreviations,
+    required List<FootnoteDefinitionNode> prevFootnotes,
+    required Map<String, MarkdownLinkDefinition> nextLinkDefinitions,
+    required Map<String, String> nextAbbreviations,
+    required Map<String, RawFootnoteDef> nextRawFootnotes,
+    required int normStart,
+    required int normOldEnd,
+    required int normNewEnd,
+    required bool oldWithinBudgets,
+  }) {
+    final int nonFnCount = _nonFnCount(prevBlocks);
+    return FallbackIdCarryOver._(
+      prevBlocks: prevBlocks,
+      prevNonFnCount: nonFnCount,
+      prevFootnoteSection: _trailingFootnoteSection(prevBlocks),
+      prevFootnotesByLabel: _indexFootnotesByLabel(prevFootnotes),
+      normStart: normStart,
+      normOldEnd: normOldEnd,
+      normNewEnd: normNewEnd,
+      offsetDelta: normNewEnd - normOldEnd,
+      oldWithinBudgets: oldWithinBudgets,
+      linkDefsUnchanged: _linkDefsContentEqual(
+        prevLinkDefinitions,
+        nextLinkDefinitions,
+      ),
+      abbrsUnchanged: _stringMapEqual(prevAbbreviations, nextAbbreviations),
+      footnoteKeysUnchanged: _footnoteKeysEqual(
+        prevFootnotes,
+        nextRawFootnotes,
+      ),
+      usedPrevMask: Uint8List(nonFnCount),
+    );
+  }
+
+  FallbackIdCarryOver._({
+    required this.prevBlocks,
+    required this.prevNonFnCount,
+    required this.prevFootnoteSection,
+    required this.prevFootnotesByLabel,
+    required this.normStart,
+    required this.normOldEnd,
+    required this.normNewEnd,
+    required this.offsetDelta,
+    required this.oldWithinBudgets,
+    required this.linkDefsUnchanged,
+    required this.abbrsUnchanged,
+    required this.footnoteKeysUnchanged,
+    required this.usedPrevMask,
+  });
+
+  /// Raw top-level blocks of the previous document.
+  final List<MarkdownBlockNode> prevBlocks;
+
+  /// Number of leading non-[FootnoteSectionNode] entries in [prevBlocks].
+  final int prevNonFnCount;
+
+  /// Trailing [FootnoteSectionNode] of [prevBlocks], if present.
+  final FootnoteSectionNode? prevFootnoteSection;
+
+  /// Previous footnote definitions indexed by label.
+  final Map<String, FootnoteDefinitionNode> prevFootnotesByLabel;
+
+  /// Inclusive UTF-16 start offset of the normalized edit window.
+  final int normStart;
+
+  /// Exclusive UTF-16 end offset of the replaced range in old normalized source.
+  final int normOldEnd;
+
+  /// Exclusive UTF-16 end offset of the inserted range in new normalized source.
+  final int normNewEnd;
+
+  /// UTF-16 offset shift (`normNewEnd - normOldEnd`) for suffix blocks.
+  final int offsetDelta;
+
+  /// Whether the previous document stayed within block, token, and expanded-output budgets.
+  final bool oldWithinBudgets;
+
+  /// Whether link reference definitions have identical keys, destinations, and titles.
+  final bool linkDefsUnchanged;
+
+  /// Whether abbreviation definitions are unchanged.
+  final bool abbrsUnchanged;
+
+  /// Whether the set of defined footnote labels is unchanged.
+  final bool footnoteKeysUnchanged;
+
+  /// Mask marking which `prevBlocks[0 .. prevNonFnCount)` entries were carried.
+  final Uint8List usedPrevMask;
+
+  /// Mask marking which resolved non-footnote `nextBlocks` entries carried IDs.
+  Uint8List carriedTopMask = Uint8List(0);
+
+  /// Count of resolved non-footnote `nextBlocks` entries inside the window.
+  int uncarriedTopCount = 0;
+
+  /// Whether a trailing [FootnoteSectionNode] carried [prevFootnoteSection]'s ID.
+  bool carriedFootnoteSectionId = false;
+
+  /// Count of resolved [FootnoteDefinitionNode]s that started inside the window.
+  int uncarriedFootnoteCount = 0;
+
+  int _searchCursor = 0;
+  Map<String, FootnoteDefinitionNode>? _matchedOutsideFootnotes;
+  Set<String>? _carriedFootnoteLabels;
+
+  /// Binary-searches [prevBlocks] for a block starting at [expectedPrevStart].
+  int findPrevBlockStartingAt(int expectedPrevStart) {
+    final int limit = prevNonFnCount;
+    if (limit == 0) {
+      return -1;
+    }
+    final int cursor = _searchCursor;
+    if (cursor < limit) {
+      final int cursorStart = prevBlocks[cursor].span.startOffset;
+      if (cursorStart == expectedPrevStart) {
+        return cursor;
+      }
+      if (cursorStart < expectedPrevStart) {
+        int lo = cursor + 1;
+        int hi = limit - 1;
+        while (lo <= hi) {
+          final int mid = (lo + hi) >> 1;
+          final int midStart = prevBlocks[mid].span.startOffset;
+          if (midStart == expectedPrevStart) {
+            return mid;
+          }
+          if (midStart < expectedPrevStart) {
+            lo = mid + 1;
+          } else {
+            hi = mid - 1;
+          }
+        }
+        return -1;
+      }
+    }
+    int lo = 0;
+    int hi = (cursor < limit ? cursor : limit) - 1;
+    while (lo <= hi) {
+      final int mid = (lo + hi) >> 1;
+      final int midStart = prevBlocks[mid].span.startOffset;
+      if (midStart == expectedPrevStart) {
+        return mid;
+      }
+      if (midStart < expectedPrevStart) {
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return -1;
+  }
+
+  FootnoteDefinitionNode? _matchOutside(RawFootnoteDef rawDef) {
+    final FootnoteDefinitionNode? prevDef = prevFootnotesByLabel[rawDef.label];
+    if (prevDef == null) {
+      return null;
+    }
+    final SourceSpan rawSpan = rawDef.span;
+    final SourceSpan prevSpan = prevDef.span;
+    final bool outsideMatch;
+    if (rawSpan.endOffset <= normStart) {
+      outsideMatch =
+          prevSpan.startOffset == rawSpan.startOffset &&
+          prevSpan.endOffset == rawSpan.endOffset;
+    } else if (rawSpan.startOffset >= normNewEnd) {
+      final int expectedPrevStart = rawSpan.startOffset - offsetDelta;
+      outsideMatch =
+          expectedPrevStart >= normOldEnd &&
+          prevSpan.startOffset == expectedPrevStart &&
+          prevSpan.length == rawSpan.length;
+    } else {
+      outsideMatch = false;
+    }
+    if (!outsideMatch) {
+      return null;
+    }
+    final List<MarkdownBlockNode> prevChildren = rawFootnoteDefChildren(
+      prevDef,
+    );
+    if (!_rawListMatchesBlocks(rawDef.children, prevChildren)) {
+      return null;
+    }
+    _matchedOutsideFootnotes ??= <String, FootnoteDefinitionNode>{};
+    _matchedOutsideFootnotes![rawDef.label] = prevDef;
+    return prevDef;
+  }
+
+  FootnoteDefinitionNode? _matchedOutside(String label) =>
+      _matchedOutsideFootnotes?[label];
+
+  void _markFootnoteCarried(String label) {
+    final Set<String> carried = _carriedFootnoteLabels ??= <String>{};
+    carried.add(label);
+  }
+
+  /// Returns whether footnote [label] carried its previous `blockId` during Phase 2.
+  bool isFootnoteLabelCarried(String label) =>
+      _carriedFootnoteLabels?.contains(label) ?? false;
+
+  static int _nonFnCount(List<MarkdownBlockNode> blocks) {
+    if (blocks.isNotEmpty && blocks.last is FootnoteSectionNode) {
+      return blocks.length - 1;
+    }
+    return blocks.length;
+  }
+
+  static FootnoteSectionNode? _trailingFootnoteSection(
+    List<MarkdownBlockNode> blocks,
+  ) {
+    if (blocks.isNotEmpty && blocks.last is FootnoteSectionNode) {
+      return blocks.last as FootnoteSectionNode;
+    }
+    return null;
+  }
+
+  static Map<String, FootnoteDefinitionNode> _indexFootnotesByLabel(
+    List<FootnoteDefinitionNode> footnotes,
+  ) {
+    if (footnotes.isEmpty) {
+      return const <String, FootnoteDefinitionNode>{};
+    }
+    final Map<String, FootnoteDefinitionNode> out =
+        <String, FootnoteDefinitionNode>{};
+    for (int i = 0; i < footnotes.length; i++) {
+      final FootnoteDefinitionNode d = footnotes[i];
+      out[d.label] = d;
+    }
+    return out;
+  }
+
+  static bool _linkDefsContentEqual(
+    Map<String, MarkdownLinkDefinition> a,
+    Map<String, MarkdownLinkDefinition> b,
+  ) {
+    if (identical(a, b)) {
+      return true;
+    }
+    if (a.length != b.length) {
+      return false;
+    }
+    for (final MapEntry<String, MarkdownLinkDefinition> entry in a.entries) {
+      final MarkdownLinkDefinition? other = b[entry.key];
+      if (other == null ||
+          entry.value.destination != other.destination ||
+          entry.value.title != other.title) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static bool _stringMapEqual(Map<String, String> a, Map<String, String> b) {
+    if (identical(a, b)) {
+      return true;
+    }
+    if (a.length != b.length) {
+      return false;
+    }
+    for (final MapEntry<String, String> entry in a.entries) {
+      if (b[entry.key] != entry.value) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Whether the previous document defined exactly the footnote labels in
+  /// [nextRawFootnotes].
+  ///
+  /// [prevFootnotes] lists every previous definition except one that only an
+  /// uncited footnote's body cites, so a citation in an uncited body naming a
+  /// label outside the listed ones marks a definition the list leaves out.
+  static bool _footnoteKeysEqual(
+    List<FootnoteDefinitionNode> prevFootnotes,
+    Map<String, RawFootnoteDef> nextRawFootnotes,
+  ) {
+    if (prevFootnotes.length != nextRawFootnotes.length) {
+      return false;
+    }
+    for (int i = 0; i < prevFootnotes.length; i++) {
+      if (!nextRawFootnotes.containsKey(prevFootnotes[i].label)) {
+        return false;
+      }
+    }
+    for (int i = 0; i < prevFootnotes.length; i++) {
+      final FootnoteDefinitionNode fn = prevFootnotes[i];
+      if (fn.index == 0 &&
+          _blocksCiteLabelOutside(
+            rawFootnoteDefChildren(fn),
+            nextRawFootnotes,
+          )) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static bool _blocksCiteLabelOutside(
+    List<MarkdownBlockNode> blocks,
+    Map<String, RawFootnoteDef> labels,
+  ) {
+    for (int i = 0; i < blocks.length; i++) {
+      if (_blockCitesLabelOutside(blocks[i], labels)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static bool _blockCitesLabelOutside(
+    MarkdownBlockNode block,
+    Map<String, RawFootnoteDef> labels,
+  ) {
+    switch (block) {
+      case ParagraphNode():
+        return _inlinesCiteLabelOutside(block.children, labels);
+      case HeadingNode():
+        return _inlinesCiteLabelOutside(block.children, labels);
+      case BlockQuoteNode():
+        return _blocksCiteLabelOutside(block.children, labels);
+      case AlertNode():
+        return _blocksCiteLabelOutside(block.children, labels);
+      case ListNode():
+        return _blocksCiteLabelOutside(block.items, labels);
+      case ListItemNode():
+        return _blocksCiteLabelOutside(block.children, labels);
+      case TableNode():
+        for (final TableCellNode cell in block.headers) {
+          if (_inlinesCiteLabelOutside(cell.children, labels)) {
+            return true;
+          }
+        }
+        for (final List<TableCellNode> row in block.rows) {
+          for (final TableCellNode cell in row) {
+            if (_inlinesCiteLabelOutside(cell.children, labels)) {
+              return true;
+            }
+          }
+        }
+        return false;
+      case DefinitionListNode():
+        for (final DefinitionGroup group in block.groups) {
+          if (_inlinesCiteLabelOutside(group.term, labels)) {
+            return true;
+          }
+          for (final List<MarkdownBlockNode> body in group.definitions) {
+            if (_blocksCiteLabelOutside(body, labels)) {
+              return true;
+            }
+          }
+        }
+        return false;
+      case FootnoteDefinitionNode():
+        return _blocksCiteLabelOutside(block.children, labels);
+      case FootnoteSectionNode():
+        return _blocksCiteLabelOutside(block.definitions, labels);
+      case DetailsBlockNode():
+        return _inlinesCiteLabelOutside(block.summaryInlines, labels) ||
+            _blocksCiteLabelOutside(block.children, labels);
+      case AlignedBlockNode():
+        return _blocksCiteLabelOutside(block.children, labels);
+      case FigureBlockNode():
+        return _inlinesCiteLabelOutside(block.captionInlines, labels) ||
+            _blocksCiteLabelOutside(block.children, labels);
+      case FrontmatterNode():
+      case CodeBlockNode():
+      case ThematicBreakNode():
+      case HtmlBlockNode():
+      case MathBlockNode():
+        return false;
+    }
+  }
+
+  static bool _inlinesCiteLabelOutside(
+    List<MarkdownInlineNode> inlines,
+    Map<String, RawFootnoteDef> labels,
+  ) {
+    for (int i = 0; i < inlines.length; i++) {
+      final MarkdownInlineNode n = inlines[i];
+      final bool cites = switch (n) {
+        FootnoteRefNode() => !labels.containsKey(n.label),
+        ImageNode() => _inlinesCiteLabelOutside(n.children, labels),
+        LinkNode() => _inlinesCiteLabelOutside(n.children, labels),
+        EmphasisNode() => _inlinesCiteLabelOutside(n.children, labels),
+        StrongNode() => _inlinesCiteLabelOutside(n.children, labels),
+        StrikethroughNode() => _inlinesCiteLabelOutside(n.children, labels),
+        HighlightNode() => _inlinesCiteLabelOutside(n.children, labels),
+        SubscriptNode() => _inlinesCiteLabelOutside(n.children, labels),
+        SuperscriptNode() => _inlinesCiteLabelOutside(n.children, labels),
+        KbdInlineNode() => _inlinesCiteLabelOutside(n.children, labels),
+        AbbrInlineNode() => _inlinesCiteLabelOutside(n.children, labels),
+        _ => false,
+      };
+      if (cites) {
+        return true;
+      }
+    }
+    return false;
+  }
+}
+
+bool _rawListMatchesBlocks(
+  List<RawBlock> rawList,
+  List<MarkdownBlockNode> prevList,
+) {
+  if (rawList.length != prevList.length) {
+    return false;
+  }
+  for (int i = 0; i < rawList.length; i++) {
+    if (!_rawTreeMatchesBlock(rawList[i], prevList[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool _rawItemsMatch(List<RawListItem> rawItems, List<ListItemNode> prevItems) {
+  if (rawItems.length != prevItems.length) {
+    return false;
+  }
+  for (int i = 0; i < rawItems.length; i++) {
+    final RawListItem r = rawItems[i];
+    final ListItemNode p = prevItems[i];
+    final bool? rTask = r.taskStateCode < 0 ? null : r.taskStateCode != 0;
+    if (rTask != p.taskState ||
+        !_rawListMatchesBlocks(r.children, rawListItemChildren(p))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool _rawDefGroupsMatch(
+  List<RawDefGroup> rawGroups,
+  List<DefinitionGroup> prevGroups,
+) {
+  if (rawGroups.length != prevGroups.length) {
+    return false;
+  }
+  for (int i = 0; i < rawGroups.length; i++) {
+    final List<List<RawBlock>> rDefs = rawGroups[i].definitions;
+    final List<List<MarkdownBlockNode>> pDefs = rawDefinitionBodies(
+      prevGroups[i],
+    );
+    if (rDefs.length != pDefs.length) {
+      return false;
+    }
+    for (int j = 0; j < rDefs.length; j++) {
+      if (!_rawListMatchesBlocks(rDefs[j], pDefs[j])) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+bool _rawTreeMatchesBlock(RawBlock raw, MarkdownBlockNode prev) {
+  switch (raw) {
+    case RawFrontmatter():
+      return prev is FrontmatterNode &&
+          raw.node.frontmatter == prev.frontmatter;
+    case RawParagraph():
+      return prev is ParagraphNode;
+    case RawHeading():
+      return prev is HeadingNode &&
+          raw.level == prev.level &&
+          raw.isSetext == prev.isSetext &&
+          raw.explicitId == prev.explicitId;
+    case RawCodeBlock():
+      return prev is CodeBlockNode &&
+          raw.isFenced == prev.isFenced &&
+          raw.info == prev.info &&
+          raw.language == prev.language;
+    case RawThematicBreak():
+      return prev is ThematicBreakNode;
+    case RawHtmlBlock():
+      return prev is HtmlBlockNode && raw.blockType == prev.blockType;
+    case RawMathBlock():
+      return prev is MathBlockNode;
+    case RawTable():
+      return prev is TableNode &&
+          raw.alignments.length == prev.alignments.length &&
+          raw.rows.length == rawTableRows(prev).length;
+    case RawBlockQuote():
+      return prev is BlockQuoteNode &&
+          _rawListMatchesBlocks(raw.children, rawBlockQuoteChildren(prev));
+    case RawAlert():
+      return prev is AlertNode &&
+          raw.kind == prev.kind &&
+          raw.title == prev.title &&
+          _rawListMatchesBlocks(raw.children, rawAlertChildren(prev));
+    case RawList():
+      return prev is ListNode &&
+          raw.ordered == prev.ordered &&
+          raw.start == prev.start &&
+          raw.tight == prev.tight &&
+          raw.delimiter == prev.delimiter &&
+          _rawItemsMatch(raw.items, rawListItems(prev));
+    case RawListItem():
+      final bool? rTask = raw.taskStateCode < 0 ? null : raw.taskStateCode != 0;
+      return prev is ListItemNode &&
+          rTask == prev.taskState &&
+          _rawListMatchesBlocks(raw.children, rawListItemChildren(prev));
+    case RawDetailsBlock():
+      return prev is DetailsBlockNode &&
+          raw.initiallyOpen == prev.initiallyOpen &&
+          _rawListMatchesBlocks(raw.children, rawDetailsChildren(prev));
+    case RawAlignedBlock():
+      return prev is AlignedBlockNode &&
+          raw.alignment == prev.alignment &&
+          _rawListMatchesBlocks(raw.children, rawAlignedChildren(prev));
+    case RawFigureBlock():
+      if (prev is! FigureBlockNode) {
+        return false;
+      }
+      final bool hasRawCap = raw.captionRaw != null;
+      final bool hasPrevCap = prev.caption != null;
+      return hasRawCap == hasPrevCap &&
+          _rawListMatchesBlocks(raw.children, rawFigureChildren(prev));
+    case RawDefinitionList():
+      return prev is DefinitionListNode &&
+          _rawDefGroupsMatch(raw.groups, rawDefinitionGroups(prev));
+    case RawFootnoteDef():
+      return prev is FootnoteDefinitionNode &&
+          raw.label == prev.label &&
+          _rawListMatchesBlocks(raw.children, rawFootnoteDefChildren(prev));
+  }
+}
+
+/// Phase 2 resolution output containing finalized immutable AST blocks,
+/// ordered footnotes, and document-wide inline budget counters.
 final class Phase2Result {
   /// Creates a [Phase2Result].
-  const Phase2Result({required this.blocks, required this.footnotes});
+  const Phase2Result({
+    required this.blocks,
+    required this.footnotes,
+    this.totalTokens = 0,
+    this.expandedOutputBytes = 0,
+    this.budgetTruncated = false,
+    this.headingCount = -1,
+  });
 
   /// Finalized top-level block AST nodes.
   final List<MarkdownBlockNode> blocks;
@@ -23,6 +571,19 @@ final class Phase2Result {
   /// Referenced footnotes in first-citation order (followed by any unreferenced
   /// definitions if inspected via `MarkdownDocument.footnotes`).
   final List<FootnoteDefinitionNode> footnotes;
+
+  /// Total inline scanner tokens consumed across resolved blocks and footnotes.
+  final int totalTokens;
+
+  /// Total expanded reference-link and abbreviation code units consumed.
+  final int expandedOutputBytes;
+
+  /// Whether `maxTokens` or `maxOutputBytes` truncated inline resolution.
+  final bool budgetTruncated;
+
+  /// Headings Phase 2 resolved, footnote bodies included, or `-1` when
+  /// unknown.
+  final int headingCount;
 }
 
 /// Resolves inline syntax, links, images, emphasis, autolinks, math, footnotes,
@@ -33,19 +594,29 @@ Phase2Result parseInlines(
   HeadingSlugGenerator? slugGenerator,
   List<String>? seedHeadingTexts,
   int seedHeadingCount = 0,
+  Map<String, MarkdownLinkDefinition>? linkDefinitionsOverride,
+  Map<String, String>? abbreviationsOverride,
+  FallbackIdCarryOver? idCarryOver,
 }) {
   final _InlineResolver resolver = _InlineResolver(
     options: options,
     budgets: options.effectiveBudgets,
-    linkDefinitions: phase1.linkDefinitions,
+    linkDefinitions: linkDefinitionsForLookup(
+      linkDefinitionsOverride ?? phase1.linkDefinitions,
+    ),
     rawFootnotes: phase1.footnoteDefinitions,
-    abbreviations: phase1.abbreviations,
+    abbreviations: abbreviationsOverride ?? phase1.abbreviations,
     idPrefix: phase1.idPrefix,
     seedSlugs: slugGenerator,
     seedHeadingTexts: seedHeadingTexts,
     seedHeadingCount: seedHeadingCount,
+    idCarryOver: idCarryOver,
   );
-  return resolver.resolveDocument(phase1.blocks);
+  return resolver.resolveDocument(
+    phase1.blocks,
+    phase1.boundaryRecords,
+    phase1.boundaryRecordCount,
+  );
 }
 
 /// Reusable inline resolver for single-paragraph streaming updates without
@@ -100,7 +671,11 @@ final class ReusableBlockInlineResolver {
       seedHeadingTexts: seedHeadingTexts,
       seedHeadingCount: seedHeadingCount,
     );
-    return _resolver.resolveDocument(phase1.blocks);
+    return _resolver.resolveDocument(
+      phase1.blocks,
+      phase1.boundaryRecords,
+      phase1.boundaryRecordCount,
+    );
   }
 
   /// Resolves inline nodes for a single paragraph string reusing internal
@@ -121,7 +696,7 @@ final class ReusableBlockInlineResolver {
     if (reset) {
       _resolver.resetForParagraph();
     }
-    return _resolver._resolveTableRow(rawCells, alignments, span);
+    return _resolver._resolveTableRow(rawCells, alignments, span, null);
   }
 }
 
@@ -227,6 +802,32 @@ bool _hasEmojiShortcodeCandidate(String input, int colonPos, int len) {
   return false;
 }
 
+/// An offset past every boundary record, marking that none is left to fill.
+const int _noRecordOffset = 0x7fffffff;
+
+/// What the window-aware fallback knows when it resolves a block outside the
+/// edit window against the previous document's matching block.
+final class _CarryContext {
+  _CarryContext(
+    this.over, {
+    required this.isPrefixOutside,
+    _CarryContext? footnoteBody,
+  }) : _footnoteBody = footnoteBody;
+
+  /// The window's carry-over facts.
+  final FallbackIdCarryOver over;
+
+  /// Whether the block ends before the edit window, so the footnote numbers
+  /// its citations resolve to cannot change.
+  final bool isPrefixOutside;
+
+  final _CarryContext? _footnoteBody;
+
+  /// The context for a footnote definition's body. Footnote bodies resolve
+  /// after every block, so their citations count as after the window.
+  _CarryContext get footnoteBody => _footnoteBody ?? this;
+}
+
 final class _InlineResolver {
   _InlineResolver({
     required this.options,
@@ -238,6 +839,7 @@ final class _InlineResolver {
     HeadingSlugGenerator? seedSlugs,
     List<String>? seedHeadingTexts,
     int seedHeadingCount = 0,
+    this.idCarryOver,
   }) : _seedSlugs = seedSlugs,
        _seedHeadingTexts = seedHeadingTexts ?? _emptySeedHeadingTexts,
        _seedHeadingCount = seedHeadingCount,
@@ -251,6 +853,7 @@ final class _InlineResolver {
   Map<String, RawFootnoteDef> rawFootnotes;
   Map<String, String> abbreviations;
   String idPrefix;
+  FallbackIdCarryOver? idCarryOver;
   final Uint8List structuralLut;
   _InlineScanner? _scanner;
   List<int>? _scratchBtSpans;
@@ -264,17 +867,32 @@ final class _InlineResolver {
   List<String>? _citedFootnoteOrder;
   Map<String, int>? _footnoteIndexByLabel;
   Map<String, int>? _footnoteRefCountByLabel;
-  Map<String, FootnoteDefinitionNode>? _resolvedFootnotes;
+  Map<String, List<MarkdownBlockNode>>? _resolvedFootnoteBodies;
 
   int _synthCounter = 0;
   int _totalTokens = 0;
   int _expandedOutputBytes = 0;
+  bool _budgetTruncated = false;
+  bool _leafSawOpenBracket = false;
+  bool _leafResolvedFootnoteRef = false;
+  bool _blockCreatedHeading = false;
+  bool _headingsStable = true;
+  bool _carryKept = true;
+
+  /// Headings resolved for the current document; [_resolveHeading] is the
+  /// only place Phase 2 creates one.
+  int _resolvedHeadingCount = 0;
   RegExp? _cachedAbbrPattern;
 
+  /// Resets the per-document totals. The carry flags are reset where a
+  /// carried resolution starts, in [resolveDocument], since only carried
+  /// resolution reads them; [_blockCreatedHeading] is cleared by its one
+  /// reader just before each block it checks.
   void resetCounters() {
     _synthCounter = 0;
     _totalTokens = 0;
     _expandedOutputBytes = 0;
+    _budgetTruncated = false;
   }
 
   void resetForDocument(
@@ -283,10 +901,11 @@ final class _InlineResolver {
     List<String>? seedHeadingTexts,
     int seedHeadingCount = 0,
   }) {
-    linkDefinitions = phase1.linkDefinitions;
+    linkDefinitions = linkDefinitionsForLookup(phase1.linkDefinitions);
     rawFootnotes = phase1.footnoteDefinitions;
     abbreviations = phase1.abbreviations;
     idPrefix = phase1.idPrefix;
+    idCarryOver = null;
     _seedSlugs = seedSlugs;
     _seedHeadingTexts = seedHeadingTexts ?? _emptySeedHeadingTexts;
     _seedHeadingCount = seedHeadingCount;
@@ -294,8 +913,9 @@ final class _InlineResolver {
     _citedFootnoteOrder?.clear();
     _footnoteIndexByLabel?.clear();
     _footnoteRefCountByLabel?.clear();
-    _resolvedFootnotes?.clear();
+    _resolvedFootnoteBodies?.clear();
     _cachedAbbrPattern = null;
+    _resolvedHeadingCount = 0;
     resetCounters();
   }
 
@@ -304,6 +924,7 @@ final class _InlineResolver {
     rawFootnotes = const <String, RawFootnoteDef>{};
     abbreviations = const <String, String>{};
     idPrefix = '';
+    idCarryOver = null;
     _seedSlugs = null;
     _seedHeadingTexts = _emptySeedHeadingTexts;
     _seedHeadingCount = 0;
@@ -338,26 +959,61 @@ final class _InlineResolver {
       return true;
     }
     if (_expandedOutputBytes + bytes > budgets.maxOutputBytes) {
+      _budgetTruncated = true;
       return false;
     }
     _expandedOutputBytes += bytes;
     return true;
   }
 
-  Phase2Result resolveDocument(List<RawBlock> rawBlocks) {
-    final List<MarkdownBlockNode> resolvedBlocks = _resolveBlockList(rawBlocks);
+  /// Resolves [rawBlocks] and the footnotes, filling the token and
+  /// expanded-byte slots of the first [recordCount] boundary [records] with
+  /// the totals before each record's block.
+  Phase2Result resolveDocument(
+    List<RawBlock> rawBlocks,
+    Int32List? records,
+    int recordCount,
+  ) {
+    final FallbackIdCarryOver? carry = idCarryOver;
+    final List<MarkdownBlockNode> resolvedBlocks;
+    _CarryContext? suffixCarry;
+    if (carry == null) {
+      resolvedBlocks = records == null
+          ? _resolveBlockListFresh(rawBlocks)
+          : _resolveTopLevelBlocks(rawBlocks, records, recordCount);
+    } else {
+      _leafSawOpenBracket = false;
+      _leafResolvedFootnoteRef = false;
+      _headingsStable = true;
+      _carryKept = true;
+      suffixCarry = _CarryContext(carry, isPrefixOutside: false);
+      resolvedBlocks = _resolveTopLevelBlocksWithCarry(
+        rawBlocks,
+        carry,
+        suffixCarry,
+        records,
+        recordCount,
+      );
+    }
     if (rawFootnotes.isEmpty) {
       return Phase2Result(
         blocks: resolvedBlocks,
         footnotes: const <FootnoteDefinitionNode>[],
+        totalTokens: _totalTokens,
+        expandedOutputBytes: _expandedOutputBytes,
+        budgetTruncated: _budgetTruncated,
+        headingCount: _resolvedHeadingCount,
       );
     }
 
+    _headingsStable = false;
     final List<String>? citedOrder = _citedFootnoteOrder;
     final Map<String, int>? indexByLabel = _footnoteIndexByLabel;
     final Map<String, int>? refCountByLabel = _footnoteRefCountByLabel;
-    final Map<String, FootnoteDefinitionNode> resolvedFootnotes =
-        _resolvedFootnotes ??= <String, FootnoteDefinitionNode>{};
+    _resolvedFootnoteBodies ??= <String, List<MarkdownBlockNode>>{};
+    final Map<String, List<MarkdownBlockNode>> resolvedBodies =
+        _resolvedFootnoteBodies!;
+    Map<String, bool>? bodyKeptIdentityByLabel;
 
     // Resolve cited footnotes iteratively so footnote-in-footnote references
     // are discovered in citation order without risking cycles.
@@ -370,33 +1026,66 @@ final class _InlineResolver {
         if (rawDef == null) {
           continue;
         }
-        final List<MarkdownBlockNode> body = _resolveBlockList(rawDef.children);
-        resolvedFootnotes[label] = createFrozenFootnoteDefinitionNode(
-          blockId: rawDef.blockId,
-          span: rawDef.span,
-          label: rawDef.label,
-          index: indexByLabel![label]!,
-          referenceCount: refCountByLabel![label] ?? 1,
-          children: body,
-        );
+        final FootnoteDefinitionNode? prevDef = carry?._matchOutside(rawDef);
+        if (prevDef != null) {
+          final List<MarkdownBlockNode> body = _resolveBlockList(
+            rawDef.children,
+            suffixCarry,
+            rawFootnoteDefChildren(prevDef),
+          );
+          resolvedBodies[label] = body;
+          bodyKeptIdentityByLabel ??= <String, bool>{};
+          bodyKeptIdentityByLabel[label] = _carryKept;
+        } else {
+          resolvedBodies[label] = _resolveBlockListFresh(rawDef.children);
+        }
       }
     }
 
-    // Update final referenceCounts in case footnotes referenced earlier ones.
+    // Construct cited FootnoteDefinitionNodes once with final referenceCounts.
     final List<FootnoteDefinitionNode> orderedCited =
         <FootnoteDefinitionNode>[];
     if (citedOrder != null) {
-      for (final String label in citedOrder) {
-        final FootnoteDefinitionNode? def = resolvedFootnotes[label];
-        if (def != null) {
+      for (int i = 0; i < citedOrder.length; i++) {
+        final String label = citedOrder[i];
+        final List<MarkdownBlockNode>? body = resolvedBodies[label];
+        if (body == null) {
+          continue;
+        }
+        final RawFootnoteDef rawDef = rawFootnotes[label]!;
+        final int fnIndex = indexByLabel![label]!;
+        final int fnRefCount = refCountByLabel![label] ?? 1;
+        final FootnoteDefinitionNode? prevDef = carry?._matchedOutside(label);
+        if (prevDef != null) {
+          final bool bodyKept = bodyKeptIdentityByLabel?[label] ?? false;
+          final bool keepDefId =
+              bodyKept &&
+              prevDef.index == fnIndex &&
+              prevDef.referenceCount == fnRefCount;
+          carry!._markFootnoteCarried(label);
           orderedCited.add(
             createFrozenFootnoteDefinitionNode(
-              blockId: def.blockId,
-              span: def.span,
-              label: def.label,
-              index: indexByLabel![label]!,
-              referenceCount: refCountByLabel![label] ?? 1,
-              children: def.children,
+              blockId: prevDef.blockId,
+              span: rawDef.span,
+              label: rawDef.label,
+              index: fnIndex,
+              referenceCount: fnRefCount,
+              children: body,
+              contentIdentity: keepDefId ? prevDef.contentIdentity : null,
+            ),
+          );
+        } else {
+          if (carry != null) {
+            carry.uncarriedFootnoteCount++;
+          }
+          orderedCited.add(
+            createFrozenFootnoteDefinitionNode(
+              blockId: rawDef.blockId,
+              span: rawDef.span,
+              label: rawDef.label,
+              index: fnIndex,
+              referenceCount: fnRefCount,
+              children: body,
             ),
           );
         }
@@ -424,10 +1113,35 @@ final class _InlineResolver {
           maxEndLine = s.endLine;
         }
       }
+      final FootnoteSectionNode? prevSec = carry?.prevFootnoteSection;
+      String secId = '${idPrefix}footnote-section';
+      Object? secIdentity;
+      if (prevSec != null) {
+        secId = prevSec.blockId;
+        carry!.carriedFootnoteSectionId = true;
+        final List<FootnoteDefinitionNode> prevDefs = rawFootnoteSectionDefs(
+          prevSec,
+        );
+        if (prevDefs.length == orderedCited.length) {
+          bool allDefsIdentical = true;
+          for (int i = 0; i < orderedCited.length; i++) {
+            if (!identical(
+              orderedCited[i].contentIdentity,
+              prevDefs[i].contentIdentity,
+            )) {
+              allDefsIdentical = false;
+              break;
+            }
+          }
+          if (allDefsIdentical) {
+            secIdentity = prevSec.contentIdentity;
+          }
+        }
+      }
       finalBlocks = freezeFreshList(<MarkdownBlockNode>[
         ...resolvedBlocks,
         createFrozenFootnoteSectionNode(
-          blockId: '${idPrefix}footnote-section',
+          blockId: secId,
           definitions: freezeFreshList(orderedCited),
           span: SourceSpan(
             startOffset: minStartOffset,
@@ -435,6 +1149,7 @@ final class _InlineResolver {
             startLine: minStartLine,
             endLine: maxEndLine,
           ),
+          contentIdentity: secIdentity,
         ),
       ]);
     } else {
@@ -442,60 +1157,355 @@ final class _InlineResolver {
     }
 
     // Also resolve unreferenced footnote definitions for `document.footnotes`.
-    final List<FootnoteDefinitionNode> allFootnotes = <FootnoteDefinitionNode>[
-      ...orderedCited,
-    ];
+    final List<FootnoteDefinitionNode> allFootnotes =
+        List<FootnoteDefinitionNode>.of(orderedCited);
     for (final MapEntry<String, RawFootnoteDef> entry in rawFootnotes.entries) {
       if (indexByLabel == null || !indexByLabel.containsKey(entry.key)) {
         final RawFootnoteDef rawDef = entry.value;
-        allFootnotes.add(
-          createFrozenFootnoteDefinitionNode(
-            blockId: rawDef.blockId,
-            span: rawDef.span,
-            label: rawDef.label,
-            index: 0,
-            referenceCount: 0,
-            children: _resolveBlockList(rawDef.children),
-          ),
-        );
+        final FootnoteDefinitionNode? prevDef = carry?._matchOutside(rawDef);
+        if (prevDef != null) {
+          final List<MarkdownBlockNode> body = _resolveBlockList(
+            rawDef.children,
+            suffixCarry,
+            rawFootnoteDefChildren(prevDef),
+          );
+          final bool keepDefId =
+              _carryKept && prevDef.index == 0 && prevDef.referenceCount == 0;
+          carry!._markFootnoteCarried(rawDef.label);
+          allFootnotes.add(
+            createFrozenFootnoteDefinitionNode(
+              blockId: prevDef.blockId,
+              span: rawDef.span,
+              label: rawDef.label,
+              index: 0,
+              referenceCount: 0,
+              children: body,
+              contentIdentity: keepDefId ? prevDef.contentIdentity : null,
+            ),
+          );
+        } else {
+          if (carry != null) {
+            carry.uncarriedFootnoteCount++;
+          }
+          allFootnotes.add(
+            createFrozenFootnoteDefinitionNode(
+              blockId: rawDef.blockId,
+              span: rawDef.span,
+              label: rawDef.label,
+              index: 0,
+              referenceCount: 0,
+              children: _resolveBlockListFresh(rawDef.children),
+            ),
+          );
+        }
       }
     }
 
     return Phase2Result(
       blocks: finalBlocks,
       footnotes: freezeFreshList(allFootnotes),
+      totalTokens: _totalTokens,
+      expandedOutputBytes: _expandedOutputBytes,
+      budgetTruncated: _budgetTruncated,
+      headingCount: _resolvedHeadingCount,
     );
   }
 
-  List<MarkdownBlockNode> _resolveBlockList(List<RawBlock> rawBlocks) {
+  /// Resolves the top-level [rawBlocks] in order, writing into each of the
+  /// first [recordCount] boundary [records] the tokens and expanded bytes
+  /// used before the block it starts at.
+  List<MarkdownBlockNode> _resolveTopLevelBlocks(
+    List<RawBlock> rawBlocks,
+    Int32List records,
+    int recordCount,
+  ) {
+    final int len = rawBlocks.length;
+    final int end = recordCount * boundaryRecordStride;
+    if (len == 0) {
+      _fillRemainingRecords(records, 0, end, 0);
+      return emptyFrozenBlockList;
+    }
+    final List<MarkdownBlockNode> out = <MarkdownBlockNode>[];
+    int slot = 0;
+    int nextOffset = end > 0 ? records[0] : _noRecordOffset;
+    for (int i = 0; i < len; i++) {
+      final RawBlock raw = rawBlocks[i];
+      if (nextOffset < raw.span.endOffset) {
+        slot = _fillRecordsBefore(records, slot, end, raw.span.endOffset, i);
+        nextOffset = slot < end ? records[slot] : _noRecordOffset;
+      }
+      out.add(_resolveBlockFresh(raw));
+    }
+    _fillRemainingRecords(records, slot, end, len);
+    return freezeFreshList(out);
+  }
+
+  /// Fills the records from [slot] whose offsets lie before [blockEnd]: they
+  /// start at top-level block [blockIndex], before the current totals.
+  /// Returns the first slot not filled.
+  int _fillRecordsBefore(
+    Int32List records,
+    int slot,
+    int end,
+    int blockEnd,
+    int blockIndex,
+  ) {
+    int s = slot;
+    while (s < end && records[s] < blockEnd) {
+      records[s + 2] = blockIndex;
+      records[s + boundaryTokensBeforeSlot] = _totalTokens;
+      records[s + boundaryBytesBeforeSlot] = _expandedOutputBytes;
+      s += boundaryRecordStride;
+    }
+    return s;
+  }
+
+  /// Fills the records from [slot] up to [end], which start after every one
+  /// of the [blockCount] resolved blocks.
+  void _fillRemainingRecords(
+    Int32List records,
+    int slot,
+    int end,
+    int blockCount,
+  ) {
+    for (int s = slot; s < end; s += boundaryRecordStride) {
+      records[s + 2] = blockCount;
+      records[s + boundaryTokensBeforeSlot] = _totalTokens;
+      records[s + boundaryBytesBeforeSlot] = _expandedOutputBytes;
+    }
+  }
+
+  List<MarkdownBlockNode> _resolveTopLevelBlocksWithCarry(
+    List<RawBlock> rawBlocks,
+    FallbackIdCarryOver carry,
+    _CarryContext suffixCarry,
+    Int32List? records,
+    int recordCount,
+  ) {
+    final int len = rawBlocks.length;
+    final Uint8List carriedMask = Uint8List(len);
+    carry.carriedTopMask = carriedMask;
+    final int recordEnd = recordCount * boundaryRecordStride;
+    if (len == 0) {
+      if (records != null) {
+        _fillRemainingRecords(records, 0, recordEnd, 0);
+      }
+      return emptyFrozenBlockList;
+    }
+    int slot = 0;
+    int nextOffset = records != null && recordEnd > 0
+        ? records[0]
+        : _noRecordOffset;
+
+    final _CarryContext prefixCarry = _CarryContext(
+      carry,
+      isPrefixOutside: true,
+      footnoteBody: suffixCarry,
+    );
+    int prevCheckedCursor = 0;
+
+    final List<MarkdownBlockNode> out = <MarkdownBlockNode>[];
+    for (int i = 0; i < len; i++) {
+      final RawBlock raw = rawBlocks[i];
+      if (nextOffset < raw.span.endOffset) {
+        slot = _fillRecordsBefore(
+          records!,
+          slot,
+          recordEnd,
+          raw.span.endOffset,
+          i,
+        );
+        nextOffset = slot < recordEnd ? records[slot] : _noRecordOffset;
+      }
+      final bool isPrefixOutside = raw.span.endOffset <= carry.normStart;
+      final bool isSuffixOutside =
+          !isPrefixOutside && raw.span.startOffset >= carry.normNewEnd;
+
+      int matchedPrevIdx = -1;
+      if (isPrefixOutside) {
+        final int p = carry.findPrevBlockStartingAt(raw.span.startOffset);
+        if (p >= 0 && carry.usedPrevMask[p] == 0) {
+          final MarkdownBlockNode prev = carry.prevBlocks[p];
+          if (prev.span.endOffset == raw.span.endOffset &&
+              _rawTreeMatchesBlock(raw, prev)) {
+            matchedPrevIdx = p;
+          }
+        }
+      } else if (isSuffixOutside) {
+        final int expectedPrevStart = raw.span.startOffset - carry.offsetDelta;
+        if (expectedPrevStart >= carry.normOldEnd) {
+          final int p = carry.findPrevBlockStartingAt(expectedPrevStart);
+          if (p >= 0 && carry.usedPrevMask[p] == 0) {
+            final MarkdownBlockNode prev = carry.prevBlocks[p];
+            if (prev.span.length == raw.span.length &&
+                _rawTreeMatchesBlock(raw, prev)) {
+              matchedPrevIdx = p;
+            }
+          }
+        }
+      }
+
+      if (matchedPrevIdx < 0) {
+        _blockCreatedHeading = false;
+        out.add(_resolveBlockFresh(raw));
+        if (_blockCreatedHeading) {
+          _headingsStable = false;
+        }
+        carry.uncarriedTopCount++;
+        continue;
+      }
+
+      carry.usedPrevMask[matchedPrevIdx] = 1;
+      carry._searchCursor = matchedPrevIdx + 1;
+      carriedMask[i] = 1;
+      if (_headingsStable && prevCheckedCursor < matchedPrevIdx) {
+        for (int k = prevCheckedCursor; k < matchedPrevIdx; k++) {
+          if (carry.usedPrevMask[k] == 0 &&
+              blockContainsHeading(carry.prevBlocks[k])) {
+            _headingsStable = false;
+            break;
+          }
+        }
+      }
+      if (matchedPrevIdx >= prevCheckedCursor) {
+        prevCheckedCursor = matchedPrevIdx + 1;
+      }
+      out.add(
+        _resolveBlock(
+          raw,
+          isPrefixOutside ? prefixCarry : suffixCarry,
+          carry.prevBlocks[matchedPrevIdx],
+        ),
+      );
+    }
+    if (records != null) {
+      _fillRemainingRecords(records, slot, recordEnd, len);
+    }
+    return freezeFreshList(out);
+  }
+
+  /// Resolves one inline string, and with a [carry] context also records in
+  /// [_carryKept] whether the previous document's content identity still
+  /// holds for it.
+  @pragma('vm:prefer-inline')
+  List<MarkdownInlineNode> _resolveInline(
+    String input,
+    SourceSpan span,
+    _CarryContext? carry,
+  ) {
+    if (carry == null) {
+      return _parseInlineString(input, span);
+    }
+    return _parseInlineStringWithCarry(input, span, carry);
+  }
+
+  List<MarkdownInlineNode> _parseInlineStringWithCarry(
+    String input,
+    SourceSpan span,
+    _CarryContext carry,
+  ) {
+    _leafSawOpenBracket = false;
+    _leafResolvedFootnoteRef = false;
+    final List<MarkdownInlineNode> nodes = _parseInlineString(input, span);
+    final FallbackIdCarryOver over = carry.over;
+    final bool fnSafe = carry.isPrefixOutside || !_leafResolvedFootnoteRef;
+    final bool defsSafe =
+        over.linkDefsUnchanged && over.footnoteKeysUnchanged && fnSafe;
+    final bool bracketSafe = !_leafSawOpenBracket || defsSafe;
+    _carryKept =
+        !_budgetTruncated &&
+        over.oldWithinBudgets &&
+        over.abbrsUnchanged &&
+        bracketSafe;
+    return nodes;
+  }
+
+  /// Resolves [rawBlocks] in order. With a [carry] context, [prevBlocks] holds
+  /// the previous document's matching blocks, each result keeps its match's
+  /// block ID, and [_carryKept] records whether every block kept its content
+  /// identity.
+  @pragma('vm:never-inline')
+  List<MarkdownBlockNode> _resolveBlockList(
+    List<RawBlock> rawBlocks,
+    _CarryContext? carry,
+    List<MarkdownBlockNode>? prevBlocks,
+  ) {
+    if (carry != null) {
+      return _resolveCarriedBlockList(rawBlocks, carry, prevBlocks!);
+    }
+    return _resolveBlockListFresh(rawBlocks);
+  }
+
+  /// Resolves [rawBlocks] in order with no previous document to carry from.
+  List<MarkdownBlockNode> _resolveBlockListFresh(List<RawBlock> rawBlocks) {
     final int len = rawBlocks.length;
     if (len == 0) {
       return emptyFrozenBlockList;
     }
     if (len == 1) {
-      return freezeFreshList(<MarkdownBlockNode>[_resolveBlock(rawBlocks[0])]);
+      return freezeFreshList(<MarkdownBlockNode>[
+        _resolveBlockFresh(rawBlocks[0]),
+      ]);
     }
     final List<MarkdownBlockNode> out = <MarkdownBlockNode>[
-      for (int i = 0; i < len; i++) _resolveBlock(rawBlocks[i]),
+      for (int i = 0; i < len; i++) _resolveBlockFresh(rawBlocks[i]),
     ];
     return freezeFreshList(out);
   }
 
-  HeadingNode _buildResolvedHeading({
-    required String blockId,
-    required SourceSpan span,
-    required int level,
-    required String rawText,
-    String? explicitId,
-    required bool isSetext,
-  }) {
-    final List<MarkdownInlineNode> children = _parseInlineString(rawText, span);
+  @pragma('vm:never-inline')
+  List<MarkdownBlockNode> _resolveCarriedBlockList(
+    List<RawBlock> rawBlocks,
+    _CarryContext carry,
+    List<MarkdownBlockNode> prevList,
+  ) {
+    final int len = rawBlocks.length;
+    if (len == 0) {
+      _carryKept = true;
+      return emptyFrozenBlockList;
+    }
+    if (len == 1) {
+      return freezeFreshList(<MarkdownBlockNode>[
+        _resolveBlock(rawBlocks[0], carry, prevList[0]),
+      ]);
+    }
+    bool allKept = true;
+    final List<MarkdownBlockNode> out = <MarkdownBlockNode>[];
+    for (int i = 0; i < len; i++) {
+      final MarkdownBlockNode built = _resolveBlock(
+        rawBlocks[i],
+        carry,
+        prevList[i],
+      );
+      if (!_carryKept) {
+        allKept = false;
+      }
+      out.add(built);
+    }
+    _carryKept = allKept;
+    return freezeFreshList(out);
+  }
+
+  HeadingNode _resolveHeading(
+    RawHeading raw,
+    _CarryContext? carry,
+    MarkdownBlockNode? prev,
+  ) {
+    _blockCreatedHeading = true;
+    _resolvedHeadingCount++;
+    final List<MarkdownInlineNode> children = _resolveInline(
+      raw.rawText,
+      raw.span,
+      carry,
+    );
     final String plain = children.length == 1 && children[0] is TextNode
         ? (children[0] as TextNode).text
         : _extractPlainText(children);
+    final String? explicitId = raw.explicitId;
+    final bool hasExplicit = options.explicitHeadingIds && explicitId != null;
     String? slug;
     HeadingSlugBatch? slugBatch;
-    if (options.explicitHeadingIds && explicitId != null) {
+    if (hasExplicit) {
       slug = explicitId;
     } else if (options.headingSlugs) {
       slugBatch = _slugBatch ??= HeadingSlugBatch(
@@ -504,20 +1514,66 @@ final class _InlineResolver {
         _seedHeadingCount,
       );
     }
+    if (prev == null) {
+      return createFrozenHeadingNode(
+        blockId: raw.blockId,
+        span: raw.span,
+        level: raw.level,
+        text: plain,
+        slug: slug,
+        slugBatch: slugBatch,
+        explicitId: explicitId,
+        children: children,
+        isSetext: raw.isSetext,
+      );
+    }
+    prev as HeadingNode;
+    final bool samePlain = plain == prev.text;
+    if (!samePlain && !hasExplicit) {
+      _headingsStable = false;
+    }
+    final bool slugSafe =
+        _headingsStable || !options.headingSlugs || hasExplicit;
+    final bool keepId = _carryKept && samePlain && slugSafe;
+    _carryKept = keepId;
     return createFrozenHeadingNode(
-      blockId: blockId,
-      span: span,
-      level: level,
+      blockId: prev.blockId,
+      span: raw.span,
+      level: raw.level,
       text: plain,
       slug: slug,
       slugBatch: slugBatch,
       explicitId: explicitId,
       children: children,
-      isSetext: isSetext,
+      isSetext: raw.isSetext,
+      contentIdentity: keepId ? prev.contentIdentity : null,
     );
   }
 
-  MarkdownBlockNode _resolveBlock(RawBlock raw) {
+  /// Resolves [raw] into its block node.
+  ///
+  /// With no [prev], [_resolveBlockFresh] resolves it. The window-aware
+  /// fallback passes [carry] and [prev] for a block outside the edit window
+  /// whose raw tree matches [prev], and [_resolveCarriedBlock] resolves it
+  /// keeping [prev]'s block ID. Headings, tables, definition lists, and
+  /// details and figure blocks resolve their parts through one shared helper
+  /// either way, and both paths resolve a list's items and each item's
+  /// children in source order, so each type resolves its parts in one order.
+  @pragma('vm:never-inline')
+  MarkdownBlockNode _resolveBlock(
+    RawBlock raw,
+    _CarryContext? carry,
+    MarkdownBlockNode? prev,
+  ) {
+    if (prev != null) {
+      return _resolveCarriedBlock(raw, carry!, prev);
+    }
+    return _resolveBlockFresh(raw);
+  }
+
+  /// Resolves [raw] into its block node with no previous document to carry
+  /// from.
+  MarkdownBlockNode _resolveBlockFresh(RawBlock raw) {
     switch (raw) {
       case RawFrontmatter():
         return raw.node;
@@ -528,14 +1584,7 @@ final class _InlineResolver {
           children: _parseInlineString(raw.rawText, raw.span),
         );
       case RawHeading():
-        return _buildResolvedHeading(
-          blockId: raw.blockId,
-          span: raw.span,
-          level: raw.level,
-          rawText: raw.rawText,
-          explicitId: raw.explicitId,
-          isSetext: raw.isSetext,
-        );
+        return _resolveHeading(raw, null, null);
       case RawCodeBlock():
         return createFrozenCodeBlockNode(
           blockId: raw.blockId,
@@ -568,7 +1617,7 @@ final class _InlineResolver {
         return createFrozenBlockQuoteNode(
           blockId: raw.blockId,
           span: raw.span,
-          children: _resolveBlockList(raw.children),
+          children: _resolveBlockListFresh(raw.children),
         );
       case RawAlert():
         return createFrozenAlertNode(
@@ -576,7 +1625,7 @@ final class _InlineResolver {
           span: raw.span,
           kind: raw.kind,
           title: raw.title,
-          children: _resolveBlockList(raw.children),
+          children: _resolveBlockListFresh(raw.children),
         );
       case RawList():
         return createFrozenListNode(
@@ -594,7 +1643,7 @@ final class _InlineResolver {
                 taskState: raw.items[i].taskStateCode < 0
                     ? null
                     : raw.items[i].taskStateCode != 0,
-                children: _resolveBlockList(raw.items[i].children),
+                children: _resolveBlockListFresh(raw.items[i].children),
               ),
           ]),
         );
@@ -603,12 +1652,12 @@ final class _InlineResolver {
           blockId: raw.blockId,
           span: raw.span,
           taskState: raw.taskStateCode < 0 ? null : raw.taskStateCode != 0,
-          children: _resolveBlockList(raw.children),
+          children: _resolveBlockListFresh(raw.children),
         );
       case RawTable():
-        return _resolveTable(raw);
+        return _resolveTable(raw, null, null);
       case RawDefinitionList():
-        return _resolveDefinitionList(raw);
+        return _resolveDefinitionList(raw, null, null);
       case RawFootnoteDef():
         return createFrozenFootnoteDefinitionNode(
           blockId: raw.blockId,
@@ -616,30 +1665,244 @@ final class _InlineResolver {
           label: raw.label,
           index: 0,
           referenceCount: 0,
-          children: _resolveBlockList(raw.children),
+          children: _resolveBlockListFresh(raw.children),
         );
       case RawDetailsBlock():
-        return _resolveDetailsBlock(raw);
+        return _resolveDetailsBlock(raw, null, null);
       case RawAlignedBlock():
         return createFrozenAlignedBlockNode(
           blockId: raw.blockId,
           span: raw.span,
           alignment: raw.alignment,
-          children: _resolveBlockList(raw.children),
+          children: _resolveBlockListFresh(raw.children),
         );
       case RawFigureBlock():
-        return _resolveFigureBlock(raw);
+        return _resolveFigureBlock(raw, null, null);
     }
   }
 
-  static final List<List<TableCellNode>> _emptyTableRows =
-      <List<TableCellNode>>[];
+  /// Resolves [raw] against the previous document's matching block [prev]:
+  /// the result keeps [prev]'s block ID, keeps its content identity when
+  /// [_carryKept] holds, and sets [_carryKept] for the caller.
+  @pragma('vm:never-inline')
+  MarkdownBlockNode _resolveCarriedBlock(
+    RawBlock raw,
+    _CarryContext carry,
+    MarkdownBlockNode prev,
+  ) {
+    switch (raw) {
+      case RawFrontmatter():
+        _carryKept = true;
+        if (prev.blockId == raw.node.blockId && prev.span == raw.span) {
+          return prev;
+        }
+        return createFrozenFrontmatterNode(
+          blockId: prev.blockId,
+          frontmatter: raw.node.frontmatter,
+          span: raw.span,
+          contentIdentity: prev.contentIdentity,
+        );
+      case RawParagraph():
+        final List<MarkdownInlineNode> ch = _parseInlineStringWithCarry(
+          raw.rawText,
+          raw.span,
+          carry,
+        );
+        return createFrozenParagraphNode(
+          blockId: prev.blockId,
+          span: raw.span,
+          children: ch,
+          contentIdentity: _carryKept ? prev.contentIdentity : null,
+        );
+      case RawHeading():
+        return _resolveHeading(raw, carry, prev);
+      case RawCodeBlock():
+        prev as CodeBlockNode;
+        _carryKept = true;
+        if (prev.span == raw.span &&
+            prev.codeUnitOffset == raw.codeUnitOffset) {
+          return prev;
+        }
+        return createFrozenCodeBlockNode(
+          blockId: prev.blockId,
+          span: raw.span,
+          info: raw.info,
+          language: raw.language,
+          literal: raw.literal,
+          isFenced: raw.isFenced,
+          codeUnitOffset: raw.codeUnitOffset,
+          contentIdentity: prev.contentIdentity,
+        );
+      case RawThematicBreak():
+        _carryKept = true;
+        if (prev.span == raw.span) {
+          return prev;
+        }
+        return createFrozenThematicBreakNode(
+          blockId: prev.blockId,
+          span: raw.span,
+          contentIdentity: prev.contentIdentity,
+        );
+      case RawHtmlBlock():
+        _carryKept = true;
+        if (prev.span == raw.span) {
+          return prev;
+        }
+        return createFrozenHtmlBlockNode(
+          blockId: prev.blockId,
+          span: raw.span,
+          literal: raw.literal,
+          blockType: raw.blockType,
+          contentIdentity: prev.contentIdentity,
+        );
+      case RawMathBlock():
+        _carryKept = true;
+        if (prev.span == raw.span) {
+          return prev;
+        }
+        return createFrozenMathBlockNode(
+          blockId: prev.blockId,
+          span: raw.span,
+          latex: raw.latex,
+          contentIdentity: prev.contentIdentity,
+        );
+      case RawBlockQuote():
+        final List<MarkdownBlockNode> ch = _resolveBlockList(
+          raw.children,
+          carry,
+          rawBlockQuoteChildren(prev as BlockQuoteNode),
+        );
+        return createFrozenBlockQuoteNode(
+          blockId: prev.blockId,
+          span: raw.span,
+          children: ch,
+          contentIdentity: _carryKept ? prev.contentIdentity : null,
+        );
+      case RawAlert():
+        final List<MarkdownBlockNode> ch = _resolveBlockList(
+          raw.children,
+          carry,
+          rawAlertChildren(prev as AlertNode),
+        );
+        return createFrozenAlertNode(
+          blockId: prev.blockId,
+          span: raw.span,
+          kind: raw.kind,
+          title: raw.title,
+          children: ch,
+          contentIdentity: _carryKept ? prev.contentIdentity : null,
+        );
+      case RawList():
+        return _resolveCarriedList(raw, carry, prev as ListNode);
+      case RawListItem():
+        final List<MarkdownBlockNode> ch = _resolveBlockList(
+          raw.children,
+          carry,
+          rawListItemChildren(prev as ListItemNode),
+        );
+        return createFrozenListItemNode(
+          blockId: prev.blockId,
+          span: raw.span,
+          taskState: raw.taskStateCode < 0 ? null : raw.taskStateCode != 0,
+          children: ch,
+          contentIdentity: _carryKept ? prev.contentIdentity : null,
+        );
+      case RawTable():
+        return _resolveTable(raw, carry, prev);
+      case RawDefinitionList():
+        return _resolveDefinitionList(raw, carry, prev);
+      case RawFootnoteDef():
+        _headingsStable = false;
+        final List<MarkdownBlockNode> ch = _resolveBlockList(
+          raw.children,
+          carry.footnoteBody,
+          rawFootnoteDefChildren(prev as FootnoteDefinitionNode),
+        );
+        return createFrozenFootnoteDefinitionNode(
+          blockId: prev.blockId,
+          span: raw.span,
+          label: raw.label,
+          index: 0,
+          referenceCount: 0,
+          children: ch,
+          contentIdentity: _carryKept ? prev.contentIdentity : null,
+        );
+      case RawDetailsBlock():
+        return _resolveDetailsBlock(raw, carry, prev);
+      case RawAlignedBlock():
+        final List<MarkdownBlockNode> ch = _resolveBlockList(
+          raw.children,
+          carry,
+          rawAlignedChildren(prev as AlignedBlockNode),
+        );
+        return createFrozenAlignedBlockNode(
+          blockId: prev.blockId,
+          span: raw.span,
+          alignment: raw.alignment,
+          children: ch,
+          contentIdentity: _carryKept ? prev.contentIdentity : null,
+        );
+      case RawFigureBlock():
+        return _resolveFigureBlock(raw, carry, prev);
+    }
+  }
+
+  /// Resolves a list carried from the previous document's matching list
+  /// [prev]: each item keeps its match's block ID, and [_carryKept] records
+  /// whether every item kept its content identity.
+  ListNode _resolveCarriedList(
+    RawList raw,
+    _CarryContext carry,
+    ListNode prev,
+  ) {
+    final List<ListItemNode> prevItems = rawListItems(prev);
+    bool allItemsKept = true;
+    final List<ListItemNode> items = <ListItemNode>[];
+    for (int i = 0; i < raw.items.length; i++) {
+      final RawListItem rItem = raw.items[i];
+      final int tc = rItem.taskStateCode;
+      final ListItemNode pItem = prevItems[i];
+      final List<MarkdownBlockNode> ch = _resolveBlockList(
+        rItem.children,
+        carry,
+        rawListItemChildren(pItem),
+      );
+      final bool kept = _carryKept;
+      if (!kept) {
+        allItemsKept = false;
+      }
+      items.add(
+        createFrozenListItemNode(
+          blockId: pItem.blockId,
+          span: rItem.span,
+          taskState: tc < 0 ? null : tc != 0,
+          children: ch,
+          contentIdentity: kept ? pItem.contentIdentity : null,
+        ),
+      );
+    }
+    _carryKept = allItemsKept;
+    return createFrozenListNode(
+      blockId: prev.blockId,
+      span: raw.span,
+      ordered: raw.ordered,
+      start: raw.start,
+      tight: raw.tight,
+      delimiter: raw.delimiter,
+      items: freezeFreshList(items),
+      contentIdentity: allItemsKept ? prev.contentIdentity : null,
+    );
+  }
 
   List<TableCellNode> _resolveTableRow(
     List<String> rawCells,
     List<TableAlignment> alignments,
     SourceSpan span,
+    _CarryContext? carry,
   ) {
+    if (carry != null) {
+      return _resolveCarriedTableRow(rawCells, alignments, span, carry);
+    }
     final int colCount = alignments.length;
     if (colCount == 0) {
       return emptyFrozenTableCellList;
@@ -667,76 +1930,225 @@ final class _InlineResolver {
     ]);
   }
 
-  TableNode _resolveTable(RawTable raw) {
+  /// Resolves one table row's cells in order, setting [_carryKept] to
+  /// whether every cell keeps the previous document's content identity.
+  @pragma('vm:never-inline')
+  List<TableCellNode> _resolveCarriedTableRow(
+    List<String> rawCells,
+    List<TableAlignment> alignments,
+    SourceSpan span,
+    _CarryContext carry,
+  ) {
+    final int colCount = alignments.length;
+    if (colCount == 0) {
+      _carryKept = true;
+      return emptyFrozenTableCellList;
+    }
+    bool allKept = true;
+    final List<TableCellNode> cells = <TableCellNode>[];
+    for (int c = 0; c < colCount; c++) {
+      final List<MarkdownInlineNode> ch = _parseInlineStringWithCarry(
+        c < rawCells.length ? rawCells[c] : '',
+        span,
+        carry,
+      );
+      if (!_carryKept) {
+        allKept = false;
+      }
+      cells.add(
+        createFrozenTableCellNode(
+          children: ch,
+          alignment: alignments[c],
+          span: span,
+        ),
+      );
+    }
+    _carryKept = allKept;
+    return freezeFreshList(cells);
+  }
+
+  TableNode _resolveTable(
+    RawTable raw,
+    _CarryContext? carry,
+    MarkdownBlockNode? prev,
+  ) {
     final List<TableCellNode> headers = _resolveTableRow(
       raw.headerCells,
       raw.alignments,
       raw.span,
+      carry,
     );
+    bool allKept = carry == null || _carryKept;
     final int rowCount = raw.rows.length;
     final List<List<TableCellNode>> rows;
     if (rowCount == 0) {
-      rows = freezeFreshList(_emptyTableRows);
+      rows = emptyFrozenTableRowList;
     } else {
-      final List<List<TableCellNode>> builtRows = <List<TableCellNode>>[
-        for (int r = 0; r < rowCount; r++)
-          _resolveTableRow(raw.rows[r], raw.alignments, raw.span),
-      ];
+      final List<List<TableCellNode>> builtRows = <List<TableCellNode>>[];
+      for (int r = 0; r < rowCount; r++) {
+        final List<TableCellNode> rowCells = _resolveTableRow(
+          raw.rows[r],
+          raw.alignments,
+          raw.span,
+          carry,
+        );
+        if (carry != null && !_carryKept) {
+          allKept = false;
+        }
+        builtRows.add(rowCells);
+      }
       rows = freezeFreshList(builtRows);
     }
+    if (prev == null) {
+      return createFrozenTableNode(
+        blockId: raw.blockId,
+        span: raw.span,
+        alignments: raw.alignments,
+        headers: headers,
+        rows: rows,
+      );
+    }
+    _carryKept = allKept;
     return createFrozenTableNode(
-      blockId: raw.blockId,
+      blockId: prev.blockId,
       span: raw.span,
       alignments: raw.alignments,
       headers: headers,
       rows: rows,
+      contentIdentity: allKept ? prev.contentIdentity : null,
     );
   }
 
-  DefinitionListNode _resolveDefinitionList(RawDefinitionList raw) {
-    final List<DefinitionGroup> groups = <DefinitionGroup>[
-      for (final RawDefGroup g in raw.groups)
+  DefinitionListNode _resolveDefinitionList(
+    RawDefinitionList raw,
+    _CarryContext? carry,
+    MarkdownBlockNode? prev,
+  ) {
+    final List<DefinitionGroup>? prevGroups = prev == null
+        ? null
+        : rawDefinitionGroups(prev as DefinitionListNode);
+    bool allGroupsKept = true;
+    final List<DefinitionGroup> groups = <DefinitionGroup>[];
+    for (int gi = 0; gi < raw.groups.length; gi++) {
+      final RawDefGroup rg = raw.groups[gi];
+      final List<MarkdownInlineNode> term = _resolveInline(
+        rg.termRaw,
+        rg.span,
+        carry,
+      );
+      if (carry != null && !_carryKept) {
+        allGroupsKept = false;
+      }
+      final List<List<MarkdownBlockNode>>? prevBodies = prevGroups == null
+          ? null
+          : rawDefinitionBodies(prevGroups[gi]);
+      final List<List<MarkdownBlockNode>> defs = <List<MarkdownBlockNode>>[];
+      for (int di = 0; di < rg.definitions.length; di++) {
+        if (prevBodies == null) {
+          defs.add(_resolveBlockListFresh(rg.definitions[di]));
+          continue;
+        }
+        defs.add(_resolveBlockList(rg.definitions[di], carry, prevBodies[di]));
+        if (!_carryKept) {
+          allGroupsKept = false;
+        }
+      }
+      groups.add(
         createFrozenDefinitionGroup(
-          term: _parseInlineString(g.termRaw, g.span),
-          definitions: freezeFreshList(<List<MarkdownBlockNode>>[
-            for (final List<RawBlock> d in g.definitions) _resolveBlockList(d),
-          ]),
-          span: g.span,
+          term: term,
+          definitions: freezeFreshList(defs),
+          span: rg.span,
         ),
-    ];
+      );
+    }
+    if (prev == null) {
+      return createFrozenDefinitionListNode(
+        blockId: raw.blockId,
+        span: raw.span,
+        groups: freezeFreshList(groups),
+      );
+    }
+    _carryKept = allGroupsKept;
     return createFrozenDefinitionListNode(
-      blockId: raw.blockId,
+      blockId: prev.blockId,
       span: raw.span,
       groups: freezeFreshList(groups),
+      contentIdentity: allGroupsKept ? prev.contentIdentity : null,
     );
   }
 
-  DetailsBlockNode _resolveDetailsBlock(RawDetailsBlock raw) {
-    final List<MarkdownInlineNode> sumInlines = _parseInlineString(
+  DetailsBlockNode _resolveDetailsBlock(
+    RawDetailsBlock raw,
+    _CarryContext? carry,
+    MarkdownBlockNode? prev,
+  ) {
+    final List<MarkdownInlineNode> sumInlines = _resolveInline(
       raw.summaryRaw,
       raw.span,
+      carry,
     );
+    if (prev == null) {
+      return createFrozenDetailsBlockNode(
+        blockId: raw.blockId,
+        span: raw.span,
+        summary: _extractPlainText(sumInlines),
+        summaryInlines: sumInlines,
+        initiallyOpen: raw.initiallyOpen,
+        children: _resolveBlockListFresh(raw.children),
+      );
+    }
+    final bool sumKept = _carryKept;
+    final List<MarkdownBlockNode> ch = _resolveBlockList(
+      raw.children,
+      carry,
+      rawDetailsChildren(prev as DetailsBlockNode),
+    );
+    final bool keepId = sumKept && _carryKept;
+    _carryKept = keepId;
     return createFrozenDetailsBlockNode(
-      blockId: raw.blockId,
+      blockId: prev.blockId,
       span: raw.span,
       summary: _extractPlainText(sumInlines),
       summaryInlines: sumInlines,
       initiallyOpen: raw.initiallyOpen,
-      children: _resolveBlockList(raw.children),
+      children: ch,
+      contentIdentity: keepId ? prev.contentIdentity : null,
     );
   }
 
-  FigureBlockNode _resolveFigureBlock(RawFigureBlock raw) {
+  FigureBlockNode _resolveFigureBlock(
+    RawFigureBlock raw,
+    _CarryContext? carry,
+    MarkdownBlockNode? prev,
+  ) {
     final String? cap = raw.captionRaw;
     final List<MarkdownInlineNode> capInlines = cap == null
         ? emptyFrozenInlineList
-        : _parseInlineString(cap, raw.span);
+        : _resolveInline(cap, raw.span, carry);
+    if (prev == null) {
+      return createFrozenFigureBlockNode(
+        blockId: raw.blockId,
+        span: raw.span,
+        children: _resolveBlockListFresh(raw.children),
+        caption: cap == null ? null : _extractPlainText(capInlines),
+        captionInlines: capInlines,
+      );
+    }
+    final bool capKept = cap == null || _carryKept;
+    final List<MarkdownBlockNode> ch = _resolveBlockList(
+      raw.children,
+      carry,
+      rawFigureChildren(prev as FigureBlockNode),
+    );
+    final bool keepId = capKept && _carryKept;
+    _carryKept = keepId;
     return createFrozenFigureBlockNode(
-      blockId: raw.blockId,
+      blockId: prev.blockId,
       span: raw.span,
-      children: _resolveBlockList(raw.children),
+      children: ch,
       caption: cap == null ? null : _extractPlainText(capInlines),
       captionInlines: capInlines,
+      contentIdentity: keepId ? prev.contentIdentity : null,
     );
   }
 
@@ -765,6 +2177,7 @@ final class _InlineResolver {
       return emptyFrozenInlineList;
     }
     if (_totalTokens >= budgets.maxTokens) {
+      _budgetTruncated = true;
       return freezeSingleton<MarkdownInlineNode>(
         TextNode(input, span: blockSpan),
       );
@@ -1063,6 +2476,7 @@ final class _InlineResolver {
     if (!rawFootnotes.containsKey(label)) {
       return null;
     }
+    _leafResolvedFootnoteRef = true;
     final List<String> citedOrder = _citedFootnoteOrder ??= <String>[];
     final Map<String, int> indexByLabel = _footnoteIndexByLabel ??=
         <String, int>{};
@@ -1427,6 +2841,7 @@ final class _InlineScanner {
     if (firstStructPos > 0) {
       resolver._totalTokens++;
       if (resolver._totalTokens > budgets.maxTokens) {
+        resolver._budgetTruncated = true;
         _appendText(input, blockSpan);
         return _collectActiveSliceCoalesced(
           _activeHead,
@@ -1444,6 +2859,7 @@ final class _InlineScanner {
     while (pos < len) {
       resolver._totalTokens++;
       if (resolver._totalTokens > budgets.maxTokens) {
+        resolver._budgetTruncated = true;
         _appendText(input.substring(pos), _span(pos, len));
         break;
       }
@@ -1521,6 +2937,7 @@ final class _InlineScanner {
   @pragma('vm:never-inline')
   int _tryHandleBang(int pos, int len) {
     if (pos + 1 < len && input.codeUnitAt(pos + 1) == 0x5B) {
+      resolver._leafSawOpenBracket = true;
       if (options.footnotes &&
           resolver.rawFootnotes.isNotEmpty &&
           pos + 3 < len &&
@@ -2383,6 +3800,7 @@ final class _InlineScanner {
   }
 
   int _handleOpenBracket(int pos, {required bool isImage}) {
+    resolver._leafSawOpenBracket = true;
     // Check footnote reference `[^label]` when enabled and not an image.
     if (!isImage &&
         options.footnotes &&
@@ -3890,11 +5308,9 @@ final class _InlineScanner {
           continue;
         }
       } else if (node is EmphasisNode) {
-        final List<MarkdownInlineNode> mapped = _mapTextNodes(
-          node.children,
-          fn,
-        );
-        if (!identical(mapped, node.children)) {
+        final List<MarkdownInlineNode> ch = node.children;
+        final List<MarkdownInlineNode> mapped = _mapTextNodes(ch, fn);
+        if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
           out.add(
             createFrozenEmphasisNode(
@@ -3906,11 +5322,9 @@ final class _InlineScanner {
           continue;
         }
       } else if (node is StrongNode) {
-        final List<MarkdownInlineNode> mapped = _mapTextNodes(
-          node.children,
-          fn,
-        );
-        if (!identical(mapped, node.children)) {
+        final List<MarkdownInlineNode> ch = node.children;
+        final List<MarkdownInlineNode> mapped = _mapTextNodes(ch, fn);
+        if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
           out.add(
             createFrozenStrongNode(
@@ -3922,11 +5336,9 @@ final class _InlineScanner {
           continue;
         }
       } else if (node is StrikethroughNode) {
-        final List<MarkdownInlineNode> mapped = _mapTextNodes(
-          node.children,
-          fn,
-        );
-        if (!identical(mapped, node.children)) {
+        final List<MarkdownInlineNode> ch = node.children;
+        final List<MarkdownInlineNode> mapped = _mapTextNodes(ch, fn);
+        if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
           out.add(
             createFrozenStrikethroughNode(
@@ -3937,11 +5349,9 @@ final class _InlineScanner {
           continue;
         }
       } else if (node is HighlightNode) {
-        final List<MarkdownInlineNode> mapped = _mapTextNodes(
-          node.children,
-          fn,
-        );
-        if (!identical(mapped, node.children)) {
+        final List<MarkdownInlineNode> ch = node.children;
+        final List<MarkdownInlineNode> mapped = _mapTextNodes(ch, fn);
+        if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
           out.add(
             createFrozenHighlightNode(
@@ -3952,11 +5362,9 @@ final class _InlineScanner {
           continue;
         }
       } else if (node is SubscriptNode) {
-        final List<MarkdownInlineNode> mapped = _mapTextNodes(
-          node.children,
-          fn,
-        );
-        if (!identical(mapped, node.children)) {
+        final List<MarkdownInlineNode> ch = node.children;
+        final List<MarkdownInlineNode> mapped = _mapTextNodes(ch, fn);
+        if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
           out.add(
             createFrozenSubscriptNode(
@@ -3967,11 +5375,9 @@ final class _InlineScanner {
           continue;
         }
       } else if (node is SuperscriptNode) {
-        final List<MarkdownInlineNode> mapped = _mapTextNodes(
-          node.children,
-          fn,
-        );
-        if (!identical(mapped, node.children)) {
+        final List<MarkdownInlineNode> ch = node.children;
+        final List<MarkdownInlineNode> mapped = _mapTextNodes(ch, fn);
+        if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
           out.add(
             createFrozenSuperscriptNode(
@@ -3982,11 +5388,9 @@ final class _InlineScanner {
           continue;
         }
       } else if (node is LinkNode && !node.isAutolink) {
-        final List<MarkdownInlineNode> mapped = _mapTextNodes(
-          node.children,
-          fn,
-        );
-        if (!identical(mapped, node.children)) {
+        final List<MarkdownInlineNode> ch = node.children;
+        final List<MarkdownInlineNode> mapped = _mapTextNodes(ch, fn);
+        if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
           out.add(
             createBlockedLinkNodeFromExisting(

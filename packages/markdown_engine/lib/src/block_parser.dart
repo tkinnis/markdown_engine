@@ -1,11 +1,17 @@
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
+
 import 'ast.dart';
 import 'budgets.dart';
 import 'frontmatter.dart';
+import 'link_definitions.dart';
 import 'options.dart';
+import 'resumable_boundaries.dart';
 import 'unicode.dart';
 import 'url_utils.dart';
+
+export 'resumable_boundaries.dart';
 
 /// Phase 1 parser output containing the structural block tree (with raw inline
 /// payloads ready for Phase 2) and extracted document-level tables.
@@ -21,6 +27,10 @@ final class Phase1Result {
     this.idPrefix = '',
     this.totalBlockCount = 0,
     this.hasHeading = true,
+    this.budgetExceeded = false,
+    this.resumableBoundaries,
+    this.boundaryRecords,
+    this.boundaryRecordCount = 0,
   });
 
   /// Top-level block builders/nodes produced by Phase 1.
@@ -49,6 +59,47 @@ final class Phase1Result {
 
   /// Whether Phase 1 produced at least one [RawHeading] anywhere in the tree.
   final bool hasHeading;
+
+  /// Whether `budgets.maxBlocks` stopped additional blocks from opening.
+  final bool budgetExceeded;
+
+  /// Resumable boundary table in [normalizedSource] where the block parser
+  /// state is completely idle.
+  final ResumableBoundaryTable? resumableBoundaries;
+
+  /// The backing records of [resumableBoundaries], or of the dirty records of
+  /// a reparsed slice, whose block-index, token, and expanded-byte slots
+  /// Phase 2 fills as it resolves the top-level blocks.
+  final Int32List? boundaryRecords;
+
+  /// Number of records in [boundaryRecords].
+  final int boundaryRecordCount;
+}
+
+/// Outcome of [parseBlocksWithConvergence], pairing the Phase 1 result of the
+/// reparsed slice with convergence coordinates when an idle boundary aligned
+/// with a recorded resumable boundary of the previous document.
+final class IncrementalBlockConvergenceResult extends BoundaryConvergence {
+  /// Creates an [IncrementalBlockConvergenceResult].
+  const IncrementalBlockConvergenceResult({
+    required this.phase1,
+    required super.converged,
+    required super.convergedNewOffset,
+    required super.convergedNewLine,
+    required super.convergedOldOffset,
+    required super.convergedOldLine,
+    required super.convergedOldBlockIndex,
+    required super.convergedOldBoundaryIndex,
+    required super.dirtyBoundaryCount,
+    required super.dirtyFirstOffset,
+    required super.dirtyFirstLine,
+    required super.dirtyFirstBlockIndex,
+    required super.dirtyBoundaries,
+  });
+
+  /// Phase 1 parse result covering `[resumeOffset, convergedNewOffset)` (or
+  /// `[resumeOffset, newNorm.length)` when [converged] is `false`).
+  final Phase1Result phase1;
 }
 
 /// Intermediate Phase 1 block representation carrying raw inline text before
@@ -71,10 +122,12 @@ final class RawParagraph extends RawBlock {
     required super.blockId,
     required super.span,
     required this.rawText,
+    this.hasDefListStarter = false,
     super.endsWithBlankLine,
   });
 
   final String rawText;
+  final bool hasDefListStarter;
 }
 
 /// Intermediate Phase 1 heading node.
@@ -376,11 +429,13 @@ Phase1Result parseBlocks(
   String idPrefix = '',
   MarkdownBudgets? budgetsOverride,
   bool alreadyNormalized = false,
+  bool recordBoundaries = true,
 }) {
   final MarkdownBudgets budgets = budgetsOverride ?? options.effectiveBudgets;
 
   final String normalized;
   FrontmatterNode? frontmatterNode;
+  bool hasUnclosedFrontmatter = false;
   int bodyStartOffset = 0;
   int bodyStartLine = baseLine;
   final ({Int32List ranges, int lineCount}) split;
@@ -401,6 +456,34 @@ Phase1Result parseBlocks(
       normalized = normalizeMarkdownSource(source);
       split = _splitLineRanges(normalized, startOffset: 0);
     }
+  } else if (!alreadyNormalized &&
+      mayHaveFrontmatter &&
+      source.length >= 4 &&
+      source.codeUnitAt(3) == 0x0A) {
+    final ParsedFrontmatter? preParsed = tryParseFrontmatter(source);
+    final ({Int32List ranges, int lineCount})? cleanBody =
+        (preParsed != null &&
+            _isCleanLfPrefix(source, preParsed.bodyStartOffset))
+        ? _trySplitCleanNormalizedLinesFrom(source, preParsed.bodyStartOffset)
+        : null;
+    if (preParsed != null && cleanBody != null) {
+      normalized = source;
+      frontmatterNode = preParsed.node;
+      bodyStartOffset = preParsed.bodyStartOffset;
+      bodyStartLine = preParsed.bodyStartLine;
+      split = cleanBody;
+    } else {
+      normalized = normalizeMarkdownSource(source);
+      final ParsedFrontmatter? parsed = tryParseFrontmatter(normalized);
+      if (parsed != null) {
+        frontmatterNode = parsed.node;
+        bodyStartOffset = parsed.bodyStartOffset;
+        bodyStartLine = parsed.bodyStartLine;
+      } else if (hasFrontmatterOpenerLine(normalized)) {
+        hasUnclosedFrontmatter = true;
+      }
+      split = _splitLineRanges(normalized, startOffset: bodyStartOffset);
+    }
   } else {
     normalized = alreadyNormalized ? source : normalizeMarkdownSource(source);
     if (mayHaveFrontmatter) {
@@ -409,6 +492,8 @@ Phase1Result parseBlocks(
         frontmatterNode = parsed.node;
         bodyStartOffset = parsed.bodyStartOffset;
         bodyStartLine = parsed.bodyStartLine;
+      } else if (hasFrontmatterOpenerLine(normalized)) {
+        hasUnclosedFrontmatter = true;
       }
     }
     split = _splitLineRanges(normalized, startOffset: bodyStartOffset);
@@ -419,11 +504,14 @@ Phase1Result parseBlocks(
     ranges: split.ranges,
     lineCount: split.lineCount,
     baseOffset: baseOffset,
+    bodyStartOffset: bodyStartOffset,
     bodyStartLine: bodyStartLine,
     options: options,
     budgets: budgets,
     idPrefix: idPrefix,
     frontmatterNode: frontmatterNode,
+    hasUnclosedFrontmatter: hasUnclosedFrontmatter,
+    recordBoundaries: recordBoundaries,
   );
 }
 
@@ -435,9 +523,11 @@ Phase1Result parseNormalizedBlocks(
   int baseLine = 1,
   String idPrefix = '',
   MarkdownBudgets? budgetsOverride,
+  bool recordBoundaries = true,
 }) {
   final MarkdownBudgets budgets = budgetsOverride ?? options.effectiveBudgets;
   FrontmatterNode? frontmatterNode;
+  bool hasUnclosedFrontmatter = false;
   int bodyStartOffset = 0;
   int bodyStartLine = baseLine;
   if (options.frontmatter &&
@@ -450,23 +540,88 @@ Phase1Result parseNormalizedBlocks(
       frontmatterNode = parsed.node;
       bodyStartOffset = parsed.bodyStartOffset;
       bodyStartLine = parsed.bodyStartLine;
+    } else if (hasFrontmatterOpenerLine(normalizedSource)) {
+      hasUnclosedFrontmatter = true;
     }
   }
   final ({Int32List ranges, int lineCount}) split =
       (bodyStartOffset == 0
           ? _trySplitCleanNormalizedLines(normalizedSource)
-          : null) ??
+          : _trySplitCleanNormalizedLinesFrom(
+              normalizedSource,
+              bodyStartOffset,
+            )) ??
       _splitLineRanges(normalizedSource, startOffset: bodyStartOffset);
   return _parseSplitBlocks(
     normalized: normalizedSource,
     ranges: split.ranges,
     lineCount: split.lineCount,
     baseOffset: baseOffset,
+    bodyStartOffset: bodyStartOffset,
     bodyStartLine: bodyStartLine,
     options: options,
     budgets: budgets,
     idPrefix: idPrefix,
     frontmatterNode: frontmatterNode,
+    hasUnclosedFrontmatter: hasUnclosedFrontmatter,
+    recordBoundaries: recordBoundaries,
+  );
+}
+
+/// Reparses already-normalized [newNorm] forward from a recorded resumable
+/// boundary `([resumeOffset], [resumeLine])`, stopping as soon as an idle
+/// boundary at or after [minConvergeNewOffset] aligns (after [offsetDelta])
+/// with a recorded resumable boundary in [prevBoundaries].
+IncrementalBlockConvergenceResult parseBlocksWithConvergence({
+  required String newNorm,
+  required MarkdownOptions options,
+  required int resumeOffset,
+  required int resumeLine,
+  required int minConvergeNewOffset,
+  required int offsetDelta,
+  required ResumableBoundaryTable prevBoundaries,
+  required String idPrefix,
+}) {
+  final MarkdownBudgets budgets = options.effectiveBudgets;
+  FrontmatterNode? frontmatterNode;
+  bool hasUnclosedFrontmatter = false;
+  int engineStartOffset = resumeOffset;
+  int engineStartLine = resumeLine;
+
+  if (options.frontmatter &&
+      resumeOffset == 0 &&
+      newNorm.length >= 3 &&
+      (newNorm.codeUnitAt(0) == 0x2D || newNorm.codeUnitAt(0) == 0x2B)) {
+    final ParsedFrontmatter? parsed = tryParseFrontmatter(newNorm);
+    if (parsed != null) {
+      frontmatterNode = parsed.node;
+      engineStartOffset = parsed.bodyStartOffset;
+      engineStartLine = parsed.bodyStartLine;
+    } else if (hasFrontmatterOpenerLine(newNorm)) {
+      hasUnclosedFrontmatter = true;
+    }
+  }
+
+  final _BlockEngine engine = _BlockEngine(
+    source: newNorm,
+    lineCount: 0,
+    baseOffset: 0,
+    startLine: engineStartLine,
+    options: options,
+    budgets: budgets,
+    idPrefix: idPrefix,
+    recordBoundaries: true,
+    hasUnclosedFrontmatter: hasUnclosedFrontmatter,
+  );
+
+  return engine.processLinesWithConvergence(
+    frontmatter: frontmatterNode,
+    resumeOffset: resumeOffset,
+    engineStartOffset: engineStartOffset,
+    engineStartLine: engineStartLine,
+    minConvergeNewOffset: minConvergeNewOffset,
+    offsetDelta: offsetDelta,
+    prevBoundaries: prevBoundaries,
   );
 }
 
@@ -575,11 +730,14 @@ Phase1Result _parseSplitBlocks({
   required Int32List ranges,
   required int lineCount,
   required int baseOffset,
+  required int bodyStartOffset,
   required int bodyStartLine,
   required MarkdownOptions options,
   required MarkdownBudgets budgets,
   required String idPrefix,
   required FrontmatterNode? frontmatterNode,
+  required bool hasUnclosedFrontmatter,
+  required bool recordBoundaries,
 }) {
   final _BlockEngine engine = _BlockEngine(
     source: normalized,
@@ -589,7 +747,19 @@ Phase1Result _parseSplitBlocks({
     options: options,
     budgets: budgets,
     idPrefix: idPrefix,
+    recordBoundaries: recordBoundaries,
+    hasUnclosedFrontmatter: hasUnclosedFrontmatter,
   );
+  if (recordBoundaries) {
+    if (baseOffset == 0) {
+      engine._recordBoundary(0, 1);
+      engine._recordedIdleInBlankRun = bodyStartOffset == 0;
+    }
+    final bool afterBlank =
+        bodyStartOffset == 0 ||
+        normalized.codeUnitAt(bodyStartOffset - 1) == 0x0A;
+    engine._afterBlankLine = afterBlank;
+  }
   engine.processLines(ranges);
   return engine.finalize(
     normalizedSource: normalized,
@@ -607,34 +777,68 @@ final List<String> _precomputedBlockIds = List<String>.generate(
 
 const int _precomputedSettledGroupCount = 32;
 const int _precomputedSettledIdsPerGroup = 8;
+const int _precomputedSettledTotalSlots =
+    _precomputedSettledGroupCount * _precomputedSettledIdsPerGroup;
 
+/// Block IDs for the streaming settle prefixes `s0-` to `s31-`.
+///
+/// Each prefix family has its own table because a top-level `final` is
+/// built on first read: a streaming session builds only these, and an
+/// incremental parse only [_precomputedIncBlockIds].
 final List<String> _precomputedSettledBlockIds = List<String>.generate(
-  _precomputedSettledGroupCount * _precomputedSettledIdsPerGroup,
+  _precomputedSettledTotalSlots,
   (int slot) =>
       's${slot ~/ _precomputedSettledIdsPerGroup}-b-${(slot % _precomputedSettledIdsPerGroup) + 1}',
   growable: false,
 );
 
+/// Block IDs for the incremental re-parse prefixes `inc0-` to `inc31-`.
+final List<String> _precomputedIncBlockIds = List<String>.generate(
+  _precomputedSettledTotalSlots,
+  (int slot) =>
+      'inc${slot ~/ _precomputedSettledIdsPerGroup}-b-${(slot % _precomputedSettledIdsPerGroup) + 1}',
+  growable: false,
+);
+
 int _computeIdPrefixGroupOffset(String prefix) {
   final int len = prefix.length;
-  if (len < 3 ||
-      len > 4 ||
-      prefix.codeUnitAt(0) != 0x73 ||
-      prefix.codeUnitAt(len - 1) != 0x2D) {
+  if (len < 3 || prefix.codeUnitAt(len - 1) != 0x2D) {
     return -1;
   }
-  final int d0 = prefix.codeUnitAt(1) - 0x30;
+  int digitStart;
+  int baseSlot;
+  final int c0 = prefix.codeUnitAt(0);
+  if (c0 == 0x73) {
+    // 's<0..31>-'
+    if (len > 4) {
+      return -1;
+    }
+    digitStart = 1;
+    baseSlot = 0;
+  } else if (c0 == 0x69 &&
+      len >= 5 &&
+      len <= 6 &&
+      prefix.codeUnitAt(1) == 0x6E &&
+      prefix.codeUnitAt(2) == 0x63) {
+    // 'inc<0..31>-'
+    digitStart = 3;
+    baseSlot = _precomputedSettledTotalSlots;
+  } else {
+    return -1;
+  }
+  final int digitCount = len - 1 - digitStart;
+  final int d0 = prefix.codeUnitAt(digitStart) - 0x30;
   if (d0 < 0 || d0 > 9) {
     return -1;
   }
   final int group;
-  if (len == 3) {
+  if (digitCount == 1) {
     group = d0;
   } else {
     if (d0 == 0) {
       return -1;
     }
-    final int d1 = prefix.codeUnitAt(2) - 0x30;
+    final int d1 = prefix.codeUnitAt(digitStart + 1) - 0x30;
     if (d1 < 0 || d1 > 9) {
       return -1;
     }
@@ -643,18 +847,50 @@ int _computeIdPrefixGroupOffset(String prefix) {
       return -1;
     }
   }
-  return group * _precomputedSettledIdsPerGroup;
+  return baseSlot + group * _precomputedSettledIdsPerGroup;
 }
 
+bool _isCleanLfPrefix(String source, int end) {
+  for (int i = 0; i < end; i++) {
+    final int cu = source.codeUnitAt(i);
+    if (cu == 0x0D || cu == 0x00) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Splits all of [source] into line ranges, or returns null when it holds a
+/// carriage return or NUL and needs normalizing first.
+///
+/// Inlining [_trySplitCleanNormalizedLinesFrom] here with the constant start 0
+/// lets the compiler prove the per-character loop index non-negative, so the
+/// loop reads code units without a bounds check.
 ({Int32List ranges, int lineCount})? _trySplitCleanNormalizedLines(
   String source,
+) => _trySplitCleanNormalizedLinesFrom(source, 0);
+
+/// Splits [source] from [startOffset] to its end into line ranges, or returns
+/// null when that part holds a carriage return or NUL.
+///
+/// Each line is a `(start, end)` pair of offsets into [source], `end`
+/// excluding the line feed. Throws a [RangeError] when [startOffset] is
+/// negative; a [startOffset] at or past the end gives no lines.
+@pragma('vm:prefer-inline')
+({Int32List ranges, int lineCount})? _trySplitCleanNormalizedLinesFrom(
+  String source,
+  int startOffset,
 ) {
   final int len = source.length;
-  if (len == 0) {
+  if (startOffset < 0) {
+    throw RangeError.range(startOffset, 0, len, 'startOffset');
+  }
+  if (startOffset >= len) {
     return (ranges: _emptyInt32List, lineCount: 0);
   }
-  int cap = (len >> 5) + 32;
-  if (len < 256) {
+  final int rem = len - startOffset;
+  int cap = (rem >> 5) + 32;
+  if (rem < 256) {
     cap = 16;
   } else if (cap < 32) {
     cap = 32;
@@ -662,8 +898,8 @@ int _computeIdPrefixGroupOffset(String prefix) {
   Int32List ranges = Int32List(cap * 2);
   int rangesLen = ranges.length;
   int slot = 0;
-  int lineStart = 0;
-  for (int i = 0; i < len; i++) {
+  int lineStart = startOffset;
+  for (int i = startOffset; i < len; i++) {
     final int cu = source.codeUnitAt(i);
     if (cu > 0x0D) {
       continue;
@@ -729,6 +965,35 @@ int _computeIdPrefixGroupOffset(String prefix) {
     cursor = nl + 1;
   }
   return (ranges: ranges, lineCount: count);
+}
+
+/// Splits clean [source] into line ranges as a parse does: from the start
+/// through the zero-start entry when [startOffset] is null, otherwise from
+/// [startOffset]. Returns null when the split part holds a carriage return or
+/// NUL.
+@visibleForTesting
+({Int32List ranges, int lineCount})? debugTrySplitCleanNormalizedLines(
+  String source, {
+  int? startOffset,
+}) => startOffset == null
+    ? _trySplitCleanNormalizedLines(source)
+    : _trySplitCleanNormalizedLinesFrom(source, startOffset);
+
+/// Splits normalized [normalized] into line ranges from [startOffset] with
+/// the line-feed search a parse uses for normalized text.
+@visibleForTesting
+({Int32List ranges, int lineCount}) debugSplitLineRanges(
+  String normalized,
+  int startOffset,
+) => _splitLineRanges(normalized, startOffset: startOffset);
+
+/// Counts of top-level finalize work, kept by debug assertions only so
+/// release builds never touch them.
+@visibleForTesting
+abstract final class TopLevelFinalizeProbe {
+  /// Calls of the definition-list and HTML-container state update made when
+  /// a top-level block closes during boundary recording.
+  static int calls = 0;
 }
 
 final class _LineCursor {
@@ -1016,6 +1281,8 @@ final class _ParagraphOpenBlock extends _OpenBlock {
   List<String>? _lines;
   String? finalizedText;
   bool hadPredecessorBlankLine = false;
+  bool hasDefListStarter = false;
+  bool hasAbbrCandidate = false;
   bool isTable = false;
   List<TableAlignment> tableAlignments = _emptyTableAlignments;
   List<String> tableHeaderCells = _emptyTableHeaderCells;
@@ -1187,7 +1454,65 @@ final class _HtmlOpenBlock extends _OpenBlock {
   });
 
   final int blockType;
-  final List<String> lines = <String>[];
+  int rawStart = -1;
+  int rawEnd = -1;
+  bool rawContiguous = false;
+  List<String>? _lines;
+  String? finalizedLiteral;
+
+  void appendLine(String source, _LineCursor cursor) {
+    if (cursor.pendingTabSpaces == 0) {
+      final int segStart = cursor.index;
+      final int segEnd = cursor.lineEnd;
+      if (rawStart < 0 && _lines == null) {
+        rawStart = segStart;
+        rawEnd = segEnd;
+        rawContiguous = true;
+        return;
+      }
+      if (rawContiguous &&
+          segStart == rawEnd + 1 &&
+          source.codeUnitAt(rawEnd) == 0x0A) {
+        rawEnd = segEnd;
+        return;
+      }
+      final List<String> lines = _lines ??= _materializeLines(source);
+      lines.add(source.substring(segStart, segEnd));
+      return;
+    }
+    final List<String> lines = _lines ??= _materializeLines(source);
+    lines.add(cursor.restOfLine());
+  }
+
+  List<String> _materializeLines(String source) {
+    rawContiguous = false;
+    if (rawStart < 0) {
+      return <String>[];
+    }
+    return source.substring(rawStart, rawEnd).split('\n');
+  }
+
+  String materializeLiteral(String source) {
+    final String? cached = finalizedLiteral;
+    if (cached != null) {
+      return cached;
+    }
+    final String built;
+    if (rawContiguous) {
+      if (rawStart < 0) {
+        built = '\n';
+      } else if (rawEnd < source.length && source.codeUnitAt(rawEnd) == 0x0A) {
+        built = source.substring(rawStart, rawEnd + 1);
+      } else {
+        built = '${source.substring(rawStart, rawEnd)}\n';
+      }
+    } else {
+      final List<String>? lines = _lines;
+      built = lines == null || lines.isEmpty ? '\n' : '${lines.join('\n')}\n';
+    }
+    finalizedLiteral = built;
+    return built;
+  }
 
   @override
   bool get acceptsLines => true;
@@ -1210,19 +1535,64 @@ final class _BlockEngine {
     required this.options,
     required this.budgets,
     this.idPrefix = '',
+    this.recordBoundaries = false,
+    this.hasUnclosedFrontmatter = false,
   }) : _cursor = _LineCursor(source),
-       _idPrefixGroupOffset = _computeIdPrefixGroupOffset(idPrefix);
+       _idPrefixGroupOffset = _computeIdPrefixGroupOffset(idPrefix),
+       _hasTopLevelFinalizeOptions =
+           options.definitionLists ||
+           options.detailsBlocks ||
+           options.figureBlocks ||
+           options.alignedBlocks;
 
   String source;
   int lineCount;
   int baseOffset;
   int startLine;
   final MarkdownOptions options;
+
+  /// Whether [options] turn on an extension whose state
+  /// [_onTopLevelBlockFinalized] keeps: definition lists, or the details,
+  /// figure, or aligned HTML containers. With all four off the hook only
+  /// clears a definition-list flag that is never set.
+  final bool _hasTopLevelFinalizeOptions;
   final MarkdownBudgets budgets;
   String idPrefix;
+  bool recordBoundaries;
+  bool hasUnclosedFrontmatter;
   int _idPrefixGroupOffset;
   final _LineCursor _cursor;
   _LineCursor? _lookaheadCursor;
+
+  bool _inTopLevelDefList = false;
+  int _htmlContainerState = 0;
+
+  /// Whether the first line [processLines] records at follows a blank line.
+  bool _afterBlankLine = true;
+
+  /// Whether the blank run the first line [processLines] records at belongs
+  /// to already holds a record (the document-start record).
+  bool _recordedIdleInBlankRun = false;
+  int _lastRecordedOffset = -1;
+  int _boundaryCount = 0;
+  int _firstBoundaryOffset = 0;
+  int _firstBoundaryLine = 0;
+  int _firstBoundaryBlockIdx = 0;
+  Int32List? _boundaryBuffer;
+  Int32List? _finalizedDirtyBoundaries;
+
+  /// Blocks the definition-list pass has opened so far, which every
+  /// boundary record after those definition lists counts as before it.
+  int _defListBlocksAdded = 0;
+
+  /// First boundary record slot the definition-list pass has not yet
+  /// credited with [_defListBlocksAdded].
+  int _defListRecordSlot = 0;
+
+  bool _lazyScanningActive = false;
+  int _lazyScanCursor = 0;
+  int _lazyScanStep = 4;
+  Int32List? _lazyLineRanges;
 
   void reset({
     required String source,
@@ -1230,12 +1600,16 @@ final class _BlockEngine {
     required int baseOffset,
     required int startLine,
     required String idPrefix,
+    bool recordBoundaries = false,
+    bool hasUnclosedFrontmatter = false,
   }) {
     this.source = source;
     this.lineCount = lineCount;
     this.baseOffset = baseOffset;
     this.startLine = startLine;
     this.idPrefix = idPrefix;
+    this.recordBoundaries = recordBoundaries;
+    this.hasUnclosedFrontmatter = hasUnclosedFrontmatter;
     _idPrefixGroupOffset = _computeIdPrefixGroupOffset(idPrefix);
     _cursor.source = source;
     _lookaheadCursor?.source = source;
@@ -1256,8 +1630,28 @@ final class _BlockEngine {
     _budgetExceeded = false;
     _hasHeading = false;
     _hasPotentialDefList = false;
-    _hasPotentialAbbr = false;
     _hasTopLevelHtmlBlock = false;
+    _inTopLevelDefList = false;
+    _htmlContainerState = 0;
+    // Only recording reads these, so a non-recording reuse skips them. The
+    // boundary buffer and the definition-list credit state are read by the
+    // definition-list pass on every parse and are always reset.
+    if (recordBoundaries) {
+      _afterBlankLine = true;
+      _recordedIdleInBlankRun = false;
+      _lastRecordedOffset = -1;
+      _boundaryCount = 0;
+      _firstBoundaryOffset = 0;
+      _firstBoundaryLine = 0;
+      _firstBoundaryBlockIdx = 0;
+      _finalizedDirtyBoundaries = null;
+    }
+    _boundaryBuffer = null;
+    _defListBlocksAdded = 0;
+    _defListRecordSlot = 0;
+    _lazyScanningActive = false;
+    _lazyScanCursor = 0;
+    _lazyScanStep = 4;
     _failedDollarSearchContainer = null;
     _failedDollarSearchLimit = -1;
     _failedBracketSearchContainer = null;
@@ -1315,7 +1709,6 @@ final class _BlockEngine {
   bool _budgetExceeded = false;
   bool _hasHeading = false;
   bool _hasPotentialDefList = false;
-  bool _hasPotentialAbbr = false;
   bool _hasTopLevelHtmlBlock = false;
   _OpenBlock? _failedDollarSearchContainer;
   int _failedDollarSearchLimit = -1;
@@ -1343,7 +1736,10 @@ final class _BlockEngine {
   String _nextId() {
     final int idx = ++_idCounter;
     if (_idPrefixGroupOffset >= 0 && idx <= _precomputedSettledIdsPerGroup) {
-      return _precomputedSettledBlockIds[_idPrefixGroupOffset + idx - 1];
+      final int slot = _idPrefixGroupOffset + idx - 1;
+      return slot < _precomputedSettledTotalSlots
+          ? _precomputedSettledBlockIds[slot]
+          : _precomputedIncBlockIds[slot - _precomputedSettledTotalSlots];
     }
     if (idPrefix.isEmpty && idx < _precomputedBlockIds.length) {
       return _precomputedBlockIds[idx];
@@ -1359,42 +1755,481 @@ final class _BlockEngine {
     return true;
   }
 
+  @pragma('vm:prefer-inline')
+  bool get _hasTrailingTopLevelList =>
+      _root.children.isNotEmpty && _root.children.last is _ListOpenBlock;
+
+  @pragma('vm:prefer-inline')
+  bool get _isIdleAtLineBoundary =>
+      !hasUnclosedFrontmatter &&
+      !_budgetExceeded &&
+      _blockCount < budgets.maxBlocks &&
+      _stack.length == 1 &&
+      !_inTopLevelDefList &&
+      _htmlContainerState == 0 &&
+      !_hasTrailingTopLevelList;
+
+  void _recordBoundary(int offset, int line) {
+    final int count = _boundaryCount;
+    if (count == 0) {
+      _firstBoundaryOffset = offset;
+      _firstBoundaryLine = line;
+      _boundaryCount = 1;
+      _lastRecordedOffset = offset;
+      return;
+    }
+    Int32List? buf = _boundaryBuffer;
+    final int slot = count * boundaryRecordStride;
+    if (buf == null) {
+      int initTriples;
+      if (_lazyScanningActive) {
+        initTriples = 8;
+      } else {
+        initTriples = (lineCount >> 2) + 8;
+        if (initTriples < 16) {
+          initTriples = 16;
+        } else if (initTriples > 256) {
+          initTriples = 256;
+        }
+      }
+      buf = Int32List(initTriples * boundaryRecordStride);
+      buf[0] = _firstBoundaryOffset;
+      buf[1] = _firstBoundaryLine;
+      _boundaryBuffer = buf;
+    } else if (slot + boundaryRecordStride > buf.length) {
+      final Int32List grown = Int32List(buf.length * 2);
+      grown.setRange(0, slot, buf);
+      buf = grown;
+      _boundaryBuffer = grown;
+    }
+    buf[slot] = offset;
+    buf[slot + 1] = line;
+    buf[slot + boundaryBlocksBeforeSlot] = _blockCount;
+    _boundaryCount = count + 1;
+    _lastRecordedOffset = offset;
+  }
+
+  @pragma('vm:prefer-inline')
+  static bool _isBlankLineRange(String src, int start, int end) =>
+      start == end ||
+      (src.codeUnitAt(start) <= 0x20 && _isBlankSpan(src, start, end));
+
+  static bool _isBlankSpan(String src, int start, int end) {
+    for (int i = start; i < end; i++) {
+      final int cu = src.codeUnitAt(i);
+      if (cu != 0x20 && cu != 0x09) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool _scanMoreLines(int targetLineCount) {
+    final int srcLen = source.length;
+    if (_lazyScanCursor >= srcLen) {
+      return lineCount > 0 && lineCount >= targetLineCount;
+    }
+    Int32List ranges = _lazyLineRanges ??= Int32List(16);
+    int rangesLen = ranges.length;
+    int slot = lineCount * 2;
+    int cursor = _lazyScanCursor;
+    final int startCount = lineCount;
+
+    while (cursor < srcLen && lineCount < targetLineCount) {
+      final int nl = source.indexOf('\n', cursor);
+      final int lineEnd = nl == -1 ? srcLen : nl;
+      if (slot + 1 >= rangesLen) {
+        final Int32List grown = Int32List(rangesLen * 2);
+        grown.setRange(0, slot, ranges);
+        ranges = grown;
+        _lazyLineRanges = grown;
+        rangesLen = grown.length;
+      }
+      ranges[slot++] = cursor;
+      ranges[slot++] = lineEnd;
+      lineCount++;
+      cursor = nl == -1 ? srcLen : nl + 1;
+    }
+    _lazyScanCursor = cursor;
+    return lineCount > startCount;
+  }
+
   void processLines(Int32List lineRanges) {
     _stack.add(_root);
     final int srcLen = source.length;
     final int baseOff = baseOffset;
+    if (!recordBoundaries) {
+      for (int lineIdx = 0; lineIdx < lineCount; lineIdx++) {
+        if (_budgetExceeded ||
+            (_blockCount >= budgets.maxBlocks && _stack.length == 1)) {
+          _budgetExceeded = true;
+          break;
+        }
+        final int pairIdx = lineIdx * 2;
+        final int lineStart = lineRanges[pairIdx];
+        final int lineEnd = lineRanges[pairIdx + 1];
+        final int spanEndOffset =
+            baseOff + (lineEnd < srcLen ? lineEnd + 1 : lineEnd);
+        _incorporateLine(
+          lineIdx,
+          lineStart,
+          lineEnd,
+          spanEndOffset,
+          lineRanges,
+        );
+      }
+      _closeStackDownTo(0);
+      return;
+    }
+    // [_afterBlankLine] and [_recordedIdleInBlankRun] seed the first line;
+    // after that the loop keeps both in locals. Only a line that starts at
+    // stack depth 1 can be idle, so only those lines look at blankness: the
+    // previous line's from its range (or the one-line cache), and their own
+    // when the previous line was blank.
+    final bool seedAfterBlank = _afterBlankLine;
+    bool runRecorded = _recordedIdleInBlankRun;
+    int cacheLine = -1;
+    bool cacheBlank = false;
     for (int lineIdx = 0; lineIdx < lineCount; lineIdx++) {
       if (_budgetExceeded ||
           (_blockCount >= budgets.maxBlocks && _stack.length == 1)) {
+        _budgetExceeded = true;
         break;
       }
       final int pairIdx = lineIdx * 2;
       final int lineStart = lineRanges[pairIdx];
       final int lineEnd = lineRanges[pairIdx + 1];
+      if (_stack.length == 1) {
+        final bool afterBlank;
+        if (lineIdx == 0) {
+          afterBlank = seedAfterBlank;
+        } else if (cacheLine == lineIdx - 1) {
+          afterBlank = cacheBlank;
+        } else {
+          afterBlank = _isBlankLineRange(
+            source,
+            lineRanges[pairIdx - 2],
+            lineRanges[pairIdx - 1],
+          );
+        }
+        if (afterBlank) {
+          final bool blank = _isBlankLineRange(source, lineStart, lineEnd);
+          cacheLine = lineIdx;
+          cacheBlank = blank;
+          runRecorded = _recordAtLineAfterBlank(
+            baseOff + lineStart,
+            startLine + lineIdx,
+            blank,
+            runRecorded,
+          );
+        }
+      }
       final int spanEndOffset =
           baseOff + (lineEnd < srcLen ? lineEnd + 1 : lineEnd);
       _incorporateLine(lineIdx, lineStart, lineEnd, spanEndOffset, lineRanges);
     }
+    final bool afterBlankAtEof;
+    if (lineCount == 0) {
+      afterBlankAtEof = seedAfterBlank;
+    } else {
+      final int last = (lineCount - 1) * 2;
+      afterBlankAtEof =
+          (cacheLine == lineCount - 1
+              ? cacheBlank
+              : _isBlankLineRange(
+                  source,
+                  lineRanges[last],
+                  lineRanges[last + 1],
+                )) &&
+          lineRanges[last + 1] < srcLen;
+    }
+    if (afterBlankAtEof && _isIdleAtLineBoundary) {
+      final int eofOff = baseOff + srcLen;
+      if (eofOff > _lastRecordedOffset) {
+        _recordBoundary(eofOff, startLine + lineCount);
+      }
+    }
     _closeStackDownTo(0);
+  }
+
+  /// Records a boundary at the start of a line that follows a blank line
+  /// when the engine is idle there, and returns whether the current blank run
+  /// now holds a record.
+  ///
+  /// A non-blank line records when it lies past the last record and ends the
+  /// run. In a run of blank lines only the first idle one past the last
+  /// record records, so a run contributes at most one blank-line record.
+  @pragma('vm:prefer-inline')
+  bool _recordAtLineAfterBlank(
+    int docOff,
+    int line,
+    bool blank,
+    bool runRecorded,
+  ) {
+    if (_isIdleAtLineBoundary) {
+      if (!blank) {
+        if (docOff > _lastRecordedOffset) {
+          _recordBoundary(docOff, line);
+        }
+      } else if (!runRecorded && docOff > _lastRecordedOffset) {
+        _recordBoundary(docOff, line);
+        return true;
+      }
+    }
+    return blank && runRecorded;
+  }
+
+  IncrementalBlockConvergenceResult processLinesWithConvergence({
+    required FrontmatterNode? frontmatter,
+    required int resumeOffset,
+    required int engineStartOffset,
+    required int engineStartLine,
+    required int minConvergeNewOffset,
+    required int offsetDelta,
+    required ResumableBoundaryTable prevBoundaries,
+  }) {
+    _stack.add(_root);
+    final int srcLen = source.length;
+    final int prevBoundaryCount = prevBoundaries.length;
+    // The boundary at offset 0 records the document-start state, where
+    // frontmatter is recognised, so only another document start could match
+    // it. Convergence happens at or after the edit's end, which is never the
+    // start of the new document, so the search begins past offset 0 and a
+    // previous frontmatter block is never reused as suffix.
+    final int minOldOff = minConvergeNewOffset - offsetDelta;
+    int oldBoundaryIdx = prevBoundaries.firstAtOrAfter(
+      0,
+      minOldOff < 1 ? 1 : minOldOff,
+    );
+
+    if (resumeOffset == 0 && engineStartOffset > 0) {
+      _recordBoundary(0, 1);
+    }
+    final bool startAfterBlank =
+        engineStartOffset == 0 ||
+        source.codeUnitAt(engineStartOffset - 1) == 0x0A;
+    bool runRecorded = false;
+    int cacheLine = -1;
+    bool cacheBlank = false;
+
+    _lazyScanningActive = true;
+    _lazyScanCursor = engineStartOffset;
+    _lazyScanStep = 4;
+    _lazyLineRanges = Int32List(16);
+    lineCount = 0;
+
+    int lineIdx = 0;
+    while (true) {
+      if (lineIdx >= lineCount) {
+        final int step = _lazyScanStep;
+        if (step < 256) {
+          _lazyScanStep = step * 2;
+        }
+        if (!_scanMoreLines(lineCount + step)) {
+          break;
+        }
+      }
+      if (_budgetExceeded ||
+          (_blockCount >= budgets.maxBlocks && _stack.length == 1)) {
+        _budgetExceeded = true;
+        break;
+      }
+
+      final Int32List ranges = _lazyLineRanges!;
+      final int pairIdx = lineIdx * 2;
+      final int lineStart = ranges[pairIdx];
+      final int lineEnd = ranges[pairIdx + 1];
+      final int docOff = lineStart;
+      final int lineNum = engineStartLine + lineIdx;
+      bool afterBlank = false;
+      if (_stack.length == 1) {
+        if (lineIdx == 0) {
+          afterBlank = startAfterBlank;
+        } else if (cacheLine == lineIdx - 1) {
+          afterBlank = cacheBlank;
+        } else {
+          afterBlank = _isBlankLineRange(
+            source,
+            ranges[pairIdx - 2],
+            ranges[pairIdx - 1],
+          );
+        }
+      }
+
+      if (docOff >= minConvergeNewOffset &&
+          afterBlank &&
+          _isIdleAtLineBoundary) {
+        final int targetOldOff = docOff - offsetDelta;
+        if (oldBoundaryIdx < prevBoundaryCount &&
+            prevBoundaries.offsetAt(oldBoundaryIdx) < targetOldOff) {
+          oldBoundaryIdx = prevBoundaries.firstAtOrAfter(
+            oldBoundaryIdx + 1,
+            targetOldOff,
+          );
+        }
+        if (oldBoundaryIdx < prevBoundaryCount &&
+            prevBoundaries.offsetAt(oldBoundaryIdx) == targetOldOff) {
+          _lazyScanningActive = false;
+          final Phase1Result partial = finalize(
+            normalizedSource: source,
+            frontmatter: frontmatter,
+            buildBoundaryTable: false,
+          );
+          return IncrementalBlockConvergenceResult(
+            phase1: partial,
+            converged: true,
+            convergedNewOffset: docOff,
+            convergedNewLine: lineNum,
+            convergedOldOffset: targetOldOff,
+            convergedOldLine: prevBoundaries.lineAt(oldBoundaryIdx),
+            convergedOldBlockIndex: prevBoundaries.blockIndexAt(oldBoundaryIdx),
+            convergedOldBoundaryIndex: oldBoundaryIdx,
+            dirtyBoundaryCount: _boundaryCount,
+            dirtyFirstOffset: _firstBoundaryOffset,
+            dirtyFirstLine: _firstBoundaryLine,
+            dirtyFirstBlockIndex: _firstBoundaryBlockIdx,
+            dirtyBoundaries: _finalizedDirtyBoundaries,
+          );
+        }
+      }
+
+      if (docOff == 0) {
+        // The document start records whether or not the engine is idle.
+        final bool blank = _isBlankLineRange(source, lineStart, lineEnd);
+        cacheLine = lineIdx;
+        cacheBlank = blank;
+        if (blank) {
+          if (!runRecorded && docOff > _lastRecordedOffset) {
+            _recordBoundary(docOff, lineNum);
+            runRecorded = true;
+          }
+        } else {
+          if (docOff > _lastRecordedOffset) {
+            _recordBoundary(docOff, lineNum);
+          }
+          runRecorded = false;
+        }
+      } else if (afterBlank) {
+        final bool blank = _isBlankLineRange(source, lineStart, lineEnd);
+        cacheLine = lineIdx;
+        cacheBlank = blank;
+        runRecorded = _recordAtLineAfterBlank(
+          docOff,
+          lineNum,
+          blank,
+          runRecorded,
+        );
+      }
+
+      final int spanEndOffset = lineEnd < srcLen ? lineEnd + 1 : lineEnd;
+      _incorporateLine(lineIdx, lineStart, lineEnd, spanEndOffset, ranges);
+      lineIdx++;
+    }
+
+    _lazyScanningActive = false;
+    final int eofOff = srcLen;
+    final int eofLine = engineStartLine + lineIdx;
+    final bool afterBlankAtEof;
+    if (lineIdx == 0) {
+      afterBlankAtEof = startAfterBlank;
+    } else {
+      final Int32List scanned = _lazyLineRanges!;
+      final int last = (lineIdx - 1) * 2;
+      afterBlankAtEof =
+          (cacheLine == lineIdx - 1
+              ? cacheBlank
+              : _isBlankLineRange(source, scanned[last], scanned[last + 1])) &&
+          scanned[last + 1] < srcLen;
+    }
+
+    if (eofOff >= minConvergeNewOffset &&
+        afterBlankAtEof &&
+        _isIdleAtLineBoundary) {
+      final int targetOldOff = eofOff - offsetDelta;
+      if (oldBoundaryIdx < prevBoundaryCount &&
+          prevBoundaries.offsetAt(oldBoundaryIdx) < targetOldOff) {
+        oldBoundaryIdx = prevBoundaries.firstAtOrAfter(
+          oldBoundaryIdx + 1,
+          targetOldOff,
+        );
+      }
+      if (oldBoundaryIdx < prevBoundaryCount &&
+          prevBoundaries.offsetAt(oldBoundaryIdx) == targetOldOff) {
+        final Phase1Result partial = finalize(
+          normalizedSource: source,
+          frontmatter: frontmatter,
+          buildBoundaryTable: false,
+        );
+        return IncrementalBlockConvergenceResult(
+          phase1: partial,
+          converged: true,
+          convergedNewOffset: eofOff,
+          convergedNewLine: eofLine,
+          convergedOldOffset: targetOldOff,
+          convergedOldLine: prevBoundaries.lineAt(oldBoundaryIdx),
+          convergedOldBlockIndex: prevBoundaries.blockIndexAt(oldBoundaryIdx),
+          convergedOldBoundaryIndex: oldBoundaryIdx,
+          dirtyBoundaryCount: _boundaryCount,
+          dirtyFirstOffset: _firstBoundaryOffset,
+          dirtyFirstLine: _firstBoundaryLine,
+          dirtyFirstBlockIndex: _firstBoundaryBlockIdx,
+          dirtyBoundaries: _finalizedDirtyBoundaries,
+        );
+      }
+    }
+
+    final bool idleAtEof =
+        eofOff == 0 || (afterBlankAtEof && _isIdleAtLineBoundary);
+    if (idleAtEof && eofOff > _lastRecordedOffset) {
+      _recordBoundary(eofOff, eofLine);
+    }
+
+    _closeStackDownTo(0);
+    final Phase1Result tailResult = finalize(
+      normalizedSource: source,
+      frontmatter: frontmatter,
+      buildBoundaryTable: false,
+    );
+    return IncrementalBlockConvergenceResult(
+      phase1: tailResult,
+      converged: false,
+      convergedNewOffset: eofOff,
+      convergedNewLine: eofLine,
+      convergedOldOffset: 0,
+      convergedOldLine: 1,
+      convergedOldBlockIndex: 0,
+      convergedOldBoundaryIndex: prevBoundaryCount,
+      dirtyBoundaryCount: _boundaryCount,
+      dirtyFirstOffset: _firstBoundaryOffset,
+      dirtyFirstLine: _firstBoundaryLine,
+      dirtyFirstBlockIndex: _firstBoundaryBlockIdx,
+      dirtyBoundaries: _finalizedDirtyBoundaries,
+    );
   }
 
   Phase1Result finalize({
     required String normalizedSource,
     required FrontmatterNode? frontmatter,
+    bool buildBoundaryTable = true,
   }) {
     final List<RawBlock> topBlocks = <RawBlock>[];
-    if (frontmatter != null && budgets.maxBlocks > 0) {
-      topBlocks.add(
-        RawFrontmatter(
-          blockId: frontmatter.blockId,
-          span: frontmatter.span,
-          node: frontmatter,
-        ),
-      );
+    if (frontmatter != null) {
+      if (budgets.maxBlocks > 0) {
+        topBlocks.add(
+          RawFrontmatter(
+            blockId: frontmatter.blockId,
+            span: frontmatter.span,
+            node: frontmatter,
+          ),
+        );
+      } else {
+        _budgetExceeded = true;
+      }
     }
     final List<_OpenBlock> rootChildren = _root.children;
     for (int i = 0; i < rootChildren.length; i++) {
       if (topBlocks.length >= budgets.maxBlocks) {
+        _budgetExceeded = true;
         break;
       }
       final RawBlock? built = _buildBlock(rootChildren[i], isTopLevel: true);
@@ -1406,21 +2241,108 @@ final class _BlockEngine {
       }
     }
     final List<RawBlock> transformed = _postProcessBlocks(topBlocks);
+    ResumableBoundaryTable? resumableBoundaries;
+    Int32List? boundaryRecords;
+    int boundaryRecordCount = 0;
+    _finalizedDirtyBoundaries = null;
+    if (recordBoundaries) {
+      final int count = _boundaryCount;
+      final Int32List? buf = _boundaryBuffer;
+      _boundaryBuffer = null;
+      if (count == 0) {
+        _firstBoundaryBlockIdx = 0;
+        if (buildBoundaryTable) {
+          resumableBoundaries = emptyResumableBoundaryTable;
+        }
+      } else if (count == 1) {
+        int blockIdx = 0;
+        final int transformedLen = transformed.length;
+        while (blockIdx < transformedLen &&
+            transformed[blockIdx].span.endOffset <= _firstBoundaryOffset) {
+          blockIdx++;
+        }
+        _firstBoundaryBlockIdx = blockIdx;
+        if (buildBoundaryTable) {
+          final Int32List single = Int32List(boundaryRecordStride);
+          single[0] = _firstBoundaryOffset;
+          single[1] = _firstBoundaryLine;
+          single[2] = blockIdx;
+          boundaryRecords = single;
+          boundaryRecordCount = 1;
+          resumableBoundaries = ResumableBoundaryTable.flat(single, 1);
+        }
+      } else {
+        final Int32List activeBuf = buf!;
+        if (!buildBoundaryTable) {
+          final int usedLen = count * boundaryRecordStride;
+          int blockIdx = 0;
+          final int transformedLen = transformed.length;
+          for (int slot = 0; slot < usedLen; slot += boundaryRecordStride) {
+            final int off = activeBuf[slot];
+            while (blockIdx < transformedLen &&
+                transformed[blockIdx].span.endOffset <= off) {
+              blockIdx++;
+            }
+            activeBuf[slot + 2] = blockIdx;
+          }
+        }
+        // A full parse's block indexes are filled by Phase 2, which already
+        // walks the top-level blocks in order.
+        _firstBoundaryBlockIdx = activeBuf[2];
+        boundaryRecords = activeBuf;
+        boundaryRecordCount = count;
+        if (buildBoundaryTable) {
+          resumableBoundaries = ResumableBoundaryTable.flat(activeBuf, count);
+        } else {
+          _finalizedDirtyBoundaries = activeBuf;
+        }
+      }
+    }
+    final Map<String, MarkdownLinkDefinition>? linkDefs = _linkDefinitions;
+    _linkDefinitions = null;
+    final Map<String, RawFootnoteDef>? footnoteDefs = _footnoteDefs;
+    _footnoteDefs = null;
+    final Map<String, String>? abbrs = _abbreviations;
+    _abbreviations = null;
     return Phase1Result(
       blocks: transformed,
       frontmatter: frontmatter,
-      linkDefinitions: _linkDefinitions == null
+      linkDefinitions: linkDefs == null
           ? const <String, MarkdownLinkDefinition>{}
-          : freezeMap(_linkDefinitions!),
-      footnoteDefinitions: _footnoteDefs ?? const <String, RawFootnoteDef>{},
-      abbreviations: _abbreviations == null
+          : LinkDefinitionMap.fresh(linkDefs),
+      footnoteDefinitions: footnoteDefs ?? const <String, RawFootnoteDef>{},
+      abbreviations: abbrs == null
           ? const <String, String>{}
-          : freezeMap(_abbreviations!),
+          : freezeFreshMap(abbrs),
       normalizedSource: normalizedSource,
       idPrefix: idPrefix,
       totalBlockCount: _blockCount,
       hasHeading: _hasHeading,
+      budgetExceeded: _budgetExceeded,
+      resumableBoundaries: resumableBoundaries,
+      boundaryRecords: boundaryRecords,
+      boundaryRecordCount: boundaryRecordCount,
     );
+  }
+
+  /// Credits the boundary records before [limit] with the blocks the
+  /// definition-list pass has opened in the definition lists before them.
+  ///
+  /// Records and definition lists both run in source order and no record
+  /// falls inside a definition list, so one cursor visits each record once.
+  void _creditDefListBlocksBefore(int limit) {
+    final Int32List? buf = _boundaryBuffer;
+    if (buf == null) {
+      return;
+    }
+    final int end = _boundaryCount * boundaryRecordStride;
+    final int added = _defListBlocksAdded;
+    int slot = _defListRecordSlot;
+    while (slot < end && buf[slot] < limit) {
+      buf[slot + boundaryBlocksBeforeSlot] += added;
+      slot += boundaryRecordStride;
+    }
+    _defListRecordSlot = slot;
   }
 
   void _incorporateLine(
@@ -1918,13 +2840,16 @@ final class _BlockEngine {
         cursor.advanceToNextNonSpace();
         final int idx = cursor.index;
         final int cu = source.codeUnitAt(idx);
-        if (cu == 0x3A && options.definitionLists) {
+        if (cu == 0x3A &&
+            options.definitionLists &&
+            (idx + 1 >= lineEnd || _isRegExpWs(source.codeUnitAt(idx + 1)))) {
           _hasPotentialDefList = true;
+          oldTip.hasDefListStarter = true;
         } else if (cu == 0x2A &&
             options.abbreviations &&
             idx + 1 < lineEnd &&
             source.codeUnitAt(idx + 1) == 0x5B) {
-          _hasPotentialAbbr = true;
+          oldTip.hasAbbrCandidate = true;
         }
         oldTip.appendLine(source, idx, lineEnd, lineIdx);
         oldTip.extendSpan(cursor.spanEndOffset, cursor.lineNumber);
@@ -1981,13 +2906,16 @@ final class _BlockEngine {
       cursor.advanceToNextNonSpace();
       final int idx = cursor.index;
       final int cu = source.codeUnitAt(idx);
-      if (cu == 0x3A && options.definitionLists) {
+      if (cu == 0x3A &&
+          options.definitionLists &&
+          (idx + 1 >= lineEnd || _isRegExpWs(source.codeUnitAt(idx + 1)))) {
         _hasPotentialDefList = true;
+        activeTip.hasDefListStarter = true;
       } else if (cu == 0x2A &&
           options.abbreviations &&
           idx + 1 < lineEnd &&
           source.codeUnitAt(idx + 1) == 0x5B) {
-        _hasPotentialAbbr = true;
+        activeTip.hasAbbrCandidate = true;
       }
       activeTip.appendLine(source, idx, lineEnd, lineIdx);
       activeTip.extendSpan(cursor.spanEndOffset, cursor.lineNumber);
@@ -2001,17 +2929,16 @@ final class _BlockEngine {
     }
     cursor.advanceToNextNonSpace();
     final int idx = cursor.index;
-    if (options.abbreviations &&
+    final bool startsWithAbbr =
+        options.abbreviations &&
         idx + 1 < lineEnd &&
         source.codeUnitAt(idx) == 0x2A &&
-        source.codeUnitAt(idx + 1) == 0x5B) {
-      _hasPotentialAbbr = true;
-    }
+        source.codeUnitAt(idx + 1) == 0x5B;
     final _ParagraphOpenBlock para = _ParagraphOpenBlock(
       blockId: _nextId(),
       startOffset: cursor.spanStartOffset,
       startLine: cursor.lineNumber,
-    );
+    )..hasAbbrCandidate = startsWithAbbr;
     if (activeTip is _ListItemOpenBlock) {
       if (activeTip.hadBlankBeforeChild && activeTip.children.isNotEmpty) {
         activeTip.hasBlankBetweenChildren = true;
@@ -2245,10 +3172,15 @@ final class _BlockEngine {
           return true;
         }
       }
-      final String text = cursor.restOfLine();
-      tip.lines.add(text);
+      tip.appendLine(source, cursor);
       tip.extendSpan(cursor.spanEndOffset, cursor.lineNumber);
-      if (tip.blockType <= 5 && _matchHtmlBlockEnd(tip.blockType, text)) {
+      if (tip.blockType <= 5 &&
+          _matchHtmlBlockEndSpan(
+            tip.blockType,
+            source,
+            cursor.index,
+            cursor.lineEnd,
+          )) {
         _popLeaf();
       }
       return true;
@@ -2322,11 +3254,16 @@ final class _BlockEngine {
       startLine: cursor.lineNumber,
       blockType: htmlType,
     );
-    final String fullLine = cursor.restOfLine();
-    htmlBlock.lines.add(fullLine);
+    htmlBlock.appendLine(source, cursor);
     htmlBlock.extendSpan(cursor.spanEndOffset, cursor.lineNumber);
     _addChild(htmlBlock, cursor);
-    if (htmlType <= 5 && _matchHtmlBlockEnd(htmlType, fullLine)) {
+    if (htmlType <= 5 &&
+        _matchHtmlBlockEndSpan(
+          htmlType,
+          source,
+          cursor.index,
+          cursor.lineEnd,
+        )) {
       _popLeaf();
     }
     return true;
@@ -2660,7 +3597,262 @@ final class _BlockEngine {
       if (block.endLine > parent.endLine) {
         parent.endLine = block.endLine;
       }
+    } else if (recordBoundaries &&
+        _hasTopLevelFinalizeOptions &&
+        (_inTopLevelDefList ||
+            block is _HtmlOpenBlock ||
+            (block is _ParagraphOpenBlock && block.hasDefListStarter))) {
+      _onTopLevelBlockFinalized(block);
     }
+  }
+
+  /// Updates the definition-list and HTML-container state that idle
+  /// boundaries read, after the top-level [block] closes.
+  ///
+  /// Called only while a definition list is open, for an HTML block, or for a
+  /// paragraph with a definition-list starter: with no definition list open,
+  /// any other block would store false into the already false
+  /// [_inTopLevelDefList] and leave [_htmlContainerState] unchanged.
+  void _onTopLevelBlockFinalized(_OpenBlock block) {
+    assert(() {
+      TopLevelFinalizeProbe.calls++;
+      return true;
+    }());
+    if (block is _FootnoteDefOpenBlock) {
+      return;
+    }
+    if (block is _ParagraphOpenBlock && !block.isTable) {
+      if (!options.definitionLists ||
+          (!block.hasDefListStarter && !_inTopLevelDefList)) {
+        _inTopLevelDefList = false;
+        return;
+      }
+      final String text = block.finalizedText ?? '';
+      if (text.isEmpty) {
+        return;
+      }
+      String? effectiveText = text;
+      if (block.hasAbbrCandidate && options.abbreviations) {
+        effectiveText = _previewTextAfterAbbreviationDefs(text);
+        if (effectiveText == null || effectiveText.isEmpty) {
+          return;
+        }
+      }
+      if (block.hasDefListStarter && _paragraphStartsDefList(effectiveText)) {
+        _inTopLevelDefList = true;
+      } else if (_inTopLevelDefList && effectiveText.codeUnitAt(0) == 0x3A) {
+        _inTopLevelDefList = true;
+      } else {
+        _inTopLevelDefList = false;
+      }
+      return;
+    }
+    if (block is _CodeOpenBlock && !block.isFenced) {
+      if (!options.definitionLists || !_inTopLevelDefList) {
+        _inTopLevelDefList = false;
+      }
+      return;
+    }
+    _inTopLevelDefList = false;
+    if (block is _HtmlOpenBlock &&
+        (options.detailsBlocks ||
+            options.figureBlocks ||
+            options.alignedBlocks)) {
+      if (_htmlContainerState == 0 && !_mayOpenHtmlContainerExtension(block)) {
+        return;
+      }
+      final String literal = block.materializeLiteral(source);
+      _htmlContainerState = _advanceHtmlContainerState(
+        _htmlContainerState,
+        literal,
+      );
+    }
+  }
+
+  bool _mayOpenHtmlContainerExtension(_HtmlOpenBlock block) {
+    if (block.rawContiguous) {
+      int pos = block.rawStart;
+      final int end = block.rawEnd;
+      if (pos < 0 || pos >= end) {
+        return false;
+      }
+      while (pos < end && _isRegExpWs(source.codeUnitAt(pos))) {
+        pos++;
+      }
+      if (pos >= end || source.codeUnitAt(pos) != 0x3C) {
+        return false;
+      }
+      return (options.detailsBlocks &&
+              _matchesAsciiIgnoreCaseSpan(source, pos, end, '<details')) ||
+          (options.figureBlocks &&
+              _matchesAsciiIgnoreCaseSpan(source, pos, end, '<figure')) ||
+          (options.alignedBlocks &&
+              _matchesAsciiIgnoreCaseSpan(source, pos, end, '<div'));
+    }
+    final List<String>? lines = block._lines;
+    if (lines == null) {
+      return false;
+    }
+    for (int i = 0; i < lines.length; i++) {
+      final String line = lines[i];
+      int pos = 0;
+      while (pos < line.length && _isRegExpWs(line.codeUnitAt(pos))) {
+        pos++;
+      }
+      if (pos >= line.length) {
+        continue;
+      }
+      if (line.codeUnitAt(pos) != 0x3C) {
+        return false;
+      }
+      return (options.detailsBlocks &&
+              _startsWithAsciiIgnoreCase(line, pos, '<details')) ||
+          (options.figureBlocks &&
+              _startsWithAsciiIgnoreCase(line, pos, '<figure')) ||
+          (options.alignedBlocks &&
+              _startsWithAsciiIgnoreCase(line, pos, '<div'));
+    }
+    return false;
+  }
+
+  static bool _paragraphStartsDefList(String text) {
+    int pos = 0;
+    final int len = text.length;
+    while (true) {
+      final int nl = text.indexOf('\n:', pos);
+      if (nl < 0) {
+        return false;
+      }
+      final int afterColon = nl + 2;
+      if (afterColon >= len || _isRegExpWs(text.codeUnitAt(afterColon))) {
+        return true;
+      }
+      pos = afterColon;
+    }
+  }
+
+  static String? _previewTextAfterAbbreviationDefs(String text) {
+    final List<String> lines = text.split('\n');
+    final List<String> remaining = <String>[];
+    for (final String line in lines) {
+      if (line.contains('*[')) {
+        final RegExpMatch? m = _abbrDefPattern.firstMatch(line.trim());
+        if (m != null && m.group(1)!.trim().isNotEmpty) {
+          continue;
+        }
+      }
+      remaining.add(line);
+    }
+    if (remaining.isEmpty) {
+      return null;
+    }
+    return remaining.length == 1 ? remaining.first : remaining.join('\n');
+  }
+
+  int _advanceHtmlContainerState(int initialState, String literal) {
+    int state = initialState;
+    int pos = 0;
+    final int len = literal.length;
+    while (pos < len) {
+      switch (state) {
+        case 0:
+          if (options.detailsBlocks &&
+              _matchesDetailsOpenSlice(literal, pos, len)) {
+            return 1;
+          }
+          if (options.figureBlocks) {
+            if (_isFigureOpenSlice(literal, pos, len)) {
+              return 2;
+            }
+            int openStart = pos;
+            while (openStart < len &&
+                _isRegExpWs(literal.codeUnitAt(openStart))) {
+              openStart++;
+            }
+            final int? tagEnd = _findHtmlOpenTagEnd(
+              literal,
+              openStart,
+              '<figure',
+            );
+            if (tagEnd != null) {
+              int k = tagEnd;
+              while (k < len) {
+                final int cu = literal.codeUnitAt(k);
+                if (cu != 0x20 && cu != 0x09) {
+                  break;
+                }
+                k++;
+              }
+              if (k >= len) {
+                return 2;
+              }
+              final int remStart = literal.codeUnitAt(k) == 0x0A ? k + 1 : k;
+              final ({int start, int end}) remTrim = _trimmedSliceBounds(
+                literal,
+                remStart,
+                len,
+              );
+              if (remTrim.start >= remTrim.end) {
+                return 2;
+              }
+              state = 2;
+              pos = remStart;
+              continue;
+            }
+          }
+          if (options.alignedBlocks &&
+              _parseDivAlignSlice(literal, pos, len) != null) {
+            return 3;
+          }
+          return 0;
+        case 1:
+          return _isClosingTagSlice(literal, pos, len, '</details>') ? 0 : 1;
+        case 2:
+          if (_isClosingTagSlice(literal, pos, len, '</figure>')) {
+            return 0;
+          }
+          if (_isFigcaptionBodySlice(literal, pos, len)) {
+            return 2;
+          }
+          int lineStart = pos;
+          bool closed = false;
+          int trailingStart = len;
+          while (lineStart < len) {
+            final int nl = literal.indexOf('\n', lineStart);
+            final int lineEnd = nl == -1 ? len : nl;
+            final int nextStart = nl == -1 ? len : nl + 1;
+            final bool lineClosed = _matchFigureCloseLineBounds(
+              literal,
+              lineStart,
+              lineEnd,
+            ).closed;
+            if (lineClosed) {
+              closed = true;
+              trailingStart = nextStart;
+              break;
+            }
+            lineStart = nextStart;
+          }
+          if (!closed) {
+            return 2;
+          }
+          final ({int start, int end}) trail = _trimmedSliceBounds(
+            literal,
+            trailingStart,
+            len,
+          );
+          if (trail.start >= trail.end) {
+            return 0;
+          }
+          state = 0;
+          pos = trailingStart;
+          continue;
+        case 3:
+          return _isClosingTagSlice(literal, pos, len, '</div>') ? 0 : 3;
+      }
+      break;
+    }
+    return state;
   }
 
   void _extendFromChildren(_OpenBlock parent, List<_OpenBlock> children) {
@@ -2814,7 +4006,7 @@ final class _BlockEngine {
         return null;
       }
       // Check abbreviation definition `*[ABBR]: Title`.
-      if (_hasPotentialAbbr &&
+      if (block.hasAbbrCandidate &&
           options.abbreviations &&
           isTopLevel &&
           text.contains('*[')) {
@@ -2827,6 +4019,7 @@ final class _BlockEngine {
             blockId: block.blockId,
             span: span,
             rawText: remaining,
+            hasDefListStarter: block.hasDefListStarter,
             endsWithBlankLine: block.endsWithBlank,
           );
         }
@@ -2835,6 +4028,7 @@ final class _BlockEngine {
         blockId: block.blockId,
         span: span,
         rawText: text,
+        hasDefListStarter: block.hasDefListStarter,
         endsWithBlankLine: block.endsWithBlank,
       );
     }
@@ -3031,7 +4225,7 @@ final class _BlockEngine {
     }
 
     if (block is _HtmlOpenBlock) {
-      final String literal = '${block.lines.join('\n')}\n';
+      final String literal = block.materializeLiteral(source);
       return RawHtmlBlock(
         blockId: block.blockId,
         span: span,
@@ -3118,7 +4312,9 @@ final class _BlockEngine {
     int i = 0;
     while (i < blocks.length) {
       final RawBlock b = blocks[i];
-      if (b is RawParagraph && b.rawText.contains('\n:')) {
+      if (b is RawParagraph &&
+          b.hasDefListStarter &&
+          _paragraphStartsDefList(b.rawText)) {
         final List<String> lines = b.rawText.split('\n');
         int firstColonIdx = -1;
         for (int k = 1; k < lines.length; k++) {
@@ -3128,6 +4324,7 @@ final class _BlockEngine {
           }
         }
         if (firstColonIdx >= 1) {
+          final int blocksBeforeDefList = _blockCount;
           final List<RawDefGroup> groups = <RawDefGroup>[];
           String term = lines.sublist(0, firstColonIdx).join('\n').trim();
           final List<List<RawBlock>> defs = <List<RawBlock>>[];
@@ -3184,7 +4381,14 @@ final class _BlockEngine {
                 baseLine: next.span.startLine,
                 idPrefix: '${idPrefix}dlsub-${++_subIdCounter}-',
                 budgetsOverride: budgets.copyWith(maxBlocks: remainingBlocks),
+                recordBoundaries: false,
               );
+              if (sub.hasHeading) {
+                _hasHeading = true;
+              }
+              if (sub.budgetExceeded) {
+                _budgetExceeded = true;
+              }
               _blockCount += sub.totalBlockCount;
               defs.last.addAll(sub.blocks);
               endOffset = next.span.endOffset;
@@ -3224,12 +4428,12 @@ final class _BlockEngine {
           }
 
           final List<List<RawBlock>> frozenDefs = <List<RawBlock>>[
-            for (final List<RawBlock> d in defs) freezeList(d),
+            for (final List<RawBlock> d in defs) freezeFreshList(d),
           ];
           groups.add(
             RawDefGroup(
               termRaw: term,
-              definitions: freezeList(frozenDefs),
+              definitions: freezeFreshList(frozenDefs),
               span: SourceSpan(
                 startOffset: b.span.startOffset,
                 endOffset: endOffset,
@@ -3250,7 +4454,10 @@ final class _BlockEngine {
                 startLine: prevList.span.startLine,
                 endLine: endLine,
               ),
-              groups: freezeList(<RawDefGroup>[...prevList.groups, ...groups]),
+              groups: freezeFreshList(<RawDefGroup>[
+                ...prevList.groups,
+                ...groups,
+              ]),
             );
           } else {
             out.add(
@@ -3262,9 +4469,14 @@ final class _BlockEngine {
                   startLine: b.span.startLine,
                   endLine: endLine,
                 ),
-                groups: freezeList(groups),
+                groups: freezeFreshList(groups),
               ),
             );
+          }
+          final int defListBlocks = _blockCount - blocksBeforeDefList;
+          if (defListBlocks > 0) {
+            _creditDefListBlocksBefore(endOffset);
+            _defListBlocksAdded += defListBlocks;
           }
           i = j;
           continue;
@@ -3272,6 +4484,9 @@ final class _BlockEngine {
       }
       out.add(b);
       i++;
+    }
+    if (_defListBlocksAdded > 0) {
+      _creditDefListBlocksBefore(source.length + 1);
     }
     return out;
   }
@@ -3329,7 +4544,7 @@ final class _BlockEngine {
                 ),
                 summaryRaw: summary,
                 initiallyOpen: open,
-                children: freezeList(inner),
+                children: freezeFreshList(inner),
               ),
             );
             i = j + 1;
@@ -3378,7 +4593,7 @@ final class _BlockEngine {
                   endLine: blocks[j].span.endLine,
                 ),
                 alignment: align,
-                children: freezeList(inner),
+                children: freezeFreshList(inner),
               ),
             );
             i = j + 1;
@@ -3466,7 +4681,7 @@ final class _BlockEngine {
           startLine: openBlock.span.startLine,
           endLine: closeSpan.endLine,
         ),
-        children: freezeList(inner),
+        children: freezeFreshList(inner),
         captionRaw: caption,
       ),
       nextBlockIndex: nextIndex,
@@ -3474,16 +4689,13 @@ final class _BlockEngine {
     );
   }
 
-  ({bool matched, RawHtmlBlock? remaining}) _parseFigureOpenBlock(
-    RawHtmlBlock block,
-  ) {
-    final String lit = block.literal;
+  static _FigureOpenLiteralMatch _matchFigureOpen(String lit) {
     if (_isFigureOpen(lit)) {
-      return const (matched: true, remaining: null);
+      return _emptyFigureOpenMatch;
     }
     final int? tagEnd = _findFigureOpenTagEnd(lit);
     if (tagEnd == null) {
-      return const (matched: false, remaining: null);
+      return _noFigureOpenMatch;
     }
     int k = tagEnd;
     while (k < lit.length) {
@@ -3494,7 +4706,7 @@ final class _BlockEngine {
       k++;
     }
     if (k >= lit.length) {
-      return const (matched: true, remaining: null);
+      return _emptyFigureOpenMatch;
     }
     int remStart = k;
     int lineShift = 0;
@@ -3503,17 +4715,36 @@ final class _BlockEngine {
       lineShift = 1;
     }
     if (remStart >= lit.length) {
-      return const (matched: true, remaining: null);
+      return _emptyFigureOpenMatch;
     }
     final String remLit = lit.substring(remStart);
     if (remLit.trim().isEmpty) {
+      return _emptyFigureOpenMatch;
+    }
+    return (
+      matched: true,
+      remaining: remLit,
+      remStart: remStart,
+      lineShift: lineShift,
+    );
+  }
+
+  ({bool matched, RawHtmlBlock? remaining}) _parseFigureOpenBlock(
+    RawHtmlBlock block,
+  ) {
+    final _FigureOpenLiteralMatch info = _matchFigureOpen(block.literal);
+    if (!info.matched) {
+      return const (matched: false, remaining: null);
+    }
+    final String? remLit = info.remaining;
+    if (remLit == null) {
       return const (matched: true, remaining: null);
     }
-    final int spanStartOffset = block.span.startOffset + remStart;
+    final int spanStartOffset = block.span.startOffset + info.remStart;
     final int clampedOffset = spanStartOffset > block.span.endOffset
         ? block.span.endOffset
         : spanStartOffset;
-    final int spanStartLine = block.span.startLine + lineShift;
+    final int spanStartLine = block.span.startLine + info.lineShift;
     final int clampedLine = spanStartLine > block.span.endLine
         ? block.span.endLine
         : spanStartLine;
@@ -3531,6 +4762,61 @@ final class _BlockEngine {
         blockType: block.blockType,
         endsWithBlankLine: block.endsWithBlankLine,
       ),
+    );
+  }
+
+  static _FigureLineCloseMatch _matchFigureCloseLine(
+    String lit,
+    _HtmlLineSpan line,
+  ) => _matchFigureCloseLineBounds(lit, line.start, line.end);
+
+  static _FigureLineCloseMatch _matchFigureCloseLineBounds(
+    String lit,
+    int lineStart,
+    int lineEnd,
+  ) {
+    if (_isClosingTagSlice(lit, lineStart, lineEnd, '</figure>')) {
+      return const (
+        closed: true,
+        isStandaloneClose: true,
+        trimmedStart: 0,
+        beforeCloseEnd: 0,
+      );
+    }
+    final ({int start, int end}) trimmed = _trimmedSliceBounds(
+      lit,
+      lineStart,
+      lineEnd,
+    );
+    if (trimmed.end - trimmed.start > 9 &&
+        _startsWithAsciiIgnoreCase(lit, trimmed.end - 9, '</figure>')) {
+      int beforeCloseEnd = trimmed.end - 9;
+      while (beforeCloseEnd > trimmed.start &&
+          _isRegExpWs(lit.codeUnitAt(beforeCloseEnd - 1))) {
+        beforeCloseEnd--;
+      }
+      final bool inlineClosedFigcaption =
+          beforeCloseEnd - trimmed.start >= 13 &&
+          _startsWithAsciiIgnoreCase(lit, beforeCloseEnd - 13, '</figcaption>');
+      final bool inlineClosedTag =
+          !inlineClosedFigcaption &&
+          beforeCloseEnd > trimmed.start &&
+          lit.codeUnitAt(trimmed.start) == 0x3C &&
+          lit.codeUnitAt(beforeCloseEnd - 1) == 0x3E;
+      if (inlineClosedFigcaption || inlineClosedTag) {
+        return (
+          closed: true,
+          isStandaloneClose: false,
+          trimmedStart: trimmed.start,
+          beforeCloseEnd: beforeCloseEnd,
+        );
+      }
+    }
+    return const (
+      closed: false,
+      isStandaloneClose: false,
+      trimmedStart: 0,
+      beforeCloseEnd: 0,
     );
   }
 
@@ -3561,58 +4847,34 @@ final class _BlockEngine {
     final List<_HtmlLineSpan> lines = _splitHtmlLinesWithOffsets(lit);
     String? caption = currentCaption;
     for (int k = 0; k < lines.length; k++) {
-      final _HtmlLineSpan line = lines[k];
-      if (_isClosingTagSlice(lit, line.start, line.end, '</figure>')) {
-        if (k > 0) {
-          caption = _extractCaptionAndInnerFromHtmlLines(
-            nb,
-            lines,
-            0,
-            k - 1,
-            inner,
-            caption,
-          );
-        }
-        return _finishFigureCloseAtLine(nb, lines, k, caption);
-      }
-
-      // Also handle `<figcaption>...</figcaption></figure>` on one line.
-      final ({int start, int end}) trimmed = _trimmedSliceBounds(
+      final _FigureLineCloseMatch closeMatch = _matchFigureCloseLine(
         lit,
-        line.start,
-        line.end,
+        lines[k],
       );
-      if (trimmed.end - trimmed.start > 9 &&
-          _startsWithAsciiIgnoreCase(lit, trimmed.end - 9, '</figure>')) {
-        int beforeCloseEnd = trimmed.end - 9;
-        while (beforeCloseEnd > trimmed.start &&
-            _isRegExpWs(lit.codeUnitAt(beforeCloseEnd - 1))) {
-          beforeCloseEnd--;
-        }
-        final bool inlineClosedFigcaption =
-            beforeCloseEnd - trimmed.start >= 13 &&
-            _startsWithAsciiIgnoreCase(
-              lit,
-              beforeCloseEnd - 13,
-              '</figcaption>',
+      if (closeMatch.closed) {
+        if (closeMatch.isStandaloneClose) {
+          if (k > 0) {
+            caption = _extractCaptionAndInnerFromHtmlLines(
+              nb,
+              lines,
+              0,
+              k - 1,
+              inner,
+              caption,
             );
-        final bool inlineClosedTag =
-            !inlineClosedFigcaption &&
-            beforeCloseEnd > trimmed.start &&
-            lit.codeUnitAt(trimmed.start) == 0x3C &&
-            lit.codeUnitAt(beforeCloseEnd - 1) == 0x3E;
-        if (inlineClosedFigcaption || inlineClosedTag) {
+          }
+        } else {
           caption = _extractPrefixBeforeInlineFigureClose(
             nb,
             lines,
             lineIndex: k,
-            trimmedLineStart: trimmed.start,
-            beforeCloseEnd: beforeCloseEnd,
+            trimmedLineStart: closeMatch.trimmedStart,
+            beforeCloseEnd: closeMatch.beforeCloseEnd,
             inner: inner,
             currentCaption: caption,
           );
-          return _finishFigureCloseAtLine(nb, lines, k, caption);
         }
+        return _finishFigureCloseAtLine(nb, lines, k, caption);
       }
     }
 
@@ -3857,7 +5119,7 @@ final class _BlockEngine {
       span: span,
       kind: kind,
       title: title,
-      children: freezeList(bodyChildren),
+      children: freezeFreshList(bodyChildren),
       endsWithBlankLine: endsWithBlank,
     );
   }
@@ -4184,10 +5446,24 @@ final class _BlockEngine {
 
     final int srcLen = source.length;
     final int baseOff = baseOffset;
-    for (int j = fromLineIndex + 1; j < lineCount; j++) {
+    Int32List activeRanges = lineRanges;
+    for (int j = fromLineIndex + 1; j >= 0; j++) {
+      if (j >= lineCount) {
+        if (!_lazyScanningActive) {
+          break;
+        }
+        final int step = _lazyScanStep;
+        if (step < 256) {
+          _lazyScanStep = step * 2;
+        }
+        if (!_scanMoreLines(lineCount + step)) {
+          break;
+        }
+        activeRanges = _lazyLineRanges!;
+      }
       final int pairIdx = j * 2;
-      final int ls = lineRanges[pairIdx];
-      final int le = lineRanges[pairIdx + 1];
+      final int ls = activeRanges[pairIdx];
+      final int le = activeRanges[pairIdx + 1];
       look.reset(
         lineIndex: j,
         lineStart: ls,
@@ -4597,11 +5873,28 @@ final RegExp _alertLinePattern = RegExp(
   r'^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*$',
   caseSensitive: false,
 );
-final RegExp _wordOpenPattern = RegExp(r'\bopen\b');
 final RegExp _divAlignPattern = RegExp(
   r'''^<div\s+align\s*=\s*["']?(left|center|right)["']?\s*>$''',
   caseSensitive: false,
 );
+
+bool _isRegexWordChar(int cu) =>
+    (cu >= 0x41 && cu <= 0x5A) ||
+    (cu >= 0x61 && cu <= 0x7A) ||
+    (cu >= 0x30 && cu <= 0x39) ||
+    cu == 0x5F;
+
+bool _hasAsciiWordOpen(String s, int start, int end) {
+  final int limit = end - 3;
+  for (int i = start; i < limit; i++) {
+    if (_startsWithAsciiIgnoreCase(s, i, 'open') &&
+        (i == start || !_isRegexWordChar(s.codeUnitAt(i - 1))) &&
+        (i + 4 >= end || !_isRegexWordChar(s.codeUnitAt(i + 4)))) {
+      return true;
+    }
+  }
+  return false;
+}
 
 bool _isPlainSingleWordInfo(String info) {
   final int len = info.length;
@@ -4679,54 +5972,112 @@ bool _startsWithAsciiIgnoreCase(String s, int offset, String lowerPrefix) {
   return true;
 }
 
-bool _isClosingTag(String literal, String lowerTag) {
-  final String trimmed = literal.trim();
-  return trimmed.length == lowerTag.length &&
-      _startsWithAsciiIgnoreCase(trimmed, 0, lowerTag);
-}
+bool _isClosingTag(String literal, String lowerTag) =>
+    _isClosingTagSlice(literal, 0, literal.length, lowerTag);
 
-String? _extractTagBody(String literal, String lowerOpen, String lowerClose) {
-  final String trimmed = literal.trim();
-  if (trimmed.length < lowerOpen.length + lowerClose.length ||
-      !_startsWithAsciiIgnoreCase(trimmed, 0, lowerOpen) ||
+String? _extractTagBody(String literal, String lowerOpen, String lowerClose) =>
+    _extractTagBodySlice(literal, 0, literal.length, lowerOpen, lowerClose);
+
+String? _extractTagBodySlice(
+  String literal,
+  int start,
+  int end,
+  String lowerOpen,
+  String lowerClose,
+) {
+  final ({int start, int end}) t = _trimmedSliceBounds(literal, start, end);
+  final int len = t.end - t.start;
+  if (len < lowerOpen.length + lowerClose.length ||
+      !_startsWithAsciiIgnoreCase(literal, t.start, lowerOpen) ||
       !_startsWithAsciiIgnoreCase(
-        trimmed,
-        trimmed.length - lowerClose.length,
+        literal,
+        t.end - lowerClose.length,
         lowerClose,
       )) {
     return null;
   }
-  return trimmed
-      .substring(lowerOpen.length, trimmed.length - lowerClose.length)
-      .trim();
+  final ({int start, int end}) body = _trimmedSliceBounds(
+    literal,
+    t.start + lowerOpen.length,
+    t.end - lowerClose.length,
+  );
+  return body.start >= body.end ? '' : literal.substring(body.start, body.end);
+}
+
+bool _matchesDetailsOpenSlice(String literal, int start, int end) {
+  final ({int start, int end}) t = _trimmedSliceBounds(literal, start, end);
+  if (t.end - t.start < 9 ||
+      !_startsWithAsciiIgnoreCase(literal, t.start, '<details')) {
+    return false;
+  }
+  final int afterName = literal.codeUnitAt(t.start + 8);
+  if (afterName != 0x3E && !_isRegExpWs(afterName)) {
+    return false;
+  }
+  int gt = -1;
+  for (int i = t.start + 8; i < t.end; i++) {
+    if (literal.codeUnitAt(i) == 0x3E) {
+      gt = i;
+      break;
+    }
+  }
+  if (gt < 0) {
+    return false;
+  }
+  int afterGt = gt + 1;
+  while (afterGt < t.end && _isRegExpWs(literal.codeUnitAt(afterGt))) {
+    afterGt++;
+  }
+  if (afterGt >= t.end) {
+    return true;
+  }
+  final ({int start, int end}) sumTrim = _trimmedSliceBounds(
+    literal,
+    afterGt,
+    t.end,
+  );
+  return sumTrim.end - sumTrim.start >= 19 &&
+      _startsWithAsciiIgnoreCase(literal, sumTrim.start, '<summary>') &&
+      _startsWithAsciiIgnoreCase(literal, sumTrim.end - 10, '</summary>');
 }
 
 ({bool open, String summary})? _parseDetailsOpen(String literal) {
-  final String trimmed = literal.trim();
-  if (trimmed.length < 9 ||
-      !_startsWithAsciiIgnoreCase(trimmed, 0, '<details')) {
+  final ({int start, int end}) t = _trimmedSliceBounds(
+    literal,
+    0,
+    literal.length,
+  );
+  if (t.end - t.start < 9 ||
+      !_startsWithAsciiIgnoreCase(literal, t.start, '<details')) {
     return null;
   }
-  final int afterName = trimmed.codeUnitAt(8);
+  final int afterName = literal.codeUnitAt(t.start + 8);
   if (afterName != 0x3E && !_isRegExpWs(afterName)) {
     return null;
   }
-  final int gt = trimmed.indexOf('>', 8);
-  if (gt == -1) {
+  int gt = -1;
+  for (int i = t.start + 8; i < t.end; i++) {
+    if (literal.codeUnitAt(i) == 0x3E) {
+      gt = i;
+      break;
+    }
+  }
+  if (gt < 0) {
     return null;
   }
   final bool open =
-      gt > 8 &&
-      _wordOpenPattern.hasMatch(trimmed.substring(8, gt).toLowerCase());
+      gt > t.start + 8 && _hasAsciiWordOpen(literal, t.start + 8, gt);
   int afterGt = gt + 1;
-  while (afterGt < trimmed.length && _isRegExpWs(trimmed.codeUnitAt(afterGt))) {
+  while (afterGt < t.end && _isRegExpWs(literal.codeUnitAt(afterGt))) {
     afterGt++;
   }
-  if (afterGt >= trimmed.length) {
+  if (afterGt >= t.end) {
     return (open: open, summary: '');
   }
-  final String? summary = _extractTagBody(
-    trimmed.substring(afterGt),
+  final String? summary = _extractTagBodySlice(
+    literal,
+    afterGt,
+    t.end,
     '<summary>',
     '</summary>',
   );
@@ -4736,21 +6087,57 @@ String? _extractTagBody(String literal, String lowerOpen, String lowerClose) {
   return (open: open, summary: summary);
 }
 
-bool _isFigureOpen(String literal) {
-  final String trimmed = literal.trim();
-  if (trimmed.length < 8 ||
-      !_startsWithAsciiIgnoreCase(trimmed, 0, '<figure') ||
-      !trimmed.endsWith('>')) {
+bool _isFigureOpen(String literal) =>
+    _isFigureOpenSlice(literal, 0, literal.length);
+
+bool _isFigureOpenSlice(String literal, int start, int end) {
+  final ({int start, int end}) t = _trimmedSliceBounds(literal, start, end);
+  if (t.end - t.start < 8 ||
+      literal.codeUnitAt(t.end - 1) != 0x3E ||
+      !_startsWithAsciiIgnoreCase(literal, t.start, '<figure')) {
     return false;
   }
-  final int afterName = trimmed.codeUnitAt(7);
+  final int afterName = literal.codeUnitAt(t.start + 7);
   if (afterName != 0x3E && !_isRegExpWs(afterName)) {
     return false;
   }
-  return trimmed.indexOf('>', 7) == trimmed.length - 1;
+  for (int i = t.start + 7; i < t.end - 1; i++) {
+    if (literal.codeUnitAt(i) == 0x3E) {
+      return false;
+    }
+  }
+  return true;
 }
 
 typedef _HtmlLineSpan = ({int start, int end, int nextOffset});
+
+typedef _FigureOpenLiteralMatch = ({
+  bool matched,
+  String? remaining,
+  int remStart,
+  int lineShift,
+});
+
+const _FigureOpenLiteralMatch _noFigureOpenMatch = (
+  matched: false,
+  remaining: null,
+  remStart: 0,
+  lineShift: 0,
+);
+
+const _FigureOpenLiteralMatch _emptyFigureOpenMatch = (
+  matched: true,
+  remaining: null,
+  remStart: 0,
+  lineShift: 0,
+);
+
+typedef _FigureLineCloseMatch = ({
+  bool closed,
+  bool isStandaloneClose,
+  int trimmedStart,
+  int beforeCloseEnd,
+});
 
 final class _FigureParseAttempt {
   const _FigureParseAttempt({
@@ -4819,23 +6206,40 @@ int? _findFigureOpenTagEnd(String literal) {
   return _findHtmlOpenTagEnd(literal, i, '<figure');
 }
 
+bool _isFigcaptionBodySlice(String literal, int start, int end) {
+  final ({int start, int end}) t = _trimmedSliceBounds(literal, start, end);
+  const int closeLen = 13;
+  if (t.end - t.start < 12 + closeLen) {
+    return false;
+  }
+  final int? openEnd = _findHtmlOpenTagEnd(literal, t.start, '<figcaption');
+  return openEnd != null &&
+      openEnd <= t.end - closeLen &&
+      _startsWithAsciiIgnoreCase(literal, t.end - closeLen, '</figcaption>');
+}
+
 String? _extractFigcaptionBody(String literal) {
-  final String trimmed = literal.trim();
+  final ({int start, int end}) t = _trimmedSliceBounds(
+    literal,
+    0,
+    literal.length,
+  );
   const int closeLen = 13; // '</figcaption>'.length
-  if (trimmed.length < 12 + closeLen) {
+  if (t.end - t.start < 12 + closeLen) {
     return null;
   }
-  final int? openEnd = _findHtmlOpenTagEnd(trimmed, 0, '<figcaption');
+  final int? openEnd = _findHtmlOpenTagEnd(literal, t.start, '<figcaption');
   if (openEnd == null ||
-      trimmed.length < openEnd + closeLen ||
-      !_startsWithAsciiIgnoreCase(
-        trimmed,
-        trimmed.length - closeLen,
-        '</figcaption>',
-      )) {
+      openEnd > t.end - closeLen ||
+      !_startsWithAsciiIgnoreCase(literal, t.end - closeLen, '</figcaption>')) {
     return null;
   }
-  return trimmed.substring(openEnd, trimmed.length - closeLen).trim();
+  final ({int start, int end}) body = _trimmedSliceBounds(
+    literal,
+    openEnd,
+    t.end - closeLen,
+  );
+  return body.start >= body.end ? '' : literal.substring(body.start, body.end);
 }
 
 List<_HtmlLineSpan> _splitHtmlLinesWithOffsets(String literal) {
@@ -4942,34 +6346,92 @@ SourceSpan _spanForHtmlLineRange(
   );
 }
 
-TableAlignment? _parseDivAlign(String literal) {
-  final String trimmed = literal.trim();
-  if (trimmed.length < 16 ||
-      trimmed.length > 64 ||
-      !_startsWithAsciiIgnoreCase(trimmed, 0, '<div') ||
-      !trimmed.endsWith('>')) {
+TableAlignment? _parseDivAlign(String literal) =>
+    _parseDivAlignSlice(literal, 0, literal.length);
+
+TableAlignment? _parseDivAlignSlice(String literal, int start, int end) {
+  final ({int start, int end}) t = _trimmedSliceBounds(literal, start, end);
+  final int len = t.end - t.start;
+  if (len < 16 ||
+      len > 64 ||
+      literal.codeUnitAt(t.end - 1) != 0x3E ||
+      !_startsWithAsciiIgnoreCase(literal, t.start, '<div')) {
     return null;
   }
-  final RegExpMatch? m = _divAlignPattern.firstMatch(trimmed);
-  if (m == null) {
+  for (int k = t.start; k < t.end; k++) {
+    if (literal.codeUnitAt(k) >= 0x80) {
+      final String trimmed = literal.substring(t.start, t.end).trim();
+      if (trimmed.length < 16 ||
+          trimmed.length > 64 ||
+          !_startsWithAsciiIgnoreCase(trimmed, 0, '<div') ||
+          !trimmed.endsWith('>')) {
+        return null;
+      }
+      final RegExpMatch? m = _divAlignPattern.firstMatch(trimmed);
+      if (m == null) {
+        return null;
+      }
+      return switch (m.group(1)!.toLowerCase()) {
+        'left' => TableAlignment.left,
+        'center' => TableAlignment.center,
+        'right' => TableAlignment.right,
+        _ => null,
+      };
+    }
+  }
+  int i = t.start + 4;
+  final int wsStart = i;
+  while (i < t.end - 1 && _isRegExpWs(literal.codeUnitAt(i))) {
+    i++;
+  }
+  if (i == wsStart || !_startsWithAsciiIgnoreCase(literal, i, 'align')) {
     return null;
   }
-  return switch (m.group(1)!.toLowerCase()) {
-    'left' => TableAlignment.left,
-    'center' => TableAlignment.center,
-    'right' => TableAlignment.right,
-    _ => null,
-  };
+  i += 5;
+  while (i < t.end - 1 && _isRegExpWs(literal.codeUnitAt(i))) {
+    i++;
+  }
+  if (i >= t.end - 1 || literal.codeUnitAt(i) != 0x3D) {
+    return null;
+  }
+  i++;
+  while (i < t.end - 1 && _isRegExpWs(literal.codeUnitAt(i))) {
+    i++;
+  }
+  if (i < t.end - 1) {
+    final int q = literal.codeUnitAt(i);
+    if (q == 0x22 || q == 0x27) {
+      i++;
+    }
+  }
+  final TableAlignment alignment;
+  if (_matchesAsciiIgnoreCaseSpan(literal, i, t.end - 1, 'left')) {
+    alignment = TableAlignment.left;
+    i += 4;
+  } else if (_matchesAsciiIgnoreCaseSpan(literal, i, t.end - 1, 'center')) {
+    alignment = TableAlignment.center;
+    i += 6;
+  } else if (_matchesAsciiIgnoreCaseSpan(literal, i, t.end - 1, 'right')) {
+    alignment = TableAlignment.right;
+    i += 5;
+  } else {
+    return null;
+  }
+  if (i < t.end - 1) {
+    final int q = literal.codeUnitAt(i);
+    if (q == 0x22 || q == 0x27) {
+      i++;
+    }
+  }
+  while (i < t.end - 1 && _isRegExpWs(literal.codeUnitAt(i))) {
+    i++;
+  }
+  return i == t.end - 1 ? alignment : null;
 }
 
 // =============================================================================
 // HTML Block Condition Matching (CommonMark 0.31.2 Section 4.6)
 // =============================================================================
-
-final RegExp _htmlType1Close = RegExp(
-  r'</(?:pre|script|style|textarea)>',
-  caseSensitive: false,
-);
 
 const Set<String> _htmlType6Tags = <String>{
   'address',
@@ -5307,18 +6769,74 @@ int? _matchHtmlBlockStart(
   return null;
 }
 
-bool _matchHtmlBlockEnd(int blockType, String line) {
+bool _matchHtmlBlockEndSpan(int blockType, String source, int start, int end) {
   switch (blockType) {
     case 1:
-      return _htmlType1Close.hasMatch(line);
+      final int limit = end - 5;
+      for (int i = start; i < limit; i++) {
+        if (source.codeUnitAt(i) == 0x3C && source.codeUnitAt(i + 1) == 0x2F) {
+          final int nameStart = i + 2;
+          int cu = source.codeUnitAt(nameStart);
+          if (cu >= 0x41 && cu <= 0x5A) {
+            cu += 0x20;
+          }
+          if (cu == 0x70) {
+            if (_matchesAsciiIgnoreCaseSpan(source, nameStart, end, 'pre>')) {
+              return true;
+            }
+          } else if (cu == 0x73) {
+            if (_matchesAsciiIgnoreCaseSpan(
+                  source,
+                  nameStart,
+                  end,
+                  'script>',
+                ) ||
+                _matchesAsciiIgnoreCaseSpan(source, nameStart, end, 'style>')) {
+              return true;
+            }
+          } else if (cu == 0x74) {
+            if (_matchesAsciiIgnoreCaseSpan(
+              source,
+              nameStart,
+              end,
+              'textarea>',
+            )) {
+              return true;
+            }
+          }
+        }
+      }
+      return false;
     case 2:
-      return line.contains('-->');
+      final int limit = end - 2;
+      for (int i = start; i < limit; i++) {
+        if (source.codeUnitAt(i) == 0x2D &&
+            source.codeUnitAt(i + 1) == 0x2D &&
+            source.codeUnitAt(i + 2) == 0x3E) {
+          return true;
+        }
+      }
+      return false;
     case 3:
-      return line.contains('?>');
+      final int limit = end - 1;
+      for (int i = start; i < limit; i++) {
+        if (source.codeUnitAt(i) == 0x3F && source.codeUnitAt(i + 1) == 0x3E) {
+          return true;
+        }
+      }
+      return false;
     case 4:
-      return line.contains('>');
+      return _spanContainsCodeUnit(source, start, end, 0x3E);
     case 5:
-      return line.contains(']]>');
+      final int limit = end - 2;
+      for (int i = start; i < limit; i++) {
+        if (source.codeUnitAt(i) == 0x5D &&
+            source.codeUnitAt(i + 1) == 0x5D &&
+            source.codeUnitAt(i + 2) == 0x3E) {
+          return true;
+        }
+      }
+      return false;
     default:
       return false;
   }

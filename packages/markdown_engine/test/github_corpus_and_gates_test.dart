@@ -1482,7 +1482,7 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
 
   group('0.2.1 golden, relative benchmarks, and CLI gates', () {
     test(
-      'MarkdownOptions() output matches committed 0.2.1 golden across all 1,467 corpus inputs',
+      'MarkdownOptions() output matches committed 0.2.1 golden across all 1,491 corpus inputs',
       () {
         // Mutation: change HtmlRenderer output under const MarkdownOptions() so live presets shift together.
         final List<String> issues = verifyDefaultOptionsGolden(
@@ -1496,7 +1496,7 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
         final Map<String, Object?> rawGolden =
             jsonDecode(rawGoldenText) as Map<String, Object?>;
         expect(rawGolden['baselineVersion'], '0.2.1');
-        expect(rawGolden['entryCount'], 1467);
+        expect(rawGolden['entryCount'], 1491);
 
         // Mutate one golden entry in a temp file and verify verifyDefaultOptionsGolden fails.
         final Directory temp = Directory.systemTemp.createTempSync(
@@ -1742,7 +1742,7 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
         final List<BenchmarkWorkload> rawSuite = buildSuiteWorkloads(
           tiny: true,
         );
-        expect(rawSuite.length, 10);
+        expect(rawSuite.length, 13);
         for (final BenchmarkWorkload w in rawSuite) {
           expect(w.warmupSamples, greaterThanOrEqualTo(2));
           expect(w.samples, greaterThanOrEqualTo(3));
@@ -1782,7 +1782,7 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
         final List<BenchmarkResult> suiteResults = runBenchmarkWorkloads(
           instrumentedSuite,
         );
-        expect(suiteResults.length, 10);
+        expect(suiteResults.length, 13);
         expect(suiteLifecycle, <String>[
           for (final BenchmarkWorkload w in rawSuite) ...<String>[
             'build:${w.id}',

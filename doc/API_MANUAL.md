@@ -192,14 +192,17 @@ const MarkdownOptions strictUserContent = MarkdownOptions.gfm(
 
 ## 4. Incremental Editing and Streaming APIs
 
-### `IncrementalMarkdownParser`, `IncrementalParseResult` & `reconcileBlockIds`
+### `IncrementalMarkdownParser`, `MarkdownReparsePlan`, `MarkdownTextEdit`, `IncrementalParseResult` & `reconcileBlockIds`
 
-Reuse unchanged top-level AST blocks (preserving stable `blockId` and `contentIdentity` values) across live editor edits and full reparses while shifting suffix spans cleanly:
+Route live editor edits between synchronous convergence-based updates and background full reparses while reusing unchanged top-level AST blocks and metadata (preserving stable `blockId` and `contentIdentity` values):
 
 | Symbol | Signature / Members | Behavior |
 | :--- | :--- | :--- |
 | `IncrementalMarkdownParser` | `const IncrementalMarkdownParser({MarkdownEngine engine = const MarkdownEngine()})` | Stateless incremental parser wrapping a `MarkdownEngine`. |
-| `parseIncremental` | `IncrementalParseResult parseIncremental(String newSource, {MarkdownDocument? previousDocument, IncrementalParseResult? previousResult, int? editStartOffset, int? editOldEndOffset, int? editNewEndOffset, MarkdownOptions? options})` | Diffs `newSource` against the previous document, reuses blank-line-isolated prefix and suffix blocks, parses only the dirty slice, and falls back safely when definitions or frontmatter change. |
+| `plan` | `MarkdownReparsePlan plan(MarkdownDocument? previous, String newSource, {MarkdownTextEdit? edit, MarkdownOptions? options})` | Estimates in `O(log B)` from block-parser-recorded resumable boundaries whether an update is bounded (`MarkdownReparsePlan.incremental`) or warrants an isolate full parse (`MarkdownReparsePlan.full`) without running block or inline parsing. Answers `incremental` when `previous` has matching `options`, recorded resumable boundaries, and `previous.footnotes.isEmpty`, stays within `MarkdownBudgets`, and the edit lies between enclosing resumable boundaries (advancing past any boundary not preceded by a blank line in `newSource`, or reaching end-of-document from a non-zero prefix boundary) spanning at most `4096` normalized UTF-16 code units with at least one reusable block outside the window and no `[...]:` definition sequence in either window (keeping documents with link reference definitions or abbreviations `incremental` on prose edits); answers `full` otherwise. `parseIncremental` produces an exact full-parity `MarkdownDocument` for every `plan` answer. |
+| `MarkdownReparsePlan` | `incremental`, `full` | Cost-estimate routing enum returned by `IncrementalMarkdownParser.plan` so callers can execute `incremental` updates synchronously or dispatch `full` parses to a background isolate. |
+| `MarkdownTextEdit` | `const MarkdownTextEdit({required int startOffset, required int oldEndOffset, required int newEndOffset})`, `const MarkdownTextEdit.lengths({required int startOffset, int deletedLength = 0, int insertedLength = 0})`, `deletedLength`, `insertedLength`, `delta`, `isNoOp` | Immutable half-open UTF-16 edit descriptor accepted by `plan` and `parseIncremental` (mapped in `O(1)` on LF inputs and `O(log CRs)` on CRLF inputs). |
+| `parseIncremental` | `IncrementalParseResult parseIncremental(String newSource, {MarkdownDocument? previousDocument, IncrementalParseResult? previousResult, MarkdownTextEdit? edit, int? editStartOffset, int? editOldEndOffset, int? editNewEndOffset, MarkdownOptions? options})` | Resumes at the last block-parser-recorded idle boundary at or before the edit, reparses forward until an idle boundary in the updated parse aligns (after the edit shift) with a recorded idle boundary of the prior document (or completes to end-of-document when unclosed constructs extend to EOF), resolves the dirty window against `previousDocument.linkDefinitions` and `previousDocument.abbreviations` while shifting suffix `MarkdownLinkDefinition.span` entries, reconciles multi-block and `ListNode` dirty windows, splices unchanged prefix and suffix blocks and resumable boundary segments, maintains `outline`, heading `slug`s, and `remoteImageAddresses` incrementally through the shared AST walkers while keeping unresolved metadata deferred, and falls back to a window-aware full parse that carries outside-window `blockId` and `contentIdentity` values at parse time and reconciles inside-window blocks and footnotes (or runs `MarkdownEngine.parse` + `reconcileBlockIds` when options change or recorded boundaries are absent) when footnotes are present, either dirty window touches or introduces a definition, or document-wide `MarkdownBudgets` limits are reached (judged in `O(1)` from exact per-document totals of blocks, inline tokens, and expanded reference/abbreviation bytes, kept exact across edits by per-boundary records of the totals before each boundary). |
 | `IncrementalParseResult` | `document`, `reusedBlockCount`, `reparsedBlockCount` | Immutable result pairing the updated `MarkdownDocument` with block reuse counts. |
 | `reconcileBlockIds` | `MarkdownDocument reconcileBlockIds(MarkdownDocument previous, MarkdownDocument next)` | Matches top-level `MarkdownBlockNode`s, `ListItemNode`s, item children, and `FootnoteDefinitionNode`s in linear time by prefix, suffix, and cursor-indexed `contentHash` buckets; pairs modified lists on shared items and modified items or footnotes only when at least half of their child blocks match by `contentHash`, reserves all preserved IDs (including uncited `footnotes`) before allocating fresh `inc<gen>-<n>` IDs for unmatched nodes, and keeps unresolved `outline` and `remoteImageAddresses` deferred. |
 
@@ -214,12 +217,21 @@ void editDocument() {
   final IncrementalParseResult v1 = parser.parseIncremental(
     '# Guide\n\nFirst paragraph.\n\nSecond paragraph.\n',
   );
+  const String nextSource =
+      '# Guide\n\nUpdated paragraph.\n\nSecond paragraph.\n';
+  const MarkdownTextEdit edit = MarkdownTextEdit(
+    startOffset: 9,
+    oldEndOffset: 25,
+    newEndOffset: 27,
+  );
+  assert(
+    parser.plan(v1.document, nextSource, edit: edit) ==
+        MarkdownReparsePlan.incremental,
+  );
   final IncrementalParseResult v2 = parser.parseIncremental(
-    '# Guide\n\nUpdated paragraph.\n\nSecond paragraph.\n',
+    nextSource,
     previousResult: v1,
-    editStartOffset: 9,
-    editOldEndOffset: 25,
-    editNewEndOffset: 27,
+    edit: edit,
   );
   assert(v2.reusedBlockCount == 2 && v2.reparsedBlockCount == 1);
 }
