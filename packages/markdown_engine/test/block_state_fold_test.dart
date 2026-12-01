@@ -101,6 +101,14 @@ void main() {
           _body,
           frozen: true,
         );
+        // A shifted copy of a public item is not frozen: shifted there and
+        // back, its children are still an unmodifiable view. Mutation: give
+        // the shifted constructor the frozen codes (`1/3/2` -> `5/7/6`).
+        _expectChildrenView(
+          public.shiftSpan(3, 1).shiftSpan(-3, -1).children,
+          _body,
+          frozen: false,
+        );
         // A shifted frozen item shifts its children instead of returning the
         // source list.
         final ListItemNode shifted = frozen.shiftSpan(3, 1);
