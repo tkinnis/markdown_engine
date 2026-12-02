@@ -358,10 +358,8 @@ void main() {
 
   group('openers that settle nothing before their closer', () {
     for (final List<String> chunks in <List<String>>[
-      <String>['---\ntitle: x\n\ntags: y\n', '---\n\nbody\n'],
       <String>['---\na: 1\n---', 'x\n'],
-      <String>['---\ntitle: x\n\nmore\n\n', '---\n\nbody\n'],
-      <String>['---\na\n\nintro\n\n', 'more\n...\n\nbody\n'],
+      <String>['---\ntitle: x', '\n---\n\nbody\n'],
     ]) {
       test(_describe(chunks), () {
         debugResetStreamingCounters();
@@ -383,6 +381,35 @@ void main() {
   });
 
   group('a closer after settled blocks restarts at the document start', () {
+    test('yaml-multi-block-openers-settle-and-restart-on-closer', () {
+      for (final (String name, List<String> chunks, String closer)
+          in <(String, List<String>, String)>[
+            (
+              'yaml-no-blank',
+              <String>['---\ntitle: x\n\ntags: y\n', '---\n\nbody\n'],
+              '---',
+            ),
+            (
+              'yaml-twin-title',
+              <String>['---\ntitle: x\n\nmore\n\n', '---\n\nbody\n'],
+              '---',
+            ),
+            (
+              'yaml-twin-dots',
+              <String>['---\na\n\nintro\n\n', 'more\n...\n\nbody\n'],
+              '...',
+            ),
+          ]) {
+        _expectRestartCase(name, chunks, closer: closer);
+        final StreamingMarkdownController c = StreamingMarkdownController();
+        c.append(chunks.first);
+        expect(c.settledBlockCount, greaterThanOrEqualTo(2), reason: name);
+        final List<(int, int, MarkdownDocument, int, int)> seen = _listen(c);
+        c.append(chunks.last);
+        expect(seen.first.$1, 0, reason: name);
+        expect(seen.last.$1, greaterThan(0), reason: name);
+      }
+    });
     test('toml-blank-inside', () {
       _expectRestartCase('toml-blank-inside', <String>[
         '+++\ntitle = "x"\n\n[extra]\nk = 1\n',
@@ -628,6 +655,11 @@ void main() {
     test('a call whose one notification carries a prefix of 0 notifies once: '
         'a restart after a stop with nothing settled, a restart that settles '
         'nothing again, and an append that enters the definitions route', () {
+      final MarkdownEngine one = MarkdownEngine(
+        defaultOptions: const MarkdownOptions(
+          budgets: MarkdownBudgets(maxBlocks: 1),
+        ),
+      );
       final MarkdownEngine three = MarkdownEngine(
         defaultOptions: const MarkdownOptions(
           budgets: MarkdownBudgets(maxBlocks: 3),
@@ -635,8 +667,10 @@ void main() {
       );
       for (final (MarkdownEngine e, List<String> before, String call, int had)
           in <(MarkdownEngine, List<String>, String, int)>[
-            (three, <String>['---\n# h\n\np\n\nq\n', 'r\n'], '---\n', 0),
-            (three, <String>['+++\n# h\n\np\n\nq\n', 'r\n'], '+++\n', 0),
+            (one, <String>['---\np\n', 'r\n'], '---\n', 0),
+            (one, <String>['+++\n\np\n', 'r\n'], '+++\n', 0),
+            (three, <String>['---\n# h\n\np\n\nq\n', 'r\n'], '---\n', 2),
+            (three, <String>['+++\n# h\n\np\n\nq\n', 'r\n'], '+++\n', 2),
             (_default, <String>['+++\nt = 1\n\nintro\n\n'], '+++\n', 1),
             (_default, <String>['a\n\nb\n\nc\n'], '\n[x]: u\n', 2),
           ]) {

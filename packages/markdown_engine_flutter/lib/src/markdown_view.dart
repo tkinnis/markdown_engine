@@ -403,36 +403,61 @@ final class _MarkdownViewState extends State<MarkdownView> {
     if (blocks.isEmpty) {
       return _lastUsedStreamingCanvas;
     }
-    if (blocks.length == 1) {
+    if (blocks.length == 1 &&
+        !(blocks[0] is ListNode && (blocks[0] as ListNode).items.length > 1)) {
       return false;
     }
     if (!_settledCanvasSupported) {
       return false;
     }
+    final bool canTrustPrevStreamBlocks =
+        !resetCanvasCache && _lastStreamMode == _StreamRenderMode.canvasFull;
     while (_settledCanvasCheckedCount < settledEnd) {
+      final int idx = _settledCanvasCheckedCount;
+      final MarkdownBlockNode block = blocks[idx];
+      int startItemIndex = 0;
+      if (canTrustPrevStreamBlocks && idx < _lastStreamBlocks.length) {
+        final MarkdownBlockNode prev = _lastStreamBlocks[idx];
+        if (identical(prev, block)) {
+          _settledCanvasCheckedCount++;
+          continue;
+        }
+        if (block is ListNode &&
+            prev is ListNode &&
+            prev.blockId == block.blockId) {
+          startItemIndex = sharedListItemPrefix(prev.items, block.items);
+        }
+      }
       if (!isCanvasSupportedBlock(
-        blocks[_settledCanvasCheckedCount],
+        block,
         widget.delegates,
         showFrontmatter: widget.showFrontmatter,
+        startItemIndex: startItemIndex,
       )) {
         _settledCanvasSupported = false;
         return false;
       }
       _settledCanvasCheckedCount++;
     }
-    final bool canTrustPrevStreamBlocks =
-        !resetCanvasCache && _lastStreamMode == _StreamRenderMode.canvasFull;
     for (int i = settledEnd; i < blocks.length; i++) {
       final MarkdownBlockNode block = blocks[i];
-      if (canTrustPrevStreamBlocks &&
-          i < _lastStreamBlocks.length &&
-          identical(block, _lastStreamBlocks[i])) {
-        continue;
+      int startItemIndex = 0;
+      if (canTrustPrevStreamBlocks && i < _lastStreamBlocks.length) {
+        final MarkdownBlockNode prev = _lastStreamBlocks[i];
+        if (identical(block, prev)) {
+          continue;
+        }
+        if (block is ListNode &&
+            prev is ListNode &&
+            prev.blockId == block.blockId) {
+          startItemIndex = sharedListItemPrefix(prev.items, block.items);
+        }
       }
       if (!isCanvasSupportedBlock(
         block,
         widget.delegates,
         showFrontmatter: widget.showFrontmatter,
+        startItemIndex: startItemIndex,
       )) {
         return false;
       }
@@ -470,16 +495,24 @@ final class _MarkdownViewState extends State<MarkdownView> {
     final bool allowHeadings = widget.controller == null;
     for (int i = settledCount; i < blocks.length; i++) {
       final MarkdownBlockNode block = blocks[i];
-      if (trustPrevTail &&
-          i < _lastStreamBlocks.length &&
-          identical(block, _lastStreamBlocks[i])) {
-        continue;
+      int startItemIndex = 0;
+      if (trustPrevTail && i < _lastStreamBlocks.length) {
+        final MarkdownBlockNode prev = _lastStreamBlocks[i];
+        if (identical(block, prev)) {
+          continue;
+        }
+        if (block is ListNode &&
+            prev is ListNode &&
+            prev.blockId == block.blockId) {
+          startItemIndex = sharedListItemPrefix(prev.items, block.items);
+        }
       }
       if (!isCanvasSupportedBlock(
         block,
         widget.delegates,
         showFrontmatter: widget.showFrontmatter,
         allowHeadings: allowHeadings,
+        startItemIndex: startItemIndex,
       )) {
         return false;
       }

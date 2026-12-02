@@ -684,6 +684,10 @@ final class ReusableBlockInlineResolver {
   /// The expanded-byte count the last [parseStreaming] started at.
   int lastBytesStart = 0;
 
+  /// Cumulative inline tokens and expanded bytes after each item of a trailing
+  /// [RawList] with `>= 2` items in [parseStreaming] (`2` integers per item).
+  Int32List trailingListItemAfter = Int32List(64);
+
   /// Streaming: as [parse] for a definition-free recording slice. Fills the
   /// slice's boundary records as a full parse does, and writes the inline
   /// tokens and expanded bytes used after each top-level block into [after]
@@ -728,7 +732,41 @@ final class ReusableBlockInlineResolver {
         slot = r._fillRecordsBefore(records!, slot, end, b.span.endOffset, i);
         nextOffset = slot < end ? records[slot] : _noRecordOffset;
       }
-      out.add(r._resolveBlockFresh(b));
+      if (i == len - 1 && b is RawList && b.items.length >= 2) {
+        final List<RawListItem> rawItems = b.items;
+        final int m = rawItems.length;
+        Int32List itemAfter = trailingListItemAfter;
+        if (itemAfter.length < 2 * m) {
+          itemAfter = trailingListItemAfter = Int32List(2 * m + 64);
+        }
+        final List<ListItemNode> builtItems = <ListItemNode>[];
+        for (int j = 0; j < m; j++) {
+          final RawListItem ri = rawItems[j];
+          builtItems.add(
+            createFrozenListItemNode(
+              blockId: ri.blockId,
+              span: ri.span,
+              taskState: ri.taskStateCode < 0 ? null : ri.taskStateCode != 0,
+              children: r._resolveBlockListFresh(ri.children),
+            ),
+          );
+          itemAfter[2 * j] = r._totalTokens;
+          itemAfter[2 * j + 1] = r._expandedOutputBytes;
+        }
+        out.add(
+          createFrozenListNode(
+            blockId: b.blockId,
+            span: b.span,
+            ordered: b.ordered,
+            start: b.start,
+            tight: b.tight,
+            delimiter: b.delimiter,
+            items: freezeFreshList(builtItems),
+          ),
+        );
+      } else {
+        out.add(r._resolveBlockFresh(b));
+      }
       a[2 * i] = r._totalTokens;
       a[2 * i + 1] = r._expandedOutputBytes;
     }

@@ -13,25 +13,25 @@ import 'frontmatter.dart';
 import 'inline_parser.dart';
 import 'options.dart';
 
-final class _PrefixedBlockList extends ListBase<MarkdownBlockNode>
-    with PackageUnmodifiableListMixin<MarkdownBlockNode> {
-  _PrefixedBlockList(this._prefix, this._prefixLength, this._suffix);
+final class _PrefixedList<T extends MarkdownBlockNode> extends ListBase<T>
+    with PackageUnmodifiableListMixin<T> {
+  _PrefixedList(this._prefix, this._prefixLength, this._suffix);
 
-  final List<MarkdownBlockNode> _prefix;
+  final List<T> _prefix;
   final int _prefixLength;
-  final List<MarkdownBlockNode> _suffix;
+  final List<T> _suffix;
 
   @override
-  bool get isEmpty => false;
+  bool get isEmpty => _prefixLength == 0 && _suffix.isEmpty;
 
   @override
-  bool get isNotEmpty => true;
+  bool get isNotEmpty => _prefixLength > 0 || _suffix.isNotEmpty;
 
   @override
   int get length => _prefixLength + _suffix.length;
 
   @override
-  MarkdownBlockNode operator [](int index) {
+  T operator [](int index) {
     return index < _prefixLength
         ? _prefix[index]
         : _suffix[index - _prefixLength];
@@ -104,6 +104,24 @@ int debugStreamingRestartsAfterStop = 0;
 @visibleForTesting
 int debugStreamingCloserScanUnits = 0;
 
+/// UTF-16 code units reparsed in Phase 1 tail parses (`_parseSeededTail`) of
+/// `StreamingMarkdownController` since the last [debugResetStreamingCounters].
+/// Counted only while asserts are enabled. Package-internal.
+@visibleForTesting
+int debugStreamingTailParseUnits = 0;
+
+/// Completed leading `ListItemNode`s frozen into `_openListItems` by
+/// `StreamingMarkdownController` since the last [debugResetStreamingCounters].
+/// Counted only while asserts are enabled. Package-internal.
+@visibleForTesting
+int debugStreamingFrozenListItems = 0;
+
+/// Number of frozen leading `ListItemNode`s held in [controller]'s active
+/// open list. Package-internal.
+@visibleForTesting
+int debugFrozenListItemCount(StreamingMarkdownController controller) =>
+    controller._openListItems.length;
+
 /// Sets every streaming debug counter to 0.
 @visibleForTesting
 void debugResetStreamingCounters() {
@@ -112,10 +130,12 @@ void debugResetStreamingCounters() {
   debugStreamingRestarts = 0;
   debugStreamingRestartsAfterStop = 0;
   debugStreamingCloserScanUnits = 0;
+  debugStreamingTailParseUnits = 0;
+  debugStreamingFrozenListItems = 0;
 }
 
-/// The normalized text [controller] holds: the settled prefix, read from
-/// the raw buffer through the controller's own normalization fact as
+/// The normalized text [controller] holds: the settled and frozen-item prefix,
+/// read from the raw buffer through the controller's own normalization fact as
 /// `replaceText` reads it, followed by the unsettled tail and the text
 /// appended after a block-budget stop. Null on the definitions route, where
 /// the controller parses the raw buffer itself and keeps no tail. On every
@@ -127,15 +147,15 @@ String? debugStreamingNormalizedText(StreamingMarkdownController controller) {
     return null;
   }
   final String dead = controller._deadChunks.join();
-  final int settledOffset = controller._settledOffset;
-  if (settledOffset == 0) {
+  final int tailOffset = controller._tailOffset;
+  if (tailOffset == 0) {
     return '${controller._tail}$dead';
   }
   final String raw = controller.buffer;
   final String source = controller._sawNormalization
       ? normalizeMarkdownSource(raw)
       : raw;
-  return '${source.substring(0, settledOffset)}${controller._tail}$dead';
+  return '${source.substring(0, tailOffset)}${controller._tail}$dead';
 }
 
 /// The budget use of [controller]'s document: the totals the controller
@@ -247,16 +267,43 @@ final class StreamingMarkdownController {
   /// Whether listeners are being told of a discard: the settled getters
   /// then report no settled blocks.
   bool _signalPhase = false;
-  int _settledOffset = 0;
-  int _settledLine = 1;
+  int _settledBlocksOffset = 0;
+  int _settledBlocksLine = 1;
+  bool _settledBlocksAfterBlank = true;
 
-  /// Where the last settled list began: its index in [_settledBlocks]
-  /// (-1 when the last settled block is not a list), the settled offset
-  /// and line before it, and the settled-heading count before it.
-  int _lastListIndex = -1;
-  int _lastListOffset = 0;
-  int _lastListLine = 1;
-  int _lastListHeadingCount = 0;
+  /// Frozen leading items of an active top-level [ListNode], strictly
+  /// append-only while shared with `_PrefixedList<ListItemNode>` snapshots.
+  List<ListItemNode> _openListItems = <ListItemNode>[];
+  bool _openListShared = false;
+  List<ListItemNode> _openListTailItems = const <ListItemNode>[];
+  bool _openListTailTight = true;
+  String _openListLastTailBlockId = '';
+  String _openListBlockId = '';
+  bool _openListOrdered = false;
+  int _openListStart = 1;
+  String _openListDelimiter = '-';
+  int _openListSpanStartOffset = 0;
+  int _openListSpanStartLine = 1;
+  int _openListHeadingsBefore = 0;
+  bool _openListPrefixTight = true;
+  int _openListTailOffset = 0;
+  int _openListTailLine = 1;
+  int _openListBlocksBefore = 0;
+  int _openListTokensBefore = 0;
+  int _openListBytesBefore = 0;
+
+  @pragma('vm:prefer-inline')
+  int get _tailOffset =>
+      _openListItems.isNotEmpty ? _openListTailOffset : _settledBlocksOffset;
+
+  @pragma('vm:prefer-inline')
+  int get _tailLine =>
+      _openListItems.isNotEmpty ? _openListTailLine : _settledBlocksLine;
+
+  @pragma('vm:prefer-inline')
+  bool get _tailAfterBlank =>
+      _openListItems.isEmpty && _settledBlocksAfterBlank;
+
   int _tailGroupId = 0;
   String _tailIdPrefix = '';
   MarkdownFrontmatter? _frontmatter;
@@ -296,13 +343,29 @@ final class StreamingMarkdownController {
   List<String> _deadChunks = <String>[];
   int _deadLength = 0;
 
-  /// Budget totals after each settled block, four integers per block in
-  /// settled order and counted from the document start: blocks opened,
-  /// top-level slots used, inline tokens and expanded bytes. The entries of
-  /// the first `_settledBlocks.length` blocks are in use, so every
-  /// truncation of the settled blocks truncates them too. A tail parse
-  /// starts each budget counter at the entry of the last settled block.
-  Int32List _totals = Int32List(4 * 64);
+  static const int _metaStride = 8;
+  static const int _metaBlocksOpened = 0;
+  static const int _metaTopSlots = 1;
+  static const int _metaTokens = 2;
+  static const int _metaBytes = 3;
+  static const int _metaOffsetBefore = 4;
+  static const int _metaLineBefore = 5;
+  static const int _metaHeadingsBefore = 6;
+  static const int _metaFlags = 7;
+  static const int _flagAfterBlankBefore = 1;
+  static const int _flagReopenableAtEnd = 2;
+
+  /// Per-settled-block budget and rollback metadata (`8` integers per settled
+  /// block in settled order): `blocksOpened`, `topSlots`, `tokens`, `bytes`,
+  /// `offsetBefore`, `lineBefore`, `headingsBefore`, and `flags` (bit 0
+  /// `afterBlankBefore`, bit 1 `reopenableAtEnd`). Truncated automatically
+  /// with `_settledBlocks`.
+  Int32List _settledMeta = Int32List(_metaStride * 64);
+
+  /// Scratch per-candidate cut flags and `(cutOffset, cutLine)` coordinates
+  /// reused across `_settleLeadingTailBlocks` scans.
+  Uint8List _cutFlags = Uint8List(64);
+  Int32List _cutCoords = Int32List(128);
 
   /// See [debugStreamingBudgetUse]; written only while asserts are enabled.
   ({int blocksOpened, int topSlots, int tokens, int bytes}) _debugBudgetUse = (
@@ -353,10 +416,10 @@ final class StreamingMarkdownController {
 
   // The boundary table of the settled prefix. Each tail parse records
   // resumable boundaries with the block parser's own rule, its budget
-  // counters seeded from [_totals], so its records hold blocks-, tokens- and
-  // bytes-before counts from the document start; the controller copies the
-  // records the settled blocks decide, with block indexes rebased onto the
-  // settled prefix.
+  // counters seeded from [_settledMeta] and open-list item seeds, so its
+  // records hold blocks-, tokens- and bytes-before counts from the document
+  // start; the controller copies the records the settled blocks decide, with
+  // block indexes rebased onto the settled prefix.
 
   /// Boundary records of the settled prefix, [boundaryRecordStride] integers
   /// each, the first [_tbN] in use.
@@ -418,18 +481,38 @@ final class StreamingMarkdownController {
     }
   }
 
-  /// Whether the last tail parse's close log maps one-to-one onto its [n]
-  /// top-level blocks ([fm] of them frontmatter), no post-pass opened blocks
-  /// after its last close, and it hit no state the table cannot carry;
-  /// clears [_tbValid] otherwise.
-  bool _tbCheck(Phase1Result phase1, Phase2Result phase2, int n, int fm) {
+  /// Single owner of the `0` or `1` leading [FrontmatterNode] slot count in
+  /// [blocks] parsed from [parseStartOff].
+  @pragma('vm:prefer-inline')
+  static int _frontmatterBlockCount(
+    int parseStartOff,
+    List<MarkdownBlockNode> blocks,
+  ) {
+    return parseStartOff == 0 &&
+            blocks.isNotEmpty &&
+            blocks[0] is FrontmatterNode
+        ? 1
+        : 0;
+  }
+
+  /// Whether the last tail parse's close log maps one-to-one onto [blocks]
+  /// (parsed from [parseStartOff]), no post-pass opened blocks after its last
+  /// close, and it hit no state the table cannot carry; clears [_tbValid]
+  /// otherwise.
+  bool _tbCheck(
+    Phase1Result phase1,
+    Phase2Result phase2,
+    List<MarkdownBlockNode> blocks,
+    int parseStartOff,
+  ) {
     final ReusableNormalizedBlockParser bp = _blockParser;
     final int roots = bp.lastRootChildCount;
+    final int fm = _frontmatterBlockCount(parseStartOff, blocks);
     if (bp.lastHadUnclosedFrontmatter ||
         phase1.budgetExceeded ||
         phase2.budgetTruncated ||
         bp.lastTopCloseCount != roots ||
-        roots + fm != n ||
+        roots + fm != blocks.length ||
         (roots > 0 &&
             bp.lastTopCloseLog![2 * (roots - 1)] != phase1.totalBlockCount)) {
       _tbValid = false;
@@ -437,24 +520,20 @@ final class StreamingMarkdownController {
     return _tbValid;
   }
 
-  /// Takes the records the first [k] settled blocks decide, up to the line
-  /// where block [k] starts.
+  /// Takes the records the first [k] settled blocks decide, up to [horizon].
   void _tbSettle(
-    String tail,
-    int baseOff,
+    int parseStartOff,
     List<MarkdownBlockNode> tailBlocks,
     int k,
+    int horizon,
     int settledBase,
     Phase1Result phase1,
     Phase2Result phase2,
   ) {
-    final int n = tailBlocks.length;
-    final int fm = baseOff == 0 && n > 0 && tailBlocks[0] is FrontmatterNode
-        ? 1
-        : 0;
-    if (!_tbCheck(phase1, phase2, n, fm)) {
+    if (!_tbCheck(phase1, phase2, tailBlocks, parseStartOff)) {
       return;
     }
+    final int fm = _frontmatterBlockCount(parseStartOff, tailBlocks);
     final Int32List log = _blockParser.lastTopCloseLog!;
     final int lastSlot = k - 1 - fm;
     if (lastSlot >= 0 && log[2 * lastSlot + 1] != 0) {
@@ -465,36 +544,53 @@ final class StreamingMarkdownController {
       _tbValid = false;
       return;
     }
-    int h = tailBlocks[k].span.startOffset - baseOff;
-    while (h > 0 && tail.codeUnitAt(h - 1) != 0x0A) {
-      h--;
-    }
-    final int horizon = baseOff + h;
     _tbTake(phase1, horizon, settledBase);
     _tbHorizon = horizon;
   }
 
-  /// The settled-prefix budget total [field] (0 blocks opened, 1 top-level
-  /// slots, 2 inline tokens, 3 expanded bytes) after the first [count]
-  /// settled blocks: the entry of block `count - 1`, or 0 when [count] is 0.
+  /// The settled-prefix budget total [field] (`0` blocks opened, `1` top-level
+  /// slots, `2` inline tokens, `3` expanded bytes) after the first [count]
+  /// settled blocks: the entry of block `count - 1`, or `0` when [count] is
+  /// `0`.
   @pragma('vm:prefer-inline')
   int _totalAfter(int count, int field) =>
-      count == 0 ? 0 : _totals[4 * (count - 1) + field];
+      count == 0 ? 0 : _settledMeta[_metaStride * (count - 1) + field];
 
-  /// Writes the budget totals of the tail block [k], which settled as the
-  /// last of [_settledBlocks], from the last tail parse's block use report
-  /// and [after]: blocks opened, the top-level slots of the blocks before
-  /// it plus its own, inline tokens and expanded bytes.
-  void _storeTotals(int k, Int32List use, Int32List after) {
+  @pragma('vm:prefer-inline')
+  bool _isReopenableAtEnd(int index) =>
+      (_settledMeta[_metaStride * index + _metaFlags] & _flagReopenableAtEnd) !=
+      0;
+
+  /// Writes the per-settled-block budget and rollback metadata for the last
+  /// block added to [_settledBlocks].
+  void _storeSettledMeta({
+    required int blocksOpened,
+    required int ownTopSlots,
+    required int tokens,
+    required int bytes,
+    required int offsetBefore,
+    required int lineBefore,
+    required int headingsBefore,
+    required bool afterBlankBefore,
+    required bool reopenableAtEnd,
+  }) {
     final int index = _settledBlocks.length - 1;
-    final int at = 4 * index;
-    if (at + 4 > _totals.length) {
-      _totals = Int32List(_totals.length * 2)..setRange(0, at, _totals);
+    final int at = _metaStride * index;
+    if (at + _metaStride > _settledMeta.length) {
+      _settledMeta = Int32List(_settledMeta.length * 2)
+        ..setRange(0, at, _settledMeta);
     }
-    _totals[at] = use[2 * k];
-    _totals[at + 1] = _totalAfter(index, 1) + use[2 * k + 1];
-    _totals[at + 2] = after[2 * k];
-    _totals[at + 3] = after[2 * k + 1];
+    _settledMeta[at + _metaBlocksOpened] = blocksOpened;
+    _settledMeta[at + _metaTopSlots] =
+        _totalAfter(index, _metaTopSlots) + ownTopSlots;
+    _settledMeta[at + _metaTokens] = tokens;
+    _settledMeta[at + _metaBytes] = bytes;
+    _settledMeta[at + _metaOffsetBefore] = offsetBefore;
+    _settledMeta[at + _metaLineBefore] = lineBefore;
+    _settledMeta[at + _metaHeadingsBefore] = headingsBefore;
+    _settledMeta[at + _metaFlags] =
+        (afterBlankBefore ? _flagAfterBlankBefore : 0) |
+        (reopenableAtEnd ? _flagReopenableAtEnd : 0);
   }
 
   /// Whether the raw buffer ends with a carriage return. Normalization has
@@ -563,13 +659,15 @@ final class StreamingMarkdownController {
   /// `currentDocument.blocks.length`.
   ///
   /// The controller discards settled blocks only on [reset], on
-  /// [replaceText] (with or without a retained prefix, including a settled
-  /// trailing list it parses again), on the first [append] after [finish],
-  /// on a repeated [finish], on the definitions route, and when a
-  /// frontmatter opener closes after blocks settled or after a block-budget
-  /// stop (a restart at the document start, at most once per closed
-  /// opener). Every discard of published settled blocks, including a
-  /// truncation at the end that the same call parses again, is first
+  /// [replaceText] (with or without a retained prefix, including a trailing
+  /// settled block that can reopen at its end — a list, an indented code
+  /// block, or an open-ended block settled without a blank line after it —
+  /// that it parses again), on the first [append] after [finish], on a
+  /// repeated [finish], on the definitions route, and when a frontmatter
+  /// opener closes after blocks settled, after leading list items froze, or
+  /// after a block-budget stop (a restart at the document start, at most once
+  /// per closed opener). Every discard of published settled blocks, including
+  /// a truncation at the end that the same call parses again, is first
   /// published as its own notification with a count of `0`, during which
   /// [settledBlockCount] is `0`, [settledBlocks] is empty and [activeBlocks]
   /// holds every block of the call's final document; listeners are then
@@ -577,11 +675,10 @@ final class StreamingMarkdownController {
   /// already carries a count of `0` ([reset], [append] on the definitions
   /// route, and a discard that leaves nothing settled) notifies once, and
   /// so does a call that discards no published settled block. Block IDs
-  /// are reissued after the
-  /// discard and may name different blocks. A consumer that caches
-  /// per-index state for settled blocks resets it on every notification
-  /// whose count is `0` or smaller than the count it cached, before any
-  /// other early exit.
+  /// are reissued after the discard and may name different blocks. A consumer
+  /// that caches per-index state for settled blocks resets it on every
+  /// notification whose count is `0` or smaller than the count it cached,
+  /// before any other early exit.
   int get settledPrefixBlockCount => _signalPhase ? 0 : _settledPrefixCount();
 
   int _settledPrefixCount() {
@@ -664,7 +761,6 @@ final class StreamingMarkdownController {
     if (_settledBlocks.isNotEmpty && _publishedSettledCount > 0) {
       _discardPending = true;
     }
-    _lastListIndex = -1;
     if (_settledShared) {
       _settledBlocks = <MarkdownBlockNode>[];
       _settledShared = false;
@@ -678,15 +774,108 @@ final class StreamingMarkdownController {
         targetLen < _publishedSettledCount) {
       _discardPending = true;
     }
-    if (_lastListIndex >= targetLen) {
-      _lastListIndex = -1;
-    }
     if (_settledShared) {
       _settledBlocks = _settledBlocks.sublist(0, targetLen);
       _settledShared = false;
     } else {
       _settledBlocks.length = targetLen;
     }
+  }
+
+  void _clearOpenList({required bool restoreHeadings}) {
+    if (_openListItems.isEmpty) {
+      return;
+    }
+    if (restoreHeadings &&
+        _settledHeadingTexts.length > _openListHeadingsBefore) {
+      _settledHeadingTexts = _newSettledHeadingTexts()
+        ..addAll(_settledHeadingTexts.take(_openListHeadingsBefore));
+    }
+    if (_openListShared) {
+      _openListItems = <ListItemNode>[];
+      _openListShared = false;
+    } else {
+      _openListItems.clear();
+    }
+    _openListTailItems = const <ListItemNode>[];
+    _openListTailTight = true;
+    _openListLastTailBlockId = '';
+    _openListBlockId = '';
+    _openListOrdered = false;
+    _openListStart = 1;
+    _openListDelimiter = '-';
+    _openListSpanStartOffset = 0;
+    _openListSpanStartLine = 1;
+    _openListHeadingsBefore = 0;
+    _openListPrefixTight = true;
+    _openListTailOffset = 0;
+    _openListTailLine = 1;
+    _openListBlocksBefore = 0;
+    _openListTokensBefore = 0;
+    _openListBytesBefore = 0;
+  }
+
+  /// Single owner for materializing a flat frozen [ListNode] when an active
+  /// open list settles into [_settledBlocks] or finalizes in [finish].
+  ListNode _materializeMergedOpenList(ListNode tailList) {
+    return createFrozenListNode(
+      blockId: _openListBlockId,
+      ordered: _openListOrdered,
+      start: _openListStart,
+      tight: _openListPrefixTight && tailList.tight,
+      delimiter: _openListDelimiter,
+      items: freezeFreshList(<ListItemNode>[
+        ..._openListItems,
+        ...rawListItems(tailList),
+      ]),
+      span: createUncheckedSpan(
+        startOffset: _openListSpanStartOffset,
+        endOffset: tailList.span.endOffset,
+        startLine: _openListSpanStartLine,
+        endLine: tailList.span.endLine,
+      ),
+    );
+  }
+
+  /// Single owner for publishing an active open list into [_activeBlocks].
+  void _publishActiveOpenList({
+    required List<ListItemNode> tailItems,
+    required bool tailTight,
+    required int endOffset,
+    required int endLine,
+    String? rawTailBlockId,
+    List<MarkdownBlockNode>? trailingBlocks,
+  }) {
+    _openListShared = true;
+    _openListTailItems = tailItems;
+    _openListTailTight = tailTight;
+    if (rawTailBlockId != null) {
+      _openListLastTailBlockId = rawTailBlockId;
+    }
+    final ListNode merged = createFrozenListNode(
+      blockId: _openListBlockId,
+      ordered: _openListOrdered,
+      start: _openListStart,
+      tight: _openListPrefixTight && tailTight,
+      delimiter: _openListDelimiter,
+      items: _PrefixedList<ListItemNode>(
+        _openListItems,
+        _openListItems.length,
+        tailItems,
+      ),
+      span: createUncheckedSpan(
+        startOffset: _openListSpanStartOffset,
+        endOffset: endOffset,
+        startLine: _openListSpanStartLine,
+        endLine: endLine,
+      ),
+    );
+    _activeBlocks = (trailingBlocks == null || trailingBlocks.length <= 1)
+        ? freezeFreshList(<MarkdownBlockNode>[merged])
+        : freezeFreshList(<MarkdownBlockNode>[
+            merged,
+            ...trailingBlocks.sublist(1),
+          ]);
   }
 
   @pragma('vm:prefer-inline')
@@ -699,7 +888,11 @@ final class StreamingMarkdownController {
       return _settledBlocksView();
     }
     _settledShared = true;
-    return _PrefixedBlockList(_settledBlocks, settledLen, _activeBlocks);
+    return _PrefixedList<MarkdownBlockNode>(
+      _settledBlocks,
+      settledLen,
+      _activeBlocks,
+    );
   }
 
   @pragma('vm:never-inline')
@@ -713,15 +906,21 @@ final class StreamingMarkdownController {
 
   /// Whether a fast path, which resolves the tail's one block with fresh
   /// inline counters, stays clear of the token and expanded-output budgets
-  /// on a tail of [nextTailLen] code units after what the settled prefix
-  /// already used.
+  /// on a tail of [nextTailLen] code units after what settled blocks and
+  /// frozen open-list items already used.
   bool _hasSafeFastBudgets(MarkdownOptions opts, int nextTailLen) {
     final MarkdownBudgets budgets = opts.effectiveBudgets;
     final int settled = _settledBlocks.length;
+    final int usedTokens = _openListItems.isNotEmpty
+        ? _openListTokensBefore
+        : _totalAfter(settled, _metaTokens);
+    final int usedBytes = _openListItems.isNotEmpty
+        ? _openListBytesBefore
+        : _totalAfter(settled, _metaBytes);
     return budgets.maxTokens >= 4096 &&
         budgets.maxOutputBytes >= 16384 &&
-        _totalAfter(settled, 2) + nextTailLen * 4 < budgets.maxTokens &&
-        _totalAfter(settled, 3) + nextTailLen * 16 < budgets.maxOutputBytes;
+        usedTokens + nextTailLen * 4 < budgets.maxTokens &&
+        usedBytes + nextTailLen * 16 < budgets.maxOutputBytes;
   }
 
   static String _extractFastInlineSlice(String nextTail, int rawStart) {
@@ -782,7 +981,7 @@ final class StreamingMarkdownController {
     final ParagraphNode prevPara = _activeBlocks[0] as ParagraphNode;
     final SourceSpan newSpan = createUncheckedSpan(
       startOffset: prevPara.span.startOffset,
-      endOffset: _settledOffset + nextLen,
+      endOffset: _tailOffset + nextLen,
       startLine: prevPara.span.startLine,
       endLine: prevPara.span.endLine,
     );
@@ -807,7 +1006,7 @@ final class StreamingMarkdownController {
     final BlockQuoteNode prevQuote = _activeBlocks[0] as BlockQuoteNode;
     final ParagraphNode prevPara =
         rawBlockQuoteChildren(prevQuote)[0] as ParagraphNode;
-    final int endOff = _settledOffset + nextLen;
+    final int endOff = _tailOffset + nextLen;
     final SourceSpan newQuoteSpan = createUncheckedSpan(
       startOffset: prevQuote.span.startOffset,
       endOffset: endOff,
@@ -844,14 +1043,16 @@ final class StreamingMarkdownController {
     _tail = nextTail;
     final String rawText = _extractFastInlineSlice(nextTail, _fastParaRawStart);
     final ListNode prevList = _activeBlocks[0] as ListNode;
-    final List<ListItemNode> prevItems = rawListItems(prevList);
-    final ListItemNode prevLastItem = prevItems[prevItems.length - 1];
+    final List<ListItemNode> prevTailItems = _openListItems.isNotEmpty
+        ? _openListTailItems
+        : rawListItems(prevList);
+    final ListItemNode prevLastItem = prevTailItems[prevTailItems.length - 1];
     final List<MarkdownBlockNode> prevItemChildren = rawListItemChildren(
       prevLastItem,
     );
     final ParagraphNode prevLastPara =
         prevItemChildren[prevItemChildren.length - 1] as ParagraphNode;
-    final int endOff = _settledOffset + nextLen;
+    final int endOff = _tailOffset + nextLen;
     final SourceSpan newParaSpan = createUncheckedSpan(
       startOffset: prevLastPara.span.startOffset,
       endOffset: endOff,
@@ -885,31 +1086,40 @@ final class StreamingMarkdownController {
       children: nextItemChildren,
       span: newItemSpan,
     );
-    final List<ListItemNode> nextItems;
-    if (prevItems.length == 1) {
-      nextItems = freezeFreshList(<ListItemNode>[nextLastItem]);
+    final List<ListItemNode> nextTailItems;
+    if (prevTailItems.length == 1) {
+      nextTailItems = freezeFreshList(<ListItemNode>[nextLastItem]);
     } else {
-      final List<ListItemNode> copied = List<ListItemNode>.of(prevItems);
+      final List<ListItemNode> copied = List<ListItemNode>.of(prevTailItems);
       copied[copied.length - 1] = nextLastItem;
-      nextItems = freezeFreshList(copied);
+      nextTailItems = freezeFreshList(copied);
     }
-    final SourceSpan newListSpan = createUncheckedSpan(
-      startOffset: prevList.span.startOffset,
-      endOffset: endOff,
-      startLine: prevList.span.startLine,
-      endLine: prevList.span.endLine,
-    );
-    _activeBlocks = freezeFreshList(<MarkdownBlockNode>[
-      createFrozenListNode(
-        blockId: prevList.blockId,
-        ordered: prevList.ordered,
-        start: prevList.start,
-        tight: prevList.tight,
-        delimiter: prevList.delimiter,
-        items: nextItems,
-        span: newListSpan,
-      ),
-    ]);
+    if (_openListItems.isNotEmpty) {
+      _publishActiveOpenList(
+        tailItems: nextTailItems,
+        tailTight: _openListTailTight,
+        endOffset: endOff,
+        endLine: prevList.span.endLine,
+      );
+    } else {
+      final SourceSpan newListSpan = createUncheckedSpan(
+        startOffset: prevList.span.startOffset,
+        endOffset: endOff,
+        startLine: prevList.span.startLine,
+        endLine: prevList.span.endLine,
+      );
+      _activeBlocks = freezeFreshList(<MarkdownBlockNode>[
+        createFrozenListNode(
+          blockId: prevList.blockId,
+          ordered: prevList.ordered,
+          start: prevList.start,
+          tight: prevList.tight,
+          delimiter: prevList.delimiter,
+          items: nextTailItems,
+          span: newListSpan,
+        ),
+      ]);
+    }
     return true;
   }
 
@@ -952,7 +1162,7 @@ final class StreamingMarkdownController {
         );
         final SourceSpan newSpan = createUncheckedSpan(
           startOffset: prevTable.span.startOffset,
-          endOffset: _settledOffset + nextLen,
+          endOffset: _tailOffset + nextLen,
           startLine: prevTable.span.startLine,
           endLine: prevTable.span.endLine + 1,
         );
@@ -982,7 +1192,7 @@ final class StreamingMarkdownController {
         );
         final SourceSpan newSpan = createUncheckedSpan(
           startOffset: prevTable.span.startOffset,
-          endOffset: _settledOffset + nextLen,
+          endOffset: _tailOffset + nextLen,
           startLine: prevTable.span.startLine,
           endLine: prevTable.span.endLine + 1,
         );
@@ -1014,17 +1224,17 @@ final class StreamingMarkdownController {
       );
       final SourceSpan newSpan = createUncheckedSpan(
         startOffset: prevTable.span.startOffset,
-        endOffset: _settledOffset + nextLen,
+        endOffset: _tailOffset + nextLen,
         startLine: prevTable.span.startLine,
         endLine: prevTable.span.endLine,
+      );
+      final List<List<TableCellNode>> nextRows = List<List<TableCellNode>>.of(
+        prevRows,
       );
       final List<TableCellNode> builtRow = _blockInlineResolver.resolveTableRow(
         cells,
         alignments,
         newSpan,
-      );
-      final List<List<TableCellNode>> nextRows = List<List<TableCellNode>>.of(
-        prevRows,
       );
       nextRows[nextRows.length - 1] = builtRow;
       _publishFastTable(
@@ -1044,7 +1254,7 @@ final class StreamingMarkdownController {
       _fastTableLastLineStart = nextLen;
       final SourceSpan newSpan = createUncheckedSpan(
         startOffset: prevTable.span.startOffset,
-        endOffset: _settledOffset + nextLen,
+        endOffset: _tailOffset + nextLen,
         startLine: prevTable.span.startLine,
         endLine: prevTable.span.endLine,
       );
@@ -1082,7 +1292,7 @@ final class StreamingMarkdownController {
     _fastTableLastLineStart = nlPos + 1;
     final SourceSpan newSpan = createUncheckedSpan(
       startOffset: prevTable.span.startOffset,
-      endOffset: _settledOffset + nextLen,
+      endOffset: _tailOffset + nextLen,
       startLine: prevTable.span.startLine,
       endLine: prevTable.span.endLine + 1,
     );
@@ -1144,21 +1354,28 @@ final class StreamingMarkdownController {
     ]);
   }
 
-  @pragma('vm:never-inline')
-  void _advanceSettledTailState(
-    String nextTail,
-    int nextSettledOffset,
-    int nextSettledLine,
-  ) {
-    _settledSnapshotDirty = true;
-    _tail = nextTail;
-    _settledOffset = nextSettledOffset;
-    _settledLine = nextSettledLine;
-    _safeSettledCount = _settledBlocks.length;
+  @pragma('vm:prefer-inline')
+  void _advanceTailGroup() {
     final int nextGroup = ++_tailGroupId;
     _tailIdPrefix = nextGroup < _settledIdPrefixes.length
         ? _settledIdPrefixes[nextGroup]
         : 's$nextGroup-';
+  }
+
+  @pragma('vm:never-inline')
+  void _advanceSettledTailState(
+    String nextTail,
+    int nextSettledOffset,
+    int nextSettledLine, {
+    required bool nextAfterBlank,
+  }) {
+    _settledSnapshotDirty = true;
+    _tail = nextTail;
+    _settledBlocksOffset = nextSettledOffset;
+    _settledBlocksLine = nextSettledLine;
+    _settledBlocksAfterBlank = nextAfterBlank;
+    _safeSettledCount = _settledBlocks.length;
+    _advanceTailGroup();
   }
 
   /// Appends [chunk] to the stream buffer and incrementally updates only the
@@ -1169,13 +1386,14 @@ final class StreamingMarkdownController {
   /// stop growing while its `source` follows the buffer, and every append
   /// still publishes a document and notifies listeners; inline markup past
   /// `maxTokens` is literal text from the chunk where the buffer reaches
-  /// it. A frontmatter closer that arrives after blocks settled or after
-  /// such a stop restarts the stream at the document start. When that
-  /// restart discards published settled blocks and blocks settle again in
-  /// the same call, the call notifies twice, first with a settled prefix
-  /// of 0 (see [settledPrefixBlockCount]); a restart that discards no
-  /// published settled block, as after a stop with nothing settled, or
-  /// that leaves nothing settled notifies once.
+  /// it. A frontmatter closer that arrives after blocks settled, after
+  /// leading list items froze, or after such a stop restarts the stream at
+  /// the document start. When that restart discards published settled blocks
+  /// and blocks settle again in the same call, the call notifies twice,
+  /// first with a settled prefix of 0 (see [settledPrefixBlockCount]); a
+  /// restart that discards no published settled block, as after a stop or
+  /// frozen list items with nothing settled, or that leaves nothing settled
+  /// notifies once.
   ///
   /// Throws [RangeError] without mutating internal state if appending [chunk]
   /// would exceed `effectiveOptions.maxInputLength`.
@@ -1362,7 +1580,7 @@ final class StreamingMarkdownController {
     final CodeBlockNode prevCode = _activeBlocks[0] as CodeBlockNode;
     final SourceSpan newSpan = createUncheckedSpan(
       startOffset: prevCode.span.startOffset,
-      endOffset: _settledOffset + nextTail.length,
+      endOffset: _tailOffset + nextTail.length,
       startLine: prevCode.span.startLine,
       endLine: prevCode.span.endLine + newLines,
     );
@@ -1395,9 +1613,11 @@ final class StreamingMarkdownController {
   /// Replaces the entire stream text with [fullText], preserving already
   /// settled prefix blocks when [fullText] retains the exact settled prefix.
   ///
-  /// Settled blocks it drops, a settled trailing list it parses again
-  /// included, are published as a discard first (see
-  /// [settledPrefixBlockCount]).
+  /// Settled blocks it drops — including a trailing settled block that can
+  /// reopen at its end (a list, an indented code block, or an open-ended
+  /// block settled without a blank line after it, along with any preceding
+  /// blocks settled with it in an atomic group) that it parses again — are
+  /// published as a discard first (see [settledPrefixBlockCount]).
   MarkdownDocument replaceText(String fullText) {
     final MarkdownOptions opts = effectiveOptions;
     if (fullText.length > opts.maxInputLength) {
@@ -1407,37 +1627,42 @@ final class StreamingMarkdownController {
         'Input exceeds maxInputLength (${opts.maxInputLength}).',
       );
     }
-    final String settledPrefix = _settledOffset > 0
-        ? (_sawNormalization
-              ? normalizeMarkdownSource(buffer).substring(0, _settledOffset)
-              : buffer.substring(0, _settledOffset))
-        : '';
+    final String settledPrefix;
+    if (_settledBlocksOffset > 0) {
+      final String baseText = _sawNormalization
+          ? normalizeMarkdownSource(buffer)
+          : buffer;
+      settledPrefix = baseText.substring(0, _settledBlocksOffset);
+    } else {
+      settledPrefix = '';
+    }
     _isFinished = false;
     final String newNorm = normalizeMarkdownSource(fullText);
     _rawChunks = fullText.isEmpty ? <String>[] : <String>[fullText];
     _rawLength = fullText.length;
     _sawNormalization = !identical(newNorm, fullText);
 
-    if (_settledOffset > 0 &&
-        newNorm.length >= _settledOffset &&
+    if (_settledBlocksOffset > 0 &&
+        newNorm.length >= _settledBlocksOffset &&
         newNorm.startsWith(settledPrefix)) {
       if (_settledBlocks.length > _safeSettledCount) {
         _truncateSettledBlocks(_safeSettledCount);
         _settledSnapshotDirty = true;
       }
-      _unsettleTrailingList();
+      _clearOpenList(restoreHeadings: true);
+      _unsettleTrailingReopenable();
       _clearStop();
-      _tail = newNorm.substring(_settledOffset);
+      _tail = newNorm.substring(_settledBlocksOffset);
       if (_fmCheckFrom >= 0) {
-        if (_settledOffset == 0) {
-          // The only settled block was a trailing list: the parse from the
+        if (_settledBlocksOffset == 0) {
+          // Every settled block was trailing-reopenable: the parse from the
           // document start decides the opener itself.
           _clearParsingState();
           _tail = newNorm;
         } else {
           // Everything after the settled prefix is new text, so every line
           // of it is checked for a closer.
-          _fmCheckFrom = _settledOffset;
+          _fmCheckFrom = _settledBlocksOffset;
           if (_scanForFrontmatterCloser(0)) {
             _restartAtDocumentStart(newNorm);
           }
@@ -1453,7 +1678,7 @@ final class StreamingMarkdownController {
     _tbValid = false;
     if (_rawLength == 0 ||
         _hasDefinitions ||
-        (_tail.isEmpty && _settledBlocks.isEmpty)) {
+        (_tail.isEmpty && _settledBlocks.isEmpty && _openListItems.isEmpty)) {
       _reparseTailColdFallback(
         opts,
         fullSourceOverride: fullText,
@@ -1473,31 +1698,37 @@ final class StreamingMarkdownController {
     return _currentDocument;
   }
 
-  /// Moves a list that is the last settled block back into the tail.
-  ///
-  /// A list settles because the block after it cannot join it, and
-  /// [replaceText] can replace that block with one that does: an item of
-  /// the same kind, or a line indented into the list's last item. The list
-  /// is parsed again with the replaced text after it.
-  void _unsettleTrailingList() {
-    final int n = _settledBlocks.length;
-    if (n == 0 ||
-        _lastListIndex != n - 1 ||
-        _settledBlocks[n - 1] is! ListNode) {
+  /// Moves trailing settled blocks that can reopen at their end (a list, an
+  /// indented code block, or an open-ended block settled without a blank line
+  /// after it, plus any preceding blocks settled with them in an atomic group)
+  /// back into the tail so [replaceText] parses them again with the replaced
+  /// text after them.
+  void _unsettleTrailingReopenable() {
+    int target = _settledBlocks.length;
+    while (target > 0 && _isReopenableAtEnd(target - 1)) {
+      target--;
+    }
+    if (target == _settledBlocks.length) {
       return;
     }
-    _truncateSettledBlocks(n - 1);
+    final int at = _metaStride * target;
+    final int offsetBefore = _settledMeta[at + _metaOffsetBefore];
+    final int lineBefore = _settledMeta[at + _metaLineBefore];
+    final int headingsBefore = _settledMeta[at + _metaHeadingsBefore];
+    final bool afterBlankBefore =
+        (_settledMeta[at + _metaFlags] & _flagAfterBlankBefore) != 0;
+    _truncateSettledBlocks(target);
     _settledSnapshotDirty = true;
-    if (_safeSettledCount > n - 1) {
-      _safeSettledCount = n - 1;
+    if (_safeSettledCount > target) {
+      _safeSettledCount = target;
     }
-    _settledOffset = _lastListOffset;
-    _settledLine = _lastListLine;
-    if (_settledHeadingTexts.length > _lastListHeadingCount) {
+    _settledBlocksOffset = offsetBefore;
+    _settledBlocksLine = lineBefore;
+    _settledBlocksAfterBlank = afterBlankBefore;
+    if (_settledHeadingTexts.length > headingsBefore) {
       _settledHeadingTexts = _newSettledHeadingTexts()
-        ..addAll(_settledHeadingTexts.take(_lastListHeadingCount));
+        ..addAll(_settledHeadingTexts.take(headingsBefore));
     }
-    _lastListIndex = -1;
   }
 
   /// Finalizes the stream, producing the exact same semantic AST and HTML as
@@ -1508,13 +1739,13 @@ final class StreamingMarkdownController {
   /// totals a full parse records, so the first
   /// `IncrementalMarkdownParser.parseIncremental` edit of it resumes at a
   /// boundary instead of reparsing the whole document. When the stream holds
-  /// link reference, footnote or abbreviation definitions, when no block
-  /// ever settled, or when a frontmatter opener closes on the unterminated
-  /// last line (which restarts the stream at the document start), the
-  /// finished document is a full parse and carries that parse's table,
-  /// whether or not [replaceText] ran. Otherwise each tail parse records
-  /// boundaries with the block
-  /// parser's own rule, and the controller assembles the table from them.
+  /// link reference, footnote or abbreviation definitions, when neither a
+  /// block settled nor leading items of an open list froze, or when a
+  /// frontmatter opener closes on the unterminated last line (which restarts
+  /// the stream at the document start), the finished document is a full parse
+  /// and carries that parse's table, whether or not [replaceText] ran.
+  /// Otherwise each tail parse records boundaries with the block parser's own
+  /// rule, and the controller assembles the table from them.
   /// It attaches none, and the first edit reparses the whole document
   /// exactly, when:
   ///
@@ -1559,7 +1790,7 @@ final class StreamingMarkdownController {
         !_hasDefinitions &&
         isFrontmatterCloserLine(
           _tail,
-          _fmCheckFrom - _settledOffset,
+          _fmCheckFrom - _tailOffset,
           _tail.length,
           _fmOpenerChar,
         )) {
@@ -1568,7 +1799,7 @@ final class StreamingMarkdownController {
       _restartAtDocumentStart(_normalizedBuffer());
     }
 
-    if (_hasDefinitions || _settledBlocks.isEmpty) {
+    if (_hasDefinitions || (_settledBlocks.isEmpty && _openListItems.isEmpty)) {
       assert(() {
         debugStreamingFullParses++;
         return true;
@@ -1580,8 +1811,10 @@ final class StreamingMarkdownController {
       _settledSnapshotDirty = true;
       _activeBlocks = emptyFrozenBlockList;
       _safeSettledCount = 0;
-      _settledOffset = 0;
-      _settledLine = 1;
+      _settledBlocksOffset = 0;
+      _settledBlocksLine = 1;
+      _settledBlocksAfterBlank = true;
+      _clearOpenList(restoreHeadings: false);
       _frontmatter = finalDoc.frontmatter;
       _currentDocument = finalDoc;
       _notifyListeners();
@@ -1592,6 +1825,7 @@ final class StreamingMarkdownController {
       _truncateSettledBlocks(_safeSettledCount);
     }
 
+    final int parseStartOff = _tailOffset;
     final int settledBase = _settledBlocks.length;
     final (Phase1Result phase1, Phase2Result? maybePhase2) = _parseSeededTail(
       _tail,
@@ -1613,8 +1847,10 @@ final class StreamingMarkdownController {
       _settledSnapshotDirty = true;
       _activeBlocks = emptyFrozenBlockList;
       _safeSettledCount = 0;
-      _settledOffset = 0;
-      _settledLine = 1;
+      _settledBlocksOffset = 0;
+      _settledBlocksLine = 1;
+      _settledBlocksAfterBlank = true;
+      _clearOpenList(restoreHeadings: false);
       _frontmatter = finalDoc.frontmatter;
       _currentDocument = finalDoc;
       _notifyListeners();
@@ -1624,8 +1860,21 @@ final class StreamingMarkdownController {
     final Phase2Result phase2 = maybePhase2;
     final Int32List use = _blockParser.lastBlockUse!;
     for (int k = 0; k < phase2.blocks.length; k++) {
-      _settledBlocks.add(phase2.blocks[k]);
-      _storeTotals(k, use, _tbAfter);
+      final MarkdownBlockNode block = k == 0 && _openListItems.isNotEmpty
+          ? _materializeMergedOpenList(phase2.blocks[0] as ListNode)
+          : phase2.blocks[k];
+      _settledBlocks.add(block);
+      _storeSettledMeta(
+        blocksOpened: use[2 * k],
+        ownTopSlots: use[2 * k + 1],
+        tokens: _tbAfter[2 * k],
+        bytes: _tbAfter[2 * k + 1],
+        offsetBefore: _settledBlocksOffset,
+        lineBefore: _settledBlocksLine,
+        headingsBefore: _settledHeadingTexts.length,
+        afterBlankBefore: _settledBlocksAfterBlank,
+        reopenableAtEnd: true,
+      );
     }
     _settledSnapshotDirty = true;
     _activeBlocks = emptyFrozenBlockList;
@@ -1636,14 +1885,8 @@ final class StreamingMarkdownController {
     int totBlocks = 0;
     int totTokens = 0;
     int totBytes = 0;
-    final int fm =
-        _settledOffset == 0 &&
-            phase2.blocks.isNotEmpty &&
-            phase2.blocks[0] is FrontmatterNode
-        ? 1
-        : 0;
     final bool validBefore = _tbValid;
-    if (_tbValid && _tbCheck(phase1, phase2, phase2.blocks.length, fm)) {
+    if (_tbValid && _tbCheck(phase1, phase2, phase2.blocks, parseStartOff)) {
       final int savedN = _tbN;
       _tbTake(phase1, -1, settledBase);
       totBlocks = phase1.totalBlockCount;
@@ -1728,8 +1971,10 @@ final class StreamingMarkdownController {
     _settledSnapshotDirty = false;
     _activeBlocks = emptyFrozenBlockList;
     _safeSettledCount = 0;
-    _settledOffset = 0;
-    _settledLine = 1;
+    _settledBlocksOffset = 0;
+    _settledBlocksLine = 1;
+    _settledBlocksAfterBlank = true;
+    _clearOpenList(restoreHeadings: false);
     _tailGroupId = 0;
     _tailIdPrefix = '';
     _frontmatter = null;
@@ -1820,7 +2065,7 @@ final class StreamingMarkdownController {
       }());
       return false;
     }
-    final int base = _settledOffset;
+    final int base = _tailOffset;
     int start = _fmCheckFrom - base;
     while (true) {
       if (isFrontmatterCloserLine(tail, start, nl, _fmOpenerChar)) {
@@ -1864,7 +2109,7 @@ final class StreamingMarkdownController {
       return false;
     }
     final int chunkStart =
-        _settledOffset + _tail.length + _deadLength - added.length;
+        _tailOffset + _tail.length + _deadLength - added.length;
     final int opener = _fmOpenerChar;
     final bool closes;
     if (_fmCheckFrom >= chunkStart) {
@@ -1878,7 +2123,7 @@ final class StreamingMarkdownController {
       final StringBuffer line = StringBuffer();
       int from;
       if (_fmDeadChunk < 0) {
-        line.write(_tail.substring(_fmCheckFrom - _settledOffset));
+        line.write(_tail.substring(_fmCheckFrom - _tailOffset));
         from = 0;
       } else {
         line.write(
@@ -1966,9 +2211,9 @@ final class StreamingMarkdownController {
   }
 
   /// Parses the tail with every budget counter seeded from the totals of
-  /// the [settled] blocks before it, so budgets count across the whole
-  /// document, and records the parse's own budget use for
-  /// [debugStreamingBudgetUse]. Phase 2 is skipped, and its result is
+  /// the [settled] blocks and any frozen open-list items before it, so budgets
+  /// count across the whole document, and records the parse's own budget use
+  /// for [debugStreamingBudgetUse]. Phase 2 is skipped, and its result is
   /// null, when the tail holds definitions, which take the full-parse
   /// route. [slugs] says whether settled heading texts seed the slugs.
   (Phase1Result, Phase2Result?) _parseSeededTail(
@@ -1978,17 +2223,30 @@ final class StreamingMarkdownController {
   }) {
     assert(() {
       debugStreamingTailParses++;
+      debugStreamingTailParseUnits += tailSlice.length;
       return true;
     }());
+    final bool hasOpenList = _openListItems.isNotEmpty;
+    final int seedBlocks = hasOpenList
+        ? _openListBlocksBefore - 1
+        : _totalAfter(settled, _metaBlocksOpened);
+    final int seedTopSlots = _totalAfter(settled, _metaTopSlots);
+    final int seedTokens = hasOpenList
+        ? _openListTokensBefore
+        : _totalAfter(settled, _metaTokens);
+    final int seedBytes = hasOpenList
+        ? _openListBytesBefore
+        : _totalAfter(settled, _metaBytes);
     final ReusableNormalizedBlockParser bp = _blockParser;
     final Phase1Result phase1 = bp.parse(
       tailSlice,
-      baseOffset: _settledOffset,
-      baseLine: _settledLine,
+      baseOffset: _tailOffset,
+      baseLine: _tailLine,
+      afterBlank: _tailAfterBlank,
       idPrefix: _tailIdPrefix,
       recordAfter: _tbHorizon,
-      blocksBefore: _totalAfter(settled, 0),
-      topSlotsBefore: _totalAfter(settled, 1),
+      blocksBefore: seedBlocks,
+      topSlotsBefore: seedTopSlots,
       reportBlockUse: true,
     );
     if (phase1.linkDefinitions.isNotEmpty ||
@@ -2005,8 +2263,8 @@ final class StreamingMarkdownController {
           ? _settledHeadingTexts
           : null,
       seedHeadingCount: _settledHeadingTexts.length,
-      tokensBefore: _totalAfter(settled, 2),
-      bytesBefore: _totalAfter(settled, 3),
+      tokensBefore: seedTokens,
+      bytesBefore: seedBytes,
     );
     _tbAfter = after;
     assert(() {
@@ -2016,19 +2274,10 @@ final class StreamingMarkdownController {
         ownSlots += use[2 * k + 1];
       }
       _debugBudgetUse = (
-        blocksOpened:
-            _totalAfter(settled, 0) +
-            phase1.totalBlockCount -
-            bp.lastBlocksStart,
-        topSlots: _totalAfter(settled, 1) + ownSlots,
-        tokens:
-            _totalAfter(settled, 2) +
-            phase2.totalTokens -
-            resolver.lastTokensStart,
-        bytes:
-            _totalAfter(settled, 3) +
-            phase2.expandedOutputBytes -
-            resolver.lastBytesStart,
+        blocksOpened: phase1.totalBlockCount,
+        topSlots: seedTopSlots + ownSlots,
+        tokens: phase2.totalTokens,
+        bytes: phase2.expandedOutputBytes,
       );
       return true;
     }());
@@ -2038,15 +2287,16 @@ final class StreamingMarkdownController {
   bool _reparseTail(MarkdownOptions opts) {
     assert(_stopOffset < 0, 'a tail parse while a stop is recorded');
     final String tailSlice = _tail;
-    if (tailSlice.isEmpty && _settledBlocks.isEmpty) {
+    if (tailSlice.isEmpty && _settledBlocks.isEmpty && _openListItems.isEmpty) {
       _reparseTailColdFallback(opts);
       return false;
     }
 
-    final int baseOff = _settledOffset;
+    final int parseStartOff = _tailOffset;
+    final int settledBeforeParse = _settledBlocks.length;
     final (Phase1Result phase1, Phase2Result? maybePhase2) = _parseSeededTail(
       tailSlice,
-      _settledBlocks.length,
+      settledBeforeParse,
       slugs: opts.headingSlugs,
     );
     if (maybePhase2 == null) {
@@ -2056,7 +2306,7 @@ final class StreamingMarkdownController {
     }
     final Phase2Result phase2 = maybePhase2;
 
-    if (baseOff == 0) {
+    if (parseStartOff == 0) {
       // A closer on the unterminated last line stops being one when the
       // line grows, so each parse from the document start decides it. Such
       // a parse also decides afresh whether a closer is watched for.
@@ -2069,6 +2319,8 @@ final class StreamingMarkdownController {
 
     if (tailBlocks.length > 1) {
       _settleLeadingTailBlocks(
+        parseStartOff,
+        settledBeforeParse,
         tailBlocks,
         tailSlice,
         opts,
@@ -2088,15 +2340,45 @@ final class StreamingMarkdownController {
       _stopOffset = stop;
     }
 
-    if (baseOff == 0) {
+    final int newlyFrozen = _freezeLeadingListItems(
+      parseStartOff,
+      settledBeforeParse,
+      tailBlocks,
+      tailSlice,
+      opts,
+      tailHadHeading: trackHeadings,
+      phase1: phase1,
+      phase2: phase2,
+      stop: stop,
+    );
+
+    if (_openListItems.isNotEmpty) {
+      final ListNode tailList = _activeBlocks[0] as ListNode;
+      final List<ListItemNode> rawTail = rawListItems(tailList);
+      _publishActiveOpenList(
+        tailItems: newlyFrozen > 0
+            ? freezeFreshList(rawTail.sublist(newlyFrozen))
+            : rawTail,
+        tailTight: tailList.tight,
+        endOffset: tailList.span.endOffset,
+        endLine: tailList.span.endLine,
+        rawTailBlockId: tailList.blockId,
+        trailingBlocks: _activeBlocks,
+      );
+    }
+
+    if (parseStartOff == 0) {
       final int openerChar = _blockParser.lastUnclosedFrontmatterChar;
-      if (openerChar != 0 && (_settledBlocks.isNotEmpty || stop >= 0)) {
+      if (openerChar != 0 &&
+          (_settledBlocks.isNotEmpty ||
+              _openListItems.isNotEmpty ||
+              stop >= 0)) {
         // The parse from the document start found no closer on any line,
-        // its last line included, and blocks settled or a stop was recorded
-        // while the opener is open: a closer arriving later must discard
-        // them.
+        // its last line included, and blocks settled, list items froze, or a
+        // stop was recorded while the opener is open: a closer arriving later
+        // must discard them.
         _fmOpenerChar = openerChar;
-        _fmCheckFrom = tailSlice.lastIndexOf('\n') + 1;
+        _fmCheckFrom = _tailOffset + _tail.lastIndexOf('\n') + 1;
         assert(
           tailSlice.indexOf('\n', tailSlice.indexOf('\n') + 1) != -1 ||
               stop == 0,
@@ -2106,32 +2388,37 @@ final class StreamingMarkdownController {
     }
 
     assert(
-      _fmCheckFrom < 0 || _settledOffset <= _fmCheckFrom,
-      'a settled block passed a line not yet checked for a closer',
+      _fmCheckFrom < 0 || _tailOffset <= _fmCheckFrom,
+      'a settled block or frozen item passed a line not yet checked for a closer',
     );
 
     _fastTailKind = _fastNone;
     if (stop < 0 && !_rawEndsWithCr && _activeBlocks.length == 1) {
-      _updateFastTailEligibility(phase1, opts);
+      _updateFastTailEligibility(phase1, opts, newlyFrozen: newlyFrozen);
     }
     return true;
   }
 
   @pragma('vm:never-inline')
-  void _updateFastTailEligibility(Phase1Result phase1, MarkdownOptions opts) {
+  void _updateFastTailEligibility(
+    Phase1Result phase1,
+    MarkdownOptions opts, {
+    required int newlyFrozen,
+  }) {
     final String tail = _tail;
     final int tailLen = tail.length;
     if (tailLen == 0 || !_hasSafeFastBudgets(opts, tailLen)) {
       return;
     }
+    final int baseOff = _tailOffset;
     final MarkdownBlockNode onlyBlock = _activeBlocks[0];
-    if (onlyBlock.span.endOffset != _settledOffset + tailLen) {
+    if (onlyBlock.span.endOffset != baseOff + tailLen) {
       return;
     }
 
     if (onlyBlock is ParagraphNode) {
       if (tail.codeUnitAt(tailLen - 1) != 0x0A) {
-        final int localStart = onlyBlock.span.startOffset - _settledOffset;
+        final int localStart = onlyBlock.span.startOffset - baseOff;
         if (localStart >= 0 &&
             localStart < tailLen &&
             tail.lastIndexOf('\n') < localStart) {
@@ -2158,7 +2445,7 @@ final class StreamingMarkdownController {
             lastRaw.isFenced &&
             !lastRaw.isClosed &&
             lastRaw.fenceIndent == 0) {
-          final int localBodyStart = onlyBlock.codeUnitOffset - _settledOffset;
+          final int localBodyStart = onlyBlock.codeUnitOffset - baseOff;
           if (localBodyStart > 0 &&
               localBodyStart <= tailLen &&
               tail.codeUnitAt(localBodyStart - 1) == 0x0A) {
@@ -2183,7 +2470,7 @@ final class StreamingMarkdownController {
         final RawBlock lastRaw = phase1.blocks.last;
         if (children.length == 1 &&
             children[0] is ParagraphNode &&
-            children[0].span.endOffset == _settledOffset + tailLen &&
+            children[0].span.endOffset == baseOff + tailLen &&
             lastRaw is RawBlockQuote &&
             lastRaw.blockId == onlyBlock.blockId &&
             lastRaw.children.length == 1 &&
@@ -2211,12 +2498,15 @@ final class StreamingMarkdownController {
 
     if (onlyBlock is ListNode) {
       if (tail.codeUnitAt(tailLen - 1) != 0x0A && phase1.blocks.isNotEmpty) {
-        final List<ListItemNode> items = rawListItems(onlyBlock);
-        if (items.isEmpty) {
+        final bool hasOpenList = _openListItems.isNotEmpty;
+        final List<ListItemNode> tailItems = hasOpenList
+            ? _openListTailItems
+            : rawListItems(onlyBlock);
+        if (tailItems.isEmpty) {
           return;
         }
-        final ListItemNode lastItem = items[items.length - 1];
-        if (lastItem.span.endOffset != _settledOffset + tailLen) {
+        final ListItemNode lastItem = tailItems[tailItems.length - 1];
+        if (lastItem.span.endOffset != baseOff + tailLen) {
           return;
         }
         final List<MarkdownBlockNode> itemChildren = rawListItemChildren(
@@ -2228,21 +2518,24 @@ final class StreamingMarkdownController {
         }
         final ParagraphNode lastPara =
             itemChildren[itemChildren.length - 1] as ParagraphNode;
-        if (lastPara.span.endOffset != _settledOffset + tailLen ||
+        if (lastPara.span.endOffset != baseOff + tailLen ||
             lastPara.span.startLine != lastPara.span.endLine) {
           return;
         }
-        final int localParaStart = lastPara.span.startOffset - _settledOffset;
+        final int localParaStart = lastPara.span.startOffset - baseOff;
         if (localParaStart < 0 ||
             localParaStart >= tailLen ||
             tail.lastIndexOf('\n') >= localParaStart) {
           return;
         }
         final RawBlock lastRaw = phase1.blocks.last;
-        if (lastRaw is! RawList || lastRaw.blockId != onlyBlock.blockId) {
+        final String expectedRawId = hasOpenList
+            ? _openListLastTailBlockId
+            : onlyBlock.blockId;
+        if (lastRaw is! RawList || lastRaw.blockId != expectedRawId) {
           return;
         }
-        if (lastRaw.items.length != items.length) {
+        if (lastRaw.items.length != newlyFrozen + tailItems.length) {
           return;
         }
         final RawListItem rawLastItem = lastRaw.items[lastRaw.items.length - 1];
@@ -2348,7 +2641,89 @@ final class StreamingMarkdownController {
     return -1;
   }
 
+  static const int _cutFlagValid = 1;
+  static const int _cutFlagAfterBlank = 2;
+  static const int _cutFlagReopenable = 4;
+
+  int _freezeLeadingListItems(
+    int parseStartOff,
+    int settledBeforeParse,
+    List<MarkdownBlockNode> tailBlocks,
+    String tailSlice,
+    MarkdownOptions opts, {
+    required bool tailHadHeading,
+    required Phase1Result phase1,
+    required Phase2Result phase2,
+    required int stop,
+  }) {
+    if (_activeBlocks.length != 1 ||
+        _activeBlocks[0] is! ListNode ||
+        stop >= 0 ||
+        phase1.budgetExceeded) {
+      return 0;
+    }
+    final ListNode tailList = _activeBlocks[0] as ListNode;
+    final List<ListItemNode> rawTail = rawListItems(tailList);
+    final int m = rawTail.length;
+    if (m < 2) {
+      return 0;
+    }
+    int k = 0;
+    for (int idx = m - 1; idx >= 1; idx--) {
+      final int localItemStart = rawTail[idx].span.startOffset - parseStartOff;
+      if (localItemStart >= 0 && tailSlice.indexOf('\n', localItemStart) >= 0) {
+        k = idx;
+        break;
+      }
+    }
+    if (k < 1) {
+      return 0;
+    }
+    assert(() {
+      debugStreamingFrozenListItems += k;
+      return true;
+    }());
+    if (_openListItems.isEmpty) {
+      _openListBlockId = tailList.blockId;
+      _openListOrdered = tailList.ordered;
+      _openListStart = tailList.start;
+      _openListDelimiter = tailList.delimiter;
+      _openListSpanStartOffset = tailList.span.startOffset;
+      _openListSpanStartLine = tailList.span.startLine;
+      _openListHeadingsBefore = _settledHeadingTexts.length;
+      _openListPrefixTight = true;
+      if (_tbValid && _tbCheck(phase1, phase2, tailBlocks, parseStartOff)) {
+        if (_tbHorizon < _openListSpanStartOffset) {
+          _tbTake(phase1, _openListSpanStartOffset, settledBeforeParse);
+          _tbHorizon = _openListSpanStartOffset;
+        }
+      }
+    }
+    for (int j = 0; j < k; j++) {
+      final ListItemNode item = rawTail[j];
+      _openListItems.add(item);
+      if (tailHadHeading && blockContainsHeading(item)) {
+        collectSettledHeadingTexts(item, opts, _settledHeadingTexts);
+      }
+    }
+    final int looseAt = _blockParser.trailingListFirstLooseIndex;
+    if (looseAt >= 0 && looseAt < k) {
+      _openListPrefixTight = false;
+    }
+    _openListBlocksBefore = _blockParser.trailingListItemBlocksAfter![k - 1];
+    final Int32List itemAfter = _blockInlineResolver.trailingListItemAfter;
+    _openListTokensBefore = itemAfter[2 * (k - 1)];
+    _openListBytesBefore = itemAfter[2 * (k - 1) + 1];
+    _openListTailOffset = rawTail[k].span.startOffset;
+    _openListTailLine = rawTail[k].span.startLine;
+    _tail = tailSlice.substring(_openListTailOffset - parseStartOff);
+    _advanceTailGroup();
+    return k;
+  }
+
   void _settleLeadingTailBlocks(
+    int parseStartOff,
+    int settledBeforeParse,
     List<MarkdownBlockNode> tailBlocks,
     String tailSlice,
     MarkdownOptions opts, {
@@ -2356,94 +2731,241 @@ final class StreamingMarkdownController {
     required Phase1Result phase1,
     required Phase2Result phase2,
   }) {
-    int newlySettled = 0;
-    final int baseOff = _settledOffset;
-    final int tailLen = tailSlice.length;
-    final Int32List use = _blockParser.lastBlockUse!;
-    final Int32List after = _tbAfter;
-    int nextSettledOffset = baseOff;
-    int nextSettledLine = _settledLine;
-    while (newlySettled + 1 < tailBlocks.length) {
-      final MarkdownBlockNode candidate = tailBlocks[newlySettled];
-      final MarkdownBlockNode nextBlock = tailBlocks[newlySettled + 1];
-      int localEnd = candidate.span.endOffset - baseOff;
-      final int localNextStart = nextBlock.span.startOffset - baseOff;
-      if (candidate is! FrontmatterNode) {
-        if (localEnd <= 0 ||
-            localEnd >= localNextStart ||
-            localEnd >= tailLen ||
-            tailSlice.codeUnitAt(localEnd - 1) != 0x0A ||
-            tailSlice.codeUnitAt(localEnd) != 0x0A) {
-          break;
-        }
-        if ((candidate is ListNode &&
-                (nextBlock is ListNode ||
-                    _lineCanStillBecomeListItem(tailSlice, localNextStart))) ||
-            ((candidate is HtmlBlockNode ||
-                    candidate is DefinitionListNode ||
-                    candidate is DetailsBlockNode ||
-                    candidate is FigureBlockNode ||
-                    candidate is AlignedBlockNode) &&
-                !debugDisableStreamSettleDeferral &&
-                _mustDeferBoundary(candidate, opts))) {
-          break;
-        }
+    final int m = tailBlocks.length;
+    if (m <= 1) {
+      _activeBlocks = tailBlocks;
+      return;
+    }
+    final ReusableNormalizedBlockParser bp = _blockParser;
+    if (parseStartOff == 0 && bp.lastUnclosedFrontmatterChar != 0) {
+      final int nl1 = tailSlice.indexOf('\n');
+      if (nl1 < 0 || tailSlice.indexOf('\n', nl1 + 1) < 0) {
+        _activeBlocks = tailBlocks;
+        return;
       }
-      // A post-pass that opens blocks inside a block charges them after all
-      // lines in a full parse; a settled block's totals could not carry
-      // that. The definition-list settle deferral keeps every block that
-      // holds a definition list from settling.
-      assert(
-        debugDisableStreamSettleDeferral ||
-            !opts.definitionLists ||
-            !_holdsDefinitionList(candidate),
-        'a block holding a definition list settled',
-      );
-      if (candidate is ListNode) {
-        _lastListIndex = _settledBlocks.length;
-        _lastListOffset = nextSettledOffset;
-        _lastListLine = nextSettledLine;
-        _lastListHeadingCount = _settledHeadingTexts.length;
-      }
-      _settledBlocks.add(candidate);
-      _storeTotals(newlySettled, use, after);
-      if (tailHadHeading) {
-        _recordSettledBlockHeadings(candidate, opts);
-      }
-      newlySettled++;
-      int newLine = candidate.span.endLine + 1;
-      final int nlLimit = localNextStart < tailLen ? localNextStart : tailLen;
-      while (localEnd < nlLimit && tailSlice.codeUnitAt(localEnd) == 0x0A) {
-        localEnd++;
-        newLine++;
-      }
-      nextSettledOffset = baseOff + localEnd;
-      nextSettledLine = newLine;
     }
 
-    if (newlySettled > 0) {
+    final int pairCount = m - 1;
+    if (_cutFlags.length < pairCount) {
+      int cap = _cutFlags.length;
+      while (cap < pairCount) {
+        cap *= 2;
+      }
+      _cutFlags = Uint8List(cap);
+      _cutCoords = Int32List(cap * 2);
+    }
+
+    final int tailLen = tailSlice.length;
+    int bestCount = 0;
+    int bestOffset = 0;
+    int bestLine = 1;
+    bool bestAfterBlank = false;
+
+    for (int i = 0; i < pairCount; i++) {
+      _cutFlags[i] = 0;
+      final MarkdownBlockNode candidate = tailBlocks[i];
+      final MarkdownBlockNode nextBlock = tailBlocks[i + 1];
+
+      if (!debugDisableStreamSettleDeferral &&
+          _mustDeferBoundary(candidate, opts)) {
+        break;
+      }
+      if (bp.hasUnboundedMathHazardBefore(candidate.span.endOffset)) {
+        break;
+      }
+
+      final int localEnd = candidate.span.endOffset - parseStartOff;
+      final int localNextStart = nextBlock.span.startOffset - parseStartOff;
+      if (candidate is! FrontmatterNode &&
+          (localEnd <= 0 ||
+              localEnd > localNextStart ||
+              localEnd > tailLen ||
+              tailSlice.codeUnitAt(localEnd - 1) != 0x0A)) {
+        break;
+      }
+
+      int h = localNextStart;
+      while (h > localEnd && tailSlice.codeUnitAt(h - 1) != 0x0A) {
+        h--;
+      }
+
+      bool valid = false;
+      int cutOffset = 0;
+      int cutLine = 1;
+      bool cutAfterBlank = false;
+      bool cutReopenable = false;
+
+      if (localEnd < h) {
+        bool allBlankWs = true;
+        int blankLines = 0;
+        for (int p = localEnd; p < h; p++) {
+          final int cu = tailSlice.codeUnitAt(p);
+          if (cu == 0x0A) {
+            blankLines++;
+          } else if (cu != 0x20 && cu != 0x09) {
+            allBlankWs = false;
+            break;
+          }
+        }
+        if (allBlankWs &&
+            blankLines > 0 &&
+            !(candidate is ListNode &&
+                (nextBlock is ListNode ||
+                    _lineCanStillBecomeListItem(tailSlice, h)))) {
+          cutOffset = parseStartOff + h;
+          if (!bp.hasMathHazardAt(cutOffset)) {
+            valid = true;
+            cutLine = candidate.span.endLine + 1 + blankLines;
+            cutAfterBlank = true;
+            cutReopenable =
+                candidate is ListNode ||
+                (candidate is CodeBlockNode && !candidate.isFenced);
+          }
+        }
+      } else if (localEnd == h) {
+        final bool selfClosed =
+            candidate is FrontmatterNode ||
+            candidate is HeadingNode ||
+            candidate is ThematicBreakNode ||
+            (candidate is CodeBlockNode && candidate.isFenced) ||
+            candidate is MathBlockNode;
+        bool canSettleCutB = selfClosed;
+        if (!selfClosed) {
+          final bool openEndedNonHtml =
+              candidate is ParagraphNode ||
+              candidate is TableNode ||
+              candidate is BlockQuoteNode ||
+              candidate is AlertNode ||
+              candidate is ListNode ||
+              (candidate is CodeBlockNode && !candidate.isFenced);
+          if (openEndedNonHtml) {
+            final int firstNl = tailSlice.indexOf('\n', h);
+            if (firstNl >= 0) {
+              if (nextBlock is TableNode) {
+                canSettleCutB = tailSlice.indexOf('\n', firstNl + 1) >= 0;
+              } else if (nextBlock is MathBlockNode) {
+                final int nextEnd = nextBlock.span.endOffset - parseStartOff;
+                canSettleCutB =
+                    nextEnd > h &&
+                    nextEnd <= tailLen &&
+                    tailSlice.codeUnitAt(nextEnd - 1) == 0x0A;
+              } else {
+                canSettleCutB = true;
+              }
+            }
+          }
+        }
+        if (canSettleCutB) {
+          cutOffset = parseStartOff + localEnd;
+          if (!bp.hasMathHazardAt(cutOffset)) {
+            valid = true;
+            cutLine = candidate.span.endLine + 1;
+            cutAfterBlank = candidate is FrontmatterNode;
+            cutReopenable = !selfClosed;
+          }
+        }
+      }
+
+      if (valid) {
+        _cutFlags[i] =
+            _cutFlagValid |
+            (cutAfterBlank ? _cutFlagAfterBlank : 0) |
+            (cutReopenable ? _cutFlagReopenable : 0);
+        _cutCoords[2 * i] = cutOffset;
+        _cutCoords[2 * i + 1] = cutLine;
+        bestCount = i + 1;
+        bestOffset = cutOffset;
+        bestLine = cutLine;
+        bestAfterBlank = cutAfterBlank;
+      }
+    }
+
+    if (bestCount > 0) {
+      final Int32List use = bp.lastBlockUse!;
+      final Int32List after = _tbAfter;
+      int runningOffset = _settledBlocksOffset;
+      int runningLine = _settledBlocksLine;
+      bool runningAfterBlank = _settledBlocksAfterBlank;
+
+      for (int j = 0; j < bestCount; j++) {
+        MarkdownBlockNode block = tailBlocks[j];
+        final int flags = _cutFlags[j];
+        final bool validCut = (flags & _cutFlagValid) != 0;
+        final bool cutReopenable = (flags & _cutFlagReopenable) != 0;
+        final bool reopenableAtEnd;
+        final int headingsBefore;
+
+        if (j == 0 && _openListItems.isNotEmpty) {
+          final ListNode tailList = block as ListNode;
+          headingsBefore = _openListHeadingsBefore;
+          block = _materializeMergedOpenList(tailList);
+          if (tailHadHeading) {
+            _recordSettledBlockHeadings(tailList, opts);
+          }
+          reopenableAtEnd = true;
+          _clearOpenList(restoreHeadings: false);
+        } else {
+          headingsBefore = _settledHeadingTexts.length;
+          if (tailHadHeading) {
+            _recordSettledBlockHeadings(block, opts);
+          }
+          reopenableAtEnd = !validCut || cutReopenable;
+        }
+
+        // A post-pass that opens blocks inside a block charges them after all
+        // lines in a full parse; a settled block's totals could not carry
+        // that. The definition-list settle deferral keeps every block that
+        // holds a definition list from settling.
+        assert(
+          debugDisableStreamSettleDeferral ||
+              !opts.definitionLists ||
+              !_holdsDefinitionList(block),
+          'a block holding a definition list settled',
+        );
+
+        _settledBlocks.add(block);
+        _storeSettledMeta(
+          blocksOpened: use[2 * j],
+          ownTopSlots: use[2 * j + 1],
+          tokens: after[2 * j],
+          bytes: after[2 * j + 1],
+          offsetBefore: runningOffset,
+          lineBefore: runningLine,
+          headingsBefore: headingsBefore,
+          afterBlankBefore: runningAfterBlank,
+          reopenableAtEnd: reopenableAtEnd,
+        );
+
+        if (validCut) {
+          runningOffset = _cutCoords[2 * j];
+          runningLine = _cutCoords[2 * j + 1];
+          runningAfterBlank = (flags & _cutFlagAfterBlank) != 0;
+        }
+      }
+
       if (_tbValid) {
         _tbSettle(
-          tailSlice,
-          baseOff,
+          parseStartOff,
           tailBlocks,
-          newlySettled,
-          _settledBlocks.length - newlySettled,
+          bestCount,
+          bestOffset,
+          settledBeforeParse,
           phase1,
           phase2,
         );
       }
-      final int consumed = nextSettledOffset - baseOff;
+      final int consumed = bestOffset - parseStartOff;
       _advanceSettledTailState(
-        consumed > 0 && consumed <= tailLen
-            ? tailSlice.substring(consumed)
-            : _tail,
-        nextSettledOffset,
-        nextSettledLine,
+        consumed >= tailLen
+            ? ''
+            : (consumed > 0 ? tailSlice.substring(consumed) : tailSlice),
+        bestOffset,
+        bestLine,
+        nextAfterBlank: bestAfterBlank,
       );
-      _activeBlocks = tailBlocks.length - newlySettled == 1
-          ? freezeFreshList(<MarkdownBlockNode>[tailBlocks[newlySettled]])
-          : freezeFreshList(tailBlocks.sublist(newlySettled));
+      _activeBlocks = m - bestCount == 1
+          ? freezeFreshList(<MarkdownBlockNode>[tailBlocks[bestCount]])
+          : freezeFreshList(tailBlocks.sublist(bestCount));
     } else {
       _activeBlocks = tailBlocks;
     }
@@ -2604,8 +3126,10 @@ final class StreamingMarkdownController {
       _settledSnapshotDirty = false;
       _safeSettledCount = 0;
       _activeBlocks = doc.blocks;
-      _settledOffset = 0;
-      _settledLine = 1;
+      _settledBlocksOffset = 0;
+      _settledBlocksLine = 1;
+      _settledBlocksAfterBlank = true;
+      _clearOpenList(restoreHeadings: false);
       _frontmatter = doc.frontmatter;
       _settledHeadingTexts = _newSettledHeadingTexts();
       _fastTailKind = _fastNone;

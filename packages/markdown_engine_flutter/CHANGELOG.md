@@ -7,6 +7,7 @@
 ### Changed
 
 - **Streaming View Resets Its Settled Canvas Check on Every Discard (`MarkdownView.streaming`)**: `MarkdownView.streaming` resets its settled-block canvas check on every notification whose settled prefix is 0 or shrinks, before any shortcut for empty or one-block documents. Together with the engine's count of 0 on every discard, a document whose settled blocks were discarded, including blocks that the same call parsed again, is never drawn on the canvas with a block it does not support.
+- **Incremental Open-List Layout & Single-List Canvas Streaming (`MarkdownView.streaming`)**: `MarkdownView.streaming` renders multi-item single-list streams on `RenderMarkdownStreamingCanvas`, checks canvas eligibility only across unverified trailing list items both during active streaming and on settle transitions, and shares frozen prefix item layouts and painters in `O(1)` amortized work per chunk with binary-searched viewport painting.
 
 ### Fixed
 

@@ -684,6 +684,29 @@ final class ReusableNormalizedBlockParser {
   /// top-level slots that block used (see [parse]).
   Int32List? get lastBlockUse => _engine?.blockUse;
 
+  /// With `reportBlockUse`, the smallest item index in the trailing top-level
+  /// [RawList] that has internal blank lines or a blank line before the next
+  /// item, or `-1` when that list is tight (or the result does not end with a
+  /// root-level list).
+  int get trailingListFirstLooseIndex =>
+      _engine?.trailingListFirstLooseIndex ?? -1;
+
+  /// With `reportBlockUse`, cumulative document blocks opened after each item
+  /// of the trailing top-level [RawList], when that list has at least two
+  /// items.
+  Int32List? get trailingListItemBlocksAfter =>
+      _engine?.trailingListItemBlocksAfter;
+
+  /// With `reportBlockUse`, whether [cutOffset] falls strictly inside a failed
+  /// multi-line math opener lookahead interval `(mathStart, abortEnd)`.
+  bool hasMathHazardAt(int cutOffset) =>
+      _engine?.hasMathHazardAt(cutOffset) ?? false;
+
+  /// With `reportBlockUse`, whether the last parse recorded an unbounded failed
+  /// multi-line math opener lookahead starting strictly before [offset].
+  bool hasUnboundedMathHazardBefore(int offset) =>
+      _engine?.hasUnboundedMathHazardBefore(offset) ?? false;
+
   /// Parses already-normalized [normalizedSource] reusing scratch buffers.
   ///
   /// With [streamRecording], a parse from the document start records
@@ -711,6 +734,7 @@ final class ReusableNormalizedBlockParser {
     String normalizedSource, {
     int baseOffset = 0,
     int baseLine = 1,
+    bool afterBlank = true,
     String idPrefix = '',
     int recordAfter = -1,
     int blocksBefore = 0,
@@ -771,6 +795,10 @@ final class ReusableNormalizedBlockParser {
     engine._blockCountStart = engine._blockCount;
     engine.topSlotsBefore = topSlotsBefore;
     engine.reportBlockUse = reportBlockUse;
+    if (reportBlockUse) {
+      engine._mathHazardCount = 0;
+      engine.trailingListFirstLooseIndex = -1;
+    }
     if (streamRecording) {
       engine.topCloseLog ??= Int32List(128);
       engine.topCloseCount = 0;
@@ -782,10 +810,11 @@ final class ReusableNormalizedBlockParser {
             bodyStartOffset == 0 ||
             normalizedSource.codeUnitAt(bodyStartOffset - 1) == 0x0A;
       } else {
-        // A streaming tail starts after a blank line. The parse that settled
-        // the blocks before it decided every line up to [recordAfter].
-        engine._afterBlankLine = true;
-        engine._recordedIdleInBlankRun = true;
+        // A streaming tail starts with [afterBlank] from the cut before it.
+        // The parse that settled the blocks before it decided every line up to
+        // [recordAfter].
+        engine._afterBlankLine = afterBlank;
+        engine._recordedIdleInBlankRun = afterBlank;
         engine._lastRecordedOffset = recordAfter;
       }
     }
@@ -1704,6 +1733,19 @@ final class _BlockEngine {
   Int32List? _defListUse;
   int _defListUseCount = 0;
 
+  /// Disjoint sorted open intervals `(mathStart, abortEnd)` of failed
+  /// multi-line math opener lookaheads, filled when [reportBlockUse].
+  Int32List? _mathHazards;
+  int _mathHazardCount = 0;
+
+  /// Smallest loose item index in a trailing top-level [_ListOpenBlock], or
+  /// `-1` when tight, filled when [reportBlockUse].
+  int trailingListFirstLooseIndex = -1;
+
+  /// Cumulative blocks opened after each item of a trailing top-level
+  /// [_ListOpenBlock] with `>= 2` items, filled when [reportBlockUse].
+  Int32List? trailingListItemBlocksAfter;
+
   /// Top-level blocks opened so far.
   int get rootChildCount => _root.children.length;
 
@@ -2438,6 +2480,7 @@ final class _BlockEngine {
     final List<RawBlock> transformed = _postProcessBlocks(topBlocks);
     if (entryRoots != null) {
       _fillBlockUse(topBlocks, entryRoots, transformed);
+      _fillTrailingListMeta(rootChildren, transformed);
     }
     ResumableBoundaryTable? resumableBoundaries;
     Int32List? boundaryRecords;
@@ -2599,6 +2642,156 @@ final class _BlockEngine {
     defs[2 * n] = startOffset;
     defs[2 * n + 1] = _blockCount;
     _defListUseCount = n + 1;
+  }
+
+  /// Records overlapping-coalesced failed multi-line math lookahead intervals
+  /// `(mathStart, abortEnd)` for streaming settle-cut hazard queries.
+  @pragma('vm:never-inline')
+  void _recordMathHazard(int mathStart, int abortEnd) {
+    Int32List buf = _mathHazards ??= Int32List(32);
+    final int n = _mathHazardCount;
+    if (n > 0) {
+      final int prevEndIdx = 2 * (n - 1) + 1;
+      final int prevEnd = buf[prevEndIdx];
+      if (mathStart < prevEnd) {
+        if (abortEnd > prevEnd) {
+          buf[prevEndIdx] = abortEnd;
+        }
+        return;
+      }
+    }
+    if (2 * n + 1 >= buf.length) {
+      final Int32List grown = Int32List(buf.length * 2);
+      grown.setRange(0, 2 * n, buf);
+      buf = _mathHazards = grown;
+    }
+    buf[2 * n] = mathStart;
+    buf[2 * n + 1] = abortEnd;
+    _mathHazardCount = n + 1;
+  }
+
+  /// Whether [cutOffset] lies strictly inside any recorded math hazard interval
+  /// `(mathStart, abortEnd)`.
+  bool hasMathHazardAt(int cutOffset) {
+    final int n = _mathHazardCount;
+    if (n == 0) {
+      return false;
+    }
+    final Int32List buf = _mathHazards!;
+    int lo = 0;
+    int hi = n - 1;
+    while (lo <= hi) {
+      final int mid = (lo + hi) >> 1;
+      final int s = buf[2 * mid];
+      final int e = buf[2 * mid + 1];
+      if (cutOffset <= s) {
+        hi = mid - 1;
+      } else if (cutOffset >= e) {
+        lo = mid + 1;
+      } else {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Whether an unbounded (`abortEnd == 0x7FFFFFFF`) math hazard started
+  /// strictly before [offset].
+  bool hasUnboundedMathHazardBefore(int offset) {
+    final int n = _mathHazardCount;
+    if (n == 0) {
+      return false;
+    }
+    final Int32List buf = _mathHazards!;
+    final int last = 2 * (n - 1);
+    return buf[last + 1] == 0x7FFFFFFF && offset > buf[last];
+  }
+
+  /// Fills [trailingListFirstLooseIndex] and [trailingListItemBlocksAfter] when
+  /// [transformed] ends with the last root child as a [RawList].
+  @pragma('vm:never-inline')
+  void _fillTrailingListMeta(
+    List<_OpenBlock> rootChildren,
+    List<RawBlock> transformed,
+  ) {
+    if (transformed.isEmpty ||
+        transformed.last is! RawList ||
+        rootChildren.isEmpty ||
+        rootChildren.last is! _ListOpenBlock ||
+        transformed.last.blockId != rootChildren.last.blockId) {
+      trailingListFirstLooseIndex = -1;
+      return;
+    }
+    final _ListOpenBlock lastList = rootChildren.last as _ListOpenBlock;
+    final List<_ListItemOpenBlock> items = lastList.items;
+    final int m = items.length;
+    if (lastList.tight) {
+      trailingListFirstLooseIndex = -1;
+    } else {
+      int looseAt = -1;
+      for (int i = 0; i < m; i++) {
+        final _ListItemOpenBlock item = items[i];
+        if (item.hasBlankBetweenChildren) {
+          looseAt = i;
+          break;
+        }
+        if (i + 1 < m) {
+          final _ListItemOpenBlock nextItem = items[i + 1];
+          if (item.endsWithBlank ||
+              (item.children.isNotEmpty &&
+                  item.children[item.children.length - 1].endsWithBlank) ||
+              (item.children.isEmpty &&
+                  item.startLine + 1 < nextItem.startLine)) {
+            looseAt = i;
+            break;
+          }
+        }
+      }
+      trailingListFirstLooseIndex = looseAt;
+    }
+    if (m >= 2) {
+      Int32List? blocksAfter = trailingListItemBlocksAfter;
+      if (blocksAfter == null || blocksAfter.length < m) {
+        blocksAfter = trailingListItemBlocksAfter = Int32List(m + 16);
+      }
+      int sumOpened = 0;
+      for (int i = 0; i < m; i++) {
+        final int itemOpened = _countOpenedBlocksIn(items[i]);
+        sumOpened += itemOpened;
+        blocksAfter[i] = sumOpened;
+      }
+      final int basePlusShell = _blockCount - sumOpened;
+      for (int i = 0; i < m; i++) {
+        blocksAfter[i] += basePlusShell;
+      }
+      assert(blocksAfter[m - 1] == _blockCount);
+    }
+  }
+
+  static int _countOpenedBlocksIn(_OpenBlock node) {
+    int total = node is _HeadingOpenBlock && node.isSetext ? 2 : 1;
+    if (node is _ListItemOpenBlock) {
+      final List<_OpenBlock> ch = node.children;
+      for (int i = 0; i < ch.length; i++) {
+        total += _countOpenedBlocksIn(ch[i]);
+      }
+    } else if (node is _ListOpenBlock) {
+      final List<_ListItemOpenBlock> it = node.items;
+      for (int i = 0; i < it.length; i++) {
+        total += _countOpenedBlocksIn(it[i]);
+      }
+    } else if (node is _BlockQuoteOpenBlock) {
+      final List<_OpenBlock> ch = node.children;
+      for (int i = 0; i < ch.length; i++) {
+        total += _countOpenedBlocksIn(ch[i]);
+      }
+    } else if (node is _FootnoteDefOpenBlock) {
+      final List<_OpenBlock> ch = node.children;
+      for (int i = 0; i < ch.length; i++) {
+        total += _countOpenedBlocksIn(ch[i]);
+      }
+    }
+    return total;
   }
 
   /// Credits the boundary records before [limit] with the blocks the
@@ -5719,6 +5912,10 @@ final class _BlockEngine {
     int inFenceChar = 0;
     int inFenceLen = 0;
 
+    final int srcLen = source.length;
+    final int baseOff = baseOffset;
+    Int32List activeRanges = lineRanges;
+
     void recordFailure(int limitLine) {
       if (isBracket) {
         _failedBracketSearchContainer = currentContainer;
@@ -5727,11 +5924,18 @@ final class _BlockEngine {
         _failedDollarSearchContainer = currentContainer;
         _failedDollarSearchLimit = limitLine;
       }
+      if (reportBlockUse) {
+        final int mathStart = baseOff + lineRanges[2 * fromLineIndex];
+        final int endIdx = 2 * limitLine + 1;
+        final bool atEnd =
+            limitLine >= lineCount || activeRanges[endIdx] >= srcLen;
+        final int abortEnd = atEnd
+            ? 0x7FFFFFFF
+            : baseOff + activeRanges[endIdx] + 1;
+        _recordMathHazard(mathStart, abortEnd);
+      }
     }
 
-    final int srcLen = source.length;
-    final int baseOff = baseOffset;
-    Int32List activeRanges = lineRanges;
     for (int j = fromLineIndex + 1; j >= 0; j++) {
       if (j >= lineCount) {
         if (!_lazyScanningActive) {

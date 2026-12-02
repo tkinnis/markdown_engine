@@ -92,6 +92,47 @@ final class MarkdownStreamingCanvasPayload {
   );
 }
 
+/// List items laid out from scratch in `_layoutList` (excluding shared
+/// `prefixItems`) since the last [debugResetStreamingCanvasCounters]. Counted
+/// only while asserts are enabled. Package-internal.
+@visibleForTesting
+int debugCanvasListItemLayouts = 0;
+
+/// [ListItemNode]s visited in [isCanvasSupportedBlock] since the last
+/// [debugResetStreamingCanvasCounters]. Counted only while asserts are
+/// enabled. Package-internal.
+@visibleForTesting
+int debugCanvasSupportItemChecks = 0;
+
+/// List items visited during [RenderMarkdownStreamingCanvas] painting since
+/// the last [debugResetStreamingCanvasCounters]. Counted only while asserts
+/// are enabled. Package-internal.
+@visibleForTesting
+int debugCanvasPaintedListItems = 0;
+
+/// Resets all streaming canvas debug counters to `0`. Package-internal.
+@visibleForTesting
+void debugResetStreamingCanvasCounters() {
+  debugCanvasListItemLayouts = 0;
+  debugCanvasSupportItemChecks = 0;
+  debugCanvasPaintedListItems = 0;
+}
+
+/// Returns the length of the leading prefix of [prev] and [next] whose
+/// [ListItemNode] elements are `identical`, in `O(1)` when
+/// `StreamingMarkdownController` freezes leading list items.
+int sharedListItemPrefix(List<ListItemNode> prev, List<ListItemNode> next) {
+  final int minLen = math.min(prev.length, next.length);
+  if (minLen == 0 || !identical(prev[0], next[0])) {
+    return 0;
+  }
+  int p = minLen - 1;
+  while (p > 0 && !identical(prev[p], next[p])) {
+    p--;
+  }
+  return p + 1;
+}
+
 /// Returns `true` when [delegates] defines no custom block or inline widget
 /// builders that bypass direct canvas painting.
 bool canUseStreamingCanvasDelegates(MarkdownBuilderDelegates delegates) =>
@@ -108,6 +149,7 @@ bool isCanvasSupportedBlock(
   MarkdownBuilderDelegates delegates, {
   bool showFrontmatter = true,
   bool allowHeadings = true,
+  int startItemIndex = 0,
 }) {
   switch (block) {
     case FrontmatterNode():
@@ -131,7 +173,12 @@ bool isCanvasSupportedBlock(
       }
       return true;
     case ListNode():
-      for (int i = 0; i < block.items.length; i++) {
+      final int start = startItemIndex.clamp(0, block.items.length);
+      for (int i = start; i < block.items.length; i++) {
+        assert(() {
+          debugCanvasSupportItemChecks++;
+          return true;
+        }());
         if (!isCanvasSupportedBlock(
           block.items[i],
           delegates,
@@ -319,52 +366,77 @@ final class _CopyButtonTarget {
 }
 
 sealed class _CanvasNodeLayout {
-  const _CanvasNodeLayout({required this.height, required this.textRuns});
+  const _CanvasNodeLayout({
+    required this.height,
+    required this.totalRunCount,
+    required this.totalCharCount,
+  });
 
   final double height;
-  final List<_CanvasTextRun> textRuns;
+  final int totalRunCount;
+  final int totalCharCount;
+
+  List<_CanvasTextRun> get textRuns;
 }
 
 final class _CanvasHeadingLayout extends _CanvasNodeLayout {
-  const _CanvasHeadingLayout({
+  _CanvasHeadingLayout({
     required super.height,
-    required super.textRuns,
+    required this.textRuns,
     required this.painter,
     required this.topPad,
     required this.dividerY,
-  });
+  }) : super(
+         totalRunCount: textRuns.length,
+         totalCharCount: _CanvasTopBlockEntry._sumRunChars(textRuns),
+       );
 
+  @override
+  final List<_CanvasTextRun> textRuns;
   final TextPainter painter;
   final double topPad;
   final double? dividerY;
 }
 
 final class _CanvasParagraphLayout extends _CanvasNodeLayout {
-  const _CanvasParagraphLayout({
+  _CanvasParagraphLayout({
     required super.height,
-    required super.textRuns,
+    required this.textRuns,
     required this.painter,
-  });
+  }) : super(
+         totalRunCount: textRuns.length,
+         totalCharCount: _CanvasTopBlockEntry._sumRunChars(textRuns),
+       );
 
+  @override
+  final List<_CanvasTextRun> textRuns;
   final TextPainter painter;
 }
 
 final class _CanvasThematicBreakLayout extends _CanvasNodeLayout {
   const _CanvasThematicBreakLayout()
-    : super(height: 17.0, textRuns: const <_CanvasTextRun>[]);
+    : super(height: 17.0, totalRunCount: 0, totalCharCount: 0);
+
+  @override
+  List<_CanvasTextRun> get textRuns => const <_CanvasTextRun>[];
 }
 
 final class _CanvasBlockQuoteLayout extends _CanvasNodeLayout {
-  const _CanvasBlockQuoteLayout({
+  _CanvasBlockQuoteLayout({
     required super.height,
-    required super.textRuns,
+    required this.textRuns,
     required this.width,
     required this.childOffsetsY,
     required this.children,
     required this.backgroundColor,
     required this.borderColor,
-  });
+  }) : super(
+         totalRunCount: textRuns.length,
+         totalCharCount: _CanvasTopBlockEntry._sumRunChars(textRuns),
+       );
 
+  @override
+  final List<_CanvasTextRun> textRuns;
   final double width;
   final List<double> childOffsetsY;
   final List<_CanvasNodeLayout> children;
@@ -387,6 +459,8 @@ final class _CanvasListItemLayout {
     required this.contentDx,
     required this.childOffsetsY,
     required this.children,
+    required this.runCount,
+    required this.charCount,
   });
 
   final double offsetY;
@@ -402,22 +476,84 @@ final class _CanvasListItemLayout {
   final double contentDx;
   final List<double> childOffsetsY;
   final List<_CanvasNodeLayout> children;
+  final int runCount;
+  final int charCount;
 }
 
 final class _CanvasListLayout extends _CanvasNodeLayout {
-  const _CanvasListLayout({
+  _CanvasListLayout({
     required super.height,
-    required super.textRuns,
-    required this.items,
+    required this.prefixItems,
+    required this.prefixCount,
+    required this.prefixRunCount,
+    required this.prefixCharCount,
+    required this.tailItems,
+    required super.totalRunCount,
+    required super.totalCharCount,
   });
 
-  final List<_CanvasListItemLayout> items;
+  static final _CanvasListLayout empty = _CanvasListLayout(
+    height: 0.0,
+    prefixItems: const <_CanvasListItemLayout>[],
+    prefixCount: 0,
+    prefixRunCount: 0,
+    prefixCharCount: 0,
+    tailItems: const <_CanvasListItemLayout>[],
+    totalRunCount: 0,
+    totalCharCount: 0,
+  );
+
+  final List<_CanvasListItemLayout> prefixItems;
+  final int prefixCount;
+  final int prefixRunCount;
+  final int prefixCharCount;
+  final List<_CanvasListItemLayout> tailItems;
+  List<_CanvasTextRun>? _cachedTextRuns;
+
+  int get itemCount => prefixCount + tailItems.length;
+
+  @pragma('vm:prefer-inline')
+  _CanvasListItemLayout itemAt(int index) =>
+      index < prefixCount ? prefixItems[index] : tailItems[index - prefixCount];
+
+  @override
+  List<_CanvasTextRun> get textRuns {
+    final List<_CanvasTextRun>? cached = _cachedTextRuns;
+    if (cached != null) {
+      return cached;
+    }
+    final int count = itemCount;
+    if (count == 0) {
+      return _cachedTextRuns = const <_CanvasTextRun>[];
+    }
+    final List<_CanvasTextRun> runs = <_CanvasTextRun>[];
+    for (int i = 0; i < count; i++) {
+      final _CanvasListItemLayout item = itemAt(i);
+      for (int j = 0; j < item.children.length; j++) {
+        final _CanvasNodeLayout cl = item.children[j];
+        final double cy = item.childOffsetsY[j];
+        final List<_CanvasTextRun> childRuns = cl.textRuns;
+        for (int r = 0; r < childRuns.length; r++) {
+          final _CanvasTextRun run = childRuns[r];
+          runs.add(
+            _CanvasTextRun(
+              painter: run.painter,
+              dx: item.contentDx + run.dx,
+              dy: item.offsetY + cy + run.dy,
+              plainText: run.plainText,
+            ),
+          );
+        }
+      }
+    }
+    return _cachedTextRuns = runs;
+  }
 }
 
 final class _CanvasCodeBlockLayout extends _CanvasNodeLayout {
-  const _CanvasCodeBlockLayout({
+  _CanvasCodeBlockLayout({
     required super.height,
-    required super.textRuns,
+    required this.textRuns,
     required this.blockId,
     required this.width,
     required this.headerHeight,
@@ -431,7 +567,13 @@ final class _CanvasCodeBlockLayout extends _CanvasNodeLayout {
     required this.codeText,
     required this.codeTop,
     required this.clipCode,
-  });
+  }) : super(
+         totalRunCount: textRuns.length,
+         totalCharCount: _CanvasTopBlockEntry._sumRunChars(textRuns),
+       );
+
+  @override
+  final List<_CanvasTextRun> textRuns;
 
   final String blockId;
   final double width;
@@ -497,16 +639,21 @@ final class _TableCellCache {
 }
 
 final class _CanvasTableLayout extends _CanvasNodeLayout {
-  const _CanvasTableLayout({
+  _CanvasTableLayout({
     required super.height,
-    required super.textRuns,
+    required this.textRuns,
     required this.totalWidth,
     required this.maxAvailableWidth,
     required this.colWidths,
     required this.rows,
     required this.cellCaches,
-  });
+  }) : super(
+         totalRunCount: textRuns.length,
+         totalCharCount: _CanvasTopBlockEntry._sumRunChars(textRuns),
+       );
 
+  @override
+  final List<_CanvasTextRun> textRuns;
   final double totalWidth;
   final double maxAvailableWidth;
   final List<double> colWidths;
@@ -521,8 +668,8 @@ final class _CanvasTopBlockEntry {
     required this.layout,
     required this.cumulativeEndChars,
     required this.slotIndex,
-  }) : runCount = layout.textRuns.length,
-       charCount = _sumRunChars(layout.textRuns);
+  }) : runCount = layout.totalRunCount,
+       charCount = layout.totalCharCount;
 
   static int _sumRunChars(List<_CanvasTextRun> runs) {
     int total = 0;
@@ -632,6 +779,21 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
   int _verifiedLastVisibleRawIdx = -1;
   bool _verifiedShowFrontmatter = false;
 
+  /// Internal selectable handle exposed for package widget tests.
+  @visibleForTesting
+  Selectable? get debugSelectable => _selectable;
+
+  /// Internal total selectable length exposed for package widget tests.
+  @visibleForTesting
+  int get debugTotalSelectableLength => _totalSelectableLength;
+
+  /// Internal copy-button rects exposed for package widget tests.
+  @visibleForTesting
+  List<Rect> get debugCopyTargetRects {
+    _ensureCopyTargets();
+    return <Rect>[for (final _CopyButtonTarget t in _copyTargets) t.rect];
+  }
+
   static EdgeInsets _resolvePadding(
     EdgeInsetsGeometry padding,
     TextDirection direction,
@@ -653,8 +815,9 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
           _collectLiveNodePainters(layout.children[i], out);
         }
       case _CanvasListLayout():
-        for (int i = 0; i < layout.items.length; i++) {
-          final List<_CanvasNodeLayout> children = layout.items[i].children;
+        final int count = layout.itemCount;
+        for (int i = 0; i < count; i++) {
+          final List<_CanvasNodeLayout> children = layout.itemAt(i).children;
           for (int j = 0; j < children.length; j++) {
             _collectLiveNodePainters(children[j], out);
           }
@@ -691,8 +854,9 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
           _disposeNodeLayout(layout.children[i], keep: keep);
         }
       case _CanvasListLayout():
-        for (int i = 0; i < layout.items.length; i++) {
-          final List<_CanvasNodeLayout> children = layout.items[i].children;
+        final int count = layout.itemCount;
+        for (int i = 0; i < count; i++) {
+          final List<_CanvasNodeLayout> children = layout.itemAt(i).children;
           for (int j = 0; j < children.length; j++) {
             _disposeNodeLayout(children[j], keep: keep);
           }
@@ -711,6 +875,35 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
             }
           }
         }
+    }
+  }
+
+  static void _disposeSupersededListTail(
+    _CanvasListLayout oldLayout,
+    _CanvasListLayout nextLayout,
+  ) {
+    if (oldLayout.tailItems.isEmpty) {
+      return;
+    }
+    final Set<TextPainter> liveTailPainters = Set<TextPainter>.identity();
+    for (int g = oldLayout.prefixCount; g < nextLayout.prefixCount; g++) {
+      final List<_CanvasNodeLayout> children =
+          nextLayout.prefixItems[g].children;
+      for (int j = 0; j < children.length; j++) {
+        _collectLiveNodePainters(children[j], liveTailPainters);
+      }
+    }
+    for (int t = 0; t < nextLayout.tailItems.length; t++) {
+      final List<_CanvasNodeLayout> children = nextLayout.tailItems[t].children;
+      for (int j = 0; j < children.length; j++) {
+        _collectLiveNodePainters(children[j], liveTailPainters);
+      }
+    }
+    for (int t = 0; t < oldLayout.tailItems.length; t++) {
+      final List<_CanvasNodeLayout> children = oldLayout.tailItems[t].children;
+      for (int j = 0; j < children.length; j++) {
+        _disposeNodeLayout(children[j], keep: liveTailPainters);
+      }
     }
   }
 
@@ -1053,10 +1246,8 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         if (y < dirtyMinTop) {
           dirtyMinTop = y;
         }
-        final int runCount = layout.textRuns.length;
-        final int charCount = _CanvasTopBlockEntry._sumRunChars(
-          layout.textRuns,
-        );
+        final int runCount = layout.totalRunCount;
+        final int charCount = layout.totalCharCount;
         totalLen = _CanvasTopBlockEntry.nextCumulativeChars(
           totalLen,
           runCount,
@@ -1065,19 +1256,30 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         if (oldSlot != null) {
           if (!identical(layout, oldSlot.layout)) {
             final _CanvasNodeLayout oldLayout = oldSlot.layout;
-            final bool reusedLeafPainter =
-                identical(prev, oldSlot) &&
-                ((oldLayout is _CanvasParagraphLayout &&
-                        layout is _CanvasParagraphLayout &&
-                        identical(oldLayout.painter, layout.painter)) ||
-                    (oldLayout is _CanvasHeadingLayout &&
-                        layout is _CanvasHeadingLayout &&
-                        identical(oldLayout.painter, layout.painter)) ||
-                    (oldLayout is _CanvasCodeBlockLayout &&
-                        layout is _CanvasCodeBlockLayout &&
-                        identical(oldLayout.codePainter, layout.codePainter)));
-            if (!reusedLeafPainter) {
-              (supersededLayouts ??= <_CanvasNodeLayout>[]).add(oldLayout);
+            if (identical(prev, oldSlot) &&
+                oldLayout is _CanvasListLayout &&
+                layout is _CanvasListLayout &&
+                identical(oldLayout.prefixItems, layout.prefixItems) &&
+                layout.prefixCount >= oldLayout.prefixCount) {
+              _disposeSupersededListTail(oldLayout, layout);
+            } else {
+              final bool reusedLeafPainter =
+                  identical(prev, oldSlot) &&
+                  ((oldLayout is _CanvasParagraphLayout &&
+                          layout is _CanvasParagraphLayout &&
+                          identical(oldLayout.painter, layout.painter)) ||
+                      (oldLayout is _CanvasHeadingLayout &&
+                          layout is _CanvasHeadingLayout &&
+                          identical(oldLayout.painter, layout.painter)) ||
+                      (oldLayout is _CanvasCodeBlockLayout &&
+                          layout is _CanvasCodeBlockLayout &&
+                          identical(
+                            oldLayout.codePainter,
+                            layout.codePainter,
+                          )));
+              if (!reusedLeafPainter) {
+                (supersededLayouts ??= <_CanvasNodeLayout>[]).add(oldLayout);
+              }
             }
           }
           oldSlot
@@ -1291,8 +1493,9 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       return;
     }
     if (layout is _CanvasListLayout) {
-      for (int i = 0; i < layout.items.length; i++) {
-        final _CanvasListItemLayout item = layout.items[i];
+      final int count = layout.itemCount;
+      for (int i = 0; i < count; i++) {
+        final _CanvasListItemLayout item = layout.itemAt(i);
         for (int j = 0; j < item.children.length; j++) {
           _collectCopyTargetsRecursive(
             item.children[j],
@@ -1510,7 +1713,14 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
           if (top + entry.layout.height < clipTop) {
             continue;
           }
-          _paintLayout(picCanvas, entry.layout, Offset(pad.left, top), styles);
+          _paintLayout(
+            picCanvas,
+            entry.layout,
+            Offset(pad.left, top),
+            styles,
+            clipTop,
+            clipBottom,
+          );
         }
         final ui.Picture pic = recorder.endRecording();
         _viewportPic?.dispose();
@@ -1525,6 +1735,8 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       }
     }
 
+    final double directClipTop = offset.dy + clipTop;
+    final double directClipBottom = offset.dy + clipBottom;
     for (int i = 0; i < _entries.length; i++) {
       final _CanvasTopBlockEntry entry = _entries[i];
       final double top = entry.top;
@@ -1540,6 +1752,8 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         entry.layout,
         Offset(leftX, offset.dy + top),
         styles,
+        directClipTop,
+        directClipBottom,
       );
     }
 
@@ -1597,6 +1811,8 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
     _CanvasNodeLayout layout,
     Offset topLeft,
     _ResolvedCanvasStyles styles,
+    double canvasClipTop,
+    double canvasClipBottom,
   ) {
     switch (layout) {
       case _CanvasHeadingLayout():
@@ -1638,11 +1854,42 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
             layout.children[i],
             Offset(topLeft.dx + 18.0, topLeft.dy + layout.childOffsetsY[i]),
             styles,
+            canvasClipTop,
+            canvasClipBottom,
           );
         }
       case _CanvasListLayout():
-        for (int i = 0; i < layout.items.length; i++) {
-          final _CanvasListItemLayout item = layout.items[i];
+        final int count = layout.itemCount;
+        if (count == 0) {
+          break;
+        }
+        final double localClipTop = canvasClipTop - topLeft.dy;
+        final double localClipBottom = canvasClipBottom - topLeft.dy;
+        if (localClipBottom < 0.0 || localClipTop > layout.height) {
+          break;
+        }
+        int lo = 0;
+        int hi = count;
+        if (localClipTop > 0.0) {
+          while (lo < hi) {
+            final int mid = (lo + hi) >> 1;
+            final _CanvasListItemLayout midItem = layout.itemAt(mid);
+            if (midItem.offsetY + midItem.height < localClipTop) {
+              lo = mid + 1;
+            } else {
+              hi = mid;
+            }
+          }
+        }
+        for (int i = lo; i < count; i++) {
+          final _CanvasListItemLayout item = layout.itemAt(i);
+          if (item.offsetY > localClipBottom) {
+            break;
+          }
+          assert(() {
+            debugCanvasPaintedListItems++;
+            return true;
+          }());
           final double itemY = topLeft.dy + item.offsetY;
           if (item.isTaskItem) {
             final double bx = topLeft.dx + item.markerDx;
@@ -1699,6 +1946,8 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
                 itemY + item.childOffsetsY[j],
               ),
               styles,
+              canvasClipTop,
+              canvasClipBottom,
             );
           }
         }
@@ -1951,7 +2200,8 @@ bool _sameCanvasBlock(MarkdownBlockNode a, MarkdownBlockNode b) {
           a.items.length != other.items.length) {
         return false;
       }
-      for (int i = 0; i < a.items.length; i++) {
+      final int start = sharedListItemPrefix(a.items, other.items);
+      for (int i = start; i < a.items.length; i++) {
         if (!_sameCanvasBlock(a.items[i], other.items[i])) {
           return false;
         }
@@ -2515,11 +2765,7 @@ final class _ResolvedCanvasStyles {
   }) {
     final List<ListItemNode> items = node.items;
     if (items.isEmpty) {
-      return const _CanvasListLayout(
-        height: 0.0,
-        textRuns: <_CanvasTextRun>[],
-        items: <_CanvasListItemLayout>[],
-      );
+      return _CanvasListLayout.empty;
     }
 
     final bool canReuseItems =
@@ -2536,11 +2782,55 @@ final class _ResolvedCanvasStyles {
     final double bulletCenterY = lineHeightPx * 0.5;
     final int? sharedBulletDepth = node.ordered ? null : listDepth % 3;
 
-    final List<_CanvasListItemLayout> itemLayouts = <_CanvasListItemLayout>[];
-    final List<_CanvasTextRun> allRuns = <_CanvasTextRun>[];
+    final int shared = canReuseItems
+        ? sharedListItemPrefix(previousNode.items, items)
+        : 0;
+
+    final List<_CanvasListItemLayout> nextPrefix;
+    int prefixRuns = 0;
+    int prefixChars = 0;
     double y = 0.0;
 
-    for (int i = 0; i < items.length; i++) {
+    if (shared > 0 && previousLayout != null) {
+      if (shared >= previousLayout.prefixCount &&
+          previousLayout.prefixCount == previousLayout.prefixItems.length) {
+        nextPrefix = previousLayout.prefixItems;
+        prefixRuns = previousLayout.prefixRunCount;
+        prefixChars = previousLayout.prefixCharCount;
+        for (int g = previousLayout.prefixCount; g < shared; g++) {
+          final _CanvasListItemLayout grad = previousLayout.itemAt(g);
+          nextPrefix.add(grad);
+          if (grad.runCount > 0) {
+            prefixChars = prefixRuns > 0
+                ? prefixChars + 1 + grad.charCount
+                : grad.charCount;
+            prefixRuns += grad.runCount;
+          }
+        }
+      } else {
+        nextPrefix = <_CanvasListItemLayout>[];
+        for (int g = 0; g < shared; g++) {
+          final _CanvasListItemLayout grad = previousLayout.itemAt(g);
+          nextPrefix.add(grad);
+          if (grad.runCount > 0) {
+            prefixChars = prefixRuns > 0
+                ? prefixChars + 1 + grad.charCount
+                : grad.charCount;
+            prefixRuns += grad.runCount;
+          }
+        }
+      }
+      final _CanvasListItemLayout lastPrefix = nextPrefix[shared - 1];
+      y = lastPrefix.offsetY + lastPrefix.height;
+    } else {
+      nextPrefix = <_CanvasListItemLayout>[];
+    }
+
+    final List<_CanvasListItemLayout> tailItems = <_CanvasListItemLayout>[];
+    int tailRuns = 0;
+    int tailChars = 0;
+
+    for (int i = shared; i < items.length; i++) {
       if (i > 0) {
         y += itemGap;
       }
@@ -2548,49 +2838,46 @@ final class _ResolvedCanvasStyles {
       final bool hasPrevItem =
           canReuseItems &&
           i < previousNode.items.length &&
-          i < previousLayout.items.length;
+          i < previousLayout.itemCount;
       if (hasPrevItem &&
           (identical(previousNode.items[i], item) ||
               (previousNode.items[i].span.length == item.span.length &&
                   _sameCanvasBlock(previousNode.items[i], item)))) {
-        final _CanvasListItemLayout prevItem = previousLayout.items[i];
-        itemLayouts.add(
-          prevItem.offsetY == y
-              ? prevItem
-              : _CanvasListItemLayout(
-                  offsetY: y,
-                  height: prevItem.height,
-                  isTaskItem: prevItem.isTaskItem,
-                  taskChecked: prevItem.taskChecked,
-                  checkboxSize: prevItem.checkboxSize,
-                  checkboxTop: prevItem.checkboxTop,
-                  bulletDepth: prevItem.bulletDepth,
-                  bulletCenterY: prevItem.bulletCenterY,
-                  markerPainter: prevItem.markerPainter,
-                  markerDx: prevItem.markerDx,
-                  contentDx: prevItem.contentDx,
-                  childOffsetsY: prevItem.childOffsetsY,
-                  children: prevItem.children,
-                ),
-        );
-        for (int j = 0; j < prevItem.children.length; j++) {
-          final _CanvasNodeLayout cl = prevItem.children[j];
-          final double cy = prevItem.childOffsetsY[j];
-          for (int r = 0; r < cl.textRuns.length; r++) {
-            final _CanvasTextRun run = cl.textRuns[r];
-            allRuns.add(
-              _CanvasTextRun(
-                painter: run.painter,
-                dx: prevItem.contentDx + run.dx,
-                dy: y + cy + run.dy,
-                plainText: run.plainText,
-              ),
-            );
-          }
+        final _CanvasListItemLayout prevItem = previousLayout.itemAt(i);
+        final _CanvasListItemLayout reused = prevItem.offsetY == y
+            ? prevItem
+            : _CanvasListItemLayout(
+                offsetY: y,
+                height: prevItem.height,
+                isTaskItem: prevItem.isTaskItem,
+                taskChecked: prevItem.taskChecked,
+                checkboxSize: prevItem.checkboxSize,
+                checkboxTop: prevItem.checkboxTop,
+                bulletDepth: prevItem.bulletDepth,
+                bulletCenterY: prevItem.bulletCenterY,
+                markerPainter: prevItem.markerPainter,
+                markerDx: prevItem.markerDx,
+                contentDx: prevItem.contentDx,
+                childOffsetsY: prevItem.childOffsetsY,
+                children: prevItem.children,
+                runCount: prevItem.runCount,
+                charCount: prevItem.charCount,
+              );
+        tailItems.add(reused);
+        if (reused.runCount > 0) {
+          tailChars = tailRuns > 0
+              ? tailChars + 1 + reused.charCount
+              : reused.charCount;
+          tailRuns += reused.runCount;
         }
         y += prevItem.height;
         continue;
       }
+
+      assert(() {
+        debugCanvasListItemLayouts++;
+        return true;
+      }());
 
       final double markerWidth;
       const double markerDx = 0.0;
@@ -2620,9 +2907,11 @@ final class _ResolvedCanvasStyles {
           ? previousNode.items[i]
           : null;
       final _CanvasListItemLayout? prevItemLayout = hasPrevItem
-          ? previousLayout.items[i]
+          ? previousLayout.itemAt(i)
           : null;
       double cy = 0.0;
+      int itemRuns = 0;
+      int itemChars = 0;
 
       for (int j = 0; j < item.children.length; j++) {
         if (j > 0) {
@@ -2647,16 +2936,11 @@ final class _ResolvedCanvasStyles {
         );
         childOffsetsY.add(cy);
         childLayouts.add(cl);
-        for (int r = 0; r < cl.textRuns.length; r++) {
-          final _CanvasTextRun run = cl.textRuns[r];
-          allRuns.add(
-            _CanvasTextRun(
-              painter: run.painter,
-              dx: contentDx + run.dx,
-              dy: y + cy + run.dy,
-              plainText: run.plainText,
-            ),
-          );
+        if (cl.totalRunCount > 0) {
+          itemChars = itemRuns > 0
+              ? itemChars + 1 + cl.totalCharCount
+              : cl.totalCharCount;
+          itemRuns += cl.totalRunCount;
         }
         cy += cl.height;
       }
@@ -2665,7 +2949,7 @@ final class _ResolvedCanvasStyles {
           ? checkboxTop + 16.0
           : (markerPainter?.height ?? lineHeightPx);
       final double itemHeight = math.max(minMarkerH, cy);
-      itemLayouts.add(
+      tailItems.add(
         _CanvasListItemLayout(
           offsetY: y,
           height: itemHeight,
@@ -2680,12 +2964,31 @@ final class _ResolvedCanvasStyles {
           contentDx: contentDx,
           childOffsetsY: childOffsetsY,
           children: childLayouts,
+          runCount: itemRuns,
+          charCount: itemChars,
         ),
       );
+      if (itemRuns > 0) {
+        tailChars = tailRuns > 0 ? tailChars + 1 + itemChars : itemChars;
+        tailRuns += itemRuns;
+      }
       y += itemHeight;
     }
 
-    return _CanvasListLayout(height: y, textRuns: allRuns, items: itemLayouts);
+    final int totalRuns = prefixRuns + tailRuns;
+    final int totalChars = prefixRuns == 0
+        ? tailChars
+        : (tailRuns == 0 ? prefixChars : prefixChars + 1 + tailChars);
+    return _CanvasListLayout(
+      height: y,
+      prefixItems: nextPrefix,
+      prefixCount: shared,
+      prefixRunCount: prefixRuns,
+      prefixCharCount: prefixChars,
+      tailItems: tailItems,
+      totalRunCount: totalRuns,
+      totalCharCount: totalChars,
+    );
   }
 
   _CanvasCodeBlockLayout _layoutCodeBlock(

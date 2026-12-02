@@ -1,0 +1,540 @@
+import 'dart:math';
+
+import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/streaming.dart';
+import 'package:test/test.dart';
+
+import 'support/streamed_table_oracle.dart';
+
+enum _CallKind {
+  append,
+  postFinishAppend,
+  replaceText,
+  finish,
+  repeatedFinish,
+  reset,
+}
+
+final class _RecordedFrame {
+  _RecordedFrame({
+    required this.prefixCount,
+    required this.settledSnapshot,
+    required this.frozenListBlockIndex,
+    required this.frozenItemsSnapshot,
+  });
+
+  final int prefixCount;
+  final List<MarkdownBlockNode> settledSnapshot;
+  final int frozenListBlockIndex;
+  final List<ListItemNode> frozenItemsSnapshot;
+}
+
+bool _sameBlockAst(
+  MarkdownBlockNode a,
+  MarkdownBlockNode b,
+  HtmlRenderer htmlRenderer,
+) {
+  if (a.runtimeType != b.runtimeType ||
+      a.span != b.span ||
+      a.contentHash != b.contentHash ||
+      a.toPlainText() != b.toPlainText() ||
+      htmlRenderer.render(<MarkdownBlockNode>[a]) !=
+          htmlRenderer.render(<MarkdownBlockNode>[b])) {
+    return false;
+  }
+  if (a is ListNode && b is ListNode) {
+    if (a.ordered != b.ordered ||
+        a.start != b.start ||
+        a.tight != b.tight ||
+        a.delimiter != b.delimiter ||
+        a.items.length != b.items.length) {
+      return false;
+    }
+    for (int i = 0; i < a.items.length; i++) {
+      if (!_sameListItemAst(a.items[i], b.items[i], htmlRenderer)) {
+        return false;
+      }
+    }
+  } else if (a is BlockQuoteNode && b is BlockQuoteNode) {
+    if (a.children.length != b.children.length) {
+      return false;
+    }
+    for (int i = 0; i < a.children.length; i++) {
+      if (!_sameBlockAst(a.children[i], b.children[i], htmlRenderer)) {
+        return false;
+      }
+    }
+  } else if (a is AlertNode && b is AlertNode) {
+    if (a.kind != b.kind ||
+        a.title != b.title ||
+        a.children.length != b.children.length) {
+      return false;
+    }
+    for (int i = 0; i < a.children.length; i++) {
+      if (!_sameBlockAst(a.children[i], b.children[i], htmlRenderer)) {
+        return false;
+      }
+    }
+  } else if (a is DetailsBlockNode && b is DetailsBlockNode) {
+    if (a.initiallyOpen != b.initiallyOpen ||
+        a.children.length != b.children.length) {
+      return false;
+    }
+    for (int i = 0; i < a.children.length; i++) {
+      if (!_sameBlockAst(a.children[i], b.children[i], htmlRenderer)) {
+        return false;
+      }
+    }
+  } else if (a is FigureBlockNode && b is FigureBlockNode) {
+    if (a.children.length != b.children.length) {
+      return false;
+    }
+    for (int i = 0; i < a.children.length; i++) {
+      if (!_sameBlockAst(a.children[i], b.children[i], htmlRenderer)) {
+        return false;
+      }
+    }
+  } else if (a is AlignedBlockNode && b is AlignedBlockNode) {
+    if (a.alignment != b.alignment || a.children.length != b.children.length) {
+      return false;
+    }
+    for (int i = 0; i < a.children.length; i++) {
+      if (!_sameBlockAst(a.children[i], b.children[i], htmlRenderer)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+bool _sameListItemAst(
+  ListItemNode a,
+  ListItemNode b,
+  HtmlRenderer htmlRenderer,
+) {
+  if (a.span != b.span ||
+      a.taskState != b.taskState ||
+      a.contentHash != b.contentHash ||
+      a.toPlainText() != b.toPlainText() ||
+      htmlRenderer.render(<MarkdownBlockNode>[a]) !=
+          htmlRenderer.render(<MarkdownBlockNode>[b]) ||
+      a.children.length != b.children.length) {
+    return false;
+  }
+  for (int i = 0; i < a.children.length; i++) {
+    if (!_sameBlockAst(a.children[i], b.children[i], htmlRenderer)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+String _generateCliffList(Random rng) {
+  final StringBuffer sb = StringBuffer();
+  final bool ordered = rng.nextBool();
+  final int startNum = ordered ? (1 + rng.nextInt(5)) : 1;
+  final String bullet = const <String>['-', '*', '+'][rng.nextInt(3)];
+  final int count = rng.nextInt(8) == 0 ? 200 : (6 + rng.nextInt(24));
+  for (int i = 0; i < count; i++) {
+    final String marker = ordered ? '${startNum + i}.' : bullet;
+    final int shape = rng.nextInt(10);
+    if (shape == 0) {
+      sb.write('$marker [x] task $i with **bold**\n');
+    } else if (shape == 1) {
+      sb.write('$marker [ ] open task $i\n  continuation line $i\n');
+    } else if (shape == 2) {
+      sb.write('$marker \$\$ x_$i = $i \$\$\n');
+    } else if (shape == 3) {
+      sb.write('$marker \$\$ a_$i\n  b_$i\n  \$\$\n');
+    } else if (shape == 4) {
+      sb.write('$marker outer $i\n  * sub a\n  * sub b\n');
+    } else if (shape == 5 && i + 1 < count) {
+      sb.write('$marker loose item $i\n\n');
+    } else if (shape == 6) {
+      sb.write('$marker # Heading item $i\n');
+    } else {
+      sb.write('$marker item $i text `code`\n');
+    }
+  }
+  return sb.toString();
+}
+
+String _generateCliffDocument(Random rng) {
+  final StringBuffer sb = StringBuffer();
+  final int openerRoll = rng.nextInt(8);
+  if (openerRoll == 0) {
+    sb.write('---\ntitle: doc\n---\n');
+  } else if (openerRoll == 1) {
+    sb.write('---\ntitle: unclosed\n\n');
+  } else if (openerRoll == 2) {
+    sb.write('+++\ntitle = "toml"\n\n');
+  } else if (openerRoll == 3) {
+    sb.write('---\n  \n');
+  }
+
+  final int blocks = 3 + rng.nextInt(8);
+  for (int b = 0; b < blocks; b++) {
+    final String gap = switch (rng.nextInt(5)) {
+      0 => '',
+      1 => '\n',
+      2 => '  \n',
+      3 => ' \t \n\n',
+      _ => '\n\n',
+    };
+    switch (rng.nextInt(11)) {
+      case 0:
+        sb.write('# Heading $b\nIntro without blank line $b.\n$gap');
+      case 1:
+        sb.write('## Code Intro $b\n```dart\nfinal int v$b = $b;\n```\n$gap');
+      case 2:
+        sb.write(
+          'Table lead $b\n| A | B |\n| --- | :---: |\n| 1 | 2 |\n| 3 | 4 |\n$gap',
+        );
+      case 3:
+        sb.write('\$\$ x_$b + y_$b \$\$\n$gap');
+      case 4:
+        sb.write('\$\$ m_$b\nrow 2\n\$\$\n$gap');
+      case 5:
+        sb.write('\\[\nb_$b = 1\n\\]\n$gap');
+      case 6:
+        sb.write('\$\$ unclosed_$b\n# Interrupt $b\n$gap');
+      case 7:
+        sb.write(
+          '<details>\n<summary>Sum $b</summary>\n\nInner $b\n\n</details>\n$gap',
+        );
+      case 8:
+        sb.write(
+          '<figure>\n<img src="https://example.com/$b.png">\n</figure>\n$gap',
+        );
+      case 9:
+        sb.write('${_generateCliffList(rng)}$gap');
+      default:
+        sb.write('> Quote $b line 1\n> line 2\n$gap');
+    }
+  }
+
+  if (openerRoll == 1 && rng.nextBool()) {
+    sb.write('---\n\nAfter yaml closer.\n');
+  } else if (openerRoll == 2 && rng.nextBool()) {
+    sb.write('+++\n\nAfter toml closer.\n');
+  }
+
+  String doc = sb.toString();
+  final int ending = rng.nextInt(5);
+  if (ending == 1) {
+    doc = doc.replaceAll('\n', '\r\n');
+  } else if (ending == 2) {
+    doc = doc.replaceAll('\n', '\r');
+  }
+  return doc;
+}
+
+List<String> _splitRandomChunks(String text, Random rng, int splitIndex) {
+  if (text.isEmpty) {
+    return const <String>[];
+  }
+  final List<String> out = <String>[];
+  int cursor = 0;
+  while (cursor < text.length) {
+    final int maxStep = splitIndex == 0 ? 4 : (splitIndex == 1 ? 16 : 64);
+    final int step = 1 + rng.nextInt(maxStep);
+    final int next = cursor + step < text.length ? cursor + step : text.length;
+    out.add(text.substring(cursor, next));
+    cursor = next;
+  }
+  return out;
+}
+
+void main() {
+  test(
+    'randomized mid-stream settled-prefix and frozen-item oracle across 1,500 documents x 3 splits',
+    () {
+      final List<MarkdownOptions> optionsPool = <MarkdownOptions>[
+        const MarkdownOptions(),
+        const MarkdownOptions.gfm(),
+        const MarkdownOptions.commonMark(),
+        const MarkdownOptions(frontmatter: false),
+        const MarkdownOptions(definitionLists: false),
+        const MarkdownOptions(
+          budgets: MarkdownBudgets(maxBlocks: 18, maxTokens: 45),
+        ),
+      ];
+
+      final Random rng = Random(20261202);
+      final StreamOracleTally tally = StreamOracleTally();
+
+      for (int docIdx = 0; docIdx < 1500; docIdx++) {
+        final MarkdownOptions options =
+            optionsPool[docIdx % optionsPool.length];
+        final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
+        final HtmlRenderer htmlRenderer = HtmlRenderer(options: options);
+        final String baseDoc = (docIdx % 5 == 0)
+            ? randomOracleDocument(rng)
+            : _generateCliffDocument(rng);
+        if (baseDoc.isEmpty) {
+          continue;
+        }
+
+        for (int split = 0; split < 3; split++) {
+          final List<String> chunks = _splitRandomChunks(baseDoc, rng, split);
+          final StreamingMarkdownController c = StreamingMarkdownController(
+            engine: engine,
+          );
+
+          _CallKind activeCall = _CallKind.append;
+          int restartsBeforeCall = 0;
+          int prevPrefix = 0;
+          bool hadSettledInEpoch = false;
+          bool hadFrozenInListEpoch = false;
+          final List<_RecordedFrame> settledEpochFrames = <_RecordedFrame>[];
+          final List<_RecordedFrame> frozenListEpochFrames = <_RecordedFrame>[];
+
+          c.addListener(() {
+            final int prefix = c.settledPrefixBlockCount;
+            final List<MarkdownBlockNode> settledSnap =
+                List<MarkdownBlockNode>.of(c.settledBlocks);
+            expect(settledSnap.length, prefix);
+            final List<MarkdownBlockNode> docBlocks = c.currentDocument.blocks;
+            for (int k = 0; k < prefix; k++) {
+              expect(identical(docBlocks[k], settledSnap[k]), isTrue);
+            }
+
+            final bool enteredDefs = debugStreamingNormalizedText(c) == null;
+            final bool restarted = debugStreamingRestarts > restartsBeforeCall;
+            final bool allowedDiscardCause =
+                activeCall == _CallKind.reset ||
+                activeCall == _CallKind.replaceText ||
+                activeCall == _CallKind.postFinishAppend ||
+                activeCall == _CallKind.repeatedFinish ||
+                enteredDefs ||
+                restarted;
+
+            final bool isDiscardSignal = prefix == 0 && prevPrefix > 0;
+            final int frozenCount = (!isDiscardSignal && !c.isFinished)
+                ? debugFrozenListItemCount(c)
+                : 0;
+
+            if (isDiscardSignal && hadSettledInEpoch) {
+              expect(
+                allowedDiscardCause,
+                isTrue,
+                reason:
+                    'unexpected settled discard on doc=$docIdx split=$split call=$activeCall',
+              );
+              settledEpochFrames.clear();
+              frozenListEpochFrames.clear();
+              hadSettledInEpoch = false;
+              hadFrozenInListEpoch = false;
+            }
+
+            if (!isDiscardSignal &&
+                (activeCall == _CallKind.reset ||
+                    activeCall == _CallKind.replaceText ||
+                    enteredDefs ||
+                    restarted ||
+                    (frozenCount == 0 &&
+                        hadFrozenInListEpoch &&
+                        prefix == prevPrefix &&
+                        !c.isFinished))) {
+              if (frozenCount == 0 &&
+                  hadFrozenInListEpoch &&
+                  prefix == prevPrefix &&
+                  !c.isFinished) {
+                expect(
+                  allowedDiscardCause,
+                  isTrue,
+                  reason:
+                      'unexpected frozen-item clear on doc=$docIdx split=$split call=$activeCall',
+                );
+              }
+              frozenListEpochFrames.clear();
+              hadFrozenInListEpoch = false;
+            }
+
+            List<ListItemNode> frozenSnap = const <ListItemNode>[];
+            int frozenBlockIdx = -1;
+            if (frozenCount > 0 && prefix < docBlocks.length) {
+              final MarkdownBlockNode activeFirst = docBlocks[prefix];
+              expect(activeFirst, isA<ListNode>());
+              final List<ListItemNode> items = (activeFirst as ListNode).items;
+              expect(items.length, greaterThanOrEqualTo(frozenCount));
+              frozenSnap = items.sublist(0, frozenCount);
+              frozenBlockIdx = prefix;
+              hadFrozenInListEpoch = true;
+            }
+
+            if (prefix > 0) {
+              hadSettledInEpoch = true;
+            }
+
+            // Check settled blocks stayed identical to earlier frames in this epoch.
+            for (final _RecordedFrame earlier in settledEpochFrames) {
+              final int common = earlier.prefixCount < prefix
+                  ? earlier.prefixCount
+                  : prefix;
+              for (int k = 0; k < common; k++) {
+                expect(
+                  identical(settledSnap[k], earlier.settledSnapshot[k]),
+                  isTrue,
+                  reason: 'settled identity lost at k=$k doc=$docIdx',
+                );
+              }
+            }
+
+            // Check frozen list items stayed identical across active frames and into settled list.
+            for (final _RecordedFrame earlier in frozenListEpochFrames) {
+              final int idx = earlier.frozenListBlockIndex;
+              if (idx >= 0 &&
+                  idx < docBlocks.length &&
+                  docBlocks[idx] is ListNode) {
+                final List<ListItemNode> curItems =
+                    (docBlocks[idx] as ListNode).items;
+                expect(
+                  curItems.length,
+                  greaterThanOrEqualTo(earlier.frozenItemsSnapshot.length),
+                  reason: 'frozen items shrank at doc=$docIdx split=$split',
+                );
+                for (int j = 0; j < earlier.frozenItemsSnapshot.length; j++) {
+                  expect(
+                    identical(curItems[j], earlier.frozenItemsSnapshot[j]),
+                    isTrue,
+                    reason:
+                        'frozen item identity lost at j=$j doc=$docIdx split=$split',
+                  );
+                }
+              }
+            }
+
+            final _RecordedFrame frame = _RecordedFrame(
+              prefixCount: prefix,
+              settledSnapshot: settledSnap,
+              frozenListBlockIndex: frozenBlockIdx,
+              frozenItemsSnapshot: frozenSnap,
+            );
+            if (prefix > 0) {
+              settledEpochFrames.add(frame);
+            }
+            if (frozenSnap.isNotEmpty) {
+              frozenListEpochFrames.add(frame);
+            }
+            prevPrefix = prefix;
+          });
+
+          void runCall(_CallKind kind, void Function() fn) {
+            activeCall = kind;
+            restartsBeforeCall = debugStreamingRestarts;
+            fn();
+          }
+
+          debugResetStreamingCounters();
+          final int lifecycle = (docIdx + split) % 8;
+          if (lifecycle == 1 && chunks.length >= 3) {
+            final int cut = chunks.length >> 1;
+            for (int i = 0; i < cut; i++) {
+              runCall(_CallKind.append, () => c.append(chunks[i]));
+            }
+            runCall(_CallKind.reset, c.reset);
+            for (final String ch in chunks) {
+              runCall(_CallKind.append, () => c.append(ch));
+            }
+          } else if (lifecycle == 2 && chunks.length >= 3) {
+            final int cut = chunks.length >> 1;
+            for (int i = 0; i < cut; i++) {
+              runCall(_CallKind.append, () => c.append(chunks[i]));
+            }
+            final String prefixText = chunks.sublist(0, cut).join();
+            runCall(_CallKind.replaceText, () => c.replaceText(prefixText));
+            for (int i = cut; i < chunks.length; i++) {
+              runCall(_CallKind.append, () => c.append(chunks[i]));
+            }
+          } else if (lifecycle == 3 && chunks.length >= 3) {
+            final int cut = chunks.length >> 1;
+            for (int i = 0; i < cut; i++) {
+              runCall(_CallKind.append, () => c.append(chunks[i]));
+            }
+            runCall(_CallKind.finish, c.finish);
+            for (int i = cut; i < chunks.length; i++) {
+              runCall(
+                i == cut ? _CallKind.postFinishAppend : _CallKind.append,
+                () => c.append(chunks[i]),
+              );
+            }
+          } else {
+            for (final String ch in chunks) {
+              runCall(_CallKind.append, () => c.append(ch));
+            }
+          }
+
+          MarkdownDocument finished = c.currentDocument;
+          runCall(_CallKind.finish, () {
+            finished = c.finish();
+          });
+          if (lifecycle == 4) {
+            runCall(_CallKind.repeatedFinish, () {
+              finished = c.finish();
+            });
+          }
+
+          final String finalBuffer = c.buffer;
+          final MarkdownDocument full = engine.parse(finalBuffer);
+
+          // Verify every frame of the final epoch matches full.blocks.
+          for (final _RecordedFrame frame in settledEpochFrames) {
+            expect(
+              frame.prefixCount,
+              lessThanOrEqualTo(full.blocks.length),
+              reason: 'doc=$docIdx split=$split prefix exceeded full.blocks',
+            );
+            for (int k = 0; k < frame.prefixCount; k++) {
+              expect(
+                _sameBlockAst(
+                  frame.settledSnapshot[k],
+                  full.blocks[k],
+                  htmlRenderer,
+                ),
+                isTrue,
+                reason:
+                    'settled block $k diverged from full parse at doc=$docIdx split=$split',
+              );
+            }
+          }
+          for (final _RecordedFrame frame in frozenListEpochFrames) {
+            final int idx = frame.frozenListBlockIndex;
+            expect(idx, lessThan(full.blocks.length));
+            expect(full.blocks[idx], isA<ListNode>());
+            final ListNode fullList = full.blocks[idx] as ListNode;
+            expect(
+              fullList.items.length,
+              greaterThanOrEqualTo(frame.frozenItemsSnapshot.length),
+            );
+            for (int j = 0; j < frame.frozenItemsSnapshot.length; j++) {
+              expect(
+                _sameListItemAst(
+                  frame.frozenItemsSnapshot[j],
+                  fullList.items[j],
+                  htmlRenderer,
+                ),
+                isTrue,
+                reason:
+                    'frozen list item $j diverged from full parse at doc=$docIdx split=$split',
+              );
+            }
+          }
+
+          checkStreamedDocument(
+            tally,
+            engine,
+            finished,
+            finalBuffer,
+            rng,
+            1,
+            'doc=$docIdx split=$split lifecycle=$lifecycle src="${escapeForReport(finalBuffer)}"',
+          );
+          expect(tally.failures, isEmpty, reason: tally.failures.join('\n'));
+        }
+      }
+      expect(tally.failures, isEmpty, reason: tally.failures.join('\n'));
+    },
+    timeout: const Timeout(Duration(minutes: 10)),
+  );
+}

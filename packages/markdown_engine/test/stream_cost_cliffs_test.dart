@@ -1,0 +1,1159 @@
+import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/block_parser.dart'
+    show normalizeMarkdownSource;
+import 'package:markdown_engine/src/document.dart';
+import 'package:markdown_engine/src/resumable_boundaries.dart'
+    show ResumableBoundaryTable;
+import 'package:markdown_engine/src/streaming.dart';
+import 'package:test/test.dart';
+
+import 'support/streamed_table_oracle.dart';
+
+const MarkdownEngine _defaultEngine = MarkdownEngine();
+const MarkdownEngine _gfmEngine = MarkdownEngine(
+  defaultOptions: MarkdownOptions.gfm(),
+);
+
+String _buildBody(int sections) {
+  final StringBuffer sb = StringBuffer();
+  for (int i = 0; i < sections; i++) {
+    sb
+      ..write('## Sec $i\n\n')
+      ..write('Prose paragraph $i line one.\nProse line two.\n\n')
+      ..write('- item a $i\n- item b $i\n\n')
+      ..write('> quote $i text\n\n')
+      ..write('```dart\nx = $i;\n```\n\n')
+      ..write('Closing note $i\nline two.\n\n');
+  }
+  return sb.toString();
+}
+
+void _expectM1(StreamingMarkdownController c, String why) {
+  expect(c.currentDocument.source, c.buffer, reason: '$why: source');
+  final String? norm = debugStreamingNormalizedText(c);
+  if (norm != null) {
+    expect(
+      norm,
+      normalizeMarkdownSource(c.buffer),
+      reason: '$why: normalized text',
+    );
+  }
+}
+
+void _expectEqualsFull(
+  MarkdownDocument streamed,
+  MarkdownDocument full,
+  String why,
+) {
+  final String diff = finishedDocumentDifference(streamed, full);
+  expect(diff, isEmpty, reason: '$why: $diff');
+}
+
+void _expectExactBoundaryTable(
+  MarkdownDocument streamed,
+  MarkdownDocument full,
+  String why,
+) {
+  final ResumableBoundaryTable? table = cachedResumableBoundaries(streamed);
+  expect(table, isNotNull, reason: '$why: expected boundary table');
+  expect(
+    recordDiff(
+      boundaryRecords(table),
+      boundaryRecords(cachedResumableBoundaries(full)),
+    ),
+    isEmpty,
+    reason: '$why: boundary records',
+  );
+  expect(
+    documentTotalBlockCount(streamed),
+    documentTotalBlockCount(full),
+    reason: '$why: totalBlockCount',
+  );
+  expect(
+    documentInlineTokenCount(streamed),
+    documentInlineTokenCount(full),
+    reason: '$why: inlineTokenCount',
+  );
+  expect(
+    documentExpandedOutputBytes(streamed),
+    documentExpandedOutputBytes(full),
+    reason: '$why: expandedOutputBytes',
+  );
+}
+
+int _measureMedianList(int n, int runs, MarkdownOptions options) {
+  final List<int> samples = <int>[];
+  for (int r = 0; r < runs; r++) {
+    final Stopwatch sw = Stopwatch()..start();
+    final StreamingMarkdownController c = StreamingMarkdownController(
+      options: options,
+    );
+    for (int i = 0; i < n; i++) {
+      c.append('- a\n');
+    }
+    c.finish();
+    sw.stop();
+    samples.add(sw.elapsedMicroseconds);
+  }
+  samples.sort();
+  return samples[samples.length >> 1];
+}
+
+void main() {
+  test('cliff1-heading-no-blank-settles-group-and-cutb-boundaries', () {
+    final String body1x = _buildBody(208);
+    final String doc1x = '# Title\nintro line\n\n$body1x';
+    debugResetStreamingCounters();
+    final StreamingMarkdownController c1 = StreamingMarkdownController();
+    int prevUnits = 0;
+    for (int i = 0; i < doc1x.length; i += 12) {
+      final int end = i + 12 < doc1x.length ? i + 12 : doc1x.length;
+      c1.append(doc1x.substring(i, end));
+      final int delta = debugStreamingTailParseUnits - prevUnits;
+      expect(delta, lessThanOrEqualTo(512), reason: 'chunk at $i');
+      prevUnits = debugStreamingTailParseUnits;
+    }
+    expect(c1.settledBlockCount, greaterThanOrEqualTo(1249));
+    expect(debugStreamingFullParses, 0);
+    expect(debugStreamingTailParseUnits, lessThan(350000));
+    _expectM1(c1, '1x before finish');
+    final MarkdownDocument fin1 = c1.finish();
+    expect(debugStreamingFullParses, 0);
+    final MarkdownDocument full1 = _defaultEngine.parse(doc1x);
+    _expectEqualsFull(fin1, full1, '1x body(208)');
+    _expectExactBoundaryTable(fin1, full1, '1x body(208)');
+
+    final String doc6x =
+        '# Title\nintro line\n\n$body1x$body1x$body1x$body1x$body1x$body1x';
+    debugResetStreamingCounters();
+    final StreamingMarkdownController c6 = StreamingMarkdownController();
+    for (int i = 0; i < doc6x.length; i += 12) {
+      final int end = i + 12 < doc6x.length ? i + 12 : doc6x.length;
+      c6.append(doc6x.substring(i, end));
+    }
+    expect(c6.settledBlockCount, greaterThanOrEqualTo(7489));
+    expect(debugStreamingFullParses, 0);
+    expect(debugStreamingTailParseUnits, lessThan(2100000));
+    final MarkdownDocument fin6 = c6.finish();
+    expect(debugStreamingFullParses, 0);
+    final MarkdownDocument full6 = _defaultEngine.parse(doc6x);
+    _expectEqualsFull(fin6, full6, '6x body(208)');
+    _expectExactBoundaryTable(fin6, full6, '6x body(208)');
+
+    // Cut B followed by multi-blank-line run preserves boundary (11, 4).
+    final StreamingMarkdownController ch = StreamingMarkdownController();
+    ch.append('# H1\n# H2\n');
+    expect(ch.settledBlockCount, 1);
+    ch.append('\n\npara\n');
+    final MarkdownDocument finH = ch.finish();
+    final MarkdownDocument fullH = _defaultEngine.parse(ch.buffer);
+    _expectEqualsFull(finH, fullH, '# H1 / # H2 / blank run');
+    _expectExactBoundaryTable(finH, fullH, '# H1 / # H2 / blank run');
+    final List<List<int>> recs = boundaryRecords(
+      cachedResumableBoundaries(finH),
+    );
+    expect(
+      recs.any((List<int> r) => r[0] == 11 && r[1] == 4),
+      isTrue,
+      reason: 'expected boundary (11, 4) in $recs',
+    );
+  });
+
+  test('cliff1-whitespace-blank-line-settles-and-preserves-indent', () {
+    const String indentDoc = '# Title\n  \t \n    indented code\n\npara\n';
+    final StreamingMarkdownController c = StreamingMarkdownController();
+    bool sawSettledHeadingBeforePara = false;
+    for (int i = 0; i < indentDoc.length; i += 3) {
+      final int end = i + 3 < indentDoc.length ? i + 3 : indentDoc.length;
+      c.append(indentDoc.substring(i, end));
+      _expectM1(c, 'offset $end');
+      if (end < indentDoc.indexOf('para') && c.settledBlockCount >= 1) {
+        sawSettledHeadingBeforePara = true;
+      }
+    }
+    expect(sawSettledHeadingBeforePara, isTrue);
+    expect(c.settledBlockCount, 2);
+    final MarkdownDocument fin = c.finish();
+    final MarkdownDocument full = _defaultEngine.parse(indentDoc);
+    _expectEqualsFull(fin, full, 'whitespace blank + indented code');
+    _expectExactBoundaryTable(fin, full, 'whitespace blank + indented code');
+    expect(fin.blocks[1], isA<CodeBlockNode>());
+    final CodeBlockNode code = fin.blocks[1] as CodeBlockNode;
+    expect(code.isFenced, isFalse);
+    expect(code.literal, 'indented code\n');
+
+    final String wsBodyDoc = '# Title\n  \nintro\n\n${_buildBody(208)}';
+    debugResetStreamingCounters();
+    final StreamingMarkdownController c2 = StreamingMarkdownController();
+    for (int i = 0; i < wsBodyDoc.length; i += 12) {
+      final int end = i + 12 < wsBodyDoc.length ? i + 12 : wsBodyDoc.length;
+      c2.append(wsBodyDoc.substring(i, end));
+    }
+    expect(c2.settledBlockCount, greaterThanOrEqualTo(1249));
+    expect(debugStreamingFullParses, 0);
+    expect(debugStreamingTailParseUnits, lessThan(350000));
+    final MarkdownDocument fin2 = c2.finish();
+    final MarkdownDocument full2 = _defaultEngine.parse(wsBodyDoc);
+    _expectEqualsFull(fin2, full2, 'ws blank 1x body');
+    _expectExactBoundaryTable(fin2, full2, 'ws blank 1x body');
+  });
+
+  test('cliff1-zero-blank-open-fence-enables-fast-code', () {
+    debugResetStreamingCounters();
+    final StreamingMarkdownController c = StreamingMarkdownController();
+    c.append('# Title\n');
+    c.append('```python\n');
+    expect(c.settledBlockCount, 1);
+    expect(debugStreamingTailParses, 2);
+    for (int i = 0; i < 500; i++) {
+      c.append('x = 1\n');
+    }
+    expect(c.settledBlockCount, 1);
+    expect(debugStreamingTailParses, 2);
+    expect(debugStreamingFullParses, 0);
+    expect(debugStreamingTailParseUnits, lessThanOrEqualTo(64));
+
+    c.append('```\n');
+    expect(debugStreamingTailParses, 3);
+    final MarkdownDocument fin = c.finish();
+    expect(debugStreamingFullParses, 0);
+    final MarkdownDocument full = _defaultEngine.parse(c.buffer);
+    _expectEqualsFull(fin, full, 'zero-blank open fence');
+    _expectExactBoundaryTable(fin, full, 'zero-blank open fence');
+  });
+
+  test('cliff1-para-before-open-fence-and-list-settles', () {
+    debugResetStreamingCounters();
+    final StreamingMarkdownController cCode = StreamingMarkdownController();
+    cCode.append('Here is code:\n');
+    cCode.append('```js\n');
+    expect(cCode.settledBlockCount, 1);
+    expect(cCode.settledBlocks.single, isA<ParagraphNode>());
+    expect(debugStreamingTailParses, 2);
+    for (int i = 0; i < 200; i++) {
+      cCode.append('const v$i = $i;\n');
+    }
+    expect(debugStreamingTailParses, 2);
+    final MarkdownDocument finCode = cCode.finish();
+    expect(debugStreamingFullParses, 0);
+    _expectEqualsFull(finCode, _defaultEngine.parse(cCode.buffer), 'para+code');
+
+    debugResetStreamingCounters();
+    final StreamingMarkdownController cList = StreamingMarkdownController();
+    cList.append('Here are items:\n');
+    cList.append('- a\n');
+    expect(cList.settledBlockCount, 1);
+    expect(cList.settledBlocks.single, isA<ParagraphNode>());
+    for (int i = 0; i < 500; i++) {
+      cList.append('- item $i\n');
+    }
+    expect(cList.settledBlockCount, 1);
+    expect(debugFrozenListItemCount(cList), 500);
+    expect(debugStreamingFullParses, 0);
+    final MarkdownDocument finList = cList.finish();
+    expect(debugStreamingFullParses, 0);
+    _expectEqualsFull(finList, _defaultEngine.parse(cList.buffer), 'para+list');
+  });
+
+  test('cliff1-yaml-unclosed-opener-and-nbsp-line-budget', () {
+    debugResetStreamingCounters();
+    final StreamingMarkdownController c = StreamingMarkdownController();
+    c.append('---\ntitle: x\n\n');
+    expect(c.settledBlockCount, 1);
+    for (int i = 0; i < 100; i++) {
+      c.append('## Section $i\n\nBody text $i.\n\n');
+    }
+    expect(c.settledBlockCount, greaterThanOrEqualTo(2));
+    expect(
+      debugStreamingCloserScanUnits,
+      lessThanOrEqualTo(normalizeMarkdownSource(c.buffer).length),
+    );
+    final List<int> prefixes = <int>[];
+    c.addListener(() => prefixes.add(c.settledPrefixBlockCount));
+    c.append('---\n\nbody\n');
+    expect(debugStreamingRestarts, 1);
+    expect(prefixes, <int>[0, 1]);
+    final MarkdownDocument fin = c.finish();
+    final MarkdownDocument full = _defaultEngine.parse(c.buffer);
+    _expectEqualsFull(fin, full, 'yaml unclosed then closed');
+    _expectExactBoundaryTable(fin, full, 'yaml unclosed then closed');
+
+    // Unterminated line 2 withholds settling and watch until '\n' arrives.
+    debugResetStreamingCounters();
+    final StreamingMarkdownController c2 = StreamingMarkdownController();
+    c2.append('---\ntitle');
+    expect(c2.settledBlockCount, 0);
+    expect(debugStreamingCloserScanUnits, 0);
+    c2.append('\n');
+    expect(c2.settledBlockCount, 1);
+    c2.append('more: y\n');
+    expect(debugStreamingCloserScanUnits, greaterThan(0));
+    _expectEqualsFull(c2.finish(), _defaultEngine.parse(c2.buffer), 'line 2');
+
+    // Closed frontmatter followed by U+00A0 line does not settle on Cut B.
+    final StreamingMarkdownController c3 = StreamingMarkdownController();
+    c3.append('---\nk: v\n---\n\u00A0\n# H\n');
+    expect(c3.settledBlockCount, 0);
+    c3.append('\np\n');
+    expect(c3.settledBlockCount, 2);
+    expect(debugStreamingBudgetUse(c3).blocksOpened, 3);
+    final MarkdownDocument fin3 = c3.finish();
+    final MarkdownDocument full3 = _defaultEngine.parse(c3.buffer);
+    _expectEqualsFull(fin3, full3, 'frontmatter + nbsp line');
+    expect(documentTotalBlockCount(full3), 3);
+  });
+
+  test('cliff1-table-unterminated-delimiter-hazard', () {
+    for (final MarkdownOptions opts in <MarkdownOptions>[
+      const MarkdownOptions(),
+      const MarkdownOptions.gfm(),
+    ]) {
+      final MarkdownEngine eng = MarkdownEngine(defaultOptions: opts);
+      final StreamingMarkdownController c1 = StreamingMarkdownController(
+        options: opts,
+      );
+      c1.append('Hello\n| a | b |\n| --- | --- |');
+      expect(c1.settledBlockCount, 0);
+      c1.append(' x\n');
+      expect(c1.currentDocument.blocks.length, 1);
+      expect(c1.currentDocument.blocks.single, isA<ParagraphNode>());
+      _expectEqualsFull(
+        c1.finish(),
+        eng.parse(c1.buffer),
+        'reverted delimiter',
+      );
+
+      final StreamingMarkdownController c2 = StreamingMarkdownController(
+        options: opts,
+      );
+      c2.append('Hello\n| a | b |\n| --- | --- |');
+      expect(c2.settledBlockCount, 0);
+      c2.append('\n| 1 | 2 |\n');
+      expect(c2.settledBlockCount, 1);
+      expect(c2.currentDocument.blocks.length, 2);
+      expect(c2.currentDocument.blocks[0], isA<ParagraphNode>());
+      expect(c2.currentDocument.blocks[1], isA<TableNode>());
+      _expectEqualsFull(c2.finish(), eng.parse(c2.buffer), 'confirmed table');
+    }
+  });
+
+  test(
+    'cliff1-math-lookahead-hazards-append-replaceText-and-adjacent-coalescing',
+    () {
+      const MarkdownOptions mathOpts = MarkdownOptions();
+      final MarkdownEngine mathEng = const MarkdownEngine(
+        defaultOptions: mathOpts,
+      );
+
+      // (a) Unclosed math lookahead across heading then closed.
+      final StreamingMarkdownController ca = StreamingMarkdownController(
+        options: mathOpts,
+      );
+      ca.append('\$\$ a\n# H\n');
+      expect(ca.settledBlockCount, 0);
+      ca.append('\$\$\n');
+      expect(ca.currentDocument.blocks.single, isA<MathBlockNode>());
+      _expectEqualsFull(ca.finish(), mathEng.parse(ca.buffer), 'math (a)');
+
+      // Unterminated blank line keeps unbounded hazard.
+      final StreamingMarkdownController caBlank = StreamingMarkdownController(
+        options: mathOpts,
+      );
+      caBlank.append('\$\$ a\n# H\n  ');
+      expect(caBlank.settledBlockCount, 0);
+      caBlank.append('x\n\$\$\n');
+      expect(caBlank.currentDocument.blocks.single, isA<MathBlockNode>());
+      _expectEqualsFull(
+        caBlank.finish(),
+        mathEng.parse(caBlank.buffer),
+        'math unterminated blank',
+      );
+
+      // (b) Terminated blank aborts lookahead; settles past abortEnd.
+      final StreamingMarkdownController cb = StreamingMarkdownController(
+        options: mathOpts,
+      );
+      cb.append('\$\$ a\n# H\n');
+      expect(cb.settledBlockCount, 0);
+      cb.append('\n');
+      expect(cb.settledBlockCount, 0);
+      cb.append('Next\n');
+      expect(cb.settledBlockCount, 2);
+      _expectEqualsFull(cb.finish(), mathEng.parse(cb.buffer), 'math (b)');
+
+      // (c) Retained replaceText across aborted math lookahead.
+      final StreamingMarkdownController cc1 = StreamingMarkdownController(
+        options: mathOpts,
+      );
+      cc1.append('Hello\n\$\$ a\n# H1\n# H2\n\n');
+      expect(cc1.settledBlockCount, 0);
+      cc1.replaceText('Hello\n\$\$ a\n# H1\n\$\$\n');
+      expect(cc1.currentDocument.blocks.length, 2);
+      expect(cc1.currentDocument.blocks[0], isA<ParagraphNode>());
+      expect(cc1.currentDocument.blocks[1], isA<MathBlockNode>());
+      _expectEqualsFull(cc1.finish(), mathEng.parse(cc1.buffer), 'math (c1)');
+
+      final StreamingMarkdownController cc2 = StreamingMarkdownController(
+        options: mathOpts,
+      );
+      cc2.append('> \$\$ a\n> line\n# H1\n');
+      expect(cc2.settledBlockCount, 0);
+      cc2.replaceText('> \$\$ a\n> line\n> \$\$\n');
+      _expectEqualsFull(cc2.finish(), mathEng.parse(cc2.buffer), 'math (c2)');
+
+      final StreamingMarkdownController cc3 = StreamingMarkdownController(
+        options: mathOpts,
+      );
+      cc3.append('\$\$ a\n- item\n\nNext\n');
+      expect(cc3.settledBlockCount, 2);
+      cc3.replaceText('\$\$ a\n- item\n\n- item2\n');
+      cc3.replaceText('\$\$ a\n\$\$\n');
+      expect(cc3.currentDocument.blocks.single, isA<MathBlockNode>());
+      _expectEqualsFull(cc3.finish(), mathEng.parse(cc3.buffer), 'math (c3)');
+
+      final StreamingMarkdownController cc4 = StreamingMarkdownController(
+        options: mathOpts,
+      );
+      cc4.append('\$\$ a\n# H\n- item\n\nNext\n');
+      expect(cc4.settledBlockCount, 3);
+      cc4.replaceText('\$\$ a\n# H\n- item\n\n- item2\n');
+      cc4.replaceText('\$\$ a\n# H\n\$\$\n');
+      expect(cc4.currentDocument.blocks.single, isA<MathBlockNode>());
+      _expectEqualsFull(cc4.finish(), mathEng.parse(cc4.buffer), 'math (c4)');
+
+      // (d) Unterminated closing $$ / \] vs bare $$ opener.
+      final StreamingMarkdownController cd1 = StreamingMarkdownController(
+        options: mathOpts,
+      );
+      cd1.append('Hello\n\$\$ a\nb\n\$\$');
+      expect(cd1.settledBlockCount, 0);
+      cd1.append(' x\n');
+      expect(cd1.currentDocument.blocks.single, isA<ParagraphNode>());
+      _expectEqualsFull(cd1.finish(), mathEng.parse(cd1.buffer), 'math (d1)');
+
+      final StreamingMarkdownController cd2 = StreamingMarkdownController(
+        options: mathOpts,
+      );
+      cd2.append('Hello\n\\[\na\n\\]');
+      expect(cd2.settledBlockCount, 0);
+      cd2.append(' x\n');
+      expect(cd2.currentDocument.blocks.single, isA<ParagraphNode>());
+      _expectEqualsFull(cd2.finish(), mathEng.parse(cd2.buffer), 'math (d2)');
+
+      final StreamingMarkdownController cd3 = StreamingMarkdownController(
+        options: mathOpts,
+      );
+      cd3.append('Hello\n\$\$\na\n\$\$');
+      cd3.append(' x\n');
+      expect(cd3.currentDocument.blocks.length, 2);
+      expect(cd3.currentDocument.blocks[0], isA<ParagraphNode>());
+      expect(cd3.currentDocument.blocks[1], isA<MathBlockNode>());
+      _expectEqualsFull(cd3.finish(), mathEng.parse(cd3.buffer), 'math (d3)');
+
+      // (e) Adjacent aborted math intervals (< vs <= coalescing).
+      debugResetStreamingCounters();
+      final StreamingMarkdownController ce1 = StreamingMarkdownController(
+        options: mathOpts,
+      );
+      for (int i = 0; i < 500; i++) {
+        ce1.append('\$\$ $i\n\n');
+      }
+      expect(ce1.settledBlockCount, 499);
+      ce1.append('\$\$ tail');
+      expect(ce1.settledBlockCount, 500);
+      expect(debugStreamingTailParseUnits, lessThan(20000));
+      _expectEqualsFull(ce1.finish(), mathEng.parse(ce1.buffer), 'math (e1)');
+
+      debugResetStreamingCounters();
+      final StreamingMarkdownController ce50 = StreamingMarkdownController(
+        options: mathOpts,
+      );
+      for (int batch = 0; batch < 10; batch++) {
+        final StringBuffer sb = StringBuffer();
+        for (int j = 0; j < 50; j++) {
+          sb.write('\$\$ ${batch * 50 + j}\n\n');
+        }
+        ce50.append(sb.toString());
+      }
+      expect(ce50.settledBlockCount, 499);
+      ce50.append('\$\$ tail');
+      expect(ce50.settledBlockCount, 500);
+      expect(debugStreamingTailParseUnits, lessThan(20000));
+      _expectEqualsFull(
+        ce50.finish(),
+        mathEng.parse(ce50.buffer),
+        'math (e50)',
+      );
+
+      // Under gfm() (math: false), $$ a\n# H\n settles immediately on Cut B.
+      const MarkdownOptions gfmOpts = MarkdownOptions.gfm();
+      final StreamingMarkdownController cg = StreamingMarkdownController(
+        options: gfmOpts,
+      );
+      cg.append('\$\$ a\n# H\n');
+      expect(cg.settledBlockCount, 1);
+      cg.append('\$\$\n');
+      expect(cg.currentDocument.blocks.length, 3);
+      _expectEqualsFull(
+        cg.finish(),
+        _gfmEngine.parse(cg.buffer),
+        'gfm math off',
+      );
+    },
+  );
+
+  test('cliff1-empty-ordered-item-unterminated-digit-hazard', () {
+    const MarkdownOptions opts = MarkdownOptions();
+    final StreamingMarkdownController c1 = StreamingMarkdownController(
+      options: opts,
+    );
+    c1.append('1.\n2');
+    expect(c1.currentDocument.blocks.length, 2);
+    expect(c1.settledBlockCount, 0);
+    c1.append('. b\n');
+    expect(c1.currentDocument.blocks.length, 1);
+    final ListNode list = c1.currentDocument.blocks.single as ListNode;
+    expect(list.ordered, isTrue);
+    expect(list.items.length, 2);
+    _expectEqualsFull(c1.finish(), _defaultEngine.parse(c1.buffer), 'merged');
+
+    final StreamingMarkdownController c2 = StreamingMarkdownController(
+      options: opts,
+    );
+    c2.append('1.\n2');
+    expect(c2.settledBlockCount, 0);
+    c2.append('\n');
+    expect(c2.settledBlockCount, 1);
+    expect(c2.currentDocument.blocks.length, 2);
+    expect(c2.currentDocument.blocks[0], isA<ListNode>());
+    expect(c2.currentDocument.blocks[1], isA<ParagraphNode>());
+    _expectEqualsFull(c2.finish(), _defaultEngine.parse(c2.buffer), 'settled');
+  });
+
+  test('cliff1-html-container-figure-trailing-and-deflist-deferral', () {
+    const MarkdownOptions opts = MarkdownOptions();
+
+    // (a) <details> defers until closed and followed by blank line.
+    final StreamingMarkdownController ca = StreamingMarkdownController(
+      options: opts,
+    );
+    ca.append('<details>\n# H\n\nbody\n');
+    expect(ca.settledBlockCount, 0);
+    ca.append('</details>\n\nNext\n');
+    expect(ca.settledBlockCount, 1);
+    expect(ca.settledBlocks.single, isA<DetailsBlockNode>());
+    _expectEqualsFull(ca.finish(), _defaultEngine.parse(ca.buffer), 'details');
+
+    // (b) <figure> with trailing text does not settle on Cut B.
+    final StreamingMarkdownController cb = StreamingMarkdownController(
+      options: opts,
+    );
+    cb.append('<figure>\n<img src="x">\n</figure>\ntrailing\n');
+    expect(cb.settledBlockCount, 0);
+    cb.append('**not bold**\n\n');
+    final MarkdownDocument finB = cb.finish();
+    final MarkdownDocument fullB = _defaultEngine.parse(cb.buffer);
+    _expectEqualsFull(finB, fullB, 'figure trailing html');
+    expect(finB.blocks.length, 2);
+    expect(finB.blocks[0], isA<FigureBlockNode>());
+    expect(finB.blocks[1], isA<HtmlBlockNode>());
+    expect(finB.toHtml().contains('<strong>'), isFalse);
+
+    // (c) DefinitionListNode defers and keeps exact maxBlocks parity.
+    for (final int maxB in <int>[2, 3, 4, 5]) {
+      final MarkdownOptions bOpts = MarkdownOptions(
+        budgets: MarkdownBudgets(maxBlocks: maxB),
+      );
+      final MarkdownEngine bEng = MarkdownEngine(defaultOptions: bOpts);
+      for (final List<String> chunks in <List<String>>[
+        <String>['Term\n: def 1\n', '# H\n'],
+        <String>['Term\n: def 1\n\n', '    code\n', '\n# H\n'],
+      ]) {
+        final StreamingMarkdownController cd = StreamingMarkdownController(
+          options: bOpts,
+        );
+        for (final String ch in chunks) {
+          cd.append(ch);
+          expect(cd.settledBlockCount, 0);
+        }
+        _expectEqualsFull(cd.finish(), bEng.parse(cd.buffer), 'deflist $maxB');
+      }
+    }
+  });
+
+  test('cliff1-replaceText-unsettled-reopenable-chain', () {
+    // (a) Cut B open-ended paragraph before fence unsettles on replaceText.
+    final StreamingMarkdownController ca = StreamingMarkdownController();
+    ca.append('Here is code:\n```py\nx\n');
+    expect(ca.settledBlockCount, 1);
+    final List<int> seenA = <int>[];
+    ca.addListener(() => seenA.add(ca.settledPrefixBlockCount));
+    ca.replaceText('Here is code:\nmore prose\n\n# Next\n');
+    expect(seenA, <int>[0, 1]);
+    expect(ca.settledBlocks.single, isA<ParagraphNode>());
+    _expectEqualsFull(
+      ca.finish(),
+      _defaultEngine.parse(ca.buffer),
+      'cutb para',
+    );
+
+    final StreamingMarkdownController caSingle = StreamingMarkdownController();
+    caSingle.append('Here is code:\n```py\nx\n');
+    caSingle.replaceText('Here is code:\nmore prose\n');
+    expect(caSingle.currentDocument.blocks.length, 1);
+    expect(caSingle.currentDocument.blocks.single, isA<ParagraphNode>());
+    _expectEqualsFull(
+      caSingle.finish(),
+      _defaultEngine.parse(caSingle.buffer),
+      'cutb single para',
+    );
+
+    // (b) Cut A indented code unsettles on replaceText and merges continuation.
+    final StreamingMarkdownController cb = StreamingMarkdownController();
+    cb.append('    a = 1\n\n# H\n');
+    expect(cb.settledBlockCount, 1);
+    cb.replaceText('    a = 1\n\n    b = 2\n');
+    expect(cb.currentDocument.blocks.length, 1);
+    expect(cb.currentDocument.blocks.single, isA<CodeBlockNode>());
+    _expectEqualsFull(
+      cb.finish(),
+      _defaultEngine.parse(cb.buffer),
+      'indented code merge',
+    );
+
+    // (c) Chained retained replaceText popping two reopenable blocks.
+    final StreamingMarkdownController cc = StreamingMarkdownController();
+    cc.append('- a\n* b\n# H\n');
+    expect(cc.settledBlockCount, 2);
+    cc.replaceText('- a\n* b\n* c\n');
+    _expectM1(cc, 'step 1');
+    cc.replaceText('- a\n- d\n');
+    _expectM1(cc, 'step 2');
+    expect(cc.currentDocument.blocks.length, 1);
+    final ListNode merged = cc.currentDocument.blocks.single as ListNode;
+    expect(merged.items.length, 2);
+    _expectEqualsFull(
+      cc.finish(),
+      _defaultEngine.parse(cc.buffer),
+      'chained reopenable lists',
+    );
+  });
+
+  test(
+    'cliff2-list-counter-runnable-base-failure-math-items-and-60k-scaling',
+    () {
+      const MarkdownOptions highBudget = MarkdownOptions(
+        budgets: MarkdownBudgets(maxBlocks: 200000),
+      );
+      const MarkdownEngine highEngine = MarkdownEngine(
+        defaultOptions: highBudget,
+      );
+
+      // Part A: N = 250 and N = 1,000 in line chunks and 2-byte chunks.
+      for (final int n in <int>[250, 1000]) {
+        debugResetStreamingCounters();
+        final StreamingMarkdownController cl = StreamingMarkdownController(
+          options: highBudget,
+        );
+        for (int i = 0; i < n; i++) {
+          cl.append('- a\n');
+        }
+        expect(debugStreamingFullParses, 0);
+        expect(debugStreamingFrozenListItems, n - 1);
+        expect(debugStreamingTailParseUnits, lessThanOrEqualTo(10 * n));
+        final MarkdownDocument finL = cl.finish();
+        expect(debugStreamingFullParses, 0);
+        final MarkdownDocument fullL = highEngine.parse(cl.buffer);
+        _expectEqualsFull(finL, fullL, 'line chunks N=$n');
+        _expectExactBoundaryTable(finL, fullL, 'line chunks N=$n');
+
+        debugResetStreamingCounters();
+        final StreamingMarkdownController c2b = StreamingMarkdownController(
+          options: highBudget,
+        );
+        for (int i = 0; i < n; i++) {
+          c2b.append('- ');
+          c2b.append('a\n');
+        }
+        expect(debugStreamingFullParses, 0);
+        expect(debugStreamingFrozenListItems, n - 1);
+        expect(debugStreamingTailParseUnits, lessThanOrEqualTo(16 * n));
+        final MarkdownDocument fin2b = c2b.finish();
+        expect(debugStreamingFullParses, 0);
+        _expectEqualsFull(
+          fin2b,
+          highEngine.parse(c2b.buffer),
+          '2b chunks N=$n',
+        );
+      }
+
+      // Warm up JIT and check T(1000) <= 6.0 * T(250).
+      _measureMedianList(250, 1, highBudget);
+      _measureMedianList(1000, 1, highBudget);
+      final int t250 = _measureMedianList(250, 7, highBudget);
+      final int t1000 = _measureMedianList(1000, 7, highBudget);
+      expect(
+        t1000,
+        lessThanOrEqualTo((t250 < 50 ? 50 : t250) * 6),
+        reason: 't250=${t250}us t1000=${t1000}us',
+      );
+
+      // Multi-blank-line boundary after frozen list preserves (14, 6).
+      final StreamingMarkdownController cBound = StreamingMarkdownController();
+      cBound.append('- a\n');
+      cBound.append('- b\n');
+      cBound.append('\n# H\n\n\npara\n');
+      final MarkdownDocument finBound = cBound.finish();
+      final MarkdownDocument fullBound = _defaultEngine.parse(cBound.buffer);
+      _expectEqualsFull(finBound, fullBound, 'list + heading + blank run');
+      _expectExactBoundaryTable(
+        finBound,
+        fullBound,
+        'list + heading + blank run',
+      );
+      final List<List<int>> bRecs = boundaryRecords(
+        cachedResumableBoundaries(finBound),
+      );
+      expect(
+        bRecs.any((List<int> r) => r[0] == 14 && r[1] == 6),
+        isTrue,
+        reason: 'expected (14, 6) in $bRecs',
+      );
+
+      // Part B: N = 60,000 linear counter & scaling bounds.
+      debugResetStreamingCounters();
+      final StreamingMarkdownController c60k = StreamingMarkdownController(
+        options: highBudget,
+      );
+      int prevUnits = 0;
+      for (int i = 0; i < 60000; i++) {
+        c60k.append('- a\n');
+        final int delta = debugStreamingTailParseUnits - prevUnits;
+        expect(delta, lessThanOrEqualTo(12));
+        prevUnits = debugStreamingTailParseUnits;
+        if (i == 0 || i == 1000 || i == 30000 || i == 59999) {
+          _expectM1(c60k, 'checkpoint $i');
+        }
+      }
+      expect(debugStreamingFullParses, 0);
+      expect(debugStreamingFrozenListItems, 59999);
+      final MarkdownDocument fin60k = c60k.finish();
+      expect(debugStreamingFullParses, 0);
+      expect(debugStreamingTailParseUnits, lessThanOrEqualTo(600000));
+      expect(debugStreamingBudgetUse(c60k).blocksOpened, 120001);
+      expect(debugStreamingBudgetUse(c60k).topSlots, 1);
+      expect(debugStreamingBudgetUse(c60k).tokens, 60000);
+      expect(debugStreamingBudgetUse(c60k).bytes, 0);
+      expect((fin60k.blocks.single as ListNode).items.length, 60000);
+
+      final int t15k = _measureMedianList(15000, 5, highBudget);
+      final int t60k = _measureMedianList(60000, 5, highBudget);
+      expect(
+        t60k,
+        lessThanOrEqualTo((t15k * 4.5).ceil()),
+        reason: 't15k=${t15k}us t60k=${t60k}us',
+      );
+
+      // Default maxBlocks (50,000) stops at append 25,001.
+      debugResetStreamingCounters();
+      final StreamingMarkdownController cDef = StreamingMarkdownController();
+      for (int i = 0; i < 60000; i++) {
+        cDef.append('- a\n');
+      }
+      expect(debugStreamingTailParses, 25001);
+      expect(debugStreamingTailParseUnits, lessThanOrEqualTo(250010));
+      expect(debugStreamingBudgetUse(cDef).blocksOpened, 50000);
+
+      for (final int mb in <int>[1000, 2000]) {
+        final int expectedItems = mb ~/ 2;
+        final int expectedParses = expectedItems + 1;
+        final MarkdownOptions mbOpts = MarkdownOptions(
+          budgets: MarkdownBudgets(maxBlocks: mb),
+        );
+        final MarkdownEngine mbEng = MarkdownEngine(defaultOptions: mbOpts);
+        debugResetStreamingCounters();
+        final StreamingMarkdownController cm = StreamingMarkdownController(
+          options: mbOpts,
+        );
+        for (int i = 0; i < 1500; i++) {
+          cm.append('- a\n');
+        }
+        expect(debugStreamingTailParses, expectedParses);
+        final MarkdownDocument finM = cm.finish();
+        expect((finM.blocks.single as ListNode).items.length, expectedItems);
+        _expectEqualsFull(finM, mbEng.parse(cm.buffer), 'maxBlocks=$mb');
+      }
+
+      // Part C: math inside list items.
+      const MarkdownOptions mathOpts = MarkdownOptions();
+      debugResetStreamingCounters();
+      final StreamingMarkdownController cMath = StreamingMarkdownController(
+        options: mathOpts,
+      );
+      for (int i = 0; i < 2000; i++) {
+        cMath.append('- \$\$ $i\n');
+      }
+      expect(debugStreamingFrozenListItems, 1999);
+      expect(debugStreamingFullParses, 0);
+      final MarkdownDocument finMath = cMath.finish();
+      expect(debugStreamingFullParses, 0);
+      expect(debugStreamingTailParseUnits, lessThanOrEqualTo(40000));
+      _expectEqualsFull(
+        finMath,
+        _defaultEngine.parse(cMath.buffer),
+        '2000 math list items',
+      );
+
+      for (final List<String> chunks in <List<String>>[
+        <String>['- \$\$ a\n  b\n  \$\$\n', '- next\n'],
+        <String>['- \$\$\n  a\n', '- next\n  \$\$\n'],
+        <String>['- \$\$ a\n  b\n', '- next\n  \$\$\n'],
+        <String>['- \$\$ a\n  b\n', '  \$\$\n- next\n'],
+      ]) {
+        final StreamingMarkdownController cm = StreamingMarkdownController(
+          options: mathOpts,
+        );
+        chunks.forEach(cm.append);
+        _expectEqualsFull(
+          cm.finish(),
+          _defaultEngine.parse(cm.buffer),
+          escapeForReport(chunks.join()),
+        );
+      }
+    },
+  );
+
+  test(
+    'cliff2-list-tight-loose-ordered-continuation-frontmatter-table-and-slugs',
+    () {
+      // (a) Ordered start == 3, and bestCount == 0 with active blocks.
+      final StreamingMarkdownController co = StreamingMarkdownController();
+      co.append('3. first\n');
+      co.append('4. second\n');
+      co.append('5. third\n');
+      expect((co.currentDocument.blocks.single as ListNode).start, 3);
+      _expectEqualsFull(
+        co.finish(),
+        _defaultEngine.parse(co.buffer),
+        'start=3',
+      );
+
+      for (final String tail in <String>['. c\n', 'rd\n', '']) {
+        final StreamingMarkdownController cSplit =
+            StreamingMarkdownController();
+        cSplit.append('1. a\n2. b\n');
+        cSplit.append('\n3');
+        expect(cSplit.currentDocument.blocks.length, 2);
+        final ListNode openFirst = cSplit.currentDocument.blocks[0] as ListNode;
+        expect(openFirst.items.length, 2);
+        expect(openFirst.start, 1);
+        if (tail.isNotEmpty) {
+          cSplit.append(tail);
+          if (tail == '. c\n') {
+            expect(cSplit.currentDocument.blocks.length, 1);
+            final ListNode looseThree =
+                cSplit.currentDocument.blocks.single as ListNode;
+            expect(looseThree.items.length, 3);
+            expect(looseThree.start, 1);
+            expect(looseThree.tight, isFalse);
+          } else {
+            expect(cSplit.settledBlockCount, 1);
+            final ListNode settledTwo = cSplit.settledBlocks.single as ListNode;
+            expect(settledTwo.items.length, 2);
+            expect(settledTwo.start, 1);
+          }
+        }
+        _expectEqualsFull(
+          cSplit.finish(),
+          _defaultEngine.parse(cSplit.buffer),
+          'split 1.a/2.b + \\n3 + $tail',
+        );
+      }
+
+      // (b) Tight -> loose transitions.
+      for (final List<String> chunks in <List<String>>[
+        <String>['- a\n', '- b\n', '\n- c\n'],
+        <String>['- a\n\n  a2\n', '- b\n'],
+        <String>['-\n\n', '- b\n'],
+      ]) {
+        final StreamingMarkdownController cl = StreamingMarkdownController();
+        chunks.forEach(cl.append);
+        expect((cl.currentDocument.blocks.single as ListNode).tight, isFalse);
+        _expectEqualsFull(
+          cl.finish(),
+          _defaultEngine.parse(cl.buffer),
+          escapeForReport(chunks.join()),
+        );
+      }
+
+      // (c) Task items.
+      final StreamingMarkdownController ct = StreamingMarkdownController();
+      ct.append('- [ ] a\n');
+      ct.append('- [x] b\n');
+      final ListNode taskList = ct.currentDocument.blocks.single as ListNode;
+      expect(taskList.items[0].taskState, isFalse);
+      expect(taskList.items[1].taskState, isTrue);
+      _expectEqualsFull(ct.finish(), _defaultEngine.parse(ct.buffer), 'tasks');
+
+      // (d) Duplicate headings inside frozen items across finish/replaceText.
+      final StreamingMarkdownController ch = StreamingMarkdownController();
+      ch.append('- # Intro\n');
+      ch.append('- # Intro\n');
+      ch.append('- # Intro\n');
+      ch.append('\n# Intro\n');
+      final List<String> slugs = <String>[];
+      for (final MarkdownOutlineItem o in ch.currentDocument.outline) {
+        slugs.add(o.slug);
+      }
+      expect(slugs, <String>['intro', 'intro-1', 'intro-2', 'intro-3']);
+      final MarkdownDocument finH = ch.finish();
+      _expectEqualsFull(finH, _defaultEngine.parse(ch.buffer), 'dup slugs');
+      ch.replaceText('- # Intro\n- # Intro\n\n# Intro\n');
+      _expectEqualsFull(
+        ch.finish(),
+        _defaultEngine.parse(ch.buffer),
+        'dup slugs after replaceText',
+      );
+
+      // (e) Multi-list & nested-sublist tightness.
+      final StreamingMarkdownController cm1 = StreamingMarkdownController();
+      cm1.append('- x\n\n- y\n* a\n* b\n');
+      final MarkdownDocument finM1 = cm1.finish();
+      _expectEqualsFull(finM1, _defaultEngine.parse(cm1.buffer), 'multi-list');
+      expect((finM1.blocks[0] as ListNode).tight, isFalse);
+      expect((finM1.blocks[1] as ListNode).tight, isTrue);
+
+      final StreamingMarkdownController cm2 = StreamingMarkdownController();
+      cm2.append('- item 0\n  * n1\n\n  * n2\n- item 1\n');
+      final MarkdownDocument finM2 = cm2.finish();
+      _expectEqualsFull(
+        finM2,
+        _defaultEngine.parse(cm2.buffer),
+        'nested loose',
+      );
+      final ListNode outer = finM2.blocks.single as ListNode;
+      expect(outer.tight, isTrue);
+      final ListNode inner = outer.items[0].children[1] as ListNode;
+      expect(inner.tight, isFalse);
+
+      // (f) Closed frontmatter + frozen list boundary table.
+      final StreamingMarkdownController cf = StreamingMarkdownController();
+      cf.append('---\nk: v\n---\n- a\n- b\n');
+      expect(debugFrozenListItemCount(cf), 1);
+      final MarkdownDocument finF = cf.finish();
+      final MarkdownDocument fullF = _defaultEngine.parse(cf.buffer);
+      _expectEqualsFull(finF, fullF, 'frontmatter + frozen list');
+      _expectExactBoundaryTable(finF, fullF, 'frontmatter + frozen list');
+      final List<List<int>> fRecs = boundaryRecords(
+        cachedResumableBoundaries(finF),
+      );
+      expect(fRecs, hasLength(2));
+      expect(fRecs[0][0], 0);
+      expect(fRecs[0][1], 1);
+      expect(fRecs[1][0], 13);
+      expect(fRecs[1][1], 4);
+    },
+  );
+
+  test(
+    'cliff2-list-exact-budgets-multi-list-and-fast-list-published-state',
+    () {
+      // (a) maxBlocks in 1..10 and maxTokens in 1..8.
+      const List<String> ls = <String>['- a\n', '- b\n', '- c\n', '- d\n'];
+      for (int mb = 1; mb <= 10; mb++) {
+        final MarkdownOptions opts = MarkdownOptions(
+          budgets: MarkdownBudgets(maxBlocks: mb),
+        );
+        final MarkdownEngine eng = MarkdownEngine(defaultOptions: opts);
+        final StreamingMarkdownController c = StreamingMarkdownController(
+          options: opts,
+        );
+        for (final String line in ls) {
+          c.append(line);
+          expect(
+            debugStreamingBudgetUse(c).blocksOpened,
+            lessThanOrEqualTo(mb),
+          );
+          final MarkdownDocument fullNow = eng.parse(c.buffer);
+          expect(
+            c.currentDocument.blocks.length,
+            fullNow.blocks.length,
+            reason: 'mb=$mb buf=${escapeForReport(c.buffer)}',
+          );
+          if (fullNow.blocks.isNotEmpty) {
+            expect(
+              (c.currentDocument.blocks[0] as ListNode).items.length,
+              (fullNow.blocks[0] as ListNode).items.length,
+              reason: 'mb=$mb items',
+            );
+          }
+        }
+        _expectEqualsFull(c.finish(), eng.parse(c.buffer), 'maxBlocks=$mb');
+      }
+
+      for (int mt = 1; mt <= 8; mt++) {
+        final MarkdownOptions opts = MarkdownOptions(
+          budgets: MarkdownBudgets(maxTokens: mt),
+        );
+        final MarkdownEngine eng = MarkdownEngine(defaultOptions: opts);
+        final StreamingMarkdownController c = StreamingMarkdownController(
+          options: opts,
+        );
+        for (int idx = 0; idx < 4; idx++) {
+          c.append('- **item$idx**\n');
+          expect(debugStreamingBudgetUse(c).tokens, lessThanOrEqualTo(mt + 1));
+        }
+        _expectEqualsFull(c.finish(), eng.parse(c.buffer), 'maxTokens=$mt');
+      }
+
+      // (b) Multi-list budget seed.
+      for (final int mb in <int>[7, 8, 9]) {
+        final MarkdownOptions opts = MarkdownOptions(
+          budgets: MarkdownBudgets(maxBlocks: mb),
+        );
+        final MarkdownEngine eng = MarkdownEngine(defaultOptions: opts);
+        final StreamingMarkdownController c = StreamingMarkdownController(
+          options: opts,
+        );
+        c.append('- *x*\n* a\n* b\n');
+        if (mb >= 8) {
+          expect(debugFrozenListItemCount(c), 1);
+        }
+        c.append('* c\n');
+        final MarkdownDocument fin = c.finish();
+        _expectEqualsFull(fin, eng.parse(c.buffer), 'multi-list mb=$mb');
+        if (mb <= 8) {
+          expect((fin.blocks[1] as ListNode).items.length, 2);
+        }
+      }
+
+      // (c) Unterminated new item + _fastList zero-reparse hit at 20,000 items.
+      final StreamingMarkdownController cFast = StreamingMarkdownController();
+      cFast.append('- item\n' * 20000);
+      cFast.append('- hello');
+      expect((cFast.currentDocument.blocks[0] as ListNode).items.length, 20001);
+      expect((cFast.currentDocument.blocks[0] as ListNode).start, 1);
+      debugResetStreamingCounters();
+      cFast.append(' world');
+      expect(debugStreamingTailParses, 0);
+      final ListNode fastList = cFast.currentDocument.blocks[0] as ListNode;
+      expect(fastList.items.length, 20001);
+      expect(fastList.span.endOffset, cFast.buffer.length);
+      _expectEqualsFull(
+        cFast.finish(),
+        _defaultEngine.parse(cFast.buffer),
+        '20k + fastList',
+      );
+
+      // (d) Continuation line on open list + second paragraph fastList hit.
+      final StreamingMarkdownController cCont = StreamingMarkdownController();
+      cCont.append('- a\n- b\n');
+      cCont.append('  line2\n');
+      final ListNode contList = cCont.currentDocument.blocks[0] as ListNode;
+      expect(contList.items.length, 2);
+      expect(contList.items[0].toPlainText(), 'a');
+      expect(contList.items[1].toPlainText(), 'b\nline2');
+      cCont.append('\n  para2');
+      debugResetStreamingCounters();
+      cCont.append(' more');
+      expect(debugStreamingTailParses, 0);
+      _expectEqualsFull(
+        cCont.finish(),
+        _defaultEngine.parse(cCont.buffer),
+        'continuation + para2 fastList',
+      );
+    },
+  );
+
+  test('cliff2-list-lifecycles-dead-chunk-closer-and-merged-replaceText', () {
+    // (a) finish() on 1,000 items followed by append('- b\n').
+    final StreamingMarkdownController ca = StreamingMarkdownController();
+    for (int i = 0; i < 1000; i++) {
+      ca.append('- a\n');
+    }
+    ca.finish();
+    expect(ca.settledPrefixBlockCount, 1);
+    final List<int> seenA = <int>[];
+    ca.addListener(() => seenA.add(ca.settledPrefixBlockCount));
+    debugResetStreamingCounters();
+    ca.append('- b\n');
+    expect(debugStreamingTailParseUnits, lessThanOrEqualTo(16));
+    expect(seenA, <int>[0]);
+    expect((ca.currentDocument.blocks.single as ListNode).items.length, 1001);
+
+    // (b) Repeated finish() notifies twice (0 then 1).
+    ca.finish();
+    final List<int> seenB = <int>[];
+    ca.addListener(() => seenB.add(ca.settledPrefixBlockCount));
+    ca.finish();
+    expect(seenB, <int>[0, 1]);
+    _expectEqualsFull(
+      ca.currentDocument,
+      _defaultEngine.parse(ca.buffer),
+      '14b',
+    );
+
+    // (c) Retained replaceText replacing an open list after # Title\n\n.
+    final StreamingMarkdownController cc = StreamingMarkdownController();
+    cc.append('# Title\n\n- a\n- b\n- c\n');
+    expect(cc.settledPrefixBlockCount, 1);
+    expect(debugFrozenListItemCount(cc), 2);
+    cc.replaceText('# Title\n\n- x\n- y\n');
+    expect(cc.settledPrefixBlockCount, 1);
+    expect((cc.currentDocument.blocks[1] as ListNode).items.length, 2);
+    expect(
+      (cc.currentDocument.blocks[1] as ListNode).items[0].toPlainText(),
+      'x',
+    );
+    _expectEqualsFull(cc.finish(), _defaultEngine.parse(cc.buffer), '14c');
+
+    // (d) Definitions route clears _openListItems.
+    final StreamingMarkdownController cd = StreamingMarkdownController();
+    for (int i = 0; i < 50; i++) {
+      cd.append('- [x]\n');
+    }
+    expect(debugFrozenListItemCount(cd), 49);
+    cd.append('\n[x]: https://example.com\n');
+    expect(debugFrozenListItemCount(cd), 0);
+    expect(cd.settledPrefixBlockCount, 0);
+    _expectEqualsFull(cd.finish(), _defaultEngine.parse(cd.buffer), '14d');
+
+    // (e) Dead-chunk closer scan with frozen list items under maxBlocks: 6.
+    const MarkdownOptions sixOpts = MarkdownOptions(
+      budgets: MarkdownBudgets(maxBlocks: 6),
+    );
+    const MarkdownEngine sixEng = MarkdownEngine(defaultOptions: sixOpts);
+    final StreamingMarkdownController ce = StreamingMarkdownController(
+      options: sixOpts,
+    );
+    ce.append('---\n- a\n- b\n');
+    expect(debugFrozenListItemCount(ce), 1);
+    ce.append('\n--\nx\n--');
+    expect((ce.currentDocument.blocks[1] as ListNode).items.length, 2);
+    ce.append('-\n');
+    final MarkdownDocument finE = ce.finish();
+    _expectEqualsFull(finE, sixEng.parse(ce.buffer), '14e dead-chunk closer');
+    expect(finE.frontmatter, isNotNull);
+
+    // (f) Merged list settled then unsettled by retained replaceText.
+    final StreamingMarkdownController cf1 = StreamingMarkdownController();
+    cf1.append('# Intro\n\n- a\n- b\n');
+    cf1.append('\n# H2\n');
+    expect(cf1.settledBlockCount, 2);
+    cf1.replaceText('# Intro\n\n- a\n- b\n\n- c\n');
+    final MarkdownDocument finF1 = cf1.finish();
+    _expectEqualsFull(finF1, _defaultEngine.parse(cf1.buffer), '14f1');
+    expect((finF1.blocks[1] as ListNode).items.length, 3);
+    expect((finF1.blocks[1] as ListNode).items[0].toPlainText(), 'a');
+
+    final StreamingMarkdownController cf2 = StreamingMarkdownController();
+    cf2.append('\n\n- a\n- b\n');
+    cf2.append('\n# H2\n');
+    expect(cf2.settledBlockCount, 1);
+    cf2.replaceText('\n\n- a\n- b\n\n- c\n');
+    final MarkdownDocument finF2 = cf2.finish();
+    _expectEqualsFull(finF2, _defaultEngine.parse(cf2.buffer), '14f2');
+    expect((finF2.blocks.single as ListNode).items.length, 3);
+    expect((finF2.blocks.single as ListNode).items[0].toPlainText(), 'a');
+  });
+}

@@ -568,6 +568,11 @@ void main() {
             in <(List<String>, String, String)>[
               (<String>['a\n\nb\n\nc\n'], 'd\n', 'ParagraphNode,ParagraphNode'),
               (<String>['# h\nx\n\ny\n'], 'z\n', 'HeadingNode,ParagraphNode'),
+              (
+                <String>['<details>\n\nx\n\ny\n'],
+                'z\n',
+                'HtmlBlockNode,ParagraphNode',
+              ),
             ]) {
           final List<Object> steps = <Object>[...before, _finish, after];
           final String why = _describe(steps);
