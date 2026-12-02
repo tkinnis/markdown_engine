@@ -109,6 +109,20 @@ const MarkdownEngine _gfm = MarkdownEngine(
   defaultOptions: MarkdownOptions.gfm(),
 );
 
+/// The two documents below with [fence] as their first line.
+List<(MarkdownEngine, String, List<int>)> _openerCases(String fence) =>
+    <(MarkdownEngine, String, List<int>)>[
+      (_default, '$fence\n\npara\n\nmore\n\n# h\n\nend\n', <int>[6, 12]),
+      (
+        _extended,
+        '$fence\n\n\n\na  \nhard break\n\n    indented code\n    more\n'
+            '\t\n\nline one\nline two lazy\n\n\t\n```dart\ncode\n```\n\n'
+            '1) one\n2) two\n\n\n| x |\n|---|\n| y |\nafter table text'
+            '\n\n\n\n1) one\n2) two\n\n# Title\n\n\n- a\n\n- b\n  ',
+        <int>[55, 82],
+      ),
+    ];
+
 /// `replaceText` cases on CR and CRLF text: each streams `src` cut at
 /// `cuts`, optionally calls `finish()`, replaces the text with
 /// `replacement`, and finishes; the finished document carries no table and
@@ -762,24 +776,21 @@ void main() {
     });
 
     test('the document starts with a frontmatter opener that never closes', () {
-      for (final (MarkdownEngine e, String t, List<int> cuts)
-          in <(MarkdownEngine, String, List<int>)>[
-            (_default, '---\n\npara\n\nmore\n\n# h\n\nend\n', <int>[6, 12]),
-            (
-              _extended,
-              '---\n\n\n\na  \nhard break\n\n    indented code\n    more\n'
-                  '\t\n\nline one\nline two lazy\n\n\t\n```dart\ncode\n```\n\n'
-                  '1) one\n2) two\n\n\n| x |\n|---|\n| y |\nafter table text'
-                  '\n\n\n\n1) one\n2) two\n\n# Title\n\n\n- a\n\n- b\n  ',
-              <int>[55, 82],
-            ),
-          ]) {
+      for (final (MarkdownEngine e, String t, List<int> cuts) in _openerCases(
+        '+++',
+      )) {
         for (final List<String> chunks in <List<String>>[
           chunkAt(t, cuts),
           _perLine(t),
         ]) {
+          final MarkdownDocument streamed = _stream(e, chunks);
           expect(
-            _expectExact(e, _stream(e, chunks), t),
+            isStreamAssembled(streamed),
+            isTrue,
+            reason: escapeForReport(t),
+          );
+          expect(
+            _expectExact(e, streamed, t),
             isFalse,
             reason: escapeForReport(t),
           );
@@ -1000,6 +1011,26 @@ void main() {
   });
 
   group('documents that stream cleanly carry the table', () {
+    test('a document that starts with a rule and a blank line has no '
+        "frontmatter and carries the full parse's table", () {
+      for (final (MarkdownEngine e, String t, List<int> cuts) in _openerCases(
+        '---',
+      )) {
+        for (final List<String> chunks in <List<String>>[
+          chunkAt(t, cuts),
+          _perLine(t),
+        ]) {
+          final MarkdownDocument streamed = _stream(e, chunks);
+          expect(streamed.frontmatter, isNull, reason: escapeForReport(t));
+          expect(
+            _expectExact(e, streamed, t),
+            isTrue,
+            reason: escapeForReport(t),
+          );
+        }
+      }
+    });
+
     test('a long document streamed in 50 chunks resumes its first edit', () {
       final StringBuffer sb = StringBuffer();
       for (int i = 1; i <= 40; i++) {

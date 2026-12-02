@@ -9,6 +9,7 @@ import 'block_parser.dart';
 import 'budgets.dart';
 import 'document.dart';
 import 'engine.dart';
+import 'frontmatter.dart';
 import 'inline_parser.dart';
 import 'options.dart';
 
@@ -68,6 +69,64 @@ Uint8List _buildStreamBlockStarterLut() {
 /// unreachable. Package-internal: the library exports only the controller.
 @visibleForTesting
 bool debugDisableStreamSettleDeferral = false;
+
+/// Tail parses that `StreamingMarkdownController` ran since the last
+/// [debugResetStreamingCounters]: every block parse of the unsettled tail on
+/// `append`, `replaceText` and `finish`. Counted only while asserts are
+/// enabled, so release and AOT builds do no work for it. Package-internal.
+@visibleForTesting
+int debugStreamingTailParses = 0;
+
+/// Full-document parses (`MarkdownEngine.parse`) that
+/// `StreamingMarkdownController` ran since the last
+/// [debugResetStreamingCounters]. Counted only while asserts are enabled.
+/// Package-internal.
+@visibleForTesting
+int debugStreamingFullParses = 0;
+
+/// Restarts at the document start that a frontmatter closer caused in
+/// `StreamingMarkdownController` since the last
+/// [debugResetStreamingCounters]. Counted only while asserts are enabled.
+/// Package-internal.
+@visibleForTesting
+int debugStreamingRestarts = 0;
+
+/// Code units the frontmatter closer scan of `StreamingMarkdownController`
+/// searched for a line feed since the last [debugResetStreamingCounters].
+/// Counted only while asserts are enabled. Package-internal.
+@visibleForTesting
+int debugStreamingCloserScanUnits = 0;
+
+/// Sets every streaming debug counter to 0.
+@visibleForTesting
+void debugResetStreamingCounters() {
+  debugStreamingTailParses = 0;
+  debugStreamingFullParses = 0;
+  debugStreamingRestarts = 0;
+  debugStreamingCloserScanUnits = 0;
+}
+
+/// The normalized text [controller] holds: the settled prefix, read from
+/// the raw buffer through the controller's own normalization fact as
+/// `replaceText` reads it, followed by the unsettled tail. Null on the
+/// definitions route, where the controller parses the raw buffer itself and
+/// keeps no tail. On every other route it equals
+/// `normalizeMarkdownSource(controller.buffer)`. Package-internal.
+@visibleForTesting
+String? debugStreamingNormalizedText(StreamingMarkdownController controller) {
+  if (controller._hasDefinitions) {
+    return null;
+  }
+  final int settledOffset = controller._settledOffset;
+  if (settledOffset == 0) {
+    return controller._tail;
+  }
+  final String raw = controller.buffer;
+  final String source = controller._sawNormalization
+      ? normalizeMarkdownSource(raw)
+      : raw;
+  return '${source.substring(0, settledOffset)}${controller._tail}';
+}
 
 /// Incremental streaming Markdown parser tailored for token-by-token feeds such
 /// as LLM completions, freezing settled top-level blocks and re-parsing only
@@ -146,6 +205,20 @@ final class StreamingMarkdownController {
   bool _settledSnapshotDirty = false;
   List<MarkdownBlockNode> _activeBlocks = emptyFrozenBlockList;
   int _safeSettledCount = 0;
+
+  /// The settled prefix (`settledPrefixBlockCount`) of the document the
+  /// controller last published.
+  int _publishedSettledCount = 0;
+
+  /// Whether the current call removed a settled block below
+  /// [_publishedSettledCount]. Set only by [_resetSettledBlocks] and
+  /// [_truncateSettledBlocks]; [_notifyListeners] publishes the discard
+  /// and clears it.
+  bool _discardPending = false;
+
+  /// Whether listeners are being told of a discard: the settled getters
+  /// then report no settled blocks.
+  bool _signalPhase = false;
   int _settledOffset = 0;
   int _settledLine = 1;
 
@@ -159,9 +232,23 @@ final class StreamingMarkdownController {
   int _tailGroupId = 0;
   String _tailIdPrefix = '';
   MarkdownFrontmatter? _frontmatter;
+
+  /// While the controller keeps blocks that a parse from the document start
+  /// settled on a frontmatter opener no line has closed, the normalized
+  /// offset of the first line not yet checked for a closer; -1 otherwise.
+  /// That parse rejected every line before it. A closer makes everything
+  /// from the document start through it frontmatter, so its arrival
+  /// discards the kept state and parses again from the document start.
+  int _fmCheckFrom = -1;
+
+  /// The opener character (`frontmatterOpenerChar`) while [_fmCheckFrom]
+  /// is set.
+  int _fmOpenerChar = 0;
   bool _hasDefinitions = false;
   bool _isFinished = false;
-  bool _pendingCr = false;
+
+  /// Whether the raw buffer differs from its normalized text. A fact about
+  /// the raw buffer: written only where the raw buffer is written.
   bool _sawNormalization = false;
   int _fastTailKind = _fastNone;
   int _fastParaRawStart = 0;
@@ -211,6 +298,12 @@ final class StreamingMarkdownController {
   /// cleared until `_clearParsingState`, and [finish] attaches no table.
   bool _tbValid = true;
 
+  /// Whether [replaceText] ran since the raw buffer was last emptied. A
+  /// fact about the raw buffer's history, not about the parse, so clearing
+  /// the parsing state keeps it, and while it is set the settled prefix's
+  /// table stays invalid.
+  bool _tbReplaced = false;
+
   /// Blocks opened, inline tokens used and reference bytes expanded before
   /// the settled offset.
   int _tbBlocks = 0;
@@ -228,7 +321,7 @@ final class StreamingMarkdownController {
 
   void _tbReset() {
     _tbN = 0;
-    _tbValid = true;
+    _tbValid = !_tbReplaced;
     _tbBlocks = 0;
     _tbTokens = 0;
     _tbBytes = 0;
@@ -342,6 +435,18 @@ final class StreamingMarkdownController {
     _tbBytes += _tbAfter[2 * (k - 1) + 1];
   }
 
+  /// Whether the raw buffer ends with a carriage return. Normalization has
+  /// already written it to the tail as a line feed, so a line feed that
+  /// starts the next chunk completes that CR LF pair and adds no line.
+  bool get _rawEndsWithCr {
+    final List<String> chunks = _rawChunks;
+    if (chunks.isEmpty) {
+      return false;
+    }
+    final String last = chunks[chunks.length - 1];
+    return last.codeUnitAt(last.length - 1) == 0x0D;
+  }
+
   /// Raw accumulated Markdown source text received so far.
   String get buffer {
     if (_rawChunks.isEmpty) {
@@ -360,13 +465,24 @@ final class StreamingMarkdownController {
   MarkdownDocument get document => _currentDocument;
 
   /// Frozen top-level blocks already finalized earlier in the stream.
-  List<MarkdownBlockNode> get settledBlocks => _settledBlocksView();
+  ///
+  /// Empty during the notification that publishes a discard of settled
+  /// blocks (see [settledPrefixBlockCount]).
+  List<MarkdownBlockNode> get settledBlocks =>
+      _signalPhase ? emptyFrozenBlockList : _settledBlocksView();
 
   /// Trailing active blocks currently open/re-parsed on new chunks.
-  List<MarkdownBlockNode> get activeBlocks => _activeBlocks;
+  ///
+  /// Every block of the document during the notification that publishes a
+  /// discard of settled blocks (see [settledPrefixBlockCount]).
+  List<MarkdownBlockNode> get activeBlocks =>
+      _signalPhase ? rawDocumentBlocks(_currentDocument) : _activeBlocks;
 
   /// Count of settled top-level blocks currently frozen.
-  int get settledBlockCount => _settledBlocks.length;
+  ///
+  /// 0 during the notification that publishes a discard of settled blocks
+  /// (see [settledPrefixBlockCount]).
+  int get settledBlockCount => _signalPhase ? 0 : _settledBlocks.length;
 
   /// Exact prefix length of `currentDocument.blocks` whose block objects are
   /// frozen and identical by reference across subsequent active-tail chunks.
@@ -381,7 +497,9 @@ final class StreamingMarkdownController {
   /// matches `activeBlocks`. After [finish] completes without a subsequent
   /// [append], [replaceText], or [reset], this equals
   /// `currentDocument.blocks.length`.
-  int get settledPrefixBlockCount {
+  int get settledPrefixBlockCount => _signalPhase ? 0 : _settledPrefixCount();
+
+  int _settledPrefixCount() {
     if (_hasDefinitions && !_isFinished) {
       return 0;
     }
@@ -415,12 +533,33 @@ final class StreamingMarkdownController {
     _listeners.clear();
   }
 
+  /// Records the settled prefix of the document the call publishes and
+  /// notifies listeners.
+  ///
+  /// When the call discarded settled blocks that were published and still
+  /// ends with settled blocks, listeners are first notified with the same
+  /// document while the settled getters report none, so a consumer that
+  /// caches per settled index sees a prefix of 0 before the new prefix.
   @pragma('vm:never-inline')
   void _notifyListeners() {
+    final bool discarded = _discardPending;
+    _discardPending = false;
+    final int prefix = _settledPrefixCount();
+    _publishedSettledCount = prefix;
     if (_listeners.isEmpty) {
       return;
     }
     final List<void Function()> snapshot = List<void Function()>.of(_listeners);
+    if (discarded && prefix > 0) {
+      _signalPhase = true;
+      try {
+        for (final void Function() listener in snapshot) {
+          listener();
+        }
+      } finally {
+        _signalPhase = false;
+      }
+    }
     for (final void Function() listener in snapshot) {
       listener();
     }
@@ -437,6 +576,9 @@ final class StreamingMarkdownController {
   }
 
   void _resetSettledBlocks() {
+    if (_settledBlocks.isNotEmpty && _publishedSettledCount > 0) {
+      _discardPending = true;
+    }
     _lastListIndex = -1;
     if (_settledShared) {
       _settledBlocks = <MarkdownBlockNode>[];
@@ -447,6 +589,10 @@ final class StreamingMarkdownController {
   }
 
   void _truncateSettledBlocks(int targetLen) {
+    if (targetLen < _settledBlocks.length &&
+        targetLen < _publishedSettledCount) {
+      _discardPending = true;
+    }
     if (_lastListIndex >= targetLen) {
       _lastListIndex = -1;
     }
@@ -943,13 +1089,14 @@ final class StreamingMarkdownController {
     if (wasFinished) {
       _reopenAfterFinish();
     }
+    final bool afterCr = _rawEndsWithCr;
     _rawChunks.add(chunk);
     _rawLength = nextLen;
 
     final int chunkLen = chunk.length;
     int nlCount = 0;
     int firstNlIdx = -1;
-    bool needsNorm = _pendingCr;
+    bool needsNorm = afterCr;
     if (!needsNorm) {
       for (int i = 0; i < chunkLen; i++) {
         final int cu = chunk.codeUnitAt(i);
@@ -969,6 +1116,9 @@ final class StreamingMarkdownController {
 
     bool publish = true;
     bool handled = false;
+    // Where the text this call adds starts in the tail, while a frontmatter
+    // closer is watched for.
+    final int scanFrom = _fmCheckFrom >= 0 ? _tail.length : -1;
     if (!wasFinished && !needsNorm && _fastTailKind != _fastNone) {
       switch (_fastTailKind) {
         case _fastPara:
@@ -1000,16 +1150,28 @@ final class StreamingMarkdownController {
         if (!needsNorm) {
           _tail = _tail.isEmpty ? chunk : '$_tail$chunk';
         } else {
-          _appendNormalizedChunk(chunk);
+          _appendNormalizedChunk(chunk, afterCr: afterCr);
+        }
+        if (scanFrom >= 0 && _scanForFrontmatterCloser(scanFrom)) {
+          _restartAtDocumentStart(_normalizedBuffer());
         }
         publish = _reparseTail(opts);
       }
+    } else if (scanFrom >= 0 && _scanForFrontmatterCloser(scanFrom)) {
+      // A fast path appended a closer line without parsing it.
+      _restartAtDocumentStart(_normalizedBuffer());
+      publish = _reparseTail(opts);
     }
     if (publish) {
       _publishTailDocument(opts);
     }
-    if (_listeners.isNotEmpty) {
+    if (_listeners.isNotEmpty || _discardPending) {
       _notifyListeners();
+    } else {
+      // The prefix _notifyListeners would record: after an append the
+      // published document holds every settled block, and on the
+      // definitions route the settled list is empty.
+      _publishedSettledCount = _settledBlocks.length;
     }
     return _currentDocument;
   }
@@ -1110,7 +1272,7 @@ final class StreamingMarkdownController {
     final String newNorm = normalizeMarkdownSource(fullText);
     _rawChunks = fullText.isEmpty ? <String>[] : <String>[fullText];
     _rawLength = fullText.length;
-    _pendingCr = false;
+    _sawNormalization = !identical(newNorm, fullText);
 
     if (_settledOffset > 0 &&
         newNorm.length >= _settledOffset &&
@@ -1121,14 +1283,28 @@ final class StreamingMarkdownController {
       }
       _unsettleTrailingList();
       _tail = newNorm.substring(_settledOffset);
+      if (_fmCheckFrom >= 0) {
+        if (_settledOffset == 0) {
+          // The only settled block was a trailing list: the parse from the
+          // document start decides the opener itself.
+          _clearParsingState();
+          _tail = newNorm;
+        } else {
+          // Everything after the settled prefix is new text, so every line
+          // of it is checked for a closer.
+          _fmCheckFrom = _settledOffset;
+          if (_scanForFrontmatterCloser(0)) {
+            _restartAtDocumentStart(newNorm);
+          }
+        }
+      }
     } else {
       _clearParsingState();
       _tail = newNorm;
     }
-    // Set after the clear above, which resets it.
-    _sawNormalization = !identical(newNorm, fullText);
-    // A replaced text gets no boundary table until the parsing state is
-    // next cleared: its first edit takes the exact full reparse.
+    // A replaced text gets no assembled boundary table until the raw buffer
+    // is next emptied: its first edit takes the exact full reparse.
+    _tbReplaced = true;
     _tbValid = false;
     if (_rawLength == 0 ||
         _hasDefinitions ||
@@ -1211,6 +1387,7 @@ final class StreamingMarkdownController {
     final MarkdownOptions opts = effectiveOptions;
     final String fullSource = buffer;
     if (fullSource.isEmpty) {
+      _tbReplaced = false;
       _clearParsingState();
       _currentDocument = createFrozenDocument(
         source: fullSource,
@@ -1226,7 +1403,24 @@ final class StreamingMarkdownController {
       return _currentDocument;
     }
 
+    if (_fmCheckFrom >= 0 &&
+        !_hasDefinitions &&
+        isFrontmatterCloserLine(
+          _tail,
+          _fmCheckFrom - _settledOffset,
+          _tail.length,
+          _fmOpenerChar,
+        )) {
+      // A full parse reads the unterminated last line as the closer. With
+      // nothing settled after the restart, the full-parse route below runs.
+      _restartAtDocumentStart(_normalizedBuffer());
+    }
+
     if (_hasDefinitions || _settledBlocks.isEmpty) {
+      assert(() {
+        debugStreamingFullParses++;
+        return true;
+      }());
       final MarkdownDocument finalDoc = engine.parse(fullSource, options: opts);
       _resetSettledBlocks();
       _settledBlocks.addAll(finalDoc.blocks);
@@ -1246,6 +1440,10 @@ final class StreamingMarkdownController {
     }
 
     final String tailSlice = _tail;
+    assert(() {
+      debugStreamingTailParses++;
+      return true;
+    }());
     final Phase1Result phase1 = _blockParser.parse(
       tailSlice,
       baseOffset: _settledOffset,
@@ -1258,6 +1456,11 @@ final class StreamingMarkdownController {
         phase1.footnoteDefinitions.isNotEmpty ||
         phase1.abbreviations.isNotEmpty) {
       _hasDefinitions = true;
+      _fmCheckFrom = -1;
+      assert(() {
+        debugStreamingFullParses++;
+        return true;
+      }());
       final MarkdownDocument finalDoc = engine.parse(fullSource, options: opts);
       _resetSettledBlocks();
       _settledBlocks.addAll(finalDoc.blocks);
@@ -1346,6 +1549,8 @@ final class StreamingMarkdownController {
   void reset() {
     _rawChunks = <String>[];
     _rawLength = 0;
+    _sawNormalization = false;
+    _tbReplaced = false;
     _clearParsingState();
     _isFinished = false;
     _currentDocument = createFrozenDocument(
@@ -1373,9 +1578,8 @@ final class StreamingMarkdownController {
     _tailGroupId = 0;
     _tailIdPrefix = '';
     _frontmatter = null;
+    _fmCheckFrom = -1;
     _hasDefinitions = false;
-    _pendingCr = false;
-    _sawNormalization = false;
     _fastTailKind = _fastNone;
     _fastParaRawStart = 0;
     _fastTableLastLineStart = 0;
@@ -1384,15 +1588,13 @@ final class StreamingMarkdownController {
     _tbReset();
   }
 
+  /// Appends [chunk] to the tail normalized: CR LF and a lone CR become a
+  /// line feed and NUL becomes U+FFFD. [afterCr] says whether the raw
+  /// buffer ended in CR before [chunk], in which case a line feed that
+  /// starts [chunk] completes that pair and is dropped.
   @pragma('vm:never-inline')
-  void _appendNormalizedChunk(String chunk) {
-    int chunkStart = 0;
-    if (_pendingCr) {
-      _pendingCr = false;
-      if (chunk.codeUnitAt(0) == 0x0A) {
-        chunkStart = 1;
-      }
-    }
+  void _appendNormalizedChunk(String chunk, {required bool afterCr}) {
+    final int chunkStart = afterCr && chunk.codeUnitAt(0) == 0x0A ? 1 : 0;
     if (chunkStart < chunk.length) {
       bool needsNorm = false;
       for (int i = chunkStart; i < chunk.length; i++) {
@@ -1414,12 +1616,8 @@ final class StreamingMarkdownController {
           final int cu = chunk.codeUnitAt(i);
           if (cu == 0x0D) {
             buf.writeCharCode(0x0A);
-            if (i + 1 < chunk.length) {
-              if (chunk.codeUnitAt(i + 1) == 0x0A) {
-                i++;
-              }
-            } else {
-              _pendingCr = true;
+            if (i + 1 < chunk.length && chunk.codeUnitAt(i + 1) == 0x0A) {
+              i++;
             }
           } else if (cu == 0x00) {
             buf.writeCharCode(0xFFFD);
@@ -1432,6 +1630,69 @@ final class StreamingMarkdownController {
     }
   }
 
+  /// The normalized text of the raw buffer.
+  String _normalizedBuffer() {
+    final String raw = buffer;
+    return _sawNormalization ? normalizeMarkdownSource(raw) : raw;
+  }
+
+  /// Checks each line that the tail text from [addedFrom] (a tail offset)
+  /// terminates, from the line at [_fmCheckFrom] on, with
+  /// [isFrontmatterCloserLine]. Returns whether one of them closes the
+  /// watched opener; otherwise moves [_fmCheckFrom] to the start of the
+  /// tail's last, unterminated line.
+  ///
+  /// Only the added text is searched for line feeds, so each code unit is
+  /// searched once over a stream however its lines are chunked. The tail
+  /// is normalized, so LF, CR LF, a lone CR and a CR LF pair split between
+  /// chunks each end the line where a full parse ends it.
+  bool _scanForFrontmatterCloser(int addedFrom) {
+    final String tail = _tail;
+    int nl = tail.indexOf('\n', addedFrom);
+    if (nl == -1) {
+      assert(() {
+        debugStreamingCloserScanUnits += tail.length - addedFrom;
+        return true;
+      }());
+      return false;
+    }
+    final int base = _settledOffset;
+    int start = _fmCheckFrom - base;
+    while (true) {
+      if (isFrontmatterCloserLine(tail, start, nl, _fmOpenerChar)) {
+        assert(() {
+          debugStreamingCloserScanUnits += nl + 1 - addedFrom;
+          return true;
+        }());
+        return true;
+      }
+      start = nl + 1;
+      nl = tail.indexOf('\n', start);
+      if (nl == -1) {
+        break;
+      }
+    }
+    assert(() {
+      debugStreamingCloserScanUnits += tail.length - addedFrom;
+      return true;
+    }());
+    _fmCheckFrom = base + start;
+    return false;
+  }
+
+  /// Discards the whole parsing state, settled blocks included, and makes
+  /// [normalized], the normalized text of the whole buffer, the tail, so
+  /// the next tail parse starts at the document start and decides the
+  /// frontmatter there. The raw buffer and its facts are kept.
+  void _restartAtDocumentStart(String normalized) {
+    assert(() {
+      debugStreamingRestarts++;
+      return true;
+    }());
+    _clearParsingState();
+    _tail = normalized;
+  }
+
   bool _reparseTail(MarkdownOptions opts) {
     final String tailSlice = _tail;
     if (tailSlice.isEmpty && _settledBlocks.isEmpty) {
@@ -1439,6 +1700,10 @@ final class StreamingMarkdownController {
       return false;
     }
 
+    assert(() {
+      debugStreamingTailParses++;
+      return true;
+    }());
     final Phase1Result phase1 = _blockParser.parse(
       tailSlice,
       baseOffset: _settledOffset,
@@ -1455,8 +1720,12 @@ final class StreamingMarkdownController {
       return false;
     }
 
-    if (_settledOffset == 0 && phase1.frontmatter != null) {
-      _frontmatter = phase1.frontmatter!.frontmatter;
+    if (_settledOffset == 0) {
+      // A closer on the unterminated last line stops being one when the
+      // line grows, so each parse from the document start decides it. Such
+      // a parse also decides afresh whether a closer is watched for.
+      _frontmatter = phase1.frontmatter?.frontmatter;
+      _fmCheckFrom = -1;
     }
 
     final bool trackHeadings = opts.headingSlugs && phase1.hasHeading;
@@ -1485,8 +1754,13 @@ final class StreamingMarkdownController {
       _activeBlocks = tailBlocks;
     }
 
+    assert(
+      _fmCheckFrom < 0 || _settledOffset <= _fmCheckFrom,
+      'a settled block passed a line not yet checked for a closer',
+    );
+
     _fastTailKind = _fastNone;
-    if (!_pendingCr && _activeBlocks.length == 1) {
+    if (!_rawEndsWithCr && _activeBlocks.length == 1) {
       _updateFastTailEligibility(phase1, opts);
     }
     return true;
@@ -1780,6 +2054,18 @@ final class StreamingMarkdownController {
     }
 
     if (newlySettled > 0) {
+      final int openerChar = _blockParser.lastUnclosedFrontmatterChar;
+      if (baseOff == 0 && openerChar != 0) {
+        // The parse from the document start found no closer on any line,
+        // its last line included, and blocks settled while the opener is
+        // open: a closer arriving later must discard them.
+        _fmOpenerChar = openerChar;
+        _fmCheckFrom = tailSlice.lastIndexOf('\n') + 1;
+        assert(
+          tailSlice.indexOf('\n', tailSlice.indexOf('\n') + 1) != -1,
+          'the watch armed while the second line was unterminated',
+        );
+      }
       if (_tbValid) {
         _tbSettle(
           tailSlice,
@@ -1911,6 +2197,13 @@ final class StreamingMarkdownController {
       return;
     }
     if (_hasDefinitions) {
+      // The definitions route parses the whole buffer on every call, so no
+      // closer needs watching.
+      _fmCheckFrom = -1;
+      assert(() {
+        debugStreamingFullParses++;
+        return true;
+      }());
       final String fullSource = fullSourceOverride ?? buffer;
       final MarkdownDocument doc = engine.parse(fullSource, options: opts);
       _resetSettledBlocks();

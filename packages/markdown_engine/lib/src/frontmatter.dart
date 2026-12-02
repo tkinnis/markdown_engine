@@ -19,91 +19,138 @@ final class ParsedFrontmatter {
   final int bodyStartLine;
 }
 
-/// Returns whether normalized [source] begins with a valid YAML (`---`) or
-/// TOML (`+++`) frontmatter opening fence line followed by a newline.
-bool hasFrontmatterOpenerLine(String source) {
+/// The opener of the frontmatter that normalized [source] starts with:
+/// 0x2D (`-`) for YAML, 0x2B (`+`) for TOML, or 0 when it starts none.
+///
+/// This function owns the whole opener rule. The first line must be `---`
+/// or `+++` followed only by whitespace that `String.trimRight` removes,
+/// and it must end in a line feed. A TOML opener needs nothing more. A YAML
+/// opener also needs a second line that is not blank: a terminated second
+/// line holding nothing, or only spaces (U+0020) and tabs (U+0009), makes
+/// the `---` a thematic break and the document one without frontmatter, as
+/// in CommonMark, where such a line is blank. Any other second line,
+/// including one holding U+00A0 or another Unicode space, keeps the opener.
+///
+/// While the second line is the unterminated last line of [source] and
+/// holds only spaces and tabs, or nothing, the decision is still open: more
+/// text can end the line (no opener) or add to it (an opener). The function
+/// answers YAML in that state. A full parse of such text cannot find a
+/// closer after its second line, so the answer never changes its output,
+/// and a stream never treats a second line it has not yet seen end as
+/// evidence that the document has no opener.
+int frontmatterOpenerChar(String source) {
   if (source.length < 4) {
-    return false;
+    return 0;
   }
   final int c0 = source.codeUnitAt(0);
   if (c0 != 0x2D && c0 != 0x2B) {
-    return false;
+    return 0;
   }
   if (source.codeUnitAt(1) != c0 || source.codeUnitAt(2) != c0) {
-    return false;
+    return 0;
   }
   final int c3 = source.codeUnitAt(3);
+  final int firstNl;
   if (c3 == 0x0A) {
-    return true;
-  }
-  if (c3 < 0x80 && c3 != 0x20 && c3 != 0x09 && !(c3 >= 0x0B && c3 <= 0x0D)) {
-    return false;
-  }
-  final int firstNl = source.indexOf('\n', 3);
-  if (firstNl == -1) {
-    return false;
-  }
-  for (int i = 3; i < firstNl; i++) {
-    final int cu = source.codeUnitAt(i);
-    if (cu != 0x20 && cu != 0x09) {
-      return source.substring(3, firstNl).trimRight().isEmpty;
+    firstNl = 3;
+  } else {
+    if (c3 < 0x80 && c3 != 0x20 && c3 != 0x09 && !(c3 >= 0x0B && c3 <= 0x0D)) {
+      return 0;
+    }
+    firstNl = source.indexOf('\n', 3);
+    if (firstNl == -1) {
+      return 0;
+    }
+    for (int i = 3; i < firstNl; i++) {
+      final int cu = source.codeUnitAt(i);
+      if (cu != 0x20 && cu != 0x09) {
+        if (source.substring(3, firstNl).trimRight().isNotEmpty) {
+          return 0;
+        }
+        break;
+      }
     }
   }
-  return true;
+  if (c0 == 0x2B) {
+    return 0x2B;
+  }
+  final int len = source.length;
+  for (int i = firstNl + 1; i < len; i++) {
+    final int cu = source.codeUnitAt(i);
+    if (cu == 0x0A) {
+      return 0;
+    }
+    if (cu != 0x20 && cu != 0x09) {
+      return 0x2D;
+    }
+  }
+  return 0x2D;
+}
+
+/// Returns whether normalized [source] begins with a YAML (`---`) or TOML
+/// (`+++`) frontmatter opener, by the rule [frontmatterOpenerChar] states:
+/// an opening fence line followed by a newline and, for YAML, a second line
+/// that is not blank.
+bool hasFrontmatterOpenerLine(String source) =>
+    frontmatterOpenerChar(source) != 0;
+
+/// Whether the line of normalized [source] from [start] to [end], its line
+/// ending excluded, closes frontmatter whose opener is made of
+/// [openerChar]: `---` or `...` for a YAML (`-`) opener, `+++` for a TOML
+/// (`+`) opener, each followed only by whitespace that `String.trimRight`
+/// removes.
+bool isFrontmatterCloserLine(
+  String source,
+  int start,
+  int end,
+  int openerChar,
+) {
+  if (end - start < 3) {
+    return false;
+  }
+  final int c = source.codeUnitAt(start);
+  if (openerChar == 0x2D) {
+    if (c != 0x2D && c != 0x2E) {
+      return false;
+    }
+    final String trimmed = source.substring(start, end).trimRight();
+    return trimmed == '---' || trimmed == '...';
+  }
+  return c == 0x2B && source.substring(start, end).trimRight() == '+++';
 }
 
 /// Attempts to parse leading YAML (`---`) or TOML (`+++`) frontmatter at the
 /// very beginning of normalized [source].
+///
+/// The document must start with an opener by the rule
+/// [frontmatterOpenerChar] states, so a `---` followed by a blank second
+/// line is no opener. The first later line that [isFrontmatterCloserLine]
+/// accepts closes the region, with no awareness of fenced code inside it,
+/// and an unterminated last line counts. An opener that no line closes
+/// gives null.
 ParsedFrontmatter? tryParseFrontmatter(String source) {
-  final int len = source.length;
-  if (len < 3) {
+  final int opener = frontmatterOpenerChar(source);
+  if (opener == 0) {
     return null;
   }
-  final int c0 = source.codeUnitAt(0);
-  if (c0 != 0x2D && c0 != 0x2B) {
-    return null;
-  }
-  if (source.codeUnitAt(1) != c0 || source.codeUnitAt(2) != c0) {
-    return null;
-  }
-  final int firstNl = source.indexOf('\n');
-  final String firstLine = firstNl == -1
-      ? source
-      : source.substring(0, firstNl);
-  final String trimmedFirst = firstLine.trimRight();
-
-  String? format;
-  if (trimmedFirst == '---') {
-    format = 'yaml';
-  } else if (trimmedFirst == '+++') {
-    format = 'toml';
-  } else {
-    return null;
-  }
-
-  if (firstNl == -1) {
-    return null;
-  }
-
-  int cursor = firstNl + 1;
+  final String format = opener == 0x2D ? 'yaml' : 'toml';
+  int cursor = source.indexOf('\n') + 1;
   int lineNumber = 2;
   final int rawStart = cursor;
 
   while (cursor <= source.length) {
     final int nextNl = source.indexOf('\n', cursor);
-    final String line = nextNl == -1
-        ? source.substring(cursor)
-        : source.substring(cursor, nextNl);
-    final String trimmed = line.trimRight();
-
-    final bool isCloser = format == 'yaml'
-        ? (trimmed == '---' || trimmed == '...')
-        : (trimmed == '+++');
+    final bool isCloser = isFrontmatterCloserLine(
+      source,
+      cursor,
+      nextNl == -1 ? source.length : nextNl,
+      opener,
+    );
 
     if (isCloser) {
       final String raw = source.substring(rawStart, cursor);
       final int endOffset = nextNl == -1 ? source.length : nextNl + 1;
-      final Map<String, Object?> entries = format == 'yaml'
+      final Map<String, Object?> entries = opener == 0x2D
           ? _parseYamlEntries(raw)
           : _parseTomlEntries(raw);
       final FrontmatterNode node = createFrozenFrontmatterNode(

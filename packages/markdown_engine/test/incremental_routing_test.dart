@@ -733,29 +733,59 @@ Trailing paragraph[^fn1].
           equals(MarkdownReparsePlan.full),
         );
 
-        // Unclosed leading `---` (including trailing NBSP) has only boundary 0 -> full.
+        // Unclosed leading `---` (including trailing NBSP) with a key on the
+        // second line has only boundary 0 -> full.
+        const String leadingOpener =
+            '---\u00A0\nk: v\n\nParagraph one.\n\nParagraph two.\n';
+        final MarkdownDocument openerDoc = engine.parse(leadingOpener);
+        expect(openerDoc.frontmatter, isNull);
+        expect(cachedResumableBoundaries(openerDoc)!.length, 1);
+        final _EditStep closeFmEdit = _replaceFirstEdit(
+          leadingOpener,
+          'Paragraph two.',
+          '---',
+        );
+        expect(
+          parser.plan(openerDoc, closeFmEdit.source, edit: closeFmEdit.edit),
+          equals(MarkdownReparsePlan.full),
+        );
+        final IncrementalParseResult closedFmRes = parser.parseIncremental(
+          closeFmEdit.source,
+          previousDocument: openerDoc,
+          edit: closeFmEdit.edit,
+        );
+        expect(closedFmRes.document.frontmatter, isNotNull);
+        _assertFullDocumentParity(
+          closedFmRes.document,
+          engine.parse(closeFmEdit.source),
+          reason: 'unclosed-nbsp-frontmatter-closed-later',
+        );
+
+        // A leading `---` (including trailing NBSP) followed by a blank line
+        // opens no frontmatter, so its boundaries let the edit resume.
         const String leadingHr =
             '---\u00A0\n\nParagraph one.\n\nParagraph two.\n';
         final MarkdownDocument hrDoc = engine.parse(leadingHr);
         expect(hrDoc.frontmatter, isNull);
-        final _EditStep closeFmEdit = _replaceFirstEdit(
+        final _EditStep hrEdit = _replaceFirstEdit(
           leadingHr,
           'Paragraph two.',
           '---',
         );
         expect(
-          parser.plan(hrDoc, closeFmEdit.source, edit: closeFmEdit.edit),
-          equals(MarkdownReparsePlan.full),
+          parser.plan(hrDoc, hrEdit.source, edit: hrEdit.edit),
+          equals(MarkdownReparsePlan.incremental),
         );
-        final IncrementalParseResult closedFmRes = parser.parseIncremental(
-          closeFmEdit.source,
+        final IncrementalParseResult hrRes = parser.parseIncremental(
+          hrEdit.source,
           previousDocument: hrDoc,
-          edit: closeFmEdit.edit,
+          edit: hrEdit.edit,
         );
+        expect(hrRes.document.frontmatter, isNull);
         _assertFullDocumentParity(
-          closedFmRes.document,
-          engine.parse(closeFmEdit.source),
-          reason: 'unclosed-nbsp-frontmatter-closed-later',
+          hrRes.document,
+          engine.parse(hrEdit.source),
+          reason: 'leading-nbsp-rule-and-blank-line-edited',
         );
 
         // Edit spanning > 4096 UTF-16 code units between boundaries routes plan() to full,

@@ -654,9 +654,15 @@ final class ReusableNormalizedBlockParser {
   /// Top-level blocks the last parse opened, before any post-pass.
   int get lastRootChildCount => _engine?.rootChildCount ?? 0;
 
+  /// The opener character (`frontmatterOpenerChar`) of the unclosed
+  /// frontmatter opener the last parse started on at the document start,
+  /// or 0 when it started on none. An unclosed opener keeps a full parse
+  /// from ever being idle. Set only while [streamRecording] is on.
+  int lastUnclosedFrontmatterChar = 0;
+
   /// Whether the last parse started at the document start on an unclosed
   /// frontmatter opener, which keeps a full parse from ever being idle.
-  bool lastHadUnclosedFrontmatter = false;
+  bool get lastHadUnclosedFrontmatter => lastUnclosedFrontmatterChar != 0;
 
   /// Parses already-normalized [normalizedSource] reusing scratch buffers.
   ///
@@ -673,7 +679,7 @@ final class ReusableNormalizedBlockParser {
     FrontmatterNode? frontmatterNode;
     int bodyStartOffset = 0;
     int bodyStartLine = baseLine;
-    bool unclosedFrontmatter = false;
+    int unclosedChar = 0;
     if (options.frontmatter &&
         baseOffset == 0 &&
         normalizedSource.length >= 3 &&
@@ -684,12 +690,12 @@ final class ReusableNormalizedBlockParser {
         frontmatterNode = parsed.node;
         bodyStartOffset = parsed.bodyStartOffset;
         bodyStartLine = parsed.bodyStartLine;
-      } else if (streamRecording &&
-          hasFrontmatterOpenerLine(normalizedSource)) {
-        unclosedFrontmatter = true;
+      } else if (streamRecording) {
+        unclosedChar = frontmatterOpenerChar(normalizedSource);
       }
     }
-    lastHadUnclosedFrontmatter = unclosedFrontmatter;
+    lastUnclosedFrontmatterChar = unclosedChar;
+    final bool unclosedFrontmatter = unclosedChar != 0;
     final int lineCount = _splitNormalizedLinesIntoScratch(
       normalizedSource,
       bodyStartOffset,

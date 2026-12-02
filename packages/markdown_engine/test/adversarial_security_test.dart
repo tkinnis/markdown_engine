@@ -555,7 +555,10 @@ Foot[^1] and second[^2].
         ctrl.removeListener(onUpdate);
         ctrl.dispose();
         ctrl.reset();
-        expect(calls, 6);
+        // The append after finish() drops the heading finish() settled, so
+        // it notifies twice: first with a settled prefix of 0, then with
+        // the reparsed tail.
+        expect(calls, 7);
 
         // 25 KB / 200-chunk stream scales cleanly without O(N^2) blowup.
         final StreamingMarkdownController largeStream =
