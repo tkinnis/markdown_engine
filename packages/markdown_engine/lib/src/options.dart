@@ -213,6 +213,13 @@ final class MarkdownOptions {
   final bool alerts;
 
   /// Enables leading YAML or TOML document frontmatter extraction.
+  ///
+  /// A document opens frontmatter when its first line is `---` or `+++`
+  /// (trailing whitespace allowed) and, for YAML, its second line is not
+  /// blank, so `---` followed by an empty line or one of only spaces and
+  /// tabs is a thematic break; the first later `---` or `...` line (YAML)
+  /// or `+++` line (TOML) closes it, even inside a fenced block, and an
+  /// opener that never closes gives no frontmatter.
   final bool frontmatter;
 
   /// Enables PHP Markdown Extra style definition lists.

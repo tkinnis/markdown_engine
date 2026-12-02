@@ -527,8 +527,9 @@ final class StreamingMarkdownController {
 
   /// Frozen top-level blocks already finalized earlier in the stream.
   ///
-  /// Empty during the notification that publishes a discard of settled
-  /// blocks (see [settledPrefixBlockCount]).
+  /// They stay frozen until the controller discards them (see
+  /// [settledPrefixBlockCount] for when it does). Empty during the
+  /// notification that publishes a discard of settled blocks.
   List<MarkdownBlockNode> get settledBlocks =>
       _signalPhase ? emptyFrozenBlockList : _settledBlocksView();
 
@@ -546,7 +547,8 @@ final class StreamingMarkdownController {
   int get settledBlockCount => _signalPhase ? 0 : _settledBlocks.length;
 
   /// Exact prefix length of `currentDocument.blocks` whose block objects are
-  /// frozen and identical by reference across subsequent active-tail chunks.
+  /// frozen and identical by reference across subsequent active-tail chunks,
+  /// until the controller discards them.
   ///
   /// Returns `0` when no blocks have settled yet or when link, footnote, or
   /// abbreviation definitions force full-document reparsing during active
@@ -558,6 +560,25 @@ final class StreamingMarkdownController {
   /// matches `activeBlocks`. After [finish] completes without a subsequent
   /// [append], [replaceText], or [reset], this equals
   /// `currentDocument.blocks.length`.
+  ///
+  /// The controller discards settled blocks only on [reset], on
+  /// [replaceText] (with or without a retained prefix, including a settled
+  /// trailing list it parses again), on the first [append] after [finish],
+  /// on a repeated [finish], on the definitions route, and when a
+  /// frontmatter opener closes after blocks settled or after a block-budget
+  /// stop (a restart at the document start, at most once per closed
+  /// opener). Every discard of published settled blocks, including a
+  /// truncation at the end that the same call parses again, is first
+  /// published as its own notification with a count of `0`, during which
+  /// [settledBlockCount] is `0`, [settledBlocks] is empty and [activeBlocks]
+  /// holds every block of the call's final document; listeners are then
+  /// notified again with the real count. A call whose one notification
+  /// already carries a count of `0` ([reset], and [append] on the
+  /// definitions route) notifies once. Block IDs are reissued after the
+  /// discard and may name different blocks. A consumer that caches
+  /// per-index state for settled blocks resets it on every notification
+  /// whose count is `0` or smaller than the count it cached, before any
+  /// other early exit.
   int get settledPrefixBlockCount => _signalPhase ? 0 : _settledPrefixCount();
 
   int _settledPrefixCount() {
@@ -1140,6 +1161,15 @@ final class StreamingMarkdownController {
   /// Appends [chunk] to the stream buffer and incrementally updates only the
   /// unsettled trailing blocks.
   ///
+  /// Budgets count across the whole document, as in a full parse. Once the
+  /// buffer reaches `maxBlocks` at a terminated line, the document's blocks
+  /// stop growing while its `source` follows the buffer, and every append
+  /// still publishes a document and notifies listeners; inline markup past
+  /// `maxTokens` is literal text from the chunk where the buffer reaches
+  /// it. A frontmatter closer that arrives after blocks settled or after
+  /// such a stop restarts the stream at the document start, which discards
+  /// settled blocks and notifies twice (see [settledPrefixBlockCount]).
+  ///
   /// Throws [RangeError] without mutating internal state if appending [chunk]
   /// would exceed `effectiveOptions.maxInputLength`.
   MarkdownDocument append(String chunk) {
@@ -1357,6 +1387,10 @@ final class StreamingMarkdownController {
 
   /// Replaces the entire stream text with [fullText], preserving already
   /// settled prefix blocks when [fullText] retains the exact settled prefix.
+  ///
+  /// Settled blocks it drops, a settled trailing list it parses again
+  /// included, are published as a discard first (see
+  /// [settledPrefixBlockCount]).
   MarkdownDocument replaceText(String fullText) {
     final MarkdownOptions opts = effectiveOptions;
     if (fullText.length > opts.maxInputLength) {
@@ -1467,9 +1501,12 @@ final class StreamingMarkdownController {
   /// totals a full parse records, so the first
   /// `IncrementalMarkdownParser.parseIncremental` edit of it resumes at a
   /// boundary instead of reparsing the whole document. When the stream holds
-  /// link reference, footnote or abbreviation definitions, or no block ever
-  /// settled, the finished document is a full parse and carries that parse's
-  /// table. Otherwise each tail parse records boundaries with the block
+  /// link reference, footnote or abbreviation definitions, when no block
+  /// ever settled, or when a frontmatter opener closes on the unterminated
+  /// last line (which restarts the stream at the document start), the
+  /// finished document is a full parse and carries that parse's table,
+  /// whether or not [replaceText] ran. Otherwise each tail parse records
+  /// boundaries with the block
   /// parser's own rule, and the controller assembles the table from them.
   /// It attaches none, and the first edit reparses the whole document
   /// exactly, when:
@@ -1483,8 +1520,8 @@ final class StreamingMarkdownController {
   ///   joining following blocks), for that tail and the rest of the stream;
   /// * a definition list or HTML container is still open where blocks
   ///   settle;
-  /// * [replaceText] ran since the parsing state was last cleared, by
-  ///   [reset] or by [finish] on an empty buffer.
+  /// * [replaceText] ran, until the parsing state is next cleared by
+  ///   [reset] or [finish] on an empty buffer.
   MarkdownDocument finish() {
     _isFinished = true;
     _fastTailKind = _fastNone;

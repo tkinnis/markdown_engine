@@ -119,7 +119,7 @@ void main() {
 
 ### Streaming Chunked Accumulation (`StreamingMarkdownController`)
 
-Accumulate chunked SSE or LLM responses while freezing settled prefix blocks in place. Listeners receive synchronous push notifications on every chunk while only the active trailing slice reparses:
+Accumulate chunked SSE or LLM responses while freezing settled prefix blocks in place until the controller discards them (a discard is published first with `settledPrefixBlockCount == 0`). Listeners receive synchronous push notifications on every chunk while only the active trailing slice reparses:
 
 ```dart
 import 'package:markdown_engine/markdown_engine.dart';

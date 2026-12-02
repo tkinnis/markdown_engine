@@ -4,6 +4,10 @@
 
 - **Re-Exported `isRemoteImageAddress`**: Re-exported `isRemoteImageAddress` from `package:markdown_engine_flutter/markdown_engine_flutter.dart`, alongside `MarkdownOptions.imageUrlPolicy` and `MarkdownUrlPolicy.allowDriveLetterPaths` on re-exported core configuration types.
 
+### Changed
+
+- **Streaming View Resets Its Settled Canvas Check on Every Discard (`MarkdownView.streaming`)**: `MarkdownView.streaming` resets its settled-block canvas check on every notification whose settled prefix is 0 or shrinks, before any shortcut for empty or one-block documents. Together with the engine's count of 0 on every discard, a document whose settled blocks were discarded, including blocks that the same call parsed again, is never drawn on the canvas with a block it does not support.
+
 ### Fixed
 
 - **Single Remote-Image Rule (`MarkdownBuilderDelegates.isRemoteImageUrl`)**: Forwarded `MarkdownBuilderDelegates.isRemoteImageUrl` directly to core `isRemoteImageAddress` and aligned rendered image validation on control/whitespace stripping without `<...>` unwrapping, removing duplicate scheme/authority parsing and classifying local Windows drive-letter paths (`[A-Za-z]:/` and `[A-Za-z]:\` with a single separator) and literal `<...>`-prefixed relative destinations as local while keeping single-letter authority URIs (`x://host`) remote in agreement with `MarkdownDocument.remoteImageAddresses`.

@@ -2,9 +2,15 @@
 
 `streamed_boundary_table_repro_test.dart` holds named cases and `streamed_boundary_table_oracle_test.dart` the generated oracles, both for the boundary table `StreamingMarkdownController.finish()` attaches and for the streamed document it belongs to. The generators live in `support/streamed_table_oracle.dart`.
 
+## The oracle invariant
+
+`checkStreamedDocument` requires every finished stream, in every preset (the tiny-budget one included), every lifecycle and both oracles, to equal `MarkdownEngine.parse` of its text in HTML, plain text, outline (text, level, slug, offset and line of every entry), top-level block spans (offsets and lines), frontmatter (null-ness and raw text), `source`, and the counts of footnotes, link definitions and abbreviations, whether or not it carries a table. A difference is a failure; there is no tolerated count. A stream that carries a table must also match the full parse's budget totals, its table record for record and in order, and the cached fields `parseIncremental` reads.
+
+The coverage count of streams that settled under an unclosed frontmatter opener tests the text with the engine's own opener rule (`hasFrontmatterOpenerLine` on the normalized text), so a `---` followed by a blank line, which opens no frontmatter, is not counted, and a first line ending in U+00A0, VT or FF is. One block-oracle document in four, and one answer in six, comes from a frontmatter opener generator (TOML openers, YAML openers with a key on line 2 or a first line ending in U+00A0, VT or FF, and `---` followed by a blank or whitespace-only line), so the generators reach the restart at a frontmatter closer after settled blocks and after a block-budget stop. The minimum counts for streams settled at a budget, settled under an unclosed opener, restarted at a closer and restarted after a stop were set from the counts of the default seeds with that generator; the comment beside them in the oracle test gives the counts and the margin.
+
 ## Mutation record
 
-Each mutant below was applied to `lib/src` on its own, both test files were run at their default scale, and `lib/src` was restored. Every mutant fails at least one test.
+Each mutant below was applied on its own, to `lib/src` or, where the row says so, to the oracle in `support/`, both test files were run at their default scale, and the file was restored. Every mutant fails at least one test.
 
 | Mutant | What it changes | Tests that fail |
 |---|---|---|
@@ -25,3 +31,5 @@ Each mutant below was applied to `lib/src` on its own, both test files were run 
 | `replaceText` re-check, line | unsettling a trailing list keeps the settled line after the list | the `replaceText` re-check cases (top-level lines) |
 | `replaceText` re-check, offset | unsettling a trailing list keeps the settled offset after the list | the `replaceText` re-check cases |
 | `replaceText` re-check, headings | unsettling a trailing list keeps its headings in the settled-heading list | the `replaceText` re-check case with headings |
+| Oracle opener predicate (in `support/`) | the unclosed-opener coverage count tests for `---` or `+++` by the text's raw prefix, with a BOM stripped, instead of the engine's opener rule | the block oracle (its unclosed-opener minimum count) |
+| `replaceText` re-check, line, against the oracle | unsettling a trailing list keeps the settled line after the list | the block oracle, through top-level spans on streams without a table and through outline lines; with both comparisons taken out of the oracle it passes the oracle |

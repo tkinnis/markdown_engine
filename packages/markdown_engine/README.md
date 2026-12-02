@@ -101,7 +101,7 @@ void editInPlace() {
 
 ### Streaming Token Feeds (`StreamingMarkdownController`)
 
-For token-by-token SSE or LLM streams, `StreamingMarkdownController` freezes completed leading blocks in `settledBlocks` and reparses only the active trailing slice. Listeners receive synchronous push notifications on every update without polling timers, and `finish()` reconciles exact parity with a full `MarkdownEngine.parse`.
+For token-by-token SSE or LLM streams, `StreamingMarkdownController` freezes completed leading blocks in `settledBlocks` and reparses only the active trailing slice. Settled blocks stay frozen until the controller discards them (on `reset()`, `replaceText()`, the first `append()` after `finish()`, a repeated `finish()`, or a frontmatter opener that closes after blocks settled), and every discard of published settled blocks is first published as a notification with `settledPrefixBlockCount == 0`, after which block IDs are reissued; a consumer that caches per-index state for settled blocks resets it on a count of 0 or a shrink. Budgets count across the whole document as in a full parse: past `maxBlocks` the streamed blocks stop growing while `source` follows the buffer. Listeners receive synchronous push notifications on every update without polling timers, and `finish()` reconciles exact parity with a full `MarkdownEngine.parse`.
 
 ```dart
 import 'package:markdown_engine/markdown_engine.dart';
@@ -176,7 +176,7 @@ const MarkdownOptions hardenedOptions = MarkdownOptions.gfm(
 | `IncrementalMarkdownParser` | Classifies edits via zero-parse `plan(...) -> MarkdownReparsePlan` and reuses unchanged prefix/suffix AST blocks, reference definitions, and metadata via `parseIncremental(..., {edit})`. |
 | `MarkdownTextEdit` / `MarkdownReparsePlan` | Half-open UTF-16 edit descriptor (`startOffset`, `oldEndOffset`, `newEndOffset`) and routing enum (`incremental`, `full`) for `IncrementalMarkdownParser`. |
 | `reconcileBlockIds` | Reconciles `previous` and `next` `MarkdownDocument`s across full reparses by prefix, suffix, and `contentHash` for top-level blocks and `ListItemNode`s. |
-| `StreamingMarkdownController` | Accumulates streamed chunks with frozen `settledBlocks`, `settledPrefixBlockCount` alignment, push listeners, `replaceText()`, and full-parity `finish()`. |
+| `StreamingMarkdownController` | Accumulates streamed chunks with frozen `settledBlocks` (frozen until a discard, which is published first with `settledPrefixBlockCount == 0`), `settledPrefixBlockCount` alignment, push listeners, per-document budgets, `replaceText()`, and full-parity `finish()`. |
 | `MarkdownBlockNode` / `MarkdownInlineNode` | Sealed Dart 3 AST hierarchies (18 block subtypes and 20 inline subtypes) with `SourceSpan`, `blockId`, `contentIdentity`, `contentHash`, `toPlainText()`, and `shiftSpan()`. |
 | `HeadingSlugGenerator` / `slugifyHeadingText` | Generates deterministic GitHub-style heading anchor slugs with collision deduplication. |
 
