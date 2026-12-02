@@ -1,6 +1,8 @@
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/document.dart';
 import 'package:markdown_engine/src/incremental.dart' show fellBackToFullParse;
+import 'package:markdown_engine/src/streaming.dart'
+    show debugDisableStreamSettleDeferral;
 import 'package:test/test.dart';
 
 import 'support/streamed_table_oracle.dart';
@@ -107,9 +109,10 @@ const MarkdownEngine _gfm = MarkdownEngine(
   defaultOptions: MarkdownOptions.gfm(),
 );
 
-/// `replaceText` cases whose first edit broke when a replaced CRLF text
-/// kept its boundary table: each streams `src` cut at `cuts`, optionally
-/// calls `finish()`, replaces the text with `replacement`, and finishes.
+/// `replaceText` cases on CR and CRLF text: each streams `src` cut at
+/// `cuts`, optionally calls `finish()`, replaces the text with
+/// `replacement`, and finishes; the finished document carries no table and
+/// its first edits must equal a full parse.
 const List<
   ({
     String preset,
@@ -758,7 +761,47 @@ void main() {
       }
     });
 
-    test('replaceText drops the table until reset()', () {
+    test('the document starts with a frontmatter opener that never closes', () {
+      for (final (MarkdownEngine e, String t, List<int> cuts)
+          in <(MarkdownEngine, String, List<int>)>[
+            (_default, '---\n\npara\n\nmore\n\n# h\n\nend\n', <int>[6, 12]),
+            (
+              _extended,
+              '---\n\n\n\na  \nhard break\n\n    indented code\n    more\n'
+                  '\t\n\nline one\nline two lazy\n\n\t\n```dart\ncode\n```\n\n'
+                  '1) one\n2) two\n\n\n| x |\n|---|\n| y |\nafter table text'
+                  '\n\n\n\n1) one\n2) two\n\n# Title\n\n\n- a\n\n- b\n  ',
+              <int>[55, 82],
+            ),
+          ]) {
+        for (final List<String> chunks in <List<String>>[
+          chunkAt(t, cuts),
+          _perLine(t),
+        ]) {
+          expect(
+            _expectExact(e, _stream(e, chunks), t),
+            isFalse,
+            reason: escapeForReport(t),
+          );
+        }
+      }
+    });
+
+    test('the totals reach a budget limit though no tail parse did', () {
+      final MarkdownEngine e = MarkdownEngine(
+        defaultOptions: streamOraclePresets['tinybudget']!,
+      );
+      const String t =
+          '# h #\n\n  \n\n# Title  \n\n> quote\nlazy continuation\n\n\n\n'
+          '<!-- comment\n\nstill comment -->\n\n\t\n## Ünïcødé 日本語 🚀\n\t\n\n'
+          '- [ ] task\n- [x] done  \n\n<pre>\n\nraw\n</pre>\n\n';
+      expect(
+        _expectExact(e, _stream(e, chunkAt(t, <int>[9, 135])), t),
+        isFalse,
+      );
+    });
+
+    test('replaceText drops the table until the parsing state is cleared', () {
       for (final String rest in <String>[
         '\nfoo\n\nbar\n',
         '  \nfoo\n\nbar\n',
@@ -837,13 +880,11 @@ void main() {
   });
 
   group('the open-state fallback backs up the settle deferral', () {
-    tearDown(
-      () => StreamingMarkdownController.debugDisableSettleDeferral = false,
-    );
+    tearDown(() => debugDisableStreamSettleDeferral = false);
 
     test('with the deferral off, open definition lists and containers at a '
         'settle drop the table instead of attaching a wrong one', () {
-      StreamingMarkdownController.debugDisableSettleDeferral = true;
+      debugDisableStreamSettleDeferral = true;
       for (final (MarkdownEngine e, String t) in <(MarkdownEngine, String)>[
         (_default, '# h\n\npara\n\nTerm\n: def\n\nafter\n\nmore\n'),
         (_extended, 'a\n\nTerm\n: def\n\n: def two\n\nafter\n\nmore\n\nend\n'),
@@ -861,6 +902,90 @@ void main() {
         }
       }
     });
+  });
+
+  group('a list stays in the tail while the next line can still join it', () {
+    // Each text has a list, a blank line, then a line that reads as a
+    // paragraph or a thematic break until more of it arrives, and then
+    // becomes an item of that list. Every split into two chunks, and
+    // per-character streaming, must give `MarkdownEngine.parse`'s document
+    // after every append and at `finish()`, and first edits on the finished
+    // stream must give a full parse's document.
+    const List<String> texts = <String>[
+      '1. one\n\n2. two\n\npara\n\nend\n',
+      '1) one\n\n2) two\n\npara\n',
+      '1. one\n\n123456789. nine\n\npara\n',
+      '1. a\n\n  2. b\n\n   3. c\n',
+      '1. a\n\n  2. b\n\n    3. c\n',
+      '- a\n\n- - - x\n\npara\n',
+      '* a\n\n*\t* * y\n\npara\n',
+      ' - a\n\n   - - - z\n\npara\n',
+    ];
+    for (final String t in texts) {
+      test(escapeForReport(t), () {
+        for (final MarkdownEngine e in <MarkdownEngine>[_default, _gfm]) {
+          final List<List<String>> chunkings = <List<String>>[
+            for (int cut = 1; cut < t.length; cut++)
+              <String>[t.substring(0, cut), t.substring(cut)],
+            _perChar(t),
+          ];
+          for (final List<String> chunks in chunkings) {
+            final StreamingMarkdownController c = StreamingMarkdownController(
+              engine: e,
+            );
+            final StringBuffer sent = StringBuffer();
+            for (final String x in chunks) {
+              sent.write(x);
+              expect(
+                c.append(x).toHtml(),
+                e.parse(sent.toString()).toHtml(),
+                reason: 'after appending "${escapeForReport('$sent')}"',
+              );
+            }
+            _expectExact(
+              e,
+              c.finish(),
+              t,
+              inserts: const <String>['x', '\n', '- ', '1. '],
+            );
+          }
+        }
+      });
+    }
+  });
+
+  group('replaceText re-checks a retained list', () {
+    // The first chunk settles a list because the block after it could not
+    // extend it; the replacement keeps that settled text and replaces the
+    // block after it with one that does.
+    for (final (String streamed, String replacement) in <(String, String)>[
+      ('- a\n\n<!-- c -->\n\nz\n', '- a\n\n- b\n'),
+      ('1. a\n\n<!-- c -->\n\nz\n', '1. a\n\n2. b\n'),
+      ('- a\n\n<!-- c -->\n\nz\n', '- a\n\n  continued\n'),
+      ('# h\n\n- # h\n\n<!-- c -->\n\nz\n', '# h\n\n- # h\n\n- # h\n'),
+    ]) {
+      test('${escapeForReport(streamed)} replaced by '
+          '${escapeForReport(replacement)}', () {
+        for (final MarkdownEngine e in <MarkdownEngine>[_default, _gfm]) {
+          final StreamingMarkdownController c = StreamingMarkdownController(
+            engine: e,
+          );
+          c.append(streamed);
+          expect(c.settledBlockCount, greaterThan(0));
+          final MarkdownDocument replaced = c.replaceText(replacement);
+          expect(sameContent(replaced, e.parse(replacement)), isTrue);
+          c.append('\nafter\n');
+          final String t = '$replacement\nafter\n';
+          final MarkdownDocument s = c.finish();
+          expect(s.toHtml(), e.parse(t).toHtml());
+          expect(
+            s.outline.map((MarkdownOutlineItem o) => o.slug).toList(),
+            e.parse(t).outline.map((MarkdownOutlineItem o) => o.slug).toList(),
+          );
+          expect(_expectExact(e, s, t), isFalse);
+        }
+      });
+    }
   });
 
   group('documents that stream cleanly carry the table', () {
@@ -896,6 +1021,50 @@ void main() {
           );
       expect(fellBackToFullParse(r), isFalse);
       expect(sameDocument(r.document, _default.parse(edited)), isTrue);
+    });
+
+    test('outlines read during a stream keep their slugs across reset() and '
+        'replaceText()', () {
+      void streamAndRead(StreamingMarkdownController c, String t) {
+        final StringBuffer sent = StringBuffer(c.buffer);
+        for (final String line in _perLine(t)) {
+          sent.write(line);
+          final MarkdownDocument d = c.append(line);
+          expect(
+            d.outline.map((MarkdownOutlineItem o) => o.slug).toList(),
+            _default
+                .parse(sent.toString())
+                .outline
+                .map((MarkdownOutlineItem o) => o.slug)
+                .toList(),
+            reason: 'after "${escapeForReport('$sent')}"',
+          );
+        }
+      }
+
+      const String first = '# Alpha\n\n# Beta\n\n# Gamma\n\n';
+      const String second = '# Zeta\n\n# Zeta\n\n# Eta\n';
+      final StreamingMarkdownController c = StreamingMarkdownController(
+        engine: _default,
+      );
+      streamAndRead(c, first);
+      c.reset();
+      streamAndRead(c, second);
+      expect(
+        c.finish().outline.map((MarkdownOutlineItem o) => o.slug),
+        <String>['zeta', 'zeta-1', 'eta'],
+      );
+
+      final StreamingMarkdownController r = StreamingMarkdownController(
+        engine: _default,
+      );
+      streamAndRead(r, first);
+      r.replaceText('# Zeta\n\n');
+      streamAndRead(r, '# Zeta\n\n# Eta\n');
+      expect(
+        r.finish().outline.map((MarkdownOutlineItem o) => o.slug),
+        <String>['zeta', 'zeta-1', 'eta'],
+      );
     });
 
     test('streamed headings keep the slugs a full parse gives them', () {

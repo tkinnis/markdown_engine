@@ -62,6 +62,13 @@ Uint8List _buildStreamBlockStarterLut() {
   return lut;
 }
 
+/// Disables the settle deferral for HTML blocks and definition lists that
+/// `StreamingMarkdownController` applies, so tests can reach the boundary
+/// table's open-state fallback, which that deferral otherwise keeps
+/// unreachable. Package-internal: the library exports only the controller.
+@visibleForTesting
+bool debugDisableStreamSettleDeferral = false;
+
 /// Incremental streaming Markdown parser tailored for token-by-token feeds such
 /// as LLM completions, freezing settled top-level blocks and re-parsing only
 /// the active trailing slice on each chunk.
@@ -141,6 +148,14 @@ final class StreamingMarkdownController {
   int _safeSettledCount = 0;
   int _settledOffset = 0;
   int _settledLine = 1;
+
+  /// Where the last settled list began: its index in [_settledBlocks]
+  /// (-1 when the last settled block is not a list), the settled offset
+  /// and line before it, and the settled-heading count before it.
+  int _lastListIndex = -1;
+  int _lastListOffset = 0;
+  int _lastListLine = 1;
+  int _lastListHeadingCount = 0;
   int _tailGroupId = 0;
   String _tailIdPrefix = '';
   MarkdownFrontmatter? _frontmatter;
@@ -181,12 +196,6 @@ final class StreamingMarkdownController {
   ReusableNormalizedBlockParser get _blockParser =>
       _reusableBlockParser ??= ReusableNormalizedBlockParser(effectiveOptions)
         ..streamRecording = true;
-
-  /// Disables the settle deferral for HTML blocks and definition lists that
-  /// `_mustDeferBoundary` applies, so tests can reach the boundary table's
-  /// open-state fallback, which that deferral otherwise keeps unreachable.
-  @visibleForTesting
-  static bool debugDisableSettleDeferral = false;
 
   // The boundary table of the settled prefix. Each tail parse records
   // resumable boundaries with the block parser's own rule; the controller
@@ -428,6 +437,7 @@ final class StreamingMarkdownController {
   }
 
   void _resetSettledBlocks() {
+    _lastListIndex = -1;
     if (_settledShared) {
       _settledBlocks = <MarkdownBlockNode>[];
       _settledShared = false;
@@ -437,6 +447,9 @@ final class StreamingMarkdownController {
   }
 
   void _truncateSettledBlocks(int targetLen) {
+    if (_lastListIndex >= targetLen) {
+      _lastListIndex = -1;
+    }
     if (_settledShared) {
       _settledBlocks = _settledBlocks.sublist(0, targetLen);
       _settledShared = false;
@@ -1106,6 +1119,7 @@ final class StreamingMarkdownController {
         _truncateSettledBlocks(_safeSettledCount);
         _settledSnapshotDirty = true;
       }
+      _unsettleTrailingList();
       _tail = newNorm.substring(_settledOffset);
     } else {
       _clearParsingState();
@@ -1113,8 +1127,8 @@ final class StreamingMarkdownController {
     }
     // Set after the clear above, which resets it.
     _sawNormalization = !identical(newNorm, fullText);
-    // A replaced text gets no boundary table until reset(): its first edit
-    // takes the exact full reparse.
+    // A replaced text gets no boundary table until the parsing state is
+    // next cleared: its first edit takes the exact full reparse.
     _tbValid = false;
     if (_rawLength == 0 ||
         _hasDefinitions ||
@@ -1136,6 +1150,33 @@ final class StreamingMarkdownController {
     }
     _notifyListeners();
     return _currentDocument;
+  }
+
+  /// Moves a list that is the last settled block back into the tail.
+  ///
+  /// A list settles because the block after it cannot join it, and
+  /// [replaceText] can replace that block with one that does: an item of
+  /// the same kind, or a line indented into the list's last item. The list
+  /// is parsed again with the replaced text after it.
+  void _unsettleTrailingList() {
+    final int n = _settledBlocks.length;
+    if (n == 0 ||
+        _lastListIndex != n - 1 ||
+        _settledBlocks[n - 1] is! ListNode) {
+      return;
+    }
+    _truncateSettledBlocks(n - 1);
+    _settledSnapshotDirty = true;
+    if (_safeSettledCount > n - 1) {
+      _safeSettledCount = n - 1;
+    }
+    _settledOffset = _lastListOffset;
+    _settledLine = _lastListLine;
+    if (_settledHeadingTexts.length > _lastListHeadingCount) {
+      _settledHeadingTexts = _newSettledHeadingTexts()
+        ..addAll(_settledHeadingTexts.take(_lastListHeadingCount));
+    }
+    _lastListIndex = -1;
   }
 
   /// Finalizes the stream, producing the exact same semantic AST and HTML as
@@ -1162,7 +1203,8 @@ final class StreamingMarkdownController {
   ///   joining following blocks), for that tail and the rest of the stream;
   /// * a definition list or HTML container is still open where blocks
   ///   settle;
-  /// * [replaceText] ran since the last [reset].
+  /// * [replaceText] ran since the parsing state was last cleared, by
+  ///   [reset] or by [finish] on an empty buffer.
   MarkdownDocument finish() {
     _isFinished = true;
     _fastTailKind = _fastNone;
@@ -1707,12 +1749,20 @@ final class StreamingMarkdownController {
             tailSlice.codeUnitAt(localEnd) != 0x0A) {
           break;
         }
-        if ((candidate is ListNode && nextBlock is ListNode) ||
+        if ((candidate is ListNode &&
+                (nextBlock is ListNode ||
+                    _lineCanStillBecomeListItem(tailSlice, localNextStart))) ||
             ((candidate is HtmlBlockNode || candidate is DefinitionListNode) &&
-                !debugDisableSettleDeferral &&
+                !debugDisableStreamSettleDeferral &&
                 _mustDeferBoundary(candidate, opts))) {
           break;
         }
+      }
+      if (candidate is ListNode) {
+        _lastListIndex = _settledBlocks.length;
+        _lastListOffset = nextSettledOffset;
+        _lastListLine = nextSettledLine;
+        _lastListHeadingCount = _settledHeadingTexts.length;
       }
       _settledBlocks.add(candidate);
       if (tailHadHeading) {
@@ -1755,6 +1805,57 @@ final class StreamingMarkdownController {
     } else {
       _activeBlocks = tailBlocks;
     }
+  }
+
+  /// Whether the block starting at [blockStart] in [tail] starts on the
+  /// tail's last line, that line has no line ending yet, and more text can
+  /// still turn it into a list item that joins the list before it.
+  ///
+  /// A blank line closes every block but a list: a following line that is
+  /// an item of the same kind joins the list and makes it loose. While the
+  /// line is unterminated, up to three spaces then one to nine digits read
+  /// as a paragraph and can still become an ordered item (`2` becomes
+  /// `2. two`), and a bullet marker followed by a space or tab reads as a
+  /// thematic break and can still become a bullet item (`- - -` becomes
+  /// `- - - x`). Any other line start has already decided whether the line
+  /// is a list item, and its indentation decides whether it continues the
+  /// list's last item.
+  @pragma('vm:never-inline')
+  static bool _lineCanStillBecomeListItem(String tail, int blockStart) {
+    final int tailLen = tail.length;
+    int lineStart = blockStart;
+    while (lineStart > 0 && tail.codeUnitAt(lineStart - 1) != 0x0A) {
+      lineStart--;
+    }
+    for (int i = blockStart; i < tailLen; i++) {
+      if (tail.codeUnitAt(i) == 0x0A) {
+        return false;
+      }
+    }
+    int p = lineStart;
+    while (p < tailLen && p - lineStart < 3 && tail.codeUnitAt(p) == 0x20) {
+      p++;
+    }
+    if (p >= tailLen) {
+      return false;
+    }
+    final int first = tail.codeUnitAt(p);
+    if (first == 0x2D || first == 0x2A || first == 0x2B) {
+      if (p + 1 >= tailLen) {
+        return false;
+      }
+      final int next = tail.codeUnitAt(p + 1);
+      return next == 0x20 || next == 0x09;
+    }
+    final int digitsStart = p;
+    while (p < tailLen) {
+      final int cu = tail.codeUnitAt(p);
+      if (cu < 0x30 || cu > 0x39) {
+        return false;
+      }
+      p++;
+    }
+    return p - digitsStart >= 1 && p - digitsStart <= 9;
   }
 
   @pragma('vm:never-inline')
