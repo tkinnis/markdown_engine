@@ -783,6 +783,60 @@ void main() {
       expect(debugStreamingRestarts, 1);
     });
 
+    test('a TOML opener closed at the end of about 100 KB restarts once, '
+        'with one tail parse of the whole buffer on the closer chunk', () {
+      final StringBuffer sb = StringBuffer('+++\n\n');
+      for (int i = 0; sb.length < 100000; i++) {
+        sb.write('Line $i of the body with some words in it.\n');
+        if (i % 5 == 4) {
+          sb.write('\n');
+        }
+      }
+      final String body = sb.toString();
+      // The control's last line is no closer: its chunk parses the tail
+      // once, as the closer's chunk does.
+      for (final (String last, bool closes) in <(String, bool)>[
+        ('x\n', false),
+        ('+++\n', true),
+      ]) {
+        final String text = '$body$last';
+        final List<String> lines = text.split(RegExp(r'(?<=\n)'));
+        final StreamingMarkdownController c = StreamingMarkdownController();
+        debugResetStreamingCounters();
+        for (int k = 0; k < lines.length - 1; k++) {
+          c.append(lines[k]);
+        }
+        final String why = 'last line "${escapeForReport(last)}"';
+        expect(debugStreamingRestarts, 0, reason: why);
+        expect(c.settledPrefixBlockCount, greaterThan(100), reason: why);
+        debugResetStreamingCounters();
+        c.append(lines.last);
+        expect(debugStreamingRestarts, closes ? 1 : 0, reason: why);
+        expect(debugStreamingTailParses, 1, reason: why);
+        expect(debugStreamingFullParses, 0, reason: why);
+        if (closes) {
+          // The one tail parse ran from the document start over the whole
+          // buffer: the frontmatter spans all of it.
+          expect(_kinds(c.document), 'FrontmatterNode', reason: why);
+          expect(c.document.blocks.single.span.startOffset, 0, reason: why);
+          expect(
+            c.document.blocks.single.span.endOffset,
+            text.length,
+            reason: why,
+          );
+        }
+        debugResetStreamingCounters();
+        final MarkdownDocument finished = c.finish();
+        expect(
+          debugStreamingTailParses + debugStreamingFullParses,
+          1,
+          reason: '$why: finish',
+        );
+        expect(debugStreamingRestarts, 0, reason: '$why: finish');
+        _expectEqualsFull(finished, _default.parse(text), why);
+      }
+    });
+
     test('no restart for an answer with `---` separators', () {
       const String text =
           '---\n\n## Summary\n\nSome text.\n\n---\n\n## Details\n\nMore.\n\n'

@@ -459,10 +459,14 @@ void main() {
     });
 
     test('the dense default-budget stream stops at maxBlocks and parses '
-        'nothing after the stop, with and without a TOML opener', () {
+        'nothing after the stop, at 180k and 480k characters, with and '
+        'without a TOML opener', () {
       const MarkdownEngine e = MarkdownEngine();
-      final String dense = 'x\n\n' * 60000;
-      for (final String opener in <String>['', '+++\n\n']) {
+      for (final (String opener, String dense) in <(String, String)>[
+        for (final int n in <int>[60000, 160000])
+          for (final String opener in <String>['', '+++\n\n'])
+            (opener, 'x\n\n' * n),
+      ]) {
         final String text = '$opener$dense';
         // The stop line, the first line past maxBlocks, ends here.
         final int stopLineEnd =
@@ -483,8 +487,8 @@ void main() {
           debugStreamingTailParses,
           parsesAtStop,
           reason:
-              'opener "${escapeForReport(opener)}": no tail parse after '
-              'the stop',
+              'opener "${escapeForReport(opener)}", ${text.length} '
+              'characters: no tail parse after the stop',
         );
         expect(
           debugStreamingCloserScanUnits,
