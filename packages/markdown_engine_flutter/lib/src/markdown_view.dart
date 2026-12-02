@@ -246,6 +246,9 @@ final class _MarkdownViewState extends State<MarkdownView> {
   ScrollController? _ownedScrollController;
   bool _remoteImagesApprovedLocally = false;
   bool _lastStreamFinished = false;
+
+  /// The streaming controller's settled prefix when the view last synced.
+  int _lastStreamSettledPrefix = 0;
   int _payloadRevision = 0;
   int _tailPayloadRevision = 0;
   late final ValueNotifier<_MarkdownViewPayload> _payloadNotifier;
@@ -382,25 +385,26 @@ final class _MarkdownViewState extends State<MarkdownView> {
       _settledCanvasSupported = true;
       return false;
     }
-    if (resetCanvasCache || blocks.length < _settledCanvasCheckedCount) {
-      _settledCanvasCheckedCount = 0;
-      _settledCanvasSupported = true;
-    }
-    if (blocks.isEmpty) {
-      _settledCanvasCheckedCount = 0;
-      _settledCanvasSupported = true;
-      return _lastUsedStreamingCanvas;
-    }
-    if (blocks.length == 1) {
-      return false;
-    }
+    // The one reset site, above every block-count return. The controller
+    // publishes every discard of settled blocks with a settled prefix of 0,
+    // and a prefix below the checked count means checked blocks are gone;
+    // either way the cached check no longer describes the blocks, even when
+    // the notification carries a single block.
     final int settledEnd = streamCtrl.settledPrefixBlockCount.clamp(
       0,
       blocks.length,
     );
-    if (settledEnd == 0 || settledEnd < _settledCanvasCheckedCount) {
+    if (resetCanvasCache ||
+        settledEnd == 0 ||
+        settledEnd < _settledCanvasCheckedCount) {
       _settledCanvasCheckedCount = 0;
       _settledCanvasSupported = true;
+    }
+    if (blocks.isEmpty) {
+      return _lastUsedStreamingCanvas;
+    }
+    if (blocks.length == 1) {
+      return false;
     }
     if (!_settledCanvasSupported) {
       return false;
@@ -955,6 +959,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
     _initializeDocument();
     final StreamingMarkdownController? streamCtrl = widget.streamingController;
     _lastStreamFinished = streamCtrl?.isFinished ?? false;
+    _lastStreamSettledPrefix = streamCtrl?.settledPrefixBlockCount ?? 0;
     if (streamCtrl == null) {
       _lastUsedStreamingCanvas = false;
       _lastStreamMode = _StreamRenderMode.widgetFull;
@@ -1211,6 +1216,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
     if (streamCtrl != null) {
       final MarkdownDocument latest = streamCtrl.currentDocument;
       _lastStreamFinished = streamCtrl.isFinished;
+      _lastStreamSettledPrefix = streamCtrl.settledPrefixBlockCount;
       if (modeChanged ||
           !identical(_document, latest) ||
           !identical(oldWidget.controller, widget.controller) ||
@@ -1334,7 +1340,13 @@ final class _MarkdownViewState extends State<MarkdownView> {
     }
     final MarkdownDocument latest = streamCtrl.currentDocument;
     final bool finished = streamCtrl.isFinished;
-    if (identical(latest, _document) && finished == _lastStreamFinished) {
+    final int settledPrefix = streamCtrl.settledPrefixBlockCount;
+    // A discard of settled blocks notifies twice with the same document,
+    // first with a settled prefix of 0, so the prefix is part of what
+    // changed.
+    if (identical(latest, _document) &&
+        finished == _lastStreamFinished &&
+        settledPrefix == _lastStreamSettledPrefix) {
       return;
     }
 
@@ -1342,6 +1354,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
 
     _document = latest;
     _lastStreamFinished = finished;
+    _lastStreamSettledPrefix = settledPrefix;
     if (wasReset) {
       _selectionDelegate?.resetSelectionState();
       _remoteImagesApprovedLocally = false;
