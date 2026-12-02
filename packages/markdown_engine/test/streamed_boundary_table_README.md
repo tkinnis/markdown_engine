@@ -22,4 +22,6 @@ Each mutant below was applied to `lib/src` on its own, both test files were run 
 | List settle rule, digits | an unterminated line of digits never holds a list open | both oracles, the list settle cases |
 | List settle rule, bullets | an unterminated bullet thematic break never holds a list open | the list settle cases |
 | `replaceText` re-check | `replaceText` keeps a settled trailing list | the `replaceText` re-check cases |
+| `replaceText` re-check, line | unsettling a trailing list keeps the settled line after the list | the `replaceText` re-check cases (top-level lines) |
+| `replaceText` re-check, offset | unsettling a trailing list keeps the settled offset after the list | the `replaceText` re-check cases |
 | `replaceText` re-check, headings | unsettling a trailing list keeps its headings in the settled-heading list | the `replaceText` re-check case with headings |
