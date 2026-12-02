@@ -47,6 +47,9 @@ bool isStreamAssembled(MarkdownDocument d) {
 }
 
 /// `''` when [a] and [b] hold the same records, else what differs.
+///
+/// [strict] also requires the same number of records in the same order;
+/// otherwise only records at offsets both hold are compared.
 String recordDiff(List<List<int>> a, List<List<int>> b, {bool strict = true}) {
   final Map<int, List<int>> ma = <int, List<int>>{
     for (final List<int> r in a) r[0]: r,
@@ -70,6 +73,16 @@ String recordDiff(List<List<int>> a, List<List<int>> b, {bool strict = true}) {
     if (missing.isNotEmpty) {
       parts.add('missing@$missing');
     }
+    if (a.length != b.length) {
+      parts.add('count ${a.length} vs ${b.length}');
+    } else {
+      for (int q = 0; q < a.length; q++) {
+        if (a[q][0] != b[q][0]) {
+          parts.add('order@$q ${a[q][0]} vs ${b[q][0]}');
+          break;
+        }
+      }
+    }
   }
   for (final MapEntry<int, List<int>> e in ma.entries) {
     final List<int>? rb = mb[e.key];
@@ -90,12 +103,17 @@ String _outlineKey(MarkdownDocument d) => d.outline
     .map((MarkdownOutlineItem x) => '${x.slug}@${x.span.startOffset}')
     .join('|');
 
+/// Whether [a] matches [b] in HTML, plain text and outline (slug and
+/// offset).
+bool sameContent(MarkdownDocument a, MarkdownDocument b) =>
+    a.toHtml() == b.toHtml() &&
+    a.toPlainText() == b.toPlainText() &&
+    _outlineKey(a) == _outlineKey(b);
+
 /// Whether [a] matches [b] in HTML, plain text, outline (slug and offset)
 /// and budget totals.
 bool sameDocument(MarkdownDocument a, MarkdownDocument b) =>
-    a.toHtml() == b.toHtml() &&
-    a.toPlainText() == b.toPlainText() &&
-    _outlineKey(a) == _outlineKey(b) &&
+    sameContent(a, b) &&
     documentTotalBlockCount(a) == documentTotalBlockCount(b) &&
     documentInlineTokenCount(a) == documentInlineTokenCount(b) &&
     documentExpandedOutputBytes(a) == documentExpandedOutputBytes(b);
@@ -119,9 +137,18 @@ final class StreamOracleTally {
   /// Incremental edits that resumed from an assembled table.
   int incrementalEdits = 0;
 
-  /// Streamed documents whose HTML already differs from a full parse
-  /// before any edit; the oracle skips them.
-  int preexistingStreamMismatches = 0;
+  /// Streamed documents that differ from a full parse of the same text
+  /// and carry no table, so their first edit reparses the whole document.
+  /// A differing document that carries a table is a failure.
+  int divergedWithoutTable = 0;
+
+  /// Streamed documents whose blocks settled and whose full parse reached a
+  /// block, token or expanded-output budget.
+  int settledAtBudget = 0;
+
+  /// Streamed documents whose blocks settled and whose text starts with a
+  /// frontmatter opener that never closes.
+  int settledUnclosedFrontmatter = 0;
 
   /// Failures, one line each, with a reproducible input.
   final List<String> failures = <String>[];
@@ -157,11 +184,14 @@ const List<String> _insertPool = <String>[
 ];
 
 /// Checks the finished streamed document [s] of [text] against
-/// `engine.parse(text)`: its boundary table strictly, its budget totals and
-/// every cached field `parseIncremental` reads, then [edits] random first
-/// edits, each followed by a chained second edit, against a full parse of
-/// the edited text. A failure counts only when the same edit from the full
-/// parse succeeds, so it was induced by the stream.
+/// `engine.parse(text)`. A document that carries a boundary table must
+/// equal the full parse: its HTML, plain text, outline and budget totals,
+/// its table record for record, every cached field `parseIncremental`
+/// reads, and its top-level spans. A document that differs from the full
+/// parse must carry no table. Then [edits] random first edits, each
+/// followed by a chained second edit, are checked against a full parse of
+/// the edited text. An edit failure counts only when the same edit from the
+/// full parse succeeds, so it was induced by the stream.
 void checkStreamedDocument(
   StreamOracleTally tally,
   MarkdownEngine engine,
@@ -175,13 +205,28 @@ void checkStreamedDocument(
     engine: engine,
   );
   final MarkdownDocument full = engine.parse(text);
-  if (s.toHtml() != full.toHtml()) {
-    tally.preexistingStreamMismatches++;
-    return;
-  }
   final ResumableBoundaryTable? table = cachedResumableBoundaries(s);
-  final bool assembled = table != null && isStreamAssembled(s);
-  if (table == null && isStreamAssembled(s)) {
+  final bool settled = isStreamAssembled(s);
+  final bool assembled = table != null && settled;
+  if (!sameContent(s, full)) {
+    if (table != null) {
+      tally._fail(
+        'a stream that differs from a full parse carries a table',
+        repro,
+      );
+    } else {
+      tally.divergedWithoutTable++;
+    }
+  }
+  if (settled) {
+    if (hasDocumentHitBudget(full)) {
+      tally.settledAtBudget++;
+    }
+    if (full.frontmatter == null && _startsWithFrontmatterOpener(text)) {
+      tally.settledUnclosedFrontmatter++;
+    }
+  }
+  if (table == null && settled) {
     tally.streamedWithoutTable++;
   }
   if (table != null) {
@@ -318,6 +363,14 @@ void checkStreamedDocument(
       }
     }
   }
+}
+
+bool _startsWithFrontmatterOpener(String text) {
+  final String t = text.startsWith('\u{feff}') ? text.substring(1) : text;
+  return t.startsWith('---\n') ||
+      t.startsWith('---\r') ||
+      t.startsWith('+++\n') ||
+      t.startsWith('+++\r');
 }
 
 /// Splits [s] at [cuts], dropping empty chunks.
@@ -622,6 +675,132 @@ StreamOracleTally runStreamedTableOracle(int seed, int docsPerPreset) {
           '$id replaceText at $p "${escapeForReport(text)}"',
         );
       }
+    }
+  }
+  return tally;
+}
+
+/// Blocks shaped like a language model's Markdown answer.
+const List<String> _answerBlocks = <String>[
+  '# Overview',
+  '## Steps',
+  '## Steps',
+  '### Details',
+  'Here is a paragraph with **bold**, *em*, `code` and a [link](https://e.x).',
+  'A second paragraph\nthat wraps onto a second line.',
+  '1. **First**: do this',
+  '2. **Second**: then that',
+  '3. Third step',
+  '10. Tenth step',
+  '1. one\n2. two\n3. three',
+  '- bullet a\n- bullet b',
+  '- bullet\n\n  continued in item',
+  '* star item',
+  '- item with code:\n\n  ```python\n  print(1)\n  ```',
+  '```python\ndef f():\n    return 1\n```',
+  '```\nplain fence\n```',
+  '> quoted text\n> more quote',
+  '> [!TIP]\n> tip body',
+  '| Col A | Col B |\n|-------|-------|\n| 1 | 2 |\n| 3 | 4 |',
+  '---',
+  '***',
+  '- - -',
+  '* * *',
+  'Setext title\n------------',
+  '<table>\n<tr><td>x</td></tr>\n</table>',
+  '<custom-el attr="1">',
+  '<div align="center">\n\ncentered\n\n</div>',
+  '    indented code line',
+  r'Math $x^2$ inline and $$y$$',
+  r'$$'
+      '\n'
+      r'\int_0^1 x\,dx'
+      '\n'
+      r'$$',
+  'Footnote ref[^n] without a definition.',
+  '- [ ] todo\n- [x] done',
+  '+ plus item',
+  '2) paren item',
+  '  2. indented item',
+  'Line with trailing spaces  \nhard break',
+  '#',
+  '###### tiny',
+  '## Steps {#steps}',
+];
+
+const List<String> _answerSeparators = <String>[
+  '\n\n',
+  '\n\n',
+  '\n\n',
+  '\n',
+  '\n\n\n',
+  '\n \n',
+];
+
+String _randomAnswer(Random rng) {
+  final StringBuffer sb = StringBuffer();
+  final int n = 3 + rng.nextInt(14);
+  for (int i = 0; i < n; i++) {
+    sb.write(_answerBlocks[rng.nextInt(_answerBlocks.length)]);
+    if (i + 1 < n) {
+      sb.write(_answerSeparators[rng.nextInt(_answerSeparators.length)]);
+    }
+  }
+  if (rng.nextBool()) {
+    sb.write('\n');
+  }
+  final String s = sb.toString();
+  return rng.nextInt(10) == 0 ? s.replaceAll('\n', '\r\n') : s;
+}
+
+/// Token-sized chunks of [s]: 1-12 code units each, and half the time cut
+/// right after the first digit within reach, as a model's tokenizer splits
+/// `2.` into `2` and `.`.
+List<String> tokenChunks(String s, Random rng) {
+  final List<String> out = <String>[];
+  int p = 0;
+  while (p < s.length) {
+    int n = min(s.length - p, 1 + rng.nextInt(12));
+    if (rng.nextBool()) {
+      for (int q = p; q < p + 12 && q < s.length - 1; q++) {
+        final int cu = s.codeUnitAt(q);
+        if (cu >= 0x30 && cu <= 0x39) {
+          n = q + 1 - p;
+          break;
+        }
+      }
+    }
+    out.add(s.substring(p, p + n));
+    p += n;
+  }
+  return out;
+}
+
+/// Runs the oracle over [docsPerPreset] answer-shaped documents per preset
+/// in [streamOraclePresets], each streamed in [tokenChunks] and checked by
+/// [checkStreamedDocument].
+StreamOracleTally runTokenChunkOracle(int seed, int docsPerPreset) {
+  final StreamOracleTally tally = StreamOracleTally();
+  final Random rng = Random(seed);
+  for (final MapEntry<String, MarkdownOptions> preset
+      in streamOraclePresets.entries) {
+    final MarkdownEngine engine = MarkdownEngine(defaultOptions: preset.value);
+    for (int i = 0; i < docsPerPreset; i++) {
+      final String src = _randomAnswer(rng);
+      final List<String> chunks = tokenChunks(src, rng);
+      final StreamingMarkdownController c = StreamingMarkdownController(
+        engine: engine,
+      );
+      checkStreamedDocument(
+        tally,
+        engine,
+        _streamAll(c, chunks),
+        src,
+        rng,
+        6,
+        'seed=$seed preset=${preset.key} i=$i src="${escapeForReport(src)}" '
+        'chunks=${chunks.map(escapeForReport).toList()}',
+      );
     }
   }
   return tally;
