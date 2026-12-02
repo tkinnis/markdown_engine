@@ -2,9 +2,16 @@ import 'dart:math';
 
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/block_parser.dart'
-    show ResumableBoundaryTable;
+    show ResumableBoundaryTable, normalizeMarkdownSource;
 import 'package:markdown_engine/src/document.dart';
+import 'package:markdown_engine/src/frontmatter.dart'
+    show hasFrontmatterOpenerLine;
 import 'package:markdown_engine/src/incremental.dart' show fellBackToFullParse;
+import 'package:markdown_engine/src/streaming.dart'
+    show
+        debugResetStreamingCounters,
+        debugStreamingRestarts,
+        debugStreamingRestartsAfterStop;
 
 /// The presets the streamed-table oracle runs, by name.
 final Map<String, MarkdownOptions> streamOraclePresets =
@@ -127,6 +134,42 @@ String blockSpans(MarkdownDocument d) => d.blocks
     )
     .join(',');
 
+String _fullOutlineKey(MarkdownDocument d) => d.outline
+    .map(
+      (MarkdownOutlineItem x) =>
+          '${x.level}:${x.slug}:${x.text}@${x.span.startOffset}/${x.line}',
+    )
+    .join('|');
+
+/// `''` when the finished streamed document [s] equals the full parse
+/// [full] in everything a finished stream promises, else the names of the
+/// fields that differ: HTML, plain text, the outline (text, level, slug,
+/// offset and line of every entry), top-level block spans (offsets and
+/// lines), frontmatter (null-ness and raw text), `source`, and the counts
+/// of footnotes, link definitions and abbreviations.
+String finishedDocumentDifference(MarkdownDocument s, MarkdownDocument full) {
+  final List<String> parts = <String>[
+    if (s.toHtml() != full.toHtml()) 'html',
+    if (s.toPlainText() != full.toPlainText()) 'plain text',
+    if (_fullOutlineKey(s) != _fullOutlineKey(full)) 'outline',
+    if (blockSpans(s) != blockSpans(full)) 'spans',
+    if (s.frontmatter?.raw != full.frontmatter?.raw ||
+        (s.frontmatter == null) != (full.frontmatter == null))
+      'frontmatter',
+    if (s.source != full.source) 'source',
+    if (s.footnotes.length != full.footnotes.length) 'footnotes',
+    if (s.linkDefinitions.length != full.linkDefinitions.length)
+      'link definitions',
+    if (s.abbreviations.length != full.abbreviations.length) 'abbreviations',
+  ];
+  return parts.join(', ');
+}
+
+/// Whether normalized [text] starts with a frontmatter opener, by the
+/// engine's own opener rule.
+bool startsWithFrontmatterOpener(String text) =>
+    hasFrontmatterOpenerLine(normalizeMarkdownSource(text));
+
 /// Escapes control characters so a failing input prints on one line.
 String escapeForReport(String s) => s
     .replaceAll('\\', r'\\')
@@ -146,18 +189,20 @@ final class StreamOracleTally {
   /// Incremental edits that resumed from an assembled table.
   int incrementalEdits = 0;
 
-  /// Streamed documents that differ from a full parse of the same text
-  /// and carry no table, so their first edit reparses the whole document.
-  /// A differing document that carries a table is a failure.
-  int divergedWithoutTable = 0;
-
   /// Streamed documents whose blocks settled and whose full parse reached a
   /// block, token or expanded-output budget.
   int settledAtBudget = 0;
 
   /// Streamed documents whose blocks settled and whose text starts with a
-  /// frontmatter opener that never closes.
+  /// frontmatter opener, by the engine's opener rule, that never closes.
   int settledUnclosedFrontmatter = 0;
+
+  /// Streams in which a frontmatter closer restarted the controller at the
+  /// document start.
+  int restartedAtCloser = 0;
+
+  /// Streams in which such a restart discarded a block-budget stop.
+  int restartedAfterStop = 0;
 
   /// Failures, one line each, with a reproducible input.
   final List<String> failures = <String>[];
@@ -193,14 +238,14 @@ const List<String> _insertPool = <String>[
 ];
 
 /// Checks the finished streamed document [s] of [text] against
-/// `engine.parse(text)`. A document that carries a boundary table must
-/// equal the full parse: its HTML, plain text, outline and budget totals,
-/// its table record for record, every cached field `parseIncremental`
-/// reads, and its top-level spans. A document that differs from the full
-/// parse must carry no table. Then [edits] random first edits, each
-/// followed by a chained second edit, are checked against a full parse of
-/// the edited text. An edit failure counts only when the same edit from the
-/// full parse succeeds, so it was induced by the stream.
+/// `engine.parse(text)`. Every finished stream must equal the full parse
+/// in what [finishedDocumentDifference] compares, whether or not it carries
+/// a boundary table. A document that carries a table must also match the
+/// full parse's budget totals, its table record for record and in order,
+/// and every cached field `parseIncremental` reads. Then [edits] random
+/// first edits, each followed by a chained second edit, are checked against
+/// a full parse of the edited text. An edit failure counts only when the
+/// same edit from the full parse succeeds, so it was induced by the stream.
 void checkStreamedDocument(
   StreamOracleTally tally,
   MarkdownEngine engine,
@@ -217,21 +262,19 @@ void checkStreamedDocument(
   final ResumableBoundaryTable? table = cachedResumableBoundaries(s);
   final bool settled = isStreamAssembled(s);
   final bool assembled = table != null && settled;
-  if (!sameContent(s, full)) {
-    if (table != null) {
-      tally._fail(
-        'a stream that differs from a full parse carries a table',
-        repro,
-      );
-    } else {
-      tally.divergedWithoutTable++;
-    }
+  final String difference = finishedDocumentDifference(s, full);
+  if (difference.isNotEmpty) {
+    tally._fail(
+      'a finished stream differs from a full parse in $difference'
+      '${table == null ? '' : ' and carries a table'}',
+      repro,
+    );
   }
   if (settled) {
     if (hasDocumentHitBudget(full)) {
       tally.settledAtBudget++;
     }
-    if (full.frontmatter == null && _startsWithFrontmatterOpener(text)) {
+    if (full.frontmatter == null && startsWithFrontmatterOpener(text)) {
       tally.settledUnclosedFrontmatter++;
     }
   }
@@ -261,14 +304,6 @@ void checkStreamedDocument(
     }
     if (assembled && cachedIdGeneration(s) != 0) {
       tally._fail('id generation', repro);
-    }
-    if (blockSpans(s) != blockSpans(full) ||
-        s.source != full.source ||
-        s.footnotes.length != full.footnotes.length ||
-        s.linkDefinitions.length != full.linkDefinitions.length ||
-        s.abbreviations.length != full.abbreviations.length ||
-        (s.frontmatter == null) != (full.frontmatter == null)) {
-      tally._fail('document fields', repro);
     }
   }
   final int len = text.length;
@@ -365,14 +400,6 @@ void checkStreamedDocument(
       }
     }
   }
-}
-
-bool _startsWithFrontmatterOpener(String text) {
-  final String t = text.startsWith('\u{feff}') ? text.substring(1) : text;
-  return t.startsWith('---\n') ||
-      t.startsWith('---\r') ||
-      t.startsWith('+++\n') ||
-      t.startsWith('+++\r');
 }
 
 /// Splits [s] at [cuts], dropping empty chunks.
@@ -556,11 +583,10 @@ const List<String> _suffixes = <String>[
   '\n\n\n',
 ];
 
-String _randomDocument(Random rng) {
-  final StringBuffer sb = StringBuffer(
-    _prefixes[rng.nextInt(_prefixes.length)],
-  );
-  final int n = 2 + rng.nextInt(12);
+/// Writes [n] generated blocks to [sb], separated by generated gaps, with
+/// link reference, footnote and abbreviation definitions in one document
+/// of twenty.
+void _writeBlocks(StringBuffer sb, Random rng, int n) {
   final bool withDefinitions = rng.nextInt(20) == 0;
   for (int i = 0; i < n; i++) {
     if (withDefinitions && rng.nextInt(5) == 0) {
@@ -572,15 +598,105 @@ String _randomDocument(Random rng) {
       sb.write(_separators[rng.nextInt(_separators.length)]);
     }
   }
-  sb.write(_suffixes[rng.nextInt(_suffixes.length)]);
-  String s = sb.toString();
+}
+
+/// [s] with LF line endings, or, drawn from [rng], CRLF ([crlfIn] in
+/// twenty) or bare CR ([crIn] in twenty).
+String _withLineEndings(String s, Random rng, {int crlfIn = 3, int crIn = 1}) {
   final int r = rng.nextInt(20);
-  if (r < 3) {
-    s = s.replaceAll('\n', '\r\n');
-  } else if (r == 3) {
-    s = s.replaceAll('\n', '\r');
+  if (r < crlfIn) {
+    return s.replaceAll('\n', '\r\n');
+  }
+  if (r < crlfIn + crIn) {
+    return s.replaceAll('\n', '\r');
   }
   return s;
+}
+
+String _randomDocument(Random rng) {
+  final StringBuffer sb = StringBuffer(
+    _prefixes[rng.nextInt(_prefixes.length)],
+  );
+  _writeBlocks(sb, rng, 2 + rng.nextInt(12));
+  sb.write(_suffixes[rng.nextInt(_suffixes.length)]);
+  return _withLineEndings(sb.toString(), rng);
+}
+
+/// Frontmatter openers of the opener generator, and two `---` starts that
+/// open none because their second line is blank.
+const List<String> _openers = <String>[
+  // TOML: any second line keeps the opener, so a paragraph settles at the
+  // first blank line before the closer.
+  '+++\n\n',
+  '+++\na = 1\n\n',
+  '+++\ntitle = "x"\n',
+  // YAML with a key on line 2: nothing settles before the closer, so the
+  // body is long enough to reach the tiny budget's maxBlocks first.
+  '---\nk: v\n',
+  // YAML whose first line ends in whitespace the block parser keeps, so
+  // lines 1 and 2 form a paragraph that settles before the closer.
+  '--- \nk: v\n\n',
+  '---\u000B\nk: v\n\n',
+  '---\u000C\nk: v\n\n',
+  // Not openers: a rule followed by a blank line.
+  '---\n\n',
+  '---\n \t\n',
+];
+
+/// A document that starts with one of [_openers], followed by generated
+/// blocks and then, drawn from [rng], a closer line, a closer between
+/// blocks with more closer-looking lines after it, a closer inside a fenced
+/// block, a closer as the unterminated last line, or no closer, in LF, CRLF
+/// or bare-CR line endings.
+String _randomOpenerDocument(Random rng) {
+  final int kind = rng.nextInt(_openers.length);
+  final String opener = _openers[kind];
+  final StringBuffer sb = StringBuffer(opener);
+  _writeBlocks(sb, rng, kind == 3 ? 10 + rng.nextInt(8) : 1 + rng.nextInt(8));
+  final String closer = opener.startsWith('+')
+      ? '+++'
+      : (rng.nextBool() ? '---' : '...');
+  switch (rng.nextInt(6)) {
+    case 0:
+      sb.write('\n$closer\n');
+      _writeBlocks(sb, rng, 1 + rng.nextInt(6));
+      sb.write('\n');
+    case 1:
+      sb.write('\n\n$closer\n\n$closer\n\n');
+      _writeBlocks(sb, rng, 1 + rng.nextInt(6));
+      sb.write('\n');
+    case 2:
+      sb.write('\n\n```\n$closer\n```\n\n');
+      _writeBlocks(sb, rng, 1 + rng.nextInt(4));
+      sb.write('\n');
+    case 3:
+      sb.write('\n$closer');
+    case 4:
+      sb.write('\n');
+    default:
+      sb.write('\n\n$closer\n\n');
+      _writeBlocks(sb, rng, 1 + rng.nextInt(6));
+  }
+  return _withLineEndings(sb.toString(), rng, crlfIn: 5, crIn: 3);
+}
+
+/// Cuts at, and between CR and LF of, the line endings of the first two
+/// lines of [s], so the opener's lines and their line endings arrive split.
+List<int> _openerLineCuts(String s) {
+  final List<int> cuts = <int>[];
+  int lines = 0;
+  for (int i = 0; i < s.length && lines < 2; i++) {
+    final int cu = s.codeUnitAt(i);
+    if (cu == 0x0D || cu == 0x0A) {
+      cuts.add(i);
+      if (cu == 0x0D && i + 1 < s.length && s.codeUnitAt(i + 1) == 0x0A) {
+        cuts.add(i + 1);
+        i++;
+      }
+      lines++;
+    }
+  }
+  return cuts;
 }
 
 /// A document from the block oracle's generator.
@@ -597,11 +713,25 @@ MarkdownDocument _streamAll(StreamingMarkdownController c, List<String> ch) {
   return c.finish();
 }
 
+/// Counts into [tally] the restarts the streaming debug counters saw since
+/// they were last reset, and resets them.
+void _countRestarts(StreamOracleTally tally) {
+  if (debugStreamingRestarts > 0) {
+    tally.restartedAtCloser++;
+  }
+  if (debugStreamingRestartsAfterStop > 0) {
+    tally.restartedAfterStop++;
+  }
+  debugResetStreamingCounters();
+}
+
 /// Runs the generated oracle for [seed] over [docsPerPreset] documents per
-/// preset in [streamOraclePresets]: each document streams in random chunks
-/// through one of the controller's lifecycles (a plain stream, `finish()`
-/// then more appends, `reset()` then a new stream, or `replaceText` with or
-/// without `finish()` first) and is checked by [checkStreamedDocument].
+/// preset in [streamOraclePresets]: each document, one in four from the
+/// frontmatter opener generator, streams in random chunks through one of
+/// the controller's lifecycles (a plain stream, `finish()` then more
+/// appends, `reset()` then a new stream, `replaceText` with or without
+/// `finish()` first, or `replaceText` of the text up to a CR whose LF the
+/// next append brings) and is checked by [checkStreamedDocument].
 StreamOracleTally runStreamedTableOracle(int seed, int docsPerPreset) {
   final StreamOracleTally tally = StreamOracleTally();
   final Random rng = Random(seed);
@@ -609,12 +739,20 @@ StreamOracleTally runStreamedTableOracle(int seed, int docsPerPreset) {
       in streamOraclePresets.entries) {
     final MarkdownEngine engine = MarkdownEngine(defaultOptions: preset.value);
     for (int i = 0; i < docsPerPreset; i++) {
-      final String src = _randomDocument(rng);
+      final bool openerDocument = rng.nextInt(4) == 0;
+      final String src = openerDocument
+          ? _randomOpenerDocument(rng)
+          : _randomDocument(rng);
       if (src.isEmpty) {
         continue;
       }
       final int scenario = rng.nextInt(10);
       final List<int> cuts = _randomCuts(src, rng);
+      if (openerDocument && rng.nextBool()) {
+        cuts
+          ..addAll(_openerLineCuts(src))
+          ..sort();
+      }
       final List<String> chunks = chunkAt(src, cuts);
       final String id =
           'seed=$seed preset=${preset.key} i=$i scenario=$scenario '
@@ -622,8 +760,39 @@ StreamOracleTally runStreamedTableOracle(int seed, int docsPerPreset) {
       final StreamingMarkdownController c = StreamingMarkdownController(
         engine: engine,
       );
-      if (scenario < 6) {
+      debugResetStreamingCounters();
+      final List<int> crLfCuts = <int>[
+        for (int q = 1; q < src.length; q++)
+          if (src.codeUnitAt(q - 1) == 0x0D && src.codeUnitAt(q) == 0x0A) q,
+      ];
+      if (scenario >= 8 && crLfCuts.isNotEmpty && rng.nextInt(3) == 0) {
+        // replaceText up to a CR whose LF arrives with the next append.
+        final int p = crLfCuts[rng.nextInt(crLfCuts.length)];
+        final List<String> head = chunkAt(src.substring(0, p), cuts);
+        final List<String> rest = chunkAt(src.substring(p), <int>[
+          if (src.length - p > 2) 1 + rng.nextInt(src.length - p - 1),
+        ]);
+        for (final String ch in head) {
+          c.append(ch);
+        }
+        if (scenario == 9) {
+          c.finish();
+        }
+        c.replaceText(src.substring(0, p));
+        final MarkdownDocument s = _streamAll(c, rest);
+        _countRestarts(tally);
+        checkStreamedDocument(
+          tally,
+          engine,
+          s,
+          src,
+          rng,
+          8,
+          '$id replaceText to the CR at $p, then the rest',
+        );
+      } else if (scenario < 6) {
         final MarkdownDocument s = _streamAll(c, chunks);
+        _countRestarts(tally);
         checkStreamedDocument(tally, engine, s, src, rng, 8, id);
       } else if (scenario == 6) {
         final int k = rng.nextInt(chunks.length);
@@ -632,11 +801,13 @@ StreamOracleTally runStreamedTableOracle(int seed, int docsPerPreset) {
         }
         c.finish();
         final MarkdownDocument s = _streamAll(c, chunks.sublist(k));
+        _countRestarts(tally);
         checkStreamedDocument(tally, engine, s, src, rng, 8, '$id k=$k');
       } else if (scenario == 7) {
         _streamAll(c, chunks.take(chunks.length ~/ 2).toList());
         c.reset();
         final MarkdownDocument s = _streamAll(c, chunks);
+        _countRestarts(tally);
         checkStreamedDocument(tally, engine, s, src, rng, 8, id);
       } else {
         final String other = _randomDocument(rng);
@@ -674,6 +845,7 @@ StreamOracleTally runStreamedTableOracle(int seed, int docsPerPreset) {
           text = replacement + more;
         }
         final MarkdownDocument s = c.finish();
+        _countRestarts(tally);
         checkStreamedDocument(
           tally,
           engine,
@@ -746,11 +918,34 @@ const List<String> _answerSeparators = <String>[
   '\n \n',
 ];
 
+/// Frontmatter starts of the answer generator, with the closer each one
+/// takes: TOML and YAML openers that settle a paragraph before their
+/// closer, and a `---` followed by a blank line, which opens none.
+const List<(String, String)> _answerOpeners = <(String, String)>[
+  ('+++\n\n', '+++'),
+  ('+++\ntitle = "x"\n\n', '+++'),
+  ('--- \ntitle: x\n\n', '...'),
+  ('---\n\n', '---'),
+];
+
 String _randomAnswer(Random rng) {
   final StringBuffer sb = StringBuffer();
   final int n = 3 + rng.nextInt(14);
+  // One answer in six starts with frontmatter whose closer, when it has
+  // one, takes the place of a later block.
+  int closerAt = -1;
+  String closer = '';
+  if (rng.nextInt(6) == 0) {
+    final (String, String) opener =
+        _answerOpeners[rng.nextInt(_answerOpeners.length)];
+    sb.write(opener.$1);
+    closer = opener.$2;
+    closerAt = rng.nextInt(n + 1);
+  }
   for (int i = 0; i < n; i++) {
-    sb.write(_answerBlocks[rng.nextInt(_answerBlocks.length)]);
+    sb.write(
+      i == closerAt ? closer : _answerBlocks[rng.nextInt(_answerBlocks.length)],
+    );
     if (i + 1 < n) {
       sb.write(_answerSeparators[rng.nextInt(_answerSeparators.length)]);
     }
@@ -800,10 +995,13 @@ StreamOracleTally runTokenChunkOracle(int seed, int docsPerPreset) {
       final StreamingMarkdownController c = StreamingMarkdownController(
         engine: engine,
       );
+      debugResetStreamingCounters();
+      final MarkdownDocument s = _streamAll(c, chunks);
+      _countRestarts(tally);
       checkStreamedDocument(
         tally,
         engine,
-        _streamAll(c, chunks),
+        s,
         src,
         rng,
         6,

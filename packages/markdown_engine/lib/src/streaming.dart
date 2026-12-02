@@ -91,6 +91,12 @@ int debugStreamingFullParses = 0;
 @visibleForTesting
 int debugStreamingRestarts = 0;
 
+/// The restarts counted by [debugStreamingRestarts] that an `append` ran
+/// while a block-budget stop was recorded, so the restart discarded the
+/// stop. Counted only while asserts are enabled. Package-internal.
+@visibleForTesting
+int debugStreamingRestartsAfterStop = 0;
+
 /// Code units the frontmatter closer scan of `StreamingMarkdownController`
 /// searched for a line feed since the last [debugResetStreamingCounters].
 /// Counted only while asserts are enabled. Package-internal.
@@ -103,6 +109,7 @@ void debugResetStreamingCounters() {
   debugStreamingTailParses = 0;
   debugStreamingFullParses = 0;
   debugStreamingRestarts = 0;
+  debugStreamingRestartsAfterStop = 0;
   debugStreamingCloserScanUnits = 0;
 }
 
@@ -1905,6 +1912,9 @@ final class StreamingMarkdownController {
   void _restartAtDocumentStart(String normalized) {
     assert(() {
       debugStreamingRestarts++;
+      if (_stopOffset >= 0) {
+        debugStreamingRestartsAfterStop++;
+      }
       return true;
     }());
     _clearParsingState();
