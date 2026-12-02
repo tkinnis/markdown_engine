@@ -551,21 +551,30 @@ void main() {
   test('M3 across the tiny-budget generator: budget use stays within the '
       'budgets, and once a full parse stops at a terminated line the '
       'snapshot\'s blocks stop changing', () {
-    final MarkdownOptions options = streamOraclePresets['tinybudget']!;
-    final MarkdownEngine e = MarkdownEngine(defaultOptions: options);
+    // The tiny-budget preset, and the same with a token budget the
+    // generator's documents reach, since theirs stay under 60 tokens.
+    final List<MarkdownOptions> presets = <MarkdownOptions>[
+      streamOraclePresets['tinybudget']!,
+      const MarkdownOptions(
+        budgets: MarkdownBudgets(maxBlocks: 12, maxTokens: 10),
+      ),
+    ];
     const List<String> openers = <String>[
       '',
       '',
       '+++\n\n',
       '+++\na = 1\n\n',
       '---\nk: v\n',
-      '--- \nk: v\n\n',
+      '---\u00A0\nk: v\n\n',
       '---\n\n',
     ];
     const List<String> closers = <String>['', '+++\n', '---\n', '...\n'];
     final Random rng = Random(7);
     int stoppedStreams = 0;
+    int tokenBudgetStreams = 0;
     for (int i = 0; i < 400; i++) {
+      final MarkdownOptions options = presets[i % presets.length];
+      final MarkdownEngine e = MarkdownEngine(defaultOptions: options);
       final String opener = openers[rng.nextInt(openers.length)];
       String src =
           '$opener${randomOracleDocument(rng)}\n'
@@ -600,7 +609,13 @@ void main() {
           }
         }
       }
+      if (watch._fullTokens >= options.effectiveBudgets.maxTokens) {
+        tokenBudgetStreams++;
+      }
     }
-    expect(stoppedStreams, greaterThan(50));
+    // Coverage floors: 205 streams stop and 85 reach the token budget with
+    // seed 7.
+    expect(stoppedStreams, greaterThan(150));
+    expect(tokenBudgetStreams, greaterThan(60));
   });
 }
