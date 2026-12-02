@@ -196,7 +196,7 @@ Map<String, List<String>> _forms(List<String> chunks, String closer) =>
 
 /// Streams each line-ending form of [chunks], checks the snapshot after
 /// the chunk that terminates the closer line (M2) and the finished
-/// document (the finished-stream rule), and returns the restarts counted.
+/// document (the finished-stream rule), and expects exactly one restart.
 void _expectRestartCase(
   String name,
   List<String> chunks, {
@@ -234,8 +234,8 @@ void _expectRestartCase(
   });
 }
 
-/// Records the settled prefix, block count and identity of the document
-/// at every notification of [c].
+/// Records, at every notification of [c], the settled prefix, the block
+/// count, the document, and the settled and active block counts.
 List<(int, int, MarkdownDocument, int, int)> _listen(
   StreamingMarkdownController c,
 ) {
