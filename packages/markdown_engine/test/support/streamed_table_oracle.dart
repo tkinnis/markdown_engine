@@ -583,6 +583,13 @@ String _randomDocument(Random rng) {
   return s;
 }
 
+/// A document from the block oracle's generator.
+String randomOracleDocument(Random rng) => _randomDocument(rng);
+
+/// Chunk cuts of [s] as the block oracle draws them: per character, at and
+/// after CR and LF, or a few random cuts.
+List<int> randomOracleCuts(String s, Random rng) => _randomCuts(s, rng);
+
 MarkdownDocument _streamAll(StreamingMarkdownController c, List<String> ch) {
   for (final String x in ch) {
     c.append(x);

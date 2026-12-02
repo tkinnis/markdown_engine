@@ -664,17 +664,58 @@ final class ReusableNormalizedBlockParser {
   /// frontmatter opener, which keeps a full parse from ever being idle.
   bool get lastHadUnclosedFrontmatter => lastUnclosedFrontmatterChar != 0;
 
+  /// The document offset of the line where the last parse stopped opening
+  /// blocks because the block budget was reached, when that line has a
+  /// line ending; -1 when the parse did not stop or stopped on its
+  /// unterminated last line.
+  ///
+  /// The stop is decided at the top of the line loop from the earlier
+  /// lines alone, so no text after a terminated stop line changes the
+  /// blocks of a parse that reaches it.
+  int get lastTerminatedStopOffset => _engine?._terminatedStopOffset ?? -1;
+
+  /// The value the block counter started at in the last parse: the
+  /// `blocksBefore` it was given.
+  int get lastBlocksStart => _engine?._blockCountStart ?? 0;
+
+  /// With `reportBlockUse`, two integers per top-level block of the last
+  /// parse's result, in order: the blocks opened through that block,
+  /// counted from the document start as the budget counts them, and the
+  /// top-level slots that block used (see [parse]).
+  Int32List? get lastBlockUse => _engine?.blockUse;
+
   /// Parses already-normalized [normalizedSource] reusing scratch buffers.
   ///
   /// With [streamRecording], a parse from the document start records
   /// resumable boundaries as a full parse does, and a parse past it records
   /// only at line starts after [recordAfter].
+  ///
+  /// [blocksBefore] and [topSlotsBefore] are the blocks opened and the
+  /// top-level slots used before [baseOffset], so a parse of a document's
+  /// tail counts `MarkdownBudgets.maxBlocks` across the whole document, as
+  /// a full parse does: it stops opening blocks where the document total
+  /// reaches the budget, and keeps no more top-level blocks than the slots
+  /// left. Its boundary records then hold blocks-before counts from the
+  /// document start.
+  ///
+  /// With [reportBlockUse] (which needs [streamRecording]), the parse fills
+  /// [lastBlockUse]: for each top-level block of the result, the blocks
+  /// opened through it (the count when its last top-level line block
+  /// closed, or, for a definition list the post-pass builds, the count
+  /// after the post-pass built it; a frontmatter block opens none), and the
+  /// top-level slots it used (1 for frontmatter and for a block no
+  /// post-pass merged, the sum of the merged blocks for a closed
+  /// `<details>`, `<figure>` or aligned container or a definition list
+  /// that joined blocks).
   Phase1Result parse(
     String normalizedSource, {
     int baseOffset = 0,
     int baseLine = 1,
     String idPrefix = '',
     int recordAfter = -1,
+    int blocksBefore = 0,
+    int topSlotsBefore = 0,
+    bool reportBlockUse = false,
   }) {
     FrontmatterNode? frontmatterNode;
     int bodyStartOffset = 0;
@@ -725,6 +766,11 @@ final class ReusableNormalizedBlockParser {
         hasUnclosedFrontmatter: unclosedFrontmatter,
       );
     }
+    assert(!reportBlockUse || streamRecording);
+    engine._blockCount = blocksBefore;
+    engine._blockCountStart = engine._blockCount;
+    engine.topSlotsBefore = topSlotsBefore;
+    engine.reportBlockUse = reportBlockUse;
     if (streamRecording) {
       engine.topCloseLog ??= Int32List(128);
       engine.topCloseCount = 0;
@@ -1631,6 +1677,33 @@ final class _BlockEngine {
   Int32List? topCloseLog;
   int topCloseCount = 0;
 
+  /// Top-level slots used before [baseOffset]: a streaming tail parse
+  /// keeps at most `maxBlocks` minus these top-level blocks.
+  int topSlotsBefore = 0;
+
+  /// The value [_blockCount] started at for this parse.
+  int _blockCountStart = 0;
+
+  /// The document offset of the line where the line loop stopped at the
+  /// block budget, when that line is terminated; -1 otherwise.
+  int _terminatedStopOffset = -1;
+
+  /// Whether [finalize] fills [blockUse] (streaming tail parses).
+  bool reportBlockUse = false;
+
+  /// Two integers per top-level block of the last result: blocks opened
+  /// through it and top-level slots it used. Filled when [reportBlockUse].
+  Int32List? blockUse;
+
+  /// The root-child index of each built top-level entry (-1 for
+  /// frontmatter), filled by [finalize] when [reportBlockUse].
+  Int32List? _entryRoots;
+
+  /// Pairs of (start offset, blocks opened after it was built) for the
+  /// definition lists the post-pass built, when [reportBlockUse].
+  Int32List? _defListUse;
+  int _defListUseCount = 0;
+
   /// Top-level blocks opened so far.
   int get rootChildCount => _root.children.length;
 
@@ -1665,6 +1738,10 @@ final class _BlockEngine {
   int _firstBoundaryOffset = 0;
   int _firstBoundaryLine = 0;
   int _firstBoundaryBlockIdx = 0;
+
+  /// Blocks opened before the first record: 0 from the document start, the
+  /// seeded count and what the tail opened before it in a streaming tail.
+  int _firstBoundaryBlocksBefore = 0;
   Int32List? _boundaryBuffer;
   Int32List? _finalizedDirtyBoundaries;
 
@@ -1713,6 +1790,9 @@ final class _BlockEngine {
     _abbreviations = null;
     _idCounter = 0;
     _blockCount = 0;
+    _blockCountStart = 0;
+    _terminatedStopOffset = -1;
+    _defListUseCount = 0;
     _subIdCounter = 0;
     _budgetExceeded = false;
     _hasHeading = false;
@@ -1861,6 +1941,7 @@ final class _BlockEngine {
     if (count == 0) {
       _firstBoundaryOffset = offset;
       _firstBoundaryLine = line;
+      _firstBoundaryBlocksBefore = _blockCount;
       _boundaryCount = 1;
       _lastRecordedOffset = offset;
       return;
@@ -1882,6 +1963,7 @@ final class _BlockEngine {
       buf = Int32List(initTriples * boundaryRecordStride);
       buf[0] = _firstBoundaryOffset;
       buf[1] = _firstBoundaryLine;
+      buf[boundaryBlocksBeforeSlot] = _firstBoundaryBlocksBefore;
       _boundaryBuffer = buf;
     } else if (slot + boundaryRecordStride > buf.length) {
       final Int32List grown = Int32List(buf.length * 2);
@@ -1950,6 +2032,7 @@ final class _BlockEngine {
         if (_budgetExceeded ||
             (_blockCount >= budgets.maxBlocks && _stack.length == 1)) {
           _budgetExceeded = true;
+          _noteStop(lineRanges, lineIdx);
           break;
         }
         final int pairIdx = lineIdx * 2;
@@ -1981,6 +2064,7 @@ final class _BlockEngine {
       if (_budgetExceeded ||
           (_blockCount >= budgets.maxBlocks && _stack.length == 1)) {
         _budgetExceeded = true;
+        _noteStop(lineRanges, lineIdx);
         break;
       }
       final int pairIdx = lineIdx * 2;
@@ -2037,6 +2121,16 @@ final class _BlockEngine {
       }
     }
     _closeStackDownTo(0);
+  }
+
+  /// Notes the line [lineIdx] where the line loop stops at the block
+  /// budget: its document offset when the line has a line ending.
+  @pragma('vm:never-inline')
+  void _noteStop(Int32List lineRanges, int lineIdx) {
+    final int pairIdx = lineIdx * 2;
+    _terminatedStopOffset = lineRanges[pairIdx + 1] < source.length
+        ? baseOffset + lineRanges[pairIdx]
+        : -1;
   }
 
   /// Records a boundary at the start of a line that follows a blank line
@@ -2300,8 +2394,19 @@ final class _BlockEngine {
     bool buildBoundaryTable = true,
   }) {
     final List<RawBlock> topBlocks = <RawBlock>[];
+    final List<_OpenBlock> rootChildren = _root.children;
+    Int32List? entryRoots;
+    if (reportBlockUse) {
+      entryRoots = _entryRoots;
+      if (entryRoots == null || entryRoots.length <= rootChildren.length) {
+        entryRoots = _entryRoots = Int32List(rootChildren.length + 64);
+      }
+    }
     if (frontmatter != null) {
       if (budgets.maxBlocks > 0) {
+        if (entryRoots != null) {
+          entryRoots[0] = -1;
+        }
         topBlocks.add(
           RawFrontmatter(
             blockId: frontmatter.blockId,
@@ -2313,14 +2418,17 @@ final class _BlockEngine {
         _budgetExceeded = true;
       }
     }
-    final List<_OpenBlock> rootChildren = _root.children;
+    final int slotsLeft = budgets.maxBlocks - topSlotsBefore;
     for (int i = 0; i < rootChildren.length; i++) {
-      if (topBlocks.length >= budgets.maxBlocks) {
+      if (topBlocks.length >= slotsLeft) {
         _budgetExceeded = true;
         break;
       }
       final RawBlock? built = _buildBlock(rootChildren[i], isTopLevel: true);
       if (built != null) {
+        if (entryRoots != null) {
+          entryRoots[topBlocks.length] = i;
+        }
         topBlocks.add(built);
         if (built is RawHtmlBlock) {
           _hasTopLevelHtmlBlock = true;
@@ -2328,6 +2436,9 @@ final class _BlockEngine {
       }
     }
     final List<RawBlock> transformed = _postProcessBlocks(topBlocks);
+    if (entryRoots != null) {
+      _fillBlockUse(topBlocks, entryRoots, transformed);
+    }
     ResumableBoundaryTable? resumableBoundaries;
     Int32List? boundaryRecords;
     int boundaryRecordCount = 0;
@@ -2354,6 +2465,7 @@ final class _BlockEngine {
           single[0] = _firstBoundaryOffset;
           single[1] = _firstBoundaryLine;
           single[2] = blockIdx;
+          single[boundaryBlocksBeforeSlot] = _firstBoundaryBlocksBefore;
           boundaryRecords = single;
           boundaryRecordCount = 1;
           resumableBoundaries = ResumableBoundaryTable.flat(single, 1);
@@ -2410,6 +2522,83 @@ final class _BlockEngine {
       boundaryRecords: boundaryRecords,
       boundaryRecordCount: boundaryRecordCount,
     );
+  }
+
+  /// Fills [blockUse] for the top-level blocks [out] that the post-passes
+  /// made from [entries], whose root-child indexes are [entryRoots].
+  ///
+  /// Each output block covers a run of entries in source order: itself when
+  /// no post-pass changed it, otherwise every entry that starts before its
+  /// end. A block that covers no entry (the text a figure leaves after its
+  /// closing tag) uses no slot and opened nothing past the block before it.
+  @pragma('vm:never-inline')
+  void _fillBlockUse(
+    List<RawBlock> entries,
+    Int32List entryRoots,
+    List<RawBlock> out,
+  ) {
+    final int n = out.length;
+    Int32List use = blockUse ??= Int32List(2 * n + 64);
+    if (use.length < 2 * n) {
+      use = blockUse = Int32List(2 * n + 64);
+    }
+    final Int32List log = topCloseLog!;
+    final int entryCount = entries.length;
+    int p = 0;
+    int opened = _blockCountStart;
+    int defCursor = 0;
+    for (int k = 0; k < n; k++) {
+      final RawBlock o = out[k];
+      int slots = 0;
+      int lastRoot = -2;
+      if (p < entryCount && identical(entries[p], o)) {
+        lastRoot = entryRoots[p];
+        slots = 1;
+        p++;
+      } else {
+        final int end = o.span.endOffset;
+        while (p < entryCount && entries[p].span.startOffset < end) {
+          lastRoot = entryRoots[p];
+          slots++;
+          p++;
+        }
+      }
+      if (o is RawDefinitionList) {
+        final Int32List defs = _defListUse!;
+        final int start = o.span.startOffset;
+        while (defCursor < _defListUseCount && defs[2 * defCursor] < start) {
+          defCursor++;
+        }
+        assert(
+          defCursor < _defListUseCount && defs[2 * defCursor] == start,
+          'a definition list the post-pass did not note',
+        );
+        opened = defs[2 * defCursor + 1];
+      } else if (lastRoot >= 0) {
+        opened = log[2 * lastRoot];
+      }
+      use[2 * k] = opened;
+      use[2 * k + 1] = slots;
+    }
+  }
+
+  /// Notes, for the block use report, the blocks opened once the
+  /// definition-list post-pass built the definition list starting at
+  /// [startOffset]; a list that joins the previous one updates its note.
+  void _noteDefListUse(int startOffset) {
+    Int32List defs = _defListUse ??= Int32List(32);
+    final int n = _defListUseCount;
+    if (n > 0 && defs[2 * (n - 1)] == startOffset) {
+      defs[2 * (n - 1) + 1] = _blockCount;
+      return;
+    }
+    if (2 * n + 1 >= defs.length) {
+      defs = _defListUse = Int32List(defs.length * 2)
+        ..setRange(0, defs.length, defs);
+    }
+    defs[2 * n] = startOffset;
+    defs[2 * n + 1] = _blockCount;
+    _defListUseCount = n + 1;
   }
 
   /// Credits the boundary records before [limit] with the blocks the
@@ -4570,6 +4759,9 @@ final class _BlockEngine {
           if (defListBlocks > 0) {
             _creditDefListBlocksBefore(endOffset);
             _defListBlocksAdded += defListBlocks;
+          }
+          if (reportBlockUse) {
+            _noteDefListUse(out.last.span.startOffset);
           }
           i = j;
           continue;

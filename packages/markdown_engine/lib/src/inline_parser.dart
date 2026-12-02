@@ -678,15 +678,29 @@ final class ReusableBlockInlineResolver {
     );
   }
 
+  /// The inline token count the last [parseStreaming] started at.
+  int lastTokensStart = 0;
+
+  /// The expanded-byte count the last [parseStreaming] started at.
+  int lastBytesStart = 0;
+
   /// Streaming: as [parse] for a definition-free recording slice. Fills the
   /// slice's boundary records as a full parse does, and writes the inline
   /// tokens and expanded bytes used after each top-level block into [after]
   /// (two ints per block; grown when short and returned).
+  ///
+  /// [tokensBefore] and [bytesBefore] are the inline tokens and expanded
+  /// bytes the document used before the slice, so `maxTokens` and
+  /// `maxOutputBytes` count across the whole document, as in a full parse.
+  /// The totals in the result, in [after] and in the boundary records then
+  /// count from the document start.
   (Phase2Result, Int32List) parseStreaming(
     Phase1Result phase1,
     Int32List after, {
     List<String>? seedHeadingTexts,
     int seedHeadingCount = 0,
+    int tokensBefore = 0,
+    int bytesBefore = 0,
   }) {
     final _InlineResolver r = _resolver;
     r.resetForDocument(
@@ -694,6 +708,10 @@ final class ReusableBlockInlineResolver {
       seedHeadingTexts: seedHeadingTexts,
       seedHeadingCount: seedHeadingCount,
     );
+    r._totalTokens = tokensBefore;
+    r._expandedOutputBytes = bytesBefore;
+    lastTokensStart = r._totalTokens;
+    lastBytesStart = r._expandedOutputBytes;
     final List<RawBlock> raw = phase1.blocks;
     final int len = raw.length;
     final Int32List a = after.length >= len * 2
