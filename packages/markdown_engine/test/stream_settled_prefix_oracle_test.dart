@@ -15,20 +15,6 @@ enum _CallKind {
   reset,
 }
 
-final class _RecordedFrame {
-  _RecordedFrame({
-    required this.prefixCount,
-    required this.settledSnapshot,
-    required this.frozenListBlockIndex,
-    required this.frozenItemsSnapshot,
-  });
-
-  final int prefixCount;
-  final List<MarkdownBlockNode> settledSnapshot;
-  final int frozenListBlockIndex;
-  final List<ListItemNode> frozenItemsSnapshot;
-}
-
 bool _sameBlockAst(
   MarkdownBlockNode a,
   MarkdownBlockNode b,
@@ -285,9 +271,14 @@ void main() {
           int restartsBeforeCall = 0;
           int prevPrefix = 0;
           bool hadSettledInEpoch = false;
-          bool hadFrozenInListEpoch = false;
-          final List<_RecordedFrame> settledEpochFrames = <_RecordedFrame>[];
-          final List<_RecordedFrame> frozenListEpochFrames = <_RecordedFrame>[];
+          // The first node seen at each settled index, and the first item
+          // seen at each frozen position, in the current epoch. Every frame
+          // must hold these same objects, which by transitivity is identity
+          // across all frames of the epoch, and the anchors alone go to the
+          // final full-parse comparison.
+          final List<MarkdownBlockNode> epochSettled = <MarkdownBlockNode>[];
+          final List<ListItemNode> epochFrozen = <ListItemNode>[];
+          int epochFrozenIdx = -1;
 
           c.addListener(() {
             final int prefix = c.settledPrefixBlockCount;
@@ -321,25 +312,26 @@ void main() {
                 reason:
                     'unexpected settled discard on doc=$docIdx split=$split call=$activeCall',
               );
-              settledEpochFrames.clear();
-              frozenListEpochFrames.clear();
+              epochSettled.clear();
+              epochFrozen.clear();
+              epochFrozenIdx = -1;
               hadSettledInEpoch = false;
-              hadFrozenInListEpoch = false;
             }
 
+            // Frozen items vanished while their list is still the first active
+            // block: only a lifecycle call or a restart may do that.
+            final bool frozenClearedInActiveList =
+                frozenCount == 0 &&
+                epochFrozenIdx >= prefix &&
+                prefix == prevPrefix &&
+                !c.isFinished;
             if (!isDiscardSignal &&
                 (activeCall == _CallKind.reset ||
                     activeCall == _CallKind.replaceText ||
                     enteredDefs ||
                     restarted ||
-                    (frozenCount == 0 &&
-                        hadFrozenInListEpoch &&
-                        prefix == prevPrefix &&
-                        !c.isFinished))) {
-              if (frozenCount == 0 &&
-                  hadFrozenInListEpoch &&
-                  prefix == prevPrefix &&
-                  !c.isFinished) {
+                    frozenClearedInActiveList)) {
+              if (frozenClearedInActiveList) {
                 expect(
                   allowedDiscardCause,
                   isTrue,
@@ -347,8 +339,8 @@ void main() {
                       'unexpected frozen-item clear on doc=$docIdx split=$split call=$activeCall',
                 );
               }
-              frozenListEpochFrames.clear();
-              hadFrozenInListEpoch = false;
+              epochFrozen.clear();
+              epochFrozenIdx = -1;
             }
 
             List<ListItemNode> frozenSnap = const <ListItemNode>[];
@@ -360,63 +352,75 @@ void main() {
               expect(items.length, greaterThanOrEqualTo(frozenCount));
               frozenSnap = items.sublist(0, frozenCount);
               frozenBlockIdx = prefix;
-              hadFrozenInListEpoch = true;
             }
 
             if (prefix > 0) {
               hadSettledInEpoch = true;
             }
 
-            // Check settled blocks stayed identical to earlier frames in this epoch.
-            for (final _RecordedFrame earlier in settledEpochFrames) {
-              final int common = earlier.prefixCount < prefix
-                  ? earlier.prefixCount
-                  : prefix;
-              for (int k = 0; k < common; k++) {
+            // Settled blocks stay identical to the epoch's anchors.
+            for (int k = 0; k < prefix; k++) {
+              if (k < epochSettled.length) {
                 expect(
-                  identical(settledSnap[k], earlier.settledSnapshot[k]),
+                  identical(settledSnap[k], epochSettled[k]),
                   isTrue,
                   reason: 'settled identity lost at k=$k doc=$docIdx',
                 );
+              } else {
+                epochSettled.add(settledSnap[k]);
               }
             }
 
-            // Check frozen list items stayed identical across active frames and into settled list.
-            for (final _RecordedFrame earlier in frozenListEpochFrames) {
-              final int idx = earlier.frozenListBlockIndex;
-              if (idx >= 0 &&
-                  idx < docBlocks.length &&
-                  docBlocks[idx] is ListNode) {
-                final List<ListItemNode> curItems =
-                    (docBlocks[idx] as ListNode).items;
+            // Frozen items stay identical to the epoch's anchors, while the
+            // list is active and in the frame where it settles.
+            if (epochFrozenIdx >= 0 &&
+                epochFrozenIdx < docBlocks.length &&
+                docBlocks[epochFrozenIdx] is ListNode) {
+              final List<ListItemNode> curItems =
+                  (docBlocks[epochFrozenIdx] as ListNode).items;
+              expect(
+                curItems.length,
+                greaterThanOrEqualTo(epochFrozen.length),
+                reason: 'frozen items shrank at doc=$docIdx split=$split',
+              );
+              for (int j = 0; j < epochFrozen.length; j++) {
                 expect(
-                  curItems.length,
-                  greaterThanOrEqualTo(earlier.frozenItemsSnapshot.length),
-                  reason: 'frozen items shrank at doc=$docIdx split=$split',
+                  identical(curItems[j], epochFrozen[j]),
+                  isTrue,
+                  reason:
+                      'frozen item identity lost at j=$j doc=$docIdx split=$split',
                 );
-                for (int j = 0; j < earlier.frozenItemsSnapshot.length; j++) {
-                  expect(
-                    identical(curItems[j], earlier.frozenItemsSnapshot[j]),
-                    isTrue,
-                    reason:
-                        'frozen item identity lost at j=$j doc=$docIdx split=$split',
-                  );
-                }
               }
-            }
-
-            final _RecordedFrame frame = _RecordedFrame(
-              prefixCount: prefix,
-              settledSnapshot: settledSnap,
-              frozenListBlockIndex: frozenBlockIdx,
-              frozenItemsSnapshot: frozenSnap,
-            );
-            if (prefix > 0) {
-              settledEpochFrames.add(frame);
             }
             if (frozenSnap.isNotEmpty) {
-              frozenListEpochFrames.add(frame);
+              if (epochFrozenIdx >= 0 && epochFrozenIdx != frozenBlockIdx) {
+                // Items of a later list froze in the frame where the list
+                // holding the anchors settled; the check above compared that
+                // settled list with the anchors, so a new epoch starts here.
+                expect(
+                  frozenBlockIdx,
+                  greaterThan(epochFrozenIdx),
+                  reason:
+                      'frozen items moved to another list before theirs settled at doc=$docIdx split=$split',
+                );
+                epochFrozen.clear();
+              }
+              epochFrozenIdx = frozenBlockIdx;
+              for (int j = epochFrozen.length; j < frozenSnap.length; j++) {
+                epochFrozen.add(frozenSnap[j]);
+              }
             }
+
+            // The list holding the frozen items settled into the prefix. The
+            // check above compared its items with the frozen anchors, and the
+            // settled anchors cover it from here on.
+            if (frozenCount == 0 &&
+                epochFrozenIdx >= 0 &&
+                prefix > epochFrozenIdx) {
+              epochFrozen.clear();
+              epochFrozenIdx = -1;
+            }
+
             prevPrefix = prefix;
           });
 
@@ -478,39 +482,33 @@ void main() {
           final String finalBuffer = c.buffer;
           final MarkdownDocument full = engine.parse(finalBuffer);
 
-          // Verify every frame of the final epoch matches full.blocks.
-          for (final _RecordedFrame frame in settledEpochFrames) {
+          // Every settled block and frozen item of the final epoch matches
+          // the full parse.
+          expect(
+            epochSettled.length,
+            lessThanOrEqualTo(full.blocks.length),
+            reason: 'doc=$docIdx split=$split prefix exceeded full.blocks',
+          );
+          for (int k = 0; k < epochSettled.length; k++) {
             expect(
-              frame.prefixCount,
-              lessThanOrEqualTo(full.blocks.length),
-              reason: 'doc=$docIdx split=$split prefix exceeded full.blocks',
+              _sameBlockAst(epochSettled[k], full.blocks[k], htmlRenderer),
+              isTrue,
+              reason:
+                  'settled block $k diverged from full parse at doc=$docIdx split=$split',
             );
-            for (int k = 0; k < frame.prefixCount; k++) {
-              expect(
-                _sameBlockAst(
-                  frame.settledSnapshot[k],
-                  full.blocks[k],
-                  htmlRenderer,
-                ),
-                isTrue,
-                reason:
-                    'settled block $k diverged from full parse at doc=$docIdx split=$split',
-              );
-            }
           }
-          for (final _RecordedFrame frame in frozenListEpochFrames) {
-            final int idx = frame.frozenListBlockIndex;
-            expect(idx, lessThan(full.blocks.length));
-            expect(full.blocks[idx], isA<ListNode>());
-            final ListNode fullList = full.blocks[idx] as ListNode;
+          if (epochFrozen.isNotEmpty) {
+            expect(epochFrozenIdx, lessThan(full.blocks.length));
+            expect(full.blocks[epochFrozenIdx], isA<ListNode>());
+            final ListNode fullList = full.blocks[epochFrozenIdx] as ListNode;
             expect(
               fullList.items.length,
-              greaterThanOrEqualTo(frame.frozenItemsSnapshot.length),
+              greaterThanOrEqualTo(epochFrozen.length),
             );
-            for (int j = 0; j < frame.frozenItemsSnapshot.length; j++) {
+            for (int j = 0; j < epochFrozen.length; j++) {
               expect(
                 _sameListItemAst(
-                  frame.frozenItemsSnapshot[j],
+                  epochFrozen[j],
                   fullList.items[j],
                   htmlRenderer,
                 ),

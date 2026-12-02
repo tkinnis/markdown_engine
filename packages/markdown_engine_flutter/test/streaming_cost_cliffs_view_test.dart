@@ -173,6 +173,13 @@ void main() {
       await MarkdownBuiltInRenderers.dispose();
     });
 
+    // A surface tall enough for all 52 blocks keeps the streaming tail laid
+    // out on every frame; in a short viewport it scrolls out of the cache
+    // extent and is not built.
+    tester.view.physicalSize = const Size(800.0, 8000.0);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
     final StreamingMarkdownController stream = StreamingMarkdownController();
     addTearDown(stream.dispose);
 
@@ -181,7 +188,7 @@ void main() {
         home: Scaffold(
           body: SizedBox(
             width: 600.0,
-            height: 600.0,
+            height: 8000.0,
             child: MarkdownView.streaming(controller: stream),
           ),
         ),
