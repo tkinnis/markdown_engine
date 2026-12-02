@@ -63,14 +63,17 @@ void main() {
       if (defaultScale) {
         expect(t.streamedTables, greaterThanOrEqualTo(2000));
         expect(t.incrementalEdits, greaterThanOrEqualTo(15500));
-        // The floors below sit at about 78% of the lower count of seeds 11
-        // and 12 with the frontmatter opener generator: settled at a
-        // budget 385 and 390, settled with an unclosed opener (by the
-        // engine's opener rule, which a `---` followed by a blank line
-        // does not meet) 599 and 593, restarted at a closer 454 and 520,
-        // and restarted after a block-budget stop 43 and 45.
+        // Seeds 11 and 12 with the frontmatter opener generator count:
+        // settled at a budget 385 and 390, settled with an unclosed opener
+        // 599 and 593, restarted at a closer 454 and 520, and restarted
+        // after a block-budget stop 43 and 45. The floors sit at about 78%
+        // of the lower count, except the unclosed-opener floor, at 91%: a
+        // count that tested for a `---` or `+++` line by its raw prefix
+        // instead of by the engine's opener rule would miss the openers
+        // whose first line ends in U+00A0, VT or FF and count `---`
+        // followed by a blank line, which opens none (468 and 496).
         expect(t.settledAtBudget, greaterThanOrEqualTo(300));
-        expect(t.settledUnclosedFrontmatter, greaterThanOrEqualTo(460));
+        expect(t.settledUnclosedFrontmatter, greaterThanOrEqualTo(540));
         expect(t.restartedAtCloser, greaterThanOrEqualTo(350));
         expect(t.restartedAfterStop, greaterThanOrEqualTo(30));
       }
