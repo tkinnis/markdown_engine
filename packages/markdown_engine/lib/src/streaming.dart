@@ -574,8 +574,10 @@ final class StreamingMarkdownController {
   /// [settledBlockCount] is `0`, [settledBlocks] is empty and [activeBlocks]
   /// holds every block of the call's final document; listeners are then
   /// notified again with the real count. A call whose one notification
-  /// already carries a count of `0` ([reset], and [append] on the
-  /// definitions route) notifies once. Block IDs are reissued after the
+  /// already carries a count of `0` ([reset], [append] on the definitions
+  /// route, and a discard that leaves nothing settled) notifies once, and
+  /// so does a call that discards no published settled block. Block IDs
+  /// are reissued after the
   /// discard and may name different blocks. A consumer that caches
   /// per-index state for settled blocks resets it on every notification
   /// whose count is `0` or smaller than the count it cached, before any
@@ -1168,8 +1170,12 @@ final class StreamingMarkdownController {
   /// still publishes a document and notifies listeners; inline markup past
   /// `maxTokens` is literal text from the chunk where the buffer reaches
   /// it. A frontmatter closer that arrives after blocks settled or after
-  /// such a stop restarts the stream at the document start, which discards
-  /// settled blocks and notifies twice (see [settledPrefixBlockCount]).
+  /// such a stop restarts the stream at the document start. When that
+  /// restart discards published settled blocks and blocks settle again in
+  /// the same call, the call notifies twice, first with a settled prefix
+  /// of 0 (see [settledPrefixBlockCount]); a restart that discards no
+  /// published settled block, as after a stop with nothing settled, or
+  /// that leaves nothing settled notifies once.
   ///
   /// Throws [RangeError] without mutating internal state if appending [chunk]
   /// would exceed `effectiveOptions.maxInputLength`.

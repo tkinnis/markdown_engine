@@ -624,6 +624,35 @@ void main() {
       expect(call.last.$1, greaterThan(0));
       expect(identical(call.first.$3, call.last.$3), isTrue);
     });
+
+    test('a call whose one notification carries a prefix of 0 notifies once: '
+        'a restart after a stop with nothing settled, a restart that settles '
+        'nothing again, and an append that enters the definitions route', () {
+      final MarkdownEngine three = MarkdownEngine(
+        defaultOptions: const MarkdownOptions(
+          budgets: MarkdownBudgets(maxBlocks: 3),
+        ),
+      );
+      for (final (MarkdownEngine e, List<String> before, String call, int had)
+          in <(MarkdownEngine, List<String>, String, int)>[
+            (three, <String>['---\n# h\n\np\n\nq\n', 'r\n'], '---\n', 0),
+            (three, <String>['+++\n# h\n\np\n\nq\n', 'r\n'], '+++\n', 0),
+            (_default, <String>['+++\nt = 1\n\nintro\n\n'], '+++\n', 1),
+            (_default, <String>['a\n\nb\n\nc\n'], '\n[x]: u\n', 2),
+          ]) {
+        final String why = '${_describe(before)} | ${escapeForReport(call)}';
+        final StreamingMarkdownController c = StreamingMarkdownController(
+          engine: e,
+        );
+        before.forEach(c.append);
+        expect(c.settledPrefixBlockCount, had, reason: '$why: before');
+        final List<(int, int, MarkdownDocument, int, int)> seen = _listen(c);
+        c.append(call);
+        expect(seen.length, 1, reason: why);
+        expect(seen.single.$1, 0, reason: why);
+        expect(seen.single.$4, 0, reason: why);
+      }
+    });
   });
 
   group(
