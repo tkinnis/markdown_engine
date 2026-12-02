@@ -957,7 +957,8 @@ void main() {
   group('replaceText re-checks a retained list', () {
     // The first chunk settles a list because the block after it could not
     // extend it; the replacement keeps that settled text and replaces the
-    // block after it with one that does.
+    // block after it with one that does. The re-parsed list and every block
+    // after it must keep a full parse's offsets and lines.
     for (final (String streamed, String replacement) in <(String, String)>[
       ('- a\n\n<!-- c -->\n\nz\n', '- a\n\n- b\n'),
       ('1. a\n\n<!-- c -->\n\nz\n', '1. a\n\n2. b\n'),
@@ -974,10 +975,20 @@ void main() {
           expect(c.settledBlockCount, greaterThan(0));
           final MarkdownDocument replaced = c.replaceText(replacement);
           expect(sameContent(replaced, e.parse(replacement)), isTrue);
+          expect(
+            blockSpans(replaced),
+            blockSpans(e.parse(replacement)),
+            reason: 'top-level offsets and lines after replaceText',
+          );
           c.append('\nafter\n');
           final String t = '$replacement\nafter\n';
           final MarkdownDocument s = c.finish();
           expect(s.toHtml(), e.parse(t).toHtml());
+          expect(
+            blockSpans(s),
+            blockSpans(e.parse(t)),
+            reason: 'top-level offsets and lines at finish()',
+          );
           expect(
             s.outline.map((MarkdownOutlineItem o) => o.slug).toList(),
             e.parse(t).outline.map((MarkdownOutlineItem o) => o.slug).toList(),

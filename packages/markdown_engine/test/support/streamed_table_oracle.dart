@@ -118,6 +118,15 @@ bool sameDocument(MarkdownDocument a, MarkdownDocument b) =>
     documentInlineTokenCount(a) == documentInlineTokenCount(b) &&
     documentExpandedOutputBytes(a) == documentExpandedOutputBytes(b);
 
+/// The top-level blocks' spans of [d]: offsets and lines, one entry each.
+String blockSpans(MarkdownDocument d) => d.blocks
+    .map(
+      (MarkdownBlockNode b) =>
+          '${b.span.startOffset}-${b.span.endOffset}/'
+          '${b.span.startLine}-${b.span.endLine}',
+    )
+    .join(',');
+
 /// Escapes control characters so a failing input prints on one line.
 String escapeForReport(String s) => s
     .replaceAll('\\', r'\\')
@@ -253,14 +262,7 @@ void checkStreamedDocument(
     if (assembled && cachedIdGeneration(s) != 0) {
       tally._fail('id generation', repro);
     }
-    String spans(MarkdownDocument d) => d.blocks
-        .map(
-          (MarkdownBlockNode b) =>
-              '${b.span.startOffset}-${b.span.endOffset}/'
-              '${b.span.startLine}-${b.span.endLine}',
-        )
-        .join(',');
-    if (spans(s) != spans(full) ||
+    if (blockSpans(s) != blockSpans(full) ||
         s.source != full.source ||
         s.footnotes.length != full.footnotes.length ||
         s.linkDefinitions.length != full.linkDefinitions.length ||
