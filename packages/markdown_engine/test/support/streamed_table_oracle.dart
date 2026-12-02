@@ -518,6 +518,11 @@ const List<String> _blocks = <String>[
   'T\n: d1\n: d2',
   '<details>\n<summary>S</summary>\n\n- list in details\n\n</details>',
   '<figure>\n\nfig body\n\n<figcaption>c</figcaption>\n</figure>',
+  // HTML containers holding a definition list, whose definitions the
+  // post-pass charges to the block budget after every line.
+  '<details>\n\nTerm\n: d1\n: d2\n: d3\n</details>',
+  '<figure>\n\nT\n: d1\n: d2\n</figure>',
+  '<details>\n\n<figure>\n\nT\n: d1\n: d2\n</figure>\n\n</details>',
   '> [!WARNING]\n> warn\n>\n> more',
   ' - one space list',
   '+ plus list',

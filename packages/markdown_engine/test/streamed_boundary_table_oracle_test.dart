@@ -11,7 +11,8 @@ import 'support/streamed_table_oracle.dart';
 /// lifecycle and five presets. Its generator covers definition lists
 /// (alone, with continuations, and with post-pass definitions), blocks open
 /// at the end of input (fences, HTML types 1-5, math, `<details>`), closed
-/// HTML containers, lists, indented code, setext headings, whitespace-only
+/// HTML containers (some holding a definition list), lists, indented
+/// code, setext headings, whitespace-only
 /// and tab gaps, closed frontmatter, a leading BOM, CRLF and CR line
 /// endings, and chunk cuts per character and between CR and LF. One
 /// document in four comes from the frontmatter opener generator: TOML
@@ -63,19 +64,20 @@ void main() {
       if (defaultScale) {
         expect(t.streamedTables, greaterThanOrEqualTo(2000));
         expect(t.incrementalEdits, greaterThanOrEqualTo(15500));
-        // Seeds 11 and 12 with the frontmatter opener generator count:
-        // settled at a budget 385 and 390, settled with an unclosed opener
-        // 599 and 593, restarted at a closer 454 and 520, and restarted
-        // after a block-budget stop 43 and 45. The floors sit at about 78%
-        // of the lower count, except the unclosed-opener floor, at 91%: a
-        // count that tested for a `---` or `+++` line by its raw prefix
-        // instead of by the engine's opener rule would miss the openers
-        // whose first line ends in U+00A0, VT or FF and count `---`
-        // followed by a blank line, which opens none (468 and 496).
-        expect(t.settledAtBudget, greaterThanOrEqualTo(300));
+        // Seeds 11 and 12 with the frontmatter opener generator and the
+        // HTML containers holding a definition list count: settled at a
+        // budget 399 and 432, settled with an unclosed opener 610 and 573,
+        // restarted at a closer 538 and 520, and restarted after a
+        // block-budget stop 69 and 51. The floors sit at about 78% of the
+        // lower count, except the unclosed-opener floor, at 94%: a count
+        // that tested for a `---` or `+++` line by its raw prefix instead
+        // of by the engine's opener rule would miss the openers whose first
+        // line ends in U+00A0, VT or FF and count `---` followed by a blank
+        // line, which opens none (464 and 509).
+        expect(t.settledAtBudget, greaterThanOrEqualTo(310));
         expect(t.settledUnclosedFrontmatter, greaterThanOrEqualTo(540));
-        expect(t.restartedAtCloser, greaterThanOrEqualTo(350));
-        expect(t.restartedAfterStop, greaterThanOrEqualTo(30));
+        expect(t.restartedAtCloser, greaterThanOrEqualTo(400));
+        expect(t.restartedAfterStop, greaterThanOrEqualTo(40));
       }
     }, timeout: const Timeout(Duration(minutes: 30)));
   }

@@ -63,7 +63,8 @@ Uint8List _buildStreamBlockStarterLut() {
   return lut;
 }
 
-/// Disables the settle deferral for HTML blocks and definition lists that
+/// Disables the settle deferral for HTML blocks, definition lists and HTML
+/// containers holding a definition list that
 /// `StreamingMarkdownController` applies, so tests can reach the boundary
 /// table's open-state fallback, which that deferral otherwise keeps
 /// unreachable. Package-internal: the library exports only the controller.
@@ -2372,7 +2373,11 @@ final class StreamingMarkdownController {
         if ((candidate is ListNode &&
                 (nextBlock is ListNode ||
                     _lineCanStillBecomeListItem(tailSlice, localNextStart))) ||
-            ((candidate is HtmlBlockNode || candidate is DefinitionListNode) &&
+            ((candidate is HtmlBlockNode ||
+                    candidate is DefinitionListNode ||
+                    candidate is DetailsBlockNode ||
+                    candidate is FigureBlockNode ||
+                    candidate is AlignedBlockNode) &&
                 !debugDisableStreamSettleDeferral &&
                 _mustDeferBoundary(candidate, opts))) {
           break;
@@ -2380,13 +2385,13 @@ final class StreamingMarkdownController {
       }
       // A post-pass that opens blocks inside a block charges them after all
       // lines in a full parse; a settled block's totals could not carry
-      // that. The definition-list settle deferral keeps such a block from
-      // settling.
+      // that. The definition-list settle deferral keeps every block that
+      // holds a definition list from settling.
       assert(
         debugDisableStreamSettleDeferral ||
             !opts.definitionLists ||
-            candidate is! DefinitionListNode,
-        'a definition list settled',
+            !_holdsDefinitionList(candidate),
+        'a block holding a definition list settled',
       );
       if (candidate is ListNode) {
         _lastListIndex = _settledBlocks.length;
@@ -2497,7 +2502,42 @@ final class StreamingMarkdownController {
     if (candidate is HtmlBlockNode) {
       return opts.detailsBlocks || opts.figureBlocks || opts.alignedBlocks;
     }
-    return opts.definitionLists && candidate is DefinitionListNode;
+    return opts.definitionLists && _holdsDefinitionList(candidate);
+  }
+
+  /// Whether [block] is a definition list, or an HTML container
+  /// (`<details>`, `<figure>` or an aligned block) that holds one.
+  ///
+  /// The definition-list post-pass builds every definition list at the top
+  /// level after the last line. The HTML container post-pass then takes the
+  /// top-level blocks between a container's tags as its children and does
+  /// not run over them again, so a container never holds another container
+  /// (inner container tags stay HTML blocks), and a definition list is
+  /// either a top-level block or a container's direct child. The post-pass
+  /// charges the blocks a definition opens to the block budget after every
+  /// line of the parse, so a full parse charges them after every later
+  /// block, while a settled block's totals are fixed when it settles. A
+  /// block that holds a definition list therefore never settles.
+  static bool _holdsDefinitionList(MarkdownBlockNode block) {
+    final List<MarkdownBlockNode> children;
+    switch (block) {
+      case DefinitionListNode():
+        return true;
+      case DetailsBlockNode():
+        children = rawDetailsChildren(block);
+      case FigureBlockNode():
+        children = rawFigureChildren(block);
+      case AlignedBlockNode():
+        children = rawAlignedChildren(block);
+      default:
+        return false;
+    }
+    for (int i = 0; i < children.length; i++) {
+      if (children[i] is DefinitionListNode) {
+        return true;
+      }
+    }
+    return false;
   }
 
   @pragma('vm:never-inline')

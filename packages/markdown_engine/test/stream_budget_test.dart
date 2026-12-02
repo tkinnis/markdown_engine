@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/ast.dart' show rawDetailsChildren;
 import 'package:markdown_engine/src/block_parser.dart'
     show ReusableNormalizedBlockParser, normalizeMarkdownSource;
 import 'package:markdown_engine/src/document.dart';
@@ -255,6 +256,78 @@ void main() {
         <Object>['p\n\n', 'Term\n: a\n\n', ': b\n'],
       ]) {
         _expectExactStream(e, steps);
+      }
+    });
+
+    // The definition-list post-pass charges a definition's blocks to the
+    // block budget after every line, so in a full parse later blocks use
+    // the budget first. An HTML container that holds a definition list
+    // stays in the tail, like a definition list, so the stream charges
+    // them in the same order.
+    test('an HTML container holding a definition list keeps the definitions '
+        'a full parse keeps', () {
+      final MarkdownEngine five = _budget(maxBlocks: 5);
+      final MarkdownEngine seven = _budget(maxBlocks: 7);
+      for (final (MarkdownEngine e, String container)
+          in <(MarkdownEngine, String)>[
+            (five, '<details>\n\nTerm\n: d1\n: d2\n: d3\n</details>'),
+            (five, '<figure>\n\nTerm\n: d1\n: d2\n: d3\n</figure>'),
+            (five, '<div align="center">\n\nTerm\n: d1\n: d2\n: d3\n</div>'),
+            (
+              seven,
+              '<details>\n\n<figure>\n\nTerm\n: d1\n: d2\n: d3\n</figure>\n\n'
+                  '</details>',
+            ),
+          ]) {
+        for (final List<Object> steps in <List<Object>>[
+          <Object>['$container\n\np\n', 'x\n\nx\n\n'],
+          <Object>['$container\n\n', 'p\n', 'x\n\nx\n\n'],
+          <Object>['$container\n\np\n', _finish, 'x\n\nx\n\n'],
+        ]) {
+          _expectExactStream(e, steps);
+        }
+        final (StreamingMarkdownController c, _) = _run(e, <Object>[
+          '$container\n\np\n',
+          'x\n\nx\n\n',
+        ]);
+        expect(
+          c.finish().toHtml(),
+          allOf(contains('<dd>d1</dd>'), isNot(contains('<dd>d2</dd>'))),
+          reason: escapeForReport(container),
+        );
+      }
+      // The controller looks for a definition list among a container's
+      // direct children only: container tags inside a container stay HTML
+      // blocks, so the list is one level down.
+      final MarkdownBlockNode outer = _budget(maxBlocks: 7)
+          .parse(
+            '<details>\n\n<figure>\n\nTerm\n: d1\n: d2\n: d3\n</figure>\n\n'
+            '</details>\n',
+          )
+          .blocks
+          .single;
+      expect(
+        rawDetailsChildren(
+          outer as DetailsBlockNode,
+        ).map((MarkdownBlockNode b) => b.runtimeType.toString()).join(','),
+        'HtmlBlockNode,DefinitionListNode,HtmlBlockNode',
+      );
+    });
+
+    test('a details block holding a definition list keeps the definitions a '
+        'full parse keeps under the default budgets', () {
+      const MarkdownEngine e = MarkdownEngine();
+      const String head =
+          '<details>\n \n: d1\n: d2\n: d3\n</details>\n\n+ plus list\n';
+      for (final int n in <int>[49990, 50000]) {
+        final String rest = '</details>\n  \n${'x\n\n' * n}';
+        final StreamingMarkdownController c = StreamingMarkdownController(
+          engine: e,
+        )..append(head);
+        for (int i = 0; i < rest.length; i += 4096) {
+          c.append(rest.substring(i, min(i + 4096, rest.length)));
+        }
+        _expectEqualsFull(c.finish(), e.parse(head + rest), 'n=$n');
       }
     });
 
@@ -613,7 +686,7 @@ void main() {
         tokenBudgetStreams++;
       }
     }
-    // Coverage floors: 205 streams stop and 85 reach the token budget with
+    // Coverage floors: 208 streams stop and 97 reach the token budget with
     // seed 7.
     expect(stoppedStreams, greaterThan(150));
     expect(tokenBudgetStreams, greaterThan(60));
