@@ -12,6 +12,7 @@ export 'host_cpu.dart';
 export 'layouts.dart';
 export 'ledger.dart';
 export 'pooled_verdict.dart';
+export 'rss_samples.dart';
 export 'verdict.dart';
 export 'work_counts.dart';
 export 'workspace_builder.dart';

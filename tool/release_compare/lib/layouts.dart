@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'core_workloads.dart';
 import 'host_cpu.dart';
 import 'pooled_verdict.dart';
+import 'rss_samples.dart';
 import 'verdict.dart';
 
 /// Purpose of a gating run; the purposes share the gate layout set and draw
@@ -632,6 +633,7 @@ final class CoreLayoutResult {
     required this.perLayout,
     required this.extended,
     required this.decision,
+    this.rssSpread = const <String, RssSideSpread>{},
     this.worstLayout,
   });
 
@@ -658,6 +660,10 @@ final class CoreLayoutResult {
   /// The verdict and the evidence it was decided on.
   final CoreWorkRuleDecision decision;
 
+  /// Kept RSS sample count, min, median, max and max launch per side of the
+  /// RSS pair.
+  final Map<String, RssSideSpread> rssSpread;
+
   /// The H/R layouts above [timeBlockRatio], when any.
   final WorstLayout? worstLayout;
 
@@ -675,6 +681,11 @@ final class CoreLayoutResult {
     'id': id,
     'gated': gated,
     ...decision.toJson(),
+    if (rssSpread.isNotEmpty)
+      'rssSpread': <String, Object?>{
+        for (final MapEntry<String, RssSideSpread> e in rssSpread.entries)
+          e.key: e.value.toJson(),
+      },
     'extended': extended,
     'pools': <String, Object?>{
       for (final MapEntry<String, PooledStats> e in pools.entries)
@@ -743,13 +754,21 @@ double palindromeLogRatio(
 /// Counts one workload's work: its [WorkDelta] per pair of the purpose.
 typedef WorkCounter = Future<Map<String, WorkDelta>> Function(String workload);
 
+typedef _CoreKeptOccurrence = ({
+  WorkloadRoundSample sample,
+  int rssBytes,
+  int launch,
+});
+
 /// Runs the layouts-mode core suite: the base layouts for every workload and
 /// the extension for the workloads whose H/R (or card H/B) SE exceeds
 /// `0.25%`; then counts each workload's work with [countWork] and decides it
 /// with [decideWorkRule].
 ///
-/// Each palindrome of one workload runs back to back as one CPU unit. Each
-/// block starts with one unmeasured `--tiny` run per side.
+/// Each palindrome of one workload runs back to back as one CPU unit through
+/// [rssLog] (defaulting to [RssSampleLog.memory] for in-memory runs). Each
+/// block starts with one unmeasured `--tiny` run per side. Peak RSS ratios and
+/// [CoreLayoutResult.rssSpread] are computed over the kept occurrences only.
 Future<List<CoreLayoutResult>> runLayoutSuite({
   required LayoutPurpose purpose,
   required List<String> workloads,
@@ -759,21 +778,19 @@ Future<List<CoreLayoutResult>> runLayoutSuite({
   required String aotRuntime,
   required WorkCounter countWork,
   CpuUnitRunner? cpu,
+  RssSampleLog? rssLog,
   void Function(String line)? log,
 }) async {
+  final RssSampleLog sampleLog = rssLog ?? RssSampleLog.memory();
   final List<String> sides = layoutSides(purpose);
   final int k = sides.length;
   final int seedBase = layoutSeedBase(purpose, LayoutRole.gate);
-  // workload -> slot -> rotation -> side -> occurrences
-  final Map<String, Map<int, Map<int, Map<String, List<WorkloadRoundSample>>>>>
-  data = <String, Map<int, Map<int, Map<String, List<WorkloadRoundSample>>>>>{
+  // workload -> slot -> rotation -> side -> kept occurrences
+  final Map<String, Map<int, Map<int, Map<String, List<_CoreKeptOccurrence>>>>>
+  data = <String, Map<int, Map<int, Map<String, List<_CoreKeptOccurrence>>>>>{
     for (final String w in workloads)
-      w: <int, Map<int, Map<String, List<WorkloadRoundSample>>>>{},
+      w: <int, Map<int, Map<String, List<_CoreKeptOccurrence>>>>{},
   };
-  final Map<String, Map<String, List<int>>> rss =
-      <String, Map<String, List<int>>>{
-        for (final String w in workloads) w: <String, List<int>>{},
-      };
 
   Future<void> measure(List<(int, int)> blocks, List<String> subset) async {
     for (final (int slot, int rotation) in blocks) {
@@ -787,9 +804,12 @@ Future<List<CoreLayoutResult>> runLayoutSuite({
         slot,
         rotation,
       )) {
-        Future<Map<String, List<WorkloadRoundSample>>> unit() async {
-          final Map<String, List<WorkloadRoundSample>> occ =
-              <String, List<WorkloadRoundSample>>{};
+        final String unitLabel = 'L$slot rot$rotation $w';
+        Future<Map<String, List<_CoreKeptOccurrence>>> unit(
+          RssUnitCollector collector,
+        ) async {
+          final Map<String, List<_CoreKeptOccurrence>> occ =
+              <String, List<_CoreKeptOccurrence>>{};
           for (final String side in palindrome) {
             final WorkerRoundPayload p = await invoke(
               side: side,
@@ -799,25 +819,35 @@ Future<List<CoreLayoutResult>> runLayoutSuite({
             final WorkloadRoundSample sample = p.samples.firstWhere(
               (WorkloadRoundSample s) => s.id == w,
             );
-            occ.putIfAbsent(side, () => <WorkloadRoundSample>[]).add(sample);
-            rss[w]!
-                .putIfAbsent(side, () => <int>[])
-                .add(sample.peakRssBytes ?? p.maxRssBytes);
+            final RssLaunchReading rss = collector.recordCore(
+              workload: w,
+              side: side,
+              slot: slot,
+              rotation: rotation,
+              peakRssBytes: sample.peakRssBytes,
+              processMaxRssBytes: p.maxRssBytes,
+            );
+            final _CoreKeptOccurrence entry = (
+              sample: sample,
+              rssBytes: rss.rssBytes,
+              launch: rss.launch,
+            );
+            occ.putIfAbsent(side, () => <_CoreKeptOccurrence>[]).add(entry);
           }
           return occ;
         }
 
-        final Map<String, List<WorkloadRoundSample>> occ = cpu == null
-            ? await unit()
-            : await cpu.run<Map<String, List<WorkloadRoundSample>>>(
-                suite: 'core',
-                label: 'L$slot rot$rotation $w',
-                launches: palindrome.length,
-                unit: unit,
-              );
+        final Map<String, List<_CoreKeptOccurrence>> occ = await sampleLog
+            .runUnit<Map<String, List<_CoreKeptOccurrence>>>(
+              suite: 'core',
+              label: unitLabel,
+              launches: palindrome.length,
+              cpu: cpu,
+              unit: unit,
+            );
         data[w]!.putIfAbsent(
           slot,
-          () => <int, Map<String, List<WorkloadRoundSample>>>{},
+          () => <int, Map<String, List<_CoreKeptOccurrence>>>{},
         )[rotation] = occ;
       }
     }
@@ -834,9 +864,20 @@ Future<List<CoreLayoutResult>> runLayoutSuite({
         () {
           double sum = 0.0;
           int n = 0;
-          for (final Map<String, List<WorkloadRoundSample>> occ
+          for (final Map<String, List<_CoreKeptOccurrence>> occ
               in data[w]![slot]!.values) {
-            sum += palindromeLogRatio(occ, pair, meanOfLogs: meanOfLogs);
+            sum += palindromeLogRatio(
+              <String, List<WorkloadRoundSample>>{
+                pair.$1: <WorkloadRoundSample>[
+                  for (final _CoreKeptOccurrence x in occ[pair.$1]!) x.sample,
+                ],
+                pair.$2: <WorkloadRoundSample>[
+                  for (final _CoreKeptOccurrence x in occ[pair.$2]!) x.sample,
+                ],
+              },
+              pair,
+              meanOfLogs: meanOfLogs,
+            );
             n++;
           }
           return sum / n;
@@ -893,17 +934,21 @@ Future<List<CoreLayoutResult>> runLayoutSuite({
         ),
     };
     final Map<String, WorkDelta> work = await countWork(w);
-    int median(List<int>? v) {
-      if (v == null || v.isEmpty) {
-        return 0;
-      }
-      final List<int> s = List<int>.of(v)..sort();
-      return s[s.length ~/ 2];
+    RssSideSpread sideSpread(String side) {
+      return RssSideSpread.fromReadings(<RssLaunchReading>[
+        for (final int slot in slots)
+          for (final Map<String, List<_CoreKeptOccurrence>> occ
+              in data[w]![slot]!.values)
+            for (final _CoreKeptOccurrence x in occ[side]!)
+              (rssBytes: x.rssBytes, launch: x.launch),
+      ]);
     }
 
     final (String, String) rp = rssPair(purpose);
-    final int num = median(rss[w]![rp.$1]);
-    final int den = median(rss[w]![rp.$2]);
+    final RssSideSpread numSpread = sideSpread(rp.$1);
+    final RssSideSpread denSpread = sideSpread(rp.$2);
+    final int num = numSpread.medianBytes;
+    final int den = denSpread.medianBytes;
     final List<double> hr = values['H/R']!;
     WorstLayout? worst;
     final List<int> over = <int>[
@@ -934,6 +979,7 @@ Future<List<CoreLayoutResult>> runLayoutSuite({
         meanLogPools: meanLogPools,
         perLayout: values,
         extended: extendedSet.contains(w),
+        rssSpread: <String, RssSideSpread>{rp.$1: numSpread, rp.$2: denSpread},
         decision: decideWorkRule(
           time: pools,
           work: work,

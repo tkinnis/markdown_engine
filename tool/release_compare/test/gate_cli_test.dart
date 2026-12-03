@@ -227,6 +227,24 @@ void main() {
       );
     });
 
+    test('a run that reuses a run directory starts rss_samples.jsonl empty before its suites '
+        '(Mutation: drop the rssLog.begin() call before the suites)', () async {
+      // Mutation: drop the rssLog.begin() call before the suites.
+      final File log = File('${sandbox.path}/run/$rssSamplesFileName')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('{"stale":"line from an earlier run"}\n');
+      int? lengthAtSuites;
+      expect(
+        await run(
+          <String>['--candidate=${cand.path}'],
+          core: <CoreLayoutResult>[_core('w', WorkloadVerdict.pass)],
+          onPlan: (GateRunPlan plan) => lengthAtSuites = log.lengthSync(),
+        ),
+        0,
+      );
+      expect(lengthAtSuites, 0);
+    });
+
     test('a 1.0300 row makes the run LISTED with exit 4, recorded as not clean, and an identical repeat is refused; BLOCK exits 1 and REVIEW outranks LISTED '
         '(Mutation: exit 0 on LISTED, or record LISTED as clean)', () async {
       // Mutation: exit 0 on LISTED, or record LISTED as clean.

@@ -8,6 +8,7 @@ import 'host_cpu.dart';
 import 'layouts.dart';
 import 'ledger.dart';
 import 'pooled_verdict.dart';
+import 'rss_samples.dart';
 import 'verdict.dart';
 import 'work_counts.dart';
 import 'workspace_builder.dart';
@@ -28,7 +29,7 @@ const String releaseCompareUsage =
 /// Everything a run's suites need, handed to a [GateSuitesExecutor].
 final class GateRunPlan {
   /// Creates a [GateRunPlan].
-  const GateRunPlan({
+  GateRunPlan({
     required this.options,
     required this.selected,
     required this.referencePaths,
@@ -36,9 +37,10 @@ final class GateRunPlan {
     required this.runDir,
     required this.templatePackageDir,
     required this.runner,
+    RssSampleLog? rssLog,
     this.basePaths,
     this.guardReferences = const <String, String>{},
-  });
+  }) : rssLog = rssLog ?? RssSampleLog.inRunDir(runDir);
 
   /// Parsed options.
   final ReleaseCompareCliOptions options;
@@ -63,6 +65,9 @@ final class GateRunPlan {
 
   /// CPU unit runner.
   final CpuUnitRunner runner;
+
+  /// Per-launch RSS sample log written between CPU units.
+  final RssSampleLog rssLog;
 
   /// The identity guard's resolved reference directory per side.
   final Map<String, String> guardReferences;
@@ -776,6 +781,7 @@ Future<int> runReleaseCompareCli(
           e.key: resolveGuardDir(e.value, invocationCwd, env),
       },
     );
+    plan.rssLog.begin();
     final ({
       List<CoreLayoutResult> core,
       LayoutBuildSummary? layouts,
@@ -944,6 +950,7 @@ _executeGateSuites(GateRunPlan plan) async {
         tiny: options.tiny,
       ),
       cpu: plan.runner,
+      rssLog: plan.rssLog,
       log: options.jsonOutput ? null : stdout.writeln,
       invoke: ({required String side, required int slot, String? workload}) =>
           _invokeLayoutWorker(
@@ -996,6 +1003,7 @@ _executeGateSuites(GateRunPlan plan) async {
         tiny: options.tiny,
         jsonOutput: options.jsonOutput,
         cpu: plan.runner,
+        rssLog: plan.rssLog,
       );
       flutter = outcome.workloads;
       flutterRss = outcome.rssChecks;
@@ -1130,7 +1138,8 @@ runInterleavedSchedule<T>({
 /// A target's round `i` runs `ref -> cand` when `i` is odd and `cand -> ref`
 /// when it is even, so every target alternates whatever its round count. When
 /// [cpu] is set, each target's two-side pair runs as one CPU unit under its
-/// repeat rule.
+/// repeat rule. Measured [WorkerRoundPayload] pairs are recorded through
+/// [rssLog] (defaulting to [RssSampleLog.memory]) after each unit completes.
 Future<
   ({
     Map<String, List<T>> referenceByTarget,
@@ -1151,11 +1160,13 @@ runTwoStageInterleavedSchedule<T>({
   required int Function(String targetId, List<T> reference, List<T> candidate)
   plannedRounds,
   CpuUnitRunner? cpu,
+  RssSampleLog? rssLog,
   void Function(String phase, List<String> activeTargetIds)? onWave,
 }) async {
   if (initialRounds < 1) {
     throw ArgumentError.value(initialRounds, 'initialRounds', 'Must be >= 1.');
   }
+  final RssSampleLog sampleLog = rssLog ?? RssSampleLog.memory();
   final Map<String, List<T>> refByTarget = <String, List<T>>{
     for (final String id in targetIds) id: <T>[],
   };
@@ -1184,30 +1195,49 @@ runTwoStageInterleavedSchedule<T>({
     final RoundExecutionOrder order = buildRoundOrderForNumber(
       refByTarget[id]!.length + 1,
     );
-    Future<(T, T)> pair() async {
-      final T first = await invokeSide(
-        id,
-        order.first,
-        isWarmup: false,
-        roundNumber: order.roundNumber,
-      );
-      final T second = await invokeSide(
-        id,
-        order.second,
-        isWarmup: false,
-        roundNumber: order.roundNumber,
-      );
-      return (first, second);
+    final String unitLabel = '$id r${order.roundNumber}';
+    void recordPayload(
+      RssUnitCollector collector,
+      ComparisonSide side,
+      T result,
+    ) {
+      if (result is WorkerRoundPayload) {
+        final WorkloadRoundSample sample = result.samples.firstWhere(
+          (WorkloadRoundSample s) => s.id == id,
+        );
+        collector.recordFlutter(
+          workload: id,
+          side: side.shortLabel,
+          round: order.roundNumber,
+          peakRssBytes: sample.peakRssBytes,
+          processMaxRssBytes: result.maxRssBytes,
+        );
+      }
     }
 
-    final (T first, T second) = cpu == null
-        ? await pair()
-        : await cpu.run<(T, T)>(
-            suite: suite,
-            label: '$id r${order.roundNumber}',
-            launches: 2,
-            unit: pair,
-          );
+    final (T first, T second) = await sampleLog.runUnit<(T, T)>(
+      suite: suite,
+      label: unitLabel,
+      launches: 2,
+      cpu: cpu,
+      unit: (RssUnitCollector collector) async {
+        final T first = await invokeSide(
+          id,
+          order.first,
+          isWarmup: false,
+          roundNumber: order.roundNumber,
+        );
+        recordPayload(collector, order.first, first);
+        final T second = await invokeSide(
+          id,
+          order.second,
+          isWarmup: false,
+          roundNumber: order.roundNumber,
+        );
+        recordPayload(collector, order.second, second);
+        return (first, second);
+      },
+    );
     if (order.first == ComparisonSide.reference) {
       refByTarget[id]!.add(first);
       candByTarget[id]!.add(second);
@@ -1312,6 +1342,7 @@ _runFlutterInterleavedSuite({
   required bool tiny,
   required bool jsonOutput,
   CpuUnitRunner? cpu,
+  RssSampleLog? rssLog,
 }) async {
   if (!jsonOutput) {
     stdout.writeln(
@@ -1332,6 +1363,7 @@ _runFlutterInterleavedSuite({
     targetIds: workloadIds,
     initialRounds: rounds,
     cpu: cpu,
+    rssLog: rssLog,
     onWave: (String phase, List<String> active) {
       if (!jsonOutput) {
         stdout.writeln(

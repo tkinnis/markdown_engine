@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'host_cpu.dart';
 import 'layouts.dart';
 import 'pooled_verdict.dart';
+import 'rss_samples.dart';
 import 'verdict.dart';
 import 'work_counts.dart';
 
@@ -178,7 +179,9 @@ final class GateRunReport {
   List<String> get limitations => <String>[
     'Allocations are not counted directly: work is the timed region\'s '
         'retired instructions per op, which include allocation, GC, barriers '
-        'and dispatch; memory is bounded only by peak RSS <= 1.10.',
+        'and dispatch; memory is bounded only by peak RSS <= 1.10 '
+        '(per-sample record in '
+        '${runDir != null ? '$runDir/$rssSamplesFileName' : '$rssSamplesFileName in the run directory'}).',
     if (layouts != null)
       for (final MapEntry<String, String?> e in layouts!.identityGuard.entries)
         if (e.value == null)
@@ -213,7 +216,9 @@ final class GateRunReport {
       out.writeln('Ledger:    $ledgerHeader');
     }
     if (runDir != null) {
-      out.writeln('Run dir:   $runDir');
+      out
+        ..writeln('Run dir:   $runDir')
+        ..writeln('RSS log:   $runDir/$rssSamplesFileName');
     }
     if (diagnostic) {
       out.writeln('DIAGNOSTIC: ${diagnosticReasons.join('; ')}');
@@ -427,6 +432,21 @@ final class GateRunReport {
           '    RSS $rss ${r.rssRatio.toStringAsFixed(3)}x'
           '${r.decision.rssBlocks ? ' (> 1.10)' : ''}',
         );
+      if (r.decision.rssBlocks) {
+        final (String numSide, String denSide) = rssPair(purpose);
+        for (final String side in <String>[numSide, denSide]) {
+          final RssSideSpread? spread = r.rssSpread[side];
+          if (spread != null) {
+            out.writeln(
+              '      $side: n=${spread.n} '
+              'min ${spread.minMiB.toStringAsFixed(1)} MiB '
+              'median ${spread.medianMiB.toStringAsFixed(1)} MiB '
+              'max ${spread.maxMiB.toStringAsFixed(1)} MiB'
+              '${spread.maxLaunch != null ? ' (launch ${spread.maxLaunch})' : ''}',
+            );
+          }
+        }
+      }
       final WorstLayout? worst = r.worstLayout;
       if (worst != null) {
         out.writeln(
