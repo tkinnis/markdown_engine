@@ -679,6 +679,12 @@ final class StreamingMarkdownController {
   /// that caches per-index state for settled blocks resets it on every
   /// notification whose count is `0` or smaller than the count it cached,
   /// before any other early exit.
+  ///
+  /// Frozen leading [ListItemNode]s inside an active top-level [ListNode] keep
+  /// their identity across appends while that list stays active, are not part
+  /// of [settledPrefixBlockCount], and may be replaced without a separate
+  /// signal on any discard route, including a definition that arrives later;
+  /// consumers detect replaced items by identity ([identical]).
   int get settledPrefixBlockCount => _signalPhase ? 0 : _settledPrefixCount();
 
   int _settledPrefixCount() {
@@ -1380,6 +1386,13 @@ final class StreamingMarkdownController {
 
   /// Appends [chunk] to the stream buffer and incrementally updates only the
   /// unsettled trailing blocks.
+  ///
+  /// Completed leading items of an active top-level [ListNode] freeze in place:
+  /// they keep their [ListItemNode] identity across appends while the list
+  /// stays active, are not part of [settledPrefixBlockCount], and may be
+  /// replaced without a separate signal on any discard route (including a
+  /// definition that arrives later); consumers detect replaced items by
+  /// identity ([identical]).
   ///
   /// Budgets count across the whole document, as in a full parse. Once the
   /// buffer reaches `maxBlocks` at a terminated line, the document's blocks
@@ -2846,12 +2859,7 @@ final class StreamingMarkdownController {
               candidate is ListNode ||
               (candidate is CodeBlockNode && !candidate.isFenced);
           if (openEndedNonHtml) {
-            final int firstNl = tailSlice.indexOf('\n', h);
-            if (firstNl >= 0) {
-              canSettleCutB =
-                  nextBlock is! TableNode ||
-                  tailSlice.indexOf('\n', firstNl + 1) >= 0;
-            }
+            canSettleCutB = tailSlice.indexOf('\n', h) >= 0;
           }
         }
         if (canSettleCutB) {

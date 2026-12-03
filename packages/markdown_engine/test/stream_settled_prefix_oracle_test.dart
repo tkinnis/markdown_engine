@@ -123,7 +123,7 @@ String _generateCliffList(Random rng) {
   final int count = rng.nextInt(8) == 0 ? 200 : (6 + rng.nextInt(24));
   for (int i = 0; i < count; i++) {
     final String marker = ordered ? '${startNum + i}.' : bullet;
-    final int shape = rng.nextInt(13);
+    final int shape = rng.nextInt(14);
     if (shape == 0) {
       sb.write('$marker [x] task $i with **bold**\n');
     } else if (shape == 1) {
@@ -171,6 +171,21 @@ String _generateCliffList(Random rng) {
         '$marker a_$i | b_$i\n$pad--- | ---\n$nextMarker${spaces}ind_$i\n',
       );
       i++;
+    } else if (shape == 10 && i + 1 < count) {
+      // Whitespace-only line (U+00A0, U+2003, \v, \f) directly before a table
+      // delimiter row inside a list item, followed by a sibling item.
+      const List<String> nonBlankWs = <String>['\u00A0', '\u2003', '\v', '\f'];
+      final String ws = nonBlankWs[rng.nextInt(nonBlankWs.length)];
+      final String pad = ' ' * (marker.length + 1);
+      final String nextMarker = ordered ? '${startNum + i + 1}.' : bullet;
+      final String lead = rng.nextBool()
+          ? '$marker lead_$i\n$pad| a_$i | b_$i |\n'
+          : '$marker | a_$i | b_$i |\n';
+      final String delimTail = rng.nextInt(4) == 0 ? ' x' : '';
+      sb.write(
+        '$lead$pad$ws\n$pad| --- | --- |$delimTail\n$nextMarker sib_$i\n',
+      );
+      i++;
     } else {
       sb.write('$marker item $i text `code`\n');
     }
@@ -203,7 +218,7 @@ String _generateCliffDocument(Random rng) {
       6 => '\n\u00A0\n',
       _ => '\n\n',
     };
-    switch (rng.nextInt(20)) {
+    switch (rng.nextInt(22)) {
       case 0:
         sb.write('# Heading $b\nIntro without blank line $b.\n$gap');
       case 1:
@@ -308,6 +323,41 @@ String _generateCliffDocument(Random rng) {
           _ => '\$\$y_$b\n```\$\$\n- b $b\n- c $b\n```\n\$\$$tail\n',
         };
         sb.write('$fencedMath$gap');
+      case 19:
+        // Whitespace-only lines of U+00A0, U+2003, \v, and \f directly before
+        // table delimiter rows, inside and outside quotes and list items.
+        const List<String> nonBlankWs = <String>[
+          '\u00A0',
+          '\u2003',
+          '\v',
+          '\f',
+        ];
+        final String ws = nonBlankWs[rng.nextInt(nonBlankWs.length)];
+        final String delimTail = rng.nextInt(4) == 0 ? ' x' : '';
+        final String wsTable = switch (rng.nextInt(7)) {
+          0 => 'Hello $b\n| a | b |\n$ws\n| --- | --- |$delimTail\n',
+          1 => 'x_$b\na\n$ws\n|-$delimTail\n',
+          2 => '> # H $b\n| a | b |\n$ws\n| --- | --- |$delimTail\n',
+          3 => '> Lead $b\n> | a | b |\n> $ws\n> | --- | --- |$delimTail\n',
+          4 => '> | a | b |\n> $ws\n> | --- | --- |$delimTail\n',
+          5 =>
+            '- Lead $b\n  | a | b |\n  $ws\n  | --- | --- |$delimTail\n- Next $b\n',
+          _ => '- | a | b |\n  $ws\n  | --- | --- |$delimTail\n- Next $b\n',
+        };
+        sb.write('$wsTable$gap');
+      case 20:
+        // Multi-line tables (top-level, after headings/quotes, and in lists)
+        // whose delimiter rows are targeted by delimiter-boundary splits.
+        final String delimTail = rng.nextInt(4) == 0 ? ' x' : '';
+        final String splitDelimTable = switch (rng.nextInt(5)) {
+          0 =>
+            'Intro $b\n| c1 | c2 |\n| :--- | ---: |$delimTail\n| v1 | v2 |\n',
+          1 => '# Pre $b\nLead $b\n| a | b |\n| --- | --- |$delimTail\n',
+          2 => '> # QH $b\n| a | b |\n| --- | --- |$delimTail\n# After $b\n',
+          3 => '- z $b\n- a $b\n- | x | y |\n  | - | - |$delimTail\n- d $b\n',
+          _ => 'x\na\n\u00A0\n|-$delimTail\n# Next $b\n',
+        };
+        sb.write('$splitDelimTable$gap');
       default:
         sb.write('> Quote $b line 1\n> line 2\n$gap');
     }
@@ -329,6 +379,39 @@ String _generateCliffDocument(Random rng) {
   return doc;
 }
 
+bool _looksLikeTableDelimiterLineStart(String text, int lineStart) {
+  int i = lineStart;
+  final int len = text.length;
+  while (i < len) {
+    final int cu = text.codeUnitAt(i);
+    if (cu == 0x20 || cu == 0x09 || cu == 0x3E) {
+      i++;
+    } else {
+      break;
+    }
+  }
+  if (i >= len) {
+    return false;
+  }
+  final int first = text.codeUnitAt(i);
+  if (first != 0x7C && first != 0x2D && first != 0x3A) {
+    return false;
+  }
+  int lineEnd = i;
+  bool sawDash = false;
+  while (lineEnd < len) {
+    final int cu = text.codeUnitAt(lineEnd);
+    if (cu == 0x0A || cu == 0x0D) {
+      break;
+    }
+    if (cu == 0x2D) {
+      sawDash = true;
+    }
+    lineEnd++;
+  }
+  return sawDash;
+}
+
 List<String> _splitRandomChunks(String text, Random rng, int splitIndex) {
   if (text.isEmpty) {
     return const <String>[];
@@ -338,7 +421,43 @@ List<String> _splitRandomChunks(String text, Random rng, int splitIndex) {
   while (cursor < text.length) {
     final int maxStep = splitIndex == 0 ? 4 : (splitIndex == 1 ? 16 : 64);
     final int step = 1 + rng.nextInt(maxStep);
-    final int next = cursor + step < text.length ? cursor + step : text.length;
+    int next = cursor + step < text.length ? cursor + step : text.length;
+    if (splitIndex >= 1 && rng.nextBool()) {
+      if (_looksLikeTableDelimiterLineStart(text, cursor)) {
+        // Sometimes end the chunk on the unterminated delimiter row before its
+        // line ending or trailing suffix so confirmation/reversion arrives in
+        // the next chunk.
+        int eol = cursor;
+        while (eol < next) {
+          final int cu = text.codeUnitAt(eol);
+          if (cu == 0x0A || cu == 0x0D) {
+            break;
+          }
+          eol++;
+        }
+        if (eol > cursor && eol < next) {
+          int cut = eol;
+          if (cut >= cursor + 2 &&
+              text.codeUnitAt(cut - 1) == 0x78 &&
+              text.codeUnitAt(cut - 2) == 0x20) {
+            cut -= 2;
+          }
+          if (cut > cursor) {
+            next = cut;
+          }
+        }
+      } else {
+        // Cut immediately before a table delimiter row so the delimiter row
+        // arrives in a later chunk.
+        for (int p = cursor; p + 1 < next; p++) {
+          if (text.codeUnitAt(p) == 0x0A &&
+              _looksLikeTableDelimiterLineStart(text, p + 1)) {
+            next = p + 1;
+            break;
+          }
+        }
+      }
+    }
     out.add(text.substring(cursor, next));
     cursor = next;
   }

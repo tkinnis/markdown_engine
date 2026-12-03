@@ -1791,7 +1791,7 @@ final class _IntervalSet {
 /// Streaming boundary-hazard store owned by `_BlockEngine` answering whether a
 /// candidate offset is a final streaming boundary.
 ///
-/// `_BlockEngine` populates this store under `reportBlockUse` from five parser
+/// `_BlockEngine` populates this store under `reportBlockUse` from six parser
 /// events:
 ///
 /// 1. **Bounded failed multi-line math lookahead** (`(mathStart, abortEnd)`):
@@ -1821,20 +1821,32 @@ final class _IntervalSet {
 ///    boundary before `confirmEnd` depend on text up to `confirmEnd`, the
 ///    interval starts at `mathStart - 1` and ends at `confirmEnd`, rejecting
 ///    `mathStart` itself and every offset in `(mathStart, confirmEnd)`.
-/// 5. **Context-dependent line start**
+/// 5. **Unterminated table delimiter confirmation**
+///    (`(tableStart - 1, 0x7FFFFFFF)`): `_tryConvertParagraphTailToTable`
+///    converted a paragraph or paragraph tail into a table on an unterminated
+///    delimiter row (`delimiterCursor.lineEnd >= source.length`). Extending
+///    that unterminated line can invalidate the delimiter syntax or column
+///    count and revert the table into paragraph text, so the hazard is
+///    unbounded and starts at `tableStart - 1` to reject the boundary at
+///    `tableStart` itself as well as every offset after it. Once the delimiter
+///    row is `\n`-terminated, table existence never depends on text after it.
+/// 6. **Context-dependent line start**
 ///    (`(lineStartOffset - 1, lineStartOffset + 1)`): the block or sibling list
 ///    item starting at `lineStartOffset` depended on preceding open state (a
-///    paragraph-tail split table header whose line would open another block
-///    from a fresh root, or a `>= 4`-space-indented line whose indented-code
-///    starter was suppressed by a preceding table tip).
+///    paragraph-tail split table header whose source line differs from the
+///    header start offset after trimming leading definitions or trailing
+///    whitespace-only lines, a paragraph-tail split table header whose line
+///    would open another block from a fresh root, or a `>= 4`-space-indented
+///    line whose indented-code starter was suppressed by a preceding table
+///    tip).
 ///
 /// The two boundary queries differ only on event (1):
 ///
-/// * [isFinalCutBoundary] rejects all five events (`_cutIntervals`), because a
+/// * [isFinalCutBoundary] rejects all six events (`_cutIntervals`), because a
 ///   settled top-level prefix retained across `replaceText` must never end
 ///   strictly between a failed math opener and its aborting line or at/within
-///   any confirmed math hazard or context-dependent line start.
-/// * [isFinalItemFreezeBoundary] rejects events (2), (3), (4), and (5)
+///   any unfinalized block confirmation or context-dependent line start.
+/// * [isFinalItemFreezeBoundary] rejects events (2), (3), (4), (5), and (6)
 ///   (`_freezeIntervals`), while treating event (1) as final: a math lookahead
 ///   whose abort was caused by a terminated blank line or by the container
 ///   ending at a terminated sibling item opener (such as `'- $$ 0\n- $$ 1\n'`)
@@ -1871,6 +1883,12 @@ final class _StreamingHazardStore {
     final int start = mathStart - 1;
     _cutIntervals.add(start, confirmEnd);
     _freezeIntervals.add(start, confirmEnd);
+  }
+
+  void recordUnterminatedTableConfirmation(int tableStart) {
+    final int start = tableStart - 1;
+    _cutIntervals.add(start, 0x7FFFFFFF);
+    _freezeIntervals.add(start, 0x7FFFFFFF);
   }
 
   void recordContextLineHazard(int lineStartOffset) {
@@ -4021,6 +4039,9 @@ final class _BlockEngine {
         delimiterCursor.spanEndOffset,
         delimiterCursor.lineNumber,
       );
+      if (reportBlockUse && delimiterCursor.lineEnd >= source.length) {
+        _hazards!.recordUnterminatedTableConfirmation(para.startOffset);
+      }
       return true;
     } else {
       if (!_canOpenBlock()) {
@@ -4028,7 +4049,8 @@ final class _BlockEngine {
       }
       final List<String> remainingLines = remaining.split('\n');
       // Split preceding lines into closed paragraph, then open table.
-      final int headerSourceLineIdx = para.lineCount - 1;
+      final int origParaLineCount = para.lineCount;
+      final int headerSourceLineIdx = origParaLineCount - 1;
       final int headerSrcLineIndex = para.firstLineIndex + headerSourceLineIdx;
       para.rawContiguous = false;
       para.finalizedText = null;
@@ -4045,17 +4067,27 @@ final class _BlockEngine {
       final int headerLineStart = lineRanges[headerSrcLineIndex * 2];
       final int headerStartOffset = baseOffset + headerLineStart;
       final int headerStartLine = _lineNumber(headerSrcLineIndex);
-      if (reportBlockUse &&
-          _stack.length == 1 &&
-          _splitHeaderDiffersFromFreshRoot(
-            headerSrcLineIndex,
-            headerLineStart,
-            lineRanges[headerSrcLineIndex * 2 + 1],
-            headerStartOffset,
-            headerStartLine,
-            headerLine,
-          )) {
-        _hazards!.recordContextLineHazard(headerStartOffset);
+      if (reportBlockUse) {
+        // When the delimiter row is unterminated, extending it can revert the
+        // table back into paragraph text. When terminated, if trimming leading
+        // definitions or trailing whitespace-only lines shifted the header text
+        // off `headerSrcLineIndex`, or if `headerSrcLineIndex` would open
+        // another block from a fresh root, reparsing from `headerStartOffset`
+        // cannot reproduce this table.
+        if (delimiterCursor.lineEnd >= source.length) {
+          _hazards!.recordUnterminatedTableConfirmation(headerStartOffset);
+        } else if (_stack.length == 1 &&
+            (remainingLines.length != origParaLineCount ||
+                _splitHeaderDiffersFromFreshRoot(
+                  headerSrcLineIndex,
+                  headerLineStart,
+                  lineRanges[headerSrcLineIndex * 2 + 1],
+                  headerStartOffset,
+                  headerStartLine,
+                  headerLine,
+                ))) {
+          _hazards!.recordContextLineHazard(headerStartOffset);
+        }
       }
       final _ParagraphOpenBlock table =
           _ParagraphOpenBlock(
