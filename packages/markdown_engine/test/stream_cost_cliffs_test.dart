@@ -440,7 +440,13 @@ void main() {
       options: const MarkdownOptions(),
     );
     cFmNbsp.append('---\nk: v\n---\n\u00A0\n# H\n\npara\n');
-    expect(cFmNbsp.settledBlockCount, 2);
+    expect(cFmNbsp.settledBlockCount, 3);
+    expect(
+      cFmNbsp.settledBlocks
+          .map((MarkdownBlockNode b) => b.runtimeType)
+          .toList(),
+      <Type>[FrontmatterNode, ParagraphNode, HeadingNode],
+    );
     _expectEqualsFull(
       cFmNbsp.finish(),
       _defaultEngine.parse(cFmNbsp.buffer),
@@ -593,14 +599,22 @@ void main() {
     expect(debugStreamingCloserScanUnits, greaterThan(0));
     _expectEqualsFull(c2.finish(), _defaultEngine.parse(c2.buffer), 'line 2');
 
-    // Closed frontmatter followed by U+00A0 line does not settle on Cut B.
+    // Closed frontmatter and U+00A0 paragraph settle on Cut B before `# H`.
     final StreamingMarkdownController c3 = StreamingMarkdownController();
     c3.append('---\nk: v\n---\n\u00A0\n# H\n');
-    expect(c3.settledBlockCount, 0);
-    c3.append('\np\n');
     expect(c3.settledBlockCount, 2);
+    expect(
+      c3.settledBlocks.map((MarkdownBlockNode b) => b.runtimeType).toList(),
+      <Type>[FrontmatterNode, ParagraphNode],
+    );
+    c3.append('\np\n');
+    expect(c3.settledBlockCount, 3);
     expect(debugStreamingBudgetUse(c3).blocksOpened, 3);
     final MarkdownDocument fin3 = c3.finish();
+    expect(
+      fin3.blocks.map((MarkdownBlockNode b) => b.runtimeType).toList(),
+      <Type>[FrontmatterNode, ParagraphNode, HeadingNode, ParagraphNode],
+    );
     final MarkdownDocument full3 = _defaultEngine.parse(c3.buffer);
     _expectEqualsFull(fin3, full3, 'frontmatter + nbsp line');
     expect(documentTotalBlockCount(full3), 3);
@@ -1462,7 +1476,7 @@ void main() {
         '- a\n- b\n\n\u00A0\n',
         opts,
         'list + blank + nbsp (${opts.math})',
-        expectedBlockTypes: <Type>[ListNode],
+        expectedBlockTypes: <Type>[ListNode, ParagraphNode],
       );
       _expectOneChunkAndLineByLine(
         '- a\n- b\n\u2003\n',
@@ -1474,27 +1488,28 @@ void main() {
         '- a\n\n- # b\n\u00A0\n',
         opts,
         'loose heading list + nbsp (${opts.math})',
-        expectedBlockTypes: <Type>[ListNode],
+        expectedBlockTypes: <Type>[ListNode, ParagraphNode],
       );
       _expectOneChunkAndLineByLine(
         '- a\n\n- # b\n\u00A0\n- c\n',
         opts,
         'list split across nbsp (${opts.math})',
-        expectedBlockTypes: <Type>[ListNode, ListNode],
+        expectedBlockTypes: <Type>[ListNode, ParagraphNode, ListNode],
       );
       _expectOneChunkAndLineByLine(
         '# Intro\n\n- a\n\n- # b\n\u00A0\n',
         opts,
         'settled heading + loose list + nbsp (${opts.math})',
-        expectedBlockTypes: <Type>[HeadingNode, ListNode],
+        expectedBlockTypes: <Type>[HeadingNode, ListNode, ParagraphNode],
       );
 
-      // Fresh controller does not crash or freeze across dropped trailing block.
+      // Fresh controller settles the list cleanly before trailing U+00A0 paragraph.
       final StreamingMarkdownController fresh = StreamingMarkdownController(
         options: opts,
       );
       fresh.append('- a\n- b\n\n\u00A0\n');
       expect(debugFrozenListItemCount(fresh), 0);
+      expect(fresh.settledBlockCount, 1);
       _expectEqualsFull(
         fresh.finish(),
         eng.parse(fresh.buffer),
@@ -1513,7 +1528,14 @@ void main() {
       expect(debugFrozenListItemCount(reusedOne), 0);
       final MarkdownDocument finReusedOne = reusedOne.finish();
       final MarkdownDocument fullReused = eng.parse(reusedOne.buffer);
-      expect((finReusedOne.blocks.single as ListNode).tight, isFalse);
+      expect(
+        finReusedOne.blocks
+            .map((MarkdownBlockNode b) => b.runtimeType)
+            .toList(),
+        <Type>[ListNode, ParagraphNode],
+      );
+      expect((finReusedOne.blocks[0] as ListNode).tight, isFalse);
+      expect((finReusedOne.blocks[1] as ParagraphNode).toPlainText(), '\u00A0');
       _expectEqualsFull(finReusedOne, fullReused, 'reused reset one-chunk');
 
       final StreamingMarkdownController reusedLines =
@@ -1529,7 +1551,17 @@ void main() {
         reusedLines.append(line);
       }
       final MarkdownDocument finReusedLines = reusedLines.finish();
-      expect((finReusedLines.blocks.single as ListNode).tight, isFalse);
+      expect(
+        finReusedLines.blocks
+            .map((MarkdownBlockNode b) => b.runtimeType)
+            .toList(),
+        <Type>[ListNode, ParagraphNode],
+      );
+      expect((finReusedLines.blocks[0] as ListNode).tight, isFalse);
+      expect(
+        (finReusedLines.blocks[1] as ParagraphNode).toPlainText(),
+        '\u00A0',
+      );
       _expectEqualsFull(
         finReusedLines,
         eng.parse(reusedLines.buffer),
@@ -2140,7 +2172,7 @@ void main() {
           ),
           (
             chunks: <String>['.\n\$\$9\n\$\$\n', '\u00A0\n'],
-            expected: <Type>[ParagraphNode, MathBlockNode],
+            expected: <Type>[ParagraphNode, MathBlockNode, ParagraphNode],
           ),
         ]) {
           final String label = escapeForReport(entry.chunks.join());
@@ -2306,6 +2338,8 @@ void main() {
 
   test('cliff1-table-whitespace-line-before-delimiter-context-hazard', () {
     const List<String> nonBlankWs = <String>['\u00A0', '\u2003', '\v', '\f'];
+    const String emptyOneColTable =
+        '<table>\n<thead>\n<tr>\n<th></th>\n</tr>\n</thead>\n</table>\n';
     for (final MarkdownOptions opts in <MarkdownOptions>[
       const MarkdownOptions(),
       const MarkdownOptions.gfm(),
@@ -2315,9 +2349,6 @@ void main() {
       final List<Type> expectedTwo = opts.gfmTables
           ? <Type>[ParagraphNode, TableNode]
           : <Type>[ParagraphNode];
-      final List<Type> expectedThree = opts.gfmTables
-          ? <Type>[ParagraphNode, TableNode, HeadingNode]
-          : <Type>[ParagraphNode, HeadingNode];
 
       for (final String ws in nonBlankWs) {
         final String singleSrc = 'Hello\n| a | b |\n$ws\n| --- | --- |\n';
@@ -2325,14 +2356,14 @@ void main() {
           <String>[singleSrc],
           opts,
           'ws-before-delim single (${escapeForReport(ws)}, gfm=${opts.gfmTables})',
-          expectedBlockTypes: expectedTwo,
+          expectedBlockTypes: <Type>[ParagraphNode],
         );
 
         _expectChunkedStreamParity(
           <String>[singleSrc, '# Next\n'],
           opts,
           'ws-before-delim + heading (${escapeForReport(ws)}, gfm=${opts.gfmTables})',
-          expectedBlockTypes: expectedThree,
+          expectedBlockTypes: <Type>[ParagraphNode, HeadingNode],
         );
 
         _expectChunkedStreamParity(
@@ -2341,6 +2372,12 @@ void main() {
           'ws-before-delim split-chunk (${escapeForReport(ws)}, gfm=${opts.gfmTables})',
           expectedBlockTypes: expectedTwo,
         );
+        if (opts.gfmTables) {
+          expect(
+            eng.renderToHtml('x\na\n$ws\n|-\n'),
+            '<p>x\na</p>\n$emptyOneColTable',
+          );
+        }
 
         if (opts.gfmTables) {
           final StreamingMarkdownController cHold = StreamingMarkdownController(
@@ -2351,16 +2388,22 @@ void main() {
             cHold.settledBlockCount,
             0,
             reason:
-                'must hold cut at whitespace line before delimiter: '
+                'single paragraph stays active until interrupted: '
                 '${escapeForReport(ws)}',
           );
           cHold.append('# Next\n');
-          expect(cHold.settledBlockCount, 2);
+          expect(cHold.settledBlockCount, 1);
+          expect(
+            cHold.settledBlocks
+                .map((MarkdownBlockNode b) => b.runtimeType)
+                .toList(),
+            <Type>[ParagraphNode],
+          );
           _expectMidStreamPrefixMatchesFull(
             cHold,
             eng.parse(cHold.buffer),
             opts,
-            'atomic settle after ws-before-delim (${escapeForReport(ws)})',
+            'settle paragraph before heading (${escapeForReport(ws)})',
           );
           cHold.replaceText('$singleSrc| 1 | 2 |\n');
           final MarkdownDocument fullRep = eng.parse(cHold.buffer);
@@ -2368,7 +2411,7 @@ void main() {
             cHold,
             fullRep,
             opts,
-            'atomic rollback after ws-before-delim (${escapeForReport(ws)})',
+            'reopen after ws-before-delim (${escapeForReport(ws)})',
             fullFinal: fullRep,
           );
           _expectEqualsFull(
@@ -2379,9 +2422,9 @@ void main() {
         }
       }
 
-      for (final String shortSrc in <String>[
-        'x\na\n\u00A0\n|-\n',
-        'q\np\n\u00A0\n|-\n',
+      for (final (String shortSrc, String paraHtml) in <(String, String)>[
+        ('x\na\n\u00A0\n|-\n', '<p>x\na</p>\n'),
+        ('q\np\n\u00A0\n|-\n', '<p>q\np</p>\n'),
       ]) {
         _expectChunkedStreamParity(
           <String>[shortSrc],
@@ -2389,6 +2432,9 @@ void main() {
           'short ws-before-delim (${escapeForReport(shortSrc)}, gfm=${opts.gfmTables})',
           expectedBlockTypes: expectedTwo,
         );
+        if (opts.gfmTables) {
+          expect(eng.renderToHtml(shortSrc), '$paraHtml$emptyOneColTable');
+        }
       }
     }
 
@@ -2397,8 +2443,8 @@ void main() {
     )..streamRecording = true;
     bp.parse('Hello\n| a | b |\n\u00A0\n| --- | --- |\n', reportBlockUse: true);
     expect(bp.isFinalCutBoundary(15), isTrue);
-    expect(bp.isFinalCutBoundary(16), isFalse);
-    expect(bp.isFinalItemFreezeBoundary(16), isFalse);
+    expect(bp.isFinalCutBoundary(16), isTrue);
+    expect(bp.isFinalItemFreezeBoundary(16), isTrue);
     expect(bp.isFinalCutBoundary(17), isTrue);
     expect(bp.isFinalItemFreezeBoundary(17), isTrue);
     bp.parse(
@@ -2418,12 +2464,31 @@ void main() {
       final MarkdownEngine eng = MarkdownEngine(defaultOptions: opts);
 
       for (final String ws in nonBlankWs) {
-        final String lead = '> # H\n| a | b |\n$ws\n| --- | --- |';
+        final String nonTableLead = '> # H\n| a | b |\n$ws\n| --- | --- |';
+        _expectChunkedStreamParity(
+          <String>[nonTableLead],
+          opts,
+          'quote + 2-col + ws + unterminated delim (${escapeForReport(ws)})',
+          expectedBlockTypes: <Type>[BlockQuoteNode, ParagraphNode],
+        );
+        _expectChunkedStreamParity(
+          <String>['$nonTableLead\n'],
+          opts,
+          'quote + 2-col + ws + terminated delim (${escapeForReport(ws)})',
+          expectedBlockTypes: <Type>[BlockQuoteNode, ParagraphNode],
+        );
+      }
+
+      for (final String lead in <String>[
+        '> # H\n| a | b |\n| --- | --- |',
+        for (final String ws in nonBlankWs) '> # H\n$ws\n|-',
+      ]) {
+        final String tag = escapeForReport(lead);
 
         _expectChunkedStreamParity(
           <String>[lead],
           opts,
-          'quote + ws + unterminated delim eof (${escapeForReport(ws)})',
+          'quote + in-place unterminated delim eof ($tag)',
           expectedBlockTypes: <Type>[BlockQuoteNode, TableNode],
         );
 
@@ -2436,13 +2501,13 @@ void main() {
           0,
           reason:
               'must not settle preceding block while delimiter row is '
-              'unterminated after ${escapeForReport(ws)}',
+              'unterminated ($tag)',
         );
         _expectMidStreamPrefixMatchesFull(
           cUnterm,
           eng.parse(cUnterm.buffer),
           opts,
-          'quote + ws + unterminated delim (${escapeForReport(ws)})',
+          'quote + in-place unterminated delim ($tag)',
         );
         cUnterm.append(' x\n');
         expect(
@@ -2454,13 +2519,13 @@ void main() {
         _expectEqualsFull(
           cUnterm.finish(),
           eng.parse(cUnterm.buffer),
-          'quote + ws + reverted delim (${escapeForReport(ws)})',
+          'quote + in-place reverted delim ($tag)',
         );
 
         _expectChunkedStreamParity(
           <String>[lead, ' x\n'],
           opts,
-          'quote + ws + reverted delim parity (${escapeForReport(ws)})',
+          'quote + in-place reverted delim parity ($tag)',
           expectedBlockTypes: <Type>[BlockQuoteNode, ParagraphNode],
         );
 
@@ -2474,18 +2539,18 @@ void main() {
           cConfirm,
           eng.parse(cConfirm.buffer),
           opts,
-          'quote + ws + confirmed delim (${escapeForReport(ws)})',
+          'quote + in-place confirmed delim ($tag)',
         );
         _expectEqualsFull(
           cConfirm.finish(),
           eng.parse(cConfirm.buffer),
-          'quote + ws + confirmed delim finish (${escapeForReport(ws)})',
+          'quote + in-place confirmed delim finish ($tag)',
         );
 
         _expectChunkedStreamParity(
           <String>[lead, '\n'],
           opts,
-          'quote + ws + confirmed delim parity (${escapeForReport(ws)})',
+          'quote + in-place confirmed delim parity ($tag)',
           expectedBlockTypes: <Type>[BlockQuoteNode, TableNode],
         );
       }
@@ -2562,17 +2627,27 @@ void main() {
     expect(bp.isFinalCutBoundary(6), isTrue);
     expect(bp.isFinalItemFreezeBoundary(6), isTrue);
 
-    // In-place converted table (`lastNl == -1`), unterminated vs terminated.
+    // Non-table 2-column delimiter after U+00A0 line has no confirmation hazard.
     bp.parse('> # H\n| a | b |\n\u00A0\n| --- | --- |', reportBlockUse: true);
-    expect(bp.isFinalCutBoundary(5), isTrue);
-    expect(bp.isFinalCutBoundary(6), isFalse);
-    expect(bp.isFinalItemFreezeBoundary(6), isFalse);
-    expect(bp.isFinalCutBoundary(31), isFalse);
-    bp.parse('> # H\n| a | b |\n\u00A0\n| --- | --- |', reportBlockUse: false);
     expect(bp.isFinalCutBoundary(6), isTrue);
     expect(bp.isFinalItemFreezeBoundary(6), isTrue);
-    bp.parse('> # H\n| a | b |\n\u00A0\n| --- | --- |\n', reportBlockUse: true);
-    expect(bp.isFinalCutBoundary(6), isTrue);
-    expect(bp.isFinalItemFreezeBoundary(6), isTrue);
+
+    // In-place converted table (`lastNl == -1`), unterminated vs terminated.
+    for (final String inPlaceSrc in const <String>[
+      '> # H\n| a | b |\n| --- | --- |',
+      '> # H\n\u00A0\n|-',
+    ]) {
+      bp.parse(inPlaceSrc, reportBlockUse: true);
+      expect(bp.isFinalCutBoundary(5), isTrue);
+      expect(bp.isFinalCutBoundary(6), isFalse);
+      expect(bp.isFinalItemFreezeBoundary(6), isFalse);
+      expect(bp.isFinalCutBoundary(inPlaceSrc.length), isFalse);
+      bp.parse(inPlaceSrc, reportBlockUse: false);
+      expect(bp.isFinalCutBoundary(6), isTrue);
+      expect(bp.isFinalItemFreezeBoundary(6), isTrue);
+      bp.parse('$inPlaceSrc\n', reportBlockUse: true);
+      expect(bp.isFinalCutBoundary(6), isTrue);
+      expect(bp.isFinalItemFreezeBoundary(6), isTrue);
+    }
   });
 }

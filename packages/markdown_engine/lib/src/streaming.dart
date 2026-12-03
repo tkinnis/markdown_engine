@@ -12,6 +12,7 @@ import 'engine.dart';
 import 'frontmatter.dart';
 import 'inline_parser.dart';
 import 'options.dart';
+import 'unicode.dart';
 
 final class _PrefixedList<T extends MarkdownBlockNode> extends ListBase<T>
     with PackageUnmodifiableListMixin<T> {
@@ -931,18 +932,14 @@ final class StreamingMarkdownController {
 
   static String _extractFastInlineSlice(String nextTail, int rawStart) {
     final int tailLen = nextTail.length;
-    if (rawStart >= tailLen) {
+    final int end =
+        tailLen > rawStart && nextTail.codeUnitAt(tailLen - 1) == 0x0A
+        ? tailLen - 1
+        : tailLen;
+    if (rawStart >= end) {
       return '';
     }
-    final int lastCu = nextTail.codeUnitAt(tailLen - 1);
-    final bool cleanEnd = lastCu > 0x20 && lastCu < 0x80;
-    if (rawStart == 0 && cleanEnd) {
-      return nextTail;
-    }
-    final String slice = rawStart == 0
-        ? nextTail
-        : nextTail.substring(rawStart);
-    return cleanEnd ? slice : slice.trimRight();
+    return trimTrailingSpacesAndTabsSlice(nextTail, rawStart, end);
   }
 
   static bool _startsWithTablePipe(String s, int start, int end) {
@@ -2606,20 +2603,9 @@ final class StreamingMarkdownController {
     }
   }
 
-  static int _trimRightEnd(String tail, int minIndex, int tailLen) {
-    int end = tailLen;
-    while (end > minIndex) {
-      final int cu = tail.codeUnitAt(end - 1);
-      if (cu == 0x20 || cu == 0x09) {
-        end--;
-      } else if (cu <= 0x20 || cu >= 0x80) {
-        return minIndex + tail.substring(minIndex, end).trimRight().length;
-      } else {
-        break;
-      }
-    }
-    return end;
-  }
+  @pragma('vm:prefer-inline')
+  static int _trimRightEnd(String tail, int minIndex, int tailLen) =>
+      trimTrailingSpacesAndTabsEnd(tail, minIndex, tailLen);
 
   static int _findSafeInlineRawStart(
     String tail,

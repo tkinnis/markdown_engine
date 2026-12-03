@@ -295,7 +295,7 @@ Every `MarkdownBlockNode` exposes `blockId`, `span`, `contentIdentity` (`Object`
 | :--- | :--- | :--- |
 | `FrontmatterNode` | `frontmatter`, `format`, `raw`, `entries` | Leading YAML (`---`) or TOML (`+++`) metadata block. |
 | `HeadingNode` | `level` (`1..6`), `text`, `slug`, `explicitId`, `children`, `isSetext` | ATX (`#`) or setext (`===` / `---`) heading. |
-| `ParagraphNode` | `children` | Paragraph (`<p>`). |
+| `ParagraphNode` | `children` | Paragraph (`<p>`), stripping only initial and final spaces (`U+0020`) and tabs (`U+0009`) per CommonMark `0.31.2`. |
 | `CodeBlockNode` | `literal`, `info`, `language`, `isFenced`, `codeUnitOffset` | Fenced (```` ``` ```` / `~~~`) or 4-space indented code block. |
 | `BlockQuoteNode` | `children` | Blockquote container (`>`). |
 | `AlertNode` | `kind` (`AlertKind`), `title`, `children` | GitHub callout (`> [!NOTE]`, `> [!WARNING]`, etc.). |

@@ -163,6 +163,47 @@ String caseFold(String input) {
   return out.toString();
 }
 
+/// Returns the end index of `[start, end)` in [text] after stripping trailing
+/// spaces (`U+0020`) and tabs (`U+0009`).
+@pragma('vm:prefer-inline')
+int trimTrailingSpacesAndTabsEnd(String text, int start, int end) {
+  int i = end;
+  while (i > start) {
+    final int cu = text.codeUnitAt(i - 1);
+    if (cu != 0x20 && cu != 0x09) {
+      break;
+    }
+    i--;
+  }
+  return i;
+}
+
+/// Returns the `[start, end)` slice of [text] (`0 <= start < end <= text.length`)
+/// after stripping trailing spaces (`U+0020`) and tabs (`U+0009`).
+@pragma('vm:prefer-inline')
+String trimTrailingSpacesAndTabsSlice(String text, int start, int end) {
+  if (text.codeUnitAt(end - 1) > 0x20) {
+    return text.substring(start, end);
+  }
+  final int trimmedEnd = trimTrailingSpacesAndTabsEnd(text, start, end);
+  return trimmedEnd <= start ? '' : text.substring(start, trimmedEnd);
+}
+
+/// Returns [text] with trailing spaces (`U+0020`) and tabs (`U+0009`) removed,
+/// returning [text] unchanged when it has no trailing space or tab.
+@pragma('vm:prefer-inline')
+String trimTrailingSpacesAndTabs(String text) {
+  final int len = text.length;
+  if (len == 0 || text.codeUnitAt(len - 1) > 0x20) {
+    return text;
+  }
+  final int trimmedEnd = trimTrailingSpacesAndTabsEnd(text, 0, len);
+  if (trimmedEnd == len) {
+    return text;
+  }
+  return trimmedEnd == 0 ? '' : text.substring(0, trimmedEnd);
+}
+
 const List<int> _punctuationRangeStarts = <int>[
   0xA1,
   0xAB,

@@ -1477,19 +1477,6 @@ final class _ParagraphOpenBlock extends _OpenBlock {
         : <String>[];
   }
 
-  String buildUnfinalizedText(String source) {
-    if (rawContiguous) {
-      return rawStart >= 0 && rawStart < rawEnd
-          ? source.substring(rawStart, rawEnd).trimRight()
-          : '';
-    }
-    final List<String>? lines = _lines;
-    if (lines == null || lines.isEmpty) {
-      return '';
-    }
-    return (lines.length == 1 ? lines.first : lines.join('\n')).trimRight();
-  }
-
   @override
   bool get acceptsLines => true;
 }
@@ -1833,12 +1820,9 @@ final class _IntervalSet {
 /// 6. **Context-dependent line start**
 ///    (`(lineStartOffset - 1, lineStartOffset + 1)`): the block or sibling list
 ///    item starting at `lineStartOffset` depended on preceding open state (a
-///    paragraph-tail split table header whose source line differs from the
-///    header start offset after trimming leading definitions or trailing
-///    whitespace-only lines, a paragraph-tail split table header whose line
-///    would open another block from a fresh root, or a `>= 4`-space-indented
-///    line whose indented-code starter was suppressed by a preceding table
-///    tip).
+///    paragraph-tail split table header whose line would open another block
+///    from a fresh root, or a `>= 4`-space-indented line whose indented-code
+///    starter was suppressed by a preceding table tip).
 ///
 /// The two boundary queries differ only on event (1):
 ///
@@ -4069,23 +4053,20 @@ final class _BlockEngine {
       final int headerStartLine = _lineNumber(headerSrcLineIndex);
       if (reportBlockUse) {
         // When the delimiter row is unterminated, extending it can revert the
-        // table back into paragraph text. When terminated, if trimming leading
-        // definitions or trailing whitespace-only lines shifted the header text
-        // off `headerSrcLineIndex`, or if `headerSrcLineIndex` would open
-        // another block from a fresh root, reparsing from `headerStartOffset`
-        // cannot reproduce this table.
+        // table back into paragraph text. When terminated, if
+        // `headerSrcLineIndex` would open another block from a fresh root,
+        // reparsing from `headerStartOffset` cannot reproduce this table.
         if (delimiterCursor.lineEnd >= source.length) {
           _hazards!.recordUnterminatedTableConfirmation(headerStartOffset);
         } else if (_stack.length == 1 &&
-            (remainingLines.length != origParaLineCount ||
-                _splitHeaderDiffersFromFreshRoot(
-                  headerSrcLineIndex,
-                  headerLineStart,
-                  lineRanges[headerSrcLineIndex * 2 + 1],
-                  headerStartOffset,
-                  headerStartLine,
-                  headerLine,
-                ))) {
+            _splitHeaderDiffersFromFreshRoot(
+              headerSrcLineIndex,
+              headerLineStart,
+              lineRanges[headerSrcLineIndex * 2 + 1],
+              headerStartOffset,
+              headerStartLine,
+              headerLine,
+            )) {
           _hazards!.recordContextLineHazard(headerStartOffset);
         }
       }
@@ -4662,22 +4643,7 @@ final class _BlockEngine {
             trimmed.isNotEmpty && trimmed.codeUnitAt(0) == 0x5B;
       }
       if (!mayStartWithBracket) {
-        final int lastCu = source.codeUnitAt(end - 1);
-        if (lastCu > 0x20 && lastCu < 0x80) {
-          return source.substring(start, end);
-        }
-        int trimmedEnd = end;
-        while (trimmedEnd > start) {
-          final int cu = source.codeUnitAt(trimmedEnd - 1);
-          if (cu == 0x20 || cu == 0x09) {
-            trimmedEnd--;
-          } else if (cu <= 0x20 || cu >= 0x80) {
-            return source.substring(start, end).trimRight();
-          } else {
-            break;
-          }
-        }
-        return start == trimmedEnd ? '' : source.substring(start, trimmedEnd);
+        return trimTrailingSpacesAndTabsSlice(source, start, end);
       }
       return _consumeLinkDefsFromText(para, source.substring(start, end));
     }
@@ -4699,9 +4665,9 @@ final class _BlockEngine {
       }
     }
     if (!mayStartWithBracket) {
-      return lines.length == 1
-          ? first.trimRight()
-          : lines.join('\n').trimRight();
+      return trimTrailingSpacesAndTabs(
+        lines.length == 1 ? first : lines.join('\n'),
+      );
     }
     final String text = lines.length == 1 ? first : lines.join('\n');
     return _consumeLinkDefsFromText(para, text);
@@ -4744,7 +4710,7 @@ final class _BlockEngine {
       }
       text = text.substring(match.consumedLength);
     }
-    return text.trimRight();
+    return trimTrailingSpacesAndTabs(text);
   }
 
   RawBlock? _buildBlock(_OpenBlock block, {required bool isTopLevel}) {
@@ -4770,8 +4736,7 @@ final class _BlockEngine {
           endsWithBlankLine: block.endsWithBlank,
         );
       }
-      final String text =
-          block.finalizedText ?? block.buildUnfinalizedText(source);
+      final String text = block.finalizedText!;
       if (text.isEmpty) {
         return null;
       }
