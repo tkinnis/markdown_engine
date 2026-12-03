@@ -684,14 +684,16 @@ final class ReusableBlockInlineResolver {
   /// The expanded-byte count the last [parseStreaming] started at.
   int lastBytesStart = 0;
 
-  /// Cumulative inline tokens and expanded bytes after each item of a trailing
-  /// [RawList] with `>= 2` items in [parseStreaming] (`2` integers per item).
-  Int32List trailingListItemAfter = Int32List(64);
+  /// Scratch buffer backing `TrailingListMeta.itemInlineAfter` views in
+  /// [parseStreaming].
+  Int32List _itemAfterScratch = Int32List(64);
 
   /// Streaming: as [parse] for a definition-free recording slice. Fills the
-  /// slice's boundary records as a full parse does, and writes the inline
-  /// tokens and expanded bytes used after each top-level block into [after]
-  /// (two ints per block; grown when short and returned).
+  /// slice's boundary records as a full parse does, writes the inline tokens
+  /// and expanded bytes used after each top-level block into [after] (two ints
+  /// per block; grown when short and returned), and, when [trailingListMeta] is
+  /// provided, attaches per-item token and byte totals onto that exact trailing
+  /// [RawList].
   ///
   /// [tokensBefore] and [bytesBefore] are the inline tokens and expanded
   /// bytes the document used before the slice, so `maxTokens` and
@@ -701,11 +703,15 @@ final class ReusableBlockInlineResolver {
   (Phase2Result, Int32List) parseStreaming(
     Phase1Result phase1,
     Int32List after, {
+    TrailingListMeta? trailingListMeta,
     List<String>? seedHeadingTexts,
     int seedHeadingCount = 0,
     int tokensBefore = 0,
     int bytesBefore = 0,
   }) {
+    if (trailingListMeta != null) {
+      trailingListMeta.itemInlineAfter = null;
+    }
     final _InlineResolver r = _resolver;
     r.resetForDocument(
       phase1,
@@ -732,12 +738,15 @@ final class ReusableBlockInlineResolver {
         slot = r._fillRecordsBefore(records!, slot, end, b.span.endOffset, i);
         nextOffset = slot < end ? records[slot] : _noRecordOffset;
       }
-      if (i == len - 1 && b is RawList && b.items.length >= 2) {
-        final List<RawListItem> rawItems = b.items;
+      if (trailingListMeta != null &&
+          i == len - 1 &&
+          identical(b, trailingListMeta.list)) {
+        final RawList rawList = trailingListMeta.list;
+        final List<RawListItem> rawItems = rawList.items;
         final int m = rawItems.length;
-        Int32List itemAfter = trailingListItemAfter;
+        Int32List itemAfter = _itemAfterScratch;
         if (itemAfter.length < 2 * m) {
-          itemAfter = trailingListItemAfter = Int32List(2 * m + 64);
+          itemAfter = _itemAfterScratch = Int32List(2 * m + 64);
         }
         final List<ListItemNode> builtItems = <ListItemNode>[];
         for (int j = 0; j < m; j++) {
@@ -753,14 +762,19 @@ final class ReusableBlockInlineResolver {
           itemAfter[2 * j] = r._totalTokens;
           itemAfter[2 * j + 1] = r._expandedOutputBytes;
         }
+        trailingListMeta.itemInlineAfter = Int32List.sublistView(
+          itemAfter,
+          0,
+          2 * m,
+        );
         out.add(
           createFrozenListNode(
-            blockId: b.blockId,
-            span: b.span,
-            ordered: b.ordered,
-            start: b.start,
-            tight: b.tight,
-            delimiter: b.delimiter,
+            blockId: rawList.blockId,
+            span: rawList.span,
+            ordered: rawList.ordered,
+            start: rawList.start,
+            tight: rawList.tight,
+            delimiter: rawList.delimiter,
             items: freezeFreshList(builtItems),
           ),
         );

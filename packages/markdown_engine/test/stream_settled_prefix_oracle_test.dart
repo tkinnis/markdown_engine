@@ -160,14 +160,17 @@ String _generateCliffDocument(Random rng) {
 
   final int blocks = 3 + rng.nextInt(8);
   for (int b = 0; b < blocks; b++) {
-    final String gap = switch (rng.nextInt(5)) {
+    final String gap = switch (rng.nextInt(8)) {
       0 => '',
       1 => '\n',
       2 => '  \n',
       3 => ' \t \n\n',
+      4 => '\u00A0\n',
+      5 => '\u2003\n',
+      6 => '\n\u00A0\n',
       _ => '\n\n',
     };
-    switch (rng.nextInt(11)) {
+    switch (rng.nextInt(17)) {
       case 0:
         sb.write('# Heading $b\nIntro without blank line $b.\n$gap');
       case 1:
@@ -194,6 +197,48 @@ String _generateCliffDocument(Random rng) {
         );
       case 9:
         sb.write('${_generateCliffList(rng)}$gap');
+      case 10:
+        // Paragraph followed by a split table whose header would open another
+        // block from a fresh root (4-space indent, != 1 ordered marker, empty
+        // bullet, Type 7 HTML tag, or leading link definition).
+        final String splitTable = switch (rng.nextInt(5)) {
+          0 => 'Para $b\n    | A | B |\n| --- | --- |\n| 1 | 2 |\n',
+          1 =>
+            'Para $b\n${2 + rng.nextInt(8)}. a | b\n| --- | --- |\n| 1 | 2 |\n',
+          2 =>
+            'Para $b\n${const <String>['+', '-', '*'][rng.nextInt(3)]}\n| --- |\n| 1 |\n',
+          3 => 'Para $b\n<span>\n| --- |\n| 1 |\n',
+          _ => 'Para $b\n[ref$b]: /u\n| --- |\n| 1 |\n',
+        };
+        sb.write('$splitTable$gap');
+      case 11:
+        // Table inside a quote, alert, or list item followed by 4-space indent.
+        final String containerTable = switch (rng.nextInt(3)) {
+          0 => '> | X | Y |\n> | - | - |\n    indented quote $b\n',
+          1 => '> [!NOTE]\n> | X | Y |\n> | - | - |\n    indented alert $b\n',
+          _ => '100.  | X | Y |\n      | - | - |\n    indented item $b\n',
+        };
+        sb.write('$containerTable$gap');
+      case 12:
+        // Top-level table (including at maxTableRows) followed by 4-space
+        // indent or container-prefixed 4-space indent.
+        final String tailLine = switch (rng.nextInt(3)) {
+          0 => '    indented after table $b\n',
+          1 => '>     indented in quote $b\n',
+          _ => '-     indented in list $b\n',
+        };
+        sb.write('| X | Y |\n| - | - |\n| 1 | 2 |\n$tailLine$gap');
+      case 13:
+        // Loose or tight list followed by non-ASCII whitespace lines.
+        final String wsLine = rng.nextBool() ? '\u00A0\n' : '\u2003\n';
+        sb.write('- a $b\n\n- # Heading $b\n$wsLine$gap');
+      case 14:
+        // Paragraph followed by non-ASCII whitespace lines.
+        final String wsLine = rng.nextBool() ? '\u00A0\n' : '\u2003\n';
+        sb.write('Paragraph $b line one.\n$wsLine$gap');
+      case 15:
+        final String wsLine = rng.nextBool() ? '\n\u00A0\n' : '\n\u2003\n';
+        sb.write('- item a $b\n- item b $b$wsLine$gap');
       default:
         sb.write('> Quote $b line 1\n> line 2\n$gap');
     }
@@ -244,6 +289,7 @@ void main() {
         const MarkdownOptions(
           budgets: MarkdownBudgets(maxBlocks: 18, maxTokens: 45),
         ),
+        const MarkdownOptions(budgets: MarkdownBudgets(maxTableRows: 1)),
       ];
 
       final Random rng = Random(20261202);

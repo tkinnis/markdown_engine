@@ -45,8 +45,53 @@ void _expectEqualsFull(
   MarkdownDocument full,
   String why,
 ) {
+  expect(
+    streamed.blocks.map((MarkdownBlockNode b) => b.runtimeType).toList(),
+    full.blocks.map((MarkdownBlockNode b) => b.runtimeType).toList(),
+    reason: '$why: block types',
+  );
+  expect(streamed.toHtml(), full.toHtml(), reason: '$why: html');
   final String diff = finishedDocumentDifference(streamed, full);
   expect(diff, isEmpty, reason: '$why: $diff');
+}
+
+void _expectOneChunkAndLineByLine(
+  String source,
+  MarkdownOptions options,
+  String why, {
+  List<Type>? expectedBlockTypes,
+}) {
+  final MarkdownEngine eng = MarkdownEngine(defaultOptions: options);
+  final MarkdownDocument full = eng.parse(source);
+  if (expectedBlockTypes != null) {
+    expect(
+      full.blocks.map((MarkdownBlockNode b) => b.runtimeType).toList(),
+      expectedBlockTypes,
+      reason: '$why: expected full block types',
+    );
+  }
+
+  final StreamingMarkdownController one = StreamingMarkdownController(
+    options: options,
+  );
+  one.append(source);
+  _expectM1(one, '$why one-chunk before finish');
+  final MarkdownDocument finOne = one.finish();
+  _expectEqualsFull(finOne, full, '$why one-chunk');
+
+  final StreamingMarkdownController lines = StreamingMarkdownController(
+    options: options,
+  );
+  int cursor = 0;
+  while (cursor < source.length) {
+    final int nl = source.indexOf('\n', cursor);
+    final int end = nl == -1 ? source.length : nl + 1;
+    lines.append(source.substring(cursor, end));
+    _expectM1(lines, '$why line-by-line at $end');
+    cursor = end;
+  }
+  final MarkdownDocument finLines = lines.finish();
+  _expectEqualsFull(finLines, full, '$why line-by-line');
 }
 
 void _expectExactBoundaryTable(
@@ -157,6 +202,46 @@ void main() {
       isTrue,
       reason: 'expected boundary (11, 4) in $recs',
     );
+
+    // First valid cut past i == 0: breaking on !valid at i == 0 settles 0.
+    final StreamingMarkdownController cNonZero = StreamingMarkdownController(
+      options: const MarkdownOptions(),
+    );
+    cNonZero.append('\$\$ a\n# H\n\npara\n');
+    expect(cNonZero.settledBlockCount, 2);
+    final MarkdownDocument finNonZero = cNonZero.finish();
+    final MarkdownDocument fullNonZero = _defaultEngine.parse(cNonZero.buffer);
+    _expectEqualsFull(finNonZero, fullNonZero, 'first valid cut at i == 1');
+    _expectExactBoundaryTable(
+      finNonZero,
+      fullNonZero,
+      'first valid cut at i == 1',
+    );
+
+    final StreamingMarkdownController cFmNbsp = StreamingMarkdownController(
+      options: const MarkdownOptions(),
+    );
+    cFmNbsp.append('---\nk: v\n---\n\u00A0\n# H\n\npara\n');
+    expect(cFmNbsp.settledBlockCount, 2);
+    _expectEqualsFull(
+      cFmNbsp.finish(),
+      _defaultEngine.parse(cFmNbsp.buffer),
+      'frontmatter + nbsp + heading group cut at i == 1',
+    );
+
+    // Seeded tail parse starting past horizon after a non-blank boundary:
+    // hardcoding afterBlank: true records a spurious boundary at '- b\n'.
+    final StreamingMarkdownController cNonBlankSeed =
+        StreamingMarkdownController(options: const MarkdownOptions());
+    cNonBlankSeed.append('# H1\n- a\n- b\n');
+    expect(cNonBlankSeed.settledBlockCount, 1);
+    expect(debugFrozenListItemCount(cNonBlankSeed), 1);
+    final MarkdownDocument finSeed = cNonBlankSeed.finish();
+    final MarkdownDocument fullSeed = _defaultEngine.parse(
+      cNonBlankSeed.buffer,
+    );
+    _expectEqualsFull(finSeed, fullSeed, 'non-blank tail seed');
+    _expectExactBoundaryTable(finSeed, fullSeed, 'non-blank tail seed');
   });
 
   test('cliff1-whitespace-blank-line-settles-and-preserves-indent', () {
@@ -1147,4 +1232,323 @@ void main() {
     expect((finF2.blocks.single as ListNode).items.length, 3);
     expect((finF2.blocks.single as ListNode).items[0].toPlainText(), 'a');
   });
+
+  test('cliff2-trailing-list-dropped-block-and-no-stale-meta', () {
+    for (final MarkdownOptions opts in <MarkdownOptions>[
+      const MarkdownOptions(),
+      const MarkdownOptions.gfm(),
+    ]) {
+      final MarkdownEngine eng = MarkdownEngine(defaultOptions: opts);
+
+      _expectOneChunkAndLineByLine(
+        '- a\n- b\n\n\u00A0\n',
+        opts,
+        'list + blank + nbsp (${opts.math})',
+        expectedBlockTypes: <Type>[ListNode],
+      );
+      _expectOneChunkAndLineByLine(
+        '- a\n- b\n\u2003\n',
+        opts,
+        'list + emspace (${opts.math})',
+        expectedBlockTypes: <Type>[ListNode],
+      );
+      _expectOneChunkAndLineByLine(
+        '- a\n\n- # b\n\u00A0\n',
+        opts,
+        'loose heading list + nbsp (${opts.math})',
+        expectedBlockTypes: <Type>[ListNode],
+      );
+      _expectOneChunkAndLineByLine(
+        '- a\n\n- # b\n\u00A0\n- c\n',
+        opts,
+        'list split across nbsp (${opts.math})',
+        expectedBlockTypes: <Type>[ListNode, ListNode],
+      );
+      _expectOneChunkAndLineByLine(
+        '# Intro\n\n- a\n\n- # b\n\u00A0\n',
+        opts,
+        'settled heading + loose list + nbsp (${opts.math})',
+        expectedBlockTypes: <Type>[HeadingNode, ListNode],
+      );
+
+      // Fresh controller does not crash or freeze across dropped trailing block.
+      final StreamingMarkdownController fresh = StreamingMarkdownController(
+        options: opts,
+      );
+      fresh.append('- a\n- b\n\n\u00A0\n');
+      expect(debugFrozenListItemCount(fresh), 0);
+      _expectEqualsFull(
+        fresh.finish(),
+        eng.parse(fresh.buffer),
+        'fresh list + nbsp',
+      );
+
+      // Reused controller after reset leaves no stale tight/block-count state:
+      // both in one chunk and line by line.
+      final StreamingMarkdownController reusedOne = StreamingMarkdownController(
+        options: opts,
+      );
+      reusedOne.append('- x\n- y\n');
+      expect(debugFrozenListItemCount(reusedOne), 1);
+      reusedOne.reset();
+      reusedOne.append('- a\n\n- # b\n\u00A0\n');
+      expect(debugFrozenListItemCount(reusedOne), 0);
+      final MarkdownDocument finReusedOne = reusedOne.finish();
+      final MarkdownDocument fullReused = eng.parse(reusedOne.buffer);
+      expect((finReusedOne.blocks.single as ListNode).tight, isFalse);
+      _expectEqualsFull(finReusedOne, fullReused, 'reused reset one-chunk');
+
+      final StreamingMarkdownController reusedLines =
+          StreamingMarkdownController(options: opts);
+      reusedLines.append('- x\n- y\n');
+      reusedLines.reset();
+      for (final String line in <String>[
+        '- a\n',
+        '\n',
+        '- # b\n',
+        '\u00A0\n',
+      ]) {
+        reusedLines.append(line);
+      }
+      final MarkdownDocument finReusedLines = reusedLines.finish();
+      expect((finReusedLines.blocks.single as ListNode).tight, isFalse);
+      _expectEqualsFull(
+        finReusedLines,
+        eng.parse(reusedLines.buffer),
+        'reused reset line-by-line',
+      );
+    }
+  });
+
+  test('cliff1-cutb-paragraph-tail-table-split-hazards', () {
+    for (final MarkdownOptions opts in <MarkdownOptions>[
+      const MarkdownOptions(),
+      const MarkdownOptions.gfm(),
+    ]) {
+      final MarkdownEngine eng = MarkdownEngine(defaultOptions: opts);
+      for (final String src in <String>[
+        'Hello\n    | a | b |\n| --- | --- |\n',
+        'Hello\n2. a | b\n| --- | --- |\n',
+        'Hello\n+\n| --- |\n',
+        'Hello\n<span>\n| --- |\n',
+        'Hello\n[a]: /url\n| --- |\n',
+      ]) {
+        _expectOneChunkAndLineByLine(
+          src,
+          opts,
+          'para-tail table (${escapeForReport(src)})',
+          expectedBlockTypes: <Type>[ParagraphNode, TableNode],
+        );
+
+        final StreamingMarkdownController cHold = StreamingMarkdownController(
+          options: opts,
+        );
+        cHold.append(src);
+        expect(
+          cHold.settledBlockCount,
+          0,
+          reason:
+              'must not cut at hazardous table header: ${escapeForReport(src)}',
+        );
+        cHold.append('\nNext\n');
+        expect(cHold.settledBlockCount, 2);
+        _expectEqualsFull(
+          cHold.finish(),
+          eng.parse(cHold.buffer),
+          'atomic group settle after ${escapeForReport(src)}',
+        );
+      }
+
+      // Retained replaceText pops both ParagraphNode and TableNode of the
+      // atomic group when settled on Cut B before a heading.
+      final StreamingMarkdownController cRep = StreamingMarkdownController(
+        options: opts,
+      );
+      cRep.append('Hello\n    | a | b |\n| --- | --- |\n# H\n');
+      expect(cRep.settledBlockCount, 2);
+      cRep.replaceText('Hello\n    | a | b |\n');
+      expect(cRep.currentDocument.blocks.single, isA<ParagraphNode>());
+      _expectEqualsFull(
+        cRep.finish(),
+        eng.parse(cRep.buffer),
+        'atomic group rollback on replaceText',
+      );
+    }
+  });
+
+  test('cliff1-cutb-table-tip-indented-code-suppression-hazards', () {
+    for (final MarkdownOptions opts in <MarkdownOptions>[
+      const MarkdownOptions(),
+      const MarkdownOptions.gfm(),
+    ]) {
+      final MarkdownEngine eng = MarkdownEngine(defaultOptions: opts);
+      _expectOneChunkAndLineByLine(
+        '> | x | y |\n> | - | - |\n    indented\n',
+        opts,
+        'blockquote table + indented',
+        expectedBlockTypes: <Type>[BlockQuoteNode, ParagraphNode],
+      );
+      _expectOneChunkAndLineByLine(
+        '> [!NOTE]\n> | x | y |\n> | - | - |\n    indented\n',
+        opts,
+        'alert table + indented (alerts=${opts.alerts})',
+        expectedBlockTypes: <Type>[
+          opts.alerts ? AlertNode : BlockQuoteNode,
+          ParagraphNode,
+        ],
+      );
+      _expectOneChunkAndLineByLine(
+        '100.  | x | y |\n      | - | - |\n    indented\n',
+        opts,
+        'ordered list table + indented',
+        expectedBlockTypes: <Type>[ListNode, ParagraphNode],
+      );
+      _expectOneChunkAndLineByLine(
+        '| x | y |\n| - | - |\n>     indented\n',
+        opts,
+        'table + blockquote 5-space indented',
+        expectedBlockTypes: <Type>[TableNode, BlockQuoteNode],
+      );
+      _expectOneChunkAndLineByLine(
+        '| x | y |\n| - | - |\n-     indented\n',
+        opts,
+        'table + bullet 5-space indented',
+        expectedBlockTypes: <Type>[TableNode, ListNode],
+      );
+
+      final StreamingMarkdownController cGroup = StreamingMarkdownController(
+        options: opts,
+      );
+      cGroup.append('> | x | y |\n> | - | - |\n    indented\n');
+      expect(cGroup.settledBlockCount, 0);
+      cGroup.append('\nNext\n');
+      expect(cGroup.settledBlockCount, 2);
+      _expectEqualsFull(
+        cGroup.finish(),
+        eng.parse(cGroup.buffer),
+        'quote table + indented atomic settle',
+      );
+
+      final StreamingMarkdownController cRep = StreamingMarkdownController(
+        options: opts,
+      );
+      cRep.append('> | x | y |\n> | - | - |\n    indented\n# H\n');
+      expect(cRep.settledBlockCount, 2);
+      cRep.replaceText('> | x | y |\n> | - | - |\n> | 1 | 2 |\n');
+      expect(cRep.currentDocument.blocks.single, isA<BlockQuoteNode>());
+      _expectEqualsFull(
+        cRep.finish(),
+        eng.parse(cRep.buffer),
+        'quote table + indented replaceText rollback',
+      );
+    }
+
+    const MarkdownOptions rowCapOpts = MarkdownOptions(
+      budgets: MarkdownBudgets(maxTableRows: 1),
+    );
+    const MarkdownEngine rowCapEng = MarkdownEngine(defaultOptions: rowCapOpts);
+    const String rowCapSrc = '| x | y |\n| - | - |\n| 1 | 2 |\n    indented\n';
+    _expectOneChunkAndLineByLine(
+      rowCapSrc,
+      rowCapOpts,
+      'maxTableRows=1 + indented',
+      expectedBlockTypes: <Type>[TableNode, ParagraphNode],
+    );
+    final StreamingMarkdownController cCap = StreamingMarkdownController(
+      options: rowCapOpts,
+    );
+    cCap.append(rowCapSrc);
+    expect(cCap.settledBlockCount, 0);
+    cCap.append('\nNext\n');
+    expect(cCap.settledBlockCount, 2);
+    _expectEqualsFull(
+      cCap.finish(),
+      rowCapEng.parse(cCap.buffer),
+      'maxTableRows=1 atomic settle',
+    );
+  });
+
+  test('cliff2-fast-list-after-simultaneous-freeze-and-unterminated-item', () {
+    const MarkdownOptions opts = MarkdownOptions();
+    final StreamingMarkdownController c = StreamingMarkdownController(
+      options: opts,
+    );
+    c.append('- a\n- b\n- hello');
+    expect(debugFrozenListItemCount(c), 1);
+    debugResetStreamingCounters();
+    c.append(' world');
+    expect(debugStreamingTailParses, 0);
+    final MarkdownDocument full = _defaultEngine.parse(c.buffer);
+    expect(c.currentDocument.toHtml(), full.toHtml());
+    _expectEqualsFull(c.finish(), full, 'freeze + unterminated fastList');
+    _expectOneChunkAndLineByLine(
+      c.buffer,
+      opts,
+      'freeze + unterminated fastList chunks',
+      expectedBlockTypes: <Type>[ListNode],
+    );
+  });
+
+  test('cliff2-fast-list-token-budget-accounts-for-frozen-items', () {
+    const MarkdownOptions opts = MarkdownOptions(
+      budgets: MarkdownBudgets(maxTokens: 4096),
+    );
+    const MarkdownEngine eng = MarkdownEngine(defaultOptions: opts);
+
+    // 4,092 plain-text items consume 4,092 tokens (1 token each); the 4,093rd
+    // item resolves 'item ' + '*b*' in 4 tokens (reaching 4,096) and leaves
+    // ' *c*' literal, whereas a mutant ignoring _openListTokensBefore runs
+    // _fastList from token 0 and turns '*c*' into <em>c</em>.
+    final StreamingMarkdownController c = StreamingMarkdownController(
+      options: opts,
+    );
+    c.append('- a\n' * 4092);
+    c.append('- item');
+    c.append(' *b* *c*');
+    final MarkdownDocument full = eng.parse(c.buffer);
+    expect(c.currentDocument.toHtml(), full.toHtml());
+    expect(
+      c.currentDocument.toHtml().contains('<li>item <em>b</em> *c*</li>'),
+      isTrue,
+    );
+    _expectEqualsFull(c.finish(), full, 'maxTokens=4096 exact boundary');
+
+    final StreamingMarkdownController cEm = StreamingMarkdownController(
+      options: opts,
+    );
+    cEm.append('- *a*\n' * 2047);
+    cEm.append('- item');
+    cEm.append(' *b* *c*');
+    final MarkdownDocument fullEm = eng.parse(cEm.buffer);
+    expect(cEm.currentDocument.toHtml(), fullEm.toHtml());
+    expect(
+      cEm.currentDocument.toHtml().contains('<li>item *b* *c*</li>'),
+      isTrue,
+    );
+    _expectEqualsFull(cEm.finish(), fullEm, 'maxTokens=4096 already past cap');
+  });
+
+  test(
+    'cliff1-replaceText-unclosed-toml-reopenable-to-zero-no-spurious-restart',
+    () {
+      const MarkdownOptions opts = MarkdownOptions();
+      final StreamingMarkdownController c = StreamingMarkdownController(
+        options: opts,
+      );
+      c.append('+++\nk = 1\n# H\n');
+      expect(c.settledBlockCount, 1);
+      debugResetStreamingCounters();
+      c.replaceText('+++\nk = 1\nmore = 2\n');
+      expect(debugStreamingRestarts, 0);
+      final MarkdownDocument full = _defaultEngine.parse(c.buffer);
+      expect(c.currentDocument.toHtml(), full.toHtml());
+      _expectEqualsFull(c.finish(), full, 'toml reopenable to offset 0');
+      _expectOneChunkAndLineByLine(
+        '+++\nk = 1\nmore = 2\n',
+        opts,
+        'toml unclosed paragraph',
+        expectedBlockTypes: <Type>[ParagraphNode],
+      );
+    },
+  );
 }

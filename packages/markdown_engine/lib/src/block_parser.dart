@@ -76,6 +76,32 @@ final class Phase1Result {
   final int boundaryRecordCount;
 }
 
+/// Streaming-only metadata for the [RawList] ending `Phase1Result.blocks` when
+/// that list is the parser's trailing root child (`rootChildren.last`) and
+/// holds at least two items.
+final class TrailingListMeta {
+  TrailingListMeta({
+    required this.list,
+    required this.firstLooseIndex,
+    required this.itemBlocksAfter,
+  });
+
+  /// The exact [RawList] at `Phase1Result.blocks.last`.
+  final RawList list;
+
+  /// Smallest item index in [list] that has internal blank lines or a blank
+  /// line before the next item, or `-1` when [list] is tight.
+  final int firstLooseIndex;
+
+  /// Cumulative document blocks opened after each item `0 .. list.items.length - 1`.
+  final Int32List itemBlocksAfter;
+
+  /// Cumulative inline tokens and expanded bytes (`2 * j`, `2 * j + 1`) after
+  /// each item of [list], attached by
+  /// `ReusableBlockInlineResolver.parseStreaming`.
+  Int32List? itemInlineAfter;
+}
+
 /// Outcome of [parseBlocksWithConvergence], pairing the Phase 1 result of the
 /// reparsed slice with convergence coordinates when an idle boundary aligned
 /// with a recorded resumable boundary of the previous document.
@@ -684,28 +710,22 @@ final class ReusableNormalizedBlockParser {
   /// top-level slots that block used (see [parse]).
   Int32List? get lastBlockUse => _engine?.blockUse;
 
-  /// With `reportBlockUse`, the smallest item index in the trailing top-level
-  /// [RawList] that has internal blank lines or a blank line before the next
-  /// item, or `-1` when that list is tight (or the result does not end with a
-  /// root-level list).
-  int get trailingListFirstLooseIndex =>
-      _engine?.trailingListFirstLooseIndex ?? -1;
+  /// With `reportBlockUse`, metadata for the [RawList] ending the last parse's
+  /// `blocks` when that list is the parser's trailing root child and holds at
+  /// least two items; `null` otherwise.
+  TrailingListMeta? get trailingListMeta => _engine?._trailingListMeta;
 
-  /// With `reportBlockUse`, cumulative document blocks opened after each item
-  /// of the trailing top-level [RawList], when that list has at least two
-  /// items.
-  Int32List? get trailingListItemBlocksAfter =>
-      _engine?.trailingListItemBlocksAfter;
-
-  /// With `reportBlockUse`, whether [cutOffset] falls strictly inside a failed
-  /// multi-line math opener lookahead interval `(mathStart, abortEnd)`.
-  bool hasMathHazardAt(int cutOffset) =>
-      _engine?.hasMathHazardAt(cutOffset) ?? false;
+  /// With `reportBlockUse`, whether [cutOffset] lies inside a recorded
+  /// streaming cut-hazard interval (either a failed multi-line math opener
+  /// lookahead `(mathStart, abortEnd)` or a context-dependent block start at
+  /// [cutOffset] whose outcome differs from a fresh root).
+  bool hasCutHazardAt(int cutOffset) =>
+      _engine?.hasCutHazardAt(cutOffset) ?? false;
 
   /// With `reportBlockUse`, whether the last parse recorded an unbounded failed
   /// multi-line math opener lookahead starting strictly before [offset].
-  bool hasUnboundedMathHazardBefore(int offset) =>
-      _engine?.hasUnboundedMathHazardBefore(offset) ?? false;
+  bool hasUnboundedCutHazardBefore(int offset) =>
+      _engine?.hasUnboundedCutHazardBefore(offset) ?? false;
 
   /// Parses already-normalized [normalizedSource] reusing scratch buffers.
   ///
@@ -729,7 +749,10 @@ final class ReusableNormalizedBlockParser {
   /// top-level slots it used (1 for frontmatter and for a block no
   /// post-pass merged, the sum of the merged blocks for a closed
   /// `<details>`, `<figure>` or aligned container or a definition list
-  /// that joined blocks).
+  /// that joined blocks). It also records streaming cut hazards
+  /// ([hasCutHazardAt], [hasUnboundedCutHazardBefore]) and populates
+  /// [trailingListMeta] when the result ends in the parser's trailing root
+  /// [RawList] of at least two items (clearing it to `null` otherwise).
   Phase1Result parse(
     String normalizedSource, {
     int baseOffset = 0,
@@ -795,9 +818,9 @@ final class ReusableNormalizedBlockParser {
     engine._blockCountStart = engine._blockCount;
     engine.topSlotsBefore = topSlotsBefore;
     engine.reportBlockUse = reportBlockUse;
+    engine._trailingListMeta = null;
     if (reportBlockUse) {
-      engine._mathHazardCount = 0;
-      engine.trailingListFirstLooseIndex = -1;
+      engine._cutHazardCount = 0;
     }
     if (streamRecording) {
       engine.topCloseLog ??= Int32List(128);
@@ -1733,18 +1756,18 @@ final class _BlockEngine {
   Int32List? _defListUse;
   int _defListUseCount = 0;
 
-  /// Disjoint sorted open intervals `(mathStart, abortEnd)` of failed
-  /// multi-line math opener lookaheads, filled when [reportBlockUse].
-  Int32List? _mathHazards;
-  int _mathHazardCount = 0;
+  /// Disjoint sorted open intervals `(start, end)` (`end >= start + 2`) of
+  /// streaming cut hazards — failed multi-line math opener lookaheads
+  /// `(mathStart, abortEnd)` and context-dependent block starts `(h - 1, h + 1)`
+  /// — filled when [reportBlockUse].
+  Int32List? _cutHazards;
+  int _cutHazardCount = 0;
 
-  /// Smallest loose item index in a trailing top-level [_ListOpenBlock], or
-  /// `-1` when tight, filled when [reportBlockUse].
-  int trailingListFirstLooseIndex = -1;
-
-  /// Cumulative blocks opened after each item of a trailing top-level
-  /// [_ListOpenBlock] with `>= 2` items, filled when [reportBlockUse].
-  Int32List? trailingListItemBlocksAfter;
+  /// Metadata for the exact [RawList] ending `Phase1Result.blocks` when that
+  /// list is `_root.children.last` with at least two items, or `null` when
+  /// [reportBlockUse] is off or the parse does not end in such a list.
+  TrailingListMeta? _trailingListMeta;
+  Int32List? _trailingListBlocksScratch;
 
   /// Top-level blocks opened so far.
   int get rootChildCount => _root.children.length;
@@ -2480,7 +2503,7 @@ final class _BlockEngine {
     final List<RawBlock> transformed = _postProcessBlocks(topBlocks);
     if (entryRoots != null) {
       _fillBlockUse(topBlocks, entryRoots, transformed);
-      _fillTrailingListMeta(rootChildren, transformed);
+      _trailingListMeta = _buildTrailingListMeta(rootChildren, transformed);
     }
     ResumableBoundaryTable? resumableBoundaries;
     Int32List? boundaryRecords;
@@ -2644,18 +2667,63 @@ final class _BlockEngine {
     _defListUseCount = n + 1;
   }
 
-  /// Records overlapping-coalesced failed multi-line math lookahead intervals
-  /// `(mathStart, abortEnd)` for streaming settle-cut hazard queries.
+  /// Records an open cut-hazard interval `(start, end)` (`end >= start + 2`),
+  /// coalescing strictly overlapping intervals (`s_2 < e_1`) while keeping
+  /// adjacent intervals (`s_2 == e_1`) separate so integer membership
+  /// `cutOffset > s && cutOffset < e` equals the exact union of recorded
+  /// hazards.
   @pragma('vm:never-inline')
-  void _recordMathHazard(int mathStart, int abortEnd) {
-    Int32List buf = _mathHazards ??= Int32List(32);
-    final int n = _mathHazardCount;
+  void _recordCutHazardInterval(int start, int end) {
+    Int32List buf = _cutHazards ??= Int32List(32);
+    final int n = _cutHazardCount;
     if (n > 0) {
-      final int prevEndIdx = 2 * (n - 1) + 1;
-      final int prevEnd = buf[prevEndIdx];
-      if (mathStart < prevEnd) {
-        if (abortEnd > prevEnd) {
-          buf[prevEndIdx] = abortEnd;
+      final int prevStart = buf[2 * (n - 1)];
+      final int prevEnd = buf[2 * (n - 1) + 1];
+      if (start >= prevStart) {
+        if (start < prevEnd) {
+          if (end > prevEnd) {
+            buf[2 * (n - 1) + 1] = end;
+          }
+          return;
+        }
+      } else {
+        int ins = n;
+        while (ins > 0 && start < buf[2 * (ins - 1)]) {
+          ins--;
+        }
+        if (ins > 0 && start < buf[2 * (ins - 1) + 1]) {
+          ins--;
+          start = buf[2 * ins];
+          if (buf[2 * ins + 1] > end) {
+            end = buf[2 * ins + 1];
+          }
+        }
+        int mergeEnd = ins;
+        while (mergeEnd < n && buf[2 * mergeEnd] < end) {
+          if (buf[2 * mergeEnd + 1] > end) {
+            end = buf[2 * mergeEnd + 1];
+          }
+          mergeEnd++;
+        }
+        if (mergeEnd == ins) {
+          if (2 * n + 1 >= buf.length) {
+            final Int32List grown = Int32List(buf.length * 2);
+            grown.setRange(0, 2 * n, buf);
+            buf = _cutHazards = grown;
+          }
+          buf.setRange(2 * (ins + 1), 2 * (n + 1), buf, 2 * ins);
+          buf[2 * ins] = start;
+          buf[2 * ins + 1] = end;
+          _cutHazardCount = n + 1;
+        } else {
+          buf[2 * ins] = start;
+          buf[2 * ins + 1] = end;
+          final int removed = mergeEnd - (ins + 1);
+          if (removed > 0) {
+            final int nextCount = n - removed;
+            buf.setRange(2 * (ins + 1), 2 * nextCount, buf, 2 * mergeEnd);
+            _cutHazardCount = nextCount;
+          }
         }
         return;
       }
@@ -2663,21 +2731,28 @@ final class _BlockEngine {
     if (2 * n + 1 >= buf.length) {
       final Int32List grown = Int32List(buf.length * 2);
       grown.setRange(0, 2 * n, buf);
-      buf = _mathHazards = grown;
+      buf = _cutHazards = grown;
     }
-    buf[2 * n] = mathStart;
-    buf[2 * n + 1] = abortEnd;
-    _mathHazardCount = n + 1;
+    buf[2 * n] = start;
+    buf[2 * n + 1] = end;
+    _cutHazardCount = n + 1;
   }
 
-  /// Whether [cutOffset] lies strictly inside any recorded math hazard interval
-  /// `(mathStart, abortEnd)`.
-  bool hasMathHazardAt(int cutOffset) {
-    final int n = _mathHazardCount;
+  /// Records a point cut hazard at [cutOffset] as the open integer interval
+  /// `(cutOffset - 1, cutOffset + 1)`.
+  @pragma('vm:never-inline')
+  void _recordCutHazardAt(int cutOffset) {
+    _recordCutHazardInterval(cutOffset - 1, cutOffset + 1);
+  }
+
+  /// Whether [cutOffset] lies strictly inside any recorded cut-hazard interval
+  /// `(start, end)`.
+  bool hasCutHazardAt(int cutOffset) {
+    final int n = _cutHazardCount;
     if (n == 0) {
       return false;
     }
-    final Int32List buf = _mathHazards!;
+    final Int32List buf = _cutHazards!;
     int lo = 0;
     int hi = n - 1;
     while (lo <= hi) {
@@ -2695,22 +2770,22 @@ final class _BlockEngine {
     return false;
   }
 
-  /// Whether an unbounded (`abortEnd == 0x7FFFFFFF`) math hazard started
+  /// Whether an unbounded (`abortEnd == 0x7FFFFFFF`) cut hazard started
   /// strictly before [offset].
-  bool hasUnboundedMathHazardBefore(int offset) {
-    final int n = _mathHazardCount;
+  bool hasUnboundedCutHazardBefore(int offset) {
+    final int n = _cutHazardCount;
     if (n == 0) {
       return false;
     }
-    final Int32List buf = _mathHazards!;
+    final Int32List buf = _cutHazards!;
     final int last = 2 * (n - 1);
     return buf[last + 1] == 0x7FFFFFFF && offset > buf[last];
   }
 
-  /// Fills [trailingListFirstLooseIndex] and [trailingListItemBlocksAfter] when
-  /// [transformed] ends with the last root child as a [RawList].
+  /// Builds [TrailingListMeta] when [transformed] ends with [rootChildren]'s
+  /// last child as a [RawList] of at least two items, or returns `null`.
   @pragma('vm:never-inline')
-  void _fillTrailingListMeta(
+  TrailingListMeta? _buildTrailingListMeta(
     List<_OpenBlock> rootChildren,
     List<RawBlock> transformed,
   ) {
@@ -2719,16 +2794,17 @@ final class _BlockEngine {
         rootChildren.isEmpty ||
         rootChildren.last is! _ListOpenBlock ||
         transformed.last.blockId != rootChildren.last.blockId) {
-      trailingListFirstLooseIndex = -1;
-      return;
+      return null;
     }
+    final RawList rawList = transformed.last as RawList;
     final _ListOpenBlock lastList = rootChildren.last as _ListOpenBlock;
     final List<_ListItemOpenBlock> items = lastList.items;
     final int m = items.length;
-    if (lastList.tight) {
-      trailingListFirstLooseIndex = -1;
-    } else {
-      int looseAt = -1;
+    if (m < 2 || rawList.items.length != m) {
+      return null;
+    }
+    int looseAt = -1;
+    if (!lastList.tight) {
       for (int i = 0; i < m; i++) {
         final _ListItemOpenBlock item = items[i];
         if (item.hasBlankBetweenChildren) {
@@ -2747,25 +2823,27 @@ final class _BlockEngine {
           }
         }
       }
-      trailingListFirstLooseIndex = looseAt;
     }
-    if (m >= 2) {
-      Int32List? blocksAfter = trailingListItemBlocksAfter;
-      if (blocksAfter == null || blocksAfter.length < m) {
-        blocksAfter = trailingListItemBlocksAfter = Int32List(m + 16);
-      }
-      int sumOpened = 0;
-      for (int i = 0; i < m; i++) {
-        final int itemOpened = _countOpenedBlocksIn(items[i]);
-        sumOpened += itemOpened;
-        blocksAfter[i] = sumOpened;
-      }
-      final int basePlusShell = _blockCount - sumOpened;
-      for (int i = 0; i < m; i++) {
-        blocksAfter[i] += basePlusShell;
-      }
-      assert(blocksAfter[m - 1] == _blockCount);
+    Int32List? blocksAfter = _trailingListBlocksScratch;
+    if (blocksAfter == null || blocksAfter.length < m) {
+      blocksAfter = _trailingListBlocksScratch = Int32List(m + 16);
     }
+    int sumOpened = 0;
+    for (int i = 0; i < m; i++) {
+      final int itemOpened = _countOpenedBlocksIn(items[i]);
+      sumOpened += itemOpened;
+      blocksAfter[i] = sumOpened;
+    }
+    final int basePlusShell = _blockCount - sumOpened;
+    for (int i = 0; i < m; i++) {
+      blocksAfter[i] += basePlusShell;
+    }
+    assert(blocksAfter[m - 1] == _blockCount);
+    return TrailingListMeta(
+      list: rawList,
+      firstLooseIndex: looseAt,
+      itemBlocksAfter: Int32List.sublistView(blocksAfter, 0, m),
+    );
   }
 
   static int _countOpenedBlocksIn(_OpenBlock node) {
@@ -3139,16 +3217,23 @@ final class _BlockEngine {
 
       // 11. Indented Code Block (`indent >= 4`).
       final bool tipIsParagraph = !closedUnmatched && oldTipWasParagraph;
-      if (cursor.indent >= 4 &&
-          !cursor.blank &&
-          !tipIsParagraph &&
-          !oldTipWasTable) {
-        _openIndentedCode(
-          cursor,
-          lastMatched: lastMatched,
-          closedUnmatched: closedUnmatched,
-        );
-        return;
+      if (cursor.indent >= 4 && !cursor.blank && !tipIsParagraph) {
+        if (!oldTipWasTable) {
+          _openIndentedCode(
+            cursor,
+            lastMatched: lastMatched,
+            closedUnmatched: closedUnmatched,
+          );
+          return;
+        }
+        // A preceding table tip suppressed indented code at this line; record
+        // a cut hazard whenever the line does not simply join that table.
+        if (reportBlockUse &&
+            !(allMatched &&
+                !closedUnmatched &&
+                oldTip.tableRows.length < budgets.maxTableRows)) {
+          _recordCutHazardAt(cursor.spanStartOffset);
+        }
       }
 
       keepCheckingStarters = false;
@@ -3865,11 +3950,26 @@ final class _BlockEngine {
         para.lineCount--;
       }
       _popLeaf();
+      final int headerLineStart = lineRanges[headerSrcLineIndex * 2];
+      final int headerStartOffset = baseOffset + headerLineStart;
+      final int headerStartLine = _lineNumber(headerSrcLineIndex);
+      if (reportBlockUse &&
+          _stack.length == 1 &&
+          _splitHeaderDiffersFromFreshRoot(
+            headerSrcLineIndex,
+            headerLineStart,
+            lineRanges[headerSrcLineIndex * 2 + 1],
+            headerStartOffset,
+            headerStartLine,
+            headerLine,
+          )) {
+        _recordCutHazardAt(headerStartOffset);
+      }
       final _ParagraphOpenBlock table =
           _ParagraphOpenBlock(
               blockId: _nextId(),
-              startOffset: baseOffset + lineRanges[headerSrcLineIndex * 2],
-              startLine: _lineNumber(headerSrcLineIndex),
+              startOffset: headerStartOffset,
+              startLine: headerStartLine,
             )
             ..isTable = true
             ..tableAlignments = alignments
@@ -3882,6 +3982,77 @@ final class _BlockEngine {
       _addChild(table, delimiterCursor);
       return true;
     }
+  }
+
+  /// Whether a paragraph continuation line split off as a top-level table
+  /// header would open a different block (indented code, Type 7 HTML, a list,
+  /// or a link reference definition) if reparsed from a fresh document root.
+  @pragma('vm:never-inline')
+  bool _splitHeaderDiffersFromFreshRoot(
+    int lineIdx,
+    int lineStart,
+    int lineEnd,
+    int spanStartOffset,
+    int lineNum,
+    String headerLine,
+  ) {
+    final _LineCursor look = _lookaheadCursor ??= _LineCursor(source);
+    look.reset(
+      lineIndex: lineIdx,
+      lineStart: lineStart,
+      lineEnd: lineEnd,
+      spanStartOffset: spanStartOffset,
+      spanEndOffset: lineEnd < source.length
+          ? spanStartOffset + (lineEnd - lineStart) + 1
+          : spanStartOffset + (lineEnd - lineStart),
+      lineNumber: lineNum,
+    );
+    look.findNextNonSpace();
+    if (look.indent >= 4) {
+      return true;
+    }
+    final int firstCu = look.peekCodeUnitAtNonSpace();
+    if (firstCu < 0) {
+      return false;
+    }
+    if (firstCu == 0x3C &&
+        _matchHtmlBlockStart(
+              source,
+              look.firstNonSpaceIndex,
+              lineEnd,
+              allowType7: true,
+            ) !=
+            null) {
+      return true;
+    }
+    if (0 < budgets.maxNestingDepth &&
+        (firstCu == 0x2D ||
+            firstCu == 0x2B ||
+            firstCu == 0x2A ||
+            isAsciiDigit(firstCu)) &&
+        _matchListMarker(
+          look,
+          interruptingParagraph: false,
+          skipThematicCheck: true,
+        )) {
+      return true;
+    }
+    if (firstCu == 0x5B || firstCu >= 0x80) {
+      final String trimmed = firstCu == 0x5B
+          ? headerLine
+          : headerLine.trimLeft();
+      if (trimmed.isNotEmpty &&
+          trimmed.codeUnitAt(0) == 0x5B &&
+          _parseLeadingLinkDef(
+                trimmed,
+                baseOffset: spanStartOffset,
+                baseLine: lineNum,
+              ) !=
+              null) {
+        return true;
+      }
+    }
+    return false;
   }
 
   void _addChild(_OpenBlock child, _LineCursor cursor) {
@@ -5932,7 +6103,7 @@ final class _BlockEngine {
         final int abortEnd = atEnd
             ? 0x7FFFFFFF
             : baseOff + activeRanges[endIdx] + 1;
-        _recordMathHazard(mathStart, abortEnd);
+        _recordCutHazardInterval(mathStart, abortEnd);
       }
     }
 

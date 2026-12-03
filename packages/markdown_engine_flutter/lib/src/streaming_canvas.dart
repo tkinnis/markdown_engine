@@ -110,12 +110,19 @@ int debugCanvasSupportItemChecks = 0;
 @visibleForTesting
 int debugCanvasPaintedListItems = 0;
 
+/// [ListItemNode] pairs compared in `_sameCanvasBlock` since the last
+/// [debugResetStreamingCanvasCounters]. Counted only while asserts are
+/// enabled. Package-internal.
+@visibleForTesting
+int debugCanvasSameListItemChecks = 0;
+
 /// Resets all streaming canvas debug counters to `0`. Package-internal.
 @visibleForTesting
 void debugResetStreamingCanvasCounters() {
   debugCanvasListItemLayouts = 0;
   debugCanvasSupportItemChecks = 0;
   debugCanvasPaintedListItems = 0;
+  debugCanvasSameListItemChecks = 0;
 }
 
 /// Returns the length of the leading prefix of [prev] and [next] whose
@@ -2202,6 +2209,10 @@ bool _sameCanvasBlock(MarkdownBlockNode a, MarkdownBlockNode b) {
       }
       final int start = sharedListItemPrefix(a.items, other.items);
       for (int i = start; i < a.items.length; i++) {
+        assert(() {
+          debugCanvasSameListItemChecks++;
+          return true;
+        }());
         if (!_sameCanvasBlock(a.items[i], other.items[i])) {
           return false;
         }

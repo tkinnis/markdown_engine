@@ -230,4 +230,95 @@ void main() {
     expect(stream.settledPrefixBlockCount, 51);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('streaming_hybrid_canvas_tail_list_skips_settled_item_rechecks', (
+    WidgetTester tester,
+  ) async {
+    await tester.runAsync(MarkdownBuiltInRenderers.warmUp);
+    addTearDown(() async {
+      MarkdownBuiltInRenderers.clearCaches();
+      await MarkdownBuiltInRenderers.dispose();
+    });
+
+    tester.view.physicalSize = const Size(800.0, 8000.0);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final StreamingMarkdownController stream = StreamingMarkdownController();
+    addTearDown(stream.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 600.0,
+            height: 8000.0,
+            child: MarkdownView.streaming(controller: stream),
+          ),
+        ),
+      ),
+    );
+
+    stream.append('```mermaid\ngraph TD; A-->B;\n```\n');
+    await tester.pump();
+
+    const int frames = 100;
+    const int itemsPerFrame = 20;
+    for (int f = 0; f < frames; f++) {
+      final StringBuffer chunk = StringBuffer();
+      for (int k = 0; k < itemsPerFrame; k++) {
+        chunk.write('- item ${f * itemsPerFrame + k}\n');
+      }
+      stream.append(chunk.toString());
+      await tester.pump();
+      expect(find.byType(SliverMarkdownDocument), findsOneWidget);
+      expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
+    }
+
+    expect(stream.settledPrefixBlockCount, 1);
+    expect(
+      (stream.currentDocument.blocks[1] as ListNode).items.length,
+      frames * itemsPerFrame,
+    );
+    expect(debugCanvasSupportItemChecks, lessThanOrEqualTo(2150));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'streaming_canvas_crlf_split_on_long_list_skips_prefix_item_comparisons',
+    (WidgetTester tester) async {
+      final StreamingMarkdownController stream = StreamingMarkdownController();
+      addTearDown(stream.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 600.0,
+              height: 600.0,
+              child: MarkdownView.streaming(controller: stream),
+            ),
+          ),
+        ),
+      );
+
+      stream.append('${'- item\n' * 2000}- tail\r');
+      await tester.pump();
+      expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
+      final ListNode beforeLf =
+          stream.currentDocument.blocks.single as ListNode;
+      expect(beforeLf.items.length, 2001);
+
+      debugResetStreamingCanvasCounters();
+      stream.append('\n');
+      await tester.pump();
+
+      final ListNode afterLf = stream.currentDocument.blocks.single as ListNode;
+      expect(identical(beforeLf, afterLf), isFalse);
+      expect(beforeLf.span.length, afterLf.span.length);
+      expect(debugCanvasListItemLayouts, 0);
+      expect(debugCanvasSameListItemChecks, 1);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

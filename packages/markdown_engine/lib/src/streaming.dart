@@ -2258,6 +2258,7 @@ final class StreamingMarkdownController {
     final (Phase2Result phase2, Int32List after) = resolver.parseStreaming(
       phase1,
       _tbAfter,
+      trailingListMeta: bp.trailingListMeta,
       seedHeadingTexts:
           slugs && phase1.hasHeading && _settledHeadingTexts.isNotEmpty
           ? _settledHeadingTexts
@@ -2656,7 +2657,9 @@ final class StreamingMarkdownController {
     required Phase2Result phase2,
     required int stop,
   }) {
-    if (_activeBlocks.length != 1 ||
+    final TrailingListMeta? meta = _blockParser.trailingListMeta;
+    if (meta == null ||
+        _activeBlocks.length != 1 ||
         _activeBlocks[0] is! ListNode ||
         stop >= 0 ||
         phase1.budgetExceeded) {
@@ -2665,7 +2668,12 @@ final class StreamingMarkdownController {
     final ListNode tailList = _activeBlocks[0] as ListNode;
     final List<ListItemNode> rawTail = rawListItems(tailList);
     final int m = rawTail.length;
-    if (m < 2) {
+    final Int32List? itemInlineAfter = meta.itemInlineAfter;
+    if (m < 2 ||
+        meta.list.blockId != tailList.blockId ||
+        meta.itemBlocksAfter.length != m ||
+        itemInlineAfter == null ||
+        itemInlineAfter.length != 2 * m) {
       return 0;
     }
     int k = 0;
@@ -2706,14 +2714,13 @@ final class StreamingMarkdownController {
         collectSettledHeadingTexts(item, opts, _settledHeadingTexts);
       }
     }
-    final int looseAt = _blockParser.trailingListFirstLooseIndex;
+    final int looseAt = meta.firstLooseIndex;
     if (looseAt >= 0 && looseAt < k) {
       _openListPrefixTight = false;
     }
-    _openListBlocksBefore = _blockParser.trailingListItemBlocksAfter![k - 1];
-    final Int32List itemAfter = _blockInlineResolver.trailingListItemAfter;
-    _openListTokensBefore = itemAfter[2 * (k - 1)];
-    _openListBytesBefore = itemAfter[2 * (k - 1) + 1];
+    _openListBlocksBefore = meta.itemBlocksAfter[k - 1];
+    _openListTokensBefore = itemInlineAfter[2 * (k - 1)];
+    _openListBytesBefore = itemInlineAfter[2 * (k - 1) + 1];
     _openListTailOffset = rawTail[k].span.startOffset;
     _openListTailLine = rawTail[k].span.startLine;
     _tail = tailSlice.substring(_openListTailOffset - parseStartOff);
@@ -2770,7 +2777,7 @@ final class StreamingMarkdownController {
           _mustDeferBoundary(candidate, opts)) {
         break;
       }
-      if (bp.hasUnboundedMathHazardBefore(candidate.span.endOffset)) {
+      if (bp.hasUnboundedCutHazardBefore(candidate.span.endOffset)) {
         break;
       }
 
@@ -2813,7 +2820,7 @@ final class StreamingMarkdownController {
                 (nextBlock is ListNode ||
                     _lineCanStillBecomeListItem(tailSlice, h)))) {
           cutOffset = parseStartOff + h;
-          if (!bp.hasMathHazardAt(cutOffset)) {
+          if (!bp.hasCutHazardAt(cutOffset)) {
             valid = true;
             cutLine = candidate.span.endLine + 1 + blankLines;
             cutAfterBlank = true;
@@ -2857,7 +2864,7 @@ final class StreamingMarkdownController {
         }
         if (canSettleCutB) {
           cutOffset = parseStartOff + localEnd;
-          if (!bp.hasMathHazardAt(cutOffset)) {
+          if (!bp.hasCutHazardAt(cutOffset)) {
             valid = true;
             cutLine = candidate.span.endLine + 1;
             cutAfterBlank = candidate is FrontmatterNode;
