@@ -2848,17 +2848,9 @@ final class StreamingMarkdownController {
           if (openEndedNonHtml) {
             final int firstNl = tailSlice.indexOf('\n', h);
             if (firstNl >= 0) {
-              if (nextBlock is TableNode) {
-                canSettleCutB = tailSlice.indexOf('\n', firstNl + 1) >= 0;
-              } else if (nextBlock is MathBlockNode) {
-                final int nextEnd = nextBlock.span.endOffset - parseStartOff;
-                canSettleCutB =
-                    nextEnd > h &&
-                    nextEnd <= tailLen &&
-                    tailSlice.codeUnitAt(nextEnd - 1) == 0x0A;
-              } else {
-                canSettleCutB = true;
-              }
+              canSettleCutB =
+                  nextBlock is! TableNode ||
+                  tailSlice.indexOf('\n', firstNl + 1) >= 0;
             }
           }
         }

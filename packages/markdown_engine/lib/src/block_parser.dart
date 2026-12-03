@@ -1791,22 +1791,37 @@ final class _IntervalSet {
 /// Streaming boundary-hazard store owned by `_BlockEngine` answering whether a
 /// candidate offset is a final streaming boundary.
 ///
-/// `_BlockEngine` populates this store under `reportBlockUse` from four parser
+/// `_BlockEngine` populates this store under `reportBlockUse` from five parser
 /// events:
 ///
 /// 1. **Bounded failed multi-line math lookahead** (`(mathStart, abortEnd)`):
 ///    `_hasClosingMathLine` aborted on a `\n`-terminated blank line or
-///    container-exit line.
+///    container-exit line. Because the lookahead failed, no math block opened
+///    at `mathStart`; the open interval covers cuts strictly between the opener
+///    and its aborting line without rejecting `mathStart` itself.
 /// 2. **Unbounded failed multi-line math lookahead** (`(mathStart, 0x7FFFFFFF)`):
-///    `_hasClosingMathLine` reached the end of input or an unterminated line,
-///    so a later append can still supply a closing delimiter and open math at
-///    `mathStart`.
-/// 3. **Confirm-past-close multi-line math lookahead**
-///    (`(mathStart, confirmEnd)`): `_hasClosingMathLine` skipped a closing
-///    delimiter on or inside a code fence and confirmed on a later line past
-///    where `_tryCloseMathBlock` closes the block, so the block's existence
-///    depends on text up to `confirmEnd`.
-/// 4. **Context-dependent line start**
+///    `_hasClosingMathLine` reached the end of input or an unterminated line
+///    without finding a closer, so a later append can still supply a closing
+///    delimiter and open math at `mathStart`. Because no math block has opened
+///    at `mathStart`, the interval is open at `mathStart` (allowing a completed
+///    list item before a sibling item starting at `mathStart` to freeze) and
+///    rejects every offset strictly after `mathStart`.
+/// 3. **Unterminated confirmed multi-line math lookahead**
+///    (`(mathStart - 1, 0x7FFFFFFF)`): `_hasClosingMathLine` confirmed a
+///    multi-line math opener on an unterminated last line. Extending that
+///    unterminated line can turn the confirmation into a failure and merge the
+///    opener at `mathStart` back into the preceding block or container, so the
+///    hazard is unbounded and starts at `mathStart - 1` to reject the boundary
+///    at `mathStart` itself as well as every offset after it.
+/// 4. **Confirm-past-close multi-line math lookahead**
+///    (`(mathStart - 1, confirmEnd)`): `_hasClosingMathLine` skipped a closing
+///    delimiter on or inside a code fence and confirmed on a later
+///    `\n`-terminated line past where `_tryCloseMathBlock` closes the block.
+///    Because both the block boundary opened at `mathStart` and every block
+///    boundary before `confirmEnd` depend on text up to `confirmEnd`, the
+///    interval starts at `mathStart - 1` and ends at `confirmEnd`, rejecting
+///    `mathStart` itself and every offset in `(mathStart, confirmEnd)`.
+/// 5. **Context-dependent line start**
 ///    (`(lineStartOffset - 1, lineStartOffset + 1)`): the block or sibling list
 ///    item starting at `lineStartOffset` depended on preceding open state (a
 ///    paragraph-tail split table header whose line would open another block
@@ -1815,10 +1830,11 @@ final class _IntervalSet {
 ///
 /// The two boundary queries differ only on event (1):
 ///
-/// * [isFinalCutBoundary] rejects all four events (`_cutIntervals`), because a
+/// * [isFinalCutBoundary] rejects all five events (`_cutIntervals`), because a
 ///   settled top-level prefix retained across `replaceText` must never end
-///   strictly between a failed math opener and its aborting line.
-/// * [isFinalItemFreezeBoundary] rejects events (2), (3), and (4)
+///   strictly between a failed math opener and its aborting line or at/within
+///   any confirmed math hazard or context-dependent line start.
+/// * [isFinalItemFreezeBoundary] rejects events (2), (3), (4), and (5)
 ///   (`_freezeIntervals`), while treating event (1) as final: a math lookahead
 ///   whose abort was caused by a terminated blank line or by the container
 ///   ending at a terminated sibling item opener (such as `'- $$ 0\n- $$ 1\n'`)
@@ -1845,9 +1861,16 @@ final class _StreamingHazardStore {
     _freezeIntervals.add(mathStart, 0x7FFFFFFF);
   }
 
+  void recordUnterminatedConfirmedMathLookahead(int mathStart) {
+    final int start = mathStart - 1;
+    _cutIntervals.add(start, 0x7FFFFFFF);
+    _freezeIntervals.add(start, 0x7FFFFFFF);
+  }
+
   void recordConfirmPastCloseMathLookahead(int mathStart, int confirmEnd) {
-    _cutIntervals.add(mathStart, confirmEnd);
-    _freezeIntervals.add(mathStart, confirmEnd);
+    final int start = mathStart - 1;
+    _cutIntervals.add(start, confirmEnd);
+    _freezeIntervals.add(start, confirmEnd);
   }
 
   void recordContextLineHazard(int lineStartOffset) {
@@ -6337,20 +6360,28 @@ final class _BlockEngine {
             look.lineEnd,
             isBracket: isBracket,
           )) {
-        // `_hasClosingMathLine` treats fenced code blocks as opaque (skipping
-        // closing delimiters on a fence opener's info string or inside a fence
-        // body), whereas `_tryCloseMathBlock` closes an active `_MathOpenBlock`
-        // on the first line with `indent <= 3` ending in an unescaped closing
-        // delimiter without tracking fences. When the lookahead skips such a
-        // line and confirms on a later line, the block closes on the earlier
-        // line while its existence still depends on the confirming line; record
-        // `(mathStart, confirmEnd)` so no cut or item freeze lands inside it.
-        if (reportBlockUse && skippedCloseLine) {
-          final int mathStart = baseOff + lineRanges[2 * fromLineIndex];
-          _hazards!.recordConfirmPastCloseMathLookahead(
-            mathStart,
-            look.spanEndOffset,
-          );
+        // When the confirming line is unterminated (`le >= srcLen`), extending
+        // it can invalidate the confirmation and merge the opener at
+        // `mathStart` back into the preceding block or container, so record an
+        // unbounded hazard covering `mathStart` and everything after it.
+        // Otherwise, `_hasClosingMathLine` treats fenced code blocks as opaque
+        // (skipping closing delimiters on a fence opener's info string or
+        // inside a fence body) whereas `_tryCloseMathBlock` closes on the first
+        // line with `indent <= 3` ending in an unescaped closing delimiter;
+        // when the lookahead skips such a line and confirms on a later
+        // terminated line, both `mathStart` and every boundary before
+        // `look.spanEndOffset` depend on that confirming line.
+        if (reportBlockUse) {
+          if (le >= srcLen) {
+            _hazards!.recordUnterminatedConfirmedMathLookahead(
+              baseOff + lineRanges[2 * fromLineIndex],
+            );
+          } else if (skippedCloseLine) {
+            _hazards!.recordConfirmPastCloseMathLookahead(
+              baseOff + lineRanges[2 * fromLineIndex],
+              look.spanEndOffset,
+            );
+          }
         }
         return true;
       }

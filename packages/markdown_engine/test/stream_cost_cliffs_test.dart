@@ -2084,4 +2084,223 @@ void main() {
     expect(bp.isFinalCutBoundary(7), isFalse);
     expect(bp.isFinalItemFreezeBoundary(7), isTrue);
   });
+
+  test(
+    'cliff1-math-opener-start-unterminated-and-confirm-past-close-hazards',
+    () {
+      const MarkdownOptions defaultOpts = MarkdownOptions();
+      for (final MarkdownOptions opts in <MarkdownOptions>[
+        defaultOpts,
+        const MarkdownOptions.gfm(),
+        const MarkdownOptions.commonMark(),
+      ]) {
+        final MarkdownEngine eng = MarkdownEngine(defaultOptions: opts);
+
+        for (final _MathFenceCase entry in <_MathFenceCase>[
+          (
+            chunks: <String>['.\n\$\$9\n~~~\$\$\na\n~~~\n\$\$', '\u00A0'],
+            expected: <Type>[ParagraphNode, CodeBlockNode, ParagraphNode],
+          ),
+          (
+            chunks: <String>['.\n\$\$9\n~~~\$\$\na\n~~~\n\$\$', 'x'],
+            expected: <Type>[ParagraphNode, CodeBlockNode, ParagraphNode],
+          ),
+          (
+            chunks: <String>['.\n\$\$9\n~~~\$\$\na\n~~~\n\$\$', '\u00A0\n'],
+            expected: <Type>[ParagraphNode, CodeBlockNode, ParagraphNode],
+          ),
+          (
+            chunks: <String>['.\n\$\$9\n~~~\n\$\$\n~~~\n\$\$', 'x\n'],
+            expected: <Type>[ParagraphNode, CodeBlockNode, ParagraphNode],
+          ),
+          (
+            chunks: <String>['.\n\$\$9\n\$\$', 'x'],
+            expected: <Type>[ParagraphNode],
+          ),
+          (
+            chunks: <String>['.\n\$\$9\n\$\$', '\u00A0\n'],
+            expected: <Type>[ParagraphNode],
+          ),
+          (
+            chunks: <String>['.\n\$\$9\nb\n\$\$', '\u00A0\n'],
+            expected: <Type>[ParagraphNode],
+          ),
+          (
+            chunks: <String>['.\n\\[\nb\n\\]', '\u00A0\n'],
+            expected: <Type>[ParagraphNode],
+          ),
+          (
+            chunks: <String>['# H\n\$\$9\n~~~\$\$\na\n~~~\n\$\$', 'x\n'],
+            expected: <Type>[
+              HeadingNode,
+              ParagraphNode,
+              CodeBlockNode,
+              ParagraphNode,
+            ],
+          ),
+          (
+            chunks: <String>['.\n\$\$9\n\$\$\n', '\u00A0\n'],
+            expected: <Type>[ParagraphNode, MathBlockNode],
+          ),
+        ]) {
+          final String label = escapeForReport(entry.chunks.join());
+          _expectChunkedStreamParity(
+            entry.chunks,
+            opts,
+            'math-opener-start ($label, math=${opts.math})',
+            expectedBlockTypes: identical(opts, defaultOpts)
+                ? entry.expected
+                : null,
+          );
+        }
+
+        if (opts.math) {
+          for (final List<String> reverted in <List<String>>[
+            <String>['.\n\$\$9\n~~~\$\$\na\n~~~\n\$\$', '\u00A0'],
+            <String>['.\n\$\$9\n~~~\$\$\na\n~~~\n\$\$', 'x'],
+            <String>['.\n\$\$9\n~~~\$\$\na\n~~~\n\$\$', '\u00A0\n'],
+            <String>['.\n\$\$9\n~~~\n\$\$\n~~~\n\$\$', 'x\n'],
+          ]) {
+            final StreamingMarkdownController cHold =
+                StreamingMarkdownController(options: opts);
+            cHold.append(reverted[0]);
+            expect(
+              cHold.settledBlockCount,
+              0,
+              reason:
+                  'must hold opener cut on unterminated confirm: '
+                  '${escapeForReport(reverted[0])}',
+            );
+            cHold.append(reverted[1]);
+            final MarkdownDocument fin = cHold.finish();
+            expect(fin.toHtml(), startsWith('<p>.\n\$\$9</p>'));
+            _expectEqualsFull(fin, eng.parse(cHold.buffer), 'reverted hold');
+          }
+
+          // Terminated plain closer without a skipped fence close line settles
+          // the preceding paragraph immediately on chunk 0.
+          final StreamingMarkdownController cClosed =
+              StreamingMarkdownController(options: opts);
+          cClosed.append('.\n\$\$9\n\$\$\n');
+          expect(cClosed.settledBlockCount, 1);
+          _expectMidStreamPrefixMatchesFull(
+            cClosed,
+            eng.parse(cClosed.buffer),
+            opts,
+            'terminated plain closer chunk 0',
+          );
+          cClosed.append('\u00A0\n');
+          _expectMidStreamPrefixMatchesFull(
+            cClosed,
+            eng.parse(cClosed.buffer),
+            opts,
+            'terminated plain closer chunk 1',
+          );
+          _expectEqualsFull(
+            cClosed.finish(),
+            eng.parse(cClosed.buffer),
+            'terminated plain closer finish',
+          );
+
+          // Terminated confirm-past-close also covers the boundary at the
+          // opener's line start for both cuts and list item freezes.
+          final StreamingMarkdownController cTerm = StreamingMarkdownController(
+            options: opts,
+          );
+          cTerm.append('.\n\$\$9\n~~~\$\$\na\n~~~\n\$\$\n');
+          expect(cTerm.settledBlockCount, 0);
+          _expectMidStreamPrefixMatchesFull(
+            cTerm,
+            eng.parse(cTerm.buffer),
+            opts,
+            'terminated confirm-past-close chunk 0',
+          );
+          cTerm.replaceText('.\n\$\$9\n~~~\$\$\na\n~~~\n\$\$x\n');
+          final MarkdownDocument fullTermRep = eng.parse(cTerm.buffer);
+          _expectMidStreamPrefixMatchesFull(
+            cTerm,
+            fullTermRep,
+            opts,
+            'terminated confirm-past-close after replaceText',
+            fullFinal: fullTermRep,
+          );
+          _expectEqualsFull(
+            cTerm.finish(),
+            fullTermRep,
+            'terminated confirm-past-close finish',
+          );
+
+          final StreamingMarkdownController cListTerm =
+              StreamingMarkdownController(options: opts);
+          cListTerm.append('- a\n- \$\$9\n  ~~~\$\$\n  a\n  ~~~\n  \$\$\n');
+          expect(debugFrozenListItemCount(cListTerm), 0);
+          _expectMidStreamPrefixMatchesFull(
+            cListTerm,
+            eng.parse(cListTerm.buffer),
+            opts,
+            'list terminated confirm-past-close chunk 0',
+          );
+          cListTerm.append('- next\n');
+          expect(debugFrozenListItemCount(cListTerm), 2);
+          _expectMidStreamPrefixMatchesFull(
+            cListTerm,
+            eng.parse(cListTerm.buffer),
+            opts,
+            'list terminated confirm-past-close chunk 1',
+          );
+          _expectEqualsFull(
+            cListTerm.finish(),
+            eng.parse(cListTerm.buffer),
+            'list terminated confirm-past-close finish',
+          );
+
+          final StreamingMarkdownController cListUnterm =
+              StreamingMarkdownController(options: opts);
+          cListUnterm.append('- z\n- a\n- \$\$9\n  \$\$');
+          expect(debugFrozenListItemCount(cListUnterm), 1);
+          _expectMidStreamPrefixMatchesFull(
+            cListUnterm,
+            eng.parse(cListUnterm.buffer),
+            opts,
+            'list unterminated confirm chunk 0',
+          );
+          cListUnterm.append('x\n');
+          expect(debugFrozenListItemCount(cListUnterm), 2);
+          _expectMidStreamPrefixMatchesFull(
+            cListUnterm,
+            eng.parse(cListUnterm.buffer),
+            opts,
+            'list unterminated confirm chunk 1',
+          );
+          _expectEqualsFull(
+            cListUnterm.finish(),
+            eng.parse(cListUnterm.buffer),
+            'list unterminated confirm finish',
+          );
+        }
+      }
+
+      final ReusableNormalizedBlockParser bp = ReusableNormalizedBlockParser(
+        defaultOpts,
+      )..streamRecording = true;
+      bp.parse('.\n\$\$9\n\$\$', reportBlockUse: true);
+      expect(bp.isFinalCutBoundary(1), isTrue);
+      expect(bp.isFinalCutBoundary(2), isFalse);
+      expect(bp.isFinalItemFreezeBoundary(2), isFalse);
+      bp.parse('.\n\$\$9\n\$\$', reportBlockUse: false);
+      expect(bp.isFinalCutBoundary(2), isTrue);
+      expect(bp.isFinalItemFreezeBoundary(2), isTrue);
+
+      bp.parse('.\n\$\$9\n~~~\$\$\na\n~~~\n\$\$\n', reportBlockUse: true);
+      expect(bp.isFinalCutBoundary(1), isTrue);
+      expect(bp.isFinalCutBoundary(2), isFalse);
+      expect(bp.isFinalItemFreezeBoundary(2), isFalse);
+      expect(bp.isFinalCutBoundary(20), isFalse);
+      expect(bp.isFinalCutBoundary(21), isTrue);
+      expect(bp.isFinalItemFreezeBoundary(21), isTrue);
+      bp.parse('.\n\$\$9\n~~~\$\$\na\n~~~\n\$\$\n', reportBlockUse: false);
+      expect(bp.isFinalCutBoundary(2), isTrue);
+      expect(bp.isFinalItemFreezeBoundary(2), isTrue);
+    },
+  );
 }
