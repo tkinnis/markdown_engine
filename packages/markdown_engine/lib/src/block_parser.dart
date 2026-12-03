@@ -713,19 +713,25 @@ final class ReusableNormalizedBlockParser {
   /// With `reportBlockUse`, metadata for the [RawList] ending the last parse's
   /// `blocks` when that list is the parser's trailing root child and holds at
   /// least two items; `null` otherwise.
-  TrailingListMeta? get trailingListMeta => _engine?._trailingListMeta;
+  TrailingListMeta? get trailingListMeta =>
+      (_engine != null && _engine!.reportBlockUse)
+      ? _engine!._trailingListMeta
+      : null;
 
-  /// With `reportBlockUse`, whether [cutOffset] lies inside a recorded
-  /// streaming cut-hazard interval (either a failed multi-line math opener
-  /// lookahead `(mathStart, abortEnd)` or a context-dependent block start at
-  /// [cutOffset] whose outcome differs from a fresh root).
-  bool hasCutHazardAt(int cutOffset) =>
-      _engine?.hasCutHazardAt(cutOffset) ?? false;
+  /// With `reportBlockUse`, whether [cutOffset] is a final top-level Cut A or
+  /// Cut B boundary according to the parser's streaming hazard store.
+  bool isFinalCutBoundary(int cutOffset) =>
+      _engine == null ||
+      !_engine!.reportBlockUse ||
+      (_engine!._hazards?.isFinalCutBoundary(cutOffset) ?? true);
 
-  /// With `reportBlockUse`, whether the last parse recorded an unbounded failed
-  /// multi-line math opener lookahead starting strictly before [offset].
-  bool hasUnboundedCutHazardBefore(int offset) =>
-      _engine?.hasUnboundedCutHazardBefore(offset) ?? false;
+  /// With `reportBlockUse`, whether [itemStartOffset] is a final list
+  /// item-start freeze boundary according to the parser's streaming hazard
+  /// store.
+  bool isFinalItemFreezeBoundary(int itemStartOffset) =>
+      _engine == null ||
+      !_engine!.reportBlockUse ||
+      (_engine!._hazards?.isFinalItemFreezeBoundary(itemStartOffset) ?? true);
 
   /// Parses already-normalized [normalizedSource] reusing scratch buffers.
   ///
@@ -749,10 +755,10 @@ final class ReusableNormalizedBlockParser {
   /// top-level slots it used (1 for frontmatter and for a block no
   /// post-pass merged, the sum of the merged blocks for a closed
   /// `<details>`, `<figure>` or aligned container or a definition list
-  /// that joined blocks). It also records streaming cut hazards
-  /// ([hasCutHazardAt], [hasUnboundedCutHazardBefore]) and populates
-  /// [trailingListMeta] when the result ends in the parser's trailing root
-  /// [RawList] of at least two items (clearing it to `null` otherwise).
+  /// that joined blocks). It also populates the streaming boundary-hazard
+  /// store ([isFinalCutBoundary], [isFinalItemFreezeBoundary]) and sets
+  /// [trailingListMeta] in `finalize` when the result ends in the parser's
+  /// trailing root [RawList] of at least two items (or `null` otherwise).
   Phase1Result parse(
     String normalizedSource, {
     int baseOffset = 0,
@@ -818,9 +824,8 @@ final class ReusableNormalizedBlockParser {
     engine._blockCountStart = engine._blockCount;
     engine.topSlotsBefore = topSlotsBefore;
     engine.reportBlockUse = reportBlockUse;
-    engine._trailingListMeta = null;
     if (reportBlockUse) {
-      engine._cutHazardCount = 0;
+      (engine._hazards ??= _StreamingHazardStore()).reset();
     }
     if (streamRecording) {
       engine.topCloseLog ??= Int32List(128);
@@ -1679,6 +1684,187 @@ final class _ThematicBreakOpenBlock extends _OpenBlock {
   });
 }
 
+/// Disjoint `<`-coalesced open intervals `(start, end)` (`end >= start + 2`)
+/// backed by a reusable flat [Int32List].
+///
+/// Strictly overlapping intervals (`s_2 < e_1`) coalesce on insertion while
+/// adjacent intervals (`s_2 == e_1`) stay separate so integer membership
+/// `offset > s && offset < e` equals the exact union of inserted intervals.
+final class _IntervalSet {
+  Int32List _buf = Int32List(32);
+  int _count = 0;
+
+  void clear() {
+    _count = 0;
+  }
+
+  @pragma('vm:never-inline')
+  void add(int start, int end) {
+    Int32List buf = _buf;
+    final int n = _count;
+    if (n > 0) {
+      final int prevStart = buf[2 * (n - 1)];
+      final int prevEnd = buf[2 * (n - 1) + 1];
+      if (start >= prevStart) {
+        if (start < prevEnd) {
+          if (end > prevEnd) {
+            buf[2 * (n - 1) + 1] = end;
+          }
+          return;
+        }
+      } else {
+        int ins = n;
+        while (ins > 0 && start < buf[2 * (ins - 1)]) {
+          ins--;
+        }
+        if (ins > 0 && start < buf[2 * (ins - 1) + 1]) {
+          ins--;
+          start = buf[2 * ins];
+          if (buf[2 * ins + 1] > end) {
+            end = buf[2 * ins + 1];
+          }
+        }
+        int mergeEnd = ins;
+        while (mergeEnd < n && buf[2 * mergeEnd] < end) {
+          if (buf[2 * mergeEnd + 1] > end) {
+            end = buf[2 * mergeEnd + 1];
+          }
+          mergeEnd++;
+        }
+        if (mergeEnd == ins) {
+          if (2 * n + 1 >= buf.length) {
+            final Int32List grown = Int32List(buf.length * 2);
+            grown.setRange(0, 2 * n, buf);
+            buf = _buf = grown;
+          }
+          buf.setRange(2 * (ins + 1), 2 * (n + 1), buf, 2 * ins);
+          buf[2 * ins] = start;
+          buf[2 * ins + 1] = end;
+          _count = n + 1;
+        } else {
+          buf[2 * ins] = start;
+          buf[2 * ins + 1] = end;
+          final int removed = mergeEnd - (ins + 1);
+          if (removed > 0) {
+            final int nextCount = n - removed;
+            buf.setRange(2 * (ins + 1), 2 * nextCount, buf, 2 * mergeEnd);
+            _count = nextCount;
+          }
+        }
+        return;
+      }
+    }
+    if (2 * n + 1 >= buf.length) {
+      final Int32List grown = Int32List(buf.length * 2);
+      grown.setRange(0, 2 * n, buf);
+      buf = _buf = grown;
+    }
+    buf[2 * n] = start;
+    buf[2 * n + 1] = end;
+    _count = n + 1;
+  }
+
+  bool contains(int offset) {
+    final int n = _count;
+    if (n == 0) {
+      return false;
+    }
+    final Int32List buf = _buf;
+    int lo = 0;
+    int hi = n - 1;
+    while (lo <= hi) {
+      final int mid = (lo + hi) >> 1;
+      final int s = buf[2 * mid];
+      final int e = buf[2 * mid + 1];
+      if (offset <= s) {
+        hi = mid - 1;
+      } else if (offset >= e) {
+        lo = mid + 1;
+      } else {
+        return true;
+      }
+    }
+    return false;
+  }
+}
+
+/// Streaming boundary-hazard store owned by `_BlockEngine` answering whether a
+/// candidate offset is a final streaming boundary.
+///
+/// `_BlockEngine` populates this store under `reportBlockUse` from four parser
+/// events:
+///
+/// 1. **Bounded failed multi-line math lookahead** (`(mathStart, abortEnd)`):
+///    `_hasClosingMathLine` aborted on a `\n`-terminated blank line or
+///    container-exit line.
+/// 2. **Unbounded failed multi-line math lookahead** (`(mathStart, 0x7FFFFFFF)`):
+///    `_hasClosingMathLine` reached the end of input or an unterminated line,
+///    so a later append can still supply a closing delimiter and open math at
+///    `mathStart`.
+/// 3. **Confirm-past-close multi-line math lookahead**
+///    (`(mathStart, confirmEnd)`): `_hasClosingMathLine` skipped a closing
+///    delimiter on or inside a code fence and confirmed on a later line past
+///    where `_tryCloseMathBlock` closes the block, so the block's existence
+///    depends on text up to `confirmEnd`.
+/// 4. **Context-dependent line start**
+///    (`(lineStartOffset - 1, lineStartOffset + 1)`): the block or sibling list
+///    item starting at `lineStartOffset` depended on preceding open state (a
+///    paragraph-tail split table header whose line would open another block
+///    from a fresh root, or a `>= 4`-space-indented line whose indented-code
+///    starter was suppressed by a preceding table tip).
+///
+/// The two boundary queries differ only on event (1):
+///
+/// * [isFinalCutBoundary] rejects all four events (`_cutIntervals`), because a
+///   settled top-level prefix retained across `replaceText` must never end
+///   strictly between a failed math opener and its aborting line.
+/// * [isFinalItemFreezeBoundary] rejects events (2), (3), and (4)
+///   (`_freezeIntervals`), while treating event (1) as final: a math lookahead
+///   whose abort was caused by a terminated blank line or by the container
+///   ending at a terminated sibling item opener (such as `'- $$ 0\n- $$ 1\n'`)
+///   cannot be undone by later appends, and `replaceText` clears frozen list
+///   items and reparses the open list from `_settledBlocksOffset`. Keeping
+///   `_freezeIntervals` separate prevents `<`-coalescing from fusing a bounded
+///   item-exit interval `(s_0, e_0)` with the next item's unbounded interval
+///   `(s_1, 0x7FFFFFFF)` across `s_1`.
+final class _StreamingHazardStore {
+  final _IntervalSet _cutIntervals = _IntervalSet();
+  final _IntervalSet _freezeIntervals = _IntervalSet();
+
+  void reset() {
+    _cutIntervals.clear();
+    _freezeIntervals.clear();
+  }
+
+  void recordBoundedFailedMathLookahead(int mathStart, int abortEnd) {
+    _cutIntervals.add(mathStart, abortEnd);
+  }
+
+  void recordUnboundedFailedMathLookahead(int mathStart) {
+    _cutIntervals.add(mathStart, 0x7FFFFFFF);
+    _freezeIntervals.add(mathStart, 0x7FFFFFFF);
+  }
+
+  void recordConfirmPastCloseMathLookahead(int mathStart, int confirmEnd) {
+    _cutIntervals.add(mathStart, confirmEnd);
+    _freezeIntervals.add(mathStart, confirmEnd);
+  }
+
+  void recordContextLineHazard(int lineStartOffset) {
+    final int start = lineStartOffset - 1;
+    final int end = lineStartOffset + 1;
+    _cutIntervals.add(start, end);
+    _freezeIntervals.add(start, end);
+  }
+
+  /// Whether [cutOffset] is a final top-level Cut A or Cut B boundary.
+  bool isFinalCutBoundary(int cutOffset) => !_cutIntervals.contains(cutOffset);
+
+  /// Whether [itemStartOffset] is a final list item-start freeze boundary.
+  bool isFinalItemFreezeBoundary(int itemStartOffset) =>
+      !_freezeIntervals.contains(itemStartOffset);
+}
+
 final class _BlockEngine {
   _BlockEngine({
     required this.source,
@@ -1756,12 +1942,8 @@ final class _BlockEngine {
   Int32List? _defListUse;
   int _defListUseCount = 0;
 
-  /// Disjoint sorted open intervals `(start, end)` (`end >= start + 2`) of
-  /// streaming cut hazards — failed multi-line math opener lookaheads
-  /// `(mathStart, abortEnd)` and context-dependent block starts `(h - 1, h + 1)`
-  /// — filled when [reportBlockUse].
-  Int32List? _cutHazards;
-  int _cutHazardCount = 0;
+  /// Streaming boundary-hazard store populated when [reportBlockUse] is true.
+  _StreamingHazardStore? _hazards;
 
   /// Metadata for the exact [RawList] ending `Phase1Result.blocks` when that
   /// list is `_root.children.last` with at least two items, or `null` when
@@ -2667,121 +2849,6 @@ final class _BlockEngine {
     _defListUseCount = n + 1;
   }
 
-  /// Records an open cut-hazard interval `(start, end)` (`end >= start + 2`),
-  /// coalescing strictly overlapping intervals (`s_2 < e_1`) while keeping
-  /// adjacent intervals (`s_2 == e_1`) separate so integer membership
-  /// `cutOffset > s && cutOffset < e` equals the exact union of recorded
-  /// hazards.
-  @pragma('vm:never-inline')
-  void _recordCutHazardInterval(int start, int end) {
-    Int32List buf = _cutHazards ??= Int32List(32);
-    final int n = _cutHazardCount;
-    if (n > 0) {
-      final int prevStart = buf[2 * (n - 1)];
-      final int prevEnd = buf[2 * (n - 1) + 1];
-      if (start >= prevStart) {
-        if (start < prevEnd) {
-          if (end > prevEnd) {
-            buf[2 * (n - 1) + 1] = end;
-          }
-          return;
-        }
-      } else {
-        int ins = n;
-        while (ins > 0 && start < buf[2 * (ins - 1)]) {
-          ins--;
-        }
-        if (ins > 0 && start < buf[2 * (ins - 1) + 1]) {
-          ins--;
-          start = buf[2 * ins];
-          if (buf[2 * ins + 1] > end) {
-            end = buf[2 * ins + 1];
-          }
-        }
-        int mergeEnd = ins;
-        while (mergeEnd < n && buf[2 * mergeEnd] < end) {
-          if (buf[2 * mergeEnd + 1] > end) {
-            end = buf[2 * mergeEnd + 1];
-          }
-          mergeEnd++;
-        }
-        if (mergeEnd == ins) {
-          if (2 * n + 1 >= buf.length) {
-            final Int32List grown = Int32List(buf.length * 2);
-            grown.setRange(0, 2 * n, buf);
-            buf = _cutHazards = grown;
-          }
-          buf.setRange(2 * (ins + 1), 2 * (n + 1), buf, 2 * ins);
-          buf[2 * ins] = start;
-          buf[2 * ins + 1] = end;
-          _cutHazardCount = n + 1;
-        } else {
-          buf[2 * ins] = start;
-          buf[2 * ins + 1] = end;
-          final int removed = mergeEnd - (ins + 1);
-          if (removed > 0) {
-            final int nextCount = n - removed;
-            buf.setRange(2 * (ins + 1), 2 * nextCount, buf, 2 * mergeEnd);
-            _cutHazardCount = nextCount;
-          }
-        }
-        return;
-      }
-    }
-    if (2 * n + 1 >= buf.length) {
-      final Int32List grown = Int32List(buf.length * 2);
-      grown.setRange(0, 2 * n, buf);
-      buf = _cutHazards = grown;
-    }
-    buf[2 * n] = start;
-    buf[2 * n + 1] = end;
-    _cutHazardCount = n + 1;
-  }
-
-  /// Records a point cut hazard at [cutOffset] as the open integer interval
-  /// `(cutOffset - 1, cutOffset + 1)`.
-  @pragma('vm:never-inline')
-  void _recordCutHazardAt(int cutOffset) {
-    _recordCutHazardInterval(cutOffset - 1, cutOffset + 1);
-  }
-
-  /// Whether [cutOffset] lies strictly inside any recorded cut-hazard interval
-  /// `(start, end)`.
-  bool hasCutHazardAt(int cutOffset) {
-    final int n = _cutHazardCount;
-    if (n == 0) {
-      return false;
-    }
-    final Int32List buf = _cutHazards!;
-    int lo = 0;
-    int hi = n - 1;
-    while (lo <= hi) {
-      final int mid = (lo + hi) >> 1;
-      final int s = buf[2 * mid];
-      final int e = buf[2 * mid + 1];
-      if (cutOffset <= s) {
-        hi = mid - 1;
-      } else if (cutOffset >= e) {
-        lo = mid + 1;
-      } else {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  /// Whether an unbounded (`abortEnd == 0x7FFFFFFF`) cut hazard started
-  /// strictly before [offset].
-  bool hasUnboundedCutHazardBefore(int offset) {
-    final int n = _cutHazardCount;
-    if (n == 0) {
-      return false;
-    }
-    final Int32List buf = _cutHazards!;
-    final int last = 2 * (n - 1);
-    return buf[last + 1] == 0x7FFFFFFF && offset > buf[last];
-  }
-
   /// Builds [TrailingListMeta] when [transformed] ends with [rootChildren]'s
   /// last child as a [RawList] of at least two items, or returns `null`.
   @pragma('vm:never-inline')
@@ -3226,13 +3293,15 @@ final class _BlockEngine {
           );
           return;
         }
-        // A preceding table tip suppressed indented code at this line; record
-        // a cut hazard whenever the line does not simply join that table.
+        // A preceding table tip suppressed indented code on this line; record
+        // a context hazard at the start of the line whenever it does not join
+        // that table, covering both a top-level block and a sibling list item
+        // starting on this line.
         if (reportBlockUse &&
             !(allMatched &&
                 !closedUnmatched &&
                 oldTip.tableRows.length < budgets.maxTableRows)) {
-          _recordCutHazardAt(cursor.spanStartOffset);
+          _hazards!.recordContextLineHazard(baseOffset + lineStart);
         }
       }
 
@@ -3963,7 +4032,7 @@ final class _BlockEngine {
             headerStartLine,
             headerLine,
           )) {
-        _recordCutHazardAt(headerStartOffset);
+        _hazards!.recordContextLineHazard(headerStartOffset);
       }
       final _ParagraphOpenBlock table =
           _ParagraphOpenBlock(
@@ -6072,6 +6141,31 @@ final class _BlockEngine {
     return null;
   }
 
+  @pragma('vm:prefer-inline')
+  bool _matchesMathCloseLine(
+    int nonSpaceStart,
+    int lineEnd, {
+    required bool isBracket,
+  }) {
+    int ce = lineEnd;
+    while (ce > nonSpaceStart &&
+        (source.codeUnitAt(ce - 1) == 0x20 ||
+            source.codeUnitAt(ce - 1) == 0x09)) {
+      ce--;
+    }
+    if (ce - nonSpaceStart < 2) {
+      return false;
+    }
+    if (isBracket) {
+      return source.codeUnitAt(ce - 2) == 0x5C &&
+          source.codeUnitAt(ce - 1) == 0x5D &&
+          _hasEvenPrecedingBackslashes(source, nonSpaceStart, ce - 2);
+    }
+    return source.codeUnitAt(ce - 2) == 0x24 &&
+        source.codeUnitAt(ce - 1) == 0x24 &&
+        _hasEvenPrecedingBackslashes(source, nonSpaceStart, ce - 2);
+  }
+
   bool _hasClosingMathLine(
     int fromLineIndex,
     Int32List lineRanges,
@@ -6082,6 +6176,7 @@ final class _BlockEngine {
     final _LineCursor look = _lookaheadCursor ??= _LineCursor(source);
     int inFenceChar = 0;
     int inFenceLen = 0;
+    bool skippedCloseLine = false;
 
     final int srcLen = source.length;
     final int baseOff = baseOffset;
@@ -6100,10 +6195,14 @@ final class _BlockEngine {
         final int endIdx = 2 * limitLine + 1;
         final bool atEnd =
             limitLine >= lineCount || activeRanges[endIdx] >= srcLen;
-        final int abortEnd = atEnd
-            ? 0x7FFFFFFF
-            : baseOff + activeRanges[endIdx] + 1;
-        _recordCutHazardInterval(mathStart, abortEnd);
+        if (atEnd) {
+          _hazards!.recordUnboundedFailedMathLookahead(mathStart);
+        } else {
+          _hazards!.recordBoundedFailedMathLookahead(
+            mathStart,
+            baseOff + activeRanges[endIdx] + 1,
+          );
+        }
       }
     }
 
@@ -6192,6 +6291,15 @@ final class _BlockEngine {
           if (firstCu == 0x60 || firstCu == 0x7E) {
             final _FenceOpenMatch? fence = _matchFenceOpen(look);
             if (fence != null) {
+              if (reportBlockUse &&
+                  !skippedCloseLine &&
+                  _matchesMathCloseLine(
+                    look.firstNonSpaceIndex,
+                    look.lineEnd,
+                    isBracket: isBracket,
+                  )) {
+                skippedCloseLine = true;
+              }
               inFenceChar = fence.fenceChar;
               inFenceLen = fence.fenceLength;
               continue;
@@ -6208,6 +6316,14 @@ final class _BlockEngine {
               )) {
             inFenceChar = 0;
             inFenceLen = 0;
+          } else if (reportBlockUse &&
+              !skippedCloseLine &&
+              _matchesMathCloseLine(
+                look.firstNonSpaceIndex,
+                look.lineEnd,
+                isBracket: isBracket,
+              )) {
+            skippedCloseLine = true;
           }
           continue;
         }
@@ -6215,29 +6331,28 @@ final class _BlockEngine {
         continue;
       }
 
-      if (look.indent <= 3) {
-        final int cs = look.firstNonSpaceIndex;
-        int ce = look.lineEnd;
-        while (ce > cs &&
-            (source.codeUnitAt(ce - 1) == 0x20 ||
-                source.codeUnitAt(ce - 1) == 0x09)) {
-          ce--;
+      if (look.indent <= 3 &&
+          _matchesMathCloseLine(
+            look.firstNonSpaceIndex,
+            look.lineEnd,
+            isBracket: isBracket,
+          )) {
+        // `_hasClosingMathLine` treats fenced code blocks as opaque (skipping
+        // closing delimiters on a fence opener's info string or inside a fence
+        // body), whereas `_tryCloseMathBlock` closes an active `_MathOpenBlock`
+        // on the first line with `indent <= 3` ending in an unescaped closing
+        // delimiter without tracking fences. When the lookahead skips such a
+        // line and confirms on a later line, the block closes on the earlier
+        // line while its existence still depends on the confirming line; record
+        // `(mathStart, confirmEnd)` so no cut or item freeze lands inside it.
+        if (reportBlockUse && skippedCloseLine) {
+          final int mathStart = baseOff + lineRanges[2 * fromLineIndex];
+          _hazards!.recordConfirmPastCloseMathLookahead(
+            mathStart,
+            look.spanEndOffset,
+          );
         }
-        if (ce - cs >= 2) {
-          if (isBracket) {
-            if (source.codeUnitAt(ce - 2) == 0x5C &&
-                source.codeUnitAt(ce - 1) == 0x5D &&
-                _hasEvenPrecedingBackslashes(source, cs, ce - 2)) {
-              return true;
-            }
-          } else {
-            if (source.codeUnitAt(ce - 2) == 0x24 &&
-                source.codeUnitAt(ce - 1) == 0x24 &&
-                _hasEvenPrecedingBackslashes(source, cs, ce - 2)) {
-              return true;
-            }
-          }
-        }
+        return true;
       }
     }
 

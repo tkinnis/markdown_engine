@@ -2678,8 +2678,11 @@ final class StreamingMarkdownController {
     }
     int k = 0;
     for (int idx = m - 1; idx >= 1; idx--) {
-      final int localItemStart = rawTail[idx].span.startOffset - parseStartOff;
-      if (localItemStart >= 0 && tailSlice.indexOf('\n', localItemStart) >= 0) {
+      final int itemStartOffset = rawTail[idx].span.startOffset;
+      final int localItemStart = itemStartOffset - parseStartOff;
+      if (localItemStart >= 0 &&
+          tailSlice.indexOf('\n', localItemStart) >= 0 &&
+          _blockParser.isFinalItemFreezeBoundary(itemStartOffset)) {
         k = idx;
         break;
       }
@@ -2777,9 +2780,6 @@ final class StreamingMarkdownController {
           _mustDeferBoundary(candidate, opts)) {
         break;
       }
-      if (bp.hasUnboundedCutHazardBefore(candidate.span.endOffset)) {
-        break;
-      }
 
       final int localEnd = candidate.span.endOffset - parseStartOff;
       final int localNextStart = nextBlock.span.startOffset - parseStartOff;
@@ -2820,7 +2820,7 @@ final class StreamingMarkdownController {
                 (nextBlock is ListNode ||
                     _lineCanStillBecomeListItem(tailSlice, h)))) {
           cutOffset = parseStartOff + h;
-          if (!bp.hasCutHazardAt(cutOffset)) {
+          if (bp.isFinalCutBoundary(cutOffset)) {
             valid = true;
             cutLine = candidate.span.endLine + 1 + blankLines;
             cutAfterBlank = true;
@@ -2864,7 +2864,7 @@ final class StreamingMarkdownController {
         }
         if (canSettleCutB) {
           cutOffset = parseStartOff + localEnd;
-          if (!bp.hasCutHazardAt(cutOffset)) {
+          if (bp.isFinalCutBoundary(cutOffset)) {
             valid = true;
             cutLine = candidate.span.endLine + 1;
             cutAfterBlank = candidate is FrontmatterNode;

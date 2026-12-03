@@ -123,7 +123,7 @@ String _generateCliffList(Random rng) {
   final int count = rng.nextInt(8) == 0 ? 200 : (6 + rng.nextInt(24));
   for (int i = 0; i < count; i++) {
     final String marker = ordered ? '${startNum + i}.' : bullet;
-    final int shape = rng.nextInt(10);
+    final int shape = rng.nextInt(13);
     if (shape == 0) {
       sb.write('$marker [x] task $i with **bold**\n');
     } else if (shape == 1) {
@@ -138,6 +138,39 @@ String _generateCliffList(Random rng) {
       sb.write('$marker loose item $i\n\n');
     } else if (shape == 6) {
       sb.write('$marker # Heading item $i\n');
+    } else if (shape == 7 && i + 1 < count) {
+      // Lazy $$ line at column 0 inside a list item, with a closer arriving
+      // after later sibling items.
+      final String nextMarker = ordered ? '${startNum + i + 1}.' : bullet;
+      final String lead = rng.nextBool()
+          ? '$marker item $i\n'
+          : '$marker > q $i\n';
+      final String openLine = rng.nextBool() ? '\$\$ y_$i\n' : '\$\$y_$i\n';
+      final String sibLine = rng.nextBool()
+          ? '$nextMarker sib $i\n'
+          : '$nextMarker\n';
+      sb.write('$lead$openLine$sibLine\$\$\n');
+      i++;
+    } else if (shape == 8 && i + 1 < count) {
+      // Lazy \[ line at column 0 inside a list item, with a closer arriving
+      // after a later sibling item.
+      final String nextMarker = ordered ? '${startNum + i + 1}.' : bullet;
+      final String openLine = rng.nextBool() ? '\\[\n' : '\\[ y_$i\n';
+      final String sibLine = rng.nextBool()
+          ? '$nextMarker sib $i\n'
+          : '$nextMarker\n';
+      sb.write('$marker item $i\n$openLine$sibLine\\]\n');
+      i++;
+    } else if (shape == 9 && i + 1 < count) {
+      // Table inside a list item followed by an item with >= 5 spaces after
+      // its marker.
+      final String pad = ' ' * (marker.length + 1);
+      final String nextMarker = ordered ? '${startNum + i + 1}.' : bullet;
+      final String spaces = ' ' * (5 + rng.nextInt(4));
+      sb.write(
+        '$marker a_$i | b_$i\n$pad--- | ---\n$nextMarker${spaces}ind_$i\n',
+      );
+      i++;
     } else {
       sb.write('$marker item $i text `code`\n');
     }
@@ -170,7 +203,7 @@ String _generateCliffDocument(Random rng) {
       6 => '\n\u00A0\n',
       _ => '\n\n',
     };
-    switch (rng.nextInt(17)) {
+    switch (rng.nextInt(20)) {
       case 0:
         sb.write('# Heading $b\nIntro without blank line $b.\n$gap');
       case 1:
@@ -239,6 +272,42 @@ String _generateCliffDocument(Random rng) {
       case 15:
         final String wsLine = rng.nextBool() ? '\n\u00A0\n' : '\n\u2003\n';
         sb.write('- item a $b\n- item b $b$wsLine$gap');
+      case 16:
+        // Lazy $$ and \[ lines at column 0 inside list items, with a closer
+        // arriving after subsequent items.
+        final String lazyListMath = switch (rng.nextInt(6)) {
+          0 => '- a $b\n\$\$ y_$b\n- b $b\n\$\$\n',
+          1 => '- a $b\n\$\$y_$b\n-\n\$\$\n',
+          2 => '- a $b\n\\[\n-\n\\]\n',
+          3 => '- a $b\n\\[ y_$b\n- b $b\n\\]\n',
+          4 => '1. a $b\n\$\$ y_$b\n2. b $b\n3. c $b\n\$\$\n',
+          _ => '- > a $b\n\$\$ y_$b\n- b $b\n\$\$\n',
+        };
+        sb.write('$lazyListMath$gap');
+      case 17:
+        // Table inside a list item followed by a sibling item whose marker has
+        // 5 or more spaces after it.
+        final String spaces = ' ' * (5 + rng.nextInt(4));
+        final String tableList = switch (rng.nextInt(4)) {
+          0 => '- a|b\n  -|-\n-${spaces}4_$b\n',
+          1 => '* a|b\n  -|-\n*${spaces}4_$b\n*\n',
+          2 => '1. | x | y |\n   | - | - |\n2.${spaces}ind_$b\n3. next $b\n',
+          _ => '  - a|b\n    -|-\n  -${spaces}4_$b\n  - next $b\n',
+        };
+        sb.write('$tableList$gap');
+      case 18:
+        // Math whose body holds a fence, a fence opener ending in $$, or a \]
+        // or $$ inside ~~~ (both confirmed and unconfirmed on the final line).
+        final String tail = rng.nextBool() ? '' : 'y';
+        final String fencedMath = switch (rng.nextInt(6)) {
+          0 => '\$\$y_$b\n```\$\$\n```\n\$\$$tail\n',
+          1 => '\\[\n~~~\n\\]\n~~~\n\\]$tail\n',
+          2 => '\$\$y_$b\n~~~\n\$\$\n~~~\n\$\$$tail\n',
+          3 => '\$\$y_$b\n```\na = $b\n```\n\$\$$tail\n',
+          4 => '\$\$y_$b\n~~~\$\$\n~~~ a\n~~~\n# Next $b\n\$\$$tail\n',
+          _ => '\$\$y_$b\n```\$\$\n- b $b\n- c $b\n```\n\$\$$tail\n',
+        };
+        sb.write('$fencedMath$gap');
       default:
         sb.write('> Quote $b line 1\n> line 2\n$gap');
     }

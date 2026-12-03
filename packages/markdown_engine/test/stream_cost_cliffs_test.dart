@@ -1,6 +1,6 @@
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/block_parser.dart'
-    show normalizeMarkdownSource;
+    show ReusableNormalizedBlockParser, normalizeMarkdownSource;
 import 'package:markdown_engine/src/document.dart';
 import 'package:markdown_engine/src/resumable_boundaries.dart'
     show ResumableBoundaryTable;
@@ -10,6 +10,9 @@ import 'package:test/test.dart';
 import 'support/streamed_table_oracle.dart';
 
 const MarkdownEngine _defaultEngine = MarkdownEngine();
+
+typedef _MathListCase = ({List<String> chunks, List<Type> nonMathTypes});
+typedef _MathFenceCase = ({List<String> chunks, List<Type> expected});
 const MarkdownEngine _gfmEngine = MarkdownEngine(
   defaultOptions: MarkdownOptions.gfm(),
 );
@@ -53,6 +56,221 @@ void _expectEqualsFull(
   expect(streamed.toHtml(), full.toHtml(), reason: '$why: html');
   final String diff = finishedDocumentDifference(streamed, full);
   expect(diff, isEmpty, reason: '$why: $diff');
+}
+
+void _expectMidStreamPrefixMatchesFull(
+  StreamingMarkdownController c,
+  MarkdownDocument fullAtChunk,
+  MarkdownOptions opts,
+  String why, {
+  MarkdownDocument? fullFinal,
+}) {
+  _expectM1(c, why);
+  final HtmlRenderer htmlRenderer = HtmlRenderer(options: opts);
+  final int prefix = c.settledPrefixBlockCount;
+  expect(
+    prefix,
+    lessThanOrEqualTo(fullAtChunk.blocks.length),
+    reason: '$why: settled prefix length vs mid',
+  );
+  if (fullFinal != null) {
+    expect(
+      prefix,
+      lessThanOrEqualTo(fullFinal.blocks.length),
+      reason: '$why: settled prefix length vs final',
+    );
+  }
+  for (int b = 0; b < prefix; b++) {
+    final MarkdownBlockNode sb = c.settledBlocks[b];
+    final MarkdownBlockNode mb = fullAtChunk.blocks[b];
+    expect(
+      sb.runtimeType,
+      mb.runtimeType,
+      reason: '$why: settled[$b] type vs mid',
+    );
+    expect(sb.span, mb.span, reason: '$why: settled[$b] span vs mid');
+    expect(
+      sb.contentHash,
+      mb.contentHash,
+      reason: '$why: settled[$b] hash vs mid',
+    );
+    expect(
+      htmlRenderer.render(<MarkdownBlockNode>[sb]),
+      htmlRenderer.render(<MarkdownBlockNode>[mb]),
+      reason: '$why: settled[$b] html vs mid',
+    );
+    if (fullFinal != null) {
+      final MarkdownBlockNode fb = fullFinal.blocks[b];
+      expect(
+        sb.runtimeType,
+        fb.runtimeType,
+        reason: '$why: settled[$b] type vs final',
+      );
+      expect(sb.span, fb.span, reason: '$why: settled[$b] span vs final');
+      expect(
+        sb.contentHash,
+        fb.contentHash,
+        reason: '$why: settled[$b] hash vs final',
+      );
+      expect(
+        htmlRenderer.render(<MarkdownBlockNode>[sb]),
+        htmlRenderer.render(<MarkdownBlockNode>[fb]),
+        reason: '$why: settled[$b] html vs final',
+      );
+    }
+  }
+
+  final int frozen = debugFrozenListItemCount(c);
+  if (frozen > 0) {
+    expect(
+      prefix,
+      lessThan(c.currentDocument.blocks.length),
+      reason: '$why: active list slot',
+    );
+    expect(
+      c.currentDocument.blocks[prefix],
+      isA<ListNode>(),
+      reason: '$why: stream active list type',
+    );
+    final ListNode streamList = c.currentDocument.blocks[prefix] as ListNode;
+    expect(
+      prefix,
+      lessThan(fullAtChunk.blocks.length),
+      reason: '$why: mid list slot',
+    );
+    expect(
+      fullAtChunk.blocks[prefix],
+      isA<ListNode>(),
+      reason: '$why: mid list type',
+    );
+    final ListNode midList = fullAtChunk.blocks[prefix] as ListNode;
+    expect(
+      midList.items.length,
+      greaterThanOrEqualTo(frozen),
+      reason: '$why: mid list item count',
+    );
+    ListNode? finList;
+    if (fullFinal != null) {
+      expect(
+        prefix,
+        lessThan(fullFinal.blocks.length),
+        reason: '$why: final list slot',
+      );
+      expect(
+        fullFinal.blocks[prefix],
+        isA<ListNode>(),
+        reason: '$why: final list type',
+      );
+      finList = fullFinal.blocks[prefix] as ListNode;
+      expect(
+        finList.items.length,
+        greaterThanOrEqualTo(frozen),
+        reason: '$why: final list item count',
+      );
+    }
+    for (int j = 0; j < frozen; j++) {
+      final ListItemNode si = streamList.items[j];
+      final ListItemNode mi = midList.items[j];
+      expect(si.span, mi.span, reason: '$why: frozen[$j] span vs mid');
+      expect(
+        si.taskState,
+        mi.taskState,
+        reason: '$why: frozen[$j] task vs mid',
+      );
+      expect(
+        si.contentHash,
+        mi.contentHash,
+        reason: '$why: frozen[$j] hash vs mid',
+      );
+      expect(
+        si.children.map((MarkdownBlockNode ch) => ch.runtimeType).toList(),
+        mi.children.map((MarkdownBlockNode ch) => ch.runtimeType).toList(),
+        reason: '$why: frozen[$j] child types vs mid',
+      );
+      expect(
+        htmlRenderer.render(<MarkdownBlockNode>[si]),
+        htmlRenderer.render(<MarkdownBlockNode>[mi]),
+        reason: '$why: frozen[$j] html vs mid',
+      );
+      if (finList != null) {
+        final ListItemNode fi = finList.items[j];
+        expect(si.span, fi.span, reason: '$why: frozen[$j] span vs final');
+        expect(
+          si.taskState,
+          fi.taskState,
+          reason: '$why: frozen[$j] task vs final',
+        );
+        expect(
+          si.contentHash,
+          fi.contentHash,
+          reason: '$why: frozen[$j] hash vs final',
+        );
+        expect(
+          si.children.map((MarkdownBlockNode ch) => ch.runtimeType).toList(),
+          fi.children.map((MarkdownBlockNode ch) => ch.runtimeType).toList(),
+          reason: '$why: frozen[$j] child types vs final',
+        );
+        expect(
+          htmlRenderer.render(<MarkdownBlockNode>[si]),
+          htmlRenderer.render(<MarkdownBlockNode>[fi]),
+          reason: '$why: frozen[$j] html vs final',
+        );
+      }
+    }
+  }
+}
+
+void _expectChunkedStreamParity(
+  List<String> chunks,
+  MarkdownOptions options,
+  String why, {
+  List<Type>? expectedBlockTypes,
+}) {
+  final MarkdownEngine eng = MarkdownEngine(defaultOptions: options);
+  final String fullSource = chunks.join();
+  final MarkdownDocument fullFinal = eng.parse(fullSource);
+  if (expectedBlockTypes != null) {
+    expect(
+      fullFinal.blocks.map((MarkdownBlockNode b) => b.runtimeType).toList(),
+      expectedBlockTypes,
+      reason: '$why: expected full block types',
+    );
+  }
+
+  final StreamingMarkdownController c = StreamingMarkdownController(
+    options: options,
+  );
+  int prevPrefix = 0;
+  int discardSignals = 0;
+  c.addListener(() {
+    final int cur = c.settledPrefixBlockCount;
+    if (cur == 0 && prevPrefix > 0) {
+      discardSignals++;
+    }
+    prevPrefix = cur;
+  });
+
+  for (int idx = 0; idx < chunks.length; idx++) {
+    c.append(chunks[idx]);
+    expect(discardSignals, 0, reason: '$why: unexpected discard at chunk $idx');
+    _expectMidStreamPrefixMatchesFull(
+      c,
+      eng.parse(c.buffer),
+      options,
+      '$why chunk $idx',
+      fullFinal: fullFinal,
+    );
+  }
+
+  final MarkdownDocument finished = c.finish();
+  expect(discardSignals, 0, reason: '$why: unexpected discard at finish');
+  _expectEqualsFull(finished, fullFinal, '$why finish');
+  _expectOneChunkAndLineByLine(
+    fullSource,
+    options,
+    why,
+    expectedBlockTypes: expectedBlockTypes,
+  );
 }
 
 void _expectOneChunkAndLineByLine(
@@ -1551,4 +1769,319 @@ void main() {
       );
     },
   );
+
+  test('cliff2-list-freeze-unbounded-math-hazards', () {
+    for (final MarkdownOptions opts in <MarkdownOptions>[
+      const MarkdownOptions(),
+      const MarkdownOptions.gfm(),
+    ]) {
+      for (final _MathListCase entry in <_MathListCase>[
+        (
+          chunks: <String>['- a\n\$\$ y\n- b\n', '\$\$\n'],
+          nonMathTypes: <Type>[ListNode],
+        ),
+        (
+          chunks: <String>['- a\n\$\$y\n-\n', '\$\$'],
+          nonMathTypes: <Type>[ListNode, ParagraphNode],
+        ),
+        (
+          chunks: <String>['- a\n\\[\n-\n', '\\]'],
+          nonMathTypes: <Type>[ListNode, ParagraphNode],
+        ),
+        (
+          chunks: <String>['- a\n\\[ y\n- b\n', '\\]\n'],
+          nonMathTypes: <Type>[ListNode],
+        ),
+        (
+          chunks: <String>['1. a\n\$\$ y\n2. b\n3. c\n', '\$\$\n'],
+          nonMathTypes: <Type>[ListNode],
+        ),
+        (
+          chunks: <String>['- > a\n\$\$ y\n- b\n', '\$\$\n'],
+          nonMathTypes: <Type>[ListNode],
+        ),
+      ]) {
+        final String label = escapeForReport(entry.chunks.join());
+        final List<Type> expectedTypes = opts.math
+            ? <Type>[ListNode, MathBlockNode]
+            : entry.nonMathTypes;
+        _expectChunkedStreamParity(
+          entry.chunks,
+          opts,
+          'list-math ($label, math=${opts.math})',
+          expectedBlockTypes: expectedTypes,
+        );
+
+        if (opts.math) {
+          final String firstLabel = escapeForReport(entry.chunks[0]);
+          final StreamingMarkdownController cHold = StreamingMarkdownController(
+            options: opts,
+          );
+          cHold.append(entry.chunks[0]);
+          expect(
+            debugFrozenListItemCount(cHold),
+            0,
+            reason: 'must not freeze past math hazard: $firstLabel',
+          );
+          cHold.append(entry.chunks[1]);
+          _expectEqualsFull(
+            cHold.finish(),
+            _defaultEngine.parse(cHold.buffer),
+            'hold check $label',
+          );
+        }
+      }
+
+      // Partial prefix before an unbounded math hazard still freezes up to the
+      // largest k whose item start passes the freeze query.
+      final List<String> partialChunks = <String>[
+        '1. z\n2. a\n\$\$ y\n3. b\n',
+        '\$\$\n',
+      ];
+      _expectChunkedStreamParity(
+        partialChunks,
+        opts,
+        'list-math partial prefix (math=${opts.math})',
+        expectedBlockTypes: opts.math
+            ? <Type>[ListNode, MathBlockNode]
+            : <Type>[ListNode],
+      );
+      if (opts.math) {
+        final StreamingMarkdownController cPartial =
+            StreamingMarkdownController(options: opts);
+        cPartial.append(partialChunks[0]);
+        expect(debugFrozenListItemCount(cPartial), 1);
+        cPartial.append(partialChunks[1]);
+        _expectEqualsFull(
+          cPartial.finish(),
+          _defaultEngine.parse(cPartial.buffer),
+          'partial prefix finish',
+        );
+      }
+    }
+  });
+
+  test('cliff2-list-freeze-table-tip-context-hazards', () {
+    for (final MarkdownOptions opts in <MarkdownOptions>[
+      const MarkdownOptions(),
+      const MarkdownOptions.gfm(),
+    ]) {
+      final MarkdownEngine eng = MarkdownEngine(defaultOptions: opts);
+      for (final List<String> chunks in <List<String>>[
+        <String>['- a|b\n  -|-\n-     4\n'],
+        <String>['- a|b\n  -|-\n', '-     4\n'],
+        <String>['* a|b\n  -|-\n*     4\n', '*\n'],
+        <String>['  - a|b\n    -|-\n  -     4\n', '  - next\n'],
+        <String>['1. | x | y |\n   | - | - |\n2.     indented\n', '3. next\n'],
+      ]) {
+        final String label = escapeForReport(chunks.join());
+        _expectChunkedStreamParity(
+          chunks,
+          opts,
+          'list-table-tip ($label, math=${opts.math})',
+          expectedBlockTypes: <Type>[ListNode],
+        );
+      }
+
+      // Item 0 must not freeze before '-     4\n', and when '*\n' follows,
+      // items 0 and 1 freeze together with item 1 kept as ParagraphNode.
+      final StreamingMarkdownController cTwo = StreamingMarkdownController(
+        options: opts,
+      );
+      cTwo.append('* a|b\n  -|-\n*     4\n');
+      expect(debugFrozenListItemCount(cTwo), 0);
+      _expectMidStreamPrefixMatchesFull(
+        cTwo,
+        eng.parse(cTwo.buffer),
+        opts,
+        'two-item hold mid',
+      );
+      cTwo.append('*\n');
+      expect(debugFrozenListItemCount(cTwo), 2);
+      final ListNode midList = cTwo.currentDocument.blocks.single as ListNode;
+      expect(midList.items[0].children.single, isA<TableNode>());
+      expect(midList.items[1].children.single, isA<ParagraphNode>());
+      _expectMidStreamPrefixMatchesFull(
+        cTwo,
+        eng.parse(cTwo.buffer),
+        opts,
+        'three-item batch freeze mid',
+      );
+      _expectEqualsFull(
+        cTwo.finish(),
+        eng.parse(cTwo.buffer),
+        'three-item batch freeze finish',
+      );
+
+      // Preceding safe item freezes while the hazardous item boundary holds.
+      final StreamingMarkdownController cPrefix = StreamingMarkdownController(
+        options: opts,
+      );
+      cPrefix.append('* z\n* a|b\n  -|-\n*     4\n');
+      expect(debugFrozenListItemCount(cPrefix), 1);
+      _expectMidStreamPrefixMatchesFull(
+        cPrefix,
+        eng.parse(cPrefix.buffer),
+        opts,
+        'prefix before table-tip item mid',
+      );
+      _expectEqualsFull(
+        cPrefix.finish(),
+        eng.parse(cPrefix.buffer),
+        'prefix before table-tip item finish',
+      );
+    }
+  });
+
+  test('cliff1-math-confirm-past-close-line-hazards', () {
+    for (final MarkdownOptions opts in <MarkdownOptions>[
+      const MarkdownOptions(),
+      const MarkdownOptions.gfm(),
+    ]) {
+      final MarkdownEngine eng = MarkdownEngine(defaultOptions: opts);
+
+      for (final _MathFenceCase entry in <_MathFenceCase>[
+        (
+          chunks: <String>['\$\$y\n```\$\$\n```\n\$\$', 'y'],
+          expected: <Type>[ParagraphNode, CodeBlockNode, ParagraphNode],
+        ),
+        (
+          chunks: <String>['\\[\n~~~\n\\]\n~~~\n\\]', 'y'],
+          expected: <Type>[ParagraphNode, CodeBlockNode, ParagraphNode],
+        ),
+        (
+          chunks: <String>['\$\$y\n~~~\$\$\n~~~ a\n~~~\n# Next\n\$\$', 'y'],
+          expected: <Type>[
+            ParagraphNode,
+            CodeBlockNode,
+            HeadingNode,
+            ParagraphNode,
+          ],
+        ),
+        (
+          chunks: <String>['\$\$y\n```\$\$\n- b\n- c\n```\n\$\$', 'y'],
+          expected: <Type>[ParagraphNode, CodeBlockNode, ParagraphNode],
+        ),
+      ]) {
+        final String label = escapeForReport(entry.chunks.join());
+        _expectChunkedStreamParity(
+          entry.chunks,
+          opts,
+          'confirm-past-close ($label, math=${opts.math})',
+          expectedBlockTypes: entry.expected,
+        );
+
+        if (opts.math) {
+          final String firstLabel = escapeForReport(entry.chunks[0]);
+          final StreamingMarkdownController cHold = StreamingMarkdownController(
+            options: opts,
+          );
+          cHold.append(entry.chunks[0]);
+          expect(
+            cHold.settledBlockCount,
+            0,
+            reason: 'must not settle inside hazard: $firstLabel',
+          );
+          _expectMidStreamPrefixMatchesFull(
+            cHold,
+            eng.parse(cHold.buffer),
+            opts,
+            'confirm-past-close chunk 0 mid',
+          );
+          cHold.append(entry.chunks[1]);
+          _expectMidStreamPrefixMatchesFull(
+            cHold,
+            eng.parse(cHold.buffer),
+            opts,
+            'confirm-past-close chunk 1 mid',
+          );
+          _expectEqualsFull(
+            cHold.finish(),
+            eng.parse(cHold.buffer),
+            'confirm-past-close hold finish',
+          );
+        }
+      }
+
+      // Retained replaceText after a fenced math closer inside ~~~.
+      final StreamingMarkdownController cRep = StreamingMarkdownController(
+        options: opts,
+      );
+      cRep.append('\$\$y\n~~~\n\$\$\n~~~\n\$\$\n');
+      if (opts.math) {
+        expect(cRep.settledBlockCount, 0);
+      }
+      _expectMidStreamPrefixMatchesFull(
+        cRep,
+        eng.parse(cRep.buffer),
+        opts,
+        'replaceText math-fence before replace',
+      );
+      cRep.replaceText('\$\$y\n~~~\n\$\$\n');
+      final MarkdownDocument fullRep = eng.parse(cRep.buffer);
+      expect(
+        fullRep.blocks.map((MarkdownBlockNode b) => b.runtimeType).toList(),
+        <Type>[ParagraphNode, CodeBlockNode],
+      );
+      _expectMidStreamPrefixMatchesFull(
+        cRep,
+        fullRep,
+        opts,
+        'replaceText math-fence after replace',
+        fullFinal: fullRep,
+      );
+      expect(cRep.currentDocument.toHtml(), fullRep.toHtml());
+      _expectEqualsFull(
+        cRep.finish(),
+        fullRep,
+        'replaceText math-fence finish (math=${opts.math})',
+      );
+
+      // Once a valid cut follows the confirming line, the entire group settles.
+      if (opts.math) {
+        final StreamingMarkdownController cGroup = StreamingMarkdownController(
+          options: opts,
+        );
+        cGroup.append('\$\$y\n~~~\$\$\n~~~ a\n~~~\n# \$\$\n\nAfter\n');
+        expect(cGroup.settledBlockCount, 3);
+        final MarkdownDocument fullGroup = eng.parse(cGroup.buffer);
+        _expectMidStreamPrefixMatchesFull(
+          cGroup,
+          fullGroup,
+          opts,
+          'confirm-past-close group settle mid',
+          fullFinal: fullGroup,
+        );
+        _expectEqualsFull(
+          cGroup.finish(),
+          fullGroup,
+          'confirm-past-close group settle finish',
+        );
+      }
+    }
+  });
+
+  test('cliff2-reusable-parser-reportBlockUse-false-gates-queries', () {
+    final ReusableNormalizedBlockParser bp = ReusableNormalizedBlockParser(
+      const MarkdownOptions(),
+    )..streamRecording = true;
+
+    bp.parse('- a\n- b\n', reportBlockUse: true);
+    expect(bp.trailingListMeta, isNotNull);
+    bp.parse('- c\n- d\n', reportBlockUse: false);
+    expect(bp.trailingListMeta, isNull);
+
+    bp.parse('- a\n\$\$ y\n- b\n', reportBlockUse: true);
+    expect(bp.isFinalCutBoundary(9), isFalse);
+    expect(bp.isFinalItemFreezeBoundary(9), isFalse);
+    bp.parse('- a\n\$\$ y\n- b\n', reportBlockUse: false);
+    expect(bp.isFinalCutBoundary(9), isTrue);
+    expect(bp.isFinalItemFreezeBoundary(9), isTrue);
+
+    // Bounded container-exit math abort at a terminated sibling item opener
+    // blocks top-level cuts inside (0, 14) while allowing item freeze at 7.
+    bp.parse('- \$\$ 0\n- \$\$ 1\n', reportBlockUse: true);
+    expect(bp.isFinalCutBoundary(7), isFalse);
+    expect(bp.isFinalItemFreezeBoundary(7), isTrue);
+  });
 }
