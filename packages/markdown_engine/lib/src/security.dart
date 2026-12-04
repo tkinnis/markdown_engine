@@ -5,6 +5,11 @@ import 'options.dart';
 import 'unicode.dart';
 import 'url_utils.dart';
 
+/// Returns whether a link destination may be emitted. It can only narrow what
+/// [MarkdownUrlPolicy] allows: a `true` result never admits a destination the
+/// policy blocks.
+typedef MarkdownLinkFilter = bool Function(String destination);
+
 /// Policy governing allowed and blocked URI schemes and hosts for links and
 /// images when URL sanitization is enabled.
 @immutable
@@ -736,6 +741,7 @@ String sanitizeRawHtml(
   String html,
   MarkdownUrlPolicy urlPolicy, {
   MarkdownUrlPolicy? imageUrlPolicy,
+  MarkdownLinkFilter? linkFilter,
 }) {
   if (html.isEmpty || !html.contains('<')) {
     return html;
@@ -913,7 +919,11 @@ String sanitizeRawHtml(
                   (lowerName == 'src' || lowerName == 'longdesc')
               ? effectiveImagePolicy
               : urlPolicy;
-          if (decoded.trim().isEmpty || !attrPolicy.isAllowed(decoded)) {
+          if (decoded.trim().isEmpty ||
+              !attrPolicy.isAllowed(decoded) ||
+              (lowerName == 'href' &&
+                  linkFilter != null &&
+                  !linkFilter(decoded.trim()))) {
             continue;
           }
         } else if (lowerName == 'srcset') {
@@ -947,7 +957,15 @@ String sanitizeRawHtml(
 /// Ensures [id] carries GitHub's `user-content-` anchor prefix without
 /// duplicating an existing prefix.
 String ensureUserContentPrefix(String id) =>
-    id.startsWith('user-content-') ? id : 'user-content-$id';
+    ensureIdPrefix(id, userContentIdPrefix);
+
+/// GitHub's anchor namespace prefix.
+const String userContentIdPrefix = 'user-content-';
+
+/// Ensures [id] starts with [prefix] without duplicating an existing prefix.
+/// An empty [prefix] leaves [id] unchanged.
+String ensureIdPrefix(String id, String prefix) =>
+    id.startsWith(prefix) ? id : '$prefix$id';
 
 /// Truncates [s] at the first ASCII C0 control code unit (`< 0x20`) other than
 /// horizontal tab (`0x09`), line feed (`0x0A`), or carriage return (`0x0D`).
@@ -1208,6 +1226,7 @@ List<TextAutolinkMatch> findGithubTextAutolinks(
   String text, {
   required bool sanitizeUrls,
   required MarkdownUrlPolicy urlPolicy,
+  MarkdownLinkFilter? linkFilter,
 }) {
   if (!text.contains('://') && !text.contains('www.') && !text.contains('@')) {
     return const <TextAutolinkMatch>[];
@@ -1237,7 +1256,8 @@ List<TextAutolinkMatch> findGithubTextAutolinks(
         continue;
       }
       final String href = 'mailto:$raw';
-      if (sanitizeUrls && !urlPolicy.isAllowed(href)) {
+      if ((sanitizeUrls && !urlPolicy.isAllowed(href)) ||
+          (linkFilter != null && !linkFilter(href))) {
         continue;
       }
       matches.add((
@@ -1254,7 +1274,8 @@ List<TextAutolinkMatch> findGithubTextAutolinks(
       continue;
     }
     final String href = raw.startsWith('www.') ? 'http://$raw' : raw;
-    if (sanitizeUrls && !urlPolicy.isAllowed(href)) {
+    if ((sanitizeUrls && !urlPolicy.isAllowed(href)) ||
+        (linkFilter != null && !linkFilter(href))) {
       continue;
     }
     matches.add((
@@ -1352,6 +1373,9 @@ String sanitizeGithubHtmlFragment(
   String html, {
   required MarkdownOptions options,
   List<String?> headingSlugs = const <String?>[],
+  String idPrefix = userContentIdPrefix,
+  MarkdownLinkFilter? linkFilter,
+  bool injectHeadingSlugIds = true,
 }) {
   if (html.isEmpty) {
     return '';
@@ -1450,6 +1474,7 @@ String sanitizeGithubHtmlFragment(
       rawText,
       sanitizeUrls: options.sanitizeUrls,
       urlPolicy: urlPolicy,
+      linkFilter: linkFilter,
     );
     if (links.isEmpty) {
       target.write(rawText);
@@ -1735,7 +1760,10 @@ String sanitizeGithubHtmlFragment(
         if (lowerName == 'href' || lowerName == 'cite') {
           final String trimmedUrl = decoded.trim();
           if (trimmedUrl.isEmpty ||
-              (options.sanitizeUrls && !urlPolicy.isAllowed(trimmedUrl))) {
+              (options.sanitizeUrls && !urlPolicy.isAllowed(trimmedUrl)) ||
+              (lowerName == 'href' &&
+                  linkFilter != null &&
+                  !linkFilter(trimmedUrl))) {
             continue;
           }
           target
@@ -1777,7 +1805,7 @@ String sanitizeGithubHtmlFragment(
           if (cleanedId.isEmpty) {
             continue;
           }
-          final String prefixed = ensureUserContentPrefix(cleanedId);
+          final String prefixed = ensureIdPrefix(cleanedId, idPrefix);
           target
             ..write(' ')
             ..write(lowerName)
@@ -1806,10 +1834,11 @@ String sanitizeGithubHtmlFragment(
       headingCursor++;
       if (!emittedIdAttr &&
           options.headingSlugs &&
+          injectHeadingSlugIds &&
           slug != null &&
           slug.isNotEmpty) {
         target.write(' id="');
-        writeEscapedHtml(target, ensureUserContentPrefix(slug));
+        writeEscapedHtml(target, ensureIdPrefix(slug, idPrefix));
         target.write('"');
       }
     }

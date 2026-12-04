@@ -57,6 +57,13 @@ export 'src/ast.dart'
 export 'src/budgets.dart' show MarkdownBudgets;
 export 'src/document.dart' show MarkdownDocument, MarkdownDocumentFacet;
 export 'src/engine.dart' show MarkdownEngine;
+export 'src/html_render_options.dart'
+    show
+        MarkdownHtmlCodeBlockHook,
+        MarkdownHtmlHeadingIds,
+        MarkdownHtmlMathHook,
+        MarkdownHtmlRenderOptions,
+        MarkdownHtmlResult;
 export 'src/html_renderer.dart' show HtmlRenderer;
 export 'src/incremental.dart'
     show
@@ -73,7 +80,8 @@ export 'src/options.dart'
         MarkdownSubscriptRule;
 export 'src/reconcile.dart' show reconcileBlockIds;
 export 'src/rendered_text.dart' show MarkdownRenderedSpan, MarkdownRenderedText;
-export 'src/security.dart' show MarkdownUrlPolicy, isRemoteImageAddress;
+export 'src/security.dart'
+    show MarkdownLinkFilter, MarkdownUrlPolicy, isRemoteImageAddress;
 export 'src/slugs.dart'
     show HeadingSlugGenerator, MarkdownSlugStyle, slugifyHeadingText;
 export 'src/streaming.dart' show StreamingMarkdownController;

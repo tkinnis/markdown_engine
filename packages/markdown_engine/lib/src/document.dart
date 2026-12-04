@@ -6,6 +6,7 @@ import 'package:meta/meta.dart';
 
 import 'ast.dart';
 import 'ast_walkers.dart';
+import 'html_render_options.dart';
 import 'html_renderer.dart';
 import 'options.dart';
 import 'rendered_text.dart';
@@ -225,12 +226,26 @@ final class MarkdownDocument {
   }
 
   /// Renders this document into CommonMark/GFM HTML output.
-  String toHtml() {
+  ///
+  /// [sanitizeHtml] overrides `options.sanitizeHtml` for this call, and
+  /// [render] shapes heading ids, the id namespace, link filtering and the
+  /// code and math hooks. Called with no arguments the output is that of
+  /// [options] alone. The empty document renders `''` under every argument.
+  String toHtml({bool? sanitizeHtml, MarkdownHtmlRenderOptions? render}) {
     final String? cachedHtml = _html;
     if (cachedHtml != null) {
       return cachedHtml;
     }
-    return HtmlRenderer(options: options).render(_blocks);
+    if (sanitizeHtml == null && render == null) {
+      return HtmlRenderer(options: options).render(_blocks);
+    }
+    final MarkdownOptions effective =
+        sanitizeHtml == null || sanitizeHtml == options.sanitizeHtml
+        ? options
+        : options.copyWith(sanitizeHtml: sanitizeHtml);
+    return HtmlRenderer(
+      options: effective,
+    ).renderWithResult(_blocks, render: render).html;
   }
 
   /// Extracts normalized plain text from this document using [style].

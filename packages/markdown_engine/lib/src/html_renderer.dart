@@ -1,6 +1,7 @@
 import 'ast.dart';
 import 'budgets.dart';
 import 'html_block_parser.dart';
+import 'html_render_options.dart';
 import 'options.dart';
 import 'security.dart';
 import 'url_utils.dart';
@@ -26,18 +27,152 @@ final class HtmlRenderer {
     state.renderBlocks(blocks);
     return state.buffer.toString();
   }
+
+  /// Renders [blocks] like [render], shaped by the per-call [render] options,
+  /// and reports whether `MarkdownBudgets.maxOutputBytes` cut the output.
+  ///
+  /// With `null` or a default [MarkdownHtmlRenderOptions] the HTML is identical
+  /// to [render].
+  MarkdownHtmlResult renderWithResult(
+    List<MarkdownBlockNode> blocks, {
+    MarkdownHtmlRenderOptions? render,
+  }) {
+    if (blocks.isEmpty) {
+      return const MarkdownHtmlResult(html: '', truncated: false);
+    }
+    final _HtmlRenderState state = _HtmlRenderState(
+      options: options,
+      budgets: options.effectiveBudgets,
+      render: render,
+    );
+    state.renderBlocks(blocks);
+    return MarkdownHtmlResult(
+      html: state.buffer.toString(),
+      truncated: state.truncated,
+    );
+  }
+
+  /// Renders [blocks] as a standalone HTML document and reports whether the
+  /// output budget cut the body.
+  ///
+  /// The layout is fixed: a `<!DOCTYPE html>` document with a UTF-8 charset, a
+  /// viewport meta, the escaped [title], and a `<style>` element holding
+  /// [stylesheet] when it is not null or empty. No script, external resource or
+  /// `<meta http-equiv>` is written. Any `</style` in [stylesheet] is written
+  /// as `<\/style` so the CSS cannot close its element. The body is exactly
+  /// what [renderWithResult] writes, so raw HTML in the source is governed by
+  /// [options] and [render].
+  ///
+  /// The `truncated` flag covers the output budget only.
+  MarkdownHtmlResult renderDocumentWithResult(
+    List<MarkdownBlockNode> blocks, {
+    String title = '',
+    String? stylesheet,
+    String lang = 'en',
+    MarkdownHtmlRenderOptions? render,
+  }) {
+    final MarkdownHtmlResult body = renderWithResult(blocks, render: render);
+    final StringBuffer out = StringBuffer('<!DOCTYPE html>\n<html lang="');
+    writeEscapedHtml(out, lang);
+    out.write(
+      '">\n<head>\n<meta charset="utf-8">\n'
+      '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+      '<title>',
+    );
+    writeEscapedHtml(out, title);
+    out.write('</title>\n');
+    if (stylesheet != null && stylesheet.isNotEmpty) {
+      out
+        ..write('<style>\n')
+        ..write(
+          stylesheet.replaceAllMapped(
+            RegExp('</style', caseSensitive: false),
+            (Match m) => '<\\/${m.group(0)!.substring(2)}',
+          ),
+        )
+        ..write('\n</style>\n');
+    }
+    out
+      ..write('</head>\n<body>\n')
+      ..write(body.html)
+      ..write('</body>\n</html>\n');
+    return MarkdownHtmlResult(html: out.toString(), truncated: body.truncated);
+  }
+
+  /// Renders [blocks] as a standalone HTML document. See
+  /// [renderDocumentWithResult] for the layout.
+  String renderDocument(
+    List<MarkdownBlockNode> blocks, {
+    String title = '',
+    String? stylesheet,
+    String lang = 'en',
+    MarkdownHtmlRenderOptions? render,
+  }) => renderDocumentWithResult(
+    blocks,
+    title: title,
+    stylesheet: stylesheet,
+    lang: lang,
+    render: render,
+  ).html;
 }
 
 final class _HtmlRenderState {
-  _HtmlRenderState({required this.options, required this.budgets});
+  _HtmlRenderState({
+    required this.options,
+    required this.budgets,
+    MarkdownHtmlRenderOptions? render,
+  }) : _idPrefix =
+           render?.idPrefix ?? (options.resolveHtml ? userContentIdPrefix : ''),
+       _explicitIds = switch (render?.headingIds) {
+         null => options.explicitHeadingIds,
+         MarkdownHtmlHeadingIds.none => false,
+         MarkdownHtmlHeadingIds.explicit || MarkdownHtmlHeadingIds.all => true,
+       },
+       _slugIds = switch (render?.headingIds) {
+         null => options.resolveHtml && options.headingSlugs,
+         MarkdownHtmlHeadingIds.none ||
+         MarkdownHtmlHeadingIds.explicit => false,
+         MarkdownHtmlHeadingIds.all => true,
+       },
+       _linkFilter = render?.linkFilter,
+       _codeBlockHook = render?.codeBlockHtml,
+       _mathHook = render?.mathHtml {
+    _rebaseBakedIds = options.resolveHtml && _idPrefix != userContentIdPrefix;
+  }
 
   final MarkdownOptions options;
   final MarkdownBudgets budgets;
   final StringBuffer buffer = StringBuffer();
+  final String _idPrefix;
+  final bool _explicitIds;
+  final bool _slugIds;
+  final MarkdownLinkFilter? _linkFilter;
+  final MarkdownHtmlCodeBlockHook? _codeBlockHook;
+  final MarkdownHtmlMathHook? _mathHook;
+  late final bool _rebaseBakedIds;
   int _rawHtmlBytesEmitted = 0;
   bool _inStrong = false;
 
-  bool get _outputBudgetReached => buffer.length >= budgets.maxOutputBytes;
+  /// Whether the output budget stopped rendering with nodes remaining.
+  bool truncated = false;
+
+  bool get _outputBudgetReached {
+    if (buffer.length < budgets.maxOutputBytes) {
+      return false;
+    }
+    truncated = true;
+    return true;
+  }
+
+  String _prefixed(String id) => ensureIdPrefix(id, _idPrefix);
+
+  /// Writes a hook result verbatim, ending it with a newline.
+  void _writeHookBlock(String html) {
+    buffer.write(html);
+    if (!html.endsWith('\n')) {
+      buffer.writeln();
+    }
+  }
 
   void renderBlocks(List<MarkdownBlockNode> blocks) {
     final int len = blocks.length;
@@ -61,19 +196,12 @@ final class _HtmlRenderState {
         buffer
           ..write('<')
           ..write(tag);
-        if (options.resolveHtml) {
-          final String? rawId =
-              (options.explicitHeadingIds && block.explicitId != null)
-              ? block.explicitId
-              : (options.headingSlugs ? block.slug : null);
-          if (rawId != null && rawId.isNotEmpty) {
-            buffer.write(' id="');
-            writeEscapedHtml(buffer, ensureUserContentPrefix(rawId));
-            buffer.write('"');
-          }
-        } else if (options.explicitHeadingIds && block.explicitId != null) {
+        final String? rawId = (_explicitIds && block.explicitId != null)
+            ? block.explicitId
+            : (_slugIds ? block.slug : null);
+        if (rawId != null && rawId.isNotEmpty) {
           buffer.write(' id="');
-          writeEscapedHtml(buffer, block.explicitId!);
+          writeEscapedHtml(buffer, _prefixed(rawId));
           buffer.write('"');
         }
         buffer.write('>');
@@ -87,6 +215,14 @@ final class _HtmlRenderState {
         renderInlines(rawParagraphInlines(block));
         buffer.writeln('</p>');
       case CodeBlockNode():
+        final MarkdownHtmlCodeBlockHook? codeHook = _codeBlockHook;
+        if (codeHook != null) {
+          final String? custom = codeHook(block);
+          if (custom != null) {
+            _writeHookBlock(custom);
+            return;
+          }
+        }
         buffer.write('<pre><code');
         final String? lang = block.language;
         if (block.isFenced && lang != null && lang.isNotEmpty) {
@@ -209,7 +345,7 @@ final class _HtmlRenderState {
           final String? anchorId = rawAlignedAnchorId(block);
           if (anchorId != null && anchorId.isNotEmpty) {
             buffer.write(' id="');
-            writeEscapedHtml(buffer, ensureUserContentPrefix(anchorId));
+            writeEscapedHtml(buffer, _prefixed(anchorId));
             buffer.write('"');
           }
         }
@@ -233,6 +369,14 @@ final class _HtmlRenderState {
         }
         buffer.writeln('</figure>');
       case MathBlockNode():
+        final MarkdownHtmlMathHook? mathHook = _mathHook;
+        if (mathHook != null) {
+          final String? custom = mathHook(block.latex, display: true);
+          if (custom != null) {
+            _writeHookBlock(custom);
+            return;
+          }
+        }
         buffer
           ..write(r'<div class="math math-display">')
           ..write('\$\$\n');
@@ -525,19 +669,22 @@ final class _HtmlRenderState {
             isBlockedLinkNode(node) ||
             (options.sanitizeUrls &&
                 node.destination.isNotEmpty &&
-                !options.urlPolicy.isAllowed(node.destination));
+                !options.urlPolicy.isAllowed(node.destination)) ||
+            (_linkFilter != null &&
+                node.destination.isNotEmpty &&
+                !_linkFilter(node.destination));
         buffer.write('<a');
         if (options.resolveHtml) {
           final String? anchorId = rawLinkAnchorId(node);
           if (anchorId != null && anchorId.isNotEmpty) {
             buffer.write(' id="');
-            writeEscapedHtml(buffer, ensureUserContentPrefix(anchorId));
+            writeEscapedHtml(buffer, _prefixed(anchorId));
             buffer.write('"');
           }
           final String? anchorName = rawLinkAnchorName(node);
           if (anchorName != null && anchorName.isNotEmpty) {
             buffer.write(' name="');
-            writeEscapedHtml(buffer, ensureUserContentPrefix(anchorName));
+            writeEscapedHtml(buffer, _prefixed(anchorName));
             buffer.write('"');
           }
         }
@@ -610,6 +757,14 @@ final class _HtmlRenderState {
         }
         buffer.write(' />');
       case MathInlineNode():
+        final MarkdownHtmlMathHook? mathHook = _mathHook;
+        if (mathHook != null) {
+          final String? custom = mathHook(node.latex, display: false);
+          if (custom != null) {
+            buffer.write(custom);
+            return;
+          }
+        }
         buffer.write(r'<span class="math math-inline">$');
         writeEscapedHtml(buffer, node.latex);
         buffer.write(r'$</span>');
@@ -642,12 +797,12 @@ final class _HtmlRenderState {
           buffer.write('<a');
           if (rawAnchorHasExplicitId(node) && node.id.isNotEmpty) {
             buffer.write(' id="');
-            writeEscapedHtml(buffer, ensureUserContentPrefix(node.id));
+            writeEscapedHtml(buffer, _prefixed(node.id));
             buffer.write('"');
           }
           if (node.name != null && node.name!.isNotEmpty) {
             buffer.write(' name="');
-            writeEscapedHtml(buffer, ensureUserContentPrefix(node.name!));
+            writeEscapedHtml(buffer, _prefixed(node.name!));
             buffer.write('"');
           }
           buffer.write('>');
@@ -655,7 +810,7 @@ final class _HtmlRenderState {
           buffer.write('</a>');
         } else {
           buffer.write('<a id="');
-          writeEscapedHtml(buffer, node.id);
+          writeEscapedHtml(buffer, _prefixed(node.id));
           buffer.write('"></a>');
         }
       case PictureInlineNode():
@@ -749,7 +904,10 @@ final class _HtmlRenderState {
         buffer.write('>');
         buffer.write('</picture>');
       case RawHtmlInlineNode():
-        _writeRawHtml(node.html, allowLineTermination: false);
+        _writeRawHtml(
+          _rebaseBakedIds ? _rebaseInlineIds(node.html) : node.html,
+          allowLineTermination: false,
+        );
     }
   }
 
@@ -768,6 +926,9 @@ final class _HtmlRenderState {
       headingSlugs: collectResolvedHtmlHeadingSlugs(
         rawPreResolvedHtmlFragment(block),
       ),
+      idPrefix: _idPrefix,
+      linkFilter: _linkFilter,
+      injectHeadingSlugIds: _slugIds,
     );
     if (output.isEmpty) {
       return;
@@ -794,6 +955,7 @@ final class _HtmlRenderState {
         output,
         options.urlPolicy,
         imageUrlPolicy: options.effectiveImageUrlPolicy,
+        linkFilter: _linkFilter,
       );
       if (output.isEmpty) {
         return;
@@ -807,4 +969,9 @@ final class _HtmlRenderState {
       buffer.writeln();
     }
   }
+
+  /// Swaps the `user-content-` segment that parse-time inline tag sanitising
+  /// bakes into ` id="` for [_idPrefix].
+  String _rebaseInlineIds(String html) =>
+      html.replaceAll(' id="$userContentIdPrefix', ' id="$_idPrefix');
 }
