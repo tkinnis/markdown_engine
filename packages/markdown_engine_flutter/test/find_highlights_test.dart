@@ -241,6 +241,47 @@ void main() {
       },
     );
 
+    testWidgets('an option that changes the rendered text drops the matches', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      const String data = 'one\nneedle two\n';
+      await tester.pumpWidget(_view(data, controller));
+      await _settle(tester);
+      controller.setHighlights(controller.find('needle'));
+      expect(controller.highlights.value.matches, hasLength(1));
+
+      await tester.pumpWidget(
+        _view(
+          data,
+          controller,
+          options: const MarkdownOptions(softBreakAsHardBreak: true),
+        ),
+      );
+      await _settle(tester);
+      expect(controller.highlights.value, MarkdownHighlights.none);
+      // Mutation that fails this test: removing the content-identity clause
+      // of the prune rule.
+    });
+
+    test('setHighlights drops matches outside their block text', () {
+      final MarkdownController controller = MarkdownController(
+        initialDocument: const MarkdownEngine().parse('one needle\n'),
+      );
+      addTearDown(controller.dispose);
+      final MarkdownTextMatch m = controller.find('needle').single;
+      controller.setHighlights(<MarkdownTextMatch>[
+        MarkdownTextMatch(blockId: m.blockId, start: 4, end: 99),
+        MarkdownTextMatch(blockId: m.blockId, start: -1, end: 3),
+        MarkdownTextMatch(blockId: m.blockId, start: 5, end: 5),
+        MarkdownTextMatch(blockId: 'absent', start: 0, end: 1),
+      ]);
+      expect(controller.highlights.value, MarkdownHighlights.none);
+      // Mutation that fails this test: dropping the range check in
+      // setHighlights.
+    });
+
     testWidgets('an alert title equal to the paragraph text paints nothing', (
       WidgetTester tester,
     ) async {
@@ -308,8 +349,8 @@ void main() {
         false,
       );
       // Mutations that fail this test: allocating the highlights notifier in
-      // the controller constructor, and setting a leaf's highlight base on
-      // construction.
+      // the controller constructor, and queueing a highlight application for
+      // every registered block.
     });
 
     testWidgets('a sliver document paints like a view', (

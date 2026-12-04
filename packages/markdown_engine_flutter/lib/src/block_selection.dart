@@ -79,24 +79,29 @@ bool blockNeedsOwnSelectionContainer(
   };
 }
 
-/// Returns whether [block] mounts under its own [SelectionContainer], under
-/// [options]: with `copyTextStyle` rendered, every block that registers a
-/// [Selectable] does, so its copy can be composed from its rendered text.
-bool blockNeedsSelectionContainer(
+/// The rule that decides whether a block mounts under its own
+/// [SelectionContainer].
+typedef MarkdownSelectionContainerRule = bool Function(
   MarkdownBlockNode block,
-  MarkdownBuilderDelegates delegates,
-  MarkdownRenderOptions options, {
+  MarkdownBuilderDelegates delegates, {
   required bool showFrontmatter,
-}) {
-  if (options.copyTextStyle == MarkdownTextStyle.rendered) {
-    return !_blockRegistersNothing(block, delegates, showFrontmatter);
-  }
-  return blockNeedsOwnSelectionContainer(
-    block,
-    delegates,
-    showFrontmatter: showFrontmatter,
-  );
-}
+});
+
+/// Returns whether [block] mounts under its own [SelectionContainer] when
+/// `copyTextStyle` is rendered: every block that registers a [Selectable]
+/// does, so its copy can be composed from its rendered text.
+bool blockNeedsRenderedCopyContainer(
+  MarkdownBlockNode block,
+  MarkdownBuilderDelegates delegates, {
+  required bool showFrontmatter,
+}) => !_blockRegistersNothing(block, delegates, showFrontmatter);
+
+/// The container rule for [options], chosen once per options change.
+MarkdownSelectionContainerRule selectionContainerRuleFor(
+  MarkdownRenderOptions options,
+) => options.copyTextStyle == MarkdownTextStyle.rendered
+    ? blockNeedsRenderedCopyContainer
+    : blockNeedsOwnSelectionContainer;
 
 int _addRowCells(int sum, List<TableCellNode> row) => sum + row.length;
 
@@ -877,6 +882,7 @@ final class MarkdownBlockSelectionBook {
         blockId,
       );
       if (stale != null) {
+        stale.copyBinding = null;
         (_retired ??= RetiredSelectionDelegateTracker()).retire(blockId, stale);
       }
       return null;
@@ -891,6 +897,18 @@ final class MarkdownBlockSelectionBook {
     return (_delegates ??=
             <String, MarkdownBlockSelectionContainerDelegate>{})[blockId] =
         delegate;
+  }
+
+  /// Clears the rendered-copy binding of every live delegate.
+  void clearCopyBindings() {
+    final Map<String, MarkdownBlockSelectionContainerDelegate>? delegates =
+        _delegates;
+    if (delegates == null) {
+      return;
+    }
+    for (final MarkdownBlockSelectionContainerDelegate d in delegates.values) {
+      d.copyBinding = null;
+    }
   }
 
   /// Records that [blockId] is mounted at [index] and returns its reorder
@@ -930,6 +948,7 @@ final class MarkdownBlockSelectionBook {
         for (final String id in removed) {
           final MarkdownBlockSelectionContainerDelegate delegate = delegates
               .remove(id)!;
+          delegate.copyBinding = null;
           (_retired ??= RetiredSelectionDelegateTracker()).retire(id, delegate);
         }
       }

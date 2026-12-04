@@ -70,13 +70,19 @@ Future<void> _pumpView(
   FocusNode focus,
   String source, {
   MarkdownRenderOptions options = _rendered,
+  bool scrollable = true,
 }) async {
   await tester.binding.setSurfaceSize(const Size(800, 2000));
   addTearDown(() => tester.binding.setSurfaceSize(null));
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
-        body: MarkdownView(source, focusNode: focus, renderOptions: options),
+        body: MarkdownView(
+          source,
+          focusNode: focus,
+          renderOptions: options,
+          scrollable: scrollable,
+        ),
       ),
     ),
   );
@@ -198,6 +204,80 @@ void main() {
       // Mutation that fails this test: forcing containers under the default
       // copy style.
     });
+
+    for (final bool scrollable in <bool>[true, false]) {
+      testWidgets('switching back to the default style clears the binding of a '
+          'block that still has a container ($scrollable)', (
+        WidgetTester tester,
+      ) async {
+        final FocusNode focus = FocusNode();
+        addTearDown(focus.dispose);
+        const String source = '- first\n- second\n';
+        Iterable<MarkdownBlockSelectionContainerDelegate> delegates() => tester
+            .widgetList<MarkdownBlockSelectionHost>(
+              find.byType(MarkdownBlockSelectionHost),
+            )
+            .map((MarkdownBlockSelectionHost h) => h.delegate);
+
+        await _pumpView(tester, focus, source, scrollable: scrollable);
+        expect(delegates(), isNotEmpty);
+        expect(delegates().every((d) => d.copyBinding != null), isTrue);
+        await _pumpView(
+          tester,
+          focus,
+          source,
+          options: const MarkdownRenderOptions(),
+          scrollable: scrollable,
+        );
+        expect(delegates(), isNotEmpty);
+        expect(delegates().every((d) => d.copyBinding == null), isTrue);
+        // Mutation that fails this test: not clearing the rendered-copy bindings
+        // when the render context changes.
+      });
+
+      testWidgets('a selection survives setHighlights and clearHighlights', (
+        WidgetTester tester,
+      ) async {
+        _mockClipboard();
+        final FocusNode focus = FocusNode();
+        addTearDown(focus.dispose);
+        final MarkdownController controller = MarkdownController();
+        addTearDown(controller.dispose);
+        await tester.binding.setSurfaceSize(const Size(800, 2000));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(
+                'alpha needle omega\n',
+                focusNode: focus,
+                controller: controller,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final Rect rect = tester.getRect(find.textContaining('alpha'));
+        await _drag(
+          tester,
+          rect.topLeft + const Offset(1, 5),
+          rect.bottomRight - const Offset(1, 5),
+        );
+        final String before = await _copy(tester, focus);
+        expect(before, isNotEmpty);
+
+        controller.setHighlights(controller.find('needle'));
+        await tester.pump();
+        await tester.pump();
+        expect(await _copy(tester, focus), before);
+        controller.clearHighlights();
+        await tester.pump();
+        await tester.pump();
+        expect(await _copy(tester, focus), before);
+        // Mutation that fails this test: clearing the selection when a block's
+        // highlight is applied.
+      });
+    }
 
     testWidgets('a selectable of another kind falls back to the base copy '
         'without throwing', (WidgetTester tester) async {

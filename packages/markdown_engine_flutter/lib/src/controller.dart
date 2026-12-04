@@ -301,7 +301,6 @@ final class MarkdownController extends ChangeNotifier {
   MarkdownHighlights _highlightState = MarkdownHighlights.none;
   Map<String, List<MarkdownTextMatch>>? _matchesByBlock;
   Map<String, Object?>? _highlightIdentity;
-  Map<String, String>? _highlightText;
   Set<String>? _pendingHighlightBlocks;
 
   Map<String, bool>? _detailsOpenByBlockId;
@@ -1087,7 +1086,6 @@ final class MarkdownController extends ChangeNotifier {
     _installHighlights(
       byBlock,
       identity,
-      texts,
       MarkdownHighlights(
         matches: List<MarkdownTextMatch>.unmodifiable(kept),
         current: effectiveCurrent,
@@ -1100,13 +1098,12 @@ final class MarkdownController extends ChangeNotifier {
     if (_isDisposed || _matchesByBlock == null) {
       return;
     }
-    _installHighlights(null, null, null, MarkdownHighlights.none);
+    _installHighlights(null, null, MarkdownHighlights.none);
   }
 
   void _installHighlights(
     Map<String, List<MarkdownTextMatch>>? byBlock,
     Map<String, Object?>? identity,
-    Map<String, String>? texts,
     MarkdownHighlights next,
   ) {
     final Set<String> affected = <String>{
@@ -1116,7 +1113,6 @@ final class MarkdownController extends ChangeNotifier {
     final bool hasAny = byBlock != null && byBlock.isNotEmpty;
     _matchesByBlock = hasAny ? byBlock : null;
     _highlightIdentity = hasAny ? identity : null;
-    _highlightText = hasAny ? texts : null;
     _publishHighlights(next);
     affected.forEach(_queueHighlight);
   }
@@ -1146,25 +1142,25 @@ final class MarkdownController extends ChangeNotifier {
     notifier.value = next;
   }
 
-  /// Drops the matches of blocks that left [document], whose content
-  /// identity changed or whose rendered text changed, and applies the rest
-  /// again.
+  /// Drops the matches of blocks that left [document] or whose content
+  /// identity changed, and applies the rest again.
+  ///
+  /// A block's rendered text is a function of its content and of the
+  /// document's options; an option change reparses every block, so an
+  /// unchanged content identity means unchanged rendered text.
   void _pruneHighlights() {
     final Map<String, List<MarkdownTextMatch>>? byBlock = _matchesByBlock;
     if (byBlock == null) {
       return;
     }
     final Map<String, Object?> identity = _highlightIdentity!;
-    final Map<String, String> texts = _highlightText!;
     final Set<String> dropped = <String>{};
     for (final String id in byBlock.keys) {
       final int? index = _indexForBlockId(id);
       final MarkdownBlockNode? block = index == null
           ? null
           : _document.blocks[index];
-      if (block == null ||
-          !identical(block.contentIdentity, identity[id]) ||
-          _document.renderedTextOf(block).text != texts[id]) {
+      if (block == null || !identical(block.contentIdentity, identity[id])) {
         dropped.add(id);
       }
     }
@@ -1172,7 +1168,6 @@ final class MarkdownController extends ChangeNotifier {
       for (final String id in dropped) {
         byBlock.remove(id);
         identity.remove(id);
-        texts.remove(id);
       }
       final MarkdownHighlights previous = _highlightState;
       final MarkdownTextMatch? current =
@@ -1187,7 +1182,6 @@ final class MarkdownController extends ChangeNotifier {
       if (byBlock.isEmpty) {
         _matchesByBlock = null;
         _highlightIdentity = null;
-        _highlightText = null;
       }
       _publishHighlights(
         remaining.isEmpty
@@ -1269,7 +1263,6 @@ final class MarkdownController extends ChangeNotifier {
       _highlightsNotifier != null ||
       _matchesByBlock != null ||
       _highlightIdentity != null ||
-      _highlightText != null ||
       _pendingHighlightBlocks != null;
 
   void _applyHighlight(String blockId) {
@@ -2853,7 +2846,6 @@ final class MarkdownController extends ChangeNotifier {
     _pendingDetailsDirtyIds = null;
     _matchesByBlock = null;
     _highlightIdentity = null;
-    _highlightText = null;
     _pendingHighlightBlocks = null;
     _highlightsNotifier?.dispose();
     _highlightsNotifier = null;

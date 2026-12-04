@@ -2509,6 +2509,12 @@ final class _NonScrollingPayloadHostState
   late MarkdownRenderEnvironment _environment;
   List<MarkdownBlockNode>? _lastVisibleBlocks;
   MarkdownBlockRenderContext? _blockCacheContext;
+
+  /// Whether `copyTextStyle` is rendered, and the container rule that goes
+  /// with it, both chosen when the render context changes.
+  bool _copiesRenderedBlocks = false;
+  MarkdownSelectionContainerRule _containerRule =
+      blockNeedsOwnSelectionContainer;
   final Map<String, CachedBlockEntry> _cachedBlockNodes =
       <String, CachedBlockEntry>{};
   Map<String, RootBlockSpanHandle>? _spanHandles;
@@ -2684,6 +2690,12 @@ final class _NonScrollingPayloadHostState
     if (_blockCacheContext != renderContext) {
       _clearPerBlockCache();
       _blockCacheContext = renderContext;
+      if (_copiesRenderedBlocks) {
+        _selectionBook?.clearCopyBindings();
+      }
+      _copiesRenderedBlocks =
+          p.renderOptions.copyTextStyle == MarkdownTextStyle.rendered;
+      _containerRule = selectionContainerRuleFor(p.renderOptions);
     }
     final bool hasSelectionEnv = env.selectionRegistrar != null;
     if (!hasSelectionEnv) {
@@ -2734,10 +2746,9 @@ final class _NonScrollingPayloadHostState
           selectionBook != null &&
           (sameContent
               ? entry.hasSelectionContainer
-              : blockNeedsSelectionContainer(
+              : _containerRule(
                   block,
                   p.delegates,
-                  p.renderOptions,
                   showFrontmatter: p.showFrontmatter,
                 ));
       final MarkdownBlockSelectionContainerDelegate? selectionDelegate =
@@ -2745,8 +2756,7 @@ final class _NonScrollingPayloadHostState
             blockId,
             needsContainer: needsSelectionContainer,
           );
-      if (selectionDelegate != null &&
-          p.renderOptions.copyTextStyle == MarkdownTextStyle.rendered) {
+      if (selectionDelegate != null && _copiesRenderedBlocks) {
         final MarkdownDocument document = p.document;
         selectionDelegate.copyBinding = (
           blockId: blockId,
