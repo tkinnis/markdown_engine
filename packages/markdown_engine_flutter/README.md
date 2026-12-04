@@ -97,7 +97,7 @@ MarkdownBuilderDelegates buildDiagramDelegates() {
 }
 ```
 
-See the [API Manual](https://github.com/tkinnis/markdown_engine/blob/main/doc/API_MANUAL.md) for custom math, code, and image builder overrides, cache budget tuning (`configureCaches`), and Mermaid worker pool controls, and see the [Architecture Guide](https://github.com/tkinnis/markdown_engine/blob/main/doc/ARCHITECTURE.md) for internal isolate pool and LRU cache details.
+See the [API Manual](https://github.com/tkinnis/markdown_engine/blob/main/doc/API_MANUAL.md) for custom math, code, and image builder overrides, cache budget tuning (`configureCaches`), and Mermaid worker pool controls including `MarkdownBuiltInRenderers.mermaidRenderTimeout`, and see the [Architecture Guide](https://github.com/tkinnis/markdown_engine/blob/main/doc/ARCHITECTURE.md) for internal isolate pool and LRU cache details.
 
 ## Streaming & Large Documents
 
@@ -111,6 +111,7 @@ final StreamingMarkdownController stream = StreamingMarkdownController();
 Widget buildStreamingBubble() {
   return MarkdownView.streaming(
     controller: stream,
+    renderOptions: const MarkdownRenderOptions(followStreamEnd: true),
     padding: const EdgeInsets.all(16.0),
   );
 }

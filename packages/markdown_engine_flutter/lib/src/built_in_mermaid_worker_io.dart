@@ -5,23 +5,25 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show compute, visibleForTesting;
 import 'package:pele_dart/pele_dart.dart' as pele;
 
 import 'built_in_mermaid_worker_stub.dart'
     show
         MermaidWorkerReply,
         SerializedPelePalette,
+        compileMermaidComputeEntry,
         compileMermaidSync,
         decodePelePalette,
-        encodePelePalette;
+        encodePelePalette,
+        unwrapDebugDelayedMermaidCode;
 
 export 'built_in_mermaid_worker_stub.dart'
     show
         MermaidWorkerReply,
         SerializedPelePalette,
-        compileMermaidCompute,
         compileMermaidSync,
+        debugMermaidDelayPrefix,
         decodePelePalette,
         encodePelePalette;
 
@@ -39,6 +41,7 @@ typedef _WorkerWireReply = (
 typedef _QueuedMermaidJob = ({
   String code,
   pele.PelePalette palette,
+  Duration? timeout,
   Completer<MermaidWorkerReply> completer,
 });
 
@@ -77,7 +80,13 @@ void _mermaidWorkerEntryPoint((SendPort, bool) args) {
       throw StateError('Simulated uncaught Mermaid worker error.');
     }
     if (message is (int, String, SerializedPelePalette)) {
-      final (int id, String code, SerializedPelePalette rawPalette) = message;
+      final (int id, String rawCode, SerializedPelePalette rawPalette) =
+          message;
+      String code = rawCode;
+      assert(() {
+        code = unwrapDebugDelayedMermaidCode(rawCode);
+        return true;
+      }());
       final MermaidWorkerReply reply = compileMermaidSync(
         code,
         decodePelePalette(rawPalette),
@@ -123,6 +132,285 @@ MermaidWorkerReply _failureReply({
   );
 }
 
+final Set<void Function()> _activeOneShotCancels = <void Function()>{};
+
+/// Test-only count of currently active timeout-bounded one-shot IO Mermaid
+/// compiles.
+@visibleForTesting
+int get debugActiveOneShotCompileCount => _activeOneShotCancels.length;
+
+/// Cancels all active timeout-bounded one-shot IO Mermaid compiles, killing
+/// their isolates, cancelling their timers, closing their ports, and
+/// completing their pending futures with a shutdown failure reply.
+void cancelActiveOneShotMermaidCompiles() {
+  if (_activeOneShotCancels.isEmpty) {
+    return;
+  }
+  final List<void Function()> cancels = _activeOneShotCancels.toList(
+    growable: false,
+  );
+  for (final void Function() cancel in cancels) {
+    cancel();
+  }
+}
+
+/// Compiles Mermaid [code] against [palette] using a one-shot background
+/// isolate, optionally bounded by [timeout].
+///
+/// When [timeout] is `null`, delegates directly to Flutter's `compute()`. When
+/// [timeout] is non-null, spawns an interruptible [Isolate] whose per-diagram
+/// timer arms once the worker handshake completes and immediately kills the
+/// isolate on timeout or [cancelActiveOneShotMermaidCompiles].
+Future<MermaidWorkerReply> compileMermaidCompute(
+  String code,
+  pele.PelePalette palette, {
+  Duration? timeout,
+}) {
+  if (timeout == null) {
+    return compute<(String, SerializedPelePalette), MermaidWorkerReply>(
+      compileMermaidComputeEntry,
+      (code, encodePelePalette(palette)),
+    );
+  }
+
+  final Completer<MermaidWorkerReply> completer =
+      Completer<MermaidWorkerReply>();
+  final SerializedPelePalette serializedPalette = encodePelePalette(palette);
+  bool closed = false;
+  Isolate? spawnedIsolate;
+  ReceivePort? mainPort;
+  ReceivePort? exitPort;
+  ReceivePort? errorPort;
+  StreamSubscription<dynamic>? mainSub;
+  StreamSubscription<dynamic>? exitSub;
+  StreamSubscription<dynamic>? errorSub;
+  Timer? timer;
+  late final void Function() cancelCallback;
+
+  void cleanup({bool sendGracefulClose = false, SendPort? workerSendPort}) {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    _activeOneShotCancels.remove(cancelCallback);
+    timer?.cancel();
+    timer = null;
+
+    if (sendGracefulClose && workerSendPort != null) {
+      try {
+        workerSendPort.send(null);
+      } on Object {
+        // Isolate may already be shutting down.
+      }
+    }
+
+    final Isolate? running = spawnedIsolate;
+    spawnedIsolate = null;
+
+    if (mainSub != null) {
+      unawaited(mainSub!.cancel());
+      mainSub = null;
+    }
+    if (exitSub != null) {
+      unawaited(exitSub!.cancel());
+      exitSub = null;
+    }
+    if (errorSub != null) {
+      unawaited(errorSub!.cancel());
+      errorSub = null;
+    }
+
+    mainPort?.close();
+    exitPort?.close();
+    errorPort?.close();
+    mainPort = null;
+    exitPort = null;
+    errorPort = null;
+
+    if (running != null) {
+      running.kill(priority: Isolate.immediate);
+    }
+  }
+
+  void finish(
+    MermaidWorkerReply reply, {
+    bool sendGracefulClose = false,
+    SendPort? workerSendPort,
+  }) {
+    cleanup(
+      sendGracefulClose: sendGracefulClose,
+      workerSendPort: workerSendPort,
+    );
+    if (!completer.isCompleted) {
+      completer.complete(reply);
+    }
+  }
+
+  cancelCallback = () {
+    finish(
+      _failureReply(
+        errorCode: 'engineFailed',
+        errorMessage: 'Mermaid worker isolate was shut down.',
+      ),
+    );
+  };
+  _activeOneShotCancels.add(cancelCallback);
+
+  Zone.root.run(() {
+    final ReceivePort rMain = ReceivePort();
+    final ReceivePort rExit = ReceivePort();
+    final ReceivePort rError = ReceivePort();
+    mainPort = rMain;
+    exitPort = rExit;
+    errorPort = rError;
+    SendPort? workerSendPort;
+
+    mainSub = rMain.listen((Object? message) {
+      if (closed) {
+        return;
+      }
+      if (message is SendPort) {
+        workerSendPort = message;
+        try {
+          message.send((1, code, serializedPalette));
+          timer = Timer(timeout, () {
+            if (closed) {
+              return;
+            }
+            finish(
+              _failureReply(
+                errorCode: 'timeout',
+                errorMessage:
+                    'Mermaid diagram render timed out after '
+                    '${timeout.inMilliseconds} ms.',
+              ),
+            );
+          });
+        } on Object catch (error) {
+          finish(
+            _failureReply(
+              errorCode: 'engineFailed',
+              errorMessage: 'Failed to dispatch Mermaid render request: $error',
+            ),
+          );
+        }
+        return;
+      }
+      if (message is _WorkerWireReply) {
+        final (
+          int id,
+          TransferableTypedData? transferable,
+          String? svg,
+          double width,
+          double height,
+          String? semanticsLabel,
+          String? errorCode,
+          String? errorMessage,
+        ) = message;
+        if (id != 1) {
+          return;
+        }
+        late final MermaidWorkerReply reply;
+        if (transferable != null) {
+          try {
+            final Uint8List bytes = transferable.materialize().asUint8List();
+            reply = (
+              compiledBytes: bytes,
+              svg: svg,
+              width: width,
+              height: height,
+              semanticsLabel: semanticsLabel,
+              errorCode: errorCode,
+              errorMessage: errorMessage,
+              cacheable: true,
+            );
+          } on Object catch (error) {
+            reply = _failureReply(
+              errorCode: 'engineFailed',
+              errorMessage: 'Failed to materialize Mermaid payload: $error',
+            );
+          }
+        } else {
+          reply = (
+            compiledBytes: null,
+            svg: svg,
+            width: width,
+            height: height,
+            semanticsLabel: semanticsLabel,
+            errorCode: errorCode,
+            errorMessage: errorMessage,
+            cacheable: true,
+          );
+        }
+        finish(reply, sendGracefulClose: true, workerSendPort: workerSendPort);
+      }
+    });
+
+    exitSub = rExit.listen((Object? _) {
+      if (closed) {
+        return;
+      }
+      finish(
+        _failureReply(
+          errorCode: 'engineFailed',
+          errorMessage: 'Mermaid worker isolate exited unexpectedly.',
+        ),
+      );
+    });
+
+    errorSub = rError.listen((Object? error) {
+      if (closed) {
+        return;
+      }
+      final String description = _formatIsolateError(error);
+      finish(
+        _failureReply(
+          errorCode: 'engineFailed',
+          errorMessage: 'Mermaid worker isolate error: $description',
+        ),
+      );
+    });
+
+    final Future<Isolate> spawnFuture = Isolate.spawn<(SendPort, bool)>(
+      _mermaidWorkerEntryPoint,
+      (rMain.sendPort, false),
+      onExit: rExit.sendPort,
+      onError: rError.sendPort,
+      errorsAreFatal: true,
+      debugName: 'markdown_engine_mermaid_oneshot',
+    );
+
+    unawaited(
+      spawnFuture.then(
+        (Isolate isolate) {
+          if (closed) {
+            isolate.kill(priority: Isolate.immediate);
+            return;
+          }
+          spawnedIsolate = isolate;
+        },
+        onError: (Object error, StackTrace _) {
+          if (closed) {
+            return;
+          }
+          if (error is IsolateSpawnException) {
+            finish(compileMermaidSync(code, palette));
+            return;
+          }
+          finish(
+            _failureReply(
+              errorCode: 'engineFailed',
+              errorMessage: 'Failed to spawn Mermaid worker isolate: $error',
+            ),
+          );
+        },
+      ),
+    );
+  });
+
+  return completer.future;
+}
+
 final class _MermaidWorkerSlot {
   _MermaidWorkerSlot({required this.isPrimary, required this.readyCompleter});
 
@@ -138,6 +426,7 @@ final class _MermaidWorkerSlot {
   StreamSubscription<dynamic>? exitSub;
   StreamSubscription<dynamic>? errorSub;
   Timer? idleTimer;
+  Timer? jobTimer;
   _ActiveMermaidJob? activeRequest;
   bool retireWhenIdle = false;
   bool isClosed = false;
@@ -157,6 +446,8 @@ final class _MermaidWorkerSlot {
     isClosed = true;
     idleTimer?.cancel();
     idleTimer = null;
+    jobTimer?.cancel();
+    jobTimer = null;
 
     if (!readyCompleter.isCompleted) {
       readyCompleter.complete(false);
@@ -219,10 +510,26 @@ final class PersistentMermaidWorker {
   final Queue<_QueuedMermaidJob> _queue = ListQueue<_QueuedMermaidJob>();
 
   int _maxConcurrentWorkers = defaultMaxConcurrentWorkers;
+  Duration? _renderTimeout;
   int _nextRequestId = 1;
   int _poolGeneration = 0;
   bool _spawnUnsupported = false;
   String? _lastFailureMessage;
+
+  /// Optional per-diagram wall-clock timeout applied once a diagram is
+  /// dispatched to a worker slot, or `null` (default) for no timeout.
+  Duration? get renderTimeout => _renderTimeout;
+
+  set renderTimeout(Duration? value) {
+    if (value != null && value <= Duration.zero) {
+      throw RangeError.value(
+        value.inMicroseconds,
+        'mermaidRenderTimeout',
+        'Must be greater than Duration.zero, or null to disable.',
+      );
+    }
+    _renderTimeout = value;
+  }
 
   /// Test-only configurable idle timeout before auxiliary burst worker isolates
   /// automatically tear down when idle.
@@ -230,6 +537,13 @@ final class PersistentMermaidWorker {
   /// Defaults to 15 seconds. Does not affect the persistent primary worker.
   @visibleForTesting
   Duration debugBurstWorkerIdleTimeout = _defaultBurstIdleTimeout;
+
+  /// Test-only factory overriding per-job timeout [Timer] creation so tests
+  /// can inspect or fire per-diagram timeouts deterministically without
+  /// wall-clock races.
+  @visibleForTesting
+  Timer Function(Duration duration, void Function() callback)?
+  debugTimerFactory;
 
   /// Maximum total worker isolates permitted across the persistent primary
   /// isolate and any lazily spawned auxiliary burst isolates.
@@ -292,6 +606,16 @@ final class PersistentMermaidWorker {
   int get activeWorkerCount =>
       (_primarySlot != null ? 1 : 0) + _burstSlots.length;
 
+  int get _nonRetiringWorkerCount {
+    int count = (_primarySlot != null && !_primarySlot!.retireWhenIdle) ? 1 : 0;
+    for (final _MermaidWorkerSlot burst in _burstSlots) {
+      if (!burst.retireWhenIdle) {
+        count++;
+      }
+    }
+    return count;
+  }
+
   /// Whether at least one persistent primary or auxiliary burst worker isolate
   /// is currently active or starting up.
   bool get isActive => activeWorkerCount > 0;
@@ -325,7 +649,11 @@ final class PersistentMermaidWorker {
 
   /// Compiles Mermaid [code] against [palette] on the persistent primary
   /// isolate or an auxiliary burst isolate when concurrent demand queues.
-  Future<MermaidWorkerReply> compile(String code, pele.PelePalette palette) {
+  Future<MermaidWorkerReply> compile(
+    String code,
+    pele.PelePalette palette, {
+    Duration? timeout,
+  }) {
     if (_spawnUnsupported) {
       return Future<MermaidWorkerReply>.value(
         compileMermaidSync(code, palette),
@@ -334,7 +662,12 @@ final class PersistentMermaidWorker {
 
     final Completer<MermaidWorkerReply> completer =
         Completer<MermaidWorkerReply>();
-    _queue.addLast((code: code, palette: palette, completer: completer));
+    _queue.addLast((
+      code: code,
+      palette: palette,
+      timeout: timeout ?? _renderTimeout,
+      completer: completer,
+    ));
     _pumpQueue();
     return completer.future;
   }
@@ -400,6 +733,21 @@ final class PersistentMermaidWorker {
       }
     }
     return List<int>.unmodifiable(ids);
+  }
+
+  /// Test-only check reporting whether any primary or auxiliary burst worker
+  /// slot currently holds a live per-diagram timeout timer.
+  @visibleForTesting
+  bool get debugHasActiveJobTimer {
+    if (_primarySlot?.jobTimer?.isActive ?? false) {
+      return true;
+    }
+    for (final _MermaidWorkerSlot burst in _burstSlots) {
+      if (burst.jobTimer?.isActive ?? false) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// Test-only helper killing the primary [Isolate] directly without calling
@@ -493,7 +841,17 @@ final class PersistentMermaidWorker {
     slot.activeRequest = (id: id, completer: job.completer);
     try {
       port.send((id, job.code, encodePelePalette(job.palette)));
+      final Duration? timeout = job.timeout;
+      if (timeout != null) {
+        slot.jobTimer?.cancel();
+        slot.jobTimer = _createJobTimer(
+          timeout,
+          () => _handleSlotTimeout(slot, id, timeout),
+        );
+      }
     } on Object catch (error) {
+      slot.jobTimer?.cancel();
+      slot.jobTimer = null;
       slot.activeRequest = null;
       _closeSlot(slot);
       if (!job.completer.isCompleted) {
@@ -504,6 +862,51 @@ final class PersistentMermaidWorker {
           ),
         );
       }
+    }
+  }
+
+  Timer _createJobTimer(Duration duration, void Function() callback) {
+    final Timer Function(Duration, void Function())? factory =
+        debugTimerFactory;
+    if (factory != null) {
+      return factory(duration, callback);
+    }
+    return Zone.root.run(() => Timer(duration, callback));
+  }
+
+  void _handleSlotTimeout(
+    _MermaidWorkerSlot slot,
+    int requestId,
+    Duration timeout,
+  ) {
+    if (slot.isClosed) {
+      return;
+    }
+    final _ActiveMermaidJob? active = slot.activeRequest;
+    if (active == null || active.id != requestId) {
+      return;
+    }
+    final String message =
+        'Mermaid diagram render timed out after ${timeout.inMilliseconds} ms.';
+    _lastFailureMessage = message;
+    slot.jobTimer?.cancel();
+    slot.jobTimer = null;
+    slot.activeRequest = null;
+    _closeSlot(slot);
+
+    if (_queue.isNotEmpty) {
+      _pumpQueue();
+    }
+    if (!_spawnUnsupported &&
+        _primarySlot == null &&
+        _nonRetiringWorkerCount < _maxConcurrentWorkers) {
+      _spawnSlot(isPrimary: true, prewarm: true);
+    }
+
+    if (!active.completer.isCompleted) {
+      active.completer.complete(
+        _failureReply(errorCode: 'timeout', errorMessage: message),
+      );
     }
   }
 
@@ -648,6 +1051,8 @@ final class PersistentMermaidWorker {
     if (active == null || active.id != id) {
       return;
     }
+    slot.jobTimer?.cancel();
+    slot.jobTimer = null;
     slot.activeRequest = null;
 
     late final MermaidWorkerReply reply;

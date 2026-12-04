@@ -87,8 +87,8 @@ abstract final class MarkdownBuiltInRenderers {
 
   /// Releases pending background rendering state and shuts down all active
   /// primary and auxiliary burst Mermaid worker isolates without altering cache
-  /// size budgets, [maxMermaidConcurrentWorkers], or
-  /// [usePersistentMermaidIsolate].
+  /// size budgets, [maxMermaidConcurrentWorkers],
+  /// [usePersistentMermaidIsolate], or [mermaidRenderTimeout].
   static Future<void> dispose() => BuiltInMermaidCache.instance.dispose();
 
   /// Whether cold Mermaid diagram compilations reuse a persistent pre-warmed
@@ -144,6 +144,27 @@ abstract final class MarkdownBuiltInRenderers {
   /// workers.
   static int get activeMermaidWorkerCount =>
       BuiltInMermaidCache.activeMermaidWorkerCount;
+
+  /// Optional per-diagram wall-clock timeout applied to background Mermaid
+  /// compilations, or `null` (default) for no timeout.
+  ///
+  /// When a cold Mermaid compilation exceeds this duration on a persistent or
+  /// auxiliary worker isolate, the hung worker isolate is killed immediately,
+  /// a replacement persistent primary worker is spawned when the primary slot
+  /// was terminated, and the timed-out diagram resolves to a non-cached failure
+  /// fallback card.
+  static Duration? get mermaidRenderTimeout =>
+      BuiltInMermaidCache.mermaidRenderTimeout;
+
+  /// Configures [mermaidRenderTimeout], or sets `null` to disable per-diagram
+  /// timeouts.
+  ///
+  /// Throws [RangeError] if [value] is non-null and `<= Duration.zero` without
+  /// mutating the active timeout setting. Preserved across [resetCacheDefaults]
+  /// and [dispose].
+  static set mermaidRenderTimeout(Duration? value) {
+    BuiltInMermaidCache.mermaidRenderTimeout = value;
+  }
 
   /// Number of synchronous TeX math layout evaluations executed on cache misses.
   static int get mathLayoutCount => BuiltInMathCache.instance.layoutCount;

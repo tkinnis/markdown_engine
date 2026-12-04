@@ -414,6 +414,7 @@ All three `MarkdownView` constructors accept the shared configuration parameters
 | `controller` (`markdownController` on `.streaming`) | `MarkdownController?` (`null`) | Coordinates outline state, reading position, parse counts, and anchor scrolling. |
 | `theme` | `MarkdownThemeData?` (`null`) | Overrides the ambient `MarkdownTheme`. |
 | `delegates` | `MarkdownBuilderDelegates` (`const MarkdownBuilderDelegates()`) | Configures image privacy policies, link callbacks, built-in opt-outs, and custom block/inline builders. |
+| `renderOptions` | `MarkdownRenderOptions` (`const MarkdownRenderOptions()`) | Configures render-only view options (such as `followStreamEnd`) without re-parsing the document. |
 | `selectable` | `bool` (`true`) | Wraps content in `SelectionArea` (`MaterialApp`) or `SelectableRegion` (`WidgetsApp`) with full-document `Cmd+A` / Copy and excluded UI chrome. |
 | `focusNode` | `FocusNode?` (`null`) | Optional focus node forwarded to the enclosing selection scope for keyboard shortcuts. |
 | `scrollable` | `bool` (`true`) | Uses a virtualized `CustomScrollView` when `true`, or a compact `Column` when `false`. |
@@ -422,11 +423,12 @@ All three `MarkdownView` constructors accept the shared configuration parameters
 | `padding` | `EdgeInsetsGeometry` (`EdgeInsets.zero`) | Outer viewport padding around rendered Markdown blocks. |
 | `scrollController` / `physics` / `shrinkWrap` / `cacheExtent` | Scroll view options | Forwarded directly to the internal `CustomScrollView` when `scrollable` is `true`. |
 
-#### `SliverMarkdownDocument` & `MarkdownRichText`
+#### `SliverMarkdownDocument`, `MarkdownRenderOptions` & `MarkdownRichText`
 
 | Symbol | Signature / Key Members | Behavior |
 | :--- | :--- | :--- |
-| `SliverMarkdownDocument` | `const SliverMarkdownDocument({required document, theme, delegates, controller, showFrontmatter = true, padding, addAutomaticKeepAlives = true, addRepaintBoundaries = true, remoteImagesApproved = false, onRequestLoadRemoteImages, startBlockIndex = 0, endBlockIndex, trailingBlockSpacing = false, streamingNormalizedSource})` | Virtualized sliver materializing visible blocks keyed by `blockId`, preserving active off-screen selections via keep-alives and caching block extents for smooth flings. |
+| `SliverMarkdownDocument` | `const SliverMarkdownDocument({required document, theme, delegates, renderOptions, controller, showFrontmatter = true, padding, addAutomaticKeepAlives = true, addRepaintBoundaries = true, remoteImagesApproved = false, onRequestLoadRemoteImages, startBlockIndex = 0, endBlockIndex, trailingBlockSpacing = false, streamingNormalizedSource})` | Virtualized sliver materializing visible blocks keyed by `blockId`, preserving active off-screen selections via keep-alives and caching block extents for smooth flings. |
+| `MarkdownRenderOptions` | `const MarkdownRenderOptions({bool followStreamEnd = false})`, `copyWith(...)` | Immutable render-only configuration; setting `followStreamEnd: true` keeps scrollable views and slivers pinned to `maxScrollExtent` until the user scrolls upward, resuming when scrolled back to the bottom. |
 | `SliverMarkdownDocument.visibleBlocksFor` | `static List<MarkdownBlockNode> visibleBlocksFor(MarkdownDocument document, {required bool showFrontmatter, int startBlockIndex = 0, int? endBlockIndex})` | Returns visible top-level blocks honoring `showFrontmatter` and optional `[startBlockIndex, endBlockIndex)` slice bounds. |
 | `MarkdownRichText` | `const MarkdownRichText(String data, {Key? key, style, strutStyle, textAlign, textDirection, locale, softWrap, overflow, textScaleFactor, textScaler, maxLines, semanticsLabel, semanticsIdentifier, textWidthBasis, textHeightBehavior, selectionColor})` | Drop-in `Text` subclass (`textScaleFactor` deprecated in favor of `textScaler`) ensuring selection hit testing and screen-order sorting wait until layout is clean in debug, profile, and release builds. |
 | `MarkdownRichText.rich` | `const MarkdownRichText.rich(InlineSpan textSpan, {...})` | `Text.rich`-compatible `MarkdownRichText` constructor supporting nested `TextSpan` and `WidgetSpan` children with identical release-safe selection guards. |
@@ -469,11 +471,12 @@ When `usePersistentMermaidIsolate` is true (default), cold Mermaid compiles reus
 | `maxMermaidConcurrentWorkers` | `static int` | Defaults to `defaultMaxMermaidConcurrentWorkers`. Throws `RangeError` if `< 1`; `1` disables burst workers; changing dynamically adjusts active/queued burst capacity. |
 | `activeMermaidWorkerCount` | `static int get` | Current count of active or starting persistent primary and auxiliary burst isolates (`0` when stopped or on web). |
 | `isMermaidWorkerActive` | `static bool get` | `true` when `activeMermaidWorkerCount > 0` (`false` on web). |
+| `mermaidRenderTimeout` | `static Duration?` | `null` default (no timeout). Throws `RangeError` if `<= Duration.zero`; when exceeded on a dispatched diagram, kills the hung isolate, replaces a terminated persistent primary worker, and returns a non-cached fallback failure. |
 | `warmUp()` | `static Future<void>` | Pre-loads `NewCMMath-Regular.otf` and primes `pele_dart` off the UI thread (spawning only the persistent primary isolate when enabled). |
 | `configureCaches(...)` | `static void configureCaches({int? mathMaxEntries, int? mathMaxBytes, int? mermaidMaxEntries, int? mermaidMaxBytes})` | Tunes dual entry+byte LRU budgets (defaults: 1,024 entries / 8 MiB math; 128 entries / 16 MiB Mermaid), throwing `RangeError` if `<= 0` and evicting excess entries. |
 | `resetCacheDefaults()` | `static void` | Restores default entry and byte budgets for both math and Mermaid caches, evicting excess entries. |
 | `clearCaches()` | `static void` | Clears cached math display lists and compiled Mermaid payloads, resetting hit/miss counters. |
-| `dispose()` | `static Future<void>` | Shuts down all active workers, cancels idle timers, and clears pending compile state without altering cache budgets, `maxMermaidConcurrentWorkers`, or `usePersistentMermaidIsolate`. |
+| `dispose()` | `static Future<void>` | Shuts down all active workers, cancels idle timers and pending one-shot compiles, and clears pending compile state without altering cache budgets, `maxMermaidConcurrentWorkers`, `usePersistentMermaidIsolate`, or `mermaidRenderTimeout`. |
 | Math telemetry (`static int get`) | `mathLayoutCount`, `mathCacheHitCount`, `mathCacheLength`, `mathCacheBytes`, `mathMaxEntries`, `mathMaxBytes` | Live entry count, retained bytes, cache hit, and layout counters for built-in TeX math. |
 | Mermaid telemetry (`static int get`) | `mermaidRenderCount`, `mermaidCacheHitCount`, `mermaidCacheLength`, `mermaidCacheBytes`, `mermaidMaxEntries`, `mermaidMaxBytes` | Live entry count, retained bytes, cache hit, and render counters for built-in Mermaid diagrams. |
 | `debugForceAsyncMermaidInTests` | `static bool` (`@visibleForTesting`) | Forces background worker / `compute` compilation even under `TestWidgetsFlutterBinding`. |

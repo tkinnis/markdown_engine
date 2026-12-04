@@ -11,6 +11,7 @@ import 'block_renderer.dart';
 import 'controller.dart';
 import 'delegates.dart';
 import 'fast_text.dart';
+import 'render_options.dart';
 import 'theme.dart';
 
 /// Package-internal scope supplying lazy streaming normalized-source,
@@ -59,6 +60,7 @@ final class SliverMarkdownDocument extends StatefulWidget {
     required this.document,
     this.theme,
     this.delegates = const MarkdownBuilderDelegates(),
+    this.renderOptions = const MarkdownRenderOptions(),
     this.controller,
     this.showFrontmatter = true,
     this.padding,
@@ -81,6 +83,10 @@ final class SliverMarkdownDocument extends StatefulWidget {
   /// Pluggable builders and security callbacks for links, math, diagrams, code,
   /// and images.
   final MarkdownBuilderDelegates delegates;
+
+  /// Render-only options controlling sliver presentation and stream-end
+  /// following without re-parsing [document].
+  final MarkdownRenderOptions renderOptions;
 
   /// Optional [MarkdownController] receiving anchor and block registrations.
   final MarkdownController? controller;
@@ -181,6 +187,8 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument> {
   final List<Widget?> _cachedTopWidgets = <Widget?>[];
   final List<bool> _cachedHasBottomSpacing = <bool>[];
   final _MarkdownSliverExtentCache _extentCache = _MarkdownSliverExtentCache();
+  MarkdownStreamEndFollower? _standaloneStreamEndFollower;
+  bool _standaloneFollowActive = false;
 
   @override
   void initState() {
@@ -221,6 +229,20 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument> {
           _cachedTopWidgets.length = _visibleBlocks.length;
           _cachedHasBottomSpacing.length = _visibleBlocks.length;
         }
+        if (_visibleBlocks.isEmpty) {
+          _standaloneStreamEndFollower?.resetPin();
+        } else {
+          _standaloneStreamEndFollower?.scheduleFollow();
+        }
+      }
+    }
+    if (oldWidget.renderOptions != widget.renderOptions) {
+      _cachedSliver = null;
+      if (!widget.renderOptions.followStreamEnd &&
+          _standaloneStreamEndFollower != null) {
+        _standaloneStreamEndFollower!.dispose();
+        _standaloneStreamEndFollower = null;
+        _standaloneFollowActive = false;
       }
     }
     if (oldWidget.trailingBlockSpacing != widget.trailingBlockSpacing) {
@@ -231,10 +253,46 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument> {
 
   @override
   void dispose() {
+    _standaloneStreamEndFollower?.dispose();
+    _standaloneStreamEndFollower = null;
+    _standaloneFollowActive = false;
     _cachedSliver = null;
     _clearPerBlockCache();
     _extentCache.release();
     super.dispose();
+  }
+
+  void _syncStandaloneFollower(
+    BuildContext context,
+    MarkdownStreamingHostScope? streamScope,
+  ) {
+    final bool shouldBeActive =
+        widget.renderOptions.followStreamEnd && streamScope == null;
+    if (!shouldBeActive) {
+      if (_standaloneStreamEndFollower != null) {
+        _standaloneStreamEndFollower!.dispose();
+        _standaloneStreamEndFollower = null;
+      }
+      _standaloneFollowActive = false;
+      return;
+    }
+
+    final ScrollPosition? position = Scrollable.maybeOf(context)?.position;
+    final bool transitionedToActive = !_standaloneFollowActive;
+    _standaloneFollowActive = true;
+    final MarkdownStreamEndFollower follower = _standaloneStreamEndFollower ??=
+        MarkdownStreamEndFollower();
+    if (position != null) {
+      follower.attachPosition(position);
+    } else {
+      follower.detach();
+    }
+    if (transitionedToActive) {
+      follower.resetPin();
+      if (_visibleBlocks.isNotEmpty) {
+        follower.scheduleFollow();
+      }
+    }
   }
 
   void _clearPerBlockCache() {
@@ -277,6 +335,14 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument> {
 
   @override
   Widget build(BuildContext context) {
+    final MarkdownStreamingHostScope? streamScope =
+        widget.renderOptions.followStreamEnd || _visibleBlocks.isNotEmpty
+        ? MarkdownStreamingHostScope.readOnly(context)
+        : null;
+    if (widget.renderOptions.followStreamEnd ||
+        _standaloneStreamEndFollower != null) {
+      _syncStandaloneFollower(context, streamScope);
+    }
     final List<MarkdownBlockNode> blocks = _visibleBlocks;
     if (blocks.isEmpty) {
       return const SliverToBoxAdapter(child: SizedBox.shrink());
@@ -289,12 +355,11 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument> {
     final MarkdownUrlPolicy resolvedPolicy = widget.delegates.resolveUrlPolicy(
       widget.document.options.urlPolicy,
     );
-    final MarkdownStreamingHostScope? streamScope =
-        MarkdownStreamingHostScope.readOnly(context);
     final MarkdownBlockRenderContext renderContext = MarkdownBlockRenderContext(
       theme: resolvedTheme,
       delegates: widget.delegates,
       urlPolicy: resolvedPolicy,
+      renderOptions: widget.renderOptions,
       controller: widget.controller,
       remoteImagesApproved: widget.remoteImagesApproved,
       onRequestLoadRemoteImages: widget.onRequestLoadRemoteImages,
@@ -333,6 +398,8 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument> {
     final Widget listSliver = _MarkdownSliverList(
       extentCache: _extentCache,
       cacheGeneration: _extentCache.generation,
+      onScrollExtentIncreased:
+          _standaloneStreamEndFollower?.scheduleFollowFromLayout,
       delegate: SliverChildBuilderDelegate(
         (BuildContext itemContext, int index) {
           final MarkdownBlockNode block = blocks[index];
@@ -717,16 +784,19 @@ final class _MarkdownSliverList extends SliverList {
     required super.delegate,
     required this.extentCache,
     required this.cacheGeneration,
+    this.onScrollExtentIncreased,
   });
 
   final _MarkdownSliverExtentCache extentCache;
   final int cacheGeneration;
+  final VoidCallback? onScrollExtentIncreased;
 
   @override
   _RenderMarkdownSliverList createRenderObject(BuildContext context) {
     return _RenderMarkdownSliverList(
       extentCache,
       cacheGeneration,
+      onScrollExtentIncreased,
       childManager: context as SliverMultiBoxAdaptorElement,
     );
   }
@@ -736,7 +806,11 @@ final class _MarkdownSliverList extends SliverList {
     BuildContext context,
     _RenderMarkdownSliverList renderObject,
   ) {
-    renderObject.updateExtentCache(extentCache, cacheGeneration);
+    renderObject.updateExtentCache(
+      extentCache,
+      cacheGeneration,
+      onScrollExtentIncreased: onScrollExtentIncreased,
+    );
   }
 
   @override
@@ -766,31 +840,52 @@ final class _MarkdownSliverList extends SliverList {
 final class _RenderMarkdownSliverList extends RenderSliverList {
   _RenderMarkdownSliverList(
     this._extentCache,
-    this._cacheGeneration, {
+    this._cacheGeneration,
+    this._onScrollExtentIncreased, {
     required super.childManager,
   });
 
   _MarkdownSliverExtentCache _extentCache;
   int _cacheGeneration;
+  VoidCallback? _onScrollExtentIncreased;
+  double _lastReportedScrollExtent = 0.0;
   int _consecutiveCorrectionCycles = 0;
 
   void updateExtentCache(
     _MarkdownSliverExtentCache extentCache,
-    int cacheGeneration,
-  ) {
+    int cacheGeneration, {
+    VoidCallback? onScrollExtentIncreased,
+  }) {
     final bool changed =
         !identical(_extentCache, extentCache) ||
         _cacheGeneration != cacheGeneration;
     _extentCache = extentCache;
     _cacheGeneration = cacheGeneration;
+    if (_onScrollExtentIncreased == null && onScrollExtentIncreased != null) {
+      _lastReportedScrollExtent = 0.0;
+    }
+    _onScrollExtentIncreased = onScrollExtentIncreased;
     if (changed) {
       markNeedsLayout();
+    }
+  }
+
+  void _reportScrollExtent(double currentExtent) {
+    final VoidCallback? callback = _onScrollExtentIncreased;
+    if (callback == null) {
+      return;
+    }
+    final double previousExtent = _lastReportedScrollExtent;
+    _lastReportedScrollExtent = currentExtent;
+    if (currentExtent > previousExtent + precisionErrorTolerance) {
+      callback();
     }
   }
 
   @override
   void detach() {
     _consecutiveCorrectionCycles = 0;
+    _lastReportedScrollExtent = 0.0;
     super.detach();
   }
 
@@ -862,6 +957,7 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
       if (!addInitialChild()) {
         _consecutiveCorrectionCycles = 0;
         geometry = SliverGeometry.zero;
+        _reportScrollExtent(0.0);
         childManager.didFinishLayout();
         return;
       }
@@ -884,6 +980,7 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
         if (!addInitialChild()) {
           _consecutiveCorrectionCycles = 0;
           geometry = SliverGeometry.zero;
+          _reportScrollExtent(0.0);
           childManager.didFinishLayout();
           return;
         }
@@ -1061,6 +1158,7 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
             childScrollOffset(lastChild!)! + paintExtentOf(lastChild!);
         _consecutiveCorrectionCycles = 0;
         geometry = SliverGeometry(scrollExtent: extent, maxPaintExtent: extent);
+        _reportScrollExtent(extent);
         return;
       }
     }
@@ -1126,6 +1224,7 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
     if (estimatedMaxScrollOffset == endScrollOffset) {
       childManager.setDidUnderflow(true);
     }
+    _reportScrollExtent(estimatedMaxScrollOffset);
     childManager.didFinishLayout();
   }
 }

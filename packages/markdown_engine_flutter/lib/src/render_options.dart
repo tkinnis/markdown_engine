@@ -1,0 +1,279 @@
+import 'dart:async' show scheduleMicrotask;
+
+import 'package:flutter/foundation.dart'
+    show precisionErrorTolerance, visibleForTesting;
+import 'package:flutter/rendering.dart' show ScrollDirection;
+import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
+import 'package:flutter/widgets.dart';
+
+/// Render-only configuration for Flutter Markdown views and slivers.
+///
+/// Toggling fields on [MarkdownRenderOptions] updates viewport or presentation
+/// behavior without re-parsing the `MarkdownDocument`.
+@immutable
+final class MarkdownRenderOptions {
+  /// Creates a [MarkdownRenderOptions] configuration.
+  const MarkdownRenderOptions({this.followStreamEnd = false});
+
+  /// Whether a scrollable view keeps its scroll offset pinned to
+  /// `ScrollPosition.maxScrollExtent` as content grows, pausing while the user
+  /// scrolls away from the trailing edge and resuming once scrolled back to the
+  /// bottom.
+  ///
+  /// Defaults to `false`.
+  final bool followStreamEnd;
+
+  /// Returns a copy with selected fields replaced.
+  MarkdownRenderOptions copyWith({bool? followStreamEnd}) {
+    return MarkdownRenderOptions(
+      followStreamEnd: followStreamEnd ?? this.followStreamEnd,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MarkdownRenderOptions &&
+          followStreamEnd == other.followStreamEnd;
+
+  @override
+  int get hashCode => followStreamEnd.hashCode;
+
+  @override
+  String toString() =>
+      'MarkdownRenderOptions(followStreamEnd: $followStreamEnd)';
+}
+
+/// Package-internal state machine keeping a scrollable Markdown viewport pinned
+/// to its trailing edge (`ScrollPosition.maxScrollExtent`) as content grows,
+/// pausing when the user scrolls away from the bottom and resuming when
+/// scrolled back within the end band or reset.
+final class MarkdownStreamEndFollower {
+  static const double _pinTolerance = 2.0;
+  static const int _maxConvergenceSteps = 8;
+
+  ScrollController? _controller;
+  ScrollPosition? _directPosition;
+  bool _isPinnedToEnd = true;
+  bool _isAutoJumping = false;
+  bool _autoJumpedThisFrame = false;
+  bool _postFrameScheduled = false;
+  int _convergenceSteps = 0;
+  double _lastObservedPixels = 0.0;
+  bool _isDisposed = false;
+  int _debugJumpCount = 0;
+
+  /// Whether the follower currently keeps the viewport pinned to the end.
+  @visibleForTesting
+  bool get isPinnedToEnd => _isPinnedToEnd;
+
+  /// Test-only count of auto-jumps executed by this follower.
+  @visibleForTesting
+  int get debugJumpCount => _debugJumpCount;
+
+  ScrollPosition? _resolvePosition() {
+    final ScrollPosition? direct = _directPosition;
+    if (direct != null) {
+      return direct;
+    }
+    final ScrollController? controller = _controller;
+    if (controller != null &&
+        controller.hasClients &&
+        controller.positions.length == 1) {
+      return controller.position;
+    }
+    return null;
+  }
+
+  void _seedObservedMetrics(ScrollPosition? pos) {
+    if (pos != null && pos.hasPixels && pos.hasContentDimensions) {
+      _lastObservedPixels = pos.pixels;
+    }
+  }
+
+  /// Attaches to [controller], replacing any prior listener while preserving
+  /// the current pin state.
+  void attachController(ScrollController controller) {
+    if (_isDisposed || identical(_controller, controller)) {
+      return;
+    }
+    detach();
+    _controller = controller;
+    controller.addListener(_handleScrollOffsetChanged);
+    _seedObservedMetrics(_resolvePosition());
+  }
+
+  /// Attaches directly to [position], replacing any prior listener while
+  /// preserving the current pin state.
+  void attachPosition(ScrollPosition position) {
+    if (_isDisposed || identical(_directPosition, position)) {
+      return;
+    }
+    detach();
+    _directPosition = position;
+    position.addListener(_handleScrollOffsetChanged);
+    _seedObservedMetrics(position);
+  }
+
+  /// Removes any active scroll listener without marking the follower disposed.
+  void detach() {
+    _controller?.removeListener(_handleScrollOffsetChanged);
+    _controller = null;
+    _directPosition?.removeListener(_handleScrollOffsetChanged);
+    _directPosition = null;
+  }
+
+  /// Restores pinned-to-end state and clears convergence and metric baselines.
+  void resetPin() {
+    if (_isDisposed) {
+      return;
+    }
+    _isPinnedToEnd = true;
+    _convergenceSteps = 0;
+    _lastObservedPixels = 0.0;
+    _seedObservedMetrics(_resolvePosition());
+  }
+
+  void _handleScrollOffsetChanged() {
+    if (_isDisposed) {
+      return;
+    }
+    final ScrollPosition? pos = _resolvePosition();
+    if (pos == null || !pos.hasPixels || !pos.hasContentDimensions) {
+      return;
+    }
+    final double pixels = pos.pixels;
+    final double maxExtent = pos.maxScrollExtent;
+    if (_isAutoJumping) {
+      _lastObservedPixels = pixels;
+      return;
+    }
+    final bool movedUpwardBelowEnd =
+        pixels < _lastObservedPixels - precisionErrorTolerance &&
+        pixels < maxExtent - precisionErrorTolerance;
+    final bool atEnd = pixels >= maxExtent - _pinTolerance;
+    final bool outsideLayout =
+        SchedulerBinding.instance.schedulerPhase !=
+        SchedulerPhase.persistentCallbacks;
+    if (outsideLayout &&
+        (movedUpwardBelowEnd ||
+            (!atEnd && pos.userScrollDirection == ScrollDirection.forward))) {
+      _isPinnedToEnd = false;
+    } else if (atEnd) {
+      _isPinnedToEnd = true;
+    }
+    _lastObservedPixels = pixels;
+  }
+
+  /// Schedules a post-frame scroll-to-end pass with a fresh convergence budget.
+  void scheduleFollow() {
+    if (_isDisposed || !_isPinnedToEnd) {
+      return;
+    }
+    _schedulePostFrame(resetConvergence: true);
+  }
+
+  /// Schedules a post-frame scroll-to-end pass after a sliver layout extent
+  /// increase without resetting the active convergence step budget.
+  void scheduleFollowFromLayout() {
+    if (_isDisposed ||
+        !_isPinnedToEnd ||
+        _convergenceSteps >= _maxConvergenceSteps) {
+      return;
+    }
+    _schedulePostFrame(resetConvergence: false);
+  }
+
+  /// Handles a [ScrollMetricsNotification] from a vertical outer scrollable.
+  ///
+  /// Always returns `false` so ancestor listeners continue observing metrics.
+  bool onMetricsNotification(ScrollMetricsNotification notification) {
+    if (_isDisposed ||
+        !_isPinnedToEnd ||
+        notification.depth != 0 ||
+        notification.metrics.axis != Axis.vertical) {
+      return false;
+    }
+    if (SchedulerBinding.instance.schedulerPhase !=
+        SchedulerPhase.persistentCallbacks) {
+      _jumpToEndIfPinned(fromMetrics: true);
+    } else if (_convergenceSteps < _maxConvergenceSteps) {
+      _schedulePostFrame(resetConvergence: false);
+    }
+    return false;
+  }
+
+  void _schedulePostFrame({required bool resetConvergence}) {
+    if (resetConvergence) {
+      _convergenceSteps = 0;
+    }
+    if (_postFrameScheduled || _isDisposed) {
+      return;
+    }
+    _postFrameScheduled = true;
+    SchedulerBinding.instance.addPostFrameCallback((Duration _) {
+      _postFrameScheduled = false;
+      if (_isDisposed || !_isPinnedToEnd) {
+        return;
+      }
+      if (_autoJumpedThisFrame) {
+        if (_convergenceSteps < _maxConvergenceSteps) {
+          _schedulePostFrame(resetConvergence: false);
+        }
+        return;
+      }
+      _jumpToEndIfPinned(fromMetrics: false);
+    });
+  }
+
+  void _jumpToEndIfPinned({required bool fromMetrics}) {
+    if (_isDisposed || !_isPinnedToEnd) {
+      return;
+    }
+    final ScrollPosition? pos = _resolvePosition();
+    if (pos == null || !pos.hasPixels || !pos.hasContentDimensions) {
+      return;
+    }
+    final double target = pos.maxScrollExtent;
+    if (!target.isFinite) {
+      return;
+    }
+    if ((target - pos.pixels).abs() <= precisionErrorTolerance ||
+        pos.pixels > target) {
+      if (!fromMetrics && !_autoJumpedThisFrame) {
+        _convergenceSteps = 0;
+      }
+      _lastObservedPixels = pos.pixels;
+      return;
+    }
+    if (_convergenceSteps >= _maxConvergenceSteps) {
+      return;
+    }
+    _convergenceSteps++;
+    _debugJumpCount++;
+    if (!_autoJumpedThisFrame) {
+      _autoJumpedThisFrame = true;
+      scheduleMicrotask(() {
+        _autoJumpedThisFrame = false;
+      });
+    }
+    _isAutoJumping = true;
+    try {
+      pos.jumpTo(target);
+    } finally {
+      _isAutoJumping = false;
+    }
+    if (pos.hasPixels && pos.hasContentDimensions) {
+      _lastObservedPixels = pos.pixels;
+    }
+    if (_convergenceSteps < _maxConvergenceSteps) {
+      _schedulePostFrame(resetConvergence: false);
+    }
+  }
+
+  /// Detaches scroll listeners and marks this follower disposed.
+  void dispose() {
+    _isDisposed = true;
+    detach();
+  }
+}

@@ -281,6 +281,16 @@ final class BuiltInMermaidCache {
   /// workers.
   static int get activeMermaidWorkerCount => instance._worker.activeWorkerCount;
 
+  /// Optional per-diagram render timeout forwarded to [PersistentMermaidWorker]
+  /// and one-shot compiles (`null` by default).
+  static Duration? get mermaidRenderTimeout => instance._worker.renderTimeout;
+
+  /// Configures [mermaidRenderTimeout], throwing [RangeError] if [value] is
+  /// non-null and `<= Duration.zero`.
+  static set mermaidRenderTimeout(Duration? value) {
+    instance._worker.renderTimeout = value;
+  }
+
   /// Test hook forcing background worker / `compute` compilation even under
   /// `TestWidgetsFlutterBinding` when testing async transitions via `runAsync`.
   bool debugForceAsyncInTests = false;
@@ -432,6 +442,7 @@ final class BuiltInMermaidCache {
     _inFlight.clear();
     _warmedSync = false;
     _warmedOneShot = false;
+    cancelActiveOneShotMermaidCompiles();
     await _worker.shutdown();
   }
 
@@ -532,13 +543,15 @@ final class BuiltInMermaidCache {
     }
 
     final int requestEpoch = _epoch;
+    final Duration? timeout = _worker.renderTimeout;
     _renderCount++;
     final Future<MermaidWorkerReply> replyFuture = _usePersistentMermaidIsolate
         ? _runInRealAsyncZone<Future<MermaidWorkerReply>>(
-            () => _worker.compile(trimmed, theme.palette),
+            () => _worker.compile(trimmed, theme.palette, timeout: timeout),
           )
         : _runInRealAsyncZone<Future<MermaidWorkerReply>>(
-            () => compileMermaidCompute(trimmed, theme.palette),
+            () =>
+                compileMermaidCompute(trimmed, theme.palette, timeout: timeout),
           );
 
     final Future<BuiltInMermaidResult> future = replyFuture.then(

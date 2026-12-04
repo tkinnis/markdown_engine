@@ -74,7 +74,7 @@ Choose the right entry point for your workload:
 
 * **Inline source**: `MarkdownView(source)` parses once in widget state and applies incremental block diffing automatically on subsequent edits.
 * **Pre-parsed or large files**: Pair `MarkdownView.document` with `MarkdownDocumentReader` to parse inputs of `4096` or more UTF-16 code units in a background isolate.
-* **Live streams**: Bind `MarkdownView.streaming` to a `StreamingMarkdownController` for zero-poll push updates, and pass an optional `focusNode` for keyboard Select-All (`Cmd+A`) and Copy across slivers.
+* **Live streams**: Bind `MarkdownView.streaming` to a `StreamingMarkdownController` for zero-poll push updates, pass `renderOptions: const MarkdownRenderOptions(followStreamEnd: true)` to keep the viewport pinned to the bottom until the user scrolls upward, and pass an optional `focusNode` for keyboard Select-All (`Cmd+A`) and Copy across slivers.
 
 ## Visual Showcase
 
@@ -158,7 +158,7 @@ void main() {
 `markdown_engine_flutter` renders math formulas and Mermaid diagrams out of the box with no WebView or boilerplate builders, while keeping `MarkdownBuilderDelegates` open for overrides:
 
 * **Built-In LaTeX Math ([`tex_math`](https://github.com/tkinnis/tex_math) / `tex_math_flutter`)**: Renders inline and display TeX formulas natively using the bundled OpenType math font and a dual-budget LRU cache. Set `enableBuiltInMath: false` or provide custom builders in `MarkdownBuilderDelegates`; see the [API Manual](doc/API_MANUAL.md).
-* **Built-In Mermaid Diagrams ([`pele_dart`](https://github.com/tkinnis/pele_dart))**: Compiles fenced Mermaid code blocks offline on a bounded worker isolate pool with theme-reactive palettes and LRU caching. Pre-warm with `MarkdownBuiltInRenderers.warmUp()`, set `enableBuiltInMermaid: false`, or supply `diagramBuilder`; see the [API Manual](doc/API_MANUAL.md) for cache and worker controls.
+* **Built-In Mermaid Diagrams ([`pele_dart`](https://github.com/tkinnis/pele_dart))**: Compiles fenced Mermaid code blocks offline on a bounded worker isolate pool with theme-reactive palettes, optional per-diagram `mermaidRenderTimeout` worker termination and replacement, and LRU caching. Pre-warm with `MarkdownBuiltInRenderers.warmUp()`, set `enableBuiltInMermaid: false`, or supply `diagramBuilder`; see the [API Manual](doc/API_MANUAL.md) for cache and worker controls.
 
 ## Specification Parity & Native AOT Benchmarks
 

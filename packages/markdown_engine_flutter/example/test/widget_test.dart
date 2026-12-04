@@ -101,7 +101,16 @@ void main() {
           findsNothing,
         );
 
-        for (int i = 0; i < 16; i++) {
+        // Step all 21 chunks to reach finish() with Follow End enabled.
+        // Mutation: omitting renderOptions forwarding in example/lib/main.dart
+        // leaves position.pixels at 0.0 instead of maxScrollExtent before
+        // scrollUntilVisible runs.
+        final Finder followEndChipFinder = find.byKey(
+          const Key('follow-stream-end-chip'),
+        );
+        expect(tester.widget<FilterChip>(followEndChipFinder).selected, isTrue);
+
+        for (int i = 0; i < 21; i++) {
           await tester.tap(find.byKey(const Key('step-chunk-button')));
           await tester.pump();
         }
@@ -113,6 +122,12 @@ void main() {
                 w is Scrollable && w.axisDirection == AxisDirection.down,
           ),
         );
+        final ScrollPosition streamPosition = tester
+            .state<ScrollableState>(streamScrollable)
+            .position;
+        expect(streamPosition.maxScrollExtent, greaterThan(0.0));
+        expect(streamPosition.pixels, streamPosition.maxScrollExtent);
+
         final Finder streamTexMath = find.descendant(
           of: find.byType(MarkdownView),
           matching: find.byWidgetPredicate(
@@ -133,6 +148,27 @@ void main() {
           scrollable: streamScrollable,
         );
         expect(streamMermaid, findsOneWidget);
+
+        // Toggle Follow End off, reset, step all 21 chunks, and verify offset
+        // stays pinned at 0.0.
+        await tester.tap(followEndChipFinder);
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<FilterChip>(followEndChipFinder).selected,
+          isFalse,
+        );
+        await tester.tap(find.byKey(const Key('reset-stream-button')));
+        await tester.pumpAndSettle();
+        for (int i = 0; i < 21; i++) {
+          await tester.tap(find.byKey(const Key('step-chunk-button')));
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+        final ScrollPosition unfollowedPosition = tester
+            .state<ScrollableState>(streamScrollable)
+            .position;
+        expect(unfollowedPosition.maxScrollExtent, greaterThan(0.0));
+        expect(unfollowedPosition.pixels, 0.0);
 
         // Switch to Custom Hooks tab and verify optional overrides.
         await tester.tap(find.byKey(const Key('tab-hooks')));

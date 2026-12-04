@@ -2318,6 +2318,464 @@ End of document.
       },
     );
   });
+
+  group('Per-diagram Mermaid render timeout', () {
+    void enableAsyncTimeoutTest() {
+      MarkdownBuiltInRenderers.mermaidRenderTimeout = null;
+      MarkdownBuiltInRenderers.usePersistentMermaidIsolate = true;
+      MarkdownBuiltInRenderers.maxMermaidConcurrentWorkers =
+          MarkdownBuiltInRenderers.defaultMaxMermaidConcurrentWorkers;
+      BuiltInMermaidCache.instance.debugWorker.debugTimerFactory = null;
+      BuiltInMermaidCache.instance.debugWorker.debugBurstWorkerIdleTimeout =
+          const Duration(seconds: 15);
+      BuiltInMermaidCache.instance.debugWorker.debugSpawnErrorInjector = null;
+      MarkdownBuiltInRenderers.debugForceAsyncMermaidInTests = true;
+      addTearDown(() async {
+        BuiltInMermaidCache.instance.debugWorker.debugTimerFactory = null;
+        BuiltInMermaidCache.instance.debugWorker.debugSpawnErrorInjector = null;
+        MarkdownBuiltInRenderers.mermaidRenderTimeout = null;
+        MarkdownBuiltInRenderers.maxMermaidConcurrentWorkers =
+            MarkdownBuiltInRenderers.defaultMaxMermaidConcurrentWorkers;
+        BuiltInMermaidCache.instance.debugWorker.debugBurstWorkerIdleTimeout =
+            const Duration(seconds: 15);
+        MarkdownBuiltInRenderers.usePersistentMermaidIsolate = true;
+        MarkdownBuiltInRenderers.debugForceAsyncMermaidInTests = false;
+        await MarkdownBuiltInRenderers.dispose();
+      });
+    }
+
+    // Mutation: accepting <= Duration.zero without RangeError, defaulting to
+    // non-null, or resetting mermaidRenderTimeout in resetCacheDefaults/dispose.
+    test('mermaidRenderTimeout defaults to null, validates positive durations, and persists across resetCacheDefaults and dispose', () async {
+      addTearDown(() {
+        MarkdownBuiltInRenderers.mermaidRenderTimeout = null;
+      });
+
+      expect(MarkdownBuiltInRenderers.mermaidRenderTimeout, isNull);
+      expect(BuiltInMermaidCache.mermaidRenderTimeout, isNull);
+
+      MarkdownBuiltInRenderers.mermaidRenderTimeout = const Duration(
+        seconds: 15,
+      );
+      expect(
+        MarkdownBuiltInRenderers.mermaidRenderTimeout,
+        const Duration(seconds: 15),
+      );
+
+      expect(
+        () => MarkdownBuiltInRenderers.mermaidRenderTimeout = Duration.zero,
+        throwsRangeError,
+      );
+      expect(
+        () => MarkdownBuiltInRenderers.mermaidRenderTimeout = const Duration(
+          milliseconds: -5,
+        ),
+        throwsRangeError,
+      );
+      expect(
+        () => BuiltInMermaidCache.mermaidRenderTimeout = Duration.zero,
+        throwsRangeError,
+      );
+      expect(
+        MarkdownBuiltInRenderers.mermaidRenderTimeout,
+        const Duration(seconds: 15),
+      );
+
+      MarkdownBuiltInRenderers.resetCacheDefaults();
+      expect(
+        MarkdownBuiltInRenderers.mermaidRenderTimeout,
+        const Duration(seconds: 15),
+      );
+
+      await MarkdownBuiltInRenderers.dispose();
+      expect(
+        MarkdownBuiltInRenderers.mermaidRenderTimeout,
+        const Duration(seconds: 15),
+      );
+
+      MarkdownBuiltInRenderers.mermaidRenderTimeout = null;
+      expect(MarkdownBuiltInRenderers.mermaidRenderTimeout, isNull);
+    });
+
+    // Mutation: skipping Isolate.kill on timeout, failing to immediately spawn
+    // a replacement primary worker when the queue is empty, or caching timeout
+    // failures (cacheable: true).
+    testWidgets(
+      'per-diagram timeout kills hung primary worker, replaces primary immediately, skips caching, and succeeds on retry',
+      (WidgetTester tester) async {
+        enableAsyncTimeoutTest();
+        final DerivedMermaidTheme lightTheme = deriveMermaidTheme(
+          const MarkdownThemeData.light(),
+        );
+        final List<_ManualTimeoutTimer> timers = <_ManualTimeoutTimer>[];
+        BuiltInMermaidCache.instance.debugWorker.debugTimerFactory =
+            (Duration duration, void Function() callback) {
+              final _ManualTimeoutTimer timer = _ManualTimeoutTimer(
+                duration,
+                callback,
+              );
+              timers.add(timer);
+              return timer;
+            };
+
+        await tester.runAsync(() async {
+          await MarkdownBuiltInRenderers.warmUp();
+          final int? id1 =
+              BuiltInMermaidCache.instance.debugWorker.debugIsolateIdentity;
+          expect(id1, isNotNull);
+
+          MarkdownBuiltInRenderers.mermaidRenderTimeout = const Duration(
+            seconds: 15,
+          );
+          const String delayedCode =
+              '${debugMermaidDelayPrefix}50\nflowchart LR\n  SlowA --> SlowB';
+
+          final Future<BuiltInMermaidResult> timedOutFuture =
+              BuiltInMermaidCache.instance.render(delayedCode, lightTheme);
+          expect(timers.length, 1);
+          expect(timers.single.duration, const Duration(seconds: 15));
+          expect(
+            BuiltInMermaidCache.instance.debugWorker.debugHasActiveJobTimer,
+            isTrue,
+          );
+
+          // Trigger per-diagram timeout deterministically before reply arrives.
+          timers.single.fire();
+
+          final BuiltInMermaidResult timeoutResult = await timedOutFuture;
+          expect(timeoutResult, isA<BuiltInMermaidFailure>());
+          final BuiltInMermaidFailure failure =
+              timeoutResult as BuiltInMermaidFailure;
+          expect(failure.code, 'timeout');
+          expect(failure.message, contains('timed out'));
+          expect(MarkdownBuiltInRenderers.mermaidCacheLength, 0);
+          expect(MarkdownBuiltInRenderers.isMermaidWorkerActive, isTrue);
+          expect(MarkdownBuiltInRenderers.activeMermaidWorkerCount, 1);
+          expect(
+            BuiltInMermaidCache.instance.debugWorker.debugHasActiveJobTimer,
+            isFalse,
+          );
+
+          await MarkdownBuiltInRenderers.warmUp();
+          final int? id2 =
+              BuiltInMermaidCache.instance.debugWorker.debugIsolateIdentity;
+          expect(id2, isNotNull);
+          expect(id2, isNot(equals(id1)));
+
+          // Retrying the exact same diagram succeeds on the replacement worker.
+          BuiltInMermaidCache.instance.debugWorker.debugTimerFactory = null;
+          MarkdownBuiltInRenderers.mermaidRenderTimeout = null;
+          final BuiltInMermaidResult retried = await BuiltInMermaidCache
+              .instance
+              .render(delayedCode, lightTheme);
+          expect(retried, isA<BuiltInMermaidSuccess>());
+          expect(MarkdownBuiltInRenderers.mermaidCacheLength, 1);
+        });
+      },
+    );
+
+    // Mutation: arming timeout timers at enqueue instead of _dispatchToSlot,
+    // failing queued sibling diagrams when one slot times out, or counting
+    // retiring burst workers against maxMermaidConcurrentWorkers when replacing
+    // a timed-out primary worker.
+    testWidgets(
+      'queue wait does not arm premature timeouts, concurrent bursts isolate hung diagrams, and shrinking workers still replaces timed-out primary',
+      (WidgetTester tester) async {
+        enableAsyncTimeoutTest();
+        final DerivedMermaidTheme lightTheme = deriveMermaidTheme(
+          const MarkdownThemeData.light(),
+        );
+        final List<_ManualTimeoutTimer> timers = <_ManualTimeoutTimer>[];
+        BuiltInMermaidCache.instance.debugWorker.debugTimerFactory =
+            (Duration duration, void Function() callback) {
+              final _ManualTimeoutTimer timer = _ManualTimeoutTimer(
+                duration,
+                callback,
+              );
+              timers.add(timer);
+              return timer;
+            };
+
+        await tester.runAsync(() async {
+          // 1. Queue-wait immunity: with 1 worker, submitting 4 diagrams arms
+          // exactly 1 timer at _dispatchToSlot and 0 for the 3 queued jobs.
+          MarkdownBuiltInRenderers.maxMermaidConcurrentWorkers = 1;
+          MarkdownBuiltInRenderers.mermaidRenderTimeout = const Duration(
+            seconds: 15,
+          );
+          await MarkdownBuiltInRenderers.warmUp();
+
+          final List<Future<BuiltInMermaidResult>> queuedFutures =
+              List<Future<BuiltInMermaidResult>>.generate(
+                4,
+                (int i) => BuiltInMermaidCache.instance.render(
+                  'flowchart LR\n  Q$i --> R$i',
+                  lightTheme,
+                ),
+              );
+          expect(timers.length, 1);
+
+          final List<BuiltInMermaidResult> queuedResults =
+              await Future.wait<BuiltInMermaidResult>(queuedFutures);
+          for (final BuiltInMermaidResult r in queuedResults) {
+            expect(r, isA<BuiltInMermaidSuccess>());
+          }
+          expect(timers.length, 4);
+          expect(timers.every((_ManualTimeoutTimer t) => !t.isActive), isTrue);
+          expect(
+            BuiltInMermaidCache.instance.debugWorker.debugHasActiveJobTimer,
+            isFalse,
+          );
+
+          // 2. Burst isolation: 1 hung diagram on primary + 5 valid diagrams on
+          // burst worker; all 5 valid diagrams succeed while only index 0 fails.
+          timers.clear();
+          MarkdownBuiltInRenderers.clearCaches();
+          MarkdownBuiltInRenderers.maxMermaidConcurrentWorkers = 2;
+          await MarkdownBuiltInRenderers.warmUp();
+
+          final Future<BuiltInMermaidResult> hungFuture = BuiltInMermaidCache
+              .instance
+              .render(
+                '${debugMermaidDelayPrefix}30000\nflowchart LR\n  Hung --> X',
+                lightTheme,
+              );
+          expect(timers.length, 1);
+          final _ManualTimeoutTimer hungTimer = timers.first;
+
+          final List<Future<BuiltInMermaidResult>> validFutures =
+              List<Future<BuiltInMermaidResult>>.generate(
+                5,
+                (int i) => BuiltInMermaidCache.instance.render(
+                  'flowchart LR\n  BurstOk$i --> Done$i',
+                  lightTheme,
+                ),
+              );
+          final List<BuiltInMermaidResult> validResults =
+              await Future.wait<BuiltInMermaidResult>(validFutures);
+          for (final BuiltInMermaidResult r in validResults) {
+            expect(r, isA<BuiltInMermaidSuccess>());
+          }
+
+          hungTimer.fire();
+          final BuiltInMermaidResult hungResult = await hungFuture;
+          expect(hungResult, isA<BuiltInMermaidFailure>());
+          expect((hungResult as BuiltInMermaidFailure).code, 'timeout');
+          expect(
+            BuiltInMermaidCache.instance.debugWorker.debugHasActiveJobTimer,
+            isFalse,
+          );
+
+          // 3. Shrinking maxMermaidConcurrentWorkers to 1 while busy burst
+          // workers are retiring still replaces a timed-out primary worker.
+          await MarkdownBuiltInRenderers.dispose();
+          timers.clear();
+          MarkdownBuiltInRenderers.clearCaches();
+          MarkdownBuiltInRenderers.maxMermaidConcurrentWorkers = 4;
+          await MarkdownBuiltInRenderers.warmUp();
+
+          final Completer<void> allThreeDispatched = Completer<void>();
+          BuiltInMermaidCache.instance.debugWorker.debugTimerFactory =
+              (Duration duration, void Function() callback) {
+                final _ManualTimeoutTimer timer = _ManualTimeoutTimer(
+                  duration,
+                  callback,
+                );
+                timers.add(timer);
+                if (timers.length == 3 && !allThreeDispatched.isCompleted) {
+                  allThreeDispatched.complete();
+                }
+                return timer;
+              };
+
+          final Future<BuiltInMermaidResult>
+          shrinkHung = BuiltInMermaidCache.instance.render(
+            '${debugMermaidDelayPrefix}30000\nflowchart LR\n  ShrinkH --> X',
+            lightTheme,
+          );
+          expect(timers.length, 1);
+          final _ManualTimeoutTimer shrinkHungTimer = timers.first;
+
+          final Future<BuiltInMermaidResult>
+          shrinkOk1 = BuiltInMermaidCache.instance.render(
+            '${debugMermaidDelayPrefix}100\nflowchart LR\n  ShrinkA1 --> B1',
+            lightTheme,
+          );
+          final Future<BuiltInMermaidResult>
+          shrinkOk2 = BuiltInMermaidCache.instance.render(
+            '${debugMermaidDelayPrefix}100\nflowchart LR\n  ShrinkA2 --> B2',
+            lightTheme,
+          );
+          await allThreeDispatched.future;
+
+          MarkdownBuiltInRenderers.maxMermaidConcurrentWorkers = 1;
+          shrinkHungTimer.fire();
+
+          final List<BuiltInMermaidResult> shrinkResults =
+              await Future.wait<BuiltInMermaidResult>(
+                <Future<BuiltInMermaidResult>>[
+                  shrinkHung,
+                  shrinkOk1,
+                  shrinkOk2,
+                ],
+              );
+          expect(shrinkResults[0], isA<BuiltInMermaidFailure>());
+          expect((shrinkResults[0] as BuiltInMermaidFailure).code, 'timeout');
+          expect(shrinkResults[1], isA<BuiltInMermaidSuccess>());
+          expect(shrinkResults[2], isA<BuiltInMermaidSuccess>());
+          expect(MarkdownBuiltInRenderers.isMermaidWorkerActive, isTrue);
+          expect(MarkdownBuiltInRenderers.activeMermaidWorkerCount, 1);
+
+          await MarkdownBuiltInRenderers.warmUp();
+          expect(
+            BuiltInMermaidCache.instance.debugWorker.debugIsolateIdentity,
+            isNotNull,
+          );
+        });
+      },
+    );
+
+    // Mutation: omitting slot.jobTimer?.cancel() on normal reply, omitting
+    // timer/handle cleanup on normal one-shot completion, or failing to
+    // complete pending one-shot Completers inside dispose().
+    testWidgets(
+      'normal completion clears active timeout timers immediately and dispose completes in-flight one-shot timeout compiles without hanging',
+      (WidgetTester tester) async {
+        enableAsyncTimeoutTest();
+        final DerivedMermaidTheme lightTheme = deriveMermaidTheme(
+          const MarkdownThemeData.light(),
+        );
+
+        await tester.runAsync(() async {
+          // Persistent worker normal completion under a 30s timeout.
+          MarkdownBuiltInRenderers.usePersistentMermaidIsolate = true;
+          MarkdownBuiltInRenderers.mermaidRenderTimeout = const Duration(
+            seconds: 30,
+          );
+          final BuiltInMermaidResult persistentOk = await BuiltInMermaidCache
+              .instance
+              .render('flowchart LR\n  CleanP1 --> CleanP2', lightTheme);
+          expect(persistentOk, isA<BuiltInMermaidSuccess>());
+          expect(
+            BuiltInMermaidCache.instance.debugWorker.debugHasActiveJobTimer,
+            isFalse,
+          );
+
+          // One-shot IO compile normal completion under a 30s timeout.
+          MarkdownBuiltInRenderers.usePersistentMermaidIsolate = false;
+          final BuiltInMermaidResult oneShotOk = await BuiltInMermaidCache
+              .instance
+              .render('flowchart LR\n  CleanO1 --> CleanO2', lightTheme);
+          expect(oneShotOk, isA<BuiltInMermaidSuccess>());
+          expect(debugActiveOneShotCompileCount, 0);
+          expect(MarkdownBuiltInRenderers.isMermaidWorkerActive, isFalse);
+
+          // Calling dispose() mid-flight on a one-shot timeout compile must
+          // cancel the isolate and complete its Future cleanly without hanging.
+          final Future<BuiltInMermaidResult>
+          inFlight = BuiltInMermaidCache.instance.render(
+            '${debugMermaidDelayPrefix}30000\nflowchart LR\n  HangOneShot --> End',
+            lightTheme,
+          );
+          expect(debugActiveOneShotCompileCount, 1);
+
+          await MarkdownBuiltInRenderers.dispose();
+          expect(debugActiveOneShotCompileCount, 0);
+
+          final BuiltInMermaidResult cancelled = await inFlight;
+          expect(cancelled, isA<BuiltInMermaidFailure>());
+          expect((cancelled as BuiltInMermaidFailure).code, 'engineFailed');
+        });
+      },
+    );
+
+    // Mutation: using unkillable compute() without timeout handling when
+    // usePersistentMermaidIsolate is false, or failing to render the timeout
+    // fallback card on worker timeout.
+    testWidgets(
+      'widget fallback card renders on Mermaid timeout under both persistent and one-shot modes',
+      (WidgetTester tester) async {
+        enableAsyncTimeoutTest();
+
+        for (final bool usePersistent in <bool>[true, false]) {
+          MarkdownBuiltInRenderers.clearCaches();
+          await MarkdownBuiltInRenderers.dispose();
+          MarkdownBuiltInRenderers.usePersistentMermaidIsolate = usePersistent;
+          MarkdownBuiltInRenderers.mermaidRenderTimeout = const Duration(
+            milliseconds: 120,
+          );
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: MarkdownView(
+                  '```mermaid\n'
+                  '${debugMermaidDelayPrefix}30000\n'
+                  'flowchart LR\n'
+                  '  WidgetTimeout$usePersistent --> End\n'
+                  '```',
+                ),
+              ),
+            ),
+          );
+          expect(find.text('Mermaid diagram preview'), findsOneWidget);
+
+          for (int step = 0; step < 400; step++) {
+            if (find.textContaining('timed out').evaluate().isNotEmpty) {
+              break;
+            }
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 15)),
+            );
+            await tester.pump();
+          }
+          await tester.pumpAndSettle();
+
+          expect(find.text('mermaid'), findsOneWidget);
+          expect(find.text('Copy'), findsOneWidget);
+          expect(find.textContaining('timed out'), findsOneWidget);
+          expect(MarkdownBuiltInRenderers.mermaidCacheLength, 0);
+          expect(debugActiveOneShotCompileCount, 0);
+          expect(
+            BuiltInMermaidCache.instance.debugWorker.debugHasActiveJobTimer,
+            isFalse,
+          );
+          expect(MarkdownBuiltInRenderers.isMermaidWorkerActive, usePersistent);
+
+          await tester.pumpWidget(const SizedBox.shrink());
+        }
+      },
+    );
+  });
+}
+
+final class _ManualTimeoutTimer implements Timer {
+  _ManualTimeoutTimer(this.duration, this._callback);
+
+  final Duration duration;
+  final void Function() _callback;
+  bool _active = true;
+  int _tick = 0;
+
+  @override
+  bool get isActive => _active;
+
+  @override
+  int get tick => _tick;
+
+  @override
+  void cancel() {
+    _active = false;
+  }
+
+  void fire() {
+    if (!_active) {
+      return;
+    }
+    _active = false;
+    _tick++;
+    _callback();
+  }
 }
 
 final class _FrameOneAnchorHost extends StatefulWidget {

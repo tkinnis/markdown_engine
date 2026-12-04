@@ -2,6 +2,8 @@
 
 ### Added
 
+- **Stream-End Auto-Scrolling (`MarkdownRenderOptions.followStreamEnd`)**: Added `MarkdownRenderOptions` (`followStreamEnd`, default `false`) on `MarkdownView` (`.new`, `.document`, and `.streaming`), `SliverMarkdownDocument`, and `MarkdownBlockRenderContext` to keep scrollable views pinned to `maxScrollExtent` across incoming chunks, document appends, and async trailing diagram or math layout updates, automatically disengaging when the user scrolls away from the bottom and re-engaging when scrolled back to the end or reset.
+- **Per-Diagram Mermaid Worker Timeout (`MarkdownBuiltInRenderers.mermaidRenderTimeout`)**: Added `MarkdownBuiltInRenderers.mermaidRenderTimeout` (`Duration?`, default `null`) to bound per-diagram compilation time across persistent, auxiliary burst, and one-shot Mermaid worker isolates, immediately killing hung worker isolates, spawning a replacement persistent primary worker when the primary isolate is terminated, and rendering a non-cached diagnostic fallback card.
 - **Re-Exported `isRemoteImageAddress`**: Re-exported `isRemoteImageAddress` from `package:markdown_engine_flutter/markdown_engine_flutter.dart`, alongside `MarkdownOptions.imageUrlPolicy` and `MarkdownUrlPolicy.allowDriveLetterPaths` on re-exported core configuration types.
 
 ### Changed

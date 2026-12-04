@@ -14,6 +14,7 @@ import 'block_renderer.dart';
 import 'controller.dart';
 import 'delegates.dart';
 import 'fast_text.dart';
+import 'render_options.dart';
 import 'sliver_markdown_document.dart';
 import 'streaming_canvas.dart';
 import 'theme.dart';
@@ -32,6 +33,7 @@ final class MarkdownView extends StatefulWidget {
     this.controller,
     this.theme,
     this.delegates = const MarkdownBuilderDelegates(),
+    this.renderOptions = const MarkdownRenderOptions(),
     this.selectable = true,
     this.focusNode,
     this.scrollable = true,
@@ -57,6 +59,7 @@ final class MarkdownView extends StatefulWidget {
     this.controller,
     this.theme,
     this.delegates = const MarkdownBuilderDelegates(),
+    this.renderOptions = const MarkdownRenderOptions(),
     this.selectable = true,
     this.focusNode,
     this.scrollable = true,
@@ -87,6 +90,7 @@ final class MarkdownView extends StatefulWidget {
     Duration? pollInterval,
     this.theme,
     this.delegates = const MarkdownBuilderDelegates(),
+    this.renderOptions = const MarkdownRenderOptions(),
     this.selectable = true,
     this.focusNode,
     this.scrollable = true,
@@ -142,6 +146,10 @@ final class MarkdownView extends StatefulWidget {
   /// and images.
   final MarkdownBuilderDelegates delegates;
 
+  /// Render-only options controlling viewport and presentation behavior without
+  /// triggering document re-parses.
+  final MarkdownRenderOptions renderOptions;
+
   /// Whether rendered text participates in text selection via [SelectionArea]
   /// or [SelectableRegion].
   final bool selectable;
@@ -192,6 +200,7 @@ final class _MarkdownViewPayload {
     required this.document,
     required this.theme,
     required this.delegates,
+    required this.renderOptions,
     required this.controller,
     required this.showFrontmatter,
     required this.remoteImagesApproved,
@@ -214,6 +223,7 @@ final class _MarkdownViewPayload {
   final MarkdownDocument document;
   final MarkdownThemeData? theme;
   final MarkdownBuilderDelegates delegates;
+  final MarkdownRenderOptions renderOptions;
   final MarkdownController? controller;
   final bool showFrontmatter;
   final bool remoteImagesApproved;
@@ -244,6 +254,7 @@ final class _MarkdownViewPayload {
 final class _MarkdownViewState extends State<MarkdownView> {
   late MarkdownDocument _document;
   ScrollController? _ownedScrollController;
+  MarkdownStreamEndFollower? _streamEndFollower;
   bool _remoteImagesApprovedLocally = false;
   bool _lastStreamFinished = false;
 
@@ -264,6 +275,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
   MarkdownOptions? _lastPayloadDocOptions;
   MarkdownThemeData? _lastPayloadTheme;
   MarkdownBuilderDelegates? _lastPayloadDelegates;
+  MarkdownRenderOptions? _lastPayloadRenderOptions;
   MarkdownController? _lastPayloadController;
   bool? _lastPayloadShowFrontmatter;
   bool? _lastPayloadRemoteImagesApproved;
@@ -293,6 +305,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
   bool? _cachedHasMaterialLocalizations;
   bool? _cachedHasSelectableRegionEnv;
   bool? _cachedHasStreamingController;
+  bool? _cachedFollowStreamEnd;
 
   ScrollController get _effectiveScrollController {
     final ScrollController? external = widget.scrollController;
@@ -594,6 +607,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
       document: _document,
       theme: widget.theme,
       delegates: widget.delegates,
+      renderOptions: widget.renderOptions,
       controller: widget.controller,
       showFrontmatter: widget.showFrontmatter,
       remoteImagesApproved: _effectiveRemoteImagesApproved,
@@ -645,6 +659,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
     _lastSettledCount = settledCount;
     _lastPayloadTheme = widget.theme;
     _lastPayloadDelegates = widget.delegates;
+    _lastPayloadRenderOptions = widget.renderOptions;
     _lastPayloadController = widget.controller;
     _lastPayloadShowFrontmatter = widget.showFrontmatter;
     _lastPayloadRemoteImagesApproved = approved;
@@ -738,6 +753,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
     final bool configChanged =
         nonCanvasConfigChanged ||
         _lastPayloadTheme != widget.theme ||
+        _lastPayloadRenderOptions != widget.renderOptions ||
         _lastPayloadPadding != widget.padding ||
         _lastPayloadStreamActive != isActiveStream;
 
@@ -990,6 +1006,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
     super.initState();
     _attachControllers();
     _initializeDocument();
+    _syncFollowStreamEnd(wasActive: false);
     final StreamingMarkdownController? streamCtrl = widget.streamingController;
     _lastStreamFinished = streamCtrl?.isFinished ?? false;
     _lastStreamSettledPrefix = streamCtrl?.settledPrefixBlockCount ?? 0;
@@ -1115,9 +1132,19 @@ final class _MarkdownViewState extends State<MarkdownView> {
   void didUpdateWidget(MarkdownView oldWidget) {
     super.didUpdateWidget(oldWidget);
 
-    if (!identical(oldWidget.controller, widget.controller) ||
+    final bool wasFollowActive =
+        oldWidget.renderOptions.followStreamEnd && oldWidget.scrollable;
+    final bool isFollowActive =
+        widget.renderOptions.followStreamEnd && widget.scrollable;
+    final bool scrollBindingChanged =
         !identical(oldWidget.scrollController, widget.scrollController) ||
-        oldWidget.scrollable != widget.scrollable ||
+        oldWidget.scrollable != widget.scrollable;
+    if (scrollBindingChanged || wasFollowActive != isFollowActive) {
+      _streamEndFollower?.detach();
+    }
+
+    if (!identical(oldWidget.controller, widget.controller) ||
+        scrollBindingChanged ||
         oldWidget.showFrontmatter != widget.showFrontmatter) {
       _detachControllers(oldWidget);
       if (!widget.scrollable || widget.scrollController != null) {
@@ -1187,6 +1214,11 @@ final class _MarkdownViewState extends State<MarkdownView> {
           oldWidget.data != null &&
           oldWidget.options == widget.options &&
           oldWidget.engine == widget.engine;
+      final bool contentChanged =
+          modeChanged ||
+          oldWidget.data != widget.data ||
+          oldWidget.options != widget.options ||
+          oldWidget.engine != widget.engine;
       if (compatibleForIncremental && oldWidget.data != widget.data) {
         final IncrementalParseResult result =
             IncrementalMarkdownParser(engine: widget.engine).parseIncremental(
@@ -1201,10 +1233,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
           showFrontmatter: widget.showFrontmatter,
         );
         _selectionDelegate?.resetSelectionState();
-      } else if (modeChanged ||
-          oldWidget.data != widget.data ||
-          oldWidget.options != widget.options ||
-          oldWidget.engine != widget.engine) {
+      } else if (contentChanged) {
         _document = widget.engine.parse(widget.data!, options: widget.options);
         widget.controller?.updateDocument(
           _document,
@@ -1221,6 +1250,11 @@ final class _MarkdownViewState extends State<MarkdownView> {
         if (oldWidget.showFrontmatter != widget.showFrontmatter) {
           _selectionDelegate?.resetSelectionState();
         }
+      }
+      _syncFollowStreamEnd(wasActive: wasFollowActive);
+      if (contentChanged ||
+          oldWidget.showFrontmatter != widget.showFrontmatter) {
+        _notifyFollowAfterContentChange();
       }
       _pushPayload();
       return;
@@ -1241,6 +1275,10 @@ final class _MarkdownViewState extends State<MarkdownView> {
           _selectionDelegate?.resetSelectionState();
         }
       }
+      _syncFollowStreamEnd(wasActive: wasFollowActive);
+      if (docChanged || oldWidget.showFrontmatter != widget.showFrontmatter) {
+        _notifyFollowAfterContentChange();
+      }
       _pushPayload();
       return;
     }
@@ -1248,10 +1286,13 @@ final class _MarkdownViewState extends State<MarkdownView> {
     final StreamingMarkdownController? streamCtrl = widget.streamingController;
     if (streamCtrl != null) {
       final MarkdownDocument latest = streamCtrl.currentDocument;
+      final bool streamSwapped =
+          modeChanged || !identical(oldWidget.streamingController, streamCtrl);
+      final bool streamDocChanged = !identical(_document, latest);
       _lastStreamFinished = streamCtrl.isFinished;
       _lastStreamSettledPrefix = streamCtrl.settledPrefixBlockCount;
       if (modeChanged ||
-          !identical(_document, latest) ||
+          streamDocChanged ||
           !identical(oldWidget.controller, widget.controller) ||
           oldWidget.showFrontmatter != widget.showFrontmatter) {
         _document = latest;
@@ -1259,16 +1300,24 @@ final class _MarkdownViewState extends State<MarkdownView> {
           _document,
           showFrontmatter: widget.showFrontmatter,
         );
-        if (modeChanged ||
-            !identical(
-              oldWidget.streamingController,
-              widget.streamingController,
-            ) ||
+        if (streamSwapped ||
             oldWidget.showFrontmatter != widget.showFrontmatter ||
             latest.blocks.isEmpty) {
           _selectionDelegate?.resetSelectionState();
         }
       }
+      _syncFollowStreamEnd(wasActive: wasFollowActive);
+      if (streamSwapped) {
+        _streamEndFollower?.resetPin();
+        if (_hasVisibleBlocks(_document, widget.showFrontmatter)) {
+          _streamEndFollower?.scheduleFollow();
+        }
+      } else if (streamDocChanged ||
+          oldWidget.showFrontmatter != widget.showFrontmatter) {
+        _notifyFollowAfterContentChange();
+      }
+    } else {
+      _syncFollowStreamEnd(wasActive: wasFollowActive);
     }
     _pushPayload();
   }
@@ -1277,6 +1326,8 @@ final class _MarkdownViewState extends State<MarkdownView> {
   void dispose() {
     _detachStreamListeners(widget);
     _detachControllers(widget);
+    _streamEndFollower?.dispose();
+    _streamEndFollower = null;
     _disposeSlotNotifiers();
     _canvasNotifier?.dispose();
     _canvasNotifier = null;
@@ -1349,6 +1400,43 @@ final class _MarkdownViewState extends State<MarkdownView> {
     }
   }
 
+  void _syncFollowStreamEnd({required bool wasActive}) {
+    final bool isActive =
+        widget.renderOptions.followStreamEnd && widget.scrollable;
+    if (!isActive) {
+      _streamEndFollower?.dispose();
+      _streamEndFollower = null;
+      return;
+    }
+    final MarkdownStreamEndFollower follower = _streamEndFollower ??=
+        MarkdownStreamEndFollower();
+    follower.attachController(_effectiveScrollController);
+    if (!wasActive) {
+      follower.resetPin();
+      if (_hasVisibleBlocks(_document, widget.showFrontmatter)) {
+        follower.scheduleFollow();
+      }
+    }
+  }
+
+  void _notifyFollowAfterContentChange() {
+    final MarkdownStreamEndFollower? follower = _streamEndFollower;
+    if (follower == null) {
+      return;
+    }
+    if (!_hasVisibleBlocks(_document, widget.showFrontmatter)) {
+      follower.resetPin();
+    } else {
+      follower.scheduleFollow();
+    }
+  }
+
+  bool _handleScrollMetricsNotification(
+    ScrollMetricsNotification notification,
+  ) {
+    return _streamEndFollower?.onMetricsNotification(notification) ?? false;
+  }
+
   void _attachStreamListeners() {
     final StreamingMarkdownController? streamCtrl = widget.streamingController;
     if (streamCtrl == null) {
@@ -1407,6 +1495,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
     } else {
       _pushPayload();
     }
+    _notifyFollowAfterContentChange();
   }
 
   void _approveRemoteImagesLocally() {
@@ -1425,7 +1514,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
 
   Widget _buildScrollableShell() {
     final bool hasStreamingCtrl = widget.streamingController != null;
-    return CustomScrollView(
+    final Widget scrollView = CustomScrollView(
       controller: _effectiveScrollController,
       physics: widget.physics,
       shrinkWrap: widget.shrinkWrap,
@@ -1440,6 +1529,13 @@ final class _MarkdownViewState extends State<MarkdownView> {
             isTail: true,
           ),
       ],
+    );
+    if (!widget.renderOptions.followStreamEnd) {
+      return scrollView;
+    }
+    return NotificationListener<ScrollMetricsNotification>(
+      onNotification: _handleScrollMetricsNotification,
+      child: scrollView,
     );
   }
 
@@ -1487,7 +1583,8 @@ final class _MarkdownViewState extends State<MarkdownView> {
         _cachedHadAncestorRegistrar == hadAncestorRegistrar &&
         _cachedHasMaterialLocalizations == hasMaterialLocalizations &&
         _cachedHasSelectableRegionEnv == hasSelectableRegionEnv &&
-        _cachedHasStreamingController == hasStreamingCtrl) {
+        _cachedHasStreamingController == hasStreamingCtrl &&
+        _cachedFollowStreamEnd == widget.renderOptions.followStreamEnd) {
       return cached;
     }
 
@@ -1558,6 +1655,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
     _cachedHasMaterialLocalizations = hasMaterialLocalizations;
     _cachedHasSelectableRegionEnv = hasSelectableRegionEnv;
     _cachedHasStreamingController = hasStreamingCtrl;
+    _cachedFollowStreamEnd = widget.renderOptions.followStreamEnd;
     return built;
   }
 }
@@ -2069,6 +2167,7 @@ final class _SliverPayloadHostState extends State<_SliverPayloadHost> {
       document: p.document,
       theme: p.theme,
       delegates: p.delegates,
+      renderOptions: p.renderOptions,
       controller: p.controller,
       showFrontmatter: p.showFrontmatter,
       padding: effectivePadding,
@@ -2163,6 +2262,7 @@ final class _NonScrollingPayloadHostState
       theme: resolvedTheme,
       delegates: p.delegates,
       urlPolicy: resolvedPolicy,
+      renderOptions: p.renderOptions,
       controller: p.controller,
       remoteImagesApproved: p.remoteImagesApproved,
       onRequestLoadRemoteImages: p.onRequestLoadRemoteImages,

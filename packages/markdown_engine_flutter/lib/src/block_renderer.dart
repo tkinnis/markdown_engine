@@ -11,6 +11,7 @@ import 'delegates.dart';
 import 'fast_text.dart';
 import 'html_block_renderer.dart';
 import 'inline_renderer.dart';
+import 'render_options.dart';
 import 'theme.dart';
 
 /// Shared rendering configuration passed recursively through block builders.
@@ -21,6 +22,7 @@ final class MarkdownBlockRenderContext {
     required this.theme,
     required this.delegates,
     required this.urlPolicy,
+    this.renderOptions = const MarkdownRenderOptions(),
     this.controller,
     this.textAlign = TextAlign.start,
     this.listDepth = 0,
@@ -40,6 +42,9 @@ final class MarkdownBlockRenderContext {
 
   /// Effective URL policy gating interactive links and images.
   final MarkdownUrlPolicy urlPolicy;
+
+  /// Render-only options controlling viewport and presentation behavior.
+  final MarkdownRenderOptions renderOptions;
 
   /// Optional navigation and reading-place controller.
   final MarkdownController? controller;
@@ -73,6 +78,7 @@ final class MarkdownBlockRenderContext {
   /// Returns a derived context with selected fields overridden.
   MarkdownBlockRenderContext copyWith({
     MarkdownThemeData? theme,
+    MarkdownRenderOptions? renderOptions,
     TextAlign? textAlign,
     int? listDepth,
     TextStyle? resolvedBodyStyle,
@@ -87,6 +93,7 @@ final class MarkdownBlockRenderContext {
       theme: nextTheme,
       delegates: delegates,
       urlPolicy: urlPolicy,
+      renderOptions: renderOptions ?? this.renderOptions,
       controller: controller,
       textAlign: textAlign ?? this.textAlign,
       listDepth: listDepth ?? this.listDepth,
@@ -106,6 +113,7 @@ final class MarkdownBlockRenderContext {
           theme == other.theme &&
           delegates == other.delegates &&
           urlPolicy == other.urlPolicy &&
+          renderOptions == other.renderOptions &&
           identical(controller, other.controller) &&
           textAlign == other.textAlign &&
           listDepth == other.listDepth &&
@@ -122,6 +130,7 @@ final class MarkdownBlockRenderContext {
     theme,
     delegates,
     urlPolicy,
+    renderOptions,
     controller,
     textAlign,
     listDepth,

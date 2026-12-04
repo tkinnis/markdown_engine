@@ -1,3 +1,4 @@
+import 'dart:async' show Timer;
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show compute, visibleForTesting;
@@ -172,22 +173,90 @@ MermaidWorkerReply compileMermaidSync(String code, pele.PelePalette palette) {
   }
 }
 
-MermaidWorkerReply _compileMermaidComputeEntry(
-  (String code, SerializedPelePalette palette) request,
-) {
-  return compileMermaidSync(request.$1, decodePelePalette(request.$2));
+/// Test-only prefix recognized in debug builds (`assert`-enabled) to simulate
+/// a slow Mermaid compilation inside worker isolates for deterministic timeout
+/// testing.
+@visibleForTesting
+const String debugMermaidDelayPrefix = '__debug_delay_mermaid__:';
+
+/// Debug-only helper stripping [debugMermaidDelayPrefix] and spinning a
+/// [Stopwatch] for the requested millisecond delay before returning the
+/// underlying Mermaid diagram source.
+///
+/// Invoked only inside `assert` blocks so profile and release AOT builds
+/// eliminate it completely.
+String unwrapDebugDelayedMermaidCode(String code) {
+  if (!code.startsWith(debugMermaidDelayPrefix)) {
+    return code;
+  }
+  final int newline = code.indexOf('\n');
+  if (newline <= debugMermaidDelayPrefix.length) {
+    return code;
+  }
+  final int? delayMs = int.tryParse(
+    code.substring(debugMermaidDelayPrefix.length, newline).trim(),
+  );
+  if (delayMs != null && delayMs > 0) {
+    final Stopwatch watch = Stopwatch()..start();
+    while (watch.elapsedMilliseconds < delayMs) {
+      // Spin keeps Dart VM safepoints responsive to Isolate.kill.
+    }
+  }
+  return code.substring(newline + 1);
 }
 
-/// Compiles Mermaid [code] against [palette] using a one-shot `compute` call.
+/// Top-level `compute()` entry point decoding [SerializedPelePalette] and
+/// compiling Mermaid source synchronously.
+MermaidWorkerReply compileMermaidComputeEntry(
+  (String code, SerializedPelePalette palette) request,
+) {
+  String code = request.$1;
+  assert(() {
+    code = unwrapDebugDelayedMermaidCode(code);
+    return true;
+  }());
+  return compileMermaidSync(code, decodePelePalette(request.$2));
+}
+
+/// Compiles Mermaid [code] against [palette] using a one-shot `compute` call,
+/// optionally bounded by [timeout].
 Future<MermaidWorkerReply> compileMermaidCompute(
   String code,
-  pele.PelePalette palette,
-) {
-  return compute<(String, SerializedPelePalette), MermaidWorkerReply>(
-    _compileMermaidComputeEntry,
-    (code, encodePelePalette(palette)),
+  pele.PelePalette palette, {
+  Duration? timeout,
+}) {
+  final Future<MermaidWorkerReply> future =
+      compute<(String, SerializedPelePalette), MermaidWorkerReply>(
+        compileMermaidComputeEntry,
+        (code, encodePelePalette(palette)),
+      );
+  if (timeout == null) {
+    return future;
+  }
+  return future.timeout(
+    timeout,
+    onTimeout: () => (
+      compiledBytes: null,
+      svg: null,
+      width: 0.0,
+      height: 0.0,
+      semanticsLabel: null,
+      errorCode: 'timeout',
+      errorMessage:
+          'Mermaid diagram render timed out after '
+          '${timeout.inMilliseconds} ms.',
+      cacheable: false,
+    ),
   );
 }
+
+/// No-op on platforms without `dart:isolate` one-shot timeout tracking.
+void cancelActiveOneShotMermaidCompiles() {}
+
+/// Test-only count of currently active timeout-bounded one-shot Mermaid
+/// compiles (always `0` on stub platforms).
+@visibleForTesting
+int get debugActiveOneShotCompileCount => 0;
 
 /// Web-safe stub for [PersistentMermaidWorker] on platforms without
 /// `dart:io` isolate pools, delegating Mermaid compilation through `compute`.
@@ -197,12 +266,27 @@ final class PersistentMermaidWorker {
   static const int defaultMaxConcurrentWorkers = 1;
 
   int _maxConcurrentWorkers = defaultMaxConcurrentWorkers;
+  Duration? _renderTimeout;
 
   /// Always `false` on platforms without persistent background isolates.
   bool get isActive => false;
 
   /// Always `0` on platforms without persistent background isolates.
   int get activeWorkerCount => 0;
+
+  /// Optional per-diagram render timeout, or `null` (default) for no timeout.
+  Duration? get renderTimeout => _renderTimeout;
+
+  set renderTimeout(Duration? value) {
+    if (value != null && value <= Duration.zero) {
+      throw RangeError.value(
+        value.inMicroseconds,
+        'mermaidRenderTimeout',
+        'Must be greater than Duration.zero, or null to disable.',
+      );
+    }
+    _renderTimeout = value;
+  }
 
   /// Maximum total worker isolates permitted across the primary isolate and
   /// auxiliary burst isolates.
@@ -230,8 +314,16 @@ final class PersistentMermaidWorker {
   }
 
   /// Compiles Mermaid [code] against [palette] through `compute`.
-  Future<MermaidWorkerReply> compile(String code, pele.PelePalette palette) {
-    return compileMermaidCompute(code, palette);
+  Future<MermaidWorkerReply> compile(
+    String code,
+    pele.PelePalette palette, {
+    Duration? timeout,
+  }) {
+    return compileMermaidCompute(
+      code,
+      palette,
+      timeout: timeout ?? _renderTimeout,
+    );
   }
 
   /// No-op on platforms without a persistent background isolate.
@@ -245,6 +337,17 @@ final class PersistentMermaidWorker {
   /// platforms).
   @visibleForTesting
   List<int> get debugWorkerIsolateIdentities => const <int>[];
+
+  /// Test-only check reporting whether any worker slot currently holds a live
+  /// per-diagram timeout timer (always `false` on stub platforms).
+  @visibleForTesting
+  bool get debugHasActiveJobTimer => false;
+
+  /// Test-only factory overriding per-job timeout [Timer] creation (unused on
+  /// stub platforms).
+  @visibleForTesting
+  Timer Function(Duration duration, void Function() callback)?
+  debugTimerFactory;
 
   /// Test-only idle timeout for auxiliary burst workers (unused on stub
   /// platforms).

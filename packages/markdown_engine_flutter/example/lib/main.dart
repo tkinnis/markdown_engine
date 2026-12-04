@@ -483,12 +483,15 @@ final class _ExampleStreamingTab extends StatefulWidget {
 
 final class _ExampleStreamingTabState extends State<_ExampleStreamingTab> {
   late final StreamingMarkdownController _streamController;
+  late final ScrollController _scrollController;
   Timer? _streamTimer;
   int _nextChunkIndex = 0;
+  bool _followStreamEnd = true;
 
   @override
   void initState() {
     super.initState();
+    _scrollController = ScrollController();
     _streamController = StreamingMarkdownController(
       options: const MarkdownOptions.extended(),
     )..addListener(_onStreamChanged);
@@ -497,6 +500,7 @@ final class _ExampleStreamingTabState extends State<_ExampleStreamingTab> {
   @override
   void dispose() {
     _streamTimer?.cancel();
+    _scrollController.dispose();
     _streamController
       ..removeListener(_onStreamChanged)
       ..dispose();
@@ -579,6 +583,16 @@ final class _ExampleStreamingTabState extends State<_ExampleStreamingTab> {
                 onPressed: _resetStream,
                 child: const Text('Reset'),
               ),
+              FilterChip(
+                key: const Key('follow-stream-end-chip'),
+                label: const Text('Follow End'),
+                selected: _followStreamEnd,
+                onSelected: (bool selected) {
+                  setState(() {
+                    _followStreamEnd = selected;
+                  });
+                },
+              ),
               Text(
                 'Settled: ${_streamController.settledBlockCount} · '
                 'Active: ${_streamController.activeBlocks.length}',
@@ -591,6 +605,10 @@ final class _ExampleStreamingTabState extends State<_ExampleStreamingTab> {
         Expanded(
           child: MarkdownView.streaming(
             controller: _streamController,
+            scrollController: _scrollController,
+            renderOptions: _followStreamEnd
+                ? const MarkdownRenderOptions(followStreamEnd: true)
+                : const MarkdownRenderOptions(),
             padding: const EdgeInsets.all(20.0),
           ),
         ),

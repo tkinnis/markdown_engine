@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/fast_text.dart';
 import 'package:markdown_engine_flutter/src/isolate_parse_io.dart';
+import 'package:markdown_engine_flutter/src/render_options.dart';
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart';
 import 'package:tex_math_flutter/tex_math_flutter.dart' show TexMath;
 import 'package:vector_graphics/vector_graphics.dart' show VectorGraphic;
@@ -2923,6 +2924,1178 @@ $tail
       variant: const TargetPlatformVariant(<TargetPlatform>{
         TargetPlatform.macOS,
       }),
+    );
+  });
+
+  group('MarkdownRenderOptions.followStreamEnd', () {
+    String buildParagraphs(int count, {String prefix = 'Paragraph'}) {
+      final StringBuffer sb = StringBuffer();
+      for (int i = 0; i < count; i++) {
+        sb.writeln(
+          '$prefix $i with enough prose to occupy a full line inside a compact '
+          'scrollable Markdown viewport.\n',
+        );
+      }
+      return sb.toString();
+    }
+
+    // Mutation: re-parsing in didUpdateWidget when renderOptions changes,
+    // omitting followStreamEnd from MarkdownRenderOptions.==/hashCode, or
+    // failing to activate following when followStreamEnd toggles false -> true
+    // on a mounted MarkdownView.
+    testWidgets(
+      'MarkdownRenderOptions value semantics, zero-reparse toggle, and false -> true activation on mounted MarkdownView',
+      (WidgetTester tester) async {
+        const MarkdownRenderOptions defaultOpts = MarkdownRenderOptions();
+        expect(defaultOpts.followStreamEnd, isFalse);
+        const MarkdownRenderOptions enabledOpts = MarkdownRenderOptions(
+          followStreamEnd: true,
+        );
+        expect(defaultOpts.copyWith(followStreamEnd: true), enabledOpts);
+        expect(enabledOpts.copyWith(), enabledOpts);
+        expect(defaultOpts == enabledOpts, isFalse);
+        expect(defaultOpts.hashCode == enabledOpts.hashCode, isFalse);
+        expect(enabledOpts.toString(), contains('followStreamEnd: true'));
+
+        final MarkdownController mdCtrl = MarkdownController();
+        final ScrollController scrollCtrl = ScrollController();
+        addTearDown(mdCtrl.dispose);
+        addTearDown(scrollCtrl.dispose);
+
+        MarkdownRenderOptions activeOptions = const MarkdownRenderOptions();
+        late StateSetter rebuildHost;
+        final String source = buildParagraphs(30);
+
+        await tester.pumpWidget(
+          StatefulBuilder(
+            builder: (BuildContext _, StateSetter setState) {
+              rebuildHost = setState;
+              return MaterialApp(
+                home: Scaffold(
+                  body: SizedBox(
+                    width: 500.0,
+                    height: 260.0,
+                    child: MarkdownView(
+                      source,
+                      controller: mdCtrl,
+                      scrollController: scrollCtrl,
+                      renderOptions: activeOptions,
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(mdCtrl.parseCount, 1);
+        expect(scrollCtrl.position.maxScrollExtent, greaterThan(0.0));
+        expect(scrollCtrl.offset, 0.0);
+
+        // Toggling followStreamEnd false -> true must not re-parse and must
+        // immediately jump the mounted view to maxScrollExtent.
+        rebuildHost(() {
+          activeOptions = const MarkdownRenderOptions(followStreamEnd: true);
+        });
+        await tester.pumpAndSettle();
+
+        expect(mdCtrl.parseCount, 1);
+        expect(scrollCtrl.offset, scrollCtrl.position.maxScrollExtent);
+
+        // Toggling back true -> false keeps parseCount unchanged.
+        rebuildHost(() {
+          activeOptions = const MarkdownRenderOptions();
+        });
+        await tester.pumpAndSettle();
+        expect(mdCtrl.parseCount, 1);
+      },
+    );
+
+    // Mutation: defaulting followStreamEnd to true, wiring followStreamEnd only
+    // on SliverMarkdownDocument (breaking canvasFull and hybridCanvasTail), or
+    // failing to keep following across hybridWidgetTail -> finish() widgetFull.
+    testWidgets(
+      'MarkdownView.streaming defaults to offset 0.0 and follows maxScrollExtent across canvasFull, hybridCanvasTail, hybridWidgetTail, and finish()',
+      (WidgetTester tester) async {
+        // Default followStreamEnd: false keeps scroll offset at 0.0.
+        final StreamingMarkdownController defaultStream =
+            StreamingMarkdownController(
+              options: const MarkdownOptions.extended(),
+            );
+        final ScrollController defaultSc = ScrollController();
+        addTearDown(defaultStream.dispose);
+        addTearDown(defaultSc.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 500.0,
+                height: 260.0,
+                child: MarkdownView.streaming(
+                  controller: defaultStream,
+                  scrollController: defaultSc,
+                ),
+              ),
+            ),
+          ),
+        );
+        for (int i = 0; i < 25; i++) {
+          defaultStream.append(
+            'Default paragraph $i with enough text to overflow the viewport.\n\n',
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+        expect(defaultSc.position.maxScrollExtent, greaterThan(0.0));
+        expect(defaultSc.offset, 0.0);
+
+        // (a) canvasFull mode: 25 prose paragraphs streamed incrementally.
+        final StreamingMarkdownController canvasStream =
+            StreamingMarkdownController(
+              options: const MarkdownOptions.extended(),
+            );
+        final ScrollController canvasSc = ScrollController();
+        addTearDown(canvasStream.dispose);
+        addTearDown(canvasSc.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 500.0,
+                height: 260.0,
+                child: MarkdownView.streaming(
+                  controller: canvasStream,
+                  scrollController: canvasSc,
+                  renderOptions: const MarkdownRenderOptions(
+                    followStreamEnd: true,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        for (int i = 0; i < 25; i++) {
+          canvasStream.append(
+            'Canvas paragraph $i streaming into the bottom of the view.\n\n',
+          );
+          await tester.pumpAndSettle();
+        }
+        expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
+        expect(canvasSc.position.maxScrollExtent, greaterThan(0.0));
+        expect(canvasSc.offset, canvasSc.position.maxScrollExtent);
+
+        // (b) hybridCanvasTail mode: settled display math + 20 prose tail chunks.
+        final StreamingMarkdownController hybridCanvasStream =
+            StreamingMarkdownController(
+              options: const MarkdownOptions.extended(),
+            );
+        final ScrollController hybridCanvasSc = ScrollController();
+        addTearDown(hybridCanvasStream.dispose);
+        addTearDown(hybridCanvasSc.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 500.0,
+                height: 260.0,
+                child: MarkdownView.streaming(
+                  controller: hybridCanvasStream,
+                  scrollController: hybridCanvasSc,
+                  renderOptions: const MarkdownRenderOptions(
+                    followStreamEnd: true,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        hybridCanvasStream.append('\$\$\nx^2 + y^2 = z^2\n\$\$\n\n');
+        await tester.pumpAndSettle();
+        for (int i = 0; i < 20; i++) {
+          hybridCanvasStream.append(
+            'Hybrid canvas tail paragraph $i growing past viewport height.\n\n',
+          );
+          await tester.pumpAndSettle();
+        }
+        hybridCanvasStream.append('Trailing active sentence ');
+        await tester.pumpAndSettle();
+        expect(find.byType(SliverMarkdownDocument), findsOneWidget);
+        expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
+        expect(hybridCanvasSc.position.maxScrollExtent, greaterThan(0.0));
+        expect(hybridCanvasSc.offset, hybridCanvasSc.position.maxScrollExtent);
+
+        // (c) hybridWidgetTail -> finish() widgetFull transition.
+        final StreamingMarkdownController hybridWidgetStream =
+            StreamingMarkdownController(
+              options: const MarkdownOptions.extended(),
+            );
+        final ScrollController hybridWidgetSc = ScrollController();
+        addTearDown(hybridWidgetStream.dispose);
+        addTearDown(hybridWidgetSc.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 500.0,
+                height: 260.0,
+                child: MarkdownView.streaming(
+                  controller: hybridWidgetStream,
+                  scrollController: hybridWidgetSc,
+                  renderOptions: const MarkdownRenderOptions(
+                    followStreamEnd: true,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        hybridWidgetStream.append('> [!NOTE]\n> Settled alert block.\n\n');
+        for (int i = 0; i < 16; i++) {
+          hybridWidgetStream.append(
+            'Rich stream paragraph $i filling vertical extent.\n\n',
+          );
+          await tester.pump();
+        }
+        hybridWidgetStream.append('> [!TIP]\n> Active trailing alert body.');
+        await tester.pumpAndSettle();
+
+        expect(find.byType(SliverMarkdownDocument), findsNWidgets(2));
+        expect(hybridWidgetSc.position.maxScrollExtent, greaterThan(0.0));
+        expect(hybridWidgetSc.offset, hybridWidgetSc.position.maxScrollExtent);
+
+        hybridWidgetStream.finish();
+        await tester.pumpAndSettle();
+        expect(find.byType(SliverMarkdownDocument), findsOneWidget);
+        expect(hybridWidgetSc.offset, hybridWidgetSc.position.maxScrollExtent);
+      },
+    );
+
+    // Mutation: checking atEnd before upward motion (trapping slow -1px upward
+    // scrolls inside the 2px band), failing to unpin on upward drag, forgetting
+    // resetPin() on stream.reset(), or deleting notification.depth == 0 /
+    // notification.metrics.axis == Axis.vertical in onMetricsNotification.
+    testWidgets(
+      'slow upward scroll inside 2px band unpins, downward scroll re-pins, stream.reset() re-pins, and nested/horizontal ScrollMetricsNotification is ignored',
+      (WidgetTester tester) async {
+        final StreamingMarkdownController stream = StreamingMarkdownController(
+          options: const MarkdownOptions.extended(),
+        );
+        final ScrollController sc = ScrollController();
+        addTearDown(stream.dispose);
+        addTearDown(sc.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 420.0,
+                height: 260.0,
+                child: MarkdownView.streaming(
+                  controller: stream,
+                  scrollController: sc,
+                  renderOptions: const MarkdownRenderOptions(
+                    followStreamEnd: true,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        final StringBuffer initial = StringBuffer();
+        for (int i = 0; i < 20; i++) {
+          initial.writeln('Stream line $i with prose content.\n');
+        }
+        initial.writeln(
+          '```dart\n'
+          'final String veryWideLine = "${'x' * 160}";\n'
+          '```\n',
+        );
+        stream.append(initial.toString());
+        await tester.pumpAndSettle();
+
+        expect(sc.position.maxScrollExtent, greaterThan(0.0));
+        expect(sc.offset, sc.position.maxScrollExtent);
+
+        // Slow -1.0 px upward PointerScrollEvent stays within 2.0 px of
+        // maxScrollExtent yet must immediately unpin followStreamEnd.
+        final double pinnedBottom = sc.offset;
+        final TestPointer pointer = TestPointer(1, PointerDeviceKind.mouse);
+        await tester.sendEventToBinding(
+          pointer.hover(tester.getCenter(find.byType(MarkdownView))),
+        );
+        await tester.sendEventToBinding(
+          pointer.scroll(const Offset(0.0, -1.0)),
+        );
+        await tester.pump();
+        expect(sc.offset, closeTo(pinnedBottom - 1.0, 0.01));
+
+        stream.append('\nExtra chunk 1.\n\nExtra chunk 2.\n\nExtra chunk 3.\n');
+        await tester.pumpAndSettle();
+        expect(sc.offset, closeTo(pinnedBottom - 1.0, 0.01));
+        expect(sc.offset, lessThan(sc.position.maxScrollExtent));
+
+        // Scrolling back down to maxScrollExtent re-engages following.
+        sc.jumpTo(sc.position.maxScrollExtent);
+        await tester.pump();
+        stream.append('\nRe-pinned chunk 1.\n\nRe-pinned chunk 2.\n');
+        await tester.pumpAndSettle();
+        expect(sc.offset, sc.position.maxScrollExtent);
+
+        // Larger upward drag disengages following until stream.reset().
+        final Finder outerVerticalScrollable = find.descendant(
+          of: find.byType(MarkdownView),
+          matching: find.byWidgetPredicate(
+            (Widget w) =>
+                w is Scrollable && w.axisDirection == AxisDirection.down,
+          ),
+        );
+        await tester.drag(outerVerticalScrollable, const Offset(0.0, 150.0));
+        await tester.pumpAndSettle();
+        final double draggedUpOffset = sc.offset;
+        expect(draggedUpOffset, lessThan(sc.position.maxScrollExtent - 2.0));
+
+        stream.append('\nPaused 1.\n\nPaused 2.\n\nPaused 3.\n\nPaused 4.\n');
+        await tester.pumpAndSettle();
+        expect(sc.offset, closeTo(draggedUpOffset, 0.01));
+
+        // stream.reset() restores pinned state for subsequent appends.
+        stream.reset();
+        await tester.pumpAndSettle();
+        stream.append(buildParagraphs(20, prefix: 'Fresh'));
+        await tester.pumpAndSettle();
+        expect(sc.position.maxScrollExtent, greaterThan(0.0));
+        expect(sc.offset, sc.position.maxScrollExtent);
+
+        // Nested horizontal & nested vertical ScrollMetricsNotifications must
+        // never trigger outer jumps (fails if depth == 0 check is removed).
+        final ScrollController outerSc = ScrollController();
+        final MarkdownStreamEndFollower nestedFollower =
+            MarkdownStreamEndFollower();
+        addTearDown(outerSc.dispose);
+        addTearDown(nestedFollower.dispose);
+
+        double innerHorizWidth = 200.0;
+        double innerVertHeight = 100.0;
+        late StateSetter rebuildNested;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 300.0,
+                height: 240.0,
+                child: StatefulBuilder(
+                  builder: (BuildContext _, StateSetter setState) {
+                    rebuildNested = setState;
+                    return NotificationListener<ScrollMetricsNotification>(
+                      onNotification: nestedFollower.onMetricsNotification,
+                      child: SingleChildScrollView(
+                        controller: outerSc,
+                        child: Column(
+                          children: <Widget>[
+                            SizedBox(
+                              width: 300.0,
+                              height: 60.0,
+                              child: SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: SizedBox(
+                                  width: innerHorizWidth,
+                                  height: 40.0,
+                                ),
+                              ),
+                            ),
+                            SizedBox(
+                              width: 300.0,
+                              height: 80.0,
+                              child: SingleChildScrollView(
+                                child: SizedBox(
+                                  width: 280.0,
+                                  height: innerVertHeight,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 500.0),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        nestedFollower.attachController(outerSc);
+        expect(outerSc.offset, 0.0);
+        expect(outerSc.position.maxScrollExtent, greaterThan(0.0));
+
+        rebuildNested(() {
+          innerHorizWidth = 900.0;
+        });
+        await tester.pumpAndSettle();
+        expect(outerSc.offset, 0.0);
+        expect(nestedFollower.debugJumpCount, 0);
+
+        rebuildNested(() {
+          innerVertHeight = 450.0;
+        });
+        await tester.pumpAndSettle();
+        expect(outerSc.offset, 0.0);
+        expect(nestedFollower.debugJumpCount, 0);
+
+        // Depth-0 horizontal ScrollMetricsNotification must also be ignored
+        // (fails if metrics.axis == Axis.vertical check is removed).
+        final ScrollController horizSc = ScrollController();
+        final MarkdownStreamEndFollower horizFollower =
+            MarkdownStreamEndFollower();
+        addTearDown(horizSc.dispose);
+        addTearDown(horizFollower.dispose);
+
+        double horizContentWidth = 500.0;
+        late StateSetter rebuildHoriz;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 300.0,
+                height: 120.0,
+                child: StatefulBuilder(
+                  builder: (BuildContext _, StateSetter setState) {
+                    rebuildHoriz = setState;
+                    return NotificationListener<ScrollMetricsNotification>(
+                      onNotification: horizFollower.onMetricsNotification,
+                      child: SingleChildScrollView(
+                        controller: horizSc,
+                        scrollDirection: Axis.horizontal,
+                        child: SizedBox(
+                          width: horizContentWidth,
+                          height: 100.0,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        horizFollower.attachController(horizSc);
+        expect(horizSc.offset, 0.0);
+        expect(horizSc.position.maxScrollExtent, greaterThan(0.0));
+
+        rebuildHoriz(() {
+          horizContentWidth = 1100.0;
+        });
+        await tester.pumpAndSettle();
+        expect(horizSc.offset, 0.0);
+        expect(horizFollower.debugJumpCount, 0);
+      },
+    );
+
+    // Mutation: resetting _convergenceSteps = 0 when fromMetrics is true or
+    // when an auto-jump already ran in the same frame, making the 8-step
+    // convergence ceiling unreachable under oscillating layout extents.
+    testWidgets(
+      'oscillating maxScrollExtent during auto-jump terminates within the 8-step convergence cap',
+      (WidgetTester tester) async {
+        final ScrollController sc = ScrollController();
+        final MarkdownStreamEndFollower follower = MarkdownStreamEndFollower();
+        addTearDown(sc.dispose);
+        addTearDown(follower.dispose);
+
+        double extraHeight = 0.0;
+        int growthSteps = 0;
+        late StateSetter rebuildOsc;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 300.0,
+                height: 200.0,
+                child: StatefulBuilder(
+                  builder: (BuildContext _, StateSetter setState) {
+                    rebuildOsc = setState;
+                    return NotificationListener<ScrollMetricsNotification>(
+                      onNotification: follower.onMetricsNotification,
+                      child: SingleChildScrollView(
+                        controller: sc,
+                        child: SizedBox(
+                          width: 300.0,
+                          height: 400.0 + extraHeight,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        sc.addListener(() {
+          if (growthSteps < 20) {
+            growthSteps++;
+            rebuildOsc(() {
+              extraHeight += 24.0;
+            });
+          }
+        });
+
+        follower.attachController(sc);
+        follower.scheduleFollow();
+        await tester.pumpAndSettle();
+
+        expect(follower.debugJumpCount, 8);
+        expect(growthSteps, lessThan(20));
+      },
+    );
+
+    // Mutation: implementing followStreamEnd only inside _syncFromStream (fails
+    // MarkdownView(data), MarkdownView.document, and standalone
+    // SliverMarkdownDocument), omitting oldWidget.engine != widget.engine, or
+    // dropping _schedulePostFrame(resetConvergence: false) in
+    // _jumpToEndIfPinned.
+    testWidgets(
+      'followStreamEnd parity across MarkdownView(data), MarkdownView.document, standalone SliverMarkdownDocument, scrollable: false, and multi-block burst convergence',
+      (WidgetTester tester) async {
+        const MarkdownEngine engine = MarkdownEngine();
+        final List<double> reachedMaxExtents = <double>[];
+
+        // (a) MarkdownView(data)
+        {
+          final ScrollController sc = ScrollController();
+          addTearDown(sc.dispose);
+          String data = buildParagraphs(5, prefix: 'Parity');
+          late StateSetter rebuild;
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: SizedBox(
+                  width: 500.0,
+                  height: 260.0,
+                  child: StatefulBuilder(
+                    builder: (BuildContext _, StateSetter setState) {
+                      rebuild = setState;
+                      return MarkdownView(
+                        data,
+                        engine: engine,
+                        scrollController: sc,
+                        renderOptions: const MarkdownRenderOptions(
+                          followStreamEnd: true,
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          for (int count = 10; count <= 25; count += 5) {
+            rebuild(() => data = buildParagraphs(count, prefix: 'Parity'));
+            await tester.pumpAndSettle();
+            expect(sc.offset, sc.position.maxScrollExtent);
+          }
+          expect(sc.position.maxScrollExtent, greaterThan(0.0));
+          reachedMaxExtents.add(sc.position.maxScrollExtent);
+
+          // Scrolling up disengages, scrolling to bottom re-engages.
+          sc.jumpTo(20.0);
+          await tester.pump();
+          rebuild(() => data = buildParagraphs(28, prefix: 'Parity'));
+          await tester.pumpAndSettle();
+          expect(sc.offset, 20.0);
+
+          sc.jumpTo(sc.position.maxScrollExtent);
+          await tester.pump();
+          rebuild(() => data = buildParagraphs(30, prefix: 'Parity'));
+          await tester.pumpAndSettle();
+          expect(sc.offset, sc.position.maxScrollExtent);
+        }
+
+        // (b) MarkdownView.document
+        {
+          final ScrollController sc = ScrollController();
+          addTearDown(sc.dispose);
+          MarkdownDocument doc = engine.parse(
+            buildParagraphs(5, prefix: 'Parity'),
+          );
+          late StateSetter rebuild;
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: SizedBox(
+                  width: 500.0,
+                  height: 260.0,
+                  child: StatefulBuilder(
+                    builder: (BuildContext _, StateSetter setState) {
+                      rebuild = setState;
+                      return MarkdownView.document(
+                        document: doc,
+                        scrollController: sc,
+                        renderOptions: const MarkdownRenderOptions(
+                          followStreamEnd: true,
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          for (int count = 10; count <= 25; count += 5) {
+            rebuild(
+              () =>
+                  doc = engine.parse(buildParagraphs(count, prefix: 'Parity')),
+            );
+            await tester.pumpAndSettle();
+            expect(sc.offset, sc.position.maxScrollExtent);
+          }
+          reachedMaxExtents.add(sc.position.maxScrollExtent);
+        }
+
+        // (c) Standalone SliverMarkdownDocument
+        {
+          final ScrollController sc = ScrollController();
+          addTearDown(sc.dispose);
+          MarkdownDocument doc = engine.parse(
+            buildParagraphs(5, prefix: 'Parity'),
+          );
+          late StateSetter rebuild;
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: SizedBox(
+                  width: 500.0,
+                  height: 260.0,
+                  child: StatefulBuilder(
+                    builder: (BuildContext _, StateSetter setState) {
+                      rebuild = setState;
+                      return CustomScrollView(
+                        controller: sc,
+                        slivers: <Widget>[
+                          SliverMarkdownDocument(
+                            document: doc,
+                            renderOptions: const MarkdownRenderOptions(
+                              followStreamEnd: true,
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          for (int count = 10; count <= 25; count += 5) {
+            rebuild(
+              () =>
+                  doc = engine.parse(buildParagraphs(count, prefix: 'Parity')),
+            );
+            await tester.pumpAndSettle();
+            expect(sc.offset, sc.position.maxScrollExtent);
+          }
+          reachedMaxExtents.add(sc.position.maxScrollExtent);
+        }
+
+        expect(reachedMaxExtents[1], closeTo(reachedMaxExtents[0], 0.01));
+        expect(reachedMaxExtents[2], closeTo(reachedMaxExtents[0], 0.01));
+
+        // (d) Non-scrolling safety: scrollable: false with followStreamEnd: true.
+        final StreamingMarkdownController nonScrollStream =
+            StreamingMarkdownController(
+              options: const MarkdownOptions.extended(),
+            );
+        addTearDown(nonScrollStream.dispose);
+        nonScrollStream.append(buildParagraphs(5, prefix: 'Static'));
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: MarkdownView.streaming(
+                  controller: nonScrollStream,
+                  scrollable: false,
+                  renderOptions: const MarkdownRenderOptions(
+                    followStreamEnd: true,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Static 4'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        // (e) Single burst of 20 short + 5 tall blocks in standalone
+        // SliverMarkdownDocument converges to the mounted final block.
+        final StringBuffer burstBuf = StringBuffer();
+        for (int i = 0; i < 20; i++) {
+          burstBuf.writeln('Short burst $i\n');
+        }
+        for (int i = 0; i < 5; i++) {
+          burstBuf.writeln('```text');
+          for (int line = 0; line < 10; line++) {
+            burstBuf.writeln(
+              i == 4 && line == 9
+                  ? 'FINAL_TALL_BLOCK_SENTINEL'
+                  : 'Tall block $i line $line',
+            );
+          }
+          burstBuf.writeln('```\n');
+        }
+        final MarkdownDocument burstDoc = engine.parse(burstBuf.toString());
+        final ScrollController burstSc = ScrollController();
+        addTearDown(burstSc.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 420.0,
+                height: 260.0,
+                child: CustomScrollView(
+                  controller: burstSc,
+                  slivers: <Widget>[
+                    SliverMarkdownDocument(
+                      document: burstDoc,
+                      renderOptions: const MarkdownRenderOptions(
+                        followStreamEnd: true,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(burstSc.position.maxScrollExtent, greaterThan(0.0));
+        expect(burstSc.offset, burstSc.position.maxScrollExtent);
+        expect(
+          find.textContaining('FINAL_TALL_BLOCK_SENTINEL'),
+          findsOneWidget,
+        );
+
+        // (f) Direct MarkdownStreamEndFollower convergence on 20 short + 5 tall
+        // SliverList items without NotificationListener or sliver callbacks
+        // (fails if _schedulePostFrame(resetConvergence: false) is dropped).
+        final ScrollController directSc = ScrollController();
+        final MarkdownStreamEndFollower directFollower =
+            MarkdownStreamEndFollower();
+        addTearDown(directSc.dispose);
+        addTearDown(directFollower.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 300.0,
+                height: 260.0,
+                child: CustomScrollView(
+                  controller: directSc,
+                  slivers: <Widget>[
+                    SliverList(
+                      delegate: SliverChildBuilderDelegate((
+                        BuildContext _,
+                        int index,
+                      ) {
+                        final bool isTall = index >= 20;
+                        return SizedBox(
+                          height: isTall ? 220.0 : 24.0,
+                          child: Text(
+                            index == 24
+                                ? 'FOLLOWER_CONVERGENCE_END'
+                                : 'Item $index',
+                          ),
+                        );
+                      }, childCount: 25),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        directFollower.attachController(directSc);
+        directFollower.scheduleFollow();
+        await tester.pumpAndSettle();
+
+        expect(directSc.position.maxScrollExtent, greaterThan(0.0));
+        expect(directSc.offset, directSc.position.maxScrollExtent);
+        expect(find.text('FOLLOWER_CONVERGENCE_END'), findsOneWidget);
+      },
+    );
+
+    // Mutation: returning early on blocks.isEmpty before follower wiring in
+    // _SliverMarkdownDocumentState.build, omitting showFrontmatter in
+    // didUpdateWidget, or failing to reset _lastReportedScrollExtent on shrink
+    // in _RenderMarkdownSliverList.performLayout.
+    testWidgets(
+      'standalone SliverMarkdownDocument survives empty->controller/physics swap, empty->non-empty mount, showFrontmatter toggle, and shrink-then-async-Mermaid growth',
+      (WidgetTester tester) async {
+        const MarkdownEngine engine = MarkdownEngine();
+        final MarkdownDocument emptyDoc = const MarkdownDocument(source: '');
+        final MarkdownDocument initialDoc = engine.parse(
+          buildParagraphs(12, prefix: 'Init'),
+        );
+        final MarkdownDocument grownDoc = engine.parse(
+          buildParagraphs(25, prefix: 'Grown'),
+        );
+
+        // 1. Non-empty -> empty -> swap controller & physics -> non-empty.
+        final ScrollController sc1 = ScrollController();
+        final ScrollController sc2 = ScrollController();
+        addTearDown(sc1.dispose);
+        addTearDown(sc2.dispose);
+
+        MarkdownDocument activeDoc = initialDoc;
+        ScrollController activeSc = sc1;
+        ScrollPhysics activePhysics = const ClampingScrollPhysics();
+        late StateSetter rebuildSwap;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 480.0,
+                height: 260.0,
+                child: StatefulBuilder(
+                  builder: (BuildContext _, StateSetter setState) {
+                    rebuildSwap = setState;
+                    return CustomScrollView(
+                      controller: activeSc,
+                      physics: activePhysics,
+                      slivers: <Widget>[
+                        SliverMarkdownDocument(
+                          document: activeDoc,
+                          renderOptions: const MarkdownRenderOptions(
+                            followStreamEnd: true,
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(sc1.offset, sc1.position.maxScrollExtent);
+
+        rebuildSwap(() => activeDoc = emptyDoc);
+        await tester.pumpAndSettle();
+
+        rebuildSwap(() {
+          activeSc = sc2;
+          activePhysics = const BouncingScrollPhysics();
+        });
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        rebuildSwap(() => activeDoc = grownDoc);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(sc2.position.maxScrollExtent, greaterThan(0.0));
+        expect(sc2.offset, sc2.position.maxScrollExtent);
+
+        // 2. Mount empty -> update to 25 blocks + toggle showFrontmatter.
+        final ScrollController sc3 = ScrollController();
+        addTearDown(sc3.dispose);
+        MarkdownDocument doc3 = emptyDoc;
+        bool showFm = false;
+        late StateSetter rebuildEmptyMount;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 480.0,
+                height: 260.0,
+                child: StatefulBuilder(
+                  builder: (BuildContext _, StateSetter setState) {
+                    rebuildEmptyMount = setState;
+                    return CustomScrollView(
+                      controller: sc3,
+                      slivers: <Widget>[
+                        SliverMarkdownDocument(
+                          document: doc3,
+                          showFrontmatter: showFm,
+                          renderOptions: const MarkdownRenderOptions(
+                            followStreamEnd: true,
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        rebuildEmptyMount(() => doc3 = grownDoc);
+        await tester.pumpAndSettle();
+        expect(sc3.position.maxScrollExtent, greaterThan(0.0));
+        expect(sc3.offset, sc3.position.maxScrollExtent);
+
+        final MarkdownDocument fmDoc = engine.parse(
+          '---\ntitle: Meta\n---\n\n${buildParagraphs(18, prefix: 'FmBody')}',
+        );
+        rebuildEmptyMount(() {
+          doc3 = fmDoc;
+          showFm = false;
+        });
+        await tester.pumpAndSettle();
+        final double extentWithoutFm = sc3.position.maxScrollExtent;
+        expect(sc3.offset, extentWithoutFm);
+
+        rebuildEmptyMount(() => showFm = true);
+        await tester.pumpAndSettle();
+        expect(sc3.position.maxScrollExtent, greaterThan(extentWithoutFm));
+        expect(sc3.offset, sc3.position.maxScrollExtent);
+
+        // 3. Shrink from tall document (> 1000px) to shorter document ending in
+        // an async Mermaid diagram whose expansion remains below the old peak.
+        MarkdownBuiltInRenderers.clearCaches();
+        await MarkdownBuiltInRenderers.dispose();
+        MarkdownBuiltInRenderers.debugForceAsyncMermaidInTests = true;
+        addTearDown(() async {
+          MarkdownBuiltInRenderers.debugForceAsyncMermaidInTests = false;
+          MarkdownBuiltInRenderers.clearCaches();
+          await MarkdownBuiltInRenderers.dispose();
+        });
+
+        final MarkdownDocument tallDoc = engine.parse(
+          buildParagraphs(50, prefix: 'TallPeak'),
+        );
+        final MarkdownDocument shortWithMermaid = engine.parse(
+          '${buildParagraphs(8, prefix: 'ShortTail')}'
+          '```mermaid\n'
+          'flowchart TD\n'
+          '  S1[One] --> S2[Two] --> S3[Three] --> S4[Four] --> S5[Five]\n'
+          '```\n',
+        );
+        final ScrollController shrinkSc = ScrollController();
+        addTearDown(shrinkSc.dispose);
+        MarkdownDocument shrinkDoc = tallDoc;
+        late StateSetter rebuildShrink;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 480.0,
+                height: 260.0,
+                child: StatefulBuilder(
+                  builder: (BuildContext _, StateSetter setState) {
+                    rebuildShrink = setState;
+                    return CustomScrollView(
+                      controller: shrinkSc,
+                      slivers: <Widget>[
+                        SliverMarkdownDocument(
+                          document: shrinkDoc,
+                          renderOptions: const MarkdownRenderOptions(
+                            followStreamEnd: true,
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final double tallExtent = shrinkSc.position.maxScrollExtent;
+        expect(tallExtent, greaterThan(800.0));
+        expect(shrinkSc.offset, tallExtent);
+
+        rebuildShrink(() => shrinkDoc = shortWithMermaid);
+        await tester.pump();
+        await tester.pump();
+        await tester.pump();
+        expect(find.text('Mermaid diagram preview'), findsOneWidget);
+        final double beforeMermaidMax = shrinkSc.position.maxScrollExtent;
+        expect(beforeMermaidMax, lessThan(tallExtent));
+
+        for (int step = 0; step < 400; step++) {
+          if (find.byType(VectorGraphic).evaluate().isNotEmpty) {
+            break;
+          }
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 15)),
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+
+        expect(find.byType(VectorGraphic), findsOneWidget);
+        expect(
+          shrinkSc.position.maxScrollExtent,
+          greaterThan(beforeMermaidMax),
+        );
+        expect(shrinkSc.position.maxScrollExtent, lessThan(tallExtent));
+        expect(shrinkSc.offset, shrinkSc.position.maxScrollExtent);
+      },
+    );
+
+    // Mutation: omitting ScrollMetricsNotification handling in MarkdownView or
+    // _onScrollExtentIncreased in _RenderMarkdownSliverList when an async
+    // trailing Mermaid diagram expands height after compile completes.
+    testWidgets(
+      'async trailing Mermaid diagram height expansion while pinned scrolls to updated maxScrollExtent in MarkdownView.streaming and standalone SliverMarkdownDocument',
+      (WidgetTester tester) async {
+        MarkdownBuiltInRenderers.clearCaches();
+        await MarkdownBuiltInRenderers.dispose();
+        MarkdownBuiltInRenderers.debugForceAsyncMermaidInTests = true;
+        addTearDown(() async {
+          MarkdownBuiltInRenderers.debugForceAsyncMermaidInTests = false;
+          MarkdownBuiltInRenderers.clearCaches();
+          await MarkdownBuiltInRenderers.dispose();
+        });
+
+        const String mermaidTail =
+            '```mermaid\n'
+            'flowchart TD\n'
+            '  M1[Alpha] --> M2[Bravo] --> M3[Charlie] --> M4[Delta] --> M5[Echo]\n'
+            '```\n';
+
+        // 1. MarkdownView.streaming
+        final StreamingMarkdownController stream = StreamingMarkdownController(
+          options: const MarkdownOptions.extended(),
+        );
+        final ScrollController streamSc = ScrollController();
+        addTearDown(stream.dispose);
+        addTearDown(streamSc.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 480.0,
+                height: 260.0,
+                child: MarkdownView.streaming(
+                  controller: stream,
+                  scrollController: streamSc,
+                  renderOptions: const MarkdownRenderOptions(
+                    followStreamEnd: true,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        stream.append(
+          '${buildParagraphs(15, prefix: 'StreamMermaid')}$mermaidTail',
+        );
+        stream.finish();
+        await tester.pump();
+        await tester.pump();
+        await tester.pump();
+
+        expect(find.text('Mermaid diagram preview'), findsOneWidget);
+        final double streamBeforeMax = streamSc.position.maxScrollExtent;
+        expect(streamSc.offset, streamBeforeMax);
+
+        for (int step = 0; step < 400; step++) {
+          if (find.byType(VectorGraphic).evaluate().isNotEmpty) {
+            break;
+          }
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 15)),
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+
+        expect(find.byType(VectorGraphic), findsOneWidget);
+        expect(streamSc.position.maxScrollExtent, greaterThan(streamBeforeMax));
+        expect(streamSc.offset, streamSc.position.maxScrollExtent);
+
+        // 2. Standalone SliverMarkdownDocument (fresh diagram code for cold compile)
+        MarkdownBuiltInRenderers.clearCaches();
+        const MarkdownEngine engine = MarkdownEngine();
+        final MarkdownDocument standaloneDoc = engine.parse(
+          '${buildParagraphs(15, prefix: 'SliverMermaid')}'
+          '```mermaid\n'
+          'flowchart TD\n'
+          '  N1[One] --> N2[Two] --> N3[Three] --> N4[Four] --> N5[Five]\n'
+          '```\n',
+        );
+        final ScrollController sliverSc = ScrollController();
+        addTearDown(sliverSc.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 480.0,
+                height: 260.0,
+                child: CustomScrollView(
+                  controller: sliverSc,
+                  slivers: <Widget>[
+                    SliverMarkdownDocument(
+                      document: standaloneDoc,
+                      renderOptions: const MarkdownRenderOptions(
+                        followStreamEnd: true,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+        await tester.pump();
+
+        expect(find.text('Mermaid diagram preview'), findsOneWidget);
+        final double sliverBeforeMax = sliverSc.position.maxScrollExtent;
+        expect(sliverSc.offset, sliverBeforeMax);
+
+        for (int step = 0; step < 400; step++) {
+          if (find.byType(VectorGraphic).evaluate().isNotEmpty) {
+            break;
+          }
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 15)),
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+
+        expect(find.byType(VectorGraphic), findsOneWidget);
+        expect(sliverSc.position.maxScrollExtent, greaterThan(sliverBeforeMax));
+        expect(sliverSc.offset, sliverSc.position.maxScrollExtent);
+      },
     );
   });
 }
