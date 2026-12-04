@@ -55,6 +55,14 @@ typedef MarkdownCodeBlockBuilder = Widget Function(
   CodeBlockNode node,
 );
 
+/// Narrows the URL policy for links: returns `false` to refuse [destination].
+///
+/// A filter can only narrow: a link is live when the effective
+/// [MarkdownUrlPolicy] allows the destination and the filter accepts it. It
+/// must be pure and cheap, and it is called when a link is built and again
+/// when it is tapped.
+typedef MarkdownLinkFilter = bool Function(String destination);
+
 /// Builder returning a custom widget for an allowed [ImageNode].
 typedef MarkdownImageBuilder = Widget Function(
   BuildContext context,
@@ -160,6 +168,7 @@ final class MarkdownBuilderDelegates {
     this.onOpenWebLink,
     this.onTapMermaid,
     this.urlPolicy,
+    this.linkFilter,
   });
 
   /// Policy governing remote image loading (`block` by default for privacy).
@@ -242,6 +251,22 @@ final class MarkdownBuilderDelegates {
   /// for interactive link and image gating.
   final MarkdownUrlPolicy? urlPolicy;
 
+  /// Optional filter that narrows which links are live, on top of the
+  /// effective [MarkdownUrlPolicy].
+  ///
+  /// A link is live when the policy allows its destination and the filter
+  /// returns `true`; the filter never widens the policy. It receives the
+  /// destination after whitespace and control normalisation, applies to
+  /// `#fragment` links too, and covers Markdown links, autolinks, reference
+  /// links, HTML `<a href>` (with `resolveHtml`) and math `\href`. Links the
+  /// engine generates for footnotes are not filtered.
+  ///
+  /// The filter must be pure and cheap. Built spans are cached against
+  /// delegate equality, so the filter is re-evaluated only when the delegates
+  /// compare unequal; a consumer whose answer changes must pass a new
+  /// instance.
+  final MarkdownLinkFilter? linkFilter;
+
   /// Returns a copy of these delegates with selected fields replaced.
   MarkdownBuilderDelegates copyWith({
     MarkdownImagePolicy? imagePolicy,
@@ -260,6 +285,7 @@ final class MarkdownBuilderDelegates {
     MarkdownWebLinkCallback? onOpenWebLink,
     MarkdownMermaidTapCallback? onTapMermaid,
     MarkdownUrlPolicy? urlPolicy,
+    MarkdownLinkFilter? linkFilter,
   }) {
     return MarkdownBuilderDelegates(
       imagePolicy: imagePolicy ?? this.imagePolicy,
@@ -279,6 +305,7 @@ final class MarkdownBuilderDelegates {
       onOpenWebLink: onOpenWebLink ?? this.onOpenWebLink,
       onTapMermaid: onTapMermaid ?? this.onTapMermaid,
       urlPolicy: urlPolicy ?? this.urlPolicy,
+      linkFilter: linkFilter ?? this.linkFilter,
     );
   }
 
@@ -324,7 +351,8 @@ final class MarkdownBuilderDelegates {
           onTapLink == other.onTapLink &&
           onOpenWebLink == other.onOpenWebLink &&
           onTapMermaid == other.onTapMermaid &&
-          urlPolicy == other.urlPolicy;
+          urlPolicy == other.urlPolicy &&
+          linkFilter == other.linkFilter;
 
   @override
   int get hashCode => Object.hash(
@@ -344,6 +372,7 @@ final class MarkdownBuilderDelegates {
     onOpenWebLink,
     onTapMermaid,
     urlPolicy,
+    linkFilter,
   );
 }
 

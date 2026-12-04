@@ -22,6 +22,7 @@ import 'built_in_math.dart';
 import 'controller.dart';
 import 'delegates.dart';
 import 'fast_text.dart';
+import 'link_resolver.dart';
 import 'theme.dart';
 
 /// Package-internal keyboard- and pointer-accessible interactive wrapper used
@@ -1921,8 +1922,11 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
   }) {
     final String destination = node.destination.trim();
     final MarkdownUrlPolicy policy = widget.urlPolicy;
-    final bool isAllowed =
-        destination.isNotEmpty && policy.isAllowed(destination);
+    final bool isAllowed = isMarkdownLinkAllowed(
+      destination,
+      policy,
+      widget.delegates.linkFilter,
+    );
 
     InlineSpan? anchorSpan;
     if (widget.resolveHtml && widget.controller != null) {
@@ -1975,10 +1979,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
 
     final bool isFragment = destination.startsWith('#');
     final Uri? parsedUri = Uri.tryParse(destination);
-    final bool isWeb =
-        parsedUri != null &&
-        (parsedUri.scheme == 'http' || parsedUri.scheme == 'https') &&
-        parsedUri.hasAuthority;
+    final bool isWeb = markdownWebUri(destination) != null;
 
     final MarkdownBuilderDelegates delegates = widget.delegates;
     final MarkdownController? controller = widget.controller;
@@ -1992,7 +1993,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
 
     if (hasAction) {
       onTap = () {
-        if (!policy.isAllowed(destination)) {
+        if (!isMarkdownLinkAllowed(destination, policy, delegates.linkFilter)) {
           return;
         }
         if (isFragment && controller != null && delegates.autoScrollToAnchors) {
@@ -2005,10 +2006,8 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         }
         delegates.onTapLink?.call(destination, node.title);
         if (isWeb && delegates.onOpenWebLink != null) {
-          final Uri? webUri = Uri.tryParse(destination);
-          if (webUri != null &&
-              (webUri.scheme == 'http' || webUri.scheme == 'https') &&
-              webUri.hasAuthority) {
+          final Uri? webUri = markdownWebUri(destination);
+          if (webUri != null) {
             delegates.onOpenWebLink!(webUri);
           }
         }

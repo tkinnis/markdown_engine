@@ -9,6 +9,7 @@ import 'package:markdown_engine/markdown_engine.dart'
 import 'package:tex_math_flutter/tex_math_flutter.dart';
 
 import 'delegates.dart';
+import 'link_resolver.dart';
 import 'theme.dart';
 
 typedef _MathCacheKey = (
@@ -219,7 +220,10 @@ TexMathThemeData deriveTexMathThemeData(
   );
 }
 
-ValueChanged<String>? _resolveMathLinkTapCallback({
+/// Resolves the tap handler for a math `\href` destination, or `null` when
+/// the math sits inside a Markdown link or no link callback is set.
+@visibleForTesting
+ValueChanged<String>? resolveMathLinkTapCallback({
   required bool isInsideMarkdownLink,
   required MarkdownBuilderDelegates delegates,
   required MarkdownUrlPolicy urlPolicy,
@@ -236,15 +240,13 @@ ValueChanged<String>? _resolveMathLinkTapCallback({
     final String normalized = MarkdownBuilderDelegates.normalizeUrlDestination(
       destination,
     );
-    if (normalized.isEmpty || !urlPolicy.isAllowed(normalized)) {
+    if (!isMarkdownLinkAllowed(normalized, urlPolicy, delegates.linkFilter)) {
       return;
     }
     onTapLink?.call(normalized, null);
     if (onOpenWebLink != null) {
-      final Uri? parsed = Uri.tryParse(normalized);
-      if (parsed != null &&
-          (parsed.scheme == 'http' || parsed.scheme == 'https') &&
-          parsed.hasAuthority) {
+      final Uri? parsed = markdownWebUri(normalized);
+      if (parsed != null) {
         onOpenWebLink(parsed);
       }
     }
@@ -275,7 +277,7 @@ Widget buildBuiltInInlineMathWidget({
     theme,
     fontSize: style.fontSize ?? theme.fontSize,
   );
-  final ValueChanged<String>? onInternalLinkTap = _resolveMathLinkTapCallback(
+  final ValueChanged<String>? onInternalLinkTap = resolveMathLinkTapCallback(
     isInsideMarkdownLink: isInsideLink,
     delegates: delegates,
     urlPolicy: urlPolicy,
@@ -593,7 +595,7 @@ Widget buildBuiltInMathBlockWidget({
     theme,
     fontSize: theme.fontSize,
   );
-  final ValueChanged<String>? onInternalLinkTap = _resolveMathLinkTapCallback(
+  final ValueChanged<String>? onInternalLinkTap = resolveMathLinkTapCallback(
     isInsideMarkdownLink: false,
     delegates: delegates,
     urlPolicy: urlPolicy,

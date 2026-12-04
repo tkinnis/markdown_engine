@@ -49,6 +49,7 @@ export 'src/delegates.dart'
         MarkdownDiagramBuilder,
         MarkdownImageBuilder,
         MarkdownImagePolicy,
+        MarkdownLinkFilter,
         MarkdownLinkTapCallback,
         MarkdownMathBlockBuilder,
         MarkdownMathInlineBuilder,
