@@ -829,12 +829,12 @@ final class ReusableBlockInlineResolver {
     int exactStartOffset = -1,
   }) {
     _resolver.resetForParagraph();
-    _resolver._exactInlineStartOffset = exactStartOffset;
+    _resolver._sc._exactInlineStartOffset = exactStartOffset;
     final List<MarkdownInlineNode> result = _resolver._parseInlineString(
       input,
       span,
     );
-    _resolver._exactInlineStartOffset = -1;
+    _resolver._sc._exactInlineStartOffset = -1;
     return result;
   }
 
@@ -855,13 +855,13 @@ final class ReusableBlockInlineResolver {
       _resolver.resetForParagraph();
     }
     if (tableRowLine >= 0) {
-      _resolver._normalizedSource = normalizedSource;
-      _resolver._sourceBaseOffset = sourceBaseOffset;
-      _resolver._activeTableRowLocalStart = tableRowLocalStart;
-      _resolver._activeTableRowLocalEnd = tableRowLocalEnd;
-      _resolver._activeTableRowLine = tableRowLine;
-      _resolver._activeTableHeaderTrimmedLen = -1;
-      _resolver._activeTableBqDepth = 0;
+      _resolver._sc.normalizedSource = normalizedSource;
+      _resolver._sc.sourceBaseOffset = sourceBaseOffset;
+      _resolver._sc._activeTableRowLocalStart = tableRowLocalStart;
+      _resolver._sc._activeTableRowLocalEnd = tableRowLocalEnd;
+      _resolver._sc._activeTableRowLine = tableRowLine;
+      _resolver._sc._activeTableHeaderTrimmedLen = -1;
+      _resolver._sc._activeTableBqDepth = 0;
     }
     final List<TableCellNode> result = _resolver._resolveTableRow(
       rawCells,
@@ -869,10 +869,10 @@ final class ReusableBlockInlineResolver {
       span,
       null,
     );
-    _resolver._activeTableRowLine = -1;
-    _resolver._activeTableRowLocalStart = -1;
-    _resolver._activeTableRowLocalEnd = -1;
-    _resolver._activeTableCellIndex = 0;
+    _resolver._sc._activeTableRowLine = -1;
+    _resolver._sc._activeTableRowLocalStart = -1;
+    _resolver._sc._activeTableRowLocalEnd = -1;
+    _resolver._sc._activeTableCellIndex = 0;
     return result;
   }
 }
@@ -1005,72 +1005,20 @@ final class _CarryContext {
   _CarryContext get footnoteBody => _footnoteBody ?? this;
 }
 
-final class _InlineResolver {
-  _InlineResolver({
-    required this.options,
-    required this.budgets,
-    required this.linkDefinitions,
-    required this.rawFootnotes,
-    required this.abbreviations,
-    required this.idPrefix,
-    String normalizedSource = '',
-    int sourceBaseOffset = 0,
-    int sourceBaseLine = 1,
-    HeadingSlugGenerator? seedSlugs,
-    List<String>? seedHeadingTexts,
-    int seedHeadingCount = 0,
-    this.idCarryOver,
-  }) : _normalizeFootnoteLabels =
-           options.footnoteLabelMatching ==
-           MarkdownFootnoteLabelMatching.normalized,
-       _isGithubMath =
-           options.math && options.mathSyntax == MarkdownMathSyntax.github,
-       _tightSubscript =
-           options.subscript &&
-           options.subscriptRule == MarkdownSubscriptRule.tight,
-       _tightSubscriptNoStrike =
-           options.subscript &&
-           options.subscriptRule == MarkdownSubscriptRule.tight &&
-           !options.gfmStrikethrough,
-       _normalizedSource = normalizedSource,
-       _sourceBaseOffset = sourceBaseOffset,
-       _sourceBaseLine = sourceBaseLine,
-       _seedSlugs = seedSlugs,
-       _seedHeadingTexts = seedHeadingTexts ?? _emptySeedHeadingTexts,
-       _seedHeadingCount = seedHeadingCount,
-       structuralLut = _getStructuralLut(options);
+/// Source-position context an [_InlineResolver] tracks while resolving a block,
+/// read only when an unmatched `[^label]` token needs its span.
+final class _SpanContext {
+  _SpanContext(
+    this.normalizedSource,
+    this.sourceBaseOffset,
+    this.sourceBaseLine,
+  );
 
-  static final List<String> _emptySeedHeadingTexts = <String>[];
-
-  final MarkdownOptions options;
-  final MarkdownBudgets budgets;
-  final bool _normalizeFootnoteLabels;
-
-  /// Whether `$` runs resolve under [MarkdownMathSyntax.github].
-  final bool _isGithubMath;
-
-  /// Whether single-tilde spans holding whitespace are not subscript
-  /// ([MarkdownSubscriptRule.tight]).
-  final bool _tightSubscript;
-
-  /// Whether [_tightSubscript] applies with GFM strikethrough off, where a
-  /// tilde span that is not subscript stays literal.
-  final bool _tightSubscriptNoStrike;
-  Map<String, MarkdownLinkDefinition> linkDefinitions;
-  Map<String, RawFootnoteDef> rawFootnotes;
-  Map<String, String> abbreviations;
-  String idPrefix;
-  FallbackIdCarryOver? idCarryOver;
-  final Uint8List structuralLut;
-  _InlineScanner? _scanner;
-  List<int>? _scratchBtSpans;
-
-  String _normalizedSource;
-  int _sourceBaseOffset;
-  int _sourceBaseLine;
+  String normalizedSource;
+  int sourceBaseOffset;
+  int sourceBaseLine;
   List<MarkdownFootnoteReference>? _undefinedFootnoteRefs;
 
-  // Active inline span-resolution context (read only on unmatched `[^...]` tokens).
   int _exactInlineStartOffset = -1;
   int _inDefListSubBlocks = 0;
   int _defGroupSeedOffset = 0;
@@ -1090,6 +1038,62 @@ final class _InlineResolver {
   String? _undefCachedSource;
   int _undefCursorLine = 1;
   int _undefCursorLineStart = 0;
+}
+
+final class _InlineResolver {
+  _InlineResolver({
+    required this.options,
+    required this.budgets,
+    required this.linkDefinitions,
+    required this.rawFootnotes,
+    required this.abbreviations,
+    required this.idPrefix,
+    String normalizedSource = '',
+    int sourceBaseOffset = 0,
+    int sourceBaseLine = 1,
+    HeadingSlugGenerator? seedSlugs,
+    List<String>? seedHeadingTexts,
+    int seedHeadingCount = 0,
+    this.idCarryOver,
+  }) : _sc = _SpanContext(normalizedSource, sourceBaseOffset, sourceBaseLine),
+       _seedSlugs = seedSlugs,
+       _seedHeadingTexts = seedHeadingTexts ?? _emptySeedHeadingTexts,
+       _seedHeadingCount = seedHeadingCount,
+       structuralLut = _getStructuralLut(options);
+
+  static final List<String> _emptySeedHeadingTexts = <String>[];
+
+  final MarkdownOptions options;
+  final MarkdownBudgets budgets;
+  bool get _normalizeFootnoteLabels =>
+      options.footnoteLabelMatching == MarkdownFootnoteLabelMatching.normalized;
+
+  /// Whether `$` runs resolve under [MarkdownMathSyntax.github].
+  bool get _isGithubMath =>
+      options.math && options.mathSyntax == MarkdownMathSyntax.github;
+
+  /// Whether single-tilde spans holding whitespace are not subscript
+  /// ([MarkdownSubscriptRule.tight]).
+  bool get _tightSubscript =>
+      options.subscript && options.subscriptRule == MarkdownSubscriptRule.tight;
+
+  /// Whether [_tightSubscript] applies with GFM strikethrough off, where a
+  /// tilde span that is not subscript stays literal.
+  bool get _tightSubscriptNoStrike =>
+      _tightSubscript && !options.gfmStrikethrough;
+  Map<String, MarkdownLinkDefinition> linkDefinitions;
+  Map<String, RawFootnoteDef> rawFootnotes;
+  Map<String, String> abbreviations;
+  String idPrefix;
+  FallbackIdCarryOver? idCarryOver;
+  final Uint8List structuralLut;
+  _InlineScanner? _scanner;
+  List<int>? _scratchBtSpans;
+
+  /// Source-position context read only when an unmatched `[^label]` token
+  /// needs its span. One object keeps this resolver within the instance size
+  /// the VM allocates inline.
+  final _SpanContext _sc;
 
   HeadingSlugGenerator? _seedSlugs;
   List<String> _seedHeadingTexts;
@@ -1129,26 +1133,26 @@ final class _InlineResolver {
   }
 
   void _resetUndefinedFootnoteContext() {
-    _undefinedFootnoteRefs?.clear();
-    _exactInlineStartOffset = -1;
-    _inDefListSubBlocks = 0;
-    _defGroupSeedOffset = 0;
-    _defGroupSeedLine = 1;
-    _activeContentEndLine = 0;
-    _activeLineNumbers = null;
-    _activeTrimDartWs = false;
-    _activeHeadingKind = 0;
-    _activeHeadingMeasure = -1;
-    _activeTagBody = null;
-    _activeTableRowLine = -1;
-    _activeTableHeaderTrimmedLen = -1;
-    _activeTableBqDepth = 0;
-    _activeTableRowLocalStart = -1;
-    _activeTableRowLocalEnd = -1;
-    _activeTableCellIndex = 0;
-    _undefCachedSource = null;
-    _undefCursorLine = 1;
-    _undefCursorLineStart = 0;
+    _sc._undefinedFootnoteRefs?.clear();
+    _sc._exactInlineStartOffset = -1;
+    _sc._inDefListSubBlocks = 0;
+    _sc._defGroupSeedOffset = 0;
+    _sc._defGroupSeedLine = 1;
+    _sc._activeContentEndLine = 0;
+    _sc._activeLineNumbers = null;
+    _sc._activeTrimDartWs = false;
+    _sc._activeHeadingKind = 0;
+    _sc._activeHeadingMeasure = -1;
+    _sc._activeTagBody = null;
+    _sc._activeTableRowLine = -1;
+    _sc._activeTableHeaderTrimmedLen = -1;
+    _sc._activeTableBqDepth = 0;
+    _sc._activeTableRowLocalStart = -1;
+    _sc._activeTableRowLocalEnd = -1;
+    _sc._activeTableCellIndex = 0;
+    _sc._undefCachedSource = null;
+    _sc._undefCursorLine = 1;
+    _sc._undefCursorLineStart = 0;
   }
 
   void resetForDocument(
@@ -1162,9 +1166,9 @@ final class _InlineResolver {
     abbreviations = phase1.abbreviations;
     idPrefix = phase1.idPrefix;
     idCarryOver = null;
-    _normalizedSource = phase1.normalizedSource;
-    _sourceBaseOffset = phase1.baseOffset;
-    _sourceBaseLine = phase1.baseLine;
+    _sc.normalizedSource = phase1.normalizedSource;
+    _sc.sourceBaseOffset = phase1.baseOffset;
+    _sc.sourceBaseLine = phase1.baseLine;
     _seedSlugs = seedSlugs;
     _seedHeadingTexts = seedHeadingTexts ?? _emptySeedHeadingTexts;
     _seedHeadingCount = seedHeadingCount;
@@ -1185,9 +1189,9 @@ final class _InlineResolver {
     abbreviations = const <String, String>{};
     idPrefix = '';
     idCarryOver = null;
-    _normalizedSource = '';
-    _sourceBaseOffset = 0;
-    _sourceBaseLine = 1;
+    _sc.normalizedSource = '';
+    _sc.sourceBaseOffset = 0;
+    _sc.sourceBaseLine = 1;
     _seedSlugs = null;
     _seedHeadingTexts = _emptySeedHeadingTexts;
     _seedHeadingCount = 0;
@@ -1771,17 +1775,17 @@ final class _InlineResolver {
   ) {
     _blockCreatedHeading = true;
     _resolvedHeadingCount++;
-    _activeHeadingKind = raw.isSetext ? 2 : 1;
-    _activeHeadingMeasure = raw.contentMeasure;
-    _activeContentEndLine = raw.contentEndLine;
+    _sc._activeHeadingKind = raw.isSetext ? 2 : 1;
+    _sc._activeHeadingMeasure = raw.contentMeasure;
+    _sc._activeContentEndLine = raw.contentEndLine;
     final List<MarkdownInlineNode> children = _resolveInline(
       raw.rawText,
       raw.span,
       carry,
     );
-    _activeHeadingKind = 0;
-    _activeHeadingMeasure = -1;
-    _activeContentEndLine = 0;
+    _sc._activeHeadingKind = 0;
+    _sc._activeHeadingMeasure = -1;
+    _sc._activeContentEndLine = 0;
     final String plain = children.length == 1 && children[0] is TextNode
         ? (children[0] as TextNode).text
         : _extractPlainText(children);
@@ -1868,18 +1872,18 @@ final class _InlineResolver {
             raw.lineNumbers != null ||
             raw.trimmedWithDartTrim;
         if (hasMeta) {
-          _activeContentEndLine = raw.contentEndLine;
-          _activeLineNumbers = raw.lineNumbers;
-          _activeTrimDartWs = raw.trimmedWithDartTrim;
+          _sc._activeContentEndLine = raw.contentEndLine;
+          _sc._activeLineNumbers = raw.lineNumbers;
+          _sc._activeTrimDartWs = raw.trimmedWithDartTrim;
         }
         final List<MarkdownInlineNode> ch = _parseInlineString(
           raw.rawText,
           raw.span,
         );
         if (hasMeta) {
-          _activeContentEndLine = 0;
-          _activeLineNumbers = null;
-          _activeTrimDartWs = false;
+          _sc._activeContentEndLine = 0;
+          _sc._activeLineNumbers = null;
+          _sc._activeTrimDartWs = false;
         }
         return createFrozenParagraphNode(
           blockId: raw.blockId,
@@ -2025,9 +2029,9 @@ final class _InlineResolver {
             raw.lineNumbers != null ||
             raw.trimmedWithDartTrim;
         if (hasMeta) {
-          _activeContentEndLine = raw.contentEndLine;
-          _activeLineNumbers = raw.lineNumbers;
-          _activeTrimDartWs = raw.trimmedWithDartTrim;
+          _sc._activeContentEndLine = raw.contentEndLine;
+          _sc._activeLineNumbers = raw.lineNumbers;
+          _sc._activeTrimDartWs = raw.trimmedWithDartTrim;
         }
         final List<MarkdownInlineNode> ch = _parseInlineStringWithCarry(
           raw.rawText,
@@ -2035,9 +2039,9 @@ final class _InlineResolver {
           carry,
         );
         if (hasMeta) {
-          _activeContentEndLine = 0;
-          _activeLineNumbers = null;
-          _activeTrimDartWs = false;
+          _sc._activeContentEndLine = 0;
+          _sc._activeLineNumbers = null;
+          _sc._activeTrimDartWs = false;
         }
         return createFrozenParagraphNode(
           blockId: prev.blockId,
@@ -2304,7 +2308,7 @@ final class _InlineResolver {
     }
     if (colCount == 1) {
       final String cellText = rawCells.isNotEmpty ? rawCells[0] : '';
-      _activeTableCellIndex = 0;
+      _sc._activeTableCellIndex = 0;
       return freezeSingleton<TableCellNode>(
         createFrozenTableCellNode(
           children: _parseInlineString(cellText, span),
@@ -2315,7 +2319,7 @@ final class _InlineResolver {
     }
     final List<TableCellNode> cells = <TableCellNode>[];
     for (int c = 0; c < colCount; c++) {
-      _activeTableCellIndex = c;
+      _sc._activeTableCellIndex = c;
       cells.add(
         createFrozenTableCellNode(
           children: _parseInlineString(
@@ -2347,7 +2351,7 @@ final class _InlineResolver {
     bool allKept = true;
     final List<TableCellNode> cells = <TableCellNode>[];
     for (int c = 0; c < colCount; c++) {
-      _activeTableCellIndex = c;
+      _sc._activeTableCellIndex = c;
       final List<MarkdownInlineNode> ch = _parseInlineStringWithCarry(
         c < rawCells.length ? rawCells[c] : '',
         span,
@@ -2375,16 +2379,16 @@ final class _InlineResolver {
   ) {
     final int rowCount = raw.rows.length;
     final int headerLine = raw.span.endLine - rowCount - 1;
-    _activeTableBqDepth = raw.blockquoteDepth;
-    _activeTableRowLine = headerLine;
-    _activeTableHeaderTrimmedLen = raw.headerTrimmedLength;
+    _sc._activeTableBqDepth = raw.blockquoteDepth;
+    _sc._activeTableRowLine = headerLine;
+    _sc._activeTableHeaderTrimmedLen = raw.headerTrimmedLength;
     final List<TableCellNode> headers = _resolveTableRow(
       raw.headerCells,
       raw.alignments,
       raw.span,
       carry,
     );
-    _activeTableHeaderTrimmedLen = -1;
+    _sc._activeTableHeaderTrimmedLen = -1;
     bool allKept = carry == null || _carryKept;
     final List<List<TableCellNode>> rows;
     if (rowCount == 0) {
@@ -2392,7 +2396,7 @@ final class _InlineResolver {
     } else {
       final List<List<TableCellNode>> builtRows = <List<TableCellNode>>[];
       for (int r = 0; r < rowCount; r++) {
-        _activeTableRowLine = headerLine + 2 + r;
+        _sc._activeTableRowLine = headerLine + 2 + r;
         final List<TableCellNode> rowCells = _resolveTableRow(
           raw.rows[r],
           raw.alignments,
@@ -2406,9 +2410,9 @@ final class _InlineResolver {
       }
       rows = freezeFreshList(builtRows);
     }
-    _activeTableRowLine = -1;
-    _activeTableBqDepth = 0;
-    _activeTableCellIndex = 0;
+    _sc._activeTableRowLine = -1;
+    _sc._activeTableBqDepth = 0;
+    _sc._activeTableCellIndex = 0;
     if (prev == null) {
       return createFrozenTableNode(
         blockId: raw.blockId,
@@ -2441,17 +2445,17 @@ final class _InlineResolver {
     final List<DefinitionGroup> groups = <DefinitionGroup>[];
     for (int gi = 0; gi < raw.groups.length; gi++) {
       final RawDefGroup rg = raw.groups[gi];
-      _activeContentEndLine = rg.termEndLine;
-      _activeLineNumbers = rg.termLineNumbers;
-      _activeTrimDartWs = true;
+      _sc._activeContentEndLine = rg.termEndLine;
+      _sc._activeLineNumbers = rg.termLineNumbers;
+      _sc._activeTrimDartWs = true;
       final List<MarkdownInlineNode> term = _resolveInline(
         rg.termRaw,
         rg.span,
         carry,
       );
-      _activeContentEndLine = 0;
-      _activeLineNumbers = null;
-      _activeTrimDartWs = false;
+      _sc._activeContentEndLine = 0;
+      _sc._activeLineNumbers = null;
+      _sc._activeTrimDartWs = false;
       if (carry != null && !_carryKept) {
         allGroupsKept = false;
       }
@@ -2459,12 +2463,12 @@ final class _InlineResolver {
           ? null
           : rawDefinitionBodies(prevGroups[gi]);
       final List<List<MarkdownBlockNode>> defs = <List<MarkdownBlockNode>>[];
-      final int prevInDef = _inDefListSubBlocks;
-      final int prevSeedOff = _defGroupSeedOffset;
-      final int prevSeedLine = _defGroupSeedLine;
-      _inDefListSubBlocks = prevInDef + 1;
-      _defGroupSeedOffset = rg.span.startOffset - _sourceBaseOffset;
-      _defGroupSeedLine = rg.span.startLine;
+      final int prevInDef = _sc._inDefListSubBlocks;
+      final int prevSeedOff = _sc._defGroupSeedOffset;
+      final int prevSeedLine = _sc._defGroupSeedLine;
+      _sc._inDefListSubBlocks = prevInDef + 1;
+      _sc._defGroupSeedOffset = rg.span.startOffset - _sc.sourceBaseOffset;
+      _sc._defGroupSeedLine = rg.span.startLine;
       for (int di = 0; di < rg.definitions.length; di++) {
         if (prevBodies == null) {
           defs.add(_resolveBlockListFresh(rg.definitions[di]));
@@ -2475,9 +2479,9 @@ final class _InlineResolver {
           allGroupsKept = false;
         }
       }
-      _inDefListSubBlocks = prevInDef;
-      _defGroupSeedOffset = prevSeedOff;
-      _defGroupSeedLine = prevSeedLine;
+      _sc._inDefListSubBlocks = prevInDef;
+      _sc._defGroupSeedOffset = prevSeedOff;
+      _sc._defGroupSeedLine = prevSeedLine;
       groups.add(
         createFrozenDefinitionGroup(
           term: term,
@@ -2507,13 +2511,13 @@ final class _InlineResolver {
     _CarryContext? carry,
     MarkdownBlockNode? prev,
   ) {
-    _activeTagBody = raw.summaryBody;
+    _sc._activeTagBody = raw.summaryBody;
     final List<MarkdownInlineNode> sumInlines = _resolveInline(
       raw.summaryRaw,
       raw.span,
       carry,
     );
-    _activeTagBody = null;
+    _sc._activeTagBody = null;
     if (prev == null) {
       return createFrozenDetailsBlockNode(
         blockId: raw.blockId,
@@ -2559,9 +2563,9 @@ final class _InlineResolver {
     if (cap == null) {
       capInlines = emptyFrozenInlineList;
     } else {
-      _activeTagBody = raw.captionBody;
+      _sc._activeTagBody = raw.captionBody;
       capInlines = _resolveInline(cap, raw.span, carry);
-      _activeTagBody = null;
+      _sc._activeTagBody = null;
     }
     if (prev == null) {
       return createFrozenFigureBlockNode(
@@ -2945,7 +2949,7 @@ final class _InlineResolver {
   }
 
   List<MarkdownFootnoteReference> _finalizeUndefinedFootnoteRefs() {
-    final List<MarkdownFootnoteReference>? refs = _undefinedFootnoteRefs;
+    final List<MarkdownFootnoteReference>? refs = _sc._undefinedFootnoteRefs;
     if (refs == null || refs.isEmpty) {
       return const <MarkdownFootnoteReference>[];
     }
@@ -2975,24 +2979,24 @@ final class _InlineResolver {
     int seedLocalOff,
     int seedDocLine,
   ) {
-    final String src = _normalizedSource;
+    final String src = _sc.normalizedSource;
     final int len = src.length;
     int curLine;
     int curOff;
-    if (identical(_undefCachedSource, src) &&
-        _undefCursorLine <= targetDocLine) {
-      if (seedDocLine <= targetDocLine && seedDocLine > _undefCursorLine) {
+    if (identical(_sc._undefCachedSource, src) &&
+        _sc._undefCursorLine <= targetDocLine) {
+      if (seedDocLine <= targetDocLine && seedDocLine > _sc._undefCursorLine) {
         curLine = seedDocLine;
         curOff = seedLocalOff;
       } else {
-        curLine = _undefCursorLine;
-        curOff = _undefCursorLineStart;
+        curLine = _sc._undefCursorLine;
+        curOff = _sc._undefCursorLineStart;
       }
     } else if (seedDocLine <= targetDocLine) {
       curLine = seedDocLine;
       curOff = seedLocalOff;
     } else {
-      curLine = _sourceBaseLine;
+      curLine = _sc.sourceBaseLine;
       curOff = 0;
     }
     if (curOff < 0) {
@@ -3012,9 +3016,9 @@ final class _InlineResolver {
       curOff = nl + 1;
       curLine++;
     }
-    _undefCachedSource = src;
-    _undefCursorLine = curLine;
-    _undefCursorLineStart = curOff;
+    _sc._undefCachedSource = src;
+    _sc._undefCursorLine = curLine;
+    _sc._undefCursorLineStart = curOff;
     final int nl = curOff < len ? src.indexOf('\n', curOff) : -1;
     final int lineEnd = nl == -1 ? len : nl;
     return (curOff, lineEnd);
@@ -3025,36 +3029,36 @@ final class _InlineResolver {
     int fnEnd,
     SourceSpan blockSpan,
   ) {
-    final String src = _normalizedSource;
-    final int rowLine = _activeTableRowLine;
+    final String src = _sc.normalizedSource;
+    final int rowLine = _sc._activeTableRowLine;
     int rowStart;
     int rowEnd;
-    if (_activeTableRowLocalStart >= 0) {
-      rowStart = _activeTableRowLocalStart;
-      rowEnd = _activeTableRowLocalEnd;
+    if (_sc._activeTableRowLocalStart >= 0) {
+      rowStart = _sc._activeTableRowLocalStart;
+      rowEnd = _sc._activeTableRowLocalEnd;
     } else {
-      final int seedLocalOff = _inDefListSubBlocks > 0
-          ? _defGroupSeedOffset
-          : blockSpan.startOffset - _sourceBaseOffset;
-      final int seedDocLine = _inDefListSubBlocks > 0
-          ? _defGroupSeedLine
+      final int seedLocalOff = _sc._inDefListSubBlocks > 0
+          ? _sc._defGroupSeedOffset
+          : blockSpan.startOffset - _sc.sourceBaseOffset;
+      final int seedDocLine = _sc._inDefListSubBlocks > 0
+          ? _sc._defGroupSeedLine
           : blockSpan.startLine;
       final (int srcLineStart, int srcLineEnd) = _locateSourceLine(
         rowLine,
         seedLocalOff,
         seedDocLine,
       );
-      if (_activeTableHeaderTrimmedLen >= 0) {
+      if (_sc._activeTableHeaderTrimmedLen >= 0) {
         final int trimmedEnd = trimTrailingSpacesAndTabsEnd(
           src,
           srcLineStart,
           srcLineEnd,
         );
-        rowStart = trimmedEnd - _activeTableHeaderTrimmedLen;
+        rowStart = trimmedEnd - _sc._activeTableHeaderTrimmedLen;
         rowEnd = trimmedEnd;
       } else {
         int s = srcLineStart;
-        for (int q = 0; q < _activeTableBqDepth; q++) {
+        for (int q = 0; q < _sc._activeTableBqDepth; q++) {
           s = trimLeadingSpacesAndTabsStart(src, s, srcLineEnd);
           if (s < srcLineEnd && src.codeUnitAt(s) == 0x3E) {
             s++;
@@ -3087,7 +3091,7 @@ final class _InlineResolver {
       }
     }
 
-    final int targetCol = _activeTableCellIndex;
+    final int targetCol = _sc._activeTableCellIndex;
     int col = 0;
     int cellRawStart = s;
     int i = s;
@@ -3150,8 +3154,8 @@ final class _InlineResolver {
     }
     final int rawFnEnd = rawPos;
     return SourceSpan(
-      startOffset: _sourceBaseOffset + rawFnStart,
-      endOffset: _sourceBaseOffset + rawFnEnd,
+      startOffset: _sc.sourceBaseOffset + rawFnStart,
+      endOffset: _sc.sourceBaseOffset + rawFnEnd,
       startLine: rowLine,
       endLine: rowLine,
     );
@@ -3183,17 +3187,17 @@ final class _InlineResolver {
     SourceSpan blockSpan,
   ) {
     final String rawLabel = input.substring(fnStart + 2, fnEnd - 1);
-    final List<MarkdownFootnoteReference> refs = (_undefinedFootnoteRefs ??=
+    final List<MarkdownFootnoteReference> refs = (_sc._undefinedFootnoteRefs ??=
         <MarkdownFootnoteReference>[]);
 
-    if (_exactInlineStartOffset >= 0) {
+    if (_sc._exactInlineStartOffset >= 0) {
       final int line = blockSpan.startLine;
       refs.add(
         MarkdownFootnoteReference(
           label: rawLabel,
           span: SourceSpan(
-            startOffset: _exactInlineStartOffset + fnStart,
-            endOffset: _exactInlineStartOffset + fnEnd,
+            startOffset: _sc._exactInlineStartOffset + fnStart,
+            endOffset: _sc._exactInlineStartOffset + fnEnd,
             startLine: line,
             endLine: line,
           ),
@@ -3202,7 +3206,7 @@ final class _InlineResolver {
       return;
     }
 
-    if (_activeTableRowLine >= 0) {
+    if (_sc._activeTableRowLine >= 0) {
       refs.add(
         MarkdownFootnoteReference(
           label: rawLabel,
@@ -3226,32 +3230,32 @@ final class _InlineResolver {
     final int inLineLen = inLineEnd - inLineStart;
 
     final int targetDocLine;
-    final TagBodySlice? tagBody = _activeTagBody;
+    final TagBodySlice? tagBody = _sc._activeTagBody;
     final bool inTagBody = tagBody != null && tagBody.startLine > 0;
     if (inTagBody) {
       targetDocLine = tagBody.startLine + inputLineIdx;
-    } else if (_activeHeadingKind == 1) {
+    } else if (_sc._activeHeadingKind == 1) {
       targetDocLine = blockSpan.endLine;
-    } else if (_activeHeadingKind == 2) {
-      final int effectiveEndLine = _activeContentEndLine > 0
-          ? _activeContentEndLine
+    } else if (_sc._activeHeadingKind == 2) {
+      final int effectiveEndLine = _sc._activeContentEndLine > 0
+          ? _sc._activeContentEndLine
           : blockSpan.endLine - 1;
       targetDocLine = effectiveEndLine - (totalInputLines - 1) + inputLineIdx;
-    } else if (_activeLineNumbers != null &&
-        inputLineIdx < _activeLineNumbers!.length) {
-      targetDocLine = _activeLineNumbers![inputLineIdx];
+    } else if (_sc._activeLineNumbers != null &&
+        inputLineIdx < _sc._activeLineNumbers!.length) {
+      targetDocLine = _sc._activeLineNumbers![inputLineIdx];
     } else {
-      final int effectiveEndLine = _activeContentEndLine > 0
-          ? _activeContentEndLine
+      final int effectiveEndLine = _sc._activeContentEndLine > 0
+          ? _sc._activeContentEndLine
           : blockSpan.endLine;
       targetDocLine = effectiveEndLine - (totalInputLines - 1) + inputLineIdx;
     }
 
-    final int seedLocalOff = _inDefListSubBlocks > 0
-        ? _defGroupSeedOffset
-        : blockSpan.startOffset - _sourceBaseOffset;
-    final int seedDocLine = _inDefListSubBlocks > 0
-        ? _defGroupSeedLine
+    final int seedLocalOff = _sc._inDefListSubBlocks > 0
+        ? _sc._defGroupSeedOffset
+        : blockSpan.startOffset - _sc.sourceBaseOffset;
+    final int seedDocLine = _sc._inDefListSubBlocks > 0
+        ? _sc._defGroupSeedLine
         : blockSpan.startLine;
     final (int srcLineStart, int srcLineEnd) = _locateSourceLine(
       targetDocLine,
@@ -3259,7 +3263,7 @@ final class _InlineResolver {
       seedDocLine,
     );
 
-    final String src = _normalizedSource;
+    final String src = _sc.normalizedSource;
     final int inLineSrcStart;
     if (inTagBody) {
       if (inputLineIdx == totalInputLines - 1) {
@@ -3274,22 +3278,22 @@ final class _InlineResolver {
       } else {
         inLineSrcStart = srcLineEnd - inLineLen;
       }
-    } else if (_activeHeadingKind == 1) {
+    } else if (_sc._activeHeadingKind == 1) {
       final int trimmedEnd = trimTrailingSpacesAndTabsEnd(
         src,
         srcLineStart,
         srcLineEnd,
       );
-      inLineSrcStart = trimmedEnd - _activeHeadingMeasure;
-    } else if (_activeHeadingKind == 2) {
+      inLineSrcStart = trimmedEnd - _sc._activeHeadingMeasure;
+    } else if (_sc._activeHeadingKind == 2) {
       if (inputLineIdx == totalInputLines - 1) {
-        if (_activeHeadingMeasure >= 0) {
+        if (_sc._activeHeadingMeasure >= 0) {
           final int trimmedEnd = trimTrailingSpacesAndTabsEnd(
             src,
             srcLineStart,
             srcLineEnd,
           );
-          inLineSrcStart = trimmedEnd - _activeHeadingMeasure;
+          inLineSrcStart = trimmedEnd - _sc._activeHeadingMeasure;
         } else {
           int alignedLineEnd = srcLineEnd;
           if (inLineEnd > inLineStart &&
@@ -3308,7 +3312,7 @@ final class _InlineResolver {
       int alignedLineEnd = srcLineEnd;
       if (inputLineIdx == totalInputLines - 1 && inLineEnd > inLineStart) {
         final int lastCu = input.codeUnitAt(inLineEnd - 1);
-        if (_activeTrimDartWs) {
+        if (_sc._activeTrimDartWs) {
           if (!_isDartTrimWhitespace(lastCu)) {
             while (alignedLineEnd > srcLineStart &&
                 _isDartTrimWhitespace(src.codeUnitAt(alignedLineEnd - 1))) {
@@ -3331,8 +3335,9 @@ final class _InlineResolver {
         label: rawLabel,
         span: SourceSpan(
           startOffset:
-              _sourceBaseOffset + inLineSrcStart + (fnStart - inLineStart),
-          endOffset: _sourceBaseOffset + inLineSrcStart + (fnEnd - inLineStart),
+              _sc.sourceBaseOffset + inLineSrcStart + (fnStart - inLineStart),
+          endOffset:
+              _sc.sourceBaseOffset + inLineSrcStart + (fnEnd - inLineStart),
           startLine: targetDocLine,
           endLine: targetDocLine,
         ),
@@ -4586,7 +4591,7 @@ final class _InlineScanner {
     final List<int>? starts = _ghUndefFnLocalStarts;
     if (math != null && starts != null) {
       final List<MarkdownFootnoteReference> refs =
-          resolver._undefinedFootnoteRefs!;
+          resolver._sc._undefinedFootnoteRefs!;
       final int first = refs.length - starts.length;
       int write = first;
       int iv = 0;
