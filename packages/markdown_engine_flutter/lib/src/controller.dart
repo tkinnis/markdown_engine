@@ -1,23 +1,36 @@
+import 'dart:async' show unawaited;
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart'
-    show BindingBase, ValueListenable, ValueNotifier, kDebugMode;
+    show
+        BindingBase,
+        ChangeNotifier,
+        ValueListenable,
+        ValueNotifier,
+        kDebugMode,
+        precisionErrorTolerance;
 import 'package:flutter/rendering.dart'
     show
         RenderAbstractViewport,
         RenderSliver,
         RenderSliverMultiBoxAdaptor,
-        RevealedOffset;
+        RevealedOffset,
+        SliverGeometry;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart';
+// The anchor search reads pre-resolved HTML fragments and raw anchor
+// attributes without parsing, and the open-state reconciliation compares block
+// content; all are package-internal.
 // ignore: implementation_imports
 import 'package:markdown_engine/src/ast.dart'
     show
+        blockContentEquals,
         rawAlignedAnchorId,
         rawAnchorHasExplicitId,
         rawLinkAnchorId,
-        rawLinkAnchorName;
+        rawLinkAnchorName,
+        rawPreResolvedHtmlFragment;
 
 /// Immutable reading position inside a rendered [MarkdownDocument].
 @immutable
@@ -75,23 +88,99 @@ final class MarkdownReadingPlace {
       'offsetFraction: ${offsetFraction.toStringAsFixed(2)})';
 }
 
+/// Half-open index range `[startBlockIndex, endBlockIndex)` of top-level blocks
+/// in [MarkdownDocument.blocks] that intersect the viewport.
+@immutable
+final class MarkdownBlockRange {
+  /// Creates a [MarkdownBlockRange] covering `[startBlockIndex, endBlockIndex)`.
+  const MarkdownBlockRange({
+    required this.startBlockIndex,
+    required this.endBlockIndex,
+  }) : assert(startBlockIndex >= 0, 'startBlockIndex must be non-negative'),
+       assert(
+         endBlockIndex >= startBlockIndex,
+         'endBlockIndex must be greater than or equal to startBlockIndex',
+       );
+
+  /// Range `[0, 0)` reported when no block is in view.
+  static const MarkdownBlockRange empty = MarkdownBlockRange(
+    startBlockIndex: 0,
+    endBlockIndex: 0,
+  );
+
+  /// Inclusive zero-based index of the first block in the range.
+  final int startBlockIndex;
+
+  /// Exclusive zero-based index one past the last block in the range.
+  final int endBlockIndex;
+
+  /// Whether no block is in the range.
+  bool get isEmpty => startBlockIndex >= endBlockIndex;
+
+  /// Whether at least one block is in the range.
+  bool get isNotEmpty => startBlockIndex < endBlockIndex;
+
+  /// Number of blocks in the range.
+  int get length => endBlockIndex - startBlockIndex;
+
+  /// Whether the block at [blockIndex] lies inside the range.
+  bool contains(int blockIndex) =>
+      blockIndex >= startBlockIndex && blockIndex < endBlockIndex;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MarkdownBlockRange &&
+          startBlockIndex == other.startBlockIndex &&
+          endBlockIndex == other.endBlockIndex;
+
+  @override
+  int get hashCode => Object.hash(startBlockIndex, endBlockIndex);
+
+  @override
+  String toString() =>
+      'MarkdownBlockRange(startBlockIndex: $startBlockIndex, '
+      'endBlockIndex: $endBlockIndex)';
+}
+
 /// Controller coordinating parsed document state, heading outline navigation,
 /// parse telemetry, and reading position across Markdown widgets.
 final class MarkdownController extends ChangeNotifier {
-  /// Creates a [MarkdownController], optionally seeded with [initialDocument].
-  MarkdownController({MarkdownDocument? initialDocument})
-    : _document = initialDocument ?? const MarkdownDocument(source: '');
+  /// Creates a [MarkdownController], optionally seeded with [initialDocument]
+  /// and an [initialPlace] restored once an attached view has laid out the
+  /// target block.
+  MarkdownController({
+    MarkdownDocument? initialDocument,
+    MarkdownReadingPlace? initialPlace,
+  }) : this._(
+         initialDocument ?? const MarkdownDocument(source: ''),
+         initialPlace,
+       );
+
+  MarkdownController._(this._document, MarkdownReadingPlace? initialPlace)
+    : _pendingInitialPlace = initialPlace,
+      _readingPlace = _resolvePlaceAgainstBlocks(
+        _document.blocks,
+        initialPlace,
+      ) {
+    _readingPlaceNotifier = ValueNotifier<MarkdownReadingPlace>(_readingPlace);
+  }
 
   MarkdownDocument _document;
   int _parseCount = 0;
-  MarkdownReadingPlace _readingPlace = MarkdownReadingPlace.start;
-  final ValueNotifier<MarkdownReadingPlace> _readingPlaceNotifier =
-      ValueNotifier<MarkdownReadingPlace>(MarkdownReadingPlace.start);
+  MarkdownReadingPlace _readingPlace;
+  late final ValueNotifier<MarkdownReadingPlace> _readingPlaceNotifier;
   ScrollController? _scrollController;
   Object? _scrollOwner;
   bool _showFrontmatter = true;
   final Map<String, List<BuildContext>> _anchorContexts =
       <String, List<BuildContext>>{};
+
+  /// Slugs each mounted context registered, as given to [registerAnchor], so
+  /// [_anchorContexts] can be keyed again when the document's
+  /// [MarkdownOptions.resolveHtml] changes how slugs normalize.
+  final Map<BuildContext, Set<String>> _anchorSlugsByContext =
+      <BuildContext, Set<String>>{};
   final Map<String, List<BuildContext>> _blockContexts =
       <String, List<BuildContext>>{};
   Map<String, int>? _blockIdToIndexCache;
@@ -101,6 +190,24 @@ final class MarkdownController extends ChangeNotifier {
   bool _pendingPostFrameNotify = false;
   bool _pendingPostFramePlaceNotify = false;
   bool _pendingPostFrameScrollSync = false;
+
+  MarkdownReadingPlace? _pendingInitialPlace;
+  bool _initialPlaceCallbackScheduled = false;
+  int _initialPlaceAttempts = 0;
+  VoidCallback? _initialPlaceSettled;
+  bool _isStreamingActive = false;
+  int _navigationEpoch = 0;
+  MarkdownReadingPlace? _lockedPlace;
+  double _lockedPixels = 0.0;
+
+  Map<String, bool>? _detailsOpenByBlockId;
+  Map<String, Object>? _detailsContexts;
+  Set<String>? _pendingDetailsDirtyIds;
+
+  List<BlockVisibilitySource>? _hostSources;
+  _VisibleBlocksListenable? _visibleBlocksListenable;
+  Set<ScrollPosition>? _trackedPositions;
+  bool _visibleRecomputeScheduled = false;
 
   /// Most recent [MarkdownDocument] attached to this controller.
   MarkdownDocument get document => _document;
@@ -147,6 +254,10 @@ final class MarkdownController extends ChangeNotifier {
       _scrollController!.addListener(_handleScrollChange);
     }
     _scrollOwner = effectiveOwner;
+    if (_pendingInitialPlace != null) {
+      _initialPlaceAttempts = 0;
+      _maybeScheduleInitialPlaceJump();
+    }
   }
 
   /// Detaches a previously attached [ScrollController] when owned by [owner].
@@ -175,7 +286,11 @@ final class MarkdownController extends ChangeNotifier {
     final bool docChanged = !identical(_document, document);
     final bool frontmatterChanged =
         showFrontmatter != null && _showFrontmatter != showFrontmatter;
+    final MarkdownDocument previousDocument = _document;
     _document = document;
+    if (previousDocument.options.resolveHtml != document.options.resolveHtml) {
+      _rekeyAnchorContexts();
+    }
     if (showFrontmatter != null) {
       _showFrontmatter = showFrontmatter;
     }
@@ -186,6 +301,20 @@ final class MarkdownController extends ChangeNotifier {
     } else if (frontmatterChanged) {
       _visibleDocIndicesCache = null;
       _docIndexToVisibleIndexCache = null;
+    }
+    final Map<String, bool>? openMap = _detailsOpenByBlockId;
+    if (docChanged && openMap != null && openMap.isNotEmpty) {
+      _reconcileDetailsState(previousDocument, document, openMap);
+    }
+    if ((docChanged || frontmatterChanged) &&
+        _visibleBlocksListenable != null) {
+      _visibleBlocksListenable!.clampTo(_document.blocks.length);
+    }
+    final MarkdownReadingPlace? pending = _pendingInitialPlace;
+    if (pending != null) {
+      _setReadingPlace(_pendingPlaceForReading(pending));
+      _initialPlaceAttempts = 0;
+      _maybeScheduleInitialPlaceJump();
     }
     if (incrementParseCount) {
       _parseCount++;
@@ -201,21 +330,53 @@ final class MarkdownController extends ChangeNotifier {
     if (_isDisposed || slug.isEmpty) {
       return;
     }
-    final String key = _normalizeAnchor(slug);
+    final String key = _anchorKey(slug);
     if (key.isEmpty) {
       return;
     }
+    _anchorSlugsByContext.putIfAbsent(context, () => <String>{}).add(slug);
     _registerContext(_anchorContexts, key, context);
   }
 
   /// Unregisters a previously registered anchor [BuildContext].
   void unregisterAnchor(String slug, BuildContext context) {
-    final String key = _normalizeAnchor(slug);
+    final String key = _anchorKey(slug);
     if (key.isEmpty) {
       return;
     }
+    final Set<String>? slugs = _anchorSlugsByContext[context];
+    if (slugs != null) {
+      slugs.remove(slug);
+      if (slugs.isEmpty) {
+        _anchorSlugsByContext.remove(context);
+      }
+    }
     _unregisterContext(_anchorContexts, key, context);
   }
+
+  /// Keys [_anchorContexts] again under the current document's anchor
+  /// normalization, from the slugs each mounted context registered.
+  void _rekeyAnchorContexts() {
+    _anchorContexts.clear();
+    _anchorSlugsByContext.removeWhere(
+      (BuildContext context, Set<String> _) => !context.mounted,
+    );
+    _anchorSlugsByContext.forEach((BuildContext context, Set<String> slugs) {
+      for (final String slug in slugs) {
+        final String key = _anchorKey(slug);
+        if (key.isNotEmpty) {
+          _registerContext(_anchorContexts, key, context);
+        }
+      }
+    });
+  }
+
+  /// The registry and lookup key of [raw] under the current document's
+  /// [MarkdownOptions.resolveHtml].
+  String _anchorKey(String raw) => normalizeMarkdownAnchorKey(
+    raw,
+    resolveHtml: _document.options.resolveHtml,
+  );
 
   /// Registers a mounted [BuildContext] for a top-level block [blockId].
   void registerBlock(String blockId, BuildContext context) {
@@ -223,15 +384,132 @@ final class MarkdownController extends ChangeNotifier {
       return;
     }
     _registerContext(_blockContexts, blockId, context);
+    if (_visibleBlocksListenable != null) {
+      _scheduleVisibleRecompute();
+    }
+    if (_pendingInitialPlace != null) {
+      _maybeScheduleInitialPlaceJump();
+    }
   }
 
   /// Unregisters a previously registered top-level block [BuildContext].
   void unregisterBlock(String blockId, BuildContext context) {
     _unregisterContext(_blockContexts, blockId, context);
+    if (_visibleBlocksListenable != null) {
+      _scheduleVisibleRecompute();
+    }
+  }
+
+  /// Live half-open range of top-level blocks in [document] that currently
+  /// intersect the viewport, notifying only when a block enters or leaves
+  /// view.
+  ///
+  /// Reading this getter starts the tracking; a controller whose
+  /// [visibleBlocks] is never read does no visibility work.
+  ValueListenable<MarkdownBlockRange> get visibleBlocks {
+    final _VisibleBlocksListenable? existing = _visibleBlocksListenable;
+    if (existing != null) {
+      return existing;
+    }
+    final _VisibleBlocksListenable created = _VisibleBlocksListenable(
+      _computeVisibleRange(),
+    );
+    _visibleBlocksListenable = created;
+    final List<BlockVisibilitySource>? sources = _hostSources;
+    if (sources != null) {
+      for (final BlockVisibilitySource source in sources) {
+        source.setLayoutSettledCallback(_scheduleVisibleRecompute);
+      }
+    }
+    _syncTrackedPositions();
+    return created;
+  }
+
+  /// Returns whether the `<details>` disclosure with [blockId] is open.
+  ///
+  /// The state set by [setDetailsOpen], by a tap on the disclosure or by
+  /// `revealCollapsed` navigation wins; without one the answer is
+  /// [DetailsBlockNode.initiallyOpen] of the matching node in [document], or
+  /// `false` when no node matches.
+  bool isDetailsOpen(String blockId) {
+    if (blockId.isEmpty) {
+      return false;
+    }
+    final bool? explicit = _detailsOpenByBlockId?[blockId];
+    if (explicit != null) {
+      return explicit;
+    }
+    return _findDetailsInitiallyOpen(_document.blocks, blockId) ?? false;
+  }
+
+  /// Opens or closes the `<details>` disclosure with [blockId], rebuilding the
+  /// mounted disclosure.
+  ///
+  /// The state is dropped once the disclosure leaves [document]; a state set
+  /// before the first document attaches is kept for the disclosures it names.
+  void setDetailsOpen(String blockId, bool isOpen) {
+    if (_isDisposed || blockId.isEmpty) {
+      return;
+    }
+    final bool? hadExplicit = _detailsOpenByBlockId?[blockId];
+    if (hadExplicit != null && hadExplicit == isOpen) {
+      return;
+    }
+    final bool previous =
+        hadExplicit ??
+        (_findDetailsInitiallyOpen(_document.blocks, blockId) ?? false);
+    (_detailsOpenByBlockId ??= <String, bool>{})[blockId] = isOpen;
+    _markDetailsElementsDirty(blockId);
+    if (previous != isOpen) {
+      _notifySafely();
+    }
+  }
+
+  /// Maps [place] back to a 1-based normalized source line in [document], the
+  /// inverse of [scrollToLine].
+  int lineOfPlace(MarkdownReadingPlace place) {
+    final List<MarkdownBlockNode> blocks = _document.blocks;
+    if (blocks.isEmpty) {
+      return 1;
+    }
+    final String? id = place.blockId;
+    final int index =
+        (id != null ? _indexForBlockId(id) : null) ??
+        place.blockIndex.clamp(0, blocks.length - 1);
+    final MarkdownBlockNode block = blocks[index];
+    final double fraction = place.offsetFraction.isNaN
+        ? 0.0
+        : place.offsetFraction.clamp(0.0, 1.0);
+    if (block is FootnoteSectionNode && block.definitions.isNotEmpty) {
+      final int count = block.definitions.length;
+      final int k = count == 1
+          ? 0
+          : (fraction * count + _footnoteBinTolerance).floor().clamp(
+              0,
+              count - 1,
+            );
+      final double definitionFraction = count == 1
+          ? fraction
+          : ((fraction * count - k) / (1.0 - 2 * _footnoteFractionMargin))
+                .clamp(0.0, 1.0);
+      return _document.lineOf(<MarkdownBlockNode>[
+        block,
+        block.definitions[k],
+      ], definitionFraction);
+    }
+    return _document.lineOf(<MarkdownBlockNode>[block], fraction);
   }
 
   /// Scrolls to the heading, inline anchor (`<a id="...">`), or footnote
   /// matching [slug].
+  ///
+  /// Anchors match case-sensitively after a leading `#` is removed and, when
+  /// the document was parsed with [MarkdownOptions.resolveHtml], a lowercase
+  /// `user-content-` prefix; the first match in document order
+  /// wins. When the match sits inside a closed `<details>` disclosure, the
+  /// call returns `false` without scrolling, unless [revealCollapsed] is
+  /// `true`: then every closed enclosing disclosure is opened with
+  /// [setDetailsOpen] before scrolling.
   ///
   /// Returns `true` only when a matching target was located and reached
   /// cleanly in the viewport.
@@ -239,17 +517,56 @@ final class MarkdownController extends ChangeNotifier {
     String slug, {
     Duration duration = const Duration(milliseconds: 220),
     Curve curve = Curves.easeOutCubic,
+    bool revealCollapsed = false,
   }) async {
     if (_isDisposed) {
       return false;
     }
-    final String key = _normalizeAnchor(slug);
+    final String key = _anchorKey(slug);
     if (key.isEmpty) {
       return false;
     }
+    _pendingInitialPlace = null;
+    final int navEpoch = ++_navigationEpoch;
 
-    final int? targetBlockIndex = _findBlockIndexForAnchor(key);
-    final BuildContext? mountedAnchor = _activeContext(_anchorContexts, key);
+    final ({int topBlockIndex, List<MarkdownBlockNode> path})? target =
+        _findAnchorPathInDocument(key);
+    final int? targetBlockIndex = target?.topBlockIndex;
+    String? preferredDetailsId;
+    if (target != null) {
+      final List<DetailsBlockNode> enclosing = <DetailsBlockNode>[
+        for (int i = 0; i < target.path.length - 1; i++)
+          if (target.path[i] case final DetailsBlockNode details) details,
+      ];
+      if (enclosing.isNotEmpty) {
+        preferredDetailsId = enclosing.last.blockId;
+        final List<DetailsBlockNode> closed = <DetailsBlockNode>[
+          for (final DetailsBlockNode d in enclosing)
+            if (!_isNodeOpen(d)) d,
+        ];
+        if (closed.isNotEmpty) {
+          if (!revealCollapsed) {
+            return false;
+          }
+          for (final DetailsBlockNode d in closed) {
+            setDetailsOpen(d.blockId, true);
+          }
+          await WidgetsBinding.instance.endOfFrame;
+          if (_isDisposed || _navigationEpoch != navEpoch) {
+            return false;
+          }
+        }
+      }
+    }
+
+    final String? preferredTopBlockId = targetBlockIndex == null
+        ? null
+        : _document.blocks[targetBlockIndex].blockId;
+    final BuildContext? mountedAnchor = _selectEarliestAnchorContext(
+      key,
+      topBlockId: preferredTopBlockId,
+      detailsBlockId: preferredDetailsId,
+    );
     if (mountedAnchor != null) {
       if (targetBlockIndex != null) {
         final MarkdownBlockNode block = _document.blocks[targetBlockIndex];
@@ -266,7 +583,7 @@ final class MarkdownController extends ChangeNotifier {
         curve: curve,
         alignment: 0.0,
       );
-      return !_isDisposed;
+      return !_isDisposed && _navigationEpoch == navEpoch;
     }
 
     if (targetBlockIndex == null) {
@@ -292,7 +609,11 @@ final class MarkdownController extends ChangeNotifier {
       if (_isDisposed) {
         return false;
       }
-      final BuildContext? revealedAnchor = _activeContext(_anchorContexts, key);
+      final BuildContext? revealedAnchor = _selectEarliestAnchorContext(
+        key,
+        topBlockId: preferredTopBlockId,
+        detailsBlockId: preferredDetailsId,
+      );
       if (revealedAnchor == null) {
         return false;
       }
@@ -302,39 +623,41 @@ final class MarkdownController extends ChangeNotifier {
         curve: curve,
         alignment: 0.0,
       );
-      return !_isDisposed;
+      return !_isDisposed && _navigationEpoch == navEpoch;
     }
 
-    final ScrollController? sc = _scrollController;
-    if (sc == null || !sc.hasClients || !sc.position.hasContentDimensions) {
+    final ScrollPosition? pos = _resolveActiveScrollPosition();
+    if (pos == null || !pos.hasContentDimensions) {
       return false;
     }
-
     final int visibleCount = _visibleDocIndices().length;
     if (visibleCount == 0) {
       return false;
     }
 
-    double lowOffset = sc.position.minScrollExtent;
-    double highOffset = sc.position.maxScrollExtent;
-    int lowIdx = 0;
-    int highIdx = visibleCount - 1;
-
-    final double initialRatio = visibleCount <= 1
-        ? 0.0
-        : (targetVisibleIdx / visibleCount).clamp(0.0, 1.0);
-    double nextOffset = (lowOffset + (highOffset - lowOffset) * initialRatio)
-        .clamp(sc.position.minScrollExtent, sc.position.maxScrollExtent);
+    final _BlockSearch search = _BlockSearch(
+      visibleCount: visibleCount,
+      targetVisibleIdx: targetVisibleIdx,
+      regionOf: () => _hostScrollRegion(pos),
+      position: pos,
+    );
+    double nextOffset = search.initialOffset(0.0);
 
     const int maxHops = 12;
     for (int hop = 0; hop < maxHops; hop++) {
-      sc.jumpTo(nextOffset);
+      pos.jumpTo(nextOffset);
       await WidgetsBinding.instance.endOfFrame;
-      if (_isDisposed || !sc.hasClients || !sc.position.hasContentDimensions) {
+      if (_isDisposed ||
+          _navigationEpoch != navEpoch ||
+          !pos.hasContentDimensions) {
         return false;
       }
 
-      final BuildContext? postJumpAnchor = _activeContext(_anchorContexts, key);
+      final BuildContext? postJumpAnchor = _selectEarliestAnchorContext(
+        key,
+        topBlockId: preferredTopBlockId,
+        detailsBlockId: preferredDetailsId,
+      );
       if (postJumpAnchor != null) {
         await Scrollable.ensureVisible(
           postJumpAnchor,
@@ -342,7 +665,7 @@ final class MarkdownController extends ChangeNotifier {
           curve: curve,
           alignment: 0.0,
         );
-        return !_isDisposed;
+        return !_isDisposed && _navigationEpoch == navEpoch;
       }
 
       final BuildContext? postJumpBlock = _activeContext(
@@ -359,9 +682,10 @@ final class MarkdownController extends ChangeNotifier {
         if (_isDisposed) {
           return false;
         }
-        final BuildContext? revealedAnchor = _activeContext(
-          _anchorContexts,
+        final BuildContext? revealedAnchor = _selectEarliestAnchorContext(
           key,
+          topBlockId: preferredTopBlockId,
+          detailsBlockId: preferredDetailsId,
         );
         if (revealedAnchor == null) {
           return false;
@@ -372,102 +696,21 @@ final class MarkdownController extends ChangeNotifier {
           curve: curve,
           alignment: 0.0,
         );
-        return !_isDisposed;
+        return !_isDisposed && _navigationEpoch == navEpoch;
       }
 
-      final List<_MountedBlockMetrics> mounted = _measureMountedBlocks(sc);
-      if (mounted.isEmpty) {
+      final double? stepped = search.step(_measureMountedBlocks(pos), 0.0);
+      if (stepped == null) {
         break;
       }
-
-      _MountedBlockMetrics minMounted = mounted.first;
-      _MountedBlockMetrics maxMounted = mounted.first;
-      for (int i = 1; i < mounted.length; i++) {
-        final _MountedBlockMetrics item = mounted[i];
-        if (item.visibleIndex < minMounted.visibleIndex) {
-          minMounted = item;
-        }
-        if (item.visibleIndex > maxMounted.visibleIndex) {
-          maxMounted = item;
-        }
-      }
-
-      final double minExt = sc.position.minScrollExtent;
-      final double maxExt = sc.position.maxScrollExtent;
-      if (highIdx == visibleCount - 1) {
-        highOffset = maxExt;
-      }
-
-      if (maxMounted.visibleIndex < targetVisibleIdx) {
-        if (maxMounted.visibleIndex >= lowIdx) {
-          lowIdx = maxMounted.visibleIndex;
-          lowOffset = maxMounted.topOffset + maxMounted.height;
-        }
-        if (highIdx <= lowIdx || highOffset < lowOffset) {
-          highIdx = visibleCount - 1;
-          highOffset = maxExt;
-        }
-        final double frac =
-            (targetVisibleIdx - lowIdx) / math.max(1, highIdx - lowIdx);
-        double candidate =
-            lowOffset + frac * math.max(0.0, highOffset - lowOffset);
-        final double minStep = math.max(
-          sc.position.viewportDimension * 0.5,
-          48.0,
-        );
-        if (candidate <= sc.offset + 1.0 && highIdx < visibleCount - 1) {
-          // Recover from stale upper brackets if earlier async widgets resized.
-          highIdx = visibleCount - 1;
-          highOffset = maxExt;
-          final double resetFrac =
-              (targetVisibleIdx - lowIdx) / math.max(1, highIdx - lowIdx);
-          candidate =
-              lowOffset + resetFrac * math.max(0.0, highOffset - lowOffset);
-        }
-        if (candidate <= sc.offset + 1.0) {
-          candidate = math.min(maxExt, sc.offset + minStep);
-        }
-        nextOffset = candidate.clamp(minExt, maxExt);
-      } else if (minMounted.visibleIndex > targetVisibleIdx) {
-        if (minMounted.visibleIndex <= highIdx) {
-          highIdx = minMounted.visibleIndex;
-          highOffset = minMounted.topOffset;
-        }
-        if (highIdx <= lowIdx || lowOffset > highOffset) {
-          lowIdx = 0;
-          lowOffset = minExt;
-        }
-        final double frac =
-            (targetVisibleIdx - lowIdx) / math.max(1, highIdx - lowIdx);
-        double candidate =
-            lowOffset + frac * math.max(0.0, highOffset - lowOffset);
-        final double minStep = math.max(
-          sc.position.viewportDimension * 0.5,
-          48.0,
-        );
-        if (candidate >= sc.offset - 1.0 && lowIdx > 0) {
-          // Recover from stale lower brackets if earlier async widgets resized.
-          lowIdx = 0;
-          lowOffset = minExt;
-          final double resetFrac =
-              (targetVisibleIdx - lowIdx) / math.max(1, highIdx - lowIdx);
-          candidate =
-              lowOffset + resetFrac * math.max(0.0, highOffset - lowOffset);
-        }
-        if (candidate >= sc.offset - 1.0) {
-          candidate = math.max(minExt, sc.offset - minStep);
-        }
-        nextOffset = candidate.clamp(minExt, maxExt);
-      } else {
-        break;
-      }
-
-      if ((nextOffset - sc.offset).abs() < 0.5) {
-        break;
-      }
+      nextOffset = stepped;
     }
 
-    final BuildContext? finalAnchor = _activeContext(_anchorContexts, key);
+    final BuildContext? finalAnchor = _selectEarliestAnchorContext(
+      key,
+      topBlockId: preferredTopBlockId,
+      detailsBlockId: preferredDetailsId,
+    );
     if (finalAnchor == null) {
       return false;
     }
@@ -477,46 +720,95 @@ final class MarkdownController extends ChangeNotifier {
       curve: curve,
       alignment: 0.0,
     );
-    return !_isDisposed;
+    return !_isDisposed && _navigationEpoch == navEpoch;
   }
 
-  /// Scrolls to the top-level block containing 1-based source [line].
+  /// Scrolls to the block path containing 1-based normalized source [line],
+  /// nested blocks and footnote definitions included.
   ///
-  /// Returns `true` when [document] contains at least one block.
+  /// When [revealCollapsed] is `true`, every closed `<details>` disclosure
+  /// that encloses [line] below its summary is opened with [setDetailsOpen]
+  /// before positioning; a line inside a summary leaves its disclosure
+  /// closed.
+  ///
+  /// Returns `true` when [document] contains at least one block and the
+  /// target position was reached.
   Future<bool> scrollToLine(
     int line, {
     Duration duration = const Duration(milliseconds: 220),
     Curve curve = Curves.easeOutCubic,
+    bool revealCollapsed = false,
   }) async {
     final List<MarkdownBlockNode> blocks = _document.blocks;
     if (_isDisposed || blocks.isEmpty) {
       return false;
     }
-
     final int clampedLine = line < 1 ? 1 : line;
-    int targetIndex = blocks.length - 1;
-    double fraction = 0.0;
+    final List<MarkdownBlockNode> path = _document.blockPathAtLine(clampedLine);
+    if (path.isEmpty) {
+      return false;
+    }
 
-    for (int i = 0; i < blocks.length; i++) {
-      final SourceSpan span = blocks[i].span;
-      if (span.startLine <= 0) {
-        continue;
-      }
-      if (clampedLine <= span.endLine) {
-        targetIndex = i;
-        if (clampedLine >= span.startLine && span.endLine > span.startLine) {
-          fraction =
-              ((clampedLine - span.startLine) / (span.endLine - span.startLine))
-                  .clamp(0.0, 1.0);
+    if (revealCollapsed) {
+      bool openedAny = false;
+      for (int i = 0; i < path.length; i++) {
+        final MarkdownBlockNode node = path[i];
+        if (node is! DetailsBlockNode) {
+          continue;
         }
-        break;
+        final bool encloses =
+            i < path.length - 1 ||
+            clampedLine > _summaryEndLine(_document, node);
+
+        if (encloses && !_isNodeOpen(node)) {
+          setDetailsOpen(node.blockId, true);
+          openedAny = true;
+        }
       }
+      if (openedAny) {
+        final int navEpoch = _navigationEpoch;
+        await WidgetsBinding.instance.endOfFrame;
+        if (_isDisposed || _navigationEpoch != navEpoch) {
+          return false;
+        }
+      }
+    }
+
+    final MarkdownBlockNode topBlock = path.first;
+    final int targetIndex = _indexForBlockId(topBlock.blockId) ?? 0;
+    final MarkdownBlockNode leaf = path.last;
+    final int resolvedLine = _document.lineOf(
+      path,
+      _lineFractionInSpan(clampedLine, leaf.span),
+    );
+    final double fraction;
+    if (topBlock is FootnoteSectionNode && topBlock.definitions.isNotEmpty) {
+      final FootnoteDefinitionNode definition =
+          path.length >= 2 && path[1] is FootnoteDefinitionNode
+          ? path[1] as FootnoteDefinitionNode
+          : topBlock.definitions.first;
+      final int count = topBlock.definitions.length;
+      final int k = math.max(0, topBlock.definitions.indexOf(definition));
+      final double definitionFraction = _lineFractionInSpan(
+        resolvedLine,
+        definition.span,
+      );
+      fraction = count == 1
+          ? definitionFraction
+          : ((k +
+                        _footnoteFractionMargin +
+                        definitionFraction *
+                            (1.0 - 2 * _footnoteFractionMargin)) /
+                    count)
+                .clamp(0.0, 1.0);
+    } else {
+      fraction = _lineFractionInSpan(resolvedLine, topBlock.span);
     }
 
     return jumpToPlace(
       MarkdownReadingPlace(
         blockIndex: targetIndex,
-        blockId: blocks[targetIndex].blockId,
+        blockId: topBlock.blockId,
         offsetFraction: fraction,
       ),
       duration: duration,
@@ -524,7 +816,12 @@ final class MarkdownController extends ChangeNotifier {
     );
   }
 
-  /// Moves the attached scroll view and [readingPlace] to [place].
+  /// Moves the attached scroll view and [readingPlace] to [place], so that
+  /// the mounted block sits at `blockTop + place.offsetFraction * blockHeight`
+  /// at the viewport top.
+  ///
+  /// A block that is not mounted is reached over several frames, stepping by
+  /// the extents of the blocks that are.
   Future<bool> jumpToPlace(
     MarkdownReadingPlace place, {
     Duration duration = Duration.zero,
@@ -534,92 +831,168 @@ final class MarkdownController extends ChangeNotifier {
     if (_isDisposed || blocks.isEmpty) {
       return false;
     }
+    _pendingInitialPlace = null;
+    final int navEpoch = ++_navigationEpoch;
 
-    int resolvedIndex = place.blockIndex.clamp(0, blocks.length - 1);
-    final String? requestedId = place.blockId;
-    if (requestedId != null) {
-      final int? byId = _indexForBlockId(requestedId);
-      if (byId != null) {
-        resolvedIndex = byId;
-      }
-    }
-
-    final MarkdownBlockNode targetBlock = blocks[resolvedIndex];
-    final MarkdownReadingPlace resolvedPlace = MarkdownReadingPlace(
-      blockIndex: resolvedIndex,
-      blockId: targetBlock.blockId,
-      offsetFraction: place.offsetFraction.clamp(0.0, 1.0),
+    final MarkdownReadingPlace resolvedPlace = _resolvePlaceAgainstBlocks(
+      blocks,
+      place,
     );
+    int scrollDocIndex = resolvedPlace.blockIndex;
+    double effectiveFraction = resolvedPlace.offsetFraction;
+    if (_visibleIndexForDocIndex(scrollDocIndex) == null) {
+      final List<int> visible = _visibleDocIndices();
+      if (visible.isEmpty) {
+        _setReadingPlace(resolvedPlace);
+        return true;
+      }
+      scrollDocIndex = visible.first;
+      for (final int docIndex in visible) {
+        if (docIndex >= resolvedPlace.blockIndex) {
+          scrollDocIndex = docIndex;
+          break;
+        }
+      }
+      effectiveFraction = 0.0;
+    }
     _setReadingPlace(resolvedPlace);
 
-    final BuildContext? blockCtx = _activeContext(
-      _blockContexts,
-      targetBlock.blockId,
+    final ScrollPosition? pos = _resolveActiveScrollPosition();
+    if (pos == null || !pos.hasContentDimensions) {
+      return !_isDisposed;
+    }
+    return _convergeViewportToBlockFraction(
+      pos,
+      scrollDocIndex,
+      effectiveFraction,
+      resolvedPlace,
+      duration,
+      curve,
+      navEpoch,
     );
-    if (blockCtx != null) {
-      await Scrollable.ensureVisible(
-        blockCtx,
-        duration: duration,
-        curve: curve,
-        alignment: 0.0,
-      );
+  }
+
+  Future<bool> _convergeViewportToBlockFraction(
+    ScrollPosition pos,
+    int docIndex,
+    double fraction,
+    MarkdownReadingPlace resolvedPlace,
+    Duration duration,
+    Curve curve,
+    int navEpoch,
+  ) async {
+    final int? targetVisibleIdx = _visibleIndexForDocIndex(docIndex);
+    final int visibleCount = _visibleDocIndices().length;
+    if (targetVisibleIdx == null || visibleCount == 0) {
+      return !_isDisposed;
+    }
+    final _BlockSearch search = _BlockSearch(
+      visibleCount: visibleCount,
+      targetVisibleIdx: targetVisibleIdx,
+      regionOf: () => _hostScrollRegion(pos),
+      position: pos,
+    );
+
+    Future<bool> finish(double raw, double clamped) async {
+      if (!_isDisposed && _navigationEpoch == navEpoch) {
+        _setReadingPlace(resolvedPlace);
+        _lockedPlace = resolvedPlace;
+        _lockedPixels = pos.pixels;
+        if (_visibleBlocksListenable != null) {
+          _scheduleVisibleRecompute();
+        }
+      }
       return !_isDisposed;
     }
 
-    final ScrollController? sc = _scrollController;
-    if (sc != null && sc.hasClients && sc.position.hasContentDimensions) {
-      final List<int> visibleIndices = _visibleDocIndices();
-      final int visibleCount = visibleIndices.length;
-      if (visibleCount == 0) {
-        return true;
+    const int maxHops = 16;
+    bool verified = false;
+    for (int hop = 0; hop < maxHops; hop++) {
+      if (_isDisposed ||
+          _navigationEpoch != navEpoch ||
+          !pos.hasContentDimensions) {
+        return false;
       }
-      int resolvedVisibleIdx = _visibleIndexForDocIndex(resolvedIndex) ?? 0;
-      if (_visibleIndexForDocIndex(resolvedIndex) == null) {
-        for (int v = 0; v < visibleCount; v++) {
-          resolvedVisibleIdx = v;
-          if (visibleIndices[v] >= resolvedIndex) {
-            break;
-          }
+      final List<_MountedBlockMetrics> mounted = _measureMountedBlocks(pos);
+      _MountedBlockMetrics? target;
+      for (final _MountedBlockMetrics item in mounted) {
+        if (item.blockIndex == docIndex) {
+          target = item;
+          break;
         }
       }
-      final double maxExtent = sc.position.maxScrollExtent;
-      final double ratio = visibleCount <= 1
-          ? resolvedPlace.offsetFraction
-          : ((resolvedVisibleIdx + resolvedPlace.offsetFraction) / visibleCount)
-                .clamp(0.0, 1.0);
-      final double targetOffset = (maxExtent * ratio).clamp(
-        sc.position.minScrollExtent,
-        maxExtent,
-      );
-      if (duration == Duration.zero) {
-        sc.jumpTo(targetOffset);
-      } else {
-        await sc.animateTo(targetOffset, duration: duration, curve: curve);
+      if (target != null) {
+        final double raw = target.topOffset + fraction * target.height;
+        final double clamped = raw.clamp(
+          pos.minScrollExtent,
+          pos.maxScrollExtent,
+        );
+        if ((clamped - pos.pixels).abs() <= 0.5) {
+          if (clamped != pos.pixels) {
+            pos.jumpTo(clamped);
+          }
+          return finish(raw, clamped);
+        }
+        if (duration == Duration.zero) {
+          pos.jumpTo(clamped);
+          if (hop == 0 || verified) {
+            return finish(raw, clamped);
+          }
+          verified = true;
+          await WidgetsBinding.instance.endOfFrame;
+          continue;
+        }
+        await pos.animateTo(clamped, duration: duration, curve: curve);
+        return finish(raw, clamped);
       }
+
+      final double? nextOffset = hop == 0
+          ? search.initialOffset(fraction)
+          : search.step(mounted, fraction);
+
+      if (nextOffset == null) {
+        break;
+      }
+      pos.jumpTo(nextOffset);
+      await WidgetsBinding.instance.endOfFrame;
+    }
+    if (!_isDisposed && _navigationEpoch == navEpoch) {
+      _setReadingPlace(resolvedPlace);
     }
     return !_isDisposed;
   }
 
   void _handleScrollChange() {
-    if (_isDisposed) {
+    if (_isDisposed || _pendingInitialPlace != null) {
       return;
     }
     final ScrollController? sc = _scrollController;
+    if (sc == null || !sc.hasClients) {
+      return;
+    }
+    _syncReadingPlaceFromPosition(sc.position);
+  }
+
+  void _syncReadingPlaceFromPosition(ScrollPosition pos) {
+    final MarkdownReadingPlace? locked = _lockedPlace;
+    if (locked != null) {
+      if ((pos.pixels - _lockedPixels).abs() < 0.01) {
+        return;
+      }
+      _lockedPlace = null;
+    }
     final List<MarkdownBlockNode> blocks = _document.blocks;
-    if (sc == null ||
-        !sc.hasClients ||
-        !sc.position.hasContentDimensions ||
-        blocks.isEmpty) {
+    if (!pos.hasContentDimensions || blocks.isEmpty) {
       return;
     }
 
-    final List<_MountedBlockMetrics> mounted = _measureMountedBlocks(sc);
+    final List<_MountedBlockMetrics> mounted = _measureMountedBlocks(pos);
     final List<int> visibleIndices = _visibleDocIndices();
     if (visibleIndices.isEmpty) {
       return;
     }
     if (mounted.isNotEmpty) {
-      final double offset = sc.offset;
+      final double offset = pos.pixels;
       _MountedBlockMetrics? bestBefore;
       _MountedBlockMetrics? bestAfter;
       double minTop = mounted.first.topOffset;
@@ -649,8 +1022,8 @@ final class MarkdownController extends ChangeNotifier {
         }
       }
 
-      final double viewportDim = sc.position.hasViewportDimension
-          ? sc.position.viewportDimension
+      final double viewportDim = pos.hasViewportDimension
+          ? pos.viewportDimension
           : 0.0;
       if (bestBefore != null &&
           offset >= minTop - viewportDim &&
@@ -689,10 +1062,10 @@ final class MarkdownController extends ChangeNotifier {
       _schedulePostFrameScrollSync();
     }
 
-    final double maxExtent = sc.position.maxScrollExtent;
+    final double maxExtent = pos.maxScrollExtent;
     final double progress = maxExtent <= 0.0
         ? 0.0
-        : (sc.offset / maxExtent).clamp(0.0, 1.0);
+        : (pos.pixels / maxExtent).clamp(0.0, 1.0);
     final double scaled = progress * visibleIndices.length;
     final int visiblePos = scaled.floor().clamp(0, visibleIndices.length - 1);
     final int docIndex = visibleIndices[visiblePos];
@@ -706,13 +1079,11 @@ final class MarkdownController extends ChangeNotifier {
     );
   }
 
-  List<_MountedBlockMetrics> _measureMountedBlocks(ScrollController sc) {
-    if (_blockContexts.isEmpty ||
-        !sc.hasClients ||
-        !sc.position.hasContentDimensions) {
+  List<_MountedBlockMetrics> _measureMountedBlocks(ScrollPosition position) {
+    if (_blockContexts.isEmpty || !position.hasContentDimensions) {
       return const <_MountedBlockMetrics>[];
     }
-    final ScrollPosition targetPosition = sc.position;
+    final ScrollPosition targetPosition = position;
     final List<_MountedBlockMetrics> measured = <_MountedBlockMetrics>[];
     final List<String> keys = List<String>.of(_blockContexts.keys);
 
@@ -955,381 +1326,198 @@ final class MarkdownController extends ChangeNotifier {
     notifyListeners();
   }
 
-  List<MarkdownBlockNode>? _findAnchorBlockPath(String slug) {
-    final String key = _normalizeAnchor(slug);
-    if (key.isEmpty) {
-      return null;
-    }
-    return _findAnchorPathInDocument(key)?.path;
-  }
-
-  int? _findBlockIndexForAnchor(String normalizedSlug) =>
-      _findAnchorPathInDocument(normalizedSlug)?.topBlockIndex;
+  // ---- anchors -----------------------------------------------------------
 
   ({int topBlockIndex, List<MarkdownBlockNode> path})?
-  _findAnchorPathInDocument(String normalizedSlug) {
+  _findAnchorPathInDocument(String key) {
     final List<MarkdownBlockNode> blocks = _document.blocks;
-    final bool resolveHtml = _document.options.resolveHtml;
-    final List<MarkdownBlockNode> path = <MarkdownBlockNode>[];
     for (int i = 0; i < blocks.length; i++) {
       if (!_showFrontmatter && blocks[i] is FrontmatterNode) {
         continue;
       }
-      if (_findAnchorPathInBlock(
-        blocks[i],
-        normalizedSlug,
-        path,
-        resolveHtml: resolveHtml,
-      )) {
+      final List<MarkdownBlockNode>? path = _anchorPathInBlock(blocks[i], key);
+      if (path != null) {
         return (topBlockIndex: i, path: path);
       }
     }
     return null;
   }
 
-  bool _findAnchorPathInBlockList(
-    List<MarkdownBlockNode> blocks,
-    String normalizedSlug,
-    List<MarkdownBlockNode> path, {
-    required bool resolveHtml,
-  }) {
-    for (final MarkdownBlockNode child in blocks) {
-      if (_findAnchorPathInBlock(
-        child,
-        normalizedSlug,
-        path,
-        resolveHtml: resolveHtml,
-      )) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  bool _findAnchorPathInBlock(
+  List<MarkdownBlockNode>? _anchorPathInBlock(
     MarkdownBlockNode block,
-    String normalizedSlug,
-    List<MarkdownBlockNode> path, {
-    required bool resolveHtml,
-  }) {
-    path.add(block);
-    bool matched = false;
+    String key,
+  ) {
+    List<MarkdownBlockNode>? within(List<MarkdownBlockNode> children) {
+      for (final MarkdownBlockNode child in children) {
+        final List<MarkdownBlockNode>? path = _anchorPathInBlock(child, key);
+        if (path != null) {
+          return <MarkdownBlockNode>[block, ...path];
+        }
+      }
+      return null;
+    }
+
+    final List<MarkdownBlockNode> self = <MarkdownBlockNode>[block];
     switch (block) {
       case HeadingNode():
-        if (block.slug != null &&
-            block.slug!.isNotEmpty &&
-            _normalizeAnchor(block.slug!) == normalizedSlug) {
-          matched = true;
-        } else if (block.explicitId != null &&
-            block.explicitId!.isNotEmpty &&
-            _normalizeAnchor(block.explicitId!) == normalizedSlug) {
-          matched = true;
-        } else {
-          final String fallbackSlug = slugifyHeadingText(
-            block.text,
-            style: _document.options.headingSlugStyle,
-          );
-          if (fallbackSlug.isNotEmpty &&
-              _normalizeAnchor(fallbackSlug) == normalizedSlug) {
-            matched = true;
-          } else {
-            matched = _inlinesMatchAnchor(
-              block.children,
-              normalizedSlug,
-              resolveHtml: resolveHtml,
-            );
+        for (final String slug in headingAnchorSlugs(
+          block,
+          _document.options.headingSlugStyle,
+        )) {
+          if (_anchorKey(slug) == key) {
+            return self;
           }
         }
+        return _inlinesMatchAnchor(block.children, key) ? self : null;
       case ParagraphNode():
-        matched = _inlinesMatchAnchor(
-          block.children,
-          normalizedSlug,
-          resolveHtml: resolveHtml,
-        );
+        return _inlinesMatchAnchor(block.children, key) ? self : null;
       case BlockQuoteNode():
-        matched = _findAnchorPathInBlockList(
-          block.children,
-          normalizedSlug,
-          path,
-          resolveHtml: resolveHtml,
-        );
+        return within(block.children);
       case AlertNode():
-        matched = _findAnchorPathInBlockList(
-          block.children,
-          normalizedSlug,
-          path,
-          resolveHtml: resolveHtml,
-        );
+        return within(block.children);
       case ListNode():
-        for (final ListItemNode item in block.items) {
-          if (_findAnchorPathInBlock(
-            item,
-            normalizedSlug,
-            path,
-            resolveHtml: resolveHtml,
-          )) {
-            matched = true;
-            break;
-          }
-        }
+        return within(block.items);
       case ListItemNode():
-        matched = _findAnchorPathInBlockList(
-          block.children,
-          normalizedSlug,
-          path,
-          resolveHtml: resolveHtml,
-        );
+        return within(block.children);
       case TableNode():
         for (final TableCellNode cell in block.headers) {
-          if (_inlinesMatchAnchor(
-            cell.children,
-            normalizedSlug,
-            resolveHtml: resolveHtml,
-          )) {
-            matched = true;
-            break;
+          if (_inlinesMatchAnchor(cell.children, key)) {
+            return self;
           }
         }
-        if (!matched) {
-          outer:
-          for (final List<TableCellNode> row in block.rows) {
-            for (final TableCellNode cell in row) {
-              if (_inlinesMatchAnchor(
-                cell.children,
-                normalizedSlug,
-                resolveHtml: resolveHtml,
-              )) {
-                matched = true;
-                break outer;
-              }
+        for (final List<TableCellNode> row in block.rows) {
+          for (final TableCellNode cell in row) {
+            if (_inlinesMatchAnchor(cell.children, key)) {
+              return self;
             }
           }
         }
+        return null;
       case DetailsBlockNode():
-        matched =
-            _inlinesMatchAnchor(
-              block.summaryInlines,
-              normalizedSlug,
-              resolveHtml: resolveHtml,
-            ) ||
-            _findAnchorPathInBlockList(
-              block.children,
-              normalizedSlug,
-              path,
-              resolveHtml: resolveHtml,
-            );
+        if (_inlinesMatchAnchor(block.summaryInlines, key)) {
+          return self;
+        }
+        return within(block.children);
       case AlignedBlockNode():
-        if (resolveHtml) {
+        if (_document.options.resolveHtml) {
           final String? anchorId = rawAlignedAnchorId(block);
           if (anchorId != null &&
               anchorId.isNotEmpty &&
-              _normalizeAnchor(anchorId) == normalizedSlug) {
-            matched = true;
+              _anchorKey(anchorId) == key) {
+            return self;
           }
         }
-        if (!matched) {
-          matched = _findAnchorPathInBlockList(
-            block.children,
-            normalizedSlug,
-            path,
-            resolveHtml: resolveHtml,
-          );
-        }
+        return within(block.children);
       case FigureBlockNode():
-        matched =
-            _inlinesMatchAnchor(
-              block.captionInlines,
-              normalizedSlug,
-              resolveHtml: resolveHtml,
-            ) ||
-            _findAnchorPathInBlockList(
-              block.children,
-              normalizedSlug,
-              path,
-              resolveHtml: resolveHtml,
-            );
+        if (_inlinesMatchAnchor(block.captionInlines, key)) {
+          return self;
+        }
+        return within(block.children);
       case DefinitionListNode():
-        outerDef:
         for (final DefinitionGroup g in block.groups) {
-          if (_inlinesMatchAnchor(
-            g.term,
-            normalizedSlug,
-            resolveHtml: resolveHtml,
-          )) {
-            matched = true;
-            break;
+          if (_inlinesMatchAnchor(g.term, key)) {
+            return self;
           }
           for (final List<MarkdownBlockNode> def in g.definitions) {
-            if (_findAnchorPathInBlockList(
-              def,
-              normalizedSlug,
-              path,
-              resolveHtml: resolveHtml,
-            )) {
-              matched = true;
-              break outerDef;
+            final List<MarkdownBlockNode>? path = within(def);
+            if (path != null) {
+              return path;
             }
           }
         }
+        return null;
       case FootnoteDefinitionNode():
-        matched =
-            _normalizeAnchor('fn-${block.label}') == normalizedSlug ||
-            _findAnchorPathInBlockList(
-              block.children,
-              normalizedSlug,
-              path,
-              resolveHtml: resolveHtml,
-            );
+        if (_anchorKey('fn-${block.label}') == key) {
+          return self;
+        }
+        return within(block.children);
       case FootnoteSectionNode():
-        for (final FootnoteDefinitionNode d in block.definitions) {
-          if (_findAnchorPathInBlock(
-            d,
-            normalizedSlug,
-            path,
-            resolveHtml: resolveHtml,
-          )) {
-            matched = true;
-            break;
-          }
-        }
+        return within(block.definitions);
       case HtmlBlockNode():
-        if (resolveHtml) {
-          matched = _findAnchorPathInBlockList(
-            block.resolvedBlocks,
-            normalizedSlug,
-            path,
-            resolveHtml: resolveHtml,
-          );
+        if (!_document.options.resolveHtml) {
+          return null;
         }
+        final fragment = rawPreResolvedHtmlFragment(block);
+        return fragment == null ? null : within(fragment.blocks);
       case FrontmatterNode():
       case CodeBlockNode():
       case ThematicBreakNode():
       case MathBlockNode():
-        matched = false;
+        return null;
     }
-    if (!matched) {
-      path.removeLast();
-    }
-    return matched;
   }
 
-  bool _inlinesMatchAnchor(
-    List<MarkdownInlineNode> inlines,
-    String normalizedSlug, {
-    required bool resolveHtml,
-  }) {
+  bool _inlinesMatchAnchor(List<MarkdownInlineNode> inlines, String key) {
     for (final MarkdownInlineNode node in inlines) {
       switch (node) {
         case AnchorInlineNode():
           if (rawAnchorHasExplicitId(node) &&
               node.id.isNotEmpty &&
-              _normalizeAnchor(node.id) == normalizedSlug) {
+              _anchorKey(node.id) == key) {
             return true;
           }
-          if (node.name != null &&
-              node.name!.isNotEmpty &&
-              _normalizeAnchor(node.name!) == normalizedSlug) {
+          final String? name = node.name;
+          if (name != null && name.isNotEmpty && _anchorKey(name) == key) {
             return true;
           }
-          if (_inlinesMatchAnchor(
-            node.children,
-            normalizedSlug,
-            resolveHtml: resolveHtml,
-          )) {
+          if (_inlinesMatchAnchor(node.children, key)) {
             return true;
           }
         case FootnoteRefNode():
           final String suffix = node.occurrenceIndex > 1
               ? '-${node.occurrenceIndex}'
               : '';
-          if (_normalizeAnchor('fnref-${node.label}$suffix') ==
-              normalizedSlug) {
+          if (_anchorKey('fnref-${node.label}$suffix') == key) {
             return true;
           }
         case EmphasisNode():
-          if (_inlinesMatchAnchor(
-            node.children,
-            normalizedSlug,
-            resolveHtml: resolveHtml,
-          )) {
+          if (_inlinesMatchAnchor(node.children, key)) {
             return true;
           }
         case StrongNode():
-          if (_inlinesMatchAnchor(
-            node.children,
-            normalizedSlug,
-            resolveHtml: resolveHtml,
-          )) {
+          if (_inlinesMatchAnchor(node.children, key)) {
             return true;
           }
         case StrikethroughNode():
-          if (_inlinesMatchAnchor(
-            node.children,
-            normalizedSlug,
-            resolveHtml: resolveHtml,
-          )) {
+          if (_inlinesMatchAnchor(node.children, key)) {
             return true;
           }
         case HighlightNode():
-          if (_inlinesMatchAnchor(
-            node.children,
-            normalizedSlug,
-            resolveHtml: resolveHtml,
-          )) {
+          if (_inlinesMatchAnchor(node.children, key)) {
             return true;
           }
         case SubscriptNode():
-          if (_inlinesMatchAnchor(
-            node.children,
-            normalizedSlug,
-            resolveHtml: resolveHtml,
-          )) {
+          if (_inlinesMatchAnchor(node.children, key)) {
             return true;
           }
         case SuperscriptNode():
-          if (_inlinesMatchAnchor(
-            node.children,
-            normalizedSlug,
-            resolveHtml: resolveHtml,
-          )) {
+          if (_inlinesMatchAnchor(node.children, key)) {
             return true;
           }
         case LinkNode():
-          if (resolveHtml) {
+          if (_document.options.resolveHtml) {
             final String? anchorId = rawLinkAnchorId(node);
             if (anchorId != null &&
                 anchorId.isNotEmpty &&
-                _normalizeAnchor(anchorId) == normalizedSlug) {
+                _anchorKey(anchorId) == key) {
               return true;
             }
             final String? anchorName = rawLinkAnchorName(node);
             if (anchorName != null &&
                 anchorName.isNotEmpty &&
-                _normalizeAnchor(anchorName) == normalizedSlug) {
+                _anchorKey(anchorName) == key) {
               return true;
             }
           }
-          if (_inlinesMatchAnchor(
-            node.children,
-            normalizedSlug,
-            resolveHtml: resolveHtml,
-          )) {
+          if (_inlinesMatchAnchor(node.children, key)) {
             return true;
           }
         case KbdInlineNode():
-          if (_inlinesMatchAnchor(
-            node.children,
-            normalizedSlug,
-            resolveHtml: resolveHtml,
-          )) {
+          if (_inlinesMatchAnchor(node.children, key)) {
             return true;
           }
         case AbbrInlineNode():
-          if (_inlinesMatchAnchor(
-            node.children,
-            normalizedSlug,
-            resolveHtml: resolveHtml,
-          )) {
+          if (_inlinesMatchAnchor(node.children, key)) {
             return true;
           }
         case ImageNode():
@@ -1347,38 +1535,1177 @@ final class MarkdownController extends ChangeNotifier {
     return false;
   }
 
-  /// Lower-cases [raw] and drops a leading `#`. Under
-  /// [MarkdownOptions.resolveHtml] it also drops the `user-content-` namespace
-  /// GitHub gives author-written ids; with the option off the prefix is part
-  /// of the slug.
-  String _normalizeAnchor(String raw) {
-    final String trimmed = raw.trim();
-    final String withoutHash = trimmed.startsWith('#')
-        ? trimmed.substring(1)
-        : trimmed;
-    final String lower = withoutHash.toLowerCase();
-    if (_document.options.resolveHtml &&
-        lower.length > 13 &&
-        lower.codeUnitAt(0) == 0x75 &&
-        lower.startsWith('user-content-')) {
-      return lower.substring(13);
+  /// Returns the mounted anchor context for [key] that comes first in the
+  /// element tree, restricted to the top-level block [topBlockId] and the
+  /// `<details>` disclosure [detailsBlockId] when given.
+  BuildContext? _selectEarliestAnchorContext(
+    String key, {
+    String? topBlockId,
+    String? detailsBlockId,
+  }) {
+    final List<BuildContext>? list = _anchorContexts[key];
+    if (list == null || list.isEmpty) {
+      return null;
     }
-    return lower;
+    list.removeWhere((BuildContext c) => !c.mounted);
+    if (list.isEmpty) {
+      _anchorContexts.remove(key);
+      return null;
+    }
+    BuildContext? topContext;
+    if (topBlockId != null) {
+      topContext = _activeContext(_blockContexts, topBlockId);
+      if (topContext == null) {
+        return null;
+      }
+    }
+    BuildContext? detailsContext;
+    if (detailsBlockId != null) {
+      detailsContext = _firstMountedDetailsContext(detailsBlockId);
+      if (detailsContext == null) {
+        return null;
+      }
+    }
+    BuildContext? best;
+    for (final BuildContext candidate in list) {
+      final RenderObject? ro = candidate.findRenderObject();
+      if (ro == null || !ro.attached) {
+        continue;
+      }
+      if (topContext != null && !_isDescendantOf(candidate, topContext)) {
+        continue;
+      }
+      if (detailsContext != null &&
+          !_isDescendantOf(candidate, detailsContext)) {
+        continue;
+      }
+      if (best == null ||
+          _compareElementsInTreeOrder(candidate as Element, best as Element) <
+              0) {
+        best = candidate;
+      }
+    }
+    return best;
+  }
+
+  static bool _isDescendantOf(BuildContext context, BuildContext ancestor) {
+    if (identical(context, ancestor)) {
+      return true;
+    }
+    bool found = false;
+    context.visitAncestorElements((Element element) {
+      if (identical(element, ancestor)) {
+        found = true;
+        return false;
+      }
+      return true;
+    });
+    return found;
+  }
+
+  static int _compareElementsInTreeOrder(Element a, Element b) {
+    if (identical(a, b)) {
+      return 0;
+    }
+    List<Element> chainOf(Element element) {
+      final List<Element> chain = <Element>[element];
+      element.visitAncestorElements((Element ancestor) {
+        chain.add(ancestor);
+        return true;
+      });
+      return chain.reversed.toList(growable: false);
+    }
+
+    final List<Element> chainA = chainOf(a);
+    final List<Element> chainB = chainOf(b);
+    int i = 0;
+    while (i < chainA.length &&
+        i < chainB.length &&
+        identical(chainA[i], chainB[i])) {
+      i++;
+    }
+    if (i == chainA.length) {
+      return -1;
+    }
+    if (i == chainB.length) {
+      return 1;
+    }
+    int result = 0;
+    chainA[i - 1].visitChildren((Element child) {
+      if (result != 0) {
+        return;
+      }
+      if (identical(child, chainA[i])) {
+        result = -1;
+      } else if (identical(child, chainB[i])) {
+        result = 1;
+      }
+    });
+    return result;
+  }
+
+  // ---- details state -------------------------------------------------------
+
+  bool _isNodeOpen(DetailsBlockNode node) =>
+      _detailsOpenByBlockId?[node.blockId] ?? node.initiallyOpen;
+
+  void _registerDetailsBlock(String blockId, BuildContext context) {
+    final Map<String, Object> contexts = _detailsContexts ??=
+        <String, Object>{};
+    final Object? existing = contexts[blockId];
+    if (existing == null) {
+      contexts[blockId] = context;
+    } else if (existing is List<BuildContext>) {
+      if (!existing.any((BuildContext c) => identical(c, context))) {
+        existing.add(context);
+      }
+    } else if (!identical(existing, context)) {
+      contexts[blockId] = <BuildContext>[existing as BuildContext, context];
+    }
+  }
+
+  void _unregisterDetailsBlock(String blockId, BuildContext context) {
+    final Map<String, Object>? contexts = _detailsContexts;
+    final Object? existing = contexts?[blockId];
+    if (existing == null) {
+      return;
+    }
+    if (existing is List<BuildContext>) {
+      existing.removeWhere((BuildContext c) => identical(c, context));
+      if (existing.length == 1) {
+        contexts![blockId] = existing.first;
+      } else if (existing.isEmpty) {
+        contexts!.remove(blockId);
+      }
+    } else if (identical(existing, context)) {
+      contexts!.remove(blockId);
+    }
+  }
+
+  BuildContext? _firstMountedDetailsContext(String blockId) {
+    final Object? existing = _detailsContexts?[blockId];
+    if (existing == null) {
+      return null;
+    }
+    if (existing is List<BuildContext>) {
+      for (final BuildContext c in existing) {
+        if (c.mounted) {
+          return c;
+        }
+      }
+      return null;
+    }
+    final BuildContext c = existing as BuildContext;
+    return c.mounted ? c : null;
+  }
+
+  void _markDetailsElementsDirty(String blockId) {
+    if (_detailsContexts?[blockId] == null) {
+      return;
+    }
+    final SchedulerBinding? binding = _safeSchedulerBinding();
+    if (binding != null) {
+      final SchedulerPhase phase = binding.schedulerPhase;
+      if (phase == SchedulerPhase.persistentCallbacks ||
+          phase == SchedulerPhase.midFrameMicrotasks) {
+        final Set<String> pending = _pendingDetailsDirtyIds ??= <String>{};
+        final bool wasEmpty = pending.isEmpty;
+        pending.add(blockId);
+        if (wasEmpty) {
+          binding.addPostFrameCallback((Duration _) {
+            final Set<String>? ids = _pendingDetailsDirtyIds;
+            _pendingDetailsDirtyIds = null;
+            if (ids == null || _isDisposed) {
+              return;
+            }
+            ids.forEach(_markDetailsElementsDirtyNow);
+          });
+        }
+        return;
+      }
+    }
+    _markDetailsElementsDirtyNow(blockId);
+  }
+
+  void _markDetailsElementsDirtyNow(String blockId) {
+    final Object? entry = _detailsContexts?[blockId];
+    if (entry == null) {
+      return;
+    }
+    void mark(BuildContext context) {
+      if (context.mounted) {
+        (context as Element).markNeedsBuild();
+      }
+    }
+
+    if (entry is List<BuildContext>) {
+      entry.toList(growable: false).forEach(mark);
+    } else {
+      mark(entry as BuildContext);
+    }
+  }
+
+  /// Visits every `<details>` node in [blocks] in document order with its
+  /// nesting depth until [visit] returns `true`.
+  ///
+  /// HTML blocks are searched through their pre-resolved fragment; an HTML
+  /// block without one is parsed only when its literal contains `<details`
+  /// and, for a lookup by [lookupId], when [lookupId] was derived from it.
+  bool _visitDetails(
+    List<MarkdownBlockNode> blocks,
+    int depth,
+    bool Function(DetailsBlockNode node, int depth) visit, {
+    String? lookupId,
+  }) {
+    bool inBlocks(List<MarkdownBlockNode> children, int childDepth) =>
+        _visitDetails(children, childDepth, visit, lookupId: lookupId);
+
+    for (final MarkdownBlockNode block in blocks) {
+      switch (block) {
+        case DetailsBlockNode():
+          if (visit(block, depth) || inBlocks(block.children, depth + 1)) {
+            return true;
+          }
+        case BlockQuoteNode():
+          if (inBlocks(block.children, depth)) {
+            return true;
+          }
+        case AlertNode():
+          if (inBlocks(block.children, depth)) {
+            return true;
+          }
+        case ListNode():
+          if (inBlocks(block.items, depth)) {
+            return true;
+          }
+        case ListItemNode():
+          if (inBlocks(block.children, depth)) {
+            return true;
+          }
+        case AlignedBlockNode():
+          if (inBlocks(block.children, depth)) {
+            return true;
+          }
+        case FigureBlockNode():
+          if (inBlocks(block.children, depth)) {
+            return true;
+          }
+        case DefinitionListNode():
+          for (final DefinitionGroup g in block.groups) {
+            for (final List<MarkdownBlockNode> def in g.definitions) {
+              if (inBlocks(def, depth)) {
+                return true;
+              }
+            }
+          }
+        case FootnoteSectionNode():
+          if (inBlocks(block.definitions, depth)) {
+            return true;
+          }
+        case FootnoteDefinitionNode():
+          if (inBlocks(block.children, depth)) {
+            return true;
+          }
+        case HtmlBlockNode():
+          final fragment = rawPreResolvedHtmlFragment(block);
+          final List<MarkdownBlockNode>? inner;
+          if (fragment != null) {
+            inner = fragment.blocks;
+          } else if (_containsAsciiIgnoreCase(block.literal, '<details') &&
+              (lookupId == null || lookupId.startsWith('${block.blockId}-'))) {
+            inner = block.resolvedBlocks;
+          } else {
+            inner = null;
+          }
+          if (inner != null && inBlocks(inner, depth)) {
+            return true;
+          }
+        case HeadingNode():
+        case ParagraphNode():
+        case TableNode():
+        case FrontmatterNode():
+        case CodeBlockNode():
+        case ThematicBreakNode():
+        case MathBlockNode():
+          break;
+      }
+    }
+    return false;
+  }
+
+  bool? _findDetailsInitiallyOpen(
+    List<MarkdownBlockNode> blocks,
+    String blockId,
+  ) {
+    bool? result;
+    _visitDetails(blocks, 0, (DetailsBlockNode node, int depth) {
+      if (node.blockId == blockId) {
+        result = node.initiallyOpen;
+        return true;
+      }
+      return false;
+    }, lookupId: blockId);
+    return result;
+  }
+
+  static bool _containsAsciiIgnoreCase(String text, String needle) {
+    final int n = needle.length;
+    outer:
+    for (int i = 0; i + n <= text.length; i++) {
+      for (int j = 0; j < n; j++) {
+        int c = text.codeUnitAt(i + j);
+        if (c >= 0x41 && c <= 0x5a) {
+          c += 0x20;
+        }
+        if (c != needle.codeUnitAt(j)) {
+          continue outer;
+        }
+      }
+      return true;
+    }
+    return false;
+  }
+
+  List<_DetailsEntry> _collectDetails(MarkdownDocument document) {
+    final List<_DetailsEntry> entries = <_DetailsEntry>[];
+    _visitDetails(document.blocks, 0, (DetailsBlockNode node, int depth) {
+      entries.add(_DetailsEntry(node, depth));
+      return false;
+    });
+    return entries;
+  }
+
+  /// Carries the open state of every disclosure that survives from
+  /// [previous] to [next] over to its new block id and drops the rest.
+  ///
+  /// Block ids are reissued when a streamed block settles and when an
+  /// incremental parse edits a block, so disclosures are paired by id and
+  /// content, then by content, then by id, then by depth and summary.
+  void _reconcileDetailsState(
+    MarkdownDocument previous,
+    MarkdownDocument next,
+    Map<String, bool> openMap,
+  ) {
+    if (previous.blocks.isEmpty && next.blocks.isEmpty) {
+      return;
+    }
+    final List<_DetailsEntry> prev = _collectDetails(previous);
+    final List<_DetailsEntry> nxt = _collectDetails(next);
+    final List<int> matchPrevForNext = List<int>.filled(nxt.length, -1);
+    final List<bool> prevUsed = List<bool>.filled(prev.length, false);
+
+    void pair(bool Function(_DetailsEntry p, _DetailsEntry n) test) {
+      for (int n = 0; n < nxt.length; n++) {
+        if (matchPrevForNext[n] >= 0) {
+          continue;
+        }
+        for (int p = 0; p < prev.length; p++) {
+          if (!prevUsed[p] && test(prev[p], nxt[n])) {
+            prevUsed[p] = true;
+            matchPrevForNext[n] = p;
+            break;
+          }
+        }
+      }
+    }
+
+    pair(
+      (_DetailsEntry p, _DetailsEntry n) =>
+          p.node.blockId == n.node.blockId &&
+          blockContentEquals(p.node, n.node),
+    );
+    pair(
+      (_DetailsEntry p, _DetailsEntry n) => blockContentEquals(p.node, n.node),
+    );
+    pair(
+      (_DetailsEntry p, _DetailsEntry n) => p.node.blockId == n.node.blockId,
+    );
+    int lastPaired = -1;
+    for (int n = 0; n < nxt.length; n++) {
+      if (matchPrevForNext[n] >= 0) {
+        lastPaired = math.max(lastPaired, matchPrevForNext[n]);
+        continue;
+      }
+      for (int p = lastPaired + 1; p < prev.length; p++) {
+        if (!prevUsed[p] &&
+            prev[p].depth == nxt[n].depth &&
+            prev[p].node.summary == nxt[n].node.summary) {
+          prevUsed[p] = true;
+          matchPrevForNext[n] = p;
+          lastPaired = p;
+          break;
+        }
+      }
+    }
+    final List<int> unmatchedNext = <int>[
+      for (int n = 0; n < nxt.length; n++)
+        if (matchPrevForNext[n] < 0) n,
+    ];
+    final List<int> unmatchedPrev = <int>[
+      for (int p = 0; p < prev.length; p++)
+        if (!prevUsed[p]) p,
+    ];
+    if (unmatchedNext.length == 1 && unmatchedPrev.length == 1) {
+      final _DetailsEntry p = prev[unmatchedPrev.single];
+      final _DetailsEntry n = nxt[unmatchedNext.single];
+      final bool sharesChild =
+          p.depth == n.depth &&
+          p.node.children.any(
+            (MarkdownBlockNode a) => n.node.children.any(
+              (MarkdownBlockNode b) => blockContentEquals(a, b),
+            ),
+          );
+      if (sharesChild) {
+        matchPrevForNext[unmatchedNext.single] = unmatchedPrev.single;
+      }
+    }
+
+    final Map<String, bool> nextMap = <String, bool>{};
+    for (int n = 0; n < nxt.length; n++) {
+      final int p = matchPrevForNext[n];
+      if (p < 0) {
+        continue;
+      }
+      final bool? value = openMap[prev[p].node.blockId];
+      if (value != null) {
+        nextMap[nxt[n].node.blockId] = value;
+      }
+    }
+    if (previous.blocks.isEmpty || _isStreamingActive) {
+      final Set<String> prevIds = <String>{
+        for (final _DetailsEntry e in prev) e.node.blockId,
+      };
+      for (final MapEntry<String, bool> entry in openMap.entries) {
+        if (!prevIds.contains(entry.key)) {
+          nextMap.putIfAbsent(entry.key, () => entry.value);
+        }
+      }
+    }
+    _detailsOpenByBlockId = nextMap.isEmpty ? null : nextMap;
+  }
+
+  // ---- initial place -------------------------------------------------------
+
+  bool _hasPlaceTargetArrived(MarkdownReadingPlace place) {
+    final String? id = place.blockId;
+    return id != null
+        ? _indexForBlockId(id) != null
+        : place.blockIndex < _document.blocks.length;
+  }
+
+  /// The reading place to report while [pending] waits: the place itself
+  /// while a streamed document has not yet produced its target block.
+  MarkdownReadingPlace _pendingPlaceForReading(MarkdownReadingPlace pending) =>
+      _isStreamingActive && !_hasPlaceTargetArrived(pending)
+      ? pending
+      : _resolvePlaceAgainstBlocks(_document.blocks, pending);
+
+  void _setPendingInitialPlace(MarkdownReadingPlace place) {
+    if (_isDisposed) {
+      return;
+    }
+    _pendingInitialPlace = place;
+    _setReadingPlace(_pendingPlaceForReading(place));
+    _initialPlaceAttempts = 0;
+    _maybeScheduleInitialPlaceJump();
+  }
+
+  void _setStreamingActive(bool active) {
+    if (_isStreamingActive == active) {
+      return;
+    }
+    _isStreamingActive = active;
+    if (!active && _pendingInitialPlace != null) {
+      _initialPlaceAttempts = 0;
+      _maybeScheduleInitialPlaceJump();
+    }
+  }
+
+  void _maybeScheduleInitialPlaceJump() {
+    if (_isDisposed ||
+        _pendingInitialPlace == null ||
+        _initialPlaceCallbackScheduled) {
+      return;
+    }
+    final SchedulerBinding? binding = _safeSchedulerBinding();
+    if (binding == null) {
+      return;
+    }
+    _initialPlaceCallbackScheduled = true;
+    binding.addPostFrameCallback((Duration _) {
+      _initialPlaceCallbackScheduled = false;
+      _tryExecutePendingInitialPlace();
+    });
+    binding.ensureVisualUpdate();
+  }
+
+  void _tryExecutePendingInitialPlace() {
+    final MarkdownReadingPlace? place = _pendingInitialPlace;
+    if (_isDisposed || place == null) {
+      return;
+    }
+    void retry() {
+      if (_initialPlaceAttempts++ < 4) {
+        _maybeScheduleInitialPlaceJump();
+      }
+    }
+
+    if (_visibleDocIndices().isEmpty) {
+      retry();
+      return;
+    }
+    if (_isStreamingActive && !_hasPlaceTargetArrived(place)) {
+      return;
+    }
+    final ScrollPosition? pos = _resolveActiveScrollPosition();
+    final bool scrollReady =
+        pos != null && pos.hasContentDimensions && pos.hasViewportDimension;
+    final bool nonScrolling = pos == null && _blockContexts.isNotEmpty;
+    if (!scrollReady && !nonScrolling) {
+      retry();
+      return;
+    }
+    _pendingInitialPlace = null;
+    unawaited(
+      jumpToPlace(place).whenComplete(() {
+        final VoidCallback? settled = _initialPlaceSettled;
+        if (!_isDisposed && settled != null) {
+          settled();
+        }
+      }),
+    );
+  }
+
+  // ---- scroll position and regions ------------------------------------------
+
+  ScrollPosition? _resolveActiveScrollPosition() {
+    final ScrollController? sc = _scrollController;
+    if (sc != null && sc.hasClients) {
+      return sc.position;
+    }
+    for (final List<BuildContext> contexts in _blockContexts.values) {
+      for (final BuildContext context in contexts) {
+        if (!context.mounted) {
+          continue;
+        }
+        final ScrollPosition? position = Scrollable.maybeOf(context)?.position;
+        if (position != null) {
+          return position;
+        }
+      }
+    }
+    final List<BlockVisibilitySource>? sources = _hostSources;
+    if (sources != null) {
+      for (final BlockVisibilitySource source in sources) {
+        final BuildContext? context = source.hostContext;
+        if (context != null && context.mounted) {
+          final ScrollPosition? position = Scrollable.maybeOf(context)
+              ?.position;
+          if (position != null) {
+            return position;
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  /// Scroll-offset extent covered by the attached sliver hosts that scroll in
+  /// [position], or `null` when no host is attached.
+  ({double low, double high})? _hostScrollRegion(ScrollPosition position) {
+    final List<BlockVisibilitySource>? sources = _hostSources;
+    if (sources == null || sources.isEmpty) {
+      return null;
+    }
+    double? low;
+    double? high;
+    for (final BlockVisibilitySource source in sources) {
+      final BuildContext? context = source.hostContext;
+      if (context == null || !context.mounted) {
+        continue;
+      }
+      if (!identical(Scrollable.maybeOf(context)?.position, position)) {
+        continue;
+      }
+      final RenderObject? ro = context.findRenderObject();
+      if (ro is! RenderSliver || !ro.attached) {
+        continue;
+      }
+      final SliverGeometry? geometry = ro.geometry;
+      if (geometry == null) {
+        continue;
+      }
+      final double start = ro.constraints.precedingScrollExtent;
+      final double end = start + geometry.scrollExtent;
+      low = low == null ? start : math.min(low, start);
+      high = high == null ? end : math.max(high, end);
+    }
+    if (low == null || high == null) {
+      return null;
+    }
+    final double clampedLow = low.clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
+    final double clampedHigh = high.clamp(clampedLow, position.maxScrollExtent);
+    return (low: clampedLow, high: clampedHigh);
+  }
+
+  void _attachHostSource(BlockVisibilitySource source) {
+    if (_isDisposed) {
+      return;
+    }
+    final List<BlockVisibilitySource> sources = _hostSources ??=
+        <BlockVisibilitySource>[];
+    if (sources.any((BlockVisibilitySource s) => identical(s, source))) {
+      return;
+    }
+    sources.add(source);
+    if (_visibleBlocksListenable != null) {
+      source.setLayoutSettledCallback(_scheduleVisibleRecompute);
+      _scheduleVisibleRecompute();
+    }
+    if (_pendingInitialPlace != null) {
+      _initialPlaceAttempts = 0;
+      _maybeScheduleInitialPlaceJump();
+    }
+  }
+
+  void _detachHostSource(BlockVisibilitySource source) {
+    final List<BlockVisibilitySource>? sources = _hostSources;
+    if (sources == null) {
+      return;
+    }
+    sources.removeWhere((BlockVisibilitySource s) => identical(s, source));
+    source.setLayoutSettledCallback(null);
+    if (sources.isEmpty) {
+      _hostSources = null;
+    }
+  }
+
+  // ---- visible blocks --------------------------------------------------------
+
+  MarkdownBlockRange _computeVisibleRange() {
+    if (_isDisposed || _blockContexts.isEmpty || _document.blocks.isEmpty) {
+      return MarkdownBlockRange.empty;
+    }
+    int first = -1;
+    int last = -1;
+    for (final String blockId in List<String>.of(_blockContexts.keys)) {
+      final int? docIndex = _indexForBlockId(blockId);
+      if (docIndex == null) {
+        continue;
+      }
+      final BuildContext? context = _activeContext(_blockContexts, blockId);
+      if (context == null) {
+        continue;
+      }
+      final RenderObject? ro = context.findRenderObject();
+      if (ro is! RenderBox || !ro.attached || !ro.hasSize) {
+        continue;
+      }
+      bool visible = true;
+      final ScrollPosition? position = Scrollable.maybeOf(context)?.position;
+      if (position != null &&
+          position.hasContentDimensions &&
+          position.hasViewportDimension) {
+        final RenderAbstractViewport? viewport = RenderAbstractViewport.maybeOf(
+          ro,
+        );
+        if (viewport != null) {
+          if (!_isActiveInViewport(ro, viewport)) {
+            continue;
+          }
+          final double top = viewport.getOffsetToReveal(ro, 0.0).offset;
+          final double bottom = top + ro.size.height;
+          final double viewStart = position.pixels;
+          final double viewEnd = viewStart + position.viewportDimension;
+          visible = ro.size.height > 0.0
+              ? bottom > viewStart + precisionErrorTolerance &&
+                    top < viewEnd - precisionErrorTolerance
+              : top >= viewStart && top <= viewEnd;
+        }
+      }
+      if (!visible) {
+        continue;
+      }
+      if (first < 0 || docIndex < first) {
+        first = docIndex;
+      }
+      if (docIndex > last) {
+        last = docIndex;
+      }
+    }
+    if (first < 0) {
+      return MarkdownBlockRange.empty;
+    }
+    return MarkdownBlockRange(startBlockIndex: first, endBlockIndex: last + 1);
+  }
+
+  void _scheduleVisibleRecompute() {
+    if (_isDisposed || _visibleRecomputeScheduled) {
+      return;
+    }
+    final SchedulerBinding? binding = _safeSchedulerBinding();
+    if (binding == null) {
+      return;
+    }
+    _visibleRecomputeScheduled = true;
+    binding.addPostFrameCallback((Duration _) {
+      _visibleRecomputeScheduled = false;
+      final _VisibleBlocksListenable? listenable = _visibleBlocksListenable;
+      if (_isDisposed || listenable == null) {
+        return;
+      }
+      _syncTrackedPositions();
+      listenable.update(_computeVisibleRange());
+    });
+  }
+
+  void _syncTrackedPositions() {
+    final Set<ScrollPosition> next = <ScrollPosition>{};
+    for (final List<BuildContext> contexts in _blockContexts.values) {
+      for (final BuildContext context in contexts) {
+        if (!context.mounted) {
+          continue;
+        }
+        final ScrollPosition? position = Scrollable.maybeOf(context)?.position;
+        if (position != null) {
+          next.add(position);
+        }
+      }
+    }
+    final Set<ScrollPosition>? current = _trackedPositions;
+    if (current != null) {
+      for (final ScrollPosition position in current) {
+        if (!next.contains(position)) {
+          position.removeListener(_scheduleVisibleRecompute);
+        }
+      }
+    }
+    for (final ScrollPosition position in next) {
+      if (current == null || !current.contains(position)) {
+        position.addListener(_scheduleVisibleRecompute);
+      }
+    }
+    _trackedPositions = next.isEmpty ? null : next;
   }
 
   @override
   void dispose() {
     _isDisposed = true;
+    _navigationEpoch++;
+    _pendingInitialPlace = null;
     _scrollController?.removeListener(_handleScrollChange);
     _scrollController = null;
     _scrollOwner = null;
     _anchorContexts.clear();
+    _anchorSlugsByContext.clear();
     _blockContexts.clear();
     _blockIdToIndexCache = null;
     _visibleDocIndicesCache = null;
     _docIndexToVisibleIndexCache = null;
+    _detailsContexts = null;
+    _detailsOpenByBlockId = null;
+    _pendingDetailsDirtyIds = null;
+    final Set<ScrollPosition>? tracked = _trackedPositions;
+    if (tracked != null) {
+      for (final ScrollPosition position in tracked) {
+        position.removeListener(_scheduleVisibleRecompute);
+      }
+      _trackedPositions = null;
+    }
+    final List<BlockVisibilitySource>? sources = _hostSources;
+    if (sources != null) {
+      for (final BlockVisibilitySource source in sources) {
+        source.setLayoutSettledCallback(null);
+      }
+      _hostSources = null;
+    }
+    _visibleBlocksListenable?.dispose();
+    _visibleBlocksListenable = null;
     _readingPlaceNotifier.dispose();
     super.dispose();
+  }
+}
+
+/// Registered by a sliver host so the controller can bound scroll estimates
+/// to the host's extent and track layout changes for [MarkdownController.visibleBlocks].
+abstract interface class BlockVisibilitySource {
+  /// Context of the host's sliver, or `null` when it is not mounted.
+  BuildContext? get hostContext;
+
+  /// Sets the callback run after the host's sliver finishes a layout, or
+  /// removes it when [callback] is `null`.
+  void setLayoutSettledCallback(VoidCallback? callback);
+}
+
+/// Registers [context] as a mounted disclosure for [blockId] on [controller].
+void registerControllerDetailsBlock(
+  MarkdownController controller,
+  String blockId,
+  BuildContext context,
+) => controller._registerDetailsBlock(blockId, context);
+
+/// Removes the registration made by [registerControllerDetailsBlock].
+void unregisterControllerDetailsBlock(
+  MarkdownController controller,
+  String blockId,
+  BuildContext context,
+) => controller._unregisterDetailsBlock(blockId, context);
+
+/// Whether [node] is open according to [controller]'s state, falling back to
+/// [DetailsBlockNode.initiallyOpen].
+bool resolveControllerDetailsNodeOpen(
+  MarkdownController controller,
+  DetailsBlockNode node,
+) => controller._isNodeOpen(node);
+
+/// Attaches the sliver host [source] to [controller].
+void attachControllerHostSource(
+  MarkdownController controller,
+  BlockVisibilitySource source,
+) => controller._attachHostSource(source);
+
+/// Detaches the sliver host [source] from [controller].
+void detachControllerHostSource(
+  MarkdownController controller,
+  BlockVisibilitySource source,
+) => controller._detachHostSource(source);
+
+/// Sets the reading place [controller] restores once its view has laid out.
+void setControllerPendingInitialPlace(
+  MarkdownController controller,
+  MarkdownReadingPlace place,
+) => controller._setPendingInitialPlace(place);
+
+/// Sets the callback run once [controller] has restored its initial place.
+void setControllerInitialPlaceSettledCallback(
+  MarkdownController controller,
+  VoidCallback? callback,
+) => controller._initialPlaceSettled = callback;
+
+/// Whether [controller] still waits to restore an initial place.
+bool controllerHasPendingInitialPlace(MarkdownController controller) =>
+    controller._pendingInitialPlace != null;
+
+/// Tells [controller] whether its document is still being streamed.
+void setControllerStreamingActive(MarkdownController controller, bool active) =>
+    controller._setStreamingActive(active);
+
+/// Strips a leading `#` from [raw] and, under [resolveHtml]
+/// ([MarkdownOptions.resolveHtml]), the lowercase `user-content-` namespace
+/// GitHub gives author-written ids; with the option off the prefix is part of
+/// the slug.
+///
+/// The remaining text keeps its case: anchors differing only in case are
+/// different anchors.
+String normalizeMarkdownAnchorKey(String raw, {required bool resolveHtml}) {
+  final String trimmed = raw.trim();
+  if (trimmed.isEmpty) {
+    return '';
+  }
+  final String withoutHash = trimmed.codeUnitAt(0) == 0x23
+      ? trimmed.substring(1)
+      : trimmed;
+  if (resolveHtml &&
+      withoutHash.length > 13 &&
+      withoutHash.startsWith('user-content-')) {
+    return withoutHash.substring(13);
+  }
+  return withoutHash;
+}
+
+/// Anchor slugs a heading answers to: its resolved slug, its explicit id, and
+/// the slug of its text only when no resolved slug exists.
+List<String> headingAnchorSlugs(HeadingNode node, MarkdownSlugStyle style) {
+  final String? resolved = node.slug;
+  final String? explicit = node.explicitId;
+  final String? fallback = resolved == null
+      ? slugifyHeadingText(node.text, style: style)
+      : null;
+  return <String>[
+    if (resolved != null && resolved.isNotEmpty) resolved,
+    if (explicit != null && explicit.isNotEmpty && explicit != resolved)
+      explicit,
+    if (fallback != null && fallback.isNotEmpty && fallback != explicit)
+      fallback,
+  ];
+}
+
+/// Margin keeping a footnote definition's fraction inside its own bin of a
+/// footnote section's fraction.
+const double _footnoteFractionMargin = 1e-6;
+
+/// Tolerance added before flooring a footnote section's fraction to a bin.
+const double _footnoteBinTolerance = 1e-9;
+
+MarkdownReadingPlace _resolvePlaceAgainstBlocks(
+  List<MarkdownBlockNode> blocks,
+  MarkdownReadingPlace? place,
+) {
+  if (place == null) {
+    return MarkdownReadingPlace.start;
+  }
+  if (blocks.isEmpty) {
+    return place;
+  }
+  int index = place.blockIndex.clamp(0, blocks.length - 1);
+  final String? id = place.blockId;
+  if (id != null) {
+    for (int i = 0; i < blocks.length; i++) {
+      if (blocks[i].blockId == id) {
+        index = i;
+        break;
+      }
+    }
+  }
+  final double fraction = place.offsetFraction.isNaN
+      ? 0.0
+      : place.offsetFraction.clamp(0.0, 1.0);
+  return MarkdownReadingPlace(
+    blockIndex: index,
+    blockId: blocks[index].blockId,
+    offsetFraction: fraction,
+  );
+}
+
+/// Fraction of a multi-line [span] at which [line] sits, keeping the last
+/// line strictly inside the span so it stays in view.
+double _lineFractionInSpan(int line, SourceSpan span) {
+  if (span.startLine <= 0 || span.endLine <= span.startLine) {
+    return 0.0;
+  }
+  if (line <= span.startLine) {
+    return 0.0;
+  }
+  final int spanLines = span.endLine - span.startLine;
+  if (line >= span.endLine) {
+    return 1.0 - 0.25 / spanLines;
+  }
+  return (line - span.startLine) / spanLines;
+}
+
+/// Line holding the closing `</summary>` of [node], or the line `<details>`
+/// opens on when the source does not show one.
+int _summaryEndLine(MarkdownDocument document, DetailsBlockNode node) {
+  final SourceSpan span = node.span;
+  if (span.startLine <= 0) {
+    return span.startLine;
+  }
+  final String source = document.source;
+  final int start = document
+      .sourceOffsetOf(span.startOffset)
+      .clamp(0, source.length);
+  final int end = document
+      .sourceOffsetOf(span.endOffset)
+      .clamp(start, source.length);
+  final String closing = '</summary';
+  int close = -1;
+  for (int i = start; i + closing.length <= end && close < 0; i++) {
+    bool matches = true;
+    for (int j = 0; j < closing.length && matches; j++) {
+      int c = source.codeUnitAt(i + j);
+      if (c >= 0x41 && c <= 0x5a) {
+        c += 0x20;
+      }
+      matches = c == closing.codeUnitAt(j);
+    }
+    if (matches) {
+      close = i;
+    }
+  }
+  if (close < 0) {
+    return span.startLine;
+  }
+  int line = span.startLine;
+  for (int i = start; i < close; i++) {
+    final int c = source.codeUnitAt(i);
+    if (c == 0x0A ||
+        (c == 0x0D &&
+            (i + 1 >= source.length || source.codeUnitAt(i + 1) != 0x0A))) {
+      line++;
+    }
+  }
+  return line;
+}
+
+final class _DetailsEntry {
+  _DetailsEntry(this.node, this.depth);
+
+  final DetailsBlockNode node;
+  final int depth;
+}
+
+/// Value listenable whose value is readable at any time while notifications
+/// fire only when the range changes.
+final class _VisibleBlocksListenable extends ChangeNotifier
+    implements ValueListenable<MarkdownBlockRange> {
+  _VisibleBlocksListenable(this._value);
+
+  MarkdownBlockRange _value;
+
+  @override
+  MarkdownBlockRange get value => _value;
+
+  void update(MarkdownBlockRange next) {
+    if (_value == next) {
+      return;
+    }
+    _value = next;
+    notifyListeners();
+  }
+
+  /// Keeps [value] inside a document of [blockCount] blocks without notifying.
+  void clampTo(int blockCount) {
+    if (_value.endBlockIndex <= blockCount) {
+      return;
+    }
+    _value = _value.startBlockIndex >= blockCount
+        ? MarkdownBlockRange.empty
+        : MarkdownBlockRange(
+            startBlockIndex: _value.startBlockIndex,
+            endBlockIndex: blockCount,
+          );
+  }
+}
+
+/// Bracketing search over mounted block extents that steps a scroll position
+/// toward an unmounted block.
+final class _BlockSearch {
+  _BlockSearch({
+    required this.visibleCount,
+    required this.targetVisibleIdx,
+    required this.position,
+    required ({double low, double high})? Function() regionOf,
+    // ignore: prefer_initializing_formals
+  }) : _regionOf = regionOf,
+       highIdx = visibleCount - 1,
+       lowOffset = position.minScrollExtent,
+       highOffset = position.maxScrollExtent;
+
+  final int visibleCount;
+  final int targetVisibleIdx;
+  final ScrollPosition position;
+  final ({double low, double high})? Function() _regionOf;
+  int lowIdx = 0;
+  int highIdx;
+  double lowOffset;
+  double highOffset;
+
+  double initialOffset(double fraction) {
+    final ({double low, double high})? region = _regionOf();
+    if (region != null) {
+      lowOffset = region.low;
+      highOffset = region.high;
+    }
+    final double ratio = visibleCount <= 1
+        ? fraction
+        : ((targetVisibleIdx + fraction) / visibleCount).clamp(0.0, 1.0);
+    return (lowOffset + (highOffset - lowOffset) * ratio).clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
+  }
+
+  /// Next offset to try, or `null` when no further progress is possible.
+  double? step(List<_MountedBlockMetrics> mounted, double fraction) {
+    final double minExt = position.minScrollExtent;
+    final double maxExt = position.maxScrollExtent;
+    final ({double low, double high})? region = _regionOf();
+    if (mounted.isEmpty) {
+      if (region == null) {
+        return null;
+      }
+      final double ratio = visibleCount <= 1
+          ? fraction
+          : ((targetVisibleIdx + fraction) / visibleCount).clamp(0.0, 1.0);
+      final double candidate = (region.low + (region.high - region.low) * ratio)
+          .clamp(minExt, maxExt);
+      return (candidate - position.pixels).abs() < 0.5 ? null : candidate;
+    }
+    final double lowBound = region?.low ?? minExt;
+    final double highBound = region?.high ?? maxExt;
+
+    _MountedBlockMetrics minMounted = mounted.first;
+    _MountedBlockMetrics maxMounted = mounted.first;
+    for (int i = 1; i < mounted.length; i++) {
+      final _MountedBlockMetrics item = mounted[i];
+      if (item.visibleIndex < minMounted.visibleIndex) {
+        minMounted = item;
+      }
+      if (item.visibleIndex > maxMounted.visibleIndex) {
+        maxMounted = item;
+      }
+    }
+
+    if (highIdx == visibleCount - 1) {
+      highOffset = highBound;
+    }
+
+    double nextOffset;
+    if (maxMounted.visibleIndex < targetVisibleIdx) {
+      if (maxMounted.visibleIndex >= lowIdx) {
+        lowIdx = maxMounted.visibleIndex;
+        lowOffset = maxMounted.topOffset + maxMounted.height;
+      }
+      if (highIdx <= lowIdx || highOffset < lowOffset) {
+        highIdx = visibleCount - 1;
+        highOffset = highBound;
+      }
+      final double frac =
+          (targetVisibleIdx - lowIdx) / math.max(1, highIdx - lowIdx);
+      double candidate =
+          lowOffset + frac * math.max(0.0, highOffset - lowOffset);
+      final double minStep = math.max(position.viewportDimension * 0.5, 48.0);
+      if (candidate <= position.pixels + 1.0 && highIdx < visibleCount - 1) {
+        // Recover from stale upper brackets if earlier async widgets resized.
+        highIdx = visibleCount - 1;
+        highOffset = highBound;
+        final double resetFrac =
+            (targetVisibleIdx - lowIdx) / math.max(1, highIdx - lowIdx);
+        candidate =
+            lowOffset + resetFrac * math.max(0.0, highOffset - lowOffset);
+      }
+      if (candidate <= position.pixels + 1.0) {
+        candidate = math.min(maxExt, position.pixels + minStep);
+      }
+      nextOffset = candidate.clamp(minExt, maxExt);
+    } else if (minMounted.visibleIndex > targetVisibleIdx) {
+      if (minMounted.visibleIndex <= highIdx) {
+        highIdx = minMounted.visibleIndex;
+        highOffset = minMounted.topOffset;
+      }
+      if (highIdx <= lowIdx || lowOffset > highOffset) {
+        lowIdx = 0;
+        lowOffset = lowBound;
+      }
+      final double frac =
+          (targetVisibleIdx - lowIdx) / math.max(1, highIdx - lowIdx);
+      double candidate =
+          lowOffset + frac * math.max(0.0, highOffset - lowOffset);
+      final double minStep = math.max(position.viewportDimension * 0.5, 48.0);
+      if (candidate >= position.pixels - 1.0 && lowIdx > 0) {
+        // Recover from stale lower brackets if earlier async widgets resized.
+        lowIdx = 0;
+        lowOffset = lowBound;
+        final double resetFrac =
+            (targetVisibleIdx - lowIdx) / math.max(1, highIdx - lowIdx);
+        candidate =
+            lowOffset + resetFrac * math.max(0.0, highOffset - lowOffset);
+      }
+      if (candidate >= position.pixels - 1.0) {
+        candidate = math.max(minExt, position.pixels - minStep);
+      }
+      nextOffset = candidate.clamp(minExt, maxExt);
+    } else {
+      return null;
+    }
+
+    if ((nextOffset - position.pixels).abs() < 0.5) {
+      return null;
+    }
+    return nextOffset;
   }
 }
 
@@ -1393,7 +2720,13 @@ final class MarkdownController extends ChangeNotifier {
 List<MarkdownBlockNode>? findAnchorBlockPath(
   MarkdownController controller,
   String slug,
-) => controller._findAnchorBlockPath(slug);
+) {
+  final String key = controller._anchorKey(slug);
+  if (key.isEmpty) {
+    return null;
+  }
+  return controller._findAnchorPathInDocument(key)?.path;
+}
 
 final class _MountedBlockMetrics {
   const _MountedBlockMetrics({

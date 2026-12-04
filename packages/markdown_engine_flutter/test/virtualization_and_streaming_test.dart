@@ -215,13 +215,14 @@ void main() {
         expect(find.text('Section 350'), findsOneWidget);
         expect(controller.readingPlace.blockIndex, greaterThanOrEqualTo(340));
 
-        final bool jumpedLine = await controller.scrollToLine(
+        final Future<bool> jumpedLine = controller.scrollToLine(
           1,
           duration: Duration.zero,
         );
-        await tester.pump();
-        expect(jumpedLine, isTrue);
+        await tester.pumpAndSettle();
+        expect(await jumpedLine, isTrue);
         expect(controller.readingPlace.blockIndex, 0);
+        expect(find.text('Section 0'), findsOneWidget);
       },
     );
 

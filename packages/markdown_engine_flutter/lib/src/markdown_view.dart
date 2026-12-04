@@ -32,6 +32,7 @@ final class MarkdownView extends StatefulWidget {
     this.options,
     this.engine = const MarkdownEngine(),
     this.controller,
+    this.initialPlace,
     this.theme,
     this.delegates = const MarkdownBuilderDelegates(),
     this.renderOptions = const MarkdownRenderOptions(),
@@ -58,6 +59,7 @@ final class MarkdownView extends StatefulWidget {
     super.key,
     required MarkdownDocument document,
     this.controller,
+    this.initialPlace,
     this.theme,
     this.delegates = const MarkdownBuilderDelegates(),
     this.renderOptions = const MarkdownRenderOptions(),
@@ -87,6 +89,7 @@ final class MarkdownView extends StatefulWidget {
     super.key,
     required StreamingMarkdownController controller,
     MarkdownController? markdownController,
+    this.initialPlace,
     Listenable? listenable,
     Duration? pollInterval,
     this.theme,
@@ -139,6 +142,14 @@ final class MarkdownView extends StatefulWidget {
   /// Optional [MarkdownController] exposing parsed outline, parse counts,
   /// reading position, and anchor navigation.
   final MarkdownController? controller;
+
+  /// Reading position restored once, when the first content has been laid out
+  /// and the target block is available, instead of starting at the top.
+  ///
+  /// A place given here replaces one set on [controller]. Later changes of this
+  /// value do not move the view; use [MarkdownController.jumpToPlace]. A
+  /// streamed view waits for the target block to arrive.
+  final MarkdownReadingPlace? initialPlace;
 
   /// Optional [MarkdownThemeData] overriding the ambient [MarkdownTheme].
   final MarkdownThemeData? theme;
@@ -250,8 +261,15 @@ final class _MarkdownViewPayload {
   int get hashCode => revision.hashCode;
 }
 
-final class _MarkdownViewState extends State<MarkdownView> {
+final class _MarkdownViewState extends State<MarkdownView>
+    implements BlockVisibilityLookupHost {
   late MarkdownDocument _document;
+
+  /// Controller that records mounted blocks for a view without a
+  /// [MarkdownView.controller], created for an [MarkdownView.initialPlace] or
+  /// for a reader of [MarkdownBlockVisibility].
+  MarkdownController? _blockRegistry;
+  bool _registryWanted = false;
   ScrollController? _ownedScrollController;
   MarkdownStreamEndFollower? _streamEndFollower;
   bool _remoteImagesApprovedLocally = false;
@@ -393,7 +411,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
     List<MarkdownBlockNode> blocks, {
     required bool resetCanvasCache,
   }) {
-    if (widget.controller != null || !_canUseStreamingCanvasDelegates) {
+    if (_activeController != null || !_canUseStreamingCanvasDelegates) {
       _settledCanvasCheckedCount = 0;
       _settledCanvasSupported = true;
       return false;
@@ -570,7 +588,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
           widget.showFrontmatter,
         )) {
       final bool tailCanvasOk =
-          widget.controller == null &&
+          _activeController == null &&
           _isTailCanvasSupported(
             blocks,
             settledCount,
@@ -658,7 +676,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
     _lastPayloadTheme = widget.theme;
     _lastPayloadDelegates = widget.delegates;
     _lastPayloadRenderOptions = widget.renderOptions;
-    _lastPayloadController = widget.controller;
+    _lastPayloadController = _activeController;
     _lastPayloadShowFrontmatter = widget.showFrontmatter;
     _lastPayloadRemoteImagesApproved = approved;
     _lastPayloadPadding = widget.padding;
@@ -692,7 +710,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
         !widget.scrollable ||
         _hadNonScrollingFallback ||
         _lastPayloadDelegates != widget.delegates ||
-        !identical(_lastPayloadController, widget.controller) ||
+        !identical(_lastPayloadController, _activeController) ||
         _lastPayloadShowFrontmatter != widget.showFrontmatter ||
         _lastPayloadRemoteImagesApproved != approved ||
         _lastPayloadDocOptions != _document.options;
@@ -1010,6 +1028,16 @@ final class _MarkdownViewState extends State<MarkdownView> {
     super.initState();
     _attachControllers();
     _initializeDocument();
+    final MarkdownReadingPlace? initialPlace = widget.initialPlace;
+    if (initialPlace != null) {
+      final MarkdownController? controller = widget.controller;
+      if (controller != null) {
+        setControllerPendingInitialPlace(controller, initialPlace);
+      } else {
+        _createBlockRegistry(initialPlace: initialPlace);
+      }
+    }
+    _syncControllerStreamingFlag();
     _syncFollowStreamEnd(wasActive: false);
     final StreamingMarkdownController? streamCtrl = widget.streamingController;
     _lastStreamFinished = streamCtrl?.isFinished ?? false;
@@ -1157,7 +1185,20 @@ final class _MarkdownViewState extends State<MarkdownView> {
         _ownedScrollController = null;
       }
       _attachControllers();
+      final MarkdownController? registry = _blockRegistry;
+      if (registry != null) {
+        if (widget.controller != null) {
+          _disposeBlockRegistry();
+        } else if (widget.scrollable) {
+          registry.attachScrollController(
+            _effectiveScrollController,
+            owner: this,
+            showFrontmatter: widget.showFrontmatter,
+          );
+        }
+      }
     }
+    _syncControllerStreamingFlag();
 
     final bool modeChanged =
         (oldWidget.data != null) != (widget.data != null) ||
@@ -1234,7 +1275,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
               options: widget.options,
             );
         _document = result.document;
-        widget.controller?.updateDocument(
+        _activeController?.updateDocument(
           _document,
           incrementParseCount: true,
           showFrontmatter: widget.showFrontmatter,
@@ -1242,7 +1283,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
         _selectionDelegate?.resetSelectionState();
       } else if (contentChanged) {
         _document = widget.engine.parse(widget.data!, options: widget.options);
-        widget.controller?.updateDocument(
+        _activeController?.updateDocument(
           _document,
           incrementParseCount: true,
           showFrontmatter: widget.showFrontmatter,
@@ -1250,7 +1291,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
         _selectionDelegate?.resetSelectionState();
       } else if (!identical(oldWidget.controller, widget.controller) ||
           oldWidget.showFrontmatter != widget.showFrontmatter) {
-        widget.controller?.updateDocument(
+        _activeController?.updateDocument(
           _document,
           showFrontmatter: widget.showFrontmatter,
         );
@@ -1274,7 +1315,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
           !identical(oldWidget.controller, widget.controller) ||
           oldWidget.showFrontmatter != widget.showFrontmatter) {
         _document = widget.document!;
-        widget.controller?.updateDocument(
+        _activeController?.updateDocument(
           _document,
           showFrontmatter: widget.showFrontmatter,
         );
@@ -1303,7 +1344,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
           !identical(oldWidget.controller, widget.controller) ||
           oldWidget.showFrontmatter != widget.showFrontmatter) {
         _document = latest;
-        widget.controller?.updateDocument(
+        _activeController?.updateDocument(
           _document,
           showFrontmatter: widget.showFrontmatter,
         );
@@ -1333,6 +1374,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
   void dispose() {
     _detachStreamListeners(widget);
     _detachControllers(widget);
+    _disposeBlockRegistry();
     _streamEndFollower?.dispose();
     _streamEndFollower = null;
     _disposeSlotNotifiers();
@@ -1353,10 +1395,93 @@ final class _MarkdownViewState extends State<MarkdownView> {
     super.dispose();
   }
 
+  MarkdownController? get _activeController =>
+      widget.controller ?? _blockRegistry;
+
+  void _syncControllerStreamingFlag() {
+    final MarkdownController? controller = _activeController;
+    if (controller != null) {
+      final StreamingMarkdownController? stream = widget.streamingController;
+      setControllerStreamingActive(
+        controller,
+        stream != null && !stream.isFinished,
+      );
+    }
+  }
+
+  void _createBlockRegistry({MarkdownReadingPlace? initialPlace}) {
+    final MarkdownController registry = MarkdownController(
+      initialDocument: _document,
+      initialPlace: initialPlace,
+    );
+    _blockRegistry = registry;
+    registry.updateDocument(_document, showFrontmatter: widget.showFrontmatter);
+    if (widget.scrollable) {
+      registry.attachScrollController(
+        _effectiveScrollController,
+        owner: this,
+        showFrontmatter: widget.showFrontmatter,
+      );
+    }
+    _syncControllerStreamingFlag();
+    if (initialPlace != null) {
+      setControllerInitialPlaceSettledCallback(
+        registry,
+        _onRegistryPlaceSettled,
+      );
+    }
+  }
+
+  void _disposeBlockRegistry() {
+    final MarkdownController? registry = _blockRegistry;
+    if (registry == null) {
+      return;
+    }
+    _blockRegistry = null;
+    final ScrollController? sc =
+        widget.scrollController ?? _ownedScrollController;
+    if (sc != null) {
+      registry.detachScrollController(sc, owner: this);
+    }
+    registry.dispose();
+  }
+
+  void _onRegistryPlaceSettled() {
+    if (!mounted || _registryWanted || widget.controller != null) {
+      return;
+    }
+    _disposeBlockRegistry();
+    setState(() {
+      _cachedRootContent = null;
+      _pushPayload(forceSliver: true);
+    });
+  }
+
+  @override
+  ValueListenable<MarkdownBlockRange>? resolveVisibleBlocks() {
+    final MarkdownController? controller = widget.controller;
+    if (controller != null) {
+      return controller.visibleBlocks;
+    }
+    _registryWanted = true;
+    if (_blockRegistry == null) {
+      _createBlockRegistry();
+      WidgetsBinding.instance.addPostFrameCallback((Duration _) {
+        if (mounted) {
+          setState(() {
+            _cachedRootContent = null;
+            _pushPayload(forceSliver: true);
+          });
+        }
+      });
+    }
+    return _blockRegistry!.visibleBlocks;
+  }
+
   void _initializeDocument() {
     if (widget.data != null) {
       _document = widget.engine.parse(widget.data!, options: widget.options);
-      widget.controller?.updateDocument(
+      _activeController?.updateDocument(
         _document,
         incrementParseCount: true,
         showFrontmatter: widget.showFrontmatter,
@@ -1365,7 +1490,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
     }
     if (widget.document != null) {
       _document = widget.document!;
-      widget.controller?.updateDocument(
+      _activeController?.updateDocument(
         _document,
         showFrontmatter: widget.showFrontmatter,
       );
@@ -1374,14 +1499,14 @@ final class _MarkdownViewState extends State<MarkdownView> {
     final StreamingMarkdownController? streamCtrl = widget.streamingController;
     if (streamCtrl != null) {
       _document = streamCtrl.currentDocument;
-      widget.controller?.updateDocument(
+      _activeController?.updateDocument(
         _document,
         showFrontmatter: widget.showFrontmatter,
       );
       return;
     }
     _document = const MarkdownDocument(source: '');
-    widget.controller?.updateDocument(
+    _activeController?.updateDocument(
       _document,
       showFrontmatter: widget.showFrontmatter,
     );
@@ -1494,12 +1619,13 @@ final class _MarkdownViewState extends State<MarkdownView> {
       _selectionDelegate?.resetSelectionState();
       _remoteImagesApprovedLocally = false;
     }
-    widget.controller?.updateDocument(
+    _activeController?.updateDocument(
       latest,
       showFrontmatter: widget.showFrontmatter,
     );
 
     _syncStreamActiveNotifier();
+    _syncControllerStreamingFlag();
     if (!_hasMountedContent &&
         _hasVisibleBlocks(latest, widget.showFrontmatter)) {
       _hasMountedContent = true;
@@ -1630,6 +1756,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
     final Widget scopedContent = MarkdownStreamingHostScope(
       streamActiveListenable: streamActiveListenable,
       slotListenableFor: hasStreamingCtrl ? _slotListenableFor : null,
+      blockRegistry: widget.controller == null ? _blockRegistry : null,
       child: content,
     );
 

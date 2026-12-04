@@ -24,6 +24,7 @@ final class MarkdownStreamingHostScope extends InheritedWidget {
     super.key,
     required this.streamActiveListenable,
     this.slotListenableFor,
+    this.blockRegistry,
     required super.child,
   });
 
@@ -36,6 +37,10 @@ final class MarkdownStreamingHostScope extends InheritedWidget {
   final ValueListenable<MarkdownBlockNode> Function(MarkdownBlockNode block)?
   slotListenableFor;
 
+  /// Controller that only records the mounted top-level blocks of a view that
+  /// has no [MarkdownController] of its own, or `null`.
+  final MarkdownController? blockRegistry;
+
   /// Retrieves the closest [MarkdownStreamingHostScope] without registering
   /// an inherited dependency (callbacks are stable across the view's lifetime).
   static MarkdownStreamingHostScope? readOnly(BuildContext context) {
@@ -45,7 +50,77 @@ final class MarkdownStreamingHostScope extends InheritedWidget {
   @override
   bool updateShouldNotify(MarkdownStreamingHostScope oldWidget) =>
       !identical(streamActiveListenable, oldWidget.streamActiveListenable) ||
-      slotListenableFor != oldWidget.slotListenableFor;
+      slotListenableFor != oldWidget.slotListenableFor ||
+      !identical(blockRegistry, oldWidget.blockRegistry);
+}
+
+/// Package-internal interface of a state that can supply the live visible block
+/// range of the Markdown content it hosts.
+abstract interface class BlockVisibilityLookupHost {
+  /// Returns the live visible-block range of this host, or `null` when an
+  /// enclosing host owns it.
+  ValueListenable<MarkdownBlockRange>? resolveVisibleBlocks();
+}
+
+/// Scope exposing the live [MarkdownBlockRange] of top-level blocks currently
+/// visible in the enclosing Markdown viewport.
+///
+/// Builders read the range of the Markdown view or sliver that hosts them with
+/// [MarkdownBlockVisibility.of] without mounting this widget; mounting it
+/// provides [visibleBlocks] to its subtree explicitly.
+final class MarkdownBlockVisibility extends InheritedWidget {
+  /// Creates a [MarkdownBlockVisibility] providing [visibleBlocks] to [child].
+  const MarkdownBlockVisibility({
+    super.key,
+    required this.visibleBlocks,
+    required super.child,
+  });
+
+  /// Live range of top-level blocks in view, notifying only when a block
+  /// enters or leaves the viewport.
+  final ValueListenable<MarkdownBlockRange> visibleBlocks;
+
+  /// Returns the live range of the nearest enclosing [MarkdownBlockVisibility]
+  /// or Markdown host without registering a rebuild dependency on [context],
+  /// or `null` when [context] has no enclosing Markdown host.
+  static ValueListenable<MarkdownBlockRange>? maybeOf(BuildContext context) {
+    final MarkdownBlockVisibility? scope = context
+        .getInheritedWidgetOfExactType<MarkdownBlockVisibility>();
+    if (scope != null) {
+      return scope.visibleBlocks;
+    }
+    ValueListenable<MarkdownBlockRange>? found;
+    context.visitAncestorElements((Element element) {
+      if (element is StatefulElement) {
+        final State<StatefulWidget> state = element.state;
+        if (state is BlockVisibilityLookupHost) {
+          found = (state as BlockVisibilityLookupHost).resolveVisibleBlocks();
+          if (found != null) {
+            return false;
+          }
+        }
+      }
+      return true;
+    });
+    return found;
+  }
+
+  /// Like [maybeOf], throwing a [FlutterError] when [context] has no
+  /// enclosing Markdown host.
+  static ValueListenable<MarkdownBlockRange> of(BuildContext context) {
+    final ValueListenable<MarkdownBlockRange>? found = maybeOf(context);
+    if (found == null) {
+      throw FlutterError(
+        'MarkdownBlockVisibility.of() called with a context that has no '
+        'enclosing MarkdownView or SliverMarkdownDocument.',
+      );
+    }
+    return found;
+  }
+
+  @override
+  bool updateShouldNotify(MarkdownBlockVisibility oldWidget) =>
+      !identical(visibleBlocks, oldWidget.visibleBlocks);
 }
 
 /// Virtualized sliver rendering top-level blocks of a [MarkdownDocument] on
@@ -168,7 +243,10 @@ final class SliverMarkdownDocument extends StatefulWidget {
 }
 
 final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
-    implements BlockSpanLookupHost {
+    implements
+        BlockSpanLookupHost,
+        BlockVisibilitySource,
+        BlockVisibilityLookupHost {
   late List<MarkdownBlockNode> _visibleBlocks;
   Map<String, int>? _idToIndex;
   MarkdownThemeData? _ambientTheme;
@@ -190,9 +268,98 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
   final _MarkdownSliverExtentCache _extentCache = _MarkdownSliverExtentCache();
   MarkdownStreamEndFollower? _standaloneStreamEndFollower;
   bool _standaloneFollowActive = false;
+  MarkdownController? _attachedController;
+  VoidCallback? _layoutSettledCallback;
+  _RenderMarkdownSliverList? _listRender;
+  MarkdownController? _blockRegistry;
 
   @override
   bool get usesOwnBlockKey => false;
+
+  @override
+  BuildContext? get hostContext => mounted ? context : null;
+
+  @override
+  void setLayoutSettledCallback(VoidCallback? callback) {
+    _layoutSettledCallback = callback;
+    if (callback == null) {
+      _listRender?.onLayoutSettled = null;
+      return;
+    }
+    _applyLayoutSettledCallback();
+  }
+
+  void _applyLayoutSettledCallback() {
+    if (!mounted) {
+      return;
+    }
+    RenderObject? ro = context.findRenderObject();
+    while (ro != null && ro is! _RenderMarkdownSliverList) {
+      RenderObject? next;
+      ro.visitChildren((RenderObject child) {
+        next ??= child;
+      });
+      ro = next;
+    }
+    if (ro is _RenderMarkdownSliverList) {
+      _listRender = ro;
+      ro.onLayoutSettled = _layoutSettledCallback;
+    }
+  }
+
+  @override
+  ValueListenable<MarkdownBlockRange>? resolveVisibleBlocks() {
+    final MarkdownController? controller = widget.controller;
+    if (controller != null) {
+      return controller.visibleBlocks;
+    }
+    if (MarkdownStreamingHostScope.readOnly(context) != null) {
+      return null;
+    }
+    MarkdownController? registry = _blockRegistry;
+    if (registry == null) {
+      registry = _blockRegistry = MarkdownController(
+        initialDocument: widget.document,
+      );
+      registry.updateDocument(
+        widget.document,
+        showFrontmatter: widget.showFrontmatter,
+      );
+      attachControllerHostSource(registry, this);
+      WidgetsBinding.instance.addPostFrameCallback((Duration _) {
+        if (mounted) {
+          setState(() {
+            _cachedSliver = null;
+          });
+        }
+      });
+    }
+    return registry.visibleBlocks;
+  }
+
+  void _attachToController(MarkdownController? controller) {
+    _attachedController = controller;
+    if (controller != null) {
+      attachControllerHostSource(controller, this);
+    }
+  }
+
+  void _syncControllerDocument() {
+    final MarkdownController? controller = widget.controller;
+    if (controller != null &&
+        (!identical(controller.document, widget.document) ||
+            controller.showFrontmatter != widget.showFrontmatter) &&
+        MarkdownStreamingHostScope.readOnly(context) == null) {
+      controller.updateDocument(
+        widget.document,
+        showFrontmatter: widget.showFrontmatter,
+      );
+    }
+    _blockRegistry?.updateDocument(
+      widget.document,
+      showFrontmatter: widget.showFrontmatter,
+    );
+  }
 
   @override
   ValueListenable<SourceSpan>? resolveTopLevelSpanForBlockId(String? blockId) {
@@ -271,6 +438,8 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     super.initState();
     _syncWidgetStreamActiveNotifier();
     _rebuildIndexCache();
+    _attachToController(widget.controller);
+    _syncControllerDocument();
   }
 
   @override
@@ -285,6 +454,14 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
   void didUpdateWidget(SliverMarkdownDocument oldWidget) {
     super.didUpdateWidget(oldWidget);
     _syncWidgetStreamActiveNotifier();
+    if (!identical(_attachedController, widget.controller)) {
+      final MarkdownController? previous = _attachedController;
+      if (previous != null) {
+        detachControllerHostSource(previous, this);
+      }
+      _attachToController(widget.controller);
+    }
+    _syncControllerDocument();
     if (!identical(oldWidget.document, widget.document) ||
         oldWidget.showFrontmatter != widget.showFrontmatter ||
         oldWidget.startBlockIndex != widget.startBlockIndex ||
@@ -325,6 +502,11 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         } else {
           _standaloneStreamEndFollower?.scheduleFollow();
         }
+        if (_layoutSettledCallback != null) {
+          WidgetsBinding.instance.addPostFrameCallback(
+            (Duration _) => _applyLayoutSettledCallback(),
+          );
+        }
       }
     }
     if (oldWidget.renderOptions != widget.renderOptions) {
@@ -344,6 +526,17 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
 
   @override
   void dispose() {
+    final MarkdownController? attached = _attachedController;
+    if (attached != null) {
+      detachControllerHostSource(attached, this);
+      _attachedController = null;
+    }
+    final MarkdownController? registry = _blockRegistry;
+    if (registry != null) {
+      _blockRegistry = null;
+      registry.dispose();
+    }
+    _layoutSettledCallback = null;
     _standaloneStreamEndFollower?.dispose();
     _standaloneStreamEndFollower = null;
     _standaloneFollowActive = false;
@@ -451,6 +644,9 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       resolveHtml: widget.document.options.resolveHtml,
       renderOptions: widget.renderOptions,
       controller: widget.controller,
+      blockRegistry: widget.controller == null
+          ? (streamScope?.blockRegistry ?? _blockRegistry)
+          : null,
       remoteImagesApproved: widget.remoteImagesApproved,
       onRequestLoadRemoteImages: widget.onRequestLoadRemoteImages,
       streamActiveListenable: streamActiveListenable,
@@ -996,6 +1192,10 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
   _MarkdownSliverExtentCache _extentCache;
   int _cacheGeneration;
   VoidCallback? _onScrollExtentIncreased;
+
+  /// Run after every layout that reports an extent, set only while a
+  /// [MarkdownController] tracks the visible blocks.
+  VoidCallback? onLayoutSettled;
   double _lastReportedScrollExtent = 0.0;
   int _consecutiveCorrectionCycles = 0;
 
@@ -1019,6 +1219,10 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
   }
 
   void _reportScrollExtent(double currentExtent) {
+    final VoidCallback? settled = onLayoutSettled;
+    if (settled != null) {
+      settled();
+    }
     final VoidCallback? callback = _onScrollExtentIncreased;
     if (callback == null) {
       return;

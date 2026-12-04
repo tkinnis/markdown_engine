@@ -39,7 +39,8 @@ export 'package:markdown_engine/markdown_engine.dart'
 
 export 'src/block_scope.dart' show MarkdownBlockScope;
 export 'src/built_in_renderers.dart' show MarkdownBuiltInRenderers;
-export 'src/controller.dart' show MarkdownController, MarkdownReadingPlace;
+export 'src/controller.dart'
+    show MarkdownBlockRange, MarkdownController, MarkdownReadingPlace;
 export 'src/delegates.dart'
     show
         MarkdownBuilderDelegates,
@@ -58,7 +59,8 @@ export 'src/fast_text.dart' show MarkdownRichText;
 export 'src/markdown_view.dart' show MarkdownView;
 export 'src/render_options.dart'
     show MarkdownHeadingSemantics, MarkdownRenderOptions;
-export 'src/sliver_markdown_document.dart' show SliverMarkdownDocument;
+export 'src/sliver_markdown_document.dart'
+    show MarkdownBlockVisibility, SliverMarkdownDocument;
 export 'src/theme.dart'
     show
         MarkdownAlertColors,

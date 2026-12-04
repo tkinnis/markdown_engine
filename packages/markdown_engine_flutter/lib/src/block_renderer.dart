@@ -37,6 +37,7 @@ final class MarkdownBlockRenderContext {
     this.resolveHtml = false,
     this.renderOptions = const MarkdownRenderOptions(),
     this.controller,
+    this.blockRegistry,
     this.textAlign = TextAlign.start,
     this.listDepth = 0,
     this.remoteImagesApproved = false,
@@ -70,6 +71,13 @@ final class MarkdownBlockRenderContext {
 
   /// Optional navigation and reading-place controller.
   final MarkdownController? controller;
+
+  /// Optional controller that only records the mounted top-level blocks of
+  /// views without a [controller]; it never routes taps or anchors.
+  final MarkdownController? blockRegistry;
+
+  /// Controller that receives top-level block registrations.
+  MarkdownController? get blockController => controller ?? blockRegistry;
 
   /// Inherited horizontal alignment from enclosing containers.
   final TextAlign textAlign;
@@ -135,6 +143,7 @@ final class MarkdownBlockRenderContext {
       resolveHtml: resolveHtml,
       renderOptions: renderOptions ?? this.renderOptions,
       controller: controller,
+      blockRegistry: blockRegistry,
       textAlign: textAlign ?? this.textAlign,
       listDepth: listDepth ?? this.listDepth,
       remoteImagesApproved: remoteImagesApproved,
@@ -162,6 +171,7 @@ final class MarkdownBlockRenderContext {
       resolveHtml: resolveHtml,
       renderOptions: renderOptions,
       controller: controller,
+      blockRegistry: blockRegistry,
       textAlign: textAlign,
       listDepth: listDepth,
       remoteImagesApproved: remoteImagesApproved,
@@ -190,6 +200,7 @@ final class MarkdownBlockRenderContext {
       resolveHtml: resolveHtml,
       renderOptions: renderOptions,
       controller: controller,
+      blockRegistry: blockRegistry,
       textAlign: textAlign,
       listDepth: listDepth,
       remoteImagesApproved: remoteImagesApproved,
@@ -220,6 +231,7 @@ final class MarkdownBlockRenderContext {
       resolveHtml: resolveHtml,
       renderOptions: renderOptions,
       controller: controller,
+      blockRegistry: blockRegistry,
       textAlign: textAlign,
       listDepth: listDepth,
       remoteImagesApproved: remoteImagesApproved,
@@ -245,6 +257,7 @@ final class MarkdownBlockRenderContext {
           resolveHtml == other.resolveHtml &&
           renderOptions == other.renderOptions &&
           identical(controller, other.controller) &&
+          identical(blockRegistry, other.blockRegistry) &&
           textAlign == other.textAlign &&
           listDepth == other.listDepth &&
           remoteImagesApproved == other.remoteImagesApproved &&
@@ -266,6 +279,7 @@ final class MarkdownBlockRenderContext {
     resolveHtml,
     renderOptions,
     controller,
+    blockRegistry,
     textAlign,
     listDepth,
     remoteImagesApproved,
@@ -278,17 +292,6 @@ final class MarkdownBlockRenderContext {
     inlinePositionSpan,
     softBreakAsHardBreak,
   );
-}
-
-List<String> _headingSlugs(HeadingNode node, MarkdownSlugStyle style) {
-  final String fallback = slugifyHeadingText(node.text, style: style);
-  final Set<String> slugSet = <String>{
-    if (node.slug != null && node.slug!.isNotEmpty) node.slug!,
-    if (node.explicitId != null && node.explicitId!.isNotEmpty)
-      node.explicitId!,
-    if (fallback.isNotEmpty) fallback,
-  };
-  return slugSet.toList(growable: false);
 }
 
 bool _headingRegistrationChanged(
@@ -314,7 +317,7 @@ Widget buildTopLevelMarkdownBlockWidget({
   required Widget prebuiltInner,
   BlockSpanHandle? spanHandle,
 }) {
-  if (renderContext.controller != null) {
+  if (renderContext.blockController != null) {
     return MarkdownTopLevelBlockWidget(
       key: key,
       node: node,
@@ -385,7 +388,7 @@ final class _MarkdownTopLevelBlockWidgetState
   @override
   void initState() {
     super.initState();
-    _registerWithController(widget.renderContext.controller, widget.node);
+    _registerWithController(widget.renderContext.blockController, widget.node);
   }
 
   @override
@@ -401,8 +404,8 @@ final class _MarkdownTopLevelBlockWidgetState
   void didUpdateWidget(MarkdownTopLevelBlockWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
     final bool ctrlChanged = !identical(
-      oldWidget.renderContext.controller,
-      widget.renderContext.controller,
+      oldWidget.renderContext.blockController,
+      widget.renderContext.blockController,
     );
     final bool blockIdChanged = oldWidget.node.blockId != widget.node.blockId;
     final bool headingChanged =
@@ -412,10 +415,13 @@ final class _MarkdownTopLevelBlockWidgetState
                 widget.renderContext.headingSlugStyle);
     if (ctrlChanged || blockIdChanged || headingChanged) {
       _unregisterFromController(
-        oldWidget.renderContext.controller,
+        oldWidget.renderContext.blockController,
         oldWidget.node,
       );
-      _registerWithController(widget.renderContext.controller, widget.node);
+      _registerWithController(
+        widget.renderContext.blockController,
+        widget.node,
+      );
     }
   }
 
@@ -423,7 +429,10 @@ final class _MarkdownTopLevelBlockWidgetState
   void dispose() {
     _cachedInnerBlock = null;
     _cachedPaddedBlock = null;
-    _unregisterFromController(widget.renderContext.controller, widget.node);
+    _unregisterFromController(
+      widget.renderContext.blockController,
+      widget.node,
+    );
     super.dispose();
   }
 
@@ -436,7 +445,7 @@ final class _MarkdownTopLevelBlockWidgetState
     }
     controller.registerBlock(node.blockId, context);
     if (node is HeadingNode) {
-      final List<String> slugs = _headingSlugs(
+      final List<String> slugs = headingAnchorSlugs(
         node,
         widget.renderContext.headingSlugStyle,
       );
@@ -967,7 +976,7 @@ Widget _buildHeading(
   }
 
   return MarkdownAnchorTarget(
-    slugs: _headingSlugs(node, renderContext.headingSlugStyle),
+    slugs: headingAnchorSlugs(node, renderContext.headingSlugStyle),
     controller: renderContext.controller,
     child: headingContent,
   );
@@ -2048,25 +2057,75 @@ final class _MarkdownDetailsBlock extends StatefulWidget {
 }
 
 final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
-  late bool _isOpen;
+  /// Open state used only when no [MarkdownController] owns it.
+  late bool _uncontrolledIsOpen;
 
   @override
   void initState() {
     super.initState();
-    _isOpen = widget.node.initiallyOpen;
+    _uncontrolledIsOpen = widget.node.initiallyOpen;
+    final MarkdownController? controller = widget.renderContext.controller;
+    if (controller != null) {
+      registerControllerDetailsBlock(controller, widget.node.blockId, context);
+    }
   }
 
   @override
   void didUpdateWidget(_MarkdownDetailsBlock oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.node.blockId != widget.node.blockId) {
-      _isOpen = widget.node.initiallyOpen;
+    final MarkdownController? oldController =
+        oldWidget.renderContext.controller;
+    final MarkdownController? controller = widget.renderContext.controller;
+    final bool idChanged = oldWidget.node.blockId != widget.node.blockId;
+    if (!identical(oldController, controller) || idChanged) {
+      if (oldController != null) {
+        unregisterControllerDetailsBlock(
+          oldController,
+          oldWidget.node.blockId,
+          context,
+        );
+      }
+      if (controller != null) {
+        registerControllerDetailsBlock(
+          controller,
+          widget.node.blockId,
+          context,
+        );
+      }
+    }
+    if (controller == null && idChanged) {
+      _uncontrolledIsOpen = widget.node.initiallyOpen;
     }
   }
 
+  @override
+  void dispose() {
+    final MarkdownController? controller = widget.renderContext.controller;
+    if (controller != null) {
+      unregisterControllerDetailsBlock(
+        controller,
+        widget.node.blockId,
+        context,
+      );
+    }
+    super.dispose();
+  }
+
+  bool get _isOpen {
+    final MarkdownController? controller = widget.renderContext.controller;
+    return controller != null
+        ? resolveControllerDetailsNodeOpen(controller, widget.node)
+        : _uncontrolledIsOpen;
+  }
+
   void _toggle() {
+    final MarkdownController? controller = widget.renderContext.controller;
+    if (controller != null) {
+      controller.setDetailsOpen(widget.node.blockId, !_isOpen);
+      return;
+    }
     setState(() {
-      _isOpen = !_isOpen;
+      _uncontrolledIsOpen = !_uncontrolledIsOpen;
     });
   }
 
@@ -2074,6 +2133,7 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
   Widget build(BuildContext context) {
     final MarkdownThemeData theme = widget.renderContext.theme;
     final MarkdownChromeMetrics chrome = theme.chromeMetrics;
+    final bool isOpen = _isOpen;
     final TextDirection textDir =
         widget.renderContext.environment?.textDirection ??
         Directionality.maybeOf(context) ??
@@ -2103,7 +2163,7 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
           MarkdownInteractiveAction(
             onActivate: _toggle,
             semanticLabel: summarySemanticLabel,
-            expanded: _isOpen,
+            expanded: isOpen,
             focusBorderColor: theme.accent,
             focusBorderWidth: chrome.focusBorderWidth,
             borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
@@ -2124,7 +2184,7 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
                       child: SizedBox(
                         width: chrome.detailsChevronWidth,
                         child: Text(
-                          _isOpen
+                          isOpen
                               ? '▾'
                               : (textDir == TextDirection.rtl ? '◂' : '▸'),
                           style: TextStyle(
@@ -2167,7 +2227,7 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
               ),
             ),
           ),
-          if (_isOpen) ...<Widget>[
+          if (isOpen) ...<Widget>[
             Container(height: chrome.cardBorderWidth, color: theme.border),
             Padding(
               padding: chrome.detailsBodyPadding == 12.0
@@ -2507,7 +2567,7 @@ Widget _buildFootnoteDefinition(
     final String refSlug = 'fnref-${node.label}$suffix';
     final MarkdownController? ctrl = renderContext.controller;
     if (ctrl != null) {
-      unawaited(ctrl.scrollToAnchor(refSlug));
+      unawaited(ctrl.scrollToAnchor(refSlug, revealCollapsed: true));
     } else {
       renderContext.delegates.onTapLink?.call('#$refSlug', null);
     }

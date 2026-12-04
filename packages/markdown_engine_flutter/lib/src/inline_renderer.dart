@@ -1996,7 +1996,12 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           return;
         }
         if (isFragment && controller != null && delegates.autoScrollToAnchors) {
-          unawaited(controller.scrollToAnchor(destination.substring(1)));
+          unawaited(
+            controller.scrollToAnchor(
+              destination.substring(1),
+              revealCollapsed: true,
+            ),
+          );
         }
         delegates.onTapLink?.call(destination, node.title);
         if (isWeb && delegates.onOpenWebLink != null) {
@@ -2057,7 +2062,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     void handleTap() {
       final MarkdownController? ctrl = widget.controller;
       if (ctrl != null) {
-        unawaited(ctrl.scrollToAnchor(targetAnchorId));
+        unawaited(ctrl.scrollToAnchor(targetAnchorId, revealCollapsed: true));
       } else {
         widget.delegates.onTapLink?.call('#$targetAnchorId', null);
       }
