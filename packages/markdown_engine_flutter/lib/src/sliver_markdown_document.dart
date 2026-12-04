@@ -515,16 +515,24 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
           final CachedBlockEntry? entry = _cachedBlockNodes[blockId];
 
           if (slotListenableFor != null) {
-            if (entry != null &&
-                entry.top is _StreamingBlockSlot &&
-                entry.hasBottomSpacing == hasBottomSpacing &&
+            ValueListenable<MarkdownBlockNode>? resolvedListenable;
+            final _StreamingBlockSlot? existingSlot =
+                entry != null && entry.top is _StreamingBlockSlot
+                ? entry.top! as _StreamingBlockSlot
+                : null;
+            if (existingSlot != null &&
+                entry!.hasBottomSpacing == hasBottomSpacing &&
                 entry.hasBlockScope == (spanHandle != null)) {
-              if (!identical(entry.node, block)) {
-                slotListenableFor(block);
-                entry.node = block;
+              if (identical(entry.node, block)) {
+                entry.blockIndex = index;
+                return existingSlot;
               }
-              entry.blockIndex = index;
-              return entry.top!;
+              resolvedListenable = slotListenableFor(block);
+              if (identical(existingSlot.blockListenable, resolvedListenable)) {
+                entry.node = block;
+                entry.blockIndex = index;
+                return existingSlot;
+              }
             }
             final MarkdownBlockRenderContext blockRenderContext =
                 spanHandle != null
@@ -532,7 +540,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
                 : renderContext;
             final Widget slotWidget = _StreamingBlockSlot(
               key: ValueKey<String>(blockId),
-              blockListenable: slotListenableFor(block),
+              blockListenable: resolvedListenable ?? slotListenableFor(block),
               renderContext: blockRenderContext,
               bottomSpacing: hasBottomSpacing ? blockSpacing : 0.0,
               spanHandle: spanHandle,

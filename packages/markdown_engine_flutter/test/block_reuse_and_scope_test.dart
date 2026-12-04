@@ -2121,10 +2121,14 @@ void main() {
     testWidgets(
       'nested unclosed Mermaid across list, alert, open/closed details, and footnote finishes on stream.finish() while settled closed Mermaid keeps State',
       (WidgetTester tester) async {
-        // Mutation that fails this test: fail to subscribe
-        // `_BuiltInMermaidDiagramState` to `streamActiveListenable` when
-        // `!node.isFenceClosed` (settled containers stay stuck on preview after
-        // `stream.finish()`).
+        // Mutations that fail this test:
+        // 1. Fail to subscribe `_BuiltInMermaidDiagramState` to
+        //    `streamActiveListenable` when `!node.isFenceClosed` (settled
+        //    containers stay stuck on preview after `stream.finish()`).
+        // 2. Reuse a cached `_StreamingBlockSlot` without checking
+        //    `identical(existingSlot.blockListenable, resolvedListenable)` on
+        //    an in-place `MarkdownView.streaming` controller swap (`stream` ->
+        //    `fnStream`), leaving stale blocks from the disposed stream.
         tester.view.physicalSize = const Size(800.0, 2400.0);
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.reset);
@@ -2148,9 +2152,14 @@ void main() {
           ),
         );
 
-        // Settled valid closed Mermaid block first.
-        stream.append('```mermaid\nflowchart TD\n  S1 --> S2\n```\n\n');
+        // Settled valid closed Mermaid block first (followed by a lead
+        // paragraph so block 0 settles before the next chunk arrives).
+        stream.append(
+          '```mermaid\nflowchart TD\n  S1 --> S2\n```\n\n'
+          'Lead paragraph.\n\n',
+        );
         await tester.pumpAndSettle();
+        expect(stream.settledPrefixBlockCount, 1);
         expect(find.byType(VectorGraphic), findsOneWidget);
         final State<BuiltInMermaidDiagram> settledMermaidState = tester.state(
           find.byType(BuiltInMermaidDiagram),
