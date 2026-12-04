@@ -903,9 +903,13 @@ void main() {
       // - Omitting BOM handling in `ReusableNormalizedBlockParser.parse` fails
       //   `append('\uFEFF')` + `append('# H\n')`.
       // - Keeping `bodyStartOffset == 0` instead of `frontmatterNode == null`
-      //   in `_recordedIdleInBlankRun` / `_afterBlankLine`
-      //   (`block_parser.dart:837-840`, `914-919`) emits a spurious `(2, 2)`
-      //   boundary on `'\uFEFF\n\nPara\n\nPara 2\n'`.
+      //   in `_recordedIdleInBlankRun` (`block_parser.dart:870`, `951`) emits
+      //   a spurious `(2, 2)` boundary on `'\uFEFF\n\nPara\n\nPara 2\n'`.
+      // - Keeping `bodyStartOffset == 0` instead of `frontmatterNode == null`
+      //   in `_afterBlankLine` (`block_parser.dart:872`, `954`) leaves
+      //   `runRecorded == true` across line 1 and drops offset `6` to emit
+      //   `[0, 7, 13]` instead of `[0, 6, 7, 13]` on
+      //   `'\uFEFF# H\n\n\nPara\n\nPara 2\n'`.
       // - Leaving `stop == 0` instead of `stop == leadingBomOffset(tailSlice)`
       //   in `streaming.dart:2395` throws an assertion error on
       //   `append('\uFEFF+++\na = 1')` and `append('\uFEFF---\n')` under
@@ -1067,8 +1071,7 @@ void main() {
 
       // Exact ResumableBoundaryTable parity on `'\uFEFF\n\nPara\n\nPara 2\n'`
       // (kills keeping `bodyStartOffset == 0` instead of
-      // `frontmatterNode == null` in `_recordedIdleInBlankRun` /
-      // `_afterBlankLine`).
+      // `frontmatterNode == null` in `_recordedIdleInBlankRun`).
       const String blankAfterBom = '\uFEFF\n\nPara\n\nPara 2\n';
       for (final (String presetName, MarkdownOptions opts) in _presets) {
         final MarkdownEngine eng = MarkdownEngine(defaultOptions: opts);
@@ -1122,6 +1125,82 @@ void main() {
         ], reason: '$presetName streamed blank-after-BOM offsets');
       }
 
+      // Exact ResumableBoundaryTable parity on
+      // `'\uFEFF# H\n\n\nPara\n\nPara 2\n'` (kills keeping
+      // `bodyStartOffset == 0` instead of `frontmatterNode == null` in
+      // `_afterBlankLine` at `block_parser.dart:872` and `954`, which drops
+      // offset 6 to emit `[0, 7, 13]` instead of `[0, 6, 7, 13]`).
+      const String headingTwoBlanksAfterBom = '\uFEFF# H\n\n\nPara\n\nPara 2\n';
+      for (final (String presetName, MarkdownOptions opts) in _presets) {
+        final MarkdownEngine eng = MarkdownEngine(defaultOptions: opts);
+        final MarkdownDocument fullHeadingBlanks = eng.parse(
+          headingTwoBlanksAfterBom,
+        );
+        final List<List<int>> fullRecs = boundaryRecords(
+          cachedResumableBoundaries(fullHeadingBlanks),
+        );
+        expect(fullRecs.map((List<int> r) => r[0]).toList(), <int>[
+          0,
+          6,
+          7,
+          13,
+        ], reason: '$presetName full BOM heading + two blanks offsets');
+        expect(fullRecs.map((List<int> r) => r[1]).toList(), <int>[
+          1,
+          3,
+          4,
+          6,
+        ], reason: '$presetName full BOM heading + two blanks lines');
+        expect(fullRecs.map((List<int> r) => r[2]).toList(), <int>[
+          0,
+          1,
+          1,
+          2,
+        ], reason: '$presetName full BOM heading + two blanks block indexes');
+
+        final StreamingMarkdownController headingBlanksStream =
+            StreamingMarkdownController(options: opts);
+        headingBlanksStream.append('\uFEFF# H\n\n\nPara\n\n');
+        headingBlanksStream.append('Para 2\n');
+        final MarkdownDocument finishedHeadingBlanks = headingBlanksStream
+            .finish();
+        final StreamOracleTally tally = StreamOracleTally();
+        checkStreamedDocument(
+          tally,
+          eng,
+          finishedHeadingBlanks,
+          headingTwoBlanksAfterBom,
+          Random(2),
+          4,
+          'headingTwoBlanksAfterBom ($presetName)',
+        );
+        expect(
+          tally.failures,
+          isEmpty,
+          reason: '$presetName oracle: ${tally.failures}',
+        );
+        final List<List<int>> streamRecs = boundaryRecords(
+          cachedResumableBoundaries(finishedHeadingBlanks),
+        );
+        expect(streamRecs.map((List<int> r) => r[0]).toList(), <int>[
+          0,
+          6,
+          7,
+          13,
+        ], reason: '$presetName streamed BOM heading + two blanks offsets');
+        expect(streamRecs.map((List<int> r) => r[1]).toList(), <int>[
+          1,
+          3,
+          4,
+          6,
+        ], reason: '$presetName streamed BOM heading + two blanks lines');
+        expect(
+          streamRecs.map((List<int> r) => r[2]).toList(),
+          <int>[0, 1, 1, 2],
+          reason: '$presetName streamed BOM heading + two blanks block indexes',
+        );
+      }
+
       // `maxBlocks: 0` with unterminated second line after BOM-prefixed opener
       // (kills leaving `stop == 0` in `streaming.dart:2395`).
       const MarkdownOptions zeroBlockOpts = MarkdownOptions(
@@ -1169,11 +1248,20 @@ void main() {
       //   `(1, 1)` and causes `'\uFEFF# H\n\nPara 2\n'` ->
       //   `'\uFEFF---\ntitle: x\n---\n\nPara 2\n'` to resume at `1` and miss
       //   frontmatter.
-      // - Omitting `docOff > 0 && source.codeUnitAt(docOff - 1) == 0x0A` at
-      //   `block_parser.dart:2501` records a spurious `(1, 1)` boundary on
+      // - Omitting `(docOff == 0 || source.codeUnitAt(docOff - 1) == 0x0A)` at
+      //   `block_parser.dart:2552` records a spurious `(1, 1)` boundary on
       //   `'a\n\n# H\n'` -> replace `[0, 3)` with `'\uFEFF'` -> `'\uFEFF# H\n'`.
+      // - Gating convergence on `docOff > 0` at `block_parser.dart:2552`
+      //   blocks convergence at `docOff == 0` on non-BOM prefix deletions
+      //   (`'same\n\nsame\n\nc\n'` -> `'same\n\nc\n'`, `'a\n\nb\n\nc\n'` ->
+      //   `'b\n\nc\n'`, `'p0\n\np1\n\n\np2\n\np3\n'` -> `'p2\n\np3\n'`),
+      //   changing `reusedBlockCount` / `reparsedBlockCount` from `2 / 0` to
+      //   `1 / 1` and mis-assigning the surviving first block's identity.
+      // - Mutating `startAfterBlank = true` at `block_parser.dart:2490` to
+      //   `engineStartOffset == 0` drops offset `6` and emits `[0, 7]` instead
+      //   of `[0, 6, 7]` on `'a\n'` -> `'\uFEFF# H\n\n\nPara\n'`.
       // - Omitting `&& (srcLen == 0 || source.codeUnitAt(srcLen - 1) == 0x0A)`
-      //   in `processLinesWithConvergence` (`block_parser.dart:2576`) converges
+      //   in `processLinesWithConvergence` (`block_parser.dart:2611`) converges
       //   at EOF `1` and splices a spurious `(1, 1)` boundary on `'a\n\n'` ->
       //   replace `[0, 3)` with `'\uFEFF'` -> `'\uFEFF'`.
       // - Omitting `i == 0 && isByteOrderMark(cu)` in `_isPrecededByBlankLine`
@@ -1344,8 +1432,9 @@ void main() {
       expectIncrementalParity(editedHeading, bomHeading2Src, 'offset 4 edit');
 
       // 5. Replacing `'a\n\n'` before `# H\n` with `'\uFEFF'` must NOT
-      // converge at `docOff == 1` (kills omitting `docOff > 0 &&
-      // source.codeUnitAt(docOff - 1) == 0x0A` at `block_parser.dart:2501`).
+      // converge at `docOff == 1` (kills omitting
+      // `(docOff == 0 || source.codeUnitAt(docOff - 1) == 0x0A)` at
+      // `block_parser.dart:2552`).
       final MarkdownDocument prevAHead = engine.parse('a\n\n# H\n');
       final IncrementalParseResult toBomHead = inc.parseIncremental(
         '\uFEFF# H\n',
@@ -1365,7 +1454,7 @@ void main() {
       // 6. Replacing `'a\n\n'` (non-empty `prevBlocks`, boundary at EOF `3`)
       // with `'\uFEFF'` must NOT converge at EOF `1` (kills omitting
       // `&& (srcLen == 0 || source.codeUnitAt(srcLen - 1) == 0x0A)` in
-      // `processLinesWithConvergence` at `block_parser.dart:2576`).
+      // `processLinesWithConvergence` at `block_parser.dart:2611`).
       final MarkdownDocument prevABlank = engine.parse('a\n\n');
       expect(prevABlank.blocks, isNotEmpty);
       final IncrementalParseResult toBomOnly = inc.parseIncremental(
@@ -1442,6 +1531,46 @@ void main() {
         9,
       ]);
 
+      // 8b. Incremental replacement of `'a\n'` with `'\uFEFF# H\n\n\nPara\n'`
+      // preserves `[0, 6, 7]` boundary offsets (kills mutating
+      // `startAfterBlank = true` at `block_parser.dart:2490` to
+      // `engineStartOffset == 0`, which drops offset 6 and emits `[0, 7]`).
+      final MarkdownDocument prevSingleA = engine.parse('a\n');
+      const String bomHeadingTwoBlanks = '\uFEFF# H\n\n\nPara\n';
+      final IncrementalParseResult toBomHeadingTwoBlanks = inc.parseIncremental(
+        bomHeadingTwoBlanks,
+        previousDocument: prevSingleA,
+        edit: const MarkdownTextEdit(
+          startOffset: 0,
+          oldEndOffset: 2,
+          newEndOffset: 12,
+        ),
+      );
+      expect(fellBackToFullParse(toBomHeadingTwoBlanks), isFalse);
+      expectIncrementalParity(
+        toBomHeadingTwoBlanks,
+        bomHeadingTwoBlanks,
+        'a\\n -> BOM heading + two blanks',
+      );
+      final List<List<int>> headingBlanksRecs = boundaryRecords(
+        cachedResumableBoundaries(toBomHeadingTwoBlanks.document),
+      );
+      expect(headingBlanksRecs.map((List<int> r) => r[0]).toList(), <int>[
+        0,
+        6,
+        7,
+      ]);
+      expect(headingBlanksRecs.map((List<int> r) => r[1]).toList(), <int>[
+        1,
+        3,
+        4,
+      ]);
+      expect(headingBlanksRecs.map((List<int> r) => r[2]).toList(), <int>[
+        0,
+        1,
+        1,
+      ]);
+
       // 9. Direct `parseNormalizedBlocks` skips one leading BOM and preserves
       // caller offsets.
       final Phase1Result normPhase1 = parseNormalizedBlocks(
@@ -1464,6 +1593,135 @@ void main() {
           startLine: 1,
           endLine: 3,
         ),
+      );
+
+      // 10. Deleting leading blocks and blank lines at offset 0 on non-BOM
+      // documents converges at `docOff == 0`, preserving suffix reuse counts
+      // and surviving block identities (kills gating convergence on
+      // `docOff > 0` at `block_parser.dart:2552`).
+      final MarkdownDocument prevSame = engine.parse('same\n\nsame\n\nc\n');
+      const MarkdownTextEdit deleteSamePrefix = MarkdownTextEdit(
+        startOffset: 0,
+        oldEndOffset: 6,
+        newEndOffset: 0,
+      );
+      expect(
+        inc.plan(prevSame, 'same\n\nc\n', edit: deleteSamePrefix),
+        MarkdownReparsePlan.incremental,
+      );
+      final IncrementalParseResult delSame = inc.parseIncremental(
+        'same\n\nc\n',
+        previousDocument: prevSame,
+        edit: deleteSamePrefix,
+      );
+      expect(fellBackToFullParse(delSame), isFalse);
+      expect(delSame.reusedBlockCount, 2);
+      expect(delSame.reparsedBlockCount, 0);
+      expect(delSame.document.blocks.length, 2);
+      expect(delSame.document.blocks[0].blockId, prevSame.blocks[1].blockId);
+      expect(
+        identical(
+          delSame.document.blocks[0].contentIdentity,
+          prevSame.blocks[1].contentIdentity,
+        ),
+        isTrue,
+      );
+      expect(delSame.document.blocks[1].blockId, prevSame.blocks[2].blockId);
+      expect(
+        identical(
+          delSame.document.blocks[1].contentIdentity,
+          prevSame.blocks[2].contentIdentity,
+        ),
+        isTrue,
+      );
+      expectIncrementalParity(
+        delSame,
+        'same\n\nc\n',
+        'non-BOM delete equal leading block at offset 0',
+      );
+
+      final MarkdownDocument prevAbc = engine.parse('a\n\nb\n\nc\n');
+      const MarkdownTextEdit deleteAbcPrefix = MarkdownTextEdit(
+        startOffset: 0,
+        oldEndOffset: 3,
+        newEndOffset: 0,
+      );
+      expect(
+        inc.plan(prevAbc, 'b\n\nc\n', edit: deleteAbcPrefix),
+        MarkdownReparsePlan.incremental,
+      );
+      final IncrementalParseResult delAbc = inc.parseIncremental(
+        'b\n\nc\n',
+        previousDocument: prevAbc,
+        edit: deleteAbcPrefix,
+      );
+      expect(fellBackToFullParse(delAbc), isFalse);
+      expect(delAbc.reusedBlockCount, 2);
+      expect(delAbc.reparsedBlockCount, 0);
+      expect(delAbc.document.blocks.length, 2);
+      expect(delAbc.document.blocks[0].blockId, prevAbc.blocks[1].blockId);
+      expect(
+        identical(
+          delAbc.document.blocks[0].contentIdentity,
+          prevAbc.blocks[1].contentIdentity,
+        ),
+        isTrue,
+      );
+      expect(delAbc.document.blocks[1].blockId, prevAbc.blocks[2].blockId);
+      expect(
+        identical(
+          delAbc.document.blocks[1].contentIdentity,
+          prevAbc.blocks[2].contentIdentity,
+        ),
+        isTrue,
+      );
+      expectIncrementalParity(
+        delAbc,
+        'b\n\nc\n',
+        'non-BOM delete leading block at offset 0',
+      );
+
+      final MarkdownDocument prevMulti = engine.parse(
+        'p0\n\np1\n\n\np2\n\np3\n',
+      );
+      const MarkdownTextEdit deleteMultiPrefix = MarkdownTextEdit(
+        startOffset: 0,
+        oldEndOffset: 9,
+        newEndOffset: 0,
+      );
+      expect(
+        inc.plan(prevMulti, 'p2\n\np3\n', edit: deleteMultiPrefix),
+        MarkdownReparsePlan.incremental,
+      );
+      final IncrementalParseResult delMulti = inc.parseIncremental(
+        'p2\n\np3\n',
+        previousDocument: prevMulti,
+        edit: deleteMultiPrefix,
+      );
+      expect(fellBackToFullParse(delMulti), isFalse);
+      expect(delMulti.reusedBlockCount, 2);
+      expect(delMulti.reparsedBlockCount, 0);
+      expect(delMulti.document.blocks.length, 2);
+      expect(delMulti.document.blocks[0].blockId, prevMulti.blocks[2].blockId);
+      expect(
+        identical(
+          delMulti.document.blocks[0].contentIdentity,
+          prevMulti.blocks[2].contentIdentity,
+        ),
+        isTrue,
+      );
+      expect(delMulti.document.blocks[1].blockId, prevMulti.blocks[3].blockId);
+      expect(
+        identical(
+          delMulti.document.blocks[1].contentIdentity,
+          prevMulti.blocks[3].contentIdentity,
+        ),
+        isTrue,
+      );
+      expectIncrementalParity(
+        delMulti,
+        'p2\n\np3\n',
+        'non-BOM delete multiple leading blocks and blank lines at offset 0',
       );
     },
   );

@@ -2549,8 +2549,7 @@ final class _BlockEngine {
       if (docOff >= minConvergeNewOffset &&
           afterBlank &&
           _isIdleAtLineBoundary &&
-          docOff > 0 &&
-          source.codeUnitAt(docOff - 1) == 0x0A) {
+          (docOff == 0 || source.codeUnitAt(docOff - 1) == 0x0A)) {
         final int targetOldOff = docOff - offsetDelta;
         if (oldBoundaryIdx < prevBoundaryCount &&
             prevBoundaries.offsetAt(oldBoundaryIdx) < targetOldOff) {
