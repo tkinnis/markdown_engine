@@ -816,6 +816,11 @@ final class ReusableBlockInlineResolver {
     );
   }
 
+  /// Whether any unmatched footnote reference was collected since the last
+  /// reset.
+  bool get hasUndefinedFootnoteReferences =>
+      _resolver._sc._undefinedFootnoteRefs?.isNotEmpty ?? false;
+
   /// Returns any unmatched footnote references collected during the most
   /// recent [parseParagraph] or [resolveTableRow] call(s).
   List<MarkdownFootnoteReference> takeUndefinedFootnoteReferences() =>

@@ -1028,8 +1028,7 @@ final class StreamingMarkdownController {
         span: newSpan,
       ),
     ]);
-    _activeUndefinedFootnotes = _blockInlineResolver
-        .takeUndefinedFootnoteReferences();
+    _syncActiveUndefinedFootnotesFrom(0);
     return true;
   }
 
@@ -1066,8 +1065,7 @@ final class StreamingMarkdownController {
       ),
       span: newParaSpan,
     );
-    _activeUndefinedFootnotes = _blockInlineResolver
-        .takeUndefinedFootnoteReferences();
+    _syncActiveUndefinedFootnotesFrom(0);
     _activeBlocks = freezeFreshList(<MarkdownBlockNode>[
       createFrozenBlockQuoteNode(
         blockId: prevQuote.blockId,
@@ -1112,10 +1110,7 @@ final class StreamingMarkdownController {
       ),
       span: newParaSpan,
     );
-    _replaceActiveUndefinedFootnotesFrom(
-      prevLastPara.span.startOffset,
-      _blockInlineResolver.takeUndefinedFootnoteReferences(),
-    );
+    _syncActiveUndefinedFootnotesFrom(prevLastPara.span.startOffset);
     final List<MarkdownBlockNode> nextItemChildren;
     if (prevItemChildren.length == 1) {
       nextItemChildren = freezeFreshList(<MarkdownBlockNode>[nextPara]);
@@ -1229,10 +1224,7 @@ final class StreamingMarkdownController {
               tableRowLocalEnd: nextLen,
               tableRowLine: newSpan.endLine,
             );
-        _replaceActiveUndefinedFootnotesFrom(
-          _tailOffset + oldTailLen,
-          _blockInlineResolver.takeUndefinedFootnoteReferences(),
-        );
+        _syncActiveUndefinedFootnotesFrom(_tailOffset + oldTailLen);
         _publishFastTable(
           prevTable,
           alignments,
@@ -1272,10 +1264,7 @@ final class StreamingMarkdownController {
               tableRowLocalEnd: oldTailLen + firstNlIdx,
               tableRowLine: newSpan.endLine,
             );
-        _replaceActiveUndefinedFootnotesFrom(
-          _tailOffset + oldTailLen,
-          _blockInlineResolver.takeUndefinedFootnoteReferences(),
-        );
+        _syncActiveUndefinedFootnotesFrom(_tailOffset + oldTailLen);
         _publishFastTable(
           prevTable,
           alignments,
@@ -1319,10 +1308,7 @@ final class StreamingMarkdownController {
         tableRowLocalEnd: nextLen,
         tableRowLine: newSpan.endLine,
       );
-      _replaceActiveUndefinedFootnotesFrom(
-        _tailOffset + _fastTableLastLineStart,
-        _blockInlineResolver.takeUndefinedFootnoteReferences(),
-      );
+      _syncActiveUndefinedFootnotesFrom(_tailOffset + _fastTableLastLineStart);
       nextRows[nextRows.length - 1] = builtRow;
       _publishFastTable(
         prevTable,
@@ -1366,10 +1352,7 @@ final class StreamingMarkdownController {
               tableRowLocalEnd: nextLen - 1,
               tableRowLine: newSpan.endLine,
             );
-        _replaceActiveUndefinedFootnotesFrom(
-          _tailOffset + prevRowStart,
-          _blockInlineResolver.takeUndefinedFootnoteReferences(),
-        );
+        _syncActiveUndefinedFootnotesFrom(_tailOffset + prevRowStart);
         final List<List<TableCellNode>> copied = List<List<TableCellNode>>.of(
           prevRows,
         );
@@ -1415,10 +1398,7 @@ final class StreamingMarkdownController {
             tableRowLocalEnd: nextLen,
             tableRowLine: newSpan.endLine,
           );
-      _replaceActiveUndefinedFootnotesFrom(
-        _tailOffset + nlPos + 1,
-        _blockInlineResolver.takeUndefinedFootnoteReferences(),
-      );
+      _syncActiveUndefinedFootnotesFrom(_tailOffset + nlPos + 1);
       nextRows = freezeFreshList(<List<TableCellNode>>[
         ...prevRows,
         newBuiltRow,
@@ -1459,10 +1439,7 @@ final class StreamingMarkdownController {
             tableRowLocalEnd: nextLen,
             tableRowLine: newSpan.endLine,
           );
-      _replaceActiveUndefinedFootnotesFrom(
-        _tailOffset + prevRowStart,
-        _blockInlineResolver.takeUndefinedFootnoteReferences(),
-      );
+      _syncActiveUndefinedFootnotesFrom(_tailOffset + prevRowStart);
       nextRows = freezeFreshList(<List<TableCellNode>>[
         for (int i = 0; i < prevRows.length - 1; i++) prevRows[i],
         updatedLastRow,
@@ -1742,6 +1719,21 @@ final class StreamingMarkdownController {
     return true;
   }
 
+  /// Replaces the active undefined references from [startOffset] on with the
+  /// ones the last fast-path inline parse collected. With none collected and
+  /// none active, a stream without footnote citations does nothing here.
+  void _syncActiveUndefinedFootnotesFrom(int startOffset) {
+    final List<MarkdownFootnoteReference> active = _activeUndefinedFootnotes;
+    if (active.isEmpty &&
+        !_blockInlineResolver.hasUndefinedFootnoteReferences) {
+      return;
+    }
+    _replaceActiveUndefinedFootnotesFrom(
+      startOffset,
+      _blockInlineResolver.takeUndefinedFootnoteReferences(),
+    );
+  }
+
   void _replaceActiveUndefinedFootnotesFrom(
     int startOffset,
     List<MarkdownFootnoteReference> replacement,
@@ -1773,8 +1765,14 @@ final class StreamingMarkdownController {
     _activeUndefinedFootnotes = freezeFreshList(merged);
   }
 
-  List<MarkdownFootnoteReference> _buildStreamingUndefinedFootnotes() =>
-      _combineUndefinedFootnotes(_activeUndefinedFootnotes);
+  List<MarkdownFootnoteReference> _buildStreamingUndefinedFootnotes() {
+    if (_settledUndefinedFootnotes == null &&
+        _openListUndefinedFootnotes == null &&
+        _activeUndefinedFootnotes.isEmpty) {
+      return const <MarkdownFootnoteReference>[];
+    }
+    return _combineUndefinedFootnotes(_activeUndefinedFootnotes);
+  }
 
   List<MarkdownFootnoteReference> _combineUndefinedFootnotes(
     List<MarkdownFootnoteReference> tailRefs,
