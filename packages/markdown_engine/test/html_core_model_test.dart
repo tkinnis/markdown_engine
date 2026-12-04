@@ -259,13 +259,24 @@ void main() {
         'See <a href="https://example.org">inline</a>.',
       );
       final ParagraphNode inlinePara = inlineDoc.blocks.single as ParagraphNode;
-      expect(inlinePara.children, const <MarkdownInlineNode>[
-        TextNode('See '),
-        RawHtmlInlineNode('<a href="https://example.org">'),
-        TextNode('inline'),
-        RawHtmlInlineNode('</a>'),
-        TextNode('.'),
-      ]);
+      expect(
+        inlinePara.children
+            .map(
+              (MarkdownInlineNode n) => switch (n) {
+                TextNode(:final String text) => 'text:$text',
+                RawHtmlInlineNode(:final String html) => 'html:$html',
+                _ => n.runtimeType.toString(),
+              },
+            )
+            .toList(),
+        <String>[
+          'text:See ',
+          'html:<a href="https://example.org">',
+          'text:inline',
+          'html:</a>',
+          'text:.',
+        ],
+      );
     });
 
     test('enforces all seven HTML MarkdownBudgets caps with unchanged cbf0758 '
