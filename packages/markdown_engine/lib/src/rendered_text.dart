@@ -72,13 +72,19 @@ final class MarkdownRenderedText {
     required this.text,
     List<MarkdownRenderedSpan> spans = const <MarkdownRenderedSpan>[],
     this.blockSpan = SourceSpan.zero,
-  }) : _spans = freezeList(spans);
+  }) : _spans = freezeList(spans),
+       _block = null,
+       _softBreakAsHardBreak = false;
 
   const MarkdownRenderedText._frozen({
     required this.text,
     required List<MarkdownRenderedSpan> spans,
     required this.blockSpan,
-  }) : _spans = spans;
+    MarkdownBlockNode? block,
+    bool softBreakAsHardBreak = false,
+  }) : _spans = spans,
+       _block = block,
+       _softBreakAsHardBreak = softBreakAsHardBreak;
 
   /// Rendered plain text of this block following [MarkdownTextStyle.rendered]
   /// semantics.
@@ -88,6 +94,37 @@ final class MarkdownRenderedText {
   final SourceSpan blockSpan;
 
   final List<MarkdownRenderedSpan> _spans;
+  final MarkdownBlockNode? _block;
+  final bool _softBreakAsHardBreak;
+
+  /// Returns the block nodes whose rendered range contains [renderedOffset],
+  /// outermost first, or an empty list when [renderedOffset] is outside
+  /// `[0, text.length)`, falls on a separator that belongs to no block, or
+  /// this instance was not built by `MarkdownDocument.renderedTextOf`.
+  ///
+  /// A match in a `<details>` summary yields a path ending at the details
+  /// node; a match in its body yields a path that continues into the child
+  /// block. The ranges are produced by one walk of the block's subtree per
+  /// call, so [MarkdownDocument.renderedTextOf] itself records none.
+  List<MarkdownBlockNode> blockPathAt(int renderedOffset) {
+    final MarkdownBlockNode? block = _block;
+    if (block == null || renderedOffset < 0 || renderedOffset >= text.length) {
+      return const <MarkdownBlockNode>[];
+    }
+    final _RenderedTextAstBuilder builder = _RenderedTextAstBuilder(
+      withSpans: false,
+      softBreakAsHardBreak: _softBreakAsHardBreak,
+      recordBlocks: true,
+    );
+    builder._writeBlock(block, 0, 0);
+    final List<MarkdownBlockNode> path = <MarkdownBlockNode>[];
+    for (final _BlockRange range in builder._blockRanges) {
+      if (range.start <= renderedOffset && renderedOffset < range.end) {
+        path.add(range.node);
+      }
+    }
+    return freezeFreshList(path);
+  }
 
   /// Non-overlapping [MarkdownRenderedSpan]s ordered by
   /// [MarkdownRenderedSpan.renderedStart] partitioning `[0, text.length)`.
@@ -283,7 +320,19 @@ MarkdownRenderedText buildRenderedText(
     softBreakAsHardBreak: softBreakAsHardBreak,
   );
   builder._writeBlock(block, 0, 0);
-  return builder.finish(block.span);
+  return builder.finish(
+    block.span,
+    block: block,
+    softBreakAsHardBreak: softBreakAsHardBreak,
+  );
+}
+
+/// The rendered range of one block node, recorded by a walk that asks for it.
+final class _BlockRange {
+  _BlockRange(this.node, this.start) : end = start;
+  final MarkdownBlockNode node;
+  final int start;
+  int end;
 }
 
 /// The one walk that decides the `.rendered` text of a block. With
@@ -293,9 +342,15 @@ final class _RenderedTextAstBuilder {
   _RenderedTextAstBuilder({
     required this.withSpans,
     bool softBreakAsHardBreak = false,
+    this.recordBlocks = false,
   }) : _softBreakAsHardBreak = softBreakAsHardBreak;
 
   final bool withSpans;
+
+  /// Whether [_writeBlock] records each block's rendered range in
+  /// [_blockRanges], pre-order.
+  final bool recordBlocks;
+  final List<_BlockRange> _blockRanges = <_BlockRange>[];
   final bool _softBreakAsHardBreak;
   final List<String> _chunks = <String>[];
   final List<MarkdownRenderedSpan> _spans = <MarkdownRenderedSpan>[];
@@ -303,12 +358,17 @@ final class _RenderedTextAstBuilder {
 
   String get text => _chunks.isEmpty ? '' : _chunks.join();
 
-  MarkdownRenderedText finish(SourceSpan blockSpan) =>
-      MarkdownRenderedText._frozen(
-        text: text,
-        spans: freezeFreshList(_spans),
-        blockSpan: blockSpan,
-      );
+  MarkdownRenderedText finish(
+    SourceSpan blockSpan, {
+    MarkdownBlockNode? block,
+    bool softBreakAsHardBreak = false,
+  }) => MarkdownRenderedText._frozen(
+    text: text,
+    spans: freezeFreshList(_spans),
+    blockSpan: blockSpan,
+    block: block,
+    softBreakAsHardBreak: softBreakAsHardBreak,
+  );
 
   /// Appends [text]; with [withSpans], maps it to [inline] shifted by the
   /// accumulated deltas (none for synthesized text).
@@ -381,6 +441,17 @@ final class _RenderedTextAstBuilder {
   }
 
   void _writeBlock(MarkdownBlockNode block, int offD, int lineD) {
+    if (!recordBlocks) {
+      _writeBlockBody(block, offD, lineD);
+      return;
+    }
+    final _BlockRange range = _BlockRange(block, _renderedLen);
+    _blockRanges.add(range);
+    _writeBlockBody(block, offD, lineD);
+    range.end = _renderedLen;
+  }
+
+  void _writeBlockBody(MarkdownBlockNode block, int offD, int lineD) {
     _countVisit();
     switch (block) {
       case FrontmatterNode():
