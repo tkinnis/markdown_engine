@@ -1913,6 +1913,12 @@ final class _MarkdownParagraphLeafElement extends LeafRenderObjectElement {
   }
 
   @override
+  void activate() {
+    super.activate();
+    (renderObject as RenderMarkdownParagraph)._attachLeafElement(this);
+  }
+
+  @override
   void deactivate() {
     _releaseKeepAlive();
     super.deactivate();

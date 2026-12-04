@@ -1995,6 +1995,7 @@ Widget _buildTable(
         maxWidth: maxCellW,
         positionSpan: renderContext.inlinePositionSpan,
         resolveHtml: renderContext.resolveHtml,
+        softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
       );
     } else {
       final AlignmentGeometry boxAlign = _boxAlignmentForTableAlignment(
@@ -2014,6 +2015,7 @@ Widget _buildTable(
         environment: env,
         positionSpan: renderContext.inlinePositionSpan,
         resolveHtml: renderContext.resolveHtml,
+        softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
       );
       cellContent = ConstrainedBox(
         constraints: richCellConstraints,

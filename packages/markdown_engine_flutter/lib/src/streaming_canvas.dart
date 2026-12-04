@@ -3492,6 +3492,7 @@ final class _ResolvedCanvasStyles {
               style,
               activeTheme,
               cachedCodeSpanStyle: codeSpanStyle,
+              softBreakAsHardBreak: softBreakAsHardBreak,
             );
         final TextPainter tp;
         if (cached != null && cached.alignment == align) {
