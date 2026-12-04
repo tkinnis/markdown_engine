@@ -5,7 +5,8 @@ import 'package:flutter/painting.dart';
 /// widget counts as one unit). A span that carries a `semanticsLabel` is kept
 /// whole and unpainted, because splitting it would change what it announces.
 ///
-/// The range at [currentIndex] uses [currentColor], the others [matchColor].
+/// The ranges from [currentIndex] on use [currentColor], the ones before it
+/// [matchColor].
 /// Subtrees no range touches are shared with [base]; a split span keeps its
 /// recognizer, mouse cursor and hover callbacks on every part.
 InlineSpan highlightInlineSpan(
@@ -82,7 +83,7 @@ final class _Highlighter {
         final int lo = ranges[i].$1 < start ? start : ranges[i].$1;
         final int hi = ranges[i].$2 > textEnd ? textEnd : ranges[i].$2;
         if (lo < hi) {
-          cuts.add((lo, hi, i == currentIndex ? current : match));
+          cuts.add((lo, hi, i >= currentIndex ? current : match));
         }
       }
       cuts.sort(((int, int, Color) a, (int, int, Color) b) => a.$1 - b.$1);

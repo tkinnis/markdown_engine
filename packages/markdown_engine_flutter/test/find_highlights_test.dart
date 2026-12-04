@@ -1,0 +1,370 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+import 'package:markdown_engine_flutter/src/fast_text.dart';
+
+const Color _match = Color(0xFF00AA00);
+const Color _current = Color(0xFFAA0000);
+
+MarkdownThemeData _theme(BuildContext context) =>
+    MarkdownThemeData.fromTheme(context)
+        .copyWith(findMatchColor: _match, currentFindMatchColor: _current);
+
+Widget _app(Widget child, {double height = 400}) => MaterialApp(
+  home: Scaffold(
+    body: SizedBox(height: height, child: child),
+  ),
+);
+
+Future<void> _settle(WidgetTester tester) async {
+  for (int i = 0; i < 4; i++) {
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+}
+
+/// The highlighted text runs painted by every leaf, by colour.
+Map<Color, List<String>> _painted(WidgetTester tester) {
+  final Map<Color, List<String>> out = <Color, List<String>>{};
+  void visit(InlineSpan span) {
+    if (span is TextSpan) {
+      final Color? c = span.style?.backgroundColor;
+      if ((c == _match || c == _current) && span.text != null) {
+        out.putIfAbsent(c!, () => <String>[]).add(span.text!);
+      }
+      span.children?.forEach(visit);
+    }
+  }
+
+  for (final RenderObject ro
+      in Set<RenderObject>.identity()..addAll(tester.allRenderObjects)) {
+    if (ro is RenderMarkdownParagraph) {
+      visit(ro.paintedText);
+    } else if (ro is RenderParagraph) {
+      visit(ro.text);
+    }
+  }
+  return out;
+}
+
+Iterable<MarkdownTextLeaf> _leaves(WidgetTester tester) =>
+    (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+        .whereType<MarkdownTextLeaf>()
+        .where((MarkdownTextLeaf l) => l.isContentLeaf);
+
+Widget _view(
+  String data,
+  MarkdownController controller, {
+  MarkdownOptions options = const MarkdownOptions(),
+  Key? key,
+  double? fontSize,
+}) => _app(
+  Builder(
+    builder: (BuildContext context) => MarkdownView(
+      data,
+      key: key,
+      options: options,
+      controller: controller,
+      theme: fontSize == null
+          ? _theme(context)
+          : _theme(context).copyWith(fontSize: fontSize),
+    ),
+  ),
+);
+
+void main() {
+  group('painted highlights', () {
+    testWidgets('paint the matched ranges and the current one apart', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _view('alpha beta alpha\n\nother alpha\n', controller),
+      );
+      await _settle(tester);
+      final List<MarkdownTextMatch> found = controller.find('alpha');
+      expect(found, hasLength(3));
+      controller.setHighlights(found, current: found[1]);
+      await _settle(tester);
+      Map<Color, List<String>> painted = _painted(tester);
+      expect(painted[_match], <String>['alpha', 'alpha']);
+      expect(painted[_current], <String>['alpha']);
+      expect(controller.highlights.value.current, found[1]);
+
+      final Iterable<RenderMarkdownParagraph> before = tester.allRenderObjects
+          .whereType<RenderMarkdownParagraph>()
+          .where((RenderMarkdownParagraph p) => p.hasHighlight);
+      expect(before, isNotEmpty);
+      controller.clearHighlights();
+      await _settle(tester);
+      painted = _painted(tester);
+      expect(painted, isEmpty);
+      expect(
+        _leaves(tester).any((MarkdownTextLeaf l) => l.hasHighlight),
+        false,
+      );
+      expect(controller.highlights.value, MarkdownHighlights.none);
+      // Mutation that fails this test: leaving the highlighted span installed
+      // in clearHighlightRanges.
+    });
+
+    testWidgets('a block that mounts later is painted when it mounts', (
+      WidgetTester tester,
+    ) async {
+      final String data = <String>[
+        for (int i = 0; i < 200; i++) i == 150 ? 'needle here\n' : 'Para $i\n',
+      ].join('\n');
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(_view(data, controller));
+      await _settle(tester);
+      final List<MarkdownTextMatch> found = controller.find('needle');
+      expect(found, hasLength(1));
+      controller.setHighlights(found);
+      await _settle(tester);
+      expect(_painted(tester), isEmpty);
+      final Future<bool> jump = controller.jumpToPlace(
+        MarkdownReadingPlace(blockIndex: 150, blockId: found.single.blockId),
+      );
+      await _settle(tester);
+      await jump;
+      await _settle(tester);
+      expect(_painted(tester)[_match], <String>['needle']);
+      // Mutation that fails this test: dropping the registerBlock hook.
+    });
+
+    testWidgets('opening a closed details paints the leaves it mounts', (
+      WidgetTester tester,
+    ) async {
+      const String data =
+          '<details>\n<summary>Sum</summary>\n\nHidden needle\n\n</details>\n';
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _view(
+          data,
+          controller,
+          options: const MarkdownOptions(resolveHtml: true),
+        ),
+      );
+      await _settle(tester);
+      final List<MarkdownTextMatch> found = controller.find('needle');
+      expect(found, hasLength(1));
+      controller.setHighlights(found);
+      await _settle(tester);
+      expect(_painted(tester), isEmpty);
+      final MarkdownBlockNode details = controller.document.blocks.firstWhere(
+        (MarkdownBlockNode b) => b is DetailsBlockNode,
+      );
+      controller.setDetailsOpen(details.blockId, true);
+      await _settle(tester);
+      expect(_painted(tester)[_match], <String>['needle']);
+      // Mutation that fails this test: skipping the re-apply in
+      // setDetailsOpen.
+    });
+
+    testWidgets('an equal rebuild keeps the highlight, a changed theme '
+        're-applies it', (WidgetTester tester) async {
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(_view('one needle two\n', controller));
+      await _settle(tester);
+      controller.setHighlights(controller.find('needle'));
+      await _settle(tester);
+      final int applied = controller.debugHighlightApplications;
+      expect(_painted(tester)[_match], <String>['needle']);
+
+      await tester.pumpWidget(_view('one needle two\n', controller));
+      await _settle(tester);
+      expect(_painted(tester)[_match], <String>['needle']);
+      expect(controller.debugHighlightApplications, applied);
+
+      await tester.pumpWidget(
+        _view('one needle two\n', controller, fontSize: 31),
+      );
+      await _settle(tester);
+      expect(_painted(tester)[_match], <String>['needle']);
+      expect(controller.debugHighlightApplications, greaterThan(applied));
+      // Mutations that fail this test: assigning the span unconditionally in
+      // updateContent, and removing the onHighlightDropped callback.
+    });
+
+    testWidgets(
+      'a document edit keeps unchanged blocks and drops edited ones',
+      (WidgetTester tester) async {
+        final MarkdownController controller = MarkdownController();
+        addTearDown(controller.dispose);
+        await tester.pumpWidget(
+          _view('first needle\n\nsecond needle\n', controller),
+        );
+        await _settle(tester);
+        final List<MarkdownTextMatch> found = controller.find('needle');
+        controller.setHighlights(found, current: found.last);
+        await _settle(tester);
+        expect(_painted(tester)[_match], <String>['needle']);
+        expect(_painted(tester)[_current], <String>['needle']);
+
+        await tester.pumpWidget(
+          _view('first needle\n\nsecond needle!\n', controller),
+        );
+        await _settle(tester);
+        final MarkdownHighlights now = controller.highlights.value;
+        expect(now.matches, <MarkdownTextMatch>[found.first]);
+        expect(now.current, isNull);
+        expect(_painted(tester)[_match], <String>['needle']);
+        expect(_painted(tester)[_current], isNull);
+        // Mutations that fail this test: clearing all highlights on a document
+        // change (the first block's assertion), and keeping all (the edited
+        // block's assertion).
+      },
+    );
+
+    testWidgets(
+      'an unchanged document keeps the highlights, other text drops them',
+      (WidgetTester tester) async {
+        final MarkdownController controller = MarkdownController();
+        addTearDown(controller.dispose);
+        await tester.pumpWidget(_view('Intro.\n\nNeedle text.\n', controller));
+        await _settle(tester);
+        controller.setHighlights(controller.find('Needle'));
+        await _settle(tester);
+        controller.updateDocument(controller.document);
+        await _settle(tester);
+        expect(controller.highlights.value.matches, hasLength(1));
+        controller.updateDocument(
+          const MarkdownEngine().parse('Intro.\n\nOther text.\n'),
+        );
+        await _settle(tester);
+        expect(controller.highlights.value, MarkdownHighlights.none);
+      },
+    );
+
+    testWidgets('an alert title equal to the paragraph text paints nothing', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _view(
+          '> [!NOTE]\n> Note\n',
+          controller,
+          options: const MarkdownOptions(),
+        ),
+      );
+      await _settle(tester);
+      final List<MarkdownTextMatch> found = controller.find('Note');
+      expect(found, hasLength(2));
+      controller.setHighlights(found);
+      await _settle(tester);
+      expect(_painted(tester), isEmpty);
+      expect(controller.highlights.value.matches, hasLength(2));
+      // Mutation that fails this test: leftmost-only alignment.
+    });
+
+    testWidgets('text around an inline widget is painted', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _view('before ![pic](asset.png) needle after\n', controller),
+      );
+      await _settle(tester);
+      final List<MarkdownTextMatch> found = controller.find('needle');
+      expect(found, hasLength(1));
+      controller.setHighlights(found);
+      await _settle(tester);
+      expect(_painted(tester)[_match], <String>['needle']);
+    });
+
+    testWidgets('the default path allocates and applies nothing', (
+      WidgetTester tester,
+    ) async {
+      final String data = <String>[
+        for (int i = 0; i < 100; i++) 'Paragraph $i\n',
+      ].join('\n');
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(_view(data, controller));
+      await _settle(tester);
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, -900));
+      await _settle(tester);
+      expect(controller.debugHighlightApplications, 0);
+      expect(controller.debugHighlightStateAllocated, isFalse);
+      expect(
+        _leaves(tester).any((MarkdownTextLeaf l) => l.hasHighlight),
+        false,
+      );
+
+      controller.setHighlights(controller.find('Paragraph 9'));
+      expect(controller.debugHighlightStateAllocated, isTrue);
+      controller.clearHighlights();
+      await _settle(tester);
+      expect(controller.debugHighlightStateAllocated, isFalse);
+      expect(
+        _leaves(tester).any((MarkdownTextLeaf l) => l.hasHighlight),
+        false,
+      );
+      // Mutations that fail this test: allocating the highlights notifier in
+      // the controller constructor, and setting a leaf's highlight base on
+      // construction.
+    });
+
+    testWidgets('a sliver document paints like a view', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownDocument doc = const MarkdownEngine().parse(
+        'one needle two\n\nthree\n',
+      );
+      final MarkdownController controller = MarkdownController(
+        initialDocument: doc,
+      );
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _app(
+          Builder(
+            builder: (BuildContext context) => CustomScrollView(
+              slivers: <Widget>[
+                SliverMarkdownDocument(
+                  document: doc,
+                  controller: controller,
+                  theme: _theme(context),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await _settle(tester);
+      controller.setHighlights(controller.find('needle'));
+      await _settle(tester);
+      expect(_painted(tester)[_match], <String>['needle']);
+    });
+
+    testWidgets('a streaming view with a controller paints the settled text', (
+      WidgetTester tester,
+    ) async {
+      final StreamingMarkdownController stream = StreamingMarkdownController()
+        ..append('one needle two\n\nthree\n\n');
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _app(
+          Builder(
+            builder: (BuildContext context) => MarkdownView.streaming(
+              controller: stream,
+              markdownController: controller,
+              theme: _theme(context),
+            ),
+          ),
+        ),
+      );
+      await _settle(tester);
+      controller.setHighlights(controller.find('needle'));
+      await _settle(tester);
+      expect(_painted(tester)[_match], <String>['needle']);
+    });
+  });
+}

@@ -8,7 +8,9 @@ import 'package:flutter/foundation.dart'
         ValueListenable,
         ValueNotifier,
         kDebugMode,
-        precisionErrorTolerance;
+        listEquals,
+        precisionErrorTolerance,
+        visibleForTesting;
 import 'package:flutter/rendering.dart'
     show
         RenderAbstractViewport,
@@ -19,6 +21,7 @@ import 'package:flutter/rendering.dart'
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart';
+
 // The anchor search reads pre-resolved HTML fragments and raw anchor
 // attributes without parsing, and the open-state reconciliation compares block
 // content; all are package-internal.
@@ -31,6 +34,11 @@ import 'package:markdown_engine/src/ast.dart'
         rawLinkAnchorId,
         rawLinkAnchorName,
         rawPreResolvedHtmlFragment;
+
+import 'block_renderer.dart' show MarkdownTopLevelBlockWidget;
+import 'fast_text.dart' show MarkdownTextLeaf;
+import 'rendered_alignment.dart';
+import 'theme.dart' show MarkdownTheme, MarkdownThemeData;
 
 /// Immutable reading position inside a rendered [MarkdownDocument].
 @immutable
@@ -143,6 +151,95 @@ final class MarkdownBlockRange {
       'endBlockIndex: $endBlockIndex)';
 }
 
+/// One find match, as a range of the rendered text of a top-level block.
+///
+/// Offsets are UTF-16 code units in `document.renderedTextOf(block).text` for
+/// the top-level block with [blockId], the same text `toPlainText(style:
+/// MarkdownTextStyle.rendered)` joins.
+@immutable
+final class MarkdownTextMatch {
+  /// Creates a [MarkdownTextMatch].
+  const MarkdownTextMatch({
+    required this.blockId,
+    required this.start,
+    required this.end,
+  });
+
+  /// The [MarkdownBlockNode.blockId] of the top-level block holding the match.
+  final String blockId;
+
+  /// Inclusive start offset in the block's rendered text.
+  final int start;
+
+  /// Exclusive end offset in the block's rendered text.
+  final int end;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MarkdownTextMatch &&
+          blockId == other.blockId &&
+          start == other.start &&
+          end == other.end;
+
+  @override
+  int get hashCode => Object.hash(blockId, start, end);
+
+  @override
+  String toString() => 'MarkdownTextMatch($blockId, $start..$end)';
+}
+
+/// The matches a [MarkdownController] paints, and the one marked as current.
+@immutable
+final class MarkdownHighlights {
+  /// Creates a [MarkdownHighlights] over [matches] with [current] marked.
+  const MarkdownHighlights({
+    this.matches = const <MarkdownTextMatch>[],
+    this.current,
+  });
+
+  /// No highlights.
+  static const MarkdownHighlights none = MarkdownHighlights();
+
+  /// The highlighted matches, in document order.
+  final List<MarkdownTextMatch> matches;
+
+  /// The match painted with `currentFindMatchColor`, or `null`; one element of
+  /// [matches] otherwise.
+  final MarkdownTextMatch? current;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MarkdownHighlights &&
+          current == other.current &&
+          listEquals(matches, other.matches);
+
+  @override
+  int get hashCode => Object.hash(current, Object.hashAll(matches));
+
+  @override
+  String toString() =>
+      'MarkdownHighlights(${matches.length} matches, current: $current)';
+}
+
+/// How far [MarkdownController.revealMatch] got.
+enum MarkdownRevealResult {
+  /// The block is not in the document, or the match range is stale.
+  notFound,
+
+  /// A newer navigation or the disposal of the controller ended the reveal.
+  cancelled,
+
+  /// The block was scrolled to and its top is in view, but the match's own
+  /// rectangle could not be placed, for example because the block's text
+  /// cannot be matched to its rendered text unambiguously.
+  blockReached,
+
+  /// The rectangle of the match was shown on screen.
+  matchShown,
+}
+
 /// Controller coordinating parsed document state, heading outline navigation,
 /// parse telemetry, and reading position across Markdown widgets.
 final class MarkdownController extends ChangeNotifier {
@@ -199,6 +296,13 @@ final class MarkdownController extends ChangeNotifier {
   int _navigationEpoch = 0;
   MarkdownReadingPlace? _lockedPlace;
   double _lockedPixels = 0.0;
+
+  ValueNotifier<MarkdownHighlights>? _highlightsNotifier;
+  MarkdownHighlights _highlightState = MarkdownHighlights.none;
+  Map<String, List<MarkdownTextMatch>>? _matchesByBlock;
+  Map<String, Object?>? _highlightIdentity;
+  Map<String, String>? _highlightText;
+  Set<String>? _pendingHighlightBlocks;
 
   Map<String, bool>? _detailsOpenByBlockId;
   Map<String, Object>? _detailsContexts;
@@ -306,6 +410,9 @@ final class MarkdownController extends ChangeNotifier {
     if (docChanged && openMap != null && openMap.isNotEmpty) {
       _reconcileDetailsState(previousDocument, document, openMap);
     }
+    if (docChanged && _matchesByBlock != null) {
+      _pruneHighlights();
+    }
     if ((docChanged || frontmatterChanged) &&
         _visibleBlocksListenable != null) {
       _visibleBlocksListenable!.clampTo(_document.blocks.length);
@@ -387,6 +494,10 @@ final class MarkdownController extends ChangeNotifier {
     if (_visibleBlocksListenable != null) {
       _scheduleVisibleRecompute();
     }
+    final Map<String, List<MarkdownTextMatch>>? highlighted = _matchesByBlock;
+    if (highlighted != null && highlighted.containsKey(blockId)) {
+      _queueHighlight(blockId);
+    }
     if (_pendingInitialPlace != null) {
       _maybeScheduleInitialPlaceJump();
     }
@@ -460,6 +571,11 @@ final class MarkdownController extends ChangeNotifier {
         (_findDetailsInitiallyOpen(_document.blocks, blockId) ?? false);
     (_detailsOpenByBlockId ??= <String, bool>{})[blockId] = isOpen;
     _markDetailsElementsDirty(blockId);
+    if (_matchesByBlock != null) {
+      for (final String id in _matchesByBlock!.keys) {
+        _queueHighlight(id, afterNextFrame: true);
+      }
+    }
     if (previous != isOpen) {
       _notifySafely();
     }
@@ -864,6 +980,437 @@ final class MarkdownController extends ChangeNotifier {
       curve,
       navEpoch,
     );
+  }
+
+  // ---- find and highlights -----------------------------------------------
+
+  /// Finds [pattern] in the rendered text of every top-level block of
+  /// [document], mounted or not and including the content of closed
+  /// `<details>`, in document order.
+  ///
+  /// The text searched is `document.renderedTextOf(block).text`, so soft
+  /// breaks are spaces, alert titles are included and list markers are not.
+  /// A match never spans two blocks and zero-length matches are skipped. A
+  /// [String] pattern matches literally and case-sensitively; use a
+  /// [RegExp] with `caseSensitive: false` to ignore case. Frontmatter is
+  /// searched only while [showFrontmatter] is `true`.
+  ///
+  /// Sets no highlights; pass the result to [setHighlights] to paint it.
+  List<MarkdownTextMatch> find(Pattern pattern) {
+    final List<MarkdownTextMatch> out = <MarkdownTextMatch>[];
+    for (final MarkdownBlockNode block in _document.blocks) {
+      if (block is FrontmatterNode && !_showFrontmatter) {
+        continue;
+      }
+      final String text = _document.renderedTextOf(block).text;
+      if (text.isEmpty) {
+        continue;
+      }
+      for (final Match m in pattern.allMatches(text)) {
+        if (m.end > m.start) {
+          out.add(
+            MarkdownTextMatch(
+              blockId: block.blockId,
+              start: m.start,
+              end: m.end,
+            ),
+          );
+        }
+      }
+    }
+    return out;
+  }
+
+  /// The matches painted behind the text of mounted blocks, starting at
+  /// [MarkdownHighlights.none].
+  ///
+  /// Changes through [setHighlights], [clearHighlights] and when
+  /// [updateDocument] removes the matches of an edited block. Reading this
+  /// getter allocates the notifier; a controller that never highlights
+  /// allocates nothing.
+  ValueListenable<MarkdownHighlights> get highlights => _highlightsNotifier ??=
+      ValueNotifier<MarkdownHighlights>(_highlightState);
+
+  /// Replaces the highlighted matches with [matches] and marks [current].
+  ///
+  /// Matches that do not lie inside the rendered text of a block of
+  /// [document] are dropped, and [current] is dropped unless it is one of the
+  /// remaining matches. The highlights are painted on mounted blocks and on
+  /// blocks that mount later.
+  ///
+  /// Text drawn by widgets inside a paragraph (math, keyboard keys, footnote
+  /// references, image alt text), alert titles, footnote back-links and the
+  /// disclosure arrow are found and revealable but not painted. A block whose
+  /// text leaves cannot be placed in its rendered text unambiguously is not
+  /// painted either.
+  void setHighlights(
+    Iterable<MarkdownTextMatch> matches, {
+    MarkdownTextMatch? current,
+  }) {
+    if (_isDisposed) {
+      return;
+    }
+    final Map<String, List<MarkdownTextMatch>> byBlock =
+        <String, List<MarkdownTextMatch>>{};
+    final Map<String, Object?> identity = <String, Object?>{};
+    final Map<String, String> texts = <String, String>{};
+    final Map<String, int> order = <String, int>{};
+    final List<MarkdownTextMatch> kept = <MarkdownTextMatch>[];
+    for (final MarkdownTextMatch m in matches) {
+      final int? index = _indexForBlockId(m.blockId);
+      if (index == null) {
+        continue;
+      }
+      final MarkdownBlockNode block = _document.blocks[index];
+      final String text = texts[m.blockId] ??= _document
+          .renderedTextOf(block)
+          .text;
+      if (m.start < 0 || m.end <= m.start || m.end > text.length) {
+        continue;
+      }
+      identity[m.blockId] = block.contentIdentity;
+      order[m.blockId] = index;
+      byBlock.putIfAbsent(m.blockId, () => <MarkdownTextMatch>[]).add(m);
+      kept.add(m);
+    }
+    kept.sort((MarkdownTextMatch a, MarkdownTextMatch b) {
+      final int byIndex = order[a.blockId]!.compareTo(order[b.blockId]!);
+      return byIndex != 0 ? byIndex : a.start.compareTo(b.start);
+    });
+    for (final List<MarkdownTextMatch> list in byBlock.values) {
+      list.sort(
+        (MarkdownTextMatch a, MarkdownTextMatch b) => a.start - b.start,
+      );
+    }
+    final MarkdownTextMatch? effectiveCurrent =
+        current != null && kept.contains(current) ? current : null;
+    _installHighlights(
+      byBlock,
+      identity,
+      texts,
+      MarkdownHighlights(
+        matches: List<MarkdownTextMatch>.unmodifiable(kept),
+        current: effectiveCurrent,
+      ),
+    );
+  }
+
+  /// Removes every highlight.
+  void clearHighlights() {
+    if (_isDisposed || _matchesByBlock == null) {
+      return;
+    }
+    _installHighlights(null, null, null, MarkdownHighlights.none);
+  }
+
+  void _installHighlights(
+    Map<String, List<MarkdownTextMatch>>? byBlock,
+    Map<String, Object?>? identity,
+    Map<String, String>? texts,
+    MarkdownHighlights next,
+  ) {
+    final Set<String> affected = <String>{
+      ...?_matchesByBlock?.keys,
+      ...?byBlock?.keys,
+    };
+    final bool hasAny = byBlock != null && byBlock.isNotEmpty;
+    _matchesByBlock = hasAny ? byBlock : null;
+    _highlightIdentity = hasAny ? identity : null;
+    _highlightText = hasAny ? texts : null;
+    _publishHighlights(next);
+    affected.forEach(_queueHighlight);
+  }
+
+  void _publishHighlights(MarkdownHighlights next) {
+    if (next == _highlightState) {
+      return;
+    }
+    _highlightState = next;
+    final ValueNotifier<MarkdownHighlights>? notifier = _highlightsNotifier;
+    if (notifier == null) {
+      return;
+    }
+    final SchedulerBinding? binding = _safeSchedulerBinding();
+    if (binding != null) {
+      final SchedulerPhase phase = binding.schedulerPhase;
+      if (phase == SchedulerPhase.persistentCallbacks ||
+          phase == SchedulerPhase.midFrameMicrotasks) {
+        binding.addPostFrameCallback((Duration _) {
+          if (!_isDisposed) {
+            notifier.value = _highlightState;
+          }
+        });
+        return;
+      }
+    }
+    notifier.value = next;
+  }
+
+  /// Drops the matches of blocks that left [document], whose content
+  /// identity changed or whose rendered text changed, and applies the rest
+  /// again.
+  void _pruneHighlights() {
+    final Map<String, List<MarkdownTextMatch>>? byBlock = _matchesByBlock;
+    if (byBlock == null) {
+      return;
+    }
+    final Map<String, Object?> identity = _highlightIdentity!;
+    final Map<String, String> texts = _highlightText!;
+    final Set<String> dropped = <String>{};
+    for (final String id in byBlock.keys) {
+      final int? index = _indexForBlockId(id);
+      final MarkdownBlockNode? block = index == null
+          ? null
+          : _document.blocks[index];
+      if (block == null ||
+          !identical(block.contentIdentity, identity[id]) ||
+          _document.renderedTextOf(block).text != texts[id]) {
+        dropped.add(id);
+      }
+    }
+    if (dropped.isNotEmpty) {
+      for (final String id in dropped) {
+        byBlock.remove(id);
+        identity.remove(id);
+        texts.remove(id);
+      }
+      final MarkdownHighlights previous = _highlightState;
+      final MarkdownTextMatch? current =
+          previous.current != null &&
+              !dropped.contains(previous.current!.blockId)
+          ? previous.current
+          : null;
+      final List<MarkdownTextMatch> remaining = <MarkdownTextMatch>[
+        for (final MarkdownTextMatch m in previous.matches)
+          if (!dropped.contains(m.blockId)) m,
+      ];
+      if (byBlock.isEmpty) {
+        _matchesByBlock = null;
+        _highlightIdentity = null;
+        _highlightText = null;
+      }
+      _publishHighlights(
+        remaining.isEmpty
+            ? MarkdownHighlights.none
+            : MarkdownHighlights(
+                matches: List<MarkdownTextMatch>.unmodifiable(remaining),
+                current: current,
+              ),
+      );
+    }
+    for (final String id in <String>{...dropped, ...?_matchesByBlock?.keys}) {
+      _queueHighlight(id);
+    }
+  }
+
+  /// Applies the highlights of [blockId] to its mounted leaves: at once when
+  /// no frame is being built, otherwise (or when [afterNextFrame] is set,
+  /// because the block is about to rebuild) after the frame.
+  void _queueHighlight(String blockId, {bool afterNextFrame = false}) {
+    final SchedulerBinding? binding = _safeSchedulerBinding();
+    if (binding != null) {
+      final SchedulerPhase phase = binding.schedulerPhase;
+      if (afterNextFrame ||
+          phase == SchedulerPhase.persistentCallbacks ||
+          phase == SchedulerPhase.midFrameMicrotasks) {
+        final Set<String> pending = _pendingHighlightBlocks ??= <String>{};
+        final bool wasEmpty = pending.isEmpty;
+        pending.add(blockId);
+        if (wasEmpty) {
+          binding.addPostFrameCallback((Duration _) {
+            final Set<String>? ids = _pendingHighlightBlocks;
+            _pendingHighlightBlocks = null;
+            if (ids == null || _isDisposed) {
+              return;
+            }
+            ids.forEach(_applyHighlight);
+          });
+          if (afterNextFrame) {
+            binding.scheduleFrame();
+          }
+        }
+        return;
+      }
+    }
+    _applyHighlight(blockId);
+  }
+
+  /// The mounted content leaves under [context], a block host, in document
+  /// order.
+  List<MarkdownTextLeaf> _contentLeavesOf(BuildContext context) {
+    final List<MarkdownTextLeaf> leaves = <MarkdownTextLeaf>[];
+    void visit(Element element) {
+      if (element is RenderObjectElement) {
+        final RenderObject renderObject = element.renderObject;
+        if (renderObject is MarkdownTextLeaf) {
+          final MarkdownTextLeaf leaf = renderObject as MarkdownTextLeaf;
+          if (leaf.isContentLeaf) {
+            leaves.add(leaf);
+          }
+          return;
+        }
+      }
+      element.visitChildren(visit);
+    }
+
+    (context as Element).visitChildren(visit);
+    return leaves;
+  }
+
+  int _debugHighlightApplications = 0;
+
+  /// Number of times highlights were applied to a mounted block.
+  @visibleForTesting
+  int get debugHighlightApplications => _debugHighlightApplications;
+
+  /// Whether any highlight state, or the [highlights] notifier, is allocated.
+  @visibleForTesting
+  bool get debugHighlightStateAllocated =>
+      _highlightsNotifier != null ||
+      _matchesByBlock != null ||
+      _highlightIdentity != null ||
+      _highlightText != null ||
+      _pendingHighlightBlocks != null;
+
+  void _applyHighlight(String blockId) {
+    if (_isDisposed) {
+      return;
+    }
+    final BuildContext? context = _activeContext(_blockContexts, blockId);
+    if (context == null) {
+      return;
+    }
+    _debugHighlightApplications++;
+    final List<MarkdownTextLeaf> leaves = _contentLeavesOf(context);
+    if (leaves.isEmpty) {
+      return;
+    }
+    final List<MarkdownTextMatch>? matches = _matchesByBlock?[blockId];
+    final int? index = _indexForBlockId(blockId);
+    RenderedAlignment? alignment;
+    if (matches != null && index != null) {
+      alignment = alignLeavesToRenderedText(
+        _document.renderedTextOf(_document.blocks[index]).text,
+        <String>[for (final MarkdownTextLeaf l in leaves) l.leafText],
+      );
+    }
+    if (alignment == null) {
+      for (final MarkdownTextLeaf leaf in leaves) {
+        leaf.clearHighlightRanges();
+        leaf.onHighlightDropped = null;
+      }
+      return;
+    }
+    final Widget host = (context as Element).widget;
+    final MarkdownThemeData theme = host is MarkdownTopLevelBlockWidget
+        ? host.renderContext.theme
+        : MarkdownTheme.of(context);
+    final MarkdownTextMatch? current = _highlightState.current;
+    for (int i = 0; i < leaves.length; i++) {
+      final List<(int, int)> normal = <(int, int)>[];
+      final List<(int, int)> marked = <(int, int)>[];
+      for (final MarkdownTextMatch m in matches!) {
+        (m == current ? marked : normal).addAll(
+          alignment.toLeafRanges(i, m.start, m.end),
+        );
+      }
+      final MarkdownTextLeaf leaf = leaves[i];
+      if (normal.isEmpty && marked.isEmpty) {
+        leaf.clearHighlightRanges();
+        leaf.onHighlightDropped = null;
+        continue;
+      }
+      leaf.onHighlightDropped = () => _queueHighlight(blockId);
+      leaf.setHighlightRanges(
+        <(int, int)>[...normal, ...marked],
+        normal.length,
+        theme.findMatchColor,
+        theme.currentFindMatchColor,
+      );
+    }
+  }
+
+  /// Brings [match] into view: opens the closed `<details>` that hide its
+  /// text (never the one whose summary holds it), scrolls its block to the
+  /// top of the viewport and then shows the match's rectangle.
+  ///
+  /// Does not change [highlights] and does not reveal anything for
+  /// [scrollToAnchor]. The result tells how far the reveal got; see
+  /// [MarkdownRevealResult].
+  Future<MarkdownRevealResult> revealMatch(
+    MarkdownTextMatch match, {
+    Duration duration = const Duration(milliseconds: 220),
+    Curve curve = Curves.easeOutCubic,
+  }) async {
+    if (_isDisposed) {
+      return MarkdownRevealResult.cancelled;
+    }
+    final int? index = _indexForBlockId(match.blockId);
+    if (index == null) {
+      return MarkdownRevealResult.notFound;
+    }
+    final MarkdownBlockNode block = _document.blocks[index];
+    final MarkdownRenderedText rendered = _document.renderedTextOf(block);
+    if (match.start < 0 ||
+        match.end <= match.start ||
+        match.end > rendered.length) {
+      return MarkdownRevealResult.notFound;
+    }
+    final List<MarkdownBlockNode> path = rendered.blockPathAt(match.start);
+    for (int i = 0; i + 1 < path.length; i++) {
+      final MarkdownBlockNode node = path[i];
+      if (node is DetailsBlockNode && !isDetailsOpen(node.blockId)) {
+        setDetailsOpen(node.blockId, true);
+      }
+    }
+    await SchedulerBinding.instance.endOfFrame;
+    if (_isDisposed) {
+      return MarkdownRevealResult.cancelled;
+    }
+    final Future<bool> jump = jumpToPlace(
+      MarkdownReadingPlace(blockIndex: index, blockId: match.blockId),
+    );
+    final int epoch = _navigationEpoch;
+    await jump;
+    await SchedulerBinding.instance.endOfFrame;
+    if (_isDisposed || epoch != _navigationEpoch) {
+      return MarkdownRevealResult.cancelled;
+    }
+    final BuildContext? context = _activeContext(_blockContexts, match.blockId);
+    if (context == null) {
+      return MarkdownRevealResult.blockReached;
+    }
+    final List<MarkdownTextLeaf> leaves = _contentLeavesOf(context);
+    final RenderedAlignment? alignment = alignLeavesToRenderedText(
+      rendered.text,
+      <String>[for (final MarkdownTextLeaf l in leaves) l.leafText],
+    );
+    if (alignment == null) {
+      return MarkdownRevealResult.blockReached;
+    }
+    for (int i = 0; i < leaves.length; i++) {
+      final List<(int, int)> ranges = alignment.toLeafRanges(
+        i,
+        match.start,
+        match.end,
+      );
+      if (ranges.isEmpty) {
+        continue;
+      }
+      final Rect? rect = leaves[i].textRangeRect(
+        ranges.first.$1,
+        ranges.first.$2,
+      );
+      if (rect != null) {
+        leaves[i].leafBox.showOnScreen(
+          rect: rect,
+          duration: duration,
+          curve: curve,
+        );
+        return MarkdownRevealResult.matchShown;
+      }
+    }
+    return MarkdownRevealResult.blockReached;
   }
 
   Future<bool> _convergeViewportToBlockFraction(
@@ -2304,6 +2851,12 @@ final class MarkdownController extends ChangeNotifier {
     _detailsContexts = null;
     _detailsOpenByBlockId = null;
     _pendingDetailsDirtyIds = null;
+    _matchesByBlock = null;
+    _highlightIdentity = null;
+    _highlightText = null;
+    _pendingHighlightBlocks = null;
+    _highlightsNotifier?.dispose();
+    _highlightsNotifier = null;
     final Set<ScrollPosition>? tracked = _trackedPositions;
     if (tracked != null) {
       for (final ScrollPosition position in tracked) {

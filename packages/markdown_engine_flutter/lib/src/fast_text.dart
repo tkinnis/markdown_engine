@@ -13,6 +13,8 @@ import 'package:flutter/services.dart'
         PointerExitEventListener;
 import 'package:flutter/widgets.dart';
 
+import 'find_highlight.dart';
+
 /// Ambient Flutter environment values resolved once at `SliverMarkdownDocument`
 /// or `MarkdownView` rather than per-block or per-inline span.
 @immutable
@@ -264,6 +266,62 @@ TextSpan _applyOverrideSpan(TextStyle overrideStyle, TextSpan span) {
   );
 }
 
+/// Package-internal view of a render object that draws a block's text, used to
+/// paint find highlights and to map a selection onto a block's rendered text.
+abstract interface class MarkdownTextLeaf {
+  /// The text of the leaf as painted, with U+FFFC for each inline widget.
+  String get leafText;
+
+  /// Whether the leaf draws block content, as opposed to chrome such as a list
+  /// marker, a code-block badge or a copy label.
+  bool get isContentLeaf;
+
+  /// The leaf's render box.
+  RenderBox get leafBox;
+
+  /// Called when the leaf discards its highlight because it was given other
+  /// text; set by whoever applied the highlight, `null` otherwise.
+  VoidCallback? get onHighlightDropped;
+  set onHighlightDropped(VoidCallback? value);
+
+  /// Paints [ranges] (offsets in [leafText]) with [match], the one at
+  /// [currentIndex] with [current].
+  void setHighlightRanges(
+    List<(int, int)> ranges,
+    int currentIndex,
+    Color match,
+    Color current,
+  );
+
+  /// Removes any highlight, restoring the text the leaf was given.
+  void clearHighlightRanges();
+
+  /// The rectangle, in the leaf's own coordinates, of the first line box of
+  /// `[start, end)` in [leafText], or `null` before the leaf has a layout.
+  Rect? textRangeRect(int start, int end);
+
+  /// Whether a highlight is installed.
+  bool get hasHighlight;
+}
+
+/// Returns the [MarkdownTextLeaf] that [selectable] reads its text from, or
+/// `null` for any other [Selectable].
+MarkdownTextLeaf? markdownTextLeafOf(Selectable selectable) {
+  if (selectable is _MarkdownTextSelectable) {
+    return selectable._box;
+  }
+  if (selectable case final State state) {
+    final Widget widget = state.widget;
+    if (widget is SelectionContainer) {
+      final SelectionContainerDelegate? delegate = widget.delegate;
+      if (delegate is _SafeRichTextSelectionContainerDelegate) {
+        return delegate._paragraph;
+      }
+    }
+  }
+  return null;
+}
+
 /// Package-internal capability interface for [Selectable] implementations that
 /// expose release-safe layout readiness before screen-order sorting or event
 /// dispatch.
@@ -341,7 +399,8 @@ bool isSelectableLayoutReady(Selectable selectable) {
   return true;
 }
 
-final class _SafeRenderParagraph extends RenderParagraph {
+final class _SafeRenderParagraph extends RenderParagraph
+    implements MarkdownTextLeaf {
   _SafeRenderParagraph(
     super.text, {
     super.textAlign,
@@ -360,9 +419,85 @@ final class _SafeRenderParagraph extends RenderParagraph {
 
   bool _needsLayoutFlag = true;
   VoidCallback? onDidLayout;
+  InlineSpan? _highlightBase;
 
   bool get isLayoutClean =>
       attached && hasSize && !_needsLayoutFlag && !debugNeedsLayout;
+
+  @override
+  bool get isContentLeaf => true;
+
+  @override
+  RenderBox get leafBox => this;
+
+  @override
+  VoidCallback? onHighlightDropped;
+
+  @override
+  bool get hasHighlight => _highlightBase != null;
+
+  @override
+  String get leafText =>
+      (_highlightBase ?? text).toPlainText(includeSemanticsLabels: false);
+
+  @override
+  set text(InlineSpan value) {
+    final InlineSpan? base = _highlightBase;
+    if (base != null) {
+      if (identical(base, value) ||
+          base.compareTo(value) == RenderComparison.identical) {
+        return;
+      }
+      _highlightBase = null;
+      super.text = value;
+      onHighlightDropped?.call();
+      return;
+    }
+    super.text = value;
+  }
+
+  @override
+  void setHighlightRanges(
+    List<(int, int)> ranges,
+    int currentIndex,
+    Color match,
+    Color current,
+  ) {
+    final InlineSpan base = _highlightBase ?? text;
+    final InlineSpan next = highlightInlineSpan(
+      base,
+      ranges,
+      currentIndex,
+      match,
+      current,
+    );
+    if (identical(next, base)) {
+      clearHighlightRanges();
+      return;
+    }
+    _highlightBase = base;
+    super.text = next;
+  }
+
+  @override
+  void clearHighlightRanges() {
+    final InlineSpan? base = _highlightBase;
+    if (base != null) {
+      _highlightBase = null;
+      super.text = base;
+    }
+  }
+
+  @override
+  Rect? textRangeRect(int start, int end) {
+    if (!attached || !hasSize || end <= start) {
+      return null;
+    }
+    final List<ui.TextBox> boxes = getBoxesForSelection(
+      TextSelection(baseOffset: start, extentOffset: end),
+    );
+    return boxes.isEmpty ? null : boxes.first.toRect();
+  }
 
   @override
   void markNeedsLayout() {
@@ -386,6 +521,7 @@ final class _SafeRenderParagraph extends RenderParagraph {
   @override
   void dispose() {
     onDidLayout = null;
+    onHighlightDropped = null;
     super.dispose();
   }
 }
@@ -1606,6 +1742,7 @@ final class FastMarkdownText extends Text {
     this.expandWidth = false,
     this.minWidth,
     this.maxWidth,
+    this.findable = true,
   }) : super.rich(
          span,
          style: effectiveStyle,
@@ -1676,6 +1813,10 @@ final class FastMarkdownText extends Text {
   /// Optional maximum outer width constraint baked into [MarkdownParagraphLeaf].
   final double? maxWidth;
 
+  /// Whether the text is block content that find highlights apply to, as
+  /// opposed to chrome such as a list marker or a code-block badge.
+  final bool findable;
+
   @override
   Widget build(BuildContext context) {
     final InlineSpan activeSpan = textSpan!;
@@ -1742,6 +1883,7 @@ final class FastMarkdownText extends Text {
       expandWidth: expandWidth,
       minWidth: minWidth,
       maxWidth: maxWidth,
+      findable: findable,
     );
   }
 }
@@ -1772,6 +1914,7 @@ final class MarkdownParagraphLeaf extends LeafRenderObjectWidget {
     this.expandWidth = false,
     this.minWidth,
     this.maxWidth,
+    this.findable = true,
   });
 
   /// Span tree painted by this leaf.
@@ -1834,6 +1977,9 @@ final class MarkdownParagraphLeaf extends LeafRenderObjectWidget {
   /// Optional maximum outer width constraint.
   final double? maxWidth;
 
+  /// Whether the text is block content that find highlights apply to.
+  final bool findable;
+
   @override
   LeafRenderObjectElement createElement() =>
       _MarkdownParagraphLeafElement(this);
@@ -1861,6 +2007,7 @@ final class MarkdownParagraphLeaf extends LeafRenderObjectWidget {
       expandWidth: expandWidth,
       minWidth: minWidth,
       maxWidth: maxWidth,
+      isContentLeaf: findable,
     );
   }
 
@@ -1891,7 +2038,8 @@ final class MarkdownParagraphLeaf extends LeafRenderObjectWidget {
       )
       ..selectionColor = selectionColor
       ..selectionMouseCursor = selectionMouseCursor
-      ..registrar = registrar;
+      ..registrar = registrar
+      ..isContentLeaf = findable;
   }
 }
 
@@ -1956,7 +2104,7 @@ final class _MarkdownParagraphLeafElement extends LeafRenderObjectElement {
 /// Custom leaf [RenderBox] backed by a reusable [TextPainter] and persistent
 /// [Selectable] integration.
 final class RenderMarkdownParagraph extends RenderBox
-    implements MouseTrackerAnnotation {
+    implements MouseTrackerAnnotation, MarkdownTextLeaf {
   /// Creates a [RenderMarkdownParagraph].
   RenderMarkdownParagraph({
     required InlineSpan text,
@@ -1979,6 +2127,7 @@ final class RenderMarkdownParagraph extends RenderBox
     bool expandWidth = false,
     double? minWidth,
     double? maxWidth,
+    this.isContentLeaf = true,
     // ignore: prefer_initializing_formals
   }) : _plainText = plainText,
        _registrar = registrar,
@@ -2050,6 +2199,85 @@ final class RenderMarkdownParagraph extends RenderBox
   double? _maxWidth;
   _MarkdownTextSelectable? _selectable;
   _MarkdownParagraphLeafElement? _leafElement;
+  InlineSpan? _highlightBase;
+
+  @override
+  bool isContentLeaf;
+
+  @override
+  VoidCallback? onHighlightDropped;
+
+  @override
+  RenderBox get leafBox => this;
+
+  @override
+  bool get hasHighlight => _highlightBase != null;
+
+  /// The span currently painted, including any find highlight.
+  InlineSpan get paintedText => _textPainter.text!;
+
+  @override
+  String get leafText => (_highlightBase ?? _textPainter.text!).toPlainText(
+    includeSemanticsLabels: false,
+  );
+
+  @override
+  void setHighlightRanges(
+    List<(int, int)> ranges,
+    int currentIndex,
+    Color match,
+    Color current,
+  ) {
+    final InlineSpan base = _highlightBase ?? _textPainter.text!;
+    final InlineSpan next = highlightInlineSpan(
+      base,
+      ranges,
+      currentIndex,
+      match,
+      current,
+    );
+    if (identical(next, base)) {
+      clearHighlightRanges();
+      return;
+    }
+    _highlightBase = base;
+    _textPainter.text = next;
+    _relayoutAfterSpanSwap();
+  }
+
+  @override
+  void clearHighlightRanges() {
+    final InlineSpan? base = _highlightBase;
+    if (base == null) {
+      return;
+    }
+    _highlightBase = null;
+    _textPainter.text = base;
+    _relayoutAfterSpanSwap();
+  }
+
+  void _relayoutAfterSpanSwap() {
+    _laidOutMinWidth = null;
+    _laidOutMaxWidth = null;
+    markNeedsLayout();
+    _selectable?.didUpdateContent();
+  }
+
+  @override
+  Rect? textRangeRect(int start, int end) {
+    if (!attached || !hasSize || end <= start) {
+      return null;
+    }
+    if (!isLayoutClean) {
+      _layoutFor(constraints.minWidth, constraints.maxWidth);
+    }
+    final List<ui.TextBox> boxes = _textPainter.getBoxesForSelection(
+      TextSelection(baseOffset: start, extentOffset: end),
+    );
+    return boxes.isEmpty
+        ? null
+        : boxes.first.toRect().shift(Offset(_padLeft, _padTop));
+  }
 
   void _attachLeafElement(_MarkdownParagraphLeafElement element) {
     _leafElement = element;
@@ -2108,7 +2336,19 @@ final class RenderMarkdownParagraph extends RenderBox
     bool semanticsChanged = false;
 
     final InlineSpan? previousSpan = _textPainter.text;
-    if (!identical(previousSpan, text)) {
+    final InlineSpan? highlightBase = _highlightBase;
+    bool highlightDropped = false;
+    bool keepHighlight = false;
+    if (highlightBase != null) {
+      keepHighlight =
+          identical(highlightBase, text) ||
+          highlightBase.compareTo(text) == RenderComparison.identical;
+      if (!keepHighlight) {
+        _highlightBase = null;
+        highlightDropped = true;
+      }
+    }
+    if (!keepHighlight && !identical(previousSpan, text)) {
       final RenderComparison comparison = previousSpan == null
           ? RenderComparison.layout
           : previousSpan.compareTo(text);
@@ -2221,6 +2461,9 @@ final class RenderMarkdownParagraph extends RenderBox
     if (semanticsChanged) {
       markNeedsSemanticsUpdate();
     }
+    if (highlightDropped) {
+      onHighlightDropped?.call();
+    }
   }
 
   /// Selection highlight color.
@@ -2304,6 +2547,7 @@ final class RenderMarkdownParagraph extends RenderBox
 
   @override
   void dispose() {
+    onHighlightDropped = null;
     _selectable?.dispose();
     _selectable = null;
     _textPainter.dispose();

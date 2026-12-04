@@ -41,7 +41,13 @@ export 'package:markdown_engine/markdown_engine.dart'
 export 'src/block_scope.dart' show MarkdownBlockScope;
 export 'src/built_in_renderers.dart' show MarkdownBuiltInRenderers;
 export 'src/controller.dart'
-    show MarkdownBlockRange, MarkdownController, MarkdownReadingPlace;
+    show
+        MarkdownBlockRange,
+        MarkdownController,
+        MarkdownHighlights,
+        MarkdownReadingPlace,
+        MarkdownRevealResult,
+        MarkdownTextMatch;
 export 'src/delegates.dart'
     show
         MarkdownBuilderDelegates,
