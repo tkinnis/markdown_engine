@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -397,6 +399,29 @@ void main() {
     });
 
     testWidgets(
+      'a place whose host never lays out is retried a bounded number of frames',
+      (WidgetTester tester) async {
+        final MarkdownController controller = MarkdownController(
+          initialDocument: engine.parse(_tallDocument()),
+          initialPlace: savedPlace,
+        );
+        addTearDown(controller.dispose);
+        final ScrollController scroll = ScrollController();
+        addTearDown(scroll.dispose);
+        controller.attachScrollController(scroll);
+        int frames = 0;
+        while (tester.binding.hasScheduledFrame && frames < 50) {
+          await tester.pump();
+          frames++;
+        }
+        expect(frames, inInclusiveRange(3, 10));
+        expect(controller.readingPlace.blockIndex, targetIndex);
+        // Mutation that fails this test: `_initialPlaceAttempts++ < 4` raised
+        // to a bound the loop never reaches, or lowered to `< 0`.
+      },
+    );
+
+    testWidgets(
       'hidden frontmatter on the first frame does not consume the place',
       (WidgetTester tester) async {
         const MarkdownOptions extended = MarkdownOptions.extended();
@@ -748,10 +773,59 @@ void main() {
         offsets[line] = m.scroll.offset;
       }
       expect(offsets.values.toSet().length, 2);
-      // Mutation that fails this test: encoding a definition's fraction
-      // without the margin, where the 1-ULP error of the synced fraction
-      // decodes to the neighbouring definition.
+      // Mutation that fails this test: reading the place of another
+      // definition for a line, such as a bin index that ignores the
+      // definition's position in the section.
     });
+
+    testWidgets(
+      'a scroll within the lock tolerance keeps the place a jump resolved',
+      (WidgetTester tester) async {
+        final m = await mount(tester);
+        final int line = m.lines['second']!;
+        expect(await go(tester, m.controller, line), isTrue);
+        final double pixels = m.scroll.position.pixels;
+        m.scroll.position.jumpTo(pixels - 0.005);
+        await tester.pump();
+        expect(m.controller.lineOfPlace(m.controller.readingPlace), line);
+        // Mutation that fails this test: clearing _lockedPlace in
+        // _convergeViewportToBlockFraction (assigning null), where the
+        // resync from a position 0.005 px above the target decodes to the
+        // preceding definition.
+      },
+    );
+
+    testWidgets(
+      'a section fraction just below a definition bin still reads that definition',
+      (WidgetTester tester) async {
+        final m = await mount(tester);
+        final int last = m.doc.blocks.length - 1;
+        final int secondLine = m.lines['second']!;
+        final int firstLine = m.lines['first']!;
+        // The section orders definitions by first reference: the second
+        // definition's fraction bin starts at one half.
+        final int expected = m.controller.lineOfPlace(
+          MarkdownReadingPlace(
+            blockIndex: last,
+            blockId: m.doc.blocks[last].blockId,
+            offsetFraction: 0.5,
+          ),
+        );
+        expect(<int>[firstLine, secondLine], contains(expected));
+        expect(
+          m.controller.lineOfPlace(
+            MarkdownReadingPlace(
+              blockIndex: last,
+              blockId: m.doc.blocks[last].blockId,
+              offsetFraction: 0.5 - 2e-10,
+            ),
+          ),
+          expected,
+        );
+        // Mutation that fails this test: flooring the section fraction without
+        // _footnoteBinTolerance in lineOfPlace.
+      },
+    );
 
     testWidgets('lines shift with inserted CRLF lines', (
       WidgetTester tester,
@@ -1075,6 +1149,307 @@ void detailsAndAnchorTests() {
       // Mutation that fails this test: pruning every state the first
       // non-empty document does not pair to a previous disclosure.
     });
+
+    testWidgets(
+      'a state set before a non-streaming first document survives it and unmatched ids are dropped on the next',
+      (WidgetTester tester) async {
+        const String first =
+            '# Title\n\n<details>\n<summary>Late</summary>\n\nBody\n\n</details>\n';
+        const String second =
+            '# Title\n\n<details>\n<summary>Late</summary>\n\nBody typed\n\n</details>\n';
+        final String lateId = _findDetails(
+          engine.parse(first, options: options).blocks,
+          'Late',
+        )!.blockId;
+        final MarkdownController controller = MarkdownController()
+          ..setDetailsOpen(lateId, true)
+          ..setDetailsOpen('ghost', true);
+        addTearDown(controller.dispose);
+        late StateSetter rebuild;
+        String data = first;
+        await tester.pumpWidget(
+          _app(
+            StatefulBuilder(
+              builder: (BuildContext context, StateSetter setState) {
+                rebuild = setState;
+                return MarkdownView(
+                  data,
+                  options: options,
+                  controller: controller,
+                );
+              },
+            ),
+          ),
+        );
+        await _settle(tester);
+        expect(controller.isDetailsOpen(lateId), isTrue);
+        expect(find.text('Body'), findsOneWidget);
+        expect(controller.isDetailsOpen('ghost'), isTrue);
+
+        rebuild(() => data = second);
+        await _settle(tester);
+        expect(
+          controller.isDetailsOpen(
+            _findDetails(controller.document.blocks, 'Late')!.blockId,
+          ),
+          isTrue,
+        );
+        expect(find.text('Body typed'), findsOneWidget);
+        expect(controller.isDetailsOpen('ghost'), isFalse);
+        // Mutation that fails this test: `previous.blocks.isEmpty ||
+        // _isStreamingActive` reduced to `_isStreamingActive` (the first
+        // document drops the seeded state), or widened to keep unmatched ids
+        // on every update (the ghost id survives the second document).
+      },
+    );
+  });
+
+  group('footnote taps and nested line reveals open closed disclosures', () {
+    Future<MarkdownController> mountDocument(
+      WidgetTester tester,
+      MarkdownDocument doc,
+    ) async {
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _app(MarkdownView.document(document: doc, controller: controller)),
+      );
+      await _settle(tester);
+      return controller;
+    }
+
+    List<MarkdownBlockNode> fillers(String prefix) => <MarkdownBlockNode>[
+      for (int i = 0; i < 30; i++)
+        ParagraphNode(
+          blockId: '$prefix$i',
+          children: <MarkdownInlineNode>[TextNode('Filler $prefix$i')],
+        ),
+    ];
+
+    testWidgets(
+      'a back-reference tap opens the disclosure that holds the reference',
+      (WidgetTester tester) async {
+        final MarkdownDocument doc = MarkdownDocument(
+          source: '',
+          blocks: <MarkdownBlockNode>[
+            const DetailsBlockNode(
+              blockId: 'holder',
+              summary: 'Holder',
+              summaryInlines: <MarkdownInlineNode>[TextNode('Holder')],
+              children: <MarkdownBlockNode>[
+                ParagraphNode(
+                  blockId: 'cites',
+                  children: <MarkdownInlineNode>[
+                    TextNode('Cited'),
+                    FootnoteRefNode(label: '1', index: 1),
+                  ],
+                ),
+              ],
+            ),
+            ...fillers('a'),
+            const FootnoteSectionNode(
+              blockId: 'notes',
+              definitions: <FootnoteDefinitionNode>[
+                FootnoteDefinitionNode(
+                  blockId: 'def1',
+                  label: '1',
+                  index: 1,
+                  referenceCount: 1,
+                  children: <MarkdownBlockNode>[
+                    ParagraphNode(
+                      blockId: 'def1-body',
+                      children: <MarkdownInlineNode>[
+                        TextNode('Definition one'),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ],
+        );
+        final MarkdownController controller = await mountDocument(tester, doc);
+        expect(find.textContaining('[1]', findRichText: true), findsNothing);
+        unawaited(controller.scrollToAnchor('fn-1', duration: Duration.zero));
+        await _settle(tester);
+        expect(
+          find.textContaining('Definition one', findRichText: true),
+          findsOneWidget,
+        );
+        expect(controller.isDetailsOpen('holder'), isFalse);
+
+        await tester.tap(find.text('↩︎'));
+        await _settle(tester);
+        expect(controller.isDetailsOpen('holder'), isTrue);
+        expect(find.textContaining('[1]', findRichText: true), findsOneWidget);
+        // Mutation that fails this test: scrollToAnchor(refSlug) without
+        // revealCollapsed: true in the back-reference handler of
+        // block_renderer.dart.
+      },
+    );
+
+    testWidgets(
+      'a footnote reference tap opens the disclosure that holds its definition',
+      (WidgetTester tester) async {
+        final MarkdownDocument doc = MarkdownDocument(
+          source: '',
+          blocks: <MarkdownBlockNode>[
+            const ParagraphNode(
+              blockId: 'cites',
+              children: <MarkdownInlineNode>[
+                TextNode('Cited'),
+                FootnoteRefNode(label: '1', index: 1),
+              ],
+            ),
+            ...fillers('a'),
+            const DetailsBlockNode(
+              blockId: 'holder',
+              summary: 'Holder',
+              summaryInlines: <MarkdownInlineNode>[TextNode('Holder')],
+              children: <MarkdownBlockNode>[
+                FootnoteSectionNode(
+                  blockId: 'notes',
+                  definitions: <FootnoteDefinitionNode>[
+                    FootnoteDefinitionNode(
+                      blockId: 'def1',
+                      label: '1',
+                      index: 1,
+                      referenceCount: 1,
+                      children: <MarkdownBlockNode>[
+                        ParagraphNode(
+                          blockId: 'def1-body',
+                          children: <MarkdownInlineNode>[
+                            TextNode('Definition one'),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ],
+        );
+        final MarkdownController controller = await mountDocument(tester, doc);
+        expect(controller.isDetailsOpen('holder'), isFalse);
+        await tester.tap(find.textContaining('[1]', findRichText: true));
+        await _settle(tester);
+        expect(controller.isDetailsOpen('holder'), isTrue);
+        expect(
+          find.textContaining('Definition one', findRichText: true),
+          findsOneWidget,
+        );
+        // Mutation that fails this test: scrollToAnchor(targetAnchorId) without
+        // revealCollapsed: true in the footnote reference handler of
+        // inline_renderer.dart.
+      },
+    );
+
+    testWidgets(
+      'scrollToLine opens every closed ancestor and leaves a summary line closed',
+      (WidgetTester tester) async {
+        final List<String> lines = <String>[
+          '> <details>',
+          '> <summary>Quoted</summary>',
+          '>',
+          '> Quote body.',
+          '>',
+          '> </details>',
+          '',
+          '<details>',
+          '<summary>Outer</summary>',
+          '',
+          '<details>',
+          '<summary>Inner</summary>',
+          '',
+          'Deep body.',
+          '',
+          '</details>',
+          '',
+          '</details>',
+          '',
+          for (int i = 0; i < 30; i++) ...<String>['Filler $i', ''],
+        ];
+        final List<int> starts = <int>[];
+        int offset = 0;
+        for (final String line in lines) {
+          starts.add(offset);
+          offset += line.length + 1;
+        }
+        SourceSpan span(int first, int last) => SourceSpan(
+          startOffset: starts[first - 1],
+          endOffset: starts[last - 1] + lines[last - 1].length,
+          startLine: first,
+          endLine: last,
+        );
+        DetailsBlockNode details(
+          String id,
+          String summary,
+          SourceSpan at,
+          List<MarkdownBlockNode> children,
+        ) => DetailsBlockNode(
+          blockId: id,
+          summary: summary,
+          summaryInlines: <MarkdownInlineNode>[TextNode(summary)],
+          children: children,
+          span: at,
+        );
+        ParagraphNode paragraph(String id, String text, int line) =>
+            ParagraphNode(
+              blockId: id,
+              children: <MarkdownInlineNode>[TextNode(text)],
+              span: span(line, line),
+            );
+        final MarkdownDocument doc = MarkdownDocument(
+          source: lines.join('\n'),
+          blocks: <MarkdownBlockNode>[
+            BlockQuoteNode(
+              blockId: 'quote',
+              span: span(1, 6),
+              children: <MarkdownBlockNode>[
+                details('quoted', 'Quoted', span(1, 6), <MarkdownBlockNode>[
+                  paragraph('quote-body', 'Quote body.', 4),
+                ]),
+              ],
+            ),
+            details('outer', 'Outer', span(8, 18), <MarkdownBlockNode>[
+              details('inner', 'Inner', span(11, 16), <MarkdownBlockNode>[
+                paragraph('deep', 'Deep body.', 14),
+              ]),
+            ]),
+            for (int i = 0; i < 30; i++)
+              paragraph('f$i', 'Filler $i', 20 + 2 * i),
+          ],
+        );
+        final MarkdownController controller = await mountDocument(tester, doc);
+
+        Future<bool> go(int line) async {
+          final Future<bool> result = controller.scrollToLine(
+            line,
+            duration: Duration.zero,
+            revealCollapsed: true,
+          );
+          await _settle(tester);
+          return result;
+        }
+
+        expect(await go(12), isTrue);
+        expect(controller.isDetailsOpen('outer'), isTrue);
+        expect(controller.isDetailsOpen('inner'), isFalse);
+
+        expect(await go(14), isTrue);
+        expect(controller.isDetailsOpen('outer'), isTrue);
+        expect(controller.isDetailsOpen('inner'), isTrue);
+
+        expect(await go(2), isTrue);
+        expect(controller.isDetailsOpen('quoted'), isFalse);
+        expect(await go(4), isTrue);
+        expect(controller.isDetailsOpen('quoted'), isTrue);
+        // Mutation that fails this test: the reveal loop in scrollToLine
+        // stopping after path[0] (`i < 1`), which leaves the inner and quoted
+        // disclosures closed.
+      },
+    );
   });
 
   group('anchors', () {
@@ -1296,6 +1671,79 @@ MarkdownDocument _blockDocument(int count, {bool frontmatter = false}) =>
     );
 
 void visibleBlocksTests() {
+  group('the block registry of a view with initialPlace and no controller', () {
+    const MarkdownReadingPlace place = MarkdownReadingPlace(blockIndex: 98);
+
+    Future<ScrollController> mountView(
+      WidgetTester tester, {
+      required bool reads,
+      required List<ValueListenable<MarkdownBlockRange>> captured,
+    }) async {
+      final ScrollController scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      await tester.pumpWidget(
+        _app(
+          MarkdownView(
+            _tallDocument(),
+            initialPlace: place,
+            scrollController: scroll,
+            delegates: reads
+                ? MarkdownBuilderDelegates(
+                    codeBlockBuilder:
+                        (BuildContext context, CodeBlockNode node) {
+                          captured.add(MarkdownBlockVisibility.of(context));
+                          return const SizedBox(height: 40.0);
+                        },
+                  )
+                : const MarkdownBuilderDelegates(),
+          ),
+        ),
+      );
+      await _settle(tester);
+      return scroll;
+    }
+
+    testWidgets(
+      'is kept once the place settles when a builder reads the range',
+      (WidgetTester tester) async {
+        final List<ValueListenable<MarkdownBlockRange>> captured =
+            <ValueListenable<MarkdownBlockRange>>[];
+        final ScrollController scroll = await mountView(
+          tester,
+          reads: true,
+          captured: captured,
+        );
+        expect(captured, isNotEmpty);
+        final ValueListenable<MarkdownBlockRange> range = captured.first;
+        expect(captured.toSet().length, 1);
+        expect(range.value.contains(98), isTrue);
+        scroll.jumpTo(0.0);
+        await _settle(tester);
+        expect(range.value.contains(98), isFalse);
+        expect(range.value.startBlockIndex, 0);
+        // Mutation that fails this test: dropping the _registryWanted check in
+        // _onRegistryPlaceSettled, which disposes the registry the reader holds
+        // so the next read is served by a second one.
+      },
+    );
+
+    testWidgets(
+      'is dropped once the place settles when nothing reads the range',
+      (WidgetTester tester) async {
+        final ScrollController scroll = await mountView(
+          tester,
+          reads: false,
+          captured: <ValueListenable<MarkdownBlockRange>>[],
+        );
+        // ignore: invalid_use_of_protected_member
+        expect(scroll.hasListeners, isFalse);
+        // Mutation that fails this test: dropping the registry only when a
+        // reader is absent inverted, so the registry of a view that never reads
+        // the range stays attached to the scroll controller.
+      },
+    );
+  });
+
   group('visibleBlocks', () {
     Rect viewportRect(WidgetTester tester) =>
         tester.getRect(find.byType(SizedBox).first);
@@ -1369,6 +1817,84 @@ void visibleBlocksTests() {
       // Mutation that fails this test: leaving the range unclamped until the
       // next frame.
     });
+
+    for (final _Host host in <_Host>[_Host.view, _Host.sliver]) {
+      for (final bool preRead in <bool>[false, true]) {
+        testWidgets(
+          'blocks resizing in place move the range with no scroll or extent change on $host (range read ${preRead ? 'before' : 'after'} the first frame)',
+          (WidgetTester tester) async {
+            final MarkdownDocument doc = engine().parse(
+              <String>[for (int i = 0; i < 5; i++) '```text\nc$i\n```\n']
+                  .join('\n'),
+            );
+            // Block heights summing to one value before and after, so that
+            // the scroll extent, the scroll offset and the set of mounted
+            // blocks are all unchanged.
+            final ValueNotifier<List<double>> heights =
+                ValueNotifier<List<double>>(<double>[
+                  100.0,
+                  100.0,
+                  100.0,
+                  100.0,
+                  100.0,
+                ]);
+            addTearDown(heights.dispose);
+            final MarkdownController controller = MarkdownController();
+            addTearDown(controller.dispose);
+            if (preRead) {
+              controller.visibleBlocks;
+            }
+            final MarkdownBuilderDelegates delegates = MarkdownBuilderDelegates(
+              codeBlockBuilder: (BuildContext context, CodeBlockNode node) {
+                final int index = int.parse(node.literal.trim().substring(1));
+                return ValueListenableBuilder<List<double>>(
+                  valueListenable: heights,
+                  builder: (
+                    BuildContext _,
+                    List<double> value,
+                    Widget? child,
+                  ) => SizedBox(height: value[index]),
+                );
+              },
+            );
+            await tester.pumpWidget(
+              _app(
+                host == _Host.view
+                    ? MarkdownView.document(
+                        document: doc,
+                        controller: controller,
+                        delegates: delegates,
+                      )
+                    : CustomScrollView(
+                        slivers: <Widget>[
+                          SliverMarkdownDocument(
+                            document: doc,
+                            controller: controller,
+                            delegates: delegates,
+                          ),
+                        ],
+                      ),
+              ),
+            );
+            await tester.pump();
+            await tester.pump();
+            expect(controller.visibleBlocks.value.startBlockIndex, 0);
+            expect(controller.visibleBlocks.value.endBlockIndex, 3);
+
+            heights.value = <double>[250.0, 100.0, 100.0, 50.0, 0.0];
+            await tester.pump();
+            await tester.pump();
+            expect(controller.visibleBlocks.value.startBlockIndex, 0);
+            expect(controller.visibleBlocks.value.endBlockIndex, 2);
+            // Mutation that fails this test: assigning null to
+            // _RenderMarkdownSliverList.onLayoutSettled in
+            // _applyLayoutSettledCallback, or (for a range read before the
+            // sliver mounts) dropping the post-frame retry in
+            // setLayoutSettledCallback.
+          },
+        );
+      }
+    }
 
     testWidgets('a hidden frontmatter block moves the range without a scroll', (
       WidgetTester tester,

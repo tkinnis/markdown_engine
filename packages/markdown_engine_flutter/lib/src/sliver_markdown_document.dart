@@ -68,6 +68,10 @@ abstract interface class BlockVisibilityLookupHost {
 /// Builders read the range of the Markdown view or sliver that hosts them with
 /// [MarkdownBlockVisibility.of] without mounting this widget; mounting it
 /// provides [visibleBlocks] to its subtree explicitly.
+///
+/// Without a [MarkdownController] on the host, the first read starts the
+/// tracking, so the range is [MarkdownBlockRange.empty] until the frame after
+/// that read has registered the mounted blocks.
 final class MarkdownBlockVisibility extends InheritedWidget {
   /// Creates a [MarkdownBlockVisibility] providing [visibleBlocks] to [child].
   const MarkdownBlockVisibility({
@@ -286,12 +290,20 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       _listRender?.onLayoutSettled = null;
       return;
     }
-    _applyLayoutSettledCallback();
+    if (!_applyLayoutSettledCallback()) {
+      // The sliver list does not exist yet while this state initializes, so
+      // the callback is applied once the first frame has built it.
+      WidgetsBinding.instance.addPostFrameCallback(
+        (Duration _) => _applyLayoutSettledCallback(),
+      );
+    }
   }
 
-  void _applyLayoutSettledCallback() {
+  /// Hands [_layoutSettledCallback] to the sliver list's render object and
+  /// returns whether the render object was found.
+  bool _applyLayoutSettledCallback() {
     if (!mounted) {
-      return;
+      return false;
     }
     RenderObject? ro = context.findRenderObject();
     while (ro != null && ro is! _RenderMarkdownSliverList) {
@@ -304,7 +316,9 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     if (ro is _RenderMarkdownSliverList) {
       _listRender = ro;
       ro.onLayoutSettled = _layoutSettledCallback;
+      return true;
     }
+    return false;
   }
 
   @override

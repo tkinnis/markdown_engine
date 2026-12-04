@@ -490,8 +490,7 @@ final class MarkdownController extends ChangeNotifier {
             );
       final double definitionFraction = count == 1
           ? fraction
-          : ((fraction * count - k) / (1.0 - 2 * _footnoteFractionMargin))
-                .clamp(0.0, 1.0);
+          : (fraction * count - k).clamp(0.0, 1.0);
       return _document.lineOf(<MarkdownBlockNode>[
         block,
         block.definitions[k],
@@ -795,12 +794,7 @@ final class MarkdownController extends ChangeNotifier {
       );
       fraction = count == 1
           ? definitionFraction
-          : ((k +
-                        _footnoteFractionMargin +
-                        definitionFraction *
-                            (1.0 - 2 * _footnoteFractionMargin)) /
-                    count)
-                .clamp(0.0, 1.0);
+          : ((k + definitionFraction) / count).clamp(0.0, 1.0);
     } else {
       fraction = _lineFractionInSpan(resolvedLine, topBlock.span);
     }
@@ -2435,11 +2429,9 @@ List<String> headingAnchorSlugs(HeadingNode node, MarkdownSlugStyle style) {
   ];
 }
 
-/// Margin keeping a footnote definition's fraction inside its own bin of a
-/// footnote section's fraction.
-const double _footnoteFractionMargin = 1e-6;
-
-/// Tolerance added before flooring a footnote section's fraction to a bin.
+/// Tolerance added before flooring a footnote section's fraction to a bin, so
+/// the rounding error of a fraction read back from a scroll position never
+/// moves a definition's first line into the preceding bin.
 const double _footnoteBinTolerance = 1e-9;
 
 MarkdownReadingPlace _resolvePlaceAgainstBlocks(
