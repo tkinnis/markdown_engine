@@ -35,7 +35,8 @@ import 'package:markdown_engine/src/ast.dart'
         rawLinkAnchorName,
         rawPreResolvedHtmlFragment;
 
-import 'block_renderer.dart' show MarkdownTopLevelBlockWidget;
+import 'block_renderer.dart'
+    show MarkdownContainerItemWidget, MarkdownTopLevelBlockWidget;
 import 'container_rows.dart';
 import 'fast_text.dart' show MarkdownTextLeaf;
 import 'render_options.dart';
@@ -1413,53 +1414,147 @@ final class MarkdownController extends ChangeNotifier {
       return;
     }
     _debugHighlightApplications++;
-    final List<MarkdownTextLeaf> leaves = _contentLeavesOf(context);
-    if (leaves.isEmpty) {
-      return;
-    }
-    final List<MarkdownTextMatch>? matches = _matchesByBlock?[blockId];
     final int? index = _indexForBlockId(blockId);
-    RenderedAlignment? alignment;
-    if (matches != null && index != null) {
-      alignment = alignLeavesToRenderedText(
-        _document.renderedTextOf(_document.blocks[index]).text,
-        <String>[for (final MarkdownTextLeaf l in leaves) l.leafText],
-      );
-    }
-    if (alignment == null) {
-      for (final MarkdownTextLeaf leaf in leaves) {
-        leaf.clearHighlightRanges();
-        leaf.onHighlightDropped = null;
-      }
+    final List<MarkdownTextMatch>? matches = _matchesByBlock?[blockId];
+    final List<_LeafGroup> groups = _leafGroupsOf(
+      blockId,
+      index == null ? null : _document.blocks[index],
+    );
+    if (groups.isEmpty) {
       return;
     }
     final Widget host = (context as Element).widget;
-    final MarkdownThemeData theme = host is MarkdownTopLevelBlockWidget
-        ? host.renderContext.theme
-        : MarkdownTheme.of(context);
+    final MarkdownThemeData theme = switch (host) {
+      MarkdownTopLevelBlockWidget() => host.renderContext.theme,
+      MarkdownContainerItemWidget() => host.renderContext.theme,
+      _ => MarkdownTheme.of(context),
+    };
     final MarkdownTextMatch? current = _highlightState.current;
-    for (int i = 0; i < leaves.length; i++) {
-      final List<(int, int)> normal = <(int, int)>[];
-      final List<(int, int)> marked = <(int, int)>[];
-      for (final MarkdownTextMatch m in matches!) {
-        (m == current ? marked : normal).addAll(
-          alignment.toLeafRanges(i, m.start, m.end),
-        );
-      }
-      final MarkdownTextLeaf leaf = leaves[i];
-      if (normal.isEmpty && marked.isEmpty) {
-        leaf.clearHighlightRanges();
-        leaf.onHighlightDropped = null;
+    for (final _LeafGroup group in groups) {
+      final RenderedAlignment? alignment = matches == null
+          ? null
+          : group.alignment;
+      if (alignment == null) {
+        for (final MarkdownTextLeaf leaf in group.leaves) {
+          leaf.clearHighlightRanges();
+          leaf.onHighlightDropped = null;
+        }
         continue;
       }
-      leaf.onHighlightDropped = () => _queueHighlight(blockId);
-      leaf.setHighlightRanges(
-        <(int, int)>[...normal, ...marked],
-        normal.length,
-        theme.findMatchColor,
-        theme.currentFindMatchColor,
-      );
+      for (int i = 0; i < group.leaves.length; i++) {
+        final List<(int, int)> normal = <(int, int)>[];
+        final List<(int, int)> marked = <(int, int)>[];
+        for (final MarkdownTextMatch m in matches!) {
+          if (m.start < group.base || m.end > group.base + group.length) {
+            continue;
+          }
+          (m == current ? marked : normal).addAll(
+            alignment.toLeafRanges(i, m.start - group.base, m.end - group.base),
+          );
+        }
+        final MarkdownTextLeaf leaf = group.leaves[i];
+        if (normal.isEmpty && marked.isEmpty) {
+          leaf.clearHighlightRanges();
+          leaf.onHighlightDropped = null;
+          continue;
+        }
+        leaf.onHighlightDropped = () => _queueHighlight(blockId);
+        leaf.setHighlightRanges(
+          <(int, int)>[...normal, ...marked],
+          normal.length,
+          theme.findMatchColor,
+          theme.currentFindMatchColor,
+        );
+      }
     }
+  }
+
+  /// The mounted content leaves of block [blockId], grouped by the stretch of
+  /// the block's rendered text each group sits in.
+  ///
+  /// A block built as one widget is a single group over the whole rendered
+  /// text. A list whose items are built one by one is a group for each
+  /// mounted item, placed at the offset its rendered text has inside the
+  /// list's. A group whose leaves cannot be placed uniquely has no alignment.
+  List<_LeafGroup> _leafGroupsOf(String blockId, MarkdownBlockNode? block) {
+    final List<BuildContext>? contexts = _blockContexts[blockId];
+    final Map<BuildContext, ({String itemId, int itemIndex})>? itemOf =
+        _itemOfContext;
+    if (contexts == null || contexts.isEmpty) {
+      return const <_LeafGroup>[];
+    }
+    final String? whole = block == null
+        ? null
+        : _document.renderedTextOf(block).text;
+    if (itemOf == null ||
+        block is! ListNode ||
+        whole == null ||
+        !contexts.any(itemOf.containsKey)) {
+      final BuildContext? context = _activeContext(_blockContexts, blockId);
+      if (context == null) {
+        return const <_LeafGroup>[];
+      }
+      final List<MarkdownTextLeaf> leaves = _contentLeavesOf(context);
+      if (leaves.isEmpty) {
+        return const <_LeafGroup>[];
+      }
+      return <_LeafGroup>[
+        _LeafGroup(
+          leaves,
+          whole == null
+              ? null
+              : alignLeavesToRenderedText(whole, <String>[
+                  for (final MarkdownTextLeaf l in leaves) l.leafText,
+                ]),
+          0,
+          whole?.length ?? 0,
+        ),
+      ];
+    }
+    final List<({int itemIndex, BuildContext context})> mounted =
+        <({int itemIndex, BuildContext context})>[
+          for (final BuildContext c in contexts)
+            if (c.mounted && itemOf[c] != null)
+              (itemIndex: itemOf[c]!.itemIndex, context: c),
+        ]..sort(
+          (
+            ({int itemIndex, BuildContext context}) a,
+            ({int itemIndex, BuildContext context}) b,
+          ) => a.itemIndex.compareTo(b.itemIndex),
+        );
+    final List<_LeafGroup> groups = <_LeafGroup>[];
+    int cursor = 0;
+    int placed = 0;
+    for (final ({int itemIndex, BuildContext context}) entry in mounted) {
+      if (entry.itemIndex >= block.items.length) {
+        continue;
+      }
+      for (; placed <= entry.itemIndex; placed++) {
+        final String text = _document.renderedTextOf(block.items[placed]).text;
+        final int at = text.isEmpty ? -1 : whole.indexOf(text, cursor);
+        if (placed == entry.itemIndex) {
+          final List<MarkdownTextLeaf> leaves = _contentLeavesOf(entry.context);
+          if (leaves.isNotEmpty) {
+            groups.add(
+              _LeafGroup(
+                leaves,
+                at < 0
+                    ? null
+                    : alignLeavesToRenderedText(text, <String>[
+                        for (final MarkdownTextLeaf l in leaves) l.leafText,
+                      ]),
+                at < 0 ? 0 : at,
+                text.length,
+              ),
+            );
+          }
+        }
+        if (at >= 0) {
+          cursor = at + text.length;
+        }
+      }
+    }
+    return groups;
   }
 
   /// Brings [match] into view: opens the closed `<details>` that hide its
@@ -1500,7 +1595,11 @@ final class MarkdownController extends ChangeNotifier {
       return MarkdownRevealResult.cancelled;
     }
     final Future<bool> jump = jumpToPlace(
-      MarkdownReadingPlace(blockIndex: index, blockId: match.blockId),
+      MarkdownReadingPlace(
+        blockIndex: index,
+        blockId: match.blockId,
+        itemId: path.whereType<ListItemNode>().firstOrNull?.blockId,
+      ),
     );
     final int epoch = _navigationEpoch;
     await jump;
@@ -1512,34 +1611,34 @@ final class MarkdownController extends ChangeNotifier {
     if (context == null) {
       return MarkdownRevealResult.blockReached;
     }
-    final List<MarkdownTextLeaf> leaves = _contentLeavesOf(context);
-    final RenderedAlignment? alignment = alignLeavesToRenderedText(
-      rendered.text,
-      <String>[for (final MarkdownTextLeaf l in leaves) l.leafText],
-    );
-    if (alignment == null) {
-      return MarkdownRevealResult.blockReached;
-    }
-    for (int i = 0; i < leaves.length; i++) {
-      final List<(int, int)> ranges = alignment.toLeafRanges(
-        i,
-        match.start,
-        match.end,
-      );
-      if (ranges.isEmpty) {
+    for (final _LeafGroup group in _leafGroupsOf(match.blockId, block)) {
+      final RenderedAlignment? alignment = group.alignment;
+      if (alignment == null ||
+          match.start < group.base ||
+          match.end > group.base + group.length) {
         continue;
       }
-      final Rect? rect = leaves[i].textRangeRect(
-        ranges.first.$1,
-        ranges.first.$2,
-      );
-      if (rect != null) {
-        leaves[i].leafBox.showOnScreen(
-          rect: rect,
-          duration: duration,
-          curve: curve,
+      for (int i = 0; i < group.leaves.length; i++) {
+        final List<(int, int)> ranges = alignment.toLeafRanges(
+          i,
+          match.start - group.base,
+          match.end - group.base,
         );
-        return MarkdownRevealResult.matchShown;
+        if (ranges.isEmpty) {
+          continue;
+        }
+        final Rect? rect = group.leaves[i].textRangeRect(
+          ranges.first.$1,
+          ranges.first.$2,
+        );
+        if (rect != null) {
+          group.leaves[i].leafBox.showOnScreen(
+            rect: rect,
+            duration: duration,
+            curve: curve,
+          );
+          return MarkdownRevealResult.matchShown;
+        }
       }
     }
     return MarkdownRevealResult.blockReached;
@@ -3831,4 +3930,15 @@ final class _MountedItemMetrics {
   final int itemIndex;
   final double topOffset;
   final double height;
+}
+
+/// Mounted text leaves that sit in one stretch of a block's rendered text,
+/// starting at [base] and [length] long, with their [alignment] to it.
+final class _LeafGroup {
+  const _LeafGroup(this.leaves, this.alignment, this.base, this.length);
+
+  final List<MarkdownTextLeaf> leaves;
+  final RenderedAlignment? alignment;
+  final int base;
+  final int length;
 }

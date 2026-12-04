@@ -407,5 +407,74 @@ void main() {
       await _settle(tester);
       expect(_painted(tester)[_match], <String>['needle']);
     });
+
+    testWidgets('a virtualised list paints the match inside its item row', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      final String source = <String>[
+        for (int k = 0; k < 20; k++)
+          '- ${k == 2 ? 'a needle here' : 'row $k end'}',
+      ].join('\n');
+      await tester.pumpWidget(
+        _app(
+          Builder(
+            builder: (BuildContext context) => MarkdownView(
+              source,
+              controller: controller,
+              renderOptions: const MarkdownRenderOptions(
+                virtualizeContainerItems: true,
+              ),
+              theme: _theme(context),
+            ),
+          ),
+        ),
+      );
+      await _settle(tester);
+      final List<MarkdownTextMatch> found = controller.find('needle');
+      expect(found, hasLength(1));
+      controller.setHighlights(found, current: found.single);
+      await _settle(tester);
+      expect(_painted(tester)[_current], <String>['needle']);
+    });
+
+    testWidgets('revealMatch reaches an unmounted item of a virtualised list', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      final String source = <String>[
+        for (int k = 0; k < 200; k++)
+          '- ${k == 150 ? 'a needle here' : 'row $k end'}',
+      ].join('\n');
+      await tester.pumpWidget(
+        _app(
+          Builder(
+            builder: (BuildContext context) => MarkdownView(
+              source,
+              controller: controller,
+              renderOptions: const MarkdownRenderOptions(
+                virtualizeContainerItems: true,
+              ),
+              theme: _theme(context),
+            ),
+          ),
+        ),
+      );
+      await _settle(tester);
+      final List<MarkdownTextMatch> found = controller.find('needle');
+      expect(found, hasLength(1));
+      controller.setHighlights(found, current: found.single);
+      final Future<MarkdownRevealResult> reveal = controller.revealMatch(
+        found.single,
+        duration: Duration.zero,
+      );
+      for (int i = 0; i < 30; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(await reveal, MarkdownRevealResult.matchShown);
+      expect(_painted(tester)[_current], <String>['needle']);
+    });
   });
 }

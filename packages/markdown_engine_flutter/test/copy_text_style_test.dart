@@ -327,6 +327,31 @@ void main() {
       expect(await _copy(tester, focus), 'alpha\nbeta');
     });
 
+    testWidgets('a virtualised list copies as the unvirtualised one does', (
+      WidgetTester tester,
+    ) async {
+      _mockClipboard();
+      final String source =
+          'before\n\n${<String>[for (int k = 0; k < 20; k++) '- item $k'].join('\n')}\n\nafter\n';
+      final FocusNode plainFocus = FocusNode();
+      addTearDown(plainFocus.dispose);
+      await _pumpView(tester, plainFocus, source);
+      final String plain = await _selectAllCopy(tester, plainFocus);
+      final FocusNode virtualFocus = FocusNode();
+      addTearDown(virtualFocus.dispose);
+      await _pumpView(
+        tester,
+        virtualFocus,
+        source,
+        options: const MarkdownRenderOptions(
+          copyTextStyle: MarkdownTextStyle.rendered,
+          virtualizeContainerItems: true,
+        ),
+      );
+      expect(plain, contains('item 19'));
+      expect(await _selectAllCopy(tester, virtualFocus), plain);
+    });
+
     testWidgets('a streaming view with a controller equals Select All on the '
         'settled text', (WidgetTester tester) async {
       _mockClipboard();
