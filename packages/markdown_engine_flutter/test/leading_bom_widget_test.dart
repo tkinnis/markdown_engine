@@ -39,15 +39,19 @@ void main() {
 
   test('isFencedCodeBlockClosed respects node.span.startOffset after a skipped leading BOM', () {
     // Mutation guarded here:
-    // - Hardcoding `start = 0` instead of `node.span.startOffset` (`1`) in
-    //   `isFencedCodeBlockClosed` (`built_in_mermaid.dart:579`) computes
-    //   `maxLeadingColumn = (1 - 0) + 3 = 4` and falsely returns `true` on
-    //   `'\uFEFF```mermaid\ngraph TD\n    ```\n'` (4-space indented fence).
+    // - Hardcoding `start = 0` instead of `node.span.startOffset` in
+    //   `isFencedCodeBlockClosed` (`built_in_mermaid.dart:579`) scans line 1
+    //   (`\uFEFF\n`) on `'\uFEFF\n```mermaid\ngraph TD\n  A-->B\n'`, finds no
+    //   opening fence (`openStart == -1`), and falsely returns `true` for the
+    //   unclosed block.
     const MarkdownEngine engine = MarkdownEngine();
     const String openSrc = '\uFEFF```mermaid\ngraph TD\n  A-->B\n';
     final MarkdownDocument openDoc = engine.parse(openSrc);
     final CodeBlockNode openNode = openDoc.blocks.single as CodeBlockNode;
-    expect(openNode.span.startOffset, 1);
+    expect(
+      openNode.span,
+      const SourceSpan(startOffset: 1, endOffset: 29, startLine: 1, endLine: 3),
+    );
     expect(isFencedCodeBlockClosed(openSrc, openNode), isFalse);
 
     const String closedSrc = '\uFEFF```mermaid\ngraph TD\n  A-->B\n```\n';
@@ -59,17 +63,33 @@ void main() {
     );
     expect(isFencedCodeBlockClosed(closedSrc, closedNode), isTrue);
 
-    const String fourSpaceIndentedSrc = '\uFEFF```mermaid\ngraph TD\n    ```\n';
-    final MarkdownDocument fourSpaceDoc = engine.parse(fourSpaceIndentedSrc);
-    final CodeBlockNode fourSpaceNode =
-        fourSpaceDoc.blocks.single as CodeBlockNode;
+    const String afterBlankOpenSrc = '\uFEFF\n```mermaid\ngraph TD\n  A-->B\n';
+    final MarkdownDocument afterBlankOpenDoc = engine.parse(afterBlankOpenSrc);
+    final CodeBlockNode afterBlankOpenNode =
+        afterBlankOpenDoc.blocks.single as CodeBlockNode;
     expect(
-      fourSpaceNode.span,
-      const SourceSpan(startOffset: 1, endOffset: 29, startLine: 1, endLine: 3),
+      afterBlankOpenNode.span,
+      const SourceSpan(startOffset: 2, endOffset: 30, startLine: 2, endLine: 4),
     );
     expect(
-      isFencedCodeBlockClosed(fourSpaceIndentedSrc, fourSpaceNode),
+      isFencedCodeBlockClosed(afterBlankOpenSrc, afterBlankOpenNode),
       isFalse,
+    );
+
+    const String afterBlankClosedSrc =
+        '\uFEFF\n```mermaid\ngraph TD\n  A-->B\n```\n';
+    final MarkdownDocument afterBlankClosedDoc = engine.parse(
+      afterBlankClosedSrc,
+    );
+    final CodeBlockNode afterBlankClosedNode =
+        afterBlankClosedDoc.blocks.single as CodeBlockNode;
+    expect(
+      afterBlankClosedNode.span,
+      const SourceSpan(startOffset: 2, endOffset: 34, startLine: 2, endLine: 5),
+    );
+    expect(
+      isFencedCodeBlockClosed(afterBlankClosedSrc, afterBlankClosedNode),
+      isTrue,
     );
   });
 

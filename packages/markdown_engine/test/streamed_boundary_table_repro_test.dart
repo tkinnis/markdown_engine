@@ -125,21 +125,23 @@ List<(MarkdownEngine, String, List<int>)> _openerCases(String fence) =>
 
 /// `replaceText` cases on CR and CRLF text: each streams `src` cut at
 /// `cuts`, optionally calls `finish()`, replaces the text with
-/// `replacement`, and finishes; the finished document carries no table and
-/// its first edits must equal a full parse.
-const List<
-  ({
-    String preset,
-    bool finishFirst,
-    String src,
-    List<int> cuts,
-    String replacement,
-  })
->
-_replaceTextCases = <({String preset, bool finishFirst, String src, List<int> cuts, String replacement})>[
+/// `replacement`, and finishes; its first edits must equal a full parse,
+/// and the finished document carries no table when blocks settle, or the
+/// full parse's table when nothing settles (`carriesTable: true`).
+typedef _ReplaceTextCase = ({
+  String preset,
+  bool finishFirst,
+  bool carriesTable,
+  String src,
+  List<int> cuts,
+  String replacement,
+});
+
+const List<_ReplaceTextCase> _replaceTextCases = <_ReplaceTextCase>[
   (
     preset: 'commonmark',
     finishFirst: false,
+    carriesTable: false,
     src:
         '```dart\r\ncode\r\n```\r\n\r\nline one\r\nline two lazy\r\n\r\n  \r\n\r\n    indented code\r\n    more\r\n\r\n   - three-space list\r\n\r\n<p align="center">\r\n\r\naligned\r\n\r\n</p>\r\n \t\r\n***\r\n#\r\n\r\nPara after\r\n    indented lazy\r\n\t\r\n\r\n```\r\nunclosed fence\r\n\r\n    \r\n- [ ] task\r\n- [x] done\r\n',
     cuts: <int>[
@@ -228,6 +230,7 @@ _replaceTextCases = <({String preset, bool finishFirst, String src, List<int> cu
   (
     preset: 'commonmark',
     finishFirst: false,
+    carriesTable: false,
     src:
         '# a-1\r\n\r\nText with \$m\$ ==hi== ~sub~ ^sup^ :smile: <kbd>K</kbd>\r\n\r\n  \r\n\r\n###### deep\r\n\r\n# Title\r\n\r\n- # heading in list  \r\n\r\n  two-space para\r\n\r\n    \r\nText with \$m\$ ==hi== ~sub~ ^sup^ :smile: <kbd>K</kbd>\r\n\r\n___\r\n\r\n</div>\r\n<pre>\r\n\r\nraw\r\n</pre>\r\n\tTab code\r\n \t\r\n# a\r\n\r\npara with [link](http://example.com) and <http://auto.link>',
     cuts: <int>[
@@ -561,6 +564,7 @@ _replaceTextCases = <({String preset, bool finishFirst, String src, List<int> cu
   (
     preset: 'default',
     finishFirst: false,
+    carriesTable: false,
     src:
         '---\rtitle: x\r  two-space para\r  \rTerm\r: definition\r \t\r<div>\r\r- item\r\r  continued para  ',
     cuts: <int>[11, 23, 29, 35, 37, 60, 61],
@@ -570,6 +574,10 @@ _replaceTextCases = <({String preset, bool finishFirst, String src, List<int> cu
   (
     preset: 'default',
     finishFirst: true,
+    // Skipping the leading U+FEFF makes `<pre>` a single unclosed HTML block
+    // across `replacement`, so nothing settles and `finish()` runs a full parse
+    // carrying the exact boundary table.
+    carriesTable: true,
     src:
         '\u{feff}<pre>\r\n\r\nraw\r\n</pre>\r\n\r\n\r\n\r\n## Title\r\n\r\n- # heading in list\r\n<div>',
     cuts: <int>[1, 44],
@@ -577,8 +585,21 @@ _replaceTextCases = <({String preset, bool finishFirst, String src, List<int> cu
         '\u{feff}<pre>\r\n\r\n  \n   \n\$\$\nx^2\n\$\$\n\n  \n\npara with [link](http://example.com) and <http://auto.link>\n\n## \u{dc}n\u{ef}c\u{f8}d\u{e9} \u{65e5}\u{672c}\u{8a9e} \u{1f680}\n\n  \n\n***\n</div>\n  \n> quote line\n> second',
   ),
   (
+    preset: 'default',
+    finishFirst: true,
+    // The same texts with `x` in place of the leading mark: line 1 is a
+    // paragraph, blocks settle, and the finished document carries no table.
+    carriesTable: false,
+    src:
+        'x<pre>\r\n\r\nraw\r\n</pre>\r\n\r\n\r\n\r\n## Title\r\n\r\n- # heading in list\r\n<div>',
+    cuts: <int>[1, 44],
+    replacement:
+        'x<pre>\r\n\r\n  \n   \n\$\$\nx^2\n\$\$\n\n  \n\npara with [link](http://example.com) and <http://auto.link>\n\n## \u{dc}n\u{ef}c\u{f8}d\u{e9} \u{65e5}\u{672c}\u{8a9e} \u{1f680}\n\n  \n\n***\n</div>\n  \n> quote line\n> second',
+  ),
+  (
     preset: 'extended',
     finishFirst: false,
+    carriesTable: false,
     src:
         '\n\n> [!NOTE]\n> alert body\n\n- item one\n- item two\n\n<figure>\n\nfig\n\n</figure>\n\n   - three-space list\n\n\n\n</div>\n\n\n',
     cuts: <int>[22, 31, 35, 71, 79, 84, 108],
@@ -588,6 +609,7 @@ _replaceTextCases = <({String preset, bool finishFirst, String src, List<int> cu
   (
     preset: 'gfm',
     finishFirst: true,
+    carriesTable: false,
     src:
         '<figure>\n\nfig\n\n</figure>\n\n***\n\n<pre>\n\nraw\n</pre>\n\n    \n###### deep\n\n# Title {#custom-id}\n  \n#\n\t\n\n- [ ] task\n- [x] done\n---  \n\n#     \n\n## Title\n\n\n',
     cuts: <int>[
@@ -616,6 +638,7 @@ _replaceTextCases = <({String preset, bool finishFirst, String src, List<int> cu
   (
     preset: 'tinybudget',
     finishFirst: false,
+    carriesTable: false,
     src:
         'Term\r\n: definition\r\n\r\n  \r\n\r\n<!-- comment\r\n\r\nstill comment -->\r\n<figure>\r\n\r\nfig\r\n\r\n</figure>\r\n\t\r\n\r\n<figure>\r\n\r\nfig\r\n\r\n</figure>\r\nPara after\r\n    indented lazy\r\n',
     cuts: <int>[3, 5, 24, 88, 96, 104, 114],
@@ -625,6 +648,7 @@ _replaceTextCases = <({String preset, bool finishFirst, String src, List<int> cu
   (
     preset: 'tinybudget',
     finishFirst: true,
+    carriesTable: false,
     src:
         '# a\n\n    \n# a\n  \n# a-1\n\nTerm\n: definition\n\n# a-1\n \t\n## Heading {#custom-id}\n\n\n# Title\n \t\n<figure>\n\nfig\n\n</figure>\n',
     cuts: <int>[
@@ -654,6 +678,7 @@ _replaceTextCases = <({String preset, bool finishFirst, String src, List<int> cu
   (
     preset: 'tinybudget',
     finishFirst: false,
+    carriesTable: false,
     src:
         '+++\na = 1\n+++\n# a\n  \n~~~\ntilde\n~~~\n\n# a\n~~~\ntilde\n~~~\n\n\n1. one\n2. two\n\n***\n  \nline one\nline two lazy\n  ',
     cuts: <int>[1, 4, 16, 20, 30, 33, 35, 47, 52, 54, 83, 86, 93, 94, 97, 101],
@@ -872,8 +897,12 @@ void main() {
             c.replacement,
             inserts: const <String>['x', '\n', '\r\n'],
           ),
-          isFalse,
+          c.carriesTable,
         );
+        if (c.carriesTable) {
+          expect(isStreamAssembled(s), isFalse);
+          expect(s.blocks.single, isA<HtmlBlockNode>());
+        }
       }
     });
 

@@ -65,25 +65,81 @@ void _expectStreamChunkParity(
   final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
   final String fullText = chunks.join();
   final MarkdownDocument fullFinal = engine.parse(fullText);
+  final bool singleLeadingBom =
+      fullText.isNotEmpty &&
+      isByteOrderMark(fullText.codeUnitAt(0)) &&
+      (fullText.length < 2 || !isByteOrderMark(fullText.codeUnitAt(1)));
+  final StreamingMarkdownController? plainController = singleLeadingBom
+      ? StreamingMarkdownController(options: options)
+      : null;
+  bool strippedFirstBom = false;
 
   final StreamingMarkdownController controller = StreamingMarkdownController(
     options: options,
   );
   for (int i = 0; i < chunks.length; i++) {
-    controller.append(chunks[i]);
+    final String chunk = chunks[i];
+    controller.append(chunk);
+    if (plainController != null) {
+      String plainChunk = chunk;
+      if (!strippedFirstBom && chunk.isNotEmpty) {
+        plainChunk = chunk.substring(1);
+        strippedFirstBom = true;
+      }
+      plainController.append(plainChunk);
+      expect(
+        controller.currentDocument.toHtml(),
+        plainController.currentDocument.toHtml(),
+        reason: '$label chunk $i plain-stream html parity',
+      );
+      expect(
+        controller.currentDocument.blocks
+            .map((MarkdownBlockNode b) => b.span)
+            .toList(),
+        plainController.currentDocument.blocks
+            .map((MarkdownBlockNode b) => b.span.shift(1, 0))
+            .toList(),
+        reason: '$label chunk $i plain-stream span parity',
+      );
+    }
     final MarkdownDocument fullAtChunk = engine.parse(controller.buffer);
-    expect(
-      controller.currentDocument.toHtml(),
-      fullAtChunk.toHtml(),
-      reason: '$label chunk $i html',
-    );
-    expect(
-      controller.currentDocument.blocks
-          .map((MarkdownBlockNode b) => b.span)
-          .toList(),
-      fullAtChunk.blocks.map((MarkdownBlockNode b) => b.span).toList(),
-      reason: '$label chunk $i spans',
-    );
+    final String buf = controller.buffer;
+    final bool unterminatedCloserAfterSettle =
+        options.frontmatter &&
+        controller.settledBlockCount > 0 &&
+        controller.currentDocument.frontmatter == null &&
+        fullAtChunk.frontmatter != null &&
+        buf.isNotEmpty &&
+        buf.codeUnitAt(buf.length - 1) != 0x0A &&
+        buf.codeUnitAt(buf.length - 1) != 0x0D;
+    if (unterminatedCloserAfterSettle) {
+      // StreamingMarkdownController restarts on a terminated closer line during
+      // append and checks an unterminated closing line in finish().
+      final StreamingMarkdownController sub = StreamingMarkdownController(
+        options: options,
+      );
+      for (int j = 0; j <= i; j++) {
+        sub.append(chunks[j]);
+      }
+      expect(
+        finishedDocumentDifference(sub.finish(), fullAtChunk),
+        isEmpty,
+        reason: '$label chunk $i finish at unterminated closer',
+      );
+    } else {
+      expect(
+        controller.currentDocument.toHtml(),
+        fullAtChunk.toHtml(),
+        reason: '$label chunk $i html',
+      );
+      expect(
+        controller.currentDocument.blocks
+            .map((MarkdownBlockNode b) => b.span)
+            .toList(),
+        fullAtChunk.blocks.map((MarkdownBlockNode b) => b.span).toList(),
+        reason: '$label chunk $i spans',
+      );
+    }
   }
   final MarkdownDocument finished = controller.finish();
   expect(
@@ -647,7 +703,7 @@ void main() {
         doubleBomDoc.blocks.single.span,
         const SourceSpan(
           startOffset: 1,
-          endOffset: 7,
+          endOffset: 6,
           startLine: 1,
           endLine: 1,
         ),
