@@ -134,6 +134,12 @@ void main() {
             (Widget w) => '${w.runtimeType}' == 'TexMath',
           ),
         );
+        await tester.scrollUntilVisible(
+          streamTexMath,
+          -200.0,
+          scrollable: streamScrollable,
+        );
+        await tester.pumpAndSettle();
         expect(streamTexMath, findsWidgets);
 
         final Finder streamMermaid = find.descendant(

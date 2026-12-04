@@ -224,6 +224,7 @@ final class MarkdownStreamEndFollower {
       }
       _jumpToEndIfPinned(fromMetrics: false);
     });
+    SchedulerBinding.instance.ensureVisualUpdate();
   }
 
   void _jumpToEndIfPinned({required bool fromMetrics}) {
@@ -239,7 +240,7 @@ final class MarkdownStreamEndFollower {
       return;
     }
     if ((target - pos.pixels).abs() <= precisionErrorTolerance ||
-        pos.pixels > target) {
+        (pos.pixels > target && _convergenceSteps == 0)) {
       if (!fromMetrics && !_autoJumpedThisFrame) {
         _convergenceSteps = 0;
       }

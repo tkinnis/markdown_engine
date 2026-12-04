@@ -3629,24 +3629,30 @@ $tail
         addTearDown(nonScrollStream.dispose);
         nonScrollStream.append(buildParagraphs(5, prefix: 'Static'));
 
-        await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
-              body: SingleChildScrollView(
-                child: MarkdownView.streaming(
-                  controller: nonScrollStream,
-                  scrollable: false,
-                  renderOptions: const MarkdownRenderOptions(
-                    followStreamEnd: true,
+        final SemanticsHandle nonScrollSemantics = tester.ensureSemantics();
+        try {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: SingleChildScrollView(
+                  child: MarkdownView.streaming(
+                    controller: nonScrollStream,
+                    scrollable: false,
+                    renderOptions: const MarkdownRenderOptions(
+                      followStreamEnd: true,
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(find.textContaining('Static 4'), findsOneWidget);
-        expect(tester.takeException(), isNull);
+          );
+          await tester.pumpAndSettle();
+          expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
+          expect(find.bySemanticsLabel(RegExp('Static 4')), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        } finally {
+          nonScrollSemantics.dispose();
+        }
 
         // (e) Single burst of 20 short + 5 tall blocks in standalone
         // SliverMarkdownDocument converges to the mounted final block.
