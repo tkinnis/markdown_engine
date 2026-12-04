@@ -508,12 +508,17 @@ Widget _buildBlockColumn(
   double? spacing,
   CrossAxisAlignment crossAxisAlignment = CrossAxisAlignment.stretch,
   TextDirection? textDirection,
+  Widget Function(MarkdownBlockNode block)? buildChild,
 }) {
   if (blocks.isEmpty) {
     return const SizedBox.shrink();
   }
+  final Widget Function(MarkdownBlockNode block) build =
+      buildChild ??
+      (MarkdownBlockNode block) =>
+          buildMarkdownBlockWidget(context, block, renderContext);
   if (blocks.length == 1 && textDirection == null) {
-    return buildMarkdownBlockWidget(context, blocks.first, renderContext);
+    return build(blocks.first);
   }
   final double gap =
       spacing ??
@@ -528,13 +533,9 @@ Widget _buildBlockColumn(
         i < blocks.length - 1
             ? Padding(
                 padding: EdgeInsets.only(bottom: gap),
-                child: buildMarkdownBlockWidget(
-                  context,
-                  blocks[i],
-                  renderContext,
-                ),
+                child: build(blocks[i]),
               )
-            : buildMarkdownBlockWidget(context, blocks[i], renderContext),
+            : build(blocks[i]),
     ],
   );
 }
@@ -2369,21 +2370,39 @@ bool _isStandaloneMediaParagraph(ParagraphNode node) {
   return single is ImageNode || single is PictureInlineNode;
 }
 
+/// Builds a block resolved directly inside an HTML block. A heading there
+/// keeps its anchor registration and takes the enclosing HTML block's
+/// top-level status for [MarkdownHeadingSemantics.topLevel].
+Widget _buildHtmlChildBlock(
+  BuildContext context,
+  MarkdownBlockNode block,
+  MarkdownBlockRenderContext renderContext, {
+  required bool emitTopLevelSemantics,
+}) {
+  if (block is HeadingNode) {
+    return _buildHeading(
+      context,
+      block,
+      renderContext,
+      isTopLevel: false,
+      emitTopLevelSemantics: emitTopLevelSemantics,
+    );
+  }
+  return buildMarkdownBlockWidget(context, block, renderContext);
+}
+
 Widget _buildHtmlBlockEntry(
   BuildContext context,
   HtmlBlockEntry entry,
   MarkdownBlockRenderContext renderContext, {
   bool emitTopLevelSemantics = false,
 }) {
-  final Widget blockWidget = entry.block is HeadingNode
-      ? _buildHeading(
-          context,
-          entry.block as HeadingNode,
-          renderContext,
-          isTopLevel: false,
-          emitTopLevelSemantics: emitTopLevelSemantics,
-        )
-      : buildMarkdownBlockWidget(context, entry.block, renderContext);
+  final Widget blockWidget = _buildHtmlChildBlock(
+    context,
+    entry.block,
+    renderContext,
+    emitTopLevelSemantics: emitTopLevelSemantics,
+  );
   final List<MarkdownInlineNode>? caption = entry.tableCaption;
   if (entry.block is TableNode && caption != null && caption.isNotEmpty) {
     final MarkdownThemeData theme = renderContext.theme;
@@ -2468,6 +2487,12 @@ Widget _buildHtmlBlockFallback(
       blocks,
       renderContext,
       spacing: theme.blockSpacing,
+      buildChild: (MarkdownBlockNode block) => _buildHtmlChildBlock(
+        context,
+        block,
+        renderContext,
+        emitTopLevelSemantics: emitTopLevelSemantics,
+      ),
     );
   }
   final String plain = fragment.fallbackPlainText;
