@@ -1132,6 +1132,17 @@ final class _InlineResolver {
     _budgetTruncated = false;
   }
 
+  /// Forgets the references collected so far and the line-lookup cursor.
+  ///
+  /// The paragraph and table-row entry points set and clear the rest of the
+  /// context themselves, so a reset between their calls needs only this.
+  void _resetUndefinedFootnoteReferences() {
+    _sc._undefinedFootnoteRefs?.clear();
+    _sc._undefCachedSource = null;
+    _sc._undefCursorLine = 1;
+    _sc._undefCursorLineStart = 0;
+  }
+
   void _resetUndefinedFootnoteContext() {
     _sc._undefinedFootnoteRefs?.clear();
     _sc._exactInlineStartOffset = -1;
@@ -1197,7 +1208,7 @@ final class _InlineResolver {
     _seedHeadingCount = 0;
     _slugBatch = null;
     _cachedAbbrPattern = null;
-    _resetUndefinedFootnoteContext();
+    _resetUndefinedFootnoteReferences();
     resetCounters();
   }
 
