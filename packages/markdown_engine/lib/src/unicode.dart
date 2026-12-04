@@ -273,6 +273,19 @@ String trimSpacesAndTabs(String text) {
   return text.substring(cs, ce);
 }
 
+/// UTF-16 code unit of the Unicode byte-order mark (`U+FEFF`).
+const int byteOrderMarkCodeUnit = 0xFEFF;
+
+/// Returns whether [codeUnit] is the Unicode byte-order mark (`U+FEFF`).
+@pragma('vm:prefer-inline')
+bool isByteOrderMark(int codeUnit) => codeUnit == byteOrderMarkCodeUnit;
+
+/// Returns the UTF-16 offset (`1` or `0`) where parsing begins in [source],
+/// skipping at most one leading `U+FEFF` at offset `0`.
+@pragma('vm:prefer-inline')
+int leadingBomOffset(String source) =>
+    source.isNotEmpty && isByteOrderMark(source.codeUnitAt(0)) ? 1 : 0;
+
 const List<int> _punctuationRangeStarts = <int>[
   0xA1,
   0xAB,

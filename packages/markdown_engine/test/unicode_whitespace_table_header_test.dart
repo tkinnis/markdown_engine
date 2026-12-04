@@ -654,7 +654,40 @@ void main() {
           }
 
           final String standaloneOneCol = '$ws\n|-\n';
-          if (opts.gfmTables) {
+          if (ws == '\uFEFF') {
+            _expectFullAndStreamOutput(
+              standaloneOneCol,
+              opts,
+              '<p>|-</p>\n',
+              'leading BOM/|- ($preset, $hex)',
+              expectedBlockTypes: <Type>[ParagraphNode],
+              expectedSpans: const <SourceSpan>[
+                SourceSpan(
+                  startOffset: 2,
+                  endOffset: 5,
+                  startLine: 2,
+                  endLine: 2,
+                ),
+              ],
+            );
+            _expectFullAndStreamOutput(
+              '\uFEFF\uFEFF\n|-\n',
+              opts,
+              opts.gfmTables ? wsOneColTable : '<p>\uFEFF\n|-</p>\n',
+              'second BOM/|- ($preset, $hex)',
+              expectedBlockTypes: <Type>[
+                opts.gfmTables ? TableNode : ParagraphNode,
+              ],
+              expectedSpans: const <SourceSpan>[
+                SourceSpan(
+                  startOffset: 1,
+                  endOffset: 6,
+                  startLine: 1,
+                  endLine: 2,
+                ),
+              ],
+            );
+          } else if (opts.gfmTables) {
             _expectFullAndStreamOutput(
               standaloneOneCol,
               opts,
@@ -788,7 +821,59 @@ void main() {
           }
 
           final String splitLeadWsOnly = '$ws\n| a | b |\n| --- | --- |\n';
-          if (opts.gfmTables) {
+          if (ws == '\uFEFF') {
+            _expectFullAndStreamOutput(
+              splitLeadWsOnly,
+              opts,
+              opts.gfmTables ? twoColTable : '<p>| a | b |\n$delimOut</p>\n',
+              'split-lead leading BOM ($preset, $hex)',
+              expectedBlockTypes: <Type>[
+                opts.gfmTables ? TableNode : ParagraphNode,
+              ],
+              expectedSpans: const <SourceSpan>[
+                SourceSpan(
+                  startOffset: 2,
+                  endOffset: 26,
+                  startLine: 2,
+                  endLine: 3,
+                ),
+              ],
+            );
+            _expectFullAndStreamOutput(
+              '\n\uFEFF\n| a | b |\n| --- | --- |\n',
+              opts,
+              opts.gfmTables
+                  ? '<p>\uFEFF</p>\n$twoColTable'
+                  : '<p>\uFEFF\n| a | b |\n$delimOut</p>\n',
+              'split-lead non-leading BOM ($preset, $hex)',
+              expectedBlockTypes: opts.gfmTables
+                  ? <Type>[ParagraphNode, TableNode]
+                  : <Type>[ParagraphNode],
+              expectedSpans: opts.gfmTables
+                  ? const <SourceSpan>[
+                      SourceSpan(
+                        startOffset: 1,
+                        endOffset: 3,
+                        startLine: 2,
+                        endLine: 2,
+                      ),
+                      SourceSpan(
+                        startOffset: 3,
+                        endOffset: 27,
+                        startLine: 3,
+                        endLine: 4,
+                      ),
+                    ]
+                  : const <SourceSpan>[
+                      SourceSpan(
+                        startOffset: 1,
+                        endOffset: 27,
+                        startLine: 2,
+                        endLine: 4,
+                      ),
+                    ],
+            );
+          } else if (opts.gfmTables) {
             _expectFullAndStreamOutput(
               splitLeadWsOnly,
               opts,
@@ -850,13 +935,30 @@ void main() {
         for (final String ws in _nonBlankTrimRightWs) {
           final String hex = _wsHex(ws);
 
-          _expectFullAndStreamOutput(
-            '$ws\n',
-            opts,
-            '<p>$ws</p>\n',
-            'standalone ws ($preset, $hex)',
-            expectedBlockTypes: <Type>[ParagraphNode],
-          );
+          if (ws == '\uFEFF') {
+            _expectFullAndStreamOutput(
+              '$ws\n',
+              opts,
+              '',
+              'standalone leading BOM ($preset, $hex)',
+              expectedBlockTypes: const <Type>[],
+            );
+            _expectFullAndStreamOutput(
+              '\uFEFF\uFEFF\n',
+              opts,
+              '<p>\uFEFF</p>\n',
+              'standalone second BOM ($preset, $hex)',
+              expectedBlockTypes: <Type>[ParagraphNode],
+            );
+          } else {
+            _expectFullAndStreamOutput(
+              '$ws\n',
+              opts,
+              '<p>$ws</p>\n',
+              'standalone ws ($preset, $hex)',
+              expectedBlockTypes: <Type>[ParagraphNode],
+            );
+          }
 
           _expectFullAndStreamOutput(
             '[d]: /u\n$ws\n',
@@ -963,21 +1065,52 @@ void main() {
             expectedBlockTypes: <Type>[ParagraphNode],
           );
 
-          _expectFullAndStreamOutput(
-            '$ws\n===\n',
-            opts,
-            '<h1>$ws</h1>\n',
-            'setext h1 ws ($preset, $hex)',
-            expectedBlockTypes: <Type>[HeadingNode],
-          );
+          if (ws == '\uFEFF') {
+            _expectFullAndStreamOutput(
+              '$ws\n===\n',
+              opts,
+              '<p>===</p>\n',
+              'leading BOM before === ($preset, $hex)',
+              expectedBlockTypes: <Type>[ParagraphNode],
+            );
+            _expectFullAndStreamOutput(
+              '\uFEFF\uFEFF\n===\n',
+              opts,
+              '<h1>\uFEFF</h1>\n',
+              'setext h1 second BOM ($preset, $hex)',
+              expectedBlockTypes: <Type>[HeadingNode],
+            );
+            _expectFullAndStreamOutput(
+              '$ws\n---\n',
+              opts,
+              '<hr />\n',
+              'leading BOM before --- ($preset, $hex)',
+              expectedBlockTypes: <Type>[ThematicBreakNode],
+            );
+            _expectFullAndStreamOutput(
+              '\uFEFF\uFEFF\n---\n',
+              opts,
+              '<h2>\uFEFF</h2>\n',
+              'setext h2 second BOM ($preset, $hex)',
+              expectedBlockTypes: <Type>[HeadingNode],
+            );
+          } else {
+            _expectFullAndStreamOutput(
+              '$ws\n===\n',
+              opts,
+              '<h1>$ws</h1>\n',
+              'setext h1 ws ($preset, $hex)',
+              expectedBlockTypes: <Type>[HeadingNode],
+            );
 
-          _expectFullAndStreamOutput(
-            '$ws\n---\n',
-            opts,
-            '<h2>$ws</h2>\n',
-            'setext h2 ws ($preset, $hex)',
-            expectedBlockTypes: <Type>[HeadingNode],
-          );
+            _expectFullAndStreamOutput(
+              '$ws\n---\n',
+              opts,
+              '<h2>$ws</h2>\n',
+              'setext h2 ws ($preset, $hex)',
+              expectedBlockTypes: <Type>[HeadingNode],
+            );
+          }
 
           _expectFullAndStreamOutput(
             'Foo\n$ws\n---\n',

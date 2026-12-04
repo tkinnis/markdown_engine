@@ -214,12 +214,14 @@ final class MarkdownOptions {
 
   /// Enables leading YAML or TOML document frontmatter extraction.
   ///
-  /// A document opens frontmatter when its first line is `---` or `+++`
-  /// (trailing whitespace allowed) and, for YAML, its second line is not
-  /// blank, so `---` followed by an empty line or one of only spaces and
-  /// tabs is a thematic break; the first later `---` or `...` line (YAML)
-  /// or `+++` line (TOML) closes it, even inside a fenced block, and an
-  /// opener that never closes gives no frontmatter.
+  /// Past at most one skipped leading `U+FEFF` at offset `0`, a document
+  /// opens frontmatter when its first line is `---` or `+++` (trailing
+  /// whitespace allowed) and, for YAML, its second line is not blank, so
+  /// `---` followed by an empty line or one of only spaces and tabs is a
+  /// thematic break; the first later `---` or `...` line (YAML) or `+++`
+  /// line (TOML) closes it, even inside a fenced block, and an opener that
+  /// never closes gives no frontmatter. Offsets on `FrontmatterNode.span`
+  /// count a skipped leading `U+FEFF` (`startOffset` is `1` when present).
   final bool frontmatter;
 
   /// Enables PHP Markdown Extra style definition lists.

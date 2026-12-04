@@ -17,6 +17,10 @@ final class MarkdownEngine {
   final MarkdownOptions defaultOptions;
 
   /// Parses [source] into an immutable [MarkdownDocument].
+  ///
+  /// At most one leading `U+FEFF` byte-order mark at offset `0` is skipped
+  /// before parsing, while [MarkdownDocument.source] and all offsets and
+  /// [SourceSpan]s count it.
   MarkdownDocument parse(String source, {MarkdownOptions? options}) {
     final MarkdownOptions effective = options ?? defaultOptions;
     if (source.length > effective.maxInputLength) {

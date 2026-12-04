@@ -2392,7 +2392,7 @@ final class StreamingMarkdownController {
         _fmCheckFrom = _tailOffset + _tail.lastIndexOf('\n') + 1;
         assert(
           tailSlice.indexOf('\n', tailSlice.indexOf('\n') + 1) != -1 ||
-              stop == 0,
+              stop == leadingBomOffset(tailSlice),
           'the watch armed while the second line was unterminated',
         );
       }

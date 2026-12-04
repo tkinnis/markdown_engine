@@ -704,21 +704,59 @@ void main() {
         for (final String w in _nonBlankTrimWs) {
           final String hex = _wsHex(w);
 
-          _expectFullAndStreamOutput(
-            '$w| a |\n| --- |\n',
-            opts,
-            '<p>$w| a |\n$delim1</p>\n',
-            'leading ws 1-col stops table ($preset, $hex)',
-            expectedBlockTypes: <Type>[ParagraphNode],
-          );
+          if (w == '\uFEFF') {
+            _expectFullAndStreamOutput(
+              '$w| a |\n| --- |\n',
+              opts,
+              opts.gfmTables ? _table1('a') : '<p>| a |\n$delim1</p>\n',
+              'leading BOM 1-col parses table ($preset, $hex)',
+              expectedBlockTypes: <Type>[
+                opts.gfmTables ? TableNode : ParagraphNode,
+              ],
+            );
+            _expectFullAndStreamOutput(
+              '\n\uFEFF| a |\n| --- |\n',
+              opts,
+              '<p>\uFEFF| a |\n$delim1</p>\n',
+              'non-leading BOM 1-col stops table ($preset, $hex)',
+              expectedBlockTypes: <Type>[ParagraphNode],
+            );
 
-          _expectFullAndStreamOutput(
-            '$w| a | b |\n| --- | --- |\n',
-            opts,
-            '<p>$w| a | b |\n$delim2</p>\n',
-            'leading ws 2-col stops table ($preset, $hex)',
-            expectedBlockTypes: <Type>[ParagraphNode],
-          );
+            _expectFullAndStreamOutput(
+              '$w| a | b |\n| --- | --- |\n',
+              opts,
+              opts.gfmTables
+                  ? _table2('a', 'b')
+                  : '<p>| a | b |\n$delim2</p>\n',
+              'leading BOM 2-col parses table ($preset, $hex)',
+              expectedBlockTypes: <Type>[
+                opts.gfmTables ? TableNode : ParagraphNode,
+              ],
+            );
+            _expectFullAndStreamOutput(
+              '\n\uFEFF| a | b |\n| --- | --- |\n',
+              opts,
+              '<p>\uFEFF| a | b |\n$delim2</p>\n',
+              'non-leading BOM 2-col stops table ($preset, $hex)',
+              expectedBlockTypes: <Type>[ParagraphNode],
+            );
+          } else {
+            _expectFullAndStreamOutput(
+              '$w| a |\n| --- |\n',
+              opts,
+              '<p>$w| a |\n$delim1</p>\n',
+              'leading ws 1-col stops table ($preset, $hex)',
+              expectedBlockTypes: <Type>[ParagraphNode],
+            );
+
+            _expectFullAndStreamOutput(
+              '$w| a | b |\n| --- | --- |\n',
+              opts,
+              '<p>$w| a | b |\n$delim2</p>\n',
+              'leading ws 2-col stops table ($preset, $hex)',
+              expectedBlockTypes: <Type>[ParagraphNode],
+            );
+          }
 
           _expectFullAndStreamOutput(
             '| a |$w\n| --- |\n',
@@ -744,15 +782,36 @@ void main() {
             expectedBlockTypes: <Type>[ParagraphNode],
           );
 
-          _expectFullAndStreamOutput(
-            '$w| a |\n| --- | --- |\n',
-            opts,
-            opts.gfmTables ? _table2(w, 'a') : '<p>$w| a |\n$delim2</p>\n',
-            'leading ws (N-1) header forms 2-col table ($preset, $hex)',
-            expectedBlockTypes: <Type>[
-              opts.gfmTables ? TableNode : ParagraphNode,
-            ],
-          );
+          if (w == '\uFEFF') {
+            _expectFullAndStreamOutput(
+              '$w| a |\n| --- | --- |\n',
+              opts,
+              '<p>| a |\n$delim2</p>\n',
+              'leading BOM 1-col header vs 2-col delim ($preset, $hex)',
+              expectedBlockTypes: <Type>[ParagraphNode],
+            );
+            _expectFullAndStreamOutput(
+              '\n\uFEFF| a |\n| --- | --- |\n',
+              opts,
+              opts.gfmTables
+                  ? _table2('\uFEFF', 'a')
+                  : '<p>\uFEFF| a |\n$delim2</p>\n',
+              'non-leading BOM (N-1) header forms 2-col table ($preset, $hex)',
+              expectedBlockTypes: <Type>[
+                opts.gfmTables ? TableNode : ParagraphNode,
+              ],
+            );
+          } else {
+            _expectFullAndStreamOutput(
+              '$w| a |\n| --- | --- |\n',
+              opts,
+              opts.gfmTables ? _table2(w, 'a') : '<p>$w| a |\n$delim2</p>\n',
+              'leading ws (N-1) header forms 2-col table ($preset, $hex)',
+              expectedBlockTypes: <Type>[
+                opts.gfmTables ? TableNode : ParagraphNode,
+              ],
+            );
+          }
 
           _expectFullAndStreamOutput(
             '| a |$w\n| --- | --- |\n',
@@ -764,15 +823,38 @@ void main() {
             ],
           );
 
-          _expectFullAndStreamOutput(
-            '$w| a |$w\n| --- | --- | --- |\n',
-            opts,
-            opts.gfmTables ? _table3(w, 'a', w) : '<p>$w| a |$w\n$delim3</p>\n',
-            'both outer ws forms 3-col table ($preset, $hex)',
-            expectedBlockTypes: <Type>[
-              opts.gfmTables ? TableNode : ParagraphNode,
-            ],
-          );
+          if (w == '\uFEFF') {
+            _expectFullAndStreamOutput(
+              '$w| a |$w\n| --- | --- | --- |\n',
+              opts,
+              '<p>| a |\uFEFF\n$delim3</p>\n',
+              'leading BOM + trailing BOM vs 3-col delim ($preset, $hex)',
+              expectedBlockTypes: <Type>[ParagraphNode],
+            );
+            _expectFullAndStreamOutput(
+              '\n\uFEFF| a |\uFEFF\n| --- | --- | --- |\n',
+              opts,
+              opts.gfmTables
+                  ? _table3('\uFEFF', 'a', '\uFEFF')
+                  : '<p>\uFEFF| a |\uFEFF\n$delim3</p>\n',
+              'non-leading both outer BOM forms 3-col table ($preset, $hex)',
+              expectedBlockTypes: <Type>[
+                opts.gfmTables ? TableNode : ParagraphNode,
+              ],
+            );
+          } else {
+            _expectFullAndStreamOutput(
+              '$w| a |$w\n| --- | --- | --- |\n',
+              opts,
+              opts.gfmTables
+                  ? _table3(w, 'a', w)
+                  : '<p>$w| a |$w\n$delim3</p>\n',
+              'both outer ws forms 3-col table ($preset, $hex)',
+              expectedBlockTypes: <Type>[
+                opts.gfmTables ? TableNode : ParagraphNode,
+              ],
+            );
+          }
 
           final String wTable1 = _table1(w);
           _expectFullAndStreamOutput(
@@ -798,15 +880,34 @@ void main() {
             );
           }
 
-          _expectFullAndStreamOutput(
-            '$w\n|-\n',
-            opts,
-            opts.gfmTables ? wTable1 : '<p>$w\n|-</p>\n',
-            'standalone ws + |- ($preset, $hex)',
-            expectedBlockTypes: <Type>[
-              opts.gfmTables ? TableNode : ParagraphNode,
-            ],
-          );
+          if (w == '\uFEFF') {
+            _expectFullAndStreamOutput(
+              '$w\n|-\n',
+              opts,
+              '<p>|-</p>\n',
+              'standalone leading BOM + |- ($preset, $hex)',
+              expectedBlockTypes: <Type>[ParagraphNode],
+            );
+            _expectFullAndStreamOutput(
+              '\n\uFEFF\n|-\n',
+              opts,
+              opts.gfmTables ? wTable1 : '<p>\uFEFF\n|-</p>\n',
+              'non-leading BOM + |- ($preset, $hex)',
+              expectedBlockTypes: <Type>[
+                opts.gfmTables ? TableNode : ParagraphNode,
+              ],
+            );
+          } else {
+            _expectFullAndStreamOutput(
+              '$w\n|-\n',
+              opts,
+              opts.gfmTables ? wTable1 : '<p>$w\n|-</p>\n',
+              'standalone ws + |- ($preset, $hex)',
+              expectedBlockTypes: <Type>[
+                opts.gfmTables ? TableNode : ParagraphNode,
+              ],
+            );
+          }
 
           final String bodyOuterRowsTable = _table2Rows3(
             'a',

@@ -1,4 +1,5 @@
 import 'ast.dart';
+import 'unicode.dart';
 
 /// Result of extracting a leading YAML or TOML frontmatter block.
 final class ParsedFrontmatter {
@@ -22,14 +23,16 @@ final class ParsedFrontmatter {
 /// The opener of the frontmatter that normalized [source] starts with:
 /// 0x2D (`-`) for YAML, 0x2B (`+`) for TOML, or 0 when it starts none.
 ///
-/// This function owns the whole opener rule. The first line must be `---`
-/// or `+++` followed only by whitespace that `String.trimRight` removes,
-/// and it must end in a line feed. A TOML opener needs nothing more. A YAML
-/// opener also needs a second line that is not blank: a terminated second
-/// line holding nothing, or only spaces (U+0020) and tabs (U+0009), makes
-/// the `---` a thematic break and the document one without frontmatter, as
-/// in CommonMark, where such a line is blank. Any other second line,
-/// including one holding U+00A0 or another Unicode space, keeps the opener.
+/// This function owns the whole opener rule. At most one leading `U+FEFF`
+/// byte-order mark at offset `0` is skipped via [isByteOrderMark] before
+/// inspecting the first line. The first line must be `---` or `+++` followed
+/// only by whitespace that `String.trimRight` removes, and it must end in a
+/// line feed. A TOML opener needs nothing more. A YAML opener also needs a
+/// second line that is not blank: a terminated second line holding nothing, or
+/// only spaces (U+0020) and tabs (U+0009), makes the `---` a thematic break
+/// and the document one without frontmatter, as in CommonMark, where such a
+/// line is blank. Any other second line, including one holding U+00A0 or
+/// another Unicode space, keeps the opener.
 ///
 /// While the second line is the unterminated last line of [source] and
 /// holds only spaces and tabs, or nothing, the decision is still open: more
@@ -39,32 +42,43 @@ final class ParsedFrontmatter {
 /// and a stream never treats a second line it has not yet seen end as
 /// evidence that the document has no opener.
 int frontmatterOpenerChar(String source) {
-  if (source.length < 4) {
+  final int len = source.length;
+  if (len < 4) {
     return 0;
   }
-  final int c0 = source.codeUnitAt(0);
+  int start = 0;
+  int c0 = source.codeUnitAt(0);
+  if (isByteOrderMark(c0)) {
+    if (len < 5) {
+      return 0;
+    }
+    start = 1;
+    c0 = source.codeUnitAt(1);
+  }
   if (c0 != 0x2D && c0 != 0x2B) {
     return 0;
   }
-  if (source.codeUnitAt(1) != c0 || source.codeUnitAt(2) != c0) {
+  if (source.codeUnitAt(start + 1) != c0 ||
+      source.codeUnitAt(start + 2) != c0) {
     return 0;
   }
-  final int c3 = source.codeUnitAt(3);
+  final int afterFence = start + 3;
+  final int c3 = source.codeUnitAt(afterFence);
   final int firstNl;
   if (c3 == 0x0A) {
-    firstNl = 3;
+    firstNl = afterFence;
   } else {
     if (c3 < 0x80 && c3 != 0x20 && c3 != 0x09 && !(c3 >= 0x0B && c3 <= 0x0D)) {
       return 0;
     }
-    firstNl = source.indexOf('\n', 3);
+    firstNl = source.indexOf('\n', afterFence);
     if (firstNl == -1) {
       return 0;
     }
-    for (int i = 3; i < firstNl; i++) {
+    for (int i = afterFence; i < firstNl; i++) {
       final int cu = source.codeUnitAt(i);
       if (cu != 0x20 && cu != 0x09) {
-        if (source.substring(3, firstNl).trimRight().isNotEmpty) {
+        if (source.substring(afterFence, firstNl).trimRight().isNotEmpty) {
           return 0;
         }
         break;
@@ -74,7 +88,6 @@ int frontmatterOpenerChar(String source) {
   if (c0 == 0x2B) {
     return 0x2B;
   }
-  final int len = source.length;
   for (int i = firstNl + 1; i < len; i++) {
     final int cu = source.codeUnitAt(i);
     if (cu == 0x0A) {
@@ -120,21 +133,26 @@ bool isFrontmatterCloserLine(
 }
 
 /// Attempts to parse leading YAML (`---`) or TOML (`+++`) frontmatter at the
-/// very beginning of normalized [source].
+/// very beginning of normalized [source] (past at most one leading `U+FEFF`
+/// byte-order mark at offset `0`).
 ///
 /// The document must start with an opener by the rule
 /// [frontmatterOpenerChar] states, so a `---` followed by a blank second
 /// line is no opener. The first later line that [isFrontmatterCloserLine]
 /// accepts closes the region, with no awareness of fenced code inside it,
 /// and an unterminated last line counts. An opener that no line closes
-/// gives null.
+/// gives null. When parsed, [FrontmatterNode.span] starts at
+/// `leadingBomOffset(source)` (`1` when a leading BOM is skipped, `0`
+/// otherwise) and [ParsedFrontmatter.bodyStartOffset] equals the closing
+/// `endOffset` in normalized caller coordinates.
 ParsedFrontmatter? tryParseFrontmatter(String source) {
   final int opener = frontmatterOpenerChar(source);
   if (opener == 0) {
     return null;
   }
+  final int startOffset = leadingBomOffset(source);
   final String format = opener == 0x2D ? 'yaml' : 'toml';
-  int cursor = source.indexOf('\n') + 1;
+  int cursor = source.indexOf('\n', startOffset + 3) + 1;
   int lineNumber = 2;
   final int rawStart = cursor;
 
@@ -161,7 +179,7 @@ ParsedFrontmatter? tryParseFrontmatter(String source) {
           entries: entries,
         ),
         span: SourceSpan(
-          startOffset: 0,
+          startOffset: startOffset,
           endOffset: endOffset,
           startLine: 1,
           endLine: lineNumber,

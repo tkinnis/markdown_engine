@@ -462,30 +462,44 @@ Phase1Result parseBlocks(
   final String normalized;
   FrontmatterNode? frontmatterNode;
   bool hasUnclosedFrontmatter = false;
-  int bodyStartOffset = 0;
+  final int srcLen = source.length;
+  int bom = 0;
+  int firstAfterBom = -1;
+  if (baseOffset == 0 && baseLine == 1 && srcLen > 0) {
+    final int c0 = source.codeUnitAt(0);
+    if (isByteOrderMark(c0)) {
+      bom = 1;
+      if (srcLen > 1) {
+        firstAfterBom = source.codeUnitAt(1);
+      }
+    } else {
+      firstAfterBom = c0;
+    }
+  }
+  int bodyStartOffset = bom;
   int bodyStartLine = baseLine;
   final ({Int32List ranges, int lineCount}) split;
 
   final bool mayHaveFrontmatter =
       options.frontmatter &&
-      baseOffset == 0 &&
-      source.length >= 3 &&
-      (source.codeUnitAt(0) == 0x2D || source.codeUnitAt(0) == 0x2B);
+      srcLen >= bom + 3 &&
+      (firstAfterBom == 0x2D || firstAfterBom == 0x2B);
 
   if (!alreadyNormalized && !mayHaveFrontmatter) {
-    final ({Int32List ranges, int lineCount})? clean =
-        _trySplitCleanNormalizedLines(source);
+    final ({Int32List ranges, int lineCount})? clean = bom == 0
+        ? _trySplitCleanNormalizedLines(source)
+        : _trySplitCleanNormalizedLinesFrom(source, bom);
     if (clean != null) {
       normalized = source;
       split = clean;
     } else {
       normalized = normalizeMarkdownSource(source);
-      split = _splitLineRanges(normalized, startOffset: 0);
+      split = _splitLineRanges(normalized, startOffset: bom);
     }
   } else if (!alreadyNormalized &&
       mayHaveFrontmatter &&
-      source.length >= 4 &&
-      source.codeUnitAt(3) == 0x0A) {
+      srcLen >= bom + 4 &&
+      source.codeUnitAt(bom + 3) == 0x0A) {
     final ParsedFrontmatter? preParsed = tryParseFrontmatter(source);
     final ({Int32List ranges, int lineCount})? cleanBody =
         (preParsed != null &&
@@ -554,13 +568,25 @@ Phase1Result parseNormalizedBlocks(
   final MarkdownBudgets budgets = budgetsOverride ?? options.effectiveBudgets;
   FrontmatterNode? frontmatterNode;
   bool hasUnclosedFrontmatter = false;
-  int bodyStartOffset = 0;
+  final int normLen = normalizedSource.length;
+  int bom = 0;
+  int firstAfterBom = -1;
+  if (baseOffset == 0 && baseLine == 1 && normLen > 0) {
+    final int c0 = normalizedSource.codeUnitAt(0);
+    if (isByteOrderMark(c0)) {
+      bom = 1;
+      if (normLen > 1) {
+        firstAfterBom = normalizedSource.codeUnitAt(1);
+      }
+    } else {
+      firstAfterBom = c0;
+    }
+  }
+  int bodyStartOffset = bom;
   int bodyStartLine = baseLine;
   if (options.frontmatter &&
-      baseOffset == 0 &&
-      normalizedSource.length >= 3 &&
-      (normalizedSource.codeUnitAt(0) == 0x2D ||
-          normalizedSource.codeUnitAt(0) == 0x2B)) {
+      normLen >= bom + 3 &&
+      (firstAfterBom == 0x2D || firstAfterBom == 0x2B)) {
     final ParsedFrontmatter? parsed = tryParseFrontmatter(normalizedSource);
     if (parsed != null) {
       frontmatterNode = parsed.node;
@@ -611,13 +637,14 @@ IncrementalBlockConvergenceResult parseBlocksWithConvergence({
   final MarkdownBudgets budgets = options.effectiveBudgets;
   FrontmatterNode? frontmatterNode;
   bool hasUnclosedFrontmatter = false;
-  int engineStartOffset = resumeOffset;
+  final int bom = resumeOffset == 0 ? leadingBomOffset(newNorm) : 0;
+  int engineStartOffset = resumeOffset == 0 ? bom : resumeOffset;
   int engineStartLine = resumeLine;
 
   if (options.frontmatter &&
       resumeOffset == 0 &&
-      newNorm.length >= 3 &&
-      (newNorm.codeUnitAt(0) == 0x2D || newNorm.codeUnitAt(0) == 0x2B)) {
+      newNorm.length >= bom + 3 &&
+      (newNorm.codeUnitAt(bom) == 0x2D || newNorm.codeUnitAt(bom) == 0x2B)) {
     final ParsedFrontmatter? parsed = tryParseFrontmatter(newNorm);
     if (parsed != null) {
       frontmatterNode = parsed.node;
@@ -771,14 +798,18 @@ final class ReusableNormalizedBlockParser {
     bool reportBlockUse = false,
   }) {
     FrontmatterNode? frontmatterNode;
-    int bodyStartOffset = 0;
+    final int bom = baseOffset == 0 && baseLine == 1
+        ? leadingBomOffset(normalizedSource)
+        : 0;
+    int bodyStartOffset = bom;
     int bodyStartLine = baseLine;
     int unclosedChar = 0;
     if (options.frontmatter &&
         baseOffset == 0 &&
-        normalizedSource.length >= 3 &&
-        (normalizedSource.codeUnitAt(0) == 0x2D ||
-            normalizedSource.codeUnitAt(0) == 0x2B)) {
+        baseLine == 1 &&
+        normalizedSource.length >= bom + 3 &&
+        (normalizedSource.codeUnitAt(bom) == 0x2D ||
+            normalizedSource.codeUnitAt(bom) == 0x2B)) {
       final ParsedFrontmatter? parsed = tryParseFrontmatter(normalizedSource);
       if (parsed != null) {
         frontmatterNode = parsed.node;
@@ -833,9 +864,12 @@ final class ReusableNormalizedBlockParser {
       if (baseOffset == 0) {
         // The document start, seeded exactly as a full parse seeds it.
         engine._recordBoundary(0, 1);
-        engine._recordedIdleInBlankRun = bodyStartOffset == 0;
+        if (frontmatterNode == null) {
+          engine._lastRecordedOffset = bodyStartOffset;
+        }
+        engine._recordedIdleInBlankRun = frontmatterNode == null;
         engine._afterBlankLine =
-            bodyStartOffset == 0 ||
+            frontmatterNode == null ||
             normalizedSource.codeUnitAt(bodyStartOffset - 1) == 0x0A;
       } else {
         // A streaming tail starts with [afterBlank] from the cut before it.
@@ -911,10 +945,13 @@ Phase1Result _parseSplitBlocks({
   if (recordBoundaries) {
     if (baseOffset == 0) {
       engine._recordBoundary(0, 1);
-      engine._recordedIdleInBlankRun = bodyStartOffset == 0;
+      if (frontmatterNode == null) {
+        engine._lastRecordedOffset = bodyStartOffset;
+      }
+      engine._recordedIdleInBlankRun = frontmatterNode == null;
     }
     final bool afterBlank =
-        bodyStartOffset == 0 ||
+        frontmatterNode == null ||
         normalized.codeUnitAt(bodyStartOffset - 1) == 0x0A;
     engine._afterBlankLine = afterBlank;
   }
@@ -2444,13 +2481,24 @@ final class _BlockEngine {
       minOldOff < 1 ? 1 : minOldOff,
     );
 
-    if (resumeOffset == 0 && engineStartOffset > 0) {
+    final bool startAfterBlank;
+    bool runRecorded;
+    if (resumeOffset == 0) {
       _recordBoundary(0, 1);
+      if (frontmatter == null) {
+        _lastRecordedOffset = engineStartOffset;
+        startAfterBlank = true;
+        runRecorded = true;
+      } else {
+        startAfterBlank =
+            engineStartOffset == 0 ||
+            source.codeUnitAt(engineStartOffset - 1) == 0x0A;
+        runRecorded = false;
+      }
+    } else {
+      startAfterBlank = source.codeUnitAt(engineStartOffset - 1) == 0x0A;
+      runRecorded = false;
     }
-    final bool startAfterBlank =
-        engineStartOffset == 0 ||
-        source.codeUnitAt(engineStartOffset - 1) == 0x0A;
-    bool runRecorded = false;
     int cacheLine = -1;
     bool cacheBlank = false;
 
@@ -2500,7 +2548,9 @@ final class _BlockEngine {
 
       if (docOff >= minConvergeNewOffset &&
           afterBlank &&
-          _isIdleAtLineBoundary) {
+          _isIdleAtLineBoundary &&
+          docOff > 0 &&
+          source.codeUnitAt(docOff - 1) == 0x0A) {
         final int targetOldOff = docOff - offsetDelta;
         if (oldBoundaryIdx < prevBoundaryCount &&
             prevBoundaries.offsetAt(oldBoundaryIdx) < targetOldOff) {
@@ -2535,23 +2585,7 @@ final class _BlockEngine {
         }
       }
 
-      if (docOff == 0) {
-        // The document start records whether or not the engine is idle.
-        final bool blank = _isBlankLineRange(source, lineStart, lineEnd);
-        cacheLine = lineIdx;
-        cacheBlank = blank;
-        if (blank) {
-          if (!runRecorded && docOff > _lastRecordedOffset) {
-            _recordBoundary(docOff, lineNum);
-            runRecorded = true;
-          }
-        } else {
-          if (docOff > _lastRecordedOffset) {
-            _recordBoundary(docOff, lineNum);
-          }
-          runRecorded = false;
-        }
-      } else if (afterBlank) {
+      if (afterBlank) {
         final bool blank = _isBlankLineRange(source, lineStart, lineEnd);
         cacheLine = lineIdx;
         cacheBlank = blank;
@@ -2573,7 +2607,9 @@ final class _BlockEngine {
     final int eofLine = engineStartLine + lineIdx;
     final bool afterBlankAtEof;
     if (lineIdx == 0) {
-      afterBlankAtEof = startAfterBlank;
+      afterBlankAtEof =
+          startAfterBlank &&
+          (srcLen == 0 || source.codeUnitAt(srcLen - 1) == 0x0A);
     } else {
       final Int32List scanned = _lazyLineRanges!;
       final int last = (lineIdx - 1) * 2;

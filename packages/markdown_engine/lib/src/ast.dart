@@ -277,6 +277,9 @@ final class _LazyHeadingSlug {
 }
 
 /// UTF-16 source offset and 1-based line span for a parsed AST node.
+///
+/// Offsets count any skipped leading `U+FEFF` byte-order mark at offset `0`
+/// of the normalized source.
 @immutable
 final class SourceSpan {
   /// Creates a [SourceSpan].

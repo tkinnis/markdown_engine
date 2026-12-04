@@ -955,7 +955,7 @@ bool _isPrecededByBlankLine(_EditWindow win, int newOffset) {
       return true;
     }
     if (!isSpaceOrTab(cu)) {
-      return false;
+      return i == 0 && isByteOrderMark(cu);
     }
   }
   return true;
