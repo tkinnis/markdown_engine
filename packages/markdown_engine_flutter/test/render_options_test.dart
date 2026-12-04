@@ -117,126 +117,140 @@ void main() {
           'perf-heading-semantics-platform.md',
         );
         final SemanticsHandle semanticsHandle = tester.ensureSemantics();
-        addTearDown(semanticsHandle.dispose);
-
-        Future<void> verifyHeadersForModes(
-          Widget Function(MarkdownRenderOptions opts) buildView, {
-          bool expectStreamingCanvas = false,
-        }) async {
-          for (final MarkdownHeadingSemantics mode
-              in const <MarkdownHeadingSemantics>[
-                MarkdownHeadingSemantics.all,
-                MarkdownHeadingSemantics.topLevel,
-                MarkdownHeadingSemantics.none,
-                MarkdownHeadingSemantics.all,
-              ]) {
-            await tester.pumpWidget(
-              MaterialApp(
-                home: Scaffold(
-                  body: buildView(
-                    MarkdownRenderOptions(headingSemantics: mode),
+        try {
+          Future<void> verifyHeadersForModes(
+            Widget Function(MarkdownRenderOptions opts) buildView, {
+            bool expectStreamingCanvas = false,
+          }) async {
+            for (final MarkdownHeadingSemantics mode
+                in const <MarkdownHeadingSemantics>[
+                  MarkdownHeadingSemantics.all,
+                  MarkdownHeadingSemantics.topLevel,
+                  MarkdownHeadingSemantics.none,
+                  MarkdownHeadingSemantics.all,
+                ]) {
+              await tester.pumpWidget(
+                MaterialApp(
+                  home: Scaffold(
+                    body: buildView(
+                      MarkdownRenderOptions(headingSemantics: mode),
+                    ),
                   ),
                 ),
-              ),
-            );
-            await tester.pump();
-            expect(tester.takeException(), isNull);
-            if (expectStreamingCanvas) {
-              expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
-              expect(find.byType(SliverMarkdownDocument), findsNothing);
-            }
-            final List<({String label, int headingLevel})> headers =
-                _collectHeaderSemantics(tester);
-            switch (mode) {
-              case MarkdownHeadingSemantics.all:
-                expect(headers, hasLength(2));
-                expect(headers[0].label, contains('Top-Level Heading'));
-                expect(headers[0].headingLevel, 1);
-                expect(headers[1].label, contains('Heading Inside List Item'));
-                expect(headers[1].headingLevel, 2);
-              case MarkdownHeadingSemantics.topLevel:
-                expect(headers, hasLength(1));
-                expect(headers.single.label, contains('Top-Level Heading'));
-                expect(headers.single.headingLevel, 1);
-              case MarkdownHeadingSemantics.none:
-                expect(headers, isEmpty);
+              );
+              await tester.pump();
+              expect(tester.takeException(), isNull);
+              if (expectStreamingCanvas) {
+                expect(
+                  find.byType(MarkdownStreamingCanvasLeaf),
+                  findsOneWidget,
+                );
+                expect(find.byType(SliverMarkdownDocument), findsNothing);
+                expect(
+                  find.bySemanticsLabel(RegExp('Heading Inside List Item')),
+                  findsOneWidget,
+                );
+              }
+              final List<({String label, int headingLevel})> headers =
+                  _collectHeaderSemantics(tester);
+              switch (mode) {
+                case MarkdownHeadingSemantics.all:
+                  expect(headers, hasLength(2));
+                  expect(headers[0].label, contains('Top-Level Heading'));
+                  expect(headers[0].headingLevel, 1);
+                  expect(
+                    headers[1].label,
+                    contains('Heading Inside List Item'),
+                  );
+                  expect(headers[1].headingLevel, 2);
+                case MarkdownHeadingSemantics.topLevel:
+                  expect(headers, hasLength(1));
+                  expect(headers.single.label, contains('Top-Level Heading'));
+                  expect(headers.single.headingLevel, 1);
+                case MarkdownHeadingSemantics.none:
+                  expect(headers, isEmpty);
+              }
             }
           }
-        }
 
-        // 1. MarkdownView (scrollable: true)
-        await verifyHeadersForModes(
-          (MarkdownRenderOptions opts) =>
-              MarkdownView(fixture, selectable: false, renderOptions: opts),
-        );
+          // 1. MarkdownView (scrollable: true)
+          await verifyHeadersForModes(
+            (MarkdownRenderOptions opts) =>
+                MarkdownView(fixture, selectable: false, renderOptions: opts),
+          );
 
-        // 2. MarkdownView (scrollable: false)
-        await verifyHeadersForModes(
-          (MarkdownRenderOptions opts) => SingleChildScrollView(
-            child: MarkdownView(
-              fixture,
-              scrollable: false,
-              selectable: false,
-              renderOptions: opts,
-            ),
-          ),
-        );
-
-        // 3. Standalone SliverMarkdownDocument
-        final MarkdownDocument doc = const MarkdownEngine().parse(fixture);
-        await verifyHeadersForModes(
-          (MarkdownRenderOptions opts) => CustomScrollView(
-            slivers: <Widget>[
-              SliverMarkdownDocument(document: doc, renderOptions: opts),
-            ],
-          ),
-        );
-
-        // 4. MarkdownView.streaming (canvasFull mid-stream + dynamic toggles +
-        // post-finish)
-        final StreamingMarkdownController stream =
-            StreamingMarkdownController();
-        stream.append('$fixture\n');
-        await verifyHeadersForModes(
-          (MarkdownRenderOptions opts) => MarkdownView.streaming(
-            controller: stream,
-            selectable: false,
-            renderOptions: opts,
-          ),
-          expectStreamingCanvas: true,
-        );
-
-        // Post-finish parity
-        stream.finish();
-        await tester.pump();
-        await verifyHeadersForModes(
-          (MarkdownRenderOptions opts) => MarkdownView.streaming(
-            controller: stream,
-            selectable: false,
-            renderOptions: opts,
-          ),
-        );
-
-        // 5. IntrinsicHeight over non-scrolling MarkdownView.streaming across
-        // headingSemantics toggles (exercises computeMinIntrinsicHeight ->
-        // _ensureLayoutSynced without triggering semantics-parent assertions).
-        final StreamingMarkdownController intrinsicStream =
-            StreamingMarkdownController();
-        intrinsicStream.append('$fixture\n');
-        await verifyHeadersForModes(
-          (MarkdownRenderOptions opts) => SizedBox(
-            width: 600.0,
-            child: IntrinsicHeight(
-              child: MarkdownView.streaming(
-                controller: intrinsicStream,
+          // 2. MarkdownView (scrollable: false)
+          await verifyHeadersForModes(
+            (MarkdownRenderOptions opts) => SingleChildScrollView(
+              child: MarkdownView(
+                fixture,
                 scrollable: false,
                 selectable: false,
                 renderOptions: opts,
               ),
             ),
-          ),
-          expectStreamingCanvas: true,
-        );
+          );
+
+          // 3. Standalone SliverMarkdownDocument
+          final MarkdownDocument doc = const MarkdownEngine().parse(fixture);
+          await verifyHeadersForModes(
+            (MarkdownRenderOptions opts) => CustomScrollView(
+              slivers: <Widget>[
+                SliverMarkdownDocument(document: doc, renderOptions: opts),
+              ],
+            ),
+          );
+
+          // 4. MarkdownView.streaming (canvasFull mid-stream + dynamic toggles +
+          // post-finish)
+          final StreamingMarkdownController stream =
+              StreamingMarkdownController();
+          addTearDown(stream.dispose);
+          stream.append('$fixture\n');
+          await verifyHeadersForModes(
+            (MarkdownRenderOptions opts) => MarkdownView.streaming(
+              controller: stream,
+              selectable: false,
+              renderOptions: opts,
+            ),
+            expectStreamingCanvas: true,
+          );
+
+          // Post-finish parity
+          stream.finish();
+          await tester.pump();
+          await verifyHeadersForModes(
+            (MarkdownRenderOptions opts) => MarkdownView.streaming(
+              controller: stream,
+              selectable: false,
+              renderOptions: opts,
+            ),
+          );
+
+          // 5. IntrinsicHeight over non-scrolling MarkdownView.streaming across
+          // headingSemantics toggles (exercises computeMinIntrinsicHeight ->
+          // _ensureLayoutSynced without triggering semantics-parent assertions).
+          final StreamingMarkdownController intrinsicStream =
+              StreamingMarkdownController();
+          addTearDown(intrinsicStream.dispose);
+          intrinsicStream.append('$fixture\n');
+          await verifyHeadersForModes(
+            (MarkdownRenderOptions opts) => SizedBox(
+              width: 600.0,
+              child: IntrinsicHeight(
+                child: MarkdownView.streaming(
+                  controller: intrinsicStream,
+                  scrollable: false,
+                  selectable: false,
+                  renderOptions: opts,
+                ),
+              ),
+            ),
+            expectStreamingCanvas: true,
+          );
+        } finally {
+          semanticsHandle.dispose();
+        }
       },
     );
 
@@ -251,51 +265,55 @@ void main() {
         final MarkdownController controller = MarkdownController();
         addTearDown(controller.dispose);
         final SemanticsHandle semanticsHandle = tester.ensureSemantics();
-        addTearDown(semanticsHandle.dispose);
-
-        for (final MarkdownHeadingSemantics mode
-            in const <MarkdownHeadingSemantics>[
-              MarkdownHeadingSemantics.all,
-              MarkdownHeadingSemantics.topLevel,
-              MarkdownHeadingSemantics.none,
-            ]) {
-          await tester.pumpWidget(
-            MaterialApp(
-              home: Scaffold(
-                body: MarkdownView(
-                  htmlHeadings,
-                  controller: controller,
-                  selectable: false,
-                  renderOptions: MarkdownRenderOptions(headingSemantics: mode),
+        try {
+          for (final MarkdownHeadingSemantics mode
+              in const <MarkdownHeadingSemantics>[
+                MarkdownHeadingSemantics.all,
+                MarkdownHeadingSemantics.topLevel,
+                MarkdownHeadingSemantics.none,
+              ]) {
+            await tester.pumpWidget(
+              MaterialApp(
+                home: Scaffold(
+                  body: MarkdownView(
+                    htmlHeadings,
+                    controller: controller,
+                    selectable: false,
+                    renderOptions: MarkdownRenderOptions(
+                      headingSemantics: mode,
+                    ),
+                  ),
                 ),
               ),
-            ),
-          );
-          await tester.pump();
-          expect(tester.takeException(), isNull);
+            );
+            await tester.pump();
+            expect(tester.takeException(), isNull);
 
-          final List<({String label, int headingLevel})> headers =
-              _collectHeaderSemantics(tester);
-          switch (mode) {
-            case MarkdownHeadingSemantics.all:
-              expect(headers, hasLength(2));
-              expect(headers[0].label, contains('HTML Top'));
-              expect(headers[0].headingLevel, 2);
-              expect(headers[1].label, contains('HTML Nested'));
-              expect(headers[1].headingLevel, 3);
-            case MarkdownHeadingSemantics.topLevel:
-              expect(headers, hasLength(1));
-              expect(headers.single.label, contains('HTML Top'));
-              expect(headers.single.headingLevel, 2);
-            case MarkdownHeadingSemantics.none:
-              expect(headers, isEmpty);
+            final List<({String label, int headingLevel})> headers =
+                _collectHeaderSemantics(tester);
+            switch (mode) {
+              case MarkdownHeadingSemantics.all:
+                expect(headers, hasLength(2));
+                expect(headers[0].label, contains('HTML Top'));
+                expect(headers[0].headingLevel, 2);
+                expect(headers[1].label, contains('HTML Nested'));
+                expect(headers[1].headingLevel, 3);
+              case MarkdownHeadingSemantics.topLevel:
+                expect(headers, hasLength(1));
+                expect(headers.single.label, contains('HTML Top'));
+                expect(headers.single.headingLevel, 2);
+              case MarkdownHeadingSemantics.none:
+                expect(headers, isEmpty);
+            }
+
+            final bool jumped = await controller.scrollToAnchor(
+              'html-top',
+              duration: Duration.zero,
+            );
+            expect(jumped, isTrue);
           }
-
-          final bool jumped = await controller.scrollToAnchor(
-            'html-top',
-            duration: Duration.zero,
-          );
-          expect(jumped, isTrue);
+        } finally {
+          semanticsHandle.dispose();
         }
       },
     );
@@ -307,47 +325,52 @@ void main() {
         // _lastPayloadRenderOptions != widget.renderOptions from configChanged
         // in _pushPayload (leaving settled prefix SliverMarkdownDocument stale).
         final SemanticsHandle semanticsHandle = tester.ensureSemantics();
-        addTearDown(semanticsHandle.dispose);
+        try {
+          final StreamingMarkdownController stream =
+              StreamingMarkdownController();
+          addTearDown(stream.dispose);
+          stream.append(
+            '> [!NOTE]\n> Alert\n\n# Settled Heading\n\n- ## Nested\n\nTail',
+          );
 
-        final StreamingMarkdownController stream =
-            StreamingMarkdownController();
-        stream.append(
-          '> [!NOTE]\n> Alert\n\n# Settled Heading\n\n- ## Nested\n\nTail',
-        );
-
-        Future<void> pumpMode(MarkdownHeadingSemantics mode) async {
-          await tester.pumpWidget(
-            MaterialApp(
-              home: Scaffold(
-                body: MarkdownView.streaming(
-                  controller: stream,
-                  selectable: false,
-                  renderOptions: MarkdownRenderOptions(headingSemantics: mode),
+          Future<void> pumpMode(MarkdownHeadingSemantics mode) async {
+            await tester.pumpWidget(
+              MaterialApp(
+                home: Scaffold(
+                  body: MarkdownView.streaming(
+                    controller: stream,
+                    selectable: false,
+                    renderOptions: MarkdownRenderOptions(
+                      headingSemantics: mode,
+                    ),
+                  ),
                 ),
               ),
-            ),
-          );
-          await tester.pump();
-          expect(tester.takeException(), isNull);
+            );
+            await tester.pump();
+            expect(tester.takeException(), isNull);
+          }
+
+          await pumpMode(MarkdownHeadingSemantics.all);
+          expect(find.byType(SliverMarkdownDocument), findsOneWidget);
+          expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
+          expect(_collectHeaderSemantics(tester), hasLength(2));
+
+          await pumpMode(MarkdownHeadingSemantics.none);
+          expect(_collectHeaderSemantics(tester), isEmpty);
+
+          await pumpMode(MarkdownHeadingSemantics.topLevel);
+          final List<({String label, int headingLevel})> topOnly =
+              _collectHeaderSemantics(tester);
+          expect(topOnly, hasLength(1));
+          expect(topOnly.single.label, contains('Settled Heading'));
+          expect(topOnly.single.headingLevel, 1);
+
+          await pumpMode(MarkdownHeadingSemantics.all);
+          expect(_collectHeaderSemantics(tester), hasLength(2));
+        } finally {
+          semanticsHandle.dispose();
         }
-
-        await pumpMode(MarkdownHeadingSemantics.all);
-        expect(find.byType(SliverMarkdownDocument), findsOneWidget);
-        expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
-        expect(_collectHeaderSemantics(tester), hasLength(2));
-
-        await pumpMode(MarkdownHeadingSemantics.none);
-        expect(_collectHeaderSemantics(tester), isEmpty);
-
-        await pumpMode(MarkdownHeadingSemantics.topLevel);
-        final List<({String label, int headingLevel})> topOnly =
-            _collectHeaderSemantics(tester);
-        expect(topOnly, hasLength(1));
-        expect(topOnly.single.label, contains('Settled Heading'));
-        expect(topOnly.single.headingLevel, 1);
-
-        await pumpMode(MarkdownHeadingSemantics.all);
-        expect(_collectHeaderSemantics(tester), hasLength(2));
       },
     );
 

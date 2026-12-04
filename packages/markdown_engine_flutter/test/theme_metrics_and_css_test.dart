@@ -1,8 +1,10 @@
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart' show FontLoader;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/fast_text.dart'
@@ -170,6 +172,67 @@ List<TextSpan> _collectLeafTextSpans(InlineSpan? span) {
   return leaves;
 }
 
+bool _robotoFontLoaded = false;
+
+Directory? _locateFlutterMaterialFontsDir() {
+  final String? envRoot = Platform.environment['FLUTTER_ROOT'];
+  if (envRoot != null && envRoot.isNotEmpty) {
+    final Directory candidate = Directory(
+      '$envRoot/bin/cache/artifacts/material_fonts',
+    );
+    if (candidate.existsSync()) {
+      return candidate;
+    }
+  }
+
+  Directory current = File(Platform.resolvedExecutable).parent;
+  for (int i = 0; i < 10; i++) {
+    final Directory candidate = Directory(
+      '${current.path}/bin/cache/artifacts/material_fonts',
+    );
+    if (candidate.existsSync()) {
+      return candidate;
+    }
+    final Directory directCandidate = Directory(
+      '${current.path}/cache/artifacts/material_fonts',
+    );
+    if (directCandidate.existsSync()) {
+      return directCandidate;
+    }
+    final Directory parent = current.parent;
+    if (parent.path == current.path) {
+      break;
+    }
+    current = parent;
+  }
+  return null;
+}
+
+Future<void> _ensureRobotoFontLoaded(WidgetTester tester) async {
+  if (_robotoFontLoaded) {
+    return;
+  }
+  await tester.runAsync(() async {
+    final Directory? materialFontsDir = _locateFlutterMaterialFontsDir();
+    if (materialFontsDir == null) {
+      return;
+    }
+    final File regularFile = File(
+      '${materialFontsDir.path}/Roboto-Regular.ttf',
+    );
+    if (!regularFile.existsSync()) {
+      return;
+    }
+    final Uint8List bytes = await regularFile.readAsBytes();
+    final FontLoader loader = FontLoader('Roboto')
+      ..addFont(Future<ByteData>.value(ByteData.sublistView(bytes)));
+    await loader.load();
+  });
+  _robotoFontLoaded = true;
+}
+
+Finder _findRichTexts() => find.byWidgetPredicate((Widget w) => w is RichText);
+
 TextSpan _findSpanContaining(WidgetTester tester, String needle) {
   for (final FastMarkdownText w in tester.widgetList<FastMarkdownText>(
     find.byType(FastMarkdownText),
@@ -180,7 +243,7 @@ TextSpan _findSpanContaining(WidgetTester tester, String needle) {
       }
     }
   }
-  for (final RichText w in tester.widgetList<RichText>(find.byType(RichText))) {
+  for (final RichText w in tester.widgetList<RichText>(_findRichTexts())) {
     for (final TextSpan leaf in _collectLeafTextSpans(w.text)) {
       if ((leaf.text ?? '').contains(needle)) {
         return leaf;
@@ -620,7 +683,10 @@ void main() {
           expect(box.strokeWidth, closeTo(3.0, 1e-6));
         }
         expect(rec.paths, hasLength(1));
-        expect(rec.paths.single.color, const Color(0xFF123456));
+        expect(
+          rec.paths.single.color.toARGB32(),
+          const Color(0xFF123456).toARGB32(),
+        );
       },
     );
 
@@ -633,6 +699,7 @@ void main() {
         final String fixture = _readGithubFixture(
           'look-list-marker-alignment.md',
         );
+        await _ensureRobotoFontLoaded(tester);
 
         for (final double fontSize in const <double>[16.0, 28.0]) {
           await tester.pumpWidget(
@@ -640,7 +707,10 @@ void main() {
               home: Scaffold(
                 body: MarkdownView(
                   fixture,
-                  theme: MarkdownThemeData.light(fontSize: fontSize),
+                  theme: MarkdownThemeData.light(
+                    fontSize: fontSize,
+                    fontFamily: 'Roboto',
+                  ),
                   selectable: false,
                 ),
               ),
@@ -665,10 +735,11 @@ void main() {
             TextAlign.end,
           );
 
+          final double expectedWidth = 4 * fontSize * 0.65;
           final double w99 = tester.getSize(m99).width;
           final double w100 = tester.getSize(m100).width;
           expect(w99, equals(w100));
-          expect(w99, greaterThan(fontSize == 16.0 ? 36.0 : 60.0));
+          expect(w99, closeTo(expectedWidth, 1e-6));
           // Single-line height should be strictly less than 2 lines.
           expect(tester.getSize(m100).height, lessThan(fontSize * 1.55 * 1.8));
 
@@ -684,6 +755,7 @@ void main() {
         // Streaming 1..9 -> 10 widens prefix items cleanly.
         final StreamingMarkdownController stream =
             StreamingMarkdownController();
+        addTearDown(stream.dispose);
         stream.append('1. alpha\n2. beta\n');
         await tester.pumpWidget(
           MaterialApp(
@@ -717,8 +789,9 @@ void main() {
         // not collide in _orderedMarkerPainters.
         final StreamingMarkdownController twoLists =
             StreamingMarkdownController();
+        addTearDown(twoLists.dispose);
         twoLists.append(
-          '1. One\n2. Two\n\n99. Ninety-nine\n100. One hundred\n',
+          '1. One\n2. Two\n\nBetween\n\n99. Ninety-nine\n100. One hundred\n',
         );
         await tester.pumpWidget(
           MaterialApp(
@@ -737,8 +810,9 @@ void main() {
               find.byType(MarkdownStreamingCanvasLeaf),
             );
         final double firstListDx = twoCanvas.debugTextRuns[0].offset.dx;
-        final double secondListDx = twoCanvas.debugTextRuns[2].offset.dx;
+        final double secondListDx = twoCanvas.debugTextRuns[3].offset.dx;
         expect(firstListDx, closeTo(26.0 + 8.0, 1e-6));
+        expect(secondListDx, closeTo(41.6 + 8.0, 1e-6));
         expect(secondListDx, greaterThan(firstListDx + 10.0));
       },
     );
@@ -777,11 +851,13 @@ void main() {
         );
         await tester.pump();
 
+        int explicitInlineCount = 0;
         for (final FastMarkdownText w in tester.widgetList<FastMarkdownText>(
           find.byType(FastMarkdownText),
         )) {
           for (final TextSpan leaf in _collectLeafTextSpans(w.textSpan)) {
             if (leaf.text == 'inline_code' || leaf.text == 'fast_code') {
+              explicitInlineCount++;
               expect(leaf.style?.color, const Color(0xFFAA1122));
               expect(leaf.style?.backgroundColor, const Color(0xFFEEEEEE));
             } else if ((leaf.text ?? '').contains('fenced()')) {
@@ -789,6 +865,18 @@ void main() {
             }
           }
         }
+        for (final RichText w in tester.widgetList<RichText>(
+          _findRichTexts(),
+        )) {
+          for (final TextSpan leaf in _collectLeafTextSpans(w.text)) {
+            if (leaf.text == 'inline_code' || leaf.text == 'fast_code') {
+              explicitInlineCount++;
+              expect(leaf.style?.color, const Color(0xFFAA1122));
+              expect(leaf.style?.backgroundColor, const Color(0xFFEEEEEE));
+            }
+          }
+        }
+        expect(explicitInlineCount, 4);
 
         // Mode (b): inheritInlineCodeForeground: true.
         final MarkdownThemeData inheritTheme = const MarkdownThemeData.light()
@@ -829,7 +917,7 @@ void main() {
           }
         }
         for (final RichText w in tester.widgetList<RichText>(
-          find.byType(RichText),
+          _findRichTexts(),
         )) {
           for (final TextSpan leaf in _collectLeafTextSpans(w.text)) {
             if (leaf.text == 'inline_code') {
@@ -1136,7 +1224,7 @@ Body
         final Iterable<_RecordedDrawRect> tableBorderRects = rec.rects.where(
           (_RecordedDrawRect r) =>
               r.style == PaintingStyle.stroke &&
-              r.color == const Color(0xFF770099),
+              r.color.toARGB32() == const Color(0xFF770099).toARGB32(),
         );
         expect(tableBorderRects, hasLength(1));
         expect(tableBorderRects.single.strokeWidth, 3.0);

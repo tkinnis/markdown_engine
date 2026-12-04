@@ -582,6 +582,10 @@ void main() {
         tester.getRect(find.byType(Table)).right,
         closeTo(860.0 - 20.0, 1e-6),
       );
+      await _expectGolden(
+        find.byKey(const Key('golden-root')),
+        'goldens/rtl_directional_light.png',
+      );
     });
 
     testWidgets('rtl_directional_dark', (WidgetTester tester) async {
@@ -601,6 +605,10 @@ void main() {
       expect(
         tester.getRect(find.byType(Table)).right,
         closeTo(860.0 - 20.0, 1e-6),
+      );
+      await _expectGolden(
+        find.byKey(const Key('golden-root')),
+        'goldens/rtl_directional_dark.png',
       );
     });
   });

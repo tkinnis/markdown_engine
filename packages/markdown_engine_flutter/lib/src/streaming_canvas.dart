@@ -1893,10 +1893,9 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
     }
     config.isSemanticBoundary = true;
     config.textDirection = _textDirection;
+    config.label = _getPlainText();
     if (_hasSemanticHeadings(_headingSemantics)) {
       config.explicitChildNodes = true;
-    } else {
-      config.label = _getPlainText();
     }
   }
 
