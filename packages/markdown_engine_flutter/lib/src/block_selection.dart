@@ -127,8 +127,8 @@ bool _figureNeedsContainer(
   MarkdownBuilderDelegates delegates,
   bool showFrontmatter,
 ) {
-  int selectables = block.captionInlines.isNotEmpty ||
-          (block.caption?.isNotEmpty ?? false)
+  int selectables =
+      block.captionInlines.isNotEmpty || (block.caption?.isNotEmpty ?? false)
       ? 1
       : 0;
   for (final MarkdownBlockNode child in block.children) {
@@ -203,7 +203,8 @@ final class MarkdownBlockSelectionContainerDelegate
     MarkdownBlockRenderContext base,
   ) {
     final MarkdownBlockRenderContext? cachedBase = _cachedBaseContext;
-    if (cachedBase != null && (identical(cachedBase, base) || cachedBase == base)) {
+    if (cachedBase != null &&
+        (identical(cachedBase, base) || cachedBase == base)) {
       return _cachedDerivedContext!;
     }
     _cachedBaseContext = base;
@@ -218,14 +219,6 @@ final class MarkdownBlockSelectionContainerDelegate
 
   @override
   Size get containerSize => hasSize ? _box!.size : Size.zero;
-
-  @override
-  Matrix4 getTransformTo(RenderObject? ancestor) =>
-      hasSize ? _box!.getTransformTo(ancestor) : Matrix4.identity();
-
-  @override
-  Matrix4 getTransformFrom(Selectable child) =>
-      hasSize ? child.getTransformTo(_box) : Matrix4.identity();
 
   void _resetDetachedSelectionState() {
     clearInternalSelectionState();
@@ -246,9 +239,6 @@ final class MarkdownBlockSelectionContainerDelegate
         _nextRegistrationOrder++;
     _registeredCount += 1;
     super.add(selectable);
-    if (!_reannouncing && !value.hasContent && hasSize) {
-      layoutDidChange();
-    }
   }
 
   @override
@@ -288,22 +278,6 @@ final class MarkdownBlockSelectionContainerDelegate
       return const SelectionGeometry(
         status: SelectionStatus.none,
         hasContent: false,
-      );
-    }
-    if (_pendingSelectAll && _registeredCount > 0) {
-      return SelectionGeometry(
-        status: SelectionStatus.uncollapsed,
-        hasContent: true,
-        startSelectionPoint: const SelectionPoint(
-          localPosition: Offset.zero,
-          lineHeight: 0.0,
-          handleType: TextSelectionHandleType.left,
-        ),
-        endSelectionPoint: SelectionPoint(
-          localPosition: Offset(containerSize.width, containerSize.height),
-          lineHeight: 0.0,
-          handleType: TextSelectionHandleType.right,
-        ),
       );
     }
     final SelectionGeometry computed = super.getSelectionGeometry();
@@ -396,7 +370,9 @@ final class MarkdownBlockSelectionContainerDelegate
       }
     }
     currentSelectionStartIndex = selectables.isEmpty ? -1 : 0;
-    currentSelectionEndIndex = selectables.isEmpty ? -1 : selectables.length - 1;
+    currentSelectionEndIndex = selectables.isEmpty
+        ? -1
+        : selectables.length - 1;
     didReceiveSelectionBoundaryEvents();
     if (hasSize) {
       _schedulePostFrameFlush();
@@ -480,7 +456,9 @@ final class MarkdownBlockSelectionContainerDelegate
     if (_registeredCount > 0 && !value.hasContent && hasSize) {
       layoutDidChange();
     }
-    if (_needsReorderAfterLayout || _pendingSelectAll || _needsSyncAfterLayout) {
+    if (_needsReorderAfterLayout ||
+        _pendingSelectAll ||
+        _needsSyncAfterLayout) {
       _schedulePostFrameFlush();
     }
   }
@@ -578,7 +556,9 @@ final class MarkdownBlockSelectionHost extends SingleChildRenderObjectWidget {
     required this.delegate,
     this.selectionEpoch = 0,
     required Widget child,
-  }) : super(child: SelectionContainer(delegate: delegate, child: child));
+  }) : super(
+         child: SelectionContainer(delegate: delegate, child: child),
+       );
 
   /// Delegate collecting the block's selectables.
   final MarkdownBlockSelectionContainerDelegate delegate;
@@ -679,8 +659,7 @@ final class RetiredSelectionDelegateTracker {
       delegate.dispose();
       return;
     }
-    final MarkdownBlockSelectionContainerDelegate? previous =
-        _pending[blockId];
+    final MarkdownBlockSelectionContainerDelegate? previous = _pending[blockId];
     if (previous != null && !identical(previous, delegate)) {
       previous.dispose();
     }
@@ -698,8 +677,9 @@ final class RetiredSelectionDelegateTracker {
       if (_pending.isEmpty) {
         return;
       }
-      final List<MarkdownBlockSelectionContainerDelegate> batch =
-          _pending.values.toList(growable: false);
+      final List<MarkdownBlockSelectionContainerDelegate> batch = _pending
+          .values
+          .toList(growable: false);
       _pending.clear();
       scheduleMicrotask(() {
         for (final MarkdownBlockSelectionContainerDelegate delegate in batch) {
@@ -751,7 +731,7 @@ final class MarkdownBlockSelectionBook {
       (_order?.isEmpty ?? true);
 
   /// Returns the delegate of [blockId] when [needsContainer], creating or
-  /// reviving it, and retires any delegate the block no longer needs.
+  /// reviving it, and retires the delegate of a block that has stopped needing one.
   MarkdownBlockSelectionContainerDelegate? delegateFor(
     String blockId, {
     required bool needsContainer,
@@ -774,7 +754,8 @@ final class MarkdownBlockSelectionBook {
     }
     final MarkdownBlockSelectionContainerDelegate delegate =
         _retired?.take(blockId) ?? MarkdownBlockSelectionContainerDelegate();
-    return (_delegates ??= <String, MarkdownBlockSelectionContainerDelegate>{})[blockId] =
+    return (_delegates ??=
+            <String, MarkdownBlockSelectionContainerDelegate>{})[blockId] =
         delegate;
   }
 
@@ -856,7 +837,9 @@ final class MarkdownBlockSelectionBook {
     if (survivors == null || survivors.length < 2) {
       return;
     }
-    survivors.sort(((String, int, int) a, (String, int, int) b) => a.$3.compareTo(b.$3));
+    survivors.sort(
+      ((String, int, int) a, (String, int, int) b) => a.$3.compareTo(b.$3),
+    );
     int maxOldIndex = -1;
     for (final (String id, int oldIndex, int _) in survivors) {
       if (oldIndex < maxOldIndex) {

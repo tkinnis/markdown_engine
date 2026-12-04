@@ -2251,7 +2251,6 @@ final class RenderMarkdownParagraph extends RenderBox
       _selectable?.registrar = null;
       _selectable?.dispose();
       _selectable = null;
-      _leafElement?._setKeepAlive(false);
       markNeedsCompositingBitsUpdate();
     } else {
       final _MarkdownTextSelectable selectable = _selectable ??=

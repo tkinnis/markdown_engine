@@ -732,10 +732,7 @@ void reconcileCachedBlocksAndSpanHandles({
   final bool hasRetired =
       retiredSpanHandles != null && retiredSpanHandles.isNotEmpty;
   final bool hasSelection = selectionBook != null && !selectionBook.isEmpty;
-  if (cachedBlockNodes.isEmpty &&
-      !hasHandles &&
-      !hasRetired &&
-      !hasSelection) {
+  if (cachedBlockNodes.isEmpty && !hasHandles && !hasRetired && !hasSelection) {
     return;
   }
 

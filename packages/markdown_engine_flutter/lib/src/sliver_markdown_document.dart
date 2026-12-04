@@ -131,6 +131,12 @@ final class MarkdownBlockVisibility extends InheritedWidget {
 /// Virtualized sliver rendering top-level blocks of a [MarkdownDocument] on
 /// demand via [SliverChildBuilderDelegate], keyed by
 /// [MarkdownBlockNode.blockId] for state preservation across incremental edits.
+///
+/// Under a `SelectionArea` each mounted block registers at most one selectable
+/// with the enclosing registrar: a block holding several selectable leaves
+/// mounts them under a selection container of its own, so an edit inside the
+/// block re-sorts only that block. A paragraph that holds a selection stays
+/// mounted while a drag scrolls past it.
 final class SliverMarkdownDocument extends StatefulWidget {
   /// Creates a [SliverMarkdownDocument].
   const SliverMarkdownDocument({
@@ -741,7 +747,8 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             }
           }
           final CachedBlockEntry? entry = _cachedBlockNodes[blockId];
-          final int selectionEpoch = selectionBook?.epochFor(blockId, index) ?? 0;
+          final int selectionEpoch =
+              selectionBook?.epochFor(blockId, index) ?? 0;
 
           if (slotListenableFor != null) {
             ValueListenable<MarkdownBlockNode>? resolvedListenable;
@@ -1030,7 +1037,8 @@ final class _StreamingBlockSlotState extends State<_StreamingBlockSlot>
         _cachedShowFrontmatter == widget.showFrontmatter;
     final bool needsSelectionContainer =
         hasSelectionEnv &&
-        (sameConfig && identical(_cachedNode!.contentIdentity, node.contentIdentity)
+        (sameConfig &&
+                identical(_cachedNode!.contentIdentity, node.contentIdentity)
             ? _cachedNeedsSelectionContainer
             : blockNeedsOwnSelectionContainer(
                 node,

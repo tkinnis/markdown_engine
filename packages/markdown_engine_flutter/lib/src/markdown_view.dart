@@ -1651,6 +1651,7 @@ final class _MarkdownViewState extends State<MarkdownView>
     final _MarkdownSelectionContainerDelegate delegate = _selectionDelegate ??=
         _MarkdownSelectionContainerDelegate();
     delegate.fullPlainTextProvider = _provideFullPlainText;
+    delegate.hostContext = context;
     return delegate;
   }
 
@@ -1820,6 +1821,18 @@ final class _MarkdownSelectionContainerDelegate
       Map<Selectable, Rect>.identity();
   String Function()? fullPlainTextProvider;
 
+  /// Context of the owning view, read to learn whether the view's render
+  /// subtree has been laid out.
+  BuildContext? hostContext;
+
+  bool get _isHostSized {
+    final BuildContext? host = hostContext;
+    final RenderObject? ro = host != null && host.mounted
+        ? host.findRenderObject()
+        : null;
+    return ro is RenderBox && ro.attached && ro.hasSize;
+  }
+
   int _compareByRegistrationOrder(Selectable a, Selectable b) {
     if (identical(a, b)) {
       return 0;
@@ -1881,6 +1894,14 @@ final class _MarkdownSelectionContainerDelegate
   @override
   SelectionGeometry getSelectionGeometry() {
     final SelectionGeometry computed = super.getSelectionGeometry();
+    if (!computed.hasContent &&
+        _registeredOrPending.isNotEmpty &&
+        _isHostSized) {
+      return const SelectionGeometry(
+        status: SelectionStatus.none,
+        hasContent: true,
+      );
+    }
     final bool hasActiveRange =
         currentSelectionStartIndex != -1 && currentSelectionEndIndex != -1;
     final bool hasSelectableContent =
@@ -1929,6 +1950,9 @@ final class _MarkdownSelectionContainerDelegate
     _registrationOrder[selectable] = _nextRegistrationOrder++;
     _registeredOrPending.add(selectable);
     super.add(selectable);
+    if (!value.hasContent && _isHostSized) {
+      layoutDidChange();
+    }
   }
 
   void clearSelectAllState() {
@@ -2195,6 +2219,7 @@ final class _MarkdownSelectionContainerDelegate
   @override
   void dispose() {
     _disposed = true;
+    hostContext = null;
     _registeredOrPending.clear();
     _registrationOrder.clear();
     _selectAllDispatched.clear();
