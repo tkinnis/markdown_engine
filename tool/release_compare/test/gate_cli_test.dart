@@ -622,6 +622,100 @@ void main() {
         2,
       );
     });
+
+    test(
+      'resolveRunDir resolves relative, ~ and default run directories against '
+      '--invocation-cwd, including when HOME is unset or empty '
+      '(Mutation: resolve --run-dir against Directory.current, or expand ~ / '
+      'defaultRunDir against "" or "." when HOME is unset or empty)',
+      () async {
+        // Mutation: resolve --run-dir against Directory.current, or expand ~ /
+        // defaultRunDir against "" or "." when HOME is unset or empty.
+        final Directory caller = Directory('${sandbox.path}/caller');
+        caller.createSync();
+        final Directory home = Directory('${sandbox.path}/home');
+        home.createSync();
+        expect(caller.absolute.path, isNot(Directory.current.absolute.path));
+
+        Future<String> callerRun(
+          List<String> extra,
+          Map<String, String> env,
+        ) async {
+          String? seenRunDir;
+          final int code = await runReleaseCompareCli(
+            <String>[
+              '--repo-root=$repoRoot',
+              '--invocation-cwd=${caller.path}',
+              '--reference=${ref.path}',
+              '--candidate=${cand.path}',
+              '--ledger=$ledger',
+              ...extra,
+            ],
+            cpuClock: _SteadyClock(0.5),
+            idlePreflightWindow: Duration.zero,
+            environment: env,
+            treeStateOf: treeOf,
+            hostIsMacOS: true,
+            now: () => DateTime.utc(2026, 12, 3, 15, 4, 5),
+            executeSuites: (GateRunPlan plan) async {
+              seenRunDir = plan.runDir;
+              return (
+                core: <CoreLayoutResult>[_core('w', WorkloadVerdict.pass)],
+                layouts: null,
+                flutter: const <WorkloadComparisonResult>[],
+                flutterRss: const <RssComparisonResult>[],
+              );
+            },
+          );
+          expect(code, 1);
+          expect(seenRunDir, isNotNull);
+          expect(Directory(seenRunDir!).existsSync(), isTrue);
+          expect(ledgerLines(ledger).last['runDir'], seenRunDir);
+          return seenRunDir!;
+        }
+
+        final Map<String, String> homeEnv = <String, String>{'HOME': home.path};
+        const Map<String, String> noHome = <String, String>{};
+        const Map<String, String> emptyHome = <String, String>{'HOME': ''};
+        expect(
+          await callerRun(const <String>['--run-dir=rel/sub/../run'], homeEnv),
+          '${caller.path}/rel/run',
+        );
+        expect(
+          await callerRun(const <String>['--run-dir=~/runs/r1'], homeEnv),
+          '${home.path}/runs/r1',
+        );
+        expect(
+          await callerRun(const <String>['--run-dir=~'], homeEnv),
+          home.path,
+        );
+        expect(
+          await callerRun(const <String>['--run-dir=~/runs/no_home'], noHome),
+          '${caller.path}/runs/no_home',
+        );
+        expect(
+          await callerRun(const <String>[
+            '--run-dir=~/runs/empty_home',
+          ], emptyHome),
+          '${caller.path}/runs/empty_home',
+        );
+        expect(
+          await callerRun(const <String>['--run-dir=~'], emptyHome),
+          caller.path,
+        );
+        const String stampSuffix =
+            '.markdown_engine/release_compare/runs/'
+            '20261203T150405-release';
+        expect(
+          await callerRun(const <String>[], noHome),
+          '${caller.path}/$stampSuffix',
+        );
+        expect(
+          await callerRun(const <String>[], emptyHome),
+          '${caller.path}/$stampSuffix',
+        );
+      },
+    );
   });
 
   group('Ledger', () {

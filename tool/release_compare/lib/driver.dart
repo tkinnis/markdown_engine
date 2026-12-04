@@ -410,10 +410,15 @@ ReleaseCompareCliOptions parseReleaseCompareArgs(List<String> args) {
   );
 }
 
-/// [rawPath] resolved against [cwd], with a leading `~/` expanded from
-/// [env]'s `HOME`.
+String _homeOrFallback(Map<String, String> env, String fallback) {
+  final String? home = env['HOME'];
+  return home != null && home.isNotEmpty ? home : fallback;
+}
+
+/// [rawPath] resolved against [cwd], with a leading `~` expanded from
+/// [env]'s `HOME` (or [cwd] when `HOME` is unset or empty).
 String resolveGuardDir(String rawPath, String cwd, Map<String, String> env) {
-  final String home = env['HOME'] ?? '';
+  final String home = _homeOrFallback(env, cwd);
   final String expanded = rawPath == '~'
       ? home
       : rawPath.startsWith('~/')
@@ -498,7 +503,8 @@ SelectedGateWorkloads selectGateWorkloads({
 
 /// Default ledger path: `~/.markdown_engine/release_compare/ledger.jsonl`.
 String defaultLedgerPath(Map<String, String> env) =>
-    '${env['HOME'] ?? '.'}/.markdown_engine/release_compare/ledger.jsonl';
+    '${_homeOrFallback(env, '.')}/.markdown_engine/release_compare/'
+    'release_compare.jsonl';
 
 /// Default kept run directory for a run started at [now] for [purpose].
 String defaultRunDir(
@@ -513,9 +519,25 @@ String defaultRunDir(
       .replaceAll('-', '')
       .split('.')
       .first;
-  return '${env['HOME'] ?? '.'}/.markdown_engine/release_compare/runs/'
-      '$stamp-${purpose.name}';
+  return '${_homeOrFallback(env, '.')}/.markdown_engine/release_compare/runs/'
+      'release_compare/$stamp-${purpose.name}';
 }
+
+/// Resolves the run directory (`--run-dir` when provided, otherwise
+/// [defaultRunDir] for [now] and [purpose]) to a normalized absolute path
+/// against [invocationCwd], expanding a leading `~` from [env]'s `HOME` (or
+/// [invocationCwd] when `HOME` is unset or empty).
+String resolveRunDir({
+  required String? rawRunDir,
+  required String invocationCwd,
+  required Map<String, String> env,
+  required DateTime now,
+  required LayoutPurpose purpose,
+}) => resolveGuardDir(
+  rawRunDir ?? defaultRunDir(env, now, purpose),
+  invocationCwd,
+  env,
+);
 
 /// Why a run with [options] is DIAGNOSTIC: the flags and host states that
 /// make it unfit for gating.
@@ -708,8 +730,13 @@ Future<int> runReleaseCompareCli(
     final String hostSummary =
         '${host.cpuBrand} (${host.arch}), ${host.os}, ${host.cores} cores, '
         'Dart ${host.dartVersion}';
-    final String runDir =
-        options.runDir ?? defaultRunDir(env, startedAt, options.purpose);
+    final String runDir = resolveRunDir(
+      rawRunDir: options.runDir,
+      invocationCwd: invocationCwd,
+      env: env,
+      now: startedAt,
+      purpose: options.purpose,
+    );
 
     void emit(GateRunReport report) {
       if (options.jsonOutput) {
@@ -789,7 +816,7 @@ Future<int> runReleaseCompareCli(
       List<RssComparisonResult> flutterRss,
     })
     suites;
-    suites = await (executeSuites ?? _executeGateSuites)(plan);
+    suites = await (executeSuites ?? defaultGateSuitesExecutor())(plan);
     runner.records.addAll(injectedCpuUnits);
 
     final bool cpuVoid = !options.skipIdleCheck && runner.voidsRun;
@@ -861,6 +888,23 @@ Future<int> runReleaseCompareCli(
   }
 }
 
+/// Builds the default [GateSuitesExecutor], with optional tool and snapshot
+/// overrides so tests can exercise the production core-suite wiring without
+/// compiling AOT snapshots.
+GateSuitesExecutor defaultGateSuitesExecutor({
+  String? aotRuntime,
+  String? nmPath,
+  Future<ProcessResult> Function(String workingDirectory)? pubGet,
+  LayoutSnapshotBuilder? buildSnapshot,
+}) =>
+    (GateRunPlan plan) => _executeGateSuites(
+      plan,
+      aotRuntimeOverride: aotRuntime,
+      nmOverride: nmPath,
+      pubGet: pubGet,
+      buildSnapshot: buildSnapshot,
+    );
+
 Future<
   ({
     List<CoreLayoutResult> core,
@@ -869,14 +913,20 @@ Future<
     List<RssComparisonResult> flutterRss,
   })
 >
-_executeGateSuites(GateRunPlan plan) async {
+_executeGateSuites(
+  GateRunPlan plan, {
+  String? aotRuntimeOverride,
+  String? nmOverride,
+  Future<ProcessResult> Function(String workingDirectory)? pubGet,
+  LayoutSnapshotBuilder? buildSnapshot,
+}) async {
   final ReleaseCompareCliOptions options = plan.options;
   final LayoutPurpose purpose = options.purpose;
   List<CoreLayoutResult> core = const <CoreLayoutResult>[];
   LayoutBuildSummary? layouts;
   if (plan.selected.coreWorkloads.isNotEmpty) {
-    final String? aotRuntime = findDartAotRuntime();
-    if (aotRuntime == null || findNm() == null) {
+    final String? aotRuntime = aotRuntimeOverride ?? findDartAotRuntime();
+    if (aotRuntime == null || (nmOverride ?? findNm()) == null) {
       throw LayoutBuildError('dartaotruntime or nm not found.');
     }
     final Map<String, PackagePairPaths> packages = <String, PackagePairPaths>{
@@ -892,7 +942,7 @@ _executeGateSuites(GateRunPlan plan) async {
         templatePackageDir: plan.templatePackageDir,
         packagePaths: e.value,
       );
-      final ProcessResult pub = await runFlutterPubGet(dir.path);
+      final ProcessResult pub = await (pubGet ?? runFlutterPubGet)(dir.path);
       if (pub.exitCode != 0) {
         throw LayoutBuildError(
           'flutter pub get failed for ${e.key}:\n${pub.stdout}\n${pub.stderr}',
@@ -905,6 +955,7 @@ _executeGateSuites(GateRunPlan plan) async {
       purpose: purpose,
       stagedDirOf: stagedDirOf,
       runDir: plan.runDir,
+      build: buildSnapshot ?? buildLayoutSnapshot,
       log: options.jsonOutput ? null : stdout.writeln,
     );
     layouts = LayoutBuildSummary(
@@ -922,17 +973,17 @@ _executeGateSuites(GateRunPlan plan) async {
           purpose: purpose,
           stagedDirOf: stagedDirOf,
           runDir: plan.runDir,
+          build: buildSnapshot ?? buildLayoutSnapshot,
           log: options.jsonOutput ? null : stdout.writeln,
         );
     final CountedWorkerRunner countRunner = processCountedWorkerRunner(
       aotRuntime: aotRuntime,
-      tmpDir: plan.runDir,
+      runDir: plan.runDir,
       extraArgs: <String>[if (options.tiny) '--tiny'],
     );
     final List<String> ids = <String>[
       for (final CoreWorkloadSpec w in plan.selected.coreWorkloads) w.id,
     ];
-    int call = 0;
     core = await runLayoutSuite(
       purpose: purpose,
       workloads: ids,
@@ -952,14 +1003,12 @@ _executeGateSuites(GateRunPlan plan) async {
       cpu: plan.runner,
       rssLog: plan.rssLog,
       log: options.jsonOutput ? null : stdout.writeln,
-      invoke: ({required String side, required int slot, String? workload}) =>
-          _invokeLayoutWorker(
-            aotRuntime: aotRuntime,
-            aotPath: summary.side(side).aotPath(slot),
-            outJsonPath: '${plan.runDir}/out_${call++ % 4}.json',
-            workload: workload,
-            tiny: options.tiny,
-          ),
+      invoke: processLayoutWorkerInvoker(
+        aotRuntime: aotRuntime,
+        runDir: plan.runDir,
+        aotPathOf: (String side, int slot) => summary.side(side).aotPath(slot),
+        tiny: options.tiny,
+      ),
     );
   }
 
@@ -1019,31 +1068,6 @@ _executeGateSuites(GateRunPlan plan) async {
     flutter: flutter,
     flutterRss: flutterRss,
   );
-}
-
-Future<WorkerRoundPayload> _invokeLayoutWorker({
-  required String aotRuntime,
-  required String aotPath,
-  required String outJsonPath,
-  required String? workload,
-  required bool tiny,
-}) async {
-  final ProcessResult res = await Process.run(aotRuntime, <String>[
-    aotPath,
-    if (workload != null) '--workload=$workload',
-    if (workload == null || tiny) '--tiny',
-    '--out=$outJsonPath',
-  ]);
-  if (res.exitCode != 0) {
-    throw StateError(
-      'Core worker exited with ${res.exitCode} ($aotPath --workload=$workload):\n'
-      '${res.stdout}\n${res.stderr}',
-    );
-  }
-  final File outFile = File(outJsonPath);
-  final Object? decoded = jsonDecode(outFile.readAsStringSync());
-  outFile.deleteSync();
-  return WorkerRoundPayload.fromJson(decoded! as Map<String, Object?>);
 }
 
 /// Executes an unmeasured warmup pass across [targetIds] followed by [rounds]
@@ -1595,11 +1619,15 @@ aggregateFlutterSuiteRounds({
 }
 
 String _resolveAgainstCwd(String rawPath, String cwd) {
-  final File testAbsolute = File(rawPath);
-  if (testAbsolute.isAbsolute) {
-    return Directory(rawPath).absolute.path;
+  final String absCwd = File(cwd).isAbsolute
+      ? cwd
+      : Directory(cwd).absolute.path;
+  final String joined = File(rawPath).isAbsolute ? rawPath : '$absCwd/$rawPath';
+  String normalized = Uri.file(joined).toFilePath();
+  while (normalized.length > 1 && normalized.endsWith('/')) {
+    normalized = normalized.substring(0, normalized.length - 1);
   }
-  return Directory('$cwd/$rawPath').absolute.path;
+  return normalized;
 }
 
 String _inferRepoRootFromCwd() {

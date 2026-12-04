@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'core_workloads.dart';
 import 'counted_workloads.dart';
 import 'pooled_verdict.dart';
 
@@ -12,26 +13,65 @@ typedef CountedWorkerRunner = Future<TimedWork> Function(
   String workload,
 );
 
-/// The rows whose count workers run with extra runtime flags, and those
-/// flags; every other row's count worker runs with none. A listed row's
-/// run figure is [steadyRunFigure].
+/// Runs one worker process of side [side]'s layout [slot]: one workload, or
+/// with [workload] `null` a `--tiny` all-workload warm run.
+typedef LayoutWorkerInvoker = Future<WorkerRoundPayload> Function({
+  required String side,
+  required int slot,
+  String? workload,
+});
+
+/// Semi-space capacity in MiB (`32`) to which core workers pin the Dart VM
+/// young generation from isolate startup.
+const int corePinnedNewGenSemiSizeMb = 32;
+
+/// Semi-space capacity in MiB (`512`) to which count workers pin the Dart VM
+/// young generation on `core_incremental_first_edit_only`.
+const int firstEditCountNewGenSemiSizeMb = 512;
+
+/// Builds the Dart VM runtime flags pinning both young-generation semi-space
+/// bounds to [semiSizeMb] MiB before the snapshot path.
+List<String> pinnedNewGenFlags(int semiSizeMb) {
+  return List<String>.unmodifiable(<String>[
+    '--new_gen_semi_initial_size=$semiSizeMb',
+    '--new_gen_semi_max_size=$semiSizeMb',
+  ]);
+}
+
+/// Default Dart VM runtime flags passed before the snapshot path on every
+/// timed core worker launch and on every unlisted count worker launch.
+final List<String> coreRuntimeFlags = pinnedNewGenFlags(
+  corePinnedNewGenSemiSizeMb,
+);
+
+/// The rows whose count workers replace [coreRuntimeFlags] with a larger
+/// pinned young generation, and those flags; every other row's count worker
+/// uses [coreRuntimeFlags]. A listed row's run figure is [steadyRunFigure].
 ///
 /// `core_incremental_first_edit_only` keeps 8 prepared documents alive that
-/// its timed edits do not own, so with the default young generation the
-/// scavenges that copy them land inside counted samples on some builds and
-/// not on others. With a 512 MB new space no scavenge lands in a counted
-/// sample: the row's work excludes GC, and its allocation shows only
-/// through the RSS bound. Every other row counts its own GC as work.
-const Map<String, List<String>> countRuntimeFlags = <String, List<String>>{
-  'core_incremental_first_edit_only': <String>['--new_gen_semi_max_size=512'],
-};
+/// its timed edits do not own, so at [corePinnedNewGenSemiSizeMb] MB the
+/// scavenges and concurrent marking that trace them land across counted
+/// samples. Pinning both semi-space bounds to
+/// [firstEditCountNewGenSemiSizeMb] MB completes first-touch faults (samples
+/// 0-1 at about 6 M instructions against 4.2 M after) and 2 scavenges at
+/// [firstEditCountNewGenSemiSizeMb] MB before sample 8 (with zero
+/// old-generation collections), leaving the trailing [steadySampleCount]
+/// samples free of GC: the row's work excludes GC, and its allocation is
+/// bounded only by peak RSS on the timed runs (at
+/// [corePinnedNewGenSemiSizeMb] MB).
+final Map<String, List<String>> countRuntimeFlags =
+    Map<String, List<String>>.unmodifiable(<String, List<String>>{
+      'core_incremental_first_edit_only': pinnedNewGenFlags(
+        firstEditCountNewGenSemiSizeMb,
+      ),
+    });
 
 /// For a row in [countRuntimeFlags], the trailing counted samples a run's
-/// figure is taken from. The large new space leaves a first-touch step: the
-/// samples before the run's last scavenge cost about 1.4 times those after
-/// it, and the step falls at a sample that depends on the build (5 of 15
-/// high on one build, 8 on another), so a median over all 15 samples lands
-/// on either side of it. The last 7 of 15 lie after the step.
+/// figure is taken from. At [firstEditCountNewGenSemiSizeMb] MB, samples 0-1
+/// fault fresh pages at about 6 M instructions (about 1.4 times the 4.2 M
+/// steady cost after recycling) and 2 scavenges complete before sample 8, so
+/// the last 7 of 15 samples (samples 8..14) run in recycled semi-space pages
+/// free of GC.
 const int steadySampleCount = 7;
 
 /// A listed row's run figure: the median of the last [steadySampleCount]
@@ -67,52 +107,124 @@ const int steadySampleCount = 7;
   return (perOp: median, spread: spread, stepSeen: stepSeen);
 }
 
-/// The arguments of one count worker run: [countRuntimeFlags] of
-/// [workload] (runtime flags, before the snapshot), then [aotPath],
-/// `--workload`, `--out` and [extraArgs].
+/// Builds the `dartaotruntime` argument vector for a core worker snapshot:
+/// [runtimeFlags] ([coreRuntimeFlags] when omitted) before [aotPath], followed
+/// by `--workload` (when [workload] is non-null), `--tiny` (when [tiny] is
+/// `true`), `--repeat` (when [repeat] is non-null), `--out` (when [outPath] is
+/// non-null), and [extraArgs].
+List<String> coreWorkerArgs({
+  required String aotPath,
+  List<String>? runtimeFlags,
+  String? workload,
+  bool tiny = false,
+  int? repeat,
+  String? outPath,
+  List<String> extraArgs = const <String>[],
+}) => <String>[
+  ...(runtimeFlags ?? coreRuntimeFlags),
+  aotPath,
+  if (workload != null) '--workload=$workload',
+  if (tiny) '--tiny',
+  if (repeat != null) '--repeat=$repeat',
+  if (outPath != null) '--out=$outPath',
+  ...extraArgs,
+];
+
+/// The arguments of one count worker run: [countRuntimeFlags] of [workload]
+/// (or [coreRuntimeFlags] when unlisted) before [aotPath], then `--workload`,
+/// `--out`, and [extraArgs].
 List<String> countWorkerArgs({
   required String aotPath,
   required String workload,
   required String outPath,
   List<String> extraArgs = const <String>[],
-}) => <String>[
-  ...?countRuntimeFlags[workload],
-  aotPath,
-  '--workload=$workload',
-  '--out=$outPath',
-  ...extraArgs,
-];
+}) => coreWorkerArgs(
+  aotPath: aotPath,
+  runtimeFlags: countRuntimeFlags[workload],
+  workload: workload,
+  outPath: outPath,
+  extraArgs: extraArgs,
+);
 
-/// The default [CountedWorkerRunner]: runs [aotRuntime] with
-/// [countWorkerArgs] (the output in [tmpDir]) and reads the worker's JSON
-/// back.
+/// The arguments of one timed core layout worker launch: [coreRuntimeFlags]
+/// before [aotPath], then `--workload` (when [workload] is non-null), `--tiny`
+/// (for block warmups with [workload] `null`, or when [tiny] is `true`), and
+/// `--out`.
+List<String> layoutWorkerArgs({
+  required String aotPath,
+  required String outJsonPath,
+  required String? workload,
+  required bool tiny,
+}) => coreWorkerArgs(
+  aotPath: aotPath,
+  workload: workload,
+  tiny: workload == null || tiny,
+  outPath: outJsonPath,
+);
+
+String _normalizeDirectoryPath(String rawPath) {
+  final Directory dir = Directory(rawPath)..createSync(recursive: true);
+  String normalized = Uri.file(dir.absolute.path).toFilePath();
+  while (normalized.length > 1 && normalized.endsWith('/')) {
+    normalized = normalized.substring(0, normalized.length - 1);
+  }
+  return normalized;
+}
+
+/// Launches [aotRuntime] with `workingDirectory` set to [runDir] (created if
+/// absent and normalized to an absolute path), passing `<runDir>/[outFileName]`
+/// to [argsBuilder], verifying exit code `0`, and reading and deleting that
+/// JSON output file.
+Future<Map<String, Object?>> runCoreWorkerProcess({
+  required String aotRuntime,
+  required String runDir,
+  required String outFileName,
+  required List<String> Function(String outPath) argsBuilder,
+  required String workerLabel,
+}) async {
+  final String dir = _normalizeDirectoryPath(runDir);
+  final String outPath = '$dir/$outFileName';
+  final List<String> args = argsBuilder(outPath);
+  final ProcessResult res = await Process.run(
+    aotRuntime,
+    args,
+    workingDirectory: dir,
+  );
+  if (res.exitCode != 0) {
+    throw StateError(
+      '$workerLabel exited with ${res.exitCode} (${args.join(' ')}):\n'
+      '${res.stdout}\n${res.stderr}',
+    );
+  }
+  final File outFile = File(outPath);
+  final Map<String, Object?> decoded =
+      jsonDecode(outFile.readAsStringSync()) as Map<String, Object?>;
+  outFile.deleteSync();
+  return decoded;
+}
+
+/// The default [CountedWorkerRunner]: runs [aotRuntime] via
+/// [runCoreWorkerProcess] in [runDir] with [countWorkerArgs] and reads the
+/// worker's [TimedWork] back.
 CountedWorkerRunner processCountedWorkerRunner({
   required String aotRuntime,
-  required String tmpDir,
+  required String runDir,
   List<String> extraArgs = const <String>[],
 }) {
   int call = 0;
   return (String aotPath, String workload) async {
-    final String out = '$tmpDir/count_${call++ % 4}.json';
-    final ProcessResult res = await Process.run(
-      aotRuntime,
-      countWorkerArgs(
+    final Map<String, Object?> json = await runCoreWorkerProcess(
+      aotRuntime: aotRuntime,
+      runDir: runDir,
+      outFileName: 'count_${call++ % 4}.json',
+      argsBuilder: (String outPath) => countWorkerArgs(
         aotPath: aotPath,
         workload: workload,
-        outPath: out,
+        outPath: outPath,
         extraArgs: extraArgs,
       ),
+      workerLabel: 'Count worker',
     );
-    if (res.exitCode != 0) {
-      throw StateError(
-        'Count worker exited with ${res.exitCode} ($aotPath '
-        '--workload=$workload):\n${res.stdout}\n${res.stderr}',
-      );
-    }
-    final File f = File(out);
-    final Map<String, Object?> json =
-        jsonDecode(f.readAsStringSync()) as Map<String, Object?>;
-    f.deleteSync();
     final Map<String, Object?> sample =
         (json['samples']! as List<Object?>).single! as Map<String, Object?>;
     return checkedTimedWork(
@@ -120,6 +232,34 @@ CountedWorkerRunner processCountedWorkerRunner({
       aotPath: aotPath,
       workload: workload,
     );
+  };
+}
+
+/// The default [LayoutWorkerInvoker]: runs [aotRuntime] via
+/// [runCoreWorkerProcess] in [runDir] with [layoutWorkerArgs] and decodes the
+/// worker's [WorkerRoundPayload].
+LayoutWorkerInvoker processLayoutWorkerInvoker({
+  required String aotRuntime,
+  required String runDir,
+  required String Function(String side, int slot) aotPathOf,
+  required bool tiny,
+}) {
+  int call = 0;
+  return ({required String side, required int slot, String? workload}) async {
+    final String aotPath = aotPathOf(side, slot);
+    final Map<String, Object?> decoded = await runCoreWorkerProcess(
+      aotRuntime: aotRuntime,
+      runDir: runDir,
+      outFileName: 'out_${call++ % 4}.json',
+      argsBuilder: (String outPath) => layoutWorkerArgs(
+        aotPath: aotPath,
+        outJsonPath: outPath,
+        workload: workload,
+        tiny: tiny,
+      ),
+      workerLabel: 'Core worker',
+    );
+    return WorkerRoundPayload.fromJson(decoded);
   };
 }
 

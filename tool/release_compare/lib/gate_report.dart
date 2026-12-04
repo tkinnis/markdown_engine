@@ -141,6 +141,9 @@ final class GateRunReport {
       'purpose': purpose.name,
       'card': ?card,
       'runDir': ?runDir,
+      'workerWorkingDirectory': ?runDir,
+      'coreRuntimeFlags': coreRuntimeFlags,
+      'countRuntimeFlags': countRuntimeFlags,
       'ledgerAttempt': ?ledgerAttempt,
       'ledgerHeader': ?ledgerHeader,
       'verdict': verdictLabel,
@@ -179,8 +182,9 @@ final class GateRunReport {
   List<String> get limitations => <String>[
     'Allocations are not counted directly: work is the timed region\'s '
         'retired instructions per op, which include allocation, GC, barriers '
-        'and dispatch; memory is bounded only by peak RSS <= 1.10 '
-        '(per-sample record in '
+        'and dispatch under ${coreRuntimeFlags.join(' ')}; memory is bounded '
+        'only by peak RSS <= 1.10 above the pinned '
+        '$corePinnedNewGenSemiSizeMb MB semi-space floor (per-sample record in '
         '${runDir != null ? '$runDir/$rssSamplesFileName' : '$rssSamplesFileName in the run directory'}).',
     if (layouts != null)
       for (final MapEntry<String, String?> e in layouts!.identityGuard.entries)
@@ -189,9 +193,11 @@ final class GateRunReport {
               'only by the layout invariant.',
     for (final MapEntry<String, List<String>> e in countRuntimeFlags.entries)
       '${e.key} counts its work with ${e.value.join(' ')}: its work excludes '
-          'GC, its allocation is bounded only by peak RSS, and it is judged '
-          'on the median of its last $steadySampleCount counted samples, '
-          'the steady regime after the large heap\'s first-touch step.',
+          'GC, its allocation is bounded only by peak RSS on the timed runs, '
+          'and it is judged on the median of its last $steadySampleCount '
+          'counted samples, the steady regime after the '
+          '$firstEditCountNewGenSemiSizeMb MB semi-space\'s first-touch '
+          'faults and 2 scavenges before sample 8.',
     if (purpose == LayoutPurpose.card)
       'Flutter in a card run compares H with B only: a base-only Flutter '
           'slowdown does not hold the card, and a Flutter H/B above 1.03 '
@@ -205,6 +211,12 @@ final class GateRunReport {
     required String referenceSummary,
     required String candidateSummary,
   }) {
+    final String countOverrides = countRuntimeFlags.entries
+        .map(
+          (MapEntry<String, List<String>> e) =>
+              '${e.key} count: ${e.value.join(' ')}',
+        )
+        .join('; ');
     final StringBuffer out = StringBuffer()
       ..writeln(
         '=== Release Regression Gate (${purpose.name}${card != null ? ' $card' : ''}) ===',
@@ -218,8 +230,13 @@ final class GateRunReport {
     if (runDir != null) {
       out
         ..writeln('Run dir:   $runDir')
+        ..writeln('Work dir:  $runDir')
         ..writeln('RSS log:   $runDir/$rssSamplesFileName');
     }
+    out.writeln(
+      'Core heap: ${coreRuntimeFlags.join(' ')}'
+      '${countOverrides.isEmpty ? '' : ' ($countOverrides)'}',
+    );
     if (diagnostic) {
       out.writeln('DIAGNOSTIC: ${diagnosticReasons.join('; ')}');
     }
@@ -370,13 +387,15 @@ final class GateRunReport {
     for (final MapEntry<String, List<String>> e in countRuntimeFlags.entries) {
       out.writeln(
         '${e.key} counts its work with ${e.value.join(' ')}: its work '
-        'excludes GC, and its allocation shows only through the RSS bound. '
-        'The large heap leaves a first-touch step at a build-dependent '
-        'sample, so a run\'s figure is the median of its last '
-        '$steadySampleCount counted samples, the steady regime after the '
-        'step; a steady sample more than '
-        '${(steadySpreadLimit * 100).toStringAsFixed(0)}% from their median '
-        'voids its work (REVIEW). The mean beside it is over all samples.',
+        'excludes GC, and its allocation is bounded only by peak RSS on '
+        'the timed runs. The $firstEditCountNewGenSemiSizeMb MB semi-space '
+        'completes its first-touch faults (samples 0-1 at ~6 M instructions '
+        'against ~4.2 M after) and 2 scavenges before sample 8, so a run\'s '
+        'figure is the median of its last $steadySampleCount counted samples '
+        '(samples 8..14), the steady regime free of GC; a steady sample more '
+        'than ${(steadySpreadLimit * 100).toStringAsFixed(0)}% from their '
+        'median voids its work (REVIEW). The mean beside it is over all '
+        'samples.',
       );
     }
     out.writeln(

@@ -6,6 +6,7 @@ import 'host_cpu.dart';
 import 'pooled_verdict.dart';
 import 'rss_samples.dart';
 import 'verdict.dart';
+import 'work_counts.dart';
 
 /// Purpose of a gating run; the purposes share the gate layout set and draw
 /// their A/A and candidate sets from their own seeds.
@@ -605,14 +606,6 @@ List<String> layoutBlockOrder(
   return order;
 }
 
-/// Runs one worker process of side [side]'s layout [slot]: one workload, or
-/// with [workload] `null` a `--tiny` all-workload warm run.
-typedef LayoutWorkerInvoker = Future<WorkerRoundPayload> Function({
-  required String side,
-  required int slot,
-  String? workload,
-});
-
 /// The H/R layouts of a row above [timeBlockRatio]: how many, the largest,
 /// and the `sample` command that profiles the head binary of the largest.
 typedef WorstLayout = ({
@@ -957,14 +950,18 @@ Future<List<CoreLayoutResult>> runLayoutSuite({
     ];
     if (over.isNotEmpty) {
       final int top = over.reduce((int a, int b) => hr[a] >= hr[b] ? a : b);
+      final String profileArgs = coreWorkerArgs(
+        aotPath: aotPathOf('H', slots[top]),
+        workload: w,
+        repeat: 200,
+      ).join(' ');
       worst = (
         over: over.length,
         slot: slots[top],
         ratio: math.exp(hr[top]),
         sampleCommand:
             'sample <pid> 10 -file sample_${w}_L${slots[top]}.txt  # pid of: '
-            '$aotRuntime ${aotPathOf('H', slots[top])} --workload=$w '
-            '--repeat=200',
+            '$aotRuntime $profileArgs',
       );
     }
     final Map<String, PooledStats> pools = <String, PooledStats>{

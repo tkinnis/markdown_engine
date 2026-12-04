@@ -182,10 +182,15 @@ void _writeNm(String dir, String tag, [int n = extendedLayoutCount]) {
 /// brace to the closing brace at column 0.
 String _functionBody(String source, String name) {
   final int start = source.indexOf(
-    RegExp('^\\S.*\\b$name\\(', multiLine: true),
+    RegExp('^(?:\\S.*\\s)?$name\\(', multiLine: true),
   );
   expect(start, isNonNegative, reason: name);
-  final int open = source.indexOf(') {\n', start) + 4;
+  final RegExp headerPattern = RegExp(r'\)(?: async)? \{\n');
+  final RegExpMatch? headerEnd = headerPattern.firstMatch(
+    source.substring(start),
+  );
+  expect(headerEnd, isNotNull, reason: name);
+  final int open = start + headerEnd!.end;
   return source.substring(open, source.indexOf('\n}\n', open));
 }
 
@@ -747,9 +752,10 @@ void main() {
               w == 'own_work' && (pair == 'H/B' || pair == 'H/R') ? 0.002 : 0,
         ),
       );
-      final String text = GateRunReport(
+      final GateRunReport cardReport = GateRunReport(
         purpose: LayoutPurpose.card,
         hostSummary: 'Test Host',
+        runDir: '/abs/run',
         core: results,
         layouts: const LayoutBuildSummary(
           sides: <SideLayoutBuild>[],
@@ -760,7 +766,23 @@ void main() {
             "R'": "/ref/R'",
           },
         ),
-      ).formatText(referenceSummary: 'r', candidateSummary: 'c');
+      );
+      final String text = cardReport.formatText(
+        referenceSummary: 'r',
+        candidateSummary: 'c',
+      );
+      expect(
+        text,
+        contains(
+          'Run dir:   /abs/run\n'
+          'Work dir:  /abs/run\n'
+          'RSS log:   /abs/run/rss_samples.jsonl\n'
+          'Core heap: --new_gen_semi_initial_size=32 '
+          '--new_gen_semi_max_size=32 '
+          '(core_incremental_first_edit_only count: '
+          '--new_gen_semi_initial_size=512 --new_gen_semi_max_size=512)\n',
+        ),
+      );
       expect(
         text,
         matches(
@@ -796,10 +818,12 @@ void main() {
         text,
         contains(
           'core_incremental_first_edit_only counts its work with '
-          '--new_gen_semi_max_size=512: its work excludes GC, and its '
-          'allocation shows only through the RSS bound. The large heap '
-          'leaves a first-touch step at a build-dependent sample, so a '
-          "run's figure is the median of its last 7 counted samples",
+          '--new_gen_semi_initial_size=512 --new_gen_semi_max_size=512: its '
+          'work excludes GC, and its allocation is bounded only by peak RSS '
+          'on the timed runs. The 512 MB semi-space completes its first-touch '
+          'faults (samples 0-1 at ~6 M instructions against ~4.2 M after) and '
+          '2 scavenges before sample 8, so a run\'s figure is the median of '
+          'its last 7 counted samples',
         ),
       );
       expect(text, contains('2 rows'));
@@ -831,24 +855,45 @@ void main() {
       expect(withMean, contains('work  H/R +0.050% mean +4.000%'));
       expect(withMean, isNot(contains('Base debt')));
       expect(text, contains('H/R layouts over 1.03: 25, largest L'));
+      expect(
+        text,
+        contains(
+          '# pid of: dartaotruntime --new_gen_semi_initial_size=32 '
+          '--new_gen_semi_max_size=32 /run/H/L0.aot --workload=debt '
+          '--repeat=200',
+        ),
+      );
       expect(text, contains('Identity guard H: unguarded (no reference)'));
       expect(text, contains('Identity guard R: every timed .nm equals /ref/R'));
       expect(text, contains('Allocations are not counted directly'));
+      expect(text, contains('above the pinned 32 MB semi-space floor'));
       const String gcLimitation =
           'core_incremental_first_edit_only counts its work with '
-          '--new_gen_semi_max_size=512: its work excludes GC, its allocation '
-          'is bounded only by peak RSS, and it is judged on the median of its '
-          'last 7 counted samples';
+          '--new_gen_semi_initial_size=512 --new_gen_semi_max_size=512: its '
+          'work excludes GC, its allocation is bounded only by peak RSS on '
+          'the timed runs, and it is judged on the median of its last 7 '
+          'counted samples, the steady regime after the 512 MB semi-space\'s '
+          'first-touch faults and 2 scavenges before sample 8.';
       expect(text, contains(gcLimitation));
+      final Map<String, Object?> cardJson = cardReport.toJson();
+      expect(cardJson['schemaVersion'], 8);
+      expect(cardJson['runDir'], '/abs/run');
+      expect(cardJson['workerWorkingDirectory'], '/abs/run');
+      const List<String> expectedCoreFlags = <String>[
+        '--new_gen_semi_initial_size=32',
+        '--new_gen_semi_max_size=32',
+      ];
+      const Map<String, List<String>> countFlags = <String, List<String>>{
+        'core_incremental_first_edit_only': <String>[
+          '--new_gen_semi_initial_size=512',
+          '--new_gen_semi_max_size=512',
+        ],
+      };
+      expect(cardJson['coreRuntimeFlags'], expectedCoreFlags);
+      expect(cardJson['countRuntimeFlags'], countFlags);
+      final List<Object?> limits = cardJson['limitations']! as List<Object?>;
       expect(
-        (GateRunReport(
-                  purpose: LayoutPurpose.card,
-                  hostSummary: 'Test Host',
-                  core: results,
-                ).toJson()['limitations']!
-                as List<Object?>)
-            .whereType<String>()
-            .where((String l) => l.startsWith(gcLimitation)),
+        limits.whereType<String>().where((String l) => l == gcLimitation),
         hasLength(1),
       );
       expect(text, contains('H has no identity reference'));
@@ -1032,55 +1077,312 @@ void main() {
       expect(time.baseDebt.single.cause, 'base');
     });
 
-    test('the large-young-generation runtime flags reach exactly the count workers of the rows countRuntimeFlags lists, before the snapshot path, and every listed row is a core workload '
-        '(Mutation: give the flags to every row\'s count worker)', () async {
-      // Mutation: give the flags to every row's count worker.
-      final Directory tmp = Directory.systemTemp.createTempSync('rc_flags_');
+    test('defaultGateSuitesExecutor and runReleaseCompareCli launch timed '
+        'warmups, timed palindromes, --tiny runs and count runs in the '
+        'normalized runDir with pinned young-generation flags before the '
+        'snapshot path '
+        '(Mutation: bypass processLayoutWorkerInvoker or '
+        'processCountedWorkerRunner in _executeGateSuites, omit '
+        'coreRuntimeFlags, put flags after aotPath, use 512 MB on timed runs, '
+        'omit initial_size=512 on first_edit_only count runs, or fail to '
+        'normalize a relative runDir)', () async {
+      // Mutation: bypass processLayoutWorkerInvoker or
+      // processCountedWorkerRunner in _executeGateSuites, omit
+      // coreRuntimeFlags, put flags after aotPath, use 512 MB on timed runs,
+      // omit initial_size=512 on first_edit_only count runs, or fail to
+      // normalize a relative runDir.
+      final Directory tmp = Directory.systemTemp.createTempSync('rc_wiring_');
       addTearDown(() => tmp.deleteSync(recursive: true));
-      final File log = File('${tmp.path}/args.log');
+      String templateDir() {
+        for (final String p in <String>[
+          Directory.current.absolute.path,
+          '${Directory.current.absolute.path}/tool/release_compare',
+        ]) {
+          if (File('$p/lib/work_counts.dart').existsSync()) {
+            return p;
+          }
+        }
+        throw StateError('tool/release_compare not found');
+      }
+
+      final String tmpl = templateDir();
+      final String repoRoot = Directory(tmpl).parent.parent.path;
+      final File log = File('${tmp.path}/launches.log');
       final File runtime = File('${tmp.path}/fake_aot_runtime.sh')
         ..writeAsStringSync(
           '#!/bin/sh\n'
-          'echo "\$*" >> "${log.path}"\n'
-          'for a in "\$@"; do case "\$a" in --out=*) out="\${a#--out=}";; '
-          'esac; done\n'
-          'printf \'{"samples":[{"timedOpsPerSample":1,'
-          '"timedSampleInstructions":[5,5,5],'
-          '"timedSampleCycles":[1,1,1]}]}\' > "\$out"\n',
+          'set -eu\n'
+          'printf \'%s\\t%s\\n\' "\$PWD" "\$*" >> "${log.path}"\n'
+          'wl="warm"\n'
+          'out=""\n'
+          'for a in "\$@"; do\n'
+          '  case "\$a" in\n'
+          '    --workload=*) wl="\${a#--workload=}" ;;\n'
+          '    --out=*) out="\${a#--out=}" ;;\n'
+          '  esac\n'
+          'done\n'
+          'printf \'{"suite":"core","maxRssBytes":48234496,"samples":[{'
+          '"id":"%s","label":"%s","medianUs":50.0,"samplesUs":[50.0],'
+          '"peakRssBytes":48234496,"timedOpsPerSample":1,'
+          '"timedSampleInstructions":[600,600,420,420,420,420,420,420,420,'
+          '420,420,420,420,420,420],'
+          '"timedSampleCycles":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}]}\' '
+          '"\$wl" "\$wl" > "\$out"\n',
         );
       Process.runSync('chmod', <String>['+x', runtime.path]);
-      final CountedWorkerRunner run = processCountedWorkerRunner(
+
+      Future<List<LayoutSymbol>> fakeSnapshots({
+        required String stagedDir,
+        required String outDir,
+        required LayoutPadSpec pad,
+        String? fileStem,
+        List<String> defines = const <String>[],
+        bool counted = false,
+      }) async {
+        final List<(String, int)> funcs = <(String, int)>[
+          ('_kDartSnapshotText', 128),
+          ('LayoutHead.noSuchMethod', 96),
+          ('layoutHeadBody', 32 + 4 * pad.head.length),
+          ('main', 64),
+          ('StringBuffer._addPart', 96),
+          ('LayoutPad.toString', 92),
+          ('layoutMidBody', 32 + 4 * pad.mid.length),
+          ('layoutPad', 144),
+          ('layoutTail', 32 + 4 * pad.tail.length),
+          ('new LayoutPad', 12),
+        ];
+        final List<LayoutSymbol> out = <LayoutSymbol>[];
+        int addr = 0x4000;
+        for (final (String name, int size) in funcs) {
+          out.add(LayoutSymbol(addr, name, size));
+          addr += size;
+        }
+        return out;
+      }
+
+      final GateSuitesExecutor executor = defaultGateSuitesExecutor(
         aotRuntime: runtime.path,
-        tmpDir: tmp.path,
+        nmPath: runtime.path,
+        pubGet: (String _) async => ProcessResult(0, 0, '', ''),
+        buildSnapshot: fakeSnapshots,
       );
-      final List<String> ids = <String>[
+
+      final List<String> allIds = <String>[
         for (final CoreWorkloadSpec w in buildCoreWorkloadSpecs(tiny: true))
           w.id,
       ];
-      expect(ids.toSet(), containsAll(countRuntimeFlags.keys));
-      expect(countRuntimeFlags.keys, <String>[
+      expect(allIds.toSet(), containsAll(countRuntimeFlags.keys));
+      const List<String> expectedListed = <String>[
         'core_incremental_first_edit_only',
-      ]);
-      for (final String id in ids) {
-        await run('/run/R/count/L0.aot', id);
-      }
+      ];
+      expect(countRuntimeFlags.keys, expectedListed);
+
+      // 1. Relative GateRunPlan.runDir through _executeGateSuites (non-tiny).
+      final String rawTarget = '${tmp.absolute.path}/rel_run';
+      final String targetRunDir = Uri.file(rawTarget).toFilePath();
+      final Uri cwdUri = Directory.current.absolute.uri;
+      final List<String> segs = cwdUri.pathSegments;
+      final int depth = segs.where((String s) => s.isNotEmpty).length;
+      final String relPrefix = depth == 0
+          ? '.'
+          : List<String>.filled(depth, '..').join('/');
+      final String relRunDir = '$relPrefix$targetRunDir';
+      expect(File(relRunDir).isAbsolute, isFalse);
+
+      const ReleaseCompareCliOptions opts = ReleaseCompareCliOptions(
+        purpose: LayoutPurpose.release,
+        coreOnly: true,
+        workloadIds: <String>[
+          'core_streaming_50_chunks',
+          'core_incremental_first_edit_only',
+        ],
+      );
+      final GateRunPlan plan = GateRunPlan(
+        options: opts,
+        selected: selectGateWorkloads(options: opts),
+        referencePaths: const PackagePairPaths(
+          rootOrPackagesDir: '/ref',
+          corePackagePath: '/ref/core',
+          flutterPackagePath: '/ref/flutter',
+        ),
+        candidatePaths: const PackagePairPaths(
+          rootOrPackagesDir: '/cand',
+          corePackagePath: '/cand/core',
+          flutterPackagePath: '/cand/flutter',
+        ),
+        runDir: relRunDir,
+        templatePackageDir: tmpl,
+        runner: CpuUnitRunner(clock: _SteadyUnitClock(), log: (String _) {}),
+        rssLog: RssSampleLog.memory(),
+      );
+      await executor(plan);
+
+      final Directory targetDir = Directory(targetRunDir);
+      final String canonicalRunDir = targetDir.resolveSymbolicLinksSync();
+      expect(
+        Directory.current.resolveSymbolicLinksSync(),
+        isNot(canonicalRunDir),
+      );
+      const String heap32 =
+          '--new_gen_semi_initial_size=32 --new_gen_semi_max_size=32';
+      const String heap512 =
+          '--new_gen_semi_initial_size=512 --new_gen_semi_max_size=512';
       final List<String> lines = log.readAsLinesSync();
-      expect(lines, hasLength(ids.length));
-      for (int i = 0; i < ids.length; i++) {
-        final List<String> flags = countRuntimeFlags[ids[i]] ?? <String>[];
-        expect(
-          lines[i],
-          startsWith(
-            '${<String>[...flags, '/run/R/count/L0.aot'].join(' ')} '
-            '--workload=${ids[i]} --out=',
-          ),
-          reason: ids[i],
+      expect(lines, hasLength(81 + 324 + 144));
+      int warmups = 0;
+      int timedStream = 0;
+      int timedFirstEdit = 0;
+      int countStream = 0;
+      int countFirstEdit = 0;
+      for (final String line in lines) {
+        final List<String> parts = line.split('\t');
+        expect(Directory(parts[0]).resolveSymbolicLinksSync(), canonicalRunDir);
+        final String args = parts[1];
+        if (args.contains('/count/')) {
+          if (args.contains('--workload=core_incremental_first_edit_only')) {
+            countFirstEdit++;
+            expect(
+              args,
+              matches(
+                RegExp(
+                  '^${RegExp.escape(heap512)} '
+                  '${RegExp.escape(relRunDir)}/[^/]+/count/L\\d+\\.aot '
+                  '--workload=core_incremental_first_edit_only '
+                  '--out=${RegExp.escape(targetRunDir)}/count_[0-3]\\.json\$',
+                ),
+              ),
+            );
+          } else {
+            countStream++;
+            expect(
+              args,
+              matches(
+                RegExp(
+                  '^${RegExp.escape(heap32)} '
+                  '${RegExp.escape(relRunDir)}/[^/]+/count/L\\d+\\.aot '
+                  '--workload=core_streaming_50_chunks '
+                  '--out=${RegExp.escape(targetRunDir)}/count_[0-3]\\.json\$',
+                ),
+              ),
+            );
+          }
+        } else if (!args.contains('--workload=')) {
+          warmups++;
+          expect(
+            args,
+            matches(
+              RegExp(
+                '^${RegExp.escape(heap32)} '
+                '${RegExp.escape(relRunDir)}/[^/]+/L\\d+\\.aot '
+                '--tiny '
+                '--out=${RegExp.escape(targetRunDir)}/out_[0-3]\\.json\$',
+              ),
+            ),
+          );
+        } else if (args.contains(
+          '--workload=core_incremental_first_edit_only',
+        )) {
+          timedFirstEdit++;
+          expect(
+            args,
+            matches(
+              RegExp(
+                '^${RegExp.escape(heap32)} '
+                '${RegExp.escape(relRunDir)}/[^/]+/L\\d+\\.aot '
+                '--workload=core_incremental_first_edit_only '
+                '--out=${RegExp.escape(targetRunDir)}/out_[0-3]\\.json\$',
+              ),
+            ),
+          );
+        } else {
+          timedStream++;
+          expect(
+            args,
+            matches(
+              RegExp(
+                '^${RegExp.escape(heap32)} '
+                '${RegExp.escape(relRunDir)}/[^/]+/L\\d+\\.aot '
+                '--workload=core_streaming_50_chunks '
+                '--out=${RegExp.escape(targetRunDir)}/out_[0-3]\\.json\$',
+              ),
+            ),
+          );
+        }
+      }
+      expect(warmups, 81);
+      expect(timedStream, 162);
+      expect(timedFirstEdit, 162);
+      expect(countStream, 72);
+      expect(countFirstEdit, 72);
+
+      // 2. End-to-end CLI -> resolveRunDir -> _executeGateSuites with --tiny
+      // and relative --run-dir resolved against --invocation-cwd.
+      log.writeAsStringSync('');
+      final Directory caller = Directory('${tmp.path}/caller');
+      caller.createSync();
+      void writeText(String path, String content) {
+        File(path).writeAsStringSync(content);
+      }
+
+      void writeCheckout(Directory root, String version) {
+        final String corePath = '${root.path}/packages/markdown_engine';
+        final String flPath = '${root.path}/packages/markdown_engine_flutter';
+        Directory('$corePath/lib').createSync(recursive: true);
+        Directory(flPath).createSync(recursive: true);
+        writeText(
+          '$corePath/pubspec.yaml',
+          'name: markdown_engine\nversion: $version\n',
+        );
+        writeText(
+          '$corePath/lib/markdown_engine.dart',
+          "export 'src/engine.dart' show MarkdownEngine;\n",
+        );
+        writeText(
+          '$flPath/pubspec.yaml',
+          'name: markdown_engine_flutter\nversion: $version\n',
         );
       }
-      expect(
-        lines.where((String l) => l.contains('--new_gen_semi_max_size')),
-        hasLength(1),
+
+      final Directory ref = Directory('${tmp.path}/ref_021');
+      final Directory cand = Directory('${tmp.path}/cand_030');
+      writeCheckout(ref, '0.2.1');
+      writeCheckout(cand, '0.3.0');
+      const TreeState clean = (tree: 'clean', headSha: 'sha', clean: true);
+      final int exitCode = await runReleaseCompareCli(
+        <String>[
+          '--repo-root=$repoRoot',
+          '--invocation-cwd=${caller.path}',
+          '--reference=${ref.path}',
+          '--candidate=${cand.path}',
+          '--ledger=${tmp.path}/ledger.jsonl',
+          '--core-only',
+          '--tiny',
+          '--workload=core_streaming_50_chunks',
+          '--run-dir=rel/tiny_run',
+        ],
+        cpuClock: _SteadyUnitClock(),
+        idlePreflightWindow: Duration.zero,
+        environment: <String, String>{'HOME': tmp.path},
+        treeStateOf: (String _) => clean,
+        hostIsMacOS: true,
+        executeSuites: executor,
       );
+      expect(exitCode, 1); // DIAGNOSTIC (--tiny, --core-only, --workload)
+      final String rawCliDir = '${caller.path}/rel/tiny_run';
+      final String expectedCliRunDir = Uri.file(rawCliDir).toFilePath();
+      final Directory cliDir = Directory(expectedCliRunDir);
+      final String canonicalCliRunDir = cliDir.resolveSymbolicLinksSync();
+      final List<String> cliLines = log.readAsLinesSync();
+      expect(cliLines, hasLength(81 + 162 + 72));
+      for (final String line in cliLines) {
+        final List<String> parts = line.split('\t');
+        expect(
+          Directory(parts[0]).resolveSymbolicLinksSync(),
+          canonicalCliRunDir,
+        );
+        expect(parts[1], startsWith('$heap32 $expectedCliRunDir/'));
+        expect(parts[1], contains('--tiny'));
+      }
     });
 
     group('steady statistic of the rows countRuntimeFlags lists', () {
@@ -1532,6 +1834,126 @@ void main() {
       expect(
         _functionBody(lib('counted_workloads.dart'), '_medianOfSorted'),
         _functionBody(lib('core_workloads.dart'), '_medianOfSorted'),
+      );
+    });
+
+    test('work_counts.dart is the sole owner of dartaotruntime launches and '
+        '--new_gen_semi_ flags in lib/, and _executeGateSuites wires plan.runDir '
+        'to both runners '
+        '(Mutation: call Process.run/start/runSync on aotRuntime outside '
+        'runCoreWorkerProcess, write --new_gen_semi_ outside pinnedNewGenFlags, '
+        'or pass a non-plan.runDir path in _executeGateSuites)', () {
+      Directory libDir() {
+        for (final String path in <String>[
+          '${Directory.current.path}/lib',
+          '${Directory.current.path}/tool/release_compare/lib',
+        ]) {
+          final Directory d = Directory(path);
+          if (d.existsSync()) {
+            return d;
+          }
+        }
+        throw StateError('tool/release_compare/lib not found');
+      }
+
+      final Directory lib = libDir();
+      final Iterable<File> entries = lib
+          .listSync(recursive: true)
+          .whereType<File>();
+      final Map<String, String> libs = <String, String>{
+        for (final File f in entries)
+          if (f.path.endsWith('.dart'))
+            f.path.substring(lib.path.length + 1): f.readAsStringSync(),
+      };
+
+      // 1. Catches mutation: spawning Process.run/start/runSync on aotRuntime
+      // (or 'dartaotruntime') anywhere in lib/ outside runCoreWorkerProcess,
+      // or dropping workingDirectory: dir from runCoreWorkerProcess.
+      const Set<String> nonAotExecutables = <String>{
+        "'dart'",
+        "'flutter'",
+        "'git'",
+        "'ps'",
+        "'sysctl'",
+        "'uname'",
+        'nm',
+      };
+      final RegExp procCall = RegExp(
+        r'Process\.(?:run|start|runSync)\(\s*([^\s,]+)',
+      );
+      final List<String> aotLaunches = <String>[
+        for (final MapEntry<String, String> e in libs.entries)
+          for (final RegExpMatch m in procCall.allMatches(e.value))
+            if (!nonAotExecutables.contains(m.group(1)))
+              '${e.key}:${m.group(1)}',
+      ];
+      expect(aotLaunches, const <String>['work_counts.dart:aotRuntime']);
+      final String workCountsSource = libs['work_counts.dart']!;
+      final String launcherBody = _functionBody(
+        workCountsSource,
+        'runCoreWorkerProcess',
+      );
+      expect(
+        launcherBody,
+        contains(
+          'Process.run(\n'
+          '    aotRuntime,\n'
+          '    args,\n'
+          '    workingDirectory: dir,\n'
+          '  )',
+        ),
+      );
+      final String withoutLauncher = workCountsSource.replaceFirst(
+        launcherBody,
+        '',
+      );
+      expect(procCall.allMatches(withoutLauncher), isEmpty);
+
+      // 2. Catches mutation: writing a --new_gen_semi_* flag literal anywhere
+      // in lib/ outside pinnedNewGenFlags in work_counts.dart.
+      final List<String> flagFiles = <String>[
+        for (final MapEntry<String, String> e in libs.entries)
+          if (e.value.contains('--new_gen_semi_')) e.key,
+      ];
+      expect(flagFiles, const <String>['work_counts.dart']);
+      final String flagBuilderBody = _functionBody(
+        workCountsSource,
+        'pinnedNewGenFlags',
+      );
+      final String withoutFlags = workCountsSource.replaceFirst(
+        flagBuilderBody,
+        '',
+      );
+      expect(withoutFlags.contains('--new_gen_semi_'), isFalse);
+
+      // 3. Catches mutation: bypassing processCountedWorkerRunner or
+      // processLayoutWorkerInvoker in _executeGateSuites, or passing a
+      // directory other than plan.runDir to either runner.
+      final String suitesBody = _functionBody(
+        libs['driver.dart']!,
+        '_executeGateSuites',
+      );
+      expect(
+        suitesBody,
+        contains(
+          'processCountedWorkerRunner(\n'
+          '      aotRuntime: aotRuntime,\n'
+          '      runDir: plan.runDir,\n'
+          '      extraArgs: <String>[if (options.tiny) \'--tiny\'],\n'
+          '    )',
+        ),
+      );
+      expect(
+        suitesBody,
+        contains(
+          'invoke: processLayoutWorkerInvoker(\n'
+          '        aotRuntime: aotRuntime,\n'
+          '        runDir: plan.runDir,\n'
+          '        aotPathOf: (String side, int slot) => '
+          'summary.side(side).aotPath(slot),\n'
+          '        tiny: options.tiny,\n'
+          '      ),',
+        ),
       );
     });
   });
