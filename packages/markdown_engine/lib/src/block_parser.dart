@@ -2252,18 +2252,7 @@ final class _BlockEngine {
 
   @pragma('vm:prefer-inline')
   static bool _isBlankLineRange(String src, int start, int end) =>
-      start == end ||
-      (src.codeUnitAt(start) <= 0x20 && _isBlankSpan(src, start, end));
-
-  static bool _isBlankSpan(String src, int start, int end) {
-    for (int i = start; i < end; i++) {
-      final int cu = src.codeUnitAt(i);
-      if (cu != 0x20 && cu != 0x09) {
-        return false;
-      }
-    }
-    return true;
-  }
+      isBlankSpacesAndTabsSlice(src, start, end);
 
   bool _scanMoreLines(int targetLineCount) {
     final int srcLen = source.length;
@@ -4825,7 +4814,7 @@ final class _BlockEngine {
         } else {
           final List<String> lines = block._lines ?? const <String>[];
           int end = lines.length;
-          while (end > 0 && lines[end - 1].trim().isEmpty) {
+          while (end > 0 && isBlankSpacesAndTabs(lines[end - 1])) {
             end--;
           }
           literal = end == 0 ? '' : '${lines.sublist(0, end).join('\n')}\n';
@@ -5105,7 +5094,7 @@ final class _BlockEngine {
           while (j < blocks.length) {
             final RawBlock next = blocks[j];
             if (next is RawCodeBlock && !next.isFenced && defs.isNotEmpty) {
-              final String bodyText = next.literal.trimRight();
+              final String bodyText = _trimDefListBodyRight(next.literal);
               final int remainingBlocks = (budgets.maxBlocks - _blockCount) < 1
                   ? 1
                   : budgets.maxBlocks - _blockCount;
@@ -7922,6 +7911,18 @@ int? _consumeSpacesToLineEnd(String text, int start) {
   return null;
 }
 
+String _trimDefListBodyRight(String s) {
+  int i = s.length;
+  while (i > 0) {
+    final int cu = s.codeUnitAt(i - 1);
+    if (!isSpaceOrTab(cu) && cu != 0x0A) {
+      break;
+    }
+    i--;
+  }
+  return i == s.length ? s : s.substring(0, i);
+}
+
 // =============================================================================
 // GFM Table Parsing Helpers
 // =============================================================================
@@ -7932,14 +7933,7 @@ List<TableAlignment>? _matchTableDelimiterRowSpan(
   int lineEnd, {
   required int maxColumns,
 }) {
-  int end = lineEnd;
-  while (end > start) {
-    final int cu = raw.codeUnitAt(end - 1);
-    if (cu != 0x20 && cu != 0x09) {
-      break;
-    }
-    end--;
-  }
+  final int end = trimTrailingSpacesAndTabsEnd(raw, start, lineEnd);
   if (end <= start) {
     return null;
   }
@@ -7957,14 +7951,7 @@ List<TableAlignment>? _matchTableDelimiterRowSpan(
   final List<TableAlignment> alignments = <TableAlignment>[];
   int i = s;
   while (i <= e) {
-    while (i < e) {
-      final int cu = raw.codeUnitAt(i);
-      if (cu == 0x20 || cu == 0x09) {
-        i++;
-      } else {
-        break;
-      }
-    }
+    i = trimLeadingSpacesAndTabsStart(raw, i, e);
     if (i >= e || raw.codeUnitAt(i) == 0x7C) {
       return null;
     }
@@ -7985,14 +7972,7 @@ List<TableAlignment>? _matchTableDelimiterRowSpan(
       rightColon = true;
       i++;
     }
-    while (i < e) {
-      final int cu = raw.codeUnitAt(i);
-      if (cu == 0x20 || cu == 0x09) {
-        i++;
-      } else {
-        break;
-      }
-    }
+    i = trimLeadingSpacesAndTabsStart(raw, i, e);
     if (i < e && raw.codeUnitAt(i) != 0x7C) {
       return null;
     }
@@ -8013,44 +7993,16 @@ List<TableAlignment>? _matchTableDelimiterRowSpan(
     }
     i++;
     if (i == e) {
-      // Trailing pipe wasn't stripped? Only possible if raw had empty cell after pipe.
       return null;
     }
   }
   return alignments.isEmpty ? null : alignments;
 }
 
-@pragma('vm:prefer-inline')
-String _trimmedCellSlice(String source, int start, int end) {
-  int cs = start;
-  int ce = end;
-  while (cs < ce) {
-    final int cu = source.codeUnitAt(cs);
-    if (cu != 0x20 && cu != 0x09 && cu != 0x0C) {
-      break;
-    }
-    cs++;
-  }
-  while (ce > cs) {
-    final int cu = source.codeUnitAt(ce - 1);
-    if (cu != 0x20 && cu != 0x09 && cu != 0x0C) {
-      break;
-    }
-    ce--;
-  }
-  if (cs >= ce) {
-    return '';
-  }
-  final String slice = source.substring(cs, ce);
-  if (source.codeUnitAt(cs) >= 0x80 || source.codeUnitAt(ce - 1) >= 0x80) {
-    return slice.trim();
-  }
-  return slice;
-}
-
-/// Splits a pipe-delimited GFM table row into trimmed cells, unescaping `\|`
-/// to `|` per `cmark-gfm` (`S_row_from_string`) while leaving `\\|` as `\\` +
-/// cell separator. Stops once [maxColumns] cells are extracted.
+/// Splits a pipe-delimited GFM table row into cells trimmed of leading and
+/// trailing spaces (`U+0020`) and tabs (`U+0009`), unescaping `\|` to `|` per
+/// `cmark-gfm` (`S_row_from_string`) while leaving `\\|` as `\\` + cell
+/// separator. Stops once [maxColumns] cells are extracted.
 List<String> splitTableRowSpan(
   String line,
   int lineStart,
@@ -8060,19 +8012,13 @@ List<String> splitTableRowSpan(
 }) {
   int start = lineStart;
   int end = lineEnd;
-  while (start < end) {
-    final int cu = line.codeUnitAt(start);
-    if (cu > 0x20 || !isAsciiWhitespace(cu)) {
-      break;
+  if (start < end) {
+    if (line.codeUnitAt(start) <= 0x20) {
+      start = trimLeadingSpacesAndTabsStart(line, start, end);
     }
-    start++;
-  }
-  while (end > start) {
-    final int cu = line.codeUnitAt(end - 1);
-    if (cu > 0x20 || !isAsciiWhitespace(cu)) {
-      break;
+    if (end > start && line.codeUnitAt(end - 1) <= 0x20) {
+      end = trimTrailingSpacesAndTabsEnd(line, start, end);
     }
-    end--;
   }
   if (start < end && line.codeUnitAt(start) == 0x7C) {
     start++;
@@ -8096,7 +8042,7 @@ List<String> splitTableRowSpan(
   while (i < end) {
     final int cu = line.codeUnitAt(i);
     if (cu == 0x7C) {
-      cells.add(_trimmedCellSlice(line, cellSliceStart, i));
+      cells.add(trimSpacesAndTabsSlice(line, cellSliceStart, i));
       if (maxColumns != null && cells.length >= maxColumns) {
         return cells;
       }
@@ -8122,7 +8068,7 @@ List<String> splitTableRowSpan(
     i++;
   }
   if (maxColumns == null || cells.length < maxColumns) {
-    cells.add(_trimmedCellSlice(line, cellSliceStart, end));
+    cells.add(trimSpacesAndTabsSlice(line, cellSliceStart, end));
   }
   return cells;
 }
@@ -8160,12 +8106,12 @@ void _splitTableRowSpanEscaped(
     if (cu == 0x7C) {
       final String cellText;
       if (current == null || current.isEmpty) {
-        cellText = _trimmedCellSlice(line, cellSliceStart, i);
+        cellText = trimSpacesAndTabsSlice(line, cellSliceStart, i);
       } else {
         if (i > cellSliceStart) {
           current.write(line.substring(cellSliceStart, i));
         }
-        cellText = current.toString().trim();
+        cellText = trimSpacesAndTabs(current.toString());
         current.clear();
       }
       cells.add(cellText);
@@ -8181,12 +8127,12 @@ void _splitTableRowSpanEscaped(
   if (maxColumns == null || cells.length < maxColumns) {
     final String cellText;
     if (current == null || current.isEmpty) {
-      cellText = _trimmedCellSlice(line, cellSliceStart, end);
+      cellText = trimSpacesAndTabsSlice(line, cellSliceStart, end);
     } else {
       if (end > cellSliceStart) {
         current.write(line.substring(cellSliceStart, end));
       }
-      cellText = current.toString().trim();
+      cellText = trimSpacesAndTabs(current.toString());
     }
     cells.add(cellText);
   }

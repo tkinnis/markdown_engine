@@ -2808,7 +2808,7 @@ final class StreamingMarkdownController {
           final int cu = tailSlice.codeUnitAt(p);
           if (cu == 0x0A) {
             blankLines++;
-          } else if (cu != 0x20 && cu != 0x09) {
+          } else if (!isSpaceOrTab(cu)) {
             allBlankWs = false;
             break;
           }

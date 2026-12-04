@@ -40,7 +40,7 @@ flowchart LR
 ### Phase 1: Line-by-Line Container Stack & Post-Processing
 
 * **Zero-Allocation Line Indexing**: `_splitLineRanges` indexes normalized line slices into a flat `Int32List` without allocating per-line `String` objects, scanning lines via a reusable `_LineCursor`.
-* **Container Stack & Cold Openers**: Maintains an open-container stack across blockquotes, lists, footnote definitions, code fences, HTML blocks 1–7, display math, GFM pipe tables, headings, thematic breaks, and paragraphs while isolating cold openers (such as `_tryOpenFencedCode` and `_buildRareBlock`) off hot loops.
+* **Container Stack & Cold Openers**: Maintains an open-container stack across blockquotes, lists, footnote definitions, code fences, HTML blocks 1–7, display math, GFM pipe tables, headings, thematic breaks, and paragraphs while isolating cold openers (such as `_tryOpenFencedCode` and `_buildRareBlock`) off hot loops. GFM pipe-table outer row spans, delimiter rows, and unescaped or escaped cell slices, together with indented code blank-line boundaries, strip or match only spaces (`U+0020`) and tabs (`U+0009`) via shared `unicode.dart` helpers.
 * **Definitions & Structured Post-Processing**: Extracts leading link reference definitions into a normalized first-wins table (`Unicode` case-folded, whitespace-collapsed) and strips only trailing spaces (`U+0020`) and tabs (`U+0009`) from paragraph and post-definition tails per CommonMark `0.31.2` when paragraphs finalize, then transforms `alerts`, `definitionLists`, `detailsBlocks`, `figureBlocks`, and `alignedBlocks` during Phase 1 finalization so Phase 2 resolves their inlines uniformly.
 
 ### Phase 2: Delimiter Stack & Cross-Reference Resolution

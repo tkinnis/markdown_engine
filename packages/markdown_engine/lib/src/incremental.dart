@@ -12,6 +12,7 @@ import 'inline_parser.dart';
 import 'link_definitions.dart';
 import 'options.dart';
 import 'reconcile.dart';
+import 'unicode.dart';
 
 /// Maximum normalized UTF-16 distance between enclosing resumable boundaries
 /// for which [IncrementalMarkdownParser.plan] recommends a synchronous
@@ -953,7 +954,7 @@ bool _isPrecededByBlankLine(_EditWindow win, int newOffset) {
     if (cu == 0x0A) {
       return true;
     }
-    if (cu != 0x20 && cu != 0x09) {
+    if (!isSpaceOrTab(cu)) {
       return false;
     }
   }

@@ -598,8 +598,6 @@ void main() {
       // - `unicode.dart` `trimTrailingSpacesAndTabsEnd`:
       //   stripping `0x0B` (`\v`) or `0x0C` (`\f`) fails `'\v\n|-\n'`, `'\f\n|-\n'`,
       //   and `'Hello\v\n| a | b |\n| --- | --- |\n'`.
-      const String emptyOneColTable =
-          '<table>\n<thead>\n<tr>\n<th></th>\n</tr>\n</thead>\n</table>\n';
       const String twoColTable =
           '<table>\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n</thead>\n</table>\n';
 
@@ -611,13 +609,15 @@ void main() {
 
         for (final String ws in _nonBlankTrimRightWs) {
           final String hex = _wsHex(ws);
+          final String wsOneColTable =
+              '<table>\n<thead>\n<tr>\n<th>$ws</th>\n</tr>\n</thead>\n</table>\n';
 
           final String splitOneCol = 'x\na\n$ws\n|-\n';
           if (opts.gfmTables) {
             _expectFullAndStreamOutput(
               splitOneCol,
               opts,
-              '<p>x\na</p>\n$emptyOneColTable',
+              '<p>x\na</p>\n$wsOneColTable',
               'x/a/ws/|- ($preset, $hex)',
               expectedBlockTypes: <Type>[ParagraphNode, TableNode],
               expectedSpans: const <SourceSpan>[
@@ -658,7 +658,7 @@ void main() {
             _expectFullAndStreamOutput(
               standaloneOneCol,
               opts,
-              emptyOneColTable,
+              wsOneColTable,
               'ws/|- ($preset, $hex)',
               expectedBlockTypes: <Type>[TableNode],
               expectedSpans: const <SourceSpan>[
@@ -693,7 +693,7 @@ void main() {
             quotedSplit,
             opts,
             opts.gfmTables
-                ? '<blockquote>\n<p>x\na</p>\n$emptyOneColTable</blockquote>\n'
+                ? '<blockquote>\n<p>x\na</p>\n$wsOneColTable</blockquote>\n'
                 : '<blockquote>\n<p>x\na\n$ws\n|-</p>\n</blockquote>\n',
             'quote x/a/ws/|- ($preset, $hex)',
             expectedBlockTypes: <Type>[BlockQuoteNode],
@@ -704,7 +704,7 @@ void main() {
             quotedStandalone,
             opts,
             opts.gfmTables
-                ? '<blockquote>\n$emptyOneColTable</blockquote>\n'
+                ? '<blockquote>\n$wsOneColTable</blockquote>\n'
                 : '<blockquote>\n<p>$ws\n|-</p>\n</blockquote>\n',
             'quote ws/|- ($preset, $hex)',
             expectedBlockTypes: <Type>[BlockQuoteNode],
@@ -715,7 +715,7 @@ void main() {
             bulletSplit,
             opts,
             opts.gfmTables
-                ? '<ul>\n<li>x\na\n$emptyOneColTable</li>\n</ul>\n'
+                ? '<ul>\n<li>x\na\n$wsOneColTable</li>\n</ul>\n'
                 : '<ul>\n<li>x\na\n$ws\n|-</li>\n</ul>\n',
             'bullet x/a/ws/|- ($preset, $hex)',
             expectedBlockTypes: <Type>[ListNode],
@@ -726,7 +726,7 @@ void main() {
             bulletStandalone,
             opts,
             opts.gfmTables
-                ? '<ul>\n<li>\n$emptyOneColTable</li>\n</ul>\n'
+                ? '<ul>\n<li>\n$wsOneColTable</li>\n</ul>\n'
                 : '<ul>\n<li>$ws\n|-</li>\n</ul>\n',
             'bullet ws/|- ($preset, $hex)',
             expectedBlockTypes: <Type>[ListNode],
@@ -737,7 +737,7 @@ void main() {
             orderedSplit,
             opts,
             opts.gfmTables
-                ? '<ol>\n<li>x\na\n$emptyOneColTable</li>\n</ol>\n'
+                ? '<ol>\n<li>x\na\n$wsOneColTable</li>\n</ol>\n'
                 : '<ol>\n<li>x\na\n$ws\n|-</li>\n</ol>\n',
             'ordered x/a/ws/|- ($preset, $hex)',
             expectedBlockTypes: <Type>[ListNode],
@@ -748,7 +748,7 @@ void main() {
             orderedStandalone,
             opts,
             opts.gfmTables
-                ? '<ol>\n<li>\n$emptyOneColTable</li>\n</ol>\n'
+                ? '<ol>\n<li>\n$wsOneColTable</li>\n</ol>\n'
                 : '<ol>\n<li>$ws\n|-</li>\n</ol>\n',
             'ordered ws/|- ($preset, $hex)',
             expectedBlockTypes: <Type>[ListNode],
@@ -841,9 +841,6 @@ void main() {
       // - `unicode.dart` `trimTrailingSpacesAndTabsEnd`:
       //   stripping `0x0B` (`\v`) or `0x0C` (`\f`) fails `'\v\n'`, `'\f\n'`,
       //   `'Hello\v\n'`, `'Hello\f\n'`, and `'\v\n===\n'`.
-      const String twoColTable =
-          '<table>\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n</thead>\n</table>\n';
-
       for (final MarkdownOptions opts in _pinnedPresets) {
         final String preset = _presetLabel(opts);
         final String delimOut = opts.smartPunctuation
@@ -1133,13 +1130,9 @@ void main() {
           _expectFullAndStreamOutput(
             '| a | b |$asciiTabWs\n| --- | --- |\n',
             opts,
-            opts.gfmTables
-                ? twoColTable
-                : '<p>| a | b |$asciiTabWs\n$delimOut</p>\n',
-            'closing-pipe vt/ff keeps table ($preset, $hex)',
-            expectedBlockTypes: <Type>[
-              opts.gfmTables ? TableNode : ParagraphNode,
-            ],
+            '<p>| a | b |$asciiTabWs\n$delimOut</p>\n',
+            'closing-pipe vt/ff ($preset, $hex)',
+            expectedBlockTypes: <Type>[ParagraphNode],
           );
 
           _expectFullAndStreamOutput(

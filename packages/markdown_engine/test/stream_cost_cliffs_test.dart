@@ -2338,8 +2338,8 @@ void main() {
 
   test('cliff1-table-whitespace-line-before-delimiter-context-hazard', () {
     const List<String> nonBlankWs = <String>['\u00A0', '\u2003', '\v', '\f'];
-    const String emptyOneColTable =
-        '<table>\n<thead>\n<tr>\n<th></th>\n</tr>\n</thead>\n</table>\n';
+    const String nbspOneColTable =
+        '<table>\n<thead>\n<tr>\n<th>\u00A0</th>\n</tr>\n</thead>\n</table>\n';
     for (final MarkdownOptions opts in <MarkdownOptions>[
       const MarkdownOptions(),
       const MarkdownOptions.gfm(),
@@ -2375,7 +2375,7 @@ void main() {
         if (opts.gfmTables) {
           expect(
             eng.renderToHtml('x\na\n$ws\n|-\n'),
-            '<p>x\na</p>\n$emptyOneColTable',
+            '<p>x\na</p>\n<table>\n<thead>\n<tr>\n<th>$ws</th>\n</tr>\n</thead>\n</table>\n',
           );
         }
 
@@ -2433,7 +2433,7 @@ void main() {
           expectedBlockTypes: expectedTwo,
         );
         if (opts.gfmTables) {
-          expect(eng.renderToHtml(shortSrc), '$paraHtml$emptyOneColTable');
+          expect(eng.renderToHtml(shortSrc), '$paraHtml$nbspOneColTable');
         }
       }
     }

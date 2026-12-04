@@ -163,14 +163,54 @@ String caseFold(String input) {
   return out.toString();
 }
 
+/// Returns whether [codeUnit] is a space (`U+0020`) or tab (`U+0009`).
+@pragma('vm:prefer-inline')
+bool isSpaceOrTab(int codeUnit) => codeUnit == 0x20 || codeUnit == 0x09;
+
+/// Returns the start index of `[start, end)` in [text] after stripping leading
+/// spaces (`U+0020`) and tabs (`U+0009`).
+@pragma('vm:prefer-inline')
+int trimLeadingSpacesAndTabsStart(String text, int start, int end) {
+  int i = start;
+  while (i < end) {
+    if (!isSpaceOrTab(text.codeUnitAt(i))) {
+      break;
+    }
+    i++;
+  }
+  return i;
+}
+
+/// Returns whether `[start, end)` in [text] (`0 <= start <= end <= text.length`)
+/// contains only spaces (`U+0020`) and tabs (`U+0009`) (a CommonMark `0.31.2`
+/// blank line).
+@pragma('vm:prefer-inline')
+bool isBlankSpacesAndTabsSlice(String text, int start, int end) {
+  if (start >= end) {
+    return true;
+  }
+  final int first = text.codeUnitAt(start);
+  if (first > 0x20) {
+    return false;
+  }
+  if (!isSpaceOrTab(first)) {
+    return false;
+  }
+  return trimLeadingSpacesAndTabsStart(text, start + 1, end) >= end;
+}
+
+/// Returns whether [text] contains only spaces (`U+0020`) and tabs (`U+0009`).
+@pragma('vm:prefer-inline')
+bool isBlankSpacesAndTabs(String text) =>
+    isBlankSpacesAndTabsSlice(text, 0, text.length);
+
 /// Returns the end index of `[start, end)` in [text] after stripping trailing
 /// spaces (`U+0020`) and tabs (`U+0009`).
 @pragma('vm:prefer-inline')
 int trimTrailingSpacesAndTabsEnd(String text, int start, int end) {
   int i = end;
   while (i > start) {
-    final int cu = text.codeUnitAt(i - 1);
-    if (cu != 0x20 && cu != 0x09) {
+    if (!isSpaceOrTab(text.codeUnitAt(i - 1))) {
       break;
     }
     i--;
@@ -202,6 +242,35 @@ String trimTrailingSpacesAndTabs(String text) {
     return text;
   }
   return trimmedEnd == 0 ? '' : text.substring(0, trimmedEnd);
+}
+
+/// Returns the `[start, end)` slice of [text] (`0 <= start <= end <= text.length`)
+/// after stripping leading and trailing spaces (`U+0020`) and tabs (`U+0009`).
+@pragma('vm:prefer-inline')
+String trimSpacesAndTabsSlice(String text, int start, int end) {
+  final int cs = trimLeadingSpacesAndTabsStart(text, start, end);
+  if (cs >= end) {
+    return '';
+  }
+  final int ce = trimTrailingSpacesAndTabsEnd(text, cs, end);
+  return text.substring(cs, ce);
+}
+
+/// Returns [text] with leading and trailing spaces (`U+0020`) and tabs
+/// (`U+0009`) removed, returning [text] unchanged when neither boundary is a
+/// space or tab.
+@pragma('vm:prefer-inline')
+String trimSpacesAndTabs(String text) {
+  final int len = text.length;
+  final int cs = trimLeadingSpacesAndTabsStart(text, 0, len);
+  if (cs >= len) {
+    return '';
+  }
+  final int ce = trimTrailingSpacesAndTabsEnd(text, cs, len);
+  if (cs == 0 && ce == len) {
+    return text;
+  }
+  return text.substring(cs, ce);
 }
 
 const List<int> _punctuationRangeStarts = <int>[
