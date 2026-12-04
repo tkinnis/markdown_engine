@@ -6692,9 +6692,45 @@ List<MarkdownBlockNode> _rebindMatchedBlockList(
       : _toUniformFrozenList(out, emptyFrozenBlockList);
 }
 
-/// Package-internal helper transferring [prev]'s `blockId` and
-/// `contentIdentity` (recursively across nested blocks and list items) onto
-/// [next]'s exact [SourceSpan]s without touching `_contentHashCache`.
+bool _allChildIdentitiesPreserved(
+  List<MarkdownBlockNode> prevList,
+  List<MarkdownBlockNode> reboundList,
+) {
+  if (identical(prevList, reboundList)) {
+    return true;
+  }
+  for (int i = 0; i < prevList.length; i++) {
+    if (!identical(
+      reboundList[i].contentIdentity,
+      prevList[i].contentIdentity,
+    )) {
+      return false;
+    }
+  }
+  return true;
+}
+
+Object _reboundContainerIdentity(
+  MarkdownBlockNode prev,
+  MarkdownBlockNode next,
+  bool childrenPreservedIdentity,
+) => childrenPreservedIdentity ? prev.contentIdentity : next.contentIdentity;
+
+Object _reboundListContainerIdentity(
+  MarkdownBlockNode prev,
+  MarkdownBlockNode next,
+  List<MarkdownBlockNode> prevChildren,
+  List<MarkdownBlockNode> reboundChildren,
+) => _reboundContainerIdentity(
+  prev,
+  next,
+  _allChildIdentitiesPreserved(prevChildren, reboundChildren),
+);
+
+/// Package-internal helper transferring [prev]'s `blockId` and, when every
+/// child preserves its `contentIdentity` (and any HTML resolution config
+/// matches), `contentIdentity` recursively onto [next]'s exact [SourceSpan]s
+/// without touching `_contentHashCache`.
 MarkdownBlockNode rebindMatchedBlock(
   MarkdownBlockNode prev,
   MarkdownBlockNode next,
@@ -6804,7 +6840,12 @@ MarkdownBlockNode rebindMatchedBlock(
         blockId: prev.blockId,
         children: rebound,
         span: next.span,
-        contentIdentity: prev.contentIdentity,
+        contentIdentity: _reboundListContainerIdentity(
+          prev,
+          next,
+          prevChildren,
+          rebound,
+        ),
       );
     case AlertNode():
       next as AlertNode;
@@ -6822,7 +6863,12 @@ MarkdownBlockNode rebindMatchedBlock(
         title: next.title,
         children: rebound,
         span: next.span,
-        contentIdentity: prev.contentIdentity,
+        contentIdentity: _reboundListContainerIdentity(
+          prev,
+          next,
+          prevChildren,
+          rebound,
+        ),
       );
     case ListNode():
       next as ListNode;
@@ -6853,7 +6899,12 @@ MarkdownBlockNode rebindMatchedBlock(
         delimiter: next.delimiter,
         items: finalItems,
         span: next.span,
-        contentIdentity: prev.contentIdentity,
+        contentIdentity: _reboundListContainerIdentity(
+          prev,
+          next,
+          prevItems,
+          finalItems,
+        ),
       );
     case ListItemNode():
       next as ListItemNode;
@@ -6870,7 +6921,12 @@ MarkdownBlockNode rebindMatchedBlock(
         taskState: next.taskState,
         children: rebound,
         span: next.span,
-        contentIdentity: prev.contentIdentity,
+        contentIdentity: _reboundListContainerIdentity(
+          prev,
+          next,
+          prevChildren,
+          rebound,
+        ),
       );
     case TableNode():
       next as TableNode;
@@ -6968,7 +7024,12 @@ MarkdownBlockNode rebindMatchedBlock(
         initiallyOpen: next.initiallyOpen,
         children: rebound,
         span: next.span,
-        contentIdentity: prev.contentIdentity,
+        contentIdentity: _reboundListContainerIdentity(
+          prev,
+          next,
+          prevChildren,
+          rebound,
+        ),
       );
     case AlignedBlockNode():
       next as AlignedBlockNode;
@@ -6985,7 +7046,12 @@ MarkdownBlockNode rebindMatchedBlock(
         alignment: next.alignment,
         children: rebound,
         span: next.span,
-        contentIdentity: prev.contentIdentity,
+        contentIdentity: _reboundListContainerIdentity(
+          prev,
+          next,
+          prevChildren,
+          rebound,
+        ),
       );
     case FigureBlockNode():
       next as FigureBlockNode;
@@ -7009,7 +7075,12 @@ MarkdownBlockNode rebindMatchedBlock(
           emptyFrozenInlineList,
         ),
         span: next.span,
-        contentIdentity: prev.contentIdentity,
+        contentIdentity: _reboundListContainerIdentity(
+          prev,
+          next,
+          prevChildren,
+          rebound,
+        ),
       );
     case MathBlockNode():
       next as MathBlockNode;
@@ -7027,6 +7098,7 @@ MarkdownBlockNode rebindMatchedBlock(
       final List<DefinitionGroup> prevGroups = prev.groups;
       final List<DefinitionGroup> nextGroups = next.groups;
       List<DefinitionGroup>? reboundGroups;
+      bool childrenPreservedIdentity = true;
       for (int gi = 0; gi < prevGroups.length; gi++) {
         final DefinitionGroup pg = prevGroups[gi];
         final DefinitionGroup ng = nextGroups[gi];
@@ -7041,6 +7113,10 @@ MarkdownBlockNode rebindMatchedBlock(
           if (!identical(reboundDef, pDefs[di])) {
             reboundDefs ??= List<List<MarkdownBlockNode>>.of(pDefs);
             reboundDefs[di] = reboundDef;
+            if (childrenPreservedIdentity &&
+                !_allChildIdentitiesPreserved(pDefs[di], reboundDef)) {
+              childrenPreservedIdentity = false;
+            }
           }
         }
         final List<MarkdownInlineNode> nTerm = ng.term;
@@ -7070,7 +7146,11 @@ MarkdownBlockNode rebindMatchedBlock(
         blockId: prev.blockId,
         groups: finalGroups,
         span: next.span,
-        contentIdentity: prev.contentIdentity,
+        contentIdentity: _reboundContainerIdentity(
+          prev,
+          next,
+          childrenPreservedIdentity,
+        ),
       );
     case FootnoteDefinitionNode():
       next as FootnoteDefinitionNode;
@@ -7089,7 +7169,12 @@ MarkdownBlockNode rebindMatchedBlock(
         referenceCount: next.referenceCount,
         children: rebound,
         span: next.span,
-        contentIdentity: prev.contentIdentity,
+        contentIdentity: _reboundListContainerIdentity(
+          prev,
+          next,
+          prevChildren,
+          rebound,
+        ),
       );
     case FootnoteSectionNode():
       next as FootnoteSectionNode;
@@ -7116,7 +7201,12 @@ MarkdownBlockNode rebindMatchedBlock(
         blockId: prev.blockId,
         definitions: finalDefs,
         span: next.span,
-        contentIdentity: prev.contentIdentity,
+        contentIdentity: _reboundListContainerIdentity(
+          prev,
+          next,
+          prevDefs,
+          finalDefs,
+        ),
       );
   }
 }

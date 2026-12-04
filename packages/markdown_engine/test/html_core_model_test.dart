@@ -45,6 +45,9 @@ void main() {
       // (c) Breaking contentIdentity carry-over in HtmlBlockNode.shiftSpan.
       // (d) Keeping stale prev.contentIdentity or passing contentIdentity: null
       //     on !sameConfig in rebindMatchedBlock.
+      // (e) Keeping contentIdentity: prev.contentIdentity on container branches
+      //     in rebindMatchedBlock when a nested HtmlBlockNode changes
+      //     contentIdentity under !sameConfig.
       const String src =
           'Intro\n\n<table><tr><td>Cell</td></tr></table>\n\n<!-- comment -->\n';
 
@@ -190,6 +193,439 @@ void main() {
               as HtmlBlockNode;
       expect(reallocated.blockId, 'inc9-0');
       expect(reallocated.resolvedBlocks.single.blockId, 'inc9-0-h0');
+
+      // Nested containers keep prev.contentIdentity when unchanged or
+      // span-shifted under matching options, and switch to next.contentIdentity
+      // when a nested HtmlBlockNode changes resolution config through
+      // reconcileBlockIds or parseIncremental(..., options: ...).
+      const String quoteSrc = '> <table><tr><td>Cell</td></tr></table>\n';
+      final MarkdownDocument prevQuoteDoc = engine.parse(quoteSrc);
+      final BlockQuoteNode prevQuote =
+          prevQuoteDoc.blocks.single as BlockQuoteNode;
+      final HtmlBlockNode prevQuoteHtml =
+          prevQuote.children.single as HtmlBlockNode;
+      debugResetHtmlFragmentParseCount();
+      final List<MarkdownBlockNode> prevQuoteResolved =
+          prevQuoteHtml.resolvedBlocks;
+      expect(prevQuoteResolved.single, isA<TableNode>());
+      expect(debugHtmlFragmentParseCount, 1);
+
+      final MarkdownDocument quoteSameRec = reconcileBlockIds(
+        prevQuoteDoc,
+        engine.parse(quoteSrc),
+      );
+      final BlockQuoteNode sameQuote =
+          quoteSameRec.blocks.single as BlockQuoteNode;
+      expect(identical(sameQuote, prevQuote), isTrue);
+      expect(
+        identical(sameQuote.contentIdentity, prevQuote.contentIdentity),
+        isTrue,
+      );
+      final MarkdownDocument quoteShiftedRec = reconcileBlockIds(
+        prevQuoteDoc,
+        engine.parse('Lead\n\n$quoteSrc'),
+      );
+      final BlockQuoteNode shiftedQuote =
+          quoteShiftedRec.blocks[1] as BlockQuoteNode;
+      final HtmlBlockNode shiftedQuoteHtml =
+          shiftedQuote.children.single as HtmlBlockNode;
+      expect(identical(shiftedQuote, prevQuote), isFalse);
+      expect(shiftedQuote.blockId, prevQuote.blockId);
+      expect(
+        identical(shiftedQuote.contentIdentity, prevQuote.contentIdentity),
+        isTrue,
+      );
+      expect(
+        identical(
+          shiftedQuoteHtml.contentIdentity,
+          prevQuoteHtml.contentIdentity,
+        ),
+        isTrue,
+      );
+      expect(
+        identical(shiftedQuoteHtml.resolvedBlocks, prevQuoteResolved),
+        isTrue,
+      );
+      expect(debugHtmlFragmentParseCount, 1);
+
+      final MarkdownDocument nextQuoteCapped = engine.parse(
+        quoteSrc,
+        options: zeroRowsOpts,
+      );
+      final BlockQuoteNode rawNextQuoteCapped =
+          nextQuoteCapped.blocks.single as BlockQuoteNode;
+      final MarkdownDocument recQuoteCapped = reconcileBlockIds(
+        prevQuoteDoc,
+        nextQuoteCapped,
+      );
+      final BlockQuoteNode matchedQuoteCapped =
+          recQuoteCapped.blocks.single as BlockQuoteNode;
+      final HtmlBlockNode matchedQuoteHtml =
+          matchedQuoteCapped.children.single as HtmlBlockNode;
+      expect(matchedQuoteCapped.blockId, prevQuote.blockId);
+      expect(
+        identical(
+          matchedQuoteCapped.contentIdentity,
+          prevQuote.contentIdentity,
+        ),
+        isFalse,
+      );
+      expect(
+        identical(
+          matchedQuoteCapped.contentIdentity,
+          rawNextQuoteCapped.contentIdentity,
+        ),
+        isTrue,
+      );
+      expect(
+        identical(
+          matchedQuoteHtml.contentIdentity,
+          prevQuoteHtml.contentIdentity,
+        ),
+        isFalse,
+      );
+      expect(matchedQuoteHtml.resolvedBlocks, isEmpty);
+      expect(
+        identical(matchedQuoteHtml.resolvedBlocks, emptyFrozenBlockList),
+        isTrue,
+      );
+
+      final IncrementalParseResult incQuoteCapped = incremental
+          .parseIncremental(
+            quoteSrc,
+            previousDocument: prevQuoteDoc,
+            options: zeroRowsOpts,
+          );
+      expect(fellBackToFullParse(incQuoteCapped), isTrue);
+      final BlockQuoteNode incQuote =
+          incQuoteCapped.document.blocks.single as BlockQuoteNode;
+      final HtmlBlockNode incQuoteHtml =
+          incQuote.children.single as HtmlBlockNode;
+      expect(incQuote.blockId, prevQuote.blockId);
+      expect(
+        identical(incQuote.contentIdentity, prevQuote.contentIdentity),
+        isFalse,
+      );
+      expect(
+        identical(incQuoteHtml.contentIdentity, prevQuoteHtml.contentIdentity),
+        isFalse,
+      );
+      expect(incQuoteHtml.resolvedBlocks, isEmpty);
+      expect(
+        identical(incQuoteHtml.resolvedBlocks, emptyFrozenBlockList),
+        isTrue,
+      );
+
+      // ListNode / ListItemNode wrapping an HTML table.
+      const String listSrc = '- <table><tr><td>Cell</td></tr></table>\n';
+      final MarkdownDocument prevListDoc = engine.parse(listSrc);
+      final ListNode prevList = prevListDoc.blocks.single as ListNode;
+      final ListItemNode prevItem = prevList.items.single;
+      final HtmlBlockNode prevItemHtml =
+          prevItem.children.single as HtmlBlockNode;
+      debugResetHtmlFragmentParseCount();
+      final List<MarkdownBlockNode> prevItemResolved =
+          prevItemHtml.resolvedBlocks;
+      expect(prevItemResolved.single, isA<TableNode>());
+      expect(debugHtmlFragmentParseCount, 1);
+
+      final MarkdownDocument listSameRec = reconcileBlockIds(
+        prevListDoc,
+        engine.parse(listSrc),
+      );
+      expect(identical(listSameRec.blocks.single, prevList), isTrue);
+      final MarkdownDocument listShiftedRec = reconcileBlockIds(
+        prevListDoc,
+        engine.parse('Lead\n\n$listSrc'),
+      );
+      final ListNode shiftedList = listShiftedRec.blocks[1] as ListNode;
+      final ListItemNode shiftedItem = shiftedList.items.single;
+      final HtmlBlockNode shiftedItemHtml =
+          shiftedItem.children.single as HtmlBlockNode;
+      expect(
+        identical(shiftedList.contentIdentity, prevList.contentIdentity),
+        isTrue,
+      );
+      expect(
+        identical(shiftedItem.contentIdentity, prevItem.contentIdentity),
+        isTrue,
+      );
+      expect(
+        identical(shiftedItemHtml.resolvedBlocks, prevItemResolved),
+        isTrue,
+      );
+      expect(debugHtmlFragmentParseCount, 1);
+
+      final MarkdownDocument nextListCapped = engine.parse(
+        listSrc,
+        options: zeroRowsOpts,
+      );
+      final ListNode rawNextListCapped =
+          nextListCapped.blocks.single as ListNode;
+      final ListItemNode rawNextItemCapped = rawNextListCapped.items.single;
+      final MarkdownDocument recListCapped = reconcileBlockIds(
+        prevListDoc,
+        nextListCapped,
+      );
+      final ListNode matchedListCapped =
+          recListCapped.blocks.single as ListNode;
+      final ListItemNode matchedItemCapped = matchedListCapped.items.single;
+      final HtmlBlockNode matchedItemHtml =
+          matchedItemCapped.children.single as HtmlBlockNode;
+      expect(matchedListCapped.blockId, prevList.blockId);
+      expect(matchedItemCapped.blockId, prevItem.blockId);
+      expect(
+        identical(matchedListCapped.contentIdentity, prevList.contentIdentity),
+        isFalse,
+      );
+      expect(
+        identical(
+          matchedListCapped.contentIdentity,
+          rawNextListCapped.contentIdentity,
+        ),
+        isTrue,
+      );
+      expect(
+        identical(matchedItemCapped.contentIdentity, prevItem.contentIdentity),
+        isFalse,
+      );
+      expect(
+        identical(
+          matchedItemCapped.contentIdentity,
+          rawNextItemCapped.contentIdentity,
+        ),
+        isTrue,
+      );
+      expect(matchedItemHtml.resolvedBlocks, isEmpty);
+      expect(
+        identical(matchedItemHtml.resolvedBlocks, emptyFrozenBlockList),
+        isTrue,
+      );
+
+      final IncrementalParseResult incListCapped = incremental.parseIncremental(
+        listSrc,
+        previousDocument: prevListDoc,
+        options: zeroRowsOpts,
+      );
+      expect(fellBackToFullParse(incListCapped), isTrue);
+      final ListNode incList = incListCapped.document.blocks.single as ListNode;
+      final ListItemNode incItem = incList.items.single;
+      final HtmlBlockNode incItemHtml =
+          incItem.children.single as HtmlBlockNode;
+      expect(incList.blockId, prevList.blockId);
+      expect(incItem.blockId, prevItem.blockId);
+      expect(
+        identical(incList.contentIdentity, prevList.contentIdentity),
+        isFalse,
+      );
+      expect(
+        identical(incItem.contentIdentity, prevItem.contentIdentity),
+        isFalse,
+      );
+      expect(incItemHtml.resolvedBlocks, isEmpty);
+      expect(
+        identical(incItemHtml.resolvedBlocks, emptyFrozenBlockList),
+        isTrue,
+      );
+
+      // FootnoteSectionNode / FootnoteDefinitionNode wrapping an HTML table.
+      const String fnSrc =
+          'Ref[^1]\n\n[^1]: <table><tr><td>Cell</td></tr></table>\n';
+      final MarkdownDocument prevFnDoc = engine.parse(fnSrc);
+      final FootnoteSectionNode prevFnSection =
+          prevFnDoc.blocks[1] as FootnoteSectionNode;
+      final FootnoteDefinitionNode prevFnDef = prevFnSection.definitions.single;
+      final HtmlBlockNode prevFnHtml =
+          prevFnDef.children.single as HtmlBlockNode;
+      debugResetHtmlFragmentParseCount();
+      final List<MarkdownBlockNode> prevFnResolved = prevFnHtml.resolvedBlocks;
+      expect(prevFnResolved.single, isA<TableNode>());
+      expect(debugHtmlFragmentParseCount, 1);
+
+      final MarkdownDocument fnSameRec = reconcileBlockIds(
+        prevFnDoc,
+        engine.parse(fnSrc),
+      );
+      expect(identical(fnSameRec.blocks[1], prevFnSection), isTrue);
+      final MarkdownDocument fnShiftedRec = reconcileBlockIds(
+        prevFnDoc,
+        engine.parse('Lead\n\n$fnSrc'),
+      );
+      final FootnoteSectionNode shiftedFnSection =
+          fnShiftedRec.blocks[2] as FootnoteSectionNode;
+      final FootnoteDefinitionNode shiftedFnDef =
+          shiftedFnSection.definitions.single;
+      final HtmlBlockNode shiftedFnHtml =
+          shiftedFnDef.children.single as HtmlBlockNode;
+      expect(
+        identical(
+          shiftedFnSection.contentIdentity,
+          prevFnSection.contentIdentity,
+        ),
+        isTrue,
+      );
+      expect(
+        identical(shiftedFnDef.contentIdentity, prevFnDef.contentIdentity),
+        isTrue,
+      );
+      expect(identical(shiftedFnHtml.resolvedBlocks, prevFnResolved), isTrue);
+      expect(debugHtmlFragmentParseCount, 1);
+
+      final MarkdownDocument nextFnCapped = engine.parse(
+        fnSrc,
+        options: zeroRowsOpts,
+      );
+      final FootnoteSectionNode rawNextFnSection =
+          nextFnCapped.blocks[1] as FootnoteSectionNode;
+      final FootnoteDefinitionNode rawNextFnDef =
+          rawNextFnSection.definitions.single;
+      final MarkdownDocument recFnCapped = reconcileBlockIds(
+        prevFnDoc,
+        nextFnCapped,
+      );
+      final FootnoteSectionNode matchedFnSection =
+          recFnCapped.blocks[1] as FootnoteSectionNode;
+      final FootnoteDefinitionNode matchedFnDef =
+          matchedFnSection.definitions.single;
+      final HtmlBlockNode matchedFnHtml =
+          matchedFnDef.children.single as HtmlBlockNode;
+      expect(matchedFnSection.blockId, prevFnSection.blockId);
+      expect(matchedFnDef.blockId, prevFnDef.blockId);
+      expect(
+        identical(
+          matchedFnSection.contentIdentity,
+          prevFnSection.contentIdentity,
+        ),
+        isFalse,
+      );
+      expect(
+        identical(
+          matchedFnSection.contentIdentity,
+          rawNextFnSection.contentIdentity,
+        ),
+        isTrue,
+      );
+      expect(
+        identical(matchedFnDef.contentIdentity, prevFnDef.contentIdentity),
+        isFalse,
+      );
+      expect(
+        identical(matchedFnDef.contentIdentity, rawNextFnDef.contentIdentity),
+        isTrue,
+      );
+      expect(identical(recFnCapped.footnotes.single, matchedFnDef), isTrue);
+      expect(matchedFnHtml.resolvedBlocks, isEmpty);
+      expect(
+        identical(matchedFnHtml.resolvedBlocks, emptyFrozenBlockList),
+        isTrue,
+      );
+
+      final IncrementalParseResult incFnCapped = incremental.parseIncremental(
+        fnSrc,
+        previousDocument: prevFnDoc,
+        options: zeroRowsOpts,
+      );
+      expect(fellBackToFullParse(incFnCapped), isTrue);
+      final FootnoteSectionNode incFnSection =
+          incFnCapped.document.blocks[1] as FootnoteSectionNode;
+      final FootnoteDefinitionNode incFnDef = incFnSection.definitions.single;
+      final HtmlBlockNode incFnHtml = incFnDef.children.single as HtmlBlockNode;
+      expect(incFnSection.blockId, prevFnSection.blockId);
+      expect(incFnDef.blockId, prevFnDef.blockId);
+      expect(
+        identical(incFnSection.contentIdentity, prevFnSection.contentIdentity),
+        isFalse,
+      );
+      expect(
+        identical(incFnDef.contentIdentity, prevFnDef.contentIdentity),
+        isFalse,
+      );
+      expect(
+        identical(incFnCapped.document.footnotes.single, incFnDef),
+        isTrue,
+      );
+      expect(incFnHtml.resolvedBlocks, isEmpty);
+      expect(identical(incFnHtml.resolvedBlocks, emptyFrozenBlockList), isTrue);
+
+      // DefinitionListNode wrapping an HTML table.
+      const String dlSrc =
+          'Term\n: Def\n\n    <table><tr><td>Cell</td></tr></table>\n';
+      final MarkdownDocument prevDlDoc = engine.parse(dlSrc);
+      final DefinitionListNode prevDl =
+          prevDlDoc.blocks.single as DefinitionListNode;
+      final HtmlBlockNode prevDlHtml =
+          prevDl.groups.single.definitions.single[1] as HtmlBlockNode;
+      debugResetHtmlFragmentParseCount();
+      final List<MarkdownBlockNode> prevDlResolved = prevDlHtml.resolvedBlocks;
+      expect(prevDlResolved.single, isA<TableNode>());
+      expect(debugHtmlFragmentParseCount, 1);
+
+      final MarkdownDocument dlSameRec = reconcileBlockIds(
+        prevDlDoc,
+        engine.parse(dlSrc),
+      );
+      expect(identical(dlSameRec.blocks.single, prevDl), isTrue);
+      final MarkdownDocument dlShiftedRec = reconcileBlockIds(
+        prevDlDoc,
+        engine.parse('Lead\n\n$dlSrc'),
+      );
+      final DefinitionListNode shiftedDl =
+          dlShiftedRec.blocks[1] as DefinitionListNode;
+      final HtmlBlockNode shiftedDlHtml =
+          shiftedDl.groups.single.definitions.single[1] as HtmlBlockNode;
+      expect(
+        identical(shiftedDl.contentIdentity, prevDl.contentIdentity),
+        isTrue,
+      );
+      expect(identical(shiftedDlHtml.resolvedBlocks, prevDlResolved), isTrue);
+      expect(debugHtmlFragmentParseCount, 1);
+
+      final MarkdownDocument nextDlCapped = engine.parse(
+        dlSrc,
+        options: zeroRowsOpts,
+      );
+      final DefinitionListNode rawNextDlCapped =
+          nextDlCapped.blocks.single as DefinitionListNode;
+      final MarkdownDocument recDlCapped = reconcileBlockIds(
+        prevDlDoc,
+        nextDlCapped,
+      );
+      final DefinitionListNode matchedDlCapped =
+          recDlCapped.blocks.single as DefinitionListNode;
+      final HtmlBlockNode matchedDlHtml =
+          matchedDlCapped.groups.single.definitions.single[1] as HtmlBlockNode;
+      expect(matchedDlCapped.blockId, prevDl.blockId);
+      expect(
+        identical(matchedDlCapped.contentIdentity, prevDl.contentIdentity),
+        isFalse,
+      );
+      expect(
+        identical(
+          matchedDlCapped.contentIdentity,
+          rawNextDlCapped.contentIdentity,
+        ),
+        isTrue,
+      );
+      expect(matchedDlHtml.resolvedBlocks, isEmpty);
+      expect(
+        identical(matchedDlHtml.resolvedBlocks, emptyFrozenBlockList),
+        isTrue,
+      );
+
+      final IncrementalParseResult incDlCapped = incremental.parseIncremental(
+        dlSrc,
+        previousDocument: prevDlDoc,
+        options: zeroRowsOpts,
+      );
+      expect(fellBackToFullParse(incDlCapped), isTrue);
+      final DefinitionListNode incDl =
+          incDlCapped.document.blocks.single as DefinitionListNode;
+      final HtmlBlockNode incDlHtml =
+          incDl.groups.single.definitions.single[1] as HtmlBlockNode;
+      expect(incDl.blockId, prevDl.blockId);
+      expect(identical(incDl.contentIdentity, prevDl.contentIdentity), isFalse);
+      expect(incDlHtml.resolvedBlocks, isEmpty);
+      expect(identical(incDlHtml.resolvedBlocks, emptyFrozenBlockList), isTrue);
     });
 
     test('unifies entity decoding onto HTML5 table, preserves blocked HTML links '
