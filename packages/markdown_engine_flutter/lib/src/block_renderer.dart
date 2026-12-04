@@ -173,8 +173,10 @@ final class MarkdownBlockRenderContext {
       delegates: delegates,
       urlPolicy: urlPolicy,
       headingSlugStyle: headingSlugStyle,
+      resolveHtml: resolveHtml,
       renderOptions: renderOptions,
       controller: controller,
+      blockRegistry: blockRegistry,
       textAlign: textAlign,
       listDepth: listDepth,
       remoteImagesApproved: remoteImagesApproved,
@@ -185,6 +187,7 @@ final class MarkdownBlockRenderContext {
       spanRoot: spanRoot,
       suppressNestedBlockScope: suppressNestedBlockScope,
       inlinePositionSpan: inlinePositionSpan,
+      softBreakAsHardBreak: softBreakAsHardBreak,
     );
   }
 

@@ -9,14 +9,16 @@ import 'package:flutter/rendering.dart'
         RenderProxyBox,
         ScrollCacheExtent,
         SelectAllSelectionEvent,
-        Selectable;
+        Selectable,
+        SelectionRegistrar;
 import 'package:flutter/services.dart' show MethodCall, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+import 'package:markdown_engine_flutter/src/block_renderer.dart'
+    show MarkdownBlockRenderContext;
 import 'package:markdown_engine_flutter/src/block_selection.dart';
 import 'package:markdown_engine_flutter/src/fast_text.dart'
-    show MarkdownParagraphLeaf;
+    show MarkdownParagraphLeaf, MarkdownRenderEnvironment;
 
 String? _copied;
 
@@ -323,7 +325,62 @@ final class _RenderSkipChildLayout extends RenderProxyBox {
   }
 }
 
+final class _NullRegistrar implements SelectionRegistrar {
+  @override
+  void add(Selectable selectable) {}
+
+  @override
+  void remove(Selectable selectable) {}
+}
+
+MarkdownRenderEnvironment _environment(SelectionRegistrar? registrar) =>
+    MarkdownRenderEnvironment(
+      textScaler: TextScaler.noScaling,
+      textDirection: TextDirection.ltr,
+      selectionRegistrar: registrar,
+      selectionColor: const Color(0x33000000),
+      locale: null,
+      hasOverlay: false,
+      defaultTextStyle: const TextStyle(),
+      boldText: false,
+    );
+
 void main() {
+  group('withSelectionRegistrar', () {
+    // Mutation that fails this test: build the derived context without one of
+    // `resolveHtml`, `blockRegistry` or `softBreakAsHardBreak`; a block under a
+    // selection container then renders HTML structure, registers its mounted
+    // block and breaks soft lines differently from a block without one.
+    test('keeps every field except the registrar', () {
+      final MarkdownController registry = MarkdownController();
+      addTearDown(registry.dispose);
+      final MarkdownBlockRenderContext base = MarkdownBlockRenderContext(
+        theme: const MarkdownThemeData.light(),
+        delegates: const MarkdownBuilderDelegates(),
+        urlPolicy: const MarkdownUrlPolicy(),
+        headingSlugStyle: MarkdownSlugStyle.github,
+        resolveHtml: true,
+        blockRegistry: registry,
+        listDepth: 2,
+        remoteImagesApproved: true,
+        softBreakAsHardBreak: true,
+        environment: _environment(null),
+      );
+      final _NullRegistrar registrar = _NullRegistrar();
+      final MarkdownBlockRenderContext derived = base.withSelectionRegistrar(
+        registrar,
+      );
+      expect(derived.environment!.selectionRegistrar, same(registrar));
+      expect(derived.headingSlugStyle, MarkdownSlugStyle.github);
+      expect(derived.resolveHtml, isTrue);
+      expect(derived.blockRegistry, same(registry));
+      expect(derived.listDepth, 2);
+      expect(derived.remoteImagesApproved, isTrue);
+      expect(derived.softBreakAsHardBreak, isTrue);
+      expect(base.withSelectionRegistrar(null), same(base));
+    });
+  });
+
   group('virtualised drag over unbuilt blocks', () {
     testWidgets('plain paragraphs: downward drag copies every block', (
       WidgetTester tester,
