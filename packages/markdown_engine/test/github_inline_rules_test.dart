@@ -658,4 +658,56 @@ void main() {
       expect(_count('plain *text* and ~~x~~', const MarkdownOptions()), 0);
     });
   });
+
+  group('alertPlacement topLevel with resolveHtml', () {
+    const MarkdownOptions opts = MarkdownOptions(
+      alertPlacement: MarkdownAlertPlacement.topLevel,
+      resolveHtml: true,
+    );
+
+    bool hasAlert(List<MarkdownBlockNode> blocks) {
+      for (final MarkdownBlockNode b in blocks) {
+        if (b is AlertNode) {
+          return true;
+        }
+        if (b is DetailsBlockNode && hasAlert(b.children)) {
+          return true;
+        }
+        if (b is AlignedBlockNode && hasAlert(b.children)) {
+          return true;
+        }
+        if (b is FigureBlockNode && hasAlert(b.children)) {
+          return true;
+        }
+        if (b is HtmlBlockNode && hasAlert(b.resolvedBlocks)) {
+          return true;
+        }
+        if (b is BlockQuoteNode && hasAlert(b.children)) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    // Mutation: drop `_demoteInnerAlerts` from the resolved container
+    // children; a resolveHtml container then keeps an alert.
+    test('containers extracted by resolveHtml demote inner alerts', () {
+      const List<String> sources = <String>[
+        '<details>\n<summary>s</summary>\n\n> [!NOTE]\n> inner\n\n</details>\n',
+        '<div align="center">\n\n> [!NOTE]\n> inner\n\n</div>\n',
+        '<figure>\n\n> [!NOTE]\n> inner\n\n</figure>\n',
+      ];
+      for (final String src in sources) {
+        expect(
+          hasAlert(_engine.parse(src, options: opts).blocks),
+          isFalse,
+          reason: src,
+        );
+      }
+      expect(
+        hasAlert(_engine.parse('> [!NOTE]\n> top\n', options: opts).blocks),
+        isTrue,
+      );
+    });
+  });
 }
