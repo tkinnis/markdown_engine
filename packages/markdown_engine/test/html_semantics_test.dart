@@ -648,7 +648,6 @@ void main() {
       expect(resolvedDoc.remoteImageAddresses, <String>[
         'https://example.org/https.png',
         'http://example.org/http.png',
-        '//cdn.example/proto.png',
         'https://example.org/blk-fallback.png',
         'https://example.org/blk-light-1x.png',
         'https://example.org/blk-light-2x.png',
@@ -673,19 +672,28 @@ void main() {
       );
       expect(lightOnlyPic.lightSource, 'https://example.org/in-fallback.png');
 
-      // Custom imageUrlPolicy permitting ftp: and custom: schemes.
+      // The default policy rejects the protocol-relative address, exactly as it
+      // does for a Markdown image.
+      expect(
+        resolvedDoc.remoteImageAddresses,
+        isNot(contains('//cdn.example/proto.png')),
+      );
+
+      // Custom imageUrlPolicy permitting ftp:, custom: and protocol-relative.
       final MarkdownDocument customPolicyDoc = engine.parse(
         matrixSrc,
         options: const MarkdownOptions(
           resolveHtml: true,
           imageUrlPolicy: MarkdownUrlPolicy(
             allowedSchemes: <String>{'https', 'http', 'ftp', 'custom'},
+            allowProtocolRelative: true,
           ),
         ),
       );
       expect(
         customPolicyDoc.remoteImageAddresses,
         containsAll(<String>[
+          '//cdn.example/proto.png',
           'ftp://example.org/ftp.png',
           'custom://host/custom.png',
         ]),
@@ -814,7 +822,7 @@ void main() {
             )
             .toHtml()
             .trim(),
-        '<p><a href="https://example.org" id="user-content-empty-link"></a>go</p>',
+        '<p><a id="user-content-empty-link" href="https://example.org"></a>go</p>',
       );
 
       final LinkNode emojiLink =

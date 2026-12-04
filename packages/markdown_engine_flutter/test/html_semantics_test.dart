@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart'
     show
@@ -14,6 +13,8 @@ import 'package:markdown_engine/src/html_block_parser.dart'
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/controller.dart'
     show findAnchorBlockPath;
+import 'package:markdown_engine_flutter/src/fast_text.dart'
+    show FastMarkdownText;
 
 Future<bool> _scrollAnchor(
   WidgetTester tester,
@@ -28,20 +29,36 @@ Future<bool> _scrollAnchor(
   return result;
 }
 
-Future<void> _tapSubstringInRichText(WidgetTester tester, String target) async {
-  final Finder richFinder = find.byWidgetPredicate(
-    (Widget w) => w is RichText && w.text.toPlainText().contains(target),
+/// Taps the centre of the first line box of [target] inside the one
+/// `FastMarkdownText` paragraph whose plain text contains it.
+///
+/// `MarkdownView` paints paragraphs through `RenderMarkdownParagraph`, which
+/// keeps its text painter private, so the target's position is measured by
+/// laying out the paragraph's own span at the render box's width.
+Future<void> _tapSubstringInMarkdownText(
+  WidgetTester tester,
+  String target,
+) async {
+  final Finder textFinder = find.byWidgetPredicate(
+    (Widget w) => w is FastMarkdownText && w.plainText.contains(target),
   );
-  expect(richFinder, findsOneWidget);
-  final RenderParagraph para = tester.renderObject<RenderParagraph>(richFinder);
-  final String plain = para.text.toPlainText();
-  final int idx = plain.indexOf(target);
+  expect(textFinder, findsOneWidget);
+  final FastMarkdownText text = tester.widget<FastMarkdownText>(textFinder);
+  final RenderBox box = tester.renderObject<RenderBox>(textFinder);
+  final int idx = text.plainText.indexOf(target);
   expect(idx, greaterThanOrEqualTo(0));
-  final List<TextBox> boxes = para.getBoxesForSelection(
+  final TextPainter painter = TextPainter(
+    text: text.textSpan,
+    textDirection: text.resolvedTextDirection,
+    textAlign: text.resolvedTextAlign,
+    textScaler: text.resolvedTextScaler,
+  )..layout(maxWidth: box.size.width);
+  addTearDown(painter.dispose);
+  final List<TextBox> boxes = painter.getBoxesForSelection(
     TextSelection(baseOffset: idx, extentOffset: idx + target.length),
   );
   expect(boxes, isNotEmpty);
-  await tester.tapAt(para.localToGlobal(boxes.first.toRect().center));
+  await tester.tapAt(box.localToGlobal(boxes.first.toRect().center));
   await tester.pumpAndSettle();
 }
 
@@ -559,13 +576,12 @@ void main() {
         // <tt>mono</tt> uses monospace code font under resolveHtml: true.
         final MarkdownThemeData lightTheme = const MarkdownThemeData.light();
         String? ttFontFamilyResolved;
-        final RichText ttRichResolved = tester.widget<RichText>(
+        final FastMarkdownText ttRichResolved = tester.widget<FastMarkdownText>(
           find.byWidgetPredicate(
-            (Widget w) =>
-                w is RichText && w.text.toPlainText().contains('mono'),
+            (Widget w) => w is FastMarkdownText && w.plainText.contains('mono'),
           ),
         );
-        ttRichResolved.text.visitChildren((InlineSpan span) {
+        ttRichResolved.textSpan!.visitChildren((InlineSpan span) {
           if (span is TextSpan && span.text == 'mono') {
             ttFontFamilyResolved = span.style?.fontFamily;
           }
@@ -637,13 +653,12 @@ void main() {
         expect(find.text('Details'), findsNothing);
 
         String? ttFontFamilyDefault;
-        final RichText ttRichDefault = tester.widget<RichText>(
+        final FastMarkdownText ttRichDefault = tester.widget<FastMarkdownText>(
           find.byWidgetPredicate(
-            (Widget w) =>
-                w is RichText && w.text.toPlainText().contains('mono'),
+            (Widget w) => w is FastMarkdownText && w.plainText.contains('mono'),
           ),
         );
-        ttRichDefault.text.visitChildren((InlineSpan span) {
+        ttRichDefault.textSpan!.visitChildren((InlineSpan span) {
           if (span is TextSpan && span.text == 'mono') {
             ttFontFamilyDefault = span.style?.fontFamily;
           }
@@ -697,9 +712,9 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        await _tapSubstringInRichText(tester, 'the guide');
-        await _tapSubstringInRichText(tester, 'bold link');
-        await _tapSubstringInRichText(tester, 'cell link');
+        await _tapSubstringInMarkdownText(tester, 'the guide');
+        await _tapSubstringInMarkdownText(tester, 'bold link');
+        await _tapSubstringInMarkdownText(tester, 'cell link');
         expect(tapped, <(String, String?)>[
           ('https://example.org/docs', 'Docs'),
           ('https://example.org/bold', null),
@@ -731,9 +746,9 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        await _tapSubstringInRichText(tester, 'the guide');
-        await _tapSubstringInRichText(tester, 'bold link');
-        await _tapSubstringInRichText(tester, 'cell link');
+        await _tapSubstringInMarkdownText(tester, 'the guide');
+        await _tapSubstringInMarkdownText(tester, 'bold link');
+        await _tapSubstringInMarkdownText(tester, 'cell link');
         expect(tapped, isEmpty);
       },
     );
@@ -772,9 +787,9 @@ void main() {
         stream.finish();
         await tester.pumpAndSettle();
 
-        await _tapSubstringInRichText(tester, 'the guide');
-        await _tapSubstringInRichText(tester, 'bold link');
-        await _tapSubstringInRichText(tester, 'cell link');
+        await _tapSubstringInMarkdownText(tester, 'the guide');
+        await _tapSubstringInMarkdownText(tester, 'bold link');
+        await _tapSubstringInMarkdownText(tester, 'cell link');
         expect(tapped, <(String, String?)>[
           ('https://example.org/docs', 'Docs'),
           ('https://example.org/bold', null),
