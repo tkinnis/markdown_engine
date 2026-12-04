@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:markdown_engine/markdown_engine.dart';
-import 'package:markdown_engine/src/ast.dart';
 import 'package:test/test.dart';
 
 import '../../../tool/src/github_html_normalizer.dart';
@@ -204,7 +203,7 @@ void main() {
       );
       expect(
         run(MarkdownHtmlHeadingIds.all, resolve: false, explicit: false),
-        contains('<h1 id="title">'),
+        contains('<h1 id="title-custom">'),
       );
       expect(
         run(MarkdownHtmlHeadingIds.all, resolve: false, slugs: false),
