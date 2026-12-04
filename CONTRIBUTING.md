@@ -58,6 +58,8 @@ dart analyze --fatal-infos
 dart run tool/check_versions.dart
 dart run tool/sync_reference.dart --verify
 dart run tool/verify_spec.dart --strict
+dart run tool/verify_spec.dart --github
+dart run tool/generate_emoji.dart --check
 dart run tool/benchmark_suite.dart --check-regressions
 ```
 

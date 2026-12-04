@@ -4,6 +4,7 @@ import 'package:markdown_engine/markdown_engine.dart';
 
 import 'github_corpus.dart';
 import 'github_html_normalizer.dart';
+import 'sha256.dart';
 
 /// Per-fixture evaluation outcome from [evaluateGithubCorpus].
 final class GithubFixtureFailure {
@@ -71,10 +72,8 @@ final class GithubCorpusEvaluation {
 
 /// Evaluates `corpus/github/manifest.json` against [engine].
 ///
-/// Until `MarkdownOptions.github()` and `MarkdownOptions.githubComment()` land
-/// in Card 10 (`engine-github-preset-emoji`), `markdown` mode maps to
-/// `MarkdownOptions()` and `gfm` mode maps to
-/// `MarkdownOptions(headingSlugs: false, frontmatter: false, inlineBreaks: true)`.
+/// `markdown` mode maps to `MarkdownOptions.github()` and `gfm` mode maps to
+/// `MarkdownOptions.githubComment()`.
 GithubCorpusEvaluation evaluateGithubCorpus({
   required String manifestPath,
   String workspaceRoot = '.',
@@ -139,7 +138,10 @@ GithubCorpusEvaluation evaluateGithubCorpus({
         fixture.recordedException!.trim().isNotEmpty;
     if (hasRecordedException) {
       final String? rawExpectedEngine = fixture.expectedEngineHtml;
-      if (rawExpectedEngine == null || rawExpectedEngine.trim().isEmpty) {
+      final String? expectedSha = fixture.expectedEngineSha256;
+      final bool hasHtml =
+          rawExpectedEngine != null && rawExpectedEngine.trim().isNotEmpty;
+      if (!hasHtml && expectedSha == null) {
         failed++;
         failures.add(
           GithubFixtureFailure(
@@ -149,6 +151,23 @@ GithubCorpusEvaluation evaluateGithubCorpus({
             actualHtml: actualComparable,
           ),
         );
+        continue;
+      }
+      if (!hasHtml) {
+        if (sha256Utf8(actualComparable) == expectedSha) {
+          recordedExceptions++;
+        } else {
+          failed++;
+          failures.add(
+            GithubFixtureFailure(
+              id: fixture.id,
+              mode: fixture.mode,
+              reason: 'recorded_exception_mismatch',
+              expectedHtml: 'sha256:$expectedSha',
+              actualHtml: actualComparable,
+            ),
+          );
+        }
         continue;
       }
       final String expectedEngineComparable = rawHtmlComparison
@@ -204,14 +223,12 @@ GithubCorpusEvaluation evaluateGithubCorpus({
   );
 }
 
-/// Default `MarkdownOptions` mapping for a [GithubCorpusFixture].
+/// Default `MarkdownOptions` mapping for a [GithubCorpusFixture]:
+/// `MarkdownOptions.githubComment()` for `gfm` mode and
+/// `MarkdownOptions.github()` otherwise.
 MarkdownOptions defaultOptionsForGithubFixture(GithubCorpusFixture fixture) {
   if (fixture.mode == 'gfm') {
-    return const MarkdownOptions(
-      headingSlugs: false,
-      frontmatter: false,
-      inlineBreaks: true,
-    );
+    return const MarkdownOptions.githubComment();
   }
-  return const MarkdownOptions();
+  return const MarkdownOptions.github();
 }

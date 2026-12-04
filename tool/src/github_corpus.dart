@@ -26,6 +26,7 @@ final class GithubCorpusFixture {
     this.previewDecision,
     this.recordedException,
     this.expectedEngineHtml,
+    this.expectedEngineSha256,
     this.capturedAt,
     this.capturedMode,
     this.inputSha256,
@@ -49,6 +50,7 @@ final class GithubCorpusFixture {
       previewDecision: json['previewDecision'] as String?,
       recordedException: json['recordedException'] as String?,
       expectedEngineHtml: json['expectedEngineHtml'] as String?,
+      expectedEngineSha256: json['expectedEngineSha256'] as String?,
       capturedAt: json['capturedAt'] as String?,
       capturedMode: json['capturedMode'] as String?,
       inputSha256: json['inputSha256'] as String?,
@@ -92,6 +94,11 @@ final class GithubCorpusFixture {
   /// Expected HTML rendered by `MarkdownEngine` when [recordedException] is set.
   final String? expectedEngineHtml;
 
+  /// SHA-256 of the normalized engine HTML when [recordedException] is set and
+  /// the output is too large to hold inline. Used when [expectedEngineHtml] is
+  /// null.
+  final String? expectedEngineSha256;
+
   /// ISO-8601 UTC date (`YYYY-MM-DD`) when [expectedPath] was captured.
   final String? capturedAt;
 
@@ -113,6 +120,7 @@ final class GithubCorpusFixture {
     String? previewDecision,
     String? recordedException,
     String? expectedEngineHtml,
+    String? expectedEngineSha256,
     String? capturedAt,
     String? capturedMode,
     String? inputSha256,
@@ -131,6 +139,7 @@ final class GithubCorpusFixture {
       previewDecision: previewDecision ?? this.previewDecision,
       recordedException: recordedException ?? this.recordedException,
       expectedEngineHtml: expectedEngineHtml ?? this.expectedEngineHtml,
+      expectedEngineSha256: expectedEngineSha256 ?? this.expectedEngineSha256,
       capturedAt: capturedAt ?? this.capturedAt,
       capturedMode: capturedMode ?? this.capturedMode,
       inputSha256: inputSha256 ?? this.inputSha256,
@@ -147,6 +156,8 @@ final class GithubCorpusFixture {
       if (previewDecision != null) 'previewDecision': previewDecision,
       if (recordedException != null) 'recordedException': recordedException,
       if (expectedEngineHtml != null) 'expectedEngineHtml': expectedEngineHtml,
+      if (expectedEngineSha256 != null)
+        'expectedEngineSha256': expectedEngineSha256,
       'section': section,
       'targetCard': targetCard,
       'inputPath': inputPath,
@@ -500,12 +511,23 @@ GithubCorpusIntegrityResult verifyGithubCorpusIntegrity({
       );
     }
     if (fixture.recordedException != null &&
-        fixture.recordedException!.trim().isNotEmpty &&
-        (fixture.expectedEngineHtml == null ||
-            fixture.expectedEngineHtml!.trim().isEmpty)) {
-      errors.add(
-        'Fixture `${fixture.id}` declares `recordedException` without `expectedEngineHtml`.',
-      );
+        fixture.recordedException!.trim().isNotEmpty) {
+      final bool hasHtml =
+          fixture.expectedEngineHtml != null &&
+          fixture.expectedEngineHtml!.trim().isNotEmpty;
+      final String? sha = fixture.expectedEngineSha256;
+      if (!hasHtml && sha == null) {
+        errors.add(
+          'Fixture `${fixture.id}` declares `recordedException` without '
+          '`expectedEngineHtml` or `expectedEngineSha256`.',
+        );
+      }
+      if (sha != null && !RegExp(r'^[0-9a-f]{64}$').hasMatch(sha)) {
+        errors.add(
+          'Fixture `${fixture.id}` has an `expectedEngineSha256` that is not '
+          '64 lowercase hex characters.',
+        );
+      }
     }
 
     final String inputDiskPath = resolveWorkspacePath(

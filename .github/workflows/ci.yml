@@ -226,6 +226,10 @@ jobs:
         if: steps.changes.outputs.core_pkg == 'true' || steps.changes.outputs.tool_scripts == 'true'
         run: dart run tool/verify_spec.dart --strict
 
+      - name: Verify GitHub renderer corpus parity
+        if: steps.changes.outputs.core_pkg == 'true' || steps.changes.outputs.tool_scripts == 'true'
+        run: dart run tool/verify_spec.dart --github
+
       - name: Verify native AOT benchmark regressions
         if: steps.changes.outputs.bench == 'true'
         run: dart run tool/benchmark_suite.dart --check-regressions

@@ -5,6 +5,8 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'package:test/test.dart';
 
 import '../../../tool/benchmark_suite.dart' hide main;
+import '../../../tool/generate_emoji.dart'
+    show gemojiCommit, gemojiDbSha256, gemojiLicenseSha256, gemojiTag;
 import '../../../tool/src/benchmark_gate.dart';
 import '../../../tool/src/default_options_golden.dart';
 import '../../../tool/src/github_corpus.dart';
@@ -1834,10 +1836,36 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
           ]);
           expect(specOk.exitCode, 0, reason: '${specOk.stderr}');
 
+          final ProcessResult specGreen = _runDart(repoRoot, <String>[
+            '$repoRoot/tool/verify_spec.dart',
+            '--github',
+            '--workspace-root=$repoRoot',
+          ]);
+          expect(specGreen.exitCode, 0, reason: '${specGreen.stdout}');
+
+          final Map<String, Object?> specBrokenJson =
+              jsonDecode(
+                    File(
+                      '$repoRoot/corpus/github/manifest.json',
+                    ).readAsStringSync(),
+                  )
+                  as Map<String, Object?>;
+          final List<Object?> specBrokenFixtures =
+              specBrokenJson['fixtures'] as List<Object?>;
+          for (final Object? entry in specBrokenFixtures) {
+            final Map<String, Object?> fixture = entry as Map<String, Object?>;
+            if (fixture['id'] == 'emoji-gemoji-sparkles') {
+              fixture['recordedException'] = 'forced';
+              fixture['expectedEngineSha256'] = '0' * 64;
+            }
+          }
+          final File specBrokenFile = File('${temp.path}/manifest.json')
+            ..writeAsStringSync(jsonEncode(specBrokenJson));
           final ProcessResult specFail = _runDart(repoRoot, <String>[
             '$repoRoot/tool/verify_spec.dart',
             '--github',
             '--workspace-root=$repoRoot',
+            '--manifest=${specBrokenFile.path}',
           ]);
           expect(specFail.exitCode, isNot(0));
 
@@ -1989,5 +2017,173 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
         }
       },
     );
+  });
+
+  group('GitHub presets drive the corpus gate', () {
+    // Mutation: swap the two presets in defaultOptionsForGithubFixture.
+    test('the fixture mapping uses github() and githubComment()', () {
+      final GithubCorpusManifest manifest = loadGithubCorpusManifest(
+        manifestPath,
+      );
+      for (final GithubCorpusFixture f in manifest.fixtures) {
+        expect(
+          defaultOptionsForGithubFixture(f),
+          f.mode == 'gfm'
+              ? const MarkdownOptions.githubComment()
+              : const MarkdownOptions.github(),
+          reason: f.id,
+        );
+      }
+    });
+
+    // Mutation: delete one recorded exception, or restore MarkdownOptions().
+    test('the corpus is green with 86 passed and 9 recorded exceptions', () {
+      final GithubCorpusEvaluation e = evaluateGithubCorpus(
+        manifestPath: manifestPath,
+        workspaceRoot: repoRoot,
+      );
+      expect(e.failures.map((GithubFixtureFailure f) => f.id), isEmpty);
+      expect(e.isGreen, isTrue);
+      expect(e.failed, 0);
+      expect(e.uncaptured, 0);
+      expect(e.passed, 86);
+      expect(e.recordedExceptions, 9);
+    });
+
+    // Mutation: add an exception with neither engine HTML nor a digest.
+    test('every exception has a reason and exactly one engine output', () {
+      final GithubCorpusManifest manifest = loadGithubCorpusManifest(
+        manifestPath,
+      );
+      for (final GithubCorpusFixture f in manifest.fixtures.where(
+        (GithubCorpusFixture f) => f.recordedException != null,
+      )) {
+        expect(f.recordedException!.trim(), isNotEmpty, reason: f.id);
+        expect(
+          (f.expectedEngineHtml != null ? 1 : 0) +
+              (f.expectedEngineSha256 != null ? 1 : 0),
+          1,
+          reason: f.id,
+        );
+      }
+    });
+
+    // Mutation: skip the digest comparison in the evaluator.
+    test('a digest-form exception passes and a changed digest fails', () {
+      final Directory temp = Directory.systemTemp.createTempSync('sha_exc_');
+      try {
+        final Map<String, Object?> json =
+            jsonDecode(File(manifestPath).readAsStringSync())
+                as Map<String, Object?>;
+        for (final Object? e in json['fixtures'] as List<Object?>) {
+          final Map<String, Object?> f = e as Map<String, Object?>;
+          if (f['id'] == 'html-table-structure-and-rows') {
+            expect(f['expectedEngineSha256'], hasLength(64));
+            f['expectedEngineSha256'] = '1' * 64;
+          }
+        }
+        final File changed = File('${temp.path}/manifest.json')
+          ..writeAsStringSync(jsonEncode(json));
+        final GithubCorpusEvaluation e = evaluateGithubCorpus(
+          manifestPath: changed.path,
+          workspaceRoot: repoRoot,
+        );
+        expect(e.failed, 1);
+        expect(e.failures.single.id, 'html-table-structure-and-rows');
+        expect(e.failures.single.reason, 'recorded_exception_mismatch');
+        expect(e.recordedExceptions, 8);
+      } finally {
+        temp.deleteSync(recursive: true);
+      }
+    });
+
+    // Mutation: leave expectedEngineSha256 out of fromJson or toJson.
+    test('the manifest round-trips the digest field', () {
+      final GithubCorpusFixture base = loadGithubCorpusManifest(
+        manifestPath,
+      ).fixtures.first;
+      expect(
+        base.copyWith(expectedEngineSha256: 'abc').expectedEngineSha256,
+        'abc',
+      );
+      final GithubCorpusFixture parsed = GithubCorpusFixture.fromJson(
+        <String, Object?>{...base.toJson(), 'expectedEngineSha256': '2' * 64},
+      );
+      expect(parsed.expectedEngineSha256, '2' * 64);
+      expect(parsed.toJson()['expectedEngineSha256'], '2' * 64);
+    });
+
+    // Mutation: apply the replacement to the whole string.
+    test('rule 7a decodes quotes in text nodes only', () {
+      String n(String h) =>
+          normalizeGithubHtmlForComparison(h, mode: 'markdown');
+      expect(n('<p>"q"</p>'), n('<p>&quot;q&quot;</p>'));
+      expect(n('<a title="&quot;">x</a>'), contains('title="&quot;"'));
+      expect(
+        n('<pre><code>&quot;</code></pre>'),
+        '<pre><code>&quot;</code></pre>',
+      );
+    });
+
+    // Mutation: strip every `user-content-` id.
+    test('rule 7b strips the prefix from footnote ids only', () {
+      String n(String h) =>
+          normalizeGithubHtmlForComparison(h, mode: 'markdown');
+      expect(
+        n(
+          '<a href="#fn-1" id="user-content-fnref-1" data-footnote-ref="">1</a>',
+        ),
+        contains('id="fnref-1"'),
+      );
+      expect(n('<li id="user-content-fn-1">x</li>'), '<li id="fn-1">x</li>');
+      expect(
+        n('<h1 id="user-content-fn-1">t</h1>'),
+        contains('id="user-content-fn-1"'),
+      );
+      expect(
+        n('<a id="user-content-fn-2"></a>'),
+        contains('id="user-content-fn-2"'),
+      );
+    });
+
+    // Rule 7b hides this difference, so the engine's output is pinned: when
+    // the footnote renderer prefixes ids, this test and the rule go together.
+    test('toHtml writes footnote ids without the prefix', () {
+      final String html = const MarkdownEngine()
+          .parse('a[^1]\n\n[^1]: n\n', options: const MarkdownOptions.github())
+          .toHtml();
+      expect(html, contains('id="fnref-1"'));
+      expect(html, contains('<li id="fn-1">'));
+      expect(html, isNot(contains('user-content-fn')));
+    });
+
+    // Mutation: change a pin in the generator without the REFERENCE row.
+    test('REFERENCE.md records the gemoji pins and the exceptions', () {
+      final String reference = File(
+        '$repoRoot/REFERENCE.md',
+      ).readAsStringSync();
+      expect(reference, contains('## Gemoji Emoji Table'));
+      for (final String pin in <String>[
+        gemojiTag,
+        gemojiCommit,
+        gemojiDbSha256,
+        gemojiLicenseSha256,
+        'b57e1122a1ecb7a76aeef9f54fed7e6f941688d6683852d5e4850374237cc7c9',
+      ]) {
+        expect(reference, contains(pin));
+      }
+      final GithubCorpusManifest manifest = loadGithubCorpusManifest(
+        manifestPath,
+      );
+      for (final GithubCorpusFixture f in manifest.fixtures.where(
+        (GithubCorpusFixture f) => f.recordedException != null,
+      )) {
+        expect(
+          reference.substring(reference.indexOf('### Recorded Exceptions')),
+          contains('| `${f.id}` | `${f.targetCard}` |'),
+          reason: f.id,
+        );
+      }
+    });
   });
 }
