@@ -2152,7 +2152,8 @@ Widget buildMarkdownImageWidget({
   VoidCallback? onRequestLoadRemoteImages,
 }) {
   final String destination = stripUrlControlAndWhitespace(node.destination);
-  if (destination.isEmpty || !urlPolicy.isAllowed(destination)) {
+  final MarkdownUrlPolicy imagePolicy = delegates.imageUrlPolicy ?? urlPolicy;
+  if (destination.isEmpty || !imagePolicy.isAllowed(destination)) {
     return _ImagePlaceholderCard(
       theme: theme,
       title: node.alt.isNotEmpty ? node.alt : 'Image blocked',

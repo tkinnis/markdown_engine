@@ -666,7 +666,10 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         streamScope?.streamActiveListenable ?? _widgetStreamActiveNotifier;
     final MarkdownBlockRenderContext renderContext = MarkdownBlockRenderContext(
       theme: resolvedTheme,
-      delegates: widget.delegates,
+      delegates: bindDocumentImagePolicy(
+        widget.delegates,
+        widget.document.options,
+      ),
       urlPolicy: resolvedPolicy,
       headingSlugStyle: widget.document.options.headingSlugStyle,
       resolveHtml: widget.document.options.resolveHtml,

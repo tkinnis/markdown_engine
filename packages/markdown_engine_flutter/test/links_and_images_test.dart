@@ -7,6 +7,8 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show FastMarkdownText;
+import 'package:markdown_engine_flutter/src/delegates.dart'
+    show bindDocumentImagePolicy;
 import 'package:markdown_engine_flutter/src/built_in_math.dart'
     show resolveMathLinkTapCallback;
 
@@ -302,6 +304,207 @@ void main() {
     }
   });
 
+  group('image policy', () {
+    const MarkdownUrlPolicy drive = MarkdownUrlPolicy.strict(
+      allowDriveLetterPaths: true,
+    );
+    const MarkdownUrlPolicy strict = MarkdownUrlPolicy.strict();
+
+    // T4. Mutations: (a) gate with the link policy only, ignoring the bound
+    // image policy; (b) swap delegates.urlPolicy and options.imageUrlPolicy in
+    // the layering; (c) bindDocumentImagePolicy always copies.
+    for (final _View view in _View.values) {
+      for (final String path in <String>['C:/pics/a.png', r'<C:\pics\a.png>']) {
+        testWidgets('document imageUrlPolicy admits $path in $view', (
+          WidgetTester tester,
+        ) async {
+          await _pump(
+            tester,
+            view,
+            '![]($path)',
+            options: const MarkdownOptions(imageUrlPolicy: drive),
+          );
+          expect(find.text('Local image'), findsOneWidget);
+          expect(find.text('Disallowed URL scheme'), findsNothing);
+
+          await _pump(tester, view, '![]($path)');
+          expect(find.text('Local image'), findsNothing);
+          expect(find.text('Disallowed URL scheme'), findsOneWidget);
+        });
+      }
+
+      testWidgets('a UNC path stays refused in $view', (
+        WidgetTester tester,
+      ) async {
+        await _pump(
+          tester,
+          view,
+          r"![](<\\\\server\\share\\a.png>)",
+          options: const MarkdownOptions(imageUrlPolicy: drive),
+        );
+        expect(find.text('Disallowed URL scheme'), findsOneWidget);
+      });
+    }
+
+    // (policy sources: opts.image, opts.url, delegates.image, delegates.url,
+    // expected drawn text)
+    final List<
+      (
+        String,
+        MarkdownUrlPolicy?,
+        MarkdownUrlPolicy?,
+        MarkdownUrlPolicy?,
+        MarkdownUrlPolicy?,
+        String,
+      )
+    >
+    rows =
+        <
+          (
+            String,
+            MarkdownUrlPolicy?,
+            MarkdownUrlPolicy?,
+            MarkdownUrlPolicy?,
+            MarkdownUrlPolicy?,
+            String,
+          )
+        >[
+          (
+            'options.imageUrlPolicy alone',
+            drive,
+            null,
+            null,
+            null,
+            'Local image',
+          ),
+          ('options.urlPolicy alone', null, drive, null, null, 'Local image'),
+          (
+            'options.imageUrlPolicy beats options.urlPolicy',
+            strict,
+            drive,
+            null,
+            null,
+            'Disallowed URL scheme',
+          ),
+          (
+            'delegates.urlPolicy beats options.imageUrlPolicy',
+            strict,
+            null,
+            null,
+            drive,
+            'Local image',
+          ),
+          (
+            'delegates.urlPolicy narrows options.imageUrlPolicy',
+            drive,
+            null,
+            null,
+            strict,
+            'Disallowed URL scheme',
+          ),
+          (
+            'delegates.imageUrlPolicy beats delegates.urlPolicy',
+            null,
+            null,
+            drive,
+            strict,
+            'Local image',
+          ),
+          (
+            'delegates.imageUrlPolicy narrows everything',
+            drive,
+            drive,
+            strict,
+            drive,
+            'Disallowed URL scheme',
+          ),
+        ];
+    for (final _View view in _View.values) {
+      for (final row in rows) {
+        testWidgets('layering: ${row.$1} in $view', (
+          WidgetTester tester,
+        ) async {
+          final MarkdownOptions options = MarkdownOptions(
+            sanitizeUrls: false,
+            imageUrlPolicy: row.$2,
+            urlPolicy: row.$3 ?? const MarkdownUrlPolicy.strict(),
+          );
+          final MarkdownBuilderDelegates delegates = MarkdownBuilderDelegates(
+            imageUrlPolicy: row.$4,
+            urlPolicy: row.$5,
+          );
+          expect(
+            delegates.resolveImageUrlPolicy(options).isAllowed('C:/a.png'),
+            row.$6 == 'Local image',
+          );
+          await _pump(
+            tester,
+            view,
+            '![](C:/a.png)',
+            options: options,
+            delegates: delegates,
+          );
+          expect(find.text(row.$6), findsOneWidget);
+        });
+      }
+    }
+
+    test('bindDocumentImagePolicy returns the same delegates when unset', () {
+      const MarkdownBuilderDelegates d = MarkdownBuilderDelegates();
+      expect(
+        identical(bindDocumentImagePolicy(d, const MarkdownOptions()), d),
+        isTrue,
+      );
+      final MarkdownBuilderDelegates own = d.copyWith(imageUrlPolicy: strict);
+      expect(
+        identical(
+          bindDocumentImagePolicy(own, MarkdownOptions(imageUrlPolicy: drive)),
+          own,
+        ),
+        isTrue,
+      );
+      expect(
+        bindDocumentImagePolicy(
+          d,
+          MarkdownOptions(imageUrlPolicy: drive),
+        ).imageUrlPolicy,
+        drive,
+      );
+    });
+
+    test('remote classification is untouched by the bound policy', () {
+      // Mutation: the bound image policy changes how remote addresses classify.
+      const MarkdownOptions opts = MarkdownOptions(
+        imageUrlPolicy: MarkdownUrlPolicy.strict(
+          allowDriveLetterPaths: true,
+          allowProtocolRelative: true,
+        ),
+      );
+      for (final String d in <String>[
+        '//cdn.org/a.png',
+        'https://cdn.org/a.png',
+        'x://host/a.png',
+        'file:///C:/a.png',
+        'C:/a.png',
+        '#frag',
+      ]) {
+        expect(
+          MarkdownBuilderDelegates.isRemoteImageUrl(d),
+          isRemoteImageAddress(d),
+          reason: d,
+        );
+      }
+      final MarkdownDocument doc = const MarkdownEngine().parse(
+        '![](//cdn.org/a.png) ![](C:/a.png) ![](https://cdn.org/b.png)',
+        options: opts,
+      );
+      expect(doc.remoteImageAddresses, <String>[
+        '//cdn.org/a.png',
+        'https://cdn.org/b.png',
+      ]);
+    });
+  });
+
   group('delegates value semantics', () {
     // T3. Mutation: omit linkFilter from == / hashCode / copyWith.
     test('linkFilter takes part in ==, hashCode and copyWith', () {
@@ -314,6 +517,7 @@ void main() {
       );
       expect(a, b);
       expect(a.hashCode, b.hashCode);
+      expect(a.copyWith(imageUrlPolicy: const MarkdownUrlPolicy()), isNot(a));
       expect(
         a,
         isNot(MarkdownBuilderDelegates(linkFilter: (String d) => true)),

@@ -2531,7 +2531,7 @@ final class _NonScrollingPayloadHostState
     );
     final MarkdownBlockRenderContext renderContext = MarkdownBlockRenderContext(
       theme: resolvedTheme,
-      delegates: p.delegates,
+      delegates: bindDocumentImagePolicy(p.delegates, p.document.options),
       urlPolicy: resolvedPolicy,
       headingSlugStyle: p.document.options.headingSlugStyle,
       resolveHtml: p.document.options.resolveHtml,

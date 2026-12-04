@@ -7,6 +7,7 @@ import 'package:markdown_engine/markdown_engine.dart'
     show
         CodeBlockNode,
         ImageNode,
+        MarkdownOptions,
         MarkdownUrlPolicy,
         MathBlockNode,
         MathInlineNode,
@@ -169,6 +170,7 @@ final class MarkdownBuilderDelegates {
     this.onTapMermaid,
     this.urlPolicy,
     this.linkFilter,
+    this.imageUrlPolicy,
   });
 
   /// Policy governing remote image loading (`block` by default for privacy).
@@ -267,6 +269,13 @@ final class MarkdownBuilderDelegates {
   /// instance.
   final MarkdownLinkFilter? linkFilter;
 
+  /// Optional [MarkdownUrlPolicy] overriding the policy that gates rendered
+  /// images.
+  ///
+  /// See [resolveImageUrlPolicy] for how this layers with [urlPolicy] and the
+  /// document's own policies.
+  final MarkdownUrlPolicy? imageUrlPolicy;
+
   /// Returns a copy of these delegates with selected fields replaced.
   MarkdownBuilderDelegates copyWith({
     MarkdownImagePolicy? imagePolicy,
@@ -286,6 +295,7 @@ final class MarkdownBuilderDelegates {
     MarkdownMermaidTapCallback? onTapMermaid,
     MarkdownUrlPolicy? urlPolicy,
     MarkdownLinkFilter? linkFilter,
+    MarkdownUrlPolicy? imageUrlPolicy,
   }) {
     return MarkdownBuilderDelegates(
       imagePolicy: imagePolicy ?? this.imagePolicy,
@@ -306,12 +316,25 @@ final class MarkdownBuilderDelegates {
       onTapMermaid: onTapMermaid ?? this.onTapMermaid,
       urlPolicy: urlPolicy ?? this.urlPolicy,
       linkFilter: linkFilter ?? this.linkFilter,
+      imageUrlPolicy: imageUrlPolicy ?? this.imageUrlPolicy,
     );
   }
 
   /// Resolves the effective [MarkdownUrlPolicy] against [fallback].
   MarkdownUrlPolicy resolveUrlPolicy(MarkdownUrlPolicy fallback) =>
       urlPolicy ?? fallback;
+
+  /// Resolves the effective [MarkdownUrlPolicy] that gates rendered images for
+  /// a document parsed with [options].
+  ///
+  /// The first set of these wins: [imageUrlPolicy], then [urlPolicy], then
+  /// [MarkdownOptions.effectiveImageUrlPolicy] (the document's
+  /// `imageUrlPolicy`, else its `urlPolicy`). Render-time overrides outrank
+  /// the document's parse-time policies, so a [urlPolicy] that narrows links
+  /// narrows images too, and the document's `imageUrlPolicy` cannot widen
+  /// what a render-time policy refuses.
+  MarkdownUrlPolicy resolveImageUrlPolicy(MarkdownOptions options) =>
+      imageUrlPolicy ?? urlPolicy ?? options.effectiveImageUrlPolicy;
 
   /// Normalizes [destination] by unwrapping optional angle brackets (`<...>`)
   /// and stripping control, whitespace, and invisible zero-width characters.
@@ -352,7 +375,8 @@ final class MarkdownBuilderDelegates {
           onOpenWebLink == other.onOpenWebLink &&
           onTapMermaid == other.onTapMermaid &&
           urlPolicy == other.urlPolicy &&
-          linkFilter == other.linkFilter;
+          linkFilter == other.linkFilter &&
+          imageUrlPolicy == other.imageUrlPolicy;
 
   @override
   int get hashCode => Object.hash(
@@ -373,6 +397,25 @@ final class MarkdownBuilderDelegates {
     onTapMermaid,
     urlPolicy,
     linkFilter,
+    imageUrlPolicy,
+  );
+}
+
+/// Returns [delegates] with the document's image policy bound into
+/// [MarkdownBuilderDelegates.imageUrlPolicy] when [options] sets one that the
+/// delegates do not override.
+///
+/// Returns [delegates] itself, with no copy, when [options] has no
+/// `imageUrlPolicy` or the delegates already carry one.
+MarkdownBuilderDelegates bindDocumentImagePolicy(
+  MarkdownBuilderDelegates delegates,
+  MarkdownOptions options,
+) {
+  if (options.imageUrlPolicy == null || delegates.imageUrlPolicy != null) {
+    return delegates;
+  }
+  return delegates.copyWith(
+    imageUrlPolicy: delegates.resolveImageUrlPolicy(options),
   );
 }
 
