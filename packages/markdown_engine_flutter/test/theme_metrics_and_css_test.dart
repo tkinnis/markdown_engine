@@ -56,10 +56,18 @@ final class _RecordedDrawRect {
   final double strokeWidth;
 }
 
+final class _RecordedDrawParagraph {
+  const _RecordedDrawParagraph({required this.paragraph, required this.offset});
+
+  final ui.Paragraph paragraph;
+  final Offset offset;
+}
+
 final class _RecordingCanvas implements Canvas {
   final List<_RecordedDrawRRect> rrects = <_RecordedDrawRRect>[];
   final List<_RecordedDrawPath> paths = <_RecordedDrawPath>[];
   final List<_RecordedDrawRect> rects = <_RecordedDrawRect>[];
+  final List<_RecordedDrawParagraph> paragraphs = <_RecordedDrawParagraph>[];
 
   @override
   void drawRRect(RRect rrect, Paint paint) {
@@ -122,7 +130,11 @@ final class _RecordingCanvas implements Canvas {
   void drawCircle(Offset c, double radius, Paint paint) {}
 
   @override
-  void drawParagraph(ui.Paragraph paragraph, Offset offset) {}
+  void drawParagraph(ui.Paragraph paragraph, Offset offset) {
+    paragraphs.add(
+      _RecordedDrawParagraph(paragraph: paragraph, offset: offset),
+    );
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => null;
@@ -253,166 +265,1403 @@ TextSpan _findSpanContaining(WidgetTester tester, String needle) {
   fail('No TextSpan containing "$needle" found.');
 }
 
+final class _FieldContract<T> {
+  const _FieldContract({
+    required this.name,
+    required this.defaultValue,
+    required this.altValue,
+    required this.expectedMid,
+    required this.read,
+    required this.copyWithAlt,
+  });
+
+  final String name;
+  final Object? defaultValue;
+  final Object? altValue;
+  final Object? expectedMid;
+  final Object? Function(T value) read;
+  final T Function(T base) copyWithAlt;
+}
+
+_FieldContract<T> _doubleField<T>(
+  String name,
+  double defaultValue,
+  double altValue,
+  double Function(T value) read,
+  T Function(T base, double value) copyOne,
+) {
+  return _FieldContract<T>(
+    name: name,
+    defaultValue: defaultValue,
+    altValue: altValue,
+    expectedMid: (defaultValue + altValue) * 0.5,
+    read: read,
+    copyWithAlt: (T base) => copyOne(base, altValue),
+  );
+}
+
+void _verifyFieldContracts<T>({
+  required String className,
+  required T defaults,
+  required T Function(T a, T b, double t) lerp,
+  required List<_FieldContract<T>> fields,
+}) {
+  expect(identical(lerp(defaults, defaults, 0.5), defaults), isTrue);
+
+  for (final _FieldContract<T> field in fields) {
+    expect(
+      field.read(defaults),
+      equals(field.defaultValue),
+      reason: '$className.${field.name} default must match 0.2.1 literal',
+    );
+  }
+
+  for (final _FieldContract<T> field in fields) {
+    final T mutated = field.copyWithAlt(defaults);
+    expect(
+      field.read(mutated),
+      equals(field.altValue),
+      reason: '$className.${field.name} copyWith did not apply altValue',
+    );
+    expect(
+      mutated,
+      isNot(equals(defaults)),
+      reason: '$className.${field.name} missing from operator ==',
+    );
+    expect(
+      mutated.hashCode,
+      isNot(equals(defaults.hashCode)),
+      reason: '$className.${field.name} missing from hashCode',
+    );
+
+    final T atZero = lerp(defaults, mutated, 0.0);
+    final T atOne = lerp(defaults, mutated, 1.0);
+    final T atHalf = lerp(defaults, mutated, 0.5);
+    expect(
+      atZero,
+      equals(defaults),
+      reason: '$className.${field.name} lerp(0.0) must equal defaults',
+    );
+    expect(
+      atOne,
+      equals(mutated),
+      reason: '$className.${field.name} lerp(1.0) must equal mutated',
+    );
+    final Object? midVal = field.read(atHalf);
+    if (field.expectedMid is double) {
+      expect(
+        midVal,
+        closeTo(field.expectedMid! as double, 1e-6),
+        reason: '$className.${field.name} lerp(0.5) mismatch',
+      );
+    } else {
+      expect(
+        midVal,
+        equals(field.expectedMid),
+        reason: '$className.${field.name} lerp(0.5) mismatch',
+      );
+    }
+
+    for (final _FieldContract<T> other in fields) {
+      if (identical(other, field)) {
+        continue;
+      }
+      expect(
+        other.read(mutated),
+        equals(other.defaultValue),
+        reason: '$className.${field.name} copyWith moved ${other.name}',
+      );
+      expect(
+        other.read(atHalf),
+        equals(other.defaultValue),
+        reason: '$className.${field.name} lerp(0.5) moved ${other.name}',
+      );
+    }
+  }
+}
+
 void main() {
   group('Theme metrics, typography, color tokens, and CSS export', () {
     test('metrics classes and MarkdownThemeData copyWith, lerp, equality, and hashCode', () {
-      // Mutation that must fail this test: omitting any field from copyWith,
-      // lerp, ==, or hashCode, or dropping identical / t==0 / t==1 guards in
-      // lerp.
-      const MarkdownBlockMetrics bmA = MarkdownBlockMetrics();
-      final MarkdownBlockMetrics bmB = bmA.copyWith(
-        nestedBlockSpacingFactor: 1.25,
-        majorHeadingTopPadding: 16.0,
-        minorHeadingTopPadding: 8.0,
-        headingDividerSpacing: 10.0,
-        headingDividerThickness: 2.0,
-        thematicBreakVerticalPadding: 12.0,
-        thematicBreakThickness: 3.0,
-        blockquoteBorderWidth: 6.0,
-        blockquotePaddingStart: 20.0,
-        blockquotePaddingEnd: 16.0,
-        blockquotePaddingVertical: 14.0,
-        blockquoteFallbackAlpha: 0.65,
-        alertBorderWidth: 6.0,
-        alertBorderRadius: 12.0,
-        alertPaddingStart: 18.0,
-        alertPaddingEnd: 18.0,
-        alertPaddingTop: 14.0,
-        alertPaddingBottom: 16.0,
-        alertIconBadgeSize: 24.0,
-        alertIconBadgeFillAlpha: 0.28,
-        alertIconFontSize: 14.0,
-        alertHeaderGap: 12.0,
-        alertTitleFontScale: 1.0,
-        alertBodySpacing: 12.0,
-        definitionGroupSpacing: 14.0,
-        definitionIndent: 24.0,
-        definitionTopSpacing: 8.0,
-        definitionBarWidth: 4.0,
-        definitionContentPaddingStart: 14.0,
-        footnoteRuleTopPadding: 12.0,
-        footnoteRuleBottomPadding: 14.0,
-        footnoteRuleThickness: 2.0,
-        footnoteItemSpacing: 12.0,
-        footnoteFontScale: 0.8,
-        footnoteGutterWidth: 32.0,
-        footnoteGutterGap: 12.0,
-        footnoteFirstBacklinkGap: 8.0,
-        footnoteRepeatBacklinkGap: 10.0,
-        footnoteTrailingWrapTopGap: 6.0,
+      // Mutation that must fail this test: changing any 0.2.1 default literal
+      // (such as blockquoteBorderWidth: 4.0 -> 5.0), omitting any field from
+      // copyWith, lerp, ==, or hashCode, leaking changes into another field, or
+      // dropping identical / t==0 / t==1 guards in lerp.
+      final List<_FieldContract<MarkdownBlockMetrics>> blockFields =
+          <_FieldContract<MarkdownBlockMetrics>>[
+            _doubleField(
+              'nestedBlockSpacingFactor',
+              0.75,
+              1.25,
+              (MarkdownBlockMetrics m) => m.nestedBlockSpacingFactor,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(nestedBlockSpacingFactor: v),
+            ),
+            _doubleField(
+              'majorHeadingTopPadding',
+              8.0,
+              16.0,
+              (MarkdownBlockMetrics m) => m.majorHeadingTopPadding,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(majorHeadingTopPadding: v),
+            ),
+            _doubleField(
+              'minorHeadingTopPadding',
+              4.0,
+              8.0,
+              (MarkdownBlockMetrics m) => m.minorHeadingTopPadding,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(minorHeadingTopPadding: v),
+            ),
+            _doubleField(
+              'headingDividerSpacing',
+              6.0,
+              10.0,
+              (MarkdownBlockMetrics m) => m.headingDividerSpacing,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(headingDividerSpacing: v),
+            ),
+            _doubleField(
+              'headingDividerThickness',
+              1.0,
+              2.0,
+              (MarkdownBlockMetrics m) => m.headingDividerThickness,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(headingDividerThickness: v),
+            ),
+            _doubleField(
+              'thematicBreakVerticalPadding',
+              8.0,
+              12.0,
+              (MarkdownBlockMetrics m) => m.thematicBreakVerticalPadding,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(thematicBreakVerticalPadding: v),
+            ),
+            _doubleField(
+              'thematicBreakThickness',
+              1.0,
+              3.0,
+              (MarkdownBlockMetrics m) => m.thematicBreakThickness,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(thematicBreakThickness: v),
+            ),
+            _doubleField(
+              'blockquoteBorderWidth',
+              4.0,
+              6.0,
+              (MarkdownBlockMetrics m) => m.blockquoteBorderWidth,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(blockquoteBorderWidth: v),
+            ),
+            _doubleField(
+              'blockquotePaddingStart',
+              14.0,
+              20.0,
+              (MarkdownBlockMetrics m) => m.blockquotePaddingStart,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(blockquotePaddingStart: v),
+            ),
+            _doubleField(
+              'blockquotePaddingEnd',
+              12.0,
+              16.0,
+              (MarkdownBlockMetrics m) => m.blockquotePaddingEnd,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(blockquotePaddingEnd: v),
+            ),
+            _doubleField(
+              'blockquotePaddingVertical',
+              10.0,
+              14.0,
+              (MarkdownBlockMetrics m) => m.blockquotePaddingVertical,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(blockquotePaddingVertical: v),
+            ),
+            _doubleField(
+              'blockquoteFallbackAlpha',
+              0.45,
+              0.65,
+              (MarkdownBlockMetrics m) => m.blockquoteFallbackAlpha,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(blockquoteFallbackAlpha: v),
+            ),
+            _doubleField(
+              'alertBorderWidth',
+              4.0,
+              6.0,
+              (MarkdownBlockMetrics m) => m.alertBorderWidth,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(alertBorderWidth: v),
+            ),
+            _doubleField(
+              'alertBorderRadius',
+              8.0,
+              12.0,
+              (MarkdownBlockMetrics m) => m.alertBorderRadius,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(alertBorderRadius: v),
+            ),
+            _doubleField(
+              'alertPaddingStart',
+              14.0,
+              18.0,
+              (MarkdownBlockMetrics m) => m.alertPaddingStart,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(alertPaddingStart: v),
+            ),
+            _doubleField(
+              'alertPaddingEnd',
+              14.0,
+              18.0,
+              (MarkdownBlockMetrics m) => m.alertPaddingEnd,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(alertPaddingEnd: v),
+            ),
+            _doubleField(
+              'alertPaddingTop',
+              10.0,
+              14.0,
+              (MarkdownBlockMetrics m) => m.alertPaddingTop,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(alertPaddingTop: v),
+            ),
+            _doubleField(
+              'alertPaddingBottom',
+              12.0,
+              16.0,
+              (MarkdownBlockMetrics m) => m.alertPaddingBottom,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(alertPaddingBottom: v),
+            ),
+            _doubleField(
+              'alertIconBadgeSize',
+              20.0,
+              24.0,
+              (MarkdownBlockMetrics m) => m.alertIconBadgeSize,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(alertIconBadgeSize: v),
+            ),
+            _doubleField(
+              'alertIconBadgeFillAlpha',
+              0.18,
+              0.28,
+              (MarkdownBlockMetrics m) => m.alertIconBadgeFillAlpha,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(alertIconBadgeFillAlpha: v),
+            ),
+            _doubleField(
+              'alertIconFontSize',
+              12.0,
+              14.0,
+              (MarkdownBlockMetrics m) => m.alertIconFontSize,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(alertIconFontSize: v),
+            ),
+            _doubleField(
+              'alertHeaderGap',
+              8.0,
+              12.0,
+              (MarkdownBlockMetrics m) => m.alertHeaderGap,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(alertHeaderGap: v),
+            ),
+            _doubleField(
+              'alertTitleFontScale',
+              0.94,
+              1.0,
+              (MarkdownBlockMetrics m) => m.alertTitleFontScale,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(alertTitleFontScale: v),
+            ),
+            _doubleField(
+              'alertBodySpacing',
+              8.0,
+              12.0,
+              (MarkdownBlockMetrics m) => m.alertBodySpacing,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(alertBodySpacing: v),
+            ),
+            _doubleField(
+              'definitionGroupSpacing',
+              10.0,
+              14.0,
+              (MarkdownBlockMetrics m) => m.definitionGroupSpacing,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(definitionGroupSpacing: v),
+            ),
+            _doubleField(
+              'definitionIndent',
+              16.0,
+              24.0,
+              (MarkdownBlockMetrics m) => m.definitionIndent,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(definitionIndent: v),
+            ),
+            _doubleField(
+              'definitionTopSpacing',
+              4.0,
+              8.0,
+              (MarkdownBlockMetrics m) => m.definitionTopSpacing,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(definitionTopSpacing: v),
+            ),
+            _doubleField(
+              'definitionBarWidth',
+              2.0,
+              4.0,
+              (MarkdownBlockMetrics m) => m.definitionBarWidth,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(definitionBarWidth: v),
+            ),
+            _doubleField(
+              'definitionContentPaddingStart',
+              10.0,
+              14.0,
+              (MarkdownBlockMetrics m) => m.definitionContentPaddingStart,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(definitionContentPaddingStart: v),
+            ),
+            _doubleField(
+              'footnoteRuleTopPadding',
+              8.0,
+              12.0,
+              (MarkdownBlockMetrics m) => m.footnoteRuleTopPadding,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(footnoteRuleTopPadding: v),
+            ),
+            _doubleField(
+              'footnoteRuleBottomPadding',
+              10.0,
+              14.0,
+              (MarkdownBlockMetrics m) => m.footnoteRuleBottomPadding,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(footnoteRuleBottomPadding: v),
+            ),
+            _doubleField(
+              'footnoteRuleThickness',
+              1.0,
+              2.0,
+              (MarkdownBlockMetrics m) => m.footnoteRuleThickness,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(footnoteRuleThickness: v),
+            ),
+            _doubleField(
+              'footnoteItemSpacing',
+              8.0,
+              12.0,
+              (MarkdownBlockMetrics m) => m.footnoteItemSpacing,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(footnoteItemSpacing: v),
+            ),
+            _doubleField(
+              'footnoteFontScale',
+              0.9,
+              0.8,
+              (MarkdownBlockMetrics m) => m.footnoteFontScale,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(footnoteFontScale: v),
+            ),
+            _doubleField(
+              'footnoteGutterWidth',
+              24.0,
+              32.0,
+              (MarkdownBlockMetrics m) => m.footnoteGutterWidth,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(footnoteGutterWidth: v),
+            ),
+            _doubleField(
+              'footnoteGutterGap',
+              8.0,
+              12.0,
+              (MarkdownBlockMetrics m) => m.footnoteGutterGap,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(footnoteGutterGap: v),
+            ),
+            _doubleField(
+              'footnoteFirstBacklinkGap',
+              5.0,
+              8.0,
+              (MarkdownBlockMetrics m) => m.footnoteFirstBacklinkGap,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(footnoteFirstBacklinkGap: v),
+            ),
+            _doubleField(
+              'footnoteRepeatBacklinkGap',
+              6.0,
+              10.0,
+              (MarkdownBlockMetrics m) => m.footnoteRepeatBacklinkGap,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(footnoteRepeatBacklinkGap: v),
+            ),
+            _doubleField(
+              'footnoteTrailingWrapTopGap',
+              2.0,
+              6.0,
+              (MarkdownBlockMetrics m) => m.footnoteTrailingWrapTopGap,
+              (MarkdownBlockMetrics m, double v) =>
+                  m.copyWith(footnoteTrailingWrapTopGap: v),
+            ),
+          ];
+      expect(blockFields, hasLength(39));
+      _verifyFieldContracts<MarkdownBlockMetrics>(
+        className: 'MarkdownBlockMetrics',
+        defaults: const MarkdownBlockMetrics(),
+        lerp: MarkdownBlockMetrics.lerp,
+        fields: blockFields,
       );
-      expect(bmA, isNot(bmB));
-      expect(bmA.hashCode, isNot(bmB.hashCode));
-      expect(identical(MarkdownBlockMetrics.lerp(bmA, bmA, 0.5), bmA), isTrue);
-      expect(MarkdownBlockMetrics.lerp(bmA, bmB, 0.0), equals(bmA));
-      expect(MarkdownBlockMetrics.lerp(bmA, bmB, 1.0), equals(bmB));
-      final MarkdownBlockMetrics bmMid = MarkdownBlockMetrics.lerp(
-        bmA,
-        bmB,
-        0.5,
-      );
-      expect(bmMid.nestedBlockSpacingFactor, closeTo(1.0, 1e-6));
-      expect(bmMid.blockquoteBorderWidth, closeTo(5.0, 1e-6));
-      expect(bmMid.footnoteGutterWidth, closeTo(28.0, 1e-6));
 
+      final List<_FieldContract<MarkdownListMetrics>> listFields =
+          <_FieldContract<MarkdownListMetrics>>[
+            _doubleField(
+              'tightItemSpacing',
+              4.0,
+              8.0,
+              (MarkdownListMetrics m) => m.tightItemSpacing,
+              (MarkdownListMetrics m, double v) =>
+                  m.copyWith(tightItemSpacing: v),
+            ),
+            _doubleField(
+              'looseItemSpacing',
+              8.0,
+              12.0,
+              (MarkdownListMetrics m) => m.looseItemSpacing,
+              (MarkdownListMetrics m, double v) =>
+                  m.copyWith(looseItemSpacing: v),
+            ),
+            _doubleField(
+              'tightChildSpacing',
+              4.0,
+              8.0,
+              (MarkdownListMetrics m) => m.tightChildSpacing,
+              (MarkdownListMetrics m, double v) =>
+                  m.copyWith(tightChildSpacing: v),
+            ),
+            _doubleField(
+              'looseChildSpacingFactor',
+              0.65,
+              0.85,
+              (MarkdownListMetrics m) => m.looseChildSpacingFactor,
+              (MarkdownListMetrics m, double v) =>
+                  m.copyWith(looseChildSpacingFactor: v),
+            ),
+            _doubleField(
+              'markerGap',
+              8.0,
+              12.0,
+              (MarkdownListMetrics m) => m.markerGap,
+              (MarkdownListMetrics m, double v) => m.copyWith(markerGap: v),
+            ),
+            _doubleField(
+              'unorderedMarkerWidth',
+              18.0,
+              22.0,
+              (MarkdownListMetrics m) => m.unorderedMarkerWidth,
+              (MarkdownListMetrics m, double v) =>
+                  m.copyWith(unorderedMarkerWidth: v),
+            ),
+            _doubleField(
+              'orderedMarkerMinWidth',
+              26.0,
+              34.0,
+              (MarkdownListMetrics m) => m.orderedMarkerMinWidth,
+              (MarkdownListMetrics m, double v) =>
+                  m.copyWith(orderedMarkerMinWidth: v),
+            ),
+            _doubleField(
+              'orderedMarkerCharWidthFactor',
+              0.65,
+              0.75,
+              (MarkdownListMetrics m) => m.orderedMarkerCharWidthFactor,
+              (MarkdownListMetrics m, double v) =>
+                  m.copyWith(orderedMarkerCharWidthFactor: v),
+            ),
+            _doubleField(
+              'checkboxSize',
+              16.0,
+              20.0,
+              (MarkdownListMetrics m) => m.checkboxSize,
+              (MarkdownListMetrics m, double v) => m.copyWith(checkboxSize: v),
+            ),
+            _doubleField(
+              'checkboxBorderRadius',
+              3.5,
+              5.5,
+              (MarkdownListMetrics m) => m.checkboxBorderRadius,
+              (MarkdownListMetrics m, double v) =>
+                  m.copyWith(checkboxBorderRadius: v),
+            ),
+            _doubleField(
+              'checkboxBorderWidth',
+              1.5,
+              2.5,
+              (MarkdownListMetrics m) => m.checkboxBorderWidth,
+              (MarkdownListMetrics m, double v) =>
+                  m.copyWith(checkboxBorderWidth: v),
+            ),
+            _doubleField(
+              'checkboxGlyphFontSize',
+              11.0,
+              15.0,
+              (MarkdownListMetrics m) => m.checkboxGlyphFontSize,
+              (MarkdownListMetrics m, double v) =>
+                  m.copyWith(checkboxGlyphFontSize: v),
+            ),
+            _doubleField(
+              'checkboxStrokeWidth',
+              1.8,
+              2.2,
+              (MarkdownListMetrics m) => m.checkboxStrokeWidth,
+              (MarkdownListMetrics m, double v) =>
+                  m.copyWith(checkboxStrokeWidth: v),
+            ),
+            _doubleField(
+              'bulletRadius',
+              2.5,
+              3.5,
+              (MarkdownListMetrics m) => m.bulletRadius,
+              (MarkdownListMetrics m, double v) => m.copyWith(bulletRadius: v),
+            ),
+            _doubleField(
+              'bulletStrokeWidth',
+              1.25,
+              1.75,
+              (MarkdownListMetrics m) => m.bulletStrokeWidth,
+              (MarkdownListMetrics m, double v) =>
+                  m.copyWith(bulletStrokeWidth: v),
+            ),
+            _doubleField(
+              'squareBulletSize',
+              4.5,
+              6.5,
+              (MarkdownListMetrics m) => m.squareBulletSize,
+              (MarkdownListMetrics m, double v) =>
+                  m.copyWith(squareBulletSize: v),
+            ),
+            _FieldContract<MarkdownListMetrics>(
+              name: 'scaleWithFontSize',
+              defaultValue: false,
+              altValue: true,
+              expectedMid: true,
+              read: (MarkdownListMetrics m) => m.scaleWithFontSize,
+              copyWithAlt: (MarkdownListMetrics m) =>
+                  m.copyWith(scaleWithFontSize: true),
+            ),
+          ];
+      expect(listFields, hasLength(17));
+      _verifyFieldContracts<MarkdownListMetrics>(
+        className: 'MarkdownListMetrics',
+        defaults: const MarkdownListMetrics(),
+        lerp: MarkdownListMetrics.lerp,
+        fields: listFields,
+      );
       const MarkdownListMetrics lmA = MarkdownListMetrics();
-      final MarkdownListMetrics lmB = lmA.copyWith(
-        tightItemSpacing: 8.0,
-        looseItemSpacing: 12.0,
-        tightChildSpacing: 8.0,
-        looseChildSpacingFactor: 0.85,
-        markerGap: 12.0,
-        unorderedMarkerWidth: 22.0,
-        orderedMarkerMinWidth: 34.0,
-        orderedMarkerCharWidthFactor: 0.75,
+      final MarkdownListMetrics lmScaled = lmA.copyWith(
         checkboxSize: 20.0,
-        checkboxBorderRadius: 5.5,
-        checkboxBorderWidth: 2.5,
-        checkboxGlyphFontSize: 15.0,
-        checkboxStrokeWidth: 2.2,
-        bulletRadius: 3.5,
-        bulletStrokeWidth: 1.75,
-        squareBulletSize: 6.5,
         scaleWithFontSize: true,
       );
-      expect(lmA, isNot(lmB));
-      expect(lmA.hashCode, isNot(lmB.hashCode));
-      expect(identical(MarkdownListMetrics.lerp(lmA, lmA, 0.5), lmA), isTrue);
-      expect(MarkdownListMetrics.lerp(lmA, lmB, 0.0), equals(lmA));
-      expect(MarkdownListMetrics.lerp(lmA, lmB, 1.0), equals(lmB));
-      final MarkdownListMetrics lmMid = MarkdownListMetrics.lerp(lmA, lmB, 0.5);
-      expect(lmMid.checkboxSize, closeTo(18.0, 1e-6));
-      expect(lmMid.scaleWithFontSize, isTrue);
       expect(lmA.scaleFactorFor(24.0), 1.0);
-      expect(lmB.scaleFactorFor(24.0), 1.5);
-      expect(lmB.effectiveCheckboxSize(24.0), 30.0);
+      expect(lmScaled.scaleFactorFor(24.0), 1.5);
+      expect(lmScaled.effectiveCheckboxSize(24.0), 30.0);
 
-      const MarkdownTableMetrics tmA = MarkdownTableMetrics();
-      final MarkdownTableMetrics tmB = tmA.copyWith(
-        cellPaddingHorizontal: 16.0,
-        cellPaddingVertical: 12.0,
-        maxCellWidth: 500.0,
-        minColumnWidth: 64.0,
-        borderWidth: 2.0,
-        borderRadius: 10.0,
-        stripeFallbackAlpha: 0.55,
-        captionBottomSpacing: 10.0,
-        captionFontScale: 1.0,
+      final List<_FieldContract<MarkdownTableMetrics>> tableFields =
+          <_FieldContract<MarkdownTableMetrics>>[
+            _doubleField(
+              'cellPaddingHorizontal',
+              12.0,
+              16.0,
+              (MarkdownTableMetrics m) => m.cellPaddingHorizontal,
+              (MarkdownTableMetrics m, double v) =>
+                  m.copyWith(cellPaddingHorizontal: v),
+            ),
+            _doubleField(
+              'cellPaddingVertical',
+              8.0,
+              12.0,
+              (MarkdownTableMetrics m) => m.cellPaddingVertical,
+              (MarkdownTableMetrics m, double v) =>
+                  m.copyWith(cellPaddingVertical: v),
+            ),
+            _doubleField(
+              'maxCellWidth',
+              420.0,
+              500.0,
+              (MarkdownTableMetrics m) => m.maxCellWidth,
+              (MarkdownTableMetrics m, double v) => m.copyWith(maxCellWidth: v),
+            ),
+            _doubleField(
+              'minColumnWidth',
+              24.0,
+              64.0,
+              (MarkdownTableMetrics m) => m.minColumnWidth,
+              (MarkdownTableMetrics m, double v) =>
+                  m.copyWith(minColumnWidth: v),
+            ),
+            _doubleField(
+              'borderWidth',
+              1.0,
+              2.0,
+              (MarkdownTableMetrics m) => m.borderWidth,
+              (MarkdownTableMetrics m, double v) => m.copyWith(borderWidth: v),
+            ),
+            _doubleField(
+              'borderRadius',
+              6.0,
+              10.0,
+              (MarkdownTableMetrics m) => m.borderRadius,
+              (MarkdownTableMetrics m, double v) => m.copyWith(borderRadius: v),
+            ),
+            _doubleField(
+              'stripeFallbackAlpha',
+              0.35,
+              0.55,
+              (MarkdownTableMetrics m) => m.stripeFallbackAlpha,
+              (MarkdownTableMetrics m, double v) =>
+                  m.copyWith(stripeFallbackAlpha: v),
+            ),
+            _doubleField(
+              'captionBottomSpacing',
+              6.0,
+              10.0,
+              (MarkdownTableMetrics m) => m.captionBottomSpacing,
+              (MarkdownTableMetrics m, double v) =>
+                  m.copyWith(captionBottomSpacing: v),
+            ),
+            _doubleField(
+              'captionFontScale',
+              0.9,
+              1.0,
+              (MarkdownTableMetrics m) => m.captionFontScale,
+              (MarkdownTableMetrics m, double v) =>
+                  m.copyWith(captionFontScale: v),
+            ),
+          ];
+      expect(tableFields, hasLength(9));
+      _verifyFieldContracts<MarkdownTableMetrics>(
+        className: 'MarkdownTableMetrics',
+        defaults: const MarkdownTableMetrics(),
+        lerp: MarkdownTableMetrics.lerp,
+        fields: tableFields,
       );
-      expect(tmA, isNot(tmB));
-      expect(tmA.hashCode, isNot(tmB.hashCode));
-      expect(identical(MarkdownTableMetrics.lerp(tmA, tmA, 0.5), tmA), isTrue);
-      expect(MarkdownTableMetrics.lerp(tmA, tmB, 0.0), equals(tmA));
-      expect(MarkdownTableMetrics.lerp(tmA, tmB, 1.0), equals(tmB));
-      final MarkdownTableMetrics tmMid = MarkdownTableMetrics.lerp(
-        tmA,
-        tmB,
-        0.5,
-      );
-      expect(tmMid.cellPaddingHorizontal, closeTo(14.0, 1e-6));
-      expect(tmMid.minColumnWidth, closeTo(44.0, 1e-6));
 
-      const MarkdownChromeMetrics cmA = MarkdownChromeMetrics();
-      // Verify exact frontmatter defaults preserve 0.2.1 goldens.
-      expect(cmA.frontmatterBackgroundAlpha, 0.65);
-      expect(cmA.frontmatterBadgeFillAlpha, 0.14);
-      expect(cmA.frontmatterBadgeFontScale, 0.72);
-      expect(cmA.frontmatterBadgeLetterSpacing, 0.5);
-      expect(cmA.frontmatterHeaderGap, 8.0);
-      expect(cmA.frontmatterTitleFontScale, 0.8);
-      expect(cmA.frontmatterBodyTopSpacing, 8.0);
-      expect(cmA.frontmatterEntryVerticalPadding, 2.5);
-      expect(cmA.frontmatterRawFontScale, 0.82);
-      expect(cmA.frontmatterChipPaddingHorizontal, 7.0);
-      expect(cmA.frontmatterChipFillAlpha, 0.45);
-      expect(cmA.frontmatterChipBorderRadius, 999.0);
-
-      final MarkdownChromeMetrics cmB = cmA.copyWith(
-        cardBorderRadius: 12.0,
-        cardBorderWidth: 2.0,
-        focusBorderWidth: 2.5,
-        focusBorderRadius: 8.0,
-        codeBodyPadding: 20.0,
-        codeCopyFeedbackDuration: const Duration(milliseconds: 2500),
-        frontmatterPadding: 18.0,
-        detailsChevronWidth: 24.0,
-        kbdBorderRadius: 8.0,
-        mermaidCardPadding: 22.0,
-      );
-      expect(cmA, isNot(cmB));
-      expect(cmA.hashCode, isNot(cmB.hashCode));
-      expect(identical(MarkdownChromeMetrics.lerp(cmA, cmA, 0.5), cmA), isTrue);
-      expect(MarkdownChromeMetrics.lerp(cmA, cmB, 0.0), equals(cmA));
-      expect(MarkdownChromeMetrics.lerp(cmA, cmB, 1.0), equals(cmB));
-      final MarkdownChromeMetrics cmMid = MarkdownChromeMetrics.lerp(
-        cmA,
-        cmB,
-        0.5,
-      );
-      expect(cmMid.cardBorderRadius, closeTo(10.0, 1e-6));
-      expect(
-        cmMid.codeCopyFeedbackDuration,
-        const Duration(milliseconds: 2000),
+      const Duration altCopyDuration = Duration(milliseconds: 2500);
+      final List<_FieldContract<MarkdownChromeMetrics>> chromeFields =
+          <_FieldContract<MarkdownChromeMetrics>>[
+            _doubleField(
+              'cardBorderRadius',
+              8.0,
+              12.0,
+              (MarkdownChromeMetrics m) => m.cardBorderRadius,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(cardBorderRadius: v),
+            ),
+            _doubleField(
+              'cardBorderWidth',
+              1.0,
+              2.0,
+              (MarkdownChromeMetrics m) => m.cardBorderWidth,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(cardBorderWidth: v),
+            ),
+            _doubleField(
+              'focusBorderWidth',
+              1.5,
+              2.5,
+              (MarkdownChromeMetrics m) => m.focusBorderWidth,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(focusBorderWidth: v),
+            ),
+            _doubleField(
+              'focusBorderRadius',
+              4.0,
+              8.0,
+              (MarkdownChromeMetrics m) => m.focusBorderRadius,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(focusBorderRadius: v),
+            ),
+            _doubleField(
+              'codeHeaderPaddingHorizontal',
+              12.0,
+              16.0,
+              (MarkdownChromeMetrics m) => m.codeHeaderPaddingHorizontal,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(codeHeaderPaddingHorizontal: v),
+            ),
+            _doubleField(
+              'codeHeaderPaddingVertical',
+              6.0,
+              10.0,
+              (MarkdownChromeMetrics m) => m.codeHeaderPaddingVertical,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(codeHeaderPaddingVertical: v),
+            ),
+            _doubleField(
+              'codeBodyPadding',
+              12.0,
+              20.0,
+              (MarkdownChromeMetrics m) => m.codeBodyPadding,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(codeBodyPadding: v),
+            ),
+            _doubleField(
+              'codeBadgeFontScale',
+              0.8,
+              0.9,
+              (MarkdownChromeMetrics m) => m.codeBadgeFontScale,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(codeBadgeFontScale: v),
+            ),
+            _doubleField(
+              'codeBadgeFillAlpha',
+              0.45,
+              0.65,
+              (MarkdownChromeMetrics m) => m.codeBadgeFillAlpha,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(codeBadgeFillAlpha: v),
+            ),
+            _doubleField(
+              'codeBadgeBorderRadius',
+              4.0,
+              8.0,
+              (MarkdownChromeMetrics m) => m.codeBadgeBorderRadius,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(codeBadgeBorderRadius: v),
+            ),
+            _doubleField(
+              'codeBadgePaddingHorizontal',
+              6.0,
+              10.0,
+              (MarkdownChromeMetrics m) => m.codeBadgePaddingHorizontal,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(codeBadgePaddingHorizontal: v),
+            ),
+            _doubleField(
+              'codeBadgePaddingVertical',
+              2.0,
+              4.0,
+              (MarkdownChromeMetrics m) => m.codeBadgePaddingVertical,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(codeBadgePaddingVertical: v),
+            ),
+            _doubleField(
+              'codeCopyFontScale',
+              0.78,
+              0.88,
+              (MarkdownChromeMetrics m) => m.codeCopyFontScale,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(codeCopyFontScale: v),
+            ),
+            _FieldContract<MarkdownChromeMetrics>(
+              name: 'codeCopyFeedbackDuration',
+              defaultValue: const Duration(milliseconds: 1500),
+              altValue: altCopyDuration,
+              expectedMid: const Duration(milliseconds: 2000),
+              read: (MarkdownChromeMetrics m) => m.codeCopyFeedbackDuration,
+              copyWithAlt: (MarkdownChromeMetrics m) =>
+                  m.copyWith(codeCopyFeedbackDuration: altCopyDuration),
+            ),
+            _doubleField(
+              'frontmatterPadding',
+              12.0,
+              18.0,
+              (MarkdownChromeMetrics m) => m.frontmatterPadding,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(frontmatterPadding: v),
+            ),
+            _doubleField(
+              'frontmatterBackgroundAlpha',
+              0.65,
+              0.85,
+              (MarkdownChromeMetrics m) => m.frontmatterBackgroundAlpha,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(frontmatterBackgroundAlpha: v),
+            ),
+            _doubleField(
+              'frontmatterBadgePaddingHorizontal',
+              6.0,
+              10.0,
+              (MarkdownChromeMetrics m) => m.frontmatterBadgePaddingHorizontal,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(frontmatterBadgePaddingHorizontal: v),
+            ),
+            _doubleField(
+              'frontmatterBadgePaddingVertical',
+              2.0,
+              4.0,
+              (MarkdownChromeMetrics m) => m.frontmatterBadgePaddingVertical,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(frontmatterBadgePaddingVertical: v),
+            ),
+            _doubleField(
+              'frontmatterBadgeFillAlpha',
+              0.14,
+              0.24,
+              (MarkdownChromeMetrics m) => m.frontmatterBadgeFillAlpha,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(frontmatterBadgeFillAlpha: v),
+            ),
+            _doubleField(
+              'frontmatterBadgeBorderRadius',
+              4.0,
+              8.0,
+              (MarkdownChromeMetrics m) => m.frontmatterBadgeBorderRadius,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(frontmatterBadgeBorderRadius: v),
+            ),
+            _doubleField(
+              'frontmatterBadgeFontScale',
+              0.72,
+              0.82,
+              (MarkdownChromeMetrics m) => m.frontmatterBadgeFontScale,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(frontmatterBadgeFontScale: v),
+            ),
+            _doubleField(
+              'frontmatterBadgeLetterSpacing',
+              0.5,
+              1.1,
+              (MarkdownChromeMetrics m) => m.frontmatterBadgeLetterSpacing,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(frontmatterBadgeLetterSpacing: v),
+            ),
+            _doubleField(
+              'frontmatterHeaderGap',
+              8.0,
+              12.0,
+              (MarkdownChromeMetrics m) => m.frontmatterHeaderGap,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(frontmatterHeaderGap: v),
+            ),
+            _doubleField(
+              'frontmatterTitleFontScale',
+              0.8,
+              0.9,
+              (MarkdownChromeMetrics m) => m.frontmatterTitleFontScale,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(frontmatterTitleFontScale: v),
+            ),
+            _doubleField(
+              'frontmatterBodyTopSpacing',
+              8.0,
+              12.0,
+              (MarkdownChromeMetrics m) => m.frontmatterBodyTopSpacing,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(frontmatterBodyTopSpacing: v),
+            ),
+            _doubleField(
+              'frontmatterEntryVerticalPadding',
+              2.5,
+              4.5,
+              (MarkdownChromeMetrics m) => m.frontmatterEntryVerticalPadding,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(frontmatterEntryVerticalPadding: v),
+            ),
+            _doubleField(
+              'frontmatterRawFontScale',
+              0.82,
+              0.92,
+              (MarkdownChromeMetrics m) => m.frontmatterRawFontScale,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(frontmatterRawFontScale: v),
+            ),
+            _doubleField(
+              'frontmatterValueFontScale',
+              0.85,
+              0.95,
+              (MarkdownChromeMetrics m) => m.frontmatterValueFontScale,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(frontmatterValueFontScale: v),
+            ),
+            _doubleField(
+              'frontmatterChipSpacing',
+              6.0,
+              10.0,
+              (MarkdownChromeMetrics m) => m.frontmatterChipSpacing,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(frontmatterChipSpacing: v),
+            ),
+            _doubleField(
+              'frontmatterChipRunSpacing',
+              4.0,
+              8.0,
+              (MarkdownChromeMetrics m) => m.frontmatterChipRunSpacing,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(frontmatterChipRunSpacing: v),
+            ),
+            _doubleField(
+              'frontmatterChipPaddingHorizontal',
+              7.0,
+              11.0,
+              (MarkdownChromeMetrics m) => m.frontmatterChipPaddingHorizontal,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(frontmatterChipPaddingHorizontal: v),
+            ),
+            _doubleField(
+              'frontmatterChipPaddingVertical',
+              2.0,
+              4.0,
+              (MarkdownChromeMetrics m) => m.frontmatterChipPaddingVertical,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(frontmatterChipPaddingVertical: v),
+            ),
+            _doubleField(
+              'frontmatterChipFillAlpha',
+              0.45,
+              0.65,
+              (MarkdownChromeMetrics m) => m.frontmatterChipFillAlpha,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(frontmatterChipFillAlpha: v),
+            ),
+            _doubleField(
+              'frontmatterChipBorderRadius',
+              999.0,
+              12.0,
+              (MarkdownChromeMetrics m) => m.frontmatterChipBorderRadius,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(frontmatterChipBorderRadius: v),
+            ),
+            _doubleField(
+              'detailsSummaryPaddingHorizontal',
+              12.0,
+              16.0,
+              (MarkdownChromeMetrics m) => m.detailsSummaryPaddingHorizontal,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(detailsSummaryPaddingHorizontal: v),
+            ),
+            _doubleField(
+              'detailsSummaryPaddingVertical',
+              10.0,
+              14.0,
+              (MarkdownChromeMetrics m) => m.detailsSummaryPaddingVertical,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(detailsSummaryPaddingVertical: v),
+            ),
+            _doubleField(
+              'detailsChevronWidth',
+              18.0,
+              24.0,
+              (MarkdownChromeMetrics m) => m.detailsChevronWidth,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(detailsChevronWidth: v),
+            ),
+            _doubleField(
+              'detailsChevronGap',
+              4.0,
+              8.0,
+              (MarkdownChromeMetrics m) => m.detailsChevronGap,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(detailsChevronGap: v),
+            ),
+            _doubleField(
+              'detailsBodyPadding',
+              12.0,
+              16.0,
+              (MarkdownChromeMetrics m) => m.detailsBodyPadding,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(detailsBodyPadding: v),
+            ),
+            _doubleField(
+              'figurePadding',
+              12.0,
+              18.0,
+              (MarkdownChromeMetrics m) => m.figurePadding,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(figurePadding: v),
+            ),
+            _doubleField(
+              'figureCaptionTopSpacing',
+              8.0,
+              12.0,
+              (MarkdownChromeMetrics m) => m.figureCaptionTopSpacing,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(figureCaptionTopSpacing: v),
+            ),
+            _doubleField(
+              'figureCaptionFontScale',
+              0.88,
+              0.96,
+              (MarkdownChromeMetrics m) => m.figureCaptionFontScale,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(figureCaptionFontScale: v),
+            ),
+            _doubleField(
+              'mathBlockPaddingHorizontal',
+              14.0,
+              20.0,
+              (MarkdownChromeMetrics m) => m.mathBlockPaddingHorizontal,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(mathBlockPaddingHorizontal: v),
+            ),
+            _doubleField(
+              'mathBlockPaddingVertical',
+              12.0,
+              16.0,
+              (MarkdownChromeMetrics m) => m.mathBlockPaddingVertical,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(mathBlockPaddingVertical: v),
+            ),
+            _doubleField(
+              'mathBlockBackgroundAlpha',
+              0.7,
+              0.9,
+              (MarkdownChromeMetrics m) => m.mathBlockBackgroundAlpha,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(mathBlockBackgroundAlpha: v),
+            ),
+            _doubleField(
+              'inlineCodeFontScale',
+              0.9,
+              0.96,
+              (MarkdownChromeMetrics m) => m.inlineCodeFontScale,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(inlineCodeFontScale: v),
+            ),
+            _doubleField(
+              'kbdFontScale',
+              0.82,
+              0.92,
+              (MarkdownChromeMetrics m) => m.kbdFontScale,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(kbdFontScale: v),
+            ),
+            _doubleField(
+              'kbdLineHeight',
+              1.15,
+              1.35,
+              (MarkdownChromeMetrics m) => m.kbdLineHeight,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(kbdLineHeight: v),
+            ),
+            _doubleField(
+              'kbdPaddingHorizontal',
+              5.0,
+              9.0,
+              (MarkdownChromeMetrics m) => m.kbdPaddingHorizontal,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(kbdPaddingHorizontal: v),
+            ),
+            _doubleField(
+              'kbdPaddingVertical',
+              1.5,
+              3.5,
+              (MarkdownChromeMetrics m) => m.kbdPaddingVertical,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(kbdPaddingVertical: v),
+            ),
+            _doubleField(
+              'kbdBorderRadius',
+              4.0,
+              8.0,
+              (MarkdownChromeMetrics m) => m.kbdBorderRadius,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(kbdBorderRadius: v),
+            ),
+            _doubleField(
+              'kbdBorderWidth',
+              1.0,
+              2.0,
+              (MarkdownChromeMetrics m) => m.kbdBorderWidth,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(kbdBorderWidth: v),
+            ),
+            _doubleField(
+              'kbdBottomBorderWidth',
+              2.0,
+              4.0,
+              (MarkdownChromeMetrics m) => m.kbdBottomBorderWidth,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(kbdBottomBorderWidth: v),
+            ),
+            _doubleField(
+              'inlineMathPaddingHorizontal',
+              4.0,
+              8.0,
+              (MarkdownChromeMetrics m) => m.inlineMathPaddingHorizontal,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(inlineMathPaddingHorizontal: v),
+            ),
+            _doubleField(
+              'inlineMathPaddingVertical',
+              1.0,
+              3.0,
+              (MarkdownChromeMetrics m) => m.inlineMathPaddingVertical,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(inlineMathPaddingVertical: v),
+            ),
+            _doubleField(
+              'inlineMathBorderRadius',
+              4.0,
+              8.0,
+              (MarkdownChromeMetrics m) => m.inlineMathBorderRadius,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(inlineMathBorderRadius: v),
+            ),
+            _doubleField(
+              'inlineMathFontScale',
+              0.92,
+              1.0,
+              (MarkdownChromeMetrics m) => m.inlineMathFontScale,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(inlineMathFontScale: v),
+            ),
+            _doubleField(
+              'scriptFontScale',
+              0.74,
+              0.84,
+              (MarkdownChromeMetrics m) => m.scriptFontScale,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(scriptFontScale: v),
+            ),
+            _doubleField(
+              'superscriptOffsetFactor',
+              0.3,
+              0.5,
+              (MarkdownChromeMetrics m) => m.superscriptOffsetFactor,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(superscriptOffsetFactor: v),
+            ),
+            _doubleField(
+              'subscriptOffsetFactor',
+              0.2,
+              0.4,
+              (MarkdownChromeMetrics m) => m.subscriptOffsetFactor,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(subscriptOffsetFactor: v),
+            ),
+            _doubleField(
+              'footnoteRefFontScale',
+              0.72,
+              0.82,
+              (MarkdownChromeMetrics m) => m.footnoteRefFontScale,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(footnoteRefFontScale: v),
+            ),
+            _doubleField(
+              'footnoteRefOffsetFactor',
+              0.28,
+              0.48,
+              (MarkdownChromeMetrics m) => m.footnoteRefOffsetFactor,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(footnoteRefOffsetFactor: v),
+            ),
+            _doubleField(
+              'smallTagFontScale',
+              0.85,
+              0.95,
+              (MarkdownChromeMetrics m) => m.smallTagFontScale,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(smallTagFontScale: v),
+            ),
+            _doubleField(
+              'imagePlaceholderPaddingHorizontal',
+              12.0,
+              18.0,
+              (MarkdownChromeMetrics m) => m.imagePlaceholderPaddingHorizontal,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(imagePlaceholderPaddingHorizontal: v),
+            ),
+            _doubleField(
+              'imagePlaceholderPaddingVertical',
+              10.0,
+              14.0,
+              (MarkdownChromeMetrics m) => m.imagePlaceholderPaddingVertical,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(imagePlaceholderPaddingVertical: v),
+            ),
+            _doubleField(
+              'imagePlaceholderWrapSpacing',
+              10.0,
+              14.0,
+              (MarkdownChromeMetrics m) => m.imagePlaceholderWrapSpacing,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(imagePlaceholderWrapSpacing: v),
+            ),
+            _doubleField(
+              'imagePlaceholderWrapRunSpacing',
+              6.0,
+              10.0,
+              (MarkdownChromeMetrics m) => m.imagePlaceholderWrapRunSpacing,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(imagePlaceholderWrapRunSpacing: v),
+            ),
+            _doubleField(
+              'imagePlaceholderTitleFontScale',
+              0.88,
+              0.96,
+              (MarkdownChromeMetrics m) => m.imagePlaceholderTitleFontScale,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(imagePlaceholderTitleFontScale: v),
+            ),
+            _doubleField(
+              'imagePlaceholderSubtitleFontScale',
+              0.78,
+              0.88,
+              (MarkdownChromeMetrics m) => m.imagePlaceholderSubtitleFontScale,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(imagePlaceholderSubtitleFontScale: v),
+            ),
+            _doubleField(
+              'imagePlaceholderActionPaddingHorizontal',
+              10.0,
+              14.0,
+              (MarkdownChromeMetrics m) =>
+                  m.imagePlaceholderActionPaddingHorizontal,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(imagePlaceholderActionPaddingHorizontal: v),
+            ),
+            _doubleField(
+              'imagePlaceholderActionPaddingVertical',
+              5.0,
+              9.0,
+              (MarkdownChromeMetrics m) =>
+                  m.imagePlaceholderActionPaddingVertical,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(imagePlaceholderActionPaddingVertical: v),
+            ),
+            _doubleField(
+              'imagePlaceholderActionBorderRadius',
+              6.0,
+              10.0,
+              (MarkdownChromeMetrics m) => m.imagePlaceholderActionBorderRadius,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(imagePlaceholderActionBorderRadius: v),
+            ),
+            _doubleField(
+              'imagePlaceholderActionFillAlpha',
+              0.14,
+              0.24,
+              (MarkdownChromeMetrics m) => m.imagePlaceholderActionFillAlpha,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(imagePlaceholderActionFillAlpha: v),
+            ),
+            _doubleField(
+              'imagePlaceholderActionBorderAlpha',
+              0.4,
+              0.6,
+              (MarkdownChromeMetrics m) => m.imagePlaceholderActionBorderAlpha,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(imagePlaceholderActionBorderAlpha: v),
+            ),
+            _doubleField(
+              'imagePlaceholderActionFontScale',
+              0.8,
+              0.9,
+              (MarkdownChromeMetrics m) => m.imagePlaceholderActionFontScale,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(imagePlaceholderActionFontScale: v),
+            ),
+            _doubleField(
+              'mermaidCardPadding',
+              14.0,
+              22.0,
+              (MarkdownChromeMetrics m) => m.mermaidCardPadding,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(mermaidCardPadding: v),
+            ),
+            _doubleField(
+              'mermaidLoadingVerticalPadding',
+              20.0,
+              28.0,
+              (MarkdownChromeMetrics m) => m.mermaidLoadingVerticalPadding,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(mermaidLoadingVerticalPadding: v),
+            ),
+            _doubleField(
+              'mermaidLoadingFontScale',
+              0.85,
+              0.95,
+              (MarkdownChromeMetrics m) => m.mermaidLoadingFontScale,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(mermaidLoadingFontScale: v),
+            ),
+            _doubleField(
+              'mermaidStreamingHintFontScale',
+              0.82,
+              0.92,
+              (MarkdownChromeMetrics m) => m.mermaidStreamingHintFontScale,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(mermaidStreamingHintFontScale: v),
+            ),
+            _doubleField(
+              'mermaidErrorBannerVerticalPadding',
+              8.0,
+              12.0,
+              (MarkdownChromeMetrics m) => m.mermaidErrorBannerVerticalPadding,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(mermaidErrorBannerVerticalPadding: v),
+            ),
+            _doubleField(
+              'mermaidMinReadableScale',
+              0.55,
+              0.75,
+              (MarkdownChromeMetrics m) => m.mermaidMinReadableScale,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(mermaidMinReadableScale: v),
+            ),
+            _doubleField(
+              'mermaidToolbarOffset',
+              8.0,
+              12.0,
+              (MarkdownChromeMetrics m) => m.mermaidToolbarOffset,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(mermaidToolbarOffset: v),
+            ),
+            _doubleField(
+              'mermaidToolbarPaddingHorizontal',
+              4.0,
+              8.0,
+              (MarkdownChromeMetrics m) => m.mermaidToolbarPaddingHorizontal,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(mermaidToolbarPaddingHorizontal: v),
+            ),
+            _doubleField(
+              'mermaidToolbarPaddingVertical',
+              3.0,
+              7.0,
+              (MarkdownChromeMetrics m) => m.mermaidToolbarPaddingVertical,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(mermaidToolbarPaddingVertical: v),
+            ),
+            _doubleField(
+              'mermaidToolbarButtonPaddingHorizontal',
+              8.0,
+              12.0,
+              (MarkdownChromeMetrics m) =>
+                  m.mermaidToolbarButtonPaddingHorizontal,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(mermaidToolbarButtonPaddingHorizontal: v),
+            ),
+            _doubleField(
+              'mermaidToolbarButtonPaddingVertical',
+              2.0,
+              6.0,
+              (MarkdownChromeMetrics m) =>
+                  m.mermaidToolbarButtonPaddingVertical,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(mermaidToolbarButtonPaddingVertical: v),
+            ),
+            _doubleField(
+              'mermaidToolbarBackgroundAlpha',
+              0.94,
+              0.74,
+              (MarkdownChromeMetrics m) => m.mermaidToolbarBackgroundAlpha,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(mermaidToolbarBackgroundAlpha: v),
+            ),
+            _doubleField(
+              'mermaidToolbarDividerHeight',
+              12.0,
+              18.0,
+              (MarkdownChromeMetrics m) => m.mermaidToolbarDividerHeight,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(mermaidToolbarDividerHeight: v),
+            ),
+          ];
+      expect(chromeFields, hasLength(88));
+      _verifyFieldContracts<MarkdownChromeMetrics>(
+        className: 'MarkdownChromeMetrics',
+        defaults: const MarkdownChromeMetrics(),
+        lerp: MarkdownChromeMetrics.lerp,
+        fields: chromeFields,
       );
 
       // Alert palette and colors identical guards.
@@ -423,31 +1672,204 @@ void main() {
         isTrue,
       );
 
-      // MarkdownThemeData lerp guards with nullable tokens & inherit flag.
+      // Per-field contract over all 14 new MarkdownThemeData fields.
+      const TextStyle altHighlightStyle = TextStyle(color: Color(0xFF112233));
+      const MarkdownBlockMetrics altBlockMetrics = MarkdownBlockMetrics(
+        blockquoteBorderWidth: 8.0,
+      );
+      const MarkdownListMetrics altListMetrics = MarkdownListMetrics(
+        checkboxSize: 20.0,
+      );
+      const MarkdownTableMetrics altTableMetrics = MarkdownTableMetrics(
+        minColumnWidth: 64.0,
+      );
+      const MarkdownChromeMetrics altChromeMetrics = MarkdownChromeMetrics(
+        cardBorderRadius: 12.0,
+      );
+      final List<_FieldContract<MarkdownThemeData>> themeFields =
+          <_FieldContract<MarkdownThemeData>>[
+            _FieldContract<MarkdownThemeData>(
+              name: 'headingFontWeight',
+              defaultValue: FontWeight.w700,
+              altValue: FontWeight.w500,
+              expectedMid: FontWeight.w600,
+              read: (MarkdownThemeData t) => t.headingFontWeight,
+              copyWithAlt: (MarkdownThemeData t) =>
+                  t.copyWith(headingFontWeight: FontWeight.w500),
+            ),
+            _FieldContract<MarkdownThemeData>(
+              name: 'highlightStyle',
+              defaultValue: null,
+              altValue: altHighlightStyle,
+              expectedMid: TextStyle.lerp(null, altHighlightStyle, 0.5),
+              read: (MarkdownThemeData t) => t.highlightStyle,
+              copyWithAlt: (MarkdownThemeData t) =>
+                  t.copyWith(highlightStyle: altHighlightStyle),
+            ),
+            _FieldContract<MarkdownThemeData>(
+              name: 'findMatchColor',
+              defaultValue: const Color(0x66FACC15),
+              altValue: const Color(0x6600FF00),
+              expectedMid: Color.lerp(
+                const Color(0x66FACC15),
+                const Color(0x6600FF00),
+                0.5,
+              ),
+              read: (MarkdownThemeData t) => t.findMatchColor,
+              copyWithAlt: (MarkdownThemeData t) =>
+                  t.copyWith(findMatchColor: const Color(0x6600FF00)),
+            ),
+            _FieldContract<MarkdownThemeData>(
+              name: 'currentFindMatchColor',
+              defaultValue: const Color(0xB3F97316),
+              altValue: const Color(0xB30000FF),
+              expectedMid: Color.lerp(
+                const Color(0xB3F97316),
+                const Color(0xB30000FF),
+                0.5,
+              ),
+              read: (MarkdownThemeData t) => t.currentFindMatchColor,
+              copyWithAlt: (MarkdownThemeData t) =>
+                  t.copyWith(currentFindMatchColor: const Color(0xB30000FF)),
+            ),
+            _FieldContract<MarkdownThemeData>(
+              name: 'taskCheckColor',
+              defaultValue: null,
+              altValue: const Color(0xFF123456),
+              expectedMid: Color.lerp(
+                const Color(0xFFFFFFFF),
+                const Color(0xFF123456),
+                0.5,
+              ),
+              read: (MarkdownThemeData t) => t.taskCheckColor,
+              copyWithAlt: (MarkdownThemeData t) =>
+                  t.copyWith(taskCheckColor: const Color(0xFF123456)),
+            ),
+            _FieldContract<MarkdownThemeData>(
+              name: 'inlineCodeForeground',
+              defaultValue: null,
+              altValue: const Color(0xFF112233),
+              expectedMid: Color.lerp(
+                const Color(0xFF0F172A),
+                const Color(0xFF112233),
+                0.5,
+              ),
+              read: (MarkdownThemeData t) => t.inlineCodeForeground,
+              copyWithAlt: (MarkdownThemeData t) =>
+                  t.copyWith(inlineCodeForeground: const Color(0xFF112233)),
+            ),
+            _FieldContract<MarkdownThemeData>(
+              name: 'inlineCodeBackground',
+              defaultValue: null,
+              altValue: const Color(0xFFEEEEEE),
+              expectedMid: Color.lerp(
+                const Color(0xFFF1F5F9),
+                const Color(0xFFEEEEEE),
+                0.5,
+              ),
+              read: (MarkdownThemeData t) => t.inlineCodeBackground,
+              copyWithAlt: (MarkdownThemeData t) =>
+                  t.copyWith(inlineCodeBackground: const Color(0xFFEEEEEE)),
+            ),
+            _FieldContract<MarkdownThemeData>(
+              name: 'inheritInlineCodeForeground',
+              defaultValue: false,
+              altValue: true,
+              expectedMid: true,
+              read: (MarkdownThemeData t) => t.inheritInlineCodeForeground,
+              copyWithAlt: (MarkdownThemeData t) =>
+                  t.copyWith(inheritInlineCodeForeground: true),
+            ),
+            _FieldContract<MarkdownThemeData>(
+              name: 'blockquoteForeground',
+              defaultValue: null,
+              altValue: const Color(0xFF445566),
+              expectedMid: Color.lerp(
+                const Color(0xFF475569),
+                const Color(0xFF445566),
+                0.5,
+              ),
+              read: (MarkdownThemeData t) => t.blockquoteForeground,
+              copyWithAlt: (MarkdownThemeData t) =>
+                  t.copyWith(blockquoteForeground: const Color(0xFF445566)),
+            ),
+            _FieldContract<MarkdownThemeData>(
+              name: 'footnoteForeground',
+              defaultValue: null,
+              altValue: const Color(0xFF778899),
+              expectedMid: Color.lerp(
+                const Color(0xFF0F172A),
+                const Color(0xFF778899),
+                0.5,
+              ),
+              read: (MarkdownThemeData t) => t.footnoteForeground,
+              copyWithAlt: (MarkdownThemeData t) =>
+                  t.copyWith(footnoteForeground: const Color(0xFF778899)),
+            ),
+            _FieldContract<MarkdownThemeData>(
+              name: 'blockMetrics',
+              defaultValue: const MarkdownBlockMetrics(),
+              altValue: altBlockMetrics,
+              expectedMid: const MarkdownBlockMetrics(
+                blockquoteBorderWidth: 6.0,
+              ),
+              read: (MarkdownThemeData t) => t.blockMetrics,
+              copyWithAlt: (MarkdownThemeData t) =>
+                  t.copyWith(blockMetrics: altBlockMetrics),
+            ),
+            _FieldContract<MarkdownThemeData>(
+              name: 'listMetrics',
+              defaultValue: const MarkdownListMetrics(),
+              altValue: altListMetrics,
+              expectedMid: const MarkdownListMetrics(checkboxSize: 18.0),
+              read: (MarkdownThemeData t) => t.listMetrics,
+              copyWithAlt: (MarkdownThemeData t) =>
+                  t.copyWith(listMetrics: altListMetrics),
+            ),
+            _FieldContract<MarkdownThemeData>(
+              name: 'tableMetrics',
+              defaultValue: const MarkdownTableMetrics(),
+              altValue: altTableMetrics,
+              expectedMid: const MarkdownTableMetrics(minColumnWidth: 44.0),
+              read: (MarkdownThemeData t) => t.tableMetrics,
+              copyWithAlt: (MarkdownThemeData t) =>
+                  t.copyWith(tableMetrics: altTableMetrics),
+            ),
+            _FieldContract<MarkdownThemeData>(
+              name: 'chromeMetrics',
+              defaultValue: const MarkdownChromeMetrics(),
+              altValue: altChromeMetrics,
+              expectedMid: const MarkdownChromeMetrics(cardBorderRadius: 10.0),
+              read: (MarkdownThemeData t) => t.chromeMetrics,
+              copyWithAlt: (MarkdownThemeData t) =>
+                  t.copyWith(chromeMetrics: altChromeMetrics),
+            ),
+          ];
+      expect(themeFields, hasLength(14));
+      _verifyFieldContracts<MarkdownThemeData>(
+        className: 'MarkdownThemeData',
+        defaults: const MarkdownThemeData.light(),
+        lerp: MarkdownThemeData.lerp,
+        fields: themeFields,
+      );
+
+      // Verify dark-theme defaults and effective task checkmark colors.
+      const MarkdownThemeData lightDefaults = MarkdownThemeData.light();
+      const MarkdownThemeData darkDefaults = MarkdownThemeData.dark();
+      expect(lightDefaults.effectiveTaskCheckColor, const Color(0xFFFFFFFF));
+      expect(darkDefaults.findMatchColor, const Color(0x66EAB308));
+      expect(darkDefaults.currentFindMatchColor, const Color(0xB3FB923C));
+      expect(darkDefaults.taskCheckColor, isNull);
+      expect(darkDefaults.effectiveTaskCheckColor, const Color(0xFF0F172A));
+
+      // MarkdownThemeData lerp(0.0) preserves null tokens with inherit flag.
       const MarkdownThemeData themeA = MarkdownThemeData.light(
         inheritInlineCodeForeground: true,
       );
       final MarkdownThemeData themeB = themeA.copyWith(
-        headingFontWeight: FontWeight.w500,
-        highlightStyle: const TextStyle(color: Color(0xFF112233)),
-        findMatchColor: const Color(0x6600FF00),
-        currentFindMatchColor: const Color(0xB30000FF),
-        taskCheckColor: const Color(0xFF123456),
         inlineCodeForeground: const Color(0xFF112233),
-        inlineCodeBackground: const Color(0xFFEEEEEE),
-        inheritInlineCodeForeground: false,
         blockquoteForeground: const Color(0xFF445566),
-        footnoteForeground: const Color(0xFF778899),
-        blockMetrics: bmB,
-        listMetrics: lmB,
-        tableMetrics: tmB,
-        chromeMetrics: cmB,
-      );
-      expect(themeA, isNot(themeB));
-      expect(themeA.hashCode, isNot(themeB.hashCode));
-      expect(
-        identical(MarkdownThemeData.lerp(themeA, themeA, 0.5), themeA),
-        isTrue,
+        inheritInlineCodeForeground: false,
       );
       final MarkdownThemeData atZero = MarkdownThemeData.lerp(
         themeA,
@@ -458,20 +1880,6 @@ void main() {
       expect(atZero.inlineCodeForeground, isNull);
       expect(atZero.blockquoteForeground, isNull);
       expect(atZero.inheritInlineCodeForeground, isTrue);
-      expect(MarkdownThemeData.lerp(themeA, themeB, 1.0), equals(themeB));
-
-      final MarkdownThemeData atHalf = MarkdownThemeData.lerp(
-        themeA,
-        themeB,
-        0.5,
-      );
-      expect(atHalf.headingFontWeight, FontWeight.w600);
-      expect(atHalf.blockMetrics, equals(bmMid));
-      expect(atHalf.listMetrics, equals(lmMid));
-      expect(atHalf.tableMetrics, equals(tmMid));
-      expect(atHalf.chromeMetrics, equals(cmMid));
-      expect(atHalf.inlineCodeForeground, isNotNull);
-      expect(atHalf.blockquoteForeground, isNotNull);
     });
 
     testWidgets(
@@ -773,26 +2181,51 @@ void main() {
             .renderObject<RenderMarkdownStreamingCanvas>(
               find.byType(MarkdownStreamingCanvasLeaf),
             );
+        _RecordedDrawParagraph findMarkerAtY(
+          _RecordingCanvas rec,
+          double targetY,
+        ) {
+          return rec.paragraphs.singleWhere(
+            (_RecordedDrawParagraph p) =>
+                p.offset.dx == 0.0 && (p.offset.dy - targetY).abs() < 1e-6,
+          );
+        }
+
         final double dxBefore10 = canvasBox.debugTextRuns.first.offset.dx;
+        final double dyBefore10 = canvasBox.debugTextRuns.first.offset.dy;
         expect(dxBefore10, closeTo(26.0 + 8.0, 1e-6));
+        final _RecordingCanvas recBefore10 = _recordRenderBoxPaint(canvasBox);
+        expect(
+          findMarkerAtY(recBefore10, dyBefore10).paragraph.width,
+          closeTo(26.0, 1e-6),
+        );
 
         for (int n = 3; n <= 10; n++) {
           stream.append('$n. item$n\n');
         }
         await tester.pump();
         final double dxAfter10 = canvasBox.debugTextRuns.first.offset.dx;
+        final double dyAfter10 = canvasBox.debugTextRuns.first.offset.dy;
         final double dxItem10 = canvasBox.debugTextRuns.last.offset.dx;
         expect(dxAfter10, closeTo(dxItem10, 1e-6));
         expect(dxAfter10, greaterThan(dxBefore10));
+        final _RecordingCanvas recAfter10 = _recordRenderBoxPaint(canvasBox);
+        expect(
+          findMarkerAtY(recAfter10, dyAfter10).paragraph.width,
+          closeTo(31.2, 1e-6),
+        );
 
-        // Two ordered lists with different digit counts in the same canvas do
-        // not collide in _orderedMarkerPainters.
+        // Two ordered lists with colliding '1.' markers but different digit
+        // counts (1..2 vs 1..100) paint '1.' at 26.0px and 41.6px respectively
+        // without colliding in _orderedMarkerPainters.
         final StreamingMarkdownController twoLists =
             StreamingMarkdownController();
         addTearDown(twoLists.dispose);
-        twoLists.append(
-          '1. One\n2. Two\n\nBetween\n\n99. Ninety-nine\n100. One hundred\n',
-        );
+        final StringBuffer hundredItems = StringBuffer();
+        for (int n = 1; n <= 100; n++) {
+          hundredItems.writeln('$n. Item $n');
+        }
+        twoLists.append('1. One\n2. Two\n\nBetween\n\n$hundredItems');
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
@@ -810,10 +2243,22 @@ void main() {
               find.byType(MarkdownStreamingCanvasLeaf),
             );
         final double firstListDx = twoCanvas.debugTextRuns[0].offset.dx;
+        final double firstListY = twoCanvas.debugTextRuns[0].offset.dy;
         final double secondListDx = twoCanvas.debugTextRuns[3].offset.dx;
+        final double secondListY = twoCanvas.debugTextRuns[3].offset.dy;
         expect(firstListDx, closeTo(26.0 + 8.0, 1e-6));
         expect(secondListDx, closeTo(41.6 + 8.0, 1e-6));
         expect(secondListDx, greaterThan(firstListDx + 10.0));
+
+        final _RecordingCanvas recTwo = _recordRenderBoxPaint(twoCanvas);
+        expect(
+          findMarkerAtY(recTwo, firstListY).paragraph.width,
+          closeTo(26.0, 1e-6),
+        );
+        expect(
+          findMarkerAtY(recTwo, secondListY).paragraph.width,
+          closeTo(41.6, 1e-6),
+        );
       },
     );
 
@@ -1257,6 +2702,27 @@ Body
       expect(singleCss, contains('padding-inline-start:'));
       expect(singleCss, contains('margin-inline-start:'));
       expect(singleCss, contains('border-start-end-radius:'));
+      expect(
+        singleCss,
+        contains('th[align="left"], td[align="left"] { text-align: left; }'),
+      );
+      expect(
+        singleCss,
+        contains(
+          'th[align="center"], td[align="center"] { text-align: center; }',
+        ),
+      );
+      expect(
+        singleCss,
+        contains('th[align="right"], td[align="right"] { text-align: right; }'),
+      );
+      expect(singleCss, contains('[align="left"] { text-align: left; }'));
+      expect(singleCss, contains('[align="center"] { text-align: center; }'));
+      expect(singleCss, contains('[align="right"] { text-align: right; }'));
+      expect(
+        singleCss.indexOf('th[align="left"], td[align="left"]'),
+        greaterThan(singleCss.lastIndexOf('text-align: start;')),
+      );
       for (final String kind in const <String>[
         'note',
         'tip',

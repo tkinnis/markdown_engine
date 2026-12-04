@@ -413,10 +413,10 @@ const String _rtlDirectionalGoldenMarkdown = r'''
 - [x] Completed task item
 - [ ] Incomplete task item
 
-| Unaligned | Centered | Right |
-| --- | :---: | ---: |
-| Start text | Middle | Trailing |
-| Second row | Value | 42 |
+| Left | Unaligned | Centered | Right |
+| :--- | --- | :---: | ---: |
+| L | U | C | R |
+| Wide left | Wide unaligned | Wide center | Wide right |
 
 <details>
 <summary>Closed disclosure uses left-pointing chevron</summary>

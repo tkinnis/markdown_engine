@@ -36,6 +36,11 @@ final class MarkdownRenderOptions {
 
   /// Controls which headings emit `Semantics(header: true)` nodes.
   ///
+  /// Applies wherever headings are built as widgets: `MarkdownView`,
+  /// `SliverMarkdownDocument`, settled hybrid-streaming prefixes, and streaming
+  /// views after `finish()`. The canvas drawing unsettled streamed text exposes
+  /// that text as one semantics label without per-heading child nodes.
+  ///
   /// Defaults to [MarkdownHeadingSemantics.all].
   final MarkdownHeadingSemantics headingSemantics;
 

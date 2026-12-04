@@ -3231,6 +3231,14 @@ final class MarkdownThemeData {
     css.writeln(
       'tbody tr:nth-child(even) { background-color: var(--md-table-stripe-bg); }',
     );
+    css.writeln('th[align="left"], td[align="left"] { text-align: left; }');
+    css.writeln(
+      'th[align="center"], td[align="center"] { text-align: center; }',
+    );
+    css.writeln('th[align="right"], td[align="right"] { text-align: right; }');
+    css.writeln('[align="left"] { text-align: left; }');
+    css.writeln('[align="center"] { text-align: center; }');
+    css.writeln('[align="right"] { text-align: right; }');
 
     css.writeln('hr {');
     css.writeln('  border: 0;');

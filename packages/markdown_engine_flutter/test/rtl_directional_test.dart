@@ -422,17 +422,19 @@ void main() {
     );
 
     testWidgets(
-      'rtl-unaligned-table-cells aligns tables to right edge, orders columns RTL, and anchors overflowing RTL tables',
+      'rtl table alignments (:---, ---, :---:, ---:) and aligned blocks follow GitHub parity across MarkdownView and MarkdownView.streaming',
       (WidgetTester tester) async {
-        // Mutation that must fail this test: keeping TextAlign.left /
-        // Alignment.centerLeft in table helpers, LTR-only offset in
-        // RenderHorizontalOverflowBox, or omitting tableStartX / RTL column
-        // order in _layoutTable and _paintLayout.
+        // Mutation that must fail this test: flipping TableAlignment.left or
+        // TableAlignment.right to directional start/end in RTL across
+        // _buildTable, _layoutTable, or _buildAlignedBlock; keeping
+        // TextAlign.left / Alignment.centerLeft on unaligned cells; LTR-only
+        // offset in RenderHorizontalOverflowBox; or omitting tableStartX / RTL
+        // column order in _layoutTable and _paintLayout.
         final String fixture = _readGithubFixture(
           'rtl-unaligned-table-cells.md',
         );
 
-        // 1. Widget MarkdownView on narrow RTL table (800px viewport).
+        // 1. Widget MarkdownView on narrow unaligned RTL table (800px viewport).
         await tester.pumpWidget(
           _wrapRtl(
             MarkdownView(
@@ -463,7 +465,263 @@ void main() {
           greaterThan(tester.getTopLeft(col1).dx),
         );
 
-        // 2. Overflowing 10-column RTL table in MarkdownView anchors its right
+        // 2. All four GFM column alignments (:---, ---, :---:, ---:) in RTL on
+        // MarkdownView: :--- stays left, --- follows start (right), :---:
+        // centers, and ---: stays right.
+        const String fourColTable = '''
+| Left | Unaligned | Centered | Right |
+| :--- | --- | :---: | ---: |
+| L | U | C | R |
+| Wide left | Wide unaligned | Wide center | Wide right |
+''';
+        await tester.pumpWidget(
+          _wrapRtl(
+            const MarkdownView(
+              fourColTable,
+              theme: MarkdownThemeData.light(),
+              selectable: false,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        ({
+          Rect cellRect,
+          double glyphLeft,
+          double glyphRight,
+          double innerW,
+          TextAlign textAlign,
+        })
+        measureWidgetCell(String text) {
+          final Finder cellFinder = find.byWidgetPredicate(
+            (Widget w) => w is FastMarkdownText && w.plainText == text,
+          );
+          expect(cellFinder, findsOneWidget);
+          final FastMarkdownText widget = tester.widget<FastMarkdownText>(
+            cellFinder,
+          );
+          final Rect cellRect = tester.getRect(cellFinder);
+          final RenderMarkdownParagraph para = tester
+              .renderObject<RenderMarkdownParagraph>(
+                find.descendant(
+                  of: cellFinder,
+                  matching: find.byType(MarkdownParagraphLeaf),
+                ),
+              );
+          final _RtlRecordingCanvas rec = _recordPaint(para);
+          final _RecordedParagraph drawn = rec.paragraphs.single;
+          final ui.TextBox box = drawn.paragraph
+              .getBoxesForRange(0, text.length)
+              .single;
+          return (
+            cellRect: cellRect,
+            glyphLeft: cellRect.left + drawn.offset.dx + box.left,
+            glyphRight: cellRect.left + drawn.offset.dx + box.right,
+            innerW: drawn.paragraph.width,
+            textAlign: widget.resolvedTextAlign,
+          );
+        }
+
+        final leftCell = measureWidgetCell('L');
+        final unalignedCell = measureWidgetCell('U');
+        final centeredCell = measureWidgetCell('C');
+        final rightCell = measureWidgetCell('R');
+
+        // Columns order right-to-left in RTL: Left > Unaligned > Centered > Right.
+        expect(
+          leftCell.cellRect.left,
+          greaterThan(unalignedCell.cellRect.left),
+        );
+        expect(
+          unalignedCell.cellRect.left,
+          greaterThan(centeredCell.cellRect.left),
+        );
+        expect(
+          centeredCell.cellRect.left,
+          greaterThan(rightCell.cellRect.left),
+        );
+
+        expect(leftCell.textAlign, TextAlign.left);
+        expect(unalignedCell.textAlign, TextAlign.start);
+        expect(centeredCell.textAlign, TextAlign.center);
+        expect(rightCell.textAlign, TextAlign.right);
+
+        // :--- stays flush left inside its cell in RTL.
+        expect(leftCell.glyphLeft, closeTo(leftCell.cellRect.left + 12.0, 1.0));
+        expect(leftCell.glyphRight, lessThan(leftCell.cellRect.center.dx));
+
+        // --- follows RTL start (flush right inside its cell).
+        expect(
+          unalignedCell.glyphRight,
+          closeTo(unalignedCell.cellRect.right - 12.0, 1.0),
+        );
+        expect(
+          unalignedCell.glyphLeft,
+          greaterThan(unalignedCell.cellRect.center.dx),
+        );
+
+        // :---: centers inside its cell.
+        expect(
+          (centeredCell.glyphLeft + centeredCell.glyphRight) * 0.5,
+          closeTo(centeredCell.cellRect.center.dx, 1.0),
+        );
+        expect(
+          centeredCell.glyphLeft,
+          greaterThan(centeredCell.cellRect.left + 13.0),
+        );
+        expect(
+          centeredCell.glyphRight,
+          lessThan(centeredCell.cellRect.right - 13.0),
+        );
+
+        // ---: stays flush right inside its cell in RTL.
+        expect(
+          rightCell.glyphRight,
+          closeTo(rightCell.cellRect.right - 12.0, 1.0),
+        );
+        expect(rightCell.glyphLeft, greaterThan(rightCell.cellRect.center.dx));
+
+        // 3. All four GFM column alignments in RTL on MarkdownView.streaming.
+        final StreamingMarkdownController fourColStream =
+            StreamingMarkdownController();
+        addTearDown(fourColStream.dispose);
+        fourColStream.append('# ع\n\n$fourColTable');
+        await tester.pumpWidget(
+          _wrapRtl(
+            MarkdownView.streaming(
+              controller: fourColStream,
+              theme: const MarkdownThemeData.light(),
+              selectable: false,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
+        expect(find.byType(SliverMarkdownDocument), findsNothing);
+        final RenderMarkdownStreamingCanvas fourColCanvas = tester
+            .renderObject<RenderMarkdownStreamingCanvas>(
+              find.byType(MarkdownStreamingCanvasLeaf),
+            );
+        ({double left, double right, double center}) streamRunSpan(
+          String text,
+        ) {
+          final run = fourColCanvas.debugTextRuns.firstWhere(
+            (r) => r.plainText == text,
+          );
+          final double left = run.offset.dx;
+          final double right = run.offset.dx + run.width;
+          return (left: left, right: right, center: (left + right) * 0.5);
+        }
+
+        final wideL = streamRunSpan('Wide left');
+        final wideU = streamRunSpan('Wide unaligned');
+        final wideC = streamRunSpan('Wide center');
+        final wideR = streamRunSpan('Wide right');
+        final shortL = streamRunSpan('L');
+        final shortU = streamRunSpan('U');
+        final shortC = streamRunSpan('C');
+        final shortR = streamRunSpan('R');
+
+        expect(wideL.left, greaterThan(wideU.left));
+        expect(wideU.left, greaterThan(wideC.left));
+        expect(wideC.left, greaterThan(wideR.left));
+
+        // :--- stays flush left in RTL streaming table.
+        expect(shortL.left, closeTo(wideL.left, 1.0));
+        expect(shortL.right, lessThan(wideL.center));
+
+        // --- follows RTL start (flush right).
+        expect(shortU.right, closeTo(wideU.right, 1.0));
+        expect(shortU.left, greaterThan(wideU.center));
+
+        // :---: centers.
+        expect(shortC.center, closeTo(wideC.center, 1.0));
+        expect(shortC.left, greaterThan(wideC.left + 1.0));
+        expect(shortC.right, lessThan(wideC.right - 1.0));
+
+        // ---: stays flush right in RTL streaming table.
+        expect(shortR.right, closeTo(wideR.right, 1.0));
+        expect(shortR.left, greaterThan(wideR.center));
+
+        // 4. RTL <div align="left"> and <div align="right"> (single and multi
+        // child) keep physical left/right placement via LTR Column axis.
+        const String alignedBlocksMd = '''
+<div align="left">
+
+LeftShort
+
+</div>
+
+<div align="right">
+
+RightShort
+
+</div>
+
+<div align="left">
+
+LeftMulti1
+
+LeftMulti2
+
+</div>
+
+<div align="right">
+
+RightMulti1
+
+RightMulti2
+
+</div>
+''';
+        await tester.pumpWidget(
+          _wrapRtl(
+            const MarkdownView(
+              alignedBlocksMd,
+              theme: MarkdownThemeData.light(),
+              selectable: false,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        for (final String label in const <String>[
+          'LeftShort',
+          'LeftMulti1',
+          'LeftMulti2',
+        ]) {
+          final Finder finder = find.byWidgetPredicate(
+            (Widget w) => w is FastMarkdownText && w.plainText == label,
+          );
+          expect(finder, findsOneWidget);
+          expect(
+            tester.widget<FastMarkdownText>(finder).resolvedTextAlign,
+            TextAlign.left,
+          );
+          final Rect rect = tester.getRect(finder);
+          expect(rect.left, closeTo(0.0, 1.0));
+          expect(rect.right, lessThan(400.0));
+        }
+
+        for (final String label in const <String>[
+          'RightShort',
+          'RightMulti1',
+          'RightMulti2',
+        ]) {
+          final Finder finder = find.byWidgetPredicate(
+            (Widget w) => w is FastMarkdownText && w.plainText == label,
+          );
+          expect(finder, findsOneWidget);
+          expect(
+            tester.widget<FastMarkdownText>(finder).resolvedTextAlign,
+            TextAlign.right,
+          );
+          final Rect rect = tester.getRect(finder);
+          expect(rect.right, closeTo(800.0, 1.0));
+          expect(rect.left, greaterThan(400.0));
+        }
+
+        // 5. Overflowing 10-column RTL table in MarkdownView anchors its right
         // (start) edge to 800.0 instead of clipping at dx == 0.0.
         final String wideHeader = <String>[
           for (int i = 0; i < 10; i++) 'عمود طويل رقم $i',
@@ -488,9 +746,10 @@ void main() {
         expect(wideTableRect.width, greaterThan(800.0));
         expect(wideTableRect.right, closeTo(800.0, 1e-6));
 
-        // 3. Streaming canvas unequal-width RTL table (2+ blocks).
+        // 6. Streaming canvas unequal-width RTL table (2+ blocks).
         final StreamingMarkdownController stream =
             StreamingMarkdownController();
+        addTearDown(stream.dispose);
         stream.append(
           '# ع\n\n| قصير | عمود طويل جداً |\n| - | - |\n| ١ | نص طويل |\n',
         );
@@ -539,10 +798,11 @@ void main() {
             (outerBorder.rect.left + outerBorder.rect.right) * 0.5;
         expect(verticalDivider.p1.dx, greaterThan(tableMidX));
 
-        // 4. Overflowing 10-column RTL table on streaming canvas keeps col 0
+        // 7. Overflowing 10-column RTL table on streaming canvas keeps col 0
         // (start edge) visible within [0, 800].
         final StreamingMarkdownController wideStream =
             StreamingMarkdownController();
+        addTearDown(wideStream.dispose);
         wideStream.append('# ع\n\n$wideTableMd');
         await tester.pumpWidget(
           _wrapRtl(

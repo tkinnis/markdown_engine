@@ -490,11 +490,12 @@ Widget _buildBlockColumn(
   MarkdownBlockRenderContext renderContext, {
   double? spacing,
   CrossAxisAlignment crossAxisAlignment = CrossAxisAlignment.stretch,
+  TextDirection? textDirection,
 }) {
   if (blocks.isEmpty) {
     return const SizedBox.shrink();
   }
-  if (blocks.length == 1) {
+  if (blocks.length == 1 && textDirection == null) {
     return buildMarkdownBlockWidget(context, blocks.first, renderContext);
   }
   final double gap =
@@ -503,6 +504,7 @@ Widget _buildBlockColumn(
           renderContext.theme.blockMetrics.nestedBlockSpacingFactor;
   return Column(
     crossAxisAlignment: crossAxisAlignment,
+    textDirection: textDirection,
     mainAxisSize: MainAxisSize.min,
     children: <Widget>[
       for (int i = 0; i < blocks.length; i++)
@@ -730,6 +732,11 @@ Widget _buildHeading(
       padding: EdgeInsets.only(top: topPad),
       child: Column(
         crossAxisAlignment: _crossAxisForTextAlign(renderContext.textAlign),
+        textDirection:
+            renderContext.textAlign == TextAlign.left ||
+                renderContext.textAlign == TextAlign.right
+            ? TextDirection.ltr
+            : null,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           MarkdownInlineText(
@@ -1914,6 +1921,11 @@ Widget _buildAlignedBlock(
 ) {
   final TextAlign textAlign = _textAlignForTableAlignment(node.alignment);
   final CrossAxisAlignment crossAlign = _crossAxisForTextAlign(textAlign);
+  final TextDirection? physicalDirection =
+      node.alignment == TableAlignment.left ||
+          node.alignment == TableAlignment.right
+      ? TextDirection.ltr
+      : null;
   final MarkdownBlockRenderContext alignedContext = renderContext.copyWith(
     textAlign: textAlign,
   );
@@ -1924,6 +1936,7 @@ Widget _buildAlignedBlock(
       node.children,
       alignedContext,
       crossAxisAlignment: crossAlign,
+      textDirection: physicalDirection,
     ),
   );
 }

@@ -109,19 +109,35 @@ void main() {
       'perf-heading-semantics-platform across scrollable, non-scrolling, sliver, and streaming canvas views',
       (WidgetTester tester) async {
         // Mutation that must fail this test: hardcoding header: true in
-        // _buildHeading, omitting assembleSemanticsNode on
-        // RenderMarkdownStreamingCanvas, retaining dead SemanticsNodes across
-        // headingSemantics toggles, or calling markNeedsSemanticsUpdate inside
-        // _ensureLayoutSynced during computeMinIntrinsicHeight.
+        // _buildHeading, emitting explicit child SemanticsNodes or duplicating
+        // text labels on RenderMarkdownStreamingCanvas, or calling
+        // markNeedsSemanticsUpdate inside _ensureLayoutSynced during
+        // computeMinIntrinsicHeight.
         final String fixture = _readGithubFixture(
           'perf-heading-semantics-platform.md',
         );
+        final String streamingFixture = '$fixture\n\nBody paragraph.\n';
         final SemanticsHandle semanticsHandle = tester.ensureSemantics();
         try {
-          Future<void> verifyHeadersForModes(
-            Widget Function(MarkdownRenderOptions opts) buildView, {
-            bool expectStreamingCanvas = false,
-          }) async {
+          int countOccurrences(List<String> labels, String needle) {
+            int total = 0;
+            for (final String label in labels) {
+              int start = 0;
+              while (true) {
+                final int idx = label.indexOf(needle, start);
+                if (idx < 0) {
+                  break;
+                }
+                total++;
+                start = idx + needle.length;
+              }
+            }
+            return total;
+          }
+
+          Future<void> verifySingleLabelCanvas(
+            Widget Function(MarkdownRenderOptions opts) buildView,
+          ) async {
             for (final MarkdownHeadingSemantics mode
                 in const <MarkdownHeadingSemantics>[
                   MarkdownHeadingSemantics.all,
@@ -140,17 +156,65 @@ void main() {
               );
               await tester.pump();
               expect(tester.takeException(), isNull);
-              if (expectStreamingCanvas) {
-                expect(
-                  find.byType(MarkdownStreamingCanvasLeaf),
-                  findsOneWidget,
-                );
-                expect(find.byType(SliverMarkdownDocument), findsNothing);
-                expect(
-                  find.bySemanticsLabel(RegExp('Heading Inside List Item')),
-                  findsOneWidget,
-                );
+              expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
+              expect(find.byType(SliverMarkdownDocument), findsNothing);
+              expect(
+                find.bySemanticsLabel(RegExp('Heading Inside List Item')),
+                findsOneWidget,
+              );
+
+              final SemanticsNode canvasNode = tester.getSemantics(
+                find.byType(MarkdownStreamingCanvasLeaf),
+              );
+              int childNodeCount = 0;
+              final List<String> labels = <String>[];
+              void walkCanvas(SemanticsNode node, {required bool isRoot}) {
+                if (!isRoot) {
+                  childNodeCount++;
+                }
+                final String label = node.getSemanticsData().label;
+                if (label.isNotEmpty) {
+                  labels.add(label);
+                }
+                node.visitChildren((SemanticsNode child) {
+                  walkCanvas(child, isRoot: false);
+                  return true;
+                });
               }
+
+              walkCanvas(canvasNode, isRoot: true);
+              expect(childNodeCount, 0);
+              expect(
+                canvasNode.getSemanticsData().flagsCollection.isHeader,
+                isFalse,
+              );
+              expect(countOccurrences(labels, 'Top-Level Heading'), 1);
+              expect(countOccurrences(labels, 'Heading Inside List Item'), 1);
+              expect(countOccurrences(labels, 'Body paragraph.'), 1);
+            }
+          }
+
+          Future<void> verifyHeadersForModes(
+            Widget Function(MarkdownRenderOptions opts) buildView,
+          ) async {
+            for (final MarkdownHeadingSemantics mode
+                in const <MarkdownHeadingSemantics>[
+                  MarkdownHeadingSemantics.all,
+                  MarkdownHeadingSemantics.topLevel,
+                  MarkdownHeadingSemantics.none,
+                  MarkdownHeadingSemantics.all,
+                ]) {
+              await tester.pumpWidget(
+                MaterialApp(
+                  home: Scaffold(
+                    body: buildView(
+                      MarkdownRenderOptions(headingSemantics: mode),
+                    ),
+                  ),
+                ),
+              );
+              await tester.pump();
+              expect(tester.takeException(), isNull);
               final List<({String label, int headingLevel})> headers =
                   _collectHeaderSemantics(tester);
               switch (mode) {
@@ -201,19 +265,19 @@ void main() {
             ),
           );
 
-          // 4. MarkdownView.streaming (canvasFull mid-stream + dynamic toggles +
-          // post-finish)
+          // 4. MarkdownView.streaming (canvasFull exposes one semantics label
+          // with zero child SemanticsNodes; post-finish widget view honors
+          // headingSemantics).
           final StreamingMarkdownController stream =
               StreamingMarkdownController();
           addTearDown(stream.dispose);
-          stream.append('$fixture\n');
-          await verifyHeadersForModes(
+          stream.append(streamingFixture);
+          await verifySingleLabelCanvas(
             (MarkdownRenderOptions opts) => MarkdownView.streaming(
               controller: stream,
               selectable: false,
               renderOptions: opts,
             ),
-            expectStreamingCanvas: true,
           );
 
           // Post-finish parity
@@ -233,8 +297,8 @@ void main() {
           final StreamingMarkdownController intrinsicStream =
               StreamingMarkdownController();
           addTearDown(intrinsicStream.dispose);
-          intrinsicStream.append('$fixture\n');
-          await verifyHeadersForModes(
+          intrinsicStream.append(streamingFixture);
+          await verifySingleLabelCanvas(
             (MarkdownRenderOptions opts) => SizedBox(
               width: 600.0,
               child: IntrinsicHeight(
@@ -246,7 +310,6 @@ void main() {
                 ),
               ),
             ),
-            expectStreamingCanvas: true,
           );
         } finally {
           semanticsHandle.dispose();

@@ -52,7 +52,7 @@ final class MarkdownStreamingCanvasPayload {
   /// canvas mode since visible frontmatter cards use widget layout).
   final bool showFrontmatter;
 
-  /// Render-only options controlling heading semantics and presentation.
+  /// Render-only options supplied by the enclosing view.
   final MarkdownRenderOptions renderOptions;
 
   /// Monotonic payload revision for fast equality short-circuiting.
@@ -695,18 +695,6 @@ final class _CanvasTableLayout extends _CanvasNodeLayout {
   final double tableStartX;
 }
 
-final class _CanvasSemanticSegment {
-  const _CanvasSemanticSegment({
-    required this.label,
-    required this.rect,
-    this.headingLevel,
-  });
-
-  final String label;
-  final Rect rect;
-  final int? headingLevel;
-}
-
 final class _CanvasTopBlockEntry {
   _CanvasTopBlockEntry({
     required this.block,
@@ -774,7 +762,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
     this._listenable,
     this._ambientTheme,
     this._environment,
-  ) : _headingSemantics = _listenable.value.renderOptions.headingSemantics {
+  ) {
     _registrar = _environment.selectionRegistrar;
     if (_registrar != null) {
       _selectable = _StreamingCanvasSelectable(this);
@@ -784,7 +772,6 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
   ValueListenable<MarkdownStreamingCanvasPayload> _listenable;
   MarkdownThemeData _ambientTheme;
   MarkdownRenderEnvironment _environment;
-  MarkdownHeadingSemantics _headingSemantics;
   SelectionRegistrar? _registrar;
   _StreamingCanvasSelectable? _selectable;
 
@@ -795,7 +782,6 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
   final List<_CopyButtonTarget> _copyTargets = <_CopyButtonTarget>[];
   final Set<String> _copiedBlockIds = <String>{};
   final Map<String, Timer> _copyTimers = <String, Timer>{};
-  final List<SemanticsNode> _semanticChildNodes = <SemanticsNode>[];
   bool _pendingSemanticsUpdate = false;
 
   bool _slicesDirty = true;
@@ -1082,30 +1068,12 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       }
     }
 
-    final MarkdownHeadingSemantics nextHeadingSemantics =
-        _listenable.value.renderOptions.headingSemantics;
-    final bool headingSemanticsChanged =
-        _headingSemantics != nextHeadingSemantics;
-    if (headingSemanticsChanged) {
-      _headingSemantics = nextHeadingSemantics;
-      _pendingSemanticsUpdate = true;
-    }
-
     if (listenableChanged || themeChanged || envChanged) {
       markNeedsLayout();
-    } else if (headingSemanticsChanged && attached) {
-      _pendingSemanticsUpdate = false;
-      markNeedsSemanticsUpdate();
     }
   }
 
   void _onPayloadChanged() {
-    final MarkdownHeadingSemantics nextHeadingSemantics =
-        _listenable.value.renderOptions.headingSemantics;
-    if (_headingSemantics != nextHeadingSemantics) {
-      _headingSemantics = nextHeadingSemantics;
-      _pendingSemanticsUpdate = true;
-    }
     if (attached) {
       markNeedsLayout();
     }
@@ -1145,14 +1113,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
     );
     _selectable?.registrar = null;
     _selectable?.clearHandleLayers();
-    _semanticChildNodes.clear();
     super.detach();
-  }
-
-  @override
-  void clearSemantics() {
-    _semanticChildNodes.clear();
-    super.clearSemantics();
   }
 
   @override
@@ -1163,7 +1124,6 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
     }
     _copyTimers.clear();
     _copiedBlockIds.clear();
-    _semanticChildNodes.clear();
     _selectable?.dispose();
     _selectable = null;
     _disposeAllEntries();
@@ -1749,142 +1709,6 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
     _selectable?.didChangeLayout();
   }
 
-  static bool _containsHeading(_CanvasNodeLayout layout) {
-    switch (layout) {
-      case _CanvasHeadingLayout():
-        return true;
-      case _CanvasBlockQuoteLayout():
-        for (int i = 0; i < layout.children.length; i++) {
-          if (_containsHeading(layout.children[i])) {
-            return true;
-          }
-        }
-        return false;
-      case _CanvasListLayout():
-        final int count = layout.itemCount;
-        for (int i = 0; i < count; i++) {
-          final List<_CanvasNodeLayout> children = layout.itemAt(i).children;
-          for (int j = 0; j < children.length; j++) {
-            if (_containsHeading(children[j])) {
-              return true;
-            }
-          }
-        }
-        return false;
-      case _CanvasParagraphLayout():
-      case _CanvasThematicBreakLayout():
-      case _CanvasCodeBlockLayout():
-      case _CanvasTableLayout():
-        return false;
-    }
-  }
-
-  bool _hasSemanticHeadings(MarkdownHeadingSemantics mode) {
-    switch (mode) {
-      case MarkdownHeadingSemantics.none:
-        return false;
-      case MarkdownHeadingSemantics.topLevel:
-        for (int i = 0; i < _entries.length; i++) {
-          if (_entries[i].layout is _CanvasHeadingLayout) {
-            return true;
-          }
-        }
-        return false;
-      case MarkdownHeadingSemantics.all:
-        for (int i = 0; i < _entries.length; i++) {
-          if (_containsHeading(_entries[i].layout)) {
-            return true;
-          }
-        }
-        return false;
-    }
-  }
-
-  static String _joinRunText(List<_CanvasTextRun> runs) {
-    if (runs.isEmpty) {
-      return '';
-    }
-    if (runs.length == 1) {
-      return runs.first.plainText;
-    }
-    final StringBuffer sb = StringBuffer();
-    for (int i = 0; i < runs.length; i++) {
-      if (i > 0) {
-        sb.write('\n');
-      }
-      sb.write(runs[i].plainText);
-    }
-    return sb.toString();
-  }
-
-  static void _collectSemanticSegments(
-    _CanvasNodeLayout layout,
-    double dx,
-    double dy,
-    double width, {
-    required bool isTopLevel,
-    required bool includeNestedHeadings,
-    required List<_CanvasSemanticSegment> out,
-  }) {
-    if (layout is _CanvasHeadingLayout &&
-        (isTopLevel || includeNestedHeadings)) {
-      final String label = _joinRunText(layout.textRuns);
-      out.add(
-        _CanvasSemanticSegment(
-          label: label,
-          rect: Rect.fromLTWH(dx, dy, width, layout.height),
-          headingLevel: layout.level.clamp(1, 6),
-        ),
-      );
-      return;
-    }
-    if (includeNestedHeadings && _containsHeading(layout)) {
-      if (layout is _CanvasBlockQuoteLayout) {
-        final double childW = math.max(0.0, layout.width - layout.childDx);
-        for (int i = 0; i < layout.children.length; i++) {
-          _collectSemanticSegments(
-            layout.children[i],
-            dx + layout.childDx,
-            dy + layout.childOffsetsY[i],
-            childW,
-            isTopLevel: false,
-            includeNestedHeadings: true,
-            out: out,
-          );
-        }
-        return;
-      }
-      if (layout is _CanvasListLayout) {
-        final int count = layout.itemCount;
-        for (int i = 0; i < count; i++) {
-          final _CanvasListItemLayout item = layout.itemAt(i);
-          final double childW = math.max(0.0, width - item.contentDx);
-          for (int j = 0; j < item.children.length; j++) {
-            _collectSemanticSegments(
-              item.children[j],
-              dx + item.contentDx,
-              dy + item.offsetY + item.childOffsetsY[j],
-              childW,
-              isTopLevel: false,
-              includeNestedHeadings: true,
-              out: out,
-            );
-          }
-        }
-        return;
-      }
-    }
-    final String text = _joinRunText(layout.textRuns);
-    if (text.isNotEmpty) {
-      out.add(
-        _CanvasSemanticSegment(
-          label: text,
-          rect: Rect.fromLTWH(dx, dy, width, layout.height),
-        ),
-      );
-    }
-  }
-
   @override
   void describeSemanticsConfiguration(SemanticsConfiguration config) {
     super.describeSemanticsConfiguration(config);
@@ -1894,74 +1718,6 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
     config.isSemanticBoundary = true;
     config.textDirection = _textDirection;
     config.label = _getPlainText();
-    if (_hasSemanticHeadings(_headingSemantics)) {
-      config.explicitChildNodes = true;
-    }
-  }
-
-  @override
-  void assembleSemanticsNode(
-    SemanticsNode node,
-    SemanticsConfiguration config,
-    Iterable<SemanticsNode> children,
-  ) {
-    if (_entries.isEmpty || !_hasSemanticHeadings(_headingSemantics)) {
-      _semanticChildNodes.clear();
-      super.assembleSemanticsNode(node, config, children);
-      return;
-    }
-    final EdgeInsets pad =
-        _laidOutPadding ??
-        _resolvePadding(_listenable.value.padding, _textDirection);
-    final double baseX = pad.left;
-    final double contentW = _laidOutContentWidth ?? size.width;
-    final bool includeNestedHeadings =
-        _headingSemantics == MarkdownHeadingSemantics.all;
-    final List<_CanvasSemanticSegment> segments = <_CanvasSemanticSegment>[];
-    for (int i = 0; i < _entries.length; i++) {
-      final _CanvasTopBlockEntry entry = _entries[i];
-      _collectSemanticSegments(
-        entry.layout,
-        baseX,
-        entry.top,
-        contentW,
-        isTopLevel: true,
-        includeNestedHeadings: includeNestedHeadings,
-        out: segments,
-      );
-    }
-    if (segments.isEmpty) {
-      _semanticChildNodes.clear();
-      config.explicitChildNodes = false;
-      config.label = _getPlainText();
-      super.assembleSemanticsNode(node, config, children);
-      return;
-    }
-    if (_semanticChildNodes.length > segments.length) {
-      _semanticChildNodes.length = segments.length;
-    }
-    while (_semanticChildNodes.length < segments.length) {
-      _semanticChildNodes.add(SemanticsNode());
-    }
-    for (int i = 0; i < segments.length; i++) {
-      final _CanvasSemanticSegment seg = segments[i];
-      final SemanticsNode childNode = _semanticChildNodes[i];
-      final SemanticsConfiguration childConfig = SemanticsConfiguration()
-        ..textDirection = _textDirection
-        ..label = seg.label;
-      if (seg.headingLevel != null) {
-        childConfig
-          ..isHeader = true
-          ..headingLevel = seg.headingLevel!;
-      }
-      childNode
-        ..rect = seg.rect
-        ..updateWith(config: childConfig);
-    }
-    node.updateWith(
-      config: config,
-      childrenInInversePaintOrder: _semanticChildNodes,
-    );
   }
 
   @override
