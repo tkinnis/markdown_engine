@@ -179,7 +179,9 @@ const MarkdownOptions hardenedOptions = MarkdownOptions.gfm(
 | `MarkdownUrlPolicy` / `isRemoteImageAddress` | Validates allowed/blocked URI schemes, hosts, relative/fragment links, safe `data:` images, and Windows drive-letter paths, and classifies remote/external image addresses. |
 | `MarkdownDocument` | Immutable parsed output exposing `blocks`, lazy and parse-time document metadata (frontmatter, outline, footnotes, `undefinedFootnoteReferences`, links, abbreviations, remote images), HTML/plain-text/JSON exporters, `renderedTextOf(block)`, lazy CRLF `sourceOffsetOf`/`normalizedOffsetOf` mappings, and `blockPathAtLine`/`lineOf` lookups. |
 | `MarkdownTextStyle` / `MarkdownRenderedText` / `MarkdownRenderedSpan` | Selects `.source` vs GitHub-style `.rendered` plain text and maps rendered UTF-16 character slices to the leaf `MarkdownInlineNode`s that produced them. |
-| `HtmlRenderer` | Renders `List<MarkdownBlockNode>` to CommonMark/GFM HTML while enforcing sanitization and output budgets. |
+| `HtmlRenderer` | Renders `List<MarkdownBlockNode>` to CommonMark/GFM HTML while enforcing sanitization and output budgets; `renderWithResult` reports truncation, `renderDocument` writes a standalone page. |
+| `MarkdownHtmlRenderOptions`, `MarkdownHtmlHeadingIds`, `MarkdownHtmlResult` | Per-call HTML export controls (heading ids, id namespace, link filter, code and math hooks) and the result with its `truncated` flag. |
+| `MarkdownHtmlCodeBlockHook`, `MarkdownHtmlMathHook`, `MarkdownLinkFilter` | Callback types for verbatim code and math HTML and for narrowing emitted links. |
 | `IncrementalMarkdownParser` | Classifies edits via zero-parse `plan(...) -> MarkdownReparsePlan` and reuses unchanged prefix/suffix AST blocks, reference definitions, and metadata via `parseIncremental(..., {edit})`. |
 | `MarkdownTextEdit` / `MarkdownReparsePlan` | Half-open UTF-16 edit descriptor (`startOffset`, `oldEndOffset`, `newEndOffset`) and routing enum (`incremental`, `full`) for `IncrementalMarkdownParser`. |
 | `MarkdownDocument.resolveFacets` | Materializes the `MarkdownDocumentFacet`s named in its argument in place, for background-isolate loaders. |

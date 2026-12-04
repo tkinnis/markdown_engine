@@ -42,11 +42,16 @@ flutter pub add markdown_engine_flutter
 | `MarkdownDocument` (content) | `source`, `options`, `blocks`, `isEmpty` | Immutable parsed document holding raw source text, active options, and frozen AST blocks. |
 | `MarkdownDocument` (metadata) | `outline`, `frontmatter`, `footnotes`, `undefinedFootnoteReferences`, `linkDefinitions`, `abbreviations`, `remoteImageAddresses` | Lazy (`outline`, `remoteImageAddresses`) and parse-time metadata getters without penalizing simple parses; `undefinedFootnoteReferences` (`List<MarkdownFootnoteReference>`) holds unmatched `[^label]` citations in ascending source order and is omitted from `toJson()`. |
 | `MarkdownDocument.resolveFacets` | `void resolveFacets(Set<MarkdownDocumentFacet> facets)` | Materializes the selected lazy facets in place, so a background-isolate loader can compute them before `Isolate.exit`. An empty set does no work. |
-| `MarkdownDocument` (exporters) | `toHtml()`, `toPlainText({MarkdownTextStyle style = MarkdownTextStyle.source, bool showFrontmatter = true})`, `toJson()` | Serializes the parsed document to sanitized HTML, `source` or `rendered` plain text, or JSON metadata. |
+| `MarkdownDocument` (exporters) | `toHtml({bool? sanitizeHtml, MarkdownHtmlRenderOptions? render})`, `toPlainText({MarkdownTextStyle style = MarkdownTextStyle.source, bool showFrontmatter = true})`, `toJson()` | Serializes the parsed document to HTML (`sanitizeHtml` overrides `options.sanitizeHtml` for the call, `render` shapes ids, links and hooks), `source` or `rendered` plain text, or JSON metadata. |
 | `MarkdownDocument.renderedTextOf` | `MarkdownRenderedText renderedTextOf(MarkdownBlockNode block)` | Returns the `.rendered` plain text of `block` and the sorted map from rendered offsets to the leaf inline nodes that produced them, built in one walk of the block's subtree (`O(nodes and text of the subtree)`, no parse, no read of `source`). Nothing is cached: each call returns a new `MarkdownRenderedText`, and the caller decides how long to keep it. `toPlainText(style: MarkdownTextStyle.rendered)` is the same walk without the map, so its text is the joined `text` of the top-level blocks. |
 | `MarkdownDocument` (CRLF offsets) | `int sourceOffsetOf(int normalizedOffset)`, `int normalizedOffsetOf(int sourceOffset)` | Maps UTF-16 offsets between CR-normalized source text and raw `source` using a lazy `\r\n` position index (`O(1)` when `source` has no `\r\n`). |
 | `MarkdownDocument` (line lookup) | `List<MarkdownBlockNode> blockPathAtLine(int line)`, `int lineOf(List<MarkdownBlockNode> blockPath, [double fraction = 0.0])` | Binary-searches the parse-time spans of top-level blocks, nested containers and definition groups, `O(log N)` per level with no parse and no state kept between calls, for the outer-to-inner path of the blocks containing 1-based `line`, and reverses `blockPath` plus a `[0.0, 1.0]` `fraction` back to a 1-based line in `O(depth)`, plus `O(log G + log K + m)` when the last entry is a definition's first child in a run of `m` definitions sharing one paragraph. A line inside no block (a blank line between blocks, a line before the first block, or a line past the last) resolves to the first block ending at or after it, or else to the last block; a line of `0` or less resolves as line `1`. Only a document with no blocks gives an empty path. Three rules correct parse-time lines: an alert body carried on in the marker paragraph starts on the line after the marker, so the marker line resolves to the alert; the definitions carved from one paragraph get one line each, aligned to the paragraph's last lines, and the first also takes the term lines, so a term line resolves to its first definition; and a line before a details or figure block's first child or after its last (the open and close tags, `<summary>` and `<figcaption>` lines) resolves to the container. Three cases keep parse-time lines: an alert whose quote opens with blank `>` lines before the marker maps the marker line to the body; in a definition paragraph, lines other than the `:` lines after a definition (continuation lines, link reference or abbreviation definitions) shift the definitions before them; and the blank line after a definition ending in indented code belongs to that definition's group. A line that holds a footnote definition resolves to that definition even inside a container whose first line it is, so `lineOf` of such a container gives a line whose path is the footnote's. Footnote definitions, including those defined inside containers, are found by a linear pass over the document's footnote definitions per lookup (`O(F)`), taking the innermost definition holding the line (the later start line, then the earlier end line, then, of definitions sharing all their lines, the one holding something besides the chain of block quotes, lists and items, or nothing, the inner one was moved out of; an `O(depth)` walk of each candidate in such a full tie; when the innermost holds nothing, no children or only empty block quotes, lists and items, the later-cited one answers); a gap line resolves to the first footnote definition starting after it when that comes before the next block, or on the first line of a next block that holds blocks (a definition the parse moved out of it), choosing the innermost among definitions on one line as that line does; this does not apply before a details or figure block's first child or after its last. |
-| `HtmlRenderer` | `const HtmlRenderer({MarkdownOptions options = const MarkdownOptions()})`, `String render(List<MarkdownBlockNode> blocks)` | Renders `MarkdownBlockNode` lists to HTML while enforcing `gfmTagFilter`, `sanitizeHtml`, `sanitizeUrls`, and `maxHtmlBytes`. |
+| `HtmlRenderer` | `const HtmlRenderer({MarkdownOptions options = const MarkdownOptions()})`, `String render(List<MarkdownBlockNode> blocks)`, `MarkdownHtmlResult renderWithResult(blocks, {MarkdownHtmlRenderOptions? render})`, `String renderDocument(blocks, {String title = '', String? stylesheet, String lang = 'en', MarkdownHtmlRenderOptions? render})`, `MarkdownHtmlResult renderDocumentWithResult(...)` | Renders `MarkdownBlockNode` lists to HTML while enforcing `gfmTagFilter`, `sanitizeHtml`, `sanitizeUrls`, and `maxHtmlBytes`. `renderDocument` wraps the body in a fixed standalone page (no script, no external resource, escaped title, `</style` neutralised in `stylesheet`). |
+| `MarkdownHtmlRenderOptions` | `headingIds`, `idPrefix`, `linkFilter`, `codeBlockHtml`, `mathHtml` | Per-call export controls; every `null` keeps the `MarkdownOptions` behaviour and the output byte-identical. `idPrefix` namespaces every id the renderer writes (`null` is `user-content-` under `resolveHtml`, `''` otherwise; fragment hrefs and footnote ids are never rewritten). |
+| `MarkdownHtmlHeadingIds` | `none`, `explicit`, `all` | Which heading `id`s are written: none (including slugs injected on HTML-block headings), only an explicit `{#id}`, or an explicit id else the slug. Ids exist only when parsing produced them. |
+| `MarkdownHtmlResult` | `html`, `truncated` | Rendered HTML and whether `maxOutputBytes` stopped rendering with nodes remaining. |
+| `MarkdownHtmlCodeBlockHook`, `MarkdownHtmlMathHook` | `String? Function(CodeBlockNode)`, `String? Function(String latex, {required bool display})` | Return replacement HTML written verbatim (unescaped, unsanitised) or `null` for the default. The code hook runs for every `CodeBlockNode` at any depth, not for `<pre>` inside HTML blocks. |
+| `MarkdownLinkFilter` | `bool Function(String destination)` | Narrows emitted links on top of `MarkdownUrlPolicy`; a `false` result emits the `<a>` without `href`. Does not reach images, `cite`, `srcset` or verbatim raw HTML. |
 
 ```dart
 import 'package:markdown_engine/markdown_engine.dart';
@@ -80,6 +85,24 @@ Pure-Dart **CommonMark** and *GFM* with `code`, ~~old~~, and ==highlight==.
   assert(doc.lineOf(pathAt7) == 7);
   assert(html.isNotEmpty && text.isNotEmpty && summary['blockCount'] == doc.blocks.length);
 }
+```
+
+A Copy-as-HTML shape uses the defaults (GitHub's `user-content-` ids under `resolveHtml`). A standalone export uses bare ids so `#slug` links resolve, and hands Mermaid fences to the caller:
+
+```dart
+final String page = HtmlRenderer(
+  options: doc.options,
+).renderDocument(
+  doc.blocks,
+  title: 'Release Notes',
+  render: MarkdownHtmlRenderOptions(
+    headingIds: MarkdownHtmlHeadingIds.all,
+    idPrefix: '',
+    linkFilter: (String url) => !url.startsWith('file:'),
+    codeBlockHtml: (CodeBlockNode node) =>
+        node.language == 'mermaid' ? renderMermaidSvg(node.literal) : null,
+  ),
+);
 ```
 
 ---
