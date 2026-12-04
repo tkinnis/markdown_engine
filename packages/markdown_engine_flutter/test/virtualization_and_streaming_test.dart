@@ -3526,6 +3526,73 @@ $tail
           expect(sc.offset, sc.position.maxScrollExtent);
         }
 
+        // (a2) MarkdownView(data) engine swap with constant data (fails if
+        // oldWidget.engine != widget.engine is omitted in didUpdateWidget).
+        {
+          const MarkdownEngine gfmEngine = MarkdownEngine(
+            defaultOptions: MarkdownOptions.gfm(),
+          );
+          final StringBuffer fmOnlyBuf = StringBuffer('---\n');
+          for (int i = 0; i < 25; i++) {
+            fmOnlyBuf.writeln('entry_$i: value_$i\n');
+          }
+          fmOnlyBuf.writeln('---');
+          final String fmOnlyData = fmOnlyBuf.toString();
+
+          final ScrollController sc = ScrollController();
+          addTearDown(sc.dispose);
+          MarkdownEngine activeEngine = gfmEngine;
+          late StateSetter rebuild;
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: SizedBox(
+                  width: 500.0,
+                  height: 260.0,
+                  child: StatefulBuilder(
+                    builder: (BuildContext _, StateSetter setState) {
+                      rebuild = setState;
+                      return MarkdownView(
+                        fmOnlyData,
+                        engine: activeEngine,
+                        scrollController: sc,
+                        showFrontmatter: false,
+                        renderOptions: const MarkdownRenderOptions(
+                          followStreamEnd: true,
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(sc.position.maxScrollExtent, greaterThan(0.0));
+          expect(sc.offset, sc.position.maxScrollExtent);
+
+          // Unpin by scrolling upward.
+          sc.jumpTo(20.0);
+          await tester.pump();
+          expect(sc.offset, 20.0);
+
+          // Swap to the default engine (frontmatter: true): with
+          // showFrontmatter: false, visible blocks drop to 0 and resetPin()
+          // runs.
+          rebuild(() => activeEngine = engine);
+          await tester.pumpAndSettle();
+          expect(sc.hasClients, isFalse);
+
+          // Swap back to the GFM engine (frontmatter: false): visible blocks
+          // reappear and the reset follower pins to maxScrollExtent.
+          rebuild(() => activeEngine = gfmEngine);
+          await tester.pumpAndSettle();
+          expect(sc.hasClients, isTrue);
+          expect(sc.position.maxScrollExtent, greaterThan(0.0));
+          expect(sc.offset, sc.position.maxScrollExtent);
+        }
+
         // (b) MarkdownView.document
         {
           final ScrollController sc = ScrollController();
@@ -3971,6 +4038,236 @@ $tail
       },
     );
 
+    // Mutation: skipping scheduleFollow() on position/controller change in
+    // _SliverMarkdownDocumentState._syncStandaloneFollower or
+    // _MarkdownViewState._syncFollowStreamEnd, or leaving _lastObservedPixels
+    // stale across attachPosition/attachController in
+    // MarkdownStreamEndFollower.
+    testWidgets(
+      'swapping ScrollController on mounted non-empty standalone SliverMarkdownDocument and MarkdownView re-attaches follower, resets observed pixels, and follows appended content',
+      (WidgetTester tester) async {
+        const MarkdownEngine engine = MarkdownEngine();
+        final MarkdownDocument initialDoc = engine.parse(
+          buildParagraphs(25, prefix: 'SwapInit'),
+        );
+        final MarkdownDocument appendedDoc = engine.parse(
+          buildParagraphs(35, prefix: 'SwapAppend'),
+        );
+
+        // (a) Standalone SliverMarkdownDocument: mount non-empty, swap
+        // CustomScrollView controller, append content.
+        final ScrollController sc1 = ScrollController();
+        final ScrollController sc2 = _FreshPositionScrollController();
+        addTearDown(sc1.dispose);
+        addTearDown(sc2.dispose);
+
+        MarkdownDocument activeDoc = initialDoc;
+        ScrollController activeSc = sc1;
+        late StateSetter rebuildSliver;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 480.0,
+                height: 260.0,
+                child: StatefulBuilder(
+                  builder: (BuildContext _, StateSetter setState) {
+                    rebuildSliver = setState;
+                    return CustomScrollView(
+                      controller: activeSc,
+                      slivers: <Widget>[
+                        SliverMarkdownDocument(
+                          document: activeDoc,
+                          renderOptions: const MarkdownRenderOptions(
+                            followStreamEnd: true,
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(sc1.position.maxScrollExtent, greaterThan(0.0));
+        expect(sc1.offset, sc1.position.maxScrollExtent);
+
+        rebuildSliver(() => activeSc = sc2);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        final double swappedExtent = sc2.position.maxScrollExtent;
+        expect(swappedExtent, greaterThan(0.0));
+        expect(sc2.offset, swappedExtent);
+
+        rebuildSliver(() => activeDoc = appendedDoc);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(sc2.position.maxScrollExtent, greaterThan(swappedExtent));
+        expect(sc2.offset, sc2.position.maxScrollExtent);
+
+        // (b) MarkdownView.document parity: mount non-empty, swap controller,
+        // append content.
+        final ScrollController mvSc1 = ScrollController();
+        final ScrollController mvSc2 = _FreshPositionScrollController();
+        addTearDown(mvSc1.dispose);
+        addTearDown(mvSc2.dispose);
+
+        MarkdownDocument mvDoc = initialDoc;
+        ScrollController mvActiveSc = mvSc1;
+        late StateSetter rebuildView;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 480.0,
+                height: 260.0,
+                child: StatefulBuilder(
+                  builder: (BuildContext _, StateSetter setState) {
+                    rebuildView = setState;
+                    return MarkdownView.document(
+                      document: mvDoc,
+                      scrollController: mvActiveSc,
+                      renderOptions: const MarkdownRenderOptions(
+                        followStreamEnd: true,
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(mvSc1.position.maxScrollExtent, greaterThan(0.0));
+        expect(mvSc1.offset, mvSc1.position.maxScrollExtent);
+
+        rebuildView(() => mvActiveSc = mvSc2);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        final double mvSwappedExtent = mvSc2.position.maxScrollExtent;
+        expect(mvSwappedExtent, greaterThan(0.0));
+        expect(mvSc2.offset, mvSwappedExtent);
+
+        rebuildView(() => mvDoc = appendedDoc);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(mvSc2.position.maxScrollExtent, greaterThan(mvSwappedExtent));
+        expect(mvSc2.offset, mvSc2.position.maxScrollExtent);
+
+        // (c) Re-attaching MarkdownStreamEndFollower to a fresh position
+        // without content dimensions (during build) or to an unattached
+        // controller resets _lastObservedPixels so a downward scroll from 0.0
+        // does not falsely unpin.
+        final MarkdownStreamEndFollower posFollower =
+            MarkdownStreamEndFollower();
+        final ScrollController posSc1 = ScrollController();
+        final ScrollController posSc2 = _FreshPositionScrollController();
+        addTearDown(posSc1.dispose);
+        addTearDown(posSc2.dispose);
+        ScrollController activePosSc = posSc1;
+        late StateSetter rebuildPosSwap;
+
+        try {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: SizedBox(
+                  width: 300.0,
+                  height: 260.0,
+                  child: StatefulBuilder(
+                    builder: (BuildContext _, StateSetter setState) {
+                      rebuildPosSwap = setState;
+                      return CustomScrollView(
+                        controller: activePosSc,
+                        slivers: <Widget>[
+                          SliverToBoxAdapter(
+                            child: Builder(
+                              builder: (BuildContext ctx) {
+                                posFollower.attachPosition(
+                                  Scrollable.of(ctx).position,
+                                );
+                                return const SizedBox(height: 1200.0);
+                              },
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          posSc1.jumpTo(posSc1.position.maxScrollExtent);
+          await tester.pump();
+          expect(posFollower.isPinnedToEnd, isTrue);
+
+          rebuildPosSwap(() => activePosSc = posSc2);
+          await tester.pump();
+          expect(posSc2.offset, 0.0);
+          expect(posFollower.isPinnedToEnd, isTrue);
+
+          posSc2.jumpTo(50.0);
+          await tester.pump();
+          expect(posFollower.isPinnedToEnd, isTrue);
+        } finally {
+          posFollower.dispose();
+        }
+
+        final ScrollController ctrlSc1 = ScrollController();
+        final ScrollController ctrlSc2 = _FreshPositionScrollController();
+        final MarkdownStreamEndFollower ctrlFollower =
+            MarkdownStreamEndFollower();
+        addTearDown(ctrlSc1.dispose);
+        addTearDown(ctrlSc2.dispose);
+        addTearDown(ctrlFollower.dispose);
+        ScrollController activeCtrlSc = ctrlSc1;
+        late StateSetter rebuildCtrlSwap;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 300.0,
+                height: 260.0,
+                child: StatefulBuilder(
+                  builder: (BuildContext _, StateSetter setState) {
+                    rebuildCtrlSwap = setState;
+                    return CustomScrollView(
+                      controller: activeCtrlSc,
+                      slivers: const <Widget>[
+                        SliverToBoxAdapter(child: SizedBox(height: 1200.0)),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        ctrlFollower.attachController(ctrlSc1);
+        ctrlSc1.jumpTo(ctrlSc1.position.maxScrollExtent);
+        await tester.pump();
+        expect(ctrlFollower.isPinnedToEnd, isTrue);
+
+        ctrlFollower.attachController(ctrlSc2);
+        rebuildCtrlSwap(() => activeCtrlSc = ctrlSc2);
+        await tester.pump();
+        expect(ctrlSc2.offset, 0.0);
+        expect(ctrlFollower.isPinnedToEnd, isTrue);
+
+        ctrlSc2.jumpTo(50.0);
+        await tester.pump();
+        expect(ctrlFollower.isPinnedToEnd, isTrue);
+      },
+    );
+
     // Mutation: omitting ScrollMetricsNotification handling in MarkdownView or
     // _onScrollExtentIncreased in _RenderMarkdownSliverList when an async
     // trailing Mermaid diagram expands height after compile completes.
@@ -4104,4 +4401,22 @@ $tail
       },
     );
   });
+}
+
+final class _FreshPositionScrollController extends ScrollController {
+  _FreshPositionScrollController() : super(keepScrollOffset: false);
+
+  @override
+  ScrollPosition createScrollPosition(
+    ScrollPhysics physics,
+    ScrollContext context,
+    ScrollPosition? oldPosition,
+  ) {
+    return ScrollPositionWithSingleContext(
+      physics: physics,
+      context: context,
+      initialPixels: initialScrollOffset,
+      keepScrollOffset: keepScrollOffset,
+    );
+  }
 }

@@ -282,16 +282,20 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument> {
     _standaloneFollowActive = true;
     final MarkdownStreamEndFollower follower = _standaloneStreamEndFollower ??=
         MarkdownStreamEndFollower();
+    final bool positionChanged;
     if (position != null) {
-      follower.attachPosition(position);
+      positionChanged = follower.attachPosition(position);
     } else {
       follower.detach();
+      positionChanged = false;
     }
     if (transitionedToActive) {
       follower.resetPin();
       if (_visibleBlocks.isNotEmpty) {
         follower.scheduleFollow();
       }
+    } else if (positionChanged && _visibleBlocks.isNotEmpty) {
+      follower.scheduleFollow();
     }
   }
 

@@ -86,33 +86,37 @@ final class MarkdownStreamEndFollower {
   }
 
   void _seedObservedMetrics(ScrollPosition? pos) {
-    if (pos != null && pos.hasPixels && pos.hasContentDimensions) {
-      _lastObservedPixels = pos.pixels;
-    }
+    _lastObservedPixels = pos != null && pos.hasPixels ? pos.pixels : 0.0;
   }
 
   /// Attaches to [controller], replacing any prior listener while preserving
   /// the current pin state.
-  void attachController(ScrollController controller) {
+  ///
+  /// Returns `true` when the attached scroll target changed.
+  bool attachController(ScrollController controller) {
     if (_isDisposed || identical(_controller, controller)) {
-      return;
+      return false;
     }
     detach();
     _controller = controller;
     controller.addListener(_handleScrollOffsetChanged);
     _seedObservedMetrics(_resolvePosition());
+    return true;
   }
 
   /// Attaches directly to [position], replacing any prior listener while
   /// preserving the current pin state.
-  void attachPosition(ScrollPosition position) {
+  ///
+  /// Returns `true` when the attached scroll target changed.
+  bool attachPosition(ScrollPosition position) {
     if (_isDisposed || identical(_directPosition, position)) {
-      return;
+      return false;
     }
     detach();
     _directPosition = position;
     position.addListener(_handleScrollOffsetChanged);
     _seedObservedMetrics(position);
+    return true;
   }
 
   /// Removes any active scroll listener without marking the follower disposed.
@@ -121,6 +125,7 @@ final class MarkdownStreamEndFollower {
     _controller = null;
     _directPosition?.removeListener(_handleScrollOffsetChanged);
     _directPosition = null;
+    _lastObservedPixels = 0.0;
   }
 
   /// Restores pinned-to-end state and clears convergence and metric baselines.
@@ -130,7 +135,6 @@ final class MarkdownStreamEndFollower {
     }
     _isPinnedToEnd = true;
     _convergenceSteps = 0;
-    _lastObservedPixels = 0.0;
     _seedObservedMetrics(_resolvePosition());
   }
 

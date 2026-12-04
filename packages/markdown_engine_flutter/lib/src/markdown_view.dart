@@ -1410,12 +1410,17 @@ final class _MarkdownViewState extends State<MarkdownView> {
     }
     final MarkdownStreamEndFollower follower = _streamEndFollower ??=
         MarkdownStreamEndFollower();
-    follower.attachController(_effectiveScrollController);
+    final bool attachedChanged = follower.attachController(
+      _effectiveScrollController,
+    );
     if (!wasActive) {
       follower.resetPin();
       if (_hasVisibleBlocks(_document, widget.showFrontmatter)) {
         follower.scheduleFollow();
       }
+    } else if (attachedChanged &&
+        _hasVisibleBlocks(_document, widget.showFrontmatter)) {
+      follower.scheduleFollow();
     }
   }
 
