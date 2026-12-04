@@ -2,7 +2,6 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:markdown_engine/markdown_engine.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine/src/html_block_parser.dart'
     show debugHtmlFragmentParseCount, debugResetHtmlFragmentParseCount;
