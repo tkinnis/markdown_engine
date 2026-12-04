@@ -211,6 +211,18 @@ const List<FlutterWorkloadDescriptor> flutterWorkloadDescriptors =
         label: 'HTML-heavy (~28 KB) SliverMarkdownDocument first build',
       ),
       FlutterWorkloadDescriptor(
+        id: 'flutter_container_items_open',
+        label: '2,000-item list MarkdownView first build + 20-step scroll',
+        timedSamples: 41,
+      ),
+      FlutterWorkloadDescriptor(
+        id: 'flutter_container_items_open_virtual',
+        label:
+            '2,000-item list first build + 20-step scroll '
+            '(virtualizeContainerItems)',
+        timedSamples: 41,
+      ),
+      FlutterWorkloadDescriptor(
         id: 'flutter_keystroke_rebuild_30_edits',
         label: 'Keystroke document replace (30 edits, per-edit)',
         timedSamples: 25,

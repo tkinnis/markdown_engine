@@ -960,6 +960,9 @@ final class MarkdownController extends ChangeNotifier {
   ///
   /// Returns `true` when [document] contains at least one block and the
   /// target position was reached.
+  ///
+  /// A line inside an item of a list built item by item (see
+  /// [jumpToPlace]) moves to that item, mounting it first when needed.
   Future<bool> scrollToLine(
     int line, {
     Duration duration = const Duration(milliseconds: 220),
@@ -1060,6 +1063,13 @@ final class MarkdownController extends ChangeNotifier {
   ///
   /// A block that is not mounted is reached over several frames, stepping by
   /// the extents of the blocks that are.
+  ///
+  /// Inside a list that the attached view builds item by item
+  /// (`MarkdownRenderOptions.virtualizeContainerItems`), the place names an
+  /// item and `offsetFraction` is measured inside it: `itemId` is looked up
+  /// first, then `itemIndex`, and a place with neither bins its fraction by
+  /// item count. A view that does not virtualise reads an item place as the
+  /// fraction `(itemIndex + offsetFraction) / itemCount` of the list.
   Future<bool> jumpToPlace(
     MarkdownReadingPlace place, {
     Duration duration = Duration.zero,

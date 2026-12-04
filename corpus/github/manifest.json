@@ -1669,7 +1669,7 @@
       "id": "perf-virtualization-and-selection-containers",
       "mode": "markdown",
       "authority": "preview",
-      "previewDecision": "Opt-in virtualizeContainerItems exposes top-level list items and aligned HTML container children as individual sliver children.",
+      "previewDecision": "Opt-in virtualizeContainerItems exposes the items of top-level lists as individual sliver children.",
       "section": "keystroke_cost",
       "targetCard": "engine-flutter-container-items",
       "inputPath": "corpus/github/inputs/perf-virtualization-and-selection-containers.md",

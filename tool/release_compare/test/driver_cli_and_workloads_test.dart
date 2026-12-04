@@ -174,7 +174,7 @@ void main() {
         tiny: true,
       );
       expect(coreSpecs.length, 28);
-      expect(flutterWorkloadDescriptors.length, 17);
+      expect(flutterWorkloadDescriptors.length, 19);
 
       final SelectedGateWorkloads onlyCore = selectGateWorkloads(
         options: parseReleaseCompareArgs(<String>[
