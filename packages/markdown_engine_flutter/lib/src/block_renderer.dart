@@ -508,17 +508,12 @@ Widget _buildBlockColumn(
   double? spacing,
   CrossAxisAlignment crossAxisAlignment = CrossAxisAlignment.stretch,
   TextDirection? textDirection,
-  Widget Function(MarkdownBlockNode block)? buildChild,
 }) {
   if (blocks.isEmpty) {
     return const SizedBox.shrink();
   }
-  final Widget Function(MarkdownBlockNode block) build =
-      buildChild ??
-      (MarkdownBlockNode block) =>
-          buildMarkdownBlockWidget(context, block, renderContext);
   if (blocks.length == 1 && textDirection == null) {
-    return build(blocks.first);
+    return buildMarkdownBlockWidget(context, blocks.first, renderContext);
   }
   final double gap =
       spacing ??
@@ -533,9 +528,13 @@ Widget _buildBlockColumn(
         i < blocks.length - 1
             ? Padding(
                 padding: EdgeInsets.only(bottom: gap),
-                child: build(blocks[i]),
+                child: buildMarkdownBlockWidget(
+                  context,
+                  blocks[i],
+                  renderContext,
+                ),
               )
-            : build(blocks[i]),
+            : buildMarkdownBlockWidget(context, blocks[i], renderContext),
     ],
   );
 }
@@ -2482,17 +2481,36 @@ Widget _buildHtmlBlockFallback(
   }
   final List<MarkdownBlockNode> blocks = fragment.blocks;
   if (blocks.isNotEmpty) {
-    return _buildBlockColumn(
-      context,
-      blocks,
-      renderContext,
-      spacing: theme.blockSpacing,
-      buildChild: (MarkdownBlockNode block) => _buildHtmlChildBlock(
+    if (blocks.length == 1) {
+      return _buildHtmlChildBlock(
         context,
-        block,
+        blocks.first,
         renderContext,
         emitTopLevelSemantics: emitTopLevelSemantics,
-      ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        for (int i = 0; i < blocks.length; i++)
+          i < blocks.length - 1
+              ? Padding(
+                  padding: EdgeInsets.only(bottom: theme.blockSpacing),
+                  child: _buildHtmlChildBlock(
+                    context,
+                    blocks[i],
+                    renderContext,
+                    emitTopLevelSemantics: emitTopLevelSemantics,
+                  ),
+                )
+              : _buildHtmlChildBlock(
+                  context,
+                  blocks[i],
+                  renderContext,
+                  emitTopLevelSemantics: emitTopLevelSemantics,
+                ),
+      ],
     );
   }
   final String plain = fragment.fallbackPlainText;
