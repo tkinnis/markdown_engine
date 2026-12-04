@@ -19,7 +19,9 @@ List<MarkdownOutlineItem> referenceOutline(
                 text: b.text,
                 level: b.level,
                 line: b.span.startLine,
-                slug: b.slug ?? slugifyHeadingText(b.text),
+                slug:
+                    b.slug ??
+                    slugifyHeadingText(b.text, style: options.headingSlugStyle),
                 span: b.span,
               ),
             );

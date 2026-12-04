@@ -2,6 +2,20 @@ import 'package:meta/meta.dart';
 
 import 'budgets.dart';
 import 'security.dart';
+import 'slugs.dart' show MarkdownSlugStyle;
+
+/// Label comparison rule applied when matching `[^label]` footnote citations
+/// against `[^label]:` footnote definitions.
+enum MarkdownFootnoteLabelMatching {
+  /// Exact case-sensitive code-unit matching (`[^Note]` does not match
+  /// `[^note]:`).
+  exact,
+
+  /// CommonMark link-label normalization (`normalizeLinkLabel`: ASCII
+  /// whitespace trim/collapse plus full Unicode case folding, matching
+  /// `[^Note]` and `[^NOTE]` against `[^note]:`).
+  normalized,
+}
 
 /// Configuration options controlling Markdown parsing, extension support,
 /// sanitization, and complexity budgets.
@@ -40,6 +54,8 @@ final class MarkdownOptions {
     this.budgets = const MarkdownBudgets(),
     this.urlPolicy = const MarkdownUrlPolicy.strict(),
     this.imageUrlPolicy,
+    this.headingSlugStyle = MarkdownSlugStyle.engine,
+    this.footnoteLabelMatching = MarkdownFootnoteLabelMatching.exact,
   }) : _maxInputLength = maxInputLength,
        _maxNestingDepth = maxNestingDepth,
        assert(
@@ -84,6 +100,8 @@ final class MarkdownOptions {
        kbd = false,
        abbreviations = false,
        inlineBreaks = false,
+       headingSlugStyle = MarkdownSlugStyle.engine,
+       footnoteLabelMatching = MarkdownFootnoteLabelMatching.exact,
        _maxInputLength = maxInputLength,
        _maxNestingDepth = maxNestingDepth,
        assert(
@@ -123,6 +141,8 @@ final class MarkdownOptions {
     this.budgets = const MarkdownBudgets(),
     this.urlPolicy = const MarkdownUrlPolicy(),
     this.imageUrlPolicy,
+    this.headingSlugStyle = MarkdownSlugStyle.engine,
+    this.footnoteLabelMatching = MarkdownFootnoteLabelMatching.exact,
   }) : gfmTables = true,
        gfmStrikethrough = true,
        gfmTaskLists = true,
@@ -149,6 +169,8 @@ final class MarkdownOptions {
     this.budgets = const MarkdownBudgets(),
     this.urlPolicy = const MarkdownUrlPolicy.strict(),
     this.imageUrlPolicy,
+    this.headingSlugStyle = MarkdownSlugStyle.engine,
+    this.footnoteLabelMatching = MarkdownFootnoteLabelMatching.exact,
   }) : gfmTables = true,
        gfmStrikethrough = true,
        gfmTaskLists = true,
@@ -294,6 +316,12 @@ final class MarkdownOptions {
   /// When `null`, image validation falls back to [urlPolicy].
   final MarkdownUrlPolicy? imageUrlPolicy;
 
+  /// Normalization style applied when generating heading anchor slugs.
+  final MarkdownSlugStyle headingSlugStyle;
+
+  /// Matching rule applied between footnote citations and definitions.
+  final MarkdownFootnoteLabelMatching footnoteLabelMatching;
+
   /// Effective [MarkdownUrlPolicy] applied to image sources ([imageUrlPolicy]
   /// when non-null, otherwise [urlPolicy]).
   MarkdownUrlPolicy get effectiveImageUrlPolicy => imageUrlPolicy ?? urlPolicy;
@@ -349,6 +377,8 @@ final class MarkdownOptions {
     MarkdownBudgets? budgets,
     MarkdownUrlPolicy? urlPolicy,
     MarkdownUrlPolicy? imageUrlPolicy,
+    MarkdownSlugStyle? headingSlugStyle,
+    MarkdownFootnoteLabelMatching? footnoteLabelMatching,
   }) {
     return MarkdownOptions(
       gfmTables: gfmTables ?? this.gfmTables,
@@ -382,6 +412,9 @@ final class MarkdownOptions {
       budgets: budgets ?? this.budgets,
       urlPolicy: urlPolicy ?? this.urlPolicy,
       imageUrlPolicy: imageUrlPolicy ?? this.imageUrlPolicy,
+      headingSlugStyle: headingSlugStyle ?? this.headingSlugStyle,
+      footnoteLabelMatching:
+          footnoteLabelMatching ?? this.footnoteLabelMatching,
     );
   }
 
@@ -419,7 +452,9 @@ final class MarkdownOptions {
           maxNestingDepth == other.maxNestingDepth &&
           budgets == other.budgets &&
           urlPolicy == other.urlPolicy &&
-          imageUrlPolicy == other.imageUrlPolicy;
+          imageUrlPolicy == other.imageUrlPolicy &&
+          headingSlugStyle == other.headingSlugStyle &&
+          footnoteLabelMatching == other.footnoteLabelMatching;
 
   @override
   int get hashCode => Object.hashAll(<Object?>[
@@ -454,6 +489,8 @@ final class MarkdownOptions {
     budgets,
     urlPolicy,
     imageUrlPolicy,
+    headingSlugStyle,
+    footnoteLabelMatching,
   ]);
 
   @override

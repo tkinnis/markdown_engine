@@ -279,6 +279,11 @@ void _assertFullDocumentParity(
     reason: '$reason abbreviations',
   );
   expect(
+    incrementalDoc.undefinedFootnoteReferences,
+    equals(fullDoc.undefinedFootnoteReferences),
+    reason: '$reason undefinedFootnoteReferences',
+  );
+  expect(
     incrementalDoc.footnotes.length,
     equals(fullDoc.footnotes.length),
     reason: '$reason footnotes.length',

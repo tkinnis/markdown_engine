@@ -965,15 +965,21 @@ final class MarkdownController extends ChangeNotifier {
     switch (block) {
       case HeadingNode():
         if (block.slug != null &&
+            block.slug!.isNotEmpty &&
             _normalizeAnchor(block.slug!) == normalizedSlug) {
           return true;
         }
         if (block.explicitId != null &&
+            block.explicitId!.isNotEmpty &&
             _normalizeAnchor(block.explicitId!) == normalizedSlug) {
           return true;
         }
-        if (_normalizeAnchor(slugifyHeadingText(block.text)) ==
-            normalizedSlug) {
+        final String fallbackSlug = slugifyHeadingText(
+          block.text,
+          style: _document.options.headingSlugStyle,
+        );
+        if (fallbackSlug.isNotEmpty &&
+            _normalizeAnchor(fallbackSlug) == normalizedSlug) {
           return true;
         }
         return _inlinesMatchAnchor(block.children, normalizedSlug);

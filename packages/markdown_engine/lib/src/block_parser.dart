@@ -24,6 +24,8 @@ final class Phase1Result {
     required this.footnoteDefinitions,
     required this.abbreviations,
     required this.normalizedSource,
+    this.baseOffset = 0,
+    this.baseLine = 1,
     this.idPrefix = '',
     this.totalBlockCount = 0,
     this.hasHeading = true,
@@ -50,6 +52,13 @@ final class Phase1Result {
 
   /// Line-ending and NUL normalized source string.
   final String normalizedSource;
+
+  /// Document UTF-16 offset corresponding to index `0` of [normalizedSource].
+  final int baseOffset;
+
+  /// 1-based document line number corresponding to index `0` of
+  /// [normalizedSource].
+  final int baseLine;
 
   /// Block ID prefix used during Phase 1 (forwarded to Phase 2).
   final String idPrefix;
@@ -149,11 +158,17 @@ final class RawParagraph extends RawBlock {
     required super.span,
     required this.rawText,
     this.hasDefListStarter = false,
+    this.contentEndLine = 0,
+    this.lineNumbers,
+    this.trimmedWithDartTrim = false,
     super.endsWithBlankLine,
   });
 
   final String rawText;
   final bool hasDefListStarter;
+  final int contentEndLine;
+  final Int32List? lineNumbers;
+  final bool trimmedWithDartTrim;
 }
 
 /// Intermediate Phase 1 heading node.
@@ -165,6 +180,8 @@ final class RawHeading extends RawBlock {
     required this.rawText,
     required this.isSetext,
     this.explicitId,
+    this.contentMeasure = -1,
+    this.contentEndLine = 0,
     super.endsWithBlankLine,
   });
 
@@ -172,6 +189,8 @@ final class RawHeading extends RawBlock {
   final String rawText;
   final bool isSetext;
   final String? explicitId;
+  final int contentMeasure;
+  final int contentEndLine;
 }
 
 /// Intermediate Phase 1 code block node.
@@ -305,12 +324,16 @@ final class RawTable extends RawBlock {
     required this.alignments,
     required this.headerCells,
     required this.rows,
+    this.headerTrimmedLength = -1,
+    this.blockquoteDepth = 0,
     super.endsWithBlankLine,
   });
 
   final List<TableAlignment> alignments;
   final List<String> headerCells;
   final List<List<String>> rows;
+  final int headerTrimmedLength;
+  final int blockquoteDepth;
 }
 
 /// Intermediate Phase 1 definition group.
@@ -319,11 +342,15 @@ final class RawDefGroup {
     required this.termRaw,
     required this.definitions,
     required this.span,
+    this.termEndLine = 0,
+    this.termLineNumbers,
   });
 
   final String termRaw;
   final List<List<RawBlock>> definitions;
   final SourceSpan span;
+  final int termEndLine;
+  final Int32List? termLineNumbers;
 }
 
 /// Intermediate Phase 1 definition list node.
@@ -360,12 +387,18 @@ final class RawDetailsBlock extends RawBlock {
     required this.summaryRaw,
     required this.initiallyOpen,
     required this.children,
+    this.summaryStartLine = 0,
+    this.summaryFirstLineSuffixLen = 0,
+    this.summaryLastLineSuffixLen = 0,
     super.endsWithBlankLine,
   });
 
   final String summaryRaw;
   final bool initiallyOpen;
   final List<RawBlock> children;
+  final int summaryStartLine;
+  final int summaryFirstLineSuffixLen;
+  final int summaryLastLineSuffixLen;
 }
 
 /// Intermediate Phase 1 aligned container block.
@@ -389,11 +422,17 @@ final class RawFigureBlock extends RawBlock {
     required super.span,
     required this.children,
     required this.captionRaw,
+    this.captionStartLine = 0,
+    this.captionFirstLineSuffixLen = 0,
+    this.captionLastLineSuffixLen = 0,
     super.endsWithBlankLine,
   });
 
   final List<RawBlock> children;
   final String? captionRaw;
+  final int captionStartLine;
+  final int captionFirstLineSuffixLen;
+  final int captionLastLineSuffixLen;
 }
 
 /// Intermediate Phase 1 frontmatter wrapper block.
@@ -544,6 +583,7 @@ Phase1Result parseBlocks(
     ranges: split.ranges,
     lineCount: split.lineCount,
     baseOffset: baseOffset,
+    baseLine: baseLine,
     bodyStartOffset: bodyStartOffset,
     bodyStartLine: bodyStartLine,
     options: options,
@@ -609,6 +649,7 @@ Phase1Result parseNormalizedBlocks(
     ranges: split.ranges,
     lineCount: split.lineCount,
     baseOffset: baseOffset,
+    baseLine: baseLine,
     bodyStartOffset: bodyStartOffset,
     bodyStartLine: bodyStartLine,
     options: options,
@@ -659,6 +700,7 @@ IncrementalBlockConvergenceResult parseBlocksWithConvergence({
     source: newNorm,
     lineCount: 0,
     baseOffset: 0,
+    baseLine: 1,
     startLine: engineStartLine,
     options: options,
     budgets: budgets,
@@ -831,6 +873,7 @@ final class ReusableNormalizedBlockParser {
         source: normalizedSource,
         lineCount: lineCount,
         baseOffset: baseOffset,
+        baseLine: baseLine,
         startLine: bodyStartLine,
         options: options,
         budgets: budgets,
@@ -844,6 +887,7 @@ final class ReusableNormalizedBlockParser {
         source: normalizedSource,
         lineCount: lineCount,
         baseOffset: baseOffset,
+        baseLine: baseLine,
         startLine: bodyStartLine,
         idPrefix: idPrefix,
         recordBoundaries: streamRecording,
@@ -922,6 +966,7 @@ Phase1Result _parseSplitBlocks({
   required Int32List ranges,
   required int lineCount,
   required int baseOffset,
+  required int baseLine,
   required int bodyStartOffset,
   required int bodyStartLine,
   required MarkdownOptions options,
@@ -935,6 +980,7 @@ Phase1Result _parseSplitBlocks({
     source: normalized,
     lineCount: lineCount,
     baseOffset: baseOffset,
+    baseLine: baseLine,
     startLine: bodyStartLine,
     options: options,
     budgets: budgets,
@@ -1479,6 +1525,8 @@ final class _ParagraphOpenBlock extends _OpenBlock {
   bool hasDefListStarter = false;
   bool hasAbbrCandidate = false;
   bool isTable = false;
+  int tableHeaderTrimmedLength = -1;
+  int tableBlockquoteDepth = 0;
   List<TableAlignment> tableAlignments = _emptyTableAlignments;
   List<String> tableHeaderCells = _emptyTableHeaderCells;
   List<List<String>> tableRows = _emptyTableRows;
@@ -1527,12 +1575,16 @@ final class _HeadingOpenBlock extends _OpenBlock {
     required this.rawText,
     required this.isSetext,
     this.explicitId,
+    this.contentMeasure = -1,
+    this.contentEndLine = 0,
   });
 
   final int level;
   final String rawText;
   final bool isSetext;
   final String? explicitId;
+  final int contentMeasure;
+  final int contentEndLine;
 }
 
 final class _CodeOpenBlock extends _OpenBlock {
@@ -1932,6 +1984,7 @@ final class _BlockEngine {
     required this.source,
     required this.lineCount,
     required this.baseOffset,
+    required this.baseLine,
     required this.startLine,
     required this.options,
     required this.budgets,
@@ -1949,6 +2002,7 @@ final class _BlockEngine {
   String source;
   int lineCount;
   int baseOffset;
+  int baseLine;
   int startLine;
   final MarkdownOptions options;
 
@@ -2071,6 +2125,7 @@ final class _BlockEngine {
     required String source,
     required int lineCount,
     required int baseOffset,
+    required int baseLine,
     required int startLine,
     required String idPrefix,
     bool recordBoundaries = false,
@@ -2079,6 +2134,7 @@ final class _BlockEngine {
     this.source = source;
     this.lineCount = lineCount;
     this.baseOffset = baseOffset;
+    this.baseLine = baseLine;
     this.startLine = startLine;
     this.idPrefix = idPrefix;
     this.recordBoundaries = recordBoundaries;
@@ -2136,6 +2192,7 @@ final class _BlockEngine {
     _atxLevel = 0;
     _atxContent = '';
     _atxExplicitId = null;
+    _atxContentMeasure = -1;
     _explicitText = '';
     _explicitId = null;
     _listOrdered = false;
@@ -2196,6 +2253,7 @@ final class _BlockEngine {
   int _atxLevel = 0;
   String _atxContent = '';
   String? _atxExplicitId;
+  int _atxContentMeasure = -1;
   String _explicitText = '';
   String? _explicitId;
   bool _listOrdered = false;
@@ -2811,6 +2869,8 @@ final class _BlockEngine {
           ? const <String, String>{}
           : freezeFreshMap(abbrs),
       normalizedSource: normalizedSource,
+      baseOffset: baseOffset,
+      baseLine: baseLine,
       idPrefix: idPrefix,
       totalBlockCount: _blockCount,
       hasHeading: _hasHeading,
@@ -3213,6 +3273,7 @@ final class _BlockEngine {
               rawText: _atxContent,
               isSetext: false,
               explicitId: _atxExplicitId,
+              contentMeasure: _atxContentMeasure,
             ),
             cursor,
           );
@@ -3961,6 +4022,28 @@ final class _BlockEngine {
     _stack.removeLast();
     _removeLastChild(parent);
     _extractExplicitId(remaining, enabled: options.explicitHeadingIds);
+    final int setextContentMeasure;
+    final int setextContentEndLine;
+    if (_explicitId == null) {
+      setextContentMeasure =
+          remaining.length - (remaining.lastIndexOf('\n') + 1);
+      setextContentEndLine = 0;
+    } else {
+      final int remLines = countNewlinesSlice(remaining, 0, remaining.length);
+      final int expLines = countNewlinesSlice(
+        _explicitText,
+        0,
+        _explicitText.length,
+      );
+      if (expLines == remLines) {
+        setextContentMeasure =
+            remaining.length - (remaining.lastIndexOf('\n') + 1);
+        setextContentEndLine = 0;
+      } else {
+        setextContentMeasure = -1;
+        setextContentEndLine = (cursor.lineNumber - 1) - (remLines - expLines);
+      }
+    }
     final _HeadingOpenBlock heading = _HeadingOpenBlock(
       blockId: _nextId(),
       startOffset: oldTip.startOffset,
@@ -3969,6 +4052,8 @@ final class _BlockEngine {
       rawText: _explicitText,
       isSetext: true,
       explicitId: _explicitId,
+      contentMeasure: setextContentMeasure,
+      contentEndLine: setextContentEndLine,
     )..extendSpan(cursor.spanEndOffset, cursor.lineNumber);
     _addChild(heading, cursor);
     _popLeaf();
@@ -4034,10 +4119,19 @@ final class _BlockEngine {
       return false;
     }
 
+    int bqDepth = 0;
+    for (int k = 1; k < _stack.length; k++) {
+      if (_stack[k] is _BlockQuoteOpenBlock) {
+        bqDepth++;
+      }
+    }
+
     if (lastNl == -1) {
       // Convert the paragraph block to a table in place.
       para.blockId = _nextId();
       para.isTable = true;
+      para.tableHeaderTrimmedLength = headerLine.length;
+      para.tableBlockquoteDepth = bqDepth;
       para.tableAlignments = alignments;
       para.tableHeaderCells = headerCells;
       para.tableRows = <List<String>>[];
@@ -4101,6 +4195,8 @@ final class _BlockEngine {
               startLine: headerStartLine,
             )
             ..isTable = true
+            ..tableHeaderTrimmedLength = headerLine.length
+            ..tableBlockquoteDepth = bqDepth
             ..tableAlignments = alignments
             ..tableHeaderCells = headerCells
             ..tableRows = <List<String>>[]
@@ -4757,6 +4853,8 @@ final class _BlockEngine {
           alignments: freezeFreshList(block.tableAlignments),
           headerCells: block.tableHeaderCells,
           rows: block.tableRows,
+          headerTrimmedLength: block.tableHeaderTrimmedLength,
+          blockquoteDepth: block.tableBlockquoteDepth,
           endsWithBlankLine: block.endsWithBlank,
         );
       }
@@ -4769,16 +4867,18 @@ final class _BlockEngine {
           options.abbreviations &&
           isTopLevel &&
           text.contains('*[')) {
-        final String? remaining = _extractAbbreviationDefs(text);
-        if (remaining == null) {
+        final ({String text, Int32List? lineNumbers})? extracted =
+            _extractAbbreviationDefs(text, span.endLine);
+        if (extracted == null) {
           return null;
         }
-        if (remaining != text) {
+        if (!identical(extracted.text, text) && extracted.text != text) {
           return RawParagraph(
             blockId: block.blockId,
             span: span,
-            rawText: remaining,
+            rawText: extracted.text,
             hasDefListStarter: block.hasDefListStarter,
+            lineNumbers: extracted.lineNumbers,
             endsWithBlankLine: block.endsWithBlank,
           );
         }
@@ -4801,6 +4901,8 @@ final class _BlockEngine {
         rawText: block.rawText,
         isSetext: block.isSetext,
         explicitId: block.explicitId,
+        contentMeasure: block.contentMeasure,
+        contentEndLine: block.contentEndLine,
         endsWithBlankLine: block.endsWithBlank,
       );
     }
@@ -5011,16 +5113,23 @@ final class _BlockEngine {
           children.add(built);
         }
       }
-      final Map<String, RawFootnoteDef> fnDefs = (_footnoteDefs ??=
-          <String, RawFootnoteDef>{});
-      if (!fnDefs.containsKey(block.label)) {
-        fnDefs[block.label] = RawFootnoteDef(
-          blockId: block.blockId,
-          span: span,
-          label: block.label,
-          children: children,
-          endsWithBlankLine: block.endsWithBlank,
-        );
+      final String key =
+          options.footnoteLabelMatching ==
+              MarkdownFootnoteLabelMatching.normalized
+          ? normalizeLinkLabel(block.label)
+          : block.label;
+      if (key.isNotEmpty) {
+        final Map<String, RawFootnoteDef> fnDefs = (_footnoteDefs ??=
+            <String, RawFootnoteDef>{});
+        if (!fnDefs.containsKey(key)) {
+          fnDefs[key] = RawFootnoteDef(
+            blockId: block.blockId,
+            span: span,
+            label: key,
+            children: children,
+            endsWithBlankLine: block.endsWithBlank,
+          );
+        }
       }
       return null;
     }
@@ -5028,10 +5137,17 @@ final class _BlockEngine {
     return null;
   }
 
-  String? _extractAbbreviationDefs(String text) {
+  ({String text, Int32List? lineNumbers})? _extractAbbreviationDefs(
+    String text,
+    int spanEndLine,
+  ) {
     final List<String> lines = text.split('\n');
+    final int firstLine = spanEndLine - (lines.length - 1);
     final List<String> remaining = <String>[];
-    for (final String line in lines) {
+    List<int>? keptLines;
+    bool strippedAny = false;
+    for (int origIdx = 0; origIdx < lines.length; origIdx++) {
+      final String line = lines[origIdx];
       if ((_abbreviations?.length ?? 0) < _maxAbbreviations &&
           line.contains('*[')) {
         final RegExpMatch? m = _abbrDefPattern.firstMatch(line.trim());
@@ -5040,16 +5156,29 @@ final class _BlockEngine {
           final String title = m.group(2)!.trim();
           if (abbr.isNotEmpty) {
             (_abbreviations ??= <String, String>{})[abbr] = title;
+            if (!strippedAny) {
+              strippedAny = true;
+              keptLines = <int>[
+                for (int k = 0; k < remaining.length; k++) firstLine + k,
+              ];
+            }
             continue;
           }
         }
       }
       remaining.add(line);
+      keptLines?.add(firstLine + origIdx);
     }
     if (remaining.isEmpty) {
       return null;
     }
-    return remaining.length == 1 ? remaining.first : remaining.join('\n');
+    if (!strippedAny) {
+      return (text: text, lineNumbers: null);
+    }
+    return (
+      text: remaining.length == 1 ? remaining.first : remaining.join('\n'),
+      lineNumbers: Int32List.fromList(keptLines!),
+    );
   }
 
   List<RawBlock> _postProcessBlocks(List<RawBlock> blocks) {
@@ -5085,9 +5214,18 @@ final class _BlockEngine {
         if (firstColonIdx >= 1) {
           final int blocksBeforeDefList = _blockCount;
           final List<RawDefGroup> groups = <RawDefGroup>[];
+          final Int32List? bLineNums = b.lineNumbers;
+          int bLineAt(int idx) => bLineNums != null
+              ? bLineNums[idx]
+              : b.span.endLine - (lines.length - 1) + idx;
+          final int termEndLine = bLineAt(firstColonIdx - 1);
+          final Int32List? termLineNumbers = bLineNums != null
+              ? Int32List.sublistView(bLineNums, 0, firstColonIdx)
+              : null;
           String term = lines.sublist(0, firstColonIdx).join('\n').trim();
           final List<List<RawBlock>> defs = <List<RawBlock>>[];
           final List<String> currentDefLines = <String>[];
+          int currentDefStartIdx = -1;
 
           void flushDef() {
             if (currentDefLines.isNotEmpty &&
@@ -5095,16 +5233,47 @@ final class _BlockEngine {
               if (defs.isNotEmpty) {
                 _blockCount++;
               }
+              final String defText = currentDefLines.join('\n').trim();
+              int firstNonWs = 0;
+              while (firstNonWs < currentDefLines.length &&
+                  currentDefLines[firstNonWs].trim().isEmpty) {
+                firstNonWs++;
+              }
+              int lastNonWs = currentDefLines.length - 1;
+              while (lastNonWs >= firstNonWs &&
+                  currentDefLines[lastNonWs].trim().isEmpty) {
+                lastNonWs--;
+              }
+              final int defContentEndLine;
+              final Int32List? defLineNumbers;
+              if (defText.isEmpty ||
+                  currentDefStartIdx < 0 ||
+                  firstNonWs > lastNonWs) {
+                defContentEndLine = 0;
+                defLineNumbers = null;
+              } else {
+                final int sliceStart = currentDefStartIdx + firstNonWs;
+                final int sliceEnd = currentDefStartIdx + lastNonWs;
+                defContentEndLine = bLineAt(sliceEnd);
+                defLineNumbers = bLineNums != null
+                    ? Int32List.sublistView(bLineNums, sliceStart, sliceEnd + 1)
+                    : null;
+              }
               defs.add(<RawBlock>[
                 RawParagraph(
                   blockId: _nextId(),
                   span: b.span,
-                  rawText: currentDefLines.join('\n').trim(),
+                  rawText: defText,
+                  contentEndLine: defContentEndLine,
+                  lineNumbers: defLineNumbers,
+                  trimmedWithDartTrim: true,
                 ),
               ]);
               currentDefLines.clear();
+              currentDefStartIdx = -1;
             } else {
               currentDefLines.clear();
+              currentDefStartIdx = -1;
             }
           }
 
@@ -5112,6 +5281,7 @@ final class _BlockEngine {
             final String line = lines[k];
             if (line.startsWith(':')) {
               flushDef();
+              currentDefStartIdx = k;
               currentDefLines.add(_stripColonPrefix(line));
             } else if (currentDefLines.isNotEmpty) {
               currentDefLines.add(line);
@@ -5156,17 +5326,29 @@ final class _BlockEngine {
               continue;
             }
             if (next is RawParagraph && next.rawText.startsWith(':')) {
-              for (final String l in next.rawText.split('\n')) {
+              final List<String> nextLines = next.rawText.split('\n');
+              final Int32List? nextLineNums = next.lineNumbers;
+              int nextLineAt(int idx) => nextLineNums != null
+                  ? nextLineNums[idx]
+                  : next.span.endLine - (nextLines.length - 1) + idx;
+              int nextDefStartIdx = -1;
+              for (int k = 0; k < nextLines.length; k++) {
+                final String l = nextLines[k];
                 if (l.startsWith(':')) {
                   if (!_canOpenBlock()) {
                     break;
                   }
                   _blockCount++;
+                  nextDefStartIdx = k;
                   defs.add(<RawBlock>[
                     RawParagraph(
                       blockId: _nextId(),
                       span: next.span,
                       rawText: _stripColonPrefix(l),
+                      contentEndLine: nextLineAt(k),
+                      lineNumbers: nextLineNums != null
+                          ? Int32List.sublistView(nextLineNums, k, k + 1)
+                          : null,
                     ),
                   ]);
                 } else if (defs.isNotEmpty && defs.last.last is RawParagraph) {
@@ -5175,6 +5357,14 @@ final class _BlockEngine {
                     blockId: prevP.blockId,
                     span: next.span,
                     rawText: '${prevP.rawText}\n$l',
+                    contentEndLine: nextLineAt(k),
+                    lineNumbers: nextLineNums != null && nextDefStartIdx >= 0
+                        ? Int32List.sublistView(
+                            nextLineNums,
+                            nextDefStartIdx,
+                            k + 1,
+                          )
+                        : null,
                   );
                 }
               }
@@ -5199,6 +5389,8 @@ final class _BlockEngine {
                 startLine: b.span.startLine,
                 endLine: endLine,
               ),
+              termEndLine: termEndLine,
+              termLineNumbers: termLineNumbers,
             ),
           );
 
@@ -5264,12 +5456,11 @@ final class _BlockEngine {
       final int nextListIdx = fromPending ? i : i + 1;
 
       if (options.detailsBlocks && b is RawHtmlBlock) {
-        final ({bool open, String summary})? openDetails = _parseDetailsOpen(
-          b.literal,
-        );
+        final ({bool open, _TagBodySlice summary})? openDetails =
+            _parseDetailsOpen(b.literal, b.span.startLine);
         if (openDetails != null) {
           final bool open = openDetails.open;
-          String summary = openDetails.summary;
+          _TagBodySlice summary = openDetails.summary;
           final List<RawBlock> inner = <RawBlock>[];
           int j = nextListIdx;
           bool closed = false;
@@ -5279,9 +5470,10 @@ final class _BlockEngine {
               closed = true;
               break;
             }
-            if (summary.isEmpty && nb is RawHtmlBlock) {
-              final String? sumBody = _extractTagBody(
+            if (summary.text.isEmpty && nb is RawHtmlBlock) {
+              final _TagBodySlice? sumBody = _extractTagBody(
                 nb.literal,
+                nb.span.startLine,
                 '<summary>',
                 '</summary>',
               );
@@ -5304,9 +5496,12 @@ final class _BlockEngine {
                   startLine: b.span.startLine,
                   endLine: blocks[j].span.endLine,
                 ),
-                summaryRaw: summary,
+                summaryRaw: summary.text,
                 initiallyOpen: open,
                 children: freezeFreshList(inner),
+                summaryStartLine: summary.startLine,
+                summaryFirstLineSuffixLen: summary.firstLineSuffixLen,
+                summaryLastLineSuffixLen: summary.lastLineSuffixLen,
               ),
             );
             i = j + 1;
@@ -5384,7 +5579,7 @@ final class _BlockEngine {
     }
 
     final List<RawBlock> inner = <RawBlock>[];
-    String? caption;
+    _TagBodySlice? caption;
     bool closed = false;
     SourceSpan? closeSpan;
     RawHtmlBlock? trailing;
@@ -5444,7 +5639,10 @@ final class _BlockEngine {
           endLine: closeSpan.endLine,
         ),
         children: freezeFreshList(inner),
-        captionRaw: caption,
+        captionRaw: caption?.text,
+        captionStartLine: caption?.startLine ?? 0,
+        captionFirstLineSuffixLen: caption?.firstLineSuffixLen ?? 0,
+        captionLastLineSuffixLen: caption?.lastLineSuffixLen ?? 0,
       ),
       nextBlockIndex: nextIndex,
       trailing: trailing,
@@ -5585,7 +5783,7 @@ final class _BlockEngine {
   _FigureChunkOutcome _consumeFigureHtmlBlock(
     RawHtmlBlock nb,
     List<RawBlock> inner,
-    String? currentCaption,
+    _TagBodySlice? currentCaption,
   ) {
     final String lit = nb.literal;
     if (_isClosingTag(lit, '</figure>')) {
@@ -5596,7 +5794,12 @@ final class _BlockEngine {
         caption: currentCaption,
       );
     }
-    final String? directCaption = _extractFigcaptionBody(lit);
+    final _TagBodySlice? directCaption = _extractFigcaptionBodySlice(
+      lit,
+      0,
+      lit.length,
+      nb.span.startLine,
+    );
     if (directCaption != null) {
       return _FigureChunkOutcome(
         closed: false,
@@ -5607,7 +5810,7 @@ final class _BlockEngine {
     }
 
     final List<_HtmlLineSpan> lines = _splitHtmlLinesWithOffsets(lit);
-    String? caption = currentCaption;
+    _TagBodySlice? caption = currentCaption;
     for (int k = 0; k < lines.length; k++) {
       final _FigureLineCloseMatch closeMatch = _matchFigureCloseLine(
         lit,
@@ -5660,7 +5863,7 @@ final class _BlockEngine {
     RawHtmlBlock nb,
     List<_HtmlLineSpan> lines,
     int closeLineIndex,
-    String? caption,
+    _TagBodySlice? caption,
   ) {
     final bool isLast = closeLineIndex == lines.length - 1;
     final SourceSpan closeSpan = isLast
@@ -5690,16 +5893,24 @@ final class _BlockEngine {
     );
   }
 
-  String? _extractPrefixBeforeInlineFigureClose(
+  _TagBodySlice? _extractPrefixBeforeInlineFigureClose(
     RawHtmlBlock nb,
     List<_HtmlLineSpan> lines, {
     required int lineIndex,
     required int trimmedLineStart,
     required int beforeCloseEnd,
     required List<RawBlock> inner,
-    required String? currentCaption,
+    required _TagBodySlice? currentCaption,
   }) {
     final String lit = nb.literal;
+    final int trimmedOrigLineEnd = trimTrailingSpacesAndTabsEnd(
+      lit,
+      lines[lineIndex].start,
+      lines[lineIndex].end,
+    );
+    final int extraRightTrimmed = trimmedOrigLineEnd > beforeCloseEnd
+        ? trimmedOrigLineEnd - beforeCloseEnd
+        : 0;
     final int prefixStartOffset = lineIndex == 0 ? trimmedLineStart : 0;
     final String prefixLit =
         '${lineIndex > 0 ? lit.substring(0, lines[lineIndex].start) : ''}'
@@ -5737,19 +5948,21 @@ final class _BlockEngine {
       prefixLines.length - 1,
       inner,
       currentCaption,
+      extraRightTrimmed: extraRightTrimmed,
     );
   }
 
-  String? _extractCaptionAndInnerFromHtmlLines(
+  _TagBodySlice? _extractCaptionAndInnerFromHtmlLines(
     RawHtmlBlock nb,
     List<_HtmlLineSpan> lines,
     int fromLine,
     int toLine,
     List<RawBlock> inner,
-    String? currentCaption,
-  ) {
+    _TagBodySlice? currentCaption, {
+    int extraRightTrimmed = 0,
+  }) {
     final String lit = nb.literal;
-    String? caption = currentCaption;
+    _TagBodySlice? caption = currentCaption;
     int pos = fromLine;
     while (pos <= toLine) {
       int capStart = -1;
@@ -5782,11 +5995,13 @@ final class _BlockEngine {
         }
         break;
       }
-      final String capSlice = lit.substring(
+      final _TagBodySlice? capBody = _extractFigcaptionBodySlice(
+        lit,
         lines[capStart].start,
         lines[capEnd].end,
+        nb.span.startLine,
+        extraRightTrimmed: extraRightTrimmed,
       );
-      final String? capBody = _extractFigcaptionBody(capSlice);
       if (capBody != null) {
         caption = capBody;
       } else if (_hasNonWhitespaceLines(lit, lines, capStart, capEnd)) {
@@ -5939,6 +6154,7 @@ final class _BlockEngine {
             source.codeUnitAt(end - 1) == 0x09)) {
       end--;
     }
+    final int contentMeasure = end - start;
     // Strip optional closing sequence of `#`s preceded by space/tab or at start.
     int hashEnd = end;
     while (hashEnd > start && source.codeUnitAt(hashEnd - 1) == 0x23) {
@@ -5962,6 +6178,7 @@ final class _BlockEngine {
     _atxLevel = hashes;
     _atxContent = _explicitText;
     _atxExplicitId = _explicitId;
+    _atxContentMeasure = contentMeasure;
     return true;
   }
 
@@ -6802,13 +7019,92 @@ bool _startsWithAsciiIgnoreCase(String s, int offset, String lowerPrefix) {
 bool _isClosingTag(String literal, String lowerTag) =>
     _isClosingTagSlice(literal, 0, literal.length, lowerTag);
 
-String? _extractTagBody(String literal, String lowerOpen, String lowerClose) =>
-    _extractTagBodySlice(literal, 0, literal.length, lowerOpen, lowerClose);
+/// Package-internal helper counting `\n` code units in `[start, end)` of [s].
+int countNewlinesSlice(String s, int start, int end) {
+  int count = 0;
+  for (int i = start; i < end; i++) {
+    if (s.codeUnitAt(i) == 0x0A) {
+      count++;
+    }
+  }
+  return count;
+}
 
-String? _extractTagBodySlice(
+typedef _TagBodySlice = ({
+  String text,
+  int startLine,
+  int firstLineSuffixLen,
+  int lastLineSuffixLen,
+});
+
+const _TagBodySlice _emptyTagBodySlice = (
+  text: '',
+  startLine: 0,
+  firstLineSuffixLen: 0,
+  lastLineSuffixLen: 0,
+);
+
+_TagBodySlice _measureTagBodySlice(
+  String lit,
+  int blockStartLine,
+  int bodyStart,
+  int bodyEnd, {
+  int extraRightTrimmed = 0,
+}) {
+  if (bodyStart >= bodyEnd) {
+    return _emptyTagBodySlice;
+  }
+  final String text = lit.substring(bodyStart, bodyEnd);
+  final int startLine = blockStartLine + countNewlinesSlice(lit, 0, bodyStart);
+  final int firstNl = lit.indexOf('\n', bodyStart);
+  final int firstLineEnd = firstNl == -1 ? lit.length : firstNl;
+  final int lastBodyNl = lit.lastIndexOf('\n', bodyEnd - 1);
+  final int lastBodyLineStart = lastBodyNl < bodyStart
+      ? bodyStart
+      : lastBodyNl + 1;
+  final int lastNl = lit.indexOf('\n', lastBodyLineStart);
+  final int lastLineEnd = lastNl == -1 ? lit.length : lastNl;
+  final bool singleLine = firstLineEnd == lastLineEnd;
+  final int trimmedLastLineEnd = trimTrailingSpacesAndTabsEnd(
+    lit,
+    lastBodyLineStart,
+    lastLineEnd,
+  );
+  final int extraOnLast = extraRightTrimmed > 0 && lastLineEnd == lit.length - 1
+      ? extraRightTrimmed
+      : 0;
+  final int lastLineSuffixLen =
+      (trimmedLastLineEnd - lastBodyLineStart) + extraOnLast;
+  final int firstLineSuffixLen = singleLine
+      ? lastLineSuffixLen
+      : (firstLineEnd - bodyStart);
+  return (
+    text: text,
+    startLine: startLine,
+    firstLineSuffixLen: firstLineSuffixLen,
+    lastLineSuffixLen: lastLineSuffixLen,
+  );
+}
+
+_TagBodySlice? _extractTagBody(
+  String literal,
+  int blockStartLine,
+  String lowerOpen,
+  String lowerClose,
+) => _extractTagBodySlice(
+  literal,
+  0,
+  literal.length,
+  blockStartLine,
+  lowerOpen,
+  lowerClose,
+);
+
+_TagBodySlice? _extractTagBodySlice(
   String literal,
   int start,
   int end,
+  int blockStartLine,
   String lowerOpen,
   String lowerClose,
 ) {
@@ -6828,7 +7124,7 @@ String? _extractTagBodySlice(
     t.start + lowerOpen.length,
     t.end - lowerClose.length,
   );
-  return body.start >= body.end ? '' : literal.substring(body.start, body.end);
+  return _measureTagBodySlice(literal, blockStartLine, body.start, body.end);
 }
 
 bool _matchesDetailsOpenSlice(String literal, int start, int end) {
@@ -6868,7 +7164,10 @@ bool _matchesDetailsOpenSlice(String literal, int start, int end) {
       _startsWithAsciiIgnoreCase(literal, sumTrim.end - 10, '</summary>');
 }
 
-({bool open, String summary})? _parseDetailsOpen(String literal) {
+({bool open, _TagBodySlice summary})? _parseDetailsOpen(
+  String literal,
+  int blockStartLine,
+) {
   final ({int start, int end}) t = _trimmedSliceBounds(
     literal,
     0,
@@ -6899,12 +7198,13 @@ bool _matchesDetailsOpenSlice(String literal, int start, int end) {
     afterGt++;
   }
   if (afterGt >= t.end) {
-    return (open: open, summary: '');
+    return (open: open, summary: _emptyTagBodySlice);
   }
-  final String? summary = _extractTagBodySlice(
+  final _TagBodySlice? summary = _extractTagBodySlice(
     literal,
     afterGt,
     t.end,
+    blockStartLine,
     '<summary>',
     '</summary>',
   );
@@ -6989,7 +7289,7 @@ final class _FigureChunkOutcome {
   final bool closed;
   final SourceSpan? closeSpan;
   final RawHtmlBlock? trailing;
-  final String? caption;
+  final _TagBodySlice? caption;
 }
 
 int? _findHtmlOpenTagEnd(String s, int offset, String lowerTagName) {
@@ -7045,12 +7345,14 @@ bool _isFigcaptionBodySlice(String literal, int start, int end) {
       _startsWithAsciiIgnoreCase(literal, t.end - closeLen, '</figcaption>');
 }
 
-String? _extractFigcaptionBody(String literal) {
-  final ({int start, int end}) t = _trimmedSliceBounds(
-    literal,
-    0,
-    literal.length,
-  );
+_TagBodySlice? _extractFigcaptionBodySlice(
+  String literal,
+  int start,
+  int end,
+  int blockStartLine, {
+  int extraRightTrimmed = 0,
+}) {
+  final ({int start, int end}) t = _trimmedSliceBounds(literal, start, end);
   const int closeLen = 13; // '</figcaption>'.length
   if (t.end - t.start < 12 + closeLen) {
     return null;
@@ -7066,7 +7368,13 @@ String? _extractFigcaptionBody(String literal) {
     openEnd,
     t.end - closeLen,
   );
-  return body.start >= body.end ? '' : literal.substring(body.start, body.end);
+  return _measureTagBodySlice(
+    literal,
+    blockStartLine,
+    body.start,
+    body.end,
+    extraRightTrimmed: extraRightTrimmed,
+  );
 }
 
 List<_HtmlLineSpan> _splitHtmlLinesWithOffsets(String literal) {

@@ -23,6 +23,7 @@ final class MarkdownBlockRenderContext {
     required this.theme,
     required this.delegates,
     required this.urlPolicy,
+    this.headingSlugStyle = MarkdownSlugStyle.engine,
     this.renderOptions = const MarkdownRenderOptions(),
     this.controller,
     this.textAlign = TextAlign.start,
@@ -43,6 +44,9 @@ final class MarkdownBlockRenderContext {
 
   /// Effective URL policy gating interactive links and images.
   final MarkdownUrlPolicy urlPolicy;
+
+  /// Heading anchor slug style from the active document's options.
+  final MarkdownSlugStyle headingSlugStyle;
 
   /// Render-only options controlling viewport and presentation behavior.
   final MarkdownRenderOptions renderOptions;
@@ -94,6 +98,7 @@ final class MarkdownBlockRenderContext {
       theme: nextTheme,
       delegates: delegates,
       urlPolicy: urlPolicy,
+      headingSlugStyle: headingSlugStyle,
       renderOptions: renderOptions ?? this.renderOptions,
       controller: controller,
       textAlign: textAlign ?? this.textAlign,
@@ -114,6 +119,7 @@ final class MarkdownBlockRenderContext {
           theme == other.theme &&
           delegates == other.delegates &&
           urlPolicy == other.urlPolicy &&
+          headingSlugStyle == other.headingSlugStyle &&
           renderOptions == other.renderOptions &&
           identical(controller, other.controller) &&
           textAlign == other.textAlign &&
@@ -131,6 +137,7 @@ final class MarkdownBlockRenderContext {
     theme,
     delegates,
     urlPolicy,
+    headingSlugStyle,
     renderOptions,
     controller,
     textAlign,
@@ -144,12 +151,13 @@ final class MarkdownBlockRenderContext {
   );
 }
 
-List<String> _headingSlugs(HeadingNode node) {
+List<String> _headingSlugs(HeadingNode node, MarkdownSlugStyle style) {
+  final String fallback = slugifyHeadingText(node.text, style: style);
   final Set<String> slugSet = <String>{
     if (node.slug != null && node.slug!.isNotEmpty) node.slug!,
     if (node.explicitId != null && node.explicitId!.isNotEmpty)
       node.explicitId!,
-    slugifyHeadingText(node.text),
+    if (fallback.isNotEmpty) fallback,
   };
   return slugSet.toList(growable: false);
 }
@@ -252,7 +260,9 @@ final class _MarkdownTopLevelBlockWidgetState
     final bool blockIdChanged = oldWidget.node.blockId != widget.node.blockId;
     final bool headingChanged =
         (oldWidget.node is HeadingNode || widget.node is HeadingNode) &&
-        !identical(oldWidget.node, widget.node);
+        (!identical(oldWidget.node, widget.node) ||
+            oldWidget.renderContext.headingSlugStyle !=
+                widget.renderContext.headingSlugStyle);
     if (ctrlChanged || blockIdChanged || headingChanged) {
       _unregisterFromController(
         oldWidget.renderContext.controller,
@@ -279,7 +289,10 @@ final class _MarkdownTopLevelBlockWidgetState
     }
     controller.registerBlock(node.blockId, context);
     if (node is HeadingNode) {
-      final List<String> slugs = _headingSlugs(node);
+      final List<String> slugs = _headingSlugs(
+        node,
+        widget.renderContext.headingSlugStyle,
+      );
       _registeredHeadingSlugs = slugs;
       for (final String slug in slugs) {
         if (slug.isNotEmpty) {
@@ -783,7 +796,7 @@ Widget _buildHeading(
   }
 
   return MarkdownAnchorTarget(
-    slugs: _headingSlugs(node),
+    slugs: _headingSlugs(node, renderContext.headingSlugStyle),
     controller: renderContext.controller,
     child: headingContent,
   );

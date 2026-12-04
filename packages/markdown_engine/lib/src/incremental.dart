@@ -762,6 +762,22 @@ final class IncrementalMarkdownParser {
             lineDelta: lineDelta,
           );
 
+    final List<MarkdownFootnoteReference> prevUndefined =
+        rawDocumentUndefinedFootnotes(prevDoc);
+    final List<MarkdownFootnoteReference> dirtyUndefined =
+        dirtyPhase2.undefinedFootnoteReferences;
+    final List<MarkdownFootnoteReference> nextUndefined =
+        (prevUndefined.isEmpty && dirtyUndefined.isEmpty)
+        ? const <MarkdownFootnoteReference>[]
+        : _spliceUndefinedFootnotes(
+            prevUndefined,
+            dirtyUndefined,
+            resumeOffset: resumeOffset,
+            dirtyOldEnd: dirtyOldEnd,
+            offsetDelta: offsetDelta,
+            lineDelta: lineDelta,
+          );
+
     final MarkdownDocument resultDoc = createFrozenDocument(
       source: newSource,
       options: effective,
@@ -769,6 +785,7 @@ final class IncrementalMarkdownParser {
       frontmatter: nextFrontmatter,
       outline: outline,
       footnotes: prevDoc.footnotes,
+      undefinedFootnoteReferences: nextUndefined,
       remoteImageAddresses: remoteImages,
       linkDefinitions: nextLinkDefinitions,
       abbreviations: prevDoc.abbreviations,
@@ -869,6 +886,7 @@ final class IncrementalMarkdownParser {
       frontmatter: phase1.frontmatter?.frontmatter,
       knownNoHeadings: !phase1.hasHeading,
       footnotes: reconciled.footnotes,
+      undefinedFootnoteReferences: phase2.undefinedFootnoteReferences,
       linkDefinitions: phase1.linkDefinitions,
       abbreviations: phase1.abbreviations,
       normalizedSource: phase1.normalizedSource,
@@ -935,6 +953,77 @@ final class IncrementalMarkdownParser {
         );
       } else {
         out[i] = item;
+      }
+    }
+    return wrapFixedUnmodifiableList(out);
+  }
+
+  static List<MarkdownFootnoteReference> _spliceUndefinedFootnotes(
+    List<MarkdownFootnoteReference> prev,
+    List<MarkdownFootnoteReference> dirty, {
+    required int resumeOffset,
+    required int dirtyOldEnd,
+    required int offsetDelta,
+    required int lineDelta,
+  }) {
+    final int prevLen = prev.length;
+    int lo = 0;
+    int hi = prevLen;
+    while (lo < hi) {
+      final int mid = (lo + hi) >> 1;
+      if (prev[mid].span.endOffset <= resumeOffset) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    final int prefixLen = lo;
+
+    lo = prefixLen;
+    hi = prevLen;
+    while (lo < hi) {
+      final int mid = (lo + hi) >> 1;
+      if (prev[mid].span.startOffset < dirtyOldEnd) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    final int suffixStart = lo;
+    final int suffixLen = prevLen - suffixStart;
+    final int dirtyLen = dirty.length;
+    final int totalLen = prefixLen + dirtyLen + suffixLen;
+    if (totalLen == 0) {
+      return const <MarkdownFootnoteReference>[];
+    }
+    if (dirtyLen == 0 &&
+        suffixStart == prefixLen &&
+        (suffixLen == 0 || (offsetDelta == 0 && lineDelta == 0))) {
+      return prev;
+    }
+    final MarkdownFootnoteReference fill = dirtyLen > 0
+        ? dirty[0]
+        : (prefixLen > 0 ? prev[0] : prev[suffixStart]);
+    final List<MarkdownFootnoteReference> out =
+        List<MarkdownFootnoteReference>.filled(totalLen, fill, growable: false);
+    int dst = 0;
+    for (int i = 0; i < prefixLen; i++) {
+      out[dst++] = prev[i];
+    }
+    for (int i = 0; i < dirtyLen; i++) {
+      out[dst++] = dirty[i];
+    }
+    if (offsetDelta == 0 && lineDelta == 0) {
+      for (int i = suffixStart; i < prevLen; i++) {
+        out[dst++] = prev[i];
+      }
+    } else {
+      for (int i = suffixStart; i < prevLen; i++) {
+        final MarkdownFootnoteReference ref = prev[i];
+        out[dst++] = MarkdownFootnoteReference(
+          label: ref.label,
+          span: ref.span.shift(offsetDelta, lineDelta),
+        );
       }
     }
     return wrapFixedUnmodifiableList(out);
@@ -1057,6 +1146,7 @@ MarkdownDocument _rewrapUnchangedDocument({
         ? rawDocumentOutline(prevDoc)
         : null,
     footnotes: prevDoc.footnotes,
+    undefinedFootnoteReferences: rawDocumentUndefinedFootnotes(prevDoc),
     remoteImageAddresses: hasResolvedDocumentRemoteImages(prevDoc)
         ? rawDocumentRemoteImages(prevDoc)
         : null,

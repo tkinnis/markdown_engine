@@ -77,6 +77,10 @@ const List<String> _reviewBaseDocuments = <String>[
   '---\ntitle: t\n---\n\nPara\n\nMore\n',
   // 16: TOML frontmatter ahead of a heading and a paragraph.
   '+++\ntitle = "t"\n+++\n\n# Head\n\nBody\n',
+  // 17: Mixed-case/Unicode footnote labels and GitHub-divergent headings.
+  '# Straße\n\n## 😀\n\n### Tab\there\n\nCite [^Note] [^Straße] [^UnDef].\n\n[^note]: Lowercase.\n[^STRASSE]: Uppercase.\n',
+  // 18: Zero-definition figure with body and caption undefined footnotes plus dlsub heading.
+  '<figure>\n\nBody [^UnDef]\n\n<figcaption>Cap [^UnDef2]</figcaption>\n</figure>\n\nTerm\n:   Def\n\n    # Straße\n\n    Sub [^UnDef]\n',
 ];
 
 /// Text inserted at the start of the document, so an edit can create,
@@ -111,6 +115,9 @@ const List<String> _structuralDeletables = <String>[
   '[^1]',
   '[^1]:',
   '[^2]',
+  '[^Note]',
+  '[^note]:',
+  '[^UnDef]',
   '<figcaption>',
   '<summary>',
   '[ref]:',
@@ -133,6 +140,10 @@ const List<String> _continuationFragments = <String>[
   '\n\n*[HTML]: HyperText Markup Language\n',
   '\n\n<figure>\n\nFigure body[^1]\n\n<figcaption>Caption[^2]</figcaption>\n\n</figure>\n',
   '\n\n[^2]: Second note.\n',
+  '\n\n# Straße\n\n## 😀\n\n### Tab\there\n\nCite [^Note] [^UnDef].\n',
+  '\n\n[^note]: Normalized note.\n',
+  '\n\n[^STRASSE]: Sharp s note.\n',
+  '\n\n<figure>\n\nBody [^UnDef]\n\n<figcaption>Cap [^UnDef2]</figcaption>\n</figure>\n',
 ];
 
 const List<String> _replacementFragments = <String>[
@@ -159,6 +170,10 @@ const List<String> _replacementFragments = <String>[
   '<figure>\n\n# Fig[^1]\n\n<figcaption>Cap[^2] [x]</figcaption>\n\n</figure>',
   '<details>\n<summary>Sum[^2] [ref]</summary>\n\nBody[^1] [x]\n</details>',
   '[^2]: Second replacement.',
+  '# Straße\n\nCite [^Note] and [^Straße] and [^UnDef].',
+  '# 😀\n\n## Tab\there\n\n[^note]: Lowercase def.',
+  'Term\n:   Def\n\n    # Straße\n\n    Sub [^UnDef]',
+  '<figure>\n\nBody [^UnDef]\n\n<figcaption>Cap [^UnDef2]</figcaption>\n</figure>',
 ];
 
 /// Fixed seed set running in under a second while deterministically covering
@@ -1250,6 +1265,15 @@ void _collectDifferentialFailures(
       'actual=${_singleLine(incrementalDoc.abbreviations)} expected=${_singleLine(fullDoc.abbreviations)}',
     );
   }
+  if (!_listEquals(
+    incrementalDoc.undefinedFootnoteReferences,
+    fullDoc.undefinedFootnoteReferences,
+  )) {
+    record(
+      'undefinedFootnoteReferences',
+      'actual=${_singleLine(incrementalDoc.undefinedFootnoteReferences)} expected=${_singleLine(fullDoc.undefinedFootnoteReferences)}',
+    );
+  }
   final String? fnDiff = _firstFootnoteListMismatch(
     incrementalDoc.footnotes,
     fullDoc.footnotes,
@@ -1525,6 +1549,14 @@ void main() {
             <(String, MarkdownOptions)>[
               ('default', MarkdownOptions()),
               ('gfm', MarkdownOptions.gfm()),
+              (
+                'github-slugs-normalized-footnotes',
+                MarkdownOptions(
+                  headingSlugStyle: MarkdownSlugStyle.github,
+                  footnoteLabelMatching:
+                      MarkdownFootnoteLabelMatching.normalized,
+                ),
+              ),
             ];
 
         final List<String> failures = <String>[];

@@ -363,6 +363,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument> {
       theme: resolvedTheme,
       delegates: widget.delegates,
       urlPolicy: resolvedPolicy,
+      headingSlugStyle: widget.document.options.headingSlugStyle,
       renderOptions: widget.renderOptions,
       controller: widget.controller,
       remoteImagesApproved: widget.remoteImagesApproved,

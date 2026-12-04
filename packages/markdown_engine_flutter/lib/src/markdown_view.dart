@@ -2270,6 +2270,7 @@ final class _NonScrollingPayloadHostState
       theme: resolvedTheme,
       delegates: p.delegates,
       urlPolicy: resolvedPolicy,
+      headingSlugStyle: p.document.options.headingSlugStyle,
       renderOptions: p.renderOptions,
       controller: p.controller,
       remoteImagesApproved: p.remoteImagesApproved,

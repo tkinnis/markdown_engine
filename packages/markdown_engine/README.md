@@ -65,7 +65,7 @@ The pure-Dart engine parses Markdown source through two synchronous phases into 
 
 ### Incremental Routing & Block Reuse (`IncrementalMarkdownParser`, `MarkdownTextEdit` & `reconcileBlockIds`)
 
-In live editors, `IncrementalMarkdownParser.plan(previous, newSource, {edit})` estimates in `O(log B)` from block-parser-recorded resumable boundaries whether an edit lies within a bounded window (`MarkdownReparsePlan.incremental`) or warrants an isolate full parse (`MarkdownReparsePlan.full`) without running block or inline parsing. `parseIncremental` produces an exact full-parity `MarkdownDocument` for every `plan` answer: it resumes at the last recorded idle boundary at or before the edit, reparses forward until an idle boundary in the updated parse converges with a shifted boundary of the prior document, resolves prose edits against existing link reference definitions and abbreviations, splices unchanged prefix and suffix blocks with preserved `blockId` and `contentIdentity` tokens, updates `outline`, heading `slug`s, and `remoteImageAddresses` incrementally while keeping unresolved lazy metadata deferred, and reconciles `ListNode` items and footnote or definition-edit full-parse fallbacks through `reconcileBlockIds(previous, next)`:
+In live editors, `IncrementalMarkdownParser.plan(previous, newSource, {edit})` estimates in `O(log B)` from block-parser-recorded resumable boundaries whether an edit lies within a bounded window (`MarkdownReparsePlan.incremental`) or warrants an isolate full parse (`MarkdownReparsePlan.full`) without running block or inline parsing. `parseIncremental` produces an exact full-parity `MarkdownDocument` for every `plan` answer: it resumes at the last recorded idle boundary at or before the edit, reparses forward until an idle boundary in the updated parse converges with a shifted boundary of the prior document, resolves prose edits against existing link reference definitions and abbreviations, splices unchanged prefix and suffix blocks with preserved `blockId` and `contentIdentity` tokens, updates `outline`, heading `slug`s, `remoteImageAddresses`, and `undefinedFootnoteReferences` incrementally while keeping unresolved lazy metadata deferred, and reconciles `ListNode` items and footnote or definition-edit full-parse fallbacks through `reconcileBlockIds(previous, next)`:
 
 ```dart
 import 'package:markdown_engine/markdown_engine.dart';
@@ -168,9 +168,9 @@ const MarkdownOptions hardenedOptions = MarkdownOptions.gfm(
 | Symbol | Role |
 | :--- | :--- |
 | `MarkdownEngine` | Stateless entry point exposing `parse`, `renderToHtml`, and `toPlainText` (with `MarkdownTextStyle` and `showFrontmatter` options). |
-| `MarkdownOptions` | Configures presets (`.commonMark()`, `.gfm()`, `.extended()`), 23 individually toggleable extensions, sanitization flags, `budgets`, `urlPolicy`, and optional `imageUrlPolicy`. |
+| `MarkdownOptions` | Configures presets (`.commonMark()`, `.gfm()`, `.extended()`), 23 individually toggleable extensions, `headingSlugStyle` (`MarkdownSlugStyle`), `footnoteLabelMatching` (`MarkdownFootnoteLabelMatching`), sanitization flags, `budgets`, `urlPolicy`, and optional `imageUrlPolicy`. |
 | `MarkdownUrlPolicy` / `isRemoteImageAddress` | Validates allowed/blocked URI schemes, hosts, relative/fragment links, safe `data:` images, and Windows drive-letter paths, and classifies remote/external image addresses. |
-| `MarkdownDocument` | Immutable parsed output exposing `blocks`, lazy document metadata (frontmatter, outline, footnotes, links, abbreviations, remote images), HTML/plain-text/JSON exporters, `renderedTextOf(block)`, lazy CRLF `sourceOffsetOf`/`normalizedOffsetOf` mappings, and `blockPathAtLine`/`lineOf` lookups. |
+| `MarkdownDocument` | Immutable parsed output exposing `blocks`, lazy and parse-time document metadata (frontmatter, outline, footnotes, `undefinedFootnoteReferences`, links, abbreviations, remote images), HTML/plain-text/JSON exporters, `renderedTextOf(block)`, lazy CRLF `sourceOffsetOf`/`normalizedOffsetOf` mappings, and `blockPathAtLine`/`lineOf` lookups. |
 | `MarkdownTextStyle` / `MarkdownRenderedText` / `MarkdownRenderedSpan` | Selects `.source` vs GitHub-style `.rendered` plain text and maps rendered UTF-16 character slices to the leaf `MarkdownInlineNode`s that produced them. |
 | `HtmlRenderer` | Renders `List<MarkdownBlockNode>` to CommonMark/GFM HTML while enforcing sanitization and output budgets. |
 | `IncrementalMarkdownParser` | Classifies edits via zero-parse `plan(...) -> MarkdownReparsePlan` and reuses unchanged prefix/suffix AST blocks, reference definitions, and metadata via `parseIncremental(..., {edit})`. |
@@ -178,7 +178,7 @@ const MarkdownOptions hardenedOptions = MarkdownOptions.gfm(
 | `reconcileBlockIds` | Reconciles `previous` and `next` `MarkdownDocument`s across full reparses by prefix, suffix, and `contentHash` for top-level blocks and `ListItemNode`s. |
 | `StreamingMarkdownController` | Accumulates streamed chunks with frozen `settledBlocks` (frozen until a discard, which is published first with `settledPrefixBlockCount == 0`), `settledPrefixBlockCount` alignment, push listeners, per-document budgets, `replaceText()`, and full-parity `finish()`. |
 | `MarkdownBlockNode` / `MarkdownInlineNode` | Sealed Dart 3 AST hierarchies (18 block subtypes and 20 inline subtypes) with `SourceSpan`, `blockId`, `contentIdentity`, `contentHash`, `toPlainText()`, and `shiftSpan()`. |
-| `HeadingSlugGenerator` / `slugifyHeadingText` | Generates deterministic GitHub-style heading anchor slugs with collision deduplication. |
+| `HeadingSlugGenerator` / `slugifyHeadingText` / `MarkdownSlugStyle` | Generates deterministic heading anchor slugs (`engine` or `github` style) with collision deduplication. |
 
 ## Companion Packages
 

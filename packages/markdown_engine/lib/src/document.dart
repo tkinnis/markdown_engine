@@ -28,6 +28,8 @@ final class MarkdownDocument {
     this.frontmatter,
     List<MarkdownOutlineItem> outline = const <MarkdownOutlineItem>[],
     List<FootnoteDefinitionNode> footnotes = const <FootnoteDefinitionNode>[],
+    List<MarkdownFootnoteReference> undefinedFootnoteReferences =
+        const <MarkdownFootnoteReference>[],
     List<String> remoteImageAddresses = const <String>[],
     Map<String, MarkdownLinkDefinition> linkDefinitions =
         const <String, MarkdownLinkDefinition>{},
@@ -41,6 +43,7 @@ final class MarkdownDocument {
        _blocks = blocks,
        _outline = outline,
        _footnotes = footnotes,
+       _undefinedFootnoteReferences = undefinedFootnoteReferences,
        _remoteImageAddresses = remoteImageAddresses,
        _linkDefinitions = linkDefinitions,
        _abbreviations = abbreviations,
@@ -59,6 +62,7 @@ final class MarkdownDocument {
     required this.frontmatter,
     required List<MarkdownOutlineItem> outline,
     required List<FootnoteDefinitionNode> footnotes,
+    required List<MarkdownFootnoteReference> undefinedFootnoteReferences,
     required List<String> remoteImageAddresses,
     required Map<String, MarkdownLinkDefinition> linkDefinitions,
     required Map<String, String> abbreviations,
@@ -72,6 +76,7 @@ final class MarkdownDocument {
        _blocks = blocks,
        _outline = outline,
        _footnotes = footnotes,
+       _undefinedFootnoteReferences = undefinedFootnoteReferences,
        _remoteImageAddresses = remoteImageAddresses,
        _linkDefinitions = linkDefinitions,
        _abbreviations = abbreviations,
@@ -99,6 +104,7 @@ final class MarkdownDocument {
 
   final List<MarkdownOutlineItem> _outline;
   final List<FootnoteDefinitionNode> _footnotes;
+  final List<MarkdownFootnoteReference> _undefinedFootnoteReferences;
   final List<String> _remoteImageAddresses;
   final Map<String, MarkdownLinkDefinition> _linkDefinitions;
   final Map<String, String> _abbreviations;
@@ -129,6 +135,18 @@ final class MarkdownDocument {
   /// Footnote definitions parsed from the document.
   List<FootnoteDefinitionNode> get footnotes =>
       _collectionsFrozen ? _footnotes : _unmodifiableList(_footnotes);
+
+  /// Unmatched `[^label]` footnote references in ascending source order.
+  ///
+  /// Populated only when [MarkdownOptions.footnotes] is `true` for each
+  /// `[^label]` token outside code, math, autolinks, and raw HTML whose own
+  /// bracket pair does not resolve as a footnote, link, or image (including
+  /// unmatched `[^label]` tokens inside outer link text or image alt text);
+  /// empty otherwise. Omitted from [toJson].
+  List<MarkdownFootnoteReference> get undefinedFootnoteReferences =>
+      _collectionsFrozen
+      ? _undefinedFootnoteReferences
+      : _unmodifiableList(_undefinedFootnoteReferences);
 
   /// Deduplicated remote or external image addresses referenced in the AST
   /// according to `isRemoteImageAddress` and [MarkdownOptions.effectiveImageUrlPolicy].
@@ -337,6 +355,10 @@ final class MarkdownDocument {
           _listEquals(_blocks, other._blocks) &&
           _listEquals(outline, other.outline) &&
           _listEquals(_footnotes, other._footnotes) &&
+          _listEquals(
+            _undefinedFootnoteReferences,
+            other._undefinedFootnoteReferences,
+          ) &&
           _listEquals(remoteImageAddresses, other.remoteImageAddresses) &&
           _mapEquals(_linkDefinitions, other._linkDefinitions) &&
           _mapEquals(_abbreviations, other._abbreviations) &&
@@ -350,6 +372,7 @@ final class MarkdownDocument {
     Object.hashAll(_blocks),
     Object.hashAll(outline),
     Object.hashAll(_footnotes),
+    Object.hashAll(_undefinedFootnoteReferences),
     Object.hashAll(remoteImageAddresses),
     Object.hashAllUnordered(
       _linkDefinitions.entries.map(
@@ -664,6 +687,8 @@ MarkdownDocument createFrozenDocument({
   bool knownNoHeadings = false,
   int headingCount = -1,
   List<FootnoteDefinitionNode> footnotes = const <FootnoteDefinitionNode>[],
+  List<MarkdownFootnoteReference> undefinedFootnoteReferences =
+      const <MarkdownFootnoteReference>[],
   List<String>? remoteImageAddresses,
   Map<String, MarkdownLinkDefinition> linkDefinitions =
       const <String, MarkdownLinkDefinition>{},
@@ -689,6 +714,7 @@ MarkdownDocument createFrozenDocument({
     frontmatter: frontmatter,
     outline: outline ?? const <MarkdownOutlineItem>[],
     footnotes: footnotes,
+    undefinedFootnoteReferences: undefinedFootnoteReferences,
     remoteImageAddresses: remoteImageAddresses ?? const <String>[],
     linkDefinitions: linkDefinitions,
     abbreviations: abbreviations,
@@ -735,6 +761,8 @@ MarkdownDocument createStreamingDocument({
   required MarkdownFrontmatter? frontmatter,
   bool? hasBlocks,
   List<FootnoteDefinitionNode> footnotes = const <FootnoteDefinitionNode>[],
+  List<MarkdownFootnoteReference> undefinedFootnoteReferences =
+      const <MarkdownFootnoteReference>[],
   Map<String, MarkdownLinkDefinition> linkDefinitions =
       const <String, MarkdownLinkDefinition>{},
   Map<String, String> abbreviations = const <String, String>{},
@@ -748,6 +776,7 @@ MarkdownDocument createStreamingDocument({
     frontmatter: frontmatter,
     outline: const <MarkdownOutlineItem>[],
     footnotes: footnotes,
+    undefinedFootnoteReferences: undefinedFootnoteReferences,
     remoteImageAddresses: const <String>[],
     linkDefinitions: linkDefinitions,
     abbreviations: abbreviations,
@@ -870,6 +899,12 @@ List<MarkdownOutlineItem> rawDocumentOutline(MarkdownDocument doc) =>
 List<String> rawDocumentRemoteImages(MarkdownDocument doc) =>
     doc.remoteImageAddresses;
 
+/// Package-internal accessor returning the raw undefined footnote references
+/// list of [doc].
+List<MarkdownFootnoteReference> rawDocumentUndefinedFootnotes(
+  MarkdownDocument doc,
+) => doc._undefinedFootnoteReferences;
+
 /// Package-internal helper returning a copy of [doc] with updated [blocks]
 /// (and optional [footnotes] and [idGeneration]), preserving deferred
 /// [MarkdownDocument.source], [MarkdownDocument.outline], and
@@ -927,6 +962,7 @@ MarkdownDocument replaceDocumentBlocks(
     frontmatter: doc.frontmatter,
     outline: resolvedOutline,
     footnotes: freezeList(nextFootnotes),
+    undefinedFootnoteReferences: freezeList(doc._undefinedFootnoteReferences),
     remoteImageAddresses: resolvedRemoteImages,
     linkDefinitions: doc._linkDefinitions,
     abbreviations: doc._abbreviations,

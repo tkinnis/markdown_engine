@@ -203,6 +203,7 @@ final class HeadingSlugBatch {
     this._initialGenerator,
     List<String>? seedHeadingTexts,
     this._seedHeadingCount = 0,
+    this._style = MarkdownSlugStyle.engine,
   ]) : _seedHeadingTexts = seedHeadingTexts ?? _emptySeedTexts;
 
   static final List<String> _emptySeedTexts = <String>[];
@@ -210,6 +211,7 @@ final class HeadingSlugBatch {
   HeadingSlugGenerator? _initialGenerator;
   List<String> _seedHeadingTexts;
   final int _seedHeadingCount;
+  final MarkdownSlugStyle _style;
   final List<_LazyHeadingSlug> _entries = <_LazyHeadingSlug>[];
   bool _resolved = false;
 
@@ -226,7 +228,7 @@ final class HeadingSlugBatch {
     }
     _resolved = true;
     final HeadingSlugGenerator gen =
-        _initialGenerator ?? HeadingSlugGenerator();
+        _initialGenerator ?? HeadingSlugGenerator(style: _style);
     final List<String> seedTexts = _seedHeadingTexts;
     final List<String?>? memo = _seedHeadingCount > 0 && seedTexts.isNotEmpty
         ? settledSlugBaseMemo[seedTexts]
@@ -236,7 +238,10 @@ final class HeadingSlugBatch {
         while (memo.length <= i) {
           memo.add(null);
         }
-        generateSlugFromBase(gen, memo[i] ??= slugifyHeadingText(seedTexts[i]));
+        generateSlugFromBase(
+          gen,
+          memo[i] ??= slugifyHeadingText(seedTexts[i], style: gen.style),
+        );
       }
       _seedHeadingTexts = _emptySeedTexts;
     } else if (_seedHeadingCount > 0 && seedTexts.isNotEmpty) {
@@ -517,6 +522,37 @@ final class MarkdownOutlineItem {
   @override
   String toString() =>
       'MarkdownOutlineItem(H$level "$text", line: $line, slug: "$slug")';
+}
+
+/// Unmatched footnote reference (`[^label]`) whose label has no corresponding
+/// footnote definition in the document.
+@immutable
+final class MarkdownFootnoteReference {
+  /// Creates a [MarkdownFootnoteReference].
+  const MarkdownFootnoteReference({
+    required this.label,
+    this.span = SourceSpan.zero,
+  });
+
+  /// Raw footnote label text written inside `[^...]` (with `\|` unescaped to
+  /// `|` inside GFM pipe-table cells, matching footnote definition lookup).
+  final String label;
+
+  /// Exact normalized-source span of the `[^label]` token.
+  final SourceSpan span;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MarkdownFootnoteReference &&
+          label == other.label &&
+          span == other.span;
+
+  @override
+  int get hashCode => Object.hash(label, span);
+
+  @override
+  String toString() => 'MarkdownFootnoteReference("[^$label]", span: $span)';
 }
 
 /// Resolved CommonMark link reference definition (`[label]: destination "title"`).

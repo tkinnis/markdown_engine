@@ -307,12 +307,16 @@ void _walkSettledHeadingTexts(
 MarkdownOutlineItem _outlineItemForHeading(
   HeadingNode heading, {
   String? slug,
+  MarkdownSlugStyle slugStyle = MarkdownSlugStyle.engine,
 }) {
   return MarkdownOutlineItem(
     text: heading.text,
     level: heading.level,
     line: heading.span.startLine,
-    slug: slug ?? heading.slug ?? slugifyHeadingText(heading.text),
+    slug:
+        slug ??
+        heading.slug ??
+        slugifyHeadingText(heading.text, style: slugStyle),
     span: heading.span,
   );
 }
@@ -344,7 +348,9 @@ List<MarkdownOutlineItem>? collectTopLevelOutline(
     if (b is HeadingNode) {
       found++;
       if (options.headingSlugs || b.explicitId != null) {
-        (out ??= <MarkdownOutlineItem>[]).add(_outlineItemForHeading(b));
+        (out ??= <MarkdownOutlineItem>[]).add(
+          _outlineItemForHeading(b, slugStyle: options.headingSlugStyle),
+        );
       }
     }
   }
@@ -381,7 +387,9 @@ void _collectOutlineInto(
               text: b.text,
               level: b.level,
               line: span.startLine,
-              slug: b.slug ?? slugifyHeadingText(b.text),
+              slug:
+                  b.slug ??
+                  slugifyHeadingText(b.text, style: options.headingSlugStyle),
               span: span,
             ),
           );
@@ -503,7 +511,8 @@ recomputeSlugsAndOutline(
   MarkdownOptions options, {
   HeadingSlugGenerator? slugGenerator,
 }) {
-  final HeadingSlugGenerator gen = slugGenerator ?? HeadingSlugGenerator();
+  final HeadingSlugGenerator gen =
+      slugGenerator ?? HeadingSlugGenerator(style: options.headingSlugStyle);
   final List<MarkdownOutlineItem> outline = <MarkdownOutlineItem>[];
 
   MarkdownBlockNode visitBlock(MarkdownBlockNode b) {

@@ -32,6 +32,7 @@ export 'src/ast.dart'
         ListItemNode,
         ListNode,
         MarkdownBlockNode,
+        MarkdownFootnoteReference,
         MarkdownFrontmatter,
         MarkdownInlineNode,
         MarkdownLinkDefinition,
@@ -63,9 +64,10 @@ export 'src/incremental.dart'
         IncrementalParseResult,
         MarkdownReparsePlan,
         MarkdownTextEdit;
-export 'src/options.dart' show MarkdownOptions;
+export 'src/options.dart' show MarkdownFootnoteLabelMatching, MarkdownOptions;
 export 'src/reconcile.dart' show reconcileBlockIds;
 export 'src/rendered_text.dart' show MarkdownRenderedSpan, MarkdownRenderedText;
 export 'src/security.dart' show MarkdownUrlPolicy, isRemoteImageAddress;
-export 'src/slugs.dart' show HeadingSlugGenerator, slugifyHeadingText;
+export 'src/slugs.dart'
+    show HeadingSlugGenerator, MarkdownSlugStyle, slugifyHeadingText;
 export 'src/streaming.dart' show StreamingMarkdownController;

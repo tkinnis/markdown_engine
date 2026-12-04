@@ -56,6 +56,7 @@ final class MarkdownEngine {
       knownNoHeadings: !phase1.hasHeading,
       headingCount: phase2.headingCount,
       footnotes: phase2.footnotes,
+      undefinedFootnoteReferences: phase2.undefinedFootnoteReferences,
       linkDefinitions: phase1.linkDefinitions,
       abbreviations: phase1.abbreviations,
       normalizedSource: phase1.normalizedSource,
