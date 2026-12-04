@@ -588,7 +588,9 @@ String _normalizeInterBlockBlankLines(String segment) {
           r'>\s+<(?=/(div|section|blockquote|ul|ol|dl|table|thead|tbody|tr|details|figure)\b)',
         ),
         '>\n<',
-      );
+      )
+      .replaceAll(RegExp(r'</a>\n+</li>'), '</a></li>')
+      .replaceAll(RegExp(r'</p>(?=<p(?:\s|>))'), '</p>\n');
 }
 
 String _transformOutsidePre(String html, String Function(String) fn) {

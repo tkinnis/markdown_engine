@@ -55,7 +55,7 @@ Use `MarkdownView.document(document: preParsed)` to display a pre-parsed `Markdo
 * **Background Isolate Reader**: `MarkdownDocumentReader` parses short edits synchronously and offloads inputs of 4096 or more code units to an isolate with latest-wins coalescing.
 * **Selection & Accessibility**: Integrates with `SelectionArea` and `SelectableRegion`, supports full-document Cmd+A across off-screen slivers, and exposes screen-reader `Semantics`.
 * **Defense-in-Depth Security**: Enforces `MarkdownUrlPolicy` (`delegates.urlPolicy ?? document.options.urlPolicy`) on interactive links and rendered images, gates external images via `MarkdownImagePolicy`, and shares `isRemoteImageAddress` (`MarkdownBuilderDelegates.isRemoteImageUrl`) with the core AST collector.
-* **Rich Native Widgets**: Renders headings with anchor navigation, GFM tables, task lists, GitHub alerts, frontmatter cards, disclosures, figures, definition lists, footnotes, and HTML blocks natively from core `HtmlBlockNode.resolvedBlocks` with zero build-time reparsing.
+* **Rich Native Widgets**: Renders headings with anchor navigation (including off-screen HTML anchors and `user-content-` prefix canonicalization under `MarkdownOptions(resolveHtml: true)`), GFM tables, task lists, GitHub alerts, frontmatter cards, disclosures, figures, definition lists, footnotes, `<picture>` light/dark sources with fallback metadata, and HTML blocks natively from core `HtmlBlockNode.resolvedBlocks` with zero build-time reparsing.
 
 ## Rendered Showcase
 

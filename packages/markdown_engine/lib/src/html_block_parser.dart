@@ -27,6 +27,7 @@ final class ResolvedHtmlFragment {
     required this.blocks,
     this.entries,
     this.fallbackPlainText = '',
+    this.hasHeadings = false,
   });
 
   /// Shared empty result for whitespace, comment, or stripped HTML fragments.
@@ -45,6 +46,9 @@ final class ResolvedHtmlFragment {
   /// Trimmed entity-decoded plain text from post-comment/post-dangerous-tag
   /// text tokens when [blocks] is empty, or `''` otherwise.
   final String fallbackPlainText;
+
+  /// Whether [blocks] contains at least one [HeadingNode] at any depth.
+  final bool hasHeadings;
 }
 
 int _debugHtmlFragmentParseCount = 0;
@@ -66,6 +70,9 @@ ResolvedHtmlFragment parseHtmlBlockFragment(
   String rawHtml, {
   required String parentBlockId,
   MarkdownOptions options = const MarkdownOptions(),
+  SourceSpan baseSpan = SourceSpan.zero,
+  HeadingSlugBatch Function()? obtainSlugBatch,
+  void Function()? onHeadingCreated,
 }) {
   assert(() {
     _debugHtmlFragmentParseCount++;
@@ -75,7 +82,31 @@ ResolvedHtmlFragment parseHtmlBlockFragment(
   if (trimmed.isEmpty) {
     return ResolvedHtmlFragment.empty;
   }
-  final List<_HtmlToken> tokens = _tokenizeHtml(trimmed);
+  SourceSpan effectiveBaseSpan = baseSpan;
+  if (baseSpan != SourceSpan.zero) {
+    final String leftTrimmed = rawHtml.trimLeft();
+    final int leadOffset = rawHtml.length - leftTrimmed.length;
+    if (leadOffset > 0) {
+      int leadLines = 0;
+      for (int i = 0; i < leadOffset; i++) {
+        if (rawHtml.codeUnitAt(i) == 0x0A) {
+          leadLines++;
+        }
+      }
+      effectiveBaseSpan = createUncheckedSpan(
+        startOffset: baseSpan.startOffset + leadOffset,
+        endOffset: baseSpan.endOffset,
+        startLine: baseSpan.startLine + leadLines,
+        endLine: baseSpan.endLine,
+      );
+    }
+  }
+  final bool trackSpans = effectiveBaseSpan != SourceSpan.zero;
+  final List<_HtmlToken> tokens = _tokenizeHtml(
+    trimmed,
+    resolveHtml: options.resolveHtml,
+    trackSpans: trackSpans,
+  );
   if (tokens.isEmpty) {
     return ResolvedHtmlFragment.empty;
   }
@@ -84,12 +115,15 @@ ResolvedHtmlFragment parseHtmlBlockFragment(
     final _HtmlElement root = _buildHtmlTree(
       tokens,
       maxDepth: budgets.maxHtmlBlockDepth,
+      resolveHtml: options.resolveHtml,
     );
     final _HtmlAstBuilder builder = _HtmlAstBuilder(
       parentBlockId: parentBlockId,
+      options: options,
       budgets: budgets,
-      sanitizeUrls: options.sanitizeUrls,
-      urlPolicy: options.urlPolicy,
+      baseSpan: effectiveBaseSpan,
+      obtainSlugBatch: obtainSlugBatch,
+      onHeadingCreated: onHeadingCreated,
     );
     final ResolvedHtmlFragment? converted = builder.convertRoot(root);
     if (converted != null) {
@@ -103,6 +137,45 @@ ResolvedHtmlFragment parseHtmlBlockFragment(
           blocks: emptyFrozenBlockList,
           fallbackPlainText: plain,
         );
+}
+
+/// Parses an inline `<picture>...</picture>` HTML slice into a
+/// [PictureInlineNode] or fallback [ImageNode] using the shared HTML fragment
+/// parser without incrementing [debugHtmlFragmentParseCount].
+MarkdownInlineNode? parseInlinePictureFragment(
+  String html,
+  SourceSpan span, {
+  required MarkdownOptions options,
+}) {
+  final String trimmed = html.trim();
+  if (trimmed.isEmpty) {
+    return null;
+  }
+  final List<_HtmlToken> tokens = _tokenizeHtml(
+    trimmed,
+    resolveHtml: options.resolveHtml,
+    trackSpans: false,
+  );
+  if (tokens.isEmpty) {
+    return null;
+  }
+  final _HtmlElement root = _buildHtmlTree(
+    tokens,
+    maxDepth: options.effectiveBudgets.maxHtmlBlockDepth,
+    resolveHtml: options.resolveHtml,
+  );
+  for (final _HtmlNode child in root.children) {
+    if (child is _HtmlElement && child.tag == 'picture') {
+      return _parsePictureElement(
+        child,
+        resolveHtml: options.resolveHtml,
+        sanitizeUrls: options.sanitizeUrls,
+        imageUrlPolicy: options.effectiveImageUrlPolicy,
+        span: span,
+      );
+    }
+  }
+  return null;
 }
 
 String _extractPlainTextFromTokens(List<_HtmlToken> tokens) {
@@ -144,27 +217,48 @@ final TableCellNode _emptyFrozenTableCell = createFrozenTableCellNode(
 enum _HtmlTokenKind { openTag, closeTag, text }
 
 final class _HtmlToken {
-  const _HtmlToken.open(this.name, this.attrs, {required this.selfClosing})
-    : kind = _HtmlTokenKind.openTag,
-      rawText = '';
+  const _HtmlToken.open(
+    this.name,
+    this.attrs, {
+    required this.selfClosing,
+    this.startOffset = 0,
+    this.endOffset = 0,
+    this.startLineDelta = 0,
+    this.endLineDelta = 0,
+  }) : kind = _HtmlTokenKind.openTag,
+       rawText = '';
 
-  const _HtmlToken.close(this.name)
-    : kind = _HtmlTokenKind.closeTag,
-      attrs = const <String, String>{},
-      selfClosing = false,
-      rawText = '';
+  const _HtmlToken.close(
+    this.name, {
+    this.startOffset = 0,
+    this.endOffset = 0,
+    this.startLineDelta = 0,
+    this.endLineDelta = 0,
+  }) : kind = _HtmlTokenKind.closeTag,
+       attrs = const <String, String>{},
+       selfClosing = false,
+       rawText = '';
 
-  const _HtmlToken.text(this.rawText)
-    : kind = _HtmlTokenKind.text,
-      name = '',
-      attrs = const <String, String>{},
-      selfClosing = false;
+  const _HtmlToken.text(
+    this.rawText, {
+    this.startOffset = 0,
+    this.endOffset = 0,
+    this.startLineDelta = 0,
+    this.endLineDelta = 0,
+  }) : kind = _HtmlTokenKind.text,
+       name = '',
+       attrs = const <String, String>{},
+       selfClosing = false;
 
   final _HtmlTokenKind kind;
   final String name;
   final Map<String, String> attrs;
   final bool selfClosing;
   final String rawText;
+  final int startOffset;
+  final int endOffset;
+  final int startLineDelta;
+  final int endLineDelta;
 }
 
 const Set<String> _dangerousVoidTags = <String>{
@@ -216,10 +310,13 @@ const Set<String> _voidHtmlTags = <String>{
   'wbr',
 };
 
-bool _isDangerousTag(String tag) =>
+bool _isDangerousContainerTag(String tag, {required bool resolveHtml}) =>
+    _dangerousContainerTags.contains(tag) && !(resolveHtml && tag == 'svg');
+
+bool _isDangerousTag(String tag, {required bool resolveHtml}) =>
     _dangerousVoidTags.contains(tag) ||
     _dangerousRawTextTags.contains(tag) ||
-    _dangerousContainerTags.contains(tag);
+    _isDangerousContainerTag(tag, resolveHtml: resolveHtml);
 
 bool _isAsciiWhitespace(int cu) =>
     cu == 0x20 || cu == 0x09 || cu == 0x0A || cu == 0x0C || cu == 0x0D;
@@ -249,24 +346,74 @@ bool _matchesAsciiIgnoreCase(String input, int offset, String lowerTarget) {
   return true;
 }
 
-List<_HtmlToken> _tokenizeHtml(String html) {
+int _countNewlinesInRange(String input, int start, int end) {
+  int count = 0;
+  for (int i = start; i < end; i++) {
+    if (input.codeUnitAt(i) == 0x0A) {
+      count++;
+    }
+  }
+  return count;
+}
+
+List<_HtmlToken> _tokenizeHtml(
+  String html, {
+  bool resolveHtml = false,
+  bool trackSpans = false,
+}) {
   final List<_HtmlToken> tokens = <_HtmlToken>[];
   final int len = html.length;
   int pos = 0;
+  int line = 0;
 
   while (pos < len) {
     final int lt = html.indexOf('<', pos);
     if (lt == -1) {
-      tokens.add(_HtmlToken.text(html.substring(pos)));
+      final int endLine = trackSpans
+          ? line + _countNewlinesInRange(html, pos, len)
+          : 0;
+      tokens.add(
+        _HtmlToken.text(
+          html.substring(pos),
+          startOffset: trackSpans ? pos : 0,
+          endOffset: trackSpans ? len : 0,
+          startLineDelta: trackSpans ? line : 0,
+          endLineDelta: endLine,
+        ),
+      );
       break;
     }
     if (lt > pos) {
-      tokens.add(_HtmlToken.text(html.substring(pos, lt)));
+      final int endLine = trackSpans
+          ? line + _countNewlinesInRange(html, pos, lt)
+          : 0;
+      tokens.add(
+        _HtmlToken.text(
+          html.substring(pos, lt),
+          startOffset: trackSpans ? pos : 0,
+          endOffset: trackSpans ? lt : 0,
+          startLineDelta: trackSpans ? line : 0,
+          endLineDelta: endLine,
+        ),
+      );
+      if (trackSpans) {
+        line = endLine;
+      }
       pos = lt;
     }
 
     if (pos + 1 >= len) {
-      tokens.add(const _HtmlToken.text('<'));
+      tokens.add(
+        trackSpans
+            ? _HtmlToken.text(
+                '<',
+                startOffset: pos,
+                endOffset: len,
+                startLineDelta: line,
+                endLineDelta: line,
+              )
+            : const _HtmlToken.text('<'),
+      );
       break;
     }
 
@@ -277,7 +424,11 @@ List<_HtmlToken> _tokenizeHtml(String html) {
         pos = len;
         break;
       }
-      pos = endComment + 3;
+      final int nextPos = endComment + 3;
+      if (trackSpans) {
+        line += _countNewlinesInRange(html, pos, nextPos);
+      }
+      pos = nextPos;
       continue;
     }
 
@@ -290,14 +441,28 @@ List<_HtmlToken> _tokenizeHtml(String html) {
         pos = len;
         break;
       }
-      pos = gt + 1;
+      final int nextPos = gt + 1;
+      if (trackSpans) {
+        line += _countNewlinesInRange(html, pos, nextPos);
+      }
+      pos = nextPos;
       continue;
     }
 
     // Closing tag (`</tag>`).
     if (nextCu == 0x2F) {
       if (pos + 2 >= len || !_isAsciiAlpha(html.codeUnitAt(pos + 2))) {
-        tokens.add(const _HtmlToken.text('<'));
+        tokens.add(
+          trackSpans
+              ? _HtmlToken.text(
+                  '<',
+                  startOffset: pos,
+                  endOffset: pos + 1,
+                  startLineDelta: line,
+                  endLineDelta: line,
+                )
+              : const _HtmlToken.text('<'),
+        );
         pos++;
         continue;
       }
@@ -311,21 +476,57 @@ List<_HtmlToken> _tokenizeHtml(String html) {
       }
       final int gt = html.indexOf('>', scan);
       if (gt == -1) {
-        tokens.add(_HtmlToken.text(html.substring(pos)));
+        final int endLine = trackSpans
+            ? line + _countNewlinesInRange(html, pos, len)
+            : 0;
+        tokens.add(
+          _HtmlToken.text(
+            html.substring(pos),
+            startOffset: trackSpans ? pos : 0,
+            endOffset: trackSpans ? len : 0,
+            startLineDelta: trackSpans ? line : 0,
+            endLineDelta: endLine,
+          ),
+        );
         pos = len;
         break;
       }
+      final int nextPos = gt + 1;
+      final int endLine = trackSpans
+          ? line + _countNewlinesInRange(html, pos, nextPos)
+          : 0;
       final String tagName = html.substring(pos + 2, nameEnd).toLowerCase();
-      if (!_isDangerousTag(tagName)) {
-        tokens.add(_HtmlToken.close(tagName));
+      if (!_isDangerousTag(tagName, resolveHtml: resolveHtml)) {
+        tokens.add(
+          _HtmlToken.close(
+            tagName,
+            startOffset: trackSpans ? pos : 0,
+            endOffset: trackSpans ? nextPos : 0,
+            startLineDelta: trackSpans ? line : 0,
+            endLineDelta: endLine,
+          ),
+        );
       }
-      pos = gt + 1;
+      if (trackSpans) {
+        line = endLine;
+      }
+      pos = nextPos;
       continue;
     }
 
     // Opening tag (`<tag ...>`).
     if (!_isAsciiAlpha(nextCu)) {
-      tokens.add(const _HtmlToken.text('<'));
+      tokens.add(
+        trackSpans
+            ? _HtmlToken.text(
+                '<',
+                startOffset: pos,
+                endOffset: pos + 1,
+                startLineDelta: line,
+                endLineDelta: line,
+              )
+            : const _HtmlToken.text('<'),
+      );
       pos++;
       continue;
     }
@@ -337,7 +538,17 @@ List<_HtmlToken> _tokenizeHtml(String html) {
     if (nameEnd < len) {
       final int afterCu = html.codeUnitAt(nameEnd);
       if (!_isAsciiWhitespace(afterCu) && afterCu != 0x3E && afterCu != 0x2F) {
-        tokens.add(const _HtmlToken.text('<'));
+        tokens.add(
+          trackSpans
+              ? _HtmlToken.text(
+                  '<',
+                  startOffset: pos,
+                  endOffset: pos + 1,
+                  startLineDelta: line,
+                  endLineDelta: line,
+                )
+              : const _HtmlToken.text('<'),
+        );
         pos++;
         continue;
       }
@@ -423,34 +634,75 @@ List<_HtmlToken> _tokenizeHtml(String html) {
     }
 
     if (tagEnd == null) {
-      if (_isDangerousTag(tagName)) {
+      if (_isDangerousTag(tagName, resolveHtml: resolveHtml)) {
         pos = len;
         break;
       }
-      tokens.add(_HtmlToken.text(html.substring(pos)));
+      final int endLine = trackSpans
+          ? line + _countNewlinesInRange(html, pos, len)
+          : 0;
+      tokens.add(
+        _HtmlToken.text(
+          html.substring(pos),
+          startOffset: trackSpans ? pos : 0,
+          endOffset: trackSpans ? len : 0,
+          startLineDelta: trackSpans ? line : 0,
+          endLineDelta: endLine,
+        ),
+      );
       pos = len;
       break;
     }
 
     if (_dangerousVoidTags.contains(tagName)) {
+      if (trackSpans) {
+        line += _countNewlinesInRange(html, pos, tagEnd);
+      }
       pos = tagEnd;
       continue;
     }
     if (_dangerousRawTextTags.contains(tagName)) {
-      pos = _skipDangerousElement(html, tagEnd, tagName, allowNesting: false);
+      final int nextPos = _skipDangerousElement(
+        html,
+        tagEnd,
+        tagName,
+        allowNesting: false,
+      );
+      if (trackSpans) {
+        line += _countNewlinesInRange(html, pos, nextPos);
+      }
+      pos = nextPos;
       continue;
     }
-    if (_dangerousContainerTags.contains(tagName)) {
-      if (selfClosing) {
-        pos = tagEnd;
-      } else {
-        pos = _skipDangerousElement(html, tagEnd, tagName, allowNesting: true);
+    if (_isDangerousContainerTag(tagName, resolveHtml: resolveHtml)) {
+      final int nextPos = selfClosing
+          ? tagEnd
+          : _skipDangerousElement(html, tagEnd, tagName, allowNesting: true);
+      if (trackSpans) {
+        line += _countNewlinesInRange(html, pos, nextPos);
       }
+      pos = nextPos;
       continue;
     }
 
+    final int endLine = trackSpans
+        ? line + _countNewlinesInRange(html, pos, tagEnd)
+        : 0;
     final bool isVoid = selfClosing || _voidHtmlTags.contains(tagName);
-    tokens.add(_HtmlToken.open(tagName, attrs, selfClosing: isVoid));
+    tokens.add(
+      _HtmlToken.open(
+        tagName,
+        attrs,
+        selfClosing: isVoid,
+        startOffset: trackSpans ? pos : 0,
+        endOffset: trackSpans ? tagEnd : 0,
+        startLineDelta: trackSpans ? line : 0,
+        endLineDelta: endLine,
+      ),
+    );
+    if (trackSpans) {
+      line = endLine;
+    }
     pos = tagEnd;
   }
 
@@ -519,16 +771,41 @@ int _skipDangerousElement(
   return len;
 }
 
-sealed class _HtmlNode {}
+sealed class _HtmlNode {
+  _HtmlNode({
+    this.startOffset = 0,
+    this.endOffset = 0,
+    this.startLineDelta = 0,
+    this.endLineDelta = 0,
+  });
+
+  final int startOffset;
+  int endOffset;
+  final int startLineDelta;
+  int endLineDelta;
+}
 
 final class _HtmlText extends _HtmlNode {
-  _HtmlText(this.rawText);
+  _HtmlText(
+    this.rawText, {
+    super.startOffset,
+    super.endOffset,
+    super.startLineDelta,
+    super.endLineDelta,
+  });
 
   final String rawText;
 }
 
 final class _HtmlElement extends _HtmlNode {
-  _HtmlElement(this.tag, this.attrs);
+  _HtmlElement(
+    this.tag,
+    this.attrs, {
+    super.startOffset,
+    super.endOffset,
+    super.startLineDelta,
+    super.endLineDelta,
+  });
 
   final String tag;
   final Map<String, String> attrs;
@@ -598,24 +875,46 @@ const Set<String> _containerScopeBoundaryTags = <String>{
   'figure',
 };
 
-_HtmlElement _buildHtmlTree(List<_HtmlToken> tokens, {required int maxDepth}) {
+_HtmlElement _buildHtmlTree(
+  List<_HtmlToken> tokens, {
+  required int maxDepth,
+  bool resolveHtml = false,
+}) {
   final _HtmlElement root = _HtmlElement('#root', const <String, String>{});
   final List<_HtmlElement> stack = <_HtmlElement>[root];
 
-  void popDownTo(int targetIndex) {
+  void extendEnd(_HtmlElement elem, int endOffset, int endLineDelta) {
+    if (endOffset > elem.endOffset) {
+      elem.endOffset = endOffset;
+    }
+    if (endLineDelta > elem.endLineDelta) {
+      elem.endLineDelta = endLineDelta;
+    }
+  }
+
+  void popDownTo(int targetIndex, {int endOffset = 0, int endLineDelta = 0}) {
     while (stack.length - 1 >= targetIndex && stack.length > 1) {
-      stack.removeLast();
+      final _HtmlElement popped = stack.removeLast();
+      if (endOffset > 0) {
+        extendEnd(popped, endOffset, endLineDelta);
+      } else if (popped.children.isNotEmpty) {
+        final _HtmlNode lastChild = popped.children.last;
+        extendEnd(popped, lastChild.endOffset, lastChild.endLineDelta);
+      }
+      extendEnd(stack.last, popped.endOffset, popped.endLineDelta);
     }
   }
 
   void closeIfOpenWithin(
     Set<String> targets, {
     Set<String> stopAt = _containerScopeBoundaryTags,
+    int endOffset = 0,
+    int endLineDelta = 0,
   }) {
     for (int i = stack.length - 1; i >= 1; i--) {
       final String t = stack[i].tag;
       if (targets.contains(t)) {
-        popDownTo(i);
+        popDownTo(i, endOffset: endOffset, endLineDelta: endLineDelta);
         return;
       }
       if (stopAt.contains(t)) {
@@ -627,10 +926,21 @@ _HtmlElement _buildHtmlTree(List<_HtmlToken> tokens, {required int maxDepth}) {
   for (final _HtmlToken token in tokens) {
     switch (token.kind) {
       case _HtmlTokenKind.text:
-        stack.last.children.add(_HtmlText(token.rawText));
+        stack.last.children.add(
+          _HtmlText(
+            token.rawText,
+            startOffset: token.startOffset,
+            endOffset: token.endOffset,
+            startLineDelta: token.startLineDelta,
+            endLineDelta: token.endLineDelta,
+          ),
+        );
+        extendEnd(stack.last, token.endOffset, token.endLineDelta);
       case _HtmlTokenKind.openTag:
         final String tag = token.name;
-        if (tag == 'li') {
+        if (resolveHtml && tag == 'a') {
+          closeIfOpenWithin(const <String>{'a'});
+        } else if (tag == 'li') {
           closeIfOpenWithin(
             const <String>{'li'},
             stopAt: const <String>{'ul', 'ol', 'table', 'td', 'th', 'dl'},
@@ -675,8 +985,16 @@ _HtmlElement _buildHtmlTree(List<_HtmlToken> tokens, {required int maxDepth}) {
           }
         }
 
-        final _HtmlElement elem = _HtmlElement(tag, token.attrs);
+        final _HtmlElement elem = _HtmlElement(
+          tag,
+          token.attrs,
+          startOffset: token.startOffset,
+          endOffset: token.endOffset,
+          startLineDelta: token.startLineDelta,
+          endLineDelta: token.endLineDelta,
+        );
         stack.last.children.add(elem);
+        extendEnd(stack.last, token.endOffset, token.endLineDelta);
         if (!token.selfClosing && stack.length < maxDepth) {
           stack.add(elem);
         }
@@ -685,7 +1003,11 @@ _HtmlElement _buildHtmlTree(List<_HtmlToken> tokens, {required int maxDepth}) {
         if (tag == 'table') {
           for (int i = stack.length - 1; i >= 1; i--) {
             if (stack[i].tag == 'table') {
-              popDownTo(i);
+              popDownTo(
+                i,
+                endOffset: token.endOffset,
+                endLineDelta: token.endLineDelta,
+              );
               break;
             }
           }
@@ -694,43 +1016,66 @@ _HtmlElement _buildHtmlTree(List<_HtmlToken> tokens, {required int maxDepth}) {
             tag == 'tfoot' ||
             tag == 'caption' ||
             tag == 'colgroup') {
-          closeIfOpenWithin(<String>{tag}, stopAt: const <String>{'table'});
+          closeIfOpenWithin(
+            <String>{tag},
+            stopAt: const <String>{'table'},
+            endOffset: token.endOffset,
+            endLineDelta: token.endLineDelta,
+          );
         } else if (tag == 'tr') {
           closeIfOpenWithin(
             const <String>{'tr'},
             stopAt: const <String>{'thead', 'tbody', 'tfoot', 'table'},
+            endOffset: token.endOffset,
+            endLineDelta: token.endLineDelta,
           );
         } else if (tag == 'td' || tag == 'th') {
           closeIfOpenWithin(
             <String>{tag},
             stopAt: const <String>{'tr', 'table'},
+            endOffset: token.endOffset,
+            endLineDelta: token.endLineDelta,
           );
         } else if (tag == 'ul' || tag == 'ol') {
           closeIfOpenWithin(
             <String>{tag},
             stopAt: const <String>{'table', 'td', 'th', 'dl'},
+            endOffset: token.endOffset,
+            endLineDelta: token.endLineDelta,
           );
         } else if (tag == 'li') {
           closeIfOpenWithin(
             const <String>{'li'},
             stopAt: const <String>{'ul', 'ol', 'table', 'td', 'th'},
+            endOffset: token.endOffset,
+            endLineDelta: token.endLineDelta,
           );
         } else if (tag == 'dl') {
           closeIfOpenWithin(
             const <String>{'dl'},
             stopAt: const <String>{'table', 'td', 'th', 'ul', 'ol'},
+            endOffset: token.endOffset,
+            endLineDelta: token.endLineDelta,
           );
         } else if (tag == 'dt' || tag == 'dd') {
           closeIfOpenWithin(
             <String>{tag},
             stopAt: const <String>{'dl', 'table', 'td', 'th'},
+            endOffset: token.endOffset,
+            endLineDelta: token.endLineDelta,
           );
         } else {
-          closeIfOpenWithin(<String>{tag}, stopAt: _tableScopeBoundaryTags);
+          closeIfOpenWithin(
+            <String>{tag},
+            stopAt: _tableScopeBoundaryTags,
+            endOffset: token.endOffset,
+            endLineDelta: token.endLineDelta,
+          );
         }
     }
   }
 
+  popDownTo(1);
   return root;
 }
 
@@ -739,11 +1084,15 @@ final class _HtmlLinkContext {
     required this.destination,
     this.title,
     required this.isBlocked,
+    this.anchorId,
+    this.anchorName,
   });
 
   final String destination;
   final String? title;
   final bool isBlocked;
+  final String? anchorId;
+  final String? anchorName;
 }
 
 final class _ParsedCell {
@@ -769,15 +1118,28 @@ final class _ParsedRow {
 final class _HtmlAstBuilder {
   _HtmlAstBuilder({
     required this.parentBlockId,
+    required this.options,
     required this.budgets,
-    required this.sanitizeUrls,
-    required this.urlPolicy,
-  });
+    required this.baseSpan,
+    this.obtainSlugBatch,
+    this.onHeadingCreated,
+  }) : sanitizeUrls = options.sanitizeUrls,
+       urlPolicy = options.urlPolicy;
 
   final String parentBlockId;
+  final MarkdownOptions options;
   final MarkdownBudgets budgets;
+  final SourceSpan baseSpan;
+  final HeadingSlugBatch Function()? obtainSlugBatch;
+  final void Function()? onHeadingCreated;
   final bool sanitizeUrls;
   final MarkdownUrlPolicy urlPolicy;
+
+  bool get _resolveHtml => options.resolveHtml;
+  MarkdownUrlPolicy get _imageUrlPolicy => options.effectiveImageUrlPolicy;
+
+  HeadingSlugBatch? _localSlugBatch;
+  bool _hasHeadings = false;
 
   int _blockCount = 0;
   int _inlineCount = 0;
@@ -791,6 +1153,78 @@ final class _HtmlAstBuilder {
     final int id = _nestedIdCounter++;
     return '$prefix-b$id';
   }
+
+  SourceSpan _spanForElement(_HtmlElement elem) {
+    if (baseSpan == SourceSpan.zero) {
+      return SourceSpan.zero;
+    }
+    final int sOff = elem.startOffset;
+    final int eOff = elem.endOffset >= sOff ? elem.endOffset : sOff;
+    final int sLine = elem.startLineDelta;
+    final int eLine = elem.endLineDelta >= sLine ? elem.endLineDelta : sLine;
+    return createUncheckedSpan(
+      startOffset: baseSpan.startOffset + sOff,
+      endOffset: baseSpan.startOffset + eOff,
+      startLine: baseSpan.startLine + sLine,
+      endLine: baseSpan.startLine + eLine,
+    );
+  }
+
+  SourceSpan _spanForNodes(List<_HtmlNode> nodes) {
+    if (baseSpan == SourceSpan.zero || nodes.isEmpty) {
+      return SourceSpan.zero;
+    }
+    int firstIdx = 0;
+    while (firstIdx < nodes.length) {
+      final _HtmlNode n = nodes[firstIdx];
+      if (n is _HtmlText && _isAllAsciiWhitespace(n.rawText)) {
+        firstIdx++;
+      } else {
+        break;
+      }
+    }
+    if (firstIdx >= nodes.length) {
+      firstIdx = 0;
+    }
+    int lastIdx = nodes.length - 1;
+    while (lastIdx > firstIdx) {
+      final _HtmlNode n = nodes[lastIdx];
+      if (n is _HtmlText && _isAllAsciiWhitespace(n.rawText)) {
+        lastIdx--;
+      } else {
+        break;
+      }
+    }
+    final _HtmlNode first = nodes[firstIdx];
+    final _HtmlNode last = nodes[lastIdx];
+    final int sOff = first.startOffset;
+    final int eOff = last.endOffset >= sOff ? last.endOffset : sOff;
+    final int sLine = first.startLineDelta;
+    final int eLine = last.endLineDelta >= sLine ? last.endLineDelta : sLine;
+    return createUncheckedSpan(
+      startOffset: baseSpan.startOffset + sOff,
+      endOffset: baseSpan.startOffset + eOff,
+      startLine: baseSpan.startLine + sLine,
+      endLine: baseSpan.startLine + eLine,
+    );
+  }
+
+  String? _cleanAttrText(String? raw) {
+    if (raw == null) {
+      return null;
+    }
+    final String cleaned = _resolveHtml ? truncateAtC0Control(raw) : raw;
+    return _nonEmptyOrNull(cleaned);
+  }
+
+  String? _extractCleanId(Map<String, String> attrs) =>
+      _cleanAttrText(attrs['id']);
+
+  String? _extractCleanName(Map<String, String> attrs) =>
+      _cleanAttrText(attrs['name']);
+
+  TableAlignment _elemAlignment(Map<String, String> attrs) =>
+      _extractAlignment(attrs, resolveHtml: _resolveHtml);
 
   ResolvedHtmlFragment? convertRoot(_HtmlElement root) {
     final List<HtmlBlockEntry> rawEntries = <HtmlBlockEntry>[];
@@ -819,7 +1253,10 @@ final class _HtmlAstBuilder {
     }
     final List<MarkdownBlockNode> frozenBlocks = _freezeBlocks(blocks);
     if (!hasAnyTopCaption) {
-      return ResolvedHtmlFragment(blocks: frozenBlocks);
+      return ResolvedHtmlFragment(
+        blocks: frozenBlocks,
+        hasHeadings: _hasHeadings,
+      );
     }
     final List<HtmlBlockEntry> indexed = <HtmlBlockEntry>[
       for (int idx = 0; idx < rawEntries.length; idx++)
@@ -831,6 +1268,7 @@ final class _HtmlAstBuilder {
     return ResolvedHtmlFragment(
       blocks: frozenBlocks,
       entries: freezeFreshList<HtmlBlockEntry>(indexed),
+      hasHeadings: _hasHeadings,
     );
   }
 
@@ -843,16 +1281,7 @@ final class _HtmlAstBuilder {
           span: node.span,
         );
       case HeadingNode():
-        return createFrozenHeadingNode(
-          blockId: newId,
-          level: node.level,
-          text: node.text,
-          slug: node.slug,
-          explicitId: node.explicitId,
-          children: rawHeadingInlines(node),
-          isSetext: node.isSetext,
-          span: node.span,
-        );
+        return rebindFrozenHeadingNode(node, blockId: newId);
       case CodeBlockNode():
         return createFrozenCodeBlockNode(
           blockId: newId,
@@ -897,6 +1326,7 @@ final class _HtmlAstBuilder {
           summaryInlines: rawDetailsSummaryInlines(node),
           initiallyOpen: node.initiallyOpen,
           children: rawDetailsChildren(node),
+          hasSummaryElement: rawDetailsHasSummaryElement(node),
           span: node.span,
         );
       case AlignedBlockNode():
@@ -904,6 +1334,7 @@ final class _HtmlAstBuilder {
           blockId: newId,
           alignment: node.alignment,
           children: rawAlignedChildren(node),
+          anchorId: rawAlignedAnchorId(node),
           span: node.span,
         );
       case FigureBlockNode():
@@ -947,6 +1378,7 @@ final class _HtmlAstBuilder {
         pendingInlines.clear();
         return;
       }
+      final SourceSpan span = _spanForNodes(pendingInlines);
       final List<MarkdownInlineNode> inlines = _buildNormalizedInlines(
         pendingInlines,
         activeLink: activeLink,
@@ -960,7 +1392,7 @@ final class _HtmlAstBuilder {
             createFrozenParagraphNode(
               blockId: _nextNestedBlockId(parentBlockId),
               children: inlines,
-              span: SourceSpan.zero,
+              span: span,
             ),
           ),
         );
@@ -973,18 +1405,33 @@ final class _HtmlAstBuilder {
       }
       if (node is _HtmlElement && _isBlockElement(node)) {
         flushPendingInlines();
-        if (node.tag == 'div' &&
-            _extractAlignment(node.attrs) == TableAlignment.none) {
+        if ((node.tag == 'div' || (_resolveHtml && node.tag == 'center')) &&
+            _elemAlignment(node.attrs) == TableAlignment.none) {
+          final String? elemId = _resolveHtml
+              ? _extractCleanId(node.attrs)
+              : null;
+          final int beforeCount = out.length;
           _collectTopLevelEntries(
             node.children,
             out: out,
             activeLink: activeLink,
             depth: depth + 1,
           );
+          if (elemId != null) {
+            _attachAnchorToEntries(
+              out,
+              startIndex: beforeCount,
+              anchorId: elemId,
+              idPrefix: parentBlockId,
+              span: _spanForElement(node),
+            );
+          }
         } else if (node.tag == 'a') {
           final _HtmlLinkContext? childLink =
               _extractLinkContext(node.attrs) ?? activeLink;
-          final String? anchorId = _extractAnchorId(node.attrs);
+          final String? anchorId = _resolveHtml
+              ? (_extractCleanId(node.attrs) ?? _extractCleanName(node.attrs))
+              : _extractAnchorId(node.attrs);
           final int beforeCount = out.length;
           _collectTopLevelEntries(
             node.children,
@@ -998,17 +1445,41 @@ final class _HtmlAstBuilder {
               startIndex: beforeCount,
               anchorId: anchorId,
               idPrefix: parentBlockId,
+              span: _spanForElement(node),
             );
           }
         } else {
-          final HtmlBlockEntry? entry = _convertBlockElement(
-            node,
-            idPrefix: parentBlockId,
-            activeLink: activeLink,
-            depth: depth + 1,
-          );
-          if (entry != null) {
-            out.add(entry);
+          final int beforeCount = out.length;
+          if (_resolveHtml && node.tag == 'table') {
+            _emitTableTopEntries(
+              node,
+              out: out,
+              idPrefix: parentBlockId,
+              activeLink: activeLink,
+              depth: depth + 1,
+            );
+          } else {
+            final HtmlBlockEntry? entry = _convertBlockElement(
+              node,
+              idPrefix: parentBlockId,
+              activeLink: activeLink,
+              depth: depth + 1,
+            );
+            if (entry != null) {
+              out.add(entry);
+            }
+          }
+          if (_resolveHtml && !_headingTags.contains(node.tag)) {
+            final String? elemId = _extractCleanId(node.attrs);
+            if (elemId != null) {
+              _attachElementIdToEntries(
+                out,
+                startIndex: beforeCount,
+                elemId: elemId,
+                idPrefix: parentBlockId,
+                span: _spanForElement(node),
+              );
+            }
           }
         }
       } else {
@@ -1016,6 +1487,68 @@ final class _HtmlAstBuilder {
       }
     }
     flushPendingInlines();
+  }
+
+  void _attachElementIdToEntries(
+    List<HtmlBlockEntry> out, {
+    required int startIndex,
+    required String elemId,
+    required String idPrefix,
+    required SourceSpan span,
+  }) {
+    if (out.length == startIndex + 1) {
+      final HtmlBlockEntry only = out[startIndex];
+      final MarkdownBlockNode block = only.block;
+      if (block is AlignedBlockNode && rawAlignedAnchorId(block) == null) {
+        out[startIndex] = HtmlBlockEntry(
+          createFrozenAlignedBlockNode(
+            blockId: block.blockId,
+            alignment: block.alignment,
+            children: rawAlignedChildren(block),
+            anchorId: elemId,
+            span: block.span,
+          ),
+          tableCaption: only.tableCaption,
+        );
+        return;
+      }
+    }
+    _attachAnchorToEntries(
+      out,
+      startIndex: startIndex,
+      anchorId: elemId,
+      idPrefix: idPrefix,
+      span: span,
+    );
+  }
+
+  void _attachElementIdToBlocks(
+    List<MarkdownBlockNode> out, {
+    required int startIndex,
+    required String elemId,
+    required String idPrefix,
+    required SourceSpan span,
+  }) {
+    if (out.length == startIndex + 1) {
+      final MarkdownBlockNode block = out[startIndex];
+      if (block is AlignedBlockNode && rawAlignedAnchorId(block) == null) {
+        out[startIndex] = createFrozenAlignedBlockNode(
+          blockId: block.blockId,
+          alignment: block.alignment,
+          children: rawAlignedChildren(block),
+          anchorId: elemId,
+          span: block.span,
+        );
+        return;
+      }
+    }
+    _attachAnchorToBlocks(
+      out,
+      startIndex: startIndex,
+      anchorId: elemId,
+      idPrefix: idPrefix,
+      span: span,
+    );
   }
 
   List<MarkdownBlockNode> _convertBlockChildren(
@@ -1035,6 +1568,7 @@ final class _HtmlAstBuilder {
         pendingInlines.clear();
         return;
       }
+      final SourceSpan span = _spanForNodes(pendingInlines);
       final List<MarkdownInlineNode> inlines = _buildNormalizedInlines(
         pendingInlines,
         activeLink: activeLink,
@@ -1047,7 +1581,7 @@ final class _HtmlAstBuilder {
           createFrozenParagraphNode(
             blockId: _nextNestedBlockId(idPrefix),
             children: inlines,
-            span: SourceSpan.zero,
+            span: span,
           ),
         );
       }
@@ -1068,8 +1602,13 @@ final class _HtmlAstBuilder {
                 node.tag == 'aside' ||
                 node.tag == 'nav' ||
                 node.tag == 'fieldset' ||
-                node.tag == 'address') &&
-            _extractAlignment(node.attrs) == TableAlignment.none) {
+                node.tag == 'address' ||
+                (_resolveHtml && node.tag == 'center')) &&
+            _elemAlignment(node.attrs) == TableAlignment.none) {
+          final String? elemId = _resolveHtml
+              ? _extractCleanId(node.attrs)
+              : null;
+          final int beforeCount = out.length;
           out.addAll(
             _convertBlockChildren(
               node.children,
@@ -1078,10 +1617,21 @@ final class _HtmlAstBuilder {
               depth: depth + 1,
             ),
           );
+          if (elemId != null) {
+            _attachAnchorToBlocks(
+              out,
+              startIndex: beforeCount,
+              anchorId: elemId,
+              idPrefix: idPrefix,
+              span: _spanForElement(node),
+            );
+          }
         } else if (node.tag == 'a') {
           final _HtmlLinkContext? childLink =
               _extractLinkContext(node.attrs) ?? activeLink;
-          final String? anchorId = _extractAnchorId(node.attrs);
+          final String? anchorId = _resolveHtml
+              ? (_extractCleanId(node.attrs) ?? _extractCleanName(node.attrs))
+              : _extractAnchorId(node.attrs);
           final int beforeCount = out.length;
           out.addAll(
             _convertBlockChildren(
@@ -1097,9 +1647,11 @@ final class _HtmlAstBuilder {
               startIndex: beforeCount,
               anchorId: anchorId,
               idPrefix: idPrefix,
+              span: _spanForElement(node),
             );
           }
         } else {
+          final int beforeCount = out.length;
           final HtmlBlockEntry? entry = _convertBlockElement(
             node,
             idPrefix: idPrefix,
@@ -1112,22 +1664,45 @@ final class _HtmlAstBuilder {
                 entry.tableCaption!.isNotEmpty &&
                 _canAddBlock) {
               _blockCount++;
-              out.add(
-                createFrozenAlignedBlockNode(
-                  blockId: _nextNestedBlockId(idPrefix),
-                  alignment: TableAlignment.center,
-                  children: _freezeBlocks(<MarkdownBlockNode>[
-                    createFrozenParagraphNode(
-                      blockId: _nextNestedBlockId(idPrefix),
-                      children: entry.tableCaption!,
-                      span: SourceSpan.zero,
-                    ),
-                  ]),
-                  span: SourceSpan.zero,
-                ),
-              );
+              if (_resolveHtml) {
+                out.add(
+                  createFrozenParagraphNode(
+                    blockId: _nextNestedBlockId(idPrefix),
+                    children: entry.tableCaption!,
+                    span: entry.block.span,
+                  ),
+                );
+              } else {
+                out.add(
+                  createFrozenAlignedBlockNode(
+                    blockId: _nextNestedBlockId(idPrefix),
+                    alignment: TableAlignment.center,
+                    children: _freezeBlocks(<MarkdownBlockNode>[
+                      createFrozenParagraphNode(
+                        blockId: _nextNestedBlockId(idPrefix),
+                        children: entry.tableCaption!,
+                        span: SourceSpan.zero,
+                      ),
+                    ]),
+                    anchorId: null,
+                    span: SourceSpan.zero,
+                  ),
+                );
+              }
             }
             out.add(entry.block);
+          }
+          if (_resolveHtml && !_headingTags.contains(node.tag)) {
+            final String? elemId = _extractCleanId(node.attrs);
+            if (elemId != null) {
+              _attachElementIdToBlocks(
+                out,
+                startIndex: beforeCount,
+                elemId: elemId,
+                idPrefix: idPrefix,
+                span: _spanForElement(node),
+              );
+            }
           }
         }
       } else {
@@ -1140,8 +1715,9 @@ final class _HtmlAstBuilder {
 
   ParagraphNode? _createAnchorFallbackParagraph(
     String idPrefix,
-    String anchorId,
-  ) {
+    String anchorId, {
+    SourceSpan span = SourceSpan.zero,
+  }) {
     if (!_canAddBlock) {
       return null;
     }
@@ -1150,9 +1726,15 @@ final class _HtmlAstBuilder {
     return createFrozenParagraphNode(
       blockId: _nextNestedBlockId(idPrefix),
       children: _freezeInlines(<MarkdownInlineNode>[
-        AnchorInlineNode(anchorId),
+        createFrozenAnchorInlineNode(
+          id: anchorId,
+          name: null,
+          children: emptyFrozenInlineList,
+          hasExplicitId: true,
+          span: span,
+        ),
       ]),
-      span: SourceSpan.zero,
+      span: span,
     );
   }
 
@@ -1161,6 +1743,7 @@ final class _HtmlAstBuilder {
     required int startIndex,
     required String anchorId,
     required String idPrefix,
+    SourceSpan span = SourceSpan.zero,
   }) {
     if (!_canAddInline) {
       return;
@@ -1170,6 +1753,7 @@ final class _HtmlAstBuilder {
       final MarkdownBlockNode? attached = _prependAnchorToBlock(
         firstEntry.block,
         anchorId,
+        span: span,
       );
       if (attached != null) {
         _inlineCount++;
@@ -1182,6 +1766,7 @@ final class _HtmlAstBuilder {
       final ParagraphNode? fallback = _createAnchorFallbackParagraph(
         idPrefix,
         anchorId,
+        span: span,
       );
       if (fallback != null) {
         out.insert(startIndex, HtmlBlockEntry(fallback));
@@ -1191,6 +1776,7 @@ final class _HtmlAstBuilder {
     final ParagraphNode? fallback = _createAnchorFallbackParagraph(
       idPrefix,
       anchorId,
+      span: span,
     );
     if (fallback != null) {
       out.add(HtmlBlockEntry(fallback));
@@ -1202,6 +1788,7 @@ final class _HtmlAstBuilder {
     required int startIndex,
     required String anchorId,
     required String idPrefix,
+    SourceSpan span = SourceSpan.zero,
   }) {
     if (!_canAddInline) {
       return;
@@ -1210,6 +1797,7 @@ final class _HtmlAstBuilder {
       final MarkdownBlockNode? attached = _prependAnchorToBlock(
         out[startIndex],
         anchorId,
+        span: span,
       );
       if (attached != null) {
         _inlineCount++;
@@ -1219,6 +1807,7 @@ final class _HtmlAstBuilder {
       final ParagraphNode? fallback = _createAnchorFallbackParagraph(
         idPrefix,
         anchorId,
+        span: span,
       );
       if (fallback != null) {
         out.insert(startIndex, fallback);
@@ -1228,6 +1817,7 @@ final class _HtmlAstBuilder {
     final ParagraphNode? fallback = _createAnchorFallbackParagraph(
       idPrefix,
       anchorId,
+      span: span,
     );
     if (fallback != null) {
       out.add(fallback);
@@ -1236,9 +1826,16 @@ final class _HtmlAstBuilder {
 
   MarkdownBlockNode? _prependAnchorToBlock(
     MarkdownBlockNode block,
-    String anchorId,
-  ) {
-    final AnchorInlineNode anchor = AnchorInlineNode(anchorId);
+    String anchorId, {
+    SourceSpan span = SourceSpan.zero,
+  }) {
+    final AnchorInlineNode anchor = createFrozenAnchorInlineNode(
+      id: anchorId,
+      name: null,
+      children: emptyFrozenInlineList,
+      hasExplicitId: true,
+      span: span,
+    );
     switch (block) {
       case ParagraphNode():
         return createFrozenParagraphNode(
@@ -1250,18 +1847,12 @@ final class _HtmlAstBuilder {
           span: block.span,
         );
       case HeadingNode():
-        return createFrozenHeadingNode(
-          blockId: block.blockId,
-          level: block.level,
-          text: block.text,
-          slug: block.slug,
-          explicitId: block.explicitId,
+        return rebindFrozenHeadingNode(
+          block,
           children: _freezeInlines(<MarkdownInlineNode>[
             anchor,
             ...rawHeadingInlines(block),
           ]),
-          isSetext: block.isSetext,
-          span: block.span,
         );
       case AlignedBlockNode():
         final List<MarkdownBlockNode> children = rawAlignedChildren(block);
@@ -1271,6 +1862,7 @@ final class _HtmlAstBuilder {
         final MarkdownBlockNode? first = _prependAnchorToBlock(
           children.first,
           anchorId,
+          span: span,
         );
         if (first == null) {
           return null;
@@ -1282,6 +1874,7 @@ final class _HtmlAstBuilder {
             first,
             ...children.skip(1),
           ]),
+          anchorId: rawAlignedAnchorId(block),
           span: block.span,
         );
       case BlockQuoteNode():
@@ -1292,6 +1885,7 @@ final class _HtmlAstBuilder {
         final MarkdownBlockNode? first = _prependAnchorToBlock(
           children.first,
           anchorId,
+          span: span,
         );
         if (first == null) {
           return null;
@@ -1313,6 +1907,7 @@ final class _HtmlAstBuilder {
           final MarkdownBlockNode? first = _prependAnchorToBlock(
             children.first,
             anchorId,
+            span: span,
           );
           if (first != null) {
             return createFrozenFigureBlockNode(
@@ -1360,6 +1955,7 @@ final class _HtmlAstBuilder {
           ]),
           initiallyOpen: block.initiallyOpen,
           children: rawDetailsChildren(block),
+          hasSummaryElement: rawDetailsHasSummaryElement(block),
           span: block.span,
         );
       case ListNode():
@@ -1370,6 +1966,7 @@ final class _HtmlAstBuilder {
         final MarkdownBlockNode? first = _prependAnchorToBlock(
           items.first,
           anchorId,
+          span: span,
         );
         if (first is! ListItemNode) {
           return null;
@@ -1394,6 +1991,7 @@ final class _HtmlAstBuilder {
         final MarkdownBlockNode? first = _prependAnchorToBlock(
           children.first,
           anchorId,
+          span: span,
         );
         if (first == null) {
           return null;
@@ -1489,6 +2087,42 @@ final class _HtmlAstBuilder {
     }
   }
 
+  void _emitTableTopEntries(
+    _HtmlElement tableElem, {
+    required List<HtmlBlockEntry> out,
+    required String idPrefix,
+    required _HtmlLinkContext? activeLink,
+    required int depth,
+  }) {
+    final HtmlBlockEntry? entry = _convertTable(
+      tableElem,
+      idPrefix: idPrefix,
+      activeLink: activeLink,
+      depth: depth,
+    );
+    if (entry == null) {
+      return;
+    }
+    if (entry.block is TableNode &&
+        entry.tableCaption != null &&
+        entry.tableCaption!.isNotEmpty &&
+        _canAddBlock) {
+      _blockCount++;
+      out.add(
+        HtmlBlockEntry(
+          createFrozenParagraphNode(
+            blockId: _nextNestedBlockId(idPrefix),
+            children: entry.tableCaption!,
+            span: entry.block.span,
+          ),
+        ),
+      );
+      out.add(HtmlBlockEntry(entry.block));
+      return;
+    }
+    out.add(entry);
+  }
+
   HtmlBlockEntry? _convertBlockElement(
     _HtmlElement elem, {
     required String idPrefix,
@@ -1499,13 +2133,14 @@ final class _HtmlAstBuilder {
       return null;
     }
     final String tag = elem.tag;
+    final SourceSpan elemSpan = _spanForElement(elem);
 
     if (tag == 'hr') {
       _blockCount++;
       return HtmlBlockEntry(
         createFrozenThematicBreakNode(
           blockId: _nextNestedBlockId(idPrefix),
-          span: SourceSpan.zero,
+          span: elemSpan,
         ),
       );
     }
@@ -1523,7 +2158,7 @@ final class _HtmlAstBuilder {
           literal: literal,
           info: language ?? '',
           language: language,
-          span: SourceSpan.zero,
+          span: elemSpan,
         ),
       );
     }
@@ -1572,7 +2207,7 @@ final class _HtmlAstBuilder {
         createFrozenBlockQuoteNode(
           blockId: _nextNestedBlockId(idPrefix),
           children: children,
-          span: SourceSpan.zero,
+          span: elemSpan,
         ),
       );
     }
@@ -1605,21 +2240,47 @@ final class _HtmlAstBuilder {
       if (!_canAddBlock) {
         return null;
       }
-      final String? explicitId = _nonEmptyOrNull(elem.attrs['id']);
+      final String? explicitId = _resolveHtml
+          ? _extractCleanId(elem.attrs)
+          : _nonEmptyOrNull(elem.attrs['id']);
       final String plainText = inlines
           .map((MarkdownInlineNode n) => n.toPlainText())
           .join();
       _blockCount++;
+      final String? slug;
+      final HeadingSlugBatch? slugBatch;
+      if (_resolveHtml) {
+        final bool hasExplicit =
+            options.explicitHeadingIds && explicitId != null;
+        slug = hasExplicit ? explicitId : null;
+        slugBatch = (!hasExplicit && options.headingSlugs)
+            ? (obtainSlugBatch != null
+                  ? obtainSlugBatch!()
+                  : (_localSlugBatch ??= HeadingSlugBatch(
+                      null,
+                      null,
+                      0,
+                      options.headingSlugStyle,
+                    )))
+            : null;
+        _hasHeadings = true;
+        onHeadingCreated?.call();
+      } else {
+        slug = null;
+        slugBatch = null;
+      }
       final HeadingNode heading = createFrozenHeadingNode(
         blockId: _nextNestedBlockId(idPrefix),
         level: level,
         text: plainText,
+        slug: slug,
+        slugBatch: slugBatch,
         explicitId: explicitId,
         children: inlines,
         isSetext: false,
-        span: SourceSpan.zero,
+        span: elemSpan,
       );
-      final TableAlignment align = _extractAlignment(elem.attrs);
+      final TableAlignment align = _elemAlignment(elem.attrs);
       if (align != TableAlignment.none && _canAddBlock) {
         _blockCount++;
         return HtmlBlockEntry(
@@ -1627,7 +2288,8 @@ final class _HtmlAstBuilder {
             blockId: _nextNestedBlockId(idPrefix),
             alignment: align,
             children: _freezeBlocks(<MarkdownBlockNode>[heading]),
-            span: SourceSpan.zero,
+            anchorId: null,
+            span: elemSpan,
           ),
         );
       }
@@ -1635,7 +2297,7 @@ final class _HtmlAstBuilder {
     }
 
     if (tag == 'p') {
-      final TableAlignment align = _extractAlignment(elem.attrs);
+      final TableAlignment align = _elemAlignment(elem.attrs);
       if (elem.children.any(
         (_HtmlNode c) => c is _HtmlElement && _isBlockElement(c),
       )) {
@@ -1655,7 +2317,8 @@ final class _HtmlAstBuilder {
               blockId: _nextNestedBlockId(idPrefix),
               alignment: align,
               children: children,
-              span: SourceSpan.zero,
+              anchorId: null,
+              span: elemSpan,
             ),
           );
         }
@@ -1668,7 +2331,8 @@ final class _HtmlAstBuilder {
             blockId: _nextNestedBlockId(idPrefix),
             alignment: TableAlignment.left,
             children: children,
-            span: SourceSpan.zero,
+            anchorId: null,
+            span: elemSpan,
           ),
         );
       }
@@ -1684,7 +2348,7 @@ final class _HtmlAstBuilder {
       final ParagraphNode para = createFrozenParagraphNode(
         blockId: _nextNestedBlockId(idPrefix),
         children: inlines,
-        span: SourceSpan.zero,
+        span: elemSpan,
       );
       if (align != TableAlignment.none && _canAddBlock) {
         _blockCount++;
@@ -1693,14 +2357,15 @@ final class _HtmlAstBuilder {
             blockId: _nextNestedBlockId(idPrefix),
             alignment: align,
             children: _freezeBlocks(<MarkdownBlockNode>[para]),
-            span: SourceSpan.zero,
+            anchorId: null,
+            span: elemSpan,
           ),
         );
       }
       return HtmlBlockEntry(para);
     }
 
-    if (tag == 'center') {
+    if (tag == 'center' && !_resolveHtml) {
       final List<MarkdownBlockNode> children = _convertBlockChildren(
         elem.children,
         idPrefix: idPrefix,
@@ -1716,13 +2381,14 @@ final class _HtmlAstBuilder {
           blockId: _nextNestedBlockId(idPrefix),
           alignment: TableAlignment.center,
           children: children,
-          span: SourceSpan.zero,
+          anchorId: null,
+          span: elemSpan,
         ),
       );
     }
 
     // `div`, `section`, `article`, `header`, `footer`, `main`, `aside`, etc.
-    final TableAlignment align = _extractAlignment(elem.attrs);
+    final TableAlignment align = _elemAlignment(elem.attrs);
     final List<MarkdownBlockNode> children = _convertBlockChildren(
       elem.children,
       idPrefix: idPrefix,
@@ -1739,7 +2405,8 @@ final class _HtmlAstBuilder {
           blockId: _nextNestedBlockId(idPrefix),
           alignment: align,
           children: children,
-          span: SourceSpan.zero,
+          anchorId: null,
+          span: elemSpan,
         ),
       );
     }
@@ -1752,7 +2419,8 @@ final class _HtmlAstBuilder {
         blockId: _nextNestedBlockId(idPrefix),
         alignment: TableAlignment.none,
         children: children,
-        span: SourceSpan.zero,
+        anchorId: null,
+        span: elemSpan,
       ),
     );
   }
@@ -1798,11 +2466,14 @@ final class _HtmlAstBuilder {
     return HtmlBlockEntry(
       createFrozenDetailsBlockNode(
         blockId: _nextNestedBlockId(idPrefix),
-        summary: summaryText.isEmpty ? 'Details' : summaryText,
+        summary: summaryText.isEmpty
+            ? (_resolveHtml && !foundSummary ? '' : 'Details')
+            : summaryText,
         summaryInlines: summaryInlines,
         initiallyOpen: initiallyOpen,
         children: bodyBlocks,
-        span: SourceSpan.zero,
+        hasSummaryElement: !_resolveHtml || foundSummary,
+        span: _spanForElement(elem),
       ),
     );
   }
@@ -1850,7 +2521,7 @@ final class _HtmlAstBuilder {
         children: bodyBlocks,
         caption: captionText.isEmpty ? null : captionText,
         captionInlines: captionInlines,
-        span: SourceSpan.zero,
+        span: _spanForElement(elem),
       ),
     );
   }
@@ -1887,6 +2558,7 @@ final class _HtmlAstBuilder {
         if (looseInlines.isNotEmpty && _canAddBlock) {
           _listItemCount++;
           _blockCount++;
+          final SourceSpan looseSpan = _spanForNodes(<_HtmlNode>[child]);
           items.add(
             createFrozenListItemNode(
               blockId: _nextNestedBlockId(idPrefix),
@@ -1895,10 +2567,10 @@ final class _HtmlAstBuilder {
                 createFrozenParagraphNode(
                   blockId: _nextNestedBlockId(idPrefix),
                   children: looseInlines,
-                  span: SourceSpan.zero,
+                  span: looseSpan,
                 ),
               ]),
-              span: SourceSpan.zero,
+              span: looseSpan,
             ),
           );
         }
@@ -1926,7 +2598,7 @@ final class _HtmlAstBuilder {
             blockId: _nextNestedBlockId(idPrefix),
             taskState: null,
             children: itemBlocks,
-            span: SourceSpan.zero,
+            span: _spanForElement(child),
           ),
         );
       }
@@ -1943,7 +2615,7 @@ final class _HtmlAstBuilder {
       tight: tight,
       delimiter: ordered ? '.' : '-',
       items: freezeFreshList<ListItemNode>(items),
-      span: SourceSpan.zero,
+      span: _spanForElement(elem),
     );
   }
 
@@ -2019,7 +2691,7 @@ final class _HtmlAstBuilder {
     return createFrozenDefinitionListNode(
       blockId: _nextNestedBlockId(idPrefix),
       groups: freezeFreshList<DefinitionGroup>(groups),
-      span: SourceSpan.zero,
+      span: _spanForElement(elem),
     );
   }
 
@@ -2075,7 +2747,7 @@ final class _HtmlAstBuilder {
           cells.add(
             _ParsedCell(
               children: cellInlines,
-              alignment: _extractAlignment(child.attrs),
+              alignment: _elemAlignment(child.attrs),
               colspan: colspan,
               isTh: child.tag == 'th',
             ),
@@ -2134,7 +2806,7 @@ final class _HtmlAstBuilder {
                   activeLink: activeLink,
                   depth: depth + 2,
                 ),
-                alignment: _extractAlignment(child.attrs),
+                alignment: _elemAlignment(child.attrs),
                 colspan: _parseColspan(
                   child.attrs['colspan'],
                   remainingCols: maxColsBudget,
@@ -2193,7 +2865,7 @@ final class _HtmlAstBuilder {
                   activeLink: activeLink,
                   depth: depth + 2,
                 ),
-                alignment: _extractAlignment(child.attrs),
+                alignment: _elemAlignment(child.attrs),
                 colspan: _parseColspan(
                   child.attrs['colspan'],
                   remainingCols: maxColsBudget,
@@ -2302,6 +2974,16 @@ final class _HtmlAstBuilder {
     if (maxCols == 0) {
       if (captionInlines != null && captionInlines.isNotEmpty && _canAddBlock) {
         _blockCount++;
+        final SourceSpan tSpan = _spanForElement(tableElem);
+        if (_resolveHtml) {
+          return HtmlBlockEntry(
+            createFrozenParagraphNode(
+              blockId: _nextNestedBlockId(idPrefix),
+              children: captionInlines,
+              span: tSpan,
+            ),
+          );
+        }
         return HtmlBlockEntry(
           createFrozenAlignedBlockNode(
             blockId: _nextNestedBlockId(idPrefix),
@@ -2313,6 +2995,7 @@ final class _HtmlAstBuilder {
                 span: SourceSpan.zero,
               ),
             ]),
+            anchorId: null,
             span: SourceSpan.zero,
           ),
         );
@@ -2357,7 +3040,7 @@ final class _HtmlAstBuilder {
         alignments: alignments,
         headers: finalHeaders,
         rows: finalRows,
-        span: SourceSpan.zero,
+        span: _spanForElement(tableElem),
       ),
       tableCaption: captionInlines,
     );
@@ -2552,6 +3235,48 @@ final class _HtmlAstBuilder {
       if (text.isEmpty) {
         return;
       }
+      if (_resolveHtml &&
+          options.gfmAutolinks &&
+          activeLink == null &&
+          !preserveWhitespace) {
+        final List<TextAutolinkMatch> links = findGithubTextAutolinks(
+          text,
+          sanitizeUrls: sanitizeUrls,
+          urlPolicy: urlPolicy,
+        );
+        if (links.isNotEmpty) {
+          int cursor = 0;
+          for (final TextAutolinkMatch link in links) {
+            if (!_canAddInline) {
+              break;
+            }
+            if (link.start > cursor) {
+              _inlineCount++;
+              out.add(TextNode(text.substring(cursor, link.start)));
+            }
+            _inlineCount++;
+            out.add(
+              createFrozenLinkNode(
+                destination: link.href,
+                title: null,
+                children: _freezeInlines(<MarkdownInlineNode>[
+                  TextNode(link.label),
+                ]),
+                isAutolink: true,
+                anchorId: null,
+                anchorName: null,
+                span: SourceSpan.zero,
+              ),
+            );
+            cursor = link.end;
+          }
+          if (cursor < text.length && _canAddInline) {
+            _inlineCount++;
+            out.add(TextNode(text.substring(cursor)));
+          }
+          return;
+        }
+      }
       final TextNode textNode = TextNode(text);
       _inlineCount++;
       out.add(
@@ -2574,7 +3299,13 @@ final class _HtmlAstBuilder {
     }
 
     if (tag == 'img') {
-      final ImageNode? img = _parseImageElement(node);
+      final ImageNode? img = _parseImageElement(
+        node,
+        resolveHtml: _resolveHtml,
+        sanitizeUrls: sanitizeUrls,
+        imageUrlPolicy: _imageUrlPolicy,
+        span: _spanForElement(node),
+      );
       if (img != null) {
         _inlineCount++;
         out.add(
@@ -2587,7 +3318,13 @@ final class _HtmlAstBuilder {
     }
 
     if (tag == 'picture') {
-      final MarkdownInlineNode? pic = _parsePictureElement(node);
+      final MarkdownInlineNode? pic = _parsePictureElement(
+        node,
+        resolveHtml: _resolveHtml,
+        sanitizeUrls: sanitizeUrls,
+        imageUrlPolicy: _imageUrlPolicy,
+        span: _spanForElement(node),
+      );
       if (pic != null) {
         _inlineCount++;
         out.add(
@@ -2599,7 +3336,7 @@ final class _HtmlAstBuilder {
       return;
     }
 
-    if (tag == 'code') {
+    if (tag == 'code' || (_resolveHtml && tag == 'tt')) {
       if (_containsOnlySimpleCodeChildren(node.children)) {
         final String codeText = _extractCodeLiteral(node.children);
         final CodeSpanNode span = CodeSpanNode(codeText);
@@ -2622,9 +3359,9 @@ final class _HtmlAstBuilder {
         }
         if (inner.isNotEmpty) {
           out
-            ..add(const RawHtmlInlineNode('<code>'))
+            ..add(RawHtmlInlineNode('<$tag>'))
             ..addAll(inner)
-            ..add(const RawHtmlInlineNode('</code>'));
+            ..add(RawHtmlInlineNode('</$tag>'));
           _inlineCount += 2;
         }
       }
@@ -2632,10 +3369,75 @@ final class _HtmlAstBuilder {
     }
 
     if (tag == 'a') {
+      if (_resolveHtml) {
+        final String? id = _extractCleanId(node.attrs);
+        final String? name = _extractCleanName(node.attrs);
+        final _HtmlLinkContext? ownLink = _extractLinkContext(
+          node.attrs,
+          anchorId: id,
+          anchorName: name,
+        );
+        final List<MarkdownInlineNode> inner = <MarkdownInlineNode>[];
+        for (final _HtmlNode child in node.children) {
+          _appendInlineNode(
+            child,
+            out: inner,
+            activeLink: null,
+            depth: depth + 1,
+            preserveWhitespace: preserveWhitespace,
+          );
+        }
+        final SourceSpan aSpan = _spanForElement(node);
+        if (ownLink != null && !ownLink.isBlocked) {
+          if (inner.isNotEmpty || id != null || name != null) {
+            _inlineCount++;
+            out.add(_buildHtmlLinkNode(ownLink, inner, span: aSpan));
+          }
+          return;
+        }
+        if (id != null || name != null) {
+          _inlineCount++;
+          out.add(
+            createFrozenAnchorInlineNode(
+              id: id ?? name!,
+              name: name,
+              children: _freezeInlines(inner),
+              hasExplicitId: id != null,
+              span: aSpan,
+            ),
+          );
+          return;
+        }
+        if (ownLink != null && ownLink.isBlocked) {
+          if (inner.isNotEmpty) {
+            _inlineCount++;
+            out.add(_buildHtmlLinkNode(ownLink, inner, span: aSpan));
+          }
+          return;
+        }
+        if (inner.isEmpty) {
+          return;
+        }
+        if (activeLink != null) {
+          _inlineCount++;
+          out.add(_buildHtmlLinkNode(activeLink, inner, span: aSpan));
+        } else {
+          out.addAll(inner);
+        }
+        return;
+      }
       final String? anchorId = _extractAnchorId(node.attrs);
       if (anchorId != null) {
         _inlineCount++;
-        out.add(AnchorInlineNode(anchorId));
+        out.add(
+          createFrozenAnchorInlineNode(
+            id: anchorId,
+            name: null,
+            children: emptyFrozenInlineList,
+            hasExplicitId: true,
+            span: SourceSpan.zero,
+          ),
+        );
       }
       final _HtmlLinkContext? linkCtx =
           _extractLinkContext(node.attrs) ?? activeLink;
@@ -2693,10 +3495,14 @@ final class _HtmlAstBuilder {
     }
 
     if (tag == 'abbr') {
-      final String title = (node.attrs['title'] ?? '').trim();
       final List<MarkdownInlineNode> normalized = _freezeInlines(
         _normalizeInlineList(children),
       );
+      if (_resolveHtml) {
+        _wrapOrAddInlines(normalized, out: out, activeLink: activeLink);
+        return;
+      }
+      final String title = (node.attrs['title'] ?? '').trim();
       if (title.isNotEmpty) {
         _inlineCount++;
         final AbbrInlineNode abbr = createFrozenAbbrInlineNode(
@@ -2716,11 +3522,49 @@ final class _HtmlAstBuilder {
     }
 
     if (children.isEmpty) {
-      final String? anchorId = _extractAnchorId(node.attrs);
+      final String? anchorId = _resolveHtml
+          ? _extractCleanId(node.attrs)
+          : _extractAnchorId(node.attrs);
       if (anchorId != null) {
         _inlineCount++;
-        out.add(AnchorInlineNode(anchorId));
+        out.add(
+          createFrozenAnchorInlineNode(
+            id: anchorId,
+            name: null,
+            children: emptyFrozenInlineList,
+            hasExplicitId: true,
+            span: _spanForElement(node),
+          ),
+        );
       }
+      return;
+    }
+
+    if (_resolveHtml &&
+        (tag == 'cite' ||
+            tag == 'dfn' ||
+            tag == 'u' ||
+            tag == 'center' ||
+            tag == 'fieldset' ||
+            tag == 'legend' ||
+            tag == 'label' ||
+            tag == 'video' ||
+            tag == 'svg' ||
+            tag == 'text')) {
+      final String? anchorId = _extractCleanId(node.attrs);
+      if (anchorId != null) {
+        _inlineCount++;
+        out.add(
+          createFrozenAnchorInlineNode(
+            id: anchorId,
+            name: null,
+            children: emptyFrozenInlineList,
+            hasExplicitId: true,
+            span: _spanForElement(node),
+          ),
+        );
+      }
+      _wrapOrAddInlines(children, out: out, activeLink: activeLink);
       return;
     }
 
@@ -2817,10 +3661,20 @@ final class _HtmlAstBuilder {
           activeLink: activeLink,
         );
       default:
-        final String? anchorId = _extractAnchorId(node.attrs);
+        final String? anchorId = _resolveHtml
+            ? _extractCleanId(node.attrs)
+            : _extractAnchorId(node.attrs);
         if (anchorId != null) {
           _inlineCount++;
-          out.add(AnchorInlineNode(anchorId));
+          out.add(
+            createFrozenAnchorInlineNode(
+              id: anchorId,
+              name: null,
+              children: emptyFrozenInlineList,
+              hasExplicitId: true,
+              span: _spanForElement(node),
+            ),
+          );
         }
         _wrapOrAddInlines(children, out: out, activeLink: activeLink);
     }
@@ -2866,7 +3720,11 @@ final class _HtmlAstBuilder {
     _wrapOrAddInlines(wrapped, out: out, activeLink: activeLink);
   }
 
-  _HtmlLinkContext? _extractLinkContext(Map<String, String> attrs) {
+  _HtmlLinkContext? _extractLinkContext(
+    Map<String, String> attrs, {
+    String? anchorId,
+    String? anchorName,
+  }) {
     final String? rawHref = attrs['href'];
     if (rawHref == null) {
       return null;
@@ -2878,22 +3736,27 @@ final class _HtmlAstBuilder {
     final bool allowed = !sanitizeUrls || urlPolicy.isAllowed(href);
     return _HtmlLinkContext(
       destination: allowed ? href : '',
-      title: _nonEmptyOrNull(attrs['title']),
+      title: _cleanAttrText(attrs['title']),
       isBlocked: !allowed,
+      anchorId: anchorId,
+      anchorName: anchorName,
     );
   }
 }
 
 LinkNode _buildHtmlLinkNode(
   _HtmlLinkContext ctx,
-  List<MarkdownInlineNode> children,
-) {
+  List<MarkdownInlineNode> children, {
+  SourceSpan span = SourceSpan.zero,
+}) {
   final List<MarkdownInlineNode> frozen = _freezeInlines(children);
   if (ctx.isBlocked) {
     return createBlockedLinkNode(
       title: ctx.title,
       children: frozen,
-      span: SourceSpan.zero,
+      anchorId: ctx.anchorId,
+      anchorName: ctx.anchorName,
+      span: span,
       frozen: true,
     );
   }
@@ -2902,7 +3765,9 @@ LinkNode _buildHtmlLinkNode(
     title: ctx.title,
     children: frozen,
     isAutolink: false,
-    span: SourceSpan.zero,
+    anchorId: ctx.anchorId,
+    anchorName: ctx.anchorName,
+    span: span,
   );
 }
 
@@ -2916,6 +3781,8 @@ LinkNode _rebuildLinkNode(
       title: original.title,
       children: frozen,
       isAutolink: original.isAutolink,
+      anchorId: rawLinkAnchorId(original),
+      anchorName: rawLinkAnchorName(original),
       span: original.span,
       frozen: true,
     );
@@ -2925,6 +3792,8 @@ LinkNode _rebuildLinkNode(
     title: original.title,
     children: frozen,
     isAutolink: original.isAutolink,
+    anchorId: rawLinkAnchorId(original),
+    anchorName: rawLinkAnchorName(original),
     span: original.span,
   );
 }
@@ -2968,7 +3837,10 @@ bool _isBlockElement(_HtmlElement elem) {
   }
 }
 
-TableAlignment _extractAlignment(Map<String, String> attrs) {
+TableAlignment _extractAlignment(
+  Map<String, String> attrs, {
+  bool resolveHtml = false,
+}) {
   final String? alignAttr = attrs['align'];
   if (alignAttr != null) {
     final TableAlignment parsed = _parseAlignmentKeyword(alignAttr);
@@ -2976,11 +3848,13 @@ TableAlignment _extractAlignment(Map<String, String> attrs) {
       return parsed;
     }
   }
-  final String? styleAttr = attrs['style'];
-  if (styleAttr != null && styleAttr.isNotEmpty) {
-    final TableAlignment parsed = _parseTextAlignFromStyle(styleAttr);
-    if (parsed != TableAlignment.none) {
-      return parsed;
+  if (!resolveHtml) {
+    final String? styleAttr = attrs['style'];
+    if (styleAttr != null && styleAttr.isNotEmpty) {
+      final TableAlignment parsed = _parseTextAlignFromStyle(styleAttr);
+      if (parsed != TableAlignment.none) {
+        return parsed;
+      }
     }
   }
   return TableAlignment.none;
@@ -3100,25 +3974,134 @@ int? _parseHtmlDimension(String? raw) {
   return parsed;
 }
 
-ImageNode? _parseImageElement(_HtmlElement img) {
+String? _normalizeHtmlAlignAttr(String? raw) {
+  if (raw == null) {
+    return null;
+  }
+  switch (raw.trim().toLowerCase()) {
+    case 'left':
+      return 'left';
+    case 'right':
+      return 'right';
+    case 'center':
+      return 'center';
+    default:
+      return null;
+  }
+}
+
+ImageNode? _parseImageElement(
+  _HtmlElement img, {
+  bool resolveHtml = false,
+  bool sanitizeUrls = false,
+  MarkdownUrlPolicy imageUrlPolicy = const MarkdownUrlPolicy(),
+  SourceSpan span = SourceSpan.zero,
+}) {
   final String src = (img.attrs['src'] ?? '').trim();
   if (src.isEmpty) {
     return null;
   }
+  if (!resolveHtml) {
+    return createFrozenImageNode(
+      destination: src,
+      alt: img.attrs['alt'] ?? '',
+      title: img.attrs['title'],
+      width: _parseHtmlDimension(img.attrs['width']),
+      height: _parseHtmlDimension(img.attrs['height']),
+      widthText: null,
+      heightText: null,
+      align: null,
+      children: emptyFrozenInlineList,
+      span: SourceSpan.zero,
+    );
+  }
+  final String? widthText = _nonEmptyOrNull(img.attrs['width']);
+  final String? heightText = _nonEmptyOrNull(img.attrs['height']);
+  final String? align = _normalizeHtmlAlignAttr(img.attrs['align']);
+  final String? rawTitle = img.attrs['title'];
+  final String? title = rawTitle == null ? null : truncateAtC0Control(rawTitle);
+  final String alt = truncateAtC0Control(img.attrs['alt'] ?? '');
+  final int? width = _parseHtmlDimension(widthText);
+  final int? height = _parseHtmlDimension(heightText);
+  if (sanitizeUrls && !imageUrlPolicy.isAllowed(src)) {
+    return createBlockedImageNode(
+      alt: alt,
+      title: title,
+      width: width,
+      height: height,
+      widthText: widthText,
+      heightText: heightText,
+      align: align,
+      children: emptyFrozenInlineList,
+      span: span,
+      frozen: true,
+    );
+  }
   return createFrozenImageNode(
     destination: src,
-    alt: img.attrs['alt'] ?? '',
-    title: img.attrs['title'],
-    width: _parseHtmlDimension(img.attrs['width']),
-    height: _parseHtmlDimension(img.attrs['height']),
+    alt: alt,
+    title: title,
+    width: width,
+    height: height,
+    widthText: widthText,
+    heightText: heightText,
+    align: align,
     children: emptyFrozenInlineList,
-    span: SourceSpan.zero,
+    span: span,
   );
 }
 
-MarkdownInlineNode? _parsePictureElement(_HtmlElement picture) {
+MarkdownInlineNode? _parsePictureElement(
+  _HtmlElement picture, {
+  bool resolveHtml = false,
+  bool sanitizeUrls = false,
+  MarkdownUrlPolicy imageUrlPolicy = const MarkdownUrlPolicy(),
+  SourceSpan span = SourceSpan.zero,
+}) {
+  if (!resolveHtml) {
+    String darkSource = '';
+    String lightFallback = '';
+    ImageNode? fallbackImg;
+
+    for (final _HtmlNode child in picture.children) {
+      if (child is! _HtmlElement) {
+        continue;
+      }
+      if (child.tag == 'source') {
+        final String media = (child.attrs['media'] ?? '').toLowerCase();
+        final String candidate = _extractFirstSrcsetUrl(
+          child.attrs['srcset'] ?? '',
+        );
+        if (candidate.isEmpty) {
+          continue;
+        }
+        if (_mediaTargetsColorScheme(media, 'dark') && darkSource.isEmpty) {
+          darkSource = candidate;
+        } else if (_mediaTargetsColorScheme(media, 'light') &&
+            lightFallback.isEmpty) {
+          lightFallback = candidate;
+        }
+      } else if (child.tag == 'img' && fallbackImg == null) {
+        fallbackImg = _parseImageElement(child);
+      }
+    }
+
+    final String lightSource = fallbackImg?.destination ?? lightFallback;
+    if (darkSource.isNotEmpty) {
+      final String effectiveLight = lightSource.isNotEmpty
+          ? lightSource
+          : darkSource;
+      return PictureInlineNode(
+        lightSource: effectiveLight,
+        darkSource: darkSource,
+        alt: fallbackImg?.alt ?? '',
+      );
+    }
+    return fallbackImg;
+  }
+
   String darkSource = '';
-  String lightFallback = '';
+  String lightSourceSet = '';
   ImageNode? fallbackImg;
 
   for (final _HtmlNode child in picture.children) {
@@ -3127,32 +4110,55 @@ MarkdownInlineNode? _parsePictureElement(_HtmlElement picture) {
     }
     if (child.tag == 'source') {
       final String media = (child.attrs['media'] ?? '').toLowerCase();
-      final String candidate = _extractFirstSrcsetUrl(
-        child.attrs['srcset'] ?? '',
-      );
-      if (candidate.isEmpty) {
+      final String rawSrcset = (child.attrs['srcset'] ?? '').trim();
+      if (rawSrcset.isEmpty) {
+        continue;
+      }
+      final String sanitized = sanitizeUrls
+          ? sanitizeSrcset(rawSrcset, imageUrlPolicy)
+          : rawSrcset;
+      if (sanitized.isEmpty) {
         continue;
       }
       if (_mediaTargetsColorScheme(media, 'dark') && darkSource.isEmpty) {
-        darkSource = candidate;
+        darkSource = sanitized;
       } else if (_mediaTargetsColorScheme(media, 'light') &&
-          lightFallback.isEmpty) {
-        lightFallback = candidate;
+          lightSourceSet.isEmpty) {
+        lightSourceSet = sanitized;
       }
     } else if (child.tag == 'img' && fallbackImg == null) {
-      fallbackImg = _parseImageElement(child);
+      fallbackImg = _parseImageElement(
+        child,
+        resolveHtml: true,
+        sanitizeUrls: sanitizeUrls,
+        imageUrlPolicy: imageUrlPolicy,
+        span: span,
+      );
     }
   }
 
-  final String lightSource = fallbackImg?.destination ?? lightFallback;
-  if (darkSource.isNotEmpty) {
-    final String effectiveLight = lightSource.isNotEmpty
-        ? lightSource
-        : darkSource;
+  final String fallbackSrc =
+      (fallbackImg != null && !isBlockedImageNode(fallbackImg))
+      ? fallbackImg.destination
+      : '';
+  if (darkSource.isNotEmpty || lightSourceSet.isNotEmpty) {
+    final String effectiveLight = fallbackSrc.isNotEmpty
+        ? fallbackSrc
+        : (lightSourceSet.isNotEmpty
+              ? _extractFirstSrcsetUrl(lightSourceSet)
+              : _extractFirstSrcsetUrl(darkSource));
     return PictureInlineNode(
       lightSource: effectiveLight,
       darkSource: darkSource,
       alt: fallbackImg?.alt ?? '',
+      lightSourceSet: lightSourceSet,
+      title: fallbackImg?.title,
+      width: fallbackImg?.width,
+      height: fallbackImg?.height,
+      widthText: fallbackImg?.widthText,
+      heightText: fallbackImg?.heightText,
+      align: fallbackImg?.align,
+      span: span,
     );
   }
   return fallbackImg;
@@ -3433,7 +4439,18 @@ final class _InlineSpaceNormalizer {
         atStartOrAfterSpace = false;
         return node;
       case AnchorInlineNode():
-        return node;
+        final List<MarkdownInlineNode> rawChildren = rawAnchorChildren(node);
+        if (rawChildren.isEmpty) {
+          return node;
+        }
+        final List<MarkdownInlineNode> children = normalizeList(rawChildren);
+        return createFrozenAnchorInlineNode(
+          id: node.id,
+          name: node.name,
+          children: _freezeInlines(children),
+          hasExplicitId: rawAnchorHasExplicitId(node),
+          span: node.span,
+        );
       case RawHtmlInlineNode():
         if (node.html == '<q>') {
           atStartOrAfterSpace = true;
@@ -3504,10 +4521,17 @@ final class _InlineSpaceNormalizer {
                 span: node.span,
               );
       case LinkNode():
-        final List<MarkdownInlineNode> children = normalizeList(
-          rawLinkChildren(node),
-        );
-        return children.isEmpty ? null : _rebuildLinkNode(node, children);
+        final bool hasAnchor =
+            rawLinkAnchorId(node) != null || rawLinkAnchorName(node) != null;
+        final List<MarkdownInlineNode> rawChildren = rawLinkChildren(node);
+        if (rawChildren.isEmpty) {
+          return hasAnchor ? node : null;
+        }
+        final List<MarkdownInlineNode> children = normalizeList(rawChildren);
+        if (children.isEmpty && !hasAnchor) {
+          return null;
+        }
+        return _rebuildLinkNode(node, children);
     }
   }
 }
@@ -3616,13 +4640,57 @@ List<MarkdownInlineNode> _trimTrailingSpaces(List<MarkdownInlineNode> nodes) {
       );
       break;
     }
+    if (last is AnchorInlineNode) {
+      final List<MarkdownInlineNode> rawChildren = rawAnchorChildren(last);
+      if (rawChildren.isEmpty) {
+        if (copy.length >= 2) {
+          final List<MarkdownInlineNode> prefix = _trimTrailingSpaces(
+            copy.sublist(0, copy.length - 1),
+          );
+          return _freezeInlines(<MarkdownInlineNode>[...prefix, last]);
+        }
+        break;
+      }
+      final List<MarkdownInlineNode> inner = _trimTrailingSpaces(rawChildren);
+      final AnchorInlineNode updated = createFrozenAnchorInlineNode(
+        id: last.id,
+        name: last.name,
+        children: _freezeInlines(inner),
+        hasExplicitId: rawAnchorHasExplicitId(last),
+        span: last.span,
+      );
+      if (inner.isEmpty && copy.length >= 2) {
+        final List<MarkdownInlineNode> prefix = _trimTrailingSpaces(
+          copy.sublist(0, copy.length - 1),
+        );
+        return _freezeInlines(<MarkdownInlineNode>[...prefix, updated]);
+      }
+      copy[copy.length - 1] = updated;
+      break;
+    }
     if (last is LinkNode) {
+      final bool hasAnchor =
+          rawLinkAnchorId(last) != null || rawLinkAnchorName(last) != null;
       final List<MarkdownInlineNode> inner = _trimTrailingSpaces(
         rawLinkChildren(last),
       );
       if (inner.isEmpty) {
-        copy.removeLast();
-        continue;
+        if (!hasAnchor) {
+          copy.removeLast();
+          continue;
+        }
+        final LinkNode emptyLink = _rebuildLinkNode(
+          last,
+          emptyFrozenInlineList,
+        );
+        if (copy.length >= 2) {
+          final List<MarkdownInlineNode> prefix = _trimTrailingSpaces(
+            copy.sublist(0, copy.length - 1),
+          );
+          return _freezeInlines(<MarkdownInlineNode>[...prefix, emptyLink]);
+        }
+        copy[copy.length - 1] = emptyLink;
+        break;
       }
       copy[copy.length - 1] = _rebuildLinkNode(last, inner);
       break;
@@ -3643,4 +4711,426 @@ List<MarkdownInlineNode> _trimTrailingSpaces(List<MarkdownInlineNode> nodes) {
     break;
   }
   return _freezeInlines(copy);
+}
+
+/// Shifts all block and caption spans inside [fragment] by
+/// ([offsetDelta], [lineDelta]) without re-parsing HTML or evaluating lazy
+/// heading slugs.
+ResolvedHtmlFragment shiftResolvedHtmlFragment(
+  ResolvedHtmlFragment fragment,
+  int offsetDelta,
+  int lineDelta,
+) {
+  if ((offsetDelta == 0 && lineDelta == 0) || fragment.blocks.isEmpty) {
+    return fragment;
+  }
+  final List<MarkdownBlockNode> blocks = fragment.blocks;
+  final List<MarkdownBlockNode> shiftedBlocks = List<MarkdownBlockNode>.filled(
+    blocks.length,
+    blocks[0],
+  );
+  for (int i = 0; i < blocks.length; i++) {
+    shiftedBlocks[i] = blocks[i].shiftSpan(offsetDelta, lineDelta);
+  }
+  final List<MarkdownBlockNode> frozenBlocks = _freezeBlocks(shiftedBlocks);
+  final List<HtmlBlockEntry>? rawEntries = fragment.entries;
+  List<HtmlBlockEntry>? shiftedEntries;
+  if (rawEntries != null) {
+    final List<HtmlBlockEntry> list = <HtmlBlockEntry>[
+      for (int i = 0; i < rawEntries.length; i++)
+        HtmlBlockEntry(
+          frozenBlocks[i],
+          tableCaption: rawEntries[i].tableCaption == null
+              ? null
+              : _freezeInlines(<MarkdownInlineNode>[
+                  for (final MarkdownInlineNode n
+                      in rawEntries[i].tableCaption!)
+                    n.shiftSpan(offsetDelta, lineDelta),
+                ]),
+        ),
+    ];
+    shiftedEntries = freezeFreshList<HtmlBlockEntry>(list);
+  }
+  return ResolvedHtmlFragment(
+    blocks: frozenBlocks,
+    entries: shiftedEntries,
+    fallbackPlainText: fragment.fallbackPlainText,
+    hasHeadings: fragment.hasHeadings,
+  );
+}
+
+/// Rebinds every child `blockId` inside [fragment] from `[oldPrefix]-*` to
+/// `[newPrefix]-*` without re-parsing HTML or evaluating lazy heading slugs.
+ResolvedHtmlFragment rebindResolvedHtmlFragmentIds(
+  ResolvedHtmlFragment fragment,
+  String oldPrefix,
+  String newPrefix,
+) {
+  if (oldPrefix == newPrefix || fragment.blocks.isEmpty) {
+    return fragment;
+  }
+  final String oldDash = '$oldPrefix-';
+  final int oldDashLen = oldDash.length;
+  String mapId(String id) =>
+      id.startsWith(oldDash) ? '$newPrefix-${id.substring(oldDashLen)}' : id;
+
+  final List<MarkdownBlockNode> blocks = fragment.blocks;
+  List<MarkdownBlockNode>? out;
+  for (int i = 0; i < blocks.length; i++) {
+    final MarkdownBlockNode b = blocks[i];
+    final MarkdownBlockNode rebound = rebindBlockIdsWithAllocator(b, mapId);
+    if (!identical(rebound, b)) {
+      out ??= List<MarkdownBlockNode>.of(blocks);
+      out[i] = rebound;
+    }
+  }
+  if (out == null) {
+    return fragment;
+  }
+  final List<MarkdownBlockNode> frozenBlocks = _freezeBlocks(out);
+  final List<HtmlBlockEntry>? rawEntries = fragment.entries;
+  final List<HtmlBlockEntry>? reboundEntries = rawEntries == null
+      ? null
+      : freezeFreshList<HtmlBlockEntry>(<HtmlBlockEntry>[
+          for (int i = 0; i < rawEntries.length; i++)
+            HtmlBlockEntry(
+              frozenBlocks[i],
+              tableCaption: rawEntries[i].tableCaption,
+            ),
+        ]);
+  return ResolvedHtmlFragment(
+    blocks: frozenBlocks,
+    entries: reboundEntries,
+    fallbackPlainText: fragment.fallbackPlainText,
+    hasHeadings: fragment.hasHeadings,
+  );
+}
+
+/// Re-registers carried non-explicit HTML headings inside [fragment] onto the
+/// new parse's lazy [HeadingSlugBatch] and notifies [onHeadingCreated] for
+/// every carried heading without re-parsing HTML or resolving slugs early.
+({ResolvedHtmlFragment fragment, bool allHeadingsSlugSafe})
+rebindCarriedHtmlFragmentHeadings(
+  ResolvedHtmlFragment fragment, {
+  required MarkdownOptions options,
+  required bool headingsStable,
+  required HeadingSlugBatch Function() obtainSlugBatch,
+  required void Function() onHeadingCreated,
+}) {
+  if (!fragment.hasHeadings || fragment.blocks.isEmpty) {
+    return (fragment: fragment, allHeadingsSlugSafe: true);
+  }
+  bool allSafe = true;
+
+  late final MarkdownBlockNode Function(MarkdownBlockNode) walkBlock;
+
+  List<MarkdownBlockNode> walkList(List<MarkdownBlockNode> blocks) {
+    List<MarkdownBlockNode>? out;
+    for (int i = 0; i < blocks.length; i++) {
+      final MarkdownBlockNode b = blocks[i];
+      final MarkdownBlockNode updated = walkBlock(b);
+      if (!identical(updated, b)) {
+        out ??= List<MarkdownBlockNode>.of(blocks);
+        out[i] = updated;
+      }
+    }
+    return out == null ? blocks : _freezeBlocks(out);
+  }
+
+  walkBlock = (MarkdownBlockNode block) {
+    switch (block) {
+      case HeadingNode():
+        onHeadingCreated();
+        final bool hasExplicit =
+            options.explicitHeadingIds && block.explicitId != null;
+        if (hasExplicit) {
+          return block;
+        }
+        if (!options.headingSlugs) {
+          return createFrozenHeadingNode(
+            blockId: block.blockId,
+            level: block.level,
+            text: block.text,
+            slug: null,
+            explicitId: block.explicitId,
+            children: rawHeadingInlines(block),
+            isSetext: block.isSetext,
+            span: block.span,
+            contentIdentity: block.contentIdentity,
+          );
+        }
+        if (!headingsStable) {
+          allSafe = false;
+        }
+        return createFrozenHeadingNode(
+          blockId: block.blockId,
+          level: block.level,
+          text: block.text,
+          slugBatch: obtainSlugBatch(),
+          explicitId: block.explicitId,
+          children: rawHeadingInlines(block),
+          isSetext: block.isSetext,
+          span: block.span,
+          contentIdentity: headingsStable ? block.contentIdentity : null,
+        );
+      case BlockQuoteNode():
+        final List<MarkdownBlockNode> children = rawBlockQuoteChildren(block);
+        final List<MarkdownBlockNode> updated = walkList(children);
+        if (identical(updated, children)) {
+          return block;
+        }
+        return createFrozenBlockQuoteNode(
+          blockId: block.blockId,
+          children: updated,
+          span: block.span,
+        );
+      case AlertNode():
+        final List<MarkdownBlockNode> children = rawAlertChildren(block);
+        final List<MarkdownBlockNode> updated = walkList(children);
+        if (identical(updated, children)) {
+          return block;
+        }
+        return createFrozenAlertNode(
+          blockId: block.blockId,
+          kind: block.kind,
+          title: block.title,
+          children: updated,
+          span: block.span,
+        );
+      case ListNode():
+        final List<ListItemNode> items = rawListItems(block);
+        List<ListItemNode>? outItems;
+        for (int i = 0; i < items.length; i++) {
+          final ListItemNode item = items[i];
+          final ListItemNode updatedItem = walkBlock(item) as ListItemNode;
+          if (!identical(updatedItem, item)) {
+            outItems ??= List<ListItemNode>.of(items);
+            outItems[i] = updatedItem;
+          }
+        }
+        if (outItems == null) {
+          return block;
+        }
+        return createFrozenListNode(
+          blockId: block.blockId,
+          ordered: block.ordered,
+          start: block.start,
+          tight: block.tight,
+          delimiter: block.delimiter,
+          items: freezeFreshList<ListItemNode>(outItems),
+          span: block.span,
+        );
+      case ListItemNode():
+        final List<MarkdownBlockNode> children = rawListItemChildren(block);
+        final List<MarkdownBlockNode> updated = walkList(children);
+        if (identical(updated, children)) {
+          return block;
+        }
+        return createFrozenListItemNode(
+          blockId: block.blockId,
+          taskState: block.taskState,
+          children: updated,
+          span: block.span,
+        );
+      case DetailsBlockNode():
+        final List<MarkdownBlockNode> children = rawDetailsChildren(block);
+        final List<MarkdownBlockNode> updated = walkList(children);
+        if (identical(updated, children)) {
+          return block;
+        }
+        return createFrozenDetailsBlockNode(
+          blockId: block.blockId,
+          summary: block.summary,
+          summaryInlines: rawDetailsSummaryInlines(block),
+          initiallyOpen: block.initiallyOpen,
+          children: updated,
+          hasSummaryElement: rawDetailsHasSummaryElement(block),
+          span: block.span,
+        );
+      case AlignedBlockNode():
+        final List<MarkdownBlockNode> children = rawAlignedChildren(block);
+        final List<MarkdownBlockNode> updated = walkList(children);
+        if (identical(updated, children)) {
+          return block;
+        }
+        return createFrozenAlignedBlockNode(
+          blockId: block.blockId,
+          alignment: block.alignment,
+          children: updated,
+          anchorId: rawAlignedAnchorId(block),
+          span: block.span,
+        );
+      case FigureBlockNode():
+        final List<MarkdownBlockNode> children = rawFigureChildren(block);
+        final List<MarkdownBlockNode> updated = walkList(children);
+        if (identical(updated, children)) {
+          return block;
+        }
+        return createFrozenFigureBlockNode(
+          blockId: block.blockId,
+          children: updated,
+          caption: block.caption,
+          captionInlines: rawFigureCaptionInlines(block),
+          span: block.span,
+        );
+      case DefinitionListNode():
+        final List<DefinitionGroup> groups = rawDefinitionGroups(block);
+        List<DefinitionGroup>? outGroups;
+        for (int g = 0; g < groups.length; g++) {
+          final DefinitionGroup group = groups[g];
+          final List<List<MarkdownBlockNode>> defs = rawDefinitionBodies(group);
+          List<List<MarkdownBlockNode>>? outDefs;
+          for (int d = 0; d < defs.length; d++) {
+            final List<MarkdownBlockNode> updated = walkList(defs[d]);
+            if (!identical(updated, defs[d])) {
+              outDefs ??= List<List<MarkdownBlockNode>>.of(defs);
+              outDefs[d] = updated;
+            }
+          }
+          if (outDefs != null) {
+            outGroups ??= List<DefinitionGroup>.of(groups);
+            outGroups[g] = createFrozenDefinitionGroup(
+              term: rawDefinitionTerm(group),
+              definitions: freezeFreshList<List<MarkdownBlockNode>>(outDefs),
+              span: group.span,
+            );
+          }
+        }
+        if (outGroups == null) {
+          return block;
+        }
+        return createFrozenDefinitionListNode(
+          blockId: block.blockId,
+          groups: freezeFreshList<DefinitionGroup>(outGroups),
+          span: block.span,
+        );
+      case FrontmatterNode():
+      case ParagraphNode():
+      case CodeBlockNode():
+      case TableNode():
+      case ThematicBreakNode():
+      case HtmlBlockNode():
+      case MathBlockNode():
+      case FootnoteDefinitionNode():
+      case FootnoteSectionNode():
+        return block;
+    }
+  };
+
+  final List<MarkdownBlockNode> updatedBlocks = walkList(fragment.blocks);
+  if (identical(updatedBlocks, fragment.blocks)) {
+    return (fragment: fragment, allHeadingsSlugSafe: allSafe);
+  }
+  final List<HtmlBlockEntry>? rawEntries = fragment.entries;
+  final List<HtmlBlockEntry>? updatedEntries = rawEntries == null
+      ? null
+      : freezeFreshList<HtmlBlockEntry>(<HtmlBlockEntry>[
+          for (int i = 0; i < rawEntries.length; i++)
+            HtmlBlockEntry(
+              updatedBlocks[i],
+              tableCaption: rawEntries[i].tableCaption,
+            ),
+        ]);
+  return (
+    fragment: ResolvedHtmlFragment(
+      blocks: updatedBlocks,
+      entries: updatedEntries,
+      fallbackPlainText: fragment.fallbackPlainText,
+      hasHeadings: fragment.hasHeadings,
+    ),
+    allHeadingsSlugSafe: allSafe,
+  );
+}
+
+/// Collects the ordered [HeadingNode.slug] values from [fragment] in document
+/// order. Evaluates lazy heading slugs only when called.
+List<String?> collectResolvedHtmlHeadingSlugs(ResolvedHtmlFragment? fragment) {
+  if (fragment == null || !fragment.hasHeadings || fragment.blocks.isEmpty) {
+    return const <String?>[];
+  }
+  final List<String?> out = <String?>[];
+  void walk(List<MarkdownBlockNode> blocks) {
+    for (int i = 0; i < blocks.length; i++) {
+      final MarkdownBlockNode b = blocks[i];
+      switch (b) {
+        case HeadingNode():
+          out.add(b.slug);
+        case BlockQuoteNode():
+          walk(rawBlockQuoteChildren(b));
+        case AlertNode():
+          walk(rawAlertChildren(b));
+        case ListNode():
+          final List<ListItemNode> items = rawListItems(b);
+          for (int j = 0; j < items.length; j++) {
+            walk(rawListItemChildren(items[j]));
+          }
+        case ListItemNode():
+          walk(rawListItemChildren(b));
+        case DetailsBlockNode():
+          walk(rawDetailsChildren(b));
+        case AlignedBlockNode():
+          walk(rawAlignedChildren(b));
+        case FigureBlockNode():
+          walk(rawFigureChildren(b));
+        case DefinitionListNode():
+          final List<DefinitionGroup> groups = rawDefinitionGroups(b);
+          for (int g = 0; g < groups.length; g++) {
+            final List<List<MarkdownBlockNode>> defs = rawDefinitionBodies(
+              groups[g],
+            );
+            for (int d = 0; d < defs.length; d++) {
+              walk(defs[d]);
+            }
+          }
+        case FrontmatterNode():
+        case ParagraphNode():
+        case CodeBlockNode():
+        case TableNode():
+        case ThematicBreakNode():
+        case HtmlBlockNode():
+        case MathBlockNode():
+        case FootnoteDefinitionNode():
+        case FootnoteSectionNode():
+          break;
+      }
+    }
+  }
+
+  walk(fragment.blocks);
+  return out;
+}
+
+/// Computes a structural hash over the ordered [HeadingNode.slug] values inside
+/// [fragment].
+int hashResolvedHtmlHeadingSlugs(ResolvedHtmlFragment fragment) {
+  final List<String?> slugs = collectResolvedHtmlHeadingSlugs(fragment);
+  return Object.hashAll(slugs);
+}
+
+/// Compares the ordered [HeadingNode.slug] values of two pre-resolved HTML
+/// fragments, short-circuiting without touching lazy slugs when neither
+/// fragment contains headings.
+bool sameResolvedHtmlHeadingSlugs(
+  ResolvedHtmlFragment? a,
+  ResolvedHtmlFragment? b,
+) {
+  final bool aHas = a != null && a.hasHeadings;
+  final bool bHas = b != null && b.hasHeadings;
+  if (!aHas && !bHas) {
+    return true;
+  }
+  if (aHas != bHas) {
+    return false;
+  }
+  final List<String?> aSlugs = collectResolvedHtmlHeadingSlugs(a);
+  final List<String?> bSlugs = collectResolvedHtmlHeadingSlugs(b);
+  if (aSlugs.length != bSlugs.length) {
+    return false;
+  }
+  for (int i = 0; i < aSlugs.length; i++) {
+    if (aSlugs[i] != bSlugs[i]) {
+      return false;
+    }
+  }
+  return true;
 }

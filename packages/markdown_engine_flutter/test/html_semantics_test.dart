@@ -1,0 +1,786 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:markdown_engine/markdown_engine.dart'
+    show
+        DetailsBlockNode,
+        HeadingNode,
+        HtmlBlockNode,
+        ParagraphNode,
+        reconcileBlockIds;
+// ignore: implementation_imports
+import 'package:markdown_engine/src/html_block_parser.dart'
+    show debugHtmlFragmentParseCount, debugResetHtmlFragmentParseCount;
+import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+import 'package:markdown_engine_flutter/src/controller.dart'
+    show findAnchorBlockPath;
+
+Future<bool> _scrollAnchor(
+  WidgetTester tester,
+  MarkdownController controller,
+  String slug,
+) async {
+  final Future<bool> result = controller.scrollToAnchor(
+    slug,
+    duration: Duration.zero,
+  );
+  await tester.pumpAndSettle();
+  return result;
+}
+
+Future<void> _tapSubstringInRichText(WidgetTester tester, String target) async {
+  final Finder richFinder = find.byWidgetPredicate(
+    (Widget w) => w is RichText && w.text.toPlainText().contains(target),
+  );
+  expect(richFinder, findsOneWidget);
+  final RenderParagraph para = tester.renderObject<RenderParagraph>(richFinder);
+  final String plain = para.text.toPlainText();
+  final int idx = plain.indexOf(target);
+  expect(idx, greaterThanOrEqualTo(0));
+  final List<TextBox> boxes = para.getBoxesForSelection(
+    TextSelection(baseOffset: idx, extentOffset: idx + target.length),
+  );
+  expect(boxes, isNotEmpty);
+  await tester.tapAt(para.localToGlobal(boxes.first.toRect().center));
+  await tester.pumpAndSettle();
+}
+
+String _buildOffscreenHtmlAnchorDoc() {
+  final StringBuffer buf = StringBuffer();
+  buf.writeln('# Top\n');
+  for (int i = 1; i <= 40; i++) {
+    buf.writeln('Spacer paragraph $i.\n');
+  }
+  buf.writeln('<div><p><a id="block-anchor"></a>Target</p></div>\n');
+  buf.writeln('<div id="install"><p>Run</p></div>\n');
+  buf.writeln('<p id="intro">Hi</p>\n');
+  buf.writeln('<h2>HTML head</h2>\n');
+  buf.writeln('<div align="center" id="hero">\n\nHero\n\n</div>\n');
+  buf.writeln('<p><a id="primary-id" name="secondary-name">dual</a></p>\n');
+  buf.writeln('<p><a id="link-anchor" href="https://example.org">go</a></p>\n');
+  buf.writeln(
+    '<div><details open><summary>Open S</summary>'
+    '<p><a id="open-html-details"></a>Inside open</p></details></div>\n',
+  );
+  return buf.toString();
+}
+
+const List<String> _allExpectedAnchorSlugs = <String>[
+  'block-anchor',
+  'user-content-block-anchor',
+  '#user-content-block-anchor',
+  'install',
+  'user-content-install',
+  'intro',
+  'html-head',
+  'user-content-html-head',
+  'hero',
+  'primary-id',
+  'secondary-name',
+  'link-anchor',
+  'open-html-details',
+];
+
+Future<void> _verifyAllHtmlAnchorsScroll(
+  WidgetTester tester, {
+  required MarkdownController controller,
+  required ScrollController scrollController,
+}) async {
+  for (final String slug in _allExpectedAnchorSlugs) {
+    scrollController.jumpTo(0.0);
+    await tester.pumpAndSettle();
+    expect(scrollController.offset, equals(0.0));
+    final bool ok = await _scrollAnchor(tester, controller, slug);
+    expect(ok, isTrue, reason: 'scrollToAnchor("$slug") must return true');
+    expect(
+      scrollController.offset,
+      greaterThan(0.0),
+      reason: 'scrollToAnchor("$slug") must scroll off-screen target into view',
+    );
+  }
+}
+
+void main() {
+  const MarkdownOptions resolveOpts = MarkdownOptions(
+    resolveHtml: true,
+    headingSlugStyle: MarkdownSlugStyle.github,
+  );
+
+  group('Test 1: off-screen HTML anchors and user-content- normalization', () {
+    testWidgets(
+      'MarkdownView (scrollable) scrolls to all off-screen HTML anchors',
+      (WidgetTester tester) async {
+        // Mutations that must fail this test:
+        // (a) Failing to canonicalize 'user-content-' in _normalizeAnchor.
+        // (b) Dropping attrs['id'] on <div>/<p> or LinkNode._anchorId in _rebuildLinkNode.
+        // (c) Omitting MarkdownAnchorTarget on _buildAlignedBlock or _buildLinkSpan.
+        // (d) Failing to walk HtmlBlockNode.resolvedBlocks in findAnchorBlockPath.
+        final MarkdownController controller = MarkdownController();
+        final ScrollController scrollController = ScrollController();
+        addTearDown(() {
+          controller.dispose();
+          scrollController.dispose();
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 600.0,
+                height: 300.0,
+                child: MarkdownView(
+                  _buildOffscreenHtmlAnchorDoc(),
+                  options: resolveOpts,
+                  controller: controller,
+                  scrollController: scrollController,
+                  selectable: false,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await _verifyAllHtmlAnchorsScroll(
+          tester,
+          controller: controller,
+          scrollController: scrollController,
+        );
+      },
+    );
+
+    testWidgets(
+      'MarkdownView (scrollable: false) scrolls to all off-screen HTML anchors',
+      (WidgetTester tester) async {
+        // Mutation: omitting resolveHtml on MarkdownBlockRenderContext in
+        // _NonScrollingPayloadHost (markdown_view.dart).
+        final MarkdownController controller = MarkdownController();
+        final ScrollController scrollController = ScrollController();
+        controller.attachScrollController(scrollController);
+        addTearDown(() {
+          controller.dispose();
+          scrollController.dispose();
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 600.0,
+                height: 300.0,
+                child: SingleChildScrollView(
+                  controller: scrollController,
+                  child: MarkdownView(
+                    _buildOffscreenHtmlAnchorDoc(),
+                    options: resolveOpts,
+                    controller: controller,
+                    scrollable: false,
+                    selectable: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await _verifyAllHtmlAnchorsScroll(
+          tester,
+          controller: controller,
+          scrollController: scrollController,
+        );
+      },
+    );
+
+    testWidgets(
+      'SliverMarkdownDocument scrolls to all off-screen HTML anchors',
+      (WidgetTester tester) async {
+        // Mutation: omitting resolveHtml on MarkdownBlockRenderContext in
+        // sliver_markdown_document.dart.
+        final MarkdownDocument doc = const MarkdownEngine().parse(
+          _buildOffscreenHtmlAnchorDoc(),
+          options: resolveOpts,
+        );
+        final ScrollController scrollController = ScrollController();
+        final MarkdownController controller = MarkdownController(
+          initialDocument: doc,
+        );
+        controller.attachScrollController(scrollController);
+        addTearDown(() {
+          controller.dispose();
+          scrollController.dispose();
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 600.0,
+                height: 300.0,
+                child: CustomScrollView(
+                  controller: scrollController,
+                  slivers: <Widget>[
+                    SliverMarkdownDocument(
+                      document: doc,
+                      controller: controller,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await _verifyAllHtmlAnchorsScroll(
+          tester,
+          controller: controller,
+          scrollController: scrollController,
+        );
+      },
+    );
+
+    testWidgets(
+      'MarkdownView.streaming scrolls to all off-screen HTML anchors',
+      (WidgetTester tester) async {
+        // Mutation: dropping resolveHtml or HTML anchor resolution in
+        // MarkdownView.streaming.
+        final StreamingMarkdownController stream = StreamingMarkdownController(
+          options: resolveOpts,
+        );
+        final MarkdownController controller = MarkdownController();
+        final ScrollController scrollController = ScrollController();
+        addTearDown(() {
+          stream.dispose();
+          controller.dispose();
+          scrollController.dispose();
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 600.0,
+                height: 300.0,
+                child: MarkdownView.streaming(
+                  controller: stream,
+                  markdownController: controller,
+                  scrollController: scrollController,
+                  selectable: false,
+                ),
+              ),
+            ),
+          ),
+        );
+
+        final String src = _buildOffscreenHtmlAnchorDoc();
+        const int step = 128;
+        for (int i = 0; i < src.length; i += step) {
+          final int end = i + step > src.length ? src.length : i + step;
+          stream.append(src.substring(i, end));
+          await tester.pump();
+        }
+        stream.finish();
+        await tester.pumpAndSettle();
+
+        await _verifyAllHtmlAnchorsScroll(
+          tester,
+          controller: controller,
+          scrollController: scrollController,
+        );
+      },
+    );
+  });
+
+  group(
+    'Test 2: HTML <details> DetailsBlockNode stability and enclosing path',
+    () {
+      testWidgets('findAnchorBlockPath and blockPathAtLine expose enclosing DetailsBlockNode '
+          'paths with stable blockIds across reconcileBlockIds while leaving closed '
+          '<details> closed in Card 8', (WidgetTester tester) async {
+        // Mutations that must fail this test:
+        // (a) Failing to resolve HTML <details> into DetailsBlockNodes with rebound blockIds.
+        // (b) Failing to descend into HtmlBlockNode.resolvedBlocks in findAnchorBlockPath
+        //     or blockPathAtLine.
+        // (c) Treating summaryInlines matches as body descendants instead of path.last.
+        // (d) Opening closed <details> on scrollToAnchor in Card 8.
+        const String src =
+            '<details>\n'
+            '<summary>Outer MD</summary>\n\n'
+            '<details>\n'
+            '<summary>Inner MD</summary>\n\n'
+            '### Deep MD\n\n'
+            '</details>\n\n'
+            '</details>\n\n'
+            '<div>\n'
+            '  <details>\n'
+            '    <summary>HTML S</summary>\n'
+            '    <details>\n'
+            '      <summary>Inner HTML S</summary>\n'
+            '      <h2>Deep HTML</h2>\n'
+            '      <p><a id="html-deep-anchor"></a>Target</p>\n'
+            '    </details>\n'
+            '  </details>\n'
+            '</div>\n\n'
+            '<details>\n'
+            '<summary><a id="summary-anchor"></a>Sum</summary>\n\n'
+            'Summary body\n\n'
+            '</details>\n';
+
+        final MarkdownDocument doc = const MarkdownEngine().parse(
+          src,
+          options: resolveOpts,
+        );
+        final MarkdownController controller = MarkdownController(
+          initialDocument: doc,
+        );
+        final ScrollController scrollController = ScrollController();
+        addTearDown(() {
+          controller.dispose();
+          scrollController.dispose();
+        });
+
+        // Verify nested Markdown <details> path.
+        final List<MarkdownBlockNode>? mdPath = findAnchorBlockPath(
+          controller,
+          'deep-md',
+        );
+        expect(mdPath, isNotNull);
+        expect(mdPath, hasLength(3));
+        expect(mdPath![0], isA<DetailsBlockNode>());
+        expect(mdPath[1], isA<DetailsBlockNode>());
+        expect(mdPath[2], isA<HeadingNode>());
+        final List<MarkdownBlockNode> mdLinePath = doc.blockPathAtLine(
+          mdPath[2].span.startLine,
+        );
+        expect(
+          mdLinePath.map((MarkdownBlockNode b) => b.blockId).toList(),
+          mdPath.map((MarkdownBlockNode b) => b.blockId).toList(),
+        );
+
+        // Verify nested HTML-block <details> paths (heading and inline anchor).
+        final List<MarkdownBlockNode>? htmlHeadingPath = findAnchorBlockPath(
+          controller,
+          'user-content-deep-html',
+        );
+        expect(htmlHeadingPath, isNotNull);
+        expect(htmlHeadingPath, hasLength(4));
+        expect(htmlHeadingPath![0], isA<HtmlBlockNode>());
+        expect(htmlHeadingPath[1], isA<DetailsBlockNode>());
+        expect(htmlHeadingPath[2], isA<DetailsBlockNode>());
+        expect(htmlHeadingPath[3], isA<HeadingNode>());
+        final List<MarkdownBlockNode> htmlHeadingLinePath = doc.blockPathAtLine(
+          htmlHeadingPath[3].span.startLine,
+        );
+        expect(
+          htmlHeadingLinePath.map((MarkdownBlockNode b) => b.blockId).toList(),
+          htmlHeadingPath.map((MarkdownBlockNode b) => b.blockId).toList(),
+        );
+
+        final List<MarkdownBlockNode>? htmlAnchorPath = findAnchorBlockPath(
+          controller,
+          'html-deep-anchor',
+        );
+        expect(htmlAnchorPath, isNotNull);
+        expect(htmlAnchorPath, hasLength(4));
+        expect(htmlAnchorPath![0], isA<HtmlBlockNode>());
+        expect(htmlAnchorPath[1], isA<DetailsBlockNode>());
+        expect(htmlAnchorPath[2], isA<DetailsBlockNode>());
+        expect(htmlAnchorPath[3], isA<ParagraphNode>());
+        final List<MarkdownBlockNode> htmlAnchorLinePath = doc.blockPathAtLine(
+          htmlAnchorPath[3].span.startLine,
+        );
+        expect(
+          htmlAnchorLinePath.map((MarkdownBlockNode b) => b.blockId).toList(),
+          htmlAnchorPath.map((MarkdownBlockNode b) => b.blockId).toList(),
+        );
+
+        // Verify summary anchor ends at DetailsBlockNode itself (zero strict ancestors).
+        final List<MarkdownBlockNode>? summaryPath = findAnchorBlockPath(
+          controller,
+          'summary-anchor',
+        );
+        expect(summaryPath, isNotNull);
+        expect(summaryPath, hasLength(1));
+        expect(summaryPath!.last, isA<DetailsBlockNode>());
+
+        // Verify stable DetailsBlockNode blockIds across reconcileBlockIds after prepend.
+        final MarkdownDocument prependedRaw = const MarkdownEngine().parse(
+          'Intro\n\n$src',
+          options: resolveOpts,
+        );
+        final MarkdownDocument reconciled = reconcileBlockIds(
+          doc,
+          prependedRaw,
+        );
+        final MarkdownController reconciledController = MarkdownController(
+          initialDocument: reconciled,
+        );
+        addTearDown(reconciledController.dispose);
+        final List<MarkdownBlockNode>? nextMdPath = findAnchorBlockPath(
+          reconciledController,
+          'deep-md',
+        );
+        final List<MarkdownBlockNode>? nextHtmlPath = findAnchorBlockPath(
+          reconciledController,
+          'html-deep-anchor',
+        );
+        expect(nextMdPath![0].blockId, mdPath[0].blockId);
+        expect(nextMdPath[1].blockId, mdPath[1].blockId);
+        expect(nextHtmlPath![0].blockId, htmlAnchorPath[0].blockId);
+        expect(nextHtmlPath[1].blockId, htmlAnchorPath[1].blockId);
+        expect(nextHtmlPath[2].blockId, htmlAnchorPath[2].blockId);
+
+        // Mount view and verify Card 8 scrollToAnchor leaves closed <details> closed.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 600.0,
+                height: 400.0,
+                child: MarkdownView.document(
+                  document: doc,
+                  controller: controller,
+                  scrollController: scrollController,
+                  selectable: false,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Deep HTML'), findsNothing);
+        expect(await _scrollAnchor(tester, controller, 'deep-html'), isFalse);
+        expect(find.text('Deep HTML'), findsNothing);
+      });
+    },
+  );
+
+  group('Test 3: <picture> light/dark switching, metadata forwarding, and '
+      'default-path invariance for <details> and <tt>', () {
+    testWidgets(
+      'forwards <picture> light/dark srcset and metadata under resolveHtml: true '
+      'with zero reparses on theme toggle, while keeping resolveHtml: false identical',
+      (WidgetTester tester) async {
+        // Mutations that must fail this test:
+        // (a) Leaking selectPictureSource, 'Details' header fallback, or case 'tt'
+        //     onto resolveHtml: false.
+        // (b) Omitting title, width, height, widthText, heightText, or align when
+        //     constructing synthetic ImageNode from PictureInlineNode.
+        // (c) Reparsing HtmlBlockNode fragments when toggling light/dark theme.
+        const String src =
+            '<picture>\n'
+            '  <source media="(prefers-color-scheme: dark)" srcset="https://example.org/logo-dark.png 1x, https://example.org/logo-dark-2x.png 2x">\n'
+            '  <source media="(prefers-color-scheme: light)" srcset="https://example.org/logo-light.png 1x, https://example.org/logo-light-2x.png 2x">\n'
+            '  <img alt="Brand Logo" width="240" height="60" align="center" title="Brand" src="https://example.org/fallback.png">\n'
+            '</picture>\n\n'
+            'Inline <picture><source media="(prefers-color-scheme: dark)" srcset="https://example.org/in-dark.png 1x"><source media="(prefers-color-scheme: light)" srcset="https://example.org/in-light.png 1x"><img alt="Inline Logo" width="120" height="30" align="left" title="InlineTitle" src="https://example.org/in-fallback.png"></picture>.\n\n'
+            '<p><img src="https://example.org/banner.png" width="50%" align="right" alt="Half"></p>\n\n'
+            '<details>\n\n'
+            'No summary\n\n'
+            '</details>\n\n'
+            'Code <tt>mono</tt> text.\n';
+
+        final MarkdownDocument resolvedDoc = const MarkdownEngine().parse(
+          src,
+          options: resolveOpts,
+        );
+        final List<ImageNode> captured = <ImageNode>[];
+        bool isDark = false;
+        late StateSetter setHostState;
+
+        debugResetHtmlFragmentParseCount();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: StatefulBuilder(
+                builder: (BuildContext context, StateSetter setState) {
+                  setHostState = setState;
+                  return SingleChildScrollView(
+                    child: MarkdownView.document(
+                      document: resolvedDoc,
+                      theme: isDark
+                          ? const MarkdownThemeData.dark()
+                          : const MarkdownThemeData.light(),
+                      scrollable: false,
+                      selectable: false,
+                      delegates: MarkdownBuilderDelegates(
+                        imagePolicy: MarkdownImagePolicy.load,
+                        imageBuilder: (BuildContext _, ImageNode node) {
+                          captured.add(node);
+                          return SizedBox(
+                            key: ValueKey<String>('img-${node.alt}'),
+                            width: 10.0,
+                            height: 10.0,
+                          );
+                        },
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(debugHtmlFragmentParseCount, 0);
+        final ImageNode lightBlockPic = captured.firstWhere(
+          (ImageNode n) => n.alt == 'Brand Logo',
+        );
+        expect(lightBlockPic.destination, 'https://example.org/logo-light.png');
+        expect(lightBlockPic.width, 240);
+        expect(lightBlockPic.height, 60);
+        expect(lightBlockPic.widthText, '240');
+        expect(lightBlockPic.heightText, '60');
+        expect(lightBlockPic.title, 'Brand');
+        expect(lightBlockPic.align, 'center');
+
+        final ImageNode lightInlinePic = captured.firstWhere(
+          (ImageNode n) => n.alt == 'Inline Logo',
+        );
+        expect(lightInlinePic.destination, 'https://example.org/in-light.png');
+        expect(lightInlinePic.width, 120);
+        expect(lightInlinePic.height, 30);
+        expect(lightInlinePic.title, 'InlineTitle');
+        expect(lightInlinePic.align, 'left');
+
+        final ImageNode percentImg = captured.firstWhere(
+          (ImageNode n) => n.alt == 'Half',
+        );
+        expect(percentImg.width, isNull);
+        expect(percentImg.widthText, '50%');
+        expect(percentImg.align, 'right');
+
+        // Summary-less <details> shows 'Details' fallback under resolveHtml: true.
+        expect(find.text('Details'), findsOneWidget);
+
+        // <tt>mono</tt> uses monospace code font under resolveHtml: true.
+        final MarkdownThemeData lightTheme = const MarkdownThemeData.light();
+        String? ttFontFamilyResolved;
+        final RichText ttRichResolved = tester.widget<RichText>(
+          find.byWidgetPredicate(
+            (Widget w) =>
+                w is RichText && w.text.toPlainText().contains('mono'),
+          ),
+        );
+        ttRichResolved.text.visitChildren((InlineSpan span) {
+          if (span is TextSpan && span.text == 'mono') {
+            ttFontFamilyResolved = span.style?.fontFamily;
+          }
+          return true;
+        });
+        expect(ttFontFamilyResolved, lightTheme.effectiveCodeFontFamily);
+
+        // Toggle to dark theme: zero HTML fragment reparses, dark sources chosen.
+        captured.clear();
+        setHostState(() => isDark = true);
+        await tester.pumpAndSettle();
+        expect(debugHtmlFragmentParseCount, 0);
+
+        final ImageNode darkBlockPic = captured.firstWhere(
+          (ImageNode n) => n.alt == 'Brand Logo',
+        );
+        expect(darkBlockPic.destination, 'https://example.org/logo-dark.png');
+        expect(darkBlockPic.width, 240);
+        expect(darkBlockPic.height, 60);
+        expect(darkBlockPic.widthText, '240');
+        expect(darkBlockPic.heightText, '60');
+        expect(darkBlockPic.title, 'Brand');
+        expect(darkBlockPic.align, 'center');
+
+        final ImageNode darkInlinePic = captured.firstWhere(
+          (ImageNode n) => n.alt == 'Inline Logo',
+        );
+        expect(darkInlinePic.destination, 'https://example.org/in-dark.png');
+
+        // Under resolveHtml: false, <details>, <tt>, and <picture> stay on default behavior.
+        captured.clear();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: MarkdownView(
+                  src,
+                  options: const MarkdownOptions(),
+                  theme: lightTheme,
+                  scrollable: false,
+                  selectable: false,
+                  delegates: MarkdownBuilderDelegates(
+                    imagePolicy: MarkdownImagePolicy.load,
+                    imageBuilder: (BuildContext _, ImageNode node) {
+                      captured.add(node);
+                      return SizedBox(
+                        key: ValueKey<String>('def-img-${node.alt}'),
+                        width: 10.0,
+                        height: 10.0,
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final ImageNode defaultBlockPic = captured.firstWhere(
+          (ImageNode n) => n.alt == 'Brand Logo',
+        );
+        expect(defaultBlockPic.destination, 'https://example.org/fallback.png');
+        expect(defaultBlockPic.title, isNull);
+        expect(defaultBlockPic.width, isNull);
+        expect(defaultBlockPic.widthText, isNull);
+        expect(defaultBlockPic.align, isNull);
+
+        expect(find.text('Details'), findsNothing);
+
+        String? ttFontFamilyDefault;
+        final RichText ttRichDefault = tester.widget<RichText>(
+          find.byWidgetPredicate(
+            (Widget w) =>
+                w is RichText && w.text.toPlainText().contains('mono'),
+          ),
+        );
+        ttRichDefault.text.visitChildren((InlineSpan span) {
+          if (span is TextSpan && span.text == 'mono') {
+            ttFontFamilyDefault = span.style?.fontFamily;
+          }
+          return true;
+        });
+        expect(
+          ttFontFamilyDefault,
+          isNot(equals(lightTheme.effectiveCodeFontFamily)),
+        );
+      },
+    );
+  });
+
+  group('Test 4: inline <a href> interactive tap across MarkdownView and '
+      'MarkdownView.streaming', () {
+    const String tapDoc =
+        'Read <a href="https://example.org/docs" title="Docs">the guide</a> '
+        'and **<a href="https://example.org/bold">bold link</a>**.\n\n'
+        '| Col |\n'
+        '| :--- |\n'
+        '| <a href="https://example.org/cell">cell link</a> |\n';
+
+    testWidgets(
+      'tapping inline <a href> in MarkdownView fires onTapLink under resolveHtml: true '
+      'and does not fire under resolveHtml: false',
+      (WidgetTester tester) async {
+        // Mutation: failing to pair inline <a href> inside emphasis or enabling it
+        // when resolveHtml is false.
+        final List<(String, String?)> tapped = <(String, String?)>[];
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 600.0,
+                height: 400.0,
+                child: MarkdownView(
+                  tapDoc,
+                  options: resolveOpts,
+                  scrollable: false,
+                  selectable: false,
+                  delegates: MarkdownBuilderDelegates(
+                    onTapLink: (String dest, String? title) {
+                      tapped.add((dest, title));
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await _tapSubstringInRichText(tester, 'the guide');
+        await _tapSubstringInRichText(tester, 'bold link');
+        await _tapSubstringInRichText(tester, 'cell link');
+        expect(tapped, <(String, String?)>[
+          ('https://example.org/docs', 'Docs'),
+          ('https://example.org/bold', null),
+          ('https://example.org/cell', null),
+        ]);
+
+        // Under resolveHtml: false, tapping fires neither callback.
+        tapped.clear();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 600.0,
+                height: 400.0,
+                child: MarkdownView(
+                  tapDoc,
+                  options: const MarkdownOptions(),
+                  scrollable: false,
+                  selectable: false,
+                  delegates: MarkdownBuilderDelegates(
+                    onTapLink: (String dest, String? title) {
+                      tapped.add((dest, title));
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await _tapSubstringInRichText(tester, 'the guide');
+        await _tapSubstringInRichText(tester, 'bold link');
+        await _tapSubstringInRichText(tester, 'cell link');
+        expect(tapped, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'tapping inline <a href> in MarkdownView.streaming fires onTapLink under resolveHtml: true',
+      (WidgetTester tester) async {
+        // Mutation: streaming view dropping inline <a href> pairing under resolveHtml: true.
+        final StreamingMarkdownController stream = StreamingMarkdownController(
+          options: resolveOpts,
+        );
+        addTearDown(stream.dispose);
+        final List<(String, String?)> tapped = <(String, String?)>[];
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 600.0,
+                height: 400.0,
+                child: MarkdownView.streaming(
+                  controller: stream,
+                  selectable: false,
+                  delegates: MarkdownBuilderDelegates(
+                    onTapLink: (String dest, String? title) {
+                      tapped.add((dest, title));
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        stream.append(tapDoc);
+        stream.finish();
+        await tester.pumpAndSettle();
+
+        await _tapSubstringInRichText(tester, 'the guide');
+        await _tapSubstringInRichText(tester, 'bold link');
+        await _tapSubstringInRichText(tester, 'cell link');
+        expect(tapped, <(String, String?)>[
+          ('https://example.org/docs', 'Docs'),
+          ('https://example.org/bold', null),
+          ('https://example.org/cell', null),
+        ]);
+      },
+    );
+  });
+}

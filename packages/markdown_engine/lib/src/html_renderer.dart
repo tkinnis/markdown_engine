@@ -1,5 +1,6 @@
 import 'ast.dart';
 import 'budgets.dart';
+import 'html_block_parser.dart';
 import 'options.dart';
 import 'security.dart';
 import 'url_utils.dart';
@@ -60,7 +61,17 @@ final class _HtmlRenderState {
         buffer
           ..write('<')
           ..write(tag);
-        if (options.explicitHeadingIds && block.explicitId != null) {
+        if (options.resolveHtml) {
+          final String? rawId =
+              (options.explicitHeadingIds && block.explicitId != null)
+              ? block.explicitId
+              : (options.headingSlugs ? block.slug : null);
+          if (rawId != null && rawId.isNotEmpty) {
+            buffer.write(' id="');
+            writeEscapedHtml(buffer, ensureUserContentPrefix(rawId));
+            buffer.write('"');
+          }
+        } else if (options.explicitHeadingIds && block.explicitId != null) {
           buffer.write(' id="');
           writeEscapedHtml(buffer, block.explicitId!);
           buffer.write('"');
@@ -165,30 +176,44 @@ final class _HtmlRenderState {
       case ThematicBreakNode():
         buffer.writeln('<hr />');
       case HtmlBlockNode():
-        _writeRawHtml(block.literal, allowLineTermination: true);
+        if (options.resolveHtml) {
+          _writeGithubHtmlBlock(block);
+        } else {
+          _writeRawHtml(block.literal, allowLineTermination: true);
+        }
       case DetailsBlockNode():
         buffer.write('<details');
         if (block.initiallyOpen) {
           buffer.write(' open');
         }
-        buffer
-          ..writeln('>')
-          ..write('<summary>');
-        final List<MarkdownInlineNode> summaryInlines =
-            rawDetailsSummaryInlines(block);
-        if (summaryInlines.isNotEmpty) {
-          renderInlines(summaryInlines);
-        } else {
-          writeEscapedHtml(buffer, block.summary);
+        buffer.writeln('>');
+        if (!options.resolveHtml || rawDetailsHasSummaryElement(block)) {
+          buffer.write('<summary>');
+          final List<MarkdownInlineNode> summaryInlines =
+              rawDetailsSummaryInlines(block);
+          if (summaryInlines.isNotEmpty) {
+            renderInlines(summaryInlines);
+          } else {
+            writeEscapedHtml(buffer, block.summary);
+          }
+          buffer.writeln('</summary>');
         }
-        buffer.writeln('</summary>');
         renderBlocks(rawDetailsChildren(block));
         buffer.writeln('</details>');
       case AlignedBlockNode():
         buffer
           ..write('<div align="')
           ..write(block.alignment.name)
-          ..writeln('">');
+          ..write('"');
+        if (options.resolveHtml) {
+          final String? anchorId = rawAlignedAnchorId(block);
+          if (anchorId != null && anchorId.isNotEmpty) {
+            buffer.write(' id="');
+            writeEscapedHtml(buffer, ensureUserContentPrefix(anchorId));
+            buffer.write('"');
+          }
+        }
+        buffer.writeln('>');
         renderBlocks(rawAlignedChildren(block));
         buffer.writeln('</div>');
       case FigureBlockNode():
@@ -498,6 +523,20 @@ final class _HtmlRenderState {
                 node.destination.isNotEmpty &&
                 !options.urlPolicy.isAllowed(node.destination));
         buffer.write('<a');
+        if (options.resolveHtml) {
+          final String? anchorId = rawLinkAnchorId(node);
+          if (anchorId != null && anchorId.isNotEmpty) {
+            buffer.write(' id="');
+            writeEscapedHtml(buffer, ensureUserContentPrefix(anchorId));
+            buffer.write('"');
+          }
+          final String? anchorName = rawLinkAnchorName(node);
+          if (anchorName != null && anchorName.isNotEmpty) {
+            buffer.write(' name="');
+            writeEscapedHtml(buffer, ensureUserContentPrefix(anchorName));
+            buffer.write('"');
+          }
+        }
         if (!blocked) {
           buffer
             ..write(' href="')
@@ -533,17 +572,37 @@ final class _HtmlRenderState {
           writeEscapedHtml(buffer, node.title!);
           buffer.write('"');
         }
-        if (node.width != null) {
-          buffer
-            ..write(' width="')
-            ..write(node.width)
-            ..write('"');
-        }
-        if (node.height != null) {
-          buffer
-            ..write(' height="')
-            ..write(node.height)
-            ..write('"');
+        if (options.resolveHtml) {
+          final String? widthStr = node.widthText ?? node.width?.toString();
+          if (widthStr != null && widthStr.isNotEmpty) {
+            buffer.write(' width="');
+            writeEscapedHtml(buffer, widthStr);
+            buffer.write('"');
+          }
+          final String? heightStr = node.heightText ?? node.height?.toString();
+          if (heightStr != null && heightStr.isNotEmpty) {
+            buffer.write(' height="');
+            writeEscapedHtml(buffer, heightStr);
+            buffer.write('"');
+          }
+          if (node.align != null && node.align!.isNotEmpty) {
+            buffer.write(' align="');
+            writeEscapedHtml(buffer, node.align!);
+            buffer.write('"');
+          }
+        } else {
+          if (node.width != null) {
+            buffer
+              ..write(' width="')
+              ..write(node.width)
+              ..write('"');
+          }
+          if (node.height != null) {
+            buffer
+              ..write(' height="')
+              ..write(node.height)
+              ..write('"');
+          }
         }
         buffer.write(' />');
       case MathInlineNode():
@@ -575,9 +634,26 @@ final class _HtmlRenderState {
         renderInlines(node.children);
         buffer.write('</abbr>');
       case AnchorInlineNode():
-        buffer.write('<a id="');
-        writeEscapedHtml(buffer, node.id);
-        buffer.write('"></a>');
+        if (options.resolveHtml) {
+          buffer.write('<a');
+          if (rawAnchorHasExplicitId(node) && node.id.isNotEmpty) {
+            buffer.write(' id="');
+            writeEscapedHtml(buffer, ensureUserContentPrefix(node.id));
+            buffer.write('"');
+          }
+          if (node.name != null && node.name!.isNotEmpty) {
+            buffer.write(' name="');
+            writeEscapedHtml(buffer, ensureUserContentPrefix(node.name!));
+            buffer.write('"');
+          }
+          buffer.write('>');
+          renderInlines(rawAnchorChildren(node));
+          buffer.write('</a>');
+        } else {
+          buffer.write('<a id="');
+          writeEscapedHtml(buffer, node.id);
+          buffer.write('"></a>');
+        }
       case PictureInlineNode():
         final String light = options.sanitizeUrls
             ? options.effectiveImageUrlPolicy.sanitize(node.lightSource)
@@ -604,6 +680,34 @@ final class _HtmlRenderState {
           }
           buffer.write('">');
         }
+        if (options.resolveHtml && node.lightSourceSet.isNotEmpty) {
+          final String lightSet = options.sanitizeUrls
+              ? sanitizeSrcset(
+                  node.lightSourceSet,
+                  options.effectiveImageUrlPolicy,
+                )
+              : node.lightSourceSet;
+          final List<SrcsetCandidate> lightCandidates = lightSet.isEmpty
+              ? const <SrcsetCandidate>[]
+              : parseSrcsetCandidates(lightSet);
+          if (lightCandidates.isNotEmpty) {
+            buffer.write(
+              '<source media="(prefers-color-scheme: light)" srcset="',
+            );
+            for (int i = 0; i < lightCandidates.length; i++) {
+              if (i > 0) {
+                buffer.write(', ');
+              }
+              final SrcsetCandidate candidate = lightCandidates[i];
+              buffer.write(percentEncodeUrl(candidate.url));
+              if (candidate.descriptor.isNotEmpty) {
+                buffer.write(' ');
+                writeEscapedHtml(buffer, candidate.descriptor);
+              }
+            }
+            buffer.write('">');
+          }
+        }
         buffer.write('<img');
         if (light.isNotEmpty) {
           buffer
@@ -613,10 +717,61 @@ final class _HtmlRenderState {
         }
         buffer.write(' alt="');
         writeEscapedHtml(buffer, node.alt);
-        buffer.write('">');
+        buffer.write('"');
+        if (options.resolveHtml) {
+          if (node.title != null) {
+            buffer.write(' title="');
+            writeEscapedHtml(buffer, node.title!);
+            buffer.write('"');
+          }
+          final String? widthStr = node.widthText ?? node.width?.toString();
+          if (widthStr != null && widthStr.isNotEmpty) {
+            buffer.write(' width="');
+            writeEscapedHtml(buffer, widthStr);
+            buffer.write('"');
+          }
+          final String? heightStr = node.heightText ?? node.height?.toString();
+          if (heightStr != null && heightStr.isNotEmpty) {
+            buffer.write(' height="');
+            writeEscapedHtml(buffer, heightStr);
+            buffer.write('"');
+          }
+          if (node.align != null && node.align!.isNotEmpty) {
+            buffer.write(' align="');
+            writeEscapedHtml(buffer, node.align!);
+            buffer.write('"');
+          }
+        }
+        buffer.write('>');
         buffer.write('</picture>');
       case RawHtmlInlineNode():
         _writeRawHtml(node.html, allowLineTermination: false);
+    }
+  }
+
+  void _writeGithubHtmlBlock(HtmlBlockNode block) {
+    final String raw = block.literal;
+    if (_rawHtmlBytesEmitted + raw.length > budgets.maxHtmlBytes) {
+      writeEscapedHtml(buffer, raw);
+      if (!raw.endsWith('\n')) {
+        buffer.writeln();
+      }
+      return;
+    }
+    final String output = sanitizeGithubHtmlFragment(
+      raw,
+      options: options,
+      headingSlugs: collectResolvedHtmlHeadingSlugs(
+        rawPreResolvedHtmlFragment(block),
+      ),
+    );
+    if (output.isEmpty) {
+      return;
+    }
+    _rawHtmlBytesEmitted += output.length;
+    buffer.write(output);
+    if (!output.endsWith('\n')) {
+      buffer.writeln();
     }
   }
 

@@ -10,7 +10,13 @@ import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart';
 // ignore: implementation_imports
+import 'package:markdown_engine/src/ast.dart'
+    show rawAnchorHasExplicitId, rawLinkAnchorId, rawLinkAnchorName;
+// ignore: implementation_imports
 import 'package:markdown_engine/src/entities.dart' show decodeHtmlEntities;
+// ignore: implementation_imports
+import 'package:markdown_engine/src/security.dart'
+    show SrcsetCandidate, parseSrcsetCandidates;
 
 import 'built_in_math.dart';
 import 'controller.dart';
@@ -491,9 +497,40 @@ List<InlineSpan> _buildSimpleInlineChildren(
   return result;
 }
 
-/// Builds a lean [FastMarkdownText] leaf widget when [nodes] contains only
-/// simple text/style inlines and [trailingSpans] is empty, or falls back to
-/// [MarkdownInlineText].
+/// Selects the first candidate URL from [node] for [brightness] when
+/// `resolveHtml` is enabled.
+String selectPictureSource(PictureInlineNode node, Brightness brightness) {
+  String firstUrlOf(String srcset) {
+    if (srcset.isEmpty) {
+      return '';
+    }
+    final List<SrcsetCandidate> candidates = parseSrcsetCandidates(srcset);
+    return candidates.isNotEmpty ? candidates.first.url : '';
+  }
+
+  if (brightness == Brightness.dark) {
+    final String darkUrl = firstUrlOf(node.darkSource);
+    if (darkUrl.isNotEmpty) {
+      return darkUrl;
+    }
+    if (node.lightSource.isNotEmpty) {
+      return node.lightSource;
+    }
+    return firstUrlOf(node.lightSourceSet);
+  }
+  final String lightSetUrl = firstUrlOf(node.lightSourceSet);
+  if (lightSetUrl.isNotEmpty) {
+    return lightSetUrl;
+  }
+  if (node.lightSource.isNotEmpty) {
+    return node.lightSource;
+  }
+  return firstUrlOf(node.darkSource);
+}
+
+/// Renders a list of [MarkdownInlineNode]s using [FastMarkdownText] when
+/// [nodes] contains only simple text/style inlines and [trailingSpans] is empty,
+/// or falls back to [MarkdownInlineText].
 Widget buildFastOrRichInlineText(
   BuildContext context, {
   required List<MarkdownInlineNode> nodes,
@@ -512,6 +549,7 @@ Widget buildFastOrRichInlineText(
   double? maxWidth,
   List<InlineSpan>? trailingSpans,
   SourceSpan? positionSpan,
+  bool resolveHtml = false,
 }) {
   if ((trailingSpans == null || trailingSpans.isEmpty) &&
       canBuildFastSimpleInlines(nodes)) {
@@ -551,6 +589,7 @@ Widget buildFastOrRichInlineText(
     environment: environment,
     trailingSpans: trailingSpans,
     positionSpan: positionSpan,
+    resolveHtml: resolveHtml,
   );
   if (contentPadding == null && minWidth == null && maxWidth == null) {
     return rich;
@@ -589,6 +628,7 @@ final class MarkdownInlineText extends StatefulWidget {
     this.environment,
     this.trailingSpans,
     this.positionSpan,
+    this.resolveHtml = false,
   });
 
   /// Inline AST nodes to render.
@@ -628,6 +668,9 @@ final class MarkdownInlineText extends StatefulWidget {
   /// across position shifts when [nodes] is reused across shifts under
   /// `buildersReadPositionsLate: false`.
   final SourceSpan? positionSpan;
+
+  /// Whether the active document was parsed with `MarkdownOptions.resolveHtml`.
+  final bool resolveHtml;
 
   @override
   State<MarkdownInlineText> createState() => _MarkdownInlineTextState();
@@ -684,6 +727,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
   VoidCallback? _cachedOnRequestLoadRemoteImages;
   MarkdownRenderEnvironment? _cachedEnvironment;
   SourceSpan? _cachedPositionSpan;
+  bool? _cachedResolveHtml;
 
   @override
   void didChangeDependencies() {
@@ -745,7 +789,8 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         widget.remoteImagesApproved == _cachedRemoteImagesApproved &&
         widget.onRequestLoadRemoteImages == _cachedOnRequestLoadRemoteImages &&
         env == _cachedEnvironment &&
-        widget.positionSpan == _cachedPositionSpan) {
+        widget.positionSpan == _cachedPositionSpan &&
+        widget.resolveHtml == _cachedResolveHtml) {
       return cached;
     }
 
@@ -836,6 +881,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     _cachedOnRequestLoadRemoteImages = widget.onRequestLoadRemoteImages;
     _cachedEnvironment = env;
     _cachedPositionSpan = widget.positionSpan;
+    _cachedResolveHtml = widget.resolveHtml;
     return built;
   }
 
@@ -938,7 +984,10 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           ? style
           : _applyHtmlTagStackStyle(style, tagStack, isLink: isLink);
       if (node is RawHtmlInlineNode) {
-        final _RawHtmlDirective directive = _parseRawHtmlDirective(node.html);
+        final _RawHtmlDirective directive = _parseRawHtmlDirective(
+          node.html,
+          resolveHtml: widget.resolveHtml,
+        );
         switch (directive.kind) {
           case _RawHtmlDirectiveKind.openUnderline:
             tagStack.add(_InlineHtmlStyleTag.underline);
@@ -1381,16 +1430,34 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         );
       case PictureInlineNode():
         acc.hasWidgetSpan = true;
-        final String chosen = theme.brightness == Brightness.dark
-            ? (node.darkSource.isNotEmpty ? node.darkSource : node.lightSource)
-            : (node.lightSource.isNotEmpty
-                  ? node.lightSource
-                  : node.darkSource);
-        final ImageNode syntheticImage = ImageNode(
-          destination: chosen,
-          alt: node.alt,
-          span: node.span,
-        );
+        final ImageNode syntheticImage;
+        if (widget.resolveHtml) {
+          final String chosen = selectPictureSource(node, theme.brightness);
+          syntheticImage = ImageNode(
+            destination: chosen,
+            alt: node.alt,
+            title: node.title,
+            width: node.width,
+            height: node.height,
+            widthText: node.widthText,
+            heightText: node.heightText,
+            align: node.align,
+            span: node.span,
+          );
+        } else {
+          final String chosen = theme.brightness == Brightness.dark
+              ? (node.darkSource.isNotEmpty
+                    ? node.darkSource
+                    : node.lightSource)
+              : (node.lightSource.isNotEmpty
+                    ? node.lightSource
+                    : node.darkSource);
+          syntheticImage = ImageNode(
+            destination: chosen,
+            alt: node.alt,
+            span: node.span,
+          );
+        }
         return WidgetSpan(
           alignment: PlaceholderAlignment.middle,
           style: const TextStyle(decoration: TextDecoration.none),
@@ -1585,15 +1652,46 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         );
       case AnchorInlineNode():
         acc.hasWidgetSpan = true;
-        return WidgetSpan(
+        final bool hasExplicitId = rawAnchorHasExplicitId(node);
+        final List<String> slugs = <String>[
+          if (hasExplicitId && node.id.isNotEmpty) node.id,
+          if (node.name != null &&
+              node.name!.isNotEmpty &&
+              (!hasExplicitId || node.name != node.id))
+            node.name!,
+        ];
+        final WidgetSpan anchorSpan = WidgetSpan(
           alignment: PlaceholderAlignment.middle,
           child: ExcludeSemantics(
             child: MarkdownAnchorTarget(
-              slugs: <String>[node.id],
+              slugs: slugs,
               controller: widget.controller,
               child: const SizedBox.shrink(),
             ),
           ),
+        );
+        if (node.children.isEmpty) {
+          return anchorSpan;
+        }
+        return TextSpan(
+          style: style,
+          children: <InlineSpan>[
+            anchorSpan,
+            ..._buildInlines(
+              context,
+              node.children,
+              style,
+              inlineHtmlDepth: inlineHtmlDepth,
+              linkRecognizer: linkRecognizer,
+              onLinkTap: onLinkTap,
+              isLink: isLink,
+              linkUrl: linkUrl,
+              underlineLinkText: underlineLinkText,
+              recognizerPool: recognizerPool,
+              nextRecognizers: nextRecognizers,
+              acc: acc,
+            ),
+          ],
         );
       case RawHtmlInlineNode():
         return const TextSpan();
@@ -1792,22 +1890,52 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     final bool isAllowed =
         destination.isNotEmpty && policy.isAllowed(destination);
 
+    InlineSpan? anchorSpan;
+    if (widget.resolveHtml && widget.controller != null) {
+      final String? anchorId = rawLinkAnchorId(node);
+      final String? anchorName = rawLinkAnchorName(node);
+      if ((anchorId != null && anchorId.isNotEmpty) ||
+          (anchorName != null && anchorName.isNotEmpty)) {
+        final List<String> anchorSlugs = <String>[
+          if (anchorId != null && anchorId.isNotEmpty) anchorId,
+          if (anchorName != null &&
+              anchorName.isNotEmpty &&
+              anchorName != anchorId)
+            anchorName,
+        ];
+        acc.hasWidgetSpan = true;
+        anchorSpan = WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: ExcludeSemantics(
+            child: MarkdownAnchorTarget(
+              slugs: anchorSlugs,
+              controller: widget.controller,
+              child: const SizedBox.shrink(),
+            ),
+          ),
+        );
+      }
+    }
+
     if (!isAllowed) {
+      final List<InlineSpan> blockedChildren = _buildInlines(
+        context,
+        node.children,
+        style,
+        inlineHtmlDepth: inlineHtmlDepth,
+        linkRecognizer: null,
+        onLinkTap: null,
+        isLink: false,
+        linkUrl: null,
+        recognizerPool: recognizerPool,
+        nextRecognizers: nextRecognizers,
+        acc: acc,
+      );
       return TextSpan(
         style: style,
-        children: _buildInlines(
-          context,
-          node.children,
-          style,
-          inlineHtmlDepth: inlineHtmlDepth,
-          linkRecognizer: null,
-          onLinkTap: null,
-          isLink: false,
-          linkUrl: null,
-          recognizerPool: recognizerPool,
-          nextRecognizers: nextRecognizers,
-          acc: acc,
-        ),
+        children: anchorSpan == null
+            ? blockedChildren
+            : <InlineSpan>[anchorSpan, ...blockedChildren],
       );
     }
 
@@ -1861,22 +1989,25 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         ? style.copyWith(color: linkColor)
         : _applyLinkUnderline(style.copyWith(color: linkColor), true);
 
+    final List<InlineSpan> linkChildren = _buildInlines(
+      context,
+      node.children,
+      linkStyle,
+      inlineHtmlDepth: inlineHtmlDepth,
+      linkRecognizer: recognizer,
+      onLinkTap: onTap,
+      isLink: true,
+      linkUrl: parsedUri,
+      underlineLinkText: hasVisualMedia,
+      recognizerPool: recognizerPool,
+      nextRecognizers: nextRecognizers,
+      acc: acc,
+    );
     return TextSpan(
       style: linkStyle,
-      children: _buildInlines(
-        context,
-        node.children,
-        linkStyle,
-        inlineHtmlDepth: inlineHtmlDepth,
-        linkRecognizer: recognizer,
-        onLinkTap: onTap,
-        isLink: true,
-        linkUrl: parsedUri,
-        underlineLinkText: hasVisualMedia,
-        recognizerPool: recognizerPool,
-        nextRecognizers: nextRecognizers,
-        acc: acc,
-      ),
+      children: anchorSpan == null
+          ? linkChildren
+          : <InlineSpan>[anchorSpan, ...linkChildren],
     );
   }
 
@@ -2458,7 +2589,10 @@ _RawHtmlDirective _parseAbbrOpenDirective(String rawHtml, int start, int end) {
   return _RawHtmlDirective(_RawHtmlDirectiveKind.openAbbr, title);
 }
 
-_RawHtmlDirective _parseRawHtmlDirective(String rawHtml) {
+_RawHtmlDirective _parseRawHtmlDirective(
+  String rawHtml, {
+  bool resolveHtml = false,
+}) {
   final int len = rawHtml.length;
   if (len < 3 ||
       rawHtml.codeUnitAt(0) != 0x3C ||
@@ -2549,6 +2683,16 @@ _RawHtmlDirective _parseRawHtmlDirective(String rawHtml) {
           ? _RawHtmlDirective.none
           : const _RawHtmlDirective(_RawHtmlDirectiveKind.openQuote);
     case 'code':
+      if (isClosing) {
+        return const _RawHtmlDirective(_RawHtmlDirectiveKind.closeCode);
+      }
+      return isSelfClosing
+          ? _RawHtmlDirective.none
+          : const _RawHtmlDirective(_RawHtmlDirectiveKind.openCode);
+    case 'tt':
+      if (!resolveHtml) {
+        return _RawHtmlDirective.none;
+      }
       if (isClosing) {
         return const _RawHtmlDirective(_RawHtmlDirectiveKind.closeCode);
       }

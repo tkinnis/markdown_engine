@@ -3163,7 +3163,7 @@ final class StreamingMarkdownController {
         assert(
           debugDisableStreamSettleDeferral ||
               !opts.definitionLists ||
-              !_holdsDefinitionList(block),
+              !_holdsDefinitionList(block, opts),
           'a block holding a definition list settled',
         );
 
@@ -3286,42 +3286,83 @@ final class StreamingMarkdownController {
     if (candidate is HtmlBlockNode) {
       return opts.detailsBlocks || opts.figureBlocks || opts.alignedBlocks;
     }
-    return opts.definitionLists && _holdsDefinitionList(candidate);
+    return opts.definitionLists && _holdsDefinitionList(candidate, opts);
   }
 
-  /// Whether [block] is a definition list, or an HTML container
-  /// (`<details>`, `<figure>` or an aligned block) that holds one.
+  /// Whether [block] is a definition list, or a container that holds one.
   ///
   /// The definition-list post-pass builds every definition list at the top
-  /// level after the last line. The HTML container post-pass then takes the
-  /// top-level blocks between a container's tags as its children and does
-  /// not run over them again, so a container never holds another container
-  /// (inner container tags stay HTML blocks), and a definition list is
-  /// either a top-level block or a container's direct child. The post-pass
-  /// charges the blocks a definition opens to the block budget after every
-  /// line of the parse, so a full parse charges them after every later
-  /// block, while a settled block's totals are fixed when it settles. A
-  /// block that holds a definition list therefore never settles.
-  static bool _holdsDefinitionList(MarkdownBlockNode block) {
-    final List<MarkdownBlockNode> children;
+  /// level after the last line, charging the blocks a definition opens to the
+  /// block budget after every line of the parse while a settled block's totals
+  /// are fixed when it settles. A block that holds a definition list therefore
+  /// never settles.
+  static bool _holdsDefinitionList(
+    MarkdownBlockNode block,
+    MarkdownOptions opts,
+  ) {
     switch (block) {
       case DefinitionListNode():
         return true;
       case DetailsBlockNode():
-        children = rawDetailsChildren(block);
+        final List<MarkdownBlockNode> children = rawDetailsChildren(block);
+        for (int i = 0; i < children.length; i++) {
+          if (_holdsDefinitionList(children[i], opts)) {
+            return true;
+          }
+        }
+        return false;
       case FigureBlockNode():
-        children = rawFigureChildren(block);
+        final List<MarkdownBlockNode> children = rawFigureChildren(block);
+        for (int i = 0; i < children.length; i++) {
+          if (_holdsDefinitionList(children[i], opts)) {
+            return true;
+          }
+        }
+        return false;
       case AlignedBlockNode():
-        children = rawAlignedChildren(block);
+        final List<MarkdownBlockNode> children = rawAlignedChildren(block);
+        for (int i = 0; i < children.length; i++) {
+          if (_holdsDefinitionList(children[i], opts)) {
+            return true;
+          }
+        }
+        return false;
+      case BlockQuoteNode():
+        if (!opts.resolveHtml) {
+          return false;
+        }
+        final List<MarkdownBlockNode> children = rawBlockQuoteChildren(block);
+        for (int i = 0; i < children.length; i++) {
+          if (_holdsDefinitionList(children[i], opts)) {
+            return true;
+          }
+        }
+        return false;
+      case ListNode():
+        if (!opts.resolveHtml) {
+          return false;
+        }
+        final List<ListItemNode> items = rawListItems(block);
+        for (int i = 0; i < items.length; i++) {
+          if (_holdsDefinitionList(items[i], opts)) {
+            return true;
+          }
+        }
+        return false;
+      case ListItemNode():
+        if (!opts.resolveHtml) {
+          return false;
+        }
+        final List<MarkdownBlockNode> children = rawListItemChildren(block);
+        for (int i = 0; i < children.length; i++) {
+          if (_holdsDefinitionList(children[i], opts)) {
+            return true;
+          }
+        }
+        return false;
       default:
         return false;
     }
-    for (int i = 0; i < children.length; i++) {
-      if (children[i] is DefinitionListNode) {
-        return true;
-      }
-    }
-    return false;
   }
 
   @pragma('vm:never-inline')

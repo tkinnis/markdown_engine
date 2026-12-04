@@ -2171,6 +2171,9 @@ final class _CachedHtmlFragment {
 final Expando<_CachedHtmlFragment> _resolvedHtmlBlocksExpando =
     Expando<_CachedHtmlFragment>('HtmlBlockNode.resolvedBlocks');
 
+final Expando<ResolvedHtmlFragment> _shiftedHtmlFragmentExpando =
+    Expando<ResolvedHtmlFragment>('HtmlBlockNode._shiftedFragment');
+
 _CachedHtmlFragment? _readResolvedHtmlExpando(Object key) {
   try {
     return _resolvedHtmlBlocksExpando[key];
@@ -2188,13 +2191,37 @@ void _writeResolvedHtmlExpando(Object key, _CachedHtmlFragment value) {
   }
 }
 
+ResolvedHtmlFragment? _readShiftedHtmlExpando(Object key) {
+  try {
+    return _shiftedHtmlFragmentExpando[key];
+  } on ArgumentError {
+    return null;
+  }
+}
+
+void _writeShiftedHtmlExpando(Object key, ResolvedHtmlFragment value) {
+  try {
+    _shiftedHtmlFragmentExpando[key] = value;
+  } on ArgumentError {
+    // Compile-time const HtmlBlockNode instances cannot host Expando values on
+    // all Dart runtimes; skip caching gracefully.
+  }
+}
+
 bool _sameHtmlResolutionConfig(MarkdownOptions a, MarkdownOptions b) {
   if (identical(a, b)) {
     return true;
   }
-  return a.effectiveBudgets == b.effectiveBudgets &&
+  return a.resolveHtml == b.resolveHtml &&
+      a.effectiveBudgets == b.effectiveBudgets &&
       a.sanitizeUrls == b.sanitizeUrls &&
-      a.urlPolicy == b.urlPolicy;
+      a.urlPolicy == b.urlPolicy &&
+      a.effectiveImageUrlPolicy == b.effectiveImageUrlPolicy &&
+      a.headingSlugs == b.headingSlugs &&
+      a.headingSlugStyle == b.headingSlugStyle &&
+      a.explicitHeadingIds == b.explicitHeadingIds &&
+      a.gfmAutolinks == b.gfmAutolinks &&
+      a.gfmTagFilter == b.gfmTagFilter;
 }
 
 /// Package-internal check returning whether [prev] and [options] share
@@ -2209,6 +2236,9 @@ bool sameHtmlResolutionOptions(HtmlBlockNode prev, MarkdownOptions options) =>
 /// without triggering lazy HTML parsing or `Expando` lookups.
 ResolvedHtmlFragment? rawPreResolvedHtmlFragment(HtmlBlockNode node) =>
     node._preResolved;
+
+/// Package-internal accessor returning the parse options stored on [node].
+MarkdownOptions? rawHtmlBlockOptions(HtmlBlockNode node) => node._options;
 
 /// Package-internal resolver returning [node]'s memoized
 /// [ResolvedHtmlFragment] (sharing the single cache slot with
@@ -2225,7 +2255,9 @@ final class HtmlBlockNode extends MarkdownBlockNode {
     this.blockType = 6,
     super.span,
   }) : _options = null,
-       _preResolved = null;
+       _preResolved = null,
+       _childOffsetDelta = 0,
+       _childLineDelta = 0;
 
   const HtmlBlockNode._frozen({
     required super.blockId,
@@ -2236,10 +2268,29 @@ final class HtmlBlockNode extends MarkdownBlockNode {
     MarkdownOptions? options,
     ResolvedHtmlFragment? preResolved,
   }) : _options = options,
-       _preResolved = preResolved;
+       _preResolved = preResolved,
+       _childOffsetDelta = 0,
+       _childLineDelta = 0;
+
+  const HtmlBlockNode._shifted({
+    required super.blockId,
+    required this.literal,
+    this.blockType = 6,
+    required super.span,
+    required int childOffsetDelta,
+    required int childLineDelta,
+    super.contentIdentity,
+    MarkdownOptions? options,
+    ResolvedHtmlFragment? preResolved,
+  }) : _options = options,
+       _preResolved = preResolved,
+       _childOffsetDelta = childOffsetDelta,
+       _childLineDelta = childLineDelta;
 
   final MarkdownOptions? _options;
   final ResolvedHtmlFragment? _preResolved;
+  final int _childOffsetDelta;
+  final int _childLineDelta;
 
   /// Raw HTML block lines preserving line breaks.
   final String literal;
@@ -2253,13 +2304,29 @@ final class HtmlBlockNode extends MarkdownBlockNode {
   /// Structured AST blocks parsed from [literal] under the active HTML budgets
   /// and URL policy.
   ///
-  /// Computed at most once per node and returned as an unmodifiable list.
+  /// Computed once at parse time (including inside background isolates) with
+  /// 1-based document [SourceSpan]s when `MarkdownOptions.resolveHtml` is
+  /// `true`, and lazily on first read otherwise. Returned as an unmodifiable
+  /// list.
   List<MarkdownBlockNode> get resolvedBlocks => _resolveFragment().blocks;
 
   ResolvedHtmlFragment _resolveFragment() {
     final ResolvedHtmlFragment? pre = _preResolved;
     if (pre != null) {
-      return pre;
+      if (_childOffsetDelta == 0 && _childLineDelta == 0) {
+        return pre;
+      }
+      final ResolvedHtmlFragment? cached = _readShiftedHtmlExpando(this);
+      if (cached != null) {
+        return cached;
+      }
+      final ResolvedHtmlFragment shifted = shiftResolvedHtmlFragment(
+        pre,
+        _childOffsetDelta,
+        _childLineDelta,
+      );
+      _writeShiftedHtmlExpando(this, shifted);
+      return shifted;
     }
     final MarkdownOptions effectiveOptions =
         _options ?? const MarkdownOptions();
@@ -2290,6 +2357,10 @@ final class HtmlBlockNode extends MarkdownBlockNode {
   int _computeContentHash() {
     int h = _hashCombine(11, blockType);
     h = _hashCombine(h, literal.hashCode);
+    final ResolvedHtmlFragment? pre = _preResolved;
+    if (pre != null && pre.hasHeadings) {
+      h = _hashCombine(h, hashResolvedHtmlHeadingSlugs(pre));
+    }
     return _hashFinish(h);
   }
 
@@ -2302,7 +2373,7 @@ final class HtmlBlockNode extends MarkdownBlockNode {
       return this;
     }
     final Object id = contentIdentity;
-    return HtmlBlockNode._frozen(
+    return createShiftedHtmlBlockNode(
       blockId: blockId,
       literal: literal,
       blockType: blockType,
@@ -2310,6 +2381,8 @@ final class HtmlBlockNode extends MarkdownBlockNode {
       contentIdentity: id,
       options: _options,
       preResolved: _preResolved,
+      childOffsetDelta: _childOffsetDelta + offsetDelta,
+      childLineDelta: _childLineDelta + lineDelta,
     );
   }
 
@@ -2339,6 +2412,7 @@ final class DetailsBlockNode extends MarkdownBlockNode {
     // ignore: prefer_initializing_formals
   }) : _summaryInlines = summaryInlines,
        _children = children,
+       _hasSummaryElement = true,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
        _frozen = false;
@@ -2349,10 +2423,12 @@ final class DetailsBlockNode extends MarkdownBlockNode {
     required List<MarkdownInlineNode> summaryInlines,
     required this.initiallyOpen,
     required List<MarkdownBlockNode> children,
+    required bool hasSummaryElement,
     required super.span,
     super.contentIdentity,
   }) : _summaryInlines = summaryInlines,
        _children = children,
+       _hasSummaryElement = hasSummaryElement,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
        _frozen = true;
@@ -2363,12 +2439,14 @@ final class DetailsBlockNode extends MarkdownBlockNode {
     required List<MarkdownInlineNode> summaryInlines,
     required this.initiallyOpen,
     required List<MarkdownBlockNode> children,
+    required bool hasSummaryElement,
     required super.span,
     required int childOffsetDelta,
     required int childLineDelta,
     super.contentIdentity,
   }) : _summaryInlines = summaryInlines,
        _children = children,
+       _hasSummaryElement = hasSummaryElement,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
        _frozen = false;
@@ -2394,6 +2472,7 @@ final class DetailsBlockNode extends MarkdownBlockNode {
   final bool initiallyOpen;
 
   final List<MarkdownBlockNode> _children;
+  final bool _hasSummaryElement;
   final int _childOffsetDelta;
   final int _childLineDelta;
   final bool _frozen;
@@ -2412,6 +2491,7 @@ final class DetailsBlockNode extends MarkdownBlockNode {
   int _computeContentHash() {
     int h = _hashCombine(12, summary.hashCode);
     h = _hashCombine(h, initiallyOpen ? 1 : 0);
+    h = _hashCombine(h, _hasSummaryElement ? 1 : 0);
     h = _hashCombine(h, _inlinesContentHash(_summaryInlines));
     h = _hashCombine(h, _blocksContentHash(_children));
     return _hashFinish(h);
@@ -2435,6 +2515,7 @@ final class DetailsBlockNode extends MarkdownBlockNode {
       summaryInlines: _summaryInlines,
       initiallyOpen: initiallyOpen,
       children: _children,
+      hasSummaryElement: _hasSummaryElement,
       span: span._shiftNonZero(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
@@ -2451,7 +2532,8 @@ final class DetailsBlockNode extends MarkdownBlockNode {
         blockId != other.blockId ||
         span != other.span ||
         summary != other.summary ||
-        initiallyOpen != other.initiallyOpen) {
+        initiallyOpen != other.initiallyOpen ||
+        _hasSummaryElement != other._hasSummaryElement) {
       return false;
     }
     if (_childOffsetDelta == other._childOffsetDelta &&
@@ -2471,6 +2553,7 @@ final class DetailsBlockNode extends MarkdownBlockNode {
       span,
       summary,
       initiallyOpen,
+      _hasSummaryElement,
       Object.hashAll(unshifted ? _summaryInlines : summaryInlines),
       Object.hashAll(unshifted ? _children : children),
     );
@@ -2487,6 +2570,7 @@ final class AlignedBlockNode extends MarkdownBlockNode {
     super.span,
     // ignore: prefer_initializing_formals
   }) : _children = children,
+       _anchorId = null,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
        _frozen = false;
@@ -2495,9 +2579,11 @@ final class AlignedBlockNode extends MarkdownBlockNode {
     required super.blockId,
     required this.alignment,
     required List<MarkdownBlockNode> children,
+    required String? anchorId,
     required super.span,
     super.contentIdentity,
   }) : _children = children,
+       _anchorId = anchorId,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
        _frozen = true;
@@ -2506,11 +2592,13 @@ final class AlignedBlockNode extends MarkdownBlockNode {
     required super.blockId,
     required this.alignment,
     required List<MarkdownBlockNode> children,
+    required String? anchorId,
     required super.span,
     required int childOffsetDelta,
     required int childLineDelta,
     super.contentIdentity,
   }) : _children = children,
+       _anchorId = anchorId,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
        _frozen = false;
@@ -2519,6 +2607,7 @@ final class AlignedBlockNode extends MarkdownBlockNode {
   final TableAlignment alignment;
 
   final List<MarkdownBlockNode> _children;
+  final String? _anchorId;
   final int _childOffsetDelta;
   final int _childLineDelta;
   final bool _frozen;
@@ -2536,6 +2625,7 @@ final class AlignedBlockNode extends MarkdownBlockNode {
   @override
   int _computeContentHash() {
     int h = _hashCombine(13, alignment.index);
+    h = _hashCombine(h, _nullableStringHash(_anchorId));
     h = _hashCombine(h, _blocksContentHash(_children));
     return _hashFinish(h);
   }
@@ -2553,6 +2643,7 @@ final class AlignedBlockNode extends MarkdownBlockNode {
       blockId: blockId,
       alignment: alignment,
       children: _children,
+      anchorId: _anchorId,
       span: span._shiftNonZero(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
@@ -2568,7 +2659,8 @@ final class AlignedBlockNode extends MarkdownBlockNode {
     if (other is! AlignedBlockNode ||
         blockId != other.blockId ||
         span != other.span ||
-        alignment != other.alignment) {
+        alignment != other.alignment ||
+        _anchorId != other._anchorId) {
       return false;
     }
     if (_childOffsetDelta == other._childOffsetDelta &&
@@ -2582,7 +2674,13 @@ final class AlignedBlockNode extends MarkdownBlockNode {
   int get hashCode {
     final List<MarkdownBlockNode> resolved =
         (_childOffsetDelta == 0 && _childLineDelta == 0) ? _children : children;
-    return Object.hash(blockId, span, alignment, Object.hashAll(resolved));
+    return Object.hash(
+      blockId,
+      span,
+      alignment,
+      _anchorId,
+      Object.hashAll(resolved),
+    );
   }
 }
 
@@ -3605,6 +3703,8 @@ final class LinkNode extends MarkdownInlineNode {
   }) : _hasTitle = title != null,
        _title = title ?? '',
        _children = children,
+       _anchorId = null,
+       _anchorName = null,
        _blockedDestination = false,
        _frozen = false;
 
@@ -3613,10 +3713,14 @@ final class LinkNode extends MarkdownInlineNode {
     required String? title,
     required List<MarkdownInlineNode> children,
     required this.isAutolink,
+    required String? anchorId,
+    required String? anchorName,
     required super.span,
   }) : _hasTitle = title != null,
        _title = title ?? '',
        _children = children,
+       _anchorId = anchorId,
+       _anchorName = anchorName,
        _blockedDestination = false,
        _frozen = true;
 
@@ -3624,12 +3728,16 @@ final class LinkNode extends MarkdownInlineNode {
     required String? title,
     required List<MarkdownInlineNode> children,
     required this.isAutolink,
+    required String? anchorId,
+    required String? anchorName,
     required super.span,
     bool frozen = false,
   }) : destination = '',
        _hasTitle = title != null,
        _title = title ?? '',
        _children = children,
+       _anchorId = anchorId,
+       _anchorName = anchorName,
        _blockedDestination = true,
        _frozen = frozen;
 
@@ -3643,6 +3751,8 @@ final class LinkNode extends MarkdownInlineNode {
   String? get title => _hasTitle ? _title : null;
 
   final List<MarkdownInlineNode> _children;
+  final String? _anchorId;
+  final String? _anchorName;
   final bool _blockedDestination;
   final bool _frozen;
 
@@ -3666,6 +3776,8 @@ final class LinkNode extends MarkdownInlineNode {
         title: title,
         children: _shiftInlines(_children, offsetDelta, lineDelta),
         isAutolink: isAutolink,
+        anchorId: _anchorId,
+        anchorName: _anchorName,
         span: span.shift(offsetDelta, lineDelta),
         frozen: true,
       );
@@ -3675,6 +3787,8 @@ final class LinkNode extends MarkdownInlineNode {
       title: title,
       children: _shiftInlines(_children, offsetDelta, lineDelta),
       isAutolink: isAutolink,
+      anchorId: _anchorId,
+      anchorName: _anchorName,
       span: span.shift(offsetDelta, lineDelta),
     );
   }
@@ -3687,6 +3801,8 @@ final class LinkNode extends MarkdownInlineNode {
           _hasTitle == other._hasTitle &&
           _title == other._title &&
           isAutolink == other.isAutolink &&
+          _anchorId == other._anchorId &&
+          _anchorName == other._anchorName &&
           span == other.span &&
           _listEquals(_children, other._children);
 
@@ -3695,6 +3811,8 @@ final class LinkNode extends MarkdownInlineNode {
     destination,
     title,
     isAutolink,
+    _anchorId,
+    _anchorName,
     span,
     Object.hashAll(_children),
   );
@@ -3709,6 +3827,9 @@ final class ImageNode extends MarkdownInlineNode {
     this.title,
     this.width,
     this.height,
+    this.widthText,
+    this.heightText,
+    this.align,
     List<MarkdownInlineNode> children = const <MarkdownInlineNode>[],
     super.span,
     // ignore: prefer_initializing_formals
@@ -3722,6 +3843,9 @@ final class ImageNode extends MarkdownInlineNode {
     required this.title,
     required this.width,
     required this.height,
+    required this.widthText,
+    required this.heightText,
+    required this.align,
     required List<MarkdownInlineNode> children,
     required super.span,
   }) : _children = children,
@@ -3733,6 +3857,9 @@ final class ImageNode extends MarkdownInlineNode {
     required this.title,
     required this.width,
     required this.height,
+    required this.widthText,
+    required this.heightText,
+    required this.align,
     required List<MarkdownInlineNode> children,
     required super.span,
     bool frozen = false,
@@ -3756,6 +3883,16 @@ final class ImageNode extends MarkdownInlineNode {
   /// Optional explicit pixel height attribute.
   final int? height;
 
+  /// Raw HTML `width` attribute text (such as `'50%'` or `'240'`), if present.
+  final String? widthText;
+
+  /// Raw HTML `height` attribute text (such as `'50%'` or `'120'`), if present.
+  final String? heightText;
+
+  /// Normalized HTML `align` attribute (`'left'`, `'right'`, or `'center'`),
+  /// if present.
+  final String? align;
+
   final List<MarkdownInlineNode> _children;
   final bool _blockedDestination;
   final bool _frozen;
@@ -3778,6 +3915,9 @@ final class ImageNode extends MarkdownInlineNode {
         title: title,
         width: width,
         height: height,
+        widthText: widthText,
+        heightText: heightText,
+        align: align,
         children: _shiftInlines(_children, offsetDelta, lineDelta),
         span: span.shift(offsetDelta, lineDelta),
         frozen: true,
@@ -3789,6 +3929,9 @@ final class ImageNode extends MarkdownInlineNode {
       title: title,
       width: width,
       height: height,
+      widthText: widthText,
+      heightText: heightText,
+      align: align,
       children: _shiftInlines(_children, offsetDelta, lineDelta),
       span: span.shift(offsetDelta, lineDelta),
     );
@@ -3803,6 +3946,9 @@ final class ImageNode extends MarkdownInlineNode {
           title == other.title &&
           width == other.width &&
           height == other.height &&
+          widthText == other.widthText &&
+          heightText == other.heightText &&
+          align == other.align &&
           span == other.span &&
           _listEquals(_children, other._children);
 
@@ -3813,6 +3959,9 @@ final class ImageNode extends MarkdownInlineNode {
     title,
     width,
     height,
+    widthText,
+    heightText,
+    align,
     span,
     Object.hashAll(_children),
   );
@@ -3997,32 +4146,75 @@ final class AbbrInlineNode extends MarkdownInlineNode {
   int get hashCode => Object.hash(title, span, Object.hashAll(_children));
 }
 
-/// Inline anchor target node (`<a id="..."></a>`).
+/// Inline anchor target node (`<a id="..."></a>`, `<a name="...">...</a>`).
 final class AnchorInlineNode extends MarkdownInlineNode {
   /// Creates an [AnchorInlineNode].
-  const AnchorInlineNode(this.id, {super.span});
+  const AnchorInlineNode(
+    this.id, {
+    this.name,
+    List<MarkdownInlineNode> children = const <MarkdownInlineNode>[],
+    super.span,
+    // ignore: prefer_initializing_formals
+  }) : _children = children,
+       _hasExplicitId = true,
+       _frozen = false;
+
+  const AnchorInlineNode._frozen({
+    required this.id,
+    required this.name,
+    required List<MarkdownInlineNode> children,
+    required bool hasExplicitId,
+    required super.span,
+  }) : _children = children,
+       _hasExplicitId = hasExplicitId,
+       _frozen = true;
 
   /// Anchor identifier string.
   final String id;
 
+  /// Optional HTML `name` anchor attribute when present alongside or instead
+  /// of `id` (`<a name="...">` or `<a id="..." name="...">`).
+  final String? name;
+
+  final List<MarkdownInlineNode> _children;
+  final bool _hasExplicitId;
+  final bool _frozen;
+
+  /// Inline child nodes wrapped inside `<a name="...">...</a>` or
+  /// `<a id="...">...</a>`.
+  List<MarkdownInlineNode> get children =>
+      _frozen ? _children : _asUnmodifiableListView(_children);
+
   @override
-  String toPlainText() => '';
+  String toPlainText() => _inlinesToPlainText(_children);
 
   @override
   AnchorInlineNode shiftSpan(int offsetDelta, int lineDelta) {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return AnchorInlineNode(id, span: span.shift(offsetDelta, lineDelta));
+    return AnchorInlineNode._frozen(
+      id: id,
+      name: name,
+      children: _shiftInlines(_children, offsetDelta, lineDelta),
+      hasExplicitId: _hasExplicitId,
+      span: span.shift(offsetDelta, lineDelta),
+    );
   }
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is AnchorInlineNode && id == other.id && span == other.span;
+      other is AnchorInlineNode &&
+          id == other.id &&
+          name == other.name &&
+          _hasExplicitId == other._hasExplicitId &&
+          span == other.span &&
+          _listEquals(_children, other._children);
 
   @override
-  int get hashCode => Object.hash(id, span);
+  int get hashCode =>
+      Object.hash(id, name, _hasExplicitId, span, Object.hashAll(_children));
 }
 
 /// Theme-aware `<picture>` element with light and dark image sources.
@@ -4032,6 +4224,13 @@ final class PictureInlineNode extends MarkdownInlineNode {
     required this.lightSource,
     required this.darkSource,
     required this.alt,
+    this.lightSourceSet = '',
+    this.title,
+    this.width,
+    this.height,
+    this.widthText,
+    this.heightText,
+    this.align,
     super.span,
   });
 
@@ -4043,6 +4242,29 @@ final class PictureInlineNode extends MarkdownInlineNode {
 
   /// Alternate text description.
   final String alt;
+
+  /// Sanitized light-mode `srcset` (`prefers-color-scheme: light`), or empty
+  /// when no light `<source>` element is present.
+  final String lightSourceSet;
+
+  /// Optional title from the fallback `<img>` element.
+  final String? title;
+
+  /// Optional positive pixel width from the fallback `<img>` element.
+  final int? width;
+
+  /// Optional positive pixel height from the fallback `<img>` element.
+  final int? height;
+
+  /// Raw HTML `width` attribute text from the fallback `<img>` element.
+  final String? widthText;
+
+  /// Raw HTML `height` attribute text from the fallback `<img>` element.
+  final String? heightText;
+
+  /// Normalized HTML `align` attribute (`'left'`, `'right'`, or `'center'`)
+  /// from the fallback `<img>` element.
+  final String? align;
 
   @override
   String toPlainText() => alt;
@@ -4056,6 +4278,13 @@ final class PictureInlineNode extends MarkdownInlineNode {
       lightSource: lightSource,
       darkSource: darkSource,
       alt: alt,
+      lightSourceSet: lightSourceSet,
+      title: title,
+      width: width,
+      height: height,
+      widthText: widthText,
+      heightText: heightText,
+      align: align,
       span: span.shift(offsetDelta, lineDelta),
     );
   }
@@ -4067,10 +4296,29 @@ final class PictureInlineNode extends MarkdownInlineNode {
           lightSource == other.lightSource &&
           darkSource == other.darkSource &&
           alt == other.alt &&
+          lightSourceSet == other.lightSourceSet &&
+          title == other.title &&
+          width == other.width &&
+          height == other.height &&
+          widthText == other.widthText &&
+          heightText == other.heightText &&
+          align == other.align &&
           span == other.span;
 
   @override
-  int get hashCode => Object.hash(lightSource, darkSource, alt, span);
+  int get hashCode => Object.hash(
+    lightSource,
+    darkSource,
+    alt,
+    lightSourceSet,
+    title,
+    width,
+    height,
+    widthText,
+    heightText,
+    align,
+    span,
+  );
 }
 
 /// Inline line-break element (`<br />`).
@@ -4195,6 +4443,9 @@ bool _hasNonEmptyInlinePlainText(List<MarkdownInlineNode> nodes) {
           return true;
         }
       case AnchorInlineNode():
+        if (_hasNonEmptyInlinePlainText(node._children)) {
+          return true;
+        }
       case RawHtmlInlineNode():
         break;
     }
@@ -4245,6 +4496,7 @@ void _writeInlinesPlainText(StringBuffer out, List<MarkdownInlineNode> nodes) {
       case PictureInlineNode():
         out.write(node.alt);
       case AnchorInlineNode():
+        _writeInlinesPlainText(out, node._children);
       case RawHtmlInlineNode():
         break;
     }
@@ -4612,12 +4864,16 @@ LinkNode createBlockedLinkNode({
   String? title,
   List<MarkdownInlineNode> children = const <MarkdownInlineNode>[],
   bool isAutolink = false,
+  required String? anchorId,
+  required String? anchorName,
   SourceSpan span = SourceSpan.zero,
   bool frozen = false,
 }) => LinkNode._blocked(
   title: title,
   children: children,
   isAutolink: isAutolink,
+  anchorId: anchorId,
+  anchorName: anchorName,
   span: span,
   frozen: frozen,
 );
@@ -4629,6 +4885,9 @@ ImageNode createBlockedImageNode({
   String? title,
   int? width,
   int? height,
+  required String? widthText,
+  required String? heightText,
+  required String? align,
   List<MarkdownInlineNode> children = const <MarkdownInlineNode>[],
   SourceSpan span = SourceSpan.zero,
   bool frozen = false,
@@ -4637,6 +4896,9 @@ ImageNode createBlockedImageNode({
   title: title,
   width: width,
   height: height,
+  widthText: widthText,
+  heightText: heightText,
+  align: align,
   children: children,
   span: span,
   frozen: frozen,
@@ -4692,6 +4954,48 @@ HeadingNode createFrozenHeadingNode({
   contentIdentity: contentIdentity,
 );
 
+/// Package-internal helper copying [node] while preserving its `_slug` and
+/// `_lazySlug` without triggering [HeadingSlugBatch.resolveAll].
+HeadingNode rebindFrozenHeadingNode(
+  HeadingNode node, {
+  String? blockId,
+  List<MarkdownInlineNode>? children,
+  SourceSpan? span,
+  Object? contentIdentity,
+}) {
+  final String resolvedId = blockId ?? node.blockId;
+  final SourceSpan resolvedSpan = span ?? node.span;
+  if (children == null &&
+      (node._childOffsetDelta != 0 || node._childLineDelta != 0)) {
+    return HeadingNode._shifted(
+      blockId: resolvedId,
+      level: node.level,
+      text: node.text,
+      slug: node._slug,
+      lazySlug: node._lazySlug,
+      explicitId: node.explicitId,
+      children: node._children,
+      isSetext: node.isSetext,
+      span: resolvedSpan,
+      childOffsetDelta: node._childOffsetDelta,
+      childLineDelta: node._childLineDelta,
+      contentIdentity: contentIdentity,
+    );
+  }
+  return HeadingNode._frozen(
+    blockId: resolvedId,
+    level: node.level,
+    text: node.text,
+    slug: node._slug,
+    lazySlug: node._lazySlug,
+    explicitId: node.explicitId,
+    children: children ?? node.children,
+    isSetext: node.isSetext,
+    span: resolvedSpan,
+    contentIdentity: contentIdentity,
+  );
+}
+
 CodeBlockNode createFrozenCodeBlockNode({
   required String blockId,
   required String literal,
@@ -4741,6 +5045,43 @@ HtmlBlockNode createFrozenHtmlBlockNode({
   options: options,
   preResolved: preResolved,
 );
+
+/// Package-internal helper constructing a frozen or shifted [HtmlBlockNode]
+/// preserving any pre-resolved child span deltas.
+HtmlBlockNode createShiftedHtmlBlockNode({
+  required String blockId,
+  required String literal,
+  int blockType = 6,
+  required SourceSpan span,
+  Object? contentIdentity,
+  MarkdownOptions? options,
+  ResolvedHtmlFragment? preResolved,
+  required int childOffsetDelta,
+  required int childLineDelta,
+}) {
+  if (childOffsetDelta == 0 && childLineDelta == 0) {
+    return HtmlBlockNode._frozen(
+      blockId: blockId,
+      literal: literal,
+      blockType: blockType,
+      span: span,
+      contentIdentity: contentIdentity,
+      options: options,
+      preResolved: preResolved,
+    );
+  }
+  return HtmlBlockNode._shifted(
+    blockId: blockId,
+    literal: literal,
+    blockType: blockType,
+    span: span,
+    childOffsetDelta: childOffsetDelta,
+    childLineDelta: childLineDelta,
+    contentIdentity: contentIdentity,
+    options: options,
+    preResolved: preResolved,
+  );
+}
 
 MathBlockNode createFrozenMathBlockNode({
   required String blockId,
@@ -4845,6 +5186,7 @@ DetailsBlockNode createFrozenDetailsBlockNode({
   required List<MarkdownInlineNode> summaryInlines,
   required bool initiallyOpen,
   required List<MarkdownBlockNode> children,
+  required bool hasSummaryElement,
   required SourceSpan span,
   Object? contentIdentity,
 }) => DetailsBlockNode._frozen(
@@ -4853,6 +5195,7 @@ DetailsBlockNode createFrozenDetailsBlockNode({
   summaryInlines: summaryInlines,
   initiallyOpen: initiallyOpen,
   children: children,
+  hasSummaryElement: hasSummaryElement,
   span: span,
   contentIdentity: contentIdentity,
 );
@@ -4861,12 +5204,14 @@ AlignedBlockNode createFrozenAlignedBlockNode({
   required String blockId,
   required TableAlignment alignment,
   required List<MarkdownBlockNode> children,
+  required String? anchorId,
   required SourceSpan span,
   Object? contentIdentity,
 }) => AlignedBlockNode._frozen(
   blockId: blockId,
   alignment: alignment,
   children: children,
+  anchorId: anchorId,
   span: span,
   contentIdentity: contentIdentity,
 );
@@ -4973,12 +5318,16 @@ LinkNode createFrozenLinkNode({
   required String? title,
   required List<MarkdownInlineNode> children,
   required bool isAutolink,
+  required String? anchorId,
+  required String? anchorName,
   required SourceSpan span,
 }) => LinkNode._frozen(
   destination: destination,
   title: title,
   children: children,
   isAutolink: isAutolink,
+  anchorId: anchorId,
+  anchorName: anchorName,
   span: span,
 );
 
@@ -4988,6 +5337,9 @@ ImageNode createFrozenImageNode({
   required String? title,
   required int? width,
   required int? height,
+  required String? widthText,
+  required String? heightText,
+  required String? align,
   required List<MarkdownInlineNode> children,
   required SourceSpan span,
 }) => ImageNode._frozen(
@@ -4996,6 +5348,9 @@ ImageNode createFrozenImageNode({
   title: title,
   width: width,
   height: height,
+  widthText: widthText,
+  heightText: heightText,
+  align: align,
   children: children,
   span: span,
 );
@@ -5010,6 +5365,20 @@ AbbrInlineNode createFrozenAbbrInlineNode({
   required List<MarkdownInlineNode> children,
   required SourceSpan span,
 }) => AbbrInlineNode._frozen(title: title, children: children, span: span);
+
+AnchorInlineNode createFrozenAnchorInlineNode({
+  required String id,
+  required String? name,
+  required List<MarkdownInlineNode> children,
+  required bool hasExplicitId,
+  required SourceSpan span,
+}) => AnchorInlineNode._frozen(
+  id: id,
+  name: name,
+  children: children,
+  hasExplicitId: hasExplicitId,
+  span: span,
+);
 
 /// Returns whether [node]'s original destination was cleared by URL policy.
 bool isBlockedLinkNode(LinkNode node) => node._blockedDestination;
@@ -5031,7 +5400,9 @@ List<MarkdownInlineNode> rawTableCellInlines(TableCellNode n) => n._children;
 List<MarkdownInlineNode> rawDetailsSummaryInlines(DetailsBlockNode n) =>
     n._summaryInlines;
 List<MarkdownBlockNode> rawDetailsChildren(DetailsBlockNode n) => n._children;
+bool rawDetailsHasSummaryElement(DetailsBlockNode n) => n._hasSummaryElement;
 List<MarkdownBlockNode> rawAlignedChildren(AlignedBlockNode n) => n._children;
+String? rawAlignedAnchorId(AlignedBlockNode n) => n._anchorId;
 List<MarkdownBlockNode> rawFigureChildren(FigureBlockNode n) => n._children;
 List<MarkdownInlineNode> rawFigureCaptionInlines(FigureBlockNode n) =>
     n._captionInlines;
@@ -5053,8 +5424,12 @@ List<MarkdownInlineNode> rawSubscriptChildren(SubscriptNode n) => n._children;
 List<MarkdownInlineNode> rawSuperscriptChildren(SuperscriptNode n) =>
     n._children;
 List<MarkdownInlineNode> rawLinkChildren(LinkNode n) => n._children;
+String? rawLinkAnchorId(LinkNode n) => n._anchorId;
+String? rawLinkAnchorName(LinkNode n) => n._anchorName;
 List<MarkdownInlineNode> rawKbdChildren(KbdInlineNode n) => n._children;
 List<MarkdownInlineNode> rawAbbrChildren(AbbrInlineNode n) => n._children;
+List<MarkdownInlineNode> rawAnchorChildren(AnchorInlineNode n) => n._children;
+bool rawAnchorHasExplicitId(AnchorInlineNode n) => n._hasExplicitId;
 
 /// Formats GitHub-style footnote back-reference arrows (`'↩'`, `'↩ ↩2'`, ...).
 String formatFootnoteBackrefs(int referenceCount) {
@@ -5546,8 +5921,8 @@ bool _holdsBlocks(MarkdownBlockNode b) => switch (b) {
   CodeBlockNode() ||
   TableNode() ||
   ThematicBreakNode() ||
-  HtmlBlockNode() ||
   MathBlockNode() => false,
+  HtmlBlockNode() => b._preResolved != null && b._preResolved.blocks.isNotEmpty,
   BlockQuoteNode() ||
   AlertNode() ||
   ListNode() ||
@@ -5765,6 +6140,18 @@ void _descendBlockAtLine(
         fnCtx,
         allowLeadingGapFootnote: true,
         trailingGapMaxLine: parent.span.endLine,
+      );
+    case HtmlBlockNode():
+      _descendBlockListAtLine(
+        path,
+        parent,
+        parent._preResolved!.blocks,
+        parent._childOffsetDelta,
+        parent._childLineDelta,
+        line,
+        null,
+        allowLeadingGapFootnote: false,
+        trailingGapMaxLine: 0,
       );
     case FootnoteSectionNode():
       // The section is entered only through its lookups, which add a
@@ -6128,6 +6515,8 @@ int rawTableChildOffsetDelta(TableNode n) => n._childOffsetDelta;
 int rawTableChildLineDelta(TableNode n) => n._childLineDelta;
 int rawTableCellChildOffsetDelta(TableCellNode n) => n._childOffsetDelta;
 int rawTableCellChildLineDelta(TableCellNode n) => n._childLineDelta;
+int rawHtmlChildOffsetDelta(HtmlBlockNode n) => n._childOffsetDelta;
+int rawHtmlChildLineDelta(HtmlBlockNode n) => n._childLineDelta;
 int rawDetailsChildOffsetDelta(DetailsBlockNode n) => n._childOffsetDelta;
 int rawDetailsChildLineDelta(DetailsBlockNode n) => n._childLineDelta;
 int rawAlignedChildOffsetDelta(AlignedBlockNode n) => n._childOffsetDelta;
@@ -6295,6 +6684,8 @@ int _inlineContentHash(MarkdownInlineNode node) {
       h = _hashCombine(h, node._title.hashCode);
       h = _hashCombine(h, node.isAutolink ? 1 : 0);
       h = _hashCombine(h, node._blockedDestination ? 1 : 0);
+      h = _hashCombine(h, _nullableStringHash(node._anchorId));
+      h = _hashCombine(h, _nullableStringHash(node._anchorName));
       h = _hashCombine(h, _inlinesContentHash(node._children));
       return _hashFinish(h);
     case ImageNode():
@@ -6303,6 +6694,9 @@ int _inlineContentHash(MarkdownInlineNode node) {
       h = _hashCombine(h, _nullableStringHash(node.title));
       h = _hashCombine(h, _nullableIntHash(node.width));
       h = _hashCombine(h, _nullableIntHash(node.height));
+      h = _hashCombine(h, _nullableStringHash(node.widthText));
+      h = _hashCombine(h, _nullableStringHash(node.heightText));
+      h = _hashCombine(h, _nullableStringHash(node.align));
       h = _hashCombine(h, node._blockedDestination ? 1 : 0);
       h = _hashCombine(h, _inlinesContentHash(node._children));
       return _hashFinish(h);
@@ -6322,11 +6716,22 @@ int _inlineContentHash(MarkdownInlineNode node) {
       h = _hashCombine(h, _inlinesContentHash(node._children));
       return _hashFinish(h);
     case AnchorInlineNode():
-      return _hashFinish(_hashCombine(117, node.id.hashCode));
+      int h = _hashCombine(117, node.id.hashCode);
+      h = _hashCombine(h, _nullableStringHash(node.name));
+      h = _hashCombine(h, node._hasExplicitId ? 1 : 0);
+      h = _hashCombine(h, _inlinesContentHash(node._children));
+      return _hashFinish(h);
     case PictureInlineNode():
       int h = _hashCombine(118, node.lightSource.hashCode);
       h = _hashCombine(h, node.darkSource.hashCode);
       h = _hashCombine(h, node.alt.hashCode);
+      h = _hashCombine(h, node.lightSourceSet.hashCode);
+      h = _hashCombine(h, _nullableStringHash(node.title));
+      h = _hashCombine(h, _nullableIntHash(node.width));
+      h = _hashCombine(h, _nullableIntHash(node.height));
+      h = _hashCombine(h, _nullableStringHash(node.widthText));
+      h = _hashCombine(h, _nullableStringHash(node.heightText));
+      h = _hashCombine(h, _nullableStringHash(node.align));
       return _hashFinish(h);
     case InlineBreakNode():
       return _hashFinish(119);
@@ -6393,6 +6798,8 @@ bool _inlineContentEqual(MarkdownInlineNode a, MarkdownInlineNode b) {
           a._title == b._title &&
           a.isAutolink == b.isAutolink &&
           a._blockedDestination == b._blockedDestination &&
+          a._anchorId == b._anchorId &&
+          a._anchorName == b._anchorName &&
           _inlinesContentEqual(a._children, b._children);
     case ImageNode():
       return b is ImageNode &&
@@ -6401,6 +6808,9 @@ bool _inlineContentEqual(MarkdownInlineNode a, MarkdownInlineNode b) {
           a.title == b.title &&
           a.width == b.width &&
           a.height == b.height &&
+          a.widthText == b.widthText &&
+          a.heightText == b.heightText &&
+          a.align == b.align &&
           a._blockedDestination == b._blockedDestination &&
           _inlinesContentEqual(a._children, b._children);
     case MathInlineNode():
@@ -6418,12 +6828,23 @@ bool _inlineContentEqual(MarkdownInlineNode a, MarkdownInlineNode b) {
           a.title == b.title &&
           _inlinesContentEqual(a._children, b._children);
     case AnchorInlineNode():
-      return b is AnchorInlineNode && a.id == b.id;
+      return b is AnchorInlineNode &&
+          a.id == b.id &&
+          a.name == b.name &&
+          a._hasExplicitId == b._hasExplicitId &&
+          _inlinesContentEqual(a._children, b._children);
     case PictureInlineNode():
       return b is PictureInlineNode &&
           a.lightSource == b.lightSource &&
           a.darkSource == b.darkSource &&
-          a.alt == b.alt;
+          a.alt == b.alt &&
+          a.lightSourceSet == b.lightSourceSet &&
+          a.title == b.title &&
+          a.width == b.width &&
+          a.height == b.height &&
+          a.widthText == b.widthText &&
+          a.heightText == b.heightText &&
+          a.align == b.align;
     case InlineBreakNode():
       return b is InlineBreakNode;
     case RawHtmlInlineNode():
@@ -6636,18 +7057,30 @@ bool _blockFieldsContentEqual(
     case ThematicBreakNode():
       return b is ThematicBreakNode;
     case HtmlBlockNode():
-      return b is HtmlBlockNode &&
-          a.blockType == b.blockType &&
-          a.literal == b.literal;
+      if (b is! HtmlBlockNode ||
+          a.blockType != b.blockType ||
+          a.literal != b.literal) {
+        return false;
+      }
+      final ResolvedHtmlFragment? aPre = a._preResolved;
+      final ResolvedHtmlFragment? bPre = b._preResolved;
+      if (aPre != null &&
+          bPre != null &&
+          (aPre.hasHeadings || bPre.hasHeadings)) {
+        return sameResolvedHtmlHeadingSlugs(aPre, bPre);
+      }
+      return true;
     case DetailsBlockNode():
       return b is DetailsBlockNode &&
           a.summary == b.summary &&
           a.initiallyOpen == b.initiallyOpen &&
+          a._hasSummaryElement == b._hasSummaryElement &&
           _inlinesContentEqual(a._summaryInlines, b._summaryInlines) &&
           blocksEq(a._children, b._children);
     case AlignedBlockNode():
       return b is AlignedBlockNode &&
           a.alignment == b.alignment &&
+          a._anchorId == b._anchorId &&
           blocksEq(a._children, b._children);
     case FigureBlockNode():
       return b is FigureBlockNode &&
@@ -6996,6 +7429,40 @@ MarkdownBlockNode rebindMatchedBlock(
         prev._options ?? const MarkdownOptions(),
         next._options ?? const MarkdownOptions(),
       );
+      if (next._preResolved != null) {
+        final bool slugsMatch =
+            sameConfig &&
+            prev._preResolved != null &&
+            sameResolvedHtmlHeadingSlugs(prev._preResolved, next._preResolved);
+        if (slugsMatch && prev.span == next.span) {
+          return prev;
+        }
+        if (!sameConfig &&
+            prev.blockId == next.blockId &&
+            prev.span == next.span) {
+          return next;
+        }
+        final ResolvedHtmlFragment reboundPre = prev.blockId == next.blockId
+            ? next._preResolved
+            : rebindResolvedHtmlFragmentIds(
+                next._preResolved,
+                next.blockId,
+                prev.blockId,
+              );
+        return createShiftedHtmlBlockNode(
+          blockId: prev.blockId,
+          literal: next.literal,
+          blockType: next.blockType,
+          span: next.span,
+          contentIdentity: slugsMatch
+              ? prev.contentIdentity
+              : next.contentIdentity,
+          options: next._options,
+          preResolved: reboundPre,
+          childOffsetDelta: next._childOffsetDelta,
+          childLineDelta: next._childLineDelta,
+        );
+      }
       if (sameConfig && prev.span == next.span) {
         return prev;
       }
@@ -7013,10 +7480,7 @@ MarkdownBlockNode rebindMatchedBlock(
             ? prev.contentIdentity
             : next.contentIdentity,
         options: next._options,
-        preResolved: sameConfig
-            ? (prev._preResolved ??
-                  (prev.blockId == next.blockId ? next._preResolved : null))
-            : (prev.blockId == next.blockId ? next._preResolved : null),
+        preResolved: null,
       );
     case DetailsBlockNode():
       next as DetailsBlockNode;
@@ -7028,6 +7492,7 @@ MarkdownBlockNode rebindMatchedBlock(
       final List<MarkdownInlineNode> nextSummary = next.summaryInlines;
       if (identical(rebound, prevChildren) &&
           prev.span == next.span &&
+          prev._hasSummaryElement == next._hasSummaryElement &&
           _listEquals(prev.summaryInlines, nextSummary)) {
         return prev;
       }
@@ -7040,6 +7505,7 @@ MarkdownBlockNode rebindMatchedBlock(
         ),
         initiallyOpen: next.initiallyOpen,
         children: rebound,
+        hasSummaryElement: next._hasSummaryElement,
         span: next.span,
         contentIdentity: _reboundListContainerIdentity(
           prev,
@@ -7055,13 +7521,16 @@ MarkdownBlockNode rebindMatchedBlock(
         prevChildren,
         next.children,
       );
-      if (identical(rebound, prevChildren) && prev.span == next.span) {
+      if (identical(rebound, prevChildren) &&
+          prev.span == next.span &&
+          prev._anchorId == next._anchorId) {
         return prev;
       }
       return AlignedBlockNode._frozen(
         blockId: prev.blockId,
         alignment: next.alignment,
         children: rebound,
+        anchorId: next._anchorId,
         span: next.span,
         contentIdentity: _reboundListContainerIdentity(
           prev,
@@ -7459,13 +7928,23 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
       if (assignedId == node.blockId) {
         return node;
       }
-      return HtmlBlockNode._frozen(
+      final ResolvedHtmlFragment? reboundPre = node._preResolved == null
+          ? null
+          : rebindResolvedHtmlFragmentIds(
+              node._preResolved,
+              node.blockId,
+              assignedId,
+            );
+      return createShiftedHtmlBlockNode(
         blockId: assignedId,
         literal: node.literal,
         blockType: node.blockType,
         span: node.span,
         contentIdentity: node.contentIdentity,
         options: node._options,
+        preResolved: reboundPre,
+        childOffsetDelta: node._childOffsetDelta,
+        childLineDelta: node._childLineDelta,
       );
     case DetailsBlockNode():
       final List<MarkdownBlockNode> children = node.children;
@@ -7485,6 +7964,7 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
         ),
         initiallyOpen: node.initiallyOpen,
         children: rebound,
+        hasSummaryElement: node._hasSummaryElement,
         span: node.span,
         contentIdentity: node.contentIdentity,
       );
@@ -7501,6 +7981,7 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
         blockId: assignedId,
         alignment: node.alignment,
         children: rebound,
+        anchorId: node._anchorId,
         span: node.span,
         contentIdentity: node.contentIdentity,
       );

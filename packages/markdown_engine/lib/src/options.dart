@@ -46,6 +46,7 @@ final class MarkdownOptions {
     this.kbd = true,
     this.abbreviations = true,
     this.inlineBreaks = true,
+    this.resolveHtml = false,
     this.sanitizeHtml = false,
     this.sanitizeUrls = true,
     this.collapseNestedStrong = false,
@@ -69,6 +70,7 @@ final class MarkdownOptions {
 
   /// Strict CommonMark `0.31.2` configuration with extensions disabled.
   const MarkdownOptions.commonMark({
+    this.resolveHtml = false,
     this.sanitizeHtml = false,
     this.sanitizeUrls = true,
     this.collapseNestedStrong = false,
@@ -133,6 +135,7 @@ final class MarkdownOptions {
     this.kbd = false,
     this.abbreviations = false,
     this.inlineBreaks = false,
+    this.resolveHtml = false,
     this.sanitizeHtml = false,
     this.sanitizeUrls = true,
     this.collapseNestedStrong = false,
@@ -161,6 +164,7 @@ final class MarkdownOptions {
 
   /// Extended Markdown preset enabling GFM and all optional extensions.
   const MarkdownOptions.extended({
+    this.resolveHtml = false,
     this.sanitizeHtml = false,
     this.sanitizeUrls = true,
     this.collapseNestedStrong = false,
@@ -292,6 +296,17 @@ final class MarkdownOptions {
   /// Parses inline `<br>` / `<br />` tags into `InlineBreakNode`s.
   final bool inlineBreaks;
 
+  /// Whether HTML blocks and inline HTML tags resolve into document structure
+  /// at parse time (computing `HtmlBlockNode.resolvedBlocks` once per block,
+  /// adding HTML headings to `MarkdownDocument.outline` and the shared lazy
+  /// heading-slug sequence, descending into HTML blocks in
+  /// `MarkdownDocument.blockPathAtLine`, collecting HTML `<img>` and
+  /// `<picture>` URLs into `MarkdownDocument.remoteImageAddresses`, pairing
+  /// inline `<a href>` tags into `LinkNode`s, preserving inline anchors and
+  /// `<picture>`/`<img>` attributes, and applying GitHub HTML sanitization
+  /// rules).
+  final bool resolveHtml;
+
   /// Strips or escapes unsafe raw HTML elements and event-handler attributes.
   final bool sanitizeHtml;
 
@@ -369,6 +384,7 @@ final class MarkdownOptions {
     bool? kbd,
     bool? abbreviations,
     bool? inlineBreaks,
+    bool? resolveHtml,
     bool? sanitizeHtml,
     bool? sanitizeUrls,
     bool? collapseNestedStrong,
@@ -404,6 +420,7 @@ final class MarkdownOptions {
       kbd: kbd ?? this.kbd,
       abbreviations: abbreviations ?? this.abbreviations,
       inlineBreaks: inlineBreaks ?? this.inlineBreaks,
+      resolveHtml: resolveHtml ?? this.resolveHtml,
       sanitizeHtml: sanitizeHtml ?? this.sanitizeHtml,
       sanitizeUrls: sanitizeUrls ?? this.sanitizeUrls,
       collapseNestedStrong: collapseNestedStrong ?? this.collapseNestedStrong,
@@ -445,6 +462,7 @@ final class MarkdownOptions {
           kbd == other.kbd &&
           abbreviations == other.abbreviations &&
           inlineBreaks == other.inlineBreaks &&
+          resolveHtml == other.resolveHtml &&
           sanitizeHtml == other.sanitizeHtml &&
           sanitizeUrls == other.sanitizeUrls &&
           collapseNestedStrong == other.collapseNestedStrong &&
@@ -481,6 +499,7 @@ final class MarkdownOptions {
     kbd,
     abbreviations,
     inlineBreaks,
+    resolveHtml,
     sanitizeHtml,
     sanitizeUrls,
     collapseNestedStrong,
@@ -509,5 +528,6 @@ final class MarkdownOptions {
       'headingSlugs: $headingSlugs, '
       'highlight: $highlight, '
       'subscript: $subscript, '
-      'superscript: $superscript)';
+      'superscript: $superscript, '
+      'resolveHtml: $resolveHtml)';
 }

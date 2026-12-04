@@ -6,7 +6,11 @@ import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart';
 // ignore: implementation_imports
-import 'package:markdown_engine/src/ast.dart' show resolveHtmlBlockFragment;
+import 'package:markdown_engine/src/ast.dart'
+    show
+        rawAlignedAnchorId,
+        rawDetailsHasSummaryElement,
+        resolveHtmlBlockFragment;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/html_block_parser.dart'
     show HtmlBlockEntry, ResolvedHtmlFragment;
@@ -30,6 +34,7 @@ final class MarkdownBlockRenderContext {
     required this.delegates,
     required this.urlPolicy,
     this.headingSlugStyle = MarkdownSlugStyle.engine,
+    this.resolveHtml = false,
     this.renderOptions = const MarkdownRenderOptions(),
     this.controller,
     this.textAlign = TextAlign.start,
@@ -55,6 +60,9 @@ final class MarkdownBlockRenderContext {
 
   /// Heading anchor slug style from the active document's options.
   final MarkdownSlugStyle headingSlugStyle;
+
+  /// Whether the active document was parsed with `MarkdownOptions.resolveHtml`.
+  final bool resolveHtml;
 
   /// Render-only options controlling viewport and presentation behavior.
   final MarkdownRenderOptions renderOptions;
@@ -119,6 +127,7 @@ final class MarkdownBlockRenderContext {
       delegates: delegates,
       urlPolicy: urlPolicy,
       headingSlugStyle: headingSlugStyle,
+      resolveHtml: resolveHtml,
       renderOptions: renderOptions ?? this.renderOptions,
       controller: controller,
       textAlign: textAlign ?? this.textAlign,
@@ -144,6 +153,7 @@ final class MarkdownBlockRenderContext {
       delegates: delegates,
       urlPolicy: urlPolicy,
       headingSlugStyle: headingSlugStyle,
+      resolveHtml: resolveHtml,
       renderOptions: renderOptions,
       controller: controller,
       textAlign: textAlign,
@@ -170,6 +180,7 @@ final class MarkdownBlockRenderContext {
       delegates: delegates,
       urlPolicy: urlPolicy,
       headingSlugStyle: headingSlugStyle,
+      resolveHtml: resolveHtml,
       renderOptions: renderOptions,
       controller: controller,
       textAlign: textAlign,
@@ -198,6 +209,7 @@ final class MarkdownBlockRenderContext {
       delegates: delegates,
       urlPolicy: urlPolicy,
       headingSlugStyle: headingSlugStyle,
+      resolveHtml: resolveHtml,
       renderOptions: renderOptions,
       controller: controller,
       textAlign: textAlign,
@@ -221,6 +233,7 @@ final class MarkdownBlockRenderContext {
           delegates == other.delegates &&
           urlPolicy == other.urlPolicy &&
           headingSlugStyle == other.headingSlugStyle &&
+          resolveHtml == other.resolveHtml &&
           renderOptions == other.renderOptions &&
           identical(controller, other.controller) &&
           textAlign == other.textAlign &&
@@ -240,6 +253,7 @@ final class MarkdownBlockRenderContext {
     delegates,
     urlPolicy,
     headingSlugStyle,
+    resolveHtml,
     renderOptions,
     controller,
     textAlign,
@@ -902,6 +916,7 @@ Widget _buildHeading(
             onRequestLoadRemoteImages: renderContext.onRequestLoadRemoteImages,
             environment: renderContext.environment,
             positionSpan: renderContext.inlinePositionSpan,
+            resolveHtml: renderContext.resolveHtml,
           ),
           if (node.level <= 2) ...<Widget>[
             bm.headingDividerSpacing == 6.0
@@ -964,22 +979,39 @@ Widget _buildParagraph(
       );
     }
     if (single is PictureInlineNode) {
-      final String chosen = theme.brightness == Brightness.dark
-          ? (single.darkSource.isNotEmpty
-                ? single.darkSource
-                : single.lightSource)
-          : (single.lightSource.isNotEmpty
-                ? single.lightSource
-                : single.darkSource);
+      final ImageNode syntheticImage;
+      if (renderContext.resolveHtml) {
+        final String chosen = selectPictureSource(single, theme.brightness);
+        syntheticImage = ImageNode(
+          destination: chosen,
+          alt: single.alt,
+          title: single.title,
+          width: single.width,
+          height: single.height,
+          widthText: single.widthText,
+          heightText: single.heightText,
+          align: single.align,
+          span: single.span,
+        );
+      } else {
+        final String chosen = theme.brightness == Brightness.dark
+            ? (single.darkSource.isNotEmpty
+                  ? single.darkSource
+                  : single.lightSource)
+            : (single.lightSource.isNotEmpty
+                  ? single.lightSource
+                  : single.darkSource);
+        syntheticImage = ImageNode(
+          destination: chosen,
+          alt: single.alt,
+          span: single.span,
+        );
+      }
       return Align(
         alignment: _alignmentForTextAlign(renderContext.textAlign),
         child: buildMarkdownImageWidget(
           context: context,
-          node: ImageNode(
-            destination: chosen,
-            alt: single.alt,
-            span: single.span,
-          ),
+          node: syntheticImage,
           theme: theme,
           delegates: renderContext.delegates,
           urlPolicy: renderContext.urlPolicy,
@@ -1004,6 +1036,7 @@ Widget _buildParagraph(
     environment: renderContext.environment,
     effectiveStyleOverride: renderContext.resolvedBodyStyle,
     positionSpan: renderContext.inlinePositionSpan,
+    resolveHtml: renderContext.resolveHtml,
   );
 }
 
@@ -1896,6 +1929,7 @@ Widget _buildTable(
         minWidth: fastMinW,
         maxWidth: maxCellW,
         positionSpan: renderContext.inlinePositionSpan,
+        resolveHtml: renderContext.resolveHtml,
       );
     } else {
       final AlignmentGeometry boxAlign = _boxAlignmentForTableAlignment(
@@ -1914,6 +1948,7 @@ Widget _buildTable(
         onRequestLoadRemoteImages: renderContext.onRequestLoadRemoteImages,
         environment: env,
         positionSpan: renderContext.inlinePositionSpan,
+        resolveHtml: renderContext.resolveHtml,
       );
       cellContent = ConstrainedBox(
         constraints: richCellConstraints,
@@ -2020,10 +2055,17 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
         widget.renderContext.environment?.textDirection ??
         Directionality.maybeOf(context) ??
         TextDirection.ltr;
-    final List<MarkdownInlineNode> summaryNodes =
-        widget.node.summaryInlines.isNotEmpty
-        ? widget.node.summaryInlines
-        : <MarkdownInlineNode>[TextNode(widget.node.summary)];
+    final bool useFallbackDetailsLabel =
+        widget.renderContext.resolveHtml &&
+        !rawDetailsHasSummaryElement(widget.node);
+    final List<MarkdownInlineNode> summaryNodes = useFallbackDetailsLabel
+        ? const <MarkdownInlineNode>[TextNode('Details')]
+        : (widget.node.summaryInlines.isNotEmpty
+              ? widget.node.summaryInlines
+              : <MarkdownInlineNode>[TextNode(widget.node.summary)]);
+    final String summarySemanticLabel = useFallbackDetailsLabel
+        ? 'Details'
+        : widget.node.summary;
 
     return Container(
       width: double.infinity,
@@ -2037,7 +2079,7 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
         children: <Widget>[
           MarkdownInteractiveAction(
             onActivate: _toggle,
-            semanticLabel: widget.node.summary,
+            semanticLabel: summarySemanticLabel,
             expanded: _isOpen,
             focusBorderColor: theme.accent,
             focusBorderWidth: chrome.focusBorderWidth,
@@ -2093,6 +2135,7 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
                       environment: widget.renderContext.environment
                           ?.withSelectionMouseCursor(SystemMouseCursors.click),
                       positionSpan: widget.renderContext.inlinePositionSpan,
+                      resolveHtml: widget.renderContext.resolveHtml,
                     ),
                   ),
                 ],
@@ -2133,7 +2176,7 @@ Widget _buildAlignedBlock(
   final MarkdownBlockRenderContext alignedContext = renderContext.copyWith(
     textAlign: textAlign,
   );
-  return SizedBox(
+  final Widget alignedWidget = SizedBox(
     width: double.infinity,
     child: _buildBlockColumn(
       context,
@@ -2143,6 +2186,17 @@ Widget _buildAlignedBlock(
       textDirection: physicalDirection,
     ),
   );
+  if (renderContext.resolveHtml && renderContext.controller != null) {
+    final String? anchorId = rawAlignedAnchorId(node);
+    if (anchorId != null && anchorId.isNotEmpty) {
+      return MarkdownAnchorTarget(
+        slugs: <String>[anchorId],
+        controller: renderContext.controller,
+        child: alignedWidget,
+      );
+    }
+  }
+  return alignedWidget;
 }
 
 Widget _buildFigureBlock(
@@ -2202,6 +2256,7 @@ Widget _buildFigureBlock(
             onRequestLoadRemoteImages: renderContext.onRequestLoadRemoteImages,
             environment: renderContext.environment,
             positionSpan: renderContext.inlinePositionSpan,
+            resolveHtml: renderContext.resolveHtml,
           ),
         ],
       ],
@@ -2319,6 +2374,7 @@ Widget _buildDefinitionList(
                     renderContext.onRequestLoadRemoteImages,
                 environment: renderContext.environment,
                 positionSpan: renderContext.inlinePositionSpan,
+                resolveHtml: renderContext.resolveHtml,
               ),
               for (final List<MarkdownBlockNode> def in groups[g].definitions)
                 Padding(
@@ -2496,6 +2552,7 @@ Widget _buildFootnoteDefinition(
         environment: noteContext.environment,
         trailingSpans: trailingSpans,
         positionSpan: noteContext.inlinePositionSpan,
+        resolveHtml: noteContext.resolveHtml,
       ),
     );
     if (node.children.length == 1) {
@@ -2579,16 +2636,22 @@ Widget _buildHtmlChildBlock(
   required bool emitTopLevelSemantics,
 }) {
   final MarkdownBlockRenderContext childContext =
-      renderContext.spanRoot != null && !renderContext.suppressNestedBlockScope
+      !renderContext.resolveHtml &&
+          renderContext.spanRoot != null &&
+          !renderContext.suppressNestedBlockScope
       ? renderContext.withSuppressNestedBlockScope()
       : renderContext;
   if (block is HeadingNode) {
-    return _buildHeading(
-      context,
-      block,
+    return _wrapNestedBlockScope(
       childContext,
-      isTopLevel: false,
-      emitTopLevelSemantics: emitTopLevelSemantics,
+      block,
+      _buildHeading(
+        context,
+        block,
+        childContext,
+        isTopLevel: false,
+        emitTopLevelSemantics: emitTopLevelSemantics,
+      ),
     );
   }
   return buildMarkdownBlockWidget(context, block, childContext);
@@ -2633,6 +2696,7 @@ Widget _buildHtmlBlockEntry(
             onRequestLoadRemoteImages: renderContext.onRequestLoadRemoteImages,
             environment: renderContext.environment,
             positionSpan: renderContext.inlinePositionSpan,
+            resolveHtml: renderContext.resolveHtml,
           ),
         ),
         blockWidget,

@@ -885,6 +885,7 @@ final class IncrementalMarkdownParser {
       blocks: reconciled.blocks,
       frontmatter: phase1.frontmatter?.frontmatter,
       knownNoHeadings: !phase1.hasHeading,
+      headingCount: phase2.headingCount,
       footnotes: reconciled.footnotes,
       undefinedFootnoteReferences: phase2.undefinedFootnoteReferences,
       linkDefinitions: phase1.linkDefinitions,

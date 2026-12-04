@@ -12,6 +12,8 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart';
+// ignore: implementation_imports
+import 'package:markdown_engine/src/ast.dart' show rawPreResolvedHtmlFragment;
 
 /// Inherited scope exposing the live [SourceSpan] of the enclosing
 /// [MarkdownBlockNode] as a [ValueListenable] that updates across preceding
@@ -460,9 +462,13 @@ SourceSpan? findNestedBlockSpanById(MarkdownBlockNode root, String targetId) {
     case CodeBlockNode():
     case TableNode():
     case ThematicBreakNode():
-    case HtmlBlockNode():
     case MathBlockNode():
       return null;
+    case HtmlBlockNode():
+      if (rawPreResolvedHtmlFragment(root) == null) {
+        return null;
+      }
+      return _findNestedSpanInBlockList(root.resolvedBlocks, targetId);
   }
 }
 
@@ -532,9 +538,12 @@ void _updateNestedChildHandles(
     case CodeBlockNode():
     case TableNode():
     case ThematicBreakNode():
-    case HtmlBlockNode():
     case MathBlockNode():
       break;
+    case HtmlBlockNode():
+      if (rawPreResolvedHtmlFragment(root) != null) {
+        _updateNestedChildHandlesInList(root.resolvedBlocks, children, epoch);
+      }
   }
 }
 

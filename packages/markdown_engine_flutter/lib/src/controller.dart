@@ -11,6 +11,13 @@ import 'package:flutter/rendering.dart'
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart';
+// ignore: implementation_imports
+import 'package:markdown_engine/src/ast.dart'
+    show
+        rawAlignedAnchorId,
+        rawAnchorHasExplicitId,
+        rawLinkAnchorId,
+        rawLinkAnchorName;
 
 /// Immutable reading position inside a rendered [MarkdownDocument].
 @immutable
@@ -948,127 +955,287 @@ final class MarkdownController extends ChangeNotifier {
     notifyListeners();
   }
 
-  int? _findBlockIndexForAnchor(String normalizedSlug) {
+  List<MarkdownBlockNode>? _findAnchorBlockPath(String slug) {
+    final String key = _normalizeAnchor(slug);
+    if (key.isEmpty) {
+      return null;
+    }
+    return _findAnchorPathInDocument(key)?.path;
+  }
+
+  int? _findBlockIndexForAnchor(String normalizedSlug) =>
+      _findAnchorPathInDocument(normalizedSlug)?.topBlockIndex;
+
+  ({int topBlockIndex, List<MarkdownBlockNode> path})?
+  _findAnchorPathInDocument(String normalizedSlug) {
     final List<MarkdownBlockNode> blocks = _document.blocks;
+    final bool resolveHtml = _document.options.resolveHtml;
     for (int i = 0; i < blocks.length; i++) {
       if (!_showFrontmatter && blocks[i] is FrontmatterNode) {
         continue;
       }
-      if (_blockMatchesAnchor(blocks[i], normalizedSlug)) {
-        return i;
+      final List<MarkdownBlockNode> path = <MarkdownBlockNode>[];
+      if (_findAnchorPathInBlock(
+        blocks[i],
+        normalizedSlug,
+        path,
+        resolveHtml: resolveHtml,
+      )) {
+        return (topBlockIndex: i, path: path);
       }
     }
     return null;
   }
 
-  bool _blockMatchesAnchor(MarkdownBlockNode block, String normalizedSlug) {
+  bool _findAnchorPathInBlockList(
+    List<MarkdownBlockNode> blocks,
+    String normalizedSlug,
+    List<MarkdownBlockNode> path, {
+    required bool resolveHtml,
+  }) {
+    for (final MarkdownBlockNode child in blocks) {
+      if (_findAnchorPathInBlock(
+        child,
+        normalizedSlug,
+        path,
+        resolveHtml: resolveHtml,
+      )) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool _findAnchorPathInBlock(
+    MarkdownBlockNode block,
+    String normalizedSlug,
+    List<MarkdownBlockNode> path, {
+    required bool resolveHtml,
+  }) {
+    path.add(block);
+    bool matched = false;
     switch (block) {
       case HeadingNode():
         if (block.slug != null &&
             block.slug!.isNotEmpty &&
             _normalizeAnchor(block.slug!) == normalizedSlug) {
-          return true;
-        }
-        if (block.explicitId != null &&
+          matched = true;
+        } else if (block.explicitId != null &&
             block.explicitId!.isNotEmpty &&
             _normalizeAnchor(block.explicitId!) == normalizedSlug) {
-          return true;
+          matched = true;
+        } else {
+          final String fallbackSlug = slugifyHeadingText(
+            block.text,
+            style: _document.options.headingSlugStyle,
+          );
+          if (fallbackSlug.isNotEmpty &&
+              _normalizeAnchor(fallbackSlug) == normalizedSlug) {
+            matched = true;
+          } else {
+            matched = _inlinesMatchAnchor(
+              block.children,
+              normalizedSlug,
+              resolveHtml: resolveHtml,
+            );
+          }
         }
-        final String fallbackSlug = slugifyHeadingText(
-          block.text,
-          style: _document.options.headingSlugStyle,
-        );
-        if (fallbackSlug.isNotEmpty &&
-            _normalizeAnchor(fallbackSlug) == normalizedSlug) {
-          return true;
-        }
-        return _inlinesMatchAnchor(block.children, normalizedSlug);
       case ParagraphNode():
-        return _inlinesMatchAnchor(block.children, normalizedSlug);
+        matched = _inlinesMatchAnchor(
+          block.children,
+          normalizedSlug,
+          resolveHtml: resolveHtml,
+        );
       case BlockQuoteNode():
-        return block.children.any(
-          (MarkdownBlockNode c) => _blockMatchesAnchor(c, normalizedSlug),
+        matched = _findAnchorPathInBlockList(
+          block.children,
+          normalizedSlug,
+          path,
+          resolveHtml: resolveHtml,
         );
       case AlertNode():
-        return block.children.any(
-          (MarkdownBlockNode c) => _blockMatchesAnchor(c, normalizedSlug),
+        matched = _findAnchorPathInBlockList(
+          block.children,
+          normalizedSlug,
+          path,
+          resolveHtml: resolveHtml,
         );
       case ListNode():
-        return block.items.any(
-          (ListItemNode item) => _blockMatchesAnchor(item, normalizedSlug),
-        );
+        for (final ListItemNode item in block.items) {
+          if (_findAnchorPathInBlock(
+            item,
+            normalizedSlug,
+            path,
+            resolveHtml: resolveHtml,
+          )) {
+            matched = true;
+            break;
+          }
+        }
       case ListItemNode():
-        return block.children.any(
-          (MarkdownBlockNode c) => _blockMatchesAnchor(c, normalizedSlug),
+        matched = _findAnchorPathInBlockList(
+          block.children,
+          normalizedSlug,
+          path,
+          resolveHtml: resolveHtml,
         );
       case TableNode():
         for (final TableCellNode cell in block.headers) {
-          if (_inlinesMatchAnchor(cell.children, normalizedSlug)) {
-            return true;
+          if (_inlinesMatchAnchor(
+            cell.children,
+            normalizedSlug,
+            resolveHtml: resolveHtml,
+          )) {
+            matched = true;
+            break;
           }
         }
-        for (final List<TableCellNode> row in block.rows) {
-          for (final TableCellNode cell in row) {
-            if (_inlinesMatchAnchor(cell.children, normalizedSlug)) {
-              return true;
+        if (!matched) {
+          outer:
+          for (final List<TableCellNode> row in block.rows) {
+            for (final TableCellNode cell in row) {
+              if (_inlinesMatchAnchor(
+                cell.children,
+                normalizedSlug,
+                resolveHtml: resolveHtml,
+              )) {
+                matched = true;
+                break outer;
+              }
             }
           }
         }
-        return false;
       case DetailsBlockNode():
-        return _inlinesMatchAnchor(block.summaryInlines, normalizedSlug) ||
-            block.children.any(
-              (MarkdownBlockNode c) => _blockMatchesAnchor(c, normalizedSlug),
+        matched =
+            _inlinesMatchAnchor(
+              block.summaryInlines,
+              normalizedSlug,
+              resolveHtml: resolveHtml,
+            ) ||
+            _findAnchorPathInBlockList(
+              block.children,
+              normalizedSlug,
+              path,
+              resolveHtml: resolveHtml,
             );
       case AlignedBlockNode():
-        return block.children.any(
-          (MarkdownBlockNode c) => _blockMatchesAnchor(c, normalizedSlug),
-        );
+        if (resolveHtml) {
+          final String? anchorId = rawAlignedAnchorId(block);
+          if (anchorId != null &&
+              anchorId.isNotEmpty &&
+              _normalizeAnchor(anchorId) == normalizedSlug) {
+            matched = true;
+          }
+        }
+        if (!matched) {
+          matched = _findAnchorPathInBlockList(
+            block.children,
+            normalizedSlug,
+            path,
+            resolveHtml: resolveHtml,
+          );
+        }
       case FigureBlockNode():
-        return _inlinesMatchAnchor(block.captionInlines, normalizedSlug) ||
-            block.children.any(
-              (MarkdownBlockNode c) => _blockMatchesAnchor(c, normalizedSlug),
+        matched =
+            _inlinesMatchAnchor(
+              block.captionInlines,
+              normalizedSlug,
+              resolveHtml: resolveHtml,
+            ) ||
+            _findAnchorPathInBlockList(
+              block.children,
+              normalizedSlug,
+              path,
+              resolveHtml: resolveHtml,
             );
       case DefinitionListNode():
+        outerDef:
         for (final DefinitionGroup g in block.groups) {
-          if (_inlinesMatchAnchor(g.term, normalizedSlug)) {
-            return true;
+          if (_inlinesMatchAnchor(
+            g.term,
+            normalizedSlug,
+            resolveHtml: resolveHtml,
+          )) {
+            matched = true;
+            break;
           }
           for (final List<MarkdownBlockNode> def in g.definitions) {
-            if (def.any(
-              (MarkdownBlockNode c) => _blockMatchesAnchor(c, normalizedSlug),
+            if (_findAnchorPathInBlockList(
+              def,
+              normalizedSlug,
+              path,
+              resolveHtml: resolveHtml,
             )) {
-              return true;
+              matched = true;
+              break outerDef;
             }
           }
         }
-        return false;
       case FootnoteDefinitionNode():
-        return _normalizeAnchor('fn-${block.label}') == normalizedSlug ||
-            block.children.any(
-              (MarkdownBlockNode c) => _blockMatchesAnchor(c, normalizedSlug),
+        matched =
+            _normalizeAnchor('fn-${block.label}') == normalizedSlug ||
+            _findAnchorPathInBlockList(
+              block.children,
+              normalizedSlug,
+              path,
+              resolveHtml: resolveHtml,
             );
       case FootnoteSectionNode():
-        return block.definitions.any(
-          (FootnoteDefinitionNode d) => _blockMatchesAnchor(d, normalizedSlug),
-        );
+        for (final FootnoteDefinitionNode d in block.definitions) {
+          if (_findAnchorPathInBlock(
+            d,
+            normalizedSlug,
+            path,
+            resolveHtml: resolveHtml,
+          )) {
+            matched = true;
+            break;
+          }
+        }
+      case HtmlBlockNode():
+        if (resolveHtml) {
+          matched = _findAnchorPathInBlockList(
+            block.resolvedBlocks,
+            normalizedSlug,
+            path,
+            resolveHtml: resolveHtml,
+          );
+        }
       case FrontmatterNode():
       case CodeBlockNode():
       case ThematicBreakNode():
-      case HtmlBlockNode():
       case MathBlockNode():
-        return false;
+        matched = false;
     }
+    if (!matched) {
+      path.removeLast();
+    }
+    return matched;
   }
 
   bool _inlinesMatchAnchor(
     List<MarkdownInlineNode> inlines,
-    String normalizedSlug,
-  ) {
+    String normalizedSlug, {
+    required bool resolveHtml,
+  }) {
     for (final MarkdownInlineNode node in inlines) {
       switch (node) {
         case AnchorInlineNode():
-          if (_normalizeAnchor(node.id) == normalizedSlug) {
+          if (rawAnchorHasExplicitId(node) &&
+              node.id.isNotEmpty &&
+              _normalizeAnchor(node.id) == normalizedSlug) {
+            return true;
+          }
+          if (node.name != null &&
+              node.name!.isNotEmpty &&
+              _normalizeAnchor(node.name!) == normalizedSlug) {
+            return true;
+          }
+          if (_inlinesMatchAnchor(
+            node.children,
+            normalizedSlug,
+            resolveHtml: resolveHtml,
+          )) {
             return true;
           }
         case FootnoteRefNode():
@@ -1080,39 +1247,89 @@ final class MarkdownController extends ChangeNotifier {
             return true;
           }
         case EmphasisNode():
-          if (_inlinesMatchAnchor(node.children, normalizedSlug)) {
+          if (_inlinesMatchAnchor(
+            node.children,
+            normalizedSlug,
+            resolveHtml: resolveHtml,
+          )) {
             return true;
           }
         case StrongNode():
-          if (_inlinesMatchAnchor(node.children, normalizedSlug)) {
+          if (_inlinesMatchAnchor(
+            node.children,
+            normalizedSlug,
+            resolveHtml: resolveHtml,
+          )) {
             return true;
           }
         case StrikethroughNode():
-          if (_inlinesMatchAnchor(node.children, normalizedSlug)) {
+          if (_inlinesMatchAnchor(
+            node.children,
+            normalizedSlug,
+            resolveHtml: resolveHtml,
+          )) {
             return true;
           }
         case HighlightNode():
-          if (_inlinesMatchAnchor(node.children, normalizedSlug)) {
+          if (_inlinesMatchAnchor(
+            node.children,
+            normalizedSlug,
+            resolveHtml: resolveHtml,
+          )) {
             return true;
           }
         case SubscriptNode():
-          if (_inlinesMatchAnchor(node.children, normalizedSlug)) {
+          if (_inlinesMatchAnchor(
+            node.children,
+            normalizedSlug,
+            resolveHtml: resolveHtml,
+          )) {
             return true;
           }
         case SuperscriptNode():
-          if (_inlinesMatchAnchor(node.children, normalizedSlug)) {
+          if (_inlinesMatchAnchor(
+            node.children,
+            normalizedSlug,
+            resolveHtml: resolveHtml,
+          )) {
             return true;
           }
         case LinkNode():
-          if (_inlinesMatchAnchor(node.children, normalizedSlug)) {
+          if (resolveHtml) {
+            final String? anchorId = rawLinkAnchorId(node);
+            if (anchorId != null &&
+                anchorId.isNotEmpty &&
+                _normalizeAnchor(anchorId) == normalizedSlug) {
+              return true;
+            }
+            final String? anchorName = rawLinkAnchorName(node);
+            if (anchorName != null &&
+                anchorName.isNotEmpty &&
+                _normalizeAnchor(anchorName) == normalizedSlug) {
+              return true;
+            }
+          }
+          if (_inlinesMatchAnchor(
+            node.children,
+            normalizedSlug,
+            resolveHtml: resolveHtml,
+          )) {
             return true;
           }
         case KbdInlineNode():
-          if (_inlinesMatchAnchor(node.children, normalizedSlug)) {
+          if (_inlinesMatchAnchor(
+            node.children,
+            normalizedSlug,
+            resolveHtml: resolveHtml,
+          )) {
             return true;
           }
         case AbbrInlineNode():
-          if (_inlinesMatchAnchor(node.children, normalizedSlug)) {
+          if (_inlinesMatchAnchor(
+            node.children,
+            normalizedSlug,
+            resolveHtml: resolveHtml,
+          )) {
             return true;
           }
         case ImageNode():
@@ -1135,7 +1352,13 @@ final class MarkdownController extends ChangeNotifier {
     final String withoutHash = trimmed.startsWith('#')
         ? trimmed.substring(1)
         : trimmed;
-    return withoutHash.toLowerCase();
+    final String lower = withoutHash.toLowerCase();
+    if (lower.length > 13 &&
+        lower.codeUnitAt(0) == 0x75 &&
+        lower.startsWith('user-content-')) {
+      return lower.substring(13);
+    }
+    return lower;
   }
 
   @override
@@ -1153,6 +1376,19 @@ final class MarkdownController extends ChangeNotifier {
     super.dispose();
   }
 }
+
+/// Package-internal helper returning the outer-to-inner AST block path to the
+/// first block in `controller.document` defining anchor [slug], or `null` when
+/// absent.
+///
+/// When the target lives inside the body of one or more [DetailsBlockNode]s,
+/// each enclosing [DetailsBlockNode] appears before `path.last`. When the
+/// target lives in a [DetailsBlockNode]'s summary, that [DetailsBlockNode]
+/// is `path.last`.
+List<MarkdownBlockNode>? findAnchorBlockPath(
+  MarkdownController controller,
+  String slug,
+) => controller._findAnchorBlockPath(slug);
 
 final class _MountedBlockMetrics {
   const _MountedBlockMetrics({

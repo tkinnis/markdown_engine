@@ -1,6 +1,7 @@
 import 'package:meta/meta.dart';
 
 import 'entities.dart';
+import 'options.dart';
 import 'unicode.dart';
 import 'url_utils.dart';
 
@@ -941,6 +942,917 @@ String sanitizeRawHtml(
   }
 
   return out.toString();
+}
+
+/// Ensures [id] carries GitHub's `user-content-` anchor prefix without
+/// duplicating an existing prefix.
+String ensureUserContentPrefix(String id) =>
+    id.startsWith('user-content-') ? id : 'user-content-$id';
+
+/// Truncates [s] at the first ASCII C0 control code unit (`< 0x20`) other than
+/// horizontal tab (`0x09`), line feed (`0x0A`), or carriage return (`0x0D`).
+String truncateAtC0Control(String s) {
+  final int len = s.length;
+  for (int i = 0; i < len; i++) {
+    final int cu = s.codeUnitAt(i);
+    if (cu < 0x20 && cu != 0x09 && cu != 0x0A && cu != 0x0D) {
+      return s.substring(0, i);
+    }
+  }
+  return s;
+}
+
+const Set<String> _githubAllowedHtmlTags = <String>{
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'br',
+  'b',
+  'i',
+  'strong',
+  'em',
+  'a',
+  'pre',
+  'code',
+  'img',
+  'tt',
+  'div',
+  'ins',
+  'del',
+  'sup',
+  'sub',
+  'p',
+  'ol',
+  'ul',
+  'table',
+  'thead',
+  'tbody',
+  'tfoot',
+  'blockquote',
+  'dl',
+  'dt',
+  'dd',
+  'kbd',
+  'q',
+  'samp',
+  'var',
+  'hr',
+  'ruby',
+  'rt',
+  'rp',
+  'li',
+  'tr',
+  'td',
+  'th',
+  's',
+  'strike',
+  'summary',
+  'details',
+  'span',
+  'picture',
+  'source',
+  'figure',
+  'figcaption',
+};
+
+const Set<String> _githubVoidHtmlTags = <String>{'br', 'hr', 'img', 'source'};
+
+const Set<String> _githubBooleanHtmlAttrs = <String>{
+  'checked',
+  'compact',
+  'disabled',
+  'ismap',
+  'multiple',
+  'nohref',
+  'noshade',
+  'nowrap',
+  'open',
+  'readonly',
+  'reversed',
+  'selected',
+};
+
+const Set<String> _githubGlobalAllowedAttrs = <String>{
+  'abbr',
+  'accept',
+  'accept-charset',
+  'accesskey',
+  'align',
+  'alt',
+  'aria-describedby',
+  'aria-hidden',
+  'aria-label',
+  'aria-labelledby',
+  'axis',
+  'border',
+  'cellpadding',
+  'cellspacing',
+  'char',
+  'charoff',
+  'charset',
+  'checked',
+  'clear',
+  'cols',
+  'colspan',
+  'color',
+  'compact',
+  'coords',
+  'datetime',
+  'dir',
+  'disabled',
+  'enctype',
+  'for',
+  'frame',
+  'headers',
+  'height',
+  'hreflang',
+  'hspace',
+  'id',
+  'ismap',
+  'itemprop',
+  'label',
+  'lang',
+  'maxlength',
+  'media',
+  'method',
+  'multiple',
+  'nohref',
+  'noshade',
+  'nowrap',
+  'open',
+  'progress',
+  'prompt',
+  'readonly',
+  'rel',
+  'rev',
+  'reversed',
+  'role',
+  'rows',
+  'rowspan',
+  'rules',
+  'scope',
+  'selected',
+  'shape',
+  'size',
+  'sizes',
+  'span',
+  'start',
+  'summary',
+  'tabindex',
+  'title',
+  'type',
+  'usemap',
+  'valign',
+  'value',
+  'vspace',
+  'width',
+};
+
+const Set<String> _githubAutolinkSkipTags = <String>{
+  'a',
+  'code',
+  'pre',
+  'tt',
+  'kbd',
+  'samp',
+  'var',
+};
+
+const Set<String> _githubImplicitParagraphClosers = <String>{
+  'blockquote',
+  'details',
+  'div',
+  'dl',
+  'figure',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'hr',
+  'ol',
+  'p',
+  'pre',
+  'table',
+  'ul',
+};
+
+const Set<String> _githubHeadingTags = <String>{
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+};
+
+const Set<String> _githubTableBoundaryTags = <String>{
+  'table',
+  'thead',
+  'tbody',
+  'tfoot',
+  'tr',
+  'th',
+  'td',
+};
+
+/// Package-internal check for GitHub's HTML tag allowlist.
+bool isGithubAllowedHtmlTag(String lowerTag) =>
+    _githubAllowedHtmlTags.contains(lowerTag);
+
+/// Package-internal check for GitHub's HTML attribute allowlist on [lowerTag].
+bool isGithubAllowedHtmlAttr(String lowerTag, String lowerAttr) {
+  if (lowerAttr.startsWith('on') ||
+      lowerAttr == 'class' ||
+      lowerAttr == 'style' ||
+      lowerAttr.startsWith('data-') ||
+      _blockedAttributes.contains(lowerAttr)) {
+    return false;
+  }
+  if (_githubGlobalAllowedAttrs.contains(lowerAttr)) {
+    return true;
+  }
+  switch (lowerTag) {
+    case 'a':
+      return lowerAttr == 'href' || lowerAttr == 'name';
+    case 'img':
+      return lowerAttr == 'src' ||
+          lowerAttr == 'longdesc' ||
+          lowerAttr == 'srcset';
+    case 'source':
+      return lowerAttr == 'srcset';
+    case 'blockquote':
+    case 'q':
+    case 'del':
+    case 'ins':
+      return lowerAttr == 'cite';
+    default:
+      return false;
+  }
+}
+
+/// Package-internal GFM autolink match within plain text.
+typedef TextAutolinkMatch = ({int start, int end, String href, String label});
+
+final RegExp _githubTextAutolinkPattern = RegExp(
+  r'(?:https?://[^\s<]+|www\.[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+[^\s<]*|[a-zA-Z0-9._+-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)',
+);
+
+/// Finds GFM extended autolinks (`http://`, `https://`, `www.`, email) in
+/// plain [text] following GFM trailing-punctuation trimming rules.
+List<TextAutolinkMatch> findGithubTextAutolinks(
+  String text, {
+  required bool sanitizeUrls,
+  required MarkdownUrlPolicy urlPolicy,
+}) {
+  if (!text.contains('://') && !text.contains('www.') && !text.contains('@')) {
+    return const <TextAutolinkMatch>[];
+  }
+  final List<TextAutolinkMatch> matches = <TextAutolinkMatch>[];
+  for (final RegExpMatch m in _githubTextAutolinkPattern.allMatches(text)) {
+    final int start = m.start;
+    if (start > 0) {
+      final int prev = text.codeUnitAt(start - 1);
+      if (_isAutolinkWordChar(prev)) {
+        continue;
+      }
+    }
+    String raw = m.group(0)!;
+    final bool isEmail =
+        !raw.startsWith('http://') &&
+        !raw.startsWith('https://') &&
+        !raw.startsWith('www.');
+    if (isEmail) {
+      while (raw.endsWith('.') ||
+          raw.endsWith('-') ||
+          raw.endsWith('_') ||
+          raw.endsWith(',')) {
+        raw = raw.substring(0, raw.length - 1);
+      }
+      if (raw.isEmpty || !raw.contains('@')) {
+        continue;
+      }
+      final String href = 'mailto:$raw';
+      if (sanitizeUrls && !urlPolicy.isAllowed(href)) {
+        continue;
+      }
+      matches.add((
+        start: start,
+        end: start + raw.length,
+        href: href,
+        label: raw,
+      ));
+      continue;
+    }
+
+    raw = _trimGfmAutolinkTrailing(raw);
+    if (raw.isEmpty) {
+      continue;
+    }
+    final String href = raw.startsWith('www.') ? 'http://$raw' : raw;
+    if (sanitizeUrls && !urlPolicy.isAllowed(href)) {
+      continue;
+    }
+    matches.add((
+      start: start,
+      end: start + raw.length,
+      href: href,
+      label: raw,
+    ));
+  }
+  return matches;
+}
+
+bool _isAutolinkWordChar(int cu) =>
+    (cu >= 0x30 && cu <= 0x39) ||
+    (cu >= 0x41 && cu <= 0x5A) ||
+    (cu >= 0x61 && cu <= 0x7A) ||
+    cu == 0x5F;
+
+String _trimGfmAutolinkTrailing(String raw) {
+  String s = raw;
+  while (s.isNotEmpty) {
+    final int last = s.codeUnitAt(s.length - 1);
+    if (last == 0x3F || // ?
+        last == 0x21 || // !
+        last == 0x2E || // .
+        last == 0x2C || // ,
+        last == 0x3A || // :
+        last == 0x2A || // *
+        last == 0x5F || // _
+        last == 0x7E || // ~
+        last == 0x27 || // '
+        last == 0x22) {
+      // "
+      s = s.substring(0, s.length - 1);
+      continue;
+    }
+    if (last == 0x29) {
+      int openCount = 0;
+      int closeCount = 0;
+      for (int i = 0; i < s.length; i++) {
+        final int c = s.codeUnitAt(i);
+        if (c == 0x28) {
+          openCount++;
+        } else if (c == 0x29) {
+          closeCount++;
+        }
+      }
+      if (closeCount > openCount) {
+        s = s.substring(0, s.length - 1);
+        continue;
+      }
+    }
+    if (last == 0x3B) {
+      final int amp = s.lastIndexOf('&');
+      if (amp != -1 && amp + 1 < s.length - 1) {
+        bool allAlnum = true;
+        for (int i = amp + 1; i < s.length - 1; i++) {
+          final int c = s.codeUnitAt(i);
+          if (!_isAsciiAlpha(c) && !(c >= 0x30 && c <= 0x39)) {
+            allAlnum = false;
+            break;
+          }
+        }
+        if (allAlnum) {
+          s = s.substring(0, amp);
+          continue;
+        }
+      }
+    }
+    break;
+  }
+  return s;
+}
+
+final class _GithubSanitizeFrame {
+  _GithubSanitizeFrame(
+    this.tag, {
+    required this.out,
+    this.foster,
+    this.implicit = false,
+  });
+
+  final String tag;
+  final StringBuffer out;
+  final StringBuffer? foster;
+  final bool implicit;
+  bool needsDivLeadingNewline = false;
+}
+
+/// Sanitizes an HTML block fragment under GitHub's `html-pipeline` tag and
+/// attribute allowlists, `user-content-` anchor prefixing, heading slug
+/// injection, `<tbody>` wrapping, `<caption>` foster-parenting, nested `<a>`
+/// closing, and GFM autolinking.
+String sanitizeGithubHtmlFragment(
+  String html, {
+  required MarkdownOptions options,
+  List<String?> headingSlugs = const <String?>[],
+}) {
+  if (html.isEmpty) {
+    return '';
+  }
+  final String source = options.gfmTagFilter ? applyGfmTagFilter(html) : html;
+  final MarkdownUrlPolicy urlPolicy = options.urlPolicy;
+  final MarkdownUrlPolicy imagePolicy = options.effectiveImageUrlPolicy;
+
+  final StringBuffer rootOut = StringBuffer();
+  final List<_GithubSanitizeFrame> stack = <_GithubSanitizeFrame>[
+    _GithubSanitizeFrame('#root', out: rootOut),
+  ];
+  int tableCellDepth = 0;
+  int autolinkSkipDepth = 0;
+  int headingCursor = 0;
+
+  StringBuffer currentBuffer({bool isInlineContent = false}) {
+    final _GithubSanitizeFrame top = stack.last;
+    if (isInlineContent && top.tag == 'table' && top.foster != null) {
+      return top.foster!;
+    }
+    return top.out;
+  }
+
+  void popTop() {
+    if (stack.length <= 1) {
+      return;
+    }
+    final _GithubSanitizeFrame popped = stack.removeLast();
+    if (popped.tag == 'td' || popped.tag == 'th') {
+      tableCellDepth--;
+    }
+    if (_githubAutolinkSkipTags.contains(popped.tag)) {
+      autolinkSkipDepth--;
+    }
+    if (popped.tag == 'table') {
+      final StringBuffer parentBuf = stack.last.out;
+      final String fosterStr = popped.foster?.toString() ?? '';
+      if (fosterStr.isNotEmpty) {
+        parentBuf.write(fosterStr);
+      }
+      parentBuf
+        ..write(popped.out.toString())
+        ..write('</table>');
+    } else {
+      popped.out
+        ..write('</')
+        ..write(popped.tag)
+        ..write('>');
+    }
+  }
+
+  void popDownTo(int targetIndex) {
+    while (stack.length - 1 >= targetIndex && stack.length > 1) {
+      popTop();
+    }
+  }
+
+  void closeIfOpenWithin(
+    Set<String> targets, {
+    Set<String> stopAt = _githubTableBoundaryTags,
+  }) {
+    for (int i = stack.length - 1; i >= 1; i--) {
+      final String t = stack[i].tag;
+      if (targets.contains(t)) {
+        popDownTo(i);
+        return;
+      }
+      if (stopAt.contains(t)) {
+        return;
+      }
+    }
+  }
+
+  void writeText(String rawText) {
+    if (rawText.isEmpty) {
+      return;
+    }
+    final _GithubSanitizeFrame top = stack.last;
+    final bool isWsOnly = _isAllHtmlWs(rawText);
+    if (top.needsDivLeadingNewline) {
+      if (!rawText.startsWith('\n') && !isWsOnly) {
+        top.needsDivLeadingNewline = false;
+      } else if (rawText.startsWith('\n')) {
+        top.needsDivLeadingNewline = false;
+      }
+    }
+    final StringBuffer target = (top.tag == 'table' && top.foster != null)
+        ? (isWsOnly ? top.out : top.foster!)
+        : top.out;
+    if (!options.gfmAutolinks || autolinkSkipDepth > 0 || isWsOnly) {
+      target.write(rawText);
+      return;
+    }
+    final List<TextAutolinkMatch> links = findGithubTextAutolinks(
+      rawText,
+      sanitizeUrls: options.sanitizeUrls,
+      urlPolicy: urlPolicy,
+    );
+    if (links.isEmpty) {
+      target.write(rawText);
+      return;
+    }
+    int cursor = 0;
+    for (final TextAutolinkMatch link in links) {
+      if (link.start > cursor) {
+        target.write(rawText.substring(cursor, link.start));
+      }
+      target.write('<a href="');
+      writeEscapedHtml(target, link.href);
+      target.write('">');
+      target.write(link.label);
+      target.write('</a>');
+      cursor = link.end;
+    }
+    if (cursor < rawText.length) {
+      target.write(rawText.substring(cursor));
+    }
+  }
+
+  final int len = source.length;
+  int i = 0;
+
+  while (i < len) {
+    final int lt = source.indexOf('<', i);
+    if (lt == -1) {
+      writeText(source.substring(i));
+      break;
+    }
+    if (lt > i) {
+      writeText(source.substring(i, lt));
+    }
+    if (lt + 1 >= len) {
+      writeText('&lt;');
+      break;
+    }
+
+    final int nextCu = source.codeUnitAt(lt + 1);
+
+    // 1. Comments, CDATA, declarations.
+    if (nextCu == 0x21) {
+      if (source.startsWith('<!--', lt)) {
+        if (source.startsWith('<!-->', lt)) {
+          i = lt + 5;
+          continue;
+        }
+        if (source.startsWith('<!--->', lt)) {
+          i = lt + 6;
+          continue;
+        }
+        final int end = source.indexOf('-->', lt + 4);
+        i = end == -1 ? len : end + 3;
+        continue;
+      }
+      if (source.startsWith('<![CDATA[', lt)) {
+        final int end = source.indexOf(']]>', lt + 9);
+        i = end == -1 ? len : end + 3;
+        continue;
+      }
+      final int end = source.indexOf('>', lt + 2);
+      i = end == -1 ? len : end + 1;
+      continue;
+    }
+
+    // 2. Processing instructions.
+    if (nextCu == 0x3F) {
+      final int end = source.indexOf('?>', lt + 2);
+      i = end == -1 ? len : end + 2;
+      continue;
+    }
+
+    // 3. Closing tag.
+    if (nextCu == 0x2F) {
+      if (lt + 2 >= len || !_isAsciiAlpha(source.codeUnitAt(lt + 2))) {
+        writeText('&lt;');
+        i = lt + 1;
+        continue;
+      }
+      int pos = lt + 2;
+      while (pos < len && _isTagNameChar(source.codeUnitAt(pos))) {
+        pos++;
+      }
+      final String lowerTag = source.substring(lt + 2, pos).toLowerCase();
+      final _ParsedTagTail? tail = _scanTagAttributesToClose(
+        source,
+        pos,
+        collectAttrs: false,
+      );
+      if (tail == null) {
+        i = len;
+        continue;
+      }
+      i = tail.nextIndex;
+      if (!_githubAllowedHtmlTags.contains(lowerTag) ||
+          _githubVoidHtmlTags.contains(lowerTag)) {
+        continue;
+      }
+      if (lowerTag == 'table') {
+        for (int sIdx = stack.length - 1; sIdx >= 1; sIdx--) {
+          if (stack[sIdx].tag == 'table') {
+            popDownTo(sIdx);
+            break;
+          }
+        }
+      } else if (lowerTag == 'thead' ||
+          lowerTag == 'tbody' ||
+          lowerTag == 'tfoot') {
+        closeIfOpenWithin(<String>{lowerTag}, stopAt: const <String>{'table'});
+      } else if (lowerTag == 'tr') {
+        closeIfOpenWithin(
+          const <String>{'tr'},
+          stopAt: const <String>{'thead', 'tbody', 'tfoot', 'table'},
+        );
+      } else if (lowerTag == 'td' || lowerTag == 'th') {
+        closeIfOpenWithin(
+          <String>{lowerTag},
+          stopAt: const <String>{'tr', 'table'},
+        );
+      } else if (lowerTag == 'ul' || lowerTag == 'ol') {
+        closeIfOpenWithin(
+          <String>{lowerTag},
+          stopAt: const <String>{'table', 'td', 'th', 'dl'},
+        );
+      } else if (lowerTag == 'li') {
+        closeIfOpenWithin(
+          const <String>{'li'},
+          stopAt: const <String>{'ul', 'ol', 'table', 'td', 'th'},
+        );
+      } else if (lowerTag == 'dl') {
+        closeIfOpenWithin(
+          const <String>{'dl'},
+          stopAt: const <String>{'table', 'td', 'th', 'ul', 'ol'},
+        );
+      } else if (lowerTag == 'dt' || lowerTag == 'dd') {
+        closeIfOpenWithin(
+          <String>{lowerTag},
+          stopAt: const <String>{'dl', 'table', 'td', 'th'},
+        );
+      } else {
+        closeIfOpenWithin(<String>{lowerTag}, stopAt: _githubTableBoundaryTags);
+      }
+      continue;
+    }
+
+    // 4. Opening tag.
+    if (!_isAsciiAlpha(nextCu)) {
+      writeText('&lt;');
+      i = lt + 1;
+      continue;
+    }
+    int pos = lt + 1;
+    while (pos < len && _isTagNameChar(source.codeUnitAt(pos))) {
+      pos++;
+    }
+    final String lowerTag = source.substring(lt + 1, pos).toLowerCase();
+    final bool isAllowed = _githubAllowedHtmlTags.contains(lowerTag);
+    final _ParsedTagTail? tail = _scanTagAttributesToClose(
+      source,
+      pos,
+      collectAttrs: isAllowed,
+    );
+    if (tail == null) {
+      i = len;
+      continue;
+    }
+    i = tail.nextIndex;
+
+    if (lowerTag == 'plaintext') {
+      i = len;
+      continue;
+    }
+    if (!options.gfmTagFilter &&
+        _rawTextSubtreeStripElements.contains(lowerTag)) {
+      i = _skipUntilRawTextClose(source, i, lowerTag);
+      continue;
+    }
+    if (!isAllowed) {
+      continue;
+    }
+
+    // Implicit closures.
+    if (lowerTag == 'a') {
+      closeIfOpenWithin(const <String>{'a'});
+    } else if (lowerTag == 'li') {
+      closeIfOpenWithin(
+        const <String>{'li'},
+        stopAt: const <String>{'ul', 'ol', 'table', 'td', 'th', 'dl'},
+      );
+    } else if (lowerTag == 'dt' || lowerTag == 'dd') {
+      closeIfOpenWithin(
+        const <String>{'dt', 'dd'},
+        stopAt: const <String>{'dl', 'table', 'td', 'th', 'ul', 'ol'},
+      );
+    } else if (lowerTag == 'td' || lowerTag == 'th') {
+      closeIfOpenWithin(
+        const <String>{'td', 'th'},
+        stopAt: const <String>{'tr', 'thead', 'tbody', 'tfoot', 'table'},
+      );
+    } else if (lowerTag == 'tr') {
+      closeIfOpenWithin(
+        const <String>{'tr', 'td', 'th'},
+        stopAt: const <String>{'thead', 'tbody', 'tfoot', 'table'},
+      );
+      if (stack.last.tag == 'table') {
+        final StringBuffer tBuf = stack.last.out;
+        tBuf.write('<tbody>');
+        stack.add(_GithubSanitizeFrame('tbody', out: tBuf, implicit: true));
+      }
+    } else if (lowerTag == 'thead' ||
+        lowerTag == 'tbody' ||
+        lowerTag == 'tfoot') {
+      closeIfOpenWithin(
+        const <String>{'thead', 'tbody', 'tfoot', 'tr', 'td', 'th'},
+        stopAt: const <String>{'table'},
+      );
+    } else if (_githubImplicitParagraphClosers.contains(lowerTag)) {
+      closeIfOpenWithin(const <String>{'p'});
+      if (_githubHeadingTags.contains(lowerTag)) {
+        closeIfOpenWithin(_githubHeadingTags);
+      }
+    }
+
+    // Emit leading newline after `<div>` when immediately followed by a child
+    // element.
+    if (stack.last.needsDivLeadingNewline) {
+      stack.last.out.write('\n');
+      stack.last.needsDivLeadingNewline = false;
+    }
+
+    final bool isVoid = _githubVoidHtmlTags.contains(lowerTag);
+    final bool isTableTag = lowerTag == 'table';
+    final bool isTableStructural =
+        lowerTag == 'thead' ||
+        lowerTag == 'tbody' ||
+        lowerTag == 'tfoot' ||
+        lowerTag == 'tr' ||
+        lowerTag == 'td' ||
+        lowerTag == 'th';
+
+    final StringBuffer target;
+    _GithubSanitizeFrame? newTableFrame;
+    if (isTableTag) {
+      final StringBuffer tBuf = StringBuffer();
+      final StringBuffer foster = StringBuffer();
+      newTableFrame = _GithubSanitizeFrame('table', out: tBuf, foster: foster);
+      target = tBuf;
+    } else {
+      target = currentBuffer(isInlineContent: !isTableStructural);
+    }
+
+    target
+      ..write('<')
+      ..write(lowerTag);
+
+    bool emittedIdAttr = false;
+    if (tail.attrs.isNotEmpty) {
+      final Set<String> seenAttrs = <String>{};
+      for (final _RawHtmlAttr attr in tail.attrs) {
+        final String lowerName = attr.name.toLowerCase();
+        if (!seenAttrs.add(lowerName)) {
+          continue;
+        }
+        if (!isGithubAllowedHtmlAttr(lowerTag, lowerName)) {
+          continue;
+        }
+        final String? rawValue = attr.value;
+        if (rawValue == null) {
+          if (_githubBooleanHtmlAttrs.contains(lowerName)) {
+            target
+              ..write(' ')
+              ..write(lowerName)
+              ..write('=""');
+          } else {
+            target
+              ..write(' ')
+              ..write(lowerName);
+          }
+          continue;
+        }
+        final String decoded = decodeHtmlEntities(rawValue);
+        if (lowerName == 'href' || lowerName == 'cite') {
+          final String trimmedUrl = decoded.trim();
+          if (trimmedUrl.isEmpty ||
+              (options.sanitizeUrls && !urlPolicy.isAllowed(trimmedUrl))) {
+            continue;
+          }
+          target
+            ..write(' ')
+            ..write(lowerName)
+            ..write('="');
+          writeEscapedHtml(target, truncateAtC0Control(trimmedUrl));
+          target.write('"');
+          continue;
+        }
+        if (lowerName == 'src' || lowerName == 'longdesc') {
+          final String trimmedUrl = decoded.trim();
+          if (trimmedUrl.isEmpty ||
+              (options.sanitizeUrls && !imagePolicy.isAllowed(trimmedUrl))) {
+            continue;
+          }
+          target
+            ..write(' ')
+            ..write(lowerName)
+            ..write('="');
+          writeEscapedHtml(target, truncateAtC0Control(trimmedUrl));
+          target.write('"');
+          continue;
+        }
+        if (lowerName == 'srcset') {
+          final String trimmedSrcset = decoded.trim();
+          if (trimmedSrcset.isEmpty ||
+              (options.sanitizeUrls &&
+                  !isAllowedSrcset(trimmedSrcset, imagePolicy))) {
+            continue;
+          }
+          target.write(' srcset="');
+          writeEscapedHtml(target, truncateAtC0Control(trimmedSrcset));
+          target.write('"');
+          continue;
+        }
+        if (lowerName == 'id' || (lowerTag == 'a' && lowerName == 'name')) {
+          final String cleanedId = truncateAtC0Control(decoded).trim();
+          if (cleanedId.isEmpty) {
+            continue;
+          }
+          final String prefixed = ensureUserContentPrefix(cleanedId);
+          target
+            ..write(' ')
+            ..write(lowerName)
+            ..write('="');
+          writeEscapedHtml(target, prefixed);
+          target.write('"');
+          if (lowerName == 'id') {
+            emittedIdAttr = true;
+          }
+          continue;
+        }
+        final String cleanedVal = truncateAtC0Control(decoded);
+        target
+          ..write(' ')
+          ..write(lowerName)
+          ..write('="');
+        writeEscapedHtml(target, cleanedVal);
+        target.write('"');
+      }
+    }
+
+    if (_githubHeadingTags.contains(lowerTag) && tableCellDepth == 0) {
+      final String? slug = headingCursor < headingSlugs.length
+          ? headingSlugs[headingCursor]
+          : null;
+      headingCursor++;
+      if (!emittedIdAttr &&
+          options.headingSlugs &&
+          slug != null &&
+          slug.isNotEmpty) {
+        target.write(' id="');
+        writeEscapedHtml(target, ensureUserContentPrefix(slug));
+        target.write('"');
+      }
+    }
+
+    target.write('>');
+
+    if (!isVoid) {
+      if (newTableFrame != null) {
+        stack.add(newTableFrame);
+      } else {
+        final _GithubSanitizeFrame frame = _GithubSanitizeFrame(
+          lowerTag,
+          out: target,
+        );
+        if (lowerTag == 'div') {
+          frame.needsDivLeadingNewline = true;
+        }
+        stack.add(frame);
+        if (lowerTag == 'td' || lowerTag == 'th') {
+          tableCellDepth++;
+        }
+        if (_githubAutolinkSkipTags.contains(lowerTag)) {
+          autolinkSkipDepth++;
+        }
+      }
+    }
+  }
+
+  while (stack.length > 1) {
+    popTop();
+  }
+
+  final String result = rootOut.toString();
+  return _isAllHtmlWs(result) ? '' : result;
+}
+
+bool _isAllHtmlWs(String s) {
+  for (int i = 0; i < s.length; i++) {
+    if (!_isHtmlWs(s.codeUnitAt(i))) {
+      return false;
+    }
+  }
+  return true;
 }
 
 final class _RawHtmlAttr {

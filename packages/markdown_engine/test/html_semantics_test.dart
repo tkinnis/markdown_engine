@@ -1,0 +1,1551 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+
+import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/ast.dart';
+import 'package:markdown_engine/src/html_block_parser.dart'
+    show
+        HtmlBlockEntry,
+        ResolvedHtmlFragment,
+        debugHtmlFragmentParseCount,
+        debugResetHtmlFragmentParseCount;
+import 'package:test/test.dart';
+
+import '../../../tool/src/github_corpus.dart';
+import '../../../tool/src/github_html_normalizer.dart';
+
+String _resolveRepoRoot() {
+  if (File('corpus/github/manifest.json').existsSync()) {
+    return Directory.current.path;
+  }
+  final Directory upTwo = Directory.current.parent.parent;
+  if (File('${upTwo.path}/corpus/github/manifest.json').existsSync()) {
+    return upTwo.path;
+  }
+  throw StateError(
+    'Unable to locate repository root from ${Directory.current.path}.',
+  );
+}
+
+String _readRepoFile(String relativePath) =>
+    File('${_resolveRepoRoot()}/$relativePath').readAsStringSync();
+
+MarkdownOptions _githubResolveOptionsForMode(String mode) {
+  if (mode == 'gfm') {
+    return const MarkdownOptions(
+      resolveHtml: true,
+      headingSlugStyle: MarkdownSlugStyle.github,
+      headingSlugs: false,
+      explicitHeadingIds: false,
+      frontmatter: false,
+      abbreviations: false,
+      smartPunctuation: false,
+      inlineBreaks: true,
+    );
+  }
+  return const MarkdownOptions(
+    resolveHtml: true,
+    headingSlugStyle: MarkdownSlugStyle.github,
+    explicitHeadingIds: false,
+    abbreviations: false,
+    smartPunctuation: false,
+  );
+}
+
+MarkdownDocument _streamAll(
+  String source, {
+  required MarkdownOptions options,
+  int chunkSize = 1,
+}) {
+  final StreamingMarkdownController ctrl = StreamingMarkdownController(
+    options: options,
+  );
+  for (int i = 0; i < source.length; i += chunkSize) {
+    final int end = i + chunkSize < source.length
+        ? i + chunkSize
+        : source.length;
+    ctrl.append(source.substring(i, end));
+  }
+  return ctrl.finish();
+}
+
+void _assertAllChildIdsPrefixed(List<MarkdownBlockNode> blocks, String prefix) {
+  for (final MarkdownBlockNode b in blocks) {
+    expect(
+      b.blockId.startsWith(prefix),
+      isTrue,
+      reason: 'Expected ${b.blockId} to start with $prefix',
+    );
+    switch (b) {
+      case BlockQuoteNode():
+        _assertAllChildIdsPrefixed(b.children, prefix);
+      case AlertNode():
+        _assertAllChildIdsPrefixed(b.children, prefix);
+      case ListNode():
+        for (final ListItemNode item in b.items) {
+          expect(item.blockId.startsWith(prefix), isTrue);
+          _assertAllChildIdsPrefixed(item.children, prefix);
+        }
+      case ListItemNode():
+        _assertAllChildIdsPrefixed(b.children, prefix);
+      case DetailsBlockNode():
+        _assertAllChildIdsPrefixed(b.children, prefix);
+      case AlignedBlockNode():
+        _assertAllChildIdsPrefixed(b.children, prefix);
+      case FigureBlockNode():
+        _assertAllChildIdsPrefixed(b.children, prefix);
+      case DefinitionListNode():
+        for (final DefinitionGroup g in b.groups) {
+          for (final List<MarkdownBlockNode> def in g.definitions) {
+            _assertAllChildIdsPrefixed(def, prefix);
+          }
+        }
+      case FootnoteDefinitionNode():
+        _assertAllChildIdsPrefixed(b.children, prefix);
+      case FootnoteSectionNode():
+        for (final FootnoteDefinitionNode def in b.definitions) {
+          expect(def.blockId.startsWith(prefix), isTrue);
+          _assertAllChildIdsPrefixed(def.children, prefix);
+        }
+      case FrontmatterNode():
+      case HeadingNode():
+      case ParagraphNode():
+      case CodeBlockNode():
+      case TableNode():
+      case ThematicBreakNode():
+      case HtmlBlockNode():
+      case MathBlockNode():
+        break;
+    }
+  }
+}
+
+List<MarkdownBlockNode> _normalizeBlockIds(List<MarkdownBlockNode> blocks) {
+  int seq = 0;
+  String alloc(String _) => 'n${seq++}';
+  return <MarkdownBlockNode>[
+    for (final MarkdownBlockNode b in blocks)
+      rebindBlockIdsWithAllocator(b, alloc),
+  ];
+}
+
+void _collectHtmlBlocks(
+  List<MarkdownBlockNode> blocks,
+  List<HtmlBlockNode> out,
+) {
+  for (final MarkdownBlockNode b in blocks) {
+    switch (b) {
+      case HtmlBlockNode():
+        out.add(b);
+      case BlockQuoteNode():
+        _collectHtmlBlocks(b.children, out);
+      case AlertNode():
+        _collectHtmlBlocks(b.children, out);
+      case ListNode():
+        for (final ListItemNode item in b.items) {
+          _collectHtmlBlocks(item.children, out);
+        }
+      case ListItemNode():
+        _collectHtmlBlocks(b.children, out);
+      case DetailsBlockNode():
+        _collectHtmlBlocks(b.children, out);
+      case AlignedBlockNode():
+        _collectHtmlBlocks(b.children, out);
+      case FigureBlockNode():
+        _collectHtmlBlocks(b.children, out);
+      case DefinitionListNode():
+        for (final DefinitionGroup g in b.groups) {
+          for (final List<MarkdownBlockNode> def in g.definitions) {
+            _collectHtmlBlocks(def, out);
+          }
+        }
+      case FootnoteDefinitionNode():
+        _collectHtmlBlocks(b.children, out);
+      case FootnoteSectionNode():
+        for (final FootnoteDefinitionNode def in b.definitions) {
+          _collectHtmlBlocks(def.children, out);
+        }
+      case FrontmatterNode():
+      case HeadingNode():
+      case ParagraphNode():
+      case CodeBlockNode():
+      case TableNode():
+      case ThematicBreakNode():
+      case MathBlockNode():
+        break;
+    }
+  }
+}
+
+void _assertDocumentsParity(
+  MarkdownDocument candidate,
+  MarkdownDocument reference, {
+  required String label,
+}) {
+  expect(
+    candidate.outline.length,
+    reference.outline.length,
+    reason: '$label: outline length',
+  );
+  for (int i = 0; i < reference.outline.length; i++) {
+    final MarkdownOutlineItem a = candidate.outline[i];
+    final MarkdownOutlineItem b = reference.outline[i];
+    expect(a.text, b.text, reason: '$label: outline[$i].text');
+    expect(a.level, b.level, reason: '$label: outline[$i].level');
+    expect(a.slug, b.slug, reason: '$label: outline[$i].slug');
+    expect(a.line, b.line, reason: '$label: outline[$i].line');
+    expect(a.span, b.span, reason: '$label: outline[$i].span');
+  }
+  expect(
+    candidate.remoteImageAddresses,
+    reference.remoteImageAddresses,
+    reason: '$label: remoteImageAddresses',
+  );
+  expect(candidate.toHtml(), reference.toHtml(), reason: '$label: toHtml');
+  expect(
+    candidate.toPlainText(style: MarkdownTextStyle.rendered),
+    reference.toPlainText(style: MarkdownTextStyle.rendered),
+    reason: '$label: rendered plainText',
+  );
+  expect(
+    candidate.blocks.length,
+    reference.blocks.length,
+    reason: '$label: top-level block count',
+  );
+  for (int i = 0; i < reference.blocks.length; i++) {
+    expect(
+      candidate.renderedTextOf(candidate.blocks[i]).text,
+      reference.renderedTextOf(reference.blocks[i]).text,
+      reason: '$label: renderedTextOf block[$i]',
+    );
+  }
+  final int lineCount = '\n'.allMatches(reference.source).length + 1;
+  for (int line = 1; line <= lineCount; line++) {
+    final List<MarkdownBlockNode> candPath = candidate.blockPathAtLine(line);
+    final List<MarkdownBlockNode> refPath = reference.blockPathAtLine(line);
+    expect(
+      candPath.length,
+      refPath.length,
+      reason: '$label: blockPathAtLine($line) length',
+    );
+    for (int j = 0; j < refPath.length; j++) {
+      expect(
+        candPath[j].runtimeType,
+        refPath[j].runtimeType,
+        reason: '$label: blockPathAtLine($line)[$j] type',
+      );
+      expect(
+        candPath[j].span,
+        refPath[j].span,
+        reason: '$label: blockPathAtLine($line)[$j] span',
+      );
+    }
+  }
+
+  final List<HtmlBlockNode> candHtml = <HtmlBlockNode>[];
+  final List<HtmlBlockNode> refHtml = <HtmlBlockNode>[];
+  _collectHtmlBlocks(candidate.blocks, candHtml);
+  _collectHtmlBlocks(reference.blocks, refHtml);
+  expect(candHtml.length, refHtml.length, reason: '$label: HtmlBlock count');
+  debugResetHtmlFragmentParseCount();
+  for (int i = 0; i < refHtml.length; i++) {
+    final HtmlBlockNode c = candHtml[i];
+    final HtmlBlockNode r = refHtml[i];
+    final List<MarkdownBlockNode> cResolved = c.resolvedBlocks;
+    final List<MarkdownBlockNode> rResolved = r.resolvedBlocks;
+    _assertAllChildIdsPrefixed(cResolved, '${c.blockId}-');
+    expect(
+      _normalizeBlockIds(cResolved),
+      _normalizeBlockIds(rResolved),
+      reason: '$label: HtmlBlock[$i].resolvedBlocks deep equality',
+    );
+    final ResolvedHtmlFragment cFrag = resolveHtmlBlockFragment(c);
+    final ResolvedHtmlFragment rFrag = resolveHtmlBlockFragment(r);
+    final List<HtmlBlockEntry>? cEntries = cFrag.entries;
+    final List<HtmlBlockEntry>? rEntries = rFrag.entries;
+    expect(
+      cEntries == null,
+      rEntries == null,
+      reason: '$label: HtmlBlock[$i].entries nullability',
+    );
+    if (cEntries != null && rEntries != null) {
+      expect(
+        cEntries.length,
+        rEntries.length,
+        reason: '$label: HtmlBlock[$i].entries length',
+      );
+      final List<MarkdownBlockNode> cEntryBlocks = _normalizeBlockIds(
+        <MarkdownBlockNode>[for (final HtmlBlockEntry e in cEntries) e.block],
+      );
+      final List<MarkdownBlockNode> rEntryBlocks = _normalizeBlockIds(
+        <MarkdownBlockNode>[for (final HtmlBlockEntry e in rEntries) e.block],
+      );
+      expect(
+        cEntryBlocks,
+        rEntryBlocks,
+        reason: '$label: HtmlBlock[$i].entries blocks',
+      );
+      for (int e = 0; e < rEntries.length; e++) {
+        expect(
+          cEntries[e].tableCaption,
+          rEntries[e].tableCaption,
+          reason: '$label: HtmlBlock[$i].entries[$e].tableCaption',
+        );
+      }
+    }
+  }
+  expect(
+    debugHtmlFragmentParseCount,
+    0,
+    reason: '$label: zero parseHtmlBlockFragment calls during parity check',
+  );
+}
+
+void main() {
+  const MarkdownEngine engine = MarkdownEngine();
+  const IncrementalMarkdownParser incremental = IncrementalMarkdownParser();
+
+  setUp(debugResetHtmlFragmentParseCount);
+
+  group('HTML semantics (resolveHtml)', () {
+    test('Test 1: resolveHtml single-parse, lazy HeadingSlugBatch, and '
+        'Isolate.run worker+receiver invariant', () async {
+      // Mutations that must fail this test:
+      // (a) Resolving HeadingSlugBatch eagerly mid-parse (throws or drops 'html-head-1').
+      // (b) Reading node.slug inside _withBlockId or fragment rebinding.
+      // (c) Skipping parse-time fragment resolution inside Isolate.run.
+      // (d) Nulling next._preResolved in rebindMatchedBlock under !sameConfig.
+      // (e) Re-invoking parseHtmlBlockFragment during shiftSpan, reconcileBlockIds,
+      //     or rebindBlockIdsWithAllocator.
+      const MarkdownOptions opts = MarkdownOptions(resolveHtml: true);
+      const String src =
+          '<table><tr><td>Cell</td></tr></table>\n\n'
+          '<h2>HTML head</h2>\n\n'
+          '<div><details><summary>S</summary><p>Body</p></details></div>\n\n'
+          '<picture>\n'
+          '  <source media="(prefers-color-scheme: dark)" srcset="https://example.org/d.png">\n'
+          '  <img src="https://example.org/l.png" alt="Logo">\n'
+          '</picture>\n\n'
+          '## HTML head\n';
+
+      // Direct parse on main isolate.
+      debugResetHtmlFragmentParseCount();
+      final MarkdownDocument directDoc = engine.parse(src, options: opts);
+      expect(debugHtmlFragmentParseCount, 4);
+      expect(directDoc.blocks.whereType<HtmlBlockNode>().length, 4);
+      expect(
+        directDoc.outline.map((MarkdownOutlineItem o) => o.slug).toList(),
+        <String>['html-head', 'html-head-1'],
+      );
+      expect(debugHtmlFragmentParseCount, 4);
+
+      // Worker isolate parse + transfer to receiving isolate.
+      final (
+        MarkdownDocument doc,
+        int workerParseCount,
+      ) = await Isolate.run<(MarkdownDocument, int)>(() {
+        debugResetHtmlFragmentParseCount();
+        final MarkdownDocument parsed = const MarkdownEngine().parse(
+          src,
+          options: opts,
+        );
+        return (parsed, debugHtmlFragmentParseCount);
+      });
+      expect(workerParseCount, 4);
+
+      debugResetHtmlFragmentParseCount();
+      final List<HtmlBlockNode> htmlBlocks = doc.blocks
+          .whereType<HtmlBlockNode>()
+          .toList();
+      expect(htmlBlocks, hasLength(4));
+      for (final HtmlBlockNode h in htmlBlocks) {
+        final List<MarkdownBlockNode> resolved = h.resolvedBlocks;
+        expect(resolved, isNotEmpty);
+        _assertAllChildIdsPrefixed(resolved, '${h.blockId}-');
+      }
+      expect(
+        doc.outline.map((MarkdownOutlineItem o) => o.slug).toList(),
+        <String>['html-head', 'html-head-1'],
+      );
+      expect(doc.remoteImageAddresses, <String>[
+        'https://example.org/l.png',
+        'https://example.org/d.png',
+      ]);
+
+      // shiftSpan transfers _preResolved with zero reparses.
+      for (final HtmlBlockNode h in htmlBlocks) {
+        final HtmlBlockNode shifted = h.shiftSpan(12, 2);
+        expect(shifted.span, h.span.shift(12, 2));
+        expect(
+          shifted.resolvedBlocks.first.span,
+          h.resolvedBlocks.first.span.shift(12, 2),
+        );
+      }
+      expect(debugHtmlFragmentParseCount, 0);
+
+      // reconcileBlockIds under sameConfig (resolveHtml: true -> true).
+      final MarkdownDocument nextTrue = engine.parse(
+        'Intro\n\n$src',
+        options: opts,
+      );
+      debugResetHtmlFragmentParseCount();
+      final MarkdownDocument reconciledSame = reconcileBlockIds(doc, nextTrue);
+      expect(
+        reconciledSame.outline.map((MarkdownOutlineItem o) => o.slug).toList(),
+        <String>['html-head', 'html-head-1'],
+      );
+      for (final HtmlBlockNode h
+          in reconciledSame.blocks.whereType<HtmlBlockNode>()) {
+        _assertAllChildIdsPrefixed(h.resolvedBlocks, '${h.blockId}-');
+      }
+      expect(debugHtmlFragmentParseCount, 0);
+
+      // reconcileBlockIds under !sameConfig (resolveHtml: false -> true).
+      final MarkdownDocument prevFalse = engine.parse(
+        src,
+        options: const MarkdownOptions(),
+      );
+      debugResetHtmlFragmentParseCount();
+      final MarkdownDocument reconciledSwitch = reconcileBlockIds(
+        prevFalse,
+        nextTrue,
+      );
+      expect(
+        reconciledSwitch.outline
+            .map((MarkdownOutlineItem o) => o.slug)
+            .toList(),
+        <String>['html-head', 'html-head-1'],
+      );
+      for (final HtmlBlockNode h
+          in reconciledSwitch.blocks.whereType<HtmlBlockNode>()) {
+        expect(rawPreResolvedHtmlFragment(h), isNotNull);
+        _assertAllChildIdsPrefixed(h.resolvedBlocks, '${h.blockId}-');
+      }
+      expect(debugHtmlFragmentParseCount, 0);
+
+      // rebindBlockIdsWithAllocator preserves _preResolved with zero reparses.
+      final HtmlBlockNode headingHtml = htmlBlocks[1];
+      final HtmlBlockNode rebound =
+          rebindBlockIdsWithAllocator(headingHtml, (String _) => 'rebound-h')
+              as HtmlBlockNode;
+      expect(rebound.blockId, 'rebound-h');
+      _assertAllChildIdsPrefixed(rebound.resolvedBlocks, 'rebound-h-');
+      expect(debugHtmlFragmentParseCount, 0);
+    });
+
+    test('Test 2: HTML headings in outline, Markdown explicitHeadingIds rule '
+        'under both settings, and indented/cell/empty HTML headings', () {
+      // Mutations that must fail this test:
+      // (a) Ignoring options.explicitHeadingIds on HTML <h3 id="custom">.
+      // (b) Disagreeing between parse, collectSettledHeadingTexts, and
+      //     recomputeSlugsAndOutline.
+      // (c) Failing to advance baseSpan past rawHtml leading whitespace.
+      // (d) Consuming headingSlugs inside <td>/<th> or emitting empty id="user-content-".
+      final MarkdownOptions githubOpts = _githubResolveOptionsForMode(
+        'markdown',
+      );
+
+      // (a) Unmodified corpus fixture.
+      final String fixtureInput = _readRepoFile(
+        'corpus/github/inputs/html-headings-anchors-and-dedup.md',
+      );
+      final String fixtureExpected = _readRepoFile(
+        'corpus/github/expected/html-headings-anchors-and-dedup.html',
+      );
+      final MarkdownDocument fixtureDoc = engine.parse(
+        fixtureInput,
+        options: githubOpts,
+      );
+      expect(
+        fixtureDoc.outline.map((MarkdownOutlineItem o) => o.slug).toList(),
+        <String>['html-head', 'centred-title', 'html-head-1'],
+      );
+      expect(
+        fixtureDoc.outline.map((MarkdownOutlineItem o) => o.level).toList(),
+        <int>[2, 1, 2],
+      );
+      expect(
+        fixtureDoc.outline.map((MarkdownOutlineItem o) => o.line).toList(),
+        <int>[1, 3, 5],
+      );
+      expect(
+        normalizeGithubHtmlForComparison(fixtureDoc.toHtml(), mode: 'markdown'),
+        normalizeGithubHtmlForComparison(fixtureExpected, mode: 'markdown'),
+      );
+
+      // (b) 4-heading input under explicitHeadingIds: false and true.
+      const String fourHeadings =
+          '<h2>HTML head</h2>\n\n'
+          '<h1 align="center">Centred Title</h1>\n\n'
+          '<h3 id="custom">HTML head</h3>\n\n'
+          '## HTML head\n';
+
+      for (final bool explicitIds in <bool>[false, true]) {
+        final List<String> expectedSlugs = explicitIds
+            ? <String>['html-head', 'centred-title', 'custom', 'html-head-1']
+            : <String>[
+                'html-head',
+                'centred-title',
+                'html-head-1',
+                'html-head-2',
+              ];
+        final MarkdownOptions baseOpts = MarkdownOptions(
+          resolveHtml: true,
+          headingSlugStyle: MarkdownSlugStyle.github,
+          explicitHeadingIds: explicitIds,
+        );
+        final MarkdownOptions settleHtmlOpts = baseOpts.copyWith(
+          detailsBlocks: false,
+          figureBlocks: false,
+          alignedBlocks: false,
+        );
+
+        final MarkdownDocument full = engine.parse(
+          fourHeadings,
+          options: baseOpts,
+        );
+        expect(
+          full.outline.map((MarkdownOutlineItem o) => o.slug).toList(),
+          expectedSlugs,
+          reason: 'full parse explicitHeadingIds=$explicitIds',
+        );
+        final HeadingNode h3Node =
+            (full.blocks[2] as HtmlBlockNode).resolvedBlocks.single
+                as HeadingNode;
+        expect(h3Node.explicitId, 'custom');
+        expect(
+          full.toHtml(),
+          contains('<h3 id="user-content-custom">HTML head</h3>'),
+        );
+
+        // Streaming (1-char chunks) both with default containers and settled HTML blocks.
+        final MarkdownDocument streamedDefault = _streamAll(
+          fourHeadings,
+          options: baseOpts,
+          chunkSize: 1,
+        );
+        final MarkdownDocument streamedSettled = _streamAll(
+          fourHeadings,
+          options: settleHtmlOpts,
+          chunkSize: 1,
+        );
+        expect(
+          streamedDefault.outline
+              .map((MarkdownOutlineItem o) => o.slug)
+              .toList(),
+          expectedSlugs,
+          reason: 'stream default explicitHeadingIds=$explicitIds',
+        );
+        expect(
+          streamedSettled.outline
+              .map((MarkdownOutlineItem o) => o.slug)
+              .toList(),
+          expectedSlugs,
+          reason: 'stream settled explicitHeadingIds=$explicitIds',
+        );
+
+        // Incremental edit prepending a heading and then removing it.
+        const String prefix = '<h2>HTML head</h2>\n\n';
+        final IncrementalParseResult inc1 = incremental.parseIncremental(
+          '$prefix$fourHeadings',
+          previousDocument: full,
+          editStartOffset: 0,
+          editOldEndOffset: 0,
+          editNewEndOffset: prefix.length,
+          options: baseOpts,
+        );
+        final MarkdownDocument ref1 = engine.parse(
+          '$prefix$fourHeadings',
+          options: baseOpts,
+        );
+        expect(
+          inc1.document.outline.map((MarkdownOutlineItem o) => o.slug).toList(),
+          ref1.outline.map((MarkdownOutlineItem o) => o.slug).toList(),
+          reason: 'incremental prepend explicitHeadingIds=$explicitIds',
+        );
+
+        final IncrementalParseResult inc2 = incremental.parseIncremental(
+          fourHeadings,
+          previousDocument: inc1.document,
+          editStartOffset: 0,
+          editOldEndOffset: prefix.length,
+          editNewEndOffset: 0,
+          options: baseOpts,
+        );
+        expect(
+          inc2.document.outline.map((MarkdownOutlineItem o) => o.slug).toList(),
+          expectedSlugs,
+          reason: 'incremental delete explicitHeadingIds=$explicitIds',
+        );
+      }
+
+      // (c) Indented HTML heading, table-cell heading, and empty slug heading.
+      final MarkdownDocument indentedDoc = engine.parse(
+        '  <h2>Indented</h2>\n',
+        options: githubOpts,
+      );
+      expect(indentedDoc.outline, hasLength(1));
+      expect(
+        indentedDoc.outline.single.span,
+        const SourceSpan(
+          startOffset: 2,
+          endOffset: 19,
+          startLine: 1,
+          endLine: 1,
+        ),
+      );
+
+      final MarkdownDocument cellAndEmptyDoc = engine.parse(
+        '<table><tr><td><h2>Cell</h2></td></tr></table>\n'
+        '<h2>After</h2>\n'
+        '<h2>!</h2>\n',
+        options: githubOpts,
+      );
+      expect(
+        cellAndEmptyDoc.outline.map((MarkdownOutlineItem o) => o.slug).toList(),
+        <String>['after', ''],
+      );
+      final String cellHtml = cellAndEmptyDoc.toHtml();
+      expect(cellHtml, contains('<td><h2>Cell</h2></td>'));
+      expect(cellHtml, contains('<h2 id="user-content-after">After</h2>'));
+      expect(cellHtml, contains('<h2>!</h2>'));
+      expect(cellHtml, isNot(contains('id="user-content-"')));
+    });
+
+    test('Test 3: remote-image scheme matrix and picture srcset collection', () {
+      // Mutations that must fail this test:
+      // (a) Omitting HtmlBlockNode, PictureInlineNode.lightSourceSet, or
+      //     AnchorInlineNode.children in _LazyRemoteImageCollector.
+      // (b) Rejecting srcset-before-media or light-only inline <picture>.
+      // (c) Leaking resolveHtml image collection onto resolveHtml: false.
+      const String matrixSrc =
+          '<div>\n'
+          '  <img src="https://example.org/https.png" alt="a">\n'
+          '  <img src="http://example.org/http.png" alt="b">\n'
+          '  <img src="//cdn.example/proto.png" alt="c">\n'
+          '  <img src="ftp://example.org/ftp.png" alt="d">\n'
+          '  <img src="custom://host/custom.png" alt="e">\n'
+          '  <img src="data:image/png;base64,AA==" alt="f">\n'
+          '  <img src="#frag" alt="g">\n'
+          '  <img src="relative/path.png" alt="h">\n'
+          '  <img src="C:/local/a.png" alt="i">\n'
+          '  <img src="javascript:alert(1)" alt="j">\n'
+          '</div>\n\n'
+          '<picture>\n'
+          '  <source srcset="https://example.org/blk-dark-1x.png 1x, https://example.org/blk-dark-2x.png 2x" media="(prefers-color-scheme: dark)">\n'
+          '  <source media="(prefers-color-scheme: light)" srcset="https://example.org/blk-light-1x.png 1x, https://example.org/blk-light-2x.png 2x">\n'
+          '  <img src="https://example.org/blk-fallback.png" alt="BlockPic">\n'
+          '</picture>\n\n'
+          'Inline <img src="https://example.org/inline-img.png" alt="in"> '
+          '<picture><source srcset="https://example.org/in-light.png 1x, https://example.org/in-light-2x.png 2x" media="(prefers-color-scheme: light)"><img src="https://example.org/in-fallback.png" alt="LightOnly"></picture> '
+          '<a name="x"><img src="https://example.org/anchor-child.png" alt="ac"></a>.\n';
+
+      final MarkdownDocument resolvedDoc = engine.parse(
+        matrixSrc,
+        options: const MarkdownOptions(resolveHtml: true),
+      );
+      expect(resolvedDoc.remoteImageAddresses, <String>[
+        'https://example.org/https.png',
+        'http://example.org/http.png',
+        '//cdn.example/proto.png',
+        'https://example.org/blk-fallback.png',
+        'https://example.org/blk-light-1x.png',
+        'https://example.org/blk-light-2x.png',
+        'https://example.org/blk-dark-1x.png',
+        'https://example.org/blk-dark-2x.png',
+        'https://example.org/inline-img.png',
+        'https://example.org/in-fallback.png',
+        'https://example.org/in-light.png',
+        'https://example.org/in-light-2x.png',
+        'https://example.org/anchor-child.png',
+      ]);
+
+      // Verify inline light-only srcset-before-media <picture> became a PictureInlineNode.
+      final ParagraphNode inlinePara = resolvedDoc.blocks.last as ParagraphNode;
+      final PictureInlineNode lightOnlyPic = inlinePara.children
+          .whereType<PictureInlineNode>()
+          .single;
+      expect(lightOnlyPic.darkSource, isEmpty);
+      expect(
+        lightOnlyPic.lightSourceSet,
+        'https://example.org/in-light.png 1x, https://example.org/in-light-2x.png 2x',
+      );
+      expect(lightOnlyPic.lightSource, 'https://example.org/in-fallback.png');
+
+      // Custom imageUrlPolicy permitting ftp: and custom: schemes.
+      final MarkdownDocument customPolicyDoc = engine.parse(
+        matrixSrc,
+        options: const MarkdownOptions(
+          resolveHtml: true,
+          imageUrlPolicy: MarkdownUrlPolicy(
+            allowedSchemes: <String>{'https', 'http', 'ftp', 'custom'},
+          ),
+        ),
+      );
+      expect(
+        customPolicyDoc.remoteImageAddresses,
+        containsAll(<String>[
+          'ftp://example.org/ftp.png',
+          'custom://host/custom.png',
+        ]),
+      );
+      expect(
+        customPolicyDoc.remoteImageAddresses,
+        isNot(contains('javascript:alert(1)')),
+      );
+
+      // Default resolveHtml: false contributes zero HTML-block images.
+      final MarkdownDocument defaultDoc = engine.parse(
+        matrixSrc,
+        options: const MarkdownOptions(),
+      );
+      expect(
+        defaultDoc.remoteImageAddresses,
+        isNot(contains('https://example.org/https.png')),
+      );
+      expect(
+        defaultDoc.remoteImageAddresses,
+        isNot(contains('https://example.org/blk-dark-1x.png')),
+      );
+      expect(
+        defaultDoc.remoteImageAddresses,
+        isNot(contains('https://example.org/in-light-2x.png')),
+      );
+    });
+
+    test('Test 4: AST fields, rebuild preservation, standalone AnchorInlineNode '
+        'plain text, ==, hashCode, contentHash, blockContentEqualsNoHash, and shiftSpan', () {
+      // Mutations that must fail this test:
+      // (a) Leaving AnchorInlineNode empty in _hasNonEmptyInlinePlainText or
+      //     _writeInlinesPlainText (standalone '<a name="only">anchor-only</a>' returns '').
+      // (b) Dropping anchorId/anchorName in _rebuildLinkNode or createBlockedLinkNodeFromExisting.
+      // (c) Dropping empty anchored LinkNodes in _InlineSpaceNormalizer or _trimTrailingSpaces.
+      // (d) Dropping hasSummaryElement or anchorId in _withBlockId, ==, hashCode, or contentHash.
+      // (e) Omitting any new field from _inlineContentEqual / blockContentEqualsNoHash.
+      const MarkdownOptions opts = MarkdownOptions(resolveHtml: true);
+
+      // Public const AnchorInlineNode backward compatibility.
+      const AnchorInlineNode publicAnchor = AnchorInlineNode('id');
+      expect(publicAnchor.id, 'id');
+      expect(publicAnchor.name, isNull);
+      expect(publicAnchor.children, isEmpty);
+      expect(publicAnchor.toPlainText(), '');
+
+      // Standalone <a name="only">anchor-only</a> (zero sibling TextNodes).
+      final MarkdownDocument standaloneAnchorDoc = engine.parse(
+        '<a name="only">anchor-only</a>',
+        options: opts,
+      );
+      expect(standaloneAnchorDoc.toPlainText(), 'anchor-only');
+      expect(
+        standaloneAnchorDoc.toPlainText(style: MarkdownTextStyle.rendered),
+        'anchor-only',
+      );
+
+      // html-inline-anchor-name fixture + shiftSpan preserving hasExplicitId.
+      final String anchorFixture = _readRepoFile(
+        'corpus/github/inputs/html-inline-anchor-name.md',
+      );
+      final MarkdownDocument anchorDoc = engine.parse(
+        anchorFixture,
+        options: opts,
+      );
+      expect(
+        anchorDoc.toPlainText(),
+        'Paragraph with named target and dual anchor.',
+      );
+      final ParagraphNode shiftedAnchorPara =
+          (anchorDoc.blocks.single as ParagraphNode).shiftSpan(5, 1);
+      final List<AnchorInlineNode> shiftedAnchors = shiftedAnchorPara.children
+          .whereType<AnchorInlineNode>()
+          .toList();
+      expect(shiftedAnchors, hasLength(2));
+      expect(shiftedAnchors[0].name, 'legacy-name');
+      expect(rawAnchorHasExplicitId(shiftedAnchors[0]), isFalse);
+      expect(shiftedAnchors[1].id, 'primary-id');
+      expect(shiftedAnchors[1].name, 'secondary-name');
+      expect(rawAnchorHasExplicitId(shiftedAnchors[1]), isTrue);
+
+      // Space normalization inside AnchorInlineNode.children.
+      final MarkdownDocument spacedAnchorDoc = engine.parse(
+        '<div> <a name="n"> spaced </a> text </div>',
+        options: opts,
+      );
+      expect(
+        spacedAnchorDoc.toPlainText(style: MarkdownTextStyle.rendered),
+        'spaced text',
+      );
+
+      // LinkNode anchor preservation across _rebuildLinkNode, space normalizers,
+      // and createBlockedLinkNodeFromExisting (emoji post-pass).
+      final MarkdownDocument linkAnchorHtmlDoc = engine.parse(
+        '<p><a id="link-anchor" href="https://example.org">go</a></p>\n\n'
+        '<p><a id="empty-link" href="https://example.org"></a>go</p>\n\n'
+        '<a id="empty-link" href="https://example.org"></a>go\n\n'
+        '<a id="emoji-link" href="https://example.org">:rocket:</a>\n',
+        options: opts,
+      );
+      final LinkNode htmlLink =
+          ((linkAnchorHtmlDoc.blocks[0] as HtmlBlockNode).resolvedBlocks.single
+                      as ParagraphNode)
+                  .children
+                  .single
+              as LinkNode;
+      expect(rawLinkAnchorId(htmlLink), 'link-anchor');
+
+      final ParagraphNode emptyLinkHtmlPara =
+          (linkAnchorHtmlDoc.blocks[1] as HtmlBlockNode).resolvedBlocks.single
+              as ParagraphNode;
+      final LinkNode emptyLinkInHtml =
+          emptyLinkHtmlPara.children.first as LinkNode;
+      expect(rawLinkAnchorId(emptyLinkInHtml), 'empty-link');
+      expect(emptyLinkInHtml.children, isEmpty);
+
+      final ParagraphNode emptyLinkMdPara =
+          linkAnchorHtmlDoc.blocks[2] as ParagraphNode;
+      final LinkNode emptyLinkMd = emptyLinkMdPara.children.first as LinkNode;
+      expect(rawLinkAnchorId(emptyLinkMd), 'empty-link');
+      expect(
+        engine
+            .parse(
+              '<a id="empty-link" href="https://example.org"></a>go',
+              options: opts,
+            )
+            .toHtml()
+            .trim(),
+        '<p><a href="https://example.org" id="user-content-empty-link"></a>go</p>',
+      );
+
+      final LinkNode emojiLink =
+          (linkAnchorHtmlDoc.blocks[3] as ParagraphNode).children.single
+              as LinkNode;
+      expect(rawLinkAnchorId(emojiLink), 'emoji-link');
+      expect(emojiLink.toPlainText(), '🚀');
+
+      // _withBlockId preserves rawAlignedAnchorId and rawDetailsHasSummaryElement.
+      final MarkdownDocument htmlContainerDoc = engine.parse(
+        '<div><div align="center" id="hero"><p>Hero</p></div>'
+        '<details><p>Body</p></details></div>',
+        options: opts,
+      );
+      final List<MarkdownBlockNode> innerBlocks =
+          (htmlContainerDoc.blocks.single as HtmlBlockNode).resolvedBlocks;
+      final AlignedBlockNode alignedInHtml = innerBlocks[0] as AlignedBlockNode;
+      final DetailsBlockNode detailsInHtml = innerBlocks[1] as DetailsBlockNode;
+      expect(rawAlignedAnchorId(alignedInHtml), 'hero');
+      expect(rawDetailsHasSummaryElement(detailsInHtml), isFalse);
+
+      // Allowed and blocked <img> with % width, height, align, and C0-truncated title.
+      final MarkdownDocument imgDoc = engine.parse(
+        '<p><img src="https://example.org/a.png" width="50%" height="25%" '
+        'align="right" title="ctrl&#x0007;title" alt="bidi&#x202E;label"></p>\n\n'
+        '<p><img src="javascript:alert(1)" width="50%" height="25%" '
+        'align="right" title="ctrl&#x0007;title" alt="blocked"></p>\n',
+        options: opts,
+      );
+      final ImageNode allowedImg =
+          ((imgDoc.blocks[0] as HtmlBlockNode).resolvedBlocks.single
+                      as ParagraphNode)
+                  .children
+                  .single
+              as ImageNode;
+      expect(allowedImg.width, isNull);
+      expect(allowedImg.height, isNull);
+      expect(allowedImg.widthText, '50%');
+      expect(allowedImg.heightText, '25%');
+      expect(allowedImg.align, 'right');
+      expect(allowedImg.title, 'ctrl');
+      expect(allowedImg.alt, 'bidi\u202Elabel');
+
+      final ImageNode blockedImg =
+          ((imgDoc.blocks[1] as HtmlBlockNode).resolvedBlocks.single
+                      as ParagraphNode)
+                  .children
+                  .single
+              as ImageNode;
+      expect(isBlockedImageNode(blockedImg), isTrue);
+      expect(blockedImg.widthText, '50%');
+      expect(blockedImg.heightText, '25%');
+      expect(blockedImg.align, 'right');
+      expect(blockedImg.title, 'ctrl');
+
+      // Mutating each new field flips ==, hashCode, contentHash, and blockContentEqualsNoHash.
+      void assertBlockPairDiffers(
+        MarkdownBlockNode a,
+        MarkdownBlockNode b,
+        String fieldName,
+      ) {
+        expect(a == b, isFalse, reason: '$fieldName: ==');
+        expect(
+          a.hashCode == b.hashCode,
+          isFalse,
+          reason: '$fieldName: hashCode',
+        );
+        expect(
+          a.contentHash == b.contentHash,
+          isFalse,
+          reason: '$fieldName: contentHash',
+        );
+        expect(
+          blockContentEqualsNoHash(a, b),
+          isFalse,
+          reason: '$fieldName: blockContentEqualsNoHash',
+        );
+      }
+
+      ParagraphNode wrapInline(MarkdownInlineNode inline) =>
+          createFrozenParagraphNode(
+            blockId: 'p0',
+            children: <MarkdownInlineNode>[inline],
+            span: SourceSpan.zero,
+          );
+
+      // ImageNode fields.
+      final ImageNode baseImg = createFrozenImageNode(
+        destination: 'https://example.org/a.png',
+        alt: 'a',
+        title: null,
+        width: null,
+        height: null,
+        widthText: '50%',
+        heightText: '25%',
+        align: 'left',
+        children: emptyFrozenInlineList,
+        span: SourceSpan.zero,
+      );
+      assertBlockPairDiffers(
+        wrapInline(baseImg),
+        wrapInline(
+          createFrozenImageNode(
+            destination: 'https://example.org/a.png',
+            alt: 'a',
+            title: null,
+            width: null,
+            height: null,
+            widthText: '60%',
+            heightText: '25%',
+            align: 'left',
+            children: emptyFrozenInlineList,
+            span: SourceSpan.zero,
+          ),
+        ),
+        'ImageNode.widthText',
+      );
+      assertBlockPairDiffers(
+        wrapInline(baseImg),
+        wrapInline(
+          createFrozenImageNode(
+            destination: 'https://example.org/a.png',
+            alt: 'a',
+            title: null,
+            width: null,
+            height: null,
+            widthText: '50%',
+            heightText: '30%',
+            align: 'left',
+            children: emptyFrozenInlineList,
+            span: SourceSpan.zero,
+          ),
+        ),
+        'ImageNode.heightText',
+      );
+      assertBlockPairDiffers(
+        wrapInline(baseImg),
+        wrapInline(
+          createFrozenImageNode(
+            destination: 'https://example.org/a.png',
+            alt: 'a',
+            title: null,
+            width: null,
+            height: null,
+            widthText: '50%',
+            heightText: '25%',
+            align: 'right',
+            children: emptyFrozenInlineList,
+            span: SourceSpan.zero,
+          ),
+        ),
+        'ImageNode.align',
+      );
+
+      // PictureInlineNode fields.
+      const PictureInlineNode basePic = PictureInlineNode(
+        lightSource: 'https://example.org/l.png',
+        darkSource: 'https://example.org/d.png',
+        alt: 'Logo',
+        lightSourceSet: 'https://example.org/l.png 1x',
+        title: 'T1',
+        width: 100,
+        height: 50,
+        widthText: '100',
+        heightText: '50',
+        align: 'center',
+      );
+      assertBlockPairDiffers(
+        wrapInline(basePic),
+        wrapInline(
+          const PictureInlineNode(
+            lightSource: 'https://example.org/l.png',
+            darkSource: 'https://example.org/d.png',
+            alt: 'Logo',
+            lightSourceSet: 'https://example.org/l2.png 2x',
+            title: 'T1',
+            width: 100,
+            height: 50,
+            widthText: '100',
+            heightText: '50',
+            align: 'center',
+          ),
+        ),
+        'PictureInlineNode.lightSourceSet',
+      );
+      assertBlockPairDiffers(
+        wrapInline(basePic),
+        wrapInline(
+          const PictureInlineNode(
+            lightSource: 'https://example.org/l.png',
+            darkSource: 'https://example.org/d.png',
+            alt: 'Logo',
+            lightSourceSet: 'https://example.org/l.png 1x',
+            title: 'T2',
+            width: 100,
+            height: 50,
+            widthText: '100',
+            heightText: '50',
+            align: 'center',
+          ),
+        ),
+        'PictureInlineNode.title',
+      );
+      assertBlockPairDiffers(
+        wrapInline(basePic),
+        wrapInline(
+          const PictureInlineNode(
+            lightSource: 'https://example.org/l.png',
+            darkSource: 'https://example.org/d.png',
+            alt: 'Logo',
+            lightSourceSet: 'https://example.org/l.png 1x',
+            title: 'T1',
+            width: 200,
+            height: 50,
+            widthText: '100',
+            heightText: '50',
+            align: 'center',
+          ),
+        ),
+        'PictureInlineNode.width',
+      );
+      assertBlockPairDiffers(
+        wrapInline(basePic),
+        wrapInline(
+          const PictureInlineNode(
+            lightSource: 'https://example.org/l.png',
+            darkSource: 'https://example.org/d.png',
+            alt: 'Logo',
+            lightSourceSet: 'https://example.org/l.png 1x',
+            title: 'T1',
+            width: 100,
+            height: 60,
+            widthText: '100',
+            heightText: '50',
+            align: 'center',
+          ),
+        ),
+        'PictureInlineNode.height',
+      );
+      assertBlockPairDiffers(
+        wrapInline(basePic),
+        wrapInline(
+          const PictureInlineNode(
+            lightSource: 'https://example.org/l.png',
+            darkSource: 'https://example.org/d.png',
+            alt: 'Logo',
+            lightSourceSet: 'https://example.org/l.png 1x',
+            title: 'T1',
+            width: 100,
+            height: 50,
+            widthText: '50%',
+            heightText: '50',
+            align: 'center',
+          ),
+        ),
+        'PictureInlineNode.widthText',
+      );
+      assertBlockPairDiffers(
+        wrapInline(basePic),
+        wrapInline(
+          const PictureInlineNode(
+            lightSource: 'https://example.org/l.png',
+            darkSource: 'https://example.org/d.png',
+            alt: 'Logo',
+            lightSourceSet: 'https://example.org/l.png 1x',
+            title: 'T1',
+            width: 100,
+            height: 50,
+            widthText: '100',
+            heightText: '25%',
+            align: 'center',
+          ),
+        ),
+        'PictureInlineNode.heightText',
+      );
+      assertBlockPairDiffers(
+        wrapInline(basePic),
+        wrapInline(
+          const PictureInlineNode(
+            lightSource: 'https://example.org/l.png',
+            darkSource: 'https://example.org/d.png',
+            alt: 'Logo',
+            lightSourceSet: 'https://example.org/l.png 1x',
+            title: 'T1',
+            width: 100,
+            height: 50,
+            widthText: '100',
+            heightText: '50',
+            align: 'right',
+          ),
+        ),
+        'PictureInlineNode.align',
+      );
+
+      // AnchorInlineNode fields.
+      final AnchorInlineNode baseAnchor = createFrozenAnchorInlineNode(
+        id: 'a1',
+        name: 'n1',
+        children: const <MarkdownInlineNode>[TextNode('one')],
+        hasExplicitId: true,
+        span: SourceSpan.zero,
+      );
+      assertBlockPairDiffers(
+        wrapInline(baseAnchor),
+        wrapInline(
+          createFrozenAnchorInlineNode(
+            id: 'a1',
+            name: 'n2',
+            children: const <MarkdownInlineNode>[TextNode('one')],
+            hasExplicitId: true,
+            span: SourceSpan.zero,
+          ),
+        ),
+        'AnchorInlineNode.name',
+      );
+      assertBlockPairDiffers(
+        wrapInline(baseAnchor),
+        wrapInline(
+          createFrozenAnchorInlineNode(
+            id: 'a1',
+            name: 'n1',
+            children: const <MarkdownInlineNode>[TextNode('two')],
+            hasExplicitId: true,
+            span: SourceSpan.zero,
+          ),
+        ),
+        'AnchorInlineNode.children',
+      );
+      assertBlockPairDiffers(
+        wrapInline(baseAnchor),
+        wrapInline(
+          createFrozenAnchorInlineNode(
+            id: 'a1',
+            name: 'n1',
+            children: const <MarkdownInlineNode>[TextNode('one')],
+            hasExplicitId: false,
+            span: SourceSpan.zero,
+          ),
+        ),
+        'AnchorInlineNode._hasExplicitId',
+      );
+
+      // LinkNode fields.
+      final LinkNode baseLink = createFrozenLinkNode(
+        destination: 'https://example.org',
+        title: null,
+        children: const <MarkdownInlineNode>[TextNode('go')],
+        isAutolink: false,
+        anchorId: 'lid1',
+        anchorName: 'lname1',
+        span: SourceSpan.zero,
+      );
+      assertBlockPairDiffers(
+        wrapInline(baseLink),
+        wrapInline(
+          createFrozenLinkNode(
+            destination: 'https://example.org',
+            title: null,
+            children: const <MarkdownInlineNode>[TextNode('go')],
+            isAutolink: false,
+            anchorId: 'lid2',
+            anchorName: 'lname1',
+            span: SourceSpan.zero,
+          ),
+        ),
+        'LinkNode._anchorId',
+      );
+      assertBlockPairDiffers(
+        wrapInline(baseLink),
+        wrapInline(
+          createFrozenLinkNode(
+            destination: 'https://example.org',
+            title: null,
+            children: const <MarkdownInlineNode>[TextNode('go')],
+            isAutolink: false,
+            anchorId: 'lid1',
+            anchorName: 'lname2',
+            span: SourceSpan.zero,
+          ),
+        ),
+        'LinkNode._anchorName',
+      );
+
+      // DetailsBlockNode._hasSummaryElement.
+      assertBlockPairDiffers(
+        createFrozenDetailsBlockNode(
+          blockId: 'd0',
+          summary: '',
+          summaryInlines: emptyFrozenInlineList,
+          initiallyOpen: false,
+          children: emptyFrozenBlockList,
+          hasSummaryElement: true,
+          span: SourceSpan.zero,
+        ),
+        createFrozenDetailsBlockNode(
+          blockId: 'd0',
+          summary: '',
+          summaryInlines: emptyFrozenInlineList,
+          initiallyOpen: false,
+          children: emptyFrozenBlockList,
+          hasSummaryElement: false,
+          span: SourceSpan.zero,
+        ),
+        'DetailsBlockNode._hasSummaryElement',
+      );
+
+      // AlignedBlockNode._anchorId.
+      assertBlockPairDiffers(
+        createFrozenAlignedBlockNode(
+          blockId: 'a0',
+          alignment: TableAlignment.center,
+          children: emptyFrozenBlockList,
+          anchorId: 'hero',
+          span: SourceSpan.zero,
+        ),
+        createFrozenAlignedBlockNode(
+          blockId: 'a0',
+          alignment: TableAlignment.center,
+          children: emptyFrozenBlockList,
+          anchorId: 'other',
+          span: SourceSpan.zero,
+        ),
+        'AlignedBlockNode._anchorId',
+      );
+    });
+
+    test('Test 5: inline <a href> pairing across emphasis/links, <kbd> '
+        'entities/tags, depth-tracked nested <details> and <div align>, and '
+        'blockPathAtLine inside HTML <details>', () {
+      // Mutations that must fail this test:
+      // (a) Flat non-recursive _resolveRawHtmlInlinePairs.
+      // (b) Keeping bare <kbd> raw-substring fast path under resolveHtml: true.
+      // (c) Closing <details> or <div align> on the first closing tag without
+      //     depth tracking ('After' falls outside AlignedBlockNode).
+      // (d) Rejecting attributed <summary class="s">.
+      // (e) Failing to descend into HtmlBlockNode in resolveBlockPathAtLine.
+      const MarkdownOptions opts = MarkdownOptions(resolveHtml: true);
+
+      expect(
+        engine
+            .parse('**<a href="https://example.org">bold</a>**', options: opts)
+            .toHtml()
+            .trim(),
+        '<p><strong><a href="https://example.org">bold</a></strong></p>',
+      );
+      expect(
+        engine
+            .parse(
+              '<a href="https://a.org">x **[y](https://b.org)** z</a>',
+              options: opts,
+            )
+            .toHtml()
+            .trim(),
+        '<p><a href="https://a.org">x </a><strong><a href="https://b.org">y</a></strong> z</p>',
+      );
+      expect(
+        engine
+            .parse(
+              '[outer <a href="https://b.org">inner</a> tail](https://a.org)',
+              options: opts,
+            )
+            .toHtml()
+            .trim(),
+        '<p><a href="https://a.org">outer </a><a href="https://b.org">inner</a> tail</p>',
+      );
+      expect(
+        engine
+            .parse('<kbd>&amp; <b>X</b></kbd>', options: opts)
+            .toHtml()
+            .trim(),
+        '<p><kbd>&amp; <b>X</b></kbd></p>',
+      );
+
+      // Depth-tracked nested <details> with attributed <summary class="s">.
+      final MarkdownDocument nestedDetailsDoc = engine.parse(
+        '<details><summary class="s">Outer</summary>\n\n'
+        '<details>\n\n'
+        'Inner\n\n'
+        '</details>\n\n'
+        '</details>\n',
+        options: opts,
+      );
+      expect(nestedDetailsDoc.blocks, hasLength(1));
+      final DetailsBlockNode outerDetails =
+          nestedDetailsDoc.blocks.single as DetailsBlockNode;
+      expect(outerDetails.summary, 'Outer');
+      expect(rawDetailsHasSummaryElement(outerDetails), isTrue);
+      expect(outerDetails.children, hasLength(1));
+      final DetailsBlockNode innerDetails =
+          outerDetails.children.single as DetailsBlockNode;
+      expect(rawDetailsHasSummaryElement(innerDetails), isFalse);
+      expect(innerDetails.children.single.toPlainText(), 'Inner');
+
+      // Depth-tracked <div align="center" id="hero&#x2d;1&#x0007;x"> with inner <div>.
+      final MarkdownDocument nestedAlignedDoc = engine.parse(
+        '<div align="center" id="hero&#x2d;1&#x0007;x">\n\n'
+        '<div>\n\n'
+        'Sub\n\n'
+        '</div>\n\n'
+        '**After**\n\n'
+        '</div>\n',
+        options: opts,
+      );
+      expect(nestedAlignedDoc.blocks, hasLength(1));
+      final AlignedBlockNode aligned =
+          nestedAlignedDoc.blocks.single as AlignedBlockNode;
+      expect(aligned.alignment, TableAlignment.center);
+      expect(rawAlignedAnchorId(aligned), 'hero-1');
+      expect(aligned.children.last, isA<ParagraphNode>());
+      expect(aligned.children.last.toPlainText(), 'After');
+
+      // blockPathAtLine descending into HtmlBlockNode -> DetailsBlockNode -> HeadingNode.
+      final MarkdownDocument htmlDetailsPathDoc = engine.parse(
+        '<div>\n'
+        '  <details>\n'
+        '    <summary>S</summary>\n'
+        '    <h2>Inside HTML Details</h2>\n'
+        '  </details>\n'
+        '</div>\n',
+        options: opts,
+      );
+      final List<MarkdownBlockNode> path = htmlDetailsPathDoc.blockPathAtLine(
+        4,
+      );
+      expect(path, hasLength(3));
+      expect(path[0], isA<HtmlBlockNode>());
+      expect(path[1], isA<DetailsBlockNode>());
+      expect(path[2], isA<HeadingNode>());
+      expect(htmlDetailsPathDoc.lineOf(path), 4);
+    });
+
+    test('Test 6: all 30 targetCard engine-html-semantics GitHub corpus '
+        'fixtures match normalized expected HTML', () {
+      // Mutations that must fail this test:
+      // Any divergence from the 30 recorded GitHub corpus fixtures on tag/attribute
+      // allowlisting, <center>/style/<caption>/<svg>/<fieldset>/<abbr>/<cite>/<dfn>/<u>,
+      // <details> summary omission, <tbody> wrapping, or crossed/unclosed inline tags.
+      final Map<String, Object?> rawManifest =
+          jsonDecode(_readRepoFile('corpus/github/manifest.json'))
+              as Map<String, Object?>;
+      final GithubCorpusManifest manifest = GithubCorpusManifest.fromJson(
+        rawManifest,
+      );
+      final List<GithubCorpusFixture> targetFixtures = manifest.fixtures
+          .where(
+            (GithubCorpusFixture f) => f.targetCard == 'engine-html-semantics',
+          )
+          .toList();
+      expect(targetFixtures, hasLength(30));
+
+      for (final GithubCorpusFixture fixture in targetFixtures) {
+        final String input = _readRepoFile(fixture.inputPath);
+        final String expected = _readRepoFile(fixture.expectedPath);
+        final MarkdownOptions opts = _githubResolveOptionsForMode(fixture.mode);
+        final MarkdownDocument doc = engine.parse(input, options: opts);
+        final String actualNorm = normalizeGithubHtmlForComparison(
+          doc.toHtml(),
+          mode: fixture.mode,
+        );
+        final String expectedNorm = normalizeGithubHtmlForComparison(
+          expected,
+          mode: fixture.mode,
+        );
+        expect(
+          actualNorm,
+          expectedNorm,
+          reason: 'Fixture ${fixture.id} (${fixture.mode}) mismatch',
+        );
+      }
+    });
+
+    test('Test 7: differential full vs parseIncremental vs '
+        'StreamingMarkdownController parity including carried HTML headings on '
+        'footnote documents and deep resolvedBlocks equality', () {
+      // Mutations that must fail this test:
+      // (a) Omitting _resolvedHeadingCount++ in rebindCarriedHtmlFragmentHeadings
+      //     (causes outline on footnote + HTML-heading-only doc to return []).
+      // (b) Failing to accumulate (raw.span - prev.span) + prevChildDeltas in
+      //     _resolveCarriedBlock.
+      // (c) Dropping child deltas in rebindMatchedBlock or rebindBlockIdsWithAllocator.
+      // (d) Relying only on HtmlBlockNode.operator == instead of deep resolvedBlocks
+      //     and entries comparison.
+      const MarkdownOptions opts = MarkdownOptions(
+        resolveHtml: true,
+        headingSlugStyle: MarkdownSlugStyle.github,
+      );
+
+      // (a) Footnote + HTML-heading-only doc under parseIncremental.
+      const String fnSrc = 'Ref[^1]\n\n<h2>HTML head</h2>\n\n[^1]: note\n';
+      final MarkdownDocument fnDoc = engine.parse(fnSrc, options: opts);
+      expect(fnDoc.outline, hasLength(1));
+      expect(fnDoc.outline.single.slug, 'html-head');
+      expect(fnDoc.outline.single.line, 3);
+
+      debugResetHtmlFragmentParseCount();
+      final IncrementalParseResult fnInc1 = incremental.parseIncremental(
+        'Intro\n\n$fnSrc',
+        previousDocument: fnDoc,
+        editStartOffset: 0,
+        editOldEndOffset: 0,
+        editNewEndOffset: 'Intro\n\n'.length,
+        options: opts,
+      );
+      expect(debugHtmlFragmentParseCount, 0);
+      expect(fnInc1.document.outline, hasLength(1));
+      expect(fnInc1.document.outline.single.slug, 'html-head');
+      expect(fnInc1.document.outline.single.line, 5);
+      _assertDocumentsParity(
+        fnInc1.document,
+        engine.parse('Intro\n\n$fnSrc', options: opts),
+        label: 'fnInc1',
+      );
+
+      final IncrementalParseResult fnInc2 = incremental.parseIncremental(
+        '<h2>HTML head</h2>\n\nIntro\n\n$fnSrc',
+        previousDocument: fnInc1.document,
+        editStartOffset: 0,
+        editOldEndOffset: 0,
+        editNewEndOffset: '<h2>HTML head</h2>\n\n'.length,
+        options: opts,
+      );
+      expect(
+        fnInc2.document.outline.map((MarkdownOutlineItem o) => o.slug).toList(),
+        <String>['html-head', 'html-head-1'],
+      );
+      _assertDocumentsParity(
+        fnInc2.document,
+        engine.parse('<h2>HTML head</h2>\n\nIntro\n\n$fnSrc', options: opts),
+        label: 'fnInc2',
+      );
+
+      // (b) Multi-section rich document across streaming and 25 sequential edits.
+      String current =
+          '# Intro\n\n'
+          '<h2>Shared</h2>\n\n'
+          '  <h2>Indented</h2>\n\n'
+          '<h3 id="custom">Shared</h3>\n\n'
+          '## Shared\n\n'
+          '<p>HTML para with <a href="https://example.org/h">link</a> and '
+          '<img src="https://example.org/p.png" width="50%" alt="P"></p>\n\n'
+          '<table><tr><td>Cell</td></tr></table>\n\n'
+          '<div>\n'
+          '  <details>\n'
+          '    <summary>HTML S</summary>\n'
+          '    <h2>Inside</h2>\n'
+          '  </details>\n'
+          '</div>\n\n'
+          '- List item\n\n'
+          '  <details>\n'
+          '  <summary>Nested MD</summary>\n\n'
+          '  <details>\n\n'
+          '  Deep body\n\n'
+          '  </details>\n\n'
+          '  </details>\n\n'
+          '<div align="center" id="hero">\n\n'
+          '<div>\n\n'
+          'Sub\n\n'
+          '</div>\n\n'
+          '**After**\n\n'
+          '</div>\n\n'
+          '<picture>\n'
+          '  <source media="(prefers-color-scheme: dark)" srcset="https://example.org/d.png">\n'
+          '  <source media="(prefers-color-scheme: light)" srcset="https://example.org/l.png">\n'
+          '  <img src="https://example.org/l.png" alt="Logo">\n'
+          '</picture>\n\n'
+          'Cite[^1] and **<a href="https://example.org/b">bold</a>**.\n\n'
+          '[^1]: Footnote body.\n';
+
+      final MarkdownDocument baseFull = engine.parse(current, options: opts);
+
+      // Chunked streaming parity (both chunkSize=7 and chunkSize=23).
+      for (final int chunkSize in <int>[7, 23]) {
+        final StreamingMarkdownController stream = StreamingMarkdownController(
+          options: opts,
+        );
+        for (int i = 0; i < current.length; i += chunkSize) {
+          final int end = i + chunkSize < current.length
+              ? i + chunkSize
+              : current.length;
+          stream.append(current.substring(i, end));
+        }
+        final MarkdownDocument streamed = stream.finish();
+        _assertDocumentsParity(
+          streamed,
+          baseFull,
+          label: 'stream(chunk=$chunkSize)',
+        );
+      }
+
+      // 25 sequential parseIncremental + reconcileBlockIds edits.
+      MarkdownDocument incDoc = baseFull;
+      final List<String> editSnippets = <String>[
+        'Lead paragraph 0.\n\n',
+        '## Extra heading\n\n',
+        '<h2>Shared</h2>\n\n',
+        '<p>Inserted <a id="ins" href="https://example.org/i">i</a></p>\n\n',
+        'Plain line.\n\n',
+      ];
+      for (int step = 0; step < 25; step++) {
+        final String snippet = editSnippets[step % editSnippets.length];
+        final int insertPos;
+        if (step % 3 == 0) {
+          insertPos = 0;
+        } else if (step % 3 == 1) {
+          final int mid = current.indexOf('## Shared');
+          insertPos = mid >= 0 ? mid : 0;
+        } else {
+          final int tail = current.indexOf('[^1]:');
+          insertPos = tail >= 0 ? tail : current.length;
+        }
+        final String nextSource =
+            '${current.substring(0, insertPos)}$snippet${current.substring(insertPos)}';
+        final IncrementalParseResult incRes = incremental.parseIncremental(
+          nextSource,
+          previousDocument: incDoc,
+          editStartOffset: insertPos,
+          editOldEndOffset: insertPos,
+          editNewEndOffset: insertPos + snippet.length,
+          options: opts,
+        );
+        final MarkdownDocument fresh = engine.parse(nextSource, options: opts);
+        _assertDocumentsParity(incRes.document, fresh, label: 'incStep=$step');
+
+        debugResetHtmlFragmentParseCount();
+        final MarkdownDocument reconciled = reconcileBlockIds(incDoc, fresh);
+        expect(debugHtmlFragmentParseCount, 0);
+        _assertDocumentsParity(reconciled, fresh, label: 'reconcileStep=$step');
+
+        current = nextSource;
+        incDoc = incRes.document;
+      }
+    });
+  });
+}

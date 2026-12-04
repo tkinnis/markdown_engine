@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:meta/meta.dart';
 
 import 'ast.dart';
+import 'html_block_parser.dart';
 
 /// Contiguous slice of [MarkdownRenderedText.text] mapped to the
 /// [MarkdownInlineNode] that produced it.
@@ -387,7 +388,20 @@ final class _RenderedTextAstBuilder {
       case ThematicBreakNode():
         break;
       case HtmlBlockNode():
-        _emitRun(block.literal.trimRight());
+        final ResolvedHtmlFragment? pre = rawPreResolvedHtmlFragment(block);
+        if (pre != null) {
+          if (pre.blocks.isNotEmpty) {
+            _writeBlockList(
+              pre.blocks,
+              offD + rawHtmlChildOffsetDelta(block),
+              lineD + rawHtmlChildLineDelta(block),
+            );
+          } else if (pre.fallbackPlainText.isNotEmpty) {
+            _emitRun(pre.fallbackPlainText);
+          }
+        } else {
+          _emitRun(block.literal.trimRight());
+        }
       case MathBlockNode():
         _emitRun(block.latex);
       case BlockQuoteNode():
@@ -591,6 +605,7 @@ final class _RenderedTextAstBuilder {
       case AbbrInlineNode():
         _writeInlines(rawAbbrChildren(node), offD, lineD);
       case AnchorInlineNode():
+        _writeInlines(rawAnchorChildren(node), offD, lineD);
       case RawHtmlInlineNode():
         break;
     }
