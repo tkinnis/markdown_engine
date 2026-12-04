@@ -581,6 +581,129 @@ void main() {
       expect(markerOf(movedId), '10.');
     });
 
+    testWidgets('an appended item gives the former last row the item gap', (
+      WidgetTester tester,
+    ) async {
+      // Mutation that fails this test: drop the bottomSpacing comparison from
+      // the item cache's returned-row test.
+      final MarkdownDocumentReader reader = MarkdownDocumentReader();
+      addTearDown(reader.dispose);
+      final String source0 = _listSource(20);
+      final MarkdownDocument d0 = await reader.update(source0);
+      final ScrollController scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      late StateSetter rebuild;
+      MarkdownDocument current = d0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              height: 300,
+              child: StatefulBuilder(
+                builder: (BuildContext context, StateSetter setState) {
+                  rebuild = setState;
+                  return MarkdownView.document(
+                    document: current,
+                    renderOptions: _virtual,
+                    scrollController: scroll,
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      scroll.jumpTo(scroll.position.maxScrollExtent);
+      await tester.pump();
+      await tester.pump();
+      final String lastId = _list(d0).items.last.blockId;
+      final String middleId = _list(d0).items[17].blockId;
+      final double asLast = _row(tester, lastId).height;
+      final double gap = _row(tester, middleId).height;
+      expect(asLast, isNot(closeTo(gap, 0.01)));
+
+      current = await reader.update(
+        '$source0\n- Item 20',
+        edit: MarkdownTextEdit.lengths(
+          startOffset: source0.length,
+          insertedLength: '\n- Item 20'.length,
+        ),
+      );
+      expect(_list(current).items[19].blockId, lastId);
+      rebuild(() {});
+      await tester.pump();
+      scroll.jumpTo(scroll.position.maxScrollExtent);
+      await tester.pump();
+      await tester.pump();
+      expect(_row(tester, lastId).height, closeTo(gap, 0.01));
+    });
+
+    testWidgets('a wider ordered gutter reaches an unchanged mounted row', (
+      WidgetTester tester,
+    ) async {
+      // Mutation that fails this test: drop the identical(entry.plan, plan)
+      // clause from the item cache's content-reuse test.
+      final MarkdownDocumentReader reader = MarkdownDocumentReader();
+      addTearDown(reader.dispose);
+      final String source0 = _listSource(99, ordered: true);
+      final MarkdownDocument d0 = await reader.update(source0);
+      late StateSetter rebuild;
+      MarkdownDocument current = d0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              height: 300,
+              child: StatefulBuilder(
+                builder: (BuildContext context, StateSetter setState) {
+                  rebuild = setState;
+                  return MarkdownView.document(
+                    document: current,
+                    renderOptions: _virtual,
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      final Finder firstMarker = find.byWidgetPredicate(
+        (Widget w) =>
+            w is SizedBox &&
+            w.child is FastMarkdownText &&
+            (w.child! as FastMarkdownText).plainText == '1.',
+      );
+      final double narrow = tester.getSize(firstMarker).width;
+      final String firstId = _list(d0).items.first.blockId;
+      final Element before = tester.element(
+        find.byKey(ValueKey<String>(firstId), skipOffstage: false),
+      );
+
+      current = await reader.update(
+        '$source0\n100. Item 99',
+        edit: MarkdownTextEdit.lengths(
+          startOffset: source0.length,
+          insertedLength: '\n100. Item 99'.length,
+        ),
+      );
+      rebuild(() {});
+      await tester.pump();
+      expect(
+        tester.element(
+          find.byKey(ValueKey<String>(firstId), skipOffstage: false),
+        ),
+        same(before),
+      );
+      final double widened = tester.getSize(firstMarker).width;
+      expect(widened, greaterThan(narrow));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(
+        _app(_doc(_listSource(100, ordered: true)), options: _virtual),
+      );
+      expect(tester.getSize(firstMarker).width, widened);
+    });
+
     testWidgets('two slivers keep independent item caches', (
       WidgetTester tester,
     ) async {
