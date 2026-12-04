@@ -147,6 +147,96 @@ void main() {
     });
   });
 
+  group('MarkdownDocumentReader edit routing above the threshold', () {
+    const String definition = '[ref]: https://example.com/v1\n';
+    final String base =
+        '${'Paragraph line with filler words.\n\n' * 300}'
+        '$definition';
+
+    test('edits route by their reparse plan', () async {
+      // Mutations: ignore the edit and route by length; run parseIncremental
+      // when plan() is full above the threshold.
+      expect(
+        base.length,
+        greaterThan(MarkdownDocumentReader.defaultSyncThreshold),
+      );
+      final MarkdownDocumentReader reader = MarkdownDocumentReader();
+      final MarkdownDocument first = await reader.update(base);
+      expect(reader.backgroundParseCount, 1);
+      expect(reader.parseCount, 1);
+
+      // Edit A: a one-character prose edit settles synchronously.
+      final String editedA = base.replaceRange(10, 10, 'X');
+      final Future<MarkdownDocument> futureA = reader.update(
+        editedA,
+        edit: const MarkdownTextEdit.lengths(
+          startOffset: 10,
+          deletedLength: 0,
+          insertedLength: 1,
+        ),
+      );
+      expect(reader.isParsing, isFalse);
+      expect(reader.document.source, editedA);
+      final MarkdownDocument docA = await futureA;
+      expect(reader.parseCount, 2);
+      expect(reader.backgroundParseCount, 1);
+      expect(docA.blocks.last.blockId, first.blocks.last.blockId);
+      expect(
+        identical(
+          docA.blocks.last.contentIdentity,
+          first.blocks.last.contentIdentity,
+        ),
+        isTrue,
+      );
+      expect(docA.toHtml(), _engine.parse(editedA).toHtml());
+
+      // Edit B: a definition inside the edit window needs a full parse.
+      const String tail =
+          '[ref]: https://example.com/v2\n\nCitation [^1].\n\n'
+          '[^1]: Footnote body.\n';
+      final int defStart = editedA.length - definition.length;
+      final String editedB = editedA.replaceRange(defStart, null, tail);
+      final Future<MarkdownDocument> futureB = reader.update(
+        editedB,
+        edit: MarkdownTextEdit.lengths(
+          startOffset: defStart,
+          deletedLength: definition.length,
+          insertedLength: tail.length,
+        ),
+      );
+      expect(reader.isParsing, isTrue);
+      final MarkdownDocument docB = await futureB;
+      expect(reader.backgroundParseCount, 2);
+      expect(docB.blocks.first.blockId, docA.blocks.first.blockId);
+      expect(docB.toHtml(), _engine.parse(editedB).toHtml());
+
+      // Edit C: existing footnotes need a full parse for any edit.
+      final String editedC = editedB.replaceRange(0, 0, 'Y');
+      final Future<MarkdownDocument> futureC = reader.update(
+        editedC,
+        edit: const MarkdownTextEdit.lengths(
+          startOffset: 0,
+          deletedLength: 0,
+          insertedLength: 1,
+        ),
+      );
+      expect(reader.isParsing, isTrue);
+      final MarkdownDocument docC = await futureC;
+      expect(reader.backgroundParseCount, 3);
+      final MarkdownDocument fresh = _engine.parse(editedC);
+      expect(docC.toHtml(), fresh.toHtml());
+      expect(docC.outline, fresh.outline);
+      expect(docC.remoteImageAddresses, fresh.remoteImageAddresses);
+      expect(docC.footnotes.length, fresh.footnotes.length);
+      expect(
+        docC.undefinedFootnoteReferences,
+        fresh.undefinedFootnoteReferences,
+      );
+      expect(docC.blocks.last.blockId, docB.blocks.last.blockId);
+      reader.dispose();
+    });
+  });
+
   group('MarkdownDocumentReader background parses', () {
     test('a second background parse keeps unchanged block ids', () async {
       // Mutation: assign the background parse without reconcileBlockIds.

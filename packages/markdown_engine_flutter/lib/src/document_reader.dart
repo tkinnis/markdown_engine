@@ -150,17 +150,29 @@ final class MarkdownDocumentReader extends ChangeNotifier
     final int requestGeneration = ++_generation;
     final bool canUseIncrementalBase =
         edit != null && _hasRead && !_isParsing && _lastError == null;
-    final bool runIncrementalAboveThreshold =
-        source.length >= syncThreshold &&
-        canUseIncrementalBase &&
-        _parser.plan(_document, source, edit: edit, options: effective) ==
+    bool runSynchronously = source.length < syncThreshold;
+    Object? planError;
+    StackTrace? planStackTrace;
+    if (!runSynchronously && canUseIncrementalBase) {
+      try {
+        runSynchronously =
+            _parser.plan(_document, source, edit: edit, options: effective) ==
             MarkdownReparsePlan.incremental;
+      } on Object catch (error, stackTrace) {
+        runSynchronously = true;
+        planError = error;
+        planStackTrace = stackTrace;
+      }
+    }
 
-    if (source.length < syncThreshold || runIncrementalAboveThreshold) {
+    if (runSynchronously) {
       _pendingSource = null;
       _pendingOptions = null;
       _pendingGeneration = requestGeneration;
       try {
+        if (planError != null) {
+          Error.throwWithStackTrace(planError, planStackTrace!);
+        }
         final MarkdownDocument nextDoc;
         if (canUseIncrementalBase) {
           nextDoc = _parser

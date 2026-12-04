@@ -240,5 +240,20 @@ void main() {
       };
       expect(retired.contains(fresh.blocks.single.blockId), isFalse);
     });
+
+    test('parseIncremental to an empty document keeps the id generation', () {
+      // Mutation: drop the cachedIdGeneration check in the empty branch of
+      // IncrementalMarkdownParser's full reparse.
+      final MarkdownDocument d1 = _engine.parse('Alpha.\n');
+      final MarkdownDocument p2 = IncrementalMarkdownParser()
+          .parseIncremental('', previousDocument: d1)
+          .document;
+      expect(cachedIdGeneration(p2), 0);
+      final MarkdownDocument p3 = reconcileBlockIds(
+        p2,
+        _engine.parse('Pasted.\n'),
+      );
+      expect(p3.blocks.single.blockId, 'inc1-0');
+    });
   });
 }
