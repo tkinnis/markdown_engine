@@ -36,6 +36,7 @@ Future<void> _pumpUntilFound(
 }
 
 void main() {
+  _githubPresetTests();
   testWidgets(
     'Studio app renders custom initialSource and updates live MarkdownView',
     (WidgetTester tester) async {
@@ -1328,4 +1329,68 @@ final int x = 1;
       TargetPlatform.macOS,
     }),
   );
+}
+
+void _githubPresetTests() {
+  // Mutation: drop a preset from `studioPresets`, or give it `.extended()`.
+  test('the GitHub presets are listed with their options', () {
+    expect(
+      studioPresets.map((StudioPreset p) => p.id).toSet(),
+      StudioPresetId.values.toSet(),
+    );
+    expect(
+      studioPresetById(StudioPresetId.githubFile).options,
+      const MarkdownOptions.github(),
+    );
+    expect(
+      studioPresetById(StudioPresetId.githubComment).options,
+      const MarkdownOptions.githubComment(),
+    );
+    expect(
+      MarkdownStudioApp.fromArgs(const <String>['--preset=GitHubFile'])
+          .initialPreset,
+      StudioPresetId.githubFile,
+    );
+    expect(
+      MarkdownStudioApp.fromArgs(const <String>['--preset=githubcomment'])
+          .initialPreset,
+      StudioPresetId.githubComment,
+    );
+  });
+
+  for (final StudioPresetId id in <StudioPresetId>[
+    StudioPresetId.githubFile,
+    StudioPresetId.githubComment,
+  ]) {
+    testWidgets('${id.name} preview draws the gemoji', (
+      WidgetTester tester,
+    ) async {
+      _setDesktopViewport(tester);
+      await tester.runAsync(MarkdownBuiltInRenderers.warmUp);
+      addTearDown(() async {
+        MarkdownBuiltInRenderers.clearCaches();
+        await MarkdownBuiltInRenderers.dispose();
+      });
+      await tester.pumpWidget(
+        MarkdownStudioApp.fromArgs(<String>['--preset=${id.name}']),
+      );
+      await _pumpUntilFound(
+        tester,
+        find.textContaining('\u2728', findRichText: true),
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    test('${id.name} source expands gemoji and keeps octocat typed', () {
+      final StudioPreset preset = studioPresetById(id);
+      final MarkdownDocument doc = const MarkdownEngine().parse(
+        preset.source,
+        options: preset.options,
+      );
+      expect(doc.toPlainText(), contains('\u2728'));
+      if (id == StudioPresetId.githubFile) {
+        expect(doc.toPlainText(), contains(':octocat:'));
+      }
+    });
+  }
 }

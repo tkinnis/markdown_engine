@@ -20,6 +20,14 @@ enum StudioPresetId {
 
   /// 500-section synthetic document exercising sliver virtualization.
   stress500,
+
+  /// GitHub file rendering: gemoji, alerts, footnotes, math and `<details>`
+  /// under `MarkdownOptions.github()`.
+  githubFile,
+
+  /// GitHub comment rendering: `MarkdownOptions.githubComment()` with hard
+  /// line breaks and literal frontmatter.
+  githubComment,
 }
 
 /// Immutable preset document configuration for the Studio workbench.
@@ -71,6 +79,10 @@ final class StudioPreset {
 String _emptySource() => '';
 
 const MarkdownOptions _showcaseOptions = MarkdownOptions.extended();
+
+const MarkdownOptions _githubFileOptions = MarkdownOptions.github();
+
+const MarkdownOptions _githubCommentOptions = MarkdownOptions.githubComment();
 
 const MarkdownOptions _securityOptions = MarkdownOptions.extended(
   sanitizeHtml: true,
@@ -127,6 +139,20 @@ final List<StudioPreset> studioPresets = <StudioPreset>[
     options: _showcaseOptions,
     sourceBuilder: _stress500Source,
   ),
+  StudioPreset(
+    id: StudioPresetId.githubFile,
+    label: 'GitHub File Rendering',
+    description: 'MarkdownOptions.github(): gemoji, alerts, footnotes, math, details, and GitHub-literal highlight and smart punctuation.',
+    options: _githubFileOptions,
+    sourceBuilder: _githubFileSource,
+  ),
+  StudioPreset(
+    id: StudioPresetId.githubComment,
+    label: 'GitHub Comment Rendering',
+    description: 'MarkdownOptions.githubComment(): hard line breaks, no heading anchors, and literal leading frontmatter.',
+    options: _githubCommentOptions,
+    sourceBuilder: _githubCommentSource,
+  ),
 ];
 
 /// Resolves a [StudioPreset] by its [StudioPresetId].
@@ -146,6 +172,57 @@ String _kitchenSinkSource() => _kitchenSinkMarkdown;
 String _alertsAndHtmlSource() => _alertsAndHtmlMarkdown;
 
 String _securitySource() => _securityMarkdown;
+
+String _githubFileSource() => _githubFileMarkdown;
+
+String _githubCommentSource() => _githubCommentMarkdown;
+
+const String _githubFileMarkdown = r'''
+# GitHub file rendering
+
+Gemoji shortcodes: :sparkles: :+1: :tada: :octocat: (image-only codes stay typed).
+
+> [!note]
+> A lowercase alert marker at the top level.
+
+- A list item with a nested quote:
+
+  > [!NOTE]
+  > Inside a list this stays a blockquote.
+
+Footnote labels match case-insensitively.[^Note]
+
+[^note]: The definition uses a different case.
+
+Inline math $a^2 + b^2 = c^2$ and a fence:
+
+```math
+\int_0^1 x\,dx = \tfrac12
+```
+
+~spaced strike~ and ==highlight== stay literal, and ~tight~ is a strikethrough.
+
+<details>
+<summary>Details</summary>
+
+Hidden content.
+
+</details>
+''';
+
+const String _githubCommentMarkdown = r'''
+---
+title: not frontmatter in a comment
+---
+
+# Headings get no anchors
+
+Soft line breaks
+render as hard breaks. :sparkles:
+
+> [!NOTE]
+> Alerts, $x^2$ math and <kbd>Ctrl</kbd> work in comments.
+''';
 
 String? _cachedStress500;
 
