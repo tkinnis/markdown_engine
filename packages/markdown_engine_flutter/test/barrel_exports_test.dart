@@ -1,3 +1,4 @@
+import 'package:flutter/widgets.dart' show BuildContext;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 
@@ -24,5 +25,21 @@ void main() {
     );
     expect(reconcileBlockIds(previous, next).blocks, hasLength(1));
     expect(reader.resolveInBackground, hasLength(1));
+  });
+
+  test('the barrel exports the link and image delegate types', () {
+    // Mutation: drop MarkdownImageRefusal, MarkdownImageRequest,
+    // MarkdownImageRequestBuilder or MarkdownLinkFilter from the show list.
+    final MarkdownLinkFilter filter = (String d) => true;
+    final MarkdownImageRequestBuilder builder = (
+      BuildContext c,
+      MarkdownImageRequest r,
+    ) => null;
+    final MarkdownBuilderDelegates delegates = MarkdownBuilderDelegates(
+      linkFilter: filter,
+      imageRequestBuilder: builder,
+    );
+    expect(delegates.linkFilter, same(filter));
+    expect(MarkdownImageRefusal.values, hasLength(3));
   });
 }

@@ -30,7 +30,7 @@ bool blockNeedsOwnSelectionContainer(
     ThematicBreakNode() => false,
     HeadingNode() => false,
     ParagraphNode() =>
-      delegates.imageBuilder != null && _isStandaloneMediaParagraph(block),
+      delegates.hasImageBuilder && _isStandaloneMediaParagraph(block),
     CodeBlockNode() =>
       delegates.diagramBuilder != null || delegates.codeBlockBuilder != null,
     MathBlockNode() => delegates.mathBlockBuilder != null,
@@ -94,7 +94,7 @@ bool _blockRegistersNothing(
     ThematicBreakNode() => true,
     FrontmatterNode() => !showFrontmatter,
     ParagraphNode() =>
-      delegates.imageBuilder == null && _isStandaloneMediaParagraph(block),
+      !delegates.hasImageBuilder && _isStandaloneMediaParagraph(block),
     _ => false,
   };
 }

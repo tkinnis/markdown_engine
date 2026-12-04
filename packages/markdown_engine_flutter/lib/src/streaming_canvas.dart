@@ -154,7 +154,7 @@ bool canUseStreamingCanvasDelegates(MarkdownBuilderDelegates delegates) =>
     delegates.codeBlockBuilder == null &&
     delegates.mathBlockBuilder == null &&
     delegates.mathInlineBuilder == null &&
-    delegates.imageBuilder == null;
+    !delegates.hasImageBuilder;
 
 /// Returns `true` when [block] and all of its descendants can be rendered
 /// directly on [RenderMarkdownStreamingCanvas] with exact visual fidelity.

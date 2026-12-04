@@ -2839,8 +2839,7 @@ Widget _buildHtmlBlockFallback(
   final MarkdownBuilderDelegates delegates = renderContext.delegates;
   final MarkdownBlockRenderContext htmlRenderContext =
       (!delegates.buildersReadPositionsLate &&
-          (delegates.imageBuilder != null ||
-              delegates.mathInlineBuilder != null))
+          (delegates.hasImageBuilder || delegates.mathInlineBuilder != null))
       ? renderContext.withInlinePositionSpan(node.span)
       : renderContext;
   final ResolvedHtmlFragment fragment = resolveHtmlBlockFragment(node);
@@ -3063,7 +3062,7 @@ bool _blockUsesConsumerBuilder(
       return false;
     case HtmlBlockNode():
       final String lit = block.literal;
-      return (delegates.imageBuilder != null &&
+      return (delegates.hasImageBuilder &&
               (_containsAsciiIgnoreCase(lit, '<img') ||
                   _containsAsciiIgnoreCase(lit, '<picture'))) ||
           ((delegates.codeBlockBuilder != null ||
@@ -3109,8 +3108,8 @@ bool _inlinesUseConsumerBuilder(
       CodeSpanNode() => false,
       FootnoteRefNode() => false,
       AnchorInlineNode() => false,
-      ImageNode() => delegates.imageBuilder != null,
-      PictureInlineNode() => delegates.imageBuilder != null,
+      ImageNode() => delegates.hasImageBuilder,
+      PictureInlineNode() => delegates.hasImageBuilder,
       MathInlineNode() => delegates.mathInlineBuilder != null,
       RawHtmlInlineNode() => false,
       EmphasisNode() => _inlinesUseConsumerBuilder(inline.children, delegates),

@@ -64,6 +64,90 @@ typedef MarkdownCodeBlockBuilder = Widget Function(
 /// when it is tapped.
 typedef MarkdownLinkFilter = bool Function(String destination);
 
+/// Why the engine would not draw an image, reported on
+/// [MarkdownImageRequest.refusal].
+enum MarkdownImageRefusal {
+  /// The effective image policy refuses the destination (or it is empty).
+  disallowedUrl,
+
+  /// The destination is remote and [MarkdownImagePolicy.block] is in effect.
+  remoteBlocked,
+
+  /// The destination is remote, [MarkdownImagePolicy.ask] is in effect and the
+  /// remote images have not been approved yet.
+  remoteNeedsApproval,
+}
+
+/// Everything the engine knows about one image it is about to draw, passed to
+/// a [MarkdownImageRequestBuilder].
+@immutable
+final class MarkdownImageRequest {
+  /// Creates a [MarkdownImageRequest].
+  const MarkdownImageRequest({
+    required this.node,
+    required this.destination,
+    this.linkDestination,
+    this.refusal,
+  });
+
+  /// The image to draw. For a `<picture>` this is the synthetic [ImageNode]
+  /// built from the source chosen for the active brightness, carrying its
+  /// `width`, `height`, `widthText`, `heightText` and `align`.
+  final ImageNode node;
+
+  /// [ImageNode.destination] after whitespace and control stripping: the string
+  /// the image policy judged.
+  final String destination;
+
+  /// The destination of the enclosing live link, or `null` when the image is
+  /// not inside a link or the link is refused.
+  final String? linkDestination;
+
+  /// Why the engine would not draw the image, or `null` when it would.
+  final MarkdownImageRefusal? refusal;
+
+  /// The width as a fraction of the available width when [ImageNode.widthText]
+  /// is a percentage, else `null`.
+  ///
+  /// The grammar is digits with an optional fractional part, optional
+  /// whitespace before the `%`, and nothing else: `50%` is `0.5`, `12.5%` is
+  /// `0.125`, `150%` is clamped to `1.0`, and `0%`, `+50%` and `50` are
+  /// `null`.
+  double? get widthFraction => markdownPercentFraction(node.widthText);
+}
+
+/// Builder that may replace how an image is drawn, with the refusal state and
+/// the enclosing link.
+///
+/// Return `null` to let the engine continue: [MarkdownBuilderDelegates.imageBuilder]
+/// runs for an image the engine would draw, and the engine's placeholder is
+/// drawn for a refused one.
+typedef MarkdownImageRequestBuilder = Widget? Function(
+  BuildContext context,
+  MarkdownImageRequest request,
+);
+
+final RegExp _percentPattern = RegExp(r'^\s*(\d+(?:\.\d+)?)\s*%$');
+
+/// Parses a percentage dimension such as `50%` into a fraction in `(0, 1]`.
+///
+/// Returns `null` for anything that is not a positive percentage. Values above
+/// `100%` clamp to `1.0`.
+double? markdownPercentFraction(String? text) {
+  if (text == null) {
+    return null;
+  }
+  final RegExpMatch? m = _percentPattern.firstMatch(text);
+  if (m == null) {
+    return null;
+  }
+  final double? value = double.tryParse(m.group(1)!);
+  if (value == null || value <= 0) {
+    return null;
+  }
+  return value >= 100 ? 1.0 : value / 100;
+}
+
 /// Builder returning a custom widget for an allowed [ImageNode].
 typedef MarkdownImageBuilder = Widget Function(
   BuildContext context,
@@ -171,7 +255,8 @@ final class MarkdownBuilderDelegates {
     this.urlPolicy,
     this.linkFilter,
     this.imageUrlPolicy,
-  });
+    this.imageRequestBuilder,
+  }) : _hasImageBuilder = imageBuilder != null || imageRequestBuilder != null;
 
   /// Policy governing remote image loading (`block` by default for privacy).
   final MarkdownImagePolicy imagePolicy;
@@ -232,7 +317,7 @@ final class MarkdownBuilderDelegates {
   final MarkdownCodeBlockBuilder? codeBlockBuilder;
 
   /// Optional custom renderer for images permitted by [imagePolicy] and
-  /// [MarkdownUrlPolicy].
+  /// [MarkdownUrlPolicy]. [imageRequestBuilder] runs first when set.
   final MarkdownImageBuilder? imageBuilder;
 
   /// Callback invoked when any allowed link is tapped.
@@ -276,6 +361,25 @@ final class MarkdownBuilderDelegates {
   /// document's own policies.
   final MarkdownUrlPolicy? imageUrlPolicy;
 
+  /// Optional builder that receives every image together with its refusal
+  /// state and enclosing link.
+  ///
+  /// It runs before [imageBuilder]: when it returns `null`, [imageBuilder]
+  /// runs for an image the engine would draw, and the engine's placeholder
+  /// (including "Load remote images") is drawn for a refused one. It is called
+  /// for refused images too, with [MarkdownImageRequest.refusal] set. It
+  /// replaces nothing when unset.
+  ///
+  /// The engine places a standalone image by its `align` but does not size
+  /// builder output: a builder reads `node.width`, `node.widthText` or
+  /// [MarkdownImageRequest.widthFraction] itself.
+  final MarkdownImageRequestBuilder? imageRequestBuilder;
+
+  final bool _hasImageBuilder;
+
+  /// Whether [imageBuilder] or [imageRequestBuilder] is set. Not part of `==`.
+  bool get hasImageBuilder => _hasImageBuilder;
+
   /// Returns a copy of these delegates with selected fields replaced.
   MarkdownBuilderDelegates copyWith({
     MarkdownImagePolicy? imagePolicy,
@@ -296,6 +400,7 @@ final class MarkdownBuilderDelegates {
     MarkdownUrlPolicy? urlPolicy,
     MarkdownLinkFilter? linkFilter,
     MarkdownUrlPolicy? imageUrlPolicy,
+    MarkdownImageRequestBuilder? imageRequestBuilder,
   }) {
     return MarkdownBuilderDelegates(
       imagePolicy: imagePolicy ?? this.imagePolicy,
@@ -317,6 +422,7 @@ final class MarkdownBuilderDelegates {
       urlPolicy: urlPolicy ?? this.urlPolicy,
       linkFilter: linkFilter ?? this.linkFilter,
       imageUrlPolicy: imageUrlPolicy ?? this.imageUrlPolicy,
+      imageRequestBuilder: imageRequestBuilder ?? this.imageRequestBuilder,
     );
   }
 
@@ -376,7 +482,8 @@ final class MarkdownBuilderDelegates {
           onTapMermaid == other.onTapMermaid &&
           urlPolicy == other.urlPolicy &&
           linkFilter == other.linkFilter &&
-          imageUrlPolicy == other.imageUrlPolicy;
+          imageUrlPolicy == other.imageUrlPolicy &&
+          imageRequestBuilder == other.imageRequestBuilder;
 
   @override
   int get hashCode => Object.hash(
@@ -398,6 +505,7 @@ final class MarkdownBuilderDelegates {
     urlPolicy,
     linkFilter,
     imageUrlPolicy,
+    imageRequestBuilder,
   );
 }
 
@@ -426,7 +534,7 @@ bool hasConsumerNodeBuilders(MarkdownBuilderDelegates delegates) =>
     delegates.mathBlockBuilder != null ||
     delegates.diagramBuilder != null ||
     delegates.codeBlockBuilder != null ||
-    delegates.imageBuilder != null;
+    delegates.hasImageBuilder;
 
 /// Strips ASCII/Unicode control, whitespace, and invisible zero-width
 /// characters from [input] without unwrapping `<...>` angle brackets.

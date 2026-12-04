@@ -1457,6 +1457,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
               urlPolicy: widget.urlPolicy,
               remoteImagesApproved: widget.remoteImagesApproved,
               onRequestLoadRemoteImages: widget.onRequestLoadRemoteImages,
+              linkDestination: _enclosingLinkDestination,
             ),
             onLinkTap: onLinkTap,
             isLink: isLink,
@@ -1505,6 +1506,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
               urlPolicy: widget.urlPolicy,
               remoteImagesApproved: widget.remoteImagesApproved,
               onRequestLoadRemoteImages: widget.onRequestLoadRemoteImages,
+              linkDestination: _enclosingLinkDestination,
             ),
             onLinkTap: onLinkTap,
             isLink: isLink,
@@ -1911,6 +1913,10 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     );
   }
 
+  /// Destination of the live link whose children are being built, read by
+  /// the image cases so a request builder sees its enclosing link.
+  String? _enclosingLinkDestination;
+
   InlineSpan _buildLinkSpan(
     BuildContext context,
     LinkNode node,
@@ -2027,20 +2033,27 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         ? style.copyWith(color: linkColor)
         : _applyLinkUnderline(style.copyWith(color: linkColor), true);
 
-    final List<InlineSpan> linkChildren = _buildInlines(
-      context,
-      node.children,
-      linkStyle,
-      inlineHtmlDepth: inlineHtmlDepth,
-      linkRecognizer: recognizer,
-      onLinkTap: onTap,
-      isLink: true,
-      linkUrl: parsedUri,
-      underlineLinkText: hasVisualMedia,
-      recognizerPool: recognizerPool,
-      nextRecognizers: nextRecognizers,
-      acc: acc,
-    );
+    final String? outerLinkDestination = _enclosingLinkDestination;
+    _enclosingLinkDestination = destination;
+    final List<InlineSpan> linkChildren;
+    try {
+      linkChildren = _buildInlines(
+        context,
+        node.children,
+        linkStyle,
+        inlineHtmlDepth: inlineHtmlDepth,
+        linkRecognizer: recognizer,
+        onLinkTap: onTap,
+        isLink: true,
+        linkUrl: parsedUri,
+        underlineLinkText: hasVisualMedia,
+        recognizerPool: recognizerPool,
+        nextRecognizers: nextRecognizers,
+        acc: acc,
+      );
+    } finally {
+      _enclosingLinkDestination = outerLinkDestination;
+    }
     return TextSpan(
       style: linkStyle,
       children: anchorSpan == null
@@ -2150,30 +2163,101 @@ Widget buildMarkdownImageWidget({
   required MarkdownUrlPolicy urlPolicy,
   required bool remoteImagesApproved,
   VoidCallback? onRequestLoadRemoteImages,
+  String? linkDestination,
 }) {
   final String destination = stripUrlControlAndWhitespace(node.destination);
   final MarkdownUrlPolicy imagePolicy = delegates.imageUrlPolicy ?? urlPolicy;
-  if (destination.isEmpty || !imagePolicy.isAllowed(destination)) {
-    return _ImagePlaceholderCard(
+  final bool disallowed =
+      destination.isEmpty || !imagePolicy.isAllowed(destination);
+  final bool isRemote =
+      !disallowed && MarkdownBuilderDelegates.isRemoteImageUrl(destination);
+  final MarkdownImageRefusal? refusal = disallowed
+      ? MarkdownImageRefusal.disallowedUrl
+      : _remoteRefusal(
+          delegates,
+          isRemote: isRemote,
+          remoteImagesApproved: remoteImagesApproved,
+        );
+  final MarkdownImageRequestBuilder? requestBuilder =
+      delegates.imageRequestBuilder;
+  if (requestBuilder == null) {
+    return _drawImage(
+      context: context,
+      node: node,
       theme: theme,
-      title: node.alt.isNotEmpty ? node.alt : 'Image blocked',
-      subtitle: 'Disallowed URL scheme',
-      allowLoadAction: false,
+      delegates: delegates,
+      destination: destination,
+      isRemote: isRemote,
+      refusal: refusal,
+      onRequestLoadRemoteImages: onRequestLoadRemoteImages,
     );
   }
+  final MarkdownImageRequest request = MarkdownImageRequest(
+    node: node,
+    destination: destination,
+    linkDestination: linkDestination,
+    refusal: refusal,
+  );
+  return Builder(
+    builder: (BuildContext scopedContext) =>
+        requestBuilder(scopedContext, request) ??
+        _drawImage(
+          context: scopedContext,
+          node: node,
+          theme: theme,
+          delegates: delegates,
+          destination: destination,
+          isRemote: isRemote,
+          refusal: refusal,
+          onRequestLoadRemoteImages: onRequestLoadRemoteImages,
+        ),
+  );
+}
 
-  final bool isRemote = MarkdownBuilderDelegates.isRemoteImageUrl(destination);
-  if (isRemote) {
-    if (delegates.imagePolicy == MarkdownImagePolicy.block) {
+MarkdownImageRefusal? _remoteRefusal(
+  MarkdownBuilderDelegates delegates, {
+  required bool isRemote,
+  required bool remoteImagesApproved,
+}) {
+  if (!isRemote) {
+    return null;
+  }
+  if (delegates.imagePolicy == MarkdownImagePolicy.block) {
+    return MarkdownImageRefusal.remoteBlocked;
+  }
+  if (delegates.imagePolicy == MarkdownImagePolicy.ask &&
+      !remoteImagesApproved) {
+    return MarkdownImageRefusal.remoteNeedsApproval;
+  }
+  return null;
+}
+
+Widget _drawImage({
+  required BuildContext context,
+  required ImageNode node,
+  required MarkdownThemeData theme,
+  required MarkdownBuilderDelegates delegates,
+  required String destination,
+  required bool isRemote,
+  required MarkdownImageRefusal? refusal,
+  VoidCallback? onRequestLoadRemoteImages,
+}) {
+  switch (refusal) {
+    case MarkdownImageRefusal.disallowedUrl:
+      return _ImagePlaceholderCard(
+        theme: theme,
+        title: node.alt.isNotEmpty ? node.alt : 'Image blocked',
+        subtitle: 'Disallowed URL scheme',
+        allowLoadAction: false,
+      );
+    case MarkdownImageRefusal.remoteBlocked:
       return _ImagePlaceholderCard(
         theme: theme,
         title: node.alt.isNotEmpty ? node.alt : 'Remote image blocked',
         subtitle: _displayHostOrPath(destination),
         allowLoadAction: false,
       );
-    }
-    if (delegates.imagePolicy == MarkdownImagePolicy.ask &&
-        !remoteImagesApproved) {
+    case MarkdownImageRefusal.remoteNeedsApproval:
       return _ImagePlaceholderCard(
         theme: theme,
         title: node.alt.isNotEmpty ? node.alt : 'Remote image',
@@ -2186,7 +2270,8 @@ Widget buildMarkdownImageWidget({
           }
         },
       );
-    }
+    case null:
+      break;
   }
 
   final MarkdownImageBuilder? customBuilder = delegates.imageBuilder;

@@ -3,14 +3,15 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
-import 'package:markdown_engine_flutter/src/fast_text.dart'
-    show FastMarkdownText;
-import 'package:markdown_engine_flutter/src/delegates.dart'
-    show bindDocumentImagePolicy;
 import 'package:markdown_engine_flutter/src/built_in_math.dart'
     show resolveMathLinkTapCallback;
+import 'package:markdown_engine_flutter/src/delegates.dart'
+    show bindDocumentImagePolicy, hasConsumerNodeBuilders;
+import 'package:markdown_engine_flutter/src/fast_text.dart'
+    show FastMarkdownText;
+import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
+    show canUseStreamingCanvasDelegates;
 
 String _resolveRepoRoot() {
   if (File('corpus/github/manifest.json').existsSync()) {
@@ -58,6 +59,7 @@ Future<void> _pump(
           SliverMarkdownDocument(
             document: const MarkdownEngine().parse(source, options: options),
             delegates: delegates,
+            remoteImagesApproved: delegates.remoteImagesApproved,
           ),
         ],
       );
@@ -119,7 +121,7 @@ Future<void> _tapText(WidgetTester tester, String target) async {
 int _linkSemantics(WidgetTester tester) {
   int count = 0;
   void visit(SemanticsNode node) {
-    if (node.getSemanticsData().hasFlag(SemanticsFlag.isLink)) {
+    if (node.getSemanticsData().flagsCollection.isLink) {
       count++;
     }
     node.visitChildren((SemanticsNode c) {
@@ -128,7 +130,13 @@ int _linkSemantics(WidgetTester tester) {
     });
   }
 
-  visit(tester.binding.pipelineOwner.semanticsOwner!.rootSemanticsNode!);
+  visit(
+    tester
+        .renderObject(find.byType(MaterialApp))
+        .owner!
+        .semanticsOwner!
+        .rootSemanticsNode!,
+  );
   return count;
 }
 
@@ -339,7 +347,7 @@ void main() {
         await _pump(
           tester,
           view,
-          r"![](<\\\\server\\share\\a.png>)",
+          r'![](<\\\\server\\share\\a.png>)',
           options: const MarkdownOptions(imageUrlPolicy: drive),
         );
         expect(find.text('Disallowed URL scheme'), findsOneWidget);
@@ -505,6 +513,410 @@ void main() {
     });
   });
 
+  group('imageRequestBuilder', () {
+    const MarkdownOptions raw = MarkdownOptions(
+      sanitizeUrls: false,
+      urlPolicy: MarkdownUrlPolicy.strict(allowProtocolRelative: true),
+    );
+    const String source =
+        '![a](https://cdn.org/a.png) ![b](javascript:alert(1)) '
+        '![c](//x.org/c.png)';
+
+    Map<String, MarkdownImageRefusal?> collect(
+      List<MarkdownImageRequest> requests,
+    ) => <String, MarkdownImageRefusal?>{
+      for (final MarkdownImageRequest r in requests) r.node.alt: r.refusal,
+    };
+
+    // T5. Mutations: (b) always pass refusal null; (c) never call the builder
+    // for refused images.
+    for (final _View view in _View.values) {
+      testWidgets('reports the refusal for each policy in $view', (
+        WidgetTester tester,
+      ) async {
+        for (final (
+              MarkdownImagePolicy policy,
+              bool approved,
+              MarkdownImageRefusal? remote,
+            )
+            row
+            in <(MarkdownImagePolicy, bool, MarkdownImageRefusal?)>[
+              (MarkdownImagePolicy.load, false, null),
+              (
+                MarkdownImagePolicy.block,
+                false,
+                MarkdownImageRefusal.remoteBlocked,
+              ),
+              (
+                MarkdownImagePolicy.ask,
+                false,
+                MarkdownImageRefusal.remoteNeedsApproval,
+              ),
+              (MarkdownImagePolicy.ask, true, null),
+            ]) {
+          final List<MarkdownImageRequest> requests = <MarkdownImageRequest>[];
+          await _pump(
+            tester,
+            view,
+            source,
+            options: raw,
+            delegates: MarkdownBuilderDelegates(
+              imagePolicy: row.$1,
+              remoteImagesApproved: row.$2,
+              imageRequestBuilder: (BuildContext c, MarkdownImageRequest r) {
+                requests.add(r);
+                return null;
+              },
+            ),
+          );
+          expect(collect(requests), <String, MarkdownImageRefusal?>{
+            'a': row.$3,
+            'b': MarkdownImageRefusal.disallowedUrl,
+            'c': row.$3,
+          }, reason: '${row.$1} approved=${row.$2}');
+        }
+      });
+    }
+
+    testWidgets('the destination is the stripped string the policy judged', (
+      WidgetTester tester,
+    ) async {
+      final List<MarkdownImageRequest> requests = <MarkdownImageRequest>[];
+      await _pump(
+        tester,
+        _View.scrollable,
+        '![a](https://cdn.org/a.png\u200B)',
+        options: raw,
+        delegates: MarkdownBuilderDelegates(
+          imagePolicy: MarkdownImagePolicy.load,
+          imageRequestBuilder: (BuildContext c, MarkdownImageRequest r) {
+            requests.add(r);
+            return const SizedBox();
+          },
+        ),
+      );
+      expect(requests.single.node.destination, contains('\u200B'));
+      expect(requests.single.destination, 'https://cdn.org/a.png');
+    });
+
+    testWidgets('a sanitized document reaches the builder as disallowed', (
+      WidgetTester tester,
+    ) async {
+      final List<MarkdownImageRequest> requests = <MarkdownImageRequest>[];
+      await _pump(
+        tester,
+        _View.scrollable,
+        '![b](javascript:alert(1))',
+        delegates: MarkdownBuilderDelegates(
+          imageRequestBuilder: (BuildContext c, MarkdownImageRequest r) {
+            requests.add(r);
+            return null;
+          },
+        ),
+      );
+      expect(requests.single.destination, isEmpty);
+      expect(requests.single.refusal, MarkdownImageRefusal.disallowedUrl);
+      expect(find.text('Disallowed URL scheme'), findsOneWidget);
+    });
+
+    testWidgets('a <picture> arrives as the synthetic node with its sizes', (
+      WidgetTester tester,
+    ) async {
+      final List<MarkdownImageRequest> requests = <MarkdownImageRequest>[];
+      await _pump(
+        tester,
+        _View.scrollable,
+        _fixture('html-picture-prefers-color-scheme'),
+        options: _html,
+        delegates: MarkdownBuilderDelegates(
+          imagePolicy: MarkdownImagePolicy.load,
+          imageRequestBuilder: (BuildContext c, MarkdownImageRequest r) {
+            requests.add(r);
+            return const SizedBox();
+          },
+        ),
+      );
+      expect(requests, hasLength(1));
+      expect(requests.single.destination, 'https://example.org/logo-light.png');
+      expect(requests.single.node.widthText, '240');
+      expect(requests.single.node.align, 'center');
+    });
+
+    // Mutations: (a) call imageBuilder first; (d) return the engine
+    // placeholder even when the builder returns a widget.
+    testWidgets('precedence between the two builders and the engine', (
+      WidgetTester tester,
+    ) async {
+      final List<String> imageBuilt = <String>[];
+      Widget? Function(BuildContext, MarkdownImageRequest) requestWith(
+        Widget? Function(MarkdownImageRequest) f,
+      ) =>
+          (BuildContext c, MarkdownImageRequest r) => f(r);
+      Widget legacy(BuildContext c, ImageNode n) {
+        imageBuilt.add(n.alt);
+        return Text('LEGACY:${n.alt}');
+      }
+
+      // The request builder wins when it returns a widget.
+      await _pump(
+        tester,
+        _View.scrollable,
+        '![a](https://cdn.org/a.png)',
+        options: raw,
+        delegates: MarkdownBuilderDelegates(
+          imagePolicy: MarkdownImagePolicy.load,
+          imageBuilder: legacy,
+          imageRequestBuilder: requestWith(
+            (MarkdownImageRequest r) => const Text('REQUEST'),
+          ),
+        ),
+      );
+      expect(find.text('REQUEST'), findsOneWidget);
+      expect(imageBuilt, isEmpty);
+
+      // It falls through to imageBuilder for an image the engine draws.
+      await _pump(
+        tester,
+        _View.scrollable,
+        '![a](https://cdn.org/a.png)',
+        options: raw,
+        delegates: MarkdownBuilderDelegates(
+          imagePolicy: MarkdownImagePolicy.load,
+          imageBuilder: legacy,
+          imageRequestBuilder: requestWith((MarkdownImageRequest r) => null),
+        ),
+      );
+      expect(find.text('LEGACY:a'), findsOneWidget);
+
+      // A refused image gets the engine placeholder, and its action works.
+      int loads = 0;
+      await _pump(
+        tester,
+        _View.scrollable,
+        '![a](https://cdn.org/a.png)',
+        options: raw,
+        delegates: MarkdownBuilderDelegates(
+          imagePolicy: MarkdownImagePolicy.ask,
+          onLoadRemoteImages: () => loads++,
+          imageBuilder: legacy,
+          imageRequestBuilder: requestWith((MarkdownImageRequest r) => null),
+        ),
+      );
+      expect(find.text('LEGACY:a'), findsNothing);
+      expect(find.text('Load remote images'), findsOneWidget);
+      await tester.tap(find.text('Load remote images'));
+      expect(loads, 1);
+
+      // A widget returned for a refused image replaces the placeholder.
+      await _pump(
+        tester,
+        _View.scrollable,
+        '![a](https://cdn.org/a.png)',
+        options: raw,
+        delegates: MarkdownBuilderDelegates(
+          imagePolicy: MarkdownImagePolicy.block,
+          imageRequestBuilder: requestWith(
+            (MarkdownImageRequest r) => const Text('REFUSED-CUSTOM'),
+          ),
+        ),
+      );
+      expect(find.text('REFUSED-CUSTOM'), findsOneWidget);
+      expect(find.text('a'), findsNothing);
+    });
+  });
+
+  group('linkDestination', () {
+    Widget? probe(
+      List<(String, String?)> seen,
+      BuildContext c,
+      MarkdownImageRequest r,
+    ) {
+      seen.add((r.node.alt, r.linkDestination));
+      return SizedBox(key: ValueKey<String>(r.node.alt), width: 40, height: 20);
+    }
+
+    // T6. Mutations: (a) drop the finally restore, so the trailing image gets
+    // the link destination; (b) set the field for refused links too.
+    for (final _View view in _View.values) {
+      testWidgets('an image in a link is one link focus stop in $view', (
+        WidgetTester tester,
+      ) async {
+        final SemanticsHandle handle = tester.ensureSemantics();
+        final List<(String, String?)> seen = <(String, String?)>[];
+        final List<String> tapped = <String>[];
+        await _pump(
+          tester,
+          view,
+          _fixture('linked-image-focus'),
+          delegates: MarkdownBuilderDelegates(
+            imagePolicy: MarkdownImagePolicy.load,
+            imageRequestBuilder: (BuildContext c, MarkdownImageRequest r) =>
+                probe(seen, c, r),
+            onTapLink: (String d, String? t) => tapped.add(d),
+          ),
+        );
+        expect(seen, <(String, String?)>[
+          ('Build badge', 'https://example.org/builds'),
+        ]);
+        expect(_linkSemantics(tester), 1);
+        await tester.tap(find.byKey(const ValueKey<String>('Build badge')));
+        expect(tapped, <String>['https://example.org/builds']);
+        handle.dispose();
+      });
+
+      testWidgets('the destination does not leak to siblings in $view', (
+        WidgetTester tester,
+      ) async {
+        final List<(String, String?)> seen = <(String, String?)>[];
+        await _pump(
+          tester,
+          view,
+          '![x](https://cdn.org/y.png) [![a](https://cdn.org/b.png)]'
+          '(https://l.org) ![z](https://cdn.org/w.png)',
+          delegates: MarkdownBuilderDelegates(
+            imagePolicy: MarkdownImagePolicy.load,
+            imageRequestBuilder: (BuildContext c, MarkdownImageRequest r) =>
+                probe(seen, c, r),
+          ),
+        );
+        expect(seen, <(String, String?)>[
+          ('x', null),
+          ('a', 'https://l.org'),
+          ('z', null),
+        ]);
+      });
+
+      testWidgets('a refused link gives no destination and no tap in $view', (
+        WidgetTester tester,
+      ) async {
+        final List<(String, String?)> seen = <(String, String?)>[];
+        final List<String> tapped = <String>[];
+        await _pump(
+          tester,
+          view,
+          '[![a](https://cdn.org/b.png)](https://l.org)',
+          delegates: MarkdownBuilderDelegates(
+            imagePolicy: MarkdownImagePolicy.load,
+            linkFilter: (String d) => !d.contains('l.org'),
+            onTapLink: (String d, String? t) => tapped.add(d),
+            imageRequestBuilder: (BuildContext c, MarkdownImageRequest r) =>
+                probe(seen, c, r),
+          ),
+        );
+        expect(seen, <(String, String?)>[('a', null)]);
+        await tester.tap(find.byKey(const ValueKey<String>('a')));
+        expect(tapped, isEmpty);
+      });
+    }
+
+    testWidgets('an HTML link around a picture reports its destination', (
+      WidgetTester tester,
+    ) async {
+      final List<(String, String?)> seen = <(String, String?)>[];
+      await _pump(
+        tester,
+        _View.scrollable,
+        '<div><a href="https://l.org/outer"><img alt="in" src="https://cdn.org/1.png"></a> '
+        '<img alt="out" src="https://cdn.org/2.png"></div>',
+        options: _html,
+        delegates: MarkdownBuilderDelegates(
+          imagePolicy: MarkdownImagePolicy.load,
+          imageRequestBuilder: (BuildContext c, MarkdownImageRequest r) =>
+              probe(seen, c, r),
+        ),
+      );
+      expect(seen, <(String, String?)>[
+        ('in', 'https://l.org/outer'),
+        ('out', null),
+      ]);
+    });
+  });
+
+  group('consumer detection', () {
+    // T10. Mutation: compute hasImageBuilder from imageBuilder only.
+    test('either builder counts as an image builder', () {
+      expect(const MarkdownBuilderDelegates().hasImageBuilder, isFalse);
+      expect(
+        MarkdownBuilderDelegates(
+          imageBuilder: (BuildContext c, ImageNode n) => const SizedBox(),
+        ).hasImageBuilder,
+        isTrue,
+      );
+      final MarkdownBuilderDelegates request = MarkdownBuilderDelegates(
+        imageRequestBuilder: (BuildContext c, MarkdownImageRequest r) => null,
+      );
+      expect(request.hasImageBuilder, isTrue);
+      expect(
+        request.copyWith(onTapLink: (String d, String? t) {}).hasImageBuilder,
+        isTrue,
+      );
+      expect(hasConsumerNodeBuilders(request), isTrue);
+      expect(canUseStreamingCanvasDelegates(request), isFalse);
+      expect(
+        canUseStreamingCanvasDelegates(const MarkdownBuilderDelegates()),
+        isTrue,
+      );
+    });
+
+    String buildSource({String lead = 'Lead paragraph.'}) {
+      final StringBuffer buf = StringBuffer('$lead\n\n');
+      for (int i = 0; i < 40; i++) {
+        buf.write(
+          'Paragraph $i.\n\n![Image $i](https://example.org/i$i.png)\n\n',
+        );
+      }
+      return buf.toString();
+    }
+
+    for (final bool late in <bool>[true, false]) {
+      testWidgets('a top edit with buildersReadPositionsLate: $late', (
+        WidgetTester tester,
+      ) async {
+        const MarkdownEngine engine = MarkdownEngine();
+        const IncrementalMarkdownParser inc = IncrementalMarkdownParser();
+        final MarkdownDocument doc0 = engine.parse(buildSource());
+        int calls = 0;
+        final MarkdownBuilderDelegates delegates = MarkdownBuilderDelegates(
+          imagePolicy: MarkdownImagePolicy.load,
+          buildersReadPositionsLate: late,
+          imageRequestBuilder: (BuildContext c, MarkdownImageRequest r) {
+            calls++;
+            return Text(r.node.alt);
+          },
+        );
+        Widget host(MarkdownDocument doc) => MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: SizedBox(
+                width: 800,
+                child: MarkdownView.document(
+                  document: doc,
+                  scrollable: false,
+                  delegates: delegates,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpWidget(host(doc0));
+        expect(calls, 40);
+        calls = 0;
+        final MarkdownDocument doc1 = inc
+            .parseIncremental(
+              buildSource(lead: 'Lead paragraph, edited.'),
+              previousDocument: doc0,
+            )
+            .document;
+        await tester.pumpWidget(host(doc1));
+        if (late) {
+          expect(calls, 0);
+        } else {
+          expect(calls, 40);
+        }
+      });
+    }
+  });
+
   group('delegates value semantics', () {
     // T3. Mutation: omit linkFilter from == / hashCode / copyWith.
     test('linkFilter takes part in ==, hashCode and copyWith', () {
@@ -517,6 +929,12 @@ void main() {
       );
       expect(a, b);
       expect(a.hashCode, b.hashCode);
+      expect(
+        a.copyWith(
+          imageRequestBuilder: (BuildContext c, MarkdownImageRequest r) => null,
+        ),
+        isNot(a),
+      );
       expect(a.copyWith(imageUrlPolicy: const MarkdownUrlPolicy()), isNot(a));
       expect(
         a,
