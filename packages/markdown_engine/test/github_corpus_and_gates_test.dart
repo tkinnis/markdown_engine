@@ -1411,8 +1411,12 @@ extension MarkdownDocExt on MarkdownDocument {
       );
       final String prevEntry = bareBase['markdown_engine.dart']!;
       bareBase['markdown_engine.dart'] = prevEntry.replaceFirst(
-        "export 'src/options.dart' show MarkdownOptions;",
+        RegExp(r"export 'src/options\.dart' show [^;]+;"),
         "export 'src/options.dart';",
+      );
+      expect(
+        bareBase['markdown_engine.dart'],
+        contains("export 'src/options.dart';"),
       );
       final PackageApiSnapshot snapBase = extractPackageApiFromSources(
         packageName: 'markdown_engine',
@@ -1427,6 +1431,10 @@ extension MarkdownDocExt on MarkdownDocument {
       narrowed['markdown_engine.dart'] = bareEntry.replaceFirst(
         "export 'src/options.dart';",
         "export 'src/options.dart' hide MarkdownOptions;",
+      );
+      expect(
+        narrowed['markdown_engine.dart'],
+        contains("export 'src/options.dart' hide MarkdownOptions;"),
       );
       final PackageApiSnapshot snapCurr = extractPackageApiFromSources(
         packageName: 'markdown_engine',

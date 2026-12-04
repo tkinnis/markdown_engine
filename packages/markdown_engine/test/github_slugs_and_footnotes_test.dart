@@ -1059,11 +1059,13 @@ void main() {
                   File('$root/tool/api_baseline_0.2.1.json').readAsStringSync(),
                 )
                 as Map<String, Object?>;
+        final Map<String, Object?> baselinePackages =
+            baselineJson['packages'] as Map<String, Object?>;
         final PackageApiSnapshot coreBaseline = PackageApiSnapshot.fromJson(
-          baselineJson['markdown_engine']! as Map<String, Object?>,
+          baselinePackages['markdown_engine'] as Map<String, Object?>,
         );
         final PackageApiSnapshot flutterBaseline = PackageApiSnapshot.fromJson(
-          baselineJson['markdown_engine_flutter']! as Map<String, Object?>,
+          baselinePackages['markdown_engine_flutter'] as Map<String, Object?>,
         );
 
         final Map<String, String> liveCoreSources = _loadPackageLibSources(
@@ -1094,19 +1096,30 @@ void main() {
           isEmpty,
         );
         expect(
+          liveCore.enums['MarkdownSlugStyle'],
+          equals(<String>['engine', 'github']),
+        );
+        expect(
+          liveCore.enums['MarkdownFootnoteLabelMatching'],
+          equals(<String>['exact', 'normalized']),
+        );
+        expect(
+          liveCore.classes.containsKey('MarkdownFootnoteReference'),
+          isTrue,
+        );
+        expect(
           liveCore.classes['MarkdownFootnoteReference']!.methods.containsKey(
             'shiftSpan',
           ),
           isFalse,
         );
-        expect(liveFlutter.enums.containsKey('MarkdownSlugStyle'), isTrue);
         expect(
-          liveFlutter.enums.containsKey('MarkdownFootnoteLabelMatching'),
-          isTrue,
-        );
-        expect(
-          liveFlutter.classes.containsKey('MarkdownFootnoteReference'),
-          isTrue,
+          liveFlutter.reExports,
+          containsAll(<String>[
+            'MarkdownFootnoteLabelMatching',
+            'MarkdownFootnoteReference',
+            'MarkdownSlugStyle',
+          ]),
         );
       },
     );
