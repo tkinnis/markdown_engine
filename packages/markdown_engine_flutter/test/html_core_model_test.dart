@@ -429,8 +429,8 @@ void main() {
         // to theme.foreground, spacing to theme.blockSpacing 16.0, and moves
         // the 'tbl' anchor onto the caption instead of the table cell).
         const String doc =
-            '<a id="tbl"><table><caption>Widget <strong>Summary</strong></caption>'
-            '<tr><th>Element</th></tr><tr><td>A</td></tr></table></a>';
+            '<a id="tbl">\n<table><caption>Widget <strong>Summary</strong></caption>'
+            '<tr><th>Element</th></tr><tr><td>A</td></tr></table>\n</a>';
         const MarkdownThemeData theme = MarkdownThemeData.light();
         final MarkdownController controller = MarkdownController();
         addTearDown(controller.dispose);

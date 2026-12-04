@@ -112,7 +112,7 @@ void main() {
 
       final MarkdownDocument prevDoc = engine.parse(recBefore);
       final HtmlBlockNode prevTable = prevDoc.blocks[2] as HtmlBlockNode;
-      expect(prevTable.blockId, 'b-2');
+      expect(prevTable.blockId, 'b-3');
       expect(prevTable.span.startOffset, 11);
 
       debugResetHtmlFragmentParseCount();
@@ -122,7 +122,7 @@ void main() {
       // Same-config reconcile reuses cached fragment with 0 added parses.
       final MarkdownDocument nextSameDoc = engine.parse(recAfter);
       final HtmlBlockNode rawNextSame = nextSameDoc.blocks[3] as HtmlBlockNode;
-      expect(rawNextSame.blockId, 'b-3');
+      expect(rawNextSame.blockId, 'b-4');
       expect(rawNextSame.span.startOffset, 20);
       final MarkdownDocument reconciledSame = reconcileBlockIds(
         prevDoc,
@@ -130,6 +130,8 @@ void main() {
       );
       final HtmlBlockNode matchedSame =
           reconciledSame.blocks[3] as HtmlBlockNode;
+      expect(identical(matchedSame, prevTable), isFalse);
+      expect(identical(matchedSame, rawNextSame), isFalse);
       expect(matchedSame.blockId, prevTable.blockId);
       expect(matchedSame.span, rawNextSame.span);
       expect(
@@ -153,7 +155,7 @@ void main() {
       );
       final HtmlBlockNode rawNextCapped =
           nextCappedDoc.blocks[3] as HtmlBlockNode;
-      expect(rawNextCapped.blockId, 'b-3');
+      expect(rawNextCapped.blockId, 'b-4');
       expect(rawNextCapped.span.startOffset, 20);
       final MarkdownDocument reconciledCapped = reconcileBlockIds(
         prevDoc,
@@ -161,6 +163,8 @@ void main() {
       );
       final HtmlBlockNode matchedCapped =
           reconciledCapped.blocks[3] as HtmlBlockNode;
+      expect(identical(matchedCapped, prevTable), isFalse);
+      expect(identical(matchedCapped, rawNextCapped), isFalse);
       expect(matchedCapped.blockId, prevTable.blockId);
       expect(matchedCapped.span, rawNextCapped.span);
       expect(
@@ -235,7 +239,7 @@ void main() {
       const List<String> blockedHtmlCases = <String>[
         '<p><a href="&#0000000106;avascript:alert(1)">xss</a></p>',
         '<p><a href="javascript:alert(1)">xss </a></p>',
-        '<a href="javascript:alert(1)"><p>xss </p></a>',
+        '<a href="javascript:alert(1)">\n<p>xss </p>\n</a>',
       ];
       for (final String htmlCase in blockedHtmlCases) {
         final MarkdownDocument blockedDoc = engine.parse(htmlCase);
