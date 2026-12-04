@@ -5,19 +5,14 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart';
+// ignore: implementation_imports
+import 'package:markdown_engine/src/entities.dart' show decodeHtmlEntities;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show
         MarkdownParagraphLeaf,
         RenderMarkdownParagraph,
         compareScreenOrderRects;
-import 'package:markdown_engine_flutter/src/html_block_renderer.dart'
-    show
-        HtmlBlockEntry,
-        decodeHtmlEntities,
-        maxHtmlColspan,
-        maxHtmlTableRows,
-        parseHtmlBlockFragment;
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show MarkdownAnchorTarget, MarkdownInlineText;
 import 'package:tex_math_flutter/tex_math_flutter.dart' show TexMath;
@@ -2474,37 +2469,42 @@ Hidden keyboard body[^k1].
       const String raw =
           '<table><tr><td><code>&lt;kbd&gt;</code></td></tr></table>'
           '<dl><dt>Term</dt><dd>Def</dd></dl>';
-      final List<HtmlBlockEntry> entries = parseHtmlBlockFragment(
-        raw,
-        parentBlockId: 'b-7',
+      const HtmlBlockNode htmlBlock = HtmlBlockNode(
+        blockId: 'b-7',
+        literal: raw,
       );
-      expect(entries, hasLength(2));
-      expect(entries[0].block, isA<TableNode>());
-      expect(entries[0].block.blockId, 'b-7-h0');
-      expect(entries[1].block, isA<DefinitionListNode>());
-      expect(entries[1].block.blockId, 'b-7-h1');
+      final List<MarkdownBlockNode> blocks = htmlBlock.resolvedBlocks;
+      expect(blocks, hasLength(2));
+      expect(blocks[0], isA<TableNode>());
+      expect(blocks[0].blockId, 'b-7-h0');
+      expect(blocks[1], isA<DefinitionListNode>());
+      expect(blocks[1].blockId, 'b-7-h1');
 
-      final TableNode table = entries[0].block as TableNode;
+      final TableNode table = blocks[0] as TableNode;
       expect(table.rows.single.single.children.single, isA<CodeSpanNode>());
       expect(
         (table.rows.single.single.children.single as CodeSpanNode).literal,
         '<kbd>',
       );
 
-      // Colspan is bounded to maxHtmlColspan (16) and row count to maxHtmlTableRows (500).
+      // Colspan is bounded to defaultMaxHtmlColspan (16) and row count to defaultMaxHtmlTableRows (500).
       final StringBuffer hugeTable = StringBuffer('<table>');
-      for (int i = 0; i < maxHtmlTableRows + 25; i++) {
+      for (int i = 0; i < MarkdownBudgets.defaultMaxHtmlTableRows + 25; i++) {
         hugeTable.write('<tr><td colspan="999">R$i</td></tr>');
       }
       hugeTable.write('</table>');
-      final List<HtmlBlockEntry> boundedEntries = parseHtmlBlockFragment(
-        hugeTable.toString(),
-        parentBlockId: 'b-99',
+      final HtmlBlockNode boundedHtml = HtmlBlockNode(
+        blockId: 'b-99',
+        literal: hugeTable.toString(),
       );
-      expect(boundedEntries, hasLength(1));
-      final TableNode boundedTable = boundedEntries.single.block as TableNode;
-      expect(boundedTable.rows.length, maxHtmlTableRows);
-      expect(boundedTable.rows.first.length, maxHtmlColspan);
+      final List<MarkdownBlockNode> boundedBlocks = boundedHtml.resolvedBlocks;
+      expect(boundedBlocks, hasLength(1));
+      final TableNode boundedTable = boundedBlocks.single as TableNode;
+      expect(boundedTable.rows.length, MarkdownBudgets.defaultMaxHtmlTableRows);
+      expect(
+        boundedTable.rows.first.length,
+        MarkdownBudgets.defaultMaxHtmlColspan,
+      );
     });
 
     testWidgets(
@@ -3287,29 +3287,29 @@ $deepUnclosedTable
 ''';
 
         // 1. AST-level check: AnchorInlineNode is emitted alongside wrapped headings without phantom paragraphs before headings.
-        final List<HtmlBlockEntry> entries = parseHtmlBlockFragment(
-          htmlFragment,
-          parentBlockId: 'b0',
+        const HtmlBlockNode fragmentNode = HtmlBlockNode(
+          blockId: 'b0',
+          literal: htmlFragment,
         );
-        expect(entries, hasLength(6));
-        expect(entries[0].block, isA<HeadingNode>());
-        final HeadingNode heroHeading = entries[0].block as HeadingNode;
+        final List<MarkdownBlockNode> blocks = fragmentNode.resolvedBlocks;
+        expect(blocks, hasLength(6));
+        expect(blocks[0], isA<HeadingNode>());
+        final HeadingNode heroHeading = blocks[0] as HeadingNode;
         expect(heroHeading.children.first, const AnchorInlineNode('hero'));
         expect(heroHeading.text, 'Hero Title');
 
-        expect(entries[1].block, isA<AlignedBlockNode>());
-        final AlignedBlockNode subAligned =
-            entries[1].block as AlignedBlockNode;
+        expect(blocks[1], isA<AlignedBlockNode>());
+        final AlignedBlockNode subAligned = blocks[1] as AlignedBlockNode;
         final HeadingNode subHeading =
             subAligned.children.single as HeadingNode;
         expect(subHeading.children.first, const AnchorInlineNode('sub-anchor'));
 
-        expect(entries[2].block, isA<HeadingNode>());
-        final HeadingNode divHeading = entries[2].block as HeadingNode;
+        expect(blocks[2], isA<HeadingNode>());
+        final HeadingNode divHeading = blocks[2] as HeadingNode;
         expect(divHeading.children.first, const AnchorInlineNode('div-hero'));
 
-        expect(entries[3].block, isA<DetailsBlockNode>());
-        final DetailsBlockNode details = entries[3].block as DetailsBlockNode;
+        expect(blocks[3], isA<DetailsBlockNode>());
+        final DetailsBlockNode details = blocks[3] as DetailsBlockNode;
         expect(details.children.single, isA<HeadingNode>());
         final HeadingNode nestedHeading =
             details.children.single as HeadingNode;
@@ -3318,12 +3318,12 @@ $deepUnclosedTable
           const AnchorInlineNode('nested-hero'),
         );
 
-        expect(entries[4].block, isA<ParagraphNode>());
+        expect(blocks[4], isA<ParagraphNode>());
         expect(
-          (entries[4].block as ParagraphNode).children,
+          (blocks[4] as ParagraphNode).children,
           const <MarkdownInlineNode>[AnchorInlineNode('pre-hero')],
         );
-        expect(entries[5].block, isA<CodeBlockNode>());
+        expect(blocks[5], isA<CodeBlockNode>());
 
         // 2. Widget + MarkdownController check: targets register and headings still render with semantics.
         final MarkdownController controller = MarkdownController();

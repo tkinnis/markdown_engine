@@ -150,6 +150,13 @@ Configure deterministic limits on untrusted Markdown inputs via `MarkdownBudgets
 | `maxHtmlBytes` | `defaultMaxHtmlBytes` | `250000` | Cumulative raw HTML emission budget before escaping remaining HTML. |
 | `maxTokens` | `defaultMaxTokens` | `500000` | Maximum inline scanner and delimiter-stack work units per document. |
 | `maxOutputBytes` | `defaultMaxOutputBytes` | `4194304` | Maximum cumulative rendered HTML output and reference/abbreviation expansion budget. |
+| `maxHtmlBlockDepth` | `defaultMaxHtmlBlockDepth` | `32` | Maximum HTML element nesting depth permitted when resolving HTML blocks. |
+| `maxHtmlTableRows` | `defaultMaxHtmlTableRows` | `500` | Maximum total rows emitted for a single HTML `<table>`. |
+| `maxHtmlTableColumns` | `defaultMaxHtmlTableColumns` | `64` | Maximum columns emitted for a single HTML `<table>` row. |
+| `maxHtmlColspan` | `defaultMaxHtmlColspan` | `16` | Maximum `colspan` expansion permitted on a single HTML `<td>` or `<th>`. |
+| `maxHtmlListItems` | `defaultMaxHtmlListItems` | `1000` | Maximum `<li>` items emitted when resolving an HTML block fragment. |
+| `maxHtmlBlocks` | `defaultMaxHtmlBlocks` | `1000` | Maximum block AST nodes emitted when resolving an HTML block fragment. |
+| `maxHtmlInlines` | `defaultMaxHtmlInlines` | `4000` | Maximum inline AST nodes emitted when resolving an HTML block fragment. |
 
 ### `MarkdownUrlPolicy` & `isRemoteImageAddress`
 
@@ -308,7 +315,7 @@ Every `MarkdownBlockNode` exposes `blockId`, `span`, `contentIdentity` (`Object`
 | `ListItemNode` | `taskState`, `isChecked`, `isTaskItem`, `children` | List item (`<li>`), optionally carrying a GFM task checkbox state. |
 | `TableNode` | `alignments`, `headers`, `rows` | GFM pipe table (`<table>`), stripping only leading and trailing spaces (`U+0020`) and tabs (`U+0009`) on outer row spans (ahead of outer pipe removal), delimiter rows, and cell edges. |
 | `ThematicBreakNode` | *(inherits `blockId`, `span`)* | Horizontal rule (`---`, `***`, `___`). |
-| `HtmlBlockNode` | `literal`, `html`, `blockType` (`1..7`) | CommonMark raw HTML block (types 1–7). |
+| `HtmlBlockNode` | `literal`, `html`, `blockType` (`1..7`), `resolvedBlocks` | CommonMark raw HTML block (types 1–7); `resolvedBlocks` lazily resolves structured AST blocks at most once per node under the active `MarkdownBudgets` and `MarkdownUrlPolicy`. |
 | `DetailsBlockNode` | `summary`, `summaryInlines`, `initiallyOpen`, `children` | Collapsible `<details>` / `<summary>` disclosure block. |
 | `AlignedBlockNode` | `alignment` (`TableAlignment`), `children` | Explicitly aligned container (`<div align="...">`). |
 | `FigureBlockNode` | `children`, `caption`, `captionInlines` | `<figure>` container with optional `<figcaption>`. |

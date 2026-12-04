@@ -1873,6 +1873,7 @@ final class _InlineResolver {
           span: raw.span,
           literal: raw.literal,
           blockType: raw.blockType,
+          options: options,
         );
       case RawMathBlock():
         return createFrozenMathBlockNode(
@@ -2025,8 +2026,10 @@ final class _InlineResolver {
           contentIdentity: prev.contentIdentity,
         );
       case RawHtmlBlock():
-        _carryKept = true;
-        if (prev.span == raw.span) {
+        prev as HtmlBlockNode;
+        final bool sameConfig = sameHtmlResolutionOptions(prev, options);
+        _carryKept = sameConfig;
+        if (sameConfig && prev.span == raw.span) {
           return prev;
         }
         return createFrozenHtmlBlockNode(
@@ -2034,7 +2037,9 @@ final class _InlineResolver {
           span: raw.span,
           literal: raw.literal,
           blockType: raw.blockType,
-          contentIdentity: prev.contentIdentity,
+          contentIdentity: sameConfig ? prev.contentIdentity : null,
+          options: options,
+          preResolved: sameConfig ? rawPreResolvedHtmlFragment(prev) : null,
         );
       case RawMathBlock():
         _carryKept = true;

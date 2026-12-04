@@ -34,7 +34,7 @@ flowchart LR
 | **Entry & Guard** | `engine.dart`, `budgets.dart` | Validates `source.length <= effective.maxInputLength` and dispatches Phase 1 and Phase 2 synchronously. |
 | **Normalization & Frontmatter** | `block_parser.dart`, `frontmatter.dart`, `unicode.dart` | Skips at most one leading `U+FEFF` byte-order mark at source offset `0` (`leadingBomOffset` / `isByteOrderMark`) while keeping `0xFEFF` at index `0` of `normalizedSource` so all UTF-16 offsets and `SourceSpan`s count the caller's string, normalizes `\r\n` / `\r` endings to `\n`, replaces NUL (`U+0000`) with `U+FFFD`, and extracts leading YAML (`---`) or TOML (`+++`) frontmatter. `frontmatterOpenerChar` owns the opener rule (past an optional single leading `U+FEFF`): a first line of `---` or `+++`, trailing whitespace allowed, and for YAML a second line that is not blank (`---` followed by an empty line or one of only spaces and tabs is a thematic break). `isFrontmatterCloserLine` owns the closer rule: the first later `---` or `...` line (YAML) or `+++` line (TOML) closes the region, with no fenced-code awareness. An opener that never closes gives no frontmatter. |
 | **Phase 1 — Block Structure** | `block_parser.dart` | Builds the open container tree, collects first-wins link/footnote/abbreviation definitions, assigns pooled `blockId`s, and transforms structured extension blocks. |
-| **Phase 2 — Inline Resolution** | `inline_parser.dart`, `entities.dart`, `unicode.dart`, `emoji.dart`, `slugs.dart` | Resolves code spans, entities, emphasis/strikethrough delimiters, links, images, autolinks, inline math, footnotes, shortcodes, and heading slugs. |
+| **Phase 2 — Inline Resolution** | `inline_parser.dart`, `html_block_parser.dart`, `entities.dart`, `unicode.dart`, `emoji.dart`, `slugs.dart` | Resolves code spans, entities (via unified `entities.dart` decoding), emphasis/strikethrough delimiters, links, images, autolinks, inline math, footnotes, shortcodes, heading slugs, and lazy once-per-node `HtmlBlockNode.resolvedBlocks` HTML fragment conversion. |
 | **Exporters, Offsets & Sanitization** | `document.dart`, `rendered_text.dart`, `html_renderer.dart`, `security.dart`, `url_utils.dart` | Builds immutable `MarkdownDocument` snapshots with lazy metadata, lazy `\r\n` offset tables (`sourceOffsetOf` / `normalizedOffsetOf`), logarithmic line-to-block paths (`blockPathAtLine` / `lineOf`), per-call `MarkdownRenderedText` maps, sanitized HTML, `.source`/`.rendered` plain text, and JSON. |
 
 ### Phase 1: Line-by-Line Container Stack & Post-Processing
@@ -108,6 +108,13 @@ When `MarkdownOptions.sanitizeUrls` is enabled (the default across all presets),
 | `maxHtmlBytes` | `250,000` code units | Cumulative raw HTML emission budget before remaining raw HTML is escaped as text. |
 | `maxTokens` | `500,000` tokens | Document-wide inline scanner and delimiter-stack work budget. |
 | `maxOutputBytes` | `4,194,304` code units | Cumulative rendered output and reference/abbreviation expansion budget. |
+| `maxHtmlBlockDepth` | `32` levels | Maximum HTML element nesting depth permitted when resolving HTML blocks. |
+| `maxHtmlTableRows` | `500` rows | Maximum total rows emitted for a single HTML `<table>`. |
+| `maxHtmlTableColumns` | `64` columns | Maximum columns emitted for a single HTML `<table>` row. |
+| `maxHtmlColspan` | `16` columns | Maximum `colspan` expansion permitted on a single HTML `<td>` or `<th>`. |
+| `maxHtmlListItems` | `1,000` items | Maximum `<li>` items emitted when resolving an HTML block fragment. |
+| `maxHtmlBlocks` | `1,000` blocks | Maximum block AST nodes emitted when resolving an HTML block fragment. |
+| `maxHtmlInlines` | `4,000` inlines | Maximum inline AST nodes emitted when resolving an HTML block fragment. |
 
 ---
 
@@ -196,7 +203,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | **Built-In TeX Math** | `built_in_math.dart` (`tex_math_flutter`) | `BuiltInMathCache` stores `(font.signature, displayMode, latex)` `DisplayList`, spoken text, and error entries under a 1,024-entry / 8 MiB LRU budget, serving synchronous `TexMath.displayList` once the bundled font is warm. |
 | **Built-In Mermaid & Worker Pool** | `built_in_mermaid.dart`, `built_in_mermaid_worker.dart` (`_io` / `_stub`) | `BuiltInMermaidCache` caches compiled `vector_graphics` payloads under a 128-entry / 16 MiB LRU budget; `PersistentMermaidWorker` keeps 1 pre-warmed primary `Isolate`, lazily scales up to `maxMermaidConcurrentWorkers` burst isolates (15s idle teardown, web `compute()` fallback), and supports optional per-diagram `mermaidRenderTimeout` isolate termination and primary worker replacement. |
-| **Native HTML Block & Table Renderer** | `html_block_renderer.dart`, `inline_renderer.dart`, `block_renderer.dart` | `parseHtmlBlockFragment` tokenizes HTML fragments in linear time into native AST blocks (tables with captions/headers/footers/colspan, description lists, `<details>`, `<figure>`, aligned blocks, headings, lists, and block-wrapping anchors) within bounds, while `inline_renderer.dart` renders inline HTML formatting, `<picture>`, and `<img>`. |
+| **Native HTML Block & Table Renderer** | `block_renderer.dart`, `inline_renderer.dart` | Consumes core `HtmlBlockNode` memoized fragment resolution from `html_block_parser.dart` (tables with captions/headers/footers/colspan, description lists, `<details>`, `<figure>`, aligned blocks, headings, lists, block-wrapping anchors, and single-pass plain-text fallback) with zero build-time reparsing, while `inline_renderer.dart` renders inline HTML formatting, `<picture>`, and `<img>`. |
 | **Image & Link Security** | `delegates.dart`, `inline_renderer.dart`, `block_renderer.dart` | Enforces `MarkdownUrlPolicy` on interactive taps and `<picture>`/`<img>` sources, gates remote images via `MarkdownImagePolicy`, caches decoded data-URI images, and disposes gesture recognizers post-frame. |
 
 ![Native Flutter rendering of HTML tables, description lists, inline typography, and collapsible disclosures](../packages/markdown_engine_flutter/screenshots/html_and_disclosures.png)

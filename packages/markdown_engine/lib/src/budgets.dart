@@ -13,6 +13,13 @@ final class MarkdownBudgets {
     this.maxHtmlBytes = defaultMaxHtmlBytes,
     this.maxTokens = defaultMaxTokens,
     this.maxOutputBytes = defaultMaxOutputBytes,
+    this.maxHtmlBlockDepth = defaultMaxHtmlBlockDepth,
+    this.maxHtmlTableRows = defaultMaxHtmlTableRows,
+    this.maxHtmlTableColumns = defaultMaxHtmlTableColumns,
+    this.maxHtmlColspan = defaultMaxHtmlColspan,
+    this.maxHtmlListItems = defaultMaxHtmlListItems,
+    this.maxHtmlBlocks = defaultMaxHtmlBlocks,
+    this.maxHtmlInlines = defaultMaxHtmlInlines,
   }) : assert(maxInputLength >= 0, 'maxInputLength must be non-negative'),
        assert(maxNestingDepth >= 0, 'maxNestingDepth must be non-negative'),
        assert(maxBlocks >= 0, 'maxBlocks must be non-negative'),
@@ -20,7 +27,17 @@ final class MarkdownBudgets {
        assert(maxTableRows >= 0, 'maxTableRows must be non-negative'),
        assert(maxHtmlBytes >= 0, 'maxHtmlBytes must be non-negative'),
        assert(maxTokens >= 0, 'maxTokens must be non-negative'),
-       assert(maxOutputBytes >= 0, 'maxOutputBytes must be non-negative');
+       assert(maxOutputBytes >= 0, 'maxOutputBytes must be non-negative'),
+       assert(maxHtmlBlockDepth >= 0, 'maxHtmlBlockDepth must be non-negative'),
+       assert(maxHtmlTableRows >= 0, 'maxHtmlTableRows must be non-negative'),
+       assert(
+         maxHtmlTableColumns >= 0,
+         'maxHtmlTableColumns must be non-negative',
+       ),
+       assert(maxHtmlColspan >= 0, 'maxHtmlColspan must be non-negative'),
+       assert(maxHtmlListItems >= 0, 'maxHtmlListItems must be non-negative'),
+       assert(maxHtmlBlocks >= 0, 'maxHtmlBlocks must be non-negative'),
+       assert(maxHtmlInlines >= 0, 'maxHtmlInlines must be non-negative');
 
   /// Default maximum input document length in UTF-16 code units (`500000`).
   static const int defaultMaxInputLength = 500000;
@@ -46,6 +63,27 @@ final class MarkdownBudgets {
   /// Default maximum rendered output and reference expansion budget (`4194304`).
   static const int defaultMaxOutputBytes = 4 * 1024 * 1024;
 
+  /// Default maximum HTML element nesting depth inside an HTML block (`32`).
+  static const int defaultMaxHtmlBlockDepth = 32;
+
+  /// Default maximum rows emitted for a single HTML `<table>` (`500`).
+  static const int defaultMaxHtmlTableRows = 500;
+
+  /// Default maximum columns emitted for a single HTML `<table>` row (`64`).
+  static const int defaultMaxHtmlTableColumns = 64;
+
+  /// Default maximum `colspan` expansion on a single `<td>` or `<th>` (`16`).
+  static const int defaultMaxHtmlColspan = 16;
+
+  /// Default maximum `<li>` items emitted across an HTML block (`1000`).
+  static const int defaultMaxHtmlListItems = 1000;
+
+  /// Default maximum block AST nodes emitted across an HTML block (`1000`).
+  static const int defaultMaxHtmlBlocks = 1000;
+
+  /// Default maximum inline AST nodes emitted across an HTML block (`4000`).
+  static const int defaultMaxHtmlInlines = 4000;
+
   /// Maximum accepted Markdown input length in UTF-16 code units.
   final int maxInputLength;
 
@@ -70,6 +108,27 @@ final class MarkdownBudgets {
   /// Maximum cumulative rendered HTML and reference expansion budget.
   final int maxOutputBytes;
 
+  /// Maximum HTML element nesting depth permitted when resolving HTML blocks.
+  final int maxHtmlBlockDepth;
+
+  /// Maximum total rows emitted for a single HTML `<table>`.
+  final int maxHtmlTableRows;
+
+  /// Maximum columns emitted for a single HTML `<table>` row.
+  final int maxHtmlTableColumns;
+
+  /// Maximum `colspan` expansion permitted on a single HTML `<td>` or `<th>`.
+  final int maxHtmlColspan;
+
+  /// Maximum `<li>` items emitted when resolving an HTML block fragment.
+  final int maxHtmlListItems;
+
+  /// Maximum block AST nodes emitted when resolving an HTML block fragment.
+  final int maxHtmlBlocks;
+
+  /// Maximum inline AST nodes emitted when resolving an HTML block fragment.
+  final int maxHtmlInlines;
+
   /// Returns a copy of these budgets with the specified fields replaced.
   MarkdownBudgets copyWith({
     int? maxInputLength,
@@ -80,6 +139,13 @@ final class MarkdownBudgets {
     int? maxHtmlBytes,
     int? maxTokens,
     int? maxOutputBytes,
+    int? maxHtmlBlockDepth,
+    int? maxHtmlTableRows,
+    int? maxHtmlTableColumns,
+    int? maxHtmlColspan,
+    int? maxHtmlListItems,
+    int? maxHtmlBlocks,
+    int? maxHtmlInlines,
   }) {
     return MarkdownBudgets(
       maxInputLength: maxInputLength ?? this.maxInputLength,
@@ -90,6 +156,13 @@ final class MarkdownBudgets {
       maxHtmlBytes: maxHtmlBytes ?? this.maxHtmlBytes,
       maxTokens: maxTokens ?? this.maxTokens,
       maxOutputBytes: maxOutputBytes ?? this.maxOutputBytes,
+      maxHtmlBlockDepth: maxHtmlBlockDepth ?? this.maxHtmlBlockDepth,
+      maxHtmlTableRows: maxHtmlTableRows ?? this.maxHtmlTableRows,
+      maxHtmlTableColumns: maxHtmlTableColumns ?? this.maxHtmlTableColumns,
+      maxHtmlColspan: maxHtmlColspan ?? this.maxHtmlColspan,
+      maxHtmlListItems: maxHtmlListItems ?? this.maxHtmlListItems,
+      maxHtmlBlocks: maxHtmlBlocks ?? this.maxHtmlBlocks,
+      maxHtmlInlines: maxHtmlInlines ?? this.maxHtmlInlines,
     );
   }
 
@@ -104,7 +177,14 @@ final class MarkdownBudgets {
           maxTableRows == other.maxTableRows &&
           maxHtmlBytes == other.maxHtmlBytes &&
           maxTokens == other.maxTokens &&
-          maxOutputBytes == other.maxOutputBytes;
+          maxOutputBytes == other.maxOutputBytes &&
+          maxHtmlBlockDepth == other.maxHtmlBlockDepth &&
+          maxHtmlTableRows == other.maxHtmlTableRows &&
+          maxHtmlTableColumns == other.maxHtmlTableColumns &&
+          maxHtmlColspan == other.maxHtmlColspan &&
+          maxHtmlListItems == other.maxHtmlListItems &&
+          maxHtmlBlocks == other.maxHtmlBlocks &&
+          maxHtmlInlines == other.maxHtmlInlines;
 
   @override
   int get hashCode => Object.hash(
@@ -116,6 +196,13 @@ final class MarkdownBudgets {
     maxHtmlBytes,
     maxTokens,
     maxOutputBytes,
+    maxHtmlBlockDepth,
+    maxHtmlTableRows,
+    maxHtmlTableColumns,
+    maxHtmlColspan,
+    maxHtmlListItems,
+    maxHtmlBlocks,
+    maxHtmlInlines,
   );
 
   @override
@@ -128,5 +215,12 @@ final class MarkdownBudgets {
       'maxTableRows: $maxTableRows, '
       'maxHtmlBytes: $maxHtmlBytes, '
       'maxTokens: $maxTokens, '
-      'maxOutputBytes: $maxOutputBytes)';
+      'maxOutputBytes: $maxOutputBytes, '
+      'maxHtmlBlockDepth: $maxHtmlBlockDepth, '
+      'maxHtmlTableRows: $maxHtmlTableRows, '
+      'maxHtmlTableColumns: $maxHtmlTableColumns, '
+      'maxHtmlColspan: $maxHtmlColspan, '
+      'maxHtmlListItems: $maxHtmlListItems, '
+      'maxHtmlBlocks: $maxHtmlBlocks, '
+      'maxHtmlInlines: $maxHtmlInlines)';
 }

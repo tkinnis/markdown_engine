@@ -23,7 +23,7 @@
       int value = 0;
       while (i < len && digits < 7) {
         final int cu = source.codeUnitAt(i);
-        final int hex = _hexDigit(cu);
+        final int hex = hexDigitValue(cu);
         if (hex < 0) {
           break;
         }
@@ -35,7 +35,7 @@
           digits <= 6 &&
           i < len &&
           source.codeUnitAt(i) == 0x3B) {
-        final int cp = (value == 0 || value > 0x10FFFF) ? 0xFFFD : value;
+        final int cp = _sanitizeDecodedCodePoint(value);
         return (text: String.fromCharCode(cp), nextIndex: i + 1);
       }
       return null;
@@ -56,7 +56,7 @@
           digits <= 7 &&
           i < len &&
           source.codeUnitAt(i) == 0x3B) {
-        final int cp = (value == 0 || value > 0x10FFFF) ? 0xFFFD : value;
+        final int cp = _sanitizeDecodedCodePoint(value);
         return (text: String.fromCharCode(cp), nextIndex: i + 1);
       }
       return null;
@@ -85,12 +85,129 @@
   return null;
 }
 
+/// Decodes HTML5 named character references and semicolon-optional numeric
+/// character references in a single linear pass.
+///
+/// Invoke only on post-tokenization text payloads and attribute values, never
+/// on raw HTML prior to tokenization.
+String decodeHtmlEntities(String input) {
+  if (!input.contains('&')) {
+    return input;
+  }
+  StringBuffer? out;
+  int last = 0;
+  int i = 0;
+  final int len = input.length;
+  while (i < len) {
+    if (input.codeUnitAt(i) != 0x26) {
+      i++;
+      continue;
+    }
+    final ({String text, int nextIndex})? standard = decodeCharacterReference(
+      input,
+      i,
+    );
+    if (standard != null) {
+      out ??= StringBuffer();
+      if (i > last) {
+        out.write(input.substring(last, i));
+      }
+      out.write(standard.text);
+      i = standard.nextIndex;
+      last = i;
+      continue;
+    }
+    // HTML5 numeric character references (semicolon-optional or >6 hex / >7
+    // decimal digits such as leading-zero obfuscations `&#0000000106;`).
+    if (i + 2 < len && input.codeUnitAt(i + 1) == 0x23) {
+      final int marker = input.codeUnitAt(i + 2);
+      if (marker == 0x78 || marker == 0x58) {
+        int j = i + 3;
+        int digits = 0;
+        int value = 0;
+        while (j < len) {
+          final int hex = hexDigitValue(input.codeUnitAt(j));
+          if (hex < 0) {
+            break;
+          }
+          if (value <= 0x10FFFF) {
+            value = (value << 4) | hex;
+            if (value > 0x10FFFF) {
+              value = 0x110000;
+            }
+          }
+          digits++;
+          j++;
+        }
+        if (digits >= 1) {
+          out ??= StringBuffer();
+          if (i > last) {
+            out.write(input.substring(last, i));
+          }
+          out.writeCharCode(_sanitizeDecodedCodePoint(value));
+          if (j < len && input.codeUnitAt(j) == 0x3B) {
+            j++;
+          }
+          i = j;
+          last = i;
+          continue;
+        }
+      } else if (marker >= 0x30 && marker <= 0x39) {
+        int j = i + 2;
+        int digits = 0;
+        int value = 0;
+        while (j < len) {
+          final int cu = input.codeUnitAt(j);
+          if (cu < 0x30 || cu > 0x39) {
+            break;
+          }
+          if (value <= 0x10FFFF) {
+            value = value * 10 + (cu - 0x30);
+            if (value > 0x10FFFF) {
+              value = 0x110000;
+            }
+          }
+          digits++;
+          j++;
+        }
+        if (digits >= 1) {
+          out ??= StringBuffer();
+          if (i > last) {
+            out.write(input.substring(last, i));
+          }
+          out.writeCharCode(_sanitizeDecodedCodePoint(value));
+          if (j < len && input.codeUnitAt(j) == 0x3B) {
+            j++;
+          }
+          i = j;
+          last = i;
+          continue;
+        }
+      }
+    }
+    i++;
+  }
+  if (out == null) {
+    return input;
+  }
+  if (last < len) {
+    out.write(input.substring(last));
+  }
+  return out.toString();
+}
+
+int _sanitizeDecodedCodePoint(int value) =>
+    (value == 0 || value > 0x10FFFF || (value >= 0xD800 && value <= 0xDFFF))
+    ? 0xFFFD
+    : value;
+
 bool _isAsciiLetter(int cu) =>
     (cu >= 0x41 && cu <= 0x5A) || (cu >= 0x61 && cu <= 0x7A);
 
 bool _isAsciiAlnum(int cu) => _isAsciiLetter(cu) || (cu >= 0x30 && cu <= 0x39);
 
-int _hexDigit(int cu) {
+/// Returns the numeric value (`0..15`) of an ASCII hex digit [cu], or `-1`.
+int hexDigitValue(int cu) {
   if (cu >= 0x30 && cu <= 0x39) {
     return cu - 0x30;
   }

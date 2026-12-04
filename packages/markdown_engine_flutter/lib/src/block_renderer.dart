@@ -4,13 +4,17 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart';
+// ignore: implementation_imports
+import 'package:markdown_engine/src/ast.dart' show resolveHtmlBlockFragment;
+// ignore: implementation_imports
+import 'package:markdown_engine/src/html_block_parser.dart'
+    show HtmlBlockEntry, ResolvedHtmlFragment;
 
 import 'built_in_math.dart';
 import 'built_in_mermaid.dart';
 import 'controller.dart';
 import 'delegates.dart';
 import 'fast_text.dart';
-import 'html_block_renderer.dart';
 import 'inline_renderer.dart';
 import 'render_options.dart';
 import 'theme.dart';
@@ -2422,20 +2426,13 @@ Widget _buildHtmlBlockFallback(
   bool emitTopLevelSemantics = false,
 }) {
   final MarkdownThemeData theme = renderContext.theme;
-  final String trimmed = node.literal.trim();
-  if (trimmed.isEmpty) {
-    return const SizedBox.shrink();
-  }
-  final List<HtmlBlockEntry> entries = parseHtmlBlockFragment(
-    trimmed,
-    parentBlockId: node.blockId,
-    urlPolicy: renderContext.urlPolicy,
-  );
-  if (entries.isNotEmpty) {
-    if (entries.length == 1) {
+  final ResolvedHtmlFragment fragment = resolveHtmlBlockFragment(node);
+  final List<HtmlBlockEntry>? captionedEntries = fragment.entries;
+  if (captionedEntries != null) {
+    if (captionedEntries.length == 1) {
       return _buildHtmlBlockEntry(
         context,
-        entries.first,
+        captionedEntries.first,
         renderContext,
         emitTopLevelSemantics: emitTopLevelSemantics,
       );
@@ -2444,27 +2441,36 @@ Widget _buildHtmlBlockFallback(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        for (int i = 0; i < entries.length; i++)
-          i < entries.length - 1
+        for (int i = 0; i < captionedEntries.length; i++)
+          i < captionedEntries.length - 1
               ? Padding(
                   padding: EdgeInsets.only(bottom: theme.blockSpacing),
                   child: _buildHtmlBlockEntry(
                     context,
-                    entries[i],
+                    captionedEntries[i],
                     renderContext,
                     emitTopLevelSemantics: emitTopLevelSemantics,
                   ),
                 )
               : _buildHtmlBlockEntry(
                   context,
-                  entries[i],
+                  captionedEntries[i],
                   renderContext,
                   emitTopLevelSemantics: emitTopLevelSemantics,
                 ),
       ],
     );
   }
-  final String plain = extractSafeHtmlPlainText(trimmed);
+  final List<MarkdownBlockNode> blocks = fragment.blocks;
+  if (blocks.isNotEmpty) {
+    return _buildBlockColumn(
+      context,
+      blocks,
+      renderContext,
+      spacing: theme.blockSpacing,
+    );
+  }
+  final String plain = fragment.fallbackPlainText;
   if (plain.isEmpty) {
     return const SizedBox.shrink();
   }

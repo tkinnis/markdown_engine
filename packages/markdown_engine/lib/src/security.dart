@@ -595,118 +595,6 @@ String applyGfmTagFilter(String html) {
   return html.replaceAll(_gfmTagFilterPattern, '&lt;');
 }
 
-/// Decodes HTML5 named character references and semicolon-optional numeric
-/// character references inside HTML attribute values.
-String decodeHtmlEntities(String input) {
-  if (!input.contains('&')) {
-    return input;
-  }
-  StringBuffer? out;
-  int last = 0;
-  int i = 0;
-  final int len = input.length;
-  while (i < len) {
-    if (input.codeUnitAt(i) != 0x26) {
-      i++;
-      continue;
-    }
-    final ({String text, int nextIndex})? standard = decodeCharacterReference(
-      input,
-      i,
-    );
-    if (standard != null) {
-      out ??= StringBuffer();
-      if (i > last) {
-        out.write(input.substring(last, i));
-      }
-      out.write(standard.text);
-      i = standard.nextIndex;
-      last = i;
-      continue;
-    }
-    // HTML5 semicolon-less numeric character references (`&#106`, `&#x6a`).
-    if (i + 2 < len && input.codeUnitAt(i + 1) == 0x23) {
-      final int marker = input.codeUnitAt(i + 2);
-      if (marker == 0x78 || marker == 0x58) {
-        int j = i + 3;
-        int digits = 0;
-        int value = 0;
-        while (j < len && digits < 7) {
-          final int hex = _hexVal(input.codeUnitAt(j));
-          if (hex < 0) {
-            break;
-          }
-          value = (value << 4) | hex;
-          digits++;
-          j++;
-        }
-        if (digits >= 1) {
-          out ??= StringBuffer();
-          if (i > last) {
-            out.write(input.substring(last, i));
-          }
-          final int cp = (value == 0 || value > 0x10FFFF) ? 0xFFFD : value;
-          out.writeCharCode(cp);
-          if (j < len && input.codeUnitAt(j) == 0x3B) {
-            j++;
-          }
-          i = j;
-          last = i;
-          continue;
-        }
-      } else if (marker >= 0x30 && marker <= 0x39) {
-        int j = i + 2;
-        int digits = 0;
-        int value = 0;
-        while (j < len && digits < 8) {
-          final int cu = input.codeUnitAt(j);
-          if (cu < 0x30 || cu > 0x39) {
-            break;
-          }
-          value = value * 10 + (cu - 0x30);
-          digits++;
-          j++;
-        }
-        if (digits >= 1) {
-          out ??= StringBuffer();
-          if (i > last) {
-            out.write(input.substring(last, i));
-          }
-          final int cp = (value == 0 || value > 0x10FFFF) ? 0xFFFD : value;
-          out.writeCharCode(cp);
-          if (j < len && input.codeUnitAt(j) == 0x3B) {
-            j++;
-          }
-          i = j;
-          last = i;
-          continue;
-        }
-      }
-    }
-    i++;
-  }
-  if (out == null) {
-    return input;
-  }
-  if (last < len) {
-    out.write(input.substring(last));
-  }
-  return out.toString();
-}
-
-int _hexVal(int cu) {
-  if (cu >= 0x30 && cu <= 0x39) {
-    return cu - 0x30;
-  }
-  if (cu >= 0x41 && cu <= 0x46) {
-    return cu - 0x41 + 10;
-  }
-  if (cu >= 0x61 && cu <= 0x66) {
-    return cu - 0x61 + 10;
-  }
-  return -1;
-}
-
 const Set<String> _allowedHtmlTags = <String>{
   'a',
   'abbr',
@@ -1551,13 +1439,13 @@ String _decodeCssEscapesAndStripComments(String css) {
         }
         continue;
       }
-      final int firstHex = _hexVal(next);
+      final int firstHex = hexDigitValue(next);
       if (firstHex >= 0) {
         int val = 0;
         int digits = 0;
         int j = i + 1;
         while (j < len && digits < 6) {
-          final int h = _hexVal(css.codeUnitAt(j));
+          final int h = hexDigitValue(css.codeUnitAt(j));
           if (h < 0) {
             break;
           }

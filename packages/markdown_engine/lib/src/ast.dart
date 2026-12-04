@@ -4,6 +4,8 @@ import 'dart:math' as math;
 
 import 'package:meta/meta.dart';
 
+import 'html_block_parser.dart';
+import 'options.dart';
 import 'slugs.dart';
 
 /// Package-internal mixin making a [ListBase] strictly unmodifiable across all
@@ -2142,6 +2144,66 @@ final class ThematicBreakNode extends MarkdownBlockNode {
   int get hashCode => Object.hash(blockId, span);
 }
 
+final class _CachedHtmlFragment {
+  const _CachedHtmlFragment({
+    required this.blockId,
+    required this.options,
+    required this.fragment,
+  });
+
+  final String blockId;
+  final MarkdownOptions options;
+  final ResolvedHtmlFragment fragment;
+}
+
+final Expando<_CachedHtmlFragment> _resolvedHtmlBlocksExpando =
+    Expando<_CachedHtmlFragment>('HtmlBlockNode.resolvedBlocks');
+
+_CachedHtmlFragment? _readResolvedHtmlExpando(Object key) {
+  try {
+    return _resolvedHtmlBlocksExpando[key];
+  } on ArgumentError {
+    return null;
+  }
+}
+
+void _writeResolvedHtmlExpando(Object key, _CachedHtmlFragment value) {
+  try {
+    _resolvedHtmlBlocksExpando[key] = value;
+  } on ArgumentError {
+    // Compile-time const HtmlBlockNode instances cannot host Expando values on
+    // all Dart runtimes; skip caching gracefully.
+  }
+}
+
+bool _sameHtmlResolutionConfig(MarkdownOptions a, MarkdownOptions b) {
+  if (identical(a, b)) {
+    return true;
+  }
+  return a.effectiveBudgets == b.effectiveBudgets &&
+      a.sanitizeUrls == b.sanitizeUrls &&
+      a.urlPolicy == b.urlPolicy;
+}
+
+/// Package-internal check returning whether [prev] and [options] share
+/// identical HTML fragment resolution budgets and URL policy settings.
+bool sameHtmlResolutionOptions(HtmlBlockNode prev, MarkdownOptions options) =>
+    _sameHtmlResolutionConfig(
+      prev._options ?? const MarkdownOptions(),
+      options,
+    );
+
+/// Package-internal accessor returning any pre-attached fragment on [node]
+/// without triggering lazy HTML parsing or `Expando` lookups.
+ResolvedHtmlFragment? rawPreResolvedHtmlFragment(HtmlBlockNode node) =>
+    node._preResolved;
+
+/// Package-internal resolver returning [node]'s memoized
+/// [ResolvedHtmlFragment] (sharing the single cache slot with
+/// [HtmlBlockNode.resolvedBlocks]).
+ResolvedHtmlFragment resolveHtmlBlockFragment(HtmlBlockNode node) =>
+    node._resolveFragment();
+
 /// Raw CommonMark HTML block (types 1 through 7).
 final class HtmlBlockNode extends MarkdownBlockNode {
   /// Creates an [HtmlBlockNode].
@@ -2150,7 +2212,8 @@ final class HtmlBlockNode extends MarkdownBlockNode {
     required this.literal,
     this.blockType = 6,
     super.span,
-  });
+  }) : _options = null,
+       _preResolved = null;
 
   const HtmlBlockNode._frozen({
     required super.blockId,
@@ -2158,7 +2221,13 @@ final class HtmlBlockNode extends MarkdownBlockNode {
     this.blockType = 6,
     required super.span,
     super.contentIdentity,
-  });
+    MarkdownOptions? options,
+    ResolvedHtmlFragment? preResolved,
+  }) : _options = options,
+       _preResolved = preResolved;
+
+  final MarkdownOptions? _options;
+  final ResolvedHtmlFragment? _preResolved;
 
   /// Raw HTML block lines preserving line breaks.
   final String literal;
@@ -2168,6 +2237,42 @@ final class HtmlBlockNode extends MarkdownBlockNode {
 
   /// CommonMark HTML block condition number (`1` through `7`).
   final int blockType;
+
+  /// Structured AST blocks parsed from [literal] under the active HTML budgets
+  /// and URL policy.
+  ///
+  /// Computed at most once per node and returned as an unmodifiable list.
+  List<MarkdownBlockNode> get resolvedBlocks => _resolveFragment().blocks;
+
+  ResolvedHtmlFragment _resolveFragment() {
+    final ResolvedHtmlFragment? pre = _preResolved;
+    if (pre != null) {
+      return pre;
+    }
+    final MarkdownOptions effectiveOptions =
+        _options ?? const MarkdownOptions();
+    final Object key = contentIdentity;
+    final _CachedHtmlFragment? cached = _readResolvedHtmlExpando(key);
+    if (cached != null &&
+        cached.blockId == blockId &&
+        _sameHtmlResolutionConfig(cached.options, effectiveOptions)) {
+      return cached.fragment;
+    }
+    final ResolvedHtmlFragment parsed = parseHtmlBlockFragment(
+      literal,
+      parentBlockId: blockId,
+      options: effectiveOptions,
+    );
+    _writeResolvedHtmlExpando(
+      key,
+      _CachedHtmlFragment(
+        blockId: blockId,
+        options: effectiveOptions,
+        fragment: parsed,
+      ),
+    );
+    return parsed;
+  }
 
   @override
   int _computeContentHash() {
@@ -2191,6 +2296,8 @@ final class HtmlBlockNode extends MarkdownBlockNode {
       blockType: blockType,
       span: span._shiftNonZero(offsetDelta, lineDelta),
       contentIdentity: id,
+      options: _options,
+      preResolved: _preResolved,
     );
   }
 
@@ -4609,12 +4716,16 @@ HtmlBlockNode createFrozenHtmlBlockNode({
   int blockType = 6,
   required SourceSpan span,
   Object? contentIdentity,
+  MarkdownOptions? options,
+  ResolvedHtmlFragment? preResolved,
 }) => HtmlBlockNode._frozen(
   blockId: blockId,
   literal: literal,
   blockType: blockType,
   span: span,
   contentIdentity: contentIdentity,
+  options: options,
+  preResolved: preResolved,
 );
 
 MathBlockNode createFrozenMathBlockNode({
@@ -6808,15 +6919,31 @@ MarkdownBlockNode rebindMatchedBlock(
       );
     case HtmlBlockNode():
       next as HtmlBlockNode;
-      if (prev.span == next.span) {
+      final bool sameConfig = _sameHtmlResolutionConfig(
+        prev._options ?? const MarkdownOptions(),
+        next._options ?? const MarkdownOptions(),
+      );
+      if (sameConfig && prev.span == next.span) {
         return prev;
+      }
+      if (!sameConfig &&
+          prev.blockId == next.blockId &&
+          prev.span == next.span) {
+        return next;
       }
       return HtmlBlockNode._frozen(
         blockId: prev.blockId,
         literal: next.literal,
         blockType: next.blockType,
         span: next.span,
-        contentIdentity: prev.contentIdentity,
+        contentIdentity: sameConfig
+            ? prev.contentIdentity
+            : next.contentIdentity,
+        options: next._options,
+        preResolved: sameConfig
+            ? (prev._preResolved ??
+                  (prev.blockId == next.blockId ? next._preResolved : null))
+            : (prev.blockId == next.blockId ? next._preResolved : null),
       );
     case DetailsBlockNode():
       next as DetailsBlockNode;
@@ -7230,6 +7357,7 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
         blockType: node.blockType,
         span: node.span,
         contentIdentity: node.contentIdentity,
+        options: node._options,
       );
     case DetailsBlockNode():
       final List<MarkdownBlockNode> children = node.children;

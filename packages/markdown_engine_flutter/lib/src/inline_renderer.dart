@@ -9,12 +9,13 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart';
+// ignore: implementation_imports
+import 'package:markdown_engine/src/entities.dart' show decodeHtmlEntities;
 
 import 'built_in_math.dart';
 import 'controller.dart';
 import 'delegates.dart';
 import 'fast_text.dart';
-import 'html_block_renderer.dart' show decodeHtmlEntities;
 import 'theme.dart';
 
 /// Package-internal keyboard- and pointer-accessible interactive wrapper used

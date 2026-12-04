@@ -162,6 +162,13 @@ const MarkdownOptions hardenedOptions = MarkdownOptions.gfm(
 | `maxHtmlBytes` | `250,000` | Cumulative raw HTML code units before escaping. |
 | `maxTokens` | `500,000` | Inline scanner and delimiter work units. |
 | `maxOutputBytes` | `4,194,304` | Rendered HTML and reference expansion size. |
+| `maxHtmlBlockDepth` | `32` | HTML element nesting depth inside an HTML block. |
+| `maxHtmlTableRows` | `500` | Total rows per HTML `<table>`. |
+| `maxHtmlTableColumns` | `64` | Columns per HTML `<table>` row. |
+| `maxHtmlColspan` | `16` | `colspan` expansion on a single `<td>` or `<th>`. |
+| `maxHtmlListItems` | `1,000` | `<li>` items per HTML block fragment. |
+| `maxHtmlBlocks` | `1,000` | Block AST nodes per HTML block fragment. |
+| `maxHtmlInlines` | `4,000` | Inline AST nodes per HTML block fragment. |
 
 ## Core API Summary
 
@@ -177,7 +184,7 @@ const MarkdownOptions hardenedOptions = MarkdownOptions.gfm(
 | `MarkdownTextEdit` / `MarkdownReparsePlan` | Half-open UTF-16 edit descriptor (`startOffset`, `oldEndOffset`, `newEndOffset`) and routing enum (`incremental`, `full`) for `IncrementalMarkdownParser`. |
 | `reconcileBlockIds` | Reconciles `previous` and `next` `MarkdownDocument`s across full reparses by prefix, suffix, and `contentHash` for top-level blocks and `ListItemNode`s. |
 | `StreamingMarkdownController` | Accumulates streamed chunks with frozen `settledBlocks` (frozen until a discard, which is published first with `settledPrefixBlockCount == 0`), `settledPrefixBlockCount` alignment, push listeners, per-document budgets, `replaceText()`, and full-parity `finish()`. |
-| `MarkdownBlockNode` / `MarkdownInlineNode` | Sealed Dart 3 AST hierarchies (18 block subtypes and 20 inline subtypes) with `SourceSpan`, `blockId`, `contentIdentity`, `contentHash`, `toPlainText()`, and `shiftSpan()`. |
+| `MarkdownBlockNode` / `MarkdownInlineNode` | Sealed Dart 3 AST hierarchies (18 block subtypes including `HtmlBlockNode.resolvedBlocks`, and 20 inline subtypes) with `SourceSpan`, `blockId`, `contentIdentity`, `contentHash`, `toPlainText()`, and `shiftSpan()`. |
 | `HeadingSlugGenerator` / `slugifyHeadingText` / `MarkdownSlugStyle` | Generates deterministic heading anchor slugs (`engine` or `github` style) with collision deduplication. |
 
 ## Companion Packages
