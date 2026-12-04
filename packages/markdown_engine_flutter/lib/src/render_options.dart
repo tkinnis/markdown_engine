@@ -61,7 +61,10 @@ final class MarkdownRenderOptions {
   /// and joining blocks is left to the enclosing selection area. A block
   /// whose text leaves cannot be placed in its rendered text, for example
   /// because a consumer builder registers its own selectable, copies as under
-  /// [MarkdownTextStyle.source]. The text of a closed `<details>` between the
+  /// [MarkdownTextStyle.source]. A shown frontmatter card copies whole, as its
+  /// rendered text, from any selection inside it, and a block drawn by an
+  /// alert, definition-list or footnote-section builder copies whole when its
+  /// leaves cannot be placed. The footnote number gutter is not selectable. The text of a closed `<details>` between the
   /// first and last selected block is copied, as Select All copies it.
   ///
   /// Does not apply to the single-canvas streaming path, which has no
