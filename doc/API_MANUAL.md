@@ -104,13 +104,13 @@ Pure-Dart **CommonMark** and *GFM* with `code`, ~~old~~, and ==highlight==.
 | `gfmAutolinks` | `bool` | `true` | Parses GFM extended autolinks (`www.`, `http(s)://`, emails). |
 | `gfmTagFilter` | `bool` | `true` | Escapes GFM disallowed raw HTML opening tags (`<script`, `<style`, `<iframe`, etc.). |
 | `footnotes` | `bool` | `true` (`false` in `.commonMark()`) | Enables footnote definitions (`[^id]: ...`) and inline citations (`[^id]`). |
-| `alerts` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Enables GitHub-style blockquote alerts (`[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`). |
+| `alerts` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Enables GitHub-style blockquote alerts (`[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`), governed by `alertPlacement`. |
 | `frontmatter` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Extracts leading YAML (`---`) or TOML (`+++`) frontmatter into `FrontmatterNode` and `MarkdownDocument.frontmatter`. Past at most one skipped leading `U+FEFF` at offset `0`, the opener is a first line of `---` or `+++`, trailing whitespace allowed; a YAML opener also needs a second line that is not blank, so `---` followed by an empty line or a line of only spaces and tabs is a thematic break and the rest parses as Markdown. The first later line that is `---` or `...` (YAML) or `+++` (TOML) closes the region, with no fenced-code awareness (a closer inside a fence still closes it), and an opener that never closes gives no frontmatter; `FrontmatterNode.span` counts a skipped leading `U+FEFF` in caller offsets (`startOffset` is `1` when a BOM is skipped). |
 | `definitionLists` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses PHP Markdown Extra style definition lists (`DefinitionListNode`). |
-| `math` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses inline (`$...$`, `\(...\)`) and display (`$$...$$`, `\[...\]`) LaTeX math into `MathInlineNode` and `MathBlockNode`. |
+| `math` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses inline and display LaTeX math into `MathInlineNode` and `MathBlockNode`, governed by `mathSyntax` (`engine`: `$...$`, `\(...\)`, `$$...$$`, `\[...\]`; `github`: `$...$`, inline `$$...$$`, `` $`...`$ ``, `$$...$$` and fenced `math` blocks). |
 | `headingSlugs` | `bool` | `true` (`false` in `.commonMark()`) | Populates deduplicated GitHub-style anchor slugs on `HeadingNode.slug` and `MarkdownDocument.outline`. |
 | `highlight` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses `==text==` into `HighlightNode` (`<mark>`). |
-| `subscript` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses `~text~` into `SubscriptNode` (`<sub>`) without breaking `~~strike~~`. |
+| `subscript` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses `~text~` into `SubscriptNode` (`<sub>`) without breaking `~~strike~~`, governed by `subscriptRule`. |
 | `superscript` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses `^text^` into `SuperscriptNode` (`<sup>`). |
 | `emoji` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Expands common `:shortcode:` emoji tokens (`:rocket:`, `:tada:`, etc.). |
 | `smartPunctuation` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Converts `--`, `---`, `...`, and straight quotes into typographic punctuation. |
@@ -132,6 +132,10 @@ Pure-Dart **CommonMark** and *GFM* with `code`, ~~old~~, and ==highlight==.
 | `imageUrlPolicy` | `MarkdownUrlPolicy?` | `null` | Optional image-specific validation policy applied across inline/reference/HTML images, `<picture>` `<img src>` and per-candidate `<source srcset>` entries, `remoteImageAddresses`, and `HtmlRenderer`; falls back to `urlPolicy` via `effectiveImageUrlPolicy` when `null`. |
 | `headingSlugStyle` | `MarkdownSlugStyle` | `MarkdownSlugStyle.engine` | Heading anchor slug normalization rule (`engine` default or `github` matching GitHub `TableOfContentsFilter`). |
 | `footnoteLabelMatching` | `MarkdownFootnoteLabelMatching` | `MarkdownFootnoteLabelMatching.exact` | Footnote citation-to-definition label comparison rule (`exact` case-sensitive code-unit matching or `normalized` CommonMark link-label normalization). |
+| `mathSyntax` | `MarkdownMathSyntax` | `MarkdownMathSyntax.engine` | Delimiter and fence syntax used when `math` is enabled (`engine` or `github`). |
+| `alertPlacement` | `MarkdownAlertPlacement` | `MarkdownAlertPlacement.anyDepth` | Container depth at which `alerts` are extracted (`anyDepth`, or `topLevel` for top-level blockquotes only). |
+| `subscriptRule` | `MarkdownSubscriptRule` | `MarkdownSubscriptRule.any` | Whitespace rule for single-tilde spans when `subscript` is enabled (`any`, or `tight` so a span holding whitespace is strikethrough or literal). |
+| `softBreakAsHardBreak` | `bool` | `false` | Renders soft line breaks as hard line breaks (`<br />` in HTML, `\n` in rendered text and Flutter views). |
 
 ---
 
@@ -298,6 +302,9 @@ MarkdownDocument consumeStream(Iterable<String> chunks) {
 | `MarkdownFootnoteReference` | `label`, `span` | Unmatched `[^label]` footnote citation with its exact normalized-source `SourceSpan`, exposed in ascending source order via `MarkdownDocument.undefinedFootnoteReferences`. |
 | `MarkdownSlugStyle` | `engine`, `github` | Selects default `markdown_engine` vs GitHub `TableOfContentsFilter` heading anchor slug normalization. |
 | `MarkdownFootnoteLabelMatching` | `exact`, `normalized` | Selects exact code-unit vs CommonMark link-label normalized footnote citation-to-definition matching. |
+| `MarkdownMathSyntax` | `engine`, `github` | Selects the default `markdown_engine` math delimiters vs GitHub math (inline `$$...$$`, `` $`...`$ ``, fenced `math` blocks, math suppressed inside links, images and HTML `<a>`, `\(...\)` and `\[...\]` literal). |
+| `MarkdownAlertPlacement` | `anyDepth`, `topLevel` | Selects alert extraction at any blockquote depth vs top-level blockquotes only. |
+| `MarkdownSubscriptRule` | `any`, `tight` | Selects every single-tilde span as subscript vs only spans whose decoded content holds no whitespace. |
 | `MarkdownLinkDefinition` | `label`, `normalizedLabel`, `destination`, `title`, `span` | Resolved CommonMark link reference definition exposed via `MarkdownDocument.linkDefinitions`. |
 
 ### Block AST Nodes (`sealed class MarkdownBlockNode`)
@@ -311,7 +318,7 @@ Every `MarkdownBlockNode` exposes `blockId`, `span`, `contentIdentity` (`Object`
 | `ParagraphNode` | `children` | Paragraph (`<p>`), stripping only initial and final spaces (`U+0020`) and tabs (`U+0009`) per CommonMark `0.31.2`. |
 | `CodeBlockNode` | `literal`, `info`, `language`, `isFenced`, `isFenceClosed`, `codeUnitOffset` | Fenced (```` ``` ```` / `~~~`) or 4-space indented code block, recording whether an opening fence was closed by a matching closing fence line (`isFenceClosed`, `true` for indented code blocks) and excluding only leading and trailing blank lines of spaces (`U+0020`) and tabs (`U+0009`) on indented code per CommonMark `0.31.2`. |
 | `BlockQuoteNode` | `children` | Blockquote container (`>`). |
-| `AlertNode` | `kind` (`AlertKind`), `title`, `children` | GitHub callout (`> [!NOTE]`, `> [!WARNING]`, etc.). |
+| `AlertNode` | `kind` (`AlertKind`), `title`, `children` | GitHub callout (`> [!NOTE]`, `> [!WARNING]`, etc.), at any depth or only at the top level per `alertPlacement`. |
 | `ListNode` | `ordered`, `start`, `tight`, `delimiter`, `items` | Bullet (`<ul>`) or ordered (`<ol>`) list. |
 | `ListItemNode` | `taskState`, `isChecked`, `isTaskItem`, `children` | List item (`<li>`), optionally carrying a GFM task checkbox state. |
 | `TableNode` | `alignments`, `headers`, `rows` | GFM pipe table (`<table>`), stripping only leading and trailing spaces (`U+0020`) and tabs (`U+0009`) on outer row spans (ahead of outer pipe removal), delimiter rows, and cell edges. |
@@ -320,7 +327,7 @@ Every `MarkdownBlockNode` exposes `blockId`, `span`, `contentIdentity` (`Object`
 | `DetailsBlockNode` | `summary`, `summaryInlines`, `initiallyOpen`, `children` | Collapsible `<details>` / `<summary>` disclosure block. |
 | `AlignedBlockNode` | `alignment` (`TableAlignment`), `children` | Explicitly aligned container (`<div align="...">`). |
 | `FigureBlockNode` | `children`, `caption`, `captionInlines` | `<figure>` container with optional `<figcaption>`. |
-| `MathBlockNode` | `latex` | Display LaTeX math block (`$$...$$` or `\[...\]`). |
+| `MathBlockNode` | `latex` | Display LaTeX math block (`$$...$$` or `\[...\]`; `$$...$$` and fenced `math` under `mathSyntax: github`). |
 | `DefinitionListNode` | `groups` (`List<DefinitionGroup>`) | PHP Markdown Extra definition list (`<dl>`). |
 | `FootnoteDefinitionNode` | `label`, `index`, `referenceCount`, `children` | Individual footnote definition (`[^label]: ...`). |
 | `FootnoteSectionNode` | `definitions` (`List<FootnoteDefinitionNode>`) | Appended footnotes footer (`<section class="footnotes">`). |
@@ -332,18 +339,18 @@ Every `MarkdownInlineNode` exposes `span` (see `SourceSpan` for where it is exac
 | Subtype | Specific Members | Markdown Construct |
 | :--- | :--- | :--- |
 | `TextNode` | `text` | Decoded literal text run. |
-| `SoftBreakNode` | *(inherits `span`)* | Soft line break (`\n` inside a paragraph). |
+| `SoftBreakNode` | *(inherits `span`)* | Soft line break (`\n` inside a paragraph), rendered as `<br />` and `\n` when `softBreakAsHardBreak` is `true`. |
 | `HardBreakNode` | *(inherits `span`)* | Hard line break (`  \n` or `\\\n`). |
 | `CodeSpanNode` | `literal`, `code` | Backtick-delimited inline code span (`<code>`). |
 | `EmphasisNode` | `children`, `delimiter` (`'*'` / `'_'`) | Italic emphasis (`<em>`). |
 | `StrongNode` | `children`, `delimiter` (`'**'` / `'__'`) | Bold strong emphasis (`<strong>`). |
 | `StrikethroughNode` | `children` | GFM strikethrough (`<del>`). |
 | `HighlightNode` | `children` | Highlighted text (`==text==` -> `<mark>`). |
-| `SubscriptNode` | `children` | Subscript span (`~text~` -> `<sub>`). |
+| `SubscriptNode` | `children` | Subscript span (`~text~` -> `<sub>`), only when its content holds no whitespace under `subscriptRule: tight`. |
 | `SuperscriptNode` | `children` | Superscript span (`^text^` -> `<sup>`). |
 | `LinkNode` | `destination`, `title`, `children`, `isAutolink` | Inline, reference, or autolink hyperlink (`<a>`). |
 | `ImageNode` | `destination`, `alt`, `title`, `width`, `height`, `widthText`, `heightText`, `align`, `children` | Markdown or HTML image (`<img>`), capturing percentage/raw `widthText`/`heightText` and normalized `align` when `resolveHtml` is `true`. |
-| `MathInlineNode` | `latex` | Inline LaTeX math (`$...$` or `\(...\)`). |
+| `MathInlineNode` | `latex` | Inline LaTeX math (`$...$` or `\(...\)`; `$...$`, `$$...$$` and `` $`...`$ `` under `mathSyntax: github`). |
 | `FootnoteRefNode` | `label`, `index`, `occurrenceIndex` | Inline footnote citation (`[^label]`). |
 | `KbdInlineNode` | `children` | Keyboard key tag (`<kbd>`). |
 | `AbbrInlineNode` | `title`, `children` | Expanded abbreviation (`<abbr title="...">`). |
@@ -401,11 +408,11 @@ Generate deterministic GitHub-style heading anchor slugs via `HeadingSlugGenerat
 
 `package:markdown_engine_flutter/markdown_engine_flutter.dart` wraps `markdown_engine` in virtualized Flutter widgets, built-in OpenType TeX math (`tex_math_flutter`) and Mermaid diagram (`pele_dart` + `vector_graphics`) renderers, Material and widgets-first theming, background isolate document reading, and native text selection (requiring Dart `^3.13.0` and Flutter `>=3.47.0`).
 
-Importing `markdown_engine_flutter` also re-exports 24 core symbols from `markdown_engine`:
+Importing `markdown_engine_flutter` also re-exports 27 core symbols from `markdown_engine`:
 
 | Re-Export Category | Symbols |
 | :--- | :--- |
-| **Engine, Options & Document** | `MarkdownEngine`, `MarkdownOptions`, `MarkdownSlugStyle`, `MarkdownFootnoteLabelMatching`, `MarkdownDocument`, `MarkdownOutlineItem`, `MarkdownFootnoteReference`, `MarkdownFrontmatter`, `MarkdownTextStyle` |
+| **Engine, Options & Document** | `MarkdownEngine`, `MarkdownOptions`, `MarkdownSlugStyle`, `MarkdownFootnoteLabelMatching`, `MarkdownMathSyntax`, `MarkdownAlertPlacement`, `MarkdownSubscriptRule`, `MarkdownDocument`, `MarkdownOutlineItem`, `MarkdownFootnoteReference`, `MarkdownFrontmatter`, `MarkdownTextStyle` |
 | **Security & Budgets** | `MarkdownBudgets`, `MarkdownUrlPolicy`, `isRemoteImageAddress` |
 | **Incremental & Streaming** | `IncrementalMarkdownParser`, `IncrementalParseResult`, `StreamingMarkdownController` |
 | **AST Nodes & Value Types** | `MarkdownBlockNode`, `MarkdownInlineNode`, `CodeBlockNode`, `ImageNode`, `MathBlockNode`, `MathInlineNode`, `AlertKind`, `TableAlignment`, `SourceSpan` |
