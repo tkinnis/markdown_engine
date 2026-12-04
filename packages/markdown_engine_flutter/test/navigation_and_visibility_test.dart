@@ -302,8 +302,41 @@ void main() {
         await _settle(tester);
         expect(taps, <String>['#fn-1']);
         semantics.dispose();
-        // Mutation that fails this test: injecting a fake MarkdownController
-        // into renderContext.controller, which routes the footnote tap to
+        // Mutation that fails this test: ignoring MarkdownView.initialPlace
+        // when no controller is given, which leaves the view at offset 0.
+      },
+    );
+
+    testWidgets(
+      'a view that reads the visible range still gives footnote taps to onTapLink',
+      (WidgetTester tester) async {
+        final String source =
+            'Citation[^1] here.\n\n${_tallDocument()}\n[^1]: Note.\n';
+        final SemanticsHandle semantics = tester.ensureSemantics();
+        final List<String> taps = <String>[];
+        await tester.pumpWidget(
+          _app(
+            MarkdownView(
+              source,
+              options: const MarkdownOptions.extended(),
+              delegates: MarkdownBuilderDelegates(
+                onTapLink: (String destination, String? title) =>
+                    taps.add(destination),
+                codeBlockBuilder: (BuildContext context, CodeBlockNode node) {
+                  MarkdownBlockVisibility.of(context);
+                  return const SizedBox(height: 40.0, child: Text('code'));
+                },
+              ),
+            ),
+          ),
+        );
+        await _settle(tester);
+        await tester.tap(find.bySemanticsLabel('Footnote 1'));
+        await _settle(tester);
+        expect(taps, <String>['#fn-1']);
+        semantics.dispose();
+        // Mutation that fails this test: injecting the block registry into
+        // renderContext.controller, which routes the footnote tap to
         // scrollToAnchor and never calls onTapLink.
       },
     );
@@ -366,16 +399,22 @@ void main() {
     testWidgets(
       'hidden frontmatter on the first frame does not consume the place',
       (WidgetTester tester) async {
+        const MarkdownOptions extended = MarkdownOptions.extended();
         final MarkdownDocument frontmatterOnly = engine.parse(
           '---\ntitle: x\n---\n',
-          options: const MarkdownOptions.extended(),
+          options: extended,
         );
         final MarkdownDocument full = engine.parse(
           '---\ntitle: x\n---\n\n${_tallDocument()}',
-          options: const MarkdownOptions.extended(),
+          options: extended,
         );
         expect(frontmatterOnly.blocks.single, isA<FrontmatterNode>());
-        final MarkdownController controller = MarkdownController();
+        final MarkdownController controller = MarkdownController(
+          initialPlace: const MarkdownReadingPlace(
+            blockIndex: 99,
+            offsetFraction: 0.5,
+          ),
+        );
         addTearDown(controller.dispose);
         final ScrollController scroll = ScrollController();
         addTearDown(scroll.dispose);
@@ -386,21 +425,22 @@ void main() {
             StatefulBuilder(
               builder: (BuildContext context, StateSetter setState) {
                 rebuild = setState;
-                return MarkdownView.document(
-                  document: shown,
-                  controller: controller,
-                  scrollController: scroll,
-                  showFrontmatter: false,
-                  initialPlace: const MarkdownReadingPlace(
-                    blockIndex: 99,
-                    offsetFraction: 0.5,
-                  ),
+                return CustomScrollView(
+                  controller: scroll,
+                  slivers: <Widget>[
+                    SliverMarkdownDocument(
+                      document: shown,
+                      controller: controller,
+                      showFrontmatter: false,
+                    ),
+                  ],
                 );
               },
             ),
           ),
         );
         await _settle(tester);
+        expect(controller.readingPlace.blockIndex, 99);
         rebuild(() => shown = full);
         await _settle(tester);
         expect(controller.readingPlace.blockIndex, 99);
@@ -410,7 +450,8 @@ void main() {
         );
         expect(scroll.offset, closeTo(extent.top + 0.5 * extent.height, 0.5));
         // Mutation that fails this test: consuming the pending place while no
-        // block is visible yet.
+        // block is visible yet, which drops it with the frontmatter-only
+        // first frame.
       },
     );
 

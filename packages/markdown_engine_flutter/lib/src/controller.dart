@@ -1994,9 +1994,11 @@ final class MarkdownController extends ChangeNotifier {
   }
 
   /// The reading place to report while [pending] waits: the place itself
-  /// while a streamed document has not yet produced its target block.
+  /// while no block is visible yet or a streamed document has not produced
+  /// its target block.
   MarkdownReadingPlace _pendingPlaceForReading(MarkdownReadingPlace pending) =>
-      _isStreamingActive && !_hasPlaceTargetArrived(pending)
+      (_isStreamingActive && !_hasPlaceTargetArrived(pending)) ||
+          _visibleDocIndices().isEmpty
       ? pending
       : _resolvePlaceAgainstBlocks(_document.blocks, pending);
 

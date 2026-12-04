@@ -151,6 +151,7 @@ void main() {
 * **Dart 3 Sealed AST**: Exposes 18 block and 20 inline immutable node subtypes with `SourceSpan` tracking, exhaustive `switch` matching, and lazy document metadata.
 * **Defense-in-Depth Security**: Enforces `MarkdownUrlPolicy.strict()` by default, GFM `tagfilter`, linear-time HTML sanitization, bounded nesting, and configurable `MarkdownBudgets` caps. See [Security Policy](SECURITY.md).
 * **Virtualized Flutter Rendering**: Materializes only visible blocks in `SliverMarkdownDocument`, switches Light/Dark themes with zero re-parses, and gates remote images via `MarkdownImagePolicy`.
+* **Navigation State**: Restores fractional reading places (`initialPlace`, `jumpToPlace`), maps source lines both ways (`scrollToLine`, `lineOfPlace`), keeps `<details>` open state in `MarkdownController` with `revealCollapsed` anchor jumps, and reports in-view blocks through `visibleBlocks` and `MarkdownBlockVisibility`.
 * **Native Math, Mermaid & Selection**: Includes built-in `tex_math_flutter` OpenType math, background-isolate `pele_dart` Mermaid rendering, cross-sliver `SelectionArea` support, and screen-reader `Semantics`.
 
 ## Built-In Ecosystem Integration & Custom Overrides
