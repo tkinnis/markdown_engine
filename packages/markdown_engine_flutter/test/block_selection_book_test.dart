@@ -298,4 +298,45 @@ void main() {
       expect(runs, contains('c1\nc2'));
     });
   });
+
+  group('theme changes under a selection area', () {
+    // Mutation: in `MarkdownBlockSelectionBook.delegateFor`, drop the
+    // `existing` early return so every build creates a fresh delegate.
+    testWidgets('a theme toggle keeps each container block\'s delegate', (
+      WidgetTester tester,
+    ) async {
+      const String source =
+          'Plain paragraph.\n\n- one\n- two\n\n| a | b |\n|---|---|\n| c | d |';
+      final MarkdownDocument document = _engine.parse(source);
+      Widget tree(MarkdownThemeData theme) => _app(
+        SelectionArea(
+          child: MarkdownView.document(
+            document: document,
+            theme: theme,
+            scrollable: false,
+          ),
+        ),
+      );
+      List<MarkdownBlockSelectionContainerDelegate> delegates() =>
+          <MarkdownBlockSelectionContainerDelegate>[
+            for (final MarkdownBlockSelectionHost h
+                in tester.widgetList<MarkdownBlockSelectionHost>(
+                  find.byType(MarkdownBlockSelectionHost),
+                ))
+              h.delegate,
+          ];
+
+      await tester.pumpWidget(tree(const MarkdownThemeData.light()));
+      await tester.pump();
+      final List<MarkdownBlockSelectionContainerDelegate> before = delegates();
+      expect(before, hasLength(2));
+      await tester.pumpWidget(tree(const MarkdownThemeData.dark()));
+      await tester.pump();
+      final List<MarkdownBlockSelectionContainerDelegate> after = delegates();
+      expect(after, hasLength(2));
+      for (int i = 0; i < before.length; i++) {
+        expect(identical(before[i], after[i]), isTrue, reason: 'block $i');
+      }
+    });
+  });
 }
