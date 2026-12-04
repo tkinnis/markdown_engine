@@ -860,6 +860,7 @@ final class _HtmlAstBuilder {
           info: node.info,
           language: node.language,
           isFenced: node.isFenced,
+          isFenceClosed: node.isFenceClosed,
           codeUnitOffset: node.codeUnitOffset,
           span: node.span,
         );

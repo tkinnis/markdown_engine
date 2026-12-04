@@ -100,6 +100,41 @@ MarkdownBuilderDelegates buildDiagramDelegates() {
 
 See the [API Manual](https://github.com/tkinnis/markdown_engine/blob/main/doc/API_MANUAL.md) for custom math, code, and image builder overrides, cache budget tuning (`configureCaches`), and Mermaid worker pool controls including `MarkdownBuiltInRenderers.mermaidRenderTimeout`, and see the [Architecture Guide](https://github.com/tkinnis/markdown_engine/blob/main/doc/ARCHITECTURE.md) for internal isolate pool and LRU cache details.
 
+### Late Position Reads & Block Reuse
+
+Hold `MarkdownBuilderDelegates` in `State` (or construct them from `State` instance-method tear-offs, which compare equal under `==`) and opt into `buildersReadPositionsLate: true` when custom builders read live source positions through `MarkdownBlockScope.spanOf(context)` so unchanged blocks stay cached across preceding edits:
+
+```dart
+final class LivePreview extends StatefulWidget {
+  const LivePreview({super.key, required this.source});
+  final String source;
+
+  @override
+  State<LivePreview> createState() => _LivePreviewState();
+}
+
+final class _LivePreviewState extends State<LivePreview> {
+  late final MarkdownBuilderDelegates _delegates = MarkdownBuilderDelegates(
+    buildersReadPositionsLate: true,
+    codeBlockBuilder: _buildCodeBlock,
+  );
+
+  Widget _buildCodeBlock(BuildContext context, CodeBlockNode node) {
+    return ValueListenableBuilder<SourceSpan>(
+      valueListenable: MarkdownBlockScope.spanOf(context),
+      builder: (BuildContext ctx, SourceSpan span, Widget? _) {
+        return Text('L${span.startLine}: ${node.literal}');
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MarkdownView(widget.source, delegates: _delegates);
+  }
+}
+```
+
 ## Streaming & Large Documents
 
 ### Streaming LLM Responses

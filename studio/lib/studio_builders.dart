@@ -155,6 +155,7 @@ MarkdownBuilderDelegates buildStudioDelegates({
   return MarkdownBuilderDelegates(
     imagePolicy: MarkdownImagePolicy.ask,
     remoteImagesApproved: remoteImagesApproved,
+    buildersReadPositionsLate: true,
     urlPolicy: urlPolicy,
     onTapLink: onTapLink,
     onLoadRemoteImages: onLoadRemoteImages,

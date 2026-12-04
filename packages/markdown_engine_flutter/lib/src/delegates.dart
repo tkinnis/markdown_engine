@@ -132,6 +132,14 @@ typedef MarkdownMermaidTapCallback = void Function(
 );
 
 /// Pluggable rendering hooks and security policies for Markdown widgets.
+///
+/// Hold a [MarkdownBuilderDelegates] instance in `State` rather than
+/// constructing fresh closures inside `State.build` so `SliverMarkdownDocument`
+/// and `MarkdownView` preserve their per-block widget caches across rebuilds.
+/// In Dart, two tear-offs of the same instance method on the same `State`
+/// object compare equal with `==`, so `State`-method builder tear-offs keep the
+/// block cache intact even if a new [MarkdownBuilderDelegates] wrapper is
+/// constructed with identical configuration.
 @immutable
 final class MarkdownBuilderDelegates {
   /// Creates a [MarkdownBuilderDelegates] bundle.
@@ -142,6 +150,7 @@ final class MarkdownBuilderDelegates {
     this.autoScrollToAnchors = true,
     this.enableBuiltInMath = true,
     this.enableBuiltInMermaid = true,
+    this.buildersReadPositionsLate = false,
     this.mathInlineBuilder,
     this.mathBlockBuilder,
     this.diagramBuilder,
@@ -187,6 +196,18 @@ final class MarkdownBuilderDelegates {
   /// [codeBlockBuilder] or the default code block widget.
   final bool enableBuiltInMermaid;
 
+  /// Whether custom node builders ([codeBlockBuilder], [diagramBuilder],
+  /// [imageBuilder], [mathBlockBuilder], and [mathInlineBuilder]) read source
+  /// positions late through `MarkdownBlockScope.spanOf` instead of capturing
+  /// `node.span` during build.
+  ///
+  /// Defaults to `false`, rebuilding blocks that invoke custom node builders
+  /// whenever the block or any nested/inline node inside it is not `identical`
+  /// so a builder reading `node.span` directly always receives current spans.
+  /// Set to `true` to reuse cached custom-builder subtrees across span shifts
+  /// whenever `MarkdownBlockNode.contentIdentity` matches.
+  final bool buildersReadPositionsLate;
+
   /// Optional custom renderer for inline `$...$` math nodes.
   final MarkdownMathInlineBuilder? mathInlineBuilder;
 
@@ -229,6 +250,7 @@ final class MarkdownBuilderDelegates {
     bool? autoScrollToAnchors,
     bool? enableBuiltInMath,
     bool? enableBuiltInMermaid,
+    bool? buildersReadPositionsLate,
     MarkdownMathInlineBuilder? mathInlineBuilder,
     MarkdownMathBlockBuilder? mathBlockBuilder,
     MarkdownDiagramBuilder? diagramBuilder,
@@ -246,6 +268,8 @@ final class MarkdownBuilderDelegates {
       autoScrollToAnchors: autoScrollToAnchors ?? this.autoScrollToAnchors,
       enableBuiltInMath: enableBuiltInMath ?? this.enableBuiltInMath,
       enableBuiltInMermaid: enableBuiltInMermaid ?? this.enableBuiltInMermaid,
+      buildersReadPositionsLate:
+          buildersReadPositionsLate ?? this.buildersReadPositionsLate,
       mathInlineBuilder: mathInlineBuilder ?? this.mathInlineBuilder,
       mathBlockBuilder: mathBlockBuilder ?? this.mathBlockBuilder,
       diagramBuilder: diagramBuilder ?? this.diagramBuilder,
@@ -291,6 +315,7 @@ final class MarkdownBuilderDelegates {
           autoScrollToAnchors == other.autoScrollToAnchors &&
           enableBuiltInMath == other.enableBuiltInMath &&
           enableBuiltInMermaid == other.enableBuiltInMermaid &&
+          buildersReadPositionsLate == other.buildersReadPositionsLate &&
           mathInlineBuilder == other.mathInlineBuilder &&
           mathBlockBuilder == other.mathBlockBuilder &&
           diagramBuilder == other.diagramBuilder &&
@@ -309,6 +334,7 @@ final class MarkdownBuilderDelegates {
     autoScrollToAnchors,
     enableBuiltInMath,
     enableBuiltInMermaid,
+    buildersReadPositionsLate,
     mathInlineBuilder,
     mathBlockBuilder,
     diagramBuilder,
@@ -320,6 +346,15 @@ final class MarkdownBuilderDelegates {
     urlPolicy,
   );
 }
+
+/// Returns whether [delegates] configures any custom consumer node builder
+/// that may capture AST source positions during build.
+bool hasConsumerNodeBuilders(MarkdownBuilderDelegates delegates) =>
+    delegates.mathInlineBuilder != null ||
+    delegates.mathBlockBuilder != null ||
+    delegates.diagramBuilder != null ||
+    delegates.codeBlockBuilder != null ||
+    delegates.imageBuilder != null;
 
 /// Strips ASCII/Unicode control, whitespace, and invisible zero-width
 /// characters from [input] without unwrapping `<...>` angle brackets.

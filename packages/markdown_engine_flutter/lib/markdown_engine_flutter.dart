@@ -30,6 +30,7 @@ export 'package:markdown_engine/markdown_engine.dart'
         TableAlignment,
         isRemoteImageAddress;
 
+export 'src/block_scope.dart' show MarkdownBlockScope;
 export 'src/built_in_renderers.dart' show MarkdownBuiltInRenderers;
 export 'src/controller.dart' show MarkdownController, MarkdownReadingPlace;
 export 'src/delegates.dart'

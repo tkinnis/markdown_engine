@@ -1309,6 +1309,7 @@ final class CodeBlockNode extends MarkdownBlockNode {
     this.info = '',
     this.language,
     this.isFenced = false,
+    this.isFenceClosed = true,
     this.codeUnitOffset = 0,
     super.span,
   });
@@ -1319,6 +1320,7 @@ final class CodeBlockNode extends MarkdownBlockNode {
     this.info = '',
     this.language,
     this.isFenced = false,
+    this.isFenceClosed = true,
     this.codeUnitOffset = 0,
     required super.span,
     super.contentIdentity,
@@ -1336,6 +1338,10 @@ final class CodeBlockNode extends MarkdownBlockNode {
   /// Whether this block used a backtick or tilde fence.
   final bool isFenced;
 
+  /// Whether this block's opening fence was closed by a matching closing
+  /// fence line (`true` for indented code blocks).
+  final bool isFenceClosed;
+
   /// UTF-16 offset where [literal] starts in the normalized document source.
   final int codeUnitOffset;
 
@@ -1345,6 +1351,9 @@ final class CodeBlockNode extends MarkdownBlockNode {
     h = _hashCombine(h, _nullableStringHash(language));
     h = _hashCombine(h, literal.hashCode);
     h = _hashCombine(h, isFenced ? 1 : 0);
+    if (!isFenceClosed) {
+      h = _hashCombine(h, 1);
+    }
     return _hashFinish(h);
   }
 
@@ -1365,6 +1374,7 @@ final class CodeBlockNode extends MarkdownBlockNode {
       info: info,
       language: language,
       isFenced: isFenced,
+      isFenceClosed: isFenceClosed,
       codeUnitOffset: codeUnitOffset + offsetDelta,
       span: span._shiftNonZero(offsetDelta, lineDelta),
       contentIdentity: id,
@@ -1381,6 +1391,7 @@ final class CodeBlockNode extends MarkdownBlockNode {
           language == other.language &&
           literal == other.literal &&
           isFenced == other.isFenced &&
+          isFenceClosed == other.isFenceClosed &&
           codeUnitOffset == other.codeUnitOffset;
 
   @override
@@ -1391,6 +1402,7 @@ final class CodeBlockNode extends MarkdownBlockNode {
     language,
     literal,
     isFenced,
+    isFenceClosed,
     codeUnitOffset,
   );
 }
@@ -4686,6 +4698,7 @@ CodeBlockNode createFrozenCodeBlockNode({
   String info = '',
   String? language,
   bool isFenced = false,
+  bool isFenceClosed = true,
   int codeUnitOffset = 0,
   required SourceSpan span,
   Object? contentIdentity,
@@ -4695,6 +4708,7 @@ CodeBlockNode createFrozenCodeBlockNode({
   info: info,
   language: language,
   isFenced: isFenced,
+  isFenceClosed: isFenceClosed,
   codeUnitOffset: codeUnitOffset,
   span: span,
   contentIdentity: contentIdentity,
@@ -6594,7 +6608,8 @@ bool _blockFieldsContentEqual(
           a.info == b.info &&
           a.language == b.language &&
           a.literal == b.literal &&
-          a.isFenced == b.isFenced;
+          a.isFenced == b.isFenced &&
+          a.isFenceClosed == b.isFenceClosed;
     case BlockQuoteNode():
       return b is BlockQuoteNode && blocksEq(a._children, b._children);
     case AlertNode():
@@ -6813,7 +6828,8 @@ MarkdownBlockNode rebindMatchedBlock(
     case CodeBlockNode():
       next as CodeBlockNode;
       if (prev.span == next.span &&
-          prev.codeUnitOffset == next.codeUnitOffset) {
+          prev.codeUnitOffset == next.codeUnitOffset &&
+          prev.isFenceClosed == next.isFenceClosed) {
         return prev;
       }
       return CodeBlockNode._frozen(
@@ -6822,6 +6838,7 @@ MarkdownBlockNode rebindMatchedBlock(
         info: next.info,
         language: next.language,
         isFenced: next.isFenced,
+        isFenceClosed: next.isFenceClosed,
         codeUnitOffset: next.codeUnitOffset,
         span: next.span,
         contentIdentity: prev.contentIdentity,
@@ -7314,6 +7331,7 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
         info: node.info,
         language: node.language,
         isFenced: node.isFenced,
+        isFenceClosed: node.isFenceClosed,
         codeUnitOffset: node.codeUnitOffset,
         span: node.span,
         contentIdentity: node.contentIdentity,

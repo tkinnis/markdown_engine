@@ -580,102 +580,6 @@ final class BuiltInMermaidCache {
   }
 }
 
-/// Checks whether a fenced [CodeBlockNode] has an explicit closing fence line
-/// inside [rawSource].
-bool isFencedCodeBlockClosed(String rawSource, CodeBlockNode node) {
-  if (!node.isFenced) {
-    return true;
-  }
-  final String normalizedSource = rawSource.contains('\r')
-      ? rawSource.replaceAll('\r\n', '\n').replaceAll('\r', '\n')
-      : rawSource;
-  final int start = node.span.startOffset;
-  final int end = node.span.endOffset;
-  if (start < 0 || end <= start || end > normalizedSource.length) {
-    return true;
-  }
-  if (node.span.endLine <= node.span.startLine) {
-    return false;
-  }
-
-  final int firstNewline = normalizedSource.indexOf('\n', start);
-  if (firstNewline == -1 || firstNewline >= end) {
-    return false;
-  }
-
-  // Locate opening fence marker (` ``` ` or `~~~`) on the opening line.
-  int openStart = -1;
-  int openChar = 0;
-  int openLen = 0;
-  for (int i = start; i < firstNewline; i++) {
-    final int cu = normalizedSource.codeUnitAt(i);
-    if (cu == 0x60 || cu == 0x7E) {
-      int run = 0;
-      while (i + run < firstNewline &&
-          normalizedSource.codeUnitAt(i + run) == cu) {
-        run++;
-      }
-      if (run >= 3) {
-        openStart = i;
-        openChar = cu;
-        openLen = run;
-        break;
-      }
-      i += run - 1;
-    }
-  }
-  if (openStart == -1) {
-    return true;
-  }
-
-  // Locate the last non-empty line inside [start, end).
-  int lineEnd = end;
-  while (lineEnd > start && normalizedSource.codeUnitAt(lineEnd - 1) == 0x0A) {
-    lineEnd--;
-  }
-  if (lineEnd <= firstNewline) {
-    return false;
-  }
-  final int prevNewline = normalizedSource.lastIndexOf('\n', lineEnd - 1);
-  final int lineStart = prevNewline < start ? start : prevNewline + 1;
-  if (lineStart <= firstNewline) {
-    return false;
-  }
-
-  // Allow leading blockquote markers (`>`) and indentation up to the opening
-  // fence column + 3 spaces (per CommonMark closing fence indentation rules).
-  final int maxLeadingColumn = (openStart - start) + 3;
-  int k = lineStart;
-  while (k < lineEnd && (k - lineStart) <= maxLeadingColumn) {
-    final int cu = normalizedSource.codeUnitAt(k);
-    if (cu == 0x20 || cu == 0x09 || cu == 0x3E) {
-      k++;
-    } else {
-      break;
-    }
-  }
-  if (k >= lineEnd || normalizedSource.codeUnitAt(k) != openChar) {
-    return false;
-  }
-
-  int closeCount = 0;
-  while (k < lineEnd && normalizedSource.codeUnitAt(k) == openChar) {
-    closeCount++;
-    k++;
-  }
-  if (closeCount < openLen) {
-    return false;
-  }
-  while (k < lineEnd) {
-    final int cu = normalizedSource.codeUnitAt(k);
-    if (cu != 0x20 && cu != 0x09) {
-      return false;
-    }
-    k++;
-  }
-  return true;
-}
-
 final class _CompiledMermaidBytesLoader extends BytesLoader {
   const _CompiledMermaidBytesLoader(this.bytes);
 
@@ -705,6 +609,7 @@ final class BuiltInMermaidDiagram extends StatefulWidget {
     required this.node,
     required this.theme,
     this.isStreamingIncomplete = false,
+    this.streamActiveListenable,
     this.onTapMermaid,
   });
 
@@ -717,6 +622,11 @@ final class BuiltInMermaidDiagram extends StatefulWidget {
   /// Whether this block is an unclosed fenced Mermaid block in an active
   /// unfinished stream.
   final bool isStreamingIncomplete;
+
+  /// Optional listenable reporting whether an enclosing stream is currently
+  /// active (`true` while unfinished, `false` once finished), or `null` on
+  /// non-streaming views.
+  final ValueListenable<bool>? streamActiveListenable;
 
   /// Optional callback invoked when the user taps or triggers zoom on a
   /// compiled Mermaid diagram.
@@ -733,11 +643,56 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
   bool _isHovered = false;
   bool _copied = false;
   Timer? _copiedResetTimer;
+  ValueListenable<bool>? _subscribedStreamActive;
+  bool _effectiveStreamingIncomplete = false;
+
+  bool _computeEffectiveStreamingIncomplete() {
+    if (!widget.node.isFenced || widget.node.isFenceClosed) {
+      return false;
+    }
+    final ValueListenable<bool>? streamActive = widget.streamActiveListenable;
+    if (streamActive != null) {
+      return streamActive.value;
+    }
+    return widget.isStreamingIncomplete;
+  }
+
+  void _syncStreamActiveSubscription() {
+    final ValueListenable<bool>? next =
+        (widget.node.isFenced && !widget.node.isFenceClosed)
+        ? widget.streamActiveListenable
+        : null;
+    if (identical(_subscribedStreamActive, next)) {
+      return;
+    }
+    _subscribedStreamActive?.removeListener(_onStreamActiveChanged);
+    _subscribedStreamActive = next;
+    _subscribedStreamActive?.addListener(_onStreamActiveChanged);
+  }
+
+  void _detachStreamActiveSubscription() {
+    _subscribedStreamActive?.removeListener(_onStreamActiveChanged);
+    _subscribedStreamActive = null;
+  }
+
+  void _onStreamActiveChanged() {
+    final bool nextIncomplete = _computeEffectiveStreamingIncomplete();
+    if (nextIncomplete == _effectiveStreamingIncomplete) {
+      return;
+    }
+    _effectiveStreamingIncomplete = nextIncomplete;
+    _resolveOrSchedule();
+    if (mounted) {
+      setState(() {});
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     _mermaidTheme = deriveMermaidTheme(widget.theme);
+    _syncStreamActiveSubscription();
+    _effectiveStreamingIncomplete = _computeEffectiveStreamingIncomplete();
     _resolveOrSchedule();
   }
 
@@ -750,8 +705,11 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
     final bool codeChanged = oldWidget.node.literal != widget.node.literal;
     final bool paletteChanged =
         _mermaidTheme.paletteKey != nextMermaidTheme.paletteKey;
+    _syncStreamActiveSubscription();
+    final bool nextIncomplete = _computeEffectiveStreamingIncomplete();
     final bool streamingStateChanged =
-        oldWidget.isStreamingIncomplete != widget.isStreamingIncomplete;
+        nextIncomplete != _effectiveStreamingIncomplete;
+    _effectiveStreamingIncomplete = nextIncomplete;
     _mermaidTheme = nextMermaidTheme;
     if (widget.onTapMermaid == null && _isHovered) {
       _isHovered = false;
@@ -764,13 +722,14 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
 
   @override
   void dispose() {
+    _detachStreamActiveSubscription();
     _copiedResetTimer?.cancel();
     super.dispose();
   }
 
   void _resolveOrSchedule() {
     final int generation = ++_generation;
-    if (widget.isStreamingIncomplete) {
+    if (_effectiveStreamingIncomplete) {
       _result = null;
       return;
     }
@@ -855,7 +814,7 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
 
   @override
   Widget build(BuildContext context) {
-    if (widget.isStreamingIncomplete) {
+    if (_effectiveStreamingIncomplete) {
       return _buildStreamingPreviewCard();
     }
 

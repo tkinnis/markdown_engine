@@ -494,6 +494,7 @@ bool _rawTreeMatchesBlock(RawBlock raw, MarkdownBlockNode prev) {
     case RawCodeBlock():
       return prev is CodeBlockNode &&
           raw.isFenced == prev.isFenced &&
+          raw.isClosed == prev.isFenceClosed &&
           raw.info == prev.info &&
           raw.language == prev.language;
     case RawThematicBreak():
@@ -1860,6 +1861,7 @@ final class _InlineResolver {
           language: raw.language,
           literal: raw.literal,
           isFenced: raw.isFenced,
+          isFenceClosed: raw.isClosed,
           codeUnitOffset: raw.codeUnitOffset,
         );
       case RawThematicBreak():
@@ -2002,7 +2004,8 @@ final class _InlineResolver {
         prev as CodeBlockNode;
         _carryKept = true;
         if (prev.span == raw.span &&
-            prev.codeUnitOffset == raw.codeUnitOffset) {
+            prev.codeUnitOffset == raw.codeUnitOffset &&
+            prev.isFenceClosed == raw.isClosed) {
           return prev;
         }
         return createFrozenCodeBlockNode(
@@ -2012,6 +2015,7 @@ final class _InlineResolver {
           language: raw.language,
           literal: raw.literal,
           isFenced: raw.isFenced,
+          isFenceClosed: raw.isClosed,
           codeUnitOffset: raw.codeUnitOffset,
           contentIdentity: prev.contentIdentity,
         );

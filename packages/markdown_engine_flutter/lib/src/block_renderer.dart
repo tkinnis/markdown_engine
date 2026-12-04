@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart';
@@ -10,6 +11,7 @@ import 'package:markdown_engine/src/ast.dart' show resolveHtmlBlockFragment;
 import 'package:markdown_engine/src/html_block_parser.dart'
     show HtmlBlockEntry, ResolvedHtmlFragment;
 
+import 'block_scope.dart';
 import 'built_in_math.dart';
 import 'built_in_mermaid.dart';
 import 'controller.dart';
@@ -34,10 +36,11 @@ final class MarkdownBlockRenderContext {
     this.listDepth = 0,
     this.remoteImagesApproved = false,
     this.onRequestLoadRemoteImages,
-    this.streamingNormalizedSource,
-    this.streamingNormalizedSourceProvider,
+    this.streamActiveListenable,
     this.environment,
     this.resolvedBodyStyle,
+    this.spanRoot,
+    this.suppressNestedBlockScope = false,
   });
 
   /// Active visual theme.
@@ -70,19 +73,25 @@ final class MarkdownBlockRenderContext {
   /// Callback invoked when the user approves remote images in `ask` mode.
   final VoidCallback? onRequestLoadRemoteImages;
 
-  /// Normalized source text for unfinished active-tail streaming blocks, or
-  /// `null` for settled or complete documents.
-  final String? streamingNormalizedSource;
-
-  /// Lazy provider returning active streaming normalized source only when a
-  /// block (such as an unclosed Mermaid fence) requires it.
-  final String? Function()? streamingNormalizedSourceProvider;
+  /// Optional listenable reporting whether an enclosing stream is currently
+  /// active (`true` while unfinished, `false` once finished), or `null` on
+  /// non-streaming views.
+  final ValueListenable<bool>? streamActiveListenable;
 
   /// Pre-resolved ambient Flutter environment hoisted at the document root.
   final MarkdownRenderEnvironment? environment;
 
   /// Optional pre-merged body text style avoiding repeated `TextStyle.merge`.
   final TextStyle? resolvedBodyStyle;
+
+  /// Optional top-level [RootBlockSpanHandle] owning canonical nested child
+  /// span handles inside this block subtree.
+  final RootBlockSpanHandle? spanRoot;
+
+  /// Whether nested child blocks inherit the enclosing [MarkdownBlockScope]
+  /// instead of creating nested [ChildBlockSpanHandle] scopes (used for
+  /// synthetic `SourceSpan.zero` HTML fragment entries).
+  final bool suppressNestedBlockScope;
 
   /// Returns a derived context with selected fields overridden.
   MarkdownBlockRenderContext copyWith({
@@ -109,10 +118,60 @@ final class MarkdownBlockRenderContext {
       listDepth: listDepth ?? this.listDepth,
       remoteImagesApproved: remoteImagesApproved,
       onRequestLoadRemoteImages: onRequestLoadRemoteImages,
-      streamingNormalizedSource: streamingNormalizedSource,
-      streamingNormalizedSourceProvider: streamingNormalizedSourceProvider,
+      streamActiveListenable: streamActiveListenable,
       environment: environment,
       resolvedBodyStyle: nextBodyStyle,
+      spanRoot: spanRoot,
+      suppressNestedBlockScope: suppressNestedBlockScope,
+    );
+  }
+
+  /// Returns a derived context bound to [spanRoot].
+  MarkdownBlockRenderContext withSpanRoot(RootBlockSpanHandle? spanRoot) {
+    if (identical(this.spanRoot, spanRoot)) {
+      return this;
+    }
+    return MarkdownBlockRenderContext(
+      theme: theme,
+      delegates: delegates,
+      urlPolicy: urlPolicy,
+      headingSlugStyle: headingSlugStyle,
+      renderOptions: renderOptions,
+      controller: controller,
+      textAlign: textAlign,
+      listDepth: listDepth,
+      remoteImagesApproved: remoteImagesApproved,
+      onRequestLoadRemoteImages: onRequestLoadRemoteImages,
+      streamActiveListenable: streamActiveListenable,
+      environment: environment,
+      resolvedBodyStyle: resolvedBodyStyle,
+      spanRoot: spanRoot,
+      suppressNestedBlockScope: suppressNestedBlockScope,
+    );
+  }
+
+  /// Returns a derived context that suppresses nested block scopes on
+  /// descendant synthetic blocks.
+  MarkdownBlockRenderContext withSuppressNestedBlockScope() {
+    if (suppressNestedBlockScope) {
+      return this;
+    }
+    return MarkdownBlockRenderContext(
+      theme: theme,
+      delegates: delegates,
+      urlPolicy: urlPolicy,
+      headingSlugStyle: headingSlugStyle,
+      renderOptions: renderOptions,
+      controller: controller,
+      textAlign: textAlign,
+      listDepth: listDepth,
+      remoteImagesApproved: remoteImagesApproved,
+      onRequestLoadRemoteImages: onRequestLoadRemoteImages,
+      streamActiveListenable: streamActiveListenable,
+      environment: environment,
+      resolvedBodyStyle: resolvedBodyStyle,
+      spanRoot: spanRoot,
+      suppressNestedBlockScope: true,
     );
   }
 
@@ -130,11 +189,11 @@ final class MarkdownBlockRenderContext {
           listDepth == other.listDepth &&
           remoteImagesApproved == other.remoteImagesApproved &&
           onRequestLoadRemoteImages == other.onRequestLoadRemoteImages &&
-          streamingNormalizedSource == other.streamingNormalizedSource &&
-          streamingNormalizedSourceProvider ==
-              other.streamingNormalizedSourceProvider &&
+          identical(streamActiveListenable, other.streamActiveListenable) &&
           environment == other.environment &&
-          resolvedBodyStyle == other.resolvedBodyStyle;
+          resolvedBodyStyle == other.resolvedBodyStyle &&
+          identical(spanRoot, other.spanRoot) &&
+          suppressNestedBlockScope == other.suppressNestedBlockScope;
 
   @override
   int get hashCode => Object.hash(
@@ -148,10 +207,11 @@ final class MarkdownBlockRenderContext {
     listDepth,
     remoteImagesApproved,
     onRequestLoadRemoteImages,
-    streamingNormalizedSource,
-    streamingNormalizedSourceProvider,
+    streamActiveListenable,
     environment,
     resolvedBodyStyle,
+    spanRoot,
+    suppressNestedBlockScope,
   );
 }
 
@@ -166,15 +226,28 @@ List<String> _headingSlugs(HeadingNode node, MarkdownSlugStyle style) {
   return slugSet.toList(growable: false);
 }
 
+bool _headingRegistrationChanged(
+  MarkdownBlockNode oldNode,
+  MarkdownBlockNode newNode,
+) {
+  if (oldNode is HeadingNode && newNode is HeadingNode) {
+    return oldNode.level != newNode.level ||
+        oldNode.slug != newNode.slug ||
+        oldNode.explicitId != newNode.explicitId ||
+        oldNode.text != newNode.text;
+  }
+  return oldNode is HeadingNode || newNode is HeadingNode;
+}
+
 /// Builds a top-level Markdown block widget, avoiding stateful wrapper
 /// overhead when [MarkdownBlockRenderContext.controller] is `null`.
-Widget buildTopLevelMarkdownBlockWidget(
-  BuildContext context, {
+Widget buildTopLevelMarkdownBlockWidget({
   Key? key,
   required MarkdownBlockNode node,
   required MarkdownBlockRenderContext renderContext,
   required double bottomSpacing,
-  Widget? prebuiltInner,
+  required Widget prebuiltInner,
+  BlockSpanHandle? spanHandle,
 }) {
   if (renderContext.controller != null) {
     return MarkdownTopLevelBlockWidget(
@@ -183,20 +256,21 @@ Widget buildTopLevelMarkdownBlockWidget(
       renderContext: renderContext,
       bottomSpacing: bottomSpacing,
       prebuiltInner: prebuiltInner,
+      spanHandle: spanHandle,
     );
   }
-  final Widget inner =
-      prebuiltInner ??
-      buildMarkdownBlockWidget(context, node, renderContext, isTopLevel: true);
+  final Widget scopedInner = spanHandle != null
+      ? buildHandledMarkdownBlockScope(handle: spanHandle, child: prebuiltInner)
+      : prebuiltInner;
   if (bottomSpacing <= 0.0 && key == null) {
-    return inner;
+    return scopedInner;
   }
   return Padding(
     key: key,
     padding: bottomSpacing <= 0.0
         ? EdgeInsets.zero
         : EdgeInsets.only(bottom: bottomSpacing),
-    child: inner,
+    child: scopedInner,
   );
 }
 
@@ -209,7 +283,8 @@ final class MarkdownTopLevelBlockWidget extends StatefulWidget {
     required this.node,
     required this.renderContext,
     required this.bottomSpacing,
-    this.prebuiltInner,
+    required this.prebuiltInner,
+    this.spanHandle,
   });
 
   /// Block AST node to render.
@@ -221,8 +296,11 @@ final class MarkdownTopLevelBlockWidget extends StatefulWidget {
   /// Bottom spacing applied after this block (`0.0` for the final block).
   final double bottomSpacing;
 
-  /// Optional pre-built inner block widget reused across bottom-spacing edits.
-  final Widget? prebuiltInner;
+  /// Pre-built inner block widget reused across bottom-spacing edits.
+  final Widget prebuiltInner;
+
+  /// Optional handle backing this block's [MarkdownBlockScope].
+  final BlockSpanHandle? spanHandle;
 
   @override
   State<MarkdownTopLevelBlockWidget> createState() =>
@@ -233,10 +311,10 @@ final class _MarkdownTopLevelBlockWidgetState
     extends State<MarkdownTopLevelBlockWidget> {
   Widget? _cachedInnerBlock;
   Widget? _cachedPaddedBlock;
-  MarkdownBlockNode? _cachedNode;
   MarkdownBlockRenderContext? _cachedRenderContext;
   double? _cachedBottomSpacing;
   MarkdownRenderEnvironment? _cachedEnvironment;
+  BlockSpanHandle? _cachedSpanHandle;
   List<String>? _registeredHeadingSlugs;
 
   @override
@@ -263,8 +341,8 @@ final class _MarkdownTopLevelBlockWidgetState
     );
     final bool blockIdChanged = oldWidget.node.blockId != widget.node.blockId;
     final bool headingChanged =
-        (oldWidget.node is HeadingNode || widget.node is HeadingNode) &&
-        (!identical(oldWidget.node, widget.node) ||
+        _headingRegistrationChanged(oldWidget.node, widget.node) ||
+        ((oldWidget.node is HeadingNode || widget.node is HeadingNode) &&
             oldWidget.renderContext.headingSlugStyle !=
                 widget.renderContext.headingSlugStyle);
     if (ctrlChanged || blockIdChanged || headingChanged) {
@@ -335,41 +413,37 @@ final class _MarkdownTopLevelBlockWidgetState
         MarkdownRenderEnvironment.resolve(context);
 
     final bool innerValid =
-        _cachedInnerBlock != null &&
-        identical(widget.node, _cachedNode) &&
+        identical(widget.prebuiltInner, _cachedInnerBlock) &&
         widget.renderContext == _cachedRenderContext &&
         env == _cachedEnvironment;
 
     if (innerValid &&
+        identical(widget.spanHandle, _cachedSpanHandle) &&
         _cachedPaddedBlock != null &&
         widget.bottomSpacing == _cachedBottomSpacing) {
       return _cachedPaddedBlock!;
     }
 
-    final Widget blockWidget =
-        widget.prebuiltInner ??
-        (innerValid
-            ? _cachedInnerBlock!
-            : buildMarkdownBlockWidget(
-                context,
-                widget.node,
-                widget.renderContext,
-                isTopLevel: true,
-              ));
+    final Widget blockWidget = widget.prebuiltInner;
+
+    final BlockSpanHandle? spanHandle = widget.spanHandle;
+    final Widget scopedBlock = spanHandle != null
+        ? buildHandledMarkdownBlockScope(handle: spanHandle, child: blockWidget)
+        : blockWidget;
 
     final Widget result = Padding(
       padding: widget.bottomSpacing <= 0.0
           ? EdgeInsets.zero
           : EdgeInsets.only(bottom: widget.bottomSpacing),
-      child: blockWidget,
+      child: scopedBlock,
     );
 
     _cachedInnerBlock = blockWidget;
     _cachedPaddedBlock = result;
-    _cachedNode = widget.node;
     _cachedRenderContext = widget.renderContext;
     _cachedBottomSpacing = widget.bottomSpacing;
     _cachedEnvironment = env;
+    _cachedSpanHandle = spanHandle;
     return result;
   }
 }
@@ -415,6 +489,21 @@ const EdgeInsetsDirectional _defaultFirstBacklinkPadding =
 const EdgeInsetsDirectional _defaultRepeatBacklinkPadding =
     EdgeInsetsDirectional.only(start: 6.0);
 
+Widget _wrapNestedBlockScope(
+  MarkdownBlockRenderContext renderContext,
+  MarkdownBlockNode node,
+  Widget built,
+) {
+  final RootBlockSpanHandle? root = renderContext.spanRoot;
+  if (root == null || renderContext.suppressNestedBlockScope) {
+    return built;
+  }
+  return buildHandledMarkdownBlockScope(
+    handle: root.childHandleFor(node.blockId, node.span),
+    child: built,
+  );
+}
+
 /// Builds a native Flutter widget for any [MarkdownBlockNode].
 Widget buildMarkdownBlockWidget(
   BuildContext context,
@@ -424,28 +513,29 @@ Widget buildMarkdownBlockWidget(
 }) {
   final MarkdownThemeData theme = renderContext.theme;
 
+  final Widget built;
   switch (node) {
     case FrontmatterNode():
-      return _buildFrontmatterCard(node, theme);
+      built = _buildFrontmatterCard(node, theme);
     case HeadingNode():
-      return _buildHeading(
+      built = _buildHeading(
         context,
         node,
         renderContext,
         isTopLevel: isTopLevel,
       );
     case ParagraphNode():
-      return _buildParagraph(context, node, renderContext);
+      built = _buildParagraph(context, node, renderContext);
     case CodeBlockNode():
-      return _buildCodeBlock(context, node, renderContext);
+      built = _buildCodeBlock(context, node, renderContext);
     case BlockQuoteNode():
-      return _buildBlockQuote(context, node, renderContext);
+      built = _buildBlockQuote(context, node, renderContext);
     case AlertNode():
-      return _buildAlert(context, node, renderContext);
+      built = _buildAlert(context, node, renderContext);
     case ListNode():
-      return _buildList(context, node, renderContext);
+      built = _buildList(context, node, renderContext);
     case ListItemNode():
-      return _buildListItem(
+      built = _buildListItem(
         context,
         node,
         renderContext,
@@ -456,10 +546,10 @@ Widget buildMarkdownBlockWidget(
         tight: false,
       );
     case TableNode():
-      return _buildTable(context, node, renderContext);
+      built = _buildTable(context, node, renderContext);
     case ThematicBreakNode():
       final MarkdownBlockMetrics bm = theme.blockMetrics;
-      return Padding(
+      built = Padding(
         padding: bm.thematicBreakVerticalPadding == 8.0
             ? const EdgeInsets.symmetric(vertical: 8.0)
             : EdgeInsets.symmetric(vertical: bm.thematicBreakVerticalPadding),
@@ -474,31 +564,35 @@ Widget buildMarkdownBlockWidget(
         ),
       );
     case HtmlBlockNode():
-      return _buildHtmlBlockFallback(
+      built = _buildHtmlBlockFallback(
         context,
         node,
         renderContext,
         emitTopLevelSemantics: isTopLevel,
       );
     case DetailsBlockNode():
-      return _MarkdownDetailsBlock(
+      built = _MarkdownDetailsBlock(
         key: ValueKey<String>('details-${node.blockId}'),
         node: node,
         renderContext: renderContext,
       );
     case AlignedBlockNode():
-      return _buildAlignedBlock(context, node, renderContext);
+      built = _buildAlignedBlock(context, node, renderContext);
     case FigureBlockNode():
-      return _buildFigureBlock(context, node, renderContext);
+      built = _buildFigureBlock(context, node, renderContext);
     case MathBlockNode():
-      return _buildMathBlock(context, node, renderContext);
+      built = _buildMathBlock(context, node, renderContext);
     case DefinitionListNode():
-      return _buildDefinitionList(context, node, renderContext);
+      built = _buildDefinitionList(context, node, renderContext);
     case FootnoteDefinitionNode():
-      return _buildFootnoteDefinition(context, node, renderContext);
+      built = _buildFootnoteDefinition(context, node, renderContext);
     case FootnoteSectionNode():
-      return _buildFootnoteSection(context, node, renderContext);
+      built = _buildFootnoteSection(context, node, renderContext);
   }
+  if (isTopLevel) {
+    return built;
+  }
+  return _wrapNestedBlockScope(renderContext, node, built);
 }
 
 Widget _buildBlockColumn(
@@ -878,33 +972,34 @@ Widget _buildCodeBlock(
 ) {
   final MarkdownDiagramBuilder? diagramBuilder =
       renderContext.delegates.diagramBuilder;
-  if (diagramBuilder != null) {
-    final Widget? diagram = diagramBuilder(context, node);
-    if (diagram != null) {
-      return diagram;
-    }
+  final MarkdownCodeBlockBuilder? codeBuilder =
+      renderContext.delegates.codeBlockBuilder;
+  if (diagramBuilder != null || codeBuilder != null) {
+    return _ConsumerCodeBlockHost(node: node, renderContext: renderContext);
   }
+  return _buildDefaultCodeBlock(node, renderContext);
+}
 
+Widget _buildDefaultCodeBlock(
+  CodeBlockNode node,
+  MarkdownBlockRenderContext renderContext,
+) {
   if (renderContext.delegates.enableBuiltInMermaid &&
       node.language?.toLowerCase() == 'mermaid') {
-    final String? streamSource =
-        renderContext.streamingNormalizedSourceProvider?.call() ??
-        renderContext.streamingNormalizedSource;
+    final ValueListenable<bool>? streamActiveListenable =
+        renderContext.streamActiveListenable;
     final bool isStreamingIncomplete =
-        streamSource != null && !isFencedCodeBlockClosed(streamSource, node);
+        node.isFenced &&
+        !node.isFenceClosed &&
+        (streamActiveListenable?.value ?? false);
     return BuiltInMermaidDiagram(
       key: ValueKey<String>('mermaid-${node.blockId}'),
       node: node,
       theme: renderContext.theme,
       isStreamingIncomplete: isStreamingIncomplete,
+      streamActiveListenable: streamActiveListenable,
       onTapMermaid: renderContext.delegates.onTapMermaid,
     );
-  }
-
-  final MarkdownCodeBlockBuilder? codeBuilder =
-      renderContext.delegates.codeBlockBuilder;
-  if (codeBuilder != null) {
-    return codeBuilder(context, node);
   }
 
   return _MarkdownCodeBlock(
@@ -913,6 +1008,41 @@ Widget _buildCodeBlock(
     theme: renderContext.theme,
     environment: renderContext.environment,
   );
+}
+
+final class _ConsumerCodeBlockHost extends StatelessWidget {
+  const _ConsumerCodeBlockHost({
+    required this.node,
+    required this.renderContext,
+  });
+
+  final CodeBlockNode node;
+  final MarkdownBlockRenderContext renderContext;
+
+  @override
+  Widget build(BuildContext context) {
+    final MarkdownDiagramBuilder? diagramBuilder =
+        renderContext.delegates.diagramBuilder;
+    if (diagramBuilder != null) {
+      final Widget? diagram = diagramBuilder(context, node);
+      if (diagram != null) {
+        return diagram;
+      }
+    }
+
+    if (renderContext.delegates.enableBuiltInMermaid &&
+        node.language?.toLowerCase() == 'mermaid') {
+      return _buildDefaultCodeBlock(node, renderContext);
+    }
+
+    final MarkdownCodeBlockBuilder? codeBuilder =
+        renderContext.delegates.codeBlockBuilder;
+    if (codeBuilder != null) {
+      return codeBuilder(context, node);
+    }
+
+    return _buildDefaultCodeBlock(node, renderContext);
+  }
 }
 
 final class _MarkdownCodeBlock extends StatefulWidget {
@@ -1391,22 +1521,26 @@ Widget _buildList(
   }
 
   if (items.length == 1) {
-    return _buildListItem(
-      context,
-      items.first,
+    return _wrapNestedBlockScope(
       renderContext,
-      ordered: node.ordered,
-      index: 0,
-      start: node.start,
-      delimiter: node.delimiter,
-      tight: node.tight,
-      childContextOverride: childContext,
-      envOverride: env,
-      markerStyleOverride: markerStyle,
-      orderedMarkerWidth: orderedWidth,
-      markerGapBoxOverride: markerGapBox,
-      sharedBullet: sharedBullet,
-      sharedBulletSpan: sharedBulletSpan,
+      items.first,
+      _buildListItem(
+        context,
+        items.first,
+        renderContext,
+        ordered: node.ordered,
+        index: 0,
+        start: node.start,
+        delimiter: node.delimiter,
+        tight: node.tight,
+        childContextOverride: childContext,
+        envOverride: env,
+        markerStyleOverride: markerStyle,
+        orderedMarkerWidth: orderedWidth,
+        markerGapBoxOverride: markerGapBox,
+        sharedBullet: sharedBullet,
+        sharedBulletSpan: sharedBulletSpan,
+      ),
     );
   }
 
@@ -1419,7 +1553,32 @@ Widget _buildList(
         i < items.length - 1
             ? Padding(
                 padding: EdgeInsets.only(bottom: itemGap),
-                child: _buildListItem(
+                child: _wrapNestedBlockScope(
+                  renderContext,
+                  items[i],
+                  _buildListItem(
+                    context,
+                    items[i],
+                    renderContext,
+                    ordered: node.ordered,
+                    index: i,
+                    start: node.start,
+                    delimiter: node.delimiter,
+                    tight: node.tight,
+                    childContextOverride: childContext,
+                    envOverride: env,
+                    markerStyleOverride: markerStyle,
+                    orderedMarkerWidth: orderedWidth,
+                    markerGapBoxOverride: markerGapBox,
+                    sharedBullet: sharedBullet,
+                    sharedBulletSpan: sharedBulletSpan,
+                  ),
+                ),
+              )
+            : _wrapNestedBlockScope(
+                renderContext,
+                items[i],
+                _buildListItem(
                   context,
                   items[i],
                   renderContext,
@@ -1436,23 +1595,6 @@ Widget _buildList(
                   sharedBullet: sharedBullet,
                   sharedBulletSpan: sharedBulletSpan,
                 ),
-              )
-            : _buildListItem(
-                context,
-                items[i],
-                renderContext,
-                ordered: node.ordered,
-                index: i,
-                start: node.start,
-                delimiter: node.delimiter,
-                tight: node.tight,
-                childContextOverride: childContext,
-                envOverride: env,
-                markerStyleOverride: markerStyle,
-                orderedMarkerWidth: orderedWidth,
-                markerGapBoxOverride: markerGapBox,
-                sharedBullet: sharedBullet,
-                sharedBulletSpan: sharedBulletSpan,
               ),
     ],
   );
@@ -2029,7 +2171,9 @@ Widget _buildMathBlock(
   final MarkdownMathBlockBuilder? builder =
       renderContext.delegates.mathBlockBuilder;
   if (builder != null) {
-    return builder(context, node);
+    return Builder(
+      builder: (BuildContext scopedContext) => builder(scopedContext, node),
+    );
   }
   if (renderContext.delegates.enableBuiltInMath) {
     return buildBuiltInMathBlockWidget(
@@ -2191,12 +2335,16 @@ Widget _buildFootnoteSection(
           padding: EdgeInsets.only(
             bottom: i == definitions.length - 1 ? 0.0 : bm.footnoteItemSpacing,
           ),
-          child: _buildFootnoteDefinition(
-            context,
-            definitions[i],
+          child: _wrapNestedBlockScope(
             renderContext,
-            noteThemeOverride: noteTheme,
-            noteContextOverride: noteContext,
+            definitions[i],
+            _buildFootnoteDefinition(
+              context,
+              definitions[i],
+              renderContext,
+              noteThemeOverride: noteTheme,
+              noteContextOverride: noteContext,
+            ),
           ),
         ),
     ],
@@ -2284,19 +2432,23 @@ Widget _buildFootnoteDefinition(
           ),
         ),
     ];
-    final Widget trailingParagraph = buildFastOrRichInlineText(
-      context,
-      nodes: lastBlock.children,
-      baseStyle: noteTheme.bodyTextStyle(),
-      theme: noteTheme,
-      delegates: noteContext.delegates,
-      urlPolicy: noteContext.urlPolicy,
-      controller: noteContext.controller,
-      textAlign: noteContext.textAlign,
-      remoteImagesApproved: noteContext.remoteImagesApproved,
-      onRequestLoadRemoteImages: noteContext.onRequestLoadRemoteImages,
-      environment: noteContext.environment,
-      trailingSpans: trailingSpans,
+    final Widget trailingParagraph = _wrapNestedBlockScope(
+      noteContext,
+      lastBlock,
+      buildFastOrRichInlineText(
+        context,
+        nodes: lastBlock.children,
+        baseStyle: noteTheme.bodyTextStyle(),
+        theme: noteTheme,
+        delegates: noteContext.delegates,
+        urlPolicy: noteContext.urlPolicy,
+        controller: noteContext.controller,
+        textAlign: noteContext.textAlign,
+        remoteImagesApproved: noteContext.remoteImagesApproved,
+        onRequestLoadRemoteImages: noteContext.onRequestLoadRemoteImages,
+        environment: noteContext.environment,
+        trailingSpans: trailingSpans,
+      ),
     );
     if (node.children.length == 1) {
       bodyContent = trailingParagraph;
@@ -2378,16 +2530,20 @@ Widget _buildHtmlChildBlock(
   MarkdownBlockRenderContext renderContext, {
   required bool emitTopLevelSemantics,
 }) {
+  final MarkdownBlockRenderContext childContext =
+      renderContext.spanRoot != null && !renderContext.suppressNestedBlockScope
+      ? renderContext.withSuppressNestedBlockScope()
+      : renderContext;
   if (block is HeadingNode) {
     return _buildHeading(
       context,
       block,
-      renderContext,
+      childContext,
       isTopLevel: false,
       emitTopLevelSemantics: emitTopLevelSemantics,
     );
   }
-  return buildMarkdownBlockWidget(context, block, renderContext);
+  return buildMarkdownBlockWidget(context, block, childContext);
 }
 
 Widget _buildHtmlBlockEntry(
@@ -2577,4 +2733,201 @@ AlignmentGeometry _alignmentForTextAlign(TextAlign align) {
     case TextAlign.justify:
       return AlignmentDirectional.centerStart;
   }
+}
+
+/// Returns whether [block] invokes any custom consumer node builder that may
+/// read `node.span` directly when
+/// [MarkdownBuilderDelegates.buildersReadPositionsLate] is `false`.
+bool blockUsesConsumerPositionBuilder(
+  MarkdownBlockNode block,
+  MarkdownBuilderDelegates delegates,
+) {
+  if (delegates.buildersReadPositionsLate ||
+      !hasConsumerNodeBuilders(delegates)) {
+    return false;
+  }
+  return _blockUsesConsumerBuilder(block, delegates);
+}
+
+bool _blockUsesConsumerBuilder(
+  MarkdownBlockNode block,
+  MarkdownBuilderDelegates delegates,
+) {
+  switch (block) {
+    case FrontmatterNode():
+    case ThematicBreakNode():
+      return false;
+    case CodeBlockNode():
+      return delegates.codeBlockBuilder != null ||
+          delegates.diagramBuilder != null;
+    case MathBlockNode():
+      return delegates.mathBlockBuilder != null;
+    case HeadingNode():
+      return _inlinesUseConsumerBuilder(block.children, delegates);
+    case ParagraphNode():
+      return _inlinesUseConsumerBuilder(block.children, delegates);
+    case BlockQuoteNode():
+      return _blocksUseConsumerBuilder(block.children, delegates);
+    case AlertNode():
+      return _blocksUseConsumerBuilder(block.children, delegates);
+    case AlignedBlockNode():
+      return _blocksUseConsumerBuilder(block.children, delegates);
+    case ListItemNode():
+      return _blocksUseConsumerBuilder(block.children, delegates);
+    case FootnoteDefinitionNode():
+      return _blocksUseConsumerBuilder(block.children, delegates);
+    case ListNode():
+      for (final ListItemNode item in block.items) {
+        if (_blocksUseConsumerBuilder(item.children, delegates)) {
+          return true;
+        }
+      }
+      return false;
+    case TableNode():
+      if (_tableRowUsesConsumerBuilder(block.headers, delegates)) {
+        return true;
+      }
+      for (final List<TableCellNode> row in block.rows) {
+        if (_tableRowUsesConsumerBuilder(row, delegates)) {
+          return true;
+        }
+      }
+      return false;
+    case DetailsBlockNode():
+      return _inlinesUseConsumerBuilder(block.summaryInlines, delegates) ||
+          _blocksUseConsumerBuilder(block.children, delegates);
+    case FigureBlockNode():
+      return _inlinesUseConsumerBuilder(block.captionInlines, delegates) ||
+          _blocksUseConsumerBuilder(block.children, delegates);
+    case DefinitionListNode():
+      for (final DefinitionGroup group in block.groups) {
+        if (_inlinesUseConsumerBuilder(group.term, delegates)) {
+          return true;
+        }
+        for (final List<MarkdownBlockNode> def in group.definitions) {
+          if (_blocksUseConsumerBuilder(def, delegates)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    case FootnoteSectionNode():
+      for (final FootnoteDefinitionNode def in block.definitions) {
+        if (_blocksUseConsumerBuilder(def.children, delegates)) {
+          return true;
+        }
+      }
+      return false;
+    case HtmlBlockNode():
+      final String lit = block.literal;
+      return (delegates.imageBuilder != null &&
+              (_containsAsciiIgnoreCase(lit, '<img') ||
+                  _containsAsciiIgnoreCase(lit, '<picture'))) ||
+          ((delegates.codeBlockBuilder != null ||
+                  delegates.diagramBuilder != null) &&
+              _containsAsciiIgnoreCase(lit, '<pre'));
+  }
+}
+
+bool _blocksUseConsumerBuilder(
+  List<MarkdownBlockNode> blocks,
+  MarkdownBuilderDelegates delegates,
+) {
+  for (final MarkdownBlockNode block in blocks) {
+    if (_blockUsesConsumerBuilder(block, delegates)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool _tableRowUsesConsumerBuilder(
+  List<TableCellNode> cells,
+  MarkdownBuilderDelegates delegates,
+) {
+  for (final TableCellNode cell in cells) {
+    if (_inlinesUseConsumerBuilder(cell.children, delegates)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool _inlinesUseConsumerBuilder(
+  List<MarkdownInlineNode> inlines,
+  MarkdownBuilderDelegates delegates,
+) {
+  for (final MarkdownInlineNode inline in inlines) {
+    final bool uses = switch (inline) {
+      TextNode() => false,
+      SoftBreakNode() => false,
+      HardBreakNode() => false,
+      InlineBreakNode() => false,
+      CodeSpanNode() => false,
+      FootnoteRefNode() => false,
+      AnchorInlineNode() => false,
+      ImageNode() => delegates.imageBuilder != null,
+      PictureInlineNode() => delegates.imageBuilder != null,
+      MathInlineNode() => delegates.mathInlineBuilder != null,
+      RawHtmlInlineNode() => false,
+      EmphasisNode() => _inlinesUseConsumerBuilder(inline.children, delegates),
+      StrongNode() => _inlinesUseConsumerBuilder(inline.children, delegates),
+      StrikethroughNode() => _inlinesUseConsumerBuilder(
+        inline.children,
+        delegates,
+      ),
+      HighlightNode() => _inlinesUseConsumerBuilder(inline.children, delegates),
+      SubscriptNode() => _inlinesUseConsumerBuilder(inline.children, delegates),
+      SuperscriptNode() => _inlinesUseConsumerBuilder(
+        inline.children,
+        delegates,
+      ),
+      LinkNode() => _inlinesUseConsumerBuilder(inline.children, delegates),
+      KbdInlineNode() => _inlinesUseConsumerBuilder(inline.children, delegates),
+      AbbrInlineNode() => _inlinesUseConsumerBuilder(
+        inline.children,
+        delegates,
+      ),
+    };
+    if (uses) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool _containsAsciiIgnoreCase(String haystack, String lowerNeedle) {
+  final int nLen = lowerNeedle.length;
+  final int limit = haystack.length - nLen;
+  if (nLen == 0) {
+    return true;
+  }
+  if (limit < 0) {
+    return false;
+  }
+  final int first = lowerNeedle.codeUnitAt(0);
+  for (int i = 0; i <= limit; i++) {
+    int cu = haystack.codeUnitAt(i);
+    if (cu >= 0x41 && cu <= 0x5A) {
+      cu += 0x20;
+    }
+    if (cu != first) {
+      continue;
+    }
+    bool matched = true;
+    for (int j = 1; j < nLen; j++) {
+      int hcu = haystack.codeUnitAt(i + j);
+      if (hcu >= 0x41 && hcu <= 0x5A) {
+        hcu += 0x20;
+      }
+      if (hcu != lowerNeedle.codeUnitAt(j)) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) {
+      return true;
+    }
+  }
+  return false;
 }

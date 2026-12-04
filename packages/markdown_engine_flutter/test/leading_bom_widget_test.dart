@@ -2,8 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
-import 'package:markdown_engine_flutter/src/built_in_mermaid.dart'
-    show isFencedCodeBlockClosed;
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show MarkdownParagraphLeaf;
 import 'package:vector_graphics/vector_graphics.dart' show VectorGraphic;
@@ -37,13 +35,11 @@ void main() {
     await MarkdownBuiltInRenderers.dispose();
   });
 
-  test('isFencedCodeBlockClosed respects node.span.startOffset after a skipped leading BOM', () {
+  test('CodeBlockNode.isFenceClosed tracks fence closure after a skipped leading BOM', () {
     // Mutation guarded here:
-    // - Hardcoding `start = 0` instead of `node.span.startOffset` in
-    //   `isFencedCodeBlockClosed` (`built_in_mermaid.dart:579`) scans line 1
-    //   (`\uFEFF\n`) on `'\uFEFF\n```mermaid\ngraph TD\n  A-->B\n'`, finds no
-    //   opening fence (`openStart == -1`), and falsely returns `true` for the
-    //   unclosed block.
+    // - Failing to propagate `RawCodeBlock.isClosed` to
+    //   `CodeBlockNode.isFenceClosed` after skipping a leading BOM makes
+    //   unclosed fences report `true` or closed fences report `false`.
     const MarkdownEngine engine = MarkdownEngine();
     const String openSrc = '\uFEFF```mermaid\ngraph TD\n  A-->B\n';
     final MarkdownDocument openDoc = engine.parse(openSrc);
@@ -52,7 +48,7 @@ void main() {
       openNode.span,
       const SourceSpan(startOffset: 1, endOffset: 29, startLine: 1, endLine: 3),
     );
-    expect(isFencedCodeBlockClosed(openSrc, openNode), isFalse);
+    expect(openNode.isFenceClosed, isFalse);
 
     const String closedSrc = '\uFEFF```mermaid\ngraph TD\n  A-->B\n```\n';
     final MarkdownDocument closedDoc = engine.parse(closedSrc);
@@ -61,7 +57,7 @@ void main() {
       closedNode.span,
       const SourceSpan(startOffset: 1, endOffset: 33, startLine: 1, endLine: 4),
     );
-    expect(isFencedCodeBlockClosed(closedSrc, closedNode), isTrue);
+    expect(closedNode.isFenceClosed, isTrue);
 
     const String afterBlankOpenSrc = '\uFEFF\n```mermaid\ngraph TD\n  A-->B\n';
     final MarkdownDocument afterBlankOpenDoc = engine.parse(afterBlankOpenSrc);
@@ -71,10 +67,7 @@ void main() {
       afterBlankOpenNode.span,
       const SourceSpan(startOffset: 2, endOffset: 30, startLine: 2, endLine: 4),
     );
-    expect(
-      isFencedCodeBlockClosed(afterBlankOpenSrc, afterBlankOpenNode),
-      isFalse,
-    );
+    expect(afterBlankOpenNode.isFenceClosed, isFalse);
 
     const String afterBlankClosedSrc =
         '\uFEFF\n```mermaid\ngraph TD\n  A-->B\n```\n';
@@ -87,10 +80,7 @@ void main() {
       afterBlankClosedNode.span,
       const SourceSpan(startOffset: 2, endOffset: 34, startLine: 2, endLine: 5),
     );
-    expect(
-      isFencedCodeBlockClosed(afterBlankClosedSrc, afterBlankClosedNode),
-      isTrue,
-    );
+    expect(afterBlankClosedNode.isFenceClosed, isTrue);
   });
 
   testWidgets(
@@ -219,7 +209,7 @@ void main() {
       expect(find.byType(VectorGraphic), findsNothing);
       final CodeBlockNode openMermaid =
           stream.currentDocument.blocks[2] as CodeBlockNode;
-      expect(isFencedCodeBlockClosed(stream.buffer, openMermaid), isFalse);
+      expect(openMermaid.isFenceClosed, isFalse);
 
       stream.append('```\n');
       await tester.pumpAndSettle();
@@ -227,7 +217,7 @@ void main() {
       expect(find.text('Mermaid diagram preview'), findsNothing);
       final CodeBlockNode closedMermaid =
           stream.currentDocument.blocks[2] as CodeBlockNode;
-      expect(isFencedCodeBlockClosed(stream.buffer, closedMermaid), isTrue);
+      expect(closedMermaid.isFenceClosed, isTrue);
 
       final MarkdownDocument finished = stream.finish();
       await tester.pumpAndSettle();

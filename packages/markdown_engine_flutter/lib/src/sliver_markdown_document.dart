@@ -2,36 +2,35 @@ import 'dart:math' as math;
 import 'dart:typed_data' show Float64List;
 
 import 'package:flutter/foundation.dart'
-    show ValueListenable, precisionErrorTolerance;
+    show ValueListenable, ValueNotifier, precisionErrorTolerance;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart';
 
 import 'block_renderer.dart';
+import 'block_scope.dart';
 import 'controller.dart';
 import 'delegates.dart';
 import 'fast_text.dart';
 import 'render_options.dart';
 import 'theme.dart';
 
-/// Package-internal scope supplying lazy streaming normalized-source,
-/// active-stream checks, and per-block listenables to [SliverMarkdownDocument]
-/// without triggering full sliver rebuilds on mid-block token appends.
+/// Package-internal scope supplying active-stream status and per-block
+/// listenables to [SliverMarkdownDocument] without triggering full sliver
+/// rebuilds on mid-block token appends.
 final class MarkdownStreamingHostScope extends InheritedWidget {
   /// Creates a [MarkdownStreamingHostScope].
   const MarkdownStreamingHostScope({
     super.key,
-    required this.normalizedSourceProvider,
-    required this.isStreamActiveProvider,
+    required this.streamActiveListenable,
     this.slotListenableFor,
     required super.child,
   });
 
-  /// Returns active normalized streaming source when streaming is unfinished.
-  final String? Function() normalizedSourceProvider;
-
-  /// Returns whether the stream is currently active (unfinished).
-  final bool Function() isStreamActiveProvider;
+  /// Optional listenable reporting whether the enclosing stream is currently
+  /// active (`true` while unfinished, `false` once finished), or `null` on
+  /// non-streaming views.
+  final ValueListenable<bool>? streamActiveListenable;
 
   /// Optional provider returning a per-block listenable keyed by `blockId`.
   final ValueListenable<MarkdownBlockNode> Function(MarkdownBlockNode block)?
@@ -45,8 +44,7 @@ final class MarkdownStreamingHostScope extends InheritedWidget {
 
   @override
   bool updateShouldNotify(MarkdownStreamingHostScope oldWidget) =>
-      normalizedSourceProvider != oldWidget.normalizedSourceProvider ||
-      isStreamActiveProvider != oldWidget.isStreamActiveProvider ||
+      !identical(streamActiveListenable, oldWidget.streamActiveListenable) ||
       slotListenableFor != oldWidget.slotListenableFor;
 }
 
@@ -124,8 +122,10 @@ final class SliverMarkdownDocument extends StatefulWidget {
   /// it (for example when followed by an active streaming tail sliver).
   final bool trailingBlockSpacing;
 
-  /// Normalized source text for unfinished active-tail streaming blocks, or
-  /// `null` for settled or complete documents.
+  /// Marks this sliver as actively streaming when non-null (for standalone
+  /// slivers outside `MarkdownView.streaming`), keeping unclosed fenced
+  /// Mermaid blocks (`!node.isFenceClosed`) on their streaming preview card
+  /// until their fence closes or [streamingNormalizedSource] becomes `null`.
   final String? streamingNormalizedSource;
 
   /// Returns the visible top-level blocks for [document] honoring
@@ -167,7 +167,8 @@ final class SliverMarkdownDocument extends StatefulWidget {
   State<SliverMarkdownDocument> createState() => _SliverMarkdownDocumentState();
 }
 
-final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument> {
+final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
+    implements BlockSpanLookupHost {
   late List<MarkdownBlockNode> _visibleBlocks;
   Map<String, int>? _idToIndex;
   MarkdownThemeData? _ambientTheme;
@@ -179,20 +180,96 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument> {
   bool? _cachedTrailingBlockSpacing;
   bool? _cachedKeepAlives;
   bool? _cachedRepaintBoundaries;
-  bool? _cachedIsStreamActive;
 
   MarkdownBlockRenderContext? _blockCacheContext;
-  final List<MarkdownBlockNode?> _cachedBlockNodes = <MarkdownBlockNode?>[];
-  final List<Widget?> _cachedInnerWidgets = <Widget?>[];
-  final List<Widget?> _cachedTopWidgets = <Widget?>[];
-  final List<bool> _cachedHasBottomSpacing = <bool>[];
+  final Map<String, CachedBlockEntry> _cachedBlockNodes =
+      <String, CachedBlockEntry>{};
+  Map<String, RootBlockSpanHandle>? _spanHandles;
+  RetiredSpanHandleTracker? _retiredSpanHandles;
+  ValueNotifier<bool>? _widgetStreamActiveNotifier;
   final _MarkdownSliverExtentCache _extentCache = _MarkdownSliverExtentCache();
   MarkdownStreamEndFollower? _standaloneStreamEndFollower;
   bool _standaloneFollowActive = false;
 
   @override
+  bool get usesOwnBlockKey => false;
+
+  @override
+  ValueListenable<SourceSpan>? resolveTopLevelSpanForBlockId(String? blockId) {
+    return _resolveOrCreateSpanHandle(blockId)?.listenable;
+  }
+
+  RootBlockSpanHandle? _resolveOrCreateSpanHandle(
+    String? blockId, {
+    MarkdownBlockNode? fallbackNode,
+  }) {
+    if (blockId == null) {
+      return null;
+    }
+    final RootBlockSpanHandle? existing = _spanHandles?[blockId];
+    if (existing != null) {
+      return existing;
+    }
+    final RootBlockSpanHandle? revived = _retiredSpanHandles?.take(blockId);
+    if (revived != null) {
+      (_spanHandles ??= <String, RootBlockSpanHandle>{})[blockId] = revived;
+      final CachedBlockEntry? cached = _cachedBlockNodes[blockId];
+      if (cached != null) {
+        revived.updateNode(cached.node, nextBlockIndex: cached.blockIndex);
+      } else {
+        final Map<String, int> idToIndex = _idToIndex ??= <String, int>{
+          for (int i = 0; i < _visibleBlocks.length; i++)
+            _visibleBlocks[i].blockId: i,
+        };
+        final int? index = idToIndex[blockId];
+        if (index != null && index >= 0 && index < _visibleBlocks.length) {
+          revived.updateNode(_visibleBlocks[index], nextBlockIndex: index);
+        } else if (fallbackNode != null) {
+          revived.updateNode(fallbackNode, nextBlockIndex: -1);
+        }
+      }
+      return revived;
+    }
+    final CachedBlockEntry? cached = _cachedBlockNodes[blockId];
+    if (cached != null) {
+      return (_spanHandles ??= <String, RootBlockSpanHandle>{})[blockId] =
+          RootBlockSpanHandle(cached.node, blockIndex: cached.blockIndex);
+    }
+    final Map<String, int> idToIndex = _idToIndex ??= <String, int>{
+      for (int i = 0; i < _visibleBlocks.length; i++)
+        _visibleBlocks[i].blockId: i,
+    };
+    final int? index = idToIndex[blockId];
+    if (index != null && index >= 0 && index < _visibleBlocks.length) {
+      return (_spanHandles ??= <String, RootBlockSpanHandle>{})[blockId] =
+          RootBlockSpanHandle(_visibleBlocks[index], blockIndex: index);
+    }
+    if (fallbackNode != null) {
+      return (_spanHandles ??= <String, RootBlockSpanHandle>{})[blockId] =
+          RootBlockSpanHandle(fallbackNode, blockIndex: -1);
+    }
+    return null;
+  }
+
+  void _syncWidgetStreamActiveNotifier() {
+    final bool active = widget.streamingNormalizedSource != null;
+    if (active) {
+      final ValueNotifier<bool>? existing = _widgetStreamActiveNotifier;
+      if (existing == null) {
+        _widgetStreamActiveNotifier = ValueNotifier<bool>(true);
+      } else if (!existing.value) {
+        existing.value = true;
+      }
+    } else if (_widgetStreamActiveNotifier != null &&
+        _widgetStreamActiveNotifier!.value) {
+      _widgetStreamActiveNotifier!.value = false;
+    }
+  }
+
+  @override
   void initState() {
     super.initState();
+    _syncWidgetStreamActiveNotifier();
     _rebuildIndexCache();
   }
 
@@ -207,6 +284,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument> {
   @override
   void didUpdateWidget(SliverMarkdownDocument oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _syncWidgetStreamActiveNotifier();
     if (!identical(oldWidget.document, widget.document) ||
         oldWidget.showFrontmatter != widget.showFrontmatter ||
         oldWidget.startBlockIndex != widget.startBlockIndex ||
@@ -218,16 +296,29 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument> {
             startBlockIndex: widget.startBlockIndex,
             endBlockIndex: widget.endBlockIndex,
           );
-      if (!_blockListsIdentical(_visibleBlocks, nextBlocks)) {
+      if (!blockListsIdentical(_visibleBlocks, nextBlocks)) {
+        final List<MarkdownBlockNode> prevBlocks = _visibleBlocks;
         _visibleBlocks = nextBlocks;
         _idToIndex = null;
         _cachedSliver = null;
         _extentCache.resetForBlocks(_visibleBlocks.length);
-        if (_cachedBlockNodes.length > _visibleBlocks.length) {
-          _cachedBlockNodes.length = _visibleBlocks.length;
-          _cachedInnerWidgets.length = _visibleBlocks.length;
-          _cachedTopWidgets.length = _visibleBlocks.length;
-          _cachedHasBottomSpacing.length = _visibleBlocks.length;
+        final bool hasActiveHandles =
+            _spanHandles != null && _spanHandles!.isNotEmpty;
+        final bool hasRetiredHandles =
+            _retiredSpanHandles != null && _retiredSpanHandles!.isNotEmpty;
+        if (_cachedBlockNodes.isNotEmpty ||
+            hasActiveHandles ||
+            hasRetiredHandles) {
+          final RetiredSpanHandleTracker? tracker = hasActiveHandles
+              ? (_retiredSpanHandles ??= RetiredSpanHandleTracker())
+              : _retiredSpanHandles;
+          reconcileCachedBlocksAndSpanHandles(
+            prevBlocks: prevBlocks,
+            nextBlocks: _visibleBlocks,
+            cachedBlockNodes: _cachedBlockNodes,
+            spanHandles: _spanHandles,
+            retiredSpanHandles: tracker,
+          );
         }
         if (_visibleBlocks.isEmpty) {
           _standaloneStreamEndFollower?.resetPin();
@@ -258,6 +349,18 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument> {
     _standaloneFollowActive = false;
     _cachedSliver = null;
     _clearPerBlockCache();
+    final Map<String, RootBlockSpanHandle>? handles = _spanHandles;
+    if (handles != null) {
+      for (final RootBlockSpanHandle handle in handles.values) {
+        handle.dispose();
+      }
+      handles.clear();
+      _spanHandles = null;
+    }
+    _retiredSpanHandles?.dispose();
+    _retiredSpanHandles = null;
+    _widgetStreamActiveNotifier?.dispose();
+    _widgetStreamActiveNotifier = null;
     _extentCache.release();
     super.dispose();
   }
@@ -301,9 +404,6 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument> {
 
   void _clearPerBlockCache() {
     _cachedBlockNodes.clear();
-    _cachedInnerWidgets.clear();
-    _cachedTopWidgets.clear();
-    _cachedHasBottomSpacing.clear();
   }
 
   void _rebuildIndexCache() {
@@ -317,24 +417,6 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument> {
     _cachedSliver = null;
     _clearPerBlockCache();
     _extentCache.resetForBlocks(_visibleBlocks.length);
-  }
-
-  static bool _blockListsIdentical(
-    List<MarkdownBlockNode> a,
-    List<MarkdownBlockNode> b,
-  ) {
-    if (identical(a, b)) {
-      return true;
-    }
-    if (a.length != b.length) {
-      return false;
-    }
-    for (int i = 0; i < a.length; i++) {
-      if (!identical(a[i], b[i])) {
-        return false;
-      }
-    }
-    return true;
   }
 
   @override
@@ -359,6 +441,8 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument> {
     final MarkdownUrlPolicy resolvedPolicy = widget.delegates.resolveUrlPolicy(
       widget.document.options.urlPolicy,
     );
+    final ValueListenable<bool>? streamActiveListenable =
+        streamScope?.streamActiveListenable ?? _widgetStreamActiveNotifier;
     final MarkdownBlockRenderContext renderContext = MarkdownBlockRenderContext(
       theme: resolvedTheme,
       delegates: widget.delegates,
@@ -368,15 +452,10 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument> {
       controller: widget.controller,
       remoteImagesApproved: widget.remoteImagesApproved,
       onRequestLoadRemoteImages: widget.onRequestLoadRemoteImages,
-      streamingNormalizedSource: widget.streamingNormalizedSource,
-      streamingNormalizedSourceProvider: streamScope?.normalizedSourceProvider,
+      streamActiveListenable: streamActiveListenable,
       environment: env,
       resolvedBodyStyle: env.resolveTextStyle(resolvedTheme.bodyTextStyle()),
     );
-
-    final bool isStreamActive =
-        streamScope?.isStreamActiveProvider() ??
-        (widget.streamingNormalizedSource != null);
 
     final Widget? cached = _cachedSliver;
     if (cached != null &&
@@ -384,8 +463,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument> {
         _cachedPadding == widget.padding &&
         _cachedTrailingBlockSpacing == widget.trailingBlockSpacing &&
         _cachedKeepAlives == widget.addAutomaticKeepAlives &&
-        _cachedRepaintBoundaries == widget.addRepaintBoundaries &&
-        _cachedIsStreamActive == isStreamActive) {
+        _cachedRepaintBoundaries == widget.addRepaintBoundaries) {
       return cached;
     }
 
@@ -399,6 +477,9 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument> {
     final ValueListenable<MarkdownBlockNode> Function(MarkdownBlockNode block)?
     slotListenableFor = streamScope?.slotListenableFor;
     final double blockSpacing = resolvedTheme.blockSpacing;
+    final bool latePositions = widget.delegates.buildersReadPositionsLate;
+    final bool anyConsumerBuilder = hasConsumerNodeBuilders(widget.delegates);
+    final bool baseNeedsScope = latePositions || anyConsumerBuilder;
 
     final Widget listSliver = _MarkdownSliverList(
       extentCache: _extentCache,
@@ -408,106 +489,128 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument> {
       delegate: SliverChildBuilderDelegate(
         (BuildContext itemContext, int index) {
           final MarkdownBlockNode block = blocks[index];
+          final String blockId = block.blockId;
           final bool hasBottomSpacing =
               !(index == blocks.length - 1 && !trailingSpacing);
-          final bool isMermaidBlock =
-              block is CodeBlockNode &&
-              block.language?.toLowerCase() == 'mermaid';
+          final bool needsBlockScope =
+              baseNeedsScope ||
+              (_spanHandles != null && _spanHandles!.containsKey(blockId));
+          RootBlockSpanHandle? spanHandle;
+          if (needsBlockScope) {
+            final Map<String, RootBlockSpanHandle> handles = _spanHandles ??=
+                <String, RootBlockSpanHandle>{};
+            final RootBlockSpanHandle? existing =
+                handles[blockId] ?? _retiredSpanHandles?.take(blockId);
+            if (existing != null) {
+              handles[blockId] = existing;
+              existing.updateNode(block, nextBlockIndex: index);
+              spanHandle = existing;
+            } else {
+              spanHandle = handles[blockId] = RootBlockSpanHandle(
+                block,
+                blockIndex: index,
+              );
+            }
+          }
+          final CachedBlockEntry? entry = _cachedBlockNodes[blockId];
+
           if (slotListenableFor != null) {
-            final Widget? existingTop = index < _cachedTopWidgets.length
-                ? _cachedTopWidgets[index]
-                : null;
-            final bool mermaidStateChanged =
-                isMermaidBlock &&
-                existingTop is _StreamingBlockSlot &&
-                existingTop.isStreamActive != isStreamActive;
-            if (!mermaidStateChanged &&
-                index < _cachedBlockNodes.length &&
-                _cachedBlockNodes[index]?.blockId == block.blockId &&
-                existingTop != null &&
-                _cachedHasBottomSpacing[index] == hasBottomSpacing) {
-              if (!identical(_cachedBlockNodes[index], block)) {
+            if (entry != null &&
+                entry.top is _StreamingBlockSlot &&
+                entry.hasBottomSpacing == hasBottomSpacing &&
+                entry.hasBlockScope == (spanHandle != null)) {
+              if (!identical(entry.node, block)) {
                 slotListenableFor(block);
-                _cachedBlockNodes[index] = block;
+                entry.node = block;
               }
-              return existingTop;
+              entry.blockIndex = index;
+              return entry.top!;
             }
+            final MarkdownBlockRenderContext blockRenderContext =
+                spanHandle != null
+                ? renderContext.withSpanRoot(spanHandle)
+                : renderContext;
             final Widget slotWidget = _StreamingBlockSlot(
-              key: ValueKey<String>(block.blockId),
+              key: ValueKey<String>(blockId),
               blockListenable: slotListenableFor(block),
-              renderContext: renderContext,
+              renderContext: blockRenderContext,
               bottomSpacing: hasBottomSpacing ? blockSpacing : 0.0,
-              isStreamActive: isStreamActive,
+              spanHandle: spanHandle,
             );
-            while (_cachedBlockNodes.length <= index) {
-              _cachedBlockNodes.add(null);
-              _cachedInnerWidgets.add(null);
-              _cachedTopWidgets.add(null);
-              _cachedHasBottomSpacing.add(false);
-            }
-            _cachedBlockNodes[index] = block;
-            _cachedTopWidgets[index] = slotWidget;
-            _cachedHasBottomSpacing[index] = hasBottomSpacing;
+            _cachedBlockNodes[blockId] = CachedBlockEntry(
+              node: block,
+              blockIndex: index,
+              top: slotWidget,
+              hasBottomSpacing: hasBottomSpacing,
+              usesConsumerNodeBuilder: false,
+              hasBlockScope: spanHandle != null,
+            );
             return slotWidget;
           }
 
-          final bool isStreamingMermaid = isStreamActive && isMermaidBlock;
+          final bool canReuseCached =
+              entry != null &&
+              entry.inner != null &&
+              entry.hasBlockScope == (spanHandle != null) &&
+              identical(entry.node.contentIdentity, block.contentIdentity) &&
+              (latePositions ||
+                  identical(entry.node, block) ||
+                  !entry.usesConsumerNodeBuilder);
 
-          if (!isStreamingMermaid &&
-              index < _cachedBlockNodes.length &&
-              identical(_cachedBlockNodes[index], block)) {
-            final Widget? cachedTop = _cachedTopWidgets[index];
-            if (cachedTop != null &&
-                _cachedHasBottomSpacing[index] == hasBottomSpacing) {
-              return cachedTop;
+          if (canReuseCached) {
+            entry.node = block;
+            entry.blockIndex = index;
+            if (entry.top != null &&
+                entry.hasBottomSpacing == hasBottomSpacing) {
+              return entry.top!;
             }
-            final Widget? cachedInner = _cachedInnerWidgets[index];
-            if (cachedInner != null) {
-              final Widget rebuiltTop = buildTopLevelMarkdownBlockWidget(
-                itemContext,
-                key: ValueKey<String>(block.blockId),
-                node: block,
-                renderContext: renderContext,
-                bottomSpacing: hasBottomSpacing ? blockSpacing : 0.0,
-                prebuiltInner: cachedInner,
-              );
-              _cachedTopWidgets[index] = rebuiltTop;
-              _cachedHasBottomSpacing[index] = hasBottomSpacing;
-              return rebuiltTop;
-            }
+            final MarkdownBlockRenderContext blockRenderContext =
+                spanHandle != null
+                ? renderContext.withSpanRoot(spanHandle)
+                : renderContext;
+            final Widget rebuiltTop = buildTopLevelMarkdownBlockWidget(
+              key: ValueKey<String>(blockId),
+              node: block,
+              renderContext: blockRenderContext,
+              bottomSpacing: hasBottomSpacing ? blockSpacing : 0.0,
+              prebuiltInner: entry.inner!,
+              spanHandle: spanHandle,
+            );
+            entry.top = rebuiltTop;
+            entry.hasBottomSpacing = hasBottomSpacing;
+            return rebuiltTop;
           }
 
+          final MarkdownBlockRenderContext blockRenderContext =
+              spanHandle != null
+              ? renderContext.withSpanRoot(spanHandle)
+              : renderContext;
           final Widget inner = buildMarkdownBlockWidget(
             itemContext,
             block,
-            renderContext,
+            blockRenderContext,
             isTopLevel: true,
           );
           final Widget top = buildTopLevelMarkdownBlockWidget(
-            itemContext,
-            key: ValueKey<String>(block.blockId),
+            key: ValueKey<String>(blockId),
             node: block,
-            renderContext: renderContext,
+            renderContext: blockRenderContext,
             bottomSpacing: hasBottomSpacing ? blockSpacing : 0.0,
             prebuiltInner: inner,
+            spanHandle: spanHandle,
           );
-
-          while (_cachedBlockNodes.length <= index) {
-            _cachedBlockNodes.add(null);
-            _cachedInnerWidgets.add(null);
-            _cachedTopWidgets.add(null);
-            _cachedHasBottomSpacing.add(false);
-          }
-          if (isStreamingMermaid) {
-            _cachedBlockNodes[index] = null;
-            _cachedInnerWidgets[index] = null;
-            _cachedTopWidgets[index] = null;
-          } else {
-            _cachedBlockNodes[index] = block;
-            _cachedInnerWidgets[index] = inner;
-            _cachedTopWidgets[index] = top;
-            _cachedHasBottomSpacing[index] = hasBottomSpacing;
-          }
+          final bool usesConsumerNodeBuilder =
+              anyConsumerBuilder &&
+              blockUsesConsumerPositionBuilder(block, widget.delegates);
+          _cachedBlockNodes[blockId] = CachedBlockEntry(
+            node: block,
+            blockIndex: index,
+            inner: inner,
+            top: top,
+            hasBottomSpacing: hasBottomSpacing,
+            usesConsumerNodeBuilder: usesConsumerNodeBuilder,
+            hasBlockScope: spanHandle != null,
+          );
           return top;
         },
         childCount: blocks.length,
@@ -536,7 +639,6 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument> {
     _cachedTrailingBlockSpacing = trailingSpacing;
     _cachedKeepAlives = widget.addAutomaticKeepAlives;
     _cachedRepaintBoundaries = widget.addRepaintBoundaries;
-    _cachedIsStreamActive = isStreamActive;
     return built;
   }
 }
@@ -547,22 +649,51 @@ final class _StreamingBlockSlot extends StatefulWidget {
     required this.blockListenable,
     required this.renderContext,
     required this.bottomSpacing,
-    required this.isStreamActive,
+    this.spanHandle,
   });
 
   final ValueListenable<MarkdownBlockNode> blockListenable;
   final MarkdownBlockRenderContext renderContext;
   final double bottomSpacing;
-  final bool isStreamActive;
+  final RootBlockSpanHandle? spanHandle;
 
   @override
   State<_StreamingBlockSlot> createState() => _StreamingBlockSlotState();
 }
 
-final class _StreamingBlockSlotState extends State<_StreamingBlockSlot> {
+final class _StreamingBlockSlotState extends State<_StreamingBlockSlot>
+    implements BlockSpanLookupHost {
   MarkdownBlockNode? _cachedNode;
   MarkdownBlockRenderContext? _cachedRenderContext;
   Widget? _cachedInner;
+  bool _cachedUsesConsumerNodeBuilder = false;
+  RootBlockSpanHandle? _resolvedFallbackSpanHandle;
+
+  @override
+  bool get usesOwnBlockKey => true;
+
+  @override
+  ValueListenable<SourceSpan>? resolveTopLevelSpanForBlockId(String? blockId) {
+    final RootBlockSpanHandle? direct = widget.spanHandle;
+    if (direct != null) {
+      return direct.listenable;
+    }
+    final _SliverMarkdownDocumentState? host = context
+        .findAncestorStateOfType<_SliverMarkdownDocumentState>();
+    if (host == null) {
+      return null;
+    }
+    final RootBlockSpanHandle? handle = host._resolveOrCreateSpanHandle(
+      blockId,
+      fallbackNode: widget.blockListenable.value,
+    );
+    if (handle != null) {
+      _resolvedFallbackSpanHandle = handle;
+      handle.updateNode(widget.blockListenable.value);
+      return handle.listenable;
+    }
+    return null;
+  }
 
   @override
   void initState() {
@@ -573,15 +704,13 @@ final class _StreamingBlockSlotState extends State<_StreamingBlockSlot> {
   @override
   void didUpdateWidget(_StreamingBlockSlot oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.spanHandle != null) {
+      _resolvedFallbackSpanHandle = null;
+      widget.spanHandle!.updateNode(widget.blockListenable.value);
+    }
     if (!identical(oldWidget.blockListenable, widget.blockListenable)) {
       oldWidget.blockListenable.removeListener(_onBlockChanged);
       widget.blockListenable.addListener(_onBlockChanged);
-      _cachedNode = null;
-      _cachedInner = null;
-    }
-    if (oldWidget.isStreamActive != widget.isStreamActive &&
-        _cachedNode is CodeBlockNode &&
-        (_cachedNode! as CodeBlockNode).language?.toLowerCase() == 'mermaid') {
       _cachedNode = null;
       _cachedInner = null;
     }
@@ -590,10 +719,13 @@ final class _StreamingBlockSlotState extends State<_StreamingBlockSlot> {
   @override
   void dispose() {
     widget.blockListenable.removeListener(_onBlockChanged);
+    _resolvedFallbackSpanHandle = null;
     super.dispose();
   }
 
   void _onBlockChanged() {
+    final MarkdownBlockNode latest = widget.blockListenable.value;
+    (widget.spanHandle ?? _resolvedFallbackSpanHandle)?.updateNode(latest);
     if (mounted) {
       setState(() {});
     }
@@ -602,17 +734,20 @@ final class _StreamingBlockSlotState extends State<_StreamingBlockSlot> {
   @override
   Widget build(BuildContext context) {
     final MarkdownBlockNode node = widget.blockListenable.value;
-    final bool isStreamingMermaid =
-        widget.isStreamActive &&
-        node is CodeBlockNode &&
-        node.language?.toLowerCase() == 'mermaid';
+    final MarkdownBuilderDelegates delegates = widget.renderContext.delegates;
+    final bool canReuseInner =
+        _cachedInner != null &&
+        _cachedNode != null &&
+        _cachedRenderContext == widget.renderContext &&
+        identical(_cachedNode!.contentIdentity, node.contentIdentity) &&
+        (delegates.buildersReadPositionsLate ||
+            identical(_cachedNode, node) ||
+            !_cachedUsesConsumerNodeBuilder);
 
     final Widget inner;
-    if (!isStreamingMermaid &&
-        _cachedInner != null &&
-        identical(_cachedNode, node) &&
-        _cachedRenderContext == widget.renderContext) {
+    if (canReuseInner) {
       inner = _cachedInner!;
+      _cachedNode = node;
     } else {
       inner = buildMarkdownBlockWidget(
         context,
@@ -620,22 +755,20 @@ final class _StreamingBlockSlotState extends State<_StreamingBlockSlot> {
         widget.renderContext,
         isTopLevel: true,
       );
-      if (isStreamingMermaid) {
-        _cachedNode = null;
-        _cachedInner = null;
-      } else {
-        _cachedNode = node;
-        _cachedRenderContext = widget.renderContext;
-        _cachedInner = inner;
-      }
+      _cachedNode = node;
+      _cachedRenderContext = widget.renderContext;
+      _cachedInner = inner;
+      _cachedUsesConsumerNodeBuilder =
+          hasConsumerNodeBuilders(delegates) &&
+          blockUsesConsumerPositionBuilder(node, delegates);
     }
 
     return buildTopLevelMarkdownBlockWidget(
-      context,
       node: node,
       renderContext: widget.renderContext,
       bottomSpacing: widget.bottomSpacing,
       prebuiltInner: inner,
+      spanHandle: widget.spanHandle,
     );
   }
 }

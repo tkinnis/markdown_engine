@@ -59,9 +59,13 @@ Future<void> main(List<String> args) async {
     workingDirectory: 'studio',
   );
 
+  final StringBuffer capturedStdout = StringBuffer();
   final StreamSubscription<String> outSub = process.stdout
       .transform(utf8.decoder)
-      .listen(stdout.write);
+      .listen((String chunk) {
+        capturedStdout.write(chunk);
+        stdout.write(chunk);
+      });
   final StreamSubscription<String> errSub = process.stderr
       .transform(utf8.decoder)
       .listen(stderr.write);
@@ -77,12 +81,31 @@ Future<void> main(List<String> args) async {
 
   final int code = await process.exitCode;
   watchdog.cancel();
-  await outSub.cancel();
-  await errSub.cancel();
 
   if (timedOut) {
+    await outSub.cancel();
+    await errSub.cancel();
     exitCode = 124;
     return;
+  }
+  await outSub.asFuture<void>();
+  await errSub.asFuture<void>();
+
+  if (code == 0) {
+    final bool hasZeroKeystrokeRebuilds =
+        LineSplitter.split(capturedStdout.toString()).any(
+          (String line) =>
+              line.contains('Keystroke (') &&
+              line.contains('builderRebuilds: code=0 image=0'),
+        );
+    if (!hasZeroKeystrokeRebuilds) {
+      stderr.writeln(
+        'ERROR: Expected a Keystroke benchmark line reporting '
+        'builderRebuilds: code=0 image=0.',
+      );
+      exitCode = 1;
+      return;
+    }
   }
   exitCode = code;
 }

@@ -41,6 +41,7 @@ typedef _CodeBlockCtor =
       String info,
       String? language,
       bool isFenced,
+      bool isFenceClosed,
       int codeUnitOffset,
       SourceSpan span,
     });
@@ -2161,6 +2162,19 @@ Citation[^fn1].
                   info: 'rust edition=2024',
                   language: 'rust',
                   isFenced: false,
+                  codeUnitOffset: 4,
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
+                label: 'drop CodeBlockNode.isFenceClosed',
+                variant: CodeBlockNode(
+                  blockId: 'cb-a',
+                  literal: 'fn main() {}\n',
+                  info: 'rust edition=2024',
+                  language: 'rust',
+                  isFenced: true,
+                  isFenceClosed: false,
                   codeUnitOffset: 4,
                   span: spanA,
                 ),

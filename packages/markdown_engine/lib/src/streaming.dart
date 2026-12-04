@@ -1734,6 +1734,7 @@ final class StreamingMarkdownController {
         language: prevCode.language,
         literal: literal,
         isFenced: true,
+        isFenceClosed: false,
         codeUnitOffset: prevCode.codeUnitOffset,
         span: newSpan,
       ),

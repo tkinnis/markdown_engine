@@ -59,6 +59,7 @@ final class _ProfileBenchmarkAppState extends State<_ProfileBenchmarkApp> {
     );
     _keystrokeDelegates = MarkdownBuilderDelegates(
       imagePolicy: MarkdownImagePolicy.load,
+      buildersReadPositionsLate: true,
       codeBlockBuilder: _buildKeystrokeCodeBlock,
       imageBuilder: _buildKeystrokeImage,
     );
@@ -75,7 +76,15 @@ final class _ProfileBenchmarkAppState extends State<_ProfileBenchmarkApp> {
     return Container(
       padding: const EdgeInsets.all(12.0),
       color: _theme.codeBackground,
-      child: Text(node.literal, style: _theme.codeTextStyle()),
+      child: ValueListenableBuilder<SourceSpan>(
+        valueListenable: MarkdownBlockScope.spanOf(ctx),
+        builder: (BuildContext context, SourceSpan span, Widget? _) {
+          return Text(
+            'L${span.startLine}: ${node.literal}',
+            style: _theme.codeTextStyle(),
+          );
+        },
+      ),
     );
   }
 

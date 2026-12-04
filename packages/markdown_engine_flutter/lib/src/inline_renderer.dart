@@ -1585,28 +1585,6 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           ),
         );
       case RawHtmlInlineNode():
-        final ImageNode? rawImg = tryParseHtmlImageTag(node.html);
-        if (rawImg != null) {
-          acc.hasWidgetSpan = true;
-          return WidgetSpan(
-            alignment: PlaceholderAlignment.middle,
-            style: const TextStyle(decoration: TextDecoration.none),
-            child: _wrapWidgetWithLink(
-              buildMarkdownImageWidget(
-                context: context,
-                node: rawImg,
-                theme: theme,
-                delegates: delegates,
-                urlPolicy: widget.urlPolicy,
-                remoteImagesApproved: widget.remoteImagesApproved,
-                onRequestLoadRemoteImages: widget.onRequestLoadRemoteImages,
-              ),
-              onLinkTap: onLinkTap,
-              isLink: isLink,
-              linkUrl: linkUrl,
-            ),
-          );
-        }
         return const TextSpan();
     }
   }
@@ -2032,7 +2010,10 @@ Widget buildMarkdownImageWidget({
 
   final MarkdownImageBuilder? customBuilder = delegates.imageBuilder;
   if (customBuilder != null) {
-    return customBuilder(context, node);
+    return Builder(
+      builder: (BuildContext scopedContext) =>
+          customBuilder(scopedContext, node),
+    );
   }
 
   final double? explicitWidth = node.width?.toDouble();

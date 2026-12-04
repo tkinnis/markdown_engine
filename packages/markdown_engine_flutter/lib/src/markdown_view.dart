@@ -11,6 +11,7 @@ import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart';
 
 import 'block_renderer.dart';
+import 'block_scope.dart';
 import 'controller.dart';
 import 'delegates.dart';
 import 'fast_text.dart';
@@ -206,7 +207,6 @@ final class _MarkdownViewPayload {
     required this.remoteImagesApproved,
     required this.onRequestLoadRemoteImages,
     required this.padding,
-    required this.isStreamActive,
     required this.addAutomaticKeepAlives,
     required this.addRepaintBoundaries,
     required this.useStreamingCanvas,
@@ -229,7 +229,6 @@ final class _MarkdownViewPayload {
   final bool remoteImagesApproved;
   final VoidCallback onRequestLoadRemoteImages;
   final EdgeInsetsGeometry padding;
-  final bool isStreamActive;
   final bool addAutomaticKeepAlives;
   final bool addRepaintBoundaries;
   final bool useStreamingCanvas;
@@ -603,7 +602,6 @@ final class _MarkdownViewState extends State<MarkdownView> {
   }) {
     final StreamingMarkdownController? streamCtrl = widget.streamingController;
     final bool isStreamingMode = streamCtrl != null;
-    final bool isActiveStream = isStreamingMode && !streamCtrl.isFinished;
     return _MarkdownViewPayload(
       document: _document,
       theme: widget.theme,
@@ -614,7 +612,6 @@ final class _MarkdownViewState extends State<MarkdownView> {
       remoteImagesApproved: _effectiveRemoteImagesApproved,
       onRequestLoadRemoteImages: _approveRemoteImagesLocally,
       padding: widget.padding,
-      isStreamActive: isActiveStream,
       addAutomaticKeepAlives: !isStreamingMode,
       addRepaintBoundaries: isStreamingMode,
       useStreamingCanvas: useStreamingCanvas,
@@ -973,17 +970,21 @@ final class _MarkdownViewState extends State<MarkdownView> {
     }
   }
 
-  String? _provideStreamingNormalizedSource() {
-    final StreamingMarkdownController? streamCtrl = widget.streamingController;
-    if (streamCtrl == null || streamCtrl.isFinished) {
-      return null;
-    }
-    return _document.source;
-  }
+  ValueNotifier<bool>? _streamActiveNotifier;
 
-  bool _isStreamActive() {
+  void _syncStreamActiveNotifier() {
     final StreamingMarkdownController? streamCtrl = widget.streamingController;
-    return streamCtrl != null && !streamCtrl.isFinished;
+    if (streamCtrl != null) {
+      final bool active = !streamCtrl.isFinished;
+      final ValueNotifier<bool>? existing = _streamActiveNotifier;
+      if (existing == null) {
+        _streamActiveNotifier = ValueNotifier<bool>(active);
+      } else if (existing.value != active) {
+        existing.value = active;
+      }
+    } else if (_streamActiveNotifier != null && _streamActiveNotifier!.value) {
+      _streamActiveNotifier!.value = false;
+    }
   }
 
   String _provideFullPlainText() => _document.toPlainText();
@@ -1013,6 +1014,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
     final StreamingMarkdownController? streamCtrl = widget.streamingController;
     _lastStreamFinished = streamCtrl?.isFinished ?? false;
     _lastStreamSettledPrefix = streamCtrl?.settledPrefixBlockCount ?? 0;
+    _syncStreamActiveNotifier();
     if (streamCtrl == null) {
       _lastUsedStreamingCanvas = false;
       _lastStreamMode = _StreamRenderMode.widgetFull;
@@ -1211,6 +1213,8 @@ final class _MarkdownViewState extends State<MarkdownView> {
       _attachStreamListeners();
     }
 
+    _syncStreamActiveNotifier();
+
     if (widget.data != null) {
       final bool compatibleForIncremental =
           !modeChanged &&
@@ -1339,6 +1343,8 @@ final class _MarkdownViewState extends State<MarkdownView> {
     _tailPayloadNotifier?.dispose();
     _tailPayloadNotifier = null;
     _payloadNotifier.dispose();
+    _streamActiveNotifier?.dispose();
+    _streamActiveNotifier = null;
     _selectionDelegate?.dispose();
     _selectionDelegate = null;
     _ownedScrollController?.dispose();
@@ -1493,6 +1499,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
       showFrontmatter: widget.showFrontmatter,
     );
 
+    _syncStreamActiveNotifier();
     if (!_hasMountedContent &&
         _hasVisibleBlocks(latest, widget.showFrontmatter)) {
       _hasMountedContent = true;
@@ -1596,11 +1603,14 @@ final class _MarkdownViewState extends State<MarkdownView> {
       return cached;
     }
 
+    final ValueListenable<bool>? streamActiveListenable = hasStreamingCtrl
+        ? _streamActiveNotifier
+        : null;
     final Widget content;
     if (!widget.scrollable) {
       content = _NonScrollingPayloadHost(
         payloadListenable: _payloadNotifier,
-        streamingNormalizedSourceProvider: _provideStreamingNormalizedSource,
+        streamActiveListenable: streamActiveListenable,
       );
     } else {
       content = LayoutBuilder(
@@ -1611,16 +1621,14 @@ final class _MarkdownViewState extends State<MarkdownView> {
           _hadNonScrollingFallback = true;
           return _NonScrollingPayloadHost(
             payloadListenable: _payloadNotifier,
-            streamingNormalizedSourceProvider:
-                _provideStreamingNormalizedSource,
+            streamActiveListenable: streamActiveListenable,
           );
         },
       );
     }
 
     final Widget scopedContent = MarkdownStreamingHostScope(
-      normalizedSourceProvider: _provideStreamingNormalizedSource,
-      isStreamActiveProvider: _isStreamActive,
+      streamActiveListenable: streamActiveListenable,
       slotListenableFor: hasStreamingCtrl ? _slotListenableFor : null,
       child: content,
     );
@@ -2193,11 +2201,11 @@ final class _SliverPayloadHostState extends State<_SliverPayloadHost> {
 final class _NonScrollingPayloadHost extends StatefulWidget {
   const _NonScrollingPayloadHost({
     required this.payloadListenable,
-    required this.streamingNormalizedSourceProvider,
+    required this.streamActiveListenable,
   });
 
   final ValueListenable<_MarkdownViewPayload> payloadListenable;
-  final String? Function() streamingNormalizedSourceProvider;
+  final ValueListenable<bool>? streamActiveListenable;
 
   @override
   State<_NonScrollingPayloadHost> createState() =>
@@ -2205,9 +2213,66 @@ final class _NonScrollingPayloadHost extends StatefulWidget {
 }
 
 final class _NonScrollingPayloadHostState
-    extends State<_NonScrollingPayloadHost> {
+    extends State<_NonScrollingPayloadHost>
+    implements BlockSpanLookupHost {
   late MarkdownThemeData _ambientTheme;
   late MarkdownRenderEnvironment _environment;
+  List<MarkdownBlockNode>? _lastVisibleBlocks;
+  MarkdownBlockRenderContext? _blockCacheContext;
+  final Map<String, CachedBlockEntry> _cachedBlockNodes =
+      <String, CachedBlockEntry>{};
+  Map<String, RootBlockSpanHandle>? _spanHandles;
+  RetiredSpanHandleTracker? _retiredSpanHandles;
+
+  @override
+  bool get usesOwnBlockKey => false;
+
+  @override
+  ValueListenable<SourceSpan>? resolveTopLevelSpanForBlockId(String? blockId) {
+    if (blockId == null) {
+      return null;
+    }
+    final RootBlockSpanHandle? existing = _spanHandles?[blockId];
+    if (existing != null) {
+      return existing.listenable;
+    }
+    final RootBlockSpanHandle? revived = _retiredSpanHandles?.take(blockId);
+    if (revived != null) {
+      (_spanHandles ??= <String, RootBlockSpanHandle>{})[blockId] = revived;
+      final CachedBlockEntry? cached = _cachedBlockNodes[blockId];
+      if (cached != null) {
+        revived.updateNode(cached.node, nextBlockIndex: cached.blockIndex);
+      } else {
+        final List<MarkdownBlockNode>? visible = _lastVisibleBlocks;
+        if (visible != null) {
+          for (int i = 0; i < visible.length; i++) {
+            if (visible[i].blockId == blockId) {
+              revived.updateNode(visible[i], nextBlockIndex: i);
+              break;
+            }
+          }
+        }
+      }
+      return revived.listenable;
+    }
+    final CachedBlockEntry? cached = _cachedBlockNodes[blockId];
+    if (cached != null) {
+      return ((_spanHandles ??= <String, RootBlockSpanHandle>{})[blockId] =
+              RootBlockSpanHandle(cached.node, blockIndex: cached.blockIndex))
+          .listenable;
+    }
+    final List<MarkdownBlockNode>? visible = _lastVisibleBlocks;
+    if (visible != null) {
+      for (int i = 0; i < visible.length; i++) {
+        if (visible[i].blockId == blockId) {
+          return ((_spanHandles ??= <String, RootBlockSpanHandle>{})[blockId] =
+                  RootBlockSpanHandle(visible[i], blockIndex: i))
+              .listenable;
+        }
+      }
+    }
+    return null;
+  }
 
   @override
   void initState() {
@@ -2234,6 +2299,18 @@ final class _NonScrollingPayloadHostState
   @override
   void dispose() {
     widget.payloadListenable.removeListener(_onPayloadChanged);
+    _cachedBlockNodes.clear();
+    final Map<String, RootBlockSpanHandle>? handles = _spanHandles;
+    if (handles != null) {
+      for (final RootBlockSpanHandle handle in handles.values) {
+        handle.dispose();
+      }
+      handles.clear();
+      _spanHandles = null;
+    }
+    _retiredSpanHandles?.dispose();
+    _retiredSpanHandles = null;
+    _lastVisibleBlocks = null;
     super.dispose();
   }
 
@@ -2241,6 +2318,10 @@ final class _NonScrollingPayloadHostState
     if (mounted) {
       setState(() {});
     }
+  }
+
+  void _clearPerBlockCache() {
+    _cachedBlockNodes.clear();
   }
 
   @override
@@ -2260,6 +2341,28 @@ final class _NonScrollingPayloadHostState
           p.document,
           showFrontmatter: p.showFrontmatter,
         );
+    final List<MarkdownBlockNode>? prevBlocks = _lastVisibleBlocks;
+    if (prevBlocks != null && !blockListsIdentical(prevBlocks, visibleBlocks)) {
+      final bool hasActiveHandles =
+          _spanHandles != null && _spanHandles!.isNotEmpty;
+      final bool hasRetiredHandles =
+          _retiredSpanHandles != null && _retiredSpanHandles!.isNotEmpty;
+      if (_cachedBlockNodes.isNotEmpty ||
+          hasActiveHandles ||
+          hasRetiredHandles) {
+        final RetiredSpanHandleTracker? tracker = hasActiveHandles
+            ? (_retiredSpanHandles ??= RetiredSpanHandleTracker())
+            : _retiredSpanHandles;
+        reconcileCachedBlocksAndSpanHandles(
+          prevBlocks: prevBlocks,
+          nextBlocks: visibleBlocks,
+          cachedBlockNodes: _cachedBlockNodes,
+          spanHandles: _spanHandles,
+          retiredSpanHandles: tracker,
+        );
+      }
+    }
+    _lastVisibleBlocks = visibleBlocks;
     if (visibleBlocks.isEmpty) {
       return const SizedBox.shrink();
     }
@@ -2275,28 +2378,113 @@ final class _NonScrollingPayloadHostState
       controller: p.controller,
       remoteImagesApproved: p.remoteImagesApproved,
       onRequestLoadRemoteImages: p.onRequestLoadRemoteImages,
-      streamingNormalizedSourceProvider: p.isStreamActive
-          ? widget.streamingNormalizedSourceProvider
-          : null,
+      streamActiveListenable: widget.streamActiveListenable,
       environment: env,
       resolvedBodyStyle: env.resolveTextStyle(resolvedTheme.bodyTextStyle()),
     );
+    if (_blockCacheContext != renderContext) {
+      _clearPerBlockCache();
+      _blockCacheContext = renderContext;
+    }
+
+    final double blockSpacing = resolvedTheme.blockSpacing;
+    final bool latePositions = p.delegates.buildersReadPositionsLate;
+    final bool anyConsumerBuilder = hasConsumerNodeBuilders(p.delegates);
+    final bool baseNeedsScope = latePositions || anyConsumerBuilder;
+
+    final List<Widget> children = List<Widget>.generate(visibleBlocks.length, (
+      int index,
+    ) {
+      final MarkdownBlockNode block = visibleBlocks[index];
+      final String blockId = block.blockId;
+      final bool hasBottomSpacing = index < visibleBlocks.length - 1;
+      final bool needsBlockScope =
+          baseNeedsScope ||
+          (_spanHandles != null && _spanHandles!.containsKey(blockId));
+      RootBlockSpanHandle? spanHandle;
+      if (needsBlockScope) {
+        final Map<String, RootBlockSpanHandle> handles = _spanHandles ??=
+            <String, RootBlockSpanHandle>{};
+        final RootBlockSpanHandle? existing =
+            handles[blockId] ?? _retiredSpanHandles?.take(blockId);
+        if (existing != null) {
+          handles[blockId] = existing;
+          existing.updateNode(block, nextBlockIndex: index);
+          spanHandle = existing;
+        } else {
+          spanHandle = handles[blockId] = RootBlockSpanHandle(
+            block,
+            blockIndex: index,
+          );
+        }
+      }
+      final CachedBlockEntry? entry = _cachedBlockNodes[blockId];
+      final bool canReuseCached =
+          entry != null &&
+          entry.inner != null &&
+          entry.hasBlockScope == (spanHandle != null) &&
+          identical(entry.node.contentIdentity, block.contentIdentity) &&
+          (latePositions ||
+              identical(entry.node, block) ||
+              !entry.usesConsumerNodeBuilder);
+      if (canReuseCached) {
+        entry.node = block;
+        entry.blockIndex = index;
+        if (entry.top != null && entry.hasBottomSpacing == hasBottomSpacing) {
+          return entry.top!;
+        }
+        final MarkdownBlockRenderContext blockRenderContext = spanHandle != null
+            ? renderContext.withSpanRoot(spanHandle)
+            : renderContext;
+        final Widget rebuiltTop = buildTopLevelMarkdownBlockWidget(
+          key: ValueKey<String>(blockId),
+          node: block,
+          renderContext: blockRenderContext,
+          bottomSpacing: hasBottomSpacing ? blockSpacing : 0.0,
+          prebuiltInner: entry.inner!,
+          spanHandle: spanHandle,
+        );
+        entry.top = rebuiltTop;
+        entry.hasBottomSpacing = hasBottomSpacing;
+        return rebuiltTop;
+      }
+
+      final MarkdownBlockRenderContext blockRenderContext = spanHandle != null
+          ? renderContext.withSpanRoot(spanHandle)
+          : renderContext;
+      final Widget inner = buildMarkdownBlockWidget(
+        context,
+        block,
+        blockRenderContext,
+        isTopLevel: true,
+      );
+      final Widget top = buildTopLevelMarkdownBlockWidget(
+        key: ValueKey<String>(blockId),
+        node: block,
+        renderContext: blockRenderContext,
+        bottomSpacing: hasBottomSpacing ? blockSpacing : 0.0,
+        prebuiltInner: inner,
+        spanHandle: spanHandle,
+      );
+      final bool usesConsumerNodeBuilder =
+          anyConsumerBuilder &&
+          blockUsesConsumerPositionBuilder(block, p.delegates);
+      _cachedBlockNodes[blockId] = CachedBlockEntry(
+        node: block,
+        blockIndex: index,
+        inner: inner,
+        top: top,
+        hasBottomSpacing: hasBottomSpacing,
+        usesConsumerNodeBuilder: usesConsumerNodeBuilder,
+        hasBlockScope: spanHandle != null,
+      );
+      return top;
+    }, growable: false);
 
     final Widget column = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        for (int i = 0; i < visibleBlocks.length; i++)
-          buildTopLevelMarkdownBlockWidget(
-            context,
-            key: ValueKey<String>(visibleBlocks[i].blockId),
-            node: visibleBlocks[i],
-            renderContext: renderContext,
-            bottomSpacing: i == visibleBlocks.length - 1
-                ? 0.0
-                : resolvedTheme.blockSpacing,
-          ),
-      ],
+      children: children,
     );
 
     if (p.padding == EdgeInsets.zero) {
