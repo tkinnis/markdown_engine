@@ -1025,7 +1025,9 @@ Widget _buildParagraph(
     final MarkdownInlineNode single = node.children.first;
     if (single is ImageNode) {
       return Align(
-        alignment: _alignmentForTextAlign(renderContext.textAlign),
+        alignment:
+            _floatAlignment(single.align) ??
+            _alignmentForTextAlign(renderContext.textAlign),
         child: buildMarkdownImageWidget(
           context: context,
           node: single,
@@ -1067,7 +1069,9 @@ Widget _buildParagraph(
         );
       }
       return Align(
-        alignment: _alignmentForTextAlign(renderContext.textAlign),
+        alignment:
+            _floatAlignment(syntheticImage.align) ??
+            _alignmentForTextAlign(renderContext.textAlign),
         child: buildMarkdownImageWidget(
           context: context,
           node: syntheticImage,
@@ -2960,6 +2964,17 @@ CrossAxisAlignment _crossAxisForTextAlign(TextAlign align) {
       return CrossAxisAlignment.start;
   }
 }
+
+/// Physical placement for an HTML `align="left"` or `align="right"` image, or
+/// `null` for any other value so the paragraph's text alignment applies.
+///
+/// `align="center"` is not a placement: browsers ignore it on an image, and an
+/// enclosing `<p align="center">` already centres through the text alignment.
+Alignment? _floatAlignment(String? align) => switch (align) {
+  'left' => Alignment.centerLeft,
+  'right' => Alignment.centerRight,
+  _ => null,
+};
 
 AlignmentGeometry _alignmentForTextAlign(TextAlign align) {
   switch (align) {

@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart';
 // Keeps Tooltip compatibility with Flutter 3.32-3.50+ callers.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart' show Tooltip;
+import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter/widgets.dart';
@@ -2282,13 +2284,21 @@ Widget _drawImage({
     );
   }
 
-  final double? explicitWidth = node.width?.toDouble();
-  final double? explicitHeight = node.height?.toDouble();
+  final double? fraction = markdownPercentFraction(node.widthText);
+  final double? explicitWidth = fraction == null
+      ? node.width?.toDouble()
+      : null;
+  final double? explicitHeight = fraction == null
+      ? node.height?.toDouble()
+      : null;
+  final double? percentMaxHeight = fraction == null
+      ? null
+      : node.height?.toDouble();
 
   if (destination.toLowerCase().startsWith('data:image/')) {
     final Uint8List? bytes = _decodeSafeDataImage(destination);
     if (bytes != null) {
-      return Image.memory(
+      final Image image = Image.memory(
         bytes,
         width: explicitWidth,
         height: explicitHeight,
@@ -2303,6 +2313,13 @@ Widget _drawImage({
                   allowLoadAction: false,
                 ),
       );
+      return fraction == null
+          ? image
+          : MarkdownPercentSizedImage(
+              fraction: fraction,
+              maxHeight: percentMaxHeight,
+              child: image,
+            );
     }
   }
 
@@ -2310,7 +2327,7 @@ Widget _drawImage({
     final String normalizedUrl = destination.startsWith('//')
         ? 'https:$destination'
         : destination;
-    return Image.network(
+    final Image image = Image.network(
       normalizedUrl,
       width: explicitWidth,
       height: explicitHeight,
@@ -2324,6 +2341,13 @@ Widget _drawImage({
             allowLoadAction: false,
           ),
     );
+    return fraction == null
+        ? image
+        : MarkdownPercentSizedImage(
+            fraction: fraction,
+            maxHeight: percentMaxHeight,
+            child: image,
+          );
   }
 
   return _ImagePlaceholderCard(
@@ -2332,6 +2356,115 @@ Widget _drawImage({
     subtitle: destination,
     allowLoadAction: false,
   );
+}
+
+/// Sizes [child] to [fraction] of the width its parent offers, as an HTML
+/// `width="50%"` image with `height: auto` does, and caps its height at
+/// [maxHeight] when set.
+///
+/// Under an unbounded width there is no container to take a percentage of, so
+/// the child keeps its natural size; intrinsic queries answer with the
+/// child's natural size for the same reason.
+@visibleForTesting
+final class MarkdownPercentSizedImage extends SingleChildRenderObjectWidget {
+  /// Creates a [MarkdownPercentSizedImage].
+  const MarkdownPercentSizedImage({
+    super.key,
+    required this.fraction,
+    this.maxHeight,
+    required Widget super.child,
+  });
+
+  /// Share of the available width, in `(0, 1]`.
+  final double fraction;
+
+  /// Largest height the child may take, or `null` for no cap.
+  final double? maxHeight;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      RenderPercentSizedImage(fraction, maxHeight);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    covariant RenderPercentSizedImage renderObject,
+  ) {
+    renderObject
+      ..fraction = fraction
+      ..maxHeight = maxHeight;
+  }
+}
+
+/// Render object behind [MarkdownPercentSizedImage].
+final class RenderPercentSizedImage extends RenderProxyBox {
+  RenderPercentSizedImage(this._fraction, this._maxHeight);
+
+  double _fraction;
+  double? _maxHeight;
+
+  set fraction(double value) {
+    if (_fraction != value) {
+      _fraction = value;
+      markNeedsLayout();
+    }
+  }
+
+  set maxHeight(double? value) {
+    if (_maxHeight != value) {
+      _maxHeight = value;
+      markNeedsLayout();
+    }
+  }
+
+  BoxConstraints _childConstraints(BoxConstraints c) {
+    final double cap = _maxHeight == null
+        ? c.maxHeight
+        : math.min(c.maxHeight, _maxHeight!);
+    final double minHeight = math.min(c.minHeight, cap);
+    if (!c.hasBoundedWidth) {
+      return BoxConstraints(
+        minWidth: c.minWidth,
+        minHeight: minHeight,
+        maxHeight: cap,
+      );
+    }
+    final double width = (c.maxWidth * _fraction).clamp(c.minWidth, c.maxWidth);
+    return BoxConstraints(
+      minWidth: width,
+      maxWidth: width,
+      minHeight: minHeight,
+      maxHeight: cap,
+    );
+  }
+
+  @override
+  void performLayout() {
+    final RenderBox? child = this.child;
+    if (child == null) {
+      size = constraints.smallest;
+      return;
+    }
+    child.layout(_childConstraints(constraints), parentUsesSize: true);
+    size = constraints.constrain(child.size);
+  }
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) {
+    final RenderBox? child = this.child;
+    if (child == null) {
+      return constraints.smallest;
+    }
+    return constraints.constrain(
+      child.getDryLayout(_childConstraints(constraints)),
+    );
+  }
+
+  @override
+  double? computeDryBaseline(
+    BoxConstraints constraints,
+    TextBaseline baseline,
+  ) => child?.getDryBaseline(_childConstraints(constraints), baseline);
 }
 
 final class _ImagePlaceholderCard extends StatelessWidget {

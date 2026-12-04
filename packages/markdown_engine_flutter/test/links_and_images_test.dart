@@ -10,6 +10,8 @@ import 'package:markdown_engine_flutter/src/delegates.dart'
     show bindDocumentImagePolicy, hasConsumerNodeBuilders;
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show FastMarkdownText;
+import 'package:markdown_engine_flutter/src/inline_renderer.dart'
+    show MarkdownPercentSizedImage, buildMarkdownImageWidget;
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
     show canUseStreamingCanvasDelegates;
 
@@ -915,6 +917,505 @@ void main() {
         }
       });
     }
+  });
+
+  group('percent width and align', () {
+    const String png =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADU'
+        'lEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+    const MarkdownOptions htmlData = MarkdownOptions(
+      resolveHtml: true,
+      urlPolicy: MarkdownUrlPolicy.strict(allowSafeImageDataUrls: true),
+    );
+    String expected(String name) =>
+        File('${_resolveRepoRoot()}/corpus/github/expected/$name.html')
+            .readAsStringSync();
+
+    Finder percentWrappers() =>
+        find.byType(MarkdownPercentSizedImage, skipOffstage: false);
+
+    Future<Size> imageSize(WidgetTester tester) async =>
+        tester.getSize(find.byType(Image, skipOffstage: false));
+
+    // T7. Mutations: (a) ignore widthText; (b) treat '50%' as 50 px; (c)
+    // fraction without the clamp; (d) wrap every image in the percent widget;
+    // (e) swap the render box for a LayoutBuilder.
+    test('the recorded GitHub output keeps the percentage and max-width', () {
+      final String html = expected('html-img-percent-width');
+      expect(html, contains('width="50%"'));
+      expect(html, contains('max-width: 100%'));
+    });
+
+    for (final _View view in _View.values) {
+      testWidgets('50% is half the container width in $view', (
+        WidgetTester tester,
+      ) async {
+        await _pump(
+          tester,
+          view,
+          _fixture('html-img-percent-width')
+              .replaceAll('https://example.org/banner.png', png),
+          options: htmlData,
+        );
+        expect((await imageSize(tester)).width, 200);
+        expect(percentWrappers(), findsOneWidget);
+      });
+
+      testWidgets(
+        'percent is of the container in a list and a quote in $view',
+        (WidgetTester tester) async {
+          await _pump(
+            tester,
+            view,
+            '- <img src="$png" width="50%" alt="l">\n\n'
+            '> <img src="$png" width="50%" alt="q">\n',
+            options: htmlData,
+          );
+          final List<Element> images = find
+              .byType(Image, skipOffstage: false)
+              .evaluate()
+              .toList();
+          expect(images, hasLength(2));
+          for (final Element e in images) {
+            final double width = (e.renderObject! as RenderBox).size.width;
+            final RenderBox container =
+                (find
+                        .ancestor(
+                          of: find.byWidget(e.widget),
+                          matching: find.byType(
+                            MarkdownPercentSizedImage,
+                            skipOffstage: false,
+                          ),
+                        )
+                        .evaluate()
+                        .single
+                        .renderObject!
+                    as RenderBox);
+            expect(width, container.size.width);
+            expect(width, lessThan(200));
+            expect(width, greaterThan(100));
+          }
+        },
+      );
+    }
+
+    for (final (String text, double? width) in <(String, double?)>[
+      ('150%', 400),
+      ('12.5%', 50),
+      ('0%', null),
+      ('abc%', null),
+      ('50', null),
+    ]) {
+      testWidgets('width="$text" draws ${width ?? 'no percent wrapper'}', (
+        WidgetTester tester,
+      ) async {
+        await _pump(
+          tester,
+          _View.scrollable,
+          '<img src="$png" width="$text" alt="x">',
+          options: htmlData,
+        );
+        if (width == null) {
+          expect(percentWrappers(), findsNothing);
+        } else {
+          expect((await imageSize(tester)).width, width);
+        }
+      });
+    }
+
+    testWidgets('a numeric width keeps the plain Image', (
+      WidgetTester tester,
+    ) async {
+      await _pump(
+        tester,
+        _View.scrollable,
+        '<img src="$png" width="240" alt="x">',
+        options: htmlData,
+      );
+      expect(percentWrappers(), findsNothing);
+      expect(
+        tester.widget<Image>(find.byType(Image, skipOffstage: false)).width,
+        240,
+      );
+    });
+
+    test('the request getter and the drawing path share one grammar', () {
+      for (final (String? text, double? fraction) in <(String?, double?)>[
+        ('50%', 0.5),
+        (' 50 %', 0.5),
+        ('12.5%', 0.125),
+        ('150%', 1.0),
+        ('100%', 1.0),
+        ('0%', null),
+        ('0.0%', null),
+        ('+50%', null),
+        ('-5%', null),
+        ('50.5', null),
+        ('50', null),
+        ('%', null),
+        (null, null),
+      ]) {
+        final MarkdownImageRequest request = MarkdownImageRequest(
+          node: ImageNode(destination: 'x', alt: '', widthText: text),
+          destination: 'x',
+        );
+        expect(request.widthFraction, fraction, reason: '$text');
+      }
+    });
+
+    for (final (String? text, double? fraction) in <(String?, double?)>[
+      ('50%', 0.5),
+      (' 50 %', 0.5),
+      ('150%', 1.0),
+      ('+50%', null),
+      ('50', null),
+    ]) {
+      testWidgets('the drawn width agrees with the getter for "$text"', (
+        WidgetTester tester,
+      ) async {
+        late Widget drawn;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Builder(
+              builder: (BuildContext context) {
+                drawn = buildMarkdownImageWidget(
+                  context: context,
+                  node: ImageNode(destination: png, alt: '', widthText: text),
+                  theme: MarkdownTheme.of(context),
+                  delegates: const MarkdownBuilderDelegates(),
+                  urlPolicy: const MarkdownUrlPolicy.strict(
+                    allowSafeImageDataUrls: true,
+                  ),
+                  remoteImagesApproved: false,
+                );
+                return Align(
+                  alignment: Alignment.topLeft,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints.loose(const Size(300, 600)),
+                    child: drawn,
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+        if (fraction == null) {
+          expect(drawn, isNot(isA<MarkdownPercentSizedImage>()));
+        } else {
+          expect((drawn as MarkdownPercentSizedImage).fraction, fraction);
+          expect(
+            (await imageSize(tester)).width,
+            closeTo(300 * fraction, 0.001),
+          );
+        }
+      });
+    }
+
+    testWidgets('percent width caps the height at the height attribute', (
+      WidgetTester tester,
+    ) async {
+      // Mutation: drop the height cap from the render box.
+      await tester.pumpWidget(
+        _host(
+          Align(
+            alignment: Alignment.topLeft,
+            child: const MarkdownPercentSizedImage(
+              fraction: 0.5,
+              maxHeight: 60,
+              child: SizedBox(width: 500, height: 300),
+            ),
+          ),
+          400,
+          TextDirection.ltr,
+        ),
+      );
+      expect(
+        tester.getSize(
+          find.byType(MarkdownPercentSizedImage, skipOffstage: false),
+        ),
+        const Size(200, 60),
+      );
+      await _pump(
+        tester,
+        _View.scrollable,
+        '<img src="$png" width="50%" height="60" alt="x">',
+        options: htmlData,
+      );
+      expect(
+        tester.widget<MarkdownPercentSizedImage>(percentWrappers()).maxHeight,
+        60,
+      );
+    });
+
+    testWidgets(
+      'an unbounded parent keeps the natural size and does not throw',
+      (WidgetTester tester) async {
+        // Mutation: always build width * fraction, which is infinite here.
+        await tester.pumpWidget(
+          const Directionality(
+            textDirection: TextDirection.ltr,
+            child: UnconstrainedBox(
+              child: MarkdownPercentSizedImage(
+                fraction: 0.5,
+                child: SizedBox(width: 80, height: 20),
+              ),
+            ),
+          ),
+        );
+        expect(tester.takeException(), isNull);
+        expect(
+          tester.getSize(
+            find.byType(MarkdownPercentSizedImage, skipOffstage: false),
+          ),
+          const Size(80, 20),
+        );
+      },
+    );
+
+    testWidgets('intrinsic and dry-layout parents do not throw', (
+      WidgetTester tester,
+    ) async {
+      // Mutation: swap the render box for a LayoutBuilder.
+      await tester.pumpWidget(
+        const Directionality(
+          textDirection: TextDirection.ltr,
+          child: Center(
+            child: IntrinsicHeight(
+              child: IntrinsicWidth(
+                child: MarkdownPercentSizedImage(
+                  fraction: 0.5,
+                  child: SizedBox(width: 80, height: 20),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      expect(
+        tester.getSize(
+          find.byType(MarkdownPercentSizedImage, skipOffstage: false),
+        ),
+        const Size(80, 20),
+      );
+    });
+
+    for (final _View view in _View.values) {
+      testWidgets('a percent image in a table cell does not throw in $view', (
+        WidgetTester tester,
+      ) async {
+        await _pump(
+          tester,
+          view,
+          '| a | b |\n| - | - |\n| <img src="$png" width="50%" alt="x"> | text |\n',
+          options: htmlData,
+        );
+        expect(tester.takeException(), isNull);
+        expect(find.byType(Image, skipOffstage: false), findsOneWidget);
+      });
+    }
+
+    // T8. Mutations: (a) read align for ImageNode only, not the picture
+    // branch; (b) use AlignmentDirectional; (c) treat 'center' as centring;
+    // (d) read align without a null check (the resolveHtml: false row).
+    Future<double> left(WidgetTester tester) async =>
+        tester.getTopLeft(find.byType(Image, skipOffstage: false)).dx;
+
+    for (final _View view in _View.values) {
+      testWidgets('align places a standalone image physically in $view', (
+        WidgetTester tester,
+      ) async {
+        String doc(String? align) =>
+            '<p><img src="$png" width="100" height="10" '
+            '${align == null ? '' : 'align="$align"'} alt="x"></p>';
+        await _pump(tester, view, doc('right'), options: htmlData);
+        expect(await left(tester), 300);
+        await _pump(tester, view, doc('left'), options: htmlData);
+        expect(await left(tester), 0);
+        await _pump(tester, view, doc('center'), options: htmlData);
+        expect(await left(tester), 0);
+        await _pump(tester, view, doc(null), options: htmlData);
+        expect(await left(tester), 0);
+        await _pump(
+          tester,
+          view,
+          doc('left'),
+          options: htmlData,
+          direction: TextDirection.rtl,
+        );
+        expect(await left(tester), 0);
+        await _pump(
+          tester,
+          view,
+          doc(null),
+          options: htmlData,
+          direction: TextDirection.rtl,
+        );
+        expect(await left(tester), 300);
+      });
+    }
+
+    testWidgets('the corpus right-aligned avatar sits on the right edge', (
+      WidgetTester tester,
+    ) async {
+      expect(expected('html-img-align-attribute'), contains('align="right"'));
+      await _pump(
+        tester,
+        _View.scrollable,
+        _fixture('html-img-align-attribute')
+            .replaceAll('https://example.org/avatar.png', png),
+        options: htmlData,
+      );
+      expect(
+        tester.getTopRight(find.byType(Image, skipOffstage: false)).dx,
+        400,
+      );
+    });
+
+    testWidgets('a picture honours align through the same placement', (
+      WidgetTester tester,
+    ) async {
+      expect(
+        expected('html-picture-prefers-color-scheme'),
+        contains('align="center"'),
+      );
+      await _pump(
+        tester,
+        _View.scrollable,
+        '<picture>\n'
+        '  <source media="(prefers-color-scheme: dark)" srcset="$png">\n'
+        '  <img src="$png" width="100" height="10" align="right" alt="x">\n'
+        '</picture>',
+        options: htmlData,
+      );
+      expect(
+        tester.getTopRight(find.byType(Image, skipOffstage: false)).dx,
+        400,
+      );
+    });
+
+    testWidgets('the img attribute wins over an enclosing p align=center', (
+      WidgetTester tester,
+    ) async {
+      await _pump(
+        tester,
+        _View.scrollable,
+        '<p align="center"><img src="$png" width="100" height="10" align="right" alt="x"></p>',
+        options: htmlData,
+      );
+      expect(
+        tester.getTopRight(find.byType(Image, skipOffstage: false)).dx,
+        400,
+      );
+      await _pump(
+        tester,
+        _View.scrollable,
+        '<p align="center"><img src="$png" width="100" height="10" alt="x"></p>',
+        options: htmlData,
+      );
+      expect(await left(tester), 150);
+    });
+
+    testWidgets('a request builder output is placed by align too', (
+      WidgetTester tester,
+    ) async {
+      await _pump(
+        tester,
+        _View.scrollable,
+        '<p><img src="$png" align="right" alt="x"></p>',
+        options: htmlData,
+        delegates: MarkdownBuilderDelegates(
+          imageRequestBuilder: (BuildContext c, MarkdownImageRequest r) =>
+              const SizedBox(key: ValueKey<String>('b'), width: 50, height: 10),
+        ),
+      );
+      expect(
+        tester.getTopRight(find.byKey(const ValueKey<String>('b'))).dx,
+        400,
+      );
+    });
+
+    testWidgets('an unaligned builder output keeps the text alignment', (
+      WidgetTester tester,
+    ) async {
+      await _pump(
+        tester,
+        _View.scrollable,
+        '![x](https://cdn.org/a.png)',
+        delegates: MarkdownBuilderDelegates(
+          imagePolicy: MarkdownImagePolicy.load,
+          imageBuilder: (BuildContext c, ImageNode n) =>
+              const SizedBox(key: ValueKey<String>('b'), width: 50, height: 10),
+        ),
+      );
+      expect(tester.getTopLeft(find.byKey(const ValueKey<String>('b'))).dx, 0);
+    });
+
+    testWidgets('without resolveHtml nothing is aligned or sized by percent', (
+      WidgetTester tester,
+    ) async {
+      await _pump(
+        tester,
+        _View.scrollable,
+        '<p><img src="$png" width="50%" align="right" alt="x"></p>',
+        options: const MarkdownOptions(
+          urlPolicy: MarkdownUrlPolicy.strict(allowSafeImageDataUrls: true),
+        ),
+      );
+      expect(percentWrappers(), findsNothing);
+    });
+
+    // T9. Mutation: apply the percent branch only in the sliver root.
+    testWidgets(
+      'every input path and every view draw the same width and place',
+      (WidgetTester tester) async {
+        final String source =
+            '<p><img src="$png" width="50%" align="right" alt="x"></p>\n';
+        const MarkdownEngine engine = MarkdownEngine();
+        final MarkdownDocument parsed = engine.parse(source, options: htmlData);
+        final MarkdownDocument incremental = const IncrementalMarkdownParser()
+            .parseIncremental('$source\ntrailing', previousDocument: parsed)
+            .document;
+        final MarkdownDocument edited = const IncrementalMarkdownParser()
+            .parseIncremental(source, previousDocument: incremental)
+            .document;
+        final List<(double, double)> seen = <(double, double)>[];
+        for (final MarkdownDocument doc in <MarkdownDocument>[parsed, edited]) {
+          await tester.pumpWidget(
+            _host(
+              MarkdownView.document(document: doc, scrollable: false),
+              400,
+              TextDirection.ltr,
+            ),
+          );
+          await tester.pumpAndSettle();
+          seen.add((
+            (await imageSize(tester)).width,
+            tester.getTopRight(find.byType(Image, skipOffstage: false)).dx,
+          ));
+          await tester.pumpWidget(
+            _host(
+              CustomScrollView(
+                slivers: <Widget>[SliverMarkdownDocument(document: doc)],
+              ),
+              400,
+              TextDirection.ltr,
+            ),
+          );
+          await tester.pumpAndSettle();
+          seen.add((
+            (await imageSize(tester)).width,
+            tester.getTopRight(find.byType(Image, skipOffstage: false)).dx,
+          ));
+        }
+        await _pump(tester, _View.streaming, source, options: htmlData);
+        seen.add((
+          (await imageSize(tester)).width,
+          tester.getTopRight(find.byType(Image, skipOffstage: false)).dx,
+        ));
+        expect(seen, everyElement(const (200.0, 400.0)));
+      },
+    );
   });
 
   group('delegates value semantics', () {
