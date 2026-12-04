@@ -20,6 +20,14 @@
 ///    footnote/task-list/code chrome classes and `data-footnote*` attributes,
 ///    and element-scoped `dir="auto"`, `rel="nofollow"`, `aria-*`,
 ///    `tabindex="0"`, and task-checkbox `id=""`.
+/// 7. Serialization differences that carry no content:
+///    a. [decodeTextNodeQuotes]: `&quot;` between a `>` and the next `<`
+///    becomes `"` outside `<pre>`, because GitHub escapes only `&`, `<` and
+///    `>` in text nodes. Attribute values keep `&quot;`.
+///    b. GitHub's `user-content-` id prefix is stripped, inside
+///    [canonicalizeElementChrome], from the `id` of a footnote reference
+///    `<a data-footnote-ref>` and of a footnote item `<li id="user-content-fn-...">`
+///    only. Heading ids and author anchors stay compared as written.
 String normalizeGithubHtmlForComparison(String html, {required String mode}) {
   String out = html.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
   out = stripHeadingPermalinkChrome(out);
@@ -29,8 +37,18 @@ String normalizeGithubHtmlForComparison(String html, {required String mode}) {
   out = stripCamoAndLightboxChrome(out);
   out = stripFootnoteSectionHeadingChrome(out);
   out = _transformOutsidePre(out, canonicalizeElementChrome);
+  out = _transformOutsidePre(out, decodeTextNodeQuotes);
   out = _transformOutsidePre(out, _normalizeInterBlockBlankLines);
   return out.trim();
+}
+
+/// Rule 7a: Replaces `&quot;` with `"` in text nodes of [segment], the runs
+/// between a `>` and the next `<`.
+String decodeTextNodeQuotes(String segment) {
+  return segment.replaceAllMapped(
+    RegExp(r'>([^<>]*&quot;[^<>]*)<'),
+    (Match m) => '>${m.group(1)!.replaceAll('&quot;', '"')}<',
+  );
 }
 
 /// Rule 1: Unwraps GitHub's `<div class="markdown-heading">` permalink chrome,
@@ -281,6 +299,15 @@ String canonicalizeElementChrome(String segment) {
         isExternalHttpAnchor: isExternalHttpAnchor,
         isTaskCheckboxInput: isTaskCheckboxInput,
       )) {
+        continue;
+      }
+
+      if (name == 'id' &&
+          value != null &&
+          value.startsWith('user-content-') &&
+          (isFootnoteRefLink ||
+              (tagName == 'li' && value.startsWith('user-content-fn-')))) {
+        filtered.add((name: name, value: value.substring(13)));
         continue;
       }
 
