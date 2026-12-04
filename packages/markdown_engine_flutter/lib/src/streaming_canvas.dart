@@ -123,9 +123,16 @@ int debugCanvasPaintedListItems = 0;
 @visibleForTesting
 int debugCanvasSameListItemChecks = 0;
 
+/// Selectable-slice rebuilds performed by [RenderMarkdownStreamingCanvas]
+/// since the last [debugResetStreamingCanvasCounters]. Counted only while
+/// asserts are enabled. Package-internal.
+@visibleForTesting
+int debugCanvasSliceBuilds = 0;
+
 /// Resets all streaming canvas debug counters to `0`. Package-internal.
 @visibleForTesting
 void debugResetStreamingCanvasCounters() {
+  debugCanvasSliceBuilds = 0;
   debugCanvasListItemLayouts = 0;
   debugCanvasSupportItemChecks = 0;
   debugCanvasPaintedListItems = 0;
@@ -391,6 +398,15 @@ sealed class _CanvasNodeLayout {
   final int totalCharCount;
 
   List<_CanvasTextRun> get textRuns;
+
+  /// Appends the plain text of every text run, in [textRuns] order, to [out]
+  /// without materialising run objects.
+  void collectRunTexts(List<String> out) {
+    final List<_CanvasTextRun> runs = textRuns;
+    for (int i = 0; i < runs.length; i++) {
+      out.add(runs[i].plainText);
+    }
+  }
 }
 
 final class _CanvasHeadingLayout extends _CanvasNodeLayout {
@@ -545,6 +561,24 @@ final class _CanvasListLayout extends _CanvasNodeLayout {
   @pragma('vm:prefer-inline')
   _CanvasListItemLayout itemAt(int index) =>
       index < prefixCount ? prefixItems[index] : tailItems[index - prefixCount];
+
+  @override
+  void collectRunTexts(List<String> out) {
+    final List<_CanvasTextRun>? cached = _cachedTextRuns;
+    if (cached != null) {
+      for (int i = 0; i < cached.length; i++) {
+        out.add(cached[i].plainText);
+      }
+      return;
+    }
+    final int count = itemCount;
+    for (int i = 0; i < count; i++) {
+      final List<_CanvasNodeLayout> children = itemAt(i).children;
+      for (int j = 0; j < children.length; j++) {
+        children[j].collectRunTexts(out);
+      }
+    }
+  }
 
   @override
   List<_CanvasTextRun> get textRuns {
@@ -788,6 +822,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
   bool _copyTargetsDirty = true;
   int _totalSelectableLength = 0;
   String? _cachedPlainText;
+  String? _cachedSemanticsLabel;
   String? _activeCopyPointerBlockId;
 
   double? _laidOutContentWidth;
@@ -1195,6 +1230,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       _slicesDirty = false;
       _copyTargetsDirty = false;
       _cachedPlainText = '';
+      _cachedSemanticsLabel = '';
       if (hadContent) {
         _selectable?.didUpdateContent();
         _pendingPaintAfterDrySync = true;
@@ -1437,6 +1473,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       _slicesDirty = true;
       _copyTargetsDirty = true;
       _cachedPlainText = null;
+      _cachedSemanticsLabel = null;
       if (_viewportPic != null && dirtyMinTop <= _viewportPicMaxBottom) {
         _invalidateViewportPicture();
       }
@@ -1487,6 +1524,10 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       return;
     }
     _slicesDirty = false;
+    assert(() {
+      debugCanvasSliceBuilds++;
+      return true;
+    }());
     _slices.clear();
     final EdgeInsets pad =
         _laidOutPadding ??
@@ -1585,6 +1626,25 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         }
       }
     }
+  }
+
+  /// The text exposed as the single semantics label: every text run's plain
+  /// text joined by newlines, identical to [_getPlainText]. Built straight from
+  /// the block layouts so a content change does not rebuild the selectable
+  /// slices that only selection and copy read.
+  String _getSemanticsLabel() {
+    final String? cached = _cachedSemanticsLabel;
+    if (cached != null) {
+      return cached;
+    }
+    final List<String> texts = <String>[];
+    for (int i = 0; i < _entries.length; i++) {
+      final _CanvasTopBlockEntry entry = _entries[i];
+      if (entry.runCount > 0) {
+        entry.layout.collectRunTexts(texts);
+      }
+    }
+    return _cachedSemanticsLabel = texts.join('\n');
   }
 
   String _getPlainText() {
@@ -1726,7 +1786,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
     }
     config.isSemanticBoundary = true;
     config.textDirection = _textDirection;
-    config.label = _getPlainText();
+    config.label = _getSemanticsLabel();
   }
 
   @override
