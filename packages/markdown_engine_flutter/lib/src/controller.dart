@@ -36,7 +36,9 @@ import 'package:markdown_engine/src/ast.dart'
         rawPreResolvedHtmlFragment;
 
 import 'block_renderer.dart' show MarkdownTopLevelBlockWidget;
+import 'container_rows.dart';
 import 'fast_text.dart' show MarkdownTextLeaf;
+import 'render_options.dart';
 import 'rendered_alignment.dart';
 import 'theme.dart' show MarkdownTheme, MarkdownThemeData;
 
@@ -636,9 +638,23 @@ final class MarkdownController extends ChangeNotifier {
         (id != null ? _indexForBlockId(id) : null) ??
         place.blockIndex.clamp(0, blocks.length - 1);
     final MarkdownBlockNode block = blocks[index];
-    final double fraction = place.offsetFraction.isNaN
+    double fraction = place.offsetFraction.isNaN
         ? 0.0
         : place.offsetFraction.clamp(0.0, 1.0);
+    if (block is ListNode) {
+      final ({int? itemIndex, double fraction}) resolved = _itemFraction(
+        block,
+        place,
+        fraction,
+      );
+      if (resolved.itemIndex != null) {
+        return _document.lineOf(<MarkdownBlockNode>[
+          block,
+          block.items[resolved.itemIndex!],
+        ], resolved.fraction);
+      }
+      fraction = resolved.fraction;
+    }
     if (block is FootnoteSectionNode && block.definitions.isNotEmpty) {
       final int count = block.definitions.length;
       final int k = count == 1
@@ -720,6 +736,28 @@ final class MarkdownController extends ChangeNotifier {
     final String? preferredTopBlockId = targetBlockIndex == null
         ? null
         : _document.blocks[targetBlockIndex].blockId;
+    if (_virtualizeItems && target != null && targetBlockIndex != null) {
+      final MarkdownBlockNode top = _document.blocks[targetBlockIndex];
+      if (isVirtualizedList(top) &&
+          target.path.length >= 2 &&
+          target.path[1] is ListItemNode &&
+          _selectEarliestAnchorContext(
+                key,
+                topBlockId: preferredTopBlockId,
+                detailsBlockId: preferredDetailsId,
+              ) ==
+              null) {
+        final bool mounted = await _mountVirtualItem(
+          top as ListNode,
+          targetBlockIndex,
+          target.path[1] as ListItemNode,
+          navEpoch,
+        );
+        if (!mounted || _isDisposed || _navigationEpoch != navEpoch) {
+          return false;
+        }
+      }
+    }
     final BuildContext? mountedAnchor = _selectEarliestAnchorContext(
       key,
       topBlockId: preferredTopBlockId,
@@ -753,10 +791,7 @@ final class MarkdownController extends ChangeNotifier {
       return false;
     }
 
-    final BuildContext? mountedBlock = _activeContext(
-      _blockContexts,
-      targetBlock.blockId,
-    );
+    final BuildContext? mountedBlock = _wholeBlockContext(targetBlock.blockId);
     if (mountedBlock != null) {
       await Scrollable.ensureVisible(
         mountedBlock,
@@ -826,8 +861,7 @@ final class MarkdownController extends ChangeNotifier {
         return !_isDisposed && _navigationEpoch == navEpoch;
       }
 
-      final BuildContext? postJumpBlock = _activeContext(
-        _blockContexts,
+      final BuildContext? postJumpBlock = _wholeBlockContext(
         targetBlock.blockId,
       );
       if (postJumpBlock != null) {
@@ -879,6 +913,41 @@ final class MarkdownController extends ChangeNotifier {
       alignment: 0.0,
     );
     return !_isDisposed && _navigationEpoch == navEpoch;
+  }
+
+  /// Scrolls so the item [item] of the virtualized [list] at [listIndex] is
+  /// mounted, and waits for the frame that mounts it.
+  Future<bool> _mountVirtualItem(
+    ListNode list,
+    int listIndex,
+    ListItemNode item,
+    int navEpoch,
+  ) async {
+    final ScrollPosition? pos = _resolveActiveScrollPosition();
+    if (pos == null || !pos.hasContentDimensions) {
+      return false;
+    }
+    final int index = list.items.indexOf(item);
+    final MarkdownReadingPlace place = MarkdownReadingPlace(
+      blockIndex: listIndex,
+      blockId: list.blockId,
+      itemId: item.blockId,
+      itemIndex: index < 0 ? 0 : index,
+    );
+    final bool reached = await _convergeViewportToBlockFraction(
+      pos,
+      listIndex,
+      0.0,
+      place,
+      Duration.zero,
+      Curves.linear,
+      navEpoch,
+    );
+    if (_isDisposed || _navigationEpoch != navEpoch) {
+      return false;
+    }
+    await WidgetsBinding.instance.endOfFrame;
+    return reached && !_isDisposed;
   }
 
   /// Scrolls to the block path containing 1-based normalized source [line],
@@ -954,6 +1023,22 @@ final class MarkdownController extends ChangeNotifier {
       fraction = count == 1
           ? definitionFraction
           : ((k + definitionFraction) / count).clamp(0.0, 1.0);
+    } else if (_virtualizeItems &&
+        isVirtualizedList(topBlock) &&
+        path.length >= 2 &&
+        path[1] is ListItemNode) {
+      final ListItemNode item = path[1] as ListItemNode;
+      return jumpToPlace(
+        MarkdownReadingPlace(
+          blockIndex: targetIndex,
+          blockId: topBlock.blockId,
+          offsetFraction: _lineFractionInSpan(resolvedLine, item.span),
+          itemId: item.blockId,
+          itemIndex: (topBlock as ListNode).items.indexOf(item),
+        ),
+        duration: duration,
+        curve: curve,
+      );
     } else {
       fraction = _lineFractionInSpan(resolvedLine, topBlock.span);
     }
@@ -987,7 +1072,7 @@ final class MarkdownController extends ChangeNotifier {
     _pendingInitialPlace = null;
     final int navEpoch = ++_navigationEpoch;
 
-    final MarkdownReadingPlace resolvedPlace = _resolvePlaceAgainstBlocks(
+    final MarkdownReadingPlace resolvedPlace = _resolvePlaceWithItems(
       blocks,
       place,
     );
@@ -1470,6 +1555,13 @@ final class MarkdownController extends ChangeNotifier {
       regionOf: () => _hostScrollRegion(pos),
       position: pos,
     );
+    final int? wantItem = docIndex == resolvedPlace.blockIndex
+        ? resolvedPlace.itemIndex
+        : null;
+    final MarkdownBlockNode targetBlock = _document.blocks[docIndex];
+    final double searchFraction = wantItem != null && targetBlock is ListNode
+        ? ((wantItem + fraction) / targetBlock.items.length).clamp(0.0, 1.0)
+        : fraction;
 
     Future<bool> finish(double raw, double clamped) async {
       if (!_isDisposed && _navigationEpoch == navEpoch) {
@@ -1492,12 +1584,27 @@ final class MarkdownController extends ChangeNotifier {
         return false;
       }
       final List<_MountedBlockMetrics> mounted = _measureMountedBlocks(pos);
-      _MountedBlockMetrics? target;
+      ({double topOffset, double height})? target;
+      double? itemHop;
       for (final _MountedBlockMetrics item in mounted) {
         if (item.blockIndex == docIndex) {
-          target = item;
+          if (wantItem != null && item is _MountedListMetrics) {
+            final _MountedItemMetrics? row = item.itemAt(wantItem);
+            if (row == null) {
+              itemHop = item.stepToward(wantItem, pos);
+            } else {
+              target = (topOffset: row.topOffset, height: row.height);
+            }
+          } else {
+            target = (topOffset: item.topOffset, height: item.height);
+          }
           break;
         }
+      }
+      if (target == null && itemHop != null) {
+        pos.jumpTo(itemHop);
+        await WidgetsBinding.instance.endOfFrame;
+        continue;
       }
       if (target != null) {
         final double raw = target.topOffset + fraction * target.height;
@@ -1525,8 +1632,8 @@ final class MarkdownController extends ChangeNotifier {
       }
 
       final double? nextOffset = hop == 0
-          ? search.initialOffset(fraction)
-          : search.step(mounted, fraction);
+          ? search.initialOffset(searchFraction)
+          : search.step(mounted, searchFraction);
 
       if (nextOffset == null) {
         break;
@@ -1604,6 +1711,8 @@ final class MarkdownController extends ChangeNotifier {
           ? pos.viewportDimension
           : 0.0;
       if (bestBefore != null &&
+          (bestBefore is! _MountedListMetrics ||
+              bestBefore.coversOffset(offset)) &&
           offset >= minTop - viewportDim &&
           (offset <= bestBefore.topOffset + bestBefore.height + 0.5 ||
               (bestBefore.visibleIndex == visibleIndices.length - 1 &&
@@ -1611,13 +1720,7 @@ final class MarkdownController extends ChangeNotifier {
         final double height = bestBefore.height > 1.0 ? bestBefore.height : 1.0;
         final double fraction = ((offset - bestBefore.topOffset) / height)
             .clamp(0.0, 1.0);
-        _setReadingPlace(
-          MarkdownReadingPlace(
-            blockIndex: bestBefore.blockIndex,
-            blockId: bestBefore.blockId,
-            offsetFraction: fraction,
-          ),
-        );
+        _setReadingPlace(_placeFromMetrics(bestBefore, offset, fraction));
         return;
       }
 
@@ -1625,13 +1728,7 @@ final class MarkdownController extends ChangeNotifier {
           bestAfter != null &&
           (bestAfter.visibleIndex == 0 ||
               bestAfter.topOffset - offset <= viewportDim)) {
-        _setReadingPlace(
-          MarkdownReadingPlace(
-            blockIndex: bestAfter.blockIndex,
-            blockId: bestAfter.blockId,
-            offsetFraction: 0.0,
-          ),
-        );
+        _setReadingPlace(_placeFromMetrics(bestAfter, offset, 0.0));
         return;
       }
 
@@ -1664,6 +1761,8 @@ final class MarkdownController extends ChangeNotifier {
     final ScrollPosition targetPosition = position;
     final List<_MountedBlockMetrics> measured = <_MountedBlockMetrics>[];
     final List<String> keys = List<String>.of(_blockContexts.keys);
+    final Map<BuildContext, ({String itemId, int itemIndex})>? itemOf =
+        _itemOfContext;
 
     for (final String blockId in keys) {
       final int? docIndex = _indexForBlockId(blockId);
@@ -1672,6 +1771,19 @@ final class MarkdownController extends ChangeNotifier {
       }
       final int? visibleIndex = _visibleIndexForDocIndex(docIndex);
       if (visibleIndex == null) {
+        continue;
+      }
+      if (itemOf != null && _holdsItems(blockId, itemOf)) {
+        final _MountedListMetrics? list = _measureVirtualList(
+          blockId,
+          docIndex,
+          visibleIndex,
+          targetPosition,
+          itemOf,
+        );
+        if (list != null) {
+          measured.add(list);
+        }
         continue;
       }
       final BuildContext? ctx = _activeContext(_blockContexts, blockId);
@@ -1708,6 +1820,210 @@ final class MarkdownController extends ChangeNotifier {
       );
     }
     return measured;
+  }
+
+  bool _holdsItems(
+    String blockId,
+    Map<BuildContext, ({String itemId, int itemIndex})> itemOf,
+  ) {
+    final List<BuildContext>? contexts = _blockContexts[blockId];
+    return contexts != null && contexts.any(itemOf.containsKey);
+  }
+
+  /// Measures the mounted item rows of the virtualized list [blockId] and
+  /// derives the extent of the whole list from them.
+  ///
+  /// The list's top and bottom are exact when its first and last item are
+  /// mounted; otherwise they extend the nearest mounted item by the mean row
+  /// pitch times the number of rows between.
+  _MountedListMetrics? _measureVirtualList(
+    String blockId,
+    int docIndex,
+    int visibleIndex,
+    ScrollPosition position,
+    Map<BuildContext, ({String itemId, int itemIndex})> itemOf,
+  ) {
+    final MarkdownBlockNode block = _document.blocks[docIndex];
+    final List<BuildContext>? contexts = _blockContexts[blockId];
+    if (block is! ListNode || contexts == null) {
+      return null;
+    }
+    final List<_MountedItemMetrics> items = <_MountedItemMetrics>[];
+    for (final BuildContext ctx in contexts) {
+      final ({String itemId, int itemIndex})? info = itemOf[ctx];
+      if (info == null || !ctx.mounted) {
+        continue;
+      }
+      final RenderObject? ro = ctx.findRenderObject();
+      if (ro is! RenderBox || !ro.attached || !ro.hasSize) {
+        continue;
+      }
+      final ScrollableState? scrollable = Scrollable.maybeOf(ctx);
+      if (scrollable == null || !identical(scrollable.position, position)) {
+        continue;
+      }
+      final RenderAbstractViewport? viewport = RenderAbstractViewport.maybeOf(
+        ro,
+      );
+      if (viewport == null || !_isActiveInViewport(ro, viewport)) {
+        continue;
+      }
+      final RevealedOffset revealed = viewport.getOffsetToReveal(ro, 0.0);
+      if (!revealed.offset.isFinite) {
+        continue;
+      }
+      items.add(
+        _MountedItemMetrics(
+          itemId: info.itemId,
+          itemIndex: info.itemIndex,
+          topOffset: revealed.offset,
+          height: ro.size.height,
+        ),
+      );
+    }
+    if (items.isEmpty) {
+      return null;
+    }
+    items.sort(
+      (_MountedItemMetrics a, _MountedItemMetrics b) =>
+          a.itemIndex.compareTo(b.itemIndex),
+    );
+    double heightSum = 0.0;
+    for (final _MountedItemMetrics item in items) {
+      heightSum += item.height;
+    }
+    final double pitch = heightSum / items.length;
+    final _MountedItemMetrics first = items.first;
+    final _MountedItemMetrics last = items.last;
+    final double top = first.topOffset - first.itemIndex * pitch;
+    final double bottom =
+        last.topOffset +
+        last.height +
+        (block.items.length - 1 - last.itemIndex) * pitch;
+    return _MountedListMetrics(
+      blockIndex: docIndex,
+      visibleIndex: visibleIndex,
+      blockId: blockId,
+      topOffset: top,
+      height: bottom - top,
+      items: items,
+      pitch: pitch,
+    );
+  }
+
+  /// The reading place at [offset] inside the block measured as [metrics]:
+  /// the item crossing [offset] for a virtualized list, the block otherwise.
+  MarkdownReadingPlace _placeFromMetrics(
+    _MountedBlockMetrics metrics,
+    double offset,
+    double blockFraction,
+  ) {
+    if (metrics is _MountedListMetrics) {
+      final _MountedItemMetrics item = metrics.itemAtOffset(offset);
+      final double height = item.height > 1.0 ? item.height : 1.0;
+      return MarkdownReadingPlace(
+        blockIndex: metrics.blockIndex,
+        blockId: metrics.blockId,
+        offsetFraction: ((offset - item.topOffset) / height).clamp(0.0, 1.0),
+        itemId: item.itemId,
+        itemIndex: item.itemIndex,
+      );
+    }
+    return MarkdownReadingPlace(
+      blockIndex: metrics.blockIndex,
+      blockId: metrics.blockId,
+      offsetFraction: blockFraction,
+    );
+  }
+
+  /// Whole-block context of [blockId], or `null` when the block is a
+  /// virtualized list, which has no context that spans it.
+  BuildContext? _wholeBlockContext(String blockId) {
+    final BuildContext? context = _activeContext(_blockContexts, blockId);
+    final Map<BuildContext, ({String itemId, int itemIndex})>? itemOf =
+        _itemOfContext;
+    if (context != null && itemOf != null && itemOf.containsKey(context)) {
+      return null;
+    }
+    return context;
+  }
+
+  /// The one owner of how a place's item fields map onto the list [block].
+  ///
+  /// A host that virtualizes items resolves a place to an item: the given
+  /// `itemId`, else the given `itemIndex`, else the item the block fraction
+  /// bins into by item count. Any other host reads an item place as the
+  /// equivalent fraction of the whole list, so a place saved under one mode
+  /// restores under the other. Lists below the virtualization threshold keep
+  /// their fraction.
+  ({int? itemIndex, double fraction}) _itemFraction(
+    ListNode block,
+    MarkdownReadingPlace place,
+    double fraction,
+  ) {
+    final int count = block.items.length;
+    if (count < MarkdownRenderOptions.virtualizedListMinItems) {
+      return (itemIndex: null, fraction: fraction);
+    }
+    int? given;
+    final String? id = place.itemId;
+    if (id != null) {
+      final int at = block.items.indexWhere(
+        (ListItemNode item) => item.blockId == id,
+      );
+      if (at >= 0) {
+        given = at;
+      }
+    }
+    final int? index = place.itemIndex;
+    if (given == null && index != null) {
+      given = index.clamp(0, count - 1);
+    }
+    if (!_virtualizeItems) {
+      return (
+        itemIndex: null,
+        fraction: given == null
+            ? fraction
+            : ((given + fraction) / count).clamp(0.0, 1.0),
+      );
+    }
+    if (given != null) {
+      return (itemIndex: given, fraction: fraction);
+    }
+    final int bin = (fraction * count + _footnoteBinTolerance).floor().clamp(
+      0,
+      count - 1,
+    );
+    return (itemIndex: bin, fraction: (fraction * count - bin).clamp(0.0, 1.0));
+  }
+
+  MarkdownReadingPlace _resolvePlaceWithItems(
+    List<MarkdownBlockNode> blocks,
+    MarkdownReadingPlace place,
+  ) {
+    final MarkdownReadingPlace base = _resolvePlaceAgainstBlocks(blocks, place);
+    final MarkdownBlockNode block = blocks[base.blockIndex];
+    if (block is! ListNode) {
+      return base;
+    }
+    final ({int? itemIndex, double fraction}) resolved = _itemFraction(
+      block,
+      place,
+      base.offsetFraction,
+    );
+    final int? index = resolved.itemIndex;
+    if (index == null) {
+      return resolved.fraction == base.offsetFraction
+          ? base
+          : base.copyWith(offsetFraction: resolved.fraction);
+    }
+    return MarkdownReadingPlace(
+      blockIndex: base.blockIndex,
+      blockId: base.blockId,
+      offsetFraction: resolved.fraction,
+      itemId: block.items[index].blockId,
+      itemIndex: index,
+    );
   }
 
   static bool _isActiveInViewport(
@@ -2131,10 +2447,16 @@ final class MarkdownController extends ChangeNotifier {
       return null;
     }
     BuildContext? topContext;
+    List<BuildContext>? topContexts;
     if (topBlockId != null) {
       topContext = _activeContext(_blockContexts, topBlockId);
       if (topContext == null) {
         return null;
+      }
+      final Map<BuildContext, ({String itemId, int itemIndex})>? itemOf =
+          _itemOfContext;
+      if (itemOf != null && itemOf.containsKey(topContext)) {
+        topContexts = _blockContexts[topBlockId];
       }
     }
     BuildContext? detailsContext;
@@ -2150,7 +2472,12 @@ final class MarkdownController extends ChangeNotifier {
       if (ro == null || !ro.attached) {
         continue;
       }
-      if (topContext != null && !_isDescendantOf(candidate, topContext)) {
+      if (topContext != null &&
+          !(topContexts == null
+              ? _isDescendantOf(candidate, topContext)
+              : topContexts.any(
+                  (BuildContext c) => _isDescendantOf(candidate, c),
+                ))) {
         continue;
       }
       if (detailsContext != null &&
@@ -2784,32 +3111,11 @@ final class MarkdownController extends ChangeNotifier {
       if (context == null) {
         continue;
       }
-      final RenderObject? ro = context.findRenderObject();
-      if (ro is! RenderBox || !ro.attached || !ro.hasSize) {
-        continue;
-      }
-      bool visible = true;
-      final ScrollPosition? position = Scrollable.maybeOf(context)?.position;
-      if (position != null &&
-          position.hasContentDimensions &&
-          position.hasViewportDimension) {
-        final RenderAbstractViewport? viewport = RenderAbstractViewport.maybeOf(
-          ro,
-        );
-        if (viewport != null) {
-          if (!_isActiveInViewport(ro, viewport)) {
-            continue;
-          }
-          final double top = viewport.getOffsetToReveal(ro, 0.0).offset;
-          final double bottom = top + ro.size.height;
-          final double viewStart = position.pixels;
-          final double viewEnd = viewStart + position.viewportDimension;
-          visible = ro.size.height > 0.0
-              ? bottom > viewStart + precisionErrorTolerance &&
-                    top < viewEnd - precisionErrorTolerance
-              : top >= viewStart && top <= viewEnd;
-        }
-      }
+      final Map<BuildContext, ({String itemId, int itemIndex})>? itemOf =
+          _itemOfContext;
+      final bool visible = itemOf != null && itemOf.containsKey(context)
+          ? _blockContexts[blockId]!.any(_isContextInViewport)
+          : _isContextInViewport(context);
       if (!visible) {
         continue;
       }
@@ -2824,6 +3130,40 @@ final class MarkdownController extends ChangeNotifier {
       return MarkdownBlockRange.empty;
     }
     return MarkdownBlockRange(startBlockIndex: first, endBlockIndex: last + 1);
+  }
+
+  /// Whether the render box of [context] mounts and intersects the viewport of
+  /// its scroll position, or sits outside any scroll position.
+  bool _isContextInViewport(BuildContext context) {
+    if (!context.mounted) {
+      return false;
+    }
+    final RenderObject? ro = context.findRenderObject();
+    if (ro is! RenderBox || !ro.attached || !ro.hasSize) {
+      return false;
+    }
+    final ScrollPosition? position = Scrollable.maybeOf(context)?.position;
+    if (position != null &&
+        position.hasContentDimensions &&
+        position.hasViewportDimension) {
+      final RenderAbstractViewport? viewport = RenderAbstractViewport.maybeOf(
+        ro,
+      );
+      if (viewport != null) {
+        if (!_isActiveInViewport(ro, viewport)) {
+          return false;
+        }
+        final double top = viewport.getOffsetToReveal(ro, 0.0).offset;
+        final double bottom = top + ro.size.height;
+        final double viewStart = position.pixels;
+        final double viewEnd = viewStart + position.viewportDimension;
+        return ro.size.height > 0.0
+            ? bottom > viewStart + precisionErrorTolerance &&
+                  top < viewEnd - precisionErrorTolerance
+            : top >= viewStart && top <= viewEnd;
+      }
+    }
+    return true;
   }
 
   void _scheduleVisibleRecompute() {
@@ -3393,6 +3733,92 @@ final class _MountedBlockMetrics {
   final int blockIndex;
   final int visibleIndex;
   final String blockId;
+  final double topOffset;
+  final double height;
+}
+
+/// A block that is a virtualized list, measured from the item rows mounted
+/// for it.
+///
+/// [topOffset] and [height] span the whole list: exact when its first and last
+/// item are mounted, extrapolated by [pitch] otherwise.
+final class _MountedListMetrics extends _MountedBlockMetrics {
+  _MountedListMetrics({
+    required super.blockIndex,
+    required super.visibleIndex,
+    required super.blockId,
+    required super.topOffset,
+    required super.height,
+    required this.items,
+    required this.pitch,
+  });
+
+  /// Mounted item rows, ordered by item index.
+  final List<_MountedItemMetrics> items;
+
+  /// Mean height of a mounted item row, gap included.
+  final double pitch;
+
+  /// The mounted row of item [index], or `null`.
+  _MountedItemMetrics? itemAt(int index) {
+    for (final _MountedItemMetrics item in items) {
+      if (item.itemIndex == index) {
+        return item;
+      }
+    }
+    return null;
+  }
+
+  /// Whether [offset] lies within the region the mounted rows span, which
+  /// tells rows measured at the present scroll position from rows left over
+  /// from before a jump.
+  bool coversOffset(double offset) {
+    final _MountedItemMetrics last = items.last;
+    return offset >= items.first.topOffset - 0.5 &&
+        offset <= last.topOffset + last.height + 0.5;
+  }
+
+  /// The mounted row crossing [offset]: the one with the greatest top at or
+  /// above it, or the first row when [offset] lies above every row.
+  _MountedItemMetrics itemAtOffset(double offset) {
+    _MountedItemMetrics best = items.first;
+    for (final _MountedItemMetrics item in items) {
+      if (item.topOffset <= offset + 0.5 && item.topOffset >= best.topOffset) {
+        best = item;
+      }
+    }
+    return best;
+  }
+
+  /// Scroll offset that brings item [index] near the viewport top, estimated
+  /// from the nearest mounted row, or `null` when it is already there.
+  double? stepToward(int index, ScrollPosition position) {
+    _MountedItemMetrics nearest = items.first;
+    for (final _MountedItemMetrics item in items) {
+      if ((item.itemIndex - index).abs() < (nearest.itemIndex - index).abs()) {
+        nearest = item;
+      }
+    }
+    final double next =
+        (nearest.topOffset + (index - nearest.itemIndex) * pitch).clamp(
+          position.minScrollExtent,
+          position.maxScrollExtent,
+        );
+    return (next - position.pixels).abs() < 0.5 ? null : next;
+  }
+}
+
+/// One mounted item row of a virtualized list.
+final class _MountedItemMetrics {
+  const _MountedItemMetrics({
+    required this.itemId,
+    required this.itemIndex,
+    required this.topOffset,
+    required this.height,
+  });
+
+  final String itemId;
+  final int itemIndex;
   final double topOffset;
   final double height;
 }

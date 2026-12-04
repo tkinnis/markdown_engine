@@ -1,5 +1,9 @@
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart';
@@ -8,6 +12,8 @@ import 'package:markdown_engine_flutter/src/block_renderer.dart'
     show MarkdownContainerItemWidget;
 import 'package:markdown_engine_flutter/src/block_selection.dart'
     show MarkdownBlockSelectionHost;
+import 'package:markdown_engine_flutter/src/controller.dart'
+    show findAnchorBlockPath;
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show FastMarkdownText;
 
@@ -103,6 +109,22 @@ Future<void> _scrollToEnd(WidgetTester tester, ScrollController scroll) async {
     await tester.pump();
   }
 }
+
+({double top, double height}) _row(WidgetTester tester, String id) {
+  final RenderBox box = tester.renderObject<RenderBox>(
+    find.byKey(ValueKey<String>(id), skipOffstage: false),
+  );
+  return (
+    top: RenderAbstractViewport.of(box).getOffsetToReveal(box, 0.0).offset,
+    height: box.size.height,
+  );
+}
+
+({double top, double height}) _blockExtent(WidgetTester tester, String id) =>
+    _row(tester, id);
+
+bool _rowMounted(String id) =>
+    find.byKey(ValueKey<String>(id), skipOffstage: false).evaluate().isNotEmpty;
 
 ListNode _list(MarkdownDocument d) => d.blocks.whereType<ListNode>().first;
 
@@ -617,6 +639,429 @@ void main() {
       await pumpOptions(const MarkdownRenderOptions());
       expect(_text('Item 59'), findsOneWidget);
       expect(controller.parseCount, parses);
+    });
+  });
+
+  group('virtualized list navigation', () {
+    final MarkdownDocument doc = _doc(
+      'Lead\n\n${_listSource(100)}\n\n# Tail heading\n\nTail text',
+    );
+    final ListNode list = doc.blocks[1] as ListNode;
+
+    Future<({MarkdownController controller, ScrollController scroll})> pumpView(
+      WidgetTester tester, {
+      MarkdownRenderOptions options = _virtual,
+      MarkdownDocument? document,
+    }) async {
+      final MarkdownController controller = MarkdownController();
+      final ScrollController scroll = ScrollController();
+      addTearDown(controller.dispose);
+      addTearDown(scroll.dispose);
+      await tester.pumpWidget(
+        _app(
+          document ?? doc,
+          options: options,
+          controller: controller,
+          scroll: scroll,
+        ),
+      );
+      await tester.pumpAndSettle();
+      return (controller: controller, scroll: scroll);
+    }
+
+    testWidgets('the reading place names the item at the viewport top', (
+      WidgetTester tester,
+    ) async {
+      // Mutation that fails this test: build the place without the item
+      // arguments in _syncReadingPlaceFromPosition.
+      final h = await pumpView(tester);
+      h.scroll.jumpTo(h.scroll.position.maxScrollExtent * 0.4);
+      await tester.pump();
+      await tester.pump();
+      final double offset = h.scroll.offset;
+      int best = -1;
+      double bestTop = -1e9;
+      for (int i = 0; i < list.items.length; i++) {
+        if (!_rowMounted(list.items[i].blockId)) {
+          continue;
+        }
+        final double top = _row(tester, list.items[i].blockId).top;
+        if (top <= offset + 0.5 && top > bestTop) {
+          best = i;
+          bestTop = top;
+        }
+      }
+      final MarkdownReadingPlace place = h.controller.readingPlace;
+      expect(best, greaterThan(0));
+      expect(place.blockIndex, 1);
+      expect(place.itemIndex, best);
+      expect(place.itemId, list.items[best].blockId);
+      expect(
+        place.offsetFraction,
+        closeTo(
+          (offset - bestTop) / _row(tester, list.items[best].blockId).height,
+          1e-9,
+        ),
+      );
+    });
+
+    testWidgets('a place round trips through an unmounted item', (
+      WidgetTester tester,
+    ) async {
+      // Mutation that fails this test: match any mounted item of the list in
+      // _convergeViewportToBlockFraction instead of the item asked for.
+      final h = await pumpView(tester);
+      final MarkdownReadingPlace requested = MarkdownReadingPlace(
+        blockIndex: 1,
+        blockId: list.blockId,
+        offsetFraction: 0.25,
+        itemId: list.items[77].blockId,
+        itemIndex: 77,
+      );
+      expect(_rowMounted(list.items[77].blockId), isFalse);
+      final Future<bool> jump = h.controller.jumpToPlace(
+        const MarkdownReadingPlace(
+          blockIndex: 1,
+          offsetFraction: 0.25,
+          itemIndex: 77,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(await jump, isTrue);
+      final ({double top, double height}) row = _row(
+        tester,
+        list.items[77].blockId,
+      );
+      expect(h.scroll.offset - row.top, closeTo(0.25 * row.height, 0.5));
+      expect(h.controller.readingPlace, requested);
+
+      final double settled = h.scroll.offset;
+      final Future<bool> again = h.controller.jumpToPlace(
+        h.controller.readingPlace,
+      );
+      await tester.pumpAndSettle();
+      expect(await again, isTrue);
+      expect(h.scroll.offset, closeTo(settled, 0.5));
+    });
+
+    testWidgets('a block-only place bins into an item', (
+      WidgetTester tester,
+    ) async {
+      // Mutation that fails this test: skip the binning in _itemFraction.
+      final h = await pumpView(tester);
+      final Future<bool> jump = h.controller.jumpToPlace(
+        const MarkdownReadingPlace(blockIndex: 1, offsetFraction: 0.5),
+      );
+      await tester.pumpAndSettle();
+      expect(await jump, isTrue);
+      expect(h.controller.readingPlace.itemIndex, 50);
+      expect(h.controller.readingPlace.itemId, list.items[50].blockId);
+    });
+
+    testWidgets('scrollToLine and lineOfPlace agree on an item', (
+      WidgetTester tester,
+    ) async {
+      // Mutation that fails this test: make lineOfPlace ignore itemIndex.
+      final h = await pumpView(tester);
+      final int line = list.items[37].span.startLine;
+      final Future<bool> jump = h.controller.scrollToLine(
+        line,
+        duration: Duration.zero,
+      );
+      await tester.pumpAndSettle();
+      expect(await jump, isTrue);
+      expect(h.controller.readingPlace.itemIndex, 37);
+      expect(h.controller.lineOfPlace(h.controller.readingPlace), line);
+    });
+
+    testWidgets('an anchor in an unmounted item is reached', (
+      WidgetTester tester,
+    ) async {
+      // Mutation that fails this test: skip _mountVirtualItem in
+      // scrollToAnchor.
+      final MarkdownDocument anchored = _doc(
+        'Lead\n\n${_listSource(100, body: (int k) => k == 77 ? '<a id="deep"></a>Item 77' : 'Item $k')}',
+        resolveHtml: true,
+      );
+      final List<double> offsets = <double>[];
+      for (final MarkdownRenderOptions options in <MarkdownRenderOptions>[
+        const MarkdownRenderOptions(),
+        _virtual,
+      ]) {
+        final h = await pumpView(tester, options: options, document: anchored);
+        final Future<bool> reached = h.controller.scrollToAnchor(
+          'deep',
+          duration: Duration.zero,
+        );
+        await tester.pumpAndSettle();
+        expect(await reached, isTrue, reason: '$options');
+        offsets.add(h.scroll.offset);
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+      expect(offsets.last, closeTo(offsets.first, 0.5));
+    });
+
+    testWidgets('visibleBlocks keeps a list with any mounted item in view', (
+      WidgetTester tester,
+    ) async {
+      // Mutation that fails this test: read only the last registered
+      // context of a list in _computeVisibleRange.
+      final MarkdownDocument tall = _doc(
+        'Lead\n\n${_listSource(30)}\n\n${<String>[for (int i = 0; i < 40; i++) 'Tail $i'].join('\n\n')}',
+      );
+      final h = await pumpView(tester, document: tall);
+      final ValueListenable<MarkdownBlockRange> visible =
+          h.controller.visibleBlocks;
+      h.scroll.jumpTo(600);
+      await tester.pump();
+      await tester.pump();
+      h.scroll.jumpTo(300);
+      await tester.pump();
+      await tester.pump();
+      expect(visible.value.startBlockIndex, lessThanOrEqualTo(1));
+      expect(visible.value.endBlockIndex, greaterThan(1));
+      h.scroll.jumpTo(h.scroll.position.maxScrollExtent);
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(visible.value.startBlockIndex, greaterThan(1));
+    });
+
+    testWidgets('block jumps cross a long list within the hop budget', (
+      WidgetTester tester,
+    ) async {
+      // Mutation that fails this test: hand raw item rows to _BlockSearch as
+      // if each were a whole block.
+      final MarkdownDocument big = _doc(
+        'Before\n\n${_listSource(300)}\n\n# After heading\n\nTail',
+      );
+      final h = await pumpView(tester, document: big);
+      final ListNode bigList = big.blocks[1] as ListNode;
+      final Future<bool> into = h.controller.jumpToPlace(
+        MarkdownReadingPlace(blockIndex: 1, itemIndex: 150),
+      );
+      await tester.pumpAndSettle();
+      expect(await into, isTrue);
+      expect(_rowMounted(bigList.items[150].blockId), isTrue);
+
+      for (final int target in <int>[2, 0]) {
+        int moves = 0;
+        void count() => moves++;
+        h.scroll.addListener(count);
+        final Future<bool> jump = h.controller.jumpToPlace(
+          MarkdownReadingPlace(blockIndex: target),
+        );
+        await tester.pumpAndSettle();
+        h.scroll.removeListener(count);
+        expect(await jump, isTrue);
+        // Exact list bounds reach a block beyond the list in a few moves;
+        // item rows taken as whole blocks need more.
+        expect(moves, lessThanOrEqualTo(4), reason: 'block $target');
+        final ({double top, double height}) block = _blockExtent(
+          tester,
+          big.blocks[target].blockId,
+        );
+        expect(
+          h.scroll.offset,
+          closeTo(math.min(block.top, h.scroll.position.maxScrollExtent), 1.0),
+        );
+        // Return into the list for the second direction.
+        final Future<bool> back = h.controller.jumpToPlace(
+          MarkdownReadingPlace(blockIndex: 1, itemIndex: 150),
+        );
+        await tester.pumpAndSettle();
+        expect(await back, isTrue);
+      }
+    });
+
+    testWidgets('a place saved under one mode restores under the other', (
+      WidgetTester tester,
+    ) async {
+      // Mutation that fails this test: read itemIndex as given when the
+      // host does not virtualize.
+      final h = await pumpView(tester);
+      final Future<bool> jump = h.controller.jumpToPlace(
+        const MarkdownReadingPlace(
+          blockIndex: 1,
+          itemIndex: 40,
+          offsetFraction: 0.5,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(await jump, isTrue);
+      final MarkdownReadingPlace saved = h.controller.readingPlace;
+      expect(saved.itemIndex, 40);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      final whole = await pumpView(
+        tester,
+        options: const MarkdownRenderOptions(),
+      );
+      final Future<bool> restore = whole.controller.jumpToPlace(saved);
+      await tester.pumpAndSettle();
+      expect(await restore, isTrue);
+      expect(whole.controller.readingPlace.itemIndex, isNull);
+      expect(whole.controller.readingPlace.itemId, isNull);
+      expect(
+        whole.controller.readingPlace.offsetFraction,
+        closeTo(40.5 / 100, 1e-9),
+      );
+
+      final Future<bool> back = whole.controller.jumpToPlace(
+        const MarkdownReadingPlace(blockIndex: 1, offsetFraction: 0.5),
+      );
+      await tester.pumpAndSettle();
+      expect(await back, isTrue);
+      expect(whole.controller.readingPlace.itemIndex, isNull);
+    });
+
+    testWidgets('mounted rows read current positions after an upstream edit', (
+      WidgetTester tester,
+    ) async {
+      // Mutation that fails this test: skip RootBlockSpanHandle.updateNode
+      // both in the row builder and in the reconcile of span handles.
+      final MarkdownDocumentReader reader = MarkdownDocumentReader();
+      addTearDown(reader.dispose);
+      final String source0 =
+          'Lead\n\n${_listSource(40, body: (int k) => 'Item $k\n\n  ```text\n  c$k\n  ```')}';
+      MarkdownDocument current = await reader.update(source0);
+      late StateSetter rebuild;
+      final MarkdownBuilderDelegates delegates = MarkdownBuilderDelegates(
+        buildersReadPositionsLate: true,
+        codeBlockBuilder: (BuildContext context, CodeBlockNode node) => Builder(
+          builder: (BuildContext inner) => ValueListenableBuilder<SourceSpan>(
+            valueListenable: MarkdownBlockScope.spanOf(inner),
+            builder: (BuildContext c, SourceSpan span, Widget? _) =>
+                Text('line ${span.startLine}'),
+          ),
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              height: 300,
+              child: StatefulBuilder(
+                builder: (BuildContext context, StateSetter setState) {
+                  rebuild = setState;
+                  return MarkdownView.document(
+                    document: current,
+                    renderOptions: _virtual,
+                    delegates: delegates,
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      List<int> lines() => <int>[
+        for (final Element e
+            in find
+                .byWidgetPredicate(
+                  (Widget w) => w is Text && (w.data ?? '').startsWith('line '),
+                  skipOffstage: false,
+                )
+                .evaluate())
+          int.parse((e.widget as Text).data!.substring(5)),
+      ]..sort();
+      final List<int> before = lines();
+      expect(before, isNotEmpty);
+      current = await reader.update(
+        'New\n\n$source0',
+        edit: const MarkdownTextEdit.lengths(startOffset: 0, insertedLength: 5),
+      );
+      rebuild(() {});
+      await tester.pump();
+      final List<int> after = lines();
+      expect(after.length, greaterThan(4));
+      expect(
+        <int>[for (final int n in after) n - 2],
+        <int>[...before.take(after.length)],
+      );
+    });
+
+    testWidgets(
+      'a details element inside an unmounted item resolves as in the whole list',
+      (WidgetTester tester) async {
+        // Mutation that fails this test: skip _mountVirtualItem in
+        // scrollToAnchor.
+        final MarkdownDocument d = _doc(
+          'Lead\n\n${_listSource(100, body: (int k) => k == 77 ? 'Item 77\n\n  <details><summary>Sum</summary>\n\n  <a id="hid"></a>Hidden\n\n  </details>' : 'Item $k')}',
+          resolveHtml: true,
+        );
+        expect(
+          findAnchorBlockPath(MarkdownController(initialDocument: d), 'hid'),
+          isNotNull,
+        );
+        final List<List<bool>> results = <List<bool>>[];
+        for (final MarkdownRenderOptions options in <MarkdownRenderOptions>[
+          const MarkdownRenderOptions(),
+          _virtual,
+        ]) {
+          final MarkdownController controller = MarkdownController();
+          final ScrollController scroll = ScrollController();
+          addTearDown(controller.dispose);
+          addTearDown(scroll.dispose);
+          await tester.pumpWidget(
+            _app(d, options: options, controller: controller, scroll: scroll),
+          );
+          await tester.pumpAndSettle();
+          final Future<bool> closed = controller.scrollToAnchor(
+            'hid',
+            duration: Duration.zero,
+          );
+          await tester.pumpAndSettle();
+          final bool closedResult = await closed;
+          final Future<bool> opened = controller.scrollToAnchor(
+            'hid',
+            duration: Duration.zero,
+            revealCollapsed: true,
+          );
+          await tester.pumpAndSettle();
+          results.add(<bool>[closedResult, await opened]);
+          await tester.pumpWidget(const SizedBox.shrink());
+        }
+        expect(results.first, everyElement(isTrue));
+        expect(results.last, results.first);
+      },
+    );
+
+    testWidgets('the semantics tree lists the same items in order', (
+      WidgetTester tester,
+    ) async {
+      // Mutation that fails this test: wrap each item row in
+      // ExcludeSemantics.
+      final SemanticsHandle handle = tester.ensureSemantics();
+      final MarkdownDocument d = _doc(_listSource(60));
+      List<String> labels() {
+        final List<String> out = <String>[];
+        void walk(SemanticsNode node) {
+          if (node.label.startsWith('Item ')) {
+            out.add(node.label);
+          }
+          node.visitChildren((SemanticsNode c) {
+            walk(c);
+            return true;
+          });
+        }
+
+        walk(tester.getSemantics(find.byType(MarkdownView)));
+        return out;
+      }
+
+      await tester.pumpWidget(_app(d));
+      await tester.pump();
+      final List<String> whole = labels();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(_app(d, options: _virtual));
+      await tester.pump();
+      final List<String> rows = labels();
+      expect(rows, isNotEmpty);
+      // The whole list is one merged node; rows are one node per item. The
+      // text, in order, is the same.
+      expect(whole.join('\n'), startsWith(rows.take(8).join('\n')));
+      handle.dispose();
     });
   });
 }
