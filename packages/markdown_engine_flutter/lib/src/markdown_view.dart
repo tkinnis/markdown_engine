@@ -12,6 +12,7 @@ import 'package:markdown_engine/markdown_engine.dart';
 
 import 'block_renderer.dart';
 import 'block_scope.dart';
+import 'block_selection.dart';
 import 'controller.dart';
 import 'delegates.dart';
 import 'fast_text.dart';
@@ -2350,6 +2351,7 @@ final class _NonScrollingPayloadHostState
       <String, CachedBlockEntry>{};
   Map<String, RootBlockSpanHandle>? _spanHandles;
   RetiredSpanHandleTracker? _retiredSpanHandles;
+  MarkdownBlockSelectionBook? _selectionBook;
 
   @override
   bool get usesOwnBlockKey => false;
@@ -2437,6 +2439,8 @@ final class _NonScrollingPayloadHostState
     }
     _retiredSpanHandles?.dispose();
     _retiredSpanHandles = null;
+    _selectionBook?.dispose();
+    _selectionBook = null;
     _lastVisibleBlocks = null;
     super.dispose();
   }
@@ -2474,9 +2478,12 @@ final class _NonScrollingPayloadHostState
           _spanHandles != null && _spanHandles!.isNotEmpty;
       final bool hasRetiredHandles =
           _retiredSpanHandles != null && _retiredSpanHandles!.isNotEmpty;
+      final bool hasSelectionState =
+          _selectionBook != null && !_selectionBook!.isEmpty;
       if (_cachedBlockNodes.isNotEmpty ||
           hasActiveHandles ||
-          hasRetiredHandles) {
+          hasRetiredHandles ||
+          hasSelectionState) {
         final RetiredSpanHandleTracker? tracker = hasActiveHandles
             ? (_retiredSpanHandles ??= RetiredSpanHandleTracker())
             : _retiredSpanHandles;
@@ -2486,6 +2493,7 @@ final class _NonScrollingPayloadHostState
           cachedBlockNodes: _cachedBlockNodes,
           spanHandles: _spanHandles,
           retiredSpanHandles: tracker,
+          selectionBook: _selectionBook,
         );
       }
     }
@@ -2515,6 +2523,13 @@ final class _NonScrollingPayloadHostState
       _clearPerBlockCache();
       _blockCacheContext = renderContext;
     }
+    final bool hasSelectionEnv = env.selectionRegistrar != null;
+    if (!hasSelectionEnv) {
+      _selectionBook?.clear();
+    }
+    final MarkdownBlockSelectionBook? selectionBook = hasSelectionEnv
+        ? (_selectionBook ??= MarkdownBlockSelectionBook())
+        : null;
 
     final double blockSpacing = resolvedTheme.blockSpacing;
     final bool latePositions = p.delegates.buildersReadPositionsLate;
@@ -2548,18 +2563,37 @@ final class _NonScrollingPayloadHostState
         }
       }
       final CachedBlockEntry? entry = _cachedBlockNodes[blockId];
-      final bool canReuseCached =
+      final int selectionEpoch = selectionBook?.epochFor(blockId, index) ?? 0;
+      final bool sameContent =
           entry != null &&
           entry.inner != null &&
+          identical(entry.node.contentIdentity, block.contentIdentity);
+      final bool needsSelectionContainer =
+          selectionBook != null &&
+          (sameContent
+              ? entry.hasSelectionContainer
+              : blockNeedsOwnSelectionContainer(
+                  block,
+                  p.delegates,
+                  showFrontmatter: p.showFrontmatter,
+                ));
+      final MarkdownBlockSelectionContainerDelegate? selectionDelegate =
+          selectionBook?.delegateFor(
+            blockId,
+            needsContainer: needsSelectionContainer,
+          );
+      final bool canReuseCached =
+          sameContent &&
           entry.hasBlockScope == (spanHandle != null) &&
-          identical(entry.node.contentIdentity, block.contentIdentity) &&
           (latePositions ||
               identical(entry.node, block) ||
               !entry.usesConsumerNodeBuilder);
       if (canReuseCached) {
         entry.node = block;
         entry.blockIndex = index;
-        if (entry.top != null && entry.hasBottomSpacing == hasBottomSpacing) {
+        if (entry.top != null &&
+            entry.hasBottomSpacing == hasBottomSpacing &&
+            entry.builtSelectionEpoch == selectionEpoch) {
           return entry.top!;
         }
         final MarkdownBlockRenderContext blockRenderContext = spanHandle != null
@@ -2570,17 +2604,26 @@ final class _NonScrollingPayloadHostState
           node: block,
           renderContext: blockRenderContext,
           bottomSpacing: hasBottomSpacing ? blockSpacing : 0.0,
-          prebuiltInner: entry.inner!,
+          prebuiltInner: wrapBlockForSelection(
+            entry.inner!,
+            selectionDelegate,
+            selectionEpoch,
+          ),
           spanHandle: spanHandle,
         );
         entry.top = rebuiltTop;
         entry.hasBottomSpacing = hasBottomSpacing;
+        entry.builtSelectionEpoch = selectionEpoch;
         return rebuiltTop;
       }
 
-      final MarkdownBlockRenderContext blockRenderContext = spanHandle != null
-          ? renderContext.withSpanRoot(spanHandle)
+      final MarkdownBlockRenderContext selectionContext =
+          selectionDelegate != null
+          ? selectionDelegate.deriveRenderContext(renderContext)
           : renderContext;
+      final MarkdownBlockRenderContext blockRenderContext = spanHandle != null
+          ? selectionContext.withSpanRoot(spanHandle)
+          : selectionContext;
       final Widget inner = buildMarkdownBlockWidget(
         context,
         block,
@@ -2592,7 +2635,11 @@ final class _NonScrollingPayloadHostState
         node: block,
         renderContext: blockRenderContext,
         bottomSpacing: hasBottomSpacing ? blockSpacing : 0.0,
-        prebuiltInner: inner,
+        prebuiltInner: wrapBlockForSelection(
+          inner,
+          selectionDelegate,
+          selectionEpoch,
+        ),
         spanHandle: spanHandle,
       );
       final bool usesConsumerNodeBuilder =
@@ -2606,6 +2653,8 @@ final class _NonScrollingPayloadHostState
         hasBottomSpacing: hasBottomSpacing,
         usesConsumerNodeBuilder: usesConsumerNodeBuilder,
         hasBlockScope: spanHandle != null,
+        hasSelectionContainer: needsSelectionContainer,
+        builtSelectionEpoch: selectionEpoch,
       );
       return top;
     }, growable: false);

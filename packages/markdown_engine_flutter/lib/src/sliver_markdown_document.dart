@@ -9,6 +9,7 @@ import 'package:markdown_engine/markdown_engine.dart';
 
 import 'block_renderer.dart';
 import 'block_scope.dart';
+import 'block_selection.dart';
 import 'controller.dart';
 import 'delegates.dart';
 import 'fast_text.dart';
@@ -268,6 +269,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       <String, CachedBlockEntry>{};
   Map<String, RootBlockSpanHandle>? _spanHandles;
   RetiredSpanHandleTracker? _retiredSpanHandles;
+  MarkdownBlockSelectionBook? _selectionBook;
   ValueNotifier<bool>? _widgetStreamActiveNotifier;
   final _MarkdownSliverExtentCache _extentCache = _MarkdownSliverExtentCache();
   MarkdownStreamEndFollower? _standaloneStreamEndFollower;
@@ -497,9 +499,12 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             _spanHandles != null && _spanHandles!.isNotEmpty;
         final bool hasRetiredHandles =
             _retiredSpanHandles != null && _retiredSpanHandles!.isNotEmpty;
+        final bool hasSelectionState =
+            _selectionBook != null && !_selectionBook!.isEmpty;
         if (_cachedBlockNodes.isNotEmpty ||
             hasActiveHandles ||
-            hasRetiredHandles) {
+            hasRetiredHandles ||
+            hasSelectionState) {
           final RetiredSpanHandleTracker? tracker = hasActiveHandles
               ? (_retiredSpanHandles ??= RetiredSpanHandleTracker())
               : _retiredSpanHandles;
@@ -509,6 +514,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             cachedBlockNodes: _cachedBlockNodes,
             spanHandles: _spanHandles,
             retiredSpanHandles: tracker,
+            selectionBook: _selectionBook,
           );
         }
         if (_visibleBlocks.isEmpty) {
@@ -566,6 +572,8 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     }
     _retiredSpanHandles?.dispose();
     _retiredSpanHandles = null;
+    _selectionBook?.dispose();
+    _selectionBook = null;
     _widgetStreamActiveNotifier?.dispose();
     _widgetStreamActiveNotifier = null;
     _extentCache.release();
@@ -679,6 +687,14 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       return cached;
     }
 
+    final bool hasSelectionEnv = env.selectionRegistrar != null;
+    if (!hasSelectionEnv) {
+      _selectionBook?.clear();
+    }
+    final MarkdownBlockSelectionBook? selectionBook = hasSelectionEnv
+        ? (_selectionBook ??= MarkdownBlockSelectionBook())
+        : null;
+
     final bool trailingSpacing = widget.trailingBlockSpacing;
     if (_blockCacheContext != renderContext) {
       _clearPerBlockCache();
@@ -725,6 +741,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             }
           }
           final CachedBlockEntry? entry = _cachedBlockNodes[blockId];
+          final int selectionEpoch = selectionBook?.epochFor(blockId, index) ?? 0;
 
           if (slotListenableFor != null) {
             ValueListenable<MarkdownBlockNode>? resolvedListenable;
@@ -734,7 +751,8 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
                 : null;
             if (existingSlot != null &&
                 entry!.hasBottomSpacing == hasBottomSpacing &&
-                entry.hasBlockScope == (spanHandle != null)) {
+                entry.hasBlockScope == (spanHandle != null) &&
+                existingSlot.selectionEpoch == selectionEpoch) {
               if (identical(entry.node, block)) {
                 entry.blockIndex = index;
                 return existingSlot;
@@ -756,6 +774,8 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
               renderContext: blockRenderContext,
               bottomSpacing: hasBottomSpacing ? blockSpacing : 0.0,
               spanHandle: spanHandle,
+              showFrontmatter: widget.showFrontmatter,
+              selectionEpoch: selectionEpoch,
             );
             _cachedBlockNodes[blockId] = CachedBlockEntry(
               node: block,
@@ -768,11 +788,28 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             return slotWidget;
           }
 
-          final bool canReuseCached =
+          final bool sameContent =
               entry != null &&
               entry.inner != null &&
+              identical(entry.node.contentIdentity, block.contentIdentity);
+          final bool needsSelectionContainer =
+              selectionBook != null &&
+              (sameContent
+                  ? entry.hasSelectionContainer
+                  : blockNeedsOwnSelectionContainer(
+                      block,
+                      widget.delegates,
+                      showFrontmatter: widget.showFrontmatter,
+                    ));
+          final MarkdownBlockSelectionContainerDelegate? selectionDelegate =
+              selectionBook?.delegateFor(
+                blockId,
+                needsContainer: needsSelectionContainer,
+              );
+
+          final bool canReuseCached =
+              sameContent &&
               entry.hasBlockScope == (spanHandle != null) &&
-              identical(entry.node.contentIdentity, block.contentIdentity) &&
               (latePositions ||
                   identical(entry.node, block) ||
                   !entry.usesConsumerNodeBuilder);
@@ -781,7 +818,8 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             entry.node = block;
             entry.blockIndex = index;
             if (entry.top != null &&
-                entry.hasBottomSpacing == hasBottomSpacing) {
+                entry.hasBottomSpacing == hasBottomSpacing &&
+                entry.builtSelectionEpoch == selectionEpoch) {
               return entry.top!;
             }
             final MarkdownBlockRenderContext blockRenderContext =
@@ -793,18 +831,27 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
               node: block,
               renderContext: blockRenderContext,
               bottomSpacing: hasBottomSpacing ? blockSpacing : 0.0,
-              prebuiltInner: entry.inner!,
+              prebuiltInner: wrapBlockForSelection(
+                entry.inner!,
+                selectionDelegate,
+                selectionEpoch,
+              ),
               spanHandle: spanHandle,
             );
             entry.top = rebuiltTop;
             entry.hasBottomSpacing = hasBottomSpacing;
+            entry.builtSelectionEpoch = selectionEpoch;
             return rebuiltTop;
           }
 
+          final MarkdownBlockRenderContext selectionContext =
+              selectionDelegate != null
+              ? selectionDelegate.deriveRenderContext(renderContext)
+              : renderContext;
           final MarkdownBlockRenderContext blockRenderContext =
               spanHandle != null
-              ? renderContext.withSpanRoot(spanHandle)
-              : renderContext;
+              ? selectionContext.withSpanRoot(spanHandle)
+              : selectionContext;
           final Widget inner = buildMarkdownBlockWidget(
             itemContext,
             block,
@@ -816,7 +863,11 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             node: block,
             renderContext: blockRenderContext,
             bottomSpacing: hasBottomSpacing ? blockSpacing : 0.0,
-            prebuiltInner: inner,
+            prebuiltInner: wrapBlockForSelection(
+              inner,
+              selectionDelegate,
+              selectionEpoch,
+            ),
             spanHandle: spanHandle,
           );
           final bool usesConsumerNodeBuilder =
@@ -830,6 +881,8 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             hasBottomSpacing: hasBottomSpacing,
             usesConsumerNodeBuilder: usesConsumerNodeBuilder,
             hasBlockScope: spanHandle != null,
+            hasSelectionContainer: needsSelectionContainer,
+            builtSelectionEpoch: selectionEpoch,
           );
           return top;
         },
@@ -870,12 +923,16 @@ final class _StreamingBlockSlot extends StatefulWidget {
     required this.renderContext,
     required this.bottomSpacing,
     this.spanHandle,
+    this.showFrontmatter = true,
+    this.selectionEpoch = 0,
   });
 
   final ValueListenable<MarkdownBlockNode> blockListenable;
   final MarkdownBlockRenderContext renderContext;
   final double bottomSpacing;
   final RootBlockSpanHandle? spanHandle;
+  final bool showFrontmatter;
+  final int selectionEpoch;
 
   @override
   State<_StreamingBlockSlot> createState() => _StreamingBlockSlotState();
@@ -887,6 +944,9 @@ final class _StreamingBlockSlotState extends State<_StreamingBlockSlot>
   MarkdownBlockRenderContext? _cachedRenderContext;
   Widget? _cachedInner;
   bool _cachedUsesConsumerNodeBuilder = false;
+  bool _cachedNeedsSelectionContainer = false;
+  bool? _cachedShowFrontmatter;
+  MarkdownBlockSelectionContainerDelegate? _selectionDelegate;
   RootBlockSpanHandle? _resolvedFallbackSpanHandle;
 
   @override
@@ -940,6 +1000,12 @@ final class _StreamingBlockSlotState extends State<_StreamingBlockSlot>
   void dispose() {
     widget.blockListenable.removeListener(_onBlockChanged);
     _resolvedFallbackSpanHandle = null;
+    final MarkdownBlockSelectionContainerDelegate? delegate =
+        _selectionDelegate;
+    if (delegate != null) {
+      _selectionDelegate = null;
+      retireSingleSelectionDelegate(delegate);
+    }
     super.dispose();
   }
 
@@ -955,16 +1021,43 @@ final class _StreamingBlockSlotState extends State<_StreamingBlockSlot>
   Widget build(BuildContext context) {
     final MarkdownBlockNode node = widget.blockListenable.value;
     final MarkdownBuilderDelegates delegates = widget.renderContext.delegates;
-    final bool canReuseInner =
+    final bool hasSelectionEnv =
+        widget.renderContext.environment?.selectionRegistrar != null;
+    final bool sameConfig =
         _cachedInner != null &&
         _cachedNode != null &&
         _cachedRenderContext == widget.renderContext &&
+        _cachedShowFrontmatter == widget.showFrontmatter;
+    final bool needsSelectionContainer =
+        hasSelectionEnv &&
+        (sameConfig && identical(_cachedNode!.contentIdentity, node.contentIdentity)
+            ? _cachedNeedsSelectionContainer
+            : blockNeedsOwnSelectionContainer(
+                node,
+                delegates,
+                showFrontmatter: widget.showFrontmatter,
+              ));
+    MarkdownBlockSelectionContainerDelegate? selectionDelegate;
+    if (needsSelectionContainer) {
+      selectionDelegate = _selectionDelegate ??=
+          MarkdownBlockSelectionContainerDelegate();
+    } else if (_selectionDelegate != null) {
+      retireSingleSelectionDelegate(_selectionDelegate!);
+      _selectionDelegate = null;
+    }
+    final bool canReuseInner =
+        sameConfig &&
+        _cachedNeedsSelectionContainer == needsSelectionContainer &&
         identical(_cachedNode!.contentIdentity, node.contentIdentity) &&
         (delegates.buildersReadPositionsLate ||
             identical(_cachedNode, node) ||
             !_cachedUsesConsumerNodeBuilder);
 
     final Widget inner;
+    final MarkdownBlockRenderContext effectiveContext =
+        selectionDelegate != null
+        ? selectionDelegate.deriveRenderContext(widget.renderContext)
+        : widget.renderContext;
     if (canReuseInner) {
       inner = _cachedInner!;
       _cachedNode = node;
@@ -972,11 +1065,13 @@ final class _StreamingBlockSlotState extends State<_StreamingBlockSlot>
       inner = buildMarkdownBlockWidget(
         context,
         node,
-        widget.renderContext,
+        effectiveContext,
         isTopLevel: true,
       );
       _cachedNode = node;
       _cachedRenderContext = widget.renderContext;
+      _cachedShowFrontmatter = widget.showFrontmatter;
+      _cachedNeedsSelectionContainer = needsSelectionContainer;
       _cachedInner = inner;
       _cachedUsesConsumerNodeBuilder =
           hasConsumerNodeBuilders(delegates) &&
@@ -985,9 +1080,13 @@ final class _StreamingBlockSlotState extends State<_StreamingBlockSlot>
 
     return buildTopLevelMarkdownBlockWidget(
       node: node,
-      renderContext: widget.renderContext,
+      renderContext: effectiveContext,
       bottomSpacing: widget.bottomSpacing,
-      prebuiltInner: inner,
+      prebuiltInner: wrapBlockForSelection(
+        inner,
+        selectionDelegate,
+        widget.selectionEpoch,
+      ),
       spanHandle: widget.spanHandle,
     );
   }
@@ -1246,6 +1345,25 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
     if (currentExtent > previousExtent + precisionErrorTolerance) {
       callback();
     }
+  }
+
+  /// Gives a child parked in the keep-alive bucket the transform from its last
+  /// laid-out offset, so selection geometry queried while the child is off
+  /// screen stays finite and invertible.
+  @override
+  void applyPaintTransform(RenderBox child, Matrix4 transform) {
+    if (!paintsChild(child)) {
+      final SliverMultiBoxAdaptorParentData? data =
+          child.parentData as SliverMultiBoxAdaptorParentData?;
+      if (data?.index != null &&
+          data!.layoutOffset != null &&
+          child.hasSize &&
+          geometry != null) {
+        applyPaintTransformForBoxChild(child, transform);
+        return;
+      }
+    }
+    super.applyPaintTransform(child, transform);
   }
 
   @override

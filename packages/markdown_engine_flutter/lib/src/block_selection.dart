@@ -1,0 +1,925 @@
+import 'dart:async';
+
+import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:flutter/widgets.dart';
+import 'package:markdown_engine/markdown_engine.dart';
+// ignore: implementation_imports
+import 'package:markdown_engine/src/ast.dart' show resolveHtmlBlockFragment;
+// ignore: implementation_imports
+import 'package:markdown_engine/src/html_block_parser.dart'
+    show HtmlBlockEntry, ResolvedHtmlFragment;
+
+import 'block_renderer.dart';
+import 'delegates.dart';
+import 'fast_text.dart';
+
+/// Returns whether [block] can register two or more [Selectable]s, or invokes
+/// a consumer widget builder whose subtree is unknown, and so mounts under its
+/// own [SelectionContainer].
+///
+/// A block that answers `false` registers at most one [Selectable] with the
+/// enclosing registrar, so it needs no container of its own.
+bool blockNeedsOwnSelectionContainer(
+  MarkdownBlockNode block,
+  MarkdownBuilderDelegates delegates, {
+  required bool showFrontmatter,
+}) {
+  return switch (block) {
+    FrontmatterNode() => showFrontmatter,
+    ThematicBreakNode() => false,
+    HeadingNode() => false,
+    ParagraphNode() =>
+      delegates.imageBuilder != null && _isStandaloneMediaParagraph(block),
+    CodeBlockNode() =>
+      delegates.diagramBuilder != null || delegates.codeBlockBuilder != null,
+    MathBlockNode() => delegates.mathBlockBuilder != null,
+    BlockQuoteNode() => _blockListNeedsContainer(
+      block.children,
+      delegates,
+      showFrontmatter,
+    ),
+    AlertNode() => _blockListNeedsContainer(
+      block.children,
+      delegates,
+      showFrontmatter,
+    ),
+    ListNode() =>
+      block.items.length > 1 ||
+          (block.items.length == 1 &&
+              blockNeedsOwnSelectionContainer(
+                block.items.first,
+                delegates,
+                showFrontmatter: showFrontmatter,
+              )),
+    ListItemNode() => _blockListNeedsContainer(
+      block.children,
+      delegates,
+      showFrontmatter,
+    ),
+    TableNode() =>
+      block.headers.length + block.rows.fold<int>(0, _addRowCells) >= 2,
+    DetailsBlockNode() => block.children.isNotEmpty,
+    AlignedBlockNode() => _blockListNeedsContainer(
+      block.children,
+      delegates,
+      showFrontmatter,
+    ),
+    FigureBlockNode() => _figureNeedsContainer(
+      block,
+      delegates,
+      showFrontmatter,
+    ),
+    DefinitionListNode() => block.groups.isNotEmpty,
+    FootnoteSectionNode() => block.definitions.isNotEmpty,
+    FootnoteDefinitionNode() => true,
+    HtmlBlockNode() => _htmlNeedsContainer(block, delegates, showFrontmatter),
+  };
+}
+
+int _addRowCells(int sum, List<TableCellNode> row) => sum + row.length;
+
+bool _isStandaloneMediaParagraph(ParagraphNode block) =>
+    block.children.length == 1 &&
+    (block.children.first is ImageNode ||
+        block.children.first is PictureInlineNode);
+
+/// Whether [block] registers no [Selectable] at all.
+bool _blockRegistersNothing(
+  MarkdownBlockNode block,
+  MarkdownBuilderDelegates delegates,
+  bool showFrontmatter,
+) {
+  return switch (block) {
+    ThematicBreakNode() => true,
+    FrontmatterNode() => !showFrontmatter,
+    ParagraphNode() =>
+      delegates.imageBuilder == null && _isStandaloneMediaParagraph(block),
+    _ => false,
+  };
+}
+
+bool _blockListNeedsContainer(
+  List<MarkdownBlockNode> children,
+  MarkdownBuilderDelegates delegates,
+  bool showFrontmatter,
+) {
+  MarkdownBlockNode? only;
+  for (final MarkdownBlockNode child in children) {
+    if (_blockRegistersNothing(child, delegates, showFrontmatter)) {
+      continue;
+    }
+    if (only != null) {
+      return true;
+    }
+    only = child;
+  }
+  return only != null &&
+      blockNeedsOwnSelectionContainer(
+        only,
+        delegates,
+        showFrontmatter: showFrontmatter,
+      );
+}
+
+bool _figureNeedsContainer(
+  FigureBlockNode block,
+  MarkdownBuilderDelegates delegates,
+  bool showFrontmatter,
+) {
+  int selectables = block.captionInlines.isNotEmpty ||
+          (block.caption?.isNotEmpty ?? false)
+      ? 1
+      : 0;
+  for (final MarkdownBlockNode child in block.children) {
+    if (_blockRegistersNothing(child, delegates, showFrontmatter)) {
+      continue;
+    }
+    if (blockNeedsOwnSelectionContainer(
+          child,
+          delegates,
+          showFrontmatter: showFrontmatter,
+        ) ||
+        ++selectables > 1) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool _htmlNeedsContainer(
+  HtmlBlockNode block,
+  MarkdownBuilderDelegates delegates,
+  bool showFrontmatter,
+) {
+  final ResolvedHtmlFragment fragment = resolveHtmlBlockFragment(block);
+  final List<HtmlBlockEntry>? entries = fragment.entries;
+  if (entries != null) {
+    if (entries.length != 1) {
+      return entries.length > 1;
+    }
+    final HtmlBlockEntry only = entries.first;
+    return ((only.tableCaption?.isNotEmpty ?? false) &&
+            !_blockRegistersNothing(only.block, delegates, showFrontmatter)) ||
+        blockNeedsOwnSelectionContainer(
+          only.block,
+          delegates,
+          showFrontmatter: showFrontmatter,
+        );
+  }
+  return _blockListNeedsContainer(fragment.blocks, delegates, showFrontmatter);
+}
+
+/// [StaticSelectionContainerDelegate] grouping every [Selectable] of one
+/// top-level block behind a single registration in the enclosing registrar.
+///
+/// Adding or editing a leaf inside the block re-sorts only this block's
+/// selectables; the enclosing registrar sees one [Selectable] per block no
+/// matter how many leaves the block holds.
+final class MarkdownBlockSelectionContainerDelegate
+    extends StaticSelectionContainerDelegate {
+  _RenderBlockSelectionBox? _box;
+  bool _disposed = false;
+  bool _reannouncing = false;
+  bool _needsReorderAfterLayout = false;
+  bool _pendingSelectAll = false;
+  bool _needsSyncAfterLayout = false;
+  bool _postFrameFlushScheduled = false;
+  int _registeredCount = 0;
+  int _nextRegistrationOrder = 0;
+  Map<Selectable, int>? _registrationOrder;
+  Map<Selectable, Rect>? _cachedOrderRects;
+  MarkdownBlockRenderContext? _cachedBaseContext;
+  MarkdownBlockRenderContext? _cachedDerivedContext;
+
+  /// Whether [dispose] has run.
+  bool get isDisposed => _disposed;
+
+  /// Returns [base] with its selection registrar replaced by this delegate, so
+  /// leaves built outside this block's [SelectionContainer] register here.
+  ///
+  /// The derived context is cached while [base] stays equal.
+  MarkdownBlockRenderContext deriveRenderContext(
+    MarkdownBlockRenderContext base,
+  ) {
+    final MarkdownBlockRenderContext? cachedBase = _cachedBaseContext;
+    if (cachedBase != null && (identical(cachedBase, base) || cachedBase == base)) {
+      return _cachedDerivedContext!;
+    }
+    _cachedBaseContext = base;
+    return _cachedDerivedContext = base.withSelectionRegistrar(this);
+  }
+
+  @override
+  bool get hasSize {
+    final _RenderBlockSelectionBox? box = _box;
+    return !_disposed && box != null && box.attached && box.hasSize;
+  }
+
+  @override
+  Size get containerSize => hasSize ? _box!.size : Size.zero;
+
+  @override
+  Matrix4 getTransformTo(RenderObject? ancestor) =>
+      hasSize ? _box!.getTransformTo(ancestor) : Matrix4.identity();
+
+  @override
+  Matrix4 getTransformFrom(Selectable child) =>
+      hasSize ? child.getTransformTo(_box) : Matrix4.identity();
+
+  void _resetDetachedSelectionState() {
+    clearInternalSelectionState();
+    currentSelectionStartIndex = -1;
+    currentSelectionEndIndex = -1;
+    _pendingSelectAll = false;
+    _needsSyncAfterLayout = false;
+    _needsReorderAfterLayout = false;
+    _cachedOrderRects?.clear();
+  }
+
+  @override
+  void add(Selectable selectable) {
+    if (_disposed) {
+      return;
+    }
+    (_registrationOrder ??= Map<Selectable, int>.identity())[selectable] =
+        _nextRegistrationOrder++;
+    _registeredCount += 1;
+    super.add(selectable);
+    if (!_reannouncing && !value.hasContent && hasSize) {
+      layoutDidChange();
+    }
+  }
+
+  @override
+  void remove(Selectable selectable) {
+    if (_disposed) {
+      return;
+    }
+    if (_registeredCount > 0) {
+      _registeredCount -= 1;
+    }
+    _registrationOrder?.remove(selectable);
+    _cachedOrderRects?.remove(selectable);
+    super.remove(selectable);
+    if (_registeredCount == 0) {
+      _resetDetachedSelectionState();
+      if (value.hasContent) {
+        layoutDidChange();
+      }
+    }
+  }
+
+  /// Leaves and rejoins the enclosing registrar without unmounting the block,
+  /// so the enclosing registrar re-sorts this block at its current position.
+  void reannounceToParent() {
+    if (_disposed || !hasSize || _registeredCount == 0) {
+      return;
+    }
+    _reannouncing = true;
+    layoutDidChange();
+    _reannouncing = false;
+    layoutDidChange();
+  }
+
+  @override
+  SelectionGeometry getSelectionGeometry() {
+    if (_disposed || _reannouncing || !hasSize) {
+      return const SelectionGeometry(
+        status: SelectionStatus.none,
+        hasContent: false,
+      );
+    }
+    if (_pendingSelectAll && _registeredCount > 0) {
+      return SelectionGeometry(
+        status: SelectionStatus.uncollapsed,
+        hasContent: true,
+        startSelectionPoint: const SelectionPoint(
+          localPosition: Offset.zero,
+          lineHeight: 0.0,
+          handleType: TextSelectionHandleType.left,
+        ),
+        endSelectionPoint: SelectionPoint(
+          localPosition: Offset(containerSize.width, containerSize.height),
+          lineHeight: 0.0,
+          handleType: TextSelectionHandleType.right,
+        ),
+      );
+    }
+    final SelectionGeometry computed = super.getSelectionGeometry();
+    if (!computed.hasContent && _registeredCount > 0) {
+      return const SelectionGeometry(
+        status: SelectionStatus.none,
+        hasContent: true,
+      );
+    }
+    return computed;
+  }
+
+  int _compareByRegistrationOrder(Selectable a, Selectable b) {
+    if (identical(a, b)) {
+      return 0;
+    }
+    final Map<Selectable, int>? order = _registrationOrder;
+    return (order?[a] ?? 0).compareTo(order?[b] ?? 0);
+  }
+
+  Rect? _screenRectFor(Selectable s) {
+    final Rect? cached = _cachedOrderRects?[s];
+    if (cached != null) {
+      return cached;
+    }
+    if (!isSelectableLayoutReady(s)) {
+      return null;
+    }
+    final List<Rect> boxes = s.boundingBoxes;
+    final Rect local;
+    if (boxes.isEmpty) {
+      local = Offset.zero & s.size;
+    } else {
+      Rect union = boxes.first;
+      for (int i = 1; i < boxes.length; i++) {
+        union = union.expandToInclude(boxes[i]);
+      }
+      local = union;
+    }
+    final Rect transformed = MatrixUtils.transformRect(
+      s.getTransformTo(null),
+      local,
+    );
+    if (!transformed.isFinite) {
+      return null;
+    }
+    return (_cachedOrderRects ??= Map<Selectable, Rect>.identity())[s] =
+        transformed;
+  }
+
+  @override
+  Comparator<Selectable> get compareOrder => _compareCachedOrder;
+
+  /// Orders every selectable whose layout is not ready before every ready one
+  /// (by registration order among themselves), so the comparison stays a
+  /// strict weak ordering while some leaves are still dirty.
+  int _compareCachedOrder(Selectable a, Selectable b) {
+    if (identical(a, b)) {
+      return 0;
+    }
+    final Rect? rectA = _screenRectFor(a);
+    final Rect? rectB = _screenRectFor(b);
+    if (rectA == null || rectB == null) {
+      _needsReorderAfterLayout = true;
+      if (hasSize) {
+        _schedulePostFrameFlush();
+      }
+      if (rectA == null && rectB == null) {
+        return _compareByRegistrationOrder(a, b);
+      }
+      return rectA == null ? -1 : 1;
+    }
+    final int order = compareScreenOrderRects(rectA, rectB);
+    return order != 0 ? order : _compareByRegistrationOrder(a, b);
+  }
+
+  @override
+  SelectionResult handleSelectAll(SelectAllSelectionEvent event) {
+    final bool hasUnready =
+        _registeredCount > selectables.length ||
+        selectables.any((Selectable s) => !isSelectableLayoutReady(s));
+    if (!hasUnready) {
+      _pendingSelectAll = false;
+      return super.handleSelectAll(event);
+    }
+    _pendingSelectAll = true;
+    for (final Selectable s in selectables) {
+      if (isSelectableLayoutReady(s)) {
+        dispatchSelectionEventToChild(s, event);
+      }
+    }
+    currentSelectionStartIndex = selectables.isEmpty ? -1 : 0;
+    currentSelectionEndIndex = selectables.isEmpty ? -1 : selectables.length - 1;
+    didReceiveSelectionBoundaryEvents();
+    if (hasSize) {
+      _schedulePostFrameFlush();
+    }
+    layoutDidChange();
+    return SelectionResult.none;
+  }
+
+  @override
+  void didChangeSelectables() {
+    if (_disposed) {
+      return;
+    }
+    _cachedOrderRects?.clear();
+    if (_needsReorderAfterLayout) {
+      _resortIfNeeded();
+    }
+    if (_pendingSelectAll &&
+        selectables.isNotEmpty &&
+        _registeredCount == selectables.length &&
+        selectables.every(isSelectableLayoutReady)) {
+      _pendingSelectAll = false;
+      super.handleSelectAll(const SelectAllSelectionEvent());
+    }
+    super.didChangeSelectables();
+  }
+
+  @override
+  void ensureChildUpdated(Selectable selectable) {
+    if (!isSelectableLayoutReady(selectable)) {
+      _needsSyncAfterLayout = true;
+      if (hasSize) {
+        _schedulePostFrameFlush();
+      }
+      return;
+    }
+    super.ensureChildUpdated(selectable);
+  }
+
+  @override
+  SelectionResult dispatchSelectionEventToChild(
+    Selectable selectable,
+    SelectionEvent event,
+  ) {
+    if (event is! ClearSelectionEvent && !isSelectableLayoutReady(selectable)) {
+      _needsSyncAfterLayout = true;
+      if (hasSize) {
+        _schedulePostFrameFlush();
+      }
+      return event is DirectionallyExtendSelectionEvent ||
+              event is GranularlyExtendSelectionEvent
+          ? SelectionResult.end
+          : SelectionResult.none;
+    }
+    return super.dispatchSelectionEventToChild(selectable, event);
+  }
+
+  @override
+  SelectionResult dispatchSelectionEvent(SelectionEvent event) {
+    if (_disposed) {
+      return SelectionResult.none;
+    }
+    if (event is ClearSelectionEvent) {
+      _pendingSelectAll = false;
+      _needsSyncAfterLayout = false;
+    } else if (event is! SelectAllSelectionEvent) {
+      _pendingSelectAll = false;
+    }
+    _cachedOrderRects?.clear();
+    try {
+      return super.dispatchSelectionEvent(event);
+    } finally {
+      _cachedOrderRects?.clear();
+    }
+  }
+
+  void _handleBoxDidLayout() {
+    if (_disposed || _reannouncing) {
+      return;
+    }
+    if (_registeredCount > 0 && !value.hasContent && hasSize) {
+      layoutDidChange();
+    }
+    if (_needsReorderAfterLayout || _pendingSelectAll || _needsSyncAfterLayout) {
+      _schedulePostFrameFlush();
+    }
+  }
+
+  void _schedulePostFrameFlush() {
+    if (_postFrameFlushScheduled || _disposed) {
+      return;
+    }
+    _postFrameFlushScheduled = true;
+    SchedulerBinding.instance.addPostFrameCallback((Duration _) {
+      _postFrameFlushScheduled = false;
+      if (_disposed) {
+        return;
+      }
+      _flushDeferredUpdatesAfterLayout();
+    });
+  }
+
+  void _flushDeferredUpdatesAfterLayout() {
+    _cachedOrderRects?.clear();
+    if (_needsReorderAfterLayout) {
+      _resortIfNeeded();
+    }
+    if (!selectables.every(isSelectableLayoutReady)) {
+      if (hasSize) {
+        _schedulePostFrameFlush();
+      }
+      return;
+    }
+    final bool runSelectAll = _pendingSelectAll;
+    _pendingSelectAll = false;
+    final bool runSync = _needsSyncAfterLayout;
+    _needsSyncAfterLayout = false;
+    if (runSelectAll) {
+      if (selectables.isNotEmpty) {
+        super.handleSelectAll(const SelectAllSelectionEvent());
+      }
+    } else if (runSync) {
+      super.didChangeSelectables();
+    }
+    _cachedOrderRects?.clear();
+    layoutDidChange();
+  }
+
+  void _resortIfNeeded() {
+    if (!selectables.every(isSelectableLayoutReady)) {
+      return;
+    }
+    _needsReorderAfterLayout = false;
+    if (selectables.length < 2) {
+      return;
+    }
+    final Selectable? startSel =
+        currentSelectionStartIndex >= 0 &&
+            currentSelectionStartIndex < selectables.length
+        ? selectables[currentSelectionStartIndex]
+        : null;
+    final Selectable? endSel =
+        currentSelectionEndIndex >= 0 &&
+            currentSelectionEndIndex < selectables.length
+        ? selectables[currentSelectionEndIndex]
+        : null;
+    selectables.sort(compareOrder);
+    if (startSel != null) {
+      currentSelectionStartIndex = selectables.indexOf(startSel);
+    }
+    if (endSel != null) {
+      currentSelectionEndIndex = selectables.indexOf(endSel);
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _box = null;
+    _registeredCount = 0;
+    _registrationOrder?.clear();
+    _cachedOrderRects?.clear();
+    _cachedBaseContext = null;
+    _cachedDerivedContext = null;
+    super.dispose();
+  }
+}
+
+/// Mounts [child] under a [SelectionContainer] driven by [delegate] and tells
+/// the delegate when its box is laid out.
+///
+/// Changing [selectionEpoch] makes the block leave and rejoin its enclosing
+/// registrar without remounting [child], so the registrar re-sorts the block
+/// at its current screen position.
+final class MarkdownBlockSelectionHost extends SingleChildRenderObjectWidget {
+  /// Creates a [MarkdownBlockSelectionHost].
+  MarkdownBlockSelectionHost({
+    super.key,
+    required this.delegate,
+    this.selectionEpoch = 0,
+    required Widget child,
+  }) : super(child: SelectionContainer(delegate: delegate, child: child));
+
+  /// Delegate collecting the block's selectables.
+  final MarkdownBlockSelectionContainerDelegate delegate;
+
+  /// Reorder generation of the block among its mounted siblings.
+  final int selectionEpoch;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderBlockSelectionBox(delegate, selectionEpoch);
+
+  @override
+  void updateRenderObject(BuildContext context, RenderObject renderObject) {
+    (renderObject as _RenderBlockSelectionBox).updateBinding(
+      delegate,
+      selectionEpoch,
+    );
+  }
+}
+
+final class _RenderBlockSelectionBox extends RenderProxyBox {
+  _RenderBlockSelectionBox(this._delegate, this._selectionEpoch) {
+    _delegate._box = this;
+  }
+
+  MarkdownBlockSelectionContainerDelegate _delegate;
+  int _selectionEpoch;
+
+  void updateBinding(
+    MarkdownBlockSelectionContainerDelegate nextDelegate,
+    int nextEpoch,
+  ) {
+    if (!identical(_delegate, nextDelegate)) {
+      if (identical(_delegate._box, this)) {
+        _delegate._box = null;
+      }
+      _delegate = nextDelegate;
+      _delegate._box = this;
+      _selectionEpoch = nextEpoch;
+      return;
+    }
+    if (_selectionEpoch != nextEpoch) {
+      _selectionEpoch = nextEpoch;
+      _delegate.reannounceToParent();
+    }
+  }
+
+  @override
+  void detach() {
+    if (identical(_delegate._box, this)) {
+      _delegate._box = null;
+    }
+    super.detach();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _delegate._box = this;
+  }
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    _delegate._handleBoxDidLayout();
+  }
+}
+
+/// Retires [MarkdownBlockSelectionContainerDelegate]s whose block left the
+/// document, disposing them after the frame so the block's still-mounted
+/// [SelectionContainer] never reaches a disposed delegate.
+///
+/// A delegate whose `blockId` returns before the post-frame flush is revived
+/// with [take] instead of disposed.
+final class RetiredSelectionDelegateTracker {
+  final Map<String, MarkdownBlockSelectionContainerDelegate> _pending =
+      <String, MarkdownBlockSelectionContainerDelegate>{};
+  bool _flushScheduled = false;
+  bool _disposed = false;
+
+  /// Whether no delegate is pending disposal.
+  bool get isEmpty => _pending.isEmpty;
+
+  /// Revives and removes the pending delegate for [blockId], if any.
+  MarkdownBlockSelectionContainerDelegate? take(String blockId) {
+    final MarkdownBlockSelectionContainerDelegate? delegate = _pending.remove(
+      blockId,
+    );
+    return delegate != null && !delegate.isDisposed ? delegate : null;
+  }
+
+  /// Retires [delegate] for [blockId].
+  void retire(
+    String blockId,
+    MarkdownBlockSelectionContainerDelegate delegate,
+  ) {
+    if (_disposed) {
+      delegate.dispose();
+      return;
+    }
+    final MarkdownBlockSelectionContainerDelegate? previous =
+        _pending[blockId];
+    if (previous != null && !identical(previous, delegate)) {
+      previous.dispose();
+    }
+    _pending[blockId] = delegate;
+    _scheduleFlush();
+  }
+
+  void _scheduleFlush() {
+    if (_flushScheduled) {
+      return;
+    }
+    _flushScheduled = true;
+    SchedulerBinding.instance.addPostFrameCallback((Duration _) {
+      _flushScheduled = false;
+      if (_pending.isEmpty) {
+        return;
+      }
+      final List<MarkdownBlockSelectionContainerDelegate> batch =
+          _pending.values.toList(growable: false);
+      _pending.clear();
+      scheduleMicrotask(() {
+        for (final MarkdownBlockSelectionContainerDelegate delegate in batch) {
+          delegate.dispose();
+        }
+      });
+    });
+  }
+
+  /// Disposes every pending delegate immediately.
+  void dispose() {
+    if (_disposed) {
+      return;
+    }
+    _disposed = true;
+    for (final MarkdownBlockSelectionContainerDelegate delegate
+        in _pending.values) {
+      delegate.dispose();
+    }
+    _pending.clear();
+  }
+}
+
+/// Retires a single delegate owned by one widget state.
+void retireSingleSelectionDelegate(
+  MarkdownBlockSelectionContainerDelegate delegate,
+) {
+  SchedulerBinding.instance.addPostFrameCallback((Duration _) {
+    scheduleMicrotask(delegate.dispose);
+  });
+}
+
+/// Per-host owner of block selection state: one
+/// [MarkdownBlockSelectionContainerDelegate] per container block, the retired
+/// delegates awaiting disposal, and each mounted block's position and reorder
+/// epoch.
+///
+/// The state is allocated lazily, so a host whose selection is off, or whose
+/// blocks all register at most one selectable, holds nothing here.
+final class MarkdownBlockSelectionBook {
+  Map<String, MarkdownBlockSelectionContainerDelegate>? _delegates;
+  RetiredSelectionDelegateTracker? _retired;
+  Map<String, ({int blockIndex, int epoch})>? _order;
+
+  /// Whether the book holds no delegate, retired delegate or block position.
+  bool get isEmpty =>
+      (_delegates?.isEmpty ?? true) &&
+      (_retired?.isEmpty ?? true) &&
+      (_order?.isEmpty ?? true);
+
+  /// Returns the delegate of [blockId] when [needsContainer], creating or
+  /// reviving it, and retires any delegate the block no longer needs.
+  MarkdownBlockSelectionContainerDelegate? delegateFor(
+    String blockId, {
+    required bool needsContainer,
+  }) {
+    final Map<String, MarkdownBlockSelectionContainerDelegate>? delegates =
+        _delegates;
+    if (!needsContainer) {
+      final MarkdownBlockSelectionContainerDelegate? stale = delegates?.remove(
+        blockId,
+      );
+      if (stale != null) {
+        (_retired ??= RetiredSelectionDelegateTracker()).retire(blockId, stale);
+      }
+      return null;
+    }
+    final MarkdownBlockSelectionContainerDelegate? existing =
+        delegates?[blockId];
+    if (existing != null) {
+      return existing;
+    }
+    final MarkdownBlockSelectionContainerDelegate delegate =
+        _retired?.take(blockId) ?? MarkdownBlockSelectionContainerDelegate();
+    return (_delegates ??= <String, MarkdownBlockSelectionContainerDelegate>{})[blockId] =
+        delegate;
+  }
+
+  /// Records that [blockId] is mounted at [index] and returns its reorder
+  /// epoch.
+  int epochFor(String blockId, int index) {
+    final Map<String, ({int blockIndex, int epoch})> order = _order ??=
+        <String, ({int blockIndex, int epoch})>{};
+    final int epoch = order[blockId]?.epoch ?? 0;
+    order[blockId] = (blockIndex: index, epoch: epoch);
+    return epoch;
+  }
+
+  /// Follows blocks to their new indices after the visible block list changed.
+  ///
+  /// [resolveNewIndex] maps a block id and its old index to its new index, or
+  /// `null` once the block left the list. Blocks whose old and new indices both
+  /// lie inside the changed window `[prefix, prevDirtyEnd)` to
+  /// `[prefix, nextDirtyEnd)` and whose relative order inverted gain one epoch,
+  /// which [epochFor] then reports.
+  void reconcile({
+    required int? Function(String id, int oldIndex) resolveNewIndex,
+    required int prefix,
+    required int prevDirtyEnd,
+    required int nextDirtyEnd,
+  }) {
+    final Map<String, MarkdownBlockSelectionContainerDelegate>? delegates =
+        _delegates;
+    if (delegates != null && delegates.isNotEmpty) {
+      List<String>? removed;
+      for (final String id in delegates.keys) {
+        final ({int blockIndex, int epoch})? known = _order?[id];
+        if (known != null && resolveNewIndex(id, known.blockIndex) == null) {
+          (removed ??= <String>[]).add(id);
+        }
+      }
+      if (removed != null) {
+        for (final String id in removed) {
+          final MarkdownBlockSelectionContainerDelegate delegate = delegates
+              .remove(id)!;
+          (_retired ??= RetiredSelectionDelegateTracker()).retire(id, delegate);
+        }
+      }
+    }
+    final Map<String, ({int blockIndex, int epoch})>? order = _order;
+    if (order == null || order.isEmpty) {
+      return;
+    }
+    final bool windowCanReorder =
+        prevDirtyEnd - prefix > 1 && nextDirtyEnd - prefix > 1;
+    List<(String, int, int)>? survivors;
+    List<String>? gone;
+    for (final MapEntry<String, ({int blockIndex, int epoch})> entry
+        in order.entries) {
+      final int oldIndex = entry.value.blockIndex;
+      final int? newIndex = resolveNewIndex(entry.key, oldIndex);
+      if (newIndex == null) {
+        (gone ??= <String>[]).add(entry.key);
+        continue;
+      }
+      if (windowCanReorder &&
+          oldIndex >= prefix &&
+          oldIndex < prevDirtyEnd &&
+          newIndex >= prefix &&
+          newIndex < nextDirtyEnd) {
+        (survivors ??= <(String, int, int)>[]).add((
+          entry.key,
+          oldIndex,
+          newIndex,
+        ));
+      }
+      order[entry.key] = (blockIndex: newIndex, epoch: entry.value.epoch);
+    }
+    if (gone != null) {
+      for (final String id in gone) {
+        order.remove(id);
+      }
+    }
+    if (survivors == null || survivors.length < 2) {
+      return;
+    }
+    survivors.sort(((String, int, int) a, (String, int, int) b) => a.$3.compareTo(b.$3));
+    int maxOldIndex = -1;
+    for (final (String id, int oldIndex, int _) in survivors) {
+      if (oldIndex < maxOldIndex) {
+        final ({int blockIndex, int epoch}) current = order[id]!;
+        order[id] = (blockIndex: current.blockIndex, epoch: current.epoch + 1);
+      } else {
+        maxOldIndex = oldIndex;
+      }
+    }
+  }
+
+  /// Retires every delegate and forgets every block position, once the host
+  /// stops selecting.
+  void clear() {
+    final Map<String, MarkdownBlockSelectionContainerDelegate>? delegates =
+        _delegates;
+    if (delegates != null && delegates.isNotEmpty) {
+      final RetiredSelectionDelegateTracker retired = _retired ??=
+          RetiredSelectionDelegateTracker();
+      for (final MapEntry<String, MarkdownBlockSelectionContainerDelegate> e
+          in delegates.entries) {
+        retired.retire(e.key, e.value);
+      }
+      delegates.clear();
+    }
+    _order?.clear();
+  }
+
+  /// Disposes every delegate.
+  ///
+  /// Safe during [State.dispose]: the framework unmounts the block containers
+  /// before it disposes their owning state.
+  void dispose() {
+    _delegates?.values.forEach(
+      (MarkdownBlockSelectionContainerDelegate d) => d.dispose(),
+    );
+    _delegates = null;
+    _retired?.dispose();
+    _retired = null;
+    _order = null;
+  }
+}
+
+/// Wraps the cached [inner] widget of a top-level block for selection.
+///
+/// A block with a [delegate] mounts under its container host. A block without
+/// one that has been reordered ([epoch] above zero) remounts under a key
+/// derived from [epoch], so it re-registers at its new position. Every other
+/// block is returned unchanged.
+Widget wrapBlockForSelection(
+  Widget inner,
+  MarkdownBlockSelectionContainerDelegate? delegate,
+  int epoch,
+) {
+  if (delegate != null) {
+    return MarkdownBlockSelectionHost(
+      delegate: delegate,
+      selectionEpoch: epoch,
+      child: inner,
+    );
+  }
+  if (epoch > 0) {
+    return KeyedSubtree(key: ValueKey<int>(epoch), child: inner);
+  }
+  return inner;
+}

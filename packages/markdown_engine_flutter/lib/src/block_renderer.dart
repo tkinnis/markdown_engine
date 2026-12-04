@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/rendering.dart' show SelectionRegistrar;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart';
@@ -155,6 +156,35 @@ final class MarkdownBlockRenderContext {
       suppressNestedBlockScope: suppressNestedBlockScope,
       inlinePositionSpan: inlinePositionSpan,
       softBreakAsHardBreak: softBreakAsHardBreak,
+    );
+  }
+
+  /// Returns a derived context whose environment registers selectables with
+  /// [registrar], or `this` when it already does or has no environment.
+  MarkdownBlockRenderContext withSelectionRegistrar(
+    SelectionRegistrar? registrar,
+  ) {
+    final MarkdownRenderEnvironment? env = environment;
+    if (env == null || identical(env.selectionRegistrar, registrar)) {
+      return this;
+    }
+    return MarkdownBlockRenderContext(
+      theme: theme,
+      delegates: delegates,
+      urlPolicy: urlPolicy,
+      headingSlugStyle: headingSlugStyle,
+      renderOptions: renderOptions,
+      controller: controller,
+      textAlign: textAlign,
+      listDepth: listDepth,
+      remoteImagesApproved: remoteImagesApproved,
+      onRequestLoadRemoteImages: onRequestLoadRemoteImages,
+      streamActiveListenable: streamActiveListenable,
+      environment: env.withSelectionRegistrar(registrar),
+      resolvedBodyStyle: resolvedBodyStyle,
+      spanRoot: spanRoot,
+      suppressNestedBlockScope: suppressNestedBlockScope,
+      inlinePositionSpan: inlinePositionSpan,
     );
   }
 

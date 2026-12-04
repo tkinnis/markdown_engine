@@ -155,6 +155,30 @@ final class MarkdownRenderEnvironment {
     );
   }
 
+  /// Returns a copy registering selectables with [registrar] (or `this` if it
+  /// already does).
+  MarkdownRenderEnvironment withSelectionRegistrar(
+    SelectionRegistrar? registrar,
+  ) {
+    if (identical(selectionRegistrar, registrar)) {
+      return this;
+    }
+    return MarkdownRenderEnvironment(
+      textScaler: textScaler,
+      textDirection: textDirection,
+      selectionRegistrar: registrar,
+      selectionColor: registrar != null ? selectionColor : null,
+      selectionMouseCursor: registrar != null ? selectionMouseCursor : null,
+      locale: locale,
+      hasOverlay: hasOverlay,
+      defaultTextStyle: defaultTextStyle,
+      boldText: boldText,
+      lineHeightScaleFactor: lineHeightScaleFactor,
+      letterSpacing: letterSpacing,
+      wordSpacing: wordSpacing,
+    );
+  }
+
   /// Applies [lineHeightScaleFactor], [letterSpacing], and [wordSpacing]
   /// overrides to nested [TextSpan] children when active.
   TextSpan applySpacingOverrides(TextSpan span) => _applyTextSpacingOverrides(
@@ -1811,6 +1835,10 @@ final class MarkdownParagraphLeaf extends LeafRenderObjectWidget {
   final double? maxWidth;
 
   @override
+  LeafRenderObjectElement createElement() =>
+      _MarkdownParagraphLeafElement(this);
+
+  @override
   RenderMarkdownParagraph createRenderObject(BuildContext context) {
     return RenderMarkdownParagraph(
       text: text,
@@ -1864,6 +1892,58 @@ final class MarkdownParagraphLeaf extends LeafRenderObjectWidget {
       ..selectionColor = selectionColor
       ..selectionMouseCursor = selectionMouseCursor
       ..registrar = registrar;
+  }
+}
+
+/// Element of a [MarkdownParagraphLeaf] that keeps its sliver item alive while
+/// the leaf holds a selection.
+///
+/// A [KeepAliveHandle] exists only between the moment the leaf's selection
+/// becomes non-empty and the moment it is cleared, so an unselected leaf
+/// allocates and notifies nothing.
+final class _MarkdownParagraphLeafElement extends LeafRenderObjectElement {
+  _MarkdownParagraphLeafElement(MarkdownParagraphLeaf super.widget);
+
+  KeepAliveHandle? _keepAliveHandle;
+
+  @override
+  void mount(Element? parent, Object? newSlot) {
+    super.mount(parent, newSlot);
+    (renderObject as RenderMarkdownParagraph)._attachLeafElement(this);
+  }
+
+  @override
+  void deactivate() {
+    _releaseKeepAlive();
+    super.deactivate();
+  }
+
+  @override
+  void unmount() {
+    (renderObject as RenderMarkdownParagraph)._detachLeafElement(this);
+    _releaseKeepAlive();
+    super.unmount();
+  }
+
+  void _setKeepAlive(bool active) {
+    if (!active) {
+      _releaseKeepAlive();
+      return;
+    }
+    if (!mounted || _keepAliveHandle != null) {
+      return;
+    }
+    final KeepAliveHandle handle = _keepAliveHandle = KeepAliveHandle();
+    KeepAliveNotification(handle).dispatch(this);
+  }
+
+  void _releaseKeepAlive() {
+    final KeepAliveHandle? handle = _keepAliveHandle;
+    if (handle == null) {
+      return;
+    }
+    _keepAliveHandle = null;
+    handle.dispose();
   }
 }
 
@@ -1963,6 +2043,20 @@ final class RenderMarkdownParagraph extends RenderBox
   double? _minWidth;
   double? _maxWidth;
   _MarkdownTextSelectable? _selectable;
+  _MarkdownParagraphLeafElement? _leafElement;
+
+  void _attachLeafElement(_MarkdownParagraphLeafElement element) {
+    _leafElement = element;
+    if (_selectable?.hasSelection ?? false) {
+      element._setKeepAlive(true);
+    }
+  }
+
+  void _detachLeafElement(_MarkdownParagraphLeafElement element) {
+    if (identical(_leafElement, element)) {
+      _leafElement = null;
+    }
+  }
 
   double? _laidOutMinWidth;
   double? _laidOutMaxWidth;
@@ -2157,6 +2251,7 @@ final class RenderMarkdownParagraph extends RenderBox
       _selectable?.registrar = null;
       _selectable?.dispose();
       _selectable = null;
+      _leafElement?._setKeepAlive(false);
       markNeedsCompositingBitsUpdate();
     } else {
       final _MarkdownTextSelectable selectable = _selectable ??=
@@ -2198,7 +2293,6 @@ final class RenderMarkdownParagraph extends RenderBox
     PaintingBinding.instance.systemFonts.removeListener(
       _handleSystemFontsChange,
     );
-    _selectable?.registrar = null;
     _selectable?.clearHandleLayers();
     super.detach();
   }
@@ -2497,6 +2591,7 @@ final class _MarkdownTextSelectable extends ChangeNotifier
   @override
   void dispose() {
     _disposed = true;
+    _box._leafElement?._setKeepAlive(false);
     clearHandleLayers();
     super.dispose();
   }
@@ -2531,6 +2626,7 @@ final class _MarkdownTextSelectable extends ChangeNotifier
       );
       if (_geometry != next) {
         _geometry = next;
+        _syncKeepAlive();
         _notifyGeometryChanged();
       }
       return;
@@ -2554,8 +2650,15 @@ final class _MarkdownTextSelectable extends ChangeNotifier
       if (hadHandles != hasHandleLayers) {
         _box.markNeedsCompositingBitsUpdate();
       }
+      _syncKeepAlive();
       _notifyGeometryChanged();
     }
+  }
+
+  /// Keeps the owning sliver item alive exactly while this leaf holds a
+  /// selection, so a drag scrolled past the leaf still reaches it.
+  void _syncKeepAlive() {
+    _box._leafElement?._setKeepAlive(_geometry.hasSelection);
   }
 
   SelectionGeometry _computeGeometry() {

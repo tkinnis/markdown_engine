@@ -15,6 +15,8 @@ import 'package:markdown_engine/markdown_engine.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine/src/ast.dart' show rawPreResolvedHtmlFragment;
 
+import 'block_selection.dart';
+
 /// Inherited scope exposing the live [SourceSpan] of the enclosing
 /// [MarkdownBlockNode] as a [ValueListenable] that updates across preceding
 /// edits without rebuilding the block's widget subtree.
@@ -590,6 +592,8 @@ final class CachedBlockEntry {
     required this.hasBottomSpacing,
     required this.usesConsumerNodeBuilder,
     required this.hasBlockScope,
+    this.hasSelectionContainer = false,
+    this.builtSelectionEpoch = 0,
   });
 
   /// Latest [MarkdownBlockNode] matched to this entry.
@@ -612,6 +616,12 @@ final class CachedBlockEntry {
 
   /// Whether [top] was wrapped in a [MarkdownBlockScope].
   bool hasBlockScope;
+
+  /// Whether [inner] was built against its own block selection container.
+  bool hasSelectionContainer;
+
+  /// Selection reorder epoch baked into [top].
+  int builtSelectionEpoch;
 }
 
 /// Tracks retired top-level [RootBlockSpanHandle]s until a post-frame
@@ -716,11 +726,16 @@ void reconcileCachedBlocksAndSpanHandles({
   required Map<String, CachedBlockEntry> cachedBlockNodes,
   required Map<String, RootBlockSpanHandle>? spanHandles,
   required RetiredSpanHandleTracker? retiredSpanHandles,
+  MarkdownBlockSelectionBook? selectionBook,
 }) {
   final bool hasHandles = spanHandles != null && spanHandles.isNotEmpty;
   final bool hasRetired =
       retiredSpanHandles != null && retiredSpanHandles.isNotEmpty;
-  if (cachedBlockNodes.isEmpty && !hasHandles && !hasRetired) {
+  final bool hasSelection = selectionBook != null && !selectionBook.isEmpty;
+  if (cachedBlockNodes.isEmpty &&
+      !hasHandles &&
+      !hasRetired &&
+      !hasSelection) {
     return;
   }
 
@@ -772,6 +787,15 @@ void reconcileCachedBlocksAndSpanHandles({
       for (int i = prefix; i < nextDirtyEnd; i++) nextBlocks[i].blockId: i,
     };
     return map[id];
+  }
+
+  if (hasSelection) {
+    selectionBook.reconcile(
+      resolveNewIndex: resolveNewIndex,
+      prefix: prefix,
+      prevDirtyEnd: prevDirtyEnd,
+      nextDirtyEnd: nextDirtyEnd,
+    );
   }
 
   if (cachedBlockNodes.isNotEmpty) {
