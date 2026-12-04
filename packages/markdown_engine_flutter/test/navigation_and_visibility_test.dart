@@ -1454,14 +1454,17 @@ void detailsAndAnchorTests() {
 
   group('anchors', () {
     testWidgets(
-      'anchor keys keep their case and only a lowercase user-content- prefix is stripped',
+      'anchor keys keep their case and, under resolveHtml, only a lowercase user-content- prefix is stripped',
       (WidgetTester tester) async {
         final String source =
             'Upper <a id="Setup"></a>anchor target.\n\n${_spacers(40, 'First spacer')}'
             'Lower <a id="setup"></a>anchor target.\n\n${_spacers(40, 'Second spacer')}'
             'Literal <a id="USER-CONTENT-Setup"></a>prefix target.\n\n${_spacers(40, 'Third spacer')}'
             '# Intro {#custom}\n\nEnd.\n';
-        final MarkdownDocument doc = engine.parse(source, options: options);
+        final MarkdownDocument doc = engine.parse(
+          source,
+          options: options.copyWith(resolveHtml: true),
+        );
         final MarkdownController controller = MarkdownController();
         addTearDown(controller.dispose);
         final ScrollController scroll = ScrollController();
@@ -1496,6 +1499,86 @@ void detailsAndAnchorTests() {
         expect(await _anchor(tester, controller, 'intro'), isFalse);
         // Mutation that fails this test: lowercasing the key, or stripping
         // user-content- case-insensitively.
+      },
+    );
+
+    testWidgets(
+      'without resolveHtml the user-content- prefix is part of the anchor key',
+      (WidgetTester tester) async {
+        final String source =
+            'Plain <a id="setup"></a>anchor target.\n\n${_spacers(40)}'
+            'Prefixed <a id="user-content-setup"></a>anchor target.\n\nEnd.\n';
+        final MarkdownDocument doc = engine.parse(source, options: options);
+        final MarkdownController controller = MarkdownController();
+        addTearDown(controller.dispose);
+        final ScrollController scroll = ScrollController();
+        addTearDown(scroll.dispose);
+        await tester.pumpWidget(
+          _app(
+            MarkdownView.document(
+              document: doc,
+              controller: controller,
+              scrollController: scroll,
+            ),
+          ),
+        );
+        await _settle(tester);
+
+        expect(await _anchor(tester, controller, 'user-content-setup'), isTrue);
+        expect(find.textContaining('Prefixed'), findsOneWidget);
+        expect(await _anchor(tester, controller, 'setup'), isTrue);
+        expect(find.textContaining('Plain'), findsOneWidget);
+        // Mutation that fails this test: stripping user-content- without
+        // consulting resolveHtml, so the prefixed anchor answers to `setup`.
+      },
+    );
+
+    testWidgets(
+      'a document that flips resolveHtml re-keys the mounted anchors',
+      (WidgetTester tester) async {
+        final String source =
+            'Top.\n\n${_spacers(40)}'
+            'Prefixed <a id="user-content-setup"></a>anchor target.\n\nEnd.\n';
+        final MarkdownDocument plain = engine.parse(source, options: options);
+        final MarkdownDocument resolved = engine.parse(
+          source,
+          options: options.copyWith(resolveHtml: true),
+        );
+        final MarkdownController controller = MarkdownController();
+        addTearDown(controller.dispose);
+        final ScrollController scroll = ScrollController();
+        addTearDown(scroll.dispose);
+        Widget view(MarkdownDocument d) => _app(
+          MarkdownView.document(
+            document: d,
+            controller: controller,
+            scrollController: scroll,
+          ),
+        );
+        await tester.pumpWidget(view(plain));
+        await _settle(tester);
+        scroll.jumpTo(scroll.position.maxScrollExtent);
+        await _settle(tester);
+        expect(await _anchor(tester, controller, 'user-content-setup'), isTrue);
+
+        await tester.pumpWidget(view(resolved));
+        await _settle(tester);
+        scroll.jumpTo(scroll.position.maxScrollExtent);
+        await _settle(tester);
+        // The mounted anchor now answers to the stripped key, and the old
+        // registration under the prefixed key is gone.
+        expect(await _anchor(tester, controller, 'setup'), isTrue);
+        expect(await _anchor(tester, controller, 'user-content-setup'), isTrue);
+
+        await tester.pumpWidget(view(plain));
+        await _settle(tester);
+        scroll.jumpTo(scroll.position.maxScrollExtent);
+        await _settle(tester);
+        expect(await _anchor(tester, controller, 'user-content-setup'), isTrue);
+        expect(await _anchor(tester, controller, 'setup'), isFalse);
+        // Mutation that fails this test: dropping _rekeyAnchorContexts, which
+        // leaves the mounted anchor registered under the key of the document
+        // before the flip.
       },
     );
 
