@@ -37,7 +37,7 @@ const MarkdownOptions _expectedGithub = MarkdownOptions(
   abbreviations: false,
   inlineBreaks: true,
   resolveHtml: true,
-  sanitizeHtml: false,
+  sanitizeHtml: true,
   sanitizeUrls: true,
   collapseNestedStrong: false,
   budgets: MarkdownBudgets(),

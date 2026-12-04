@@ -130,8 +130,8 @@ final String page = HtmlRenderer(
 | `footnotes`, `alerts`, `frontmatter`, `math`, `headingSlugs`, `emoji` | `true` |
 | `detailsBlocks`, `figureBlocks`, `alignedBlocks`, `kbd`, `inlineBreaks` | `true` |
 | `definitionLists`, `highlight`, `subscript`, `superscript`, `smartPunctuation`, `explicitHeadingIds`, `abbreviations` | `false` |
-| `resolveHtml`, `sanitizeUrls` | `true` |
-| `sanitizeHtml`, `collapseNestedStrong`, `softBreakAsHardBreak` | `false` |
+| `resolveHtml`, `sanitizeHtml`, `sanitizeUrls` | `true` |
+| `collapseNestedStrong`, `softBreakAsHardBreak` | `false` |
 | `headingSlugStyle` | `MarkdownSlugStyle.github` |
 | `footnoteLabelMatching` | `MarkdownFootnoteLabelMatching.normalized` |
 | `mathSyntax` | `MarkdownMathSyntax.github` |
