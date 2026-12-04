@@ -814,7 +814,8 @@ final class IncrementalMarkdownParser {
     final MarkdownDocument full = engine.parse(newSource, options: effective);
     if (newSource.isEmpty) {
       final int prevGen = maxIdGenerationInDoc(prevDoc);
-      final MarkdownDocument emptyDoc = prevGen > 0
+      final MarkdownDocument emptyDoc =
+          prevGen > 0 || cachedIdGeneration(prevDoc) != null
           ? replaceDocumentBlocks(
               full,
               blocks: emptyFrozenBlockList,

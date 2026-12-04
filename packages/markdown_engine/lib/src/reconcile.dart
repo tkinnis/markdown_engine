@@ -3,8 +3,10 @@ import 'dart:typed_data';
 import 'package:meta/meta.dart';
 
 import 'ast.dart';
+import 'ast_walkers.dart' show blockContainsHeading;
 import 'document.dart';
 import 'inline_parser.dart' show FallbackIdCarryOver;
+import 'options.dart';
 
 const int _maxCollisionProbes = 8;
 const int _maxCandidateFanout = 16;
@@ -66,6 +68,31 @@ bool _compareBlocks(
     telemetry.contentComparisons++;
   }
   return blockContentEquals(a, b);
+}
+
+bool _compareBlocksNoHash(
+  MarkdownBlockNode a,
+  MarkdownBlockNode b,
+  ReconcileTelemetry? telemetry, {
+  bool compareHeadingSlugs = true,
+}) {
+  if (telemetry != null) {
+    telemetry.contentComparisons++;
+  }
+  return blockContentEqualsNoHash(
+    a,
+    b,
+    compareHeadingSlugs: compareHeadingSlugs,
+  );
+}
+
+bool _rangeContainsHeading(List<MarkdownBlockNode> list, int start, int end) {
+  for (int i = start; i < end; i++) {
+    if (blockContainsHeading(list[i])) {
+      return true;
+    }
+  }
+  return false;
 }
 
 final class _IndexBucket {
@@ -176,19 +203,22 @@ _matchPrefixSuffixHash<T extends MarkdownBlockNode>({
   int prevStart = 0,
   int? prevLimit,
   Map<int, _IndexBucket>? prebuiltPrevBuckets,
+  bool deferHeadingSlugCompare = false,
   required ReconcileTelemetry? telemetry,
 }) {
   final int resolvedPrevLimit = prevLimit ?? prevNodes.length;
   final int prevLen = resolvedPrevLimit - prevStart;
   final int nextLen = nextNodes.length;
+  final bool compareSlugs = !deferHeadingSlugCompare;
 
   int prefixLen = 0;
   final int minLen = prevLen < nextLen ? prevLen : nextLen;
   while (prefixLen < minLen &&
-      _compareBlocks(
+      _compareBlocksNoHash(
         prevNodes[prevStart + prefixLen],
         nextNodes[prefixLen],
         telemetry,
+        compareHeadingSlugs: compareSlugs,
       )) {
     matchPrevForNext[prefixLen] = prevStart + prefixLen;
     prevUsed[prefixLen] = 1;
@@ -199,15 +229,47 @@ _matchPrefixSuffixHash<T extends MarkdownBlockNode>({
   int nextEnd = nextLen - 1;
   while (prevEnd >= prefixLen &&
       nextEnd >= prefixLen &&
-      _compareBlocks(
+      _compareBlocksNoHash(
         prevNodes[prevStart + prevEnd],
         nextNodes[nextEnd],
         telemetry,
+        compareHeadingSlugs: compareSlugs,
       )) {
     matchPrevForNext[nextEnd] = prevStart + prevEnd;
     prevUsed[prevEnd] = 1;
     prevEnd--;
     nextEnd--;
+  }
+
+  if (deferHeadingSlugCompare &&
+      nextEnd < nextLen - 1 &&
+      _rangeContainsHeading(nextNodes, nextEnd + 1, nextLen) &&
+      (_rangeContainsHeading(
+            prevNodes,
+            prevStart + prefixLen,
+            prevStart + prevEnd + 1,
+          ) ||
+          _rangeContainsHeading(nextNodes, prefixLen, nextEnd + 1))) {
+    int pVerify = prevLen - 1;
+    int nVerify = nextLen - 1;
+    while (pVerify > prevEnd && nVerify > nextEnd) {
+      if (blockContainsHeading(nextNodes[nVerify]) &&
+          !_compareBlocksNoHash(
+            prevNodes[prevStart + pVerify],
+            nextNodes[nVerify],
+            telemetry,
+          )) {
+        while (prevEnd < pVerify) {
+          prevEnd++;
+          nextEnd++;
+          matchPrevForNext[nextEnd] = -1;
+          prevUsed[prevEnd] = 0;
+        }
+        break;
+      }
+      pVerify--;
+      nVerify--;
+    }
   }
 
   if (prefixLen <= prevEnd && prefixLen <= nextEnd) {
@@ -758,10 +820,33 @@ MarkdownDocument _reconcileBlockIdsImpl(
   final List<MarkdownBlockNode> nextBlocks = rawDocumentBlocks(next);
   final List<FootnoteDefinitionNode> prevFootnotes = previous.footnotes;
   final List<FootnoteDefinitionNode> nextFootnotes = next.footnotes;
-  if ((prevBlocks.isEmpty && prevFootnotes.isEmpty) ||
-      (nextBlocks.isEmpty && nextFootnotes.isEmpty)) {
+  if (nextBlocks.isEmpty && nextFootnotes.isEmpty) {
+    final int? prevGen = cachedIdGeneration(previous);
+    final int maxGen = _maxGeneration(previous, next);
+    if (prevGen != null || maxGen > 0) {
+      return replaceDocumentBlocks(
+        next,
+        blocks: nextBlocks,
+        idGeneration: maxGen,
+        preserveHeadingCounts: true,
+      );
+    }
     return next;
   }
+  if (prevBlocks.isEmpty &&
+      prevFootnotes.isEmpty &&
+      cachedIdGeneration(previous) == null) {
+    return next;
+  }
+
+  final MarkdownOptions prevOpts = previous.options;
+  final MarkdownOptions nextOpts = next.options;
+  final bool canDeferHeadingSlugs =
+      cachedResumableBoundaries(previous) != null &&
+      cachedResumableBoundaries(next) != null &&
+      prevOpts.headingSlugs == nextOpts.headingSlugs &&
+      prevOpts.headingSlugStyle == nextOpts.headingSlugStyle &&
+      prevOpts.explicitHeadingIds == nextOpts.explicitHeadingIds;
 
   final int prevLen = prevBlocks.length;
   final int nextLen = nextBlocks.length;
@@ -776,6 +861,7 @@ MarkdownDocument _reconcileBlockIdsImpl(
         nextNodes: nextBlocks,
         matchPrevForNext: matchPrevForNext,
         prevUsed: prevUsed,
+        deferHeadingSlugCompare: canDeferHeadingSlugs,
         telemetry: telemetry,
       );
   final int prefixLen = window.prefixLen;
@@ -912,6 +998,7 @@ MarkdownDocument _reconcileBlockIdsImpl(
     blocks: finalBlocks,
     footnotes: finalFootnotes,
     idGeneration: effectiveGen,
+    preserveHeadingCounts: true,
   );
 }
 
@@ -2149,7 +2236,7 @@ _PendingDocumentFootnotesPlan _planDocumentFootnotes(
       if (prevDef == null) {
         continue;
       }
-      if (_compareBlocks(prevDef, nextDef, telemetry)) {
+      if (_compareBlocksNoHash(prevDef, nextDef, telemetry)) {
         matchedUncited[i] = prevDef;
       } else {
         final _PendingFootnoteDefReconcile? partial =

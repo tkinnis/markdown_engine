@@ -55,7 +55,7 @@ export 'src/ast.dart'
         TextNode,
         ThematicBreakNode;
 export 'src/budgets.dart' show MarkdownBudgets;
-export 'src/document.dart' show MarkdownDocument;
+export 'src/document.dart' show MarkdownDocument, MarkdownDocumentFacet;
 export 'src/engine.dart' show MarkdownEngine;
 export 'src/html_renderer.dart' show HtmlRenderer;
 export 'src/incremental.dart'

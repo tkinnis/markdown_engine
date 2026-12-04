@@ -1280,3 +1280,137 @@ final class _LazyRemoteImageCollector {
     }
   }
 }
+
+void _consumeSlug(String? _) {}
+
+/// Visits every [HeadingNode] across [blocks] (including nested containers and
+/// cited [FootnoteSectionNode] definitions) and uncited [footnotes]
+/// (`fn.index == 0`) in document order until [predicate] returns `false`.
+bool everyDocumentHeading(
+  List<MarkdownBlockNode> blocks,
+  List<FootnoteDefinitionNode> footnotes,
+  bool Function(HeadingNode) predicate,
+) {
+  bool walkList(List<MarkdownBlockNode> list) {
+    for (int i = 0; i < list.length; i++) {
+      final MarkdownBlockNode b = list[i];
+      switch (b) {
+        case HeadingNode():
+          if (!predicate(b)) {
+            return false;
+          }
+        case FrontmatterNode():
+        case ParagraphNode():
+        case CodeBlockNode():
+        case TableNode():
+        case ThematicBreakNode():
+        case HtmlBlockNode():
+        case MathBlockNode():
+          break;
+        case BlockQuoteNode():
+          if (!walkList(rawBlockQuoteChildren(b))) {
+            return false;
+          }
+        case AlertNode():
+          if (!walkList(rawAlertChildren(b))) {
+            return false;
+          }
+        case ListNode():
+          final List<ListItemNode> items = rawListItems(b);
+          for (int j = 0; j < items.length; j++) {
+            if (!walkList(rawListItemChildren(items[j]))) {
+              return false;
+            }
+          }
+        case ListItemNode():
+          if (!walkList(rawListItemChildren(b))) {
+            return false;
+          }
+        case DetailsBlockNode():
+          if (!walkList(rawDetailsChildren(b))) {
+            return false;
+          }
+        case AlignedBlockNode():
+          if (!walkList(rawAlignedChildren(b))) {
+            return false;
+          }
+        case FigureBlockNode():
+          if (!walkList(rawFigureChildren(b))) {
+            return false;
+          }
+        case DefinitionListNode():
+          final List<DefinitionGroup> groups = rawDefinitionGroups(b);
+          for (int j = 0; j < groups.length; j++) {
+            final List<List<MarkdownBlockNode>> defs = rawDefinitionBodies(
+              groups[j],
+            );
+            for (int k = 0; k < defs.length; k++) {
+              if (!walkList(defs[k])) {
+                return false;
+              }
+            }
+          }
+        case FootnoteDefinitionNode():
+          if (!walkList(rawFootnoteDefChildren(b))) {
+            return false;
+          }
+        case FootnoteSectionNode():
+          final List<FootnoteDefinitionNode> defs = rawFootnoteSectionDefs(b);
+          for (int j = 0; j < defs.length; j++) {
+            if (!walkList(rawFootnoteDefChildren(defs[j]))) {
+              return false;
+            }
+          }
+      }
+    }
+    return true;
+  }
+
+  if (!walkList(blocks)) {
+    return false;
+  }
+  for (int i = 0; i < footnotes.length; i++) {
+    final FootnoteDefinitionNode fn = footnotes[i];
+    if (fn.index == 0 && !walkList(rawFootnoteDefChildren(fn))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Materializes lazy [HeadingNode.slug] values across [blocks] and uncited
+/// [footnotes] without allocating a [MarkdownOutlineItem] list.
+void resolveHeadingSlugsInBlocks(
+  List<MarkdownBlockNode> blocks,
+  List<FootnoteDefinitionNode> footnotes, {
+  required MarkdownOptions options,
+  int headingCount = -1,
+}) {
+  if (!options.headingSlugs || (blocks.isEmpty && footnotes.isEmpty)) {
+    return;
+  }
+  if (headingCount >= 0 && footnotes.isEmpty) {
+    int topFound = 0;
+    for (int i = 0; i < blocks.length; i++) {
+      final MarkdownBlockNode b = blocks[i];
+      if (b is HeadingNode) {
+        _consumeSlug(b.slug);
+        topFound++;
+      }
+    }
+    if (topFound == headingCount) {
+      return;
+    }
+  }
+  everyDocumentHeading(blocks, footnotes, (HeadingNode h) {
+    _consumeSlug(h.slug);
+    return true;
+  });
+}
+
+/// Returns whether every [HeadingNode] in [blocks] and uncited [footnotes] has
+/// an eagerly materialized slug without triggering lazy evaluation.
+bool allHeadingSlugsResolved(
+  List<MarkdownBlockNode> blocks,
+  List<FootnoteDefinitionNode> footnotes,
+) => everyDocumentHeading(blocks, footnotes, isHeadingSlugResolved);

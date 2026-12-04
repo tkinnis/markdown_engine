@@ -11,6 +11,25 @@ import 'options.dart';
 import 'rendered_text.dart';
 import 'resumable_boundaries.dart' show ResumableBoundaryTable;
 
+/// Lazy or derived [MarkdownDocument] metadata facet that can be materialized
+/// eagerly inside a background isolate prior to `Isolate.exit`.
+enum MarkdownDocumentFacet {
+  /// Heading outline entries ([MarkdownDocument.outline]).
+  outline,
+
+  /// Deduplicated external image addresses
+  /// ([MarkdownDocument.remoteImageAddresses]).
+  remoteImageAddresses,
+
+  /// Generated heading anchor slugs (`HeadingNode.slug` when
+  /// [MarkdownOptions.headingSlugs] is enabled).
+  headingSlugs,
+
+  /// Unmatched `[^label]` footnote citations
+  /// ([MarkdownDocument.undefinedFootnoteReferences]).
+  undefinedFootnoteReferences,
+}
+
 /// Immutable parsed Markdown document containing original source, effective
 /// options, AST blocks, frontmatter, outline, footnotes, link definitions,
 /// abbreviations, and export helpers.
@@ -171,6 +190,39 @@ final class MarkdownDocument {
 
   /// Whether the document contains no parsed block content.
   bool get isEmpty => _blocks.isEmpty;
+
+  static void _consumeFacet(Object? _) {}
+
+  /// Eagerly materializes the document metadata and AST fields selected by
+  /// [facets] in place on this document.
+  ///
+  /// When [facets] is empty, performs no work. Intended for background-isolate
+  /// callers so requested lazy getters and `HeadingNode.slug` values are
+  /// computed prior to `Isolate.exit` ([undefinedFootnoteReferences] is
+  /// already materialized eagerly at parse time).
+  void resolveFacets(Set<MarkdownDocumentFacet> facets) {
+    for (final MarkdownDocumentFacet facet in facets) {
+      switch (facet) {
+        case MarkdownDocumentFacet.outline:
+          _consumeFacet(outline);
+        case MarkdownDocumentFacet.remoteImageAddresses:
+          _consumeFacet(remoteImageAddresses);
+        case MarkdownDocumentFacet.headingSlugs:
+          final _DocumentLazyState? lazy = _lazy;
+          if (lazy == null || !lazy.knownNoHeadings) {
+            resolveHeadingSlugsInBlocks(
+              _blocks,
+              _footnotes,
+              options: options,
+              headingCount: lazy?._headingCount ?? -1,
+            );
+          }
+        case MarkdownDocumentFacet.undefinedFootnoteReferences:
+          // Populated and frozen eagerly during inline resolution.
+          break;
+      }
+    }
+  }
 
   /// Renders this document into CommonMark/GFM HTML output.
   String toHtml() {
@@ -815,6 +867,23 @@ bool hasResolvedDocumentRemoteImages(MarkdownDocument doc) {
       lazy._resolvedRemoteImages != null;
 }
 
+/// Returns whether every [HeadingNode] in [doc] has an eagerly materialized
+/// slug without triggering lazy evaluation.
+@visibleForTesting
+bool hasResolvedDocumentHeadingSlugs(MarkdownDocument doc) =>
+    allHeadingSlugsResolved(doc._blocks, doc._footnotes);
+
+/// Returns whether [doc]'s lazy metadata records that no headings exist.
+@visibleForTesting
+bool debugDocumentKnownNoHeadings(MarkdownDocument doc) =>
+    doc._lazy?.knownNoHeadings ?? false;
+
+/// Returns the heading count recorded on [doc]'s lazy metadata, or `-1` when
+/// unknown or when lazy state is absent.
+@visibleForTesting
+int debugDocumentHeadingCount(MarkdownDocument doc) =>
+    doc._lazy?._headingCount ?? -1;
+
 /// Package-internal accessor returning [doc]'s raw source string when already
 /// materialized (or empty / single-chunk), or `null` when deferred across
 /// multiple chunks.
@@ -921,6 +990,7 @@ MarkdownDocument replaceDocumentBlocks(
   required List<MarkdownBlockNode> blocks,
   List<FootnoteDefinitionNode>? footnotes,
   int? idGeneration,
+  bool preserveHeadingCounts = false,
 }) {
   final List<FootnoteDefinitionNode> nextFootnotes =
       footnotes ?? doc._footnotes;
@@ -968,6 +1038,12 @@ MarkdownDocument replaceDocumentBlocks(
     blocks: blocks,
     frontmatter: doc.frontmatter,
     outline: resolvedOutline,
+    knownNoHeadings:
+        blocks.isEmpty ||
+        (preserveHeadingCounts && (prevLazy?.knownNoHeadings ?? false)),
+    headingCount: blocks.isEmpty
+        ? 0
+        : (preserveHeadingCounts ? (prevLazy?._headingCount ?? -1) : -1),
     footnotes: freezeList(nextFootnotes),
     undefinedFootnoteReferences: freezeList(doc._undefinedFootnoteReferences),
     remoteImageAddresses: resolvedRemoteImages,

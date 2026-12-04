@@ -6965,14 +6965,25 @@ bool blockContentEquals(MarkdownBlockNode a, MarkdownBlockNode b) {
 
 /// Package-internal structural content comparison for one-to-one block checks
 /// that avoids evaluating or caching [MarkdownBlockNode.contentHash].
-bool blockContentEqualsNoHash(MarkdownBlockNode a, MarkdownBlockNode b) {
+bool blockContentEqualsNoHash(
+  MarkdownBlockNode a,
+  MarkdownBlockNode b, {
+  bool compareHeadingSlugs = true,
+}) {
   if (identical(a, b) || identical(a.contentIdentity, b.contentIdentity)) {
     return true;
   }
   if (a.runtimeType != b.runtimeType) {
     return false;
   }
-  return _blockFieldsContentEqual(a, b, _blocksContentEqualNoHash);
+  return _blockFieldsContentEqual(
+    a,
+    b,
+    compareHeadingSlugs
+        ? _blocksContentEqualNoHash
+        : _blocksContentEqualNoHashNoSlug,
+    compareHeadingSlugs: compareHeadingSlugs,
+  );
 }
 
 bool _blocksContentEqualNoHash(
@@ -6987,6 +6998,24 @@ bool _blocksContentEqualNoHash(
   }
   for (int i = 0; i < a.length; i++) {
     if (!blockContentEqualsNoHash(a[i], b[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool _blocksContentEqualNoHashNoSlug(
+  List<MarkdownBlockNode> a,
+  List<MarkdownBlockNode> b,
+) {
+  if (identical(a, b)) {
+    return true;
+  }
+  if (a.length != b.length) {
+    return false;
+  }
+  for (int i = 0; i < a.length; i++) {
+    if (!blockContentEqualsNoHash(a[i], b[i], compareHeadingSlugs: false)) {
       return false;
     }
   }
@@ -7013,8 +7042,9 @@ bool debugBlockStructuralContentEquals(
 bool _blockFieldsContentEqual(
   MarkdownBlockNode a,
   MarkdownBlockNode b,
-  bool Function(List<MarkdownBlockNode>, List<MarkdownBlockNode>) blocksEq,
-) {
+  bool Function(List<MarkdownBlockNode>, List<MarkdownBlockNode>) blocksEq, {
+  bool compareHeadingSlugs = true,
+}) {
   switch (a) {
     case FrontmatterNode():
       return b is FrontmatterNode && a.frontmatter == b.frontmatter;
@@ -7022,7 +7052,7 @@ bool _blockFieldsContentEqual(
       return b is HeadingNode &&
           a.level == b.level &&
           a.text == b.text &&
-          a.slug == b.slug &&
+          (!compareHeadingSlugs || a.slug == b.slug) &&
           a.explicitId == b.explicitId &&
           a.isSetext == b.isSetext &&
           _inlinesContentEqual(a._children, b._children);
@@ -7208,6 +7238,7 @@ MarkdownBlockNode rebindMatchedBlock(
       if (prev.span == next.span &&
           prev._childOffsetDelta == next._childOffsetDelta &&
           prev._childLineDelta == next._childLineDelta &&
+          (isHeadingSlugResolved(prev) || !isHeadingSlugResolved(next)) &&
           _listEquals(prev._children, next._children)) {
         return prev;
       }
@@ -8107,3 +8138,8 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
       );
   }
 }
+
+/// Package-internal check returning whether [node]'s slug is already
+/// materialized rather than awaiting lazy evaluation.
+bool isHeadingSlugResolved(HeadingNode node) =>
+    node._lazySlug?._slug != null || node._lazySlug == null;

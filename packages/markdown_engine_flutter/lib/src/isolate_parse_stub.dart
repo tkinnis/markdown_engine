@@ -4,9 +4,13 @@ import 'package:markdown_engine/markdown_engine.dart';
 Future<MarkdownDocument> parseMarkdownInBackground(
   MarkdownEngine engine,
   String source,
-  MarkdownOptions options,
-) {
-  return Future<MarkdownDocument>.microtask(
-    () => engine.parse(source, options: options),
-  );
+  MarkdownOptions options, {
+  Set<MarkdownDocumentFacet> resolveInBackground =
+      const <MarkdownDocumentFacet>{},
+}) {
+  return Future<MarkdownDocument>.microtask(() {
+    final MarkdownDocument doc = engine.parse(source, options: options);
+    doc.resolveFacets(resolveInBackground);
+    return doc;
+  });
 }

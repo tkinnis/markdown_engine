@@ -12,11 +12,20 @@ import 'isolate_parse.dart';
 final class MarkdownDocumentReader extends ChangeNotifier
     implements ValueListenable<MarkdownDocument> {
   /// Creates a [MarkdownDocumentReader].
+  ///
+  /// When [resolveInBackground] is non-empty, each background isolate parse
+  /// materializes the requested [MarkdownDocumentFacet]s prior to
+  /// `Isolate.exit` so subsequent UI-isolate reads perform zero lazy AST walks.
   MarkdownDocumentReader({
     this.engine = const MarkdownEngine(),
     this.syncThreshold = defaultSyncThreshold,
+    Set<MarkdownDocumentFacet> resolveInBackground =
+        const <MarkdownDocumentFacet>{},
     MarkdownDocument? initialDocument,
   }) : assert(syncThreshold >= 0, 'syncThreshold must be non-negative'),
+       resolveInBackground = resolveInBackground.isEmpty
+           ? const <MarkdownDocumentFacet>{}
+           : Set<MarkdownDocumentFacet>.unmodifiable(resolveInBackground),
        _document =
            initialDocument ??
            MarkdownDocument(source: '', options: engine.defaultOptions),
@@ -32,8 +41,14 @@ final class MarkdownDocumentReader extends ChangeNotifier
   /// Minimum source length in UTF-16 code units parsed in a background isolate.
   final int syncThreshold;
 
+  /// Metadata facets materialized eagerly inside background isolate parses
+  /// prior to `Isolate.exit` (empty by default).
+  final Set<MarkdownDocumentFacet> resolveInBackground;
+
   MarkdownDocument _document;
   bool _hasRead;
+  bool _sawEdit = false;
+  IncrementalMarkdownParser? _incrementalParser;
   bool _isParsing = false;
   Object? _lastError;
   StackTrace? _lastStackTrace;
@@ -79,14 +94,30 @@ final class MarkdownDocumentReader extends ChangeNotifier
   /// Total number of completed parses executed on a background isolate.
   int get backgroundParseCount => _backgroundParseCount;
 
+  IncrementalMarkdownParser get _parser =>
+      _incrementalParser ??= IncrementalMarkdownParser(engine: engine);
+
   /// Parses [source] using [options] (or [engine]'s defaults).
   ///
-  /// Sources shorter than [syncThreshold] parse synchronously before returning;
-  /// sources at or above [syncThreshold] execute in a background isolate with
-  /// latest-wins coalescing so rapid edits skip superseded intermediate jobs.
+  /// When [edit] is supplied and a healthy settled [document] is present with
+  /// no background parse in flight, short inputs (`< syncThreshold`) execute
+  /// synchronously via [IncrementalMarkdownParser.parseIncremental], while
+  /// inputs at or above [syncThreshold] consult
+  /// [IncrementalMarkdownParser.plan]: [MarkdownReparsePlan.incremental]
+  /// updates execute synchronously via
+  /// [IncrementalMarkdownParser.parseIncremental] on the caller isolate, and
+  /// [MarkdownReparsePlan.full] updates execute in a background isolate with
+  /// latest-wins coalescing. When [edit] is `null`, takes the full-parse path
+  /// directly: inputs shorter than [syncThreshold] parse synchronously (keeping
+  /// raw [MarkdownEngine.parse] output when no [edit] has been supplied since
+  /// creation or [clear], and reconciling via [reconcileBlockIds] during an
+  /// active edit session such as Undo), while inputs at or above
+  /// [syncThreshold] execute in a background isolate and reconcile block and
+  /// list-item identifiers via [reconcileBlockIds].
   Future<MarkdownDocument> update(
     String source, {
     MarkdownOptions? options,
+    MarkdownTextEdit? edit,
   }) async {
     if (_isDisposed) {
       return _document;
@@ -113,18 +144,43 @@ final class MarkdownDocumentReader extends ChangeNotifier
       return waiter.future;
     }
 
+    if (edit != null) {
+      _sawEdit = true;
+    }
     final int requestGeneration = ++_generation;
+    final bool canUseIncrementalBase =
+        edit != null && _hasRead && !_isParsing && _lastError == null;
+    final bool runIncrementalAboveThreshold =
+        source.length >= syncThreshold &&
+        canUseIncrementalBase &&
+        _parser.plan(_document, source, edit: edit, options: effective) ==
+            MarkdownReparsePlan.incremental;
 
-    if (source.length < syncThreshold) {
+    if (source.length < syncThreshold || runIncrementalAboveThreshold) {
       _pendingSource = null;
       _pendingOptions = null;
       _pendingGeneration = requestGeneration;
       try {
-        final MarkdownDocument parsed = engine.parse(
-          source,
-          options: effective,
-        );
-        _document = parsed;
+        final MarkdownDocument nextDoc;
+        if (canUseIncrementalBase) {
+          nextDoc = _parser
+              .parseIncremental(
+                source,
+                previousDocument: _document,
+                edit: edit,
+                options: effective,
+              )
+              .document;
+        } else {
+          final MarkdownDocument parsed = engine.parse(
+            source,
+            options: effective,
+          );
+          nextDoc = (_sawEdit && _hasRead)
+              ? reconcileBlockIds(_document, parsed)
+              : parsed;
+        }
+        _document = nextDoc;
         _hasRead = true;
         _lastError = null;
         _lastStackTrace = null;
@@ -176,6 +232,7 @@ final class MarkdownDocumentReader extends ChangeNotifier
     _lastError = null;
     _lastStackTrace = null;
     _hasRead = false;
+    _sawEdit = false;
     _isParsing = false;
     _document = MarkdownDocument(source: '', options: engine.defaultOptions);
     _notifySafely();
@@ -198,12 +255,15 @@ final class MarkdownDocumentReader extends ChangeNotifier
             engine,
             nextSource,
             nextOptions,
+            resolveInBackground: resolveInBackground,
           );
           if (_isDisposed) {
             return;
           }
           if (jobGeneration == _generation) {
-            _document = parsed;
+            _document = _hasRead
+                ? reconcileBlockIds(_document, parsed)
+                : parsed;
             _hasRead = true;
             _lastError = null;
             _lastStackTrace = null;

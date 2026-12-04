@@ -14,6 +14,7 @@ export 'package:markdown_engine/markdown_engine.dart'
         MarkdownBlockNode,
         MarkdownBudgets,
         MarkdownDocument,
+        MarkdownDocumentFacet,
         MarkdownEngine,
         MarkdownFootnoteLabelMatching,
         MarkdownFootnoteReference,
@@ -22,8 +23,10 @@ export 'package:markdown_engine/markdown_engine.dart'
         MarkdownMathSyntax,
         MarkdownOptions,
         MarkdownOutlineItem,
+        MarkdownReparsePlan,
         MarkdownSlugStyle,
         MarkdownSubscriptRule,
+        MarkdownTextEdit,
         MarkdownTextStyle,
         MarkdownUrlPolicy,
         MathBlockNode,
@@ -31,7 +34,8 @@ export 'package:markdown_engine/markdown_engine.dart'
         SourceSpan,
         StreamingMarkdownController,
         TableAlignment,
-        isRemoteImageAddress;
+        isRemoteImageAddress,
+        reconcileBlockIds;
 
 export 'src/block_scope.dart' show MarkdownBlockScope;
 export 'src/built_in_renderers.dart' show MarkdownBuiltInRenderers;
