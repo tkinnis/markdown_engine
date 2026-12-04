@@ -456,6 +456,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       streamActiveListenable: streamActiveListenable,
       environment: env,
       resolvedBodyStyle: env.resolveTextStyle(resolvedTheme.bodyTextStyle()),
+      softBreakAsHardBreak: widget.document.options.softBreakAsHardBreak,
     );
 
     final Widget? cached = _cachedSliver;

@@ -47,6 +47,7 @@ final class MarkdownBlockRenderContext {
     this.spanRoot,
     this.suppressNestedBlockScope = false,
     this.inlinePositionSpan,
+    this.softBreakAsHardBreak = false,
   });
 
   /// Active visual theme.
@@ -108,6 +109,10 @@ final class MarkdownBlockRenderContext {
   /// across position shifts.
   final SourceSpan? inlinePositionSpan;
 
+  /// Whether soft line breaks render as hard line breaks, from the active
+  /// document's options.
+  final bool softBreakAsHardBreak;
+
   /// Returns a derived context with selected fields overridden.
   MarkdownBlockRenderContext copyWith({
     MarkdownThemeData? theme,
@@ -140,6 +145,7 @@ final class MarkdownBlockRenderContext {
       spanRoot: spanRoot,
       suppressNestedBlockScope: suppressNestedBlockScope,
       inlinePositionSpan: inlinePositionSpan,
+      softBreakAsHardBreak: softBreakAsHardBreak,
     );
   }
 
@@ -166,6 +172,7 @@ final class MarkdownBlockRenderContext {
       spanRoot: spanRoot,
       suppressNestedBlockScope: suppressNestedBlockScope,
       inlinePositionSpan: inlinePositionSpan,
+      softBreakAsHardBreak: softBreakAsHardBreak,
     );
   }
 
@@ -193,6 +200,7 @@ final class MarkdownBlockRenderContext {
       spanRoot: spanRoot,
       suppressNestedBlockScope: true,
       inlinePositionSpan: inlinePositionSpan,
+      softBreakAsHardBreak: softBreakAsHardBreak,
     );
   }
 
@@ -222,6 +230,7 @@ final class MarkdownBlockRenderContext {
       spanRoot: spanRoot,
       suppressNestedBlockScope: suppressNestedBlockScope,
       inlinePositionSpan: inlinePositionSpan,
+      softBreakAsHardBreak: softBreakAsHardBreak,
     );
   }
 
@@ -245,7 +254,8 @@ final class MarkdownBlockRenderContext {
           resolvedBodyStyle == other.resolvedBodyStyle &&
           identical(spanRoot, other.spanRoot) &&
           suppressNestedBlockScope == other.suppressNestedBlockScope &&
-          inlinePositionSpan == other.inlinePositionSpan;
+          inlinePositionSpan == other.inlinePositionSpan &&
+          softBreakAsHardBreak == other.softBreakAsHardBreak;
 
   @override
   int get hashCode => Object.hash(
@@ -266,6 +276,7 @@ final class MarkdownBlockRenderContext {
     spanRoot,
     suppressNestedBlockScope,
     inlinePositionSpan,
+    softBreakAsHardBreak,
   );
 }
 
@@ -874,7 +885,12 @@ Widget _buildHeading(
       theme.headingTextStyle(node.level),
     );
     final ({InlineSpan span, String plainText}) built =
-        buildFastSimpleInlineSpan(node.children, effectiveStyle, theme);
+        buildFastSimpleInlineSpan(
+          node.children,
+          effectiveStyle,
+          theme,
+          softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
+        );
     headingCore = FastMarkdownText(
       span: built.span,
       plainText: built.plainText,
@@ -917,6 +933,7 @@ Widget _buildHeading(
             environment: renderContext.environment,
             positionSpan: renderContext.inlinePositionSpan,
             resolveHtml: renderContext.resolveHtml,
+            softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
           ),
           if (node.level <= 2) ...<Widget>[
             bm.headingDividerSpacing == 6.0
@@ -1037,6 +1054,7 @@ Widget _buildParagraph(
     effectiveStyleOverride: renderContext.resolvedBodyStyle,
     positionSpan: renderContext.inlinePositionSpan,
     resolveHtml: renderContext.resolveHtml,
+    softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
   );
 }
 
@@ -1375,7 +1393,12 @@ Widget _buildBlockQuote(
         quoteTheme.bodyTextStyle(),
       );
       final ({InlineSpan span, String plainText}) built =
-          buildFastSimpleInlineSpan(para.children, effectiveStyle, quoteTheme);
+          buildFastSimpleInlineSpan(
+            para.children,
+            effectiveStyle,
+            quoteTheme,
+            softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
+          );
       final EdgeInsetsGeometry fastPadding =
           bm.blockquoteBorderWidth == 4.0 &&
               bm.blockquotePaddingStart == 14.0 &&
@@ -2136,6 +2159,8 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
                           ?.withSelectionMouseCursor(SystemMouseCursors.click),
                       positionSpan: widget.renderContext.inlinePositionSpan,
                       resolveHtml: widget.renderContext.resolveHtml,
+                      softBreakAsHardBreak:
+                          widget.renderContext.softBreakAsHardBreak,
                     ),
                   ),
                 ],
@@ -2257,6 +2282,7 @@ Widget _buildFigureBlock(
             environment: renderContext.environment,
             positionSpan: renderContext.inlinePositionSpan,
             resolveHtml: renderContext.resolveHtml,
+            softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
           ),
         ],
       ],
@@ -2375,6 +2401,7 @@ Widget _buildDefinitionList(
                 environment: renderContext.environment,
                 positionSpan: renderContext.inlinePositionSpan,
                 resolveHtml: renderContext.resolveHtml,
+                softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
               ),
               for (final List<MarkdownBlockNode> def in groups[g].definitions)
                 Padding(
@@ -2553,6 +2580,7 @@ Widget _buildFootnoteDefinition(
         trailingSpans: trailingSpans,
         positionSpan: noteContext.inlinePositionSpan,
         resolveHtml: noteContext.resolveHtml,
+        softBreakAsHardBreak: noteContext.softBreakAsHardBreak,
       ),
     );
     if (node.children.length == 1) {

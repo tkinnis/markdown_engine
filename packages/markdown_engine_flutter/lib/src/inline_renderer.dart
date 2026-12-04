@@ -273,6 +273,7 @@ bool canBuildFastSimpleInlines(List<MarkdownInlineNode> nodes) {
   TextStyle effectiveStyle,
   MarkdownThemeData theme, {
   TextStyle? cachedCodeSpanStyle,
+  bool softBreakAsHardBreak = false,
 }) {
   if (nodes.isEmpty) {
     return (span: TextSpan(text: '', style: effectiveStyle), plainText: '');
@@ -286,9 +287,10 @@ bool canBuildFastSimpleInlines(List<MarkdownInlineNode> nodes) {
           plainText: single.text,
         );
       case SoftBreakNode():
+        final String softBreak = softBreakAsHardBreak ? '\n' : ' ';
         return (
-          span: TextSpan(text: ' ', style: effectiveStyle),
-          plainText: ' ',
+          span: TextSpan(text: softBreak, style: effectiveStyle),
+          plainText: softBreak,
         );
       case HardBreakNode():
       case InlineBreakNode():
@@ -338,6 +340,7 @@ bool canBuildFastSimpleInlines(List<MarkdownInlineNode> nodes) {
     theme,
     plainBuffer,
     cachedCodeSpanStyle: cachedCodeSpanStyle,
+    softBreakAsHardBreak: softBreakAsHardBreak,
   );
   return (
     span: TextSpan(style: effectiveStyle, children: spans),
@@ -356,12 +359,15 @@ TextStyle _deriveFastCodeSpanStyle(TextStyle base, MarkdownThemeData theme) {
   );
 }
 
-String? _trySinglePlainText(List<MarkdownInlineNode> nodes) {
+String? _trySinglePlainText(
+  List<MarkdownInlineNode> nodes, {
+  bool softBreakAsHardBreak = false,
+}) {
   if (nodes.length == 1) {
     final MarkdownInlineNode single = nodes.first;
     return switch (single) {
       TextNode() => single.text,
-      SoftBreakNode() => ' ',
+      SoftBreakNode() => softBreakAsHardBreak ? '\n' : ' ',
       HardBreakNode() || InlineBreakNode() => '\n',
       _ => null,
     };
@@ -374,9 +380,13 @@ void _appendStyledSimpleSpan(
   List<MarkdownInlineNode> children,
   TextStyle childStyle,
   MarkdownThemeData theme,
-  StringBuffer plainBuffer,
-) {
-  final String? singleChild = _trySinglePlainText(children);
+  StringBuffer plainBuffer, {
+  bool softBreakAsHardBreak = false,
+}) {
+  final String? singleChild = _trySinglePlainText(
+    children,
+    softBreakAsHardBreak: softBreakAsHardBreak,
+  );
   if (singleChild != null) {
     plainBuffer.write(singleChild);
     result.add(TextSpan(text: singleChild, style: childStyle));
@@ -390,6 +400,7 @@ void _appendStyledSimpleSpan(
         childStyle,
         theme,
         plainBuffer,
+        softBreakAsHardBreak: softBreakAsHardBreak,
       ),
     ),
   );
@@ -401,7 +412,9 @@ List<InlineSpan> _buildSimpleInlineChildren(
   MarkdownThemeData theme,
   StringBuffer plainBuffer, {
   TextStyle? cachedCodeSpanStyle,
+  bool softBreakAsHardBreak = false,
 }) {
+  final String softBreakPiece = softBreakAsHardBreak ? '\n' : ' ';
   final List<InlineSpan> result = <InlineSpan>[];
   String? singlePlain;
   StringBuffer? runBuf;
@@ -438,7 +451,7 @@ List<InlineSpan> _buildSimpleInlineChildren(
       case TextNode():
         pushPlain(node.text);
       case SoftBreakNode():
-        pushPlain(' ');
+        pushPlain(softBreakPiece);
       case HardBreakNode():
       case InlineBreakNode():
         pushPlain('\n');
@@ -456,6 +469,7 @@ List<InlineSpan> _buildSimpleInlineChildren(
           style.copyWith(fontStyle: FontStyle.italic),
           theme,
           plainBuffer,
+          softBreakAsHardBreak: softBreakAsHardBreak,
         );
       case StrongNode():
         flushPlain();
@@ -465,6 +479,7 @@ List<InlineSpan> _buildSimpleInlineChildren(
           style.copyWith(fontWeight: FontWeight.w700),
           theme,
           plainBuffer,
+          softBreakAsHardBreak: softBreakAsHardBreak,
         );
       case StrikethroughNode():
         flushPlain();
@@ -479,6 +494,7 @@ List<InlineSpan> _buildSimpleInlineChildren(
           ),
           theme,
           plainBuffer,
+          softBreakAsHardBreak: softBreakAsHardBreak,
         );
       case HighlightNode():
         flushPlain();
@@ -488,6 +504,7 @@ List<InlineSpan> _buildSimpleInlineChildren(
           theme.resolveHighlightStyle(style),
           theme,
           plainBuffer,
+          softBreakAsHardBreak: softBreakAsHardBreak,
         );
       default:
         break;
@@ -550,6 +567,7 @@ Widget buildFastOrRichInlineText(
   List<InlineSpan>? trailingSpans,
   SourceSpan? positionSpan,
   bool resolveHtml = false,
+  bool softBreakAsHardBreak = false,
 }) {
   if ((trailingSpans == null || trailingSpans.isEmpty) &&
       canBuildFastSimpleInlines(nodes)) {
@@ -558,7 +576,12 @@ Widget buildFastOrRichInlineText(
     final TextStyle effectiveStyle =
         effectiveStyleOverride ?? env.resolveTextStyle(baseStyle);
     final ({InlineSpan span, String plainText}) built =
-        buildFastSimpleInlineSpan(nodes, effectiveStyle, theme);
+        buildFastSimpleInlineSpan(
+          nodes,
+          effectiveStyle,
+          theme,
+          softBreakAsHardBreak: softBreakAsHardBreak,
+        );
     return FastMarkdownText(
       span: built.span,
       plainText: built.plainText,
@@ -590,6 +613,7 @@ Widget buildFastOrRichInlineText(
     trailingSpans: trailingSpans,
     positionSpan: positionSpan,
     resolveHtml: resolveHtml,
+    softBreakAsHardBreak: softBreakAsHardBreak,
   );
   if (contentPadding == null && minWidth == null && maxWidth == null) {
     return rich;
@@ -629,6 +653,7 @@ final class MarkdownInlineText extends StatefulWidget {
     this.trailingSpans,
     this.positionSpan,
     this.resolveHtml = false,
+    this.softBreakAsHardBreak = false,
   });
 
   /// Inline AST nodes to render.
@@ -671,6 +696,9 @@ final class MarkdownInlineText extends StatefulWidget {
 
   /// Whether the active document was parsed with `MarkdownOptions.resolveHtml`.
   final bool resolveHtml;
+
+  /// Whether soft line breaks render as hard line breaks.
+  final bool softBreakAsHardBreak;
 
   @override
   State<MarkdownInlineText> createState() => _MarkdownInlineTextState();
@@ -728,6 +756,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
   MarkdownRenderEnvironment? _cachedEnvironment;
   SourceSpan? _cachedPositionSpan;
   bool? _cachedResolveHtml;
+  bool? _cachedSoftBreakAsHardBreak;
 
   @override
   void didChangeDependencies() {
@@ -790,7 +819,8 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         widget.onRequestLoadRemoteImages == _cachedOnRequestLoadRemoteImages &&
         env == _cachedEnvironment &&
         widget.positionSpan == _cachedPositionSpan &&
-        widget.resolveHtml == _cachedResolveHtml) {
+        widget.resolveHtml == _cachedResolveHtml &&
+        widget.softBreakAsHardBreak == _cachedSoftBreakAsHardBreak) {
       return cached;
     }
 
@@ -882,6 +912,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     _cachedEnvironment = env;
     _cachedPositionSpan = widget.positionSpan;
     _cachedResolveHtml = widget.resolveHtml;
+    _cachedSoftBreakAsHardBreak = widget.softBreakAsHardBreak;
     return built;
   }
 
@@ -1312,6 +1343,9 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           mouseCursor: linkCursor,
         );
       case SoftBreakNode():
+        if (widget.softBreakAsHardBreak) {
+          return TextSpan(text: '\n', style: style);
+        }
         return TextSpan(
           text: ' ',
           style: _applyLinkUnderline(style, underlineLinkText),

@@ -2382,6 +2382,7 @@ final class _NonScrollingPayloadHostState
       streamActiveListenable: widget.streamActiveListenable,
       environment: env,
       resolvedBodyStyle: env.resolveTextStyle(resolvedTheme.bodyTextStyle()),
+      softBreakAsHardBreak: p.document.options.softBreakAsHardBreak,
     );
     if (_blockCacheContext != renderContext) {
       _clearPerBlockCache();

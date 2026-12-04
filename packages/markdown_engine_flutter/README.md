@@ -48,6 +48,7 @@ Use `MarkdownView.document(document: preParsed)` to display a pre-parsed `Markdo
 ## Key Features
 
 * **Built-In Math & Mermaid**: Renders LaTeX math via `tex_math_flutter` and fenced Mermaid diagrams via `pele_dart` out of the box with dual-budget LRU caching.
+* **Soft Breaks as Hard Breaks**: `MarkdownOptions.softBreakAsHardBreak` renders soft line breaks as hard breaks across `MarkdownView`, `SliverMarkdownDocument`, fast text, rich inline text, and the streaming canvas.
 * **Zero-Reparse Theme & Render Options**: Caches parsed AST blocks across widget updates and re-derives colors, geometry metrics (`MarkdownBlockMetrics`, `MarkdownListMetrics`, `MarkdownTableMetrics`, `MarkdownChromeMetrics`), `MarkdownRenderOptions` (`headingSemantics`, `followStreamEnd`), and Mermaid palettes without re-parsing source text, with `MarkdownThemeData.toCss({dark})` exporting matching standalone CSS.
 * **Directional RTL Support**: Mirrors blockquotes, alerts, ordered/unordered/task lists, definition lists, footnotes, `<details>` chevrons, Mermaid hover toolbars, horizontal overflow boxes, and unaligned table cells under `Directionality(textDirection: TextDirection.rtl)`.
 * **Lazy Sliver Virtualization**: `SliverMarkdownDocument` materializes only visible blocks keyed by `blockId` while preserving off-screen disclosures, selections, and cached extents.

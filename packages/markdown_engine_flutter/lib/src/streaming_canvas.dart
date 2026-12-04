@@ -794,6 +794,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
   EdgeInsets? _laidOutPadding;
   MarkdownThemeData? _laidOutTheme;
   MarkdownRenderEnvironment? _laidOutEnv;
+  bool? _laidOutSoftBreakAsHardBreak;
   _ResolvedCanvasStyles? _styles;
   double _totalHeight = 0.0;
   bool _hasViewportBand = false;
@@ -1156,22 +1157,30 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
     final List<MarkdownBlockNode> rawBlocks = payload.document.blocks;
     final int count = rawBlocks.length;
     final int startIdx = payload.startBlockIndex.clamp(0, count);
+    final bool softBreakAsHardBreak =
+        payload.document.options.softBreakAsHardBreak;
 
     final bool configInvalid =
         _laidOutContentWidth != contentWidth ||
         _laidOutPadding != pad ||
         _laidOutTheme != theme ||
-        _laidOutEnv != env;
+        _laidOutEnv != env ||
+        _laidOutSoftBreakAsHardBreak != softBreakAsHardBreak;
 
     if (configInvalid || _styles == null) {
       _styles?.dispose();
-      _styles = _ResolvedCanvasStyles(theme: theme, env: env);
+      _styles = _ResolvedCanvasStyles(
+        theme: theme,
+        env: env,
+        softBreakAsHardBreak: softBreakAsHardBreak,
+      );
     }
 
     _laidOutContentWidth = contentWidth;
     _laidOutPadding = pad;
     _laidOutTheme = theme;
     _laidOutEnv = env;
+    _laidOutSoftBreakAsHardBreak = softBreakAsHardBreak;
 
     if (startIdx >= count) {
       final bool hadContent =
@@ -1736,6 +1745,8 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         (_styles = _ResolvedCanvasStyles(
           theme: _effectiveTheme,
           env: _environment,
+          softBreakAsHardBreak:
+              _listenable.value.document.options.softBreakAsHardBreak,
         ));
     final double leftX = offset.dx + pad.left;
 
@@ -2407,10 +2418,15 @@ bool _sameCanvasBlock(MarkdownBlockNode a, MarkdownBlockNode b) {
 }
 
 final class _ResolvedCanvasStyles {
-  _ResolvedCanvasStyles({required this.theme, required this.env});
+  _ResolvedCanvasStyles({
+    required this.theme,
+    required this.env,
+    required this.softBreakAsHardBreak,
+  });
 
   final MarkdownThemeData theme;
   final MarkdownRenderEnvironment env;
+  final bool softBreakAsHardBreak;
 
   TextStyle? _bodyStyle;
   TextStyle get bodyStyle =>
@@ -2702,6 +2718,7 @@ final class _ResolvedCanvasStyles {
               node.children,
               effectiveStyle,
               activeTheme,
+              softBreakAsHardBreak: softBreakAsHardBreak,
             );
         final TextPainter tp;
         if (previousLayout is _CanvasHeadingLayout) {
@@ -2761,6 +2778,7 @@ final class _ResolvedCanvasStyles {
               effStyle,
               activeTheme,
               cachedCodeSpanStyle: cachedCodeStyle,
+              softBreakAsHardBreak: softBreakAsHardBreak,
             );
         final TextPainter tp;
         if (previousLayout is _CanvasParagraphLayout) {
