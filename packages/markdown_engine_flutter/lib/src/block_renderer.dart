@@ -1620,6 +1620,42 @@ String _alertGlyph(AlertKind kind) {
   }
 }
 
+TextStyle _listMarkerStyle(
+  MarkdownRenderEnvironment env,
+  MarkdownThemeData theme,
+) => env.resolveTextStyle(theme.bodyTextStyle(color: theme.muted));
+
+double _listOrderedMarkerWidth(
+  ListNode node,
+  MarkdownListMetrics lm,
+  MarkdownRenderEnvironment env,
+  MarkdownThemeData theme,
+) => node.ordered
+    ? lm.orderedMarkerWidth(
+        start: node.start,
+        itemCount: node.items.length,
+        delimiterLength: node.delimiter.length,
+        fontSize: theme.fontSize,
+        textScaler: env.textScaler,
+      )
+    : 0.0;
+
+SizedBox _listMarkerGapBox(MarkdownListMetrics lm, MarkdownThemeData theme) {
+  final double effMarkerGap = lm.effectiveMarkerGap(theme.fontSize);
+  return effMarkerGap == 8.0
+      ? const SizedBox(width: 8.0)
+      : SizedBox(width: effMarkerGap);
+}
+
+String _listBulletFor(int listDepth) => switch (listDepth % 3) {
+  0 => '•',
+  1 => '◦',
+  _ => '▪',
+};
+
+double _listItemGap(ListNode node, MarkdownListMetrics lm) =>
+    node.tight ? lm.tightItemSpacing : lm.looseItemSpacing;
+
 Widget _buildList(
   BuildContext context,
   ListNode node,
@@ -1636,30 +1672,13 @@ Widget _buildList(
   );
   final MarkdownRenderEnvironment env =
       renderContext.environment ?? MarkdownRenderEnvironment.resolve(context);
-  final TextStyle markerStyle = env.resolveTextStyle(
-    theme.bodyTextStyle(color: theme.muted),
-  );
-  final double orderedWidth = node.ordered
-      ? lm.orderedMarkerWidth(
-          start: node.start,
-          itemCount: items.length,
-          delimiterLength: node.delimiter.length,
-          fontSize: theme.fontSize,
-          textScaler: env.textScaler,
-        )
-      : 0.0;
-  final double effMarkerGap = lm.effectiveMarkerGap(theme.fontSize);
-  final SizedBox markerGapBox = effMarkerGap == 8.0
-      ? const SizedBox(width: 8.0)
-      : SizedBox(width: effMarkerGap);
+  final TextStyle markerStyle = _listMarkerStyle(env, theme);
+  final double orderedWidth = _listOrderedMarkerWidth(node, lm, env, theme);
+  final SizedBox markerGapBox = _listMarkerGapBox(lm, theme);
   final String? sharedBullet;
   final TextSpan? sharedBulletSpan;
   if (!node.ordered) {
-    sharedBullet = switch (renderContext.listDepth % 3) {
-      0 => '•',
-      1 => '◦',
-      _ => '▪',
-    };
+    sharedBullet = _listBulletFor(renderContext.listDepth);
     sharedBulletSpan = TextSpan(text: sharedBullet, style: markerStyle);
   } else {
     sharedBullet = null;
@@ -1690,7 +1709,7 @@ Widget _buildList(
     );
   }
 
-  final double itemGap = node.tight ? lm.tightItemSpacing : lm.looseItemSpacing;
+  final double itemGap = _listItemGap(node, lm);
   return Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     mainAxisSize: MainAxisSize.min,
