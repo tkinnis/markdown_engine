@@ -61,6 +61,17 @@ enum MarkdownSubscriptRule {
   tight,
 }
 
+/// Shortcode table used when [MarkdownOptions.emoji] is `true`.
+enum MarkdownEmojiSet {
+  /// The 40-entry table.
+  compact,
+
+  /// GitHub's gemoji Unicode aliases (gemoji v4.1.0, 1,913 aliases).
+  /// Image-only codes such as `:octocat:` and aliases gemoji does not define
+  /// stay typed text.
+  gemoji,
+}
+
 /// Configuration options controlling Markdown parsing, extension support,
 /// sanitization, and complexity budgets.
 @immutable
@@ -104,6 +115,7 @@ final class MarkdownOptions {
     this.mathSyntax = MarkdownMathSyntax.engine,
     this.alertPlacement = MarkdownAlertPlacement.anyDepth,
     this.subscriptRule = MarkdownSubscriptRule.any,
+    this.emojiSet = MarkdownEmojiSet.compact,
     this.softBreakAsHardBreak = false,
   }) : _maxInputLength = maxInputLength,
        _maxNestingDepth = maxNestingDepth,
@@ -156,6 +168,7 @@ final class MarkdownOptions {
        mathSyntax = MarkdownMathSyntax.engine,
        alertPlacement = MarkdownAlertPlacement.anyDepth,
        subscriptRule = MarkdownSubscriptRule.any,
+       emojiSet = MarkdownEmojiSet.compact,
        _maxInputLength = maxInputLength,
        _maxNestingDepth = maxNestingDepth,
        assert(
@@ -201,6 +214,7 @@ final class MarkdownOptions {
     this.mathSyntax = MarkdownMathSyntax.engine,
     this.alertPlacement = MarkdownAlertPlacement.anyDepth,
     this.subscriptRule = MarkdownSubscriptRule.any,
+    this.emojiSet = MarkdownEmojiSet.compact,
     this.softBreakAsHardBreak = false,
   }) : gfmTables = true,
        gfmStrikethrough = true,
@@ -234,6 +248,7 @@ final class MarkdownOptions {
     this.mathSyntax = MarkdownMathSyntax.engine,
     this.alertPlacement = MarkdownAlertPlacement.anyDepth,
     this.subscriptRule = MarkdownSubscriptRule.any,
+    this.emojiSet = MarkdownEmojiSet.compact,
     this.softBreakAsHardBreak = false,
   }) : gfmTables = true,
        gfmStrikethrough = true,
@@ -268,6 +283,100 @@ final class MarkdownOptions {
          maxNestingDepth == null || maxNestingDepth >= 0,
          'maxNestingDepth must be non-negative',
        );
+
+  /// GitHub file rendering.
+  ///
+  /// Enables GFM, footnotes, alerts, frontmatter, math, heading slugs, gemoji
+  /// shortcodes, `<details>`, `<figure>`, aligned blocks, `<kbd>` and resolved
+  /// raw HTML, with GitHub's slug, footnote-label, math, alert and subscript
+  /// rules and the strict URL policy. Highlight, definition lists, superscript,
+  /// subscript, smart punctuation, explicit heading ids and abbreviations stay
+  /// literal text. Budgets and URL policies come from the parameters.
+  const MarkdownOptions.github({
+    this.budgets = const MarkdownBudgets(),
+    this.urlPolicy = const MarkdownUrlPolicy.strict(),
+    this.imageUrlPolicy,
+  }) : gfmTables = true,
+       gfmStrikethrough = true,
+       gfmTaskLists = true,
+       gfmAutolinks = true,
+       gfmTagFilter = true,
+       footnotes = true,
+       alerts = true,
+       frontmatter = true,
+       definitionLists = false,
+       math = true,
+       headingSlugs = true,
+       highlight = false,
+       subscript = false,
+       superscript = false,
+       emoji = true,
+       smartPunctuation = false,
+       explicitHeadingIds = false,
+       detailsBlocks = true,
+       figureBlocks = true,
+       alignedBlocks = true,
+       kbd = true,
+       abbreviations = false,
+       inlineBreaks = true,
+       resolveHtml = true,
+       sanitizeHtml = false,
+       sanitizeUrls = true,
+       collapseNestedStrong = false,
+       _maxInputLength = null,
+       _maxNestingDepth = null,
+       headingSlugStyle = MarkdownSlugStyle.github,
+       footnoteLabelMatching = MarkdownFootnoteLabelMatching.normalized,
+       mathSyntax = MarkdownMathSyntax.github,
+       alertPlacement = MarkdownAlertPlacement.topLevel,
+       subscriptRule = MarkdownSubscriptRule.any,
+       emojiSet = MarkdownEmojiSet.gemoji,
+       softBreakAsHardBreak = false;
+
+  /// GitHub comment rendering.
+  ///
+  /// Equals [MarkdownOptions.github] with `softBreakAsHardBreak: true`,
+  /// `headingSlugs: false` and `frontmatter: false`.
+  const MarkdownOptions.githubComment({
+    this.budgets = const MarkdownBudgets(),
+    this.urlPolicy = const MarkdownUrlPolicy.strict(),
+    this.imageUrlPolicy,
+  }) : gfmTables = true,
+       gfmStrikethrough = true,
+       gfmTaskLists = true,
+       gfmAutolinks = true,
+       gfmTagFilter = true,
+       footnotes = true,
+       alerts = true,
+       frontmatter = false,
+       definitionLists = false,
+       math = true,
+       headingSlugs = false,
+       highlight = false,
+       subscript = false,
+       superscript = false,
+       emoji = true,
+       smartPunctuation = false,
+       explicitHeadingIds = false,
+       detailsBlocks = true,
+       figureBlocks = true,
+       alignedBlocks = true,
+       kbd = true,
+       abbreviations = false,
+       inlineBreaks = true,
+       resolveHtml = true,
+       sanitizeHtml = false,
+       sanitizeUrls = true,
+       collapseNestedStrong = false,
+       _maxInputLength = null,
+       _maxNestingDepth = null,
+       headingSlugStyle = MarkdownSlugStyle.github,
+       footnoteLabelMatching = MarkdownFootnoteLabelMatching.normalized,
+       mathSyntax = MarkdownMathSyntax.github,
+       alertPlacement = MarkdownAlertPlacement.topLevel,
+       subscriptRule = MarkdownSubscriptRule.any,
+       emojiSet = MarkdownEmojiSet.gemoji,
+       softBreakAsHardBreak = true;
 
   /// Default maximum input document length in UTF-16 code units (`500000`).
   static const int defaultMaxInputLength =
@@ -409,6 +518,9 @@ final class MarkdownOptions {
   /// is enabled.
   final MarkdownSubscriptRule subscriptRule;
 
+  /// Shortcode table used when [emoji] is enabled.
+  final MarkdownEmojiSet emojiSet;
+
   /// Whether soft line breaks render as hard line breaks (`<br />` in HTML
   /// and `\n` in rendered text and Flutter views).
   final bool softBreakAsHardBreak;
@@ -474,6 +586,7 @@ final class MarkdownOptions {
     MarkdownMathSyntax? mathSyntax,
     MarkdownAlertPlacement? alertPlacement,
     MarkdownSubscriptRule? subscriptRule,
+    MarkdownEmojiSet? emojiSet,
     bool? softBreakAsHardBreak,
   }) {
     return MarkdownOptions(
@@ -515,6 +628,7 @@ final class MarkdownOptions {
       mathSyntax: mathSyntax ?? this.mathSyntax,
       alertPlacement: alertPlacement ?? this.alertPlacement,
       subscriptRule: subscriptRule ?? this.subscriptRule,
+      emojiSet: emojiSet ?? this.emojiSet,
       softBreakAsHardBreak: softBreakAsHardBreak ?? this.softBreakAsHardBreak,
     );
   }
@@ -560,7 +674,8 @@ final class MarkdownOptions {
           mathSyntax == other.mathSyntax &&
           alertPlacement == other.alertPlacement &&
           subscriptRule == other.subscriptRule &&
-          softBreakAsHardBreak == other.softBreakAsHardBreak;
+          softBreakAsHardBreak == other.softBreakAsHardBreak &&
+          emojiSet == other.emojiSet;
 
   @override
   int get hashCode => Object.hashAll(<Object?>[
@@ -602,6 +717,7 @@ final class MarkdownOptions {
     alertPlacement,
     subscriptRule,
     softBreakAsHardBreak,
+    emojiSet,
   ]);
 
   @override

@@ -109,7 +109,7 @@ final String page = HtmlRenderer(
 
 ## 2. Configuration
 
-`MarkdownOptions` provides four constructors for standard presets plus `copyWith(...)` for per-field overrides:
+`MarkdownOptions` provides six constructors for standard presets (including the two GitHub presets below) plus `copyWith(...)` for per-field overrides:
 
 | Preset Constructor | Enabled Feature Set |
 | :--- | :--- |
@@ -117,6 +117,29 @@ final String page = HtmlRenderer(
 | `const MarkdownOptions.commonMark(...)` | Strict CommonMark `0.31.2` compliance with all 23 extensions disabled (`false`), `sanitizeUrls: true`, and `urlPolicy: const MarkdownUrlPolicy()`. |
 | `const MarkdownOptions.gfm(...)` | Standard GitHub Flavored Markdown (`0.29.0.gfm.13`): fixes the five core GFM flags `true`, defaults `footnotes` and `headingSlugs` to `true`, leaves the remaining 16 extensions opt-in (`false`), and uses `const MarkdownUrlPolicy()`. |
 | `const MarkdownOptions.extended(...)` | Named preset matching `const MarkdownOptions()` with all 23 extensions enabled and `urlPolicy: const MarkdownUrlPolicy.strict()`. |
+
+### GitHub Presets
+
+`const MarkdownOptions.github({budgets, urlPolicy, imageUrlPolicy})` renders as GitHub renders a repository file, and `const MarkdownOptions.githubComment(...)` equals `github()` with `softBreakAsHardBreak: true`, `headingSlugs: false` and `frontmatter: false`.
+`budgets`, `urlPolicy` (strict by default) and `imageUrlPolicy` come from the parameters.
+
+| Field | `github()` value |
+| :--- | :--- |
+| `gfmTables`, `gfmStrikethrough`, `gfmTaskLists`, `gfmAutolinks`, `gfmTagFilter` | `true` |
+| `footnotes`, `alerts`, `frontmatter`, `math`, `headingSlugs`, `emoji` | `true` |
+| `detailsBlocks`, `figureBlocks`, `alignedBlocks`, `kbd`, `inlineBreaks` | `true` |
+| `definitionLists`, `highlight`, `subscript`, `superscript`, `smartPunctuation`, `explicitHeadingIds`, `abbreviations` | `false` |
+| `resolveHtml`, `sanitizeUrls` | `true` |
+| `sanitizeHtml`, `collapseNestedStrong`, `softBreakAsHardBreak` | `false` |
+| `headingSlugStyle` | `MarkdownSlugStyle.github` |
+| `footnoteLabelMatching` | `MarkdownFootnoteLabelMatching.normalized` |
+| `mathSyntax` | `MarkdownMathSyntax.github` |
+| `alertPlacement` | `MarkdownAlertPlacement.topLevel` |
+| `subscriptRule` | `MarkdownSubscriptRule.any` |
+| `emojiSet` | `MarkdownEmojiSet` | `MarkdownEmojiSet.compact` (`gemoji` in `.github()` / `.githubComment()`) | Shortcode table used when `emoji` is enabled: `compact` is the 40-entry table; `gemoji` is GitHub's 1,913 Unicode aliases, with image-only codes such as `:octocat:` left typed. |
+| `emojiSet` | `MarkdownEmojiSet.gemoji` |
+
+`dart run tool/verify_spec.dart --github` compares both presets with GitHub's recorded output; `REFERENCE.md` lists the recorded exceptions.
 
 ### Complete Option Reference
 
@@ -136,7 +159,7 @@ final String page = HtmlRenderer(
 | `highlight` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses `==text==` into `HighlightNode` (`<mark>`). |
 | `subscript` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses `~text~` into `SubscriptNode` (`<sub>`) without breaking `~~strike~~`, governed by `subscriptRule`. |
 | `superscript` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses `^text^` into `SuperscriptNode` (`<sup>`). |
-| `emoji` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Expands common `:shortcode:` emoji tokens (`:rocket:`, `:tada:`, etc.). |
+| `emoji` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Expands `:shortcode:` emoji tokens (`:rocket:`, `:tada:`, etc.) from the table `emojiSet` selects. |
 | `smartPunctuation` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Converts `--`, `---`, `...`, and straight quotes into typographic punctuation. |
 | `explicitHeadingIds` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses trailing `{#custom-id}` heading attributes into `HeadingNode.explicitId` and emits `id="..."` in HTML. |
 | `detailsBlocks` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Extracts `<details>` / `<summary>` blocks into structured `DetailsBlockNode`s. |
@@ -451,6 +474,8 @@ Importing `markdown_engine_flutter` also re-exports 31 core symbols from `markdo
 | `MarkdownView` | `String data`, plus optional `options`, `engine` | Parses `data` once in widget state, applies `IncrementalMarkdownParser` on subsequent edits, and skips re-parses across Light/Dark theme toggles. |
 | `MarkdownView.document` | `required MarkdownDocument document` | Renders a pre-parsed `MarkdownDocument` (for example from `MarkdownDocumentReader`) with zero parsing work inside the widget. |
 | `MarkdownView.streaming` | `required StreamingMarkdownController controller`, optional `markdownController`, `listenable`, `pollInterval` *(deprecated no-op)* | Subscribes to `StreamingMarkdownController` push listeners without polling timers, freezing settled rich blocks while streaming trailing content. |
+
+`MarkdownView(source, options: MarkdownOptions.github())` renders a GitHub file; the options object also selects the gemoji table for streamed and incrementally edited text.
 
 All three `MarkdownView` constructors accept the shared configuration parameters below:
 

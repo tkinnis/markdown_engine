@@ -8,6 +8,7 @@ import 'ast_walkers.dart';
 import 'block_parser.dart';
 import 'budgets.dart';
 import 'emoji.dart';
+import 'emoji_gemoji.dart';
 import 'entities.dart';
 import 'html_block_parser.dart';
 import 'link_definitions.dart';
@@ -6754,13 +6755,17 @@ final class _InlineScanner {
   List<MarkdownInlineNode> _applyEmojiShortcodes(
     List<MarkdownInlineNode> nodes,
   ) {
+    final bool gemoji = options.emojiSet == MarkdownEmojiSet.gemoji;
     return _mapTextNodes(nodes, (TextNode t) {
       if (!t.text.contains(':')) {
         return null;
       }
+      final Map<String, String> table = gemoji
+          ? gemojiShortcodes
+          : emojiShortcodes;
       final String replaced = t.text.replaceAllMapped(
         _emojiShortcodePattern,
-        (Match m) => emojiShortcodes[m.group(1)!] ?? m.group(0)!,
+        (Match m) => table[m.group(1)!] ?? m.group(0)!,
       );
       if (identical(replaced, t.text)) {
         return null;
