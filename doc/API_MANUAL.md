@@ -456,11 +456,11 @@ Generate deterministic GitHub-style heading anchor slugs via `HeadingSlugGenerat
 
 `package:markdown_engine_flutter/markdown_engine_flutter.dart` wraps `markdown_engine` in virtualized Flutter widgets, built-in OpenType TeX math (`tex_math_flutter`) and Mermaid diagram (`pele_dart` + `vector_graphics`) renderers, Material and widgets-first theming, background isolate document reading, and native text selection (requiring Dart `^3.13.0` and Flutter `>=3.47.0`).
 
-Importing `markdown_engine_flutter` also re-exports 31 core symbols from `markdown_engine`:
+Importing `markdown_engine_flutter` also re-exports 32 core symbols from `markdown_engine`:
 
 | Re-Export Category | Symbols |
 | :--- | :--- |
-| **Engine, Options & Document** | `MarkdownEngine`, `MarkdownOptions`, `MarkdownSlugStyle`, `MarkdownFootnoteLabelMatching`, `MarkdownMathSyntax`, `MarkdownAlertPlacement`, `MarkdownSubscriptRule`, `MarkdownDocument`, `MarkdownDocumentFacet`, `MarkdownOutlineItem`, `MarkdownFootnoteReference`, `MarkdownFrontmatter`, `MarkdownTextStyle` |
+| **Engine, Options & Document** | `MarkdownEngine`, `MarkdownOptions`, `MarkdownSlugStyle`, `MarkdownEmojiSet`, `MarkdownFootnoteLabelMatching`, `MarkdownMathSyntax`, `MarkdownAlertPlacement`, `MarkdownSubscriptRule`, `MarkdownDocument`, `MarkdownDocumentFacet`, `MarkdownOutlineItem`, `MarkdownFootnoteReference`, `MarkdownFrontmatter`, `MarkdownTextStyle` |
 | **Security & Budgets** | `MarkdownBudgets`, `MarkdownUrlPolicy`, `isRemoteImageAddress` |
 | **Incremental & Streaming** | `IncrementalMarkdownParser`, `IncrementalParseResult`, `MarkdownReparsePlan`, `MarkdownTextEdit`, `reconcileBlockIds`, `StreamingMarkdownController` |
 | **AST Nodes & Value Types** | `MarkdownBlockNode`, `MarkdownInlineNode`, `CodeBlockNode`, `ImageNode`, `MathBlockNode`, `MathInlineNode`, `AlertKind`, `TableAlignment`, `SourceSpan` |
