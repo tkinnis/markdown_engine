@@ -398,6 +398,18 @@ void main() {
       );
     });
 
+    test('html block links and email autolinks are filtered', () {
+      const String block =
+          '<div>\n<a href="http://blocked.example/q">q</a> ok@blocked.example\n</div>\n';
+      final String out = _parse(
+        block,
+        _resolve,
+      ).toHtml(render: MarkdownHtmlRenderOptions(linkFilter: pass));
+      expect(out, contains('>q</a>'));
+      expect(out, isNot(contains('href=')));
+      expect(_parse(block, _resolve).toHtml(), contains('mailto:'));
+    });
+
     test('a pass-all filter keeps corpus parity', () {
       for (final String name in <String>[
         'comment-inline-html-a-href',
