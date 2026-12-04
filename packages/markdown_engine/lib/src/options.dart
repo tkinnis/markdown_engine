@@ -17,6 +17,50 @@ enum MarkdownFootnoteLabelMatching {
   normalized,
 }
 
+/// Delimiter and block syntax rule applied when [MarkdownOptions.math] is
+/// `true`.
+enum MarkdownMathSyntax {
+  /// Default `markdown_engine` LaTeX math syntax: inline `$...$` (tight on
+  /// both sides, non-digit after closing `$`, no `$$`) and `\(...\)`, plus
+  /// display `$$...$$` and `\[...\]`.
+  engine,
+
+  /// GitHub math syntax: inline `$...$`, inline `$$...$$` and backtick
+  /// `` $`...`$ `` (with math suppressed inside links, images and HTML `<a>`
+  /// elements), plus display `$$...$$` and fenced ```` ```math ```` blocks;
+  /// `\(...\)` and `\[...\]` stay literal backslash escapes.
+  github,
+}
+
+/// Container nesting rule applied when [MarkdownOptions.alerts] is `true`.
+enum MarkdownAlertPlacement {
+  /// Default `markdown_engine` rule: extracts `[!NOTE]`, `[!TIP]`,
+  /// `[!IMPORTANT]`, `[!WARNING]` and `[!CAUTION]` callouts from blockquotes
+  /// at any container depth.
+  anyDepth,
+
+  /// GitHub rule: extracts alerts only from top-level document blockquotes,
+  /// keeping blockquotes nested inside lists, outer blockquotes, footnotes,
+  /// definition lists, `<details>`, `<figure>` or `<div align>` as
+  /// `BlockQuoteNode`s.
+  topLevel,
+}
+
+/// Delimiter rule applied to single-tilde `~...~` spans when
+/// [MarkdownOptions.subscript] is `true`.
+enum MarkdownSubscriptRule {
+  /// Default `markdown_engine` rule: every matched single-tilde `~...~` span
+  /// resolves to `SubscriptNode`.
+  any,
+
+  /// Tight subscript rule: a matched single-tilde `~...~` span resolves to
+  /// `SubscriptNode` only when its decoded inline content contains no
+  /// whitespace or line breaks; otherwise it falls through to
+  /// `StrikethroughNode` when [MarkdownOptions.gfmStrikethrough] is `true` or
+  /// literal text when `false`.
+  tight,
+}
+
 /// Configuration options controlling Markdown parsing, extension support,
 /// sanitization, and complexity budgets.
 @immutable
@@ -57,6 +101,10 @@ final class MarkdownOptions {
     this.imageUrlPolicy,
     this.headingSlugStyle = MarkdownSlugStyle.engine,
     this.footnoteLabelMatching = MarkdownFootnoteLabelMatching.exact,
+    this.mathSyntax = MarkdownMathSyntax.engine,
+    this.alertPlacement = MarkdownAlertPlacement.anyDepth,
+    this.subscriptRule = MarkdownSubscriptRule.any,
+    this.softBreakAsHardBreak = false,
   }) : _maxInputLength = maxInputLength,
        _maxNestingDepth = maxNestingDepth,
        assert(
@@ -79,6 +127,7 @@ final class MarkdownOptions {
     this.budgets = const MarkdownBudgets(),
     this.urlPolicy = const MarkdownUrlPolicy(),
     this.imageUrlPolicy,
+    this.softBreakAsHardBreak = false,
   }) : gfmTables = false,
        gfmStrikethrough = false,
        gfmTaskLists = false,
@@ -104,6 +153,9 @@ final class MarkdownOptions {
        inlineBreaks = false,
        headingSlugStyle = MarkdownSlugStyle.engine,
        footnoteLabelMatching = MarkdownFootnoteLabelMatching.exact,
+       mathSyntax = MarkdownMathSyntax.engine,
+       alertPlacement = MarkdownAlertPlacement.anyDepth,
+       subscriptRule = MarkdownSubscriptRule.any,
        _maxInputLength = maxInputLength,
        _maxNestingDepth = maxNestingDepth,
        assert(
@@ -146,6 +198,10 @@ final class MarkdownOptions {
     this.imageUrlPolicy,
     this.headingSlugStyle = MarkdownSlugStyle.engine,
     this.footnoteLabelMatching = MarkdownFootnoteLabelMatching.exact,
+    this.mathSyntax = MarkdownMathSyntax.engine,
+    this.alertPlacement = MarkdownAlertPlacement.anyDepth,
+    this.subscriptRule = MarkdownSubscriptRule.any,
+    this.softBreakAsHardBreak = false,
   }) : gfmTables = true,
        gfmStrikethrough = true,
        gfmTaskLists = true,
@@ -175,6 +231,10 @@ final class MarkdownOptions {
     this.imageUrlPolicy,
     this.headingSlugStyle = MarkdownSlugStyle.engine,
     this.footnoteLabelMatching = MarkdownFootnoteLabelMatching.exact,
+    this.mathSyntax = MarkdownMathSyntax.engine,
+    this.alertPlacement = MarkdownAlertPlacement.anyDepth,
+    this.subscriptRule = MarkdownSubscriptRule.any,
+    this.softBreakAsHardBreak = false,
   }) : gfmTables = true,
        gfmStrikethrough = true,
        gfmTaskLists = true,
@@ -235,7 +295,8 @@ final class MarkdownOptions {
   /// Enables footnote definitions and inline footnote references.
   final bool footnotes;
 
-  /// Enables GitHub-style blockquote alerts (`[!NOTE]`, `[!WARNING]`, etc.).
+  /// Enables GitHub-style blockquote alerts (`[!NOTE]`, `[!WARNING]`, etc.),
+  /// governed by [alertPlacement].
   final bool alerts;
 
   /// Enables leading YAML or TOML document frontmatter extraction.
@@ -253,8 +314,8 @@ final class MarkdownOptions {
   /// Enables PHP Markdown Extra style definition lists.
   final bool definitionLists;
 
-  /// Enables inline and display math spans (`$...$`, `$$...$$`, `\(...\)`,
-  /// `\[...\]`).
+  /// Enables inline and display math spans and blocks, governed by
+  /// [mathSyntax].
   final bool math;
 
   /// Enables deterministic GitHub-style heading anchor slug generation.
@@ -263,7 +324,8 @@ final class MarkdownOptions {
   /// Enables inline highlight syntax (`==text==`).
   final bool highlight;
 
-  /// Enables inline subscript syntax (`~text~`) without breaking `~~strike~~`.
+  /// Enables inline subscript syntax (`~text~`) without breaking `~~strike~~`,
+  /// governed by [subscriptRule].
   final bool subscript;
 
   /// Enables inline superscript syntax (`^text^`).
@@ -337,6 +399,20 @@ final class MarkdownOptions {
   /// Matching rule applied between footnote citations and definitions.
   final MarkdownFootnoteLabelMatching footnoteLabelMatching;
 
+  /// Delimiter and fence syntax used when [math] is enabled.
+  final MarkdownMathSyntax mathSyntax;
+
+  /// Nesting depth rule used when [alerts] is enabled.
+  final MarkdownAlertPlacement alertPlacement;
+
+  /// Whitespace rule applied to single-tilde subscript spans when [subscript]
+  /// is enabled.
+  final MarkdownSubscriptRule subscriptRule;
+
+  /// Whether soft line breaks render as hard line breaks (`<br />` in HTML
+  /// and `\n` in rendered text and Flutter views).
+  final bool softBreakAsHardBreak;
+
   /// Effective [MarkdownUrlPolicy] applied to image sources ([imageUrlPolicy]
   /// when non-null, otherwise [urlPolicy]).
   MarkdownUrlPolicy get effectiveImageUrlPolicy => imageUrlPolicy ?? urlPolicy;
@@ -395,6 +471,10 @@ final class MarkdownOptions {
     MarkdownUrlPolicy? imageUrlPolicy,
     MarkdownSlugStyle? headingSlugStyle,
     MarkdownFootnoteLabelMatching? footnoteLabelMatching,
+    MarkdownMathSyntax? mathSyntax,
+    MarkdownAlertPlacement? alertPlacement,
+    MarkdownSubscriptRule? subscriptRule,
+    bool? softBreakAsHardBreak,
   }) {
     return MarkdownOptions(
       gfmTables: gfmTables ?? this.gfmTables,
@@ -432,6 +512,10 @@ final class MarkdownOptions {
       headingSlugStyle: headingSlugStyle ?? this.headingSlugStyle,
       footnoteLabelMatching:
           footnoteLabelMatching ?? this.footnoteLabelMatching,
+      mathSyntax: mathSyntax ?? this.mathSyntax,
+      alertPlacement: alertPlacement ?? this.alertPlacement,
+      subscriptRule: subscriptRule ?? this.subscriptRule,
+      softBreakAsHardBreak: softBreakAsHardBreak ?? this.softBreakAsHardBreak,
     );
   }
 
@@ -472,7 +556,11 @@ final class MarkdownOptions {
           urlPolicy == other.urlPolicy &&
           imageUrlPolicy == other.imageUrlPolicy &&
           headingSlugStyle == other.headingSlugStyle &&
-          footnoteLabelMatching == other.footnoteLabelMatching;
+          footnoteLabelMatching == other.footnoteLabelMatching &&
+          mathSyntax == other.mathSyntax &&
+          alertPlacement == other.alertPlacement &&
+          subscriptRule == other.subscriptRule &&
+          softBreakAsHardBreak == other.softBreakAsHardBreak;
 
   @override
   int get hashCode => Object.hashAll(<Object?>[
@@ -510,6 +598,10 @@ final class MarkdownOptions {
     imageUrlPolicy,
     headingSlugStyle,
     footnoteLabelMatching,
+    mathSyntax,
+    alertPlacement,
+    subscriptRule,
+    softBreakAsHardBreak,
   ]);
 
   @override

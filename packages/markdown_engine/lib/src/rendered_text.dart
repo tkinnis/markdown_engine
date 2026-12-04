@@ -56,9 +56,11 @@ final class MarkdownRenderedSpan {
 /// rendered offsets to the [MarkdownInlineNode]s that produced them.
 ///
 /// Built from the parsed AST alone, following [MarkdownTextStyle.rendered]
-/// semantics: soft breaks become spaces, alert titles are included, list
-/// markers and task checkboxes are omitted, and footnote back-link arrows are
-/// retained. [text] equals the block's rendered `toPlainText` text.
+/// semantics: soft breaks become spaces (or `\n` when
+/// `MarkdownOptions.softBreakAsHardBreak` is `true`), alert titles are
+/// included, list markers and task checkboxes are omitted, and footnote
+/// back-link arrows are retained. [text] equals the block's rendered
+/// `toPlainText` text.
 ///
 /// Each call to `MarkdownDocument.renderedTextOf` builds a new instance in
 /// `O(nodes and text of the block's subtree)` and keeps nothing; the caller
@@ -203,6 +205,7 @@ final class MarkdownRenderedText {
 String renderDocumentPlainText(
   List<MarkdownBlockNode> blocks, {
   bool showFrontmatter = true,
+  bool softBreakAsHardBreak = false,
 }) {
   if (blocks.isEmpty) {
     return '';
@@ -213,7 +216,10 @@ String renderDocumentPlainText(
     if (!showFrontmatter && block is FrontmatterNode) {
       continue;
     }
-    final String text = renderBlockPlainText(block);
+    final String text = renderBlockPlainText(
+      block,
+      softBreakAsHardBreak: softBreakAsHardBreak,
+    );
     if (text.isNotEmpty) {
       parts.add(text);
     }
@@ -223,9 +229,13 @@ String renderDocumentPlainText(
 
 /// Package-internal rendered-style plain text of [block]: the text
 /// [buildRenderedText] gives, built by the same walk without the map.
-String renderBlockPlainText(MarkdownBlockNode block) {
+String renderBlockPlainText(
+  MarkdownBlockNode block, {
+  bool softBreakAsHardBreak = false,
+}) {
   final _RenderedTextAstBuilder builder = _RenderedTextAstBuilder(
     withSpans: false,
+    softBreakAsHardBreak: softBreakAsHardBreak,
   );
   builder._writeBlock(block, 0, 0);
   return builder.text;
@@ -264,9 +274,13 @@ void _countVisit() {
 
 /// Builds the [MarkdownRenderedText] of [block] in one walk of its subtree.
 /// Inline nodes in the map carry document-coordinate spans.
-MarkdownRenderedText buildRenderedText(MarkdownBlockNode block) {
+MarkdownRenderedText buildRenderedText(
+  MarkdownBlockNode block, {
+  bool softBreakAsHardBreak = false,
+}) {
   final _RenderedTextAstBuilder builder = _RenderedTextAstBuilder(
     withSpans: true,
+    softBreakAsHardBreak: softBreakAsHardBreak,
   );
   builder._writeBlock(block, 0, 0);
   return builder.finish(block.span);
@@ -276,9 +290,13 @@ MarkdownRenderedText buildRenderedText(MarkdownBlockNode block) {
 /// [withSpans] it also records, for each run, the leaf inline node that
 /// produced it; without, it builds the text alone, for `toPlainText`.
 final class _RenderedTextAstBuilder {
-  _RenderedTextAstBuilder({required this.withSpans});
+  _RenderedTextAstBuilder({
+    required this.withSpans,
+    bool softBreakAsHardBreak = false,
+  }) : _softBreakAsHardBreak = softBreakAsHardBreak;
 
   final bool withSpans;
+  final bool _softBreakAsHardBreak;
   final List<String> _chunks = <String>[];
   final List<MarkdownRenderedSpan> _spans = <MarkdownRenderedSpan>[];
   int _renderedLen = 0;
@@ -565,7 +583,7 @@ final class _RenderedTextAstBuilder {
       case TextNode():
         _emitRun(node.text, node, offD, lineD);
       case SoftBreakNode():
-        _emitRun(' ', node, offD, lineD);
+        _emitRun(_softBreakAsHardBreak ? '\n' : ' ', node, offD, lineD);
       case HardBreakNode():
       case InlineBreakNode():
         _emitRun('\n', node, offD, lineD);
@@ -587,6 +605,7 @@ final class _RenderedTextAstBuilder {
         if (node.isAutolink) {
           final _RenderedTextAstBuilder inner = _RenderedTextAstBuilder(
             withSpans: false,
+            softBreakAsHardBreak: _softBreakAsHardBreak,
           ).._writeInlines(rawLinkChildren(node), offD, lineD);
           _emitRun(inner.text, node, offD, lineD);
         } else {

@@ -473,7 +473,11 @@ final class _HtmlRenderState {
       case TextNode():
         writeEscapedHtml(buffer, node.text);
       case SoftBreakNode():
-        buffer.writeln();
+        if (options.softBreakAsHardBreak) {
+          buffer.writeln('<br />');
+        } else {
+          buffer.writeln();
+        }
       case HardBreakNode():
         buffer.writeln('<br />');
       case InlineBreakNode():

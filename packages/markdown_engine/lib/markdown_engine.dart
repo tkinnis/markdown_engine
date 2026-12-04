@@ -64,7 +64,13 @@ export 'src/incremental.dart'
         IncrementalParseResult,
         MarkdownReparsePlan,
         MarkdownTextEdit;
-export 'src/options.dart' show MarkdownFootnoteLabelMatching, MarkdownOptions;
+export 'src/options.dart'
+    show
+        MarkdownAlertPlacement,
+        MarkdownFootnoteLabelMatching,
+        MarkdownMathSyntax,
+        MarkdownOptions,
+        MarkdownSubscriptRule;
 export 'src/reconcile.dart' show reconcileBlockIds;
 export 'src/rendered_text.dart' show MarkdownRenderedSpan, MarkdownRenderedText;
 export 'src/security.dart' show MarkdownUrlPolicy, isRemoteImageAddress;

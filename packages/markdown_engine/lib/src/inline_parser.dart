@@ -1,4 +1,7 @@
+import 'dart:async' show Zone, runZoned;
 import 'dart:typed_data';
+
+import 'package:meta/meta.dart';
 
 import 'ast.dart';
 import 'ast_walkers.dart';
@@ -1019,6 +1022,15 @@ final class _InlineResolver {
   }) : _normalizeFootnoteLabels =
            options.footnoteLabelMatching ==
            MarkdownFootnoteLabelMatching.normalized,
+       _isGithubMath =
+           options.math && options.mathSyntax == MarkdownMathSyntax.github,
+       _tightSubscript =
+           options.subscript &&
+           options.subscriptRule == MarkdownSubscriptRule.tight,
+       _tightSubscriptNoStrike =
+           options.subscript &&
+           options.subscriptRule == MarkdownSubscriptRule.tight &&
+           !options.gfmStrikethrough,
        _normalizedSource = normalizedSource,
        _sourceBaseOffset = sourceBaseOffset,
        _sourceBaseLine = sourceBaseLine,
@@ -1032,6 +1044,17 @@ final class _InlineResolver {
   final MarkdownOptions options;
   final MarkdownBudgets budgets;
   final bool _normalizeFootnoteLabels;
+
+  /// Whether `$` runs resolve under [MarkdownMathSyntax.github].
+  final bool _isGithubMath;
+
+  /// Whether single-tilde spans holding whitespace are not subscript
+  /// ([MarkdownSubscriptRule.tight]).
+  final bool _tightSubscript;
+
+  /// Whether [_tightSubscript] applies with GFM strikethrough off, where a
+  /// tilde span that is not subscript stays literal.
+  final bool _tightSubscriptNoStrike;
   Map<String, MarkdownLinkDefinition> linkDefinitions;
   Map<String, RawFootnoteDef> rawFootnotes;
   Map<String, String> abbreviations;
@@ -3452,6 +3475,37 @@ bool _matchesWwwPrefixBeforeDot(String s, int dotIdx) {
       (c2 == 0x77 || c2 == 0x57);
 }
 
+final Object _inlineRuleStepZoneKey = Object();
+
+final class _InlineRuleSteps {
+  int count = 0;
+}
+
+/// Runs [action] and returns its result paired with the number of steps the
+/// GitHub math walk and the tight subscript whitespace check took inside
+/// [action]. Counted in debug builds only.
+@visibleForTesting
+(T, int) countGithubInlineRuleSteps<T>(T Function() action) {
+  final _InlineRuleSteps counter = _InlineRuleSteps();
+  final T result = runZoned<T>(
+    action,
+    zoneValues: <Object?, Object?>{_inlineRuleStepZoneKey: counter},
+  );
+  return (result, counter.count);
+}
+
+@pragma('vm:prefer-inline')
+void _countInlineRuleSteps([int delta = 1]) {
+  assert(() {
+    final _InlineRuleSteps? counter =
+        Zone.current[_inlineRuleStepZoneKey] as _InlineRuleSteps?;
+    if (counter != null) {
+      counter.count += delta;
+    }
+    return true;
+  }());
+}
+
 final class _InlineItem {
   _InlineItem.node(MarkdownInlineNode node, {this.inlineDepth = 0})
     : _node = node,
@@ -3565,6 +3619,23 @@ final class _InlineScanner {
   int _depthCappedFnStart = -1;
   int _depthCappedFnClose = -1;
 
+  /// Whether a `$` run was recorded for [_resolveGithubMathInActiveList].
+  bool _sawGithubDollar = false;
+
+  /// Source offset of the latest whitespace found by
+  /// [_activeRangeHasWhitespace], or -1.
+  int _lastWsOffset = -1;
+
+  /// Source range `[_wsFreeLo, _wsFreeHi)` whose decoded inline content is
+  /// known to hold no whitespace.
+  int _wsFreeLo = 0;
+  int _wsFreeHi = 0;
+
+  /// Scanner-local starts of the unmatched `[^label]` references recorded
+  /// under [MarkdownMathSyntax.github], parallel to the tail of the
+  /// resolver's undefined-reference list; null until one is recorded.
+  List<int>? _ghUndefFnLocalStarts;
+
   MarkdownOptions get options => resolver.options;
   MarkdownBudgets get budgets => resolver.budgets;
 
@@ -3608,6 +3679,11 @@ final class _InlineScanner {
     _lastCollectedMaxDepth = 0;
     _depthCappedFnStart = -1;
     _depthCappedFnClose = -1;
+    _sawGithubDollar = false;
+    _lastWsOffset = -1;
+    _wsFreeLo = 0;
+    _wsFreeHi = 0;
+    _ghUndefFnLocalStarts = null;
   }
 
   int get _lastGtPos => _cachedLastGtPos ??= input.lastIndexOf('>');
@@ -3760,6 +3836,10 @@ final class _InlineScanner {
         default:
           pos = _scanPlainText(pos);
       }
+    }
+
+    if (_sawGithubDollar) {
+      _resolveGithubMathInActiveList();
     }
 
     if (_delimHead != -1 && _sawClosingDelim) {
@@ -3987,7 +4067,10 @@ final class _InlineScanner {
       );
       return _skipLeadingSpacesAfterNewline(pos + 2);
     }
-    if (options.math && next == 0x28 && !_noClosingParenMath) {
+    if (next == 0x28 &&
+        options.math &&
+        !resolver._isGithubMath &&
+        !_noClosingParenMath) {
       final int? end = _tryHandleParenInlineMath(pos);
       if (end != null) {
         return end;
@@ -4133,6 +4216,9 @@ final class _InlineScanner {
   }
 
   int _handleInlineMath(int pos) {
+    if (resolver._isGithubMath) {
+      return _recordGithubDollarRun(pos);
+    }
     if (_noValidClosingDollar ||
         pos + 1 >= input.length ||
         input.codeUnitAt(pos + 1) == 0x24) {
@@ -4173,6 +4259,465 @@ final class _InlineScanner {
     _noValidClosingDollar = true;
     _appendText(r'$', _span(pos, pos + 1));
     return pos + 1;
+  }
+
+  /// Appends the maximal run of `$` at [pos] as literal text that carries its
+  /// run length, for [_resolveGithubMathInActiveList].
+  @pragma('vm:never-inline')
+  int _recordGithubDollarRun(int pos) {
+    final int len = input.length;
+    int end = pos + 1;
+    while (end < len && input.codeUnitAt(end) == 0x24) {
+      end++;
+    }
+    final int count = end - pos;
+    _sawGithubDollar = true;
+    _appendActiveItem(
+      _InlineItem.node(
+          TextNode(
+            count == 1
+                ? r'$'
+                : (count == 2 ? r'$$' : input.substring(pos, end)),
+            span: _span(pos, end),
+          ),
+        )
+        ..delimChar = 0x24
+        ..delimCount = count,
+    );
+    return end;
+  }
+
+  /// Records an unmatched `[^label]` citation and, under
+  /// [MarkdownMathSyntax.github], its scanner-local start, so a citation
+  /// that ends up inside a math span can be dropped again.
+  @pragma('vm:never-inline')
+  void _recordUndefinedFootnote(int fnStart, int fnEnd) {
+    resolver._recordUndefinedFootnoteRef(input, fnStart, fnEnd, blockSpan);
+    if (resolver._isGithubMath) {
+      (_ghUndefFnLocalStarts ??= <int>[]).add(fnStart);
+    }
+  }
+
+  /// Whether the character at [idx] is a `$` that no backslash escapes.
+  bool _isUnescapedDollarAt(int idx) {
+    if (idx < 0 || input.codeUnitAt(idx) != 0x24) {
+      return false;
+    }
+    int backslashes = 0;
+    int k = idx - 1;
+    while (k >= 0 && input.codeUnitAt(k) == 0x5C) {
+      backslashes++;
+      k--;
+    }
+    _countInlineRuleSteps(backslashes + 1);
+    return (backslashes & 1) == 0;
+  }
+
+  /// Whether math cannot span [item]: it is a resolved construct that GitHub
+  /// renders outside its math pass.
+  bool _isGithubMathBarrier(_InlineItem item) {
+    final MarkdownInlineNode? node = item._node;
+    return node is CodeSpanNode ||
+        node is LinkNode ||
+        node is ImageNode ||
+        node is AnchorInlineNode ||
+        node is RawHtmlInlineNode ||
+        node is InlineBreakNode ||
+        node is PictureInlineNode ||
+        node is KbdInlineNode ||
+        node is FootnoteRefNode ||
+        node is MathInlineNode;
+  }
+
+  static bool _isInlineHtmlWs(int cu) =>
+      cu == 0x20 || cu == 0x09 || cu == 0x0A || cu == 0x0D || cu == 0x0C;
+
+  /// Whether an HTML `<a>` element is open after [node], given whether one
+  /// was open before it.
+  bool _updateHtmlAnchorState(MarkdownInlineNode? node, bool inHtmlAnchor) {
+    if (node is LinkNode || node is AnchorInlineNode) {
+      return false;
+    }
+    if (node is RawHtmlInlineNode) {
+      final String html = node.html;
+      if (html.length >= 3 &&
+          (html.codeUnitAt(1) | 0x20) == 0x61 &&
+          (html.codeUnitAt(2) == 0x3E ||
+              html.codeUnitAt(2) == 0x2F ||
+              _isInlineHtmlWs(html.codeUnitAt(2)))) {
+        return true;
+      }
+      if (html.length >= 4 &&
+          html.codeUnitAt(1) == 0x2F &&
+          (html.codeUnitAt(2) | 0x20) == 0x61 &&
+          (html.codeUnitAt(3) == 0x3E || _isInlineHtmlWs(html.codeUnitAt(3)))) {
+        return false;
+      }
+    }
+    return inHtmlAnchor;
+  }
+
+  /// Whether the item at [idx] is the `$` of a `` $`...`$ `` span: a lone `$`
+  /// directly followed by a single-backtick code span and a lone `$`.
+  bool _isBacktickMathOpener(int idx) {
+    final _InlineItem d = _items[idx];
+    if (d.delimChar != 0x24 || d.delimCount != 1) {
+      return false;
+    }
+    final int cIdx = d.nextActive;
+    if (cIdx == -1) {
+      return false;
+    }
+    final _InlineItem c = _items[cIdx];
+    final MarkdownInlineNode? code = c._node;
+    if (code is! CodeSpanNode ||
+        d.itemSpan.endOffset != c.itemSpan.startOffset ||
+        c.itemSpan.length < 3 ||
+        input.codeUnitAt(c.itemSpan.startOffset - blockSpan.startOffset + 1) ==
+            0x60 ||
+        code.literal.trim().isEmpty) {
+      return false;
+    }
+    final int eIdx = c.nextActive;
+    if (eIdx == -1) {
+      return false;
+    }
+    final _InlineItem e = _items[eIdx];
+    return e.delimChar == 0x24 &&
+        e.delimCount == 1 &&
+        c.itemSpan.endOffset == e.itemSpan.startOffset &&
+        !_isUnescapedDollarAt(
+          d.itemSpan.startOffset - blockSpan.startOffset - 1,
+        );
+  }
+
+  /// Replaces the active items `[firstIdx .. lastIdx]` with one item holding
+  /// [node], deactivating the emphasis delimiters among them, and returns the
+  /// new item's index.
+  int _spliceActive(int firstIdx, int lastIdx, MarkdownInlineNode node) {
+    final int prev = _items[firstIdx].prevActive;
+    final int next = _items[lastIdx].nextActive;
+    int m = firstIdx;
+    while (m != next) {
+      _countInlineRuleSteps();
+      final _InlineItem mid = _items[m];
+      if (mid.isDelimiter) {
+        mid.isDelimiter = false;
+        mid.delimCount = 0;
+      }
+      m = mid.nextActive;
+    }
+    final int idx = _items.length;
+    _items.add(
+      _InlineItem.node(node)
+        ..prevActive = prev
+        ..nextActive = next,
+    );
+    if (prev != -1) {
+      _items[prev].nextActive = idx;
+    } else {
+      _activeHead = idx;
+    }
+    if (next != -1) {
+      _items[next].prevActive = idx;
+    } else {
+      _activeTail = idx;
+    }
+    return idx;
+  }
+
+  /// Resolves GitHub math over the active item list in one forward walk,
+  /// after the scan has decided every bracket, link, code span and HTML tag.
+  void _resolveGithubMathInActiveList() {
+    final int base = blockSpan.startOffset;
+    final int inputLen = input.length;
+    List<int>? intervals;
+    bool inHtmlAnchor = false;
+    int cur = _activeHead;
+    while (cur != -1) {
+      _countInlineRuleSteps();
+      final _InlineItem item = _items[cur];
+      if (_isGithubMathBarrier(item)) {
+        inHtmlAnchor = _updateHtmlAnchorState(item._node, inHtmlAnchor);
+        cur = item.nextActive;
+        continue;
+      }
+      if (inHtmlAnchor || item.delimChar != 0x24) {
+        cur = item.nextActive;
+        continue;
+      }
+      final int dStart = item.itemSpan.startOffset - base;
+      final int dEnd = item.itemSpan.endOffset - base;
+      final int dCount = item.delimCount;
+
+      if (_isBacktickMathOpener(cur)) {
+        final int cIdx = item.nextActive;
+        final int eIdx = _items[cIdx].nextActive;
+        final CodeSpanNode code = _items[cIdx]._node! as CodeSpanNode;
+        final int mathIdx = _spliceActive(
+          cur,
+          eIdx,
+          MathInlineNode(
+            code.literal,
+            span: _span(dStart, _items[eIdx].itemSpan.endOffset - base),
+          ),
+        );
+        cur = _items[mathIdx].nextActive;
+        continue;
+      }
+
+      if (dCount >= 3 || _isUnescapedDollarAt(dStart - 1)) {
+        cur = item.nextActive;
+        continue;
+      }
+
+      if (dCount == 2) {
+        int scanIdx = item.nextActive;
+        int matched = -1;
+        while (scanIdx != -1) {
+          _countInlineRuleSteps();
+          final _InlineItem s = _items[scanIdx];
+          if (_isGithubMathBarrier(s) || _isBacktickMathOpener(scanIdx)) {
+            break;
+          }
+          if (s.delimChar == 0x24 && s.delimCount == 2) {
+            final int cStart = s.itemSpan.startOffset - base;
+            if (input.substring(dEnd, cStart).trim().isNotEmpty) {
+              matched = scanIdx;
+            }
+            break;
+          }
+          scanIdx = s.nextActive;
+        }
+        if (matched != -1) {
+          final int cStart = _items[matched].itemSpan.startOffset - base;
+          final int mathIdx = _spliceActive(
+            cur,
+            matched,
+            MathInlineNode(
+              input.substring(dEnd, cStart),
+              span: _span(dStart, cStart + 2),
+            ),
+          );
+          if (_ghUndefFnLocalStarts != null) {
+            (intervals ??= <int>[]).addAll(<int>[dStart, cStart + 2]);
+          }
+          cur = _items[mathIdx].nextActive;
+          continue;
+        }
+        cur = item.nextActive;
+        continue;
+      }
+
+      // A single `$`: tight on its opening side, and after a non-word.
+      bool openerOk = dEnd < inputLen;
+      if (openerOk) {
+        openerOk = !isUnicodeWhitespace(codePointAt(input, dEnd));
+      }
+      if (openerOk && dStart > 0) {
+        final int prevCp = codePointBefore(input, dStart);
+        openerOk = !isUnicodeAlnum(prevCp) && prevCp != 0x5F;
+      }
+      if (openerOk) {
+        bool resolved = false;
+        int scanIdx = item.nextActive;
+        while (scanIdx != -1) {
+          _countInlineRuleSteps();
+          final _InlineItem s = _items[scanIdx];
+          final MarkdownInlineNode? sNode = s._node;
+          if (_isGithubMathBarrier(s) ||
+              sNode is SoftBreakNode ||
+              sNode is HardBreakNode ||
+              _isBacktickMathOpener(scanIdx)) {
+            break;
+          }
+          if (s.delimChar == 0x24) {
+            final int cStart = s.itemSpan.startOffset - base;
+            final int cEnd = s.itemSpan.endOffset - base;
+            bool afterOk = cStart + 1 >= inputLen;
+            if (!afterOk) {
+              final int afterCp = codePointAt(input, cStart + 1);
+              afterOk = !isUnicodeAlnum(afterCp) && afterCp != 0x5F;
+            }
+            if (afterOk && cStart > dEnd) {
+              final int cCount = s.delimCount;
+              final int closeIdx = scanIdx;
+              final int mathIdx = _spliceActive(
+                cur,
+                closeIdx,
+                MathInlineNode(
+                  input.substring(dEnd, cStart),
+                  span: _span(dStart, cStart + 1),
+                ),
+              );
+              if (_ghUndefFnLocalStarts != null) {
+                (intervals ??= <int>[]).addAll(<int>[dStart, cStart + 1]);
+              }
+              if (cCount == 1) {
+                cur = _items[mathIdx].nextActive;
+              } else {
+                final int remIdx = _items.length;
+                final int next = _items[mathIdx].nextActive;
+                _items.add(
+                  _InlineItem.node(
+                      TextNode(
+                        cCount == 2 ? r'$' : input.substring(cStart + 1, cEnd),
+                        span: _span(cStart + 1, cEnd),
+                      ),
+                    )
+                    ..delimChar = 0x24
+                    ..delimCount = cCount - 1
+                    ..prevActive = mathIdx
+                    ..nextActive = next,
+                );
+                _items[mathIdx].nextActive = remIdx;
+                if (next != -1) {
+                  _items[next].prevActive = remIdx;
+                } else {
+                  _activeTail = remIdx;
+                }
+                cur = remIdx;
+              }
+              resolved = true;
+            }
+            break;
+          }
+          scanIdx = s.nextActive;
+        }
+        if (resolved) {
+          continue;
+        }
+      }
+      cur = item.nextActive;
+    }
+
+    final List<int>? math = intervals;
+    final List<int>? starts = _ghUndefFnLocalStarts;
+    if (math != null && starts != null) {
+      final List<MarkdownFootnoteReference> refs =
+          resolver._undefinedFootnoteRefs!;
+      final int first = refs.length - starts.length;
+      int write = first;
+      int iv = 0;
+      for (int r = 0; r < starts.length; r++) {
+        _countInlineRuleSteps();
+        final int at = starts[r];
+        while (iv < math.length && math[iv + 1] <= at) {
+          iv += 2;
+        }
+        if (iv >= math.length || math[iv] > at) {
+          refs[write++] = refs[first + r];
+        }
+      }
+      refs.length = write;
+    }
+  }
+
+  /// Whether the decoded inline content between [opener] and the closing item
+  /// at [closerItemIdx] holds whitespace or a line break.
+  bool _activeRangeHasWhitespace(_InlineItem opener, int closerItemIdx) {
+    _countInlineRuleSteps();
+    final int startOff = opener.itemSpan.endOffset;
+    final int endOff = _items[closerItemIdx].itemSpan.startOffset;
+    if (_lastWsOffset >= startOff && _lastWsOffset < endOff) {
+      return true;
+    }
+    int cur = opener.nextActive;
+    while (cur != -1 && cur != closerItemIdx) {
+      _countInlineRuleSteps();
+      final _InlineItem item = _items[cur];
+      final MarkdownInlineNode? node = item._node;
+      if (node != null && _nodeHasDecodedWhitespace(node)) {
+        return true;
+      }
+      cur = item.nextActive;
+    }
+    _noteWhitespaceFree(startOff, endOff);
+    return false;
+  }
+
+  /// Widens the known whitespace-free source range by `[lo, hi)` when the two
+  /// touch, and replaces it otherwise.
+  void _noteWhitespaceFree(int lo, int hi) {
+    if (_wsFreeHi > _wsFreeLo && lo <= _wsFreeHi && hi >= _wsFreeLo) {
+      if (lo < _wsFreeLo) {
+        _wsFreeLo = lo;
+      }
+      if (hi > _wsFreeHi) {
+        _wsFreeHi = hi;
+      }
+    } else {
+      _wsFreeLo = lo;
+      _wsFreeHi = hi;
+    }
+  }
+
+  bool _stringHasWhitespace(String s, int nodeStart) {
+    final int n = s.length;
+    for (int k = 0; k < n; k++) {
+      final int cu = s.codeUnitAt(k);
+      if (cu == 0x20 ||
+          (cu >= 0x09 && cu <= 0x0D) ||
+          (cu >= 0x80 && isUnicodeWhitespace(codePointAt(s, k)))) {
+        _countInlineRuleSteps(k + 1);
+        _lastWsOffset = nodeStart;
+        return true;
+      }
+    }
+    _countInlineRuleSteps(n);
+    return false;
+  }
+
+  bool _childrenHaveWhitespace(List<MarkdownInlineNode> children) {
+    for (int i = 0; i < children.length; i++) {
+      if (_nodeHasDecodedWhitespace(children[i])) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool _nodeHasDecodedWhitespace(MarkdownInlineNode node) {
+    _countInlineRuleSteps();
+    final int start = node.span.startOffset;
+    if (start >= _wsFreeLo && node.span.endOffset <= _wsFreeHi) {
+      return false;
+    }
+    switch (node) {
+      case SoftBreakNode() || HardBreakNode() || InlineBreakNode():
+        _lastWsOffset = start;
+        return true;
+      case TextNode(:final String text):
+        return _stringHasWhitespace(text, start);
+      case CodeSpanNode(:final String literal):
+        return _stringHasWhitespace(literal, start);
+      case MathInlineNode(:final String latex):
+        return _stringHasWhitespace(latex, start);
+      case ImageNode(:final String alt):
+        return _stringHasWhitespace(alt, start);
+      case PictureInlineNode(:final String alt):
+        return _stringHasWhitespace(alt, start);
+      case RawHtmlInlineNode() || AnchorInlineNode() || FootnoteRefNode():
+        return false;
+      case EmphasisNode(:final List<MarkdownInlineNode> children):
+        return _childrenHaveWhitespace(children);
+      case StrongNode(:final List<MarkdownInlineNode> children):
+        return _childrenHaveWhitespace(children);
+      case StrikethroughNode(:final List<MarkdownInlineNode> children):
+        return _childrenHaveWhitespace(children);
+      case HighlightNode(:final List<MarkdownInlineNode> children):
+        return _childrenHaveWhitespace(children);
+      case SubscriptNode(:final List<MarkdownInlineNode> children):
+        return _childrenHaveWhitespace(children);
+      case SuperscriptNode(:final List<MarkdownInlineNode> children):
+        return _childrenHaveWhitespace(children);
+      case LinkNode(:final List<MarkdownInlineNode> children):
+        return _childrenHaveWhitespace(children);
+      case KbdInlineNode(:final List<MarkdownInlineNode> children):
+        return _childrenHaveWhitespace(children);
+      case AbbrInlineNode(:final List<MarkdownInlineNode> children):
+        return _childrenHaveWhitespace(children);
+    }
   }
 
   int _handleOpenAngle(int pos) {
@@ -4782,12 +5327,7 @@ final class _InlineScanner {
       if (_depthCappedFnClose == pos) {
         final int fnStart = _depthCappedFnStart;
         _depthCappedFnClose = -1;
-        resolver._recordUndefinedFootnoteRef(
-          input,
-          fnStart,
-          pos + 1,
-          blockSpan,
-        );
+        _recordUndefinedFootnote(fnStart, pos + 1);
       }
       _appendText(']', _span(pos, pos + 1));
       return pos + 1;
@@ -4799,12 +5339,7 @@ final class _InlineScanner {
       if (_depthCappedFnClose == pos) {
         final int fnStart = _depthCappedFnStart;
         _depthCappedFnClose = -1;
-        resolver._recordUndefinedFootnoteRef(
-          input,
-          fnStart,
-          pos + 1,
-          blockSpan,
-        );
+        _recordUndefinedFootnote(fnStart, pos + 1);
       }
       _appendText(']', _span(pos, pos + 1));
       return pos + 1;
@@ -4887,24 +5422,14 @@ final class _InlineScanner {
       if (_depthCappedFnClose == pos) {
         final int fnStart = _depthCappedFnStart;
         _depthCappedFnClose = -1;
-        resolver._recordUndefinedFootnoteRef(
-          input,
-          fnStart,
-          pos + 1,
-          blockSpan,
-        );
+        _recordUndefinedFootnote(fnStart, pos + 1);
       } else {
         final int fnStart = opener.bracketSourcePos + (isImage ? 1 : 0);
         if (pos > fnStart + 2 &&
             input.codeUnitAt(fnStart + 1) == 0x5E &&
             options.footnotes &&
             _findFootnoteClose(fnStart + 2) == pos) {
-          resolver._recordUndefinedFootnoteRef(
-            input,
-            fnStart,
-            pos + 1,
-            blockSpan,
-          );
+          _recordUndefinedFootnote(fnStart, pos + 1);
         }
       }
       _appendText(']', _span(pos, pos + 1));
@@ -5334,6 +5859,12 @@ final class _InlineScanner {
       int openerPos = _prevDelim[currentPos];
       int foundOpenerPos = -1;
 
+      if (closer.delimChar == 0x7E &&
+          closer.origCount != 1 &&
+          resolver._tightSubscriptNoStrike) {
+        openerPos = bottomLimit;
+      }
+
       while (openerPos > bottomLimit) {
         final int openerItemIdx = _delimiterIndices[openerPos];
         final _InlineItem opener = _items[openerItemIdx];
@@ -5360,6 +5891,12 @@ final class _InlineScanner {
             !(opener.origCount % 3 == 0 && closer.origCount % 3 == 0)) {
           openerPos = _prevDelim[openerPos];
           continue;
+        }
+
+        if (closer.delimChar == 0x7E &&
+            resolver._tightSubscriptNoStrike &&
+            _activeRangeHasWhitespace(opener, closerItemIdx)) {
+          break;
         }
 
         foundOpenerPos = openerPos;
@@ -5476,8 +6013,15 @@ final class _InlineScanner {
 
       final MarkdownInlineNode wrapped;
       if (opener.delimChar == 0x7E) {
-        if (options.subscript && useCount == 1) {
+        if (options.subscript &&
+            useCount == 1 &&
+            (!resolver._tightSubscript ||
+                resolver._tightSubscriptNoStrike ||
+                !_activeRangeHasWhitespace(opener, closerItemIdx))) {
           wrapped = createFrozenSubscriptNode(children: children, span: emSpan);
+          if (resolver._tightSubscript) {
+            _noteWhitespaceFree(emSpan.startOffset, emSpan.endOffset);
+          }
         } else {
           wrapped = createFrozenStrikethroughNode(
             children: children,

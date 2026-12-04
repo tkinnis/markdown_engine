@@ -276,12 +276,18 @@ final class RawAlert extends RawBlock {
     required this.kind,
     required this.title,
     required this.children,
+    this.originalQuoteChildren,
     super.endsWithBlankLine,
   });
 
   final AlertKind kind;
   final String title;
   final List<RawBlock> children;
+
+  /// The blockquote's children as parsed, marker paragraph included; set only
+  /// under [MarkdownAlertPlacement.topLevel], where an enclosing HTML container
+  /// turns the alert back into a blockquote.
+  final List<RawBlock>? originalQuoteChildren;
 }
 
 /// Intermediate Phase 1 list container.
@@ -2003,7 +2009,12 @@ final class _BlockEngine {
            options.definitionLists ||
            options.detailsBlocks ||
            options.figureBlocks ||
-           options.alignedBlocks;
+           options.alignedBlocks,
+       _isGithubMath =
+           options.math && options.mathSyntax == MarkdownMathSyntax.github,
+       _topLevelAlertsOnly =
+           options.alerts &&
+           options.alertPlacement == MarkdownAlertPlacement.topLevel;
 
   String source;
   int lineCount;
@@ -2017,6 +2028,14 @@ final class _BlockEngine {
   /// figure, or aligned HTML containers. With all four off the hook only
   /// clears a definition-list flag that is never set.
   final bool _hasTopLevelFinalizeOptions;
+
+  /// Whether `\[...\]` display math is literal and fenced `math` code blocks
+  /// are display math ([MarkdownMathSyntax.github]).
+  final bool _isGithubMath;
+
+  /// Whether alerts are extracted from top-level blockquotes only
+  /// ([MarkdownAlertPlacement.topLevel]).
+  final bool _topLevelAlertsOnly;
   final MarkdownBudgets budgets;
   String idPrefix;
   bool recordBoundaries;
@@ -3299,7 +3318,8 @@ final class _BlockEngine {
         }
 
         // 4. Display Math Block (`$$` or `\[...\]`).
-        if (options.math && (firstCu == 0x24 || firstCu == 0x5C)) {
+        if (options.math &&
+            (firstCu == 0x24 || (firstCu == 0x5C && !_isGithubMath))) {
           if (_tryOpenMathBlock(
             cursor,
             lineRanges,
@@ -5053,6 +5073,17 @@ final class _BlockEngine {
           unescapedInfo = unescapeMarkdownString(rawInfo.trim());
           lang = _firstWordBeforeSpaceOrTab(unescapedInfo);
         }
+        if (_isGithubMath &&
+            lang != null &&
+            lang.length == 4 &&
+            _startsWithAsciiIgnoreCase(lang, 0, 'math')) {
+          return RawMathBlock(
+            blockId: block.blockId,
+            span: span,
+            latex: literal.trim(),
+            endsWithBlankLine: block.endsWithBlank,
+          );
+        }
         return RawCodeBlock(
           blockId: block.blockId,
           span: span,
@@ -5114,7 +5145,9 @@ final class _BlockEngine {
               options.alignedBlocks)) {
         children = _extractHtmlContainerExtensions(children);
       }
-      if (options.alerts && children.isNotEmpty) {
+      if (options.alerts &&
+          (isTopLevel || !_topLevelAlertsOnly) &&
+          children.isNotEmpty) {
         final RawBlock first = children[0];
         if (first is RawParagraph &&
             first.rawText.length >= 4 &&
@@ -5125,6 +5158,7 @@ final class _BlockEngine {
             span: span,
             children: children,
             endsWithBlank: block.endsWithBlank,
+            keepOriginalChildren: _topLevelAlertsOnly,
           );
           if (alert != null) {
             return alert;
@@ -5479,7 +5513,11 @@ final class _BlockEngine {
                   : budgets.maxBlocks - _blockCount;
               final Phase1Result sub = parseBlocks(
                 bodyText,
-                options.copyWith(definitionLists: false, frontmatter: false),
+                options.copyWith(
+                  definitionLists: false,
+                  frontmatter: false,
+                  alerts: options.alerts && !_topLevelAlertsOnly,
+                ),
                 baseOffset: next.span.startOffset,
                 baseLine: next.span.startLine,
                 idPrefix: '${idPrefix}dlsub-${++_subIdCounter}-',
@@ -5725,7 +5763,11 @@ final class _BlockEngine {
                 ),
                 summaryRaw: summary.text,
                 initiallyOpen: open,
-                children: freezeFreshList(resolvedInner),
+                children: freezeFreshList(
+                  _topLevelAlertsOnly
+                      ? _demoteInnerAlerts(resolvedInner)
+                      : resolvedInner,
+                ),
                 hasSummaryElement: !resolveHtml || hasSummary,
                 summaryStartLine: summary.startLine,
                 summaryFirstLineSuffixLen: summary.firstLineSuffixLen,
@@ -5800,7 +5842,11 @@ final class _BlockEngine {
                   ),
                   alignment: divOpen.alignment,
                   anchorId: divOpen.anchorId,
-                  children: freezeFreshList(resolvedInner),
+                  children: freezeFreshList(
+                    _topLevelAlertsOnly
+                        ? _demoteInnerAlerts(resolvedInner)
+                        : resolvedInner,
+                  ),
                 ),
               );
               i = j + 1;
@@ -5833,7 +5879,9 @@ final class _BlockEngine {
                     endLine: blocks[j].span.endLine,
                   ),
                   alignment: align,
-                  children: freezeFreshList(inner),
+                  children: freezeFreshList(
+                    _topLevelAlertsOnly ? _demoteInnerAlerts(inner) : inner,
+                  ),
                 ),
               );
               i = j + 1;
@@ -5922,7 +5970,9 @@ final class _BlockEngine {
           startLine: openBlock.span.startLine,
           endLine: closeSpan.endLine,
         ),
-        children: freezeFreshList(inner),
+        children: freezeFreshList(
+          _topLevelAlertsOnly ? _demoteInnerAlerts(inner) : inner,
+        ),
         captionRaw: caption?.text,
         captionStartLine: caption?.startLine ?? 0,
         captionFirstLineSuffixLen: caption?.firstLineSuffixLen ?? 0,
@@ -6335,6 +6385,7 @@ final class _BlockEngine {
     required SourceSpan span,
     required List<RawBlock> children,
     required bool endsWithBlank,
+    bool keepOriginalChildren = false,
   }) {
     if (children.isEmpty) {
       return null;
@@ -6381,8 +6432,30 @@ final class _BlockEngine {
       kind: kind,
       title: title,
       children: freezeFreshList(bodyChildren),
+      originalQuoteChildren: keepOriginalChildren
+          ? freezeFreshList(children)
+          : null,
       endsWithBlankLine: endsWithBlank,
     );
+  }
+
+  /// Replaces each [RawAlert] of [blocks] with the blockquote it was read
+  /// from, returning [blocks] itself when it holds none.
+  List<RawBlock> _demoteInnerAlerts(List<RawBlock> blocks) {
+    List<RawBlock>? out;
+    for (int i = 0; i < blocks.length; i++) {
+      final RawBlock b = blocks[i];
+      if (b is RawAlert && b.originalQuoteChildren != null) {
+        out ??= List<RawBlock>.of(blocks);
+        out[i] = RawBlockQuote(
+          blockId: b.blockId,
+          span: b.span,
+          children: b.originalQuoteChildren!,
+          endsWithBlankLine: b.endsWithBlankLine,
+        );
+      }
+    }
+    return out ?? blocks;
   }
 
   ({bool checked, String rest})? _extractTaskMarker(String rawText) {

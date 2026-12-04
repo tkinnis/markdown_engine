@@ -1411,7 +1411,7 @@ extension MarkdownDocExt on MarkdownDocument {
       );
       final String prevEntry = bareBase['markdown_engine.dart']!;
       bareBase['markdown_engine.dart'] = prevEntry.replaceFirst(
-        RegExp(r"export 'src/options\.dart' show [^;]+;"),
+        RegExp(r"export 'src/options\.dart'\s+show\s+[^;]+;"),
         "export 'src/options.dart';",
       );
       expect(
