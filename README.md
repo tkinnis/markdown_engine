@@ -73,7 +73,7 @@ Widget buildMarkdownSample(BuildContext context, MarkdownController controller) 
 Choose the right entry point for your workload:
 
 * **Inline source**: `MarkdownView(source)` parses once in widget state and applies incremental block diffing automatically on subsequent edits.
-* **Pre-parsed or large files**: Pair `MarkdownView.document` with `MarkdownDocumentReader` to parse inputs of `4096` or more UTF-16 code units in a background isolate.
+* **Pre-parsed or large files**: Pair `MarkdownView.document` with `MarkdownDocumentReader` to parse inputs of `4096` or more UTF-16 code units in a background isolate. `update(source, edit: edit)` parses bounded edits incrementally and `resolveInBackground` materializes chosen `MarkdownDocumentFacet`s before the document reaches the UI isolate.
 * **Live streams**: Bind `MarkdownView.streaming` to a `StreamingMarkdownController` for zero-poll push updates, pass `renderOptions: const MarkdownRenderOptions(followStreamEnd: true)` to keep the viewport pinned to the bottom until the user scrolls upward, and pass an optional `focusNode` for keyboard Select-All (`Cmd+A`) and Copy across slivers.
 
 ## Visual Showcase

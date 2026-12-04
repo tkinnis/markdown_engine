@@ -182,6 +182,7 @@ const MarkdownOptions hardenedOptions = MarkdownOptions.gfm(
 | `HtmlRenderer` | Renders `List<MarkdownBlockNode>` to CommonMark/GFM HTML while enforcing sanitization and output budgets. |
 | `IncrementalMarkdownParser` | Classifies edits via zero-parse `plan(...) -> MarkdownReparsePlan` and reuses unchanged prefix/suffix AST blocks, reference definitions, and metadata via `parseIncremental(..., {edit})`. |
 | `MarkdownTextEdit` / `MarkdownReparsePlan` | Half-open UTF-16 edit descriptor (`startOffset`, `oldEndOffset`, `newEndOffset`) and routing enum (`incremental`, `full`) for `IncrementalMarkdownParser`. |
+| `MarkdownDocument.resolveFacets` | Materializes the `MarkdownDocumentFacet`s named in its argument in place, for background-isolate loaders. |
 | `reconcileBlockIds` | Reconciles `previous` and `next` `MarkdownDocument`s across full reparses by prefix, suffix, and `contentHash` for top-level blocks and `ListItemNode`s. |
 | `StreamingMarkdownController` | Accumulates streamed chunks with frozen `settledBlocks` (frozen until a discard, which is published first with `settledPrefixBlockCount == 0`), `settledPrefixBlockCount` alignment, push listeners, per-document budgets, `replaceText()`, and full-parity `finish()`. |
 | `MarkdownBlockNode` / `MarkdownInlineNode` | Sealed Dart 3 AST hierarchies (18 block subtypes including `HtmlBlockNode.resolvedBlocks`, and 20 inline subtypes) with `SourceSpan`, `blockId`, `contentIdentity`, `contentHash`, `toPlainText()`, and `shiftSpan()`. |

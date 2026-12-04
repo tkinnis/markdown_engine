@@ -53,7 +53,7 @@ Use `MarkdownView.document(document: preParsed)` to display a pre-parsed `Markdo
 * **Directional RTL Support**: Mirrors blockquotes, alerts, ordered/unordered/task lists, definition lists, footnotes, `<details>` chevrons, Mermaid hover toolbars, horizontal overflow boxes, and unaligned table cells under `Directionality(textDirection: TextDirection.rtl)`.
 * **Lazy Sliver Virtualization**: `SliverMarkdownDocument` materializes only visible blocks keyed by `blockId` while preserving off-screen disclosures, selections, and cached extents.
 * **Push-Based Streaming Views**: `MarkdownView.streaming` binds directly to `StreamingMarkdownController` without polling timers while freezing settled rich blocks.
-* **Background Isolate Reader**: `MarkdownDocumentReader` parses short edits synchronously and offloads inputs of 4096 or more code units to an isolate with latest-wins coalescing.
+* **Background Isolate Reader**: `MarkdownDocumentReader` parses short edits synchronously and offloads inputs of 4096 or more code units to an isolate with latest-wins coalescing. `update(source, edit: edit)` parses bounded edits incrementally, `reconcileBlockIds` keeps block identity across background parses, and `resolveInBackground` materializes chosen `MarkdownDocumentFacet`s inside the isolate.
 * **Selection & Accessibility**: Integrates with `SelectionArea` and `SelectableRegion`, supports full-document Cmd+A across off-screen slivers, and exposes screen-reader `Semantics`.
 * **Defense-in-Depth Security**: Enforces `MarkdownUrlPolicy` (`delegates.urlPolicy ?? document.options.urlPolicy`) on interactive links and rendered images, gates external images via `MarkdownImagePolicy`, and shares `isRemoteImageAddress` (`MarkdownBuilderDelegates.isRemoteImageUrl`) with the core AST collector.
 * **Rich Native Widgets**: Renders headings with anchor navigation (including off-screen HTML anchors and `user-content-` prefix canonicalization under `MarkdownOptions(resolveHtml: true)`), GFM tables, task lists, GitHub alerts, frontmatter cards, disclosures, figures, definition lists, footnotes, `<picture>` light/dark sources with fallback metadata, and HTML blocks natively from core `HtmlBlockNode.resolvedBlocks` with zero build-time reparsing.
@@ -167,10 +167,16 @@ void onComplete() {
 Offload large Markdown files (4096 or more UTF-16 code units by default) onto a background isolate with `MarkdownDocumentReader` and automatic latest-wins coalescing while keeping short edits synchronous:
 
 ```dart
-final MarkdownDocumentReader reader = MarkdownDocumentReader();
+final MarkdownDocumentReader reader = MarkdownDocumentReader(
+  resolveInBackground: <MarkdownDocumentFacet>{MarkdownDocumentFacet.outline},
+);
 
 Future<void> loadMarkdown(String largeMarkdownText) async {
   await reader.update(largeMarkdownText);
+}
+
+Future<void> applyEdit(String editedText, MarkdownTextEdit edit) async {
+  await reader.update(editedText, edit: edit);
 }
 
 Widget buildLoadedDocument() {
