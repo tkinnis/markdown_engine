@@ -5238,12 +5238,13 @@ final class _InlineScanner {
 
   int _handleOpenBracket(int pos, {required bool isImage}) {
     resolver._leafSawOpenBracket = true;
+    final int markerLen = isImage ? 2 : 1;
+    final bool caret =
+        pos + markerLen + 1 < input.length &&
+        input.codeUnitAt(pos + markerLen) == 0x5E &&
+        options.footnotes;
     // Check footnote reference `[^label]` when enabled and not an image.
-    if (!isImage &&
-        options.footnotes &&
-        resolver.rawFootnotes.isNotEmpty &&
-        pos + 2 < input.length &&
-        input.codeUnitAt(pos + 1) == 0x5E) {
+    if (caret && !isImage && resolver.rawFootnotes.isNotEmpty) {
       final int close = _findFootnoteClose(pos + 2);
       if (close != -1) {
         final String label = input.substring(pos + 2, close);
@@ -5258,12 +5259,11 @@ final class _InlineScanner {
       }
     }
 
-    final int markerLen = isImage ? 2 : 1;
     // Enforce maxNestingDepth on bracket stack to guard against hostile deep nesting.
     final List<int> brackets = _bracketIndices ??= <int>[];
     if (brackets.length >= budgets.maxNestingDepth) {
-      if (options.footnotes) {
-        _queueDepthCappedUndefinedFootnote(pos, isImage: isImage);
+      if (caret) {
+        _queueUndefinedFootnote(pos, isImage: isImage);
       }
       _appendText(isImage ? '![' : '[', _span(pos, pos + markerLen));
       return pos + markerLen;
@@ -5280,11 +5280,16 @@ final class _InlineScanner {
           ..savedDelimTail = _delimTail;
     final int idx = _appendActiveItem(item);
     brackets.add(idx);
+    if (caret) {
+      _queueUndefinedFootnote(pos, isImage: isImage);
+    }
     return pos + markerLen;
   }
 
+  /// Notes the `[^label]` citation an opener at [pos] starts, so the
+  /// bracket's close records it when it does not resolve.
   @pragma('vm:never-inline')
-  void _queueDepthCappedUndefinedFootnote(int pos, {required bool isImage}) {
+  void _queueUndefinedFootnote(int pos, {required bool isImage}) {
     final int fnStart = pos + (isImage ? 1 : 0);
     if (fnStart + 2 >= input.length || input.codeUnitAt(fnStart + 1) != 0x5E) {
       return;
@@ -5413,14 +5418,6 @@ final class _InlineScanner {
         final int fnStart = _depthCappedFnStart;
         _depthCappedFnClose = -1;
         _recordUndefinedFootnote(fnStart, pos + 1);
-      } else {
-        final int fnStart = opener.bracketSourcePos + (isImage ? 1 : 0);
-        if (pos > fnStart + 2 &&
-            input.codeUnitAt(fnStart + 1) == 0x5E &&
-            options.footnotes &&
-            _findFootnoteClose(fnStart + 2) == pos) {
-          _recordUndefinedFootnote(fnStart, pos + 1);
-        }
       }
       _appendText(']', _span(pos, pos + 1));
       return pos + 1;
