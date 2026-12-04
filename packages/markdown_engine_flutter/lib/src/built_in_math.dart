@@ -651,13 +651,23 @@ Widget buildBuiltInMathBlockWidget({
     }
   }
 
+  final MarkdownChromeMetrics chrome = theme.chromeMetrics;
   return Container(
     width: double.infinity,
-    padding: const EdgeInsets.symmetric(horizontal: 14.0, vertical: 12.0),
+    padding:
+        chrome.mathBlockPaddingHorizontal == 14.0 &&
+            chrome.mathBlockPaddingVertical == 12.0
+        ? const EdgeInsets.symmetric(horizontal: 14.0, vertical: 12.0)
+        : EdgeInsets.symmetric(
+            horizontal: chrome.mathBlockPaddingHorizontal,
+            vertical: chrome.mathBlockPaddingVertical,
+          ),
     decoration: BoxDecoration(
-      color: theme.codeBackground.withValues(alpha: 0.7),
-      borderRadius: BorderRadius.circular(8.0),
-      border: Border.all(color: theme.border, width: 1.0),
+      color: theme.codeBackground.withValues(
+        alpha: chrome.mathBlockBackgroundAlpha,
+      ),
+      borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
+      border: Border.all(color: theme.border, width: chrome.cardBorderWidth),
     ),
     child: Center(
       child: TexMathTheme(data: mathTheme, child: innerMath),

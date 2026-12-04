@@ -28,7 +28,9 @@ final class MarkdownInteractiveAction extends StatefulWidget {
     required this.focusBorderColor,
     required this.child,
     this.expanded,
-    this.borderRadius = const BorderRadius.all(Radius.circular(4.0)),
+    this.borderRadius,
+    this.focusBorderRadius = 4.0,
+    this.focusBorderWidth = 1.5,
     this.isButton = true,
     this.isLink = false,
   });
@@ -48,8 +50,14 @@ final class MarkdownInteractiveAction extends StatefulWidget {
   /// Optional expanded state for toggle controls like `<details>`.
   final bool? expanded;
 
-  /// Border radius for the keyboard focus indicator.
-  final BorderRadius borderRadius;
+  /// Optional border radius for the keyboard focus indicator.
+  final BorderRadiusGeometry? borderRadius;
+
+  /// Default circular corner radius when [borderRadius] is `null`.
+  final double focusBorderRadius;
+
+  /// Border width of the keyboard focus indicator.
+  final double focusBorderWidth;
 
   /// Whether to expose `Semantics(button: true)`.
   final bool isButton;
@@ -109,10 +117,14 @@ final class _MarkdownInteractiveActionState
             position: DecorationPosition.foreground,
             decoration: _isFocusHighlighted
                 ? BoxDecoration(
-                    borderRadius: widget.borderRadius,
+                    borderRadius:
+                        widget.borderRadius ??
+                        (widget.focusBorderRadius == 4.0
+                            ? const BorderRadius.all(Radius.circular(4.0))
+                            : BorderRadius.circular(widget.focusBorderRadius)),
                     border: Border.all(
                       color: widget.focusBorderColor,
-                      width: 1.5,
+                      width: widget.focusBorderWidth,
                     ),
                   )
                 : const BoxDecoration(),
@@ -331,9 +343,9 @@ TextStyle _deriveFastCodeSpanStyle(TextStyle base, MarkdownThemeData theme) {
   return base.copyWith(
     fontFamily: theme.effectiveCodeFontFamily,
     fontFamilyFallback: MarkdownThemeData.defaultCodeFontFallback,
-    fontSize: baseSize * 0.9,
-    color: theme.effectiveCodeForeground,
-    backgroundColor: theme.codeBackground,
+    fontSize: baseSize * theme.chromeMetrics.inlineCodeFontScale,
+    color: theme.resolveInlineCodeForeground(base.color),
+    backgroundColor: theme.effectiveInlineCodeBackground,
   );
 }
 
@@ -466,7 +478,7 @@ List<InlineSpan> _buildSimpleInlineChildren(
         _appendStyledSimpleSpan(
           result,
           node.children,
-          style.copyWith(backgroundColor: theme.highlightFill),
+          theme.resolveHighlightStyle(style),
           theme,
           plainBuffer,
         );
@@ -494,7 +506,8 @@ Widget buildFastOrRichInlineText(
   VoidCallback? onRequestLoadRemoteImages,
   MarkdownRenderEnvironment? environment,
   TextStyle? effectiveStyleOverride,
-  EdgeInsets? contentPadding,
+  EdgeInsetsGeometry? contentPadding,
+  double? minWidth,
   double? maxWidth,
   List<InlineSpan>? trailingSpans,
 }) {
@@ -519,6 +532,7 @@ Widget buildFastOrRichInlineText(
       selectionMouseCursor: env.selectionMouseCursor,
       useLeafRenderBox: true,
       contentPadding: contentPadding,
+      minWidth: minWidth,
       maxWidth: maxWidth,
     );
   }
@@ -535,16 +549,19 @@ Widget buildFastOrRichInlineText(
     environment: environment,
     trailingSpans: trailingSpans,
   );
-  if (contentPadding == null && maxWidth == null) {
+  if (contentPadding == null && minWidth == null && maxWidth == null) {
     return rich;
   }
   Widget wrapped = rich;
   if (contentPadding != null) {
     wrapped = Padding(padding: contentPadding, child: wrapped);
   }
-  if (maxWidth != null) {
+  if (minWidth != null || maxWidth != null) {
     wrapped = ConstrainedBox(
-      constraints: BoxConstraints(maxWidth: maxWidth),
+      constraints: BoxConstraints(
+        minWidth: minWidth ?? 0.0,
+        maxWidth: maxWidth ?? double.infinity,
+      ),
       child: wrapped,
     );
   }
@@ -1140,7 +1157,9 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           current = current.copyWith(fontStyle: FontStyle.italic);
         case _InlineHtmlStyleTag.small:
           final double baseSize = current.fontSize ?? widget.theme.fontSize;
-          current = current.copyWith(fontSize: baseSize * 0.85);
+          current = current.copyWith(
+            fontSize: baseSize * widget.theme.chromeMetrics.smallTagFontScale,
+          );
         case _InlineHtmlStyleTag.quote:
           break;
         case _InlineHtmlStyleTag.code:
@@ -1149,16 +1168,14 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           current = current.copyWith(
             fontFamily: widget.theme.effectiveCodeFontFamily,
             fontFamilyFallback: MarkdownThemeData.defaultCodeFontFallback,
-            fontSize: baseSize * 0.9,
+            fontSize: baseSize * widget.theme.chromeMetrics.inlineCodeFontScale,
             color: isLink
                 ? current.color
-                : widget.theme.effectiveCodeForeground,
-            backgroundColor: widget.theme.codeBackground,
+                : widget.theme.resolveInlineCodeForeground(current.color),
+            backgroundColor: widget.theme.effectiveInlineCodeBackground,
           );
         case _InlineHtmlStyleTag.highlight:
-          current = current.copyWith(
-            backgroundColor: widget.theme.highlightFill,
-          );
+          current = widget.theme.resolveHighlightStyle(current);
       }
     }
     return current;
@@ -1249,11 +1266,11 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           style.copyWith(
             fontFamily: theme.effectiveCodeFontFamily,
             fontFamilyFallback: MarkdownThemeData.defaultCodeFontFallback,
-            fontSize: baseSize * 0.9,
+            fontSize: baseSize * theme.chromeMetrics.inlineCodeFontScale,
             color: linkRecognizer != null
                 ? style.color
-                : theme.effectiveCodeForeground,
-            backgroundColor: theme.codeBackground,
+                : theme.resolveInlineCodeForeground(style.color),
+            backgroundColor: theme.effectiveInlineCodeBackground,
           ),
           underlineLinkText,
         );
@@ -1286,7 +1303,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       case HighlightNode():
         return buildDecoratedChildSpan(
           node.children,
-          style.copyWith(backgroundColor: theme.highlightFill),
+          theme.resolveHighlightStyle(style),
         );
       case SubscriptNode():
         return _buildScriptSpan(
@@ -1420,14 +1437,24 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           );
         }
         final double baseSize = style.fontSize ?? theme.fontSize;
+        final MarkdownChromeMetrics chrome = theme.chromeMetrics;
         final Widget mathChip = Semantics(
           label: 'Math: ${node.latex}',
           excludeSemantics: true,
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 4.0, vertical: 1.0),
+            padding:
+                chrome.inlineMathPaddingHorizontal == 4.0 &&
+                    chrome.inlineMathPaddingVertical == 1.0
+                ? const EdgeInsets.symmetric(horizontal: 4.0, vertical: 1.0)
+                : EdgeInsets.symmetric(
+                    horizontal: chrome.inlineMathPaddingHorizontal,
+                    vertical: chrome.inlineMathPaddingVertical,
+                  ),
             decoration: BoxDecoration(
               color: theme.codeBackground,
-              borderRadius: BorderRadius.circular(4.0),
+              borderRadius: BorderRadius.circular(
+                chrome.inlineMathBorderRadius,
+              ),
             ),
             child: MarkdownRichText(
               node.latex,
@@ -1435,7 +1462,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
                 fontFamily: theme.effectiveCodeFontFamily,
                 fontFamilyFallback: MarkdownThemeData.defaultCodeFontFallback,
                 fontStyle: FontStyle.italic,
-                fontSize: baseSize * 0.92,
+                fontSize: baseSize * chrome.inlineMathFontScale,
                 height: 1.2,
               ),
             ),
@@ -1457,11 +1484,12 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       case KbdInlineNode():
         acc.hasWidgetSpan = true;
         final double baseSize = style.fontSize ?? theme.fontSize;
+        final MarkdownChromeMetrics chrome = theme.chromeMetrics;
         final TextStyle kbdStyle = style.copyWith(
           fontFamily: theme.effectiveCodeFontFamily,
           fontFamilyFallback: MarkdownThemeData.defaultCodeFontFallback,
-          fontSize: baseSize * 0.82,
-          height: 1.15,
+          fontSize: baseSize * chrome.kbdFontScale,
+          height: chrome.kbdLineHeight,
           color: linkRecognizer != null
               ? style.color
               : theme.effectiveCodeForeground,
@@ -1483,15 +1511,34 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           label: 'Key ${node.toPlainText()}',
           excludeSemantics: true,
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 5.0, vertical: 1.5),
+            padding:
+                chrome.kbdPaddingHorizontal == 5.0 &&
+                    chrome.kbdPaddingVertical == 1.5
+                ? const EdgeInsets.symmetric(horizontal: 5.0, vertical: 1.5)
+                : EdgeInsets.symmetric(
+                    horizontal: chrome.kbdPaddingHorizontal,
+                    vertical: chrome.kbdPaddingVertical,
+                  ),
             decoration: BoxDecoration(
               color: theme.codeBackground,
-              borderRadius: BorderRadius.circular(4.0),
+              borderRadius: BorderRadius.circular(chrome.kbdBorderRadius),
               border: Border(
-                top: BorderSide(color: theme.border, width: 1.0),
-                left: BorderSide(color: theme.border, width: 1.0),
-                right: BorderSide(color: theme.border, width: 1.0),
-                bottom: BorderSide(color: theme.border, width: 2.0),
+                top: BorderSide(
+                  color: theme.border,
+                  width: chrome.kbdBorderWidth,
+                ),
+                left: BorderSide(
+                  color: theme.border,
+                  width: chrome.kbdBorderWidth,
+                ),
+                right: BorderSide(
+                  color: theme.border,
+                  width: chrome.kbdBorderWidth,
+                ),
+                bottom: BorderSide(
+                  color: theme.border,
+                  width: chrome.kbdBottomBorderWidth,
+                ),
               ),
             ),
             child: MarkdownRichText.rich(
@@ -1605,8 +1652,9 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     }
     acc.hasWidgetSpan = true;
     final double baseSize = style.fontSize ?? widget.theme.fontSize;
+    final MarkdownChromeMetrics chrome = widget.theme.chromeMetrics;
     final TextStyle scriptStyle = style.copyWith(
-      fontSize: baseSize * 0.74,
+      fontSize: baseSize * chrome.scriptFontScale,
       height: 1.0,
     );
     final List<InlineSpan> childSpans = _buildInlines(
@@ -1626,7 +1674,9 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       nextRecognizers: nextRecognizers,
       acc: acc,
     );
-    final double dy = isSuperscript ? -baseSize * 0.3 : baseSize * 0.2;
+    final double dy = isSuperscript
+        ? -baseSize * chrome.superscriptOffsetFactor
+        : baseSize * chrome.subscriptOffsetFactor;
     final Widget scriptWidget = Transform.translate(
       offset: Offset(0.0, dy),
       child: MarkdownRichText.rich(
@@ -1858,6 +1908,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       }
     }
 
+    final MarkdownChromeMetrics chrome = theme.chromeMetrics;
     final Widget badge = MarkdownAnchorTarget(
       slugs: <String>[refAnchorId],
       controller: widget.controller,
@@ -1865,13 +1916,15 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         onActivate: handleTap,
         semanticLabel: 'Footnote ${node.index}',
         focusBorderColor: theme.accent,
+        focusBorderRadius: chrome.focusBorderRadius,
+        focusBorderWidth: chrome.focusBorderWidth,
         child: Transform.translate(
-          offset: Offset(0.0, -baseSize * 0.28),
+          offset: Offset(0.0, -baseSize * chrome.footnoteRefOffsetFactor),
           child: MarkdownRichText(
             '[${node.index}]',
             style: style.copyWith(
               color: theme.effectiveLinkColor,
-              fontSize: baseSize * 0.72,
+              fontSize: baseSize * chrome.footnoteRefFontScale,
               fontWeight: FontWeight.w600,
               height: 1.0,
             ),
@@ -2050,20 +2103,31 @@ final class _ImagePlaceholderCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final MarkdownChromeMetrics chrome = theme.chromeMetrics;
     return SelectionContainer.disabled(
       child: Semantics(
         container: true,
         label: title,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 10.0),
+          padding:
+              chrome.imagePlaceholderPaddingHorizontal == 12.0 &&
+                  chrome.imagePlaceholderPaddingVertical == 10.0
+              ? const EdgeInsets.symmetric(horizontal: 12.0, vertical: 10.0)
+              : EdgeInsets.symmetric(
+                  horizontal: chrome.imagePlaceholderPaddingHorizontal,
+                  vertical: chrome.imagePlaceholderPaddingVertical,
+                ),
           decoration: BoxDecoration(
             color: theme.codeBackground,
-            borderRadius: BorderRadius.circular(8.0),
-            border: Border.all(color: theme.border, width: 1.0),
+            borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
+            border: Border.all(
+              color: theme.border,
+              width: chrome.cardBorderWidth,
+            ),
           ),
           child: Wrap(
-            spacing: 10.0,
-            runSpacing: 6.0,
+            spacing: chrome.imagePlaceholderWrapSpacing,
+            runSpacing: chrome.imagePlaceholderWrapRunSpacing,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: <Widget>[
               ExcludeSemantics(
@@ -2075,7 +2139,9 @@ final class _ImagePlaceholderCard extends StatelessWidget {
                       title,
                       style: TextStyle(
                         color: theme.foreground,
-                        fontSize: theme.fontSize * 0.88,
+                        fontSize:
+                            theme.fontSize *
+                            chrome.imagePlaceholderTitleFontScale,
                         fontWeight: FontWeight.w600,
                         fontFamily: theme.fontFamily,
                       ),
@@ -2085,7 +2151,9 @@ final class _ImagePlaceholderCard extends StatelessWidget {
                         subtitle,
                         style: TextStyle(
                           color: theme.muted,
-                          fontSize: theme.fontSize * 0.78,
+                          fontSize:
+                              theme.fontSize *
+                              chrome.imagePlaceholderSubtitleFontScale,
                           fontFamily: theme.fontFamily,
                         ),
                       ),
@@ -2097,24 +2165,45 @@ final class _ImagePlaceholderCard extends StatelessWidget {
                   onActivate: onLoadPressed,
                   semanticLabel: 'Load remote images',
                   focusBorderColor: theme.accent,
-                  borderRadius: BorderRadius.circular(6.0),
+                  focusBorderWidth: chrome.focusBorderWidth,
+                  borderRadius: BorderRadius.circular(
+                    chrome.imagePlaceholderActionBorderRadius,
+                  ),
                   child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10.0,
-                      vertical: 5.0,
-                    ),
+                    padding:
+                        chrome.imagePlaceholderActionPaddingHorizontal ==
+                                10.0 &&
+                            chrome.imagePlaceholderActionPaddingVertical == 5.0
+                        ? const EdgeInsets.symmetric(
+                            horizontal: 10.0,
+                            vertical: 5.0,
+                          )
+                        : EdgeInsets.symmetric(
+                            horizontal:
+                                chrome.imagePlaceholderActionPaddingHorizontal,
+                            vertical:
+                                chrome.imagePlaceholderActionPaddingVertical,
+                          ),
                     decoration: BoxDecoration(
-                      color: theme.accent.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(6.0),
+                      color: theme.accent.withValues(
+                        alpha: chrome.imagePlaceholderActionFillAlpha,
+                      ),
+                      borderRadius: BorderRadius.circular(
+                        chrome.imagePlaceholderActionBorderRadius,
+                      ),
                       border: Border.all(
-                        color: theme.accent.withValues(alpha: 0.4),
+                        color: theme.accent.withValues(
+                          alpha: chrome.imagePlaceholderActionBorderAlpha,
+                        ),
                       ),
                     ),
                     child: Text(
                       'Load remote images',
                       style: TextStyle(
                         color: theme.accent,
-                        fontSize: theme.fontSize * 0.8,
+                        fontSize:
+                            theme.fontSize *
+                            chrome.imagePlaceholderActionFontScale,
                         fontWeight: FontWeight.w600,
                         fontFamily: theme.fontFamily,
                       ),

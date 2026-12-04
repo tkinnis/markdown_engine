@@ -5,15 +5,49 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/widgets.dart';
+import 'package:markdown_engine/markdown_engine.dart' show MarkdownTextStyle;
+
+/// Scope of `Semantics(header: true)` annotations emitted for Markdown headings.
+enum MarkdownHeadingSemantics {
+  /// Emits no `Semantics(header: true)` wrapper on any heading.
+  none,
+
+  /// Emits `Semantics(header: true)` only on top-level document headings.
+  topLevel,
+
+  /// Emits `Semantics(header: true)` on every heading regardless of nesting
+  /// depth.
+  all,
+}
 
 /// Render-only configuration for Flutter Markdown views and slivers.
 ///
-/// Toggling fields on [MarkdownRenderOptions] updates viewport or presentation
-/// behavior without re-parsing the `MarkdownDocument`.
+/// Toggling fields on [MarkdownRenderOptions] updates viewport, accessibility,
+/// or presentation behavior without re-parsing the `MarkdownDocument`.
 @immutable
 final class MarkdownRenderOptions {
   /// Creates a [MarkdownRenderOptions] configuration.
-  const MarkdownRenderOptions({this.followStreamEnd = false});
+  const MarkdownRenderOptions({
+    this.headingSemantics = MarkdownHeadingSemantics.all,
+    this.copyTextStyle = MarkdownTextStyle.source,
+    this.virtualizeContainerItems = false,
+    this.followStreamEnd = false,
+  });
+
+  /// Controls which headings emit `Semantics(header: true)` nodes.
+  ///
+  /// Defaults to [MarkdownHeadingSemantics.all].
+  final MarkdownHeadingSemantics headingSemantics;
+
+  /// Plain-text projection used when copying selected text or Select All.
+  ///
+  /// Defaults to [MarkdownTextStyle.source].
+  final MarkdownTextStyle copyTextStyle;
+
+  /// Whether multi-item containers virtualize individual items on demand.
+  ///
+  /// Defaults to `false`.
+  final bool virtualizeContainerItems;
 
   /// Whether a scrollable view keeps its scroll offset pinned to
   /// `ScrollPosition.maxScrollExtent` as content grows, pausing while the user
@@ -24,8 +58,17 @@ final class MarkdownRenderOptions {
   final bool followStreamEnd;
 
   /// Returns a copy with selected fields replaced.
-  MarkdownRenderOptions copyWith({bool? followStreamEnd}) {
+  MarkdownRenderOptions copyWith({
+    MarkdownHeadingSemantics? headingSemantics,
+    MarkdownTextStyle? copyTextStyle,
+    bool? virtualizeContainerItems,
+    bool? followStreamEnd,
+  }) {
     return MarkdownRenderOptions(
+      headingSemantics: headingSemantics ?? this.headingSemantics,
+      copyTextStyle: copyTextStyle ?? this.copyTextStyle,
+      virtualizeContainerItems:
+          virtualizeContainerItems ?? this.virtualizeContainerItems,
       followStreamEnd: followStreamEnd ?? this.followStreamEnd,
     );
   }
@@ -34,14 +77,26 @@ final class MarkdownRenderOptions {
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is MarkdownRenderOptions &&
+          headingSemantics == other.headingSemantics &&
+          copyTextStyle == other.copyTextStyle &&
+          virtualizeContainerItems == other.virtualizeContainerItems &&
           followStreamEnd == other.followStreamEnd;
 
   @override
-  int get hashCode => followStreamEnd.hashCode;
+  int get hashCode => Object.hash(
+    headingSemantics,
+    copyTextStyle,
+    virtualizeContainerItems,
+    followStreamEnd,
+  );
 
   @override
   String toString() =>
-      'MarkdownRenderOptions(followStreamEnd: $followStreamEnd)';
+      'MarkdownRenderOptions('
+      'headingSemantics: $headingSemantics, '
+      'copyTextStyle: $copyTextStyle, '
+      'virtualizeContainerItems: $virtualizeContainerItems, '
+      'followStreamEnd: $followStreamEnd)';
 }
 
 /// Package-internal state machine keeping a scrollable Markdown viewport pinned

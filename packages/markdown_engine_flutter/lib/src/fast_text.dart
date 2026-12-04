@@ -1573,12 +1573,14 @@ final class FastMarkdownText extends Text {
     this.useLeafRenderBox = true,
     this.topPadding = 0.0,
     this.dividerSpacing = 0.0,
+    this.dividerThickness = 1.0,
     this.dividerColor,
     this.contentPadding,
     this.backgroundColor,
-    this.leftBorderColor,
-    this.leftBorderWidth = 0.0,
+    this.startBorderColor,
+    this.startBorderWidth = 0.0,
     this.expandWidth = false,
+    this.minWidth,
     this.maxWidth,
   }) : super.rich(
          span,
@@ -1623,23 +1625,29 @@ final class FastMarkdownText extends Text {
   /// Gap between text and bottom divider rule when [dividerColor] is non-null.
   final double dividerSpacing;
 
-  /// Optional bottom 1px hairline color (for H1/H2 headings).
+  /// Thickness of the bottom hairline rule when [dividerColor] is set.
+  final double dividerThickness;
+
+  /// Optional bottom hairline color (for H1/H2 headings).
   final Color? dividerColor;
 
   /// Optional padding baked directly around the text (e.g. callouts/blockquotes).
-  final EdgeInsets? contentPadding;
+  final EdgeInsetsGeometry? contentPadding;
 
   /// Optional background fill painted behind [contentPadding] and text.
   final Color? backgroundColor;
 
-  /// Optional left accent bar color painted inside the left edge.
-  final Color? leftBorderColor;
+  /// Optional start-edge accent bar color painted inside the leading edge.
+  final Color? startBorderColor;
 
-  /// Width of the left accent bar when [leftBorderColor] is set.
-  final double leftBorderWidth;
+  /// Width of the start-edge accent bar when [startBorderColor] is set.
+  final double startBorderWidth;
 
   /// Whether to stretch width to `constraints.maxWidth` when finite.
   final bool expandWidth;
+
+  /// Optional minimum outer width constraint baked into [MarkdownParagraphLeaf].
+  final double? minWidth;
 
   /// Optional maximum outer width constraint baked into [MarkdownParagraphLeaf].
   final double? maxWidth;
@@ -1701,12 +1709,14 @@ final class FastMarkdownText extends Text {
       selectionMouseCursor: selectionMouseCursor,
       topPadding: topPadding,
       dividerSpacing: dividerSpacing,
+      dividerThickness: dividerThickness,
       dividerColor: dividerColor,
       contentPadding: contentPadding,
       backgroundColor: backgroundColor,
-      leftBorderColor: leftBorderColor,
-      leftBorderWidth: leftBorderWidth,
+      startBorderColor: startBorderColor,
+      startBorderWidth: startBorderWidth,
       expandWidth: expandWidth,
+      minWidth: minWidth,
       maxWidth: maxWidth,
     );
   }
@@ -1729,12 +1739,14 @@ final class MarkdownParagraphLeaf extends LeafRenderObjectWidget {
     this.selectionMouseCursor,
     this.topPadding = 0.0,
     this.dividerSpacing = 0.0,
+    this.dividerThickness = 1.0,
     this.dividerColor,
     this.contentPadding,
     this.backgroundColor,
-    this.leftBorderColor,
-    this.leftBorderWidth = 0.0,
+    this.startBorderColor,
+    this.startBorderWidth = 0.0,
     this.expandWidth = false,
+    this.minWidth,
     this.maxWidth,
   });
 
@@ -1771,23 +1783,29 @@ final class MarkdownParagraphLeaf extends LeafRenderObjectWidget {
   /// Gap between text bottom and bottom rule when [dividerColor] is set.
   final double dividerSpacing;
 
-  /// Optional 1px bottom rule color.
+  /// Thickness of the bottom rule when [dividerColor] is set.
+  final double dividerThickness;
+
+  /// Optional bottom rule color.
   final Color? dividerColor;
 
   /// Optional padding baked around the text.
-  final EdgeInsets? contentPadding;
+  final EdgeInsetsGeometry? contentPadding;
 
   /// Optional background color fill.
   final Color? backgroundColor;
 
-  /// Optional left accent bar color.
-  final Color? leftBorderColor;
+  /// Optional start-edge accent bar color.
+  final Color? startBorderColor;
 
-  /// Width of left accent bar when [leftBorderColor] is set.
-  final double leftBorderWidth;
+  /// Width of start-edge accent bar when [startBorderColor] is set.
+  final double startBorderWidth;
 
   /// Whether to stretch width to finite `constraints.maxWidth`.
   final bool expandWidth;
+
+  /// Optional minimum outer width constraint.
+  final double? minWidth;
 
   /// Optional maximum outer width constraint.
   final double? maxWidth;
@@ -1806,12 +1824,14 @@ final class MarkdownParagraphLeaf extends LeafRenderObjectWidget {
       selectionMouseCursor: selectionMouseCursor,
       topPadding: topPadding,
       dividerSpacing: dividerSpacing,
+      dividerThickness: dividerThickness,
       dividerColor: dividerColor,
       contentPadding: contentPadding,
       backgroundColor: backgroundColor,
-      leftBorderColor: leftBorderColor,
-      leftBorderWidth: leftBorderWidth,
+      startBorderColor: startBorderColor,
+      startBorderWidth: startBorderWidth,
       expandWidth: expandWidth,
+      minWidth: minWidth,
       maxWidth: maxWidth,
     );
   }
@@ -1831,12 +1851,14 @@ final class MarkdownParagraphLeaf extends LeafRenderObjectWidget {
         locale: locale,
         topPadding: topPadding,
         dividerSpacing: dividerSpacing,
+        dividerThickness: dividerThickness,
         dividerColor: dividerColor,
         contentPadding: contentPadding,
         backgroundColor: backgroundColor,
-        leftBorderColor: leftBorderColor,
-        leftBorderWidth: leftBorderWidth,
+        startBorderColor: startBorderColor,
+        startBorderWidth: startBorderWidth,
         expandWidth: expandWidth,
+        minWidth: minWidth,
         maxWidth: maxWidth,
       )
       ..selectionColor = selectionColor
@@ -1862,12 +1884,14 @@ final class RenderMarkdownParagraph extends RenderBox
     MouseCursor? selectionMouseCursor,
     double topPadding = 0.0,
     double dividerSpacing = 0.0,
+    double dividerThickness = 1.0,
     Color? dividerColor,
-    EdgeInsets? contentPadding,
+    EdgeInsetsGeometry? contentPadding,
     Color? backgroundColor,
-    Color? leftBorderColor,
-    double leftBorderWidth = 0.0,
+    Color? startBorderColor,
+    double startBorderWidth = 0.0,
     bool expandWidth = false,
+    double? minWidth,
     double? maxWidth,
     // ignore: prefer_initializing_formals
   }) : _plainText = plainText,
@@ -1881,17 +1905,22 @@ final class RenderMarkdownParagraph extends RenderBox
        // ignore: prefer_initializing_formals
        _dividerSpacing = dividerSpacing,
        // ignore: prefer_initializing_formals
+       _dividerThickness = dividerThickness,
+       // ignore: prefer_initializing_formals
        _dividerColor = dividerColor,
        // ignore: prefer_initializing_formals
        _contentPadding = contentPadding,
+       _resolvedContentPadding = _resolveInsets(contentPadding, textDirection),
        // ignore: prefer_initializing_formals
        _backgroundColor = backgroundColor,
        // ignore: prefer_initializing_formals
-       _leftBorderColor = leftBorderColor,
+       _startBorderColor = startBorderColor,
        // ignore: prefer_initializing_formals
-       _leftBorderWidth = leftBorderWidth,
+       _startBorderWidth = startBorderWidth,
        // ignore: prefer_initializing_formals
        _expandWidth = expandWidth,
+       // ignore: prefer_initializing_formals
+       _minWidth = minWidth,
        // ignore: prefer_initializing_formals
        _maxWidth = maxWidth,
        _textPainter = TextPainter(
@@ -1906,6 +1935,16 @@ final class RenderMarkdownParagraph extends RenderBox
     }
   }
 
+  static EdgeInsets? _resolveInsets(
+    EdgeInsetsGeometry? insets,
+    TextDirection direction,
+  ) {
+    if (insets == null) {
+      return null;
+    }
+    return insets is EdgeInsets ? insets : insets.resolve(direction);
+  }
+
   final TextPainter _textPainter;
   String _plainText;
   SelectionRegistrar? _registrar;
@@ -1913,12 +1952,15 @@ final class RenderMarkdownParagraph extends RenderBox
   MouseCursor? _selectionMouseCursor;
   double _topPadding;
   double _dividerSpacing;
+  double _dividerThickness;
   Color? _dividerColor;
-  EdgeInsets? _contentPadding;
+  EdgeInsetsGeometry? _contentPadding;
+  EdgeInsets? _resolvedContentPadding;
   Color? _backgroundColor;
-  Color? _leftBorderColor;
-  double _leftBorderWidth;
+  Color? _startBorderColor;
+  double _startBorderWidth;
   bool _expandWidth;
+  double? _minWidth;
   double? _maxWidth;
   _MarkdownTextSelectable? _selectable;
 
@@ -1951,12 +1993,14 @@ final class RenderMarkdownParagraph extends RenderBox
     required Locale? locale,
     required double topPadding,
     required double dividerSpacing,
+    required double dividerThickness,
     required Color? dividerColor,
-    required EdgeInsets? contentPadding,
+    required EdgeInsetsGeometry? contentPadding,
     required Color? backgroundColor,
-    required Color? leftBorderColor,
-    required double leftBorderWidth,
+    required Color? startBorderColor,
+    required double startBorderWidth,
     required bool expandWidth,
+    required double? minWidth,
     required double? maxWidth,
   }) {
     bool needsLayout = false;
@@ -1994,8 +2038,10 @@ final class RenderMarkdownParagraph extends RenderBox
       _textPainter.textAlign = textAlign;
       needsLayout = true;
     }
+    bool directionChanged = false;
     if (_textPainter.textDirection != textDirection) {
       _textPainter.textDirection = textDirection;
+      directionChanged = true;
       needsLayout = true;
       semanticsChanged = true;
     }
@@ -2015,6 +2061,12 @@ final class RenderMarkdownParagraph extends RenderBox
       _dividerSpacing = dividerSpacing;
       needsLayout = true;
     }
+    if (_dividerThickness != dividerThickness) {
+      _dividerThickness = dividerThickness;
+      if (_dividerColor != null) {
+        needsLayout = true;
+      }
+    }
     if (_dividerColor != dividerColor) {
       final bool hadRule = _dividerColor != null;
       final bool hasRule = dividerColor != null;
@@ -2025,24 +2077,29 @@ final class RenderMarkdownParagraph extends RenderBox
         needsPaint = true;
       }
     }
-    if (_contentPadding != contentPadding) {
+    if (_contentPadding != contentPadding || directionChanged) {
       _contentPadding = contentPadding;
+      _resolvedContentPadding = _resolveInsets(contentPadding, textDirection);
       needsLayout = true;
     }
     if (_backgroundColor != backgroundColor) {
       _backgroundColor = backgroundColor;
       needsPaint = true;
     }
-    if (_leftBorderColor != leftBorderColor) {
-      _leftBorderColor = leftBorderColor;
+    if (_startBorderColor != startBorderColor) {
+      _startBorderColor = startBorderColor;
       needsPaint = true;
     }
-    if (_leftBorderWidth != leftBorderWidth) {
-      _leftBorderWidth = leftBorderWidth;
+    if (_startBorderWidth != startBorderWidth) {
+      _startBorderWidth = startBorderWidth;
       needsPaint = true;
     }
     if (_expandWidth != expandWidth) {
       _expandWidth = expandWidth;
+      needsLayout = true;
+    }
+    if (_minWidth != minWidth) {
+      _minWidth = minWidth;
       needsLayout = true;
     }
     if (_maxWidth != maxWidth) {
@@ -2162,23 +2219,30 @@ final class RenderMarkdownParagraph extends RenderBox
     markNeedsLayout();
   }
 
-  double get _padLeft => _contentPadding?.left ?? 0.0;
-  double get _padTop => _topPadding + (_contentPadding?.top ?? 0.0);
-  double get _horizontalPad => _contentPadding?.horizontal ?? 0.0;
+  double get _padLeft => _resolvedContentPadding?.left ?? 0.0;
+  double get _padTop => _topPadding + (_resolvedContentPadding?.top ?? 0.0);
+  double get _horizontalPad => _resolvedContentPadding?.horizontal ?? 0.0;
   double get _extraHeight =>
       _padTop +
-      (_contentPadding?.bottom ?? 0.0) +
-      (_dividerColor != null ? _dividerSpacing + 1.0 : 0.0);
+      (_resolvedContentPadding?.bottom ?? 0.0) +
+      (_dividerColor != null ? _dividerSpacing + _dividerThickness : 0.0);
 
   void _layoutFor(double minWidth, double maxWidth) {
     final double hPad = _horizontalPad;
     final double? cap = _maxWidth;
     final double effMinW = cap != null ? math.min(minWidth, cap) : minWidth;
     final double effMaxW = cap != null ? math.min(maxWidth, cap) : maxWidth;
-    final double textMinW = math.max(0.0, effMinW - hPad);
+    final double boundedMinW = _minWidth != null
+        ? math.max(effMinW, math.min(_minWidth!, effMaxW))
+        : effMinW;
+    final bool fillWidth =
+        (_expandWidth || _dividerColor != null) && effMaxW.isFinite;
     final double textMaxW = effMaxW.isFinite
         ? math.max(0.0, effMaxW - hPad)
         : double.infinity;
+    final double textMinW = fillWidth
+        ? textMaxW
+        : math.max(0.0, boundedMinW - hPad);
     if (_laidOutMinWidth == textMinW && _laidOutMaxWidth == textMaxW) {
       return;
     }
@@ -2196,7 +2260,8 @@ final class RenderMarkdownParagraph extends RenderBox
   @override
   double computeMinIntrinsicWidth(double height) {
     _layoutFor(0.0, double.infinity);
-    final double w = _textPainter.minIntrinsicWidth + _horizontalPad;
+    final double raw = _textPainter.minIntrinsicWidth + _horizontalPad;
+    final double w = _minWidth != null ? math.max(raw, _minWidth!) : raw;
     _restoreLayoutIfSized();
     return _maxWidth != null ? math.min(w, _maxWidth!) : w;
   }
@@ -2204,7 +2269,8 @@ final class RenderMarkdownParagraph extends RenderBox
   @override
   double computeMaxIntrinsicWidth(double height) {
     _layoutFor(0.0, double.infinity);
-    final double w = _textPainter.maxIntrinsicWidth + _horizontalPad;
+    final double raw = _textPainter.maxIntrinsicWidth + _horizontalPad;
+    final double w = _minWidth != null ? math.max(raw, _minWidth!) : raw;
     _restoreLayoutIfSized();
     return _maxWidth != null ? math.min(w, _maxWidth!) : w;
   }
@@ -2252,9 +2318,12 @@ final class RenderMarkdownParagraph extends RenderBox
         : constraints.maxWidth;
     final bool fillWidth =
         (_expandWidth || _dividerColor != null) && cappedMaxW.isFinite;
+    final double contentW = _minWidth != null
+        ? math.max(_minWidth!, _textPainter.width + _horizontalPad)
+        : _textPainter.width + _horizontalPad;
     final double rawW = fillWidth
         ? cappedMaxW
-        : math.min(cap ?? double.infinity, _textPainter.width + _horizontalPad);
+        : math.min(cap ?? double.infinity, contentW);
     final double width = constraints.constrainWidth(rawW);
     final Size dry = Size(
       width,
@@ -2273,9 +2342,12 @@ final class RenderMarkdownParagraph extends RenderBox
         : constraints.maxWidth;
     final bool fillWidth =
         (_expandWidth || _dividerColor != null) && cappedMaxW.isFinite;
+    final double contentW = _minWidth != null
+        ? math.max(_minWidth!, _textPainter.width + _horizontalPad)
+        : _textPainter.width + _horizontalPad;
     final double rawW = fillWidth
         ? cappedMaxW
-        : math.min(cap ?? double.infinity, _textPainter.width + _horizontalPad);
+        : math.min(cap ?? double.infinity, contentW);
     final double width = constraints.constrainWidth(rawW);
     size = Size(
       width,
@@ -2304,10 +2376,13 @@ final class RenderMarkdownParagraph extends RenderBox
     if (bgColor != null) {
       canvas.drawRect(offset & size, Paint()..color = bgColor);
     }
-    final Color? barColor = _leftBorderColor;
-    if (barColor != null && _leftBorderWidth > 0.0) {
+    final Color? barColor = _startBorderColor;
+    if (barColor != null && _startBorderWidth > 0.0) {
+      final double barX = textDirection == TextDirection.rtl
+          ? offset.dx + size.width - _startBorderWidth
+          : offset.dx;
       canvas.drawRect(
-        Rect.fromLTWH(offset.dx, offset.dy, _leftBorderWidth, size.height),
+        Rect.fromLTWH(barX, offset.dy, _startBorderWidth, size.height),
         Paint()..color = barColor,
       );
     }
@@ -2330,14 +2405,14 @@ final class RenderMarkdownParagraph extends RenderBox
     _textPainter.paint(canvas, textOffset);
 
     final Color? ruleColor = _dividerColor;
-    if (ruleColor != null) {
+    if (ruleColor != null && _dividerThickness > 0.0) {
       final Paint rulePaint = Paint()..color = ruleColor;
       canvas.drawRect(
         Rect.fromLTWH(
           offset.dx,
-          offset.dy + size.height - 1.0,
+          offset.dy + size.height - _dividerThickness,
           size.width,
-          1.0,
+          _dividerThickness,
         ),
         rulePaint,
       );
@@ -2967,15 +3042,23 @@ final class MarkdownHorizontalOverflowBox
   const MarkdownHorizontalOverflowBox({
     super.key,
     this.padding,
+    this.textDirection,
     required super.child,
   });
 
   /// Optional padding around [child].
-  final EdgeInsets? padding;
+  final EdgeInsetsGeometry? padding;
+
+  /// Optional resolved text direction anchoring overflow alignment.
+  final TextDirection? textDirection;
 
   @override
   RenderHorizontalOverflowBox createRenderObject(BuildContext context) {
-    return RenderHorizontalOverflowBox(padding: padding);
+    return RenderHorizontalOverflowBox(
+      padding: padding,
+      textDirection:
+          textDirection ?? Directionality.maybeOf(context) ?? TextDirection.ltr,
+    );
   }
 
   @override
@@ -2983,7 +3066,10 @@ final class MarkdownHorizontalOverflowBox
     BuildContext context,
     RenderHorizontalOverflowBox renderObject,
   ) {
-    renderObject.padding = padding;
+    renderObject
+      ..padding = padding
+      ..textDirection =
+          textDirection ?? Directionality.maybeOf(context) ?? TextDirection.ltr;
   }
 }
 
@@ -2991,27 +3077,61 @@ final class MarkdownHorizontalOverflowBox
 final class RenderHorizontalOverflowBox extends RenderShiftedBox {
   /// Creates a [RenderHorizontalOverflowBox].
   RenderHorizontalOverflowBox({
-    EdgeInsets? padding,
+    EdgeInsetsGeometry? padding,
+    TextDirection textDirection = TextDirection.ltr,
     // ignore: prefer_initializing_formals
   }) : _padding = padding,
+       // ignore: prefer_initializing_formals
+       _textDirection = textDirection,
+       _resolvedPadding = _resolveInsets(padding, textDirection),
        super(null);
 
-  EdgeInsets? _padding;
+  static EdgeInsets? _resolveInsets(
+    EdgeInsetsGeometry? padding,
+    TextDirection direction,
+  ) {
+    if (padding == null) {
+      return null;
+    }
+    return padding is EdgeInsets ? padding : padding.resolve(direction);
+  }
+
+  EdgeInsetsGeometry? _padding;
+  TextDirection _textDirection;
+  EdgeInsets? _resolvedPadding;
   double _scrollOffset = 0.0;
   double _maxScrollOffset = 0.0;
 
-  set padding(EdgeInsets? value) {
+  set padding(EdgeInsetsGeometry? value) {
     if (_padding == value) {
       return;
     }
     _padding = value;
+    _resolvedPadding = _resolveInsets(value, _textDirection);
     markNeedsLayout();
   }
 
-  double get _padLeft => _padding?.left ?? 0.0;
-  double get _padTop => _padding?.top ?? 0.0;
-  double get _hPad => _padding?.horizontal ?? 0.0;
-  double get _vPad => _padding?.vertical ?? 0.0;
+  set textDirection(TextDirection value) {
+    if (_textDirection == value) {
+      return;
+    }
+    _textDirection = value;
+    _resolvedPadding = _resolveInsets(_padding, value);
+    markNeedsLayout();
+  }
+
+  double get _padLeft => _resolvedPadding?.left ?? 0.0;
+  double get _padRight => _resolvedPadding?.right ?? 0.0;
+  double get _padTop => _resolvedPadding?.top ?? 0.0;
+  double get _hPad => _resolvedPadding?.horizontal ?? 0.0;
+  double get _vPad => _resolvedPadding?.vertical ?? 0.0;
+
+  double _childOffsetX(double childWidth) {
+    if (_textDirection == TextDirection.rtl) {
+      return size.width - _padRight - childWidth + _scrollOffset;
+    }
+    return _padLeft - _scrollOffset;
+  }
 
   @override
   double computeMinIntrinsicWidth(double height) {
@@ -3097,7 +3217,7 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox {
     _maxScrollOffset = maxScroll;
     _scrollOffset = _scrollOffset.clamp(0.0, maxScroll);
     (c.parentData! as BoxParentData).offset = Offset(
-      _padLeft - _scrollOffset,
+      _childOffsetX(c.size.width),
       _padTop,
     );
   }
@@ -3119,13 +3239,16 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox {
     if (delta == 0.0) {
       return;
     }
+    if (_textDirection == TextDirection.rtl) {
+      delta = -delta;
+    }
     final double next = (_scrollOffset + delta).clamp(0.0, _maxScrollOffset);
     if (next != _scrollOffset) {
       _scrollOffset = next;
       final RenderBox? c = child;
       if (c != null) {
         (c.parentData! as BoxParentData).offset = Offset(
-          _padLeft - _scrollOffset,
+          _childOffsetX(c.size.width),
           _padTop,
         );
       }

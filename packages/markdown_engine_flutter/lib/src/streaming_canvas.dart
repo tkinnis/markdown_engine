@@ -19,6 +19,7 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'delegates.dart';
 import 'fast_text.dart';
 import 'inline_renderer.dart';
+import 'render_options.dart';
 import 'theme.dart';
 
 /// Immutable snapshot delivered to [MarkdownStreamingCanvasLeaf] during
@@ -31,6 +32,7 @@ final class MarkdownStreamingCanvasPayload {
     required this.themeOverride,
     required this.padding,
     required this.showFrontmatter,
+    this.renderOptions = const MarkdownRenderOptions(),
     required this.revision,
     this.startBlockIndex = 0,
     this.includeTopPadding = true,
@@ -49,6 +51,9 @@ final class MarkdownStreamingCanvasPayload {
   /// Whether leading frontmatter nodes should be displayed (always `false` in
   /// canvas mode since visible frontmatter cards use widget layout).
   final bool showFrontmatter;
+
+  /// Render-only options controlling heading semantics and presentation.
+  final MarkdownRenderOptions renderOptions;
 
   /// Monotonic payload revision for fast equality short-circuiting.
   final int revision;
@@ -75,6 +80,7 @@ final class MarkdownStreamingCanvasPayload {
           includeTopPadding == other.includeTopPadding &&
           settledPrefixCount == other.settledPrefixCount &&
           showFrontmatter == other.showFrontmatter &&
+          renderOptions == other.renderOptions &&
           identical(document, other.document) &&
           themeOverride == other.themeOverride &&
           padding == other.padding;
@@ -86,6 +92,7 @@ final class MarkdownStreamingCanvasPayload {
     includeTopPadding,
     settledPrefixCount,
     showFrontmatter,
+    renderOptions,
     identityHashCode(document),
     themeOverride,
     padding,
@@ -390,6 +397,7 @@ final class _CanvasHeadingLayout extends _CanvasNodeLayout {
   _CanvasHeadingLayout({
     required super.height,
     required this.textRuns,
+    required this.level,
     required this.painter,
     required this.topPad,
     required this.dividerY,
@@ -400,6 +408,7 @@ final class _CanvasHeadingLayout extends _CanvasNodeLayout {
 
   @override
   final List<_CanvasTextRun> textRuns;
+  final int level;
   final TextPainter painter;
   final double topPad;
   final double? dividerY;
@@ -421,8 +430,17 @@ final class _CanvasParagraphLayout extends _CanvasNodeLayout {
 }
 
 final class _CanvasThematicBreakLayout extends _CanvasNodeLayout {
-  const _CanvasThematicBreakLayout()
-    : super(height: 17.0, totalRunCount: 0, totalCharCount: 0);
+  const _CanvasThematicBreakLayout({
+    required super.height,
+    required this.topPadding,
+    required this.thickness,
+  }) : super(totalRunCount: 0, totalCharCount: 0);
+
+  static const _CanvasThematicBreakLayout defaultLayout =
+      _CanvasThematicBreakLayout(height: 17.0, topPadding: 8.0, thickness: 1.0);
+
+  final double topPadding;
+  final double thickness;
 
   @override
   List<_CanvasTextRun> get textRuns => const <_CanvasTextRun>[];
@@ -433,6 +451,7 @@ final class _CanvasBlockQuoteLayout extends _CanvasNodeLayout {
     required super.height,
     required this.textRuns,
     required this.width,
+    required this.childDx,
     required this.childOffsetsY,
     required this.children,
     required this.backgroundColor,
@@ -445,6 +464,7 @@ final class _CanvasBlockQuoteLayout extends _CanvasNodeLayout {
   @override
   final List<_CanvasTextRun> textRuns;
   final double width;
+  final double childDx;
   final List<double> childOffsetsY;
   final List<_CanvasNodeLayout> children;
   final Color backgroundColor;
@@ -495,6 +515,7 @@ final class _CanvasListLayout extends _CanvasNodeLayout {
     required this.prefixRunCount,
     required this.prefixCharCount,
     required this.tailItems,
+    this.orderedMarkerWidth = 0.0,
     required super.totalRunCount,
     required super.totalCharCount,
   });
@@ -506,6 +527,7 @@ final class _CanvasListLayout extends _CanvasNodeLayout {
     prefixRunCount: 0,
     prefixCharCount: 0,
     tailItems: const <_CanvasListItemLayout>[],
+    orderedMarkerWidth: 0.0,
     totalRunCount: 0,
     totalCharCount: 0,
   );
@@ -515,6 +537,7 @@ final class _CanvasListLayout extends _CanvasNodeLayout {
   final int prefixRunCount;
   final int prefixCharCount;
   final List<_CanvasListItemLayout> tailItems;
+  final double orderedMarkerWidth;
   List<_CanvasTextRun>? _cachedTextRuns;
 
   int get itemCount => prefixCount + tailItems.length;
@@ -572,6 +595,7 @@ final class _CanvasCodeBlockLayout extends _CanvasNodeLayout {
     required this.copyRect,
     required this.codePainter,
     required this.codeText,
+    required this.codeDx,
     required this.codeTop,
     required this.clipCode,
   }) : super(
@@ -593,6 +617,7 @@ final class _CanvasCodeBlockLayout extends _CanvasNodeLayout {
   final Rect copyRect;
   final TextPainter codePainter;
   final String codeText;
+  final double codeDx;
   final double codeTop;
   final bool clipCode;
 }
@@ -654,6 +679,7 @@ final class _CanvasTableLayout extends _CanvasNodeLayout {
     required this.colWidths,
     required this.rows,
     required this.cellCaches,
+    this.tableStartX = 0.0,
   }) : super(
          totalRunCount: textRuns.length,
          totalCharCount: _CanvasTopBlockEntry._sumRunChars(textRuns),
@@ -666,6 +692,19 @@ final class _CanvasTableLayout extends _CanvasNodeLayout {
   final List<double> colWidths;
   final List<_CanvasTableRowLayout> rows;
   final List<List<_TableCellCache>> cellCaches;
+  final double tableStartX;
+}
+
+final class _CanvasSemanticSegment {
+  const _CanvasSemanticSegment({
+    required this.label,
+    required this.rect,
+    this.headingLevel,
+  });
+
+  final String label;
+  final Rect rect;
+  final int? headingLevel;
 }
 
 final class _CanvasTopBlockEntry {
@@ -735,7 +774,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
     this._listenable,
     this._ambientTheme,
     this._environment,
-  ) {
+  ) : _headingSemantics = _listenable.value.renderOptions.headingSemantics {
     _registrar = _environment.selectionRegistrar;
     if (_registrar != null) {
       _selectable = _StreamingCanvasSelectable(this);
@@ -745,6 +784,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
   ValueListenable<MarkdownStreamingCanvasPayload> _listenable;
   MarkdownThemeData _ambientTheme;
   MarkdownRenderEnvironment _environment;
+  MarkdownHeadingSemantics _headingSemantics;
   SelectionRegistrar? _registrar;
   _StreamingCanvasSelectable? _selectable;
 
@@ -755,6 +795,8 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
   final List<_CopyButtonTarget> _copyTargets = <_CopyButtonTarget>[];
   final Set<String> _copiedBlockIds = <String>{};
   final Map<String, Timer> _copyTimers = <String, Timer>{};
+  final List<SemanticsNode> _semanticChildNodes = <SemanticsNode>[];
+  bool _pendingSemanticsUpdate = false;
 
   bool _slicesDirty = true;
   bool _copyTargetsDirty = true;
@@ -799,6 +841,40 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
   List<Rect> get debugCopyTargetRects {
     _ensureCopyTargets();
     return <Rect>[for (final _CopyButtonTarget t in _copyTargets) t.rect];
+  }
+
+  /// Internal text runs (plain text, span, canvas offset, width, and line
+  /// count) exposed for package widget tests.
+  @visibleForTesting
+  List<
+    ({
+      String plainText,
+      InlineSpan? span,
+      Offset offset,
+      double width,
+      int lineCount,
+    })
+  >
+  get debugTextRuns {
+    _ensureSlices();
+    return <
+      ({
+        String plainText,
+        InlineSpan? span,
+        Offset offset,
+        double width,
+        int lineCount,
+      })
+    >[
+      for (final _SelectableSlice s in _slices)
+        (
+          plainText: s.plainText,
+          span: s.painter.text,
+          offset: s.offset,
+          width: s.painter.width,
+          lineCount: s.painter.computeLineMetrics().length,
+        ),
+    ];
   }
 
   static EdgeInsets _resolvePadding(
@@ -1006,12 +1082,30 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       }
     }
 
+    final MarkdownHeadingSemantics nextHeadingSemantics =
+        _listenable.value.renderOptions.headingSemantics;
+    final bool headingSemanticsChanged =
+        _headingSemantics != nextHeadingSemantics;
+    if (headingSemanticsChanged) {
+      _headingSemantics = nextHeadingSemantics;
+      _pendingSemanticsUpdate = true;
+    }
+
     if (listenableChanged || themeChanged || envChanged) {
       markNeedsLayout();
+    } else if (headingSemanticsChanged && attached) {
+      _pendingSemanticsUpdate = false;
+      markNeedsSemanticsUpdate();
     }
   }
 
   void _onPayloadChanged() {
+    final MarkdownHeadingSemantics nextHeadingSemantics =
+        _listenable.value.renderOptions.headingSemantics;
+    if (_headingSemantics != nextHeadingSemantics) {
+      _headingSemantics = nextHeadingSemantics;
+      _pendingSemanticsUpdate = true;
+    }
     if (attached) {
       markNeedsLayout();
     }
@@ -1051,7 +1145,14 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
     );
     _selectable?.registrar = null;
     _selectable?.clearHandleLayers();
+    _semanticChildNodes.clear();
     super.detach();
+  }
+
+  @override
+  void clearSemantics() {
+    _semanticChildNodes.clear();
+    super.clearSemantics();
   }
 
   @override
@@ -1062,6 +1163,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
     }
     _copyTimers.clear();
     _copiedBlockIds.clear();
+    _semanticChildNodes.clear();
     _selectable?.dispose();
     _selectable = null;
     _disposeAllEntries();
@@ -1127,6 +1229,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       if (hadContent) {
         _selectable?.didUpdateContent();
         _pendingPaintAfterDrySync = true;
+        _pendingSemanticsUpdate = true;
       }
       return;
     }
@@ -1370,6 +1473,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       }
       _selectable?.didUpdateContent();
       _pendingPaintAfterDrySync = true;
+      _pendingSemanticsUpdate = true;
     }
   }
 
@@ -1493,7 +1597,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       for (int i = 0; i < layout.children.length; i++) {
         _collectCopyTargetsRecursive(
           layout.children[i],
-          dx + 18.0,
+          dx + layout.childDx,
           dy + layout.childOffsetsY[i],
         );
       }
@@ -1572,13 +1676,16 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
     _copyTimers[blockId]?.cancel();
     _copiedBlockIds.add(blockId);
     _invalidateViewportPicture();
-    _copyTimers[blockId] = Timer(const Duration(milliseconds: 1500), () {
-      _copyTimers.remove(blockId);
-      if (_copiedBlockIds.remove(blockId) && attached) {
-        _invalidateViewportPicture();
-        markNeedsPaint();
-      }
-    });
+    _copyTimers[blockId] = Timer(
+      _effectiveTheme.chromeMetrics.codeCopyFeedbackDuration,
+      () {
+        _copyTimers.remove(blockId);
+        if (_copiedBlockIds.remove(blockId) && attached) {
+          _invalidateViewportPicture();
+          markNeedsPaint();
+        }
+      },
+    );
     markNeedsPaint();
   }
 
@@ -1635,7 +1742,147 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         markNeedsPaint();
       }
     }
+    if (_pendingSemanticsUpdate) {
+      _pendingSemanticsUpdate = false;
+      markNeedsSemanticsUpdate();
+    }
     _selectable?.didChangeLayout();
+  }
+
+  static bool _containsHeading(_CanvasNodeLayout layout) {
+    switch (layout) {
+      case _CanvasHeadingLayout():
+        return true;
+      case _CanvasBlockQuoteLayout():
+        for (int i = 0; i < layout.children.length; i++) {
+          if (_containsHeading(layout.children[i])) {
+            return true;
+          }
+        }
+        return false;
+      case _CanvasListLayout():
+        final int count = layout.itemCount;
+        for (int i = 0; i < count; i++) {
+          final List<_CanvasNodeLayout> children = layout.itemAt(i).children;
+          for (int j = 0; j < children.length; j++) {
+            if (_containsHeading(children[j])) {
+              return true;
+            }
+          }
+        }
+        return false;
+      case _CanvasParagraphLayout():
+      case _CanvasThematicBreakLayout():
+      case _CanvasCodeBlockLayout():
+      case _CanvasTableLayout():
+        return false;
+    }
+  }
+
+  bool _hasSemanticHeadings(MarkdownHeadingSemantics mode) {
+    switch (mode) {
+      case MarkdownHeadingSemantics.none:
+        return false;
+      case MarkdownHeadingSemantics.topLevel:
+        for (int i = 0; i < _entries.length; i++) {
+          if (_entries[i].layout is _CanvasHeadingLayout) {
+            return true;
+          }
+        }
+        return false;
+      case MarkdownHeadingSemantics.all:
+        for (int i = 0; i < _entries.length; i++) {
+          if (_containsHeading(_entries[i].layout)) {
+            return true;
+          }
+        }
+        return false;
+    }
+  }
+
+  static String _joinRunText(List<_CanvasTextRun> runs) {
+    if (runs.isEmpty) {
+      return '';
+    }
+    if (runs.length == 1) {
+      return runs.first.plainText;
+    }
+    final StringBuffer sb = StringBuffer();
+    for (int i = 0; i < runs.length; i++) {
+      if (i > 0) {
+        sb.write('\n');
+      }
+      sb.write(runs[i].plainText);
+    }
+    return sb.toString();
+  }
+
+  static void _collectSemanticSegments(
+    _CanvasNodeLayout layout,
+    double dx,
+    double dy,
+    double width, {
+    required bool isTopLevel,
+    required bool includeNestedHeadings,
+    required List<_CanvasSemanticSegment> out,
+  }) {
+    if (layout is _CanvasHeadingLayout &&
+        (isTopLevel || includeNestedHeadings)) {
+      final String label = _joinRunText(layout.textRuns);
+      out.add(
+        _CanvasSemanticSegment(
+          label: label,
+          rect: Rect.fromLTWH(dx, dy, width, layout.height),
+          headingLevel: layout.level.clamp(1, 6),
+        ),
+      );
+      return;
+    }
+    if (includeNestedHeadings && _containsHeading(layout)) {
+      if (layout is _CanvasBlockQuoteLayout) {
+        final double childW = math.max(0.0, layout.width - layout.childDx);
+        for (int i = 0; i < layout.children.length; i++) {
+          _collectSemanticSegments(
+            layout.children[i],
+            dx + layout.childDx,
+            dy + layout.childOffsetsY[i],
+            childW,
+            isTopLevel: false,
+            includeNestedHeadings: true,
+            out: out,
+          );
+        }
+        return;
+      }
+      if (layout is _CanvasListLayout) {
+        final int count = layout.itemCount;
+        for (int i = 0; i < count; i++) {
+          final _CanvasListItemLayout item = layout.itemAt(i);
+          final double childW = math.max(0.0, width - item.contentDx);
+          for (int j = 0; j < item.children.length; j++) {
+            _collectSemanticSegments(
+              item.children[j],
+              dx + item.contentDx,
+              dy + item.offsetY + item.childOffsetsY[j],
+              childW,
+              isTopLevel: false,
+              includeNestedHeadings: true,
+              out: out,
+            );
+          }
+        }
+        return;
+      }
+    }
+    final String text = _joinRunText(layout.textRuns);
+    if (text.isNotEmpty) {
+      out.add(
+        _CanvasSemanticSegment(
+          label: text,
+          rect: Rect.fromLTWH(dx, dy, width, layout.height),
+        ),
+      );
+    }
   }
 
   @override
@@ -1646,7 +1893,76 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
     }
     config.isSemanticBoundary = true;
     config.textDirection = _textDirection;
-    config.label = _getPlainText();
+    if (_hasSemanticHeadings(_headingSemantics)) {
+      config.explicitChildNodes = true;
+    } else {
+      config.label = _getPlainText();
+    }
+  }
+
+  @override
+  void assembleSemanticsNode(
+    SemanticsNode node,
+    SemanticsConfiguration config,
+    Iterable<SemanticsNode> children,
+  ) {
+    if (_entries.isEmpty || !_hasSemanticHeadings(_headingSemantics)) {
+      _semanticChildNodes.clear();
+      super.assembleSemanticsNode(node, config, children);
+      return;
+    }
+    final EdgeInsets pad =
+        _laidOutPadding ??
+        _resolvePadding(_listenable.value.padding, _textDirection);
+    final double baseX = pad.left;
+    final double contentW = _laidOutContentWidth ?? size.width;
+    final bool includeNestedHeadings =
+        _headingSemantics == MarkdownHeadingSemantics.all;
+    final List<_CanvasSemanticSegment> segments = <_CanvasSemanticSegment>[];
+    for (int i = 0; i < _entries.length; i++) {
+      final _CanvasTopBlockEntry entry = _entries[i];
+      _collectSemanticSegments(
+        entry.layout,
+        baseX,
+        entry.top,
+        contentW,
+        isTopLevel: true,
+        includeNestedHeadings: includeNestedHeadings,
+        out: segments,
+      );
+    }
+    if (segments.isEmpty) {
+      _semanticChildNodes.clear();
+      config.explicitChildNodes = false;
+      config.label = _getPlainText();
+      super.assembleSemanticsNode(node, config, children);
+      return;
+    }
+    if (_semanticChildNodes.length > segments.length) {
+      _semanticChildNodes.length = segments.length;
+    }
+    while (_semanticChildNodes.length < segments.length) {
+      _semanticChildNodes.add(SemanticsNode());
+    }
+    for (int i = 0; i < segments.length; i++) {
+      final _CanvasSemanticSegment seg = segments[i];
+      final SemanticsNode childNode = _semanticChildNodes[i];
+      final SemanticsConfiguration childConfig = SemanticsConfiguration()
+        ..textDirection = _textDirection
+        ..label = seg.label;
+      if (seg.headingLevel != null) {
+        childConfig
+          ..isHeader = true
+          ..headingLevel = seg.headingLevel!;
+      }
+      childNode
+        ..rect = seg.rect
+        ..updateWith(config: childConfig);
+    }
+    node.updateWith(
+      config: config,
+      childrenInInversePaintOrder: _semanticChildNodes,
+    );
   }
 
   @override
@@ -1830,20 +2146,32 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         final double? divY = layout.dividerY;
         if (divY != null) {
           final double width = _laidOutContentWidth ?? size.width;
-          canvas.drawRect(
-            Rect.fromLTWH(topLeft.dx, topLeft.dy + divY, width, 1.0),
-            styles.borderFillPaint,
-          );
+          final double thickness =
+              styles.theme.blockMetrics.headingDividerThickness;
+          if (thickness > 0.0) {
+            canvas.drawRect(
+              Rect.fromLTWH(topLeft.dx, topLeft.dy + divY, width, thickness),
+              styles.borderFillPaint,
+            );
+          }
         }
       case _CanvasParagraphLayout():
         layout.painter.paint(canvas, topLeft);
       case _CanvasThematicBreakLayout():
         final double width = _laidOutContentWidth ?? size.width;
-        canvas.drawRect(
-          Rect.fromLTWH(topLeft.dx, topLeft.dy + 8.0, width, 1.0),
-          styles.borderFillPaint,
-        );
+        if (layout.thickness > 0.0) {
+          canvas.drawRect(
+            Rect.fromLTWH(
+              topLeft.dx,
+              topLeft.dy + layout.topPadding,
+              width,
+              layout.thickness,
+            ),
+            styles.borderFillPaint,
+          );
+        }
       case _CanvasBlockQuoteLayout():
+        final double barW = styles.theme.blockMetrics.blockquoteBorderWidth;
         final Rect outerRect = Rect.fromLTWH(
           topLeft.dx,
           topLeft.dy,
@@ -1851,15 +2179,23 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
           layout.height,
         );
         canvas.drawRect(outerRect, styles.quoteBgPaint);
-        canvas.drawRect(
-          Rect.fromLTWH(topLeft.dx, topLeft.dy, 4.0, layout.height),
-          styles.quoteBorderPaint,
-        );
+        if (barW > 0.0) {
+          final double barX = _textDirection == TextDirection.rtl
+              ? topLeft.dx + layout.width - barW
+              : topLeft.dx;
+          canvas.drawRect(
+            Rect.fromLTWH(barX, topLeft.dy, barW, layout.height),
+            styles.quoteBorderPaint,
+          );
+        }
         for (int i = 0; i < layout.children.length; i++) {
           _paintLayout(
             canvas,
             layout.children[i],
-            Offset(topLeft.dx + 18.0, topLeft.dy + layout.childOffsetsY[i]),
+            Offset(
+              topLeft.dx + layout.childDx,
+              topLeft.dy + layout.childOffsetsY[i],
+            ),
             styles,
             canvasClipTop,
             canvasClipBottom,
@@ -1875,6 +2211,11 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         if (localClipBottom < 0.0 || localClipTop > layout.height) {
           break;
         }
+        final MarkdownListMetrics lm = styles.theme.listMetrics;
+        final double listScale = lm.scaleFactorFor(styles.theme.fontSize);
+        final double checkboxRadius = lm.checkboxBorderRadius * listScale;
+        final double bulletBoxHalfW =
+            lm.effectiveUnorderedMarkerWidth(styles.theme.fontSize) * 0.5;
         int lo = 0;
         int hi = count;
         if (localClipTop > 0.0) {
@@ -1903,7 +2244,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
             final double by = itemY + item.checkboxTop;
             final RRect rrect = RRect.fromRectAndRadius(
               Rect.fromLTWH(bx, by, item.checkboxSize, item.checkboxSize),
-              const Radius.circular(3.5),
+              Radius.circular(checkboxRadius),
             );
             if (item.taskChecked) {
               canvas.drawRRect(rrect, styles.accentFillPaint);
@@ -1915,25 +2256,38 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
                   : styles.mutedStrokePaint,
             );
             if (item.taskChecked) {
+              final double s = item.checkboxSize / 16.0;
               final Path checkPath = Path()
-                ..moveTo(bx + 4.0, by + 8.3)
-                ..lineTo(bx + 6.9, by + 11.2)
-                ..lineTo(bx + 12.2, by + 5.2);
+                ..moveTo(bx + 4.0 * s, by + 8.3 * s)
+                ..lineTo(bx + 6.9 * s, by + 11.2 * s)
+                ..lineTo(bx + 12.2 * s, by + 5.2 * s);
               canvas.drawPath(checkPath, styles.checkmarkStrokePaint);
             }
           } else if (item.bulletDepth != null) {
             final Offset center = Offset(
-              topLeft.dx + item.markerDx + 9.0,
+              topLeft.dx + item.markerDx + bulletBoxHalfW,
               itemY + item.bulletCenterY,
             );
             switch (item.bulletDepth!) {
               case 0:
-                canvas.drawCircle(center, 2.5, styles.mutedFillPaint);
+                canvas.drawCircle(
+                  center,
+                  lm.bulletRadius,
+                  styles.mutedFillPaint,
+                );
               case 1:
-                canvas.drawCircle(center, 2.5, styles.mutedThinStrokePaint);
+                canvas.drawCircle(
+                  center,
+                  lm.bulletRadius,
+                  styles.mutedThinStrokePaint,
+                );
               default:
                 canvas.drawRect(
-                  Rect.fromCenter(center: center, width: 4.5, height: 4.5),
+                  Rect.fromCenter(
+                    center: center,
+                    width: lm.squareBulletSize,
+                    height: lm.squareBulletSize,
+                  ),
                   styles.mutedFillPaint,
                 );
             }
@@ -1959,6 +2313,10 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
           }
         }
       case _CanvasCodeBlockLayout():
+        final MarkdownChromeMetrics cm = styles.theme.chromeMetrics;
+        final double bw = cm.cardBorderWidth;
+        final double bodyPad = cm.codeBodyPadding;
+        final bool isRtl = _textDirection == TextDirection.rtl;
         final Rect outerRect = Rect.fromLTWH(
           topLeft.dx,
           topLeft.dy,
@@ -1967,10 +2325,12 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         );
         final RRect outerRRect = RRect.fromRectAndRadius(
           outerRect,
-          const Radius.circular(8.0),
+          Radius.circular(cm.cardBorderRadius),
         );
         canvas.drawRRect(outerRRect, styles.codeBgPaint);
-        canvas.drawRRect(outerRRect, styles.borderStrokePaint);
+        if (bw > 0.0) {
+          canvas.drawRRect(outerRRect, styles.borderStrokePaint);
+        }
 
         canvas.drawRRect(
           layout.badgePillRect.shift(topLeft),
@@ -1978,51 +2338,65 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         );
         layout.badgePainter.paint(
           canvas,
-          Offset(topLeft.dx + 19.0, topLeft.dy + 9.0),
+          Offset(
+            topLeft.dx +
+                layout.badgePillRect.left +
+                cm.codeBadgePaddingHorizontal,
+            topLeft.dy + layout.badgePillRect.top + cm.codeBadgePaddingVertical,
+          ),
         );
 
         final bool copied = _copiedBlockIds.contains(layout.blockId);
         final TextPainter copyTp = copied
             ? layout.copiedPainter
             : layout.copyPainter;
+        final double copyTextX = isRtl
+            ? topLeft.dx + layout.copyRect.left + cm.codeBadgePaddingHorizontal
+            : topLeft.dx +
+                  layout.copyRect.right -
+                  cm.codeBadgePaddingHorizontal -
+                  copyTp.width;
         copyTp.paint(
           canvas,
           Offset(
-            topLeft.dx + layout.copyRect.right - 6.0 - copyTp.width,
-            topLeft.dy + layout.copyRect.top + 2.0,
+            copyTextX,
+            topLeft.dy + layout.copyRect.top + cm.codeBadgePaddingVertical,
           ),
         );
 
-        final double headerLineY = topLeft.dy + 1.0 + layout.headerHeight;
-        canvas.drawRect(
-          Rect.fromLTWH(
-            topLeft.dx + 1.0,
-            headerLineY,
-            math.max(0.0, layout.width - 2.0),
-            1.0,
-          ),
-          styles.borderFillPaint,
-        );
+        final double headerLineY = topLeft.dy + bw + layout.headerHeight;
+        if (bw > 0.0) {
+          canvas.drawRect(
+            Rect.fromLTWH(
+              topLeft.dx + bw,
+              headerLineY,
+              math.max(0.0, layout.width - bw * 2.0),
+              bw,
+            ),
+            styles.borderFillPaint,
+          );
+        }
 
         if (layout.clipCode) {
           canvas.save();
           canvas.clipRect(
             Rect.fromLTWH(
-              topLeft.dx + 13.0,
+              topLeft.dx + bw + bodyPad,
               topLeft.dy + layout.codeTop,
-              math.max(0.0, layout.width - 26.0),
+              math.max(0.0, layout.width - (bw + bodyPad) * 2.0),
               layout.codePainter.height,
             ),
           );
         }
         layout.codePainter.paint(
           canvas,
-          Offset(topLeft.dx + 13.0, topLeft.dy + layout.codeTop),
+          Offset(topLeft.dx + layout.codeDx, topLeft.dy + layout.codeTop),
         );
         if (layout.clipCode) {
           canvas.restore();
         }
       case _CanvasTableLayout():
+        final bool isRtl = _textDirection == TextDirection.rtl;
         final bool clipH = layout.totalWidth > layout.maxAvailableWidth;
         if (clipH) {
           canvas.save();
@@ -2035,12 +2409,14 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
             ),
           );
         }
-        final Paint borderPaint = styles.borderStrokePaint;
+        final double tx = topLeft.dx + layout.tableStartX;
+        final Paint borderPaint = styles.tableBorderStrokePaint;
+        final double bw = styles.theme.tableMetrics.borderWidth;
 
         for (int r = 0; r < layout.rows.length; r++) {
           final _CanvasTableRowLayout row = layout.rows[r];
           final Rect rowRect = Rect.fromLTWH(
-            topLeft.dx,
+            tx,
             topLeft.dy + row.top,
             layout.totalWidth,
             row.height,
@@ -2059,32 +2435,35 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
           }
         }
 
-        // Outer border and interior grid lines.
-        canvas.drawRect(
-          Rect.fromLTWH(
-            topLeft.dx + 0.5,
-            topLeft.dy + 0.5,
-            math.max(0.0, layout.totalWidth - 1.0),
-            math.max(0.0, layout.height - 1.0),
-          ),
-          borderPaint,
-        );
-        double colX = 0.0;
-        for (int c = 0; c < layout.colWidths.length - 1; c++) {
-          colX += layout.colWidths[c];
-          canvas.drawLine(
-            Offset(topLeft.dx + colX, topLeft.dy),
-            Offset(topLeft.dx + colX, topLeft.dy + layout.height),
+        if (bw > 0.0) {
+          final double halfBw = bw * 0.5;
+          canvas.drawRect(
+            Rect.fromLTWH(
+              tx + halfBw,
+              topLeft.dy + halfBw,
+              math.max(0.0, layout.totalWidth - bw),
+              math.max(0.0, layout.height - bw),
+            ),
             borderPaint,
           );
-        }
-        for (int r = 1; r < layout.rows.length; r++) {
-          final double lineY = topLeft.dy + layout.rows[r].top;
-          canvas.drawLine(
-            Offset(topLeft.dx, lineY),
-            Offset(topLeft.dx + layout.totalWidth, lineY),
-            borderPaint,
-          );
+          double colX = 0.0;
+          for (int k = 0; k < layout.colWidths.length - 1; k++) {
+            final int colIdx = isRtl ? layout.colWidths.length - 1 - k : k;
+            colX += layout.colWidths[colIdx];
+            canvas.drawLine(
+              Offset(tx + colX, topLeft.dy),
+              Offset(tx + colX, topLeft.dy + layout.height),
+              borderPaint,
+            );
+          }
+          for (int r = 1; r < layout.rows.length; r++) {
+            final double lineY = topLeft.dy + layout.rows[r].top;
+            canvas.drawLine(
+              Offset(tx, lineY),
+              Offset(tx + layout.totalWidth, lineY),
+              borderPaint,
+            );
+          }
         }
 
         if (clipH) {
@@ -2291,9 +2670,9 @@ final class _ResolvedCanvasStyles {
     return base.copyWith(
       fontFamily: active.effectiveCodeFontFamily,
       fontFamilyFallback: MarkdownThemeData.defaultCodeFontFallback,
-      fontSize: baseSize * 0.9,
-      color: active.effectiveCodeForeground,
-      backgroundColor: active.codeBackground,
+      fontSize: baseSize * active.chromeMetrics.inlineCodeFontScale,
+      color: active.resolveInlineCodeForeground(base.color),
+      backgroundColor: active.effectiveInlineCodeBackground,
     );
   }
 
@@ -2306,8 +2685,10 @@ final class _ResolvedCanvasStyles {
   }
 
   MarkdownThemeData? _quoteTheme;
-  MarkdownThemeData get quoteTheme =>
-      _quoteTheme ??= theme.copyWith(foreground: theme.muted);
+  MarkdownThemeData get quoteTheme => _quoteTheme ??= theme.copyWith(
+    foreground: theme.effectiveBlockquoteForeground,
+    codeForeground: theme.codeForeground ?? theme.foreground,
+  );
 
   TextStyle? _quoteBodyStyle;
   TextStyle get quoteBodyStyle =>
@@ -2330,7 +2711,7 @@ final class _ResolvedCanvasStyles {
   TextStyle get badgeStyle => _badgeStyle ??= env.resolveTextStyle(
     TextStyle(
       color: theme.muted,
-      fontSize: theme.codeFontSize * 0.8,
+      fontSize: theme.codeFontSize * theme.chromeMetrics.codeBadgeFontScale,
       fontWeight: FontWeight.w600,
       fontFamily: theme.effectiveCodeFontFamily,
       fontFamilyFallback: MarkdownThemeData.defaultCodeFontFallback,
@@ -2388,15 +2769,24 @@ final class _ResolvedCanvasStyles {
     ..color = theme.border
     ..style = PaintingStyle.stroke
     ..isAntiAlias = false
-    ..strokeWidth = 1.0;
+    ..strokeWidth = theme.chromeMetrics.cardBorderWidth;
+
+  Paint? _tableBorderStrokePaint;
+  Paint get tableBorderStrokePaint => _tableBorderStrokePaint ??= Paint()
+    ..color = theme.effectiveTableBorder
+    ..style = PaintingStyle.stroke
+    ..isAntiAlias = false
+    ..strokeWidth = theme.tableMetrics.borderWidth;
 
   Paint? _codeBgPaint;
   Paint get codeBgPaint =>
       _codeBgPaint ??= Paint()..color = theme.codeBackground;
 
   Paint? _badgeBgPaint;
-  Paint get badgeBgPaint =>
-      _badgeBgPaint ??= Paint()..color = theme.border.withValues(alpha: 0.45);
+  Paint get badgeBgPaint => _badgeBgPaint ??= Paint()
+    ..color = theme.border.withValues(
+      alpha: theme.chromeMetrics.codeBadgeFillAlpha,
+    );
 
   Paint? _quoteBgPaint;
   Paint get quoteBgPaint => _quoteBgPaint ??= Paint()
@@ -2416,13 +2806,17 @@ final class _ResolvedCanvasStyles {
   Paint get accentStrokePaint => _accentStrokePaint ??= Paint()
     ..color = theme.accent
     ..style = PaintingStyle.stroke
-    ..strokeWidth = 1.5;
+    ..strokeWidth =
+        theme.listMetrics.checkboxBorderWidth *
+        theme.listMetrics.scaleFactorFor(theme.fontSize);
 
   Paint? _mutedStrokePaint;
   Paint get mutedStrokePaint => _mutedStrokePaint ??= Paint()
     ..color = theme.muted
     ..style = PaintingStyle.stroke
-    ..strokeWidth = 1.5;
+    ..strokeWidth =
+        theme.listMetrics.checkboxBorderWidth *
+        theme.listMetrics.scaleFactorFor(theme.fontSize);
 
   Paint? _mutedFillPaint;
   Paint get mutedFillPaint => _mutedFillPaint ??= Paint()..color = theme.muted;
@@ -2431,15 +2825,15 @@ final class _ResolvedCanvasStyles {
   Paint get mutedThinStrokePaint => _mutedThinStrokePaint ??= Paint()
     ..color = theme.muted
     ..style = PaintingStyle.stroke
-    ..strokeWidth = 1.25;
+    ..strokeWidth = theme.listMetrics.bulletStrokeWidth;
 
   Paint? _checkmarkStrokePaint;
   Paint get checkmarkStrokePaint => _checkmarkStrokePaint ??= Paint()
-    ..color = theme.brightness == Brightness.dark
-        ? const Color(0xFF0F172A)
-        : const Color(0xFFFFFFFF)
+    ..color = theme.effectiveTaskCheckColor
     ..style = PaintingStyle.stroke
-    ..strokeWidth = 1.8
+    ..strokeWidth =
+        theme.listMetrics.checkboxStrokeWidth *
+        theme.listMetrics.scaleFactorFor(theme.fontSize)
     ..strokeCap = StrokeCap.round
     ..strokeJoin = StrokeJoin.round;
 
@@ -2457,7 +2851,7 @@ final class _ResolvedCanvasStyles {
   TextStyle get _resolvedCopyStyle => _copyTextStyle ??= env.resolveTextStyle(
     TextStyle(
       color: theme.muted,
-      fontSize: theme.fontSize * 0.78,
+      fontSize: theme.fontSize * theme.chromeMetrics.codeCopyFontScale,
       fontWeight: FontWeight.w600,
       fontFamily: theme.fontFamily,
     ),
@@ -2483,8 +2877,8 @@ final class _ResolvedCanvasStyles {
   )..layout();
 
   final Map<String, TextPainter> _badgePainters = <String, TextPainter>{};
-  final Map<String, TextPainter> _orderedMarkerPainters =
-      <String, TextPainter>{};
+  final Map<(String, double), TextPainter> _orderedMarkerPainters =
+      <(String, double), TextPainter>{};
 
   TextPainter badgePainterFor(String badgeText) =>
       _badgePainters[badgeText] ??= TextPainter(
@@ -2494,14 +2888,14 @@ final class _ResolvedCanvasStyles {
         locale: env.locale,
       )..layout();
 
-  TextPainter orderedMarkerPainterFor(String label) =>
-      _orderedMarkerPainters[label] ??= TextPainter(
+  TextPainter orderedMarkerPainterFor(String label, double markerWidth) =>
+      _orderedMarkerPainters[(label, markerWidth)] ??= TextPainter(
         text: TextSpan(text: label, style: markerStyle),
-        textAlign: TextAlign.right,
+        textAlign: TextAlign.end,
         textDirection: env.textDirection,
         textScaler: env.textScaler,
         locale: env.locale,
-      )..layout(minWidth: 26.0, maxWidth: 26.0);
+      )..layout(minWidth: markerWidth, maxWidth: markerWidth);
 
   void dispose() {
     _copyPainter?.dispose();
@@ -2544,6 +2938,7 @@ final class _ResolvedCanvasStyles {
     final MarkdownThemeData activeTheme = themeOverride ?? theme;
     switch (node) {
       case HeadingNode():
+        final MarkdownBlockMetrics bm = activeTheme.blockMetrics;
         final TextStyle effectiveStyle = themeOverride == null
             ? headingStyleFor(node.level)
             : env.resolveTextStyle(activeTheme.headingTextStyle(node.level));
@@ -2558,16 +2953,24 @@ final class _ResolvedCanvasStyles {
           tp = previousLayout.painter
             ..text = built.span
             ..textAlign = textAlign
-            ..layout(maxWidth: maxWidth);
+            ..layout(minWidth: maxWidth, maxWidth: maxWidth);
         } else {
           tp = _newPainter(span: built.span, textAlign: textAlign)
-            ..layout(maxWidth: maxWidth);
+            ..layout(minWidth: maxWidth, maxWidth: maxWidth);
         }
-        final double topPad = node.level <= 2 ? 8.0 : 4.0;
+        final double topPad = node.level <= 2
+            ? bm.majorHeadingTopPadding
+            : bm.minorHeadingTopPadding;
         final bool hasDivider = node.level <= 2;
-        final double? dividerY = hasDivider ? topPad + tp.height + 6.0 : null;
+        final double? dividerY = hasDivider
+            ? topPad + tp.height + bm.headingDividerSpacing
+            : null;
         final double totalHeight =
-            topPad + tp.height + (hasDivider ? 7.0 : 0.0);
+            topPad +
+            tp.height +
+            (hasDivider
+                ? bm.headingDividerSpacing + bm.headingDividerThickness
+                : 0.0);
         return _CanvasHeadingLayout(
           height: totalHeight,
           textRuns: <_CanvasTextRun>[
@@ -2578,18 +2981,23 @@ final class _ResolvedCanvasStyles {
               plainText: built.plainText,
             ),
           ],
+          level: node.level,
           painter: tp,
           topPad: topPad,
           dividerY: dividerY,
         );
 
       case ParagraphNode():
-        final TextStyle effStyle = paragraphStyleOverride ?? bodyStyle;
+        final TextStyle effStyle =
+            paragraphStyleOverride ??
+            (identical(activeTheme, theme) || activeTheme == theme
+                ? bodyStyle
+                : env.resolveTextStyle(activeTheme.bodyTextStyle()));
         final TextStyle? cachedCodeStyle =
-            (paragraphStyleOverride == null ||
-                identical(paragraphStyleOverride, _bodyStyle))
+            (identical(effStyle, _bodyStyle) &&
+                (identical(activeTheme, theme) || activeTheme == theme))
             ? bodyCodeSpanStyle
-            : (identical(paragraphStyleOverride, _quoteBodyStyle)
+            : (identical(effStyle, _quoteBodyStyle)
                   ? quoteCodeSpanStyle
                   : null);
         final ({InlineSpan span, String plainText}) built =
@@ -2604,10 +3012,10 @@ final class _ResolvedCanvasStyles {
           tp = previousLayout.painter
             ..text = built.span
             ..textAlign = textAlign
-            ..layout(maxWidth: maxWidth);
+            ..layout(minWidth: maxWidth, maxWidth: maxWidth);
         } else {
           tp = _newPainter(span: built.span, textAlign: textAlign)
-            ..layout(maxWidth: maxWidth);
+            ..layout(minWidth: maxWidth, maxWidth: maxWidth);
         }
         return _CanvasParagraphLayout(
           height: tp.height,
@@ -2623,17 +3031,43 @@ final class _ResolvedCanvasStyles {
         );
 
       case ThematicBreakNode():
-        return const _CanvasThematicBreakLayout();
+        final MarkdownBlockMetrics bm = activeTheme.blockMetrics;
+        if (bm.thematicBreakVerticalPadding == 8.0 &&
+            bm.thematicBreakThickness == 1.0) {
+          return _CanvasThematicBreakLayout.defaultLayout;
+        }
+        return _CanvasThematicBreakLayout(
+          height:
+              bm.thematicBreakVerticalPadding * 2.0 + bm.thematicBreakThickness,
+          topPadding: bm.thematicBreakVerticalPadding,
+          thickness: bm.thematicBreakThickness,
+        );
 
       case BlockQuoteNode():
+        final MarkdownBlockMetrics bm = activeTheme.blockMetrics;
         final MarkdownThemeData quoteThemeResolved = themeOverride == null
             ? quoteTheme
-            : activeTheme.copyWith(foreground: activeTheme.muted);
+            : activeTheme.copyWith(
+                foreground: activeTheme.effectiveBlockquoteForeground,
+                codeForeground:
+                    activeTheme.codeForeground ?? activeTheme.foreground,
+              );
         final TextStyle quoteBodyResolved = themeOverride == null
             ? quoteBodyStyle
             : env.resolveTextStyle(quoteThemeResolved.bodyTextStyle());
-        final double childMaxW = math.max(0.0, maxWidth - 30.0);
-        final double gap = quoteThemeResolved.blockSpacing * 0.75;
+        final bool isRtl = env.textDirection == TextDirection.rtl;
+        final double childDx = isRtl
+            ? bm.blockquotePaddingEnd
+            : bm.blockquoteBorderWidth + bm.blockquotePaddingStart;
+        final double childMaxW = math.max(
+          0.0,
+          maxWidth -
+              (bm.blockquoteBorderWidth +
+                  bm.blockquotePaddingStart +
+                  bm.blockquotePaddingEnd),
+        );
+        final double gap =
+            quoteThemeResolved.blockSpacing * bm.nestedBlockSpacingFactor;
         final List<_CanvasNodeLayout> childLayouts = <_CanvasNodeLayout>[];
         final List<double> childOffsetsY = <double>[];
         final List<_CanvasTextRun> allRuns = <_CanvasTextRun>[];
@@ -2642,7 +3076,8 @@ final class _ResolvedCanvasStyles {
             : null;
         final _CanvasBlockQuoteLayout? prevQuoteLayout =
             previousLayout is _CanvasBlockQuoteLayout ? previousLayout : null;
-        double cy = 10.0;
+        final double padV = bm.blockquotePaddingVertical;
+        double cy = padV;
         for (int i = 0; i < node.children.length; i++) {
           if (i > 0) {
             cy += gap;
@@ -2681,7 +3116,7 @@ final class _ResolvedCanvasStyles {
             allRuns.add(
               _CanvasTextRun(
                 painter: run.painter,
-                dx: 18.0 + run.dx,
+                dx: childDx + run.dx,
                 dy: cy + run.dy,
                 plainText: run.plainText,
               ),
@@ -2689,11 +3124,12 @@ final class _ResolvedCanvasStyles {
           }
           cy += cl.height;
         }
-        final double totalHeight = math.max(20.0, cy + 10.0);
+        final double totalHeight = math.max(padV * 2.0, cy + padV);
         return _CanvasBlockQuoteLayout(
           height: totalHeight,
           textRuns: allRuns,
           width: maxWidth,
+          childDx: childDx,
           childOffsetsY: childOffsetsY,
           children: childLayouts,
           backgroundColor: activeTheme.effectiveBlockquoteBackground,
@@ -2779,19 +3215,53 @@ final class _ResolvedCanvasStyles {
       return _CanvasListLayout.empty;
     }
 
+    final MarkdownListMetrics lm = activeTheme.listMetrics;
+    final double orderedWidth = node.ordered
+        ? lm.orderedMarkerWidth(
+            start: node.start,
+            itemCount: items.length,
+            delimiterLength: node.delimiter.length,
+            fontSize: activeTheme.fontSize,
+            textScaler: env.textScaler,
+          )
+        : 0.0;
     final bool canReuseItems =
         previousNode != null &&
         previousLayout != null &&
         previousNode.ordered == node.ordered &&
         previousNode.start == node.start &&
         previousNode.delimiter == node.delimiter &&
-        previousNode.tight == node.tight;
+        previousNode.tight == node.tight &&
+        (!node.ordered || previousLayout.orderedMarkerWidth == orderedWidth);
 
-    final double itemGap = node.tight ? 4.0 : 8.0;
-    final double childGap = node.tight ? 4.0 : activeTheme.blockSpacing * 0.65;
+    final double itemGap = node.tight
+        ? lm.tightItemSpacing
+        : lm.looseItemSpacing;
+    final double childGap = node.tight
+        ? lm.tightChildSpacing
+        : activeTheme.blockSpacing * lm.looseChildSpacingFactor;
     final double lineHeightPx = activeTheme.fontSize * activeTheme.lineHeight;
     final double bulletCenterY = lineHeightPx * 0.5;
     final int? sharedBulletDepth = node.ordered ? null : listDepth % 3;
+    final double checkboxSize = lm.effectiveCheckboxSize(activeTheme.fontSize);
+    final double unorderedWidth = lm.effectiveUnorderedMarkerWidth(
+      activeTheme.fontSize,
+    );
+    final double effMarkerGap = lm.effectiveMarkerGap(activeTheme.fontSize);
+    final bool isRtl = env.textDirection == TextDirection.rtl;
+    final bool isRootTheme =
+        identical(activeTheme, theme) || activeTheme == theme;
+    final bool isQuoteTheme =
+        !isRootTheme &&
+        (identical(activeTheme, _quoteTheme) || activeTheme == quoteTheme);
+    final TextStyle itemParagraphStyle = isRootTheme
+        ? bodyStyle
+        : (isQuoteTheme
+              ? quoteBodyStyle
+              : env.resolveTextStyle(activeTheme.bodyTextStyle()));
+    final MarkdownThemeData? childThemeOverride = isRootTheme
+        ? null
+        : activeTheme;
 
     final int shared = canReuseItems
         ? sharedListItemPrefix(previousNode.items, items)
@@ -2891,27 +3361,34 @@ final class _ResolvedCanvasStyles {
       }());
 
       final double markerWidth;
-      const double markerDx = 0.0;
       TextPainter? markerPainter;
       int? bulletDepth;
       final bool isTask = item.isTaskItem;
       final bool checked = item.taskState ?? false;
-      final double checkboxTop = math.max(0.0, (lineHeightPx - 16.0) * 0.5);
+      final double checkboxTop = math.max(
+        0.0,
+        (lineHeightPx - checkboxSize) * 0.5,
+      );
 
       if (isTask) {
-        markerWidth = 16.0;
+        markerWidth = checkboxSize;
       } else if (node.ordered) {
-        markerWidth = 26.0;
+        markerWidth = orderedWidth;
         markerPainter = orderedMarkerPainterFor(
           '${node.start + i}${node.delimiter}',
+          orderedWidth,
         );
       } else {
-        markerWidth = 18.0;
+        markerWidth = unorderedWidth;
         bulletDepth = sharedBulletDepth;
       }
 
-      final double contentDx = markerWidth + 8.0;
-      final double childMaxW = math.max(0.0, maxWidth - contentDx);
+      final double gutterW = markerWidth + effMarkerGap;
+      final double markerDx = isRtl
+          ? math.max(0.0, maxWidth - markerWidth)
+          : 0.0;
+      final double contentDx = isRtl ? 0.0 : gutterW;
+      final double childMaxW = math.max(0.0, maxWidth - gutterW);
       final List<_CanvasNodeLayout> childLayouts = <_CanvasNodeLayout>[];
       final List<double> childOffsetsY = <double>[];
       final ListItemNode? prevItemNode = hasPrevItem
@@ -2940,10 +3417,8 @@ final class _ResolvedCanvasStyles {
               ? prevItemLayout.children[j]
               : null,
           textAlign: textAlign,
-          paragraphStyleOverride: bodyStyle,
-          themeOverride: identical(activeTheme, theme) || activeTheme == theme
-              ? null
-              : activeTheme,
+          paragraphStyleOverride: itemParagraphStyle,
+          themeOverride: childThemeOverride,
         );
         childOffsetsY.add(cy);
         childLayouts.add(cl);
@@ -2957,7 +3432,7 @@ final class _ResolvedCanvasStyles {
       }
 
       final double minMarkerH = isTask
-          ? checkboxTop + 16.0
+          ? checkboxTop + checkboxSize
           : (markerPainter?.height ?? lineHeightPx);
       final double itemHeight = math.max(minMarkerH, cy);
       tailItems.add(
@@ -2966,7 +3441,7 @@ final class _ResolvedCanvasStyles {
           height: itemHeight,
           isTaskItem: isTask,
           taskChecked: checked,
-          checkboxSize: 16.0,
+          checkboxSize: checkboxSize,
           checkboxTop: checkboxTop,
           bulletDepth: bulletDepth,
           bulletCenterY: bulletCenterY,
@@ -2997,6 +3472,7 @@ final class _ResolvedCanvasStyles {
       prefixRunCount: prefixRuns,
       prefixCharCount: prefixChars,
       tailItems: tailItems,
+      orderedMarkerWidth: orderedWidth,
       totalRunCount: totalRuns,
       totalCharCount: totalChars,
     );
@@ -3007,6 +3483,8 @@ final class _ResolvedCanvasStyles {
     double maxWidth, {
     _CanvasCodeBlockLayout? previousLayout,
   }) {
+    final MarkdownChromeMetrics cm = theme.chromeMetrics;
+    final bool isRtl = env.textDirection == TextDirection.rtl;
     final String? lang = node.language;
     final String badgeText = (lang != null && lang.isNotEmpty) ? lang : 'code';
     final String trimmed = node.literal.endsWith('\n')
@@ -3017,19 +3495,35 @@ final class _ResolvedCanvasStyles {
     final TextPainter copyTp = copyPainter;
     final TextPainter copiedTp = copiedPainter;
 
-    final double badgePillH = badgePainter.height + 4.0;
-    final double copyPillH = copyTp.height + 4.0;
+    final double bw = cm.cardBorderWidth;
+    final double hPadH = cm.codeHeaderPaddingHorizontal;
+    final double hPadV = cm.codeHeaderPaddingVertical;
+    final double bPadH = cm.codeBadgePaddingHorizontal;
+    final double bPadV = cm.codeBadgePaddingVertical;
+    final double bodyPad = cm.codeBodyPadding;
+
+    final double badgePillW = badgePainter.width + bPadH * 2.0;
+    final double badgePillH = badgePainter.height + bPadV * 2.0;
+    final double copyW = copyTp.width + bPadH * 2.0;
+    final double copyPillH = copyTp.height + bPadV * 2.0;
     final double headerContentH = math.max(badgePillH, copyPillH);
-    final double headerHeight = headerContentH + 12.0;
+    final double headerHeight = headerContentH + hPadV * 2.0;
+
+    final double headerLeftInset = bw + hPadH;
+    final double badgeLeft = isRtl
+        ? math.max(headerLeftInset, maxWidth - headerLeftInset - badgePillW)
+        : headerLeftInset;
+    final double copyLeft = isRtl
+        ? headerLeftInset
+        : math.max(headerLeftInset, maxWidth - headerLeftInset - copyW);
 
     final RRect badgePillRect = RRect.fromRectAndRadius(
-      Rect.fromLTWH(13.0, 7.0, badgePainter.width + 12.0, badgePillH),
-      const Radius.circular(4.0),
+      Rect.fromLTWH(badgeLeft, bw + hPadV, badgePillW, badgePillH),
+      Radius.circular(cm.codeBadgeBorderRadius),
     );
-    final double copyW = copyTp.width + 12.0;
     final Rect copyRect = Rect.fromLTWH(
-      math.max(13.0, maxWidth - 13.0 - copyW),
-      7.0 + (headerContentH - copyPillH) * 0.5,
+      copyLeft,
+      bw + hPadV + (headerContentH - copyPillH) * 0.5,
       copyW,
       copyPillH,
     );
@@ -3045,16 +3539,21 @@ final class _ResolvedCanvasStyles {
       )..layout(maxWidth: double.infinity);
     }
 
-    final double codeTop = 1.0 + headerHeight + 1.0 + 12.0;
-    final double totalHeight = codeTop + codePainter.height + 12.0 + 1.0;
-    final bool clipCode = codePainter.width > math.max(0.0, maxWidth - 26.0);
+    final double codeTop = bw + headerHeight + bw + bodyPad;
+    final double totalHeight = codeTop + codePainter.height + bodyPad + bw;
+    final double innerCodeLeft = bw + bodyPad;
+    final double innerCodeW = math.max(0.0, maxWidth - innerCodeLeft * 2.0);
+    final bool clipCode = codePainter.width > innerCodeW;
+    final double codeDx = isRtl
+        ? innerCodeLeft + innerCodeW - codePainter.width
+        : innerCodeLeft;
 
     return _CanvasCodeBlockLayout(
       height: totalHeight,
       textRuns: <_CanvasTextRun>[
         _CanvasTextRun(
           painter: codePainter,
-          dx: 13.0,
+          dx: codeDx,
           dy: codeTop,
           plainText: trimmed,
         ),
@@ -3070,6 +3569,7 @@ final class _ResolvedCanvasStyles {
       copyRect: copyRect,
       codePainter: codePainter,
       codeText: node.literal,
+      codeDx: codeDx,
       codeTop: codeTop,
       clipCode: clipCode,
     );
@@ -3104,8 +3604,17 @@ final class _ResolvedCanvasStyles {
       );
     }
 
+    final MarkdownTableMetrics tm = activeTheme.tableMetrics;
+    final double cellPadH = tm.cellPaddingHorizontal;
+    final double cellPadV = tm.cellPaddingVertical;
+    final double twoCellPadH = cellPadH * 2.0;
+    final double twoCellPadV = cellPadV * 2.0;
+    final double minColW = tm.minColumnWidth;
+    final double maxCellW = math.max(minColW, tm.maxCellWidth);
+    final bool isRtl = env.textDirection == TextDirection.rtl;
+
     final int totalRows = 1 + rows.length;
-    final List<double> colWidths = List<double>.filled(columnCount, 24.0);
+    final List<double> colWidths = List<double>.filled(columnCount, minColW);
     final List<List<_TableCellCache>> nextCaches = <List<_TableCellCache>>[];
     final List<List<_TableCellCache>>? prevCaches =
         (previousNode != null && previousLayout != null)
@@ -3215,12 +3724,13 @@ final class _ResolvedCanvasStyles {
         if (cached != null && cached.alignment == align) {
           tp = cached.painter
             ..text = built.span
-            ..layout(maxWidth: 420.0);
+            ..layout(maxWidth: maxCellW);
         } else {
           tp = _newPainter(span: built.span, textAlign: textAlignFor(align))
-            ..layout(maxWidth: 420.0);
+            ..layout(maxWidth: maxCellW);
         }
-        final double intrinsicW = math.min(tp.maxIntrinsicWidth, 420.0) + 24.0;
+        final double intrinsicW =
+            math.min(tp.maxIntrinsicWidth, maxCellW) + twoCellPadH;
         if (intrinsicW > colWidths[c]) {
           colWidths[c] = intrinsicW;
         }
@@ -3243,6 +3753,7 @@ final class _ResolvedCanvasStyles {
     for (int c = 0; c < columnCount; c++) {
       totalWidth += colWidths[c];
     }
+    final double tableStartX = isRtl ? maxWidth - totalWidth : 0.0;
 
     final List<_CanvasTableRowLayout> rowLayouts = <_CanvasTableRowLayout>[];
     final List<_CanvasTextRun> allRuns = <_CanvasTextRun>[];
@@ -3252,7 +3763,7 @@ final class _ResolvedCanvasStyles {
       final List<_TableCellCache> rowCache = nextCaches[r];
       double maxCellH = 0.0;
       for (int c = 0; c < columnCount; c++) {
-        final double cellMaxW = math.max(0.0, colWidths[c] - 24.0);
+        final double cellMaxW = math.max(0.0, colWidths[c] - twoCellPadH);
         final _TableCellCache item = rowCache[c];
         final TextPainter tp = item.painter;
         if (tp.width > cellMaxW) {
@@ -3271,21 +3782,26 @@ final class _ResolvedCanvasStyles {
           maxCellH = tp.height;
         }
       }
-      final double rowHeight = maxCellH + 16.0;
+      final double rowHeight = maxCellH + twoCellPadV;
       final List<_CanvasTableCellLayout> rowCells = <_CanvasTableCellLayout>[];
-      double x = 0.0;
+      double x = isRtl ? tableStartX + totalWidth : tableStartX;
       for (int c = 0; c < columnCount; c++) {
         final double cw = colWidths[c];
+        final double colLeft = isRtl ? (x -= cw) : x;
+        if (!isRtl) {
+          x += cw;
+        }
         final _TableCellCache item = rowCache[c];
         final TextPainter tp = item.painter;
-        final double innerW = math.max(0.0, cw - 24.0);
+        final double innerW = math.max(0.0, cw - twoCellPadH);
         final double alignOffsetX = switch (item.alignment) {
           TableAlignment.center => math.max(0.0, (innerW - tp.width) * 0.5),
           TableAlignment.right => math.max(0.0, innerW - tp.width),
-          TableAlignment.left || TableAlignment.none => 0.0,
+          TableAlignment.left => 0.0,
+          TableAlignment.none => isRtl ? math.max(0.0, innerW - tp.width) : 0.0,
         };
-        final double dx = x + 12.0 + alignOffsetX;
-        final double dy = y + 8.0;
+        final double dx = colLeft + cellPadH + alignOffsetX;
+        final double dy = y + cellPadV;
         rowCells.add(_CanvasTableCellLayout(painter: tp, dx: dx, dy: dy));
         allRuns.add(
           _CanvasTextRun(
@@ -3295,7 +3811,6 @@ final class _ResolvedCanvasStyles {
             plainText: item.plainText,
           ),
         );
-        x += cw;
       }
       rowLayouts.add(
         _CanvasTableRowLayout(
@@ -3317,6 +3832,7 @@ final class _ResolvedCanvasStyles {
       colWidths: colWidths,
       rows: rowLayouts,
       cellCaches: nextCaches,
+      tableStartX: tableStartX,
     );
   }
 }

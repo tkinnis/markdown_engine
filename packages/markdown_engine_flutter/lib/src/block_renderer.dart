@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter/widgets.dart';
@@ -356,6 +357,47 @@ final class _MarkdownTopLevelBlockWidgetState
   }
 }
 
+const EdgeInsets _defaultBlockQuoteFastPaddingLtr = EdgeInsets.fromLTRB(
+  18.0,
+  10.0,
+  12.0,
+  10.0,
+);
+const EdgeInsets _defaultBlockQuoteFastPaddingRtl = EdgeInsets.fromLTRB(
+  12.0,
+  10.0,
+  18.0,
+  10.0,
+);
+const EdgeInsetsDirectional _defaultBlockQuoteContainerPadding =
+    EdgeInsetsDirectional.fromSTEB(14.0, 10.0, 12.0, 10.0);
+const EdgeInsetsDirectional _defaultAlertPadding =
+    EdgeInsetsDirectional.fromSTEB(14.0, 10.0, 14.0, 12.0);
+const BorderRadiusDirectional _defaultAlertBorderRadius =
+    BorderRadiusDirectional.only(
+      topEnd: Radius.circular(8.0),
+      bottomEnd: Radius.circular(8.0),
+    );
+const EdgeInsets _defaultTableCellPadding = EdgeInsets.symmetric(
+  horizontal: 12.0,
+  vertical: 8.0,
+);
+const BoxConstraints _defaultTableCellConstraints = BoxConstraints(
+  minWidth: 24.0,
+  maxWidth: 420.0,
+);
+const BorderRadius _defaultTableBorderRadius = BorderRadius.all(
+  Radius.circular(6.0),
+);
+const EdgeInsetsDirectional _defaultDefinitionIndent =
+    EdgeInsetsDirectional.only(start: 16.0, top: 4.0);
+const EdgeInsetsDirectional _defaultDefinitionContentPadding =
+    EdgeInsetsDirectional.only(start: 10.0);
+const EdgeInsetsDirectional _defaultFirstBacklinkPadding =
+    EdgeInsetsDirectional.only(start: 5.0);
+const EdgeInsetsDirectional _defaultRepeatBacklinkPadding =
+    EdgeInsetsDirectional.only(start: 6.0);
+
 /// Builds a native Flutter widget for any [MarkdownBlockNode].
 Widget buildMarkdownBlockWidget(
   BuildContext context,
@@ -399,15 +441,28 @@ Widget buildMarkdownBlockWidget(
     case TableNode():
       return _buildTable(context, node, renderContext);
     case ThematicBreakNode():
+      final MarkdownBlockMetrics bm = theme.blockMetrics;
       return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8.0),
+        padding: bm.thematicBreakVerticalPadding == 8.0
+            ? const EdgeInsets.symmetric(vertical: 8.0)
+            : EdgeInsets.symmetric(vertical: bm.thematicBreakVerticalPadding),
         child: ColoredBox(
           color: theme.border,
-          child: const SizedBox(width: double.infinity, height: 1.0),
+          child: bm.thematicBreakThickness == 1.0
+              ? const SizedBox(width: double.infinity, height: 1.0)
+              : SizedBox(
+                  width: double.infinity,
+                  height: bm.thematicBreakThickness,
+                ),
         ),
       );
     case HtmlBlockNode():
-      return _buildHtmlBlockFallback(context, node, renderContext);
+      return _buildHtmlBlockFallback(
+        context,
+        node,
+        renderContext,
+        emitTopLevelSemantics: isTopLevel,
+      );
     case DetailsBlockNode():
       return _MarkdownDetailsBlock(
         key: ValueKey<String>('details-${node.blockId}'),
@@ -442,7 +497,10 @@ Widget _buildBlockColumn(
   if (blocks.length == 1) {
     return buildMarkdownBlockWidget(context, blocks.first, renderContext);
   }
-  final double gap = spacing ?? renderContext.theme.blockSpacing * 0.75;
+  final double gap =
+      spacing ??
+      renderContext.theme.blockSpacing *
+          renderContext.theme.blockMetrics.nestedBlockSpacingFactor;
   return Column(
     crossAxisAlignment: crossAxisAlignment,
     mainAxisSize: MainAxisSize.min,
@@ -465,17 +523,22 @@ Widget _buildBlockColumn(
 Widget _buildFrontmatterCard(FrontmatterNode node, MarkdownThemeData theme) {
   final Map<String, Object?> entries = node.entries;
   final String formatLabel = node.format.toUpperCase();
+  final MarkdownChromeMetrics chrome = theme.chromeMetrics;
 
   return Semantics(
     container: true,
     label: '$formatLabel frontmatter metadata',
     child: Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(12.0),
+      padding: chrome.frontmatterPadding == 12.0
+          ? const EdgeInsets.all(12.0)
+          : EdgeInsets.all(chrome.frontmatterPadding),
       decoration: BoxDecoration(
-        color: theme.codeBackground.withValues(alpha: 0.65),
-        borderRadius: BorderRadius.circular(8.0),
-        border: Border.all(color: theme.border, width: 1.0),
+        color: theme.codeBackground.withValues(
+          alpha: chrome.frontmatterBackgroundAlpha,
+        ),
+        borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
+        border: Border.all(color: theme.border, width: chrome.cardBorderWidth),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -484,38 +547,50 @@ Widget _buildFrontmatterCard(FrontmatterNode node, MarkdownThemeData theme) {
           Row(
             children: <Widget>[
               Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 6.0,
-                  vertical: 2.0,
-                ),
+                padding:
+                    chrome.frontmatterBadgePaddingHorizontal == 6.0 &&
+                        chrome.frontmatterBadgePaddingVertical == 2.0
+                    ? const EdgeInsets.symmetric(horizontal: 6.0, vertical: 2.0)
+                    : EdgeInsets.symmetric(
+                        horizontal: chrome.frontmatterBadgePaddingHorizontal,
+                        vertical: chrome.frontmatterBadgePaddingVertical,
+                      ),
                 decoration: BoxDecoration(
-                  color: theme.accent.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(4.0),
+                  color: theme.accent.withValues(
+                    alpha: chrome.frontmatterBadgeFillAlpha,
+                  ),
+                  borderRadius: BorderRadius.circular(
+                    chrome.frontmatterBadgeBorderRadius,
+                  ),
                 ),
                 child: MarkdownRichText(
                   formatLabel,
                   style: TextStyle(
                     color: theme.accent,
-                    fontSize: theme.fontSize * 0.72,
+                    fontSize: theme.fontSize * chrome.frontmatterBadgeFontScale,
                     fontWeight: FontWeight.w700,
-                    letterSpacing: 0.5,
+                    letterSpacing: chrome.frontmatterBadgeLetterSpacing,
                     fontFamily: theme.fontFamily,
                   ),
                 ),
               ),
-              const SizedBox(width: 8.0),
+              chrome.frontmatterHeaderGap == 8.0
+                  ? const SizedBox(width: 8.0)
+                  : SizedBox(width: chrome.frontmatterHeaderGap),
               MarkdownRichText(
                 'Frontmatter',
                 style: TextStyle(
                   color: theme.muted,
-                  fontSize: theme.fontSize * 0.8,
+                  fontSize: theme.fontSize * chrome.frontmatterTitleFontScale,
                   fontWeight: FontWeight.w600,
                   fontFamily: theme.fontFamily,
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 8.0),
+          chrome.frontmatterBodyTopSpacing == 8.0
+              ? const SizedBox(height: 8.0)
+              : SizedBox(height: chrome.frontmatterBodyTopSpacing),
           if (entries.isNotEmpty)
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -523,7 +598,11 @@ Widget _buildFrontmatterCard(FrontmatterNode node, MarkdownThemeData theme) {
               children: <Widget>[
                 for (final MapEntry<String, Object?> entry in entries.entries)
                   Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 2.5),
+                    padding: chrome.frontmatterEntryVerticalPadding == 2.5
+                        ? const EdgeInsets.symmetric(vertical: 2.5)
+                        : EdgeInsets.symmetric(
+                            vertical: chrome.frontmatterEntryVerticalPadding,
+                          ),
                     child: _buildFrontmatterRow(entry.key, entry.value, theme),
                   ),
               ],
@@ -532,7 +611,8 @@ Widget _buildFrontmatterCard(FrontmatterNode node, MarkdownThemeData theme) {
             MarkdownRichText(
               node.raw.trim(),
               style: theme.codeTextStyle(
-                fontSizeOverride: theme.fontSize * 0.82,
+                fontSizeOverride:
+                    theme.fontSize * chrome.frontmatterRawFontScale,
               ),
             ),
         ],
@@ -546,31 +626,44 @@ Widget _buildFrontmatterRow(
   Object? value,
   MarkdownThemeData theme,
 ) {
+  final MarkdownChromeMetrics chrome = theme.chromeMetrics;
   final TextStyle keyStyle = TextStyle(
     color: theme.muted,
-    fontSize: theme.fontSize * 0.85,
+    fontSize: theme.fontSize * chrome.frontmatterValueFontScale,
     fontWeight: FontWeight.w600,
     fontFamily: theme.fontFamily,
   );
   final TextStyle valStyle = TextStyle(
     color: theme.foreground,
-    fontSize: theme.fontSize * 0.85,
+    fontSize: theme.fontSize * chrome.frontmatterValueFontScale,
     fontFamily: theme.fontFamily,
   );
 
   if (value is List<Object?>) {
+    final EdgeInsets chipPadding =
+        chrome.frontmatterChipPaddingHorizontal == 7.0 &&
+            chrome.frontmatterChipPaddingVertical == 2.0
+        ? const EdgeInsets.symmetric(horizontal: 7.0, vertical: 2.0)
+        : EdgeInsets.symmetric(
+            horizontal: chrome.frontmatterChipPaddingHorizontal,
+            vertical: chrome.frontmatterChipPaddingVertical,
+          );
     return Wrap(
-      spacing: 6.0,
-      runSpacing: 4.0,
+      spacing: chrome.frontmatterChipSpacing,
+      runSpacing: chrome.frontmatterChipRunSpacing,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: <Widget>[
         MarkdownRichText('$key:', style: keyStyle),
         for (final Object? item in value)
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 7.0, vertical: 2.0),
+            padding: chipPadding,
             decoration: BoxDecoration(
-              color: theme.border.withValues(alpha: 0.45),
-              borderRadius: BorderRadius.circular(999.0),
+              color: theme.border.withValues(
+                alpha: chrome.frontmatterChipFillAlpha,
+              ),
+              borderRadius: BorderRadius.circular(
+                chrome.frontmatterChipBorderRadius,
+              ),
             ),
             child: MarkdownRichText('$item', style: valStyle),
           ),
@@ -592,9 +685,21 @@ Widget _buildHeading(
   HeadingNode node,
   MarkdownBlockRenderContext renderContext, {
   bool isTopLevel = false,
+  bool? emitTopLevelSemantics,
 }) {
   final MarkdownThemeData theme = renderContext.theme;
-  final Widget headingContent;
+  final MarkdownBlockMetrics bm = theme.blockMetrics;
+  final bool emitHeaderSemantics = switch (renderContext
+      .renderOptions
+      .headingSemantics) {
+    MarkdownHeadingSemantics.all => true,
+    MarkdownHeadingSemantics.topLevel => emitTopLevelSemantics ?? isTopLevel,
+    MarkdownHeadingSemantics.none => false,
+  };
+  final double topPad = node.level <= 2
+      ? bm.majorHeadingTopPadding
+      : bm.minorHeadingTopPadding;
+  final Widget headingCore;
   if (canBuildFastSimpleInlines(node.children)) {
     final MarkdownRenderEnvironment env =
         renderContext.environment ?? MarkdownRenderEnvironment.resolve(context);
@@ -603,61 +708,68 @@ Widget _buildHeading(
     );
     final ({InlineSpan span, String plainText}) built =
         buildFastSimpleInlineSpan(node.children, effectiveStyle, theme);
-    headingContent = Semantics(
-      header: true,
-      headingLevel: node.level.clamp(1, 6),
-      child: FastMarkdownText(
-        span: built.span,
-        plainText: built.plainText,
-        effectiveStyle: effectiveStyle,
-        resolvedTextAlign: renderContext.textAlign,
-        resolvedTextDirection: env.textDirection,
-        resolvedTextScaler: env.textScaler,
-        resolvedLocale: env.locale,
-        selectionRegistrar: env.selectionRegistrar,
-        selectionColor: env.selectionColor,
-        selectionMouseCursor: env.selectionMouseCursor,
-        useLeafRenderBox: true,
-        topPadding: node.level <= 2 ? 8.0 : 4.0,
-        dividerSpacing: node.level <= 2 ? 6.0 : 0.0,
-        dividerColor: node.level <= 2 ? theme.border : null,
-      ),
+    headingCore = FastMarkdownText(
+      span: built.span,
+      plainText: built.plainText,
+      effectiveStyle: effectiveStyle,
+      resolvedTextAlign: renderContext.textAlign,
+      resolvedTextDirection: env.textDirection,
+      resolvedTextScaler: env.textScaler,
+      resolvedLocale: env.locale,
+      selectionRegistrar: env.selectionRegistrar,
+      selectionColor: env.selectionColor,
+      selectionMouseCursor: env.selectionMouseCursor,
+      useLeafRenderBox: true,
+      topPadding: topPad,
+      dividerSpacing: node.level <= 2 ? bm.headingDividerSpacing : 0.0,
+      dividerThickness: bm.headingDividerThickness,
+      dividerColor: node.level <= 2 ? theme.border : null,
     );
   } else {
-    headingContent = Semantics(
-      header: true,
-      headingLevel: node.level.clamp(1, 6),
-      child: Padding(
-        padding: EdgeInsets.only(top: node.level <= 2 ? 8.0 : 4.0),
-        child: Column(
-          crossAxisAlignment: _crossAxisForTextAlign(renderContext.textAlign),
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            MarkdownInlineText(
-              nodes: node.children,
-              baseStyle: theme.headingTextStyle(node.level),
-              theme: theme,
-              delegates: renderContext.delegates,
-              urlPolicy: renderContext.urlPolicy,
-              controller: renderContext.controller,
-              textAlign: renderContext.textAlign,
-              remoteImagesApproved: renderContext.remoteImagesApproved,
-              onRequestLoadRemoteImages:
-                  renderContext.onRequestLoadRemoteImages,
-              environment: renderContext.environment,
+    headingCore = Padding(
+      padding: EdgeInsets.only(top: topPad),
+      child: Column(
+        crossAxisAlignment: _crossAxisForTextAlign(renderContext.textAlign),
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          MarkdownInlineText(
+            nodes: node.children,
+            baseStyle: theme.headingTextStyle(node.level),
+            theme: theme,
+            delegates: renderContext.delegates,
+            urlPolicy: renderContext.urlPolicy,
+            controller: renderContext.controller,
+            textAlign: renderContext.textAlign,
+            remoteImagesApproved: renderContext.remoteImagesApproved,
+            onRequestLoadRemoteImages: renderContext.onRequestLoadRemoteImages,
+            environment: renderContext.environment,
+          ),
+          if (node.level <= 2) ...<Widget>[
+            bm.headingDividerSpacing == 6.0
+                ? const SizedBox(height: 6.0)
+                : SizedBox(height: bm.headingDividerSpacing),
+            ColoredBox(
+              color: theme.border,
+              child: bm.headingDividerThickness == 1.0
+                  ? const SizedBox(width: double.infinity, height: 1.0)
+                  : SizedBox(
+                      width: double.infinity,
+                      height: bm.headingDividerThickness,
+                    ),
             ),
-            if (node.level <= 2) ...<Widget>[
-              const SizedBox(height: 6.0),
-              ColoredBox(
-                color: theme.border,
-                child: const SizedBox(width: double.infinity, height: 1.0),
-              ),
-            ],
           ],
-        ),
+        ],
       ),
     );
   }
+
+  final Widget headingContent = emitHeaderSemantics
+      ? Semantics(
+          header: true,
+          headingLevel: node.level.clamp(1, 6),
+          child: headingCore,
+        )
+      : headingCore;
 
   if (isTopLevel || renderContext.controller == null) {
     return headingContent;
@@ -821,13 +933,16 @@ final class _MarkdownCodeBlockState extends State<_MarkdownCodeBlock> {
     setState(() {
       _copied = true;
     });
-    _resetTimer = Timer(const Duration(milliseconds: 1500), () {
-      if (mounted) {
-        setState(() {
-          _copied = false;
-        });
-      }
-    });
+    _resetTimer = Timer(
+      widget.theme.chromeMetrics.codeCopyFeedbackDuration,
+      () {
+        if (mounted) {
+          setState(() {
+            _copied = false;
+          });
+        }
+      },
+    );
   }
 
   Widget _buildHeader(
@@ -848,10 +963,11 @@ final class _MarkdownCodeBlockState extends State<_MarkdownCodeBlock> {
       return cached;
     }
 
+    final MarkdownChromeMetrics chrome = theme.chromeMetrics;
     final TextStyle badgeStyle = env.resolveTextStyle(
       TextStyle(
         color: theme.muted,
-        fontSize: theme.codeFontSize * 0.8,
+        fontSize: theme.codeFontSize * chrome.codeBadgeFontScale,
         fontWeight: FontWeight.w600,
         fontFamily: theme.effectiveCodeFontFamily,
         fontFamilyFallback: MarkdownThemeData.defaultCodeFontFallback,
@@ -861,16 +977,36 @@ final class _MarkdownCodeBlockState extends State<_MarkdownCodeBlock> {
     final TextStyle copyStyle = env.resolveTextStyle(
       TextStyle(
         color: _copied ? theme.accent : theme.muted,
-        fontSize: theme.fontSize * 0.78,
+        fontSize: theme.fontSize * chrome.codeCopyFontScale,
         fontWeight: FontWeight.w600,
         fontFamily: theme.fontFamily,
       ),
     );
+    final EdgeInsets badgePadding =
+        chrome.codeBadgePaddingHorizontal == 6.0 &&
+            chrome.codeBadgePaddingVertical == 2.0
+        ? const EdgeInsets.symmetric(horizontal: 6.0, vertical: 2.0)
+        : EdgeInsets.symmetric(
+            horizontal: chrome.codeBadgePaddingHorizontal,
+            vertical: chrome.codeBadgePaddingVertical,
+          );
 
     final Widget header = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 6.0),
+      padding:
+          chrome.codeHeaderPaddingHorizontal == 12.0 &&
+              chrome.codeHeaderPaddingVertical == 6.0
+          ? const EdgeInsets.symmetric(horizontal: 12.0, vertical: 6.0)
+          : EdgeInsets.symmetric(
+              horizontal: chrome.codeHeaderPaddingHorizontal,
+              vertical: chrome.codeHeaderPaddingVertical,
+            ),
       decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: theme.border, width: 1.0)),
+        border: Border(
+          bottom: BorderSide(
+            color: theme.border,
+            width: chrome.cardBorderWidth,
+          ),
+        ),
       ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -879,14 +1015,15 @@ final class _MarkdownCodeBlockState extends State<_MarkdownCodeBlock> {
             child: ExcludeSemantics(
               child: DecoratedBox(
                 decoration: BoxDecoration(
-                  color: theme.border.withValues(alpha: 0.45),
-                  borderRadius: BorderRadius.circular(4.0),
+                  color: theme.border.withValues(
+                    alpha: chrome.codeBadgeFillAlpha,
+                  ),
+                  borderRadius: BorderRadius.circular(
+                    chrome.codeBadgeBorderRadius,
+                  ),
                 ),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6.0,
-                    vertical: 2.0,
-                  ),
+                  padding: badgePadding,
                   child: FastMarkdownText(
                     span: TextSpan(text: badgeText, style: badgeStyle),
                     plainText: badgeText,
@@ -906,11 +1043,10 @@ final class _MarkdownCodeBlockState extends State<_MarkdownCodeBlock> {
               onActivate: _copyCode,
               semanticLabel: _copied ? 'Copied' : 'Copy code',
               focusBorderColor: theme.accent,
+              focusBorderRadius: chrome.focusBorderRadius,
+              focusBorderWidth: chrome.focusBorderWidth,
               child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 6.0,
-                  vertical: 2.0,
-                ),
+                padding: badgePadding,
                 child: FastMarkdownText(
                   span: TextSpan(text: copyLabel, style: copyStyle),
                   plainText: copyLabel,
@@ -943,6 +1079,7 @@ final class _MarkdownCodeBlockState extends State<_MarkdownCodeBlock> {
   @override
   Widget build(BuildContext context) {
     final MarkdownThemeData theme = widget.theme;
+    final MarkdownChromeMetrics chrome = theme.chromeMetrics;
     final MarkdownRenderEnvironment env =
         widget.environment ?? MarkdownRenderEnvironment.resolve(context);
     final String? lang = widget.node.language;
@@ -956,8 +1093,8 @@ final class _MarkdownCodeBlockState extends State<_MarkdownCodeBlock> {
       width: double.infinity,
       decoration: BoxDecoration(
         color: theme.codeBackground,
-        borderRadius: BorderRadius.circular(8.0),
-        border: Border.all(color: theme.border, width: 1.0),
+        borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
+        border: Border.all(color: theme.border, width: chrome.cardBorderWidth),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -965,7 +1102,10 @@ final class _MarkdownCodeBlockState extends State<_MarkdownCodeBlock> {
         children: <Widget>[
           _buildHeader(theme, env, badgeText),
           MarkdownHorizontalOverflowBox(
-            padding: const EdgeInsets.all(12.0),
+            padding: chrome.codeBodyPadding == 12.0
+                ? const EdgeInsets.all(12.0)
+                : EdgeInsets.all(chrome.codeBodyPadding),
+            textDirection: env.textDirection,
             child: FastMarkdownText(
               span: TextSpan(text: trimmed, style: codeStyle),
               plainText: trimmed,
@@ -991,20 +1131,36 @@ Widget _buildBlockQuote(
   MarkdownBlockRenderContext renderContext,
 ) {
   final MarkdownThemeData theme = renderContext.theme;
+  final MarkdownBlockMetrics bm = theme.blockMetrics;
+  final MarkdownThemeData quoteTheme = theme.copyWith(
+    foreground: theme.effectiveBlockquoteForeground,
+    codeForeground: theme.codeForeground ?? theme.foreground,
+  );
   if (node.children.length == 1 && node.children.first is ParagraphNode) {
     final ParagraphNode para = node.children.first as ParagraphNode;
     if (canBuildFastSimpleInlines(para.children)) {
       final MarkdownRenderEnvironment env =
           renderContext.environment ??
           MarkdownRenderEnvironment.resolve(context);
-      final MarkdownThemeData quoteTheme = theme.copyWith(
-        foreground: theme.muted,
-      );
       final TextStyle effectiveStyle = env.resolveTextStyle(
         quoteTheme.bodyTextStyle(),
       );
       final ({InlineSpan span, String plainText}) built =
           buildFastSimpleInlineSpan(para.children, effectiveStyle, quoteTheme);
+      final EdgeInsetsGeometry fastPadding =
+          bm.blockquoteBorderWidth == 4.0 &&
+              bm.blockquotePaddingStart == 14.0 &&
+              bm.blockquotePaddingEnd == 12.0 &&
+              bm.blockquotePaddingVertical == 10.0
+          ? (env.textDirection == TextDirection.rtl
+                ? _defaultBlockQuoteFastPaddingRtl
+                : _defaultBlockQuoteFastPaddingLtr)
+          : EdgeInsetsDirectional.fromSTEB(
+              bm.blockquoteBorderWidth + bm.blockquotePaddingStart,
+              bm.blockquotePaddingVertical,
+              bm.blockquotePaddingEnd,
+              bm.blockquotePaddingVertical,
+            );
       return FastMarkdownText(
         span: built.span,
         plainText: built.plainText,
@@ -1016,24 +1172,37 @@ Widget _buildBlockQuote(
         selectionRegistrar: env.selectionRegistrar,
         selectionColor: env.selectionColor,
         selectionMouseCursor: env.selectionMouseCursor,
-        contentPadding: const EdgeInsets.fromLTRB(18.0, 10.0, 12.0, 10.0),
+        contentPadding: fastPadding,
         backgroundColor: theme.effectiveBlockquoteBackground,
-        leftBorderColor: theme.effectiveBlockquoteBorder,
-        leftBorderWidth: 4.0,
+        startBorderColor: theme.effectiveBlockquoteBorder,
+        startBorderWidth: bm.blockquoteBorderWidth,
         expandWidth: true,
       );
     }
   }
   final MarkdownBlockRenderContext quoteContext = renderContext.copyWith(
-    theme: theme.copyWith(foreground: theme.muted),
+    theme: quoteTheme,
   );
   return Container(
     width: double.infinity,
-    padding: const EdgeInsets.fromLTRB(14.0, 10.0, 12.0, 10.0),
+    padding:
+        bm.blockquotePaddingStart == 14.0 &&
+            bm.blockquotePaddingEnd == 12.0 &&
+            bm.blockquotePaddingVertical == 10.0
+        ? _defaultBlockQuoteContainerPadding
+        : EdgeInsetsDirectional.fromSTEB(
+            bm.blockquotePaddingStart,
+            bm.blockquotePaddingVertical,
+            bm.blockquotePaddingEnd,
+            bm.blockquotePaddingVertical,
+          ),
     decoration: BoxDecoration(
       color: theme.effectiveBlockquoteBackground,
-      border: Border(
-        left: BorderSide(color: theme.effectiveBlockquoteBorder, width: 4.0),
+      border: BorderDirectional(
+        start: BorderSide(
+          color: theme.effectiveBlockquoteBorder,
+          width: bm.blockquoteBorderWidth,
+        ),
       ),
     ),
     child: _buildBlockColumn(context, node.children, quoteContext),
@@ -1046,6 +1215,7 @@ Widget _buildAlert(
   MarkdownBlockRenderContext renderContext,
 ) {
   final MarkdownThemeData theme = renderContext.theme;
+  final MarkdownBlockMetrics bm = theme.blockMetrics;
   final MarkdownAlertColors colors = theme.alertPalette.forKind(node.kind);
   final String glyph = _alertGlyph(node.kind);
 
@@ -1054,14 +1224,29 @@ Widget _buildAlert(
     label: '${node.title} alert',
     child: Container(
       width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(14.0, 10.0, 14.0, 12.0),
+      padding:
+          bm.alertPaddingStart == 14.0 &&
+              bm.alertPaddingEnd == 14.0 &&
+              bm.alertPaddingTop == 10.0 &&
+              bm.alertPaddingBottom == 12.0
+          ? _defaultAlertPadding
+          : EdgeInsetsDirectional.fromSTEB(
+              bm.alertPaddingStart,
+              bm.alertPaddingTop,
+              bm.alertPaddingEnd,
+              bm.alertPaddingBottom,
+            ),
       decoration: BoxDecoration(
         color: colors.background,
-        borderRadius: const BorderRadius.only(
-          topRight: Radius.circular(8.0),
-          bottomRight: Radius.circular(8.0),
+        borderRadius: bm.alertBorderRadius == 8.0
+            ? _defaultAlertBorderRadius
+            : BorderRadiusDirectional.only(
+                topEnd: Radius.circular(bm.alertBorderRadius),
+                bottomEnd: Radius.circular(bm.alertBorderRadius),
+              ),
+        border: BorderDirectional(
+          start: BorderSide(color: colors.border, width: bm.alertBorderWidth),
         ),
-        border: Border(left: BorderSide(color: colors.border, width: 4.0)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1073,29 +1258,33 @@ Widget _buildAlert(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
                   Container(
-                    width: 20.0,
-                    height: 20.0,
+                    width: bm.alertIconBadgeSize,
+                    height: bm.alertIconBadgeSize,
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
-                      color: colors.border.withValues(alpha: 0.18),
+                      color: colors.border.withValues(
+                        alpha: bm.alertIconBadgeFillAlpha,
+                      ),
                       shape: BoxShape.circle,
                     ),
                     child: Text(
                       glyph,
                       style: TextStyle(
                         color: colors.foreground,
-                        fontSize: 12.0,
+                        fontSize: bm.alertIconFontSize,
                         fontWeight: FontWeight.w800,
                         height: 1.0,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 8.0),
+                  bm.alertHeaderGap == 8.0
+                      ? const SizedBox(width: 8.0)
+                      : SizedBox(width: bm.alertHeaderGap),
                   Text(
                     node.title,
                     style: TextStyle(
                       color: colors.foreground,
-                      fontSize: theme.fontSize * 0.94,
+                      fontSize: theme.fontSize * bm.alertTitleFontScale,
                       fontWeight: FontWeight.w700,
                       fontFamily: theme.fontFamily,
                     ),
@@ -1105,7 +1294,9 @@ Widget _buildAlert(
             ),
           ),
           if (node.children.isNotEmpty) ...<Widget>[
-            const SizedBox(height: 8.0),
+            bm.alertBodySpacing == 8.0
+                ? const SizedBox(height: 8.0)
+                : SizedBox(height: bm.alertBodySpacing),
             _buildBlockColumn(context, node.children, renderContext),
           ],
         ],
@@ -1139,6 +1330,7 @@ Widget _buildList(
     return const SizedBox.shrink();
   }
   final MarkdownThemeData theme = renderContext.theme;
+  final MarkdownListMetrics lm = theme.listMetrics;
   final MarkdownBlockRenderContext childContext = renderContext.copyWith(
     listDepth: renderContext.listDepth + 1,
   );
@@ -1147,6 +1339,19 @@ Widget _buildList(
   final TextStyle markerStyle = env.resolveTextStyle(
     theme.bodyTextStyle(color: theme.muted),
   );
+  final double orderedWidth = node.ordered
+      ? lm.orderedMarkerWidth(
+          start: node.start,
+          itemCount: items.length,
+          delimiterLength: node.delimiter.length,
+          fontSize: theme.fontSize,
+          textScaler: env.textScaler,
+        )
+      : 0.0;
+  final double effMarkerGap = lm.effectiveMarkerGap(theme.fontSize);
+  final SizedBox markerGapBox = effMarkerGap == 8.0
+      ? const SizedBox(width: 8.0)
+      : SizedBox(width: effMarkerGap);
   final String? sharedBullet;
   final TextSpan? sharedBulletSpan;
   if (!node.ordered) {
@@ -1174,12 +1379,14 @@ Widget _buildList(
       childContextOverride: childContext,
       envOverride: env,
       markerStyleOverride: markerStyle,
+      orderedMarkerWidth: orderedWidth,
+      markerGapBoxOverride: markerGapBox,
       sharedBullet: sharedBullet,
       sharedBulletSpan: sharedBulletSpan,
     );
   }
 
-  final double itemGap = node.tight ? 4.0 : 8.0;
+  final double itemGap = node.tight ? lm.tightItemSpacing : lm.looseItemSpacing;
   return Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     mainAxisSize: MainAxisSize.min,
@@ -1200,6 +1407,8 @@ Widget _buildList(
                   childContextOverride: childContext,
                   envOverride: env,
                   markerStyleOverride: markerStyle,
+                  orderedMarkerWidth: orderedWidth,
+                  markerGapBoxOverride: markerGapBox,
                   sharedBullet: sharedBullet,
                   sharedBulletSpan: sharedBulletSpan,
                 ),
@@ -1216,6 +1425,8 @@ Widget _buildList(
                 childContextOverride: childContext,
                 envOverride: env,
                 markerStyleOverride: markerStyle,
+                orderedMarkerWidth: orderedWidth,
+                markerGapBoxOverride: markerGapBox,
                 sharedBullet: sharedBullet,
                 sharedBulletSpan: sharedBulletSpan,
               ),
@@ -1235,10 +1446,13 @@ Widget _buildListItem(
   MarkdownBlockRenderContext? childContextOverride,
   MarkdownRenderEnvironment? envOverride,
   TextStyle? markerStyleOverride,
+  double? orderedMarkerWidth,
+  SizedBox? markerGapBoxOverride,
   String? sharedBullet,
   TextSpan? sharedBulletSpan,
 }) {
   final MarkdownThemeData theme = renderContext.theme;
+  final MarkdownListMetrics lm = theme.listMetrics;
   final MarkdownBlockRenderContext childContext =
       childContextOverride ??
       renderContext.copyWith(listDepth: renderContext.listDepth + 1);
@@ -1246,6 +1460,15 @@ Widget _buildListItem(
   final Widget marker;
   if (item.isTaskItem) {
     final bool checked = item.taskState ?? false;
+    final double scale = lm.scaleFactorFor(theme.fontSize);
+    final double boxSize = lm.checkboxSize * scale;
+    final double borderRadius = lm.checkboxBorderRadius * scale;
+    final double borderWidth = lm.checkboxBorderWidth * scale;
+    final double glyphSize = lm.checkboxGlyphFontSize * scale;
+    final double topPad = math.max(
+      0.0,
+      (theme.fontSize * theme.lineHeight - boxSize) / 2.0,
+    );
     marker = SelectionContainer.disabled(
       child: Semantics(
         checked: checked,
@@ -1253,29 +1476,25 @@ Widget _buildListItem(
         label: checked ? 'Completed task' : 'Incomplete task',
         child: ExcludeSemantics(
           child: Padding(
-            padding: EdgeInsets.only(
-              top: (theme.fontSize * theme.lineHeight - 16.0) / 2.0,
-            ),
+            padding: EdgeInsets.only(top: topPad),
             child: Container(
-              width: 16.0,
-              height: 16.0,
+              width: boxSize,
+              height: boxSize,
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 color: checked ? theme.accent : const Color(0x00000000),
-                borderRadius: BorderRadius.circular(3.5),
+                borderRadius: BorderRadius.circular(borderRadius),
                 border: Border.all(
                   color: checked ? theme.accent : theme.muted,
-                  width: 1.5,
+                  width: borderWidth,
                 ),
               ),
               child: checked
                   ? Text(
                       '✓',
                       style: TextStyle(
-                        color: theme.brightness == Brightness.dark
-                            ? const Color(0xFF0F172A)
-                            : const Color(0xFFFFFFFF),
-                        fontSize: 11.0,
+                        color: theme.effectiveTaskCheckColor,
+                        fontSize: glyphSize,
                         fontWeight: FontWeight.w800,
                         height: 1.0,
                       ),
@@ -1295,14 +1514,23 @@ Widget _buildListItem(
     final TextStyle markerStyle =
         markerStyleOverride ??
         env.resolveTextStyle(theme.bodyTextStyle(color: theme.muted));
+    final double resolvedWidth =
+        orderedMarkerWidth ??
+        lm.orderedMarkerWidth(
+          start: start,
+          itemCount: index + 1,
+          delimiterLength: delimiter.length,
+          fontSize: theme.fontSize,
+          textScaler: env.textScaler,
+        );
     marker = SelectionContainer.disabled(
       child: SizedBox(
-        width: 26.0,
+        width: resolvedWidth,
         child: FastMarkdownText(
           span: TextSpan(text: label, style: markerStyle),
           plainText: label,
           effectiveStyle: markerStyle,
-          resolvedTextAlign: TextAlign.right,
+          resolvedTextAlign: TextAlign.end,
           resolvedTextDirection: env.textDirection,
           resolvedTextScaler: env.textScaler,
           resolvedLocale: env.locale,
@@ -1330,7 +1558,7 @@ Widget _buildListItem(
     marker = SelectionContainer.disabled(
       child: ExcludeSemantics(
         child: SizedBox(
-          width: 18.0,
+          width: lm.effectiveUnorderedMarkerWidth(theme.fontSize),
           child: FastMarkdownText(
             span: bulletSpan,
             plainText: bullet,
@@ -1346,17 +1574,29 @@ Widget _buildListItem(
     );
   }
 
+  final SizedBox gapBox;
+  if (markerGapBoxOverride != null) {
+    gapBox = markerGapBoxOverride;
+  } else {
+    final double effGap = lm.effectiveMarkerGap(theme.fontSize);
+    gapBox = effGap == 8.0
+        ? const SizedBox(width: 8.0)
+        : SizedBox(width: effGap);
+  }
+
   return Row(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: <Widget>[
       marker,
-      const SizedBox(width: 8.0),
+      gapBox,
       Expanded(
         child: _buildBlockColumn(
           context,
           item.children,
           childContext,
-          spacing: tight ? 4.0 : theme.blockSpacing * 0.65,
+          spacing: tight
+              ? lm.tightChildSpacing
+              : theme.blockSpacing * lm.looseChildSpacingFactor,
         ),
       ),
     ],
@@ -1402,10 +1642,21 @@ Widget _buildTable(
     return TableAlignment.none;
   }
 
-  const EdgeInsets cellPadding = EdgeInsets.symmetric(
-    horizontal: 12.0,
-    vertical: 8.0,
-  );
+  final MarkdownTableMetrics tm = theme.tableMetrics;
+  final EdgeInsets cellPadding =
+      tm.cellPaddingHorizontal == 12.0 && tm.cellPaddingVertical == 8.0
+      ? _defaultTableCellPadding
+      : EdgeInsets.symmetric(
+          horizontal: tm.cellPaddingHorizontal,
+          vertical: tm.cellPaddingVertical,
+        );
+  final double minColW = tm.minColumnWidth;
+  final double maxCellW = math.max(minColW, tm.maxCellWidth);
+  final double? fastMinW = minColW > cellPadding.horizontal ? minColW : null;
+  final BoxConstraints richCellConstraints =
+      minColW == 24.0 && maxCellW == 420.0
+      ? _defaultTableCellConstraints
+      : BoxConstraints(minWidth: minColW, maxWidth: maxCellW);
   final MarkdownRenderEnvironment? env = renderContext.environment;
   final TextStyle baseBody = theme.bodyTextStyle();
   final TextStyle headerStyle = baseBody.copyWith(fontWeight: FontWeight.w700);
@@ -1434,10 +1685,13 @@ Widget _buildTable(
             ? resolvedHeaderStyle
             : resolvedBodyStyle,
         contentPadding: cellPadding,
-        maxWidth: 420.0,
+        minWidth: fastMinW,
+        maxWidth: maxCellW,
       );
     } else {
-      final Alignment boxAlign = _boxAlignmentForTableAlignment(alignment);
+      final AlignmentGeometry boxAlign = _boxAlignmentForTableAlignment(
+        alignment,
+      );
       final Widget textWidget = buildFastOrRichInlineText(
         context,
         nodes: cell.children,
@@ -1452,7 +1706,7 @@ Widget _buildTable(
         environment: env,
       );
       cellContent = ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 420.0),
+        constraints: richCellConstraints,
         child: Padding(
           padding: cellPadding,
           child: Align(
@@ -1492,13 +1746,19 @@ Widget _buildTable(
   ];
 
   return MarkdownHorizontalOverflowBox(
+    textDirection:
+        env?.textDirection ??
+        Directionality.maybeOf(context) ??
+        TextDirection.ltr,
     child: Table(
       defaultColumnWidth: const IntrinsicColumnWidth(),
       defaultVerticalAlignment: TableCellVerticalAlignment.middle,
       border: TableBorder.all(
         color: theme.effectiveTableBorder,
-        width: 1.0,
-        borderRadius: BorderRadius.circular(6.0),
+        width: tm.borderWidth,
+        borderRadius: tm.borderRadius == 6.0
+            ? _defaultTableBorderRadius
+            : BorderRadius.circular(tm.borderRadius),
       ),
       children: tableRows,
     ),
@@ -1545,6 +1805,11 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
   @override
   Widget build(BuildContext context) {
     final MarkdownThemeData theme = widget.renderContext.theme;
+    final MarkdownChromeMetrics chrome = theme.chromeMetrics;
+    final TextDirection textDir =
+        widget.renderContext.environment?.textDirection ??
+        Directionality.maybeOf(context) ??
+        TextDirection.ltr;
     final List<MarkdownInlineNode> summaryNodes =
         widget.node.summaryInlines.isNotEmpty
         ? widget.node.summaryInlines
@@ -1553,8 +1818,8 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
     return Container(
       width: double.infinity,
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(8.0),
-        border: Border.all(color: theme.border, width: 1.0),
+        borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
+        border: Border.all(color: theme.border, width: chrome.cardBorderWidth),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1565,21 +1830,28 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
             semanticLabel: widget.node.summary,
             expanded: _isOpen,
             focusBorderColor: theme.accent,
-            borderRadius: BorderRadius.circular(8.0),
+            focusBorderWidth: chrome.focusBorderWidth,
+            borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
             child: Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 12.0,
-                vertical: 10.0,
-              ),
+              padding:
+                  chrome.detailsSummaryPaddingHorizontal == 12.0 &&
+                      chrome.detailsSummaryPaddingVertical == 10.0
+                  ? const EdgeInsets.symmetric(horizontal: 12.0, vertical: 10.0)
+                  : EdgeInsets.symmetric(
+                      horizontal: chrome.detailsSummaryPaddingHorizontal,
+                      vertical: chrome.detailsSummaryPaddingVertical,
+                    ),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: <Widget>[
                   SelectionContainer.disabled(
                     child: ExcludeSemantics(
                       child: SizedBox(
-                        width: 18.0,
+                        width: chrome.detailsChevronWidth,
                         child: Text(
-                          _isOpen ? '▾' : '▸',
+                          _isOpen
+                              ? '▾'
+                              : (textDir == TextDirection.rtl ? '◂' : '▸'),
                           style: TextStyle(
                             color: theme.muted,
                             fontSize: theme.fontSize,
@@ -1590,7 +1862,9 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 4.0),
+                  chrome.detailsChevronGap == 4.0
+                      ? const SizedBox(width: 4.0)
+                      : SizedBox(width: chrome.detailsChevronGap),
                   Expanded(
                     child: buildFastOrRichInlineText(
                       context,
@@ -1615,9 +1889,11 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
             ),
           ),
           if (_isOpen) ...<Widget>[
-            Container(height: 1.0, color: theme.border),
+            Container(height: chrome.cardBorderWidth, color: theme.border),
             Padding(
-              padding: const EdgeInsets.all(12.0),
+              padding: chrome.detailsBodyPadding == 12.0
+                  ? const EdgeInsets.all(12.0)
+                  : EdgeInsets.all(chrome.detailsBodyPadding),
               child: _buildBlockColumn(
                 context,
                 widget.node.children,
@@ -1658,6 +1934,7 @@ Widget _buildFigureBlock(
   MarkdownBlockRenderContext renderContext,
 ) {
   final MarkdownThemeData theme = renderContext.theme;
+  final MarkdownChromeMetrics chrome = theme.chromeMetrics;
   final MarkdownBlockRenderContext figureContext = renderContext.copyWith(
     textAlign: TextAlign.center,
   );
@@ -1669,10 +1946,12 @@ Widget _buildFigureBlock(
 
   return Container(
     width: double.infinity,
-    padding: const EdgeInsets.all(12.0),
+    padding: chrome.figurePadding == 12.0
+        ? const EdgeInsets.all(12.0)
+        : EdgeInsets.all(chrome.figurePadding),
     decoration: BoxDecoration(
-      borderRadius: BorderRadius.circular(8.0),
-      border: Border.all(color: theme.border, width: 1.0),
+      borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
+      border: Border.all(color: theme.border, width: chrome.cardBorderWidth),
     ),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.center,
@@ -1685,14 +1964,16 @@ Widget _buildFigureBlock(
           crossAxisAlignment: CrossAxisAlignment.center,
         ),
         if (captionNodes.isNotEmpty) ...<Widget>[
-          const SizedBox(height: 8.0),
+          chrome.figureCaptionTopSpacing == 8.0
+              ? const SizedBox(height: 8.0)
+              : SizedBox(height: chrome.figureCaptionTopSpacing),
           buildFastOrRichInlineText(
             context,
             nodes: captionNodes,
             baseStyle: theme
                 .bodyTextStyle(color: theme.muted)
                 .copyWith(
-                  fontSize: theme.fontSize * 0.88,
+                  fontSize: theme.fontSize * chrome.figureCaptionFontScale,
                   fontStyle: FontStyle.italic,
                 ),
             theme: theme,
@@ -1732,17 +2013,27 @@ Widget _buildMathBlock(
     );
   }
   final MarkdownThemeData theme = renderContext.theme;
+  final MarkdownChromeMetrics chrome = theme.chromeMetrics;
   return Semantics(
     container: true,
     label: 'Display math: ${node.latex}',
     excludeSemantics: true,
     child: Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 14.0, vertical: 12.0),
+      padding:
+          chrome.mathBlockPaddingHorizontal == 14.0 &&
+              chrome.mathBlockPaddingVertical == 12.0
+          ? const EdgeInsets.symmetric(horizontal: 14.0, vertical: 12.0)
+          : EdgeInsets.symmetric(
+              horizontal: chrome.mathBlockPaddingHorizontal,
+              vertical: chrome.mathBlockPaddingVertical,
+            ),
       decoration: BoxDecoration(
-        color: theme.codeBackground.withValues(alpha: 0.7),
-        borderRadius: BorderRadius.circular(8.0),
-        border: Border.all(color: theme.border, width: 1.0),
+        color: theme.codeBackground.withValues(
+          alpha: chrome.mathBlockBackgroundAlpha,
+        ),
+        borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
+        border: Border.all(color: theme.border, width: chrome.cardBorderWidth),
       ),
       child: Center(
         child: SingleChildScrollView(
@@ -1767,6 +2058,18 @@ Widget _buildDefinitionList(
     return const SizedBox.shrink();
   }
   final MarkdownThemeData theme = renderContext.theme;
+  final MarkdownBlockMetrics bm = theme.blockMetrics;
+  final EdgeInsetsDirectional indentPadding =
+      bm.definitionIndent == 16.0 && bm.definitionTopSpacing == 4.0
+      ? _defaultDefinitionIndent
+      : EdgeInsetsDirectional.only(
+          start: bm.definitionIndent,
+          top: bm.definitionTopSpacing,
+        );
+  final EdgeInsetsDirectional contentPadding =
+      bm.definitionContentPaddingStart == 10.0
+      ? _defaultDefinitionContentPadding
+      : EdgeInsetsDirectional.only(start: bm.definitionContentPaddingStart);
 
   return Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1774,7 +2077,9 @@ Widget _buildDefinitionList(
     children: <Widget>[
       for (int g = 0; g < groups.length; g++)
         Padding(
-          padding: EdgeInsets.only(bottom: g == groups.length - 1 ? 0.0 : 10.0),
+          padding: EdgeInsets.only(
+            bottom: g == groups.length - 1 ? 0.0 : bm.definitionGroupSpacing,
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
@@ -1796,12 +2101,15 @@ Widget _buildDefinitionList(
               ),
               for (final List<MarkdownBlockNode> def in groups[g].definitions)
                 Padding(
-                  padding: const EdgeInsets.only(left: 16.0, top: 4.0),
+                  padding: indentPadding,
                   child: Container(
-                    padding: const EdgeInsets.only(left: 10.0),
+                    padding: contentPadding,
                     decoration: BoxDecoration(
-                      border: Border(
-                        left: BorderSide(color: theme.border, width: 2.0),
+                      border: BorderDirectional(
+                        start: BorderSide(
+                          color: theme.border,
+                          width: bm.definitionBarWidth,
+                        ),
                       ),
                     ),
                     child: _buildBlockColumn(context, def, renderContext),
@@ -1824,23 +2132,41 @@ Widget _buildFootnoteSection(
     return const SizedBox.shrink();
   }
   final MarkdownThemeData theme = renderContext.theme;
+  final MarkdownBlockMetrics bm = theme.blockMetrics;
+  final MarkdownThemeData noteTheme = theme.copyWith(
+    foreground: theme.effectiveFootnoteForeground,
+    codeForeground: theme.codeForeground ?? theme.foreground,
+    fontSize: theme.fontSize * bm.footnoteFontScale,
+  );
+  final MarkdownBlockRenderContext noteContext = renderContext.copyWith(
+    theme: noteTheme,
+  );
   return Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     mainAxisSize: MainAxisSize.min,
     children: <Widget>[
       Padding(
-        padding: const EdgeInsets.only(top: 8.0, bottom: 10.0),
-        child: Container(height: 1.0, color: theme.border),
+        padding:
+            bm.footnoteRuleTopPadding == 8.0 &&
+                bm.footnoteRuleBottomPadding == 10.0
+            ? const EdgeInsets.only(top: 8.0, bottom: 10.0)
+            : EdgeInsets.only(
+                top: bm.footnoteRuleTopPadding,
+                bottom: bm.footnoteRuleBottomPadding,
+              ),
+        child: Container(height: bm.footnoteRuleThickness, color: theme.border),
       ),
       for (int i = 0; i < definitions.length; i++)
         Padding(
           padding: EdgeInsets.only(
-            bottom: i == definitions.length - 1 ? 0.0 : 8.0,
+            bottom: i == definitions.length - 1 ? 0.0 : bm.footnoteItemSpacing,
           ),
           child: _buildFootnoteDefinition(
             context,
             definitions[i],
             renderContext,
+            noteThemeOverride: noteTheme,
+            noteContextOverride: noteContext,
           ),
         ),
     ],
@@ -1850,15 +2176,22 @@ Widget _buildFootnoteSection(
 Widget _buildFootnoteDefinition(
   BuildContext context,
   FootnoteDefinitionNode node,
-  MarkdownBlockRenderContext renderContext,
-) {
+  MarkdownBlockRenderContext renderContext, {
+  MarkdownThemeData? noteThemeOverride,
+  MarkdownBlockRenderContext? noteContextOverride,
+}) {
   final MarkdownThemeData theme = renderContext.theme;
-  final MarkdownThemeData noteTheme = theme.copyWith(
-    fontSize: theme.fontSize * 0.9,
-  );
-  final MarkdownBlockRenderContext noteContext = renderContext.copyWith(
-    theme: noteTheme,
-  );
+  final MarkdownBlockMetrics bm = theme.blockMetrics;
+  final MarkdownChromeMetrics chrome = theme.chromeMetrics;
+  final MarkdownThemeData noteTheme =
+      noteThemeOverride ??
+      theme.copyWith(
+        foreground: theme.effectiveFootnoteForeground,
+        codeForeground: theme.codeForeground ?? theme.foreground,
+        fontSize: theme.fontSize * bm.footnoteFontScale,
+      );
+  final MarkdownBlockRenderContext noteContext =
+      noteContextOverride ?? renderContext.copyWith(theme: noteTheme);
   final int backCount = node.referenceCount > 0 ? node.referenceCount : 1;
 
   void navigateBack(int occurrence) {
@@ -1878,6 +2211,8 @@ Widget _buildFootnoteDefinition(
         onActivate: () => navigateBack(occurrence),
         semanticLabel: 'Back to footnote reference ${node.index}',
         focusBorderColor: theme.accent,
+        focusBorderRadius: chrome.focusBorderRadius,
+        focusBorderWidth: chrome.focusBorderWidth,
         child: Text(
           occurrence == 1 ? '↩\uFE0E' : '↩\uFE0E$occurrence',
           style: TextStyle(
@@ -1900,13 +2235,21 @@ Widget _buildFootnoteDefinition(
 
   final Widget bodyContent;
   if (canInlineBackLinks) {
+    final EdgeInsetsDirectional firstBacklinkPad =
+        bm.footnoteFirstBacklinkGap == 5.0
+        ? _defaultFirstBacklinkPadding
+        : EdgeInsetsDirectional.only(start: bm.footnoteFirstBacklinkGap);
+    final EdgeInsetsDirectional repeatBacklinkPad =
+        bm.footnoteRepeatBacklinkGap == 6.0
+        ? _defaultRepeatBacklinkPadding
+        : EdgeInsetsDirectional.only(start: bm.footnoteRepeatBacklinkGap);
     final List<InlineSpan> trailingSpans = <InlineSpan>[
       for (int occ = 1; occ <= backCount; occ++)
         WidgetSpan(
           alignment: PlaceholderAlignment.baseline,
           baseline: TextBaseline.alphabetic,
           child: Padding(
-            padding: EdgeInsets.only(left: occ == 1 ? 5.0 : 6.0),
+            padding: occ == 1 ? firstBacklinkPad : repeatBacklinkPad,
             child: buildBackLink(occ),
           ),
         ),
@@ -1937,7 +2280,9 @@ Widget _buildFootnoteDefinition(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           Padding(
-            padding: EdgeInsets.only(bottom: noteTheme.blockSpacing * 0.75),
+            padding: EdgeInsets.only(
+              bottom: noteTheme.blockSpacing * bm.nestedBlockSpacingFactor,
+            ),
             child: _buildBlockColumn(context, leadingBlocks, noteContext),
           ),
           trailingParagraph,
@@ -1950,9 +2295,11 @@ Widget _buildFootnoteDefinition(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
         _buildBlockColumn(context, node.children, noteContext),
-        const SizedBox(height: 2.0),
+        bm.footnoteTrailingWrapTopGap == 2.0
+            ? const SizedBox(height: 2.0)
+            : SizedBox(height: bm.footnoteTrailingWrapTopGap),
         Wrap(
-          spacing: 6.0,
+          spacing: bm.footnoteRepeatBacklinkGap,
           children: <Widget>[
             for (int occ = 1; occ <= backCount; occ++) buildBackLink(occ),
           ],
@@ -1968,14 +2315,16 @@ Widget _buildFootnoteDefinition(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         SizedBox(
-          width: 24.0,
+          width: bm.footnoteGutterWidth,
           child: MarkdownRichText(
             '${node.index > 0 ? node.index : 1}.',
-            textAlign: TextAlign.right,
+            textAlign: TextAlign.end,
             style: noteTheme.bodyTextStyle(color: theme.muted),
           ),
         ),
-        const SizedBox(width: 8.0),
+        bm.footnoteGutterGap == 8.0
+            ? const SizedBox(width: 8.0)
+            : SizedBox(width: bm.footnoteGutterGap),
         Expanded(child: bodyContent),
       ],
     ),
@@ -1993,28 +2342,36 @@ bool _isStandaloneMediaParagraph(ParagraphNode node) {
 Widget _buildHtmlBlockEntry(
   BuildContext context,
   HtmlBlockEntry entry,
-  MarkdownBlockRenderContext renderContext,
-) {
-  final Widget blockWidget = buildMarkdownBlockWidget(
-    context,
-    entry.block,
-    renderContext,
-  );
+  MarkdownBlockRenderContext renderContext, {
+  bool emitTopLevelSemantics = false,
+}) {
+  final Widget blockWidget = entry.block is HeadingNode
+      ? _buildHeading(
+          context,
+          entry.block as HeadingNode,
+          renderContext,
+          isTopLevel: false,
+          emitTopLevelSemantics: emitTopLevelSemantics,
+        )
+      : buildMarkdownBlockWidget(context, entry.block, renderContext);
   final List<MarkdownInlineNode>? caption = entry.tableCaption;
   if (entry.block is TableNode && caption != null && caption.isNotEmpty) {
     final MarkdownThemeData theme = renderContext.theme;
+    final MarkdownTableMetrics tm = theme.tableMetrics;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
         Padding(
-          padding: const EdgeInsets.only(bottom: 6.0),
+          padding: tm.captionBottomSpacing == 6.0
+              ? const EdgeInsets.only(bottom: 6.0)
+              : EdgeInsets.only(bottom: tm.captionBottomSpacing),
           child: buildFastOrRichInlineText(
             context,
             nodes: caption,
             baseStyle: theme
                 .bodyTextStyle(color: theme.muted)
-                .copyWith(fontSize: theme.fontSize * 0.9),
+                .copyWith(fontSize: theme.fontSize * tm.captionFontScale),
             theme: theme,
             delegates: renderContext.delegates,
             urlPolicy: renderContext.urlPolicy,
@@ -2035,8 +2392,9 @@ Widget _buildHtmlBlockEntry(
 Widget _buildHtmlBlockFallback(
   BuildContext context,
   HtmlBlockNode node,
-  MarkdownBlockRenderContext renderContext,
-) {
+  MarkdownBlockRenderContext renderContext, {
+  bool emitTopLevelSemantics = false,
+}) {
   final MarkdownThemeData theme = renderContext.theme;
   final String trimmed = node.literal.trim();
   if (trimmed.isEmpty) {
@@ -2049,7 +2407,12 @@ Widget _buildHtmlBlockFallback(
   );
   if (entries.isNotEmpty) {
     if (entries.length == 1) {
-      return _buildHtmlBlockEntry(context, entries.first, renderContext);
+      return _buildHtmlBlockEntry(
+        context,
+        entries.first,
+        renderContext,
+        emitTopLevelSemantics: emitTopLevelSemantics,
+      );
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2063,9 +2426,15 @@ Widget _buildHtmlBlockFallback(
                     context,
                     entries[i],
                     renderContext,
+                    emitTopLevelSemantics: emitTopLevelSemantics,
                   ),
                 )
-              : _buildHtmlBlockEntry(context, entries[i], renderContext),
+              : _buildHtmlBlockEntry(
+                  context,
+                  entries[i],
+                  renderContext,
+                  emitTopLevelSemantics: emitTopLevelSemantics,
+                ),
       ],
     );
   }
@@ -2082,6 +2451,7 @@ Widget _buildHtmlBlockFallback(
 TextAlign _textAlignForTableAlignment(TableAlignment alignment) {
   switch (alignment) {
     case TableAlignment.none:
+      return TextAlign.start;
     case TableAlignment.left:
       return TextAlign.left;
     case TableAlignment.center:
@@ -2091,9 +2461,10 @@ TextAlign _textAlignForTableAlignment(TableAlignment alignment) {
   }
 }
 
-Alignment _boxAlignmentForTableAlignment(TableAlignment alignment) {
+AlignmentGeometry _boxAlignmentForTableAlignment(TableAlignment alignment) {
   switch (alignment) {
     case TableAlignment.none:
+      return AlignmentDirectional.centerStart;
     case TableAlignment.left:
       return Alignment.centerLeft;
     case TableAlignment.center:
@@ -2117,16 +2488,18 @@ CrossAxisAlignment _crossAxisForTextAlign(TextAlign align) {
   }
 }
 
-Alignment _alignmentForTextAlign(TextAlign align) {
+AlignmentGeometry _alignmentForTextAlign(TextAlign align) {
   switch (align) {
     case TextAlign.center:
       return Alignment.center;
     case TextAlign.right:
-    case TextAlign.end:
       return Alignment.centerRight;
+    case TextAlign.end:
+      return AlignmentDirectional.centerEnd;
     case TextAlign.left:
+      return Alignment.centerLeft;
     case TextAlign.start:
     case TextAlign.justify:
-      return Alignment.centerLeft;
+      return AlignmentDirectional.centerStart;
   }
 }

@@ -154,7 +154,7 @@ flowchart LR
 ```mermaid
 flowchart LR
   Parse["Layer 1: Parse (IncrementalMarkdownParser / MarkdownDocumentReader / StreamingMarkdownController)"] --> AST["Immutable MarkdownDocument & Sealed Blocks (blockId)"]
-  Theme["Layer 2: Theme (MarkdownTheme / MarkdownThemeData / MarkdownAlertPalette)"] --> Sliver["Layer 3: Slivers (SliverMarkdownDocument & MarkdownView)"]
+  Theme["Layer 2: Theme & Render Options (MarkdownThemeData / Metrics / MarkdownRenderOptions)"] --> Sliver["Layer 3: Slivers (SliverMarkdownDocument & MarkdownView)"]
   AST --> Sliver
   Ctrl["MarkdownController (readingPlaceNotifier)"] <--> Sliver
   Del["MarkdownBuilderDelegates & MarkdownImagePolicy"] --> Sliver
@@ -180,6 +180,7 @@ flowchart LR
 
 * **Widgets-First Footprint**: Built on `package:flutter/widgets.dart` with scoped `package:flutter/material.dart` `show` imports (`ColorScheme`, `MaterialLocalizations`, `SelectionArea`, `Theme`, `ThemeData`, `Tooltip`) targeting Flutter `>=3.47.0` and Dart `^3.13.0`.
 * **Hoisted Render Environment**: `MarkdownRenderEnvironment` resolves ambient text scale, directionality, selection registrar, selection color, locale, `boldText`, and overlay presence once per view/sliver instead of per block.
+* **Theme Metrics, Directional RTL & CSS Export**: `MarkdownThemeData` groups renderer geometry into four `const` value objects (`MarkdownBlockMetrics`, `MarkdownListMetrics`, `MarkdownTableMetrics`, `MarkdownChromeMetrics`) alongside typography/color tokens (`headingFontWeight`, `highlightStyle`, find match, inline code, blockquote, footnote, and task checkmark colors). Widget, fast-leaf, and streaming-canvas renderers mirror directional geometry under `TextDirection.rtl`, and `MarkdownThemeData.toCss({dark})` produces deterministic standalone stylesheets from the same theme tokens.
 * **Reactive Math & Mermaid Derivation**: `deriveTexMathThemeData` and `deriveMermaidTheme` (`pele.PelePalette`) map `MarkdownThemeData` colors dynamically so Light/Dark theme switches repaint math and re-palette Mermaid without re-parsing source text or re-running TeX layout.
 
 ### 6.3 Layer 3 — Virtualized Slivers, Fast Prose & Selection

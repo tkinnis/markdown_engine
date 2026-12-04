@@ -841,13 +841,16 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
     setState(() {
       _copied = true;
     });
-    _copiedResetTimer = Timer(const Duration(milliseconds: 1500), () {
-      if (mounted) {
-        setState(() {
-          _copied = false;
-        });
-      }
-    });
+    _copiedResetTimer = Timer(
+      widget.theme.chromeMetrics.codeCopyFeedbackDuration,
+      () {
+        if (mounted) {
+          setState(() {
+            _copied = false;
+          });
+        }
+      },
+    );
   }
 
   @override
@@ -892,15 +895,18 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
           ),
     );
 
+    final MarkdownChromeMetrics chrome = theme.chromeMetrics;
     final Widget cardContent = Container(
       width: double.infinity,
       decoration: BoxDecoration(
         color: _mermaidTheme.cardBackground,
-        borderRadius: BorderRadius.circular(8.0),
-        border: Border.all(color: theme.border, width: 1.0),
+        borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
+        border: Border.all(color: theme.border, width: chrome.cardBorderWidth),
       ),
       clipBehavior: Clip.antiAlias,
-      padding: const EdgeInsets.all(14.0),
+      padding: chrome.mermaidCardPadding == 14.0
+          ? const EdgeInsets.all(14.0)
+          : EdgeInsets.all(chrome.mermaidCardPadding),
       child: RepaintBoundary(
         child: LayoutBuilder(
           builder: (BuildContext ctx, BoxConstraints constraints) {
@@ -916,7 +922,7 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
                 child: SizedBox.fromSize(size: targetSize, child: graphic),
               );
             }
-            const double minReadableScale = 0.55;
+            final double minReadableScale = chrome.mermaidMinReadableScale;
             if (targetSize.width * minReadableScale <= availableWidth) {
               return Center(
                 child: FittedBox(
@@ -958,9 +964,9 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
             ),
           ),
           if (_isHovered)
-            Positioned(
-              top: 8.0,
-              right: 8.0,
+            PositionedDirectional(
+              top: chrome.mermaidToolbarOffset,
+              end: chrome.mermaidToolbarOffset,
               child: SelectionContainer.disabled(
                 child: _buildHoverToolbar(result),
               ),
@@ -972,29 +978,50 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
 
   Widget _buildHoverToolbar(BuiltInMermaidSuccess result) {
     final MarkdownThemeData theme = widget.theme;
+    final MarkdownChromeMetrics chrome = theme.chromeMetrics;
     final TextStyle zoomStyle = TextStyle(
       color: theme.foreground,
-      fontSize: theme.fontSize * 0.78,
+      fontSize: theme.fontSize * chrome.codeCopyFontScale,
       fontWeight: FontWeight.w600,
       fontFamily: theme.fontFamily,
     );
     final TextStyle copyStyle = TextStyle(
       color: _copied ? theme.accent : theme.muted,
-      fontSize: theme.fontSize * 0.78,
+      fontSize: theme.fontSize * chrome.codeCopyFontScale,
       fontWeight: FontWeight.w600,
       fontFamily: theme.fontFamily,
     );
+    final EdgeInsets buttonPadding =
+        chrome.mermaidToolbarButtonPaddingHorizontal == 8.0 &&
+            chrome.mermaidToolbarButtonPaddingVertical == 2.0
+        ? const EdgeInsets.symmetric(horizontal: 8.0, vertical: 2.0)
+        : EdgeInsets.symmetric(
+            horizontal: chrome.mermaidToolbarButtonPaddingHorizontal,
+            vertical: chrome.mermaidToolbarButtonPaddingVertical,
+          );
 
     return MouseRegion(
       cursor: SystemMouseCursors.basic,
       child: Listener(
         behavior: HitTestBehavior.opaque,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 4.0, vertical: 3.0),
+          padding:
+              chrome.mermaidToolbarPaddingHorizontal == 4.0 &&
+                  chrome.mermaidToolbarPaddingVertical == 3.0
+              ? const EdgeInsets.symmetric(horizontal: 4.0, vertical: 3.0)
+              : EdgeInsets.symmetric(
+                  horizontal: chrome.mermaidToolbarPaddingHorizontal,
+                  vertical: chrome.mermaidToolbarPaddingVertical,
+                ),
           decoration: BoxDecoration(
-            color: _mermaidTheme.cardBackground.withValues(alpha: 0.94),
+            color: _mermaidTheme.cardBackground.withValues(
+              alpha: chrome.mermaidToolbarBackgroundAlpha,
+            ),
             borderRadius: BorderRadius.circular(999.0),
-            border: Border.all(color: theme.border, width: 1.0),
+            border: Border.all(
+              color: theme.border,
+              width: chrome.cardBorderWidth,
+            ),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -1003,18 +1030,16 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
                 onActivate: () => _invokeOnTapMermaid(result),
                 semanticLabel: 'Zoom Mermaid diagram',
                 focusBorderColor: theme.accent,
+                focusBorderWidth: chrome.focusBorderWidth,
                 borderRadius: BorderRadius.circular(999.0),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8.0,
-                    vertical: 2.0,
-                  ),
+                  padding: buttonPadding,
                   child: Text('Zoom', style: zoomStyle),
                 ),
               ),
               Container(
-                width: 1.0,
-                height: 12.0,
+                width: chrome.cardBorderWidth,
+                height: chrome.mermaidToolbarDividerHeight,
                 margin: const EdgeInsets.symmetric(horizontal: 2.0),
                 color: theme.border,
               ),
@@ -1022,12 +1047,10 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
                 onActivate: _copySource,
                 semanticLabel: _copied ? 'Copied' : 'Copy Mermaid source',
                 focusBorderColor: theme.accent,
+                focusBorderWidth: chrome.focusBorderWidth,
                 borderRadius: BorderRadius.circular(999.0),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8.0,
-                    vertical: 2.0,
-                  ),
+                  padding: buttonPadding,
                   child: Text(_copied ? 'Copied' : 'Copy', style: copyStyle),
                 ),
               ),
@@ -1040,6 +1063,7 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
 
   Widget _buildLoadingCard() {
     final MarkdownThemeData theme = widget.theme;
+    final MarkdownChromeMetrics chrome = theme.chromeMetrics;
     return SelectionContainer.disabled(
       child: Semantics(
         container: true,
@@ -1047,18 +1071,28 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
         excludeSemantics: true,
         child: Container(
           width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 14.0, vertical: 20.0),
+          padding:
+              chrome.mermaidCardPadding == 14.0 &&
+                  chrome.mermaidLoadingVerticalPadding == 20.0
+              ? const EdgeInsets.symmetric(horizontal: 14.0, vertical: 20.0)
+              : EdgeInsets.symmetric(
+                  horizontal: chrome.mermaidCardPadding,
+                  vertical: chrome.mermaidLoadingVerticalPadding,
+                ),
           decoration: BoxDecoration(
             color: _mermaidTheme.cardBackground,
-            borderRadius: BorderRadius.circular(8.0),
-            border: Border.all(color: theme.border, width: 1.0),
+            borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
+            border: Border.all(
+              color: theme.border,
+              width: chrome.cardBorderWidth,
+            ),
           ),
           child: Center(
             child: Text(
               'Mermaid diagram preview',
               style: TextStyle(
                 color: theme.muted,
-                fontSize: theme.fontSize * 0.85,
+                fontSize: theme.fontSize * chrome.mermaidLoadingFontScale,
                 fontFamily: theme.fontFamily,
               ),
             ),
@@ -1070,9 +1104,13 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
 
   Widget _buildStreamingPreviewCard() {
     final MarkdownThemeData theme = widget.theme;
+    final MarkdownChromeMetrics chrome = theme.chromeMetrics;
     final String trimmed = widget.node.literal.endsWith('\n')
         ? widget.node.literal.substring(0, widget.node.literal.length - 1)
         : widget.node.literal;
+    final EdgeInsets bodyPadding = chrome.codeBodyPadding == 12.0
+        ? const EdgeInsets.all(12.0)
+        : EdgeInsets.all(chrome.codeBodyPadding);
     return Semantics(
       container: true,
       label: 'Mermaid diagram preview',
@@ -1080,8 +1118,11 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
         width: double.infinity,
         decoration: BoxDecoration(
           color: theme.codeBackground,
-          borderRadius: BorderRadius.circular(8.0),
-          border: Border.all(color: theme.border, width: 1.0),
+          borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
+          border: Border.all(
+            color: theme.border,
+            width: chrome.cardBorderWidth,
+          ),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1090,31 +1131,53 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
             SelectionContainer.disabled(
               child: ExcludeSemantics(
                 child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12.0,
-                    vertical: 6.0,
-                  ),
+                  padding:
+                      chrome.codeHeaderPaddingHorizontal == 12.0 &&
+                          chrome.codeHeaderPaddingVertical == 6.0
+                      ? const EdgeInsets.symmetric(
+                          horizontal: 12.0,
+                          vertical: 6.0,
+                        )
+                      : EdgeInsets.symmetric(
+                          horizontal: chrome.codeHeaderPaddingHorizontal,
+                          vertical: chrome.codeHeaderPaddingVertical,
+                        ),
                   decoration: BoxDecoration(
                     border: Border(
-                      bottom: BorderSide(color: theme.border, width: 1.0),
+                      bottom: BorderSide(
+                        color: theme.border,
+                        width: chrome.cardBorderWidth,
+                      ),
                     ),
                   ),
                   child: Row(
                     children: <Widget>[
                       Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6.0,
-                          vertical: 2.0,
-                        ),
+                        padding:
+                            chrome.codeBadgePaddingHorizontal == 6.0 &&
+                                chrome.codeBadgePaddingVertical == 2.0
+                            ? const EdgeInsets.symmetric(
+                                horizontal: 6.0,
+                                vertical: 2.0,
+                              )
+                            : EdgeInsets.symmetric(
+                                horizontal: chrome.codeBadgePaddingHorizontal,
+                                vertical: chrome.codeBadgePaddingVertical,
+                              ),
                         decoration: BoxDecoration(
-                          color: theme.border.withValues(alpha: 0.45),
-                          borderRadius: BorderRadius.circular(4.0),
+                          color: theme.border.withValues(
+                            alpha: chrome.codeBadgeFillAlpha,
+                          ),
+                          borderRadius: BorderRadius.circular(
+                            chrome.codeBadgeBorderRadius,
+                          ),
                         ),
                         child: Text(
                           'mermaid',
                           style: TextStyle(
                             color: theme.muted,
-                            fontSize: theme.codeFontSize * 0.8,
+                            fontSize:
+                                theme.codeFontSize * chrome.codeBadgeFontScale,
                             fontWeight: FontWeight.w600,
                             fontFamily: theme.effectiveCodeFontFamily,
                             fontFamilyFallback:
@@ -1129,7 +1192,7 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             color: theme.muted,
-                            fontSize: theme.fontSize * 0.78,
+                            fontSize: theme.fontSize * chrome.codeCopyFontScale,
                             fontFamily: theme.fontFamily,
                           ),
                         ),
@@ -1142,17 +1205,18 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
             if (trimmed.isNotEmpty)
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.all(12.0),
+                padding: bodyPadding,
                 child: MarkdownRichText(trimmed, style: theme.codeTextStyle()),
               )
             else
               Padding(
-                padding: const EdgeInsets.all(12.0),
+                padding: bodyPadding,
                 child: MarkdownRichText(
                   'Waiting for diagram definition...',
                   style: TextStyle(
                     color: theme.muted,
-                    fontSize: theme.fontSize * 0.82,
+                    fontSize:
+                        theme.fontSize * chrome.mermaidStreamingHintFontScale,
                     fontStyle: FontStyle.italic,
                     fontFamily: theme.fontFamily,
                   ),
@@ -1166,6 +1230,7 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
 
   Widget _buildInvalidFallbackCard(BuiltInMermaidFailure failure) {
     final MarkdownThemeData theme = widget.theme;
+    final MarkdownChromeMetrics chrome = theme.chromeMetrics;
     final String trimmed = widget.node.literal.endsWith('\n')
         ? widget.node.literal.substring(0, widget.node.literal.length - 1)
         : widget.node.literal;
@@ -1174,6 +1239,14 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
       theme.alertPalette.warning.background,
       theme.codeBackground,
     );
+    final EdgeInsets badgePadding =
+        chrome.codeBadgePaddingHorizontal == 6.0 &&
+            chrome.codeBadgePaddingVertical == 2.0
+        ? const EdgeInsets.symmetric(horizontal: 6.0, vertical: 2.0)
+        : EdgeInsets.symmetric(
+            horizontal: chrome.codeBadgePaddingHorizontal,
+            vertical: chrome.codeBadgePaddingVertical,
+          );
 
     return Semantics(
       container: true,
@@ -1182,8 +1255,11 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
         width: double.infinity,
         decoration: BoxDecoration(
           color: theme.codeBackground,
-          borderRadius: BorderRadius.circular(8.0),
-          border: Border.all(color: theme.border, width: 1.0),
+          borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
+          border: Border.all(
+            color: theme.border,
+            width: chrome.cardBorderWidth,
+          ),
         ),
         clipBehavior: Clip.antiAlias,
         child: Column(
@@ -1191,13 +1267,20 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 12.0,
-                vertical: 6.0,
-              ),
+              padding:
+                  chrome.codeHeaderPaddingHorizontal == 12.0 &&
+                      chrome.codeHeaderPaddingVertical == 6.0
+                  ? const EdgeInsets.symmetric(horizontal: 12.0, vertical: 6.0)
+                  : EdgeInsets.symmetric(
+                      horizontal: chrome.codeHeaderPaddingHorizontal,
+                      vertical: chrome.codeHeaderPaddingVertical,
+                    ),
               decoration: BoxDecoration(
                 border: Border(
-                  bottom: BorderSide(color: theme.border, width: 1.0),
+                  bottom: BorderSide(
+                    color: theme.border,
+                    width: chrome.cardBorderWidth,
+                  ),
                 ),
               ),
               child: Row(
@@ -1206,19 +1289,21 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
                   SelectionContainer.disabled(
                     child: ExcludeSemantics(
                       child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6.0,
-                          vertical: 2.0,
-                        ),
+                        padding: badgePadding,
                         decoration: BoxDecoration(
-                          color: theme.border.withValues(alpha: 0.45),
-                          borderRadius: BorderRadius.circular(4.0),
+                          color: theme.border.withValues(
+                            alpha: chrome.codeBadgeFillAlpha,
+                          ),
+                          borderRadius: BorderRadius.circular(
+                            chrome.codeBadgeBorderRadius,
+                          ),
                         ),
                         child: Text(
                           'mermaid',
                           style: TextStyle(
                             color: theme.muted,
-                            fontSize: theme.codeFontSize * 0.8,
+                            fontSize:
+                                theme.codeFontSize * chrome.codeBadgeFontScale,
                             fontWeight: FontWeight.w600,
                             fontFamily: theme.effectiveCodeFontFamily,
                             fontFamilyFallback:
@@ -1233,16 +1318,15 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
                       onActivate: _copySource,
                       semanticLabel: _copied ? 'Copied' : 'Copy Mermaid source',
                       focusBorderColor: theme.accent,
+                      focusBorderRadius: chrome.focusBorderRadius,
+                      focusBorderWidth: chrome.focusBorderWidth,
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6.0,
-                          vertical: 2.0,
-                        ),
+                        padding: badgePadding,
                         child: Text(
                           _copied ? 'Copied' : 'Copy',
                           style: TextStyle(
                             color: _copied ? theme.accent : theme.muted,
-                            fontSize: theme.fontSize * 0.78,
+                            fontSize: theme.fontSize * chrome.codeCopyFontScale,
                             fontWeight: FontWeight.w600,
                             fontFamily: theme.fontFamily,
                           ),
@@ -1256,26 +1340,38 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
             if (trimmed.isNotEmpty)
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.all(12.0),
+                padding: chrome.codeBodyPadding == 12.0
+                    ? const EdgeInsets.all(12.0)
+                    : EdgeInsets.all(chrome.codeBodyPadding),
                 child: MarkdownRichText(trimmed, style: theme.codeTextStyle()),
               ),
             SelectionContainer.disabled(
               child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12.0,
-                  vertical: 8.0,
-                ),
+                padding:
+                    chrome.codeHeaderPaddingHorizontal == 12.0 &&
+                        chrome.mermaidErrorBannerVerticalPadding == 8.0
+                    ? const EdgeInsets.symmetric(
+                        horizontal: 12.0,
+                        vertical: 8.0,
+                      )
+                    : EdgeInsets.symmetric(
+                        horizontal: chrome.codeHeaderPaddingHorizontal,
+                        vertical: chrome.mermaidErrorBannerVerticalPadding,
+                      ),
                 decoration: BoxDecoration(
                   color: warningBg,
                   border: Border(
-                    top: BorderSide(color: theme.border, width: 1.0),
+                    top: BorderSide(
+                      color: theme.border,
+                      width: chrome.cardBorderWidth,
+                    ),
                   ),
                 ),
                 child: Text(
                   failure.message,
                   style: TextStyle(
                     color: warningAccent,
-                    fontSize: theme.fontSize * 0.78,
+                    fontSize: theme.fontSize * chrome.codeCopyFontScale,
                     fontFamily: theme.fontFamily,
                   ),
                 ),

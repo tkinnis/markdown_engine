@@ -371,6 +371,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
     themeOverride: widget.theme,
     padding: widget.padding,
     showFrontmatter: widget.showFrontmatter,
+    renderOptions: widget.renderOptions,
     revision: revision,
     startBlockIndex: startBlockIndex,
     includeTopPadding: includeTopPadding,
@@ -743,6 +744,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
           _setTailPayload(_buildEmptyTailPayload());
         }
       } else {
+        _lastPayloadRenderOptions = widget.renderOptions;
         _lastStreamBlocks = blocks;
         _lastSettledScanStart = settledCount;
         _lastSettledCount = settledCount;
@@ -892,6 +894,7 @@ final class _MarkdownViewState extends State<MarkdownView> {
           settledCount: settledCount,
         );
       } else {
+        _lastPayloadRenderOptions = widget.renderOptions;
         _lastStreamBlocks = blocks;
         _lastSettledScanStart = settledCount;
         _lastSettledCount = settledCount;

@@ -1,8 +1,30 @@
+import 'dart:math' as math;
+
 // Keeps ColorScheme/Theme/ThemeData compatibility with Flutter 3.32-3.50+ callers.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart' show ColorScheme, Theme, ThemeData;
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart' show AlertKind;
+
+double _lerpDouble(double a, double b, double t) => a + (b - a) * t;
+
+Duration _lerpDuration(Duration a, Duration b, double t) => Duration(
+  microseconds: (a.inMicroseconds + (b.inMicroseconds - a.inMicroseconds) * t)
+      .round(),
+);
+
+Color? _lerpNullableColor(
+  Color? a,
+  Color? b,
+  Color aFallback,
+  Color bFallback,
+  double t,
+) {
+  if (a == null && b == null) {
+    return null;
+  }
+  return Color.lerp(a ?? aFallback, b ?? bFallback, t);
+}
 
 /// Color triple styling a single GitHub-style alert callout block.
 @immutable
@@ -42,6 +64,12 @@ final class MarkdownAlertColors {
     MarkdownAlertColors b,
     double t,
   ) {
+    if (identical(a, b) || t == 0.0) {
+      return a;
+    }
+    if (t == 1.0) {
+      return b;
+    }
     return MarkdownAlertColors(
       border: Color.lerp(a.border, b.border, t) ?? b.border,
       background: Color.lerp(a.background, b.background, t) ?? b.background,
@@ -183,6 +211,12 @@ final class MarkdownAlertPalette {
     MarkdownAlertPalette b,
     double t,
   ) {
+    if (identical(a, b) || t == 0.0) {
+      return a;
+    }
+    if (t == 1.0) {
+      return b;
+    }
     return MarkdownAlertPalette(
       note: MarkdownAlertColors.lerp(a.note, b.note, t),
       tip: MarkdownAlertColors.lerp(a.tip, b.tip, t),
@@ -206,8 +240,2274 @@ final class MarkdownAlertPalette {
   int get hashCode => Object.hash(note, tip, important, warning, caution);
 }
 
+/// Spacing, border-width, rule, and callout geometry for block-level Markdown
+/// elements (headings, thematic breaks, blockquotes, alerts, definition lists,
+/// and footnote sections).
+@immutable
+final class MarkdownBlockMetrics {
+  /// Creates a [MarkdownBlockMetrics] specification with built-in defaults.
+  const MarkdownBlockMetrics({
+    this.nestedBlockSpacingFactor = 0.75,
+    this.majorHeadingTopPadding = 8.0,
+    this.minorHeadingTopPadding = 4.0,
+    this.headingDividerSpacing = 6.0,
+    this.headingDividerThickness = 1.0,
+    this.thematicBreakVerticalPadding = 8.0,
+    this.thematicBreakThickness = 1.0,
+    this.blockquoteBorderWidth = 4.0,
+    this.blockquotePaddingStart = 14.0,
+    this.blockquotePaddingEnd = 12.0,
+    this.blockquotePaddingVertical = 10.0,
+    this.blockquoteFallbackAlpha = 0.45,
+    this.alertBorderWidth = 4.0,
+    this.alertBorderRadius = 8.0,
+    this.alertPaddingStart = 14.0,
+    this.alertPaddingEnd = 14.0,
+    this.alertPaddingTop = 10.0,
+    this.alertPaddingBottom = 12.0,
+    this.alertIconBadgeSize = 20.0,
+    this.alertIconBadgeFillAlpha = 0.18,
+    this.alertIconFontSize = 12.0,
+    this.alertHeaderGap = 8.0,
+    this.alertTitleFontScale = 0.94,
+    this.alertBodySpacing = 8.0,
+    this.definitionGroupSpacing = 10.0,
+    this.definitionIndent = 16.0,
+    this.definitionTopSpacing = 4.0,
+    this.definitionBarWidth = 2.0,
+    this.definitionContentPaddingStart = 10.0,
+    this.footnoteRuleTopPadding = 8.0,
+    this.footnoteRuleBottomPadding = 10.0,
+    this.footnoteRuleThickness = 1.0,
+    this.footnoteItemSpacing = 8.0,
+    this.footnoteFontScale = 0.9,
+    this.footnoteGutterWidth = 24.0,
+    this.footnoteGutterGap = 8.0,
+    this.footnoteFirstBacklinkGap = 5.0,
+    this.footnoteRepeatBacklinkGap = 6.0,
+    this.footnoteTrailingWrapTopGap = 2.0,
+  });
+
+  /// Multiplier applied to [MarkdownThemeData.blockSpacing] inside nested
+  /// containers such as blockquotes, alerts, and multi-block footnotes.
+  final double nestedBlockSpacingFactor;
+
+  /// Top padding applied above H1 and H2 headings.
+  final double majorHeadingTopPadding;
+
+  /// Top padding applied above H3 through H6 headings.
+  final double minorHeadingTopPadding;
+
+  /// Gap between H1/H2 heading text and its bottom rule.
+  final double headingDividerSpacing;
+
+  /// Height of the bottom rule under H1 and H2 headings.
+  final double headingDividerThickness;
+
+  /// Vertical padding above and below a thematic break rule.
+  final double thematicBreakVerticalPadding;
+
+  /// Height of a thematic break rule.
+  final double thematicBreakThickness;
+
+  /// Thickness of the leading accent bar on blockquotes.
+  final double blockquoteBorderWidth;
+
+  /// Inner leading padding between the blockquote accent bar and content.
+  final double blockquotePaddingStart;
+
+  /// Inner trailing padding on blockquotes.
+  final double blockquotePaddingEnd;
+
+  /// Top and bottom inner padding on blockquotes.
+  final double blockquotePaddingVertical;
+
+  /// Fallback alpha applied to [MarkdownThemeData.codeBackground] when
+  /// [MarkdownThemeData.blockquoteBackground] is `null`.
+  final double blockquoteFallbackAlpha;
+
+  /// Thickness of the leading accent bar on GitHub alerts.
+  final double alertBorderWidth;
+
+  /// Trailing corner radius on GitHub alert callout containers.
+  final double alertBorderRadius;
+
+  /// Inner leading padding on GitHub alerts.
+  final double alertPaddingStart;
+
+  /// Inner trailing padding on GitHub alerts.
+  final double alertPaddingEnd;
+
+  /// Inner top padding on GitHub alerts.
+  final double alertPaddingTop;
+
+  /// Inner bottom padding on GitHub alerts.
+  final double alertPaddingBottom;
+
+  /// Diameter of the circular icon badge in GitHub alert headers.
+  final double alertIconBadgeSize;
+
+  /// Fill alpha applied to the alert border color inside the circular icon
+  /// badge.
+  final double alertIconBadgeFillAlpha;
+
+  /// Font size of the glyph inside the alert icon badge.
+  final double alertIconFontSize;
+
+  /// Horizontal gap between the alert icon badge and the alert title.
+  final double alertHeaderGap;
+
+  /// Font-size scale relative to [MarkdownThemeData.fontSize] for alert titles.
+  final double alertTitleFontScale;
+
+  /// Vertical spacing between an alert header row and its body blocks.
+  final double alertBodySpacing;
+
+  /// Bottom spacing between adjacent groups in a definition list.
+  final double definitionGroupSpacing;
+
+  /// Leading indentation applied to definition list descriptions (`<dd>`).
+  final double definitionIndent;
+
+  /// Top spacing above each definition list description (`<dd>`).
+  final double definitionTopSpacing;
+
+  /// Width of the leading vertical accent bar on definition descriptions.
+  final double definitionBarWidth;
+
+  /// Leading inner padding between the definition bar and description blocks.
+  final double definitionContentPaddingStart;
+
+  /// Top padding above the footnote section divider rule.
+  final double footnoteRuleTopPadding;
+
+  /// Bottom padding below the footnote section divider rule.
+  final double footnoteRuleBottomPadding;
+
+  /// Height of the footnote section divider rule.
+  final double footnoteRuleThickness;
+
+  /// Vertical spacing between adjacent footnote definitions.
+  final double footnoteItemSpacing;
+
+  /// Font-size scale relative to [MarkdownThemeData.fontSize] for footnote
+  /// definitions.
+  final double footnoteFontScale;
+
+  /// Width of the end-aligned ordinal gutter for footnote definitions.
+  final double footnoteGutterWidth;
+
+  /// Horizontal gap between the footnote ordinal gutter and body content.
+  final double footnoteGutterGap;
+
+  /// Leading gap before the first inline footnote back-link arrow.
+  final double footnoteFirstBacklinkGap;
+
+  /// Leading gap before subsequent footnote back-link arrows and wrap spacing.
+  final double footnoteRepeatBacklinkGap;
+
+  /// Top spacing before wrapped back-links under non-paragraph footnote bodies.
+  final double footnoteTrailingWrapTopGap;
+
+  /// Returns a copy with selected metrics replaced.
+  MarkdownBlockMetrics copyWith({
+    double? nestedBlockSpacingFactor,
+    double? majorHeadingTopPadding,
+    double? minorHeadingTopPadding,
+    double? headingDividerSpacing,
+    double? headingDividerThickness,
+    double? thematicBreakVerticalPadding,
+    double? thematicBreakThickness,
+    double? blockquoteBorderWidth,
+    double? blockquotePaddingStart,
+    double? blockquotePaddingEnd,
+    double? blockquotePaddingVertical,
+    double? blockquoteFallbackAlpha,
+    double? alertBorderWidth,
+    double? alertBorderRadius,
+    double? alertPaddingStart,
+    double? alertPaddingEnd,
+    double? alertPaddingTop,
+    double? alertPaddingBottom,
+    double? alertIconBadgeSize,
+    double? alertIconBadgeFillAlpha,
+    double? alertIconFontSize,
+    double? alertHeaderGap,
+    double? alertTitleFontScale,
+    double? alertBodySpacing,
+    double? definitionGroupSpacing,
+    double? definitionIndent,
+    double? definitionTopSpacing,
+    double? definitionBarWidth,
+    double? definitionContentPaddingStart,
+    double? footnoteRuleTopPadding,
+    double? footnoteRuleBottomPadding,
+    double? footnoteRuleThickness,
+    double? footnoteItemSpacing,
+    double? footnoteFontScale,
+    double? footnoteGutterWidth,
+    double? footnoteGutterGap,
+    double? footnoteFirstBacklinkGap,
+    double? footnoteRepeatBacklinkGap,
+    double? footnoteTrailingWrapTopGap,
+  }) {
+    return MarkdownBlockMetrics(
+      nestedBlockSpacingFactor:
+          nestedBlockSpacingFactor ?? this.nestedBlockSpacingFactor,
+      majorHeadingTopPadding:
+          majorHeadingTopPadding ?? this.majorHeadingTopPadding,
+      minorHeadingTopPadding:
+          minorHeadingTopPadding ?? this.minorHeadingTopPadding,
+      headingDividerSpacing:
+          headingDividerSpacing ?? this.headingDividerSpacing,
+      headingDividerThickness:
+          headingDividerThickness ?? this.headingDividerThickness,
+      thematicBreakVerticalPadding:
+          thematicBreakVerticalPadding ?? this.thematicBreakVerticalPadding,
+      thematicBreakThickness:
+          thematicBreakThickness ?? this.thematicBreakThickness,
+      blockquoteBorderWidth:
+          blockquoteBorderWidth ?? this.blockquoteBorderWidth,
+      blockquotePaddingStart:
+          blockquotePaddingStart ?? this.blockquotePaddingStart,
+      blockquotePaddingEnd: blockquotePaddingEnd ?? this.blockquotePaddingEnd,
+      blockquotePaddingVertical:
+          blockquotePaddingVertical ?? this.blockquotePaddingVertical,
+      blockquoteFallbackAlpha:
+          blockquoteFallbackAlpha ?? this.blockquoteFallbackAlpha,
+      alertBorderWidth: alertBorderWidth ?? this.alertBorderWidth,
+      alertBorderRadius: alertBorderRadius ?? this.alertBorderRadius,
+      alertPaddingStart: alertPaddingStart ?? this.alertPaddingStart,
+      alertPaddingEnd: alertPaddingEnd ?? this.alertPaddingEnd,
+      alertPaddingTop: alertPaddingTop ?? this.alertPaddingTop,
+      alertPaddingBottom: alertPaddingBottom ?? this.alertPaddingBottom,
+      alertIconBadgeSize: alertIconBadgeSize ?? this.alertIconBadgeSize,
+      alertIconBadgeFillAlpha:
+          alertIconBadgeFillAlpha ?? this.alertIconBadgeFillAlpha,
+      alertIconFontSize: alertIconFontSize ?? this.alertIconFontSize,
+      alertHeaderGap: alertHeaderGap ?? this.alertHeaderGap,
+      alertTitleFontScale: alertTitleFontScale ?? this.alertTitleFontScale,
+      alertBodySpacing: alertBodySpacing ?? this.alertBodySpacing,
+      definitionGroupSpacing:
+          definitionGroupSpacing ?? this.definitionGroupSpacing,
+      definitionIndent: definitionIndent ?? this.definitionIndent,
+      definitionTopSpacing: definitionTopSpacing ?? this.definitionTopSpacing,
+      definitionBarWidth: definitionBarWidth ?? this.definitionBarWidth,
+      definitionContentPaddingStart:
+          definitionContentPaddingStart ?? this.definitionContentPaddingStart,
+      footnoteRuleTopPadding:
+          footnoteRuleTopPadding ?? this.footnoteRuleTopPadding,
+      footnoteRuleBottomPadding:
+          footnoteRuleBottomPadding ?? this.footnoteRuleBottomPadding,
+      footnoteRuleThickness:
+          footnoteRuleThickness ?? this.footnoteRuleThickness,
+      footnoteItemSpacing: footnoteItemSpacing ?? this.footnoteItemSpacing,
+      footnoteFontScale: footnoteFontScale ?? this.footnoteFontScale,
+      footnoteGutterWidth: footnoteGutterWidth ?? this.footnoteGutterWidth,
+      footnoteGutterGap: footnoteGutterGap ?? this.footnoteGutterGap,
+      footnoteFirstBacklinkGap:
+          footnoteFirstBacklinkGap ?? this.footnoteFirstBacklinkGap,
+      footnoteRepeatBacklinkGap:
+          footnoteRepeatBacklinkGap ?? this.footnoteRepeatBacklinkGap,
+      footnoteTrailingWrapTopGap:
+          footnoteTrailingWrapTopGap ?? this.footnoteTrailingWrapTopGap,
+    );
+  }
+
+  /// Linearly interpolates between two [MarkdownBlockMetrics] instances.
+  static MarkdownBlockMetrics lerp(
+    MarkdownBlockMetrics a,
+    MarkdownBlockMetrics b,
+    double t,
+  ) {
+    if (identical(a, b) || t == 0.0) {
+      return a;
+    }
+    if (t == 1.0) {
+      return b;
+    }
+    return MarkdownBlockMetrics(
+      nestedBlockSpacingFactor: _lerpDouble(
+        a.nestedBlockSpacingFactor,
+        b.nestedBlockSpacingFactor,
+        t,
+      ),
+      majorHeadingTopPadding: _lerpDouble(
+        a.majorHeadingTopPadding,
+        b.majorHeadingTopPadding,
+        t,
+      ),
+      minorHeadingTopPadding: _lerpDouble(
+        a.minorHeadingTopPadding,
+        b.minorHeadingTopPadding,
+        t,
+      ),
+      headingDividerSpacing: _lerpDouble(
+        a.headingDividerSpacing,
+        b.headingDividerSpacing,
+        t,
+      ),
+      headingDividerThickness: _lerpDouble(
+        a.headingDividerThickness,
+        b.headingDividerThickness,
+        t,
+      ),
+      thematicBreakVerticalPadding: _lerpDouble(
+        a.thematicBreakVerticalPadding,
+        b.thematicBreakVerticalPadding,
+        t,
+      ),
+      thematicBreakThickness: _lerpDouble(
+        a.thematicBreakThickness,
+        b.thematicBreakThickness,
+        t,
+      ),
+      blockquoteBorderWidth: _lerpDouble(
+        a.blockquoteBorderWidth,
+        b.blockquoteBorderWidth,
+        t,
+      ),
+      blockquotePaddingStart: _lerpDouble(
+        a.blockquotePaddingStart,
+        b.blockquotePaddingStart,
+        t,
+      ),
+      blockquotePaddingEnd: _lerpDouble(
+        a.blockquotePaddingEnd,
+        b.blockquotePaddingEnd,
+        t,
+      ),
+      blockquotePaddingVertical: _lerpDouble(
+        a.blockquotePaddingVertical,
+        b.blockquotePaddingVertical,
+        t,
+      ),
+      blockquoteFallbackAlpha: _lerpDouble(
+        a.blockquoteFallbackAlpha,
+        b.blockquoteFallbackAlpha,
+        t,
+      ),
+      alertBorderWidth: _lerpDouble(a.alertBorderWidth, b.alertBorderWidth, t),
+      alertBorderRadius: _lerpDouble(
+        a.alertBorderRadius,
+        b.alertBorderRadius,
+        t,
+      ),
+      alertPaddingStart: _lerpDouble(
+        a.alertPaddingStart,
+        b.alertPaddingStart,
+        t,
+      ),
+      alertPaddingEnd: _lerpDouble(a.alertPaddingEnd, b.alertPaddingEnd, t),
+      alertPaddingTop: _lerpDouble(a.alertPaddingTop, b.alertPaddingTop, t),
+      alertPaddingBottom: _lerpDouble(
+        a.alertPaddingBottom,
+        b.alertPaddingBottom,
+        t,
+      ),
+      alertIconBadgeSize: _lerpDouble(
+        a.alertIconBadgeSize,
+        b.alertIconBadgeSize,
+        t,
+      ),
+      alertIconBadgeFillAlpha: _lerpDouble(
+        a.alertIconBadgeFillAlpha,
+        b.alertIconBadgeFillAlpha,
+        t,
+      ),
+      alertIconFontSize: _lerpDouble(
+        a.alertIconFontSize,
+        b.alertIconFontSize,
+        t,
+      ),
+      alertHeaderGap: _lerpDouble(a.alertHeaderGap, b.alertHeaderGap, t),
+      alertTitleFontScale: _lerpDouble(
+        a.alertTitleFontScale,
+        b.alertTitleFontScale,
+        t,
+      ),
+      alertBodySpacing: _lerpDouble(a.alertBodySpacing, b.alertBodySpacing, t),
+      definitionGroupSpacing: _lerpDouble(
+        a.definitionGroupSpacing,
+        b.definitionGroupSpacing,
+        t,
+      ),
+      definitionIndent: _lerpDouble(a.definitionIndent, b.definitionIndent, t),
+      definitionTopSpacing: _lerpDouble(
+        a.definitionTopSpacing,
+        b.definitionTopSpacing,
+        t,
+      ),
+      definitionBarWidth: _lerpDouble(
+        a.definitionBarWidth,
+        b.definitionBarWidth,
+        t,
+      ),
+      definitionContentPaddingStart: _lerpDouble(
+        a.definitionContentPaddingStart,
+        b.definitionContentPaddingStart,
+        t,
+      ),
+      footnoteRuleTopPadding: _lerpDouble(
+        a.footnoteRuleTopPadding,
+        b.footnoteRuleTopPadding,
+        t,
+      ),
+      footnoteRuleBottomPadding: _lerpDouble(
+        a.footnoteRuleBottomPadding,
+        b.footnoteRuleBottomPadding,
+        t,
+      ),
+      footnoteRuleThickness: _lerpDouble(
+        a.footnoteRuleThickness,
+        b.footnoteRuleThickness,
+        t,
+      ),
+      footnoteItemSpacing: _lerpDouble(
+        a.footnoteItemSpacing,
+        b.footnoteItemSpacing,
+        t,
+      ),
+      footnoteFontScale: _lerpDouble(
+        a.footnoteFontScale,
+        b.footnoteFontScale,
+        t,
+      ),
+      footnoteGutterWidth: _lerpDouble(
+        a.footnoteGutterWidth,
+        b.footnoteGutterWidth,
+        t,
+      ),
+      footnoteGutterGap: _lerpDouble(
+        a.footnoteGutterGap,
+        b.footnoteGutterGap,
+        t,
+      ),
+      footnoteFirstBacklinkGap: _lerpDouble(
+        a.footnoteFirstBacklinkGap,
+        b.footnoteFirstBacklinkGap,
+        t,
+      ),
+      footnoteRepeatBacklinkGap: _lerpDouble(
+        a.footnoteRepeatBacklinkGap,
+        b.footnoteRepeatBacklinkGap,
+        t,
+      ),
+      footnoteTrailingWrapTopGap: _lerpDouble(
+        a.footnoteTrailingWrapTopGap,
+        b.footnoteTrailingWrapTopGap,
+        t,
+      ),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MarkdownBlockMetrics &&
+          nestedBlockSpacingFactor == other.nestedBlockSpacingFactor &&
+          majorHeadingTopPadding == other.majorHeadingTopPadding &&
+          minorHeadingTopPadding == other.minorHeadingTopPadding &&
+          headingDividerSpacing == other.headingDividerSpacing &&
+          headingDividerThickness == other.headingDividerThickness &&
+          thematicBreakVerticalPadding == other.thematicBreakVerticalPadding &&
+          thematicBreakThickness == other.thematicBreakThickness &&
+          blockquoteBorderWidth == other.blockquoteBorderWidth &&
+          blockquotePaddingStart == other.blockquotePaddingStart &&
+          blockquotePaddingEnd == other.blockquotePaddingEnd &&
+          blockquotePaddingVertical == other.blockquotePaddingVertical &&
+          blockquoteFallbackAlpha == other.blockquoteFallbackAlpha &&
+          alertBorderWidth == other.alertBorderWidth &&
+          alertBorderRadius == other.alertBorderRadius &&
+          alertPaddingStart == other.alertPaddingStart &&
+          alertPaddingEnd == other.alertPaddingEnd &&
+          alertPaddingTop == other.alertPaddingTop &&
+          alertPaddingBottom == other.alertPaddingBottom &&
+          alertIconBadgeSize == other.alertIconBadgeSize &&
+          alertIconBadgeFillAlpha == other.alertIconBadgeFillAlpha &&
+          alertIconFontSize == other.alertIconFontSize &&
+          alertHeaderGap == other.alertHeaderGap &&
+          alertTitleFontScale == other.alertTitleFontScale &&
+          alertBodySpacing == other.alertBodySpacing &&
+          definitionGroupSpacing == other.definitionGroupSpacing &&
+          definitionIndent == other.definitionIndent &&
+          definitionTopSpacing == other.definitionTopSpacing &&
+          definitionBarWidth == other.definitionBarWidth &&
+          definitionContentPaddingStart ==
+              other.definitionContentPaddingStart &&
+          footnoteRuleTopPadding == other.footnoteRuleTopPadding &&
+          footnoteRuleBottomPadding == other.footnoteRuleBottomPadding &&
+          footnoteRuleThickness == other.footnoteRuleThickness &&
+          footnoteItemSpacing == other.footnoteItemSpacing &&
+          footnoteFontScale == other.footnoteFontScale &&
+          footnoteGutterWidth == other.footnoteGutterWidth &&
+          footnoteGutterGap == other.footnoteGutterGap &&
+          footnoteFirstBacklinkGap == other.footnoteFirstBacklinkGap &&
+          footnoteRepeatBacklinkGap == other.footnoteRepeatBacklinkGap &&
+          footnoteTrailingWrapTopGap == other.footnoteTrailingWrapTopGap;
+
+  @override
+  int get hashCode => Object.hash(
+    Object.hash(
+      nestedBlockSpacingFactor,
+      majorHeadingTopPadding,
+      minorHeadingTopPadding,
+      headingDividerSpacing,
+      headingDividerThickness,
+      thematicBreakVerticalPadding,
+      thematicBreakThickness,
+      blockquoteBorderWidth,
+      blockquotePaddingStart,
+      blockquotePaddingEnd,
+      blockquotePaddingVertical,
+      blockquoteFallbackAlpha,
+      alertBorderWidth,
+      alertBorderRadius,
+      alertPaddingStart,
+      alertPaddingEnd,
+      alertPaddingTop,
+      alertPaddingBottom,
+      alertIconBadgeSize,
+      alertIconBadgeFillAlpha,
+    ),
+    Object.hash(
+      alertIconFontSize,
+      alertHeaderGap,
+      alertTitleFontScale,
+      alertBodySpacing,
+      definitionGroupSpacing,
+      definitionIndent,
+      definitionTopSpacing,
+      definitionBarWidth,
+      definitionContentPaddingStart,
+      footnoteRuleTopPadding,
+      footnoteRuleBottomPadding,
+      footnoteRuleThickness,
+      footnoteItemSpacing,
+      footnoteFontScale,
+      footnoteGutterWidth,
+      footnoteGutterGap,
+      footnoteFirstBacklinkGap,
+      footnoteRepeatBacklinkGap,
+      footnoteTrailingWrapTopGap,
+    ),
+  );
+}
+
+/// Spacing, marker-width, bullet, and task-checkbox geometry for ordered,
+/// unordered, and GFM task lists.
+@immutable
+final class MarkdownListMetrics {
+  /// Creates a [MarkdownListMetrics] specification with built-in defaults.
+  const MarkdownListMetrics({
+    this.tightItemSpacing = 4.0,
+    this.looseItemSpacing = 8.0,
+    this.tightChildSpacing = 4.0,
+    this.looseChildSpacingFactor = 0.65,
+    this.markerGap = 8.0,
+    this.unorderedMarkerWidth = 18.0,
+    this.orderedMarkerMinWidth = 26.0,
+    this.orderedMarkerCharWidthFactor = 0.65,
+    this.checkboxSize = 16.0,
+    this.checkboxBorderRadius = 3.5,
+    this.checkboxBorderWidth = 1.5,
+    this.checkboxGlyphFontSize = 11.0,
+    this.checkboxStrokeWidth = 1.8,
+    this.bulletRadius = 2.5,
+    this.bulletStrokeWidth = 1.25,
+    this.squareBulletSize = 4.5,
+    this.scaleWithFontSize = false,
+  });
+
+  /// Vertical spacing between adjacent items in a tight list.
+  final double tightItemSpacing;
+
+  /// Vertical spacing between adjacent items in a loose list.
+  final double looseItemSpacing;
+
+  /// Vertical spacing between child blocks inside a tight list item.
+  final double tightChildSpacing;
+
+  /// Multiplier applied to [MarkdownThemeData.blockSpacing] for child blocks
+  /// inside a loose list item.
+  final double looseChildSpacingFactor;
+
+  /// Base horizontal gap between a list marker and item body.
+  final double markerGap;
+
+  /// Base box width reserved for unordered bullet markers.
+  final double unorderedMarkerWidth;
+
+  /// Minimum end-aligned gutter width reserved for ordered list markers.
+  final double orderedMarkerMinWidth;
+
+  /// Per-character width factor (relative to scaled font size) used to widen
+  /// ordered list marker gutters for multi-digit numbers.
+  final double orderedMarkerCharWidthFactor;
+
+  /// Base side length of GFM task-list checkboxes.
+  final double checkboxSize;
+
+  /// Base corner radius of GFM task-list checkboxes.
+  final double checkboxBorderRadius;
+
+  /// Base border stroke width of GFM task-list checkboxes.
+  final double checkboxBorderWidth;
+
+  /// Base font size of the checkmark glyph inside widget-rendered checkboxes.
+  final double checkboxGlyphFontSize;
+
+  /// Base stroke width of the checkmark path inside canvas-rendered checkboxes.
+  final double checkboxStrokeWidth;
+
+  /// Radius of circular depth-0 and depth-1 bullets on the streaming canvas.
+  final double bulletRadius;
+
+  /// Stroke width of hollow depth-1 circular bullets on the streaming canvas.
+  final double bulletStrokeWidth;
+
+  /// Side length of square depth-2 bullets on the streaming canvas.
+  final double squareBulletSize;
+
+  /// Whether task checkbox, unordered marker box, and marker gap dimensions
+  /// scale proportionally with `fontSize / 16.0`.
+  final bool scaleWithFontSize;
+
+  /// Scale multiplier (`fontSize / 16.0` when [scaleWithFontSize] is `true`,
+  /// or `1.0` when `false`).
+  double scaleFactorFor(double fontSize) =>
+      scaleWithFontSize ? fontSize / 16.0 : 1.0;
+
+  /// Effective task checkbox side length for [fontSize].
+  double effectiveCheckboxSize(double fontSize) =>
+      checkboxSize * scaleFactorFor(fontSize);
+
+  /// Effective unordered bullet box width for [fontSize].
+  double effectiveUnorderedMarkerWidth(double fontSize) =>
+      unorderedMarkerWidth * scaleFactorFor(fontSize);
+
+  /// Effective horizontal gap between marker and item body for [fontSize].
+  double effectiveMarkerGap(double fontSize) =>
+      markerGap * scaleFactorFor(fontSize);
+
+  /// Computes a shared end-aligned marker gutter width for an ordered list
+  /// from [start], [itemCount], [delimiterLength], [fontSize], and
+  /// [textScaler].
+  double orderedMarkerWidth({
+    required int start,
+    required int itemCount,
+    required int delimiterLength,
+    required double fontSize,
+    TextScaler textScaler = TextScaler.noScaling,
+  }) {
+    final int maxNumber = math.max(0, start) + math.max(0, itemCount - 1);
+    int digits = 1;
+    int value = maxNumber;
+    while (value >= 10) {
+      value ~/= 10;
+      digits++;
+    }
+    final double scaledFont = textScaler.scale(fontSize);
+    final double minWidth = orderedMarkerMinWidth * scaleFactorFor(scaledFont);
+    final double charWidth =
+        (digits + math.max(1, delimiterLength)) *
+        scaledFont *
+        orderedMarkerCharWidthFactor;
+    return math.max(minWidth, charWidth);
+  }
+
+  /// Returns a copy with selected metrics replaced.
+  MarkdownListMetrics copyWith({
+    double? tightItemSpacing,
+    double? looseItemSpacing,
+    double? tightChildSpacing,
+    double? looseChildSpacingFactor,
+    double? markerGap,
+    double? unorderedMarkerWidth,
+    double? orderedMarkerMinWidth,
+    double? orderedMarkerCharWidthFactor,
+    double? checkboxSize,
+    double? checkboxBorderRadius,
+    double? checkboxBorderWidth,
+    double? checkboxGlyphFontSize,
+    double? checkboxStrokeWidth,
+    double? bulletRadius,
+    double? bulletStrokeWidth,
+    double? squareBulletSize,
+    bool? scaleWithFontSize,
+  }) {
+    return MarkdownListMetrics(
+      tightItemSpacing: tightItemSpacing ?? this.tightItemSpacing,
+      looseItemSpacing: looseItemSpacing ?? this.looseItemSpacing,
+      tightChildSpacing: tightChildSpacing ?? this.tightChildSpacing,
+      looseChildSpacingFactor:
+          looseChildSpacingFactor ?? this.looseChildSpacingFactor,
+      markerGap: markerGap ?? this.markerGap,
+      unorderedMarkerWidth: unorderedMarkerWidth ?? this.unorderedMarkerWidth,
+      orderedMarkerMinWidth:
+          orderedMarkerMinWidth ?? this.orderedMarkerMinWidth,
+      orderedMarkerCharWidthFactor:
+          orderedMarkerCharWidthFactor ?? this.orderedMarkerCharWidthFactor,
+      checkboxSize: checkboxSize ?? this.checkboxSize,
+      checkboxBorderRadius: checkboxBorderRadius ?? this.checkboxBorderRadius,
+      checkboxBorderWidth: checkboxBorderWidth ?? this.checkboxBorderWidth,
+      checkboxGlyphFontSize:
+          checkboxGlyphFontSize ?? this.checkboxGlyphFontSize,
+      checkboxStrokeWidth: checkboxStrokeWidth ?? this.checkboxStrokeWidth,
+      bulletRadius: bulletRadius ?? this.bulletRadius,
+      bulletStrokeWidth: bulletStrokeWidth ?? this.bulletStrokeWidth,
+      squareBulletSize: squareBulletSize ?? this.squareBulletSize,
+      scaleWithFontSize: scaleWithFontSize ?? this.scaleWithFontSize,
+    );
+  }
+
+  /// Linearly interpolates between two [MarkdownListMetrics] instances.
+  static MarkdownListMetrics lerp(
+    MarkdownListMetrics a,
+    MarkdownListMetrics b,
+    double t,
+  ) {
+    if (identical(a, b) || t == 0.0) {
+      return a;
+    }
+    if (t == 1.0) {
+      return b;
+    }
+    return MarkdownListMetrics(
+      tightItemSpacing: _lerpDouble(a.tightItemSpacing, b.tightItemSpacing, t),
+      looseItemSpacing: _lerpDouble(a.looseItemSpacing, b.looseItemSpacing, t),
+      tightChildSpacing: _lerpDouble(
+        a.tightChildSpacing,
+        b.tightChildSpacing,
+        t,
+      ),
+      looseChildSpacingFactor: _lerpDouble(
+        a.looseChildSpacingFactor,
+        b.looseChildSpacingFactor,
+        t,
+      ),
+      markerGap: _lerpDouble(a.markerGap, b.markerGap, t),
+      unorderedMarkerWidth: _lerpDouble(
+        a.unorderedMarkerWidth,
+        b.unorderedMarkerWidth,
+        t,
+      ),
+      orderedMarkerMinWidth: _lerpDouble(
+        a.orderedMarkerMinWidth,
+        b.orderedMarkerMinWidth,
+        t,
+      ),
+      orderedMarkerCharWidthFactor: _lerpDouble(
+        a.orderedMarkerCharWidthFactor,
+        b.orderedMarkerCharWidthFactor,
+        t,
+      ),
+      checkboxSize: _lerpDouble(a.checkboxSize, b.checkboxSize, t),
+      checkboxBorderRadius: _lerpDouble(
+        a.checkboxBorderRadius,
+        b.checkboxBorderRadius,
+        t,
+      ),
+      checkboxBorderWidth: _lerpDouble(
+        a.checkboxBorderWidth,
+        b.checkboxBorderWidth,
+        t,
+      ),
+      checkboxGlyphFontSize: _lerpDouble(
+        a.checkboxGlyphFontSize,
+        b.checkboxGlyphFontSize,
+        t,
+      ),
+      checkboxStrokeWidth: _lerpDouble(
+        a.checkboxStrokeWidth,
+        b.checkboxStrokeWidth,
+        t,
+      ),
+      bulletRadius: _lerpDouble(a.bulletRadius, b.bulletRadius, t),
+      bulletStrokeWidth: _lerpDouble(
+        a.bulletStrokeWidth,
+        b.bulletStrokeWidth,
+        t,
+      ),
+      squareBulletSize: _lerpDouble(a.squareBulletSize, b.squareBulletSize, t),
+      scaleWithFontSize: t < 0.5 ? a.scaleWithFontSize : b.scaleWithFontSize,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MarkdownListMetrics &&
+          tightItemSpacing == other.tightItemSpacing &&
+          looseItemSpacing == other.looseItemSpacing &&
+          tightChildSpacing == other.tightChildSpacing &&
+          looseChildSpacingFactor == other.looseChildSpacingFactor &&
+          markerGap == other.markerGap &&
+          unorderedMarkerWidth == other.unorderedMarkerWidth &&
+          orderedMarkerMinWidth == other.orderedMarkerMinWidth &&
+          orderedMarkerCharWidthFactor == other.orderedMarkerCharWidthFactor &&
+          checkboxSize == other.checkboxSize &&
+          checkboxBorderRadius == other.checkboxBorderRadius &&
+          checkboxBorderWidth == other.checkboxBorderWidth &&
+          checkboxGlyphFontSize == other.checkboxGlyphFontSize &&
+          checkboxStrokeWidth == other.checkboxStrokeWidth &&
+          bulletRadius == other.bulletRadius &&
+          bulletStrokeWidth == other.bulletStrokeWidth &&
+          squareBulletSize == other.squareBulletSize &&
+          scaleWithFontSize == other.scaleWithFontSize;
+
+  @override
+  int get hashCode => Object.hash(
+    tightItemSpacing,
+    looseItemSpacing,
+    tightChildSpacing,
+    looseChildSpacingFactor,
+    markerGap,
+    unorderedMarkerWidth,
+    orderedMarkerMinWidth,
+    orderedMarkerCharWidthFactor,
+    checkboxSize,
+    checkboxBorderRadius,
+    checkboxBorderWidth,
+    checkboxGlyphFontSize,
+    checkboxStrokeWidth,
+    bulletRadius,
+    bulletStrokeWidth,
+    squareBulletSize,
+    scaleWithFontSize,
+  );
+}
+
+/// Cell padding, column width bounds, grid border, radius, and caption metrics
+/// for Markdown and HTML tables.
+@immutable
+final class MarkdownTableMetrics {
+  /// Creates a [MarkdownTableMetrics] specification with built-in defaults.
+  const MarkdownTableMetrics({
+    this.cellPaddingHorizontal = 12.0,
+    this.cellPaddingVertical = 8.0,
+    this.maxCellWidth = 420.0,
+    this.minColumnWidth = 24.0,
+    this.borderWidth = 1.0,
+    this.borderRadius = 6.0,
+    this.stripeFallbackAlpha = 0.35,
+    this.captionBottomSpacing = 6.0,
+    this.captionFontScale = 0.9,
+  });
+
+  /// Horizontal inner padding inside each table cell.
+  final double cellPaddingHorizontal;
+
+  /// Vertical inner padding inside each table cell.
+  final double cellPaddingVertical;
+
+  /// Maximum width before table cell text wraps.
+  final double maxCellWidth;
+
+  /// Minimum width reserved for each table column.
+  final double minColumnWidth;
+
+  /// Stroke width of outer and interior table grid borders.
+  final double borderWidth;
+
+  /// Corner radius of widget-rendered tables.
+  final double borderRadius;
+
+  /// Fallback alpha applied to [MarkdownThemeData.codeBackground] when
+  /// [MarkdownThemeData.tableStripeBackground] is `null`.
+  final double stripeFallbackAlpha;
+
+  /// Bottom spacing between an HTML `<caption>` and its table grid.
+  final double captionBottomSpacing;
+
+  /// Font-size scale relative to [MarkdownThemeData.fontSize] for table
+  /// captions.
+  final double captionFontScale;
+
+  /// Returns a copy with selected metrics replaced.
+  MarkdownTableMetrics copyWith({
+    double? cellPaddingHorizontal,
+    double? cellPaddingVertical,
+    double? maxCellWidth,
+    double? minColumnWidth,
+    double? borderWidth,
+    double? borderRadius,
+    double? stripeFallbackAlpha,
+    double? captionBottomSpacing,
+    double? captionFontScale,
+  }) {
+    return MarkdownTableMetrics(
+      cellPaddingHorizontal:
+          cellPaddingHorizontal ?? this.cellPaddingHorizontal,
+      cellPaddingVertical: cellPaddingVertical ?? this.cellPaddingVertical,
+      maxCellWidth: maxCellWidth ?? this.maxCellWidth,
+      minColumnWidth: minColumnWidth ?? this.minColumnWidth,
+      borderWidth: borderWidth ?? this.borderWidth,
+      borderRadius: borderRadius ?? this.borderRadius,
+      stripeFallbackAlpha: stripeFallbackAlpha ?? this.stripeFallbackAlpha,
+      captionBottomSpacing: captionBottomSpacing ?? this.captionBottomSpacing,
+      captionFontScale: captionFontScale ?? this.captionFontScale,
+    );
+  }
+
+  /// Linearly interpolates between two [MarkdownTableMetrics] instances.
+  static MarkdownTableMetrics lerp(
+    MarkdownTableMetrics a,
+    MarkdownTableMetrics b,
+    double t,
+  ) {
+    if (identical(a, b) || t == 0.0) {
+      return a;
+    }
+    if (t == 1.0) {
+      return b;
+    }
+    return MarkdownTableMetrics(
+      cellPaddingHorizontal: _lerpDouble(
+        a.cellPaddingHorizontal,
+        b.cellPaddingHorizontal,
+        t,
+      ),
+      cellPaddingVertical: _lerpDouble(
+        a.cellPaddingVertical,
+        b.cellPaddingVertical,
+        t,
+      ),
+      maxCellWidth: _lerpDouble(a.maxCellWidth, b.maxCellWidth, t),
+      minColumnWidth: _lerpDouble(a.minColumnWidth, b.minColumnWidth, t),
+      borderWidth: _lerpDouble(a.borderWidth, b.borderWidth, t),
+      borderRadius: _lerpDouble(a.borderRadius, b.borderRadius, t),
+      stripeFallbackAlpha: _lerpDouble(
+        a.stripeFallbackAlpha,
+        b.stripeFallbackAlpha,
+        t,
+      ),
+      captionBottomSpacing: _lerpDouble(
+        a.captionBottomSpacing,
+        b.captionBottomSpacing,
+        t,
+      ),
+      captionFontScale: _lerpDouble(a.captionFontScale, b.captionFontScale, t),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MarkdownTableMetrics &&
+          cellPaddingHorizontal == other.cellPaddingHorizontal &&
+          cellPaddingVertical == other.cellPaddingVertical &&
+          maxCellWidth == other.maxCellWidth &&
+          minColumnWidth == other.minColumnWidth &&
+          borderWidth == other.borderWidth &&
+          borderRadius == other.borderRadius &&
+          stripeFallbackAlpha == other.stripeFallbackAlpha &&
+          captionBottomSpacing == other.captionBottomSpacing &&
+          captionFontScale == other.captionFontScale;
+
+  @override
+  int get hashCode => Object.hash(
+    cellPaddingHorizontal,
+    cellPaddingVertical,
+    maxCellWidth,
+    minColumnWidth,
+    borderWidth,
+    borderRadius,
+    stripeFallbackAlpha,
+    captionBottomSpacing,
+    captionFontScale,
+  );
+}
+
+/// Card, badge, disclosure chevron, inline chip, keycap, image placeholder,
+/// math block, Mermaid toolbar, and focus-ring geometry across Markdown chrome.
+@immutable
+final class MarkdownChromeMetrics {
+  /// Creates a [MarkdownChromeMetrics] specification with built-in defaults.
+  const MarkdownChromeMetrics({
+    this.cardBorderRadius = 8.0,
+    this.cardBorderWidth = 1.0,
+    this.focusBorderWidth = 1.5,
+    this.focusBorderRadius = 4.0,
+    this.codeHeaderPaddingHorizontal = 12.0,
+    this.codeHeaderPaddingVertical = 6.0,
+    this.codeBodyPadding = 12.0,
+    this.codeBadgeFontScale = 0.8,
+    this.codeBadgeFillAlpha = 0.45,
+    this.codeBadgeBorderRadius = 4.0,
+    this.codeBadgePaddingHorizontal = 6.0,
+    this.codeBadgePaddingVertical = 2.0,
+    this.codeCopyFontScale = 0.78,
+    this.codeCopyFeedbackDuration = const Duration(milliseconds: 1500),
+    this.frontmatterPadding = 12.0,
+    this.frontmatterBackgroundAlpha = 0.65,
+    this.frontmatterBadgePaddingHorizontal = 6.0,
+    this.frontmatterBadgePaddingVertical = 2.0,
+    this.frontmatterBadgeFillAlpha = 0.14,
+    this.frontmatterBadgeBorderRadius = 4.0,
+    this.frontmatterBadgeFontScale = 0.72,
+    this.frontmatterBadgeLetterSpacing = 0.5,
+    this.frontmatterHeaderGap = 8.0,
+    this.frontmatterTitleFontScale = 0.8,
+    this.frontmatterBodyTopSpacing = 8.0,
+    this.frontmatterEntryVerticalPadding = 2.5,
+    this.frontmatterRawFontScale = 0.82,
+    this.frontmatterValueFontScale = 0.85,
+    this.frontmatterChipSpacing = 6.0,
+    this.frontmatterChipRunSpacing = 4.0,
+    this.frontmatterChipPaddingHorizontal = 7.0,
+    this.frontmatterChipPaddingVertical = 2.0,
+    this.frontmatterChipFillAlpha = 0.45,
+    this.frontmatterChipBorderRadius = 999.0,
+    this.detailsSummaryPaddingHorizontal = 12.0,
+    this.detailsSummaryPaddingVertical = 10.0,
+    this.detailsChevronWidth = 18.0,
+    this.detailsChevronGap = 4.0,
+    this.detailsBodyPadding = 12.0,
+    this.figurePadding = 12.0,
+    this.figureCaptionTopSpacing = 8.0,
+    this.figureCaptionFontScale = 0.88,
+    this.mathBlockPaddingHorizontal = 14.0,
+    this.mathBlockPaddingVertical = 12.0,
+    this.mathBlockBackgroundAlpha = 0.7,
+    this.inlineCodeFontScale = 0.9,
+    this.kbdFontScale = 0.82,
+    this.kbdLineHeight = 1.15,
+    this.kbdPaddingHorizontal = 5.0,
+    this.kbdPaddingVertical = 1.5,
+    this.kbdBorderRadius = 4.0,
+    this.kbdBorderWidth = 1.0,
+    this.kbdBottomBorderWidth = 2.0,
+    this.inlineMathPaddingHorizontal = 4.0,
+    this.inlineMathPaddingVertical = 1.0,
+    this.inlineMathBorderRadius = 4.0,
+    this.inlineMathFontScale = 0.92,
+    this.scriptFontScale = 0.74,
+    this.superscriptOffsetFactor = 0.3,
+    this.subscriptOffsetFactor = 0.2,
+    this.footnoteRefFontScale = 0.72,
+    this.footnoteRefOffsetFactor = 0.28,
+    this.smallTagFontScale = 0.85,
+    this.imagePlaceholderPaddingHorizontal = 12.0,
+    this.imagePlaceholderPaddingVertical = 10.0,
+    this.imagePlaceholderWrapSpacing = 10.0,
+    this.imagePlaceholderWrapRunSpacing = 6.0,
+    this.imagePlaceholderTitleFontScale = 0.88,
+    this.imagePlaceholderSubtitleFontScale = 0.78,
+    this.imagePlaceholderActionPaddingHorizontal = 10.0,
+    this.imagePlaceholderActionPaddingVertical = 5.0,
+    this.imagePlaceholderActionBorderRadius = 6.0,
+    this.imagePlaceholderActionFillAlpha = 0.14,
+    this.imagePlaceholderActionBorderAlpha = 0.4,
+    this.imagePlaceholderActionFontScale = 0.8,
+    this.mermaidCardPadding = 14.0,
+    this.mermaidLoadingVerticalPadding = 20.0,
+    this.mermaidLoadingFontScale = 0.85,
+    this.mermaidStreamingHintFontScale = 0.82,
+    this.mermaidErrorBannerVerticalPadding = 8.0,
+    this.mermaidMinReadableScale = 0.55,
+    this.mermaidToolbarOffset = 8.0,
+    this.mermaidToolbarPaddingHorizontal = 4.0,
+    this.mermaidToolbarPaddingVertical = 3.0,
+    this.mermaidToolbarButtonPaddingHorizontal = 8.0,
+    this.mermaidToolbarButtonPaddingVertical = 2.0,
+    this.mermaidToolbarBackgroundAlpha = 0.94,
+    this.mermaidToolbarDividerHeight = 12.0,
+  });
+
+  /// Corner radius shared by card containers (code blocks, frontmatter,
+  /// disclosures, figures, display math, image placeholders, and Mermaid).
+  final double cardBorderRadius;
+
+  /// Border width shared by card containers and header dividers.
+  final double cardBorderWidth;
+
+  /// Border width of the keyboard focus ring on interactive Markdown actions.
+  final double focusBorderWidth;
+
+  /// Default corner radius of the keyboard focus ring on interactive actions.
+  final double focusBorderRadius;
+
+  /// Horizontal inner padding of fenced code block headers.
+  final double codeHeaderPaddingHorizontal;
+
+  /// Vertical inner padding of fenced code block headers.
+  final double codeHeaderPaddingVertical;
+
+  /// Uniform inner padding around fenced code block text.
+  final double codeBodyPadding;
+
+  /// Font-size scale relative to [MarkdownThemeData.codeFontSize] for language
+  /// badges on code and Mermaid headers.
+  final double codeBadgeFontScale;
+
+  /// Fill alpha applied to [MarkdownThemeData.border] for language badge pills.
+  final double codeBadgeFillAlpha;
+
+  /// Corner radius of language badge pills.
+  final double codeBadgeBorderRadius;
+
+  /// Horizontal inner padding of language badges and copy action buttons.
+  final double codeBadgePaddingHorizontal;
+
+  /// Vertical inner padding of language badges and copy action buttons.
+  final double codeBadgePaddingVertical;
+
+  /// Font-size scale relative to [MarkdownThemeData.fontSize] for copy labels
+  /// and auxiliary header labels.
+  final double codeCopyFontScale;
+
+  /// Duration that the `Copied` confirmation label remains visible after
+  /// copying a code block or Mermaid source.
+  final Duration codeCopyFeedbackDuration;
+
+  /// Uniform inner padding of frontmatter cards.
+  final double frontmatterPadding;
+
+  /// Fill alpha applied to [MarkdownThemeData.codeBackground] for frontmatter
+  /// card backgrounds.
+  final double frontmatterBackgroundAlpha;
+
+  /// Horizontal inner padding of the frontmatter format badge.
+  final double frontmatterBadgePaddingHorizontal;
+
+  /// Vertical inner padding of the frontmatter format badge.
+  final double frontmatterBadgePaddingVertical;
+
+  /// Fill alpha applied to [MarkdownThemeData.accent] for the frontmatter
+  /// format badge.
+  final double frontmatterBadgeFillAlpha;
+
+  /// Corner radius of the frontmatter format badge.
+  final double frontmatterBadgeBorderRadius;
+
+  /// Font-size scale relative to [MarkdownThemeData.fontSize] for the
+  /// frontmatter format badge.
+  final double frontmatterBadgeFontScale;
+
+  /// Letter spacing applied to the frontmatter format badge text.
+  final double frontmatterBadgeLetterSpacing;
+
+  /// Horizontal gap between the frontmatter format badge and header label.
+  final double frontmatterHeaderGap;
+
+  /// Font-size scale relative to [MarkdownThemeData.fontSize] for the
+  /// frontmatter header label.
+  final double frontmatterTitleFontScale;
+
+  /// Vertical spacing between the frontmatter header row and body entries.
+  final double frontmatterBodyTopSpacing;
+
+  /// Vertical padding around each key/value row in a frontmatter card.
+  final double frontmatterEntryVerticalPadding;
+
+  /// Font-size scale relative to [MarkdownThemeData.fontSize] for raw
+  /// frontmatter fallback text.
+  final double frontmatterRawFontScale;
+
+  /// Font-size scale relative to [MarkdownThemeData.fontSize] for frontmatter
+  /// key and value labels.
+  final double frontmatterValueFontScale;
+
+  /// Horizontal spacing between frontmatter list-value chips.
+  final double frontmatterChipSpacing;
+
+  /// Vertical run spacing between wrapped frontmatter list-value chips.
+  final double frontmatterChipRunSpacing;
+
+  /// Horizontal inner padding of frontmatter list-value chips.
+  final double frontmatterChipPaddingHorizontal;
+
+  /// Vertical inner padding of frontmatter list-value chips.
+  final double frontmatterChipPaddingVertical;
+
+  /// Fill alpha applied to [MarkdownThemeData.border] for frontmatter chips.
+  final double frontmatterChipFillAlpha;
+
+  /// Corner radius of frontmatter list-value chips.
+  final double frontmatterChipBorderRadius;
+
+  /// Horizontal inner padding of `<details>` summary headers.
+  final double detailsSummaryPaddingHorizontal;
+
+  /// Vertical inner padding of `<details>` summary headers.
+  final double detailsSummaryPaddingVertical;
+
+  /// Fixed width reserved for the `<details>` disclosure chevron.
+  final double detailsChevronWidth;
+
+  /// Horizontal gap between the `<details>` chevron and summary label.
+  final double detailsChevronGap;
+
+  /// Uniform inner padding of an expanded `<details>` body container.
+  final double detailsBodyPadding;
+
+  /// Uniform inner padding of `<figure>` containers.
+  final double figurePadding;
+
+  /// Vertical spacing between `<figure>` content and `<figcaption>`.
+  final double figureCaptionTopSpacing;
+
+  /// Font-size scale relative to [MarkdownThemeData.fontSize] for
+  /// `<figcaption>` text.
+  final double figureCaptionFontScale;
+
+  /// Horizontal inner padding of display math block cards.
+  final double mathBlockPaddingHorizontal;
+
+  /// Vertical inner padding of display math block cards.
+  final double mathBlockPaddingVertical;
+
+  /// Fill alpha applied to [MarkdownThemeData.codeBackground] for display math
+  /// cards.
+  final double mathBlockBackgroundAlpha;
+
+  /// Font-size scale relative to the enclosing run size for inline code spans.
+  final double inlineCodeFontScale;
+
+  /// Font-size scale relative to the enclosing run size for `<kbd>` keycaps.
+  final double kbdFontScale;
+
+  /// Line-height multiplier for `<kbd>` keycap labels.
+  final double kbdLineHeight;
+
+  /// Horizontal inner padding of `<kbd>` keycaps.
+  final double kbdPaddingHorizontal;
+
+  /// Vertical inner padding of `<kbd>` keycaps.
+  final double kbdPaddingVertical;
+
+  /// Corner radius of `<kbd>` keycaps.
+  final double kbdBorderRadius;
+
+  /// Top, left, and right border width of `<kbd>` keycaps.
+  final double kbdBorderWidth;
+
+  /// Bottom border width giving `<kbd>` keycaps depth.
+  final double kbdBottomBorderWidth;
+
+  /// Horizontal inner padding of fallback inline math chips.
+  final double inlineMathPaddingHorizontal;
+
+  /// Vertical inner padding of fallback inline math chips.
+  final double inlineMathPaddingVertical;
+
+  /// Corner radius of fallback inline math chips.
+  final double inlineMathBorderRadius;
+
+  /// Font-size scale relative to the enclosing run size for fallback inline
+  /// math chips.
+  final double inlineMathFontScale;
+
+  /// Font-size scale relative to the enclosing run size for `<sup>` and
+  /// `<sub>` spans.
+  final double scriptFontScale;
+
+  /// Upward vertical translation factor (relative to enclosing font size) for
+  /// superscript spans.
+  final double superscriptOffsetFactor;
+
+  /// Downward vertical translation factor (relative to enclosing font size) for
+  /// subscript spans.
+  final double subscriptOffsetFactor;
+
+  /// Font-size scale relative to the enclosing run size for inline footnote
+  /// reference badges.
+  final double footnoteRefFontScale;
+
+  /// Upward vertical translation factor (relative to enclosing font size) for
+  /// inline footnote reference badges.
+  final double footnoteRefOffsetFactor;
+
+  /// Font-size scale relative to the enclosing run size for `<small>` spans.
+  final double smallTagFontScale;
+
+  /// Horizontal inner padding of image placeholder cards.
+  final double imagePlaceholderPaddingHorizontal;
+
+  /// Vertical inner padding of image placeholder cards.
+  final double imagePlaceholderPaddingVertical;
+
+  /// Horizontal spacing between image placeholder text and action button.
+  final double imagePlaceholderWrapSpacing;
+
+  /// Vertical run spacing when image placeholder contents wrap.
+  final double imagePlaceholderWrapRunSpacing;
+
+  /// Font-size scale relative to [MarkdownThemeData.fontSize] for image
+  /// placeholder titles.
+  final double imagePlaceholderTitleFontScale;
+
+  /// Font-size scale relative to [MarkdownThemeData.fontSize] for image
+  /// placeholder subtitles.
+  final double imagePlaceholderSubtitleFontScale;
+
+  /// Horizontal inner padding of the remote-image load action chip.
+  final double imagePlaceholderActionPaddingHorizontal;
+
+  /// Vertical inner padding of the remote-image load action chip.
+  final double imagePlaceholderActionPaddingVertical;
+
+  /// Corner radius of the remote-image load action chip.
+  final double imagePlaceholderActionBorderRadius;
+
+  /// Fill alpha applied to [MarkdownThemeData.accent] for the remote-image load
+  /// action chip.
+  final double imagePlaceholderActionFillAlpha;
+
+  /// Border alpha applied to [MarkdownThemeData.accent] for the remote-image
+  /// load action chip.
+  final double imagePlaceholderActionBorderAlpha;
+
+  /// Font-size scale relative to [MarkdownThemeData.fontSize] for the
+  /// remote-image load action label.
+  final double imagePlaceholderActionFontScale;
+
+  /// Inner padding of rendered Mermaid diagram cards.
+  final double mermaidCardPadding;
+
+  /// Vertical inner padding of Mermaid loading placeholder cards.
+  final double mermaidLoadingVerticalPadding;
+
+  /// Font-size scale relative to [MarkdownThemeData.fontSize] for Mermaid
+  /// loading placeholder text.
+  final double mermaidLoadingFontScale;
+
+  /// Font-size scale relative to [MarkdownThemeData.fontSize] for the empty
+  /// streaming Mermaid placeholder hint.
+  final double mermaidStreamingHintFontScale;
+
+  /// Vertical inner padding of the Mermaid diagnostic error banner.
+  final double mermaidErrorBannerVerticalPadding;
+
+  /// Minimum downscale factor before wide Mermaid diagrams switch to horizontal
+  /// scrolling.
+  final double mermaidMinReadableScale;
+
+  /// Top and trailing inset of the Mermaid hover toolbar pill.
+  final double mermaidToolbarOffset;
+
+  /// Horizontal inner padding of the Mermaid hover toolbar pill.
+  final double mermaidToolbarPaddingHorizontal;
+
+  /// Vertical inner padding of the Mermaid hover toolbar pill.
+  final double mermaidToolbarPaddingVertical;
+
+  /// Horizontal inner padding of Mermaid hover toolbar action buttons.
+  final double mermaidToolbarButtonPaddingHorizontal;
+
+  /// Vertical inner padding of Mermaid hover toolbar action buttons.
+  final double mermaidToolbarButtonPaddingVertical;
+
+  /// Background alpha of the Mermaid hover toolbar pill.
+  final double mermaidToolbarBackgroundAlpha;
+
+  /// Vertical divider height between Mermaid hover toolbar actions.
+  final double mermaidToolbarDividerHeight;
+
+  /// Returns a copy with selected metrics replaced.
+  MarkdownChromeMetrics copyWith({
+    double? cardBorderRadius,
+    double? cardBorderWidth,
+    double? focusBorderWidth,
+    double? focusBorderRadius,
+    double? codeHeaderPaddingHorizontal,
+    double? codeHeaderPaddingVertical,
+    double? codeBodyPadding,
+    double? codeBadgeFontScale,
+    double? codeBadgeFillAlpha,
+    double? codeBadgeBorderRadius,
+    double? codeBadgePaddingHorizontal,
+    double? codeBadgePaddingVertical,
+    double? codeCopyFontScale,
+    Duration? codeCopyFeedbackDuration,
+    double? frontmatterPadding,
+    double? frontmatterBackgroundAlpha,
+    double? frontmatterBadgePaddingHorizontal,
+    double? frontmatterBadgePaddingVertical,
+    double? frontmatterBadgeFillAlpha,
+    double? frontmatterBadgeBorderRadius,
+    double? frontmatterBadgeFontScale,
+    double? frontmatterBadgeLetterSpacing,
+    double? frontmatterHeaderGap,
+    double? frontmatterTitleFontScale,
+    double? frontmatterBodyTopSpacing,
+    double? frontmatterEntryVerticalPadding,
+    double? frontmatterRawFontScale,
+    double? frontmatterValueFontScale,
+    double? frontmatterChipSpacing,
+    double? frontmatterChipRunSpacing,
+    double? frontmatterChipPaddingHorizontal,
+    double? frontmatterChipPaddingVertical,
+    double? frontmatterChipFillAlpha,
+    double? frontmatterChipBorderRadius,
+    double? detailsSummaryPaddingHorizontal,
+    double? detailsSummaryPaddingVertical,
+    double? detailsChevronWidth,
+    double? detailsChevronGap,
+    double? detailsBodyPadding,
+    double? figurePadding,
+    double? figureCaptionTopSpacing,
+    double? figureCaptionFontScale,
+    double? mathBlockPaddingHorizontal,
+    double? mathBlockPaddingVertical,
+    double? mathBlockBackgroundAlpha,
+    double? inlineCodeFontScale,
+    double? kbdFontScale,
+    double? kbdLineHeight,
+    double? kbdPaddingHorizontal,
+    double? kbdPaddingVertical,
+    double? kbdBorderRadius,
+    double? kbdBorderWidth,
+    double? kbdBottomBorderWidth,
+    double? inlineMathPaddingHorizontal,
+    double? inlineMathPaddingVertical,
+    double? inlineMathBorderRadius,
+    double? inlineMathFontScale,
+    double? scriptFontScale,
+    double? superscriptOffsetFactor,
+    double? subscriptOffsetFactor,
+    double? footnoteRefFontScale,
+    double? footnoteRefOffsetFactor,
+    double? smallTagFontScale,
+    double? imagePlaceholderPaddingHorizontal,
+    double? imagePlaceholderPaddingVertical,
+    double? imagePlaceholderWrapSpacing,
+    double? imagePlaceholderWrapRunSpacing,
+    double? imagePlaceholderTitleFontScale,
+    double? imagePlaceholderSubtitleFontScale,
+    double? imagePlaceholderActionPaddingHorizontal,
+    double? imagePlaceholderActionPaddingVertical,
+    double? imagePlaceholderActionBorderRadius,
+    double? imagePlaceholderActionFillAlpha,
+    double? imagePlaceholderActionBorderAlpha,
+    double? imagePlaceholderActionFontScale,
+    double? mermaidCardPadding,
+    double? mermaidLoadingVerticalPadding,
+    double? mermaidLoadingFontScale,
+    double? mermaidStreamingHintFontScale,
+    double? mermaidErrorBannerVerticalPadding,
+    double? mermaidMinReadableScale,
+    double? mermaidToolbarOffset,
+    double? mermaidToolbarPaddingHorizontal,
+    double? mermaidToolbarPaddingVertical,
+    double? mermaidToolbarButtonPaddingHorizontal,
+    double? mermaidToolbarButtonPaddingVertical,
+    double? mermaidToolbarBackgroundAlpha,
+    double? mermaidToolbarDividerHeight,
+  }) {
+    return MarkdownChromeMetrics(
+      cardBorderRadius: cardBorderRadius ?? this.cardBorderRadius,
+      cardBorderWidth: cardBorderWidth ?? this.cardBorderWidth,
+      focusBorderWidth: focusBorderWidth ?? this.focusBorderWidth,
+      focusBorderRadius: focusBorderRadius ?? this.focusBorderRadius,
+      codeHeaderPaddingHorizontal:
+          codeHeaderPaddingHorizontal ?? this.codeHeaderPaddingHorizontal,
+      codeHeaderPaddingVertical:
+          codeHeaderPaddingVertical ?? this.codeHeaderPaddingVertical,
+      codeBodyPadding: codeBodyPadding ?? this.codeBodyPadding,
+      codeBadgeFontScale: codeBadgeFontScale ?? this.codeBadgeFontScale,
+      codeBadgeFillAlpha: codeBadgeFillAlpha ?? this.codeBadgeFillAlpha,
+      codeBadgeBorderRadius:
+          codeBadgeBorderRadius ?? this.codeBadgeBorderRadius,
+      codeBadgePaddingHorizontal:
+          codeBadgePaddingHorizontal ?? this.codeBadgePaddingHorizontal,
+      codeBadgePaddingVertical:
+          codeBadgePaddingVertical ?? this.codeBadgePaddingVertical,
+      codeCopyFontScale: codeCopyFontScale ?? this.codeCopyFontScale,
+      codeCopyFeedbackDuration:
+          codeCopyFeedbackDuration ?? this.codeCopyFeedbackDuration,
+      frontmatterPadding: frontmatterPadding ?? this.frontmatterPadding,
+      frontmatterBackgroundAlpha:
+          frontmatterBackgroundAlpha ?? this.frontmatterBackgroundAlpha,
+      frontmatterBadgePaddingHorizontal:
+          frontmatterBadgePaddingHorizontal ??
+          this.frontmatterBadgePaddingHorizontal,
+      frontmatterBadgePaddingVertical:
+          frontmatterBadgePaddingVertical ??
+          this.frontmatterBadgePaddingVertical,
+      frontmatterBadgeFillAlpha:
+          frontmatterBadgeFillAlpha ?? this.frontmatterBadgeFillAlpha,
+      frontmatterBadgeBorderRadius:
+          frontmatterBadgeBorderRadius ?? this.frontmatterBadgeBorderRadius,
+      frontmatterBadgeFontScale:
+          frontmatterBadgeFontScale ?? this.frontmatterBadgeFontScale,
+      frontmatterBadgeLetterSpacing:
+          frontmatterBadgeLetterSpacing ?? this.frontmatterBadgeLetterSpacing,
+      frontmatterHeaderGap: frontmatterHeaderGap ?? this.frontmatterHeaderGap,
+      frontmatterTitleFontScale:
+          frontmatterTitleFontScale ?? this.frontmatterTitleFontScale,
+      frontmatterBodyTopSpacing:
+          frontmatterBodyTopSpacing ?? this.frontmatterBodyTopSpacing,
+      frontmatterEntryVerticalPadding:
+          frontmatterEntryVerticalPadding ??
+          this.frontmatterEntryVerticalPadding,
+      frontmatterRawFontScale:
+          frontmatterRawFontScale ?? this.frontmatterRawFontScale,
+      frontmatterValueFontScale:
+          frontmatterValueFontScale ?? this.frontmatterValueFontScale,
+      frontmatterChipSpacing:
+          frontmatterChipSpacing ?? this.frontmatterChipSpacing,
+      frontmatterChipRunSpacing:
+          frontmatterChipRunSpacing ?? this.frontmatterChipRunSpacing,
+      frontmatterChipPaddingHorizontal:
+          frontmatterChipPaddingHorizontal ??
+          this.frontmatterChipPaddingHorizontal,
+      frontmatterChipPaddingVertical:
+          frontmatterChipPaddingVertical ?? this.frontmatterChipPaddingVertical,
+      frontmatterChipFillAlpha:
+          frontmatterChipFillAlpha ?? this.frontmatterChipFillAlpha,
+      frontmatterChipBorderRadius:
+          frontmatterChipBorderRadius ?? this.frontmatterChipBorderRadius,
+      detailsSummaryPaddingHorizontal:
+          detailsSummaryPaddingHorizontal ??
+          this.detailsSummaryPaddingHorizontal,
+      detailsSummaryPaddingVertical:
+          detailsSummaryPaddingVertical ?? this.detailsSummaryPaddingVertical,
+      detailsChevronWidth: detailsChevronWidth ?? this.detailsChevronWidth,
+      detailsChevronGap: detailsChevronGap ?? this.detailsChevronGap,
+      detailsBodyPadding: detailsBodyPadding ?? this.detailsBodyPadding,
+      figurePadding: figurePadding ?? this.figurePadding,
+      figureCaptionTopSpacing:
+          figureCaptionTopSpacing ?? this.figureCaptionTopSpacing,
+      figureCaptionFontScale:
+          figureCaptionFontScale ?? this.figureCaptionFontScale,
+      mathBlockPaddingHorizontal:
+          mathBlockPaddingHorizontal ?? this.mathBlockPaddingHorizontal,
+      mathBlockPaddingVertical:
+          mathBlockPaddingVertical ?? this.mathBlockPaddingVertical,
+      mathBlockBackgroundAlpha:
+          mathBlockBackgroundAlpha ?? this.mathBlockBackgroundAlpha,
+      inlineCodeFontScale: inlineCodeFontScale ?? this.inlineCodeFontScale,
+      kbdFontScale: kbdFontScale ?? this.kbdFontScale,
+      kbdLineHeight: kbdLineHeight ?? this.kbdLineHeight,
+      kbdPaddingHorizontal: kbdPaddingHorizontal ?? this.kbdPaddingHorizontal,
+      kbdPaddingVertical: kbdPaddingVertical ?? this.kbdPaddingVertical,
+      kbdBorderRadius: kbdBorderRadius ?? this.kbdBorderRadius,
+      kbdBorderWidth: kbdBorderWidth ?? this.kbdBorderWidth,
+      kbdBottomBorderWidth: kbdBottomBorderWidth ?? this.kbdBottomBorderWidth,
+      inlineMathPaddingHorizontal:
+          inlineMathPaddingHorizontal ?? this.inlineMathPaddingHorizontal,
+      inlineMathPaddingVertical:
+          inlineMathPaddingVertical ?? this.inlineMathPaddingVertical,
+      inlineMathBorderRadius:
+          inlineMathBorderRadius ?? this.inlineMathBorderRadius,
+      inlineMathFontScale: inlineMathFontScale ?? this.inlineMathFontScale,
+      scriptFontScale: scriptFontScale ?? this.scriptFontScale,
+      superscriptOffsetFactor:
+          superscriptOffsetFactor ?? this.superscriptOffsetFactor,
+      subscriptOffsetFactor:
+          subscriptOffsetFactor ?? this.subscriptOffsetFactor,
+      footnoteRefFontScale: footnoteRefFontScale ?? this.footnoteRefFontScale,
+      footnoteRefOffsetFactor:
+          footnoteRefOffsetFactor ?? this.footnoteRefOffsetFactor,
+      smallTagFontScale: smallTagFontScale ?? this.smallTagFontScale,
+      imagePlaceholderPaddingHorizontal:
+          imagePlaceholderPaddingHorizontal ??
+          this.imagePlaceholderPaddingHorizontal,
+      imagePlaceholderPaddingVertical:
+          imagePlaceholderPaddingVertical ??
+          this.imagePlaceholderPaddingVertical,
+      imagePlaceholderWrapSpacing:
+          imagePlaceholderWrapSpacing ?? this.imagePlaceholderWrapSpacing,
+      imagePlaceholderWrapRunSpacing:
+          imagePlaceholderWrapRunSpacing ?? this.imagePlaceholderWrapRunSpacing,
+      imagePlaceholderTitleFontScale:
+          imagePlaceholderTitleFontScale ?? this.imagePlaceholderTitleFontScale,
+      imagePlaceholderSubtitleFontScale:
+          imagePlaceholderSubtitleFontScale ??
+          this.imagePlaceholderSubtitleFontScale,
+      imagePlaceholderActionPaddingHorizontal:
+          imagePlaceholderActionPaddingHorizontal ??
+          this.imagePlaceholderActionPaddingHorizontal,
+      imagePlaceholderActionPaddingVertical:
+          imagePlaceholderActionPaddingVertical ??
+          this.imagePlaceholderActionPaddingVertical,
+      imagePlaceholderActionBorderRadius:
+          imagePlaceholderActionBorderRadius ??
+          this.imagePlaceholderActionBorderRadius,
+      imagePlaceholderActionFillAlpha:
+          imagePlaceholderActionFillAlpha ??
+          this.imagePlaceholderActionFillAlpha,
+      imagePlaceholderActionBorderAlpha:
+          imagePlaceholderActionBorderAlpha ??
+          this.imagePlaceholderActionBorderAlpha,
+      imagePlaceholderActionFontScale:
+          imagePlaceholderActionFontScale ??
+          this.imagePlaceholderActionFontScale,
+      mermaidCardPadding: mermaidCardPadding ?? this.mermaidCardPadding,
+      mermaidLoadingVerticalPadding:
+          mermaidLoadingVerticalPadding ?? this.mermaidLoadingVerticalPadding,
+      mermaidLoadingFontScale:
+          mermaidLoadingFontScale ?? this.mermaidLoadingFontScale,
+      mermaidStreamingHintFontScale:
+          mermaidStreamingHintFontScale ?? this.mermaidStreamingHintFontScale,
+      mermaidErrorBannerVerticalPadding:
+          mermaidErrorBannerVerticalPadding ??
+          this.mermaidErrorBannerVerticalPadding,
+      mermaidMinReadableScale:
+          mermaidMinReadableScale ?? this.mermaidMinReadableScale,
+      mermaidToolbarOffset: mermaidToolbarOffset ?? this.mermaidToolbarOffset,
+      mermaidToolbarPaddingHorizontal:
+          mermaidToolbarPaddingHorizontal ??
+          this.mermaidToolbarPaddingHorizontal,
+      mermaidToolbarPaddingVertical:
+          mermaidToolbarPaddingVertical ?? this.mermaidToolbarPaddingVertical,
+      mermaidToolbarButtonPaddingHorizontal:
+          mermaidToolbarButtonPaddingHorizontal ??
+          this.mermaidToolbarButtonPaddingHorizontal,
+      mermaidToolbarButtonPaddingVertical:
+          mermaidToolbarButtonPaddingVertical ??
+          this.mermaidToolbarButtonPaddingVertical,
+      mermaidToolbarBackgroundAlpha:
+          mermaidToolbarBackgroundAlpha ?? this.mermaidToolbarBackgroundAlpha,
+      mermaidToolbarDividerHeight:
+          mermaidToolbarDividerHeight ?? this.mermaidToolbarDividerHeight,
+    );
+  }
+
+  /// Linearly interpolates between two [MarkdownChromeMetrics] instances.
+  static MarkdownChromeMetrics lerp(
+    MarkdownChromeMetrics a,
+    MarkdownChromeMetrics b,
+    double t,
+  ) {
+    if (identical(a, b) || t == 0.0) {
+      return a;
+    }
+    if (t == 1.0) {
+      return b;
+    }
+    return MarkdownChromeMetrics(
+      cardBorderRadius: _lerpDouble(a.cardBorderRadius, b.cardBorderRadius, t),
+      cardBorderWidth: _lerpDouble(a.cardBorderWidth, b.cardBorderWidth, t),
+      focusBorderWidth: _lerpDouble(a.focusBorderWidth, b.focusBorderWidth, t),
+      focusBorderRadius: _lerpDouble(
+        a.focusBorderRadius,
+        b.focusBorderRadius,
+        t,
+      ),
+      codeHeaderPaddingHorizontal: _lerpDouble(
+        a.codeHeaderPaddingHorizontal,
+        b.codeHeaderPaddingHorizontal,
+        t,
+      ),
+      codeHeaderPaddingVertical: _lerpDouble(
+        a.codeHeaderPaddingVertical,
+        b.codeHeaderPaddingVertical,
+        t,
+      ),
+      codeBodyPadding: _lerpDouble(a.codeBodyPadding, b.codeBodyPadding, t),
+      codeBadgeFontScale: _lerpDouble(
+        a.codeBadgeFontScale,
+        b.codeBadgeFontScale,
+        t,
+      ),
+      codeBadgeFillAlpha: _lerpDouble(
+        a.codeBadgeFillAlpha,
+        b.codeBadgeFillAlpha,
+        t,
+      ),
+      codeBadgeBorderRadius: _lerpDouble(
+        a.codeBadgeBorderRadius,
+        b.codeBadgeBorderRadius,
+        t,
+      ),
+      codeBadgePaddingHorizontal: _lerpDouble(
+        a.codeBadgePaddingHorizontal,
+        b.codeBadgePaddingHorizontal,
+        t,
+      ),
+      codeBadgePaddingVertical: _lerpDouble(
+        a.codeBadgePaddingVertical,
+        b.codeBadgePaddingVertical,
+        t,
+      ),
+      codeCopyFontScale: _lerpDouble(
+        a.codeCopyFontScale,
+        b.codeCopyFontScale,
+        t,
+      ),
+      codeCopyFeedbackDuration: _lerpDuration(
+        a.codeCopyFeedbackDuration,
+        b.codeCopyFeedbackDuration,
+        t,
+      ),
+      frontmatterPadding: _lerpDouble(
+        a.frontmatterPadding,
+        b.frontmatterPadding,
+        t,
+      ),
+      frontmatterBackgroundAlpha: _lerpDouble(
+        a.frontmatterBackgroundAlpha,
+        b.frontmatterBackgroundAlpha,
+        t,
+      ),
+      frontmatterBadgePaddingHorizontal: _lerpDouble(
+        a.frontmatterBadgePaddingHorizontal,
+        b.frontmatterBadgePaddingHorizontal,
+        t,
+      ),
+      frontmatterBadgePaddingVertical: _lerpDouble(
+        a.frontmatterBadgePaddingVertical,
+        b.frontmatterBadgePaddingVertical,
+        t,
+      ),
+      frontmatterBadgeFillAlpha: _lerpDouble(
+        a.frontmatterBadgeFillAlpha,
+        b.frontmatterBadgeFillAlpha,
+        t,
+      ),
+      frontmatterBadgeBorderRadius: _lerpDouble(
+        a.frontmatterBadgeBorderRadius,
+        b.frontmatterBadgeBorderRadius,
+        t,
+      ),
+      frontmatterBadgeFontScale: _lerpDouble(
+        a.frontmatterBadgeFontScale,
+        b.frontmatterBadgeFontScale,
+        t,
+      ),
+      frontmatterBadgeLetterSpacing: _lerpDouble(
+        a.frontmatterBadgeLetterSpacing,
+        b.frontmatterBadgeLetterSpacing,
+        t,
+      ),
+      frontmatterHeaderGap: _lerpDouble(
+        a.frontmatterHeaderGap,
+        b.frontmatterHeaderGap,
+        t,
+      ),
+      frontmatterTitleFontScale: _lerpDouble(
+        a.frontmatterTitleFontScale,
+        b.frontmatterTitleFontScale,
+        t,
+      ),
+      frontmatterBodyTopSpacing: _lerpDouble(
+        a.frontmatterBodyTopSpacing,
+        b.frontmatterBodyTopSpacing,
+        t,
+      ),
+      frontmatterEntryVerticalPadding: _lerpDouble(
+        a.frontmatterEntryVerticalPadding,
+        b.frontmatterEntryVerticalPadding,
+        t,
+      ),
+      frontmatterRawFontScale: _lerpDouble(
+        a.frontmatterRawFontScale,
+        b.frontmatterRawFontScale,
+        t,
+      ),
+      frontmatterValueFontScale: _lerpDouble(
+        a.frontmatterValueFontScale,
+        b.frontmatterValueFontScale,
+        t,
+      ),
+      frontmatterChipSpacing: _lerpDouble(
+        a.frontmatterChipSpacing,
+        b.frontmatterChipSpacing,
+        t,
+      ),
+      frontmatterChipRunSpacing: _lerpDouble(
+        a.frontmatterChipRunSpacing,
+        b.frontmatterChipRunSpacing,
+        t,
+      ),
+      frontmatterChipPaddingHorizontal: _lerpDouble(
+        a.frontmatterChipPaddingHorizontal,
+        b.frontmatterChipPaddingHorizontal,
+        t,
+      ),
+      frontmatterChipPaddingVertical: _lerpDouble(
+        a.frontmatterChipPaddingVertical,
+        b.frontmatterChipPaddingVertical,
+        t,
+      ),
+      frontmatterChipFillAlpha: _lerpDouble(
+        a.frontmatterChipFillAlpha,
+        b.frontmatterChipFillAlpha,
+        t,
+      ),
+      frontmatterChipBorderRadius: _lerpDouble(
+        a.frontmatterChipBorderRadius,
+        b.frontmatterChipBorderRadius,
+        t,
+      ),
+      detailsSummaryPaddingHorizontal: _lerpDouble(
+        a.detailsSummaryPaddingHorizontal,
+        b.detailsSummaryPaddingHorizontal,
+        t,
+      ),
+      detailsSummaryPaddingVertical: _lerpDouble(
+        a.detailsSummaryPaddingVertical,
+        b.detailsSummaryPaddingVertical,
+        t,
+      ),
+      detailsChevronWidth: _lerpDouble(
+        a.detailsChevronWidth,
+        b.detailsChevronWidth,
+        t,
+      ),
+      detailsChevronGap: _lerpDouble(
+        a.detailsChevronGap,
+        b.detailsChevronGap,
+        t,
+      ),
+      detailsBodyPadding: _lerpDouble(
+        a.detailsBodyPadding,
+        b.detailsBodyPadding,
+        t,
+      ),
+      figurePadding: _lerpDouble(a.figurePadding, b.figurePadding, t),
+      figureCaptionTopSpacing: _lerpDouble(
+        a.figureCaptionTopSpacing,
+        b.figureCaptionTopSpacing,
+        t,
+      ),
+      figureCaptionFontScale: _lerpDouble(
+        a.figureCaptionFontScale,
+        b.figureCaptionFontScale,
+        t,
+      ),
+      mathBlockPaddingHorizontal: _lerpDouble(
+        a.mathBlockPaddingHorizontal,
+        b.mathBlockPaddingHorizontal,
+        t,
+      ),
+      mathBlockPaddingVertical: _lerpDouble(
+        a.mathBlockPaddingVertical,
+        b.mathBlockPaddingVertical,
+        t,
+      ),
+      mathBlockBackgroundAlpha: _lerpDouble(
+        a.mathBlockBackgroundAlpha,
+        b.mathBlockBackgroundAlpha,
+        t,
+      ),
+      inlineCodeFontScale: _lerpDouble(
+        a.inlineCodeFontScale,
+        b.inlineCodeFontScale,
+        t,
+      ),
+      kbdFontScale: _lerpDouble(a.kbdFontScale, b.kbdFontScale, t),
+      kbdLineHeight: _lerpDouble(a.kbdLineHeight, b.kbdLineHeight, t),
+      kbdPaddingHorizontal: _lerpDouble(
+        a.kbdPaddingHorizontal,
+        b.kbdPaddingHorizontal,
+        t,
+      ),
+      kbdPaddingVertical: _lerpDouble(
+        a.kbdPaddingVertical,
+        b.kbdPaddingVertical,
+        t,
+      ),
+      kbdBorderRadius: _lerpDouble(a.kbdBorderRadius, b.kbdBorderRadius, t),
+      kbdBorderWidth: _lerpDouble(a.kbdBorderWidth, b.kbdBorderWidth, t),
+      kbdBottomBorderWidth: _lerpDouble(
+        a.kbdBottomBorderWidth,
+        b.kbdBottomBorderWidth,
+        t,
+      ),
+      inlineMathPaddingHorizontal: _lerpDouble(
+        a.inlineMathPaddingHorizontal,
+        b.inlineMathPaddingHorizontal,
+        t,
+      ),
+      inlineMathPaddingVertical: _lerpDouble(
+        a.inlineMathPaddingVertical,
+        b.inlineMathPaddingVertical,
+        t,
+      ),
+      inlineMathBorderRadius: _lerpDouble(
+        a.inlineMathBorderRadius,
+        b.inlineMathBorderRadius,
+        t,
+      ),
+      inlineMathFontScale: _lerpDouble(
+        a.inlineMathFontScale,
+        b.inlineMathFontScale,
+        t,
+      ),
+      scriptFontScale: _lerpDouble(a.scriptFontScale, b.scriptFontScale, t),
+      superscriptOffsetFactor: _lerpDouble(
+        a.superscriptOffsetFactor,
+        b.superscriptOffsetFactor,
+        t,
+      ),
+      subscriptOffsetFactor: _lerpDouble(
+        a.subscriptOffsetFactor,
+        b.subscriptOffsetFactor,
+        t,
+      ),
+      footnoteRefFontScale: _lerpDouble(
+        a.footnoteRefFontScale,
+        b.footnoteRefFontScale,
+        t,
+      ),
+      footnoteRefOffsetFactor: _lerpDouble(
+        a.footnoteRefOffsetFactor,
+        b.footnoteRefOffsetFactor,
+        t,
+      ),
+      smallTagFontScale: _lerpDouble(
+        a.smallTagFontScale,
+        b.smallTagFontScale,
+        t,
+      ),
+      imagePlaceholderPaddingHorizontal: _lerpDouble(
+        a.imagePlaceholderPaddingHorizontal,
+        b.imagePlaceholderPaddingHorizontal,
+        t,
+      ),
+      imagePlaceholderPaddingVertical: _lerpDouble(
+        a.imagePlaceholderPaddingVertical,
+        b.imagePlaceholderPaddingVertical,
+        t,
+      ),
+      imagePlaceholderWrapSpacing: _lerpDouble(
+        a.imagePlaceholderWrapSpacing,
+        b.imagePlaceholderWrapSpacing,
+        t,
+      ),
+      imagePlaceholderWrapRunSpacing: _lerpDouble(
+        a.imagePlaceholderWrapRunSpacing,
+        b.imagePlaceholderWrapRunSpacing,
+        t,
+      ),
+      imagePlaceholderTitleFontScale: _lerpDouble(
+        a.imagePlaceholderTitleFontScale,
+        b.imagePlaceholderTitleFontScale,
+        t,
+      ),
+      imagePlaceholderSubtitleFontScale: _lerpDouble(
+        a.imagePlaceholderSubtitleFontScale,
+        b.imagePlaceholderSubtitleFontScale,
+        t,
+      ),
+      imagePlaceholderActionPaddingHorizontal: _lerpDouble(
+        a.imagePlaceholderActionPaddingHorizontal,
+        b.imagePlaceholderActionPaddingHorizontal,
+        t,
+      ),
+      imagePlaceholderActionPaddingVertical: _lerpDouble(
+        a.imagePlaceholderActionPaddingVertical,
+        b.imagePlaceholderActionPaddingVertical,
+        t,
+      ),
+      imagePlaceholderActionBorderRadius: _lerpDouble(
+        a.imagePlaceholderActionBorderRadius,
+        b.imagePlaceholderActionBorderRadius,
+        t,
+      ),
+      imagePlaceholderActionFillAlpha: _lerpDouble(
+        a.imagePlaceholderActionFillAlpha,
+        b.imagePlaceholderActionFillAlpha,
+        t,
+      ),
+      imagePlaceholderActionBorderAlpha: _lerpDouble(
+        a.imagePlaceholderActionBorderAlpha,
+        b.imagePlaceholderActionBorderAlpha,
+        t,
+      ),
+      imagePlaceholderActionFontScale: _lerpDouble(
+        a.imagePlaceholderActionFontScale,
+        b.imagePlaceholderActionFontScale,
+        t,
+      ),
+      mermaidCardPadding: _lerpDouble(
+        a.mermaidCardPadding,
+        b.mermaidCardPadding,
+        t,
+      ),
+      mermaidLoadingVerticalPadding: _lerpDouble(
+        a.mermaidLoadingVerticalPadding,
+        b.mermaidLoadingVerticalPadding,
+        t,
+      ),
+      mermaidLoadingFontScale: _lerpDouble(
+        a.mermaidLoadingFontScale,
+        b.mermaidLoadingFontScale,
+        t,
+      ),
+      mermaidStreamingHintFontScale: _lerpDouble(
+        a.mermaidStreamingHintFontScale,
+        b.mermaidStreamingHintFontScale,
+        t,
+      ),
+      mermaidErrorBannerVerticalPadding: _lerpDouble(
+        a.mermaidErrorBannerVerticalPadding,
+        b.mermaidErrorBannerVerticalPadding,
+        t,
+      ),
+      mermaidMinReadableScale: _lerpDouble(
+        a.mermaidMinReadableScale,
+        b.mermaidMinReadableScale,
+        t,
+      ),
+      mermaidToolbarOffset: _lerpDouble(
+        a.mermaidToolbarOffset,
+        b.mermaidToolbarOffset,
+        t,
+      ),
+      mermaidToolbarPaddingHorizontal: _lerpDouble(
+        a.mermaidToolbarPaddingHorizontal,
+        b.mermaidToolbarPaddingHorizontal,
+        t,
+      ),
+      mermaidToolbarPaddingVertical: _lerpDouble(
+        a.mermaidToolbarPaddingVertical,
+        b.mermaidToolbarPaddingVertical,
+        t,
+      ),
+      mermaidToolbarButtonPaddingHorizontal: _lerpDouble(
+        a.mermaidToolbarButtonPaddingHorizontal,
+        b.mermaidToolbarButtonPaddingHorizontal,
+        t,
+      ),
+      mermaidToolbarButtonPaddingVertical: _lerpDouble(
+        a.mermaidToolbarButtonPaddingVertical,
+        b.mermaidToolbarButtonPaddingVertical,
+        t,
+      ),
+      mermaidToolbarBackgroundAlpha: _lerpDouble(
+        a.mermaidToolbarBackgroundAlpha,
+        b.mermaidToolbarBackgroundAlpha,
+        t,
+      ),
+      mermaidToolbarDividerHeight: _lerpDouble(
+        a.mermaidToolbarDividerHeight,
+        b.mermaidToolbarDividerHeight,
+        t,
+      ),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MarkdownChromeMetrics &&
+          cardBorderRadius == other.cardBorderRadius &&
+          cardBorderWidth == other.cardBorderWidth &&
+          focusBorderWidth == other.focusBorderWidth &&
+          focusBorderRadius == other.focusBorderRadius &&
+          codeHeaderPaddingHorizontal == other.codeHeaderPaddingHorizontal &&
+          codeHeaderPaddingVertical == other.codeHeaderPaddingVertical &&
+          codeBodyPadding == other.codeBodyPadding &&
+          codeBadgeFontScale == other.codeBadgeFontScale &&
+          codeBadgeFillAlpha == other.codeBadgeFillAlpha &&
+          codeBadgeBorderRadius == other.codeBadgeBorderRadius &&
+          codeBadgePaddingHorizontal == other.codeBadgePaddingHorizontal &&
+          codeBadgePaddingVertical == other.codeBadgePaddingVertical &&
+          codeCopyFontScale == other.codeCopyFontScale &&
+          codeCopyFeedbackDuration == other.codeCopyFeedbackDuration &&
+          frontmatterPadding == other.frontmatterPadding &&
+          frontmatterBackgroundAlpha == other.frontmatterBackgroundAlpha &&
+          frontmatterBadgePaddingHorizontal ==
+              other.frontmatterBadgePaddingHorizontal &&
+          frontmatterBadgePaddingVertical ==
+              other.frontmatterBadgePaddingVertical &&
+          frontmatterBadgeFillAlpha == other.frontmatterBadgeFillAlpha &&
+          frontmatterBadgeBorderRadius == other.frontmatterBadgeBorderRadius &&
+          frontmatterBadgeFontScale == other.frontmatterBadgeFontScale &&
+          frontmatterBadgeLetterSpacing ==
+              other.frontmatterBadgeLetterSpacing &&
+          frontmatterHeaderGap == other.frontmatterHeaderGap &&
+          frontmatterTitleFontScale == other.frontmatterTitleFontScale &&
+          frontmatterBodyTopSpacing == other.frontmatterBodyTopSpacing &&
+          frontmatterEntryVerticalPadding ==
+              other.frontmatterEntryVerticalPadding &&
+          frontmatterRawFontScale == other.frontmatterRawFontScale &&
+          frontmatterValueFontScale == other.frontmatterValueFontScale &&
+          frontmatterChipSpacing == other.frontmatterChipSpacing &&
+          frontmatterChipRunSpacing == other.frontmatterChipRunSpacing &&
+          frontmatterChipPaddingHorizontal ==
+              other.frontmatterChipPaddingHorizontal &&
+          frontmatterChipPaddingVertical ==
+              other.frontmatterChipPaddingVertical &&
+          frontmatterChipFillAlpha == other.frontmatterChipFillAlpha &&
+          frontmatterChipBorderRadius == other.frontmatterChipBorderRadius &&
+          detailsSummaryPaddingHorizontal ==
+              other.detailsSummaryPaddingHorizontal &&
+          detailsSummaryPaddingVertical ==
+              other.detailsSummaryPaddingVertical &&
+          detailsChevronWidth == other.detailsChevronWidth &&
+          detailsChevronGap == other.detailsChevronGap &&
+          detailsBodyPadding == other.detailsBodyPadding &&
+          figurePadding == other.figurePadding &&
+          figureCaptionTopSpacing == other.figureCaptionTopSpacing &&
+          figureCaptionFontScale == other.figureCaptionFontScale &&
+          mathBlockPaddingHorizontal == other.mathBlockPaddingHorizontal &&
+          mathBlockPaddingVertical == other.mathBlockPaddingVertical &&
+          mathBlockBackgroundAlpha == other.mathBlockBackgroundAlpha &&
+          inlineCodeFontScale == other.inlineCodeFontScale &&
+          kbdFontScale == other.kbdFontScale &&
+          kbdLineHeight == other.kbdLineHeight &&
+          kbdPaddingHorizontal == other.kbdPaddingHorizontal &&
+          kbdPaddingVertical == other.kbdPaddingVertical &&
+          kbdBorderRadius == other.kbdBorderRadius &&
+          kbdBorderWidth == other.kbdBorderWidth &&
+          kbdBottomBorderWidth == other.kbdBottomBorderWidth &&
+          inlineMathPaddingHorizontal == other.inlineMathPaddingHorizontal &&
+          inlineMathPaddingVertical == other.inlineMathPaddingVertical &&
+          inlineMathBorderRadius == other.inlineMathBorderRadius &&
+          inlineMathFontScale == other.inlineMathFontScale &&
+          scriptFontScale == other.scriptFontScale &&
+          superscriptOffsetFactor == other.superscriptOffsetFactor &&
+          subscriptOffsetFactor == other.subscriptOffsetFactor &&
+          footnoteRefFontScale == other.footnoteRefFontScale &&
+          footnoteRefOffsetFactor == other.footnoteRefOffsetFactor &&
+          smallTagFontScale == other.smallTagFontScale &&
+          imagePlaceholderPaddingHorizontal ==
+              other.imagePlaceholderPaddingHorizontal &&
+          imagePlaceholderPaddingVertical ==
+              other.imagePlaceholderPaddingVertical &&
+          imagePlaceholderWrapSpacing == other.imagePlaceholderWrapSpacing &&
+          imagePlaceholderWrapRunSpacing ==
+              other.imagePlaceholderWrapRunSpacing &&
+          imagePlaceholderTitleFontScale ==
+              other.imagePlaceholderTitleFontScale &&
+          imagePlaceholderSubtitleFontScale ==
+              other.imagePlaceholderSubtitleFontScale &&
+          imagePlaceholderActionPaddingHorizontal ==
+              other.imagePlaceholderActionPaddingHorizontal &&
+          imagePlaceholderActionPaddingVertical ==
+              other.imagePlaceholderActionPaddingVertical &&
+          imagePlaceholderActionBorderRadius ==
+              other.imagePlaceholderActionBorderRadius &&
+          imagePlaceholderActionFillAlpha ==
+              other.imagePlaceholderActionFillAlpha &&
+          imagePlaceholderActionBorderAlpha ==
+              other.imagePlaceholderActionBorderAlpha &&
+          imagePlaceholderActionFontScale ==
+              other.imagePlaceholderActionFontScale &&
+          mermaidCardPadding == other.mermaidCardPadding &&
+          mermaidLoadingVerticalPadding ==
+              other.mermaidLoadingVerticalPadding &&
+          mermaidLoadingFontScale == other.mermaidLoadingFontScale &&
+          mermaidStreamingHintFontScale ==
+              other.mermaidStreamingHintFontScale &&
+          mermaidErrorBannerVerticalPadding ==
+              other.mermaidErrorBannerVerticalPadding &&
+          mermaidMinReadableScale == other.mermaidMinReadableScale &&
+          mermaidToolbarOffset == other.mermaidToolbarOffset &&
+          mermaidToolbarPaddingHorizontal ==
+              other.mermaidToolbarPaddingHorizontal &&
+          mermaidToolbarPaddingVertical ==
+              other.mermaidToolbarPaddingVertical &&
+          mermaidToolbarButtonPaddingHorizontal ==
+              other.mermaidToolbarButtonPaddingHorizontal &&
+          mermaidToolbarButtonPaddingVertical ==
+              other.mermaidToolbarButtonPaddingVertical &&
+          mermaidToolbarBackgroundAlpha ==
+              other.mermaidToolbarBackgroundAlpha &&
+          mermaidToolbarDividerHeight == other.mermaidToolbarDividerHeight;
+
+  @override
+  int get hashCode => Object.hash(
+    Object.hash(
+      cardBorderRadius,
+      cardBorderWidth,
+      focusBorderWidth,
+      focusBorderRadius,
+      codeHeaderPaddingHorizontal,
+      codeHeaderPaddingVertical,
+      codeBodyPadding,
+      codeBadgeFontScale,
+      codeBadgeFillAlpha,
+      codeBadgeBorderRadius,
+      codeBadgePaddingHorizontal,
+      codeBadgePaddingVertical,
+      codeCopyFontScale,
+      codeCopyFeedbackDuration,
+      frontmatterPadding,
+      frontmatterBackgroundAlpha,
+      frontmatterBadgePaddingHorizontal,
+      frontmatterBadgePaddingVertical,
+      frontmatterBadgeFillAlpha,
+      frontmatterBadgeBorderRadius,
+    ),
+    Object.hash(
+      frontmatterBadgeFontScale,
+      frontmatterBadgeLetterSpacing,
+      frontmatterHeaderGap,
+      frontmatterTitleFontScale,
+      frontmatterBodyTopSpacing,
+      frontmatterEntryVerticalPadding,
+      frontmatterRawFontScale,
+      frontmatterValueFontScale,
+      frontmatterChipSpacing,
+      frontmatterChipRunSpacing,
+      frontmatterChipPaddingHorizontal,
+      frontmatterChipPaddingVertical,
+      frontmatterChipFillAlpha,
+      frontmatterChipBorderRadius,
+      detailsSummaryPaddingHorizontal,
+      detailsSummaryPaddingVertical,
+      detailsChevronWidth,
+      detailsChevronGap,
+      detailsBodyPadding,
+      figurePadding,
+    ),
+    Object.hash(
+      figureCaptionTopSpacing,
+      figureCaptionFontScale,
+      mathBlockPaddingHorizontal,
+      mathBlockPaddingVertical,
+      mathBlockBackgroundAlpha,
+      inlineCodeFontScale,
+      kbdFontScale,
+      kbdLineHeight,
+      kbdPaddingHorizontal,
+      kbdPaddingVertical,
+      kbdBorderRadius,
+      kbdBorderWidth,
+      kbdBottomBorderWidth,
+      inlineMathPaddingHorizontal,
+      inlineMathPaddingVertical,
+      inlineMathBorderRadius,
+      inlineMathFontScale,
+      scriptFontScale,
+      superscriptOffsetFactor,
+      subscriptOffsetFactor,
+    ),
+    Object.hash(
+      footnoteRefFontScale,
+      footnoteRefOffsetFactor,
+      smallTagFontScale,
+      imagePlaceholderPaddingHorizontal,
+      imagePlaceholderPaddingVertical,
+      imagePlaceholderWrapSpacing,
+      imagePlaceholderWrapRunSpacing,
+      imagePlaceholderTitleFontScale,
+      imagePlaceholderSubtitleFontScale,
+      imagePlaceholderActionPaddingHorizontal,
+      imagePlaceholderActionPaddingVertical,
+      imagePlaceholderActionBorderRadius,
+      imagePlaceholderActionFillAlpha,
+      imagePlaceholderActionBorderAlpha,
+      imagePlaceholderActionFontScale,
+      mermaidCardPadding,
+      mermaidLoadingVerticalPadding,
+      mermaidLoadingFontScale,
+      mermaidStreamingHintFontScale,
+      mermaidErrorBannerVerticalPadding,
+    ),
+    Object.hash(
+      mermaidMinReadableScale,
+      mermaidToolbarOffset,
+      mermaidToolbarPaddingHorizontal,
+      mermaidToolbarPaddingVertical,
+      mermaidToolbarButtonPaddingHorizontal,
+      mermaidToolbarButtonPaddingVertical,
+      mermaidToolbarBackgroundAlpha,
+      mermaidToolbarDividerHeight,
+    ),
+  );
+}
+
 /// Immutable theme values governing Markdown colors, surfaces, alert palettes,
-/// typography scales, spacing, and font families in Flutter widgets.
+/// typography scales, spacing, geometry metrics, and font families in Flutter
+/// widgets.
 @immutable
 final class MarkdownThemeData {
   /// Creates a custom [MarkdownThemeData].
@@ -241,6 +2541,20 @@ final class MarkdownThemeData {
     this.headingLineHeight = 1.25,
     this.fontFamily,
     this.codeFontFamily,
+    this.headingFontWeight = FontWeight.w700,
+    this.highlightStyle,
+    this.findMatchColor = const Color(0x66FACC15),
+    this.currentFindMatchColor = const Color(0xB3F97316),
+    this.taskCheckColor,
+    this.inlineCodeForeground,
+    this.inlineCodeBackground,
+    this.inheritInlineCodeForeground = false,
+    this.blockquoteForeground,
+    this.footnoteForeground,
+    this.blockMetrics = const MarkdownBlockMetrics(),
+    this.listMetrics = const MarkdownListMetrics(),
+    this.tableMetrics = const MarkdownTableMetrics(),
+    this.chromeMetrics = const MarkdownChromeMetrics(),
   });
 
   /// Built-in high-contrast light Markdown theme.
@@ -259,6 +2573,20 @@ final class MarkdownThemeData {
     this.headingLineHeight = 1.25,
     this.fontFamily,
     this.codeFontFamily,
+    this.headingFontWeight = FontWeight.w700,
+    this.highlightStyle,
+    this.findMatchColor = const Color(0x66FACC15),
+    this.currentFindMatchColor = const Color(0xB3F97316),
+    this.taskCheckColor,
+    this.inlineCodeForeground,
+    this.inlineCodeBackground,
+    this.inheritInlineCodeForeground = false,
+    this.blockquoteForeground,
+    this.footnoteForeground,
+    this.blockMetrics = const MarkdownBlockMetrics(),
+    this.listMetrics = const MarkdownListMetrics(),
+    this.tableMetrics = const MarkdownTableMetrics(),
+    this.chromeMetrics = const MarkdownChromeMetrics(),
   }) : brightness = Brightness.light,
        foreground = const Color(0xFF0F172A),
        muted = const Color(0xFF475569),
@@ -291,6 +2619,20 @@ final class MarkdownThemeData {
     this.headingLineHeight = 1.25,
     this.fontFamily,
     this.codeFontFamily,
+    this.headingFontWeight = FontWeight.w700,
+    this.highlightStyle,
+    this.findMatchColor = const Color(0x66EAB308),
+    this.currentFindMatchColor = const Color(0xB3FB923C),
+    this.taskCheckColor,
+    this.inlineCodeForeground,
+    this.inlineCodeBackground,
+    this.inheritInlineCodeForeground = false,
+    this.blockquoteForeground,
+    this.footnoteForeground,
+    this.blockMetrics = const MarkdownBlockMetrics(),
+    this.listMetrics = const MarkdownListMetrics(),
+    this.tableMetrics = const MarkdownTableMetrics(),
+    this.chromeMetrics = const MarkdownChromeMetrics(),
   }) : brightness = Brightness.dark,
        foreground = const Color(0xFFE2E8F0),
        muted = const Color(0xFF94A3B8),
@@ -313,6 +2655,20 @@ final class MarkdownThemeData {
     double fontSize = 16.0,
     String? fontFamily,
     String? codeFontFamily,
+    FontWeight headingFontWeight = FontWeight.w700,
+    TextStyle? highlightStyle,
+    Color? findMatchColor,
+    Color? currentFindMatchColor,
+    Color? taskCheckColor,
+    Color? inlineCodeForeground,
+    Color? inlineCodeBackground,
+    bool inheritInlineCodeForeground = false,
+    Color? blockquoteForeground,
+    Color? footnoteForeground,
+    MarkdownBlockMetrics blockMetrics = const MarkdownBlockMetrics(),
+    MarkdownListMetrics listMetrics = const MarkdownListMetrics(),
+    MarkdownTableMetrics tableMetrics = const MarkdownTableMetrics(),
+    MarkdownChromeMetrics chromeMetrics = const MarkdownChromeMetrics(),
   }) {
     final bool isDark = scheme.brightness == Brightness.dark;
     final Color codeBg = scheme.surfaceContainerHighest.withValues(
@@ -342,6 +2698,24 @@ final class MarkdownThemeData {
       codeFontSize: (fontSize * 0.875).clamp(11.0, 28.0),
       fontFamily: fontFamily,
       codeFontFamily: codeFontFamily,
+      headingFontWeight: headingFontWeight,
+      highlightStyle: highlightStyle,
+      findMatchColor:
+          findMatchColor ??
+          (isDark ? const Color(0x66EAB308) : const Color(0x66FACC15)),
+      currentFindMatchColor:
+          currentFindMatchColor ??
+          (isDark ? const Color(0xB3FB923C) : const Color(0xB3F97316)),
+      taskCheckColor: taskCheckColor,
+      inlineCodeForeground: inlineCodeForeground,
+      inlineCodeBackground: inlineCodeBackground,
+      inheritInlineCodeForeground: inheritInlineCodeForeground,
+      blockquoteForeground: blockquoteForeground,
+      footnoteForeground: footnoteForeground,
+      blockMetrics: blockMetrics,
+      listMetrics: listMetrics,
+      tableMetrics: tableMetrics,
+      chromeMetrics: chromeMetrics,
     );
   }
 
@@ -351,6 +2725,20 @@ final class MarkdownThemeData {
     BuildContext context, {
     double? fontSize,
     String? codeFontFamily,
+    FontWeight headingFontWeight = FontWeight.w700,
+    TextStyle? highlightStyle,
+    Color? findMatchColor,
+    Color? currentFindMatchColor,
+    Color? taskCheckColor,
+    Color? inlineCodeForeground,
+    Color? inlineCodeBackground,
+    bool inheritInlineCodeForeground = false,
+    Color? blockquoteForeground,
+    Color? footnoteForeground,
+    MarkdownBlockMetrics blockMetrics = const MarkdownBlockMetrics(),
+    MarkdownListMetrics listMetrics = const MarkdownListMetrics(),
+    MarkdownTableMetrics tableMetrics = const MarkdownTableMetrics(),
+    MarkdownChromeMetrics chromeMetrics = const MarkdownChromeMetrics(),
   }) {
     final ThemeData themeData = Theme.of(context);
     final double resolvedSize =
@@ -363,6 +2751,20 @@ final class MarkdownThemeData {
       fontSize: resolvedSize,
       fontFamily: themeData.textTheme.bodyMedium?.fontFamily,
       codeFontFamily: codeFontFamily,
+      headingFontWeight: headingFontWeight,
+      highlightStyle: highlightStyle,
+      findMatchColor: findMatchColor,
+      currentFindMatchColor: currentFindMatchColor,
+      taskCheckColor: taskCheckColor,
+      inlineCodeForeground: inlineCodeForeground,
+      inlineCodeBackground: inlineCodeBackground,
+      inheritInlineCodeForeground: inheritInlineCodeForeground,
+      blockquoteForeground: blockquoteForeground,
+      footnoteForeground: footnoteForeground,
+      blockMetrics: blockMetrics,
+      listMetrics: listMetrics,
+      tableMetrics: tableMetrics,
+      chromeMetrics: chromeMetrics,
     );
   }
 
@@ -466,6 +2868,55 @@ final class MarkdownThemeData {
   /// Optional monospace font family for inline code spans and code blocks.
   final String? codeFontFamily;
 
+  /// Font weight applied to H1 through H6 headings.
+  final FontWeight headingFontWeight;
+
+  /// Optional text style merged onto highlighted spans (`==text==` and
+  /// `<mark>`).
+  final TextStyle? highlightStyle;
+
+  /// Background fill color painted behind inactive find-in-preview matches.
+  final Color findMatchColor;
+
+  /// Background fill color painted behind the active find-in-preview match.
+  final Color currentFindMatchColor;
+
+  /// Optional foreground color for checked GFM task-list checkmarks.
+  final Color? taskCheckColor;
+
+  /// Optional foreground color dedicated to inline code spans (`CodeSpanNode`
+  /// and `<code>`/`<samp>`).
+  final Color? inlineCodeForeground;
+
+  /// Optional background color dedicated to inline code spans, overriding
+  /// [codeBackground].
+  final Color? inlineCodeBackground;
+
+  /// Whether inline code spans inherit their enclosing run color when
+  /// [inlineCodeForeground] is `null`.
+  final bool inheritInlineCodeForeground;
+
+  /// Optional text foreground color for blockquote prose, overriding [muted].
+  final Color? blockquoteForeground;
+
+  /// Optional text foreground color for footnote definition prose, overriding
+  /// [foreground].
+  final Color? footnoteForeground;
+
+  /// Block-level spacing, border, rule, alert, definition-list, and footnote
+  /// geometry.
+  final MarkdownBlockMetrics blockMetrics;
+
+  /// Ordered, unordered, and task-list marker and spacing geometry.
+  final MarkdownListMetrics listMetrics;
+
+  /// Table cell padding, column bounds, border, and caption geometry.
+  final MarkdownTableMetrics tableMetrics;
+
+  /// Code card, frontmatter, disclosure, figure, math, inline chip, image
+  /// placeholder, and Mermaid geometry.
+  final MarkdownChromeMetrics chromeMetrics;
+
   /// Resolved link foreground color (`linkColor ?? accent`).
   Color get effectiveLinkColor => linkColor ?? accent;
 
@@ -477,7 +2928,8 @@ final class MarkdownThemeData {
 
   /// Resolved blockquote background color.
   Color get effectiveBlockquoteBackground =>
-      blockquoteBackground ?? codeBackground.withValues(alpha: 0.45);
+      blockquoteBackground ??
+      codeBackground.withValues(alpha: blockMetrics.blockquoteFallbackAlpha);
 
   /// Resolved table grid border color (`tableBorder ?? border`).
   Color get effectiveTableBorder => tableBorder ?? border;
@@ -488,10 +2940,50 @@ final class MarkdownThemeData {
 
   /// Resolved table alternating row background color.
   Color get effectiveTableStripeBackground =>
-      tableStripeBackground ?? codeBackground.withValues(alpha: 0.35);
+      tableStripeBackground ??
+      codeBackground.withValues(alpha: tableMetrics.stripeFallbackAlpha);
 
   /// Resolved monospace font family (`codeFontFamily ?? 'monospace'`).
   String get effectiveCodeFontFamily => codeFontFamily ?? 'monospace';
+
+  /// Resolved checkmark foreground color for checked GFM task boxes.
+  Color get effectiveTaskCheckColor =>
+      taskCheckColor ??
+      (brightness == Brightness.dark
+          ? const Color(0xFF0F172A)
+          : const Color(0xFFFFFFFF));
+
+  /// Resolved background color for inline code spans.
+  Color get effectiveInlineCodeBackground =>
+      inlineCodeBackground ?? codeBackground;
+
+  /// Resolved text foreground color for blockquote prose.
+  Color get effectiveBlockquoteForeground => blockquoteForeground ?? muted;
+
+  /// Resolved text foreground color for footnote definition prose.
+  Color get effectiveFootnoteForeground => footnoteForeground ?? foreground;
+
+  /// Resolves inline code foreground color given [enclosingColor].
+  Color? resolveInlineCodeForeground(Color? enclosingColor) {
+    final Color? explicit = inlineCodeForeground;
+    if (explicit != null) {
+      return explicit;
+    }
+    return inheritInlineCodeForeground
+        ? enclosingColor
+        : effectiveCodeForeground;
+  }
+
+  /// Applies [highlightFill] and optional [highlightStyle] to [base].
+  TextStyle resolveHighlightStyle(TextStyle base) {
+    final TextStyle? extra = highlightStyle;
+    if (extra == null) {
+      return base.copyWith(backgroundColor: highlightFill);
+    }
+    return base
+        .merge(extra)
+        .copyWith(backgroundColor: extra.backgroundColor ?? highlightFill);
+  }
 
   /// Computes the logical font size for a heading [level] (`1` through `6`).
   double headingFontSize(int level) {
@@ -527,7 +3019,7 @@ final class MarkdownThemeData {
       color: level == 6 ? muted : foreground,
       fontSize: headingFontSize(level),
       height: headingLineHeight,
-      fontWeight: FontWeight.w700,
+      fontWeight: headingFontWeight,
       fontFamily: fontFamily,
     );
   }
@@ -542,6 +3034,509 @@ final class MarkdownThemeData {
       fontFamilyFallback: defaultCodeFontFallback,
     );
   }
+
+  /// Exports a deterministic, self-contained CSS stylesheet matching this theme
+  /// and an optional [dark] palette under `@media (prefers-color-scheme: dark)`.
+  String toCss({MarkdownThemeData? dark}) {
+    final StringBuffer css = StringBuffer();
+    final MarkdownBlockMetrics bm = blockMetrics;
+    final MarkdownListMetrics lm = listMetrics;
+    final MarkdownTableMetrics tm = tableMetrics;
+    final MarkdownChromeMetrics cm = chromeMetrics;
+
+    css.writeln(':root {');
+    css.writeln(
+      '  color-scheme: ${dark != null ? 'light dark' : (brightness == Brightness.dark ? 'dark' : 'light')};',
+    );
+    _writeCssColorVars(css, this, indent: '  ');
+    css.writeln('}');
+
+    if (dark != null) {
+      css.writeln('@media (prefers-color-scheme: dark) {');
+      css.writeln('  :root {');
+      _writeCssColorVars(css, dark, indent: '    ');
+      css.writeln('  }');
+      css.writeln('}');
+    }
+
+    final String bodyFont = _formatCssFontFamily(
+      fontFamily,
+      fallbacks: const <String>[
+        'system-ui',
+        '-apple-system',
+        'BlinkMacSystemFont',
+        'Segoe UI',
+        'Roboto',
+        'sans-serif',
+      ],
+    );
+    final String codeFont = _formatCssFontFamily(
+      codeFontFamily,
+      fallbacks: defaultCodeFontFallback,
+    );
+
+    css.writeln('body, .markdown-body {');
+    css.writeln('  color: var(--md-fg);');
+    css.writeln('  font-family: $bodyFont;');
+    css.writeln('  font-size: ${_cssPx(fontSize)};');
+    css.writeln('  line-height: ${_cssNum(lineHeight)};');
+    css.writeln('}');
+
+    css.writeln('h1, h2, h3, h4, h5, h6 {');
+    css.writeln('  color: var(--md-fg);');
+    css.writeln('  font-weight: ${headingFontWeight.value};');
+    css.writeln('  line-height: ${_cssNum(headingLineHeight)};');
+    css.writeln(
+      '  margin: ${_cssPx(bm.minorHeadingTopPadding)} 0 ${_cssPx(blockSpacing)};',
+    );
+    css.writeln('}');
+    css.writeln('h1, h2 {');
+    css.writeln('  margin-top: ${_cssPx(bm.majorHeadingTopPadding)};');
+    css.writeln('  padding-bottom: ${_cssPx(bm.headingDividerSpacing)};');
+    css.writeln(
+      '  border-bottom: ${_cssPx(bm.headingDividerThickness)} solid var(--md-border);',
+    );
+    css.writeln('}');
+    css.writeln('h1 { font-size: ${_cssPx(headingFontSize(1))}; }');
+    css.writeln('h2 { font-size: ${_cssPx(headingFontSize(2))}; }');
+    css.writeln('h3 { font-size: ${_cssPx(headingFontSize(3))}; }');
+    css.writeln('h4 { font-size: ${_cssPx(headingFontSize(4))}; }');
+    css.writeln('h5 { font-size: ${_cssPx(headingFontSize(5))}; }');
+    css.writeln(
+      'h6 { font-size: ${_cssPx(headingFontSize(6))}; color: var(--md-muted); }',
+    );
+
+    css.writeln('p { margin: 0 0 ${_cssPx(blockSpacing)}; }');
+    css.writeln('a { color: var(--md-link); }');
+
+    css.writeln('code {');
+    css.writeln('  font-family: $codeFont;');
+    css.writeln('  font-size: ${_cssNum(cm.inlineCodeFontScale)}em;');
+    css.writeln('  color: var(--md-inline-code-fg);');
+    css.writeln('  background-color: var(--md-inline-code-bg);');
+    css.writeln('  border-radius: ${_cssPx(cm.codeBadgeBorderRadius)};');
+    css.writeln('  padding: 0.1em 0.3em;');
+    css.writeln('}');
+
+    css.writeln('pre {');
+    css.writeln('  margin: 0 0 ${_cssPx(blockSpacing)};');
+    css.writeln('  padding: ${_cssPx(cm.codeBodyPadding)};');
+    css.writeln('  background-color: var(--md-code-bg);');
+    css.writeln(
+      '  border: ${_cssPx(cm.cardBorderWidth)} solid var(--md-border);',
+    );
+    css.writeln('  border-radius: ${_cssPx(cm.cardBorderRadius)};');
+    css.writeln('  overflow-x: auto;');
+    css.writeln('}');
+
+    css.writeln('pre code {');
+    css.writeln('  color: var(--md-code-fg);');
+    css.writeln('  background-color: transparent;');
+    css.writeln('  font-size: ${_cssPx(codeFontSize)};');
+    css.writeln('  line-height: ${_cssNum(codeLineHeight)};');
+    css.writeln('  padding: 0;');
+    css.writeln('}');
+
+    css.writeln('blockquote {');
+    css.writeln('  margin: 0 0 ${_cssPx(blockSpacing)};');
+    css.writeln('  padding: ${_cssPx(bm.blockquotePaddingVertical)} 0;');
+    css.writeln(
+      '  padding-inline-start: ${_cssPx(bm.blockquotePaddingStart)};',
+    );
+    css.writeln('  padding-inline-end: ${_cssPx(bm.blockquotePaddingEnd)};');
+    css.writeln('  color: var(--md-quote-fg);');
+    css.writeln('  background-color: var(--md-quote-bg);');
+    css.writeln(
+      '  border-inline-start: ${_cssPx(bm.blockquoteBorderWidth)} solid var(--md-quote-border);',
+    );
+    css.writeln('}');
+
+    css.writeln('.markdown-alert {');
+    css.writeln('  margin: 0 0 ${_cssPx(blockSpacing)};');
+    css.writeln('  padding-top: ${_cssPx(bm.alertPaddingTop)};');
+    css.writeln('  padding-bottom: ${_cssPx(bm.alertPaddingBottom)};');
+    css.writeln('  padding-inline-start: ${_cssPx(bm.alertPaddingStart)};');
+    css.writeln('  padding-inline-end: ${_cssPx(bm.alertPaddingEnd)};');
+    css.writeln('  border-start-end-radius: ${_cssPx(bm.alertBorderRadius)};');
+    css.writeln('  border-end-end-radius: ${_cssPx(bm.alertBorderRadius)};');
+    css.writeln(
+      '  border-inline-start: ${_cssPx(bm.alertBorderWidth)} solid var(--md-border);',
+    );
+    css.writeln('}');
+    for (final String kind in const <String>[
+      'note',
+      'tip',
+      'important',
+      'warning',
+      'caution',
+    ]) {
+      css.writeln('.markdown-alert-$kind {');
+      css.writeln('  border-inline-start-color: var(--md-alert-$kind-border);');
+      css.writeln('  background-color: var(--md-alert-$kind-bg);');
+      css.writeln('}');
+      css.writeln(
+        '.markdown-alert-$kind .markdown-alert-title { color: var(--md-alert-$kind-fg); }',
+      );
+    }
+    css.writeln('.markdown-alert-title {');
+    css.writeln('  font-size: ${_cssPx(fontSize * bm.alertTitleFontScale)};');
+    css.writeln('  font-weight: 700;');
+    css.writeln('  margin: 0 0 ${_cssPx(bm.alertBodySpacing)};');
+    css.writeln('}');
+
+    css.writeln('ul, ol {');
+    css.writeln('  margin: 0 0 ${_cssPx(blockSpacing)};');
+    css.writeln(
+      '  padding-inline-start: ${_cssPx(lm.orderedMarkerMinWidth + lm.markerGap)};',
+    );
+    css.writeln('}');
+    css.writeln('li { margin: ${_cssPx(lm.tightItemSpacing)} 0; }');
+    css.writeln('input[type="checkbox"] {');
+    css.writeln('  width: ${_cssPx(lm.effectiveCheckboxSize(fontSize))};');
+    css.writeln('  height: ${_cssPx(lm.effectiveCheckboxSize(fontSize))};');
+    css.writeln('  accent-color: var(--md-accent);');
+    css.writeln('}');
+
+    css.writeln('table {');
+    css.writeln('  border-collapse: collapse;');
+    css.writeln('  margin: 0 0 ${_cssPx(blockSpacing)};');
+    css.writeln(
+      '  border: ${_cssPx(tm.borderWidth)} solid var(--md-table-border);',
+    );
+    css.writeln('}');
+    css.writeln('thead th {');
+    css.writeln('  background-color: var(--md-table-header-bg);');
+    css.writeln('  font-weight: 700;');
+    css.writeln(
+      '  padding: ${_cssPx(tm.cellPaddingVertical)} ${_cssPx(tm.cellPaddingHorizontal)};',
+    );
+    css.writeln(
+      '  border: ${_cssPx(tm.borderWidth)} solid var(--md-table-border);',
+    );
+    css.writeln('  min-width: ${_cssPx(tm.minColumnWidth)};');
+    css.writeln('  max-width: ${_cssPx(tm.maxCellWidth)};');
+    css.writeln('  text-align: start;');
+    css.writeln('}');
+    css.writeln('tbody td {');
+    css.writeln(
+      '  padding: ${_cssPx(tm.cellPaddingVertical)} ${_cssPx(tm.cellPaddingHorizontal)};',
+    );
+    css.writeln(
+      '  border: ${_cssPx(tm.borderWidth)} solid var(--md-table-border);',
+    );
+    css.writeln('  min-width: ${_cssPx(tm.minColumnWidth)};');
+    css.writeln('  max-width: ${_cssPx(tm.maxCellWidth)};');
+    css.writeln('  text-align: start;');
+    css.writeln('}');
+    css.writeln(
+      'tbody tr:nth-child(even) { background-color: var(--md-table-stripe-bg); }',
+    );
+
+    css.writeln('hr {');
+    css.writeln('  border: 0;');
+    css.writeln(
+      '  border-top: ${_cssPx(bm.thematicBreakThickness)} solid var(--md-border);',
+    );
+    css.writeln('  margin: ${_cssPx(bm.thematicBreakVerticalPadding)} 0;');
+    css.writeln('}');
+
+    css.writeln('details {');
+    css.writeln('  margin: 0 0 ${_cssPx(blockSpacing)};');
+    css.writeln(
+      '  border: ${_cssPx(cm.cardBorderWidth)} solid var(--md-border);',
+    );
+    css.writeln('  border-radius: ${_cssPx(cm.cardBorderRadius)};');
+    css.writeln('  padding: ${_cssPx(cm.detailsBodyPadding)};');
+    css.writeln('}');
+    css.writeln('summary {');
+    css.writeln('  cursor: pointer;');
+    css.writeln('  font-weight: 600;');
+    css.writeln(
+      '  padding: ${_cssPx(cm.detailsSummaryPaddingVertical)} ${_cssPx(cm.detailsSummaryPaddingHorizontal)};',
+    );
+    css.writeln('}');
+
+    css.writeln('figure {');
+    css.writeln('  margin: 0 0 ${_cssPx(blockSpacing)};');
+    css.writeln('  padding: ${_cssPx(cm.figurePadding)};');
+    css.writeln(
+      '  border: ${_cssPx(cm.cardBorderWidth)} solid var(--md-border);',
+    );
+    css.writeln('  border-radius: ${_cssPx(cm.cardBorderRadius)};');
+    css.writeln('  text-align: center;');
+    css.writeln('}');
+    css.writeln('figcaption {');
+    css.writeln('  margin-top: ${_cssPx(cm.figureCaptionTopSpacing)};');
+    css.writeln('  color: var(--md-muted);');
+    css.writeln(
+      '  font-size: ${_cssPx(fontSize * cm.figureCaptionFontScale)};',
+    );
+    css.writeln('  font-style: italic;');
+    css.writeln('}');
+
+    css.writeln('dl { margin: 0 0 ${_cssPx(blockSpacing)}; }');
+    css.writeln('dt { font-weight: 700; }');
+    css.writeln('dd {');
+    css.writeln('  margin-top: ${_cssPx(bm.definitionTopSpacing)};');
+    css.writeln('  margin-bottom: ${_cssPx(bm.definitionGroupSpacing)};');
+    css.writeln('  margin-inline-start: ${_cssPx(bm.definitionIndent)};');
+    css.writeln(
+      '  padding-inline-start: ${_cssPx(bm.definitionContentPaddingStart)};',
+    );
+    css.writeln(
+      '  border-inline-start: ${_cssPx(bm.definitionBarWidth)} solid var(--md-border);',
+    );
+    css.writeln('}');
+
+    css.writeln('section.footnotes {');
+    css.writeln('  margin-top: ${_cssPx(bm.footnoteRuleTopPadding)};');
+    css.writeln('  padding-top: ${_cssPx(bm.footnoteRuleBottomPadding)};');
+    css.writeln(
+      '  border-top: ${_cssPx(bm.footnoteRuleThickness)} solid var(--md-border);',
+    );
+    css.writeln('  color: var(--md-footnote-fg);');
+    css.writeln('  font-size: ${_cssPx(fontSize * bm.footnoteFontScale)};');
+    css.writeln('}');
+    css.writeln('.footnote-ref {');
+    css.writeln('  color: var(--md-link);');
+    css.writeln('  font-size: ${_cssNum(cm.footnoteRefFontScale)}em;');
+    css.writeln('  font-weight: 600;');
+    css.writeln('}');
+    css.writeln('.footnote-backref {');
+    css.writeln('  color: var(--md-link);');
+    css.writeln(
+      '  margin-inline-start: ${_cssPx(bm.footnoteFirstBacklinkGap)};',
+    );
+    css.writeln('}');
+
+    css.writeln('mark {');
+    css.writeln('  background-color: var(--md-highlight-bg);');
+    css.writeln('  color: var(--md-highlight-fg);');
+    if (highlightStyle?.fontWeight != null) {
+      css.writeln('  font-weight: ${highlightStyle!.fontWeight!.value};');
+    }
+    if (highlightStyle?.fontStyle == FontStyle.italic) {
+      css.writeln('  font-style: italic;');
+    }
+    css.writeln('}');
+
+    css.writeln('kbd {');
+    css.writeln('  font-family: $codeFont;');
+    css.writeln('  font-size: ${_cssNum(cm.kbdFontScale)}em;');
+    css.writeln('  line-height: ${_cssNum(cm.kbdLineHeight)};');
+    css.writeln(
+      '  padding: ${_cssPx(cm.kbdPaddingVertical)} ${_cssPx(cm.kbdPaddingHorizontal)};',
+    );
+    css.writeln('  background-color: var(--md-code-bg);');
+    css.writeln('  border-radius: ${_cssPx(cm.kbdBorderRadius)};');
+    css.writeln(
+      '  border: ${_cssPx(cm.kbdBorderWidth)} solid var(--md-border);',
+    );
+    css.writeln('  border-bottom-width: ${_cssPx(cm.kbdBottomBorderWidth)};');
+    css.writeln('}');
+
+    css.writeln('abbr[title] {');
+    css.writeln('  text-decoration: underline dotted;');
+    css.writeln('  cursor: help;');
+    css.writeln('}');
+    css.writeln('sub, sup {');
+    css.writeln('  font-size: ${_cssNum(cm.scriptFontScale)}em;');
+    css.writeln('  line-height: 0;');
+    css.writeln('}');
+    css.writeln('img { max-width: 100%; height: auto; }');
+
+    css.writeln('.math-inline {');
+    css.writeln('  font-family: $codeFont;');
+    css.writeln('  font-size: ${_cssNum(cm.inlineMathFontScale)}em;');
+    css.writeln(
+      '  padding: ${_cssPx(cm.inlineMathPaddingVertical)} ${_cssPx(cm.inlineMathPaddingHorizontal)};',
+    );
+    css.writeln('  border-radius: ${_cssPx(cm.inlineMathBorderRadius)};');
+    css.writeln('}');
+    css.writeln('.math-display {');
+    css.writeln('  margin: 0 0 ${_cssPx(blockSpacing)};');
+    css.writeln(
+      '  padding: ${_cssPx(cm.mathBlockPaddingVertical)} ${_cssPx(cm.mathBlockPaddingHorizontal)};',
+    );
+    css.writeln('  border-radius: ${_cssPx(cm.cardBorderRadius)};');
+    css.writeln(
+      '  border: ${_cssPx(cm.cardBorderWidth)} solid var(--md-border);',
+    );
+    css.writeln('  text-align: center;');
+    css.writeln('  overflow-x: auto;');
+    css.writeln('}');
+
+    css.writeln(
+      '.markdown-find-match { background-color: var(--md-find-match-bg); }',
+    );
+    css.writeln(
+      '.markdown-find-match-current { background-color: var(--md-find-current-match-bg); }',
+    );
+
+    return css.toString();
+  }
+
+  static void _writeCssColorVars(
+    StringBuffer css,
+    MarkdownThemeData theme, {
+    required String indent,
+  }) {
+    final String inlineCodeFg =
+        theme.inlineCodeForeground == null && theme.inheritInlineCodeForeground
+        ? 'inherit'
+        : _formatCssColor(
+            theme.inlineCodeForeground ?? theme.effectiveCodeForeground,
+          );
+    final Color highlightBg =
+        theme.highlightStyle?.backgroundColor ?? theme.highlightFill;
+    final String highlightFg = theme.highlightStyle?.color == null
+        ? 'inherit'
+        : _formatCssColor(theme.highlightStyle!.color!);
+
+    css.writeln('$indent--md-fg: ${_formatCssColor(theme.foreground)};');
+    css.writeln('$indent--md-muted: ${_formatCssColor(theme.muted)};');
+    css.writeln('$indent--md-accent: ${_formatCssColor(theme.accent)};');
+    css.writeln(
+      '$indent--md-link: ${_formatCssColor(theme.effectiveLinkColor)};',
+    );
+    css.writeln(
+      '$indent--md-code-bg: ${_formatCssColor(theme.codeBackground)};',
+    );
+    css.writeln(
+      '$indent--md-code-fg: ${_formatCssColor(theme.effectiveCodeForeground)};',
+    );
+    css.writeln(
+      '$indent--md-inline-code-bg: ${_formatCssColor(theme.effectiveInlineCodeBackground)};',
+    );
+    css.writeln('$indent--md-inline-code-fg: $inlineCodeFg;');
+    css.writeln('$indent--md-border: ${_formatCssColor(theme.border)};');
+    css.writeln(
+      '$indent--md-quote-border: ${_formatCssColor(theme.effectiveBlockquoteBorder)};',
+    );
+    css.writeln(
+      '$indent--md-quote-bg: ${_formatCssColor(theme.effectiveBlockquoteBackground)};',
+    );
+    css.writeln(
+      '$indent--md-quote-fg: ${_formatCssColor(theme.effectiveBlockquoteForeground)};',
+    );
+    css.writeln(
+      '$indent--md-table-border: ${_formatCssColor(theme.effectiveTableBorder)};',
+    );
+    css.writeln(
+      '$indent--md-table-header-bg: ${_formatCssColor(theme.effectiveTableHeaderBackground)};',
+    );
+    css.writeln(
+      '$indent--md-table-stripe-bg: ${_formatCssColor(theme.effectiveTableStripeBackground)};',
+    );
+    css.writeln('$indent--md-highlight-bg: ${_formatCssColor(highlightBg)};');
+    css.writeln('$indent--md-highlight-fg: $highlightFg;');
+    css.writeln(
+      '$indent--md-find-match-bg: ${_formatCssColor(theme.findMatchColor)};',
+    );
+    css.writeln(
+      '$indent--md-find-current-match-bg: ${_formatCssColor(theme.currentFindMatchColor)};',
+    );
+    css.writeln(
+      '$indent--md-footnote-fg: ${_formatCssColor(theme.effectiveFootnoteForeground)};',
+    );
+    css.writeln(
+      '$indent--md-task-check-fg: ${_formatCssColor(theme.effectiveTaskCheckColor)};',
+    );
+
+    final MarkdownAlertPalette alerts = theme.alertPalette;
+    void writeAlert(String name, MarkdownAlertColors colors) {
+      css.writeln(
+        '$indent--md-alert-$name-border: ${_formatCssColor(colors.border)};',
+      );
+      css.writeln(
+        '$indent--md-alert-$name-bg: ${_formatCssColor(colors.background)};',
+      );
+      css.writeln(
+        '$indent--md-alert-$name-fg: ${_formatCssColor(colors.foreground)};',
+      );
+    }
+
+    writeAlert('note', alerts.note);
+    writeAlert('tip', alerts.tip);
+    writeAlert('important', alerts.important);
+    writeAlert('warning', alerts.warning);
+    writeAlert('caution', alerts.caution);
+  }
+
+  static String _formatCssColor(Color color) {
+    final int r = (color.r * 255.0).round().clamp(0, 255);
+    final int g = (color.g * 255.0).round().clamp(0, 255);
+    final int b = (color.b * 255.0).round().clamp(0, 255);
+    final int aByte = (color.a * 255.0).round().clamp(0, 255);
+    if (aByte == 255) {
+      final String rh = r.toRadixString(16).padLeft(2, '0');
+      final String gh = g.toRadixString(16).padLeft(2, '0');
+      final String bh = b.toRadixString(16).padLeft(2, '0');
+      return '#$rh$gh$bh';
+    }
+    final String alpha = _cssNum(aByte / 255.0, maxDecimals: 3);
+    return 'rgba($r, $g, $b, $alpha)';
+  }
+
+  static String _formatCssFontFamily(
+    String? primary, {
+    required List<String> fallbacks,
+  }) {
+    final List<String> parts = <String>[];
+    if (primary != null && primary.isNotEmpty) {
+      final String escaped = _escapeCssString(primary);
+      if (escaped.isNotEmpty) {
+        parts.add('"$escaped"');
+      }
+    }
+    for (final String fallback in fallbacks) {
+      if (fallback.contains(' ')) {
+        parts.add('"${_escapeCssString(fallback)}"');
+      } else {
+        parts.add(fallback);
+      }
+    }
+    return parts.join(', ');
+  }
+
+  static String _escapeCssString(String value) {
+    final StringBuffer out = StringBuffer();
+    for (int i = 0; i < value.length; i++) {
+      final int cu = value.codeUnitAt(i);
+      if (cu < 0x20 || cu == 0x7F) {
+        continue;
+      }
+      if (cu == 0x5C) {
+        out.write(r'\\');
+      } else if (cu == 0x22) {
+        out.write(r'\"');
+      } else if (cu == 0x3C) {
+        out.write(r'\3c ');
+      } else if (cu == 0x3E) {
+        out.write(r'\3e ');
+      } else {
+        out.writeCharCode(cu);
+      }
+    }
+    return out.toString();
+  }
+
+  static String _cssNum(double value, {int maxDecimals = 4}) {
+    if (!value.isFinite) {
+      return '0';
+    }
+    final String fixed = value.toStringAsFixed(maxDecimals);
+    int end = fixed.length;
+    while (end > 0 && fixed.codeUnitAt(end - 1) == 0x30) {
+      end--;
+    }
+    if (end > 0 && fixed.codeUnitAt(end - 1) == 0x2E) {
+      end--;
+    }
+    return end == 0 ? '0' : fixed.substring(0, end);
+  }
+
+  static String _cssPx(double value) => '${_cssNum(value)}px';
 
   /// Returns a copy of this theme with selected fields replaced.
   MarkdownThemeData copyWith({
@@ -574,6 +3569,20 @@ final class MarkdownThemeData {
     double? headingLineHeight,
     String? fontFamily,
     String? codeFontFamily,
+    FontWeight? headingFontWeight,
+    TextStyle? highlightStyle,
+    Color? findMatchColor,
+    Color? currentFindMatchColor,
+    Color? taskCheckColor,
+    Color? inlineCodeForeground,
+    Color? inlineCodeBackground,
+    bool? inheritInlineCodeForeground,
+    Color? blockquoteForeground,
+    Color? footnoteForeground,
+    MarkdownBlockMetrics? blockMetrics,
+    MarkdownListMetrics? listMetrics,
+    MarkdownTableMetrics? tableMetrics,
+    MarkdownChromeMetrics? chromeMetrics,
   }) {
     return MarkdownThemeData(
       brightness: brightness ?? this.brightness,
@@ -607,6 +3616,22 @@ final class MarkdownThemeData {
       headingLineHeight: headingLineHeight ?? this.headingLineHeight,
       fontFamily: fontFamily ?? this.fontFamily,
       codeFontFamily: codeFontFamily ?? this.codeFontFamily,
+      headingFontWeight: headingFontWeight ?? this.headingFontWeight,
+      highlightStyle: highlightStyle ?? this.highlightStyle,
+      findMatchColor: findMatchColor ?? this.findMatchColor,
+      currentFindMatchColor:
+          currentFindMatchColor ?? this.currentFindMatchColor,
+      taskCheckColor: taskCheckColor ?? this.taskCheckColor,
+      inlineCodeForeground: inlineCodeForeground ?? this.inlineCodeForeground,
+      inlineCodeBackground: inlineCodeBackground ?? this.inlineCodeBackground,
+      inheritInlineCodeForeground:
+          inheritInlineCodeForeground ?? this.inheritInlineCodeForeground,
+      blockquoteForeground: blockquoteForeground ?? this.blockquoteForeground,
+      footnoteForeground: footnoteForeground ?? this.footnoteForeground,
+      blockMetrics: blockMetrics ?? this.blockMetrics,
+      listMetrics: listMetrics ?? this.listMetrics,
+      tableMetrics: tableMetrics ?? this.tableMetrics,
+      chromeMetrics: chromeMetrics ?? this.chromeMetrics,
     );
   }
 
@@ -616,6 +3641,12 @@ final class MarkdownThemeData {
     MarkdownThemeData b,
     double t,
   ) {
+    if (identical(a, b) || t == 0.0) {
+      return a;
+    }
+    if (t == 1.0) {
+      return b;
+    }
     return MarkdownThemeData(
       brightness: t < 0.5 ? a.brightness : b.brightness,
       foreground: Color.lerp(a.foreground, b.foreground, t) ?? b.foreground,
@@ -662,22 +3693,89 @@ final class MarkdownThemeData {
         b.alertPalette,
         t,
       ),
-      fontSize: a.fontSize + (b.fontSize - a.fontSize) * t,
-      lineHeight: a.lineHeight + (b.lineHeight - a.lineHeight) * t,
-      codeFontSize: a.codeFontSize + (b.codeFontSize - a.codeFontSize) * t,
-      codeLineHeight:
-          a.codeLineHeight + (b.codeLineHeight - a.codeLineHeight) * t,
-      blockSpacing: a.blockSpacing + (b.blockSpacing - a.blockSpacing) * t,
-      h1Scale: a.h1Scale + (b.h1Scale - a.h1Scale) * t,
-      h2Scale: a.h2Scale + (b.h2Scale - a.h2Scale) * t,
-      h3Scale: a.h3Scale + (b.h3Scale - a.h3Scale) * t,
-      h4Scale: a.h4Scale + (b.h4Scale - a.h4Scale) * t,
-      h5Scale: a.h5Scale + (b.h5Scale - a.h5Scale) * t,
-      h6Scale: a.h6Scale + (b.h6Scale - a.h6Scale) * t,
-      headingLineHeight:
-          a.headingLineHeight + (b.headingLineHeight - a.headingLineHeight) * t,
+      fontSize: _lerpDouble(a.fontSize, b.fontSize, t),
+      lineHeight: _lerpDouble(a.lineHeight, b.lineHeight, t),
+      codeFontSize: _lerpDouble(a.codeFontSize, b.codeFontSize, t),
+      codeLineHeight: _lerpDouble(a.codeLineHeight, b.codeLineHeight, t),
+      blockSpacing: _lerpDouble(a.blockSpacing, b.blockSpacing, t),
+      h1Scale: _lerpDouble(a.h1Scale, b.h1Scale, t),
+      h2Scale: _lerpDouble(a.h2Scale, b.h2Scale, t),
+      h3Scale: _lerpDouble(a.h3Scale, b.h3Scale, t),
+      h4Scale: _lerpDouble(a.h4Scale, b.h4Scale, t),
+      h5Scale: _lerpDouble(a.h5Scale, b.h5Scale, t),
+      h6Scale: _lerpDouble(a.h6Scale, b.h6Scale, t),
+      headingLineHeight: _lerpDouble(
+        a.headingLineHeight,
+        b.headingLineHeight,
+        t,
+      ),
       fontFamily: t < 0.5 ? a.fontFamily : b.fontFamily,
       codeFontFamily: t < 0.5 ? a.codeFontFamily : b.codeFontFamily,
+      headingFontWeight:
+          FontWeight.lerp(a.headingFontWeight, b.headingFontWeight, t) ??
+          b.headingFontWeight,
+      highlightStyle: TextStyle.lerp(a.highlightStyle, b.highlightStyle, t),
+      findMatchColor:
+          Color.lerp(a.findMatchColor, b.findMatchColor, t) ?? b.findMatchColor,
+      currentFindMatchColor:
+          Color.lerp(a.currentFindMatchColor, b.currentFindMatchColor, t) ??
+          b.currentFindMatchColor,
+      taskCheckColor: _lerpNullableColor(
+        a.taskCheckColor,
+        b.taskCheckColor,
+        a.effectiveTaskCheckColor,
+        b.effectiveTaskCheckColor,
+        t,
+      ),
+      inlineCodeForeground: _lerpNullableColor(
+        a.inlineCodeForeground,
+        b.inlineCodeForeground,
+        a.resolveInlineCodeForeground(a.foreground) ??
+            a.effectiveCodeForeground,
+        b.resolveInlineCodeForeground(b.foreground) ??
+            b.effectiveCodeForeground,
+        t,
+      ),
+      inlineCodeBackground: _lerpNullableColor(
+        a.inlineCodeBackground,
+        b.inlineCodeBackground,
+        a.effectiveInlineCodeBackground,
+        b.effectiveInlineCodeBackground,
+        t,
+      ),
+      inheritInlineCodeForeground: t < 0.5
+          ? a.inheritInlineCodeForeground
+          : b.inheritInlineCodeForeground,
+      blockquoteForeground: _lerpNullableColor(
+        a.blockquoteForeground,
+        b.blockquoteForeground,
+        a.effectiveBlockquoteForeground,
+        b.effectiveBlockquoteForeground,
+        t,
+      ),
+      footnoteForeground: _lerpNullableColor(
+        a.footnoteForeground,
+        b.footnoteForeground,
+        a.effectiveFootnoteForeground,
+        b.effectiveFootnoteForeground,
+        t,
+      ),
+      blockMetrics: MarkdownBlockMetrics.lerp(
+        a.blockMetrics,
+        b.blockMetrics,
+        t,
+      ),
+      listMetrics: MarkdownListMetrics.lerp(a.listMetrics, b.listMetrics, t),
+      tableMetrics: MarkdownTableMetrics.lerp(
+        a.tableMetrics,
+        b.tableMetrics,
+        t,
+      ),
+      chromeMetrics: MarkdownChromeMetrics.lerp(
+        a.chromeMetrics,
+        b.chromeMetrics,
+        t,
+      ),
     );
   }
 
@@ -713,40 +3811,72 @@ final class MarkdownThemeData {
           h6Scale == other.h6Scale &&
           headingLineHeight == other.headingLineHeight &&
           fontFamily == other.fontFamily &&
-          codeFontFamily == other.codeFontFamily;
+          codeFontFamily == other.codeFontFamily &&
+          headingFontWeight == other.headingFontWeight &&
+          highlightStyle == other.highlightStyle &&
+          findMatchColor == other.findMatchColor &&
+          currentFindMatchColor == other.currentFindMatchColor &&
+          taskCheckColor == other.taskCheckColor &&
+          inlineCodeForeground == other.inlineCodeForeground &&
+          inlineCodeBackground == other.inlineCodeBackground &&
+          inheritInlineCodeForeground == other.inheritInlineCodeForeground &&
+          blockquoteForeground == other.blockquoteForeground &&
+          footnoteForeground == other.footnoteForeground &&
+          blockMetrics == other.blockMetrics &&
+          listMetrics == other.listMetrics &&
+          tableMetrics == other.tableMetrics &&
+          chromeMetrics == other.chromeMetrics;
 
   @override
-  int get hashCode => Object.hashAll(<Object?>[
-    brightness,
-    foreground,
-    muted,
-    accent,
-    linkColor,
-    codeBackground,
-    codeForeground,
-    border,
-    blockquoteBorder,
-    blockquoteBackground,
-    tableBorder,
-    tableHeaderBackground,
-    tableStripeBackground,
-    highlightFill,
-    alertPalette,
-    fontSize,
-    lineHeight,
-    codeFontSize,
-    codeLineHeight,
-    blockSpacing,
-    h1Scale,
-    h2Scale,
-    h3Scale,
-    h4Scale,
-    h5Scale,
-    h6Scale,
-    headingLineHeight,
-    fontFamily,
-    codeFontFamily,
-  ]);
+  int get hashCode => Object.hash(
+    Object.hash(
+      brightness,
+      foreground,
+      muted,
+      accent,
+      linkColor,
+      codeBackground,
+      codeForeground,
+      border,
+      blockquoteBorder,
+      blockquoteBackground,
+      tableBorder,
+      tableHeaderBackground,
+      tableStripeBackground,
+      highlightFill,
+      alertPalette,
+      fontSize,
+      lineHeight,
+      codeFontSize,
+      codeLineHeight,
+      blockSpacing,
+    ),
+    Object.hash(
+      h1Scale,
+      h2Scale,
+      h3Scale,
+      h4Scale,
+      h5Scale,
+      h6Scale,
+      headingLineHeight,
+      fontFamily,
+      codeFontFamily,
+      headingFontWeight,
+      highlightStyle,
+      findMatchColor,
+      currentFindMatchColor,
+      taskCheckColor,
+      inlineCodeForeground,
+      inlineCodeBackground,
+      inheritInlineCodeForeground,
+      blockquoteForeground,
+      footnoteForeground,
+      blockMetrics,
+    ),
+    listMetrics,
+    tableMetrics,
+    chromeMetrics,
+  );
 }
 
 /// Inherited theme supplying [MarkdownThemeData] to descendant Markdown widgets.

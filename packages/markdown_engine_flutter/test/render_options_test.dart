@@ -1,0 +1,410 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
+    show MarkdownStreamingCanvasLeaf;
+
+String _readGithubFixture(String fileName) {
+  return File('../../corpus/github/inputs/$fileName').readAsStringSync();
+}
+
+List<({String label, int headingLevel})> _collectHeaderSemantics(
+  WidgetTester tester,
+) {
+  final SemanticsNode? root = tester
+      .renderObject(find.byType(MaterialApp))
+      .owner
+      ?.semanticsOwner
+      ?.rootSemanticsNode;
+  final List<({String label, int headingLevel})> headers =
+      <({String label, int headingLevel})>[];
+  if (root == null) {
+    return headers;
+  }
+
+  void walk(SemanticsNode node) {
+    final SemanticsData data = node.getSemanticsData();
+    if (data.flagsCollection.isHeader) {
+      headers.add((label: data.label, headingLevel: data.headingLevel));
+    }
+    node.visitChildren((SemanticsNode child) {
+      walk(child);
+      return true;
+    });
+  }
+
+  walk(root);
+  return headers;
+}
+
+void main() {
+  group('MarkdownRenderOptions & MarkdownHeadingSemantics', () {
+    test('value semantics, defaults, copyWith, equality, and re-exports', () {
+      // Mutation that must fail this test: omitting any field from
+      // MarkdownRenderOptions.copyWith / == / hashCode or omitting the
+      // MarkdownTextStyle / MarkdownHeadingSemantics re-exports.
+      const MarkdownRenderOptions defaults = MarkdownRenderOptions();
+      expect(defaults.headingSemantics, MarkdownHeadingSemantics.all);
+      expect(defaults.copyTextStyle, MarkdownTextStyle.source);
+      expect(defaults.virtualizeContainerItems, isFalse);
+      expect(defaults.followStreamEnd, isFalse);
+      expect(defaults, equals(const MarkdownRenderOptions()));
+      expect(defaults.hashCode, const MarkdownRenderOptions().hashCode);
+
+      final MarkdownRenderOptions topLevel = defaults.copyWith(
+        headingSemantics: MarkdownHeadingSemantics.topLevel,
+      );
+      expect(topLevel.headingSemantics, MarkdownHeadingSemantics.topLevel);
+      expect(topLevel, isNot(defaults));
+      expect(topLevel.hashCode, isNot(defaults.hashCode));
+
+      final MarkdownRenderOptions renderedCopy = defaults.copyWith(
+        copyTextStyle: MarkdownTextStyle.rendered,
+      );
+      expect(renderedCopy.copyTextStyle, MarkdownTextStyle.rendered);
+      expect(renderedCopy, isNot(defaults));
+      expect(renderedCopy.hashCode, isNot(defaults.hashCode));
+
+      final MarkdownRenderOptions virtualized = defaults.copyWith(
+        virtualizeContainerItems: true,
+      );
+      expect(virtualized.virtualizeContainerItems, isTrue);
+      expect(virtualized, isNot(defaults));
+      expect(virtualized.hashCode, isNot(defaults.hashCode));
+
+      final MarkdownRenderOptions following = defaults.copyWith(
+        followStreamEnd: true,
+      );
+      expect(following.followStreamEnd, isTrue);
+      expect(following, isNot(defaults));
+      expect(following.hashCode, isNot(defaults.hashCode));
+
+      final MarkdownRenderOptions allChanged = defaults.copyWith(
+        headingSemantics: MarkdownHeadingSemantics.none,
+        copyTextStyle: MarkdownTextStyle.rendered,
+        virtualizeContainerItems: true,
+        followStreamEnd: true,
+      );
+      expect(
+        allChanged,
+        equals(
+          const MarkdownRenderOptions(
+            headingSemantics: MarkdownHeadingSemantics.none,
+            copyTextStyle: MarkdownTextStyle.rendered,
+            virtualizeContainerItems: true,
+            followStreamEnd: true,
+          ),
+        ),
+      );
+      expect(allChanged.toString(), contains('headingSemantics'));
+      expect(allChanged.toString(), contains('copyTextStyle'));
+      expect(allChanged.toString(), contains('virtualizeContainerItems'));
+      expect(allChanged.toString(), contains('followStreamEnd'));
+    });
+
+    testWidgets(
+      'perf-heading-semantics-platform across scrollable, non-scrolling, sliver, and streaming canvas views',
+      (WidgetTester tester) async {
+        // Mutation that must fail this test: hardcoding header: true in
+        // _buildHeading, omitting assembleSemanticsNode on
+        // RenderMarkdownStreamingCanvas, retaining dead SemanticsNodes across
+        // headingSemantics toggles, or calling markNeedsSemanticsUpdate inside
+        // _ensureLayoutSynced during computeMinIntrinsicHeight.
+        final String fixture = _readGithubFixture(
+          'perf-heading-semantics-platform.md',
+        );
+        final SemanticsHandle semanticsHandle = tester.ensureSemantics();
+        addTearDown(semanticsHandle.dispose);
+
+        Future<void> verifyHeadersForModes(
+          Widget Function(MarkdownRenderOptions opts) buildView, {
+          bool expectStreamingCanvas = false,
+        }) async {
+          for (final MarkdownHeadingSemantics mode
+              in const <MarkdownHeadingSemantics>[
+                MarkdownHeadingSemantics.all,
+                MarkdownHeadingSemantics.topLevel,
+                MarkdownHeadingSemantics.none,
+                MarkdownHeadingSemantics.all,
+              ]) {
+            await tester.pumpWidget(
+              MaterialApp(
+                home: Scaffold(
+                  body: buildView(
+                    MarkdownRenderOptions(headingSemantics: mode),
+                  ),
+                ),
+              ),
+            );
+            await tester.pump();
+            expect(tester.takeException(), isNull);
+            if (expectStreamingCanvas) {
+              expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
+              expect(find.byType(SliverMarkdownDocument), findsNothing);
+            }
+            final List<({String label, int headingLevel})> headers =
+                _collectHeaderSemantics(tester);
+            switch (mode) {
+              case MarkdownHeadingSemantics.all:
+                expect(headers, hasLength(2));
+                expect(headers[0].label, contains('Top-Level Heading'));
+                expect(headers[0].headingLevel, 1);
+                expect(headers[1].label, contains('Heading Inside List Item'));
+                expect(headers[1].headingLevel, 2);
+              case MarkdownHeadingSemantics.topLevel:
+                expect(headers, hasLength(1));
+                expect(headers.single.label, contains('Top-Level Heading'));
+                expect(headers.single.headingLevel, 1);
+              case MarkdownHeadingSemantics.none:
+                expect(headers, isEmpty);
+            }
+          }
+        }
+
+        // 1. MarkdownView (scrollable: true)
+        await verifyHeadersForModes(
+          (MarkdownRenderOptions opts) =>
+              MarkdownView(fixture, selectable: false, renderOptions: opts),
+        );
+
+        // 2. MarkdownView (scrollable: false)
+        await verifyHeadersForModes(
+          (MarkdownRenderOptions opts) => SingleChildScrollView(
+            child: MarkdownView(
+              fixture,
+              scrollable: false,
+              selectable: false,
+              renderOptions: opts,
+            ),
+          ),
+        );
+
+        // 3. Standalone SliverMarkdownDocument
+        final MarkdownDocument doc = const MarkdownEngine().parse(fixture);
+        await verifyHeadersForModes(
+          (MarkdownRenderOptions opts) => CustomScrollView(
+            slivers: <Widget>[
+              SliverMarkdownDocument(document: doc, renderOptions: opts),
+            ],
+          ),
+        );
+
+        // 4. MarkdownView.streaming (canvasFull mid-stream + dynamic toggles +
+        // post-finish)
+        final StreamingMarkdownController stream =
+            StreamingMarkdownController();
+        stream.append('$fixture\n');
+        await verifyHeadersForModes(
+          (MarkdownRenderOptions opts) => MarkdownView.streaming(
+            controller: stream,
+            selectable: false,
+            renderOptions: opts,
+          ),
+          expectStreamingCanvas: true,
+        );
+
+        // Post-finish parity
+        stream.finish();
+        await tester.pump();
+        await verifyHeadersForModes(
+          (MarkdownRenderOptions opts) => MarkdownView.streaming(
+            controller: stream,
+            selectable: false,
+            renderOptions: opts,
+          ),
+        );
+
+        // 5. IntrinsicHeight over non-scrolling MarkdownView.streaming across
+        // headingSemantics toggles (exercises computeMinIntrinsicHeight ->
+        // _ensureLayoutSynced without triggering semantics-parent assertions).
+        final StreamingMarkdownController intrinsicStream =
+            StreamingMarkdownController();
+        intrinsicStream.append('$fixture\n');
+        await verifyHeadersForModes(
+          (MarkdownRenderOptions opts) => SizedBox(
+            width: 600.0,
+            child: IntrinsicHeight(
+              child: MarkdownView.streaming(
+                controller: intrinsicStream,
+                scrollable: false,
+                selectable: false,
+                renderOptions: opts,
+              ),
+            ),
+          ),
+          expectStreamingCanvas: true,
+        );
+      },
+    );
+
+    testWidgets(
+      'HTML block top-level and nested headings honor headingSemantics while keeping anchor registration',
+      (WidgetTester tester) async {
+        // Mutation that must fail this test: omitting emitTopLevelSemantics or
+        // passing isTopLevel: true to _buildHeading in _buildHtmlBlockEntry
+        // (which skips MarkdownAnchorTarget registration).
+        const String htmlHeadings =
+            '<h2>HTML Top</h2>\n\n- <h3>HTML Nested</h3>\n';
+        final MarkdownController controller = MarkdownController();
+        addTearDown(controller.dispose);
+        final SemanticsHandle semanticsHandle = tester.ensureSemantics();
+        addTearDown(semanticsHandle.dispose);
+
+        for (final MarkdownHeadingSemantics mode
+            in const <MarkdownHeadingSemantics>[
+              MarkdownHeadingSemantics.all,
+              MarkdownHeadingSemantics.topLevel,
+              MarkdownHeadingSemantics.none,
+            ]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: MarkdownView(
+                  htmlHeadings,
+                  controller: controller,
+                  selectable: false,
+                  renderOptions: MarkdownRenderOptions(headingSemantics: mode),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+
+          final List<({String label, int headingLevel})> headers =
+              _collectHeaderSemantics(tester);
+          switch (mode) {
+            case MarkdownHeadingSemantics.all:
+              expect(headers, hasLength(2));
+              expect(headers[0].label, contains('HTML Top'));
+              expect(headers[0].headingLevel, 2);
+              expect(headers[1].label, contains('HTML Nested'));
+              expect(headers[1].headingLevel, 3);
+            case MarkdownHeadingSemantics.topLevel:
+              expect(headers, hasLength(1));
+              expect(headers.single.label, contains('HTML Top'));
+              expect(headers.single.headingLevel, 2);
+            case MarkdownHeadingSemantics.none:
+              expect(headers, isEmpty);
+          }
+
+          final bool jumped = await controller.scrollToAnchor(
+            'html-top',
+            duration: Duration.zero,
+          );
+          expect(jumped, isTrue);
+        }
+      },
+    );
+
+    testWidgets(
+      'hybrid streaming updates settled prefix headingSemantics when renderOptions toggles',
+      (WidgetTester tester) async {
+        // Mutation that must fail this test: omitting
+        // _lastPayloadRenderOptions != widget.renderOptions from configChanged
+        // in _pushPayload (leaving settled prefix SliverMarkdownDocument stale).
+        final SemanticsHandle semanticsHandle = tester.ensureSemantics();
+        addTearDown(semanticsHandle.dispose);
+
+        final StreamingMarkdownController stream =
+            StreamingMarkdownController();
+        stream.append(
+          '> [!NOTE]\n> Alert\n\n# Settled Heading\n\n- ## Nested\n\nTail',
+        );
+
+        Future<void> pumpMode(MarkdownHeadingSemantics mode) async {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: MarkdownView.streaming(
+                  controller: stream,
+                  selectable: false,
+                  renderOptions: MarkdownRenderOptions(headingSemantics: mode),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+        }
+
+        await pumpMode(MarkdownHeadingSemantics.all);
+        expect(find.byType(SliverMarkdownDocument), findsOneWidget);
+        expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
+        expect(_collectHeaderSemantics(tester), hasLength(2));
+
+        await pumpMode(MarkdownHeadingSemantics.none);
+        expect(_collectHeaderSemantics(tester), isEmpty);
+
+        await pumpMode(MarkdownHeadingSemantics.topLevel);
+        final List<({String label, int headingLevel})> topOnly =
+            _collectHeaderSemantics(tester);
+        expect(topOnly, hasLength(1));
+        expect(topOnly.single.label, contains('Settled Heading'));
+        expect(topOnly.single.headingLevel, 1);
+
+        await pumpMode(MarkdownHeadingSemantics.all);
+        expect(_collectHeaderSemantics(tester), hasLength(2));
+      },
+    );
+
+    testWidgets(
+      'toggling any MarkdownRenderOptions field performs zero document reparses',
+      (WidgetTester tester) async {
+        // Mutation that must fail this test: including
+        // oldWidget.renderOptions != widget.renderOptions in didUpdateWidget's
+        // parse condition.
+        final MarkdownController controller = MarkdownController();
+        addTearDown(controller.dispose);
+        const String source = '# Heading\n\n- ## Nested\n\nParagraph text.\n';
+
+        Future<void> pumpOptions(MarkdownRenderOptions options) async {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: MarkdownView(
+                  source,
+                  controller: controller,
+                  renderOptions: options,
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+        }
+
+        await pumpOptions(const MarkdownRenderOptions());
+        expect(controller.parseCount, 1);
+
+        await pumpOptions(
+          const MarkdownRenderOptions(
+            headingSemantics: MarkdownHeadingSemantics.topLevel,
+          ),
+        );
+        expect(controller.parseCount, 1);
+
+        await pumpOptions(
+          const MarkdownRenderOptions(
+            headingSemantics: MarkdownHeadingSemantics.none,
+            copyTextStyle: MarkdownTextStyle.rendered,
+          ),
+        );
+        expect(controller.parseCount, 1);
+
+        await pumpOptions(
+          const MarkdownRenderOptions(
+            headingSemantics: MarkdownHeadingSemantics.all,
+            copyTextStyle: MarkdownTextStyle.rendered,
+            virtualizeContainerItems: true,
+            followStreamEnd: true,
+          ),
+        );
+        expect(controller.parseCount, 1);
+      },
+    );
+  });
+}

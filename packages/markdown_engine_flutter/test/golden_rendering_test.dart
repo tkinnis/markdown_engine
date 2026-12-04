@@ -135,6 +135,7 @@ Future<void> _pumpGoldenDocument(
   required Size viewportSize,
   required bool isDark,
   MarkdownOptions options = const MarkdownOptions.extended(),
+  TextDirection textDirection = TextDirection.ltr,
 }) async {
   tester.view.physicalSize = viewportSize;
   tester.view.devicePixelRatio = 1.0;
@@ -150,6 +151,38 @@ Future<void> _pumpGoldenDocument(
       ? const MarkdownThemeData.dark(fontSize: 15.0, blockSpacing: 10.0)
       : const MarkdownThemeData.light(fontSize: 15.0, blockSpacing: 10.0);
 
+  Widget body = RepaintBoundary(
+    key: const Key('golden-root'),
+    child: Container(
+      width: viewportSize.width,
+      height: viewportSize.height,
+      color: canvasColor,
+      child: DefaultTextStyle(
+        style: TextStyle(
+          fontFamily: 'Roboto',
+          fontFamilyFallback: const <String>['NewCMMath'],
+          fontSize: mdTheme.fontSize,
+          color: mdTheme.foreground,
+        ),
+        child: MarkdownTheme(
+          data: mdTheme,
+          child: MarkdownView(
+            markdown,
+            options: options,
+            selectable: false,
+            padding: const EdgeInsets.all(20.0),
+            delegates: const MarkdownBuilderDelegates(
+              imagePolicy: MarkdownImagePolicy.ask,
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  if (textDirection == TextDirection.rtl) {
+    body = Directionality(textDirection: textDirection, child: body);
+  }
+
   await tester.pumpWidget(
     MaterialApp(
       debugShowCheckedModeBanner: false,
@@ -160,37 +193,7 @@ Future<void> _pumpGoldenDocument(
         platform: TargetPlatform.macOS,
         useMaterial3: true,
       ),
-      home: Scaffold(
-        backgroundColor: canvasColor,
-        body: RepaintBoundary(
-          key: const Key('golden-root'),
-          child: Container(
-            width: viewportSize.width,
-            height: viewportSize.height,
-            color: canvasColor,
-            child: DefaultTextStyle(
-              style: TextStyle(
-                fontFamily: 'Roboto',
-                fontFamilyFallback: const <String>['NewCMMath'],
-                fontSize: mdTheme.fontSize,
-                color: mdTheme.foreground,
-              ),
-              child: MarkdownTheme(
-                data: mdTheme,
-                child: MarkdownView(
-                  markdown,
-                  options: options,
-                  selectable: false,
-                  padding: const EdgeInsets.all(20.0),
-                  delegates: const MarkdownBuilderDelegates(
-                    imagePolicy: MarkdownImagePolicy.ask,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
+      home: Scaffold(backgroundColor: canvasColor, body: body),
     ),
   );
   await tester.pumpAndSettle();
@@ -387,6 +390,54 @@ invalid_diagram_header
 ```
 ''';
 
+const String _rtlDirectionalGoldenMarkdown = r'''
+# RTL Directional Layout Showcase
+
+## Blockquotes, Alerts & Lists
+
+> Single-paragraph blockquote bar mirrors to the right edge.
+
+> Multi-block blockquote paragraph one.
+>
+> Multi-block blockquote paragraph two.
+
+> [!IMPORTANT]
+> Callout accent border and trailing corner radii mirror in RTL.
+
+99. Ninety-nine ordered item
+100. One hundred ordered item
+
+- Unordered bullet item
+  - Nested unordered bullet item
+
+- [x] Completed task item
+- [ ] Incomplete task item
+
+| Unaligned | Centered | Right |
+| --- | :---: | ---: |
+| Start text | Middle | Trailing |
+| Second row | Value | 42 |
+
+<details>
+<summary>Closed disclosure uses left-pointing chevron</summary>
+
+Hidden body.
+
+</details>
+
+<details open>
+<summary>Open disclosure uses down-pointing chevron</summary>
+
+Visible disclosure body.
+
+</details>
+
+Term Label
+: Definition body indented from the right edge[^1].
+
+[^1]: Footnote definition with right-side gutter and inline back-link.
+''';
+
 void main() {
   setUp(() {
     MarkdownBuiltInRenderers.clearCaches();
@@ -510,6 +561,46 @@ void main() {
       await _expectGolden(
         find.byKey(const Key('golden-root')),
         'goldens/math_and_mermaid_showcase_dark.png',
+      );
+    });
+
+    testWidgets('rtl_directional_light', (WidgetTester tester) async {
+      addTearDown(MarkdownBuiltInRenderers.clearCaches);
+      addTearDown(MarkdownBuiltInRenderers.dispose);
+
+      await _pumpGoldenDocument(
+        tester,
+        markdown: _rtlDirectionalGoldenMarkdown,
+        viewportSize: const Size(860.0, 1280.0),
+        isDark: false,
+        textDirection: TextDirection.rtl,
+      );
+
+      expect(find.text('◂'), findsOneWidget);
+      expect(find.text('▾'), findsOneWidget);
+      expect(
+        tester.getRect(find.byType(Table)).right,
+        closeTo(860.0 - 20.0, 1e-6),
+      );
+    });
+
+    testWidgets('rtl_directional_dark', (WidgetTester tester) async {
+      addTearDown(MarkdownBuiltInRenderers.clearCaches);
+      addTearDown(MarkdownBuiltInRenderers.dispose);
+
+      await _pumpGoldenDocument(
+        tester,
+        markdown: _rtlDirectionalGoldenMarkdown,
+        viewportSize: const Size(860.0, 1280.0),
+        isDark: true,
+        textDirection: TextDirection.rtl,
+      );
+
+      expect(find.text('◂'), findsOneWidget);
+      expect(find.text('▾'), findsOneWidget);
+      expect(
+        tester.getRect(find.byType(Table)).right,
+        closeTo(860.0 - 20.0, 1e-6),
       );
     });
   });

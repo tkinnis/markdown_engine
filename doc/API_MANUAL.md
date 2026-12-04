@@ -388,11 +388,11 @@ Generate deterministic GitHub-style heading anchor slugs via `HeadingSlugGenerat
 
 `package:markdown_engine_flutter/markdown_engine_flutter.dart` wraps `markdown_engine` in virtualized Flutter widgets, built-in OpenType TeX math (`tex_math_flutter`) and Mermaid diagram (`pele_dart` + `vector_graphics`) renderers, Material and widgets-first theming, background isolate document reading, and native text selection (requiring Dart `^3.13.0` and Flutter `>=3.47.0`).
 
-Importing `markdown_engine_flutter` also re-exports 20 core symbols from `markdown_engine`:
+Importing `markdown_engine_flutter` also re-exports 21 core symbols from `markdown_engine`:
 
 | Re-Export Category | Symbols |
 | :--- | :--- |
-| **Engine, Options & Document** | `MarkdownEngine`, `MarkdownOptions`, `MarkdownDocument`, `MarkdownOutlineItem`, `MarkdownFrontmatter` |
+| **Engine, Options & Document** | `MarkdownEngine`, `MarkdownOptions`, `MarkdownDocument`, `MarkdownOutlineItem`, `MarkdownFrontmatter`, `MarkdownTextStyle` |
 | **Security & Budgets** | `MarkdownBudgets`, `MarkdownUrlPolicy`, `isRemoteImageAddress` |
 | **Incremental & Streaming** | `IncrementalMarkdownParser`, `IncrementalParseResult`, `StreamingMarkdownController` |
 | **AST Nodes & Value Types** | `MarkdownBlockNode`, `MarkdownInlineNode`, `CodeBlockNode`, `ImageNode`, `MathBlockNode`, `MathInlineNode`, `AlertKind`, `TableAlignment`, `SourceSpan` |
@@ -414,7 +414,7 @@ All three `MarkdownView` constructors accept the shared configuration parameters
 | `controller` (`markdownController` on `.streaming`) | `MarkdownController?` (`null`) | Coordinates outline state, reading position, parse counts, and anchor scrolling. |
 | `theme` | `MarkdownThemeData?` (`null`) | Overrides the ambient `MarkdownTheme`. |
 | `delegates` | `MarkdownBuilderDelegates` (`const MarkdownBuilderDelegates()`) | Configures image privacy policies, link callbacks, built-in opt-outs, and custom block/inline builders. |
-| `renderOptions` | `MarkdownRenderOptions` (`const MarkdownRenderOptions()`) | Configures render-only view options (such as `followStreamEnd`) without re-parsing the document. |
+| `renderOptions` | `MarkdownRenderOptions` (`const MarkdownRenderOptions()`) | Configures render-only view options (`headingSemantics`, `copyTextStyle`, `virtualizeContainerItems`, `followStreamEnd`) without re-parsing the document. |
 | `selectable` | `bool` (`true`) | Wraps content in `SelectionArea` (`MaterialApp`) or `SelectableRegion` (`WidgetsApp`) with full-document `Cmd+A` / Copy and excluded UI chrome. |
 | `focusNode` | `FocusNode?` (`null`) | Optional focus node forwarded to the enclosing selection scope for keyboard shortcuts. |
 | `scrollable` | `bool` (`true`) | Uses a virtualized `CustomScrollView` when `true`, or a compact `Column` when `false`. |
@@ -428,7 +428,8 @@ All three `MarkdownView` constructors accept the shared configuration parameters
 | Symbol | Signature / Key Members | Behavior |
 | :--- | :--- | :--- |
 | `SliverMarkdownDocument` | `const SliverMarkdownDocument({required document, theme, delegates, renderOptions, controller, showFrontmatter = true, padding, addAutomaticKeepAlives = true, addRepaintBoundaries = true, remoteImagesApproved = false, onRequestLoadRemoteImages, startBlockIndex = 0, endBlockIndex, trailingBlockSpacing = false, streamingNormalizedSource})` | Virtualized sliver materializing visible blocks keyed by `blockId`, preserving active off-screen selections via keep-alives and caching block extents for smooth flings. |
-| `MarkdownRenderOptions` | `const MarkdownRenderOptions({bool followStreamEnd = false})`, `copyWith(...)` | Immutable render-only configuration; setting `followStreamEnd: true` keeps scrollable views and slivers pinned to `maxScrollExtent` until the user scrolls upward, resuming when scrolled back to the bottom. |
+| `MarkdownRenderOptions` | `const MarkdownRenderOptions({MarkdownHeadingSemantics headingSemantics = MarkdownHeadingSemantics.all, MarkdownTextStyle copyTextStyle = MarkdownTextStyle.source, bool virtualizeContainerItems = false, bool followStreamEnd = false})`, `copyWith(...)` | Immutable render-only configuration controlling heading accessibility annotations, copy text style, container virtualization, and stream-end following without re-parsing the document. |
+| `MarkdownHeadingSemantics` | `enum MarkdownHeadingSemantics { none, topLevel, all }` | Controls whether `Semantics(header: true)` is emitted for no headings (`none`), top-level headings only (`topLevel`), or all headings (`all`). |
 | `SliverMarkdownDocument.visibleBlocksFor` | `static List<MarkdownBlockNode> visibleBlocksFor(MarkdownDocument document, {required bool showFrontmatter, int startBlockIndex = 0, int? endBlockIndex})` | Returns visible top-level blocks honoring `showFrontmatter` and optional `[startBlockIndex, endBlockIndex)` slice bounds. |
 | `MarkdownRichText` | `const MarkdownRichText(String data, {Key? key, style, strutStyle, textAlign, textDirection, locale, softWrap, overflow, textScaleFactor, textScaler, maxLines, semanticsLabel, semanticsIdentifier, textWidthBasis, textHeightBehavior, selectionColor})` | Drop-in `Text` subclass (`textScaleFactor` deprecated in favor of `textScaler`) ensuring selection hit testing and screen-order sorting wait until layout is clean in debug, profile, and release builds. |
 | `MarkdownRichText.rich` | `const MarkdownRichText.rich(InlineSpan textSpan, {...})` | `Text.rich`-compatible `MarkdownRichText` constructor supporting nested `TextSpan` and `WidgetSpan` children with identical release-safe selection guards. |
@@ -439,7 +440,11 @@ All three `MarkdownView` constructors accept the shared configuration parameters
 | :--- | :--- | :--- |
 | `MarkdownTheme` | `const MarkdownTheme({required data, required child})`, `MarkdownTheme.of(context)`, `MarkdownTheme.maybeOf(context)` | `InheritedTheme` propagating `MarkdownThemeData`; `of(context)` falls back to `MarkdownThemeData.fromTheme(context)` when absent. |
 | `MarkdownThemeData` (constructors) | `const MarkdownThemeData(...)`, `.light(...)`, `.dark(...)`, `.fallback`, `.fromColorScheme(...)`, `.fromTheme(...)`, `.copyWith(...)`, `.lerp(a, b, t)` | Immutable theme token factories, preset constructors, and animated theme interpolation. |
-| `MarkdownThemeData` (tokens & styles) | `highlightFill`, `alertPalette`, `defaultCodeFontFallback`, `effective*` getters, `headingFontSize`, `bodyTextStyle`, `headingTextStyle`, `codeTextStyle` | Brightness, color tokens, alert palette, font fallback list, and typography helpers. |
+| `MarkdownThemeData` (tokens & styles) | `highlightFill`, `highlightStyle`, `headingFontWeight`, `findMatchColor`, `currentFindMatchColor`, `taskCheckColor`, `inlineCodeForeground`, `inlineCodeBackground`, `inheritInlineCodeForeground`, `blockquoteForeground`, `footnoteForeground`, `alertPalette`, `blockMetrics`, `listMetrics`, `tableMetrics`, `chromeMetrics`, `defaultCodeFontFallback`, `effective*` getters, `resolveInlineCodeForeground`, `resolveHighlightStyle`, `headingFontSize`, `bodyTextStyle`, `headingTextStyle`, `codeTextStyle`, `toCss({MarkdownThemeData? dark})` | Brightness, color tokens, alert palette, geometry metrics, font fallback list, typography helpers, and deterministic standalone CSS export with optional dark-mode `@media (prefers-color-scheme: dark)` overrides. |
+| `MarkdownBlockMetrics` | `const MarkdownBlockMetrics(...)`, `copyWith(...)`, `lerp(a, b, t)` | Spacing, border width, rule thickness, and callout geometry for headings, thematic breaks, blockquotes, alerts, definition lists, and footnotes. |
+| `MarkdownListMetrics` | `const MarkdownListMetrics(...)`, `scaleFactorFor`, `effectiveCheckboxSize`, `effectiveUnorderedMarkerWidth`, `effectiveMarkerGap`, `orderedMarkerWidth(...)`, `copyWith(...)`, `lerp(a, b, t)` | Ordered, unordered, and task-list marker alignment, spacing, bullet geometry, and optional font-size scaling. |
+| `MarkdownTableMetrics` | `const MarkdownTableMetrics(...)`, `copyWith(...)`, `lerp(a, b, t)` | Cell padding, minimum/maximum column widths, grid border width, corner radius, zebra stripe alpha, and caption metrics. |
+| `MarkdownChromeMetrics` | `const MarkdownChromeMetrics(...)`, `copyWith(...)`, `lerp(a, b, t)` | Card, focus ring, code header, frontmatter card, `<details>` disclosure chevron, `<figure>`, display math, inline code, `<kbd>`, inline math, script offset, footnote reference, image placeholder, and Mermaid card/toolbar geometry. |
 | `MarkdownAlertPalette` | `const MarkdownAlertPalette({required note, required tip, required important, required warning, required caution})`, `.light()`, `.dark()`, `forKind(AlertKind)`, `copyWith(...)`, `lerp(a, b, t)` | Color palette mapping all five GitHub `AlertKind` severities (`note`, `tip`, `important`, `warning`, `caution`). |
 | `MarkdownAlertColors` | `const MarkdownAlertColors({required border, required background, required foreground})`, `copyWith(...)`, `lerp(a, b, t)` | Border, background tint, and icon/title foreground triple for a single GitHub alert level. |
 
