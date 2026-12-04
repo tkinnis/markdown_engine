@@ -20,6 +20,11 @@ const Map<String, String> _documents = <String, String>{
       '[^d]: The note.\n',
   'two citations':
       'Plain.\n\nOne [^a] arrives late.\n\nPlain again.\n\nTwo [^b] later.\n',
+  'citation a later code span swallows':
+      'Plain.\n\nText `code [^gone] still code` and a real [^z] at the end.\n',
+  'citation defined later':
+      'Plain.\n\nCites [^n] and [^m] early in a paragraph that keeps going\n'
+      'onto a second line.\n\nPlain.\n\n[^n]: Defined after the citation.\n',
 };
 
 List<SourceSpan> _spans(MarkdownDocument doc) => <SourceSpan>[
@@ -59,6 +64,23 @@ void main() {
           expect(full.undefinedFootnoteReferences, isNotEmpty);
         });
       }
+
+      test('replaceText that removes and restores the citations matches '
+          'the full parse', () {
+        final String removed = source.replaceAll('[^', '[ ');
+        final MarkdownDocument removedFull = engine.parse(removed);
+        final StreamingMarkdownController controller =
+            StreamingMarkdownController(engine: engine, options: options);
+        controller.append(source);
+        final MarkdownDocument afterRemoval = controller.replaceText(removed);
+        expect(_spans(afterRemoval), _spans(removedFull));
+        expect(removedFull.undefinedFootnoteReferences, isEmpty);
+        final MarkdownDocument afterRestore = controller.replaceText(source);
+        expect(_spans(afterRestore), _spans(full));
+        final MarkdownDocument finished = controller.finish();
+        expect(_spans(finished), _spans(full));
+        expect(finished.toHtml(), full.toHtml());
+      });
     });
   });
 }
