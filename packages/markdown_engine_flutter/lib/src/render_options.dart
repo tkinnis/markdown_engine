@@ -70,7 +70,18 @@ final class MarkdownRenderOptions {
   /// Defaults to [MarkdownTextStyle.source].
   final MarkdownTextStyle copyTextStyle;
 
-  /// Whether multi-item containers virtualize individual items on demand.
+  /// Smallest item count at which a top-level list is virtualized by
+  /// [virtualizeContainerItems].
+  ///
+  /// Below it, a selection container and a keep-alive per item cost more than
+  /// building the list whole.
+  static const int virtualizedListMinItems = 16;
+
+  /// Builds each item of a top-level list with at least
+  /// [virtualizedListMinItems] items as its own sliver child, on demand.
+  ///
+  /// Ignored by non-scrolling views and by streaming views. A list nested in
+  /// another block is built whole inside its row.
   ///
   /// Defaults to `false`.
   final bool virtualizeContainerItems;

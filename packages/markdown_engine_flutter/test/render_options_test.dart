@@ -578,5 +578,63 @@ void main() {
         expect(controller.parseCount, 1);
       },
     );
+
+    test('virtualizedListMinItems and the item fields of a reading place', () {
+      // Mutation that fails this test: omit itemIndex from
+      // MarkdownReadingPlace.==, or print item fields for a default place.
+      expect(MarkdownRenderOptions.virtualizedListMinItems, 16);
+
+      const MarkdownReadingPlace plain = MarkdownReadingPlace(
+        blockIndex: 2,
+        blockId: 'b',
+        offsetFraction: 0.5,
+      );
+      expect(plain.itemId, isNull);
+      expect(plain.itemIndex, isNull);
+      expect(
+        plain.toString(),
+        'MarkdownReadingPlace(blockIndex: 2, blockId: b, offsetFraction: 0.50)',
+      );
+
+      const MarkdownReadingPlace item = MarkdownReadingPlace(
+        blockIndex: 2,
+        blockId: 'b',
+        offsetFraction: 0.5,
+        itemId: 'i',
+        itemIndex: 7,
+      );
+      expect(item, isNot(plain));
+      expect(item.hashCode, isNot(plain.hashCode));
+      expect(
+        item,
+        const MarkdownReadingPlace(
+          blockIndex: 2,
+          blockId: 'b',
+          offsetFraction: 0.5,
+          itemId: 'i',
+          itemIndex: 7,
+        ),
+      );
+      expect(item, isNot(item.copyWith(itemIndex: 8)));
+      expect(item, isNot(item.copyWith(itemId: 'j')));
+      expect(item.toString(), endsWith(', itemId: i, itemIndex: 7)'));
+      expect(item.copyWith(offsetFraction: 0.25).itemIndex, 7);
+    });
+
+    test('copyWith to another block drops the item fields', () {
+      // Mutation that fails this test: copy itemId and itemIndex through a
+      // blockIndex change.
+      const MarkdownReadingPlace item = MarkdownReadingPlace(
+        blockIndex: 2,
+        blockId: 'b',
+        itemId: 'i',
+        itemIndex: 7,
+      );
+      final MarkdownReadingPlace moved = item.copyWith(blockIndex: 3);
+      expect(moved.itemId, isNull);
+      expect(moved.itemIndex, isNull);
+      expect(item.copyWith(blockIndex: 2).itemIndex, 7);
+      expect(item.copyWith(blockIndex: 3, itemIndex: 1).itemIndex, 1);
+    });
   });
 }

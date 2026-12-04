@@ -48,10 +48,16 @@ final class MarkdownReadingPlace {
     required this.blockIndex,
     this.blockId,
     this.offsetFraction = 0.0,
+    this.itemId,
+    this.itemIndex,
   }) : assert(blockIndex >= 0, 'blockIndex must be non-negative'),
        assert(
          offsetFraction >= 0.0 && offsetFraction <= 1.0,
          'offsetFraction must be between 0.0 and 1.0',
+       ),
+       assert(
+         itemIndex == null || itemIndex >= 0,
+         'itemIndex must be non-negative',
        );
 
   /// Initial reading position at the start of the first block.
@@ -64,18 +70,43 @@ final class MarkdownReadingPlace {
   final String? blockId;
 
   /// Fractional scroll progression within the active block (`0.0` to `1.0`).
+  ///
+  /// When [itemIndex] is set, the fraction is measured inside that item.
   final double offsetFraction;
 
+  /// Stable [MarkdownBlockNode.blockId] of the active item of a virtualized
+  /// list, or `null`.
+  ///
+  /// Looked up before [itemIndex], the order [blockId] has over [blockIndex].
+  /// Only a list rendered with
+  /// [MarkdownRenderOptions.virtualizeContainerItems] reports it; a place that
+  /// names an item of any other block is read as a fraction of that block.
+  final String? itemId;
+
+  /// Zero-based index of the active item of a virtualized list, or `null`.
+  final int? itemIndex;
+
   /// Returns a copy with selected fields replaced.
+  ///
+  /// A copy that moves to another block through [blockIndex] or [blockId]
+  /// keeps neither [itemId] nor [itemIndex] of this place, because they name
+  /// items of the previous block.
   MarkdownReadingPlace copyWith({
     int? blockIndex,
     String? blockId,
     double? offsetFraction,
+    String? itemId,
+    int? itemIndex,
   }) {
+    final bool blockChanged =
+        (blockIndex != null && blockIndex != this.blockIndex) ||
+        (blockId != null && blockId != this.blockId);
     return MarkdownReadingPlace(
       blockIndex: blockIndex ?? this.blockIndex,
       blockId: blockId ?? this.blockId,
       offsetFraction: offsetFraction ?? this.offsetFraction,
+      itemId: itemId ?? (blockChanged ? null : this.itemId),
+      itemIndex: itemIndex ?? (blockChanged ? null : this.itemIndex),
     );
   }
 
@@ -85,15 +116,19 @@ final class MarkdownReadingPlace {
       other is MarkdownReadingPlace &&
           blockIndex == other.blockIndex &&
           blockId == other.blockId &&
-          offsetFraction == other.offsetFraction;
+          offsetFraction == other.offsetFraction &&
+          itemId == other.itemId &&
+          itemIndex == other.itemIndex;
 
   @override
-  int get hashCode => Object.hash(blockIndex, blockId, offsetFraction);
+  int get hashCode =>
+      Object.hash(blockIndex, blockId, offsetFraction, itemId, itemIndex);
 
   @override
   String toString() =>
       'MarkdownReadingPlace(blockIndex: $blockIndex, blockId: $blockId, '
-      'offsetFraction: ${offsetFraction.toStringAsFixed(2)})';
+      'offsetFraction: ${offsetFraction.toStringAsFixed(2)}'
+      '${itemIndex == null ? '' : ', itemId: $itemId, itemIndex: $itemIndex'})';
 }
 
 /// Half-open index range `[startBlockIndex, endBlockIndex)` of top-level blocks
