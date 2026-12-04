@@ -5,8 +5,16 @@ library;
 
 export 'package:markdown_engine/markdown_engine.dart'
     show
+        AbbrInlineNode,
         AlertKind,
+        AlertNode,
         CodeBlockNode,
+        DefinitionGroup,
+        DefinitionListNode,
+        FootnoteDefinitionNode,
+        FootnoteSectionNode,
+        FrontmatterNode,
+        HtmlBlockNode,
         ImageNode,
         IncrementalMarkdownParser,
         IncrementalParseResult,
@@ -50,9 +58,14 @@ export 'src/controller.dart'
         MarkdownTextMatch;
 export 'src/delegates.dart'
     show
+        MarkdownAbbrBuilder,
+        MarkdownAlertBuilder,
         MarkdownBuilderDelegates,
         MarkdownCodeBlockBuilder,
+        MarkdownDefinitionListBuilder,
         MarkdownDiagramBuilder,
+        MarkdownFootnoteSectionBuilder,
+        MarkdownFrontmatterBuilder,
         MarkdownImageBuilder,
         MarkdownImagePolicy,
         MarkdownImageRefusal,

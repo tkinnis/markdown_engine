@@ -5,7 +5,12 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart'
     show
+        AbbrInlineNode,
+        AlertNode,
         CodeBlockNode,
+        DefinitionListNode,
+        FootnoteSectionNode,
+        FrontmatterNode,
         ImageNode,
         MarkdownOptions,
         MarkdownUrlPolicy,
@@ -125,6 +130,62 @@ final class MarkdownImageRequest {
 typedef MarkdownImageRequestBuilder = Widget? Function(
   BuildContext context,
   MarkdownImageRequest request,
+);
+
+/// Builder that draws a whole GitHub-style alert.
+///
+/// [body] is the engine-built column of the alert's children, or
+/// `SizedBox.shrink()` when the alert has none. The builder returns the entire
+/// alert: title, icon, border and padding. The engine adds no chrome, no
+/// `Semantics` and no selection exclusion around the result, so a builder that
+/// wants the default accessibility label supplies its own (for example
+/// `Semantics(container: true, label: 'Note alert')`).
+typedef MarkdownAlertBuilder = Widget Function(
+  BuildContext context,
+  AlertNode node,
+  Widget body,
+);
+
+/// Builder that draws the footnote section.
+///
+/// [notes] holds one engine-built footnote definition per
+/// [FootnoteSectionNode.definitions] entry, in order, each with its anchor
+/// target, ordinal gutter, back-links and nested block scope. The builder
+/// replaces only the section chrome: the rule and the spacing between notes.
+typedef MarkdownFootnoteSectionBuilder = Widget Function(
+  BuildContext context,
+  FootnoteSectionNode node,
+  List<Widget> notes,
+);
+
+/// Builder that draws a definition list.
+///
+/// [items] holds one engine-built widget per [DefinitionListNode.groups]
+/// entry: the term plus its indented definitions. The builder replaces the
+/// spacing between groups and the container.
+typedef MarkdownDefinitionListBuilder = Widget Function(
+  BuildContext context,
+  DefinitionListNode node,
+  List<Widget> items,
+);
+
+/// Builder that draws a shown frontmatter card.
+///
+/// It replaces the whole card and is not called when the frontmatter is
+/// hidden.
+typedef MarkdownFrontmatterBuilder = Widget Function(
+  BuildContext context,
+  FrontmatterNode node,
+);
+
+/// Builder that decorates an abbreviation.
+///
+/// [child] is the engine-built label: the abbreviation's text with its dotted
+/// underline. The result replaces the default tooltip.
+typedef MarkdownAbbrBuilder = Widget Function(
+  BuildContext context,
+  AbbrInlineNode node,
+  Widget child,
 );
 
 final RegExp _percentPattern = RegExp(r'^\s*(\d+(?:\.\d+)?)\s*%$');
@@ -256,7 +317,29 @@ final class MarkdownBuilderDelegates {
     this.linkFilter,
     this.imageUrlPolicy,
     this.imageRequestBuilder,
-  }) : _hasImageBuilder = imageBuilder != null || imageRequestBuilder != null;
+    this.alertBuilder,
+    this.footnoteSectionBuilder,
+    this.definitionListBuilder,
+    this.frontmatterBuilder,
+    this.abbrBuilder,
+  }) : _hasImageBuilder = imageBuilder != null || imageRequestBuilder != null,
+       _hasInlineConsumerBuilder =
+           imageBuilder != null ||
+           imageRequestBuilder != null ||
+           mathInlineBuilder != null ||
+           abbrBuilder != null,
+       _hasConsumerNodeBuilder =
+           mathInlineBuilder != null ||
+           mathBlockBuilder != null ||
+           diagramBuilder != null ||
+           codeBlockBuilder != null ||
+           imageBuilder != null ||
+           imageRequestBuilder != null ||
+           alertBuilder != null ||
+           footnoteSectionBuilder != null ||
+           definitionListBuilder != null ||
+           frontmatterBuilder != null ||
+           abbrBuilder != null;
 
   /// Policy governing remote image loading (`block` by default for privacy).
   final MarkdownImagePolicy imagePolicy;
@@ -293,7 +376,9 @@ final class MarkdownBuilderDelegates {
   final bool enableBuiltInMermaid;
 
   /// Whether custom node builders ([codeBlockBuilder], [diagramBuilder],
-  /// [imageBuilder], [mathBlockBuilder], and [mathInlineBuilder]) read source
+  /// [imageBuilder], [mathBlockBuilder], [mathInlineBuilder], [alertBuilder],
+  /// [footnoteSectionBuilder], [definitionListBuilder], [frontmatterBuilder]
+  /// and [abbrBuilder]) read source
   /// positions late through `MarkdownBlockScope.spanOf` instead of capturing
   /// `node.span` during build.
   ///
@@ -375,7 +460,49 @@ final class MarkdownBuilderDelegates {
   /// [MarkdownImageRequest.widthFraction] itself.
   final MarkdownImageRequestBuilder? imageRequestBuilder;
 
+  /// Optional builder that draws a whole alert; see [MarkdownAlertBuilder].
+  ///
+  /// Called only for an [AlertNode]: under `alertPlacement: topLevel` a quoted
+  /// alert stays a block quote and never reaches it. Replaces the engine's
+  /// alert chrome, including its semantics label. Runs at build time.
+  final MarkdownAlertBuilder? alertBuilder;
+
+  /// Optional builder that draws the footnote section; see
+  /// [MarkdownFootnoteSectionBuilder].
+  ///
+  /// Not called when the section has no definitions. Anchor registration for
+  /// `fn-<label>` stays inside the engine-built notes.
+  final MarkdownFootnoteSectionBuilder? footnoteSectionBuilder;
+
+  /// Optional builder that draws a definition list; see
+  /// [MarkdownDefinitionListBuilder].
+  ///
+  /// Not called when the list has no groups.
+  final MarkdownDefinitionListBuilder? definitionListBuilder;
+
+  /// Optional builder that draws a shown frontmatter card; see
+  /// [MarkdownFrontmatterBuilder].
+  ///
+  /// Never called when `showFrontmatter` is `false`. Under
+  /// `copyTextStyle: rendered` the card copies whole as its rendered text,
+  /// whatever the builder draws. Replaces the engine's semantics label.
+  final MarkdownFrontmatterBuilder? frontmatterBuilder;
+
+  /// Optional builder that decorates an abbreviation; see
+  /// [MarkdownAbbrBuilder].
+  ///
+  /// Called for `*[X]: title` abbreviations and for HTML `<abbr title>` pairs.
+  /// A node for an HTML pair is synthetic: it is created at each build, equal
+  /// to another only by value, with the open tag's span and the pair's inner
+  /// nodes as children. The context is the enclosing paragraph's. The engine
+  /// still wraps the result in its semantics label and tooltip text and in the
+  /// enclosing link. Beyond the inline HTML nesting limit the engine draws
+  /// plain text and does not call it.
+  final MarkdownAbbrBuilder? abbrBuilder;
+
   final bool _hasImageBuilder;
+  final bool _hasInlineConsumerBuilder;
+  final bool _hasConsumerNodeBuilder;
 
   /// Whether [imageBuilder] or [imageRequestBuilder] is set. Not part of `==`.
   bool get hasImageBuilder => _hasImageBuilder;
@@ -401,6 +528,11 @@ final class MarkdownBuilderDelegates {
     MarkdownLinkFilter? linkFilter,
     MarkdownUrlPolicy? imageUrlPolicy,
     MarkdownImageRequestBuilder? imageRequestBuilder,
+    MarkdownAlertBuilder? alertBuilder,
+    MarkdownFootnoteSectionBuilder? footnoteSectionBuilder,
+    MarkdownDefinitionListBuilder? definitionListBuilder,
+    MarkdownFrontmatterBuilder? frontmatterBuilder,
+    MarkdownAbbrBuilder? abbrBuilder,
   }) {
     return MarkdownBuilderDelegates(
       imagePolicy: imagePolicy ?? this.imagePolicy,
@@ -423,6 +555,13 @@ final class MarkdownBuilderDelegates {
       linkFilter: linkFilter ?? this.linkFilter,
       imageUrlPolicy: imageUrlPolicy ?? this.imageUrlPolicy,
       imageRequestBuilder: imageRequestBuilder ?? this.imageRequestBuilder,
+      alertBuilder: alertBuilder ?? this.alertBuilder,
+      footnoteSectionBuilder:
+          footnoteSectionBuilder ?? this.footnoteSectionBuilder,
+      definitionListBuilder:
+          definitionListBuilder ?? this.definitionListBuilder,
+      frontmatterBuilder: frontmatterBuilder ?? this.frontmatterBuilder,
+      abbrBuilder: abbrBuilder ?? this.abbrBuilder,
     );
   }
 
@@ -483,10 +622,15 @@ final class MarkdownBuilderDelegates {
           urlPolicy == other.urlPolicy &&
           linkFilter == other.linkFilter &&
           imageUrlPolicy == other.imageUrlPolicy &&
-          imageRequestBuilder == other.imageRequestBuilder;
+          imageRequestBuilder == other.imageRequestBuilder &&
+          alertBuilder == other.alertBuilder &&
+          footnoteSectionBuilder == other.footnoteSectionBuilder &&
+          definitionListBuilder == other.definitionListBuilder &&
+          frontmatterBuilder == other.frontmatterBuilder &&
+          abbrBuilder == other.abbrBuilder;
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll(<Object?>[
     imagePolicy,
     remoteImagesApproved,
     onLoadRemoteImages,
@@ -506,7 +650,12 @@ final class MarkdownBuilderDelegates {
     linkFilter,
     imageUrlPolicy,
     imageRequestBuilder,
-  );
+    alertBuilder,
+    footnoteSectionBuilder,
+    definitionListBuilder,
+    frontmatterBuilder,
+    abbrBuilder,
+  ]);
 }
 
 /// Returns [delegates] with the document's image policy bound into
@@ -530,11 +679,12 @@ MarkdownBuilderDelegates bindDocumentImagePolicy(
 /// Returns whether [delegates] configures any custom consumer node builder
 /// that may capture AST source positions during build.
 bool hasConsumerNodeBuilders(MarkdownBuilderDelegates delegates) =>
-    delegates.mathInlineBuilder != null ||
-    delegates.mathBlockBuilder != null ||
-    delegates.diagramBuilder != null ||
-    delegates.codeBlockBuilder != null ||
-    delegates.hasImageBuilder;
+    delegates._hasConsumerNodeBuilder;
+
+/// Returns whether [delegates] configures a builder that runs for an inline
+/// node: an image, inline math or an abbreviation.
+bool hasInlineConsumerBuilders(MarkdownBuilderDelegates delegates) =>
+    delegates._hasInlineConsumerBuilder;
 
 /// Strips ASCII/Unicode control, whitespace, and invisible zero-width
 /// characters from [input] without unwrapping `<...>` angle brackets.

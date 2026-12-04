@@ -1,4 +1,4 @@
-import 'package:flutter/widgets.dart' show BuildContext, Widget;
+import 'package:flutter/widgets.dart' show BuildContext, SizedBox, Widget;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 
@@ -40,5 +40,46 @@ void main() {
     );
     expect(delegates.linkFilter, same(filter));
     expect(MarkdownImageRefusal.values, hasLength(3));
+  });
+
+  test('the barrel exports the block decorator builder types and nodes', () {
+    // Mutation: drop DefinitionGroup, MarkdownAbbrBuilder or any other block
+    // decorator type from a show list.
+    Widget alert(BuildContext c, AlertNode n, Widget body) => body;
+    Widget notes(BuildContext c, FootnoteSectionNode n, List<Widget> w) =>
+        w.first;
+    Widget items(BuildContext c, DefinitionListNode n, List<Widget> w) =>
+        w.first;
+    Widget front(BuildContext c, FrontmatterNode n) => const SizedBox();
+    Widget abbr(BuildContext c, AbbrInlineNode n, Widget w) => w;
+    final MarkdownAlertBuilder a = alert;
+    final MarkdownFootnoteSectionBuilder f = notes;
+    final MarkdownDefinitionListBuilder d = items;
+    final MarkdownFrontmatterBuilder m = front;
+    final MarkdownAbbrBuilder b = abbr;
+    final MarkdownBuilderDelegates delegates = MarkdownBuilderDelegates(
+      alertBuilder: a,
+      footnoteSectionBuilder: f,
+      definitionListBuilder: d,
+      frontmatterBuilder: m,
+      abbrBuilder: b,
+    );
+    expect(delegates.abbrBuilder, same(abbr));
+    final MarkdownDocument doc = const MarkdownEngine().parse(
+      '*[X]: y\n\nX\n\nterm\n: def\n\nfn[^1]\n\n[^1]: note\n',
+      options: MarkdownOptions.extended(),
+    );
+    final Object first = doc.blocks.first;
+    expect(first is HtmlBlockNode, isFalse);
+    expect(first is AlertNode, isFalse);
+    expect(first is FrontmatterNode, isFalse);
+    expect(
+      doc.blocks.whereType<DefinitionListNode>().single.groups,
+      isA<List<DefinitionGroup>>(),
+    );
+    expect(
+      doc.blocks.whereType<FootnoteSectionNode>().single.definitions,
+      isA<List<FootnoteDefinitionNode>>(),
+    );
   });
 }
