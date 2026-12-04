@@ -1867,20 +1867,17 @@ final class _InlineResolver {
       case RawFrontmatter():
         return raw.node;
       case RawParagraph():
-        final bool hasMeta =
-            raw.contentEndLine != 0 ||
-            raw.lineNumbers != null ||
-            raw.trimmedWithDartTrim;
-        if (hasMeta) {
-          _sc._activeContentEndLine = raw.contentEndLine;
-          _sc._activeLineNumbers = raw.lineNumbers;
-          _sc._activeTrimDartWs = raw.trimmedWithDartTrim;
+        final ParagraphSourceLines? lines = raw.sourceLines;
+        if (lines != null) {
+          _sc._activeContentEndLine = lines.contentEndLine;
+          _sc._activeLineNumbers = lines.lineNumbers;
+          _sc._activeTrimDartWs = lines.trimmedWithDartTrim;
         }
         final List<MarkdownInlineNode> ch = _parseInlineString(
           raw.rawText,
           raw.span,
         );
-        if (hasMeta) {
+        if (lines != null) {
           _sc._activeContentEndLine = 0;
           _sc._activeLineNumbers = null;
           _sc._activeTrimDartWs = false;
@@ -2024,21 +2021,18 @@ final class _InlineResolver {
           contentIdentity: prev.contentIdentity,
         );
       case RawParagraph():
-        final bool hasMeta =
-            raw.contentEndLine != 0 ||
-            raw.lineNumbers != null ||
-            raw.trimmedWithDartTrim;
-        if (hasMeta) {
-          _sc._activeContentEndLine = raw.contentEndLine;
-          _sc._activeLineNumbers = raw.lineNumbers;
-          _sc._activeTrimDartWs = raw.trimmedWithDartTrim;
+        final ParagraphSourceLines? lines = raw.sourceLines;
+        if (lines != null) {
+          _sc._activeContentEndLine = lines.contentEndLine;
+          _sc._activeLineNumbers = lines.lineNumbers;
+          _sc._activeTrimDartWs = lines.trimmedWithDartTrim;
         }
         final List<MarkdownInlineNode> ch = _parseInlineStringWithCarry(
           raw.rawText,
           raw.span,
           carry,
         );
-        if (hasMeta) {
+        if (lines != null) {
           _sc._activeContentEndLine = 0;
           _sc._activeLineNumbers = null;
           _sc._activeTrimDartWs = false;

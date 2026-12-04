@@ -160,16 +160,38 @@ final class RawParagraph extends RawBlock {
     required super.span,
     required this.rawText,
     this.hasDefListStarter = false,
-    this.contentEndLine = 0,
-    this.lineNumbers,
-    this.trimmedWithDartTrim = false,
+    this.sourceLines,
     super.endsWithBlankLine,
   });
 
   final String rawText;
   final bool hasDefListStarter;
+
+  /// Document lines [rawText] was taken from, when they are not the
+  /// contiguous lines ending at the span's end line; null otherwise.
+  final ParagraphSourceLines? sourceLines;
+}
+
+/// The document lines a [RawParagraph] was taken from, for paragraphs whose
+/// text is not the contiguous lines ending at the block's end line.
+final class ParagraphSourceLines {
+  /// Creates the source lines of a paragraph.
+  const ParagraphSourceLines({
+    this.contentEndLine = 0,
+    this.lineNumbers,
+    this.trimmedWithDartTrim = false,
+  });
+
+  /// Document line the paragraph content ends on, or `0` when the span's end
+  /// line applies.
   final int contentEndLine;
+
+  /// Document line of each line of the paragraph text, or null when the
+  /// lines are contiguous.
   final Int32List? lineNumbers;
+
+  /// Whether the paragraph text was trimmed with Dart's `String.trim` rather
+  /// than with space and tab trimming.
   final bool trimmedWithDartTrim;
 }
 
@@ -182,8 +204,7 @@ final class RawHeading extends RawBlock {
     required this.rawText,
     required this.isSetext,
     this.explicitId,
-    this.contentMeasure = -1,
-    this.contentEndLine = 0,
+    this.contentLocator = -1,
     super.endsWithBlankLine,
   });
 
@@ -191,8 +212,19 @@ final class RawHeading extends RawBlock {
   final String rawText;
   final bool isSetext;
   final String? explicitId;
-  final int contentMeasure;
-  final int contentEndLine;
+
+  /// Where the heading's content ends in the source: a non-negative length
+  /// of the trimmed content on its last line, or `-1 - endLine` when only the
+  /// document line the content ends on is known (`-1` when neither is).
+  final int contentLocator;
+
+  /// Length of the heading content on its last source line, or `-1` when
+  /// [contentEndLine] locates it instead.
+  int get contentMeasure => contentLocator >= 0 ? contentLocator : -1;
+
+  /// Document line the heading content ends on, or `0` when
+  /// [contentMeasure] locates it.
+  int get contentEndLine => contentLocator >= 0 ? 0 : -1 - contentLocator;
 }
 
 /// Intermediate Phase 1 code block node.
@@ -1585,16 +1617,14 @@ final class _HeadingOpenBlock extends _OpenBlock {
     required this.rawText,
     required this.isSetext,
     this.explicitId,
-    this.contentMeasure = -1,
-    this.contentEndLine = 0,
+    this.contentLocator = -1,
   });
 
   final int level;
   final String rawText;
   final bool isSetext;
   final String? explicitId;
-  final int contentMeasure;
-  final int contentEndLine;
+  final int contentLocator;
 }
 
 final class _CodeOpenBlock extends _OpenBlock {
@@ -3296,7 +3326,7 @@ final class _BlockEngine {
               rawText: _atxContent,
               isSetext: false,
               explicitId: _atxExplicitId,
-              contentMeasure: _atxContentMeasure,
+              contentLocator: _atxContentMeasure,
             ),
             cursor,
           );
@@ -4076,8 +4106,9 @@ final class _BlockEngine {
       rawText: _explicitText,
       isSetext: true,
       explicitId: _explicitId,
-      contentMeasure: setextContentMeasure,
-      contentEndLine: setextContentEndLine,
+      contentLocator: setextContentMeasure >= 0
+          ? setextContentMeasure
+          : -1 - setextContentEndLine,
     )..extendSpan(cursor.spanEndOffset, cursor.lineNumber);
     _addChild(heading, cursor);
     _popLeaf();
@@ -5018,7 +5049,9 @@ final class _BlockEngine {
             span: span,
             rawText: extracted.text,
             hasDefListStarter: block.hasDefListStarter,
-            lineNumbers: extracted.lineNumbers,
+            sourceLines: extracted.lineNumbers == null
+                ? null
+                : ParagraphSourceLines(lineNumbers: extracted.lineNumbers),
             endsWithBlankLine: block.endsWithBlank,
           );
         }
@@ -5041,8 +5074,7 @@ final class _BlockEngine {
         rawText: block.rawText,
         isSetext: block.isSetext,
         explicitId: block.explicitId,
-        contentMeasure: block.contentMeasure,
-        contentEndLine: block.contentEndLine,
+        contentLocator: block.contentLocator,
         endsWithBlankLine: block.endsWithBlank,
       );
     }
@@ -5404,7 +5436,7 @@ final class _BlockEngine {
         if (firstColonIdx >= 1) {
           final int blocksBeforeDefList = _blockCount;
           final List<RawDefGroup> groups = <RawDefGroup>[];
-          final Int32List? bLineNums = b.lineNumbers;
+          final Int32List? bLineNums = b.sourceLines?.lineNumbers;
           int bLineAt(int idx) => bLineNums != null
               ? bLineNums[idx]
               : b.span.endLine - (lines.length - 1) + idx;
@@ -5470,9 +5502,11 @@ final class _BlockEngine {
                   blockId: _nextId(),
                   span: b.span,
                   rawText: defText,
-                  contentEndLine: defSpanLines.endLine,
-                  lineNumbers: defSpanLines.lineNumbers,
-                  trimmedWithDartTrim: true,
+                  sourceLines: ParagraphSourceLines(
+                    contentEndLine: defSpanLines.endLine,
+                    lineNumbers: defSpanLines.lineNumbers,
+                    trimmedWithDartTrim: true,
+                  ),
                 ),
               ]);
               currentDefLines.clear();
@@ -5537,7 +5571,7 @@ final class _BlockEngine {
             }
             if (next is RawParagraph && next.rawText.startsWith(':')) {
               final List<String> nextLines = next.rawText.split('\n');
-              final Int32List? nextLineNums = next.lineNumbers;
+              final Int32List? nextLineNums = next.sourceLines?.lineNumbers;
               int nextLineAt(int idx) => nextLineNums != null
                   ? nextLineNums[idx]
                   : next.span.endLine - (nextLines.length - 1) + idx;
@@ -5555,10 +5589,12 @@ final class _BlockEngine {
                       blockId: _nextId(),
                       span: next.span,
                       rawText: _stripColonPrefix(l),
-                      contentEndLine: nextLineAt(k),
-                      lineNumbers: nextLineNums != null
-                          ? Int32List.sublistView(nextLineNums, k, k + 1)
-                          : null,
+                      sourceLines: ParagraphSourceLines(
+                        contentEndLine: nextLineAt(k),
+                        lineNumbers: nextLineNums != null
+                            ? Int32List.sublistView(nextLineNums, k, k + 1)
+                            : null,
+                      ),
                     ),
                   ]);
                 } else if (defs.isNotEmpty && defs.last.last is RawParagraph) {
@@ -5567,14 +5603,16 @@ final class _BlockEngine {
                     blockId: prevP.blockId,
                     span: next.span,
                     rawText: '${prevP.rawText}\n$l',
-                    contentEndLine: nextLineAt(k),
-                    lineNumbers: nextLineNums != null && nextDefStartIdx >= 0
-                        ? Int32List.sublistView(
-                            nextLineNums,
-                            nextDefStartIdx,
-                            k + 1,
-                          )
-                        : null,
+                    sourceLines: ParagraphSourceLines(
+                      contentEndLine: nextLineAt(k),
+                      lineNumbers: nextLineNums != null && nextDefStartIdx >= 0
+                          ? Int32List.sublistView(
+                              nextLineNums,
+                              nextDefStartIdx,
+                              k + 1,
+                            )
+                          : null,
+                    ),
                   );
                 }
               }
