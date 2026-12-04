@@ -2187,16 +2187,23 @@ void main() {
         ) {
           return rec.paragraphs.singleWhere(
             (_RecordedDrawParagraph p) =>
-                p.offset.dx == 0.0 && (p.offset.dy - targetY).abs() < 1e-6,
+                p.offset.dx.abs() < 1.0 && (p.offset.dy - targetY).abs() < 1e-6,
           );
         }
+
+        // For TextAlign.end in LTR, TextPainter paints the paragraph at
+        // offset.dx = markerDx + (contentWidth - paragraph.width), so
+        // offset.dx + paragraph.width equals the exact laid-out markerWidth
+        // even when Skia floors or float32-rounds paragraph.width.
+        double paintedMarkerRightEdge(_RecordedDrawParagraph p) =>
+            p.offset.dx + p.paragraph.width;
 
         final double dxBefore10 = canvasBox.debugTextRuns.first.offset.dx;
         final double dyBefore10 = canvasBox.debugTextRuns.first.offset.dy;
         expect(dxBefore10, closeTo(26.0 + 8.0, 1e-6));
         final _RecordingCanvas recBefore10 = _recordRenderBoxPaint(canvasBox);
         expect(
-          findMarkerAtY(recBefore10, dyBefore10).paragraph.width,
+          paintedMarkerRightEdge(findMarkerAtY(recBefore10, dyBefore10)),
           closeTo(26.0, 1e-6),
         );
 
@@ -2211,7 +2218,7 @@ void main() {
         expect(dxAfter10, greaterThan(dxBefore10));
         final _RecordingCanvas recAfter10 = _recordRenderBoxPaint(canvasBox);
         expect(
-          findMarkerAtY(recAfter10, dyAfter10).paragraph.width,
+          paintedMarkerRightEdge(findMarkerAtY(recAfter10, dyAfter10)),
           closeTo(31.2, 1e-6),
         );
 
@@ -2252,11 +2259,11 @@ void main() {
 
         final _RecordingCanvas recTwo = _recordRenderBoxPaint(twoCanvas);
         expect(
-          findMarkerAtY(recTwo, firstListY).paragraph.width,
+          paintedMarkerRightEdge(findMarkerAtY(recTwo, firstListY)),
           closeTo(26.0, 1e-6),
         );
         expect(
-          findMarkerAtY(recTwo, secondListY).paragraph.width,
+          paintedMarkerRightEdge(findMarkerAtY(recTwo, secondListY)),
           closeTo(41.6, 1e-6),
         );
       },

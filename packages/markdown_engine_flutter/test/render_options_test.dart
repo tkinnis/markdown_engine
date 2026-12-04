@@ -188,6 +188,7 @@ void main() {
                 canvasNode.getSemanticsData().flagsCollection.isHeader,
                 isFalse,
               );
+              expect(_collectHeaderSemantics(tester), isEmpty);
               expect(countOccurrences(labels, 'Top-Level Heading'), 1);
               expect(countOccurrences(labels, 'Heading Inside List Item'), 1);
               expect(countOccurrences(labels, 'Body paragraph.'), 1);
@@ -265,9 +266,9 @@ void main() {
             ),
           );
 
-          // 4. MarkdownView.streaming (canvasFull exposes one semantics label
-          // with zero child SemanticsNodes; post-finish widget view honors
-          // headingSemantics).
+          // 4. Pure-canvas MarkdownView.streaming (canvasFull exposes one
+          // semantics label with zero child SemanticsNodes both while
+          // streaming and after finish()).
           final StreamingMarkdownController stream =
               StreamingMarkdownController();
           addTearDown(stream.dispose);
@@ -280,10 +281,9 @@ void main() {
             ),
           );
 
-          // Post-finish parity
           stream.finish();
           await tester.pump();
-          await verifyHeadersForModes(
+          await verifySingleLabelCanvas(
             (MarkdownRenderOptions opts) => MarkdownView.streaming(
               controller: stream,
               selectable: false,
@@ -291,7 +291,93 @@ void main() {
             ),
           );
 
-          // 5. IntrinsicHeight over non-scrolling MarkdownView.streaming across
+          // 5. Hybrid MarkdownView.streaming (settled prefix renders as
+          // SliverMarkdownDocument widgets honoring headingSemantics while the
+          // unsettled tail stays on MarkdownStreamingCanvasLeaf with one label
+          // and zero child SemanticsNodes; finish() transitions the whole
+          // document to widget headers).
+          final StreamingMarkdownController hybridStream =
+              StreamingMarkdownController();
+          addTearDown(hybridStream.dispose);
+          hybridStream.append('> [!NOTE]\n> Alert\n\n$fixture');
+          for (final MarkdownHeadingSemantics mode
+              in const <MarkdownHeadingSemantics>[
+                MarkdownHeadingSemantics.all,
+                MarkdownHeadingSemantics.topLevel,
+                MarkdownHeadingSemantics.none,
+                MarkdownHeadingSemantics.all,
+              ]) {
+            await tester.pumpWidget(
+              MaterialApp(
+                home: Scaffold(
+                  body: MarkdownView.streaming(
+                    controller: hybridStream,
+                    selectable: false,
+                    renderOptions: MarkdownRenderOptions(
+                      headingSemantics: mode,
+                    ),
+                  ),
+                ),
+              ),
+            );
+            await tester.pump();
+            expect(tester.takeException(), isNull);
+            expect(find.byType(SliverMarkdownDocument), findsOneWidget);
+            expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
+
+            final List<({String label, int headingLevel})> headers =
+                _collectHeaderSemantics(tester);
+            switch (mode) {
+              case MarkdownHeadingSemantics.all:
+              case MarkdownHeadingSemantics.topLevel:
+                expect(headers, hasLength(1));
+                expect(headers.single.label, contains('Top-Level Heading'));
+                expect(headers.single.headingLevel, 1);
+              case MarkdownHeadingSemantics.none:
+                expect(headers, isEmpty);
+            }
+
+            final SemanticsNode tailCanvasNode = tester.getSemantics(
+              find.byType(MarkdownStreamingCanvasLeaf),
+            );
+            int tailChildCount = 0;
+            final List<String> tailLabels = <String>[];
+            void walkTail(SemanticsNode node, {required bool isRoot}) {
+              if (!isRoot) {
+                tailChildCount++;
+              }
+              final String label = node.getSemanticsData().label;
+              if (label.isNotEmpty) {
+                tailLabels.add(label);
+              }
+              node.visitChildren((SemanticsNode child) {
+                walkTail(child, isRoot: false);
+                return true;
+              });
+            }
+
+            walkTail(tailCanvasNode, isRoot: true);
+            expect(tailChildCount, 0);
+            expect(
+              tailCanvasNode.getSemanticsData().flagsCollection.isHeader,
+              isFalse,
+            );
+            expect(countOccurrences(tailLabels, 'Heading Inside List Item'), 1);
+          }
+
+          hybridStream.finish();
+          await tester.pump();
+          await verifyHeadersForModes(
+            (MarkdownRenderOptions opts) => MarkdownView.streaming(
+              controller: hybridStream,
+              selectable: false,
+              renderOptions: opts,
+            ),
+          );
+          expect(find.byType(MarkdownStreamingCanvasLeaf), findsNothing);
+          expect(find.byType(SliverMarkdownDocument), findsOneWidget);
+
+          // 6. IntrinsicHeight over non-scrolling MarkdownView.streaming across
           // headingSemantics toggles (exercises computeMinIntrinsicHeight ->
           // _ensureLayoutSynced without triggering semantics-parent assertions).
           final StreamingMarkdownController intrinsicStream =
