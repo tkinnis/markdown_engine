@@ -55,7 +55,7 @@ final class MarkdownRenderOptions {
   /// `innerText` reads it: soft breaks are spaces (or `\n` under
   /// `softBreakAsHardBreak`), an alert's title is copied, list markers and
   /// task checkboxes are not, footnote back-link arrows are, and blocks are
-  /// joined by a blank line. Under [MarkdownView] a drag over the whole
+  /// joined by a blank line. Under `MarkdownView` a drag over the whole
   /// document and Select All copy the same text. Under a
   /// `SliverMarkdownDocument` alone each block copies its own rendered text,
   /// and joining blocks is left to the enclosing selection area. A block

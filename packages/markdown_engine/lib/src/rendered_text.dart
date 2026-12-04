@@ -105,7 +105,7 @@ final class MarkdownRenderedText {
   /// A match in a `<details>` summary yields a path ending at the details
   /// node; a match in its body yields a path that continues into the child
   /// block. The ranges are produced by one walk of the block's subtree per
-  /// call, so [MarkdownDocument.renderedTextOf] itself records none.
+  /// call, so `MarkdownDocument.renderedTextOf` itself records none.
   List<MarkdownBlockNode> blockPathAt(int renderedOffset) {
     final MarkdownBlockNode? block = _block;
     if (block == null || renderedOffset < 0 || renderedOffset >= text.length) {

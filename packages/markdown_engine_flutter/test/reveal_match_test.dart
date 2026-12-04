@@ -1,5 +1,6 @@
+import 'dart:async' show unawaited;
+
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
@@ -21,7 +22,7 @@ Future<MarkdownRevealResult> _reveal(
   Future<MarkdownRevealResult> future,
 ) async {
   MarkdownRevealResult? result;
-  future.then((MarkdownRevealResult r) => result = r);
+  unawaited(future.then((MarkdownRevealResult r) => result = r));
   for (int i = 0; i < 60 && result == null; i++) {
     await tester.pump(const Duration(milliseconds: 50));
   }
@@ -204,5 +205,3 @@ void main() {
     });
   });
 }
-
-void unawaited(Future<void> _) {}
