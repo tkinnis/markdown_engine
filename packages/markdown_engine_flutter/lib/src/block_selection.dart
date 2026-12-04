@@ -16,12 +16,30 @@ import 'fast_text.dart';
 import 'render_options.dart';
 import 'rendered_alignment.dart';
 
+/// The copy binding a block's selection container carries when
+/// `copyTextStyle` is rendered: the block's id, a provider of its rendered
+/// text, and whether a selection inside it copies as the whole of that text.
+///
+/// A shown frontmatter card is atomic: its drawn text (badge, rows, chips) is
+/// not a slice of its rendered text, so any non-empty selection inside it
+/// copies the card's rendered text, the same text Select All and find read.
+({String blockId, String Function() renderedText, bool atomic})
+markdownCopyBindingFor(
+  MarkdownBlockNode block,
+  String Function() renderedText,
+) => (
+  blockId: block.blockId,
+  renderedText: renderedText,
+  atomic: block is FrontmatterNode,
+);
+
 /// Returns whether [block] can register two or more [Selectable]s, or invokes
 /// a consumer widget builder whose subtree is unknown, and so mounts under its
 /// own [SelectionContainer].
 ///
 /// A block that answers `false` registers at most one [Selectable] with the
-/// enclosing registrar, so it needs no container of its own.
+/// enclosing registrar, so it needs no container of its own. An alert with an
+/// [MarkdownBuilderDelegates.alertBuilder] always needs one.
 bool blockNeedsOwnSelectionContainer(
   MarkdownBlockNode block,
   MarkdownBuilderDelegates delegates, {
@@ -41,11 +59,9 @@ bool blockNeedsOwnSelectionContainer(
       delegates,
       showFrontmatter,
     ),
-    AlertNode() => _blockListNeedsContainer(
-      block.children,
-      delegates,
-      showFrontmatter,
-    ),
+    AlertNode() =>
+      delegates.alertBuilder != null ||
+          _blockListNeedsContainer(block.children, delegates, showFrontmatter),
     ListNode() =>
       block.items.length > 1 ||
           (block.items.length == 1 &&
@@ -223,7 +239,7 @@ final class MarkdownBlockSelectionContainerDelegate
 
   /// Set when `copyTextStyle` is rendered: the block's id and a provider of
   /// its rendered text, from which [getSelectedContent] composes the copy.
-  ({String blockId, String Function() renderedText})? copyBinding;
+  ({String blockId, String Function() renderedText, bool atomic})? copyBinding;
 
   /// The text leaves under this delegate in order, each with the selectable
   /// that selects it, or `null` when a selectable of another kind is
@@ -258,10 +274,16 @@ final class MarkdownBlockSelectionContainerDelegate
 
   @override
   SelectedContent? getSelectedContent() {
-    final ({String blockId, String Function() renderedText})? binding =
-        copyBinding;
+    final ({String blockId, String Function() renderedText, bool atomic})?
+    binding = copyBinding;
     if (binding == null) {
       return super.getSelectedContent();
+    }
+    if (binding.atomic) {
+      final SelectedContent? own = super.getSelectedContent();
+      return own == null || own.plainText.isEmpty
+          ? own
+          : SelectedContent(plainText: binding.renderedText());
     }
     final String? text = _renderedSelection(binding.renderedText());
     return text == null

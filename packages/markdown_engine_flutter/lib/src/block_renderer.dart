@@ -3067,10 +3067,13 @@ Widget _buildFootnoteDefinition(
       children: <Widget>[
         SizedBox(
           width: bm.footnoteGutterWidth,
-          child: MarkdownRichText(
-            '${node.index > 0 ? node.index : 1}.',
-            textAlign: TextAlign.end,
-            style: noteTheme.bodyTextStyle(color: theme.muted),
+          child: _selectableUnlessRenderedCopy(
+            renderContext,
+            MarkdownRichText(
+              '${node.index > 0 ? node.index : 1}.',
+              textAlign: TextAlign.end,
+              style: noteTheme.bodyTextStyle(color: theme.muted),
+            ),
           ),
         ),
         bm.footnoteGutterGap == 8.0
@@ -3081,6 +3084,16 @@ Widget _buildFootnoteDefinition(
     ),
   );
 }
+
+/// Returns [child] excluded from selection when the copy text style is
+/// rendered, whose text has no counterpart for this decoration, and [child]
+/// itself otherwise.
+Widget _selectableUnlessRenderedCopy(
+  MarkdownBlockRenderContext renderContext,
+  Widget child,
+) => renderContext.renderOptions.copyTextStyle == MarkdownTextStyle.rendered
+    ? SelectionContainer.disabled(child: child)
+    : child;
 
 bool _isStandaloneMediaParagraph(ParagraphNode node) {
   if (node.children.length != 1) {

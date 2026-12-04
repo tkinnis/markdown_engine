@@ -283,7 +283,11 @@ void main() {
         'without throwing', (WidgetTester tester) async {
       final MarkdownBlockSelectionContainerDelegate delegate =
           MarkdownBlockSelectionContainerDelegate()
-            ..copyBinding = (blockId: 'b', renderedText: () => 'rendered');
+            ..copyBinding = (
+              blockId: 'b',
+              renderedText: () => 'rendered',
+              atomic: false,
+            );
       addTearDown(delegate.dispose);
       delegate.add(_UnknownSelectable());
       expect(delegate.getSelectedContent(), isNull);
@@ -386,6 +390,153 @@ void main() {
       final String dragged = await _copy(tester, focus);
       expect(dragged, startsWith('Title\n\nFirst para wraps here.'));
       expect(await _selectAllCopy(tester, focus), dragged);
+    });
+  });
+
+  group('frontmatter card copy', () {
+    const String fixture = 'copy-frontmatter-and-footnote-backlinks';
+
+    Future<String> dragFromCard(
+      WidgetTester tester,
+      FocusNode focus,
+      String source, {
+      MarkdownRenderOptions options = _rendered,
+      MarkdownBuilderDelegates delegates = const MarkdownBuilderDelegates(),
+      required Finder from,
+      required Finder to,
+    }) async {
+      await tester.binding.setSurfaceSize(const Size(800, 2000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MarkdownView(
+              source,
+              focusNode: focus,
+              renderOptions: options,
+              delegates: delegates,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await _drag(
+        tester,
+        tester.getTopLeft(from) + const Offset(1, 5),
+        tester.getBottomRight(to) - const Offset(1, 5),
+      );
+      return _copy(tester, focus);
+    }
+
+    testWidgets('a drag from the card to the last footnote equals Select All', (
+      WidgetTester tester,
+    ) async {
+      _mockClipboard();
+      final String source = _corpus(fixture);
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      final String expected = const MarkdownEngine()
+          .parse(source)
+          .toPlainText(style: MarkdownTextStyle.rendered);
+      final String dragged = await dragFromCard(
+        tester,
+        focus,
+        source,
+        from: find.text('YAML'),
+        to: find.textContaining('break inside note'),
+      );
+      // A drag ends at the last character of the note; the back-link that
+      // Select All appends is not a selectable character.
+      expect(dragged, expected.replaceAll(' \u21A9', ''));
+      expect(await _selectAllCopy(tester, focus), expected);
+      // Mutation that fails this test: delete the atomic branch of
+      // getSelectedContent, so the copy falls back to the card's leaf text.
+    });
+
+    testWidgets('a drag inside the card copies its rendered text', (
+      WidgetTester tester,
+    ) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      final String dragged = await dragFromCard(
+        tester,
+        focus,
+        _corpus(fixture),
+        from: find.text('Copy Document'),
+        to: find.text('Copy Document'),
+      );
+      expect(dragged, 'title: Copy Document');
+      // Mutation that fails this test: copy the leaf slice of the card.
+    });
+
+    testWidgets('a drag over nested YAML copies its whole rendered text', (
+      WidgetTester tester,
+    ) async {
+      _mockClipboard();
+      final String source = _corpus('frontmatter-nested-yaml');
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      final String expected = const MarkdownEngine()
+          .parse(source)
+          .toPlainText(style: MarkdownTextStyle.rendered);
+      final String dragged = await dragFromCard(
+        tester,
+        focus,
+        source,
+        from: find.text('YAML'),
+        to: find.textContaining('Body After'),
+      );
+      expect(dragged, expected);
+      expect(dragged, startsWith('title: Release Manual'));
+      // Mutation that fails this test: align the card's leaves to its
+      // rendered text instead of copying the card whole.
+    });
+
+    testWidgets('a collapsed selection in the card copies nothing', (
+      WidgetTester tester,
+    ) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      await tester.binding.setSurfaceSize(const Size(800, 2000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MarkdownView(
+              _corpus(fixture),
+              focusNode: focus,
+              renderOptions: _rendered,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final Offset at = tester.getCenter(find.text('Copy Document'));
+      await _drag(tester, at, at);
+      expect(await _copy(tester, focus), isEmpty);
+      // Mutation that fails this test: return the card's rendered text
+      // without requiring a non-empty selection from the container.
+    });
+
+    testWidgets('the default copy style leaves the card leaf copy unchanged', (
+      WidgetTester tester,
+    ) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      final String dragged = await dragFromCard(
+        tester,
+        focus,
+        _corpus(fixture),
+        options: const MarkdownRenderOptions(),
+        from: find.text('YAML'),
+        to: find.textContaining('break inside note'),
+      );
+      expect(dragged, startsWith('YAMLFrontmattertitle: Copy Document'));
+      // Mutation that fails this test: apply the whole-card copy when the
+      // copy style is source.
     });
   });
 }

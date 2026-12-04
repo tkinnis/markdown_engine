@@ -1088,9 +1088,9 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
           );
       if (selectionDelegate != null && _copiesRenderedBlocks) {
         final MarkdownDocument document = widget.document;
-        selectionDelegate.copyBinding = (
-          blockId: blockId,
-          renderedText: () => document.renderedTextOf(block).text,
+        selectionDelegate.copyBinding = markdownCopyBindingFor(
+          block,
+          () => document.renderedTextOf(block).text,
         );
       }
 
@@ -1413,10 +1413,9 @@ final class _StreamingBlockSlotState extends State<_StreamingBlockSlot>
             blockController != null &&
                 widget.renderContext.renderOptions.copyTextStyle ==
                     MarkdownTextStyle.rendered
-            ? (
-                blockId: node.blockId,
-                renderedText: () =>
-                    blockController.document.renderedTextOf(node).text,
+            ? markdownCopyBindingFor(
+                node,
+                () => blockController.document.renderedTextOf(node).text,
               )
             : null;
       }

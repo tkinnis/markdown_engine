@@ -2758,9 +2758,9 @@ final class _NonScrollingPayloadHostState
           );
       if (selectionDelegate != null && _copiesRenderedBlocks) {
         final MarkdownDocument document = p.document;
-        selectionDelegate.copyBinding = (
-          blockId: blockId,
-          renderedText: () => document.renderedTextOf(block).text,
+        selectionDelegate.copyBinding = markdownCopyBindingFor(
+          block,
+          () => document.renderedTextOf(block).text,
         );
       }
       final bool canReuseCached =
