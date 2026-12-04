@@ -5218,11 +5218,44 @@ final class _BlockEngine {
           int bLineAt(int idx) => bLineNums != null
               ? bLineNums[idx]
               : b.span.endLine - (lines.length - 1) + idx;
-          final int termEndLine = bLineAt(firstColonIdx - 1);
-          final Int32List? termLineNumbers = bLineNums != null
-              ? Int32List.sublistView(bLineNums, 0, firstColonIdx)
-              : null;
+          ({int endLine, Int32List? lineNumbers}) alignTrimmedLines(
+            List<String> sliceLines,
+            int startIdx,
+            int endIdx,
+            int baseLineIdx,
+            String trimmedText,
+          ) {
+            if (trimmedText.isEmpty || baseLineIdx < 0) {
+              return (endLine: 0, lineNumbers: null);
+            }
+            int firstNonWs = startIdx;
+            while (firstNonWs < endIdx &&
+                sliceLines[firstNonWs].trim().isEmpty) {
+              firstNonWs++;
+            }
+            int lastNonWs = endIdx - 1;
+            while (lastNonWs >= firstNonWs &&
+                sliceLines[lastNonWs].trim().isEmpty) {
+              lastNonWs--;
+            }
+            if (firstNonWs > lastNonWs) {
+              return (endLine: 0, lineNumbers: null);
+            }
+            final int sliceStart = baseLineIdx + (firstNonWs - startIdx);
+            final int sliceEnd = baseLineIdx + (lastNonWs - startIdx);
+            return (
+              endLine: bLineAt(sliceEnd),
+              lineNumbers: bLineNums != null
+                  ? Int32List.sublistView(bLineNums, sliceStart, sliceEnd + 1)
+                  : null,
+            );
+          }
+
           String term = lines.sublist(0, firstColonIdx).join('\n').trim();
+          final ({int endLine, Int32List? lineNumbers}) termSpanLines =
+              alignTrimmedLines(lines, 0, firstColonIdx, 0, term);
+          final int termEndLine = termSpanLines.endLine;
+          final Int32List? termLineNumbers = termSpanLines.lineNumbers;
           final List<List<RawBlock>> defs = <List<RawBlock>>[];
           final List<String> currentDefLines = <String>[];
           int currentDefStartIdx = -1;
@@ -5234,38 +5267,21 @@ final class _BlockEngine {
                 _blockCount++;
               }
               final String defText = currentDefLines.join('\n').trim();
-              int firstNonWs = 0;
-              while (firstNonWs < currentDefLines.length &&
-                  currentDefLines[firstNonWs].trim().isEmpty) {
-                firstNonWs++;
-              }
-              int lastNonWs = currentDefLines.length - 1;
-              while (lastNonWs >= firstNonWs &&
-                  currentDefLines[lastNonWs].trim().isEmpty) {
-                lastNonWs--;
-              }
-              final int defContentEndLine;
-              final Int32List? defLineNumbers;
-              if (defText.isEmpty ||
-                  currentDefStartIdx < 0 ||
-                  firstNonWs > lastNonWs) {
-                defContentEndLine = 0;
-                defLineNumbers = null;
-              } else {
-                final int sliceStart = currentDefStartIdx + firstNonWs;
-                final int sliceEnd = currentDefStartIdx + lastNonWs;
-                defContentEndLine = bLineAt(sliceEnd);
-                defLineNumbers = bLineNums != null
-                    ? Int32List.sublistView(bLineNums, sliceStart, sliceEnd + 1)
-                    : null;
-              }
+              final ({int endLine, Int32List? lineNumbers}) defSpanLines =
+                  alignTrimmedLines(
+                    currentDefLines,
+                    0,
+                    currentDefLines.length,
+                    currentDefStartIdx,
+                    defText,
+                  );
               defs.add(<RawBlock>[
                 RawParagraph(
                   blockId: _nextId(),
                   span: b.span,
                   rawText: defText,
-                  contentEndLine: defContentEndLine,
-                  lineNumbers: defLineNumbers,
+                  contentEndLine: defSpanLines.endLine,
+                  lineNumbers: defSpanLines.lineNumbers,
                   trimmedWithDartTrim: true,
                 ),
               ]);

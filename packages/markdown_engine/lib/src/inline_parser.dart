@@ -3438,6 +3438,8 @@ final class _InlineScanner {
   bool _sawEmojiColon = false;
   bool _sawSmartPunct = false;
   int _lastCollectedMaxDepth = 0;
+  int _depthCappedFnStart = -1;
+  int _depthCappedFnClose = -1;
 
   MarkdownOptions get options => resolver.options;
   MarkdownBudgets get budgets => resolver.budgets;
@@ -3479,6 +3481,8 @@ final class _InlineScanner {
     _sawEmojiColon = false;
     _sawSmartPunct = false;
     _lastCollectedMaxDepth = 0;
+    _depthCappedFnStart = -1;
+    _depthCappedFnClose = -1;
   }
 
   int get _lastGtPos => _cachedLastGtPos ??= input.lastIndexOf('>');
@@ -4551,11 +4555,7 @@ final class _InlineScanner {
     final List<int> brackets = _bracketIndices ??= <int>[];
     if (brackets.length >= budgets.maxNestingDepth) {
       if (options.footnotes) {
-        _maybeRecordDepthCappedUndefinedFootnote(
-          pos,
-          isImage: isImage,
-          hasOuterBracket: brackets.isNotEmpty,
-        );
+        _queueDepthCappedUndefinedFootnote(pos, isImage: isImage);
       }
       _appendText(isImage ? '![' : '[', _span(pos, pos + markerLen));
       return pos + markerLen;
@@ -4576,38 +4576,16 @@ final class _InlineScanner {
   }
 
   @pragma('vm:never-inline')
-  void _maybeRecordDepthCappedUndefinedFootnote(
-    int pos, {
-    required bool isImage,
-    required bool hasOuterBracket,
-  }) {
+  void _queueDepthCappedUndefinedFootnote(int pos, {required bool isImage}) {
     final int fnStart = pos + (isImage ? 1 : 0);
     if (fnStart + 2 >= input.length || input.codeUnitAt(fnStart + 1) != 0x5E) {
       return;
     }
     final int close = _findFootnoteClose(fnStart + 2);
-    if (close == -1) {
-      return;
+    if (close != -1) {
+      _depthCappedFnStart = fnStart;
+      _depthCappedFnClose = close;
     }
-    if (hasOuterBracket) {
-      final int afterClose = close + 1;
-      if (afterClose < input.length) {
-        final int nextCu = input.codeUnitAt(afterClose);
-        if (nextCu == 0x28 && _parseInlineLinkTarget(afterClose) != -1) {
-          return;
-        }
-        if (nextCu == 0x5B && resolver.linkDefinitions.isNotEmpty) {
-          final int explicitNext = _parseBracketLabel(afterClose);
-          if (explicitNext != -1 && _parsedBracketLabel.isNotEmpty) {
-            final String norm = normalizeLinkLabel(_parsedBracketLabel);
-            if (norm.isNotEmpty && resolver.linkDefinitions.containsKey(norm)) {
-              return;
-            }
-          }
-        }
-      }
-    }
-    resolver._recordUndefinedFootnoteRef(input, fnStart, close + 1, blockSpan);
   }
 
   int _findFootnoteClose(int start) {
@@ -4628,6 +4606,16 @@ final class _InlineScanner {
   int _handleCloseBracket(int pos) {
     final List<int>? brackets = _bracketIndices;
     if (brackets == null || brackets.isEmpty) {
+      if (_depthCappedFnClose == pos) {
+        final int fnStart = _depthCappedFnStart;
+        _depthCappedFnClose = -1;
+        resolver._recordUndefinedFootnoteRef(
+          input,
+          fnStart,
+          pos + 1,
+          blockSpan,
+        );
+      }
       _appendText(']', _span(pos, pos + 1));
       return pos + 1;
     }
@@ -4635,6 +4623,16 @@ final class _InlineScanner {
     final int openerItemIdx = brackets.removeLast();
     final _InlineItem opener = _items[openerItemIdx];
     if (!opener.bracketActive) {
+      if (_depthCappedFnClose == pos) {
+        final int fnStart = _depthCappedFnStart;
+        _depthCappedFnClose = -1;
+        resolver._recordUndefinedFootnoteRef(
+          input,
+          fnStart,
+          pos + 1,
+          blockSpan,
+        );
+      }
       _appendText(']', _span(pos, pos + 1));
       return pos + 1;
     }
@@ -4713,20 +4711,34 @@ final class _InlineScanner {
     }
 
     if (!matched) {
-      final int fnStart = opener.bracketSourcePos + (isImage ? 1 : 0);
-      if (pos > fnStart + 2 &&
-          input.codeUnitAt(fnStart + 1) == 0x5E &&
-          options.footnotes &&
-          _findFootnoteClose(fnStart + 2) == pos) {
+      if (_depthCappedFnClose == pos) {
+        final int fnStart = _depthCappedFnStart;
+        _depthCappedFnClose = -1;
         resolver._recordUndefinedFootnoteRef(
           input,
           fnStart,
           pos + 1,
           blockSpan,
         );
+      } else {
+        final int fnStart = opener.bracketSourcePos + (isImage ? 1 : 0);
+        if (pos > fnStart + 2 &&
+            input.codeUnitAt(fnStart + 1) == 0x5E &&
+            options.footnotes &&
+            _findFootnoteClose(fnStart + 2) == pos) {
+          resolver._recordUndefinedFootnoteRef(
+            input,
+            fnStart,
+            pos + 1,
+            blockSpan,
+          );
+        }
       }
       _appendText(']', _span(pos, pos + 1));
       return pos + 1;
+    }
+    if (_depthCappedFnClose == pos) {
+      _depthCappedFnClose = -1;
     }
 
     final int maxAllowedInside = budgets.maxNestingDepth - brackets.length - 1;

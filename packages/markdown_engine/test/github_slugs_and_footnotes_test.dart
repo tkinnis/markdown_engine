@@ -2,7 +2,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/document.dart' show createFrozenDocument;
 import 'package:markdown_engine/src/incremental.dart' show fellBackToFullParse;
+import 'package:markdown_engine/src/streaming.dart'
+    show debugHasClearedUndefinedFootnoteBuckets;
 import 'package:test/test.dart';
 
 import '../../../tool/src/default_options_golden.dart';
@@ -286,8 +289,9 @@ void main() {
           ]),
         );
 
-        // `headingSlugs: false` still computes fallback outline slugs using
-        // options.headingSlugStyle when an explicit heading ID is present.
+        // `headingSlugs: false` keeps explicit heading IDs in the outline and
+        // falls back to `options.headingSlugStyle` whenever a heading carries
+        // `slug == null`, both at top level and nested inside containers.
         final MarkdownDocument noSlugsDoc = defaultEngine.parse(
           '# Straße {#s1}\n',
           options: const MarkdownOptions(
@@ -296,6 +300,37 @@ void main() {
           ),
         );
         expect(noSlugsDoc.outline.single.slug, equals('s1'));
+
+        const MarkdownOptions fallbackGithubOptions = MarkdownOptions(
+          headingSlugs: false,
+          headingSlugStyle: MarkdownSlugStyle.github,
+        );
+        const HeadingNode nullSlugHeading = HeadingNode(
+          blockId: 'h1',
+          level: 1,
+          text: 'Straße',
+          explicitId: 's1',
+        );
+        final MarkdownDocument topLevelNullSlugDoc = createFrozenDocument(
+          source: '# Straße {#s1}\n',
+          options: fallbackGithubOptions,
+          blocks: const <MarkdownBlockNode>[nullSlugHeading],
+          headingCount: 1,
+        );
+        expect(topLevelNullSlugDoc.outline.single.slug, equals('straße'));
+
+        final MarkdownDocument nestedNullSlugDoc = createFrozenDocument(
+          source: '> # Straße {#s1}\n',
+          options: fallbackGithubOptions,
+          blocks: const <MarkdownBlockNode>[
+            BlockQuoteNode(
+              blockId: 'bq1',
+              children: <MarkdownBlockNode>[nullSlugHeading],
+            ),
+          ],
+          headingCount: 1,
+        );
+        expect(nestedNullSlugDoc.outline.single.slug, equals('straße'));
       },
     );
   });
@@ -542,6 +577,8 @@ void main() {
             '[ref]: https://example.com\n\n[^nope][ref]',
             '[ ^ref ]: https://example.com\n\n[^ref]',
             '${'[' * 64}[^nope](https://example.com)',
+            '${'[' * 64}[^a\\]b]',
+            '${'[' * 64}[^a`]b`]',
           ];
           for (final String input in negativeCases) {
             final MarkdownDocument doc = defaultEngine.parse(input);
@@ -555,16 +592,18 @@ void main() {
       );
 
       test(
-        'computes exact spans across all block/inline constructs, verify findings, BOM, and CRLF',
+        'computes exact spans across all block/inline constructs, whitespace trims, BOM, and CRLF',
         () {
           // Mutation: misread RawTable header line after [ref]:, fail to strip
           // list/task/footnote markers before table pipes, mishandle `\\|` vs
           // `\\\|` backslash parity, trim non-final paragraph lines with
           // two-space hard breaks, measure ATX headings against raw lineEnd
           // instead of trailing-trimmed end, ignore `next.lineNumbers` or
-          // leading empty `:` lines in definition lists, fail on dlsub /
-          // *[ABBR]: / code-span suffix collisions / <details> / <figure>,
-          // gate _finalizeUndefinedFootnoteRefs sort on rawFootnotes.isNotEmpty,
+          // leading/trailing Dart-trim whitespace lines (\f/\v/\u00A0) on
+          // definition-list terms or definitions, fail on dlsub / *[ABBR]: /
+          // code-span suffix collisions / <details> / <figure>, gate
+          // _finalizeUndefinedFootnoteRefs sort on rawFootnotes.isNotEmpty,
+          // scan depth-capped labels without scanner escape/code-span handling,
           // or drop depth-capped `'[' * 64 + '[^nope]'`.
           final List<(String, List<String>)> cases = <(String, List<String>)>[
             ('[ref]: https://example.com\n\n[^ref]', <String>['ref']),
@@ -609,18 +648,32 @@ void main() {
             ('![alt [^in]](https://example.com/a.png)', <String>['in']),
             ('Bang![^b]', <String>['b']),
             ('${'[' * 64}[^nope]', <String>['nope']),
+            ('${'[' * 64}[^a\\\\b]', <String>[r'a\\b']),
+            ('${'[' * 64}[^a`b]', <String>['a`b']),
             ('[^u]: [^inner]\n', <String>['inner']),
-            // Verify pass NEW FINDING #1: two-space hard break on earlier line.
+            // Paragraphs with two-space hard breaks on earlier lines.
             ('[^u]  \nLine 2', <String>['u']),
             ('Line 1 [^u]  \nLine 2', <String>['u']),
-            // Verify pass NEW FINDING #2: trailing-space dlsub ATX heading.
+            // Indented definition-list ATX heading with trailing spaces.
             ('Term\n:   Def\n\n    # Head [^u]   \n', <String>['u']),
-            // Verify pass NEW FINDING #3: *[ABBR]:-stripped follow-up `:` and bare `:`.
+            // Definition-list follow-up `:` paragraphs with stripped *[ABBR]: lines and bare `:` lines.
             (
               'Term\n: def 1\n\n: def 2 [^u1]\n*[CSS]: Styles\n',
               <String>['u1'],
             ),
             ('*[ABBR]: x\nTerm\n:\nContinuation [^u]\n', <String>['u']),
+            // Definition-list terms and definitions with \f, \v, and U+00A0 lines.
+            ('Term [^u]\n\f\n: Def\n', <String>['u']),
+            ('\f\n*[ABBR]: x\nTerm [^u]\n: Def\n', <String>['u']),
+            ('Term [^u]\n\v\n: Def\n', <String>['u']),
+            (
+              '\u00A0\nTerm [^u]\u00A0\n\u00A0\n: Def [^d]\n\v\n',
+              <String>['u', 'd'],
+            ),
+            (
+              '\v\n*[ABBR]: x\nTerm [^u]\f\n\u00A0\n: Def [^d]\v\n',
+              <String>['u', 'd'],
+            ),
             // Leading U+FEFF BOM: all offsets shift +1 while lines stay unchanged.
             ('\uFEFFPara [^u]\n', <String>['u']),
             ('\uFEFF# Head [^u]   \n', <String>['u']),
@@ -639,7 +692,7 @@ void main() {
             _assertUndefinedRefOracle(doc, src, context: 'input=$src');
           }
 
-          // Exact coordinate spot-checks on the verify-pass and BOM inputs.
+          // Exact coordinate spot-checks on hard-break, definition-list, and BOM inputs.
           expect(
             defaultEngine
                 .parse('[ref]: https://example.com\n\n[^ref]')
@@ -729,6 +782,57 @@ void main() {
                 endLine: 4,
               ),
             ),
+          );
+          expect(
+            defaultEngine
+                .parse('Term [^u]\n\f\n: Def\n')
+                .undefinedFootnoteReferences
+                .single
+                .span,
+            equals(
+              const SourceSpan(
+                startOffset: 5,
+                endOffset: 9,
+                startLine: 1,
+                endLine: 1,
+              ),
+            ),
+          );
+          expect(
+            defaultEngine
+                .parse('\f\n*[ABBR]: x\nTerm [^u]\n: Def\n')
+                .undefinedFootnoteReferences
+                .single
+                .span,
+            equals(
+              const SourceSpan(
+                startOffset: 18,
+                endOffset: 22,
+                startLine: 3,
+                endLine: 3,
+              ),
+            ),
+          );
+          expect(
+            defaultEngine
+                .parse('\u00A0\nTerm [^u]\u00A0\n\u00A0\n: Def [^d]\n\v\n')
+                .undefinedFootnoteReferences
+                .map((MarkdownFootnoteReference r) => r.span)
+                .toList(),
+            equals(const <SourceSpan>[
+              SourceSpan(
+                startOffset: 7,
+                endOffset: 11,
+                startLine: 2,
+                endLine: 2,
+              ),
+              SourceSpan(
+                startOffset: 21,
+                endOffset: 25,
+                startLine: 4,
+                endLine: 4,
+              ),
+            ]),
           );
 
           // Leading BOM shifts span offsets by +1 relative to BOM-free input.
@@ -1021,24 +1125,40 @@ void main() {
             ),
             isFalse,
           );
+          expect(debugHasClearedUndefinedFootnoteBuckets(stream), isTrue);
 
-          // Reuse after reset() and replaceText('') leaves no stale refs.
+          // Reuse after reset() and replaceText('') clears internal buckets to
+          // null / const empty without leaving stale or empty mutable lists.
           stream.reset();
           expect(stream.currentDocument.undefinedFootnoteReferences, isEmpty);
+          expect(debugHasClearedUndefinedFootnoteBuckets(stream), isTrue);
+
+          stream.append('Settled [^s1]\n\n- item1 [^ol1]\n- item2 [^ol2]\n');
+          expect(debugHasClearedUndefinedFootnoteBuckets(stream), isFalse);
+          stream.reset();
+          expect(stream.currentDocument.undefinedFootnoteReferences, isEmpty);
+          expect(debugHasClearedUndefinedFootnoteBuckets(stream), isTrue);
+
           stream.append('Plain prose ');
           stream.append('without refs.\n\nSecond paragraph.');
           expect(stream.currentDocument.undefinedFootnoteReferences, isEmpty);
+          expect(debugHasClearedUndefinedFootnoteBuckets(stream), isTrue);
           expect(stream.finish().undefinedFootnoteReferences, isEmpty);
+          expect(debugHasClearedUndefinedFootnoteBuckets(stream), isTrue);
 
           stream.append('Temp [^stale]\n\nTail');
           expect(
             stream.currentDocument.undefinedFootnoteReferences,
             hasLength(1),
           );
+          stream.append('\n\n- item1 [^ol1]\n- item2 [^ol2]\n');
+          expect(debugHasClearedUndefinedFootnoteBuckets(stream), isFalse);
           stream.replaceText('');
           expect(stream.currentDocument.undefinedFootnoteReferences, isEmpty);
+          expect(debugHasClearedUndefinedFootnoteBuckets(stream), isTrue);
           stream.append('Clean again.');
           expect(stream.currentDocument.undefinedFootnoteReferences, isEmpty);
+          expect(debugHasClearedUndefinedFootnoteBuckets(stream), isTrue);
         },
       );
     },
@@ -1125,17 +1245,18 @@ void main() {
     );
   });
 
-  group('Binding Amendment: Seeded generator span oracle', () {
+  group('Test 8: Seeded generator span oracle', () {
     test(
       'every undefinedFootnoteReferences span slices back to raw token and agrees with line index across parse, parseIncremental, and streaming',
       () {
         // Mutation: break any span formula across paragraphs (two-space /
-        // backslash hard breaks, trailing spaces/tabs), link reference
-        // definitions, *[ABBR]: lines, definition lists (`:` follow-ups and
-        // 4-space continuations), ATX headings (trailing spaces / closing #s),
-        // setext headings, tables with escaped pipes, block quotes, list and
-        // task items, <details>, <figure>, footnote definitions, or leading
-        // U+FEFF; or break incremental splicing or streaming bucketing.
+        // backslash hard breaks, trailing spaces/tabs, \f/\v/\u00A0 whitespace
+        // lines), link reference definitions, *[ABBR]: lines, definition lists
+        // (terms/defs with \f/\v/\u00A0 lines, `:` follow-ups, and 4-space
+        // continuations), ATX headings (trailing spaces / closing #s), setext
+        // headings, tables with escaped pipes, block quotes, list and task
+        // items, <details>, <figure>, footnote definitions, or leading U+FEFF;
+        // or break incremental splicing or streaming bucketing.
         final List<String> fragments = <String>[
           'Para [^u1]  \nLine 2 [^u2]   ',
           'Hard break [^u3]\\\nNext line [^u4]\t  ',
@@ -1161,6 +1282,9 @@ void main() {
           '<figure><figcaption>Inline [^u48]</figcaption></figure>   ',
           '[^defA]: Footnote body [^u49]  \n    Second line [^u50]',
           'Cite defined [^defA] and [^DEFA] and missing [^u51]  ',
+          'Term [^u52]\f\n\f\n:   Def ff [^u53]\v\n\u00A0',
+          '\f\n*[WS]: Whitespace\nTerm [^u54]\u00A0\n\v\n:   Def [^u55]\f',
+          '\u00A0Para [^u56]\v\n\f\nTail [^u57]\u00A0  ',
         ];
 
         const List<int> seeds = <int>[

@@ -177,6 +177,21 @@ String? debugStreamingNormalizedText(StreamingMarkdownController controller) {
 debugStreamingBudgetUse(StreamingMarkdownController controller) =>
     controller._debugBudgetUse;
 
+/// Whether [controller]'s internal undefined-footnote buckets are completely
+/// cleared (`_settledUndefinedFootnotes == null`,
+/// `_openListUndefinedFootnotes == null`, and `_activeUndefinedFootnotes` is
+/// the canonical empty constant). Package-internal.
+@visibleForTesting
+bool debugHasClearedUndefinedFootnoteBuckets(
+  StreamingMarkdownController controller,
+) =>
+    controller._settledUndefinedFootnotes == null &&
+    controller._openListUndefinedFootnotes == null &&
+    identical(
+      controller._activeUndefinedFootnotes,
+      const <MarkdownFootnoteReference>[],
+    );
+
 /// Incremental streaming Markdown parser tailored for token-by-token feeds such
 /// as LLM completions, freezing settled top-level blocks and re-parsing only
 /// the active trailing slice on each chunk.
