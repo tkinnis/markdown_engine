@@ -24,6 +24,8 @@ import 'package:markdown_engine_flutter/src/block_scope.dart'
     show RetiredSpanHandleTracker, RootBlockSpanHandle;
 import 'package:markdown_engine_flutter/src/built_in_mermaid.dart'
     show BuiltInMermaidDiagram;
+import 'package:markdown_engine_flutter/src/fast_text.dart'
+    show FastMarkdownText;
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show MarkdownInlineText;
 import 'package:vector_graphics/vector_graphics.dart' show VectorGraphic;
@@ -795,13 +797,13 @@ void main() {
         final MarkdownInlineText inlineBefore = tester
             .widget<MarkdownInlineText>(find.byType(MarkdownInlineText));
 
-        final RichText richText = tester.widget<RichText>(
+        final FastMarkdownText fastText = tester.widget<FastMarkdownText>(
           find.descendant(
             of: find.byType(MarkdownInlineText),
-            matching: find.byType(RichText),
+            matching: find.byType(FastMarkdownText),
           ),
         );
-        final TextSpan rootSpan = richText.text as TextSpan;
+        final TextSpan rootSpan = fastText.textSpan! as TextSpan;
         TextSpan? outerLinkSpan;
         TextSpan? clickLeafSpan;
         for (final InlineSpan child
@@ -1830,6 +1832,10 @@ void main() {
         // Part B: standalone SliverMarkdownDocument preserves cached settled
         // codeBlockBuilder blocks when streamingNormalizedSource goes
         // non-null -> null, while unclosed Mermaid completes.
+        tester.view.physicalSize = const Size(800.0, 2400.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
         final StreamingMarkdownController stream =
             StreamingMarkdownController();
         addTearDown(stream.dispose);
@@ -2119,6 +2125,10 @@ void main() {
         // `_BuiltInMermaidDiagramState` to `streamActiveListenable` when
         // `!node.isFenceClosed` (settled containers stay stuck on preview after
         // `stream.finish()`).
+        tester.view.physicalSize = const Size(800.0, 2400.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
         final StreamingMarkdownController stream =
             StreamingMarkdownController();
         addTearDown(stream.dispose);
@@ -2243,6 +2253,10 @@ void main() {
         // Mutation that fails this test: synchronously dispose or leak
         // `_MarkdownViewState._streamActiveNotifier` in `didUpdateWidget` when
         // `streamingController` becomes `null`.
+        tester.view.physicalSize = const Size(800.0, 2400.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
         final StreamingMarkdownController stream =
             StreamingMarkdownController();
         addTearDown(stream.dispose);
@@ -2295,6 +2309,10 @@ void main() {
         // Mutation that fails this test: ignore `_retiredChildrenById` in
         // `RootBlockSpanHandle.updateNode` / `childHandleFor` (transiently
         // removed child handle is disposed post-frame, throwing FlutterError).
+        tester.view.physicalSize = const Size(800.0, 2400.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
         final StreamingMarkdownController stream =
             StreamingMarkdownController();
         addTearDown(stream.dispose);
@@ -2341,8 +2359,8 @@ void main() {
           ),
         );
 
-        // Start with no settled prefix so outer BlockQuoteNode is 'b-0' and
-        // nested paragraph containing `$x=1$` is 'b-2'.
+        // Start with no settled prefix so outer BlockQuoteNode is 'b-1' and
+        // nested paragraph containing `$x=1$` is 'b-3'.
         stream.append('> Keep lead\n>\n> [foo]: /url\n> "unclosed \$x=1\$');
         await tester.pump();
 
@@ -2350,15 +2368,15 @@ void main() {
         final BlockQuoteNode bq0 =
             stream.currentDocument.blocks.single as BlockQuoteNode;
         final ParagraphNode child0 = bq0.children[1] as ParagraphNode;
-        expect(bq0.blockId, equals('b-0'));
-        expect(child0.blockId, equals('b-2'));
+        expect(bq0.blockId, equals('b-1'));
+        expect(child0.blockId, equals('b-3'));
         expect(observer!.currentSpan, equals(child0.span));
         final int initialStartLine = child0.span.startLine;
 
         // Within one tick before vsync: `append('"')` completes `[foo]: /url`
-        // with title, transiently removing 'b-2' synchronously inside
+        // with title, transiently removing 'b-3' synchronously inside
         // `_StreamingBlockSlotState._onBlockChanged` -> `updateNode`; then
-        // `append(' trailing\n')` restores 'b-2' before vsync.
+        // `append(' trailing\n')` restores 'b-3' before vsync.
         stream.append('"');
         expect(
           (stream.currentDocument.blocks.single as BlockQuoteNode)
@@ -2377,7 +2395,7 @@ void main() {
         expect(tester.takeException(), isNull);
         expect(observer!.didUpdateIdentityMismatch, isFalse);
 
-        // Shift 'b-2' down by 1 line while keeping 'b-0' and 'b-2' IDs.
+        // Shift 'b-3' down by 1 line while keeping 'b-1' and 'b-3' IDs.
         stream.replaceText(
           '> Keep lead\n> Extra line\n>\n> [foo]: /url\n> "unclosed \$x=1\$" trailing\n',
         );
@@ -2387,8 +2405,8 @@ void main() {
             stream.currentDocument.blocks.single as BlockQuoteNode;
         final ParagraphNode childShifted =
             bqShifted.children[1] as ParagraphNode;
-        expect(bqShifted.blockId, equals('b-0'));
-        expect(childShifted.blockId, equals('b-2'));
+        expect(bqShifted.blockId, equals('b-1'));
+        expect(childShifted.blockId, equals('b-3'));
         expect(childShifted.span.startLine, equals(initialStartLine + 1));
         expect(observer!.currentSpan, equals(childShifted.span));
         expect(observer!.didUpdateIdentityMismatch, isFalse);
@@ -2635,6 +2653,7 @@ void main() {
             .childHandleFor('c-2', span2)
             .listenable;
         void noop() {}
+        void probeListener() {}
         listenC1.addListener(noop);
         listenC2.addListener(noop);
 
@@ -2671,18 +2690,28 @@ void main() {
           ], activeHandles: activeTop);
         });
 
-        // Pump Frame 1: c-1 is disposed in Frame 1's microtask, while c-2 MUST
-        // remain alive until Frame 2 so its widget can removeListener cleanly.
+        // Schedule and pump Frame 1: c-1 is disposed in Frame 1's microtask,
+        // while c-2 MUST remain alive until Frame 2 so its widget can detach
+        // cleanly before disposal.
+        SchedulerBinding.instance.scheduleFrame();
         await tester.pump();
-        expect(() => listenC1.removeListener(noop), throwsFlutterError);
-        expect(() => topListen1.removeListener(noop), throwsFlutterError);
-        expect(() => listenC2.removeListener(noop), returnsNormally);
-        expect(() => topListen2.removeListener(noop), returnsNormally);
+        expect(top1.isDisposed, isTrue);
+        expect(top2.isDisposed, isFalse);
+        expect(() => listenC1.addListener(probeListener), throwsFlutterError);
+        expect(() => topListen1.addListener(probeListener), throwsFlutterError);
+        expect(() => listenC2.addListener(probeListener), returnsNormally);
+        expect(() => topListen2.addListener(probeListener), returnsNormally);
+        listenC2.removeListener(probeListener);
+        topListen2.removeListener(probeListener);
+        listenC2.removeListener(noop);
+        topListen2.removeListener(noop);
 
-        // Pump Frame 2: c-2 is disposed cleanly after Frame 2.
+        // Schedule and pump Frame 2: c-2 is disposed cleanly after Frame 2.
+        SchedulerBinding.instance.scheduleFrame();
         await tester.pump();
-        expect(() => listenC2.removeListener(noop), throwsFlutterError);
-        expect(() => topListen2.removeListener(noop), throwsFlutterError);
+        expect(top2.isDisposed, isTrue);
+        expect(() => listenC2.addListener(probeListener), throwsFlutterError);
+        expect(() => topListen2.addListener(probeListener), throwsFlutterError);
       },
     );
   });

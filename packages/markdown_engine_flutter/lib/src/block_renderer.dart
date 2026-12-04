@@ -41,6 +41,7 @@ final class MarkdownBlockRenderContext {
     this.resolvedBodyStyle,
     this.spanRoot,
     this.suppressNestedBlockScope = false,
+    this.inlinePositionSpan,
   });
 
   /// Active visual theme.
@@ -93,6 +94,12 @@ final class MarkdownBlockRenderContext {
   /// synthetic `SourceSpan.zero` HTML fragment entries).
   final bool suppressNestedBlockScope;
 
+  /// Optional enclosing [HtmlBlockNode] span forwarded to [MarkdownInlineText]
+  /// when `buildersReadPositionsLate` is `false` and inline consumer builders
+  /// are active, so memoized HTML fragment inlines re-run consumer builders
+  /// across position shifts.
+  final SourceSpan? inlinePositionSpan;
+
   /// Returns a derived context with selected fields overridden.
   MarkdownBlockRenderContext copyWith({
     MarkdownThemeData? theme,
@@ -123,6 +130,7 @@ final class MarkdownBlockRenderContext {
       resolvedBodyStyle: nextBodyStyle,
       spanRoot: spanRoot,
       suppressNestedBlockScope: suppressNestedBlockScope,
+      inlinePositionSpan: inlinePositionSpan,
     );
   }
 
@@ -147,6 +155,7 @@ final class MarkdownBlockRenderContext {
       resolvedBodyStyle: resolvedBodyStyle,
       spanRoot: spanRoot,
       suppressNestedBlockScope: suppressNestedBlockScope,
+      inlinePositionSpan: inlinePositionSpan,
     );
   }
 
@@ -172,6 +181,35 @@ final class MarkdownBlockRenderContext {
       resolvedBodyStyle: resolvedBodyStyle,
       spanRoot: spanRoot,
       suppressNestedBlockScope: true,
+      inlinePositionSpan: inlinePositionSpan,
+    );
+  }
+
+  /// Returns a derived context carrying [inlinePositionSpan] for descendant
+  /// inline runs whose node list is memoized across enclosing block shifts.
+  MarkdownBlockRenderContext withInlinePositionSpan(
+    SourceSpan? inlinePositionSpan,
+  ) {
+    if (this.inlinePositionSpan == inlinePositionSpan) {
+      return this;
+    }
+    return MarkdownBlockRenderContext(
+      theme: theme,
+      delegates: delegates,
+      urlPolicy: urlPolicy,
+      headingSlugStyle: headingSlugStyle,
+      renderOptions: renderOptions,
+      controller: controller,
+      textAlign: textAlign,
+      listDepth: listDepth,
+      remoteImagesApproved: remoteImagesApproved,
+      onRequestLoadRemoteImages: onRequestLoadRemoteImages,
+      streamActiveListenable: streamActiveListenable,
+      environment: environment,
+      resolvedBodyStyle: resolvedBodyStyle,
+      spanRoot: spanRoot,
+      suppressNestedBlockScope: suppressNestedBlockScope,
+      inlinePositionSpan: inlinePositionSpan,
     );
   }
 
@@ -193,7 +231,8 @@ final class MarkdownBlockRenderContext {
           environment == other.environment &&
           resolvedBodyStyle == other.resolvedBodyStyle &&
           identical(spanRoot, other.spanRoot) &&
-          suppressNestedBlockScope == other.suppressNestedBlockScope;
+          suppressNestedBlockScope == other.suppressNestedBlockScope &&
+          inlinePositionSpan == other.inlinePositionSpan;
 
   @override
   int get hashCode => Object.hash(
@@ -212,6 +251,7 @@ final class MarkdownBlockRenderContext {
     resolvedBodyStyle,
     spanRoot,
     suppressNestedBlockScope,
+    inlinePositionSpan,
   );
 }
 
@@ -861,6 +901,7 @@ Widget _buildHeading(
             remoteImagesApproved: renderContext.remoteImagesApproved,
             onRequestLoadRemoteImages: renderContext.onRequestLoadRemoteImages,
             environment: renderContext.environment,
+            positionSpan: renderContext.inlinePositionSpan,
           ),
           if (node.level <= 2) ...<Widget>[
             bm.headingDividerSpacing == 6.0
@@ -962,6 +1003,7 @@ Widget _buildParagraph(
     onRequestLoadRemoteImages: renderContext.onRequestLoadRemoteImages,
     environment: renderContext.environment,
     effectiveStyleOverride: renderContext.resolvedBodyStyle,
+    positionSpan: renderContext.inlinePositionSpan,
   );
 }
 
@@ -1853,6 +1895,7 @@ Widget _buildTable(
         contentPadding: cellPadding,
         minWidth: fastMinW,
         maxWidth: maxCellW,
+        positionSpan: renderContext.inlinePositionSpan,
       );
     } else {
       final AlignmentGeometry boxAlign = _boxAlignmentForTableAlignment(
@@ -1870,6 +1913,7 @@ Widget _buildTable(
         remoteImagesApproved: renderContext.remoteImagesApproved,
         onRequestLoadRemoteImages: renderContext.onRequestLoadRemoteImages,
         environment: env,
+        positionSpan: renderContext.inlinePositionSpan,
       );
       cellContent = ConstrainedBox(
         constraints: richCellConstraints,
@@ -2048,6 +2092,7 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
                           widget.renderContext.onRequestLoadRemoteImages,
                       environment: widget.renderContext.environment
                           ?.withSelectionMouseCursor(SystemMouseCursors.click),
+                      positionSpan: widget.renderContext.inlinePositionSpan,
                     ),
                   ),
                 ],
@@ -2156,6 +2201,7 @@ Widget _buildFigureBlock(
             remoteImagesApproved: renderContext.remoteImagesApproved,
             onRequestLoadRemoteImages: renderContext.onRequestLoadRemoteImages,
             environment: renderContext.environment,
+            positionSpan: renderContext.inlinePositionSpan,
           ),
         ],
       ],
@@ -2272,6 +2318,7 @@ Widget _buildDefinitionList(
                 onRequestLoadRemoteImages:
                     renderContext.onRequestLoadRemoteImages,
                 environment: renderContext.environment,
+                positionSpan: renderContext.inlinePositionSpan,
               ),
               for (final List<MarkdownBlockNode> def in groups[g].definitions)
                 Padding(
@@ -2448,6 +2495,7 @@ Widget _buildFootnoteDefinition(
         onRequestLoadRemoteImages: noteContext.onRequestLoadRemoteImages,
         environment: noteContext.environment,
         trailingSpans: trailingSpans,
+        positionSpan: noteContext.inlinePositionSpan,
       ),
     );
     if (node.children.length == 1) {
@@ -2584,6 +2632,7 @@ Widget _buildHtmlBlockEntry(
             remoteImagesApproved: renderContext.remoteImagesApproved,
             onRequestLoadRemoteImages: renderContext.onRequestLoadRemoteImages,
             environment: renderContext.environment,
+            positionSpan: renderContext.inlinePositionSpan,
           ),
         ),
         blockWidget,
@@ -2600,6 +2649,13 @@ Widget _buildHtmlBlockFallback(
   bool emitTopLevelSemantics = false,
 }) {
   final MarkdownThemeData theme = renderContext.theme;
+  final MarkdownBuilderDelegates delegates = renderContext.delegates;
+  final MarkdownBlockRenderContext htmlRenderContext =
+      (!delegates.buildersReadPositionsLate &&
+          (delegates.imageBuilder != null ||
+              delegates.mathInlineBuilder != null))
+      ? renderContext.withInlinePositionSpan(node.span)
+      : renderContext;
   final ResolvedHtmlFragment fragment = resolveHtmlBlockFragment(node);
   final List<HtmlBlockEntry>? captionedEntries = fragment.entries;
   if (captionedEntries != null) {
@@ -2607,7 +2663,7 @@ Widget _buildHtmlBlockFallback(
       return _buildHtmlBlockEntry(
         context,
         captionedEntries.first,
-        renderContext,
+        htmlRenderContext,
         emitTopLevelSemantics: emitTopLevelSemantics,
       );
     }
@@ -2622,14 +2678,14 @@ Widget _buildHtmlBlockFallback(
                   child: _buildHtmlBlockEntry(
                     context,
                     captionedEntries[i],
-                    renderContext,
+                    htmlRenderContext,
                     emitTopLevelSemantics: emitTopLevelSemantics,
                   ),
                 )
               : _buildHtmlBlockEntry(
                   context,
                   captionedEntries[i],
-                  renderContext,
+                  htmlRenderContext,
                   emitTopLevelSemantics: emitTopLevelSemantics,
                 ),
       ],
@@ -2641,7 +2697,7 @@ Widget _buildHtmlBlockFallback(
       return _buildHtmlChildBlock(
         context,
         blocks.first,
-        renderContext,
+        htmlRenderContext,
         emitTopLevelSemantics: emitTopLevelSemantics,
       );
     }
@@ -2656,14 +2712,14 @@ Widget _buildHtmlBlockFallback(
                   child: _buildHtmlChildBlock(
                     context,
                     blocks[i],
-                    renderContext,
+                    htmlRenderContext,
                     emitTopLevelSemantics: emitTopLevelSemantics,
                   ),
                 )
               : _buildHtmlChildBlock(
                   context,
                   blocks[i],
-                  renderContext,
+                  htmlRenderContext,
                   emitTopLevelSemantics: emitTopLevelSemantics,
                 ),
       ],

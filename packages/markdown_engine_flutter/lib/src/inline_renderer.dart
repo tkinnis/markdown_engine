@@ -511,6 +511,7 @@ Widget buildFastOrRichInlineText(
   double? minWidth,
   double? maxWidth,
   List<InlineSpan>? trailingSpans,
+  SourceSpan? positionSpan,
 }) {
   if ((trailingSpans == null || trailingSpans.isEmpty) &&
       canBuildFastSimpleInlines(nodes)) {
@@ -549,6 +550,7 @@ Widget buildFastOrRichInlineText(
     onRequestLoadRemoteImages: onRequestLoadRemoteImages,
     environment: environment,
     trailingSpans: trailingSpans,
+    positionSpan: positionSpan,
   );
   if (contentPadding == null && minWidth == null && maxWidth == null) {
     return rich;
@@ -586,6 +588,7 @@ final class MarkdownInlineText extends StatefulWidget {
     this.onRequestLoadRemoteImages,
     this.environment,
     this.trailingSpans,
+    this.positionSpan,
   });
 
   /// Inline AST nodes to render.
@@ -620,6 +623,11 @@ final class MarkdownInlineText extends StatefulWidget {
 
   /// Optional spans appended inline at the end of rendered [nodes].
   final List<InlineSpan>? trailingSpans;
+
+  /// Optional enclosing block [SourceSpan] invalidating the inline render cache
+  /// across position shifts when [nodes] is reused across shifts under
+  /// `buildersReadPositionsLate: false`.
+  final SourceSpan? positionSpan;
 
   @override
   State<MarkdownInlineText> createState() => _MarkdownInlineTextState();
@@ -675,6 +683,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
   bool? _cachedRemoteImagesApproved;
   VoidCallback? _cachedOnRequestLoadRemoteImages;
   MarkdownRenderEnvironment? _cachedEnvironment;
+  SourceSpan? _cachedPositionSpan;
 
   @override
   void didChangeDependencies() {
@@ -735,7 +744,8 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         widget.textAlign == _cachedTextAlign &&
         widget.remoteImagesApproved == _cachedRemoteImagesApproved &&
         widget.onRequestLoadRemoteImages == _cachedOnRequestLoadRemoteImages &&
-        env == _cachedEnvironment) {
+        env == _cachedEnvironment &&
+        widget.positionSpan == _cachedPositionSpan) {
       return cached;
     }
 
@@ -825,6 +835,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     _cachedRemoteImagesApproved = widget.remoteImagesApproved;
     _cachedOnRequestLoadRemoteImages = widget.onRequestLoadRemoteImages;
     _cachedEnvironment = env;
+    _cachedPositionSpan = widget.positionSpan;
     return built;
   }
 
