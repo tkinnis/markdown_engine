@@ -1,0 +1,318 @@
+import 'dart:io';
+
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart' show MethodCall, SystemChannels;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+import 'package:markdown_engine_flutter/src/block_selection.dart';
+
+const MarkdownRenderOptions _rendered = MarkdownRenderOptions(
+  copyTextStyle: MarkdownTextStyle.rendered,
+);
+
+String _corpus(String name) =>
+    File('../../corpus/github/inputs/$name.md').readAsStringSync();
+
+String? _copied;
+
+void _mockClipboard() {
+  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(SystemChannels.platform, (
+        MethodCall call,
+      ) async {
+        if (call.method == 'Clipboard.setData') {
+          final Map<Object?, Object?> args =
+              call.arguments as Map<Object?, Object?>;
+          _copied = args['text'] as String?;
+        }
+        return null;
+      });
+  addTearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null);
+  });
+}
+
+Future<String> _copy(WidgetTester tester, FocusNode focus) async {
+  _copied = null;
+  Actions.invoke(focus.context!, CopySelectionTextIntent.copy);
+  await tester.pump();
+  return _copied ?? '';
+}
+
+Future<String> _selectAllCopy(WidgetTester tester, FocusNode focus) async {
+  focus.requestFocus();
+  await tester.pump();
+  Actions.invoke(
+    focus.context!,
+    const SelectAllTextIntent(SelectionChangedCause.keyboard),
+  );
+  await tester.pump();
+  return _copy(tester, focus);
+}
+
+Future<void> _drag(WidgetTester tester, Offset from, Offset to) async {
+  final TestGesture g = await tester.createGesture(
+    kind: PointerDeviceKind.mouse,
+  );
+  await g.down(from);
+  await tester.pump();
+  await g.moveTo(to);
+  await tester.pump();
+  await g.up();
+  await tester.pump();
+}
+
+Future<void> _pumpView(
+  WidgetTester tester,
+  FocusNode focus,
+  String source, {
+  MarkdownRenderOptions options = _rendered,
+}) async {
+  await tester.binding.setSurfaceSize(const Size(800, 2000));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: MarkdownView(source, focusNode: focus, renderOptions: options),
+      ),
+    ),
+  );
+  await tester.pump();
+}
+
+void main() {
+  group('copyTextStyle rendered', () {
+    testWidgets('a drag over the whole document equals Select All', (
+      WidgetTester tester,
+    ) async {
+      _mockClipboard();
+      final String source = _corpus('copy-keyboard-extend-unbuilt');
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      await _pumpView(tester, focus, source);
+      final MarkdownDocument doc = const MarkdownEngine().parse(source);
+      final String expected = doc.toPlainText(
+        style: MarkdownTextStyle.rendered,
+      );
+
+      await _drag(
+        tester,
+        tester.getTopLeft(find.textContaining('First Block')) +
+            const Offset(1, 5),
+        tester.getBottomRight(find.textContaining('Final paragraph')) -
+            const Offset(1, 5),
+      );
+      final String dragged = await _copy(tester, focus);
+      expect(dragged, expected);
+      expect(await _selectAllCopy(tester, focus), expected);
+      // Mutation that fails this test: concatenating the block leaves at the
+      // root instead of composing the rendered text.
+    });
+
+    testWidgets('alert titles are copied and list markers are not', (
+      WidgetTester tester,
+    ) async {
+      _mockClipboard();
+      final String source = _corpus('copy-alert-title-and-list-markers');
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      await _pumpView(tester, focus, source);
+      final String expected = const MarkdownEngine()
+          .parse(source)
+          .toPlainText(style: MarkdownTextStyle.rendered);
+      await _drag(
+        tester,
+        tester.getTopLeft(find.textContaining('Useful alert')) -
+            const Offset(0, 0) +
+            const Offset(1, 5),
+        tester.getBottomRight(find.textContaining('First numbered')) -
+            const Offset(1, 5),
+      );
+      final String dragged = await _copy(tester, focus);
+      expect(dragged, contains('Useful alert advice.'));
+      expect(dragged, isNot(contains('•')));
+      expect(dragged, isNot(contains('✓')));
+      final String all = await _selectAllCopy(tester, focus);
+      expect(all, expected);
+      expect(all, startsWith('Tip\nUseful alert advice.'));
+      expect(all, contains('First bullet item\nChecked task item'));
+      // Mutation that fails this test: the style-less Select All text.
+    });
+
+    testWidgets('a partial table selection copies cells with tabs and rows '
+        'with newlines', (WidgetTester tester) async {
+      _mockClipboard();
+      const String source =
+          '| H1 | H2 |\n|---|---|\n| T1a | T1b |\n| T1c | T1d |\n';
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      await _pumpView(tester, focus, source);
+      await _drag(
+        tester,
+        tester.getTopLeft(find.textContaining('T1a')) + const Offset(1, 5),
+        tester.getBottomRight(find.textContaining('T1d')) - const Offset(1, 5),
+      );
+      expect(await _copy(tester, focus), 'T1a\tT1b\nT1c\tT1d');
+      // Mutation that fails this test: concatenating the cell leaves of the
+      // boundary block.
+    });
+
+    testWidgets('a partial selection inside a paragraph copies its slice', (
+      WidgetTester tester,
+    ) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      await _pumpView(
+        tester,
+        focus,
+        'first line\nsecond line of the paragraph\n',
+      );
+      final Rect rect = tester.getRect(find.textContaining('first line'));
+      await _drag(
+        tester,
+        rect.topLeft + const Offset(1, 5),
+        rect.bottomRight - const Offset(1, 5),
+      );
+      expect(await _copy(tester, focus), startsWith('first line second'));
+    });
+
+    testWidgets('the default copy style adds no selection container to a '
+        'paragraph and rendered adds one', (WidgetTester tester) async {
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      await _pumpView(
+        tester,
+        focus,
+        'One.\n\nTwo.\n',
+        options: const MarkdownRenderOptions(),
+      );
+      expect(find.byType(MarkdownBlockSelectionHost), findsNothing);
+      await _pumpView(tester, focus, 'One.\n\nTwo.\n');
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _pumpView(tester, focus, 'One.\n\nTwo.\n');
+      expect(find.byType(MarkdownBlockSelectionHost), findsNWidgets(2));
+      // Mutation that fails this test: forcing containers under the default
+      // copy style.
+    });
+
+    testWidgets('a selectable of another kind falls back to the base copy '
+        'without throwing', (WidgetTester tester) async {
+      final MarkdownBlockSelectionContainerDelegate delegate =
+          MarkdownBlockSelectionContainerDelegate()
+            ..copyBinding = (blockId: 'b', renderedText: () => 'rendered');
+      addTearDown(delegate.dispose);
+      delegate.add(_UnknownSelectable());
+      expect(delegate.getSelectedContent(), isNull);
+      // Mutation that fails this test: throwing when a selectable maps to no
+      // leaf.
+    });
+
+    testWidgets('a sliver under a consumer SelectionArea copies a list with '
+        'newlines', (WidgetTester tester) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      final MarkdownDocument doc = const MarkdownEngine().parse(
+        '- alpha\n- beta\n',
+      );
+      await tester.binding.setSurfaceSize(const Size(800, 600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SelectionArea(
+              focusNode: focus,
+              child: CustomScrollView(
+                slivers: <Widget>[
+                  SliverMarkdownDocument(
+                    document: doc,
+                    renderOptions: _rendered,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await _drag(
+        tester,
+        tester.getTopLeft(find.textContaining('alpha')) + const Offset(1, 5),
+        tester.getBottomRight(find.textContaining('beta')) - const Offset(1, 5),
+      );
+      expect(await _copy(tester, focus), 'alpha\nbeta');
+    });
+
+    testWidgets('a streaming view with a controller equals Select All on the '
+        'settled text', (WidgetTester tester) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      final StreamingMarkdownController stream = StreamingMarkdownController()
+        ..append('# Title\n\nFirst para\nwraps here.\n\nSecond para.\n\n');
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await tester.binding.setSurfaceSize(const Size(800, 2000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MarkdownView.streaming(
+              controller: stream,
+              markdownController: controller,
+              focusNode: focus,
+              renderOptions: _rendered,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      await _drag(
+        tester,
+        tester.getTopLeft(find.textContaining('Title')) + const Offset(1, 5),
+        tester.getBottomRight(find.textContaining('Second para')) -
+            const Offset(1, 5),
+      );
+      final String dragged = await _copy(tester, focus);
+      expect(dragged, startsWith('Title\n\nFirst para wraps here.'));
+      expect(await _selectAllCopy(tester, focus), dragged);
+    });
+  });
+}
+
+final class _UnknownSelectable extends ChangeNotifier with Selectable {
+  @override
+  SelectionGeometry get value =>
+      const SelectionGeometry(status: SelectionStatus.none, hasContent: true);
+
+  @override
+  Size get size => Size.zero;
+
+  @override
+  List<Rect> get boundingBoxes => const <Rect>[];
+
+  @override
+  Matrix4 getTransformTo(RenderObject? ancestor) => Matrix4.identity();
+
+  @override
+  SelectedContent? getSelectedContent() =>
+      const SelectedContent(plainText: 'x');
+
+  @override
+  SelectedContentRange? getSelection() => null;
+
+  @override
+  int get contentLength => 1;
+
+  @override
+  void pushHandleLayers(LayerLink? startHandle, LayerLink? endHandle) {}
+
+  @override
+  SelectionResult dispatchSelectionEvent(SelectionEvent event) =>
+      SelectionResult.none;
+}

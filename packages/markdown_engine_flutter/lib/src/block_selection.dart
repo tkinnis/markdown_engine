@@ -13,6 +13,8 @@ import 'package:markdown_engine/src/html_block_parser.dart'
 import 'block_renderer.dart';
 import 'delegates.dart';
 import 'fast_text.dart';
+import 'render_options.dart';
+import 'rendered_alignment.dart';
 
 /// Returns whether [block] can register two or more [Selectable]s, or invokes
 /// a consumer widget builder whose subtree is unknown, and so mounts under its
@@ -75,6 +77,25 @@ bool blockNeedsOwnSelectionContainer(
     FootnoteDefinitionNode() => true,
     HtmlBlockNode() => _htmlNeedsContainer(block, delegates, showFrontmatter),
   };
+}
+
+/// Returns whether [block] mounts under its own [SelectionContainer], under
+/// [options]: with `copyTextStyle` rendered, every block that registers a
+/// [Selectable] does, so its copy can be composed from its rendered text.
+bool blockNeedsSelectionContainer(
+  MarkdownBlockNode block,
+  MarkdownBuilderDelegates delegates,
+  MarkdownRenderOptions options, {
+  required bool showFrontmatter,
+}) {
+  if (options.copyTextStyle == MarkdownTextStyle.rendered) {
+    return !_blockRegistersNothing(block, delegates, showFrontmatter);
+  }
+  return blockNeedsOwnSelectionContainer(
+    block,
+    delegates,
+    showFrontmatter: showFrontmatter,
+  );
 }
 
 int _addRowCells(int sum, List<TableCellNode> row) => sum + row.length;
@@ -194,6 +215,119 @@ final class MarkdownBlockSelectionContainerDelegate
 
   /// Whether [dispose] has run.
   bool get isDisposed => _disposed;
+
+  /// Set when `copyTextStyle` is rendered: the block's id and a provider of
+  /// its rendered text, from which [getSelectedContent] composes the copy.
+  ({String blockId, String Function() renderedText})? copyBinding;
+
+  /// The text leaves under this delegate in order, each with the selectable
+  /// that selects it, or `null` when a selectable of another kind is
+  /// registered, whose text this delegate cannot map.
+  List<(MarkdownTextLeaf, Selectable)>? _flattenLeaves() {
+    final List<(MarkdownTextLeaf, Selectable)> out =
+        <(MarkdownTextLeaf, Selectable)>[];
+    for (final Selectable s in selectables) {
+      final MarkdownTextLeaf? leaf = markdownTextLeafOf(s);
+      if (leaf != null) {
+        out.add((leaf, s));
+        continue;
+      }
+      if (s case final State state) {
+        final Widget widget = state.widget;
+        if (widget is SelectionContainer &&
+            widget.delegate is MarkdownBlockSelectionContainerDelegate) {
+          final List<(MarkdownTextLeaf, Selectable)>? nested =
+              (widget.delegate! as MarkdownBlockSelectionContainerDelegate)
+                  ._flattenLeaves();
+          if (nested == null) {
+            return null;
+          }
+          out.addAll(nested);
+          continue;
+        }
+      }
+      return null;
+    }
+    return out;
+  }
+
+  @override
+  SelectedContent? getSelectedContent() {
+    final ({String blockId, String Function() renderedText})? binding =
+        copyBinding;
+    if (binding == null) {
+      return super.getSelectedContent();
+    }
+    final String? text = _renderedSelection(binding.renderedText());
+    return text == null
+        ? super.getSelectedContent()
+        : SelectedContent(plainText: text);
+  }
+
+  /// The slice of [rendered], the block's rendered text, that this delegate's
+  /// selection covers, or `null` when it cannot be placed.
+  String? _renderedSelection(String rendered) {
+    final List<(MarkdownTextLeaf, Selectable)>? leaves = _flattenLeaves();
+    if (leaves == null || leaves.isEmpty) {
+      return null;
+    }
+    final RenderedAlignment? alignment = alignLeavesToRenderedText(
+      rendered,
+      <String>[
+        for (final (MarkdownTextLeaf l, Selectable _) in leaves) l.leafText,
+      ],
+    );
+    if (alignment == null) {
+      return null;
+    }
+    int? firstLeaf;
+    int? lastLeaf;
+    int firstOffset = 0;
+    int lastOffset = 0;
+    for (int i = 0; i < leaves.length; i++) {
+      final SelectedContentRange? range = leaves[i].$2.getSelection();
+      if (range == null) {
+        continue;
+      }
+      final int lo = range.startOffset < range.endOffset
+          ? range.startOffset
+          : range.endOffset;
+      final int hi = range.startOffset < range.endOffset
+          ? range.endOffset
+          : range.startOffset;
+      final String text = leaves[i].$1.leafText;
+      if (hi > text.length) {
+        return null;
+      }
+      if (lo == hi) {
+        continue;
+      }
+      if (text.contains(markdownPlaceholderCharacter)) {
+        return null;
+      }
+      if (firstLeaf == null) {
+        firstLeaf = i;
+        firstOffset = lo;
+      }
+      lastLeaf = i;
+      lastOffset = hi;
+    }
+    if (firstLeaf == null || lastLeaf == null) {
+      return null;
+    }
+    final int start = firstLeaf == 0 && firstOffset == 0
+        ? 0
+        : alignment.toRendered(firstLeaf, firstOffset, isEnd: false);
+    final int end =
+        lastLeaf == leaves.length - 1 &&
+            lastOffset == leaves[lastLeaf].$1.leafText.length
+        ? rendered.length
+        : alignment.toRendered(lastLeaf, lastOffset, isEnd: true);
+    if (end <= start) {
+      return null;
+    }
+    return rendered.substring(start, end);
+  }
 
   /// Returns [base] with its selection registrar replaced by this delegate, so
   /// leaves built outside this block's [SelectionContainer] register here.

@@ -806,9 +806,10 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
               selectionBook != null &&
               (sameContent
                   ? entry.hasSelectionContainer
-                  : blockNeedsOwnSelectionContainer(
+                  : blockNeedsSelectionContainer(
                       block,
                       widget.delegates,
+                      widget.renderOptions,
                       showFrontmatter: widget.showFrontmatter,
                     ));
           final MarkdownBlockSelectionContainerDelegate? selectionDelegate =
@@ -816,6 +817,15 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
                 blockId,
                 needsContainer: needsSelectionContainer,
               );
+          if (selectionDelegate != null &&
+              widget.renderOptions.copyTextStyle ==
+                  MarkdownTextStyle.rendered) {
+            final MarkdownDocument document = widget.document;
+            selectionDelegate.copyBinding = (
+              blockId: blockId,
+              renderedText: () => document.renderedTextOf(block).text,
+            );
+          }
 
           final bool canReuseCached =
               sameContent &&
@@ -1043,15 +1053,27 @@ final class _StreamingBlockSlotState extends State<_StreamingBlockSlot>
         (sameConfig &&
                 identical(_cachedNode!.contentIdentity, node.contentIdentity)
             ? _cachedNeedsSelectionContainer
-            : blockNeedsOwnSelectionContainer(
+            : blockNeedsSelectionContainer(
                 node,
                 delegates,
+                widget.renderContext.renderOptions,
                 showFrontmatter: widget.showFrontmatter,
               ));
     MarkdownBlockSelectionContainerDelegate? selectionDelegate;
     if (needsSelectionContainer) {
       selectionDelegate = _selectionDelegate ??=
           MarkdownBlockSelectionContainerDelegate();
+      final MarkdownController? blockController =
+          widget.renderContext.blockController;
+      if (blockController != null &&
+          widget.renderContext.renderOptions.copyTextStyle ==
+              MarkdownTextStyle.rendered) {
+        selectionDelegate.copyBinding = (
+          blockId: node.blockId,
+          renderedText: () =>
+              blockController.document.renderedTextOf(node).text,
+        );
+      }
     } else if (_selectionDelegate != null) {
       retireSingleSelectionDelegate(_selectionDelegate!);
       _selectionDelegate = null;

@@ -47,6 +47,26 @@ final class MarkdownRenderOptions {
 
   /// Plain-text projection used when copying selected text or Select All.
   ///
+  /// [MarkdownTextStyle.source] copies as before: Select All is
+  /// `MarkdownDocument.toPlainText()` and a drag copy is the selected leaves'
+  /// text as Flutter joins it, so the two differ across blocks.
+  ///
+  /// [MarkdownTextStyle.rendered] copies the text as the browser's
+  /// `innerText` reads it: soft breaks are spaces (or `\n` under
+  /// `softBreakAsHardBreak`), an alert's title is copied, list markers and
+  /// task checkboxes are not, footnote back-link arrows are, and blocks are
+  /// joined by a blank line. Under [MarkdownView] a drag over the whole
+  /// document and Select All copy the same text. Under a
+  /// `SliverMarkdownDocument` alone each block copies its own rendered text,
+  /// and joining blocks is left to the enclosing selection area. A block
+  /// whose text leaves cannot be placed in its rendered text, for example
+  /// because a consumer builder registers its own selectable, copies as under
+  /// [MarkdownTextStyle.source]. The text of a closed `<details>` between the
+  /// first and last selected block is copied, as Select All copies it.
+  ///
+  /// Does not apply to the single-canvas streaming path, which has no
+  /// controller.
+  ///
   /// Defaults to [MarkdownTextStyle.source].
   final MarkdownTextStyle copyTextStyle;
 

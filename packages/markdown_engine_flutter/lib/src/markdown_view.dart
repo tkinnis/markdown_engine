@@ -1006,7 +1006,15 @@ final class _MarkdownViewState extends State<MarkdownView>
     }
   }
 
-  String _provideFullPlainText() => _document.toPlainText();
+  bool get _copiesRendered =>
+      widget.renderOptions.copyTextStyle == MarkdownTextStyle.rendered;
+
+  String _provideFullPlainText() => _copiesRendered
+      ? _document.toPlainText(
+          style: MarkdownTextStyle.rendered,
+          showFrontmatter: widget.showFrontmatter,
+        )
+      : _document.toPlainText();
 
   static bool _hasVisibleBlocks(MarkdownDocument doc, bool showFrontmatter) {
     final List<MarkdownBlockNode> blocks = doc.blocks;
@@ -1652,6 +1660,14 @@ final class _MarkdownViewState extends State<MarkdownView>
         _MarkdownSelectionContainerDelegate();
     delegate.fullPlainTextProvider = _provideFullPlainText;
     delegate.hostContext = context;
+    if (_copiesRendered) {
+      delegate.renderedDocument = (
+        document: () => _document,
+        showFrontmatter: () => widget.showFrontmatter,
+      );
+    } else {
+      delegate.renderedDocument = null;
+    }
     return delegate;
   }
 
@@ -1820,6 +1836,11 @@ final class _MarkdownSelectionContainerDelegate
   final Map<Selectable, Rect> _cachedOrderRects =
       Map<Selectable, Rect>.identity();
   String Function()? fullPlainTextProvider;
+
+  /// Set when `copyTextStyle` is rendered: the document whose blocks a drag
+  /// copy is composed from.
+  ({MarkdownDocument Function() document, bool Function() showFrontmatter})?
+  renderedDocument;
 
   /// Context of the owning view, read to learn whether the view's render
   /// subtree has been laid out.
@@ -2213,7 +2234,123 @@ final class _MarkdownSelectionContainerDelegate
       final String fullText = fullPlainTextProvider?.call() ?? '';
       return fullText.isEmpty ? null : SelectedContent(plainText: fullText);
     }
+    final ({
+      MarkdownDocument Function() document,
+      bool Function() showFrontmatter,
+    })?
+    rendered = renderedDocument;
+    if (rendered != null) {
+      final String? composed = _composeRenderedCopy(
+        rendered.document(),
+        rendered.showFrontmatter(),
+      );
+      if (composed != null) {
+        return SelectedContent(plainText: composed);
+      }
+    }
     return super.getSelectedContent();
+  }
+
+  /// The first and last block delegates the selection of [container]
+  /// reaches, looking through the scroll and sliver containers between this
+  /// delegate and the blocks.
+  (
+    MarkdownBlockSelectionContainerDelegate?,
+    MarkdownBlockSelectionContainerDelegate?,
+  )
+  _selectedBlockEdges(MultiSelectableSelectionContainerDelegate container) {
+    // ignore: invalid_use_of_protected_member
+    final List<Selectable> children = container.selectables;
+    final int a = container.currentSelectionStartIndex;
+    final int b = container.currentSelectionEndIndex;
+    if (a < 0 || b < 0 || a >= children.length || b >= children.length) {
+      return (null, null);
+    }
+    final int lo = a < b ? a : b;
+    final int hi = a < b ? b : a;
+    return (_edgeOf(children[lo]).$1, _edgeOf(children[hi]).$2);
+  }
+
+  (
+    MarkdownBlockSelectionContainerDelegate?,
+    MarkdownBlockSelectionContainerDelegate?,
+  )
+  _edgeOf(Selectable s) {
+    if (s case final State state) {
+      final Widget widget = state.widget;
+      if (widget is SelectionContainer) {
+        final SelectionContainerDelegate? delegate = widget.delegate;
+        if (delegate is MarkdownBlockSelectionContainerDelegate) {
+          return delegate.copyBinding == null
+              ? (null, null)
+              : (delegate, delegate);
+        }
+        if (delegate is MultiSelectableSelectionContainerDelegate) {
+          return _selectedBlockEdges(delegate);
+        }
+      }
+    }
+    return (null, null);
+  }
+
+  /// The copy of the current selection as the rendered text of the blocks it
+  /// touches, joined by blank lines: the selected part of the first and last
+  /// block, and the whole rendered text of every block between them, built or
+  /// not. `null` when a selected block cannot be mapped.
+  String? _composeRenderedCopy(
+    MarkdownDocument document,
+    bool showFrontmatter,
+  ) {
+    final (
+      MarkdownBlockSelectionContainerDelegate? first,
+      MarkdownBlockSelectionContainerDelegate? last,
+    ) = _selectedBlockEdges(
+      this,
+    );
+    if (first == null || last == null) {
+      return null;
+    }
+    final List<MarkdownBlockNode> blocks = document.blocks;
+    int indexOf(MarkdownBlockSelectionContainerDelegate d) {
+      final String id = d.copyBinding!.blockId;
+      for (int i = 0; i < blocks.length; i++) {
+        if (blocks[i].blockId == id) {
+          return i;
+        }
+      }
+      return -1;
+    }
+
+    final int firstIndex = indexOf(first);
+    final int lastIndex = indexOf(last);
+    if (firstIndex < 0 || lastIndex < firstIndex) {
+      return null;
+    }
+    final String? head = first.getSelectedContent()?.plainText;
+    if (head == null) {
+      return null;
+    }
+    final List<String> parts = <String>[if (head.isNotEmpty) head];
+    if (lastIndex > firstIndex) {
+      for (int i = firstIndex + 1; i < lastIndex; i++) {
+        final MarkdownBlockNode block = blocks[i];
+        if (block is FrontmatterNode && !showFrontmatter) {
+          continue;
+        }
+        final String text = document.renderedTextOf(block).text;
+        if (text.isNotEmpty) {
+          parts.add(text);
+        }
+      }
+      final String? tail = last.getSelectedContent()?.plainText;
+      if (tail == null) {
+        return null;
+      }
+      if (tail.isNotEmpty) {
+        parts.add(tail);
+      }
+    }
+    return parts.isEmpty ? null : parts.join('\n\n');
   }
 
   @override
@@ -2597,9 +2734,10 @@ final class _NonScrollingPayloadHostState
           selectionBook != null &&
           (sameContent
               ? entry.hasSelectionContainer
-              : blockNeedsOwnSelectionContainer(
+              : blockNeedsSelectionContainer(
                   block,
                   p.delegates,
+                  p.renderOptions,
                   showFrontmatter: p.showFrontmatter,
                 ));
       final MarkdownBlockSelectionContainerDelegate? selectionDelegate =
@@ -2607,6 +2745,14 @@ final class _NonScrollingPayloadHostState
             blockId,
             needsContainer: needsSelectionContainer,
           );
+      if (selectionDelegate != null &&
+          p.renderOptions.copyTextStyle == MarkdownTextStyle.rendered) {
+        final MarkdownDocument document = p.document;
+        selectionDelegate.copyBinding = (
+          blockId: blockId,
+          renderedText: () => document.renderedTextOf(block).text,
+        );
+      }
       final bool canReuseCached =
           sameContent &&
           entry.hasBlockScope == (spanHandle != null) &&
