@@ -1080,9 +1080,7 @@ final class _InlineResolver {
   bool _activeTrimDartWs = false;
   int _activeHeadingKind = 0; // 0: none, 1: ATX, 2: Setext
   int _activeHeadingMeasure = -1;
-  int _activeSummaryStartLine = 0;
-  int _activeFirstLineSuffixLen = 0;
-  int _activeLastLineSuffixLen = 0;
+  TagBodySlice? _activeTagBody;
   int _activeTableRowLine = -1;
   int _activeTableHeaderTrimmedLen = -1;
   int _activeTableBqDepth = 0;
@@ -1141,9 +1139,7 @@ final class _InlineResolver {
     _activeTrimDartWs = false;
     _activeHeadingKind = 0;
     _activeHeadingMeasure = -1;
-    _activeSummaryStartLine = 0;
-    _activeFirstLineSuffixLen = 0;
-    _activeLastLineSuffixLen = 0;
+    _activeTagBody = null;
     _activeTableRowLine = -1;
     _activeTableHeaderTrimmedLen = -1;
     _activeTableBqDepth = 0;
@@ -2511,17 +2507,13 @@ final class _InlineResolver {
     _CarryContext? carry,
     MarkdownBlockNode? prev,
   ) {
-    _activeSummaryStartLine = raw.summaryStartLine;
-    _activeFirstLineSuffixLen = raw.summaryFirstLineSuffixLen;
-    _activeLastLineSuffixLen = raw.summaryLastLineSuffixLen;
+    _activeTagBody = raw.summaryBody;
     final List<MarkdownInlineNode> sumInlines = _resolveInline(
       raw.summaryRaw,
       raw.span,
       carry,
     );
-    _activeSummaryStartLine = 0;
-    _activeFirstLineSuffixLen = 0;
-    _activeLastLineSuffixLen = 0;
+    _activeTagBody = null;
     if (prev == null) {
       return createFrozenDetailsBlockNode(
         blockId: raw.blockId,
@@ -2567,13 +2559,9 @@ final class _InlineResolver {
     if (cap == null) {
       capInlines = emptyFrozenInlineList;
     } else {
-      _activeSummaryStartLine = raw.captionStartLine;
-      _activeFirstLineSuffixLen = raw.captionFirstLineSuffixLen;
-      _activeLastLineSuffixLen = raw.captionLastLineSuffixLen;
+      _activeTagBody = raw.captionBody;
       capInlines = _resolveInline(cap, raw.span, carry);
-      _activeSummaryStartLine = 0;
-      _activeFirstLineSuffixLen = 0;
-      _activeLastLineSuffixLen = 0;
+      _activeTagBody = null;
     }
     if (prev == null) {
       return createFrozenFigureBlockNode(
@@ -3238,8 +3226,10 @@ final class _InlineResolver {
     final int inLineLen = inLineEnd - inLineStart;
 
     final int targetDocLine;
-    if (_activeSummaryStartLine > 0) {
-      targetDocLine = _activeSummaryStartLine + inputLineIdx;
+    final TagBodySlice? tagBody = _activeTagBody;
+    final bool inTagBody = tagBody != null && tagBody.startLine > 0;
+    if (inTagBody) {
+      targetDocLine = tagBody.startLine + inputLineIdx;
     } else if (_activeHeadingKind == 1) {
       targetDocLine = blockSpan.endLine;
     } else if (_activeHeadingKind == 2) {
@@ -3271,16 +3261,16 @@ final class _InlineResolver {
 
     final String src = _normalizedSource;
     final int inLineSrcStart;
-    if (_activeSummaryStartLine > 0) {
+    if (inTagBody) {
       if (inputLineIdx == totalInputLines - 1) {
         final int trimmedEnd = trimTrailingSpacesAndTabsEnd(
           src,
           srcLineStart,
           srcLineEnd,
         );
-        inLineSrcStart = trimmedEnd - _activeLastLineSuffixLen;
+        inLineSrcStart = trimmedEnd - tagBody.lastLineSuffixLen;
       } else if (inputLineIdx == 0) {
-        inLineSrcStart = srcLineEnd - _activeFirstLineSuffixLen;
+        inLineSrcStart = srcLineEnd - tagBody.firstLineSuffixLen;
       } else {
         inLineSrcStart = srcLineEnd - inLineLen;
       }

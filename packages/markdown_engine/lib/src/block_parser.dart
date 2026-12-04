@@ -396,9 +396,7 @@ final class RawDetailsBlock extends RawBlock {
     required this.initiallyOpen,
     required this.children,
     this.hasSummaryElement = true,
-    this.summaryStartLine = 0,
-    this.summaryFirstLineSuffixLen = 0,
-    this.summaryLastLineSuffixLen = 0,
+    this.summaryBody,
     super.endsWithBlankLine,
   });
 
@@ -406,9 +404,10 @@ final class RawDetailsBlock extends RawBlock {
   final bool initiallyOpen;
   final List<RawBlock> children;
   final bool hasSummaryElement;
-  final int summaryStartLine;
-  final int summaryFirstLineSuffixLen;
-  final int summaryLastLineSuffixLen;
+
+  /// Source measurements of the summary text, read only when a diagnostic
+  /// needs the summary's position.
+  final TagBodySlice? summaryBody;
 }
 
 /// Intermediate Phase 1 aligned container block.
@@ -434,17 +433,16 @@ final class RawFigureBlock extends RawBlock {
     required super.span,
     required this.children,
     required this.captionRaw,
-    this.captionStartLine = 0,
-    this.captionFirstLineSuffixLen = 0,
-    this.captionLastLineSuffixLen = 0,
+    this.captionBody,
     super.endsWithBlankLine,
   });
 
   final List<RawBlock> children;
   final String? captionRaw;
-  final int captionStartLine;
-  final int captionFirstLineSuffixLen;
-  final int captionLastLineSuffixLen;
+
+  /// Source measurements of the caption text, read only when a diagnostic
+  /// needs the caption's position.
+  final TagBodySlice? captionBody;
 }
 
 /// Intermediate Phase 1 frontmatter wrapper block.
@@ -5672,7 +5670,7 @@ final class _BlockEngine {
       final int nextListIdx = fromPending ? i : i + 1;
 
       if (options.detailsBlocks && b is RawHtmlBlock) {
-        final ({bool open, _TagBodySlice summary, bool hasSummary})?
+        final ({bool open, TagBodySlice summary, bool hasSummary})?
         openDetails = _parseDetailsOpen(
           b.literal,
           b.span.startLine,
@@ -5680,7 +5678,7 @@ final class _BlockEngine {
         );
         if (openDetails != null) {
           final bool open = openDetails.open;
-          _TagBodySlice summary = openDetails.summary;
+          TagBodySlice summary = openDetails.summary;
           bool hasSummary = openDetails.hasSummary;
           final List<RawBlock> inner = <RawBlock>[];
           int j = nextListIdx;
@@ -5691,7 +5689,7 @@ final class _BlockEngine {
               final RawBlock nb = blocks[j];
               if (nb is RawHtmlBlock) {
                 if (nestDepth == 1 && !hasSummary && inner.isEmpty) {
-                  final _TagBodySlice? sumBody = _extractSummaryTagBody(
+                  final TagBodySlice? sumBody = _extractSummaryTagBody(
                     nb.literal,
                     nb.span.startLine,
                   );
@@ -5731,7 +5729,7 @@ final class _BlockEngine {
                 break;
               }
               if (summary.text.isEmpty && nb is RawHtmlBlock) {
-                final _TagBodySlice? sumBody = _extractTagBody(
+                final TagBodySlice? sumBody = _extractTagBody(
                   nb.literal,
                   nb.span.startLine,
                   '<summary>',
@@ -5769,9 +5767,7 @@ final class _BlockEngine {
                       : resolvedInner,
                 ),
                 hasSummaryElement: !resolveHtml || hasSummary,
-                summaryStartLine: summary.startLine,
-                summaryFirstLineSuffixLen: summary.firstLineSuffixLen,
-                summaryLastLineSuffixLen: summary.lastLineSuffixLen,
+                summaryBody: summary,
               ),
             );
             i = j + 1;
@@ -5911,7 +5907,7 @@ final class _BlockEngine {
     }
 
     final List<RawBlock> inner = <RawBlock>[];
-    _TagBodySlice? caption;
+    TagBodySlice? caption;
     bool closed = false;
     SourceSpan? closeSpan;
     RawHtmlBlock? trailing;
@@ -5974,9 +5970,7 @@ final class _BlockEngine {
           _topLevelAlertsOnly ? _demoteInnerAlerts(inner) : inner,
         ),
         captionRaw: caption?.text,
-        captionStartLine: caption?.startLine ?? 0,
-        captionFirstLineSuffixLen: caption?.firstLineSuffixLen ?? 0,
-        captionLastLineSuffixLen: caption?.lastLineSuffixLen ?? 0,
+        captionBody: caption,
       ),
       nextBlockIndex: nextIndex,
       trailing: trailing,
@@ -6117,7 +6111,7 @@ final class _BlockEngine {
   _FigureChunkOutcome _consumeFigureHtmlBlock(
     RawHtmlBlock nb,
     List<RawBlock> inner,
-    _TagBodySlice? currentCaption,
+    TagBodySlice? currentCaption,
   ) {
     final String lit = nb.literal;
     if (_isClosingTag(lit, '</figure>')) {
@@ -6128,7 +6122,7 @@ final class _BlockEngine {
         caption: currentCaption,
       );
     }
-    final _TagBodySlice? directCaption = _extractFigcaptionBodySlice(
+    final TagBodySlice? directCaption = _extractFigcaptionBodySlice(
       lit,
       0,
       lit.length,
@@ -6144,7 +6138,7 @@ final class _BlockEngine {
     }
 
     final List<_HtmlLineSpan> lines = _splitHtmlLinesWithOffsets(lit);
-    _TagBodySlice? caption = currentCaption;
+    TagBodySlice? caption = currentCaption;
     for (int k = 0; k < lines.length; k++) {
       final _FigureLineCloseMatch closeMatch = _matchFigureCloseLine(
         lit,
@@ -6197,7 +6191,7 @@ final class _BlockEngine {
     RawHtmlBlock nb,
     List<_HtmlLineSpan> lines,
     int closeLineIndex,
-    _TagBodySlice? caption,
+    TagBodySlice? caption,
   ) {
     final bool isLast = closeLineIndex == lines.length - 1;
     final SourceSpan closeSpan = isLast
@@ -6227,14 +6221,14 @@ final class _BlockEngine {
     );
   }
 
-  _TagBodySlice? _extractPrefixBeforeInlineFigureClose(
+  TagBodySlice? _extractPrefixBeforeInlineFigureClose(
     RawHtmlBlock nb,
     List<_HtmlLineSpan> lines, {
     required int lineIndex,
     required int trimmedLineStart,
     required int beforeCloseEnd,
     required List<RawBlock> inner,
-    required _TagBodySlice? currentCaption,
+    required TagBodySlice? currentCaption,
   }) {
     final String lit = nb.literal;
     final int trimmedOrigLineEnd = trimTrailingSpacesAndTabsEnd(
@@ -6286,17 +6280,17 @@ final class _BlockEngine {
     );
   }
 
-  _TagBodySlice? _extractCaptionAndInnerFromHtmlLines(
+  TagBodySlice? _extractCaptionAndInnerFromHtmlLines(
     RawHtmlBlock nb,
     List<_HtmlLineSpan> lines,
     int fromLine,
     int toLine,
     List<RawBlock> inner,
-    _TagBodySlice? currentCaption, {
+    TagBodySlice? currentCaption, {
     int extraRightTrimmed = 0,
   }) {
     final String lit = nb.literal;
-    _TagBodySlice? caption = currentCaption;
+    TagBodySlice? caption = currentCaption;
     int pos = fromLine;
     while (pos <= toLine) {
       int capStart = -1;
@@ -6329,7 +6323,7 @@ final class _BlockEngine {
         }
         break;
       }
-      final _TagBodySlice? capBody = _extractFigcaptionBodySlice(
+      final TagBodySlice? capBody = _extractFigcaptionBodySlice(
         lit,
         lines[capStart].start,
         lines[capEnd].end,
@@ -7387,21 +7381,95 @@ int countNewlinesSlice(String s, int start, int end) {
   return count;
 }
 
-typedef _TagBodySlice = ({
-  String text,
-  int startLine,
-  int firstLineSuffixLen,
-  int lastLineSuffixLen,
-});
+/// The text between a tag pair inside an HTML literal, with its source
+/// position measured on first read.
+final class TagBodySlice {
+  TagBodySlice._empty()
+    : text = '',
+      _literal = '',
+      _blockStartLine = 0,
+      _bodyStart = 0,
+      _bodyEnd = 0,
+      _extraRightTrimmed = 0;
 
-const _TagBodySlice _emptyTagBodySlice = (
-  text: '',
-  startLine: 0,
-  firstLineSuffixLen: 0,
-  lastLineSuffixLen: 0,
-);
+  TagBodySlice._(
+    this.text,
+    this._literal,
+    this._blockStartLine,
+    this._bodyStart,
+    this._bodyEnd,
+    this._extraRightTrimmed,
+  );
 
-_TagBodySlice _measureTagBodySlice(
+  /// The body text, without the enclosing tags.
+  final String text;
+
+  final String _literal;
+  final int _blockStartLine;
+  final int _bodyStart;
+  final int _bodyEnd;
+  final int _extraRightTrimmed;
+
+  int? _startLine;
+  int? _firstLineSuffixLen;
+  int? _lastLineSuffixLen;
+
+  /// 1-based document line on which [text] starts, or `0` for an empty body.
+  int get startLine {
+    if (text.isEmpty) {
+      return 0;
+    }
+    return _startLine ??=
+        _blockStartLine + countNewlinesSlice(_literal, 0, _bodyStart);
+  }
+
+  /// Length of the source on the first body line from the body start to the
+  /// end of that line (or its trimmed end for a single-line body).
+  int get firstLineSuffixLen {
+    _measureLines();
+    return _firstLineSuffixLen ?? 0;
+  }
+
+  /// Length of the source on the last body line from that line's start to its
+  /// right-trimmed end.
+  int get lastLineSuffixLen {
+    _measureLines();
+    return _lastLineSuffixLen ?? 0;
+  }
+
+  void _measureLines() {
+    if (text.isEmpty || _lastLineSuffixLen != null) {
+      return;
+    }
+    final String lit = _literal;
+    final int firstNl = lit.indexOf('\n', _bodyStart);
+    final int firstLineEnd = firstNl == -1 ? lit.length : firstNl;
+    final int lastBodyNl = lit.lastIndexOf('\n', _bodyEnd - 1);
+    final int lastBodyLineStart = lastBodyNl < _bodyStart
+        ? _bodyStart
+        : lastBodyNl + 1;
+    final int lastNl = lit.indexOf('\n', lastBodyLineStart);
+    final int lastLineEnd = lastNl == -1 ? lit.length : lastNl;
+    final bool singleLine = firstLineEnd == lastLineEnd;
+    final int trimmedLastLineEnd = trimTrailingSpacesAndTabsEnd(
+      lit,
+      lastBodyLineStart,
+      lastLineEnd,
+    );
+    final int extraOnLast =
+        _extraRightTrimmed > 0 && lastLineEnd == lit.length - 1
+        ? _extraRightTrimmed
+        : 0;
+    final int lastLen = (trimmedLastLineEnd - lastBodyLineStart) + extraOnLast;
+    _lastLineSuffixLen = lastLen;
+    _firstLineSuffixLen = singleLine ? lastLen : (firstLineEnd - _bodyStart);
+  }
+}
+
+/// The empty tag body.
+final TagBodySlice emptyTagBodySlice = TagBodySlice._empty();
+
+TagBodySlice _measureTagBodySlice(
   String lit,
   int blockStartLine,
   int bodyStart,
@@ -7409,41 +7477,19 @@ _TagBodySlice _measureTagBodySlice(
   int extraRightTrimmed = 0,
 }) {
   if (bodyStart >= bodyEnd) {
-    return _emptyTagBodySlice;
+    return emptyTagBodySlice;
   }
-  final String text = lit.substring(bodyStart, bodyEnd);
-  final int startLine = blockStartLine + countNewlinesSlice(lit, 0, bodyStart);
-  final int firstNl = lit.indexOf('\n', bodyStart);
-  final int firstLineEnd = firstNl == -1 ? lit.length : firstNl;
-  final int lastBodyNl = lit.lastIndexOf('\n', bodyEnd - 1);
-  final int lastBodyLineStart = lastBodyNl < bodyStart
-      ? bodyStart
-      : lastBodyNl + 1;
-  final int lastNl = lit.indexOf('\n', lastBodyLineStart);
-  final int lastLineEnd = lastNl == -1 ? lit.length : lastNl;
-  final bool singleLine = firstLineEnd == lastLineEnd;
-  final int trimmedLastLineEnd = trimTrailingSpacesAndTabsEnd(
+  return TagBodySlice._(
+    lit.substring(bodyStart, bodyEnd),
     lit,
-    lastBodyLineStart,
-    lastLineEnd,
-  );
-  final int extraOnLast = extraRightTrimmed > 0 && lastLineEnd == lit.length - 1
-      ? extraRightTrimmed
-      : 0;
-  final int lastLineSuffixLen =
-      (trimmedLastLineEnd - lastBodyLineStart) + extraOnLast;
-  final int firstLineSuffixLen = singleLine
-      ? lastLineSuffixLen
-      : (firstLineEnd - bodyStart);
-  return (
-    text: text,
-    startLine: startLine,
-    firstLineSuffixLen: firstLineSuffixLen,
-    lastLineSuffixLen: lastLineSuffixLen,
+    blockStartLine,
+    bodyStart,
+    bodyEnd,
+    extraRightTrimmed,
   );
 }
 
-_TagBodySlice? _extractTagBody(
+TagBodySlice? _extractTagBody(
   String literal,
   int blockStartLine,
   String lowerOpen,
@@ -7457,7 +7503,7 @@ _TagBodySlice? _extractTagBody(
   lowerClose,
 );
 
-_TagBodySlice? _extractTagBodySlice(
+TagBodySlice? _extractTagBodySlice(
   String literal,
   int start,
   int end,
@@ -7484,7 +7530,7 @@ _TagBodySlice? _extractTagBodySlice(
   return _measureTagBodySlice(literal, blockStartLine, body.start, body.end);
 }
 
-_TagBodySlice? _extractSummaryTagBody(String literal, int blockStartLine) {
+TagBodySlice? _extractSummaryTagBody(String literal, int blockStartLine) {
   return _extractSummaryTagBodySlice(
     literal,
     0,
@@ -7493,7 +7539,7 @@ _TagBodySlice? _extractSummaryTagBody(String literal, int blockStartLine) {
   );
 }
 
-_TagBodySlice? _extractSummaryTagBodySlice(
+TagBodySlice? _extractSummaryTagBodySlice(
   String literal,
   int start,
   int end,
@@ -7568,7 +7614,7 @@ bool _matchesDetailsOpenSlice(
       _startsWithAsciiIgnoreCase(literal, sumTrim.end - 10, '</summary>');
 }
 
-({bool open, _TagBodySlice summary, bool hasSummary})? _parseDetailsOpen(
+({bool open, TagBodySlice summary, bool hasSummary})? _parseDetailsOpen(
   String literal,
   int blockStartLine, {
   bool resolveHtml = false,
@@ -7603,9 +7649,9 @@ bool _matchesDetailsOpenSlice(
     afterGt++;
   }
   if (afterGt >= t.end) {
-    return (open: open, summary: _emptyTagBodySlice, hasSummary: false);
+    return (open: open, summary: emptyTagBodySlice, hasSummary: false);
   }
-  final _TagBodySlice? summary = resolveHtml
+  final TagBodySlice? summary = resolveHtml
       ? _extractSummaryTagBodySlice(literal, afterGt, t.end, blockStartLine)
       : _extractTagBodySlice(
           literal,
@@ -7696,7 +7742,7 @@ final class _FigureChunkOutcome {
   final bool closed;
   final SourceSpan? closeSpan;
   final RawHtmlBlock? trailing;
-  final _TagBodySlice? caption;
+  final TagBodySlice? caption;
 }
 
 int? _findHtmlOpenTagEnd(String s, int offset, String lowerTagName) {
@@ -7752,7 +7798,7 @@ bool _isFigcaptionBodySlice(String literal, int start, int end) {
       _startsWithAsciiIgnoreCase(literal, t.end - closeLen, '</figcaption>');
 }
 
-_TagBodySlice? _extractFigcaptionBodySlice(
+TagBodySlice? _extractFigcaptionBodySlice(
   String literal,
   int start,
   int end,
