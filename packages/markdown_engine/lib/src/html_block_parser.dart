@@ -217,49 +217,102 @@ final TableCellNode _emptyFrozenTableCell = createFrozenTableCellNode(
 enum _HtmlTokenKind { openTag, closeTag, text }
 
 final class _HtmlToken {
-  const _HtmlToken.open(
-    this.name,
-    this.attrs, {
-    required this.selfClosing,
-    this.startOffset = 0,
-    this.endOffset = 0,
-    this.startLineDelta = 0,
-    this.endLineDelta = 0,
-  }) : kind = _HtmlTokenKind.openTag,
-       rawText = '';
+  const _HtmlToken.open(this.name, this.attrs, {required this.selfClosing})
+    : kind = _HtmlTokenKind.openTag,
+      rawText = '';
 
-  const _HtmlToken.close(
-    this.name, {
-    this.startOffset = 0,
-    this.endOffset = 0,
-    this.startLineDelta = 0,
-    this.endLineDelta = 0,
-  }) : kind = _HtmlTokenKind.closeTag,
-       attrs = const <String, String>{},
-       selfClosing = false,
-       rawText = '';
+  const _HtmlToken.close(this.name)
+    : kind = _HtmlTokenKind.closeTag,
+      attrs = const <String, String>{},
+      selfClosing = false,
+      rawText = '';
 
-  const _HtmlToken.text(
-    this.rawText, {
-    this.startOffset = 0,
-    this.endOffset = 0,
-    this.startLineDelta = 0,
-    this.endLineDelta = 0,
-  }) : kind = _HtmlTokenKind.text,
-       name = '',
-       attrs = const <String, String>{},
-       selfClosing = false;
+  const _HtmlToken.text(this.rawText)
+    : kind = _HtmlTokenKind.text,
+      name = '',
+      attrs = const <String, String>{},
+      selfClosing = false;
 
   final _HtmlTokenKind kind;
   final String name;
   final Map<String, String> attrs;
   final bool selfClosing;
   final String rawText;
+
+  /// Source offsets and line deltas are carried only by [_SpannedHtmlToken],
+  /// which the tokenizer emits when it tracks spans; every other token
+  /// reports zero.
+  int get startOffset => 0;
+  int get endOffset => 0;
+  int get startLineDelta => 0;
+  int get endLineDelta => 0;
+}
+
+/// An [_HtmlToken] that records where it sits in the fragment source.
+final class _SpannedHtmlToken extends _HtmlToken {
+  const _SpannedHtmlToken.open(
+    super.name,
+    super.attrs, {
+    required super.selfClosing,
+    required this.startOffset,
+    required this.endOffset,
+    required this.startLineDelta,
+    required this.endLineDelta,
+  }) : super.open();
+
+  const _SpannedHtmlToken.close(
+    super.name, {
+    required this.startOffset,
+    required this.endOffset,
+    required this.startLineDelta,
+    required this.endLineDelta,
+  }) : super.close();
+
+  const _SpannedHtmlToken.text(
+    super.rawText, {
+    required this.startOffset,
+    required this.endOffset,
+    required this.startLineDelta,
+    required this.endLineDelta,
+  }) : super.text();
+
+  @override
   final int startOffset;
+  @override
   final int endOffset;
+  @override
   final int startLineDelta;
+  @override
   final int endLineDelta;
 }
+
+_HtmlToken _htmlTextToken(
+  String raw,
+  bool trackSpans,
+  int start,
+  int end,
+  int line,
+  int endLine,
+) => trackSpans
+    ? _SpannedHtmlToken.text(
+        raw,
+        startOffset: start,
+        endOffset: end,
+        startLineDelta: line,
+        endLineDelta: endLine,
+      )
+    : _HtmlToken.text(raw);
+
+_HtmlToken _strayLessThanToken(bool trackSpans, int pos, int end, int line) =>
+    trackSpans
+    ? _SpannedHtmlToken.text(
+        '<',
+        startOffset: pos,
+        endOffset: end,
+        startLineDelta: line,
+        endLineDelta: line,
+      )
+    : const _HtmlToken.text('<');
 
 const Set<String> _dangerousVoidTags = <String>{
   'base',
@@ -373,12 +426,13 @@ List<_HtmlToken> _tokenizeHtml(
           ? line + _countNewlinesInRange(html, pos, len)
           : 0;
       tokens.add(
-        _HtmlToken.text(
+        _htmlTextToken(
           html.substring(pos),
-          startOffset: trackSpans ? pos : 0,
-          endOffset: trackSpans ? len : 0,
-          startLineDelta: trackSpans ? line : 0,
-          endLineDelta: endLine,
+          trackSpans,
+          pos,
+          len,
+          line,
+          endLine,
         ),
       );
       break;
@@ -388,12 +442,13 @@ List<_HtmlToken> _tokenizeHtml(
           ? line + _countNewlinesInRange(html, pos, lt)
           : 0;
       tokens.add(
-        _HtmlToken.text(
+        _htmlTextToken(
           html.substring(pos, lt),
-          startOffset: trackSpans ? pos : 0,
-          endOffset: trackSpans ? lt : 0,
-          startLineDelta: trackSpans ? line : 0,
-          endLineDelta: endLine,
+          trackSpans,
+          pos,
+          lt,
+          line,
+          endLine,
         ),
       );
       if (trackSpans) {
@@ -403,17 +458,7 @@ List<_HtmlToken> _tokenizeHtml(
     }
 
     if (pos + 1 >= len) {
-      tokens.add(
-        trackSpans
-            ? _HtmlToken.text(
-                '<',
-                startOffset: pos,
-                endOffset: len,
-                startLineDelta: line,
-                endLineDelta: line,
-              )
-            : const _HtmlToken.text('<'),
-      );
+      tokens.add(_strayLessThanToken(trackSpans, pos, len, line));
       break;
     }
 
@@ -452,17 +497,7 @@ List<_HtmlToken> _tokenizeHtml(
     // Closing tag (`</tag>`).
     if (nextCu == 0x2F) {
       if (pos + 2 >= len || !_isAsciiAlpha(html.codeUnitAt(pos + 2))) {
-        tokens.add(
-          trackSpans
-              ? _HtmlToken.text(
-                  '<',
-                  startOffset: pos,
-                  endOffset: pos + 1,
-                  startLineDelta: line,
-                  endLineDelta: line,
-                )
-              : const _HtmlToken.text('<'),
-        );
+        tokens.add(_strayLessThanToken(trackSpans, pos, pos + 1, line));
         pos++;
         continue;
       }
@@ -480,12 +515,13 @@ List<_HtmlToken> _tokenizeHtml(
             ? line + _countNewlinesInRange(html, pos, len)
             : 0;
         tokens.add(
-          _HtmlToken.text(
+          _htmlTextToken(
             html.substring(pos),
-            startOffset: trackSpans ? pos : 0,
-            endOffset: trackSpans ? len : 0,
-            startLineDelta: trackSpans ? line : 0,
-            endLineDelta: endLine,
+            trackSpans,
+            pos,
+            len,
+            line,
+            endLine,
           ),
         );
         pos = len;
@@ -498,13 +534,15 @@ List<_HtmlToken> _tokenizeHtml(
       final String tagName = html.substring(pos + 2, nameEnd).toLowerCase();
       if (!_isDangerousTag(tagName, resolveHtml: resolveHtml)) {
         tokens.add(
-          _HtmlToken.close(
-            tagName,
-            startOffset: trackSpans ? pos : 0,
-            endOffset: trackSpans ? nextPos : 0,
-            startLineDelta: trackSpans ? line : 0,
-            endLineDelta: endLine,
-          ),
+          trackSpans
+              ? _SpannedHtmlToken.close(
+                  tagName,
+                  startOffset: pos,
+                  endOffset: nextPos,
+                  startLineDelta: line,
+                  endLineDelta: endLine,
+                )
+              : _HtmlToken.close(tagName),
         );
       }
       if (trackSpans) {
@@ -516,17 +554,7 @@ List<_HtmlToken> _tokenizeHtml(
 
     // Opening tag (`<tag ...>`).
     if (!_isAsciiAlpha(nextCu)) {
-      tokens.add(
-        trackSpans
-            ? _HtmlToken.text(
-                '<',
-                startOffset: pos,
-                endOffset: pos + 1,
-                startLineDelta: line,
-                endLineDelta: line,
-              )
-            : const _HtmlToken.text('<'),
-      );
+      tokens.add(_strayLessThanToken(trackSpans, pos, pos + 1, line));
       pos++;
       continue;
     }
@@ -538,17 +566,7 @@ List<_HtmlToken> _tokenizeHtml(
     if (nameEnd < len) {
       final int afterCu = html.codeUnitAt(nameEnd);
       if (!_isAsciiWhitespace(afterCu) && afterCu != 0x3E && afterCu != 0x2F) {
-        tokens.add(
-          trackSpans
-              ? _HtmlToken.text(
-                  '<',
-                  startOffset: pos,
-                  endOffset: pos + 1,
-                  startLineDelta: line,
-                  endLineDelta: line,
-                )
-              : const _HtmlToken.text('<'),
-        );
+        tokens.add(_strayLessThanToken(trackSpans, pos, pos + 1, line));
         pos++;
         continue;
       }
@@ -642,12 +660,13 @@ List<_HtmlToken> _tokenizeHtml(
           ? line + _countNewlinesInRange(html, pos, len)
           : 0;
       tokens.add(
-        _HtmlToken.text(
+        _htmlTextToken(
           html.substring(pos),
-          startOffset: trackSpans ? pos : 0,
-          endOffset: trackSpans ? len : 0,
-          startLineDelta: trackSpans ? line : 0,
-          endLineDelta: endLine,
+          trackSpans,
+          pos,
+          len,
+          line,
+          endLine,
         ),
       );
       pos = len;
@@ -690,15 +709,17 @@ List<_HtmlToken> _tokenizeHtml(
         : 0;
     final bool isVoid = selfClosing || _voidHtmlTags.contains(tagName);
     tokens.add(
-      _HtmlToken.open(
-        tagName,
-        attrs,
-        selfClosing: isVoid,
-        startOffset: trackSpans ? pos : 0,
-        endOffset: trackSpans ? tagEnd : 0,
-        startLineDelta: trackSpans ? line : 0,
-        endLineDelta: endLine,
-      ),
+      trackSpans
+          ? _SpannedHtmlToken.open(
+              tagName,
+              attrs,
+              selfClosing: isVoid,
+              startOffset: pos,
+              endOffset: tagEnd,
+              startLineDelta: line,
+              endLineDelta: endLine,
+            )
+          : _HtmlToken.open(tagName, attrs, selfClosing: isVoid),
     );
     if (trackSpans) {
       line = endLine;

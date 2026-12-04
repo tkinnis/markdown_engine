@@ -31,8 +31,10 @@ const Object _finish = #finish;
 MarkdownEngine _budget({
   int maxBlocks = MarkdownBudgets.defaultMaxBlocks,
   int maxTokens = MarkdownBudgets.defaultMaxTokens,
+  bool resolveHtml = false,
 }) => MarkdownEngine(
   defaultOptions: MarkdownOptions(
+    resolveHtml: resolveHtml,
     budgets: MarkdownBudgets(maxBlocks: maxBlocks, maxTokens: maxTokens),
   ),
 );
@@ -312,6 +314,34 @@ void main() {
         ).map((MarkdownBlockNode b) => b.runtimeType.toString()).join(','),
         'HtmlBlockNode,DefinitionListNode,HtmlBlockNode',
       );
+    });
+
+    // Under resolveHtml, container tags nest, so a definition list can sit
+    // several containers down. A block quote or list never holds one: the
+    // definition-list pass runs on the top level only.
+    test('under resolveHtml a nested container holding a definition list keeps '
+        'the definitions a full parse keeps, and a quote or list holding a '
+        'container streams like a full parse', () {
+      for (final int blocks in <int>[4, 5, 6, 7, 8, 9]) {
+        final MarkdownEngine e = _budget(maxBlocks: blocks, resolveHtml: true);
+        for (final String container in <String>[
+          '<details>\n\nTerm\n: d1\n: d2\n: d3\n\n</details>',
+          '<details>\n\n<details>\n\nTerm\n: d1\n: d2\n: d3\n\n</details>'
+              '\n\n</details>',
+          '<div align="center">\n\n<details>\n\nTerm\n: d1\n: d2\n: d3\n\n'
+              '</details>\n\n</div>',
+          '> <details>\n>\n> Term\n> : d1\n>\n> </details>',
+          '- <details>\n\n  Term\n  : d1\n\n  </details>',
+        ]) {
+          for (final List<Object> steps in <List<Object>>[
+            <Object>['$container\n\np\n', 'x\n\nx\n\n'],
+            <Object>['$container\n\n', 'p\n', 'x\n\nx\n\n'],
+            <Object>['$container\n\np\n', _finish, 'x\n\nx\n\n'],
+          ]) {
+            _expectExactStream(e, steps);
+          }
+        }
+      }
     });
 
     test('a details block holding a definition list keeps the definitions a '

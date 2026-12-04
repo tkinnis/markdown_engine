@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart'
@@ -5,12 +6,16 @@ import 'package:markdown_engine/markdown_engine.dart'
         DetailsBlockNode,
         HeadingNode,
         HtmlBlockNode,
+        MarkdownBlockNode,
         ParagraphNode,
+        SourceSpan,
         reconcileBlockIds;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/html_block_parser.dart'
     show debugHtmlFragmentParseCount, debugResetHtmlFragmentParseCount;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+import 'package:markdown_engine_flutter/src/block_scope.dart'
+    show findNestedBlockSpanById;
 import 'package:markdown_engine_flutter/src/controller.dart'
     show findAnchorBlockPath;
 import 'package:markdown_engine_flutter/src/fast_text.dart'
@@ -797,5 +802,197 @@ void main() {
         ]);
       },
     );
+  });
+
+  group('fix-round coverage', () {
+    testWidgets('default options keep user-content- as part of the slug, so '
+        '"foo" and "user-content-foo" name different headings', (
+      WidgetTester tester,
+    ) async {
+      // Mutation: stripping `user-content-` in _normalizeAnchor regardless of
+      // MarkdownOptions.resolveHtml.
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      const String src = '## foo\n\nBody\n\n## user-content-foo\n\nEnd\n';
+      for (final bool resolve in <bool>[false, true]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 600.0,
+                height: 400.0,
+                child: MarkdownView(
+                  src,
+                  options: MarkdownOptions(resolveHtml: resolve),
+                  controller: controller,
+                  selectable: false,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final String? first = findAnchorBlockPath(
+          controller,
+          'foo',
+        )?.whereType<HeadingNode>().single.text;
+        final String? second = findAnchorBlockPath(
+          controller,
+          'user-content-foo',
+        )?.whereType<HeadingNode>().single.text;
+        expect(first, 'foo', reason: 'resolveHtml=$resolve');
+        expect(
+          second,
+          resolve ? 'foo' : 'user-content-foo',
+          reason: 'resolveHtml=$resolve',
+        );
+      }
+    });
+
+    testWidgets('MarkdownBlockScope.spanOf on a nested HTML <details> child '
+        'follows the child after a preceding edit', (
+      WidgetTester tester,
+    ) async {
+      // Mutation: findNestedBlockSpanById returning null for HtmlBlockNode.
+      const String htmlBlock =
+          '<div>\n'
+          '<details open>\n'
+          '<summary>S</summary>\n'
+          '<h2>Inside Heading</h2>\n'
+          '</details>\n'
+          '</div>\n';
+      const String base = 'Lead\n\n$htmlBlock';
+      const String edited = 'Extra one\n\nExtra two\n\n$base';
+      const MarkdownEngine engine = MarkdownEngine();
+      final MarkdownDocument doc0 = engine.parse(base, options: resolveOpts);
+      final MarkdownDocument doc1 = reconcileBlockIds(
+        doc0,
+        engine.parse(edited, options: resolveOpts),
+      );
+
+      HeadingNode headingIn(MarkdownDocument d) {
+        HeadingNode? found;
+        void walk(List<MarkdownBlockNode> blocks) {
+          for (final MarkdownBlockNode b in blocks) {
+            if (found != null) {
+              return;
+            }
+            switch (b) {
+              case HeadingNode():
+                if (b.text == 'Inside Heading') {
+                  found = b;
+                }
+              case HtmlBlockNode():
+                walk(b.resolvedBlocks);
+              case DetailsBlockNode():
+                walk(b.children);
+              default:
+                break;
+            }
+          }
+        }
+
+        walk(d.blocks);
+        return found!;
+      }
+
+      final HeadingNode h0 = headingIn(doc0);
+      final HeadingNode h1 = headingIn(doc1);
+      expect(h1.blockId, h0.blockId);
+      final HtmlBlockNode html0 = doc0.blocks.last as HtmlBlockNode;
+      final HtmlBlockNode html1 = doc1.blocks.last as HtmlBlockNode;
+      expect(findNestedBlockSpanById(html0, h0.blockId), h0.span);
+      expect(findNestedBlockSpanById(html1, h1.blockId), h1.span);
+      expect(findNestedBlockSpanById(html1, 'no-such-id'), isNull);
+      expect(h1.span.startLine, isNot(h0.span.startLine));
+
+      Future<void> pumpDoc(MarkdownDocument d) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 600.0,
+                height: 600.0,
+                child: MarkdownView.document(
+                  document: d,
+                  scrollable: false,
+                  selectable: false,
+                  delegates: const MarkdownBuilderDelegates(
+                    buildersReadPositionsLate: true,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await pumpDoc(doc0);
+      final ValueListenable<SourceSpan> span = MarkdownBlockScope.spanOf(
+        tester.element(
+          find.byWidgetPredicate(
+            (Widget w) =>
+                w is FastMarkdownText && w.plainText.contains('Inside Heading'),
+          ),
+        ),
+      );
+      expect(span.value, h0.span);
+
+      await pumpDoc(doc1);
+      expect(span.value, h1.span);
+    });
+
+    testWidgets('MarkdownBlockScope.spanOf on the only child resolved from an '
+        'HTML block follows it after a preceding edit', (
+      WidgetTester tester,
+    ) async {
+      // Mutation: findNestedBlockSpanById returning null for HtmlBlockNode
+      // (the single-child update path drops the handle).
+      const MarkdownEngine engine = MarkdownEngine();
+      const String base = 'Lead\n\n<h2>Only</h2>\n';
+      const String edited = 'Extra one\n\nExtra two\n\n$base';
+      final MarkdownDocument doc0 = engine.parse(base, options: resolveOpts);
+      final MarkdownDocument doc1 = reconcileBlockIds(
+        doc0,
+        engine.parse(edited, options: resolveOpts),
+      );
+      HeadingNode only(MarkdownDocument d) =>
+          (d.blocks.last as HtmlBlockNode).resolvedBlocks.single as HeadingNode;
+      Future<void> pumpDoc(MarkdownDocument d) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 600.0,
+                height: 600.0,
+                child: MarkdownView.document(
+                  document: d,
+                  scrollable: false,
+                  selectable: false,
+                  delegates: const MarkdownBuilderDelegates(
+                    buildersReadPositionsLate: true,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await pumpDoc(doc0);
+      final ValueListenable<SourceSpan> span = MarkdownBlockScope.spanOf(
+        tester.element(
+          find.byWidgetPredicate(
+            (Widget w) => w is FastMarkdownText && w.plainText == 'Only',
+          ),
+        ),
+      );
+      expect(span.value, only(doc0).span);
+      await pumpDoc(doc1);
+      expect(only(doc1).span, isNot(only(doc0).span));
+      expect(span.value, only(doc1).span);
+    });
   });
 }

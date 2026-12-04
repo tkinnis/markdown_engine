@@ -5101,7 +5101,7 @@ final class _BlockEngine {
           isTopLevel: false,
         );
         if (built != null) {
-          if (built is RawHtmlBlock) {
+          if (options.resolveHtml && built is RawHtmlBlock) {
             hasHtmlChild = true;
           }
           children.add(built);
@@ -5167,7 +5167,7 @@ final class _BlockEngine {
       for (int i = 0; i < openChildren.length; i++) {
         final RawBlock? built = _buildBlock(openChildren[i], isTopLevel: false);
         if (built != null) {
-          if (built is RawHtmlBlock) {
+          if (options.resolveHtml && built is RawHtmlBlock) {
             hasHtmlChild = true;
           }
           children.add(built);
@@ -5258,7 +5258,7 @@ final class _BlockEngine {
       for (int i = 0; i < openChildren.length; i++) {
         final RawBlock? built = _buildBlock(openChildren[i], isTopLevel: false);
         if (built != null) {
-          if (built is RawHtmlBlock) {
+          if (options.resolveHtml && built is RawHtmlBlock) {
             hasHtmlChild = true;
           }
           children.add(built);

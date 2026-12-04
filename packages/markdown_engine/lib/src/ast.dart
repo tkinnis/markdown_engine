@@ -2212,11 +2212,16 @@ bool _sameHtmlResolutionConfig(MarkdownOptions a, MarkdownOptions b) {
   if (identical(a, b)) {
     return true;
   }
-  return a.resolveHtml == b.resolveHtml &&
-      a.effectiveBudgets == b.effectiveBudgets &&
-      a.sanitizeUrls == b.sanitizeUrls &&
-      a.urlPolicy == b.urlPolicy &&
-      a.effectiveImageUrlPolicy == b.effectiveImageUrlPolicy &&
+  if (a.resolveHtml != b.resolveHtml ||
+      a.effectiveBudgets != b.effectiveBudgets ||
+      a.sanitizeUrls != b.sanitizeUrls ||
+      a.urlPolicy != b.urlPolicy) {
+    return false;
+  }
+  if (!a.resolveHtml) {
+    return true;
+  }
+  return a.effectiveImageUrlPolicy == b.effectiveImageUrlPolicy &&
       a.headingSlugs == b.headingSlugs &&
       a.headingSlugStyle == b.headingSlugStyle &&
       a.explicitHeadingIds == b.explicitHeadingIds &&

@@ -970,11 +970,11 @@ final class MarkdownController extends ChangeNotifier {
   _findAnchorPathInDocument(String normalizedSlug) {
     final List<MarkdownBlockNode> blocks = _document.blocks;
     final bool resolveHtml = _document.options.resolveHtml;
+    final List<MarkdownBlockNode> path = <MarkdownBlockNode>[];
     for (int i = 0; i < blocks.length; i++) {
       if (!_showFrontmatter && blocks[i] is FrontmatterNode) {
         continue;
       }
-      final List<MarkdownBlockNode> path = <MarkdownBlockNode>[];
       if (_findAnchorPathInBlock(
         blocks[i],
         normalizedSlug,
@@ -1347,13 +1347,18 @@ final class MarkdownController extends ChangeNotifier {
     return false;
   }
 
-  static String _normalizeAnchor(String raw) {
+  /// Lower-cases [raw] and drops a leading `#`. Under
+  /// [MarkdownOptions.resolveHtml] it also drops the `user-content-` namespace
+  /// GitHub gives author-written ids; with the option off the prefix is part
+  /// of the slug.
+  String _normalizeAnchor(String raw) {
     final String trimmed = raw.trim();
     final String withoutHash = trimmed.startsWith('#')
         ? trimmed.substring(1)
         : trimmed;
     final String lower = withoutHash.toLowerCase();
-    if (lower.length > 13 &&
+    if (_document.options.resolveHtml &&
+        lower.length > 13 &&
         lower.codeUnitAt(0) == 0x75 &&
         lower.startsWith('user-content-')) {
       return lower.substring(13);

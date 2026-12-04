@@ -3163,7 +3163,7 @@ final class StreamingMarkdownController {
         assert(
           debugDisableStreamSettleDeferral ||
               !opts.definitionLists ||
-              !_holdsDefinitionList(block, opts),
+              !_holdsDefinitionList(block),
           'a block holding a definition list settled',
         );
 
@@ -3286,7 +3286,7 @@ final class StreamingMarkdownController {
     if (candidate is HtmlBlockNode) {
       return opts.detailsBlocks || opts.figureBlocks || opts.alignedBlocks;
     }
-    return opts.definitionLists && _holdsDefinitionList(candidate, opts);
+    return opts.definitionLists && _holdsDefinitionList(candidate);
   }
 
   /// Whether [block] is a definition list, or a container that holds one.
@@ -3296,17 +3296,19 @@ final class StreamingMarkdownController {
   /// block budget after every line of the parse while a settled block's totals
   /// are fixed when it settles. A block that holds a definition list therefore
   /// never settles.
-  static bool _holdsDefinitionList(
-    MarkdownBlockNode block,
-    MarkdownOptions opts,
-  ) {
+  ///
+  /// Only the top-level pass builds definition lists, so one sits either at the
+  /// top level or inside the HTML containers (`<details>`, `<figure>`, aligned
+  /// blocks) that pass wraps around top-level blocks, which can nest under
+  /// `resolveHtml`. A block quote or list never holds one.
+  static bool _holdsDefinitionList(MarkdownBlockNode block) {
     switch (block) {
       case DefinitionListNode():
         return true;
       case DetailsBlockNode():
         final List<MarkdownBlockNode> children = rawDetailsChildren(block);
         for (int i = 0; i < children.length; i++) {
-          if (_holdsDefinitionList(children[i], opts)) {
+          if (_holdsDefinitionList(children[i])) {
             return true;
           }
         }
@@ -3314,7 +3316,7 @@ final class StreamingMarkdownController {
       case FigureBlockNode():
         final List<MarkdownBlockNode> children = rawFigureChildren(block);
         for (int i = 0; i < children.length; i++) {
-          if (_holdsDefinitionList(children[i], opts)) {
+          if (_holdsDefinitionList(children[i])) {
             return true;
           }
         }
@@ -3322,40 +3324,7 @@ final class StreamingMarkdownController {
       case AlignedBlockNode():
         final List<MarkdownBlockNode> children = rawAlignedChildren(block);
         for (int i = 0; i < children.length; i++) {
-          if (_holdsDefinitionList(children[i], opts)) {
-            return true;
-          }
-        }
-        return false;
-      case BlockQuoteNode():
-        if (!opts.resolveHtml) {
-          return false;
-        }
-        final List<MarkdownBlockNode> children = rawBlockQuoteChildren(block);
-        for (int i = 0; i < children.length; i++) {
-          if (_holdsDefinitionList(children[i], opts)) {
-            return true;
-          }
-        }
-        return false;
-      case ListNode():
-        if (!opts.resolveHtml) {
-          return false;
-        }
-        final List<ListItemNode> items = rawListItems(block);
-        for (int i = 0; i < items.length; i++) {
-          if (_holdsDefinitionList(items[i], opts)) {
-            return true;
-          }
-        }
-        return false;
-      case ListItemNode():
-        if (!opts.resolveHtml) {
-          return false;
-        }
-        final List<MarkdownBlockNode> children = rawListItemChildren(block);
-        for (int i = 0; i < children.length; i++) {
-          if (_holdsDefinitionList(children[i], opts)) {
+          if (_holdsDefinitionList(children[i])) {
             return true;
           }
         }

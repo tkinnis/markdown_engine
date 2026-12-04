@@ -1556,4 +1556,194 @@ void main() {
       }
     });
   });
+
+  group('HTML semantics (resolveHtml) fix-round coverage', () {
+    test('MarkdownOptions ==, hashCode and copyWith cover resolveHtml', () {
+      // Mutation: dropping resolveHtml from operator ==, hashCode, or copyWith.
+      const MarkdownOptions off = MarkdownOptions();
+      const MarkdownOptions on = MarkdownOptions(resolveHtml: true);
+      expect(off.resolveHtml, isFalse);
+      expect(on == off, isFalse);
+      expect(on.hashCode == off.hashCode, isFalse);
+      expect(on, const MarkdownOptions(resolveHtml: true));
+      expect(on.hashCode, const MarkdownOptions(resolveHtml: true).hashCode);
+      expect(off.copyWith(resolveHtml: true), on);
+      expect(off.copyWith(resolveHtml: true).resolveHtml, isTrue);
+      expect(on.copyWith(resolveHtml: false), off);
+      expect(on.copyWith().resolveHtml, isTrue);
+      const MarkdownOptions ext = MarkdownOptions.extended(resolveHtml: true);
+      expect(ext.copyWith(gfmTables: false).resolveHtml, isTrue);
+    });
+
+    test('Two HTML blocks with equal literals and different heading slugs '
+        'differ in contentHash and blockContentEqualsNoHash', () {
+      // Mutation: omitting hashResolvedHtmlHeadingSlugs from
+      // HtmlBlockNode._computeContentHash or the slug comparison from
+      // blockContentEqualsNoHash.
+      const MarkdownOptions opts = MarkdownOptions(resolveHtml: true);
+      final HtmlBlockNode first =
+          engine.parse('<h2>Dup</h2>\n', options: opts).blocks.single
+              as HtmlBlockNode;
+      final HtmlBlockNode second =
+          engine.parse('# Dup\n\n<h2>Dup</h2>\n', options: opts).blocks.last
+              as HtmlBlockNode;
+      expect(second.literal, first.literal);
+      expect(first.resolvedBlocks.whereType<HeadingNode>().single.slug, 'dup');
+      expect(
+        second.resolvedBlocks.whereType<HeadingNode>().single.slug,
+        'dup-1',
+      );
+      expect(first.contentHash, isNot(second.contentHash));
+      expect(blockContentEqualsNoHash(first, second), isFalse);
+      final HtmlBlockNode again =
+          engine.parse('<h2>Dup</h2>\n', options: opts).blocks.single
+              as HtmlBlockNode;
+      expect(again.contentHash, first.contentHash);
+      expect(blockContentEqualsNoHash(first, again), isTrue);
+    });
+
+    test('<code> raw tags keep an inner <b> URL from autolinking under '
+        'resolveHtml', () {
+      // Mutation: skipping the _rawCodeSkipTagDelta bookkeeping in
+      // _applyGfmAutolinks.
+      const MarkdownOptions opts = MarkdownOptions(resolveHtml: true);
+      final String html = engine
+          .parse('<code>x <b>https://e.org</b></code>\n', options: opts)
+          .toHtml();
+      expect(html, contains('https://e.org'));
+      expect(html, isNot(contains('href="https://e.org')));
+      final String outside = engine
+          .parse('x <b>https://e.org</b>\n', options: opts)
+          .toHtml();
+      expect(outside, contains('<a href="https://e.org"'));
+    });
+
+    test('rebindMatchedBlock does not reuse a resolved HTML block for a '
+        'document parsed with resolveHtml off', () {
+      // Mutation: dropping the resolveHtml comparison from
+      // _sameHtmlResolutionConfig.
+      const String src = '<h2>Head</h2>\n';
+      final HtmlBlockNode prev =
+          engine
+                  .parse(src, options: const MarkdownOptions(resolveHtml: true))
+                  .blocks
+                  .single
+              as HtmlBlockNode;
+      final HtmlBlockNode next =
+          engine.parse(src, options: const MarkdownOptions()).blocks.single
+              as HtmlBlockNode;
+      expect(prev.blockId, next.blockId);
+      expect(prev.span, next.span);
+      final HtmlBlockNode rebound =
+          rebindMatchedBlock(prev, next) as HtmlBlockNode;
+      expect(identical(rebound, prev), isFalse);
+      expect(rawHtmlBlockOptions(rebound)?.resolveHtml ?? false, isFalse);
+      expect(rawPreResolvedHtmlFragment(rebound), isNull);
+      final HtmlBlockNode back =
+          rebindMatchedBlock(next, prev) as HtmlBlockNode;
+      expect(identical(back, next), isFalse);
+      expect(rawPreResolvedHtmlFragment(back), isNotNull);
+      expect(rawHtmlBlockOptions(back)?.resolveHtml, isTrue);
+    });
+
+    test('rebindBlockIdsWithAllocator keeps the shifted child spans of an '
+        'HtmlBlockNode', () {
+      // Mutation: rebuilding the node with childOffsetDelta: 0 and
+      // childLineDelta: 0 in rebindBlockIdsWithAllocator.
+      const MarkdownOptions opts = MarkdownOptions(resolveHtml: true);
+      const String body = '<h2>Moved</h2>\n';
+      final HtmlBlockNode original =
+          engine.parse(body, options: opts).blocks.single as HtmlBlockNode;
+      const String prefix = 'Lead\n\nMore\n\n';
+      final HtmlBlockNode expected =
+          engine.parse('$prefix$body', options: opts).blocks.last
+              as HtmlBlockNode;
+      final HtmlBlockNode shifted = original.shiftSpan(
+        expected.span.startOffset - original.span.startOffset,
+        expected.span.startLine - original.span.startLine,
+      );
+      expect(
+        shifted.resolvedBlocks.single.span,
+        expected.resolvedBlocks.single.span,
+      );
+      final HtmlBlockNode rebound =
+          rebindBlockIdsWithAllocator(shifted, (String _) => 'fresh-id')
+              as HtmlBlockNode;
+      expect(rebound.blockId, 'fresh-id');
+      expect(rebound.span, expected.span);
+      expect(rebound.resolvedBlocks, hasLength(1));
+      expect(
+        rebound.resolvedBlocks.single.span,
+        expected.resolvedBlocks.single.span,
+      );
+      expect(rebound.resolvedBlocks.single.blockId, startsWith('fresh-id'));
+
+      // An unmatched, shifted HTML block carried through an incremental edit
+      // and reconciled keeps correct child spans too.
+      const String doc = '$prefix$body';
+      final MarkdownDocument base = engine.parse(doc, options: opts);
+      const String edited = 'New first\n\n$doc';
+      final IncrementalParseResult inc = incremental.parseIncremental(
+        edited,
+        previousDocument: base,
+        editStartOffset: 0,
+        editOldEndOffset: 0,
+        editNewEndOffset: 'New first\n\n'.length,
+        options: opts,
+      );
+      final MarkdownDocument fresh = engine.parse(edited, options: opts);
+      final MarkdownDocument reconciled = reconcileBlockIds(base, fresh);
+      for (final MarkdownDocument d in <MarkdownDocument>[
+        inc.document,
+        reconciled,
+      ]) {
+        final HtmlBlockNode h = d.blocks.last as HtmlBlockNode;
+        final HtmlBlockNode f = fresh.blocks.last as HtmlBlockNode;
+        expect(h.span, f.span);
+        expect(h.resolvedBlocks.single.span, f.resolvedBlocks.single.span);
+      }
+    });
+
+    test('streaming settles identically to parse for HTML containers that '
+        'hold definition lists, mid-stream and at finish', () {
+      // Block quotes and lists never hold a definition list (the pass runs on
+      // the top level only), so their <details> children settle like parse.
+      // The budget-sensitive mutations of _holdsDefinitionList live in
+      // stream_budget_test.dart.
+      final MarkdownOptions opts = const MarkdownOptions.extended().copyWith(
+        resolveHtml: true,
+      );
+      const List<String> sources = <String>[
+        '> <details>\n>\n> Term\n> : Def\n>\n> </details>\n\nTail\n',
+        '- <details>\n\n  Term\n  : Def\n\n  </details>\n\nTail\n',
+        '<details>\n\nTerm\n: Def\n\n</details>\n\nTail\n',
+        '<details>\n\n<details>\n\nTerm\n: Def\n\n</details>\n\n'
+            '</details>\n\nTail\n',
+      ];
+      for (final String source in sources) {
+        for (final int chunk in <int>[1, 5]) {
+          final StreamingMarkdownController ctrl = StreamingMarkdownController(
+            options: opts,
+          );
+          for (int i = 0; i < source.length; i += chunk) {
+            final int end = i + chunk < source.length
+                ? i + chunk
+                : source.length;
+            ctrl.append(source.substring(i, end));
+            final String prefix = source.substring(0, end);
+            _assertDocumentsParity(
+              ctrl.document,
+              engine.parse(prefix, options: opts),
+              label: 'mid-stream chunk=$chunk end=$end of ${source.hashCode}',
+            );
+          }
+          _assertDocumentsParity(
+            ctrl.finish(),
+            engine.parse(source, options: opts),
+            label: 'finish chunk=$chunk of ${source.hashCode}',
+          );
+        }
+      }
+    });
+  });
 }
