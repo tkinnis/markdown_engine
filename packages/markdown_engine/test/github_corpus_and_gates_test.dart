@@ -1167,34 +1167,31 @@ void main() {
       },
     );
 
-    test(
-      'catches return, getter, and parameter type mutations on 0.2.1 copy',
-      () {
-        // Mutation: omit returnType, getter types, or parameter types in diffPackageApi.
-        final Map<String, String> mutated = Map<String, String>.of(
-          coreSources021,
-        );
-        final String prevDoc = mutated['src/document.dart']!;
-        mutated['src/document.dart'] = prevDoc.replaceFirst(
-          'String toHtml() {',
-          'int toHtml() {',
-        );
-        final PackageApiSnapshot snap = extractPackageApiFromSources(
-          packageName: 'markdown_engine',
-          version: 'mutated',
-          sources: mutated,
-          entryKey: 'markdown_engine.dart',
-        );
-        final ApiDiffReport diff = diffPackageApi(coreBaseline021, snap);
-        expect(diff.isCompatible, isFalse);
-        expect(
-          diff.breakingChanges,
-          contains(
-            contains('Changed return type on method `MarkdownDocument.toHtml`'),
-          ),
-        );
-      },
-    );
+    test('catches return, getter, and parameter type mutations on 0.2.1 copy', () {
+      // Mutation: omit returnType, getter types, or parameter types in diffPackageApi.
+      final Map<String, String> mutated = Map<String, String>.of(
+        coreSources021,
+      );
+      final String prevDoc = mutated['src/document.dart']!;
+      mutated['src/document.dart'] = prevDoc.replaceFirst(
+        'String toHtml({bool? sanitizeHtml, MarkdownHtmlRenderOptions? render}) {',
+        'int toHtml({bool? sanitizeHtml, MarkdownHtmlRenderOptions? render}) {',
+      );
+      final PackageApiSnapshot snap = extractPackageApiFromSources(
+        packageName: 'markdown_engine',
+        version: 'mutated',
+        sources: mutated,
+        entryKey: 'markdown_engine.dart',
+      );
+      final ApiDiffReport diff = diffPackageApi(coreBaseline021, snap);
+      expect(diff.isCompatible, isFalse);
+      expect(
+        diff.breakingChanges,
+        contains(
+          contains('Changed return type on method `MarkdownDocument.toHtml`'),
+        ),
+      );
+    });
 
     test('catches typedef signature mutation on 0.2.1 copy', () {
       // Mutation: record only typedef names without canonicalized signatures.
