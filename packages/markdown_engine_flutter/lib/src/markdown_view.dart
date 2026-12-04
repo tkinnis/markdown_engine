@@ -2761,6 +2761,7 @@ final class _NonScrollingPayloadHostState
         selectionDelegate.copyBinding = markdownCopyBindingFor(
           block,
           () => document.renderedTextOf(block).text,
+          p.delegates,
         );
       }
       final bool canReuseCached =

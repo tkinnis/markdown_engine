@@ -1679,6 +1679,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           context,
           node.children,
           style,
+          node: node,
           title: node.title,
           inlineHtmlDepth: inlineHtmlDepth,
           linkRecognizer: linkRecognizer,
@@ -1826,6 +1827,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     BuildContext context,
     List<MarkdownInlineNode> nodes,
     TextStyle style, {
+    AbbrInlineNode? node,
     required String title,
     int start = 0,
     int? end,
@@ -1890,7 +1892,19 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     Widget labelWidget = MarkdownRichText.rich(
       TextSpan(style: abbrStyle, children: abbrChildren),
     );
-    if (acc.env.hasOverlay) {
+    final MarkdownAbbrBuilder? builder = widget.delegates.abbrBuilder;
+    if (builder != null) {
+      labelWidget = builder(
+        context,
+        node ??
+            AbbrInlineNode(
+              title: title,
+              children: nodes.sublist(start, limit),
+              span: nodes[start - 1].span,
+            ),
+        labelWidget,
+      );
+    } else if (acc.env.hasOverlay) {
       labelWidget = Tooltip(
         message: title,
         excludeFromSemantics: true,

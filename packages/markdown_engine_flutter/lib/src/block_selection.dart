@@ -16,21 +16,40 @@ import 'fast_text.dart';
 import 'render_options.dart';
 import 'rendered_alignment.dart';
 
-/// The copy binding a block's selection container carries when
-/// `copyTextStyle` is rendered: the block's id, a provider of its rendered
-/// text, and whether a selection inside it copies as the whole of that text.
+/// What a block's selection container needs to copy rendered text: the
+/// block's id, a provider of its rendered text, and how a selection inside it
+/// maps to that text.
+///
+/// An `atomic` block copies the whole rendered text from any non-empty
+/// selection. A `wholeOnMiss` block copies the aligned slice when its leaves
+/// can be placed in the rendered text and the whole rendered text otherwise.
+typedef MarkdownCopyBinding = ({
+  String blockId,
+  String Function() renderedText,
+  bool atomic,
+  bool wholeOnMiss,
+});
+
+/// The copy binding for [block] when `copyTextStyle` is rendered.
 ///
 /// A shown frontmatter card is atomic: its drawn text (badge, rows, chips) is
-/// not a slice of its rendered text, so any non-empty selection inside it
-/// copies the card's rendered text, the same text Select All and find read.
-({String blockId, String Function() renderedText, bool atomic})
-markdownCopyBindingFor(
+/// not a slice of its rendered text. An alert, definition list or footnote
+/// section drawn by a consumer builder is `wholeOnMiss`:
+/// the builder's subtree is unknown, so its leaves may not be placeable.
+MarkdownCopyBinding markdownCopyBindingFor(
   MarkdownBlockNode block,
   String Function() renderedText,
+  MarkdownBuilderDelegates delegates,
 ) => (
   blockId: block.blockId,
   renderedText: renderedText,
   atomic: block is FrontmatterNode,
+  wholeOnMiss:
+      (block is AlertNode && delegates.alertBuilder != null) ||
+      (block is DefinitionListNode &&
+          delegates.definitionListBuilder != null) ||
+      (block is FootnoteSectionNode &&
+          delegates.footnoteSectionBuilder != null),
 );
 
 /// Returns whether [block] can register two or more [Selectable]s, or invokes
@@ -239,7 +258,7 @@ final class MarkdownBlockSelectionContainerDelegate
 
   /// Set when `copyTextStyle` is rendered: the block's id and a provider of
   /// its rendered text, from which [getSelectedContent] composes the copy.
-  ({String blockId, String Function() renderedText, bool atomic})? copyBinding;
+  MarkdownCopyBinding? copyBinding;
 
   /// The text leaves under this delegate in order, each with the selectable
   /// that selects it, or `null` when a selectable of another kind is
@@ -274,8 +293,7 @@ final class MarkdownBlockSelectionContainerDelegate
 
   @override
   SelectedContent? getSelectedContent() {
-    final ({String blockId, String Function() renderedText, bool atomic})?
-    binding = copyBinding;
+    final MarkdownCopyBinding? binding = copyBinding;
     if (binding == null) {
       return super.getSelectedContent();
     }
@@ -286,9 +304,13 @@ final class MarkdownBlockSelectionContainerDelegate
           : SelectedContent(plainText: binding.renderedText());
     }
     final String? text = _renderedSelection(binding.renderedText());
-    return text == null
-        ? super.getSelectedContent()
-        : SelectedContent(plainText: text);
+    if (text != null) {
+      return SelectedContent(plainText: text);
+    }
+    final SelectedContent? own = super.getSelectedContent();
+    return binding.wholeOnMiss && own != null && own.plainText.isNotEmpty
+        ? SelectedContent(plainText: binding.renderedText())
+        : own;
   }
 
   /// The slice of [rendered], the block's rendered text, that this delegate's

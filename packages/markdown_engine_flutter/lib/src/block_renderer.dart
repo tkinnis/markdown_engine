@@ -937,7 +937,11 @@ Widget buildMarkdownBlockWidget(
   final Widget built;
   switch (node) {
     case FrontmatterNode():
-      built = _buildFrontmatterCard(node, theme);
+      final MarkdownFrontmatterBuilder? frontmatterBuilder =
+          renderContext.delegates.frontmatterBuilder;
+      built = frontmatterBuilder != null
+          ? frontmatterBuilder(context, node)
+          : _buildFrontmatterCard(node, theme);
     case HeadingNode():
       built = _buildHeading(
         context,
@@ -1828,6 +1832,14 @@ Widget _buildAlert(
   AlertNode node,
   MarkdownBlockRenderContext renderContext,
 ) {
+  final MarkdownAlertBuilder? builder = renderContext.delegates.alertBuilder;
+  if (builder != null) {
+    return builder(
+      context,
+      node,
+      _buildBlockColumn(context, node.children, renderContext),
+    );
+  }
   final MarkdownThemeData theme = renderContext.theme;
   final MarkdownBlockMetrics bm = theme.blockMetrics;
   final MarkdownAlertColors colors = theme.alertPalette.forKind(node.kind);
@@ -2808,6 +2820,21 @@ Widget _buildDefinitionList(
       ? _defaultDefinitionContentPadding
       : EdgeInsetsDirectional.only(start: bm.definitionContentPaddingStart);
 
+  final MarkdownDefinitionListBuilder? builder =
+      renderContext.delegates.definitionListBuilder;
+  if (builder != null) {
+    return builder(context, node, <Widget>[
+      for (final DefinitionGroup group in groups)
+        _buildDefinitionGroup(
+          context,
+          group,
+          renderContext,
+          indentPadding,
+          contentPadding,
+        ),
+    ]);
+  }
+
   return Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     mainAxisSize: MainAxisSize.min,
@@ -2817,45 +2844,60 @@ Widget _buildDefinitionList(
           padding: EdgeInsets.only(
             bottom: g == groups.length - 1 ? 0.0 : bm.definitionGroupSpacing,
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              buildFastOrRichInlineText(
-                context,
-                nodes: groups[g].term,
-                baseStyle: theme.bodyTextStyle().copyWith(
-                  fontWeight: FontWeight.w700,
+          child: _buildDefinitionGroup(
+            context,
+            groups[g],
+            renderContext,
+            indentPadding,
+            contentPadding,
+          ),
+        ),
+    ],
+  );
+}
+
+Widget _buildDefinitionGroup(
+  BuildContext context,
+  DefinitionGroup group,
+  MarkdownBlockRenderContext renderContext,
+  EdgeInsetsDirectional indentPadding,
+  EdgeInsetsDirectional contentPadding,
+) {
+  final MarkdownThemeData theme = renderContext.theme;
+  final MarkdownBlockMetrics bm = theme.blockMetrics;
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: MainAxisSize.min,
+    children: <Widget>[
+      buildFastOrRichInlineText(
+        context,
+        nodes: group.term,
+        baseStyle: theme.bodyTextStyle().copyWith(fontWeight: FontWeight.w700),
+        theme: theme,
+        delegates: renderContext.delegates,
+        urlPolicy: renderContext.urlPolicy,
+        controller: renderContext.controller,
+        remoteImagesApproved: renderContext.remoteImagesApproved,
+        onRequestLoadRemoteImages: renderContext.onRequestLoadRemoteImages,
+        environment: renderContext.environment,
+        positionSpan: renderContext.inlinePositionSpan,
+        resolveHtml: renderContext.resolveHtml,
+        softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
+      ),
+      for (final List<MarkdownBlockNode> def in group.definitions)
+        Padding(
+          padding: indentPadding,
+          child: Container(
+            padding: contentPadding,
+            decoration: BoxDecoration(
+              border: BorderDirectional(
+                start: BorderSide(
+                  color: theme.border,
+                  width: bm.definitionBarWidth,
                 ),
-                theme: theme,
-                delegates: renderContext.delegates,
-                urlPolicy: renderContext.urlPolicy,
-                controller: renderContext.controller,
-                remoteImagesApproved: renderContext.remoteImagesApproved,
-                onRequestLoadRemoteImages:
-                    renderContext.onRequestLoadRemoteImages,
-                environment: renderContext.environment,
-                positionSpan: renderContext.inlinePositionSpan,
-                resolveHtml: renderContext.resolveHtml,
-                softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
               ),
-              for (final List<MarkdownBlockNode> def in groups[g].definitions)
-                Padding(
-                  padding: indentPadding,
-                  child: Container(
-                    padding: contentPadding,
-                    decoration: BoxDecoration(
-                      border: BorderDirectional(
-                        start: BorderSide(
-                          color: theme.border,
-                          width: bm.definitionBarWidth,
-                        ),
-                      ),
-                    ),
-                    child: _buildBlockColumn(context, def, renderContext),
-                  ),
-                ),
-            ],
+            ),
+            child: _buildBlockColumn(context, def, renderContext),
           ),
         ),
     ],
@@ -2881,6 +2923,20 @@ Widget _buildFootnoteSection(
   final MarkdownBlockRenderContext noteContext = renderContext.copyWith(
     theme: noteTheme,
   );
+  final MarkdownFootnoteSectionBuilder? builder =
+      renderContext.delegates.footnoteSectionBuilder;
+  if (builder != null) {
+    return builder(context, node, <Widget>[
+      for (final FootnoteDefinitionNode definition in definitions)
+        _buildFootnoteNote(
+          context,
+          definition,
+          renderContext,
+          noteTheme,
+          noteContext,
+        ),
+    ]);
+  }
   return Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     mainAxisSize: MainAxisSize.min,
@@ -2901,21 +2957,35 @@ Widget _buildFootnoteSection(
           padding: EdgeInsets.only(
             bottom: i == definitions.length - 1 ? 0.0 : bm.footnoteItemSpacing,
           ),
-          child: _wrapNestedBlockScope(
-            renderContext,
+          child: _buildFootnoteNote(
+            context,
             definitions[i],
-            _buildFootnoteDefinition(
-              context,
-              definitions[i],
-              renderContext,
-              noteThemeOverride: noteTheme,
-              noteContextOverride: noteContext,
-            ),
+            renderContext,
+            noteTheme,
+            noteContext,
           ),
         ),
     ],
   );
 }
+
+Widget _buildFootnoteNote(
+  BuildContext context,
+  FootnoteDefinitionNode definition,
+  MarkdownBlockRenderContext renderContext,
+  MarkdownThemeData noteTheme,
+  MarkdownBlockRenderContext noteContext,
+) => _wrapNestedBlockScope(
+  renderContext,
+  definition,
+  _buildFootnoteDefinition(
+    context,
+    definition,
+    renderContext,
+    noteThemeOverride: noteTheme,
+    noteContextOverride: noteContext,
+  ),
+);
 
 Widget _buildFootnoteDefinition(
   BuildContext context,
@@ -3193,7 +3263,7 @@ Widget _buildHtmlBlockFallback(
   final MarkdownBuilderDelegates delegates = renderContext.delegates;
   final MarkdownBlockRenderContext htmlRenderContext =
       (!delegates.buildersReadPositionsLate &&
-          (delegates.hasImageBuilder || delegates.mathInlineBuilder != null))
+          hasInlineConsumerBuilders(delegates))
       ? renderContext.withInlinePositionSpan(node.span)
       : renderContext;
   final ResolvedHtmlFragment fragment = resolveHtmlBlockFragment(node);
@@ -3362,6 +3432,7 @@ bool _blockUsesConsumerBuilder(
 ) {
   switch (block) {
     case FrontmatterNode():
+      return delegates.frontmatterBuilder != null;
     case ThematicBreakNode():
       return false;
     case CodeBlockNode():
@@ -3376,7 +3447,8 @@ bool _blockUsesConsumerBuilder(
     case BlockQuoteNode():
       return _blocksUseConsumerBuilder(block.children, delegates);
     case AlertNode():
-      return _blocksUseConsumerBuilder(block.children, delegates);
+      return delegates.alertBuilder != null ||
+          _blocksUseConsumerBuilder(block.children, delegates);
     case AlignedBlockNode():
       return _blocksUseConsumerBuilder(block.children, delegates);
     case ListItemNode():
@@ -3407,6 +3479,9 @@ bool _blockUsesConsumerBuilder(
       return _inlinesUseConsumerBuilder(block.captionInlines, delegates) ||
           _blocksUseConsumerBuilder(block.children, delegates);
     case DefinitionListNode():
+      if (delegates.definitionListBuilder != null) {
+        return true;
+      }
       for (final DefinitionGroup group in block.groups) {
         if (_inlinesUseConsumerBuilder(group.term, delegates)) {
           return true;
@@ -3419,6 +3494,9 @@ bool _blockUsesConsumerBuilder(
       }
       return false;
     case FootnoteSectionNode():
+      if (delegates.footnoteSectionBuilder != null) {
+        return true;
+      }
       for (final FootnoteDefinitionNode def in block.definitions) {
         if (_blocksUseConsumerBuilder(def.children, delegates)) {
           return true;
@@ -3432,7 +3510,9 @@ bool _blockUsesConsumerBuilder(
                   _containsAsciiIgnoreCase(lit, '<picture'))) ||
           ((delegates.codeBlockBuilder != null ||
                   delegates.diagramBuilder != null) &&
-              _containsAsciiIgnoreCase(lit, '<pre'));
+              _containsAsciiIgnoreCase(lit, '<pre')) ||
+          (delegates.abbrBuilder != null &&
+              _containsAsciiIgnoreCase(lit, '<abbr'));
   }
 }
 
@@ -3476,7 +3556,9 @@ bool _inlinesUseConsumerBuilder(
       ImageNode() => delegates.hasImageBuilder,
       PictureInlineNode() => delegates.hasImageBuilder,
       MathInlineNode() => delegates.mathInlineBuilder != null,
-      RawHtmlInlineNode() => false,
+      RawHtmlInlineNode() =>
+        delegates.abbrBuilder != null &&
+            _containsAsciiIgnoreCase(inline.html, '<abbr'),
       EmphasisNode() => _inlinesUseConsumerBuilder(inline.children, delegates),
       StrongNode() => _inlinesUseConsumerBuilder(inline.children, delegates),
       StrikethroughNode() => _inlinesUseConsumerBuilder(
@@ -3491,10 +3573,9 @@ bool _inlinesUseConsumerBuilder(
       ),
       LinkNode() => _inlinesUseConsumerBuilder(inline.children, delegates),
       KbdInlineNode() => _inlinesUseConsumerBuilder(inline.children, delegates),
-      AbbrInlineNode() => _inlinesUseConsumerBuilder(
-        inline.children,
-        delegates,
-      ),
+      AbbrInlineNode() =>
+        delegates.abbrBuilder != null ||
+            _inlinesUseConsumerBuilder(inline.children, delegates),
     };
     if (uses) {
       return true;

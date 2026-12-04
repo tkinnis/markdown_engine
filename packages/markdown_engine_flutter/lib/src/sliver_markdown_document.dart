@@ -1091,6 +1091,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         selectionDelegate.copyBinding = markdownCopyBindingFor(
           block,
           () => document.renderedTextOf(block).text,
+          widget.delegates,
         );
       }
 
@@ -1416,6 +1417,7 @@ final class _StreamingBlockSlotState extends State<_StreamingBlockSlot>
             ? markdownCopyBindingFor(
                 node,
                 () => blockController.document.renderedTextOf(node).text,
+                widget.renderContext.delegates,
               )
             : null;
       }

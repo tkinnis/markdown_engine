@@ -287,6 +287,7 @@ void main() {
               blockId: 'b',
               renderedText: () => 'rendered',
               atomic: false,
+              wholeOnMiss: false,
             );
       addTearDown(delegate.dispose);
       delegate.add(_UnknownSelectable());
@@ -493,6 +494,32 @@ void main() {
       // rendered text instead of copying the card whole.
     });
 
+    testWidgets('a custom frontmatter builder copies the same text', (
+      WidgetTester tester,
+    ) async {
+      _mockClipboard();
+      final String source = _corpus(fixture);
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      final String expected = const MarkdownEngine()
+          .parse(source)
+          .toPlainText(style: MarkdownTextStyle.rendered);
+      final String dragged = await dragFromCard(
+        tester,
+        focus,
+        source,
+        delegates: MarkdownBuilderDelegates(
+          frontmatterBuilder: (BuildContext c, FrontmatterNode n) =>
+              const Text('Custom card Z'),
+        ),
+        from: find.text('Custom card Z'),
+        to: find.textContaining('break inside note'),
+      );
+      expect(dragged, expected.replaceAll(' \u21A9', ''));
+      // Mutation that fails this test: the builder's subtree is aligned to
+      // the rendered text, which cannot place it.
+    });
+
     testWidgets('a collapsed selection in the card copies nothing', (
       WidgetTester tester,
     ) async {
@@ -537,6 +564,64 @@ void main() {
       expect(dragged, startsWith('YAMLFrontmattertitle: Copy Document'));
       // Mutation that fails this test: apply the whole-card copy when the
       // copy style is source.
+    });
+  });
+
+  group('block decorator builders under rendered copy', () {
+    testWidgets('a drag over alert, definition list and footnote builders '
+        'equals Select All', (WidgetTester tester) async {
+      _mockClipboard();
+      const String source =
+          '> [!NOTE]\n> Alert body text.\n\n'
+          'Term\n: Definition text.\n\n'
+          'Cite[^1]\n\n[^1]: Note text.\n';
+      final MarkdownOptions options = MarkdownOptions.extended();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      await tester.binding.setSurfaceSize(const Size(800, 2000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MarkdownView(
+              source,
+              options: options,
+              focusNode: focus,
+              renderOptions: _rendered,
+              delegates: MarkdownBuilderDelegates(
+                alertBuilder: (BuildContext c, AlertNode n, Widget body) =>
+                    Column(children: <Widget>[Text(n.title), body]),
+                definitionListBuilder: (
+                  BuildContext c,
+                  DefinitionListNode n,
+                  List<Widget> i,
+                ) => Column(children: i),
+                footnoteSectionBuilder: (
+                  BuildContext c,
+                  FootnoteSectionNode n,
+                  List<Widget> w,
+                ) => Column(children: <Widget>[const Text('Notes'), ...w]),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final String expected = const MarkdownEngine()
+          .parse(source, options: options)
+          .toPlainText(style: MarkdownTextStyle.rendered);
+      await _drag(
+        tester,
+        tester.getTopLeft(find.text('Note')) + const Offset(1, 5),
+        tester.getBottomRight(find.textContaining('Note text')) -
+            const Offset(1, 5),
+      );
+      final String dragged = await _copy(tester, focus);
+      expect(await _selectAllCopy(tester, focus), expected);
+      expect(dragged, expected);
+      expect(dragged, isNot(contains('Notes')));
+      // Mutation that fails this test: delete the wholeOnMiss branch, so a
+      // builder-drawn decoration's text enters the copy.
     });
   });
 }
