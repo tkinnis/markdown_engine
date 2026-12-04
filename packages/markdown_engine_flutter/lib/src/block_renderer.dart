@@ -555,6 +555,320 @@ final class _MarkdownTopLevelBlockWidgetState
   }
 }
 
+/// Layout facts one list shares across all of its item rows.
+///
+/// A virtualized list builds its items one at a time, so the facts
+/// [_buildList] computes once per list are computed once per plan instead and
+/// handed to every item through [buildMarkdownListItemRow].
+final class MarkdownListRowPlan {
+  MarkdownListRowPlan._({
+    required this.env,
+    required this.markerStyle,
+    required this.orderedWidth,
+    required this.markerGapBox,
+    required this.sharedBullet,
+    required this.sharedBulletSpan,
+    required this.itemGap,
+    required this.ordered,
+    required this.tight,
+    required this.start,
+    required this.delimiter,
+    required this.listDepth,
+  });
+
+  /// Computes the plan of [node] rendered with [renderContext].
+  factory MarkdownListRowPlan.of(
+    BuildContext context,
+    ListNode node,
+    MarkdownBlockRenderContext renderContext,
+  ) {
+    final MarkdownThemeData theme = renderContext.theme;
+    final MarkdownListMetrics lm = theme.listMetrics;
+    final MarkdownRenderEnvironment env =
+        renderContext.environment ?? MarkdownRenderEnvironment.resolve(context);
+    final TextStyle markerStyle = _listMarkerStyle(env, theme);
+    final String? bullet = node.ordered
+        ? null
+        : _listBulletFor(renderContext.listDepth);
+    return MarkdownListRowPlan._(
+      env: env,
+      markerStyle: markerStyle,
+      orderedWidth: _listOrderedMarkerWidth(node, lm, env, theme),
+      markerGapBox: _listMarkerGapBox(lm, theme),
+      sharedBullet: bullet,
+      sharedBulletSpan: bullet == null
+          ? null
+          : TextSpan(text: bullet, style: markerStyle),
+      itemGap: _listItemGap(node, lm),
+      ordered: node.ordered,
+      tight: node.tight,
+      start: node.start,
+      delimiter: node.delimiter,
+      listDepth: renderContext.listDepth,
+    );
+  }
+
+  /// Environment the markers are resolved against.
+  final MarkdownRenderEnvironment env;
+
+  /// Text style of every marker.
+  final TextStyle markerStyle;
+
+  /// Width of the ordered-marker gutter, `0.0` for a bullet list.
+  final double orderedWidth;
+
+  /// Gap between marker and content.
+  final SizedBox markerGapBox;
+
+  /// Bullet glyph of an unordered list at this nesting depth.
+  final String? sharedBullet;
+
+  /// Span of [sharedBullet].
+  final TextSpan? sharedBulletSpan;
+
+  /// Vertical gap between consecutive items.
+  final double itemGap;
+
+  /// Whether the list is ordered.
+  final bool ordered;
+
+  /// Whether the list is tight.
+  final bool tight;
+
+  /// Number of the first item of an ordered list.
+  final int start;
+
+  /// Marker delimiter of the list.
+  final String delimiter;
+
+  /// Nesting depth of the list.
+  final int listDepth;
+
+  /// Whether [other] lays every item out exactly as this plan does.
+  bool sameLayout(MarkdownListRowPlan other) =>
+      env == other.env &&
+      markerStyle == other.markerStyle &&
+      orderedWidth == other.orderedWidth &&
+      markerGapBox.width == other.markerGapBox.width &&
+      sharedBullet == other.sharedBullet &&
+      itemGap == other.itemGap &&
+      ordered == other.ordered &&
+      tight == other.tight &&
+      start == other.start &&
+      delimiter == other.delimiter &&
+      listDepth == other.listDepth;
+}
+
+/// Builds item [index] of [list] with the layout facts of [plan], as
+/// [_buildList] builds it inside the whole list.
+Widget buildMarkdownListItemRow(
+  BuildContext context,
+  ListNode list,
+  int index,
+  MarkdownBlockRenderContext renderContext,
+  MarkdownListRowPlan plan,
+) {
+  final ListItemNode item = list.items[index];
+  return _wrapNestedBlockScope(
+    renderContext,
+    item,
+    _buildListItem(
+      context,
+      item,
+      renderContext,
+      ordered: plan.ordered,
+      index: index,
+      start: plan.start,
+      delimiter: plan.delimiter,
+      tight: plan.tight,
+      childContextOverride: renderContext.copyWith(
+        listDepth: renderContext.listDepth + 1,
+      ),
+      envOverride: plan.env,
+      markerStyleOverride: plan.markerStyle,
+      orderedMarkerWidth: plan.orderedWidth,
+      markerGapBoxOverride: plan.markerGapBox,
+      sharedBullet: plan.sharedBullet,
+      sharedBulletSpan: plan.sharedBulletSpan,
+    ),
+  );
+}
+
+/// Builds the sliver row of one list item, avoiding stateful wrapper overhead
+/// when [MarkdownBlockRenderContext.blockController] is `null`.
+Widget buildContainerItemWidget({
+  required Key key,
+  required ListNode list,
+  required ListItemNode item,
+  required int itemIndex,
+  required MarkdownBlockRenderContext renderContext,
+  required double bottomSpacing,
+  required Widget prebuiltInner,
+  BlockSpanHandle? spanHandle,
+}) {
+  if (renderContext.blockController != null) {
+    return MarkdownContainerItemWidget(
+      key: key,
+      list: list,
+      item: item,
+      itemIndex: itemIndex,
+      renderContext: renderContext,
+      bottomSpacing: bottomSpacing,
+      prebuiltInner: prebuiltInner,
+      spanHandle: spanHandle,
+    );
+  }
+  final Widget scopedInner = spanHandle != null
+      ? buildHandledMarkdownBlockScope(handle: spanHandle, child: prebuiltInner)
+      : prebuiltInner;
+  return Padding(
+    key: key,
+    padding: bottomSpacing <= 0.0
+        ? EdgeInsets.zero
+        : EdgeInsets.only(bottom: bottomSpacing),
+    child: scopedInner,
+  );
+}
+
+/// Sliver row of one item of a virtualized list, registering the list's
+/// [MarkdownBlockNode.blockId] and its own item position with
+/// [MarkdownController] while mounted.
+final class MarkdownContainerItemWidget extends StatefulWidget {
+  /// Creates a [MarkdownContainerItemWidget].
+  const MarkdownContainerItemWidget({
+    super.key,
+    required this.list,
+    required this.item,
+    required this.itemIndex,
+    required this.renderContext,
+    required this.bottomSpacing,
+    required this.prebuiltInner,
+    this.spanHandle,
+  });
+
+  /// List the item belongs to.
+  final ListNode list;
+
+  /// Item this row renders.
+  final ListItemNode item;
+
+  /// Zero-based index of [item] in [list].
+  final int itemIndex;
+
+  /// Shared rendering context.
+  final MarkdownBlockRenderContext renderContext;
+
+  /// Spacing applied after this row.
+  final double bottomSpacing;
+
+  /// Pre-built item widget reused across spacing edits.
+  final Widget prebuiltInner;
+
+  /// Optional handle backing the list's [MarkdownBlockScope].
+  final BlockSpanHandle? spanHandle;
+
+  @override
+  State<MarkdownContainerItemWidget> createState() =>
+      _MarkdownContainerItemWidgetState();
+}
+
+final class _MarkdownContainerItemWidgetState
+    extends State<MarkdownContainerItemWidget> {
+  Widget? _cachedInner;
+  Widget? _cachedPadded;
+  MarkdownBlockRenderContext? _cachedRenderContext;
+  double? _cachedBottomSpacing;
+  BlockSpanHandle? _cachedSpanHandle;
+
+  @override
+  void initState() {
+    super.initState();
+    _register(widget.renderContext.blockController, widget);
+  }
+
+  @override
+  void didUpdateWidget(MarkdownContainerItemWidget oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(
+          oldWidget.renderContext.blockController,
+          widget.renderContext.blockController,
+        ) ||
+        oldWidget.list.blockId != widget.list.blockId ||
+        oldWidget.item.blockId != widget.item.blockId ||
+        oldWidget.itemIndex != widget.itemIndex) {
+      _unregister(oldWidget.renderContext.blockController, oldWidget);
+      _register(widget.renderContext.blockController, widget);
+    }
+  }
+
+  @override
+  void dispose() {
+    _cachedInner = null;
+    _cachedPadded = null;
+    _unregister(widget.renderContext.blockController, widget);
+    super.dispose();
+  }
+
+  void _register(
+    MarkdownController? controller,
+    MarkdownContainerItemWidget w,
+  ) {
+    if (controller == null) {
+      return;
+    }
+    controller.registerBlock(w.list.blockId, context);
+    registerControllerContainerItem(
+      controller,
+      w.list.blockId,
+      w.item.blockId,
+      w.itemIndex,
+      context,
+    );
+  }
+
+  void _unregister(
+    MarkdownController? controller,
+    MarkdownContainerItemWidget w,
+  ) {
+    if (controller == null) {
+      return;
+    }
+    unregisterControllerContainerItem(controller, context);
+    controller.unregisterBlock(w.list.blockId, context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Widget? cached = _cachedPadded;
+    if (cached != null &&
+        identical(widget.prebuiltInner, _cachedInner) &&
+        widget.renderContext == _cachedRenderContext &&
+        identical(widget.spanHandle, _cachedSpanHandle) &&
+        widget.bottomSpacing == _cachedBottomSpacing) {
+      return cached;
+    }
+    final BlockSpanHandle? spanHandle = widget.spanHandle;
+    final Widget scoped = spanHandle != null
+        ? buildHandledMarkdownBlockScope(
+            handle: spanHandle,
+            child: widget.prebuiltInner,
+          )
+        : widget.prebuiltInner;
+    final Widget result = Padding(
+      padding: widget.bottomSpacing <= 0.0
+          ? EdgeInsets.zero
+          : EdgeInsets.only(bottom: widget.bottomSpacing),
+      child: scoped,
+    );
+    _cachedInner = widget.prebuiltInner;
+    _cachedPadded = result;
+    _cachedRenderContext = widget.renderContext;
+    _cachedBottomSpacing = widget.bottomSpacing;
+    _cachedSpanHandle = spanHandle;
+    return result;
+  }
+}
+
 const EdgeInsets _defaultBlockQuoteFastPaddingLtr = EdgeInsets.fromLTRB(
   18.0,
   10.0,

@@ -10,6 +10,7 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'block_renderer.dart';
 import 'block_scope.dart';
 import 'block_selection.dart';
+import 'container_rows.dart';
 import 'controller.dart';
 import 'delegates.dart';
 import 'fast_text.dart';
@@ -291,6 +292,13 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
   _RenderMarkdownSliverList? _listRender;
   MarkdownController? _blockRegistry;
 
+  // Container-item state: all null unless a virtualizing render option is on.
+  MarkdownContainerRows? _rows;
+  Map<String, _ItemCacheEntry>? _cachedItemNodes;
+  MarkdownBlockSelectionBook? _itemSelectionBook;
+  Map<String, ({Object identity, MarkdownListRowPlan plan})>? _listPlans;
+  MarkdownController? _virtualHostController;
+
   @override
   bool get usesOwnBlockKey => false;
 
@@ -488,6 +496,10 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         detachControllerHostSource(previous, this);
       }
       _attachToController(widget.controller);
+      if (_virtualHostController != null) {
+        _syncVirtualHost(false);
+        _cachedSliver = null;
+      }
     }
     _syncControllerDocument();
     if (!identical(oldWidget.document, widget.document) ||
@@ -506,7 +518,11 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         _visibleBlocks = nextBlocks;
         _idToIndex = null;
         _cachedSliver = null;
-        _extentCache.resetForBlocks(_visibleBlocks.length);
+        if (_rows != null) {
+          _reconcileContainerRows();
+        } else {
+          _extentCache.resetForBlocks(_visibleBlocks.length);
+        }
         final bool hasActiveHandles =
             _spanHandles != null && _spanHandles!.isNotEmpty;
         final bool hasRetiredHandles =
@@ -543,6 +559,14 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     }
     if (oldWidget.renderOptions != widget.renderOptions) {
       _cachedSliver = null;
+      if (_rows != null && (!widget.renderOptions.virtualizeContainerItems)) {
+        _rows = null;
+        _cachedItemNodes?.clear();
+        _listPlans?.clear();
+        _itemSelectionBook?.clear();
+        _extentCache.resetForBlocks(_visibleBlocks.length);
+        _syncVirtualHost(false);
+      }
       if (!widget.renderOptions.followStreamEnd &&
           _standaloneStreamEndFollower != null) {
         _standaloneStreamEndFollower!.dispose();
@@ -551,7 +575,9 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       }
     }
     if (oldWidget.trailingBlockSpacing != widget.trailingBlockSpacing) {
-      _extentCache.invalidateIndex(_visibleBlocks.length - 1);
+      _extentCache.invalidateIndex(
+        (_rows?.rowCount ?? _visibleBlocks.length) - 1,
+      );
       _cachedSliver = null;
     }
   }
@@ -586,6 +612,12 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     _retiredSpanHandles = null;
     _selectionBook?.dispose();
     _selectionBook = null;
+    _syncVirtualHost(false);
+    _itemSelectionBook?.dispose();
+    _itemSelectionBook = null;
+    _cachedItemNodes = null;
+    _listPlans = null;
+    _rows = null;
     _widgetStreamActiveNotifier?.dispose();
     _widgetStreamActiveNotifier = null;
     _extentCache.release();
@@ -631,6 +663,42 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
 
   void _clearPerBlockCache() {
     _cachedBlockNodes.clear();
+    _cachedItemNodes?.clear();
+    _listPlans?.clear();
+  }
+
+  /// Tells the attached controller whether this sliver builds list items
+  /// one by one, which changes how the controller resolves reading places.
+  void _syncVirtualHost(bool enabled) {
+    final MarkdownController? target = enabled ? widget.controller : null;
+    final MarkdownController? current = _virtualHostController;
+    if (identical(current, target)) {
+      return;
+    }
+    if (current != null) {
+      setControllerContainerItemsHost(current, this, false);
+    }
+    if (target != null) {
+      setControllerContainerItemsHost(target, this, true);
+    }
+    _virtualHostController = target;
+  }
+
+  RootBlockSpanHandle _spanHandleFor(
+    String blockId,
+    MarkdownBlockNode block,
+    int index,
+  ) {
+    final Map<String, RootBlockSpanHandle> handles = _spanHandles ??=
+        <String, RootBlockSpanHandle>{};
+    final RootBlockSpanHandle? existing =
+        handles[blockId] ?? _retiredSpanHandles?.take(blockId);
+    if (existing != null) {
+      handles[blockId] = existing;
+      existing.updateNode(block, nextBlockIndex: index);
+      return existing;
+    }
+    return handles[blockId] = RootBlockSpanHandle(block, blockIndex: index);
   }
 
   void _rebuildIndexCache() {
@@ -641,9 +709,204 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       endBlockIndex: widget.endBlockIndex,
     );
     _idToIndex = null;
+    _rows = null;
     _cachedSliver = null;
     _clearPerBlockCache();
     _extentCache.resetForBlocks(_visibleBlocks.length);
+  }
+
+  void _reconcileContainerRows() {
+    final MarkdownContainerRows previous = _rows!;
+    final MarkdownContainerRows? next =
+        widget.renderOptions.virtualizeContainerItems
+        ? MarkdownContainerRows.of(_visibleBlocks)
+        : null;
+    _rows = next;
+    final Map<String, _ItemCacheEntry>? items = _cachedItemNodes;
+    if (items != null && items.isNotEmpty) {
+      if (next == null) {
+        items.clear();
+      } else {
+        items.removeWhere(
+          (String id, _ItemCacheEntry _) => next.rowOfId(id) == null,
+        );
+      }
+    }
+    _itemSelectionBook?.reconcile(
+      resolveNewIndex: (String id, int oldRow) => next?.rowOfId(id),
+      prefix: 0,
+      prevDirtyEnd: previous.rowCount,
+      nextDirtyEnd: next?.rowCount ?? _visibleBlocks.length,
+    );
+    _extentCache.resetForBlocks(next?.rowCount ?? _visibleBlocks.length);
+  }
+
+  MarkdownListRowPlan _planFor(
+    BuildContext itemContext,
+    ListNode list,
+    MarkdownBlockRenderContext renderContext,
+  ) {
+    final Map<String, ({Object identity, MarkdownListRowPlan plan})> plans =
+        _listPlans ??=
+            <String, ({Object identity, MarkdownListRowPlan plan})>{};
+    final ({Object identity, MarkdownListRowPlan plan})? cached =
+        plans[list.blockId];
+    if (cached != null && identical(cached.identity, list.contentIdentity)) {
+      return cached.plan;
+    }
+    final MarkdownListRowPlan fresh = MarkdownListRowPlan.of(
+      itemContext,
+      list,
+      renderContext,
+    );
+    final MarkdownListRowPlan plan =
+        cached != null && cached.plan.sameLayout(fresh) ? cached.plan : fresh;
+    plans[list.blockId] = (identity: list.contentIdentity, plan: plan);
+    return plan;
+  }
+
+  /// Row builder of a document with virtualized lists: an item row for every
+  /// item of such a list, and the block builder for every other block.
+  NullableIndexedWidgetBuilder _virtualRowBuilder({
+    required MarkdownContainerRows rows,
+    required List<MarkdownBlockNode> blocks,
+    required NullableIndexedWidgetBuilder buildBlock,
+    required MarkdownBlockRenderContext renderContext,
+    required MarkdownBlockSelectionBook? itemBook,
+    required bool trailingSpacing,
+    required double blockSpacing,
+    required bool latePositions,
+    required bool anyConsumerBuilder,
+    required bool baseNeedsScope,
+  }) {
+    final Map<String, _ItemCacheEntry> cache = _cachedItemNodes ??=
+        <String, _ItemCacheEntry>{};
+    return (BuildContext itemContext, int row) {
+      final int blockIndex = rows.blockIndexOfRow(row);
+      final int? index = rows.itemIndexOfRow(row);
+      if (index == null) {
+        return buildBlock(itemContext, blockIndex);
+      }
+      final ListNode list = blocks[blockIndex] as ListNode;
+      final ListItemNode item = list.items[index];
+      final String itemId = item.blockId;
+      final String listId = list.blockId;
+      final bool needsBlockScope =
+          baseNeedsScope ||
+          (_spanHandles != null && _spanHandles!.containsKey(listId));
+      final RootBlockSpanHandle? spanHandle = needsBlockScope
+          ? _spanHandleFor(listId, list, blockIndex)
+          : null;
+      final MarkdownListRowPlan plan = _planFor(
+        itemContext,
+        list,
+        renderContext,
+      );
+      final bool lastItem = index == list.items.length - 1;
+      final double bottomSpacing = !lastItem
+          ? plan.itemGap
+          : (blockIndex == blocks.length - 1 && !trailingSpacing)
+          ? 0.0
+          : blockSpacing;
+      final _ItemCacheEntry? entry = cache[itemId];
+      final int epoch = itemBook?.epochFor(itemId, row) ?? 0;
+      final bool sameContent =
+          entry != null &&
+          identical(entry.node.contentIdentity, item.contentIdentity) &&
+          identical(entry.plan, plan) &&
+          (!plan.ordered || entry.itemIndex == index);
+      final bool needsSelectionContainer =
+          itemBook != null &&
+          (sameContent
+              ? entry.hasSelectionContainer
+              : blockNeedsOwnSelectionContainer(
+                  item,
+                  widget.delegates,
+                  showFrontmatter: widget.showFrontmatter,
+                ));
+      final MarkdownBlockSelectionContainerDelegate? selectionDelegate =
+          itemBook?.delegateFor(
+            itemId,
+            needsContainer: needsSelectionContainer,
+          );
+      final bool canReuse =
+          sameContent &&
+          entry.hasBlockScope == (spanHandle != null) &&
+          (latePositions ||
+              identical(entry.node, item) ||
+              !entry.usesConsumerNodeBuilder);
+
+      final MarkdownBlockRenderContext selectionContext =
+          selectionDelegate != null
+          ? selectionDelegate.deriveRenderContext(renderContext)
+          : renderContext;
+      final MarkdownBlockRenderContext itemRenderContext = spanHandle != null
+          ? selectionContext.withSpanRoot(spanHandle)
+          : selectionContext;
+
+      if (canReuse) {
+        entry.node = item;
+        if (entry.top != null &&
+            entry.itemIndex == index &&
+            entry.bottomSpacing == bottomSpacing &&
+            entry.builtSelectionEpoch == epoch) {
+          return entry.top!;
+        }
+        final Widget rebuilt = buildContainerItemWidget(
+          key: ValueKey<String>(itemId),
+          list: list,
+          item: item,
+          itemIndex: index,
+          renderContext: itemRenderContext,
+          bottomSpacing: bottomSpacing,
+          prebuiltInner: wrapBlockForSelection(
+            entry.inner,
+            selectionDelegate,
+            epoch,
+          ),
+          spanHandle: spanHandle,
+        );
+        entry
+          ..top = rebuilt
+          ..itemIndex = index
+          ..bottomSpacing = bottomSpacing
+          ..builtSelectionEpoch = epoch;
+        return rebuilt;
+      }
+
+      final Widget inner = buildMarkdownListItemRow(
+        itemContext,
+        list,
+        index,
+        itemRenderContext,
+        plan,
+      );
+      final Widget top = buildContainerItemWidget(
+        key: ValueKey<String>(itemId),
+        list: list,
+        item: item,
+        itemIndex: index,
+        renderContext: itemRenderContext,
+        bottomSpacing: bottomSpacing,
+        prebuiltInner: wrapBlockForSelection(inner, selectionDelegate, epoch),
+        spanHandle: spanHandle,
+      );
+      cache[itemId] = _ItemCacheEntry(
+        node: item,
+        inner: inner,
+        top: top,
+        usesConsumerNodeBuilder:
+            anyConsumerBuilder &&
+            blockUsesConsumerPositionBuilder(item, widget.delegates),
+        hasBlockScope: spanHandle != null,
+        hasSelectionContainer: needsSelectionContainer,
+        builtSelectionEpoch: epoch,
+        itemIndex: index,
+        bottomSpacing: bottomSpacing,
+        plan: plan,
+      );
+      return top;
+    };
   }
 
   @override
@@ -711,6 +974,25 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         : null;
 
     final bool trailingSpacing = widget.trailingBlockSpacing;
+    final ValueListenable<MarkdownBlockNode> Function(MarkdownBlockNode block)?
+    slotListenableFor = streamScope?.slotListenableFor;
+    final MarkdownContainerRows? rows =
+        widget.renderOptions.virtualizeContainerItems &&
+            slotListenableFor == null
+        ? (_rows ??= MarkdownContainerRows.of(blocks))
+        : null;
+    if (rows != null || _virtualHostController != null) {
+      _syncVirtualHost(rows != null);
+    }
+    MarkdownBlockSelectionBook? itemBook;
+    if (rows != null) {
+      itemBook = hasSelectionEnv
+          ? (_itemSelectionBook ??= MarkdownBlockSelectionBook())
+          : null;
+      if (!hasSelectionEnv) {
+        _itemSelectionBook?.clear();
+      }
+    }
     if (_blockCacheContext != renderContext) {
       _clearPerBlockCache();
       _blockCacheContext = renderContext;
@@ -720,214 +1002,218 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       _copiesRenderedBlocks =
           widget.renderOptions.copyTextStyle == MarkdownTextStyle.rendered;
       _containerRule = selectionContainerRuleFor(widget.renderOptions);
-      _extentCache.resetForBlocks(blocks.length);
+      _extentCache.resetForBlocks(rows?.rowCount ?? blocks.length);
+    } else if (rows != null && _extentCache.blockCount != rows.rowCount) {
+      _extentCache.resetForBlocks(rows.rowCount);
     }
-
-    final ValueListenable<MarkdownBlockNode> Function(MarkdownBlockNode block)?
-    slotListenableFor = streamScope?.slotListenableFor;
     final double blockSpacing = resolvedTheme.blockSpacing;
     final bool latePositions = widget.delegates.buildersReadPositionsLate;
     final bool anyConsumerBuilder = hasConsumerNodeBuilders(widget.delegates);
     final bool baseNeedsScope = latePositions || anyConsumerBuilder;
+
+    Widget? buildBlock(BuildContext itemContext, int index) {
+      final MarkdownBlockNode block = blocks[index];
+      final String blockId = block.blockId;
+      final bool hasBottomSpacing =
+          !(index == blocks.length - 1 && !trailingSpacing);
+      final bool needsBlockScope =
+          baseNeedsScope ||
+          (_spanHandles != null && _spanHandles!.containsKey(blockId));
+      final RootBlockSpanHandle? spanHandle = needsBlockScope
+          ? _spanHandleFor(blockId, block, index)
+          : null;
+      final CachedBlockEntry? entry = _cachedBlockNodes[blockId];
+      final int selectionEpoch = selectionBook?.epochFor(blockId, index) ?? 0;
+
+      if (slotListenableFor != null) {
+        ValueListenable<MarkdownBlockNode>? resolvedListenable;
+        final _StreamingBlockSlot? existingSlot =
+            entry != null && entry.top is _StreamingBlockSlot
+            ? entry.top! as _StreamingBlockSlot
+            : null;
+        if (existingSlot != null &&
+            entry!.hasBottomSpacing == hasBottomSpacing &&
+            entry.hasBlockScope == (spanHandle != null) &&
+            existingSlot.selectionEpoch == selectionEpoch) {
+          if (identical(entry.node, block)) {
+            entry.blockIndex = index;
+            return existingSlot;
+          }
+          resolvedListenable = slotListenableFor(block);
+          if (identical(existingSlot.blockListenable, resolvedListenable)) {
+            entry.node = block;
+            entry.blockIndex = index;
+            return existingSlot;
+          }
+        }
+        final MarkdownBlockRenderContext blockRenderContext = spanHandle != null
+            ? renderContext.withSpanRoot(spanHandle)
+            : renderContext;
+        final Widget slotWidget = _StreamingBlockSlot(
+          key: ValueKey<String>(blockId),
+          blockListenable: resolvedListenable ?? slotListenableFor(block),
+          renderContext: blockRenderContext,
+          bottomSpacing: hasBottomSpacing ? blockSpacing : 0.0,
+          spanHandle: spanHandle,
+          showFrontmatter: widget.showFrontmatter,
+          selectionEpoch: selectionEpoch,
+        );
+        _cachedBlockNodes[blockId] = CachedBlockEntry(
+          node: block,
+          blockIndex: index,
+          top: slotWidget,
+          hasBottomSpacing: hasBottomSpacing,
+          usesConsumerNodeBuilder: false,
+          hasBlockScope: spanHandle != null,
+        );
+        return slotWidget;
+      }
+
+      final bool sameContent =
+          entry != null &&
+          identical(entry.node.contentIdentity, block.contentIdentity);
+      final bool needsSelectionContainer =
+          selectionBook != null &&
+          (sameContent
+              ? entry.hasSelectionContainer
+              : _containerRule(
+                  block,
+                  widget.delegates,
+                  showFrontmatter: widget.showFrontmatter,
+                ));
+      final MarkdownBlockSelectionContainerDelegate? selectionDelegate =
+          selectionBook?.delegateFor(
+            blockId,
+            needsContainer: needsSelectionContainer,
+          );
+      if (selectionDelegate != null && _copiesRenderedBlocks) {
+        final MarkdownDocument document = widget.document;
+        selectionDelegate.copyBinding = (
+          blockId: blockId,
+          renderedText: () => document.renderedTextOf(block).text,
+        );
+      }
+
+      final bool canReuseCached =
+          sameContent &&
+          entry.hasBlockScope == (spanHandle != null) &&
+          (latePositions ||
+              identical(entry.node, block) ||
+              !entry.usesConsumerNodeBuilder);
+
+      if (canReuseCached) {
+        entry.node = block;
+        entry.blockIndex = index;
+        if (entry.top != null &&
+            entry.hasBottomSpacing == hasBottomSpacing &&
+            entry.builtSelectionEpoch == selectionEpoch) {
+          return entry.top!;
+        }
+        final MarkdownBlockRenderContext blockRenderContext = spanHandle != null
+            ? renderContext.withSpanRoot(spanHandle)
+            : renderContext;
+        final Widget rebuiltTop = buildTopLevelMarkdownBlockWidget(
+          key: ValueKey<String>(blockId),
+          node: block,
+          renderContext: blockRenderContext,
+          bottomSpacing: hasBottomSpacing ? blockSpacing : 0.0,
+          prebuiltInner: wrapBlockForSelection(
+            entry.inner!,
+            selectionDelegate,
+            selectionEpoch,
+          ),
+          spanHandle: spanHandle,
+        );
+        entry.top = rebuiltTop;
+        entry.hasBottomSpacing = hasBottomSpacing;
+        entry.builtSelectionEpoch = selectionEpoch;
+        return rebuiltTop;
+      }
+
+      final MarkdownBlockRenderContext selectionContext =
+          selectionDelegate != null
+          ? selectionDelegate.deriveRenderContext(renderContext)
+          : renderContext;
+      final MarkdownBlockRenderContext blockRenderContext = spanHandle != null
+          ? selectionContext.withSpanRoot(spanHandle)
+          : selectionContext;
+      final Widget inner = buildMarkdownBlockWidget(
+        itemContext,
+        block,
+        blockRenderContext,
+        isTopLevel: true,
+      );
+      final Widget top = buildTopLevelMarkdownBlockWidget(
+        key: ValueKey<String>(blockId),
+        node: block,
+        renderContext: blockRenderContext,
+        bottomSpacing: hasBottomSpacing ? blockSpacing : 0.0,
+        prebuiltInner: wrapBlockForSelection(
+          inner,
+          selectionDelegate,
+          selectionEpoch,
+        ),
+        spanHandle: spanHandle,
+      );
+      final bool usesConsumerNodeBuilder =
+          anyConsumerBuilder &&
+          blockUsesConsumerPositionBuilder(block, widget.delegates);
+      _cachedBlockNodes[blockId] = CachedBlockEntry(
+        node: block,
+        blockIndex: index,
+        inner: inner,
+        top: top,
+        hasBottomSpacing: hasBottomSpacing,
+        usesConsumerNodeBuilder: usesConsumerNodeBuilder,
+        hasBlockScope: spanHandle != null,
+        hasSelectionContainer: needsSelectionContainer,
+        builtSelectionEpoch: selectionEpoch,
+      );
+      return top;
+    }
+
+    final SliverChildBuilderDelegate delegate = rows == null
+        ? SliverChildBuilderDelegate(
+            buildBlock,
+            childCount: blocks.length,
+            addAutomaticKeepAlives: widget.addAutomaticKeepAlives,
+            addRepaintBoundaries: widget.addRepaintBoundaries,
+            findChildIndexCallback: (Key key) {
+              if (key is ValueKey<String>) {
+                final Map<String, int> map = _idToIndex ??= <String, int>{
+                  for (int i = 0; i < blocks.length; i++) blocks[i].blockId: i,
+                };
+                return map[key.value];
+              }
+              return null;
+            },
+          )
+        : SliverChildBuilderDelegate(
+            _virtualRowBuilder(
+              rows: rows,
+              blocks: blocks,
+              buildBlock: buildBlock,
+              renderContext: renderContext,
+              itemBook: itemBook,
+              trailingSpacing: trailingSpacing,
+              blockSpacing: blockSpacing,
+              latePositions: latePositions,
+              anyConsumerBuilder: anyConsumerBuilder,
+              baseNeedsScope: baseNeedsScope,
+            ),
+            childCount: rows.rowCount,
+            addAutomaticKeepAlives: widget.addAutomaticKeepAlives,
+            addRepaintBoundaries: widget.addRepaintBoundaries,
+            findChildIndexCallback: (Key key) =>
+                key is ValueKey<String> ? rows.rowOfId(key.value) : null,
+          );
 
     final Widget listSliver = _MarkdownSliverList(
       extentCache: _extentCache,
       cacheGeneration: _extentCache.generation,
       onScrollExtentIncreased:
           _standaloneStreamEndFollower?.scheduleFollowFromLayout,
-      delegate: SliverChildBuilderDelegate(
-        (BuildContext itemContext, int index) {
-          final MarkdownBlockNode block = blocks[index];
-          final String blockId = block.blockId;
-          final bool hasBottomSpacing =
-              !(index == blocks.length - 1 && !trailingSpacing);
-          final bool needsBlockScope =
-              baseNeedsScope ||
-              (_spanHandles != null && _spanHandles!.containsKey(blockId));
-          RootBlockSpanHandle? spanHandle;
-          if (needsBlockScope) {
-            final Map<String, RootBlockSpanHandle> handles = _spanHandles ??=
-                <String, RootBlockSpanHandle>{};
-            final RootBlockSpanHandle? existing =
-                handles[blockId] ?? _retiredSpanHandles?.take(blockId);
-            if (existing != null) {
-              handles[blockId] = existing;
-              existing.updateNode(block, nextBlockIndex: index);
-              spanHandle = existing;
-            } else {
-              spanHandle = handles[blockId] = RootBlockSpanHandle(
-                block,
-                blockIndex: index,
-              );
-            }
-          }
-          final CachedBlockEntry? entry = _cachedBlockNodes[blockId];
-          final int selectionEpoch =
-              selectionBook?.epochFor(blockId, index) ?? 0;
-
-          if (slotListenableFor != null) {
-            ValueListenable<MarkdownBlockNode>? resolvedListenable;
-            final _StreamingBlockSlot? existingSlot =
-                entry != null && entry.top is _StreamingBlockSlot
-                ? entry.top! as _StreamingBlockSlot
-                : null;
-            if (existingSlot != null &&
-                entry!.hasBottomSpacing == hasBottomSpacing &&
-                entry.hasBlockScope == (spanHandle != null) &&
-                existingSlot.selectionEpoch == selectionEpoch) {
-              if (identical(entry.node, block)) {
-                entry.blockIndex = index;
-                return existingSlot;
-              }
-              resolvedListenable = slotListenableFor(block);
-              if (identical(existingSlot.blockListenable, resolvedListenable)) {
-                entry.node = block;
-                entry.blockIndex = index;
-                return existingSlot;
-              }
-            }
-            final MarkdownBlockRenderContext blockRenderContext =
-                spanHandle != null
-                ? renderContext.withSpanRoot(spanHandle)
-                : renderContext;
-            final Widget slotWidget = _StreamingBlockSlot(
-              key: ValueKey<String>(blockId),
-              blockListenable: resolvedListenable ?? slotListenableFor(block),
-              renderContext: blockRenderContext,
-              bottomSpacing: hasBottomSpacing ? blockSpacing : 0.0,
-              spanHandle: spanHandle,
-              showFrontmatter: widget.showFrontmatter,
-              selectionEpoch: selectionEpoch,
-            );
-            _cachedBlockNodes[blockId] = CachedBlockEntry(
-              node: block,
-              blockIndex: index,
-              top: slotWidget,
-              hasBottomSpacing: hasBottomSpacing,
-              usesConsumerNodeBuilder: false,
-              hasBlockScope: spanHandle != null,
-            );
-            return slotWidget;
-          }
-
-          final bool sameContent =
-              entry != null &&
-              entry.inner != null &&
-              identical(entry.node.contentIdentity, block.contentIdentity);
-          final bool needsSelectionContainer =
-              selectionBook != null &&
-              (sameContent
-                  ? entry.hasSelectionContainer
-                  : _containerRule(
-                      block,
-                      widget.delegates,
-                      showFrontmatter: widget.showFrontmatter,
-                    ));
-          final MarkdownBlockSelectionContainerDelegate? selectionDelegate =
-              selectionBook?.delegateFor(
-                blockId,
-                needsContainer: needsSelectionContainer,
-              );
-          if (selectionDelegate != null && _copiesRenderedBlocks) {
-            final MarkdownDocument document = widget.document;
-            selectionDelegate.copyBinding = (
-              blockId: blockId,
-              renderedText: () => document.renderedTextOf(block).text,
-            );
-          }
-
-          final bool canReuseCached =
-              sameContent &&
-              entry.hasBlockScope == (spanHandle != null) &&
-              (latePositions ||
-                  identical(entry.node, block) ||
-                  !entry.usesConsumerNodeBuilder);
-
-          if (canReuseCached) {
-            entry.node = block;
-            entry.blockIndex = index;
-            if (entry.top != null &&
-                entry.hasBottomSpacing == hasBottomSpacing &&
-                entry.builtSelectionEpoch == selectionEpoch) {
-              return entry.top!;
-            }
-            final MarkdownBlockRenderContext blockRenderContext =
-                spanHandle != null
-                ? renderContext.withSpanRoot(spanHandle)
-                : renderContext;
-            final Widget rebuiltTop = buildTopLevelMarkdownBlockWidget(
-              key: ValueKey<String>(blockId),
-              node: block,
-              renderContext: blockRenderContext,
-              bottomSpacing: hasBottomSpacing ? blockSpacing : 0.0,
-              prebuiltInner: wrapBlockForSelection(
-                entry.inner!,
-                selectionDelegate,
-                selectionEpoch,
-              ),
-              spanHandle: spanHandle,
-            );
-            entry.top = rebuiltTop;
-            entry.hasBottomSpacing = hasBottomSpacing;
-            entry.builtSelectionEpoch = selectionEpoch;
-            return rebuiltTop;
-          }
-
-          final MarkdownBlockRenderContext selectionContext =
-              selectionDelegate != null
-              ? selectionDelegate.deriveRenderContext(renderContext)
-              : renderContext;
-          final MarkdownBlockRenderContext blockRenderContext =
-              spanHandle != null
-              ? selectionContext.withSpanRoot(spanHandle)
-              : selectionContext;
-          final Widget inner = buildMarkdownBlockWidget(
-            itemContext,
-            block,
-            blockRenderContext,
-            isTopLevel: true,
-          );
-          final Widget top = buildTopLevelMarkdownBlockWidget(
-            key: ValueKey<String>(blockId),
-            node: block,
-            renderContext: blockRenderContext,
-            bottomSpacing: hasBottomSpacing ? blockSpacing : 0.0,
-            prebuiltInner: wrapBlockForSelection(
-              inner,
-              selectionDelegate,
-              selectionEpoch,
-            ),
-            spanHandle: spanHandle,
-          );
-          final bool usesConsumerNodeBuilder =
-              anyConsumerBuilder &&
-              blockUsesConsumerPositionBuilder(block, widget.delegates);
-          _cachedBlockNodes[blockId] = CachedBlockEntry(
-            node: block,
-            blockIndex: index,
-            inner: inner,
-            top: top,
-            hasBottomSpacing: hasBottomSpacing,
-            usesConsumerNodeBuilder: usesConsumerNodeBuilder,
-            hasBlockScope: spanHandle != null,
-            hasSelectionContainer: needsSelectionContainer,
-            builtSelectionEpoch: selectionEpoch,
-          );
-          return top;
-        },
-        childCount: blocks.length,
-        addAutomaticKeepAlives: widget.addAutomaticKeepAlives,
-        addRepaintBoundaries: widget.addRepaintBoundaries,
-        findChildIndexCallback: (Key key) {
-          if (key is ValueKey<String>) {
-            final Map<String, int> map = _idToIndex ??= <String, int>{
-              for (int i = 0; i < blocks.length; i++) blocks[i].blockId: i,
-            };
-            return map[key.value];
-          }
-          return null;
-        },
-      ),
+      delegate: delegate,
     );
 
     final EdgeInsetsGeometry? pad = widget.padding;
@@ -943,6 +1229,52 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     _cachedRepaintBoundaries = widget.addRepaintBoundaries;
     return built;
   }
+}
+
+/// Cache entry of one list item built as its own sliver row.
+final class _ItemCacheEntry {
+  _ItemCacheEntry({
+    required this.node,
+    required this.inner,
+    required this.top,
+    required this.usesConsumerNodeBuilder,
+    required this.hasBlockScope,
+    required this.hasSelectionContainer,
+    required this.builtSelectionEpoch,
+    required this.itemIndex,
+    required this.bottomSpacing,
+    required this.plan,
+  });
+
+  /// Latest item matched to this entry.
+  ListItemNode node;
+
+  /// Item widget without row spacing or selection host.
+  final Widget inner;
+
+  /// Row widget built last.
+  Widget? top;
+
+  /// Whether the item invokes a consumer node builder.
+  final bool usesConsumerNodeBuilder;
+
+  /// Whether the row was built under the list's [MarkdownBlockScope].
+  final bool hasBlockScope;
+
+  /// Whether [inner] was built against its own selection container.
+  final bool hasSelectionContainer;
+
+  /// Selection reorder epoch baked into [top].
+  int builtSelectionEpoch;
+
+  /// Index of the item in its list when [top] was built.
+  int itemIndex;
+
+  /// Spacing below the row baked into [top].
+  double bottomSpacing;
+
+  /// Layout facts the row was built with.
+  final MarkdownListRowPlan plan;
 }
 
 final class _StreamingBlockSlot extends StatefulWidget {
@@ -1152,6 +1484,8 @@ final class _MarkdownSliverExtentCache {
   int _generation = 0;
 
   int get generation => _generation;
+
+  int get blockCount => _blockCount;
 
   void resetForBlocks(int count) {
     if (count <= 0) {

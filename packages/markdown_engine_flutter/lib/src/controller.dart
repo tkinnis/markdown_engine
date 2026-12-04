@@ -79,7 +79,7 @@ final class MarkdownReadingPlace {
   ///
   /// Looked up before [itemIndex], the order [blockId] has over [blockIndex].
   /// Only a list rendered with
-  /// [MarkdownRenderOptions.virtualizeContainerItems] reports it; a place that
+  /// `MarkdownRenderOptions.virtualizeContainerItems` reports it; a place that
   /// names an item of any other block is read as a fraction of that block.
   final String? itemId;
 
@@ -322,6 +322,15 @@ final class MarkdownController extends ChangeNotifier {
   bool _pendingPostFrameNotify = false;
   bool _pendingPostFramePlaceNotify = false;
   bool _pendingPostFrameScrollSync = false;
+
+  /// Item position of each mounted context that renders one item of a
+  /// virtualized list, or `null` while no such context is mounted.
+  Map<BuildContext, ({String itemId, int itemIndex})>? _itemOfContext;
+
+  /// Hosts that build list items one by one, or `null` when none does.
+  Set<BlockVisibilitySource>? _virtualHosts;
+
+  bool get _virtualizeItems => _virtualHosts != null;
 
   MarkdownReadingPlace? _pendingInitialPlace;
   bool _initialPlaceCallbackScheduled = false;
@@ -2748,6 +2757,10 @@ final class MarkdownController extends ChangeNotifier {
       return;
     }
     sources.removeWhere((BlockVisibilitySource s) => identical(s, source));
+    _virtualHosts?.remove(source);
+    if (_virtualHosts?.isEmpty ?? false) {
+      _virtualHosts = null;
+    }
     source.setLayoutSettledCallback(null);
     if (sources.isEmpty) {
       _hostSources = null;
@@ -2873,6 +2886,8 @@ final class MarkdownController extends ChangeNotifier {
     _anchorContexts.clear();
     _anchorSlugsByContext.clear();
     _blockContexts.clear();
+    _itemOfContext = null;
+    _virtualHosts = null;
     _blockIdToIndexCache = null;
     _visibleDocIndicesCache = null;
     _docIndexToVisibleIndexCache = null;
@@ -2914,6 +2929,70 @@ abstract interface class BlockVisibilitySource {
   /// Sets the callback run after the host's sliver finishes a layout, or
   /// removes it when [callback] is `null`.
   void setLayoutSettledCallback(VoidCallback? callback);
+}
+
+/// Records that [context], registered under the list [blockId], renders item
+/// [itemId] at [itemIndex] of that list.
+void registerControllerContainerItem(
+  MarkdownController controller,
+  String blockId,
+  String itemId,
+  int itemIndex,
+  BuildContext context,
+) {
+  if (controller._isDisposed) {
+    return;
+  }
+  (controller._itemOfContext ??=
+      Map<
+        BuildContext,
+        ({String itemId, int itemIndex})
+      >.identity())[context] = (
+    itemId: itemId,
+    itemIndex: itemIndex,
+  );
+}
+
+/// Removes the record made by [registerControllerContainerItem].
+void unregisterControllerContainerItem(
+  MarkdownController controller,
+  BuildContext context,
+) {
+  final Map<BuildContext, ({String itemId, int itemIndex})>? map =
+      controller._itemOfContext;
+  if (map == null) {
+    return;
+  }
+  map.remove(context);
+  if (map.isEmpty) {
+    controller._itemOfContext = null;
+  }
+}
+
+/// Marks [source] as a host that builds the items of lists one by one, or
+/// clears the mark, so [controller] resolves places inside such lists to items.
+void setControllerContainerItemsHost(
+  MarkdownController controller,
+  BlockVisibilitySource source,
+  bool enabled,
+) {
+  if (controller._isDisposed) {
+    return;
+  }
+  if (enabled) {
+    (controller._virtualHosts ??= Set<BlockVisibilitySource>.identity()).add(
+      source,
+    );
+    return;
+  }
+  final Set<BlockVisibilitySource>? hosts = controller._virtualHosts;
+  if (hosts == null) {
+    return;
+  }
+  hosts.remove(source);
+  if (hosts.isEmpty) {
+    controller._virtualHosts = null;
+  }
 }
 
 /// Registers [context] as a mounted disclosure for [blockId] on [controller].
