@@ -200,7 +200,7 @@ Inline math $a^2 + b^2 = c^2$ and a fence:
 \int_0^1 x\,dx = \tfrac12
 ```
 
-~spaced strike~ and ==highlight== stay literal, and ~tight~ is a strikethrough.
+~a spaced phrase~ and ~tight~ are both strikethroughs, as GitHub draws them, and ==highlight== stays literal.
 
 <details>
 <summary>Details</summary>
