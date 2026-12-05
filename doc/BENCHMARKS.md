@@ -1,12 +1,12 @@
 # Benchmarks (Native AOT, Head-to-Head & macOS Profile)
 
-This report presents the performance profile for `markdown_engine` (0.1.0) and `markdown_engine_flutter` (0.1.0) on Apple Silicon (Apple M4, macOS 15.6).
+This report presents the performance profile for `markdown_engine` (0.3.0) and `markdown_engine_flutter` (0.3.0) on Apple Silicon (Apple M4, macOS 15.6), measured on 2026-12-04.
 
 It combines six suites:
 
 * **Native Dart AOT**: Interleaved parser benchmarks (`tool/compare/bin/compare_parsers_aot.dart`) under `MarkdownOptions.gfm()`.
 * **Flutter Test JIT & Widget Pumps**: Headless `800x600` benchmarks (`tool/compare/test/compare_flutter_bench_test.dart`) against `package:markdown` 7.3.1, `flutter_md` 0.3.1, and `flutter_markdown_plus` 1.0.12.
-* **Mermaid Worker Isolate**: Single-worker persistent baseline vs. one-shot `compute()` measurements (`tool/compare/test/mermaid_worker_bench_test.dart`, supporting all 4 bounded burst-pool modes).
+* **Mermaid Worker Isolate**: Persistent-worker, burst-pool and one-shot `compute()` measurements (`tool/compare/test/mermaid_worker_bench_test.dart`).
 * **macOS `--profile` Impeller**: Live MetalSDF frame-timing telemetry (`studio/lib/profile_benchmark_main.dart`).
 * **CI Regression Gate**: Standalone AOT bounds verified by `tool/benchmark_suite.dart` and `tool/benchmark_baseline.json`.
 * **Release Regression Gate Against Published 0.2.1**: Head-to-head Native AOT and headless Flutter widget gate (`tool/release_compare.dart` and `tool/release_compare/`) comparing candidate builds against `v0.2.1`.
@@ -23,37 +23,37 @@ All six suites target an idle Apple M4 host with zero concurrent Dart or Flutter
 | Logical Cores | 10 |
 | Memory | 32 GiB |
 | Dart SDK | 3.13.5 |
-| Package Pins | `markdown_engine` 0.1.0 · `markdown_engine_flutter` 0.1.0 · `package:markdown` 7.3.1 · `flutter_md` 0.3.1 · `flutter_markdown_plus` 1.0.12 |
+| Package Pins | `markdown_engine` 0.3.0 · `markdown_engine_flutter` 0.3.0 · `package:markdown` 7.3.1 · `flutter_md` 0.3.1 · `flutter_markdown_plus` 1.0.12 |
 | Execution Modes | Native AOT (interleaved comparison & CI baseline) · Flutter Test JIT (interleaved VM parser & `800x600` widget pumps) · macOS `--profile` (Impeller MetalSDF) |
-| Peak Process RSS (`benchmark_baseline.json`) | 51.98 MiB (`processMaxRssMb`) |
+| Peak Process RSS (`benchmark_baseline.json`) | 69.27 MiB (`processMaxRssMb`) |
 
 ## Executive Scoreboard
 
 The scoreboard separates matched baseline benchmarks from rich production capabilities so comparisons remain transparent:
 
 * **Tier 1 (Apples-to-Apples Core Benchmarks)**: Aligns parser options, `selectable: false` widget settings, matched 31-pump streaming pacing, and disabled built-in math/Mermaid widgets (`B4a`) against raw-text packages.
-* **Tier 2 (Rich Out-of-the-Box Capabilities)**: Measures production-default `SelectionArea` selection (`-Selectable`), native OpenType `TexMath`, `VectorGraphic` Mermaid diagrams, GitHub alerts, hybrid two-sliver streaming (`B4b`), live macOS `--profile` frames, and the single-worker persistent Mermaid isolate baseline.
+* **Tier 2 (Rich Out-of-the-Box Capabilities)**: Measures production-default `SelectionArea` selection (`-Selectable`), native OpenType `TexMath`, `VectorGraphic` Mermaid diagrams, GitHub alerts, hybrid two-sliver streaming (`B4b`), live macOS `--profile` frames, and the Mermaid worker isolate.
 
 ### Tier 1 — Apples-to-Apples Core Benchmarks
 
 | Category | Workload | `markdown_engine` / `markdown_engine_flutter` | `flutter_md 0.3.1` | `package:markdown 7.3.1` | `flutter_markdown_plus 1.0.12` |
 | :--- | :--- | ---: | ---: | ---: | ---: |
-| **Native AOT** | Small (937 B) parse + HTML | **8.52 us** (104.91 MiB/s) | N/A | 203.38 us (4.39 MiB/s, 23.87x slower) | N/A |
-| **Native AOT** | Medium (24.7 KB) parse + HTML | **277.56 us** (86.74 MiB/s) | N/A | 5.448 ms (4.42 MiB/s, 19.63x slower) | N/A |
-| **Native AOT** | Large (4,996 lines) AST parse | **1.290 ms** (127.91 MiB/s) | N/A | 39.057 ms (4.22 MiB/s, 30.28x slower) | N/A |
-| **Native AOT** | Large (4,996 lines) parse + HTML | **2.464 ms** (66.94 MiB/s) | N/A | 47.136 ms (3.50 MiB/s, 19.13x slower) | N/A |
-| **Native AOT** | Incremental 1-para edit (4,996 lines) | **14.76 us** (1,457/1,458 reused, 87.38x vs own full) | N/A | 39.057 ms *(full re-parse, 2,646.14x slower)* | N/A |
-| **Native AOT** | 50-chunk LLM stream (2.1 KB) | **0.86 us/chunk** (43.00 us total) | N/A | 227.37 us/chunk (11.369 ms total, 264.38x slower) | N/A |
-| **Native AOT** | Adversarial (`<a ` * 5000 / `*a ` * 5000 / `$a ` * 5000 / 10 KB nested) | **587 / 482 / 443 / 351 us** (ok) | N/A | 8.313 / 6.682 / 5.903 / 25.247 ms (ok) | N/A |
+| **Native AOT** | Small (937 B) parse + HTML | **8.20 us** (108.94 MiB/s) | N/A | 196.22 us (4.55 MiB/s, 23.93x slower) | N/A |
+| **Native AOT** | Medium (24.7 KB) parse + HTML | **260.76 us** (92.32 MiB/s) | N/A | 5.318 ms (4.53 MiB/s, 20.39x slower) | N/A |
+| **Native AOT** | Large (4,996 lines) AST parse | **1.357 ms** (121.57 MiB/s) | N/A | 38.129 ms (4.33 MiB/s, 28.10x slower) | N/A |
+| **Native AOT** | Large (4,996 lines) parse + HTML | **2.316 ms** (71.24 MiB/s) | N/A | 46.407 ms (3.55 MiB/s, 20.04x slower) | N/A |
+| **Native AOT** | Incremental 1-para edit (4,996 lines) | **13.88 us** (1,457/1,458 reused, 97.77x vs own full) | N/A | 38.129 ms *(full re-parse, 2,747.03x slower)* | N/A |
+| **Native AOT** | 50-chunk LLM stream (2.1 KB) | **0.92 us/chunk** (46.00 us total) | N/A | 225.70 us/chunk (11.285 ms total, 245.33x slower) | N/A |
+| **Native AOT** | Adversarial (`<a ` * 5000 / `*a ` * 5000 / `$a ` * 5000 / 10 KB nested) | **586 / 473 / 427 / 336 us** (ok) | N/A | 8.248 / 6.707 / 5.886 / 25.002 ms (ok) | N/A |
 | **Spec Parity** | CommonMark 0.31.2 / GFM 0.29.0 Spec / Ext | **652/652 · 670/670 · 30/30 (100.0%)** | N/A *(no HTML serializer)* | 641/652 · 644/670 · 22/30 | N/A *(wraps `package:markdown`)* |
-| **Flutter JIT** | Small (937 B) AST parse | 8.81 us (p95 10.90 us; AST+HTML 12.37 us) | **8.38 us** (p95 9.93 us) | 223.54 us (p95 229.57 us) | N/A *(wraps `package:markdown`)* |
-| **Flutter JIT** | Medium (24.7 KB) AST parse | **178.40 us** (p95 188.57 us; AST+HTML 286.40 us) | 239.20 us (p95 273.66 us) | 5.443 ms (p95 5.600 ms) | N/A *(wraps `package:markdown`)* |
-| **Flutter JIT** | Large (4,996 lines) AST parse | **1.704 ms** (p95 2.018 ms; AST+HTML 2.235 ms) | 1.855 ms (p95 3.510 ms) | 47.837 ms (p95 48.449 ms) | N/A *(wraps `package:markdown`)* |
-| **Flutter JIT** | 50-chunk LLM stream (2.1 KB) | 2.52 us/chunk (**p95 2.88 us**, 126.00 us total; **0.86 us/chunk AOT**) | **2.11 us/chunk** (p95 3.11 us, 105.50 us total; AOT N/A) | 275.92 us/chunk (p95 282.71 us, 13.796 ms total) | N/A *(wraps `package:markdown`)* |
-| **Widget Core** | `B1`: 403-block build & pump (`selectable: false`) | **10.05 ms** (p95 13.32 ms; **8.56 ms** / p95 10.39 ms `.document`) | 23.31 ms (p95 25.80 ms; 23.23 ms pre-parsed) | N/A | 28.88 ms (p95 34.99 ms) |
-| **Widget Core** | `B2`: Light <-> Dark toggle (`selectable: false`) | **1.73 ms/toggle** (p95 3.25 ms, 0 re-parses) | 17.72 ms/toggle (p95 25.44 ms, 0 re-parses) | N/A | 18.98 ms/toggle (p95 23.68 ms, 42 re-parses) |
-| **Widget Core** | `B3`: 30-chunk prose stream (`selectable: false`, 31 pumps) | **9.29 ms** (p95 10.95 ms, 0.31 ms/chunk; + `finish()` 0.20 ms) | 9.78 ms (p95 11.56 ms, 0.33 ms/chunk) | N/A | 68.28 ms (p95 83.16 ms, 2.28 ms/chunk) |
-| **Widget Core** | `B4a`: 30-chunk mixed stream (GFM, math/Mermaid off, `selectable: false`) | 6.77 ms (p95 7.54 ms, 0.23 ms/chunk; + `finish()` 0.17 ms) / `B4a-Hybrid` 10.91 ms (p95 14.55 ms, + `finish()` 0.54 ms) | **6.08 ms** (p95 6.28 ms, 0.20 ms/chunk; raw text/code only) | N/A | 34.64 ms (p95 37.77 ms, 1.15 ms/chunk; raw blocks + full rebuild) |
+| **Flutter JIT** | Small (937 B) AST parse | 9.39 us (p95 11.03 us; AST+HTML 13.12 us) | **7.83 us** (p95 9.18 us) | 212.25 us (p95 216.85 us) | N/A *(wraps `package:markdown`)* |
+| **Flutter JIT** | Medium (24.7 KB) AST parse | **167.90 us** (p95 182.83 us; AST+HTML 272.40 us) | 223.10 us (p95 241.22 us) | 5.172 ms (p95 5.212 ms) | N/A *(wraps `package:markdown`)* |
+| **Flutter JIT** | Large (4,996 lines) AST parse | **1.396 ms** (p95 1.458 ms; AST+HTML 2.311 ms) | 1.661 ms (p95 2.279 ms) | 45.321 ms (p95 46.098 ms) | N/A *(wraps `package:markdown`)* |
+| **Flutter JIT** | 50-chunk LLM stream (2.1 KB) | 4.41 us/chunk (p95 5.94 us, 220.50 us total; **0.92 us/chunk AOT**) | **1.93 us/chunk** (**p95 2.36 us**, 96.50 us total; AOT N/A) | 264.14 us/chunk (p95 274.62 us, 13.207 ms total) | N/A *(wraps `package:markdown`)* |
+| **Widget Core** | `B1`: 403-block build & pump (`selectable: false`) | **9.07 ms** (p95 11.31 ms; **6.98 ms** / p95 8.97 ms `.document`) | 20.66 ms (p95 22.83 ms; 20.22 ms pre-parsed) | N/A | 28.25 ms (p95 32.77 ms) |
+| **Widget Core** | `B2`: Light <-> Dark toggle (`selectable: false`) | **1.56 ms/toggle** (p95 2.45 ms, 0 re-parses) | 15.87 ms/toggle (p95 16.95 ms, 0 re-parses) | N/A | 17.05 ms/toggle (p95 18.72 ms, 42 re-parses) |
+| **Widget Core** | `B3`: 30-chunk prose stream (`selectable: false`, 31 pumps) | 8.71 ms (p95 9.64 ms, 0.29 ms/chunk; + `finish()` 0.21 ms) | **8.51 ms** (p95 9.48 ms, 0.28 ms/chunk) | N/A | 54.89 ms (p95 66.02 ms, 1.83 ms/chunk) |
+| **Widget Core** | `B4a`: 30-chunk mixed stream (GFM, math/Mermaid off, `selectable: false`) | 6.59 ms (p95 7.26 ms, 0.22 ms/chunk; + `finish()` 0.15 ms) / `B4a-Hybrid` 11.23 ms (p95 13.11 ms, + `finish()` 0.41 ms) | **5.36 ms** (p95 6.28 ms, 0.18 ms/chunk; raw text/code only) | N/A | 29.67 ms (p95 31.60 ms, 0.99 ms/chunk; raw blocks + full rebuild) |
 
 > [!NOTE]
 > `B4a` disables `enableBuiltInMath` and `enableBuiltInMermaid` so it renders only core text and code blocks like `flutter_md` and `flutter_markdown_plus`. `B4a-Hybrid` turns on `MarkdownOptions.extended()` alert callouts alongside raw math fallbacks, while Tier 2 `B4b` tests native `TexMath`, `VectorGraphic` Mermaid, and GitHub alerts end to end.
@@ -62,19 +62,19 @@ The scoreboard separates matched baseline benchmarks from rich production capabi
 
 | Category | Workload | `markdown_engine_flutter` | `flutter_md 0.3.1` | `package:markdown 7.3.1` | `flutter_markdown_plus 1.0.12` |
 | :--- | :--- | ---: | ---: | ---: | ---: |
-| **Widget Default** | `B1-Selectable`: 403-block build & pump (`selectable: true`) | **10.80 ms** (p95 19.17 ms; **9.97 ms** / p95 17.05 ms `.document`) | N/A *(see Tier 1 `B1` non-selectable)* | N/A | N/A *(see Tier 1 `B1` non-selectable)* |
-| **Widget Default** | `B2-Selectable`: Light <-> Dark toggle (`selectable: true`) | **1.58 ms/toggle** (p95 2.86 ms, 0 re-parses) | N/A *(see Tier 1 `B2` non-selectable)* | N/A | N/A *(see Tier 1 `B2` non-selectable)* |
-| **Widget Default** | `B3-Selectable`: 30-chunk prose stream (`selectable: true`, 31 pumps) | **9.88 ms** (**p95 10.27 ms**, 0.33 ms/chunk; + `finish()` 0.22 ms) | N/A *(see Tier 1 `B3` non-selectable)* | N/A | N/A *(see Tier 1 `B3` non-selectable)* |
-| **Rich Mixed Stream** | `B4b-Cold`: 30-chunk `TexMath` + `VectorGraphic` Mermaid + alerts + hybrid tail (cold LRU) | **19.56 ms** (p95 24.50 ms, 0.65 ms/chunk; + `finish()` 1.49 ms; `mathLayouts=2`, `mermaidRenders=1`) | N/A *(no native math/Mermaid/alerts; see Tier 1 `B4a`)* | N/A | N/A *(no native math/Mermaid/alerts; see Tier 1 `B4a`)* |
-| **Rich Mixed Stream** | `B4b-Warm`: 30-chunk `TexMath` + `VectorGraphic` Mermaid + alerts + hybrid tail (warm LRU) | **16.38 ms** (p95 18.89 ms, 0.55 ms/chunk; + `finish()` 0.81 ms; `mathHits=3`, `mermaidHits=2`, `newLayouts=0`, `newRenders=0`) | N/A *(no native math/Mermaid/alerts; see Tier 1 `B4a`)* | N/A | N/A *(no native math/Mermaid/alerts; see Tier 1 `B4a`)* |
-| **macOS Profile** | 500-section scroll (152 frames, Impeller MetalSDF) | **0.77 ms** build p50 (p95 1.81 ms) / **0.52 ms** raster p50 (p95 1.25 ms, 0 jank) | N/A | N/A | N/A |
-| **macOS Profile** | 60Hz live streaming (48 chunks, 51 frames, Impeller MetalSDF) | **0.29 ms** build p50 (p95 0.65 ms) / **0.28 ms** raster p50 (p95 0.62 ms, 0 jank) | N/A | N/A | N/A |
-| **Mermaid Isolate** | 10 distinct cold diagrams (single-worker baseline, `debugForceAsyncMermaidInTests=true`) | **17.05 ms** unwarmed seq / **10.37 ms** warmed seq (cap=1 persistent) · **9.67 ms** cap=1 concurrent vs **4.69 ms** one-shot `compute()` | N/A | N/A | N/A |
+| **Widget Default** | `B1-Selectable`: 403-block build & pump (`selectable: true`) | **9.66 ms** (p95 11.24 ms; **7.95 ms** / p95 10.95 ms `.document`) | N/A *(see Tier 1 `B1` non-selectable)* | N/A | N/A *(see Tier 1 `B1` non-selectable)* |
+| **Widget Default** | `B2-Selectable`: Light <-> Dark toggle (`selectable: true`) | **1.56 ms/toggle** (p95 2.24 ms, 0 re-parses) | N/A *(see Tier 1 `B2` non-selectable)* | N/A | N/A *(see Tier 1 `B2` non-selectable)* |
+| **Widget Default** | `B3-Selectable`: 30-chunk prose stream (`selectable: true`, 31 pumps) | **8.81 ms** (p95 9.82 ms, 0.29 ms/chunk; + `finish()` 0.19 ms) | N/A *(see Tier 1 `B3` non-selectable)* | N/A | N/A *(see Tier 1 `B3` non-selectable)* |
+| **Rich Mixed Stream** | `B4b-Cold`: 30-chunk `TexMath` + `VectorGraphic` Mermaid + alerts + hybrid tail (cold LRU) | **15.74 ms** (p95 21.70 ms, 0.52 ms/chunk; + `finish()` 0.51 ms; `mathLayouts=2`, `mermaidRenders=1`) | N/A *(no native math/Mermaid/alerts; see Tier 1 `B4a`)* | N/A | N/A *(no native math/Mermaid/alerts; see Tier 1 `B4a`)* |
+| **Rich Mixed Stream** | `B4b-Warm`: 30-chunk `TexMath` + `VectorGraphic` Mermaid + alerts + hybrid tail (warm LRU) | **14.56 ms** (p95 18.05 ms, 0.49 ms/chunk; + `finish()` 0.48 ms; `mathHits=3`, `mermaidHits=2`, `newLayouts=0`, `newRenders=0`) | N/A *(no native math/Mermaid/alerts; see Tier 1 `B4a`)* | N/A | N/A *(no native math/Mermaid/alerts; see Tier 1 `B4a`)* |
+| **macOS Profile** | 500-section scroll (152 frames, Impeller MetalSDF) | **2.44 ms** build p50 (p95 3.76 ms) / **1.25 ms** raster p50 (p95 2.05 ms, 0 jank) | N/A | N/A | N/A |
+| **macOS Profile** | 60Hz live streaming (48 chunks, 50 frames, Impeller MetalSDF) | **1.04 ms** build p50 (p95 2.01 ms) / **1.08 ms** raster p50 (p95 1.86 ms, 0 jank) | N/A | N/A | N/A |
+| **Mermaid Isolate** | 10 distinct cold diagrams (`defaultMaxMermaidConcurrentWorkers=4`, `debugForceAsyncMermaidInTests=true`) | **13.81 ms** unwarmed seq / **9.45 ms** warmed seq (persistent) · **4.14 ms** lazy burst / **3.74 ms** warm burst / 8.42 ms `cap=1` concurrent vs **4.03 ms** one-shot `compute()` | N/A | N/A | N/A |
 
 Key Tier 2 takeaways:
 
-* **Full-Document Selection Parity (`B3-Selectable`)**: With `selectable: true` enabled, `B3-Selectable` (9.88 ms p50, 10.27 ms p95) matches non-selectable `flutter_md` (9.78 ms p50) on median latency and leads on p95 tail latency (10.27 ms vs 11.56 ms).
-* **Rich Native Rendering Speed (`B4b-Warm`)**: `B4b-Warm` (16.38 ms) renders OpenType math, vector Mermaid diagrams, GitHub alerts, and text selection in under half the time `flutter_markdown_plus` takes for raw blocks (34.64 ms in Tier 1 `B4a`).
+* **Full-Document Selection (`B3-Selectable`)**: With `selectable: true` enabled, `B3-Selectable` (8.81 ms p50, 9.82 ms p95) stays within 0.30 ms (1.04x) of non-selectable `flutter_md` (8.51 ms p50, 9.48 ms p95).
+* **Rich Native Rendering Speed (`B4b-Warm`)**: `B4b-Warm` (14.56 ms) renders OpenType math, vector Mermaid diagrams, GitHub alerts, and text selection in under half the time `flutter_markdown_plus` takes for raw blocks (29.67 ms in Tier 1 `B4a`).
 
 ## Canonical Native AOT Benchmarks (`tool/compare/bin/compare_parsers_aot.dart`)
 
@@ -82,19 +82,19 @@ All Native AOT figures below come from the interleaved `compare_parsers_aot.dart
 
 | Workload | Payload | Samples x Batch | `markdown_engine` Mean | `markdown_engine` p50 | `markdown_engine` p95 | `markdown_engine` Throughput (p50) | `package:markdown 7.3.1` p50 (p95) | Speedup (p50) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Small doc parse + HTML | 937 B (18 lines) | 25 x 400 | 8.67 us | **8.52 us** | 9.42 us | 104.91 MiB/s | 203.38 us (205.34 us, 4.39 MiB/s) | **23.87x** |
-| Medium README parse + HTML | 24.7 KB (479 lines) | 25 x 25 | 277.29 us | **277.56 us** | 287.50 us | 86.74 MiB/s | 5.448 ms (5.503 ms, 4.42 MiB/s) | **19.63x** |
-| Large 5,000-line AST parse | 168.9 KB (4,996 lines, 1,458 blocks) | 21 x 4 | 1.313 ms | **1.290 ms** | 1.433 ms | 127.91 MiB/s | 39.057 ms (41.866 ms, 4.22 MiB/s) | **30.28x** |
-| Large 5,000-line parse + HTML | 168.9 KB (4,996 lines) | 21 x 4 | 2.437 ms | **2.464 ms** | 2.653 ms | 66.94 MiB/s | 47.136 ms (47.819 ms, 3.50 MiB/s) | **19.13x** |
-| Incremental 1-paragraph edit | 168.9 KB (1,457/1,458 reused) | 25 x 25 | 15.22 us | **14.76 us** | 18.09 us | 11176.53 MiB/s | 39.057 ms *(full re-parse)* | **2,646.14x** (87.38x vs own full) |
-| 50-chunk LLM stream (per chunk) | 2.1 KB / 50 chunks (43.00 us total) | 25 x 15 (5 for pkg) | 0.87 us/chunk | **0.86 us/chunk** | 0.93 us/chunk | 47.77 MiB/s | 227.37 us/chunk (240.10 us, 11.369 ms total) | **264.38x** |
+| Small doc parse + HTML | 937 B (18 lines) | 25 x 400 | 8.18 us | **8.20 us** | 8.58 us | 108.94 MiB/s | 196.22 us (198.50 us, 4.55 MiB/s) | **23.93x** |
+| Medium README parse + HTML | 24.7 KB (479 lines) | 25 x 25 | 261.50 us | **260.76 us** | 268.13 us | 92.32 MiB/s | 5.318 ms (5.363 ms, 4.53 MiB/s) | **20.39x** |
+| Large 5,000-line AST parse | 168.9 KB (4,996 lines, 1,458 blocks) | 21 x 4 | 1.297 ms | **1.357 ms** | 1.443 ms | 121.57 MiB/s | 38.129 ms (39.599 ms, 4.33 MiB/s) | **28.10x** |
+| Large 5,000-line parse + HTML | 168.9 KB (4,996 lines) | 21 x 4 | 2.319 ms | **2.316 ms** | 2.576 ms | 71.24 MiB/s | 46.407 ms (47.426 ms, 3.55 MiB/s) | **20.04x** |
+| Incremental 1-paragraph edit | 168.9 KB (1,457/1,458 reused) | 25 x 25 | 14.03 us | **13.88 us** | 15.90 us | 11885.13 MiB/s | 38.129 ms *(full re-parse)* | **2,747.03x** (97.77x vs own full) |
+| 50-chunk LLM stream (per chunk) | 2.1 KB / 50 chunks (46.00 us total) | 25 x 15 (5 for pkg) | 0.92 us/chunk | **0.92 us/chunk** | 0.97 us/chunk | 44.53 MiB/s | 225.70 us/chunk (226.78 us, 11.285 ms total) | **245.33x** |
 
 ```mermaid
 xychart-beta horizontal
     title "Canonical Native AOT Median Latency (Sub-Millisecond & Interactive Workloads)"
     x-axis ["Small doc (~1 KB) parse + HTML", "Medium README (~25 KB) parse + HTML", "Incremental 1-paragraph edit", "Streaming LLM (avg / 50 chunks)"]
     y-axis "Median Microseconds (p50)" 0 --> 350
-    bar [8.52, 277.56, 14.76, 0.86]
+    bar [8.20, 260.76, 13.88, 0.92]
 ```
 
 ```mermaid
@@ -102,17 +102,17 @@ xychart-beta horizontal
     title "5,000-Line Document: Full AST Parse vs Incremental Single-Paragraph Edit"
     x-axis ["Large doc (5k lines) full AST parse", "Incremental 1-paragraph edit"]
     y-axis "Median Microseconds (p50)" 0 --> 1600
-    bar [1289.75, 14.76]
+    bar [1357.00, 13.88]
 ```
 
 ### Adversarial Resilience (`compare_parsers_aot.dart`)
 
 | Adversarial Input | Payload | `markdown_engine` | `package:markdown 7.3.1` | Speedup & Defense Mechanism |
 | :--- | ---: | ---: | ---: | :--- |
-| 5,000 unmatched `<` (`<a ` * 5000) | 15,000 B (14.6 KB) | **587.00 us** (ok, 30,007 chars) | 8.313 ms (ok, 30,007 chars) | **14.16x** faster; bounded linear raw-HTML / angle scan |
-| 5,000 unmatched `*` (`*a ` * 5000) | 15,000 B (14.6 KB) | **482.00 us** (ok, 15,007 chars) | 6.682 ms (ok, 15,007 chars) | **13.86x** faster; linear `_coalesceTextNodes` and bounded delimiter stack |
-| 5,000 unmatched `$` (`$a ` * 5000, `math: true`) | 15,000 B (14.6 KB) | **443.00 us** (ok, 15,007 chars) | 5.903 ms (ok, 15,007 chars) | **13.33x** faster; early unmatched-`$` fast-path bailout |
-| 10 KB nested emphasis (`*a ` * 1706 + core + ` a*` * 1706) | 10,240 B (10.0 KB) | **351.00 us** (ok, 10,696 chars) | 25.247 ms (ok, 22,190 chars) | **71.93x** faster; bounded depth (`maxNestingDepth`) |
+| 5,000 unmatched `<` (`<a ` * 5000) | 15,000 B (14.6 KB) | **586.00 us** (ok, 30,007 chars) | 8.248 ms (ok, 30,007 chars) | **14.08x** faster; bounded linear raw-HTML / angle scan |
+| 5,000 unmatched `*` (`*a ` * 5000) | 15,000 B (14.6 KB) | **473.00 us** (ok, 15,007 chars) | 6.707 ms (ok, 15,007 chars) | **14.18x** faster; linear `_coalesceTextNodes` and bounded delimiter stack |
+| 5,000 unmatched `$` (`$a ` * 5000, `math: true`) | 15,000 B (14.6 KB) | **427.00 us** (ok, 15,007 chars) | 5.886 ms (ok, 15,007 chars) | **13.78x** faster; early unmatched-`$` fast-path bailout |
+| 10 KB nested emphasis (`*a ` * 1706 + core + ` a*` * 1706) | 10,240 B (10.0 KB) | **336.00 us** (ok, 10,696 chars) | 25.002 ms (ok, 22,190 chars) | **74.41x** faster; bounded depth (`maxNestingDepth`) |
 
 ### Specification Parity (CommonMark 0.31.2 & GFM 0.29.0)
 
@@ -128,16 +128,16 @@ Because `flutter_md` 0.3.1 depends on Flutter widgets and cannot run in a pure-D
 
 | Workload | Payload | `markdown_engine` p50 (p95) | `flutter_md 0.3.1` p50 (p95) | `package:markdown 7.3.1` p50 (p95) |
 | :--- | ---: | ---: | ---: | ---: |
-| Small doc AST | 937 B | 8.81 us (p95 10.90 us, 101.39 MiB/s; AST+HTML 12.37 us, p95 14.71 us) | **8.38 us** (p95 9.93 us, 106.63 MiB/s) | 223.54 us (p95 229.57 us, 4.00 MiB/s) |
-| Medium README AST | 24.7 KB | **178.40 us** (p95 188.57 us, 134.95 MiB/s; AST+HTML 286.40 us, p95 306.96 us) | 239.20 us (p95 273.66 us, 100.65 MiB/s) | 5.443 ms (p95 5.600 ms, 4.42 MiB/s) |
-| Large 5,000-line AST | 168.9 KB (4,996 lines) | **1.704 ms** (p95 2.018 ms, 96.81 MiB/s; AST+HTML 2.235 ms, p95 3.449 ms) | 1.855 ms (p95 3.510 ms, 88.93 MiB/s) | 47.837 ms (p95 48.449 ms, 3.45 MiB/s) |
-| 50-chunk LLM stream | 2.1 KB / 50 chunks | 2.52 us/chunk (**p95 2.88 us**, 126.00 us total; **0.86 us/chunk AOT**) | **2.11 us/chunk** (p95 3.11 us, 105.50 us total; AOT N/A) | 275.92 us/chunk (p95 282.71 us, 13.796 ms total) |
+| Small doc AST | 937 B | 9.39 us (p95 11.03 us, 95.20 MiB/s; AST+HTML 13.12 us, p95 14.89 us) | **7.83 us** (p95 9.18 us, 114.17 MiB/s) | 212.25 us (p95 216.85 us, 4.21 MiB/s) |
+| Medium README AST | 24.7 KB | **167.90 us** (p95 182.83 us, 143.39 MiB/s; AST+HTML 272.40 us, p95 308.13 us) | 223.10 us (p95 241.22 us, 107.91 MiB/s) | 5.172 ms (p95 5.212 ms, 4.65 MiB/s) |
+| Large 5,000-line AST | 168.9 KB (4,996 lines) | **1.396 ms** (p95 1.458 ms, 118.17 MiB/s; AST+HTML 2.311 ms, p95 2.833 ms) | 1.661 ms (p95 2.279 ms, 99.32 MiB/s) | 45.321 ms (p95 46.098 ms, 3.64 MiB/s) |
+| 50-chunk LLM stream | 2.1 KB / 50 chunks | 4.41 us/chunk (p95 5.94 us, 220.50 us total; **0.92 us/chunk AOT**) | **1.93 us/chunk** (**p95 2.36 us**, 96.50 us total; AOT N/A) | 264.14 us/chunk (p95 274.62 us, 13.207 ms total) |
 
 Key JIT trade-offs observed in this suite:
 
 * **Specification & Security Scope**: `flutter_md` 0.3.1 omits CommonMark/GFM compliance (for example Setext headings, reference links, `<url>` autolinks, HTML entities, indented code, and raw HTML), HTML serialization, `MarkdownUrlPolicy`, and `MarkdownBudgets`.
-* **Micro-Benchmark JIT Trade-Off**: Skipping those parser and security stages yields a tighter JIT loop on the 937 B AST parse (8.38 us vs 8.81 us) and 50-chunk JIT stream (2.11 us/chunk vs 2.52 us/chunk).
-* **Scaling & AOT**: Even under JIT, `markdown_engine` leads `flutter_md` on Medium AST (1.34x), Large AST (1.09x median, 1.74x p95), and 50-chunk stream p95 (2.88 us vs 3.11 us), and compiles to 0.86 us/chunk (43.00 us total) in Native AOT (`flutter_md` AOT = N/A).
+* **Micro-Benchmark JIT Trade-Off**: Skipping those parser and security stages yields a tighter JIT loop on the 937 B AST parse (7.83 us vs 9.39 us) and the 50-chunk JIT stream (1.93 us/chunk vs 4.41 us/chunk, with p95 2.36 us vs 5.94 us).
+* **Scaling & AOT**: Even under JIT, `markdown_engine` leads `flutter_md` on Medium AST (1.33x) and Large AST (1.19x median, 1.56x p95), and compiles to 0.92 us/chunk (46.00 us total) on the 50-chunk stream in Native AOT (`flutter_md` AOT = N/A).
 
 ## Headless Flutter Widget Benchmarks (`800x600` Viewport)
 
@@ -147,64 +147,82 @@ Each widget benchmark runs 2 warmup rounds followed by 7 timed interleaved round
 
 | Benchmark | `markdown_engine_flutter` (`selectable: false`) | `flutter_md 0.3.1` (`selectable: false`) | `flutter_markdown_plus 1.0.12` (`selectable: false`) | Observations |
 | :--- | ---: | ---: | ---: | :--- |
-| `B1`: 403-block build & pump (`data`) | **10.05 ms** (p95 13.32 ms, iqr 2.55 ms) | 23.31 ms (p95 25.80 ms) | 28.88 ms (p95 34.99 ms, iqr 5.73 ms) | Lazy `SliverMarkdownDocument` + fast leaf render boxes (2.32x faster than `flutter_md`, 2.87x faster than `flutter_markdown_plus`) |
-| `B1`: 403-block pre-parsed (`.document`) | **8.56 ms** (p95 10.39 ms, iqr 2.02 ms) | 23.23 ms (p95 25.44 ms) | N/A *(parses inside widget)* | 2.71x faster than pre-parsed `flutter_md` |
-| `B2`: Light <-> Dark toggle (4 timed toggles/round) | **1.73 ms/toggle** (p95 3.25 ms, iqr 0.30 ms, 0 re-parses) | 17.72 ms/toggle (p95 25.44 ms, iqr 1.46 ms, 0 re-parses) | 18.98 ms/toggle (p95 23.68 ms, iqr 1.29 ms, 42 re-parses) | 10.24x faster than `flutter_md`, 10.97x faster than `flutter_markdown_plus` (zero AST re-parses) |
-| `B3`: 30-chunk prose LLM stream (31 pumps) | **9.29 ms** (p95 10.95 ms, 0.31 ms/chunk) \| + `finish()` 0.20 ms (p95 0.25 ms) | 9.78 ms (p95 11.56 ms, 0.33 ms/chunk) | 68.28 ms (p95 83.16 ms, 2.28 ms/chunk) | Push listeners (0 polling timers), streaming fast paths, and tail canvas beat `flutter_md` (1.05x) and `flutter_markdown_plus` (7.35x) |
-| `B4a`: 30-chunk mixed stream (GFM, math/Mermaid off) | 6.77 ms (p95 7.54 ms, 0.23 ms/chunk) \| + `finish()` 0.17 ms (p95 0.25 ms) | **6.08 ms** (p95 6.28 ms, 0.20 ms/chunk) | 34.64 ms (p95 37.77 ms, 1.15 ms/chunk) | 5.12x faster than `flutter_markdown_plus` on matched raw-block streaming while enforcing GFM parity and security guards |
-| `B4a-Hybrid`: 30-chunk mixed stream (alerts + raw math fallback, math/Mermaid off) | 10.91 ms (p95 14.55 ms, 0.36 ms/chunk) \| + `finish()` 0.54 ms (p95 0.61 ms) | N/A *(no alert blocks)* | N/A *(no alert blocks)* | 3.18x faster than `flutter_markdown_plus`'s raw-block 34.64 ms while rendering GitHub alerts in the settled prefix sliver |
+| `B1`: 403-block build & pump (`data`) | **9.07 ms** (p95 11.31 ms, iqr 2.16 ms) | 20.66 ms (p95 22.83 ms) | 28.25 ms (p95 32.77 ms, iqr 6.14 ms) | Lazy `SliverMarkdownDocument` + fast leaf render boxes (2.28x faster than `flutter_md`, 3.11x faster than `flutter_markdown_plus`) |
+| `B1`: 403-block pre-parsed (`.document`) | **6.98 ms** (p95 8.97 ms, iqr 1.15 ms) | 20.22 ms (p95 22.75 ms) | N/A *(parses inside widget)* | 2.90x faster than pre-parsed `flutter_md` |
+| `B2`: Light <-> Dark toggle (4 timed toggles/round) | **1.56 ms/toggle** (p95 2.45 ms, iqr 0.33 ms, 0 re-parses) | 15.87 ms/toggle (p95 16.95 ms, iqr 0.82 ms, 0 re-parses) | 17.05 ms/toggle (p95 18.72 ms, iqr 1.01 ms, 42 re-parses) | 10.17x faster than `flutter_md`, 10.93x faster than `flutter_markdown_plus` (zero AST re-parses) |
+| `B3`: 30-chunk prose LLM stream (31 pumps) | 8.71 ms (p95 9.64 ms, 0.29 ms/chunk) \| + `finish()` 0.21 ms (p95 0.27 ms) | **8.51 ms** (p95 9.48 ms, 0.28 ms/chunk) | 54.89 ms (p95 66.02 ms, 1.83 ms/chunk) | Push listeners (0 polling timers), streaming fast paths, and tail canvas land within 0.20 ms of `flutter_md` and 6.30x faster than `flutter_markdown_plus` |
+| `B4a`: 30-chunk mixed stream (GFM, math/Mermaid off) | 6.59 ms (p95 7.26 ms, 0.22 ms/chunk) \| + `finish()` 0.15 ms (p95 0.19 ms) | **5.36 ms** (p95 6.28 ms, 0.18 ms/chunk) | 29.67 ms (p95 31.60 ms, 0.99 ms/chunk) | 4.50x faster than `flutter_markdown_plus` on matched raw-block streaming while enforcing GFM parity and security guards |
+| `B4a-Hybrid`: 30-chunk mixed stream (alerts + raw math fallback, math/Mermaid off) | 11.23 ms (p95 13.11 ms, 0.37 ms/chunk) \| + `finish()` 0.41 ms (p95 0.51 ms) | N/A *(no alert blocks)* | N/A *(no alert blocks)* | 2.64x faster than `flutter_markdown_plus`'s raw-block 29.67 ms while rendering GitHub alerts in the settled prefix sliver |
 
 ### Tier 2 Rich Out-of-the-Box Widget Benchmarks (`selectable: true` Default & Native Math/Mermaid)
 
 | Benchmark | `markdown_engine_flutter` (`selectable: true`) | `+ finish()` Delta | Cache / Structural Telemetry & Comparison |
 | :--- | ---: | ---: | :--- |
-| `B1-Selectable`: 403-block build & pump (`data`) | **10.80 ms** (p95 19.17 ms, iqr 1.20 ms) | N/A | Still 2.16x faster than non-selectable `flutter_md` (23.31 ms) and 2.67x faster than non-selectable `flutter_markdown_plus` (28.88 ms) |
-| `B1-Selectable`: 403-block pre-parsed (`.document`) | **9.97 ms** (p95 17.05 ms, iqr 2.89 ms) | N/A | Full `SelectionArea` + `MarkdownRichText` safety active across virtualized slivers |
-| `B2-Selectable`: Light <-> Dark toggle (4 timed toggles/round) | **1.58 ms/toggle** (p95 2.86 ms, iqr 0.58 ms) | N/A | 0 re-parses; 11.22x faster than non-selectable `flutter_md` (17.72 ms) and 12.01x faster than non-selectable `flutter_markdown_plus` (18.98 ms) |
-| `B3-Selectable`: 30-chunk prose LLM stream (31 pumps) | **9.88 ms** (**p95 10.27 ms**, 0.33 ms/chunk) | 0.22 ms (p95 0.25 ms) | Level with non-selectable `flutter_md` (9.78 ms) on p50 while beating it on p95 (10.27 ms vs 11.56 ms) with full selection enabled |
-| `B4b-Cold`: 30-chunk mixed stream (cold LRU cache) | **19.56 ms** (p95 24.50 ms, 0.65 ms/chunk) | 1.49 ms (p95 2.66 ms) | `mathLayouts=2`, `mermaidRenders=1`; renders native `TexMath`, `VectorGraphic` Mermaid, and alerts 1.77x faster than `flutter_markdown_plus` (34.64 ms raw blocks) |
-| `B4b-Warm`: 30-chunk mixed stream (warm LRU cache) | **16.38 ms** (p95 18.89 ms, 0.55 ms/chunk) | 0.81 ms (p95 1.86 ms) | `mathHits=3`, `mermaidHits=2`, `newLayouts=0`, `newRenders=0`; 2.11x faster than `flutter_markdown_plus` (34.64 ms raw blocks) |
+| `B1-Selectable`: 403-block build & pump (`data`) | **9.66 ms** (p95 11.24 ms, iqr 0.78 ms) | N/A | Still 2.14x faster than non-selectable `flutter_md` (20.66 ms) and 2.92x faster than non-selectable `flutter_markdown_plus` (28.25 ms) |
+| `B1-Selectable`: 403-block pre-parsed (`.document`) | **7.95 ms** (p95 10.95 ms, iqr 2.36 ms) | N/A | Full `SelectionArea` + `MarkdownRichText` safety active across virtualized slivers |
+| `B2-Selectable`: Light <-> Dark toggle (4 timed toggles/round) | **1.56 ms/toggle** (p95 2.24 ms, iqr 0.20 ms) | N/A | 0 re-parses; 10.17x faster than non-selectable `flutter_md` (15.87 ms) and 10.93x faster than non-selectable `flutter_markdown_plus` (17.05 ms) |
+| `B3-Selectable`: 30-chunk prose LLM stream (31 pumps) | **8.81 ms** (p95 9.82 ms, 0.29 ms/chunk) | 0.19 ms (p95 0.21 ms) | Within 0.30 ms of non-selectable `flutter_md` (8.51 ms p50, 9.48 ms p95) with full selection enabled |
+| `B4b-Cold`: 30-chunk mixed stream (cold LRU cache) | **15.74 ms** (p95 21.70 ms, 0.52 ms/chunk) | 0.51 ms (p95 0.63 ms) | `mathLayouts=2`, `mermaidRenders=1`; renders native `TexMath`, `VectorGraphic` Mermaid, and alerts 1.89x faster than `flutter_markdown_plus` (29.67 ms raw blocks) |
+| `B4b-Warm`: 30-chunk mixed stream (warm LRU cache) | **14.56 ms** (p95 18.05 ms, 0.49 ms/chunk) | 0.48 ms (p95 1.21 ms) | `mathHits=3`, `mermaidHits=2`, `newLayouts=0`, `newRenders=0`; 2.04x faster than `flutter_markdown_plus` (29.67 ms raw blocks) |
 
 ## Real macOS `--profile` Impeller Frame Timings (`studio/lib/profile_benchmark_main.dart`)
 
-Measured via `dart run tool/run_macos_profile_benchmark.dart --no-pub --timeout=180` under Impeller MetalSDF after `MarkdownBuiltInRenderers.warmUp()`. Frame timings come from live `SchedulerBinding.instance.addTimingsCallback` across 500-section scrolling and 60Hz streaming with native math, Mermaid, and hybrid canvas rendering.
+Measured via `dart run tool/run_macos_profile_benchmark.dart --no-pub --timeout=300` under Impeller MetalSDF after `MarkdownBuiltInRenderers.warmUp()`. Frame timings come from live `SchedulerBinding.instance.addTimingsCallback` across 500-section scrolling, 60Hz streaming and top-of-document keystroke edits with native math, Mermaid, and hybrid canvas rendering.
 
 | Workload | Frames | Build (p50 / p95 / p99 / max) | Raster (p50 / p95 / p99 / max) | Jank (> 16.67 ms) |
 | :--- | ---: | ---: | ---: | ---: |
-| 500-section scroll (`TexMath` + Mermaid + tables + alerts) | 152 | **0.77 ms** / 1.81 ms / 1.95 ms / 2.16 ms | **0.52 ms** / 1.25 ms / 1.35 ms / 1.39 ms | **0** build, **0** raster, **0** total |
-| 60Hz live streaming (48 chunks with math & Mermaid) | 51 | **0.29 ms** / 0.65 ms / 3.44 ms / 3.52 ms | **0.28 ms** / 0.62 ms / 1.56 ms / 2.06 ms | **0** build, **0** raster, **0** total |
+| 500-section scroll (`TexMath` + Mermaid + tables + alerts) | 152 | **2.44 ms** / 3.76 ms / 4.16 ms / 5.01 ms | **1.25 ms** / 2.05 ms / 2.43 ms / 2.83 ms | **0** build, **0** raster, **0** total |
+| 60Hz live streaming (48 chunks with math & Mermaid) | 50 | **1.04 ms** / 2.01 ms / 7.68 ms / 11.15 ms | **1.08 ms** / 1.86 ms / 3.11 ms / 3.79 ms | **0** build, **0** raster, **0** total |
+| Keystroke (30 top-of-document edits, 500 sections) | 34 | **2.67 ms** / 2.97 ms / 3.75 ms / 4.09 ms | **1.63 ms** / 2.22 ms / 2.43 ms / 2.43 ms | **0** build, **0** raster, **0** total |
 
-Across both `--profile` phases (152 scroll frames + 51 streaming frames), `MarkdownBuiltInRenderers` (with 1,024-entry / 8 MiB math and 128-entry / 16 MiB Mermaid LRU caches) recorded 312 math layouts (23 cache hits) and 12 Mermaid renders (1 cache hit) with zero jank frames against the 60 Hz (16.67 ms) budget. `studio/lib/profile_benchmark_main.dart` also includes a third `Keystroke` phase executing 30 sequential top-of-document edits across the 500-section document while tracking `codeBlockBuilder` and `imageBuilder` rebuild counts alongside `FrameTiming` percentiles.
+Across the three `--profile` phases (152 scroll frames, 50 streaming frames and 34 keystroke frames), `MarkdownBuiltInRenderers` (with 1,024-entry / 8 MiB math and 128-entry / 16 MiB Mermaid LRU caches) recorded 311 math layouts (32 cache hits) and 12 Mermaid renders (1 cache hit) with zero jank frames against the 60 Hz (16.67 ms) budget. The keystroke phase tracks `codeBlockBuilder` and `imageBuilder` rebuild counts alongside `FrameTiming` percentiles and recorded 0 code-block and 0 image rebuilds.
 
 ## Mermaid Worker Isolate (`tool/compare/test/mermaid_worker_bench_test.dart`)
 
-The measurements below were recorded on an idle host across 10 distinct cold Mermaid diagrams (2 warmup + 10 interleaved rounds under `debugForceAsyncMermaidInTests = true`), capturing the **single-worker persistent baseline** (`maxMermaidConcurrentWorkers = 1` equivalent) against `usePersistentMermaidIsolate = false` (one-shot `compute()`) prior to adding the bounded lazy burst worker pool.
+The measurements below were recorded on an idle host across 10 distinct cold Mermaid diagrams (2 warmup + 10 interleaved rounds under `debugForceAsyncMermaidInTests = true`, `defaultMaxMermaidConcurrentWorkers = 4`), comparing `usePersistentMermaidIsolate = true` (one pre-warmed primary isolate that scales lazily to the bounded burst pool under concurrency) against `usePersistentMermaidIsolate = false` (one-shot `compute()`).
 
-| Dispatch Pattern (10 Distinct Cold Diagrams) | Single Persistent Worker (`cap=1` Baseline) | One-Shot `compute()` (`usePersistentMermaidIsolate = false`) | Notes |
+| Dispatch Pattern (10 Distinct Cold Diagrams) | Persistent Isolate (`usePersistentMermaidIsolate = true`) | One-Shot `compute()` (`usePersistentMermaidIsolate = false`) | Notes |
 | :--- | ---: | ---: | :--- |
-| Unwarmed sequential | **17.05 ms** (p95 21.88 ms) | 21.07 ms (p95 34.49 ms) | Persistent primary worker avoids 9 extra isolate spawns and repeated `pele_dart` + compiler setup (**1.24x** faster persistent) |
-| Post-`warmUp()` sequential | **10.37 ms** (p95 19.23 ms) | 15.68 ms (p95 26.85 ms) | Pre-warmed primary worker serves sequential diagrams with zero spawn or warm-up cost (**1.51x** faster persistent) |
-| Post-`warmUp()` concurrent (`Future.wait`) | 9.67 ms (p95 11.09 ms) | **4.69 ms** (p95 9.32 ms) | Single-worker `cap=1` baseline serializes on 1 isolate (9.67 ms), whereas one-shot `compute()` fans across 10 isolates (4.69 ms). |
+| Unwarmed sequential | **13.81 ms** (p95 17.53 ms) | 18.48 ms (p95 31.22 ms) | Persistent primary worker avoids 9 extra isolate spawns and repeated `pele_dart` + compiler setup (**1.34x** faster persistent) |
+| Post-`warmUp()` sequential | **9.45 ms** (p95 10.60 ms) | 13.67 ms (p95 23.28 ms) | Pre-warmed primary worker serves sequential diagrams with zero spawn or warm-up cost (**1.45x** faster persistent) |
 
-Since that baseline, `usePersistentMermaidIsolate = true` keeps one pre-warmed primary isolate for sequential renders and scales lazily to `defaultMaxMermaidConcurrentWorkers` under concurrency. On the 10-core Apple M4, this defaults to 4 workers with 15s idle burst teardown.
+Post-`warmUp()` concurrent dispatch (`Future.wait`) over the same 10 diagrams:
+
+| Concurrent Mode | Total (p95) | Notes |
+| :--- | ---: | :--- |
+| Persistent + lazy burst | 4.14 ms (p95 7.22 ms) | 0.97x vs `compute()` |
+| Persistent + warm burst | **3.74 ms** (p95 7.03 ms) | 1.08x vs `compute()` |
+| Single persistent worker (`cap=1`) | 8.42 ms (p95 11.74 ms) | Serializes on 1 isolate; the lazy burst pool is 2.03x faster |
+| One-shot `compute()` | 4.03 ms (p95 4.67 ms) | Fans across 10 isolates |
+
+`usePersistentMermaidIsolate = true` keeps one pre-warmed primary isolate for sequential renders and scales lazily to `defaultMaxMermaidConcurrentWorkers` under concurrency. On the 10-core Apple M4, this defaults to 4 workers with 15s idle burst teardown.
 
 * **Concurrent burst suite**: Re-run `mermaid_worker_bench_test.dart` on an idle host to compare lazy burst, warm burst, single-worker (`cap=1`), and one-shot `compute()` concurrency.
 
 ## CI Regression Ceilings, Relative Baseline Checks & Structural Telemetry (`tool/benchmark_suite.dart`)
 
-`dart run tool/benchmark_suite.dart --check-regressions` runs a standalone Native AOT regression gate (updating [`tool/benchmark_baseline.json`](https://github.com/tkinnis/markdown_engine/blob/main/tool/benchmark_baseline.json) when `--update-baseline` is passed) to verify memory bounds, block reuse, suffix identity, prefix settling, generous `O(N^2)` sanity ceilings, and relative median bounds (`<= +15%` default via `--relative-tolerance`, configurable to `0.10`–`0.15`, enforced automatically on the matching idle reference host and report-only on shared CI runners). In addition to the five core GFM workloads below, `tool/benchmark_suite.dart` runs five additional workloads (`incremental_top_paragraph_edit`, `html_heavy_readme_parse_and_html`, `k56_5000_lines_parse`, `guide_550kb_parse`, and `suffix_identity_after_edit`), building each workload's fixture immediately before warmup and timed sampling via `runBenchmarkWorkloads` and letting it go out of scope afterwards so earlier fixtures do not remain live on the heap during subsequent workloads. Canonical parser comparisons live in the interleaved `compare_parsers_aot.dart` section above.
+`dart run tool/benchmark_suite.dart --check-regressions` runs a standalone Native AOT regression gate (updating [`tool/benchmark_baseline.json`](https://github.com/tkinnis/markdown_engine/blob/main/tool/benchmark_baseline.json) when `--update-baseline` is passed) to verify memory bounds, block reuse, suffix identity, prefix settling, generous `O(N^2)` sanity ceilings, and relative median bounds (`<= +15%` default via `--relative-tolerance`, configurable to `0.10`–`0.15`, enforced automatically on the matching idle reference host and report-only on shared CI runners). In addition to the five core GFM workloads (`small_doc_parse_and_html`, `medium_doc_parse_and_html`, `large_doc_5000_lines_parse`, `incremental_single_paragraph_edit`, `streaming_llm_50_chunks_per_chunk`), `tool/benchmark_suite.dart` runs eight additional workloads (`html_heavy_readme_parse_and_html`, `k56_5000_lines_parse`, `guide_550kb_parse`, `incremental_plan_routing`, `incremental_top_paragraph_edit`, `incremental_footnote_doc_edit`, `incremental_metadata_edit`, and `suffix_identity_after_edit`), building each workload's fixture immediately before warmup and timed sampling via `runBenchmarkWorkloads` and letting it go out of scope afterwards so earlier fixtures do not remain live on the heap during subsequent workloads. Canonical parser comparisons live in the interleaved `compare_parsers_aot.dart` section above.
 
 | CI Check / Telemetry Metric | Measured Value | CI Gate / Threshold | Status / Notes |
 | :--- | ---: | ---: | :--- |
-| Peak Process RSS (`processMaxRssMb`) | **51.98 MiB** | Telemetry | Peak resident set across full 5-benchmark AOT run |
-| `small_doc_parse_and_html` (standalone CI p50) | 8.31 us (mean 8.46 us, p95 9.08 us, 107.50 MiB/s) | <= 2.000 ms (2,000 us) | **PASS** |
-| `medium_doc_parse_and_html` (standalone CI p50) | 262.52 us (mean 263.54 us, p95 269.02 us, 91.71 MiB/s) | <= 30.000 ms (30,000 us) | **PASS** |
-| `large_doc_5000_lines_parse` (standalone CI p50) | 1.287 ms (mean 1.308 ms, p95 1.446 ms, 128.18 MiB/s) | <= 200.000 ms (200,000 us) | **PASS** |
-| `incremental_single_paragraph_edit` (standalone CI p50) | 14.76 us (mean 15.42 us, p95 18.96 us, 11176.53 MiB/s) | <= 25.000 ms (25,000 us) | **PASS** (edited line 2480 of 4996) |
-| `streaming_llm_50_chunks_per_chunk` (standalone CI p50) | 0.83 us (mean 0.85 us, p95 0.91 us, 49.70 MiB/s, 41.50 us session) | <= 5.000 ms (5,000 us) | **PASS** |
+| Peak Process RSS (`processMaxRssMb`) | **69.27 MiB** | Telemetry | Peak resident set across the full 13-benchmark AOT run |
+| `small_doc_parse_and_html` (standalone CI p50) | 8.27 us (mean 8.74 us, p95 10.90 us, 108.02 MiB/s) | <= 2.000 ms (2,000 us) | **PASS** |
+| `medium_doc_parse_and_html` (standalone CI p50) | 251.00 us (mean 251.78 us, p95 256.46 us, 95.91 MiB/s) | <= 30.000 ms (30,000 us) | **PASS** |
+| `html_heavy_readme_parse_and_html` (standalone CI p50) | 363.90 us (mean 364.27 us, p95 370.69 us, 50.61 MiB/s) | <= 50.000 ms (50,000 us) | **PASS** |
+| `large_doc_5000_lines_parse` (standalone CI p50) | 1.285 ms (mean 1.264 ms, p95 1.330 ms, 128.43 MiB/s) | <= 200.000 ms (200,000 us) | **PASS** |
+| `k56_5000_lines_parse` (standalone CI p50) | 1.197 ms (mean 1.205 ms, p95 1.301 ms, 119.96 MiB/s) | <= 250.000 ms (250,000 us) | **PASS** |
+| `guide_550kb_parse` (standalone CI p50) | 3.575 ms (mean 3.395 ms, p95 3.692 ms, 151.03 MiB/s) | <= 600.000 ms (600,000 us) | **PASS** |
+| `incremental_plan_routing` (standalone CI p50) | 0.44 us (mean 0.44 us, p95 0.46 us) | <= 5.000 ms (5,000 us) | **PASS** |
+| `incremental_single_paragraph_edit` (standalone CI p50) | 14.00 us (mean 14.77 us, p95 16.15 us, 11783.26 MiB/s) | <= 25.000 ms (25,000 us) | **PASS** (edited line 2480 of 4996) |
+| `incremental_top_paragraph_edit` (standalone CI p50) | 20.56 us (mean 21.60 us, p95 26.02 us, 8023.62 MiB/s) | <= 25.000 ms (25,000 us) | **PASS** |
+| `incremental_footnote_doc_edit` (standalone CI p50) | 1.306 ms (mean 1.307 ms, p95 1.322 ms, 126.84 MiB/s) | <= 25.000 ms (25,000 us) | **PASS** |
+| `incremental_metadata_edit` (standalone CI p50) | 214.56 us (mean 216.55 us, p95 229.86 us, 769.00 MiB/s) | <= 25.000 ms (25,000 us) | **PASS** |
+| `suffix_identity_after_edit` (standalone CI p50) | 21.24 us (mean 22.81 us, p95 29.86 us, 6761.66 MiB/s) | <= 35.000 ms (35,000 us) | **PASS** |
+| `streaming_llm_50_chunks_per_chunk` (standalone CI p50) | 0.89 us (mean 0.89 us, p95 0.91 us, 46.03 MiB/s, 44.63 us session) | <= 5.000 ms (5,000 us) | **PASS** |
 | `incremental_reused_block_ratio` | **1,457 / 1,458 (99.93%)** (`reusedRatio: 0.9993`) | >= 0.90 (90%) | **PASS** (`reparsedBlocks: 1`) |
-| `incremental_vs_full_speedup` | **87.20x** standalone CI (87.38x canonical interleaved) | >= 2.00x | **PASS** |
+| `incremental_vs_full_speedup` | **91.75x** standalone CI (97.77x canonical interleaved) | >= 2.00x | **PASS** |
 | `streaming_settled_blocks` | **14 / 15** frozen before `finish()` | >= 1 block | **PASS** (`finalBlockCount: 15`) |
+| `suffix_identity_preserved_ids` | **1,582 / 1,582 (100.0%)** (`preservedIdRatio: 1.0`) | >= 0.95 (95%) | **PASS** |
 
 `tool/benchmark_suite.dart` also registers stable incremental regression IDs for `incremental_plan_routing` (`<= 5.000 ms`), `incremental_top_paragraph_edit` (`<= 25.000 ms`), `incremental_footnote_doc_edit` (`<= 25.000 ms`), and `incremental_metadata_edit` (`<= 25.000 ms`), refreshed on an idle reference host via `--update-baseline` and `--update-docs`.
 
@@ -259,7 +277,7 @@ rm -f /tmp/compare_parsers.exe
 (cd tool/compare && flutter test --no-pub test/mermaid_worker_bench_test.dart)
 
 # 5. Run real macOS --profile Impeller frame-time benchmark (500-section scroll + 60Hz streaming)
-dart run tool/run_macos_profile_benchmark.dart --no-pub --timeout=180
+dart run tool/run_macos_profile_benchmark.dart --no-pub --timeout=300
 
 # 6. Run head-to-head release regression gate against published v0.2.1 on an idle host
 (cd tool/release_compare && flutter pub get && flutter test)
