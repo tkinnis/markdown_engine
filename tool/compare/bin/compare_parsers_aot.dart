@@ -707,10 +707,10 @@ void _printPair(String title, LatencyStats engineStats, LatencyStats pkgStats) {
     '  $title: '
     'markdown_engine=${formatMicroseconds(engineStats.medianUs)} '
     '(p95 ${formatMicroseconds(engineStats.p95Us)}, '
-    '${engineStats.throughputMbPerSec.toStringAsFixed(2)} MB/s) | '
+    '${engineStats.throughputMbPerSec.toStringAsFixed(2)} MiB/s) | '
     'package:markdown=${formatMicroseconds(pkgStats.medianUs)} '
     '(p95 ${formatMicroseconds(pkgStats.p95Us)}, '
-    '${pkgStats.throughputMbPerSec.toStringAsFixed(2)} MB/s) '
+    '${pkgStats.throughputMbPerSec.toStringAsFixed(2)} MiB/s) '
     '[$comparisonLabel]',
   );
 }

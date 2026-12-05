@@ -150,9 +150,9 @@ void main() {
             payloadBytes: largeBytes,
             batchIterations: 2,
             operation: () {
-              sink ^= fmd.Markdown.fromString(
-                largeFixture.baseSource,
-              ).blocks.length;
+              sink ^= fmd.Markdown.fromString(largeFixture.baseSource)
+                  .blocks
+                  .length;
             },
           ),
           InterleavedBenchmarkSpec(
@@ -1436,15 +1436,15 @@ void _printThreeWay(
     '  $title: '
     'markdown_engine AST=${formatMicroseconds(engineAst.medianUs)} '
     '(p95 ${formatMicroseconds(engineAst.p95Us)}, '
-    '${engineAst.throughputMbPerSec.toStringAsFixed(2)} MB/s), '
+    '${engineAst.throughputMbPerSec.toStringAsFixed(2)} MiB/s), '
     'AST+HTML=${formatMicroseconds(engineHtml.medianUs)} '
     '(p95 ${formatMicroseconds(engineHtml.p95Us)}) | '
     'flutter_md AST=${formatMicroseconds(fmdAst.medianUs)} '
     '(p95 ${formatMicroseconds(fmdAst.p95Us)}, '
-    '${fmdAst.throughputMbPerSec.toStringAsFixed(2)} MB/s) | '
+    '${fmdAst.throughputMbPerSec.toStringAsFixed(2)} MiB/s) | '
     'package:markdown AST=${formatMicroseconds(pkgMarkdownAst.medianUs)} '
     '(p95 ${formatMicroseconds(pkgMarkdownAst.p95Us)}, '
-    '${pkgMarkdownAst.throughputMbPerSec.toStringAsFixed(2)} MB/s)',
+    '${pkgMarkdownAst.throughputMbPerSec.toStringAsFixed(2)} MiB/s)',
   );
 }
 
