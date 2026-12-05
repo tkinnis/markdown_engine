@@ -69,6 +69,11 @@ Future<void> main(List<String> args) async {
   final StreamSubscription<String> errSub = process.stderr
       .transform(utf8.decoder)
       .listen(stderr.write);
+  // Taken before the process can exit: a subscription's future made after
+  // its stream is done never completes, and the tool would then exit 0
+  // without judging the run.
+  final Future<void> outDone = outSub.asFuture<void>();
+  final Future<void> errDone = errSub.asFuture<void>();
 
   bool timedOut = false;
   final Timer watchdog = Timer(Duration(seconds: timeoutSeconds), () {
@@ -88,8 +93,8 @@ Future<void> main(List<String> args) async {
     exitCode = 124;
     return;
   }
-  await outSub.asFuture<void>();
-  await errSub.asFuture<void>();
+  await outDone;
+  await errDone;
 
   if (code == 0) {
     final bool hasZeroKeystrokeRebuilds =
