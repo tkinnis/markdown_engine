@@ -31,7 +31,7 @@ flutter pub add markdown_engine_flutter
 
 ## 1. Core Engine, Document, and HTML Renderer
 
-`MarkdownEngine` is a stateless, immutable entry point with zero global mutable state across parses. Parse Markdown strings synchronously into a `MarkdownDocument`, or invoke `renderToHtml` and `toPlainText` directly.
+`MarkdownEngine` is a stateless, immutable entry point with zero global mutable state across parses. Parse Markdown strings synchronously into a `MarkdownDocument`, or invoke `renderToHtml` and `toPlainText` directly. Only spaces (`U+0020`) and tabs (`U+0009`) count as whitespace at paragraph tails, link-reference-definition tails, GFM table cells and row edges, and the blank lines of indented code, as in CommonMark `0.31.2`: a line holding only `U+00A0` is a paragraph, a trailing `U+00A0` is kept, `- [ ] ` followed by `U+00A0` is a task item, and `\v` and `\f` stay content.
 
 | Symbol | Signature / Key Members | Behavior |
 | :--- | :--- | :--- |

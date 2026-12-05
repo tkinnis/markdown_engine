@@ -49,7 +49,7 @@ Pure-Dart **CommonMark 0.31.2** and **GFM** with ==highlight==, H~2~O, x^2^, and
 
 * **Two-Phase Spec Parity**: Achieves 100.0% compliance against vendored CommonMark 0.31.2 (652/652) and GFM 0.29.0.gfm.13 (670/670 spec + 30/30 extension) test suites.
 * **23 Opt-Out Extensions & Strict Presets**: Enables tables, alerts, frontmatter, math, definition lists, footnotes, and extended inline syntax by default on `MarkdownOptions()`, with strict `.commonMark()` and `.gfm()` presets plus opt-in `MarkdownOptions(resolveHtml: true)` for parse-time HTML block resolution, shared HTML/Markdown heading outlines, HTML remote-image discovery, inline `<a href>`/`<picture>` pairing, and GitHub HTML sanitization rules.
-* **Immutable Dart 3 Sealed AST & Source Mapping**: Produces 18 `MarkdownBlockNode` and 20 `MarkdownInlineNode` subtypes with `SourceSpan` ranges, structural equality, lazy document metadata, `.source` and GitHub-style `.rendered` plain-text modes, per-block `renderedTextOf` text with inline maps, lazy CRLF offset translation (`sourceOffsetOf` / `normalizedOffsetOf`), and logarithmic `blockPathAtLine` / `lineOf` navigation.
+* **Immutable Dart 3 Sealed AST & Source Mapping**: Produces 18 `MarkdownBlockNode` and 20 `MarkdownInlineNode` subtypes with `SourceSpan` ranges, structural equality, lazy document metadata, `.source` and GitHub-style `.rendered` plain-text modes, per-block `renderedTextOf` text with inline maps, lazy CRLF offset translation (`sourceOffsetOf` / `normalizedOffsetOf`), and logarithmic `blockPathAtLine` / `lineOf` navigation. A leading `U+FEFF` byte-order mark is skipped before parsing while every offset and line still counts it.
 * **Incremental & Streaming Engines**: `IncrementalMarkdownParser` reuses unchanged blocks in live editors, while `StreamingMarkdownController` freezes settled prefix blocks across token feeds.
 * **Defense-in-Depth Hardening**: Guards untrusted inputs with `MarkdownUrlPolicy.strict()`, GFM `tagfilter`, a linear-time HTML5 sanitizer, and deterministic `MarkdownBudgets` limits.
 
@@ -149,7 +149,7 @@ const MarkdownOptions hardenedOptions = MarkdownOptions.gfm(
 | **Allowed** | Explicit `http`, `https`, and `mailto` schemes, scheme-less relative paths, `#fragment` links, and optional local Windows `[A-Za-z]:/` / `[A-Za-z]:\` paths (single separator) when `allowDriveLetterPaths` is `true`. |
 | **Blocked** | Executable or unsafe schemes (`javascript:`, `vbscript:`, `data:`), protocol-relative (`//`), UNC (`\\`), single-letter authority URIs (`x://host`) outside `allowedSchemes`, userinfo (`@`), and control-character or zero-width obfuscation. |
 
-* **GFM `tagfilter` & HTML Sanitizer**: Escapes disallowed GFM tags by default (`gfmTagFilter: true`), and when `sanitizeHtml: true` strips active HTML elements, inline event handlers, `srcdoc`, and unsafe URI attributes using a linear-time state machine.
+* **GFM `tagfilter` & HTML Sanitizer**: Escapes disallowed GFM tags by default (`gfmTagFilter: true`), and when `sanitizeHtml: true` strips active HTML elements, inline event handlers, `srcdoc`, and unsafe URI attributes using a linear-time state machine. `MarkdownOptions.github()` and `MarkdownOptions.githubComment()` set `sanitizeHtml: true`, so raw HTML is sanitised on export as GitHub does.
 * **`MarkdownBudgets`**: Caps document size, nesting depth, AST block count, table dimensions, raw HTML size, token count, and output bytes:
 
 | Budget Field | Default Limit | Protected Resource |
