@@ -9,7 +9,7 @@ import 'package:test/test.dart';
 
 import 'support/streamed_table_oracle.dart';
 
-/// All 21 code points stripped by `String.trimRight()` beyond `0x20`, `0x09`,
+/// All 22 code points stripped by `String.trimRight()` beyond `0x20`, `0x09`,
 /// `0x0A`, and `0x0D`.
 const List<String> _nonBlankTrimRightWs = <String>[
   '\v',
