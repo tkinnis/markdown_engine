@@ -832,7 +832,7 @@ void main() {
       WidgetTester tester,
     ) async {
       // Mutation that fails this test: match any mounted item of the list in
-      // _convergeViewportToBlockFraction instead of the item asked for.
+      // _convergeViewportToPlace instead of the item asked for.
       final h = await pumpView(tester);
       final MarkdownReadingPlace requested = MarkdownReadingPlace(
         blockIndex: 1,

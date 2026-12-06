@@ -789,7 +789,7 @@ void main() {
         await tester.pump();
         expect(m.controller.lineOfPlace(m.controller.readingPlace), line);
         // Mutation that fails this test: clearing _lockedPlace in
-        // _convergeViewportToBlockFraction (assigning null), where the
+        // _convergeViewportToPlace (assigning null), where the
         // resync from a position 0.005 px above the target decodes to the
         // preceding definition.
       },

@@ -728,9 +728,10 @@ void main() {
 
         expect(await jump, isFalse);
         expect(controller.readingPlace.blockIndex, 0);
-        // Mutation that fails this test: dropping the `foundIndex == null`
-        // return in scrollToLine, so `?? 0` jumps to the first block of the
-        // new document and reports success.
+        // Mutation that fails this test: dropping the
+        // `documentChanged && _indexForBlockId(path.first.blockId) == null`
+        // return in scrollToLine, so the jump carries on with a place built
+        // from the replaced document and reports success.
       },
     );
 

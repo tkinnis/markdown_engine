@@ -323,7 +323,7 @@ void main() {
         }
         // Mutation that fails this test: computing `raw` from the container
         // `target` even when a nested anchor is found (dropping the nested
-        // substitution in `_convergeViewportToBlockFraction`).
+        // substitution in `_convergeViewportToPlace`).
       });
 
       testWidgets('a lone simple paragraph of a quote on $host', (
@@ -443,6 +443,55 @@ void main() {
         // Mutations that fail this test: falling back to the approach fraction
         // instead of the innermost anchored ancestor; a closed `<details>`
         // stand-in taking the line's fraction of its lines.
+      },
+    );
+
+    testWidgets(
+      'a line jump whose document is replaced during the reveal frame '
+      'reports the new line',
+      (WidgetTester tester) async {
+        const MarkdownOptions options = MarkdownOptions(resolveHtml: true);
+        final MarkdownDocument first = _engine.parse(
+          _htmlDetailsDocument(),
+          options: options,
+        );
+        final MarkdownDocument shifted = reconcileBlockIds(
+          first,
+          _engine.parse(
+            'Inserted.\n\n${_htmlDetailsDocument()}',
+            options: options,
+          ),
+        );
+        final List<MarkdownBlockNode> before = first.blockPathAtLine(7);
+        final List<MarkdownBlockNode> after = shifted.blockPathAtLine(9);
+        expect(after.last, isA<HeadingNode>());
+        expect(after.last.blockId, before.last.blockId);
+        expect(after.first.blockId, before.first.blockId);
+        final (MarkdownController controller, ScrollController scroll) =
+            await _mount(tester, _Host.view, first);
+        final Future<bool> jump = controller.scrollToLine(
+          7,
+          duration: Duration.zero,
+          revealCollapsed: true,
+        );
+        await tester.pumpWidget(
+          _app(_host(_Host.view, shifted, controller, scroll)),
+        );
+        await _jumpTo(tester, jump);
+        expect(controller.readingPlace.nestedBlockId, after.last.blockId);
+        expect(controller.lineOfPlace(controller.readingPlace), 9);
+        expect(
+          scroll.offset,
+          closeTo(
+            _clamped(scroll, _boxTop(_anchorBox(tester, after.last.blockId))),
+            0.5,
+          ),
+        );
+        // Mutation that fails this test: seeding the nested path in
+        // scrollToLine whatever the document (`if (true)` for the
+        // `!documentChanged` guard), so the path found in the replaced
+        // document is recorded against the current one and the place reads
+        // the replaced document's line.
       },
     );
   });
@@ -764,9 +813,8 @@ void main() {
         // `RangeError`).
       });
 
-      testWidgets('a document that keeps the target locks it by id', (
-        WidgetTester tester,
-      ) async {
+      testWidgets('a document that keeps the target locks it where its '
+          'anchor resolves now', (WidgetTester tester) async {
         final MarkdownDocument first = _engine.parse(quoteSource());
         final MarkdownDocument shifted = reconcileBlockIds(
           first,
