@@ -603,9 +603,10 @@ When `usePersistentMermaidIsolate` is true (default), cold Mermaid compiles reus
 | `MarkdownDefinitionListBuilder` | `Widget Function(BuildContext context, DefinitionListNode node, List<Widget> items)` | Draws a definition list around one engine-built widget per group; not called without groups. |
 | `MarkdownFrontmatterBuilder` | `Widget Function(BuildContext context, FrontmatterNode node)` | Draws a shown frontmatter card. |
 | `MarkdownAbbrBuilder` | `Widget Function(BuildContext context, AbbrInlineNode node, Widget child)` | Wraps the engine-built abbreviation label in place of the default tooltip. |
-| `MarkdownImageBuilder` | `Widget Function(BuildContext context, ImageNode node)` | Custom renderer invoked for images allowed by `imagePolicy` and `MarkdownUrlPolicy`; runs after `imageRequestBuilder` returns `null`. |
-| `MarkdownImageRequestBuilder` | `Widget? Function(BuildContext context, MarkdownImageRequest request)` | Called for every image, refused ones included; `null` continues with `imageBuilder` (drawn images) or the engine placeholder (refused images). |
-| `MarkdownImageRequest` | `node`, `destination`, `linkDestination`, `refusal`, `widthFraction` | The synthetic `ImageNode` (for `<picture>`), the policy-judged destination, the enclosing live link's destination, why the engine would not draw it, and the percentage width as a fraction (`50%` is `0.5`, clamped to `1.0`; `0%`, `+50%` and plain numbers are `null`). |
+| `MarkdownImageBuilder` | `Widget Function(BuildContext context, ImageNode node)` | Custom renderer invoked for images allowed by `imagePolicy` and `MarkdownUrlPolicy`; runs after `imageRequestBuilder` returns `null`. The engine places its output by `align` but does not size it; the builder sizes its child with `sizeMarkdownImage`. |
+| `MarkdownImageRequestBuilder` | `Widget? Function(BuildContext context, MarkdownImageRequest request)` | Called for every image, refused ones included; `null` continues with `imageBuilder` (drawn images) or the engine placeholder (refused images). The engine places its output by `align` but does not size it; the builder sizes its child with `sizeMarkdownImage`. |
+| `MarkdownImageRequest` | `node`, `destination`, `linkDestination`, `refusal`, `widthFraction` | The synthetic `ImageNode` (for `<picture>`), the policy-judged destination, the enclosing live link's destination, why the engine would not draw it, and the percentage width as a fraction (`50%` is `0.5`, clamped to `1.0`; `0%`, `+50%` and plain numbers are `null`), which `sizeMarkdownImage` applies. |
+| `sizeMarkdownImage` | `Widget sizeMarkdownImage(ImageNode node, Widget child)` | Sizes a builder's child as the engine sizes its own images: under a percentage `widthText` the child takes that share of the width its parent offers, with `height` as a maximum height, through the engine's own render box (natural size under an unbounded width; intrinsic and dry-layout queries answered with the child's own, so it is safe in table cells). Under a percentage width the child takes no pixel width or height of its own, because `height` applies as a cap. Returns the child itself without a percentage width. It sizes only: a standalone image paragraph places builder output by `align`. Wrap a child once, and only the image the builder draws (`refusal` is `null`) to match the engine, which draws its refusal placeholders unsized. |
 | `MarkdownImageRefusal` | `disallowedUrl`, `remoteBlocked`, `remoteNeedsApproval` | Reasons reported on `MarkdownImageRequest.refusal`. |
 | `MarkdownLinkFilter` | `bool Function(String destination)` | Pure, cheap predicate returning `false` to refuse a link destination. |
 | `MarkdownLinkTapCallback` | `void Function(String destination, String? title)` | Callback fired when a user taps any policy-allowed link destination. |
@@ -654,6 +655,20 @@ Widget buildIntegratedMarkdownView(
     ),
   );
 }
+```
+
+An image builder that takes percentage widths as the engine does wraps the image it draws in `sizeMarkdownImage`:
+
+```dart
+MarkdownBuilderDelegates(
+  imageRequestBuilder: (BuildContext context, MarkdownImageRequest request) =>
+      request.refusal != null
+          ? null // The engine draws its placeholder.
+          : sizeMarkdownImage(
+              request.node,
+              Image.network(request.destination, fit: BoxFit.contain),
+            ),
+)
 ```
 
 See [`packages/markdown_engine_flutter/README.md`](../packages/markdown_engine_flutter/README.md) and the [Flutter example app](https://github.com/tkinnis/markdown_engine/blob/main/packages/markdown_engine_flutter/example/lib/main.dart) for complete interactive Flutter examples.
