@@ -118,12 +118,13 @@ final class MarkdownRenderOptions {
   /// innermost enclosing block that is built: at the line's fraction of that
   /// block's lines, or at its top when it is a closed `<details>`.
   ///
-  /// Takes effect on a view with a `MarkdownController` (or the controller
-  /// `MarkdownView` makes for an `initialPlace` without one). Ignored by the
-  /// single-canvas streaming path, which builds no block widgets. Each built
-  /// nested block is wrapped in one layout-transparent render box, so a
-  /// consumer builder whose result must be the direct child of a particular
-  /// parent (a `ParentDataWidget` such as `Expanded`) does not apply there.
+  /// Takes effect on a view with a `MarkdownController`, and on the jump to
+  /// the `initialPlace` of a scrolling `MarkdownView` that has none. Ignored
+  /// by the single-canvas streaming path, which builds no block widgets.
+  /// Each built nested block is wrapped in one layout-transparent render
+  /// box, so a consumer builder whose result must be the direct child of a
+  /// particular parent (a `ParentDataWidget` such as `Expanded`) does not
+  /// apply there.
   ///
   /// Defaults to `false`. A line inside a nested block then places its
   /// top-level block, or its item of a virtualized list, at the line's

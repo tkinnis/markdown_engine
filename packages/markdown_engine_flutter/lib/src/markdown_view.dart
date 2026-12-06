@@ -1458,7 +1458,11 @@ final class _MarkdownViewState extends State<MarkdownView>
   }
 
   void _onRegistryPlaceSettled() {
-    if (!mounted || _registryWanted || widget.controller != null) {
+    if (!mounted || widget.controller != null) {
+      return;
+    }
+    if (_registryWanted) {
+      _stopRegistryJumps();
       return;
     }
     _disposeBlockRegistry();
@@ -1466,6 +1470,24 @@ final class _MarkdownViewState extends State<MarkdownView>
       _cachedRootContent = null;
       _pushPayload(forceSliver: true);
     });
+  }
+
+  /// Marks the block registry, kept after its initial place landed because
+  /// a reader of [MarkdownBlockVisibility] needs it, as one that does not
+  /// jump. A view that aligns nested blocks rebuilds its sliver, which then
+  /// drops the anchors it tracked for that jump.
+  void _stopRegistryJumps() {
+    final MarkdownController? registry = _blockRegistry;
+    if (registry == null) {
+      return;
+    }
+    setControllerInitialPlaceSettledCallback(registry, null);
+    if (widget.renderOptions.alignNestedBlocks) {
+      setState(() {
+        _cachedRootContent = null;
+        _pushPayload(forceSliver: true);
+      });
+    }
   }
 
   @override

@@ -103,8 +103,8 @@ final class MarkdownReadingPlace {
   /// set it on a view built with `MarkdownRenderOptions.alignNestedBlocks`.
   /// A view without that option reads the place as `scrollToLine` reads the
   /// line [MarkdownController.lineOfPlace] gives for it. A place whose nested
-  /// block is not inside its block reads as the start of that block, or of
-  /// that item.
+  /// block is not inside its block, or whose [blockId] names no block, reads
+  /// as the start of the block it is read against, or of that item.
   final String? nestedBlockId;
 
   /// Returns a copy with selected fields replaced.
@@ -695,14 +695,12 @@ final class MarkdownController extends ChangeNotifier {
       return 1;
     }
     final String? id = place.blockId;
-    final int index =
-        (id != null ? _indexForBlockId(id) : null) ??
-        place.blockIndex.clamp(0, blocks.length - 1);
-    final MarkdownBlockNode block = blocks[index];
-    double fraction = place.offsetFraction.isNaN
-        ? 0.0
-        : place.offsetFraction.clamp(0.0, 1.0);
-    final String? nestedId = place.nestedBlockId;
+    final int? idIndex = id != null ? _indexForBlockId(id) : null;
+    final MarkdownBlockNode block =
+        blocks[_placeBlockIndex(blocks, place, idIndex)];
+    final bool named = _placeNamesBlock(blocks, place, idIndex);
+    double fraction = _placeFractionOn(place, named: named);
+    final String? nestedId = named ? place.nestedBlockId : null;
     if (nestedId != null) {
       final List<MarkdownBlockNode>? path = _nestedPathOf(block, nestedId);
       if (path != null) {
@@ -3530,13 +3528,10 @@ final class MarkdownController extends ChangeNotifier {
   // ---- initial place -------------------------------------------------------
 
   bool _hasPlaceTargetArrived(MarkdownReadingPlace place) {
+    final List<MarkdownBlockNode> blocks = _document.blocks;
     final String? id = place.blockId;
-    final int? index = id != null
-        ? _indexForBlockId(id)
-        : (place.blockIndex < _document.blocks.length
-              ? place.blockIndex
-              : null);
-    if (index == null) {
+    final int? idIndex = id != null ? _indexForBlockId(id) : null;
+    if (!_placeNamesBlock(blocks, place, idIndex)) {
       return false;
     }
     final String? nestedId = place.nestedBlockId;
@@ -3545,7 +3540,8 @@ final class MarkdownController extends ChangeNotifier {
     if (nestedId == null && itemId == null && itemIndex == null) {
       return true;
     }
-    final MarkdownBlockNode block = _document.blocks[index];
+    final MarkdownBlockNode block =
+        blocks[_placeBlockIndex(blocks, place, idIndex)];
     if (nestedId != null && _nestedPathOf(block, nestedId) == null) {
       return false;
     }
@@ -4079,6 +4075,11 @@ void setControllerInitialPlaceSettledCallback(
 bool controllerHasPendingInitialPlace(MarkdownController controller) =>
     controller._pendingInitialPlace != null;
 
+/// Whether [controller] restores an initial place for the view that made it:
+/// its settled callback is set while that view still wants the jump.
+bool controllerRestoresInitialPlace(MarkdownController controller) =>
+    controller._initialPlaceSettled != null;
+
 /// Tells [controller] whether its document is still being streamed.
 void setControllerStreamingActive(MarkdownController controller, bool active) =>
     controller._setStreamingActive(active);
@@ -4128,13 +4129,40 @@ List<String> headingAnchorSlugs(HeadingNode node, MarkdownSlugStyle style) {
 /// moves a definition's first line into the preceding bin.
 const double _footnoteBinTolerance = 1e-9;
 
-/// The one owner of matching [place] to a top-level block of [blocks]: by
-/// [MarkdownReadingPlace.blockId] first, then by its clamped
+/// The one owner of which top-level block of [blocks] a place reads
+/// against, given [idIndex], the index of the block whose id is the place's
+/// [MarkdownReadingPlace.blockId] (`null` when it has none or no block has
+/// it): that block, else the block at its clamped
 /// [MarkdownReadingPlace.blockIndex].
-///
-/// The nested block and, for a list, the item fields are kept when the
-/// matched block is the block the place named (its id matched, or it named
-/// none and its index was in range), and dropped otherwise, as
+int _placeBlockIndex(
+  List<MarkdownBlockNode> blocks,
+  MarkdownReadingPlace place,
+  int? idIndex,
+) => idIndex ?? place.blockIndex.clamp(0, blocks.length - 1);
+
+/// Whether the block [_placeBlockIndex] gives for the same arguments is the
+/// block [place] named: its id matched, or it has no id and its index is in
+/// range. A place's nested block, and for a list its item fields, hold only
+/// on the block it named.
+bool _placeNamesBlock(
+  List<MarkdownBlockNode> blocks,
+  MarkdownReadingPlace place,
+  int? idIndex,
+) => place.blockId != null ? idIndex != null : place.blockIndex < blocks.length;
+
+/// The fraction [place] reads at on its block: its
+/// [MarkdownReadingPlace.offsetFraction] clamped to `0.0..1.0`, or the
+/// block's start when the fraction was measured inside a nested block of a
+/// block the place does not name ([named] is `false`).
+double _placeFractionOn(MarkdownReadingPlace place, {required bool named}) =>
+    place.offsetFraction.isNaN || (!named && place.nestedBlockId != null)
+    ? 0.0
+    : place.offsetFraction.clamp(0.0, 1.0);
+
+/// [place] matched to a top-level block of [blocks] by [_placeBlockIndex],
+/// with the fields [_placeNamesBlock] and [_placeFractionOn] keep: the
+/// nested block and, for a list, the item fields stay when the matched block
+/// is the block the place named, and are dropped otherwise, as
 /// [MarkdownReadingPlace.copyWith] drops them when the block changes.
 MarkdownReadingPlace _resolvePlaceAgainstBlocks(
   List<MarkdownBlockNode> blocks,
@@ -4146,26 +4174,23 @@ MarkdownReadingPlace _resolvePlaceAgainstBlocks(
   if (blocks.isEmpty) {
     return place;
   }
-  int index = place.blockIndex.clamp(0, blocks.length - 1);
   final String? id = place.blockId;
-  bool named = id == null && place.blockIndex < blocks.length;
+  int? idIndex;
   if (id != null) {
     for (int i = 0; i < blocks.length; i++) {
       if (blocks[i].blockId == id) {
-        index = i;
-        named = true;
+        idIndex = i;
         break;
       }
     }
   }
-  final double fraction = place.offsetFraction.isNaN
-      ? 0.0
-      : place.offsetFraction.clamp(0.0, 1.0);
+  final int index = _placeBlockIndex(blocks, place, idIndex);
+  final bool named = _placeNamesBlock(blocks, place, idIndex);
   final bool keepsItem = named && blocks[index] is ListNode;
   return MarkdownReadingPlace(
     blockIndex: index,
     blockId: blocks[index].blockId,
-    offsetFraction: fraction,
+    offsetFraction: _placeFractionOn(place, named: named),
     itemId: keepsItem ? place.itemId : null,
     itemIndex: keepsItem ? place.itemIndex : null,
     nestedBlockId: named ? place.nestedBlockId : null,

@@ -395,13 +395,13 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
 
   /// Creates, moves or drops the anchor registry and its registration with
   /// the controller that jumps this sliver: [SliverMarkdownDocument.controller],
-  /// or the controller an enclosing streaming view makes for its initial
-  /// place.
+  /// or the controller an enclosing `MarkdownView` makes to restore its
+  /// initial place. A controller that only records visible blocks never
+  /// jumps, so it gets no registry.
   void _syncAnchorRegistry() {
     final MarkdownController? jumpController =
         widget.renderOptions.alignNestedBlocks
-        ? (widget.controller ??
-              MarkdownStreamingHostScope.readOnly(context)?.blockRegistry)
+        ? (widget.controller ?? _initialPlaceRegistry())
         : null;
     final MarkdownController? previous = _anchorController;
     if (identical(previous, jumpController)) {
@@ -421,6 +421,17 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       _anchorRegistry ??= MarkdownBlockAnchorRegistry(),
       enabled: true,
     );
+  }
+
+  /// The controller an enclosing `MarkdownView` made to restore its initial
+  /// place, or `null`.
+  MarkdownController? _initialPlaceRegistry() {
+    final MarkdownController? registry = MarkdownStreamingHostScope.readOnly(
+      context,
+    )?.blockRegistry;
+    return registry != null && controllerRestoresInitialPlace(registry)
+        ? registry
+        : null;
   }
 
   void _attachToController(MarkdownController? controller) {

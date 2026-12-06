@@ -700,6 +700,177 @@ void main() {
       // `ensureVisible` completes (the scroll sync overwrites it).
     });
 
+    group('a slug jump whose document is replaced while it scrolls', () {
+      /// Thirty paragraphs, a quote whose heading follows a lead, then thirty
+      /// more paragraphs, with [lead] in front and the last [drop] fillers
+      /// left out.
+      String quoteSource({String lead = '', int drop = 0}) {
+        final StringBuffer b = StringBuffer(lead);
+        for (int i = 0; i < 30; i++) {
+          b.writeln('Before $i.\n');
+        }
+        b.writeln('> Quote lead.\n>\n> ## Quote heading\n');
+        for (int i = 0; i < 30 - drop; i++) {
+          b.writeln('After $i.\n');
+        }
+        return b.toString();
+      }
+
+      /// Mounts [first], starts a slug jump to the quote heading, replaces the
+      /// document with [next] while it animates, and returns the controller
+      /// once the jump has returned [lands].
+      Future<MarkdownController> jumpAcross(
+        WidgetTester tester,
+        MarkdownDocument first,
+        MarkdownDocument next, {
+        required bool lands,
+      }) async {
+        final (MarkdownController controller, ScrollController scroll) =
+            await _mount(tester, _Host.view, first);
+        final Future<bool> jump = controller.scrollToAnchor(
+          'quote-heading',
+          duration: const Duration(milliseconds: 300),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.pumpWidget(
+          _app(_host(_Host.view, next, controller, scroll)),
+        );
+        await tester.pumpAndSettle();
+        expect(await jump, lands);
+        await tester.pumpAndSettle();
+        return controller;
+      }
+
+      testWidgets('a document without the target ends the jump and sets no '
+          'nested place', (WidgetTester tester) async {
+        final String source = quoteSource();
+        final MarkdownDocument first = _engine.parse(source);
+        expect(first.blocks[30], isA<BlockQuoteNode>());
+        final MarkdownDocument cut = _engine.parse(
+          source.substring(0, source.indexOf('> Quote lead.')),
+        );
+        expect(cut.blocks, hasLength(30));
+        final MarkdownController controller = await jumpAcross(
+          tester,
+          first,
+          cut,
+          lands: false,
+        );
+        expect(controller.readingPlace.nestedBlockId, isNull);
+        expect(controller.readingPlace.blockIndex, lessThan(30));
+        // Mutation that fails this test: locking the nested place before the
+        // jump checks that its document is still the one the slug was found
+        // in (`target.topBlockIndex` into the shorter document throws a
+        // `RangeError`).
+      });
+
+      testWidgets('a document that keeps the target locks it by id', (
+        WidgetTester tester,
+      ) async {
+        final MarkdownDocument first = _engine.parse(quoteSource());
+        final MarkdownDocument shifted = reconcileBlockIds(
+          first,
+          _engine.parse(quoteSource(lead: 'Inserted.\n\n', drop: 1)),
+        );
+        expect(shifted.blocks, hasLength(first.blocks.length));
+        final ({String id, int line, String text}) before = _nestedHeadings(
+          first,
+        ).single;
+        final ({String id, int line, String text}) after = _nestedHeadings(
+          shifted,
+        ).single;
+        expect(after.id, before.id);
+        final BlockQuoteNode quote = shifted.blocks[31] as BlockQuoteNode;
+        expect(quote.blockId, first.blocks[30].blockId);
+        final MarkdownController controller = await jumpAcross(
+          tester,
+          first,
+          shifted,
+          lands: true,
+        );
+        expect(
+          controller.readingPlace,
+          MarkdownReadingPlace(
+            blockIndex: 31,
+            blockId: quote.blockId,
+            nestedBlockId: after.id,
+          ),
+        );
+        expect(controller.lineOfPlace(controller.readingPlace), after.line);
+        // Mutation that fails this test: locking with the top-level index
+        // and path the slug was found with (the place pairs the paragraph now
+        // at index 30 with the heading's id).
+      });
+    });
+
+    group('a place whose block id names no block', () {
+      for (final bool aligned in <bool>[false, true]) {
+        testWidgets('reads as the start of its fallback block, aligned '
+            '$aligned', (WidgetTester tester) async {
+          final StringBuffer src = StringBuffer();
+          for (int i = 0; i < 30; i++) {
+            src.writeln('Before $i.\n');
+          }
+          // The quote's first line holds no nested block, so a line jump to it
+          // places the quote itself on every view.
+          src
+            ..writeln('>')
+            ..writeln('> Quote lead ${_long('stale')}')
+            ..writeln('>')
+            ..writeln('> ## Stale heading')
+            ..writeln('>');
+          for (int i = 0; i < 20; i++) {
+            src.writeln('> Quote tail line $i');
+          }
+          src.writeln();
+          for (int i = 0; i < 30; i++) {
+            src.writeln('After $i.\n');
+          }
+          final MarkdownDocument doc = _engine.parse(src.toString());
+          final BlockQuoteNode quote = doc.blocks[30] as BlockQuoteNode;
+          expect(doc.blockPathAtLine(quote.span.startLine), hasLength(1));
+          final ({String id, int line, String text}) h = _nestedHeadings(doc)
+              .single;
+          final MarkdownReadingPlace stale = MarkdownReadingPlace(
+            blockIndex: 30,
+            blockId: 'no-such-block',
+            offsetFraction: 0.9,
+            nestedBlockId: h.id,
+          );
+          final (
+            MarkdownController controller,
+            ScrollController scroll,
+          ) = await _mount(
+            tester,
+            _Host.view,
+            doc,
+            renderOptions: MarkdownRenderOptions(alignNestedBlocks: aligned),
+          );
+          final int line = controller.lineOfPlace(stale);
+          expect(line, quote.span.startLine);
+          await _jumpTo(tester, controller.scrollToLine(line));
+          final double byLine = scroll.offset;
+          final RenderBox quoteBox = tester.renderObject<RenderBox>(
+            find.byKey(ValueKey<String>(quote.blockId)),
+          );
+          expect(byLine, closeTo(_clamped(scroll, _boxTop(quoteBox)), 0.5));
+          scroll.jumpTo(0.0);
+          await tester.pumpAndSettle();
+          await _jumpTo(tester, controller.jumpToPlace(stale));
+          expect(scroll.offset, closeTo(byLine, 0.5));
+          expect(
+            controller.readingPlace,
+            MarkdownReadingPlace(blockIndex: 30, blockId: quote.blockId),
+          );
+          expect(controller.lineOfPlace(controller.readingPlace), line);
+          // Mutations that fail this test: keeping the nested fraction on a
+          // block the place does not name (the jump lands 0.9 into the
+          // quote); `lineOfPlace` resolving the nested id inside a block the
+          // place does not name (it returns the heading's line).
+        });
+      }
+    });
+
     testWidgets('a waiting nested place is reported as itself', (
       WidgetTester tester,
     ) async {
@@ -943,7 +1114,7 @@ void main() {
       // (no scope under span roots).
     });
 
-    test('the value types print and compare as before', () {
+    test('the value types print and compare as the 0.2.1 values do', () {
       const MarkdownReadingPlace place = MarkdownReadingPlace(
         blockIndex: 2,
         blockId: 'b-3',
@@ -1078,6 +1249,99 @@ void main() {
         });
       }
     }
+  });
+
+  group('a view without a controller', () {
+    /// A code block whose builder reads [MarkdownBlockVisibility], so a view
+    /// without a controller makes one to report the range, followed by the
+    /// nested-heading document.
+    String visibilitySource() => '```\ncode\n```\n\n${_nestedDocument()}';
+
+    MarkdownBuilderDelegates visibilityReader(List<Object> reads) =>
+        MarkdownBuilderDelegates(
+          codeBlockBuilder: (BuildContext context, CodeBlockNode node) {
+            reads.add(MarkdownBlockVisibility.of(context));
+            return const SizedBox(height: 40.0);
+          },
+        );
+
+    void expectNoAnchors(WidgetTester tester) {
+      expect(_count(find.byType(MarkdownBlockAnchor, skipOffstage: false)), 0);
+      for (final BlockAnchorHostDebug state
+          in tester.allStates.whereType<BlockAnchorHostDebug>()) {
+        expect(state.debugAnchorRegistryCount, 0);
+      }
+    }
+
+    testWidgets('tracks no anchor for the controller that reports '
+        'visibility', (WidgetTester tester) async {
+      final List<Object> reads = <Object>[];
+      await tester.pumpWidget(
+        _app(
+          MarkdownView.document(
+            document: _engine.parse(visibilitySource()),
+            renderOptions: _aligned,
+            delegates: visibilityReader(reads),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(reads, isNotEmpty);
+      expect(tester.allStates.whereType<BlockAnchorHostDebug>(), isNotEmpty);
+      expectNoAnchors(tester);
+      // Mutation that fails this test: the sliver registering with any
+      // controller of its `MarkdownView` (the one made for
+      // `MarkdownBlockVisibility` never jumps, yet every nested block gets an
+      // anchor).
+    });
+
+    testWidgets('aligns its initialPlace, then drops the anchors when the '
+        'controller stays for visibility', (WidgetTester tester) async {
+      final MarkdownDocument doc = _engine.parse(visibilitySource());
+      final ({String id, int line, String text}) h = _nestedHeadings(doc).first;
+      final MarkdownBlockNode top = doc.blockPathAtLine(h.line).first;
+      final List<Object> reads = <Object>[];
+      final (
+        MarkdownController reference,
+        ScrollController referenceScroll,
+      ) = await _mount(
+        tester,
+        _Host.view,
+        doc,
+        delegates: visibilityReader(reads),
+      );
+      await _jumpTo(tester, reference.scrollToLine(h.line));
+      final double aligned = referenceScroll.offset;
+      await tester.pumpWidget(const SizedBox());
+
+      final ScrollController scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      reads.clear();
+      await tester.pumpWidget(
+        _app(
+          MarkdownView.document(
+            document: doc,
+            scrollController: scroll,
+            initialPlace: MarkdownReadingPlace(
+              blockIndex: doc.blocks.indexOf(top),
+              blockId: top.blockId,
+              nestedBlockId: h.id,
+            ),
+            renderOptions: _aligned,
+            delegates: visibilityReader(reads),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(reads, isNotEmpty);
+      expect(aligned, greaterThan(0.0));
+      expect(scroll.offset, closeTo(aligned, 0.5));
+      expectNoAnchors(tester);
+      // Mutations that fail this test: the view leaving the settled
+      // callback on the controller it keeps for visibility, or not
+      // rebuilding its sliver after clearing it (the anchors stay for a
+      // controller that never jumps again).
+    });
   });
 
   testWidgets('a builder that drops the body leaves its block to stand in', (
@@ -1313,6 +1577,78 @@ void main() {
       expect(controller.readingPlace.nestedBlockId, h.id);
       // Mutation that fails this test: the sliver of a streaming view not
       // carrying the registry on its render context (no anchors).
+    });
+
+    testWidgets('switching the option between chunks', (
+      WidgetTester tester,
+    ) async {
+      final List<String> chunks = quoteChunks('toggle');
+      final StreamingMarkdownController stream = StreamingMarkdownController();
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      final ScrollController scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      Future<void> show(bool aligned) async {
+        await tester.pumpWidget(
+          _app(
+            MarkdownView.streaming(
+              controller: stream,
+              markdownController: controller,
+              scrollController: scroll,
+              renderOptions: MarkdownRenderOptions(alignNestedBlocks: aligned),
+            ),
+          ),
+        );
+        await tester.pump();
+      }
+
+      await show(true);
+      stream.append(chunks[0]);
+      await tester.pump();
+      stream.append(chunks[1]);
+      await tester.pumpAndSettle();
+      final ({String id, int line, String text}) h = _nestedHeadings(
+        controller.document,
+      ).single;
+      await _jumpTo(tester, controller.scrollToLine(h.line));
+      expect(debugControllerAnchorRegistryCount(controller), greaterThan(0));
+      expect(controller.readingPlace.nestedBlockId, h.id);
+      expect(
+        _count(find.byType(MarkdownBlockAnchor, skipOffstage: false)),
+        greaterThan(0),
+      );
+
+      await show(false);
+      stream
+        ..append(chunks[2])
+        ..append('Open tail ');
+      await tester.pumpAndSettle();
+      scroll.jumpTo(0.0);
+      await tester.pumpAndSettle();
+      await _jumpTo(tester, controller.scrollToLine(h.line));
+      expect(controller.readingPlace.nestedBlockId, isNull);
+      expect(debugControllerAnchorRegistryCount(controller), 0);
+      expect(_count(find.byType(MarkdownBlockAnchor, skipOffstage: false)), 0);
+      expect(_count(find.byType(MarkdownBlockScope, skipOffstage: false)), 0);
+      final Iterable<BlockAnchorHostDebug> hosts = tester.allStates
+          .whereType<BlockAnchorHostDebug>();
+      expect(hosts, isNotEmpty);
+      for (final BlockAnchorHostDebug state in hosts) {
+        expect(state.debugAnchorRegistryCount, 0);
+        expect(state.debugSpanHandleCount, 0);
+      }
+
+      await show(true);
+      stream.append('tail.\n\nMore after the switch.\n\n');
+      await tester.pumpAndSettle();
+      scroll.jumpTo(0.0);
+      await tester.pumpAndSettle();
+      await _jumpTo(tester, controller.scrollToLine(h.line));
+      expect(controller.readingPlace.nestedBlockId, h.id);
+      expect(scroll.offset, closeTo(_boxTop(_anchorBox(tester, h.id)), 0.5));
+      // Mutation that fails this test: a sliver that re-reads its registry
+      // only while the option is on (switched off, it keeps its registry,
+      // its anchors and its registration with the controller).
     });
 
     testWidgets('a nested initialPlace waits for its nested block', (

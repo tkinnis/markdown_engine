@@ -5,6 +5,8 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/block_anchor_registry.dart';
+import 'package:markdown_engine_flutter/src/block_renderer.dart'
+    show MarkdownBlockRenderContext;
 import 'package:markdown_engine_flutter/src/controller.dart'
     show debugControllerAnchorRegistryCount;
 
@@ -34,6 +36,32 @@ void main() {
     expect(registry.firstAnchor('x', (RenderBox r) => true), isNull);
     // Mutation that fails this test: `unregister` removing the id's whole
     // entry instead of the one anchor.
+  });
+
+  test('a block render context compares and carries its anchor registry', () {
+    final MarkdownBlockAnchorRegistry first = MarkdownBlockAnchorRegistry();
+    final MarkdownBlockAnchorRegistry second = MarkdownBlockAnchorRegistry();
+    MarkdownBlockRenderContext context(MarkdownBlockAnchorRegistry? anchors) =>
+        MarkdownBlockRenderContext(
+          theme: const MarkdownThemeData.light(),
+          delegates: const MarkdownBuilderDelegates(),
+          urlPolicy: const MarkdownUrlPolicy(),
+          blockAnchors: anchors,
+        );
+
+    expect(context(null), context(null));
+    expect(context(first), context(first));
+    expect(context(first).hashCode, context(first).hashCode);
+    expect(context(null) == context(first), isFalse);
+    expect(context(first) == context(null), isFalse);
+    expect(context(first) == context(second), isFalse);
+    expect(context(null).nestedBlockWrap, 0);
+    expect(context(first).nestedBlockWrap, 2);
+    expect(context(first).copyWith(listDepth: 1).blockAnchors, same(first));
+    expect(context(first).withSuppressNestedBlockScope().nestedBlockWrap, 0);
+    // Mutation that fails this test: `blockAnchors` left out of
+    // `MarkdownBlockRenderContext.==` (a context with a registry equals one
+    // without, so a host's cached blocks keep or miss their anchors).
   });
 
   testWidgets('a rebuilt anchor moves to its new id and its new registry', (
