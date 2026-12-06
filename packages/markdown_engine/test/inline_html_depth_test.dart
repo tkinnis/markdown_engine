@@ -120,6 +120,26 @@ const int _heldStepsPerUnit = 1500;
 const int _heldStatesPerUnit = 6;
 const int _heldEntriesPerUnit = 20;
 
+/// The most bytes a run may hold for its readings per code unit of its
+/// text ([InlinePictureRun.debugBytes]), in every family read here.
+const int _bytesPerCodeUnit = 112;
+
+/// Holds the bytes [read] holds for its readings to [_bytesPerCodeUnit]
+/// for each code unit of its text.
+///
+/// Mutation: give each entry a row of its own of the elements the searches
+/// find (take `searches != 0` as true in `InlinePictureRun._entryAboveTag`);
+/// the entries of tags no search ends at then take nine words more each,
+/// past the bound on the style openers before an image and as many closers
+/// or 40 closers of each, and on the closing pictures between column groups.
+void _expectBoundedBytes(InlinePictureRun read, String reason) {
+  expect(
+    read.debugBytes,
+    lessThanOrEqualTo(_bytesPerCodeUnit * read.html.length),
+    reason: reason,
+  );
+}
+
 /// Steps [count] takes for each n in 1,000, 10,000 and 100,000, each
 /// counted only once the one before it is read.
 Iterable<int> _stepsAt(int Function(int n) count) sync* {
@@ -353,9 +373,10 @@ void main() {
     // - give the run's tokenizer no `_HtmlScanIndex`; each skipped element
     //   and comment then reads to the end (the `<script>`, `<textarea>`,
     //   `<iframe>` and `<!--` runs);
-    // - build `_PictureReading._sourcesFrom` afresh on each call (drop
-    //   `_from`); each reading that stops then folds the earlier picture's
-    //   children again (the `<li>` run);
+    // - fold the picture's children from the index on each call of
+    //   `_PictureReading._sourcesFrom` (keep the picture in place of the
+    //   change points `_keepSources` makes); each reading that stops then
+    //   folds the earlier picture's children again (the `<li>` run);
     // - read a nested element's end afresh in `_HtmlScanIndex.nestedEnd`
     //   (drop the `ends` lookups); each `<iframe>` then reads to the end (the
     //   `<iframe>` run);
@@ -559,8 +580,11 @@ void main() {
           );
           _expectLinear(
             _stepsAt(
-              (int n) =>
-                  worstOverSeeds(n, (int seed) => read(n, seed).debugEntries),
+              (int n) => worstOverSeeds(n, (int seed) {
+                final InlinePictureRun run = read(n, seed);
+                _expectBoundedBytes(run, 'bytes at $n, seed $seed, $options');
+                return run.debugEntries;
+              }),
             ),
             perUnit: _shuffledEntriesPerUnit,
             reason: 'lists of open elements, $options',
@@ -677,6 +701,9 @@ void main() {
           perUnit: _heldEntriesPerUnit,
           reason: 'trail steps',
         );
+        for (final InlinePictureRun read in reads) {
+          _expectBoundedBytes(read, 'bytes at ${read.html.length}');
+        }
       });
     }
 
@@ -696,14 +723,34 @@ void main() {
           'x ${drawn(math.Random(n), n, const <String>['<picture>', '<picture><i>', '<picture></picture >', '<colgroup>', '<b>x', '<em><x-a>'])}'
           '<source srcset="d.png" media="(prefers-color-scheme: dark)">'
           '<img src=x></picture>';
+      final List<InlinePictureRun> reads = <InlinePictureRun>[
+        for (final int n in <int>[10000, 100000]) readAll(text(n)),
+      ];
       _expectLinear(<int>[
-        for (final int n in <int>[10000, 100000]) readAll(text(n)).debugSteps,
+        for (final InlinePictureRun read in reads) read.debugSteps,
       ], perUnit: _heldStepsPerUnit);
+      for (final InlinePictureRun read in reads) {
+        _expectBoundedBytes(read, 'bytes at ${read.html.length}');
+      }
+    });
+
+    // Mutation: keep the attributes of every tag the readings read (pass
+    // `keptAttributes: null` to the run's tokenizer); the tokens of the
+    // style tags then hold theirs, one map for each tag.
+    test('the readings keep the attributes of <img> and <source> alone', () {
+      for (final int n in <int>[10, 1000]) {
+        final InlinePictureRun read = readAll(
+          'x ${'<picture><b class="c" title=t><i id=q>' * n}'
+          '<source srcset="d.png" media="(prefers-color-scheme: dark)">'
+          '<img src=x alt=y></picture>',
+        );
+        expect(read.debugAttributes, 4, reason: '$n');
+      }
     });
 
     // Mutations, each red here:
-    // - intern an entry past the cap in `InlinePictureRun._entryAbove` (drop
-    //   the `_entryCap` check); the entries pass the cap;
+    // - intern an entry past the cap in `InlinePictureRun._entryAboveTag`
+    //   (drop the `_entryCap` check); the entries pass the cap;
     // - record past the cap in `InlinePictureRun._read` (drop
     //   `_recorded < _recordCap`); the recorded states pass it;
     // - keep a trail step past the cap (drop `_trailed >= _entryCap`); the

@@ -222,7 +222,7 @@ MarkdownInlineNode? debugParseWholePictureFragment(
 /// reads gets the same children. Each reading stops at the first such
 /// position and takes what the other's picture got after it, the tokens
 /// read from each position are kept, and the searches that can read on to
-/// the end of the text are answered from tables, so the readings of a run
+/// the end of the text are answered from lists, so the readings of a run
 /// of openers before one closer read its text a bounded number of times.
 ///
 /// A reading also stops once its picture can get no more children, or
@@ -251,8 +251,17 @@ MarkdownInlineNode? debugParseWholePictureFragment(
 /// a record is open, so readings whose own first elements differ share the
 /// steps above them.
 ///
-/// The states recorded, the entries of open elements and the steps the
-/// trails keep are each capped at a constant times the length of the text.
+/// What the readings keep is held in a constant number of words for each
+/// entry of open elements, recorded state and trail step, in rows of
+/// integers ([_IntRows]): an entry is the tag of its last element above the
+/// entry below it, interned by the two, and what the searches and closing
+/// tags find in it is shared with the entry below wherever its tag changes
+/// none of that ([_entryAbove]). The tokens keep the attributes of the
+/// `<img>` and `<source>` tags alone, the only ones a picture's node reads,
+/// and a token without attributes is shared by every tag of its name and
+/// kind. The states recorded, the entries and the steps the trails keep
+/// are each capped at a constant times the length of the text, so the run
+/// holds a bounded number of bytes per code unit ([debugBytes]).
 final class InlinePictureRun {
   /// Creates the run whose text is [html], read under [options], holding
   /// at most [debugCap] recorded states, entries and trail steps each when
@@ -273,15 +282,28 @@ final class InlinePictureRun {
       resolveHtml: _resolveHtml,
       trackSpans: false,
       index: _index,
+      keptAttributes: _pictureChildTags,
     );
+    // The root's entry, under no element any search or closing tag finds.
+    final int found = _found.add();
+    for (int rule = 0; rule < _closeRules.length; rule++) {
+      _found.set(found, rule, -1);
+    }
+    final int root = _entries.add();
+    _entries
+      ..set(root, _entryParent, -1)
+      ..set(root, _entryTag, _tagIdOf('#root'))
+      ..set(root, _entryHeld, -1)
+      ..set(root, _entryNames, -1)
+      ..set(root, _entryFound, found);
   }
 
   /// The text of the run.
   final String html;
 
   /// The most states the readings record, and the most entries of open
-  /// elements they intern and steps their trails hold, per code unit of the
-  /// text, beyond [_capSlack].
+  /// elements, nodes of lists of closing names and steps of trails they
+  /// keep, per code unit of the text, beyond [_capSlack].
   ///
   /// Past these a reading records nothing more, a record whose trail is
   /// full ends there, and a reading whose open elements would need an entry
@@ -301,26 +323,71 @@ final class InlinePictureRun {
   final _HtmlScanIndex _index;
   late final _HtmlTokenizer _tokenizer;
 
-  /// For each position a step of the tokenizer read from, where its tokens
-  /// begin and end in the tokenizer's list and where the next step begins;
-  /// the next step of a position not read from is 0.
-  late final Int32List _stepTokens = Int32List(html.length);
-  late final Int32List _stepTokensEnd = Int32List(html.length);
-  late final Int32List _stepNext = Int32List(html.length);
+  /// For each position, one more than the row of [_steps] of the step of
+  /// the tokenizer read from it, or 0 before one is.
+  late final Int32List _stepAt = Int32List(html.length);
 
-  /// The tags of open elements, entry 0 the root alone.
-  final List<_OpenTags> _stacks = <_OpenTags>[_OpenTags(-1, '#root', 0, 0)];
+  /// The steps of the tokenizer read, one row each ([_stepFields]).
+  final _IntRows _steps = _IntRows(_stepFields);
 
-  /// By tag, the entry with one more element of that tag above each entry.
-  final Map<String, Map<int, int>> _above = <String, Map<int, int>>{};
+  /// The row of the step from [pos], read now unless it was before.
+  int _stepFrom(int pos) {
+    final int known = _stepAt[pos];
+    return known != 0 ? known - 1 : _step(pos);
+  }
+
+  /// The entries of open elements, entry 0 the root alone: each the tag of
+  /// its last element above the entry below it ([_entryParent]).
+  final _IntRows _entries = _IntRows(_entryFields);
+
+  /// The entries by the entry below them and their last tag.
+  late final _RowIndex _entryIndex = _RowIndex(
+    _entries,
+    _entryParent,
+    _entryTag,
+  );
+
+  /// For each search of [_closeRules], the entry whose last element it
+  /// closes from the last element of an entry down, or -1, and then a bit
+  /// for each search that closes one: one row for each entry whose tag a
+  /// search ends at, shared by the entries above it whose tags none ends at
+  /// ([_entryFound]).
+  final _IntRows _found = _IntRows(_closeRules.length + 1);
+
+  /// A bit for each search of [_closeRules] that closes an element of
+  /// [entry].
+  int _searchedRules(int entry) =>
+      _found.get(_entries.get(entry, _entryFound), _closeRules.length);
+
+  /// The lists of the names of the closing tags that close an element of an
+  /// entry ([_namesAbove]): each node a name above the list after it,
+  /// interned by the two, -1 the empty list.
+  final _IntRows _names = _IntRows(_nameFields);
+  late final _RowIndex _nameIndex = _RowIndex(_names, _nameNext, _nameTag);
+
+  /// The tags the run met, by their number.
+  final List<String> _tagNames = <String>[];
+  final Map<String, int> _tagIds = <String, int>{};
+
+  /// By tag number, a bit for each search of [_closeRules] that ends at an
+  /// element of the tag by closing it, and above those, one for each that
+  /// ends there by stopping.
+  final List<int> _tagSearches = <int>[];
+
+  /// By tag number, the mark of the list of closing names [_follow] looked
+  /// up last.
+  Int32List _marks = Int32List(8);
+  int _mark = 0;
+
+  /// The nodes of a list of closing names, from the first, while a list is
+  /// built.
+  final List<int> _walked = <int>[];
 
   /// Where each tag that can close an element begins, once a reading opened
   /// an element in its picture.
-  late final _HtmlTagIndex _tags = _HtmlTagIndex(
-    html,
-    _index,
-    resolveHtml: _resolveHtml,
-  );
+  _HtmlTagIndex get _tags =>
+      _tagIndex ??= _HtmlTagIndex(html, _index, resolveHtml: _resolveHtml);
+  _HtmlTagIndex? _tagIndex;
 
   /// A reading records where it is once in this many positions it reads.
   ///
@@ -330,10 +397,15 @@ final class InlinePictureRun {
   /// this fraction of the positions read.
   static const int _recordEvery = 8;
 
-  /// Some of the readings that came to each position, by the entry of their
-  /// open elements, twice that plus one once they hold the picture.
-  final Map<int, Map<int, (_PictureReading, int)>> _states =
-      <int, Map<int, (_PictureReading, int)>>{};
+  /// Some of the readings that came to each position: the position, the
+  /// entry of their open elements, twice that plus one once they hold the
+  /// picture, the reading and the number of children its picture had.
+  final _IntRows _states = _IntRows(_stateFields);
+  late final _RowIndex _stateIndex = _RowIndex(_states, _statePos, _stateKey);
+
+  /// The readings a recorded state or a record of elements above an index
+  /// names, by number.
+  final List<_PictureReading> _readings = <_PictureReading>[];
 
   /// Steps the readings took outside [_index].
   int _work = 0;
@@ -355,7 +427,88 @@ final class InlinePictureRun {
   int _trailed = 0;
 
   /// The lists of open element tags the readings and their analysis met.
-  int get debugEntries => _stacks.length;
+  int get debugEntries => _entries.length;
+
+  /// The attributes the tokens the readings read hold, each token once.
+  @visibleForTesting
+  int get debugAttributes {
+    int attributes = 0;
+    for (final _HtmlToken token
+        in Set<_HtmlToken>.identity()..addAll(_tokenizer.tokens)) {
+      attributes += token.attrs.length;
+    }
+    return attributes;
+  }
+
+  /// An estimate of the bytes the run holds for its readings: the rows and
+  /// their indexes, the tables by position, the tokens and the searches'
+  /// tables, the chains, the tags met and the readings a record names.
+  @visibleForTesting
+  int get debugBytes {
+    // Bytes a list, a map entry and an object of a few fields take, about.
+    const int word = 8;
+    const int object = 4 * word;
+    int bytes =
+        _entries.bytes +
+        _entryIndex.bytes +
+        _found.bytes +
+        _names.bytes +
+        _nameIndex.bytes +
+        _states.bytes +
+        _stateIndex.bytes +
+        _aboves.bytes +
+        _aboveIndex.bytes +
+        _aboveSizes.bytes +
+        _trail.bytes +
+        _followed.bytes +
+        _marks.lengthInBytes;
+    // The tables by position.
+    bytes += _stepAt.lengthInBytes + _steps.bytes;
+    // A tag token without attributes is shared by every tag of its name.
+    bytes += word * _tokenizer.tokens.length;
+    for (final _HtmlToken token
+        in Set<_HtmlToken>.identity()..addAll(_tokenizer.tokens)) {
+      bytes += object + 2 * token.rawText.length;
+      for (final MapEntry<String, String> attr in token.attrs.entries) {
+        bytes += 4 * word + 2 * (attr.key.length + attr.value.length);
+      }
+    }
+    for (final Int32List found in _index._next.values) {
+      bytes += found.lengthInBytes;
+    }
+    for (final (Int32List closers, Int32List ends)
+        in _index._rawTextEnds.values) {
+      bytes += closers.lengthInBytes + ends.lengthInBytes;
+    }
+    for (final Map<int, int> ends in _index._nestedEnds.values) {
+      bytes += 4 * word * ends.length;
+    }
+    for (final _TagChain chain in _chains) {
+      bytes += word + object;
+      for (final List<int>? listed in chain.searching ?? const <List<int>?>[]) {
+        bytes += word + (listed == null ? 0 : object + word * listed.length);
+      }
+      for (final List<int> listed
+          in chain.closing?.values ?? const <List<int>>[]) {
+        bytes += 4 * word + object + word * listed.length;
+      }
+    }
+    final _HtmlTagIndex? tags = _tagIndex;
+    if (tags != null) {
+      bytes += 4 * word * tags._lastClose.length;
+      for (final _HtmlOpeners openers in tags.openers) {
+        bytes += object + 4 * word * openers.names.length;
+      }
+    }
+    for (final String tag in _tagNames) {
+      bytes += 6 * word + 2 * tag.length;
+    }
+    for (final _PictureReading reading in _readings) {
+      bytes += 2 * object + word * reading.open.length;
+      bytes += 2 * word * (reading._changeAt?.length ?? 0);
+    }
+    return bytes;
+  }
 
   /// The node the fragment from [start] to the end of the run gives, at
   /// [span].
@@ -368,8 +521,17 @@ final class InlinePictureRun {
     );
   }
 
+  /// The number of [reading] in [_readings], given one if it has none.
+  int _numberOf(_PictureReading reading) {
+    if (reading.number == -1) {
+      reading.number = _readings.length;
+      _readings.add(reading);
+    }
+    return reading.number;
+  }
+
   _PictureReading _read(int start) {
-    final _PictureReading reading = _PictureReading(this);
+    final _PictureReading reading = _PictureReading(this, _trail.length);
     // A reading reads the children of the root and of its picture alone.
     final _HtmlTreeBuilder builder = _HtmlTreeBuilder(
       maxDepth: _maxDepth,
@@ -404,12 +566,13 @@ final class InlinePictureRun {
         break;
       }
       final int state = entry * 2 + (picture == null ? 0 : 1);
-      final (_PictureReading, int)? earlier = entry == -1
-          ? null
-          : _states[pos]?[state];
-      if (earlier != null) {
+      final int earlier = entry == -1 ? -1 : _stateIndex.find(pos, state);
+      if (earlier != -1) {
         reading.end(pos);
-        reading.join(earlier.$1, earlier.$2);
+        reading.join(
+          _readings[_states.get(earlier, _stateReading)],
+          _states.get(earlier, _stateChildren),
+        );
         return reading;
       }
       if (stack.length > 2 && entry != -1) {
@@ -421,31 +584,17 @@ final class InlinePictureRun {
         }
       }
       if (unrecorded == 0 && entry != -1 && _recorded < _recordCap) {
-        (_states[pos] ??= <int, (_PictureReading, int)>{})[state] = (
-          reading,
-          picture?.children.length ?? 0,
+        _stateIndex.insert(
+          _states.addRow4(
+            pos,
+            state,
+            _numberOf(reading),
+            picture?.children.length ?? 0,
+          ),
         );
         _recorded++;
         if (fewest > 2 && stack.length > 2 && _recorded < _recordCap) {
-          final _Aboves aboves = _aboves[pos] ??= _Aboves();
-          final int size = stack.length - fewest;
-          final int key = size * _hashPrime + _upperHash(entries, fewest - 1);
-          if (!aboves.byKey.containsKey(key)) {
-            final _Above above = _Above(
-              reading,
-              fewest - 1,
-              entries[fewest - 1],
-              stack.length,
-              entries.last,
-              reading.trailAt.length,
-            );
-            aboves.byKey[key] = above;
-            if (!aboves.sizes.contains(size)) {
-              aboves.sizes.add(size);
-            }
-            reading.open.add(above);
-            _recorded++;
-          }
+          _recordAbove(pos, reading, stack.length, fewest - 1, entries);
         }
       }
       if (unrecorded == 0) {
@@ -453,11 +602,11 @@ final class InlinePictureRun {
         unrecorded = _recordEvery;
       }
       unrecorded--;
-      if (_stepNext[pos] == 0) {
-        _step(pos);
-      }
+      final int step = _stepFrom(pos);
       final int before = entries.last;
-      for (int t = _stepTokens[pos]; t < _stepTokensEnd[pos]; t++) {
+      final int firstToken = _steps.get(step, _stepTokens) >> 2;
+      final int endToken = firstToken + (_steps.get(step, _stepTokens) & 3);
+      for (int t = firstToken; t < endToken; t++) {
         final int rootChildren = builder.root.children.length;
         builder.add(tokens[t]);
         _work++;
@@ -500,37 +649,114 @@ final class InlinePictureRun {
           // The trail cannot hold the open elements from here.
           reading.end(pos);
         } else {
-          reading.trailAt.add(pos);
-          reading.trailEntry.add(entries.last);
+          reading.addStep(pos, entries.last);
           _trailed++;
         }
       }
-      pos = _stepNext[pos];
+      pos = _steps.get(step, _stepNext);
     }
     reading.end(pos);
     reading.finish();
     return reading;
   }
 
+  /// Records that [reading] came to [pos] with [depth] open elements, those
+  /// above [index] of the tags of [entries], unless an earlier reading's
+  /// record there holds as many of the same tags.
+  void _recordAbove(
+    int pos,
+    _PictureReading reading,
+    int depth,
+    int index,
+    List<int> entries,
+  ) {
+    final int size = depth - 1 - index;
+    final int hash = _upperHash(entries, index);
+    if (_aboveIndex.find(pos, size, hash) != -1) {
+      return;
+    }
+    final int above = _aboves.add();
+    _aboves
+      ..set(above, _abovePos, pos)
+      ..set(above, _aboveSize, size)
+      ..set(above, _aboveHash, hash)
+      ..set(above, _aboveReading, _numberOf(reading))
+      ..set(above, _aboveIndexField, index)
+      ..set(above, _aboveLower, entries[index])
+      ..set(above, _aboveEntry, entries.last)
+      ..set(above, _aboveTrail, _trail.length)
+      ..set(above, _aboveUntil, -1)
+      ..set(above, _aboveMost, depth)
+      ..set(above, _aboveNextSize, -1)
+      ..set(above, _aboveLastSize, above);
+    _aboveIndex.insert(above);
+    // The first record of each size at a position lists the sizes there.
+    final int first = _aboveSizes.find(pos);
+    if (first == -1) {
+      _aboveSizes.insert(above);
+    } else {
+      bool listed = false;
+      for (int at = first; at != -1; at = _aboves.get(at, _aboveNextSize)) {
+        if (_aboves.get(at, _aboveSize) == size) {
+          listed = true;
+          break;
+        }
+      }
+      if (!listed) {
+        final int last = _aboves.get(first, _aboveLastSize);
+        _aboves
+          ..set(last, _aboveNextSize, above)
+          ..set(first, _aboveLastSize, above);
+      }
+    }
+    reading.open.add(above);
+    _recorded++;
+  }
+
   /// Some of the readings that came to each position with more open
   /// elements than the picture: the elements above the fewest each had
-  /// since it recorded before.
-  final Map<int, _Aboves> _aboves = <int, _Aboves>{};
+  /// since it recorded before ([_recordAbove]).
+  final _IntRows _aboves = _IntRows(_aboveFields);
+
+  /// The records by their position, their number of elements above the
+  /// index and the hash of their tags.
+  late final _RowIndex _aboveIndex = _RowIndex(
+    _aboves,
+    _abovePos,
+    _aboveSize,
+    _aboveHash,
+  );
+
+  /// By position, the first record there of the first size recorded there,
+  /// which lists the first record of each size ([_aboveNextSize]).
+  late final _RowIndex _aboveSizes = _RowIndex(_aboves, _abovePos);
+
+  /// The steps the readings' trails keep, each reading's in a run of rows
+  /// from where it began: where a step changed the open elements while a
+  /// record was open, and the entry of the open elements after it, or where
+  /// the reading followed another and -1 minus the row of [_followed].
+  final _IntRows _trail = _IntRows(_trailFields);
+
+  /// What a reading followed: the record, the entry of the reading's
+  /// elements through its index, and where the reading went on to.
+  final _IntRows _followed = _IntRows(_followedFields);
 
   /// The powers of [_hashBase] modulo [_hashPrime], from the 0th up.
   final List<int> _powers = <int>[1];
 
   /// The hash of the tags of the elements above index [kept] of the open
-  /// elements whose entries are [entries], as [_OpenTags.hash] reads them
-  /// from the element above [kept].
+  /// elements whose entries are [entries], as [_entryHash] reads them from
+  /// the element above [kept].
   int _upperHash(List<int> entries, int kept) {
     final int size = entries.length - 1 - kept;
     while (_powers.length <= size) {
       _powers.add(_powers.last * _hashBase % _hashPrime);
     }
     final int hash =
-        (_stacks[entries.last].hash -
-            _stacks[entries[kept]].hash * _powers[size] % _hashPrime) %
+        (_entries.get(entries.last, _entryHash) -
+            _entries.get(entries[kept], _entryHash) *
+                _powers[size] %
+                _hashPrime) %
         _hashPrime;
     return hash < 0 ? hash + _hashPrime : hash;
   }
@@ -553,32 +779,35 @@ final class InlinePictureRun {
     List<_HtmlElement> elements,
     List<int> entries,
   ) {
-    final _Aboves? aboves = _aboves[pos];
-    if (aboves == null) {
+    final int first = _aboveSizes.find(pos);
+    if (first == -1) {
       return pos;
     }
     // The match that reads furthest.
-    _Above? best;
+    int best = -1;
     int bestKept = 0;
     int furthest = pos;
-    for (final int size in aboves.sizes) {
+    for (int sized = first; sized != -1;) {
       _work++;
+      final int size = _aboves.get(sized, _aboveSize);
+      sized = _aboves.get(sized, _aboveNextSize);
       // The elements above the index are as many in both readings, so this
       // reading's index is as far below its last element.
       final int kept = stack.length - 1 - size;
       if (kept < 2) {
         continue;
       }
-      final _Above? above =
-          aboves.byKey[size * _hashPrime + _upperHash(entries, kept)];
-      if (above == null || !_sameAbove(above, kept, stack)) {
+      final int above = _aboveIndex.find(pos, size, _upperHash(entries, kept));
+      if (above == -1 || !_sameAbove(above, kept, stack)) {
         continue;
       }
       // With more or fewer elements below, the readings open the same
       // elements while neither holds as many as it can: the most the
       // earlier one held while the record was open bounds both.
-      if (kept != above.index &&
-          above.most + math.max(0, kept - above.index) >= _maxDepth) {
+      final int index = _aboves.get(above, _aboveIndexField);
+      if (kept != index &&
+          _aboves.get(above, _aboveMost) + math.max(0, kept - index) >=
+              _maxDepth) {
         continue;
       }
       // A tag that closes one of this reading's elements at or below the
@@ -586,16 +815,15 @@ final class InlinePictureRun {
       // follows, unless its name or search closes none of the earlier one's:
       // those are looked up on their own.
       final int lower = entries[kept];
-      final Set<String> closed = _closingNameSet(above.lower);
+      final int aboveLower = _aboves.get(above, _aboveLower);
+      _markNames(_entries.get(aboveLower, _entryNames));
       final int until = _firstClosing(
         _chainAt(pos),
         pos,
-        above.until,
-        _closingNames(lower).where((String name) {
-          _work++;
-          return !closed.contains(name);
-        }),
-        _searchedRules(lower) & ~_searchedRules(above.lower),
+        _aboves.get(above, _aboveUntil),
+        _entries.get(lower, _entryNames),
+        _searchedRules(lower) & ~_searchedRules(aboveLower),
+        unmarked: true,
       );
       if (until > furthest) {
         best = above;
@@ -603,36 +831,45 @@ final class InlinePictureRun {
         bestKept = kept;
       }
     }
-    if (best == null) {
+    if (best == -1) {
       return pos;
     }
     final int kept = bestKept;
+    final int index = _aboves.get(best, _aboveIndexField);
     final int there =
-        best.reading.entryBefore(furthest, best.trail) ?? best.entry;
+        _entryBefore(
+          _readings[_aboves.get(best, _aboveReading)],
+          furthest,
+          _aboves.get(best, _aboveTrail),
+        ) ??
+        _aboves.get(best, _aboveEntry);
     if (there == -1) {
       return pos;
     }
-    final List<String> tags = <String>[];
+    final List<int> tags = <int>[];
     for (
       int at = there;
-      _stacks[at].depth > best.index;
-      at = _stacks[at].parent
+      _entries.get(at, _entryDepth) > index;
+      at = _entries.get(at, _entryParent)
     ) {
       _work++;
-      tags.add(_stacks[at].tag);
+      tags.add(_entries.get(at, _entryTag));
     }
     // A record of this reading whose index is at or below the one followed
     // goes on through what it follows: no tag closes those elements there.
     reading.close(kept + 1, pos);
-    reading.reach(best.most + kept - best.index);
+    reading.reach(_aboves.get(best, _aboveMost) + kept - index);
     if (reading.open.isNotEmpty && _trailed >= _entryCap) {
       reading.end(pos);
     }
     if (reading.open.isNotEmpty) {
       _trailed++;
-      reading.trailAt.add(pos);
-      reading.trailEntry.add(-1 - reading.followed.length);
-      reading.followed.add((best, entries[kept], furthest));
+      reading.addStep(pos, -1 - _followed.length);
+      final int followed = _followed.add();
+      _followed
+        ..set(followed, _followedAbove, best)
+        ..set(followed, _followedLower, entries[kept])
+        ..set(followed, _followedUntil, furthest);
     }
     stack.length = kept + 1;
     elements.length = kept + 1;
@@ -640,28 +877,108 @@ final class InlinePictureRun {
     for (int i = tags.length - 1; i >= 0; i--) {
       _work++;
       final _HtmlElement element = _HtmlElement(
-        tags[i],
+        _tagNames[tags[i]],
         const <String, String>{},
       );
       stack.add(element);
       elements.add(element);
-      entries.add(_entryAbove(entries.last, element.tag));
+      entries.add(_entryAboveTag(entries.last, tags[i]));
     }
     return furthest;
   }
 
-  /// Whether the tags of [stack] above [kept] are those of [above] above
-  /// its index.
-  bool _sameAbove(_Above above, int kept, List<_HtmlElement> stack) {
-    int at = above.entry;
+  /// Whether the tags of [stack] above [kept] are those of the record
+  /// [above] above its index.
+  bool _sameAbove(int above, int kept, List<_HtmlElement> stack) {
+    int at = _aboves.get(above, _aboveEntry);
     for (int i = stack.length - 1; i > kept; i--) {
       _work++;
-      if (stack[i].tag != _stacks[at].tag) {
+      if (stack[i].tag != _tagNames[_entries.get(at, _entryTag)]) {
         return false;
       }
-      at = _stacks[at].parent;
+      at = _entries.get(at, _entryParent);
     }
     return true;
+  }
+
+  /// The index in the trail of the first step of [reading] from [from] on
+  /// that begins at or after [pos].
+  int _stepsBefore(_PictureReading reading, int pos, int from) {
+    int low = from;
+    int high = reading.trailEnd;
+    while (low < high) {
+      _work++;
+      final int middle = (low + high) >> 1;
+      if (_trail.get(middle, _trailAt) < pos) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    return low;
+  }
+
+  /// The entry of the open elements of [of] before the step at [pos], from
+  /// its trail from [from] on, null when no step changed them there, or -1
+  /// when the entries the run holds leave none for them.
+  int? _entryBefore(_PictureReading of, int pos, int from) {
+    // Where the reading followed another, the elements above the index it
+    // followed are the other's up to where it went on to, on the reading's
+    // own elements through that index.
+    final List<int> followedAbove = <int>[];
+    _PictureReading reading = of;
+    int at = pos;
+    int start = from;
+    int entry;
+    while (true) {
+      final int steps = _stepsBefore(reading, at, start);
+      if (steps == start) {
+        if (followedAbove.isEmpty) {
+          return null;
+        }
+        entry = _aboves.get(
+          _followed.get(followedAbove.last, _followedAbove),
+          _aboveEntry,
+        );
+        break;
+      }
+      final int step = _trail.get(steps - 1, _trailEntry);
+      if (step >= 0) {
+        entry = step;
+        break;
+      }
+      final int followed = -1 - step;
+      final int above = _followed.get(followed, _followedAbove);
+      followedAbove.add(followed);
+      at = math.min(at, _followed.get(followed, _followedUntil));
+      start = _aboves.get(above, _aboveTrail);
+      reading = _readings[_aboves.get(above, _aboveReading)];
+    }
+    final List<int> tags = <int>[];
+    for (int i = followedAbove.length - 1; i >= 0; i--) {
+      final int followed = followedAbove[i];
+      final int index = _aboves.get(
+        _followed.get(followed, _followedAbove),
+        _aboveIndexField,
+      );
+      tags.clear();
+      for (
+        int at = entry;
+        _entries.get(at, _entryDepth) > index;
+        at = _entries.get(at, _entryParent)
+      ) {
+        _work++;
+        tags.add(_entries.get(at, _entryTag));
+      }
+      entry = _followed.get(followed, _followedLower);
+      for (int t = tags.length - 1; t >= 0 && entry != -1; t--) {
+        entry = _entryAboveTag(entry, tags[t]);
+      }
+      if (entry == -1) {
+        return -1;
+      }
+    }
+    return entry;
   }
 
   /// Where the last tag begins that can open an `<img>` or `<source>`, the
@@ -684,22 +1001,13 @@ final class InlinePictureRun {
     return -1;
   }();
 
-  /// The chain of steps each position read from lies on, or -1.
-  late final Int32List _chainOf = Int32List(html.length)
-    ..fillRange(0, html.length, -1);
+  /// The chains of steps ([_stepChain]).
   final List<_TagChain> _chains = <_TagChain>[];
-
-  /// For each position a chain lists, the first position from it on the
-  /// chain where a step reads an opening tag that adds an element, and where
-  /// a step reads a closing tag or an opening tag that searches the open
-  /// elements; the length of the text when there is none.
-  late final Int32List _nextOpening = Int32List(html.length);
-  late final Int32List _nextSearching = Int32List(html.length);
 
   /// The chain of steps from [pos], listed from there to the first position
   /// a chain already lists.
   int _chainAt(int pos) {
-    final int known = _chainOf[pos];
+    final int known = _steps.get(_stepFrom(pos), _stepChain);
     if (known != -1) {
       return known;
     }
@@ -708,58 +1016,71 @@ final class InlinePictureRun {
     _chains.add(chain);
     final List<int> listed = <int>[];
     int at = pos;
-    while (at < html.length && _chainOf[at] == -1) {
+    for (
+      int step = _stepFrom(at);
+      _steps.get(step, _stepChain) == -1;
+      step = _stepFrom(at)
+    ) {
       _work++;
-      _chainOf[at] = id;
-      listed.add(at);
-      if (_stepNext[at] == 0) {
-        _step(at);
-      }
-      final _HtmlToken? tag = _tagAt(at);
+      _steps.set(step, _stepChain, id);
+      listed.add(step);
+      final _HtmlToken? tag = _tagOf(step);
       if (tag != null && tag.kind == _HtmlTokenKind.openTag) {
         if (!tag.selfClosing) {
-          _nextOpening[at] = at;
+          _steps.set(step, _stepOpening, at);
         }
         final int searches = _closeRuleListIndex(
           _openingCloseRulesOf(tag.name, resolveHtml: _resolveHtml),
         );
         if (searches != -1) {
-          _nextSearching[at] = at;
-          (chain.searching[searches] ??= <int>[]).add(at);
+          _steps.set(step, _stepSearching, at);
+          ((chain.searching ??= List<List<int>?>.filled(
+            _closeRuleLists.length,
+            null,
+          ))[searches] ??= <int>[]).add(at);
         }
       } else if (tag != null) {
-        _nextSearching[at] = at;
-        (chain.closing[tag.name] ??= <int>[]).add(at);
+        _steps.set(step, _stepSearching, at);
+        ((chain.closing ??= <String, List<int>>{})[tag.name] ??= <int>[]).add(
+          at,
+        );
       }
-      at = _stepNext[at];
+      at = _steps.get(step, _stepNext);
+      if (at >= html.length) {
+        break;
+      }
     }
     chain.end = at;
-    chain.next = at < html.length ? _chainOf[at] : -1;
-    int opening = at < html.length ? _nextOpening[at] : html.length;
-    int searching = at < html.length ? _nextSearching[at] : html.length;
+    final int end = at < html.length ? _stepFrom(at) : -1;
+    chain.next = end == -1 ? -1 : _steps.get(end, _stepChain);
+    int opening = end == -1 ? html.length : _steps.get(end, _stepOpening);
+    int searching = end == -1 ? html.length : _steps.get(end, _stepSearching);
     for (int i = listed.length - 1; i >= 0; i--) {
       _work++;
       final int step = listed[i];
-      if (_nextOpening[step] != step) {
-        _nextOpening[step] = opening;
+      if (_steps.get(step, _stepOpening) == -1) {
+        _steps.set(step, _stepOpening, opening);
       }
-      opening = _nextOpening[step];
-      if (_nextSearching[step] != step) {
-        _nextSearching[step] = searching;
+      opening = _steps.get(step, _stepOpening);
+      if (_steps.get(step, _stepSearching) == -1) {
+        _steps.set(step, _stepSearching, searching);
       }
-      searching = _nextSearching[step];
+      searching = _steps.get(step, _stepSearching);
     }
     return id;
   }
 
-  /// The tag the step from [pos] reads, or null: a step reads at most one,
+  /// The tag the step from [pos] reads, or null.
+  _HtmlToken? _tagAt(int pos) => _tagOf(_stepFrom(pos));
+
+  /// The tag the step [step] reads, or null: a step reads at most one,
   /// after the text before it.
-  _HtmlToken? _tagAt(int pos) {
-    final int end = _stepTokensEnd[pos];
-    if (end == _stepTokens[pos]) {
+  _HtmlToken? _tagOf(int step) {
+    final int tokens = _steps.get(step, _stepTokens);
+    if (tokens & 3 == 0) {
       return null;
     }
-    final _HtmlToken last = _tokenizer.tokens[end - 1];
+    final _HtmlToken last = _tokenizer.tokens[(tokens >> 2) + (tokens & 3) - 1];
     return last.kind == _HtmlTokenKind.text ? null : last;
   }
 
@@ -797,7 +1118,21 @@ final class InlinePictureRun {
   bool _closesIn(int pos, int entry) {
     final _HtmlToken tag = _tagAt(pos)!;
     if (tag.kind == _HtmlTokenKind.closeTag) {
-      return _closingNameSet(entry).contains(tag.name);
+      final int? name = _tagIds[tag.name];
+      if (name == null) {
+        return false;
+      }
+      for (
+        int at = _entries.get(entry, _entryNames);
+        at != -1;
+        at = _names.get(at, _nameNext)
+      ) {
+        _work++;
+        if (_names.get(at, _nameTag) == name) {
+          return true;
+        }
+      }
+      return false;
     }
     final int list = _closeRuleListIndex(
       _openingCloseRulesOf(tag.name, resolveHtml: _resolveHtml),
@@ -811,8 +1146,9 @@ final class InlinePictureRun {
   /// search that closes one.
   int _nextChange(int pos, int entry, {required bool full}) {
     final int chain = _chainAt(pos);
-    final int next = full ? html.length : _nextOpening[pos];
-    final int searching = _nextSearching[pos];
+    final int step = _stepFrom(pos);
+    final int next = full ? html.length : _steps.get(step, _stepOpening);
+    final int searching = _steps.get(step, _stepSearching);
     if (searching >= next) {
       return next;
     }
@@ -825,122 +1161,226 @@ final class InlinePictureRun {
       chain,
       pos,
       next,
-      _closingNames(entry),
+      _entries.get(entry, _entryNames),
       _searchedRules(entry),
     );
   }
 
+  /// Marks the names of the list [names] as the ones [_firstClosing] leaves
+  /// out when asked to.
+  void _markNames(int names) {
+    _mark++;
+    for (int at = names; at != -1; at = _names.get(at, _nameNext)) {
+      _work++;
+      _marks[_names.get(at, _nameTag)] = _mark;
+    }
+  }
+
   /// The first position from [pos] on the chain [chain], before [bound],
-  /// where a step reads a closing tag of one of [names] or an opening tag
+  /// where a step reads a closing tag of one of the list [names], those
+  /// [_markNames] marked last left out when [unmarked], or an opening tag
   /// with one of the searches [rules] has a bit for; [bound] when there is
   /// none.
   int _firstClosing(
     int chain,
     int pos,
     int bound,
-    Iterable<String> names,
-    int rules,
-  ) {
+    int names,
+    int rules, {
+    bool unmarked = false,
+  }) {
     int first = bound;
-    for (final String name in names) {
+    for (int at = names; at != -1; at = _names.get(at, _nameNext)) {
+      final int tag = _names.get(at, _nameTag);
+      if (unmarked) {
+        _work++;
+        if (_marks[tag] == _mark) {
+          continue;
+        }
+      }
+      final String name = _tagNames[tag];
       first = math.min(
         first,
-        _firstOf(chain, pos, (_TagChain listed) => listed.closing[name]),
+        _firstOf(chain, pos, (_TagChain listed) => listed.closing?[name]),
       );
     }
     for (int list = 0; list < _closeRuleLists.length; list++) {
       if (rules & _closeRuleListBits[list] != 0) {
         first = math.min(
           first,
-          _firstOf(chain, pos, (_TagChain listed) => listed.searching[list]),
+          _firstOf(chain, pos, (_TagChain listed) => listed.searching?[list]),
         );
       }
     }
     return first;
   }
 
-  /// The names of the closing tags that close an element of [entry]: the
-  /// name of its last element, and each name that closes one of the entry
-  /// below unless the last element stops its search.
-  List<String> _closingNames(int entry) {
-    final List<int> pending = <int>[];
-    for (int at = entry; _stacks[at].closingNames == null;) {
-      pending.add(at);
-      at = _stacks[at].parent;
-    }
-    for (int i = pending.length - 1; i >= 0; i--) {
-      final _OpenTags open = _stacks[pending[i]];
-      final List<String> below = _stacks[open.parent].closingNames!;
-      final List<String> names = <String>[open.tag];
-      for (final String name in below) {
-        _work++;
-        if (name != open.tag && !_closingTagStops(name).contains(open.tag)) {
-          names.add(name);
-        }
-      }
-      open.closingNames = names;
-    }
-    return _stacks[entry].closingNames!;
-  }
-
-  /// [_closingNames] of [entry] as a set.
-  Set<String> _closingNameSet(int entry) =>
-      _stacks[entry].closingNameSet ??= _closingNames(entry).toSet();
-
-  /// A bit for each search of [_closeRules] that closes an element of
-  /// [entry] ([_searched]).
-  int _searchedRules(int entry) {
-    final _OpenTags open = _stacks[entry];
-    if (open.searchedRules == -1) {
-      final Int32List closes = _searched(entry);
-      int bits = 0;
-      for (int r = 0; r < closes.length; r++) {
-        if (closes[r] != -1) {
-          bits |= 1 << r;
-        }
-      }
-      _work += closes.length;
-      open.searchedRules = bits;
-    }
-    return open.searchedRules;
-  }
-
-  void _step(int pos) {
-    _stepTokens[pos] = _tokenizer.tokens.length;
+  /// Reads the step from [pos] and answers its row.
+  int _step(int pos) {
+    final int first = _tokenizer.tokens.length;
     final int passed = _index.passed;
     final int next = _tokenizer.step(pos);
     _work += 1 + next - pos - (_index.passed - passed);
-    _stepTokensEnd[pos] = _tokenizer.tokens.length;
-    _stepNext[pos] = next;
+    final int step = _steps.add();
+    // A step reads at most the text before a tag and the tag.
+    _steps
+      ..set(step, _stepTokens, first << 2 | (_tokenizer.tokens.length - first))
+      ..set(step, _stepNext, next)
+      ..set(step, _stepChain, -1)
+      ..set(step, _stepOpening, -1)
+      ..set(step, _stepSearching, -1);
+    _stepAt[pos] = step + 1;
+    return step;
   }
 
-  /// The entry of the open elements of [below] with one more of [tag] above
-  /// them, or -1 once [_entryCap] entries are interned or for no [below].
-  int _entryAbove(int below, String tag) {
-    if (below == -1) {
-      return -1;
-    }
-    final Map<int, int> byBelow = _above[tag] ??= <int, int>{};
-    final int? known = byBelow[below];
+  /// The number of [tag], given one if it has none.
+  int _tagIdOf(String tag) {
+    final int? known = _tagIds[tag];
     if (known != null) {
       return known;
     }
-    if (_stacks.length >= _entryCap) {
+    final int id = _tagNames.length;
+    _tagIds[tag] = id;
+    _tagNames.add(tag);
+    int closes = 0;
+    int stops = 0;
+    for (int rule = 0; rule < _closeRules.length; rule++) {
+      if (_closeRules[rule].targets.contains(tag)) {
+        closes |= 1 << rule;
+      } else if (_closeRules[rule].stopAt.contains(tag)) {
+        stops |= 1 << rule;
+      }
+    }
+    _tagSearches.add(closes | stops << _closeRules.length);
+    if (id >= _marks.length) {
+      _marks = Int32List(_marks.length * 2)..setAll(0, _marks);
+    }
+    return id;
+  }
+
+  /// The entry of the open elements of [below] with one more of [tag] above
+  /// them, or -1 once [_entryCap] entries or nodes of lists of names are
+  /// interned or for no [below].
+  int _entryAbove(int below, String tag) =>
+      below == -1 ? -1 : _entryAboveTag(below, _tagIdOf(tag));
+
+  /// [_entryAbove] for the tag numbered [tag].
+  int _entryAboveTag(int below, int tag) {
+    if (below == -1) {
       return -1;
     }
-    return byBelow[below] = () {
+    final int known = _entryIndex.find(below, tag);
+    if (known != -1) {
+      return known;
+    }
+    if (_entries.length >= _entryCap) {
+      return -1;
+    }
+    final int names = _namesAbove(_entries.get(below, _entryNames), tag);
+    if (names == _noNames) {
+      return -1;
+    }
+    _work++;
+    final int rules = _closeRules.length;
+    final int searches = _tagSearches[tag];
+    final int closes = searches & ((1 << rules) - 1);
+    final int stops = searches >> rules;
+    final int entry = _entries.add();
+    // An entry whose tag no search ends at shares the elements the searches
+    // find with the entry below.
+    int found = _entries.get(below, _entryFound);
+    if (searches != 0) {
+      final int foundBelow = found;
+      found = _found.add();
+      for (int rule = 0; rule < rules; rule++) {
+        _found.set(
+          found,
+          rule,
+          closes & 1 << rule != 0
+              ? entry
+              : stops & 1 << rule != 0
+              ? -1
+              : _found.get(foundBelow, rule),
+        );
+      }
+      _found.set(found, rules, closes | _found.get(foundBelow, rules) & ~stops);
+      _work += 1 + rules;
+    }
+    _entries
+      ..set(entry, _entryParent, below)
+      ..set(entry, _entryTag, tag)
+      ..set(entry, _entryDepth, _entries.get(below, _entryDepth) + 1)
+      ..set(
+        entry,
+        _entryHash,
+        (_entries.get(below, _entryHash) * _hashBase +
+                _tagNames[tag].hashCode % _hashPrime) %
+            _hashPrime,
+      )
+      ..set(entry, _entryHeld, -1)
+      ..set(entry, _entryNames, names)
+      ..set(entry, _entryFound, found);
+    _entryIndex.insert(entry);
+    return entry;
+  }
+
+  /// The list of the names of the closing tags that close an element of
+  /// the entry with an element of [tag] above the entry whose list is
+  /// [below]: the name of its last element, and each name that closes one
+  /// of the entry below unless the last element stops its search; or
+  /// [_noNames] once [_entryCap] nodes are interned.
+  ///
+  /// A list is a set: the name of [tag] goes on top unless the list below
+  /// holds it, and where [tag] stops the search of names below, the nodes
+  /// above the lowest of those are built again without them.
+  int _namesAbove(int below, int tag) {
+    final String name = _tagNames[tag];
+    final List<int> walked = _walked..clear();
+    bool held = false;
+    // The lowest node of the walk whose name [tag] stops, or -1.
+    int lowest = -1;
+    for (int at = below; at != -1; at = _names.get(at, _nameNext)) {
       _work++;
-      _stacks.add(
-        _OpenTags(
-          below,
-          tag,
-          _stacks[below].depth + 1,
-          (_stacks[below].hash * _hashBase + tag.hashCode % _hashPrime) %
-              _hashPrime,
-        ),
-      );
-      return _stacks.length - 1;
-    }();
+      walked.add(at);
+      final int other = _names.get(at, _nameTag);
+      if (other == tag) {
+        held = true;
+      } else if (_closingTagStops(_tagNames[other]).contains(name)) {
+        lowest = walked.length - 1;
+      }
+    }
+    int names = below;
+    if (lowest != -1) {
+      names = _names.get(walked[lowest], _nameNext);
+      for (int i = lowest - 1; i >= 0 && names != _noNames; i--) {
+        _work++;
+        final int other = _names.get(walked[i], _nameTag);
+        if (other == tag ||
+            !_closingTagStops(_tagNames[other]).contains(name)) {
+          names = _nameAbove(names, other);
+        }
+      }
+    }
+    return held || names == _noNames ? names : _nameAbove(names, tag);
+  }
+
+  /// The node of [tag] above the list [below], or [_noNames] once
+  /// [_entryCap] nodes are interned.
+  int _nameAbove(int below, int tag) {
+    final int known = _nameIndex.find(below, tag);
+    if (known != -1) {
+      return known;
+    }
+    if (_names.length >= _entryCap) {
+      return _noNames;
+    }
+    _work++;
+    final int node = _names.add();
+    _names
+      ..set(node, _nameNext, below)
+      ..set(node, _nameTag, tag);
+    _nameIndex.insert(node);
+    return node;
   }
 
   /// The last position where a tag begins that can lead to a child of the
@@ -960,13 +1400,12 @@ final class InlinePictureRun {
   /// another of the same depth can lead back to it, so those entries take
   /// the least positions that hold for all of them.
   int _heldAfter(int entry, int lowest) {
-    final _OpenTags open = _stacks[entry];
-    final int known = open.heldAfter(lowest);
-    if (known != _OpenTags.unknown) {
+    final int known = _heldKnown(entry, lowest);
+    if (known != _unknown) {
       return known;
     }
-    if (open.depth < lowest) {
-      open.hold(lowest, html.length);
+    if (_entries.get(entry, _entryDepth) < lowest) {
+      _hold(entry, lowest, html.length);
       return html.length;
     }
     final Map<int, int> group = <int, int>{entry: -1};
@@ -983,9 +1422,25 @@ final class InlinePictureRun {
       changed = changed || group.length != size;
     }
     group.forEach((int member, int reach) {
-      _stacks[member].hold(lowest, reach);
+      _hold(member, lowest, reach);
     });
     return group[entry]!;
+  }
+
+  /// [_heldAfter] for [entry] and [lowest] once known, or [_unknown].
+  ///
+  /// An entry keeps one position, with the [lowest] it is for: a reading
+  /// that holds its picture holds it as the element at index 1, so the
+  /// readings ask for one [lowest] for each entry, and a position kept for
+  /// the other reads as not known.
+  int _heldKnown(int entry, int lowest) {
+    final int held = _entries.get(entry, _entryHeld);
+    return held >= 0 && held & 1 == lowest - 1 ? (held >> 1) - 1 : _unknown;
+  }
+
+  /// Keeps [position] as [_heldAfter] for [entry] and [lowest].
+  void _hold(int entry, int lowest, int position) {
+    _entries.set(entry, _entryHeld, (position + 1) * 2 + lowest - 1);
   }
 
   /// [_heldAfter] for [entry], with the entries of its depth in [group] at
@@ -993,7 +1448,7 @@ final class InlinePictureRun {
   /// group.
   int _reachFrom(int entry, int lowest, Map<int, int> group) {
     final _HtmlTagIndex tags = _tags;
-    final int depth = _stacks[entry].depth;
+    final int depth = _entries.get(entry, _entryDepth);
     int reach = -1;
     // Where the open elements lead after a tag at or before [last] leaves
     // those of [kept], the tag [opened] after them if set.
@@ -1011,9 +1466,9 @@ final class InlinePictureRun {
         return;
       }
       final int after;
-      if (_stacks[next].depth == depth) {
-        final int known = _stacks[next].heldAfter(lowest);
-        after = known != _OpenTags.unknown ? known : (group[next] ??= -1);
+      if (_entries.get(next, _entryDepth) == depth) {
+        final int known = _heldKnown(next, lowest);
+        after = known != _unknown ? known : (group[next] ??= -1);
       } else {
         after = _heldAfter(next, lowest);
       }
@@ -1029,17 +1484,20 @@ final class InlinePictureRun {
         bool closesLowest = false;
         for (int r = first; r < rules.length; r++) {
           _work++;
-          final int closed = _searched(kept)[rules[r]];
+          final int closed = _found.get(
+            _entries.get(kept, _entryFound),
+            rules[r],
+          );
           if (closed == -1) {
             continue;
           }
-          final int at = _stacks[closed].depth;
+          final int at = _entries.get(closed, _entryDepth);
           if (at == lowest) {
             closesLowest = true;
             break;
           }
           if (at > lowest) {
-            kept = _stacks[closed].parent;
+            kept = _entries.get(closed, _entryParent);
           }
         }
         if (closesLowest) {
@@ -1059,108 +1517,264 @@ final class InlinePictureRun {
     // A closing tag closes the highest element of its name, unless an
     // element it stops at is higher.
     final Set<String> higher = <String>{};
-    for (int at = entry; _stacks[at].depth >= lowest; at = _stacks[at].parent) {
+    for (
+      int at = entry;
+      _entries.get(at, _entryDepth) >= lowest;
+      at = _entries.get(at, _entryParent)
+    ) {
       _work++;
-      final _OpenTags element = _stacks[at];
-      final String tag = element.tag;
+      final String tag = _tagNames[_entries.get(at, _entryTag)];
       final int last = tags.lastClose(tag);
       if (last > reach &&
           !higher.contains(tag) &&
           !_closingTagStops(tag).any(higher.contains)) {
-        if (element.depth == lowest) {
+        if (_entries.get(at, _entryDepth) == lowest) {
           reach = math.max(reach, last);
         } else {
-          leave(last, element.parent, null);
+          leave(last, _entries.get(at, _entryParent), null);
         }
       }
       higher.add(tag);
     }
     return reach;
   }
+}
 
-  /// For each search of [_closeRules] from the last element of
-  /// [entry] down, the entry whose last element it closes, or -1 when it
-  /// closes none.
-  Int32List _searched(int entry) {
-    final Int32List? known = _stacks[entry].closes;
-    if (known != null) {
-      return known;
+/// The fields of a row of [InlinePictureRun._entries]: the entry below, the
+/// number of the last tag, the index of the last element (the root alone
+/// is 0), a hash of the tags from the root up (each the one below times
+/// [_hashBase] plus the last tag's, modulo [_hashPrime]),
+/// [InlinePictureRun._heldAfter] once known (one more than the position,
+/// twice, plus one for the picture) or -1, the list of closing names and
+/// the row of [InlinePictureRun._found].
+const int _entryParent = 0;
+const int _entryTag = 1;
+const int _entryDepth = 2;
+const int _entryHash = 3;
+const int _entryHeld = 4;
+const int _entryNames = 5;
+const int _entryFound = 6;
+const int _entryFields = 7;
+
+/// A position of [InlinePictureRun._heldAfter] not yet known.
+const int _unknown = -2;
+
+/// The tags of the only children of a picture that give its node anything
+/// ([_PictureSources]): the readings of a run keep the attributes of these
+/// alone.
+const Set<String> _pictureChildTags = <String>{'img', 'source'};
+
+/// The fields of a step of the tokenizer: where its tokens begin in the
+/// tokenizer's list, times four, plus how many there are (two at most);
+/// where the next step begins; the chain that lists it, or -1; and, once a
+/// chain lists it, the first position from it on the chain where a step
+/// reads an opening tag that adds an element, and where a step reads a
+/// closing tag or an opening tag that searches the open elements, the
+/// length of the text when there is none.
+const int _stepTokens = 0;
+const int _stepNext = 1;
+const int _stepChain = 2;
+const int _stepOpening = 3;
+const int _stepSearching = 4;
+const int _stepFields = 5;
+
+/// The fields of a node of a list of closing names: the list below and the
+/// number of the name.
+const int _nameNext = 0;
+const int _nameTag = 1;
+const int _nameFields = 2;
+
+/// No list of closing names: the run holds as many nodes as it can.
+const int _noNames = -2;
+
+/// The fields of a recorded state: the position, the entry of the open
+/// elements twice and one more once the picture is held, the reading's
+/// number and the number of children its picture had.
+const int _statePos = 0;
+const int _stateKey = 1;
+const int _stateReading = 2;
+const int _stateChildren = 3;
+const int _stateFields = 4;
+
+/// The fields of a record of a reading's open elements above an index at a
+/// position: the position, the number of elements above the index and the
+/// hash of their tags; the reading's number; the index, the entry of the
+/// elements through it and of all of them; the length of the trail when it
+/// came there; the first position from which a step closed an element at
+/// or below the index, or the reading read no further (-1 until then);
+/// the most open elements the reading had from there to that position;
+/// and, for the first record of each size at its position, the first
+/// record of the next size recorded there, and for the first of all, the
+/// first record of the last size.
+const int _abovePos = 0;
+const int _aboveSize = 1;
+const int _aboveHash = 2;
+const int _aboveReading = 3;
+const int _aboveIndexField = 4;
+const int _aboveLower = 5;
+const int _aboveEntry = 6;
+const int _aboveTrail = 7;
+const int _aboveUntil = 8;
+const int _aboveMost = 9;
+const int _aboveNextSize = 10;
+const int _aboveLastSize = 11;
+const int _aboveFields = 12;
+
+/// The fields of a trail step: where it begins, and the entry after it or
+/// -1 minus the row of what the reading followed.
+const int _trailAt = 0;
+const int _trailEntry = 1;
+const int _trailFields = 2;
+
+/// The fields of what a reading followed: the record, the entry of the
+/// reading's elements through its index, and where it went on to.
+const int _followedAbove = 0;
+const int _followedLower = 1;
+const int _followedUntil = 2;
+const int _followedFields = 3;
+
+/// Rows of a fixed number of integer fields, numbered from 0 as they are
+/// added, kept in pages so that adding a row never copies more than the
+/// first page.
+final class _IntRows {
+  _IntRows(this.width);
+
+  /// The fields of each row.
+  final int width;
+
+  /// The rows of each page past the first, which grows to as many.
+  static const int _pageBits = 10;
+  static const int _pageRows = 1 << _pageBits;
+
+  final List<Int32List> _pages = <Int32List>[];
+
+  /// The number of rows.
+  int length = 0;
+
+  /// The bytes the pages take.
+  int get bytes {
+    int bytes = 0;
+    for (final Int32List page in _pages) {
+      bytes += page.lengthInBytes;
     }
-    final List<_HtmlCloseRule> rules = _closeRules;
-    // The entries whose searches are not yet known, the highest first.
-    final List<int> pending = <int>[];
-    for (int at = entry; at != -1 && _stacks[at].closes == null;) {
-      pending.add(at);
-      at = _stacks[at].parent;
-    }
-    for (int i = pending.length - 1; i >= 0; i--) {
-      final int at = pending[i];
-      final _OpenTags open = _stacks[at];
-      final Int32List closes = open.closes = Int32List(rules.length);
-      for (int r = 0; r < rules.length; r++) {
-        closes[r] = rules[r].targets.contains(open.tag)
-            ? at
-            : rules[r].stopAt.contains(open.tag) || open.parent == -1
-            ? -1
-            : _stacks[open.parent].closes![r];
+    return bytes;
+  }
+
+  /// Adds a row of zeros and answers its number.
+  int add() {
+    final int row = length++;
+    if (row < _pageRows) {
+      if (_pages.isEmpty) {
+        _pages.add(Int32List(width * 4));
+      } else if (row * width >= _pages[0].length) {
+        _pages[0] = Int32List(_pages[0].length * 2)..setAll(0, _pages[0]);
       }
-      _work += 1 + rules.length;
+    } else if (row & (_pageRows - 1) == 0) {
+      _pages.add(Int32List(width * _pageRows));
     }
-    return _stacks[entry].closes!;
+    return row;
+  }
+
+  /// Adds a row of the four fields given and answers its number.
+  int addRow4(int a, int b, int c, int d) {
+    final int row = add();
+    set(row, 0, a);
+    set(row, 1, b);
+    set(row, 2, c);
+    set(row, 3, d);
+    return row;
+  }
+
+  /// The field [field] of row [row].
+  @pragma('vm:prefer-inline')
+  int get(int row, int field) =>
+      _pages[row >> _pageBits][(row & (_pageRows - 1)) * width + field];
+
+  /// Sets the field [field] of row [row] to [value].
+  @pragma('vm:prefer-inline')
+  void set(int row, int field, int value) {
+    _pages[row >> _pageBits][(row & (_pageRows - 1)) * width + field] = value;
   }
 }
 
-/// An entry of the open elements of a reading: the tags of a list of open
-/// elements, the root first, interned as the last tag above the entry of
-/// the elements below it.
-final class _OpenTags {
-  _OpenTags(this.parent, this.tag, this.depth, this.hash);
+/// An index of rows of an [_IntRows] by the values of one, two or three of
+/// their fields, open-addressed: a row a key names more than once is found
+/// as the first added.
+final class _RowIndex {
+  _RowIndex(this.rows, this.first, [this.second = -1, this.third = -1]);
 
-  /// A position of [heldAfter] not yet known.
-  static const int unknown = -2;
+  final _IntRows rows;
 
-  /// The entry of the elements below the last one, or -1 for the root.
-  final int parent;
+  /// The fields of the key, -1 for none.
+  final int first;
+  final int second;
+  final int third;
 
-  /// The tag of the last element.
-  final String tag;
+  /// Each slot one more than a row, or 0 for none.
+  Int32List _slots = Int32List(8);
+  int _count = 0;
 
-  /// The index of the last element; the root alone is 0.
-  final int depth;
+  /// The bytes the slots take.
+  int get bytes => _slots.lengthInBytes;
 
-  /// A hash of the tags from the root up, each the one below times
-  /// [_hashBase] plus the last tag's, modulo [_hashPrime].
-  final int hash;
+  /// A hash of a key, each product within the integers a double holds
+  /// exactly.
+  static int _hash(int a, int b, int c) {
+    int hash = a & 0xFFFFFFF;
+    hash = (hash * 31 + (b & 0xFFFFFFF)) & 0x3FFFFFFF;
+    hash = (hash * 31 + (c & 0xFFFFFFF)) & 0x3FFFFFFF;
+    hash = (hash * 0x5BD1E9) & 0x3FFFFFFF;
+    return hash ^ hash >> 13;
+  }
 
-  int _heldAfterRoot = unknown;
-  int _heldAfterPicture = unknown;
-
-  /// [InlinePictureRun._heldAfter] for the element at index `lowest - 1`,
-  /// or [unknown].
-  int heldAfter(int lowest) => lowest == 1 ? _heldAfterRoot : _heldAfterPicture;
-
-  /// Records [InlinePictureRun._heldAfter] for the element at index
-  /// `lowest - 1`.
-  void hold(int lowest, int position) {
-    if (lowest == 1) {
-      _heldAfterRoot = position;
-    } else {
-      _heldAfterPicture = position;
+  /// The row whose key is [a], [b] and [c], or -1.
+  int find(int a, [int b = 0, int c = 0]) {
+    final Int32List slots = _slots;
+    final int mask = slots.length - 1;
+    for (int i = _hash(a, b, c) & mask; ; i = (i + 1) & mask) {
+      final int slot = slots[i];
+      if (slot == 0) {
+        return -1;
+      }
+      final int row = slot - 1;
+      if (rows.get(row, first) == a &&
+          (second == -1 || rows.get(row, second) == b) &&
+          (third == -1 || rows.get(row, third) == c)) {
+        return row;
+      }
     }
   }
 
-  /// [InlinePictureRun._searched], once known.
-  Int32List? closes;
+  /// Adds [row] under its key.
+  void insert(int row) {
+    if ((_count + 1) * 4 > _slots.length * 3) {
+      final Int32List old = _slots;
+      _slots = Int32List(old.length * 2);
+      for (final int slot in old) {
+        if (slot != 0) {
+          _place(slot - 1);
+        }
+      }
+    }
+    _place(row);
+    _count++;
+  }
 
-  /// [InlinePictureRun._closingNames], once known; none for the root, which
-  /// no search reads.
-  late List<String>? closingNames = parent == -1 ? const <String>[] : null;
-
-  /// [InlinePictureRun._closingNameSet], once known.
-  Set<String>? closingNameSet;
-
-  /// [InlinePictureRun._searchedRules], once known, or -1.
-  int searchedRules = -1;
+  void _place(int row) {
+    final Int32List slots = _slots;
+    final int mask = slots.length - 1;
+    int i =
+        _hash(
+          rows.get(row, first),
+          second == -1 ? 0 : rows.get(row, second),
+          third == -1 ? 0 : rows.get(row, third),
+        ) &
+        mask;
+    while (slots[i] != 0) {
+      i = (i + 1) & mask;
+    }
+    slots[i] = row + 1;
+  }
 }
 
 /// The steps from a position, listed by the tags they read, up to the
@@ -1178,68 +1792,17 @@ final class _TagChain {
   int next = -1;
 
   /// Where a step reads an opening tag, by its searches in
-  /// [_closeRuleLists].
-  final List<List<int>?> searching = List<List<int>?>.filled(
-    _closeRuleLists.length,
-    null,
-  );
+  /// [_closeRuleLists], once one does.
+  List<List<int>?>? searching;
 
-  /// Where a step reads a closing tag, by its name.
-  final Map<String, List<int>> closing = <String, List<int>>{};
+  /// Where a step reads a closing tag, by its name, once one does.
+  Map<String, List<int>>? closing;
 }
 
-/// The records of the readings that came to one position: by the number
-/// of elements above their index and the hash of their tags.
-final class _Aboves {
-  /// The numbers of elements above the index the records hold.
-  final List<int> sizes = <int>[];
-
-  /// The records by their number of elements above the index times
-  /// [_hashPrime] plus the hash of their tags.
-  final Map<int, _Above> byKey = <int, _Above>{};
-}
-
-/// The prime and base of [_OpenTags.hash]; products of the two stay within
+/// The prime and base of [_entryHash]; products of the two stay within
 /// the integers a double holds exactly.
 const int _hashPrime = 33554393;
 const int _hashBase = 1048573;
-
-/// A reading's open elements above [index] at a position it came to, kept
-/// until a tag closes one at or below [index], or the reading stops.
-final class _Above {
-  _Above(
-    this.reading,
-    this.index,
-    this.lower,
-    this.depth,
-    this.entry,
-    this.trail,
-  ) : most = depth;
-
-  final _PictureReading reading;
-
-  /// The index of the highest element the part above leaves out.
-  final int index;
-
-  /// The entry of the elements through [index].
-  final int lower;
-
-  /// The number of open elements.
-  final int depth;
-
-  /// The entry of the open elements.
-  final int entry;
-
-  /// The length of the reading's trail when it came there.
-  final int trail;
-
-  /// The first position from which a step closed an element at or below
-  /// [index], or the reading read no further.
-  int until = -1;
-
-  /// The most open elements the reading had from there to [until].
-  int most;
-}
 
 /// Each list of searches [_openingTagCloseRules] holds, once.
 final List<List<_HtmlCloseRule>> _closeRuleLists = () {
@@ -1389,41 +1952,51 @@ final class _HtmlTagIndex {
 /// One reading of an [InlinePictureRun] from an opener: the first picture
 /// element at its top, and the children that picture gets.
 final class _PictureReading {
-  _PictureReading(this.run);
+  _PictureReading(this.run, this.trailEnd);
 
   final InlinePictureRun run;
 
+  /// The number of the reading in [InlinePictureRun._readings], once a
+  /// record names it, or -1.
+  int number = -1;
+
   /// The records of this reading's elements above an index that no tag
   /// has closed yet, the lowest index first.
-  final List<_Above> open = <_Above>[];
+  final List<int> open = <int>[];
 
-  /// Where a step changed the open elements while a record was open, and
-  /// the entry of the open elements after it, or where the reading
-  /// followed another and -1 minus the index of that in [followed].
-  final List<int> trailAt = <int>[];
-  final List<int> trailEntry = <int>[];
+  /// The row of [InlinePictureRun._trail] past the reading's last step;
+  /// its steps are the rows before it from where it began.
+  int trailEnd;
 
-  /// What the reading followed where its trail holds -1 minus the index
-  /// here: the record, the entry of the reading's elements through its
-  /// index, and where the reading went on to.
-  final List<(_Above, int, int)> followed = <(_Above, int, int)>[];
+  /// Adds a step of the trail at [pos] with [entry].
+  void addStep(int pos, int entry) {
+    final _IntRows trail = run._trail;
+    final int step = trail.add();
+    trail
+      ..set(step, _trailAt, pos)
+      ..set(step, _trailEntry, entry);
+    trailEnd = trail.length;
+  }
 
   /// Ends the records whose elements at or below their index a step at
   /// [pos] closed, leaving [kept] open elements.
   void close(int kept, int pos) {
-    while (open.isNotEmpty && open.last.index >= kept) {
-      final _Above above = open.removeLast()..until = pos;
-      if (open.isNotEmpty && above.most > open.last.most) {
+    final _IntRows aboves = run._aboves;
+    while (open.isNotEmpty && aboves.get(open.last, _aboveIndexField) >= kept) {
+      final int above = open.removeLast();
+      aboves.set(above, _aboveUntil, pos);
+      final int most = aboves.get(above, _aboveMost);
+      if (open.isNotEmpty && most > aboves.get(open.last, _aboveMost)) {
         // The record below was open for all this one was.
-        open.last.most = above.most;
+        aboves.set(open.last, _aboveMost, most);
       }
     }
   }
 
   /// Notes that the reading had [depth] open elements.
   void reach(int depth) {
-    if (open.isNotEmpty && depth > open.last.most) {
-      open.last.most = depth;
+    if (open.isNotEmpty && depth > run._aboves.get(open.last, _aboveMost)) {
+      run._aboves.set(open.last, _aboveMost, depth);
     }
   }
 
@@ -1432,78 +2005,8 @@ final class _PictureReading {
     close(0, pos);
   }
 
-  /// The index in the trail of the first step from [from] on that begins at
-  /// or after [pos].
-  int _stepsBefore(int pos, int from) {
-    int low = from;
-    int high = trailAt.length;
-    while (low < high) {
-      run._work++;
-      final int middle = (low + high) >> 1;
-      if (trailAt[middle] < pos) {
-        low = middle + 1;
-      } else {
-        high = middle;
-      }
-    }
-    return low;
-  }
-
-  /// The entry of the open elements before the step at [pos], from the
-  /// trail from [from] on, null when no step changed them there, or -1 when
-  /// the entries the run holds leave none for them.
-  int? entryBefore(int pos, int from) {
-    // Where the reading followed another, the elements above the index it
-    // followed are the other's up to where it went on to, on the reading's
-    // own elements through that index.
-    final List<(_Above, int)> followedAbove = <(_Above, int)>[];
-    _PictureReading reading = this;
-    int at = pos;
-    int start = from;
-    int entry;
-    while (true) {
-      final int steps = reading._stepsBefore(at, start);
-      if (steps == start) {
-        if (followedAbove.isEmpty) {
-          return null;
-        }
-        entry = followedAbove.last.$1.entry;
-        break;
-      }
-      final int step = reading.trailEntry[steps - 1];
-      if (step >= 0) {
-        entry = step;
-        break;
-      }
-      final (_Above above, int lower, int until) = reading.followed[-1 - step];
-      followedAbove.add((above, lower));
-      at = math.min(at, until);
-      start = above.trail;
-      reading = above.reading;
-    }
-    for (int i = followedAbove.length - 1; i >= 0; i--) {
-      final (_Above above, int lower) = followedAbove[i];
-      final List<String> tags = <String>[];
-      for (
-        int at = entry;
-        run._stacks[at].depth > above.index;
-        at = run._stacks[at].parent
-      ) {
-        run._work++;
-        tags.add(run._stacks[at].tag);
-      }
-      entry = lower;
-      for (int t = tags.length - 1; t >= 0 && entry != -1; t--) {
-        entry = run._entryAbove(entry, tags[t]);
-      }
-      if (entry == -1) {
-        return -1;
-      }
-    }
-    return entry;
-  }
-
-  /// The first picture element at the top of the fragment, once read.
+  /// The first picture element at the top of the fragment, while the
+  /// reading reads.
   _HtmlElement? picture;
 
   /// What the children of [picture] give, once the reading has ended, or
@@ -1513,14 +2016,18 @@ final class _PictureReading {
   /// What the children [picture] gets after the reading stopped give.
   _PictureSources _rest = _PictureSources.none;
 
-  /// What the children of [picture] give from each index, from the last.
-  List<_PictureSources>? _from;
+  /// Once the reading has ended, the indexes of the children of its picture
+  /// that change what the children from there on give, in order, and what
+  /// the children from each give.
+  List<int>? _changeAt;
+  List<_PictureSources>? _changes;
 
   /// Ends the reading at the end of the fragment, or where its picture
   /// closed.
   void finish() {
-    final _HtmlElement? picture = this.picture;
-    sources = picture == null ? null : _sourcesFrom(0);
+    if (picture != null) {
+      _keepSources();
+    }
   }
 
   /// Ends the reading where it came to the open elements [earlier] had
@@ -1532,27 +2039,50 @@ final class _PictureReading {
       return;
     }
     _rest = earlier._sourcesFrom(index);
-    sources = _sourcesFrom(0);
+    _keepSources();
   }
 
-  _PictureSources _sourcesFrom(int index) {
+  /// Keeps what the children of [picture] from each index give, and lets
+  /// the picture go.
+  void _keepSources() {
     final List<_HtmlNode> children = picture!.children;
-    final List<_PictureSources> from = _from ??= () {
-      final List<_PictureSources> sums = List<_PictureSources>.filled(
-        children.length + 1,
-        _rest,
+    final List<int> changeAt = <int>[];
+    final List<_PictureSources> changes = <_PictureSources>[];
+    _PictureSources from = _rest;
+    for (int i = children.length - 1; i >= 0; i--) {
+      final _PictureSources before = from.after(
+        children[i],
+        sanitizeUrls: run._sanitizeUrls,
+        imageUrlPolicy: run._imageUrlPolicy,
       );
-      for (int i = children.length - 1; i >= 0; i--) {
-        sums[i] = sums[i + 1].after(
-          children[i],
-          sanitizeUrls: run._sanitizeUrls,
-          imageUrlPolicy: run._imageUrlPolicy,
-        );
+      if (!identical(before, from)) {
+        changeAt.add(i);
+        changes.add(before);
       }
-      run._work += children.length + 1;
-      return sums;
-    }();
-    return from[index];
+      from = before;
+    }
+    run._work += children.length + 1;
+    _changeAt = changeAt.reversed.toList(growable: false);
+    _changes = changes.reversed.toList(growable: false);
+    sources = from;
+    picture = null;
+  }
+
+  /// What the children of the picture from [index] on give.
+  _PictureSources _sourcesFrom(int index) {
+    final List<int> changeAt = _changeAt!;
+    int low = 0;
+    int high = changeAt.length;
+    while (low < high) {
+      run._work++;
+      final int middle = (low + high) >> 1;
+      if (changeAt[middle] < index) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    return low == changeAt.length ? _rest : _changes![low];
   }
 }
 
@@ -1815,6 +2345,7 @@ final class _HtmlTokenizer {
     required this.resolveHtml,
     required this.trackSpans,
     this.index,
+    this.keptAttributes,
   });
 
   final String html;
@@ -1823,6 +2354,17 @@ final class _HtmlTokenizer {
 
   /// Answers the searches that can read on to the end of [html], when set.
   final _HtmlScanIndex? index;
+
+  /// When set, the tags whose attributes the tokens keep: a tag of another
+  /// name is read to its end as any tag is, and its token, one for each
+  /// name and kind of tag, holds no attribute.
+  final Set<String>? keptAttributes;
+
+  /// The tokens of the tags whose attributes are not kept, by name: the
+  /// opening tags, those that close themselves, and the closing tags.
+  final Map<String, _HtmlToken> _openTokens = <String, _HtmlToken>{};
+  final Map<String, _HtmlToken> _voidTokens = <String, _HtmlToken>{};
+  final Map<String, _HtmlToken> _closeTokens = <String, _HtmlToken>{};
 
   /// The tokens read so far.
   final List<_HtmlToken> tokens = <_HtmlToken>[];
@@ -1952,7 +2494,9 @@ final class _HtmlTokenizer {
                   startLineDelta: _line,
                   endLineDelta: endLine,
                 )
-              : _HtmlToken.close(tagName),
+              : this.keptAttributes == null
+              ? _HtmlToken.close(tagName)
+              : _closeTokens[tagName] ??= _HtmlToken.close(tagName),
         );
       }
       if (trackSpans) {
@@ -1980,6 +2524,9 @@ final class _HtmlTokenizer {
     }
 
     final String tagName = html.substring(pos + 1, nameEnd).toLowerCase();
+    final Set<String>? keptAttributes = this.keptAttributes;
+    final bool keepsAttributes =
+        keptAttributes == null || keptAttributes.contains(tagName);
     final Map<String, String> attrs = <String, String>{};
     bool selfClosing = false;
     int? tagEnd;
@@ -2019,7 +2566,9 @@ final class _HtmlTokenizer {
         i++;
         continue;
       }
-      final String attrName = html.substring(attrStart, i).toLowerCase();
+      final String? attrName = keepsAttributes
+          ? html.substring(attrStart, i).toLowerCase()
+          : null;
       while (i < len && _isAsciiWhitespace(html.codeUnitAt(i))) {
         i++;
       }
@@ -2046,7 +2595,9 @@ final class _HtmlTokenizer {
                 i++;
               }
             }
-            attrValue = decodeHtmlEntities(html.substring(valStart, i));
+            if (keepsAttributes) {
+              attrValue = decodeHtmlEntities(html.substring(valStart, i));
+            }
             if (i < len && html.codeUnitAt(i) == q) {
               i++;
             }
@@ -2059,11 +2610,13 @@ final class _HtmlTokenizer {
               }
               i++;
             }
-            attrValue = decodeHtmlEntities(html.substring(valStart, i));
+            if (keepsAttributes) {
+              attrValue = decodeHtmlEntities(html.substring(valStart, i));
+            }
           }
         }
       }
-      if (!attrs.containsKey(attrName)) {
+      if (attrName != null && !attrs.containsKey(attrName)) {
         attrs[attrName] = attrValue;
       }
     }
@@ -2134,7 +2687,13 @@ final class _HtmlTokenizer {
               startLineDelta: _line,
               endLineDelta: endLine,
             )
-          : _HtmlToken.open(tagName, attrs, selfClosing: isVoid),
+          : keepsAttributes
+          ? _HtmlToken.open(tagName, attrs, selfClosing: isVoid)
+          : (isVoid ? _voidTokens : _openTokens)[tagName] ??= _HtmlToken.open(
+              tagName,
+              const <String, String>{},
+              selfClosing: isVoid,
+            ),
     );
     if (trackSpans) {
       _line = endLine;
@@ -2144,15 +2703,24 @@ final class _HtmlTokenizer {
 }
 
 /// Answers the forward searches of [_HtmlTokenizer] over one HTML text
-/// that can read on to its end, from tables each built once, so readings of
+/// that can read on to its end, from lists each built once, so readings of
 /// the text from many starts read it a bounded number of times.
+///
+/// A list holds where its pattern occurs, in order, so it takes a word for
+/// each occurrence, and a search finds the first at or after its start by
+/// halving the list.
 final class _HtmlScanIndex {
   _HtmlScanIndex(this.html);
 
   final String html;
 
+  /// Where each pattern searched for begins.
   final Map<String, Int32List> _next = <String, Int32List>{};
-  final Map<String, Int32List> _rawTextEnds = <String, Int32List>{};
+
+  /// For each raw text element searched for, where each of its closing tags
+  /// begins, and where the text after it resumes.
+  final Map<String, (Int32List, Int32List)> _rawTextEnds =
+      <String, (Int32List, Int32List)>{};
   final Map<String, Map<int, int>> _nestedEnds = <String, Map<int, int>>{};
 
   /// Code units read to build the tables and to follow nested elements.
@@ -2175,29 +2743,68 @@ final class _HtmlScanIndex {
       find(pattern, from) == -1 ? html.length : from;
 
   /// [indexOf] for a caller that reads the text up to the answer itself.
-  int find(String pattern, int from) => (_next[pattern] ??= _table(
-    (int at) => html.startsWith(pattern, at) ? at : null,
-    -1,
-  ))[from];
+  int find(String pattern, int from) {
+    final Int32List at = _next[pattern] ??= () {
+      read += html.length;
+      final List<int> found = <int>[];
+      for (
+        int i = html.indexOf(pattern);
+        i != -1;
+        i = html.indexOf(pattern, i + 1)
+      ) {
+        found.add(i);
+      }
+      return Int32List.fromList(found);
+    }();
+    final int first = _firstFrom(at, from);
+    return first < at.length ? at[first] : -1;
+  }
+
+  /// The index of the first of [sorted] at or after [from], or its length.
+  static int _firstFrom(Int32List sorted, int from) {
+    int low = 0;
+    int high = sorted.length;
+    while (low < high) {
+      final int middle = (low + high) >> 1;
+      if (sorted[middle] < from) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    return low;
+  }
 
   /// Where the reading of a [tag] element whose text begins at [start]
   /// resumes, as `_skipDangerousElement` answers it without nesting.
   int rawTextEnd(String tag, int start) {
     final int len = html.length;
-    final Int32List ends = _rawTextEnds[tag] ??= _table((int lt) {
-      if (html.codeUnitAt(lt) != 0x3C ||
-          lt + 2 + tag.length > len ||
-          html.codeUnitAt(lt + 1) != 0x2F ||
-          !_matchesAsciiIgnoreCase(html, lt + 2, tag)) {
-        return null;
+    final (Int32List closers, Int32List ends) = _rawTextEnds[tag] ??= () {
+      read += len;
+      final List<int> closers = <int>[];
+      final List<int> ends = <int>[];
+      for (
+        int lt = html.indexOf('</');
+        lt != -1;
+        lt = html.indexOf('</', lt + 1)
+      ) {
+        if (lt + 2 + tag.length > len ||
+            !_matchesAsciiIgnoreCase(html, lt + 2, tag)) {
+          continue;
+        }
+        int after = lt + 2 + tag.length;
+        while (after < len && _isAsciiWhitespace(html.codeUnitAt(after))) {
+          after++;
+        }
+        if (after < len && html.codeUnitAt(after) == 0x3E) {
+          closers.add(lt);
+          ends.add(after + 1);
+        }
       }
-      int after = lt + 2 + tag.length;
-      while (after < len && _isAsciiWhitespace(html.codeUnitAt(after))) {
-        after++;
-      }
-      return after < len && html.codeUnitAt(after) == 0x3E ? after + 1 : null;
-    }, len);
-    final int end = ends[start];
+      return (Int32List.fromList(closers), Int32List.fromList(ends));
+    }();
+    final int first = _firstFrom(closers, start);
+    final int end = first < closers.length ? ends[first] : len;
     passed += end - start;
     return end;
   }
@@ -2277,19 +2884,6 @@ final class _HtmlScanIndex {
       ends[level] = len;
     }
     return len;
-  }
-
-  /// A table of what [at] answers at each index of [html], or, where it
-  /// answers null, what the table holds at the next index; [none] past the
-  /// end.
-  Int32List _table(int? Function(int at) at, int none) {
-    final int len = html.length;
-    read += len;
-    final Int32List table = Int32List(len + 1)..[len] = none;
-    for (int i = len - 1; i >= 0; i--) {
-      table[i] = at(i) ?? table[i + 1];
-    }
-    return table;
   }
 }
 
