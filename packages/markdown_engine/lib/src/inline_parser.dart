@@ -3540,6 +3540,34 @@ void _countParenMathScanSteps(int delta) {
   }());
 }
 
+final Object _inlineHtmlPairingStepZoneKey = Object();
+
+/// Runs [action] and returns its result paired with the number of steps the
+/// pairing of raw inline HTML tags took inside [action]: each node written
+/// into an element, each element opened or closed, and each element a
+/// closing tag's search passed. Counted in debug builds only.
+@visibleForTesting
+(T, int) countInlineHtmlPairingSteps<T>(T Function() action) {
+  final _InlineRuleSteps counter = _InlineRuleSteps();
+  final T result = runZoned<T>(
+    action,
+    zoneValues: <Object?, Object?>{_inlineHtmlPairingStepZoneKey: counter},
+  );
+  return (result, counter.count);
+}
+
+@pragma('vm:prefer-inline')
+void _countInlineHtmlPairingSteps([int delta = 1]) {
+  assert(() {
+    final _InlineRuleSteps? counter =
+        Zone.current[_inlineHtmlPairingStepZoneKey] as _InlineRuleSteps?;
+    if (counter != null) {
+      counter.count += delta;
+    }
+    return true;
+  }());
+}
+
 final class _InlineItem {
   _InlineItem.node(MarkdownInlineNode node, {this.inlineDepth = 0})
     : _node = node,
@@ -7244,7 +7272,9 @@ final class _InlineHtmlFrame {
       isAutolink = false,
       anchorId = null,
       anchorName = null,
-      span = SourceSpan.zero;
+      span = SourceSpan.zero,
+      children = <MarkdownInlineNode>[],
+      contentStart = 0;
 
   _InlineHtmlFrame.mdContainer(this.mdNode, {required this.frameId})
     : kind = _InlineHtmlFrameKind.mdContainer,
@@ -7257,7 +7287,9 @@ final class _InlineHtmlFrame {
       isAutolink = false,
       anchorId = null,
       anchorName = null,
-      span = mdNode!.span;
+      span = mdNode!.span,
+      children = <MarkdownInlineNode>[],
+      contentStart = 0;
 
   _InlineHtmlFrame.mdLink(LinkNode link, {required this.frameId})
     : kind = _InlineHtmlFrameKind.mdLink,
@@ -7271,7 +7303,9 @@ final class _InlineHtmlFrame {
       isAutolink = link.isAutolink,
       anchorId = rawLinkAnchorId(link),
       anchorName = rawLinkAnchorName(link),
-      span = link.span;
+      span = link.span,
+      children = <MarkdownInlineNode>[],
+      contentStart = 0;
 
   _InlineHtmlFrame.htmlLink({
     required this.hasHref,
@@ -7286,7 +7320,9 @@ final class _InlineHtmlFrame {
        tagName = 'a',
        sanitizedOpenTag = '',
        mdNode = null,
-       isAutolink = false;
+       isAutolink = false,
+       children = <MarkdownInlineNode>[],
+       contentStart = 0;
 
   _InlineHtmlFrame.kbd({required this.span})
     : kind = _InlineHtmlFrameKind.kbd,
@@ -7300,12 +7336,20 @@ final class _InlineHtmlFrame {
       isBlocked = false,
       isAutolink = false,
       anchorId = null,
-      anchorName = null;
+      anchorName = null,
+      children = <MarkdownInlineNode>[],
+      contentStart = 0;
 
+  /// A phrasing element writes into [children], the list of the frame below
+  /// it, which already holds its opening tag: its content starts at
+  /// [contentStart] and its closing tag follows when it closes, so closing it
+  /// copies nothing.
   _InlineHtmlFrame.rawTag({
     required this.tagName,
     required this.sanitizedOpenTag,
     required this.span,
+    required this.children,
+    required this.contentStart,
   }) : kind = _InlineHtmlFrameKind.rawTag,
        frameId = 0,
        mdNode = null,
@@ -7330,21 +7374,47 @@ final class _InlineHtmlFrame {
   final String? anchorId;
   final String? anchorName;
   final SourceSpan span;
-  final List<MarkdownInlineNode> children = <MarkdownInlineNode>[];
+  final List<MarkdownInlineNode> children;
+  final int contentStart;
 
   bool get isLinkLike =>
       kind == _InlineHtmlFrameKind.mdLink ||
       kind == _InlineHtmlFrameKind.htmlLink;
 }
 
+/// Pairs the raw HTML tags of one inline list into elements.
+///
+/// Each node is written into a frame's list once: a phrasing element shares
+/// the list of the frame below it, so closing one copies nothing. A closing
+/// tag searches the stack only while an element of its name is open, and
+/// pops every frame its search passes. An element a raw tag opens nests at
+/// most [MarkdownBudgets.maxHtmlInlineDepth] deep; an opening tag past that
+/// is kept as text.
 final class _InlineHtmlStackBuilder {
-  _InlineHtmlStackBuilder({required this.resolver});
+  _InlineHtmlStackBuilder({required this.resolver})
+    : _maxHtmlDepth = resolver.budgets.maxHtmlInlineDepth;
 
   final _InlineResolver resolver;
+  final int _maxHtmlDepth;
   final List<_InlineHtmlFrame> _stack = <_InlineHtmlFrame>[
     _InlineHtmlFrame.root(),
   ];
   int _nextFrameId = 0;
+
+  /// Open frames that raw tags opened: `<a>`, `<kbd>` and phrasing elements.
+  int _htmlDepth = 0;
+
+  /// Open frames of a Markdown or an HTML link (at most one is open).
+  int _openLinks = 0;
+
+  /// Open frames of an HTML `<a>`.
+  int _openHtmlLinks = 0;
+
+  /// Open frames of an HTML `<kbd>`.
+  int _openKbd = 0;
+
+  /// Open phrasing frames by tag name.
+  Map<String, int>? _openRawTags;
 
   MarkdownOptions get options => resolver.options;
 
@@ -7361,6 +7431,77 @@ final class _InlineHtmlStackBuilder {
     }
   }
 
+  /// Writes [node] into the top frame.
+  void _emit(MarkdownInlineNode node) {
+    _countInlineHtmlPairingSteps();
+    _stack.last.children.add(node);
+  }
+
+  void _push(_InlineHtmlFrame frame) {
+    _countInlineHtmlPairingSteps();
+    _stack.add(frame);
+    switch (frame.kind) {
+      case _InlineHtmlFrameKind.mdLink:
+        _openLinks++;
+      case _InlineHtmlFrameKind.htmlLink:
+        _openLinks++;
+        _openHtmlLinks++;
+        _htmlDepth++;
+      case _InlineHtmlFrameKind.kbd:
+        _openKbd++;
+        _htmlDepth++;
+      case _InlineHtmlFrameKind.rawTag:
+        final Map<String, int> open = _openRawTags ??= <String, int>{};
+        open[frame.tagName] = (open[frame.tagName] ?? 0) + 1;
+        _htmlDepth++;
+      case _InlineHtmlFrameKind.root:
+      case _InlineHtmlFrameKind.mdContainer:
+        break;
+    }
+  }
+
+  /// Opens a phrasing element: its opening tag goes into the top frame's
+  /// list, which the element then shares.
+  void _pushRawTag({
+    required String tagName,
+    required String sanitizedOpenTag,
+    required SourceSpan span,
+  }) {
+    _emit(RawHtmlInlineNode(sanitizedOpenTag, span: span));
+    final List<MarkdownInlineNode> out = _stack.last.children;
+    _push(
+      _InlineHtmlFrame.rawTag(
+        tagName: tagName,
+        sanitizedOpenTag: sanitizedOpenTag,
+        span: span,
+        children: out,
+        contentStart: out.length,
+      ),
+    );
+  }
+
+  /// Pops every frame from the top down to and including [index].
+  void _popDownTo(int index) {
+    while (_stack.length - 1 >= index) {
+      _popTop();
+    }
+  }
+
+  /// Closes the nearest open frame of [kind] (and, for a phrasing element,
+  /// of [tagName]) with every frame above it. The caller checks that one is
+  /// open, so the search ends at it and every frame it passes is popped.
+  void _closeNearest(_InlineHtmlFrameKind kind, String tagName) {
+    for (int i = _stack.length - 1; i >= 1; i--) {
+      _countInlineHtmlPairingSteps();
+      final _InlineHtmlFrame frame = _stack[i];
+      if (frame.kind == kind &&
+          (kind != _InlineHtmlFrameKind.rawTag || frame.tagName == tagName)) {
+        _popDownTo(i);
+        return;
+      }
+    }
+  }
+
   void _processNode(MarkdownInlineNode node) {
     switch (node) {
       case RawHtmlInlineNode():
@@ -7374,22 +7515,22 @@ final class _InlineHtmlStackBuilder {
       case KbdInlineNode():
       case AbbrInlineNode():
         final int fid = ++_nextFrameId;
-        _stack.add(_InlineHtmlFrame.mdContainer(node, frameId: fid));
+        _push(_InlineHtmlFrame.mdContainer(node, frameId: fid));
         processList(_mdContainerChildren(node));
         _closeMdFrame(fid);
       case LinkNode():
         _closeEnclosingLink();
         final int fid = ++_nextFrameId;
-        _stack.add(_InlineHtmlFrame.mdLink(node, frameId: fid));
+        _push(_InlineHtmlFrame.mdLink(node, frameId: fid));
         processList(rawLinkChildren(node));
         _closeMdFrame(fid);
       case AnchorInlineNode():
         final List<MarkdownInlineNode> ch = rawAnchorChildren(node);
         if (ch.isEmpty) {
-          _stack.last.children.add(node);
+          _emit(node);
         } else {
           final int fid = ++_nextFrameId;
-          _stack.add(_InlineHtmlFrame.mdContainer(node, frameId: fid));
+          _push(_InlineHtmlFrame.mdContainer(node, frameId: fid));
           processList(ch);
           _closeMdFrame(fid);
         }
@@ -7402,7 +7543,7 @@ final class _InlineHtmlStackBuilder {
       case FootnoteRefNode():
       case PictureInlineNode():
       case InlineBreakNode():
-        _stack.last.children.add(node);
+        _emit(node);
     }
   }
 
@@ -7422,18 +7563,21 @@ final class _InlineHtmlStackBuilder {
 
   void _closeMdFrame(int fid) {
     for (int i = _stack.length - 1; i >= 1; i--) {
+      _countInlineHtmlPairingSteps();
       if (_stack[i].frameId == fid) {
-        while (_stack.length - 1 >= i) {
-          _popTop();
-        }
+        _popDownTo(i);
         return;
       }
     }
   }
 
   void _closeEnclosingLink() {
+    if (_openLinks == 0) {
+      return;
+    }
     int linkIdx = -1;
     for (int i = _stack.length - 1; i >= 1; i--) {
+      _countInlineHtmlPairingSteps();
       if (_stack[i].isLinkLike) {
         linkIdx = i;
         break;
@@ -7456,19 +7600,15 @@ final class _InlineHtmlStackBuilder {
     for (int i = reopen.length - 1; i >= 0; i--) {
       final _InlineHtmlFrame prev = reopen[i];
       if (prev.kind == _InlineHtmlFrameKind.mdContainer) {
-        _stack.add(
-          _InlineHtmlFrame.mdContainer(prev.mdNode, frameId: prev.frameId),
-        );
+        _push(_InlineHtmlFrame.mdContainer(prev.mdNode, frameId: prev.frameId));
       } else if (prev.kind == _InlineHtmlFrameKind.rawTag) {
-        _stack.add(
-          _InlineHtmlFrame.rawTag(
-            tagName: prev.tagName,
-            sanitizedOpenTag: prev.sanitizedOpenTag,
-            span: prev.span,
-          ),
+        _pushRawTag(
+          tagName: prev.tagName,
+          sanitizedOpenTag: prev.sanitizedOpenTag,
+          span: prev.span,
         );
       } else if (prev.kind == _InlineHtmlFrameKind.kbd) {
-        _stack.add(_InlineHtmlFrame.kbd(span: prev.span));
+        _push(_InlineHtmlFrame.kbd(span: prev.span));
       }
     }
   }
@@ -7477,9 +7617,27 @@ final class _InlineHtmlStackBuilder {
     if (_stack.length <= 1) {
       return;
     }
+    _countInlineHtmlPairingSteps();
     final _InlineHtmlFrame frame = _stack.removeLast();
     final List<MarkdownInlineNode> parentOut = _stack.last.children;
     final List<MarkdownInlineNode> ch = frame.children;
+    switch (frame.kind) {
+      case _InlineHtmlFrameKind.mdLink:
+        _openLinks--;
+      case _InlineHtmlFrameKind.htmlLink:
+        _openLinks--;
+        _openHtmlLinks--;
+        _htmlDepth--;
+      case _InlineHtmlFrameKind.kbd:
+        _openKbd--;
+        _htmlDepth--;
+      case _InlineHtmlFrameKind.rawTag:
+        _openRawTags![frame.tagName] = _openRawTags![frame.tagName]! - 1;
+        _htmlDepth--;
+      case _InlineHtmlFrameKind.root:
+      case _InlineHtmlFrameKind.mdContainer:
+        break;
+    }
 
     switch (frame.kind) {
       case _InlineHtmlFrameKind.root:
@@ -7548,6 +7706,7 @@ final class _InlineHtmlStackBuilder {
               ),
             );
           default:
+            _countInlineHtmlPairingSteps(ch.length);
             parentOut.addAll(ch);
         }
       case _InlineHtmlFrameKind.mdLink:
@@ -7629,6 +7788,7 @@ final class _InlineHtmlStackBuilder {
             );
           }
         } else {
+          _countInlineHtmlPairingSteps(ch.length);
           parentOut.addAll(ch);
         }
       case _InlineHtmlFrameKind.kbd:
@@ -7642,13 +7802,12 @@ final class _InlineHtmlStackBuilder {
           createFrozenKbdInlineNode(children: frozen, span: frame.span),
         );
       case _InlineHtmlFrameKind.rawTag:
-        if (skipEmptyContainer && ch.isEmpty) {
+        // `ch` is `parentOut`, which holds the opening tag and the content.
+        if (skipEmptyContainer && ch.length == frame.contentStart) {
+          ch.removeLast();
           return;
         }
-        parentOut
-          ..add(RawHtmlInlineNode(frame.sanitizedOpenTag, span: frame.span))
-          ..addAll(ch)
-          ..add(RawHtmlInlineNode('</${frame.tagName}>', span: frame.span));
+        _emit(RawHtmlInlineNode('</${frame.tagName}>', span: frame.span));
     }
   }
 
@@ -7674,41 +7833,23 @@ final class _InlineHtmlStackBuilder {
       }
       final String tagName = raw.substring(2, end).toLowerCase();
       if (options.gfmTagFilter && _inlineGfmTagFilterNames.contains(tagName)) {
-        _stack.last.children.add(TextNode(raw, span: node.span));
+        _emit(TextNode(raw, span: node.span));
         return;
       }
       if (tagName == 'a') {
-        for (int i = _stack.length - 1; i >= 1; i--) {
-          if (_stack[i].kind == _InlineHtmlFrameKind.htmlLink) {
-            while (_stack.length - 1 >= i) {
-              _popTop();
-            }
-            return;
-          }
+        if (_openHtmlLinks > 0) {
+          _closeNearest(_InlineHtmlFrameKind.htmlLink, tagName);
         }
         return;
       }
       if (tagName == 'kbd') {
-        for (int i = _stack.length - 1; i >= 1; i--) {
-          if (_stack[i].kind == _InlineHtmlFrameKind.kbd) {
-            while (_stack.length - 1 >= i) {
-              _popTop();
-            }
-            return;
-          }
+        if (_openKbd > 0) {
+          _closeNearest(_InlineHtmlFrameKind.kbd, tagName);
         }
         return;
       }
-      if (_inlineGithubPhrasingTags.contains(tagName)) {
-        for (int i = _stack.length - 1; i >= 1; i--) {
-          if (_stack[i].kind == _InlineHtmlFrameKind.rawTag &&
-              _stack[i].tagName == tagName) {
-            while (_stack.length - 1 >= i) {
-              _popTop();
-            }
-            return;
-          }
-        }
+      if ((_openRawTags?[tagName] ?? 0) > 0) {
+        _closeNearest(_InlineHtmlFrameKind.rawTag, tagName);
       }
       return;
     }
@@ -7724,7 +7865,16 @@ final class _InlineHtmlStackBuilder {
     }
     final String tagName = raw.substring(1, nameEnd).toLowerCase();
     if (options.gfmTagFilter && _inlineGfmTagFilterNames.contains(tagName)) {
-      _stack.last.children.add(TextNode(raw, span: node.span));
+      _emit(TextNode(raw, span: node.span));
+      return;
+    }
+    // An element a raw tag opens past the depth limit is kept as text. An
+    // `<a>` first closes the open link, so it opens one level shallower.
+    if (_htmlDepth >= _maxHtmlDepth &&
+        (tagName == 'kbd' ||
+            _inlineGithubPhrasingTags.contains(tagName) ||
+            (tagName == 'a' && _htmlDepth - _openHtmlLinks >= _maxHtmlDepth))) {
+      _emit(TextNode(raw, span: node.span));
       return;
     }
 
@@ -7786,7 +7936,7 @@ final class _InlineHtmlStackBuilder {
         anchorName: anchorName,
         span: node.span,
       );
-      _stack.add(frame);
+      _push(frame);
       if (selfClosing) {
         _popTop();
       }
@@ -7794,8 +7944,7 @@ final class _InlineHtmlStackBuilder {
     }
 
     if (tagName == 'kbd') {
-      final _InlineHtmlFrame frame = _InlineHtmlFrame.kbd(span: node.span);
-      _stack.add(frame);
+      _push(_InlineHtmlFrame.kbd(span: node.span));
       if (selfClosing) {
         _popTop();
       }
@@ -7803,9 +7952,7 @@ final class _InlineHtmlStackBuilder {
     }
 
     if (_inlineVoidAllowTags.contains(tagName)) {
-      _stack.last.children.add(
-        RawHtmlInlineNode('<$tagName>', span: node.span),
-      );
+      _emit(RawHtmlInlineNode('<$tagName>', span: node.span));
       return;
     }
 
@@ -7815,17 +7962,14 @@ final class _InlineHtmlStackBuilder {
         attrs,
       );
       if (selfClosing) {
-        _stack.last.children
-          ..add(RawHtmlInlineNode(sanitizedOpen, span: node.span))
-          ..add(RawHtmlInlineNode('</$tagName>', span: node.span));
+        _emit(RawHtmlInlineNode(sanitizedOpen, span: node.span));
+        _emit(RawHtmlInlineNode('</$tagName>', span: node.span));
         return;
       }
-      _stack.add(
-        _InlineHtmlFrame.rawTag(
-          tagName: tagName,
-          sanitizedOpenTag: sanitizedOpen,
-          span: node.span,
-        ),
+      _pushRawTag(
+        tagName: tagName,
+        sanitizedOpenTag: sanitizedOpen,
+        span: node.span,
       );
       return;
     }

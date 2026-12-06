@@ -20,6 +20,7 @@ final class MarkdownBudgets {
     this.maxHtmlListItems = defaultMaxHtmlListItems,
     this.maxHtmlBlocks = defaultMaxHtmlBlocks,
     this.maxHtmlInlines = defaultMaxHtmlInlines,
+    this.maxHtmlInlineDepth = defaultMaxHtmlInlineDepth,
   }) : assert(maxInputLength >= 0, 'maxInputLength must be non-negative'),
        assert(maxNestingDepth >= 0, 'maxNestingDepth must be non-negative'),
        assert(maxBlocks >= 0, 'maxBlocks must be non-negative'),
@@ -37,7 +38,11 @@ final class MarkdownBudgets {
        assert(maxHtmlColspan >= 0, 'maxHtmlColspan must be non-negative'),
        assert(maxHtmlListItems >= 0, 'maxHtmlListItems must be non-negative'),
        assert(maxHtmlBlocks >= 0, 'maxHtmlBlocks must be non-negative'),
-       assert(maxHtmlInlines >= 0, 'maxHtmlInlines must be non-negative');
+       assert(maxHtmlInlines >= 0, 'maxHtmlInlines must be non-negative'),
+       assert(
+         maxHtmlInlineDepth >= 0,
+         'maxHtmlInlineDepth must be non-negative',
+       );
 
   /// Default maximum input document length in UTF-16 code units (`500000`).
   static const int defaultMaxInputLength = 500000;
@@ -84,6 +89,10 @@ final class MarkdownBudgets {
   /// Default maximum inline AST nodes emitted across an HTML block (`4000`).
   static const int defaultMaxHtmlInlines = 4000;
 
+  /// Default maximum nesting depth of inline HTML elements in a paragraph
+  /// (`64`).
+  static const int defaultMaxHtmlInlineDepth = 64;
+
   /// Maximum accepted Markdown input length in UTF-16 code units.
   final int maxInputLength;
 
@@ -129,6 +138,18 @@ final class MarkdownBudgets {
   /// Maximum inline AST nodes emitted when resolving an HTML block fragment.
   final int maxHtmlInlines;
 
+  /// Maximum nesting depth of inline HTML elements that raw HTML tags open in
+  /// a paragraph, heading or table cell under `MarkdownOptions.resolveHtml`.
+  ///
+  /// Every `<a>`, `<kbd>` and GitHub phrasing element (`<b>`, `<i>`, `<sub>`,
+  /// `<span>` and the rest) that is open counts one level, whether or not its
+  /// closing tag follows. An opening tag that would open an element deeper
+  /// than this is kept as text, and a closing tag pairs with the nearest open
+  /// element of its name as it does below the limit. Markdown emphasis, links
+  /// and other Markdown containers count against [maxNestingDepth] instead,
+  /// and the elements of an HTML block against [maxHtmlBlockDepth].
+  final int maxHtmlInlineDepth;
+
   /// Returns a copy of these budgets with the specified fields replaced.
   MarkdownBudgets copyWith({
     int? maxInputLength,
@@ -146,6 +167,7 @@ final class MarkdownBudgets {
     int? maxHtmlListItems,
     int? maxHtmlBlocks,
     int? maxHtmlInlines,
+    int? maxHtmlInlineDepth,
   }) {
     return MarkdownBudgets(
       maxInputLength: maxInputLength ?? this.maxInputLength,
@@ -163,6 +185,7 @@ final class MarkdownBudgets {
       maxHtmlListItems: maxHtmlListItems ?? this.maxHtmlListItems,
       maxHtmlBlocks: maxHtmlBlocks ?? this.maxHtmlBlocks,
       maxHtmlInlines: maxHtmlInlines ?? this.maxHtmlInlines,
+      maxHtmlInlineDepth: maxHtmlInlineDepth ?? this.maxHtmlInlineDepth,
     );
   }
 
@@ -184,7 +207,8 @@ final class MarkdownBudgets {
           maxHtmlColspan == other.maxHtmlColspan &&
           maxHtmlListItems == other.maxHtmlListItems &&
           maxHtmlBlocks == other.maxHtmlBlocks &&
-          maxHtmlInlines == other.maxHtmlInlines;
+          maxHtmlInlines == other.maxHtmlInlines &&
+          maxHtmlInlineDepth == other.maxHtmlInlineDepth;
 
   @override
   int get hashCode => Object.hash(
@@ -203,6 +227,7 @@ final class MarkdownBudgets {
     maxHtmlListItems,
     maxHtmlBlocks,
     maxHtmlInlines,
+    maxHtmlInlineDepth,
   );
 
   @override
@@ -222,5 +247,6 @@ final class MarkdownBudgets {
       'maxHtmlColspan: $maxHtmlColspan, '
       'maxHtmlListItems: $maxHtmlListItems, '
       'maxHtmlBlocks: $maxHtmlBlocks, '
-      'maxHtmlInlines: $maxHtmlInlines)';
+      'maxHtmlInlines: $maxHtmlInlines, '
+      'maxHtmlInlineDepth: $maxHtmlInlineDepth)';
 }

@@ -122,6 +122,9 @@ When `MarkdownOptions.sanitizeUrls` is enabled (the default across all presets),
 | `maxHtmlListItems` | `1,000` items | Maximum `<li>` items emitted when resolving an HTML block fragment. |
 | `maxHtmlBlocks` | `1,000` blocks | Maximum block AST nodes emitted when resolving an HTML block fragment. |
 | `maxHtmlInlines` | `4,000` inlines | Maximum inline AST nodes emitted when resolving an HTML block fragment. |
+| `maxHtmlInlineDepth` | `64` levels | Maximum nesting depth of the inline HTML elements that raw tags open outside HTML blocks under `resolveHtml`; an opening tag past it is kept as text. |
+
+Every walk of the inline tree (HTML, plain and rendered text, JSON, equality and hashing, reconciliation, and the Flutter span builders) recurses once per level, so the tree's depth is what these budgets bound: Markdown containers count against `maxNestingDepth`, the elements raw inline tags open against `maxHtmlInlineDepth`, and the elements of an HTML block against `maxHtmlBlockDepth`. The pairing of raw inline tags writes each node into its element once (a phrasing element shares the list of the element around it), and a closing tag searches the open elements only while one of its name is open, so pairing grows with the text however many tags stay unclosed. The default depth is far above any inline HTML nesting in the corpora (two levels) and well below the depth at which a walk of the tree overflows the stack of a background isolate.
 
 ---
 

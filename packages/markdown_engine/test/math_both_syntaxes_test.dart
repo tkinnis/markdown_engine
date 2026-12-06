@@ -6,7 +6,10 @@ import 'dart:io';
 
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/inline_parser.dart'
-    show countGithubInlineRuleSteps, countParenMathScanSteps;
+    show
+        countGithubInlineRuleSteps,
+        countInlineHtmlPairingSteps,
+        countParenMathScanSteps;
 import 'package:test/test.dart';
 
 import '../../../tool/src/github_corpus.dart';
@@ -406,6 +409,29 @@ void main() {
       );
       expect(steps, inInclusiveRange(1, 3 * s.length));
       expect(_inlineMath(doc), hasLength(5000));
+    });
+
+    // Mutation: give the inline HTML pairing counter the `\(` scan's zone key
+    // (`_inlineHtmlPairingStepZoneKey = _parenMathScanStepZoneKey`), or the
+    // reverse; the steps of one then land in the other's count.
+    test('the `\\(` scan and inline HTML pairing count apart', () {
+      const MarkdownOptions options = MarkdownOptions(
+        mathSyntax: MarkdownMathSyntax.both,
+        resolveHtml: true,
+      );
+      final String math = r'\(a ' * 200 + r'\)';
+      final String html = 'x ${'<b>' * 200}';
+      final String both = '$math\n\n$html';
+      int paren(String s) =>
+          countParenMathScanSteps(() => _engine.parse(s, options: options)).$2;
+      int pairing(String s) => countInlineHtmlPairingSteps(
+        () => _engine.parse(s, options: options),
+      ).$2;
+
+      expect(paren(math), greaterThan(0));
+      expect(pairing(html), greaterThan(0));
+      expect(paren(both), paren(math));
+      expect(pairing(both), pairing(html));
     });
   });
 

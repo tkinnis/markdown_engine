@@ -169,6 +169,7 @@ const MarkdownOptions hardenedOptions = MarkdownOptions.gfm(
 | `maxHtmlListItems` | `1,000` | `<li>` items per HTML block fragment. |
 | `maxHtmlBlocks` | `1,000` | Block AST nodes per HTML block fragment. |
 | `maxHtmlInlines` | `4,000` | Inline AST nodes per HTML block fragment. |
+| `maxHtmlInlineDepth` | `64` | Nesting depth of inline HTML elements outside HTML blocks. |
 
 ## Core API Summary
 

@@ -64,6 +64,28 @@ void debugResetHtmlFragmentParseCount() {
   _debugHtmlFragmentParseCount = 0;
 }
 
+int _debugHtmlInlineTrimSteps = 0;
+
+/// Number of inline nodes the trailing-space trim of resolved HTML inlines
+/// copied, passed or put back in assert-enabled builds since the most recent
+/// [debugResetHtmlInlineTrimSteps] call.
+@visibleForTesting
+int get debugHtmlInlineTrimSteps => _debugHtmlInlineTrimSteps;
+
+/// Resets [debugHtmlInlineTrimSteps] to `0`.
+@visibleForTesting
+void debugResetHtmlInlineTrimSteps() {
+  _debugHtmlInlineTrimSteps = 0;
+}
+
+@pragma('vm:prefer-inline')
+void _countHtmlInlineTrimSteps([int delta = 1]) {
+  assert(() {
+    _debugHtmlInlineTrimSteps += delta;
+    return true;
+  }());
+}
+
 /// Parses [rawHtml] in a single linear pass into a [ResolvedHtmlFragment]
 /// scoped under [parentBlockId] and governed by [options].
 ResolvedHtmlFragment parseHtmlBlockFragment(
@@ -4402,11 +4424,8 @@ final class _InlineSpaceNormalizer {
         continue;
       }
       if (normalized is InlineBreakNode || normalized is HardBreakNode) {
-        final List<MarkdownInlineNode> trimmed = _trimTrailingSpaces(out);
-        out
-          ..clear()
-          ..addAll(trimmed)
-          ..add(normalized);
+        _trimTrailingSpacesInPlace(out);
+        out.add(normalized);
         continue;
       }
       if (normalized is RawHtmlInlineNode &&
@@ -4561,8 +4580,25 @@ List<MarkdownInlineNode> _trimTrailingSpaces(List<MarkdownInlineNode> nodes) {
   if (nodes.isEmpty) {
     return emptyFrozenInlineList;
   }
+  _countHtmlInlineTrimSteps(nodes.length);
   final List<MarkdownInlineNode> copy = List<MarkdownInlineNode>.of(nodes);
+  _trimTrailingSpacesInPlace(copy);
+  return _freezeInlines(copy);
+}
+
+/// Removes the trailing space of [copy]'s last text, in place, looking
+/// through the containers that end it.
+///
+/// An anchor, an empty link that names an anchor, and a raw tag (other than
+/// `</q>`) at the end, when something stands before it, are set aside while
+/// the rest is trimmed and are put back after it, a raw tag only when
+/// something is left before it. The run of such nodes is walked once, so
+/// the work grows with the nodes the trim passes, however long the run.
+void _trimTrailingSpacesInPlace(List<MarkdownInlineNode> copy) {
+  // Nodes set aside, the last node of the list first.
+  List<MarkdownInlineNode>? setAside;
   while (copy.isNotEmpty) {
+    _countHtmlInlineTrimSteps();
     final MarkdownInlineNode last = copy.last;
     if (last is TextNode) {
       final String trimmed = last.text.endsWith(' ')
@@ -4665,10 +4701,8 @@ List<MarkdownInlineNode> _trimTrailingSpaces(List<MarkdownInlineNode> nodes) {
       final List<MarkdownInlineNode> rawChildren = rawAnchorChildren(last);
       if (rawChildren.isEmpty) {
         if (copy.length >= 2) {
-          final List<MarkdownInlineNode> prefix = _trimTrailingSpaces(
-            copy.sublist(0, copy.length - 1),
-          );
-          return _freezeInlines(<MarkdownInlineNode>[...prefix, last]);
+          (setAside ??= <MarkdownInlineNode>[]).add(copy.removeLast());
+          continue;
         }
         break;
       }
@@ -4681,10 +4715,9 @@ List<MarkdownInlineNode> _trimTrailingSpaces(List<MarkdownInlineNode> nodes) {
         span: last.span,
       );
       if (inner.isEmpty && copy.length >= 2) {
-        final List<MarkdownInlineNode> prefix = _trimTrailingSpaces(
-          copy.sublist(0, copy.length - 1),
-        );
-        return _freezeInlines(<MarkdownInlineNode>[...prefix, updated]);
+        copy.removeLast();
+        (setAside ??= <MarkdownInlineNode>[]).add(updated);
+        continue;
       }
       copy[copy.length - 1] = updated;
       break;
@@ -4705,10 +4738,9 @@ List<MarkdownInlineNode> _trimTrailingSpaces(List<MarkdownInlineNode> nodes) {
           emptyFrozenInlineList,
         );
         if (copy.length >= 2) {
-          final List<MarkdownInlineNode> prefix = _trimTrailingSpaces(
-            copy.sublist(0, copy.length - 1),
-          );
-          return _freezeInlines(<MarkdownInlineNode>[...prefix, emptyLink]);
+          copy.removeLast();
+          (setAside ??= <MarkdownInlineNode>[]).add(emptyLink);
+          continue;
         }
         copy[copy.length - 1] = emptyLink;
         break;
@@ -4720,18 +4752,23 @@ List<MarkdownInlineNode> _trimTrailingSpaces(List<MarkdownInlineNode> nodes) {
       // Trim trailing space inside transparent wrapper tags (e.g. `<u>hi </u>`),
       // but keep the raw tag token itself.
       if (copy.length >= 2) {
-        final List<MarkdownInlineNode> prefix = _trimTrailingSpaces(
-          copy.sublist(0, copy.length - 1),
-        );
-        if (prefix.isEmpty) {
-          return emptyFrozenInlineList;
-        }
-        return _freezeInlines(<MarkdownInlineNode>[...prefix, last]);
+        (setAside ??= <MarkdownInlineNode>[]).add(copy.removeLast());
+        continue;
       }
     }
     break;
   }
-  return _freezeInlines(copy);
+  if (setAside == null) {
+    return;
+  }
+  _countHtmlInlineTrimSteps(setAside.length);
+  for (int i = setAside.length - 1; i >= 0; i--) {
+    final MarkdownInlineNode node = setAside[i];
+    if (copy.isEmpty && node is RawHtmlInlineNode) {
+      continue;
+    }
+    copy.add(node);
+  }
 }
 
 /// Shifts all block and caption spans inside [fragment] by

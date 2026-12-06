@@ -107,6 +107,45 @@ void main() {
       expect(measureQuoteDepth(doc.blocks.first), lessThanOrEqualTo(64));
     });
 
+    // Mutation: drop the maxHtmlInlineDepth check in the inline HTML pairing,
+    // so the 200 unclosed keys of the fixture nest 200 deep.
+    test('nests unclosed inline HTML elements to maxHtmlInlineDepth', () {
+      final String source = File(
+        '$root/security/inline_html_nesting.md',
+      ).readAsStringSync();
+      int keyDepth(List<MarkdownInlineNode> nodes) {
+        int depth = 0;
+        List<MarkdownInlineNode> level = nodes;
+        while (true) {
+          final Iterable<KbdInlineNode> keys = level.whereType<KbdInlineNode>();
+          if (keys.isEmpty) {
+            return depth;
+          }
+          depth++;
+          level = keys.first.children;
+        }
+      }
+
+      for (final MarkdownOptions options in <MarkdownOptions>[
+        const MarkdownOptions.github(),
+        const MarkdownOptions.githubComment(),
+      ]) {
+        final MarkdownDocument doc = engine.parse(source, options: options);
+        final ParagraphNode keys = doc.blocks.first as ParagraphNode;
+        expect(
+          keyDepth(keys.children),
+          MarkdownBudgets.defaultMaxHtmlInlineDepth,
+        );
+        final String html = doc.toHtml();
+        // The 64 unclosed keys, and the keys of the 21 `<b><i><kbd>` groups
+        // that fit beside the open link (21 x 3 + 1 = 64 levels).
+        expect('<kbd>'.allMatches(html), hasLength(64 + 21));
+        expect(RegExp('<a id=').allMatches(html), hasLength(300));
+        expect('<br>'.allMatches(html), hasLength(300));
+        expect(doc.toPlainText(), contains('key'));
+      }
+    });
+
     test(
       'parses large table and enforces table row/column/block/html budgets',
       () {

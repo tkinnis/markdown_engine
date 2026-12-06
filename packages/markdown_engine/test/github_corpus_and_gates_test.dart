@@ -1492,7 +1492,7 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
         expect(rawGolden['baselineVersion'], '0.2.1');
         // The one copy of the corpus count: the key checks above pass when a
         // corpus file and its golden entry are deleted together; this does not.
-        expect(rawGolden['entryCount'], 1492);
+        expect(rawGolden['entryCount'], 1493);
 
         // Mutate one golden entry in a temp file and verify verifyDefaultOptionsGolden fails.
         final Directory temp = Directory.systemTemp.createTempSync(

@@ -49,7 +49,7 @@ The official CommonMark 0.31.2 JSON test suite covers:
 | :--- | :--- | :--- |
 | **GitHub Renderer** | `corpus/github/` | `95` recorded GitHub `/markdown` REST API fixtures (`mode=markdown` and `mode=gfm`) captured via `tool/capture_github_corpus.dart` and evaluated via `tool/verify_spec.dart --github`. |
 | **Extensions** | `corpus/extensions/` | GitHub alerts, YAML/TOML frontmatter, footnotes, definition lists, inline/display math in each math syntax, subscript/superscript/highlight/emoji/smartypants formatting, heading slugs, and HTML blocks. |
-| **Security** | `corpus/security/` | XSS HTML injection vectors, unsafe URL schemes (`javascript:`, `vbscript:`, `data:`), deep nesting stress tests, and large table bounds. |
+| **Security** | `corpus/security/` | XSS HTML injection vectors, unsafe URL schemes (`javascript:`, `vbscript:`, `data:`), deep block, Markdown inline and inline HTML nesting stress tests, and large table bounds. |
 | **Streaming** | `corpus/streaming/` | Chunked streaming response sequences and incremental editor diff updates. |
 
 ---
