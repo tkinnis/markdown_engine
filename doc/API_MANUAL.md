@@ -510,18 +510,67 @@ All three `MarkdownView` constructors accept the shared configuration parameters
 | `remoteImagesApproved` | `bool` (`false`) | Marks remote images as approved in `MarkdownImagePolicy.ask` mode. |
 | `padding` | `EdgeInsetsGeometry` (`EdgeInsets.zero`) | Outer viewport padding around rendered Markdown blocks. |
 | `scrollController` / `physics` / `shrinkWrap` / `cacheExtent` | Scroll view options | Forwarded directly to the internal `CustomScrollView` when `scrollable` is `true`. |
+| `blockDecorations` | `MarkdownBlockDecorations?` (`null`) | Marks the blocks a host names by `blockId` with a decoration the host paints (see Block decorations below). With `null` the view builds, lays out and paints exactly as without the parameter. A streamed view keeps to its widget-built paths while it is set. |
 
 #### `SliverMarkdownDocument`, `MarkdownBlockScope`, `MarkdownRenderOptions` & `MarkdownRichText`
 
 | Symbol | Signature / Key Members | Behavior |
 | :--- | :--- | :--- |
-| `SliverMarkdownDocument` | `const SliverMarkdownDocument({required document, theme, delegates, renderOptions, controller, showFrontmatter = true, padding, addAutomaticKeepAlives = true, addRepaintBoundaries = true, remoteImagesApproved = false, onRequestLoadRemoteImages, startBlockIndex = 0, endBlockIndex, trailingBlockSpacing = false, streamingNormalizedSource})` | Virtualized sliver materializing visible blocks keyed by `blockId`, preserving active off-screen selections via keep-alives on selected paragraphs and per-block selection containers (at most one selectable per mounted block in the enclosing `SelectionArea`), caching block extents for smooth flings, and treating a non-null `streamingNormalizedSource` as an active-stream indicator keeping unclosed fenced Mermaid blocks (`!node.isFenceClosed`) on their preview card until their fence closes or `streamingNormalizedSource` becomes `null`. |
+| `SliverMarkdownDocument` | `const SliverMarkdownDocument({required document, theme, delegates, renderOptions, controller, showFrontmatter = true, padding, addAutomaticKeepAlives = true, addRepaintBoundaries = true, remoteImagesApproved = false, onRequestLoadRemoteImages, startBlockIndex = 0, endBlockIndex, trailingBlockSpacing = false, streamingNormalizedSource, blockDecorations})` | Virtualized sliver materializing visible blocks keyed by `blockId`, preserving active off-screen selections via keep-alives on selected paragraphs and per-block selection containers (at most one selectable per mounted block in the enclosing `SelectionArea`), caching block extents for smooth flings, and treating a non-null `streamingNormalizedSource` as an active-stream indicator keeping unclosed fenced Mermaid blocks (`!node.isFenceClosed`) on their preview card until their fence closes or `streamingNormalizedSource` becomes `null`. |
 | `MarkdownBlockScope` | `const MarkdownBlockScope({Key? key, required ValueListenable<SourceSpan> span, required Widget child})`, `span`, `MarkdownBlockScope.spanOf(context)`, `MarkdownBlockScope.maybeSpanOf(context)` | Exposes the enclosing block's live `SourceSpan` as a `ValueListenable<SourceSpan>` updated across preceding edits without registering a rebuild dependency; inside `HtmlBlockNode` fragments, child AST nodes track live 1-based document `SourceSpan`s when `resolveHtml` is `true` and carry `SourceSpan.zero` with enclosing `HtmlBlockNode` fallback when `resolveHtml` is `false`. |
+| `MarkdownBlockDecorations` | `const MarkdownBlockDecorations({required ValueListenable<Set<String>> blockIds, required MarkdownBlockDecorationPainter painter, bool paintAboveContent = false})`, `==`, `hashCode` | Decoration hook for `MarkdownView.blockDecorations` and `SliverMarkdownDocument.blockDecorations`. `blockIds` names the decorated blocks by `MarkdownBlockNode.blockId`, top-level or nested; publishing a new set repaints only the blocks whose state changed and rebuilds and lays out nothing. Ids that match no built block are ignored; a block that is not built (virtualised off screen, inside a closed `<details>`, hidden frontmatter, a fragment child under `resolveHtml: false`) paints nothing until it is built, and a footnote definition is marked where it is drawn, in the footnote section. Two hooks are equal when they share the `blockIds` object and have equal `painter` and `paintAboveContent`; an equal replacement does nothing, an unequal one repaints the decorated blocks, and switching the parameter between `null` and non-`null` rebuilds every mounted block. Decorations take no space, receive no pointer events, add no semantics and take no part in selection or copy. Each built block sits in a layout-transparent render box while a hook is set, so a builder result that must be the direct child of a particular parent (`Expanded`) does not apply there. |
+| `MarkdownBlockDecorationPainter` | `typedef void Function(Canvas canvas, MarkdownBlockDecorationDetails details)` | Paints one decorated block from that block's own paint, before its content or, with `paintAboveContent`, after it; every rectangle is in the canvas's coordinates. Runs on every repaint of the block, so it must be cheap, must not throw and must not read layout; a static or `State`-held function keeps the hook equal across builds. A mark may be drawn outside the block, for example in the view's `padding`; the viewport clips at its own edge, and a block inside a horizontally scrolling table or code box is clipped by that box. |
+| `MarkdownBlockDecorationDetails` | `blockId`, `rect`, `rowRect`, `depth`, `textDirection`, `continuesBefore`, `continuesAfter`, `rowStart` | `rect` is the block's box without the spacing after it; `rowRect` is the box of its top-level block (or of its row in a list built item by item), equal to `rect` for a top-level block, and `rowStart` is that row's start edge in `textDirection`; `depth` is `0` for a top-level block and grows by one per block level. For a list built item by item and decorated as a whole, each mounted row paints a segment: `continuesBefore` and `continuesAfter` say whether rows of the list come before and after it, and the segments' `rect`s, each covering the gap to the next row, tile the list's box. |
 | `MarkdownRenderOptions` | `const MarkdownRenderOptions({MarkdownHeadingSemantics headingSemantics = MarkdownHeadingSemantics.all, MarkdownTextStyle copyTextStyle = MarkdownTextStyle.source, bool virtualizeContainerItems = false, bool followStreamEnd = false, bool alignNestedBlocks = false})`, `copyWith(...)` | Immutable render-only configuration controlling heading accessibility annotations, copy text style, container virtualization, stream-end following and nested jump alignment without re-parsing the document. `MarkdownRenderOptions.virtualizedListMinItems` (16) is the smallest list `virtualizeContainerItems` builds item by item; the flag defaults to `false`, which builds every list whole. `alignNestedBlocks` (default `false`) wraps each block built inside another block in one layout-transparent render box that records its position, so a jump puts that block at the viewport top; unset, nothing is wrapped. |
 | `MarkdownHeadingSemantics` | `enum MarkdownHeadingSemantics { none, topLevel, all }` | Controls whether `Semantics(header: true)` is emitted for no headings (`none`), top-level headings only (`topLevel`), or all headings (`all`). |
 | `SliverMarkdownDocument.visibleBlocksFor` | `static List<MarkdownBlockNode> visibleBlocksFor(MarkdownDocument document, {required bool showFrontmatter, int startBlockIndex = 0, int? endBlockIndex})` | Returns visible top-level blocks honoring `showFrontmatter` and optional `[startBlockIndex, endBlockIndex)` slice bounds. |
 | `MarkdownRichText` | `const MarkdownRichText(String data, {Key? key, style, strutStyle, textAlign, textDirection, locale, softWrap, overflow, textScaleFactor, textScaler, maxLines, semanticsLabel, semanticsIdentifier, textWidthBasis, textHeightBehavior, selectionColor})` | Drop-in `Text` subclass (`textScaleFactor` deprecated in favor of `textScaler`) ensuring selection hit testing and screen-order sorting wait until layout is clean in debug, profile, and release builds. |
 | `MarkdownRichText.rich` | `const MarkdownRichText.rich(InlineSpan textSpan, {...})` | `Text.rich`-compatible `MarkdownRichText` constructor supporting nested `TextSpan` and `WidgetSpan` children with identical release-safe selection guards. |
+
+#### Block decorations
+
+A host that marks the block holding an editor caret keeps one hook and a static painter for the life of the view and publishes the innermost block of the caret's line:
+
+```dart
+class _PreviewState extends State<Preview> {
+  final ValueNotifier<Set<String>> _caretBlock =
+      ValueNotifier<Set<String>>(const <String>{});
+  late final MarkdownBlockDecorations _decorations =
+      MarkdownBlockDecorations(blockIds: _caretBlock, painter: _paintCaretBar);
+
+  // Static, so the painter is the same object on every build.
+  static void _paintCaretBar(Canvas canvas, MarkdownBlockDecorationDetails d) {
+    final double x = d.textDirection == TextDirection.ltr
+        ? d.rowStart - 8
+        : d.rowStart + 5;
+    canvas.drawRect(
+      Rect.fromLTRB(x, d.rect.top, x + 3, d.rect.bottom),
+      Paint()..color = const Color(0xFF3B82F6),
+    );
+  }
+
+  void onCaretLine(MarkdownDocument document, int line) {
+    final List<MarkdownBlockNode> path = document.blockPathAtLine(line);
+    _caretBlock.value =
+        path.isEmpty ? const <String>{} : <String>{path.last.blockId};
+  }
+
+  @override
+  void dispose() {
+    _caretBlock.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => MarkdownView.document(
+    document: widget.document,
+    padding: const EdgeInsetsDirectional.only(start: 12),
+    blockDecorations: _decorations,
+  );
+}
+```
+
+Ids stay with their blocks across incremental edits and `reconcileBlockIds`; after a fresh parse with no reconciliation, recompute them from the new document.
 
 ### 7.2 Theming
 
