@@ -736,8 +736,9 @@ enum _InlineHtmlStyleTag {
 int _debugInlineHtmlStyleSteps = 0;
 
 /// Number of styles the inline HTML style tags of drawn paragraphs built,
-/// and open tags a closing tag's search passed, in assert-enabled builds
-/// since the most recent [debugResetInlineHtmlStyleSteps] call.
+/// and halvings the searches for the earliest open tag of a kind made, in
+/// assert-enabled builds since the most recent
+/// [debugResetInlineHtmlStyleSteps] call.
 @visibleForTesting
 int get debugInlineHtmlStyleSteps => _debugInlineHtmlStyleSteps;
 
@@ -754,17 +755,52 @@ void _countInlineHtmlStyleSteps([int delta = 1]) {
   }());
 }
 
-/// The raw HTML style tags open in one run of inlines, each with the style
-/// its content is drawn in.
+/// One tag of an [_InlineHtmlStyleStack].
+final class _InlineHtmlStyleLevel {
+  _InlineHtmlStyleLevel(this.tag, this.order, this.previous);
+
+  final _InlineHtmlStyleTag tag;
+
+  /// When the tag opened: a level opened later has a larger order.
+  final int order;
+
+  /// A level of the same kind opened before this one, no earlier than the
+  /// latest one opened before it that is still open; while this one is open,
+  /// that latest one when this one opened.
+  _InlineHtmlStyleLevel? previous;
+
+  /// Whether no closing tag has closed the tag yet.
+  bool open = true;
+
+  /// The style inside this tag while it changes the style of the levels
+  /// opened before it, or null while it leaves that style as it is.
+  TextStyle? style;
+
+  /// The nearest levels opened before and after this one that keep a style,
+  /// while this one keeps a style.
+  _InlineHtmlStyleLevel? below;
+  _InlineHtmlStyleLevel? above;
+
+  /// For each kind of tag, a level of that kind opened before this one, no
+  /// earlier than the latest such level still open, or null when none of
+  /// that kind opened before it is open; set while this one keeps a style.
+  List<_InlineHtmlStyleLevel?>? before;
+}
+
+/// The raw HTML style tags open in one run of inlines, and the style a node
+/// among them is drawn in.
 ///
-/// Each level's style is built once, from the level below, when its tag
-/// opens, so a node is drawn in the top level's style without walking the
-/// stack. A closing tag searches the stack only while a tag of its kind is
-/// open. At most [MarkdownBudgets.defaultMaxHtmlInlineDepth] tags are open:
-/// an opening tag past that draws nothing, as an element the engine opens
-/// past `MarkdownBudgets.maxHtmlInlineDepth` stays text. So a closing tag
-/// that pairs below the top, and builds the levels above it again, builds
-/// at most that many.
+/// A node is drawn in the style that applying the style of every open tag
+/// to [base] gives, the earliest opened first, and a closing tag closes the
+/// latest opened open tag of its kind, wherever it is. Only a tag that
+/// changes the style of the tags opened before it keeps a style; one that
+/// leaves that style as it is keeps none. So a node takes the style of the
+/// latest tag that keeps one without walking the open tags, and closing a
+/// tag that keeps none changes no style. Closing a tag that keeps one
+/// builds the styles after it again from the style before it: the tags
+/// between two that keep a style are checked once per kind against the
+/// style there, and the walk stops at the first tag whose style comes out
+/// as it was, as every tag after it then builds what it built before.
 final class _InlineHtmlStyleStack {
   _InlineHtmlStyleStack(this.base, this._apply);
 
@@ -772,48 +808,231 @@ final class _InlineHtmlStyleStack {
   final TextStyle base;
 
   final TextStyle Function(TextStyle current, _InlineHtmlStyleTag tag) _apply;
-  final List<_InlineHtmlStyleTag> _tags = <_InlineHtmlStyleTag>[];
-  final List<TextStyle> _styles = <TextStyle>[];
-  final List<int> _openByTag = List<int>.filled(
-    _InlineHtmlStyleTag.values.length,
-    0,
-  );
+
+  /// The open levels of each kind of tag, the earliest opened first.
+  final List<List<_InlineHtmlStyleLevel>> _open =
+      List<List<_InlineHtmlStyleLevel>>.generate(
+        _InlineHtmlStyleTag.values.length,
+        (_) => <_InlineHtmlStyleLevel>[],
+      );
+
+  /// The latest opened level that keeps a style.
+  _InlineHtmlStyleLevel? _top;
+
+  /// The number of tags opened so far.
+  int _opened = 0;
 
   /// The style of the content inside every open tag.
-  TextStyle get style => _styles.isEmpty ? base : _styles.last;
+  TextStyle get style => _top?.style ?? base;
 
-  /// Opens [tag], or answers false when
-  /// [MarkdownBudgets.defaultMaxHtmlInlineDepth] tags are open already.
-  bool push(_InlineHtmlStyleTag tag) {
-    if (_tags.length >= MarkdownBudgets.defaultMaxHtmlInlineDepth) {
+  /// Opens [tag].
+  void push(_InlineHtmlStyleTag tag) {
+    final TextStyle current = style;
+    final List<_InlineHtmlStyleLevel> open = _open[tag.index];
+    final _InlineHtmlStyleLevel level = _InlineHtmlStyleLevel(
+      tag,
+      _opened++,
+      open.isEmpty ? null : open.last,
+    );
+    final TextStyle built = _build(current, tag);
+    if (built != current) {
+      level
+        ..style = built
+        ..before = <_InlineHtmlStyleLevel?>[
+          for (final List<_InlineHtmlStyleLevel> kind in _open)
+            kind.isEmpty ? null : kind.last,
+        ];
+      _link(level, _top, null);
+    }
+    open.add(level);
+  }
+
+  /// Closes the latest opened open [tag], or answers false when none is
+  /// open.
+  bool pop(_InlineHtmlStyleTag tag) {
+    final List<_InlineHtmlStyleLevel> open = _open[tag.index];
+    if (open.isEmpty) {
       return false;
     }
-    _countInlineHtmlStyleSteps();
-    _styles.add(_apply(style, tag));
-    _tags.add(tag);
-    _openByTag[tag.index]++;
+    final _InlineHtmlStyleLevel level = open.removeLast()..open = false;
+    if (level.style != null) {
+      final _InlineHtmlStyleLevel? below = level.below;
+      final _InlineHtmlStyleLevel? above = level.above;
+      _unlink(level);
+      _rebuild(below, above);
+    }
     return true;
   }
 
-  /// Closes the nearest open [tag], or answers false when none is open. The
-  /// tags above it stay open, and their styles are built again without it.
-  bool pop(_InlineHtmlStyleTag tag) {
-    if (_openByTag[tag.index] == 0) {
-      return false;
+  TextStyle _build(TextStyle current, _InlineHtmlStyleTag tag) {
+    _countInlineHtmlStyleSteps();
+    return _apply(current, tag);
+  }
+
+  /// Builds the styles of the levels opened after [owner] (or of every
+  /// level, when null) again, where [next] is the first of them that keeps
+  /// a style.
+  void _rebuild(_InlineHtmlStyleLevel? owner, _InlineHtmlStyleLevel? next) {
+    TextStyle current = owner?.style ?? base;
+    while (true) {
+      // Every level opened after `owner` and before `next` left the style
+      // before it as it was.
+      final (_InlineHtmlStyleLevel, TextStyle)? changed = _firstChanging(
+        current,
+        owner?.order ?? -1,
+        next,
+      );
+      if (changed != null) {
+        final (_InlineHtmlStyleLevel level, TextStyle built) = changed;
+        level
+          ..style = built
+          ..before = <_InlineHtmlStyleLevel?>[
+            for (final List<_InlineHtmlStyleLevel> kind in _open)
+              _latestOpenedBefore(kind, level.order),
+          ];
+        _link(level, owner, next);
+        owner = level;
+        current = built;
+        continue;
+      }
+      final _InlineHtmlStyleLevel? level = next;
+      if (level == null) {
+        return;
+      }
+      final TextStyle built = _build(current, level.tag);
+      if (built == level.style) {
+        return;
+      }
+      next = level.above;
+      if (built == current) {
+        _unlink(level);
+      } else {
+        level.style = built;
+        owner = level;
+        current = built;
+      }
     }
-    _openByTag[tag.index]--;
-    int i = _tags.length - 1;
-    while (_tags[i] != tag) {
+  }
+
+  /// The earliest open level opened after [from] and before [next] (or
+  /// before none, when null) whose tag changes [current], with the style it
+  /// builds, or null when none does. Only levels that keep no style are open
+  /// between the two.
+  (_InlineHtmlStyleLevel, TextStyle)? _firstChanging(
+    TextStyle current,
+    int from,
+    _InlineHtmlStyleLevel? next,
+  ) {
+    _InlineHtmlStyleLevel? first;
+    TextStyle? firstStyle;
+    for (int kind = 0; kind < _open.length; kind++) {
+      final List<_InlineHtmlStyleLevel> open = _open[kind];
+      if (open.isEmpty || open.last.order <= from) {
+        continue;
+      }
+      if (next != null && open.last.order >= next.order) {
+        final _InlineHtmlStyleLevel? latest = _latestOpenBefore(next, kind);
+        if (latest == null || latest.order <= from) {
+          continue;
+        }
+      }
+      final TextStyle built = _build(current, open.last.tag);
+      if (built == current) {
+        continue;
+      }
+      final _InlineHtmlStyleLevel level = open[_firstOpenedAfter(open, from)];
+      if (first == null || level.order < first.order) {
+        first = level;
+        firstStyle = built;
+      }
+    }
+    return first == null ? null : (first, firstStyle!);
+  }
+
+  /// The latest open level of [kind] opened before [level], which keeps a
+  /// style, or null when none is open.
+  static _InlineHtmlStyleLevel? _latestOpenBefore(
+    _InlineHtmlStyleLevel level,
+    int kind,
+  ) {
+    final List<_InlineHtmlStyleLevel?> before = level.before!;
+    _InlineHtmlStyleLevel? latest = before[kind];
+    while (latest != null && !latest.open) {
       _countInlineHtmlStyleSteps();
-      i--;
+      latest = latest.previous;
     }
-    _tags.removeAt(i);
-    _styles.length = i;
-    for (int j = i; j < _tags.length; j++) {
+    // Each closed level passed now names the open level found.
+    _InlineHtmlStyleLevel? passed = before[kind];
+    while (passed != null && !passed.open) {
+      final _InlineHtmlStyleLevel? earlier = passed.previous;
+      passed.previous = latest;
+      passed = earlier;
+    }
+    before[kind] = latest;
+    return latest;
+  }
+
+  /// The latest level of [open] opened before [order], or null when none
+  /// is.
+  static _InlineHtmlStyleLevel? _latestOpenedBefore(
+    List<_InlineHtmlStyleLevel> open,
+    int order,
+  ) {
+    final int after = open.isEmpty || open.last.order < order
+        ? open.length
+        : _firstOpenedAfter(open, order - 1);
+    return after == 0 ? null : open[after - 1];
+  }
+
+  /// The index of the earliest level of [open] opened after [from], one of
+  /// which is.
+  static int _firstOpenedAfter(List<_InlineHtmlStyleLevel> open, int from) {
+    int lo = 0;
+    int hi = open.length - 1;
+    while (lo < hi) {
       _countInlineHtmlStyleSteps();
-      _styles.add(_apply(style, _tags[j]));
+      final int mid = (lo + hi) >> 1;
+      if (open[mid].order > from) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
+      }
     }
-    return true;
+    return lo;
+  }
+
+  /// Makes [level] keep its style between [below] and [above].
+  void _link(
+    _InlineHtmlStyleLevel level,
+    _InlineHtmlStyleLevel? below,
+    _InlineHtmlStyleLevel? above,
+  ) {
+    level
+      ..below = below
+      ..above = above;
+    below?.above = level;
+    if (above == null) {
+      _top = level;
+    } else {
+      above.below = level;
+    }
+  }
+
+  /// Makes [level] keep no style.
+  void _unlink(_InlineHtmlStyleLevel level) {
+    final _InlineHtmlStyleLevel? below = level.below;
+    final _InlineHtmlStyleLevel? above = level.above;
+    below?.above = above;
+    if (above == null) {
+      _top = below;
+    } else {
+      above.below = below;
+    }
+    level
+      ..style = null
+      ..below = null
+      ..above = null
+      ..before = null;
   }
 }
 
@@ -1140,19 +1359,18 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           case _RawHtmlDirectiveKind.closeSmall:
             tagStack?.pop(_InlineHtmlStyleTag.small);
           case _RawHtmlDirectiveKind.openQuote:
-            if ((tagStack ??= _htmlStyleStack(
+            (tagStack ??= _htmlStyleStack(
               style,
               isLink: isLink,
-            )).push(_InlineHtmlStyleTag.quote)) {
-              result.add(
-                TextSpan(
-                  text: '\u201C',
-                  style: _applyLinkUnderline(activeStyle, underlineLinkText),
-                  recognizer: linkRecognizer,
-                  mouseCursor: linkCursor,
-                ),
-              );
-            }
+            )).push(_InlineHtmlStyleTag.quote);
+            result.add(
+              TextSpan(
+                text: '\u201C',
+                style: _applyLinkUnderline(activeStyle, underlineLinkText),
+                recognizer: linkRecognizer,
+                mouseCursor: linkCursor,
+              ),
+            );
           case _RawHtmlDirectiveKind.closeQuote:
             if (tagStack?.pop(_InlineHtmlStyleTag.quote) ?? false) {
               result.add(
