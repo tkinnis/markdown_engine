@@ -2,9 +2,14 @@ import 'dart:isolate';
 
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/html_block_parser.dart'
-    show debugHtmlInlineTrimSteps, debugResetHtmlInlineTrimSteps;
+    show
+        debugHtmlInlineTrimSteps,
+        debugResetHtmlInlineTrimSteps,
+        HtmlFragmentOpenTagKind,
+        htmlFragmentOpenTagKind,
+        parseInlinePictureFragment;
 import 'package:markdown_engine/src/inline_parser.dart'
-    show countInlineHtmlPairingSteps;
+    show countInlineHtmlPairingSteps, countInlineHtmlScanSteps;
 import 'package:test/test.dart';
 
 const MarkdownEngine _engine = MarkdownEngine();
@@ -101,19 +106,33 @@ void _walkEverything(String source, MarkdownOptions options) {
   stream.finish().toHtml();
 }
 
-/// Steps [count] takes for each n in 1,000, 10,000 and 100,000.
-List<int> _stepsAt(int Function(int n) count) => <int>[
-  for (final int n in <int>[1000, 10000, 100000]) count(n),
-];
+/// Steps [count] takes for each n in 1,000, 10,000 and 100,000, each
+/// counted only once the one before it is read.
+Iterable<int> _stepsAt(int Function(int n) count) sync* {
+  for (final int n in <int>[1000, 10000, 100000]) {
+    yield count(n);
+  }
+}
 
 /// Holds [steps] (from [_stepsAt]) to a linear bound: each tenfold step in n
 /// takes at most eleven times the steps, and n = 100,000 takes at most
-/// [perUnit] steps per repetition.
-void _expectLinear(List<int> steps, {required int perUnit, String? reason}) {
-  expect(steps[0], greaterThan(0), reason: reason);
-  expect(steps[1], lessThanOrEqualTo(steps[0] * 11), reason: reason);
-  expect(steps[2], lessThanOrEqualTo(steps[1] * 11), reason: reason);
-  expect(steps[2], lessThanOrEqualTo(100000 * perUnit), reason: reason);
+/// [perUnit] steps per repetition. A step past the bound fails before the
+/// next n is counted.
+void _expectLinear(
+  Iterable<int> steps, {
+  required int perUnit,
+  String? reason,
+}) {
+  int? previous;
+  for (final int count in steps) {
+    if (previous == null) {
+      expect(count, greaterThan(0), reason: reason);
+    } else {
+      expect(count, lessThanOrEqualTo(previous * 11), reason: reason);
+    }
+    previous = count;
+  }
+  expect(previous, lessThanOrEqualTo(100000 * perUnit), reason: reason);
 }
 
 void main() {
@@ -146,7 +165,22 @@ void main() {
         _html('<kbd>a<kbd>b<kbd>c</kbd></kbd></kbd>', 2),
         '<p><kbd>a<kbd>b&lt;kbd&gt;c</kbd></kbd></p>\n',
       );
-      expect(_html('<b>x<b/>y</b>', 1), '<p><b>x&lt;b/&gt;y</b></p>\n');
+    });
+
+    // Mutation: drop `!selfClosing &&` from the depth check, so a tag that
+    // closes itself at the limit is kept as text.
+    test('a tag that closes itself is read at the limit', () {
+      expect(_html('<b>x<b/>y</b>', 1), '<p><b>x<b></b>y</b></p>\n');
+      final String open = '<b>' * 64;
+      final String close = '</b>' * 64;
+      final MarkdownDocument doc = _engine.parse(
+        'x $open<a id="k"/><kbd/><i/>y$close',
+        options: const MarkdownOptions.github(),
+      );
+      expect(
+        doc.toHtml(),
+        '<p>x $open<a id="user-content-k"></a><kbd></kbd><i></i>y$close</p>\n',
+      );
     });
 
     // Mutation: drop `- _openHtmlLinks` from the `<a>` case, so an `<a>` at
@@ -224,17 +258,33 @@ void main() {
           () => _engine.parse(source, options: options),
         ).$2;
 
+    // Mutations, each red on the texts named:
+    // - give a phrasing element its own list and copy it into the list below
+    //   when it closes (`_countInlineHtmlPairingSteps(ch.length);
+    //   parentOut.addAll(ch)`, as a bare <a> does); with no depth limit each
+    //   close copies every element inside it (the two <b> runs);
+    // - drop the `_openLinks == 0` return of `_closeEnclosingLink`; each
+    //   Markdown link or <a> opened with no link open then walks every open
+    //   element (the two link texts, under both budgets);
+    // - find a Markdown frame in `_closeMdFrame` by walking the stack down
+    //   from the top in place of `_mdFrameIndex`; a frame a closing tag
+    //   popped is then looked for through every open element (the two
+    //   `</b>` inside Markdown texts, with the depth lifted).
     final Map<String, String Function(int n)> texts =
         <String, String Function(int n)>{
           'unclosed <b>': (int n) => 'x ${'<b>' * n}',
           'unclosed <b>, then as many </b>': (int n) =>
               'x ${'<b>' * n}${'</b>' * n}',
+          'unclosed <b>, then as many Markdown links': (int n) =>
+              'x ${'<b>' * n}${'[a](https://e.x/) ' * n}',
+          'unclosed <b>, then as many <a href> links': (int n) =>
+              'x ${'<b>' * n}${'<a href="https://e.x/">a</a> ' * n}',
+          'unclosed <b>, then as many </b> in emphasis': (int n) =>
+              'x ${'<b>' * n}${'*</b>* ' * n}',
+          'unclosed <b>, then as many </b> in link text': (int n) =>
+              'x ${'<b>' * n}${'[</b>](https://e.x/) ' * n}',
         };
 
-    // Mutation: give a phrasing element its own list and copy it into the
-    // list below when it closes (`_countInlineHtmlPairingSteps(ch.length);
-    // parentOut.addAll(ch)`, as a bare <a> does); with no depth limit each
-    // close copies every element inside it.
     for (final MapEntry<String, String Function(int n)> text in texts.entries) {
       test('${text.key} is paired in linear steps on every HTML preset', () {
         for (final MarkdownBudgets budgets in <MarkdownBudgets>[
@@ -247,7 +297,7 @@ void main() {
           ]) {
             _expectLinear(
               _stepsAt((int n) => pairing(text.value(n), options)),
-              perUnit: 6,
+              perUnit: 12,
               reason: '$options',
             );
           }
@@ -270,6 +320,240 @@ void main() {
           perUnit: 6,
           reason: closer,
         );
+      }
+    });
+
+    int scan(String source, MarkdownOptions options) =>
+        countInlineHtmlScanSteps(
+          () => _engine.parse(source, options: options),
+        ).$2;
+
+    // Mutations, each red on the texts named:
+    // - search afresh in `_NextIndexCache.find` (drop its cached answer);
+    //   each opener then reads to the end of the text (every text);
+    // - drop the `<img>` and `<source>` rule of `_pictureFragmentRefused`
+    //   (the `<picture><p>` run under the GitHub presets, as an opening tag
+    //   of another name closes a `<p>`);
+    // - drop the nested wrapper rule (the runs before an `<img>` under the
+    //   GitHub presets), hold it to a bare `<picture>` opener (the
+    //   `<picture class>` run), or to a bare wrapper tag
+    //   (the `<picture><b class>` run);
+    // - drop the refusal of a `<picture/>` opener (the `<picture/>` run under
+    //   the GitHub presets);
+    // - in `_pictureHoldsNoImage`, answer false in place of passing a void
+    //   tag (the `<br>` run), a closing tag of another name (the `x</b>`
+    //   run), a `<` before no tag name (the `a < b` run) or an element
+    //   holding text alone (the `<b>x</b>` run), or in place of true at a
+    //   closing picture tag (the `</picture >` run), each under the GitHub
+    //   presets;
+    // - drop the `_pictureRefusedClose` rule (`<picture>` runs before a
+    //   closer under MarkdownOptions()).
+    const MarkdownOptions plain = MarkdownOptions(budgets: _lifted);
+    const MarkdownOptions github = MarkdownOptions.github(budgets: _lifted);
+    const MarkdownOptions comment = MarkdownOptions.githubComment(
+      budgets: _lifted,
+    );
+    final List<(String, String Function(int n), List<MarkdownOptions>)>
+    openers = <(String, String Function(int n), List<MarkdownOptions>)>[
+      (
+        'unclosed <picture>',
+        (int n) => 'x ${'<picture>' * n}',
+        <MarkdownOptions>[plain, github, comment],
+      ),
+      (
+        'unclosed <kbd>',
+        (int n) => 'x ${'<kbd>' * n}',
+        <MarkdownOptions>[plain],
+      ),
+      (
+        '<picture> before a closer',
+        (int n) => 'x ${'<picture>' * n}y</picture>',
+        <MarkdownOptions>[plain, github, comment],
+      ),
+      (
+        '<picture> before an <img> and a closer',
+        (int n) => 'x ${'<picture>' * n}<img src="a.png"></picture>',
+        <MarkdownOptions>[plain, github, comment],
+      ),
+      (
+        '<picture><b> before an <img> and a closer',
+        (int n) => 'x ${'<picture><b>' * n}<img src="a.png"></picture>',
+        <MarkdownOptions>[plain, github, comment],
+      ),
+      (
+        '<picture class> before an <img> and a closer',
+        (int n) => 'x ${'<picture class="c">' * n}<img src="a.png"></picture>',
+        <MarkdownOptions>[plain, github, comment],
+      ),
+      (
+        '<picture/> before an <img> and a closer',
+        (int n) => 'x ${'<picture/>' * n}<img src="a.png"></picture>',
+        <MarkdownOptions>[plain, github, comment],
+      ),
+      (
+        '<picture><b class> before an <img> and a closer',
+        (int n) =>
+            'x ${'<picture><b class="c">' * n}<img src="a.png"></picture>',
+        <MarkdownOptions>[plain, github, comment],
+      ),
+      (
+        '<picture><br> before an <img> and a closer',
+        (int n) => 'x ${'<picture><br>' * n}<img src="a.png"></picture>',
+        <MarkdownOptions>[plain, github, comment],
+      ),
+      (
+        '<picture>x</b> before an <img> and a closer',
+        (int n) => 'x ${'<picture>x</b>' * n}<img src="a.png"></picture>',
+        <MarkdownOptions>[plain, github, comment],
+      ),
+      (
+        '<picture><b>x</b> before an <img> and a closer',
+        (int n) => 'x ${'<picture><b>x</b>' * n}<img src="a.png"></picture>',
+        <MarkdownOptions>[plain, github, comment],
+      ),
+      (
+        '<picture></picture > before an <img> and a closer',
+        (int n) => 'x ${'<picture></picture >' * n}<img src="a.png"></picture>',
+        <MarkdownOptions>[plain, github, comment],
+      ),
+      (
+        '<picture>a < b before an <img> and a closer',
+        (int n) => 'x ${'<picture>a < b' * n}<img src="a.png"></picture>',
+        <MarkdownOptions>[plain, github, comment],
+      ),
+      (
+        '<picture><p> before a closer',
+        (int n) => 'x ${'<picture><p>' * n}y</picture>',
+        <MarkdownOptions>[plain, github, comment],
+      ),
+    ];
+    for (final (
+          String name,
+          String Function(int n) text,
+          List<MarkdownOptions> presets,
+        )
+        in openers) {
+      // Five searches each read the text at most once, and the fragments
+      // parsed hold the text at most once more.
+      test('$name reads the text a bounded number of times', () {
+        final int unit = text(2).length - text(1).length;
+        for (final MarkdownOptions options in presets) {
+          _expectLinear(
+            _stepsAt((int n) => scan(text(n), options)),
+            perUnit: 6 * unit,
+            reason: '$options',
+          );
+        }
+      });
+    }
+
+    // Mutation: drop the closing-tag check (`closeAt`), the
+    // `maxHtmlBlockDepth <= 2` check, the first-letter check or the `/>`
+    // check of the nested wrapper rule; an outer picture that holds the
+    // <img> is then skipped and its `q` drawn.
+    test('a nested bare <picture> is skipped only when it holds no image', () {
+      String html(String source, MarkdownOptions options) =>
+          _engine.parse(source, options: options).toHtml();
+      const MarkdownOptions github = MarkdownOptions.github();
+      // The outer picture holds `q` and the inner picture alone.
+      expect(
+        html('x <picture>q<picture><img src="a.png"></picture>', github),
+        '<p>x q<img src="a.png" alt="" /></p>\n',
+      );
+      // `</picture >` closes the inner picture, so the outer one holds the
+      // <img>.
+      expect(
+        html(
+          'x <picture>q<picture></picture ><img src="a.png"></picture>',
+          github,
+        ),
+        '<p>x <img src="a.png" alt="" /></p>\n',
+      );
+      // `<1>` is no tag to the fragment parser, so the outer picture holds
+      // the <img>.
+      expect(
+        html('x <picture>q<1><img src="a.png"></picture>', github),
+        '<p>x <img src="a.png" alt="" /></p>\n',
+      );
+      // `<b/>` closes itself, so the picture holds the <img>.
+      expect(
+        html('x <picture>q<b/><img src="a.png"></picture>', github),
+        '<p>x <img src="a.png" alt="" /></p>\n',
+      );
+      // `</b>` closes the bold, so the outer picture holds the <img>.
+      expect(
+        html('x <picture>q<b>z</b><img src="a.png"></picture>', github),
+        '<p>x <img src="a.png" alt="" /></p>\n',
+      );
+      // At a block depth of 2 the inner picture opens no level, so the
+      // outer one holds the <img>.
+      expect(
+        html(
+          'x <picture>q<picture><img src="a.png"></picture>',
+          const MarkdownOptions.github(
+            budgets: MarkdownBudgets(maxHtmlBlockDepth: 2),
+          ),
+        ),
+        '<p>x <img src="a.png" alt="" /></p>\n',
+      );
+    });
+
+    // Mutation: take `p`, `dd`, `td`, `tr` or `h1` out of
+    // `_closedByOtherOpeningTags`; an opening tag of another name then
+    // closes the element the picture holds, its own closing tag gives the
+    // picture back the <img> after it, and the rule would skip a fragment
+    // that gives a picture.
+    test('a tag the wrapper rule accepts closes on its own closing tag', () {
+      const List<String> tags = <String>[
+        'picture', 'b', 'strong', 'i', 'em', 's', 'strike', 'del', 'ins', //
+        'sub', 'sup', 'code', 'tt', 'samp', 'var', 'q', 'span', 'bdi', 'bdo',
+        'ruby', 'rt', 'rp', 'kbd', 'small', 'mark', 'u', 'abbr', 'div',
+        'section', 'article', 'aside', 'header', 'footer', 'nav', 'main',
+        'figure', 'figcaption', 'blockquote', 'center', 'details', 'summary',
+        'ul', 'ol', 'dl', 'li', 'dt', 'dd', 'table', 'thead', 'tbody',
+        'tfoot', 'caption', 'colgroup', 'col', 'tr', 'td', 'th', 'p', 'h1',
+        'h2', 'h3', 'h4', 'h5', 'h6', 'a', 'br', 'hr', 'img', 'source', 'pre',
+        'address', 'font', 'script', 'style', 'textarea', 'title', 'xmp',
+        'iframe', 'noembed', 'noframes', 'plaintext', 'svg', 'template',
+        'select', 'option', 'button', 'form', 'object', 'applet', 'input',
+        'meta', 'link', 'base', 'embed', 'param', 'track', 'wbr', 'area',
+        'noscript', 'x-custom',
+      ];
+      const MarkdownOptions options = MarkdownOptions.github();
+      final List<String> accepted = <String>[];
+      for (final String held in tags) {
+        if (htmlFragmentOpenTagKind(
+              held,
+              selfClosing: false,
+              resolveHtml: true,
+            ) !=
+            HtmlFragmentOpenTagKind.closedByOwnTag) {
+          continue;
+        }
+        accepted.add(held);
+        for (final String other in tags) {
+          for (final String tag in <String>[
+            '<$other>',
+            if (other != held && other != 'picture') ...<String>[
+              '</$other>',
+              '<$other></$other>',
+            ],
+          ]) {
+            expect(
+              parseInlinePictureFragment(
+                '<picture><$held>$tag<img src="a.png"></picture>',
+                SourceSpan.zero,
+                options: options,
+              ),
+              isNull,
+              reason: '<$held> then $tag',
+            );
+          }
+        }
+      }
+      expect(accepted, containsAll(<String>['picture', 'b', 'div', 'span']));
+      for (final String closedByOther in <String>['p', 'li', 'h1', 'a', 'td']) {
+        expect(accepted, isNot(contains(closedByOther)));
       }
     });
 

@@ -918,6 +918,68 @@ const Set<String> _containerScopeBoundaryTags = <String>{
   'figure',
 };
 
+/// Tags that an opening tag of another name closes in [_buildHtmlTree].
+const Set<String> _closedByOtherOpeningTags = <String>{
+  'li',
+  'dt',
+  'dd',
+  'td',
+  'th',
+  'tr',
+  'thead',
+  'tbody',
+  'tfoot',
+  'caption',
+  'colgroup',
+  'p',
+  ..._headingTags,
+};
+
+/// How [_buildHtmlTree] reads an opening tag, from [htmlFragmentOpenTagKind].
+enum HtmlFragmentOpenTagKind {
+  /// The tag adds no element, or one that opens no level.
+  leaf,
+
+  /// The tag opens an element that only a closing tag of its own name
+  /// closes.
+  closedByOwnTag,
+
+  /// The tag opens an element that an opening tag of another name may
+  /// close ([_closedByOtherOpeningTags], and `<a>`, which a later `<a>`
+  /// closes under `resolveHtml`).
+  closedByOtherTags,
+
+  /// The tokenizer skips the tag with its content.
+  skipsContent,
+}
+
+/// How the fragment parser reads the opening tag `<tag ...>`, which closes
+/// itself when [selfClosing], in the order [_tokenizeHtml] tests it.
+HtmlFragmentOpenTagKind htmlFragmentOpenTagKind(
+  String tag, {
+  required bool selfClosing,
+  required bool resolveHtml,
+}) {
+  if (_dangerousVoidTags.contains(tag)) {
+    return HtmlFragmentOpenTagKind.leaf;
+  }
+  if (_dangerousRawTextTags.contains(tag)) {
+    return HtmlFragmentOpenTagKind.skipsContent;
+  }
+  if (_isDangerousContainerTag(tag, resolveHtml: resolveHtml)) {
+    return selfClosing
+        ? HtmlFragmentOpenTagKind.leaf
+        : HtmlFragmentOpenTagKind.skipsContent;
+  }
+  if (selfClosing || _voidHtmlTags.contains(tag)) {
+    return HtmlFragmentOpenTagKind.leaf;
+  }
+  if (_closedByOtherOpeningTags.contains(tag) || (resolveHtml && tag == 'a')) {
+    return HtmlFragmentOpenTagKind.closedByOtherTags;
+  }
+  return HtmlFragmentOpenTagKind.closedByOwnTag;
+}
+
 _HtmlElement _buildHtmlTree(
   List<_HtmlToken> tokens, {
   required int maxDepth,

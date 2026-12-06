@@ -226,7 +226,7 @@ Configure deterministic limits on untrusted Markdown inputs via `MarkdownBudgets
 | `maxHtmlListItems` | `defaultMaxHtmlListItems` | `1000` | Maximum `<li>` items emitted when resolving an HTML block fragment. |
 | `maxHtmlBlocks` | `defaultMaxHtmlBlocks` | `1000` | Maximum block AST nodes emitted when resolving an HTML block fragment. |
 | `maxHtmlInlines` | `defaultMaxHtmlInlines` | `4000` | Maximum inline AST nodes emitted when resolving an HTML block fragment. |
-| `maxHtmlInlineDepth` | `defaultMaxHtmlInlineDepth` | `64` | Maximum nesting depth of the inline HTML elements (`<a>`, `<kbd>` and GitHub phrasing elements such as `<b>`, `<sub>` and `<span>`) that raw tags open in a paragraph, heading or table cell under `resolveHtml`. An opening tag past it is kept as text; a closing tag pairs with the nearest open element of its name. |
+| `maxHtmlInlineDepth` | `defaultMaxHtmlInlineDepth` | `64` | Maximum nesting depth of the inline HTML elements (`<a>`, `<kbd>` and GitHub phrasing elements such as `<b>`, `<sub>` and `<span>`) that raw tags open in a paragraph, heading or table cell under `resolveHtml`. An opening tag past it is kept as text, unless it closes itself (`<a id="x"/>`, `<kbd/>`, `<i/>`); a closing tag pairs with the nearest open element of its name. |
 
 ### `MarkdownUrlPolicy` & `isRemoteImageAddress`
 
