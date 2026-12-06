@@ -223,6 +223,54 @@ void main() {
     });
   });
 
+  group('token budget', () {
+    MarkdownOptions budgeted(MarkdownMathSyntax syntax, int maxTokens) =>
+        MarkdownOptions(
+          mathSyntax: syntax,
+          budgets: MarkdownBudgets(maxTokens: maxTokens),
+        );
+
+    // The letters of [html] in order, tags removed.
+    String letters(String html) =>
+        html.replaceAll(RegExp('<[^>]*>'), '').replaceAll(RegExp('[^a-z]'), '');
+
+    // Mutation: compare only the closer's start offset in
+    // `_resolveParenMathInActiveList` (drop `endOffset == close + 2`), so a
+    // truncation tail that starts at the `\)` is spliced into the math node.
+    test('a truncation tail that starts at the closer does not pair', () {
+      expect(
+        _html(r'\(ab\)cd', budgeted(MarkdownMathSyntax.both, 2)),
+        r'<p>(ab\)cd</p>',
+      );
+      expect(
+        _html(r'\(ab\)cd', budgeted(MarkdownMathSyntax.github, 2)),
+        r'<p>(ab\)cd</p>',
+      );
+    });
+
+    // Mutation: the same as above; the sweep reaches the tail at several
+    // budgets and positions, the first and the last pair of a line among
+    // them.
+    test('no budget loses source text', () {
+      final List<String> failures = <String>[];
+      for (final String s in <String>[
+        r'\(ab\)cd',
+        r'x\(ab\)cd',
+        r'\(a b\) c \(d\)e',
+        r'$p$ \(ab\)cd',
+        r'\(ab\)',
+      ]) {
+        for (int t = 1; t <= 10; t++) {
+          final String html = _html(s, budgeted(MarkdownMathSyntax.both, t));
+          if (letters(html) != letters(s)) {
+            failures.add('$s maxTokens=$t: $html');
+          }
+        }
+      }
+      expect(failures, isEmpty);
+    });
+  });
+
   group('undefined footnotes', () {
     List<String> undefined(String s) => _engine
         .parse(s, options: _both)

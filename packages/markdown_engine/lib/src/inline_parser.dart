@@ -4695,9 +4695,11 @@ final class _InlineScanner {
   ///
   /// A pair forms only when no math barrier ([_isGithubMathBarrier], which
   /// includes the dollar walk's spans) lies between the two, the `\(` is
-  /// outside an open HTML `<a>` element, and an active item starts exactly
-  /// at the `\)`. Returns the source ranges of [dollarIntervals] and of the
-  /// new spans merged in source order, when citations are tracked.
+  /// outside an open HTML `<a>` element, and the active item at the `\)`
+  /// covers exactly those two code units: a token-budget tail that starts at
+  /// the `\)` and runs past it does not pair. Returns the source ranges of
+  /// [dollarIntervals] and of the new spans merged in source order, when
+  /// citations are tracked.
   List<int>? _resolveParenMathInActiveList(List<int>? dollarIntervals) {
     final int base = blockSpan.startOffset;
     List<int>? parens;
