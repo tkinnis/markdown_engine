@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:meta/meta.dart';
 
 import 'ast.dart';
@@ -163,7 +165,9 @@ ResolvedHtmlFragment parseHtmlBlockFragment(
 
 /// Parses an inline `<picture>...</picture>` HTML slice into a
 /// [PictureInlineNode] or fallback [ImageNode] using the shared HTML fragment
-/// parser without incrementing [debugHtmlFragmentParseCount].
+/// parser without incrementing [debugHtmlFragmentParseCount]: the first
+/// `picture` element at the top of the slice gives the node, or null when
+/// there is none.
 MarkdownInlineNode? parseInlinePictureFragment(
   String html,
   SourceSpan span, {
@@ -173,31 +177,218 @@ MarkdownInlineNode? parseInlinePictureFragment(
   if (trimmed.isEmpty) {
     return null;
   }
-  final List<_HtmlToken> tokens = _tokenizeHtml(
-    trimmed,
-    resolveHtml: options.resolveHtml,
-    trackSpans: false,
-  );
-  if (tokens.isEmpty) {
-    return null;
+  return InlinePictureRun(trimmed, options: options).parseAt(0, span);
+}
+
+/// The inline `<picture>` fragments that end at one closing `</picture>`:
+/// each is the text of the run from an opener to its end, and
+/// [parseAt] reads it as [parseInlinePictureFragment] reads it alone.
+///
+/// The fragments of a run share their text, so a reading of one that comes
+/// to a position with open elements of the same tags as a reading of
+/// another had there goes on as that one did: from there the picture each
+/// reads gets the same children. Each reading stops at the first such
+/// position and takes what the other's picture got after it, the tokens
+/// read from each position are kept, and the searches that can read on to
+/// the end of the text are answered from tables, so the readings of a run
+/// of openers before one closer read its text a bounded number of times.
+final class InlinePictureRun {
+  /// Creates the run whose text is [html], read under [options].
+  InlinePictureRun(this.html, {required MarkdownOptions options})
+    : _maxDepth = options.effectiveBudgets.maxHtmlBlockDepth,
+      _resolveHtml = options.resolveHtml,
+      _sanitizeUrls = options.sanitizeUrls,
+      _imageUrlPolicy = options.effectiveImageUrlPolicy,
+      _index = _HtmlScanIndex(html) {
+    _tokenizer = _HtmlTokenizer(
+      html,
+      resolveHtml: _resolveHtml,
+      trackSpans: false,
+      index: _index,
+    );
   }
-  final _HtmlElement root = _buildHtmlTree(
-    tokens,
-    maxDepth: options.effectiveBudgets.maxHtmlBlockDepth,
-    resolveHtml: options.resolveHtml,
-  );
-  for (final _HtmlNode child in root.children) {
-    if (child is _HtmlElement && child.tag == 'picture') {
-      return _parsePictureElement(
-        child,
-        resolveHtml: options.resolveHtml,
-        sanitizeUrls: options.sanitizeUrls,
-        imageUrlPolicy: options.effectiveImageUrlPolicy,
-        span: span,
-      );
+
+  /// The text of the run.
+  final String html;
+
+  final int _maxDepth;
+  final bool _resolveHtml;
+  final bool _sanitizeUrls;
+  final MarkdownUrlPolicy _imageUrlPolicy;
+  final _HtmlScanIndex _index;
+  late final _HtmlTokenizer _tokenizer;
+
+  /// For each position a step of the tokenizer read from: where its tokens
+  /// end in the tokenizer's list, and where the next step begins.
+  final Map<int, (int, int, int)> _steps = <int, (int, int, int)>{};
+
+  /// The tags of open elements: entry `i` holds, by tag, the entry for the
+  /// elements of entry `i` with one element of that tag opened after them.
+  /// Entry 0 is the root alone.
+  final List<Map<String, int>?> _stacks = <Map<String, int>?>[null];
+
+  /// The readings that came to each position, by the entry of their open
+  /// elements, twice that plus one once they hold the picture.
+  final Map<int, Map<int, (_PictureReading, int)>> _states =
+      <int, Map<int, (_PictureReading, int)>>{};
+
+  /// Steps the readings took outside [_index].
+  int _work = 0;
+
+  /// Steps the readings of the run took: tokens added, code units read, and
+  /// positions and open elements looked up.
+  int get debugSteps => _work + _index.read;
+
+  /// The node the fragment from [start] to the end of the run gives, at
+  /// [span].
+  MarkdownInlineNode? parseAt(int start, SourceSpan span) {
+    final _PictureSources? sources = _read(start).sources;
+    return sources?.toNode(
+      sanitizeUrls: _sanitizeUrls,
+      imageUrlPolicy: _imageUrlPolicy,
+      span: span,
+    );
+  }
+
+  _PictureReading _read(int start) {
+    final _PictureReading reading = _PictureReading(this);
+    final _HtmlTreeBuilder builder = _HtmlTreeBuilder(
+      maxDepth: _maxDepth,
+      resolveHtml: _resolveHtml,
+    );
+    final List<_HtmlElement> stack = builder.stack;
+    final List<_HtmlElement> elements = <_HtmlElement>[builder.root];
+    final List<int> entries = <int>[0];
+    final List<_HtmlToken> tokens = _tokenizer.tokens;
+    int pos = start;
+    reading:
+    while (pos < html.length) {
+      final _HtmlElement? picture = reading.picture;
+      final int state = entries.last * 2 + (picture == null ? 0 : 1);
+      final Map<int, (_PictureReading, int)> here = _states[pos] ??=
+          <int, (_PictureReading, int)>{};
+      _work++;
+      final (_PictureReading, int)? earlier = here[state];
+      if (earlier != null) {
+        reading.join(earlier.$1, earlier.$2);
+        return reading;
+      }
+      here[state] = (reading, picture?.children.length ?? 0);
+      final (int, int, int) step = _steps[pos] ??= _step(pos);
+      for (int t = step.$1; t < step.$2; t++) {
+        final int rootChildren = builder.root.children.length;
+        builder.add(tokens[t]);
+        _work++;
+        if (reading.picture == null &&
+            builder.root.children.length > rootChildren) {
+          final _HtmlNode added = builder.root.children.last;
+          if (added is _HtmlElement && added.tag == 'picture') {
+            reading.picture = added;
+          }
+        }
+        // The elements below the last one both lists share are the same.
+        int shared = elements.length < stack.length
+            ? elements.length
+            : stack.length;
+        while (!identical(elements[shared - 1], stack[shared - 1])) {
+          _work++;
+          shared--;
+        }
+        elements.length = shared;
+        entries.length = shared;
+        for (int i = shared; i < stack.length; i++) {
+          _work++;
+          final _HtmlElement element = stack[i];
+          elements.add(element);
+          entries.add(_entryAbove(entries[i - 1], element.tag));
+        }
+        final _HtmlElement? held = reading.picture;
+        if (held != null && (stack.length < 2 || !identical(stack[1], held))) {
+          // The picture is closed, or opened no level.
+          break reading;
+        }
+      }
+      pos = step.$3;
     }
+    reading.finish();
+    return reading;
   }
-  return null;
+
+  (int, int, int) _step(int pos) {
+    final int first = _tokenizer.tokens.length;
+    final int passed = _index.passed;
+    final int next = _tokenizer.step(pos);
+    _work += 1 + next - pos - (_index.passed - passed);
+    return (first, _tokenizer.tokens.length, next);
+  }
+
+  int _entryAbove(int below, String tag) {
+    final Map<String, int> above = _stacks[below] ??= <String, int>{};
+    return above[tag] ??= () {
+      _stacks.add(null);
+      return _stacks.length - 1;
+    }();
+  }
+}
+
+/// One reading of an [InlinePictureRun] from an opener: the first picture
+/// element at its top, and the children that picture gets.
+final class _PictureReading {
+  _PictureReading(this.run);
+
+  final InlinePictureRun run;
+
+  /// The first picture element at the top of the fragment, once read.
+  _HtmlElement? picture;
+
+  /// What the children of [picture] give, once the reading has ended, or
+  /// null when the fragment has no picture at its top.
+  _PictureSources? sources;
+
+  /// What the children [picture] gets after the reading stopped give.
+  _PictureSources _rest = _PictureSources.none;
+
+  /// What the children of [picture] give from each index, from the last.
+  List<_PictureSources>? _from;
+
+  /// Ends the reading at the end of the fragment, or where its picture
+  /// closed.
+  void finish() {
+    final _HtmlElement? picture = this.picture;
+    sources = picture == null ? null : _sourcesFrom(0);
+  }
+
+  /// Ends the reading where it came to the open elements [earlier] had
+  /// when its picture held [index] children, or, before either read a
+  /// picture, where [earlier] read the same.
+  void join(_PictureReading earlier, int index) {
+    if (picture == null) {
+      sources = earlier.sources;
+      return;
+    }
+    _rest = earlier._sourcesFrom(index);
+    sources = _sourcesFrom(0);
+  }
+
+  _PictureSources _sourcesFrom(int index) {
+    final List<_HtmlNode> children = picture!.children;
+    final List<_PictureSources> from = _from ??= () {
+      final List<_PictureSources> sums = List<_PictureSources>.filled(
+        children.length + 1,
+        _rest,
+      );
+      for (int i = children.length - 1; i >= 0; i--) {
+        sums[i] = sums[i + 1].after(
+          children[i],
+          sanitizeUrls: run._sanitizeUrls,
+          imageUrlPolicy: run._imageUrlPolicy,
+        );
+      }
+      run._work += children.length + 1;
+      return sums;
+    }();
+    return from[index];
+  }
 }
 
 String _extractPlainTextFromTokens(List<_HtmlToken> tokens) {
@@ -436,16 +627,54 @@ List<_HtmlToken> _tokenizeHtml(
   bool resolveHtml = false,
   bool trackSpans = false,
 }) {
-  final List<_HtmlToken> tokens = <_HtmlToken>[];
-  final int len = html.length;
+  final _HtmlTokenizer tokenizer = _HtmlTokenizer(
+    html,
+    resolveHtml: resolveHtml,
+    trackSpans: trackSpans,
+  );
   int pos = 0;
-  int line = 0;
+  while (pos < html.length) {
+    pos = tokenizer.step(pos);
+  }
+  return tokenizer.tokens;
+}
 
-  while (pos < len) {
+/// Reads the tokens of one HTML text, one construct at a time.
+///
+/// The tokens a step reads, and where the next step begins, depend only on
+/// where the step begins, so two readings of the text from different starts
+/// read the same tokens from any position both reach.
+final class _HtmlTokenizer {
+  _HtmlTokenizer(
+    this.html, {
+    required this.resolveHtml,
+    required this.trackSpans,
+    this.index,
+  });
+
+  final String html;
+  final bool resolveHtml;
+  final bool trackSpans;
+
+  /// Answers the searches that can read on to the end of [html], when set.
+  final _HtmlScanIndex? index;
+
+  /// The tokens read so far.
+  final List<_HtmlToken> tokens = <_HtmlToken>[];
+
+  int _line = 0;
+
+  int _indexOf(String pattern, int from) =>
+      index?.indexOf(pattern, from) ?? html.indexOf(pattern, from);
+
+  /// Reads the construct at [pos] into [tokens] and answers where the next
+  /// one begins, or the length of [html] when none does.
+  int step(int pos) {
+    final int len = html.length;
     final int lt = html.indexOf('<', pos);
     if (lt == -1) {
       final int endLine = trackSpans
-          ? line + _countNewlinesInRange(html, pos, len)
+          ? _line + _countNewlinesInRange(html, pos, len)
           : 0;
       tokens.add(
         _htmlTextToken(
@@ -453,15 +682,15 @@ List<_HtmlToken> _tokenizeHtml(
           trackSpans,
           pos,
           len,
-          line,
+          _line,
           endLine,
         ),
       );
-      break;
+      return len;
     }
     if (lt > pos) {
       final int endLine = trackSpans
-          ? line + _countNewlinesInRange(html, pos, lt)
+          ? _line + _countNewlinesInRange(html, pos, lt)
           : 0;
       tokens.add(
         _htmlTextToken(
@@ -469,59 +698,54 @@ List<_HtmlToken> _tokenizeHtml(
           trackSpans,
           pos,
           lt,
-          line,
+          _line,
           endLine,
         ),
       );
       if (trackSpans) {
-        line = endLine;
+        _line = endLine;
       }
       pos = lt;
     }
 
     if (pos + 1 >= len) {
-      tokens.add(_strayLessThanToken(trackSpans, pos, len, line));
-      break;
+      tokens.add(_strayLessThanToken(trackSpans, pos, len, _line));
+      return len;
     }
 
     // HTML comment (`<!-- ... -->`, or unclosed to EOF).
     if (html.startsWith('<!--', pos)) {
-      final int endComment = html.indexOf('-->', pos + 4);
+      final int endComment = _indexOf('-->', pos + 4);
       if (endComment == -1) {
-        pos = len;
-        break;
+        return len;
       }
       final int nextPos = endComment + 3;
       if (trackSpans) {
-        line += _countNewlinesInRange(html, pos, nextPos);
+        _line += _countNewlinesInRange(html, pos, nextPos);
       }
-      pos = nextPos;
-      continue;
+      return nextPos;
     }
 
     final int nextCu = html.codeUnitAt(pos + 1);
 
     // Declarations / processing instructions (`<!...>`, `<?...>`).
     if (nextCu == 0x21 || nextCu == 0x3F) {
-      final int gt = html.indexOf('>', pos + 2);
+      final int gt = _indexOf('>', pos + 2);
       if (gt == -1) {
-        pos = len;
-        break;
+        return len;
       }
       final int nextPos = gt + 1;
       if (trackSpans) {
-        line += _countNewlinesInRange(html, pos, nextPos);
+        _line += _countNewlinesInRange(html, pos, nextPos);
       }
-      pos = nextPos;
-      continue;
+      return nextPos;
     }
 
     // Closing tag (`</tag>`).
     if (nextCu == 0x2F) {
       if (pos + 2 >= len || !_isAsciiAlpha(html.codeUnitAt(pos + 2))) {
-        tokens.add(_strayLessThanToken(trackSpans, pos, pos + 1, line));
-        pos++;
-        continue;
+        tokens.add(_strayLessThanToken(trackSpans, pos, pos + 1, _line));
+        return pos + 1;
       }
       int nameEnd = pos + 3;
       while (nameEnd < len && _isTagNameChar(html.codeUnitAt(nameEnd))) {
@@ -531,10 +755,10 @@ List<_HtmlToken> _tokenizeHtml(
       while (scan < len && _isAsciiWhitespace(html.codeUnitAt(scan))) {
         scan++;
       }
-      final int gt = html.indexOf('>', scan);
+      final int gt = _indexOf('>', scan);
       if (gt == -1) {
         final int endLine = trackSpans
-            ? line + _countNewlinesInRange(html, pos, len)
+            ? _line + _countNewlinesInRange(html, pos, len)
             : 0;
         tokens.add(
           _htmlTextToken(
@@ -542,16 +766,15 @@ List<_HtmlToken> _tokenizeHtml(
             trackSpans,
             pos,
             len,
-            line,
+            _line,
             endLine,
           ),
         );
-        pos = len;
-        break;
+        return len;
       }
       final int nextPos = gt + 1;
       final int endLine = trackSpans
-          ? line + _countNewlinesInRange(html, pos, nextPos)
+          ? _line + _countNewlinesInRange(html, pos, nextPos)
           : 0;
       final String tagName = html.substring(pos + 2, nameEnd).toLowerCase();
       if (!_isDangerousTag(tagName, resolveHtml: resolveHtml)) {
@@ -561,24 +784,22 @@ List<_HtmlToken> _tokenizeHtml(
                   tagName,
                   startOffset: pos,
                   endOffset: nextPos,
-                  startLineDelta: line,
+                  startLineDelta: _line,
                   endLineDelta: endLine,
                 )
               : _HtmlToken.close(tagName),
         );
       }
       if (trackSpans) {
-        line = endLine;
+        _line = endLine;
       }
-      pos = nextPos;
-      continue;
+      return nextPos;
     }
 
     // Opening tag (`<tag ...>`).
     if (!_isAsciiAlpha(nextCu)) {
-      tokens.add(_strayLessThanToken(trackSpans, pos, pos + 1, line));
-      pos++;
-      continue;
+      tokens.add(_strayLessThanToken(trackSpans, pos, pos + 1, _line));
+      return pos + 1;
     }
 
     int nameEnd = pos + 2;
@@ -588,9 +809,8 @@ List<_HtmlToken> _tokenizeHtml(
     if (nameEnd < len) {
       final int afterCu = html.codeUnitAt(nameEnd);
       if (!_isAsciiWhitespace(afterCu) && afterCu != 0x3E && afterCu != 0x2F) {
-        tokens.add(_strayLessThanToken(trackSpans, pos, pos + 1, line));
-        pos++;
-        continue;
+        tokens.add(_strayLessThanToken(trackSpans, pos, pos + 1, _line));
+        return pos + 1;
       }
     }
 
@@ -598,7 +818,8 @@ List<_HtmlToken> _tokenizeHtml(
     final Map<String, String> attrs = <String, String>{};
     bool selfClosing = false;
     int? tagEnd;
-    int i = nameEnd;
+    // With no `>` ahead the tag has no end.
+    int i = index?.endIfAbsent('>', nameEnd) ?? nameEnd;
 
     while (i < len) {
       while (i < len && _isAsciiWhitespace(html.codeUnitAt(i))) {
@@ -648,8 +869,17 @@ List<_HtmlToken> _tokenizeHtml(
           if (q == 0x22 || q == 0x27) {
             i++;
             final int valStart = i;
-            while (i < len && html.codeUnitAt(i) != q) {
-              i++;
+            final _HtmlScanIndex? index = this.index;
+            if (index != null) {
+              i = index.find(q == 0x22 ? '"' : "'", i);
+              if (i == -1) {
+                // The value, and the tag with it, has no end.
+                break;
+              }
+            } else {
+              while (i < len && html.codeUnitAt(i) != q) {
+                i++;
+              }
             }
             attrValue = decodeHtmlEntities(html.substring(valStart, i));
             if (i < len && html.codeUnitAt(i) == q) {
@@ -675,11 +905,10 @@ List<_HtmlToken> _tokenizeHtml(
 
     if (tagEnd == null) {
       if (_isDangerousTag(tagName, resolveHtml: resolveHtml)) {
-        pos = len;
-        break;
+        return len;
       }
       final int endLine = trackSpans
-          ? line + _countNewlinesInRange(html, pos, len)
+          ? _line + _countNewlinesInRange(html, pos, len)
           : 0;
       tokens.add(
         _htmlTextToken(
@@ -687,47 +916,46 @@ List<_HtmlToken> _tokenizeHtml(
           trackSpans,
           pos,
           len,
-          line,
+          _line,
           endLine,
         ),
       );
-      pos = len;
-      break;
+      return len;
     }
 
     if (_dangerousVoidTags.contains(tagName)) {
       if (trackSpans) {
-        line += _countNewlinesInRange(html, pos, tagEnd);
+        _line += _countNewlinesInRange(html, pos, tagEnd);
       }
-      pos = tagEnd;
-      continue;
+      return tagEnd;
     }
     if (_dangerousRawTextTags.contains(tagName)) {
-      final int nextPos = _skipDangerousElement(
-        html,
-        tagEnd,
-        tagName,
-        allowNesting: false,
-      );
+      final int nextPos =
+          index?.rawTextEnd(tagName, tagEnd) ??
+          _skipDangerousElement(html, tagEnd, tagName, allowNesting: false);
       if (trackSpans) {
-        line += _countNewlinesInRange(html, pos, nextPos);
+        _line += _countNewlinesInRange(html, pos, nextPos);
       }
-      pos = nextPos;
-      continue;
+      return nextPos;
     }
     if (_isDangerousContainerTag(tagName, resolveHtml: resolveHtml)) {
       final int nextPos = selfClosing
           ? tagEnd
-          : _skipDangerousElement(html, tagEnd, tagName, allowNesting: true);
+          : index?.nestedEnd(tagName, tagEnd) ??
+                _skipDangerousElement(
+                  html,
+                  tagEnd,
+                  tagName,
+                  allowNesting: true,
+                );
       if (trackSpans) {
-        line += _countNewlinesInRange(html, pos, nextPos);
+        _line += _countNewlinesInRange(html, pos, nextPos);
       }
-      pos = nextPos;
-      continue;
+      return nextPos;
     }
 
     final int endLine = trackSpans
-        ? line + _countNewlinesInRange(html, pos, tagEnd)
+        ? _line + _countNewlinesInRange(html, pos, tagEnd)
         : 0;
     final bool isVoid = selfClosing || _voidHtmlTags.contains(tagName);
     tokens.add(
@@ -738,18 +966,166 @@ List<_HtmlToken> _tokenizeHtml(
               selfClosing: isVoid,
               startOffset: pos,
               endOffset: tagEnd,
-              startLineDelta: line,
+              startLineDelta: _line,
               endLineDelta: endLine,
             )
           : _HtmlToken.open(tagName, attrs, selfClosing: isVoid),
     );
     if (trackSpans) {
-      line = endLine;
+      _line = endLine;
     }
-    pos = tagEnd;
+    return tagEnd;
+  }
+}
+
+/// Answers the forward searches of [_HtmlTokenizer] over one HTML text
+/// that can read on to its end, from tables each built once, so readings of
+/// the text from many starts read it a bounded number of times.
+final class _HtmlScanIndex {
+  _HtmlScanIndex(this.html);
+
+  final String html;
+
+  final Map<String, Int32List> _next = <String, Int32List>{};
+  final Map<String, Int32List> _rawTextEnds = <String, Int32List>{};
+  final Map<String, Map<int, int>> _nestedEnds = <String, Map<int, int>>{};
+
+  /// Code units read to build the tables and to follow nested elements.
+  int read = 0;
+
+  /// Code units the answers stepped over without reading them.
+  int passed = 0;
+
+  /// The first index at or after [from] of [pattern], or -1, as
+  /// `html.indexOf(pattern, from)`.
+  int indexOf(String pattern, int from) {
+    final int at = find(pattern, from);
+    passed += (at == -1 ? html.length : at) - from;
+    return at;
   }
 
-  return tokens;
+  /// The length of [html] when [pattern] does not occur at or after
+  /// [from], or [from] when it does.
+  int endIfAbsent(String pattern, int from) =>
+      find(pattern, from) == -1 ? html.length : from;
+
+  /// [indexOf] for a caller that reads the text up to the answer itself.
+  int find(String pattern, int from) => (_next[pattern] ??= _table(
+    (int at) => html.startsWith(pattern, at) ? at : null,
+    -1,
+  ))[from];
+
+  /// Where the reading of a [tag] element whose text begins at [start]
+  /// resumes, as `_skipDangerousElement` answers it without nesting.
+  int rawTextEnd(String tag, int start) {
+    final int len = html.length;
+    final Int32List ends = _rawTextEnds[tag] ??= _table((int lt) {
+      if (html.codeUnitAt(lt) != 0x3C ||
+          lt + 2 + tag.length > len ||
+          html.codeUnitAt(lt + 1) != 0x2F ||
+          !_matchesAsciiIgnoreCase(html, lt + 2, tag)) {
+        return null;
+      }
+      int after = lt + 2 + tag.length;
+      while (after < len && _isAsciiWhitespace(html.codeUnitAt(after))) {
+        after++;
+      }
+      return after < len && html.codeUnitAt(after) == 0x3E ? after + 1 : null;
+    }, len);
+    final int end = ends[start];
+    passed += end - start;
+    return end;
+  }
+
+  /// Where the reading of a [tag] element whose text begins at [start]
+  /// resumes, as `_skipDangerousElement` answers it with nesting.
+  ///
+  /// One search answers every start it passes: the text after each opening
+  /// tag of the name it reads resumes where the search leaves that tag's
+  /// level, and a search that reaches such a start already answered goes
+  /// on from where that one ended.
+  int nestedEnd(String tag, int start) {
+    final Map<int, int> ends = _nestedEnds[tag] ??= <int, int>{};
+    final int end = ends[start] ?? _searchNested(tag, start, ends);
+    passed += end - start;
+    return end;
+  }
+
+  int _searchNested(String tag, int start, Map<int, int> ends) {
+    final int len = html.length;
+    final int tagLen = tag.length;
+    // The start of each level the search is inside, the outermost first.
+    final List<int> levels = <int>[start];
+    int i = start;
+    while (i < len) {
+      final int lt = html.indexOf('<', i);
+      read += (lt == -1 ? len : lt) - i + 1;
+      if (lt == -1 || lt + 1 >= len) {
+        break;
+      }
+      final int nextCu = html.codeUnitAt(lt + 1);
+      if (nextCu == 0x2F) {
+        final int nameStart = lt + 2;
+        if (nameStart + tagLen <= len &&
+            _matchesAsciiIgnoreCase(html, nameStart, tag)) {
+          int after = nameStart + tagLen;
+          while (after < len && _isAsciiWhitespace(html.codeUnitAt(after))) {
+            after++;
+          }
+          if (after < len && html.codeUnitAt(after) == 0x3E) {
+            ends[levels.removeLast()] = after + 1;
+            if (levels.isEmpty) {
+              return after + 1;
+            }
+            i = after + 1;
+            continue;
+          }
+        }
+      } else if (lt + 1 + tagLen < len &&
+          _matchesAsciiIgnoreCase(html, lt + 1, tag)) {
+        final int afterName = html.codeUnitAt(lt + 1 + tagLen);
+        if (_isAsciiWhitespace(afterName) ||
+            afterName == 0x3E ||
+            afterName == 0x2F) {
+          final int gt = find('>', lt + 1 + tagLen);
+          if (gt == -1) {
+            break;
+          }
+          i = gt + 1;
+          if (html.codeUnitAt(gt - 1) != 0x2F) {
+            final int? inner = ends[i];
+            if (inner == null) {
+              levels.add(i);
+            } else if (inner >= len) {
+              break;
+            } else {
+              i = inner;
+            }
+          }
+          continue;
+        }
+      }
+      i = lt + 1;
+    }
+    // The text ends inside every level left.
+    for (final int level in levels) {
+      ends[level] = len;
+    }
+    return len;
+  }
+
+  /// A table of what [at] answers at each index of [html], or, where it
+  /// answers null, what the table holds at the next index; [none] past the
+  /// end.
+  Int32List _table(int? Function(int at) at, int none) {
+    final int len = html.length;
+    read += len;
+    final Int32List table = Int32List(len + 1)..[len] = none;
+    for (int i = len - 1; i >= 0; i--) {
+      table[i] = at(i) ?? table[i + 1];
+    }
+    return table;
+  }
 }
 
 int _skipDangerousElement(
@@ -918,77 +1294,41 @@ const Set<String> _containerScopeBoundaryTags = <String>{
   'figure',
 };
 
-/// Tags that an opening tag of another name closes in [_buildHtmlTree].
-const Set<String> _closedByOtherOpeningTags = <String>{
-  'li',
-  'dt',
-  'dd',
-  'td',
-  'th',
-  'tr',
-  'thead',
-  'tbody',
-  'tfoot',
-  'caption',
-  'colgroup',
-  'p',
-  ..._headingTags,
-};
-
-/// How [_buildHtmlTree] reads an opening tag, from [htmlFragmentOpenTagKind].
-enum HtmlFragmentOpenTagKind {
-  /// The tag adds no element, or one that opens no level.
-  leaf,
-
-  /// The tag opens an element that only a closing tag of its own name
-  /// closes.
-  closedByOwnTag,
-
-  /// The tag opens an element that an opening tag of another name may
-  /// close ([_closedByOtherOpeningTags], and `<a>`, which a later `<a>`
-  /// closes under `resolveHtml`).
-  closedByOtherTags,
-
-  /// The tokenizer skips the tag with its content.
-  skipsContent,
-}
-
-/// How the fragment parser reads the opening tag `<tag ...>`, which closes
-/// itself when [selfClosing], in the order [_tokenizeHtml] tests it.
-HtmlFragmentOpenTagKind htmlFragmentOpenTagKind(
-  String tag, {
-  required bool selfClosing,
-  required bool resolveHtml,
-}) {
-  if (_dangerousVoidTags.contains(tag)) {
-    return HtmlFragmentOpenTagKind.leaf;
-  }
-  if (_dangerousRawTextTags.contains(tag)) {
-    return HtmlFragmentOpenTagKind.skipsContent;
-  }
-  if (_isDangerousContainerTag(tag, resolveHtml: resolveHtml)) {
-    return selfClosing
-        ? HtmlFragmentOpenTagKind.leaf
-        : HtmlFragmentOpenTagKind.skipsContent;
-  }
-  if (selfClosing || _voidHtmlTags.contains(tag)) {
-    return HtmlFragmentOpenTagKind.leaf;
-  }
-  if (_closedByOtherOpeningTags.contains(tag) || (resolveHtml && tag == 'a')) {
-    return HtmlFragmentOpenTagKind.closedByOtherTags;
-  }
-  return HtmlFragmentOpenTagKind.closedByOwnTag;
-}
-
 _HtmlElement _buildHtmlTree(
   List<_HtmlToken> tokens, {
   required int maxDepth,
   bool resolveHtml = false,
 }) {
-  final _HtmlElement root = _HtmlElement('#root', const <String, String>{});
-  final List<_HtmlElement> stack = <_HtmlElement>[root];
+  final _HtmlTreeBuilder builder = _HtmlTreeBuilder(
+    maxDepth: maxDepth,
+    resolveHtml: resolveHtml,
+  );
+  for (final _HtmlToken token in tokens) {
+    builder.add(token);
+  }
+  return builder.finish();
+}
 
-  void extendEnd(_HtmlElement elem, int endOffset, int endLineDelta) {
+/// Builds the element tree of a token stream, one token at a time.
+///
+/// What a token does depends only on the token and the tags of [stack], so
+/// two builders whose stacks hold the same tags build the same elements from
+/// the same tokens.
+final class _HtmlTreeBuilder {
+  _HtmlTreeBuilder({required this.maxDepth, required this.resolveHtml}) {
+    stack.add(root);
+  }
+
+  final int maxDepth;
+  final bool resolveHtml;
+
+  /// The element every node of the fragment is under.
+  final _HtmlElement root = _HtmlElement('#root', const <String, String>{});
+
+  /// The open elements, [root] first.
+  final List<_HtmlElement> stack = <_HtmlElement>[];
+
+  void _extendEnd(_HtmlElement elem, int endOffset, int endLineDelta) {
     if (endOffset > elem.endOffset) {
       elem.endOffset = endOffset;
     }
@@ -997,20 +1337,20 @@ _HtmlElement _buildHtmlTree(
     }
   }
 
-  void popDownTo(int targetIndex, {int endOffset = 0, int endLineDelta = 0}) {
+  void _popDownTo(int targetIndex, {int endOffset = 0, int endLineDelta = 0}) {
     while (stack.length - 1 >= targetIndex && stack.length > 1) {
       final _HtmlElement popped = stack.removeLast();
       if (endOffset > 0) {
-        extendEnd(popped, endOffset, endLineDelta);
+        _extendEnd(popped, endOffset, endLineDelta);
       } else if (popped.children.isNotEmpty) {
         final _HtmlNode lastChild = popped.children.last;
-        extendEnd(popped, lastChild.endOffset, lastChild.endLineDelta);
+        _extendEnd(popped, lastChild.endOffset, lastChild.endLineDelta);
       }
-      extendEnd(stack.last, popped.endOffset, popped.endLineDelta);
+      _extendEnd(stack.last, popped.endOffset, popped.endLineDelta);
     }
   }
 
-  void closeIfOpenWithin(
+  void _closeIfOpenWithin(
     Set<String> targets, {
     Set<String> stopAt = _containerScopeBoundaryTags,
     int endOffset = 0,
@@ -1019,7 +1359,7 @@ _HtmlElement _buildHtmlTree(
     for (int i = stack.length - 1; i >= 1; i--) {
       final String t = stack[i].tag;
       if (targets.contains(t)) {
-        popDownTo(i, endOffset: endOffset, endLineDelta: endLineDelta);
+        _popDownTo(i, endOffset: endOffset, endLineDelta: endLineDelta);
         return;
       }
       if (stopAt.contains(t)) {
@@ -1028,7 +1368,8 @@ _HtmlElement _buildHtmlTree(
     }
   }
 
-  for (final _HtmlToken token in tokens) {
+  /// Adds [token] to the tree.
+  void add(_HtmlToken token) {
     switch (token.kind) {
       case _HtmlTokenKind.text:
         stack.last.children.add(
@@ -1040,28 +1381,28 @@ _HtmlElement _buildHtmlTree(
             endLineDelta: token.endLineDelta,
           ),
         );
-        extendEnd(stack.last, token.endOffset, token.endLineDelta);
+        _extendEnd(stack.last, token.endOffset, token.endLineDelta);
       case _HtmlTokenKind.openTag:
         final String tag = token.name;
         if (resolveHtml && tag == 'a') {
-          closeIfOpenWithin(const <String>{'a'});
+          _closeIfOpenWithin(const <String>{'a'});
         } else if (tag == 'li') {
-          closeIfOpenWithin(
+          _closeIfOpenWithin(
             const <String>{'li'},
             stopAt: const <String>{'ul', 'ol', 'table', 'td', 'th', 'dl'},
           );
         } else if (tag == 'dt' || tag == 'dd') {
-          closeIfOpenWithin(
+          _closeIfOpenWithin(
             const <String>{'dt', 'dd'},
             stopAt: const <String>{'dl', 'table', 'td', 'th', 'ul', 'ol'},
           );
         } else if (tag == 'td' || tag == 'th') {
-          closeIfOpenWithin(
+          _closeIfOpenWithin(
             const <String>{'td', 'th'},
             stopAt: const <String>{'tr', 'thead', 'tbody', 'tfoot', 'table'},
           );
         } else if (tag == 'tr') {
-          closeIfOpenWithin(
+          _closeIfOpenWithin(
             const <String>{'tr', 'td', 'th'},
             stopAt: const <String>{'thead', 'tbody', 'tfoot', 'table'},
           );
@@ -1070,7 +1411,7 @@ _HtmlElement _buildHtmlTree(
             tag == 'tfoot' ||
             tag == 'caption' ||
             tag == 'colgroup') {
-          closeIfOpenWithin(
+          _closeIfOpenWithin(
             const <String>{
               'thead',
               'tbody',
@@ -1084,9 +1425,9 @@ _HtmlElement _buildHtmlTree(
             stopAt: const <String>{'table'},
           );
         } else if (_implicitParagraphClosers.contains(tag)) {
-          closeIfOpenWithin(const <String>{'p'});
+          _closeIfOpenWithin(const <String>{'p'});
           if (_headingTags.contains(tag)) {
-            closeIfOpenWithin(_headingTags);
+            _closeIfOpenWithin(_headingTags);
           }
         }
 
@@ -1099,7 +1440,7 @@ _HtmlElement _buildHtmlTree(
           endLineDelta: token.endLineDelta,
         );
         stack.last.children.add(elem);
-        extendEnd(stack.last, token.endOffset, token.endLineDelta);
+        _extendEnd(stack.last, token.endOffset, token.endLineDelta);
         if (!token.selfClosing && stack.length < maxDepth) {
           stack.add(elem);
         }
@@ -1108,7 +1449,7 @@ _HtmlElement _buildHtmlTree(
         if (tag == 'table') {
           for (int i = stack.length - 1; i >= 1; i--) {
             if (stack[i].tag == 'table') {
-              popDownTo(
+              _popDownTo(
                 i,
                 endOffset: token.endOffset,
                 endLineDelta: token.endLineDelta,
@@ -1121,56 +1462,56 @@ _HtmlElement _buildHtmlTree(
             tag == 'tfoot' ||
             tag == 'caption' ||
             tag == 'colgroup') {
-          closeIfOpenWithin(
+          _closeIfOpenWithin(
             <String>{tag},
             stopAt: const <String>{'table'},
             endOffset: token.endOffset,
             endLineDelta: token.endLineDelta,
           );
         } else if (tag == 'tr') {
-          closeIfOpenWithin(
+          _closeIfOpenWithin(
             const <String>{'tr'},
             stopAt: const <String>{'thead', 'tbody', 'tfoot', 'table'},
             endOffset: token.endOffset,
             endLineDelta: token.endLineDelta,
           );
         } else if (tag == 'td' || tag == 'th') {
-          closeIfOpenWithin(
+          _closeIfOpenWithin(
             <String>{tag},
             stopAt: const <String>{'tr', 'table'},
             endOffset: token.endOffset,
             endLineDelta: token.endLineDelta,
           );
         } else if (tag == 'ul' || tag == 'ol') {
-          closeIfOpenWithin(
+          _closeIfOpenWithin(
             <String>{tag},
             stopAt: const <String>{'table', 'td', 'th', 'dl'},
             endOffset: token.endOffset,
             endLineDelta: token.endLineDelta,
           );
         } else if (tag == 'li') {
-          closeIfOpenWithin(
+          _closeIfOpenWithin(
             const <String>{'li'},
             stopAt: const <String>{'ul', 'ol', 'table', 'td', 'th'},
             endOffset: token.endOffset,
             endLineDelta: token.endLineDelta,
           );
         } else if (tag == 'dl') {
-          closeIfOpenWithin(
+          _closeIfOpenWithin(
             const <String>{'dl'},
             stopAt: const <String>{'table', 'td', 'th', 'ul', 'ol'},
             endOffset: token.endOffset,
             endLineDelta: token.endLineDelta,
           );
         } else if (tag == 'dt' || tag == 'dd') {
-          closeIfOpenWithin(
+          _closeIfOpenWithin(
             <String>{tag},
             stopAt: const <String>{'dl', 'table', 'td', 'th'},
             endOffset: token.endOffset,
             endLineDelta: token.endLineDelta,
           );
         } else {
-          closeIfOpenWithin(
+          _closeIfOpenWithin(
             <String>{tag},
             stopAt: _tableScopeBoundaryTags,
             endOffset: token.endOffset,
@@ -1180,8 +1521,11 @@ _HtmlElement _buildHtmlTree(
     }
   }
 
-  popDownTo(1);
-  return root;
+  /// Closes every open element and answers [root].
+  _HtmlElement finish() {
+    _popDownTo(1);
+    return root;
+  }
 }
 
 final class _HtmlLinkContext {
@@ -4095,6 +4439,10 @@ String? _normalizeHtmlAlignAttr(String? raw) {
   }
 }
 
+/// The source of the `<img>` element [img], or `''` when it has none and
+/// gives no image.
+String _imageElementSource(_HtmlElement img) => (img.attrs['src'] ?? '').trim();
+
 ImageNode? _parseImageElement(
   _HtmlElement img, {
   bool resolveHtml = false,
@@ -4102,7 +4450,7 @@ ImageNode? _parseImageElement(
   MarkdownUrlPolicy imageUrlPolicy = const MarkdownUrlPolicy(),
   SourceSpan span = SourceSpan.zero,
 }) {
-  final String src = (img.attrs['src'] ?? '').trim();
+  final String src = _imageElementSource(img);
   if (src.isEmpty) {
     return null;
   }
@@ -4205,68 +4553,127 @@ MarkdownInlineNode? _parsePictureElement(
     return fallbackImg;
   }
 
-  String darkSource = '';
-  String lightSourceSet = '';
-  ImageNode? fallbackImg;
+  return _PictureSources.of(
+    picture.children,
+    sanitizeUrls: sanitizeUrls,
+    imageUrlPolicy: imageUrlPolicy,
+  ).toNode(
+    sanitizeUrls: sanitizeUrls,
+    imageUrlPolicy: imageUrlPolicy,
+    span: span,
+  );
+}
 
-  for (final _HtmlNode child in picture.children) {
+/// What the children of a `<picture>` element read under `resolveHtml`
+/// give its node: the first `<source>` for each color scheme with a
+/// non-empty source set, and the first `<img>` with a source.
+///
+/// Each is the first of its kind, so what a list of children gives is what
+/// its first child gives followed by what the rest give ([after]).
+final class _PictureSources {
+  const _PictureSources(this.darkSource, this.lightSourceSet, this.image);
+
+  /// What children with none of the three give.
+  static const _PictureSources none = _PictureSources('', '', null);
+
+  final String darkSource;
+  final String lightSourceSet;
+  final _HtmlElement? image;
+
+  /// What [children] give.
+  static _PictureSources of(
+    List<_HtmlNode> children, {
+    required bool sanitizeUrls,
+    required MarkdownUrlPolicy imageUrlPolicy,
+  }) {
+    _PictureSources sources = none;
+    for (int i = children.length - 1; i >= 0; i--) {
+      sources = sources.after(
+        children[i],
+        sanitizeUrls: sanitizeUrls,
+        imageUrlPolicy: imageUrlPolicy,
+      );
+    }
+    return sources;
+  }
+
+  /// What [child] followed by the children that give this one gives.
+  _PictureSources after(
+    _HtmlNode child, {
+    required bool sanitizeUrls,
+    required MarkdownUrlPolicy imageUrlPolicy,
+  }) {
     if (child is! _HtmlElement) {
-      continue;
+      return this;
     }
     if (child.tag == 'source') {
       final String media = (child.attrs['media'] ?? '').toLowerCase();
       final String rawSrcset = (child.attrs['srcset'] ?? '').trim();
       if (rawSrcset.isEmpty) {
-        continue;
+        return this;
       }
       final String sanitized = sanitizeUrls
           ? sanitizeSrcset(rawSrcset, imageUrlPolicy)
           : rawSrcset;
       if (sanitized.isEmpty) {
-        continue;
+        return this;
       }
-      if (_mediaTargetsColorScheme(media, 'dark') && darkSource.isEmpty) {
-        darkSource = sanitized;
-      } else if (_mediaTargetsColorScheme(media, 'light') &&
-          lightSourceSet.isEmpty) {
-        lightSourceSet = sanitized;
+      if (_mediaTargetsColorScheme(media, 'dark')) {
+        return _PictureSources(sanitized, lightSourceSet, image);
       }
-    } else if (child.tag == 'img' && fallbackImg == null) {
-      fallbackImg = _parseImageElement(
-        child,
-        resolveHtml: true,
-        sanitizeUrls: sanitizeUrls,
-        imageUrlPolicy: imageUrlPolicy,
+      if (_mediaTargetsColorScheme(media, 'light')) {
+        return _PictureSources(darkSource, sanitized, image);
+      }
+      return this;
+    }
+    if (child.tag == 'img' && _imageElementSource(child).isNotEmpty) {
+      return _PictureSources(darkSource, lightSourceSet, child);
+    }
+    return this;
+  }
+
+  /// The node a picture whose children give this draws, at [span].
+  MarkdownInlineNode? toNode({
+    required bool sanitizeUrls,
+    required MarkdownUrlPolicy imageUrlPolicy,
+    required SourceSpan span,
+  }) {
+    final _HtmlElement? image = this.image;
+    final ImageNode? fallbackImg = image == null
+        ? null
+        : _parseImageElement(
+            image,
+            resolveHtml: true,
+            sanitizeUrls: sanitizeUrls,
+            imageUrlPolicy: imageUrlPolicy,
+            span: span,
+          );
+    final String fallbackSrc =
+        (fallbackImg != null && !isBlockedImageNode(fallbackImg))
+        ? fallbackImg.destination
+        : '';
+    if (darkSource.isNotEmpty || lightSourceSet.isNotEmpty) {
+      final String effectiveLight = fallbackSrc.isNotEmpty
+          ? fallbackSrc
+          : (lightSourceSet.isNotEmpty
+                ? _extractFirstSrcsetUrl(lightSourceSet)
+                : _extractFirstSrcsetUrl(darkSource));
+      return PictureInlineNode(
+        lightSource: effectiveLight,
+        darkSource: darkSource,
+        alt: fallbackImg?.alt ?? '',
+        lightSourceSet: lightSourceSet,
+        title: fallbackImg?.title,
+        width: fallbackImg?.width,
+        height: fallbackImg?.height,
+        widthText: fallbackImg?.widthText,
+        heightText: fallbackImg?.heightText,
+        align: fallbackImg?.align,
         span: span,
       );
     }
+    return fallbackImg;
   }
-
-  final String fallbackSrc =
-      (fallbackImg != null && !isBlockedImageNode(fallbackImg))
-      ? fallbackImg.destination
-      : '';
-  if (darkSource.isNotEmpty || lightSourceSet.isNotEmpty) {
-    final String effectiveLight = fallbackSrc.isNotEmpty
-        ? fallbackSrc
-        : (lightSourceSet.isNotEmpty
-              ? _extractFirstSrcsetUrl(lightSourceSet)
-              : _extractFirstSrcsetUrl(darkSource));
-    return PictureInlineNode(
-      lightSource: effectiveLight,
-      darkSource: darkSource,
-      alt: fallbackImg?.alt ?? '',
-      lightSourceSet: lightSourceSet,
-      title: fallbackImg?.title,
-      width: fallbackImg?.width,
-      height: fallbackImg?.height,
-      widthText: fallbackImg?.widthText,
-      heightText: fallbackImg?.heightText,
-      align: fallbackImg?.align,
-      span: span,
-    );
-  }
-  return fallbackImg;
 }
 
 bool _mediaTargetsColorScheme(String mediaLower, String scheme) {

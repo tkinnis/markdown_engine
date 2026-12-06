@@ -3570,10 +3570,11 @@ void _countInlineHtmlPairingSteps([int delta = 1]) {
 
 final Object _inlineHtmlScanStepZoneKey = Object();
 
-/// Runs [action] and returns its result paired with the number of code units
-/// an inline `<picture>` or `<kbd>` opener read ahead of itself inside
-/// [action]: in the searches for its closer and for the tags a picture
-/// needs, and in each picture fragment parsed. Counted in debug builds only.
+/// Runs [action] and returns its result paired with the steps the inline
+/// `<picture>` and `<kbd>` openers inside [action] took ahead of
+/// themselves: the code units the searches for their closers read, and the
+/// steps the readings of picture fragments took
+/// ([InlinePictureRun.debugSteps]). Counted in debug builds only.
 @visibleForTesting
 (T, int) countInlineHtmlScanSteps<T>(T Function() action) {
   final _InlineRuleSteps counter = _InlineRuleSteps();
@@ -3772,16 +3773,20 @@ final class _InlineScanner {
   /// undefined-reference list; null until one is recorded.
   List<int>? _ghUndefFnLocalStarts;
 
-  /// The searches an inline `<picture>` or `<kbd>` opener makes ahead of
-  /// itself, each answered once for every opener before what it found.
+  /// The searches an inline `<picture>` or `<kbd>` opener makes for its
+  /// closer, each answered once for every opener before what it found.
   final _NextIndexCache _pictureClose = _NextIndexCache('</picture>');
-  final _NextIndexCache _imgTag = _NextIndexCache('<img');
-  final _NextIndexCache _sourceTag = _NextIndexCache('<source');
   final _NextIndexCache _kbdClose = _NextIndexCache('</kbd>');
 
-  /// The searches for a closing tag by name that a `<picture>` opener makes
-  /// for an element it holds; null until one is made.
-  Map<String, _NextIndexCache>? _closeTags;
+  /// Under `resolveHtml`, the fragments of the `<picture>` openers before
+  /// the `</picture>` at [_pictureRunClose], from the opener at
+  /// [_pictureRunStart]; null until an opener reads one.
+  InlinePictureRun? _pictureRun;
+  int _pictureRunStart = -1;
+  int _pictureRunClose = -1;
+
+  /// The steps of [_pictureRun] counted so far.
+  int _pictureRunSteps = 0;
 
   /// The `</picture>` whose fragment from an earlier opener the
   /// attribute-pattern reading refused, or -1.
@@ -3836,10 +3841,11 @@ final class _InlineScanner {
     _wsFreeHi = 0;
     _ghUndefFnLocalStarts = null;
     _pictureClose.reset();
-    _closeTags?.clear();
-    _imgTag.reset();
-    _sourceTag.reset();
     _kbdClose.reset();
+    _pictureRun = null;
+    _pictureRunStart = -1;
+    _pictureRunClose = -1;
+    _pictureRunSteps = 0;
     _pictureRefusedClose = -1;
   }
 
@@ -5055,13 +5061,23 @@ final class _InlineScanner {
           _matchesCaseInsensitiveAt(rawHtml, 0, '<picture')) {
         final int closePic = _pictureClose.find(input, pos);
         if (closePic != -1 &&
-            !_pictureFragmentRefused(pos, htmlEnd, rawHtml, closePic)) {
-          _countInlineHtmlScanSteps(closePic + 10 - pos);
-          final String fullPic = input.substring(pos, closePic + 10);
+            (options.resolveHtml || closePic != _pictureRefusedClose)) {
           final SourceSpan picSpan = _span(pos, closePic + 10);
           final MarkdownInlineNode? picNode = options.resolveHtml
-              ? parseInlinePictureFragment(fullPic, picSpan, options: options)
-              : _tryParsePicture(fullPic, picSpan);
+              ? _pictureRunTo(
+                  pos,
+                  closePic,
+                ).parseAt(pos - _pictureRunStart, picSpan)
+              : _tryParsePicture(
+                  _countedSubstring(pos, closePic + 10),
+                  picSpan,
+                );
+          if (options.resolveHtml) {
+            _countInlineHtmlScanSteps(
+              _pictureRun!.debugSteps - _pictureRunSteps,
+            );
+            _pictureRunSteps = _pictureRun!.debugSteps;
+          }
           if (picNode != null) {
             _appendActiveItem(_InlineItem.node(picNode));
             return closePic + 10;
@@ -5126,170 +5142,26 @@ final class _InlineScanner {
     return pos + 1;
   }
 
-  /// Whether the `<picture>` fragment from the opener at [pos] (its tag
-  /// [rawHtml] ending at [htmlEnd]) to the `</picture>` at [close] is known
-  /// to give no picture without being read.
-  ///
-  /// Each rule holds for every input, so a run of openers before one closer
-  /// reads the text a bounded number of times rather than once per opener:
-  /// - the attribute patterns of [_tryParsePicture] match anywhere in the
-  ///   fragment, so a fragment they refused has no later suffix they accept;
-  /// - [parseInlinePictureFragment] draws the picture from an `<img>` or
-  ///   `<source>` child of the fragment's first picture, so a fragment with
-  ///   neither tag gives none;
-  /// - [_pictureHoldsNoImage] follows the fragment parser through the tags
-  ///   after the opener while the picture is the open element.
-  bool _pictureFragmentRefused(
-    int pos,
-    int htmlEnd,
-    String rawHtml,
-    int close,
-  ) {
-    if (!options.resolveHtml) {
-      return close == _pictureRefusedClose;
-    }
-    final int img = _imgTag.find(input, pos);
-    final int source = _sourceTag.find(input, pos);
-    if ((img == -1 || img > close) && (source == -1 || source > close)) {
-      return true;
-    }
-    // The opener's name ends after `<picture`.
-    final int afterName = rawHtml.codeUnitAt(8);
-    if (!(afterName == 0x3E ||
-        afterName == 0x2F ||
-        _isInlineHtmlWs(afterName))) {
-      return false;
-    }
-    return _pictureHoldsNoImage(rawHtml, htmlEnd, close);
+  String _countedSubstring(int start, int end) {
+    _countInlineHtmlScanSteps(end - start);
+    return input.substring(start, end);
   }
 
-  /// Whether the picture the opener [rawHtml] (ending at [htmlEnd]) opens
-  /// in a fragment that ends at [close] is known to have no `<img>` or
-  /// `<source>` child.
-  ///
-  /// A tag the raw HTML rule reads is one the fragment parser reads to the
-  /// same end. An opener that closes itself holds nothing. While the picture
-  /// is the open element, text and tags that open no level (void tags, tags
-  /// that close themselves, and a `<` before no tag name) are its children,
-  /// a closing tag of another name closes nothing, and a closing picture
-  /// tag closes the picture. An element that only its own closing tag
-  /// closes, with none before [close], holds everything after it (when
-  /// `maxHtmlBlockDepth` leaves room for it), and one holding text alone
-  /// closes on the closing tag after the text. The walk stops at the first
-  /// element that holds the rest or at a closing picture tag, or answers
-  /// false at a tag it cannot follow, so the walks of a run of openers cover
-  /// the text once.
-  bool _pictureHoldsNoImage(String rawHtml, int htmlEnd, int close) {
-    if (_closesItself(rawHtml, 8, rawHtml.length) ?? false) {
-      return true;
+  /// The run of `<picture>` fragments that end at the `</picture>` at
+  /// [close], starting one at the opener at [pos] unless the run read
+  /// already ends there.
+  InlinePictureRun _pictureRunTo(int pos, int close) {
+    final InlinePictureRun? run = _pictureRun;
+    if (run != null && _pictureRunClose == close) {
+      return run;
     }
-    if (options.effectiveBudgets.maxHtmlBlockDepth <= 2) {
-      return false;
-    }
-    int at = htmlEnd;
-    while (true) {
-      final int lt = input.indexOf('<', at);
-      _countInlineHtmlScanSteps((lt == -1 ? input.length : lt) - at + 1);
-      if (lt == -1 || lt >= close || lt + 1 >= close) {
-        return false;
-      }
-      final int second = input.codeUnitAt(lt + 1);
-      if (second == 0x21 || second == 0x3F) {
-        return false;
-      }
-      final bool closing = second == 0x2F;
-      final int nameStart = closing ? lt + 2 : lt + 1;
-      if (nameStart >= close) {
-        return false;
-      }
-      if (!_isHtmlAsciiAlpha(input.codeUnitAt(nameStart))) {
-        // A `<` before no tag name is text.
-        at = lt + 1;
-        continue;
-      }
-      final int? tagEnd = _scanInlineHtmlTagEnd(lt);
-      if (tagEnd == null || tagEnd > close) {
-        return false;
-      }
-      _countInlineHtmlScanSteps(tagEnd - lt);
-      int nameEnd = nameStart + 1;
-      while (_isHtmlTagNameChar(input.codeUnitAt(nameEnd))) {
-        nameEnd++;
-      }
-      final String name = input.substring(nameStart, nameEnd).toLowerCase();
-      if (closing) {
-        if (name == 'picture') {
-          return true;
-        }
-        at = tagEnd;
-        continue;
-      }
-      if (name == 'img' || name == 'source') {
-        return false;
-      }
-      final bool? selfClosing = _closesItself(input, nameEnd, tagEnd);
-      if (selfClosing == null) {
-        return false;
-      }
-      switch (htmlFragmentOpenTagKind(
-        name,
-        selfClosing: selfClosing,
-        resolveHtml: true,
-      )) {
-        case HtmlFragmentOpenTagKind.leaf:
-          at = tagEnd;
-        case HtmlFragmentOpenTagKind.closedByOwnTag:
-          final _NextIndexCache closeTag =
-              (_closeTags ??= <String, _NextIndexCache>{})[name] ??=
-                  _NextIndexCache('</$name');
-          final int closeAt = closeTag.find(input, nameEnd);
-          if (closeAt == -1 || closeAt >= close) {
-            return true;
-          }
-          // An element holding text alone closes on the closing tag after
-          // the text, and the picture is the open element again.
-          final int closeEnd = _closingTagEndNamed(name, closeAt, close);
-          if (closeEnd == -1 || input.indexOf('<', tagEnd) != closeAt) {
-            return false;
-          }
-          _countInlineHtmlScanSteps(closeEnd - tagEnd);
-          at = closeEnd;
-        case HtmlFragmentOpenTagKind.closedByOtherTags:
-        case HtmlFragmentOpenTagKind.skipsContent:
-          return false;
-      }
-    }
-  }
-
-  /// Whether the fragment parser reads the opening tag ending at [tagEnd]
-  /// in [text], whose name ends at [nameEnd], as closing itself, or null
-  /// when the raw HTML rule cannot tell: its `/` before the last `>` closes
-  /// it unless an unquoted value holds it, which a space, a quote or the
-  /// name before it rules out.
-  static bool? _closesItself(String text, int nameEnd, int tagEnd) {
-    final int slash = tagEnd - 2;
-    if (text.codeUnitAt(slash) != 0x2F) {
-      return false;
-    }
-    final int before = text.codeUnitAt(slash - 1);
-    if (slash == nameEnd ||
-        before == 0x22 ||
-        before == 0x27 ||
-        _isInlineHtmlWs(before)) {
-      return true;
-    }
-    return null;
-  }
-
-  /// The end of the closing tag of [name] at [at], when the raw HTML rule
-  /// reads one there that ends before [limit], or -1.
-  int _closingTagEndNamed(String name, int at, int limit) {
-    final int nameEnd = at + 2 + name.length;
-    if (nameEnd >= limit || _isHtmlTagNameChar(input.codeUnitAt(nameEnd))) {
-      return -1;
-    }
-    final int? end = _scanInlineHtmlTagEnd(at);
-    return end == null || end > limit ? -1 : end;
+    _pictureRunStart = pos;
+    _pictureRunClose = close;
+    _pictureRunSteps = 0;
+    return _pictureRun = InlinePictureRun(
+      _countedSubstring(pos, close + 10),
+      options: options,
+    );
   }
 
   PictureInlineNode? _tryParsePicture(String html, SourceSpan span) {
