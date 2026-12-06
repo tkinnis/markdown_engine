@@ -137,6 +137,7 @@ final String page = HtmlRenderer(
 | `mathSyntax` | `MarkdownMathSyntax.github` |
 | `alertPlacement` | `MarkdownAlertPlacement.topLevel` |
 | `subscriptRule` | `MarkdownSubscriptRule.any` |
+| `htmlTagSet` | `MarkdownHtmlTagSet.github` |
 | `emojiSet` | `MarkdownEmojiSet.gemoji` |
 
 `dart run tool/verify_spec.dart --github` compares both presets with GitHub's recorded output; `REFERENCE.md` lists the recorded exceptions.
@@ -169,7 +170,8 @@ final String page = HtmlRenderer(
 | `kbd` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses inline `<kbd>...</kbd>` tags into `KbdInlineNode`s. |
 | `abbreviations` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Extracts `*[ABBR]: Expansion` definitions and wraps matching text in `AbbrInlineNode`. |
 | `inlineBreaks` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses inline `<br>` / `<br />` HTML tags into `InlineBreakNode`s. |
-| `resolveHtml` | `bool` | `false` | Enables parse-time `HtmlBlockNode.resolvedBlocks` resolution with 1-based child `SourceSpan`s and `blockPathAtLine` descent, shared lazy Markdown and HTML heading outline/slug deduplication, HTML `<img>`/`<picture>` URL inclusion in `remoteImageAddresses`, inline `<a href>`/`<kbd>`/`<picture>` pairing, `ImageNode`/`PictureInlineNode` attribute capture, `.rendered` plain-text HTML resolution, nested `<details>`/multi-attribute `<div align>` extraction, and GitHub HTML sanitization/allowlisting. |
+| `resolveHtml` | `bool` | `false` | Enables parse-time `HtmlBlockNode.resolvedBlocks` resolution with 1-based child `SourceSpan`s and `blockPathAtLine` descent, shared lazy Markdown and HTML heading outline/slug deduplication, HTML `<img>`/`<picture>` URL inclusion in `remoteImageAddresses`, inline `<a href>`/`<kbd>`/`<picture>` pairing, `ImageNode`/`PictureInlineNode` attribute capture, `.rendered` plain-text HTML resolution, nested `<details>`/multi-attribute `<div align>` extraction, and attribute and URL sanitisation, with the tag set `htmlTagSet` selects. |
+| `htmlTagSet` | `MarkdownHtmlTagSet` | `MarkdownHtmlTagSet.github` | Tag allowlist `resolveHtml` applies to the raw tags it re-emits and to the HTML export; ignored when `resolveHtml` is `false`. `github` is GitHub's `html-pipeline` allowlist: in paragraphs, headings, table cells and the export a tag outside it is dropped with its content kept, and in a resolved HTML block `<abbr>` loses its title, `<cite>`, `<dfn>` and `<u>` keep their text unstyled, `<center>` does not centre and a table's `<caption>` becomes a paragraph before the table (`<mark>` and `<small>` there resolve as with `resolveHtml` off). `engine` adds `<abbr>`, `<cite>`, `<dfn>`, `<mark>`, `<small>`, `<u>`, a table's `<caption>` and `<center>`: in paragraphs, headings and table cells the phrasing tags stay tag pairs, as with `resolveHtml` off; in a resolved HTML block each resolves as with `resolveHtml` off, and a table's first `<caption>` becomes a centred paragraph directly before the table. An `id` on a kept phrasing tag is an anchor target, and the export writes a `<caption>` without its `id`. Attribute, URL and dangerous-element rules are GitHub's under both sets. |
 | `sanitizeHtml` | `bool` | `false` | Strips dangerous raw HTML elements, `on*` event attributes, `srcdoc`, unsafe CSS styles, and disallowed URI attributes. |
 | `sanitizeUrls` | `bool` | `true` | Validates link destinations against `urlPolicy` and image/`<picture>` destinations against `effectiveImageUrlPolicy`. |
 | `collapseNestedStrong` | `bool` | `false` | Collapses nested `<strong>` tags during HTML rendering to match `cmark 0.29` output. |
@@ -226,7 +228,7 @@ Configure deterministic limits on untrusted Markdown inputs via `MarkdownBudgets
 | `maxHtmlListItems` | `defaultMaxHtmlListItems` | `1000` | Maximum `<li>` items emitted when resolving an HTML block fragment. |
 | `maxHtmlBlocks` | `defaultMaxHtmlBlocks` | `1000` | Maximum block AST nodes emitted when resolving an HTML block fragment. |
 | `maxHtmlInlines` | `defaultMaxHtmlInlines` | `4000` | Maximum inline AST nodes emitted when resolving an HTML block fragment. |
-| `maxHtmlInlineDepth` | `defaultMaxHtmlInlineDepth` | `64` | Maximum nesting depth of the inline HTML elements (`<a>`, `<kbd>` and GitHub phrasing elements such as `<b>`, `<sub>` and `<span>`) that raw tags open in a paragraph, heading or table cell under `resolveHtml`. An opening tag past it is kept as text, unless it closes itself (`<a id="x"/>`, `<kbd/>`, `<i/>`); a closing tag pairs with the nearest open element of its name. |
+| `maxHtmlInlineDepth` | `defaultMaxHtmlInlineDepth` | `64` | Maximum nesting depth of the inline HTML elements (`<a>`, `<kbd>` and the phrasing elements `htmlTagSet` keeps, such as `<b>`, `<sub>`, `<span>` and, under `MarkdownHtmlTagSet.engine`, `<mark>`) that raw tags open in a paragraph, heading or table cell under `resolveHtml`. An opening tag past it is kept as text, unless it closes itself (`<a id="x"/>`, `<kbd/>`, `<i/>`); a closing tag pairs with the nearest open element of its name. |
 
 ### `MarkdownUrlPolicy` & `isRemoteImageAddress`
 
@@ -371,6 +373,7 @@ MarkdownDocument consumeStream(Iterable<String> chunks) {
 | `MarkdownMathSyntax` | `engine`, `github`, `both` | Selects the default `markdown_engine` math delimiters, GitHub math (inline `$$...$$`, `` $`...`$ ``, fenced `math` blocks, math suppressed inside links, images and HTML `<a>`, `\(...\)` and `\[...\]` literal), or both (every GitHub form read as GitHub reads it, plus `\(...\)` and `\[...\]` around them). |
 | `MarkdownAlertPlacement` | `anyDepth`, `topLevel` | Selects alert extraction at any blockquote depth vs top-level blockquotes only. |
 | `MarkdownSubscriptRule` | `any`, `tight` | Selects every single-tilde span as subscript vs only spans whose decoded content holds no whitespace. |
+| `MarkdownHtmlTagSet` | `github`, `engine` | Selects the tag allowlist `resolveHtml` applies: GitHub's `html-pipeline` tags, or those plus `<abbr>`, `<cite>`, `<dfn>`, `<mark>`, `<small>`, `<u>`, a table's `<caption>` and `<center>`, each resolved as with `resolveHtml` off. |
 | `MarkdownLinkDefinition` | `label`, `normalizedLabel`, `destination`, `title`, `span` | Resolved CommonMark link reference definition exposed via `MarkdownDocument.linkDefinitions`. |
 
 ### Block AST Nodes (`sealed class MarkdownBlockNode`)
@@ -474,11 +477,11 @@ Generate deterministic GitHub-style heading anchor slugs via `HeadingSlugGenerat
 
 `package:markdown_engine_flutter/markdown_engine_flutter.dart` wraps `markdown_engine` in virtualized Flutter widgets, built-in OpenType TeX math (`tex_math_flutter`) and Mermaid diagram (`pele_dart` + `vector_graphics`) renderers, Material and widgets-first theming, background isolate document reading, and native text selection (requiring Dart `^3.13.0` and Flutter `>=3.47.0`).
 
-Importing `markdown_engine_flutter` also re-exports 40 core symbols from `markdown_engine`:
+Importing `markdown_engine_flutter` also re-exports 41 core symbols from `markdown_engine`:
 
 | Re-Export Category | Symbols |
 | :--- | :--- |
-| **Engine, Options & Document** | `MarkdownEngine`, `MarkdownOptions`, `MarkdownSlugStyle`, `MarkdownEmojiSet`, `MarkdownFootnoteLabelMatching`, `MarkdownMathSyntax`, `MarkdownAlertPlacement`, `MarkdownSubscriptRule`, `MarkdownDocument`, `MarkdownDocumentFacet`, `MarkdownOutlineItem`, `MarkdownFootnoteReference`, `MarkdownFrontmatter`, `MarkdownTextStyle` |
+| **Engine, Options & Document** | `MarkdownEngine`, `MarkdownOptions`, `MarkdownSlugStyle`, `MarkdownEmojiSet`, `MarkdownHtmlTagSet`, `MarkdownFootnoteLabelMatching`, `MarkdownMathSyntax`, `MarkdownAlertPlacement`, `MarkdownSubscriptRule`, `MarkdownDocument`, `MarkdownDocumentFacet`, `MarkdownOutlineItem`, `MarkdownFootnoteReference`, `MarkdownFrontmatter`, `MarkdownTextStyle` |
 | **Security & Budgets** | `MarkdownBudgets`, `MarkdownUrlPolicy`, `isRemoteImageAddress` |
 | **Incremental & Streaming** | `IncrementalMarkdownParser`, `IncrementalParseResult`, `MarkdownReparsePlan`, `MarkdownTextEdit`, `reconcileBlockIds`, `StreamingMarkdownController` |
 | **AST Nodes & Value Types** | `MarkdownBlockNode`, `MarkdownInlineNode`, `CodeBlockNode`, `ImageNode`, `MathBlockNode`, `MathInlineNode`, `AlertKind`, `AlertNode`, `AbbrInlineNode`, `DefinitionGroup`, `DefinitionListNode`, `FootnoteDefinitionNode`, `FootnoteSectionNode`, `FrontmatterNode`, `HtmlBlockNode`, `TableAlignment`, `SourceSpan` |

@@ -2960,20 +2960,22 @@ const List<_HtmlCloseRule> _closesCell = <_HtmlCloseRule>[
   ),
 ];
 
+/// The elements a table section opener ([htmlTagClosesOpenCaption]) closes
+/// in the HTML tree builder: the nearest open one of them, with every
+/// element above it, stopping at the enclosing `table`.
+const Set<String> htmlTableSectionCloseTargets = <String>{
+  'thead',
+  'tbody',
+  'tfoot',
+  'caption',
+  'colgroup',
+  'tr',
+  'td',
+  'th',
+};
+
 const List<_HtmlCloseRule> _closesTableSection = <_HtmlCloseRule>[
-  _HtmlCloseRule(
-    <String>{
-      'thead',
-      'tbody',
-      'tfoot',
-      'caption',
-      'colgroup',
-      'tr',
-      'td',
-      'th',
-    },
-    <String>{'table'},
-  ),
+  _HtmlCloseRule(htmlTableSectionCloseTargets, <String>{'table'}),
 ];
 
 /// The searches an opening tag of each name makes, in order, before its
@@ -3033,6 +3035,33 @@ const Map<String, List<_HtmlCloseRule>> _openingTagCloseRules =
       'table': _closesParagraph,
       'ul': _closesParagraph,
     };
+
+/// Whether the opening tag [tag] closes an open `<caption>` in the HTML tree
+/// builder: a table section opener (`<thead>`, `<tbody>`, `<tfoot>`,
+/// `<caption>` or `<colgroup>`), which closes the nearest open element of
+/// [htmlTableSectionCloseTargets].
+bool htmlTagClosesOpenCaption(String tag) =>
+    _openingTagClosesOpen(tag, 'caption');
+
+/// Whether the opening tag [tag] closes an open `<p>` in the HTML tree
+/// builder.
+bool htmlTagClosesOpenParagraph(String tag) => _openingTagClosesOpen(tag, 'p');
+
+/// Whether one of the searches an opening tag named [tag] makes closes an
+/// open element named [target]. The searches of `a` close only an `a`, so
+/// the answer holds under either `resolveHtml`.
+bool _openingTagClosesOpen(String tag, String target) {
+  final List<_HtmlCloseRule>? rules = _openingTagCloseRules[tag];
+  if (rules == null) {
+    return false;
+  }
+  for (final _HtmlCloseRule rule in rules) {
+    if (rule.targets.contains(target)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /// The searches of [_openingTagCloseRules] that an opening tag named [tag]
 /// makes, under [resolveHtml].
@@ -3251,6 +3280,18 @@ final class _HtmlAstBuilder {
 
   bool get _resolveHtml => options.resolveHtml;
   MarkdownUrlPolicy get _imageUrlPolicy => options.effectiveImageUrlPolicy;
+
+  /// Whether the tag set keeps the phrasing tag [tag] that GitHub's set
+  /// unwraps. Read only once [_resolveHtml] holds.
+  bool _engineKeepsPhrasing(String tag) =>
+      options.htmlTagSet == MarkdownHtmlTagSet.engine &&
+      engineHtmlPhrasingTags.contains(tag);
+
+  /// Whether the tag set keeps the block tag [tag] that GitHub's set
+  /// unwraps. Read only once [_resolveHtml] holds.
+  bool _engineKeepsBlock(String tag) =>
+      options.htmlTagSet == MarkdownHtmlTagSet.engine &&
+      engineHtmlBlockTags.contains(tag);
 
   HeadingSlugBatch? _localSlugBatch;
   bool _hasHeadings = false;
@@ -3519,7 +3560,10 @@ final class _HtmlAstBuilder {
       }
       if (node is _HtmlElement && _isBlockElement(node)) {
         flushPendingInlines();
-        if ((node.tag == 'div' || (_resolveHtml && node.tag == 'center')) &&
+        if ((node.tag == 'div' ||
+                (_resolveHtml &&
+                    node.tag == 'center' &&
+                    !_engineKeepsBlock('center'))) &&
             _elemAlignment(node.attrs) == TableAlignment.none) {
           final String? elemId = _resolveHtml
               ? _extractCleanId(node.attrs)
@@ -3717,7 +3761,9 @@ final class _HtmlAstBuilder {
                 node.tag == 'nav' ||
                 node.tag == 'fieldset' ||
                 node.tag == 'address' ||
-                (_resolveHtml && node.tag == 'center')) &&
+                (_resolveHtml &&
+                    node.tag == 'center' &&
+                    !_engineKeepsBlock('center'))) &&
             _elemAlignment(node.attrs) == TableAlignment.none) {
           final String? elemId = _resolveHtml
               ? _extractCleanId(node.attrs)
@@ -3780,11 +3826,17 @@ final class _HtmlAstBuilder {
               _blockCount++;
               if (_resolveHtml) {
                 out.add(
-                  createFrozenParagraphNode(
-                    blockId: _nextNestedBlockId(idPrefix),
-                    children: entry.tableCaption!,
-                    span: entry.block.span,
-                  ),
+                  _engineKeepsBlock('caption')
+                      ? _engineCaptionBlock(
+                          entry.tableCaption!,
+                          span: entry.block.span,
+                          idPrefix: idPrefix,
+                        )
+                      : createFrozenParagraphNode(
+                          blockId: _nextNestedBlockId(idPrefix),
+                          children: entry.tableCaption!,
+                          span: entry.block.span,
+                        ),
                 );
               } else {
                 out.add(
@@ -4224,17 +4276,48 @@ final class _HtmlAstBuilder {
       _blockCount++;
       out.add(
         HtmlBlockEntry(
-          createFrozenParagraphNode(
-            blockId: _nextNestedBlockId(idPrefix),
-            children: entry.tableCaption!,
-            span: entry.block.span,
-          ),
+          _engineKeepsBlock('caption')
+              ? _engineCaptionBlock(
+                  entry.tableCaption!,
+                  span: entry.block.span,
+                  idPrefix: idPrefix,
+                )
+              : createFrozenParagraphNode(
+                  blockId: _nextNestedBlockId(idPrefix),
+                  children: entry.tableCaption!,
+                  span: entry.block.span,
+                ),
         ),
       );
       out.add(HtmlBlockEntry(entry.block));
       return;
     }
     out.add(entry);
+  }
+
+  /// The block a table's caption [caption] resolves to under the engine tag
+  /// set: a centred block holding one paragraph, both over the table's
+  /// [span], the block's id allocated before the paragraph's. A caption's
+  /// attributes have no place in the AST, so the block has no anchor.
+  AlignedBlockNode _engineCaptionBlock(
+    List<MarkdownInlineNode> caption, {
+    required SourceSpan span,
+    required String idPrefix,
+  }) {
+    final String blockId = _nextNestedBlockId(idPrefix);
+    return createFrozenAlignedBlockNode(
+      blockId: blockId,
+      alignment: TableAlignment.center,
+      children: _freezeBlocks(<MarkdownBlockNode>[
+        createFrozenParagraphNode(
+          blockId: _nextNestedBlockId(idPrefix),
+          children: caption,
+          span: span,
+        ),
+      ]),
+      anchorId: null,
+      span: span,
+    );
   }
 
   HtmlBlockEntry? _convertBlockElement(
@@ -4479,7 +4562,7 @@ final class _HtmlAstBuilder {
       return HtmlBlockEntry(para);
     }
 
-    if (tag == 'center' && !_resolveHtml) {
+    if (tag == 'center' && (!_resolveHtml || _engineKeepsBlock('center'))) {
       final List<MarkdownBlockNode> children = _convertBlockChildren(
         elem.children,
         idPrefix: idPrefix,
@@ -5091,11 +5174,17 @@ final class _HtmlAstBuilder {
         final SourceSpan tSpan = _spanForElement(tableElem);
         if (_resolveHtml) {
           return HtmlBlockEntry(
-            createFrozenParagraphNode(
-              blockId: _nextNestedBlockId(idPrefix),
-              children: captionInlines,
-              span: tSpan,
-            ),
+            _engineKeepsBlock('caption')
+                ? _engineCaptionBlock(
+                    captionInlines,
+                    span: tSpan,
+                    idPrefix: idPrefix,
+                  )
+                : createFrozenParagraphNode(
+                    blockId: _nextNestedBlockId(idPrefix),
+                    children: captionInlines,
+                    span: tSpan,
+                  ),
           );
         }
         return HtmlBlockEntry(
@@ -5613,8 +5702,11 @@ final class _HtmlAstBuilder {
         _normalizeInlineList(children),
       );
       if (_resolveHtml) {
-        _wrapOrAddInlines(normalized, out: out, activeLink: activeLink);
-        return;
+        if (!_engineKeepsPhrasing(tag)) {
+          _wrapOrAddInlines(normalized, out: out, activeLink: activeLink);
+          return;
+        }
+        _appendElementIdAnchor(node, out);
       }
       final String title = (node.attrs['title'] ?? '').trim();
       if (title.isNotEmpty) {
@@ -5654,32 +5746,23 @@ final class _HtmlAstBuilder {
       return;
     }
 
-    if (_resolveHtml &&
-        (tag == 'cite' ||
-            tag == 'dfn' ||
-            tag == 'u' ||
-            tag == 'center' ||
-            tag == 'fieldset' ||
-            tag == 'legend' ||
-            tag == 'label' ||
-            tag == 'video' ||
-            tag == 'svg' ||
-            tag == 'text')) {
-      final String? anchorId = _extractCleanId(node.attrs);
-      if (anchorId != null) {
-        _inlineCount++;
-        out.add(
-          createFrozenAnchorInlineNode(
-            id: anchorId,
-            name: null,
-            children: emptyFrozenInlineList,
-            hasExplicitId: true,
-            span: _spanForElement(node),
-          ),
-        );
+    if (_resolveHtml) {
+      if (_engineKeepsPhrasing(tag)) {
+        _appendElementIdAnchor(node, out);
+      } else if (tag == 'cite' ||
+          tag == 'dfn' ||
+          tag == 'u' ||
+          tag == 'center' ||
+          tag == 'fieldset' ||
+          tag == 'legend' ||
+          tag == 'label' ||
+          tag == 'video' ||
+          tag == 'svg' ||
+          tag == 'text') {
+        _appendElementIdAnchor(node, out);
+        _wrapOrAddInlines(children, out: out, activeLink: activeLink);
+        return;
       }
-      _wrapOrAddInlines(children, out: out, activeLink: activeLink);
-      return;
     }
 
     switch (tag) {
@@ -5791,6 +5874,23 @@ final class _HtmlAstBuilder {
           );
         }
         _wrapOrAddInlines(children, out: out, activeLink: activeLink);
+    }
+  }
+
+  /// Adds an anchor for [node]'s clean `id`, when it has one, to [out].
+  void _appendElementIdAnchor(_HtmlElement node, List<MarkdownInlineNode> out) {
+    final String? anchorId = _extractCleanId(node.attrs);
+    if (anchorId != null) {
+      _inlineCount++;
+      out.add(
+        createFrozenAnchorInlineNode(
+          id: anchorId,
+          name: null,
+          children: emptyFrozenInlineList,
+          hasExplicitId: true,
+          span: _spanForElement(node),
+        ),
+      );
     }
   }
 

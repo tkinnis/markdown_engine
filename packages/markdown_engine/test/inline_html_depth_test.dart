@@ -289,6 +289,30 @@ void main() {
       );
     });
 
+    // Mutation: the depth check reading GitHub's phrasing tags in place of
+    // the tags the tag set keeps, so the marks past the limit open.
+    test('the engine tag set nests its phrasing tags to the limit', () {
+      final MarkdownOptions engine = const MarkdownOptions.github().copyWith(
+        htmlTagSet: MarkdownHtmlTagSet.engine,
+      );
+      final String html = _engine
+          .parse('x ${'<mark>' * 1000}y', options: engine)
+          .toHtml();
+      expect('<mark>'.allMatches(html), hasLength(64));
+      expect('&lt;mark&gt;'.allMatches(html), hasLength(1000 - 64));
+      _expectLinear(
+        _stepsAt(
+          (int n) => countInlineHtmlPairingSteps(
+            () => _engine.parse(
+              'x ${'<mark>' * n}${'</mark>' * n}',
+              options: engine.copyWith(budgets: _lifted),
+            ),
+          ).$2,
+        ),
+        perUnit: 12,
+      );
+    });
+
     // Mutation: drop the depth check.
     test('a limit of 0 keeps every opening tag as text', () {
       expect(

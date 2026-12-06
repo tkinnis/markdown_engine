@@ -7366,6 +7366,12 @@ const Set<String> _inlineGithubPhrasingTags = <String>{
   'rp',
 };
 
+/// Phrasing tags the paragraph pass pairs under [MarkdownHtmlTagSet.engine].
+const Set<String> _inlineEnginePhrasingTags = <String>{
+  ..._inlineGithubPhrasingTags,
+  ...engineHtmlPhrasingTags,
+};
+
 const Set<String> _inlineGfmTagFilterNames = <String>{
   'title',
   'textarea',
@@ -7518,11 +7524,27 @@ final class _InlineHtmlFrame {
 /// raw tag opens nests at most [MarkdownBudgets.maxHtmlInlineDepth] deep;
 /// an opening tag past that, unless it closes itself, is kept as text.
 final class _InlineHtmlStackBuilder {
-  _InlineHtmlStackBuilder({required this.resolver})
-    : _maxHtmlDepth = resolver.budgets.maxHtmlInlineDepth;
+  _InlineHtmlStackBuilder({required _InlineResolver resolver})
+    : this._(
+        resolver,
+        resolver.options.htmlTagSet == MarkdownHtmlTagSet.engine,
+      );
+
+  _InlineHtmlStackBuilder._(this.resolver, this._engineTagSet)
+    : _maxHtmlDepth = resolver.budgets.maxHtmlInlineDepth,
+      _keptPhrasingTags = _engineTagSet
+          ? _inlineEnginePhrasingTags
+          : _inlineGithubPhrasingTags;
 
   final _InlineResolver resolver;
   final int _maxHtmlDepth;
+
+  /// Whether the options choose [MarkdownHtmlTagSet.engine].
+  final bool _engineTagSet;
+
+  /// The phrasing tags this list pairs into elements; any other phrasing
+  /// tag is dropped with its content kept.
+  final Set<String> _keptPhrasingTags;
   final List<_InlineHtmlFrame> _stack = <_InlineHtmlFrame>[
     _InlineHtmlFrame.root(),
   ];
@@ -8023,7 +8045,7 @@ final class _InlineHtmlStackBuilder {
     if (!selfClosing &&
         _htmlDepth >= _maxHtmlDepth &&
         (tagName == 'kbd' ||
-            _inlineGithubPhrasingTags.contains(tagName) ||
+            _keptPhrasingTags.contains(tagName) ||
             (tagName == 'a' && _htmlDepth - _openHtmlLinks >= _maxHtmlDepth))) {
       _emit(TextNode(raw, span: node.span));
       return;
@@ -8105,11 +8127,31 @@ final class _InlineHtmlStackBuilder {
       return;
     }
 
-    if (_inlineGithubPhrasingTags.contains(tagName)) {
-      final String sanitizedOpen = _formatSanitizedInlineOpenTag(
-        tagName,
-        attrs,
-      );
+    if (_keptPhrasingTags.contains(tagName)) {
+      final String sanitizedOpen;
+      if (_engineTagSet && engineHtmlPhrasingTags.contains(tagName)) {
+        // The element's id becomes an anchor target before it, so the id is
+        // written once, on the anchor.
+        final String? anchorId = _cleanInlineId(attrs);
+        if (anchorId != null) {
+          _emit(
+            createFrozenAnchorInlineNode(
+              id: anchorId,
+              name: null,
+              children: emptyFrozenInlineList,
+              hasExplicitId: true,
+              span: node.span,
+            ),
+          );
+        }
+        sanitizedOpen = _formatSanitizedInlineOpenTag(
+          tagName,
+          attrs,
+          omitId: true,
+        );
+      } else {
+        sanitizedOpen = _formatSanitizedInlineOpenTag(tagName, attrs);
+      }
       if (selfClosing) {
         _emit(RawHtmlInlineNode(sanitizedOpen, span: node.span));
         _emit(RawHtmlInlineNode('</$tagName>', span: node.span));
@@ -8125,10 +8167,33 @@ final class _InlineHtmlStackBuilder {
     // Non-allowlisted inline wrapper tag: drop tag while keeping inner nodes.
   }
 
+  /// The clean value of the first `id` in [attrs], the one
+  /// [_formatSanitizedInlineOpenTag] writes, or `null` when it writes none.
+  String? _cleanInlineId(List<({String name, String? value})> attrs) {
+    for (final ({String name, String? value}) attr in attrs) {
+      if (attr.name != 'id') {
+        continue;
+      }
+      final String? val = attr.value;
+      if (val == null) {
+        return null;
+      }
+      final String cleaned = truncateAtC0Control(
+        decodeHtmlEntities(val),
+      ).trim();
+      return cleaned.isEmpty ? null : cleaned;
+    }
+    return null;
+  }
+
+  /// The opening tag `<tagName ...>` with the attributes of [attrs] that
+  /// GitHub's attribute allowlist and the URL policy keep, leaving out `id`
+  /// when [omitId].
   String _formatSanitizedInlineOpenTag(
     String tagName,
-    List<({String name, String? value})> attrs,
-  ) {
+    List<({String name, String? value})> attrs, {
+    bool omitId = false,
+  }) {
     if (attrs.isEmpty) {
       return '<$tagName>';
     }
@@ -8141,7 +8206,8 @@ final class _InlineHtmlStackBuilder {
       if (!seen.add(lowerName)) {
         continue;
       }
-      if (!isGithubAllowedHtmlAttr(tagName, lowerName)) {
+      if (!isGithubAllowedHtmlAttr(tagName, lowerName) ||
+          (omitId && lowerName == 'id')) {
         continue;
       }
       final String? rawVal = attr.value;

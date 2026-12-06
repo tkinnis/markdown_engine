@@ -1,6 +1,8 @@
 import 'dart:io';
 
 import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/security.dart'
+    show engineHtmlBlockTags, engineHtmlPhrasingTags;
 import 'package:test/test.dart';
 
 import 'support/repo_root.dart';
@@ -198,5 +200,118 @@ void main() {
         );
       },
     );
+  });
+
+  group('engine HTML tag set', () {
+    // Mutation: skip `isGithubAllowedHtmlAttr` for the engine tags in the
+    // export.
+    test('keeps the attribute, URL and dangerous-element rules', () {
+      final RegExp handler = RegExp(r'<[a-z][^<>]*\son[a-z]+\s*=');
+      final RegExp styled = RegExp(
+        r'<(abbr|caption|center|cite|dfn|mark|small|u)\b[^<>]*\s(style|class)=',
+      );
+      for (final String name in <String>[
+        'xss_vectors.md',
+        'unsafe_urls.md',
+        'html_tag_set_vectors.md',
+      ]) {
+        final String source = File('$root/security/$name').readAsStringSync();
+        for (final MarkdownOptions options in <MarkdownOptions>[
+          const MarkdownOptions(
+            resolveHtml: true,
+            htmlTagSet: MarkdownHtmlTagSet.engine,
+          ),
+          const MarkdownOptions.extended(
+            resolveHtml: true,
+            htmlTagSet: MarkdownHtmlTagSet.engine,
+          ),
+        ]) {
+          final String lower = engine
+              .parse(source, options: options)
+              .toHtml()
+              .toLowerCase();
+          for (final String banned in <String>[
+            '<script',
+            '<svg',
+            '<iframe',
+            '<style',
+          ]) {
+            expect(lower, isNot(contains(banned)), reason: '$name $banned');
+          }
+          // The tag-set vectors filter `<iframe src="javascript:...">` to
+          // text, which keeps the URL as text; no tag may hold one.
+          final bool asText = name == 'html_tag_set_vectors.md';
+          for (final String scheme in <String>[
+            'javascript:',
+            'vbscript:',
+            'data:text/html',
+          ]) {
+            expect(
+              RegExp(asText ? '<[a-z][^<>]*$scheme' : scheme).hasMatch(lower),
+              isFalse,
+              reason: '$name $scheme',
+            );
+          }
+          expect(handler.hasMatch(lower), isFalse, reason: name);
+          expect(styled.hasMatch(lower), isFalse, reason: name);
+        }
+      }
+      expect(
+        engine
+            .parse(
+              '<div><abbr title="t" onmouseover="x" class="c">a</abbr></div>',
+              options: const MarkdownOptions(
+                resolveHtml: true,
+                htmlTagSet: MarkdownHtmlTagSet.engine,
+              ),
+            )
+            .toHtml(),
+        contains('<abbr title="t">a</abbr>'),
+      );
+    });
+
+    // Mutation: add `script` to `engineHtmlBlockTags` (the set differs from
+    // the approved one, and `<script>` loses its content).
+    test('adds exactly the approved tags, and each survives', () {
+      final Set<String> union = <String>{
+        ...engineHtmlPhrasingTags,
+        ...engineHtmlBlockTags,
+      };
+      expect(union, <String>{
+        'abbr',
+        'caption',
+        'center',
+        'cite',
+        'dfn',
+        'mark',
+        'small',
+        'u',
+      });
+      const MarkdownOptions options = MarkdownOptions(
+        resolveHtml: true,
+        htmlTagSet: MarkdownHtmlTagSet.engine,
+      );
+      for (final String tag in union) {
+        final String inner = '<$tag>kept</$tag>';
+        final List<String> sources = <String>[
+          if (tag == 'caption')
+            '<div><table>$inner<tr><td>a</td></tr></table></div>'
+          else
+            '<div>$inner</div>',
+          if (engineHtmlPhrasingTags.contains(tag)) 'x $inner y',
+        ];
+        for (final String source in sources) {
+          final MarkdownDocument doc = engine.parse(source, options: options);
+          final String html = doc.toHtml();
+          expect(html, contains('<$tag>'), reason: source);
+          expect(html, contains('kept'), reason: source);
+          expect(
+            doc.toPlainText(style: MarkdownTextStyle.rendered),
+            contains('kept'),
+            reason: source,
+          );
+        }
+      }
+    });
   });
 }

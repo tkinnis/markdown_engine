@@ -1,6 +1,11 @@
 import 'package:meta/meta.dart';
 
 import 'entities.dart';
+import 'html_block_parser.dart'
+    show
+        htmlTableSectionCloseTargets,
+        htmlTagClosesOpenCaption,
+        htmlTagClosesOpenParagraph;
 import 'options.dart';
 import 'unicode.dart';
 import 'url_utils.dart';
@@ -1036,6 +1041,29 @@ const Set<String> _githubAllowedHtmlTags = <String>{
   'figcaption',
 };
 
+/// Phrasing tags [MarkdownHtmlTagSet.engine] keeps beyond GitHub's tag
+/// allowlist: in paragraphs, headings and table cells, in resolved HTML
+/// blocks, and in the HTML export.
+const Set<String> engineHtmlPhrasingTags = <String>{
+  'abbr',
+  'cite',
+  'dfn',
+  'mark',
+  'small',
+  'u',
+};
+
+/// Block tags [MarkdownHtmlTagSet.engine] keeps beyond GitHub's tag
+/// allowlist, in resolved HTML blocks and in the HTML export.
+const Set<String> engineHtmlBlockTags = <String>{'caption', 'center'};
+
+/// Tags the HTML export keeps under [MarkdownHtmlTagSet.engine].
+const Set<String> _engineResolvedHtmlTags = <String>{
+  ..._githubAllowedHtmlTags,
+  ...engineHtmlPhrasingTags,
+  ...engineHtmlBlockTags,
+};
+
 const Set<String> _githubVoidHtmlTags = <String>{'br', 'hr', 'img', 'source'};
 
 const Set<String> _githubBooleanHtmlAttrs = <String>{
@@ -1177,10 +1205,6 @@ const Set<String> _githubTableBoundaryTags = <String>{
   'th',
   'td',
 };
-
-/// Package-internal check for GitHub's HTML tag allowlist.
-bool isGithubAllowedHtmlTag(String lowerTag) =>
-    _githubAllowedHtmlTags.contains(lowerTag);
 
 /// Package-internal check for GitHub's HTML attribute allowlist on [lowerTag].
 bool isGithubAllowedHtmlAttr(String lowerTag, String lowerAttr) {
@@ -1356,19 +1380,29 @@ final class _GithubSanitizeFrame {
     required this.out,
     this.foster,
     this.implicit = false,
+    this.silent = false,
   });
 
   final String tag;
   final StringBuffer out;
   final StringBuffer? foster;
   final bool implicit;
+
+  /// A table section, row or cell the HTML tree builder opens inside an open
+  /// `<caption>`, whose content the AST keeps in the caption: the frame
+  /// writes neither its opening nor its closing tag, and its content stays in
+  /// the caption.
+  final bool silent;
   bool needsDivLeadingNewline = false;
 }
 
-/// Sanitizes an HTML block fragment under GitHub's `html-pipeline` tag and
-/// attribute allowlists, `user-content-` anchor prefixing, heading slug
-/// injection, `<tbody>` wrapping, `<caption>` foster-parenting, nested `<a>`
-/// closing, and GFM autolinking.
+/// Sanitizes an HTML block fragment under the tag allowlist
+/// `options.htmlTagSet` selects, GitHub's `html-pipeline` attribute
+/// allowlist, `user-content-` anchor prefixing, heading slug injection,
+/// `<tbody>` wrapping, `<caption>` foster-parenting (or, under
+/// [MarkdownHtmlTagSet.engine], a `<caption>` kept where the HTML tree
+/// builder makes it the table's caption), nested `<a>` closing, and GFM
+/// autolinking.
 String sanitizeGithubHtmlFragment(
   String html, {
   required MarkdownOptions options,
@@ -1384,6 +1418,12 @@ String sanitizeGithubHtmlFragment(
   final MarkdownUrlPolicy urlPolicy = options.urlPolicy;
   final MarkdownUrlPolicy imagePolicy = options.effectiveImageUrlPolicy;
 
+  final bool engineSet = options.htmlTagSet == MarkdownHtmlTagSet.engine;
+  final Set<String> allowedTags = engineSet
+      ? _engineResolvedHtmlTags
+      : _githubAllowedHtmlTags;
+  final bool captionKept = engineSet && engineHtmlBlockTags.contains('caption');
+
   final StringBuffer rootOut = StringBuffer();
   final List<_GithubSanitizeFrame> stack = <_GithubSanitizeFrame>[
     _GithubSanitizeFrame('#root', out: rootOut),
@@ -1391,6 +1431,14 @@ String sanitizeGithubHtmlFragment(
   int tableCellDepth = 0;
   int autolinkSkipDepth = 0;
   int headingCursor = 0;
+
+  // Under `captionKept`, one entry per open table frame (`false`) and kept
+  // caption frame (`true`), innermost last, so the last entry says whether
+  // the innermost of them is a caption.
+  final List<bool>? captionScopes = captionKept ? <bool>[] : null;
+
+  bool insideKeptCaption() =>
+      captionScopes != null && captionScopes.isNotEmpty && captionScopes.last;
 
   StringBuffer currentBuffer({bool isInlineContent = false}) {
     final _GithubSanitizeFrame top = stack.last;
@@ -1405,6 +1453,17 @@ String sanitizeGithubHtmlFragment(
       return;
     }
     final _GithubSanitizeFrame popped = stack.removeLast();
+    if (captionKept) {
+      if (popped.silent) {
+        return;
+      }
+      if (popped.tag == 'caption') {
+        tableCellDepth--;
+        captionScopes!.removeLast();
+      } else if (popped.tag == 'table') {
+        captionScopes!.removeLast();
+      }
+    }
     if (popped.tag == 'td' || popped.tag == 'th') {
       tableCellDepth--;
     }
@@ -1570,8 +1629,15 @@ String sanitizeGithubHtmlFragment(
         continue;
       }
       i = tail.nextIndex;
-      if (!_githubAllowedHtmlTags.contains(lowerTag) ||
+      if (!allowedTags.contains(lowerTag) ||
           _githubVoidHtmlTags.contains(lowerTag)) {
+        if (captionKept && lowerTag == 'colgroup') {
+          // Only a `<colgroup>` opened inside a caption has a frame.
+          closeIfOpenWithin(
+            const <String>{'colgroup'},
+            stopAt: const <String>{'table'},
+          );
+        }
         continue;
       }
       if (lowerTag == 'table') {
@@ -1583,7 +1649,8 @@ String sanitizeGithubHtmlFragment(
         }
       } else if (lowerTag == 'thead' ||
           lowerTag == 'tbody' ||
-          lowerTag == 'tfoot') {
+          lowerTag == 'tfoot' ||
+          (captionKept && lowerTag == 'caption')) {
         closeIfOpenWithin(<String>{lowerTag}, stopAt: const <String>{'table'});
       } else if (lowerTag == 'tr') {
         closeIfOpenWithin(
@@ -1632,7 +1699,7 @@ String sanitizeGithubHtmlFragment(
       pos++;
     }
     final String lowerTag = source.substring(lt + 1, pos).toLowerCase();
-    final bool isAllowed = _githubAllowedHtmlTags.contains(lowerTag);
+    final bool isAllowed = allowedTags.contains(lowerTag);
     final _ParsedTagTail? tail = _scanTagAttributesToClose(
       source,
       pos,
@@ -1653,11 +1720,40 @@ String sanitizeGithubHtmlFragment(
       i = _skipUntilRawTextClose(source, i, lowerTag);
       continue;
     }
+    // Inside a kept caption the export follows the HTML tree builder's
+    // frames, so the caption ends where the AST's caption ends: a table
+    // section opener closes the nearest open section, row, cell or caption,
+    // and every section, row or cell opened inside the caption is silent.
+    bool silent = false;
+    if (captionKept &&
+        insideKeptCaption() &&
+        htmlTableSectionCloseTargets.contains(lowerTag)) {
+      if (htmlTagClosesOpenCaption(lowerTag)) {
+        final int scopes = captionScopes!.length;
+        closeIfOpenWithin(
+          htmlTableSectionCloseTargets,
+          stopAt: const <String>{'table'},
+        );
+        if (captionScopes.length == scopes) {
+          if (!tail.selfClosing) {
+            stack.add(
+              _GithubSanitizeFrame(lowerTag, out: stack.last.out, silent: true),
+            );
+          }
+          continue;
+        }
+      } else {
+        // A row or cell opener's closings below are the tree builder's, and
+        // never close the caption.
+        silent = true;
+      }
+    }
     if (!isAllowed) {
       continue;
     }
 
     // Implicit closures.
+    bool keptCaption = false;
     if (lowerTag == 'a') {
       closeIfOpenWithin(const <String>{'a'});
     } else if (lowerTag == 'li') {
@@ -1697,6 +1793,29 @@ String sanitizeGithubHtmlFragment(
       if (_githubHeadingTags.contains(lowerTag)) {
         closeIfOpenWithin(_githubHeadingTags);
       }
+    } else if (engineSet) {
+      if (captionKept && lowerTag == 'caption') {
+        final int tableIndex = _captionTableIndex(stack);
+        if (tableIndex < 0) {
+          // The tree builder does not make this caption the table's, so the
+          // AST does not read it as one: the tag is dropped, its content
+          // kept, as under GitHub's tag set.
+          continue;
+        }
+        popDownTo(tableIndex + 1);
+        keptCaption = true;
+      } else if (engineHtmlBlockTags.contains(lowerTag) &&
+          htmlTagClosesOpenParagraph(lowerTag)) {
+        closeIfOpenWithin(const <String>{'p'});
+      }
+    }
+    if (silent) {
+      if (!tail.selfClosing) {
+        stack.add(
+          _GithubSanitizeFrame(lowerTag, out: stack.last.out, silent: true),
+        );
+      }
+      continue;
     }
 
     // Emit leading newline after `<div>` when immediately followed by a child
@@ -1714,7 +1833,8 @@ String sanitizeGithubHtmlFragment(
         lowerTag == 'tfoot' ||
         lowerTag == 'tr' ||
         lowerTag == 'td' ||
-        lowerTag == 'th';
+        lowerTag == 'th' ||
+        keptCaption;
 
     final StringBuffer target;
     _GithubSanitizeFrame? newTableFrame;
@@ -1802,7 +1922,8 @@ String sanitizeGithubHtmlFragment(
         }
         if (lowerName == 'id' || (lowerTag == 'a' && lowerName == 'name')) {
           final String cleanedId = truncateAtC0Control(decoded).trim();
-          if (cleanedId.isEmpty) {
+          if (cleanedId.isEmpty || keptCaption) {
+            // A caption's id has no anchor target in the AST.
             continue;
           }
           final String prefixed = ensureIdPrefix(cleanedId, idPrefix);
@@ -1845,9 +1966,14 @@ String sanitizeGithubHtmlFragment(
 
     target.write('>');
 
+    if (keptCaption && tail.selfClosing) {
+      target.write('</caption>');
+      continue;
+    }
     if (!isVoid) {
       if (newTableFrame != null) {
         stack.add(newTableFrame);
+        captionScopes?.add(false);
       } else {
         final _GithubSanitizeFrame frame = _GithubSanitizeFrame(
           lowerTag,
@@ -1859,6 +1985,11 @@ String sanitizeGithubHtmlFragment(
         stack.add(frame);
         if (lowerTag == 'td' || lowerTag == 'th') {
           tableCellDepth++;
+        } else if (keptCaption) {
+          // A caption counts as a cell: a heading inside it takes no slug,
+          // as the AST flattens it out of the outline.
+          tableCellDepth++;
+          captionScopes!.add(true);
         }
         if (_githubAutolinkSkipTags.contains(lowerTag)) {
           autolinkSkipDepth++;
@@ -1873,6 +2004,36 @@ String sanitizeGithubHtmlFragment(
 
   final String result = rootOut.toString();
   return _isAllHtmlWs(result) ? '' : result;
+}
+
+/// The index of the table frame in [stack] that a `<caption>` opening now
+/// would be a direct child of after the HTML tree builder's closings, or -1
+/// when the tree builder would not make it the table's caption.
+///
+/// The tree builder closes the nearest open frame of
+/// [htmlTableSectionCloseTargets] below a `table`; the caption is the table's
+/// when the frame below that one, or the top frame if none is open, is the
+/// table. Implicit `tbody` frames, which the tree builder never opens, are
+/// skipped.
+int _captionTableIndex(List<_GithubSanitizeFrame> stack) {
+  int k = stack.length - 1;
+  for (int j = k; j >= 1; j--) {
+    final _GithubSanitizeFrame frame = stack[j];
+    if (frame.implicit) {
+      continue;
+    }
+    if (frame.tag == 'table') {
+      break;
+    }
+    if (htmlTableSectionCloseTargets.contains(frame.tag)) {
+      k = j - 1;
+      break;
+    }
+  }
+  while (k >= 1 && stack[k].implicit) {
+    k--;
+  }
+  return k >= 1 && stack[k].tag == 'table' && !stack[k].silent ? k : -1;
 }
 
 bool _isAllHtmlWs(String s) {

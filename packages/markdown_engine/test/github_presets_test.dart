@@ -38,6 +38,7 @@ const MarkdownOptions _expectedGithub = MarkdownOptions(
   abbreviations: false,
   inlineBreaks: true,
   resolveHtml: true,
+  htmlTagSet: MarkdownHtmlTagSet.github,
   sanitizeHtml: true,
   sanitizeUrls: true,
   collapseNestedStrong: false,
@@ -54,7 +55,8 @@ const MarkdownOptions _expectedGithub = MarkdownOptions(
 
 void main() {
   group('preset field tables', () {
-    // Mutation: flip `definitionLists` (or `subscript`) to true in github().
+    // Mutation: flip `definitionLists` (or `subscript`) to true in github(),
+    // or have github() initialise `htmlTagSet` to engine.
     test('github() holds every field value', () {
       expect(const MarkdownOptions.github(), _expectedGithub);
     });

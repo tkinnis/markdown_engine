@@ -28,6 +28,7 @@ export 'package:markdown_engine/markdown_engine.dart'
         MarkdownFootnoteLabelMatching,
         MarkdownFootnoteReference,
         MarkdownFrontmatter,
+        MarkdownHtmlTagSet,
         MarkdownInlineNode,
         MarkdownMathSyntax,
         MarkdownOptions,

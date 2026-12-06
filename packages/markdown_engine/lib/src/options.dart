@@ -109,6 +109,32 @@ enum MarkdownEmojiSet {
   gemojiPlusCompact,
 }
 
+/// Which raw HTML tags [MarkdownOptions.resolveHtml] keeps when it re-emits
+/// a tag in a paragraph, heading or table cell, and when it exports an HTML
+/// block. Ignored when `resolveHtml` is `false`.
+enum MarkdownHtmlTagSet {
+  /// GitHub's `html-pipeline` tag allowlist. In paragraphs, headings, table
+  /// cells and the HTML export, a tag outside it is dropped and its content
+  /// kept. When an HTML block is resolved into blocks, `<abbr>` keeps its
+  /// text without its title, `<cite>`, `<dfn>` and `<u>` keep their text
+  /// unstyled, `<center>` does not centre, and a table's `<caption>` text
+  /// becomes a paragraph before the table; `<mark>` and `<small>` there
+  /// resolve as they do with `resolveHtml` off.
+  github,
+
+  /// [github]'s allowlist plus the phrasing tags `<abbr>`, `<cite>`,
+  /// `<dfn>`, `<mark>`, `<small>` and `<u>`, a table's `<caption>` and
+  /// `<center>`. In paragraphs, headings and table cells the phrasing tags
+  /// stay tag pairs, as with `resolveHtml` off. When an HTML block is
+  /// resolved into blocks, each of them resolves as it does with
+  /// `resolveHtml` off, and a table's first `<caption>` becomes a centred
+  /// paragraph directly before the table. Attribute, URL and
+  /// dangerous-element rules are those of [github]. An `id` on a kept
+  /// phrasing tag is an anchor target; an `id` on a `<caption>` is not
+  /// written.
+  engine,
+}
+
 /// Configuration options controlling Markdown parsing, extension support,
 /// sanitization, and complexity budgets.
 @immutable
@@ -139,6 +165,7 @@ final class MarkdownOptions {
     this.abbreviations = true,
     this.inlineBreaks = true,
     this.resolveHtml = false,
+    this.htmlTagSet = MarkdownHtmlTagSet.github,
     this.sanitizeHtml = false,
     this.sanitizeUrls = true,
     this.collapseNestedStrong = false,
@@ -168,6 +195,7 @@ final class MarkdownOptions {
   /// Strict CommonMark `0.31.2` configuration with extensions disabled.
   const MarkdownOptions.commonMark({
     this.resolveHtml = false,
+    this.htmlTagSet = MarkdownHtmlTagSet.github,
     this.sanitizeHtml = false,
     this.sanitizeUrls = true,
     this.collapseNestedStrong = false,
@@ -238,6 +266,7 @@ final class MarkdownOptions {
     this.abbreviations = false,
     this.inlineBreaks = false,
     this.resolveHtml = false,
+    this.htmlTagSet = MarkdownHtmlTagSet.github,
     this.sanitizeHtml = false,
     this.sanitizeUrls = true,
     this.collapseNestedStrong = false,
@@ -272,6 +301,7 @@ final class MarkdownOptions {
   /// Extended Markdown preset enabling GFM and all optional extensions.
   const MarkdownOptions.extended({
     this.resolveHtml = false,
+    this.htmlTagSet = MarkdownHtmlTagSet.github,
     this.sanitizeHtml = false,
     this.sanitizeUrls = true,
     this.collapseNestedStrong = false,
@@ -328,7 +358,9 @@ final class MarkdownOptions {
   /// raw HTML, with GitHub's slug, footnote-label, math, alert and subscript
   /// rules and the strict URL policy. Highlight, definition lists, superscript,
   /// subscript, smart punctuation, explicit heading ids and abbreviations stay
-  /// literal text. Budgets and URL policies come from the parameters.
+  /// literal text. Raw HTML keeps GitHub's tag set ([htmlTagSet] is fixed to
+  /// [MarkdownHtmlTagSet.github]). Budgets and URL policies come from the
+  /// parameters.
   const MarkdownOptions.github({
     this.budgets = const MarkdownBudgets(),
     this.urlPolicy = const MarkdownUrlPolicy.strict(),
@@ -357,6 +389,7 @@ final class MarkdownOptions {
        abbreviations = false,
        inlineBreaks = true,
        resolveHtml = true,
+       htmlTagSet = MarkdownHtmlTagSet.github,
        sanitizeHtml = true,
        sanitizeUrls = true,
        collapseNestedStrong = false,
@@ -373,7 +406,8 @@ final class MarkdownOptions {
   /// GitHub comment rendering.
   ///
   /// Equals [MarkdownOptions.github] with `softBreakAsHardBreak: true`,
-  /// `headingSlugs: false` and `frontmatter: false`.
+  /// `headingSlugs: false` and `frontmatter: false`; [htmlTagSet] is fixed
+  /// to [MarkdownHtmlTagSet.github].
   const MarkdownOptions.githubComment({
     this.budgets = const MarkdownBudgets(),
     this.urlPolicy = const MarkdownUrlPolicy.strict(),
@@ -402,6 +436,7 @@ final class MarkdownOptions {
        abbreviations = false,
        inlineBreaks = true,
        resolveHtml = true,
+       htmlTagSet = MarkdownHtmlTagSet.github,
        sanitizeHtml = true,
        sanitizeUrls = true,
        collapseNestedStrong = false,
@@ -511,9 +546,17 @@ final class MarkdownOptions {
   /// `MarkdownDocument.blockPathAtLine`, collecting HTML `<img>` and
   /// `<picture>` URLs into `MarkdownDocument.remoteImageAddresses`, pairing
   /// inline `<a href>` tags into `LinkNode`s, preserving inline anchors and
-  /// `<picture>`/`<img>` attributes, and applying GitHub HTML sanitization
-  /// rules).
+  /// `<picture>`/`<img>` attributes, and re-emitting raw tags through the
+  /// attribute allowlist and URL policy, with the tag set [htmlTagSet]
+  /// selects).
   final bool resolveHtml;
+
+  /// Tag allowlist applied to raw HTML when [resolveHtml] is `true`; ignored
+  /// when it is `false`.
+  ///
+  /// [MarkdownOptions.github] and [MarkdownOptions.githubComment] fix it to
+  /// [MarkdownHtmlTagSet.github].
+  final MarkdownHtmlTagSet htmlTagSet;
 
   /// Strips or escapes unsafe raw HTML elements and event-handler attributes.
   final bool sanitizeHtml;
@@ -610,6 +653,7 @@ final class MarkdownOptions {
     bool? abbreviations,
     bool? inlineBreaks,
     bool? resolveHtml,
+    MarkdownHtmlTagSet? htmlTagSet,
     bool? sanitizeHtml,
     bool? sanitizeUrls,
     bool? collapseNestedStrong,
@@ -651,6 +695,7 @@ final class MarkdownOptions {
       abbreviations: abbreviations ?? this.abbreviations,
       inlineBreaks: inlineBreaks ?? this.inlineBreaks,
       resolveHtml: resolveHtml ?? this.resolveHtml,
+      htmlTagSet: htmlTagSet ?? this.htmlTagSet,
       sanitizeHtml: sanitizeHtml ?? this.sanitizeHtml,
       sanitizeUrls: sanitizeUrls ?? this.sanitizeUrls,
       collapseNestedStrong: collapseNestedStrong ?? this.collapseNestedStrong,
@@ -698,6 +743,7 @@ final class MarkdownOptions {
           abbreviations == other.abbreviations &&
           inlineBreaks == other.inlineBreaks &&
           resolveHtml == other.resolveHtml &&
+          htmlTagSet == other.htmlTagSet &&
           sanitizeHtml == other.sanitizeHtml &&
           sanitizeUrls == other.sanitizeUrls &&
           collapseNestedStrong == other.collapseNestedStrong &&
@@ -740,6 +786,7 @@ final class MarkdownOptions {
     abbreviations,
     inlineBreaks,
     resolveHtml,
+    htmlTagSet,
     sanitizeHtml,
     sanitizeUrls,
     collapseNestedStrong,

@@ -995,4 +995,129 @@ void main() {
       expect(span.value, only(doc1).span);
     });
   });
+
+  group('engine HTML tag set', () {
+    const MarkdownOptions engineOpts = MarkdownOptions(
+      resolveHtml: true,
+      htmlTagSet: MarkdownHtmlTagSet.engine,
+    );
+
+    Future<void> pumpView(
+      WidgetTester tester,
+      String source,
+      MarkdownOptions options, {
+      MarkdownController? controller,
+      ScrollController? scrollController,
+    }) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 600.0,
+              height: 300.0,
+              child: MarkdownView(
+                source,
+                options: options,
+                controller: controller,
+                scrollController: scrollController,
+                selectable: false,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    // Mutation: remove `u` from `engineHtmlPhrasingTags` (the underline is
+    // lost).
+    testWidgets('phrasing tags draw as with resolveHtml off', (
+      WidgetTester tester,
+    ) async {
+      const String source =
+          'A <abbr title="X Y">XY</abbr> <mark>m</mark> <u>u</u> '
+          '<small>s</small> <cite>c</cite> <dfn>d</dfn>.';
+      // Every text widget's span tree: the paragraph's, and the abbr's
+      // label inside its widget span.
+      List<String> spans() => tester
+          .widgetList<Text>(
+            find.byWidgetPredicate(
+              (Widget w) => w is Text && w.textSpan != null,
+            ),
+          )
+          .map(
+            (Text t) => t.textSpan!.toStringDeep().replaceAll(
+              RegExp('#[0-9a-f]{5}'),
+              '',
+            ),
+          )
+          .toList();
+      await pumpView(tester, source, const MarkdownOptions());
+      final List<String> off = spans();
+      await pumpView(tester, source, engineOpts);
+      final List<String> on = spans();
+      expect(on, off);
+      expect(on, hasLength(2));
+      expect(on.join(), contains('TextDecoration.underline'));
+      expect(on.join(), contains('"XY"'));
+    });
+
+    // Mutation: the top-level caption built as GitHub's plain paragraph in
+    // place of `_engineCaptionBlock`.
+    testWidgets('a table caption is centred directly above the table', (
+      WidgetTester tester,
+    ) async {
+      await pumpView(
+        tester,
+        '<table><caption>Cap</caption><tr><td>cell</td></tr></table>',
+        engineOpts,
+      );
+      final Finder caption = find.byWidgetPredicate(
+        (Widget w) => w is FastMarkdownText && w.plainText == 'Cap',
+      );
+      final Finder cell = find.byWidgetPredicate(
+        (Widget w) => w is FastMarkdownText && w.plainText == 'cell',
+      );
+      expect(
+        tester.widget<FastMarkdownText>(caption).resolvedTextAlign,
+        TextAlign.center,
+      );
+      expect(
+        tester.getRect(caption).bottom,
+        lessThanOrEqualTo(tester.getRect(cell).top),
+      );
+    });
+
+    // Mutations: build the aligned block with `anchorId: null`; emit no
+    // anchor for an engine-kept paragraph tag.
+    testWidgets('scrollToAnchor reaches <center id> and <mark id>', (
+      WidgetTester tester,
+    ) async {
+      final StringBuffer buf = StringBuffer();
+      for (int i = 1; i <= 40; i++) {
+        buf.writeln('Spacer paragraph $i.\n');
+      }
+      buf.writeln('<center id="c">Mid</center>\n');
+      buf.writeln('Marked <mark id="m">here</mark>.\n');
+      final MarkdownController controller = MarkdownController();
+      final ScrollController scrollController = ScrollController();
+      addTearDown(() {
+        controller.dispose();
+        scrollController.dispose();
+      });
+      await pumpView(
+        tester,
+        buf.toString(),
+        engineOpts,
+        controller: controller,
+        scrollController: scrollController,
+      );
+      for (final String slug in <String>['c', 'm']) {
+        scrollController.jumpTo(0.0);
+        await tester.pumpAndSettle();
+        expect(await _scrollAnchor(tester, controller, slug), isTrue);
+        expect(scrollController.offset, greaterThan(0.0), reason: slug);
+      }
+    });
+  });
 }
