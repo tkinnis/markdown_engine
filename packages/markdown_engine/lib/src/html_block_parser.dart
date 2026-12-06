@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
@@ -180,6 +181,37 @@ MarkdownInlineNode? parseInlinePictureFragment(
   return InlinePictureRun(trimmed, options: options).parseAt(0, span);
 }
 
+/// [parseInlinePictureFragment] from the tree of the whole of [html], read
+/// to its end: what each reading of an [InlinePictureRun] gives.
+@visibleForTesting
+MarkdownInlineNode? debugParseWholePictureFragment(
+  String html,
+  SourceSpan span, {
+  required MarkdownOptions options,
+}) {
+  final String trimmed = html.trim();
+  final _HtmlElement root = _buildHtmlTree(
+    _tokenizeHtml(trimmed, resolveHtml: options.resolveHtml),
+    maxDepth: options.effectiveBudgets.maxHtmlBlockDepth,
+    resolveHtml: options.resolveHtml,
+  );
+  for (final _HtmlNode child in root.children) {
+    if (child is _HtmlElement && child.tag == 'picture') {
+      final MarkdownUrlPolicy imageUrlPolicy = options.effectiveImageUrlPolicy;
+      return _PictureSources.of(
+        child.children,
+        sanitizeUrls: options.sanitizeUrls,
+        imageUrlPolicy: imageUrlPolicy,
+      ).toNode(
+        sanitizeUrls: options.sanitizeUrls,
+        imageUrlPolicy: imageUrlPolicy,
+        span: span,
+      );
+    }
+  }
+  return null;
+}
+
 /// The inline `<picture>` fragments that end at one closing `</picture>`:
 /// each is the text of the run from an opener to its end, and
 /// [parseAt] reads it as [parseInlinePictureFragment] reads it alone.
@@ -192,6 +224,12 @@ MarkdownInlineNode? parseInlinePictureFragment(
 /// read from each position are kept, and the searches that can read on to
 /// the end of the text are answered from tables, so the readings of a run
 /// of openers before one closer read its text a bounded number of times.
+///
+/// A reading also stops once its picture can get no more children, or
+/// before it has one, once the root can get no more: an element gets a
+/// child only while it is the last open element, so once no tag left in
+/// the text can lead to the element opened in it being closed
+/// ([_heldAfter]), what it holds is all it gets.
 final class InlinePictureRun {
   /// Creates the run whose text is [html], read under [options].
   InlinePictureRun(this.html, {required MarkdownOptions options})
@@ -218,17 +256,37 @@ final class InlinePictureRun {
   final _HtmlScanIndex _index;
   late final _HtmlTokenizer _tokenizer;
 
-  /// For each position a step of the tokenizer read from: where its tokens
-  /// end in the tokenizer's list, and where the next step begins.
-  final Map<int, (int, int, int)> _steps = <int, (int, int, int)>{};
+  /// For each position a step of the tokenizer read from, where its tokens
+  /// begin and end in the tokenizer's list and where the next step begins;
+  /// the next step of a position not read from is 0.
+  late final Int32List _stepTokens = Int32List(html.length);
+  late final Int32List _stepTokensEnd = Int32List(html.length);
+  late final Int32List _stepNext = Int32List(html.length);
 
-  /// The tags of open elements: entry `i` holds, by tag, the entry for the
-  /// elements of entry `i` with one element of that tag opened after them.
-  /// Entry 0 is the root alone.
-  final List<Map<String, int>?> _stacks = <Map<String, int>?>[null];
+  /// The tags of open elements, entry 0 the root alone.
+  final List<_OpenTags> _stacks = <_OpenTags>[_OpenTags(-1, '#root', 0)];
 
-  /// The readings that came to each position, by the entry of their open
-  /// elements, twice that plus one once they hold the picture.
+  /// By tag, the entry with one more element of that tag above each entry.
+  final Map<String, Map<int, int>> _above = <String, Map<int, int>>{};
+
+  /// Where each tag that can close an element begins, once a reading opened
+  /// an element in its picture.
+  late final _HtmlTagIndex _tags = _HtmlTagIndex(
+    html,
+    _index,
+    resolveHtml: _resolveHtml,
+  );
+
+  /// A reading records where it is once in this many positions it reads.
+  ///
+  /// A reading that comes to a position with the open elements an earlier
+  /// one had there reads on as that one did, so it comes to a position the
+  /// earlier one recorded within this many positions, and the records take
+  /// this fraction of the positions read.
+  static const int _recordEvery = 8;
+
+  /// Some of the readings that came to each position, by the entry of their
+  /// open elements, twice that plus one once they hold the picture.
   final Map<int, Map<int, (_PictureReading, int)>> _states =
       <int, Map<int, (_PictureReading, int)>>{};
 
@@ -238,6 +296,15 @@ final class InlinePictureRun {
   /// Steps the readings of the run took: tokens added, code units read, and
   /// positions and open elements looked up.
   int get debugSteps => _work + _index.read;
+
+  /// The states the readings recorded: a position and the open elements a
+  /// reading had there, at one position in [_recordEvery] it read.
+  int get debugStates => _recorded;
+
+  int _recorded = 0;
+
+  /// The lists of open element tags the readings and their analysis met.
+  int get debugEntries => _stacks.length;
 
   /// The node the fragment from [start] to the end of the run gives, at
   /// [span].
@@ -252,30 +319,47 @@ final class InlinePictureRun {
 
   _PictureReading _read(int start) {
     final _PictureReading reading = _PictureReading(this);
+    // A reading reads the children of the root and of its picture alone.
     final _HtmlTreeBuilder builder = _HtmlTreeBuilder(
       maxDepth: _maxDepth,
       resolveHtml: _resolveHtml,
+      keptLevels: 2,
     );
     final List<_HtmlElement> stack = builder.stack;
     final List<_HtmlElement> elements = <_HtmlElement>[builder.root];
     final List<int> entries = <int>[0];
     final List<_HtmlToken> tokens = _tokenizer.tokens;
     int pos = start;
+    // Positions this reading reads before it records the next one. No
+    // other reading begins at its first.
+    int unrecorded = 1;
     reading:
     while (pos < html.length) {
       final _HtmlElement? picture = reading.picture;
-      final int state = entries.last * 2 + (picture == null ? 0 : 1);
-      final Map<int, (_PictureReading, int)> here = _states[pos] ??=
-          <int, (_PictureReading, int)>{};
       _work++;
-      final (_PictureReading, int)? earlier = here[state];
+      // The picture, or before it the root, gets no more children.
+      if (pos > _heldAfter(entries.last, picture == null ? 1 : 2)) {
+        break;
+      }
+      final int state = entries.last * 2 + (picture == null ? 0 : 1);
+      final (_PictureReading, int)? earlier = _states[pos]?[state];
       if (earlier != null) {
         reading.join(earlier.$1, earlier.$2);
         return reading;
       }
-      here[state] = (reading, picture?.children.length ?? 0);
-      final (int, int, int) step = _steps[pos] ??= _step(pos);
-      for (int t = step.$1; t < step.$2; t++) {
+      if (unrecorded == 0) {
+        (_states[pos] ??= <int, (_PictureReading, int)>{})[state] = (
+          reading,
+          picture?.children.length ?? 0,
+        );
+        _recorded++;
+        unrecorded = _recordEvery;
+      }
+      unrecorded--;
+      if (_stepNext[pos] == 0) {
+        _step(pos);
+      }
+      for (int t = _stepTokens[pos]; t < _stepTokensEnd[pos]; t++) {
         final int rootChildren = builder.root.children.length;
         builder.add(tokens[t]);
         _work++;
@@ -308,27 +392,331 @@ final class InlinePictureRun {
           break reading;
         }
       }
-      pos = step.$3;
+      pos = _stepNext[pos];
     }
     reading.finish();
     return reading;
   }
 
-  (int, int, int) _step(int pos) {
-    final int first = _tokenizer.tokens.length;
+  void _step(int pos) {
+    _stepTokens[pos] = _tokenizer.tokens.length;
     final int passed = _index.passed;
     final int next = _tokenizer.step(pos);
     _work += 1 + next - pos - (_index.passed - passed);
-    return (first, _tokenizer.tokens.length, next);
+    _stepTokensEnd[pos] = _tokenizer.tokens.length;
+    _stepNext[pos] = next;
   }
 
   int _entryAbove(int below, String tag) {
-    final Map<String, int> above = _stacks[below] ??= <String, int>{};
-    return above[tag] ??= () {
-      _stacks.add(null);
+    final Map<int, int> byBelow = _above[tag] ??= <int, int>{};
+    return byBelow[below] ??= () {
+      _work++;
+      _stacks.add(_OpenTags(below, tag, _stacks[below].depth + 1));
       return _stacks.length - 1;
     }();
   }
+
+  /// The last position where a tag begins that can lead to a child of the
+  /// element at index `lowest - 1` of the open elements of [entry], or the
+  /// length of the text while that element is the last one: past it, that
+  /// element holds every child it gets.
+  ///
+  /// That element gets a child only once a tag closes the element at index
+  /// [lowest]: a closing tag of its name, or an opening tag whose search
+  /// comes to it ([_HtmlCloseRule]). So each search a tag left in the text
+  /// can make is followed over these elements: one that closes the element
+  /// at [lowest] leads to a child at once; one that closes a higher element
+  /// leaves the elements below it, with the element the tag opens in its
+  /// place when it opens one, and leads to a child wherever those elements
+  /// lead to one after it; and one that stops at or passes every element
+  /// from [lowest] up changes none of them. Replacing the last element by
+  /// another of the same depth can lead back to it, so those entries take
+  /// the least positions that hold for all of them.
+  int _heldAfter(int entry, int lowest) {
+    final _OpenTags open = _stacks[entry];
+    final int known = open.heldAfter(lowest);
+    if (known != _OpenTags.unknown) {
+      return known;
+    }
+    if (open.depth < lowest) {
+      open.hold(lowest, html.length);
+      return html.length;
+    }
+    final Map<int, int> group = <int, int>{entry: -1};
+    for (bool changed = true; changed;) {
+      changed = false;
+      final int size = group.length;
+      for (final int member in group.keys.toList()) {
+        final int reach = _reachFrom(member, lowest, group);
+        if (reach > group[member]!) {
+          group[member] = reach;
+          changed = true;
+        }
+      }
+      changed = changed || group.length != size;
+    }
+    group.forEach((int member, int reach) {
+      _stacks[member].hold(lowest, reach);
+    });
+    return group[entry]!;
+  }
+
+  /// [_heldAfter] for [entry], with the entries of its depth in [group] at
+  /// their positions so far; an entry of that depth not yet known joins the
+  /// group.
+  int _reachFrom(int entry, int lowest, Map<int, int> group) {
+    final _HtmlTagIndex tags = _tags;
+    final int depth = _stacks[entry].depth;
+    int reach = -1;
+    // Where the open elements lead after a tag at or before [last] leaves
+    // those of [kept], the tag [opened] after them if set.
+    void leave(int last, int kept, String? opened) {
+      if (last <= reach) {
+        return;
+      }
+      final int next = opened == null ? kept : _entryAbove(kept, opened);
+      if (next == entry) {
+        return;
+      }
+      final int after;
+      if (_stacks[next].depth == depth) {
+        final int known = _stacks[next].heldAfter(lowest);
+        after = known != _OpenTags.unknown ? known : (group[next] ??= -1);
+      } else {
+        after = _heldAfter(next, lowest);
+      }
+      reach = math.max(reach, math.min(last, after));
+    }
+
+    for (final _HtmlOpeners openers in tags.openers) {
+      final List<int> rules = openers.rules;
+      // The first search acts on these elements, or a higher element stops
+      // it and only the second one comes to them.
+      for (int first = 0; first < rules.length; first++) {
+        int kept = entry;
+        bool closesLowest = false;
+        for (int r = first; r < rules.length; r++) {
+          _work++;
+          final int closed = _searched(kept)[rules[r]];
+          if (closed == -1) {
+            continue;
+          }
+          final int at = _stacks[closed].depth;
+          if (at == lowest) {
+            closesLowest = true;
+            break;
+          }
+          if (at > lowest) {
+            kept = _stacks[closed].parent;
+          }
+        }
+        if (closesLowest) {
+          reach = math.max(reach, openers.last);
+        } else if (kept != entry) {
+          for (final (String name, int opening, int closing) in openers.names) {
+            if (opening >= 0) {
+              leave(opening, kept, name);
+            }
+            if (closing >= 0) {
+              leave(closing, kept, null);
+            }
+          }
+        }
+      }
+    }
+    // A closing tag closes the highest element of its name, unless an
+    // element it stops at is higher.
+    final Set<String> higher = <String>{};
+    for (int at = entry; _stacks[at].depth >= lowest; at = _stacks[at].parent) {
+      _work++;
+      final _OpenTags element = _stacks[at];
+      final String tag = element.tag;
+      final int last = tags.lastClose(tag);
+      if (last > reach &&
+          !higher.contains(tag) &&
+          !_closingTagStops(tag).any(higher.contains)) {
+        if (element.depth == lowest) {
+          reach = math.max(reach, last);
+        } else {
+          leave(last, element.parent, null);
+        }
+      }
+      higher.add(tag);
+    }
+    return reach;
+  }
+
+  /// For each search of [_HtmlTagIndex.rules] from the last element of
+  /// [entry] down, the entry whose last element it closes, or -1 when it
+  /// closes none.
+  Int32List _searched(int entry) {
+    final Int32List? known = _stacks[entry].closes;
+    if (known != null) {
+      return known;
+    }
+    final List<_HtmlCloseRule> rules = _tags.rules;
+    // The entries whose searches are not yet known, the highest first.
+    final List<int> pending = <int>[];
+    for (int at = entry; at != -1 && _stacks[at].closes == null;) {
+      pending.add(at);
+      at = _stacks[at].parent;
+    }
+    for (int i = pending.length - 1; i >= 0; i--) {
+      final int at = pending[i];
+      final _OpenTags open = _stacks[at];
+      final Int32List closes = open.closes = Int32List(rules.length);
+      for (int r = 0; r < rules.length; r++) {
+        closes[r] = rules[r].targets.contains(open.tag)
+            ? at
+            : rules[r].stopAt.contains(open.tag) || open.parent == -1
+            ? -1
+            : _stacks[open.parent].closes![r];
+      }
+      _work += 1 + rules.length;
+    }
+    return _stacks[entry].closes!;
+  }
+}
+
+/// An entry of the open elements of a reading: the tags of a list of open
+/// elements, the root first, interned as the last tag above the entry of
+/// the elements below it.
+final class _OpenTags {
+  _OpenTags(this.parent, this.tag, this.depth);
+
+  /// A position of [heldAfter] not yet known.
+  static const int unknown = -2;
+
+  /// The entry of the elements below the last one, or -1 for the root.
+  final int parent;
+
+  /// The tag of the last element.
+  final String tag;
+
+  /// The index of the last element; the root alone is 0.
+  final int depth;
+
+  int _heldAfterRoot = unknown;
+  int _heldAfterPicture = unknown;
+
+  /// [InlinePictureRun._heldAfter] for the element at index `lowest - 1`,
+  /// or [unknown].
+  int heldAfter(int lowest) => lowest == 1 ? _heldAfterRoot : _heldAfterPicture;
+
+  /// Records [InlinePictureRun._heldAfter] for the element at index
+  /// `lowest - 1`.
+  void hold(int lowest, int position) {
+    if (lowest == 1) {
+      _heldAfterRoot = position;
+    } else {
+      _heldAfterPicture = position;
+    }
+  }
+
+  /// [InlinePictureRun._searched], once known.
+  Int32List? closes;
+}
+
+/// The opening tags of one list of searches ([_openingTagCloseRules]) that
+/// begin in a text: by name, where the last one begins that opens its
+/// element and where the last one begins that may close it at once, or -1.
+final class _HtmlOpeners {
+  _HtmlOpeners(this.rules);
+
+  /// The searches, by their index in [_HtmlTagIndex.rules].
+  final List<int> rules;
+  final List<(String, int, int)> names = <(String, int, int)>[];
+
+  /// Where the last of them begins.
+  int last = -1;
+}
+
+/// Where the tags of an HTML text that can close an element begin.
+///
+/// A tag reads as a token only where a reading of the text comes to it, so
+/// each tag the text could hold is counted wherever it begins: an opening
+/// tag, and a closing tag unless it ends the text, as no token after it can
+/// add a child.
+final class _HtmlTagIndex {
+  _HtmlTagIndex(
+    String html,
+    _HtmlScanIndex index, {
+    required bool resolveHtml,
+  }) {
+    final Map<String, int> lastOpen = <String, int>{};
+    final Map<String, int> lastSelfClosing = <String, int>{};
+    final int len = html.length;
+    for (int lt = html.indexOf('<'); lt != -1; lt = html.indexOf('<', lt + 1)) {
+      final bool closing = lt + 1 < len && html.codeUnitAt(lt + 1) == 0x2F;
+      final int nameStart = closing ? lt + 2 : lt + 1;
+      if (nameStart >= len || !_isAsciiAlpha(html.codeUnitAt(nameStart))) {
+        continue;
+      }
+      int nameEnd = nameStart + 1;
+      while (nameEnd < len && _isTagNameChar(html.codeUnitAt(nameEnd))) {
+        nameEnd++;
+      }
+      final String name = html.substring(nameStart, nameEnd).toLowerCase();
+      final int gt = index.find('>', nameEnd);
+      if (closing) {
+        if (gt != -1 && gt != len - 1) {
+          _lastClose[name] = lt;
+        }
+        continue;
+      }
+      lastOpen[name] = lt;
+      if (gt == -1) {
+        continue;
+      }
+      // Without a quote before it the first `>` ends the tag, and a `/`
+      // before it may close the element at once.
+      final int doubleQuote = index.find('"', nameEnd);
+      final int singleQuote = index.find("'", nameEnd);
+      if (html.codeUnitAt(gt - 1) == 0x2F ||
+          (doubleQuote != -1 && doubleQuote < gt) ||
+          (singleQuote != -1 && singleQuote < gt)) {
+        lastSelfClosing[name] = lt;
+      }
+    }
+    index.read += len;
+    final Map<List<_HtmlCloseRule>, _HtmlOpeners> byRules =
+        Map<List<_HtmlCloseRule>, _HtmlOpeners>.identity();
+    lastOpen.forEach((String name, int last) {
+      final List<_HtmlCloseRule> rules = _openingCloseRulesOf(
+        name,
+        resolveHtml: resolveHtml,
+      );
+      if (rules.isEmpty) {
+        return;
+      }
+      final _HtmlOpeners openers = byRules[rules] ??= _HtmlOpeners(<int>[
+        for (final _HtmlCloseRule rule in rules)
+          if (this.rules.contains(rule))
+            this.rules.indexOf(rule)
+          else
+            (this.rules..add(rule)).length - 1,
+      ]);
+      final bool isVoid = _voidHtmlTags.contains(name);
+      openers.names.add((
+        name,
+        isVoid ? -1 : last,
+        isVoid ? last : lastSelfClosing[name] ?? -1,
+      ));
+      openers.last = math.max(openers.last, last);
+    });
+    openers = byRules.values.toList();
+  }
+
+  final Map<String, int> _lastClose = <String, int>{};
+
+  /// Each search the opening tags in the text make, once.
+  final List<_HtmlCloseRule> rules = <_HtmlCloseRule>[];
+
+  /// The opening tags that search the open elements, by their searches.
+  late final List<_HtmlOpeners> openers;
+
+  /// Where the last closing tag of [tag] begins, or -1.
+  int lastClose(String tag) => _lastClose[tag] ?? -1;
 }
 
 /// One reading of an [InlinePictureRun] from an opener: the first picture
@@ -1231,36 +1619,6 @@ final class _HtmlElement extends _HtmlNode {
   final List<_HtmlNode> children = <_HtmlNode>[];
 }
 
-const Set<String> _implicitParagraphClosers = <String>{
-  'address',
-  'article',
-  'aside',
-  'blockquote',
-  'center',
-  'details',
-  'div',
-  'dl',
-  'fieldset',
-  'figure',
-  'footer',
-  'h1',
-  'h2',
-  'h3',
-  'h4',
-  'h5',
-  'h6',
-  'header',
-  'hr',
-  'main',
-  'nav',
-  'ol',
-  'p',
-  'pre',
-  'section',
-  'table',
-  'ul',
-};
-
 const Set<String> _headingTags = <String>{'h1', 'h2', 'h3', 'h4', 'h5', 'h6'};
 
 const Set<String> _tableScopeBoundaryTags = <String>{
@@ -1294,6 +1652,140 @@ const Set<String> _containerScopeBoundaryTags = <String>{
   'figure',
 };
 
+/// A search of the open elements a tag makes, from the last one down: the
+/// first element of one of [targets] closes with every element after it,
+/// unless an element of one of [stopAt] comes first.
+final class _HtmlCloseRule {
+  const _HtmlCloseRule(this.targets, this.stopAt);
+
+  final Set<String> targets;
+  final Set<String> stopAt;
+}
+
+const List<_HtmlCloseRule> _closesParagraph = <_HtmlCloseRule>[
+  _HtmlCloseRule(<String>{'p'}, _containerScopeBoundaryTags),
+];
+
+const List<_HtmlCloseRule> _closesParagraphAndHeading = <_HtmlCloseRule>[
+  _HtmlCloseRule(<String>{'p'}, _containerScopeBoundaryTags),
+  _HtmlCloseRule(_headingTags, _containerScopeBoundaryTags),
+];
+
+const List<_HtmlCloseRule> _closesDefinition = <_HtmlCloseRule>[
+  _HtmlCloseRule(
+    <String>{'dt', 'dd'},
+    <String>{'dl', 'table', 'td', 'th', 'ul', 'ol'},
+  ),
+];
+
+const List<_HtmlCloseRule> _closesCell = <_HtmlCloseRule>[
+  _HtmlCloseRule(
+    <String>{'td', 'th'},
+    <String>{'tr', 'thead', 'tbody', 'tfoot', 'table'},
+  ),
+];
+
+const List<_HtmlCloseRule> _closesTableSection = <_HtmlCloseRule>[
+  _HtmlCloseRule(
+    <String>{
+      'thead',
+      'tbody',
+      'tfoot',
+      'caption',
+      'colgroup',
+      'tr',
+      'td',
+      'th',
+    },
+    <String>{'table'},
+  ),
+];
+
+/// The searches an opening tag of each name makes, in order, before its
+/// element is added; an opening tag of any other name makes none, and `a`
+/// makes its search only under `resolveHtml`.
+const Map<String, List<_HtmlCloseRule>> _openingTagCloseRules =
+    <String, List<_HtmlCloseRule>>{
+      'a': <_HtmlCloseRule>[
+        _HtmlCloseRule(<String>{'a'}, _containerScopeBoundaryTags),
+      ],
+      'li': <_HtmlCloseRule>[
+        _HtmlCloseRule(
+          <String>{'li'},
+          <String>{'ul', 'ol', 'table', 'td', 'th', 'dl'},
+        ),
+      ],
+      'dt': _closesDefinition,
+      'dd': _closesDefinition,
+      'td': _closesCell,
+      'th': _closesCell,
+      'tr': <_HtmlCloseRule>[
+        _HtmlCloseRule(
+          <String>{'tr', 'td', 'th'},
+          <String>{'thead', 'tbody', 'tfoot', 'table'},
+        ),
+      ],
+      'thead': _closesTableSection,
+      'tbody': _closesTableSection,
+      'tfoot': _closesTableSection,
+      'caption': _closesTableSection,
+      'colgroup': _closesTableSection,
+      'address': _closesParagraph,
+      'article': _closesParagraph,
+      'aside': _closesParagraph,
+      'blockquote': _closesParagraph,
+      'center': _closesParagraph,
+      'details': _closesParagraph,
+      'div': _closesParagraph,
+      'dl': _closesParagraph,
+      'fieldset': _closesParagraph,
+      'figure': _closesParagraph,
+      'footer': _closesParagraph,
+      'h1': _closesParagraphAndHeading,
+      'h2': _closesParagraphAndHeading,
+      'h3': _closesParagraphAndHeading,
+      'h4': _closesParagraphAndHeading,
+      'h5': _closesParagraphAndHeading,
+      'h6': _closesParagraphAndHeading,
+      'header': _closesParagraph,
+      'hr': _closesParagraph,
+      'main': _closesParagraph,
+      'nav': _closesParagraph,
+      'ol': _closesParagraph,
+      'p': _closesParagraph,
+      'pre': _closesParagraph,
+      'section': _closesParagraph,
+      'table': _closesParagraph,
+      'ul': _closesParagraph,
+    };
+
+/// The searches of [_openingTagCloseRules] that an opening tag named [tag]
+/// makes, under [resolveHtml].
+List<_HtmlCloseRule> _openingCloseRulesOf(
+  String tag, {
+  required bool resolveHtml,
+}) => !resolveHtml && tag == 'a'
+    ? const <_HtmlCloseRule>[]
+    : _openingTagCloseRules[tag] ?? const <_HtmlCloseRule>[];
+
+/// The open elements a closing tag named [tag] does not search past for an
+/// element of its own name, the only one it closes.
+Set<String> _closingTagStops(String tag) => switch (tag) {
+  'table' => const <String>{},
+  'thead' ||
+  'tbody' ||
+  'tfoot' ||
+  'caption' ||
+  'colgroup' => const <String>{'table'},
+  'tr' => const <String>{'thead', 'tbody', 'tfoot', 'table'},
+  'td' || 'th' => const <String>{'tr', 'table'},
+  'ul' || 'ol' => const <String>{'table', 'td', 'th', 'dl'},
+  'li' => const <String>{'ul', 'ol', 'table', 'td', 'th'},
+  'dl' => const <String>{'table', 'td', 'th', 'ul', 'ol'},
+  'dt' || 'dd' => const <String>{'dl', 'table', 'td', 'th'},
+  _ => _tableScopeBoundaryTags,
+};
+
 _HtmlElement _buildHtmlTree(
   List<_HtmlToken> tokens, {
   required int maxDepth,
@@ -1315,12 +1807,20 @@ _HtmlElement _buildHtmlTree(
 /// two builders whose stacks hold the same tags build the same elements from
 /// the same tokens.
 final class _HtmlTreeBuilder {
-  _HtmlTreeBuilder({required this.maxDepth, required this.resolveHtml}) {
+  _HtmlTreeBuilder({
+    required this.maxDepth,
+    required this.resolveHtml,
+    int? keptLevels,
+  }) : keptLevels = keptLevels ?? maxDepth {
     stack.add(root);
   }
 
   final int maxDepth;
   final bool resolveHtml;
+
+  /// The open elements, from [root] up, whose children are kept: a node
+  /// added under a higher one is read but left out of the tree.
+  final int keptLevels;
 
   /// The element every node of the fragment is under.
   final _HtmlElement root = _HtmlElement('#root', const <String, String>{});
@@ -1350,16 +1850,11 @@ final class _HtmlTreeBuilder {
     }
   }
 
-  void _closeIfOpenWithin(
-    Set<String> targets, {
-    Set<String> stopAt = _containerScopeBoundaryTags,
-    int endOffset = 0,
-    int endLineDelta = 0,
-  }) {
+  void _closeIfOpenWithin(Set<String> targets, {required Set<String> stopAt}) {
     for (int i = stack.length - 1; i >= 1; i--) {
       final String t = stack[i].tag;
       if (targets.contains(t)) {
-        _popDownTo(i, endOffset: endOffset, endLineDelta: endLineDelta);
+        _popDownTo(i);
         return;
       }
       if (stopAt.contains(t)) {
@@ -1372,63 +1867,25 @@ final class _HtmlTreeBuilder {
   void add(_HtmlToken token) {
     switch (token.kind) {
       case _HtmlTokenKind.text:
-        stack.last.children.add(
-          _HtmlText(
-            token.rawText,
-            startOffset: token.startOffset,
-            endOffset: token.endOffset,
-            startLineDelta: token.startLineDelta,
-            endLineDelta: token.endLineDelta,
-          ),
-        );
+        if (stack.length <= keptLevels) {
+          stack.last.children.add(
+            _HtmlText(
+              token.rawText,
+              startOffset: token.startOffset,
+              endOffset: token.endOffset,
+              startLineDelta: token.startLineDelta,
+              endLineDelta: token.endLineDelta,
+            ),
+          );
+        }
         _extendEnd(stack.last, token.endOffset, token.endLineDelta);
       case _HtmlTokenKind.openTag:
         final String tag = token.name;
-        if (resolveHtml && tag == 'a') {
-          _closeIfOpenWithin(const <String>{'a'});
-        } else if (tag == 'li') {
-          _closeIfOpenWithin(
-            const <String>{'li'},
-            stopAt: const <String>{'ul', 'ol', 'table', 'td', 'th', 'dl'},
-          );
-        } else if (tag == 'dt' || tag == 'dd') {
-          _closeIfOpenWithin(
-            const <String>{'dt', 'dd'},
-            stopAt: const <String>{'dl', 'table', 'td', 'th', 'ul', 'ol'},
-          );
-        } else if (tag == 'td' || tag == 'th') {
-          _closeIfOpenWithin(
-            const <String>{'td', 'th'},
-            stopAt: const <String>{'tr', 'thead', 'tbody', 'tfoot', 'table'},
-          );
-        } else if (tag == 'tr') {
-          _closeIfOpenWithin(
-            const <String>{'tr', 'td', 'th'},
-            stopAt: const <String>{'thead', 'tbody', 'tfoot', 'table'},
-          );
-        } else if (tag == 'thead' ||
-            tag == 'tbody' ||
-            tag == 'tfoot' ||
-            tag == 'caption' ||
-            tag == 'colgroup') {
-          _closeIfOpenWithin(
-            const <String>{
-              'thead',
-              'tbody',
-              'tfoot',
-              'caption',
-              'colgroup',
-              'tr',
-              'td',
-              'th',
-            },
-            stopAt: const <String>{'table'},
-          );
-        } else if (_implicitParagraphClosers.contains(tag)) {
-          _closeIfOpenWithin(const <String>{'p'});
-          if (_headingTags.contains(tag)) {
-            _closeIfOpenWithin(_headingTags);
-          }
+        for (final _HtmlCloseRule rule in _openingCloseRulesOf(
+          tag,
+          resolveHtml: resolveHtml,
+        )) {
+          _closeIfOpenWithin(rule.targets, stopAt: rule.stopAt);
         }
 
         final _HtmlElement elem = _HtmlElement(
@@ -1439,84 +1896,29 @@ final class _HtmlTreeBuilder {
           startLineDelta: token.startLineDelta,
           endLineDelta: token.endLineDelta,
         );
-        stack.last.children.add(elem);
+        if (stack.length <= keptLevels) {
+          stack.last.children.add(elem);
+        }
         _extendEnd(stack.last, token.endOffset, token.endLineDelta);
         if (!token.selfClosing && stack.length < maxDepth) {
           stack.add(elem);
         }
       case _HtmlTokenKind.closeTag:
         final String tag = token.name;
-        if (tag == 'table') {
-          for (int i = stack.length - 1; i >= 1; i--) {
-            if (stack[i].tag == 'table') {
-              _popDownTo(
-                i,
-                endOffset: token.endOffset,
-                endLineDelta: token.endLineDelta,
-              );
-              break;
-            }
+        final Set<String> stopAt = _closingTagStops(tag);
+        for (int i = stack.length - 1; i >= 1; i--) {
+          final String t = stack[i].tag;
+          if (t == tag) {
+            _popDownTo(
+              i,
+              endOffset: token.endOffset,
+              endLineDelta: token.endLineDelta,
+            );
+            break;
           }
-        } else if (tag == 'thead' ||
-            tag == 'tbody' ||
-            tag == 'tfoot' ||
-            tag == 'caption' ||
-            tag == 'colgroup') {
-          _closeIfOpenWithin(
-            <String>{tag},
-            stopAt: const <String>{'table'},
-            endOffset: token.endOffset,
-            endLineDelta: token.endLineDelta,
-          );
-        } else if (tag == 'tr') {
-          _closeIfOpenWithin(
-            const <String>{'tr'},
-            stopAt: const <String>{'thead', 'tbody', 'tfoot', 'table'},
-            endOffset: token.endOffset,
-            endLineDelta: token.endLineDelta,
-          );
-        } else if (tag == 'td' || tag == 'th') {
-          _closeIfOpenWithin(
-            <String>{tag},
-            stopAt: const <String>{'tr', 'table'},
-            endOffset: token.endOffset,
-            endLineDelta: token.endLineDelta,
-          );
-        } else if (tag == 'ul' || tag == 'ol') {
-          _closeIfOpenWithin(
-            <String>{tag},
-            stopAt: const <String>{'table', 'td', 'th', 'dl'},
-            endOffset: token.endOffset,
-            endLineDelta: token.endLineDelta,
-          );
-        } else if (tag == 'li') {
-          _closeIfOpenWithin(
-            const <String>{'li'},
-            stopAt: const <String>{'ul', 'ol', 'table', 'td', 'th'},
-            endOffset: token.endOffset,
-            endLineDelta: token.endLineDelta,
-          );
-        } else if (tag == 'dl') {
-          _closeIfOpenWithin(
-            const <String>{'dl'},
-            stopAt: const <String>{'table', 'td', 'th', 'ul', 'ol'},
-            endOffset: token.endOffset,
-            endLineDelta: token.endLineDelta,
-          );
-        } else if (tag == 'dt' || tag == 'dd') {
-          _closeIfOpenWithin(
-            <String>{tag},
-            stopAt: const <String>{'dl', 'table', 'td', 'th'},
-            endOffset: token.endOffset,
-            endLineDelta: token.endLineDelta,
-          );
-        } else {
-          _closeIfOpenWithin(
-            <String>{tag},
-            stopAt: _tableScopeBoundaryTags,
-            endOffset: token.endOffset,
-            endLineDelta: token.endLineDelta,
-          );
+          if (stopAt.contains(t)) {
+            break;
+          }
         }
     }
   }

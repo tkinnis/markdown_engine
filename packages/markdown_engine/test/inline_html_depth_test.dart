@@ -5,9 +5,9 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/html_block_parser.dart'
     show
         debugHtmlInlineTrimSteps,
+        debugParseWholePictureFragment,
         debugResetHtmlInlineTrimSteps,
-        InlinePictureRun,
-        parseInlinePictureFragment;
+        InlinePictureRun;
 import 'package:markdown_engine/src/inline_parser.dart'
     show countInlineHtmlPairingSteps, countInlineHtmlScanSteps;
 import 'package:test/test.dart';
@@ -105,6 +105,12 @@ void _walkEverything(String source, MarkdownOptions options) {
   }
   stream.finish().toHtml();
 }
+
+/// Bounds per unit on what the readings of a run of units in random order
+/// hold at n = 100,000: the states they record, and the lists of open
+/// elements they come to.
+const int _shuffledStatesPerUnit = 4;
+const int _shuffledEntriesPerUnit = 10;
 
 /// Steps [count] takes for each n in 1,000, 10,000 and 100,000, each
 /// counted only once the one before it is read.
@@ -332,8 +338,10 @@ void main() {
     // - search afresh in `_NextIndexCache.find` (drop its cached answer);
     //   each opener then reads to the end of the text (the unclosed runs);
     // - in `InlinePictureRun._read`, never take an earlier reading's state
-    //   (drop the `earlier` lookup); each opener then reads to the closer
-    //   (every run before a closer under the GitHub presets);
+    //   (drop the `earlier` lookup); each opener whose picture can still
+    //   get children then reads to the closer (the `<li>`, `<p>`, `<td>`,
+    //   `<tr>`, `<dt>`, `<h1>`, `<a>`, `<thead>`, `<colgroup>` and `<!x`
+    //   runs under the GitHub presets);
     // - give the run's tokenizer no `_HtmlScanIndex`; each skipped element
     //   and comment then reads to the end (the `<script>`, `<textarea>`,
     //   `<iframe>` and `<!--` runs);
@@ -395,8 +403,8 @@ void main() {
     ];
     for (final (String unit, String end) in openers) {
       // Each opener's reading goes at most `maxHtmlBlockDepth` levels deep
-      // before it comes to open elements an earlier reading had, and each
-      // level reads a unit.
+      // before it comes to open elements an earlier reading had or its
+      // picture can get no more children, and each level reads a unit.
       test('$unit runs before ${end.isEmpty ? 'no closer' : end} read the '
           'text a bounded number of times', () {
         String text(int n) => 'x ${unit * n}$end';
@@ -414,53 +422,276 @@ void main() {
       });
     }
 
-    // Mutation: start each fragment's reading with no `_PictureReading._rest`
-    // (`_rest = _PictureSources.none` in `join`); a reading that stops where
-    // a later opener's reading was then misses the image after it.
-    test('a fragment read after a later one gives what it gives alone', () {
-      const MarkdownOptions options = MarkdownOptions.github();
-      final math.Random random = math.Random(5);
-      const List<String> pieces = <String>[
-        '<picture>', '<p>', '</p>', '<li>', '<b>', '</b>', '<img src="a.png">',
-        '<img>',
-        'x',
-        '<source srcset="d.png" media="(prefers-color-scheme: '
-            'dark)">',
-        '<td>',
-        '</picture >',
-        '<span>',
-        '<br>', //
-      ];
-      int joined = 0;
-      for (int round = 0; round < 400; round++) {
-        final StringBuffer html = StringBuffer('<picture>');
-        for (int i = random.nextInt(24); i >= 0; i--) {
-          html.write(pieces[random.nextInt(pieces.length)]);
-        }
-        html.write('</picture>');
-        final String text = html.toString();
-        final List<int> openers = <int>[
-          for (final Match m in '<picture>'.allMatches(text)) m.start,
-        ]..shuffle(random);
-        final InlinePictureRun run = InlinePictureRun(text, options: options);
-        for (final int at in openers) {
-          final int before = run.debugSteps;
-          final MarkdownInlineNode? node = run.parseAt(at, SourceSpan.zero);
-          if (run.debugSteps - before < text.length - at) {
-            joined++;
-          }
-          expect(
-            node,
-            parseInlinePictureFragment(
-              text.substring(at),
-              SourceSpan.zero,
-              options: options,
+    // Units of two or more kinds in an order a seed picks, between `x ` and
+    // an image and a closer: no reading comes to the open elements of an
+    // earlier one, so each stops once its picture, or before it has one the
+    // root, can get no more children.
+    const List<String> everyKind = <String>[
+      '<picture>', '<picture><b>', '<picture><i>', '<picture class="c">',
+      '<picture/>', '<picture-x>', '<picture><b class="c">', '<picture><br>',
+      '<picture>x</b>', '<picture><b>x</b>', '<picture></picture >',
+      '<picture>a < b', '<picture><p>', '<picture><li>', '<picture><li/>',
+      '<picture><ul>', '<picture><ol>', '<picture><dl>', '<picture><dt>',
+      '<picture><dd>', '<picture><td>', '<picture><th>', '<picture><tr>',
+      '<picture><thead>', '<picture><caption>', '<picture><colgroup>',
+      '<picture><table>', '<picture><h1>', '<picture><h2>', '<picture><div>',
+      '<picture><hr>', '<picture><a>', '<picture><span>', '<picture><img>',
+      '<picture><img src="">', '<picture><source>', '<picture><script>',
+      '<picture><textarea>', '<picture><iframe>', '<picture><!--',
+      '<picture><!x', '<picture><b a="', //
+    ];
+    final Map<String, List<String>> shuffled = <String, List<String>>{
+      '<b>, <i> and <u>': <String>[
+        '<picture><b>', '<picture><i>', '<picture><u>', //
+      ],
+      '<p>, <li> and <b>': <String>[
+        '<picture><p>', '<picture><li>', '<picture><b>', //
+      ],
+      'table parts and <b>': <String>[
+        '<picture><td>', '<picture><th>', '<picture><tr>', '<picture><thead>',
+        '<picture><caption>', '<picture><b>', //
+      ],
+      'list parts and <i>': <String>[
+        '<picture><li>', '<picture><ul>', '<picture><ol>', '<picture><dl>',
+        '<picture><dt>', '<picture><dd>', '<picture><i>', //
+      ],
+      'headings, <p>, <div>, <a> and <b>': <String>[
+        '<picture><h1>', '<picture><h2>', '<picture><p>', '<picture><div>',
+        '<picture><a>', '<picture><b>', //
+      ],
+      '<picture-x>, <b> and <i>': <String>[
+        '<picture-x>', '<picture><b>', '<picture><i>', //
+      ],
+      'every kind': everyKind,
+    };
+    String shuffledRun(List<String> units, int n, int seed) {
+      final math.Random random = math.Random(seed);
+      final StringBuffer text = StringBuffer('x ');
+      for (int i = 0; i < n; i++) {
+        text.write(units[random.nextInt(units.length)]);
+      }
+      return '$text$image';
+    }
+
+    // The worst count over the seeds read at [n]: more at the smaller n.
+    int worstOverSeeds(int n, int Function(int seed) count) {
+      int worst = 0;
+      for (
+        int seed = 0;
+        seed <
+            (n == 1000
+                ? 12
+                : n == 10000
+                ? 3
+                : 1);
+        seed++
+      ) {
+        worst = math.max(worst, count(seed));
+      }
+      return worst;
+    }
+
+    // Mutations, each red on the runs named:
+    // - drop the stop in `InlinePictureRun._read` once the picture, or the
+    //   root, can get no more children (`pos > _heldAfter(...)`); each
+    //   reading then reads to the closer (the `<b>, <i> and <u>` runs);
+    // - in `InlinePictureRun._reachFrom`, take every change to the open
+    //   elements as leading to a child (`after = html.length` in `leave`);
+    //   an element that a later one of its kind replaces in place then
+    //   guards nothing below it (the table parts runs);
+    // - stop only a reading that holds its picture (`picture != null` before
+    //   the stop); each `<picture-x>` reading reads to the closer (the
+    //   `<picture-x>` runs);
+    // - record every position a reading reads (`_recordEvery = 1`); the
+    //   recorded states pass their bound (the `<p>`, table parts, headings
+    //   and every kind runs).
+    for (final MapEntry<String, List<String>> family in shuffled.entries) {
+      final int longest = family.value.fold(
+        0,
+        (int longest, String unit) => math.max(longest, unit.length),
+      );
+      test('${family.key} in random orders read the text a bounded number '
+          'of times', () {
+        for (final MarkdownOptions options in presets) {
+          _expectLinear(
+            _stepsAt(
+              (int n) => worstOverSeeds(
+                n,
+                (int seed) => scan(shuffledRun(family.value, n, seed), options),
+              ),
             ),
-            reason: '$at in $text',
+            perUnit: MarkdownBudgets.defaultMaxHtmlBlockDepth * longest,
+            reason: '$options',
           );
         }
+        for (final MarkdownOptions options in <MarkdownOptions>[
+          github,
+          comment,
+        ]) {
+          InlinePictureRun read(int n, int seed) {
+            final String text = shuffledRun(family.value, n, seed).substring(2);
+            final InlinePictureRun run = InlinePictureRun(
+              text,
+              options: options,
+            );
+            for (final Match opener in RegExp(
+              '<picture',
+              caseSensitive: false,
+            ).allMatches(text)) {
+              run.parseAt(opener.start, SourceSpan.zero);
+            }
+            return run;
+          }
+
+          _expectLinear(
+            _stepsAt(
+              (int n) =>
+                  worstOverSeeds(n, (int seed) => read(n, seed).debugStates),
+            ),
+            perUnit: _shuffledStatesPerUnit,
+            reason: 'recorded states, $options',
+          );
+          _expectLinear(
+            _stepsAt(
+              (int n) =>
+                  worstOverSeeds(n, (int seed) => read(n, seed).debugEntries),
+            ),
+            perUnit: _shuffledEntriesPerUnit,
+            reason: 'lists of open elements, $options',
+          );
+        }
+      });
+    }
+
+    // Mutations, each red here:
+    // - in `InlinePictureRun._reachFrom`, leave out the closing tags
+    //   (`last = -1` for each element's name); a reading then stops while a
+    //   closing tag can still close the element its picture holds open, and
+    //   misses the children after it;
+    // - start each fragment's reading with no `_PictureReading._rest`
+    //   (`_rest = _PictureSources.none` in `join`); a reading that stops
+    //   where an earlier one was then misses what that one's picture got
+    //   after it.
+    test('each fragment of a run, read in any order, gives what the whole '
+        'fragment gives', () {
+      const List<String> pieces = <String>[
+        '<picture>', '<picture>', '<picture>', '<PICTURE>', '<picture/>',
+        '<picture-x>', '</picture >', '</picture-x>', '<b>', '</b>', '<i>',
+        '</i>', '<u>', '<p>', '</p>', '<p/>', '<li>', '</li>', '<li/>', '<ul>',
+        '</ul>', '<ol>', '<dl>', '</dl>', '<dt>', '<dd>', '<td>', '</td>',
+        '<td/>', '<th>', '<tr>', '</tr>', '<thead>', '<tbody>', '<caption>',
+        '<colgroup>', '<table>', '</table>', '<h1>', '<h2>', '</h2>', '<div>',
+        '</div>', '<hr>', '<a>', '</a>', '<br>', '<img>', '<img src="a.png">',
+        '<source srcset="d.png" media="(prefers-color-scheme: dark)">',
+        '<script>', '</script>', '<iframe>', '</iframe>', '<!--', '-->',
+        '<b a="', '"', "<li a='>'>", 'x', ' ', //
+      ];
+      final math.Random random = math.Random(11);
+      for (final int depth in <int>[2, 3, 5, 32]) {
+        for (final MarkdownOptions options in <MarkdownOptions>[
+          MarkdownOptions.github(
+            budgets: MarkdownBudgets(maxHtmlBlockDepth: depth),
+          ),
+          MarkdownOptions.githubComment(
+            budgets: MarkdownBudgets(maxHtmlBlockDepth: depth),
+          ),
+        ]) {
+          for (int round = 0; round < 300; round++) {
+            final StringBuffer html = StringBuffer('<picture>');
+            for (int i = random.nextInt(40); i >= 0; i--) {
+              html.write(pieces[random.nextInt(pieces.length)]);
+            }
+            html.write('</picture>');
+            final String text = html.toString();
+            final List<int> openers = <int>[
+              for (final Match m in RegExp(
+                '<picture',
+                caseSensitive: false,
+              ).allMatches(text))
+                m.start,
+            ];
+            if (round.isOdd) {
+              openers.shuffle(random);
+            }
+            final InlinePictureRun run = InlinePictureRun(
+              text,
+              options: options,
+            );
+            for (final int at in openers) {
+              expect(
+                run.parseAt(at, SourceSpan.zero),
+                debugParseWholePictureFragment(
+                  text.substring(at),
+                  SourceSpan.zero,
+                  options: options,
+                ),
+                reason: 'depth $depth, $at in $text',
+              );
+            }
+          }
+        }
       }
-      expect(joined, greaterThan(100));
+    });
+
+    // Mutation: leave `dl` out of the elements an opening `<li>` does not
+    // search past (`_openingTagCloseRules`); the `<li>` inside the `<dl>`
+    // then closes the outer one and the picture holds the <img>.
+    test('each tag in a picture closes the elements the fragment parser '
+        'closes', () {
+      const MarkdownOptions github = MarkdownOptions.github();
+      // Whether the <img> after each tag list is a child of the picture:
+      // the opening tag that closes itself, or the closing tag, at the end
+      // closes back to the picture unless an element it stops at is open.
+      const Map<String, bool> holdsImage = <String, bool>{
+        '<a><a/>': true,
+        '<a><ul><a/>': false,
+        '<li><li/>': true,
+        '<li><dl><li/>': false,
+        '<li><ul><li/>': false,
+        '<dt><dd/>': true,
+        '<dd><ol><dt/>': false,
+        '<td><th/>': true,
+        '<td><table><td/>': false,
+        '<tr><tr/>': true,
+        '<tr><table><tr/>': false,
+        '<th><caption/>': true,
+        '<td><table><caption/>': false,
+        '<p><div/>': true,
+        '<p><li><div/>': false,
+        '<h1><h2/>': true,
+        '<h1><li><h2/>': false,
+        '<li><ul></li>': false,
+        '<li><dl></li>': true,
+        '<ul><dl></ul>': false,
+        '<ul><li></ul>': true,
+        '<td><table></td>': false,
+        '<b><caption></b>': false,
+        '<b><div></b>': true,
+        '<table><tr><td></table>': true,
+        '<dt><dl></dt>': false,
+        '<dl><ul></dl>': false,
+        '<tr><table></tr>': false,
+        '<thead><table></thead>': false,
+      };
+      holdsImage.forEach((String tags, bool image) {
+        final String html = '<picture>$tags<img src="a.png"></picture>';
+        expect(
+          debugParseWholePictureFragment(
+                html,
+                SourceSpan.zero,
+                options: github,
+              ) !=
+              null,
+          image,
+          reason: tags,
+        );
+        expect(
+          InlinePictureRun(html, options: github).parseAt(0, SourceSpan.zero) !=
+              null,
+          image,
+          reason: tags,
+        );
+      });
     });
 
     // Mutation: drop the `maxHtmlBlockDepth` budget from the tree builder's
