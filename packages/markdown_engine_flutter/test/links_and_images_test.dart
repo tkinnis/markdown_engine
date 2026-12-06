@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -10,8 +12,10 @@ import 'package:markdown_engine_flutter/src/delegates.dart'
     show bindDocumentImagePolicy, hasConsumerNodeBuilders;
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show FastMarkdownText;
+import 'package:markdown_engine_flutter/src/image_sizing.dart'
+    show MarkdownPercentSizedImage;
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
-    show MarkdownPercentSizedImage, buildMarkdownImageWidget;
+    show buildMarkdownImageWidget;
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
     show canUseStreamingCanvasDelegates;
 
@@ -1039,22 +1043,24 @@ void main() {
       );
     });
 
+    const List<(String?, double?)> grammar = <(String?, double?)>[
+      ('50%', 0.5),
+      (' 50 %', 0.5),
+      ('12.5%', 0.125),
+      ('150%', 1.0),
+      ('100%', 1.0),
+      ('0%', null),
+      ('0.0%', null),
+      ('+50%', null),
+      ('-5%', null),
+      ('50.5', null),
+      ('50', null),
+      ('%', null),
+      (null, null),
+    ];
+
     test('the request getter and the drawing path share one grammar', () {
-      for (final (String? text, double? fraction) in <(String?, double?)>[
-        ('50%', 0.5),
-        (' 50 %', 0.5),
-        ('12.5%', 0.125),
-        ('150%', 1.0),
-        ('100%', 1.0),
-        ('0%', null),
-        ('0.0%', null),
-        ('+50%', null),
-        ('-5%', null),
-        ('50.5', null),
-        ('50', null),
-        ('%', null),
-        (null, null),
-      ]) {
+      for (final (String? text, double? fraction) in grammar) {
         final MarkdownImageRequest request = MarkdownImageRequest(
           node: ImageNode(destination: 'x', alt: '', widthText: text),
           destination: 'x',
@@ -1416,6 +1422,532 @@ void main() {
         expect(seen, everyElement(const (200.0, 400.0)));
       },
     );
+
+    group('builder image sizing', () {
+      // A 4 by 1 png: a fixed height and a capped height give different sizes
+      // for it, where they agree for the square png.
+      const String wide =
+          'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAABCAYAAAD5PA/'
+          'NAAAAD0lEQVR4nGP4z8DwHxkDAEPNB/lfEPxcAAAAAElFTkSuQmCC';
+      final Uint8List pngBytes = base64Decode(png.split(',').last);
+      final Uint8List wideBytes = base64Decode(wide.split(',').last);
+
+      // The builder the sizeMarkdownImage dartdoc shows.
+      MarkdownBuilderDelegates sized(Uint8List bytes) =>
+          MarkdownBuilderDelegates(
+            imageRequestBuilder: (BuildContext c, MarkdownImageRequest r) =>
+                r.refusal != null
+                ? null
+                : sizeMarkdownImage(
+                    r.node,
+                    Image.memory(bytes, fit: BoxFit.contain),
+                  ),
+          );
+
+      List<Element> images() =>
+          find.byType(Image, skipOffstage: false).evaluate().toList();
+
+      // The left edge and width of each drawn image. Its height depends on
+      // whether the image cache holds the decoded png, so it is left out.
+      List<(double, double)> imageColumns(
+        WidgetTester tester,
+      ) => <(double, double)>[
+        for (final Element e in images())
+          (
+            tester.getTopLeft(find.byWidget(e.widget, skipOffstage: false)).dx,
+            tester.getSize(find.byWidget(e.widget, skipOffstage: false)).width,
+          ),
+      ];
+
+      ImageNode node({String? widthText, int? height, String? heightText}) =>
+          ImageNode(
+            destination: 'a.png',
+            alt: '',
+            widthText: widthText,
+            height: height,
+            heightText: heightText,
+          );
+
+      test('a node without a percentage width returns the child itself', () {
+        // Mutation: always wrap, for example with a default fraction of 1.0.
+        const SizedBox child = SizedBox();
+        for (final String? text in <String?>[
+          null,
+          '240',
+          '240px',
+          '0%',
+          '+50%',
+          '50',
+          'abc%',
+        ]) {
+          expect(
+            sizeMarkdownImage(node(widthText: text), child),
+            same(child),
+            reason: '$text',
+          );
+        }
+      });
+
+      test('the helper reads the request getter grammar', () {
+        // Mutation: give the helper its own parse,
+        // double.tryParse(text.replaceAll('%', '')), which reads '+50%',
+        // '-5%' and '50' as percentages.
+        const SizedBox child = SizedBox();
+        for (final (String? text, double? fraction) in grammar) {
+          final ImageNode n = node(widthText: text);
+          final MarkdownImageRequest request = MarkdownImageRequest(
+            node: n,
+            destination: 'a.png',
+          );
+          expect(request.widthFraction, fraction, reason: '$text');
+          final Widget sizedChild = sizeMarkdownImage(n, child);
+          if (fraction == null) {
+            expect(sizedChild, same(child), reason: '$text');
+          } else {
+            expect(
+              (sizedChild as MarkdownPercentSizedImage).fraction,
+              fraction,
+              reason: '$text',
+            );
+          }
+        }
+      });
+
+      testWidgets('the helper builds the box the drawing path builds', (
+        WidgetTester tester,
+      ) async {
+        // Mutations: the helper builds its own box without the cap; the
+        // drawing path takes its cap from anything but node.height.
+        final List<ImageNode> nodes = <ImageNode>[
+          ImageNode(destination: png, alt: '', widthText: '50%', height: 60),
+          ImageNode(destination: png, alt: '', widthText: '50%'),
+          ImageNode(destination: png, alt: '', widthText: '150%', height: 60),
+          ImageNode(
+            destination: png,
+            alt: '',
+            widthText: '50%',
+            heightText: '50%',
+          ),
+        ];
+        final List<Widget> drawn = <Widget>[];
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Builder(
+              builder: (BuildContext context) {
+                for (final ImageNode n in nodes) {
+                  drawn.add(
+                    buildMarkdownImageWidget(
+                      context: context,
+                      node: n,
+                      theme: MarkdownTheme.of(context),
+                      delegates: const MarkdownBuilderDelegates(),
+                      urlPolicy: const MarkdownUrlPolicy.strict(
+                        allowSafeImageDataUrls: true,
+                      ),
+                      remoteImagesApproved: false,
+                    ),
+                  );
+                }
+                return const SizedBox();
+              },
+            ),
+          ),
+        );
+        expect(drawn, hasLength(nodes.length));
+        for (int i = 0; i < nodes.length; i++) {
+          final MarkdownPercentSizedImage engine =
+              drawn[i] as MarkdownPercentSizedImage;
+          final MarkdownPercentSizedImage helper = sizeMarkdownImage(
+            nodes[i],
+            const SizedBox(),
+          ) as MarkdownPercentSizedImage;
+          expect(helper.fraction, engine.fraction, reason: '$i');
+          expect(helper.maxHeight, engine.maxHeight, reason: '$i');
+        }
+        expect(
+          <double?>[
+            for (final Widget w in drawn)
+              (w as MarkdownPercentSizedImage).maxHeight,
+          ],
+          <double?>[60, null, 60, null],
+        );
+      });
+
+      test('the helper sizes and does not place', () {
+        // Mutation: wrap the box in an Align, as the paragraph does.
+        const SizedBox child = SizedBox();
+        final Widget sizedChild = sizeMarkdownImage(
+          node(widthText: '50%'),
+          child,
+        );
+        expect(sizedChild, isA<MarkdownPercentSizedImage>());
+        expect((sizedChild as MarkdownPercentSizedImage).child, same(child));
+      });
+
+      for (final _View view in _View.values) {
+        testWidgets('a sized builder image matches the drawn one in $view', (
+          WidgetTester tester,
+        ) async {
+          // Mutation: the helper returns the child unsized.
+          final String source = _fixture('html-img-percent-width')
+              .replaceAll('https://example.org/banner.png', png);
+          await _pump(tester, view, source, options: htmlData);
+          final List<(double, double)> engine = imageColumns(tester);
+          await _pump(
+            tester,
+            view,
+            source,
+            options: htmlData,
+            delegates: sized(pngBytes),
+          );
+          expect(imageColumns(tester), engine);
+          expect(engine, <(double, double)>[(0, 200)]);
+          expect(percentWrappers(), findsOneWidget);
+        });
+
+        testWidgets('a sized builder image is placed as the drawn one in '
+            '$view', (WidgetTester tester) async {
+          // Mutation: the helper wraps the box in an Align or an
+          // AlignmentDirectional Align, so the paragraph's placement moves.
+          for (final (
+                String source,
+                TextDirection direction,
+                (double, double) column,
+              )
+              in <(String, TextDirection, (double, double))>[
+                (
+                  '<p><img src="$png" width="50%" align="right" alt="x"></p>',
+                  TextDirection.ltr,
+                  (200, 200),
+                ),
+                (
+                  '<p><img src="$png" width="50%" align="right" alt="x"></p>',
+                  TextDirection.rtl,
+                  (200, 200),
+                ),
+                (
+                  '<p align="center"><img src="$png" width="50%" alt="x"></p>',
+                  TextDirection.ltr,
+                  (100, 200),
+                ),
+              ]) {
+            await _pump(
+              tester,
+              view,
+              source,
+              options: htmlData,
+              direction: direction,
+            );
+            final (double, double) engine = imageColumns(tester).single;
+            await _pump(
+              tester,
+              view,
+              source,
+              options: htmlData,
+              direction: direction,
+              delegates: sized(pngBytes),
+            );
+            final (double, double) builder = imageColumns(tester).single;
+            expect(builder, engine, reason: '$source $direction');
+            expect(builder, column, reason: '$source $direction');
+          }
+        });
+
+        testWidgets('a sized builder image takes its share of a list, a quote '
+            'and a line of text in $view', (WidgetTester tester) async {
+          // Mutation: the helper sizes from MediaQuery.sizeOf (the window)
+          // instead of the width its parent offers.
+          for (final String source in <String>[
+            '- <img src="$png" width="50%" alt="l">\n\n'
+                '> <img src="$png" width="50%" alt="q">\n',
+            'text <img src="$png" width="50%" alt="t"> text\n',
+          ]) {
+            await _pump(tester, view, source, options: htmlData);
+            final List<double> engine = <double>[
+              for (final (double, double) c in imageColumns(tester)) c.$2,
+            ];
+            await _pump(
+              tester,
+              view,
+              source,
+              options: htmlData,
+              delegates: sized(pngBytes),
+            );
+            expect(engine, isNotEmpty, reason: source);
+            expect(
+              <double>[
+                for (final (double, double) c in imageColumns(tester)) c.$2,
+              ],
+              engine,
+              reason: source,
+            );
+          }
+          expect(imageColumns(tester).single.$2, 200);
+        });
+
+        testWidgets('a sized builder image in a table cell does not throw in '
+            '$view', (WidgetTester tester) async {
+          // Mutation: the helper returns FractionallySizedBox(widthFactor:
+          // fraction, child: child).
+          await _pump(
+            tester,
+            view,
+            '| a | b |\n| - | - |\n'
+            '| <img src="$png" width="50%" alt="x"> | text |\n',
+            options: htmlData,
+            delegates: sized(pngBytes),
+          );
+          expect(tester.takeException(), isNull);
+          expect(percentWrappers(), findsOneWidget);
+        });
+
+        testWidgets('a sized builder picture matches the drawn one in $view', (
+          WidgetTester tester,
+        ) async {
+          // Mutation: drop widthText from the synthetic picture ImageNode in
+          // either renderer, which leaves both paths unsized.
+          for (final String source in <String>[
+            '<picture>\n'
+                '  <source media="(prefers-color-scheme: dark)" '
+                'srcset="$png">\n'
+                '  <img src="$png" width="50%" alt="x">\n'
+                '</picture>\n',
+            'Logo: <picture><source media="(prefers-color-scheme: dark)" '
+                'srcset="$png"><img src="$png" width="50%" alt="x"></picture> '
+                'end\n',
+          ]) {
+            await _pump(tester, view, source, options: htmlData);
+            final List<(double, double)> engine = imageColumns(tester);
+            await _pump(
+              tester,
+              view,
+              source,
+              options: htmlData,
+              delegates: sized(pngBytes),
+            );
+            expect(imageColumns(tester), engine, reason: source);
+            expect(engine.single.$2, 200, reason: source);
+          }
+        });
+
+        testWidgets('a percent width owns both pixel dimensions in $view', (
+          WidgetTester tester,
+        ) async {
+          // Mutations: imagePixelHeight ignores the fraction, so the drawn
+          // Image takes height 60; the builder's child takes
+          // height: node.height.
+          for (final String source in <String>[
+            '<img src="$wide" width="50%" height="60" alt="w">\n',
+            'text <img src="$wide" width="50%" height="60" alt="w"> text\n',
+          ]) {
+            await _pump(tester, view, source, options: htmlData);
+            final Image drawn = tester.widget<Image>(
+              find.byType(Image, skipOffstage: false),
+            );
+            expect(drawn.width, isNull, reason: source);
+            expect(drawn.height, isNull, reason: source);
+            expect(
+              tester.widget<MarkdownPercentSizedImage>(percentWrappers()),
+              isA<MarkdownPercentSizedImage>().having(
+                (MarkdownPercentSizedImage w) => w.maxHeight,
+                'maxHeight',
+                60,
+              ),
+              reason: source,
+            );
+            for (final MarkdownBuilderDelegates delegates
+                in <MarkdownBuilderDelegates>[
+                  const MarkdownBuilderDelegates(),
+                  sized(wideBytes),
+                ]) {
+              await _pump(
+                tester,
+                view,
+                source,
+                options: htmlData,
+                delegates: delegates,
+              );
+              // Decode each drawn image through its own provider, which is
+              // the image-cache entry the widget listens to.
+              for (final Element e in images()) {
+                await tester.runAsync(
+                  () => precacheImage((e.widget as Image).image, e),
+                );
+              }
+              await tester.pump();
+              expect(
+                tester.getSize(find.byType(Image, skipOffstage: false)),
+                const Size(200, 50),
+                reason: '$source $delegates',
+              );
+            }
+          }
+        });
+      }
+
+      testWidgets('a hand-built node with a percent and a pixel width draws '
+          'the Image without either pixel size', (WidgetTester tester) async {
+        // Mutations: imagePixelWidth or imagePixelHeight ignores the
+        // fraction.
+        late Widget drawn;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Builder(
+              builder: (BuildContext context) {
+                drawn = buildMarkdownImageWidget(
+                  context: context,
+                  node: const ImageNode(
+                    destination: wide,
+                    alt: 'w',
+                    width: 240,
+                    height: 60,
+                    widthText: '50%',
+                  ),
+                  theme: MarkdownTheme.of(context),
+                  delegates: const MarkdownBuilderDelegates(),
+                  urlPolicy: const MarkdownUrlPolicy.strict(
+                    allowSafeImageDataUrls: true,
+                  ),
+                  remoteImagesApproved: false,
+                );
+                return drawn;
+              },
+            ),
+          ),
+        );
+        final Image image =
+            (drawn as MarkdownPercentSizedImage).child! as Image;
+        expect(image.width, isNull);
+        expect(image.height, isNull);
+      });
+
+      testWidgets('the helper caps the height and does not fix it', (
+        WidgetTester tester,
+      ) async {
+        // Mutation: the helper gives the child a fixed height inside the box
+        // (SizedBox(height: node.height)), which measures 200x60.
+        await tester.pumpWidget(
+          _host(
+            Align(
+              alignment: Alignment.topLeft,
+              child: sizeMarkdownImage(
+                node(widthText: '50%', height: 60),
+                const AspectRatio(
+                  key: ValueKey<String>('child'),
+                  aspectRatio: 4,
+                  child: SizedBox.expand(),
+                ),
+              ),
+            ),
+            400,
+            TextDirection.ltr,
+          ),
+        );
+        expect(
+          tester.getSize(find.byKey(const ValueKey<String>('child'))),
+          const Size(200, 50),
+        );
+      });
+
+      testWidgets('the helper keeps the natural size under an unbounded or '
+          'intrinsic parent', (WidgetTester tester) async {
+        // Mutation: the helper returns FractionallySizedBox(widthFactor:
+        // fraction, child: child), which throws under the unbounded width.
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: UnconstrainedBox(
+              child: sizeMarkdownImage(
+                node(widthText: '50%'),
+                const SizedBox(
+                  key: ValueKey<String>('child'),
+                  width: 80,
+                  height: 20,
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(tester.takeException(), isNull);
+        expect(
+          tester.getSize(find.byKey(const ValueKey<String>('child'))),
+          const Size(80, 20),
+        );
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Center(
+              child: IntrinsicHeight(
+                child: IntrinsicWidth(
+                  child: sizeMarkdownImage(
+                    node(widthText: '50%'),
+                    const SizedBox(
+                      key: ValueKey<String>('child'),
+                      width: 80,
+                      height: 20,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(tester.takeException(), isNull);
+        expect(
+          tester.getSize(find.byKey(const ValueKey<String>('child'))),
+          const Size(80, 20),
+        );
+      });
+
+      for (final MarkdownImagePolicy policy in <MarkdownImagePolicy>[
+        MarkdownImagePolicy.block,
+        MarkdownImagePolicy.ask,
+      ]) {
+        testWidgets('a refused percent image draws an unsized placeholder '
+            'under $policy', (WidgetTester tester) async {
+          // Mutation: the drawing path sizes its refusal placeholders.
+          await _pump(
+            tester,
+            _View.scrollable,
+            '<p><img src="https://example.org/a.png" width="50%" '
+            'alt="refused"></p>',
+            options: htmlData,
+            delegates: MarkdownBuilderDelegates(imagePolicy: policy),
+          );
+          expect(find.text('refused', skipOffstage: false), findsOneWidget);
+          expect(percentWrappers(), findsNothing);
+        });
+      }
+
+      testWidgets('without resolveHtml a sized builder image is not sized', (
+        WidgetTester tester,
+      ) async {
+        // Mutation: the helper reads node.width as a percentage when
+        // widthText is null.
+        int calls = 0;
+        await _pump(
+          tester,
+          _View.scrollable,
+          '<p><img src="$png" width="50%" alt="x"></p>\n\n'
+          '<p><img src="$png" width="40" alt="y"></p>\n',
+          options: const MarkdownOptions(
+            urlPolicy: MarkdownUrlPolicy.strict(allowSafeImageDataUrls: true),
+          ),
+          delegates: MarkdownBuilderDelegates(
+            imageRequestBuilder: (BuildContext c, MarkdownImageRequest r) {
+              calls++;
+              expect(r.node.widthText, isNull);
+              return sizeMarkdownImage(
+                r.node,
+                Image.memory(pngBytes, fit: BoxFit.contain),
+              );
+            },
+          ),
+        );
+        expect(calls, 2);
+        expect(percentWrappers(), findsNothing);
+      });
+    });
   });
 
   group('delegates value semantics', () {

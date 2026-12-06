@@ -18,6 +18,8 @@ import 'package:markdown_engine/markdown_engine.dart'
         MathInlineNode,
         isRemoteImageAddress;
 
+import 'image_sizing.dart' show markdownPercentFraction, sizeMarkdownImage;
+
 /// Policy governing whether remote (`http://`, `https://`, or protocol-relative)
 /// images are blocked, require explicit user consent, or load automatically.
 enum MarkdownImagePolicy {
@@ -117,7 +119,7 @@ final class MarkdownImageRequest {
   /// The grammar is digits with an optional fractional part, optional
   /// whitespace before the `%`, and nothing else: `50%` is `0.5`, `12.5%` is
   /// `0.125`, `150%` is clamped to `1.0`, and `0%`, `+50%` and `50` are
-  /// `null`.
+  /// `null`. See [sizeMarkdownImage] to apply it.
   double? get widthFraction => markdownPercentFraction(node.widthText);
 }
 
@@ -188,28 +190,10 @@ typedef MarkdownAbbrBuilder = Widget Function(
   Widget child,
 );
 
-final RegExp _percentPattern = RegExp(r'^\s*(\d+(?:\.\d+)?)\s*%$');
-
-/// Parses a percentage dimension such as `50%` into a fraction in `(0, 1]`.
-///
-/// Returns `null` for anything that is not a positive percentage. Values above
-/// `100%` clamp to `1.0`.
-double? markdownPercentFraction(String? text) {
-  if (text == null) {
-    return null;
-  }
-  final RegExpMatch? m = _percentPattern.firstMatch(text);
-  if (m == null) {
-    return null;
-  }
-  final double? value = double.tryParse(m.group(1)!);
-  if (value == null || value <= 0) {
-    return null;
-  }
-  return value >= 100 ? 1.0 : value / 100;
-}
-
 /// Builder returning a custom widget for an allowed [ImageNode].
+///
+/// The engine does not size the result; a builder sizes its child with
+/// [sizeMarkdownImage].
 typedef MarkdownImageBuilder = Widget Function(
   BuildContext context,
   ImageNode node,
@@ -403,6 +387,12 @@ final class MarkdownBuilderDelegates {
 
   /// Optional custom renderer for images permitted by [imagePolicy] and
   /// [MarkdownUrlPolicy]. [imageRequestBuilder] runs first when set.
+  ///
+  /// The engine places a standalone image by its `align` but does not size
+  /// builder output: a builder sizes its child with [sizeMarkdownImage]. When
+  /// the node has a percentage width, the builder's child takes no pixel width
+  /// or height of its own, because [sizeMarkdownImage] applies `height` as a
+  /// cap.
   final MarkdownImageBuilder? imageBuilder;
 
   /// Callback invoked when any allowed link is tapped.
@@ -456,8 +446,11 @@ final class MarkdownBuilderDelegates {
   /// replaces nothing when unset.
   ///
   /// The engine places a standalone image by its `align` but does not size
-  /// builder output: a builder reads `node.width`, `node.widthText` or
-  /// [MarkdownImageRequest.widthFraction] itself.
+  /// builder output: a builder sizes its child with [sizeMarkdownImage]. When
+  /// the node has a percentage width, the builder's child takes no pixel width
+  /// or height of its own, because [sizeMarkdownImage] applies `height` as a
+  /// cap; a builder applies `node.width` and `node.height` itself only when
+  /// [MarkdownImageRequest.widthFraction] is `null`.
   final MarkdownImageRequestBuilder? imageRequestBuilder;
 
   /// Optional builder that draws a whole alert; see [MarkdownAlertBuilder].

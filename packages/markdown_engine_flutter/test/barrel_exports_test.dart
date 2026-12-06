@@ -42,6 +42,15 @@ void main() {
     expect(MarkdownImageRefusal.values, hasLength(3));
   });
 
+  test('the barrel exports the image sizing helper', () {
+    // Mutation: drop sizeMarkdownImage from the image_sizing.dart show list.
+    const SizedBox child = SizedBox();
+    expect(
+      sizeMarkdownImage(const ImageNode(destination: 'a.png', alt: ''), child),
+      same(child),
+    );
+  });
+
   test('the barrel exports the block decorator builder types and nodes', () {
     // Mutation: drop DefinitionGroup, MarkdownAbbrBuilder or any other block
     // decorator type from a show list.
