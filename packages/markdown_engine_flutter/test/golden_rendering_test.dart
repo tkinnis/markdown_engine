@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show FontLoader, rootBundle;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+import 'package:markdown_engine_flutter/src/block_anchor_registry.dart'
+    show MarkdownBlockAnchor;
 import 'package:tex_math_flutter/tex_math_flutter.dart'
     show TexMath, TexMathErrorWidget;
 import 'package:vector_graphics/vector_graphics.dart' show VectorGraphic;
@@ -136,6 +138,8 @@ Future<void> _pumpGoldenDocument(
   required bool isDark,
   MarkdownOptions options = const MarkdownOptions.extended(),
   TextDirection textDirection = TextDirection.ltr,
+  MarkdownController? controller,
+  MarkdownRenderOptions renderOptions = const MarkdownRenderOptions(),
 }) async {
   tester.view.physicalSize = viewportSize;
   tester.view.devicePixelRatio = 1.0;
@@ -169,6 +173,8 @@ Future<void> _pumpGoldenDocument(
           child: MarkdownView(
             markdown,
             options: options,
+            controller: controller,
+            renderOptions: renderOptions,
             selectable: false,
             padding: const EdgeInsets.all(20.0),
             delegates: const MarkdownBuilderDelegates(
@@ -611,6 +617,54 @@ void main() {
         'goldens/rtl_directional_dark.png',
       );
     });
+  });
+
+  group('the same pixels with nested blocks aligned', () {
+    final Map<String, (String, Size, TextDirection)> cases =
+        <String, (String, Size, TextDirection)>{
+          'kitchen_sink_light': (
+            _kitchenSinkGoldenMarkdown,
+            const Size(920.0, 1740.0),
+            TextDirection.ltr,
+          ),
+          'tables_alerts_details_light': (
+            _tablesAlertsDetailsGoldenMarkdown,
+            const Size(860.0, 1180.0),
+            TextDirection.ltr,
+          ),
+          'rtl_directional_light': (
+            _rtlDirectionalGoldenMarkdown,
+            const Size(860.0, 1280.0),
+            TextDirection.rtl,
+          ),
+        };
+    for (final MapEntry<String, (String, Size, TextDirection)> entry
+        in cases.entries) {
+      testWidgets(entry.key, (WidgetTester tester) async {
+        addTearDown(MarkdownBuiltInRenderers.clearCaches);
+        addTearDown(MarkdownBuiltInRenderers.dispose);
+        final MarkdownController controller = MarkdownController();
+        addTearDown(controller.dispose);
+        final (String markdown, Size size, TextDirection direction) =
+            entry.value;
+        await _pumpGoldenDocument(
+          tester,
+          markdown: markdown,
+          viewportSize: size,
+          isDark: false,
+          textDirection: direction,
+          controller: controller,
+          renderOptions: const MarkdownRenderOptions(alignNestedBlocks: true),
+        );
+        expect(find.byType(MarkdownBlockAnchor), findsWidgets);
+        await _expectGolden(
+          find.byKey(const Key('golden-root')),
+          'goldens/${entry.key}.png',
+        );
+        // Mutation that fails this test: a general quote path whose insets
+        // differ from the fast path's (the lone RTL quote paragraph moves).
+      });
+    }
   });
 }
 
