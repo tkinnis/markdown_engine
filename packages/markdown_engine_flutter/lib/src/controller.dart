@@ -688,6 +688,12 @@ final class MarkdownController extends ChangeNotifier {
   ///
   /// Returns `true` only when a matching target was located and reached
   /// cleanly in the viewport.
+  ///
+  /// A [document] that changes while the scroll waits for a frame (an edit,
+  /// a background parse result or a new document) resolves [slug] again in
+  /// the new document and the scroll continues to wherever the anchor now
+  /// is. When the anchor has left the document, or a closed `<details>` now
+  /// hides it, the scroll stops where it is and returns `false`.
   Future<bool> scrollToAnchor(
     String slug, {
     Duration duration = const Duration(milliseconds: 220),
@@ -704,110 +710,59 @@ final class MarkdownController extends ChangeNotifier {
     _pendingInitialPlace = null;
     final int navEpoch = ++_navigationEpoch;
 
-    final ({int topBlockIndex, List<MarkdownBlockNode> path})? target =
-        _findAnchorPathInDocument(key);
-    final int? targetBlockIndex = target?.topBlockIndex;
-    String? preferredDetailsId;
-    if (target != null) {
-      final List<DetailsBlockNode> enclosing = <DetailsBlockNode>[
-        for (int i = 0; i < target.path.length - 1; i++)
-          if (target.path[i] case final DetailsBlockNode details) details,
-      ];
-      if (enclosing.isNotEmpty) {
-        preferredDetailsId = enclosing.last.blockId;
-        final List<DetailsBlockNode> closed = <DetailsBlockNode>[
-          for (final DetailsBlockNode d in enclosing)
-            if (!_isNodeOpen(d)) d,
-        ];
-        if (closed.isNotEmpty) {
-          if (!revealCollapsed) {
-            return false;
-          }
-          for (final DetailsBlockNode d in closed) {
-            setDetailsOpen(d.blockId, true);
-          }
-          await WidgetsBinding.instance.endOfFrame;
-          if (_isDisposed || _navigationEpoch != navEpoch) {
-            return false;
-          }
-        }
-      }
-    }
-
-    final String? preferredTopBlockId = targetBlockIndex == null
-        ? null
-        : _document.blocks[targetBlockIndex].blockId;
-    if (_virtualizeItems && target != null && targetBlockIndex != null) {
-      final MarkdownBlockNode top = _document.blocks[targetBlockIndex];
-      if (isVirtualizedList(top) &&
-          target.path.length >= 2 &&
-          target.path[1] is ListItemNode &&
-          _selectEarliestAnchorContext(
-                key,
-                topBlockId: preferredTopBlockId,
-                detailsBlockId: preferredDetailsId,
-              ) ==
-              null) {
-        final bool mounted = await _mountVirtualItem(
-          top as ListNode,
-          targetBlockIndex,
-          target.path[1] as ListItemNode,
-          navEpoch,
-        );
-        if (!mounted || _isDisposed || _navigationEpoch != navEpoch) {
-          return false;
-        }
-      }
-    }
-    final BuildContext? mountedAnchor = _selectEarliestAnchorContext(
-      key,
-      topBlockId: preferredTopBlockId,
-      detailsBlockId: preferredDetailsId,
-    );
-    if (mountedAnchor != null) {
-      if (targetBlockIndex != null) {
-        final MarkdownBlockNode block = _document.blocks[targetBlockIndex];
-        _setReadingPlace(
-          MarkdownReadingPlace(
-            blockIndex: targetBlockIndex,
-            blockId: block.blockId,
-          ),
-        );
+    final _AnchorTarget? resolved = _resolveAnchorTarget(key);
+    if (resolved == null) {
+      final BuildContext? anchor = _selectEarliestAnchorContext(key);
+      if (anchor == null) {
+        return false;
       }
       await Scrollable.ensureVisible(
-        mountedAnchor,
+        anchor,
         duration: duration,
         curve: curve,
         alignment: 0.0,
       );
       return !_isDisposed && _navigationEpoch == navEpoch;
     }
+    _AnchorTarget target = resolved;
 
-    if (targetBlockIndex == null) {
-      return false;
-    }
-    final MarkdownBlockNode targetBlock = _document.blocks[targetBlockIndex];
-    final int? targetVisibleIdx = _visibleIndexForDocIndex(targetBlockIndex);
-    if (targetVisibleIdx == null) {
-      return false;
+    /// Whether the jump may go on after an await: it was neither disposed
+    /// nor superseded, and its anchor is still in [document], resolved again
+    /// into `target` when the document changed.
+    bool stillTargeted() {
+      if (_isDisposed || _navigationEpoch != navEpoch) {
+        return false;
+      }
+      if (identical(target.document, _document)) {
+        return true;
+      }
+      final _AnchorTarget? next = _resolveAnchorTarget(_anchorKey(slug));
+      if (next == null || next.enclosingDetails.any(_isClosedNode)) {
+        return false;
+      }
+      target = next;
+      return true;
     }
 
-    final BuildContext? mountedBlock = _wholeBlockContext(targetBlock.blockId);
-    if (mountedBlock != null) {
+    BuildContext? anchorInTarget() => _selectEarliestAnchorContext(
+      target.key,
+      topBlockId: target.topBlockId,
+      detailsBlockId: target.enclosingDetails.lastOrNull?.blockId,
+    );
+
+    /// Shows the anchor once the whole-block context [block] of its
+    /// top-level block is in view.
+    Future<bool> revealThroughBlock(BuildContext block) async {
       await Scrollable.ensureVisible(
-        mountedBlock,
+        block,
         duration: duration,
         curve: curve,
         alignment: 0.0,
       );
-      if (_isDisposed) {
+      if (!stillTargeted()) {
         return false;
       }
-      final BuildContext? revealedAnchor = _selectEarliestAnchorContext(
-        key,
-        topBlockId: preferredTopBlockId,
-        detailsBlockId: preferredDetailsId,
-      );
+      final BuildContext? revealedAnchor = anchorInTarget();
       if (revealedAnchor == null) {
         return false;
       }
@@ -820,17 +775,76 @@ final class MarkdownController extends ChangeNotifier {
       return !_isDisposed && _navigationEpoch == navEpoch;
     }
 
+    final List<DetailsBlockNode> closed = <DetailsBlockNode>[
+      ...target.enclosingDetails.where(_isClosedNode),
+    ];
+    if (closed.isNotEmpty) {
+      if (!revealCollapsed) {
+        return false;
+      }
+      for (final DetailsBlockNode d in closed) {
+        setDetailsOpen(d.blockId, true);
+      }
+      await WidgetsBinding.instance.endOfFrame;
+      if (!stillTargeted()) {
+        return false;
+      }
+    }
+
+    if (_virtualizeItems) {
+      final MarkdownBlockNode top = target.path.first;
+      if (isVirtualizedList(top) &&
+          target.path.length >= 2 &&
+          target.path[1] is ListItemNode &&
+          anchorInTarget() == null) {
+        final bool mounted = await _mountVirtualItem(
+          top as ListNode,
+          target.topBlockIndex,
+          target.path[1] as ListItemNode,
+          navEpoch,
+        );
+        if (!mounted || !stillTargeted()) {
+          return false;
+        }
+      }
+    }
+    final BuildContext? mountedAnchor = anchorInTarget();
+    if (mountedAnchor != null) {
+      _setReadingPlace(
+        MarkdownReadingPlace(
+          blockIndex: target.topBlockIndex,
+          blockId: target.topBlockId,
+        ),
+      );
+      await Scrollable.ensureVisible(
+        mountedAnchor,
+        duration: duration,
+        curve: curve,
+        alignment: 0.0,
+      );
+      return !_isDisposed && _navigationEpoch == navEpoch;
+    }
+
+    int? targetVisibleIdx = _visibleIndexForDocIndex(target.topBlockIndex);
+    if (targetVisibleIdx == null) {
+      return false;
+    }
+
+    final BuildContext? mountedBlock = _wholeBlockContext(target.topBlockId);
+    if (mountedBlock != null) {
+      return revealThroughBlock(mountedBlock);
+    }
+
     final ScrollPosition? pos = _resolveActiveScrollPosition();
     if (pos == null || !pos.hasContentDimensions) {
       return false;
     }
-    final int visibleCount = _visibleDocIndices().length;
-    if (visibleCount == 0) {
+    if (_visibleDocIndices().isEmpty) {
       return false;
     }
 
-    final _BlockSearch search = _BlockSearch(
-      visibleCount: visibleCount,
+    _BlockSearch search = _BlockSearch(
+      visibleCount: _visibleDocIndices().length,
       targetVisibleIdx: targetVisibleIdx,
       regionOf: () => _hostScrollRegion(pos),
       position: pos,
@@ -841,17 +855,24 @@ final class MarkdownController extends ChangeNotifier {
     for (int hop = 0; hop < maxHops; hop++) {
       pos.jumpTo(nextOffset);
       await WidgetsBinding.instance.endOfFrame;
-      if (_isDisposed ||
-          _navigationEpoch != navEpoch ||
-          !pos.hasContentDimensions) {
+      if (!stillTargeted() || !pos.hasContentDimensions) {
         return false;
       }
+      final int? visibleIdx = _visibleIndexForDocIndex(target.topBlockIndex);
+      if (visibleIdx == null) {
+        return false;
+      }
+      if (visibleIdx != targetVisibleIdx) {
+        targetVisibleIdx = visibleIdx;
+        search = _BlockSearch(
+          visibleCount: _visibleDocIndices().length,
+          targetVisibleIdx: visibleIdx,
+          regionOf: () => _hostScrollRegion(pos),
+          position: pos,
+        );
+      }
 
-      final BuildContext? postJumpAnchor = _selectEarliestAnchorContext(
-        key,
-        topBlockId: preferredTopBlockId,
-        detailsBlockId: preferredDetailsId,
-      );
+      final BuildContext? postJumpAnchor = anchorInTarget();
       if (postJumpAnchor != null) {
         await Scrollable.ensureVisible(
           postJumpAnchor,
@@ -862,34 +883,9 @@ final class MarkdownController extends ChangeNotifier {
         return !_isDisposed && _navigationEpoch == navEpoch;
       }
 
-      final BuildContext? postJumpBlock = _wholeBlockContext(
-        targetBlock.blockId,
-      );
+      final BuildContext? postJumpBlock = _wholeBlockContext(target.topBlockId);
       if (postJumpBlock != null) {
-        await Scrollable.ensureVisible(
-          postJumpBlock,
-          duration: duration,
-          curve: curve,
-          alignment: 0.0,
-        );
-        if (_isDisposed) {
-          return false;
-        }
-        final BuildContext? revealedAnchor = _selectEarliestAnchorContext(
-          key,
-          topBlockId: preferredTopBlockId,
-          detailsBlockId: preferredDetailsId,
-        );
-        if (revealedAnchor == null) {
-          return false;
-        }
-        await Scrollable.ensureVisible(
-          revealedAnchor,
-          duration: duration,
-          curve: curve,
-          alignment: 0.0,
-        );
-        return !_isDisposed && _navigationEpoch == navEpoch;
+        return revealThroughBlock(postJumpBlock);
       }
 
       final double? stepped = search.step(_measureMountedBlocks(pos), 0.0);
@@ -899,11 +895,7 @@ final class MarkdownController extends ChangeNotifier {
       nextOffset = stepped;
     }
 
-    final BuildContext? finalAnchor = _selectEarliestAnchorContext(
-      key,
-      topBlockId: preferredTopBlockId,
-      detailsBlockId: preferredDetailsId,
-    );
+    final BuildContext? finalAnchor = anchorInTarget();
     if (finalAnchor == null) {
       return false;
     }
@@ -935,10 +927,8 @@ final class MarkdownController extends ChangeNotifier {
       itemId: item.blockId,
       itemIndex: index < 0 ? 0 : index,
     );
-    final bool reached = await _convergeViewportToBlockFraction(
+    final bool reached = await _convergeViewportToPlace(
       pos,
-      listIndex,
-      0.0,
       place,
       Duration.zero,
       Curves.linear,
@@ -964,18 +954,23 @@ final class MarkdownController extends ChangeNotifier {
   ///
   /// A line inside an item of a list built item by item (see
   /// [jumpToPlace]) moves to that item, mounting it first when needed.
+  ///
+  /// The target is the block that held [line] when the call was made. A
+  /// [document] that changes while the scroll waits for a frame finds that
+  /// block again by its [MarkdownBlockNode.blockId], as [jumpToPlace] does;
+  /// once the block has left the document the scroll returns `false`.
   Future<bool> scrollToLine(
     int line, {
     Duration duration = const Duration(milliseconds: 220),
     Curve curve = Curves.easeOutCubic,
     bool revealCollapsed = false,
   }) async {
-    final List<MarkdownBlockNode> blocks = _document.blocks;
-    if (_isDisposed || blocks.isEmpty) {
+    final MarkdownDocument document = _document;
+    if (_isDisposed || document.blocks.isEmpty) {
       return false;
     }
     final int clampedLine = line < 1 ? 1 : line;
-    final List<MarkdownBlockNode> path = _document.blockPathAtLine(clampedLine);
+    final List<MarkdownBlockNode> path = document.blockPathAtLine(clampedLine);
     if (path.isEmpty) {
       return false;
     }
@@ -989,7 +984,7 @@ final class MarkdownController extends ChangeNotifier {
         }
         final bool encloses =
             i < path.length - 1 ||
-            clampedLine > _summaryEndLine(_document, node);
+            clampedLine > _summaryEndLine(document, node);
 
         if (encloses && !_isNodeOpen(node)) {
           setDetailsOpen(node.blockId, true);
@@ -1006,9 +1001,13 @@ final class MarkdownController extends ChangeNotifier {
     }
 
     final MarkdownBlockNode topBlock = path.first;
-    final int targetIndex = _indexForBlockId(topBlock.blockId) ?? 0;
+    final int? foundIndex = _indexForBlockId(topBlock.blockId);
+    if (foundIndex == null && !identical(document, _document)) {
+      return false;
+    }
+    final int targetIndex = foundIndex ?? 0;
     final MarkdownBlockNode leaf = path.last;
-    final int resolvedLine = _document.lineOf(
+    final int resolvedLine = document.lineOf(
       path,
       _lineFractionInSpan(clampedLine, leaf.span),
     );
@@ -1063,7 +1062,11 @@ final class MarkdownController extends ChangeNotifier {
   /// at the viewport top.
   ///
   /// A block that is not mounted is reached over several frames, stepping by
-  /// the extents of the blocks that are.
+  /// the extents of the blocks that are. A [document] that changes during
+  /// those frames (an edit, a background parse result or a new document)
+  /// finds the place's block again by its [MarkdownBlockNode.blockId], so
+  /// the move ends on that block wherever it now sits; once the block has
+  /// left the document the move stops where it is and returns `false`.
   ///
   /// Inside a list that the attached view builds item by item
   /// (`MarkdownRenderOptions.virtualizeContainerItems`), the place names an
@@ -1087,37 +1090,101 @@ final class MarkdownController extends ChangeNotifier {
       blocks,
       place,
     );
-    int scrollDocIndex = resolvedPlace.blockIndex;
-    double effectiveFraction = resolvedPlace.offsetFraction;
-    if (_visibleIndexForDocIndex(scrollDocIndex) == null) {
-      final List<int> visible = _visibleDocIndices();
-      if (visible.isEmpty) {
-        _setReadingPlace(resolvedPlace);
-        return true;
-      }
-      scrollDocIndex = visible.first;
-      for (final int docIndex in visible) {
-        if (docIndex >= resolvedPlace.blockIndex) {
-          scrollDocIndex = docIndex;
-          break;
-        }
-      }
-      effectiveFraction = 0.0;
-    }
     _setReadingPlace(resolvedPlace);
+    if (_visibleDocIndices().isEmpty) {
+      return true;
+    }
 
     final ScrollPosition? pos = _resolveActiveScrollPosition();
     if (pos == null || !pos.hasContentDimensions) {
       return !_isDisposed;
     }
-    return _convergeViewportToBlockFraction(
+    return _convergeViewportToPlace(
       pos,
-      scrollDocIndex,
-      effectiveFraction,
       resolvedPlace,
       duration,
       curve,
       navEpoch,
+    );
+  }
+
+  /// The visible block a jump to [place], resolved against the current
+  /// document, scrolls to and the fraction of that block to bring to the
+  /// viewport top: the place's own block and fraction, or the top of the
+  /// first visible block after a hidden one. `null` when no block is visible.
+  ({int docIndex, double fraction})? _scrollTargetOf(
+    MarkdownReadingPlace place,
+  ) {
+    if (_visibleIndexForDocIndex(place.blockIndex) != null) {
+      return (docIndex: place.blockIndex, fraction: place.offsetFraction);
+    }
+    final List<int> visible = _visibleDocIndices();
+    if (visible.isEmpty) {
+      return null;
+    }
+    for (final int docIndex in visible) {
+      if (docIndex >= place.blockIndex) {
+        return (docIndex: docIndex, fraction: 0.0);
+      }
+    }
+    return (docIndex: visible.first, fraction: 0.0);
+  }
+
+  /// Plans the move of [pos] to [place], resolved against the current
+  /// document, keeping [search] while the target's visible index is the one
+  /// it steps toward. `null` when no block is visible.
+  _PlaceJump? _planPlaceJump(
+    ScrollPosition pos,
+    MarkdownReadingPlace place, {
+    _BlockSearch? search,
+  }) {
+    final ({int docIndex, double fraction})? target = _scrollTargetOf(place);
+    if (target == null) {
+      return null;
+    }
+    final int docIndex = target.docIndex;
+    final int targetVisibleIdx = _visibleIndexForDocIndex(docIndex)!;
+    final int? wantItem = docIndex == place.blockIndex ? place.itemIndex : null;
+    final MarkdownBlockNode targetBlock = _document.blocks[docIndex];
+    return _PlaceJump(
+      document: _document,
+      place: place,
+      docIndex: docIndex,
+      fraction: target.fraction,
+      wantItem: wantItem,
+      searchFraction: wantItem != null && targetBlock is ListNode
+          ? ((wantItem + target.fraction) / targetBlock.items.length).clamp(
+              0.0,
+              1.0,
+            )
+          : target.fraction,
+      search: search != null && search.targetVisibleIdx == targetVisibleIdx
+          ? search
+          : _BlockSearch(
+              visibleCount: _visibleDocIndices().length,
+              targetVisibleIdx: targetVisibleIdx,
+              regionOf: () => _hostScrollRegion(pos),
+              position: pos,
+            ),
+    );
+  }
+
+  /// [jump] itself while the document is the one it was planned against;
+  /// otherwise [jump] planned again against the current document, with its
+  /// place found by the place's [MarkdownReadingPlace.blockId], or `null`
+  /// when that block has left the document.
+  _PlaceJump? _currentPlaceJump(ScrollPosition pos, _PlaceJump jump) {
+    if (identical(jump.document, _document)) {
+      return jump;
+    }
+    final String? id = jump.place.blockId;
+    if (id == null || _indexForBlockId(id) == null) {
+      return null;
+    }
+    return _planPlaceJump(
+      pos,
+      _resolvePlaceWithItems(_document.blocks, jump.place),
+      search: jump.search,
     );
   }
 
@@ -1564,6 +1631,12 @@ final class MarkdownController extends ChangeNotifier {
   /// Does not change [highlights] and does not reveal anything for
   /// [scrollToAnchor]. The result tells how far the reveal got; see
   /// [MarkdownRevealResult].
+  ///
+  /// A [document] that changes while the reveal waits for a frame finds the
+  /// match's block again by its id. The match's range belongs to the
+  /// content it was found in, so the reveal ends with
+  /// [MarkdownRevealResult.notFound] once that block has left the document
+  /// or its content has changed.
   Future<MarkdownRevealResult> revealMatch(
     MarkdownTextMatch match, {
     Duration duration = const Duration(milliseconds: 220),
@@ -1576,27 +1649,55 @@ final class MarkdownController extends ChangeNotifier {
     if (index == null) {
       return MarkdownRevealResult.notFound;
     }
-    final MarkdownBlockNode block = _document.blocks[index];
+    MarkdownBlockNode block = _document.blocks[index];
     final MarkdownRenderedText rendered = _document.renderedTextOf(block);
     if (match.start < 0 ||
         match.end <= match.start ||
         match.end > rendered.length) {
       return MarkdownRevealResult.notFound;
     }
-    final List<MarkdownBlockNode> path = rendered.blockPathAt(match.start);
+    List<MarkdownBlockNode> path = rendered.blockPathAt(match.start);
     for (int i = 0; i + 1 < path.length; i++) {
       final MarkdownBlockNode node = path[i];
       if (node is DetailsBlockNode && !isDetailsOpen(node.blockId)) {
         setDetailsOpen(node.blockId, true);
       }
     }
+    MarkdownDocument located = _document;
+    int blockIndex = index;
+
+    /// Finds the match's block again after a change of document: by its
+    /// id, and only while it has the content the match's range was taken
+    /// from.
+    bool relocate() {
+      if (identical(located, _document)) {
+        return true;
+      }
+      final int? now = _indexForBlockId(match.blockId);
+      if (now == null ||
+          !identical(
+            _document.blocks[now].contentIdentity,
+            block.contentIdentity,
+          )) {
+        return false;
+      }
+      located = _document;
+      blockIndex = now;
+      block = _document.blocks[now];
+      path = _document.renderedTextOf(block).blockPathAt(match.start);
+      return true;
+    }
+
     await SchedulerBinding.instance.endOfFrame;
     if (_isDisposed) {
       return MarkdownRevealResult.cancelled;
     }
+    if (!relocate()) {
+      return MarkdownRevealResult.notFound;
+    }
     final Future<bool> jump = jumpToPlace(
       MarkdownReadingPlace(
-        blockIndex: index,
+        blockIndex: blockIndex,
         blockId: match.blockId,
         itemId: path.whereType<ListItemNode>().firstOrNull?.blockId,
       ),
@@ -1606,6 +1707,9 @@ final class MarkdownController extends ChangeNotifier {
     await SchedulerBinding.instance.endOfFrame;
     if (_isDisposed || epoch != _navigationEpoch) {
       return MarkdownRevealResult.cancelled;
+    }
+    if (!relocate()) {
+      return MarkdownRevealResult.notFound;
     }
     final BuildContext? context = _activeContext(_blockContexts, match.blockId);
     if (context == null) {
@@ -1644,38 +1748,46 @@ final class MarkdownController extends ChangeNotifier {
     return MarkdownRevealResult.blockReached;
   }
 
-  Future<bool> _convergeViewportToBlockFraction(
+  /// Moves [pos] to [place], resolved against the current document, over as
+  /// many frames as the target block needs to mount.
+  ///
+  /// A document that changes during one of those frames plans the move again
+  /// for the place's block, found by its [MarkdownReadingPlace.blockId]; the
+  /// move is abandoned, returning `false`, once that block has left the
+  /// document.
+  Future<bool> _convergeViewportToPlace(
     ScrollPosition pos,
-    int docIndex,
-    double fraction,
-    MarkdownReadingPlace resolvedPlace,
+    MarkdownReadingPlace place,
     Duration duration,
     Curve curve,
     int navEpoch,
   ) async {
-    final int? targetVisibleIdx = _visibleIndexForDocIndex(docIndex);
-    final int visibleCount = _visibleDocIndices().length;
-    if (targetVisibleIdx == null || visibleCount == 0) {
+    final _PlaceJump? planned = _planPlaceJump(pos, place);
+    if (planned == null) {
       return !_isDisposed;
     }
-    final _BlockSearch search = _BlockSearch(
-      visibleCount: visibleCount,
-      targetVisibleIdx: targetVisibleIdx,
-      regionOf: () => _hostScrollRegion(pos),
-      position: pos,
-    );
-    final int? wantItem = docIndex == resolvedPlace.blockIndex
-        ? resolvedPlace.itemIndex
-        : null;
-    final MarkdownBlockNode targetBlock = _document.blocks[docIndex];
-    final double searchFraction = wantItem != null && targetBlock is ListNode
-        ? ((wantItem + fraction) / targetBlock.items.length).clamp(0.0, 1.0)
-        : fraction;
+    _PlaceJump jump = planned;
 
-    Future<bool> finish(double raw, double clamped) async {
+    /// Whether the move may go on after an await, planning it again into
+    /// `jump` when the document changed.
+    bool stillTargeted() {
+      if (_isDisposed ||
+          _navigationEpoch != navEpoch ||
+          !pos.hasContentDimensions) {
+        return false;
+      }
+      final _PlaceJump? current = _currentPlaceJump(pos, jump);
+      if (current == null) {
+        return false;
+      }
+      jump = current;
+      return true;
+    }
+
+    Future<bool> finish() async {
       if (!_isDisposed && _navigationEpoch == navEpoch) {
-        _setReadingPlace(resolvedPlace);
-        _lockedPlace = resolvedPlace;
+        _setReadingPlace(jump.place);
+        _lockedPlace = jump.place;
         _lockedPixels = pos.pixels;
         if (_visibleBlocksListenable != null) {
           _scheduleVisibleRecompute();
@@ -1687,11 +1799,11 @@ final class MarkdownController extends ChangeNotifier {
     const int maxHops = 16;
     bool verified = false;
     for (int hop = 0; hop < maxHops; hop++) {
-      if (_isDisposed ||
-          _navigationEpoch != navEpoch ||
-          !pos.hasContentDimensions) {
+      if (!stillTargeted()) {
         return false;
       }
+      final int docIndex = jump.docIndex;
+      final int? wantItem = jump.wantItem;
       final List<_MountedBlockMetrics> mounted = _measureMountedBlocks(pos);
       ({double topOffset, double height})? target;
       double? itemHop;
@@ -1716,7 +1828,7 @@ final class MarkdownController extends ChangeNotifier {
         continue;
       }
       if (target != null) {
-        final double raw = target.topOffset + fraction * target.height;
+        final double raw = target.topOffset + jump.fraction * target.height;
         final double clamped = raw.clamp(
           pos.minScrollExtent,
           pos.maxScrollExtent,
@@ -1725,24 +1837,28 @@ final class MarkdownController extends ChangeNotifier {
           if (clamped != pos.pixels) {
             pos.jumpTo(clamped);
           }
-          return finish(raw, clamped);
+          return finish();
         }
         if (duration == Duration.zero) {
           pos.jumpTo(clamped);
           if (hop == 0 || verified) {
-            return finish(raw, clamped);
+            return finish();
           }
           verified = true;
           await WidgetsBinding.instance.endOfFrame;
           continue;
         }
+        final MarkdownDocument animatedIn = _document;
         await pos.animateTo(clamped, duration: duration, curve: curve);
-        return finish(raw, clamped);
+        if (identical(animatedIn, _document)) {
+          return finish();
+        }
+        continue;
       }
 
       final double? nextOffset = hop == 0
-          ? search.initialOffset(searchFraction)
-          : search.step(mounted, searchFraction);
+          ? jump.search.initialOffset(jump.searchFraction)
+          : jump.search.step(mounted, jump.searchFraction);
 
       if (nextOffset == null) {
         break;
@@ -1751,7 +1867,11 @@ final class MarkdownController extends ChangeNotifier {
       await WidgetsBinding.instance.endOfFrame;
     }
     if (!_isDisposed && _navigationEpoch == navEpoch) {
-      _setReadingPlace(resolvedPlace);
+      final _PlaceJump? current = _currentPlaceJump(pos, jump);
+      if (current == null) {
+        return false;
+      }
+      _setReadingPlace(current.place);
     }
     return !_isDisposed;
   }
@@ -2331,6 +2451,27 @@ final class MarkdownController extends ChangeNotifier {
 
   // ---- anchors -----------------------------------------------------------
 
+  /// The anchor [key] resolved against the current [document], or `null`
+  /// when no block of the document defines it.
+  _AnchorTarget? _resolveAnchorTarget(String key) {
+    final ({int topBlockIndex, List<MarkdownBlockNode> path})? found =
+        _findAnchorPathInDocument(key);
+    if (found == null) {
+      return null;
+    }
+    final List<MarkdownBlockNode> path = found.path;
+    return _AnchorTarget(
+      document: _document,
+      key: key,
+      topBlockIndex: found.topBlockIndex,
+      path: path,
+      enclosingDetails: <DetailsBlockNode>[
+        for (int i = 0; i < path.length - 1; i++)
+          if (path[i] case final DetailsBlockNode details) details,
+      ],
+    );
+  }
+
   ({int topBlockIndex, List<MarkdownBlockNode> path})?
   _findAnchorPathInDocument(String key) {
     final List<MarkdownBlockNode> blocks = _document.blocks;
@@ -2662,6 +2803,8 @@ final class MarkdownController extends ChangeNotifier {
 
   bool _isNodeOpen(DetailsBlockNode node) =>
       _detailsOpenByBlockId?[node.blockId] ?? node.initiallyOpen;
+
+  bool _isClosedNode(DetailsBlockNode node) => !_isNodeOpen(node);
 
   void _registerDetailsBlock(String blockId, BuildContext context) {
     final Map<String, Object> contexts = _detailsContexts ??=
@@ -3670,6 +3813,62 @@ final class _VisibleBlocksListenable extends ChangeNotifier
             endBlockIndex: blockCount,
           );
   }
+}
+
+/// The target of a [MarkdownController.scrollToAnchor] call, resolved
+/// against [document].
+final class _AnchorTarget {
+  const _AnchorTarget({
+    required this.document,
+    required this.key,
+    required this.topBlockIndex,
+    required this.path,
+    required this.enclosingDetails,
+  });
+
+  /// The document [topBlockIndex] and [path] were resolved against.
+  final MarkdownDocument document;
+
+  /// The anchor's lookup key under [document]'s options.
+  final String key;
+
+  /// Index in [document] of the top-level block holding the anchor.
+  final int topBlockIndex;
+
+  /// Outer-to-inner block path from that top-level block to the anchor.
+  final List<MarkdownBlockNode> path;
+
+  /// The `<details>` disclosures on [path] whose body holds the anchor,
+  /// outermost first.
+  final List<DetailsBlockNode> enclosingDetails;
+
+  String get topBlockId => path.first.blockId;
+}
+
+/// A move of the viewport to [place], planned against [document]: the block
+/// at [docIndex] is brought to [fraction] of its height (of item [wantItem]
+/// when set) at the viewport top, and [search] steps toward it while it is
+/// not mounted.
+final class _PlaceJump {
+  const _PlaceJump({
+    required this.document,
+    required this.place,
+    required this.docIndex,
+    required this.fraction,
+    required this.wantItem,
+    required this.searchFraction,
+    required this.search,
+  });
+
+  final MarkdownDocument document;
+  final MarkdownReadingPlace place;
+  final int docIndex;
+  final double fraction;
+  final int? wantItem;
+
+  /// [fraction] as a fraction of the whole block, which [search] steps by.
+  final double searchFraction;
+  final _BlockSearch search;
 }
 
 /// Bracketing search over mounted block extents that steps a scroll position
