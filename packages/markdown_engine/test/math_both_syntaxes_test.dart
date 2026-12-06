@@ -11,6 +11,7 @@ import 'package:test/test.dart';
 
 import '../../../tool/src/github_corpus.dart';
 import '../../../tool/src/github_html_normalizer.dart';
+import 'support/repo_root.dart';
 
 const MarkdownEngine _engine = MarkdownEngine();
 
@@ -27,13 +28,6 @@ String _html(String source, [MarkdownOptions options = _both]) =>
 
 String _math(String latex) =>
     '<span class="math math-inline">\$$latex\$</span>';
-
-String _repoRoot() {
-  if (File('corpus/github/manifest.json').existsSync()) {
-    return Directory.current.path;
-  }
-  return Directory.current.parent.parent.path;
-}
 
 /// The inline math nodes of [doc] as `start:end:latex`, in source order.
 List<String> _inlineMath(MarkdownDocument doc) {
@@ -94,7 +88,7 @@ void main() {
   });
 
   group('GitHub superset over the recorded corpus', () {
-    final String root = _repoRoot();
+    final String root = repoRoot;
     final GithubCorpusManifest manifest = loadGithubCorpusManifest(
       '$root/corpus/github/manifest.json',
     );
@@ -291,9 +285,7 @@ void main() {
   });
 
   group('entry points', () {
-    final String fixture = File(
-      '${_repoRoot()}/corpus/extensions/math_syntaxes.md',
-    ).readAsStringSync();
+    final String fixture = readCorpusFile('extensions/math_syntaxes.md');
     final String source = '$fixture\n\\(a [^9]\\) and [^8]\n';
 
     // Mutation: build the controller's `ReusableBlockInlineResolver` from
