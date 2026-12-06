@@ -1489,7 +1489,7 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
 
   group('0.2.1 golden, relative benchmarks, and CLI gates', () {
     test(
-      'MarkdownOptions() output matches committed 0.2.1 golden across all 1,491 corpus inputs',
+      'MarkdownOptions() output matches committed 0.2.1 golden across every corpus input',
       () {
         // Mutation: change HtmlRenderer output under const MarkdownOptions() so live presets shift together.
         final List<String> issues = verifyDefaultOptionsGolden(
@@ -1503,6 +1503,8 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
         final Map<String, Object?> rawGolden =
             jsonDecode(rawGoldenText) as Map<String, Object?>;
         expect(rawGolden['baselineVersion'], '0.2.1');
+        // The one copy of the corpus count: the key checks above pass when a
+        // corpus file and its golden entry are deleted together; this does not.
         expect(rawGolden['entryCount'], 1491);
 
         // Mutate one golden entry in a temp file and verify verifyDefaultOptionsGolden fails.
