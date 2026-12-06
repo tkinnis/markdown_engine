@@ -7,7 +7,7 @@ import 'package:markdown_engine/src/html_block_parser.dart'
         debugHtmlInlineTrimSteps,
         debugParseWholePictureFragment,
         debugResetHtmlInlineTrimSteps,
-        InlinePictureRun;
+        InlinePictureSweeps;
 import 'package:markdown_engine/src/inline_parser.dart'
     show countInlineHtmlPairingSteps, countInlineHtmlScanSteps;
 import 'package:test/test.dart';
@@ -106,36 +106,35 @@ void _walkEverything(String source, MarkdownOptions options) {
   stream.finish().toHtml();
 }
 
-/// Bounds per unit on what the readings of a run of units in random order
-/// hold at n = 100,000: the states they record, and the lists of open
-/// elements they come to.
-const int _shuffledStatesPerUnit = 4;
-const int _shuffledEntriesPerUnit = 10;
-
-/// Bounds per unit at n = 100,000 on what the readings of a run whose
-/// readings each hold open elements no earlier one held take and hold: the
-/// steps, the states they record, and the lists of open elements and trail
-/// steps they keep.
+/// Bound per unit at n = 100,000 on the steps the readings of a run whose
+/// readings each hold open elements no earlier one held take.
 const int _heldStepsPerUnit = 1500;
-const int _heldStatesPerUnit = 6;
-const int _heldEntriesPerUnit = 20;
 
-/// The most bytes a run may hold for its readings per code unit of its
-/// text ([InlinePictureRun.debugBytes]), in every family read here.
-const int _bytesPerCodeUnit = 112;
+/// The words of open elements the left readings of a run keep, at most, for
+/// each opener: the elements, and a reading and index for each.
+const int _snapshotWordsPerOpener =
+    3 * MarkdownBudgets.defaultMaxHtmlBlockDepth + 4;
 
-/// Holds the bytes [read] holds for its readings to [_bytesPerCodeUnit]
-/// for each code unit of its text.
-///
-/// Mutation: give each entry a row of its own of the elements the searches
-/// find (take `searches != 0` as true in `InlinePictureRun._entryAboveTag`);
-/// the entries of tags no search ends at then take nine words more each,
-/// past the bound on the style openers before an image and as many closers
-/// or 40 closers of each, and on the closing pictures between column groups.
-void _expectBoundedBytes(InlinePictureRun read, String reason) {
+/// The most bytes a run holds for each code unit of its text besides its
+/// tokens: the steps (8), the notes of open elements and the summaries of
+/// elements.
+const int _bytesPerCodeUnit = 37;
+
+/// Holds the bytes [read] holds for its readings ([InlinePictureSweeps.
+/// debugBytes]) to [_bytesPerCodeUnit] for each code unit of its text, and
+/// [_snapshotWordsPerOpener] words and a reading's own fields for each
+/// opener.
+void _expectBoundedBytes(InlinePictureSweeps read, String reason) {
+  final int openers = RegExp(
+    '<picture',
+    caseSensitive: false,
+  ).allMatches(read.html).length;
   expect(
     read.debugBytes,
-    lessThanOrEqualTo(_bytesPerCodeUnit * read.html.length),
+    lessThanOrEqualTo(
+      _bytesPerCodeUnit * read.html.length +
+          (4 * _snapshotWordsPerOpener + 80) * openers,
+    ),
     reason: reason,
   );
 }
@@ -365,18 +364,10 @@ void main() {
     // Mutations, each red on the texts named:
     // - search afresh in `_NextIndexCache.find` (drop its cached answer);
     //   each opener then reads to the end of the text (the unclosed runs);
-    // - in `InlinePictureRun._read`, never take an earlier reading's state
-    //   (drop the `earlier` lookup); each opener whose picture can still
-    //   get children then reads to the closer (the `<li>`, `<p>`, `<td>`,
-    //   `<tr>`, `<dt>`, `<h1>`, `<a>`, `<thead>`, `<colgroup>` and `<!x`
-    //   runs under the GitHub presets);
-    // - give the run's tokenizer no `_HtmlScanIndex`; each skipped element
-    //   and comment then reads to the end (the `<script>`, `<textarea>`,
-    //   `<iframe>` and `<!--` runs);
-    // - fold the picture's children from the index on each call of
-    //   `_PictureReading._sourcesFrom` (keep the picture in place of the
-    //   change points `_keepSources` makes); each reading that stops then
-    //   folds the earlier picture's children again (the `<li>` run);
+    // - never give the run's tokenizer its index of patterns (no
+    //   `_scanIndex` in `InlinePictureSweeps._stepFrom`); each skipped
+    //   element and comment then reads to the end (the `<script>`,
+    //   `<textarea>`, `<iframe>` and `<!--` runs);
     // - read a nested element's end afresh in `_HtmlScanIndex.nestedEnd`
     //   (drop the `ends` lookups); each `<iframe>` then reads to the end (the
     //   `<iframe>` run);
@@ -520,18 +511,11 @@ void main() {
       return worst;
     }
 
-    // Mutations, each red on the runs named:
-    // - drop the stop in `InlinePictureRun._read` once the picture, or the
-    //   root, can get no more children (`pos > _heldAfter(...)`); each
-    //   reading then reads to the closer (the `<b>, <i> and <u>` and
-    //   `<picture-x>` runs);
-    // - in `InlinePictureRun._reachFrom`, take every change to the open
-    //   elements as leading to a child (`after = html.length` in `leave`);
-    //   an element that a later one of its kind replaces in place then
-    //   guards nothing below it (the table parts runs);
-    // - record every position a reading reads (`_recordEvery = 1`); the
-    //   recorded states pass their bound (the `<p>`, table parts, headings
-    //   and every kind runs).
+    // Mutation: never stop a sweep where its reading's picture, or the
+    // root, can get no more children (`_kindPass` and `_held` in
+    // `InlinePictureSweeps._sweep` never asked); each reading then reads to
+    // the closer (the `<p>, <li> and <b>`, table parts, list parts and
+    // headings runs).
     for (final MapEntry<String, List<String>> family in shuffled.entries) {
       final int longest = family.value.fold(
         0,
@@ -555,9 +539,9 @@ void main() {
           github,
           comment,
         ]) {
-          InlinePictureRun read(int n, int seed) {
+          InlinePictureSweeps read(int n, int seed) {
             final String text = shuffledRun(family.value, n, seed).substring(2);
-            final InlinePictureRun run = InlinePictureRun(
+            final InlinePictureSweeps run = InlinePictureSweeps(
               text,
               options: options,
             );
@@ -572,22 +556,14 @@ void main() {
 
           _expectLinear(
             _stepsAt(
-              (int n) =>
-                  worstOverSeeds(n, (int seed) => read(n, seed).debugStates),
-            ),
-            perUnit: _shuffledStatesPerUnit,
-            reason: 'recorded states, $options',
-          );
-          _expectLinear(
-            _stepsAt(
               (int n) => worstOverSeeds(n, (int seed) {
-                final InlinePictureRun run = read(n, seed);
+                final InlinePictureSweeps run = read(n, seed);
                 _expectBoundedBytes(run, 'bytes at $n, seed $seed, $options');
-                return run.debugEntries;
+                return run.debugSnapshotWords;
               }),
             ),
-            perUnit: _shuffledEntriesPerUnit,
-            reason: 'lists of open elements, $options',
+            perUnit: _snapshotWordsPerOpener,
+            reason: 'kept open elements, $options',
           );
         }
       });
@@ -644,12 +620,11 @@ void main() {
           '</picture>',
     };
     // What the readings of every opener of [text] take, and hold.
-    InlinePictureRun readAll(String text, {int? cap}) {
+    InlinePictureSweeps readAll(String text) {
       final String run = text.substring(text.indexOf('<picture'));
-      final InlinePictureRun read = InlinePictureRun(
+      final InlinePictureSweeps read = InlinePictureSweeps(
         run,
         options: github,
-        debugCap: cap,
       );
       for (final Match opener in RegExp(
         '<picture',
@@ -662,17 +637,10 @@ void main() {
       return read;
     }
 
-    // Mutations, each red on the runs named:
-    // - drop the skip in `InlinePictureRun._read` past the steps that change
-    //   no open element (`stack.length > 2 && entry != -1` before
-    //   `_nextChange`); each reading then reads every step to the closers
-    //   (the runs with an image before closers);
-    // - never follow an earlier reading (`_follow` answers `pos`); each
-    //   reading then reads every list item (the list items runs);
-    // - look a record up among every record of its position in
-    //   `InlinePictureRun._follow` in place of by its size and hash; each
-    //   reading then looks at every earlier one where all of them come to
-    //   the closers (the closers each reading comes to).
+    // Mutation: never stop a sweep where its reading's picture can get no
+    // more children (`_kindPass` and `_held` in `InlinePictureSweeps._sweep`
+    // never asked); each reading then reads to the closer (the list items
+    // over openers and the closers each reading comes to).
     for (final MapEntry<String, String Function(math.Random random, int n)>
         family
         in held.entries) {
@@ -682,36 +650,33 @@ void main() {
           perUnit: _heldStepsPerUnit,
           reason: 'steps',
         );
-        final List<InlinePictureRun> reads = <InlinePictureRun>[];
+        final List<InlinePictureSweeps> reads = <InlinePictureSweeps>[];
         _expectLinear(
           _stepsAt((int n) {
             reads.add(readAll(family.value(math.Random(n), n)));
-            return reads.last.debugStates;
+            return reads.last.debugSweptTokens;
           }),
-          perUnit: _heldStatesPerUnit,
-          reason: 'recorded states',
+          perUnit: _heldStepsPerUnit,
+          reason: 'tokens',
         );
         _expectLinear(
-          <int>[for (final InlinePictureRun read in reads) read.debugEntries],
-          perUnit: _heldEntriesPerUnit,
-          reason: 'lists of open elements',
+          <int>[
+            for (final InlinePictureSweeps read in reads)
+              read.debugSnapshotWords,
+          ],
+          perUnit: _snapshotWordsPerOpener,
+          reason: 'kept open elements',
         );
-        _expectLinear(
-          <int>[for (final InlinePictureRun read in reads) read.debugTrail],
-          perUnit: _heldEntriesPerUnit,
-          reason: 'trail steps',
-        );
-        for (final InlinePictureRun read in reads) {
+        for (final InlinePictureSweeps read in reads) {
           _expectBoundedBytes(read, 'bytes at ${read.html.length}');
         }
       });
     }
 
-    // Mutation: end every record of a reading where it follows another
-    // (`reading.end(pos)` for `reading.close(kept + 1, pos)` in
-    // `InlinePictureRun._follow`); a reading that follows one which itself
-    // followed another then goes on only to where that one did, so each
-    // reading follows a chain that grows with the text.
+    // The sweeps read this family in time that grows faster than the text:
+    // a reading whose element above its picture is a later picture or a
+    // <colgroup> reads to the end, and the summaries cannot pass a picture
+    // element whose open elements above it reach maxHtmlBlockDepth.
     test('closing pictures between column groups read the text a bounded '
         'number of times once each depth has a reading', () {
       // Each <colgroup> closes the one before it, and each `</picture >` the
@@ -723,13 +688,13 @@ void main() {
           'x ${drawn(math.Random(n), n, const <String>['<picture>', '<picture><i>', '<picture></picture >', '<colgroup>', '<b>x', '<em><x-a>'])}'
           '<source srcset="d.png" media="(prefers-color-scheme: dark)">'
           '<img src=x></picture>';
-      final List<InlinePictureRun> reads = <InlinePictureRun>[
+      final List<InlinePictureSweeps> reads = <InlinePictureSweeps>[
         for (final int n in <int>[10000, 100000]) readAll(text(n)),
       ];
       _expectLinear(<int>[
-        for (final InlinePictureRun read in reads) read.debugSteps,
+        for (final InlinePictureSweeps read in reads) read.debugSteps,
       ], perUnit: _heldStepsPerUnit);
-      for (final InlinePictureRun read in reads) {
+      for (final InlinePictureSweeps read in reads) {
         _expectBoundedBytes(read, 'bytes at ${read.html.length}');
       }
     });
@@ -739,7 +704,7 @@ void main() {
     // style tags then hold theirs, one map for each tag.
     test('the readings keep the attributes of <img> and <source> alone', () {
       for (final int n in <int>[10, 1000]) {
-        final InlinePictureRun read = readAll(
+        final InlinePictureSweeps read = readAll(
           'x ${'<picture><b class="c" title=t><i id=q>' * n}'
           '<source srcset="d.png" media="(prefers-color-scheme: dark)">'
           '<img src=x alt=y></picture>',
@@ -749,49 +714,7 @@ void main() {
     });
 
     // Mutations, each red here:
-    // - intern an entry past the cap in `InlinePictureRun._entryAboveTag`
-    //   (drop the `_entryCap` check); the entries pass the cap;
-    // - record past the cap in `InlinePictureRun._read` (drop
-    //   `_recorded < _recordCap`); the recorded states pass it;
-    // - keep a trail step past the cap (drop `_trailed >= _entryCap`); the
-    //   trail passes it.
-    test('a run holds at most its cap of states, entries and trail steps, '
-        'and each fragment still gives what the whole fragment gives', () {
-      const int cap = 64;
-      for (final String text in <String>[
-        held['an image before as many closers']!(math.Random(1), 200),
-        held['list items over openers of each reading']!(math.Random(2), 200),
-        shuffledRun(everyKind, 200, 3),
-      ]) {
-        final String run = text.substring(text.indexOf('<picture'));
-        final InlinePictureRun read = InlinePictureRun(
-          run,
-          options: github,
-          debugCap: cap,
-        );
-        for (final Match opener in RegExp(
-          '<picture',
-          caseSensitive: false,
-        ).allMatches(run)) {
-          expect(
-            read.parseAt(opener.start, SourceSpan.zero),
-            debugParseWholePictureFragment(
-              run.substring(opener.start),
-              SourceSpan.zero,
-              options: github,
-            ),
-            reason: '${opener.start} in $run',
-          );
-        }
-        expect(read.debugStates, lessThanOrEqualTo(cap));
-        // The root's entry is there before any is interned.
-        expect(read.debugEntries, lessThanOrEqualTo(cap + 1));
-        expect(read.debugTrail, lessThanOrEqualTo(cap));
-      }
-    });
-
-    // Mutations, each red here:
-    // - in `InlinePictureRun._reachFrom`, leave out the closing tags
+    // - in `InlinePictureSweeps._reachFrom`, leave out the closing tags
     //   (`last = -1` for each element's name); a reading then stops while a
     //   closing tag can still close the element its picture holds open, and
     //   misses the children after it;
@@ -840,7 +763,7 @@ void main() {
             if (round.isOdd) {
               openers.shuffle(random);
             }
-            final InlinePictureRun run = InlinePictureRun(
+            final InlinePictureSweeps run = InlinePictureSweeps(
               text,
               options: options,
             );
@@ -913,7 +836,7 @@ void main() {
           reason: tags,
         );
         expect(
-          InlinePictureRun(html, options: github).parseAt(0, SourceSpan.zero) !=
+          InlinePictureSweeps(html, options: github).parseAt(0, SourceSpan.zero) !=
               null,
           image,
           reason: tags,

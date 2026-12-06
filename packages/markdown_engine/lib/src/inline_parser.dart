@@ -3574,7 +3574,7 @@ final Object _inlineHtmlScanStepZoneKey = Object();
 /// `<picture>` and `<kbd>` openers inside [action] took ahead of
 /// themselves: the code units the searches for their closers read, and the
 /// steps the readings of picture fragments took
-/// ([InlinePictureRun.debugSteps]). Counted in debug builds only.
+/// ([InlinePictureSweeps.debugSteps]). Counted in debug builds only.
 @visibleForTesting
 (T, int) countInlineHtmlScanSteps<T>(T Function() action) {
   final _InlineRuleSteps counter = _InlineRuleSteps();
@@ -3781,7 +3781,7 @@ final class _InlineScanner {
   /// Under `resolveHtml`, the fragments of the `<picture>` openers before
   /// the `</picture>` at [_pictureRunClose], from the opener at
   /// [_pictureRunStart]; null until an opener reads one.
-  InlinePictureRun? _pictureRun;
+  InlinePictureSweeps? _pictureRun;
   int _pictureRunStart = -1;
   int _pictureRunClose = -1;
 
@@ -5150,15 +5150,15 @@ final class _InlineScanner {
   /// The run of `<picture>` fragments that end at the `</picture>` at
   /// [close], starting one at the opener at [pos] unless the run read
   /// already ends there.
-  InlinePictureRun _pictureRunTo(int pos, int close) {
-    final InlinePictureRun? run = _pictureRun;
+  InlinePictureSweeps _pictureRunTo(int pos, int close) {
+    final InlinePictureSweeps? run = _pictureRun;
     if (run != null && _pictureRunClose == close) {
       return run;
     }
     _pictureRunStart = pos;
     _pictureRunClose = close;
     _pictureRunSteps = 0;
-    return _pictureRun = InlinePictureRun(
+    return _pictureRun = InlinePictureSweeps(
       _countedSubstring(pos, close + 10),
       options: options,
     );
