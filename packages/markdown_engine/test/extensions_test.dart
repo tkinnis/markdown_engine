@@ -298,6 +298,115 @@ Paragraph text[^1].
       },
     );
 
+    // Mutation: swap the bodies of `readsBackslashForms` and
+    // `readsGithubForms` in `options.dart`.
+    test('reads each math form under each math syntax', () {
+      final String source = File(
+        '$root/extensions/math_syntaxes.md',
+      ).readAsStringSync();
+      String m(String latex) =>
+          '<span class="math math-inline">\$$latex\$</span>';
+      String d(String latex) =>
+          '<div class="math math-display">\$\$\n$latex\n\$\$</div>';
+      const String integral = r'\int_0^1 x\,dx';
+      const String euler = r'e^{i\pi} + 1 = 0';
+      const String sum = r'\sum_{k=1}^n k';
+      // One row per block, one column per syntax: engine, github, both.
+      final List<List<String>> rows = <List<String>>[
+        <String>[
+          '<p>Inline dollar ${m('x^2')} and paren ${m('y^2')} forms.</p>',
+          '<p>Inline dollar ${m('x^2')} and paren (y^2) forms.</p>',
+          '<p>Inline dollar ${m('x^2')} and paren ${m('y^2')} forms.</p>',
+        ],
+        <String>[
+          '<p>Inline double dollar \$${m(r'a + b$')} and backtick '
+              '${m('`c + d`')} forms.</p>',
+          '<p>Inline double dollar ${m('a + b')} and backtick '
+              '${m('c + d')} forms.</p>',
+          '<p>Inline double dollar ${m('a + b')} and backtick '
+              '${m('c + d')} forms.</p>',
+        ],
+        <String>[d(integral), '<p>[\n\\int_0^1 x,dx\n]</p>', d(integral)],
+        <String>[
+          '<pre><code class="language-math">$euler\n</code></pre>',
+          d(euler),
+          d(euler),
+        ],
+        <String>[d(sum), d(sum), d(sum)],
+        List<String>.filled(
+          3,
+          '<p>A dollar span holding a paren pair ${m(r'p \(q\) r')}.</p>',
+        ),
+        List<String>.filled(
+          3,
+          '<p>A dollar span that closes inside a paren pair '
+          '${m(r's \(t')} u).</p>',
+        ),
+        <String>[
+          '<p>A paren pair holding a dollar span ${m(r'v $w')} z\$.</p>',
+          '<p>A paren pair holding a dollar span (v ${m(r'w\) z')}.</p>',
+          '<p>A paren pair holding a dollar span (v ${m(r'w\) z')}.</p>',
+        ],
+        <String>[
+          '<p>A paren pair around a code span ${m('m `n` o')}.</p>',
+          '<p>A paren pair around a code span (m <code>n</code> o).</p>',
+          '<p>A paren pair around a code span (m <code>n</code> o).</p>',
+        ],
+        <String>[
+          '<p>A paren pair in link text '
+              '<a href="https://example.org">${m('k')}</a>.</p>',
+          '<p>A paren pair in link text '
+              '<a href="https://example.org">(k)</a>.</p>',
+          '<p>A paren pair in link text '
+              '<a href="https://example.org">(k)</a>.</p>',
+        ],
+        <String>[
+          '<p>A paren pair across emphasis *e ${m('f* g')}.</p>',
+          '<p>A paren pair across emphasis <em>e (f</em> g).</p>',
+          '<p>A paren pair across emphasis *e ${m('f* g')}.</p>',
+        ],
+        <String>[
+          '<p>A paren pair across a line break ${m('a\nb')}.</p>',
+          '<p>A paren pair across a line break (a\nb).</p>',
+          '<p>A paren pair across a line break ${m('a\nb')}.</p>',
+        ],
+        List<String>.filled(3, '<p>Inline brackets a [x] b.</p>'),
+        List<String>.filled(3, r'<p>Escaped delimiters $5$ and \(6\).</p>'),
+        <String>[
+          '<p>An empty pair (  ) and a nested opener (g ${m('h')}.</p>',
+          '<p>An empty pair (  ) and a nested opener (g ( h).</p>',
+          '<p>An empty pair (  ) and a nested opener (g ${m('h')}.</p>',
+        ],
+        <String>[
+          '<p>Currency ${m(r'5 and $10, $')}y\$\$.</p>',
+          '<p>Currency \$5 and ${m('10, ')}\$y\$\$.</p>',
+          '<p>Currency \$5 and ${m('10, ')}\$y\$\$.</p>',
+        ],
+      ];
+      const List<MarkdownMathSyntax> syntaxes = <MarkdownMathSyntax>[
+        MarkdownMathSyntax.engine,
+        MarkdownMathSyntax.github,
+        MarkdownMathSyntax.both,
+      ];
+      for (int col = 0; col < syntaxes.length; col++) {
+        final MarkdownDocument doc = const MarkdownEngine().parse(
+          source,
+          options: MarkdownOptions(mathSyntax: syntaxes[col]),
+        );
+        expect(doc.blocks, hasLength(rows.length), reason: syntaxes[col].name);
+        for (int row = 0; row < rows.length; row++) {
+          expect(
+            MarkdownDocument(
+              blocks: <MarkdownBlockNode>[doc.blocks[row]],
+              source: source,
+            ).toHtml().trim(),
+            rows[row][col],
+            reason: '${syntaxes[col].name} block $row',
+          );
+        }
+      }
+    });
+
     test(
       'parses sub, sup, highlight, strike without interference, smart punctuation, and emoji',
       () {

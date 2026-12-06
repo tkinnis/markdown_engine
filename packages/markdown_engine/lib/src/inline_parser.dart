@@ -1073,9 +1073,9 @@ final class _InlineResolver {
   bool get _normalizeFootnoteLabels =>
       options.footnoteLabelMatching == MarkdownFootnoteLabelMatching.normalized;
 
-  /// Whether `$` runs resolve under [MarkdownMathSyntax.github].
-  bool get _isGithubMath =>
-      options.math && options.mathSyntax == MarkdownMathSyntax.github;
+  /// Whether `$` runs (and, under [MarkdownMathSyntax.both], closable `\(`)
+  /// are paired by the walk after the scan.
+  bool get _mathWalk => options.math && options.mathSyntax.readsGithubForms;
 
   /// Whether single-tilde spans holding whitespace are not subscript
   /// ([MarkdownSubscriptRule.tight]).
@@ -3488,8 +3488,9 @@ final class _InlineRuleSteps {
 }
 
 /// Runs [action] and returns its result paired with the number of steps the
-/// GitHub math walk and the tight subscript whitespace check took inside
-/// [action]. Counted in debug builds only.
+/// GitHub math walk, the `\(` walk of [MarkdownMathSyntax.both] and the tight
+/// subscript whitespace check took inside [action]. Counted in debug builds
+/// only.
 @visibleForTesting
 (T, int) countGithubInlineRuleSteps<T>(T Function() action) {
   final _InlineRuleSteps counter = _InlineRuleSteps();
@@ -3505,6 +3506,34 @@ void _countInlineRuleSteps([int delta = 1]) {
   assert(() {
     final _InlineRuleSteps? counter =
         Zone.current[_inlineRuleStepZoneKey] as _InlineRuleSteps?;
+    if (counter != null) {
+      counter.count += delta;
+    }
+    return true;
+  }());
+}
+
+final Object _parenMathScanStepZoneKey = Object();
+
+/// Runs [action] and returns its result paired with the number of code units
+/// the search for the `\)` that closes an inline `\(` read inside [action],
+/// in every [MarkdownMathSyntax] that reads `\(...\)`. Counted in debug
+/// builds only.
+@visibleForTesting
+(T, int) countParenMathScanSteps<T>(T Function() action) {
+  final _InlineRuleSteps counter = _InlineRuleSteps();
+  final T result = runZoned<T>(
+    action,
+    zoneValues: <Object?, Object?>{_parenMathScanStepZoneKey: counter},
+  );
+  return (result, counter.count);
+}
+
+@pragma('vm:prefer-inline')
+void _countParenMathScanSteps(int delta) {
+  assert(() {
+    final _InlineRuleSteps? counter =
+        Zone.current[_parenMathScanStepZoneKey] as _InlineRuleSteps?;
     if (counter != null) {
       counter.count += delta;
     }
@@ -3533,6 +3562,10 @@ final class _InlineItem {
   final SourceSpan itemSpan;
   bool isText;
   int delimChar = 0;
+
+  /// The run length of a delimiter or `$` item. For a deferred `\(` item
+  /// ([delimChar] `0x28`) it holds the closer offset instead, read only
+  /// through [parenCloseOffset].
   int delimCount = 0;
   int origCount = 0;
   bool canOpen = false;
@@ -3547,6 +3580,14 @@ final class _InlineItem {
   int inlineDepth = 0;
   int prevActive = -1;
   int nextActive = -1;
+
+  /// For a deferred `\(` item ([delimChar] `0x28`): the scanner-local offset
+  /// of the `\)` the engine closer rule found. Stored in [delimCount], which
+  /// such an item never uses as a run length.
+  int get parenCloseOffset {
+    assert(delimChar == 0x28);
+    return delimCount;
+  }
 }
 
 String _repeatDelimChar(int delimChar, int count) {
@@ -3625,8 +3666,10 @@ final class _InlineScanner {
   int _depthCappedFnStart = -1;
   int _depthCappedFnClose = -1;
 
-  /// Whether a `$` run was recorded for [_resolveGithubMathInActiveList].
-  bool _sawGithubDollar = false;
+  /// Whether the scan recorded a `$` run, or under
+  /// [MarkdownMathSyntax.both] a deferred `\(`, for
+  /// [_resolveGithubMathInActiveList].
+  bool _needsMathWalk = false;
 
   /// Source offset of the latest whitespace found by
   /// [_activeRangeHasWhitespace], or -1.
@@ -3638,8 +3681,8 @@ final class _InlineScanner {
   int _wsFreeHi = 0;
 
   /// Scanner-local starts of the unmatched `[^label]` references recorded
-  /// under [MarkdownMathSyntax.github], parallel to the tail of the
-  /// resolver's undefined-reference list; null until one is recorded.
+  /// for the math walk, parallel to the tail of the resolver's
+  /// undefined-reference list; null until one is recorded.
   List<int>? _ghUndefFnLocalStarts;
 
   MarkdownOptions get options => resolver.options;
@@ -3685,7 +3728,7 @@ final class _InlineScanner {
     _lastCollectedMaxDepth = 0;
     _depthCappedFnStart = -1;
     _depthCappedFnClose = -1;
-    _sawGithubDollar = false;
+    _needsMathWalk = false;
     _lastWsOffset = -1;
     _wsFreeLo = 0;
     _wsFreeHi = 0;
@@ -3844,7 +3887,7 @@ final class _InlineScanner {
       }
     }
 
-    if (_sawGithubDollar) {
+    if (_needsMathWalk) {
       _resolveGithubMathInActiveList();
     }
 
@@ -4075,7 +4118,7 @@ final class _InlineScanner {
     }
     if (next == 0x28 &&
         options.math &&
-        !resolver._isGithubMath &&
+        options.mathSyntax.readsBackslashForms &&
         !_noClosingParenMath) {
       final int? end = _tryHandleParenInlineMath(pos);
       if (end != null) {
@@ -4192,6 +4235,15 @@ final class _InlineScanner {
     return pos + 1;
   }
 
+  /// Reads the inline `\(` at [pos] under the engine closer rule: the first
+  /// `\)` after it closes, a `\x` pair is skipped, and a `\(` met first or
+  /// blank LaTeX means no closer, so the caller reads `\(` as an escape.
+  ///
+  /// Under [MarkdownMathSyntax.engine] a closer makes the math span and the
+  /// scan resumes after it. Under [MarkdownMathSyntax.both] it appends a
+  /// literal `(` item carrying the closer's offset, sets [_needsMathWalk]
+  /// and resumes at the content, so the scan decides what lies inside and
+  /// [_resolveParenMathInActiveList] pairs the two after the dollar walk.
   int? _tryHandleParenInlineMath(int pos) {
     int i = pos + 2;
     final int len = input.length;
@@ -4200,9 +4252,19 @@ final class _InlineScanner {
       if (cu == 0x5C && i + 1 < len) {
         final int after = input.codeUnitAt(i + 1);
         if (after == 0x29) {
+          _countParenMathScanSteps(i + 2 - pos);
           final String latex = input.substring(pos + 2, i).trim();
           if (latex.isEmpty) {
             return null;
+          }
+          if (options.mathSyntax.readsGithubForms) {
+            _appendActiveItem(
+              _InlineItem.node(TextNode('(', span: _span(pos, pos + 2)))
+                ..delimChar = 0x28
+                ..delimCount = i,
+            );
+            _needsMathWalk = true;
+            return pos + 2;
           }
           _appendActiveItem(
             _InlineItem.node(MathInlineNode(latex, span: _span(pos, i + 2))),
@@ -4210,6 +4272,7 @@ final class _InlineScanner {
           return i + 2;
         }
         if (after == 0x28) {
+          _countParenMathScanSteps(i + 2 - pos);
           return null;
         }
         i += 2;
@@ -4217,12 +4280,13 @@ final class _InlineScanner {
       }
       i++;
     }
+    _countParenMathScanSteps(len - pos);
     _noClosingParenMath = true;
     return null;
   }
 
   int _handleInlineMath(int pos) {
-    if (resolver._isGithubMath) {
+    if (resolver._mathWalk) {
       return _recordGithubDollarRun(pos);
     }
     if (_noValidClosingDollar ||
@@ -4277,7 +4341,7 @@ final class _InlineScanner {
       end++;
     }
     final int count = end - pos;
-    _sawGithubDollar = true;
+    _needsMathWalk = true;
     _appendActiveItem(
       _InlineItem.node(
           TextNode(
@@ -4294,12 +4358,13 @@ final class _InlineScanner {
   }
 
   /// Records an unmatched `[^label]` citation and, under
-  /// [MarkdownMathSyntax.github], its scanner-local start, so a citation
-  /// that ends up inside a math span can be dropped again.
+  /// [MarkdownMathSyntax.github] or [MarkdownMathSyntax.both], its
+  /// scanner-local start, so a citation that ends up inside a math span can
+  /// be dropped again.
   @pragma('vm:never-inline')
   void _recordUndefinedFootnote(int fnStart, int fnEnd) {
     resolver._recordUndefinedFootnoteRef(input, fnStart, fnEnd, blockSpan);
-    if (resolver._isGithubMath) {
+    if (resolver._mathWalk) {
       (_ghUndefFnLocalStarts ??= <int>[]).add(fnStart);
     }
   }
@@ -4433,7 +4498,9 @@ final class _InlineScanner {
   }
 
   /// Resolves GitHub math over the active item list in one forward walk,
-  /// after the scan has decided every bracket, link, code span and HTML tag.
+  /// after the scan has decided every bracket, link, code span and HTML tag,
+  /// then, under [MarkdownMathSyntax.both], pairs the deferred `\(` items
+  /// with [_resolveParenMathInActiveList].
   void _resolveGithubMathInActiveList() {
     final int base = blockSpan.startOffset;
     final int inputLen = input.length;
@@ -4597,6 +4664,10 @@ final class _InlineScanner {
       cur = item.nextActive;
     }
 
+    if (options.mathSyntax.readsBackslashForms) {
+      intervals = _resolveParenMathInActiveList(intervals);
+    }
+
     final List<int>? math = intervals;
     final List<int>? starts = _ghUndefFnLocalStarts;
     if (math != null && starts != null) {
@@ -4617,6 +4688,95 @@ final class _InlineScanner {
       }
       refs.length = write;
     }
+  }
+
+  /// Pairs each deferred `\(` item with the `\)` its engine closer rule
+  /// found, in one forward walk of the active list after the dollar walk.
+  ///
+  /// A pair forms only when no math barrier ([_isGithubMathBarrier], which
+  /// includes the dollar walk's spans) lies between the two, the `\(` is
+  /// outside an open HTML `<a>` element, and an active item starts exactly
+  /// at the `\)`. Returns the source ranges of [dollarIntervals] and of the
+  /// new spans merged in source order, when citations are tracked.
+  List<int>? _resolveParenMathInActiveList(List<int>? dollarIntervals) {
+    final int base = blockSpan.startOffset;
+    List<int>? parens;
+    bool inHtmlAnchor = false;
+    int cur = _activeHead;
+    while (cur != -1) {
+      _countInlineRuleSteps();
+      final _InlineItem item = _items[cur];
+      if (_isGithubMathBarrier(item)) {
+        inHtmlAnchor = _updateHtmlAnchorState(item._node, inHtmlAnchor);
+        cur = item.nextActive;
+        continue;
+      }
+      if (inHtmlAnchor || item.delimChar != 0x28) {
+        cur = item.nextActive;
+        continue;
+      }
+      final int open = item.itemSpan.startOffset - base;
+      final int close = item.parenCloseOffset;
+      bool blocked = false;
+      int scanIdx = item.nextActive;
+      while (scanIdx != -1) {
+        final _InlineItem s = _items[scanIdx];
+        if (s.itemSpan.startOffset - base >= close) {
+          break;
+        }
+        _countInlineRuleSteps();
+        if (_isGithubMathBarrier(s)) {
+          blocked = true;
+          break;
+        }
+        scanIdx = s.nextActive;
+      }
+      if (!blocked && scanIdx != -1) {
+        final _InlineItem closer = _items[scanIdx];
+        if (closer.itemSpan.startOffset - base == close &&
+            closer.itemSpan.endOffset - base == close + 2) {
+          final int mathIdx = _spliceActive(
+            cur,
+            scanIdx,
+            MathInlineNode(
+              input.substring(open + 2, close).trim(),
+              span: _span(open, close + 2),
+            ),
+          );
+          if (_ghUndefFnLocalStarts != null) {
+            (parens ??= <int>[]).addAll(<int>[open, close + 2]);
+          }
+          cur = _items[mathIdx].nextActive;
+          continue;
+        }
+      }
+      cur = item.nextActive;
+    }
+    if (parens == null) {
+      return dollarIntervals;
+    }
+    if (dollarIntervals == null) {
+      return parens;
+    }
+    final List<int> merged = <int>[];
+    int d = 0;
+    int p = 0;
+    while (d < dollarIntervals.length || p < parens.length) {
+      _countInlineRuleSteps();
+      if (p >= parens.length ||
+          (d < dollarIntervals.length && dollarIntervals[d] < parens[p])) {
+        merged
+          ..add(dollarIntervals[d])
+          ..add(dollarIntervals[d + 1]);
+        d += 2;
+      } else {
+        merged
+          ..add(parens[p])
+          ..add(parens[p + 1]);
+        p += 2;
+      }
+    }
+    return merged;
   }
 
   /// Whether the decoded inline content between [opener] and the closing item

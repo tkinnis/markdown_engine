@@ -248,6 +248,7 @@ _CorpusPools _loadCorpusPools() {
     'heading_slugs.md',
     'html_blocks.md',
     'math.md',
+    'math_syntaxes.md',
   ];
   final List<String> extensionSources = <String>[
     for (final String name in extensionFiles)
@@ -1545,19 +1546,19 @@ void main() {
           for (int s = 1000; s < 1000 + extraSeedCount; s++) s,
         ];
 
-        const List<(String, MarkdownOptions)> presets =
-            <(String, MarkdownOptions)>[
-              ('default', MarkdownOptions()),
-              ('gfm', MarkdownOptions.gfm()),
-              (
-                'github-slugs-normalized-footnotes',
-                MarkdownOptions(
-                  headingSlugStyle: MarkdownSlugStyle.github,
-                  footnoteLabelMatching:
-                      MarkdownFootnoteLabelMatching.normalized,
-                ),
-              ),
-            ];
+        const List<(String, MarkdownOptions)>
+        presets = <(String, MarkdownOptions)>[
+          ('default', MarkdownOptions()),
+          ('gfm', MarkdownOptions.gfm()),
+          (
+            'github-slugs-normalized-footnotes',
+            MarkdownOptions(
+              headingSlugStyle: MarkdownSlugStyle.github,
+              footnoteLabelMatching: MarkdownFootnoteLabelMatching.normalized,
+            ),
+          ),
+          ('mathBoth', MarkdownOptions(mathSyntax: MarkdownMathSyntax.both)),
+        ];
 
         final List<String> failures = <String>[];
 

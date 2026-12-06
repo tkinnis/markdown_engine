@@ -2038,8 +2038,9 @@ final class _BlockEngine {
            options.detailsBlocks ||
            options.figureBlocks ||
            options.alignedBlocks,
-       _isGithubMath =
-           options.math && options.mathSyntax == MarkdownMathSyntax.github,
+       _bracketDisplayMath =
+           options.math && options.mathSyntax.readsBackslashForms,
+       _fencedMath = options.math && options.mathSyntax.readsGithubForms,
        _topLevelAlertsOnly =
            options.alerts &&
            options.alertPlacement == MarkdownAlertPlacement.topLevel;
@@ -2057,9 +2058,11 @@ final class _BlockEngine {
   /// clears a definition-list flag that is never set.
   final bool _hasTopLevelFinalizeOptions;
 
-  /// Whether `\[...\]` display math is literal and fenced `math` code blocks
-  /// are display math ([MarkdownMathSyntax.github]).
-  final bool _isGithubMath;
+  /// Whether `\[...\]` lines open display math.
+  final bool _bracketDisplayMath;
+
+  /// Whether a fenced `math` code block is display math.
+  final bool _fencedMath;
 
   /// Whether alerts are extracted from top-level blockquotes only
   /// ([MarkdownAlertPlacement.topLevel]).
@@ -3347,7 +3350,7 @@ final class _BlockEngine {
 
         // 4. Display Math Block (`$$` or `\[...\]`).
         if (options.math &&
-            (firstCu == 0x24 || (firstCu == 0x5C && !_isGithubMath))) {
+            (firstCu == 0x24 || (firstCu == 0x5C && _bracketDisplayMath))) {
           if (_tryOpenMathBlock(
             cursor,
             lineRanges,
@@ -5103,7 +5106,7 @@ final class _BlockEngine {
           unescapedInfo = unescapeMarkdownString(rawInfo.trim());
           lang = _firstWordBeforeSpaceOrTab(unescapedInfo);
         }
-        if (_isGithubMath &&
+        if (_fencedMath &&
             lang != null &&
             lang.length == 4 &&
             _startsWithAsciiIgnoreCase(lang, 0, 'math')) {

@@ -99,7 +99,8 @@ final class MarkdownHtmlRenderOptions {
   final MarkdownHtmlCodeBlockHook? codeBlockHtml;
 
   /// Replaces the HTML of every inline and block math node, including a
-  /// ```` ```math ```` fence under `MarkdownMathSyntax.github`.
+  /// ```` ```math ```` fence under `MarkdownMathSyntax.github` or
+  /// `MarkdownMathSyntax.both`.
   final MarkdownHtmlMathHook? mathHtml;
 
   @override

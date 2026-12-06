@@ -98,7 +98,8 @@ void main() {
   });
 
   group('defaults keep the engine rules', () {
-    // Mutation: change any new option default to its GitHub value.
+    // Mutation: change any new option default to its GitHub value, or set
+    // any preset's `mathSyntax` to `MarkdownMathSyntax.both`.
     test('explicit defaults equal the implicit ones', () {
       const MarkdownOptions explicit = MarkdownOptions(
         mathSyntax: MarkdownMathSyntax.engine,
@@ -116,14 +117,29 @@ void main() {
         const MarkdownOptions.commonMark().mathSyntax,
         MarkdownMathSyntax.engine,
       );
+      expect(const MarkdownOptions.gfm().mathSyntax, MarkdownMathSyntax.engine);
+      expect(
+        const MarkdownOptions.extended().mathSyntax,
+        MarkdownMathSyntax.engine,
+      );
+      expect(
+        const MarkdownOptions.github().mathSyntax,
+        MarkdownMathSyntax.github,
+      );
+      expect(
+        const MarkdownOptions.githubComment().mathSyntax,
+        MarkdownMathSyntax.github,
+      );
     });
 
     // Mutation: omit one of the four fields from `==`, `hashCode` or
-    // `copyWith`.
+    // `copyWith`; dropping `mathSyntax` from `==` also lets `plan` reuse the
+    // blocks parsed under `github` for `both`.
     test('every new field takes part in equality, hashing and copyWith', () {
       const MarkdownOptions base = MarkdownOptions();
       final List<MarkdownOptions> changed = <MarkdownOptions>[
         base.copyWith(mathSyntax: MarkdownMathSyntax.github),
+        base.copyWith(mathSyntax: MarkdownMathSyntax.both),
         base.copyWith(alertPlacement: MarkdownAlertPlacement.topLevel),
         base.copyWith(subscriptRule: MarkdownSubscriptRule.tight),
         base.copyWith(softBreakAsHardBreak: true),
@@ -133,6 +149,21 @@ void main() {
         expect(o.hashCode, isNot(base.hashCode));
         expect(o.copyWith(), o);
       }
+      const MarkdownOptions github = MarkdownOptions.github();
+      final MarkdownOptions both = github.copyWith(
+        mathSyntax: MarkdownMathSyntax.both,
+      );
+      expect(both, isNot(github));
+      expect(both.hashCode, isNot(github.hashCode));
+      const String source = 'a \\(x\\) b\n\nTail\n';
+      expect(
+        const IncrementalMarkdownParser().plan(
+          _engine.parse(source, options: github),
+          source,
+          options: both,
+        ),
+        MarkdownReparsePlan.full,
+      );
     });
 
     // Mutation: apply the GitHub branch of `_handleBackslash`,
@@ -157,8 +188,8 @@ void main() {
       );
     });
 
-    // Mutation: omit `!resolver._isGithubMath` in `_handleBackslash` or
-    // `!_isGithubMath` at the display-math starter.
+    // Mutation: omit `options.mathSyntax.readsBackslashForms` in
+    // `_handleBackslash` or `_bracketDisplayMath` at the display-math starter.
     test('backslash parentheses and brackets stay literal', () {
       expect(
         _html(r'Escaped \(z\) and \[w\] stay.'),
@@ -654,8 +685,12 @@ void main() {
       expect(_count(s, _tight), inInclusiveRange(1, 3 * s.length));
     });
 
+    // Mutation: set `_needsMathWalk` in the engine branch of
+    // `_tryHandleParenInlineMath`, or count its closer scan through
+    // `_countInlineRuleSteps`.
     test('the counter reports zero outside the tight and GitHub rules', () {
       expect(_count('plain *text* and ~~x~~', const MarkdownOptions()), 0);
+      expect(_count('a \\(x\\) b \$y\$', const MarkdownOptions()), 0);
     });
   });
 

@@ -155,7 +155,7 @@ final String page = HtmlRenderer(
 | `alerts` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Enables GitHub-style blockquote alerts (`[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`), governed by `alertPlacement`. |
 | `frontmatter` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Extracts leading YAML (`---`) or TOML (`+++`) frontmatter into `FrontmatterNode` and `MarkdownDocument.frontmatter`. Past at most one skipped leading `U+FEFF` at offset `0`, the opener is a first line of `---` or `+++`, trailing whitespace allowed; a YAML opener also needs a second line that is not blank, so `---` followed by an empty line or a line of only spaces and tabs is a thematic break and the rest parses as Markdown. The first later line that is `---` or `...` (YAML) or `+++` (TOML) closes the region, with no fenced-code awareness (a closer inside a fence still closes it), and an opener that never closes gives no frontmatter; `FrontmatterNode.span` counts a skipped leading `U+FEFF` in caller offsets (`startOffset` is `1` when a BOM is skipped). |
 | `definitionLists` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses PHP Markdown Extra style definition lists (`DefinitionListNode`). |
-| `math` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses inline and display LaTeX math into `MathInlineNode` and `MathBlockNode`, governed by `mathSyntax` (`engine`: `$...$`, `\(...\)`, `$$...$$`, `\[...\]`; `github`: `$...$`, inline `$$...$$`, `` $`...`$ ``, `$$...$$` and fenced `math` blocks). |
+| `math` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses inline and display LaTeX math into `MathInlineNode` and `MathBlockNode`, governed by `mathSyntax` (`engine`: `$...$`, `\(...\)`, `$$...$$`, `\[...\]`; `github`: `$...$`, inline `$$...$$`, `` $`...`$ ``, `$$...$$` and fenced `math` blocks; `both`: every `github` form plus `\(...\)` and `\[...\]`). |
 | `headingSlugs` | `bool` | `true` (`false` in `.commonMark()`) | Populates deduplicated GitHub-style anchor slugs on `HeadingNode.slug` and `MarkdownDocument.outline`. |
 | `highlight` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses `==text==` into `HighlightNode` (`<mark>`). |
 | `subscript` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses `~text~` into `SubscriptNode` (`<sub>`) without breaking `~~strike~~`, governed by `subscriptRule`. |
@@ -180,10 +180,26 @@ final String page = HtmlRenderer(
 | `imageUrlPolicy` | `MarkdownUrlPolicy?` | `null` | Optional image-specific validation policy applied across inline/reference/HTML images, `<picture>` `<img src>` and per-candidate `<source srcset>` entries, `remoteImageAddresses`, and `HtmlRenderer`; falls back to `urlPolicy` via `effectiveImageUrlPolicy` when `null`. |
 | `headingSlugStyle` | `MarkdownSlugStyle` | `MarkdownSlugStyle.engine` | Heading anchor slug normalization rule (`engine` default or `github` matching GitHub `TableOfContentsFilter`). |
 | `footnoteLabelMatching` | `MarkdownFootnoteLabelMatching` | `MarkdownFootnoteLabelMatching.exact` | Footnote citation-to-definition label comparison rule (`exact` case-sensitive code-unit matching or `normalized` CommonMark link-label normalization). |
-| `mathSyntax` | `MarkdownMathSyntax` | `MarkdownMathSyntax.engine` | Delimiter and fence syntax used when `math` is enabled (`engine` or `github`). |
+| `mathSyntax` | `MarkdownMathSyntax` | `MarkdownMathSyntax.engine` | Delimiter and fence syntax used when `math` is enabled (`engine`, `github` or `both`; see [Math Syntaxes](#math-syntaxes)). |
 | `alertPlacement` | `MarkdownAlertPlacement` | `MarkdownAlertPlacement.anyDepth` | Container depth at which `alerts` are extracted (`anyDepth`, or `topLevel` for top-level blockquotes only). |
 | `subscriptRule` | `MarkdownSubscriptRule` | `MarkdownSubscriptRule.any` | Whitespace rule for single-tilde spans when `subscript` is enabled (`any`, or `tight` so a span holding whitespace is strikethrough or literal). |
 | `softBreakAsHardBreak` | `bool` | `false` | Renders soft line breaks as hard line breaks (`<br />` in HTML, `\n` in rendered text and Flutter views). |
+
+### Math Syntaxes
+
+Which forms each `MarkdownMathSyntax` reads when `math` is enabled:
+
+| Form | `engine` (default) | `github` | `both` |
+| :--- | :--- | :--- | :--- |
+| inline `$...$` | tight on both sides, no digit after the closer, decided during the scan | tight on the opening side, not after or before a word character, never across a link, code span or HTML tag | as `github` |
+| inline `$$...$$` | literal | math | math |
+| `` $`...`$ `` | math whose LaTeX keeps the backticks | math (the code span's text) | as `github` |
+| inline `\(...\)` | math, content opaque | literal `(...)` | math, closing where `engine` closes it, literal when a math span, link, image, code span, raw HTML tag, `<kbd>`, `<picture>`, footnote reference or open `<a>` lies between or around |
+| display `$$` lines | math block | math block | math block |
+| display `\[` ... `\]` lines | math block | literal `[...]` paragraph | math block |
+| ```` ```math ```` / `~~~math` fence | code block | math block | math block |
+
+Under `both`, GitHub's reading wins where the forms overlap: `\(a $b\) c$` reads `(a ` and then math `b\) c`, as `github` does.
 
 ---
 
@@ -351,7 +367,7 @@ MarkdownDocument consumeStream(Iterable<String> chunks) {
 | `MarkdownFootnoteReference` | `label`, `span` | Unmatched `[^label]` footnote citation with its exact normalized-source `SourceSpan`, exposed in ascending source order via `MarkdownDocument.undefinedFootnoteReferences`. |
 | `MarkdownSlugStyle` | `engine`, `github` | Selects default `markdown_engine` vs GitHub `TableOfContentsFilter` heading anchor slug normalization. |
 | `MarkdownFootnoteLabelMatching` | `exact`, `normalized` | Selects exact code-unit vs CommonMark link-label normalized footnote citation-to-definition matching. |
-| `MarkdownMathSyntax` | `engine`, `github` | Selects the default `markdown_engine` math delimiters vs GitHub math (inline `$$...$$`, `` $`...`$ ``, fenced `math` blocks, math suppressed inside links, images and HTML `<a>`, `\(...\)` and `\[...\]` literal). |
+| `MarkdownMathSyntax` | `engine`, `github`, `both` | Selects the default `markdown_engine` math delimiters, GitHub math (inline `$$...$$`, `` $`...`$ ``, fenced `math` blocks, math suppressed inside links, images and HTML `<a>`, `\(...\)` and `\[...\]` literal), or both (every GitHub form read as GitHub reads it, plus `\(...\)` and `\[...\]` around them). |
 | `MarkdownAlertPlacement` | `anyDepth`, `topLevel` | Selects alert extraction at any blockquote depth vs top-level blockquotes only. |
 | `MarkdownSubscriptRule` | `any`, `tight` | Selects every single-tilde span as subscript vs only spans whose decoded content holds no whitespace. |
 | `MarkdownLinkDefinition` | `label`, `normalizedLabel`, `destination`, `title`, `span` | Resolved CommonMark link reference definition exposed via `MarkdownDocument.linkDefinitions`. |
@@ -376,7 +392,7 @@ Every `MarkdownBlockNode` exposes `blockId`, `span`, `contentIdentity` (`Object`
 | `DetailsBlockNode` | `summary`, `summaryInlines`, `initiallyOpen`, `children` | Collapsible `<details>` / `<summary>` disclosure block. |
 | `AlignedBlockNode` | `alignment` (`TableAlignment`), `children` | Explicitly aligned container (`<div align="...">`). |
 | `FigureBlockNode` | `children`, `caption`, `captionInlines` | `<figure>` container with optional `<figcaption>`. |
-| `MathBlockNode` | `latex` | Display LaTeX math block (`$$...$$` or `\[...\]`; `$$...$$` and fenced `math` under `mathSyntax: github`). |
+| `MathBlockNode` | `latex` | Display LaTeX math block (`$$...$$` or `\[...\]`; `$$...$$` and fenced `math` under `mathSyntax: github`; all three under `mathSyntax: both`). |
 | `DefinitionListNode` | `groups` (`List<DefinitionGroup>`) | PHP Markdown Extra definition list (`<dl>`). |
 | `FootnoteDefinitionNode` | `label`, `index`, `referenceCount`, `children` | Individual footnote definition (`[^label]: ...`). |
 | `FootnoteSectionNode` | `definitions` (`List<FootnoteDefinitionNode>`) | Appended footnotes footer (`<section class="footnotes">`). |
@@ -399,7 +415,7 @@ Every `MarkdownInlineNode` exposes `span` (see `SourceSpan` for where it is exac
 | `SuperscriptNode` | `children` | Superscript span (`^text^` -> `<sup>`). |
 | `LinkNode` | `destination`, `title`, `children`, `isAutolink` | Inline, reference, or autolink hyperlink (`<a>`). |
 | `ImageNode` | `destination`, `alt`, `title`, `width`, `height`, `widthText`, `heightText`, `align`, `children` | Markdown or HTML image (`<img>`), capturing percentage/raw `widthText`/`heightText` and normalized `align` when `resolveHtml` is `true`. The Flutter renderer draws a percentage `widthText` as that share of the container width (with `height` as a maximum height) and places a standalone image with `align` `left` or `right` at that physical edge; `center` is not a placement. |
-| `MathInlineNode` | `latex` | Inline LaTeX math (`$...$` or `\(...\)`; `$...$`, `$$...$$` and `` $`...`$ `` under `mathSyntax: github`). |
+| `MathInlineNode` | `latex` | Inline LaTeX math (`$...$` or `\(...\)`; `$...$`, `$$...$$` and `` $`...`$ `` under `mathSyntax: github`; those and `\(...\)` under `mathSyntax: both`). |
 | `FootnoteRefNode` | `label`, `index`, `occurrenceIndex` | Inline footnote citation (`[^label]`). |
 | `KbdInlineNode` | `children` | Keyboard key tag (`<kbd>`). |
 | `AbbrInlineNode` | `title`, `children` | Expanded abbreviation (`<abbr title="...">`). |

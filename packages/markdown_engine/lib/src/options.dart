@@ -30,6 +30,34 @@ enum MarkdownMathSyntax {
   /// elements), plus display `$$...$$` and fenced ```` ```math ```` blocks;
   /// `\(...\)` and `\[...\]` stay literal backslash escapes.
   github,
+
+  /// Both syntaxes: every [github] form, read exactly as [github] reads it,
+  /// plus the [engine] backslash forms on the text that leaves: inline
+  /// `\(...\)` and display `\[...\]`.
+  ///
+  /// Dollar and backtick spans and fenced ```` ```math ```` blocks are read
+  /// first, so every formula [github] reads is read the same way. A `\(`
+  /// then pairs with the `\)` that [engine] closes it at (the first
+  /// unescaped `\)` with no unescaped `\(` before it, around LaTeX that is
+  /// not blank), unless a dollar or backtick math span, link, image, code
+  /// span, raw HTML tag, `<kbd>`, `<picture>`, footnote reference or open
+  /// HTML `<a>` element lies between them or around them; then both stay
+  /// literal parentheses. Line breaks may fall inside the pair. A `\[` line
+  /// opens display math as under [engine].
+  both,
+}
+
+/// Which delimiter families a [MarkdownMathSyntax] reads. Read by the block
+/// and inline parsers; not exported.
+extension MarkdownMathSyntaxForms on MarkdownMathSyntax {
+  /// Whether inline `\(...\)` and display `\[...\]` are math.
+  @pragma('vm:prefer-inline')
+  bool get readsBackslashForms => this != MarkdownMathSyntax.github;
+
+  /// Whether `$` runs follow GitHub's rule (read by the walk after the scan)
+  /// and a fenced `math` code block is display math.
+  @pragma('vm:prefer-inline')
+  bool get readsGithubForms => this != MarkdownMathSyntax.engine;
 }
 
 /// Container nesting rule applied when [MarkdownOptions.alerts] is `true`.
