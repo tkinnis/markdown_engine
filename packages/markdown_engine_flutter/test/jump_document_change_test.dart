@@ -835,4 +835,52 @@ void main() {
       },
     );
   });
+
+  // Mutation: keep the hop loop's search whenever the target's visible
+  // index is unchanged, though the blocks below it went (`steersToward`
+  // reading the index alone at the hop site); this reddens.
+  testWidgets(
+    'scrollToAnchor lands on the anchor when the blocks below it go and the blocks above it grow during the first hop frame',
+    (WidgetTester tester) async {
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      final ScrollController scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      String spacers(int count, String prefix) =>
+          <String>[for (int i = 0; i < count; i++) '$prefix $i.\n\n'].join();
+      final String tall = List<String>.filled(120, 'tall words').join(' ');
+      final String before =
+          'Top.\n\n${spacers(50, 'Spacer')}## Target heading\n\n'
+          '${spacers(2000, 'Tail')}';
+      final String after =
+          'Top.\n\n${<String>[for (int i = 0; i < 50; i++) '$tall $i.\n\n'].join()}'
+          '## Target heading\n\n${spacers(10, 'Tail')}';
+      await tester.pumpWidget(
+        _app(
+          MarkdownView(
+            before,
+            controller: controller,
+            scrollController: scroll,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final Future<bool> jump = controller.scrollToAnchor(
+        'target-heading',
+        duration: Duration.zero,
+      );
+      await tester.pumpWidget(
+        _app(
+          MarkdownView(after, controller: controller, scrollController: scroll),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(await jump, isTrue);
+      final Finder heading = find.text('Target heading');
+      expect(heading, findsOneWidget);
+      expect(_offsetOf(tester, heading), closeTo(scroll.offset, 1.0));
+    },
+  );
 }
