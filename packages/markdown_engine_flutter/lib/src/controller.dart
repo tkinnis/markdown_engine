@@ -23,8 +23,9 @@ import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart';
 
 // The anchor search reads pre-resolved HTML fragments and raw anchor
-// attributes without parsing, and the open-state reconciliation compares block
-// content; all are package-internal.
+// attributes without parsing, the open-state reconciliation compares block
+// content, and a nested place finds its block by id; all are
+// package-internal.
 // ignore: implementation_imports
 import 'package:markdown_engine/src/ast.dart'
     show
@@ -33,8 +34,10 @@ import 'package:markdown_engine/src/ast.dart'
         rawAnchorHasExplicitId,
         rawLinkAnchorId,
         rawLinkAnchorName,
-        rawPreResolvedHtmlFragment;
+        rawPreResolvedHtmlFragment,
+        resolveBlockPathToId;
 
+import 'block_anchor_registry.dart';
 import 'block_renderer.dart'
     show MarkdownContainerItemWidget, MarkdownTopLevelBlockWidget;
 import 'container_rows.dart';
@@ -53,6 +56,7 @@ final class MarkdownReadingPlace {
     this.offsetFraction = 0.0,
     this.itemId,
     this.itemIndex,
+    this.nestedBlockId,
   }) : assert(blockIndex >= 0, 'blockIndex must be non-negative'),
        assert(
          offsetFraction >= 0.0 && offsetFraction <= 1.0,
@@ -75,6 +79,8 @@ final class MarkdownReadingPlace {
   /// Fractional scroll progression within the active block (`0.0` to `1.0`).
   ///
   /// When [itemIndex] is set, the fraction is measured inside that item.
+  /// When [nestedBlockId] is set, the fraction is measured inside that nested
+  /// block.
   final double offsetFraction;
 
   /// Stable [MarkdownBlockNode.blockId] of the active item of a virtualized
@@ -89,27 +95,46 @@ final class MarkdownReadingPlace {
   /// Zero-based index of the active item of a virtualized list, or `null`.
   final int? itemIndex;
 
+  /// Stable [MarkdownBlockNode.blockId] of a block nested inside the place's
+  /// block (or inside its item of a virtualized list), or `null`.
+  ///
+  /// When set, [offsetFraction] is measured inside that nested block.
+  /// [MarkdownController.scrollToLine] and [MarkdownController.scrollToAnchor]
+  /// set it on a view built with `MarkdownRenderOptions.alignNestedBlocks`.
+  /// A view without that option reads the place as `scrollToLine` reads the
+  /// line [MarkdownController.lineOfPlace] gives for it. A place whose nested
+  /// block is no longer inside its block reads as the start of that block, or
+  /// of that item.
+  final String? nestedBlockId;
+
   /// Returns a copy with selected fields replaced.
   ///
   /// A copy that moves to another block through [blockIndex] or [blockId]
   /// keeps neither [itemId] nor [itemIndex] of this place, because they name
-  /// items of the previous block.
+  /// items of the previous block. A copy that moves to another block or
+  /// another item does not keep [nestedBlockId].
   MarkdownReadingPlace copyWith({
     int? blockIndex,
     String? blockId,
     double? offsetFraction,
     String? itemId,
     int? itemIndex,
+    String? nestedBlockId,
   }) {
     final bool blockChanged =
         (blockIndex != null && blockIndex != this.blockIndex) ||
         (blockId != null && blockId != this.blockId);
+    final bool itemChanged =
+        blockChanged ||
+        (itemId != null && itemId != this.itemId) ||
+        (itemIndex != null && itemIndex != this.itemIndex);
     return MarkdownReadingPlace(
       blockIndex: blockIndex ?? this.blockIndex,
       blockId: blockId ?? this.blockId,
       offsetFraction: offsetFraction ?? this.offsetFraction,
       itemId: itemId ?? (blockChanged ? null : this.itemId),
       itemIndex: itemIndex ?? (blockChanged ? null : this.itemIndex),
+      nestedBlockId: nestedBlockId ?? (itemChanged ? null : this.nestedBlockId),
     );
   }
 
@@ -121,17 +146,25 @@ final class MarkdownReadingPlace {
           blockId == other.blockId &&
           offsetFraction == other.offsetFraction &&
           itemId == other.itemId &&
-          itemIndex == other.itemIndex;
+          itemIndex == other.itemIndex &&
+          nestedBlockId == other.nestedBlockId;
 
   @override
-  int get hashCode =>
-      Object.hash(blockIndex, blockId, offsetFraction, itemId, itemIndex);
+  int get hashCode => Object.hash(
+    blockIndex,
+    blockId,
+    offsetFraction,
+    itemId,
+    itemIndex,
+    nestedBlockId,
+  );
 
   @override
   String toString() =>
       'MarkdownReadingPlace(blockIndex: $blockIndex, blockId: $blockId, '
       'offsetFraction: ${offsetFraction.toStringAsFixed(2)}'
-      '${itemIndex == null ? '' : ', itemId: $itemId, itemIndex: $itemIndex'})';
+      '${itemIndex == null ? '' : ', itemId: $itemId, itemIndex: $itemIndex'}'
+      '${nestedBlockId == null ? '' : ', nestedBlockId: $nestedBlockId'})';
 }
 
 /// Half-open index range `[startBlockIndex, endBlockIndex)` of top-level blocks
@@ -284,6 +317,10 @@ final class MarkdownController extends ChangeNotifier {
   /// Creates a [MarkdownController], optionally seeded with [initialDocument]
   /// and an [initialPlace] restored once an attached view has laid out the
   /// target block.
+  ///
+  /// Until the place is jumped to, [readingPlace] is the given place, with
+  /// its item and nested fields, resolved against the document's top-level
+  /// blocks.
   MarkdownController({
     MarkdownDocument? initialDocument,
     MarkdownReadingPlace? initialPlace,
@@ -334,6 +371,24 @@ final class MarkdownController extends ChangeNotifier {
   Set<BlockVisibilitySource>? _virtualHosts;
 
   bool get _virtualizeItems => _virtualHosts != null;
+
+  /// Anchor registries of the hosts that align nested blocks, or `null` when
+  /// none does.
+  Set<MarkdownBlockAnchorRegistry>? _nestedHosts;
+
+  bool get _alignNested => _nestedHosts != null;
+
+  // The last path [_nestedPathOf] resolved: a found path, or `null` for a
+  // cached miss, valid for [_nestedPathDocument] and the two ids.
+  MarkdownDocument? _nestedPathDocument;
+  String? _nestedPathTopId;
+  String? _nestedPathId;
+  List<MarkdownBlockNode>? _nestedPath;
+  int _debugNestedPathWalks = 0;
+
+  /// Walks by nested block id this controller has made.
+  @visibleForTesting
+  int get debugNestedPathWalks => _debugNestedPathWalks;
 
   MarkdownReadingPlace? _pendingInitialPlace;
   bool _initialPlaceCallbackScheduled = false;
@@ -448,6 +503,9 @@ final class MarkdownController extends ChangeNotifier {
       _blockIdToIndexCache = null;
       _visibleDocIndicesCache = null;
       _docIndexToVisibleIndexCache = null;
+      if (_nestedPathDocument != null) {
+        _clearNestedPath();
+      }
     } else if (frontmatterChanged) {
       _visibleDocIndicesCache = null;
       _docIndexToVisibleIndexCache = null;
@@ -629,6 +687,8 @@ final class MarkdownController extends ChangeNotifier {
 
   /// Maps [place] back to a 1-based normalized source line in [document], the
   /// inverse of [scrollToLine].
+  ///
+  /// A place naming a nested block maps through that block's lines.
   int lineOfPlace(MarkdownReadingPlace place) {
     final List<MarkdownBlockNode> blocks = _document.blocks;
     if (blocks.isEmpty) {
@@ -642,6 +702,14 @@ final class MarkdownController extends ChangeNotifier {
     double fraction = place.offsetFraction.isNaN
         ? 0.0
         : place.offsetFraction.clamp(0.0, 1.0);
+    final String? nestedId = place.nestedBlockId;
+    if (nestedId != null) {
+      final List<MarkdownBlockNode>? path = _nestedPathOf(block, nestedId);
+      if (path != null) {
+        return _document.lineOf(path, fraction);
+      }
+      fraction = 0.0;
+    }
     if (block is ListNode) {
       final ({int? itemIndex, double fraction}) resolved = _itemFraction(
         block,
@@ -696,6 +764,11 @@ final class MarkdownController extends ChangeNotifier {
   /// closed `<details>` now hides it, the scroll stops where it is and
   /// returns `false`. A document that changes during every one of four
   /// consecutive final scrolls also returns `false`.
+  ///
+  /// A target nested inside another block is put at the top of the viewport
+  /// whether or not `MarkdownRenderOptions.alignNestedBlocks` is set, because
+  /// the anchor's own widget is scrolled. With the option, [readingPlace]
+  /// names the nested block that holds the target.
   Future<bool> scrollToAnchor(
     String slug, {
     Duration duration = const Duration(milliseconds: 220),
@@ -767,6 +840,7 @@ final class MarkdownController extends ChangeNotifier {
         return false;
       }
       if (identical(target.document, _document)) {
+        _lockNestedAnchorPlace(target);
         return true;
       }
       return stillTargeted() ? null : false;
@@ -922,6 +996,63 @@ final class MarkdownController extends ChangeNotifier {
     return false;
   }
 
+  /// On a view that aligns nested blocks, sets and locks the place of the
+  /// nested block that ends [target]'s path, measured from its anchor at the
+  /// present scroll offset, when that anchor is mounted. [target] is resolved
+  /// against the current [document].
+  void _lockNestedAnchorPlace(_AnchorTarget target) {
+    if (_nestedHosts == null || target.path.length <= 1) {
+      return;
+    }
+    final int topIndex = target.topBlockIndex;
+    final List<MarkdownBlockNode> path = target.path;
+    final MarkdownBlockNode top = _document.blocks[topIndex];
+    int containerDepth = 1;
+    int? itemIndex;
+    String? itemId;
+    if (_virtualizeItems && isVirtualizedList(top) && path[1] is ListItemNode) {
+      final String id = path[1].blockId;
+      final int at = (top as ListNode).items.indexWhere(
+        (ListItemNode item) => item.blockId == id,
+      );
+      if (at < 0) {
+        return;
+      }
+      containerDepth = 2;
+      itemIndex = at;
+      itemId = id;
+    }
+    if (path.length <= containerDepth) {
+      return;
+    }
+    final BuildContext? container = _nestedContainerContext(
+      top.blockId,
+      itemIndex,
+    );
+    final ScrollPosition? pos = container == null
+        ? null
+        : Scrollable.maybeOf(container)?.position;
+    final ({double topOffset, double height, int depth})? nested =
+        _nestedTargetIn(path, containerDepth, itemIndex);
+    if (pos == null || nested == null || nested.depth != path.length - 1) {
+      return;
+    }
+    final double fraction = nested.height > 0.0
+        ? ((pos.pixels - nested.topOffset) / nested.height).clamp(0.0, 1.0)
+        : 0.0;
+    final MarkdownReadingPlace place = MarkdownReadingPlace(
+      blockIndex: topIndex,
+      blockId: top.blockId,
+      offsetFraction: fraction,
+      itemId: itemId,
+      itemIndex: itemIndex,
+      nestedBlockId: path.last.blockId,
+    );
+    _setReadingPlace(place);
+    _lockedPlace = place;
+    _lockedPixels = pos.pixels;
+  }
+
   /// Scrolls so the item [item] of the virtualized [list] at [listIndex] is
   /// mounted, and waits for the frame that mounts it.
   Future<bool> _mountVirtualItem(
@@ -973,6 +1104,10 @@ final class MarkdownController extends ChangeNotifier {
   /// [document] that changes while the scroll waits for a frame finds that
   /// block again by its [MarkdownBlockNode.blockId], as [jumpToPlace] does;
   /// once the block has left the document the scroll returns `false`.
+  ///
+  /// On a view built with `MarkdownRenderOptions.alignNestedBlocks`, the
+  /// innermost block that holds [line] is put at the top of the viewport, at
+  /// the line's fraction of that block's lines, and [readingPlace] names it.
   Future<bool> scrollToLine(
     int line, {
     Duration duration = const Duration(milliseconds: 220),
@@ -1014,17 +1149,45 @@ final class MarkdownController extends ChangeNotifier {
       }
     }
 
-    final MarkdownBlockNode topBlock = path.first;
-    final int? foundIndex = _indexForBlockId(topBlock.blockId);
-    if (foundIndex == null && !identical(document, _document)) {
+    final bool documentChanged = !identical(document, _document);
+    if (documentChanged && _indexForBlockId(path.first.blockId) == null) {
       return false;
     }
-    final int targetIndex = foundIndex ?? 0;
     final MarkdownBlockNode leaf = path.last;
-    final int resolvedLine = document.lineOf(
-      path,
-      _lineFractionInSpan(clampedLine, leaf.span),
+    final double leafFraction = _lineFractionInSpan(clampedLine, leaf.span);
+    final int resolvedLine = document.lineOf(path, leafFraction);
+    final MarkdownReadingPlace approach = _placeOfPath(path, resolvedLine);
+    if (_nestedHosts == null ||
+        path.length <= (approach.itemIndex == null ? 1 : 2)) {
+      return jumpToPlace(approach, duration: duration, curve: curve);
+    }
+    if (!documentChanged) {
+      _seedNestedPath(path);
+    }
+    return jumpToPlace(
+      MarkdownReadingPlace(
+        blockIndex: approach.blockIndex,
+        blockId: approach.blockId,
+        offsetFraction: leafFraction,
+        itemId: approach.itemId,
+        itemIndex: approach.itemIndex,
+        nestedBlockId: leaf.blockId,
+      ),
+      duration: duration,
+      curve: curve,
     );
+  }
+
+  /// The one owner of where a line lands without nested alignment: the
+  /// top-level block of [path] (or its item of a virtualized list, or its
+  /// footnote definition's share of the section) at [resolvedLine]'s
+  /// fraction of that block's lines.
+  MarkdownReadingPlace _placeOfPath(
+    List<MarkdownBlockNode> path,
+    int resolvedLine,
+  ) {
+    final MarkdownBlockNode topBlock = path.first;
+    final int targetIndex = _indexForBlockId(topBlock.blockId) ?? 0;
     final double fraction;
     if (topBlock is FootnoteSectionNode && topBlock.definitions.isNotEmpty) {
       final FootnoteDefinitionNode definition =
@@ -1045,29 +1208,20 @@ final class MarkdownController extends ChangeNotifier {
         path.length >= 2 &&
         path[1] is ListItemNode) {
       final ListItemNode item = path[1] as ListItemNode;
-      return jumpToPlace(
-        MarkdownReadingPlace(
-          blockIndex: targetIndex,
-          blockId: topBlock.blockId,
-          offsetFraction: _lineFractionInSpan(resolvedLine, item.span),
-          itemId: item.blockId,
-          itemIndex: (topBlock as ListNode).items.indexOf(item),
-        ),
-        duration: duration,
-        curve: curve,
+      return MarkdownReadingPlace(
+        blockIndex: targetIndex,
+        blockId: topBlock.blockId,
+        offsetFraction: _lineFractionInSpan(resolvedLine, item.span),
+        itemId: item.blockId,
+        itemIndex: (topBlock as ListNode).items.indexOf(item),
       );
     } else {
       fraction = _lineFractionInSpan(resolvedLine, topBlock.span);
     }
-
-    return jumpToPlace(
-      MarkdownReadingPlace(
-        blockIndex: targetIndex,
-        blockId: topBlock.blockId,
-        offsetFraction: fraction,
-      ),
-      duration: duration,
-      curve: curve,
+    return MarkdownReadingPlace(
+      blockIndex: targetIndex,
+      blockId: topBlock.blockId,
+      offsetFraction: fraction,
     );
   }
 
@@ -1088,6 +1242,11 @@ final class MarkdownController extends ChangeNotifier {
   /// first, then `itemIndex`, and a place with neither bins its fraction by
   /// item count. A view that does not virtualise reads an item place as the
   /// fraction `(itemIndex + offsetFraction) / itemCount` of the list.
+  ///
+  /// A place with [MarkdownReadingPlace.nestedBlockId] puts that nested block
+  /// at `nestedTop + offsetFraction * nestedHeight` when the view aligns
+  /// nested blocks (`MarkdownRenderOptions.alignNestedBlocks`). Otherwise it
+  /// is placed as [scrollToLine] places its line.
   Future<bool> jumpToPlace(
     MarkdownReadingPlace place, {
     Duration duration = Duration.zero,
@@ -1148,6 +1307,12 @@ final class MarkdownController extends ChangeNotifier {
   /// document, keeping [search] while it [_BlockSearch.steersToward] the
   /// target's visible index among the current visible blocks. `null` when no
   /// block is visible.
+  ///
+  /// A place with a [MarkdownReadingPlace.nestedBlockId] inside its visible
+  /// block plans the path to that nested block, and the line its
+  /// [MarkdownReadingPlace.offsetFraction] falls on, so the move can measure
+  /// the nested block once its container is mounted; until then the move
+  /// steps toward the place [scrollToLine] gives for that line.
   _PlaceJump? _planPlaceJump(
     ScrollPosition pos,
     MarkdownReadingPlace place, {
@@ -1162,18 +1327,28 @@ final class MarkdownController extends ChangeNotifier {
     final int visibleCount = _visibleDocIndices().length;
     final int? wantItem = docIndex == place.blockIndex ? place.itemIndex : null;
     final MarkdownBlockNode targetBlock = _document.blocks[docIndex];
+    double fraction = target.fraction;
+    List<MarkdownBlockNode>? nestedPath;
+    int? nestedLine;
+    final String? nestedId = place.nestedBlockId;
+    if (nestedId != null && docIndex == place.blockIndex) {
+      nestedPath = _nestedPathOf(targetBlock, nestedId);
+      if (nestedPath != null) {
+        nestedLine = _document.lineOf(nestedPath, place.offsetFraction);
+        fraction = _placeOfPath(nestedPath, nestedLine).offsetFraction;
+      }
+    }
     return _PlaceJump(
       document: _document,
       place: place,
       docIndex: docIndex,
-      fraction: target.fraction,
+      fraction: fraction,
       wantItem: wantItem,
       searchFraction: wantItem != null && targetBlock is ListNode
-          ? ((wantItem + target.fraction) / targetBlock.items.length).clamp(
-              0.0,
-              1.0,
-            )
-          : target.fraction,
+          ? ((wantItem + fraction) / targetBlock.items.length).clamp(0.0, 1.0)
+          : fraction,
+      nestedPath: nestedPath,
+      nestedLine: nestedLine,
       search:
           search != null && search.steersToward(targetVisibleIdx, visibleCount)
           ? search
@@ -1771,6 +1946,12 @@ final class MarkdownController extends ChangeNotifier {
   /// Moves [pos] to [place], resolved against the current document, over as
   /// many frames as the target block needs to mount.
   ///
+  /// For a place planned with a nested path (see [_planPlaceJump]), the hop
+  /// that finds the place's block, or its item, measures the deepest mounted
+  /// block of the path below it instead: the nested block at the place's own
+  /// fraction, or a built ancestor standing in at the nested line's fraction
+  /// of its lines.
+  ///
   /// A document that changes during one of those frames plans the move again
   /// for the place's block, found by its [MarkdownReadingPlace.blockId]; the
   /// move is abandoned, returning `false`, once that block has left the
@@ -1827,6 +2008,7 @@ final class MarkdownController extends ChangeNotifier {
       final List<_MountedBlockMetrics> mounted = _measureMountedBlocks(pos);
       ({double topOffset, double height})? target;
       double? itemHop;
+      int containerDepth = 1;
       for (final _MountedBlockMetrics item in mounted) {
         if (item.blockIndex == docIndex) {
           if (wantItem != null && item is _MountedListMetrics) {
@@ -1835,6 +2017,7 @@ final class MarkdownController extends ChangeNotifier {
               itemHop = item.stepToward(wantItem, pos);
             } else {
               target = (topOffset: row.topOffset, height: row.height);
+              containerDepth = 2;
             }
           } else {
             target = (topOffset: item.topOffset, height: item.height);
@@ -1848,7 +2031,23 @@ final class MarkdownController extends ChangeNotifier {
         continue;
       }
       if (target != null) {
-        final double raw = target.topOffset + jump.fraction * target.height;
+        double targetFraction = jump.fraction;
+        final List<MarkdownBlockNode>? nestedPath = jump.nestedPath;
+        if (nestedPath != null) {
+          final ({double topOffset, double height, int depth})? nested =
+              _nestedTargetIn(
+                nestedPath,
+                containerDepth,
+                containerDepth == 2 ? wantItem : null,
+              );
+          if (nested != null) {
+            target = (topOffset: nested.topOffset, height: nested.height);
+            targetFraction = nested.depth == nestedPath.length - 1
+                ? jump.place.offsetFraction
+                : _standInFraction(nestedPath[nested.depth], jump.nestedLine!);
+          }
+        }
+        final double raw = target.topOffset + targetFraction * target.height;
         final double clamped = raw.clamp(
           pos.minScrollExtent,
           pos.maxScrollExtent,
@@ -2160,6 +2359,130 @@ final class MarkdownController extends ChangeNotifier {
     );
   }
 
+  /// The context whose render box holds the nested blocks of a jump: the
+  /// top-level block [blockId], or its item [itemIndex] of a virtualized list.
+  BuildContext? _nestedContainerContext(String blockId, int? itemIndex) {
+    if (itemIndex == null) {
+      return _activeContext(_blockContexts, blockId);
+    }
+    final Map<BuildContext, ({String itemId, int itemIndex})>? itemOf =
+        _itemOfContext;
+    final List<BuildContext>? contexts = _blockContexts[blockId];
+    if (itemOf == null || contexts == null) {
+      return null;
+    }
+    for (final BuildContext context in contexts) {
+      if (context.mounted && itemOf[context]?.itemIndex == itemIndex) {
+        return context;
+      }
+    }
+    return null;
+  }
+
+  /// The deepest block of [path] at or below depth [fromDepth] whose anchor
+  /// is mounted under the container of the jump (`path[fromDepth - 1]`, or
+  /// item [itemIndex] of `path.first`) in that container's viewport, measured
+  /// as [_measureMountedBlocks] measures a top-level block; `null` when none
+  /// is.
+  ///
+  /// An anchor of another host that shares this controller is never below
+  /// the container's render box, so it is never used.
+  ({double topOffset, double height, int depth})? _nestedTargetIn(
+    List<MarkdownBlockNode> path,
+    int fromDepth,
+    int? itemIndex,
+  ) {
+    final Set<MarkdownBlockAnchorRegistry>? hosts = _nestedHosts;
+    if (hosts == null) {
+      return null;
+    }
+    final RenderObject? containerBox = _nestedContainerContext(
+      path.first.blockId,
+      itemIndex,
+    )?.findRenderObject();
+    if (containerBox is! RenderBox || !containerBox.attached) {
+      return null;
+    }
+    final RenderAbstractViewport? viewport = RenderAbstractViewport.maybeOf(
+      containerBox,
+    );
+    if (viewport == null) {
+      return null;
+    }
+    bool accept(RenderBox anchor) {
+      if (!anchor.attached ||
+          !anchor.hasSize ||
+          !identical(RenderAbstractViewport.maybeOf(anchor), viewport)) {
+        return false;
+      }
+      RenderObject? node = anchor.parent;
+      while (node != null &&
+          !identical(node, containerBox) &&
+          !identical(node, viewport)) {
+        node = node.parent;
+      }
+      return identical(node, containerBox) &&
+          _isActiveInViewport(anchor, viewport) &&
+          viewport.getOffsetToReveal(anchor, 0.0).offset.isFinite;
+    }
+
+    for (int i = path.length - 1; i >= fromDepth; i--) {
+      for (final MarkdownBlockAnchorRegistry registry in hosts) {
+        final RenderBox? anchor = registry.firstAnchor(path[i].blockId, accept);
+        if (anchor != null) {
+          return (
+            topOffset: viewport.getOffsetToReveal(anchor, 0.0).offset,
+            height: anchor.size.height,
+            depth: i,
+          );
+        }
+      }
+    }
+    return null;
+  }
+
+  /// The fraction at which [standIn], a built ancestor of an unbuilt nested
+  /// target, places [line]: the line's fraction of its lines, or its top
+  /// when it is a closed `<details>`, whose body is not drawn.
+  double _standInFraction(MarkdownBlockNode standIn, int line) =>
+      standIn is DetailsBlockNode && !_isNodeOpen(standIn)
+      ? 0.0
+      : _lineFractionInSpan(line, standIn.span);
+
+  /// The path from the top-level [top] to its nested block [id], or `null`
+  /// when [id] is not inside [top]; the last answer is kept for the current
+  /// document.
+  List<MarkdownBlockNode>? _nestedPathOf(MarkdownBlockNode top, String id) {
+    if (identical(_nestedPathDocument, _document) &&
+        _nestedPathTopId == top.blockId &&
+        _nestedPathId == id) {
+      return _nestedPath;
+    }
+    _debugNestedPathWalks++;
+    final List<MarkdownBlockNode>? path = resolveBlockPathToId(top, id);
+    _nestedPathDocument = _document;
+    _nestedPathTopId = top.blockId;
+    _nestedPathId = id;
+    _nestedPath = path;
+    return path;
+  }
+
+  /// Records [path], already resolved for the current document, as the
+  /// answer for its last block.
+  void _seedNestedPath(List<MarkdownBlockNode> path) {
+    _nestedPathDocument = _document;
+    _nestedPathTopId = path.first.blockId;
+    _nestedPathId = path.last.blockId;
+    _nestedPath = path;
+  }
+
+  void _clearNestedPath() {
+    _nestedPathDocument = null;
+    _nestedPathTopId = null;
+    _nestedPathId = null;
+    _nestedPath = null;
+  }
+
   /// The reading place at [offset] inside the block measured as [metrics]:
   /// the item crossing [offset] for a virtualized list, the block otherwise.
   MarkdownReadingPlace _placeFromMetrics(
@@ -2246,12 +2569,48 @@ final class MarkdownController extends ChangeNotifier {
     return (itemIndex: bin, fraction: (fraction * count - bin).clamp(0.0, 1.0));
   }
 
+  /// The host-aware owner of what this controller's views make of a place's
+  /// item and nested fields.
+  ///
+  /// A nested place resolves first: through its nested block's lines to the
+  /// place [scrollToLine] lands on for that line, keeping the nested block
+  /// when a view aligns nested blocks. A nested block no longer inside the
+  /// place's block reads as the start of that block, or of its item. Item
+  /// fields then resolve through [_itemFraction].
   MarkdownReadingPlace _resolvePlaceWithItems(
     List<MarkdownBlockNode> blocks,
     MarkdownReadingPlace place,
   ) {
-    final MarkdownReadingPlace base = _resolvePlaceAgainstBlocks(blocks, place);
+    MarkdownReadingPlace base = _resolvePlaceAgainstBlocks(blocks, place);
     final MarkdownBlockNode block = blocks[base.blockIndex];
+    final String? nestedId = base.nestedBlockId;
+    if (nestedId != null) {
+      final List<MarkdownBlockNode>? path = _nestedPathOf(block, nestedId);
+      if (path != null) {
+        final MarkdownReadingPlace approach = _placeOfPath(
+          path,
+          _document.lineOf(path, base.offsetFraction),
+        );
+        if (!_alignNested ||
+            path.length <= (approach.itemIndex == null ? 1 : 2)) {
+          return approach;
+        }
+        return MarkdownReadingPlace(
+          blockIndex: approach.blockIndex,
+          blockId: approach.blockId,
+          offsetFraction: base.offsetFraction,
+          itemId: approach.itemId,
+          itemIndex: approach.itemIndex,
+          nestedBlockId: nestedId,
+        );
+      }
+      base = MarkdownReadingPlace(
+        blockIndex: base.blockIndex,
+        blockId: base.blockId,
+        itemId: base.itemId,
+        itemIndex: base.itemIndex,
+      );
+    }
     if (block is! ListNode) {
       return base;
     }
@@ -2262,9 +2621,16 @@ final class MarkdownController extends ChangeNotifier {
     );
     final int? index = resolved.itemIndex;
     if (index == null) {
-      return resolved.fraction == base.offsetFraction
-          ? base
-          : base.copyWith(offsetFraction: resolved.fraction);
+      if (base.itemId == null &&
+          base.itemIndex == null &&
+          resolved.fraction == base.offsetFraction) {
+        return base;
+      }
+      return MarkdownReadingPlace(
+        blockIndex: base.blockIndex,
+        blockId: base.blockId,
+        offsetFraction: resolved.fraction,
+      );
     }
     return MarkdownReadingPlace(
       blockIndex: base.blockIndex,
@@ -3165,9 +3531,33 @@ final class MarkdownController extends ChangeNotifier {
 
   bool _hasPlaceTargetArrived(MarkdownReadingPlace place) {
     final String? id = place.blockId;
-    return id != null
-        ? _indexForBlockId(id) != null
-        : place.blockIndex < _document.blocks.length;
+    final int? index = id != null
+        ? _indexForBlockId(id)
+        : (place.blockIndex < _document.blocks.length
+              ? place.blockIndex
+              : null);
+    if (index == null) {
+      return false;
+    }
+    final String? nestedId = place.nestedBlockId;
+    final String? itemId = place.itemId;
+    final int? itemIndex = place.itemIndex;
+    if (nestedId == null && itemId == null && itemIndex == null) {
+      return true;
+    }
+    final MarkdownBlockNode block = _document.blocks[index];
+    if (nestedId != null && _nestedPathOf(block, nestedId) == null) {
+      return false;
+    }
+    if (block is ListNode) {
+      if (itemId != null) {
+        return block.items.any((ListItemNode item) => item.blockId == itemId);
+      }
+      if (itemIndex != null) {
+        return itemIndex < block.items.length;
+      }
+    }
+    return true;
   }
 
   /// The reading place to report while [pending] waits: the place itself
@@ -3500,6 +3890,8 @@ final class MarkdownController extends ChangeNotifier {
     _blockContexts.clear();
     _itemOfContext = null;
     _virtualHosts = null;
+    _nestedHosts = null;
+    _clearNestedPath();
     _blockIdToIndexCache = null;
     _visibleDocIndicesCache = null;
     _docIndexToVisibleIndexCache = null;
@@ -3580,6 +3972,37 @@ void unregisterControllerContainerItem(
     controller._itemOfContext = null;
   }
 }
+
+/// Adds [registry], the anchor registry of a host that aligns nested blocks,
+/// to the registries [controller] measures nested jump targets in, or removes
+/// it when [enabled] is `false`.
+void setControllerAnchorRegistry(
+  MarkdownController controller,
+  MarkdownBlockAnchorRegistry registry, {
+  required bool enabled,
+}) {
+  if (enabled) {
+    if (controller._isDisposed) {
+      return;
+    }
+    (controller._nestedHosts ??= Set<MarkdownBlockAnchorRegistry>.identity())
+        .add(registry);
+    return;
+  }
+  final Set<MarkdownBlockAnchorRegistry>? hosts = controller._nestedHosts;
+  if (hosts == null) {
+    return;
+  }
+  hosts.remove(registry);
+  if (hosts.isEmpty) {
+    controller._nestedHosts = null;
+  }
+}
+
+/// Number of anchor registries [controller] measures nested jump targets in.
+@visibleForTesting
+int debugControllerAnchorRegistryCount(MarkdownController controller) =>
+    controller._nestedHosts?.length ?? 0;
 
 /// Marks [source] as a host that builds the items of lists one by one, or
 /// clears the mark, so [controller] resolves places inside such lists to items.
@@ -3705,6 +4128,14 @@ List<String> headingAnchorSlugs(HeadingNode node, MarkdownSlugStyle style) {
 /// moves a definition's first line into the preceding bin.
 const double _footnoteBinTolerance = 1e-9;
 
+/// The one owner of matching [place] to a top-level block of [blocks]: by
+/// [MarkdownReadingPlace.blockId] first, then by its clamped
+/// [MarkdownReadingPlace.blockIndex].
+///
+/// The nested block and, for a list, the item fields are kept when the
+/// matched block is the block the place named (its id matched, or it named
+/// none and its index was in range), and dropped otherwise, as
+/// [MarkdownReadingPlace.copyWith] drops them when the block changes.
 MarkdownReadingPlace _resolvePlaceAgainstBlocks(
   List<MarkdownBlockNode> blocks,
   MarkdownReadingPlace? place,
@@ -3717,10 +4148,12 @@ MarkdownReadingPlace _resolvePlaceAgainstBlocks(
   }
   int index = place.blockIndex.clamp(0, blocks.length - 1);
   final String? id = place.blockId;
+  bool named = id == null && place.blockIndex < blocks.length;
   if (id != null) {
     for (int i = 0; i < blocks.length; i++) {
       if (blocks[i].blockId == id) {
         index = i;
+        named = true;
         break;
       }
     }
@@ -3728,10 +4161,14 @@ MarkdownReadingPlace _resolvePlaceAgainstBlocks(
   final double fraction = place.offsetFraction.isNaN
       ? 0.0
       : place.offsetFraction.clamp(0.0, 1.0);
+  final bool keepsItem = named && blocks[index] is ListNode;
   return MarkdownReadingPlace(
     blockIndex: index,
     blockId: blocks[index].blockId,
     offsetFraction: fraction,
+    itemId: keepsItem ? place.itemId : null,
+    itemIndex: keepsItem ? place.itemIndex : null,
+    nestedBlockId: named ? place.nestedBlockId : null,
   );
 }
 
@@ -3878,6 +4315,8 @@ final class _PlaceJump {
     required this.wantItem,
     required this.searchFraction,
     required this.search,
+    this.nestedPath,
+    this.nestedLine,
   });
 
   final MarkdownDocument document;
@@ -3889,6 +4328,14 @@ final class _PlaceJump {
   /// [fraction] as a fraction of the whole block, which [search] steps by.
   final double searchFraction;
   final _BlockSearch search;
+
+  /// Path from the block at [docIndex] to the place's nested block, or
+  /// `null` when the place names none inside that block.
+  final List<MarkdownBlockNode>? nestedPath;
+
+  /// The line [place]'s fraction falls on inside the last block of
+  /// [nestedPath]; set exactly when [nestedPath] is.
+  final int? nestedLine;
 }
 
 /// Bracketing search over mounted block extents that steps a scroll position

@@ -16,6 +16,7 @@ import 'package:markdown_engine/src/ast.dart'
 import 'package:markdown_engine/src/html_block_parser.dart'
     show HtmlBlockEntry, ResolvedHtmlFragment;
 
+import 'block_anchor_registry.dart';
 import 'block_scope.dart';
 import 'built_in_math.dart';
 import 'built_in_mermaid.dart';
@@ -50,7 +51,10 @@ final class MarkdownBlockRenderContext {
     this.suppressNestedBlockScope = false,
     this.inlinePositionSpan,
     this.softBreakAsHardBreak = false,
-  });
+    this.blockAnchors,
+  }) : nestedBlockWrap =
+           (spanRoot != null && !suppressNestedBlockScope ? 1 : 0) |
+           (blockAnchors != null && !suppressNestedBlockScope ? 2 : 0);
 
   /// Active visual theme.
   final MarkdownThemeData theme;
@@ -122,6 +126,15 @@ final class MarkdownBlockRenderContext {
   /// document's options.
   final bool softBreakAsHardBreak;
 
+  /// The host's registry of nested-block render boxes, or `null` when the
+  /// host tracks none.
+  final MarkdownBlockAnchorRegistry? blockAnchors;
+
+  /// What wraps a block built inside another block, from this context's own
+  /// fields: bit `1` a [MarkdownBlockScope] on [spanRoot], bit `2` a
+  /// [MarkdownBlockAnchor] in [blockAnchors]; `0` when nothing does.
+  final int nestedBlockWrap;
+
   /// Returns a derived context with selected fields overridden.
   MarkdownBlockRenderContext copyWith({
     MarkdownThemeData? theme,
@@ -156,6 +169,7 @@ final class MarkdownBlockRenderContext {
       suppressNestedBlockScope: suppressNestedBlockScope,
       inlinePositionSpan: inlinePositionSpan,
       softBreakAsHardBreak: softBreakAsHardBreak,
+      blockAnchors: blockAnchors,
     );
   }
 
@@ -188,6 +202,7 @@ final class MarkdownBlockRenderContext {
       suppressNestedBlockScope: suppressNestedBlockScope,
       inlinePositionSpan: inlinePositionSpan,
       softBreakAsHardBreak: softBreakAsHardBreak,
+      blockAnchors: blockAnchors,
     );
   }
 
@@ -216,6 +231,7 @@ final class MarkdownBlockRenderContext {
       suppressNestedBlockScope: suppressNestedBlockScope,
       inlinePositionSpan: inlinePositionSpan,
       softBreakAsHardBreak: softBreakAsHardBreak,
+      blockAnchors: blockAnchors,
     );
   }
 
@@ -245,6 +261,7 @@ final class MarkdownBlockRenderContext {
       suppressNestedBlockScope: true,
       inlinePositionSpan: inlinePositionSpan,
       softBreakAsHardBreak: softBreakAsHardBreak,
+      blockAnchors: blockAnchors,
     );
   }
 
@@ -276,6 +293,7 @@ final class MarkdownBlockRenderContext {
       suppressNestedBlockScope: suppressNestedBlockScope,
       inlinePositionSpan: inlinePositionSpan,
       softBreakAsHardBreak: softBreakAsHardBreak,
+      blockAnchors: blockAnchors,
     );
   }
 
@@ -301,7 +319,8 @@ final class MarkdownBlockRenderContext {
           identical(spanRoot, other.spanRoot) &&
           suppressNestedBlockScope == other.suppressNestedBlockScope &&
           inlinePositionSpan == other.inlinePositionSpan &&
-          softBreakAsHardBreak == other.softBreakAsHardBreak;
+          softBreakAsHardBreak == other.softBreakAsHardBreak &&
+          identical(blockAnchors, other.blockAnchors);
 
   @override
   int get hashCode => Object.hash(
@@ -324,6 +343,7 @@ final class MarkdownBlockRenderContext {
     suppressNestedBlockScope,
     inlinePositionSpan,
     softBreakAsHardBreak,
+    blockAnchors,
   );
 }
 
@@ -910,19 +930,33 @@ const EdgeInsetsDirectional _defaultFirstBacklinkPadding =
 const EdgeInsetsDirectional _defaultRepeatBacklinkPadding =
     EdgeInsetsDirectional.only(start: 6.0);
 
+/// The one gate every block built inside another block passes: the anchor
+/// and the span scope that [MarkdownBlockRenderContext.nestedBlockWrap] asks
+/// for, or [built] itself.
 Widget _wrapNestedBlockScope(
   MarkdownBlockRenderContext renderContext,
   MarkdownBlockNode node,
   Widget built,
 ) {
-  final RootBlockSpanHandle? root = renderContext.spanRoot;
-  if (root == null || renderContext.suppressNestedBlockScope) {
+  final int wrap = renderContext.nestedBlockWrap;
+  if (wrap == 0) {
     return built;
   }
-  return buildHandledMarkdownBlockScope(
-    handle: root.childHandleFor(node.blockId, node.span),
-    child: built,
-  );
+  Widget result = built;
+  if (wrap & 2 != 0) {
+    result = MarkdownBlockAnchor(
+      registry: renderContext.blockAnchors!,
+      blockId: node.blockId,
+      child: result,
+    );
+  }
+  if (wrap & 1 != 0) {
+    result = buildHandledMarkdownBlockScope(
+      handle: renderContext.spanRoot!.childHandleFor(node.blockId, node.span),
+      child: result,
+    );
+  }
+  return result;
 }
 
 /// Builds a native Flutter widget for any [MarkdownBlockNode].
@@ -1749,7 +1783,9 @@ Widget _buildBlockQuote(
     foreground: theme.effectiveBlockquoteForeground,
     codeForeground: theme.codeForeground ?? theme.foreground,
   );
-  if (node.children.length == 1 && node.children.first is ParagraphNode) {
+  if (renderContext.nestedBlockWrap & 2 == 0 &&
+      node.children.length == 1 &&
+      node.children.first is ParagraphNode) {
     final ParagraphNode para = node.children.first as ParagraphNode;
     if (canBuildFastSimpleInlines(para.children)) {
       final MarkdownRenderEnvironment env =
@@ -3183,9 +3219,7 @@ Widget _buildHtmlChildBlock(
   required bool emitTopLevelSemantics,
 }) {
   final MarkdownBlockRenderContext childContext =
-      !renderContext.resolveHtml &&
-          renderContext.spanRoot != null &&
-          !renderContext.suppressNestedBlockScope
+      !renderContext.resolveHtml && renderContext.nestedBlockWrap != 0
       ? renderContext.withSuppressNestedBlockScope()
       : renderContext;
   if (block is HeadingNode) {

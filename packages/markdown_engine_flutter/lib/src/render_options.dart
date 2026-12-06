@@ -32,6 +32,7 @@ final class MarkdownRenderOptions {
     this.copyTextStyle = MarkdownTextStyle.source,
     this.virtualizeContainerItems = false,
     this.followStreamEnd = false,
+    this.alignNestedBlocks = false,
   });
 
   /// Controls which headings emit `Semantics(header: true)` nodes.
@@ -97,12 +98,45 @@ final class MarkdownRenderOptions {
   /// Defaults to `false`.
   final bool followStreamEnd;
 
+  /// Whether jumps put a block nested inside another block at the top of the
+  /// viewport, as they put a top-level block.
+  ///
+  /// When `true`, the view tracks the position of every block it builds
+  /// inside another block (a heading or paragraph in a block quote, list
+  /// item, alert, footnote, `<details>` body, figure, aligned block,
+  /// definition, or resolved HTML block).
+  /// `MarkdownController.scrollToLine` then puts the innermost block that
+  /// holds the line at the viewport top, at the line's fraction of that
+  /// block's lines, and reports a `MarkdownReadingPlace` whose
+  /// `MarkdownReadingPlace.nestedBlockId` names it.
+  /// `MarkdownController.jumpToPlace`, `initialPlace` and
+  /// `MarkdownController.lineOfPlace` honour such a place, and
+  /// `MarkdownController.scrollToAnchor` reports one for a nested target.
+  ///
+  /// A nested block that is not built (inside a closed `<details>`, or under
+  /// a builder that leaves out the engine's body) is stood in for by the
+  /// innermost enclosing block that is built: at the line's fraction of that
+  /// block's lines, or at its top when it is a closed `<details>`.
+  ///
+  /// Takes effect on a view with a `MarkdownController` (or the controller
+  /// `MarkdownView` makes for an `initialPlace` without one). Ignored by the
+  /// single-canvas streaming path, which builds no block widgets. Each built
+  /// nested block is wrapped in one layout-transparent render box, so a
+  /// consumer builder whose result must be the direct child of a particular
+  /// parent (a `ParentDataWidget` such as `Expanded`) does not apply there.
+  ///
+  /// Defaults to `false`. A line inside a nested block then places its
+  /// top-level block, or its item of a virtualized list, at the line's
+  /// fraction of that block's lines.
+  final bool alignNestedBlocks;
+
   /// Returns a copy with selected fields replaced.
   MarkdownRenderOptions copyWith({
     MarkdownHeadingSemantics? headingSemantics,
     MarkdownTextStyle? copyTextStyle,
     bool? virtualizeContainerItems,
     bool? followStreamEnd,
+    bool? alignNestedBlocks,
   }) {
     return MarkdownRenderOptions(
       headingSemantics: headingSemantics ?? this.headingSemantics,
@@ -110,6 +144,7 @@ final class MarkdownRenderOptions {
       virtualizeContainerItems:
           virtualizeContainerItems ?? this.virtualizeContainerItems,
       followStreamEnd: followStreamEnd ?? this.followStreamEnd,
+      alignNestedBlocks: alignNestedBlocks ?? this.alignNestedBlocks,
     );
   }
 
@@ -120,7 +155,8 @@ final class MarkdownRenderOptions {
           headingSemantics == other.headingSemantics &&
           copyTextStyle == other.copyTextStyle &&
           virtualizeContainerItems == other.virtualizeContainerItems &&
-          followStreamEnd == other.followStreamEnd;
+          followStreamEnd == other.followStreamEnd &&
+          alignNestedBlocks == other.alignNestedBlocks;
 
   @override
   int get hashCode => Object.hash(
@@ -128,6 +164,7 @@ final class MarkdownRenderOptions {
     copyTextStyle,
     virtualizeContainerItems,
     followStreamEnd,
+    alignNestedBlocks,
   );
 
   @override
@@ -136,7 +173,8 @@ final class MarkdownRenderOptions {
       'headingSemantics: $headingSemantics, '
       'copyTextStyle: $copyTextStyle, '
       'virtualizeContainerItems: $virtualizeContainerItems, '
-      'followStreamEnd: $followStreamEnd)';
+      'followStreamEnd: $followStreamEnd'
+      '${alignNestedBlocks ? ', alignNestedBlocks: true' : ''})';
 }
 
 /// Package-internal state machine keeping a scrollable Markdown viewport pinned

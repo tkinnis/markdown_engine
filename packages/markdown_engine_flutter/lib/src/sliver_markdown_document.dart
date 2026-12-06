@@ -2,11 +2,16 @@ import 'dart:math' as math;
 import 'dart:typed_data' show Float64List;
 
 import 'package:flutter/foundation.dart'
-    show ValueListenable, ValueNotifier, precisionErrorTolerance;
+    show
+        ValueListenable,
+        ValueNotifier,
+        precisionErrorTolerance,
+        visibleForTesting;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart';
 
+import 'block_anchor_registry.dart';
 import 'block_renderer.dart';
 import 'block_scope.dart';
 import 'block_selection.dart';
@@ -258,7 +263,8 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     implements
         BlockSpanLookupHost,
         BlockVisibilitySource,
-        BlockVisibilityLookupHost {
+        BlockVisibilityLookupHost,
+        BlockAnchorHostDebug {
   late List<MarkdownBlockNode> _visibleBlocks;
   Map<String, int>? _idToIndex;
   MarkdownThemeData? _ambientTheme;
@@ -298,6 +304,20 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
   MarkdownBlockSelectionBook? _itemSelectionBook;
   Map<String, ({Object identity, MarkdownListRowPlan plan})>? _listPlans;
   MarkdownController? _virtualHostController;
+
+  // Nested-block anchors: both null unless `alignNestedBlocks` is on and a
+  // controller jumps this sliver.
+  MarkdownBlockAnchorRegistry? _anchorRegistry;
+  MarkdownController? _anchorController;
+
+  @override
+  @visibleForTesting
+  int get debugAnchorRegistryCount => _anchorRegistry == null ? 0 : 1;
+
+  @override
+  @visibleForTesting
+  int get debugSpanHandleCount =>
+      (_spanHandles?.length ?? 0) + (_retiredSpanHandles?.entries.length ?? 0);
 
   @override
   bool get usesOwnBlockKey => false;
@@ -371,6 +391,36 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       });
     }
     return registry.visibleBlocks;
+  }
+
+  /// Creates, moves or drops the anchor registry and its registration with
+  /// the controller that jumps this sliver: [SliverMarkdownDocument.controller],
+  /// or the controller an enclosing streaming view makes for its initial
+  /// place.
+  void _syncAnchorRegistry() {
+    final MarkdownController? jumpController =
+        widget.renderOptions.alignNestedBlocks
+        ? (widget.controller ??
+              MarkdownStreamingHostScope.readOnly(context)?.blockRegistry)
+        : null;
+    final MarkdownController? previous = _anchorController;
+    if (identical(previous, jumpController)) {
+      return;
+    }
+    final MarkdownBlockAnchorRegistry? existing = _anchorRegistry;
+    if (previous != null && existing != null) {
+      setControllerAnchorRegistry(previous, existing, enabled: false);
+    }
+    _anchorController = jumpController;
+    if (jumpController == null) {
+      _anchorRegistry = null;
+      return;
+    }
+    setControllerAnchorRegistry(
+      jumpController,
+      _anchorRegistry ??= MarkdownBlockAnchorRegistry(),
+      enabled: true,
+    );
   }
 
   void _attachToController(MarkdownController? controller) {
@@ -476,6 +526,9 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     _rebuildIndexCache();
     _attachToController(widget.controller);
     _syncControllerDocument();
+    if (widget.renderOptions.alignNestedBlocks) {
+      _syncAnchorRegistry();
+    }
   }
 
   @override
@@ -502,6 +555,9 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       }
     }
     _syncControllerDocument();
+    if (widget.renderOptions.alignNestedBlocks || _anchorRegistry != null) {
+      _syncAnchorRegistry();
+    }
     if (!identical(oldWidget.document, widget.document) ||
         oldWidget.showFrontmatter != widget.showFrontmatter ||
         oldWidget.startBlockIndex != widget.startBlockIndex ||
@@ -584,6 +640,16 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
 
   @override
   void dispose() {
+    final MarkdownController? anchorController = _anchorController;
+    if (anchorController != null) {
+      setControllerAnchorRegistry(
+        anchorController,
+        _anchorRegistry!,
+        enabled: false,
+      );
+      _anchorController = null;
+      _anchorRegistry = null;
+    }
     final MarkdownController? attached = _attachedController;
     if (attached != null) {
       detachControllerHostSource(attached, this);
@@ -953,6 +1019,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       environment: env,
       resolvedBodyStyle: env.resolveTextStyle(resolvedTheme.bodyTextStyle()),
       softBreakAsHardBreak: widget.document.options.softBreakAsHardBreak,
+      blockAnchors: _anchorRegistry,
     );
 
     final Widget? cached = _cachedSliver;

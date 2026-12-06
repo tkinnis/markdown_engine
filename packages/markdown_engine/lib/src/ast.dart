@@ -6292,6 +6292,167 @@ void _descendDefinitionListAtLine(
   );
 }
 
+/// Package-internal walk resolving the outer-to-inner block path from [root]
+/// to the block whose [MarkdownBlockNode.blockId] is [blockId], or `null`
+/// when neither [root] nor a block below it has that id.
+///
+/// The walk descends exactly the blocks [_holdsBlocks] accepts, reading their
+/// stored children with the offset and line deltas accumulated from [root],
+/// so a visited block is never copied. Only the entries of the found path
+/// are shifted, each with the deltas [resolveBlockPathAtLine] gives it, so
+/// [resolveLineOfBlockPath] reads the same nodes for either path.
+List<MarkdownBlockNode>? resolveBlockPathToId(
+  MarkdownBlockNode root,
+  String blockId,
+) {
+  final List<MarkdownBlockNode>? innerFirst = _pathToIdFrom(
+    root,
+    0,
+    0,
+    blockId,
+  );
+  if (innerFirst == null) {
+    return null;
+  }
+  return freezeFreshList(innerFirst.reversed.toList(growable: false));
+}
+
+/// The path from [raw], stored with the deltas [offD] and [lineD], to the
+/// block with [id], innermost entry first, or `null`.
+List<MarkdownBlockNode>? _pathToIdFrom(
+  MarkdownBlockNode raw,
+  int offD,
+  int lineD,
+  String id,
+) {
+  if (raw.blockId == id) {
+    return <MarkdownBlockNode>[raw.shiftSpan(offD, lineD)];
+  }
+  if (!_holdsBlocks(raw)) {
+    return null;
+  }
+  final List<MarkdownBlockNode>? found;
+  switch (raw) {
+    case BlockQuoteNode():
+      found = _pathToIdIn(
+        raw._children,
+        offD + raw._childOffsetDelta,
+        lineD + raw._childLineDelta,
+        id,
+      );
+    case AlertNode():
+      found = _pathToIdIn(
+        raw._children,
+        offD + raw._childOffsetDelta,
+        lineD + raw._childLineDelta,
+        id,
+      );
+    case ListNode():
+      found = _pathToIdIn(
+        raw._items,
+        offD + raw._childOffsetDelta,
+        lineD + raw._childLineDelta,
+        id,
+      );
+    case ListItemNode():
+      found = _pathToIdIn(
+        raw._children,
+        offD + raw._childOffsetDelta,
+        lineD + raw._childLineDelta,
+        id,
+      );
+    case DetailsBlockNode():
+      found = _pathToIdIn(
+        raw._children,
+        offD + raw._childOffsetDelta,
+        lineD + raw._childLineDelta,
+        id,
+      );
+    case AlignedBlockNode():
+      found = _pathToIdIn(
+        raw._children,
+        offD + raw._childOffsetDelta,
+        lineD + raw._childLineDelta,
+        id,
+      );
+    case FigureBlockNode():
+      found = _pathToIdIn(
+        raw._children,
+        offD + raw._childOffsetDelta,
+        lineD + raw._childLineDelta,
+        id,
+      );
+    case FootnoteDefinitionNode():
+      found = _pathToIdIn(
+        raw._children,
+        offD + raw._childOffsetDelta,
+        lineD + raw._childLineDelta,
+        id,
+      );
+    case FootnoteSectionNode():
+      found = _pathToIdIn(
+        raw._definitions,
+        offD + raw._childOffsetDelta,
+        lineD + raw._childLineDelta,
+        id,
+      );
+    case HtmlBlockNode():
+      found = _pathToIdIn(
+        raw._preResolved!.blocks,
+        offD + raw._childOffsetDelta,
+        lineD + raw._childLineDelta,
+        id,
+      );
+    case DefinitionListNode():
+      List<MarkdownBlockNode>? inGroups;
+      for (final DefinitionGroup group in raw._groups) {
+        final int groupOffD =
+            offD + raw._childOffsetDelta + group._childOffsetDelta;
+        final int groupLineD =
+            lineD + raw._childLineDelta + group._childLineDelta;
+        for (final List<MarkdownBlockNode> definition in group._definitions) {
+          inGroups = _pathToIdIn(definition, groupOffD, groupLineD, id);
+          if (inGroups != null) {
+            break;
+          }
+        }
+        if (inGroups != null) {
+          break;
+        }
+      }
+      found = inGroups;
+    default:
+      // [_holdsBlocks] owns the set of blocks that hold none; every other
+      // type has its arm above.
+      assert(!_holdsBlocks(raw), 'a block that holds blocks has no arm');
+      found = null;
+  }
+  found?.add(raw.shiftSpan(offD, lineD));
+  return found;
+}
+
+/// The first path to the block with [id] below one of [rawChildren], stored
+/// with the deltas [offD] and [lineD], innermost entry first, or `null`.
+List<MarkdownBlockNode>? _pathToIdIn(
+  List<MarkdownBlockNode> rawChildren,
+  int offD,
+  int lineD,
+  String id,
+) {
+  for (int i = 0; i < rawChildren.length; i++) {
+    final List<MarkdownBlockNode>? found = _pathToIdFrom(
+      rawChildren[i],
+      offD,
+      lineD,
+      id,
+    );
+    if (found != null) {
+      return found;
+    }
+  }
+  return null;
+}
+
 /// Package-internal logarithmic search resolving the outer-to-inner block
 /// path at 1-based normalized [line], from parse-time spans through
 /// [_effectiveLines]. Keeps no state between calls.

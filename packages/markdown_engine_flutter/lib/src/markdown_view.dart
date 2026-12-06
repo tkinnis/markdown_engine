@@ -1,6 +1,7 @@
 import 'dart:async' show scheduleMicrotask;
 
-import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, visibleForTesting;
 // Keeps MaterialLocalizations/SelectionArea compatibility with Flutter 3.32-3.50+ callers.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart'
@@ -10,6 +11,7 @@ import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart';
 
+import 'block_anchor_registry.dart';
 import 'block_renderer.dart';
 import 'block_scope.dart';
 import 'block_selection.dart';
@@ -2504,7 +2506,7 @@ final class _NonScrollingPayloadHost extends StatefulWidget {
 
 final class _NonScrollingPayloadHostState
     extends State<_NonScrollingPayloadHost>
-    implements BlockSpanLookupHost {
+    implements BlockSpanLookupHost, BlockAnchorHostDebug {
   late MarkdownThemeData _ambientTheme;
   late MarkdownRenderEnvironment _environment;
   List<MarkdownBlockNode>? _lastVisibleBlocks;
@@ -2521,8 +2523,49 @@ final class _NonScrollingPayloadHostState
   RetiredSpanHandleTracker? _retiredSpanHandles;
   MarkdownBlockSelectionBook? _selectionBook;
 
+  // Nested-block anchors: both null unless the payload has
+  // `alignNestedBlocks` on and a controller.
+  MarkdownBlockAnchorRegistry? _anchorRegistry;
+  MarkdownController? _anchorController;
+
+  @override
+  @visibleForTesting
+  int get debugAnchorRegistryCount => _anchorRegistry == null ? 0 : 1;
+
+  @override
+  @visibleForTesting
+  int get debugSpanHandleCount =>
+      (_spanHandles?.length ?? 0) + (_retiredSpanHandles?.entries.length ?? 0);
+
   @override
   bool get usesOwnBlockKey => false;
+
+  /// Creates, moves or drops the anchor registry and its registration with
+  /// the payload's controller.
+  void _syncAnchorRegistry() {
+    final _MarkdownViewPayload p = widget.payloadListenable.value;
+    final MarkdownController? jumpController = p.renderOptions.alignNestedBlocks
+        ? p.controller
+        : null;
+    final MarkdownController? previous = _anchorController;
+    if (identical(previous, jumpController)) {
+      return;
+    }
+    final MarkdownBlockAnchorRegistry? existing = _anchorRegistry;
+    if (previous != null && existing != null) {
+      setControllerAnchorRegistry(previous, existing, enabled: false);
+    }
+    _anchorController = jumpController;
+    if (jumpController == null) {
+      _anchorRegistry = null;
+      return;
+    }
+    setControllerAnchorRegistry(
+      jumpController,
+      _anchorRegistry ??= MarkdownBlockAnchorRegistry(),
+      enabled: true,
+    );
+  }
 
   @override
   ValueListenable<SourceSpan>? resolveTopLevelSpanForBlockId(String? blockId) {
@@ -2575,6 +2618,9 @@ final class _NonScrollingPayloadHostState
   void initState() {
     super.initState();
     widget.payloadListenable.addListener(_onPayloadChanged);
+    if (widget.payloadListenable.value.renderOptions.alignNestedBlocks) {
+      _syncAnchorRegistry();
+    }
   }
 
   @override
@@ -2590,11 +2636,25 @@ final class _NonScrollingPayloadHostState
     if (!identical(oldWidget.payloadListenable, widget.payloadListenable)) {
       oldWidget.payloadListenable.removeListener(_onPayloadChanged);
       widget.payloadListenable.addListener(_onPayloadChanged);
+      if (widget.payloadListenable.value.renderOptions.alignNestedBlocks ||
+          _anchorRegistry != null) {
+        _syncAnchorRegistry();
+      }
     }
   }
 
   @override
   void dispose() {
+    final MarkdownController? anchorController = _anchorController;
+    if (anchorController != null) {
+      setControllerAnchorRegistry(
+        anchorController,
+        _anchorRegistry!,
+        enabled: false,
+      );
+      _anchorController = null;
+      _anchorRegistry = null;
+    }
     widget.payloadListenable.removeListener(_onPayloadChanged);
     _cachedBlockNodes.clear();
     final Map<String, RootBlockSpanHandle>? handles = _spanHandles;
@@ -2615,6 +2675,10 @@ final class _NonScrollingPayloadHostState
 
   void _onPayloadChanged() {
     if (mounted) {
+      if (widget.payloadListenable.value.renderOptions.alignNestedBlocks ||
+          _anchorRegistry != null) {
+        _syncAnchorRegistry();
+      }
       setState(() {});
     }
   }
@@ -2686,6 +2750,7 @@ final class _NonScrollingPayloadHostState
       environment: env,
       resolvedBodyStyle: env.resolveTextStyle(resolvedTheme.bodyTextStyle()),
       softBreakAsHardBreak: p.document.options.softBreakAsHardBreak,
+      blockAnchors: _anchorRegistry,
     );
     if (_blockCacheContext != renderContext) {
       _clearPerBlockCache();
