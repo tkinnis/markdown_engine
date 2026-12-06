@@ -12,6 +12,7 @@ import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart';
 
 import 'block_anchor_registry.dart';
+import 'block_decorations.dart';
 import 'block_renderer.dart';
 import 'block_scope.dart';
 import 'block_selection.dart';
@@ -162,6 +163,7 @@ final class SliverMarkdownDocument extends StatefulWidget {
     this.endBlockIndex,
     this.trailingBlockSpacing = false,
     this.streamingNormalizedSource,
+    this.blockDecorations,
   });
 
   /// Parsed immutable [MarkdownDocument] whose blocks are lazily materialized.
@@ -219,6 +221,15 @@ final class SliverMarkdownDocument extends StatefulWidget {
   /// Mermaid blocks (`!node.isFenceClosed`) on their streaming preview card
   /// until their fence closes or [streamingNormalizedSource] becomes `null`.
   final String? streamingNormalizedSource;
+
+  /// Blocks to mark with a host-painted decoration, or `null` (the default)
+  /// for none. With `null` the sliver builds, lays out and paints exactly as
+  /// it would without this parameter.
+  ///
+  /// When set, every top-level row and every block built inside another
+  /// block is wrapped in one layout-transparent render box, and a change of
+  /// the decorated ids only repaints; see [MarkdownBlockDecorations].
+  final MarkdownBlockDecorations? blockDecorations;
 
   /// Returns the visible top-level blocks for [document] honoring
   /// [showFrontmatter] and optional `[startBlockIndex, endBlockIndex)` slice
@@ -305,14 +316,26 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
   Map<String, ({Object identity, MarkdownListRowPlan plan})>? _listPlans;
   MarkdownController? _virtualHostController;
 
-  // Nested-block anchors: both null unless `alignNestedBlocks` is on and a
-  // controller jumps this sliver.
+  // Block anchors: the registry exists while a controller jumps this sliver
+  // with `alignNestedBlocks` or a decoration hook is set; the controller is
+  // the jump controller it is registered with, or null.
   MarkdownBlockAnchorRegistry? _anchorRegistry;
   MarkdownController? _anchorController;
 
   @override
   @visibleForTesting
   int get debugAnchorRegistryCount => _anchorRegistry == null ? 0 : 1;
+
+  @override
+  @visibleForTesting
+  MarkdownBlockAnchorRegistry? get debugAnchorRegistry => _anchorRegistry;
+
+  /// Whether this sliver has, or may need, an anchor registry; read in the
+  /// lifecycle methods only.
+  bool get _mayHoldAnchorRegistry =>
+      widget.renderOptions.alignNestedBlocks ||
+      widget.blockDecorations != null ||
+      _anchorRegistry != null;
 
   @override
   @visibleForTesting
@@ -393,34 +416,45 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     return registry.visibleBlocks;
   }
 
-  /// Creates, moves or drops the anchor registry and its registration with
-  /// the controller that jumps this sliver: [SliverMarkdownDocument.controller],
-  /// or the controller an enclosing `MarkdownView` makes to restore its
-  /// initial place. A controller that only records visible blocks never
-  /// jumps, so it gets no registry.
+  /// Creates, keeps or drops the anchor registry, sets its decoration hook,
+  /// and moves its registration to the controller that jumps this sliver.
+  ///
+  /// The registry exists while a jump controller or a decoration hook does.
+  /// The jump controller is [SliverMarkdownDocument.controller], or the
+  /// controller an enclosing `MarkdownView` makes to restore its initial
+  /// place, under `alignNestedBlocks`; only it measures this sliver's
+  /// anchors, so a registry kept for decorations alone is registered with
+  /// no controller. A controller that only records visible blocks never
+  /// jumps, so it gets no registration.
   void _syncAnchorRegistry() {
     final MarkdownController? jumpController =
         widget.renderOptions.alignNestedBlocks
         ? (widget.controller ?? _initialPlaceRegistry())
         : null;
+    final MarkdownBlockDecorations? decorations = widget.blockDecorations;
     final MarkdownController? previous = _anchorController;
-    if (identical(previous, jumpController)) {
-      return;
+    MarkdownBlockAnchorRegistry? registry = _anchorRegistry;
+    if (previous != null && !identical(previous, jumpController)) {
+      setControllerAnchorRegistry(previous, registry!, enabled: false);
+      _anchorController = null;
     }
-    final MarkdownBlockAnchorRegistry? existing = _anchorRegistry;
-    if (previous != null && existing != null) {
-      setControllerAnchorRegistry(previous, existing, enabled: false);
-    }
-    _anchorController = jumpController;
-    if (jumpController == null) {
+    if (jumpController == null && decorations == null) {
+      registry?.update(null);
       _anchorRegistry = null;
       return;
     }
-    setControllerAnchorRegistry(
-      jumpController,
-      _anchorRegistry ??= MarkdownBlockAnchorRegistry(),
-      enabled: true,
-    );
+    registry ??= _anchorRegistry = MarkdownBlockAnchorRegistry();
+    // A switch between no hook and a hook changes which builder wraps the
+    // rows; the render context stays equal when the registry stays, so the
+    // cached sliver is dropped here.
+    if (registry.update(decorations)) {
+      _cachedSliver = null;
+    }
+    if (jumpController != null &&
+        !identical(_anchorController, jumpController)) {
+      setControllerAnchorRegistry(jumpController, registry, enabled: true);
+      _anchorController = jumpController;
+    }
   }
 
   /// The controller an enclosing `MarkdownView` made to restore its initial
@@ -537,7 +571,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     _rebuildIndexCache();
     _attachToController(widget.controller);
     _syncControllerDocument();
-    if (widget.renderOptions.alignNestedBlocks) {
+    if (_mayHoldAnchorRegistry) {
       _syncAnchorRegistry();
     }
   }
@@ -566,7 +600,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       }
     }
     _syncControllerDocument();
-    if (widget.renderOptions.alignNestedBlocks || _anchorRegistry != null) {
+    if (_mayHoldAnchorRegistry) {
       _syncAnchorRegistry();
     }
     if (!identical(oldWidget.document, widget.document) ||
@@ -651,14 +685,18 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
 
   @override
   void dispose() {
-    final MarkdownController? anchorController = _anchorController;
-    if (anchorController != null) {
-      setControllerAnchorRegistry(
-        anchorController,
-        _anchorRegistry!,
-        enabled: false,
-      );
-      _anchorController = null;
+    final MarkdownBlockAnchorRegistry? anchorRegistry = _anchorRegistry;
+    if (anchorRegistry != null) {
+      final MarkdownController? anchorController = _anchorController;
+      if (anchorController != null) {
+        setControllerAnchorRegistry(
+          anchorController,
+          anchorRegistry,
+          enabled: false,
+        );
+        _anchorController = null;
+      }
+      anchorRegistry.update(null);
       _anchorRegistry = null;
     }
     final MarkdownController? attached = _attachedController;
@@ -879,12 +917,16 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         list,
         renderContext,
       );
-      final bool lastItem = index == list.items.length - 1;
-      final double bottomSpacing = !lastItem
-          ? plan.itemGap
-          : (blockIndex == blocks.length - 1 && !trailingSpacing)
-          ? 0.0
-          : blockSpacing;
+      final double bottomSpacing = _itemRowBottomSpacing(
+        lastItem: index == list.items.length - 1,
+        itemGap: plan.itemGap,
+        hasBottomSpacing: blockHasBottomSpacing(
+          blockIndex,
+          blocks.length,
+          trailingSpacing: trailingSpacing,
+        ),
+        blockSpacing: blockSpacing,
+      );
       final _ItemCacheEntry? entry = cache[itemId];
       final int epoch = itemBook?.epochFor(itemId, row) ?? 0;
       final bool sameContent =
@@ -983,6 +1025,62 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         plan: plan,
       );
       return top;
+    };
+  }
+
+  /// Row builder of a sliver with a decoration hook: [base]'s row inside a
+  /// row anchor built on every call, so the row's list position is the one
+  /// the sliver shows and enters no row cache.
+  NullableIndexedWidgetBuilder _decoratingRowBuilder({
+    required NullableIndexedWidgetBuilder base,
+    required MarkdownBlockAnchorRegistry registry,
+    required MarkdownContainerRows? rows,
+    required List<MarkdownBlockNode> blocks,
+    required MarkdownBlockRenderContext renderContext,
+    required bool trailingSpacing,
+    required double blockSpacing,
+  }) {
+    final bool repaintBoundary = !widget.addRepaintBoundaries;
+    return (BuildContext itemContext, int row) {
+      final Widget? child = base(itemContext, row);
+      if (child == null) {
+        return null;
+      }
+      final int blockIndex = rows?.blockIndexOfRow(row) ?? row;
+      final int? itemIndex = rows?.itemIndexOfRow(row);
+      final MarkdownBlockNode block = blocks[blockIndex];
+      final bool hasBottomSpacing = blockHasBottomSpacing(
+        blockIndex,
+        blocks.length,
+        trailingSpacing: trailingSpacing,
+      );
+      if (itemIndex == null) {
+        return MarkdownRowDecorationAnchor(
+          key: child.key,
+          registry: registry,
+          blockId: block.blockId,
+          bottomSpacing: hasBottomSpacing ? blockSpacing : 0.0,
+          isRepaintBoundary: repaintBoundary,
+          child: child,
+        );
+      }
+      final ListNode list = block as ListNode;
+      final int itemCount = list.items.length;
+      return MarkdownRowDecorationAnchor(
+        key: child.key,
+        registry: registry,
+        blockId: list.blockId,
+        bottomSpacing: _itemRowBottomSpacing(
+          lastItem: itemIndex == itemCount - 1,
+          itemGap: _planFor(itemContext, list, renderContext).itemGap,
+          hasBottomSpacing: hasBottomSpacing,
+          blockSpacing: blockSpacing,
+        ),
+        isRepaintBoundary: repaintBoundary,
+        itemIndex: itemIndex,
+        itemCount: itemCount,
+        child: child,
+      );
     };
   }
 
@@ -1092,8 +1190,11 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     Widget? buildBlock(BuildContext itemContext, int index) {
       final MarkdownBlockNode block = blocks[index];
       final String blockId = block.blockId;
-      final bool hasBottomSpacing =
-          !(index == blocks.length - 1 && !trailingSpacing);
+      final bool hasBottomSpacing = blockHasBottomSpacing(
+        index,
+        blocks.length,
+        trailingSpacing: trailingSpacing,
+      );
       final bool needsBlockScope =
           baseNeedsScope ||
           (_spanHandles != null && _spanHandles!.containsKey(blockId));
@@ -1251,9 +1352,37 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       return top;
     }
 
+    final NullableIndexedWidgetBuilder baseRow = rows == null
+        ? buildBlock
+        : _virtualRowBuilder(
+            rows: rows,
+            blocks: blocks,
+            buildBlock: buildBlock,
+            renderContext: renderContext,
+            itemBook: itemBook,
+            trailingSpacing: trailingSpacing,
+            blockSpacing: blockSpacing,
+            latePositions: latePositions,
+            anyConsumerBuilder: anyConsumerBuilder,
+            baseNeedsScope: baseNeedsScope,
+          );
+    final MarkdownBlockAnchorRegistry? anchors = _anchorRegistry;
+    final NullableIndexedWidgetBuilder rowBuilder =
+        anchors == null || anchors.decorations == null
+        ? baseRow
+        : _decoratingRowBuilder(
+            base: baseRow,
+            registry: anchors,
+            rows: rows,
+            blocks: blocks,
+            renderContext: renderContext,
+            trailingSpacing: trailingSpacing,
+            blockSpacing: blockSpacing,
+          );
+
     final SliverChildBuilderDelegate delegate = rows == null
         ? SliverChildBuilderDelegate(
-            buildBlock,
+            rowBuilder,
             childCount: blocks.length,
             addAutomaticKeepAlives: widget.addAutomaticKeepAlives,
             addRepaintBoundaries: widget.addRepaintBoundaries,
@@ -1268,18 +1397,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             },
           )
         : SliverChildBuilderDelegate(
-            _virtualRowBuilder(
-              rows: rows,
-              blocks: blocks,
-              buildBlock: buildBlock,
-              renderContext: renderContext,
-              itemBook: itemBook,
-              trailingSpacing: trailingSpacing,
-              blockSpacing: blockSpacing,
-              latePositions: latePositions,
-              anyConsumerBuilder: anyConsumerBuilder,
-              baseNeedsScope: baseNeedsScope,
-            ),
+            rowBuilder,
             childCount: rows.rowCount,
             addAutomaticKeepAlives: widget.addAutomaticKeepAlives,
             addRepaintBoundaries: widget.addRepaintBoundaries,
@@ -2172,3 +2290,26 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
     childManager.didFinishLayout();
   }
 }
+
+/// Whether the block at [index] of a host's [blockCount] top-level blocks
+/// has block spacing after it: every block but the last, and the last too
+/// when the host asks for [trailingSpacing].
+bool blockHasBottomSpacing(
+  int index,
+  int blockCount, {
+  required bool trailingSpacing,
+}) => !(index == blockCount - 1 && !trailingSpacing);
+
+/// The spacing after an item row of a list built item by item: the list's
+/// [itemGap] after every item but the last, and the list's own block spacing
+/// after the last.
+double _itemRowBottomSpacing({
+  required bool lastItem,
+  required double itemGap,
+  required bool hasBottomSpacing,
+  required double blockSpacing,
+}) => !lastItem
+    ? itemGap
+    : hasBottomSpacing
+    ? blockSpacing
+    : 0.0;

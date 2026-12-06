@@ -46,6 +46,11 @@ export 'package:markdown_engine/markdown_engine.dart'
         isRemoteImageAddress,
         reconcileBlockIds;
 
+export 'src/block_decorations.dart'
+    show
+        MarkdownBlockDecorationDetails,
+        MarkdownBlockDecorationPainter,
+        MarkdownBlockDecorations;
 export 'src/block_scope.dart' show MarkdownBlockScope;
 export 'src/built_in_renderers.dart' show MarkdownBuiltInRenderers;
 export 'src/controller.dart'

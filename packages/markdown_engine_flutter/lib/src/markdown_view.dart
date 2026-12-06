@@ -12,6 +12,7 @@ import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart';
 
 import 'block_anchor_registry.dart';
+import 'block_decorations.dart';
 import 'block_renderer.dart';
 import 'block_scope.dart';
 import 'block_selection.dart';
@@ -49,6 +50,7 @@ final class MarkdownView extends StatefulWidget {
     this.physics,
     this.shrinkWrap = false,
     this.cacheExtent,
+    this.blockDecorations,
     // ignore: prefer_initializing_formals
   }) : data = data,
        document = null,
@@ -76,6 +78,7 @@ final class MarkdownView extends StatefulWidget {
     this.physics,
     this.shrinkWrap = false,
     this.cacheExtent,
+    this.blockDecorations,
   }) : data = null,
        // ignore: prefer_initializing_formals
        document = document,
@@ -108,6 +111,7 @@ final class MarkdownView extends StatefulWidget {
     this.physics,
     this.shrinkWrap = false,
     this.cacheExtent,
+    this.blockDecorations,
   }) : data = null,
        document = null,
        options = null,
@@ -199,6 +203,16 @@ final class MarkdownView extends StatefulWidget {
   /// Optional sliver cache extent forwarded to the internal [CustomScrollView].
   final double? cacheExtent;
 
+  /// Blocks to mark with a host-painted decoration, or `null` (the default)
+  /// for none. With `null` the view builds, lays out and paints exactly as it
+  /// would without this parameter.
+  ///
+  /// When set, every top-level row and every block built inside another
+  /// block is wrapped in one layout-transparent render box, and a change of
+  /// the decorated ids only repaints; see [MarkdownBlockDecorations]. A
+  /// streamed view keeps to its widget-built paths while it is set.
+  final MarkdownBlockDecorations? blockDecorations;
+
   @override
   State<MarkdownView> createState() => _MarkdownViewState();
 }
@@ -224,6 +238,7 @@ final class _MarkdownViewPayload {
     required this.addAutomaticKeepAlives,
     required this.addRepaintBoundaries,
     required this.useStreamingCanvas,
+    required this.blockDecorations,
     this.canvasListenable,
     this.startBlockIndex = 0,
     this.endBlockIndex,
@@ -246,6 +261,7 @@ final class _MarkdownViewPayload {
   final bool addAutomaticKeepAlives;
   final bool addRepaintBoundaries;
   final bool useStreamingCanvas;
+  final MarkdownBlockDecorations? blockDecorations;
   final ValueListenable<MarkdownStreamingCanvasPayload>? canvasListenable;
   final int startBlockIndex;
   final int? endBlockIndex;
@@ -299,6 +315,7 @@ final class _MarkdownViewState extends State<MarkdownView>
   MarkdownController? _lastPayloadController;
   bool? _lastPayloadShowFrontmatter;
   bool? _lastPayloadRemoteImagesApproved;
+  MarkdownBlockDecorations? _lastPayloadBlockDecorations;
   _StreamRenderMode? _lastStreamMode;
   bool _lastTailWasEmpty = true;
   ValueNotifier<MarkdownStreamingCanvasPayload>? _canvasNotifier;
@@ -414,7 +431,9 @@ final class _MarkdownViewState extends State<MarkdownView>
     List<MarkdownBlockNode> blocks, {
     required bool resetCanvasCache,
   }) {
-    if (_activeController != null || !_canUseStreamingCanvasDelegates) {
+    if (_activeController != null ||
+        widget.blockDecorations != null ||
+        !_canUseStreamingCanvasDelegates) {
       _settledCanvasCheckedCount = 0;
       _settledCanvasSupported = true;
       return false;
@@ -592,6 +611,7 @@ final class _MarkdownViewState extends State<MarkdownView>
         )) {
       final bool tailCanvasOk =
           _activeController == null &&
+          widget.blockDecorations == null &&
           _isTailCanvasSupported(
             blocks,
             settledCount,
@@ -636,6 +656,7 @@ final class _MarkdownViewState extends State<MarkdownView>
       addAutomaticKeepAlives: !isStreamingMode,
       addRepaintBoundaries: isStreamingMode,
       useStreamingCanvas: useStreamingCanvas,
+      blockDecorations: widget.blockDecorations,
       canvasListenable: useStreamingCanvas
           ? (canvasListenable ?? _canvasNotifier)
           : null,
@@ -682,6 +703,7 @@ final class _MarkdownViewState extends State<MarkdownView>
     _lastPayloadController = _activeController;
     _lastPayloadShowFrontmatter = widget.showFrontmatter;
     _lastPayloadRemoteImagesApproved = approved;
+    _lastPayloadBlockDecorations = widget.blockDecorations;
     _lastPayloadPadding = widget.padding;
     _lastPayloadStreamActive = isActiveStream;
     _lastPayloadDocOptions = _document.options;
@@ -716,6 +738,7 @@ final class _MarkdownViewState extends State<MarkdownView>
         !identical(_lastPayloadController, _activeController) ||
         _lastPayloadShowFrontmatter != widget.showFrontmatter ||
         _lastPayloadRemoteImagesApproved != approved ||
+        _lastPayloadBlockDecorations != widget.blockDecorations ||
         _lastPayloadDocOptions != _document.options;
 
     final ({_StreamRenderMode mode, int settledCount}) resolved =
@@ -2508,6 +2531,7 @@ final class _SliverPayloadHostState extends State<_SliverPayloadHost> {
       startBlockIndex: p.startBlockIndex,
       endBlockIndex: p.endBlockIndex,
       trailingBlockSpacing: p.trailingBlockSpacing,
+      blockDecorations: p.blockDecorations,
     );
   }
 }
@@ -2545,8 +2569,9 @@ final class _NonScrollingPayloadHostState
   RetiredSpanHandleTracker? _retiredSpanHandles;
   MarkdownBlockSelectionBook? _selectionBook;
 
-  // Nested-block anchors: both null unless the payload has
-  // `alignNestedBlocks` on and a controller.
+  // Block anchors: the registry exists while the payload has
+  // `alignNestedBlocks` with a controller or a decoration hook; the
+  // controller is the one it is registered with, or null.
   MarkdownBlockAnchorRegistry? _anchorRegistry;
   MarkdownController? _anchorController;
 
@@ -2556,37 +2581,58 @@ final class _NonScrollingPayloadHostState
 
   @override
   @visibleForTesting
+  MarkdownBlockAnchorRegistry? get debugAnchorRegistry => _anchorRegistry;
+
+  /// Whether this host has, or may need, an anchor registry; read in the
+  /// lifecycle methods only.
+  bool get _mayHoldAnchorRegistry {
+    final _MarkdownViewPayload p = widget.payloadListenable.value;
+    return p.renderOptions.alignNestedBlocks ||
+        p.blockDecorations != null ||
+        _anchorRegistry != null;
+  }
+
+  @override
+  @visibleForTesting
   int get debugSpanHandleCount =>
       (_spanHandles?.length ?? 0) + (_retiredSpanHandles?.entries.length ?? 0);
 
   @override
   bool get usesOwnBlockKey => false;
 
-  /// Creates, moves or drops the anchor registry and its registration with
-  /// the payload's controller.
+  /// Creates, keeps or drops the anchor registry, sets its decoration hook,
+  /// and moves its registration to the payload's controller.
+  ///
+  /// The registry exists while the payload has `alignNestedBlocks` with a
+  /// controller, or a decoration hook; it is registered only with that
+  /// controller under `alignNestedBlocks`, so a registry kept for
+  /// decorations alone changes no jump. This host keeps no whole-content
+  /// cache, and every payload change rebuilds it, so a switch of the hook
+  /// needs nothing more here.
   void _syncAnchorRegistry() {
     final _MarkdownViewPayload p = widget.payloadListenable.value;
     final MarkdownController? jumpController = p.renderOptions.alignNestedBlocks
         ? p.controller
         : null;
+    final MarkdownBlockDecorations? decorations = p.blockDecorations;
     final MarkdownController? previous = _anchorController;
-    if (identical(previous, jumpController)) {
-      return;
+    MarkdownBlockAnchorRegistry? registry = _anchorRegistry;
+    if (previous != null && !identical(previous, jumpController)) {
+      setControllerAnchorRegistry(previous, registry!, enabled: false);
+      _anchorController = null;
     }
-    final MarkdownBlockAnchorRegistry? existing = _anchorRegistry;
-    if (previous != null && existing != null) {
-      setControllerAnchorRegistry(previous, existing, enabled: false);
-    }
-    _anchorController = jumpController;
-    if (jumpController == null) {
+    if (jumpController == null && decorations == null) {
+      registry?.update(null);
       _anchorRegistry = null;
       return;
     }
-    setControllerAnchorRegistry(
-      jumpController,
-      _anchorRegistry ??= MarkdownBlockAnchorRegistry(),
-      enabled: true,
-    );
+    registry ??= _anchorRegistry = MarkdownBlockAnchorRegistry();
+    registry.update(decorations);
+    if (jumpController != null &&
+        !identical(_anchorController, jumpController)) {
+      setControllerAnchorRegistry(jumpController, registry, enabled: true);
+      _anchorController = jumpController;
+    }
   }
 
   @override
@@ -2640,7 +2686,7 @@ final class _NonScrollingPayloadHostState
   void initState() {
     super.initState();
     widget.payloadListenable.addListener(_onPayloadChanged);
-    if (widget.payloadListenable.value.renderOptions.alignNestedBlocks) {
+    if (_mayHoldAnchorRegistry) {
       _syncAnchorRegistry();
     }
   }
@@ -2658,8 +2704,7 @@ final class _NonScrollingPayloadHostState
     if (!identical(oldWidget.payloadListenable, widget.payloadListenable)) {
       oldWidget.payloadListenable.removeListener(_onPayloadChanged);
       widget.payloadListenable.addListener(_onPayloadChanged);
-      if (widget.payloadListenable.value.renderOptions.alignNestedBlocks ||
-          _anchorRegistry != null) {
+      if (_mayHoldAnchorRegistry) {
         _syncAnchorRegistry();
       }
     }
@@ -2667,14 +2712,18 @@ final class _NonScrollingPayloadHostState
 
   @override
   void dispose() {
-    final MarkdownController? anchorController = _anchorController;
-    if (anchorController != null) {
-      setControllerAnchorRegistry(
-        anchorController,
-        _anchorRegistry!,
-        enabled: false,
-      );
-      _anchorController = null;
+    final MarkdownBlockAnchorRegistry? anchorRegistry = _anchorRegistry;
+    if (anchorRegistry != null) {
+      final MarkdownController? anchorController = _anchorController;
+      if (anchorController != null) {
+        setControllerAnchorRegistry(
+          anchorController,
+          anchorRegistry,
+          enabled: false,
+        );
+        _anchorController = null;
+      }
+      anchorRegistry.update(null);
       _anchorRegistry = null;
     }
     widget.payloadListenable.removeListener(_onPayloadChanged);
@@ -2697,8 +2746,7 @@ final class _NonScrollingPayloadHostState
 
   void _onPayloadChanged() {
     if (mounted) {
-      if (widget.payloadListenable.value.renderOptions.alignNestedBlocks ||
-          _anchorRegistry != null) {
+      if (_mayHoldAnchorRegistry) {
         _syncAnchorRegistry();
       }
       setState(() {});
@@ -2802,7 +2850,11 @@ final class _NonScrollingPayloadHostState
     ) {
       final MarkdownBlockNode block = visibleBlocks[index];
       final String blockId = block.blockId;
-      final bool hasBottomSpacing = index < visibleBlocks.length - 1;
+      final bool hasBottomSpacing = blockHasBottomSpacing(
+        index,
+        visibleBlocks.length,
+        trailingSpacing: false,
+      );
       final bool needsBlockScope =
           baseNeedsScope ||
           (_spanHandles != null && _spanHandles!.containsKey(blockId));
@@ -2927,6 +2979,30 @@ final class _NonScrollingPayloadHostState
       );
       return top;
     }, growable: false);
+    final MarkdownBlockAnchorRegistry? anchors = _anchorRegistry;
+    if (anchors != null && anchors.decorations != null) {
+      // Rows are wrapped here, outside the block cache, on every build; the
+      // column adds no repaint boundary of its own, so each row anchor is
+      // one.
+      for (int i = 0; i < children.length; i++) {
+        final Widget child = children[i];
+        children[i] = MarkdownRowDecorationAnchor(
+          key: child.key,
+          registry: anchors,
+          blockId: visibleBlocks[i].blockId,
+          bottomSpacing:
+              blockHasBottomSpacing(
+                i,
+                visibleBlocks.length,
+                trailingSpacing: false,
+              )
+              ? blockSpacing
+              : 0.0,
+          isRepaintBoundary: true,
+          child: child,
+        );
+      }
+    }
 
     final Widget column = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
