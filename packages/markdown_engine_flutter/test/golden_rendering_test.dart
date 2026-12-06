@@ -786,10 +786,10 @@ void main() {
           find.byKey(const Key('golden-root')),
           'goldens/$name.png',
         );
-        // Mutations that fail this test: the anchor taking
-        // `TextDirection.ltr` instead of the ambient direction (the right to
-        // left bars move to the left edge); a clip at the row anchor (the
-        // bars outside the rows disappear).
+        // Mutation that fails this test: a row anchor that adds padding of
+        // its own (every block moves). The bars are too few pixels for the
+        // comparator's tolerance; their place and direction are checked
+        // pixel by pixel in block_decorations_test.dart.
       });
     }
   });

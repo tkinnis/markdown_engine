@@ -3,6 +3,8 @@
 // tree when unset, sharing one anchor registry per host with nested jump
 // alignment.
 import 'dart:io';
+import 'dart:typed_data' show ByteData;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -161,6 +163,19 @@ void _record(Canvas canvas, MarkdownBlockDecorationDetails details) =>
 
 void _recordOther(Canvas canvas, MarkdownBlockDecorationDetails details) =>
     _paintedOther.add(details);
+
+const Color _barColor = Color(0xFF3B82F6);
+
+/// A bar three pixels wide in the start padding, beside the block.
+void _gutterBar(Canvas canvas, MarkdownBlockDecorationDetails d) {
+  final double x = d.textDirection == TextDirection.ltr
+      ? d.rowStart - 8.0
+      : d.rowStart + 5.0;
+  canvas.drawRect(
+    Rect.fromLTRB(x, d.rect.top, x + 3.0, d.rect.bottom),
+    Paint()..color = _barColor,
+  );
+}
 
 List<String> _paintedIds() => <String>[
   for (final MarkdownBlockDecorationDetails d in _painted) d.blockId,
@@ -473,10 +488,10 @@ void main() {
         scroll.jumpTo(0.0);
         await tester.pumpAndSettle();
         expectNothing();
-        // Mutations that fail this test: the existence branch of
+        // Mutation that fails this test: the existence branch of
         // `_syncAnchorRegistry` never taken together with
         // `_mayHoldAnchorRegistry` always `true` (a registry with no reason
-        // for one); `nestedBlockWrap` ignoring `blockAnchors == null`.
+        // for one).
       });
     }
   });
@@ -568,12 +583,9 @@ void main() {
           expect(_leafRects(tester, doc), off);
           expect(_painted, isEmpty);
           // Mutations that fail this test: no anchor at the footnote-note
-          // wrap site; anchoring only in `buildMarkdownBlockWidget` (list
-          // items missing); `_buildHtmlChildBlock` suppressing only under
-          // span roots (fragment children anchored under `resolveHtml:
-          // false`); an anchor that does not forward
-          // `computeDistanceToActualBaseline` (list markers shift); a row
-          // anchor that adds padding of its own.
+          // wrap site; `_buildHtmlChildBlock` suppressing only under span
+          // roots (fragment children anchored under `resolveHtml: false`);
+          // a row anchor that adds padding of its own.
         });
       }
     }
@@ -663,6 +675,17 @@ void main() {
       MarkdownBlockDecorations(blockIds: ids, painter: _record),
     );
     expect(_paintedIds(), contains(linkParagraph));
+    // The spacing below a decorated row is inside its anchor and hits
+    // nothing there.
+    final Rect rowRect = _rectOf(tester, linkParagraph);
+    final HitTestResult hit = tester.hitTestOnBinding(
+      Offset(rowRect.left + 4.0, rowRect.bottom + _theme.blockSpacing / 2.0),
+    );
+    final Set<RenderObject> anchors = _anchorBoxes(tester);
+    expect(
+      hit.path.where((HitTestEntry e) => anchors.contains(e.target)),
+      isEmpty,
+    );
     expect(treeOn, treeOff);
     expect(copyOn, copyOff);
     expect(copyOn, contains('A link in text.'));
@@ -673,8 +696,8 @@ void main() {
     expect(taps, <String>['https://example.com']);
     semantics.dispose();
     // Mutations that fail this test: the anchor marking itself a semantics
-    // boundary; `hitTestSelf` returning `true` (the tap lands on the
-    // anchor, not the link).
+    // boundary; `hitTestSelf` returning `true` (the anchor takes hits where
+    // its block has nothing).
   });
 
   testWidgets('a set change repaints the two blocks and nothing else', (
@@ -821,6 +844,78 @@ void main() {
     // instead of the ambient direction.
   });
 
+  group('a mark outside its row', () {
+    for (final TextDirection direction in TextDirection.values) {
+      testWidgets('is painted in the start padding, ${direction.name}', (
+        WidgetTester tester,
+      ) async {
+        final MarkdownDocument doc = _engine.parse(
+          'Top paragraph.\n\n> Quoted paragraph.\n\nLast.\n',
+        );
+        final String top = doc.blocks[0].blockId;
+        final String quoted =
+            (doc.blocks[1] as BlockQuoteNode).children.single.blockId;
+        final _CountingIds ids = _CountingIds(<String>{top, quoted});
+        addTearDown(ids.dispose);
+        const Key probe = ValueKey<String>('probe');
+        await tester.pumpWidget(
+          _app(
+            RepaintBoundary(
+              key: probe,
+              child: MarkdownView.document(
+                document: doc,
+                padding: const EdgeInsetsDirectional.only(start: 12.0),
+                blockDecorations: MarkdownBlockDecorations(
+                  blockIds: ids,
+                  painter: _gutterBar,
+                ),
+              ),
+            ),
+            textDirection: direction,
+          ),
+        );
+        await tester.pumpAndSettle();
+        final RenderRepaintBoundary boundary = tester.renderObject(
+          find.byKey(probe),
+        );
+        final Offset origin = boundary.localToGlobal(Offset.zero);
+        final ByteData bytes = (await tester.runAsync<ByteData?>(() async {
+          final ui.Image image = await boundary.toImage();
+          final ByteData? data = await image.toByteData();
+          image.dispose();
+          return data;
+        }))!;
+        Color at(Offset global) {
+          final Offset p = global - origin;
+          final int i =
+              (p.dy.floor() * boundary.size.width.toInt() + p.dx.floor()) * 4;
+          return Color.fromARGB(
+            bytes.getUint8(i + 3),
+            bytes.getUint8(i),
+            bytes.getUint8(i + 1),
+            bytes.getUint8(i + 2),
+          );
+        }
+
+        final bool ltr = direction == TextDirection.ltr;
+        for (final String id in <String>[top, quoted]) {
+          final MarkdownBlockDecorationDetails d = _registry(tester)
+              .debugDecorationDetailsOf(id)
+              .single;
+          expect(d.textDirection, direction);
+          final double y = d.rect.center.dy;
+          final double start = ltr ? d.rowStart - 6.5 : d.rowStart + 6.5;
+          expect(at(Offset(start, y)), _barColor, reason: id);
+          expect(at(Offset(start, d.rect.bottom + 2.0)), isNot(_barColor));
+        }
+        // Mutations that fail this test: the anchor taking
+        // `TextDirection.ltr` instead of the ambient direction (the right to
+        // left bar lands on the left); a clip at the row anchor (the bar
+        // outside the row is cut away).
+      });
+    }
+  });
+
   testWidgets('a block outside the built range is neither built nor painted', (
     WidgetTester tester,
   ) async {
@@ -862,9 +957,8 @@ void main() {
     scroll.jumpTo(0.0);
     await tester.pumpAndSettle();
     expect(registry.debugAnchorsFor(last.blockId), isEmpty);
-    // Mutations that fail this test: an anchor that does not unregister in
-    // `detach` (its registration outlives the row); the registry building
-    // or scrolling to a decorated block.
+    // Mutation that fails this test: an anchor that does not unregister in
+    // `detach` (its registration outlives the row).
   });
 
   group('a list built item by item, decorated as a whole', () {
@@ -1127,8 +1221,8 @@ void main() {
     controller.setDetailsOpen(details.blockId, true);
     await tester.pumpAndSettle();
     expect(_paintedIds(), <String>[body]);
-    // Mutation that fails this test: the disclosure's summary row anchored
-    // under its first child's id.
+    // Mutation that fails this test: a closed disclosure building its body
+    // (the body's blocks register and paint while closed).
   });
 
   testWidgets('edits keep the mark on its block', (WidgetTester tester) async {
@@ -1193,30 +1287,47 @@ void main() {
     );
 
     // A full reparse reconciled with the shown document keeps the ids the
-    // host decorates by.
-    final MarkdownDocument previous = controller.document;
-    final MarkdownDocument reparsed = reconcileBlockIds(
-      previous,
-      _engine.parse('$source\nTail.\n'),
-    );
-    await tester.pumpWidget(
-      _app(
-        MarkdownView.document(
-          document: reparsed,
-          controller: controller,
-          blockDecorations: hook,
-        ),
+    // host decorates by. The item's column is unkeyed, so the element that
+    // built the heading is updated in place with an inserted paragraph's id.
+    const String v1Source =
+        'Intro.\n\n- First item.\n\n- First paragraph.\n\n'
+        '  ## Item heading\n\n  Trailing paragraph.\n';
+    final MarkdownDocument v1 = _engine.parse(v1Source);
+    final int at = v1Source.indexOf('  ## Item heading');
+    final MarkdownDocument v2 = reconcileBlockIds(
+      v1,
+      _engine.parse(
+        '${v1Source.substring(0, at)}  Inserted paragraph.\n\n'
+        '${v1Source.substring(at)}',
       ),
     );
-    final int line = reparsed.source.split('\n').indexOf('> Beta para.') + 1;
-    final String beta = reparsed.blockPathAtLine(line).last.blockId;
+    final String heading =
+        ((v1.blocks[1] as ListNode).items[1]).children[1].blockId;
+    ids.value = <String>{heading};
+    Future<void> showDocument(MarkdownDocument doc) async {
+      await tester.pumpWidget(
+        _app(MarkdownView.document(document: doc, blockDecorations: hook)),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await showDocument(v1);
+    final RenderBox headingBox = _registry(tester)
+        .debugAnchorsFor(heading)
+        .single;
     _painted.clear();
-    ids.value = <String>{beta};
-    await tester.pumpAndSettle();
-    expect(_paintedIds(), <String>[beta]);
+    await showDocument(v2);
+    final ListItemNode item = (v2.blocks[1] as ListNode).items[1];
+    expect(item.children[2].blockId, heading);
     expect(
-      _rectOf(tester, beta),
-      _globalBox(_leaf(tester, 'Beta para.').leafBox),
+      _registry(tester).debugAnchorsFor(item.children[1].blockId).single,
+      same(headingBox),
+    );
+    expect(_registry(tester).debugAnchorsFor(heading), hasLength(1));
+    expect(_paintedIds(), <String>[heading]);
+    expect(
+      _rectOf(tester, heading),
+      _globalBox(_leaf(tester, 'Item heading').leafBox),
     );
     // Mutation that fails this test: the anchor taking its id in
     // `createRenderObject` only (a reused anchor keeps the id it was built
@@ -1602,9 +1713,8 @@ void main() {
       await tester.pump();
       expect(_painted, isEmpty);
       expect(_paintedOther, hasLength(1));
-      // Mutations that fail this test: comparing hooks by identity (the
-      // equal instance repaints); comparing only `blockIds` (the painter
-      // change is missed).
+      // Mutation that fails this test: comparing hooks by `blockIds` only
+      // (the painter change is missed).
     });
 
     testWidgets('an equal instance pushes no stream payload', (
@@ -1728,9 +1838,8 @@ void main() {
         expect(_paintedIds().where((String id) => id == nested), hasLength(1));
         await tester.pumpWidget(const SizedBox());
       }
-      // Mutation that fails this test: `unregister` removing the id's whole
-      // entry (a replacement attached before the old anchor detached loses
-      // its registration).
+      // Mutation that fails this test: an anchor that does not unregister in
+      // `detach` (the replaced row leaves a second registration).
     });
   });
 
@@ -1817,8 +1926,11 @@ void main() {
     final int line = doc.source.split('\n').indexOf('[^a]: The note text.') + 1;
     final List<MarkdownBlockNode> path = doc.blockPathAtLine(line);
     final String id = path.last.blockId;
-    expect(path.length, greaterThan(1));
-    final _CountingIds ids = _CountingIds(<String>{id});
+    final String definition = path
+        .whereType<FootnoteDefinitionNode>()
+        .single
+        .blockId;
+    final _CountingIds ids = _CountingIds(<String>{id, definition});
     addTearDown(ids.dispose);
     await tester.pumpWidget(
       _app(
@@ -1832,21 +1944,26 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(_paintedIds(), <String>[id]);
-    final MarkdownBlockDecorationDetails d = _registry(tester)
-        .debugDecorationDetailsOf(id)
-        .single;
+    expect(_paintedIds()..sort(), (<String>[id, definition]..sort()));
     final FootnoteSectionNode section = doc.blocks
         .whereType<FootnoteSectionNode>()
         .single;
     final Rect sectionRect = _rectOf(tester, section.blockId);
     final Rect lastBody = _rectOf(tester, doc.blocks[1].blockId);
-    expect(d.rect.top, greaterThan(lastBody.bottom));
-    expect(d.rowRect, sectionRect);
-    expect(_painted.single.rowRect.size, sectionRect.size);
+    for (final String decorated in <String>{id, definition}) {
+      final MarkdownBlockDecorationDetails d = _registry(tester)
+          .debugDecorationDetailsOf(decorated)
+          .single;
+      expect(d.rect.top, greaterThan(lastBody.bottom));
+      expect(d.rowRect, sectionRect);
+    }
+    for (final MarkdownBlockDecorationDetails d in _painted) {
+      expect(d.rowRect.size, sectionRect.size);
+    }
     // Mutations that fail this test: no anchor at the footnote-note wrap
-    // site; the row lookup stopping at the nearest anchor of any kind
-    // (`rowRect` is then the definition's own box).
+    // site (the definition paints nothing); the row lookup stopping at the
+    // nearest anchor of any kind (`rowRect` is then the definition's own
+    // box).
   });
 
   group('with nested jump alignment', () {
@@ -1902,9 +2019,8 @@ void main() {
         }
       }
       expect(debugControllerAnchorRegistryCount(controller), 1);
-      // Mutations that fail this test: a second anchor per nested block
-      // when both are on; the controller measuring a box other than the
-      // anchor's.
+      // Mutation that fails this test: a second anchor per nested block
+      // when both are on.
     });
 
     for (final bool scrollable in <bool>[true, false]) {
