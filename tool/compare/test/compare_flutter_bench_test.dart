@@ -150,9 +150,9 @@ void main() {
             payloadBytes: largeBytes,
             batchIterations: 2,
             operation: () {
-              sink ^= fmd.Markdown.fromString(largeFixture.baseSource)
-                  .blocks
-                  .length;
+              sink ^= fmd.Markdown.fromString(
+                largeFixture.baseSource,
+              ).blocks.length;
             },
           ),
           InterleavedBenchmarkSpec(
