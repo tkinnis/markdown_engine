@@ -1059,7 +1059,10 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
           key: child.key,
           registry: registry,
           blockId: block.blockId,
-          bottomSpacing: hasBottomSpacing ? blockSpacing : 0.0,
+          bottomSpacing: blockBottomSpacing(
+            hasBottomSpacing: hasBottomSpacing,
+            blockSpacing: blockSpacing,
+          ),
           isRepaintBoundary: repaintBoundary,
           child: child,
         );
@@ -1232,7 +1235,10 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
           key: ValueKey<String>(blockId),
           blockListenable: resolvedListenable ?? slotListenableFor(block),
           renderContext: blockRenderContext,
-          bottomSpacing: hasBottomSpacing ? blockSpacing : 0.0,
+          bottomSpacing: blockBottomSpacing(
+            hasBottomSpacing: hasBottomSpacing,
+            blockSpacing: blockSpacing,
+          ),
           spanHandle: spanHandle,
           showFrontmatter: widget.showFrontmatter,
           selectionEpoch: selectionEpoch,
@@ -1296,7 +1302,10 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
           key: ValueKey<String>(blockId),
           node: block,
           renderContext: blockRenderContext,
-          bottomSpacing: hasBottomSpacing ? blockSpacing : 0.0,
+          bottomSpacing: blockBottomSpacing(
+            hasBottomSpacing: hasBottomSpacing,
+            blockSpacing: blockSpacing,
+          ),
           prebuiltInner: wrapBlockForSelection(
             entry.inner!,
             selectionDelegate,
@@ -1327,7 +1336,10 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         key: ValueKey<String>(blockId),
         node: block,
         renderContext: blockRenderContext,
-        bottomSpacing: hasBottomSpacing ? blockSpacing : 0.0,
+        bottomSpacing: blockBottomSpacing(
+          hasBottomSpacing: hasBottomSpacing,
+          blockSpacing: blockSpacing,
+        ),
         prebuiltInner: wrapBlockForSelection(
           inner,
           selectionDelegate,
@@ -2300,9 +2312,20 @@ bool blockHasBottomSpacing(
   required bool trailingSpacing,
 }) => !(index == blockCount - 1 && !trailingSpacing);
 
+/// The spacing a host's top-level row adds after its block: [blockSpacing]
+/// when [hasBottomSpacing] (see [blockHasBottomSpacing]), else none.
+///
+/// Every host builds its row widgets and its decoration row anchors with
+/// this value, so a decorated box leaves out exactly the spacing the row
+/// draws.
+double blockBottomSpacing({
+  required bool hasBottomSpacing,
+  required double blockSpacing,
+}) => hasBottomSpacing ? blockSpacing : 0.0;
+
 /// The spacing after an item row of a list built item by item: the list's
-/// [itemGap] after every item but the last, and the list's own block spacing
-/// after the last.
+/// [itemGap] after every item but the last, and the list's own
+/// [blockBottomSpacing] after the last.
 double _itemRowBottomSpacing({
   required bool lastItem,
   required double itemGap,
@@ -2310,6 +2333,7 @@ double _itemRowBottomSpacing({
   required double blockSpacing,
 }) => !lastItem
     ? itemGap
-    : hasBottomSpacing
-    ? blockSpacing
-    : 0.0;
+    : blockBottomSpacing(
+        hasBottomSpacing: hasBottomSpacing,
+        blockSpacing: blockSpacing,
+      );

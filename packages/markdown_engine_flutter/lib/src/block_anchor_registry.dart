@@ -88,6 +88,31 @@ final class MarkdownBlockAnchorRegistry {
     }
   }
 
+  /// Repaints every decorated anchor whose nearest row anchor is [row], and
+  /// [row] itself when it is decorated.
+  ///
+  /// Each anchor is marked on its own, so one below a repaint boundary
+  /// inside the row repaints too.
+  void _markDecoratedInRow(_RenderRowDecorationAnchor row) {
+    for (final String id in _decorated) {
+      final Object? existing = _anchors[id];
+      if (existing is List<RenderBox>) {
+        for (final RenderBox anchor in existing) {
+          _markIfInRow(anchor, row);
+        }
+      } else if (existing is RenderBox) {
+        _markIfInRow(existing, row);
+      }
+    }
+  }
+
+  static void _markIfInRow(RenderBox anchor, _RenderRowDecorationAnchor row) {
+    if (identical(anchor, row) ||
+        (anchor is _RenderBlockAnchor && identical(anchor._row()?.$1, row))) {
+      anchor.markNeedsPaint();
+    }
+  }
+
   void _markNeedsPaint(String blockId) {
     final Object? existing = _anchors[blockId];
     if (existing is List<RenderBox>) {
@@ -307,7 +332,7 @@ final class _RenderBlockAnchor extends RenderProxyBox {
       return;
     }
     _textDirection = value;
-    if (_registry.decorations != null && _registry.isDecorated(_blockId)) {
+    if (_decorated) {
       markNeedsPaint();
     }
   }
@@ -343,7 +368,32 @@ final class _RenderBlockAnchor extends RenderProxyBox {
   /// tree as it stands at this paint. `null` when no row anchor of this
   /// registry is above it.
   MarkdownBlockDecorationDetails? _decorationDetails(Offset offset) {
-    final Rect rect = _decorationRect(offset);
+    final (_RenderRowDecorationAnchor, int)? found = _row();
+    if (found == null || !found.$1.hasSize) {
+      assert(
+        false,
+        'A decorated block anchor has no row anchor of its host above it.',
+      );
+      return null;
+    }
+    final (_RenderRowDecorationAnchor row, int depth) = found;
+    final Offset inRow = MatrixUtils.transformPoint(
+      getTransformTo(row),
+      Offset.zero,
+    );
+    return MarkdownBlockDecorationDetails(
+      blockId: _blockId,
+      rect: _decorationRect(offset),
+      rowRect: row._decorationRect(offset - inRow),
+      depth: depth,
+      textDirection: _textDirection,
+    );
+  }
+
+  /// The nearest row anchor of this anchor's registry above it in the tree
+  /// as it stands, with this block's depth below it, or `null` when there
+  /// is none.
+  (_RenderRowDecorationAnchor, int)? _row() {
     int depth = 1;
     RenderObject? node = parent;
     while (node != null && node is! _RenderRowDecorationAnchor) {
@@ -353,39 +403,35 @@ final class _RenderBlockAnchor extends RenderProxyBox {
       node = node.parent;
     }
     if (node is! _RenderRowDecorationAnchor ||
-        !identical(node._registry, _registry) ||
-        !node.hasSize) {
-      assert(
-        false,
-        'A decorated block anchor has no row anchor of its host above it.',
-      );
+        !identical(node._registry, _registry)) {
       return null;
     }
-    final Offset inRow = MatrixUtils.transformPoint(
-      getTransformTo(node),
-      Offset.zero,
-    );
-    return MarkdownBlockDecorationDetails(
-      blockId: _blockId,
-      rect: rect,
-      rowRect: node._decorationRect(offset - inRow),
-      depth: depth,
-      textDirection: _textDirection,
-    );
+    return (node, depth);
   }
 
+  /// Whether this anchor's registry decorates its block.
+  bool get _decorated =>
+      _registry.decorations != null && _registry.isDecorated(_blockId);
+
   /// Moves the registration to [registry] under [blockId] when either
-  /// changed.
+  /// changed, repainting when that changes whether the block is decorated
+  /// or which hook decorates it.
   void bind(MarkdownBlockAnchorRegistry registry, String blockId) {
     if (identical(registry, _registry) && blockId == _blockId) {
       return;
     }
+    final bool wasDecorated = _decorated;
+    final bool sameRegistry = identical(registry, _registry);
     if (attached) {
       _registry.unregister(_blockId, this);
       registry.register(blockId, this);
     }
     _registry = registry;
     _blockId = blockId;
+    final bool decorated = _decorated;
+    if (sameRegistry ? wasDecorated != decorated : wasDecorated || decorated) {
+      markNeedsPaint();
+    }
   }
 
   @override
@@ -434,8 +480,12 @@ final class _RenderRowDecorationAnchor extends _RenderBlockAnchor {
   bool get _continuesAfter =>
       _itemIndex != null && _itemCount != null && _itemIndex! < _itemCount! - 1;
 
-  /// Takes the row's facts, repainting only when one a painter reads
-  /// changed.
+  /// Takes the row's facts, repainting only the decorated anchors whose
+  /// details read one that changed.
+  ///
+  /// [_decorationRect] reads the spacing and [_continuesAfter], so a change
+  /// to either repaints every decorated anchor in the row, whose `rowRect`
+  /// it is; [_continuesBefore] reaches only this row's own details.
   void setRow({
     required double bottomSpacing,
     required int? itemIndex,
@@ -443,13 +493,16 @@ final class _RenderRowDecorationAnchor extends _RenderBlockAnchor {
   }) {
     final bool before = _continuesBefore;
     final bool after = _continuesAfter;
-    final bool changed = bottomSpacing != _bottomSpacing;
+    final bool spacingChanged = bottomSpacing != _bottomSpacing;
     _bottomSpacing = bottomSpacing;
     _itemIndex = itemIndex;
     _itemCount = itemCount;
-    if ((changed || before != _continuesBefore || after != _continuesAfter) &&
-        _registry.decorations != null &&
-        _registry.isDecorated(_blockId)) {
+    if (_registry.decorations == null) {
+      return;
+    }
+    if (spacingChanged || after != _continuesAfter) {
+      _registry._markDecoratedInRow(this);
+    } else if (before != _continuesBefore && _decorated) {
       markNeedsPaint();
     }
   }

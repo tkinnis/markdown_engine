@@ -200,6 +200,19 @@ final class _CountingIds extends ValueNotifier<Set<String>> {
   }
 }
 
+/// A painter that draws nothing and reports each paint.
+final class _CountingPainter extends CustomPainter {
+  _CountingPainter(this.onPaint);
+
+  final VoidCallback onPaint;
+
+  @override
+  void paint(Canvas canvas, Size size) => onPaint();
+
+  @override
+  bool shouldRepaint(_CountingPainter oldDelegate) => false;
+}
+
 Widget _app(
   Widget child, {
   TextDirection? textDirection,
@@ -808,6 +821,182 @@ void main() {
     // its row's box as its own.
   });
 
+  group('a row leaves out exactly the spacing its row widget draws', () {
+    final String source = <String>[
+      'One.\n\n> Two.\n',
+      for (int i = 0; i < MarkdownRenderOptions.virtualizedListMinItems; i++)
+        '- item $i',
+      '\nEnd.\n',
+    ].join('\n');
+    const Size tall = Size(600.0, 1600.0);
+
+    /// A test view tall enough to lay out every row.
+    void useTallView(WidgetTester tester) {
+      tester.view
+        ..physicalSize = tall
+        ..devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+    }
+
+    /// Checks every row anchor on screen against the bottom padding of the
+    /// row widget it wraps, and returns how many rows there are and how
+    /// many of them draw a spacing.
+    ({int rows, int padded}) expectRows(WidgetTester tester) {
+      int padded = 0;
+      int rows = 0;
+      for (final MarkdownRowDecorationAnchor w in tester.widgetList(
+        _rowAnchors,
+      )) {
+        final RenderBox anchor = tester.renderObject(
+          find.byWidget(w, skipOffstage: false),
+        );
+        final List<RenderBox> anchors = w.registry.debugAnchorsFor(w.blockId);
+        final List<MarkdownBlockDecorationDetails> details = w.registry
+            .debugDecorationDetailsOf(w.blockId);
+        expect(details, hasLength(anchors.length));
+        final MarkdownBlockDecorationDetails d =
+            details[anchors.indexOf(anchor)];
+        // The row widget's own padding, or none when it adds no spacing.
+        RenderObject? node = (anchor as RenderProxyBox).child;
+        while (node is! RenderPadding &&
+            node is RenderObjectWithChildMixin<RenderBox>) {
+          node = node.child;
+        }
+        final double drawn = node is RenderPadding
+            ? node.padding.resolve(TextDirection.ltr).bottom
+            : 0.0;
+        if (drawn > 0.0) {
+          padded++;
+        }
+        rows++;
+        final Rect box = _globalBox(anchor);
+        expect(
+          d.rect,
+          Rect.fromLTWH(
+            box.left,
+            box.top,
+            box.width,
+            d.continuesAfter ? box.height : box.height - drawn,
+          ),
+          reason: '${w.blockId} item ${w.itemIndex}',
+        );
+      }
+      return (rows: rows, padded: padded);
+    }
+
+    for (final (String label, bool scrollable, bool items)
+        in <(String, bool, bool)>[
+          ('scrolling', true, false),
+          ('scrolling, items virtualized', true, true),
+          ('non-scrolling', false, false),
+        ]) {
+      for (final bool withController in <bool>[false, true]) {
+        testWidgets('$label, controller $withController', (
+          WidgetTester tester,
+        ) async {
+          useTallView(tester);
+          final MarkdownDocument doc = _engine.parse(source);
+          final _CountingIds ids = _CountingIds(<String>{
+            for (final MarkdownBlockNode b in doc.blocks) b.blockId,
+          });
+          addTearDown(ids.dispose);
+          final MarkdownController controller = MarkdownController();
+          addTearDown(controller.dispose);
+          await tester.pumpWidget(
+            _app(
+              MarkdownView.document(
+                document: doc,
+                controller: withController ? controller : null,
+                scrollable: scrollable,
+                renderOptions: MarkdownRenderOptions(
+                  virtualizeContainerItems: items,
+                ),
+                blockDecorations: MarkdownBlockDecorations(
+                  blockIds: ids,
+                  painter: _record,
+                ),
+              ),
+              viewport: tall,
+            ),
+          );
+          await tester.pumpAndSettle();
+          final int rows = items
+              ? doc.blocks.length -
+                    1 +
+                    MarkdownRenderOptions.virtualizedListMinItems
+              : doc.blocks.length;
+          expect(expectRows(tester), (rows: rows, padded: rows - 1));
+        });
+      }
+    }
+
+    testWidgets('slivers with and without trailing spacing', (
+      WidgetTester tester,
+    ) async {
+      useTallView(tester);
+      final MarkdownDocument doc = _engine.parse(source);
+      final _CountingIds ids = _CountingIds(<String>{
+        for (final MarkdownBlockNode b in doc.blocks) b.blockId,
+      });
+      addTearDown(ids.dispose);
+      final MarkdownBlockDecorations hook = MarkdownBlockDecorations(
+        blockIds: ids,
+        painter: _record,
+      );
+      await tester.pumpWidget(
+        _app(
+          CustomScrollView(
+            slivers: <Widget>[
+              SliverMarkdownDocument(
+                document: doc,
+                trailingBlockSpacing: true,
+                blockDecorations: hook,
+              ),
+              SliverMarkdownDocument(document: doc, blockDecorations: hook),
+            ],
+          ),
+          viewport: tall,
+        ),
+      );
+      await tester.pumpAndSettle();
+      final int rows = 2 * doc.blocks.length;
+      expect(expectRows(tester), (rows: rows, padded: rows - 1));
+    });
+
+    testWidgets('a stream', (WidgetTester tester) async {
+      useTallView(tester);
+      final StreamingMarkdownController stream = StreamingMarkdownController();
+      final _CountingIds ids = _CountingIds(const <String>{});
+      addTearDown(ids.dispose);
+      await tester.pumpWidget(
+        _app(
+          MarkdownView.streaming(
+            controller: stream,
+            blockDecorations: MarkdownBlockDecorations(
+              blockIds: ids,
+              painter: _record,
+            ),
+          ),
+          viewport: tall,
+        ),
+      );
+      stream.append('One.\n\n> Two.\n\n- a\n- b\n\nOpen tail ');
+      await tester.pump();
+      ids.value = <String>{
+        for (final MarkdownBlockNode b in stream.document.blocks) b.blockId,
+      };
+      await tester.pump();
+      final int rows = stream.document.blocks.length;
+      expect(expectRows(tester), (rows: rows, padded: rows - 1));
+      stream.finish();
+      await tester.pumpAndSettle();
+    });
+    // Mutation that fails these tests: a host building a row widget with a
+    // spacing other than the one its row anchor takes (`+ 1.0` on the
+    // `blockBottomSpacing` of the freshly built row in either host's
+    // `buildBlock`, or of a streamed row's slot).
+  });
+
   testWidgets('right to left', (WidgetTester tester) async {
     final MarkdownDocument doc = _engine.parse('First.\n\n> Nested.\n');
     final String nested =
@@ -1189,6 +1378,105 @@ void main() {
         // repainting when `continuesBefore` or `continuesAfter` changes.
       });
     }
+
+    testWidgets('an append repaints the blocks decorated inside the former '
+        'last row with its new rowRect', (WidgetTester tester) async {
+      const MarkdownThemeData theme = MarkdownThemeData.light(
+        blockSpacing: 4.0,
+        listMetrics: MarkdownListMetrics(tightItemSpacing: 4.0),
+      );
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      final ScrollController scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      final _CountingIds ids = _CountingIds(const <String>{});
+      addTearDown(ids.dispose);
+      final MarkdownBlockDecorations hook = MarkdownBlockDecorations(
+        blockIds: ids,
+        painter: _record,
+      );
+      Future<void> show(String source) async {
+        await tester.pumpWidget(
+          _app(
+            MarkdownView(
+              source,
+              theme: theme,
+              controller: controller,
+              scrollController: scroll,
+              renderOptions: const MarkdownRenderOptions(
+                virtualizeContainerItems: true,
+              ),
+              // The alert's body sits below a repaint boundary of its own,
+              // so only a repaint aimed at its anchor redraws its mark.
+              delegates: MarkdownBuilderDelegates(
+                alertBuilder: (BuildContext c, AlertNode n, Widget body) =>
+                    RepaintBoundary(child: body),
+              ),
+              blockDecorations: hook,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      final String lead = listSource(19).replaceFirst(
+        '\nAfter the list.',
+        '- > [!NOTE]\n  > Inner note.\n\nAfter the list.',
+      );
+      await show(lead);
+      final ListNode list = controller.document.blocks
+          .whereType<ListNode>()
+          .single;
+      expect(list.items, hasLength(20));
+      final ListItemNode last = list.items.last;
+      final String item = last.blockId;
+      final String inner =
+          (last.children.single as AlertNode).children.single.blockId;
+      scroll.jumpTo(scroll.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      ids.value = <String>{item, inner};
+      await tester.pumpAndSettle();
+      final MarkdownBlockAnchorRegistry registry = _registry(tester);
+      final Map<String, Size> before = <String, Size>{
+        for (final String id in <String>[item, inner])
+          id: registry.debugDecorationDetailsOf(id).single.rowRect.size,
+      };
+
+      _painted.clear();
+      await show(
+        lead.replaceFirst('\nAfter the list.', '- Item 20\n\nAfter the list.'),
+      );
+      final ListNode grown = controller.document.blocks
+          .whereType<ListNode>()
+          .single;
+      expect(grown.items, hasLength(21));
+      expect(grown.items[19].blockId, item);
+      expect(_paintedIds(), containsAll(<String>[item, inner]));
+      for (final String id in <String>[item, inner]) {
+        final Size now = registry
+            .debugDecorationDetailsOf(id)
+            .single
+            .rowRect
+            .size;
+        expect(
+          now,
+          Size(before[id]!.width, before[id]!.height + theme.blockSpacing),
+          reason: id,
+        );
+        expect(
+          _painted
+              .lastWhere((MarkdownBlockDecorationDetails d) => d.blockId == id)
+              .rowRect
+              .size,
+          now,
+          reason: id,
+        );
+      }
+      // Mutations that fail this test: `setRow` repainting only when the
+      // row's own id is decorated (neither block repaints); `setRow`
+      // repainting the row's own layer instead of each decorated anchor in
+      // it (the block below the alert's repaint boundary keeps its mark).
+    });
   });
 
   testWidgets('a block in a closed disclosure paints once it opens', (
@@ -1840,6 +2128,80 @@ void main() {
       }
       // Mutation that fails this test: an anchor that does not unregister in
       // `detach` (the replaced row leaves a second registration).
+    });
+
+    testWidgets('an anchor rebound to another id or registry repaints', (
+      WidgetTester tester,
+    ) async {
+      final _CountingIds ids = _CountingIds(<String>{'b'});
+      addTearDown(ids.dispose);
+      final _CountingIds otherIds = _CountingIds(<String>{'b'});
+      addTearDown(otherIds.dispose);
+      final MarkdownBlockAnchorRegistry registry = MarkdownBlockAnchorRegistry()
+        ..update(MarkdownBlockDecorations(blockIds: ids, painter: _record));
+      final MarkdownBlockAnchorRegistry other = MarkdownBlockAnchorRegistry()
+        ..update(
+          MarkdownBlockDecorations(blockIds: otherIds, painter: _recordOther),
+        );
+      int contentPaints = 0;
+      // The row and its content stay the same widgets throughout, so only
+      // the nested anchor's own rebinding can repaint it.
+      final Widget content = CustomPaint(
+        size: const Size(100.0, 20.0),
+        painter: _CountingPainter(() => contentPaints++),
+      );
+      Widget tree(MarkdownBlockAnchorRegistry nested, String id) =>
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: MarkdownRowDecorationAnchor(
+                registry: nested,
+                blockId: 'row',
+                bottomSpacing: 0.0,
+                isRepaintBoundary: true,
+                child: MarkdownBlockAnchor(
+                  registry: nested,
+                  blockId: id,
+                  child: content,
+                ),
+              ),
+            ),
+          );
+
+      await tester.pumpWidget(tree(registry, 'a'));
+      expect(_painted, isEmpty);
+      final int first = contentPaints;
+
+      await tester.pumpWidget(tree(registry, 'b'));
+      expect(_paintedIds(), <String>['b']);
+      expect(contentPaints, first + 1);
+
+      _painted.clear();
+      await tester.pumpWidget(tree(registry, 'a'));
+      expect(_painted, isEmpty);
+      expect(contentPaints, first + 2, reason: 'the mark on b is cleared');
+
+      await tester.pumpWidget(tree(registry, 'b'));
+      expect(contentPaints, first + 3);
+      _painted.clear();
+      await tester.pumpWidget(tree(other, 'b'));
+      expect(_painted, isEmpty);
+      expect(
+        _paintedOther.map((MarkdownBlockDecorationDetails d) => d.blockId),
+        <String>['b'],
+        reason: 'the other registry paints its own mark on b',
+      );
+
+      await tester.pumpWidget(tree(other, 'a'));
+      await tester.pumpWidget(tree(registry, 'a'));
+      final int settled = contentPaints;
+      await tester.pumpWidget(tree(other, 'a'));
+      expect(contentPaints, settled, reason: 'a is decorated by neither');
+      // Mutations that fail this test: `bind` moving the registration
+      // without repainting (the mark neither appears on b nor leaves it);
+      // `bind` repainting only on a change of decorated state within one
+      // registry (the other registry's mark on b is never painted).
     });
   });
 

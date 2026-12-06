@@ -2924,7 +2924,10 @@ final class _NonScrollingPayloadHostState
           key: ValueKey<String>(blockId),
           node: block,
           renderContext: blockRenderContext,
-          bottomSpacing: hasBottomSpacing ? blockSpacing : 0.0,
+          bottomSpacing: blockBottomSpacing(
+            hasBottomSpacing: hasBottomSpacing,
+            blockSpacing: blockSpacing,
+          ),
           prebuiltInner: wrapBlockForSelection(
             entry.inner!,
             selectionDelegate,
@@ -2955,7 +2958,10 @@ final class _NonScrollingPayloadHostState
         key: ValueKey<String>(blockId),
         node: block,
         renderContext: blockRenderContext,
-        bottomSpacing: hasBottomSpacing ? blockSpacing : 0.0,
+        bottomSpacing: blockBottomSpacing(
+          hasBottomSpacing: hasBottomSpacing,
+          blockSpacing: blockSpacing,
+        ),
         prebuiltInner: wrapBlockForSelection(
           inner,
           selectionDelegate,
@@ -2990,14 +2996,14 @@ final class _NonScrollingPayloadHostState
           key: child.key,
           registry: anchors,
           blockId: visibleBlocks[i].blockId,
-          bottomSpacing:
-              blockHasBottomSpacing(
-                i,
-                visibleBlocks.length,
-                trailingSpacing: false,
-              )
-              ? blockSpacing
-              : 0.0,
+          bottomSpacing: blockBottomSpacing(
+            hasBottomSpacing: blockHasBottomSpacing(
+              i,
+              visibleBlocks.length,
+              trailingSpacing: false,
+            ),
+            blockSpacing: blockSpacing,
+          ),
           isRepaintBoundary: true,
           child: child,
         );
