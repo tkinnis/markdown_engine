@@ -713,15 +713,12 @@ void main() {
       }
     });
 
-    // Mutations, each red here:
-    // - in `InlinePictureSweeps._reachFrom`, leave out the closing tags
-    //   (`last = -1` for each element's name); a reading then stops while a
-    //   closing tag can still close the element its picture holds open, and
-    //   misses the children after it;
-    // - start each fragment's reading with no `_PictureReading._rest`
-    //   (`_rest = _PictureSources.none` in `join`); a reading that stops
-    //   where an earlier one was then misses what that one's picture got
-    //   after it.
+    // Mutation: leave the closing tags out of the run's scan of the tags
+    // left (no `closes[name]` or `_lastEnds[name]` for a closing tag in
+    // `InlinePictureSweeps._scanTags`); a sweep then stops while a closing
+    // tag can still close the element its picture holds open, and misses
+    // the children after it. Half the rounds build the run's own tables
+    // from the start ([InlinePictureSweeps] `debugArmed`).
     test('each fragment of a run, read in any order, gives what the whole '
         'fragment gives', () {
       const List<String> pieces = <String>[
@@ -766,6 +763,7 @@ void main() {
             final InlinePictureSweeps run = InlinePictureSweeps(
               text,
               options: options,
+              debugArmed: round % 4 >= 2,
             );
             for (final int at in openers) {
               expect(
@@ -780,6 +778,42 @@ void main() {
             }
           }
         }
+      }
+    });
+
+    // Mutation: let a summary take a sweep past a carried reading's first
+    // element (drop the `_cBase.last != _top` check before `_jump` in
+    // `InlinePictureSweeps._open`); the first fragment's reading, whose
+    // first element is then the picture the later opener's sweep summed up,
+    // misses the children of its picture.
+    test('a reading whose first element an earlier sweep summed up reads the '
+        'children of its picture', () {
+      for (final String text in <String>[
+        '<picture-x></picture-x><picture><img src=a></picture>',
+        '<picture-x></picture-x><picture>'
+            '<source srcset="d.png" media="(prefers-color-scheme: dark)">'
+            '<img src=a></picture>',
+      ]) {
+        final InlinePictureSweeps run = InlinePictureSweeps(
+          text,
+          options: github,
+          debugArmed: true,
+        );
+        for (final Match opener in RegExp(
+          '<picture',
+          caseSensitive: false,
+        ).allMatches(text).toList().reversed) {
+          expect(
+            run.parseAt(opener.start, SourceSpan.zero),
+            debugParseWholePictureFragment(
+              text.substring(opener.start),
+              SourceSpan.zero,
+              options: github,
+            ),
+            reason: '${opener.start} in $text',
+          );
+        }
+        expect(run.debugCheckSummaries(), greaterThan(0), reason: text);
       }
     });
 
@@ -836,7 +870,10 @@ void main() {
           reason: tags,
         );
         expect(
-          InlinePictureSweeps(html, options: github).parseAt(0, SourceSpan.zero) !=
+          InlinePictureSweeps(
+                html,
+                options: github,
+              ).parseAt(0, SourceSpan.zero) !=
               null,
           image,
           reason: tags,

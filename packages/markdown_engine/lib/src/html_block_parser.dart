@@ -211,6 +211,14 @@ MarkdownInlineNode? debugParseWholePictureFragment(
   return null;
 }
 
+/// The tokens the fragment parser reads from the whole of [html]: the
+/// tokens [debugParseWholePictureFragment] builds its tree from.
+@visibleForTesting
+int debugWholePictureFragmentTokens(
+  String html, {
+  required MarkdownOptions options,
+}) => _tokenizeHtml(html.trim(), resolveHtml: options.resolveHtml).length;
+
 /// The inline `<picture>` fragments that end at one closing `</picture>`:
 /// each is the text of the run from an opener to its end, and [parseAt]
 /// reads it as [parseInlinePictureFragment] reads it alone.
@@ -235,9 +243,19 @@ MarkdownInlineNode? debugParseWholePictureFragment(
 /// holds. Once the sweeps have read as many tokens as the text has code
 /// units, a sweep also notes, in each window of positions, its reading's
 /// open elements, takes what an earlier sweep's reading got where it comes
-/// to the open elements that one had at the same position, and, while it
-/// carries its own reading alone, goes at once to the next step that can
-/// change its open elements along the steps from the start of the run.
+/// to the open elements that one had at the same position and place in its
+/// step, while it carries its own reading alone goes at once to the next
+/// step that can change its open elements along the steps from the start of
+/// the run, and goes at once past an element whose steps an earlier sweep
+/// read to the first search that came to it, with room for every element
+/// added above it ([_summaryEnd]).
+///
+/// Every token a sweep reads is one the fragment parser reads for the
+/// sweep's reading, and a reading is swept at most twice, so the run reads
+/// at most twice the tokens the fragment parser reads for its openers. It
+/// holds the steps, the notes and the summaries in a bounded number of
+/// bytes per code unit, and at most `3 * maxHtmlBlockDepth + 4` words of
+/// kept open elements per opener.
 final class InlinePictureSweeps {
   /// Creates the run whose text is [html], read under [options]; with
   /// [debugArmed], [_armed] from the start, with the tokenizer's index.
@@ -283,8 +301,8 @@ final class InlinePictureSweeps {
   /// Notes kept for each window, the oldest replaced first.
   static const int _notesPerWindow = 2;
 
-  /// The most open elements a note keeps.
-  static const int _notedDepth = 64;
+  /// The most open elements a note keeps: no more than a sweep can have.
+  late final int _notedDepth = _maxDepth < 64 ? _maxDepth : 64;
 
   // Steps.
 
@@ -322,7 +340,8 @@ final class InlinePictureSweeps {
 
   /// Steps the readings of the run took: tokens the sweeps read, and code
   /// units the tokenizer and the run's scans read.
-  int get debugSteps => _steps + _scanned + _read + (_scanIndex?.read ?? 0);
+  int get debugSteps =>
+      _steps + _jumps + _scanned + _read + (_scanIndex?.read ?? 0);
 
   /// Tokens the sweeps read.
   @visibleForTesting
@@ -392,7 +411,7 @@ final class InlinePictureSweeps {
         _stepNext.lengthInBytes +
         _stepTokens.lengthInBytes +
         _tokenInfo.lengthInBytes +
-        4 * debugNoteWords;
+        4 * (debugNoteWords + debugSummaryWords);
     for (final Int32List snapshot
         in Set<Int32List>.identity()..addAll(_rSnap.whereType<Int32List>())) {
       bytes += snapshot.lengthInBytes;
@@ -585,6 +604,9 @@ final class InlinePictureSweeps {
   /// of the element below the reading's first in them.
   final List<Int32List?> _rSnap = <Int32List?>[];
   final List<int> _rSnapBelow = <int>[];
+
+  /// Where in the step at [_rAt] a left reading goes on ([_phase]).
+  final List<int> _rPhase = <int>[];
   final List<int> _rAlias = <int>[];
 
   /// Whether the reading reads on without taking another's state: once it
@@ -606,6 +628,7 @@ final class InlinePictureSweeps {
     _rLastGiving.add(-1);
     _rSnap.add(null);
     _rSnapBelow.add(0);
+    _rPhase.add(0);
     _rAlias.add(-1);
     _rAlone.add(false);
     return id;
@@ -681,9 +704,276 @@ final class InlinePictureSweeps {
     if (_top + 1 >= _stack.length) {
       _stack = Int32List(_stack.length * 2)..setAll(0, _stack);
       _hash = Int32List(_hash.length * 2)..setAll(0, _hash);
+      _pushedAt = Int32List(_stack.length)..setAll(0, _pushedAt);
+      _above = Int32List(_stack.length)..setAll(0, _above);
     }
     _stack[_top] = tag;
     _hash[_top] = (_hash[_top - 1] * 31 + tag + 1) & 0x3fffffff;
+    _pushedAt[_top] = -1;
+    _above[_top] = 0;
+  }
+
+  // Summaries of elements.
+
+  /// For each position a step that adds an element begins at, once a sweep
+  /// read on from there to the first search that came to the element, and
+  /// had room above it for every element added while it was open: where the
+  /// step of that search begins, plus one, or 0 before one is known; the
+  /// search, as the token's place in its step ([_summaryToken]), what the
+  /// search did there ([_summaryFound], [_summaryPassed] or
+  /// [_summaryHorizon] when the sweep came to its end first) and which of
+  /// the token's searches it was, shifted by [_summarySearch]
+  /// ([_summaryClosing] for a closing tag's); and the most elements above
+  /// it while it was open.
+  ///
+  /// Until that search, what each step does to the elements above it
+  /// depends on them and its tag alone, so a sweep that adds the element
+  /// with room for as many above it reads what the summary says without
+  /// reading the steps.
+  Int32List? _summaryEnd;
+  Int32List? _summaryOp;
+  Int32List? _summaryAbove;
+
+  static const int _summaryToken = 1;
+  static const int _summaryFound = 0;
+  static const int _summaryPassed = 2;
+  static const int _summaryHorizon = 4;
+  static const int _summaryKinds = 6;
+  static const int _summarySearch = 3;
+  static const int _summaryClosing = 31;
+
+  /// By index in [_stack]: where the step that added the element begins
+  /// while a summary of it is being read, or -1; and the most elements
+  /// above it so far, with [_droppedBit] once one was left out for want of
+  /// room.
+  Int32List _pushedAt = Int32List(16);
+  Int32List _above = Int32List(16);
+
+  /// How many open elements a summary is being read of: while none is,
+  /// the searches keep nothing for one.
+  int _tracked = 0;
+  static const int _droppedBit = 1 << 30;
+
+  /// Summaries the sweeps took.
+  @visibleForTesting
+  int get debugJumps => _jumps;
+  int _jumps = 0;
+
+  /// Words the summaries take, once made.
+  @visibleForTesting
+  int get debugSummaryWords =>
+      (_summaryEnd?.length ?? 0) +
+      (_summaryOp?.length ?? 0) +
+      (_summaryAbove?.length ?? 0);
+
+  /// Reads each summary the sweeps made again from its element alone, with
+  /// room for every element above it: answers how many there are, or
+  /// throws a [StateError] naming the first that differs.
+  @visibleForTesting
+  int debugCheckSummaries() {
+    final Int32List? ends = _summaryEnd;
+    if (ends == null) {
+      return 0;
+    }
+    int checked = 0;
+    for (int at = 0; at < ends.length; at++) {
+      if (ends[at] == 0) {
+        continue;
+      }
+      checked++;
+      final int tokens = _stepTokens[at];
+      final List<int> stack = <int>[
+        _rootTag,
+        _tokenInfo[(tokens >> 2) + (tokens & 3) - 1] >> _tagShift,
+      ];
+      int most = 0;
+      int pos = _stepNext[at] - 1;
+      (int, int)? summary;
+      while (summary == null) {
+        if (pos >= html.length || pos > _horizon) {
+          summary = (html.length, _summaryHorizon);
+          break;
+        }
+        final int next = _stepFrom(pos);
+        final int step = _stepTokens[pos];
+        final int first = step >> 2;
+        for (int t = first; t < first + (step & 3) && summary == null; t++) {
+          final int info = _tokenInfo[t];
+          final int tag = info >> _tagShift;
+          final int place = t - first;
+          if (info & _kindMask == _closeToken) {
+            final int stopMask = 1 << _closeClass[tag];
+            for (int i = stack.length - 1; i >= 1; i--) {
+              if (stack[i] == tag || _closeStops[stack[i]] & stopMask != 0) {
+                if (stack[i] == tag) {
+                  stack.length = i;
+                  if (i == 1) {
+                    summary = (pos, place | _summaryClosing << _summarySearch);
+                  }
+                }
+                break;
+              }
+              if (i == 1) {
+                summary = (
+                  pos,
+                  place | _summaryPassed | _summaryClosing << _summarySearch,
+                );
+              }
+            }
+          } else if (info & _kindMask == _openToken) {
+            final List<int> rules = _openRules[tag];
+            for (int r = 0; r < rules.length && summary == null; r++) {
+              final int mask = 1 << rules[r];
+              for (int i = stack.length - 1; i >= 1; i--) {
+                if (_ruleTargets[stack[i]] & mask != 0) {
+                  stack.length = i;
+                  if (i == 1) {
+                    summary = (pos, place | r << _summarySearch);
+                  }
+                  break;
+                }
+                if (_ruleStops[stack[i]] & mask != 0) {
+                  break;
+                }
+                if (i == 1) {
+                  summary = (pos, place | _summaryPassed | r << _summarySearch);
+                }
+              }
+            }
+            if (summary == null && info & _voidToken == 0) {
+              stack.add(tag);
+              if (stack.length - 2 > most) {
+                most = stack.length - 2;
+              }
+            }
+          }
+        }
+        pos = next;
+      }
+      if (ends[at] - 1 != summary.$1 ||
+          _summaryOp![at] != summary.$2 ||
+          _summaryAbove![at] != most) {
+        throw StateError(
+          'summary at $at: ${ends[at] - 1} ${_summaryOp![at]} '
+          '${_summaryAbove![at]}, alone ${summary.$1} ${summary.$2} $most',
+        );
+      }
+    }
+    return checked;
+  }
+
+  /// Adds what the element at [index] had above it to the element below.
+  @pragma('vm:prefer-inline')
+  void _lift(int index) {
+    final int above = _above[index];
+    final int below = _above[index - 1];
+    final int height = (above & ~_droppedBit) + 1;
+    _above[index - 1] =
+        ((below & ~_droppedBit) > height ? below & ~_droppedBit : height) |
+        ((above | below) & _droppedBit);
+  }
+
+  /// Ends the summary of the element at [index], which the search [op]
+  /// in the step at [pos] came to.
+  @pragma('vm:prefer-inline')
+  void _ended(int index, int pos, int op) {
+    final int at = _pushedAt[index];
+    if (at < 0) {
+      return;
+    }
+    _pushedAt[index] = -1;
+    _tracked--;
+    final int above = _above[index];
+    if (above & _droppedBit != 0) {
+      return;
+    }
+    _summaryEnd![at] = pos + 1;
+    _summaryOp![at] = op;
+    _summaryAbove![at] = above;
+  }
+
+  /// Where the sweep goes on after a summary, and where in the step there
+  /// it takes up the token the summary ended at: its place in the step and
+  /// the first of its searches still to make.
+  int _jumpTo = -1;
+  int _resumeAt = -1;
+  int _resumeToken = 0;
+  int _resumeSearch = 0;
+
+  /// Reads the summary of the element just added at [_top] from the step
+  /// at [pos], when it applies here: answers whether it did.
+  bool _jump(int pos) {
+    final int index = _top;
+    final int above = _summaryAbove![pos];
+    if (index + above >= _maxDepth) {
+      return false;
+    }
+    final int op = _summaryOp![pos];
+    final int end = _summaryEnd![pos] - 1;
+    final int kind = op & _summaryKinds;
+    if (kind == _summaryHorizon) {
+      _above[index] = above;
+      _jumps++;
+      _jumpTo = html.length;
+      return true;
+    }
+    final int tokens = _stepTokens[end];
+    final int t = (tokens >> 2) + (op & _summaryToken);
+    final int tag = _tokenInfo[t] >> _tagShift;
+    final int search = op >> _summarySearch;
+    int found = index;
+    if (kind == _summaryPassed) {
+      // The search goes on below the element: it must close one here too.
+      found = -1;
+      if (search == _summaryClosing) {
+        final int stopMask = 1 << _closeClass[tag];
+        for (int i = index - 1; i >= 1; i--) {
+          final int below = _stack[i];
+          if (below == tag) {
+            found = i;
+            break;
+          }
+          if (_closeStops[below] & stopMask != 0) {
+            break;
+          }
+        }
+      } else {
+        final int mask = 1 << _openRules[tag][search];
+        for (int i = index - 1; i >= 1; i--) {
+          final int below = _stack[i];
+          if (_ruleTargets[below] & mask != 0) {
+            found = i;
+            break;
+          }
+          if (_ruleStops[below] & mask != 0) {
+            break;
+          }
+        }
+      }
+      // A reading whose first element the search passes would be left with
+      // the elements above this one, which the summary does not keep.
+      if (found == -1 || (_cBase.isNotEmpty && _cBase.last > found)) {
+        return false;
+      }
+    }
+    _jumps++;
+    _above[index] = above;
+    final int passed = (op & ~_summaryKinds) | _summaryPassed;
+    for (int i = index; i > found; i--) {
+      _ended(i, end, passed);
+      _lift(i);
+    }
+    _ended(found, end, (op & ~_summaryKinds) | _summaryFound);
+    _lift(found);
+    _popTo(found, end);
+    if (search == _summaryClosing) {
+      _jumpTo = _stepNext[end] - 1;
+    } else {
+      _jumpTo = _resumeAt = end;
+      _resumeToken = op & _summaryToken;
+      _resumeSearch = search + 1;
+    }
+    return true;
   }
 
   void _carry(int id, int base) {
@@ -695,9 +985,17 @@ final class InlinePictureSweeps {
   void _sweep(int own, int pos, Int32List? snap) {
     _sweeps++;
     _top = 0;
+    _tracked = 0;
+    _resumeAt = -1;
     _clearCarried();
     _carry(own, 1);
     if (snap != null) {
+      final int phase = _rPhase[own];
+      if (phase != 0) {
+        _resumeAt = pos;
+        _resumeToken = phase >> 8;
+        _resumeSearch = phase & 0xff;
+      }
       final int below = _rSnapBelow[own];
       final int top = snap[0];
       for (int i = below + 1; i <= top; i++) {
@@ -713,6 +1011,7 @@ final class InlinePictureSweeps {
             _rStatus[id] == _left &&
             _rAt[id] == pos &&
             identical(_rSnap[id], snap) &&
+            _rPhase[id] == _rPhase[own] &&
             !_rCarried[id]) {
           _carry(id, base);
         }
@@ -725,12 +1024,27 @@ final class InlinePictureSweeps {
     int windows = -1;
     int heldVersion = -1;
     while (true) {
+      int from = 0;
+      int fromSearch = 0;
+      if (_resumeAt == pos) {
+        // Take up the step a summary, or a left reading, ended in.
+        _resumeAt = -1;
+        from = _resumeToken;
+        fromSearch = _resumeSearch;
+      }
+      _phase = from << 8 | fromSearch;
       if (!_rCarried[own]) {
         // The sweep's own reading ended: the rest go on from here.
         _leaveAll(pos);
         return;
       }
       if (pos >= len || pos > _horizon) {
+        if (_summaryEnd != null) {
+          for (int i = _top; i >= 1; i--) {
+            _ended(i, len, _summaryHorizon);
+            _lift(i);
+          }
+        }
         _finishAll();
         return;
       }
@@ -752,7 +1066,7 @@ final class InlinePictureSweeps {
           _note(pos);
         }
         prev = pos;
-        if (idle >= skipAfter && _cId.length == 1 && _top >= 2) {
+        if (_phase == 0 && idle >= skipAfter && _cId.length == 1 && _top >= 2) {
           idle = 0;
           final int to = _skipFrom(pos);
           // A skip that passes little waits longer before the next.
@@ -760,6 +1074,12 @@ final class InlinePictureSweeps {
               ? (skipAfter < 64 ? skipAfter * 2 : 64)
               : 4;
           if (to != pos) {
+            // The searches the skip passes are not read: no summary of an
+            // open element is known.
+            for (int i = _top; i >= 1; i--) {
+              _pushedAt[i] = -1;
+            }
+            _tracked = 0;
             pos = to;
             prev = -1;
             windows = -1;
@@ -769,27 +1089,38 @@ final class InlinePictureSweeps {
         }
       } else if (_steps >= len) {
         _arm();
-        continue;
       }
       final int version = _version;
       final int next = _stepFrom(pos);
       final int tokens = _stepTokens[pos];
       final int first = tokens >> 2;
       final int end = first + (tokens & 3);
-      for (int t = first; t < end; t++) {
+      bool jumped = false;
+      for (int t = first + from; t < end; t++) {
         _steps++;
         final int info = _tokenInfo[t];
         final int kind = info & _kindMask;
+        _phase = (t - first) << 8;
         if (kind == _openToken) {
-          _open(
+          jumped = _open(
             t,
+            t - first,
             info,
             pos,
             t == first ? pos : pos + _tokenizer.tokens[first].rawText.length,
+            fromSearch,
           );
+          if (jumped) {
+            break;
+          }
         } else if (kind == _closeToken) {
-          _close(info >> _tagShift, pos);
+          _close(info >> _tagShift, pos, t - first);
         }
+      }
+      if (jumped) {
+        pos = _jumpTo;
+        idle = 0;
+        continue;
       }
       idle = _version == version ? idle + 1 : 0;
       pos = next;
@@ -811,6 +1142,9 @@ final class InlinePictureSweeps {
       return;
     }
     _armed = true;
+    _summaryEnd = Int32List(html.length + 1);
+    _summaryOp = Int32List(html.length + 1);
+    _summaryAbove = Int32List(html.length + 1);
     // The last `<img` or `<source` begins at or after the last tag that
     // opens an `<img>` or `<source>`.
     int last = -1;
@@ -874,7 +1208,13 @@ final class InlinePictureSweeps {
 
   int _snapshotVersion = -1;
   int _snapshotPos = -1;
+  int _snapshotPhase = -1;
   Int32List? _shared;
+
+  /// Where the sweep is in the step at its position: the token's place in
+  /// the step, shifted by eight, and the first of its searches still to
+  /// make; 0 at the step's start.
+  int _phase = 0;
 
   /// Leaves the carried reading [c] at [pos], keeping the sweep's open
   /// elements for it, and with them the readings the sweep carries above
@@ -882,7 +1222,10 @@ final class InlinePictureSweeps {
   void _snapshot(int c, int pos) {
     final int id = _cId[c];
     Int32List? snap = _shared;
-    if (snap == null || _snapshotVersion != _version || _snapshotPos != pos) {
+    if (snap == null ||
+        _snapshotVersion != _version ||
+        _snapshotPos != pos ||
+        _snapshotPhase != _phase) {
       int pairs = 0;
       for (int k = 0; k < _cId.length; k++) {
         if (_cBase[k] <= _top) {
@@ -907,9 +1250,11 @@ final class InlinePictureSweeps {
       _shared = snap;
       _snapshotVersion = _version;
       _snapshotPos = pos;
+      _snapshotPhase = _phase;
     }
     _rStatus[id] = _left;
     _rAt[id] = pos;
+    _rPhase[id] = _phase;
     _rSnap[id] = snap;
     _rSnapBelow[id] = _cBase[c] - 1;
   }
@@ -968,21 +1313,44 @@ final class InlinePictureSweeps {
     _version++;
   }
 
-  void _open(int t, int info, int pos, int tagStart) {
+  /// Reads the opening tag [t], the [place]th token of the step at [pos],
+  /// from its [fromSearch]th search on; answers whether a summary took
+  /// the sweep on ([_jumpTo]).
+  bool _open(
+    int t,
+    int place,
+    int info,
+    int pos,
+    int tagStart,
+    int fromSearch,
+  ) {
     final int tag = info >> _tagShift;
-    for (final int rule in _openRules[tag]) {
-      final int mask = 1 << rule;
+    final List<int> rules = _openRules[tag];
+    final bool summing = _tracked > 0;
+    for (int search = fromSearch; search < rules.length; search++) {
+      _phase = place << 8 | search;
+      final int mask = 1 << rules[search];
+      final int op = place | search << _summarySearch;
       for (int i = _top; i >= 1; i--) {
         final int below = _stack[i];
         if (_ruleTargets[below] & mask != 0) {
+          if (summing) {
+            _ended(i, pos, op | _summaryFound);
+            _lift(i);
+          }
           _popTo(i, pos);
           break;
         }
         if (_ruleStops[below] & mask != 0) {
           break;
         }
+        if (summing) {
+          _ended(i, pos, op | _summaryPassed);
+          _lift(i);
+        }
       }
     }
+    _phase = place << 8 | rules.length;
     if (info & _givingToken != 0) {
       _giving(t, pos);
     }
@@ -990,7 +1358,7 @@ final class InlinePictureSweeps {
       if (_isPicture[tag]) {
         _rootPicture(pos);
       }
-      return;
+      return false;
     }
     if (_top + 1 >= _maxDepth) {
       // The stack is full: every reading above the root's first element
@@ -999,7 +1367,8 @@ final class InlinePictureSweeps {
       if (_isPicture[tag]) {
         _rootPicture(pos);
       }
-      return;
+      _above[_top] |= _droppedBit;
+      return false;
     }
     _push(tag);
     // The readings with no element yet, at most one, have this one first.
@@ -1020,6 +1389,17 @@ final class InlinePictureSweeps {
         }
       }
     }
+    if (_summaryEnd != null) {
+      if (_summaryEnd![pos] == 0) {
+        _pushedAt[_top] = pos;
+        _tracked++;
+      } else if ((_cBase.isEmpty || _cBase.last != _top) && _jump(pos)) {
+        // A carried reading's first element is read step by step: what
+        // its picture gets is not in the summary.
+        return true;
+      }
+    }
+    return false;
   }
 
   /// A picture element the root holds that gets no children: each reading
@@ -1037,16 +1417,28 @@ final class InlinePictureSweeps {
     }
   }
 
-  void _close(int tag, int pos) {
+  /// Reads the closing tag of [tag], the [place]th token of the step at
+  /// [pos].
+  void _close(int tag, int pos, int place) {
     final int stopMask = 1 << _closeClass[tag];
+    final bool summing = _tracked > 0;
+    final int op = place | _summaryClosing << _summarySearch;
     for (int i = _top; i >= 1; i--) {
       final int below = _stack[i];
       if (below == tag) {
+        if (summing) {
+          _ended(i, pos, op | _summaryFound);
+          _lift(i);
+        }
         _popTo(i, pos);
         return;
       }
       if (_closeStops[below] & stopMask != 0) {
         return;
+      }
+      if (summing) {
+        _ended(i, pos, op | _summaryPassed);
+        _lift(i);
       }
     }
   }
@@ -1408,15 +1800,18 @@ final class InlinePictureSweeps {
   // Notes of open elements.
 
   /// For each window and note slot: the position plus one, the number of
-  /// open elements, their hash, the reading the sweep read, and the sweep;
-  /// the open elements' tags; and the slot to write next.
+  /// open elements, their hash, the reading the sweep read, the sweep and
+  /// where in the step at the position it was ([_phase]); the open
+  /// elements' tags; and the slot to write next.
   Int32List? _noteMeta;
   Int32List? _noteTags;
   Uint8List? _noteNext;
 
+  static const int _noteFields = 6;
+
   /// Takes, for the sweep's own reading, what an earlier sweep's reading
-  /// got after it came to [pos] with the same open elements: the readings
-  /// the sweep carries are left there.
+  /// got after it came to [pos], at the same place in its step, with the
+  /// same open elements: the readings the sweep carries are left there.
   bool _tryMerge(int pos) {
     final Int32List? meta = _noteMeta;
     if (meta == null || _top > _notedDepth) {
@@ -1426,11 +1821,12 @@ final class InlinePictureSweeps {
     final int hash = _hash[_top];
     for (int slot = 0; slot < _notesPerWindow; slot++) {
       final int row = window * _notesPerWindow + slot;
-      final int m = row * 5;
+      final int m = row * _noteFields;
       if (meta[m] != pos + 1 ||
           meta[m + 1] != _top ||
           meta[m + 2] != hash ||
-          meta[m + 4] == _sweeps) {
+          meta[m + 4] == _sweeps ||
+          meta[m + 5] != _phase) {
         continue;
       }
       final Int32List tags = _noteTags!;
@@ -1464,7 +1860,7 @@ final class InlinePictureSweeps {
     }
     final int windows = (html.length >> _windowShift) + 2;
     final Int32List meta = _noteMeta ??= Int32List(
-      windows * _notesPerWindow * 5,
+      windows * _notesPerWindow * _noteFields,
     );
     final Int32List tags = _noteTags ??= Int32List(
       windows * _notesPerWindow * _notedDepth,
@@ -1474,12 +1870,13 @@ final class InlinePictureSweeps {
     final int slot = next[window];
     next[window] = (slot + 1) % _notesPerWindow;
     final int row = window * _notesPerWindow + slot;
-    final int m = row * 5;
+    final int m = row * _noteFields;
     meta[m] = pos + 1;
     meta[m + 1] = _top;
     meta[m + 2] = _hash[_top];
     meta[m + 3] = _cId[0];
     meta[m + 4] = _sweeps;
+    meta[m + 5] = _phase;
     final int t0 = row * _notedDepth;
     for (int i = 0; i < _top; i++) {
       tags[t0 + i] = _stack[i + 1];
