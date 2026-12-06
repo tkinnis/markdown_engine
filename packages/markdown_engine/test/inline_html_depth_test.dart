@@ -112,6 +112,14 @@ void _walkEverything(String source, MarkdownOptions options) {
 const int _shuffledStatesPerUnit = 4;
 const int _shuffledEntriesPerUnit = 10;
 
+/// Bounds per unit at n = 100,000 on what the readings of a run whose
+/// readings each hold open elements no earlier one held take and hold: the
+/// steps, the states they record, and the lists of open elements and trail
+/// steps they keep.
+const int _heldStepsPerUnit = 1500;
+const int _heldStatesPerUnit = 6;
+const int _heldEntriesPerUnit = 20;
+
 /// Steps [count] takes for each n in 1,000, 10,000 and 100,000, each
 /// counted only once the one before it is read.
 Iterable<int> _stepsAt(int Function(int n) count) sync* {
@@ -494,14 +502,12 @@ void main() {
     // Mutations, each red on the runs named:
     // - drop the stop in `InlinePictureRun._read` once the picture, or the
     //   root, can get no more children (`pos > _heldAfter(...)`); each
-    //   reading then reads to the closer (the `<b>, <i> and <u>` runs);
+    //   reading then reads to the closer (the `<b>, <i> and <u>` and
+    //   `<picture-x>` runs);
     // - in `InlinePictureRun._reachFrom`, take every change to the open
     //   elements as leading to a child (`after = html.length` in `leave`);
     //   an element that a later one of its kind replaces in place then
     //   guards nothing below it (the table parts runs);
-    // - stop only a reading that holds its picture (`picture != null` before
-    //   the stop); each `<picture-x>` reading reads to the closer (the
-    //   `<picture-x>` runs);
     // - record every position a reading reads (`_recordEvery = 1`); the
     //   recorded states pass their bound (the `<p>`, table parts, headings
     //   and every kind runs).
@@ -562,6 +568,180 @@ void main() {
         }
       });
     }
+
+    String drawn(math.Random random, int n, List<String> units) {
+      final StringBuffer text = StringBuffer();
+      for (int i = 0; i < n; i++) {
+        text.write(units[random.nextInt(units.length)]);
+      }
+      return text.toString();
+    }
+
+    const List<String> styleOpeners = <String>[
+      '<picture><b>', '<picture><i>', '<picture><u>', //
+    ];
+    const List<String> styleClosers = <String>['</b>', '</i>', '</u>'];
+    // Runs whose readings each hold open elements no earlier reading held:
+    // the style openers fill each reading's to maxHtmlBlockDepth on its own
+    // first units and keep them past the image, while closing tags after it
+    // can still close what each holds. The last three come from a search
+    // over random mixes of every kind of tag a run reads.
+    final Map<String, String Function(math.Random random, int n)>
+    held = <String, String Function(math.Random random, int n)>{
+      'an image before as many closers': (math.Random random, int n) =>
+          'x ${drawn(random, n, styleOpeners)}<img src=x>'
+          '${drawn(random, n, styleClosers)}</picture>',
+      'an image before 40 closers of each': (math.Random random, int n) =>
+          'x ${drawn(random, n, styleOpeners)}<img src=x>'
+          '${'</b></i></u>' * 40}</picture>',
+      'as many closers before an image': (math.Random random, int n) =>
+          'x ${drawn(random, n, styleOpeners)}'
+          '${drawn(random, n, styleClosers)}<img src=x></picture>',
+      'an image before as many <b></b>': (math.Random random, int n) =>
+          'x ${drawn(random, n, styleOpeners)}<img src=x>'
+          '${'<b></b>' * n}</picture>',
+      // Each <li> closes the one before it above the reading's own first
+      // style tags.
+      'list items over openers of each reading': (math.Random random, int n) {
+        final StringBuffer text = StringBuffer('x ');
+        for (int i = 0; i < n; i++) {
+          text.write('<picture>');
+          for (int j = random.nextInt(6); j >= 0; j--) {
+            text.write(const <String>['<b>', '<i>', '<u>'][random.nextInt(3)]);
+          }
+          text.write('<li>');
+        }
+        return '$text<img src=x>${'</b></i></u>' * 40}</picture>';
+      },
+      // Every reading comes to the same closing tags at once.
+      'closers each reading comes to': (math.Random random, int n) =>
+          'x ${drawn(random, n, const <String>['<picture><dl>', '<picture><u><x-a><q><em>', '<picture>`c` < < <b>', '<picture><q><em>', '<picture></kbd><span></zz>'])}'
+          '${drawn(random, n, const <String>['<img>', '</nav></s></kbd>', '</caption>', '<p/><td/>', '</td></ul></div>', '</em></b></dt>'])}'
+          '</picture>',
+    };
+    // What the readings of every opener of [text] take, and hold.
+    InlinePictureRun readAll(String text, {int? cap}) {
+      final String run = text.substring(text.indexOf('<picture'));
+      final InlinePictureRun read = InlinePictureRun(
+        run,
+        options: github,
+        debugCap: cap,
+      );
+      for (final Match opener in RegExp(
+        '<picture',
+        caseSensitive: false,
+      ).allMatches(run)) {
+        if (read.parseAt(opener.start, SourceSpan.zero) != null) {
+          break;
+        }
+      }
+      return read;
+    }
+
+    // Mutations, each red on the runs named:
+    // - drop the skip in `InlinePictureRun._read` past the steps that change
+    //   no open element (`stack.length > 2 && entry != -1` before
+    //   `_nextChange`); each reading then reads every step to the closers
+    //   (the runs with an image before closers);
+    // - never follow an earlier reading (`_follow` answers `pos`); each
+    //   reading then reads every list item (the list items runs);
+    // - look a record up among every record of its position in
+    //   `InlinePictureRun._follow` in place of by its size and hash; each
+    //   reading then looks at every earlier one where all of them come to
+    //   the closers (the closers each reading comes to).
+    for (final MapEntry<String, String Function(math.Random random, int n)>
+        family
+        in held.entries) {
+      test('${family.key} read the text a bounded number of times', () {
+        _expectLinear(
+          _stepsAt((int n) => scan(family.value(math.Random(n), n), github)),
+          perUnit: _heldStepsPerUnit,
+          reason: 'steps',
+        );
+        final List<InlinePictureRun> reads = <InlinePictureRun>[];
+        _expectLinear(
+          _stepsAt((int n) {
+            reads.add(readAll(family.value(math.Random(n), n)));
+            return reads.last.debugStates;
+          }),
+          perUnit: _heldStatesPerUnit,
+          reason: 'recorded states',
+        );
+        _expectLinear(
+          <int>[for (final InlinePictureRun read in reads) read.debugEntries],
+          perUnit: _heldEntriesPerUnit,
+          reason: 'lists of open elements',
+        );
+        _expectLinear(
+          <int>[for (final InlinePictureRun read in reads) read.debugTrail],
+          perUnit: _heldEntriesPerUnit,
+          reason: 'trail steps',
+        );
+      });
+    }
+
+    // Mutation: end every record of a reading where it follows another
+    // (`reading.end(pos)` for `reading.close(kept + 1, pos)` in
+    // `InlinePictureRun._follow`); a reading that follows one which itself
+    // followed another then goes on only to where that one did, so each
+    // reading follows a chain that grows with the text.
+    test('closing pictures between column groups read the text a bounded '
+        'number of times once each depth has a reading', () {
+      // Each <colgroup> closes the one before it, and each `</picture >` the
+      // picture before it; a reading's own first units hold the elements
+      // below its first <colgroup>, at one of up to maxHtmlBlockDepth
+      // depths, and the readings that first come to each depth read the
+      // text to its end by 10,000 units.
+      String text(int n) =>
+          'x ${drawn(math.Random(n), n, const <String>['<picture>', '<picture><i>', '<picture></picture >', '<colgroup>', '<b>x', '<em><x-a>'])}'
+          '<source srcset="d.png" media="(prefers-color-scheme: dark)">'
+          '<img src=x></picture>';
+      _expectLinear(<int>[
+        for (final int n in <int>[10000, 100000]) readAll(text(n)).debugSteps,
+      ], perUnit: _heldStepsPerUnit);
+    });
+
+    // Mutations, each red here:
+    // - intern an entry past the cap in `InlinePictureRun._entryAbove` (drop
+    //   the `_entryCap` check); the entries pass the cap;
+    // - record past the cap in `InlinePictureRun._read` (drop
+    //   `_recorded < _recordCap`); the recorded states pass it;
+    // - keep a trail step past the cap (drop `_trailed >= _entryCap`); the
+    //   trail passes it.
+    test('a run holds at most its cap of states, entries and trail steps, '
+        'and each fragment still gives what the whole fragment gives', () {
+      const int cap = 64;
+      for (final String text in <String>[
+        held['an image before as many closers']!(math.Random(1), 200),
+        held['list items over openers of each reading']!(math.Random(2), 200),
+        shuffledRun(everyKind, 200, 3),
+      ]) {
+        final String run = text.substring(text.indexOf('<picture'));
+        final InlinePictureRun read = InlinePictureRun(
+          run,
+          options: github,
+          debugCap: cap,
+        );
+        for (final Match opener in RegExp(
+          '<picture',
+          caseSensitive: false,
+        ).allMatches(run)) {
+          expect(
+            read.parseAt(opener.start, SourceSpan.zero),
+            debugParseWholePictureFragment(
+              run.substring(opener.start),
+              SourceSpan.zero,
+              options: github,
+            ),
+            reason: '${opener.start} in $run',
+          );
+        }
+        expect(read.debugStates, lessThanOrEqualTo(cap));
+        // The root's entry is there before any is interned.
+        expect(read.debugEntries, lessThanOrEqualTo(cap + 1));
+        expect(read.debugTrail, lessThanOrEqualTo(cap));
+      }
+    });
 
     // Mutations, each red here:
     // - in `InlinePictureRun._reachFrom`, leave out the closing tags
