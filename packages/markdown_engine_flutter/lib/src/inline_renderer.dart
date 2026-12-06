@@ -733,6 +733,90 @@ enum _InlineHtmlStyleTag {
   highlight,
 }
 
+int _debugInlineHtmlStyleSteps = 0;
+
+/// Number of styles the inline HTML style tags of drawn paragraphs built,
+/// and open tags a closing tag's search passed, in assert-enabled builds
+/// since the most recent [debugResetInlineHtmlStyleSteps] call.
+@visibleForTesting
+int get debugInlineHtmlStyleSteps => _debugInlineHtmlStyleSteps;
+
+/// Resets [debugInlineHtmlStyleSteps] to `0`.
+@visibleForTesting
+void debugResetInlineHtmlStyleSteps() {
+  _debugInlineHtmlStyleSteps = 0;
+}
+
+void _countInlineHtmlStyleSteps([int delta = 1]) {
+  assert(() {
+    _debugInlineHtmlStyleSteps += delta;
+    return true;
+  }());
+}
+
+/// The raw HTML style tags open in one run of inlines, each with the style
+/// its content is drawn in.
+///
+/// Each level's style is built once, from the level below, when its tag
+/// opens, so a node is drawn in the top level's style without walking the
+/// stack. A closing tag searches the stack only while a tag of its kind is
+/// open. At most [MarkdownBudgets.defaultMaxHtmlInlineDepth] tags are open:
+/// an opening tag past that draws nothing, as an element the engine opens
+/// past `MarkdownBudgets.maxHtmlInlineDepth` stays text. So a closing tag
+/// that pairs below the top, and builds the levels above it again, builds
+/// at most that many.
+final class _InlineHtmlStyleStack {
+  _InlineHtmlStyleStack(this.base, this._apply);
+
+  /// The style outside every tag.
+  final TextStyle base;
+
+  final TextStyle Function(TextStyle current, _InlineHtmlStyleTag tag) _apply;
+  final List<_InlineHtmlStyleTag> _tags = <_InlineHtmlStyleTag>[];
+  final List<TextStyle> _styles = <TextStyle>[];
+  final List<int> _openByTag = List<int>.filled(
+    _InlineHtmlStyleTag.values.length,
+    0,
+  );
+
+  /// The style of the content inside every open tag.
+  TextStyle get style => _styles.isEmpty ? base : _styles.last;
+
+  /// Opens [tag], or answers false when
+  /// [MarkdownBudgets.defaultMaxHtmlInlineDepth] tags are open already.
+  bool push(_InlineHtmlStyleTag tag) {
+    if (_tags.length >= MarkdownBudgets.defaultMaxHtmlInlineDepth) {
+      return false;
+    }
+    _countInlineHtmlStyleSteps();
+    _styles.add(_apply(style, tag));
+    _tags.add(tag);
+    _openByTag[tag.index]++;
+    return true;
+  }
+
+  /// Closes the nearest open [tag], or answers false when none is open. The
+  /// tags above it stay open, and their styles are built again without it.
+  bool pop(_InlineHtmlStyleTag tag) {
+    if (_openByTag[tag.index] == 0) {
+      return false;
+    }
+    _openByTag[tag.index]--;
+    int i = _tags.length - 1;
+    while (_tags[i] != tag) {
+      _countInlineHtmlStyleSteps();
+      i--;
+    }
+    _tags.removeAt(i);
+    _styles.length = i;
+    for (int j = i; j < _tags.length; j++) {
+      _countInlineHtmlStyleSteps();
+      _styles.add(_apply(style, _tags[j]));
+    }
+    return true;
+  }
+}
+
 final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
   static const Map<ShortcutActivator, Intent> _linkActivateShortcuts =
       <ShortcutActivator, Intent>{
@@ -1006,16 +1090,14 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       return const <InlineSpan>[];
     }
     final List<InlineSpan> result = <InlineSpan>[];
-    final List<_InlineHtmlStyleTag> tagStack = <_InlineHtmlStyleTag>[];
+    _InlineHtmlStyleStack? tagStack;
     final MouseCursor? linkCursor = linkRecognizer != null
         ? SystemMouseCursors.click
         : null;
 
     for (int i = start; i < limit; i++) {
       final MarkdownInlineNode node = nodes[i];
-      final TextStyle activeStyle = tagStack.isEmpty
-          ? style
-          : _applyHtmlTagStackStyle(style, tagStack, isLink: isLink);
+      final TextStyle activeStyle = tagStack?.style ?? style;
       if (node is RawHtmlInlineNode) {
         final _RawHtmlDirective directive = _parseRawHtmlDirective(
           node.html,
@@ -1023,37 +1105,56 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         );
         switch (directive.kind) {
           case _RawHtmlDirectiveKind.openUnderline:
-            tagStack.add(_InlineHtmlStyleTag.underline);
+            (tagStack ??= _htmlStyleStack(
+              style,
+              isLink: isLink,
+            )).push(_InlineHtmlStyleTag.underline);
           case _RawHtmlDirectiveKind.closeUnderline:
-            _popTag(tagStack, _InlineHtmlStyleTag.underline);
+            tagStack?.pop(_InlineHtmlStyleTag.underline);
           case _RawHtmlDirectiveKind.openStrikethrough:
-            tagStack.add(_InlineHtmlStyleTag.strikethrough);
+            (tagStack ??= _htmlStyleStack(
+              style,
+              isLink: isLink,
+            )).push(_InlineHtmlStyleTag.strikethrough);
           case _RawHtmlDirectiveKind.closeStrikethrough:
-            _popTag(tagStack, _InlineHtmlStyleTag.strikethrough);
+            tagStack?.pop(_InlineHtmlStyleTag.strikethrough);
           case _RawHtmlDirectiveKind.openStrong:
-            tagStack.add(_InlineHtmlStyleTag.strong);
+            (tagStack ??= _htmlStyleStack(
+              style,
+              isLink: isLink,
+            )).push(_InlineHtmlStyleTag.strong);
           case _RawHtmlDirectiveKind.closeStrong:
-            _popTag(tagStack, _InlineHtmlStyleTag.strong);
+            tagStack?.pop(_InlineHtmlStyleTag.strong);
           case _RawHtmlDirectiveKind.openEmphasis:
-            tagStack.add(_InlineHtmlStyleTag.emphasis);
+            (tagStack ??= _htmlStyleStack(
+              style,
+              isLink: isLink,
+            )).push(_InlineHtmlStyleTag.emphasis);
           case _RawHtmlDirectiveKind.closeEmphasis:
-            _popTag(tagStack, _InlineHtmlStyleTag.emphasis);
+            tagStack?.pop(_InlineHtmlStyleTag.emphasis);
           case _RawHtmlDirectiveKind.openSmall:
-            tagStack.add(_InlineHtmlStyleTag.small);
+            (tagStack ??= _htmlStyleStack(
+              style,
+              isLink: isLink,
+            )).push(_InlineHtmlStyleTag.small);
           case _RawHtmlDirectiveKind.closeSmall:
-            _popTag(tagStack, _InlineHtmlStyleTag.small);
+            tagStack?.pop(_InlineHtmlStyleTag.small);
           case _RawHtmlDirectiveKind.openQuote:
-            tagStack.add(_InlineHtmlStyleTag.quote);
-            result.add(
-              TextSpan(
-                text: '\u201C',
-                style: _applyLinkUnderline(activeStyle, underlineLinkText),
-                recognizer: linkRecognizer,
-                mouseCursor: linkCursor,
-              ),
-            );
+            if ((tagStack ??= _htmlStyleStack(
+              style,
+              isLink: isLink,
+            )).push(_InlineHtmlStyleTag.quote)) {
+              result.add(
+                TextSpan(
+                  text: '\u201C',
+                  style: _applyLinkUnderline(activeStyle, underlineLinkText),
+                  recognizer: linkRecognizer,
+                  mouseCursor: linkCursor,
+                ),
+              );
+            }
           case _RawHtmlDirectiveKind.closeQuote:
-            if (_popTag(tagStack, _InlineHtmlStyleTag.quote)) {
+            if (tagStack?.pop(_InlineHtmlStyleTag.quote) ?? false) {
               result.add(
                 TextSpan(
                   text: '\u201D',
@@ -1064,21 +1165,33 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
               );
             }
           case _RawHtmlDirectiveKind.openCode:
-            tagStack.add(_InlineHtmlStyleTag.code);
+            (tagStack ??= _htmlStyleStack(
+              style,
+              isLink: isLink,
+            )).push(_InlineHtmlStyleTag.code);
           case _RawHtmlDirectiveKind.closeCode:
-            _popTag(tagStack, _InlineHtmlStyleTag.code);
+            tagStack?.pop(_InlineHtmlStyleTag.code);
           case _RawHtmlDirectiveKind.openSamp:
-            tagStack.add(_InlineHtmlStyleTag.samp);
+            (tagStack ??= _htmlStyleStack(
+              style,
+              isLink: isLink,
+            )).push(_InlineHtmlStyleTag.samp);
           case _RawHtmlDirectiveKind.closeSamp:
-            _popTag(tagStack, _InlineHtmlStyleTag.samp);
+            tagStack?.pop(_InlineHtmlStyleTag.samp);
           case _RawHtmlDirectiveKind.openVar:
-            tagStack.add(_InlineHtmlStyleTag.variable);
+            (tagStack ??= _htmlStyleStack(
+              style,
+              isLink: isLink,
+            )).push(_InlineHtmlStyleTag.variable);
           case _RawHtmlDirectiveKind.closeVar:
-            _popTag(tagStack, _InlineHtmlStyleTag.variable);
+            tagStack?.pop(_InlineHtmlStyleTag.variable);
           case _RawHtmlDirectiveKind.openHighlight:
-            tagStack.add(_InlineHtmlStyleTag.highlight);
+            (tagStack ??= _htmlStyleStack(
+              style,
+              isLink: isLink,
+            )).push(_InlineHtmlStyleTag.highlight);
           case _RawHtmlDirectiveKind.closeHighlight:
-            _popTag(tagStack, _InlineHtmlStyleTag.highlight);
+            tagStack?.pop(_InlineHtmlStyleTag.highlight);
           case _RawHtmlDirectiveKind.openSubscript:
           case _RawHtmlDirectiveKind.openSuperscript:
             if (inlineHtmlDepth >= _maxInlineHtmlDepth) {
@@ -1222,70 +1335,63 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     return result;
   }
 
-  TextStyle _applyHtmlTagStackStyle(
-    TextStyle base,
-    List<_InlineHtmlStyleTag> stack, {
+  _InlineHtmlStyleStack _htmlStyleStack(
+    TextStyle base, {
+    required bool isLink,
+  }) => _InlineHtmlStyleStack(
+    base,
+    (TextStyle current, _InlineHtmlStyleTag tag) =>
+        _applyHtmlTagStyle(current, tag, isLink: isLink),
+  );
+
+  /// The style [current] takes inside one open [tag].
+  TextStyle _applyHtmlTagStyle(
+    TextStyle current,
+    _InlineHtmlStyleTag tag, {
     required bool isLink,
   }) {
-    TextStyle current = base;
-    for (final _InlineHtmlStyleTag tag in stack) {
-      switch (tag) {
-        case _InlineHtmlStyleTag.underline:
-          current = current.copyWith(
-            decoration: _combineDecoration(
-              current.decoration,
-              TextDecoration.underline,
-            ),
-          );
-        case _InlineHtmlStyleTag.strikethrough:
-          current = current.copyWith(
-            decoration: _combineDecoration(
-              current.decoration,
-              TextDecoration.lineThrough,
-            ),
-          );
-        case _InlineHtmlStyleTag.strong:
-          current = current.copyWith(fontWeight: FontWeight.w700);
-        case _InlineHtmlStyleTag.emphasis:
-        case _InlineHtmlStyleTag.variable:
-          current = current.copyWith(fontStyle: FontStyle.italic);
-        case _InlineHtmlStyleTag.small:
-          final double baseSize = current.fontSize ?? widget.theme.fontSize;
-          current = current.copyWith(
-            fontSize: baseSize * widget.theme.chromeMetrics.smallTagFontScale,
-          );
-        case _InlineHtmlStyleTag.quote:
-          break;
-        case _InlineHtmlStyleTag.code:
-        case _InlineHtmlStyleTag.samp:
-          final double baseSize = current.fontSize ?? widget.theme.fontSize;
-          current = current.copyWith(
-            fontFamily: widget.theme.effectiveCodeFontFamily,
-            fontFamilyFallback: MarkdownThemeData.defaultCodeFontFallback,
-            fontSize: baseSize * widget.theme.chromeMetrics.inlineCodeFontScale,
-            color: isLink
-                ? current.color
-                : widget.theme.resolveInlineCodeForeground(current.color),
-            backgroundColor: widget.theme.effectiveInlineCodeBackground,
-          );
-        case _InlineHtmlStyleTag.highlight:
-          current = widget.theme.resolveHighlightStyle(current);
-      }
+    switch (tag) {
+      case _InlineHtmlStyleTag.underline:
+        return current.copyWith(
+          decoration: _combineDecoration(
+            current.decoration,
+            TextDecoration.underline,
+          ),
+        );
+      case _InlineHtmlStyleTag.strikethrough:
+        return current.copyWith(
+          decoration: _combineDecoration(
+            current.decoration,
+            TextDecoration.lineThrough,
+          ),
+        );
+      case _InlineHtmlStyleTag.strong:
+        return current.copyWith(fontWeight: FontWeight.w700);
+      case _InlineHtmlStyleTag.emphasis:
+      case _InlineHtmlStyleTag.variable:
+        return current.copyWith(fontStyle: FontStyle.italic);
+      case _InlineHtmlStyleTag.small:
+        final double baseSize = current.fontSize ?? widget.theme.fontSize;
+        return current.copyWith(
+          fontSize: baseSize * widget.theme.chromeMetrics.smallTagFontScale,
+        );
+      case _InlineHtmlStyleTag.quote:
+        return current;
+      case _InlineHtmlStyleTag.code:
+      case _InlineHtmlStyleTag.samp:
+        final double baseSize = current.fontSize ?? widget.theme.fontSize;
+        return current.copyWith(
+          fontFamily: widget.theme.effectiveCodeFontFamily,
+          fontFamilyFallback: MarkdownThemeData.defaultCodeFontFallback,
+          fontSize: baseSize * widget.theme.chromeMetrics.inlineCodeFontScale,
+          color: isLink
+              ? current.color
+              : widget.theme.resolveInlineCodeForeground(current.color),
+          backgroundColor: widget.theme.effectiveInlineCodeBackground,
+        );
+      case _InlineHtmlStyleTag.highlight:
+        return widget.theme.resolveHighlightStyle(current);
     }
-    return current;
-  }
-
-  static bool _popTag(
-    List<_InlineHtmlStyleTag> stack,
-    _InlineHtmlStyleTag target,
-  ) {
-    for (int i = stack.length - 1; i >= 0; i--) {
-      if (stack[i] == target) {
-        stack.removeAt(i);
-        return true;
-      }
-    }
-    return false;
   }
 
   InlineSpan _buildInline(

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show MethodCall, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+import 'package:markdown_engine_flutter/src/inline_renderer.dart'
+    show debugInlineHtmlStyleSteps, debugResetInlineHtmlStyleSteps;
 
 String? _copied;
 
@@ -77,4 +79,100 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  Future<int> styleSteps(WidgetTester tester, String source) async {
+    debugResetInlineHtmlStyleSteps();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MarkdownView(source, options: const MarkdownOptions()),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    final int steps = debugInlineHtmlStyleSteps;
+    await tester.pumpWidget(const SizedBox.shrink());
+    return steps;
+  }
+
+  // Mutations, each red on the texts named:
+  // - build the style of each node from every open tag, as
+  //   `_InlineHtmlStyleStack.style` folding `_apply` over `_tags` (the
+  //   `<b>t` run);
+  // - search the stack for a closing tag with no open tag of its kind, in
+  //   place of the `_openByTag` check (the `</i>` run);
+  // - open tags past `defaultMaxHtmlInlineDepth` (drop the length check of
+  //   `push`); each `</b>` then builds every `<i>` above it again (the
+  //   `<b>` and `<i>` runs).
+  final Map<String, String Function(int n)> texts =
+      <String, String Function(int n)>{
+        '<b>t runs': (int n) => 'x ${'<b>t ' * n}',
+        '</i> after <b> runs': (int n) => 'x ${'<b>' * n}t${'</i>' * n}',
+        '<b> and <i> runs closed by </b>': (int n) =>
+            'x ${'<b>' * n}${'<i>' * n}t${'</b>t' * n}',
+      };
+  for (final MapEntry<String, String Function(int n)> text in texts.entries) {
+    testWidgets('${text.key} are styled in linear steps', (
+      WidgetTester tester,
+    ) async {
+      int? previous;
+      // At most four steps per repetition, so no step walks the open tags.
+      for (final int n in <int>[1000, 2000, 4000]) {
+        final int steps = await styleSteps(tester, text.value(n));
+        if (previous == null) {
+          expect(steps, greaterThan(0));
+        } else {
+          expect(steps, lessThanOrEqualTo(previous * 2.2));
+        }
+        expect(steps, lessThanOrEqualTo(4 * n));
+        previous = steps;
+      }
+    });
+  }
+
+  // Mutation: keep the levels above a closed tag in the styles they were
+  // built with (`_styles.removeAt(i)` in place of the rebuild loop of
+  // `_InlineHtmlStyleStack.pop`), so `it` stays bold.
+  testWidgets('a tag closed below the top leaves the tags above it', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: MarkdownView(
+            'x <b><i>bi</b>it</i> end',
+            options: MarkdownOptions(),
+          ),
+        ),
+      ),
+    );
+    TextStyle? styleOf(String text) {
+      TextStyle? found;
+      final List<InlineSpan?> roots = <InlineSpan?>[
+        for (final RichText w in tester.widgetList<RichText>(
+          find.byType(RichText),
+        ))
+          w.text,
+        for (final Widget w in tester.widgetList(
+          find.byWidgetPredicate((Widget w) => w is Text),
+        ))
+          (w as Text).textSpan,
+      ];
+      for (final InlineSpan? root in roots) {
+        root?.visitChildren((InlineSpan span) {
+          if (span is TextSpan && (span.text ?? '').contains(text)) {
+            found = span.style;
+          }
+          return found == null;
+        });
+      }
+      return found;
+    }
+
+    expect(styleOf('bi')?.fontWeight, FontWeight.w700);
+    expect(styleOf('bi')?.fontStyle, FontStyle.italic);
+    expect(styleOf('it')?.fontWeight, isNot(FontWeight.w700));
+    expect(styleOf('it')?.fontStyle, FontStyle.italic);
+  });
 }
