@@ -103,8 +103,8 @@ final class MarkdownReadingPlace {
   /// set it on a view built with `MarkdownRenderOptions.alignNestedBlocks`.
   /// A view without that option reads the place as `scrollToLine` reads the
   /// line [MarkdownController.lineOfPlace] gives for it. A place whose nested
-  /// block is no longer inside its block reads as the start of that block, or
-  /// of that item.
+  /// block is not inside its block reads as the start of that block, or of
+  /// that item.
   final String? nestedBlockId;
 
   /// Returns a copy with selected fields replaced.
@@ -2574,7 +2574,7 @@ final class MarkdownController extends ChangeNotifier {
   ///
   /// A nested place resolves first: through its nested block's lines to the
   /// place [scrollToLine] lands on for that line, keeping the nested block
-  /// when a view aligns nested blocks. A nested block no longer inside the
+  /// when a view aligns nested blocks. A nested block that is not inside the
   /// place's block reads as the start of that block, or of its item. Item
   /// fields then resolve through [_itemFraction].
   MarkdownReadingPlace _resolvePlaceWithItems(

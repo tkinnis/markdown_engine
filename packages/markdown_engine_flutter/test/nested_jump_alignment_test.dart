@@ -1168,7 +1168,7 @@ void main() {
     expect(item2.blockId, item1.blockId);
     expect(item2.children[2].blockId, item1.children[1].blockId);
     expect(item2.children[1].blockId, isNot(item1.children[1].blockId));
-    // The render box that held the heading now holds the inserted paragraph.
+    // The render box that held the heading holds the inserted paragraph.
     expect(_anchorBox(tester, item2.children[1].blockId), same(headingBox));
     final MarkdownBlockAnchorRegistry registry = _registryOf(tester);
     for (final MarkdownBlockNode child in item2.children) {
