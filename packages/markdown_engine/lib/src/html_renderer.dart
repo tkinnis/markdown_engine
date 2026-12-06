@@ -153,6 +153,10 @@ final class _HtmlRenderState {
   int _rawHtmlBytesEmitted = 0;
   bool _inStrong = false;
 
+  /// Whether the inlines being written are inside an `<a>` element written
+  /// under `resolveHtml`, where an anchor is written as a `<span>`.
+  bool _inAnchorElement = false;
+
   /// Whether the output budget stopped rendering with nodes remaining.
   bool truncated = false;
 
@@ -609,6 +613,36 @@ final class _HtmlRenderState {
     }
   }
 
+  /// Writes [children] as the content of an `<a>` element written under
+  /// `resolveHtml`. An `<a>` cannot hold another (a browser closes the outer
+  /// one at the inner one), so an anchor among them is written as a
+  /// `<span>` ([_writeAnchorSpan]).
+  void _renderInsideAnchorElement(List<MarkdownInlineNode> children) {
+    final bool outer = _inAnchorElement;
+    _inAnchorElement = true;
+    renderInlines(children);
+    _inAnchorElement = outer;
+  }
+
+  /// Writes [anchor], inside an `<a>` element, as a `<span>` whose `id` is
+  /// the anchor's explicit id, or its name when it has none: the same
+  /// fragment target an `<a id>` gives outside a link.
+  void _writeAnchorSpan(AnchorInlineNode anchor) {
+    final String? name = anchor.name;
+    final String target = rawAnchorHasExplicitId(anchor) && anchor.id.isNotEmpty
+        ? anchor.id
+        : (name ?? '');
+    buffer.write('<span');
+    if (target.isNotEmpty) {
+      buffer.write(' id="');
+      writeEscapedHtml(buffer, _prefixed(target));
+      buffer.write('"');
+    }
+    buffer.write('>');
+    renderInlines(rawAnchorChildren(anchor));
+    buffer.write('</span>');
+  }
+
   void _renderInline(MarkdownInlineNode node) {
     if (_outputBudgetReached) {
       return;
@@ -674,7 +708,8 @@ final class _HtmlRenderState {
                 node.destination.isNotEmpty &&
                 !_linkFilter(node.destination));
         buffer.write('<a');
-        if (options.resolveHtml) {
+        final bool resolveHtml = options.resolveHtml;
+        if (resolveHtml) {
           final String? anchorId = rawLinkAnchorId(node);
           if (anchorId != null && anchorId.isNotEmpty) {
             buffer.write(' id="');
@@ -700,7 +735,11 @@ final class _HtmlRenderState {
           buffer.write('"');
         }
         buffer.write('>');
-        renderInlines(node.children);
+        if (resolveHtml) {
+          _renderInsideAnchorElement(node.children);
+        } else {
+          renderInlines(node.children);
+        }
         buffer.write('</a>');
       case ImageNode():
         final bool blocked =
@@ -794,6 +833,10 @@ final class _HtmlRenderState {
         buffer.write('</abbr>');
       case AnchorInlineNode():
         if (options.resolveHtml) {
+          if (_inAnchorElement) {
+            _writeAnchorSpan(node);
+            return;
+          }
           buffer.write('<a');
           if (rawAnchorHasExplicitId(node) && node.id.isNotEmpty) {
             buffer.write(' id="');
@@ -806,7 +849,7 @@ final class _HtmlRenderState {
             buffer.write('"');
           }
           buffer.write('>');
-          renderInlines(rawAnchorChildren(node));
+          _renderInsideAnchorElement(rawAnchorChildren(node));
           buffer.write('</a>');
         } else {
           buffer.write('<a id="');

@@ -1089,8 +1089,9 @@ void main() {
     });
 
     // Mutations: build the aligned block with `anchorId: null`; emit no
-    // anchor for an engine-kept paragraph tag.
-    testWidgets('scrollToAnchor reaches <center id> and <mark id>', (
+    // anchor for an engine-kept paragraph tag; emit none for one inside an
+    // open link (the `lm` and `hu` slugs fail).
+    testWidgets('scrollToAnchor reaches each engine-set id', (
       WidgetTester tester,
     ) async {
       final StringBuffer buf = StringBuffer();
@@ -1099,6 +1100,8 @@ void main() {
       }
       buf.writeln('<center id="c">Mid</center>\n');
       buf.writeln('Marked <mark id="m">here</mark>.\n');
+      buf.writeln('[Linked <mark id="lm">here</mark>](https://example.com)\n');
+      buf.writeln('<a href="https://example.com">a <u id="hu">b</u></a>\n');
       final MarkdownController controller = MarkdownController();
       final ScrollController scrollController = ScrollController();
       addTearDown(() {
@@ -1112,7 +1115,7 @@ void main() {
         controller: controller,
         scrollController: scrollController,
       );
-      for (final String slug in <String>['c', 'm']) {
+      for (final String slug in <String>['c', 'm', 'lm', 'hu']) {
         scrollController.jumpTo(0.0);
         await tester.pumpAndSettle();
         expect(await _scrollAnchor(tester, controller, slug), isTrue);

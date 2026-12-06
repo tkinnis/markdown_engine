@@ -123,6 +123,63 @@ List<String> _inlineShape(List<MarkdownInlineNode> inlines) {
   return out;
 }
 
+/// The ids of the anchors in [blocks]' paragraphs, headings and table cells
+/// that sit inside a link or inside an anchor with content.
+List<String> _anchorIdsInsideLinks(List<MarkdownBlockNode> blocks) {
+  final List<String> out = <String>[];
+  void walk(List<MarkdownInlineNode> nodes, {required bool inLink}) {
+    for (final MarkdownInlineNode n in nodes) {
+      switch (n) {
+        case AnchorInlineNode():
+          if (inLink) {
+            out.add(n.id);
+          }
+          walk(n.children, inLink: true);
+        case LinkNode():
+          walk(n.children, inLink: true);
+        case HighlightNode():
+          walk(n.children, inLink: inLink);
+        case AbbrInlineNode():
+          walk(n.children, inLink: inLink);
+        default:
+          break;
+      }
+    }
+  }
+
+  for (final MarkdownBlockNode b in blocks) {
+    switch (b) {
+      case ParagraphNode():
+        walk(b.children, inLink: false);
+      case HeadingNode():
+        walk(b.children, inLink: false);
+      case TableNode():
+        for (final TableCellNode cell in <TableCellNode>[
+          ...b.headers,
+          for (final List<TableCellNode> row in b.rows) ...row,
+        ]) {
+          walk(cell.children, inLink: false);
+        }
+      default:
+        break;
+    }
+  }
+  return out;
+}
+
+/// The deepest nesting of `<a>` elements in [html].
+int _maxAnchorElementDepth(String html) {
+  int depth = 0;
+  int deepest = 0;
+  for (final RegExpMatch m in RegExp(r'<(/?)a[\s>]').allMatches(html)) {
+    depth += m.group(1)!.isEmpty ? 1 : -1;
+    if (depth > deepest) {
+      deepest = depth;
+    }
+  }
+  return deepest;
+}
+
 /// The inlines of the single paragraph [blocks] resolve to.
 List<MarkdownInlineNode> _onlyParagraph(List<MarkdownBlockNode> blocks) =>
     (blocks.single as ParagraphNode).children;
@@ -342,6 +399,41 @@ void main() {
       );
     });
 
+    // Mutation: the HTML export writing an anchor inside a link as `<a id>`,
+    // as it does outside one (an `<a>` nests in the `<a href>`).
+    test('an id inside a link is an anchor the export writes as a span', () {
+      const Map<String, List<String>> ids = <String, List<String>>{
+        'id-in-markdown-link': <String>['x', 'y'],
+        'id-in-html-link': <String>['x', 'y'],
+        'id-in-html-anchor': <String>['x'],
+        'id-in-link-heading-cell': <String>['h', 'c'],
+      };
+      for (final MapEntry<String, List<String>> e in ids.entries) {
+        final MarkdownDocument doc = _engine.parse(
+          _case(e.key),
+          options: _engineSet,
+        );
+        final String html = doc.toHtml();
+        expect(_maxAnchorElementDepth(html), 1, reason: '${e.key}: $html');
+        expect(_anchorIdsInsideLinks(doc.blocks), e.value, reason: e.key);
+        for (final String id in e.value) {
+          expect(
+            RegExp('<span id="user-content-$id"></span>').allMatches(html),
+            hasLength(1),
+            reason: '${e.key} $id: $html',
+          );
+        }
+      }
+      expect(
+        _engine
+            .parse(_case('id-in-markdown-link'), options: _engineSet)
+            .toHtml(),
+        '<p><a href="https://example.com">see <span id="user-content-x">'
+        '</span><mark>here</mark> and <span id="user-content-y"></span>'
+        '<abbr title="t">Y</abbr></a></p>\n',
+      );
+    });
+
     // Mutation: drop `_appendElementIdAnchor` from the engine arm of the
     // unwrap branch.
     test('<u id>, <cite id> and <dfn id> keep their targets', () {
@@ -530,7 +622,9 @@ void main() {
     // the open caption frame directly in place of the tree builder's
     // closings on the silent frames (the second case writes a row the AST
     // lacks); run the caption-closing step after the allowlist drop (the
-    // third case's caption reads `Capa`).
+    // third case's caption reads `Capa`); leave a popped table's caption
+    // scope open (the nested-table case writes the outer caption's row
+    // inside it and the outer row's text in a bare <tbody>).
     test('the caption ends where the tree builder ends it', () {
       expect(
         _resolved(_case('caption-unclosed-tr'), _engineSet),
@@ -559,14 +653,27 @@ void main() {
         html(_case('caption-unclosed-colgroup')),
         '<table><caption>Cap</caption><tbody><tr><td>a</td></tr></tbody></table>',
       );
+      // A table inside the caption keeps its rows; once it closes, the row
+      // after it is the caption's again, as in the tree builder.
+      expect(
+        _resolved(_case('caption-nested-table'), _engineSet),
+        'Aligned(center, null, L1)-h0[P(AxBc, L1)-b2], Table(a)-h1',
+      );
+      expect(
+        html(_case('caption-nested-table')),
+        '<table><caption>A<table><tbody><tr><td>x</td></tr></tbody></table>Bc'
+        '</caption><tbody><tr><td>a</td></tr></tbody></table>',
+      );
     });
 
     // Mutations: keep a caption whenever a table frame is open anywhere on
     // the stack (the cell case writes a caption the AST lacks); run the
     // tree builder's closings for a caption that is not kept (the cell case
     // writes bare text in a row); count an implicit tbody frame in the keep
-    // test (the row-before-cell case drops its caption).
-    test('a caption is kept only where the tree builder makes it one', () {
+    // test (the row-before-cell case drops its caption); have the table
+    // reader read a caption nested in another child of the table (the
+    // unlisted-wrapper case gains the caption the export writes).
+    test('a caption is kept where the export frames make it the table\'s', () {
       expect(
         html(_case('caption-stray-div')),
         html(_case('caption-stray-div'), _github),
@@ -607,6 +714,29 @@ void main() {
         html(_case('caption-after-rows')),
         '<table><tbody><tr><td>a</td></tr></tbody><caption>Cap</caption></table>',
       );
+
+      // The export keeps no frame for a tag outside the tag set, so a
+      // caption inside such an element opened in a table is the table's
+      // there. The tree builder makes it that element's child and the table
+      // reader skips the element, so the AST has neither the caption nor its
+      // text, under every set.
+      expect(
+        html(_case('caption-in-unlisted-wrapper')),
+        '<table><caption>X</caption><tbody><tr><td>a</td></tr></tbody></table>',
+      );
+      expect(
+        html(_case('caption-in-unlisted-wrapper'), _github),
+        'X<table><tbody><tr><td>a</td></tr></tbody></table>',
+      );
+      for (final MarkdownOptions options in <MarkdownOptions>[
+        _engineSet,
+        _github,
+      ]) {
+        expect(
+          _resolved(_case('caption-in-unlisted-wrapper'), options),
+          'Table(a)-h0',
+        );
+      }
     });
   });
 

@@ -130,8 +130,10 @@ enum MarkdownHtmlTagSet {
   /// `resolveHtml` off, and a table's first `<caption>` becomes a centred
   /// paragraph directly before the table. Attribute, URL and
   /// dangerous-element rules are those of [github]. An `id` on a kept
-  /// phrasing tag is an anchor target; an `id` on a `<caption>` is not
-  /// written.
+  /// phrasing tag is an anchor target; in a paragraph, heading or table
+  /// cell the HTML export writes it as an empty `<a id>` before the tag, or
+  /// as an empty `<span id>` inside a link, where an `<a>` cannot nest. An
+  /// `id` on a `<caption>` is not written.
   engine,
 }
 

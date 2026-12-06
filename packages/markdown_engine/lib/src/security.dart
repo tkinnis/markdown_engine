@@ -1400,9 +1400,9 @@ final class _GithubSanitizeFrame {
 /// `options.htmlTagSet` selects, GitHub's `html-pipeline` attribute
 /// allowlist, `user-content-` anchor prefixing, heading slug injection,
 /// `<tbody>` wrapping, `<caption>` foster-parenting (or, under
-/// [MarkdownHtmlTagSet.engine], a `<caption>` kept where the HTML tree
-/// builder makes it the table's caption), nested `<a>` closing, and GFM
-/// autolinking.
+/// [MarkdownHtmlTagSet.engine], a `<caption>` kept where the export's frames
+/// make it the table's caption by the HTML tree builder's rules; see
+/// [_captionTableIndex]), nested `<a>` closing, and GFM autolinking.
 String sanitizeGithubHtmlFragment(
   String html, {
   required MarkdownOptions options,
@@ -2007,14 +2007,17 @@ String sanitizeGithubHtmlFragment(
 }
 
 /// The index of the table frame in [stack] that a `<caption>` opening now
-/// would be a direct child of after the HTML tree builder's closings, or -1
-/// when the tree builder would not make it the table's caption.
+/// would be a direct child of after the HTML tree builder's closings, read
+/// on the export's frames, or -1 when it would not be.
 ///
 /// The tree builder closes the nearest open frame of
 /// [htmlTableSectionCloseTargets] below a `table`; the caption is the table's
 /// when the frame below that one, or the top frame if none is open, is the
 /// table. Implicit `tbody` frames, which the tree builder never opens, are
-/// skipped.
+/// skipped. The export opens no frame for a tag outside the tag set, so a
+/// caption inside such an element opened directly in a table
+/// (`<table><section><caption>`) reads as the table's here, while the tree
+/// builder makes it that element's child and the AST has no caption.
 int _captionTableIndex(List<_GithubSanitizeFrame> stack) {
   int k = stack.length - 1;
   for (int j = k; j >= 1; j--) {
