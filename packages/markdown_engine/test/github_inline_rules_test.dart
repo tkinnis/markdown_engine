@@ -11,6 +11,7 @@ import 'package:test/test.dart';
 
 import '../../../tool/src/github_corpus.dart';
 import '../../../tool/src/github_html_normalizer.dart';
+import 'support/repo_root.dart';
 
 const MarkdownEngine _engine = MarkdownEngine();
 
@@ -35,13 +36,6 @@ String _html(String source, [MarkdownOptions options = _ghMath]) =>
 String _math(String latex) =>
     '<span class="math math-inline">\$$latex\$</span>';
 
-String _repoRoot() {
-  if (File('corpus/github/manifest.json').existsSync()) {
-    return Directory.current.path;
-  }
-  return Directory.current.parent.parent.path;
-}
-
 int _count(String source, MarkdownOptions options) {
   final (MarkdownDocument _, int steps) = countGithubInlineRuleSteps(
     () => _engine.parse(source, options: options),
@@ -51,7 +45,7 @@ int _count(String source, MarkdownOptions options) {
 
 void main() {
   group('corpus fixtures of engine-github-inline-rules', () {
-    final String root = _repoRoot();
+    final String root = repoRoot;
     final GithubCorpusManifest manifest = loadGithubCorpusManifest(
       '$root/corpus/github/manifest.json',
     );

@@ -10,19 +10,7 @@ import 'package:test/test.dart';
 
 import '../../../tool/src/default_options_golden.dart';
 import '../../../tool/src/public_api_extractor.dart';
-
-String _resolveRepoRoot() {
-  if (File('corpus/github/manifest.json').existsSync()) {
-    return Directory.current.path;
-  }
-  final Directory upTwo = Directory.current.parent.parent;
-  if (File('${upTwo.path}/corpus/github/manifest.json').existsSync()) {
-    return upTwo.path;
-  }
-  throw StateError(
-    'Unable to locate repository root from ${Directory.current.path}.',
-  );
-}
+import 'support/repo_root.dart';
 
 Map<String, String> _loadPackageLibSources(String libDirPath) {
   final Directory libDir = Directory(libDirPath);
@@ -1171,7 +1159,7 @@ void main() {
         // Mutation: alter default MarkdownOptions() HTML output or break a
         // 0.2.1 public symbol / expose unapproved shiftSpan on
         // MarkdownFootnoteReference.
-        final String root = _resolveRepoRoot();
+        final String root = repoRoot;
         expect(verifyDefaultOptionsGolden(workspaceRoot: root), isEmpty);
 
         final Map<String, Object?> baselineJson =

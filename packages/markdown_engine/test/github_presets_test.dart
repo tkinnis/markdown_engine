@@ -8,6 +8,7 @@ import 'package:test/test.dart';
 
 import '../../../tool/src/github_corpus.dart';
 import '../../../tool/src/github_html_normalizer.dart';
+import 'support/repo_root.dart';
 
 const MarkdownEngine _engine = MarkdownEngine();
 
@@ -50,13 +51,6 @@ const MarkdownOptions _expectedGithub = MarkdownOptions(
   emojiSet: MarkdownEmojiSet.gemoji,
   softBreakAsHardBreak: false,
 );
-
-String _repoRoot() {
-  final Directory upTwo = Directory.current.parent.parent;
-  return File('corpus/github/manifest.json').existsSync()
-      ? Directory.current.path
-      : upTwo.path;
-}
 
 void main() {
   group('preset field tables', () {
@@ -121,7 +115,7 @@ void main() {
   });
 
   group('fixtures owned by the card', () {
-    final String root = _repoRoot();
+    final String root = repoRoot;
     final GithubCorpusManifest manifest = loadGithubCorpusManifest(
       '$root/corpus/github/manifest.json',
     );

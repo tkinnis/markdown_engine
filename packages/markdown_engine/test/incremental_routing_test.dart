@@ -9,12 +9,7 @@ import 'package:markdown_engine/src/document.dart';
 import 'package:markdown_engine/src/incremental.dart';
 import 'package:test/test.dart';
 
-String _corpusRoot() {
-  if (Directory('corpus').existsSync()) {
-    return 'corpus';
-  }
-  return '../../corpus';
-}
+import 'support/repo_root.dart';
 
 typedef _EditStep = ({String source, MarkdownTextEdit edit});
 
@@ -2846,7 +2841,7 @@ Body 2
         final Map<String, Object?> payload =
             jsonDecode(
                   File(
-                    '${_corpusRoot()}/streaming/incremental_edits.json',
+                    '$corpusRoot/streaming/incremental_edits.json',
                   ).readAsStringSync(),
                 )
                 as Map<String, Object?>;

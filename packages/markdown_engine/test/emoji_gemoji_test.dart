@@ -1,7 +1,6 @@
 // The gemoji generator, the committed table, and the `emojiSet` option.
 //
 // Each test names the mutation that fails it.
-import 'dart:io';
 
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/emoji.dart' show emojiShortcodes;
@@ -12,6 +11,7 @@ import '../../../tool/generate_emoji.dart'
     show gemojiCommit, gemojiDbSha256, gemojiTag;
 import '../../../tool/src/gemoji_table.dart';
 import '../../../tool/src/sha256.dart';
+import 'support/repo_root.dart';
 
 const MarkdownEngine _engine = MarkdownEngine();
 const MarkdownOptions _gemoji = MarkdownOptions(
@@ -20,16 +20,6 @@ const MarkdownOptions _gemoji = MarkdownOptions(
 const MarkdownOptions _union = MarkdownOptions(
   emojiSet: MarkdownEmojiSet.gemojiPlusCompact,
 );
-
-String _corpus(String path) {
-  for (final String root in <String>['.', '../..']) {
-    final File file = File('$root/corpus/$path');
-    if (file.existsSync()) {
-      return file.readAsStringSync();
-    }
-  }
-  throw StateError('corpus/$path not found from ${Directory.current.path}');
-}
 
 GemojiProvenance _provenance(Map<String, String> table) => GemojiProvenance(
   repo: 'github/gemoji',
@@ -237,7 +227,7 @@ void main() {
         'emoji-image-only-octocat',
         'heading-slug-emoji',
       ]) {
-        final String input = _corpus('github/inputs/$name.md');
+        final String input = readCorpusFile('github/inputs/$name.md');
         final MarkdownDocument gh = _engine.parse(
           input,
           options: const MarkdownOptions.github(),
@@ -250,7 +240,7 @@ void main() {
           reason: name,
         );
       }
-      final String formatting = _corpus('extensions/formatting.md');
+      final String formatting = readCorpusFile('extensions/formatting.md');
       final String unionHtml = _engine
           .parse(formatting, options: _union)
           .toHtml();

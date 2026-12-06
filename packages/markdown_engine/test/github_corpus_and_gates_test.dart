@@ -16,6 +16,7 @@ import '../../../tool/src/github_html_normalizer.dart';
 import '../../../tool/src/public_api_extractor.dart';
 import '../../../tool/src/sha256.dart';
 import '../../../tool/verify_spec.dart';
+import 'support/repo_root.dart';
 
 typedef _GateReport = RelativeBenchmarkGateReport;
 typedef _IntegrityResult = GithubCorpusIntegrityResult;
@@ -24,19 +25,6 @@ Map<String, GithubCorpusFixture> _fixturesById(GithubCorpusManifest manifest) {
   return <String, GithubCorpusFixture>{
     for (final GithubCorpusFixture f in manifest.fixtures) f.id: f,
   };
-}
-
-String _resolveRepoRoot() {
-  if (File('corpus/github/manifest.json').existsSync()) {
-    return Directory.current.path;
-  }
-  final Directory upTwo = Directory.current.parent.parent;
-  if (File('${upTwo.path}/corpus/github/manifest.json').existsSync()) {
-    return upTwo.path;
-  }
-  throw StateError(
-    'Unable to locate repository root from ${Directory.current.path}.',
-  );
 }
 
 Map<String, String> _loadPackageLibSources(String libDirPath) {
@@ -105,7 +93,6 @@ ProcessResult _runDart(String repoRoot, List<String> args) {
 }
 
 void main() {
-  final String repoRoot = _resolveRepoRoot();
   final String manifestPath = '$repoRoot/corpus/github/manifest.json';
 
   group('GitHub corpus manifest, modes, inputs, and targetCards', () {

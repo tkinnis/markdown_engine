@@ -12,13 +12,7 @@ import 'package:markdown_engine/src/incremental.dart';
 import 'package:test/test.dart';
 
 import 'support/outline_oracle.dart';
-
-String _corpusRoot() {
-  if (Directory('corpus').existsSync()) {
-    return 'corpus';
-  }
-  return '../../corpus';
-}
+import 'support/repo_root.dart';
 
 /// Deterministic Park-Miller (`MINSTD`, `a = 48271, m = 2^31 - 1`) PRNG so
 /// every seed produces identical edit sequences across all Dart runtimes.
@@ -215,7 +209,7 @@ List<Object?> _readJsonList(String path) =>
     jsonDecode(File(path).readAsStringSync()) as List<Object?>;
 
 _CorpusPools _loadCorpusPools() {
-  final String root = _corpusRoot();
+  final String root = corpusRoot;
 
   // 1. Streaming incremental_edits.json + llm_response_chunks.json.
   final Map<String, Object?> editsJson = _readJsonMap(

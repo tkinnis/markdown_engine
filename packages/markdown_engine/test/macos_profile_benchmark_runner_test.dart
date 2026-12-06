@@ -5,21 +5,7 @@ import 'dart:io';
 
 import 'package:test/test.dart';
 
-String _resolveRepoRoot() {
-  for (final Directory dir in <Directory>[
-    Directory.current,
-    Directory.current.parent.parent,
-  ]) {
-    if (File(
-      '${dir.path}/tool/run_macos_profile_benchmark.dart',
-    ).existsSync()) {
-      return dir.path;
-    }
-  }
-  throw StateError(
-    'Unable to locate repository root from ${Directory.current.path}.',
-  );
-}
+import 'support/repo_root.dart';
 
 /// Runs `tool/run_macos_profile_benchmark.dart` with a stand-in `flutter`
 /// first on `PATH` whose body is [script].
@@ -45,8 +31,6 @@ ProcessResult _runWithFakeFlutter(String repoRoot, String script) {
 }
 
 void main() {
-  final String repoRoot = _resolveRepoRoot();
-
   group('run_macos_profile_benchmark exit status', () {
     // Mutation: await `outSub.asFuture()` / `errSub.asFuture()` only after
     // the process exits. The tool then exits 0 in the first two cases.

@@ -3,16 +3,11 @@ import 'dart:io';
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:test/test.dart';
 
-String _corpusRoot() {
-  if (Directory('corpus').existsSync()) {
-    return 'corpus';
-  }
-  return '../../corpus';
-}
+import 'support/repo_root.dart';
 
 void main() {
   const MarkdownEngine engine = MarkdownEngine();
-  final String root = _corpusRoot();
+  final String root = corpusRoot;
 
   group('Security & Sanitization', () {
     test('sanitizes XSS vectors when sanitizeHtml is enabled', () {

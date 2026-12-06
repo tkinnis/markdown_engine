@@ -4,12 +4,7 @@ import 'dart:io';
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:test/test.dart';
 
-String _corpusRoot() {
-  if (Directory('corpus').existsSync()) {
-    return 'corpus';
-  }
-  return '../../corpus';
-}
+import 'support/repo_root.dart';
 
 List<
   ({
@@ -94,7 +89,7 @@ _loadCmarkTxt(String path) {
 
 void main() {
   const MarkdownEngine engine = MarkdownEngine();
-  final String root = _corpusRoot();
+  final String root = corpusRoot;
 
   test('passes 100% of CommonMark 0.31.2 specification (652/652)', () {
     final List<Object?> raw =

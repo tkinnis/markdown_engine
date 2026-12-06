@@ -11,12 +11,7 @@ import 'package:markdown_engine/src/rendered_text.dart'
     show renderBlockPlainText;
 import 'package:test/test.dart';
 
-String _corpusRoot() {
-  if (Directory('corpus').existsSync()) {
-    return 'corpus';
-  }
-  return '../../corpus';
-}
+import 'support/repo_root.dart';
 
 String _normalizeMarkdownForTest(String raw) {
   final StringBuffer out = StringBuffer();
@@ -1730,7 +1725,7 @@ Cite[^1].
       'property: renderedTextOf partitions every block text into inline spans across corpus and spec fixtures under default, gfm, and extended presets, and matches a fresh parse after shifts',
       () {
         // Mutation: leave a gap or overlap in the span partition, attach a synthesized run to an inline node, or give a shifted block a rendered map that differs from a fresh parse's.
-        final String root = _corpusRoot();
+        final String root = corpusRoot;
         final List<_CorpusEntry> specFixtures = _loadSpecFixtures(root);
         final List<(String, String)> rawFixtures = <(String, String)>[
           for (final _CorpusEntry e in specFixtures) (e.id, e.markdown),

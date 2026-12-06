@@ -5,21 +5,12 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'package:test/test.dart';
 
 import '../../../tool/src/github_html_normalizer.dart';
+import 'support/repo_root.dart';
 
 const MarkdownEngine _engine = MarkdownEngine();
 const IncrementalMarkdownParser _incremental = IncrementalMarkdownParser();
 
-String _root() {
-  if (File('corpus/github/manifest.json').existsSync()) {
-    return Directory.current.path;
-  }
-  return Directory.current.parent.parent.path;
-}
-
-String _read(String relative) =>
-    File('${_root()}/$relative').readAsStringSync();
-
-String _github(String name) => _read('corpus/github/inputs/$name.md');
+String _github(String name) => readRepoFile('corpus/github/inputs/$name.md');
 
 List<String> _corpusSources() {
   final List<String> out = <String>[];
@@ -29,7 +20,7 @@ List<String> _corpusSources() {
     'corpus/github/inputs',
   ]) {
     final List<File> files =
-        Directory('${_root()}/$dir')
+        Directory('$repoRoot/$dir')
             .listSync()
             .whereType<File>()
             .where((File f) => f.path.endsWith('.md'))
@@ -40,7 +31,8 @@ List<String> _corpusSources() {
     }
   }
   final List<dynamic> spec =
-      jsonDecode(_read('corpus/spec/commonmark_0.31.2.json')) as List<dynamic>;
+      jsonDecode(readRepoFile('corpus/spec/commonmark_0.31.2.json'))
+          as List<dynamic>;
   for (final dynamic e in spec) {
     out.add((e as Map<String, dynamic>)['markdown'] as String);
   }
@@ -234,7 +226,9 @@ void main() {
       expect(
         normalizeGithubHtmlForComparison(d.toHtml(), mode: 'markdown'),
         normalizeGithubHtmlForComparison(
-          _read('corpus/github/expected/html-headings-anchors-and-dedup.html'),
+          readRepoFile(
+            'corpus/github/expected/html-headings-anchors-and-dedup.html',
+          ),
           mode: 'markdown',
         ),
       );
@@ -502,7 +496,7 @@ void main() {
         'math-fenced-code-block',
         'math-inline-double-dollar',
       ]) {
-        final File f = File('${_root()}/corpus/github/inputs/$name.md');
+        final File f = File('$repoRoot/corpus/github/inputs/$name.md');
         if (!f.existsSync()) {
           continue;
         }

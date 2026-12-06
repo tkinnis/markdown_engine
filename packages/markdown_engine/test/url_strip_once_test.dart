@@ -5,6 +5,8 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/security.dart';
 import 'package:test/test.dart';
 
+import 'support/repo_root.dart';
+
 /// The code units `stripControlAndWhitespaceForUrl` removes, and a few it
 /// keeps, from which the generated strings below are drawn.
 final List<int> _strippedUnits = <int>[
@@ -79,16 +81,6 @@ List<String> _generatedMixes() {
     }
   }
   return out;
-}
-
-Directory _githubInputs() {
-  for (final String root in <String>['.', '../..']) {
-    final Directory d = Directory('$root/corpus/github/inputs');
-    if (d.existsSync()) {
-      return d;
-    }
-  }
-  throw StateError('corpus/github/inputs not found');
 }
 
 const List<MarkdownOptions> _optionSets = <MarkdownOptions>[
@@ -238,7 +230,9 @@ Set<String> _remoteImagesStrippingTwice(
 
 List<String> _corpusUrls() {
   final List<String> urls = <String>[];
-  for (final FileSystemEntity f in _githubInputs().listSync()) {
+  for (final FileSystemEntity f in Directory(
+    corpusPath('github/inputs'),
+  ).listSync()) {
     if (f is! File || !f.path.endsWith('.md')) {
       continue;
     }
@@ -309,7 +303,9 @@ void main() {
       // Mutation: pass the unstripped url to isStrippedRemoteImageAddress in
       // collectRemoteImagesInto.
       final List<String> sources = <String>[
-        for (final FileSystemEntity f in _githubInputs().listSync())
+        for (final FileSystemEntity f in Directory(
+          corpusPath('github/inputs'),
+        ).listSync())
           if (f is File && f.path.endsWith('.md')) f.readAsStringSync(),
         '![a]( https://cdn.example.com/a.png )',
         '![a](<\u200Bhttps://cdn.example.com/b.png>)',

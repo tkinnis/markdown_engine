@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'dart:isolate';
 
 import 'package:markdown_engine/markdown_engine.dart';
@@ -12,22 +11,10 @@ import 'package:markdown_engine/src/html_block_parser.dart'
 import 'package:markdown_engine/src/incremental.dart' show fellBackToFullParse;
 import 'package:test/test.dart';
 
-String _resolveRepoRoot() {
-  if (File('corpus/github/manifest.json').existsSync()) {
-    return Directory.current.path;
-  }
-  final Directory upTwo = Directory.current.parent.parent;
-  if (File('${upTwo.path}/corpus/github/manifest.json').existsSync()) {
-    return upTwo.path;
-  }
-  throw StateError(
-    'Unable to locate repository root from ${Directory.current.path}.',
-  );
-}
+import 'support/repo_root.dart';
 
 String _readGithubFixture(String fileName) {
-  final String root = _resolveRepoRoot();
-  return File('$root/corpus/github/inputs/$fileName').readAsStringSync();
+  return readCorpusFile('github/inputs/$fileName');
 }
 
 void main() {

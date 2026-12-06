@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:isolate';
 
 import 'package:markdown_engine/markdown_engine.dart';
@@ -14,22 +13,7 @@ import 'package:test/test.dart';
 
 import '../../../tool/src/github_corpus.dart';
 import '../../../tool/src/github_html_normalizer.dart';
-
-String _resolveRepoRoot() {
-  if (File('corpus/github/manifest.json').existsSync()) {
-    return Directory.current.path;
-  }
-  final Directory upTwo = Directory.current.parent.parent;
-  if (File('${upTwo.path}/corpus/github/manifest.json').existsSync()) {
-    return upTwo.path;
-  }
-  throw StateError(
-    'Unable to locate repository root from ${Directory.current.path}.',
-  );
-}
-
-String _readRepoFile(String relativePath) =>
-    File('${_resolveRepoRoot()}/$relativePath').readAsStringSync();
+import 'support/repo_root.dart';
 
 MarkdownOptions _githubResolveOptionsForMode(String mode) {
   if (mode == 'gfm') {
@@ -447,10 +431,10 @@ void main() {
       );
 
       // (a) Unmodified corpus fixture.
-      final String fixtureInput = _readRepoFile(
+      final String fixtureInput = readRepoFile(
         'corpus/github/inputs/html-headings-anchors-and-dedup.md',
       );
-      final String fixtureExpected = _readRepoFile(
+      final String fixtureExpected = readRepoFile(
         'corpus/github/expected/html-headings-anchors-and-dedup.html',
       );
       final MarkdownDocument fixtureDoc = engine.parse(
@@ -752,7 +736,7 @@ void main() {
       );
 
       // html-inline-anchor-name fixture + shiftSpan preserving hasExplicitId.
-      final String anchorFixture = _readRepoFile(
+      final String anchorFixture = readRepoFile(
         'corpus/github/inputs/html-inline-anchor-name.md',
       );
       final MarkdownDocument anchorDoc = engine.parse(
@@ -1361,7 +1345,7 @@ void main() {
       // allowlisting, <center>/style/<caption>/<svg>/<fieldset>/<abbr>/<cite>/<dfn>/<u>,
       // <details> summary omission, <tbody> wrapping, or crossed/unclosed inline tags.
       final Map<String, Object?> rawManifest =
-          jsonDecode(_readRepoFile('corpus/github/manifest.json'))
+          jsonDecode(readRepoFile('corpus/github/manifest.json'))
               as Map<String, Object?>;
       final GithubCorpusManifest manifest = GithubCorpusManifest.fromJson(
         rawManifest,
@@ -1374,8 +1358,8 @@ void main() {
       expect(targetFixtures, hasLength(30));
 
       for (final GithubCorpusFixture fixture in targetFixtures) {
-        final String input = _readRepoFile(fixture.inputPath);
-        final String expected = _readRepoFile(fixture.expectedPath);
+        final String input = readRepoFile(fixture.inputPath);
+        final String expected = readRepoFile(fixture.expectedPath);
         final MarkdownOptions opts = _githubResolveOptionsForMode(fixture.mode);
         final MarkdownDocument doc = engine.parse(input, options: opts);
         final String actualNorm = normalizeGithubHtmlForComparison(

@@ -15,6 +15,7 @@ import 'support/fuzz_r8.dart' as r8;
 import 'support/line_cost.dart';
 import 'support/line_generator.dart';
 import 'support/line_invariants.dart' show allPaths, blockInlines;
+import 'support/repo_root.dart';
 
 const MarkdownEngine _engine = MarkdownEngine();
 
@@ -94,12 +95,8 @@ int subtreeNodeCount(MarkdownBlockNode b, List<List<MarkdownBlockNode>> paths) {
   return count;
 }
 
-String _libSource(String name) {
-  final String direct = 'lib/src/$name';
-  return File(
-    File(direct).existsSync() ? direct : 'packages/markdown_engine/$direct',
-  ).readAsStringSync();
-}
+String _libSource(String name) =>
+    File(packagePath('lib/src/$name')).readAsStringSync();
 
 /// Top-level declarations of [source] whose type is an Expando, Map, List
 /// or Set.
