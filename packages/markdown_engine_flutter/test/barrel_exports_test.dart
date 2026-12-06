@@ -1,4 +1,6 @@
-import 'package:flutter/widgets.dart' show BuildContext, SizedBox, Widget;
+import 'package:flutter/foundation.dart' show ValueNotifier;
+import 'package:flutter/widgets.dart'
+    show BuildContext, Canvas, Rect, SizedBox, TextDirection, Widget;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 
@@ -90,5 +92,31 @@ void main() {
       doc.blocks.whereType<FootnoteSectionNode>().single.definitions,
       isA<List<FootnoteDefinitionNode>>(),
     );
+  });
+
+  test('the barrel exports the block decoration types', () {
+    // Mutation: drop MarkdownBlockDecorationDetails,
+    // MarkdownBlockDecorationPainter or MarkdownBlockDecorations from the
+    // barrel's show list.
+    void paint(Canvas canvas, MarkdownBlockDecorationDetails details) {}
+    final MarkdownBlockDecorationPainter painter = paint;
+    final ValueNotifier<Set<String>> ids = ValueNotifier<Set<String>>(
+      const <String>{},
+    );
+    addTearDown(ids.dispose);
+    final MarkdownBlockDecorations hook = MarkdownBlockDecorations(
+      blockIds: ids,
+      painter: painter,
+    );
+    expect(hook, MarkdownBlockDecorations(blockIds: ids, painter: painter));
+    const MarkdownBlockDecorationDetails details =
+        MarkdownBlockDecorationDetails(
+          blockId: 'b',
+          rect: Rect.fromLTWH(10.0, 0.0, 50.0, 20.0),
+          rowRect: Rect.fromLTWH(10.0, 0.0, 80.0, 20.0),
+          depth: 0,
+          textDirection: TextDirection.rtl,
+        );
+    expect(details.rowStart, 90.0);
   });
 }

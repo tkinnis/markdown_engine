@@ -4,9 +4,11 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show FontLoader, rootBundle;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:markdown_engine/markdown_engine.dart'
+    show BlockQuoteNode, ListNode, MarkdownDocument;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/block_anchor_registry.dart'
-    show MarkdownBlockAnchor;
+    show MarkdownBlockAnchor, MarkdownRowDecorationAnchor;
 import 'package:tex_math_flutter/tex_math_flutter.dart'
     show TexMath, TexMathErrorWidget;
 import 'package:vector_graphics/vector_graphics.dart' show VectorGraphic;
@@ -140,6 +142,8 @@ Future<void> _pumpGoldenDocument(
   TextDirection textDirection = TextDirection.ltr,
   MarkdownController? controller,
   MarkdownRenderOptions renderOptions = const MarkdownRenderOptions(),
+  MarkdownBlockDecorations? blockDecorations,
+  EdgeInsetsGeometry padding = const EdgeInsets.all(20.0),
 }) async {
   tester.view.physicalSize = viewportSize;
   tester.view.devicePixelRatio = 1.0;
@@ -176,7 +180,8 @@ Future<void> _pumpGoldenDocument(
             controller: controller,
             renderOptions: renderOptions,
             selectable: false,
-            padding: const EdgeInsets.all(20.0),
+            padding: padding,
+            blockDecorations: blockDecorations,
             delegates: const MarkdownBuilderDelegates(
               imagePolicy: MarkdownImagePolicy.ask,
             ),
@@ -205,6 +210,30 @@ Future<void> _pumpGoldenDocument(
   await tester.pumpAndSettle();
   expect(tester.takeException(), isNull);
 }
+
+/// A bar three pixels wide in the start padding, beside each decorated
+/// block.
+void _gutterBar(Canvas canvas, MarkdownBlockDecorationDetails d) {
+  final double x = d.textDirection == TextDirection.ltr
+      ? d.rowStart - 8.0
+      : d.rowStart + 5.0;
+  canvas.drawRect(
+    Rect.fromLTRB(x, d.rect.top, x + 3.0, d.rect.bottom),
+    Paint()..color = const Color(0xFF3B82F6),
+  );
+}
+
+const String _gutterGoldenMarkdown = '''
+A top-level paragraph with a bar beside it, long enough to wrap onto a second line.
+
+> A quoted paragraph without a bar.
+>
+> A second quoted paragraph with a bar.
+
+- First item
+- Second item with a bar
+- Third item
+''';
 
 const String _kitchenSinkGoldenMarkdown = r'''
 ---
@@ -663,6 +692,104 @@ void main() {
         );
         // Mutation that fails this test: a general quote path whose insets
         // differ from the fast path's (the lone RTL quote paragraph moves).
+      });
+    }
+  });
+
+  group('the same pixels with an empty decoration set', () {
+    final Map<String, (String, Size, TextDirection)> cases =
+        <String, (String, Size, TextDirection)>{
+          'kitchen_sink_light': (
+            _kitchenSinkGoldenMarkdown,
+            const Size(920.0, 1740.0),
+            TextDirection.ltr,
+          ),
+          'tables_alerts_details_light': (
+            _tablesAlertsDetailsGoldenMarkdown,
+            const Size(860.0, 1180.0),
+            TextDirection.ltr,
+          ),
+          'rtl_directional_light': (
+            _rtlDirectionalGoldenMarkdown,
+            const Size(860.0, 1280.0),
+            TextDirection.rtl,
+          ),
+        };
+    for (final MapEntry<String, (String, Size, TextDirection)> entry
+        in cases.entries) {
+      testWidgets(entry.key, (WidgetTester tester) async {
+        addTearDown(MarkdownBuiltInRenderers.clearCaches);
+        addTearDown(MarkdownBuiltInRenderers.dispose);
+        final ValueNotifier<Set<String>> ids = ValueNotifier<Set<String>>(
+          const <String>{},
+        );
+        addTearDown(ids.dispose);
+        final (String markdown, Size size, TextDirection direction) =
+            entry.value;
+        await _pumpGoldenDocument(
+          tester,
+          markdown: markdown,
+          viewportSize: size,
+          isDark: false,
+          textDirection: direction,
+          blockDecorations: MarkdownBlockDecorations(
+            blockIds: ids,
+            painter: _gutterBar,
+          ),
+        );
+        expect(find.byType(MarkdownRowDecorationAnchor), findsWidgets);
+        await _expectGolden(
+          find.byKey(const Key('golden-root')),
+          'goldens/${entry.key}.png',
+        );
+        // Mutation that fails this test: a row anchor that adds padding of
+        // its own (every block moves).
+      });
+    }
+  });
+
+  group('a gutter bar beside decorated blocks', () {
+    for (final TextDirection direction in TextDirection.values) {
+      final String name = 'block_decoration_gutter_${direction.name}';
+      testWidgets(name, (WidgetTester tester) async {
+        addTearDown(MarkdownBuiltInRenderers.clearCaches);
+        addTearDown(MarkdownBuiltInRenderers.dispose);
+        final MarkdownDocument doc = const MarkdownEngine().parse(
+          _gutterGoldenMarkdown,
+          options: const MarkdownOptions.extended(),
+        );
+        final BlockQuoteNode quote = doc.blocks
+            .whereType<BlockQuoteNode>()
+            .single;
+        final ListNode list = doc.blocks.whereType<ListNode>().single;
+        final ValueNotifier<Set<String>> ids = ValueNotifier<Set<String>>(
+          <String>{
+            doc.blocks.first.blockId,
+            quote.children.last.blockId,
+            list.items[1].blockId,
+          },
+        );
+        addTearDown(ids.dispose);
+        await _pumpGoldenDocument(
+          tester,
+          markdown: _gutterGoldenMarkdown,
+          viewportSize: const Size(480.0, 360.0),
+          isDark: false,
+          textDirection: direction,
+          padding: const EdgeInsetsDirectional.fromSTEB(12.0, 16.0, 16.0, 16.0),
+          blockDecorations: MarkdownBlockDecorations(
+            blockIds: ids,
+            painter: _gutterBar,
+          ),
+        );
+        await _expectGolden(
+          find.byKey(const Key('golden-root')),
+          'goldens/$name.png',
+        );
+        // Mutations that fail this test: the anchor taking
+        // `TextDirection.ltr` instead of the ambient direction (the right to
+        // left bars move to the left edge); a clip at the row anchor (the
+        // bars outside the rows disappear).
       });
     }
   });
