@@ -1687,8 +1687,12 @@ void main() {
 
         testWidgets('a sized builder image in a table cell does not throw in '
             '$view', (WidgetTester tester) async {
-          // Mutation: the helper returns FractionallySizedBox(widthFactor:
-          // fraction, child: child).
+          // Mutations: the helper wraps the box in LayoutBuilder(builder:
+          // (context, constraints) => percentSizedImage(fraction, node,
+          // child)), which throws under the cell's intrinsic layout and fails
+          // the exception check; the helper returns FractionallySizedBox(
+          // widthFactor: fraction, child: child), which lays out in a cell
+          // without throwing and fails the wrapper check.
           await _pump(
             tester,
             view,
