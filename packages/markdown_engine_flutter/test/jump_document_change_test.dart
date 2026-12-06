@@ -62,8 +62,9 @@ void main() {
   group('a jump re-resolves its target after a document change', () {
     Future<(MarkdownController, ScrollController)> mountSource(
       WidgetTester tester,
-      String source,
-    ) async {
+      String source, {
+      MarkdownRenderOptions renderOptions = const MarkdownRenderOptions(),
+    }) async {
       final MarkdownController controller = MarkdownController();
       addTearDown(controller.dispose);
       final ScrollController scroll = ScrollController();
@@ -74,6 +75,7 @@ void main() {
             source,
             controller: controller,
             scrollController: scroll,
+            renderOptions: renderOptions,
           ),
         ),
       );
@@ -85,11 +87,351 @@ void main() {
       WidgetTester tester,
       MarkdownController controller,
       ScrollController scroll,
-      String source,
-    ) => tester.pumpWidget(
+      String source, {
+      MarkdownRenderOptions renderOptions = const MarkdownRenderOptions(),
+    }) => tester.pumpWidget(
       _app(
-        MarkdownView(source, controller: controller, scrollController: scroll),
+        MarkdownView(
+          source,
+          controller: controller,
+          scrollController: scroll,
+          renderOptions: renderOptions,
+        ),
       ),
+    );
+
+    /// A source whose `## Target heading` is mounted below the first
+    /// screen, reached by one animated scroll.
+    final String nearSource =
+        'Top.\n\n${_spacers(6)}## Target heading\n\n${_spacers(80, 'Tail')}';
+
+    /// A source whose `## Target heading` sits eighty blocks down, reached
+    /// by hops over unmounted blocks.
+    final String farSource =
+        'Top.\n\n${_spacers(80)}## Target heading\n\n'
+        'After.\n\n${_spacers(20, 'Tail')}';
+
+    testWidgets(
+      'scrollToAnchor lands on the anchor when blocks are inserted above it during the final scroll',
+      (WidgetTester tester) async {
+        final (MarkdownController controller, ScrollController scroll) =
+            await mountSource(tester, nearSource);
+        final String headingId = controller.document.blocks[7].blockId;
+
+        final Future<bool> jump = controller.scrollToAnchor('target-heading');
+        await tester.pump(const Duration(milliseconds: 50));
+        await replaceSource(
+          tester,
+          controller,
+          scroll,
+          '${_spacers(10, 'Inserted')}$nearSource',
+        );
+        await tester.pumpAndSettle();
+
+        expect(await jump, isTrue);
+        final Finder heading = find.text('Target heading');
+        expect(heading, findsOneWidget);
+        expect(_offsetOf(tester, heading), closeTo(scroll.offset, 1.0));
+        expect(
+          controller.readingPlace,
+          MarkdownReadingPlace(blockIndex: 17, blockId: headingId),
+        );
+        // Mutation that fails this test: drop the post-ensureVisible
+        // document check (`showAnchor` in scrollToAnchor returning `true`
+        // once its scroll ends), which reports success with the heading
+        // pushed below the viewport by the inserted blocks.
+      },
+    );
+
+    testWidgets(
+      'scrollToAnchor is abandoned when its anchor leaves the document during the final scroll',
+      (WidgetTester tester) async {
+        final (MarkdownController controller, ScrollController scroll) =
+            await mountSource(tester, nearSource);
+
+        final Future<bool> jump = controller.scrollToAnchor('target-heading');
+        await tester.pump(const Duration(milliseconds: 50));
+        await replaceSource(
+          tester,
+          controller,
+          scroll,
+          nearSource.replaceFirst('## Target heading\n\n', ''),
+        );
+        await tester.pumpAndSettle();
+
+        expect(await jump, isFalse);
+        // Mutation that fails this test: drop the post-ensureVisible
+        // document check (`showAnchor` in scrollToAnchor returning `true`
+        // once its scroll ends), which reports success for an anchor the
+        // document no longer has.
+      },
+    );
+
+    testWidgets(
+      'scrollToAnchor lands on the anchor when blocks are inserted above it during the first hop frame',
+      (WidgetTester tester) async {
+        final (MarkdownController controller, ScrollController scroll) =
+            await mountSource(tester, farSource);
+        final String headingId = controller.document.blocks[81].blockId;
+
+        final Future<bool> jump = controller.scrollToAnchor(
+          'target-heading',
+          duration: Duration.zero,
+        );
+        await replaceSource(
+          tester,
+          controller,
+          scroll,
+          '${_spacers(60, 'Inserted')}$farSource',
+        );
+        await tester.pumpAndSettle();
+
+        expect(await jump, isTrue);
+        expect(_indexOf(controller.document, headingId), 141);
+        final Finder heading = find.text('Target heading');
+        expect(heading, findsOneWidget);
+        expect(_offsetOf(tester, heading), closeTo(scroll.offset, 1.0));
+        // Mutation MA that fails this test: the hop loop in scrollToAnchor
+        // checking only `_isDisposed || _navigationEpoch != navEpoch` in
+        // place of `!stillTargeted()`, which keeps hopping toward the old
+        // index 81, sixty blocks above the heading.
+      },
+    );
+
+    testWidgets(
+      'an animated jumpToPlace lands on its block when blocks are inserted above it mid-animation',
+      (WidgetTester tester) async {
+        final (MarkdownController controller, ScrollController scroll) =
+            await mountSource(tester, farSource);
+        final Future<bool> near = controller.jumpToPlace(
+          const MarkdownReadingPlace(blockIndex: 75),
+        );
+        await tester.pumpAndSettle();
+        expect(await near, isTrue);
+        final String headingId = controller.document.blocks[81].blockId;
+        expect(
+          find.text('Target heading', skipOffstage: false),
+          findsOneWidget,
+        );
+
+        final Future<bool> jump = controller.jumpToPlace(
+          MarkdownReadingPlace(blockIndex: 81, blockId: headingId),
+          duration: const Duration(milliseconds: 300),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+        await replaceSource(
+          tester,
+          controller,
+          scroll,
+          '${_spacers(10, 'Inserted')}$farSource',
+        );
+        await tester.pumpAndSettle();
+
+        expect(await jump, isTrue);
+        final Finder heading = find.text('Target heading');
+        expect(heading, findsOneWidget);
+        expect(_offsetOf(tester, heading), closeTo(scroll.offset, 1.0));
+        expect(
+          controller.readingPlace,
+          MarkdownReadingPlace(blockIndex: 91, blockId: headingId),
+        );
+        // Mutation MB that fails this test: the animateTo branch of
+        // `_convergeViewportToPlace` always returning `finish()`, which ends
+        // the move where the animation stopped, ten blocks above the heading.
+      },
+    );
+
+    testWidgets(
+      'scrollToAnchor reaches an anchor in an unmounted list item when blocks are inserted above the list while the item mounts',
+      (WidgetTester tester) async {
+        const MarkdownRenderOptions virtual = MarkdownRenderOptions(
+          virtualizeContainerItems: true,
+        );
+        final String listSource =
+            'Lead.\n\n${<String>[for (int k = 0; k < 100; k++) k == 77 ? '- ## Deep heading' : '- Item $k'].join('\n')}\n';
+        final (MarkdownController controller, ScrollController scroll) =
+            await mountSource(tester, listSource, renderOptions: virtual);
+        final String listId = controller.document.blocks[1].blockId;
+        expect(find.text('Deep heading'), findsNothing);
+
+        final Future<bool> jump = controller.scrollToAnchor(
+          'deep-heading',
+          duration: Duration.zero,
+        );
+        await replaceSource(
+          tester,
+          controller,
+          scroll,
+          '${_spacers(20, 'Inserted')}$listSource',
+          renderOptions: virtual,
+        );
+        await tester.pumpAndSettle();
+
+        expect(await jump, isTrue);
+        expect(_indexOf(controller.document, listId), 21);
+        final Finder heading = find.text('Deep heading');
+        expect(heading, findsOneWidget);
+        expect(_offsetOf(tester, heading), closeTo(scroll.offset, 1.0));
+        // Mutation that fails this test: `_mountVirtualItem` building its
+        // place without the list's `blockId`, so the item-mount convergence
+        // cannot find the list again in the new document and gives up.
+      },
+    );
+
+    testWidgets(
+      'revealMatch shows its match in a block moved by an insertion above it during the reveal frame',
+      (WidgetTester tester) async {
+        final MarkdownController controller = MarkdownController();
+        addTearDown(controller.dispose);
+        final ScrollController scroll = ScrollController();
+        addTearDown(scroll.dispose);
+        Future<void> show(MarkdownDocument doc) => tester.pumpWidget(
+          _app(
+            MarkdownView.document(
+              document: doc,
+              controller: controller,
+              scrollController: scroll,
+            ),
+          ),
+        );
+        await show(
+          _handBuilt(<MarkdownBlockNode>[
+            ..._paragraphs('a', 60),
+            _goal,
+            ..._paragraphs('z', 30),
+          ]),
+        );
+        await tester.pumpAndSettle();
+        final MarkdownTextMatch match = controller
+            .find('goal paragraph')
+            .single;
+
+        final Future<MarkdownRevealResult> reveal = controller.revealMatch(
+          match,
+          duration: Duration.zero,
+        );
+        await show(
+          _handBuilt(<MarkdownBlockNode>[
+            ..._paragraphs('new', 12),
+            ..._paragraphs('a', 60),
+            _goal,
+            ..._paragraphs('z', 30),
+          ]),
+        );
+        await tester.pumpAndSettle();
+
+        expect(await reveal, MarkdownRevealResult.matchShown);
+        final Finder goal = find.byKey(const ValueKey<String>('goal'));
+        expect(goal, findsOneWidget);
+        expect(_offsetOf(tester, goal), closeTo(scroll.offset, 0.5));
+        expect(
+          controller.readingPlace,
+          const MarkdownReadingPlace(blockIndex: 72, blockId: 'goal'),
+        );
+        // Mutation that fails this test: `relocate` in revealMatch
+        // returning `false` for every changed document, which reports
+        // notFound for a block that only moved.
+      },
+    );
+
+    testWidgets(
+      'revealMatch is cancelled by a navigation started during its first frame',
+      (WidgetTester tester) async {
+        final MarkdownController controller = MarkdownController();
+        addTearDown(controller.dispose);
+        final ScrollController scroll = ScrollController();
+        addTearDown(scroll.dispose);
+        await tester.pumpWidget(
+          _app(
+            MarkdownView.document(
+              document: _handBuilt(<MarkdownBlockNode>[
+                ..._paragraphs('a', 60),
+                _goal,
+                ..._paragraphs('z', 30),
+              ]),
+              controller: controller,
+              scrollController: scroll,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final MarkdownTextMatch match = controller
+            .find('goal paragraph')
+            .single;
+
+        final Future<MarkdownRevealResult> reveal = controller.revealMatch(
+          match,
+          duration: Duration.zero,
+        );
+        final Future<bool> navigation = controller.jumpToPlace(
+          const MarkdownReadingPlace(blockIndex: 20, blockId: 'a20'),
+        );
+        await tester.pumpAndSettle();
+
+        expect(await reveal, MarkdownRevealResult.cancelled);
+        expect(await navigation, isTrue);
+        final Finder a20 = find.byKey(const ValueKey<String>('a20'));
+        expect(a20, findsOneWidget);
+        expect(_offsetOf(tester, a20), closeTo(scroll.offset, 0.5));
+        expect(find.byKey(const ValueKey<String>('goal')), findsNothing);
+        // Mutation that fails this test: revealMatch checking only
+        // `_isDisposed` after its first frame, which starts its own jump over
+        // the navigation and scrolls to the goal paragraph.
+      },
+    );
+
+    testWidgets(
+      'jumpToPlace lands on its block when the blocks below it go and the blocks above it grow mid-convergence',
+      (WidgetTester tester) async {
+        final MarkdownController controller = MarkdownController();
+        addTearDown(controller.dispose);
+        final ScrollController scroll = ScrollController();
+        addTearDown(scroll.dispose);
+        Future<void> show(MarkdownDocument doc) => tester.pumpWidget(
+          _app(
+            MarkdownView.document(
+              document: doc,
+              controller: controller,
+              scrollController: scroll,
+            ),
+          ),
+        );
+        await show(
+          _handBuilt(<MarkdownBlockNode>[
+            ..._paragraphs('a', 50),
+            _goal,
+            ..._paragraphs('z', 2000),
+          ]),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey<String>('goal')), findsNothing);
+
+        final Future<bool> jump = controller.jumpToPlace(
+          const MarkdownReadingPlace(blockIndex: 50, blockId: 'goal'),
+        );
+        final String tall = List<String>.filled(120, 'tall words').join(' ');
+        await show(
+          _handBuilt(<MarkdownBlockNode>[
+            for (int i = 0; i < 50; i++)
+              ParagraphNode(
+                blockId: 't$i',
+                children: <MarkdownInlineNode>[TextNode('$tall $i')],
+              ),
+            _goal,
+            ..._paragraphs('z', 10),
+          ]),
+        );
+        await tester.pumpAndSettle();
+
+        expect(await jump, isTrue);
+        final Finder goal = find.byKey(const ValueKey<String>('goal'));
+        expect(goal, findsOneWidget);
+        expect(_offsetOf(tester, goal), closeTo(scroll.offset, 0.5));
+        // Mutation that fails this test: `_BlockSearch.steersToward`
+        // ignoring `visibleCount`, which keeps brackets sized for 2,051
+        // blocks in a document of 61 and creeps toward the goal half a
+        // viewport per hop until the hop budget runs out.
+      },
     );
 
     testWidgets(

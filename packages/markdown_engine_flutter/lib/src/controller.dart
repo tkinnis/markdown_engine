@@ -689,11 +689,13 @@ final class MarkdownController extends ChangeNotifier {
   /// Returns `true` only when a matching target was located and reached
   /// cleanly in the viewport.
   ///
-  /// A [document] that changes while the scroll waits for a frame (an edit,
-  /// a background parse result or a new document) resolves [slug] again in
-  /// the new document and the scroll continues to wherever the anchor now
-  /// is. When the anchor has left the document, or a closed `<details>` now
-  /// hides it, the scroll stops where it is and returns `false`.
+  /// A [document] that changes while the scroll waits for a frame or
+  /// animates (an edit, a background parse result or a new document)
+  /// resolves [slug] again in the new document and the scroll continues to
+  /// wherever the anchor now is. When the anchor has left the document, or a
+  /// closed `<details>` now hides it, the scroll stops where it is and
+  /// returns `false`. A document that changes during every one of four
+  /// consecutive final scrolls also returns `false`.
   Future<bool> scrollToAnchor(
     String slug, {
     Duration duration = const Duration(milliseconds: 220),
@@ -750,9 +752,29 @@ final class MarkdownController extends ChangeNotifier {
       detailsBlockId: target.enclosingDetails.lastOrNull?.blockId,
     );
 
+    /// Scrolls [anchor] to the viewport top: `true` once it is there in the
+    /// document it was found in, `false` when the jump was disposed,
+    /// superseded or lost its anchor, and `null` when the document changed
+    /// during the scroll and the anchor, resolved again, needs another pass.
+    Future<bool?> showAnchor(BuildContext anchor) async {
+      await Scrollable.ensureVisible(
+        anchor,
+        duration: duration,
+        curve: curve,
+        alignment: 0.0,
+      );
+      if (_isDisposed || _navigationEpoch != navEpoch) {
+        return false;
+      }
+      if (identical(target.document, _document)) {
+        return true;
+      }
+      return stillTargeted() ? null : false;
+    }
+
     /// Shows the anchor once the whole-block context [block] of its
-    /// top-level block is in view.
-    Future<bool> revealThroughBlock(BuildContext block) async {
+    /// top-level block is in view; the result is [showAnchor]'s.
+    Future<bool?> revealThroughBlock(BuildContext block) async {
       await Scrollable.ensureVisible(
         block,
         duration: duration,
@@ -766,13 +788,112 @@ final class MarkdownController extends ChangeNotifier {
       if (revealedAnchor == null) {
         return false;
       }
-      await Scrollable.ensureVisible(
-        revealedAnchor,
-        duration: duration,
-        curve: curve,
-        alignment: 0.0,
+      return showAnchor(revealedAnchor);
+    }
+
+    /// One pass from wherever the viewport is to the anchor of `target`;
+    /// the result is [showAnchor]'s.
+    Future<bool?> reachAnchor() async {
+      if (_virtualizeItems) {
+        final MarkdownBlockNode top = target.path.first;
+        if (isVirtualizedList(top) &&
+            target.path.length >= 2 &&
+            target.path[1] is ListItemNode &&
+            anchorInTarget() == null) {
+          final bool mounted = await _mountVirtualItem(
+            top as ListNode,
+            target.topBlockIndex,
+            target.path[1] as ListItemNode,
+            navEpoch,
+          );
+          if (!mounted || !stillTargeted()) {
+            return false;
+          }
+        }
+      }
+      final BuildContext? mountedAnchor = anchorInTarget();
+      if (mountedAnchor != null) {
+        _setReadingPlace(
+          MarkdownReadingPlace(
+            blockIndex: target.topBlockIndex,
+            blockId: target.topBlockId,
+          ),
+        );
+        return showAnchor(mountedAnchor);
+      }
+
+      int? targetVisibleIdx = _visibleIndexForDocIndex(target.topBlockIndex);
+      if (targetVisibleIdx == null) {
+        return false;
+      }
+
+      final BuildContext? mountedBlock = _wholeBlockContext(target.topBlockId);
+      if (mountedBlock != null) {
+        return revealThroughBlock(mountedBlock);
+      }
+
+      final ScrollPosition? pos = _resolveActiveScrollPosition();
+      if (pos == null || !pos.hasContentDimensions) {
+        return false;
+      }
+      if (_visibleDocIndices().isEmpty) {
+        return false;
+      }
+
+      _BlockSearch search = _BlockSearch(
+        visibleCount: _visibleDocIndices().length,
+        targetVisibleIdx: targetVisibleIdx,
+        regionOf: () => _hostScrollRegion(pos),
+        position: pos,
       );
-      return !_isDisposed && _navigationEpoch == navEpoch;
+      double nextOffset = search.initialOffset(0.0);
+
+      const int maxHops = 12;
+      for (int hop = 0; hop < maxHops; hop++) {
+        pos.jumpTo(nextOffset);
+        await WidgetsBinding.instance.endOfFrame;
+        if (!stillTargeted() || !pos.hasContentDimensions) {
+          return false;
+        }
+        final int? visibleIdx = _visibleIndexForDocIndex(target.topBlockIndex);
+        if (visibleIdx == null) {
+          return false;
+        }
+        final int visibleCount = _visibleDocIndices().length;
+        if (!search.steersToward(visibleIdx, visibleCount)) {
+          targetVisibleIdx = visibleIdx;
+          search = _BlockSearch(
+            visibleCount: visibleCount,
+            targetVisibleIdx: visibleIdx,
+            regionOf: () => _hostScrollRegion(pos),
+            position: pos,
+          );
+        }
+
+        final BuildContext? postJumpAnchor = anchorInTarget();
+        if (postJumpAnchor != null) {
+          return showAnchor(postJumpAnchor);
+        }
+
+        final BuildContext? postJumpBlock = _wholeBlockContext(
+          target.topBlockId,
+        );
+        if (postJumpBlock != null) {
+          return revealThroughBlock(postJumpBlock);
+        }
+
+        final double? stepped = search.step(_measureMountedBlocks(pos), 0.0);
+        if (stepped == null) {
+          break;
+        }
+        nextOffset = stepped;
+      }
+
+      final BuildContext? finalAnchor = anchorInTarget();
+      if (finalAnchor == null) {
+        return false;
+      }
+      return showAnchor(finalAnchor);
     }
 
     final List<DetailsBlockNode> closed = <DetailsBlockNode>[
@@ -791,121 +912,14 @@ final class MarkdownController extends ChangeNotifier {
       }
     }
 
-    if (_virtualizeItems) {
-      final MarkdownBlockNode top = target.path.first;
-      if (isVirtualizedList(top) &&
-          target.path.length >= 2 &&
-          target.path[1] is ListItemNode &&
-          anchorInTarget() == null) {
-        final bool mounted = await _mountVirtualItem(
-          top as ListNode,
-          target.topBlockIndex,
-          target.path[1] as ListItemNode,
-          navEpoch,
-        );
-        if (!mounted || !stillTargeted()) {
-          return false;
-        }
+    const int maxPasses = 4;
+    for (int pass = 0; pass < maxPasses; pass++) {
+      final bool? reached = await reachAnchor();
+      if (reached != null) {
+        return reached;
       }
     }
-    final BuildContext? mountedAnchor = anchorInTarget();
-    if (mountedAnchor != null) {
-      _setReadingPlace(
-        MarkdownReadingPlace(
-          blockIndex: target.topBlockIndex,
-          blockId: target.topBlockId,
-        ),
-      );
-      await Scrollable.ensureVisible(
-        mountedAnchor,
-        duration: duration,
-        curve: curve,
-        alignment: 0.0,
-      );
-      return !_isDisposed && _navigationEpoch == navEpoch;
-    }
-
-    int? targetVisibleIdx = _visibleIndexForDocIndex(target.topBlockIndex);
-    if (targetVisibleIdx == null) {
-      return false;
-    }
-
-    final BuildContext? mountedBlock = _wholeBlockContext(target.topBlockId);
-    if (mountedBlock != null) {
-      return revealThroughBlock(mountedBlock);
-    }
-
-    final ScrollPosition? pos = _resolveActiveScrollPosition();
-    if (pos == null || !pos.hasContentDimensions) {
-      return false;
-    }
-    if (_visibleDocIndices().isEmpty) {
-      return false;
-    }
-
-    _BlockSearch search = _BlockSearch(
-      visibleCount: _visibleDocIndices().length,
-      targetVisibleIdx: targetVisibleIdx,
-      regionOf: () => _hostScrollRegion(pos),
-      position: pos,
-    );
-    double nextOffset = search.initialOffset(0.0);
-
-    const int maxHops = 12;
-    for (int hop = 0; hop < maxHops; hop++) {
-      pos.jumpTo(nextOffset);
-      await WidgetsBinding.instance.endOfFrame;
-      if (!stillTargeted() || !pos.hasContentDimensions) {
-        return false;
-      }
-      final int? visibleIdx = _visibleIndexForDocIndex(target.topBlockIndex);
-      if (visibleIdx == null) {
-        return false;
-      }
-      if (visibleIdx != targetVisibleIdx) {
-        targetVisibleIdx = visibleIdx;
-        search = _BlockSearch(
-          visibleCount: _visibleDocIndices().length,
-          targetVisibleIdx: visibleIdx,
-          regionOf: () => _hostScrollRegion(pos),
-          position: pos,
-        );
-      }
-
-      final BuildContext? postJumpAnchor = anchorInTarget();
-      if (postJumpAnchor != null) {
-        await Scrollable.ensureVisible(
-          postJumpAnchor,
-          duration: duration,
-          curve: curve,
-          alignment: 0.0,
-        );
-        return !_isDisposed && _navigationEpoch == navEpoch;
-      }
-
-      final BuildContext? postJumpBlock = _wholeBlockContext(target.topBlockId);
-      if (postJumpBlock != null) {
-        return revealThroughBlock(postJumpBlock);
-      }
-
-      final double? stepped = search.step(_measureMountedBlocks(pos), 0.0);
-      if (stepped == null) {
-        break;
-      }
-      nextOffset = stepped;
-    }
-
-    final BuildContext? finalAnchor = anchorInTarget();
-    if (finalAnchor == null) {
-      return false;
-    }
-    await Scrollable.ensureVisible(
-      finalAnchor,
-      duration: duration,
-      curve: curve,
-      alignment: 0.0,
-    );
-    return !_isDisposed && _navigationEpoch == navEpoch;
+    return false;
   }
 
   /// Scrolls so the item [item] of the virtualized [list] at [listIndex] is
@@ -1131,8 +1145,9 @@ final class MarkdownController extends ChangeNotifier {
   }
 
   /// Plans the move of [pos] to [place], resolved against the current
-  /// document, keeping [search] while the target's visible index is the one
-  /// it steps toward. `null` when no block is visible.
+  /// document, keeping [search] while it [_BlockSearch.steersToward] the
+  /// target's visible index among the current visible blocks. `null` when no
+  /// block is visible.
   _PlaceJump? _planPlaceJump(
     ScrollPosition pos,
     MarkdownReadingPlace place, {
@@ -1144,6 +1159,7 @@ final class MarkdownController extends ChangeNotifier {
     }
     final int docIndex = target.docIndex;
     final int targetVisibleIdx = _visibleIndexForDocIndex(docIndex)!;
+    final int visibleCount = _visibleDocIndices().length;
     final int? wantItem = docIndex == place.blockIndex ? place.itemIndex : null;
     final MarkdownBlockNode targetBlock = _document.blocks[docIndex];
     return _PlaceJump(
@@ -1158,10 +1174,11 @@ final class MarkdownController extends ChangeNotifier {
               1.0,
             )
           : target.fraction,
-      search: search != null && search.targetVisibleIdx == targetVisibleIdx
+      search:
+          search != null && search.steersToward(targetVisibleIdx, visibleCount)
           ? search
           : _BlockSearch(
-              visibleCount: _visibleDocIndices().length,
+              visibleCount: visibleCount,
               targetVisibleIdx: targetVisibleIdx,
               regionOf: () => _hostScrollRegion(pos),
               position: pos,
@@ -1636,7 +1653,9 @@ final class MarkdownController extends ChangeNotifier {
   /// match's block again by its id. The match's range belongs to the
   /// content it was found in, so the reveal ends with
   /// [MarkdownRevealResult.notFound] once that block has left the document
-  /// or its content has changed.
+  /// or its content has changed. A navigation ([scrollToAnchor],
+  /// [jumpToPlace], [scrollToLine]) started while the reveal runs, its first
+  /// frame included, ends it with [MarkdownRevealResult.cancelled].
   Future<MarkdownRevealResult> revealMatch(
     MarkdownTextMatch match, {
     Duration duration = const Duration(milliseconds: 220),
@@ -1688,8 +1707,9 @@ final class MarkdownController extends ChangeNotifier {
       return true;
     }
 
+    final int openedEpoch = _navigationEpoch;
     await SchedulerBinding.instance.endOfFrame;
-    if (_isDisposed) {
+    if (_isDisposed || openedEpoch != _navigationEpoch) {
       return MarkdownRevealResult.cancelled;
     }
     if (!relocate()) {
@@ -3889,6 +3909,12 @@ final class _BlockSearch {
   final int targetVisibleIdx;
   final ScrollPosition position;
   final ({double low, double high})? Function() _regionOf;
+
+  /// Whether this search's brackets still describe a step toward the
+  /// visible block [targetVisibleIdx] among [visibleCount] visible blocks.
+  bool steersToward(int targetVisibleIdx, int visibleCount) =>
+      this.targetVisibleIdx == targetVisibleIdx &&
+      this.visibleCount == visibleCount;
   int lowIdx = 0;
   int highIdx;
   double lowOffset;
