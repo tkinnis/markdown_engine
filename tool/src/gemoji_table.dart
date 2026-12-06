@@ -129,8 +129,11 @@ String renderGemojiDart(Map<String, String> table, GemojiProvenance p) {
     ..writeln()
     ..writeln('/// GitHub gemoji aliases mapped to their Unicode text.')
     ..writeln('///')
-    ..writeln('/// Built on first read; never read unless a parse selects')
-    ..writeln('/// `MarkdownEmojiSet.gemoji` and meets a shortcode candidate.')
+    ..writeln("/// Built on first read, which is a gemoji-backed set's")
+    ..writeln(
+      '/// (`MarkdownEmojiSet.gemoji` or `MarkdownEmojiSet.gemojiPlusCompact`)',
+    )
+    ..writeln('/// first shortcode match.')
     ..writeln(
       'final Map<String, String> gemojiShortcodes = _buildGemojiShortcodes();',
     )

@@ -98,6 +98,15 @@ enum MarkdownEmojiSet {
   /// Image-only codes such as `:octocat:` and aliases gemoji does not define
   /// stay typed text.
   gemoji,
+
+  /// GitHub's gemoji Unicode aliases plus the codes only the [compact] table
+  /// defines (`:check_mark:`, `:clock:`, `:info:`, `:pin:`).
+  ///
+  /// A code gemoji defines always expands to gemoji's glyph, so this set
+  /// renders every code [gemoji] expands exactly as [gemoji] does. Image-only
+  /// codes such as `:octocat:` stay typed text, as under [gemoji]. No preset
+  /// selects this set; GitHub leaves the four compact-only codes typed.
+  gemojiPlusCompact,
 }
 
 /// Configuration options controlling Markdown parsing, extension support,

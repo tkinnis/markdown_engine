@@ -41,8 +41,9 @@ bool gemojiTableBuilt = false;
 
 /// GitHub gemoji aliases mapped to their Unicode text.
 ///
-/// Built on first read; never read unless a parse selects
-/// `MarkdownEmojiSet.gemoji` and meets a shortcode candidate.
+/// Built on first read, which is a gemoji-backed set's
+/// (`MarkdownEmojiSet.gemoji` or `MarkdownEmojiSet.gemojiPlusCompact`)
+/// first shortcode match.
 final Map<String, String> gemojiShortcodes = _buildGemojiShortcodes();
 
 Map<String, String> _buildGemojiShortcodes() {

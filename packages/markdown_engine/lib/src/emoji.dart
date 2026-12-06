@@ -1,3 +1,6 @@
+import 'emoji_gemoji.dart';
+import 'options.dart' show MarkdownEmojiSet;
+
 /// Common emoji shortcode replacements for extended Markdown formatting.
 const Map<String, String> emojiShortcodes = <String, String>{
   'rocket': '\u{1F680}',
@@ -41,3 +44,30 @@ const Map<String, String> emojiShortcodes = <String, String>{
   'information_source': '\u2139\uFE0F',
   'stop_sign': '\u{1F6D1}',
 };
+
+/// The `replaceAllMapped` callback that expands one `:code:` match under
+/// [set], leaving the match as typed when the set does not define the code.
+///
+/// This is the one place that decides which table a set reads and in which
+/// order. It returns a top-level function, so selecting a set reads no table
+/// and allocates nothing; the gemoji table is built only when a gemoji-backed
+/// callback first runs, which is on its first shortcode match.
+String Function(Match) emojiReplacement(MarkdownEmojiSet set) => switch (set) {
+  MarkdownEmojiSet.compact => _compactReplacement,
+  MarkdownEmojiSet.gemoji => _gemojiReplacement,
+  MarkdownEmojiSet.gemojiPlusCompact => _gemojiPlusCompactReplacement,
+};
+
+String _compactReplacement(Match m) =>
+    emojiShortcodes[m.group(1)!] ?? m.group(0)!;
+
+String _gemojiReplacement(Match m) =>
+    gemojiShortcodes[m.group(1)!] ?? m.group(0)!;
+
+/// Gemoji first, so every code gemoji defines renders as under
+/// [MarkdownEmojiSet.gemoji]; the compact table answers only for codes
+/// gemoji lacks.
+String _gemojiPlusCompactReplacement(Match m) {
+  final String code = m.group(1)!;
+  return gemojiShortcodes[code] ?? emojiShortcodes[code] ?? m.group(0)!;
+}
