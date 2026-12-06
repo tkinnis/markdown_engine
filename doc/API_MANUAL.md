@@ -137,7 +137,6 @@ final String page = HtmlRenderer(
 | `mathSyntax` | `MarkdownMathSyntax.github` |
 | `alertPlacement` | `MarkdownAlertPlacement.topLevel` |
 | `subscriptRule` | `MarkdownSubscriptRule.any` |
-| `emojiSet` | `MarkdownEmojiSet` | `MarkdownEmojiSet.compact` (`gemoji` in `.github()` / `.githubComment()`) | Shortcode table used when `emoji` is enabled: `compact` is the 40-entry table; `gemoji` is GitHub's 1,913 Unicode aliases, with image-only codes such as `:octocat:` left typed. |
 | `emojiSet` | `MarkdownEmojiSet.gemoji` |
 
 `dart run tool/verify_spec.dart --github` compares both presets with GitHub's recorded output; `REFERENCE.md` lists the recorded exceptions.
@@ -161,6 +160,7 @@ final String page = HtmlRenderer(
 | `subscript` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses `~text~` into `SubscriptNode` (`<sub>`) without breaking `~~strike~~`, governed by `subscriptRule`. |
 | `superscript` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses `^text^` into `SuperscriptNode` (`<sup>`). |
 | `emoji` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Expands `:shortcode:` emoji tokens (`:rocket:`, `:tada:`, etc.) from the table `emojiSet` selects. |
+| `emojiSet` | `MarkdownEmojiSet` | `MarkdownEmojiSet.compact` (`gemoji` in `.github()` / `.githubComment()`) | Shortcode table used when `emoji` is enabled: `compact` is the 40-entry table; `gemoji` is GitHub's 1,913 Unicode aliases (gemoji `v4.1.0`); `gemojiPlusCompact` expands every gemoji alias plus the four codes only `compact` defines (`:check_mark:`, `:clock:`, `:info:`, `:pin:`). A code gemoji defines always takes gemoji's glyph, so `gemojiPlusCompact` renders every `gemoji` code exactly as `gemoji` does; no preset selects it, since GitHub leaves the four compact-only codes typed. Image-only codes such as `:octocat:` stay typed under every set. A heading that starts with a shortcode slugs from the expanded text, so under `MarkdownSlugStyle.github` `# :pin: Notes` gets `-notes` under `gemojiPlusCompact` and `pin-notes` under `gemoji`. |
 | `smartPunctuation` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Converts `--`, `---`, `...`, and straight quotes into typographic punctuation. |
 | `explicitHeadingIds` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses trailing `{#custom-id}` heading attributes into `HeadingNode.explicitId` and emits `id="..."` in HTML. |
 | `detailsBlocks` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Extracts `<details>` / `<summary>` blocks into structured `DetailsBlockNode`s. |

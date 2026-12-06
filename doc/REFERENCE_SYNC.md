@@ -14,9 +14,10 @@
 | `corpus/spec/gfm_0.29.0_spec.txt` | `github/cmark-gfm` (`0.29.0.gfm.13`) `test/spec.txt` | 672 (670 active, 2 disabled) | Full GFM specification covering core CommonMark 0.29 examples and tagged `table`, `strikethrough`, `autolink`, and `tagfilter` cases. |
 | `corpus/spec/gfm_0.29.0_extensions.txt` | `github/cmark-gfm` (`0.29.0.gfm.13`) `test/extensions.txt` | 30 (29 exact + 1 `<IGNORE>`) | Dedicated GFM extension interoperability and crash-regression suite evaluated under `MarkdownOptions.gfm(headingSlugs: false)`. |
 | `corpus/github/manifest.json` | `gh api markdown` (`X-GitHub-Api-Version: 2022-11-28`) | 95 (`markdown` & `gfm` modes) | Recorded GitHub renderer oracle corpus captured via `tool/capture_github_corpus.dart` and verified via `tool/verify_spec.dart --github`. |
-| `packages/markdown_engine/lib/src/emoji_gemoji.dart` | `github/gemoji` `v4.1.0` (MIT) `db/emoji.json` | 1,913 aliases | Generated gemoji alias table behind `MarkdownEmojiSet.gemoji`, pinned by commit and SHA-256 in `REFERENCE.md`. |
+| `packages/markdown_engine/lib/src/emoji_gemoji.dart` | `github/gemoji` `v4.1.0` (MIT) `db/emoji.json` | 1,913 aliases | Generated gemoji alias table behind `MarkdownEmojiSet.gemoji` and `MarkdownEmojiSet.gemojiPlusCompact`, pinned by commit and SHA-256 in `REFERENCE.md`. |
 
 Refresh the gemoji table by bumping the four pins (`gemojiTag`, `gemojiCommit`, `gemojiDbSha256`, `gemojiLicenseSha256`) in `tool/generate_emoji.dart`, running `dart run tool/generate_emoji.dart`, updating the gemoji section of `REFERENCE.md` (pins, alias count, table digest), and running `dart run tool/generate_emoji.dart --check`.
+Then run `packages/markdown_engine/test/emoji_gemoji_test.dart`: a new gemoji alias can shrink the set of codes only the compact table defines, which the `MarkdownEmojiSet.gemojiPlusCompact` dartdoc lists, or give a shared code a different glyph, which changes what `gemojiPlusCompact` renders where `compact` differs.
 CI runs `dart run tool/verify_spec.dart --github`, which must stay green with the recorded exceptions listed in `REFERENCE.md`.
 
 ---
