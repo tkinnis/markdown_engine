@@ -8,7 +8,8 @@ const String _usage =
     '[--candidate <path>] [--reference <path>] [--run-dir <dir>] '
     '[--ledger <path>] [--workload <id>] [--rounds <N>] '
     '[--core-only | --flutter-only] [--tiny] [--skip-idle-check] '
-    '[--wait-for-idle <dur>] [--guard <side>=<dir>]... [--json]';
+    '[--wait-for-idle <dur>] [--guard <side>=<dir>]... [--build-only] '
+    '[--json]';
 
 /// Driver script running the head-to-head `0.2.1` release regression gate in
 /// `tool/release_compare/`.

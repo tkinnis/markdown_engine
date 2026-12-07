@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'candidate_only_workloads.dart';
 import 'host_cpu.dart';
 import 'layouts.dart';
 import 'pooled_verdict.dart';
@@ -198,6 +199,7 @@ final class GateRunReport {
           'counted samples, the steady regime after the '
           '$firstEditCountNewGenSemiSizeMb MB semi-space\'s first-touch '
           'faults and 2 scavenges before sample 8.',
+    candidateOnlyLimitation(),
     if (purpose == LayoutPurpose.card)
       'Flutter in a card run compares H with B only: a base-only Flutter '
           'slowdown does not hold the card, and a Flutter H/B above 1.03 '

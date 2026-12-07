@@ -431,21 +431,6 @@ Future<WorkloadRoundSample> _executeFlutterDescriptor({
         samples: samples,
       );
 
-    case 'flutter_container_items_open':
-    case 'flutter_container_items_open_virtual':
-      return _measureContainerItemsOpen(
-        tester: tester,
-        id: descriptor.id,
-        label: descriptor.label,
-        document: defaultEngine.parse(buildContainerItemsFixture()),
-        options: MarkdownRenderOptions(
-          virtualizeContainerItems:
-              descriptor.id == 'flutter_container_items_open_virtual',
-        ),
-        warmupSamples: warmupSamples,
-        samples: samples,
-      );
-
     case 'flutter_5000_lines_scroll':
       final MarkdownDocument parsed5000 = defaultEngine.parse(
         buildK56DocumentFixture().baseSource,
@@ -823,87 +808,6 @@ Future<WorkloadRoundSample> _measureThemeToggle({
     darkNotifier.dispose();
     mdController.dispose();
   }
-}
-
-/// Source of a 2,000-item bullet list between two paragraphs.
-String buildContainerItemsFixture() {
-  final StringBuffer buffer = StringBuffer('Lead paragraph.\n\n');
-  for (int i = 0; i < 2000; i++) {
-    buffer.writeln('- Item $i with **strong** text and `code`');
-  }
-  buffer.writeln('\nTrailing paragraph.');
-  return buffer.toString();
-}
-
-/// First build, layout and a 20-step scroll of a long list, per pass.
-Future<WorkloadRoundSample> _measureContainerItemsOpen({
-  required WidgetTester tester,
-  required String id,
-  required String label,
-  required MarkdownDocument document,
-  required MarkdownRenderOptions options,
-  required int warmupSamples,
-  required int samples,
-}) async {
-  const int scrollSteps = 20;
-  const double stepPixels = 480.0;
-  int sink = 0;
-  Future<int> runPass(int seed) async {
-    final ScrollController scrollController = ScrollController();
-    try {
-      final Stopwatch sw = Stopwatch()..start();
-      await tester.pumpWidget(
-        _benchShell(
-          child: MarkdownView.document(
-            key: ValueKey<String>('container_items_$seed'),
-            document: document,
-            scrollController: scrollController,
-            renderOptions: options,
-            theme: _benchLightTheme,
-            delegates: _benchDelegates,
-          ),
-        ),
-      );
-      for (int step = 1; step <= scrollSteps; step++) {
-        scrollController.jumpTo(
-          math.min(
-            step * stepPixels,
-            scrollController.position.maxScrollExtent,
-          ),
-        );
-        await tester.pump();
-      }
-      sw.stop();
-      sink ^= scrollController.position.pixels.toInt();
-      expect(tester.takeException(), isNull);
-      return sw.elapsedMicroseconds;
-    } finally {
-      await tester.pumpWidget(const SizedBox.shrink());
-      scrollController.dispose();
-    }
-  }
-
-  for (int w = 0; w < warmupSamples; w++) {
-    await runPass(-1 - w);
-  }
-  final List<double> elapsedUs = <double>[];
-  for (int s = 0; s < samples; s++) {
-    elapsedUs.add((await runPass(s)).toDouble());
-  }
-  if (sink == -1) {
-    stderr.writeln('unreachable sink guard: $sink');
-  }
-  final int peakRss = ProcessInfo.maxRss;
-  final List<double> inOrder = List<double>.unmodifiable(elapsedUs);
-  elapsedUs.sort();
-  return WorkloadRoundSample(
-    id: id,
-    label: label,
-    medianUs: _round2(_medianSorted(elapsedUs)),
-    sampleCount: elapsedUs.length,
-    peakRssBytes: peakRss,
-    samplesUs: inOrder,
-  );
 }
 
 Future<WorkloadRoundSample> _measureScroll5000Lines({

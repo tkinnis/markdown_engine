@@ -319,6 +319,18 @@ StagedComparisonWorkspaces stageComparisonWorkspaces({
   );
 }
 
+/// The harness files every staged package carries, relative to the harness
+/// package: the workload sources each side compiles against its own
+/// packages, so they use only the `0.2.1` API.
+const List<String> stagedWorkloadFiles = <String>[
+  'analysis_options.yaml',
+  'lib/benchmark_workloads.dart',
+  'lib/core_workloads.dart',
+  'lib/counted_workloads.dart',
+  'lib/flutter_workloads.dart',
+  'bin/core_worker.dart',
+];
+
 /// Populates [targetDir] with a generated `pubspec.yaml`, `analysis_options.yaml`,
 /// shared `0.2.1`-API workload libraries, `bin/core_worker.dart`, and
 /// `test/flutter_bench_test.dart`.
@@ -336,16 +348,7 @@ void stageSingleComparisonPackage({
     ),
   );
 
-  const List<String> copiedFiles = <String>[
-    'analysis_options.yaml',
-    'lib/benchmark_workloads.dart',
-    'lib/core_workloads.dart',
-    'lib/counted_workloads.dart',
-    'lib/flutter_workloads.dart',
-    'bin/core_worker.dart',
-  ];
-
-  for (final String relativePath in copiedFiles) {
+  for (final String relativePath in stagedWorkloadFiles) {
     final File src = File('$templatePackageDir/$relativePath');
     if (!src.existsSync()) {
       throw StateError('Missing template workload file: ${src.path}');
@@ -389,12 +392,19 @@ Future<ProcessResult> runFlutterPubGet(String workingDirectory) async {
 /// cleanly against the `0.2.1` public API.
 ///
 /// When [compileCoreAot] is `true`, also runs `dart compile exe` on
-/// `bin/core_worker.dart` to confirm AOT linkability against `0.2.1`.
+/// `bin/core_worker.dart` to confirm AOT linkability against `0.2.1`. When
+/// [errorsOnly] is `true`, only analyzer errors fail the check (warnings and
+/// infos do not stop a build).
 Future<ApiSubsetCheckResult> verifyApiSubsetInStagedPackage(
   String stagedReferenceDir, {
   bool compileCoreAot = false,
+  bool errorsOnly = false,
 }) async {
-  const List<String> analyzeArgs = <String>['analyze', '--fatal-infos'];
+  final List<String> analyzeArgs = <String>[
+    '--suppress-analytics',
+    'analyze',
+    if (errorsOnly) '--no-fatal-warnings' else '--fatal-infos',
+  ];
   final ProcessResult analyzeRes = await Process.run(
     'dart',
     analyzeArgs,
@@ -413,6 +423,7 @@ Future<ApiSubsetCheckResult> verifyApiSubsetInStagedPackage(
     final String outExe = '$stagedReferenceDir/api_guard_probe.exe';
     try {
       final List<String> compileArgs = <String>[
+        '--suppress-analytics',
         'compile',
         'exe',
         'bin/core_worker.dart',
@@ -445,6 +456,40 @@ Future<ApiSubsetCheckResult> verifyApiSubsetInStagedPackage(
     exitCode: 0,
     stdout: analyzeRes.stdout as String,
     stderr: analyzeRes.stderr as String,
+  );
+}
+
+/// Test name [loadFlutterBenchEntry] asks `flutter test` for; no test has it.
+const String flutterLoadOnlyTestName =
+    'release_compare load check: no test has this name';
+
+/// Exit code `flutter test` returns when the entry loaded and no test matched.
+const int flutterTestNoTestsRanExitCode = 79;
+
+/// Compiles and loads the staged `test/flutter_bench_test.dart` in
+/// `flutter_tester` the way the Flutter suite does, without running a
+/// workload: the test name filter matches no test, so a load that compiles
+/// exits [flutterTestNoTestsRanExitCode] with "No tests match" (on either
+/// stream), and a
+/// compilation failure exits `1` with the compiler's errors.
+Future<ApiSubsetCheckResult> loadFlutterBenchEntry(String stagedDir) async {
+  final ProcessResult res = await Process.run('flutter', const <String>[
+    'test',
+    '--no-pub',
+    'test/flutter_bench_test.dart',
+    '--plain-name',
+    flutterLoadOnlyTestName,
+  ], workingDirectory: stagedDir);
+  final String out = res.stdout as String;
+  final String err = res.stderr as String;
+  final bool loaded =
+      res.exitCode == flutterTestNoTestsRanExitCode &&
+      '$out\n$err'.contains('No tests match');
+  return ApiSubsetCheckResult(
+    passed: loaded,
+    exitCode: loaded ? 0 : (res.exitCode == 0 ? 1 : res.exitCode),
+    stdout: out,
+    stderr: err,
   );
 }
 

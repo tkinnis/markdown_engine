@@ -1,0 +1,53 @@
+import 'core_workloads.dart';
+
+/// A Flutter workload that exercises API `0.2.1` lacks.
+///
+/// `0.2.1` cannot compile it, so it has no counterpart to compare against and
+/// is never part of a run's verdict: no staged package carries its source,
+/// the gate never selects it, and every report lists it as candidate-only,
+/// not compared. It runs against the harness's own packages (the checkout it
+/// lives in) from `lib/candidate_only_flutter_workloads.dart`.
+final class CandidateOnlyFlutterWorkload {
+  /// Creates a [CandidateOnlyFlutterWorkload].
+  const CandidateOnlyFlutterWorkload({
+    required this.descriptor,
+    required this.api,
+  });
+
+  /// The workload's id, label and timed-sample count.
+  final FlutterWorkloadDescriptor descriptor;
+
+  /// The post-`0.2.1` API the workload exercises.
+  final String api;
+}
+
+/// The candidate-only Flutter workloads, in the order they run.
+const List<CandidateOnlyFlutterWorkload> candidateOnlyFlutterWorkloads =
+    <CandidateOnlyFlutterWorkload>[
+      CandidateOnlyFlutterWorkload(
+        descriptor: FlutterWorkloadDescriptor(
+          id: 'flutter_container_items_open',
+          label: '2,000-item list MarkdownView first build + 20-step scroll',
+          timedSamples: 41,
+        ),
+        api: 'MarkdownRenderOptions(virtualizeContainerItems: false)',
+      ),
+      CandidateOnlyFlutterWorkload(
+        descriptor: FlutterWorkloadDescriptor(
+          id: 'flutter_container_items_open_virtual',
+          label:
+              '2,000-item list first build + 20-step scroll '
+              '(virtualizeContainerItems)',
+          timedSamples: 41,
+        ),
+        api: 'MarkdownRenderOptions(virtualizeContainerItems: true)',
+      ),
+    ];
+
+/// The report's note on [candidateOnlyFlutterWorkloads]: each id with the
+/// API that keeps it out of the comparison.
+String candidateOnlyLimitation() =>
+    'Candidate-only, not compared: '
+    '${candidateOnlyFlutterWorkloads.map((CandidateOnlyFlutterWorkload w) => '${w.descriptor.id} (${w.api})').join(', ')}. '
+    'They exercise API 0.2.1 lacks, so no side of a run builds or times '
+    'them and no verdict covers them.';

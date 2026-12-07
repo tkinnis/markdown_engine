@@ -47,6 +47,7 @@ dart run tool/verify_spec.dart --strict
 dart run tool/verify_spec.dart --github
 dart run tool/benchmark_suite.dart --check-regressions
 (cd tool/release_compare && flutter pub get && flutter test)
+dart run tool/release_compare.dart --purpose release --build-only
 dart run tool/release_compare.dart --purpose release --wait-for-idle=30m
 ```
 
@@ -58,7 +59,7 @@ build/benchmark_new_api
 dart run --enable-vm-service=0 --enable-asserts tool/check_query_retention.dart
 ```
 
-Run `dart run tool/release_compare.dart --purpose release --wait-for-idle=30m` on an idle local host against the `v0.2.1` reference checkout. Tag only on a PASS, or on LISTED rows the owner has accepted; BLOCK and REVIEW stop the release.
+Run `dart run tool/release_compare.dart --purpose release --build-only` first: it stages the `v0.2.1` reference and the head, checks that each compiles the shared workload sources against its own packages and loads the Flutter test entry, and exits `0` with nothing timed, or `2` naming the side and the compiler's errors. A timed run makes the same check before it builds or times anything. Then run `dart run tool/release_compare.dart --purpose release --wait-for-idle=30m` on an idle local host against the `v0.2.1` reference checkout. Tag only on a PASS, or on LISTED rows the owner has accepted; BLOCK and REVIEW stop the release. The verdict covers only workloads both sides compile: workloads that exercise API `0.2.1` lacks (the container-item virtualisation rows) are candidate-only, and the report lists them as not compared.
 
 ### Step 3: Validate `pub publish --dry-run`
 

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'candidate_only_workloads.dart';
 import 'core_workloads.dart';
 import 'gate_report.dart';
 import 'host_cpu.dart';
@@ -24,7 +25,8 @@ const String releaseCompareUsage =
     '[--candidate <path>] [--reference <path>] [--run-dir <dir>] '
     '[--ledger <path>] [--workload <id>] [--rounds <N>] '
     '[--core-only | --flutter-only] [--tiny] [--skip-idle-check] '
-    '[--wait-for-idle <dur>] [--guard <side>=<dir>]... [--json]';
+    '[--wait-for-idle <dur>] [--guard <side>=<dir>]... [--build-only] '
+    '[--json]';
 
 /// Everything a run's suites need, handed to a [GateSuitesExecutor].
 final class GateRunPlan {
@@ -108,6 +110,7 @@ final class ReleaseCompareCliOptions {
     this.repoRoot,
     this.invocationCwd,
     this.guardReferences = const <String, String>{},
+    this.buildOnly = false,
   });
 
   /// Whether `--help` or `-h` was requested.
@@ -173,6 +176,11 @@ final class ReleaseCompareCliOptions {
   /// `side=dir`, repeatable): every timed `.nm` of the side must equal the
   /// directory's. A side without one is unguarded.
   final Map<String, String> guardReferences;
+
+  /// Whether `--build-only` was requested: stage every side the run would
+  /// build, check that each compiles and that each Flutter stage loads, then
+  /// stop, with no timing and no ledger line.
+  final bool buildOnly;
 }
 
 /// Core and Flutter workloads selected for execution after applying suite and
@@ -210,6 +218,7 @@ ReleaseCompareCliOptions parseReleaseCompareArgs(List<String> args) {
   bool tiny = false;
   bool coreOnly = false;
   bool flutterOnly = false;
+  bool buildOnly = false;
   int rounds = defaultReleaseCompareRounds;
   String? candidatePath;
   String? referencePath;
@@ -319,6 +328,8 @@ ReleaseCompareCliOptions parseReleaseCompareArgs(List<String> args) {
       coreOnly = true;
     } else if (arg == '--flutter-only') {
       flutterOnly = true;
+    } else if (arg == '--build-only') {
+      buildOnly = true;
     } else if (arg == '--candidate') {
       candidatePath = readRequiredValue('--candidate', ++i);
     } else if (arg.startsWith('--candidate=')) {
@@ -408,6 +419,7 @@ ReleaseCompareCliOptions parseReleaseCompareArgs(List<String> args) {
     repoRoot: repoRoot,
     invocationCwd: invocationCwd,
     guardReferences: Map<String, String>.unmodifiable(guardReferences),
+    buildOnly: buildOnly,
   );
 }
 
@@ -483,6 +495,16 @@ SelectedGateWorkloads selectGateWorkloads({
   final Set<String> requested = <String>{};
 
   for (final String id in options.workloadIds) {
+    final CandidateOnlyFlutterWorkload? candidateOnly =
+        candidateOnlyFlutterWorkloads
+            .where((CandidateOnlyFlutterWorkload w) => w.descriptor.id == id)
+            .firstOrNull;
+    if (candidateOnly != null) {
+      throw ArgumentError(
+        'Workload "$id" is candidate-only: it exercises '
+        '${candidateOnly.api}, which 0.2.1 lacks, so no run compares it.',
+      );
+    }
     if (!availableSet.contains(id)) {
       throw ArgumentError(
         'Unknown workload id "$id". '
@@ -691,6 +713,17 @@ Future<int> runReleaseCompareCli(
   } on Object catch (error) {
     stderr.writeln('ERROR: $error');
     return 2;
+  }
+
+  if (options.buildOnly) {
+    return runBuildOnly(
+      options: options,
+      selected: selected,
+      referencePaths: referencePaths,
+      candidatePaths: candidatePaths,
+      basePaths: basePaths,
+      templatePackageDir: templatePackageDir,
+    );
   }
 
   // 2. Content trees, DIAGNOSTIC reasons and the ledger.
@@ -915,6 +948,77 @@ Future<int> runReleaseCompareCli(
   }
 }
 
+/// Runs `--build-only`: stages every side a run with [options] builds into a
+/// temporary directory, checks that each compiles against its own packages
+/// and that each Flutter stage loads in `flutter_tester`, prints one line per
+/// check, removes the stages and returns `0` when every check passes and `2`
+/// otherwise. Nothing is built into layouts or timed, and the ledger is not
+/// touched.
+Future<int> runBuildOnly({
+  required ReleaseCompareCliOptions options,
+  required SelectedGateWorkloads selected,
+  required PackagePairPaths referencePaths,
+  required PackagePairPaths candidatePaths,
+  required String templatePackageDir,
+  PackagePairPaths? basePaths,
+  StagedBuildCheck? compileCheck,
+  StagedBuildCheck? flutterLoad,
+  Future<ProcessResult> Function(String workingDirectory)? pubGet,
+  void Function(String line)? log,
+}) async {
+  final void Function(String) out = log ?? stdout.writeln;
+  final Directory root = Directory.systemTemp.createTempSync(
+    'markdown_engine_release_compare_build_',
+  );
+  GateStaging? staging;
+  try {
+    staging = await stageGateSides(
+      purpose: options.purpose,
+      selected: selected,
+      referencePaths: referencePaths,
+      candidatePaths: candidatePaths,
+      basePaths: basePaths,
+      runDir: root.path,
+      templatePackageDir: templatePackageDir,
+      pubGet: pubGet,
+    );
+    final List<StagedBuildResult> results = await checkGateStaging(
+      staging,
+      compileCheck: compileCheck,
+      flutterLoad: flutterLoad,
+    );
+    for (final StagedBuildResult r in results) {
+      out(
+        'Build ${r.side.label} ${r.step}: '
+        '${r.result.passed ? 'ok' : 'FAILED'} (exit ${r.result.exitCode}; '
+        '${r.side.packages.rootOrPackagesDir})',
+      );
+    }
+    final List<StagedBuildResult> failed = <StagedBuildResult>[
+      for (final StagedBuildResult r in results)
+        if (!r.result.passed) r,
+    ];
+    for (final StagedBuildResult r in failed) {
+      out('--- ${r.side.label} ${r.step} output ---');
+      out(r.result.combinedOutput);
+    }
+    out(
+      failed.isEmpty
+          ? 'Build only: every staged side builds (${results.length} checks).'
+          : 'Build only: ${failed.length} of ${results.length} checks failed.',
+    );
+    return failed.isEmpty ? 0 : 2;
+  } on Object catch (error) {
+    stderr.writeln('ERROR: ${error is StateError ? error.message : error}');
+    return 2;
+  } finally {
+    staging?.dispose();
+    if (root.existsSync()) {
+      root.deleteSync(recursive: true);
+    }
+  }
+}
+
 /// Builds the default [GateSuitesExecutor], with optional tool and snapshot
 /// overrides so tests can exercise the production core-suite wiring without
 /// compiling AOT snapshots.
@@ -923,6 +1027,8 @@ GateSuitesExecutor defaultGateSuitesExecutor({
   String? nmPath,
   Future<ProcessResult> Function(String workingDirectory)? pubGet,
   LayoutSnapshotBuilder? buildSnapshot,
+  StagedBuildCheck? compileCheck,
+  StagedBuildCheck? flutterLoad,
 }) =>
     (GateRunPlan plan) => _executeGateSuites(
       plan,
@@ -930,7 +1036,318 @@ GateSuitesExecutor defaultGateSuitesExecutor({
       nmOverride: nmPath,
       pubGet: pubGet,
       buildSnapshot: buildSnapshot,
+      compileCheck: compileCheck,
+      flutterLoad: flutterLoad,
     );
+
+/// Checks one staged workload package and reports the outcome.
+typedef StagedBuildCheck = Future<ApiSubsetCheckResult> Function(
+  String stagedDir,
+);
+
+/// The default compile check: `dart analyze` in the staged package, failing
+/// on errors only, which covers every source the side compiles (the core
+/// worker, the Flutter workloads and the Flutter test entry).
+Future<ApiSubsetCheckResult> defaultStagedCompileCheck(String stagedDir) =>
+    verifyApiSubsetInStagedPackage(stagedDir, errorsOnly: true);
+
+/// One staged workload package of a run: the side it serves, its directory
+/// and the packages it is wired to.
+final class StagedSide {
+  /// Creates a [StagedSide].
+  const StagedSide({
+    required this.label,
+    required this.dir,
+    required this.packages,
+    required this.flutter,
+  });
+
+  /// The side's label: `R`, `H` or `B` for a core stage, `Flutter <side>` for
+  /// a Flutter stage.
+  final String label;
+
+  /// The staged package directory.
+  final String dir;
+
+  /// The packages the stage depends on.
+  final PackagePairPaths packages;
+
+  /// Whether the Flutter suite runs in this stage.
+  final bool flutter;
+}
+
+/// Every staged workload package of a run, staged and resolved before
+/// anything is built or timed.
+final class GateStaging {
+  /// Creates a [GateStaging].
+  GateStaging({
+    required this.sides,
+    required this.coreDirs,
+    this.flutter,
+    this.flutterTempRoot,
+  });
+
+  /// Every staged package, core stages first.
+  final List<StagedSide> sides;
+
+  /// The core stage directory per side (`R`, `H`, `B`).
+  final Map<String, String> coreDirs;
+
+  /// The Flutter suite's reference and candidate stages, when it runs.
+  final StagedComparisonWorkspaces? flutter;
+
+  /// The temporary root of [flutter], removed by [dispose].
+  final Directory? flutterTempRoot;
+
+  /// Removes the Flutter stages.
+  void dispose() {
+    final Directory? root = flutterTempRoot;
+    if (root != null && root.existsSync()) {
+      root.deleteSync(recursive: true);
+    }
+  }
+}
+
+/// The outcome of one check on one staged package.
+final class StagedBuildResult {
+  /// Creates a [StagedBuildResult].
+  const StagedBuildResult({
+    required this.side,
+    required this.step,
+    required this.result,
+  });
+
+  /// The staged side checked.
+  final StagedSide side;
+
+  /// `compile` (every staged source against the side's packages) or
+  /// `flutter load` (the Flutter test entry in `flutter_tester`).
+  final String step;
+
+  /// The check's outcome.
+  final ApiSubsetCheckResult result;
+}
+
+/// The sides whose core layouts a [purpose] run builds, with their packages.
+Map<String, PackagePairPaths> coreStageSides({
+  required LayoutPurpose purpose,
+  required PackagePairPaths referencePaths,
+  required PackagePairPaths candidatePaths,
+  PackagePairPaths? basePaths,
+}) => <String, PackagePairPaths>{
+  'R': referencePaths,
+  if (purpose != LayoutPurpose.calibration) 'H': candidatePaths,
+  'B': ?basePaths,
+};
+
+/// The Flutter suite's reference and candidate sides for [purpose]: B and H
+/// in a card run, R and H in a release run, R and R in calibration.
+({String refSide, PackagePairPaths ref, String candSide, PackagePairPaths cand})
+flutterStageSides({
+  required LayoutPurpose purpose,
+  required PackagePairPaths referencePaths,
+  required PackagePairPaths candidatePaths,
+  PackagePairPaths? basePaths,
+}) => switch (purpose) {
+  LayoutPurpose.card => (
+    refSide: 'B',
+    ref: basePaths!,
+    candSide: 'H',
+    cand: candidatePaths,
+  ),
+  LayoutPurpose.release => (
+    refSide: 'R',
+    ref: referencePaths,
+    candSide: 'H',
+    cand: candidatePaths,
+  ),
+  LayoutPurpose.calibration => (
+    refSide: 'R',
+    ref: referencePaths,
+    candSide: 'R',
+    cand: referencePaths,
+  ),
+};
+
+/// Stages every package a run builds, core stages under `<runDir>/stage/<side>`
+/// and the Flutter stages under a temporary root, and resolves each one's
+/// dependencies.
+///
+/// Throws a [LayoutBuildError] when dependency resolution fails.
+Future<GateStaging> stageGateSides({
+  required LayoutPurpose purpose,
+  required SelectedGateWorkloads selected,
+  required PackagePairPaths referencePaths,
+  required PackagePairPaths candidatePaths,
+  required String runDir,
+  required String templatePackageDir,
+  PackagePairPaths? basePaths,
+  Future<ProcessResult> Function(String workingDirectory)? pubGet,
+}) async {
+  final Future<ProcessResult> Function(String) resolve =
+      pubGet ?? runFlutterPubGet;
+  final List<StagedSide> sides = <StagedSide>[];
+  final Map<String, String> coreDirs = <String, String>{};
+  if (selected.coreWorkloads.isNotEmpty) {
+    for (final MapEntry<String, PackagePairPaths> e in coreStageSides(
+      purpose: purpose,
+      referencePaths: referencePaths,
+      candidatePaths: candidatePaths,
+      basePaths: basePaths,
+    ).entries) {
+      final Directory dir = Directory('$runDir/stage/${e.key}');
+      stageSingleComparisonPackage(
+        targetDir: dir,
+        templatePackageDir: templatePackageDir,
+        packagePaths: e.value,
+      );
+      final ProcessResult pub = await resolve(dir.path);
+      if (pub.exitCode != 0) {
+        throw LayoutBuildError(
+          'flutter pub get failed for ${e.key}:\n${pub.stdout}\n${pub.stderr}',
+        );
+      }
+      coreDirs[e.key] = dir.path;
+      sides.add(
+        StagedSide(
+          label: e.key,
+          dir: dir.path,
+          packages: e.value,
+          flutter: false,
+        ),
+      );
+    }
+  }
+  if (selected.flutterWorkloads.isEmpty) {
+    return GateStaging(sides: sides, coreDirs: coreDirs);
+  }
+  final ({
+    String refSide,
+    PackagePairPaths ref,
+    String candSide,
+    PackagePairPaths cand,
+  })
+  f = flutterStageSides(
+    purpose: purpose,
+    referencePaths: referencePaths,
+    candidatePaths: candidatePaths,
+    basePaths: basePaths,
+  );
+  final Directory tempRoot = Directory.systemTemp.createTempSync(
+    'markdown_engine_release_compare_',
+  );
+  final GateStaging staging;
+  try {
+    final StagedComparisonWorkspaces flutter = stageComparisonWorkspaces(
+      tempRoot: tempRoot,
+      templatePackageDir: templatePackageDir,
+      referencePaths: f.ref,
+      candidatePaths: f.cand,
+    );
+    for (final Directory d in <Directory>[
+      flutter.referenceDir,
+      flutter.candidateDir,
+    ]) {
+      final ProcessResult pub = await resolve(d.path);
+      if (pub.exitCode != 0) {
+        throw LayoutBuildError(
+          'flutter pub get failed in ${d.path}:\n${pub.stdout}\n${pub.stderr}',
+        );
+      }
+    }
+    staging = GateStaging(
+      sides: <StagedSide>[
+        ...sides,
+        StagedSide(
+          label: 'Flutter ${f.refSide}',
+          dir: flutter.referenceDir.path,
+          packages: f.ref,
+          flutter: true,
+        ),
+        StagedSide(
+          label: 'Flutter ${f.candSide}',
+          dir: flutter.candidateDir.path,
+          packages: f.cand,
+          flutter: true,
+        ),
+      ],
+      coreDirs: coreDirs,
+      flutter: flutter,
+      flutterTempRoot: tempRoot,
+    );
+  } on Object {
+    tempRoot.deleteSync(recursive: true);
+    rethrow;
+  }
+  return staging;
+}
+
+/// Checks that every staged package compiles against its own packages before
+/// anything is built or timed: [compileCheck] once per package pair (every
+/// stage of a pair carries the same sources), then, for each Flutter stage
+/// whose pair compiles, [flutterLoad].
+Future<List<StagedBuildResult>> checkGateStaging(
+  GateStaging staging, {
+  StagedBuildCheck? compileCheck,
+  StagedBuildCheck? flutterLoad,
+}) async {
+  final StagedBuildCheck compile = compileCheck ?? defaultStagedCompileCheck;
+  final StagedBuildCheck load = flutterLoad ?? loadFlutterBenchEntry;
+  final List<StagedBuildResult> results = <StagedBuildResult>[];
+  final Map<String, bool> compiledByPair = <String, bool>{};
+  String pairOf(StagedSide s) =>
+      '${s.packages.corePackagePath}\n${s.packages.flutterPackagePath}';
+  for (final StagedSide side in staging.sides) {
+    if (compiledByPair.containsKey(pairOf(side))) {
+      continue;
+    }
+    final ApiSubsetCheckResult r = await compile(side.dir);
+    compiledByPair[pairOf(side)] = r.passed;
+    results.add(StagedBuildResult(side: side, step: 'compile', result: r));
+  }
+  for (final StagedSide side in staging.sides) {
+    if (side.flutter && compiledByPair[pairOf(side)]!) {
+      results.add(
+        StagedBuildResult(
+          side: side,
+          step: 'flutter load',
+          result: await load(side.dir),
+        ),
+      );
+    }
+  }
+  return results;
+}
+
+/// Throws a [LayoutBuildError] naming every failed check in [results], with
+/// its output.
+void throwIfStagedBuildsFail(List<StagedBuildResult> results) {
+  final List<StagedBuildResult> failed = <StagedBuildResult>[
+    for (final StagedBuildResult r in results)
+      if (!r.result.passed) r,
+  ];
+  if (failed.isEmpty) {
+    return;
+  }
+  final StringBuffer message = StringBuffer(
+    'The staged workload sources do not build, so nothing was built or '
+    'timed:',
+  );
+  for (final StagedBuildResult r in failed) {
+    message
+      ..writeln()
+      ..writeln(
+        r.step == 'compile'
+            ? '${r.side.label} does not compile against its packages '
+                  '(${r.side.packages.rootOrPackagesDir}), exit '
+                  '${r.result.exitCode}:'
+            : '${r.side.label} does not load in flutter_tester, exit '
+                  '${r.result.exitCode}:',
+      )
+      ..write(r.result.combinedOutput);
+  }
+  throw LayoutBuildError(message.toString());
+}
 
 Future<
   ({
@@ -946,134 +1363,116 @@ _executeGateSuites(
   String? nmOverride,
   Future<ProcessResult> Function(String workingDirectory)? pubGet,
   LayoutSnapshotBuilder? buildSnapshot,
+  StagedBuildCheck? compileCheck,
+  StagedBuildCheck? flutterLoad,
 }) async {
   final ReleaseCompareCliOptions options = plan.options;
   final LayoutPurpose purpose = options.purpose;
-  List<CoreLayoutResult> core = const <CoreLayoutResult>[];
-  LayoutBuildSummary? layouts;
-  if (plan.selected.coreWorkloads.isNotEmpty) {
-    final String? aotRuntime = aotRuntimeOverride ?? findDartAotRuntime();
-    if (aotRuntime == null || (nmOverride ?? findNm()) == null) {
-      throw LayoutBuildError('dartaotruntime or nm not found.');
-    }
-    final Map<String, PackagePairPaths> packages = <String, PackagePairPaths>{
-      'R': plan.referencePaths,
-      if (purpose != LayoutPurpose.calibration) 'H': plan.candidatePaths,
-      if (plan.basePaths != null) 'B': plan.basePaths!,
-    };
-    final Map<String, String> staged = <String, String>{};
-    for (final MapEntry<String, PackagePairPaths> e in packages.entries) {
-      final Directory dir = Directory('${plan.runDir}/stage/${e.key}');
-      stageSingleComparisonPackage(
-        targetDir: dir,
-        templatePackageDir: plan.templatePackageDir,
-        packagePaths: e.value,
-      );
-      final ProcessResult pub = await (pubGet ?? runFlutterPubGet)(dir.path);
-      if (pub.exitCode != 0) {
-        throw LayoutBuildError(
-          'flutter pub get failed for ${e.key}:\n${pub.stdout}\n${pub.stderr}',
-        );
-      }
-      staged[e.key] = dir.path;
-    }
-    String stagedDirOf(String side) => staged[side] ?? staged['R']!;
-    final LayoutBuildSummary built = await buildRunLayouts(
-      purpose: purpose,
-      stagedDirOf: stagedDirOf,
-      runDir: plan.runDir,
-      build: buildSnapshot ?? buildLayoutSnapshot,
-      log: options.jsonOutput ? null : stdout.writeln,
-    );
-    layouts = LayoutBuildSummary(
-      sides: built.sides,
-      prePadDifferences: built.prePadDifferences,
-      identityGuard: checkIdentityGuard(
-        purpose: purpose,
-        runDir: plan.runDir,
-        references: plan.guardReferences,
-      ),
-    );
-    final LayoutBuildSummary summary = layouts;
-    final String Function(String side, int slot) countAotOf =
-        await buildCountLayouts(
-          purpose: purpose,
-          stagedDirOf: stagedDirOf,
-          runDir: plan.runDir,
-          build: buildSnapshot ?? buildLayoutSnapshot,
-          log: options.jsonOutput ? null : stdout.writeln,
-        );
-    final CountedWorkerRunner countRunner = processCountedWorkerRunner(
-      aotRuntime: aotRuntime,
-      runDir: plan.runDir,
-      extraArgs: <String>[if (options.tiny) '--tiny'],
-    );
-    final List<String> ids = <String>[
-      for (final CoreWorkloadSpec w in plan.selected.coreWorkloads) w.id,
-    ];
-    core = await runLayoutSuite(
-      purpose: purpose,
-      workloads: ids,
-      gated: <String>{
-        for (final String id in ids)
-          if (purpose != LayoutPurpose.card || !reportedInCard.contains(id)) id,
-      },
-      aotRuntime: aotRuntime,
-      aotPathOf: (String side, int slot) => summary.side(side).aotPath(slot),
-      countWork: (String w) => measureInstructionDelta(
-        aotOf: countAotOf,
-        pairs: layoutPairs(purpose),
-        workload: w,
-        run: countRunner,
-        tiny: options.tiny,
-      ),
-      cpu: plan.runner,
-      rssLog: plan.rssLog,
-      log: options.jsonOutput ? null : stdout.writeln,
-      invoke: processLayoutWorkerInvoker(
-        aotRuntime: aotRuntime,
-        runDir: plan.runDir,
-        aotPathOf: (String side, int slot) => summary.side(side).aotPath(slot),
-        tiny: options.tiny,
-      ),
-    );
+  final String? aotRuntime = plan.selected.coreWorkloads.isEmpty
+      ? null
+      : aotRuntimeOverride ?? findDartAotRuntime();
+  if (plan.selected.coreWorkloads.isNotEmpty &&
+      (aotRuntime == null || (nmOverride ?? findNm()) == null)) {
+    throw LayoutBuildError('dartaotruntime or nm not found.');
   }
-
-  List<WorkloadComparisonResult> flutter = const <WorkloadComparisonResult>[];
-  List<RssComparisonResult> flutterRss = const <RssComparisonResult>[];
-  if (plan.selected.flutterWorkloads.isNotEmpty) {
-    final (PackagePairPaths ref, PackagePairPaths cand) = switch (purpose) {
-      LayoutPurpose.card => (plan.basePaths!, plan.candidatePaths),
-      LayoutPurpose.release => (plan.referencePaths, plan.candidatePaths),
-      LayoutPurpose.calibration => (plan.referencePaths, plan.referencePaths),
-    };
-    final Directory tempRoot = Directory.systemTemp.createTempSync(
-      'markdown_engine_release_compare_',
+  // Every side is staged and must compile before any layout is built or any
+  // worker is timed.
+  final GateStaging staging = await stageGateSides(
+    purpose: purpose,
+    selected: plan.selected,
+    referencePaths: plan.referencePaths,
+    candidatePaths: plan.candidatePaths,
+    basePaths: plan.basePaths,
+    runDir: plan.runDir,
+    templatePackageDir: plan.templatePackageDir,
+    pubGet: pubGet,
+  );
+  try {
+    throwIfStagedBuildsFail(
+      await checkGateStaging(
+        staging,
+        compileCheck: compileCheck,
+        flutterLoad: flutterLoad,
+      ),
     );
-    try {
-      final StagedComparisonWorkspaces staged = stageComparisonWorkspaces(
-        tempRoot: tempRoot,
-        templatePackageDir: plan.templatePackageDir,
-        referencePaths: ref,
-        candidatePaths: cand,
+    List<CoreLayoutResult> core = const <CoreLayoutResult>[];
+    LayoutBuildSummary? layouts;
+    if (plan.selected.coreWorkloads.isNotEmpty) {
+      final Map<String, String> staged = staging.coreDirs;
+      String stagedDirOf(String side) => staged[side] ?? staged['R']!;
+      final LayoutBuildSummary built = await buildRunLayouts(
+        purpose: purpose,
+        stagedDirOf: stagedDirOf,
+        runDir: plan.runDir,
+        build: buildSnapshot ?? buildLayoutSnapshot,
+        log: options.jsonOutput ? null : stdout.writeln,
       );
-      for (final Directory d in <Directory>[
-        staged.referenceDir,
-        staged.candidateDir,
-      ]) {
-        final ProcessResult pub = await runFlutterPubGet(d.path);
-        if (pub.exitCode != 0) {
-          throw LayoutBuildError(
-            'flutter pub get failed in ${d.path}:\n${pub.stdout}\n${pub.stderr}',
+      layouts = LayoutBuildSummary(
+        sides: built.sides,
+        prePadDifferences: built.prePadDifferences,
+        identityGuard: checkIdentityGuard(
+          purpose: purpose,
+          runDir: plan.runDir,
+          references: plan.guardReferences,
+        ),
+      );
+      final LayoutBuildSummary summary = layouts;
+      final String Function(String side, int slot) countAotOf =
+          await buildCountLayouts(
+            purpose: purpose,
+            stagedDirOf: stagedDirOf,
+            runDir: plan.runDir,
+            build: buildSnapshot ?? buildLayoutSnapshot,
+            log: options.jsonOutput ? null : stdout.writeln,
           );
-        }
-      }
+      final CountedWorkerRunner countRunner = processCountedWorkerRunner(
+        aotRuntime: aotRuntime!,
+        runDir: plan.runDir,
+        extraArgs: <String>[if (options.tiny) '--tiny'],
+      );
+      final List<String> ids = <String>[
+        for (final CoreWorkloadSpec w in plan.selected.coreWorkloads) w.id,
+      ];
+      core = await runLayoutSuite(
+        purpose: purpose,
+        workloads: ids,
+        gated: <String>{
+          for (final String id in ids)
+            if (purpose != LayoutPurpose.card || !reportedInCard.contains(id))
+              id,
+        },
+        aotRuntime: aotRuntime,
+        aotPathOf: (String side, int slot) => summary.side(side).aotPath(slot),
+        countWork: (String w) => measureInstructionDelta(
+          aotOf: countAotOf,
+          pairs: layoutPairs(purpose),
+          workload: w,
+          run: countRunner,
+          tiny: options.tiny,
+        ),
+        cpu: plan.runner,
+        rssLog: plan.rssLog,
+        log: options.jsonOutput ? null : stdout.writeln,
+        invoke: processLayoutWorkerInvoker(
+          aotRuntime: aotRuntime,
+          runDir: plan.runDir,
+          aotPathOf: (String side, int slot) =>
+              summary.side(side).aotPath(slot),
+          tiny: options.tiny,
+        ),
+      );
+    }
+
+    List<WorkloadComparisonResult> flutter = const <WorkloadComparisonResult>[];
+    List<RssComparisonResult> flutterRss = const <RssComparisonResult>[];
+    final StagedComparisonWorkspaces? flutterStages = staging.flutter;
+    if (flutterStages != null) {
       final ({
         List<WorkloadComparisonResult> workloads,
         List<RssComparisonResult> rssChecks,
       })
       outcome = await _runFlutterInterleavedSuite(
-        staged: staged,
+        staged: flutterStages,
         workloads: plan.selected.flutterWorkloads,
         rounds: options.rounds,
         tiny: options.tiny,
@@ -1083,18 +1482,16 @@ _executeGateSuites(
       );
       flutter = outcome.workloads;
       flutterRss = outcome.rssChecks;
-    } finally {
-      if (tempRoot.existsSync()) {
-        tempRoot.deleteSync(recursive: true);
-      }
     }
+    return (
+      core: core,
+      layouts: layouts,
+      flutter: flutter,
+      flutterRss: flutterRss,
+    );
+  } finally {
+    staging.dispose();
   }
-  return (
-    core: core,
-    layouts: layouts,
-    flutter: flutter,
-    flutterRss: flutterRss,
-  );
 }
 
 /// Executes an unmeasured warmup pass across [targetIds] followed by [rounds]

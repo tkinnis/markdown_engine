@@ -1165,6 +1165,12 @@ void main() {
         nmPath: runtime.path,
         pubGet: (String _) async => ProcessResult(0, 0, '', ''),
         buildSnapshot: fakeSnapshots,
+        compileCheck: (String _) async => const ApiSubsetCheckResult(
+          passed: true,
+          exitCode: 0,
+          stdout: '',
+          stderr: '',
+        ),
       );
 
       final List<String> allIds = <String>[
@@ -1929,30 +1935,34 @@ void main() {
       // 3. Catches mutation: bypassing processCountedWorkerRunner or
       // processLayoutWorkerInvoker in _executeGateSuites, or passing a
       // directory other than plan.runDir to either runner.
-      final String suitesBody = _functionBody(
-        libs['driver.dart']!,
-        '_executeGateSuites',
+      String oneLine(String source) => source.replaceAll(RegExp(r'\s+'), ' ');
+      final String suitesBody = oneLine(
+        _functionBody(libs['driver.dart']!, '_executeGateSuites'),
       );
       expect(
         suitesBody,
         contains(
-          'processCountedWorkerRunner(\n'
-          '      aotRuntime: aotRuntime,\n'
-          '      runDir: plan.runDir,\n'
-          '      extraArgs: <String>[if (options.tiny) \'--tiny\'],\n'
-          '    )',
+          oneLine(
+            'processCountedWorkerRunner(\n'
+            '      aotRuntime: aotRuntime!,\n'
+            '      runDir: plan.runDir,\n'
+            '      extraArgs: <String>[if (options.tiny) \'--tiny\'],\n'
+            '    )',
+          ),
         ),
       );
       expect(
         suitesBody,
         contains(
-          'invoke: processLayoutWorkerInvoker(\n'
-          '        aotRuntime: aotRuntime,\n'
-          '        runDir: plan.runDir,\n'
-          '        aotPathOf: (String side, int slot) => '
-          'summary.side(side).aotPath(slot),\n'
-          '        tiny: options.tiny,\n'
-          '      ),',
+          oneLine(
+            'invoke: processLayoutWorkerInvoker(\n'
+            '        aotRuntime: aotRuntime,\n'
+            '        runDir: plan.runDir,\n'
+            '        aotPathOf: (String side, int slot) => '
+            'summary.side(side).aotPath(slot),\n'
+            '        tiny: options.tiny,\n'
+            '      ),',
+          ),
         ),
       );
     });

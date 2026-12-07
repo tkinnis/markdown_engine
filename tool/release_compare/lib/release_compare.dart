@@ -4,6 +4,7 @@
 library;
 
 export 'benchmark_workloads.dart';
+export 'candidate_only_workloads.dart';
 export 'core_workloads.dart';
 export 'counted_workloads.dart';
 export 'driver.dart';

@@ -174,7 +174,7 @@ void main() {
         tiny: true,
       );
       expect(coreSpecs.length, 28);
-      expect(flutterWorkloadDescriptors.length, 19);
+      expect(flutterWorkloadDescriptors.length, 17);
 
       final SelectedGateWorkloads onlyCore = selectGateWorkloads(
         options: parseReleaseCompareArgs(<String>[
@@ -256,6 +256,116 @@ void main() {
         ]),
         2,
       );
+    });
+
+    test(
+      'the compared Flutter catalog keeps its ids, labels, sample counts and '
+      'order, holds no candidate-only workload, and --workload names a '
+      'candidate-only id as such '
+      '(Mutation: add a candidate-only descriptor to flutterWorkloadDescriptors, '
+      'reorder the catalog, or drop the candidate-only check in '
+      'selectGateWorkloads)',
+      () {
+        // Mutation: add a candidate-only descriptor to
+        // flutterWorkloadDescriptors, reorder the catalog, or drop the
+        // candidate-only check in selectGateWorkloads.
+        expect(
+          <String>[
+            for (final FlutterWorkloadDescriptor d
+                in flutterWorkloadDescriptors)
+              '${d.id}:${d.timedSamples}',
+          ],
+          <String>[
+            'flutter_small_view_first_build:101',
+            'flutter_small_non_scrollable_first_build:101',
+            'flutter_streaming_mixed_30_chunks:51',
+            'flutter_math_mermaid_cold_first_build:71',
+            'flutter_math_mermaid_warm_first_build:101',
+            'flutter_medium_view_first_build:91',
+            'flutter_theme_toggle_light_dark:61',
+            'flutter_html_heavy_view_first_build:81',
+            'flutter_html_heavy_sliver_first_build:101',
+            'flutter_keystroke_rebuild_30_edits:25',
+            'flutter_keystroke_data_rebuild_30_edits:25',
+            'flutter_5000_lines_scroll:25',
+            'flutter_5000_lines_view_first_build:81',
+            'flutter_5000_lines_sliver_first_build:101',
+            'flutter_document_reader_5000_lines_update:401',
+            'flutter_guide_550kb_view_first_build:61',
+            'flutter_guide_550kb_sliver_first_build:101',
+          ],
+        );
+        final Set<String> compared = <String>{
+          for (final FlutterWorkloadDescriptor d in flutterWorkloadDescriptors)
+            d.id,
+        };
+        expect(candidateOnlyFlutterWorkloads, hasLength(2));
+        for (final CandidateOnlyFlutterWorkload w
+            in candidateOnlyFlutterWorkloads) {
+          expect(compared, isNot(contains(w.descriptor.id)));
+          expect(
+            () => selectGateWorkloads(
+              options: parseReleaseCompareArgs(<String>[
+                '--workload',
+                w.descriptor.id,
+              ]),
+            ),
+            throwsA(
+              isA<ArgumentError>().having(
+                (ArgumentError e) => e.message.toString(),
+                'message',
+                allOf(contains('candidate-only'), contains(w.api)),
+              ),
+            ),
+          );
+        }
+        for (final String staged in stagedWorkloadFiles) {
+          expect(staged, isNot(contains('candidate_only')));
+        }
+      },
+    );
+
+    test(
+      'every report lists the candidate-only workloads as not compared, with '
+      'the API each exercises '
+      '(Mutation: drop candidateOnlyLimitation from GateRunReport.limitations)',
+      () {
+        // Mutation: drop candidateOnlyLimitation from
+        // GateRunReport.limitations.
+        for (final LayoutPurpose purpose in LayoutPurpose.values) {
+          final GateRunReport report = GateRunReport(
+            purpose: purpose,
+            hostSummary: 'Test Host',
+          );
+          expect(report.limitations, contains(candidateOnlyLimitation()));
+          final String text = report.formatText(
+            referenceSummary: 'ref',
+            candidateSummary: 'cand',
+          );
+          expect(
+            text,
+            contains(
+              '  - Candidate-only, not compared: flutter_container_items_open '
+              '(MarkdownRenderOptions(virtualizeContainerItems: false)), '
+              'flutter_container_items_open_virtual '
+              '(MarkdownRenderOptions(virtualizeContainerItems: true)). They '
+              'exercise API 0.2.1 lacks, so no side of a run builds or times '
+              'them and no verdict covers them.',
+            ),
+          );
+        }
+      },
+    );
+
+    test('parseReleaseCompareArgs reads --build-only '
+        '(Mutation: ignore --build-only)', () {
+      // Mutation: ignore --build-only.
+      expect(parseReleaseCompareArgs(const <String>[]).buildOnly, isFalse);
+      expect(
+        parseReleaseCompareArgs(const <String>['--build-only']).buildOnly,
+        isTrue,
+      );
+      expect(releaseCompareUsage, contains('[--build-only]'));
     });
 
     test('core_worker --workload executes isolated workloads including core_incremental_chained_unhinted_30_edits '
