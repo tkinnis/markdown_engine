@@ -50,13 +50,15 @@ final class MarkdownBudgets {
   /// Default maximum block or inline container nesting depth (`64`).
   static const int defaultMaxNestingDepth = 64;
 
-  /// Default maximum number of block AST nodes emitted for a document (`50000`).
+  /// Default maximum number of block AST nodes emitted for a document
+  /// (`50000`).
   static const int defaultMaxBlocks = 50000;
 
   /// Default maximum number of columns parsed in a single GFM table (`128`).
   static const int defaultMaxTableColumns = 128;
 
-  /// Default maximum number of body rows parsed in a single GFM table (`10000`).
+  /// Default maximum number of body rows parsed in a single GFM table
+  /// (`10000`).
   static const int defaultMaxTableRows = 10000;
 
   /// Default maximum total raw HTML byte/code-unit output budget (`250000`).
@@ -65,7 +67,8 @@ final class MarkdownBudgets {
   /// Default maximum inline token / delimiter budget (`500000`).
   static const int defaultMaxTokens = 500000;
 
-  /// Default maximum rendered output and reference expansion budget (`4194304`).
+  /// Default maximum rendered output and reference expansion budget
+  /// (`4194304`).
   static const int defaultMaxOutputBytes = 4 * 1024 * 1024;
 
   /// Default maximum HTML element nesting depth inside an HTML block (`32`).
