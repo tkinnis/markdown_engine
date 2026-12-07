@@ -108,6 +108,10 @@ final class MarkdownImageRequest {
 
   /// The destination of the enclosing live link, or `null` when the image is
   /// not inside a link or the link is refused.
+  ///
+  /// It is set inside a `<sub>` or `<sup>` in a link too. When it is set, the
+  /// builder's widget is part of the link's semantics node; see
+  /// [MarkdownImageRequestBuilder].
   final String? linkDestination;
 
   /// Why the engine would not draw the image, or `null` when it would.
@@ -129,6 +133,19 @@ final class MarkdownImageRequest {
 /// Return `null` to let the engine continue: [MarkdownBuilderDelegates.imageBuilder]
 /// runs for an image the engine would draw, and the engine's placeholder is
 /// drawn for a refused one.
+///
+/// Inside a live link the builder's widget, like an [MarkdownImageBuilder]'s,
+/// is part of the link's one semantics node:
+///
+/// * its labels name the link;
+/// * its flags join the link's, so an [Image] with a `semanticLabel` brings
+///   the image flag, which some platforms announce instead of the link;
+/// * a control inside it gets no node of its own, and activating it follows
+///   the link.
+///
+/// A builder that draws a linked image names it with a plain label, such as
+/// `Semantics(label: ...)` over an [Image] with `excludeFromSemantics: true`,
+/// and reads [MarkdownImageRequest.linkDestination] to know it is linked.
 typedef MarkdownImageRequestBuilder = Widget? Function(
   BuildContext context,
   MarkdownImageRequest request,
@@ -194,6 +211,10 @@ typedef MarkdownAbbrBuilder = Widget Function(
 ///
 /// The engine does not size the result; a builder sizes its child with
 /// [sizeMarkdownImage].
+///
+/// Inside a live link the result is part of the link's semantics node, as
+/// [MarkdownImageRequestBuilder] describes. This builder is not told whether
+/// the image is linked; a [MarkdownImageRequestBuilder] is.
 typedef MarkdownImageBuilder = Widget Function(
   BuildContext context,
   ImageNode node,
