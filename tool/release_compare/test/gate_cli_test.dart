@@ -448,75 +448,87 @@ void main() {
       expect(File(defaultLedger).existsSync(), isFalse);
     });
 
-    test(
-      'the suites run on the staging checked before admission, after the '
-      'pre-flight, and the run removes its Flutter stages when it ends, on '
-      'an error, on a VOID pre-flight (which also removes the core stages) '
-      'and on PASS (Mutation: stage again in the executor, skip '
-      'GateStaging.dispose, or keep the core stages of a VOID run)',
-      () async {
-        // Mutation: stage again in the executor, skip GateStaging.dispose, or
-        // keep the core stages of a VOID run.
-        final List<String> order = <String>[];
-        late Directory flutterRoot;
-        late GateStaging staged;
-        Future<GateStaging> stager(GateRunPlan plan) async {
-          order.add('stage');
-          Directory('${plan.runDir}/stage/R').createSync(recursive: true);
-          flutterRoot = Directory.systemTemp.createTempSync('rc_cli_stage_');
-          staged = GateStaging(
-            sides: const <StagedSide>[],
-            coreDirs: <String, String>{'R': '${plan.runDir}/stage/R'},
-            flutterTempRoot: flutterRoot,
-          );
-          return staged;
-        }
-
-        // ERROR and VOID leave a repeat open, so the PASS run comes last.
-        expect(
-          await run(
-            <String>['--candidate=${cand.path}'],
-            stager: stager,
-            suitesThrow: LayoutBuildError('invariant'),
-          ),
-          2,
+    test('the suites run on the staging checked before admission, after the '
+        'pre-flight, and the run removes its Flutter stages when it ends, on '
+        'an error, on a VOID pre-flight and on PASS; a ledger line keeps the '
+        'core stages of the run directory it names: the ERROR line names it '
+        'and keeps them, the VOID line names none and removes them '
+        '(Mutation: stage again in the executor, skip GateStaging.dispose, '
+        'keep the core stages of a VOID run, or write the ERROR line without '
+        'its run directory)', () async {
+      // Mutation: stage again in the executor, skip GateStaging.dispose,
+      // keep the core stages of a VOID run, or write the ERROR line without
+      // its run directory.
+      final String defaultLedger =
+          '${sandbox.path}/.markdown_engine/release_compare/ledger.jsonl';
+      final List<String> order = <String>[];
+      late Directory flutterRoot;
+      late GateStaging staged;
+      late String stagedRunDir;
+      Future<GateStaging> stager(GateRunPlan plan) async {
+        order.add('stage');
+        stagedRunDir = plan.runDir;
+        Directory('${plan.runDir}/stage/R').createSync(recursive: true);
+        flutterRoot = Directory.systemTemp.createTempSync('rc_cli_stage_');
+        staged = GateStaging(
+          sides: const <StagedSide>[],
+          coreDirs: <String, String>{'R': '${plan.runDir}/stage/R'},
+          flutterTempRoot: flutterRoot,
         );
-        expect(flutterRoot.existsSync(), isFalse);
-        expect(Directory('${sandbox.path}/run/stage/R').existsSync(), isTrue);
+        return staged;
+      }
 
-        Directory('${sandbox.path}/run').deleteSync(recursive: true);
-        expect(
-          await run(
-            <String>['--candidate=${cand.path}'],
-            foreign: 5.0,
-            stager: stager,
-          ),
-          3,
-        );
-        expect(flutterRoot.existsSync(), isFalse);
-        expect(Directory('${sandbox.path}/run').existsSync(), isFalse);
+      // ERROR and VOID leave a repeat open, so the PASS run comes last.
+      expect(
+        await run(
+          <String>['--candidate=${cand.path}'],
+          stager: stager,
+          suitesThrow: LayoutBuildError('invariant'),
+        ),
+        2,
+      );
+      expect(flutterRoot.existsSync(), isFalse);
+      expect(Directory('${sandbox.path}/run/stage/R').existsSync(), isTrue);
+      final Map<String, Object?> errorLine = ledgerLines(defaultLedger).last;
+      expect(errorLine['verdict'], 'ERROR');
+      expect(errorLine['runDir'], stagedRunDir);
+      expect(Directory('$stagedRunDir/stage/R').existsSync(), isTrue);
 
-        order.clear();
-        final _SteadyClock clock = _SteadyClock(0.5);
-        expect(
-          await run(
-            <String>['--candidate=${cand.path}'],
-            core: <CoreLayoutResult>[_core('w', WorkloadVerdict.pass)],
-            clock: clock,
-            stager: stager,
-            onStaging: (GateStaging s) {
-              order.add('suites after ${clock.reads > 0 ? '' : 'no '}reads');
-              expect(identical(s, staged), isTrue);
-              expect(flutterRoot.existsSync(), isTrue);
-            },
-          ),
-          0,
-        );
-        expect(order, <String>['stage', 'suites after reads']);
-        expect(flutterRoot.existsSync(), isFalse);
-        expect(Directory('${sandbox.path}/run/stage/R').existsSync(), isTrue);
-      },
-    );
+      Directory('${sandbox.path}/run').deleteSync(recursive: true);
+      expect(
+        await run(
+          <String>['--candidate=${cand.path}'],
+          foreign: 5.0,
+          stager: stager,
+        ),
+        3,
+      );
+      expect(flutterRoot.existsSync(), isFalse);
+      expect(Directory('${sandbox.path}/run').existsSync(), isFalse);
+      final Map<String, Object?> voidLine = ledgerLines(defaultLedger).last;
+      expect(voidLine['verdict'], 'VOID');
+      expect(voidLine.containsKey('runDir'), isFalse);
+
+      order.clear();
+      final _SteadyClock clock = _SteadyClock(0.5);
+      expect(
+        await run(
+          <String>['--candidate=${cand.path}'],
+          core: <CoreLayoutResult>[_core('w', WorkloadVerdict.pass)],
+          clock: clock,
+          stager: stager,
+          onStaging: (GateStaging s) {
+            order.add('suites after ${clock.reads > 0 ? '' : 'no '}reads');
+            expect(identical(s, staged), isTrue);
+            expect(flutterRoot.existsSync(), isTrue);
+          },
+        ),
+        0,
+      );
+      expect(order, <String>['stage', 'suites after reads']);
+      expect(flutterRoot.existsSync(), isFalse);
+      expect(Directory('${sandbox.path}/run/stage/R').existsSync(), isTrue);
+    });
 
     test('DIAGNOSTIC runs (a subset, --tiny, --skip-idle-check, a dirty tree, a non-macOS host or a non-default ledger) exit 1 when everything passes and still write a ledger line '
         '(Mutation: let --skip-idle-check or --tiny exit 0, write no ledger line for DIAGNOSTIC, or accept a non-default ledger as gating)', () async {

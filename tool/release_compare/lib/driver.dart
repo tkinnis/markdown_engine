@@ -854,7 +854,8 @@ Future<int> runReleaseCompareCli(
   }
 
   // Once admitted, every run leaves a ledger line: an error from here on
-  // exits 2 and records ERROR with the error's class.
+  // exits 2 and records ERROR with the error's class and the run directory,
+  // which keeps its core stages for whoever debugs the error.
   Future<int> admitted() async {
     final _HostMetadata host = _collectHostMetadata(coresOverride: hostCores);
     final String hostSummary =
@@ -904,7 +905,9 @@ Future<int> runReleaseCompareCli(
         preflightIdle: false,
         topProcessesAtVoid: topForeignProcesses(),
       );
-      // The VOID line names no run directory, so the stages are not kept.
+      // A ledger line keeps the stages of the run directory it names. The
+      // VOID line names none, since nothing was built or timed, so the core
+      // stages go with it.
       removeStages();
       emit(voidReport);
       ledger.append(entry('VOID', attempt: attempt));
@@ -990,7 +993,12 @@ Future<int> runReleaseCompareCli(
   } on Object catch (error) {
     stderr.writeln('ERROR: ${error is StateError ? error.message : error}');
     ledger.append(
-      entry('ERROR', attempt: attempt, error: error.runtimeType.toString()),
+      entry(
+        'ERROR',
+        runDir: runDir,
+        attempt: attempt,
+        error: error.runtimeType.toString(),
+      ),
     );
     return 2;
   } finally {
