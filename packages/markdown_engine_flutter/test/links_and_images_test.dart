@@ -3206,6 +3206,51 @@ void main() {
           );
         }
       });
+
+      // T20. Mutations: (a) an image built under an open style tag inside
+      // its link takes the unlinked path (the rows with a tag inside the
+      // link lose their link node); (b) a link met under an open style tag
+      // is drawn as its content alone (the rows with tags around the link
+      // lose their link node).
+      testWidgets('a linked image among inline HTML style tags is one link '
+          'node in $view', (WidgetTester tester) async {
+        const String html = '<a href="$u"><img src="$_png" alt="logo"></a>';
+        for (final String source in <String>[
+          '<b><i>$html</i></b>',
+          '<a href="$u"><b><img src="$_png" alt="logo"></b></a>',
+          '[<i>![logo]($_png)</i>]($u)',
+          // Deep tags within maxHtmlInlineDepth, closed after the link.
+          '${'<i>' * 63}$html${'</i>' * 63}',
+          // Unclosed tags past maxHtmlInlineDepth around the link.
+          '${'<b>' * 70}[![logo]($_png)]($u)',
+          // Unclosed tags around the link and inside it.
+          '${'<b>' * 40}[<i>![logo]($_png)]($u)',
+        ]) {
+          final List<(String, String?)> taps = <(String, String?)>[];
+          await pump(
+            tester,
+            view,
+            source,
+            options: htmlData,
+            delegates: recording(taps),
+          );
+          final SemanticsNode node = _spokenWith(tester, 'logo');
+          expect(node.getSemanticsData().label, 'logo', reason: source);
+          expect(
+            node,
+            isSemantics(
+              isLink: true,
+              isImage: false,
+              hasTapAction: true,
+              isFocusable: true,
+            ),
+            reason: source,
+          );
+          expect(node.getSemanticsData().linkUrl, Uri.parse(u), reason: source);
+          _activate(node);
+          expect(taps, <(String, String?)>[(u, null)], reason: source);
+        }
+      });
     }
 
     // T6, the view's own approval. Mutation: (a) of T6 (merged mode for the
