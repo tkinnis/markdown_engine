@@ -433,6 +433,26 @@ void main() {
       expect(paren(both), paren(math));
       expect(pairing(both), pairing(html));
     });
+
+    // Mutation: run `countParenMathScanSteps` with the GitHub math walk's
+    // zone key (`{_inlineRuleStepZoneKey: counter}`), or the reverse; the
+    // `$` walk's steps then land in the `\(` scan's count.
+    test('the `\\(` scan and the GitHub math walk count apart', () {
+      const String dollars = r'$x$ and $y$';
+      int paren(String s) =>
+          countParenMathScanSteps(() => _engine.parse(s, options: _both)).$2;
+      int github(String s) =>
+          countGithubInlineRuleSteps(() => _engine.parse(s, options: _both)).$2;
+
+      expect(_inlineMath(_engine.parse(dollars, options: _both)), <String>[
+        '0:3:x',
+        '8:11:y',
+      ]);
+      expect(github(dollars), greaterThan(0));
+      expect(paren(dollars), 0);
+      // Each scan reads from its `\(` through the `\)` that closes it.
+      expect(paren(r'\(ab\) \(c\)'), r'\(ab\)'.length + r'\(c\)'.length);
+    });
   });
 
   group('exhaustive differential', () {
