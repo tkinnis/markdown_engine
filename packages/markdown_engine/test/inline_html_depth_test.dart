@@ -7,6 +7,7 @@ import 'package:markdown_engine/src/html_block_parser.dart'
         debugHtmlInlineTrimSteps,
         debugParseWholePictureFragment,
         debugResetHtmlInlineTrimSteps,
+        debugWholePictureFragmentTokens,
         InlinePictureSweeps;
 import 'package:markdown_engine/src/inline_parser.dart'
     show countInlineHtmlPairingSteps, countInlineHtmlScanSteps;
@@ -136,6 +137,61 @@ void _expectBoundedBytes(InlinePictureSweeps read, String reason) {
           (4 * _snapshotWordsPerOpener + 80) * openers,
     ),
     reason: reason,
+  );
+}
+
+/// The tokens the fragment parser reads for each reading of [read] at
+/// [asked], each fragment parsed apart from its opener to the end of the
+/// run.
+int _fragmentTokens(
+  InlinePictureSweeps read,
+  Iterable<int> asked,
+  MarkdownOptions options,
+) {
+  int tokens = 0;
+  for (final int at in asked) {
+    tokens += debugWholePictureFragmentTokens(
+      read.html.substring(at),
+      options: options,
+    );
+  }
+  return tokens;
+}
+
+/// The most work the sweeps of a run take for each token the fragment
+/// parser reads for the readings asked of it, besides two steps for each
+/// code unit: the steps the run comes to, the tokens the sweeps read and
+/// the summaries they take ([_expectWorkBound]).
+const int _workPerFragmentToken = 10;
+
+/// Holds the sweeps of [read] to the work bound. Each token a sweep reads
+/// is one the fragment parser reads for a reading asked of it, or for one
+/// such a reading takes the state of, and each reading is swept at most
+/// twice, so the sweeps read at most twice the [fragmentTokens] of the
+/// readings asked (T). Each step a sweep reads from reads a token, so it
+/// comes to at most T such steps. On from each, and from each summary, it
+/// looks at the step it lands on and passes at most one step that reads no
+/// token and that an earlier sweep passed, and each other such step once
+/// in all: at most 2 T and a step for each code unit. Each summary is
+/// taken at a token a sweep read, at most T, and the steps from the start
+/// of the run are walked once, a step for each code unit. That is at most
+/// 5 T and two steps for each code unit.
+void _expectWorkBound(
+  InlinePictureSweeps read,
+  int fragmentTokens,
+  String reason,
+) {
+  expect(
+    read.debugSweptTokens,
+    lessThanOrEqualTo(2 * fragmentTokens),
+    reason: 'tokens, $reason',
+  );
+  expect(
+    read.debugVisitedSteps + read.debugSweptTokens + read.debugJumps,
+    lessThanOrEqualTo(
+      _workPerFragmentToken * fragmentTokens + 2 * read.html.length,
+    ),
+    reason: 'work, $reason',
   );
 }
 
@@ -372,7 +428,12 @@ void main() {
     //   (drop the `ends` lookups); each `<iframe>` then reads to the end (the
     //   `<iframe>` run);
     // - drop the `_pictureRefusedClose` rule (`<picture>` runs before a
-    //   closer under MarkdownOptions()).
+    //   closer under MarkdownOptions());
+    // - pass each step that reads no token one at a time on every walk
+    //   (drop the second loop of `InlinePictureSweeps._land`); each reading
+    //   of the `<picture><!x` run, whose `<!x<picture>` steps are bogus
+    //   comments, then walks every one after it, and each is counted where
+    //   it is looked up.
     const MarkdownOptions plain = MarkdownOptions(budgets: _lifted);
     const MarkdownOptions github = MarkdownOptions.github(budgets: _lifted);
     const MarkdownOptions comment = MarkdownOptions.githubComment(
@@ -673,29 +734,128 @@ void main() {
       });
     }
 
-    // The sweeps read this family in time that grows faster than the text:
-    // a reading whose element above its picture is a later picture or a
-    // <colgroup> reads to the end, and the summaries cannot pass a picture
-    // element whose open elements above it reach maxHtmlBlockDepth.
-    test('closing pictures between column groups read the text a bounded '
-        'number of times once each depth has a reading', () {
-      // Each <colgroup> closes the one before it, and each `</picture >` the
-      // picture before it; a reading's own first units hold the elements
-      // below its first <colgroup>, at one of up to maxHtmlBlockDepth
-      // depths, and the readings that first come to each depth read the
-      // text to its end by 10,000 units.
+    // What the readings the inline parser asks of [run] take, in its order
+    // (each opener until one gives a node), and where those readings begin.
+    (InlinePictureSweeps, List<int>) readAsked(
+      String run,
+      MarkdownOptions options, {
+      bool armed = false,
+    }) {
+      final InlinePictureSweeps read = InlinePictureSweeps(
+        run,
+        options: options,
+        debugArmed: armed,
+      );
+      final List<int> asked = <int>[];
+      for (final Match opener in RegExp(
+        '<picture',
+        caseSensitive: false,
+      ).allMatches(run)) {
+        asked.add(opener.start);
+        if (read.parseAt(opener.start, SourceSpan.zero) != null) {
+          break;
+        }
+      }
+      return (read, asked);
+    }
+
+    // Parked: each opener's fragment parsed apart reads this family in time
+    // that grows faster than the text, and so do the sweeps. Each
+    // <colgroup> closes the one before it, and each `</picture >` the
+    // picture before it; a reading whose element above its picture is a
+    // later picture or a <colgroup> reads to the end, since a closing
+    // `</picture >` or a <colgroup> can still come, and no summary passes
+    // a picture element whose open elements above it reach
+    // maxHtmlBlockDepth. The sweeps are held to the work bound here, not
+    // to a linear one; their work is about a tenth of the fragment parser's
+    // tokens on it, so the mutation that reddens the work bound is the one
+    // on the `<picture><!x` run below.
+    // Mutation: note the open elements four times as often (a
+    // `_windowShift` of 3 in [InlinePictureSweeps]); the notes then take
+    // more bytes for each code unit than the bound leaves them.
+    test('closing pictures between column groups work within a bound of the '
+        "fragment parser's tokens", () {
       String text(int n) =>
-          'x ${drawn(math.Random(n), n, const <String>['<picture>', '<picture><i>', '<picture></picture >', '<colgroup>', '<b>x', '<em><x-a>'])}'
+          '${drawn(math.Random(n), n, const <String>['<picture>', '<picture><i>', '<picture></picture >', '<colgroup>', '<b>x', '<em><x-a>'])}'
           '<source srcset="d.png" media="(prefers-color-scheme: dark)">'
           '<img src=x></picture>';
-      final List<InlinePictureSweeps> reads = <InlinePictureSweeps>[
-        for (final int n in <int>[10000, 100000]) readAll(text(n)),
-      ];
-      _expectLinear(<int>[
-        for (final InlinePictureSweeps read in reads) read.debugSteps,
-      ], perUnit: _heldStepsPerUnit);
-      for (final InlinePictureSweeps read in reads) {
-        _expectBoundedBytes(read, 'bytes at ${read.html.length}');
+      for (final int n in <int>[1000, 4000]) {
+        final (InlinePictureSweeps read, List<int> asked) = readAsked(
+          text(n),
+          github,
+        );
+        _expectWorkBound(read, _fragmentTokens(read, asked, github), 'n = $n');
+        _expectBoundedBytes(read, 'bytes at n = $n');
+      }
+    });
+
+    // Runs of every family the tests above read, and of nested pictures
+    // and pre-picture openers, each read in the inline parser's order.
+    final Map<String, String Function(int n)>
+    workFamilies = <String, String Function(int n)>{
+      for (final (String unit, String end) in openers)
+        '$unit before $end': (int n) => '${unit * n}$end',
+      for (final MapEntry<String, List<String>> family in shuffled.entries)
+        family.key: (int n) => shuffledRun(family.value, n, 1).substring(2),
+      for (final MapEntry<String, String Function(math.Random random, int n)>
+          family
+          in held.entries)
+        family.key: (int n) {
+          final String text = family.value(math.Random(n), n);
+          return text.substring(text.indexOf('<picture'));
+        },
+      // Pictures nested past maxHtmlBlockDepth with closers among them:
+      // each reading's picture stays open to the end (parked).
+      'nested pictures': (int n) =>
+          '<picture>${drawn(math.Random(n), n, <String>[...List<String>.filled(15, '<picture>'), ...List<String>.filled(4, '</picture >'), '<k1>'])}'
+          '<source srcset=t.png><img src=t></picture>',
+      // Openers whose element is popped before they get a picture.
+      'emptied pre-picture openers': (int n) =>
+          '<picture>${'<picturex></picturex>' * n}${'<img src=a>' * n}'
+          '</picture>',
+      'emptied pre-picture openers before sources': (int n) =>
+          '<picture>${'<picturex></picturex>' * n}'
+          '${'<source srcset=a>' * n}</picture>',
+    };
+
+    // The work bound ([_expectWorkBound]) holds on every family: those
+    // the tests above hold to a linear bound, and those parked here, whose
+    // fragments parsed apart read in time that grows faster than the text.
+    // Mutation: pass each step that reads no token one at a time on every
+    // walk (drop the second loop of `InlinePictureSweeps._land`); each
+    // reading of the `<picture><!x` run then walks every bogus comment
+    // after it.
+    test('the sweeps of every family work within a bound of the fragment '
+        "parser's tokens", () {
+      for (final MapEntry<String, String Function(int n)> family
+          in workFamilies.entries) {
+        final (InlinePictureSweeps read, List<int> asked) = readAsked(
+          family.value(400),
+          github,
+        );
+        _expectWorkBound(
+          read,
+          _fragmentTokens(read, asked, github),
+          family.key,
+        );
+      }
+    });
+
+    // Mutation: note the open elements four times as often (a
+    // `_windowShift` of 3 in [InlinePictureSweeps]); the notes then take
+    // more bytes for each code unit than the bound leaves them.
+    test('the runs of every family hold a bounded number of bytes', () {
+      for (final MapEntry<String, String Function(int n)> family
+          in workFamilies.entries) {
+        for (final MarkdownOptions options in <MarkdownOptions>[
+          github,
+          comment,
+        ]) {
+          _expectBoundedBytes(
+            readAsked(family.value(2000), options).$1,
+            '${family.key}, $options',
+          );
+        }
       }
     });
 

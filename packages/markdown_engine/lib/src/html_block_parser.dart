@@ -252,10 +252,16 @@ int debugWholePictureFragmentTokens(
 ///
 /// Every token a sweep reads is one the fragment parser reads for the
 /// sweep's reading, and a reading is swept at most twice, so the run reads
-/// at most twice the tokens the fragment parser reads for its openers. It
-/// holds the steps, the notes and the summaries in a bounded number of
-/// bytes per code unit, and at most `3 * maxHtmlBlockDepth + 4` words of
-/// kept open elements per opener.
+/// at most twice the tokens the fragment parser reads for its openers. A
+/// sweep goes past the steps that read no token (a comment, say) along a
+/// link each such step keeps to the next step that reads one ([_land]), so
+/// each step it reads from reads a token, and each step that reads none is
+/// passed one at a time once in all. Its work, the steps the run comes to,
+/// the tokens it reads and the summaries it takes, is so at most ten times
+/// the tokens the fragment parser reads for its openers and two steps for
+/// each code unit. It holds the steps, the notes and the summaries in a
+/// bounded number of bytes per code unit, and at most
+/// `3 * maxHtmlBlockDepth + 4` words of kept open elements per opener.
 final class InlinePictureSweeps {
   /// Creates the run whose text is [html], read under [options]; with
   /// [debugArmed], [_armed] from the start, with the tokenizer's index.
@@ -307,7 +313,8 @@ final class InlinePictureSweeps {
   // Steps.
 
   /// For each position, one more than where the step read from it ends,
-  /// or 0 before one is read.
+  /// or, for a step that reads no token, where [_land] goes from it; 0
+  /// before one is read.
   final Int32List _stepNext;
 
   /// For each position read from, the index in [_tokenInfo] of the step's
@@ -338,14 +345,23 @@ final class InlinePictureSweeps {
   /// Tokens the sweeps read.
   int _steps = 0;
 
-  /// Steps the readings of the run took: tokens the sweeps read, and code
-  /// units the tokenizer and the run's scans read.
+  /// Steps the run came to, each counted where it is looked up
+  /// ([_stepFrom]): those that read no token included.
+  int _visited = 0;
+
+  /// Steps the readings of the run took: steps the run came to, tokens the
+  /// sweeps read, summaries they took, and code units the tokenizer and the
+  /// run's scans read.
   int get debugSteps =>
-      _steps + _jumps + _scanned + _read + (_scanIndex?.read ?? 0);
+      _visited + _steps + _jumps + _scanned + _read + (_scanIndex?.read ?? 0);
 
   /// Tokens the sweeps read.
   @visibleForTesting
   int get debugSweptTokens => _steps;
+
+  /// Steps the run came to, those that read no token included.
+  @visibleForTesting
+  int get debugVisitedSteps => _visited;
 
   /// The sweeps read, and the readings the run made.
   @visibleForTesting
@@ -548,8 +564,10 @@ final class InlinePictureSweeps {
   /// unit for each step.
   _HtmlScanIndex? _scanIndex;
 
-  /// Where the step from [pos] ends, read now unless it was before.
+  /// Where the step from [pos] ends, read now unless it was before: every
+  /// step the run comes to is looked up here, and counted.
   int _stepFrom(int pos) {
+    _visited++;
     final int known = _stepNext[pos];
     if (known != 0) {
       return known - 1;
@@ -573,6 +591,30 @@ final class InlinePictureSweeps {
     _stepNext[pos] = next + 1;
     _stepTokens[pos] = first << 2 | count;
     return next;
+  }
+
+  /// The first position from [pos] on along the steps whose step reads a
+  /// token, or one at or past the end of the text or past [_horizon]: a
+  /// step that reads no token (a comment, say) changes nothing a sweep
+  /// holds. A step that reads none is passed one at a time once, and then
+  /// leads straight to where that walk ended ([_stepNext]), which is where
+  /// every later walk from it ends too.
+  int _land(int pos) {
+    final int len = html.length;
+    int at = pos;
+    while (at < len && at <= _horizon) {
+      final int next = _stepFrom(at);
+      if (_stepTokens[at] & 3 != 0) {
+        break;
+      }
+      at = next;
+    }
+    while (pos != at) {
+      final int next = _stepNext[pos] - 1;
+      _stepNext[pos] = at + 1;
+      pos = next;
+    }
+    return at;
   }
 
   // Readings, by number.
@@ -1095,6 +1137,8 @@ final class InlinePictureSweeps {
       final int tokens = _stepTokens[pos];
       final int first = tokens >> 2;
       final int end = first + (tokens & 3);
+      // Every step a sweep comes to here reads a token ([_land]).
+      assert(first + from < end);
       bool jumped = false;
       for (int t = first + from; t < end; t++) {
         _steps++;
@@ -1118,12 +1162,12 @@ final class InlinePictureSweeps {
         }
       }
       if (jumped) {
-        pos = _jumpTo;
+        pos = _land(_jumpTo);
         idle = 0;
         continue;
       }
       idle = _version == version ? idle + 1 : 0;
-      pos = next;
+      pos = _land(next);
     }
   }
 
@@ -1722,7 +1766,6 @@ final class InlinePictureSweeps {
     final Uint8List on = _onChain = Uint8List(html.length + 1);
     int pos = 0;
     while (pos < html.length && pos <= _horizon) {
-      _read++;
       on[pos] = 1;
       final int next = _stepFrom(pos);
       final int tokens = _stepTokens[pos];
