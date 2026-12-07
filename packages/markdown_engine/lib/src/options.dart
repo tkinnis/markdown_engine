@@ -357,12 +357,13 @@ final class MarkdownOptions {
   ///
   /// Enables GFM, footnotes, alerts, frontmatter, math, heading slugs, gemoji
   /// shortcodes, `<details>`, `<figure>`, aligned blocks, `<kbd>` and resolved
-  /// raw HTML, with GitHub's slug, footnote-label, math, alert and subscript
-  /// rules and the strict URL policy. Highlight, definition lists, superscript,
+  /// raw HTML, with GitHub's slug, footnote-label, math and alert rules and
+  /// the strict URL policy. Highlight, definition lists, superscript,
   /// subscript, smart punctuation, explicit heading ids and abbreviations stay
   /// literal text. Raw HTML keeps GitHub's tag set ([htmlTagSet] is fixed to
-  /// [MarkdownHtmlTagSet.github]). Budgets and URL policies come from the
-  /// parameters.
+  /// [MarkdownHtmlTagSet.github]) and [sanitizeHtml] is `true`, so the HTML
+  /// export sanitises it as GitHub does. Budgets and URL policies come from
+  /// the parameters.
   const MarkdownOptions.github({
     this.budgets = const MarkdownBudgets(),
     this.urlPolicy = const MarkdownUrlPolicy.strict(),

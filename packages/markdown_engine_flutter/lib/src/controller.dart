@@ -758,10 +758,10 @@ final class MarkdownController extends ChangeNotifier {
   /// A [document] that changes while the scroll waits for a frame or
   /// animates (an edit, a background parse result or a new document)
   /// resolves [slug] again in the new document and the scroll continues to
-  /// wherever the anchor now is. When the anchor has left the document, or a
-  /// closed `<details>` now hides it, the scroll stops where it is and
-  /// returns `false`. A document that changes during every one of four
-  /// consecutive final scrolls also returns `false`.
+  /// wherever the anchor is in it. When the anchor has left the document, or
+  /// a closed `<details>` in the new document hides it, the scroll stops where
+  /// it is and returns `false`. A document that changes during every one of
+  /// four consecutive final scrolls also returns `false`.
   ///
   /// A target nested inside another block is put at the top of the viewport
   /// whether or not `MarkdownRenderOptions.alignNestedBlocks` is set, because
@@ -1231,8 +1231,9 @@ final class MarkdownController extends ChangeNotifier {
   /// the extents of the blocks that are. A [document] that changes during
   /// those frames (an edit, a background parse result or a new document)
   /// finds the place's block again by its [MarkdownBlockNode.blockId], so
-  /// the move ends on that block wherever it now sits; once the block has
-  /// left the document the move stops where it is and returns `false`.
+  /// the move ends on that block wherever it sits in the new document; once
+  /// the block has left the document the move stops where it is and returns
+  /// `false`.
   ///
   /// Inside a list that the attached view builds item by item
   /// (`MarkdownRenderOptions.virtualizeContainerItems`), the place names an
