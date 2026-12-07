@@ -4,10 +4,9 @@ import 'dart:io';
 
 /// Bound on CPU used outside the gate, in cores (`2.5`).
 ///
-/// The quiet floor on the reference Mac plus the per-launch daemon work the
-/// protocol itself causes is about `1.2`-`1.5` cores, and burners showed
-/// absolute timings shifting from about `2.6` cores. Calibration may only
-/// lower this bound.
+/// The bound sits above an idle host's quiet floor plus the per-launch daemon
+/// work the protocol itself causes, so an idle host passes. It is a ceiling:
+/// calibration may only lower it.
 const double defaultForeignCpuBoundCores = 2.5;
 
 /// Length of the pre-flight foreign-CPU window.

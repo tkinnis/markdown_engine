@@ -125,7 +125,8 @@ final class ReleaseCompareCliOptions {
   /// Kept run directory (`--run-dir`).
   final String? runDir;
 
-  /// Ledger path (`--ledger`); a non-default path makes the run DIAGNOSTIC.
+  /// Ledger path (`--ledger`); a path other than [defaultLedgerPath] makes the
+  /// run DIAGNOSTIC.
   final String? ledgerPath;
 
   /// Whether this is a calibration run (`0.2.1` against itself).
@@ -501,12 +502,36 @@ SelectedGateWorkloads selectGateWorkloads({
   );
 }
 
-/// Default ledger path: `~/.markdown_engine/release_compare/ledger.jsonl`.
-String defaultLedgerPath(Map<String, String> env) =>
-    '${_homeOrFallback(env, '.')}/.markdown_engine/release_compare/'
-    'release_compare.jsonl';
+/// Environment variable naming the default ledger file; a run that appends to
+/// it without `--ledger` (or with `--ledger` set to the same path) stays a
+/// gating run.
+const String releaseCompareLedgerEnv = 'RELEASE_COMPARE_LEDGER';
 
-/// Default kept run directory for a run started at [now] for [purpose].
+/// Environment variable naming the directory under which each run's default
+/// run directory (`<stamp>-<purpose>`) is created.
+const String releaseCompareRunsEnv = 'RELEASE_COMPARE_RUNS';
+
+/// The per-user state directory the defaults fall under when their
+/// environment variable is unset or empty:
+/// `$HOME/.markdown_engine/release_compare` (`./.markdown_engine/release_compare`
+/// when `HOME` is unset or empty).
+String _defaultStateDir(Map<String, String> env) =>
+    '${_homeOrFallback(env, '.')}/.markdown_engine/release_compare';
+
+String? _nonEmptyEnv(Map<String, String> env, String name) {
+  final String? value = env[name];
+  return value != null && value.isNotEmpty ? value : null;
+}
+
+/// Default ledger path: [releaseCompareLedgerEnv] when set and non-empty,
+/// otherwise `$HOME/.markdown_engine/release_compare/ledger.jsonl`.
+String defaultLedgerPath(Map<String, String> env) =>
+    _nonEmptyEnv(env, releaseCompareLedgerEnv) ??
+    '${_defaultStateDir(env)}/ledger.jsonl';
+
+/// Default kept run directory for a run started at [now] for [purpose]:
+/// `<root>/<stamp>-<purpose>`, where `<root>` is [releaseCompareRunsEnv] when
+/// set and non-empty, otherwise `$HOME/.markdown_engine/release_compare/runs`.
 String defaultRunDir(
   Map<String, String> env,
   DateTime now,
@@ -519,8 +544,10 @@ String defaultRunDir(
       .replaceAll('-', '')
       .split('.')
       .first;
-  return '${_homeOrFallback(env, '.')}/.markdown_engine/release_compare/runs/'
-      'release_compare/$stamp-${purpose.name}';
+  final String root =
+      _nonEmptyEnv(env, releaseCompareRunsEnv) ??
+      '${_defaultStateDir(env)}/runs';
+  return '$root/$stamp-${purpose.name}';
 }
 
 /// Resolves the run directory (`--run-dir` when provided, otherwise

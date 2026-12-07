@@ -148,6 +148,7 @@ void main() {
       void Function()? onSuites,
       void Function(GateRunPlan plan)? onPlan,
       Error? suitesThrow,
+      Map<String, String> env = const <String, String>{},
     }) => runReleaseCompareCli(
       <String>[
         '--repo-root=$repoRoot',
@@ -161,7 +162,7 @@ void main() {
       ],
       cpuClock: _SteadyClock(foreign),
       idlePreflightWindow: Duration.zero,
-      environment: <String, String>{'HOME': sandbox.path},
+      environment: <String, String>{'HOME': sandbox.path, ...env},
       treeStateOf: treeOf,
       hostIsMacOS: macOS,
       injectedCpuUnits: units,
@@ -224,6 +225,56 @@ void main() {
           core: <CoreLayoutResult>[_core('w', WorkloadVerdict.pass)],
         ),
         0,
+      );
+    });
+
+    test('RELEASE_COMPARE_LEDGER names the default ledger: a run without --ledger, or with --ledger set to the same path, gates and appends there, and any other --ledger is DIAGNOSTIC; an empty value falls back to the per-user default '
+        '(Mutation: ignore RELEASE_COMPARE_LEDGER, or compare --ledger against the per-user default only)', () async {
+      // Mutation: ignore RELEASE_COMPARE_LEDGER, or compare --ledger against
+      // the per-user default only.
+      final String envLedger = '${sandbox.path}/kept/ledger.jsonl';
+      final Map<String, String> env = <String, String>{
+        releaseCompareLedgerEnv: envLedger,
+      };
+      final List<CoreLayoutResult> pass = <CoreLayoutResult>[
+        _core('w', WorkloadVerdict.pass),
+      ];
+      expect(
+        await run(<String>['--candidate=${cand.path}'], core: pass, env: env),
+        0,
+      );
+      expect(ledgerLines(envLedger).single['diagnostic'], isFalse);
+      expect(
+        File('${sandbox.path}/.markdown_engine/release_compare/ledger.jsonl')
+            .existsSync(),
+        isFalse,
+      );
+      trees['cand_030/packages'] = (tree: 'second', headSha: 's', clean: true);
+      expect(
+        await run(
+          <String>['--candidate=${cand.path}', '--ledger=$envLedger'],
+          core: pass,
+          env: env,
+        ),
+        0,
+      );
+      expect(ledgerLines(envLedger).last['attempt'], 2);
+      trees['cand_030/packages'] = (tree: 'third', headSha: 's', clean: true);
+      expect(
+        await run(
+          <String>['--candidate=${cand.path}', '--ledger=$ledger'],
+          core: pass,
+          env: env,
+        ),
+        1,
+      );
+      expect(ledgerLines(ledger).single['diagnostic'], isTrue);
+      expect(
+        defaultLedgerPath(<String, String>{
+          'HOME': '/h',
+          releaseCompareLedgerEnv: '',
+        }),
+        '/h/.markdown_engine/release_compare/ledger.jsonl',
       );
     });
 
@@ -300,35 +351,38 @@ void main() {
       );
     });
 
-    test('an error after admission exits 2 and appends an ERROR ledger line with the attempt, the trees and the error class, and the next run counts it as an attempt '
-        '(Mutation: let an error escape the CLI, or write no ledger line for it)', () async {
-      // Mutation: let an error escape the CLI, or write no ledger line for
-      // it.
-      final String defaultLedger =
-          '${sandbox.path}/.markdown_engine/release_compare/ledger.jsonl';
-      final List<String> args = <String>['--candidate=${cand.path}'];
-      expect(
-        await run(args, suitesThrow: StateError('worker payload missing')),
-        2,
-      );
-      final Map<String, Object?> line = ledgerLines(defaultLedger).single;
-      expect(line['verdict'], 'ERROR');
-      expect(line['attempt'], 1);
-      expect(line['error'], 'StateError');
-      expect(line['headTree'], contains('cand_030/packages'));
-      expect(line['harnessTree'], contains('release_compare'));
-      expect(await run(args, suitesThrow: LayoutBuildError('invariant')), 2);
-      expect(ledgerLines(defaultLedger).last['error'], 'LayoutBuildError');
-      expect(ledgerLines(defaultLedger).last['attempt'], 2);
-      expect(
-        await run(
-          args,
-          core: <CoreLayoutResult>[_core('w', WorkloadVerdict.pass)],
-        ),
-        0,
-      );
-      expect(ledgerLines(defaultLedger).last['attempt'], 3);
-    });
+    test(
+      'an error after admission exits 2 and appends an ERROR ledger line with the attempt, the trees and the error class, and the next run counts it as an attempt '
+      '(Mutation: let an error escape the CLI, or write no ledger line for it)',
+      () async {
+        // Mutation: let an error escape the CLI, or write no ledger line for
+        // it.
+        final String defaultLedger =
+            '${sandbox.path}/.markdown_engine/release_compare/ledger.jsonl';
+        final List<String> args = <String>['--candidate=${cand.path}'];
+        expect(
+          await run(args, suitesThrow: StateError('worker payload missing')),
+          2,
+        );
+        final Map<String, Object?> line = ledgerLines(defaultLedger).single;
+        expect(line['verdict'], 'ERROR');
+        expect(line['attempt'], 1);
+        expect(line['error'], 'StateError');
+        expect(line['headTree'], contains('cand_030/packages'));
+        expect(line['harnessTree'], contains('release_compare'));
+        expect(await run(args, suitesThrow: LayoutBuildError('invariant')), 2);
+        expect(ledgerLines(defaultLedger).last['error'], 'LayoutBuildError');
+        expect(ledgerLines(defaultLedger).last['attempt'], 2);
+        expect(
+          await run(
+            args,
+            core: <CoreLayoutResult>[_core('w', WorkloadVerdict.pass)],
+          ),
+          0,
+        );
+        expect(ledgerLines(defaultLedger).last['attempt'], 3);
+      },
+    );
 
     test('DIAGNOSTIC runs (a subset, --tiny, --skip-idle-check, a dirty tree, a non-macOS host or a non-default ledger) exit 1 when everything passes and still write a ledger line '
         '(Mutation: let --skip-idle-check or --tiny exit 0, write no ledger line for DIAGNOSTIC, or accept a non-default ledger as gating)', () async {
@@ -704,8 +758,7 @@ void main() {
           caller.path,
         );
         const String stampSuffix =
-            '.markdown_engine/release_compare/runs/'
-            '20261203T150405-release';
+            '.markdown_engine/release_compare/runs/20261203T150405-release';
         expect(
           await callerRun(const <String>[], noHome),
           '${caller.path}/$stampSuffix',
@@ -713,6 +766,20 @@ void main() {
         expect(
           await callerRun(const <String>[], emptyHome),
           '${caller.path}/$stampSuffix',
+        );
+        expect(
+          await callerRun(const <String>[], <String, String>{
+            'HOME': home.path,
+            releaseCompareRunsEnv: '${sandbox.path}/kept_runs',
+          }),
+          '${sandbox.path}/kept_runs/20261203T150405-release',
+        );
+        expect(
+          await callerRun(const <String>[], <String, String>{
+            'HOME': home.path,
+            releaseCompareRunsEnv: '',
+          }),
+          '${home.path}/$stampSuffix',
         );
       },
     );
