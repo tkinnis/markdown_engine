@@ -8,7 +8,7 @@ Before opening an issue or submitting a pull request, review the architectural i
 
 ## 1. Core Architectural Invariants
 
-1. **Pure-Dart SDK Boundary**: Everything under `packages/markdown_engine/lib/` may import only pure-Dart standard core libraries (core, collection, convert, math, typed_data) with package dependencies restricted strictly to `meta: ^1.16.0`. Never import Flutter, `dart:ui`, `dart:io`, `dart:html`, or `dart:js*` inside the core package.
+1. **Pure-Dart SDK Boundary**: Everything under `packages/markdown_engine/lib/` may import only platform-independent Dart SDK libraries (such as `dart:async`, `dart:collection`, `dart:math` and `dart:typed_data`) with package dependencies restricted strictly to `meta: ^1.16.0`. Never import Flutter, `dart:ui`, `dart:io`, `dart:html`, or `dart:js*` inside the core package.
 2. **Split SDK Constraints**: Keep `packages/markdown_engine` compatible with Dart ^3.8.0 (never use Dart 3.12+ `this._field` private named-parameter shorthands; use explicit initializer lists with `// ignore: prefer_initializing_formals` where needed). Target Dart ^3.13.0 and Flutter >=3.47.0 for `packages/markdown_engine_flutter`, its example app, and `studio/`.
 3. **Flutter >=3.47.0 Import Scoping**: Inside `packages/markdown_engine_flutter/lib/`, target Flutter >=3.47.0 (verified through Flutter 3.50+), import `package:flutter/widgets.dart` first, and scope any `package:flutter/material.dart` imports with explicit `show` clauses and `// ignore: deprecated_member_use`.
 4. **CommonMark & GFM Spec Parity**: Core syntax and GFM extensions target the pinned `CommonMark 0.31.2` and `github/cmark-gfm 0.29.0.gfm.13` fixtures vendored in `corpus/spec/` and tracked in [`REFERENCE.md`](REFERENCE.md).
@@ -52,10 +52,11 @@ dart analyze --fatal-infos
 (cd studio && flutter test)
 ```
 
-### Version, Reference, Spec & Benchmark Gates
+### Version, API Compatibility, Reference, Spec & Benchmark Gates
 
 ```bash
 dart run tool/check_versions.dart
+dart run tool/check_api_diff.dart
 dart run tool/sync_reference.dart --verify
 dart run tool/verify_spec.dart --strict
 dart run tool/verify_spec.dart --github

@@ -1,9 +1,8 @@
 // Budget gate for the query APIs (blockPathAtLine, lineOf, renderedTextOf,
-// find over rendered text, rendered toPlainText). Run AOT on an idle host
-// through a heavy.sh gate label:
+// find over rendered text, rendered toPlainText). Run AOT on an idle host:
 //
 //   dart compile exe tool/benchmark_new_api.dart -o build/benchmark_new_api
-//   heavy.sh gate-new-api build/benchmark_new_api
+//   build/benchmark_new_api
 //
 // Budgets: 50 µs per call at p99, the first call on a fresh document
 // version included at the same percentile; shuffled footnotes at F=5,000

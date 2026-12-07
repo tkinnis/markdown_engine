@@ -207,15 +207,15 @@ Verified against the vendored CommonMark 0.31.2 and `github/cmark-gfm` 0.29.0.gf
 | `gfm_spec` (`0.29.0.gfm.13`) | 670 | 0 | 2 | 672 | **100.0%** |
 | `gfm_extensions` (`0.29.0.gfm.13`) | 30 | 0 | 0 | 30 | **100.0%** |
 
-Native Dart AOT measurements on Apple M4 (`arm64`, macOS 15.6, Dart 3.13.5) under `MarkdownOptions.gfm()` (see the full [Benchmarks report](https://github.com/tkinnis/markdown_engine/blob/main/doc/BENCHMARKS.md) for methodology, head-to-head comparisons, and CI ceilings):
+The repository's native AOT benchmark suite (`tool/benchmark_suite.dart`) times these workloads under `MarkdownOptions.gfm()` and fails CI when a median passes its ceiling. Measured figures, hardware, methodology and head-to-head comparisons are in the [Benchmarks report](https://github.com/tkinnis/markdown_engine/blob/main/doc/BENCHMARKS.md).
 
-| Workload | Payload | Mean | Median (p50) | Throughput (p50) |
-| :--- | ---: | ---: | ---: | ---: |
-| `small_doc_parse_and_html` | 937 B (18 lines) | 8.67 us | **8.52 us** | 104.91 MiB/s |
-| `medium_doc_parse_and_html` | 24.7 KB (479 lines) | 277.29 us | **277.56 us** | 86.74 MiB/s |
-| `large_doc_5000_lines_parse` | 168.9 KB (4,996 lines) | 1.313 ms | **1.290 ms** | 127.91 MiB/s |
-| `incremental_single_paragraph_edit` | 168.9 KB (1,457/1,458 reused, **87.38x**) | 15.22 us | **14.76 us** | 11176.53 MiB/s |
-| `streaming_llm_50_chunks_per_chunk` | 2.1 KB / 50 chunks (43.00 us total, 14/15 settled) | 0.87 us | **0.86 us** | 47.77 MiB/s |
+| Workload | Payload | Measures | CI ceiling (median) |
+| :--- | ---: | :--- | ---: |
+| `small_doc_parse_and_html` | 937 B (18 lines) | Full GFM parse + `toHtml()` | 2 ms |
+| `medium_doc_parse_and_html` | 24.7 KB (479 lines) | README parse + `toHtml()` | 30 ms |
+| `large_doc_5000_lines_parse` | 168.9 KB (4,996 lines) | Full AST parse | 200 ms |
+| `incremental_single_paragraph_edit` | 168.9 KB (4,996 lines) | One paragraph edit through `IncrementalMarkdownParser` | 25 ms |
+| `streaming_llm_50_chunks_per_chunk` | 2.1 KB / 50 chunks | `StreamingMarkdownController.append` per chunk | 5 ms |
 
 ## License & Additional Resources
 

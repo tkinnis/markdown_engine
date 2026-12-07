@@ -1,9 +1,10 @@
 // Retention gate for the query APIs: the heap after GC, read through the VM
 // service, must not grow when documents are queried. Each check runs in one
 // process with every code path warmed first, so compiled code does not
-// count. Run through a heavy.sh gate label:
+// count. Run on an idle host:
 //
-//   heavy.sh gate-query-retention dart run --enable-vm-service=0 //       --enable-asserts tool/check_query_retention.dart
+//   dart run --enable-vm-service=0 --enable-asserts \
+//       tool/check_query_retention.dart
 //
 // Checks: eight guide documents queried then dropped, with and without
 // footnotes, leave the heap within 1% of eight unqueried ones and every
