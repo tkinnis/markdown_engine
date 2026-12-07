@@ -457,6 +457,28 @@ final class InlinePictureSweeps {
     return List<int>.of(_lastRule);
   }
 
+  /// The tags the step from [pos] reads: each one's name, whether it is a
+  /// closing tag, the searches of [_closeRules] an opening tag makes (as
+  /// [debugLastSearches] numbers them), and where it begins.
+  @visibleForTesting
+  List<(String, bool, List<int>, int)> debugStepTags(int pos) {
+    _stepFrom(pos);
+    final int tokens = _stepTokens[pos];
+    final int first = tokens >> 2;
+    return <(String, bool, List<int>, int)>[
+      for (int t = first; t < first + (tokens & 3); t++)
+        if (_tokenInfo[t] & _kindMask != _textToken)
+          (
+            _tagNames[_tokenInfo[t] >> _tagShift],
+            _tokenInfo[t] & _kindMask == _closeToken,
+            _tokenInfo[t] & _kindMask == _closeToken
+                ? <int>[]
+                : List<int>.of(_openRules[_tokenInfo[t] >> _tagShift]),
+            t == first ? pos : pos + _tokenizer.tokens[first].rawText.length,
+          ),
+    ];
+  }
+
   /// The last tag, as [debugLastClose], that can give a picture's node
   /// something.
   @visibleForTesting
@@ -1026,6 +1048,10 @@ final class InlinePictureSweeps {
 
   void _sweep(int own, int pos, Int32List? snap) {
     _sweeps++;
+    // A sweep ends with its own reading final or taking another's state,
+    // never left, and a reading that took a state it cannot use reads
+    // again once, alone: so each reading is swept at most twice.
+    assert(_sweeps <= 2 * _rStart.length);
     _top = 0;
     _tracked = 0;
     _resumeAt = -1;

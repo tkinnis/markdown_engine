@@ -859,6 +859,233 @@ void main() {
       }
     });
 
+    // Mutation: let a reading that read again alone take another's state
+    // again (drop `!_rAlone[own]` before `_tryMerge` in
+    // `InlinePictureSweeps._sweep`); the second reading then takes the
+    // first's state at the same note each time it reads again, and the
+    // sweeps pass twice the readings (the assert in `_sweep`).
+    test('a reading that took a state whose picture got children after it '
+        'reads again once, alone', () {
+      final String text =
+          "<picture><b title='<picture>'></b>${'<i>x</i>' * 40}"
+          '<img src=a.png></picture>';
+      final InlinePictureSweeps run = InlinePictureSweeps(
+        text,
+        options: github,
+        debugArmed: true,
+      );
+      for (final Match opener in RegExp('<picture').allMatches(text)) {
+        expect(
+          run.parseAt(opener.start, SourceSpan.zero),
+          debugParseWholePictureFragment(
+            text.substring(opener.start),
+            SourceSpan.zero,
+            options: github,
+          ),
+          reason: '${opener.start}',
+        );
+      }
+      expect(run.debugSweeps, lessThanOrEqualTo(2 * run.debugReadings));
+    }, timeout: const Timeout(Duration(seconds: 20)));
+
+    // Mutation: carry a fresh opener whose element is added where a group
+    // of readings with no element yet has its first one as a reading of
+    // its own (drop the `_join` in `InlinePictureSweeps._open`); each
+    // emptied opener then stays carried, and each giving tag and each
+    // added element looks at every one.
+    test('the sweeps carry at most one reading for each depth', () {
+      for (final String family in <String>[
+        'emptied pre-picture openers',
+        'emptied pre-picture openers before sources',
+      ]) {
+        final List<InlinePictureSweeps> reads = <InlinePictureSweeps>[];
+        _expectLinear(
+          _stepsAt((int n) {
+            reads.add(readAsked(workFamilies[family]!(n), github).$1);
+            return reads.last.debugCarriedVisits;
+          }),
+          perUnit: 4,
+          reason: family,
+        );
+        for (final InlinePictureSweeps read in reads) {
+          expect(
+            read.debugCarriedVisits,
+            lessThanOrEqualTo(2 * (read.debugSweptTokens + read.debugReadings)),
+            reason: '$family at ${read.html.length}',
+          );
+        }
+      }
+    });
+
+    // Mutation: build the run's own tables when it is made (call `_arm`,
+    // `_scanTags` and `_buildChain` in the [InlinePictureSweeps]
+    // constructor); a run whose sweeps read fewer tokens than its text has
+    // code units then reads its text again for them.
+    test('a run whose sweeps read less than its length builds no table of '
+        'its own', () {
+      final math.Random random = math.Random(3);
+      for (final String run in <String>[
+        '<picture>${drawn(random, 20000, const <String>['<b>', '</b>', '<td>', '<li>', '<x-a>', '</x-a>', '<p>', 'te ', '<br>', '<!-- n -->', '<i k=v>', '</table>'])}'
+            '<img src=x></picture>',
+        workFamilies['emptied pre-picture openers']!(5000),
+        workFamilies['emptied pre-picture openers before sources']!(5000),
+      ]) {
+        final InlinePictureSweeps read = readAsked(run, github).$1;
+        expect(read.debugSweptTokens, lessThan(run.length));
+        expect(
+          <bool>[
+            read.debugBuiltScan,
+            read.debugBuiltChain,
+            read.debugBuiltNotes,
+            read.debugBuiltIndex,
+            read.debugSummaryWords > 0,
+          ],
+          everyElement(isFalse),
+          reason: run.substring(0, 40),
+        );
+      }
+    });
+
+    // Mutation: read a tag's name in the run's scan of the tags left with a
+    // reader of its own that stops at `-` or `:` (in place of
+    // `_tagNameEnd` in `InlinePictureSweeps._scanTags`); `</x-a>` and
+    // `</b:x>` are then left out, and a sweep stops while one can still
+    // close the element its picture holds open.
+    test("the run's scan of the tags left holds every tag a step reads", () {
+      const List<String> pieces = <String>[
+        '<b>', '</b>', '<x-a>', '</x-a>', '<X-A k=v>', '</X-a >', '<b:x>',
+        '</b:x>', '<li>', '</li>', '<td/>', '<tr>', '<p a="<b>">', "<i b='",
+        "'>", '"', '<!--', '-->', '<script>', '</script>', '<1>', '< b>',
+        '</ x>', 'x', ' ', '<picture>', '</picture >', '<img src=a>', //
+      ];
+      final math.Random random = math.Random(7);
+      for (int round = 0; round < 40; round++) {
+        final StringBuffer html = StringBuffer('<picture>');
+        for (int i = random.nextInt(400); i >= 0; i--) {
+          html.write(pieces[random.nextInt(pieces.length)]);
+        }
+        html.write('<img src=a></picture>');
+        final String text = html.toString();
+        final InlinePictureSweeps read = InlinePictureSweeps(
+          text,
+          options: github,
+        );
+        final int horizon = read.debugHorizon;
+        final List<int> searches = read.debugLastSearches;
+        for (
+          int lt = text.indexOf('<');
+          lt != -1;
+          lt = text.indexOf('<', lt + 1)
+        ) {
+          for (final (String name, bool closing, List<int> rules, int at)
+              in read.debugStepTags(lt)) {
+            if (at >= horizon) {
+              continue;
+            }
+            if (closing) {
+              expect(
+                read.debugLastClose(name),
+                greaterThanOrEqualTo(at),
+                reason: '</$name> at $at in $text',
+              );
+            }
+            for (final int rule in rules) {
+              expect(
+                searches[rule],
+                greaterThanOrEqualTo(at),
+                reason: '<$name> at $at in $text',
+              );
+            }
+          }
+        }
+      }
+      // A closing tag whose name holds `-` or `:` can still close the
+      // element above the picture.
+      for (final String name in <String>['x-a', 'b:x']) {
+        final String text =
+            '<picture><$name>${'<b></b>' * 200}</$name><img src=a.png>'
+            '</picture>';
+        expect(
+          InlinePictureSweeps(
+            text,
+            options: github,
+            debugArmed: true,
+          ).parseAt(0, SourceSpan.zero),
+          debugParseWholePictureFragment(
+            text,
+            SourceSpan.zero,
+            options: github,
+          ),
+          reason: name,
+        );
+      }
+    });
+
+    // Mutation: keep a summary of an element after an element above it was
+    // left out for want of room (drop the `_droppedBit` return of
+    // `InlinePictureSweeps._ended`); the last fragment's reading, which
+    // adds the first `<u>` one level lower, then takes an earlier reading's
+    // summary of it, passes the `<i>` and the second `<u>` it has room
+    // for, and gives the picture the <img>. Each `%` makes a tag the
+    // inline parser leaves as text, so it asks each opener inside one; the
+    // thirty-two hidden openers before the `<u>` read the text often
+    // enough for the run to build its summaries itself.
+    test('a summary is taken only where the element had room for every one '
+        'above it', () {
+      const String tail =
+          "<b title='<picture>' %><u><i><u></u><img src=a.png></i></u>"
+          '</picture>';
+      const MarkdownOptions options = MarkdownOptions.github(
+        budgets: MarkdownBudgets(maxHtmlBlockDepth: 5),
+      );
+      for (final (String text, bool armed) in <(String, bool)>[
+        ('<picture>$tail', true),
+        ("<picture>${"<br title='<picture>' %>" * 32}$tail", false),
+      ]) {
+        final (InlinePictureSweeps run, List<int> asked) = readAsked(
+          text,
+          options,
+          armed: armed,
+        );
+        expect(asked, hasLength(RegExp('<picture').allMatches(text).length));
+        for (final int at in asked) {
+          expect(
+            run.parseAt(at, SourceSpan.zero),
+            debugParseWholePictureFragment(
+              text.substring(at),
+              SourceSpan.zero,
+              options: options,
+            ),
+            reason: '$at in $text',
+          );
+        }
+        expect(run.debugSummaryWords, greaterThan(0), reason: text);
+        expect(
+          _engine.parse('x $text', options: options).toHtml(),
+          contains('<i><img src="a.png" alt="" /></i>'),
+          reason: text,
+        );
+      }
+    });
+
+    // Mutation: give each reading left at a position a copy of its own of
+    // the sweep's open elements (make a new one on every
+    // `InlinePictureSweeps._snapshot`); the readings the `</div>` leaves
+    // then keep one copy each.
+    test('the readings left at one position keep one copy of the open '
+        'elements', () {
+      final int pictures = MarkdownBudgets.defaultMaxHtmlBlockDepth - 3;
+      final String text =
+          '<picture><div>${'<picture>' * pictures}</div><img src=a.png>'
+          '</picture>';
+      final InlinePictureSweeps run = readAll(text);
+      expect(run.debugReadings, pictures + 1);
+      expect(
+        run.debugSnapshotWords,
+        inInclusiveRange(1, _snapshotWordsPerOpener),
+      );
+    });
+
     // Mutation: keep the attributes of every tag the readings read (pass
     // `keptAttributes: null` to the run's tokenizer); the tokens of the
     // style tags then hold theirs, one map for each tag.
@@ -873,12 +1100,18 @@ void main() {
       }
     });
 
-    // Mutation: leave the closing tags out of the run's scan of the tags
-    // left (no `closes[name]` or `_lastEnds[name]` for a closing tag in
-    // `InlinePictureSweeps._scanTags`); a sweep then stops while a closing
-    // tag can still close the element its picture holds open, and misses
-    // the children after it. Half the rounds build the run's own tables
-    // from the start ([InlinePictureSweeps] `debugArmed`).
+    // Mutations, each red here:
+    // - leave the closing tags out of the run's scan of the tags left (no
+    //   `closes[name]` or `_lastEnds[name]` for a closing tag in
+    //   `InlinePictureSweeps._scanTags`); a sweep then stops while a
+    //   closing tag can still close the element its picture holds open, and
+    //   misses the children after it;
+    // - keep a summary of an element after an element above it was left
+    //   out for want of room (drop the `_droppedBit` return of
+    //   `InlinePictureSweeps._ended`); the summary then differs from its
+    //   element's steps read alone at depths 2, 3 and 5.
+    // Half the rounds build the run's own tables from the start
+    // ([InlinePictureSweeps] `debugArmed`).
     test('each fragment of a run, read in any order, gives what the whole '
         'fragment gives', () {
       const List<String> pieces = <String>[
@@ -936,6 +1169,9 @@ void main() {
                 reason: 'depth $depth, $at in $text',
               );
             }
+            // Each summary the sweeps made is what its element's steps
+            // give read again alone.
+            run.debugCheckSummaries();
           }
         }
       }
