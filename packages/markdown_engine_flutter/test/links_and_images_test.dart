@@ -1,9 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
+import 'dart:ui' show Tristate;
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/built_in_math.dart'
@@ -18,6 +21,7 @@ import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show buildMarkdownImageWidget;
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
     show canUseStreamingCanvasDelegates;
+import 'package:tex_math_flutter/tex_math_flutter.dart' show TexMath;
 
 String _resolveRepoRoot() {
   if (File('corpus/github/manifest.json').existsSync()) {
@@ -40,6 +44,16 @@ enum _View { scrollable, sliver, streaming }
 
 const MarkdownOptions _html = MarkdownOptions(resolveHtml: true);
 
+/// A 1 by 1 PNG as a data URL, drawn under [_dataImages].
+const String _png =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADU'
+    'lEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+
+/// The options under which [_png] is drawn.
+const MarkdownOptions _dataImages = MarkdownOptions(
+  urlPolicy: MarkdownUrlPolicy.strict(allowSafeImageDataUrls: true),
+);
+
 /// Pumps [source] through one of the three render roots.
 Future<void> _pump(
   WidgetTester tester,
@@ -49,18 +63,20 @@ Future<void> _pump(
   MarkdownBuilderDelegates delegates = const MarkdownBuilderDelegates(),
   double width = 400,
   TextDirection direction = TextDirection.ltr,
+  bool selectable = false,
+  Widget Function(Widget view)? wrap,
 }) async {
-  final Widget body;
+  Widget body;
   switch (view) {
     case _View.scrollable:
       body = MarkdownView(
         source,
         options: options,
         delegates: delegates,
-        selectable: false,
+        selectable: selectable,
       );
     case _View.sliver:
-      body = CustomScrollView(
+      final Widget scroll = CustomScrollView(
         slivers: <Widget>[
           SliverMarkdownDocument(
             document: const MarkdownEngine().parse(source, options: options),
@@ -69,6 +85,7 @@ Future<void> _pump(
           ),
         ],
       );
+      body = selectable ? SelectionArea(child: scroll) : scroll;
     case _View.streaming:
       final StreamingMarkdownController stream = StreamingMarkdownController(
         options: options,
@@ -77,15 +94,17 @@ Future<void> _pump(
       body = MarkdownView.streaming(
         controller: stream,
         delegates: delegates,
-        selectable: false,
+        selectable: selectable,
       );
-      await tester.pumpWidget(_host(body, width, direction));
+      await tester.pumpWidget(
+        _host(wrap?.call(body) ?? body, width, direction),
+      );
       stream.append(source);
       stream.finish();
       await tester.pumpAndSettle();
       return;
   }
-  await tester.pumpWidget(_host(body, width, direction));
+  await tester.pumpWidget(_host(wrap?.call(body) ?? body, width, direction));
   await tester.pumpAndSettle();
 }
 
@@ -144,6 +163,84 @@ int _linkSemantics(WidgetTester tester) {
         .rootSemanticsNode!,
   );
   return count;
+}
+
+/// The nodes a screen reader meets, in its order. A merged descendant (a
+/// consumer `Image(semanticLabel:)` inside a link, say) still exists in the
+/// tree but is part of the node it merges into, so it is not met on its own.
+List<SemanticsNode> _spokenNodes(WidgetTester tester) =>
+    tester.semantics.simulatedAccessibilityTraversal().toList();
+
+/// The one spoken node whose label contains [text].
+SemanticsNode _spokenWith(WidgetTester tester, String text) {
+  final List<SemanticsNode> matches = <SemanticsNode>[
+    for (final SemanticsNode node in _spokenNodes(tester))
+      if (node.getSemanticsData().label.contains(text)) node,
+  ];
+  expect(matches, hasLength(1), reason: 'spoken nodes holding "$text"');
+  return matches.single;
+}
+
+/// The spoken nodes carrying the link flag.
+List<SemanticsNode> _spokenLinks(WidgetTester tester) => <SemanticsNode>[
+  for (final SemanticsNode node in _spokenNodes(tester))
+    if (node.getSemanticsData().flagsCollection.isLink) node,
+];
+
+Iterable<SemanticsNode> _ancestorsOf(SemanticsNode node) sync* {
+  for (SemanticsNode? p = node.parent; p != null; p = p.parent) {
+    yield p;
+  }
+}
+
+/// Performs [action] on [node] as a screen reader does.
+void _activate(
+  SemanticsNode node, [
+  SemanticsAction action = SemanticsAction.tap,
+]) => node.owner!.performAction(node.id, action);
+
+bool _focusedFlag(SemanticsNode node) =>
+    node.getSemanticsData().flagsCollection.isFocused == Tristate.isTrue;
+
+/// What a node offers keyboard focus: focusable, focused, the focus action.
+(bool, bool, bool) _focusOffer(SemanticsNode node) {
+  final SemanticsData data = node.getSemanticsData();
+  return (
+    data.flagsCollection.isFocused != Tristate.none,
+    data.flagsCollection.isFocused == Tristate.isTrue,
+    data.hasAction(SemanticsAction.focus),
+  );
+}
+
+RawImage _rawImage(WidgetTester tester) =>
+    tester.widget<RawImage>(find.byType(RawImage, skipOffstage: false));
+
+/// Decodes every image on screen through its own provider, then pumps.
+Future<void> _decodeImages(WidgetTester tester) async {
+  final Finder images = find.byType(Image, skipOffstage: false);
+  final List<(ImageProvider, BuildContext)> pending =
+      <(ImageProvider, BuildContext)>[
+        for (final Element e in images.evaluate())
+          ((e.widget as Image).image, e),
+      ];
+  await tester.runAsync(() async {
+    for (final (ImageProvider provider, BuildContext context) in pending) {
+      await precacheImage(
+        provider,
+        context,
+        onError: (Object _, StackTrace? _) {},
+      );
+    }
+  });
+  await tester.pumpAndSettle();
+}
+
+/// Starts a test with no decoded image cached, so the first frame of a data
+/// image is still loading.
+void _clearImageCache() {
+  imageCache
+    ..clear()
+    ..clearLiveImages();
 }
 
 void main() {
@@ -741,8 +838,9 @@ void main() {
       return SizedBox(key: ValueKey<String>(r.node.alt), width: 40, height: 20);
     }
 
-    // T6. Mutations: (a) drop the finally restore, so the trailing image gets
-    // the link destination; (b) set the field for refused links too.
+    // T6. Mutations: (a) drop the finally restore of _enclosingLink, so the
+    // trailing image gets the link destination; (b) set _enclosingLink for
+    // refused links too.
     for (final _View view in _View.values) {
       testWidgets('an image in a link is one link focus stop in $view', (
         WidgetTester tester,
@@ -924,9 +1022,6 @@ void main() {
   });
 
   group('percent width and align', () {
-    const String png =
-        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADU'
-        'lEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
     const MarkdownOptions htmlData = MarkdownOptions(
       resolveHtml: true,
       urlPolicy: MarkdownUrlPolicy.strict(allowSafeImageDataUrls: true),
@@ -958,7 +1053,7 @@ void main() {
           tester,
           view,
           _fixture('html-img-percent-width')
-              .replaceAll('https://example.org/banner.png', png),
+              .replaceAll('https://example.org/banner.png', _png),
           options: htmlData,
         );
         expect((await imageSize(tester)).width, 200);
@@ -971,8 +1066,8 @@ void main() {
           await _pump(
             tester,
             view,
-            '- <img src="$png" width="50%" alt="l">\n\n'
-            '> <img src="$png" width="50%" alt="q">\n',
+            '- <img src="$_png" width="50%" alt="l">\n\n'
+            '> <img src="$_png" width="50%" alt="q">\n',
             options: htmlData,
           );
           final List<Element> images = find
@@ -1016,7 +1111,7 @@ void main() {
         await _pump(
           tester,
           _View.scrollable,
-          '<img src="$png" width="$text" alt="x">',
+          '<img src="$_png" width="$text" alt="x">',
           options: htmlData,
         );
         if (width == null) {
@@ -1033,7 +1128,7 @@ void main() {
       await _pump(
         tester,
         _View.scrollable,
-        '<img src="$png" width="240" alt="x">',
+        '<img src="$_png" width="240" alt="x">',
         options: htmlData,
       );
       expect(percentWrappers(), findsNothing);
@@ -1086,7 +1181,7 @@ void main() {
               builder: (BuildContext context) {
                 drawn = buildMarkdownImageWidget(
                   context: context,
-                  node: ImageNode(destination: png, alt: '', widthText: text),
+                  node: ImageNode(destination: _png, alt: '', widthText: text),
                   theme: MarkdownTheme.of(context),
                   delegates: const MarkdownBuilderDelegates(),
                   urlPolicy: const MarkdownUrlPolicy.strict(
@@ -1144,7 +1239,7 @@ void main() {
       await _pump(
         tester,
         _View.scrollable,
-        '<img src="$png" width="50%" height="60" alt="x">',
+        '<img src="$_png" width="50%" height="60" alt="x">',
         options: htmlData,
       );
       expect(
@@ -1213,7 +1308,7 @@ void main() {
         await _pump(
           tester,
           view,
-          '| a | b |\n| - | - |\n| <img src="$png" width="50%" alt="x"> | text |\n',
+          '| a | b |\n| - | - |\n| <img src="$_png" width="50%" alt="x"> | text |\n',
           options: htmlData,
         );
         expect(tester.takeException(), isNull);
@@ -1232,7 +1327,7 @@ void main() {
         WidgetTester tester,
       ) async {
         String doc(String? align) =>
-            '<p><img src="$png" width="100" height="10" '
+            '<p><img src="$_png" width="100" height="10" '
             '${align == null ? '' : 'align="$align"'} alt="x"></p>';
         await _pump(tester, view, doc('right'), options: htmlData);
         expect(await left(tester), 300);
@@ -1269,7 +1364,7 @@ void main() {
         tester,
         _View.scrollable,
         _fixture('html-img-align-attribute')
-            .replaceAll('https://example.org/avatar.png', png),
+            .replaceAll('https://example.org/avatar.png', _png),
         options: htmlData,
       );
       expect(
@@ -1289,8 +1384,8 @@ void main() {
         tester,
         _View.scrollable,
         '<picture>\n'
-        '  <source media="(prefers-color-scheme: dark)" srcset="$png">\n'
-        '  <img src="$png" width="100" height="10" align="right" alt="x">\n'
+        '  <source media="(prefers-color-scheme: dark)" srcset="$_png">\n'
+        '  <img src="$_png" width="100" height="10" align="right" alt="x">\n'
         '</picture>',
         options: htmlData,
       );
@@ -1306,7 +1401,7 @@ void main() {
       await _pump(
         tester,
         _View.scrollable,
-        '<p align="center"><img src="$png" width="100" height="10" align="right" alt="x"></p>',
+        '<p align="center"><img src="$_png" width="100" height="10" align="right" alt="x"></p>',
         options: htmlData,
       );
       expect(
@@ -1316,7 +1411,7 @@ void main() {
       await _pump(
         tester,
         _View.scrollable,
-        '<p align="center"><img src="$png" width="100" height="10" alt="x"></p>',
+        '<p align="center"><img src="$_png" width="100" height="10" alt="x"></p>',
         options: htmlData,
       );
       expect(await left(tester), 150);
@@ -1328,7 +1423,7 @@ void main() {
       await _pump(
         tester,
         _View.scrollable,
-        '<p><img src="$png" align="right" alt="x"></p>',
+        '<p><img src="$_png" align="right" alt="x"></p>',
         options: htmlData,
         delegates: MarkdownBuilderDelegates(
           imageRequestBuilder: (BuildContext c, MarkdownImageRequest r) =>
@@ -1363,7 +1458,7 @@ void main() {
       await _pump(
         tester,
         _View.scrollable,
-        '<p><img src="$png" width="50%" align="right" alt="x"></p>',
+        '<p><img src="$_png" width="50%" align="right" alt="x"></p>',
         options: const MarkdownOptions(
           urlPolicy: MarkdownUrlPolicy.strict(allowSafeImageDataUrls: true),
         ),
@@ -1376,7 +1471,7 @@ void main() {
       'every input path and every view draw the same width and place',
       (WidgetTester tester) async {
         final String source =
-            '<p><img src="$png" width="50%" align="right" alt="x"></p>\n';
+            '<p><img src="$_png" width="50%" align="right" alt="x"></p>\n';
         const MarkdownEngine engine = MarkdownEngine();
         final MarkdownDocument parsed = engine.parse(source, options: htmlData);
         final MarkdownDocument incremental = const IncrementalMarkdownParser()
@@ -1429,7 +1524,7 @@ void main() {
       const String wide =
           'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAABCAYAAAD5PA/'
           'NAAAAD0lEQVR4nGP4z8DwHxkDAEPNB/lfEPxcAAAAAElFTkSuQmCC';
-      final Uint8List pngBytes = base64Decode(png.split(',').last);
+      final Uint8List pngBytes = base64Decode(_png.split(',').last);
       final Uint8List wideBytes = base64Decode(wide.split(',').last);
 
       // The builder the sizeMarkdownImage dartdoc shows.
@@ -1519,11 +1614,11 @@ void main() {
         // Mutations: the helper builds its own box without the cap; the
         // drawing path takes its cap from anything but node.height.
         final List<ImageNode> nodes = <ImageNode>[
-          ImageNode(destination: png, alt: '', widthText: '50%', height: 60),
-          ImageNode(destination: png, alt: '', widthText: '50%'),
-          ImageNode(destination: png, alt: '', widthText: '150%', height: 60),
+          ImageNode(destination: _png, alt: '', widthText: '50%', height: 60),
+          ImageNode(destination: _png, alt: '', widthText: '50%'),
+          ImageNode(destination: _png, alt: '', widthText: '150%', height: 60),
           ImageNode(
-            destination: png,
+            destination: _png,
             alt: '',
             widthText: '50%',
             heightText: '50%',
@@ -1590,7 +1685,7 @@ void main() {
         ) async {
           // Mutation: the helper returns the child unsized.
           final String source = _fixture('html-img-percent-width')
-              .replaceAll('https://example.org/banner.png', png);
+              .replaceAll('https://example.org/banner.png', _png);
           await _pump(tester, view, source, options: htmlData);
           final List<(double, double)> engine = imageColumns(tester);
           await _pump(
@@ -1616,17 +1711,17 @@ void main() {
               )
               in <(String, TextDirection, (double, double))>[
                 (
-                  '<p><img src="$png" width="50%" align="right" alt="x"></p>',
+                  '<p><img src="$_png" width="50%" align="right" alt="x"></p>',
                   TextDirection.ltr,
                   (200, 200),
                 ),
                 (
-                  '<p><img src="$png" width="50%" align="right" alt="x"></p>',
+                  '<p><img src="$_png" width="50%" align="right" alt="x"></p>',
                   TextDirection.rtl,
                   (200, 200),
                 ),
                 (
-                  '<p align="center"><img src="$png" width="50%" alt="x"></p>',
+                  '<p align="center"><img src="$_png" width="50%" alt="x"></p>',
                   TextDirection.ltr,
                   (100, 200),
                 ),
@@ -1658,9 +1753,9 @@ void main() {
           // Mutation: the helper sizes from MediaQuery.sizeOf (the window)
           // instead of the width its parent offers.
           for (final String source in <String>[
-            '- <img src="$png" width="50%" alt="l">\n\n'
-                '> <img src="$png" width="50%" alt="q">\n',
-            'text <img src="$png" width="50%" alt="t"> text\n',
+            '- <img src="$_png" width="50%" alt="l">\n\n'
+                '> <img src="$_png" width="50%" alt="q">\n',
+            'text <img src="$_png" width="50%" alt="t"> text\n',
           ]) {
             await _pump(tester, view, source, options: htmlData);
             final List<double> engine = <double>[
@@ -1697,7 +1792,7 @@ void main() {
             tester,
             view,
             '| a | b |\n| - | - |\n'
-            '| <img src="$png" width="50%" alt="x"> | text |\n',
+            '| <img src="$_png" width="50%" alt="x"> | text |\n',
             options: htmlData,
             delegates: sized(pngBytes),
           );
@@ -1713,11 +1808,11 @@ void main() {
           for (final String source in <String>[
             '<picture>\n'
                 '  <source media="(prefers-color-scheme: dark)" '
-                'srcset="$png">\n'
-                '  <img src="$png" width="50%" alt="x">\n'
+                'srcset="$_png">\n'
+                '  <img src="$_png" width="50%" alt="x">\n'
                 '</picture>\n',
             'Logo: <picture><source media="(prefers-color-scheme: dark)" '
-                'srcset="$png"><img src="$png" width="50%" alt="x"></picture> '
+                'srcset="$_png"><img src="$_png" width="50%" alt="x"></picture> '
                 'end\n',
           ]) {
             await _pump(tester, view, source, options: htmlData);
@@ -1932,8 +2027,8 @@ void main() {
         await _pump(
           tester,
           _View.scrollable,
-          '<p><img src="$png" width="50%" alt="x"></p>\n\n'
-          '<p><img src="$png" width="40" alt="y"></p>\n',
+          '<p><img src="$_png" width="50%" alt="x"></p>\n\n'
+          '<p><img src="$_png" width="40" alt="y"></p>\n',
           options: const MarkdownOptions(
             urlPolicy: MarkdownUrlPolicy.strict(allowSafeImageDataUrls: true),
           ),
@@ -1980,6 +2075,1006 @@ void main() {
       expect(
         a.copyWith(onTapLink: (String d, String? t) {}).linkFilter,
         same(filter),
+      );
+    });
+  });
+
+  group('a link around an inline widget', () {
+    const String u = 'https://example.com/x';
+    const String remote = 'https://x.test/a.png';
+    const String corrupt = 'data:image/png;base64,AAAAAAAAAAAA';
+    const MarkdownOptions htmlData = MarkdownOptions(
+      resolveHtml: true,
+      urlPolicy: MarkdownUrlPolicy.strict(allowSafeImageDataUrls: true),
+    );
+
+    /// Pumps [source] and decodes its data images, so a test reads the
+    /// image drawn whatever an earlier test left in the image cache.
+    Future<void> pump(
+      WidgetTester tester,
+      _View view,
+      String source, {
+      MarkdownOptions options = const MarkdownOptions(),
+      MarkdownBuilderDelegates delegates = const MarkdownBuilderDelegates(),
+      bool selectable = false,
+      Widget Function(Widget view)? wrap,
+    }) async {
+      await _pump(
+        tester,
+        view,
+        source,
+        options: options,
+        delegates: delegates,
+        selectable: selectable,
+        wrap: wrap,
+      );
+      if (source.contains('data:image')) {
+        await _decodeImages(tester);
+      }
+    }
+
+    MarkdownBuilderDelegates recording(
+      List<(String, String?)> taps, {
+      MarkdownImagePolicy imagePolicy = MarkdownImagePolicy.load,
+      VoidCallback? onLoadRemoteImages,
+      MarkdownImageRequestBuilder? imageRequestBuilder,
+      MarkdownImageBuilder? imageBuilder,
+      MarkdownLinkFilter? linkFilter,
+      bool enableBuiltInMath = true,
+    }) => MarkdownBuilderDelegates(
+      onTapLink: (String d, String? t) => taps.add((d, t)),
+      imagePolicy: imagePolicy,
+      onLoadRemoteImages: onLoadRemoteImages,
+      imageRequestBuilder: imageRequestBuilder,
+      imageBuilder: imageBuilder,
+      linkFilter: linkFilter,
+      enableBuiltInMath: enableBuiltInMath,
+    );
+
+    // T1. Mutations: (b) the linked engine Image keeps
+    // semanticLabel: alt and its own semantics (isImage joins the node);
+    // (c) the frame builder returns the bare child while the frame is null
+    // (the loading assertion loses its name). The loading assertion reads an
+    // image with a declared size: an image with none is laid out empty until
+    // it decodes, and an empty node is no node a screen reader meets.
+    for (final _View view in _View.values) {
+      for (final bool selectable in <bool>[false, true]) {
+        testWidgets('an engine image is one link node named by its alt in '
+            '$view, selectable: $selectable', (WidgetTester tester) async {
+          final List<(String, String?)> taps = <(String, String?)>[];
+          void expectOneLinkNode(String phase) {
+            final SemanticsNode node = _spokenWith(tester, 'logo');
+            final SemanticsData data = node.getSemanticsData();
+            expect(data.label, 'logo', reason: phase);
+            expect(
+              node,
+              isSemantics(
+                isLink: true,
+                isImage: false,
+                hasTapAction: true,
+                isFocusable: true,
+              ),
+              reason: phase,
+            );
+            expect(data.linkUrl, Uri.parse(u), reason: phase);
+            expect(
+              <SemanticsNode>[
+                for (final SemanticsNode s in _spokenNodes(tester))
+                  if (_ancestorsOf(s).contains(node)) s,
+              ],
+              isEmpty,
+              reason: phase,
+            );
+          }
+
+          _clearImageCache();
+          await _pump(
+            tester,
+            view,
+            '<a href="$u" title="Docs"><img src="$_png" alt="logo" '
+            'width="20" height="20"></a>',
+            options: htmlData,
+            delegates: recording(taps),
+            selectable: selectable,
+          );
+          expect(_rawImage(tester).image, isNull);
+          expectOneLinkNode('loading');
+          await _decodeImages(tester);
+          expect(_rawImage(tester).image, isNotNull);
+          expectOneLinkNode('decoded');
+
+          await pump(
+            tester,
+            view,
+            '[![logo]($_png)]($u "Docs")',
+            options: _dataImages,
+            delegates: recording(taps),
+            selectable: selectable,
+          );
+          expect(_rawImage(tester).image, isNotNull);
+          expectOneLinkNode('decoded Markdown');
+          expect(taps, isEmpty);
+        });
+      }
+
+      // T2. Mutation: _RenderLinkSemantics drops onTap.
+      testWidgets('activating the link node follows the link in $view', (
+        WidgetTester tester,
+      ) async {
+        final List<(String, String?)> taps = <(String, String?)>[];
+        await pump(
+          tester,
+          view,
+          '[![logo]($_png)]($u "Docs")',
+          options: _dataImages,
+          delegates: recording(taps),
+        );
+        _activate(_spokenWith(tester, 'logo'));
+        await tester.pump();
+        expect(taps, <(String, String?)>[(u, 'Docs')]);
+      });
+
+      // T3. Mutations: includeFocusSemantics: false in merged mode (the node
+      // is not focused); drop the Space shortcut (Space reaches the host's
+      // own binding); drop the ActivateIntent action. The host binds Space
+      // to nothing, so the app's default Space binding cannot stand in for
+      // the link's own.
+      testWidgets('Tab focuses the link node, and Enter and Space follow it '
+          'in $view', (WidgetTester tester) async {
+        final List<(String, String?)> taps = <(String, String?)>[];
+        await pump(
+          tester,
+          view,
+          '[![logo]($_png)]($u "Docs")',
+          options: _dataImages,
+          delegates: recording(taps),
+          wrap: (Widget view) => Shortcuts(
+            shortcuts: const <ShortcutActivator, Intent>{
+              SingleActivator(LogicalKeyboardKey.space):
+                  DoNothingAndStopPropagationIntent(),
+            },
+            child: view,
+          ),
+        );
+        expect(_focusedFlag(_spokenWith(tester, 'logo')), isFalse);
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        expect(_focusedFlag(_spokenWith(tester, 'logo')), isTrue);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+        expect(taps, <(String, String?)>[(u, 'Docs')]);
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.pump();
+        expect(taps, <(String, String?)>[(u, 'Docs'), (u, 'Docs')]);
+      });
+
+      // T4. Mutations: remove the GestureDetector; FocusableActionDetector
+      // mouseCursor: MouseCursor.defer.
+      testWidgets('a pointer tap follows the link and hovering shows the '
+          'click cursor in $view', (WidgetTester tester) async {
+        final List<(String, String?)> taps = <(String, String?)>[];
+        await pump(
+          tester,
+          view,
+          '[![logo]($_png)]($u "Docs")',
+          options: _dataImages,
+          delegates: recording(taps),
+        );
+        await tester.tapAt(tester.getCenter(find.byType(Image)));
+        await tester.pump();
+        expect(taps, <(String, String?)>[(u, 'Docs')]);
+        final TestGesture mouse = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+          pointer: 1,
+        );
+        await mouse.addPointer(location: tester.getCenter(find.byType(Image)));
+        addTearDown(mouse.removePointer);
+        await tester.pump();
+        expect(
+          RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
+          SystemMouseCursors.click,
+        );
+      });
+
+      // T5. Mutations: drop each step of _linkedImageName (its fixture
+      // fails); swap the two title steps (the first fixture fails); label
+      // the whole Image instead of its frame (the decode error's name gains
+      // the fallback); apply the fallback to builder output (the 'custom'
+      // fixture fails).
+      testWidgets('an empty alt names the link by the image title, the link '
+          'title, then the destination in $view', (WidgetTester tester) async {
+        final List<(String, String?)> taps = <(String, String?)>[];
+        for (final (String source, String name) row in <(String, String)>[
+          ('[![]($_png "Image title")]($u "Link title")', 'Image title'),
+          ('[![]($_png)]($u "Link title")', 'Link title'),
+          ('[![]($_png)](docs/start.md)', 'docs/start.md'),
+        ]) {
+          await pump(
+            tester,
+            view,
+            row.$1,
+            options: _dataImages,
+            delegates: recording(taps),
+          );
+          final SemanticsNode node = _spokenLinks(tester).single;
+          expect(node.getSemanticsData().label, row.$2, reason: row.$1);
+          expect(node, isSemantics(isImage: false), reason: row.$1);
+        }
+
+        await pump(
+          tester,
+          view,
+          '[![]($corrupt)](docs/start.md)',
+          options: _dataImages,
+          delegates: recording(taps),
+        );
+        await _decodeImages(tester);
+        expect(find.text('Invalid image data'), findsOneWidget);
+        expect(
+          _spokenLinks(tester).single.getSemanticsData().label,
+          'Invalid image data',
+        );
+
+        await pump(
+          tester,
+          view,
+          '[![]($_png)]($u "Link title")',
+          options: _dataImages,
+          delegates: recording(
+            taps,
+            imageRequestBuilder: (BuildContext c, MarkdownImageRequest r) =>
+                Semantics(
+                  label: 'custom',
+                  child: SizedBox(width: 20, height: 20),
+                ),
+          ),
+        );
+        expect(_spokenLinks(tester).single.getSemanticsData().label, 'custom');
+      });
+
+      // T6. Mutations: (a) merged mode for the held-back card (the button
+      // node is gone); (b) the card wraps its whole body, button included,
+      // in the link node (the button has a link ancestor); (c) the
+      // GestureDetector with excludeFromSemantics: false (a third node with
+      // a tap); (d) the title node without focused (the Tab assertion
+      // fails); (e) the card's outer Semantics stays a container labelled by
+      // the title (a second node named 'logo').
+      testWidgets('a held-back image is a link named by its card, with the '
+          'Load button beside it in $view', (WidgetTester tester) async {
+        final List<(String, String?)> taps = <(String, String?)>[];
+        int loads = 0;
+        await pump(
+          tester,
+          view,
+          '[![logo]($remote)]($u)',
+          delegates: recording(
+            taps,
+            imagePolicy: MarkdownImagePolicy.ask,
+            onLoadRemoteImages: () => loads++,
+          ),
+        );
+        SemanticsNode link() => _spokenWith(tester, 'logo');
+        SemanticsNode button() => _spokenWith(tester, 'Load remote images');
+        expect(link().getSemanticsData().label, 'logo');
+        expect(
+          link(),
+          isSemantics(
+            isLink: true,
+            isButton: false,
+            hasTapAction: true,
+            isFocusable: true,
+          ),
+        );
+        expect(link().getSemanticsData().linkUrl, Uri.parse(u));
+        expect(
+          button(),
+          isSemantics(isButton: true, isLink: false, hasTapAction: true),
+        );
+        expect(
+          _ancestorsOf(button()).where(
+            (SemanticsNode a) => a.getSemanticsData().flagsCollection.isLink,
+          ),
+          isEmpty,
+        );
+        expect(
+          <SemanticsNode>[
+            for (final SemanticsNode s in _spokenNodes(tester))
+              if (s.getSemanticsData().hasAction(SemanticsAction.tap)) s,
+          ],
+          <SemanticsNode>[link(), button()],
+        );
+
+        _activate(link());
+        await tester.pump();
+        expect(taps, <(String, String?)>[(u, null)]);
+        expect(loads, 0);
+        _activate(button());
+        await tester.pump();
+        expect(loads, 1);
+        expect(taps, hasLength(1));
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        expect(_focusedFlag(link()), isTrue);
+        expect(_focusedFlag(button()), isFalse);
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        expect(_focusedFlag(link()), isFalse);
+        expect(_focusedFlag(button()), isTrue);
+
+        await pump(
+          tester,
+          view,
+          '[![]($remote)]($u)',
+          delegates: recording(taps, imagePolicy: MarkdownImagePolicy.ask),
+        );
+        expect(
+          _spokenLinks(tester).single.getSemanticsData().label,
+          'Remote image',
+        );
+      });
+
+      // T7. Mutation: drop the iOS rule from the card's focus mirror (iOS
+      // fails: the card's link node offers the focus action).
+      testWidgets(
+        'the held-back link offers focus as a merged link does in '
+        '$view',
+        (WidgetTester tester) async {
+          final List<(String, String?)> taps = <(String, String?)>[];
+          await pump(
+            tester,
+            view,
+            '[![logo]($remote)]($u)',
+            delegates: recording(taps, imagePolicy: MarkdownImagePolicy.ask),
+          );
+          final (bool, bool, bool) siblingsBefore = _focusOffer(
+            _spokenWith(tester, 'logo'),
+          );
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pump();
+          final (bool, bool, bool) siblings = _focusOffer(
+            _spokenWith(tester, 'logo'),
+          );
+          await tester.pumpWidget(const SizedBox());
+
+          await pump(
+            tester,
+            view,
+            '[![logo]($_png)]($u)',
+            options: _dataImages,
+            delegates: recording(taps),
+          );
+          final (bool, bool, bool) mergedBefore = _focusOffer(
+            _spokenWith(tester, 'logo'),
+          );
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pump();
+          final (bool, bool, bool) merged = _focusOffer(
+            _spokenWith(tester, 'logo'),
+          );
+          expect(siblingsBefore, mergedBefore);
+          expect(siblings, merged);
+          expect(merged, (
+            true,
+            true,
+            defaultTargetPlatform != TargetPlatform.iOS,
+          ));
+        },
+        variant: TargetPlatformVariant(<TargetPlatform>{
+          TargetPlatform.macOS,
+          TargetPlatform.iOS,
+          TargetPlatform.android,
+        }),
+      );
+
+      // T8. Mutations: key: ValueKey(mode) on the FocusableActionDetector (a
+      // new detector state); a new focus node when the mode changes, as two
+      // widget types for the two modes would make (focus moves off the node).
+      testWidgets('focus on the link survives approving its image in $view', (
+        WidgetTester tester,
+      ) async {
+        const String source = '[![logo]($remote)]($u)';
+        final MarkdownBuilderDelegates delegates = MarkdownBuilderDelegates(
+          imagePolicy: MarkdownImagePolicy.ask,
+          onTapLink: (String d, String? t) {},
+        );
+        final MarkdownDocument document = const MarkdownEngine().parse(source);
+        final StreamingMarkdownController stream =
+            StreamingMarkdownController();
+        addTearDown(stream.dispose);
+        Widget build(bool approved) => _host(
+          switch (view) {
+            _View.scrollable => MarkdownView(
+              source,
+              delegates: delegates,
+              remoteImagesApproved: approved,
+              selectable: false,
+            ),
+            _View.sliver => CustomScrollView(
+              slivers: <Widget>[
+                SliverMarkdownDocument(
+                  document: document,
+                  delegates: delegates,
+                  remoteImagesApproved: approved,
+                ),
+              ],
+            ),
+            _View.streaming => MarkdownView.streaming(
+              controller: stream,
+              delegates: delegates,
+              remoteImagesApproved: approved,
+              selectable: false,
+            ),
+          },
+          400,
+          TextDirection.ltr,
+        );
+        await tester.pumpWidget(build(false));
+        if (view == _View.streaming) {
+          stream
+            ..append(source)
+            ..finish();
+        }
+        await tester.pumpAndSettle();
+        expect(find.text('Load remote images'), findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        final FocusNode? focused = FocusManager.instance.primaryFocus;
+        // The link's detector comes first in the tree, before the button's.
+        final State detector = tester.state(
+          find.byType(FocusableActionDetector).first,
+        );
+        expect(_focusedFlag(_spokenWith(tester, 'logo')), isTrue);
+
+        await tester.pumpWidget(build(true));
+        await tester.pump();
+        expect(find.text('Load remote images'), findsNothing);
+        expect(FocusManager.instance.primaryFocus, same(focused));
+        expect(
+          tester.state(find.byType(FocusableActionDetector)),
+          same(detector),
+        );
+        final SemanticsNode link = _spokenWith(tester, 'logo');
+        expect(link, isSemantics(isLink: true, isImage: false));
+        expect(_focusedFlag(link), isTrue);
+      });
+
+      // T9. Mutations: decide the siblings mode from the refusal alone (the
+      // first case loses its link node); the merged node without
+      // isMergingSemanticsOfDescendants (the builder's container stays a node
+      // of its own below the link). The engine image's plain label joins the
+      // link's node without merging, so T1 does not see that one.
+      testWidgets('a request builder under ask inside a link in $view', (
+        WidgetTester tester,
+      ) async {
+        final List<(String, String?)> taps = <(String, String?)>[];
+        await pump(
+          tester,
+          view,
+          '[![logo]($remote)]($u)',
+          delegates: recording(
+            taps,
+            imagePolicy: MarkdownImagePolicy.ask,
+            imageRequestBuilder: (BuildContext c, MarkdownImageRequest r) =>
+                Semantics(
+                  container: true,
+                  label: 'custom',
+                  child: SizedBox(width: 20, height: 20),
+                ),
+          ),
+        );
+        final SemanticsNode node = _spokenWith(tester, 'custom');
+        expect(node.getSemanticsData().label, 'custom');
+        expect(node, isSemantics(isLink: true, hasTapAction: true));
+        expect(
+          _spokenNodes(tester).where(
+            (SemanticsNode s) =>
+                s.getSemanticsData().label.contains('Load remote images'),
+          ),
+          isEmpty,
+        );
+
+        await pump(
+          tester,
+          view,
+          '[![logo]($remote)]($u)',
+          delegates: recording(
+            taps,
+            imagePolicy: MarkdownImagePolicy.ask,
+            imageRequestBuilder: (BuildContext c, MarkdownImageRequest r) =>
+                null,
+          ),
+        );
+        expect(_spokenWith(tester, 'logo'), isSemantics(isLink: true));
+        expect(
+          _spokenWith(tester, 'Load remote images'),
+          isSemantics(isButton: true, isLink: false),
+        );
+      });
+
+      // T10. Mutations: wrap only engine-drawn content in _InlineLink (a
+      // builder's widget stands outside the link); the merged node without
+      // isMergingSemanticsOfDescendants (the Image's own node stays apart).
+      testWidgets('a consumer builder joins the link node in $view', (
+        WidgetTester tester,
+      ) async {
+        final Uint8List bytes = base64Decode(_png.split(',').last);
+        final List<(String, String?)> taps = <(String, String?)>[];
+        await pump(
+          tester,
+          view,
+          '[![logo]($remote)]($u)',
+          delegates: recording(
+            taps,
+            imageBuilder: (BuildContext c, ImageNode n) =>
+                Image.memory(bytes, semanticLabel: 'b'),
+          ),
+        );
+        await _decodeImages(tester);
+        final SemanticsNode b = _spokenWith(tester, 'b');
+        expect(b.getSemanticsData().label, 'b');
+        // The documented consumer case: an Image with a semanticLabel brings
+        // the image flag into the link's node.
+        expect(b, isSemantics(isLink: true, isImage: true, hasTapAction: true));
+        expect(_spokenNodes(tester), <SemanticsNode>[b]);
+
+        await pump(
+          tester,
+          view,
+          '[![logo]($remote)]($u)',
+          delegates: recording(
+            taps,
+            imageRequestBuilder: (BuildContext c, MarkdownImageRequest r) =>
+                sizeMarkdownImage(
+                  r.node,
+                  Semantics(label: 'c', child: SizedBox(width: 20, height: 20)),
+                ),
+          ),
+        );
+        final SemanticsNode c = _spokenWith(tester, 'c');
+        expect(c.getSemanticsData().label, 'c');
+        expect(c, isSemantics(isLink: true, hasTapAction: true));
+      });
+
+      // T11. Mutation: siblings mode for every refused card (no link node).
+      testWidgets('other cards inside a link are one link node named by the '
+          'card in $view', (WidgetTester tester) async {
+        final List<(String, String?)> taps = <(String, String?)>[];
+        for (final (
+              String source,
+              MarkdownImagePolicy policy,
+              String title,
+              bool decode,
+            )
+            row
+            in <(String, MarkdownImagePolicy, String, bool)>[
+              (
+                '[![]($remote)]($u)',
+                MarkdownImagePolicy.block,
+                'Remote image blocked',
+                false,
+              ),
+              (
+                '[![](javascript:alert(1))]($u)',
+                MarkdownImagePolicy.load,
+                'Image blocked',
+                false,
+              ),
+              (
+                '[![](docs/a.png)]($u)',
+                MarkdownImagePolicy.load,
+                'Local image',
+                false,
+              ),
+              (
+                '[![]($corrupt)]($u)',
+                MarkdownImagePolicy.load,
+                'Invalid image data',
+                true,
+              ),
+            ]) {
+          await pump(
+            tester,
+            view,
+            row.$1,
+            options: _dataImages,
+            delegates: recording(taps, imagePolicy: row.$2),
+          );
+          if (row.$4) {
+            await _decodeImages(tester);
+          }
+          expect(find.text(row.$3), findsOneWidget, reason: row.$1);
+          final List<SemanticsNode> spoken = _spokenNodes(tester);
+          expect(spoken, hasLength(1), reason: row.$1);
+          expect(spoken.single.getSemanticsData().label, row.$3);
+          expect(
+            spoken.single,
+            isSemantics(isLink: true, hasTapAction: true),
+            reason: row.$1,
+          );
+        }
+      });
+
+      // T12. Mutation: the merged node neither a boundary nor merging (the
+      // link's flags merge up into the paragraph, the heading and the cell),
+      // shown failing once per fixture.
+      testWidgets('the link node leaves the paragraph around it alone in '
+          '$view', (WidgetTester tester) async {
+        final List<(String, String?)> taps = <(String, String?)>[];
+        await pump(
+          tester,
+          view,
+          'see [![logo]($_png)]($u) here',
+          options: _dataImages,
+          delegates: recording(taps),
+        );
+        expect(
+          _spokenWith(tester, 'see'),
+          isSemantics(isLink: false, hasTapAction: false, isFocusable: false),
+        );
+        expect(_spokenWith(tester, 'logo'), isSemantics(isLink: true));
+      });
+
+      for (final (String name, String source, bool header)
+          in <(String, String, bool)>[
+            ('a heading', '# [![logo]($_png)]($u)', true),
+            (
+              'a header cell',
+              '| [![logo]($_png)]($u) |\n| --- |\n| body |',
+              true,
+            ),
+            (
+              'a body cell',
+              '| head |\n| --- |\n| [![logo]($_png)]($u) |',
+              false,
+            ),
+          ]) {
+        testWidgets('the link node leaves $name around it alone in $view', (
+          WidgetTester tester,
+        ) async {
+          final List<(String, String?)> taps = <(String, String?)>[];
+          await pump(
+            tester,
+            view,
+            source,
+            options: _dataImages,
+            delegates: recording(taps),
+          );
+          final SemanticsNode link = _spokenWith(tester, 'logo');
+          expect(link, isSemantics(isLink: true));
+          // The link's node is the image's, not the cell's or the heading's.
+          expect(link.rect.size, tester.getSize(find.byType(Image)));
+          final List<SemanticsNode> above = _ancestorsOf(link).toList();
+          expect(
+            above.where(
+              (SemanticsNode a) => a.getSemanticsData().flagsCollection.isLink,
+            ),
+            isEmpty,
+          );
+          if (header) {
+            expect(
+              above.where(
+                (SemanticsNode a) =>
+                    a.getSemanticsData().flagsCollection.isHeader,
+              ),
+              isNotEmpty,
+            );
+          }
+        });
+      }
+
+      // T13. Mutation: wrap only the first linked widget of a link.
+      testWidgets('every widget of a link is a link node in $view', (
+        WidgetTester tester,
+      ) async {
+        final List<(String, String?)> taps = <(String, String?)>[];
+        await pump(
+          tester,
+          view,
+          '[![a]($_png) ![b]($_png)]($u)',
+          options: _dataImages,
+          delegates: recording(taps),
+        );
+        for (final String name in <String>['a', 'b']) {
+          final SemanticsNode node = _spokenLinks(tester).singleWhere(
+            (SemanticsNode s) => s.getSemanticsData().label == name,
+          );
+          _activate(node);
+        }
+        expect(taps, <(String, String?)>[(u, null), (u, null)]);
+
+        await pump(
+          tester,
+          view,
+          '[Visit ![icon]($_png) docs]($u)',
+          options: _dataImages,
+          delegates: recording(taps),
+        );
+        final List<String> labels = <String>[
+          for (final SemanticsNode s in _spokenLinks(tester))
+            s.getSemanticsData().label,
+        ];
+        expect(labels, containsAll(<String>['icon', 'Visit ', ' docs']));
+        expect(
+          _spokenWith(tester, 'icon'),
+          isSemantics(isImage: false, isFocusable: true),
+        );
+      });
+
+      // T14. Mutation: the picture case passes no link (the picture keeps
+      // the image flag and no link node holds it).
+      testWidgets('reference, HTML and picture links name their image in '
+          '$view', (WidgetTester tester) async {
+        final List<(String, String?)> taps = <(String, String?)>[];
+        for (final String source in <String>[
+          '[![logo][i]][l]\n\n[i]: $_png\n[l]: $u "Docs"\n',
+          '<a href="$u"><img src="$_png" alt="logo"></a>',
+          // A source of its own, so it stays a picture; a declared size, so
+          // the remote image is a node while it loads.
+          '<a href="$u"><picture><source media="(prefers-color-scheme: dark)" '
+              'srcset="https://x.test/dark.png"><img src="$remote" alt="logo" '
+              'width="20" height="20"></picture></a>',
+        ]) {
+          await pump(
+            tester,
+            view,
+            source,
+            options: htmlData,
+            delegates: recording(taps),
+          );
+          final SemanticsNode node = _spokenWith(tester, 'logo');
+          expect(node.getSemanticsData().label, 'logo', reason: source);
+          expect(
+            node,
+            isSemantics(
+              isLink: true,
+              isImage: false,
+              hasTapAction: true,
+              isFocusable: true,
+            ),
+            reason: source,
+          );
+          expect(node.getSemanticsData().linkUrl, Uri.parse(u));
+        }
+
+        await pump(
+          tester,
+          view,
+          '<https://example.com>',
+          delegates: recording(taps),
+        );
+        expect(_spokenLinks(tester), hasLength(1));
+        expect(
+          _spokenLinks(tester).single.getSemanticsData().label,
+          'https://example.com',
+        );
+      });
+
+      // T15. Mutation: wrap the atom in a link node that does not merge
+      // (shown failing for kbd and for built-in math).
+      testWidgets('an atom in a link is one link node named by its words in '
+          '$view', (WidgetTester tester) async {
+        final List<(String, String?)> taps = <(String, String?)>[];
+        const MarkdownOptions plain = MarkdownOptions();
+        for (final (
+              String source,
+              String name,
+              bool builtInMath,
+              MarkdownOptions options,
+            )
+            row
+            in <(String, String, bool, MarkdownOptions)>[
+              ('[<kbd>Cmd</kbd>]($u)', 'Key Cmd', true, plain),
+              ('[x^2^]($u)', '2', true, plain),
+              ('[x<sup>2</sup>]($u)', '2', true, _html),
+              (
+                '[<abbr title="HyperText Markup Language">HTML</abbr>]($u)',
+                'HTML',
+                true,
+                plain,
+              ),
+              (
+                '[HTML]($u)\n\n*[HTML]: HyperText Markup Language\n',
+                'HTML',
+                true,
+                plain,
+              ),
+              (
+                r'[$x$]'
+                    '($u)',
+                'Math: x',
+                false,
+                plain,
+              ),
+            ]) {
+          await pump(
+            tester,
+            view,
+            row.$1,
+            options: row.$4,
+            delegates: recording(taps, enableBuiltInMath: row.$3),
+          );
+          final SemanticsNode node = _spokenLinks(tester).singleWhere(
+            (SemanticsNode s) => s.getSemanticsData().label == row.$2,
+          );
+          expect(
+            node,
+            isSemantics(hasTapAction: true, isFocusable: true),
+            reason: row.$1,
+          );
+          if (row.$2 == 'HTML') {
+            expect(
+              node.getSemanticsData().tooltip,
+              'HyperText Markup Language',
+            );
+          }
+        }
+
+        // The math font loaded, so the formula has its size: an empty node is
+        // no node a screen reader meets.
+        await tester.runAsync(MarkdownBuiltInRenderers.warmUp);
+        await pump(
+          tester,
+          view,
+          r'[$x$]'
+          '($u)',
+          delegates: recording(taps),
+        );
+        final SemanticsNode math = tester.getSemantics(find.byType(TexMath));
+        expect(
+          math,
+          isSemantics(isLink: true, hasTapAction: true, isFocusable: true),
+        );
+        expect(math.getSemanticsData().label, isNotEmpty);
+        expect(_spokenLinks(tester), <SemanticsNode>[math]);
+      });
+
+      // T16. Mutation: key the image's link handling on isLink instead of
+      // _enclosingLink (the image in the script keeps the image flag).
+      testWidgets('an image in a script in a link names the link in $view', (
+        WidgetTester tester,
+      ) async {
+        final List<(String, String?)> taps = <(String, String?)>[];
+        await pump(
+          tester,
+          view,
+          '[<sup>![logo]($_png)</sup>]($u)',
+          options: htmlData,
+          delegates: recording(taps),
+        );
+        final SemanticsNode node = _spokenWith(tester, 'logo');
+        expect(node.getSemanticsData().label, 'logo');
+        expect(
+          node,
+          isSemantics(isLink: true, isImage: false, hasTapAction: true),
+        );
+      });
+
+      // T17. Mutation: merged mode for every script (the footnote's and the
+      // button's own nodes fold into the link's node).
+      testWidgets('a linked script keeps the nodes of the controls in it in '
+          '$view', (WidgetTester tester) async {
+        final List<(String, String?)> taps = <(String, String?)>[];
+        await pump(
+          tester,
+          view,
+          '[x<sup>[^1]</sup>]($u)\n\n[^1]: note\n',
+          options: _html,
+          delegates: recording(taps),
+        );
+        final SemanticsNode footnote = _spokenWith(tester, 'Footnote 1');
+        expect(footnote, isSemantics(isButton: true, hasTapAction: true));
+        _activate(footnote);
+        await tester.pump();
+        expect(taps, isNot(contains((u, null))));
+        expect(taps, <(String, String?)>[('#fn-1', null)]);
+
+        int loads = 0;
+        await pump(
+          tester,
+          view,
+          '[<sup>![logo]($remote)</sup>]($u)',
+          options: _html,
+          delegates: recording(
+            taps,
+            imagePolicy: MarkdownImagePolicy.ask,
+            onLoadRemoteImages: () => loads++,
+          ),
+        );
+        final SemanticsNode button = _spokenWith(tester, 'Load remote images');
+        expect(button, isSemantics(isButton: true, hasTapAction: true));
+        _activate(button);
+        await tester.pump();
+        expect(loads, 1);
+        expect(taps, hasLength(1));
+      });
+
+      // T18. Mutations: wrap refused links (the image gains a link node);
+      // always set onTap on the link node (the action-free link gains a tap).
+      testWidgets('a refused link and a link with no action in $view', (
+        WidgetTester tester,
+      ) async {
+        final List<(String, String?)> taps = <(String, String?)>[];
+        await pump(
+          tester,
+          view,
+          '[![logo]($_png)]($u)',
+          options: _dataImages,
+          delegates: recording(taps, linkFilter: (String d) => false),
+        );
+        expect(_spokenLinks(tester), isEmpty);
+        expect(
+          _spokenWith(tester, 'logo'),
+          isSemantics(isImage: true, isLink: false),
+        );
+
+        await pump(
+          tester,
+          view,
+          '[![logo]($_png)](docs/a.md)',
+          options: _dataImages,
+        );
+        expect(
+          _spokenWith(tester, 'logo'),
+          isSemantics(
+            isLink: true,
+            isImage: false,
+            hasTapAction: false,
+            isFocusable: false,
+          ),
+        );
+      });
+
+      // T19. Mutation: route every engine image through the linked drawing
+      // (the image flag is gone outside links).
+      testWidgets('an image outside a link is unchanged in $view', (
+        WidgetTester tester,
+      ) async {
+        for (final String source in <String>[
+          'see ![logo]($_png) here',
+          '![logo]($_png)',
+        ]) {
+          await pump(tester, view, source, options: _dataImages);
+          final SemanticsNode node = _spokenWith(tester, 'logo');
+          expect(
+            node,
+            isSemantics(isImage: true, isLink: false),
+            reason: source,
+          );
+          expect(
+            _ancestorsOf(node).where(
+              (SemanticsNode a) => a.getSemanticsData().flagsCollection.isLink,
+            ),
+            isEmpty,
+            reason: source,
+          );
+        }
+      });
+    }
+
+    // T6, the view's own approval. Mutation: (a) of T6 (merged mode for the
+    // held-back card leaves no button to activate).
+    testWidgets('with no consumer approval the Load button approves in place', (
+      WidgetTester tester,
+    ) async {
+      final List<(String, String?)> taps = <(String, String?)>[];
+      // A declared size, so the image loading after approval is a node.
+      await pump(
+        tester,
+        _View.scrollable,
+        '<a href="$u"><img src="$remote" alt="logo" width="20" '
+        'height="20"></a>',
+        options: _html,
+        delegates: recording(taps, imagePolicy: MarkdownImagePolicy.ask),
+      );
+      _activate(_spokenWith(tester, 'Load remote images'));
+      await tester.pump();
+      expect(find.text('Load remote images'), findsNothing);
+      expect(find.byType(Image), findsOneWidget);
+      expect(taps, isEmpty);
+      expect(
+        _spokenWith(tester, 'logo'),
+        isSemantics(isLink: true, isImage: false),
       );
     });
   });

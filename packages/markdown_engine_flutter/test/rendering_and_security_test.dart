@@ -1183,15 +1183,11 @@ Hidden keyboard body[^k1].
           expect(abbrSem.excludeSemantics, isTrue);
           expect(abbrSem.properties.hint, isNull);
 
-          // Linked WidgetSpan exposes Semantics(link: true).
+          // Linked math is the link's semantics node. Mutation: leave the
+          // built-in math unwrapped (its node is no link).
           expect(
-            find.ancestor(
-              of: find.byType(TexMath),
-              matching: find.byWidgetPredicate(
-                (Widget w) => w is Semantics && w.properties.link == true,
-              ),
-            ),
-            findsOneWidget,
+            tester.getSemantics(find.byType(TexMath)),
+            isSemantics(isLink: true),
           );
 
           // Interactive Copy, <details>, Load remote images use FocusableActionDetector & Enter/ActivateIntent activates.
