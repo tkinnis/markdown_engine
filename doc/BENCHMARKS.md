@@ -13,7 +13,7 @@ It combines six suites:
 
 ## Host Environment & Dependency Pins
 
-All six suites target an idle Apple M4 host with zero concurrent Dart or Flutter workloads (suites 1–5 record the baseline tables below; suite 6 runs live head-to-head checks against `v0.2.1`).
+All six suites target an idle Apple M4 host with zero concurrent Dart or Flutter workloads (suites 1–5 record the baseline tables below; suite 6 runs live head-to-head checks against `v0.2.1` and records its release run's result).
 
 | Property | Value |
 | :--- | :--- |
@@ -247,6 +247,34 @@ dart run tool/release_compare.dart --purpose calibration --wait-for-idle=30m
 dart run tool/release_compare.dart --purpose card --card <id> --base <base checkout> --wait-for-idle=30m
 dart run tool/release_compare.dart --purpose release --wait-for-idle=30m
 ```
+
+### Release Run Against 0.2.1 (2026-12-07)
+
+The release run of 2026-12-07 at head `03b1a3f` is a gating attempt with R under the identity guard (pre-flight foreign CPU 0.10 cores; 900 core and 258 Flutter CPU units, none repeated or marked). Its verdict is **BLOCK** (exit `1`): 19 of the 28 core rows pass and 9 block; 10 of the 17 Flutter rows pass, 4 are listed and 3 block, and no Flutter row's peak RSS exceeds `1.10`.
+
+| Core row | Verdict | Work H/R | Time H/R [upper bound] | Peak RSS H/R |
+| :--- | :--- | ---: | ---: | ---: |
+| `core_small_parse_html_gfm` | BLOCK: work | +1.216% | 1.0011x [1.0051x] | 1.008x |
+| `core_medium_parse_html_commonmark` | BLOCK: work | +1.071% | 1.0052x [1.0084x] | 1.008x |
+| `core_medium_parse_html_gfm` | BLOCK: work | +0.614% | 1.0003x [1.0035x] | 0.999x |
+| `core_5000_lines_parse_html_default` | BLOCK: work | +1.161% | 1.0071x [1.0103x] | 1.020x |
+| `core_5000_lines_parse_html_gfm` | BLOCK: work | +1.040% | 1.0000x [1.0029x] | 1.028x |
+| `core_5000_lines_parse_html_extended` | BLOCK: work | +1.171% | 1.0071x [1.0110x] | 1.009x |
+| `core_guide_550kb_parse_html_gfm` | BLOCK: work | +1.030% | 1.0001x [1.0026x] | 0.997x |
+| `core_streaming_50_chunks` | BLOCK: work; time | +2.054% | 1.0382x [1.0410x] | 1.010x |
+| `core_incremental_first_edit_only` | BLOCK: RSS > 1.10 | -5.419% | 0.9315x [0.9521x] | 1.361x (median H 125.8 MiB, R 92.4 MiB) |
+
+| Flutter row | Verdict | Estimate [95% Wilcoxon CI] | Rounds |
+| :--- | :--- | ---: | ---: |
+| `flutter_streaming_mixed_30_chunks` | BLOCK | 1.038x [1.033x, 1.042x] | 10 |
+| `flutter_theme_toggle_light_dark` | BLOCK | 1.035x [1.032x, 1.038x] | 10 |
+| `flutter_html_heavy_view_first_build` | BLOCK | 1.043x [1.041x, 1.046x] | 30 |
+| `flutter_small_non_scrollable_first_build` | LISTED | 1.026x [1.021x, 1.031x] | 10 |
+| `flutter_math_mermaid_warm_first_build` | LISTED | 1.021x [1.015x, 1.027x] | 10 |
+| `flutter_5000_lines_view_first_build` | LISTED | 1.012x [1.008x, 1.017x] | 10 |
+| `flutter_document_reader_5000_lines_update` | LISTED | 1.015x [1.006x, 1.025x] | 12 |
+
+`flutter_container_items_open` and `flutter_container_items_open_virtual` exercise `MarkdownRenderOptions.virtualizeContainerItems`, which `0.2.1` lacks: they are candidate-only, so the run neither builds nor times them and no verdict covers them.
 
 ## Methodology & Fairness Invariants
 
