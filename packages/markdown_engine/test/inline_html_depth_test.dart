@@ -767,9 +767,10 @@ void main() {
     // `</picture >` or a <colgroup> can still come, and no summary passes
     // a picture element whose open elements above it reach
     // maxHtmlBlockDepth. The sweeps are held to the work bound here, not
-    // to a linear one; their work is about a tenth of the fragment parser's
-    // tokens on it, so the mutation that reddens the work bound is the one
-    // on the `<picture><!x` run below.
+    // to a linear one; their work is an eighth to a fifth of the fragment
+    // parser's tokens on it, a fiftieth of the bound or less, so the
+    // mutation that reddens the work bound is the one on the `<picture><!x`
+    // run below.
     // Mutation: note the open elements four times as often (a
     // `_windowShift` of 3 in [InlinePictureSweeps]); the notes then take
     // more bytes for each code unit than the bound leaves them.
@@ -788,6 +789,108 @@ void main() {
         _expectBoundedBytes(read, 'bytes at n = $n');
       }
     });
+
+    // Parked: random runs of picture openers, each followed by elements of
+    // its own, among closing tags that close an element in some readings
+    // and match none in others. Each reading keeps coming to open elements
+    // no earlier reading had, so the readings share little, and each
+    // opener's fragment parsed apart reads these runs in time that grows
+    // faster than the text, as the sweeps do. The sweeps are held to the
+    // work bound here, not to a linear one; their work is 0.4 to 0.9 of the
+    // fragment parser's tokens on these runs, under a tenth of the bound,
+    // and they hold no step that reads no token, so the mutation that
+    // reddens the work bound is the one on the `<picture><!x` run below.
+    // Mutation: note the open elements four times as often (a
+    // `_windowShift` of 3 in [InlinePictureSweeps]); the notes then take
+    // more bytes for each code unit than the bound leaves them.
+    final Map<String, String Function(math.Random random, int n)>
+    parked = <String, String Function(math.Random random, int n)>{
+      // n units of `<picture><span><td/>`, `<picture>`, `<picture><i><b>`,
+      // `</tr><b class="c"></div>`, `</h1></thead><span>` and
+      // `<span></span></q>`, each followed one time in four by a closer
+      // unit (`` `c` ``, `</ul></q></thead>`, `</ul>` or `</h1>`); then an
+      // image, n / 4 closer units, `</b></i></u>` 40 times and the closer.
+      'openers and stray closers before an image and more closers':
+          (math.Random random, int n) {
+            const List<String> units = <String>[
+              '<picture><span><td/>', '<picture>', '<picture><i><b>',
+              '</tr><b class="c"></div>', '</h1></thead><span>',
+              '<span></span></q>', //
+            ];
+            const List<String> closers = <String>[
+              '`c` ', '</ul></q></thead>', '</ul>', '</h1>', //
+            ];
+            final StringBuffer text = StringBuffer();
+            for (int i = 0; i < n; i++) {
+              text.write(units[random.nextInt(units.length)]);
+              if (random.nextInt(4) == 0) {
+                text.write(closers[random.nextInt(closers.length)]);
+              }
+            }
+            text
+              ..write('<img src="a.png" alt="q">')
+              ..write(drawn(random, n ~/ 4, closers))
+              ..write('</b></i></u>' * 40)
+              ..write('</picture>');
+            return text.toString();
+          },
+      // n units, each with even odds an opener unit (`<picture>` twice
+      // over, `<picture><q>&amp;<span><b class="c">`,
+      // `<picture><i><b class="c">`, `<picture class="c"><h1><blockquote>`,
+      // `<picture></picture ><kbd><kbd>` or `<picture><i><u><x-a>`) or a
+      // closer unit (`</u></dl></li>`, `</yy1>` or `</yy1></yy1>`); then an
+      // image and the closer.
+      'openers mixed with closers of other elements':
+          (math.Random random, int n) {
+            const List<String> units = <String>[
+              '<picture>', '<picture><q>&amp;<span><b class="c">',
+              '<picture><i><b class="c">',
+              '<picture class="c"><h1><blockquote>',
+              '<picture>', '<picture></picture ><kbd><kbd>',
+              '<picture><i><u><x-a>', //
+            ];
+            const List<String> closers = <String>[
+              '</u></dl></li>', '</yy1>', '</yy1></yy1>', //
+            ];
+            final StringBuffer text = StringBuffer();
+            for (int i = 0; i < n; i++) {
+              text.write(
+                random.nextBool()
+                    ? units[random.nextInt(units.length)]
+                    : closers[random.nextInt(closers.length)],
+              );
+            }
+            return '$text<img src=x></picture>';
+          },
+      // n units of `<picture><q>`, `<picture><b class="c">`,
+      // `<picture></picture ><span><b class="c">`, `<picture>`,
+      // `<picture><x-a>*e* ` and `</p></caption>`; then a source,
+      // `</picture >` 40 times and the closer.
+      'openers and closing pictures before a source and 40 closing pictures':
+          (math.Random random, int n) =>
+              '${drawn(random, n, const <String>['<picture><q>', '<picture><b class="c">', '<picture></picture ><span><b class="c">', '<picture>', '<picture><x-a>*e* ', '</p></caption>'])}'
+              '<source srcset="e.png">${'</picture >' * 40}</picture>',
+    };
+    for (final MapEntry<String, String Function(math.Random random, int n)>
+        family
+        in parked.entries) {
+      test("${family.key} work within a bound of the fragment parser's "
+          'tokens', () {
+        for (final int n in <int>[1000, 2000]) {
+          final String text = family.value(math.Random(n), n);
+          final (InlinePictureSweeps read, List<int> asked) = readAsked(
+            text.substring(text.indexOf('<picture')),
+            github,
+          );
+          _expectWorkBound(
+            read,
+            _fragmentTokens(read, asked, github),
+            'n = $n',
+          );
+          _expectBoundedBytes(read, 'bytes at n = $n');
+        }
+      });
+    }
 
     // Runs of every family the tests above read, and of nested pictures
     // and pre-picture openers, each read in the inline parser's order.
