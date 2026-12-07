@@ -18,7 +18,10 @@ import 'package:markdown_engine_flutter/src/fast_text.dart'
 import 'package:markdown_engine_flutter/src/image_sizing.dart'
     show MarkdownPercentSizedImage;
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
-    show buildMarkdownImageWidget;
+    show
+        buildMarkdownImageWidget,
+        debugLinkTextBuilds,
+        debugResetLinkTextBuilds;
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
     show canUseStreamingCanvasDelegates;
 import 'package:tex_math_flutter/tex_math_flutter.dart' show TexMath;
@@ -2280,9 +2283,12 @@ void main() {
       // fails); swap the two title steps (the first fixture fails); label
       // the whole Image instead of its frame (the decode error's name gains
       // the fallback); apply the fallback to builder output (the 'custom'
-      // fixture fails).
-      testWidgets('an empty alt names the link by the image title, the link '
-          'title, then the destination in $view', (WidgetTester tester) async {
+      // fixture fails); drop the FootnoteRefNode case of _writeLinkText (the
+      // footnote's number joins the name).
+      testWidgets('an empty alt names the link by the link text, the image '
+          'title, the link title, then the destination in $view', (
+        WidgetTester tester,
+      ) async {
         final List<(String, String?)> taps = <(String, String?)>[];
         for (final (String source, String name) row in <(String, String)>[
           ('[![]($_png "Image title")]($u "Link title")', 'Image title'),
@@ -2315,6 +2321,31 @@ void main() {
           'Invalid image data',
         );
 
+        // The image is the link's second widget after its text: it names its
+        // node by the link's words, as a decorative image in a link adds no
+        // name of its own, and a footnote reference in the link is a node of
+        // its own that names nothing.
+        for (final String source in <String>[
+          '[Docs ![]($_png "Image title")]($u "Link title")',
+          '[Docs[^1] ![]($_png)]($u)\n\n[^1]: note\n',
+        ]) {
+          await pump(
+            tester,
+            view,
+            source,
+            options: htmlData,
+            delegates: recording(taps),
+          );
+          // The text link's node carries no address; the image's does.
+          final SemanticsNode image = _spokenLinks(tester)
+              .where(
+                (SemanticsNode n) =>
+                    n.getSemanticsData().linkUrl == Uri.parse(u),
+              )
+              .single;
+          expect(image.getSemanticsData().label, 'Docs', reason: source);
+        }
+
         await pump(
           tester,
           view,
@@ -2330,6 +2361,35 @@ void main() {
           ),
         );
         expect(_spokenLinks(tester).single.getSemanticsData().label, 'custom');
+      });
+
+      // T5a. Mutation: build the link's text on each read of
+      // `_EnclosingLink.text` (a getter in place of the late field); each
+      // image then walks the link again, and the count is the image count.
+      testWidgets('the empty-alt images of one link build its text once in '
+          '$view', (WidgetTester tester) async {
+        const int images = 8;
+        final String source =
+            '[Docs ${List<String>.filled(images, '![]($_png)').join(' ')}]'
+            '($u)';
+        debugResetLinkTextBuilds();
+        await pump(
+          tester,
+          view,
+          source,
+          options: _dataImages,
+          delegates: recording(<(String, String?)>[]),
+        );
+        final List<SemanticsNode> named = _spokenLinks(tester)
+            .where(
+              (SemanticsNode n) => n.getSemanticsData().linkUrl == Uri.parse(u),
+            )
+            .toList();
+        expect(named, hasLength(images));
+        for (final SemanticsNode node in named) {
+          expect(node.getSemanticsData().label, 'Docs');
+        }
+        expect(debugLinkTextBuilds, 1);
       });
 
       // T6. Mutations: (a) merged mode for the held-back card (the button
@@ -2950,8 +3010,16 @@ void main() {
         );
       });
 
-      // T17. Mutation: merged mode for every script (the footnote's and the
-      // button's own nodes fold into the link's node).
+      // T17. Mutations: merged mode for every script (the footnote's and the
+      // button's own nodes fold into the link's node); the container mode
+      // contributes nothing (`if (_mode != _LinkNodeMode.merged) return;`:
+      // no link node holds the footnote, and the paragraph's own node is
+      // untouched only because nothing is a link); the container mode no
+      // boundary (the link's flags and tap land on the paragraph's node);
+      // the GestureDetector's semantics kept in container mode (a second
+      // node in the link carries the tap); count an image in a script by
+      // its refusal alone (the request builder's widget is a node of its
+      // own below an unnamed link).
       testWidgets('a linked script keeps the nodes of the controls in it in '
           '$view', (WidgetTester tester) async {
         final List<(String, String?)> taps = <(String, String?)>[];
@@ -2987,6 +3055,94 @@ void main() {
         await tester.pump();
         expect(loads, 1);
         expect(taps, hasLength(1));
+
+        // With no recognizer in the paragraph, the script's link is still a
+        // node of its own: the link's flags, address and tap sit on it and
+        // not on the paragraph, and the footnote is a node inside it.
+        taps.clear();
+        await pump(
+          tester,
+          view,
+          'see [<sup>[^1]</sup>]($u) here\n\n[^1]: note\n',
+          options: _html,
+          delegates: recording(taps),
+        );
+        expect(
+          _spokenWith(tester, 'see'),
+          isSemantics(isLink: false, hasTapAction: false, isFocusable: false),
+        );
+        final SemanticsNode bare = _spokenWith(tester, 'Footnote 1');
+        final SemanticsNode link = _ancestorsOf(bare).first;
+        expect(
+          link,
+          isSemantics(isLink: true, hasTapAction: true, isFocusable: true),
+        );
+        expect(link.getSemanticsData().linkUrl, Uri.parse(u));
+        expect(
+          <SemanticsNode>[
+            for (final SemanticsNode s in _spokenNodes(tester))
+              if (_ancestorsOf(s).contains(link) &&
+                  s.getSemanticsData().hasAction(SemanticsAction.tap))
+                s,
+          ],
+          <SemanticsNode>[bare],
+        );
+        _activate(link);
+        await tester.pump();
+        expect(taps, <(String, String?)>[(u, null)]);
+
+        // The rest of the script's content names the link.
+        await pump(
+          tester,
+          view,
+          'see [<sup>![logo]($_png)[^1]</sup>]($u) here\n\n[^1]: note\n',
+          options: htmlData,
+          delegates: recording(taps),
+        );
+        final SemanticsNode named = _spokenWith(tester, 'logo');
+        expect(named, isSemantics(isLink: true, isImage: false));
+        expect(_ancestorsOf(_spokenWith(tester, 'Footnote 1')).first, named);
+        expect(_spokenWith(tester, 'see'), isSemantics(isLink: false));
+
+        // A request builder's widget in place of the held-back card is no
+        // control: the script merges into one link node it names.
+        Widget? container(BuildContext c, MarkdownImageRequest r) => Semantics(
+          container: true,
+          label: 'custom',
+          child: const SizedBox(width: 20, height: 20),
+        );
+        await pump(
+          tester,
+          view,
+          'see [<sup>![logo]($remote)</sup>]($u) here',
+          options: _html,
+          delegates: recording(
+            taps,
+            imagePolicy: MarkdownImagePolicy.ask,
+            imageRequestBuilder: container,
+          ),
+        );
+        expect(find.text('Load remote images'), findsNothing);
+        final SemanticsNode custom = _spokenWith(tester, 'custom');
+        expect(custom, isSemantics(isLink: true, hasTapAction: true));
+        expect(custom.getSemanticsData().linkUrl, Uri.parse(u));
+        expect(_spokenLinks(tester), <SemanticsNode>[custom]);
+
+        // Beside a footnote reference, the documented exception: the
+        // builder's own container stays a node inside the link's node.
+        await pump(
+          tester,
+          view,
+          '[x<sup>![i]($_png)[^1]</sup>]($u)\n\n[^1]: note\n',
+          options: htmlData,
+          delegates: recording(taps, imageRequestBuilder: container),
+        );
+        final SemanticsNode own = _spokenWith(tester, 'custom');
+        expect(own, isSemantics(isLink: false, hasTapAction: false));
+        final SemanticsNode around = _ancestorsOf(own).first;
+        expect(around, isSemantics(isLink: true, hasTapAction: true));
+        expect(around.getSemanticsData().linkUrl, Uri.parse(u));
+        expect(_ancestorsOf(_spokenWith(tester, 'Footnote 1')).first, around);
       });
 
       // T18. Mutations: wrap refused links (the image gains a link node);
