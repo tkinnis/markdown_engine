@@ -65,7 +65,10 @@ Before completing any task or committing changes, verify all workspace gates pas
    (cd packages/markdown_engine_flutter && flutter test && dart doc --dry-run)
    (cd packages/markdown_engine_flutter/example && flutter test)
    (cd studio && flutter test)
+   (cd tool/release_compare && flutter pub get && flutter test)
    ```
+
+   The release harness tests compile the shared workload sources against the `v0.2.1` reference checkout (`MARKDOWN_ENGINE_REF_PATH`, `.worktrees/ref-v0.2.1` or `../ref-v0.2.1`, for example `git worktree add --detach .worktrees/ref-v0.2.1 v0.2.1`), so a workload that uses API `0.2.1` lacks fails here, not at release time.
 4. **Version Lockstep, API Compatibility, Reference Integrity, Spec Parity & Benchmarks**:
    ```bash
    dart run tool/check_versions.dart
@@ -86,7 +89,7 @@ Before completing any task or committing changes, verify all workspace gates pas
    ```
 5. **Release Regression Gate Against `v0.2.1` (Local Only, Idle Host)**:
    ```bash
-   (cd tool/release_compare && flutter pub get && flutter test)
+   dart run tool/release_compare.dart --purpose release --build-only
    dart run tool/release_compare.dart --purpose release --wait-for-idle=30m
    ```
 6. **Publish Readiness**:

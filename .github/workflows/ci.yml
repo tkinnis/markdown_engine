@@ -18,7 +18,7 @@ jobs:
   verify:
     name: Analyze, Test & Spec
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -42,6 +42,7 @@ jobs:
           example_app=false
           studio_app=false
           compare_pkg=false
+          release_compare=false
           tool_scripts=false
           bench=false
 
@@ -52,6 +53,7 @@ jobs:
             example_app=true
             studio_app=true
             compare_pkg=true
+            release_compare=true
             tool_scripts=true
             bench=true
           }
@@ -76,6 +78,7 @@ jobs:
                   example_app=true
                   studio_app=true
                   compare_pkg=true
+                  release_compare=true
                   ;;
                 studio/*)
                   code_changed=true
@@ -84,6 +87,11 @@ jobs:
                 tool/compare/*)
                   code_changed=true
                   compare_pkg=true
+                  ;;
+                tool/release_compare.dart|tool/release_compare/*)
+                  code_changed=true
+                  tool_scripts=true
+                  release_compare=true
                   ;;
                 tool/benchmark*|tool/src/benchmark_*)
                   code_changed=true
@@ -138,11 +146,12 @@ jobs:
             echo "example_app=$example_app"
             echo "studio_app=$studio_app"
             echo "compare_pkg=$compare_pkg"
+            echo "release_compare=$release_compare"
             echo "tool_scripts=$tool_scripts"
             echo "bench=$bench"
           } >> "$GITHUB_OUTPUT"
 
-          echo "Changed scopes: code_changed=$code_changed core_pkg=$core_pkg flutter_pkg=$flutter_pkg example_app=$example_app studio_app=$studio_app compare_pkg=$compare_pkg tool_scripts=$tool_scripts bench=$bench"
+          echo "Changed scopes: code_changed=$code_changed core_pkg=$core_pkg flutter_pkg=$flutter_pkg example_app=$example_app studio_app=$studio_app compare_pkg=$compare_pkg release_compare=$release_compare tool_scripts=$tool_scripts bench=$bench"
 
       - name: Setup Flutter & Dart SDK
         if: steps.changes.outputs.code_changed == 'true'
@@ -205,6 +214,19 @@ jobs:
         if: steps.changes.outputs.studio_app == 'true'
         working-directory: studio
         run: flutter test --no-pub
+
+      - name: Check out the v0.2.1 reference for the release harness
+        if: steps.changes.outputs.release_compare == 'true'
+        run: git worktree add --detach "$RUNNER_TEMP/ref-v0.2.1" v0.2.1
+
+      - name: Run the release harness API-subset guard against v0.2.1
+        if: steps.changes.outputs.release_compare == 'true'
+        working-directory: tool/release_compare
+        env:
+          MARKDOWN_ENGINE_REF_PATH: ${{ runner.temp }}/ref-v0.2.1
+        run: |
+          flutter pub get
+          flutter test test/api_subset_guard_test.dart test/staged_build_checks_test.dart
 
       - name: Verify lockstep versions
         if: steps.changes.outputs.code_changed == 'true'
