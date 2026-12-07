@@ -153,18 +153,61 @@ final class _MarkdownInteractiveActionState
   }
 }
 
-/// The live link around the inline widget being built: its destination as
-/// written (trimmed), its title, its parsed address and its activation, `null`
-/// when the link has no action.
+/// The live link around the inline widget being built: its [LinkNode], its
+/// destination as written (trimmed), its parsed address and its activation,
+/// `null` when the link has no action.
 ///
-/// It is public only because [buildMarkdownImageWidget] takes it; the package
-/// does not export it.
-typedef MarkdownEnclosingLink = ({
-  String destination,
-  String? title,
-  Uri? url,
-  VoidCallback? onTap,
-});
+/// Every widget built inside the link shares one instance, so the link's
+/// [text] is built once for all of them. Two links with the same four fields
+/// are equal, which lets a semantics node handed an equal link skip its
+/// update.
+final class _EnclosingLink {
+  _EnclosingLink({
+    required this.node,
+    required this.destination,
+    required this.url,
+    required this.onTap,
+  });
+
+  final LinkNode node;
+  final String destination;
+  final Uri? url;
+  final VoidCallback? onTap;
+
+  /// The plain text of the link's content less its footnote references,
+  /// which are nodes of their own, with whitespace runs read as one space
+  /// and the ends trimmed.
+  ///
+  /// It is built from the link's children on its first read and kept, so
+  /// each empty-alt image inside the link reads it without walking the link
+  /// again.
+  late final String text = _buildLinkText(node.children);
+
+  @override
+  bool operator ==(Object other) =>
+      other is _EnclosingLink &&
+      other.node == node &&
+      other.destination == destination &&
+      other.url == url &&
+      other.onTap == onTap;
+
+  @override
+  int get hashCode => Object.hash(node, destination, url, onTap);
+}
+
+int _debugLinkTextBuilds = 0;
+
+/// Number of times the text of a link around an inline widget was built
+/// from the link's children, in assert-enabled builds since the most recent
+/// [debugResetLinkTextBuilds] call.
+@visibleForTesting
+int get debugLinkTextBuilds => _debugLinkTextBuilds;
+
+/// Resets [debugLinkTextBuilds] to `0`.
+@visibleForTesting
+void debugResetLinkTextBuilds() {
+  _debugLinkTextBuilds = 0;
+}
 
 /// How the semantics node of a link around an inline widget is formed.
 enum _LinkNodeMode {
@@ -178,11 +221,13 @@ enum _LinkNodeMode {
   /// held-back card that is its link's outermost widget.
   siblings,
 
-  /// The link's flags, address and tap go on the node around the content,
-  /// which neither forms a node nor merges, so a control inside keeps its own
-  /// node; the link then has no name of its own. Only a linked `<sub>` or
-  /// `<sup>` that holds a control.
-  annotated,
+  /// The link is a node of its own around the content that does not merge
+  /// what is below it: the content's plain labels name it and its focus joins
+  /// it, while a node below that is a boundary of its own (a footnote
+  /// reference, the engine's held-back card, a builder's container) stays a
+  /// node inside the link's node. Only a linked `<sub>` or `<sup>` that holds
+  /// a footnote reference or the engine's held-back card.
+  container,
 }
 
 /// The content of an [_InlineLink]: the widget, built in the link's context
@@ -203,7 +248,7 @@ typedef _LinkContentBuilder = ({Widget child, _LinkNodeMode mode}) Function(
 final class _InlineLink extends StatefulWidget {
   const _InlineLink({required this.link, required this.content});
 
-  final MarkdownEnclosingLink link;
+  final _EnclosingLink link;
   final _LinkContentBuilder content;
 
   @override
@@ -227,7 +272,7 @@ final class _InlineLinkState extends State<_InlineLink> {
 
   @override
   Widget build(BuildContext context) {
-    final MarkdownEnclosingLink link = widget.link;
+    final _EnclosingLink link = widget.link;
     final VoidCallback? onTap = link.onTap;
     final FocusNode? focusNode = onTap == null
         ? _focusNode
@@ -254,7 +299,9 @@ final class _InlineLinkState extends State<_InlineLink> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: onTap,
-          excludeFromSemantics: mode != _LinkNodeMode.annotated,
+          // The link's node carries the tap itself: a second tap below a
+          // container link would form a node of its own.
+          excludeFromSemantics: true,
           child: DefaultSelectionStyle.merge(
             mouseCursor: SystemMouseCursors.click,
             child: current,
@@ -271,7 +318,7 @@ final class _LinkSemantics extends SingleChildRenderObjectWidget {
   const _LinkSemantics({required this.mode, required this.link, super.child});
 
   final _LinkNodeMode mode;
-  final MarkdownEnclosingLink link;
+  final _EnclosingLink link;
 
   @override
   _RenderLinkSemantics createRenderObject(BuildContext context) =>
@@ -301,9 +348,9 @@ final class _RenderLinkSemantics extends RenderProxyBox {
     markNeedsSemanticsUpdate();
   }
 
-  MarkdownEnclosingLink get link => _link;
-  MarkdownEnclosingLink _link;
-  set link(MarkdownEnclosingLink value) {
+  _EnclosingLink get link => _link;
+  _EnclosingLink _link;
+  set link(_EnclosingLink value) {
     if (value == _link) {
       return;
     }
@@ -317,13 +364,10 @@ final class _RenderLinkSemantics extends RenderProxyBox {
     if (_mode == _LinkNodeMode.siblings) {
       return;
     }
-    if (_mode == _LinkNodeMode.merged) {
-      // A boundary keeps the link's flags out of the paragraph's own node.
-      config
-        ..isSemanticBoundary = true
-        ..isMergingSemanticsOfDescendants = true;
-    }
+    // A boundary keeps the link's flags out of the paragraph's own node.
     config
+      ..isSemanticBoundary = true
+      ..isMergingSemanticsOfDescendants = _mode == _LinkNodeMode.merged
       ..isLink = true
       ..linkUrl = _link.url;
     final VoidCallback? onTap = _link.onTap;
@@ -2248,7 +2292,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     // A script that built a control keeps that control's own node: merging
     // would fold the control into the link's node and take its activation.
     final _LinkNodeMode mode = _controlsBuilt != controlsBefore
-        ? _LinkNodeMode.annotated
+        ? _LinkNodeMode.container
         : _LinkNodeMode.merged;
     return WidgetSpan(
       alignment: PlaceholderAlignment.baseline,
@@ -2361,10 +2405,11 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
   /// It is the one carrier of the link for everything built inside it: the
   /// widgets that wrap themselves in the link read its action and address,
   /// and an image reads it at any depth, inside a `<sub>` or `<sup>` too.
-  MarkdownEnclosingLink? _enclosingLink;
+  _EnclosingLink? _enclosingLink;
 
   /// How many controls with a semantics node of their own (footnote
-  /// references and held-back images inside a link) this build has made.
+  /// references, and the engine's held-back cards inside a link, as
+  /// [_drawsHeldBackCard] decides) this build has made.
   ///
   /// A linked `<sub>` or `<sup>` reads it before and after its children to
   /// learn whether merging them into the link's node would swallow a control.
@@ -2484,10 +2529,10 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         ? style.copyWith(color: linkColor)
         : _applyLinkUnderline(style.copyWith(color: linkColor), true);
 
-    final MarkdownEnclosingLink? outerLink = _enclosingLink;
-    _enclosingLink = (
+    final _EnclosingLink? outerLink = _enclosingLink;
+    _enclosingLink = _EnclosingLink(
+      node: node,
       destination: destination,
-      title: node.title,
       url: parsedUri,
       onTap: onTap,
     );
@@ -2583,12 +2628,17 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
 
   /// Builds the inline image [node]: wrapped in the enclosing link when it is
   /// the outermost widget of a live link, else the image alone.
+  ///
+  /// An image inside a link without being its outermost widget (inside a
+  /// `<sub>` or `<sup>` in the link) counts as a control when the engine
+  /// draws its held-back card there, by the rule a linked image decides its
+  /// link's node by ([_drawsHeldBackCard]).
   Widget _buildInlineImage(
     BuildContext context,
     ImageNode node, {
     required bool isLink,
   }) {
-    final MarkdownEnclosingLink? link = _enclosingLink;
+    final _EnclosingLink? link = _enclosingLink;
     if (isLink) {
       assert(link != null);
       return _buildLinkedImageWidget(
@@ -2601,36 +2651,43 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         onRequestLoadRemoteImages: widget.onRequestLoadRemoteImages,
       );
     }
-    if (link != null &&
-        _resolveImage(
-              node,
-              delegates: widget.delegates,
-              urlPolicy: widget.urlPolicy,
-              remoteImagesApproved: widget.remoteImagesApproved,
-            ).refusal ==
-            MarkdownImageRefusal.remoteNeedsApproval) {
-      _controlsBuilt++;
+    if (link == null) {
+      return buildMarkdownImageWidget(
+        context: context,
+        node: node,
+        theme: widget.theme,
+        delegates: widget.delegates,
+        urlPolicy: widget.urlPolicy,
+        remoteImagesApproved: widget.remoteImagesApproved,
+        onRequestLoadRemoteImages: widget.onRequestLoadRemoteImages,
+      );
     }
-    return buildMarkdownImageWidget(
-      context: context,
-      node: node,
-      theme: widget.theme,
+    final _LinkedImage image = _requestLinkedImage(
+      context,
+      node,
+      link,
       delegates: widget.delegates,
       urlPolicy: widget.urlPolicy,
       remoteImagesApproved: widget.remoteImagesApproved,
-      onRequestLoadRemoteImages: widget.onRequestLoadRemoteImages,
+    );
+    if (_drawsHeldBackCard(image)) {
+      _controlsBuilt++;
+    }
+    return _drawLinkedImage(
+      context: context,
+      node: node,
       link: link,
+      image: image,
+      theme: widget.theme,
+      delegates: widget.delegates,
+      onRequestLoadRemoteImages: widget.onRequestLoadRemoteImages,
     );
   }
 }
 
 /// Builds a security-gated image widget respecting [MarkdownUrlPolicy],
-/// [MarkdownImagePolicy], and optional [MarkdownBuilderDelegates.imageBuilder].
-///
-/// [link] is the live link the image sits inside without being that link's
-/// outermost widget (inside a `<sub>` or `<sup>` in a link), or `null`. The
-/// request builder sees its destination, and the engine's decoded image takes
-/// the link's naming rule ([_linkedImageName]) with no image flag.
+/// [MarkdownImagePolicy], and optional [MarkdownBuilderDelegates.imageBuilder],
+/// for an image outside any live link.
 Widget buildMarkdownImageWidget({
   required BuildContext context,
   required ImageNode node,
@@ -2639,7 +2696,6 @@ Widget buildMarkdownImageWidget({
   required MarkdownUrlPolicy urlPolicy,
   required bool remoteImagesApproved,
   VoidCallback? onRequestLoadRemoteImages,
-  MarkdownEnclosingLink? link,
 }) {
   final (
     :String destination,
@@ -2663,13 +2719,12 @@ Widget buildMarkdownImageWidget({
       isRemote: isRemote,
       refusal: refusal,
       onRequestLoadRemoteImages: onRequestLoadRemoteImages,
-      link: link,
     );
   }
   final MarkdownImageRequest request = MarkdownImageRequest(
     node: node,
     destination: destination,
-    linkDestination: link?.destination,
+    linkDestination: null,
     refusal: refusal,
   );
   return Builder(
@@ -2684,10 +2739,93 @@ Widget buildMarkdownImageWidget({
           isRemote: isRemote,
           refusal: refusal,
           onRequestLoadRemoteImages: onRequestLoadRemoteImages,
-          link: link,
         ),
   );
 }
+
+/// An image inside a live link, judged once: its destination, whether it is
+/// remote, why the engine would not draw it, and the widget the request
+/// builder returned for it (`null` with no builder, or when it declined).
+typedef _LinkedImage = ({
+  String destination,
+  bool isRemote,
+  MarkdownImageRefusal? refusal,
+  Widget? custom,
+});
+
+/// Judges [node] inside [link] and calls the request builder once, in
+/// [context], with the link's destination on the request.
+_LinkedImage _requestLinkedImage(
+  BuildContext context,
+  ImageNode node,
+  _EnclosingLink link, {
+  required MarkdownBuilderDelegates delegates,
+  required MarkdownUrlPolicy urlPolicy,
+  required bool remoteImagesApproved,
+}) {
+  final (
+    :String destination,
+    :bool isRemote,
+    :MarkdownImageRefusal? refusal,
+  ) = _resolveImage(
+    node,
+    delegates: delegates,
+    urlPolicy: urlPolicy,
+    remoteImagesApproved: remoteImagesApproved,
+  );
+  return (
+    destination: destination,
+    isRemote: isRemote,
+    refusal: refusal,
+    custom: delegates.imageRequestBuilder?.call(
+      context,
+      MarkdownImageRequest(
+        node: node,
+        destination: destination,
+        linkDestination: link.destination,
+        refusal: refusal,
+      ),
+    ),
+  );
+}
+
+/// Whether the engine draws its held-back card, with its Load remote images
+/// button, for a linked [image]: the image waits for approval and no request
+/// builder replaced the card.
+///
+/// It is the one rule by which a link's node keeps that button's own node:
+/// the card as a link's outermost widget stands beside the link
+/// ([_LinkNodeMode.siblings]), and the card inside a linked `<sub>` or
+/// `<sup>` makes the script's link a container ([_LinkNodeMode.container]).
+bool _drawsHeldBackCard(_LinkedImage image) =>
+    image.custom == null &&
+    image.refusal == MarkdownImageRefusal.remoteNeedsApproval;
+
+/// The widget for a linked [image]: the request builder's, else the
+/// engine's own drawing inside [link].
+Widget _drawLinkedImage({
+  required BuildContext context,
+  required ImageNode node,
+  required _EnclosingLink link,
+  required _LinkedImage image,
+  required MarkdownThemeData theme,
+  required MarkdownBuilderDelegates delegates,
+  VoidCallback? onRequestLoadRemoteImages,
+  _SiblingLink? siblingLink,
+}) =>
+    image.custom ??
+    _drawImage(
+      context: context,
+      node: node,
+      theme: theme,
+      delegates: delegates,
+      destination: image.destination,
+      isRemote: image.isRemote,
+      refusal: image.refusal,
+      onRequestLoadRemoteImages: onRequestLoadRemoteImages,
+      link: link,
+      siblingLink: siblingLink,
+    );
 
 /// Builds the inline image [node] as the outermost widget of the live [link]:
 /// one [_InlineLink] whose content is the image.
@@ -2697,7 +2835,7 @@ Widget buildMarkdownImageWidget({
 /// everything else, a builder's widget included, is part of the link's node.
 Widget _buildLinkedImageWidget({
   required ImageNode node,
-  required MarkdownEnclosingLink link,
+  required _EnclosingLink link,
   required MarkdownThemeData theme,
   required MarkdownBuilderDelegates delegates,
   required MarkdownUrlPolicy urlPolicy,
@@ -2707,47 +2845,27 @@ Widget _buildLinkedImageWidget({
   return _InlineLink(
     link: link,
     content: (BuildContext context, FocusNode? focusNode) {
-      final (
-        :String destination,
-        :bool isRemote,
-        :MarkdownImageRefusal? refusal,
-      ) = _resolveImage(
+      final _LinkedImage image = _requestLinkedImage(
+        context,
         node,
+        link,
         delegates: delegates,
         urlPolicy: urlPolicy,
         remoteImagesApproved: remoteImagesApproved,
       );
-      final Widget? custom = delegates.imageRequestBuilder?.call(
-        context,
-        MarkdownImageRequest(
-          node: node,
-          destination: destination,
-          linkDestination: link.destination,
-          refusal: refusal,
-        ),
-      );
-      final _LinkNodeMode mode =
-          custom == null && refusal == MarkdownImageRefusal.remoteNeedsApproval
-          ? _LinkNodeMode.siblings
-          : _LinkNodeMode.merged;
+      final bool heldBack = _drawsHeldBackCard(image);
       return (
-        child:
-            custom ??
-            _drawImage(
-              context: context,
-              node: node,
-              theme: theme,
-              delegates: delegates,
-              destination: destination,
-              isRemote: isRemote,
-              refusal: refusal,
-              onRequestLoadRemoteImages: onRequestLoadRemoteImages,
-              link: link,
-              siblingLink: mode == _LinkNodeMode.siblings
-                  ? (link: link, focusNode: focusNode)
-                  : null,
-            ),
-        mode: mode,
+        child: _drawLinkedImage(
+          context: context,
+          node: node,
+          link: link,
+          image: image,
+          theme: theme,
+          delegates: delegates,
+          onRequestLoadRemoteImages: onRequestLoadRemoteImages,
+          siblingLink: heldBack ? (link: link, focusNode: focusNode) : null,
+        ),
+        mode: heldBack ? _LinkNodeMode.siblings : _LinkNodeMode.merged,
       );
     },
   );
@@ -2816,7 +2934,7 @@ Widget _drawImage({
   required bool isRemote,
   required MarkdownImageRefusal? refusal,
   VoidCallback? onRequestLoadRemoteImages,
-  MarkdownEnclosingLink? link,
+  _EnclosingLink? link,
   _SiblingLink? siblingLink,
 }) {
   switch (refusal) {
@@ -2927,25 +3045,70 @@ Widget _drawImage({
   );
 }
 
-/// The name of the engine's decoded image inside [link]: its alt, else its
-/// title, else the link's title, else the link's destination as written.
+/// The name of the engine's decoded image inside [link]: its alt, else the
+/// link's own text, else the image's title, else the link's title, else the
+/// link's destination as written.
 ///
 /// It follows how a browser names a link from its content: an image with an
-/// empty alt falls back to its title, then the link to its own title, and a
-/// screen reader speaks the address of a link with no name at all.
-String _linkedImageName(ImageNode node, MarkdownEnclosingLink link) {
+/// empty alt adds nothing to a link that has words, falls back to its title
+/// in a link that has none, then the link to its own title, and a screen
+/// reader speaks the address of a link with no name at all. The link's text
+/// is [_EnclosingLink.text], built once for the link; this image's empty alt
+/// adds nothing to it.
+String _linkedImageName(ImageNode node, _EnclosingLink link) {
   if (node.alt.isNotEmpty) {
     return node.alt;
+  }
+  final String linkText = link.text;
+  if (linkText.isNotEmpty) {
+    return linkText;
   }
   final String? imageTitle = node.title;
   if (imageTitle != null && imageTitle.isNotEmpty) {
     return imageTitle;
   }
-  final String? linkTitle = link.title;
+  final String? linkTitle = link.node.title;
   if (linkTitle != null && linkTitle.isNotEmpty) {
     return linkTitle;
   }
   return link.destination;
+}
+
+final RegExp _whitespaceRun = RegExp(r'\s+');
+
+/// The text [_EnclosingLink.text] holds for a link whose content is [nodes].
+String _buildLinkText(List<MarkdownInlineNode> nodes) {
+  assert(() {
+    _debugLinkTextBuilds++;
+    return true;
+  }());
+  final StringBuffer text = StringBuffer();
+  _writeLinkText(text, nodes);
+  return text.toString().trim().replaceAll(_whitespaceRun, ' ');
+}
+
+/// Writes the plain text [nodes] give a link's name: each node's own plain
+/// text, but none for a footnote reference.
+void _writeLinkText(StringBuffer out, List<MarkdownInlineNode> nodes) {
+  for (final MarkdownInlineNode node in nodes) {
+    switch (node) {
+      case FootnoteRefNode():
+        break;
+      case EmphasisNode(:final List<MarkdownInlineNode> children) ||
+          StrongNode(:final List<MarkdownInlineNode> children) ||
+          StrikethroughNode(:final List<MarkdownInlineNode> children) ||
+          HighlightNode(:final List<MarkdownInlineNode> children) ||
+          SubscriptNode(:final List<MarkdownInlineNode> children) ||
+          SuperscriptNode(:final List<MarkdownInlineNode> children) ||
+          LinkNode(:final List<MarkdownInlineNode> children) ||
+          KbdInlineNode(:final List<MarkdownInlineNode> children) ||
+          AbbrInlineNode(:final List<MarkdownInlineNode> children) ||
+          AnchorInlineNode(:final List<MarkdownInlineNode> children):
+        _writeLinkText(out, children);
+      default:
+        out.write(node.toPlainText());
+    }
+  }
 }
 
 /// Labels every frame of a linked image, the loading one included, with
@@ -2956,7 +3119,7 @@ ImageFrameBuilder _linkedImageFrame(String name) =>
 
 /// The link a held-back card carries itself when it is the link's outermost
 /// widget, with the focus node of the link's [FocusableActionDetector].
-typedef _SiblingLink = ({MarkdownEnclosingLink link, FocusNode? focusNode});
+typedef _SiblingLink = ({_EnclosingLink link, FocusNode? focusNode});
 
 final class _ImagePlaceholderCard extends StatelessWidget {
   const _ImagePlaceholderCard({
