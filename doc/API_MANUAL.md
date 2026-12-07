@@ -121,8 +121,7 @@ final String page = HtmlRenderer(
 
 ### GitHub Presets
 
-`const MarkdownOptions.github({budgets, urlPolicy, imageUrlPolicy})` renders as GitHub renders a repository file, and `const MarkdownOptions.githubComment(...)` equals `github()` with `softBreakAsHardBreak: true`, `headingSlugs: false` and `frontmatter: false`.
-`budgets`, `urlPolicy` (strict by default) and `imageUrlPolicy` come from the parameters.
+`const MarkdownOptions.github({budgets, urlPolicy, imageUrlPolicy})` renders as GitHub renders a repository file, and `const MarkdownOptions.githubComment(...)` equals `github()` with `softBreakAsHardBreak: true`, `headingSlugs: false` and `frontmatter: false`. `budgets`, `urlPolicy` (strict by default) and `imageUrlPolicy` come from the parameters.
 
 | Field | `github()` value |
 | :--- | :--- |

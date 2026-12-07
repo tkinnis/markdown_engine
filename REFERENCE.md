@@ -158,33 +158,27 @@ The official CommonMark 0.31.2 JSON test suite covers:
 
 ### Recorded Exceptions
 
-Fixtures where `MarkdownOptions.github()` or `MarkdownOptions.githubComment()` differs from GitHub by a serialization or budget difference no option removes.
-Each carries its engine output in `manifest.json` (`expectedEngineHtml`, or `expectedEngineSha256` of the normalized HTML for a large output) and names its owner in `targetCard`, the work that would remove the exception, or `engine-budgets` for a difference the engine keeps by design.
+Fixtures where `MarkdownOptions.github()` or `MarkdownOptions.githubComment()` differs from GitHub by a serialization, budget or privacy difference no option removes. Each carries its engine output in `manifest.json` (`expectedEngineHtml`, or `expectedEngineSha256` of the normalized HTML for a large output), so the gate holds the engine to that output. The Area column is the fixture's `targetCard`, the area of the engine whose behaviour the fixture checks, which every fixture in the manifest names; it says where the difference lives, not that it will be removed. The Reason column says why the engine keeps its output.
 
-| Fixture ID | Owner | Reason |
+| Fixture ID | Area | Reason |
 | :--- | :--- | :--- |
 | `emoji-image-only-octocat` | `engine-github-preset-emoji` | GitHub renders :octocat: as a remote githubassets.com <img>; image-only gemoji stay literal text to preserve remote-image privacy. |
 | `container-nesting-cap` | `engine-budgets` | maxNestingDepth defaults to 64 as a hostile-input guard, so deeper quotes parse as text while GitHub nests every level. The guard is deliberate, so the output differs from GitHub by design. |
-| `heading-slug-empty` | `engine-github-slugs-footnotes` | GitHub gives the third empty-slug heading (`### ***` after `#` and `## 😀`) no anchor and no markdown-heading wrapper; probes of the same text alone and after `#` give an anchor, so no single slug rule derives it. Owner: engine-github-slugs-footnotes. |
-| `html-pre-leading-newline` | `engine-html-core-model` | GitHub's HTML serializer drops the newline after <pre>; toHtml passes HTML blocks through verbatim. Owner: engine-html-core-model, which removes this exception when HTML blocks are re-serialized. |
-| `html-named-entities-full` | `engine-html-core-model` | GitHub decodes named entities in HTML blocks; toHtml keeps the source text. Owner: engine-html-core-model. |
-| `html-table-structure-and-rows` | `engine-html-core-model` | GitHub re-serializes HTML tables (caption, thead and whitespace); toHtml passes them through verbatim. Engine output is held as a SHA-256 of the normalized HTML because it is 36 KB; input is corpus/github/inputs/html-table-structure-and-rows.md. Owner: engine-html-core-model. |
-| `html-deep-fragment-cap` | `engine-html-core-model` | GitHub's re-serialization drops newlines between tags; toHtml passes the fragment through verbatim. Owner: engine-html-core-model. |
-| `copy-frontmatter-and-footnote-backlinks` | `engine-text-and-lines` | github.com's blob viewer handles frontmatter above /markdown, which renders <hr> and <h2>; github() extracts a FrontmatterNode. Owner: engine-text-and-lines. |
-| `frontmatter-nested-yaml` | `engine-flutter-block-builders` | github.com's blob viewer handles frontmatter above /markdown, which renders <hr> and <h2>; github() extracts a FrontmatterNode. Owner: engine-flutter-block-builders. |
+| `heading-slug-empty` | `engine-github-slugs-footnotes` | GitHub gives the third empty-slug heading (`### ***` after `#` and `## 😀`) no anchor and no markdown-heading wrapper; probes of the same text alone and after `#` give an anchor, so no single slug rule derives it. |
+| `html-pre-leading-newline` | `engine-html-core-model` | GitHub's HTML serializer drops the newline after <pre>; toHtml passes HTML blocks through verbatim. |
+| `html-named-entities-full` | `engine-html-core-model` | GitHub decodes named entities in HTML blocks; toHtml keeps the source text. |
+| `html-table-structure-and-rows` | `engine-html-core-model` | GitHub re-serializes HTML tables (caption, thead and whitespace); toHtml passes them through verbatim. Engine output is held as a SHA-256 of the normalized HTML because it is 36 KB; input is corpus/github/inputs/html-table-structure-and-rows.md. |
+| `html-deep-fragment-cap` | `engine-html-core-model` | GitHub's re-serialization drops newlines between tags; toHtml passes the fragment through verbatim. |
+| `copy-frontmatter-and-footnote-backlinks` | `engine-text-and-lines` | github.com's blob viewer handles frontmatter above /markdown, which renders <hr> and <h2>; github() extracts a FrontmatterNode. |
+| `frontmatter-nested-yaml` | `engine-flutter-block-builders` | github.com's blob viewer handles frontmatter above /markdown, which renders <hr> and <h2>; github() extracts a FrontmatterNode. |
 
 ### Comparison Normalizer Rules
 
-`tool/src/github_html_normalizer.dart` strips presentation chrome before comparing.
-Two rules compare serialization, not content: rule 7a reads `&quot;` in text nodes as `"` (GitHub escapes only `&`, `<` and `>` there), and rule 7b strips GitHub's `user-content-` prefix from footnote reference and footnote item ids only.
-`toHtml` writes footnote ids without that prefix, and a test pins this; the six footnote fixtures (`inline-widget-span-runs`, `footnote-case-insensitive-label`, `look-inline-code-run-colour`, `look-footnote-section-muted-gutter`, `rtl-footnote-backlink-gap`, `nav-footnote-anchor-namespace`) compare equal through rule 7b.
+`tool/src/github_html_normalizer.dart` strips presentation chrome before comparing. Two rules compare serialization, not content: rule 7a reads `&quot;` in text nodes as `"` (GitHub escapes only `&`, `<` and `>` there), and rule 7b strips GitHub's `user-content-` prefix from footnote reference and footnote item ids only. `toHtml` writes footnote ids without that prefix, and a test pins this; the six footnote fixtures (`inline-widget-span-runs`, `footnote-case-insensitive-label`, `look-inline-code-run-colour`, `look-footnote-section-muted-gutter`, `rtl-footnote-backlink-gap`, `nav-footnote-anchor-namespace`) compare equal through rule 7b.
 
 ## Gemoji Emoji Table
 
-`MarkdownEmojiSet.gemoji` expands GitHub's gemoji Unicode aliases.
-`packages/markdown_engine/lib/src/emoji_gemoji.dart` is generated by `tool/generate_emoji.dart` from a pinned release of `github/gemoji`, which is MIT licensed (Copyright (c) 2019 GitHub, Inc.; the notice is in the generated file header).
-Only the alias to Unicode table is committed; no gemoji code and no images.
-Image-only codes such as `:octocat:` have no `emoji` field in the database and stay typed text.
+`MarkdownEmojiSet.gemoji` expands GitHub's gemoji Unicode aliases. `packages/markdown_engine/lib/src/emoji_gemoji.dart` is generated by `tool/generate_emoji.dart` from a pinned release of `github/gemoji`, which is MIT licensed (Copyright (c) 2019 GitHub, Inc.; the notice is in the generated file header). Only the alias to Unicode table is committed; no gemoji code and no images. Image-only codes such as `:octocat:` have no `emoji` field in the database and stay typed text.
 
 | Pin | Value |
 | :--- | :--- |
