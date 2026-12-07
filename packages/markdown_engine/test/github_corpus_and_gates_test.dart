@@ -218,10 +218,7 @@ void main() {
           byId['inline-abbr-tooltip']!.targetCard,
           'engine-html-semantics',
         );
-        expect(
-          byId['container-nesting-cap']!.targetCard,
-          'markdown-reading',
-        );
+        expect(byId['container-nesting-cap']!.targetCard, 'engine-budgets');
         expect(
           byId['heading-explicit-id-atx']!.targetCard,
           'engine-github-preset-emoji',

@@ -159,12 +159,12 @@ The official CommonMark 0.31.2 JSON test suite covers:
 ### Recorded Exceptions
 
 Fixtures where `MarkdownOptions.github()` or `MarkdownOptions.githubComment()` differs from GitHub by a serialization or budget difference no option removes.
-Each carries its engine output in `manifest.json` (`expectedEngineHtml`, or `expectedEngineSha256` of the normalized HTML for a large output) and keeps its original `targetCard`, which removes the exception when it lands.
+Each carries its engine output in `manifest.json` (`expectedEngineHtml`, or `expectedEngineSha256` of the normalized HTML for a large output) and names its owner in `targetCard`, the work that would remove the exception, or `engine-budgets` for a difference the engine keeps by design.
 
 | Fixture ID | Owner | Reason |
 | :--- | :--- | :--- |
 | `emoji-image-only-octocat` | `engine-github-preset-emoji` | GitHub renders :octocat: as a remote githubassets.com <img>; image-only gemoji stay literal text to preserve remote-image privacy. |
-| `container-nesting-cap` | `markdown-reading` | maxNestingDepth defaults to 64 as a hostile-input guard, so deeper quotes parse as text while GitHub nests every level. The guard is deliberate, so the output differs from GitHub by design. |
+| `container-nesting-cap` | `engine-budgets` | maxNestingDepth defaults to 64 as a hostile-input guard, so deeper quotes parse as text while GitHub nests every level. The guard is deliberate, so the output differs from GitHub by design. |
 | `heading-slug-empty` | `engine-github-slugs-footnotes` | GitHub gives the third empty-slug heading (`### ***` after `#` and `## 😀`) no anchor and no markdown-heading wrapper; probes of the same text alone and after `#` give an anchor, so no single slug rule derives it. Owner: engine-github-slugs-footnotes. |
 | `html-pre-leading-newline` | `engine-html-core-model` | GitHub's HTML serializer drops the newline after <pre>; toHtml passes HTML blocks through verbatim. Owner: engine-html-core-model, which removes this exception when HTML blocks are re-serialized. |
 | `html-named-entities-full` | `engine-html-core-model` | GitHub decodes named entities in HTML blocks; toHtml keeps the source text. Owner: engine-html-core-model. |
