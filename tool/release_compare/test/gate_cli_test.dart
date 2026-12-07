@@ -40,6 +40,9 @@ final class _SteadyClock implements CpuClock {
   final double foreignCores;
   int _reads = 0;
 
+  /// How many snapshots the run has taken.
+  int get reads => _reads;
+
   @override
   CpuSnapshot? read() {
     final int r = _reads++;
@@ -53,6 +56,12 @@ final class _SteadyClock implements CpuClock {
     );
   }
 }
+
+/// A [GateStager] that stages nothing and reports every side as building.
+Future<GateStaging> _emptyStaging(GateRunPlan plan) async => GateStaging(
+  sides: const <StagedSide>[],
+  coreDirs: const <String, String>{},
+);
 
 PooledStats _pool(double ratio) =>
     poolLayoutValues(List<double>.filled(25, math.log(ratio)));
@@ -147,8 +156,11 @@ void main() {
       bool macOS = true,
       void Function()? onSuites,
       void Function(GateRunPlan plan)? onPlan,
+      void Function(GateStaging staging)? onStaging,
       Error? suitesThrow,
       Map<String, String> env = const <String, String>{},
+      GateStager? stager,
+      _SteadyClock? clock,
     }) => runReleaseCompareCli(
       <String>[
         '--repo-root=$repoRoot',
@@ -160,15 +172,17 @@ void main() {
           '--guard=R=${sandbox.path}/refs/R',
         ...extra,
       ],
-      cpuClock: _SteadyClock(foreign),
+      cpuClock: clock ?? _SteadyClock(foreign),
       idlePreflightWindow: Duration.zero,
       environment: <String, String>{'HOME': sandbox.path, ...env},
       treeStateOf: treeOf,
       hostIsMacOS: macOS,
       injectedCpuUnits: units,
-      executeSuites: (GateRunPlan plan) async {
+      stageSuites: stager ?? _emptyStaging,
+      executeSuites: (GateRunPlan plan, GateStaging staging) async {
         onSuites?.call();
         onPlan?.call(plan);
+        onStaging?.call(staging);
         if (suitesThrow != null) {
           throw suitesThrow;
         }
@@ -381,6 +395,126 @@ void main() {
           0,
         );
         expect(ledgerLines(defaultLedger).last['attempt'], 3);
+      },
+    );
+
+    test('a side that does not build exits 2 before the idle pre-flight and '
+        'before admission: no ledger line, no suites, and the stages it made '
+        'are removed (Mutation: stage inside admitted(), stage after the '
+        'pre-flight, or keep the stages of a refused run)', () async {
+      // Mutation: stage inside admitted(), stage after the pre-flight, or
+      // keep the stages of a refused run.
+      final String defaultLedger =
+          '${sandbox.path}/.markdown_engine/release_compare/ledger.jsonl';
+      final _SteadyClock clock = _SteadyClock(0.5);
+      int? readsAtStaging;
+      bool ran = false;
+      expect(
+        await run(
+          <String>['--candidate=${cand.path}', '--wait-for-idle=30m'],
+          clock: clock,
+          onSuites: () => ran = true,
+          stager: (GateRunPlan plan) async {
+            readsAtStaging = clock.reads;
+            File('${plan.runDir}/stage/R/lib/core_workloads.dart')
+              ..createSync(recursive: true)
+              ..writeAsStringSync('// staged');
+            throw LayoutBuildError('R does not compile against its packages');
+          },
+        ),
+        2,
+      );
+      expect(readsAtStaging, 0);
+      expect(clock.reads, 0);
+      expect(ran, isFalse);
+      expect(File(defaultLedger).existsSync(), isFalse);
+      expect(Directory('${sandbox.path}/run').existsSync(), isFalse);
+
+      // A run directory that already existed is kept; only its stages go.
+      final Directory kept = Directory('${sandbox.path}/run')..createSync();
+      File('${kept.path}/notes.txt').writeAsStringSync('kept');
+      expect(
+        await run(
+          <String>['--candidate=${cand.path}'],
+          stager: (GateRunPlan plan) async {
+            Directory('${plan.runDir}/stage/H').createSync(recursive: true);
+            throw LayoutBuildError('H does not compile');
+          },
+        ),
+        2,
+      );
+      expect(File('${kept.path}/notes.txt').existsSync(), isTrue);
+      expect(Directory('${kept.path}/stage').existsSync(), isFalse);
+      expect(File(defaultLedger).existsSync(), isFalse);
+    });
+
+    test(
+      'the suites run on the staging checked before admission, after the '
+      'pre-flight, and the run removes its Flutter stages when it ends, on '
+      'an error, on a VOID pre-flight (which also removes the core stages) '
+      'and on PASS (Mutation: stage again in the executor, skip '
+      'GateStaging.dispose, or keep the core stages of a VOID run)',
+      () async {
+        // Mutation: stage again in the executor, skip GateStaging.dispose, or
+        // keep the core stages of a VOID run.
+        final List<String> order = <String>[];
+        late Directory flutterRoot;
+        late GateStaging staged;
+        Future<GateStaging> stager(GateRunPlan plan) async {
+          order.add('stage');
+          Directory('${plan.runDir}/stage/R').createSync(recursive: true);
+          flutterRoot = Directory.systemTemp.createTempSync('rc_cli_stage_');
+          staged = GateStaging(
+            sides: const <StagedSide>[],
+            coreDirs: <String, String>{'R': '${plan.runDir}/stage/R'},
+            flutterTempRoot: flutterRoot,
+          );
+          return staged;
+        }
+
+        // ERROR and VOID leave a repeat open, so the PASS run comes last.
+        expect(
+          await run(
+            <String>['--candidate=${cand.path}'],
+            stager: stager,
+            suitesThrow: LayoutBuildError('invariant'),
+          ),
+          2,
+        );
+        expect(flutterRoot.existsSync(), isFalse);
+        expect(Directory('${sandbox.path}/run/stage/R').existsSync(), isTrue);
+
+        Directory('${sandbox.path}/run').deleteSync(recursive: true);
+        expect(
+          await run(
+            <String>['--candidate=${cand.path}'],
+            foreign: 5.0,
+            stager: stager,
+          ),
+          3,
+        );
+        expect(flutterRoot.existsSync(), isFalse);
+        expect(Directory('${sandbox.path}/run').existsSync(), isFalse);
+
+        order.clear();
+        final _SteadyClock clock = _SteadyClock(0.5);
+        expect(
+          await run(
+            <String>['--candidate=${cand.path}'],
+            core: <CoreLayoutResult>[_core('w', WorkloadVerdict.pass)],
+            clock: clock,
+            stager: stager,
+            onStaging: (GateStaging s) {
+              order.add('suites after ${clock.reads > 0 ? '' : 'no '}reads');
+              expect(identical(s, staged), isTrue);
+              expect(flutterRoot.existsSync(), isTrue);
+            },
+          ),
+          0,
+        );
+        expect(order, <String>['stage', 'suites after reads']);
+        expect(flutterRoot.existsSync(), isFalse);
+        expect(Directory('${sandbox.path}/run/stage/R').existsSync(), isTrue);
       },
     );
 
@@ -711,7 +845,8 @@ void main() {
             treeStateOf: treeOf,
             hostIsMacOS: true,
             now: () => DateTime.utc(2026, 12, 3, 15, 4, 5),
-            executeSuites: (GateRunPlan plan) async {
+            stageSuites: _emptyStaging,
+            executeSuites: (GateRunPlan plan, GateStaging staging) async {
               seenRunDir = plan.runDir;
               return (
                 core: <CoreLayoutResult>[_core('w', WorkloadVerdict.pass)],

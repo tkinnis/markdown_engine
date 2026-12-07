@@ -466,12 +466,26 @@ const String flutterLoadOnlyTestName =
 /// Exit code `flutter test` returns when the entry loaded and no test matched.
 const int flutterTestNoTestsRanExitCode = 79;
 
+/// Whether a `flutter test` run filtered to [flutterLoadOnlyTestName] loaded
+/// its entry: it exited [flutterTestNoTestsRanExitCode] and said "No tests
+/// match" on [stdout] or [stderr]. Any other exit code (a compilation
+/// failure's `1`, or `0` when a test ran) is not a load, and neither is an
+/// exit [flutterTestNoTestsRanExitCode] that does not say the filter matched
+/// nothing.
+bool flutterLoadSucceeded({
+  required int exitCode,
+  required String stdout,
+  required String stderr,
+}) =>
+    exitCode == flutterTestNoTestsRanExitCode &&
+    '$stdout\n$stderr'.contains('No tests match');
+
 /// Compiles and loads the staged `test/flutter_bench_test.dart` in
 /// `flutter_tester` the way the Flutter suite does, without running a
 /// workload: the test name filter matches no test, so a load that compiles
-/// exits [flutterTestNoTestsRanExitCode] with "No tests match" (on either
-/// stream), and a
-/// compilation failure exits `1` with the compiler's errors.
+/// exits [flutterTestNoTestsRanExitCode] with "No tests match"
+/// ([flutterLoadSucceeded]), and a compilation failure exits `1` with the
+/// compiler's errors.
 Future<ApiSubsetCheckResult> loadFlutterBenchEntry(String stagedDir) async {
   final ProcessResult res = await Process.run('flutter', const <String>[
     'test',
@@ -482,9 +496,11 @@ Future<ApiSubsetCheckResult> loadFlutterBenchEntry(String stagedDir) async {
   ], workingDirectory: stagedDir);
   final String out = res.stdout as String;
   final String err = res.stderr as String;
-  final bool loaded =
-      res.exitCode == flutterTestNoTestsRanExitCode &&
-      '$out\n$err'.contains('No tests match');
+  final bool loaded = flutterLoadSucceeded(
+    exitCode: res.exitCode,
+    stdout: out,
+    stderr: err,
+  );
   return ApiSubsetCheckResult(
     passed: loaded,
     exitCode: loaded ? 0 : (res.exitCode == 0 ? 1 : res.exitCode),

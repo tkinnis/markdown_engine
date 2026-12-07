@@ -1163,8 +1163,10 @@ void main() {
       final GateSuitesExecutor executor = defaultGateSuitesExecutor(
         aotRuntime: runtime.path,
         nmPath: runtime.path,
-        pubGet: (String _) async => ProcessResult(0, 0, '', ''),
         buildSnapshot: fakeSnapshots,
+      );
+      final GateStager stager = defaultGateStager(
+        pubGet: (String _) async => ProcessResult(0, 0, '', ''),
         compileCheck: (String _) async => const ApiSubsetCheckResult(
           passed: true,
           exitCode: 0,
@@ -1221,7 +1223,7 @@ void main() {
         runner: CpuUnitRunner(clock: _SteadyUnitClock(), log: (String _) {}),
         rssLog: RssSampleLog.memory(),
       );
-      await executor(plan);
+      await executor(plan, await stager(plan));
 
       final Directory targetDir = Directory(targetRunDir);
       final String canonicalRunDir = targetDir.resolveSymbolicLinksSync();
@@ -1371,6 +1373,7 @@ void main() {
         environment: <String, String>{'HOME': tmp.path},
         treeStateOf: (String _) => clean,
         hostIsMacOS: true,
+        stageSuites: stager,
         executeSuites: executor,
       );
       expect(exitCode, 1); // DIAGNOSTIC (--tiny, --core-only, --workload)
