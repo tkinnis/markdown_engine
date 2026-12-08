@@ -2245,10 +2245,10 @@ void main() {
       // repaint boundary.
     });
 
-    // In a scrolling view each row anchor holds the row's adaptive padding
-    // box, which is not yet a boundary on a first build, and the anchor is
-    // none either; the non-scrolling column host's rows are plain, so there
-    // the anchor is the row's boundary.
+    // A reading view's rows are each their own boundary only once their
+    // parent has repainted them twice, so with a decoration hook the anchor
+    // is the row's boundary from the start, in a scrolling view as in the
+    // non-scrolling column host, and the row's padding box never is.
     for (final bool scrollable in <bool>[true, false]) {
       testWidgets('a row anchor is the boundary where the host adds none, '
           'scrollable $scrollable', (WidgetTester tester) async {
@@ -2273,13 +2273,13 @@ void main() {
             .toList();
         expect(rows, hasLength(3));
         for (final RenderObject row in rows) {
-          expect(row.isRepaintBoundary, !scrollable);
+          expect(row.isRepaintBoundary, isTrue);
           if (scrollable) {
             RenderMarkdownRowBox? box;
             row.visitChildren((RenderObject child) {
               box = child as RenderMarkdownRowBox;
             });
-            expect(box!.isRepaintBoundary, isFalse);
+            expect(box!.adaptive, isFalse);
           }
         }
         List<RenderObject> needingPaint() => <RenderObject>[
@@ -2288,16 +2288,14 @@ void main() {
         ];
         final List<RenderObject> before = needingPaint();
         ids.value = <String>{doc.blocks[1].blockId};
-        final Set<RenderObject> marked = needingPaint()
-            .where((RenderObject n) => !before.contains(n))
-            .toSet();
-        expect(marked, containsAll(<RenderObject>[rows[0], rows[1]]));
-        expect(marked, isNot(contains(rows[2])));
-        if (!scrollable) {
-          expect(marked, <RenderObject>{rows[0], rows[1]});
-        }
-        // Mutation that fails this test: a row anchor that is never a
-        // repaint boundary (the change repaints the whole view's layer).
+        expect(
+          needingPaint().where((RenderObject n) => !before.contains(n)),
+          <RenderObject>[rows[0], rows[1]],
+        );
+        // Mutations that fail this test: a row anchor that is never a
+        // repaint boundary (the change repaints the whole view's layer); a
+        // decorated row whose padding box stays adaptive under its anchor
+        // (`adaptiveRowBoundaries: hostAdaptiveRows` in the sliver).
       });
     }
   });

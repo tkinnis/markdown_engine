@@ -2,8 +2,8 @@
 // its own repaint boundary once its parent has repainted it unchanged twice,
 // so after two frames a scroll frame paints only the rows entering the
 // viewport and an edit paints only the edited block, while a first build and
-// a theme change add no layer and the non-scrolling column host keeps its
-// rows in one layer.
+// a theme change add no layer, a decorated row's anchor is its boundary, and
+// the non-scrolling column host keeps its rows in one layer.
 //
 // Each test names the mutation that fails it.
 import 'package:flutter/material.dart';
@@ -13,6 +13,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show MarkdownParagraphLeaf, RenderMarkdownParagraph;
+import 'package:markdown_engine_flutter/src/row_repaint.dart'
+    show MarkdownRowPadding, RenderMarkdownRowBox;
 
 const IncrementalMarkdownParser _parser = IncrementalMarkdownParser();
 
@@ -136,6 +138,48 @@ void main() {
     expect(_boundariesAbove(first), 1);
   });
 
+  // Mutation: keep a promoted row's layer when it stops being adaptive (drop
+  // the demotion in the `RenderMarkdownRowBox.adaptive` setter).
+  testWidgets('a promoted row that stops being adaptive drops its layer in '
+      'place', (WidgetTester tester) async {
+    final ScrollController scroll = ScrollController();
+    addTearDown(scroll.dispose);
+    Widget host({required bool adaptive}) => _app(
+      SingleChildScrollView(
+        controller: scroll,
+        child: Column(
+          children: <Widget>[
+            MarkdownRowPadding(
+              padding: EdgeInsets.zero,
+              adaptive: adaptive,
+              child: const SizedBox(height: 100, child: Text('row')),
+            ),
+            const SizedBox(height: 2000),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpWidget(host(adaptive: true));
+    final Element element = tester.element(find.byType(MarkdownRowPadding));
+    final RenderMarkdownRowBox box = tester.renderObject(
+      find.byType(MarkdownRowPadding),
+    );
+    for (int i = 1; i <= 2; i++) {
+      scroll.jumpTo(i.toDouble());
+      await tester.pump();
+    }
+    await tester.pump();
+    expect(box.isPromoted, isTrue);
+    expect(box.debugLayer, isNotNull);
+
+    await tester.pumpWidget(host(adaptive: false));
+    expect(tester.element(find.byType(MarkdownRowPadding)), same(element));
+    expect(tester.renderObject(find.byType(MarkdownRowPadding)), same(box));
+    expect(box.isPromoted, isFalse);
+    expect(box.isRepaintBoundary, isFalse);
+    expect(box.debugLayer, isNull);
+  });
+
   // Mutation: as the first test; without promoted rows the edit repaints
   // every visible paragraph.
   testWidgets('after warm-up edits an edit to one visible block paints only '
@@ -172,8 +216,10 @@ void main() {
     ]);
   });
 
-  // Mutation: make the decoration anchor a boundary whether or not the row
-  // has one (`repaintBoundary: true` for `_decoratingRowBuilder`).
+  // A decorated row's anchor is its boundary from the first frame, and its
+  // padding box never becomes one. Mutation: keep a decorated row's padding
+  // box adaptive (`adaptiveRowBoundaries: hostAdaptiveRows` in the sliver),
+  // so a scrolled row nests its own layer in its anchor's.
   testWidgets('a decorated view has one boundary per row, and a decoration '
       'change adds none', (WidgetTester tester) async {
     final ValueNotifier<Set<String>> marked = ValueNotifier<Set<String>>(
@@ -196,21 +242,26 @@ void main() {
         ),
       ),
     );
-    for (int i = 1; i <= 2; i++) {
-      scroll.jumpTo(300.0 + i);
-      await tester.pump();
+    scroll.jumpTo(300);
+    await tester.pump();
+    final List<RenderMarkdownParagraph> shown = _leaves(tester).toList();
+    expect(shown.length, greaterThan(5));
+    for (final RenderMarkdownParagraph leaf in shown) {
+      expect(_boundariesAbove(leaf), 1);
     }
-    final Set<RenderMarkdownParagraph> promoted = await _painted(() async {
-      scroll.jumpTo(303);
-      await tester.pump();
+    final Set<RenderMarkdownParagraph> scrolled = await _painted(() async {
+      for (int i = 1; i <= 3; i++) {
+        scroll.jumpTo(300.0 + i);
+        await tester.pump();
+      }
     });
-    expect(promoted.length, greaterThan(5));
-    for (final RenderMarkdownParagraph leaf in promoted) {
+    expect(scrolled.intersection(shown.toSet()), isEmpty);
+    for (final RenderMarkdownParagraph leaf in _leaves(tester)) {
       expect(_boundariesAbove(leaf), 1);
     }
     marked.value = <String>{doc.blocks[12].blockId};
     await tester.pump();
-    for (final RenderMarkdownParagraph leaf in promoted) {
+    for (final RenderMarkdownParagraph leaf in _leaves(tester)) {
       expect(_boundariesAbove(leaf), 1);
     }
   });

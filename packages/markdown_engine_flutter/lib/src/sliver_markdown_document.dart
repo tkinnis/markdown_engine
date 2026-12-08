@@ -917,7 +917,6 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     required MarkdownBlockSelectionBook? itemBook,
     required bool trailingSpacing,
     required double blockSpacing,
-    required bool latePositions,
     required bool anyConsumerBuilder,
     required bool baseNeedsScope,
   }) {
@@ -958,9 +957,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       final int epoch = itemBook?.epochFor(itemId, row) ?? 0;
       final bool sameContent =
           entry != null &&
-          identical(entry.node.contentIdentity, item.contentIdentity) &&
-          identical(entry.plan, plan) &&
-          (!plan.ordered || entry.itemIndex == index);
+          identical(entry.node.contentIdentity, item.contentIdentity);
       final bool needsSelectionContainer =
           itemBook != null &&
           (sameContent
@@ -977,10 +974,15 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
           );
       final bool canReuse =
           sameContent &&
-          entry.hasBlockScope == (spanHandle != null) &&
-          (latePositions ||
-              identical(entry.node, item) ||
-              !entry.usesConsumerNodeBuilder);
+          reusableBuiltBlock(
+            builtFrom: entry.node,
+            node: item,
+            sameContext: entry.hasBlockScope == (spanHandle != null),
+            sameFacts:
+                identical(entry.plan, plan) &&
+                (!plan.ordered || entry.itemIndex == index),
+            readsSpanWhileBuilding: entry.usesConsumerNodeBuilder,
+          );
 
       final MarkdownBlockRenderContext selectionContext =
           selectionDelegate != null
@@ -1141,6 +1143,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     );
     final ValueListenable<bool>? streamActiveListenable =
         streamScope?.streamActiveListenable ?? _widgetStreamActiveNotifier;
+    final bool hostAdaptiveRows = MarkdownRowBoundaryScope.adaptiveOf(context);
     final MarkdownBlockRenderContext renderContext = MarkdownBlockRenderContext(
       theme: resolvedTheme,
       delegates: bindDocumentImagePolicy(
@@ -1163,14 +1166,17 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       softBreakAsHardBreak: widget.document.options.softBreakAsHardBreak,
       blockAnchors: _anchorRegistry,
       listMarkerPainters: _markerPainters,
-      adaptiveRowBoundaries: MarkdownRowBoundaryScope.adaptiveOf(context),
+      adaptiveRowBoundaries:
+          hostAdaptiveRows && widget.blockDecorations == null,
     );
 
     // A reading MarkdownView asks for adaptive row boundaries, which take
-    // the place of the delegate's eager ones.
+    // the place of the delegate's eager ones. With a decoration hook each
+    // row's anchor is the row's boundary instead, so a decoration change
+    // repaints only the rows whose decoration changed.
     final bool adaptiveRows = renderContext.adaptiveRowBoundaries;
     final bool delegateBoundaries =
-        widget.addRepaintBoundaries && !adaptiveRows;
+        widget.addRepaintBoundaries && !hostAdaptiveRows;
     final Widget? cached = _cachedSliver;
     if (cached != null &&
         _cachedRenderContext == renderContext &&
@@ -1320,10 +1326,13 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
 
       final bool canReuseCached =
           sameContent &&
-          entry.hasBlockScope == (spanHandle != null) &&
-          (latePositions ||
-              identical(entry.node, block) ||
-              !entry.usesConsumerNodeBuilder);
+          reusableBuiltBlock(
+            builtFrom: entry.node,
+            node: block,
+            sameContext: entry.hasBlockScope == (spanHandle != null),
+            sameFacts: true,
+            readsSpanWhileBuilding: entry.usesConsumerNodeBuilder,
+          );
 
       if (canReuseCached) {
         entry.node = block;
@@ -1415,7 +1424,6 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             itemBook: itemBook,
             trailingSpacing: trailingSpacing,
             blockSpacing: blockSpacing,
-            latePositions: latePositions,
             anyConsumerBuilder: anyConsumerBuilder,
             baseNeedsScope: baseNeedsScope,
           );
@@ -1431,7 +1439,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             renderContext: renderContext,
             trailingSpacing: trailingSpacing,
             blockSpacing: blockSpacing,
-            repaintBoundary: !delegateBoundaries && !adaptiveRows,
+            repaintBoundary: !delegateBoundaries,
           );
     final NullableIndexedWidgetBuilder rowBuilder = decoratedRow;
 
