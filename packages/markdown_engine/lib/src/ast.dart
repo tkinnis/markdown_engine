@@ -7916,6 +7916,30 @@ List<MarkdownBlockNode> _rebindBlockListIds(
       : _toUniformFrozenList(out, emptyFrozenBlockList);
 }
 
+/// Package-internal test of whether [node] is a leaf block, one with no
+/// nested blocks of its own: frontmatter, heading, paragraph, code block,
+/// table, thematic break, HTML block or math block.
+bool isLeafBlock(MarkdownBlockNode node) => switch (node) {
+  FrontmatterNode() ||
+  HeadingNode() ||
+  ParagraphNode() ||
+  CodeBlockNode() ||
+  TableNode() ||
+  ThematicBreakNode() ||
+  HtmlBlockNode() ||
+  MathBlockNode() => true,
+  BlockQuoteNode() ||
+  AlertNode() ||
+  ListNode() ||
+  ListItemNode() ||
+  DetailsBlockNode() ||
+  AlignedBlockNode() ||
+  FigureBlockNode() ||
+  DefinitionListNode() ||
+  FootnoteDefinitionNode() ||
+  FootnoteSectionNode() => false,
+};
+
 /// Package-internal helper returning a leaf block (one with no nested
 /// blocks of its own: frontmatter, heading, paragraph, code block, table,
 /// thematic break, HTML block, math block) under [id], with its content,

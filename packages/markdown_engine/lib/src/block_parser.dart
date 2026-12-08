@@ -707,6 +707,12 @@ Phase1Result parseNormalizedBlocks(
 /// boundary `([resumeOffset], [resumeLine])`, stopping as soon as an idle
 /// boundary at or after [minConvergeNewOffset] aligns (after [offsetDelta])
 /// with a recorded resumable boundary in [prevBoundaries].
+///
+/// Block ids take [idPrefix], except that the first block the slice opens
+/// takes [firstBlockId] when it is given and the slice has no frontmatter:
+/// the id of the previous block at the resume boundary, which the first
+/// block replaces. A first block that converts in place (a paragraph that
+/// becomes a table) keeps it.
 IncrementalBlockConvergenceResult parseBlocksWithConvergence({
   required String newNorm,
   required MarkdownOptions options,
@@ -716,6 +722,7 @@ IncrementalBlockConvergenceResult parseBlocksWithConvergence({
   required int offsetDelta,
   required ResumableBoundaryTable prevBoundaries,
   required String idPrefix,
+  String? firstBlockId,
 }) {
   final MarkdownBudgets budgets = options.effectiveBudgets;
   FrontmatterNode? frontmatterNode;
@@ -749,7 +756,7 @@ IncrementalBlockConvergenceResult parseBlocksWithConvergence({
     idPrefix: idPrefix,
     recordBoundaries: true,
     hasUnclosedFrontmatter: hasUnclosedFrontmatter,
-  );
+  )..firstBlockId = frontmatterNode == null ? firstBlockId : null;
 
   return engine.processLinesWithConvergence(
     frontmatter: frontmatterNode,
@@ -2210,6 +2217,7 @@ final class _BlockEngine {
     _footnoteDefs = null;
     _abbreviations = null;
     _idCounter = 0;
+    firstBlockId = null;
     _blockCount = 0;
     _blockCountStart = 0;
     _terminatedStopOffset = -1;
@@ -2293,6 +2301,10 @@ final class _BlockEngine {
   Map<String, String>? _abbreviations;
 
   int _idCounter = 0;
+
+  /// The id the first block this engine opens takes in place of one with
+  /// [idPrefix], or null when that block takes one with [idPrefix] too.
+  String? firstBlockId;
   int _blockCount = 0;
   int _subIdCounter = 0;
   bool _budgetExceeded = false;
@@ -2325,6 +2337,12 @@ final class _BlockEngine {
 
   String _nextId() {
     final int idx = ++_idCounter;
+    if (idx == 1) {
+      final String? first = firstBlockId;
+      if (first != null) {
+        return first;
+      }
+    }
     if (_idPrefixGroupOffset >= 0 && idx <= _precomputedSettledIdsPerGroup) {
       final int slot = _idPrefixGroupOffset + idx - 1;
       return slot < _precomputedSettledTotalSlots
@@ -4185,8 +4203,12 @@ final class _BlockEngine {
     }
 
     if (lastNl == -1) {
-      // Convert the paragraph block to a table in place.
-      para.blockId = _nextId();
+      // Convert the paragraph block to a table in place. A paragraph holding
+      // the engine's first block id keeps it, as the block it replaces holds
+      // that id.
+      if (!identical(para.blockId, firstBlockId)) {
+        para.blockId = _nextId();
+      }
       para.isTable = true;
       para.tableHeaderTrimmedLength = headerLine.length;
       para.tableBlockquoteDepth = bqDepth;

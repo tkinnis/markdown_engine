@@ -1106,6 +1106,31 @@ MarkdownBlockNode pairSingleWindowBlock(
   return _pairChangedBlock(prev, next, allocateId, null);
 }
 
+/// Package-internal reconciliation of a one-block window whose next block
+/// was parsed under [prev]'s `blockId`, as the incremental parser's dirty
+/// parse gives it: equal content keeps the previous ids and identity, and a
+/// changed block of the same kind keeps its own content and identity, a leaf
+/// as [next] itself, which already holds [prev]'s id, and a container with
+/// its nested blocks paired as [pairSingleWindowBlock] pairs them. Returns
+/// null for a block of another kind, which must not keep [prev]'s id.
+MarkdownBlockNode? pairWindowBlockParsedUnderItsId(
+  MarkdownBlockNode prev,
+  MarkdownBlockNode next,
+  String Function(String) allocateId,
+) {
+  assert(next.blockId == prev.blockId);
+  if (blockContentEqualsNoHash(prev, next)) {
+    return rebindMatchedBlock(prev, next);
+  }
+  if (prev.runtimeType != next.runtimeType || prev is FootnoteSectionNode) {
+    return null;
+  }
+  if (isLeafBlock(next)) {
+    return next;
+  }
+  return _pairChangedBlock(prev, next, allocateId, null);
+}
+
 MarkdownDocument _reconcileBlockIdsImpl(
   MarkdownDocument previous,
   MarkdownDocument next,

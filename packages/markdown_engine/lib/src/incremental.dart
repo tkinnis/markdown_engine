@@ -492,6 +492,12 @@ final class IncrementalMarkdownParser {
         ? _precomputedIncPrefixes[nextIdGen]
         : 'inc$nextIdGen-';
     final int offsetDelta = normNewEnd - normOldEnd;
+    // The dirty parse's first block replaces the previous block at the
+    // resume boundary, so it is parsed under that block's id: a changed block
+    // of the same kind then keeps its id without a copy.
+    final String? windowBlockId = prefixCount < prevBlocks.length
+        ? prevBlocks[prefixCount].blockId
+        : null;
 
     final IncrementalBlockConvergenceResult conv = parseBlocksWithConvergence(
       newNorm: newNorm,
@@ -502,6 +508,7 @@ final class IncrementalMarkdownParser {
       offsetDelta: offsetDelta,
       prevBoundaries: prevBoundaries,
       idPrefix: dirtyIdPrefix,
+      firstBlockId: windowBlockId,
     );
     final Phase1Result dirtyPhase1 = conv.phase1;
 
@@ -601,7 +608,7 @@ final class IncrementalMarkdownParser {
         : 0;
 
     final int oldMiddleLen = suffixStartIdx - prefixCount;
-    if (oldMiddleLen > 0 && dirtyBlocks.isNotEmpty) {
+    if (dirtyBlocks.isNotEmpty && (oldMiddleLen > 0 || windowBlockId != null)) {
       final ({List<MarkdownBlockNode> blocks, int nextIdGen}) resolved =
           _resolveDirtyWindow(
             prevBlocks: prevBlocks,
@@ -609,6 +616,8 @@ final class IncrementalMarkdownParser {
             prevEnd: suffixStartIdx,
             dirtyBlocks: dirtyBlocks,
             baseGen: baseGen,
+            windowBlockId: windowBlockId,
+            dirtyIdPrefix: dirtyIdPrefix,
           );
       dirtyBlocks = resolved.blocks;
       nextIdGen = resolved.nextIdGen;
@@ -1737,10 +1746,24 @@ int _commonSuffixLen(String a, String b, int maxSuffix) {
 }
 
 /// Reconciles the blocks of an edit's dirty window, [dirtyBlocks] (parsed
-/// with the ids of generation `baseGen + 1`), against the previous blocks
+/// with the ids of generation `baseGen + 1`, with [dirtyIdPrefix], except a
+/// first block parsed under [windowBlockId]), against the previous blocks
 /// `[prevStart, prevEnd)` they replace, and returns them with the document's
 /// id generation, which advances past [baseGen] only when the result holds an
 /// id of a new generation.
+///
+/// [windowBlockId] is the id of `prevBlocks[prevStart]`, the block the first
+/// dirty block replaces, or null when the window starts at the document's
+/// end. The dirty parse gives it to the first block it opens, which is the
+/// first dirty block or, when a container is built around blocks already
+/// parsed (a figure, a definition list), nested in it. A first dirty block
+/// that holds it and pairs with that block (one block on each side, of the
+/// same kind) keeps it, with no copy for a leaf. Anywhere else it is given
+/// back for the id the dirty parse would otherwise have given, so an inserted
+/// block does not share the id of the block kept after it and a block of
+/// another kind, or a nested one, takes a fresh id; the slice reconciler
+/// gives every block it returns, nested ones included, a previous block's id
+/// or a fresh one, so a window it reconciles needs no such step.
 ///
 /// A window of one block on each side, neither a list, pairs the two blocks
 /// directly: a nested block left unmatched keeps the dirty parse's id, which
@@ -1754,29 +1777,66 @@ int _commonSuffixLen(String a, String b, int maxSuffix) {
   required int prevEnd,
   required List<MarkdownBlockNode> dirtyBlocks,
   required int baseGen,
+  required String? windowBlockId,
+  required String dirtyIdPrefix,
 }) {
   final int dirtyGen = baseGen + 1;
-  if (prevEnd - prevStart == 1 &&
+  final int prevLen = prevEnd - prevStart;
+  final MarkdownBlockNode first = dirtyBlocks[0];
+  assert(() {
+    for (int i = 1; i < dirtyBlocks.length; i++) {
+      if (windowBlockId != null &&
+          _holdsBlockId(dirtyBlocks[i], windowBlockId)) {
+        return false;
+      }
+    }
+    return true;
+  }(), 'Only the first dirty block may hold the window block id.');
+  if (prevLen == 0) {
+    return (
+      blocks: windowBlockId != null && _holdsBlockId(first, windowBlockId)
+          ? _giveBackWindowBlockId(dirtyBlocks, windowBlockId, dirtyIdPrefix)
+          : dirtyBlocks,
+      nextIdGen: dirtyGen,
+    );
+  }
+  if (prevLen == 1 &&
       dirtyBlocks.length == 1 &&
       prevBlocks[prevStart] is! ListNode &&
-      dirtyBlocks[0] is! ListNode) {
-    final MarkdownBlockNode newSingle = dirtyBlocks[0];
+      first is! ListNode) {
+    final MarkdownBlockNode prev = prevBlocks[prevStart];
+    List<MarkdownBlockNode> window = dirtyBlocks;
+    if (windowBlockId != null && first.blockId == windowBlockId) {
+      final MarkdownBlockNode? paired = pairWindowBlockParsedUnderItsId(
+        prev,
+        first,
+        _keepDirtyId,
+      );
+      if (identical(paired, first)) {
+        // A leaf, whose only id is the previous block's.
+        return (blocks: dirtyBlocks, nextIdGen: baseGen);
+      }
+      if (paired != null) {
+        return _singlePairedWindow(paired, baseGen);
+      }
+    }
+    if (windowBlockId != null && _holdsBlockId(first, windowBlockId)) {
+      window = _giveBackWindowBlockId(
+        dirtyBlocks,
+        windowBlockId,
+        dirtyIdPrefix,
+      );
+    }
+    final MarkdownBlockNode newSingle = window[0];
     final MarkdownBlockNode resolved = pairSingleWindowBlock(
-      prevBlocks[prevStart],
+      prev,
       newSingle,
       _keepDirtyId,
     );
     if (identical(resolved, newSingle)) {
-      return (blocks: dirtyBlocks, nextIdGen: dirtyGen);
+      return (blocks: window, nextIdGen: dirtyGen);
     }
-    // The window's blocks are only read, and copied into the document's own
-    // list, so the one paired block needs no frozen view.
-    return (
-      blocks: List<MarkdownBlockNode>.filled(1, resolved),
-      nextIdGen: maxIdGenerationInBlock(resolved) == dirtyGen
-          ? dirtyGen
-          : baseGen,
-    );
+    return _singlePairedWindow(resolved, baseGen);
   }
   final ({List<MarkdownBlockNode> blocks, int nextIdGen}) reconciled =
       reconcileBlockSlice(
@@ -1786,10 +1846,89 @@ int _commonSuffixLen(String a, String b, int maxSuffix) {
         nextBlocks: dirtyBlocks,
         initialMaxGen: dirtyGen,
       );
+  assert(
+    windowBlockId == null ||
+        reconciled.blocks
+                .where((MarkdownBlockNode b) => _holdsBlockId(b, windowBlockId))
+                .length <=
+            1,
+    'The slice reconciler gives the window block id to one block at most.',
+  );
   return (
     blocks: reconciled.blocks,
     nextIdGen: reconciled.nextIdGen > dirtyGen ? reconciled.nextIdGen : baseGen,
   );
+}
+
+/// A one-block window holding [paired], a block that takes a previous
+/// block's id, with the generation of the ids it holds.
+({List<MarkdownBlockNode> blocks, int nextIdGen}) _singlePairedWindow(
+  MarkdownBlockNode paired,
+  int baseGen,
+) {
+  final int dirtyGen = baseGen + 1;
+  // The window's blocks are only read, and copied into the document's own
+  // list, so the one paired block needs no frozen view.
+  return (
+    blocks: List<MarkdownBlockNode>.filled(1, paired),
+    nextIdGen: maxIdGenerationInBlock(paired) == dirtyGen ? dirtyGen : baseGen,
+  );
+}
+
+/// [dirtyBlocks] with [windowBlockId], which the first block or one nested in
+/// it holds, replaced by the id the dirty parse gives the first block it
+/// opens when it has no window block id, which no other block holds.
+List<MarkdownBlockNode> _giveBackWindowBlockId(
+  List<MarkdownBlockNode> dirtyBlocks,
+  String windowBlockId,
+  String dirtyIdPrefix,
+) {
+  final String fresh = '${dirtyIdPrefix}b-1';
+  final List<MarkdownBlockNode> out = List<MarkdownBlockNode>.of(
+    dirtyBlocks,
+    growable: false,
+  );
+  out[0] = rebindBlockIdsWithAllocator(
+    dirtyBlocks[0],
+    (String id) => id == windowBlockId ? fresh : id,
+  );
+  return out;
+}
+
+/// Whether [block] or a block nested in it holds [id].
+bool _holdsBlockId(MarkdownBlockNode block, String id) {
+  if (block.blockId == id) {
+    return true;
+  }
+  final List<MarkdownBlockNode> children = switch (block) {
+    BlockQuoteNode() => rawBlockQuoteChildren(block),
+    AlertNode() => rawAlertChildren(block),
+    ListNode() => rawListItems(block),
+    ListItemNode() => rawListItemChildren(block),
+    DetailsBlockNode() => rawDetailsChildren(block),
+    AlignedBlockNode() => rawAlignedChildren(block),
+    FigureBlockNode() => rawFigureChildren(block),
+    FootnoteDefinitionNode() => rawFootnoteDefChildren(block),
+    FootnoteSectionNode() => rawFootnoteSectionDefs(block),
+    DefinitionListNode() => <MarkdownBlockNode>[
+      for (final DefinitionGroup g in block.groups)
+        for (final List<MarkdownBlockNode> d in g.definitions) ...d,
+    ],
+    FrontmatterNode() ||
+    HeadingNode() ||
+    ParagraphNode() ||
+    CodeBlockNode() ||
+    TableNode() ||
+    ThematicBreakNode() ||
+    HtmlBlockNode() ||
+    MathBlockNode() => const <MarkdownBlockNode>[],
+  };
+  for (int i = 0; i < children.length; i++) {
+    if (_holdsBlockId(children[i], id)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /// The allocator of a one-block window: a nested block left unmatched keeps

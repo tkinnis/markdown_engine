@@ -74,11 +74,13 @@ void main() {
   final IncrementalMarkdownParser parser = IncrementalMarkdownParser();
 
   group('the incremental parser pairs a changed block by position', () {
-    // Mutations: pair with the old identity (`rebindMatchedBlock` in place
-    // of `_pairChangedBlock` in `pairSingleWindowBlock`); keep the dirty
-    // window's fresh id for a changed block (return the dirty block from
-    // `pairSingleWindowBlock`); advance the generation on every key (drop
-    // `nextIdGen = baseGen` in `parseIncremental`).
+    // Mutations: pair with the old identity (return
+    // `rebindMatchedBlock(prev, next)` for a changed leaf in
+    // `pairWindowBlockParsedUnderItsId`); keep the dirty window's fresh id
+    // for a changed block (return null for a changed block of the same kind
+    // from `pairWindowBlockParsedUnderItsId` and the dirty block from
+    // `pairSingleWindowBlock`); advance the generation on every key (return
+    // `dirtyGen` for a paired leaf from `_resolveDirtyWindow`).
     test('a key in a mid-document paragraph keeps its id, takes a new '
         'identity and allocates no generation', () {
       const String src = '# Title\n\nalpha beta\n\nlast\n';
@@ -99,9 +101,48 @@ void main() {
       }
     });
 
+    // Mutations: parse the window without the previous block's id (pass
+    // `firstBlockId: null` from `parseIncremental`), so the paired block is a
+    // copy of the parsed one; give a table a fresh id when the paragraph it
+    // converts from holds the window's id (drop the `identical` test before
+    // `para.blockId = _nextId()` in the block parser).
+    test('a key in a leaf block between unchanged neighbours keeps the block '
+        'the dirty parse built, under the previous id', () {
+      final Map<String, (String, String)> cases = <String, (String, String)>{
+        'paragraph': ('# Title\n\nalpha beta\n\nlast\n', ' beta'),
+        'heading': ('# Title\n\n## head line\n\nlast\n', ' line'),
+        'fenced code': ('# Title\n\n```\ncode\n```\n\nlast\n', 'code'),
+        'table cell': (
+          '# Title\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\nlast\n',
+          ' 2 |',
+        ),
+      };
+      for (final MapEntry<String, (String, String)> c in cases.entries) {
+        final (String src, String find) = c.value;
+        final IncrementalParseResult r0 = parser.parseIncremental(src);
+        final int gen0 = maxIdGenerationInDoc(r0.document);
+        final IncrementalParseResult r1 = _key(
+          parser,
+          r0,
+          src.indexOf(find),
+          'x',
+        );
+        final MarkdownBlockNode after = r1.document.blocks[1];
+        _expectPaired(r0.document.blocks[1], after);
+        // A parsed block is its own identity; a copy carries its source's.
+        expect(identical(after.contentIdentity, after), isTrue, reason: c.key);
+        expect(maxIdGenerationInDoc(r1.document), gen0, reason: c.key);
+        expect(
+          r1.document.toHtml(),
+          _engine.parse(r1.document.source).toHtml(),
+          reason: c.key,
+        );
+      }
+    });
+
     // Mutation: never advance the generation for a one-block window (return
-    // `baseGen` from `_resolveDirtyWindow` for a paired block), so the next
-    // key's dirty parse reuses an id the document holds.
+    // `baseGen` from `_singlePairedWindow`), so the next key's dirty parse
+    // reuses an id the document holds.
     test('a paired container that keeps a new nested block advances the id '
         'generation, and the next key allocates no id the document holds', () {
       const String src = 'A\n\n> one\n\nB\n';
@@ -144,8 +185,9 @@ void main() {
       expect(computed, 0);
     });
 
-    // Mutation: restrict pairing to paragraphs (return fresh ids from
-    // `pairSingleWindowBlock` for any other kind).
+    // Mutation: restrict pairing to paragraphs (return null from
+    // `pairWindowBlockParsedUnderItsId`, and fresh ids from
+    // `pairSingleWindowBlock`, for any other kind).
     group('every kind of block pairs, at the top level and nested', () {
       final Map<String, (String, String, String)> cases =
           <String, (String, String, String)>{
@@ -210,8 +252,9 @@ void main() {
 
   group('a gap of any other shape keeps fresh ids', () {
     // Mutations: pair regardless of kind (drop the `runtimeType` term of
-    // `_pairPositionalGaps` and `pairSingleWindowBlock`); pair the sole
-    // unmatched blocks of a window without the neighbour check.
+    // `_pairPositionalGaps`, `pairSingleWindowBlock` and
+    // `pairWindowBlockParsedUnderItsId`); pair the sole unmatched blocks of a
+    // window without the neighbour check.
     test('typing "# " at the start of a paragraph gives the heading a fresh '
         'id', () {
       const String src = 'A\n\nhello\n\nB\n';
@@ -281,6 +324,76 @@ void main() {
         for (final MarkdownBlockNode b in r0.document.blocks) b.blockId,
       };
       expect(prevIds.contains(r1.document.blocks[1].blockId), isFalse);
+    });
+  });
+
+  group('a dirty block that does not pair gives the previous id back', () {
+    // Mutation: keep the window's id on an inserted block (return
+    // `dirtyBlocks` unchanged when `prevLen == 0` in `_resolveDirtyWindow`).
+    test('a paragraph inserted before an unchanged one takes a fresh id and '
+        'the kept paragraph keeps its own', () {
+      const String src = '# Title\n\nalpha\n\nlast\n';
+      final IncrementalParseResult r0 = parser.parseIncremental(src);
+      final IncrementalParseResult r1 = _key(
+        parser,
+        r0,
+        src.indexOf('alpha'),
+        'new\n\n',
+      );
+      final List<MarkdownBlockNode> b0 = r0.document.blocks;
+      final List<MarkdownBlockNode> b1 = r1.document.blocks;
+      expect(b1, hasLength(4));
+      expect(b1[2].blockId, b0[1].blockId);
+      expect(identical(b1[2].contentIdentity, b0[1].contentIdentity), isTrue);
+      expect(<String>{
+        for (final MarkdownBlockNode b in b0) b.blockId,
+      }, isNot(contains(b1[1].blockId)));
+    });
+
+    // Mutation: let a block of another kind keep the window's id (return
+    // `next` in place of null for another kind from
+    // `pairWindowBlockParsedUnderItsId`).
+    test('a paragraph that becomes a table takes a fresh id', () {
+      const String src = '# Title\n\n| a | b |\n\nlast\n';
+      final IncrementalParseResult r0 = parser.parseIncremental(src);
+      final IncrementalParseResult r1 = _key(
+        parser,
+        r0,
+        src.indexOf('| b |') + 5,
+        '\n| - | - |',
+      );
+      expect(r1.document.blocks[1], isA<TableNode>());
+      expect(
+        r1.document.blocks[1].blockId,
+        isNot(r0.document.blocks[1].blockId),
+      );
+    });
+
+    // Mutation: give the id back only when the first dirty block holds it
+    // itself (test `first.blockId == windowBlockId` in place of
+    // `_holdsBlockId` in the one-block path of `_resolveDirtyWindow`), so a
+    // figure's first child keeps the figure's id beside the figure.
+    test('a figure built around the block that holds the id keeps its own '
+        'id and its new children take fresh ones', () {
+      const String src =
+          '# Title\n\n<figure>\nsome *text*\n\n'
+          '<figcaption>cap</figcaption>\n\n</figure>\n\nlast\n';
+      final IncrementalParseResult r0 = parser.parseIncremental(src);
+      final IncrementalParseResult r1 = _key(
+        parser,
+        r0,
+        src.indexOf('text*') + 5,
+        'x\n\nnew para',
+      );
+      final FigureBlockNode f0 = r0.document.blocks[1] as FigureBlockNode;
+      final FigureBlockNode f1 = r1.document.blocks[1] as FigureBlockNode;
+      _expectPaired(f0, f1);
+      expect(f1.children, hasLength(2));
+      final List<String> ids = <String>[
+        for (final MarkdownBlockNode b in _allBlocks(r1.document)) b.blockId,
+      ];
+      expect(ids.toSet(), hasLength(ids.length));
+      expect(r1.document.toHtml(), _engine.parse(r1.document.source).toHtml());
     });
   });
 
@@ -575,9 +688,8 @@ void main() {
     expect(pairs, greaterThan(100));
   });
 
-  // Mutation: in the single dirty block path, report no kept dirty id
-  // (`newGenerationUsed = false`), so a later key reuses a generation whose
-  // ids are still in the document.
+  // Mutation: let a window's block of another kind keep the previous block's
+  // id (drop the `runtimeType` term of `pairWindowBlockParsedUnderItsId`).
   test('200 random keys over the K56 fixture keep ids unique and match a '
       'full parse', () {
     final Random rng = Random(56);
