@@ -417,6 +417,10 @@ MarkdownBlockNode _pairChangedBlock(
   String Function(String) allocateId,
   ReconcileTelemetry? telemetry,
 ) {
+  final MarkdownBlockNode? leaf = rebindLeafBlockId(next, prev.blockId);
+  if (leaf != null) {
+    return leaf;
+  }
   if (prev is ListNode && next is ListNode) {
     final Map<int, _PendingListReconcile> plans =
         <int, _PendingListReconcile>{};
@@ -2580,6 +2584,11 @@ int maxIdGenerationInDoc(MarkdownDocument doc) {
   }
   return maxGen;
 }
+
+/// Package-internal helper returning the highest id generation [block] and
+/// its nested blocks hold.
+int maxIdGenerationInBlock(MarkdownBlockNode block) =>
+    _scanMaxIdGenInBlock(block, 0);
 
 int _scanMaxIdGenInBlock(MarkdownBlockNode block, int currentMax) {
   int maxGen = currentMax;

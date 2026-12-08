@@ -600,50 +600,19 @@ final class IncrementalMarkdownParser {
         ? (conv.convergedNewLine - conv.convergedOldLine)
         : 0;
 
-    // Whether the result holds an id of the dirty parse's generation (or of
-    // a later one the slice reconciler allocated); the document's generation
-    // advances only then.
-    bool newGenerationUsed = dirtyBlocks.isNotEmpty;
     final int oldMiddleLen = suffixStartIdx - prefixCount;
     if (oldMiddleLen > 0 && dirtyBlocks.isNotEmpty) {
-      if (oldMiddleLen == 1 &&
-          dirtyBlocks.length == 1 &&
-          prevBlocks[prefixCount] is! ListNode &&
-          dirtyBlocks[0] is! ListNode) {
-        // One block between unchanged neighbours: the dirty parse's ids are
-        // already collision-free, so a nested block left unmatched keeps
-        // its own id.
-        bool keptDirtyId = false;
-        final MarkdownBlockNode newSingle = dirtyBlocks[0];
-        final MarkdownBlockNode resolved = pairSingleWindowBlock(
-          prevBlocks[prefixCount],
-          newSingle,
-          (String id) {
-            keptDirtyId = true;
-            return id;
-          },
-        );
-        if (!identical(resolved, newSingle)) {
-          dirtyBlocks = freezeFreshList(<MarkdownBlockNode>[resolved]);
-        }
-        newGenerationUsed = keptDirtyId;
-      } else {
-        final ({List<MarkdownBlockNode> blocks, int nextIdGen}) reconciled =
-            reconcileBlockSlice(
-              prevBlocks: prevBlocks,
-              prevStart: prefixCount,
-              prevEnd: suffixStartIdx,
-              nextBlocks: dirtyBlocks,
-              initialMaxGen: nextIdGen,
-            );
-        dirtyBlocks = reconciled.blocks;
-        newGenerationUsed = reconciled.nextIdGen > nextIdGen;
-        if (newGenerationUsed) {
-          nextIdGen = reconciled.nextIdGen;
-        }
-      }
-    }
-    if (!newGenerationUsed) {
+      final ({List<MarkdownBlockNode> blocks, int nextIdGen}) resolved =
+          _resolveDirtyWindow(
+            prevBlocks: prevBlocks,
+            prevStart: prefixCount,
+            prevEnd: suffixStartIdx,
+            dirtyBlocks: dirtyBlocks,
+            baseGen: baseGen,
+          );
+      dirtyBlocks = resolved.blocks;
+      nextIdGen = resolved.nextIdGen;
+    } else if (dirtyBlocks.isEmpty) {
       nextIdGen = baseGen;
     }
 
@@ -1766,3 +1735,61 @@ int _commonSuffixLen(String a, String b, int maxSuffix) {
   }
   return s;
 }
+
+/// Reconciles the blocks of an edit's dirty window, [dirtyBlocks] (parsed
+/// with the ids of generation `baseGen + 1`), against the previous blocks
+/// `[prevStart, prevEnd)` they replace, and returns them with the document's
+/// id generation, which advances past [baseGen] only when the result holds an
+/// id of a new generation.
+///
+/// A window of one block on each side, neither a list, pairs the two blocks
+/// directly: a nested block left unmatched keeps the dirty parse's id, which
+/// is already collision-free. Any other window goes through the slice
+/// reconciler. Kept out of `parseIncremental` so that function compiles as it
+/// would without it.
+@pragma('vm:never-inline')
+({List<MarkdownBlockNode> blocks, int nextIdGen}) _resolveDirtyWindow({
+  required List<MarkdownBlockNode> prevBlocks,
+  required int prevStart,
+  required int prevEnd,
+  required List<MarkdownBlockNode> dirtyBlocks,
+  required int baseGen,
+}) {
+  final int dirtyGen = baseGen + 1;
+  if (prevEnd - prevStart == 1 &&
+      dirtyBlocks.length == 1 &&
+      prevBlocks[prevStart] is! ListNode &&
+      dirtyBlocks[0] is! ListNode) {
+    final MarkdownBlockNode newSingle = dirtyBlocks[0];
+    final MarkdownBlockNode resolved = pairSingleWindowBlock(
+      prevBlocks[prevStart],
+      newSingle,
+      _keepDirtyId,
+    );
+    if (identical(resolved, newSingle)) {
+      return (blocks: dirtyBlocks, nextIdGen: dirtyGen);
+    }
+    return (
+      blocks: freezeFreshList(<MarkdownBlockNode>[resolved]),
+      nextIdGen: maxIdGenerationInBlock(resolved) == dirtyGen
+          ? dirtyGen
+          : baseGen,
+    );
+  }
+  final ({List<MarkdownBlockNode> blocks, int nextIdGen}) reconciled =
+      reconcileBlockSlice(
+        prevBlocks: prevBlocks,
+        prevStart: prevStart,
+        prevEnd: prevEnd,
+        nextBlocks: dirtyBlocks,
+        initialMaxGen: dirtyGen,
+      );
+  return (
+    blocks: reconciled.blocks,
+    nextIdGen: reconciled.nextIdGen > dirtyGen ? reconciled.nextIdGen : baseGen,
+  );
+}
+
+/// The allocator of a one-block window: a nested block left unmatched keeps
+/// the dirty parse's id, which no other block of the document holds.
+String _keepDirtyId(String id) => id;

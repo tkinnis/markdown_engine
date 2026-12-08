@@ -99,6 +99,37 @@ void main() {
       }
     });
 
+    // Mutation: never advance the generation for a one-block window (return
+    // `baseGen` from `_resolveDirtyWindow` for a paired block), so the next
+    // key's dirty parse reuses an id the document holds.
+    test('a paired container that keeps a new nested block advances the id '
+        'generation, and the next key allocates no id the document holds', () {
+      const String src = 'A\n\n> one\n\nB\n';
+      final IncrementalParseResult r0 = parser.parseIncremental(src);
+      final int gen0 = maxIdGenerationInDoc(r0.document);
+      final IncrementalParseResult r1 = _key(
+        parser,
+        r0,
+        src.indexOf('one') + 3,
+        '\n>\n> two',
+      );
+      final BlockQuoteNode q0 = r0.document.blocks[1] as BlockQuoteNode;
+      final BlockQuoteNode q1 = r1.document.blocks[1] as BlockQuoteNode;
+      _expectPaired(q0, q1);
+      expect(q1.children, hasLength(2));
+      expect(maxIdGenerationInDoc(r1.document), gen0 + 1);
+      final IncrementalParseResult r2 = _key(
+        parser,
+        r1,
+        r1.document.source.indexOf('two') + 3,
+        '\n>\n> three',
+      );
+      final List<String> ids = <String>[
+        for (final MarkdownBlockNode b in _allBlocks(r2.document)) b.blockId,
+      ];
+      expect(ids.toSet(), hasLength(ids.length));
+    });
+
     // Mutation: build the paired copy with an identity of its own (pass
     // `contentIdentity: null`), so the hash the matcher computed is lost.
     test('a paired block reuses the content hash the matcher computed', () {

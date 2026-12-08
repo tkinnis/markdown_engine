@@ -7916,15 +7916,20 @@ List<MarkdownBlockNode> _rebindBlockListIds(
       : _toUniformFrozenList(out, emptyFrozenBlockList);
 }
 
-/// Package-internal helper ensuring [node] and its nested block children have
-/// collision-free `blockId`s via [allocateId] while keeping each node's
-/// `contentIdentity` and [SourceSpan] unchanged without touching
-/// `_contentHashCache`.
-MarkdownBlockNode rebindBlockIdsWithAllocator(
+/// Package-internal helper returning a leaf block (one with no nested
+/// blocks of its own: frontmatter, heading, paragraph, code block, table,
+/// thematic break, HTML block, math block) under [id], with its content,
+/// [SourceSpan] and `contentIdentity` unchanged, or the block itself when it
+/// already has [id]; `null` for a block with nested blocks. The copy shares
+/// [node]'s own frozen lists, as it stands for [node] itself.
+MarkdownBlockNode? rebindLeafBlockId(MarkdownBlockNode node, String id) =>
+    _rebindLeafBlockId(node, id, shareLists: true);
+
+MarkdownBlockNode? _rebindLeafBlockId(
   MarkdownBlockNode node,
-  String Function(String currentId) allocateId,
-) {
-  final String assignedId = allocateId(node.blockId);
+  String assignedId, {
+  bool shareLists = false,
+}) {
   switch (node) {
     case FrontmatterNode():
       if (assignedId == node.blockId) {
@@ -7948,7 +7953,9 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
           slug: node._slug,
           lazySlug: node._lazySlug,
           explicitId: node.explicitId,
-          children: _toUniformFrozenList(node._children, emptyFrozenInlineList),
+          children: shareLists
+              ? node._children
+              : _toUniformFrozenList(node._children, emptyFrozenInlineList),
           isSetext: node.isSetext,
           span: node.span,
           contentIdentity: node.contentIdentity,
@@ -7975,7 +7982,9 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
       if (node._childOffsetDelta == 0 && node._childLineDelta == 0) {
         return ParagraphNode._frozen(
           blockId: assignedId,
-          children: _toUniformFrozenList(node._children, emptyFrozenInlineList),
+          children: shareLists
+              ? node._children
+              : _toUniformFrozenList(node._children, emptyFrozenInlineList),
           span: node.span,
           contentIdentity: node.contentIdentity,
         );
@@ -8003,6 +8012,111 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
         span: node.span,
         contentIdentity: node.contentIdentity,
       );
+    case TableNode():
+      if (assignedId == node.blockId) {
+        return node;
+      }
+      if (node._childOffsetDelta == 0 && node._childLineDelta == 0) {
+        return TableNode._frozen(
+          blockId: assignedId,
+          alignments: shareLists
+              ? node._alignments
+              : _toUniformFrozenList(
+                  node._alignments,
+                  _emptyFrozenTableAlignments,
+                ),
+          headers: shareLists
+              ? node._headers
+              : _toUniformFrozenList(node._headers, emptyFrozenTableCellList),
+          rows: shareLists ? node._rows : _toUniformFrozenTableRows(node._rows),
+          span: node.span,
+          contentIdentity: node.contentIdentity,
+        );
+      }
+      return TableNode._shifted(
+        blockId: assignedId,
+        alignments: node._alignments,
+        headers: node._headers,
+        rows: node._rows,
+        span: node.span,
+        childOffsetDelta: node._childOffsetDelta,
+        childLineDelta: node._childLineDelta,
+        contentIdentity: node.contentIdentity,
+      );
+    case ThematicBreakNode():
+      if (assignedId == node.blockId) {
+        return node;
+      }
+      return ThematicBreakNode._frozen(
+        blockId: assignedId,
+        span: node.span,
+        contentIdentity: node.contentIdentity,
+      );
+    case HtmlBlockNode():
+      if (assignedId == node.blockId) {
+        return node;
+      }
+      final ResolvedHtmlFragment? reboundPre = node._preResolved == null
+          ? null
+          : rebindResolvedHtmlFragmentIds(
+              node._preResolved,
+              node.blockId,
+              assignedId,
+            );
+      return createShiftedHtmlBlockNode(
+        blockId: assignedId,
+        literal: node.literal,
+        blockType: node.blockType,
+        span: node.span,
+        contentIdentity: node.contentIdentity,
+        options: node._options,
+        preResolved: reboundPre,
+        childOffsetDelta: node._childOffsetDelta,
+        childLineDelta: node._childLineDelta,
+      );
+    case MathBlockNode():
+      if (assignedId == node.blockId) {
+        return node;
+      }
+      return MathBlockNode._frozen(
+        blockId: assignedId,
+        latex: node.latex,
+        span: node.span,
+        contentIdentity: node.contentIdentity,
+      );
+    case BlockQuoteNode():
+    case AlertNode():
+    case ListNode():
+    case ListItemNode():
+    case DetailsBlockNode():
+    case AlignedBlockNode():
+    case FigureBlockNode():
+    case DefinitionListNode():
+    case FootnoteDefinitionNode():
+    case FootnoteSectionNode():
+      return null;
+  }
+}
+
+/// Package-internal helper ensuring [node] and its nested block children have
+/// collision-free `blockId`s via [allocateId] while keeping each node's
+/// `contentIdentity` and [SourceSpan] unchanged without touching
+/// `_contentHashCache`.
+MarkdownBlockNode rebindBlockIdsWithAllocator(
+  MarkdownBlockNode node,
+  String Function(String currentId) allocateId,
+) {
+  final String assignedId = allocateId(node.blockId);
+  switch (node) {
+    case FrontmatterNode():
+    case HeadingNode():
+    case ParagraphNode():
+    case CodeBlockNode():
+    case TableNode():
+    case ThematicBreakNode():
+    case HtmlBlockNode():
+    case MathBlockNode():
+      return _rebindLeafBlockId(node, assignedId)!;
     case BlockQuoteNode():
       final List<MarkdownBlockNode> children = node.children;
       final List<MarkdownBlockNode> rebound = _rebindBlockListIds(
@@ -8083,67 +8197,6 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
         span: node.span,
         contentIdentity: node.contentIdentity,
       );
-    case TableNode():
-      if (assignedId == node.blockId) {
-        return node;
-      }
-      if (node._childOffsetDelta == 0 && node._childLineDelta == 0) {
-        return TableNode._frozen(
-          blockId: assignedId,
-          alignments: _toUniformFrozenList(
-            node._alignments,
-            _emptyFrozenTableAlignments,
-          ),
-          headers: _toUniformFrozenList(
-            node._headers,
-            emptyFrozenTableCellList,
-          ),
-          rows: _toUniformFrozenTableRows(node._rows),
-          span: node.span,
-          contentIdentity: node.contentIdentity,
-        );
-      }
-      return TableNode._shifted(
-        blockId: assignedId,
-        alignments: node._alignments,
-        headers: node._headers,
-        rows: node._rows,
-        span: node.span,
-        childOffsetDelta: node._childOffsetDelta,
-        childLineDelta: node._childLineDelta,
-        contentIdentity: node.contentIdentity,
-      );
-    case ThematicBreakNode():
-      if (assignedId == node.blockId) {
-        return node;
-      }
-      return ThematicBreakNode._frozen(
-        blockId: assignedId,
-        span: node.span,
-        contentIdentity: node.contentIdentity,
-      );
-    case HtmlBlockNode():
-      if (assignedId == node.blockId) {
-        return node;
-      }
-      final ResolvedHtmlFragment? reboundPre = node._preResolved == null
-          ? null
-          : rebindResolvedHtmlFragmentIds(
-              node._preResolved,
-              node.blockId,
-              assignedId,
-            );
-      return createShiftedHtmlBlockNode(
-        blockId: assignedId,
-        literal: node.literal,
-        blockType: node.blockType,
-        span: node.span,
-        contentIdentity: node.contentIdentity,
-        options: node._options,
-        preResolved: reboundPre,
-        childOffsetDelta: node._childOffsetDelta,
-        childLineDelta: node._childLineDelta,
-      );
     case DetailsBlockNode():
       final List<MarkdownBlockNode> children = node.children;
       final List<MarkdownBlockNode> rebound = _rebindBlockListIds(
@@ -8200,16 +8253,6 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
           node.captionInlines,
           emptyFrozenInlineList,
         ),
-        span: node.span,
-        contentIdentity: node.contentIdentity,
-      );
-    case MathBlockNode():
-      if (assignedId == node.blockId) {
-        return node;
-      }
-      return MathBlockNode._frozen(
-        blockId: assignedId,
-        latex: node.latex,
         span: node.span,
         contentIdentity: node.contentIdentity,
       );
@@ -8325,6 +8368,14 @@ MarkdownBlockNode rebindChangedBlock(
   assert(prev.runtimeType == next.runtimeType);
   assert(next is! ListNode);
   final String id = prev.blockId;
+  final MarkdownBlockNode? leaf = _rebindLeafBlockId(
+    next,
+    id,
+    shareLists: true,
+  );
+  if (leaf != null) {
+    return leaf;
+  }
   final Object identity = next.contentIdentity;
   List<MarkdownBlockNode> frozenChildren(
     List<MarkdownBlockNode> p,
