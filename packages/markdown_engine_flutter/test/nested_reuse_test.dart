@@ -9,7 +9,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderObject, debugOnProfilePaint;
 import 'package:flutter/services.dart' show MethodCall, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:markdown_engine/markdown_engine.dart' show ListNode;
+import 'package:markdown_engine/markdown_engine.dart'
+    show ListItemNode, ListNode, SourceSpan;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show MarkdownParagraphLeaf, RenderMarkdownParagraph;
@@ -303,6 +304,81 @@ void main() {
       }
       expect(kept, greaterThan(5));
     }
+  });
+
+  // Mutation: rebuild an item row of a list built item by item without its
+  // last rebuild's nested blocks (`buildInner()` in place of
+  // `_nestedReuse.rebuild(itemId, buildInner)` in `_virtualRowBuilder`).
+  testWidgets('in a long list built item by item, the default, a key in one '
+      'nested block of an item keeps its other nested blocks', (
+    WidgetTester tester,
+  ) async {
+    Widget host(MarkdownDocument doc) => MaterialApp(
+      home: Scaffold(
+        body: SizedBox(
+          width: 800,
+          height: 600,
+          child: MarkdownView.document(document: doc, cacheExtent: 100000),
+        ),
+      ),
+    );
+    IncrementalParseResult r = _parser.parseIncremental(
+      <String>[
+        for (int i = 0; i < 71; i++) '- Item $i first\n\n  Item $i second',
+      ].join('\n\n'),
+    );
+    expect(const MarkdownRenderOptions().virtualizeContainerItems, isTrue);
+    await tester.pumpWidget(host(r.document));
+    r = _insert(r, _after(r, 'Item 40 second'), 'a');
+    await tester.pumpWidget(host(r.document));
+    final Map<String, (Widget, RenderObject)> before = _leaves(tester);
+    r = _insert(r, _after(r, 'Item 40 seconda'), 'b');
+    await tester.pumpWidget(host(r.document));
+    final Map<String, (Widget, RenderObject)> after = _leaves(tester);
+    expect(after.keys, contains('Item 40 secondab'));
+    for (final String text in <String>['Item 40 first', 'Item 39 second']) {
+      expect(
+        identical(after[text]!.$1, before[text]!.$1),
+        isTrue,
+        reason: text,
+      );
+      expect(
+        identical(after[text]!.$2, before[text]!.$2),
+        isTrue,
+        reason: text,
+      );
+    }
+  });
+
+  // Mutation: compare no render context when handing back a nested block
+  // (`sameContext: true` in `_buildNestedBlock`), so the items kept from
+  // the rebuild before the span root existed have no span scope.
+  testWidgets('a span root created between two keys reaches the items the '
+      'second key keeps', (WidgetTester tester) async {
+    IncrementalParseResult r = _parser.parseIncremental(
+      'lead\n\n- one\n- two\n- three\n\nend\n',
+    );
+    Element leafOf(String text) => tester.element(
+      find.byWidgetPredicate(
+        (Widget w) => w is MarkdownParagraphLeaf && w.plainText == text,
+      ),
+    );
+    await tester.pumpWidget(_host(r.document));
+    r = _insert(r, _after(r, 'two'), 'x');
+    await tester.pumpWidget(_host(r.document));
+    // A lookup from inside the list, with no consumer builder, creates the
+    // list's span root lazily.
+    final SourceSpan? before = MarkdownBlockScope.maybeSpanOf(leafOf('one'))
+        ?.value;
+    expect(before, (r.document.blocks[1] as ListNode).span);
+    r = _insert(r, _after(r, 'twox'), 'y');
+    await tester.pumpWidget(_host(r.document));
+    final ListItemNode one = (r.document.blocks[1] as ListNode).items[0];
+    final SourceSpan? after = MarkdownBlockScope.maybeSpanOf(leafOf('one'))
+        ?.value;
+    expect(after, isNotNull);
+    expect(after!.startOffset, greaterThanOrEqualTo(one.span.startOffset));
+    expect(after.endOffset, lessThanOrEqualTo(one.span.endOffset));
   });
 
   // Mutation: drop the consumer-position term of `reusableBuiltBlock`.

@@ -958,25 +958,29 @@ const EdgeInsetsDirectional _defaultFirstBacklinkPadding =
 const EdgeInsetsDirectional _defaultRepeatBacklinkPadding =
     EdgeInsetsDirectional.only(start: 6.0);
 
-/// Whether a widget built from [builtFrom] with [builtWith] and [builtFacts]
-/// can stand for [node] built with [context] and [facts]: the same block
-/// with identical content, an equal render context (selection registrar,
-/// span root and anchors included), equal caller facts, and no consumer
-/// builder that reads the node's span while building.
+/// Whether a widget built from [builtFrom] can stand for [node]: the same
+/// block with identical content, built in the same context ([sameContext]:
+/// selection registrar, span root and anchors) with the same caller facts
+/// ([sameFacts]: list plan, item index), and either the same node or one
+/// that no consumer builder reads the span of while building
+/// ([readsSpanWhileBuilding]).
+///
+/// The one rule behind every widget a host hands back instead of building
+/// it again: a top-level row, an item row of a list built item by item, and
+/// a block nested in either. Each caller says how it knows the context and
+/// the facts are the same.
 bool reusableBuiltBlock({
   required MarkdownBlockNode builtFrom,
-  required MarkdownBlockRenderContext builtWith,
-  required Object? builtFacts,
   required MarkdownBlockNode node,
-  required MarkdownBlockRenderContext context,
-  required Object? facts,
+  required bool sameContext,
+  required bool sameFacts,
+  required bool readsSpanWhileBuilding,
 }) =>
-    builtFrom.blockId == node.blockId &&
     identical(builtFrom.contentIdentity, node.contentIdentity) &&
-    (identical(builtWith, context) || builtWith == context) &&
-    builtFacts == facts &&
-    (identical(builtFrom, node) ||
-        !blockUsesConsumerPositionBuilder(node, context.delegates));
+    builtFrom.blockId == node.blockId &&
+    sameContext &&
+    sameFacts &&
+    (identical(builtFrom, node) || !readsSpanWhileBuilding);
 
 /// A block built inside another block while its row was rebuilt.
 final class _NestedBuilt {
@@ -1051,11 +1055,14 @@ Widget _buildNestedBlock(
       previous != null &&
           reusableBuiltBlock(
             builtFrom: previous.node,
-            builtWith: previous.context,
-            builtFacts: previous.facts,
             node: node,
-            context: renderContext,
-            facts: facts,
+            sameContext:
+                identical(previous.context, renderContext) ||
+                previous.context == renderContext,
+            sameFacts: previous.facts == facts,
+            readsSpanWhileBuilding:
+                !identical(previous.node, node) &&
+                blockUsesConsumerPositionBuilder(node, renderContext.delegates),
           )
       ? previous.widget
       : build();
