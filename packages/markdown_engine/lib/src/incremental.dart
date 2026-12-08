@@ -315,7 +315,10 @@ final class IncrementalMarkdownParser {
   /// (or completes to end-of-document when unclosed constructs extend to EOF),
   /// resolves the dirty window against [MarkdownDocument.linkDefinitions] and
   /// [MarkdownDocument.abbreviations], reconciles multi-block or [ListNode]
-  /// dirty windows, and splices unchanged prefix and suffix blocks and boundary
+  /// dirty windows, gives an edited block of the same type between unchanged
+  /// neighbours its previous [MarkdownBlockNode.blockId] with a new
+  /// [MarkdownBlockNode.contentIdentity] (so caches built from block content
+  /// key on both), and splices unchanged prefix and suffix blocks and boundary
   /// segments. Falls back to a window-aware full document parse that carries
   /// outside-window [MarkdownBlockNode.blockId] and
   /// [MarkdownBlockNode.contentIdentity] values at parse time and reconciles

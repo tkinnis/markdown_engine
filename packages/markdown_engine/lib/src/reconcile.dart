@@ -49,16 +49,21 @@ final class ReconcileTelemetry {
 /// nodes preserve both [MarkdownBlockNode.blockId] and
 /// [MarkdownBlockNode.contentIdentity]. A changed block of the same type that
 /// fills a one-to-one gap between matched neighbours (or the edge of the
-/// matched window) keeps the [MarkdownBlockNode.blockId] of the block it
-/// replaces and takes its new content's [MarkdownBlockNode.contentIdentity],
-/// at every level. Lists pair on the items they share before any list or
-/// item pairs by position, so an unchanged item that moves to another list
-/// keeps its ids, and a list that shares no item with an unpaired list keeps
-/// the id of the list it replaces by position. Other unmatched containers,
-/// items, and footnotes pair only
-/// on content evidence (shared items or at least half of
-/// child blocks matching by [MarkdownBlockNode.contentHash]), keeping the
-/// previous logical [MarkdownBlockNode.blockId] while taking a fresh
+/// matched window) keeps the [MarkdownBlockNode.blockId] of its counterpart
+/// and takes its new content's [MarkdownBlockNode.contentIdentity] across
+/// top-level blocks, the children of [BlockQuoteNode], [AlertNode],
+/// [DetailsBlockNode], [AlignedBlockNode], [FigureBlockNode], [ListItemNode],
+/// and [FootnoteDefinitionNode], the items of a [ListNode], and footnote
+/// definitions in [FootnoteSectionNode] (a paired [DefinitionListNode] assigns
+/// fresh IDs to its definition-body blocks, and a paired [HtmlBlockNode]
+/// rewrites its pre-resolved child IDs by index). Lists pair on the items they
+/// share before any list or item pairs by position, so an unchanged item that
+/// moves to another list keeps its ids, and a list that shares no item with an
+/// unpaired list keeps the id of its positional counterpart. Other unmatched
+/// containers, items, and footnotes pair only on content evidence (shared items
+/// or at least half of child blocks matching by
+/// [MarkdownBlockNode.contentHash]), keeping the previous logical
+/// [MarkdownBlockNode.blockId] while taking a fresh
 /// [MarkdownBlockNode.contentIdentity] (the materialized node itself); all
 /// other unmatched nodes receive fresh collision-free identifiers after every
 /// preserved identifier (including uncited footnotes) is reserved.

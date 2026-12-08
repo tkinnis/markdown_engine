@@ -942,12 +942,11 @@ sealed class MarkdownBlockNode {
   /// [contentIdentity] identifies the same content: any two nodes with
   /// `identical` [contentIdentity] have equal structural content. A fresh
   /// block is its own [contentIdentity] (`this`), shifted and rebound copies
-  /// ([shiftSpan], `rebindBlockIdsWithAllocator`, and exact-matched
-  /// `reconcileBlockIds` blocks) carry their source's [contentIdentity], and
-  /// a block whose content changed but that keeps its [blockId] (paired by
-  /// position with its previous version, or partially matched) takes a fresh
-  /// [contentIdentity], never identical to the previous one: that of the
-  /// parsed block it was made from, or itself.
+  /// ([shiftSpan] and exact-matched `reconcileBlockIds` blocks) carry their
+  /// source's [contentIdentity], and a block whose content changed but that
+  /// keeps its [blockId] (paired by position with its previous version, or
+  /// partially matched) takes a fresh [contentIdentity], never identical to the
+  /// previous one: that of the parsed block it was made from, or itself.
   Object get contentIdentity => _identity ?? this;
 
   /// Lazy structural hash of this block's content, excluding [SourceSpan]s,

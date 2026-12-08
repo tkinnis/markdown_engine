@@ -137,14 +137,16 @@ final class MarkdownBlockVisibility extends InheritedWidget {
       !identical(visibleBlocks, oldWidget.visibleBlocks);
 }
 
-/// Virtualized sliver rendering top-level blocks of a [MarkdownDocument] on
-/// demand via [SliverChildBuilderDelegate], keyed by
-/// [MarkdownBlockNode.blockId] for state preservation across incremental edits.
+/// Virtualized sliver rendering sliver rows of a [MarkdownDocument] (each
+/// top-level block, or each item row of a top-level list virtualized by
+/// [MarkdownRenderOptions.virtualizeContainerItems]) on demand via
+/// [SliverChildBuilderDelegate], keyed by [MarkdownBlockNode.blockId] for
+/// state preservation across incremental edits.
 ///
-/// Under a `SelectionArea` each mounted block registers at most one selectable
-/// with the enclosing registrar: a block holding several selectable leaves
-/// mounts them under a selection container of its own, so an edit inside the
-/// block re-sorts only that block. A paragraph that holds a selection stays
+/// Under a `SelectionArea` each mounted sliver row registers at most one
+/// selectable with the enclosing registrar: a row holding several selectable
+/// leaves mounts them under a selection container of its own, so an edit inside
+/// the row re-sorts only that row. A paragraph that holds a selection stays
 /// mounted while a drag scrolls past it.
 final class SliverMarkdownDocument extends StatefulWidget {
   /// Creates a [SliverMarkdownDocument].
@@ -197,7 +199,9 @@ final class SliverMarkdownDocument extends StatefulWidget {
   /// drag selections cleanly across sliver scrolling.
   final bool addAutomaticKeepAlives;
 
-  /// Whether each top-level block is wrapped in a [RepaintBoundary].
+  /// Whether each sliver row (each top-level block, or each item row of a list
+  /// virtualized by [MarkdownRenderOptions.virtualizeContainerItems]) is
+  /// wrapped in a [RepaintBoundary].
   final bool addRepaintBoundaries;
 
   /// Whether remote images have been approved locally in
