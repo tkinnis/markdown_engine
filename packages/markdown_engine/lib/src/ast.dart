@@ -833,6 +833,29 @@ final class DefinitionGroup {
   }
 }
 
+final DebugCounterSlot<DebugStepCount> _shiftedChildLists =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of child
+/// block lists that shifted containers built for reads of their children
+/// (`ListNode.items`, `ListItemNode.children`, `BlockQuoteNode.children` and
+/// the other container getters) inside [action]. Counted in debug builds
+/// only.
+@visibleForTesting
+(T, int) countShiftedChildLists<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _shiftedChildLists.run(counter, action);
+  return (result, counter.count);
+}
+
+@pragma('vm:prefer-inline')
+void _countShiftedChildList() {
+  assert(() {
+    _shiftedChildLists.current?.count++;
+    return true;
+  }());
+}
+
 final DebugCounterSlot<DebugStepCount> _contentHashComputations =
     DebugCounterSlot<DebugStepCount>();
 
@@ -1675,6 +1698,7 @@ final class ListNode extends MarkdownBlockNode {
     if (_childOffsetDelta == 0 && _childLineDelta == 0) {
       return _frozen ? _items : _asUnmodifiableListView(_items);
     }
+    _countShiftedChildList();
     return freezeFreshList(
       _items
           .map(
@@ -2910,6 +2934,7 @@ final class DefinitionListNode extends MarkdownBlockNode {
     if (_childOffsetDelta == 0 && _childLineDelta == 0) {
       return _frozen ? _groups : _asUnmodifiableListView(_groups);
     }
+    _countShiftedChildList();
     return freezeFreshList(
       _groups
           .map(
@@ -3173,6 +3198,7 @@ final class FootnoteSectionNode extends MarkdownBlockNode {
     if (_childOffsetDelta == 0 && _childLineDelta == 0) {
       return _frozen ? _definitions : _asUnmodifiableListView(_definitions);
     }
+    _countShiftedChildList();
     return freezeFreshList(
       _definitions
           .map(
@@ -4730,6 +4756,7 @@ List<MarkdownBlockNode> _shiftBlocks(
   if (len == 0) {
     return emptyFrozenBlockList;
   }
+  _countShiftedChildList();
   return UnmodifiableListView<MarkdownBlockNode>(
     List<MarkdownBlockNode>.generate(
       len,

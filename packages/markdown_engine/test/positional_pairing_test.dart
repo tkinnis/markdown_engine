@@ -287,6 +287,82 @@ void main() {
     });
   });
 
+  // Mutation: make `rebindMatchedBlock` keep the next node's nested blocks
+  // (`children: next.children` for a list item) while it keeps the previous
+  // identity, so an exact match carries the next parse's nested ids.
+  test('the same blockId with an identical contentIdentity means the same '
+      'nested ids, in incremental, reconcile and streaming results', () {
+    List<String> nested(MarkdownBlockNode b) {
+      final List<String> ids = <String>[];
+      void walk(MarkdownBlockNode n) {
+        final List<MarkdownBlockNode> children = switch (n) {
+          BlockQuoteNode() => n.children,
+          AlertNode() => n.children,
+          ListNode() => n.items,
+          ListItemNode() => n.children,
+          DetailsBlockNode() => n.children,
+          AlignedBlockNode() => n.children,
+          FigureBlockNode() => n.children,
+          FootnoteDefinitionNode() => n.children,
+          FootnoteSectionNode() => n.definitions,
+          _ => const <MarkdownBlockNode>[],
+        };
+        for (final MarkdownBlockNode c in children) {
+          ids.add(c.blockId);
+          walk(c);
+        }
+      }
+
+      walk(b);
+      return ids;
+    }
+
+    int pairs = 0;
+    void check(MarkdownDocument before, MarkdownDocument after, String why) {
+      final Map<String, MarkdownBlockNode> byId = <String, MarkdownBlockNode>{
+        for (final MarkdownBlockNode b in before.blocks) b.blockId: b,
+      };
+      for (final MarkdownBlockNode b in after.blocks) {
+        final MarkdownBlockNode? p = byId[b.blockId];
+        if (p != null && identical(p.contentIdentity, b.contentIdentity)) {
+          final List<String> ids = nested(b);
+          if (ids.isNotEmpty) {
+            pairs++;
+          }
+          expect(ids, nested(p), reason: '$why ${b.blockId}');
+        }
+      }
+    }
+
+    final String base = buildK56DocumentFixture().baseSource;
+    final Random rng = Random(6);
+    IncrementalParseResult r = parser.parseIncremental(base);
+    MarkdownDocument reconciled = _engine.parse(base);
+    for (int k = 0; k < 60; k++) {
+      final String src = r.document.source;
+      final int at = rng.nextInt(src.length);
+      final IncrementalParseResult next = _key(parser, r, at, 'z');
+      check(r.document, next.document, 'incremental key $k');
+      final MarkdownDocument rec = reconcileBlockIds(
+        reconciled,
+        _engine.parse(next.document.source),
+      );
+      check(reconciled, rec, 'reconcile key $k');
+      r = next;
+      reconciled = rec;
+    }
+    final StreamingMarkdownController stream = StreamingMarkdownController();
+    MarkdownDocument streamed = stream.currentDocument;
+    for (int i = 0; i < base.length; i += 997) {
+      stream.append(
+        base.substring(i, i + 997 > base.length ? base.length : i + 997),
+      );
+      check(streamed, stream.currentDocument, 'stream at $i');
+      streamed = stream.currentDocument;
+    }
+    expect(pairs, greaterThan(100));
+  });
+
   // Mutation: in the single dirty block path, report no kept dirty id
   // (`newGenerationUsed = false`), so a later key reuses a generation whose
   // ids are still in the document.

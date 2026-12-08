@@ -167,6 +167,10 @@ final class RootBlockSpanHandle extends BlockSpanHandle {
   bool _retireFlushScheduled = false;
   int _childScanEpoch = 0;
 
+  /// Child handles of this root whose span notifier exists: the only nested
+  /// spans anything listens to.
+  int _liveChildNotifiers = 0;
+
   /// Latest [MarkdownBlockNode] bound to this handle.
   MarkdownBlockNode get currentNode => _node;
 
@@ -216,6 +220,14 @@ final class RootBlockSpanHandle extends BlockSpanHandle {
   ///
   /// Short-circuits only when `identical(_node, next)` so internal shifts with
   /// unchanged outer byte/line bounds always emit exact nested spans.
+  ///
+  /// When [next] has the stored node's `blockId` and an identical
+  /// `contentIdentity`, it holds the same nested blocks under the same ids
+  /// (their spans may differ), so no child handle is added or retired: only
+  /// the child handles whose span notifier exists are re-resolved from
+  /// [next], and a block with none reads none of [next]'s children. A child
+  /// handle without a notifier resolves its span from the current node when
+  /// it creates one.
   void updateNode(MarkdownBlockNode next, {int? nextBlockIndex}) {
     if (nextBlockIndex != null) {
       blockIndex = nextBlockIndex;
@@ -223,6 +235,7 @@ final class RootBlockSpanHandle extends BlockSpanHandle {
     if (identical(_node, next)) {
       return;
     }
+    final MarkdownBlockNode previous = _node;
     _node = next;
     if (_disposed) {
       return;
@@ -230,6 +243,11 @@ final class RootBlockSpanHandle extends BlockSpanHandle {
     final ValueNotifier<SourceSpan>? notifier = _notifier;
     if (notifier != null && notifier.value != next.span) {
       notifier.value = next.span;
+    }
+    if (next.blockId == previous.blockId &&
+        identical(next.contentIdentity, previous.contentIdentity)) {
+      _updateLiveChildNotifiers(next);
+      return;
     }
     final Map<String, ChildBlockSpanHandle>? retired = _retiredChildrenById;
     if (retired != null && retired.isNotEmpty) {
@@ -277,6 +295,29 @@ final class RootBlockSpanHandle extends BlockSpanHandle {
       }
       _retireChildHandles(newlyRetired!);
     }
+  }
+
+  void _updateLiveChildNotifiers(MarkdownBlockNode next) {
+    final Map<String, ChildBlockSpanHandle>? children = _childrenById;
+    if (_liveChildNotifiers == 0 || children == null || children.isEmpty) {
+      return;
+    }
+    if (_liveChildNotifiers == 1) {
+      for (final ChildBlockSpanHandle child in children.values) {
+        if (child._notifier != null) {
+          final SourceSpan? span = findNestedBlockSpanById(
+            next,
+            child.childBlockId,
+          );
+          if (span != null) {
+            child._updateSpan(span);
+          }
+          return;
+        }
+      }
+      return;
+    }
+    _updateNestedChildHandles(next, children, ++_childScanEpoch);
   }
 
   void _retireChildHandles(List<ChildBlockSpanHandle> handles) {
@@ -378,6 +419,9 @@ final class ChildBlockSpanHandle extends BlockSpanHandle {
     final SourceSpan resolved =
         findNestedBlockSpanById(_root.currentNode, childBlockId) ?? _latestSpan;
     _latestSpan = resolved;
+    if (!_disposed) {
+      _root._liveChildNotifiers++;
+    }
     return _notifier = ValueNotifier<SourceSpan>(resolved);
   }
 
@@ -397,7 +441,11 @@ final class ChildBlockSpanHandle extends BlockSpanHandle {
       return;
     }
     _disposed = true;
-    _notifier?.dispose();
+    final ValueNotifier<SourceSpan>? notifier = _notifier;
+    if (notifier != null) {
+      _root._liveChildNotifiers--;
+      notifier.dispose();
+    }
     _notifier = null;
   }
 }
