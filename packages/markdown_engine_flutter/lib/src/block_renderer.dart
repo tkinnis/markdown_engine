@@ -2811,6 +2811,10 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
                       resolveHtml: widget.renderContext.resolveHtml,
                       softBreakAsHardBreak:
                           widget.renderContext.softBreakAsHardBreak,
+                      selectionToken: _selectionTokenOf(
+                        widget.node,
+                        widget.renderContext,
+                      ),
                     ),
                   ),
                 ],
@@ -2933,6 +2937,7 @@ Widget _buildFigureBlock(
             positionSpan: renderContext.inlinePositionSpan,
             resolveHtml: renderContext.resolveHtml,
             softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
+            selectionToken: _selectionTokenOf(node, renderContext),
           ),
         ],
       ],
@@ -3021,6 +3026,7 @@ Widget _buildDefinitionList(
       bm.definitionContentPaddingStart == 10.0
       ? _defaultDefinitionContentPadding
       : EdgeInsetsDirectional.only(start: bm.definitionContentPaddingStart);
+  final Object? selectionToken = _selectionTokenOf(node, renderContext);
 
   final MarkdownDefinitionListBuilder? builder =
       renderContext.delegates.definitionListBuilder;
@@ -3033,6 +3039,7 @@ Widget _buildDefinitionList(
           renderContext,
           indentPadding,
           contentPadding,
+          selectionToken,
         ),
     ]);
   }
@@ -3052,6 +3059,7 @@ Widget _buildDefinitionList(
             renderContext,
             indentPadding,
             contentPadding,
+            selectionToken,
           ),
         ),
     ],
@@ -3064,6 +3072,7 @@ Widget _buildDefinitionGroup(
   MarkdownBlockRenderContext renderContext,
   EdgeInsetsDirectional indentPadding,
   EdgeInsetsDirectional contentPadding,
+  Object? selectionToken,
 ) {
   final MarkdownThemeData theme = renderContext.theme;
   final MarkdownBlockMetrics bm = theme.blockMetrics;
@@ -3085,6 +3094,7 @@ Widget _buildDefinitionGroup(
         positionSpan: renderContext.inlinePositionSpan,
         resolveHtml: renderContext.resolveHtml,
         softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
+        selectionToken: selectionToken,
       ),
       for (final List<MarkdownBlockNode> def in group.definitions)
         Padding(
@@ -3409,6 +3419,7 @@ Widget _buildHtmlBlockEntry(
   BuildContext context,
   HtmlBlockEntry entry,
   MarkdownBlockRenderContext renderContext, {
+  required Object? captionSelectionToken,
   bool emitTopLevelSemantics = false,
 }) {
   final Widget blockWidget = _buildHtmlChildBlock(
@@ -3445,6 +3456,7 @@ Widget _buildHtmlBlockEntry(
             environment: renderContext.environment,
             positionSpan: renderContext.inlinePositionSpan,
             resolveHtml: renderContext.resolveHtml,
+            selectionToken: captionSelectionToken,
           ),
         ),
         blockWidget,
@@ -3470,11 +3482,16 @@ Widget _buildHtmlBlockFallback(
   final ResolvedHtmlFragment fragment = resolveHtmlBlockFragment(node);
   final List<HtmlBlockEntry>? captionedEntries = fragment.entries;
   if (captionedEntries != null) {
+    final Object? captionSelectionToken = _selectionTokenOf(
+      node,
+      renderContext,
+    );
     if (captionedEntries.length == 1) {
       return _buildHtmlBlockEntry(
         context,
         captionedEntries.first,
         htmlRenderContext,
+        captionSelectionToken: captionSelectionToken,
         emitTopLevelSemantics: emitTopLevelSemantics,
       );
     }
@@ -3490,6 +3507,7 @@ Widget _buildHtmlBlockFallback(
                     context,
                     captionedEntries[i],
                     htmlRenderContext,
+                    captionSelectionToken: captionSelectionToken,
                     emitTopLevelSemantics: emitTopLevelSemantics,
                   ),
                 )
@@ -3497,6 +3515,7 @@ Widget _buildHtmlBlockFallback(
                   context,
                   captionedEntries[i],
                   htmlRenderContext,
+                  captionSelectionToken: captionSelectionToken,
                   emitTopLevelSemantics: emitTopLevelSemantics,
                 ),
       ],

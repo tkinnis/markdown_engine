@@ -308,6 +308,66 @@ void main() {
       expect(await _copy(tester, focus), '');
     });
 
+    // A standalone sliver keeps its selection across documents, so only the
+    // leaf's token drops it. Mutation, one per case: leave out the
+    // `selectionToken` argument at that leaf's `buildFastOrRichInlineText`
+    // call in block_renderer.dart (the details summary, the figure caption,
+    // the definition term, the HTML table caption), so the leaf clamps the
+    // old selection onto the edited text.
+    group('a summary, caption or term leaf drops its selection when its '
+        'block is edited', () {
+      final Map<String, String> cases = <String, String>{
+        'details summary':
+            '<details>\n<summary>alpha beta gamma</summary>\n\nbody\n'
+            '</details>',
+        'figure caption':
+            '<figure>\n\nimg\n\n<figcaption>alpha beta gamma</figcaption>\n'
+            '</figure>',
+        'definition term': 'alpha beta gamma\n: definition',
+        'HTML table caption':
+            '<table><caption>alpha beta gamma</caption><tr><td>x</td></tr>'
+            '</table>',
+      };
+      for (final MapEntry<String, String> c in cases.entries) {
+        testWidgets(c.key, (WidgetTester tester) async {
+          final String src = 'intro\n\n${c.value}\n\nafter\n';
+          final IncrementalParseResult r0 = _parser.parseIncremental(src);
+          Widget host(MarkdownDocument doc) => MaterialApp(
+            home: Scaffold(
+              body: SelectionArea(
+                child: SizedBox(
+                  width: 800,
+                  height: 600,
+                  child: CustomScrollView(
+                    slivers: <Widget>[SliverMarkdownDocument(document: doc)],
+                  ),
+                ),
+              ),
+            ),
+          );
+          Selectable selectableOf(String plain) => tester
+              .renderObject<RenderMarkdownParagraph>(
+                find.byWidgetPredicate(
+                  (Widget w) =>
+                      w is MarkdownParagraphLeaf && w.plainText == plain,
+                ),
+              )
+              .debugSelectable!;
+          await tester.pumpWidget(host(r0.document));
+          final Selectable before = selectableOf('alpha beta gamma');
+          before.dispatchSelectionEvent(const SelectAllSelectionEvent());
+          expect(before.value.status, SelectionStatus.uncollapsed);
+
+          final IncrementalParseResult r1 = _key(r0, src.indexOf('alpha'), 'X');
+          expect(r1.document.blocks[1].blockId, r0.document.blocks[1].blockId);
+          await tester.pumpWidget(host(r1.document));
+          final Selectable after = selectableOf('Xalpha beta gamma');
+          expect(after.value.status, SelectionStatus.none);
+          expect(after.getSelectedContent(), isNull);
+        });
+      }
+    });
+
     // Mutations: never renew in the `selectionToken` setter, so a new token
     // keeps the stale selection; renew whenever the text changes, so a leaf
     // with a fixed token (a stream) drops its selection on an append.
