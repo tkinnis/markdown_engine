@@ -51,7 +51,11 @@ final class ReconcileTelemetry {
 /// fills a one-to-one gap between matched neighbours (or the edge of the
 /// matched window) keeps the [MarkdownBlockNode.blockId] of the block it
 /// replaces and takes its new content's [MarkdownBlockNode.contentIdentity],
-/// at every level. Other unmatched containers, items, and footnotes pair only
+/// at every level. Lists pair on the items they share before any list or
+/// item pairs by position, so an unchanged item that moves to another list
+/// keeps its ids, and a list that shares no item with an unpaired list keeps
+/// the id of the list it replaces by position. Other unmatched containers,
+/// items, and footnotes pair only
 /// on content evidence (shared items or at least half of
 /// child blocks matching by [MarkdownBlockNode.contentHash]), keeping the
 /// previous logical [MarkdownBlockNode.blockId] while taking a fresh
@@ -316,6 +320,11 @@ const int _unmatched = -1;
 @pragma('vm:prefer-inline')
 int _pairedPrev(int entry) => -2 - entry;
 
+/// Marks in a list's item match table an item that the leftover pool matched
+/// to an item of another previous list: it is neither unmatched nor a
+/// neighbour that a positional pair can lean on.
+const int _matchedInAnotherList = -0x7fffffff;
+
 /// Pairs by position the blocks that [_matchPrefixSuffixHash] left unmatched
 /// in one-to-one gaps.
 ///
@@ -327,6 +336,12 @@ int _pairedPrev(int entry) => -2 - entry;
 /// neighbours, so a gap of any other shape stays unmatched. A paired next
 /// entry becomes `-2 - p` (absolute `p`) and the previous block is marked
 /// used. Footnote sections keep their own reconciliation and never pair here.
+///
+/// Lists never pair here: an item can move between lists, so every unmatched
+/// list goes to [_planUnmatchedListReconciliation], which pairs lists on
+/// shared items first. A list gap is recorded in [listPartnersOut] (next
+/// index to absolute previous index) instead, as the position that planner
+/// falls back to for a list no shared item paired.
 void _pairPositionalGaps<T extends MarkdownBlockNode>({
   required List<T> prevNodes,
   required List<T> nextNodes,
@@ -334,6 +349,7 @@ void _pairPositionalGaps<T extends MarkdownBlockNode>({
   required Uint8List prevUsed,
   int prevStart = 0,
   int? prevLimit,
+  Map<int, int>? listPartnersOut,
 }) {
   final int prevLen = (prevLimit ?? prevNodes.length) - prevStart;
   final int nextLen = nextNodes.length;
@@ -370,6 +386,10 @@ void _pairPositionalGaps<T extends MarkdownBlockNode>({
         prev is FootnoteSectionNode) {
       continue;
     }
+    if (prev is ListNode) {
+      listPartnersOut?[n] = prevStart + p;
+      continue;
+    }
     (pairs ??= <int>[])
       ..add(n)
       ..add(p);
@@ -387,8 +407,8 @@ void _pairPositionalGaps<T extends MarkdownBlockNode>({
 /// Gives a changed [next] block the `blockId` of the [prev] block it was
 /// paired with by position, with [next]'s content and `contentIdentity`.
 ///
-/// A list keeps its id and reconciles its items through the list plan; a
-/// container whose children form one block list reconciles them through
+/// A list is paired with [prev] by the list plan, which reconciles its
+/// items; a container whose children form one block list reconciles them through
 /// [_planChildBlocks]; every nested block left unmatched takes an id from
 /// [allocateId].
 MarkdownBlockNode _pairChangedBlock(
@@ -405,10 +425,11 @@ MarkdownBlockNode _pairChangedBlock(
       nextBlocks: <MarkdownBlockNode>[next],
       prevListIndices: const <int>[0],
       nextListIndices: const <int>[0],
+      positionalListPartners: const <int, int>{0: 0},
       plansOut: plans,
       telemetry: telemetry,
     );
-    return plans[0]!.materialize(allocateId, pairedWith: prev);
+    return plans[0]!.materialize(allocateId);
   }
   return rebindChangedBlock(
     prev,
@@ -496,11 +517,13 @@ _ChildBlocksPlan _planChildBlocks(
         prevUsed: prevUsed,
         telemetry: telemetry,
       );
+  final Map<int, int> listPartners = <int, int>{};
   _pairPositionalGaps<MarkdownBlockNode>(
     prevNodes: prevChildren,
     nextNodes: nextChildren,
     matchPrevForNext: matchPrevForNext,
     prevUsed: prevUsed,
+    listPartnersOut: listPartners,
   );
 
   final Map<int, _PendingListReconcile> childListPlans =
@@ -521,6 +544,7 @@ _ChildBlocksPlan _planChildBlocks(
         nextBlocks: nextChildren,
         prevListIndices: pLists,
         nextListIndices: nLists,
+        positionalListPartners: listPartners,
         plansOut: childListPlans,
         telemetry: telemetry,
       );
@@ -651,6 +675,7 @@ final class _IdReservationState {
         prevLimit: prevEnd,
         telemetry: null,
       );
+  final Map<int, int> listPartners = <int, int>{};
   _pairPositionalGaps<MarkdownBlockNode>(
     prevNodes: prevBlocks,
     nextNodes: nextBlocks,
@@ -658,6 +683,7 @@ final class _IdReservationState {
     prevUsed: prevUsed,
     prevStart: prevStart,
     prevLimit: prevEnd,
+    listPartnersOut: listPartners,
   );
   final int prefixLen = window.prefixLen;
   final int localPrevEnd = window.prevEnd;
@@ -688,6 +714,7 @@ final class _IdReservationState {
           nextBlocks: nextBlocks,
           prevListIndices: prevListIndices,
           nextListIndices: nextListIndices,
+          positionalListPartners: listPartners,
           plansOut: listPlans,
           telemetry: null,
         );
@@ -862,11 +889,13 @@ reconcileFallbackWindow({
             prevUsed: prevUsed,
             telemetry: null,
           );
+      final Map<int, int> listPartners = <int, int>{};
       _pairPositionalGaps<MarkdownBlockNode>(
         prevNodes: winPrev,
         nextNodes: winNext,
         matchPrevForNext: matchPrevForNext,
         prevUsed: prevUsed,
+        listPartnersOut: listPartners,
       );
       final int prefixLen = window.prefixLen;
       final int localPrevEnd = window.prevEnd;
@@ -894,6 +923,7 @@ reconcileFallbackWindow({
               nextBlocks: winNext,
               prevListIndices: prevListIndices,
               nextListIndices: nextListIndices,
+              positionalListPartners: listPartners,
               plansOut: listPlans,
               telemetry: null,
             );
@@ -1128,11 +1158,13 @@ MarkdownDocument _reconcileBlockIdsImpl(
         deferHeadingSlugCompare: canDeferHeadingSlugs,
         telemetry: telemetry,
       );
+  final Map<int, int> listPartners = <int, int>{};
   _pairPositionalGaps<MarkdownBlockNode>(
     prevNodes: prevBlocks,
     nextNodes: nextBlocks,
     matchPrevForNext: matchPrevForNext,
     prevUsed: prevUsed,
+    listPartnersOut: listPartners,
   );
   final int prefixLen = window.prefixLen;
   final int prevEnd = window.prevEnd;
@@ -1176,6 +1208,7 @@ MarkdownDocument _reconcileBlockIdsImpl(
         nextBlocks: nextBlocks,
         prevListIndices: prevListIndices,
         nextListIndices: nextListIndices,
+        positionalListPartners: listPartners,
         plansOut: listPlans,
         telemetry: telemetry,
       );
@@ -1286,6 +1319,7 @@ void _planUnmatchedListReconciliation({
   required List<MarkdownBlockNode> nextBlocks,
   required List<int> prevListIndices,
   required List<int> nextListIndices,
+  required Map<int, int> positionalListPartners,
   required Map<int, _PendingListReconcile> plansOut,
   required ReconcileTelemetry? telemetry,
 }) {
@@ -1433,6 +1467,26 @@ void _planUnmatchedListReconciliation({
     }
   }
 
+  // Pass 1b: A next list that no shared item paired takes the previous list
+  // it replaces by position (a one-to-one gap between matched neighbours),
+  // when that list is unpaired too.
+  if (positionalListPartners.isNotEmpty) {
+    for (int ni = 0; ni < nextCount; ni++) {
+      if (pairedPrevForNext[ni] >= 0) {
+        continue;
+      }
+      final int? prevIndex = positionalListPartners[nextListIndices[ni]];
+      if (prevIndex == null) {
+        continue;
+      }
+      final int pi = prevListIndices.indexOf(prevIndex);
+      if (pi >= 0 && prevListPaired[pi] == 0) {
+        pairedPrevForNext[ni] = pi;
+        prevListPaired[pi] = 1;
+      }
+    }
+  }
+
   final List<List<ListItemNode?>> matchedPrevItemsBySlot =
       List<List<ListItemNode?>>.generate(
         nextCount,
@@ -1449,6 +1503,10 @@ void _planUnmatchedListReconciliation({
         (_) => <int, _PendingItemNestedReconcile>{},
         growable: false,
       );
+  final List<Int32List?> itemMatchesBySlot = List<Int32List?>.filled(
+    nextCount,
+    null,
+  );
 
   // Pass 2a: Exact prefix, suffix, and cursor-bucket item match within paired lists.
   for (int ni = 0; ni < nextCount; ni++) {
@@ -1459,7 +1517,8 @@ void _planUnmatchedListReconciliation({
     final List<ListItemNode> prevItems = prevItemsBySlot[pi];
     final List<ListItemNode> nextItems = nextItemsBySlot[ni];
     final Int32List itemMatches = Int32List(nextItems.length)
-      ..fillRange(0, nextItems.length, -1);
+      ..fillRange(0, nextItems.length, _unmatched);
+    itemMatchesBySlot[ni] = itemMatches;
     _matchPrefixSuffixHash<ListItemNode>(
       prevNodes: prevItems,
       nextNodes: nextItems,
@@ -1468,28 +1527,18 @@ void _planUnmatchedListReconciliation({
       prebuiltPrevBuckets: prevItemBucketsBySlot[pi],
       telemetry: telemetry,
     );
-    _pairPositionalGaps<ListItemNode>(
-      prevNodes: prevItems,
-      nextNodes: nextItems,
-      matchPrevForNext: itemMatches,
-      prevUsed: prevItemUsedBySlot[pi],
-    );
     final List<ListItemNode?> matchedOut = matchedPrevItemsBySlot[ni];
     for (int n = 0; n < nextItems.length; n++) {
       final int p = itemMatches[n];
       if (p >= 0) {
         matchedOut[n] = prevItems[p];
-      } else if (p != _unmatched) {
-        nestedPlansBySlot[ni][n] = _buildNestedItemPlan(
-          prevItems[_pairedPrev(p)],
-          nextItems[n],
-          telemetry,
-        );
       }
     }
   }
 
-  // Pass 2b: Exact leftover item pool across split or merged lists BEFORE partial item pairing.
+  // Pass 2b: Exact leftover item pool across split or merged lists, before
+  // any item is paired by position or by partial evidence, so an unchanged
+  // item that moved to another list keeps its ids.
   Map<int, _PoolBucket>? leftoverPool;
   for (int pi = 0; pi < prevCount; pi++) {
     final List<ListItemNode> pItems = prevItemsBySlot[pi];
@@ -1508,6 +1557,8 @@ void _planUnmatchedListReconciliation({
     for (int ni = 0; ni < nextCount; ni++) {
       final List<ListItemNode> nextItems = nextItemsBySlot[ni];
       final List<ListItemNode?> matchedOut = matchedPrevItemsBySlot[ni];
+      final Int32List? itemMatches = itemMatchesBySlot[ni];
+      assert(nestedPlansBySlot[ni].isEmpty);
       for (int n = 0; n < nextItems.length; n++) {
         if (matchedOut[n] != null) {
           continue;
@@ -1526,7 +1577,43 @@ void _planUnmatchedListReconciliation({
         );
         if (hit != null) {
           matchedOut[n] = prevItemsBySlot[hit.listSlot][hit.itemIndex];
+          if (itemMatches != null) {
+            itemMatches[n] = hit.listSlot == pairedPrevForNext[ni]
+                ? hit.itemIndex
+                : _matchedInAnotherList;
+          }
         }
+      }
+    }
+  }
+
+  // Pass 2c: Pair by position the items still unmatched in one-to-one gaps
+  // of a paired list.
+  for (int ni = 0; ni < nextCount; ni++) {
+    final Int32List? itemMatches = itemMatchesBySlot[ni];
+    if (itemMatches == null) {
+      continue;
+    }
+    final int pi = pairedPrevForNext[ni];
+    final List<ListItemNode> prevItems = prevItemsBySlot[pi];
+    final List<ListItemNode> nextItems = nextItemsBySlot[ni];
+    _pairPositionalGaps<ListItemNode>(
+      prevNodes: prevItems,
+      nextNodes: nextItems,
+      matchPrevForNext: itemMatches,
+      prevUsed: prevItemUsedBySlot[pi],
+    );
+    final List<ListItemNode?> matchedOut = matchedPrevItemsBySlot[ni];
+    for (int n = 0; n < nextItems.length; n++) {
+      final int p = itemMatches[n];
+      if (matchedOut[n] == null &&
+          p != _unmatched &&
+          p != _matchedInAnotherList) {
+        nestedPlansBySlot[ni][n] = _buildNestedItemPlan(
+          prevItems[_pairedPrev(p)],
+          nextItems[n],
+          telemetry,
+        );
       }
     }
   }
@@ -2108,16 +2195,9 @@ final class _PendingListReconcile {
     }
   }
 
-  /// Builds the reconciled list. [pairedWith] gives the list the id of a
-  /// previous list it was paired with by position when the item evidence
-  /// paired it with none.
-  ListNode materialize(
-    String Function(String) allocateFreshId, {
-    ListNode? pairedWith,
-  }) {
-    final ListNode? idSource = pairedPrevList ?? pairedWith;
-    final String listId = idSource != null
-        ? idSource.blockId
+  ListNode materialize(String Function(String) allocateFreshId) {
+    final String listId = pairedPrevList != null
+        ? pairedPrevList!.blockId
         : allocateFreshId(nextList.blockId);
     final List<ListItemNode> nextItems = nextList.items;
     final List<ListItemNode> builtItems = List<ListItemNode>.generate(

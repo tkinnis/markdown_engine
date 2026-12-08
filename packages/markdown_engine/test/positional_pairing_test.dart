@@ -287,6 +287,159 @@ void main() {
     });
   });
 
+  group('lists pair on shared items before they pair by position', () {
+    /// The previous and reconciled documents for an edit from [a] to [b],
+    /// once through the incremental parser and once through
+    /// reconcileBlockIds.
+    List<(String, MarkdownDocument, MarkdownDocument)> bothPaths(
+      String a,
+      String b,
+    ) {
+      final IncrementalParseResult r0 = parser.parseIncremental(a);
+      final IncrementalParseResult r1 = parser.parseIncremental(
+        b,
+        previousResult: r0,
+      );
+      final MarkdownDocument prev = _engine.parse(a);
+      return <(String, MarkdownDocument, MarkdownDocument)>[
+        ('incremental', r0.document, r1.document),
+        ('reconcileBlockIds', prev, reconcileBlockIds(prev, _engine.parse(b))),
+      ];
+    }
+
+    void expectKept(MarkdownBlockNode before, MarkdownBlockNode after) {
+      expect(after.blockId, before.blockId);
+      expect(identical(after.contentIdentity, before.contentIdentity), isTrue);
+    }
+
+    // Mutation: let `_pairPositionalGaps` pair two lists (drop its
+    // `prev is ListNode` branch), so the moved item's new list is reconciled
+    // alone and the leftover pool never sees the old one.
+    test('an unchanged item moved to another list keeps its ids and '
+        'identity', () {
+      for (final (String path, MarkdownDocument prev, MarkdownDocument next)
+          in bothPaths(
+            '- aa\n- bb\n\ntext\n\n- cc\n- dd\n',
+            '- aa\n\ntext\n\n- bb\n- cc\n- dd\n',
+          )) {
+        final ListNode from = prev.blocks[0] as ListNode;
+        final ListNode to = next.blocks[2] as ListNode;
+        expect(to.items[0].toPlainText(), 'bb', reason: path);
+        expectKept(from.items[1], to.items[0]);
+        expectKept(from.items[1].children.single, to.items[0].children.single);
+        expect(next.blocks[0].blockId, from.blockId, reason: path);
+        expect(to.blockId, prev.blocks[2].blockId, reason: path);
+      }
+    });
+
+    // Mutation: run the item positional pass before the leftover pool, so
+    // `xx` pairs with `bb` by position and `bb` cannot take its own id in
+    // the other list.
+    test('items swapped between two lists keep their ids and identities', () {
+      for (final (String path, MarkdownDocument prev, MarkdownDocument next)
+          in bothPaths(
+            '- aa\n- bb\n- cc\n\npara\n\n- xx\n',
+            '- aa\n- xx\n- cc\n\npara\n\n- bb\n',
+          )) {
+        final ListNode first0 = prev.blocks[0] as ListNode;
+        final ListNode second0 = prev.blocks[2] as ListNode;
+        final ListNode first1 = next.blocks[0] as ListNode;
+        final ListNode second1 = next.blocks[2] as ListNode;
+        expect(first1.items[1].toPlainText(), 'xx', reason: path);
+        expectKept(second0.items.single, first1.items[1]);
+        expectKept(first0.items[1], second1.items.single);
+        expect(first1.blockId, first0.blockId, reason: path);
+        expect(second1.blockId, second0.blockId, reason: path);
+      }
+    });
+
+    // Mutation: the same as above (let `_pairPositionalGaps` pair two
+    // lists), so the edited first list is reconciled alone and the removed
+    // list's item takes a fresh id.
+    test('an item of a removed list keeps its ids in the list it moves '
+        'to', () {
+      for (final (String path, MarkdownDocument prev, MarkdownDocument next)
+          in bothPaths(
+            '- aa\n- bb\n- cc\n\npara\n\n- xx\n',
+            '- aa\n- xx\n- cc\n\npara\n',
+          )) {
+        final ListNode removed = prev.blocks[2] as ListNode;
+        final ListNode first1 = next.blocks[0] as ListNode;
+        expect(first1.items[1].toPlainText(), 'xx', reason: path);
+        expectKept(removed.items.single, first1.items[1]);
+        expect(first1.blockId, prev.blocks[0].blockId, reason: path);
+      }
+    });
+
+    // Mutation: pair lists only on shared items (skip pass 1b of
+    // `_planUnmatchedListReconciliation`), so a list whose items all
+    // changed never reaches the item positional pass.
+    group('a list whose only item changed keeps the item and its '
+        'paragraph', () {
+      final Map<String, (String, String)> cases = <String, (String, String)>{
+        'between paragraphs': (
+          'para\n\n- foo\n\nend\n',
+          'para\n\n- foob\n\nend\n',
+        ),
+        'at the end': ('para\n\n- foo\n', 'para\n\n- foob\n'),
+        'alone': ('- foo\n', '- foob\n'),
+        'ordered': ('para\n\n1. foo\n\nend\n', 'para\n\n1. foob\n\nend\n'),
+        'in a block quote': (
+          'para\n\n> - foo\n\nend\n',
+          'para\n\n> - foob\n\nend\n',
+        ),
+      };
+      for (final MapEntry<String, (String, String)> c in cases.entries) {
+        test(c.key, () {
+          final (String a, String b) = c.value;
+          for (final (String path, MarkdownDocument prev, MarkdownDocument next)
+              in bothPaths(a, b)) {
+            ListNode listOf(MarkdownDocument d) {
+              final MarkdownBlockNode host = d.blocks.firstWhere(
+                (MarkdownBlockNode x) => x is ListNode || x is BlockQuoteNode,
+              );
+              return host is BlockQuoteNode
+                  ? host.children.single as ListNode
+                  : host as ListNode;
+            }
+
+            final ListNode l0 = listOf(prev);
+            final ListNode l1 = listOf(next);
+            expect(l1.items.single.toPlainText(), 'foob', reason: path);
+            _expectPaired(l0, l1);
+            _expectPaired(l0.items.single, l1.items.single);
+            _expectPaired(
+              l0.items.single.children.single,
+              l1.items.single.children.single,
+            );
+          }
+        });
+      }
+
+      test('a sub-list nested in an item', () {
+        for (final (String path, MarkdownDocument prev, MarkdownDocument next)
+            in bothPaths(
+              'para\n\n- foo\n  - bar\n\nend\n',
+              'para\n\n- foo\n  - barz\n\nend\n',
+            )) {
+          final ListItemNode outer0 = (prev.blocks[1] as ListNode).items.single;
+          final ListItemNode outer1 = (next.blocks[1] as ListNode).items.single;
+          _expectPaired(outer0, outer1);
+          expectKept(outer0.children[0], outer1.children[0]);
+          final ListNode sub0 = outer0.children[1] as ListNode;
+          final ListNode sub1 = outer1.children[1] as ListNode;
+          expect(sub1.items.single.toPlainText(), 'barz', reason: path);
+          _expectPaired(sub0, sub1);
+          _expectPaired(sub0.items.single, sub1.items.single);
+          _expectPaired(
+            sub0.items.single.children.single,
+            sub1.items.single.children.single,
+          );
+        }
+      });
+    });
+  });
+
   // Mutation: make `rebindMatchedBlock` keep the next node's nested blocks
   // (`children: next.children` for a list item) while it keeps the previous
   // identity, so an exact match carries the next parse's nested ids.
