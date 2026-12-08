@@ -525,6 +525,33 @@ void main() {
       }
     });
 
+    // Mutation: leave an item the pool matched in another list unmatched
+    // (`: _unmatched` in place of `: _matchedInAnotherList` in pass 2b of
+    // `_planUnmatchedListReconciliation`), so the positional pass pairs
+    // `xx` with `bb` and `bb`, moved and edited, cannot pair on its content.
+    test('an item moved to another list and edited there keeps its id while '
+        'the item that takes its place came from that list', () {
+      for (final (String path, MarkdownDocument prev, MarkdownDocument next)
+          in bothPaths(
+            '- aa\n- bb\n\n  keep\n- cc\n\npara\n\n- xx\n',
+            '- aa\n- xx\n- cc\n\npara\n\n- bb\n\n  keep\n\n  more\n',
+          )) {
+        final ListNode first0 = prev.blocks[0] as ListNode;
+        final ListNode second0 = prev.blocks[2] as ListNode;
+        final ListNode first1 = next.blocks[0] as ListNode;
+        final ListNode second1 = next.blocks[2] as ListNode;
+        expect(first1.items[1].toPlainText(), 'xx', reason: path);
+        expectKept(second0.items.single, first1.items[1]);
+        final ListItemNode moved0 = first0.items[1];
+        final ListItemNode moved1 = second1.items.single;
+        _expectPaired(moved0, moved1);
+        expect(moved1.children, hasLength(3), reason: path);
+        expectKept(moved0.children[0], moved1.children[0]);
+        expectKept(moved0.children[1], moved1.children[1]);
+        expect(second1.blockId, second0.blockId, reason: path);
+      }
+    });
+
     // Mutation: the same as above (let `_pairPositionalGaps` pair two
     // lists), so the edited first list is reconciled alone and the removed
     // list's item takes a fresh id.
