@@ -54,7 +54,8 @@ final class ListMarkerKey {
 /// Every bullet with the same key paints the same painter, so a list of N
 /// items lays out one marker painter instead of N marker paragraphs. The
 /// painter is configured as a text leaf's painter is (the glyph centred in
-/// the marker column), so it places the glyph on the same pixels. The host
+/// the marker column), so it places the glyph on the pixels a text leaf
+/// would. The host
 /// clears it when its theme, environment or options change and disposes it
 /// with itself; a bullet looks its painter up by key on every layout and
 /// paint and never holds one.

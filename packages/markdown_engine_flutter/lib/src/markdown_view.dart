@@ -21,6 +21,7 @@ import 'delegates.dart';
 import 'fast_text.dart';
 import 'list_bullet.dart';
 import 'render_options.dart';
+import 'row_repaint.dart';
 import 'sliver_markdown_document.dart';
 import 'streaming_canvas.dart';
 import 'theme.dart';
@@ -1820,7 +1821,10 @@ final class _MarkdownViewState extends State<MarkdownView>
       streamActiveListenable: streamActiveListenable,
       slotListenableFor: hasStreamingCtrl ? _slotListenableFor : null,
       blockRegistry: widget.controller == null ? _blockRegistry : null,
-      child: content,
+      child: MarkdownRowBoundaryScope(
+        adaptive: !hasStreamingCtrl,
+        child: content,
+      ),
     );
 
     final Widget built;

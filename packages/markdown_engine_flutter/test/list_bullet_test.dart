@@ -1,6 +1,6 @@
 // Unordered list markers paint one painter per marker key, owned by the
-// host, on the same pixels and with the same layout as the text leaf each
-// marker was.
+// host, on the same pixels and with the same layout as a marker built as a
+// text leaf of its own.
 //
 // Each test names the mutation that fails it.
 import 'dart:typed_data';
@@ -80,7 +80,7 @@ void main() {
   // unconstrained and paint it at half the spare width) instead of laying it
   // out in the marker column as the text leaf does.
   testWidgets('a bullet paints the pixels, size and baseline of the text '
-      'leaf it replaces, at every depth, in RTL and at a 2.0 text scale', (
+      'leaf for the marker, at every depth, in RTL and at a 2.0 text scale', (
     WidgetTester tester,
   ) async {
     final ListMarkerPainters painters = ListMarkerPainters();

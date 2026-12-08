@@ -22,6 +22,7 @@ import 'delegates.dart';
 import 'fast_text.dart';
 import 'list_bullet.dart';
 import 'render_options.dart';
+import 'row_repaint.dart';
 import 'theme.dart';
 
 /// Package-internal scope supplying active-stream status and per-block
@@ -288,6 +289,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
   bool? _cachedTrailingBlockSpacing;
   bool? _cachedKeepAlives;
   bool? _cachedRepaintBoundaries;
+  bool? _cachedAdaptiveRows;
 
   MarkdownBlockRenderContext? _blockCacheContext;
 
@@ -1051,8 +1053,8 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     required MarkdownBlockRenderContext renderContext,
     required bool trailingSpacing,
     required double blockSpacing,
+    required bool repaintBoundary,
   }) {
-    final bool repaintBoundary = !widget.addRepaintBoundaries;
     return (BuildContext itemContext, int row) {
       final Widget? child = base(itemContext, row);
       if (child == null) {
@@ -1147,13 +1149,19 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       listMarkerPainters: _markerPainters,
     );
 
+    // A reading MarkdownView asks for adaptive row boundaries, which take
+    // the place of the delegate's eager ones.
+    final bool adaptiveRows = MarkdownRowBoundaryScope.adaptiveOf(context);
+    final bool delegateBoundaries =
+        widget.addRepaintBoundaries && !adaptiveRows;
     final Widget? cached = _cachedSliver;
     if (cached != null &&
         _cachedRenderContext == renderContext &&
         _cachedPadding == widget.padding &&
         _cachedTrailingBlockSpacing == widget.trailingBlockSpacing &&
         _cachedKeepAlives == widget.addAutomaticKeepAlives &&
-        _cachedRepaintBoundaries == widget.addRepaintBoundaries) {
+        _cachedRepaintBoundaries == delegateBoundaries &&
+        _cachedAdaptiveRows == adaptiveRows) {
       return cached;
     }
 
@@ -1395,7 +1403,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             baseNeedsScope: baseNeedsScope,
           );
     final MarkdownBlockAnchorRegistry? anchors = _anchorRegistry;
-    final NullableIndexedWidgetBuilder rowBuilder =
+    final NullableIndexedWidgetBuilder decoratedRow =
         anchors == null || anchors.decorations == null
         ? baseRow
         : _decoratingRowBuilder(
@@ -1406,15 +1414,28 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             renderContext: renderContext,
             trailingSpacing: trailingSpacing,
             blockSpacing: blockSpacing,
+            repaintBoundary: !delegateBoundaries && !adaptiveRows,
           );
+    final NullableIndexedWidgetBuilder rowBuilder = adaptiveRows
+        ? (BuildContext itemContext, int row) {
+            final Widget? child = decoratedRow(itemContext, row);
+            return child == null
+                ? null
+                : MarkdownRowBox(
+                    key: MarkdownRowBox.keyOf(child),
+                    child: child,
+                  );
+          }
+        : decoratedRow;
 
     final SliverChildBuilderDelegate delegate = rows == null
         ? SliverChildBuilderDelegate(
             rowBuilder,
             childCount: blocks.length,
             addAutomaticKeepAlives: widget.addAutomaticKeepAlives,
-            addRepaintBoundaries: widget.addRepaintBoundaries,
-            findChildIndexCallback: (Key key) {
+            addRepaintBoundaries: delegateBoundaries,
+            findChildIndexCallback: (Key boxKey) {
+              final Key key = MarkdownRowBox.rowKeyOf(boxKey);
               if (key is ValueKey<String>) {
                 final Map<String, int> map = _idToIndex ??= <String, int>{
                   for (int i = 0; i < blocks.length; i++) blocks[i].blockId: i,
@@ -1428,9 +1449,11 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             rowBuilder,
             childCount: rows.rowCount,
             addAutomaticKeepAlives: widget.addAutomaticKeepAlives,
-            addRepaintBoundaries: widget.addRepaintBoundaries,
-            findChildIndexCallback: (Key key) =>
-                key is ValueKey<String> ? rows.rowOfId(key.value) : null,
+            addRepaintBoundaries: delegateBoundaries,
+            findChildIndexCallback: (Key boxKey) {
+              final Key key = MarkdownRowBox.rowKeyOf(boxKey);
+              return key is ValueKey<String> ? rows.rowOfId(key.value) : null;
+            },
           );
 
     final Widget listSliver = _MarkdownSliverList(
@@ -1451,7 +1474,8 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     _cachedPadding = pad;
     _cachedTrailingBlockSpacing = trailingSpacing;
     _cachedKeepAlives = widget.addAutomaticKeepAlives;
-    _cachedRepaintBoundaries = widget.addRepaintBoundaries;
+    _cachedRepaintBoundaries = delegateBoundaries;
+    _cachedAdaptiveRows = adaptiveRows;
     return built;
   }
 }

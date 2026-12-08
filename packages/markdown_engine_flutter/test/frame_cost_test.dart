@@ -1,7 +1,9 @@
-// What a frame of a reading view paints: each row of a scrolling view is its
-// own repaint boundary, so a scroll frame paints only the rows entering the
-// viewport and an edit paints only the edited block, while the non-scrolling
-// column host keeps its rows in one layer.
+// What a frame of a reading view paints: a row of a scrolling view becomes
+// its own repaint boundary once its parent has repainted it unchanged twice,
+// so after two frames a scroll frame paints only the rows entering the
+// viewport and an edit paints only the edited block, while a first build and
+// a theme change add no layer and the non-scrolling column host keeps its
+// rows in one layer.
 //
 // Each test names the mutation that fails it.
 import 'package:flutter/material.dart';
@@ -60,62 +62,118 @@ Widget _app(Widget child) => MaterialApp(
 );
 
 void main() {
-  // Mutation: build reading rows without boundaries (pass
-  // `addRepaintBoundaries: false` from `MarkdownView` to its sliver).
-  testWidgets('a scroll frame paints only the rows entering the viewport', (
-    WidgetTester tester,
-  ) async {
+  // Mutation: never promote a row (return early from
+  // `RenderMarkdownRowBox._promote`).
+  testWidgets('after two scroll frames a scroll frame paints only the rows '
+      'entering the viewport', (WidgetTester tester) async {
     final ScrollController scroll = ScrollController();
     addTearDown(scroll.dispose);
     await tester.pumpWidget(
       _app(MarkdownView(_paragraphs(300), scrollController: scroll)),
     );
-    for (int i = 1; i <= 3; i++) {
+    for (int i = 1; i <= 2; i++) {
       scroll.jumpTo(5.0 * i);
       await tester.pump();
     }
     final Set<RenderMarkdownParagraph> third = await _painted(() async {
-      scroll.jumpTo(20);
+      scroll.jumpTo(15);
       await tester.pump();
     });
     final Set<RenderMarkdownParagraph> fourth = await _painted(() async {
-      scroll.jumpTo(25);
+      scroll.jumpTo(20);
       await tester.pump();
     });
-    expect(_leaves(tester).length, greaterThan(10));
+    expect(third.length, greaterThan(10));
     expect(fourth.intersection(third), isEmpty);
-    for (final RenderMarkdownParagraph leaf in _leaves(tester)) {
+    for (final RenderMarkdownParagraph leaf in third) {
       expect(_boundariesAbove(leaf), 1);
     }
   });
 
-  // Mutation: as above; without row boundaries the edit repaints every
-  // visible paragraph.
-  testWidgets('an edit to one visible block paints only that block', (
+  // Mutations: count a paint that follows a change inside the row (drop the
+  // `!_ownChange` term in `RenderMarkdownRowBox.paint`); record no change in
+  // `RenderMarkdownRowBox.markNeedsPaint`.
+  testWidgets('a first build and eight theme toggles give no row a layer', (
     WidgetTester tester,
   ) async {
-    final String src = _paragraphs(40);
-    final IncrementalParseResult r0 = _parser.parseIncremental(src);
-    await tester.pumpWidget(_app(MarkdownView.document(document: r0.document)));
-    final int at = src.indexOf('Paragraph 5 ') + 'Paragraph 5'.length;
-    final IncrementalParseResult r1 = _parser.parseIncremental(
-      '${src.substring(0, at)}x${src.substring(at)}',
-      previousResult: r0,
-      editStartOffset: at,
-      editOldEndOffset: at,
-      editNewEndOffset: at + 1,
+    final MarkdownDocument doc = const MarkdownEngine().parse(_paragraphs(60));
+    for (int i = 0; i <= 8; i++) {
+      await tester.pumpWidget(
+        _app(
+          MarkdownView.document(
+            document: doc,
+            theme: i.isEven
+                ? const MarkdownThemeData.light()
+                : const MarkdownThemeData.dark(),
+          ),
+        ),
+      );
+      await tester.pump();
+    }
+    expect(_leaves(tester).length, greaterThan(10));
+    for (final RenderMarkdownParagraph leaf in _leaves(tester)) {
+      expect(_boundariesAbove(leaf), 0);
+    }
+  });
+
+  // Mutation: promote after one unchanged repaint (`promotionThreshold = 1`).
+  testWidgets('a row gets its layer after its second unchanged repaint', (
+    WidgetTester tester,
+  ) async {
+    final ScrollController scroll = ScrollController();
+    addTearDown(scroll.dispose);
+    await tester.pumpWidget(
+      _app(MarkdownView(_paragraphs(100), scrollController: scroll)),
     );
+    final RenderMarkdownParagraph first = _leaves(tester).first;
+    scroll.jumpTo(1);
+    await tester.pump();
+    await tester.pump();
+    expect(_boundariesAbove(first), 0);
+    scroll.jumpTo(2);
+    await tester.pump();
+    await tester.pump();
+    expect(_boundariesAbove(first), 1);
+  });
+
+  // Mutation: as the first test; without promoted rows the edit repaints
+  // every visible paragraph.
+  testWidgets('after warm-up edits an edit to one visible block paints only '
+      'that block', (WidgetTester tester) async {
+    final String src = _paragraphs(40);
+    IncrementalParseResult r = _parser.parseIncremental(src);
+    await tester.pumpWidget(_app(MarkdownView.document(document: r.document)));
+    IncrementalParseResult key(IncrementalParseResult r) {
+      final int at =
+          r.document.source.indexOf('Paragraph 5') + 'Paragraph 5'.length;
+      return _parser.parseIncremental(
+        '${r.document.source.substring(0, at)}x'
+        '${r.document.source.substring(at)}',
+        previousResult: r,
+        editStartOffset: at,
+        editOldEndOffset: at,
+        editNewEndOffset: at + 1,
+      );
+    }
+
+    for (int i = 0; i < 3; i++) {
+      r = key(r);
+      await tester.pumpWidget(
+        _app(MarkdownView.document(document: r.document)),
+      );
+    }
+    r = key(r);
     final Set<RenderMarkdownParagraph> painted = await _painted(
       () =>
-          tester.pumpWidget(_app(MarkdownView.document(document: r1.document))),
+          tester.pumpWidget(_app(MarkdownView.document(document: r.document))),
     );
     expect(painted.map((RenderMarkdownParagraph p) => p.leafText), <String>[
-      'Paragraph 5x holds a line of words.',
+      'Paragraph 5xxxx holds a line of words.',
     ]);
   });
 
-  // Mutation: make the decoration anchor a boundary whether or not the
-  // sliver adds one (`isRepaintBoundary: true` in `_decoratingRowBuilder`).
+  // Mutation: make the decoration anchor a boundary whether or not the row
+  // has one (`repaintBoundary: true` for `_decoratingRowBuilder`).
   testWidgets('a decorated view has one boundary per row, and a decoration '
       'change adds none', (WidgetTester tester) async {
     final ValueNotifier<Set<String>> marked = ValueNotifier<Set<String>>(
@@ -138,14 +196,21 @@ void main() {
         ),
       ),
     );
-    scroll.jumpTo(300);
-    await tester.pump();
-    for (final RenderMarkdownParagraph leaf in _leaves(tester)) {
+    for (int i = 1; i <= 2; i++) {
+      scroll.jumpTo(300.0 + i);
+      await tester.pump();
+    }
+    final Set<RenderMarkdownParagraph> promoted = await _painted(() async {
+      scroll.jumpTo(303);
+      await tester.pump();
+    });
+    expect(promoted.length, greaterThan(5));
+    for (final RenderMarkdownParagraph leaf in promoted) {
       expect(_boundariesAbove(leaf), 1);
     }
     marked.value = <String>{doc.blocks[12].blockId};
     await tester.pump();
-    for (final RenderMarkdownParagraph leaf in _leaves(tester)) {
+    for (final RenderMarkdownParagraph leaf in promoted) {
       expect(_boundariesAbove(leaf), 1);
     }
   });

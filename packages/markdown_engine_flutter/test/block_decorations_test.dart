@@ -17,6 +17,8 @@ import 'package:markdown_engine_flutter/src/controller.dart'
     show debugControllerAnchorRegistryCount;
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show MarkdownTextLeaf;
+import 'package:markdown_engine_flutter/src/row_repaint.dart'
+    show RenderMarkdownRowBox;
 import 'package:markdown_engine_flutter/src/sliver_markdown_document.dart'
     show MarkdownStreamingHostScope;
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
@@ -2243,9 +2245,10 @@ void main() {
       // repaint boundary.
     });
 
-    // A scrolling view's sliver gives every row a boundary, directly above
-    // the row anchor; the non-scrolling column host adds none, so there the
-    // anchor is the row's boundary.
+    // A scrolling view wraps every row anchor in an adaptive row box, which
+    // is not yet a boundary on a first build, so the anchor is none either;
+    // the non-scrolling column host adds no box, so there the anchor is the
+    // row's boundary.
     for (final bool scrollable in <bool>[true, false]) {
       testWidgets('a row anchor is the boundary where the host adds none, '
           'scrollable $scrollable', (WidgetTester tester) async {
@@ -2269,12 +2272,12 @@ void main() {
             .renderObjectList(_rowAnchors)
             .toList();
         expect(rows, hasLength(3));
-        final List<RenderObject> boundaries = <RenderObject>[
-          for (final RenderObject row in rows) scrollable ? row.parent! : row,
-        ];
-        for (int i = 0; i < rows.length; i++) {
-          expect(boundaries[i].isRepaintBoundary, isTrue);
-          expect(rows[i].isRepaintBoundary, !scrollable);
+        for (final RenderObject row in rows) {
+          expect(row.isRepaintBoundary, !scrollable);
+          if (scrollable) {
+            expect(row.parent, isA<RenderMarkdownRowBox>());
+            expect(row.parent!.isRepaintBoundary, isFalse);
+          }
         }
         List<RenderObject> needingPaint() => <RenderObject>[
           for (final RenderObject node in _renderObjects(tester))
@@ -2282,14 +2285,14 @@ void main() {
         ];
         final List<RenderObject> before = needingPaint();
         ids.value = <String>{doc.blocks[1].blockId};
-        expect(
-          needingPaint().where((RenderObject n) => !before.contains(n)).toSet(),
-          <RenderObject>{
-            rows[0],
-            rows[1],
-            if (scrollable) ...<RenderObject>[boundaries[0], boundaries[1]],
-          },
-        );
+        final Set<RenderObject> marked = needingPaint()
+            .where((RenderObject n) => !before.contains(n))
+            .toSet();
+        expect(marked, containsAll(<RenderObject>[rows[0], rows[1]]));
+        expect(marked, isNot(contains(rows[2])));
+        if (!scrollable) {
+          expect(marked, <RenderObject>{rows[0], rows[1]});
+        }
         // Mutation that fails this test: a row anchor that is never a
         // repaint boundary (the change repaints the whole view's layer).
       });
