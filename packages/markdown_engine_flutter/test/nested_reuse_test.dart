@@ -15,7 +15,7 @@ import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show MarkdownParagraphLeaf, RenderMarkdownParagraph;
 import 'package:markdown_engine_flutter/src/row_repaint.dart'
-    show MarkdownItemBox, RenderMarkdownItemBox;
+    show MarkdownItemRow, RenderMarkdownItemRow;
 
 const IncrementalMarkdownParser _parser = IncrementalMarkdownParser();
 
@@ -135,7 +135,7 @@ void main() {
     }
   });
 
-  // Mutation: drop the item key (`MarkdownItemBox` without
+  // Mutation: drop the item key (`MarkdownItemRow` without
   // `ValueKey(blockId)`), so items after the new one are matched by position.
   testWidgets('Enter in item 40 mounts only the new item, and an item '
       'inserted at the top keeps every consumer State with its own item', (
@@ -404,7 +404,7 @@ void main() {
   });
 
   // Mutation: promote no item (return early from
-  // `RenderMarkdownItemBox._promote`).
+  // `RenderMarkdownItemRow._promote`).
   testWidgets('after three warm-up keys a key in item 40 of 71 paints only '
       'item 40', (WidgetTester tester) async {
     IncrementalParseResult r = _parser.parseIncremental(_list(71));
@@ -421,7 +421,8 @@ void main() {
   });
 
   // Mutation: count every paint without an own change (drop the
-  // `_listPaintsForOwnChange == true` term), so scrolling promotes items.
+  // `outer == true` term in `RenderMarkdownItemRow.paint`), so scrolling
+  // promotes items.
   testWidgets('scrolling lists, flat and nested, in a sliver and in a column, '
       'promotes no item', (WidgetTester tester) async {
     final String nested = <String>[
@@ -437,12 +438,12 @@ void main() {
         scroll.position.jumpTo(5.0 * (i + 1));
         await tester.pump();
       }
-      final Iterable<RenderMarkdownItemBox> items = tester
-          .renderObjectList(find.byType(MarkdownItemBox, skipOffstage: false))
-          .whereType<RenderMarkdownItemBox>();
+      final Iterable<RenderMarkdownItemRow> items = tester
+          .renderObjectList(find.byType(MarkdownItemRow, skipOffstage: false))
+          .whereType<RenderMarkdownItemRow>();
       expect(items, isNotEmpty);
       expect(
-        items.where((RenderMarkdownItemBox b) => b.isPromoted),
+        items.where((RenderMarkdownItemRow b) => b.isPromoted),
         isEmpty,
         reason: 'scrollable: $scrollable',
       );

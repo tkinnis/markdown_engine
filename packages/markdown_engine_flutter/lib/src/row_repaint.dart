@@ -2,25 +2,31 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/widgets.dart';
 
-/// Whether the innermost list column painting now paints because something
-/// inside it changed (`true`), or because an ancestor repainted (`false`),
-/// or `null` outside every list column.
-bool? _listPaintsForOwnChange;
+/// Whether the innermost row or list item box painting now paints because
+/// something inside it changed (`true`), or because an ancestor repainted
+/// (`false`), or `null` outside every such box.
+bool? _boxPaintsForOwnChange;
 
-/// The column of a list's items: it records whether its paint follows a
-/// change inside the list, so that its item boxes can tell a sibling's edit
-/// from an ancestor's repaint.
-final class MarkdownListColumn extends Column {
-  /// Creates a [MarkdownListColumn].
-  const MarkdownListColumn({super.key, super.spacing, required super.children})
-    : super(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-      );
+/// The row of one list item (its marker, the marker gap and its blocks),
+/// which becomes its own repaint boundary once its siblings' edits have
+/// repainted it unchanged twice.
+///
+/// A paint counts only when the item itself is unchanged and its nearest
+/// enclosing row box or item row paints because something inside that box
+/// changed, so scrolling, a theme change or an ancestor's repaint never
+/// promotes an item, and the items of a nested list count against the item
+/// that holds the list. The promotion is applied after the frame that
+/// reaches the count and painted in the next frame, and an item stays
+/// promoted until its render object is disposed. It is the item's own
+/// `Row`, so an item adds no render object for it.
+final class MarkdownItemRow extends Row {
+  /// Creates a [MarkdownItemRow].
+  const MarkdownItemRow({super.key, required super.children})
+    : super(crossAxisAlignment: CrossAxisAlignment.start);
 
   @override
-  RenderFlex createRenderObject(BuildContext context) =>
-      RenderMarkdownListColumn(
+  RenderMarkdownItemRow createRenderObject(BuildContext context) =>
+      RenderMarkdownItemRow(
         direction: direction,
         mainAxisAlignment: mainAxisAlignment,
         mainAxisSize: mainAxisSize,
@@ -33,10 +39,10 @@ final class MarkdownListColumn extends Column {
       );
 }
 
-/// Render box of a [MarkdownListColumn].
-final class RenderMarkdownListColumn extends RenderFlex {
-  /// Creates a [RenderMarkdownListColumn].
-  RenderMarkdownListColumn({
+/// Render box of a [MarkdownItemRow].
+final class RenderMarkdownItemRow extends RenderFlex {
+  /// Creates a [RenderMarkdownItemRow].
+  RenderMarkdownItemRow({
     super.direction,
     super.mainAxisAlignment,
     super.mainAxisSize,
@@ -48,47 +54,6 @@ final class RenderMarkdownListColumn extends RenderFlex {
     super.spacing,
   });
 
-  bool _ownChange = true;
-
-  @override
-  void markNeedsPaint() {
-    _ownChange = true;
-    super.markNeedsPaint();
-  }
-
-  @override
-  void paint(PaintingContext context, Offset offset) {
-    final bool? outer = _listPaintsForOwnChange;
-    _listPaintsForOwnChange = _ownChange;
-    _ownChange = false;
-    try {
-      super.paint(context, offset);
-    } finally {
-      _listPaintsForOwnChange = outer;
-    }
-  }
-}
-
-/// One list item, which becomes its own repaint boundary once its siblings'
-/// edits have repainted it unchanged twice.
-///
-/// A paint counts only when the item itself is unchanged and its list box
-/// paints because something inside the list changed, so scrolling, a theme
-/// change or an ancestor's repaint never promotes an item; nested lists
-/// count against their own list column. The promotion is applied after the
-/// frame that reaches the count and painted in the next frame, and an item
-/// stays promoted until its render object is disposed.
-final class MarkdownItemBox extends SingleChildRenderObjectWidget {
-  /// Creates a [MarkdownItemBox].
-  const MarkdownItemBox({super.key, required Widget super.child});
-
-  @override
-  RenderMarkdownItemBox createRenderObject(BuildContext context) =>
-      RenderMarkdownItemBox();
-}
-
-/// Render box of a [MarkdownItemBox].
-final class RenderMarkdownItemBox extends RenderProxyBox {
   /// Unchanged repaints caused by a sibling's change that promote an item.
   static const int promotionThreshold = 2;
 
@@ -112,7 +77,9 @@ final class RenderMarkdownItemBox extends RenderProxyBox {
 
   @override
   void paint(PaintingContext context, Offset offset) {
-    if (!_promoted && !_ownChange && _listPaintsForOwnChange == true) {
+    final bool ownChange = _ownChange;
+    final bool? outer = _boxPaintsForOwnChange;
+    if (!_promoted && !ownChange && outer == true) {
       _siblingPaints++;
       if (_siblingPaints >= promotionThreshold && !_promotionScheduled) {
         _promotionScheduled = true;
@@ -120,7 +87,12 @@ final class RenderMarkdownItemBox extends RenderProxyBox {
       }
     }
     _ownChange = false;
-    super.paint(context, offset);
+    _boxPaintsForOwnChange = ownChange;
+    try {
+      super.paint(context, offset);
+    } finally {
+      _boxPaintsForOwnChange = outer;
+    }
   }
 
   void _promote(Duration _) {
@@ -171,7 +143,9 @@ final class MarkdownRowBoundaryScope extends InheritedWidget {
 /// A row that scroll frames or its neighbours' edits keep repainting gets a
 /// layer after the frame that reaches the count, painted in the next frame,
 /// and keeps it until its render object is disposed or [adaptive] turns off.
-/// Without [adaptive] it is a plain padding.
+/// Without [adaptive] it never becomes a boundary. In either mode it tells
+/// the list item rows inside it whether it paints for a change inside the
+/// row (see [MarkdownItemRow]).
 final class MarkdownRowPadding extends SingleChildRenderObjectWidget {
   /// Creates a [MarkdownRowPadding].
   const MarkdownRowPadding({
@@ -249,7 +223,8 @@ final class RenderMarkdownRowBox extends RenderPadding {
 
   @override
   void paint(PaintingContext context, Offset offset) {
-    if (_adaptive && !_promoted && !_ownChange) {
+    final bool ownChange = _ownChange;
+    if (_adaptive && !_promoted && !ownChange) {
       _parentPaints++;
       if (_parentPaints >= promotionThreshold && !_promotionScheduled) {
         _promotionScheduled = true;
@@ -257,7 +232,13 @@ final class RenderMarkdownRowBox extends RenderPadding {
       }
     }
     _ownChange = false;
-    super.paint(context, offset);
+    final bool? outer = _boxPaintsForOwnChange;
+    _boxPaintsForOwnChange = ownChange;
+    try {
+      super.paint(context, offset);
+    } finally {
+      _boxPaintsForOwnChange = outer;
+    }
   }
 
   void _promote(Duration _) {

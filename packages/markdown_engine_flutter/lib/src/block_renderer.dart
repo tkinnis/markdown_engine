@@ -1073,11 +1073,15 @@ Widget _buildNestedBlock(
 /// The one gate every block built inside another block passes: the anchor
 /// and the span scope that [MarkdownBlockRenderContext.nestedBlockWrap] asks
 /// for, or [built] itself.
+///
+/// [key], when given, goes on the outermost widget, which is [built] itself
+/// when nothing wraps it.
 Widget _wrapNestedBlockScope(
   MarkdownBlockRenderContext renderContext,
   MarkdownBlockNode node,
-  Widget built,
-) {
+  Widget built, {
+  Key? key,
+}) {
   final int wrap = renderContext.nestedBlockWrap;
   if (wrap == 0) {
     return built;
@@ -1085,6 +1089,7 @@ Widget _wrapNestedBlockScope(
   Widget result = built;
   if (wrap & 2 != 0) {
     result = MarkdownBlockAnchor(
+      key: wrap & 1 == 0 ? key : null,
       registry: renderContext.blockAnchors!,
       blockId: node.blockId,
       child: result,
@@ -1092,6 +1097,7 @@ Widget _wrapNestedBlockScope(
   }
   if (wrap & 1 != 0) {
     result = buildHandledMarkdownBlockScope(
+      key: key,
       handle: renderContext.spanRoot!.childHandleFor(node.blockId, node.span),
       child: result,
     );
@@ -2233,6 +2239,9 @@ Widget _buildList(
     sharedBullet,
     env,
   );
+  // A list of two or more items keys each item by its blockId, so an
+  // inserted or removed item moves the elements after it.
+  final bool keyed = items.length > 1;
   Widget item(int i) => _buildNestedBlock(
     renderContext,
     items[i],
@@ -2240,6 +2249,7 @@ Widget _buildList(
     () => _wrapNestedBlockScope(
       renderContext,
       items[i],
+      key: keyed ? ValueKey<String>(items[i].blockId) : null,
       _buildListItem(
         context,
         items[i],
@@ -2257,6 +2267,7 @@ Widget _buildList(
         sharedBullet: sharedBullet,
         sharedBulletSpan: sharedBulletSpan,
         sharedBulletKey: sharedBulletKey,
+        key: keyed ? ValueKey<String>(items[i].blockId) : null,
       ),
     ),
   );
@@ -2266,15 +2277,11 @@ Widget _buildList(
   }
 
   final double itemGap = _listItemGap(node, lm);
-  return MarkdownListColumn(
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: MainAxisSize.min,
     spacing: itemGap,
-    children: <Widget>[
-      for (int i = 0; i < items.length; i++)
-        MarkdownItemBox(
-          key: ValueKey<String>(items[i].blockId),
-          child: item(i),
-        ),
-    ],
+    children: <Widget>[for (int i = 0; i < items.length; i++) item(i)],
   );
 }
 
@@ -2295,6 +2302,7 @@ Widget _buildListItem(
   String? sharedBullet,
   TextSpan? sharedBulletSpan,
   ListMarkerKey? sharedBulletKey,
+  Key? key,
 }) {
   final MarkdownThemeData theme = renderContext.theme;
   final MarkdownListMetrics lm = theme.listMetrics;
@@ -2448,8 +2456,8 @@ Widget _buildListItem(
         : SizedBox(width: effGap);
   }
 
-  return Row(
-    crossAxisAlignment: CrossAxisAlignment.start,
+  return MarkdownItemRow(
+    key: key,
     children: <Widget>[
       marker,
       gapBox,
