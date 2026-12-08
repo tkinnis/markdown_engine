@@ -2245,10 +2245,10 @@ void main() {
       // repaint boundary.
     });
 
-    // A scrolling view wraps every row anchor in an adaptive row box, which
-    // is not yet a boundary on a first build, so the anchor is none either;
-    // the non-scrolling column host adds no box, so there the anchor is the
-    // row's boundary.
+    // In a scrolling view each row anchor holds the row's adaptive padding
+    // box, which is not yet a boundary on a first build, and the anchor is
+    // none either; the non-scrolling column host's rows are plain, so there
+    // the anchor is the row's boundary.
     for (final bool scrollable in <bool>[true, false]) {
       testWidgets('a row anchor is the boundary where the host adds none, '
           'scrollable $scrollable', (WidgetTester tester) async {
@@ -2275,8 +2275,11 @@ void main() {
         for (final RenderObject row in rows) {
           expect(row.isRepaintBoundary, !scrollable);
           if (scrollable) {
-            expect(row.parent, isA<RenderMarkdownRowBox>());
-            expect(row.parent!.isRepaintBoundary, isFalse);
+            RenderMarkdownRowBox? box;
+            row.visitChildren((RenderObject child) {
+              box = child as RenderMarkdownRowBox;
+            });
+            expect(box!.isRepaintBoundary, isFalse);
           }
         }
         List<RenderObject> needingPaint() => <RenderObject>[

@@ -2,25 +2,52 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/widgets.dart';
 
-/// Whether the innermost list box painting now paints because something
+/// Whether the innermost list column painting now paints because something
 /// inside it changed (`true`), or because an ancestor repainted (`false`),
-/// or `null` outside every list box.
+/// or `null` outside every list column.
 bool? _listPaintsForOwnChange;
 
-/// The box around a list's items: it records whether its paint follows a
+/// The column of a list's items: it records whether its paint follows a
 /// change inside the list, so that its item boxes can tell a sibling's edit
 /// from an ancestor's repaint.
-final class MarkdownListPaintScope extends SingleChildRenderObjectWidget {
-  /// Creates a [MarkdownListPaintScope].
-  const MarkdownListPaintScope({super.key, required Widget super.child});
+final class MarkdownListColumn extends Column {
+  /// Creates a [MarkdownListColumn].
+  const MarkdownListColumn({super.key, super.spacing, required super.children})
+    : super(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+      );
 
   @override
-  RenderMarkdownListPaintScope createRenderObject(BuildContext context) =>
-      RenderMarkdownListPaintScope();
+  RenderFlex createRenderObject(BuildContext context) =>
+      RenderMarkdownListColumn(
+        direction: direction,
+        mainAxisAlignment: mainAxisAlignment,
+        mainAxisSize: mainAxisSize,
+        crossAxisAlignment: crossAxisAlignment,
+        textDirection: getEffectiveTextDirection(context),
+        verticalDirection: verticalDirection,
+        textBaseline: textBaseline,
+        clipBehavior: clipBehavior,
+        spacing: spacing,
+      );
 }
 
-/// Render box of a [MarkdownListPaintScope].
-final class RenderMarkdownListPaintScope extends RenderProxyBox {
+/// Render box of a [MarkdownListColumn].
+final class RenderMarkdownListColumn extends RenderFlex {
+  /// Creates a [RenderMarkdownListColumn].
+  RenderMarkdownListColumn({
+    super.direction,
+    super.mainAxisAlignment,
+    super.mainAxisSize,
+    super.crossAxisAlignment,
+    super.textDirection,
+    super.verticalDirection,
+    super.textBaseline,
+    super.clipBehavior,
+    super.spacing,
+  });
+
   bool _ownChange = true;
 
   @override
@@ -42,45 +69,26 @@ final class RenderMarkdownListPaintScope extends RenderProxyBox {
   }
 }
 
-/// One list item with the gap after it, which becomes its own repaint
-/// boundary once its siblings' edits have repainted it unchanged twice.
+/// One list item, which becomes its own repaint boundary once its siblings'
+/// edits have repainted it unchanged twice.
 ///
 /// A paint counts only when the item itself is unchanged and its list box
 /// paints because something inside the list changed, so scrolling, a theme
 /// change or an ancestor's repaint never promotes an item; nested lists
-/// count against their own list box. The promotion is applied after the
+/// count against their own list column. The promotion is applied after the
 /// frame that reaches the count and painted in the next frame, and an item
 /// stays promoted until its render object is disposed.
 final class MarkdownItemBox extends SingleChildRenderObjectWidget {
   /// Creates a [MarkdownItemBox].
-  const MarkdownItemBox({
-    super.key,
-    required this.bottomGap,
-    required Widget super.child,
-  });
-
-  /// Space after the item, `0` for the last item.
-  final double bottomGap;
+  const MarkdownItemBox({super.key, required Widget super.child});
 
   @override
   RenderMarkdownItemBox createRenderObject(BuildContext context) =>
-      RenderMarkdownItemBox(bottomGap: bottomGap);
-
-  @override
-  void updateRenderObject(
-    BuildContext context,
-    RenderMarkdownItemBox renderObject,
-  ) {
-    renderObject.padding = EdgeInsets.only(bottom: bottomGap);
-  }
+      RenderMarkdownItemBox();
 }
 
 /// Render box of a [MarkdownItemBox].
-final class RenderMarkdownItemBox extends RenderPadding {
-  /// Creates a [RenderMarkdownItemBox].
-  RenderMarkdownItemBox({required double bottomGap})
-    : super(padding: EdgeInsets.only(bottom: bottomGap));
-
+final class RenderMarkdownItemBox extends RenderProxyBox {
   /// Unchanged repaints caused by a sibling's change that promote an item.
   static const int promotionThreshold = 2;
 
@@ -127,7 +135,8 @@ final class RenderMarkdownItemBox extends RenderPadding {
 }
 
 /// Tells the slivers below a reading `MarkdownView` to give each row an
-/// adaptive repaint boundary ([MarkdownRowBox]) in place of an eager one.
+/// adaptive repaint boundary ([MarkdownRowPadding]) in place of an eager
+/// one.
 final class MarkdownRowBoundaryScope extends InheritedWidget {
   /// Creates a [MarkdownRowBoundaryScope].
   const MarkdownRowBoundaryScope({
@@ -152,40 +161,73 @@ final class MarkdownRowBoundaryScope extends InheritedWidget {
       adaptive != oldWidget.adaptive;
 }
 
-/// One sliver row that becomes its own repaint boundary once its parent has
+/// The padding below one top-level row, which in a reading `MarkdownView`
+/// ([adaptive]) becomes the row's own repaint boundary once its parent has
 /// repainted it unchanged twice.
 ///
 /// A first paint, and a paint that follows a change inside the row (an
-/// edit, a theme change, a decoration change), never counts, so a first
-/// build and a theme toggle add no layer and a row edited at every key
-/// stays in its parent's layer. A row that scroll frames or its
-/// neighbours' edits keep repainting gets a layer after the frame that
-/// reaches the count, painted in the next frame, and keeps it until its
-/// render object is disposed.
-final class MarkdownRowBox extends SingleChildRenderObjectWidget {
-  /// Creates a [MarkdownRowBox].
-  const MarkdownRowBox({super.key, required Widget super.child});
+/// edit, a theme change), never counts, so a first build and a theme toggle
+/// add no layer and a row edited at every key stays in its parent's layer.
+/// A row that scroll frames or its neighbours' edits keep repainting gets a
+/// layer after the frame that reaches the count, painted in the next frame,
+/// and keeps it until its render object is disposed or [adaptive] turns off.
+/// Without [adaptive] it is a plain padding.
+final class MarkdownRowPadding extends SingleChildRenderObjectWidget {
+  /// Creates a [MarkdownRowPadding].
+  const MarkdownRowPadding({
+    super.key,
+    required this.padding,
+    required this.adaptive,
+    required Widget super.child,
+  });
 
-  /// The key of a box around [row]: a key of its own type holding the row's
-  /// key, so the sliver can move the box with its row while a lookup of the
-  /// row's key finds the row alone.
-  static Key? keyOf(Widget row) {
-    final Key? key = row.key;
-    return key == null ? null : ValueKey<Key>(key);
-  }
+  /// Space around the row, its bottom spacing.
+  final EdgeInsets padding;
 
-  /// The row key inside a box key from [keyOf], or [key] itself.
-  static Key rowKeyOf(Key key) => key is ValueKey<Key> ? key.value : key;
+  /// Whether the row may become its own repaint boundary.
+  final bool adaptive;
 
   @override
   RenderMarkdownRowBox createRenderObject(BuildContext context) =>
-      RenderMarkdownRowBox();
+      RenderMarkdownRowBox(padding: padding, adaptive: adaptive);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    RenderMarkdownRowBox renderObject,
+  ) {
+    renderObject
+      ..padding = padding
+      ..adaptive = adaptive;
+  }
 }
 
-/// Render box of a [MarkdownRowBox].
-final class RenderMarkdownRowBox extends RenderProxyBox {
+/// Render box of a [MarkdownRowPadding].
+final class RenderMarkdownRowBox extends RenderPadding {
+  /// Creates a [RenderMarkdownRowBox].
+  RenderMarkdownRowBox({required super.padding, required bool adaptive})
+    // ignore: prefer_initializing_formals
+    : _adaptive = adaptive;
+
   /// Unchanged repaints by the parent that promote a row.
   static const int promotionThreshold = 2;
+
+  bool _adaptive;
+
+  /// Whether the row may become its own repaint boundary.
+  bool get adaptive => _adaptive;
+  set adaptive(bool value) {
+    if (value == _adaptive) {
+      return;
+    }
+    _adaptive = value;
+    _parentPaints = 0;
+    if (!value && _promoted) {
+      _promoted = false;
+      markNeedsCompositingBitsUpdate();
+      markNeedsPaint();
+    }
+  }
 
   bool _ownChange = true;
   int _parentPaints = 0;
@@ -207,7 +249,7 @@ final class RenderMarkdownRowBox extends RenderProxyBox {
 
   @override
   void paint(PaintingContext context, Offset offset) {
-    if (!_promoted && !_ownChange) {
+    if (_adaptive && !_promoted && !_ownChange) {
       _parentPaints++;
       if (_parentPaints >= promotionThreshold && !_promotionScheduled) {
         _promotionScheduled = true;
@@ -220,7 +262,7 @@ final class RenderMarkdownRowBox extends RenderProxyBox {
 
   void _promote(Duration _) {
     _promotionScheduled = false;
-    if (!attached || _promoted) {
+    if (!attached || !_adaptive || _promoted) {
       return;
     }
     _promoted = true;

@@ -841,6 +841,22 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     _extentCache.resetForBlocks(_visibleBlocks.length);
   }
 
+  /// The block list whose scan found no list to build item by item, so the
+  /// scan is not repeated while the blocks stay the same.
+  List<MarkdownBlockNode>? _blocksWithoutItemRows;
+
+  MarkdownContainerRows? _containerRowsOf(List<MarkdownBlockNode> blocks) {
+    final MarkdownContainerRows? cached = _rows;
+    if (cached != null || identical(_blocksWithoutItemRows, blocks)) {
+      return cached;
+    }
+    final MarkdownContainerRows? rows = _rows = MarkdownContainerRows.of(
+      blocks,
+    );
+    _blocksWithoutItemRows = rows == null ? blocks : null;
+    return rows;
+  }
+
   void _reconcileContainerRows() {
     final MarkdownContainerRows previous = _rows!;
     final MarkdownContainerRows? next =
@@ -1147,11 +1163,12 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       softBreakAsHardBreak: widget.document.options.softBreakAsHardBreak,
       blockAnchors: _anchorRegistry,
       listMarkerPainters: _markerPainters,
+      adaptiveRowBoundaries: MarkdownRowBoundaryScope.adaptiveOf(context),
     );
 
     // A reading MarkdownView asks for adaptive row boundaries, which take
     // the place of the delegate's eager ones.
-    final bool adaptiveRows = MarkdownRowBoundaryScope.adaptiveOf(context);
+    final bool adaptiveRows = renderContext.adaptiveRowBoundaries;
     final bool delegateBoundaries =
         widget.addRepaintBoundaries && !adaptiveRows;
     final Widget? cached = _cachedSliver;
@@ -1179,7 +1196,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     final MarkdownContainerRows? rows =
         widget.renderOptions.virtualizeContainerItems &&
             slotListenableFor == null
-        ? (_rows ??= MarkdownContainerRows.of(blocks))
+        ? _containerRowsOf(blocks)
         : null;
     if (rows != null || _virtualHostController != null) {
       _syncVirtualHost(rows != null);
@@ -1416,17 +1433,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             blockSpacing: blockSpacing,
             repaintBoundary: !delegateBoundaries && !adaptiveRows,
           );
-    final NullableIndexedWidgetBuilder rowBuilder = adaptiveRows
-        ? (BuildContext itemContext, int row) {
-            final Widget? child = decoratedRow(itemContext, row);
-            return child == null
-                ? null
-                : MarkdownRowBox(
-                    key: MarkdownRowBox.keyOf(child),
-                    child: child,
-                  );
-          }
-        : decoratedRow;
+    final NullableIndexedWidgetBuilder rowBuilder = decoratedRow;
 
     final SliverChildBuilderDelegate delegate = rows == null
         ? SliverChildBuilderDelegate(
@@ -1434,8 +1441,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             childCount: blocks.length,
             addAutomaticKeepAlives: widget.addAutomaticKeepAlives,
             addRepaintBoundaries: delegateBoundaries,
-            findChildIndexCallback: (Key boxKey) {
-              final Key key = MarkdownRowBox.rowKeyOf(boxKey);
+            findChildIndexCallback: (Key key) {
               if (key is ValueKey<String>) {
                 final Map<String, int> map = _idToIndex ??= <String, int>{
                   for (int i = 0; i < blocks.length; i++) blocks[i].blockId: i,
@@ -1450,10 +1456,8 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             childCount: rows.rowCount,
             addAutomaticKeepAlives: widget.addAutomaticKeepAlives,
             addRepaintBoundaries: delegateBoundaries,
-            findChildIndexCallback: (Key boxKey) {
-              final Key key = MarkdownRowBox.rowKeyOf(boxKey);
-              return key is ValueKey<String> ? rows.rowOfId(key.value) : null;
-            },
+            findChildIndexCallback: (Key key) =>
+                key is ValueKey<String> ? rows.rowOfId(key.value) : null,
           );
 
     final Widget listSliver = _MarkdownSliverList(

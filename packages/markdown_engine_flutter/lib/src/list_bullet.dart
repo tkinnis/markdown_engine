@@ -5,7 +5,7 @@ import 'package:flutter/widgets.dart';
 @immutable
 final class ListMarkerKey {
   /// Creates a [ListMarkerKey].
-  const ListMarkerKey({
+  ListMarkerKey({
     required this.glyph,
     required this.style,
     required this.width,
@@ -44,8 +44,14 @@ final class ListMarkerKey {
           style == other.style;
 
   @override
-  int get hashCode =>
-      Object.hash(glyph, style, width, textDirection, textScaler, locale);
+  late final int hashCode = Object.hash(
+    glyph,
+    style,
+    width,
+    textDirection,
+    textScaler,
+    locale,
+  );
 }
 
 /// The laid-out painters of the unordered list markers one host draws, one
@@ -55,13 +61,16 @@ final class ListMarkerKey {
 /// items lays out one marker painter instead of N marker paragraphs. The
 /// painter is configured as a text leaf's painter is (the glyph centred in
 /// the marker column), so it places the glyph on the pixels a text leaf
-/// would. The host
-/// clears it when its theme, environment or options change and disposes it
-/// with itself; a bullet looks its painter up by key on every layout and
-/// paint and never holds one.
+/// would. The host clears it when its theme, environment or options change
+/// and disposes it with itself; a bullet holds the painter it looked up only
+/// until the cache is cleared, and looks it up again by key afterwards.
 final class ListMarkerPainters {
   final Map<ListMarkerKey, TextPainter> _painters =
       <ListMarkerKey, TextPainter>{};
+
+  /// Advances whenever [clear] disposes the painters, so a bullet that
+  /// resolved a painter before can tell it is gone.
+  int _generation = 0;
 
   /// Number of painters this cache holds.
   @visibleForTesting
@@ -78,10 +87,14 @@ final class ListMarkerPainters {
 
   /// Disposes every painter; a bullet that asks afterwards gets a new one.
   void clear() {
+    if (_painters.isEmpty) {
+      return;
+    }
     for (final TextPainter painter in _painters.values) {
       painter.dispose();
     }
     _painters.clear();
+    _generation++;
   }
 }
 
@@ -139,6 +152,7 @@ final class RenderMarkdownListBullet extends RenderBox {
       return;
     }
     _markerKey = value;
+    _painter = null;
     markNeedsLayout();
   }
 
@@ -151,13 +165,26 @@ final class RenderMarkdownListBullet extends RenderBox {
       return;
     }
     _painters = value;
+    _painter = null;
     markNeedsLayout();
   }
 
-  TextPainter get _painter => _painters.painterFor(_markerKey);
+  TextPainter? _painter;
+  int _painterGeneration = -1;
+
+  /// The painter for [markerKey], resolved once and held while the cache
+  /// keeps it.
+  TextPainter get _resolvedPainter {
+    final TextPainter? held = _painter;
+    if (held != null && _painterGeneration == _painters._generation) {
+      return held;
+    }
+    _painterGeneration = _painters._generation;
+    return _painter = _painters.painterFor(_markerKey);
+  }
 
   Size _sizeFor(BoxConstraints constraints) =>
-      constraints.constrain(Size(_markerKey.width, _painter.height));
+      constraints.constrain(Size(_markerKey.width, _resolvedPainter.height));
 
   @override
   double computeMinIntrinsicWidth(double height) => _markerKey.width;
@@ -166,10 +193,10 @@ final class RenderMarkdownListBullet extends RenderBox {
   double computeMaxIntrinsicWidth(double height) => _markerKey.width;
 
   @override
-  double computeMinIntrinsicHeight(double width) => _painter.height;
+  double computeMinIntrinsicHeight(double width) => _resolvedPainter.height;
 
   @override
-  double computeMaxIntrinsicHeight(double width) => _painter.height;
+  double computeMaxIntrinsicHeight(double width) => _resolvedPainter.height;
 
   @override
   Size computeDryLayout(covariant BoxConstraints constraints) =>
@@ -179,11 +206,12 @@ final class RenderMarkdownListBullet extends RenderBox {
   double? computeDryBaseline(
     covariant BoxConstraints constraints,
     TextBaseline baseline,
-  ) => _painter.computeDistanceToActualBaseline(TextBaseline.alphabetic);
+  ) =>
+      _resolvedPainter.computeDistanceToActualBaseline(TextBaseline.alphabetic);
 
   @override
   double computeDistanceToActualBaseline(TextBaseline baseline) =>
-      _painter.computeDistanceToActualBaseline(TextBaseline.alphabetic);
+      _resolvedPainter.computeDistanceToActualBaseline(TextBaseline.alphabetic);
 
   /// Layouts of every bullet so far, counted in debug builds only.
   @visibleForTesting
@@ -203,6 +231,6 @@ final class RenderMarkdownListBullet extends RenderBox {
 
   @override
   void paint(PaintingContext context, Offset offset) {
-    _painter.paint(context.canvas, offset);
+    _resolvedPainter.paint(context.canvas, offset);
   }
 }

@@ -55,6 +55,7 @@ final class MarkdownBlockRenderContext {
     this.softBreakAsHardBreak = false,
     this.blockAnchors,
     this.listMarkerPainters,
+    this.adaptiveRowBoundaries = false,
   }) : nestedBlockWrap =
            (spanRoot != null && !suppressNestedBlockScope ? 1 : 0) |
            (blockAnchors != null && !suppressNestedBlockScope ? 2 : 0);
@@ -137,6 +138,10 @@ final class MarkdownBlockRenderContext {
   /// owns none and each marker is a text leaf of its own.
   final ListMarkerPainters? listMarkerPainters;
 
+  /// Whether each top-level row's padding may become the row's own repaint
+  /// boundary (see [MarkdownRowPadding]), as in a reading `MarkdownView`.
+  final bool adaptiveRowBoundaries;
+
   /// What wraps a block built inside another block, from this context's own
   /// fields: bit `1` a [MarkdownBlockScope] on [spanRoot], bit `2` a
   /// [MarkdownBlockAnchor] in [blockAnchors]; `0` when nothing does.
@@ -178,6 +183,7 @@ final class MarkdownBlockRenderContext {
       softBreakAsHardBreak: softBreakAsHardBreak,
       blockAnchors: blockAnchors,
       listMarkerPainters: listMarkerPainters,
+      adaptiveRowBoundaries: adaptiveRowBoundaries,
     );
   }
 
@@ -212,6 +218,7 @@ final class MarkdownBlockRenderContext {
       softBreakAsHardBreak: softBreakAsHardBreak,
       blockAnchors: blockAnchors,
       listMarkerPainters: listMarkerPainters,
+      adaptiveRowBoundaries: adaptiveRowBoundaries,
     );
   }
 
@@ -242,6 +249,7 @@ final class MarkdownBlockRenderContext {
       softBreakAsHardBreak: softBreakAsHardBreak,
       blockAnchors: blockAnchors,
       listMarkerPainters: listMarkerPainters,
+      adaptiveRowBoundaries: adaptiveRowBoundaries,
     );
   }
 
@@ -273,6 +281,7 @@ final class MarkdownBlockRenderContext {
       softBreakAsHardBreak: softBreakAsHardBreak,
       blockAnchors: blockAnchors,
       listMarkerPainters: listMarkerPainters,
+      adaptiveRowBoundaries: adaptiveRowBoundaries,
     );
   }
 
@@ -306,6 +315,7 @@ final class MarkdownBlockRenderContext {
       softBreakAsHardBreak: softBreakAsHardBreak,
       blockAnchors: blockAnchors,
       listMarkerPainters: listMarkerPainters,
+      adaptiveRowBoundaries: adaptiveRowBoundaries,
     );
   }
 
@@ -333,7 +343,8 @@ final class MarkdownBlockRenderContext {
           inlinePositionSpan == other.inlinePositionSpan &&
           softBreakAsHardBreak == other.softBreakAsHardBreak &&
           identical(blockAnchors, other.blockAnchors) &&
-          identical(listMarkerPainters, other.listMarkerPainters);
+          identical(listMarkerPainters, other.listMarkerPainters) &&
+          adaptiveRowBoundaries == other.adaptiveRowBoundaries;
 
   @override
   int get hashCode => Object.hash(
@@ -356,7 +367,7 @@ final class MarkdownBlockRenderContext {
     suppressNestedBlockScope,
     inlinePositionSpan,
     softBreakAsHardBreak,
-    Object.hash(blockAnchors, listMarkerPainters),
+    Object.hash(blockAnchors, listMarkerPainters, adaptiveRowBoundaries),
   );
 }
 
@@ -399,11 +410,12 @@ Widget buildTopLevelMarkdownBlockWidget({
   if (bottomSpacing <= 0.0 && key == null) {
     return scopedInner;
   }
-  return Padding(
+  return MarkdownRowPadding(
     key: key,
     padding: bottomSpacing <= 0.0
         ? EdgeInsets.zero
         : EdgeInsets.only(bottom: bottomSpacing),
+    adaptive: renderContext.adaptiveRowBoundaries,
     child: scopedInner,
   );
 }
@@ -571,10 +583,11 @@ final class _MarkdownTopLevelBlockWidgetState
         ? buildHandledMarkdownBlockScope(handle: spanHandle, child: blockWidget)
         : blockWidget;
 
-    final Widget result = Padding(
+    final Widget result = MarkdownRowPadding(
       padding: widget.bottomSpacing <= 0.0
           ? EdgeInsets.zero
           : EdgeInsets.only(bottom: widget.bottomSpacing),
+      adaptive: widget.renderContext.adaptiveRowBoundaries,
       child: scopedBlock,
     );
 
@@ -754,11 +767,12 @@ Widget buildContainerItemWidget({
   final Widget scopedInner = spanHandle != null
       ? buildHandledMarkdownBlockScope(handle: spanHandle, child: prebuiltInner)
       : prebuiltInner;
-  return Padding(
+  return MarkdownRowPadding(
     key: key,
     padding: bottomSpacing <= 0.0
         ? EdgeInsets.zero
         : EdgeInsets.only(bottom: bottomSpacing),
+    adaptive: renderContext.adaptiveRowBoundaries,
     child: scopedInner,
   );
 }
@@ -887,10 +901,11 @@ final class _MarkdownContainerItemWidgetState
             child: widget.prebuiltInner,
           )
         : widget.prebuiltInner;
-    final Widget result = Padding(
+    final Widget result = MarkdownRowPadding(
       padding: widget.bottomSpacing <= 0.0
           ? EdgeInsets.zero
           : EdgeInsets.only(bottom: widget.bottomSpacing),
+      adaptive: widget.renderContext.adaptiveRowBoundaries,
       child: scoped,
     );
     _cachedInner = widget.prebuiltInner;
@@ -1195,16 +1210,15 @@ Widget _buildBlockColumn(
       spacing ??
       renderContext.theme.blockSpacing *
           renderContext.theme.blockMetrics.nestedBlockSpacingFactor;
-  final EdgeInsets gapAfter = EdgeInsets.only(bottom: gap);
   return Column(
     crossAxisAlignment: crossAxisAlignment,
     textDirection: textDirection,
     mainAxisSize: MainAxisSize.min,
+    spacing: gap,
     children: <Widget>[
       for (int i = 0; i < blocks.length; i++)
-        Padding(
+        KeyedSubtree(
           key: ValueKey<String>(blocks[i].blockId),
-          padding: i < blocks.length - 1 ? gapAfter : EdgeInsets.zero,
           child: _buildNestedBlock(
             renderContext,
             blocks[i],
@@ -2179,12 +2193,24 @@ Widget _buildList(
   final SizedBox markerGapBox = _listMarkerGapBox(lm, theme);
   final String? sharedBullet;
   final TextSpan? sharedBulletSpan;
+  final ListMarkerKey? sharedBulletKey;
   if (!node.ordered) {
     sharedBullet = _listBulletFor(renderContext.listDepth);
     sharedBulletSpan = TextSpan(text: sharedBullet, style: markerStyle);
+    sharedBulletKey = renderContext.listMarkerPainters == null
+        ? null
+        : ListMarkerKey(
+            glyph: sharedBullet,
+            style: markerStyle,
+            width: lm.effectiveUnorderedMarkerWidth(theme.fontSize),
+            textDirection: env.textDirection,
+            textScaler: env.textScaler,
+            locale: env.locale,
+          );
   } else {
     sharedBullet = null;
     sharedBulletSpan = null;
+    sharedBulletKey = null;
   }
 
   // What every item of this list is built from besides its own node and the
@@ -2223,6 +2249,7 @@ Widget _buildList(
         markerGapBoxOverride: markerGapBox,
         sharedBullet: sharedBullet,
         sharedBulletSpan: sharedBulletSpan,
+        sharedBulletKey: sharedBulletKey,
       ),
     ),
   );
@@ -2232,19 +2259,15 @@ Widget _buildList(
   }
 
   final double itemGap = _listItemGap(node, lm);
-  return MarkdownListPaintScope(
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        for (int i = 0; i < items.length; i++)
-          MarkdownItemBox(
-            key: ValueKey<String>(items[i].blockId),
-            bottomGap: i < items.length - 1 ? itemGap : 0.0,
-            child: item(i),
-          ),
-      ],
-    ),
+  return MarkdownListColumn(
+    spacing: itemGap,
+    children: <Widget>[
+      for (int i = 0; i < items.length; i++)
+        MarkdownItemBox(
+          key: ValueKey<String>(items[i].blockId),
+          child: item(i),
+        ),
+    ],
   );
 }
 
@@ -2264,6 +2287,7 @@ Widget _buildListItem(
   SizedBox? markerGapBoxOverride,
   String? sharedBullet,
   TextSpan? sharedBulletSpan,
+  ListMarkerKey? sharedBulletKey,
 }) {
   final MarkdownThemeData theme = renderContext.theme;
   final MarkdownListMetrics lm = theme.listMetrics;
@@ -2371,14 +2395,16 @@ Widget _buildListItem(
     final ListMarkerPainters? painters = renderContext.listMarkerPainters;
     if (painters != null) {
       marker = MarkdownListBullet(
-        markerKey: ListMarkerKey(
-          glyph: bullet,
-          style: markerStyle,
-          width: lm.effectiveUnorderedMarkerWidth(theme.fontSize),
-          textDirection: env.textDirection,
-          textScaler: env.textScaler,
-          locale: env.locale,
-        ),
+        markerKey:
+            sharedBulletKey ??
+            ListMarkerKey(
+              glyph: bullet,
+              style: markerStyle,
+              width: lm.effectiveUnorderedMarkerWidth(theme.fontSize),
+              textDirection: env.textDirection,
+              textScaler: env.textScaler,
+              locale: env.locale,
+            ),
         painters: painters,
       );
     } else {
