@@ -1,5 +1,6 @@
 import 'dart:typed_data' show Int32List;
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:markdown_engine/markdown_engine.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine/src/ast.dart' show rawListItems;
@@ -24,9 +25,36 @@ bool isVirtualizedList(MarkdownBlockNode block) =>
 final class MarkdownContainerRows {
   MarkdownContainerRows._(this._blocks, this._starts);
 
+  /// The rows of each block list scanned so far, or [_noItemRows] for a list
+  /// with no virtualized list; a document's block list is immutable, so
+  /// every host that shows it scans it once.
+  static final Expando<Object> _rowsByBlocks = Expando<Object>();
+
+  static final Object _noItemRows = Object();
+
   /// Returns the rows of [blocks], or `null` when no block is a virtualized
   /// list and rows would equal blocks.
   static MarkdownContainerRows? of(List<MarkdownBlockNode> blocks) {
+    final Object? known = _rowsByBlocks[blocks];
+    if (known != null) {
+      return identical(known, _noItemRows)
+          ? null
+          : known as MarkdownContainerRows;
+    }
+    final MarkdownContainerRows? rows = _scan(blocks);
+    _rowsByBlocks[blocks] = rows ?? _noItemRows;
+    return rows;
+  }
+
+  /// Scans of a block list so far, counted in debug builds only.
+  @visibleForTesting
+  static int debugScanCount = 0;
+
+  static MarkdownContainerRows? _scan(List<MarkdownBlockNode> blocks) {
+    assert(() {
+      debugScanCount++;
+      return true;
+    }());
     Int32List? starts;
     int rows = 0;
     for (int i = 0; i < blocks.length; i++) {

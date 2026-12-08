@@ -12,6 +12,8 @@ import 'package:markdown_engine_flutter/src/block_renderer.dart'
     show MarkdownContainerItemWidget;
 import 'package:markdown_engine_flutter/src/block_selection.dart'
     show MarkdownBlockSelectionHost;
+import 'package:markdown_engine_flutter/src/container_rows.dart'
+    show MarkdownContainerRows;
 import 'package:markdown_engine_flutter/src/controller.dart'
     show findAnchorBlockPath;
 import 'package:markdown_engine_flutter/src/fast_text.dart'
@@ -132,6 +134,39 @@ bool _rowMounted(String id) =>
 ListNode _list(MarkdownDocument d) => d.blocks.whereType<ListNode>().first;
 
 void main() {
+  // Mutation: scan the block list on every call (drop the `_rowsByBlocks`
+  // lookup in `MarkdownContainerRows.of`).
+  testWidgets('every host that shows a document scans its blocks for long '
+      'lists once', (WidgetTester tester) async {
+    for (final String source in <String>[
+      'short\n\n- a\n- b\n',
+      'long\n\n${<String>[for (int i = 0; i < 20; i++) '- item $i'].join('\n')}\n',
+    ]) {
+      final MarkdownDocument doc = const MarkdownEngine().parse(source);
+      final int before = MarkdownContainerRows.debugScanCount;
+      for (int i = 0; i < 3; i++) {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 800,
+                height: 600,
+                child: CustomScrollView(
+                  key: ValueKey<int>(i),
+                  slivers: <Widget>[
+                    SliverMarkdownDocument(document: doc),
+                    SliverMarkdownDocument(document: doc),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+      expect(MarkdownContainerRows.debugScanCount - before, 1);
+    }
+  });
+
   group('virtualized list items', () {
     testWidgets('the flag off builds the whole list', (
       WidgetTester tester,
