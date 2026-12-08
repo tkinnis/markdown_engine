@@ -1769,8 +1769,10 @@ int _commonSuffixLen(String a, String b, int maxSuffix) {
     if (identical(resolved, newSingle)) {
       return (blocks: dirtyBlocks, nextIdGen: dirtyGen);
     }
+    // The window's blocks are only read, and copied into the document's own
+    // list, so the one paired block needs no frozen view.
     return (
-      blocks: freezeFreshList(<MarkdownBlockNode>[resolved]),
+      blocks: List<MarkdownBlockNode>.filled(1, resolved),
       nextIdGen: maxIdGenerationInBlock(resolved) == dirtyGen
           ? dirtyGen
           : baseGen,
