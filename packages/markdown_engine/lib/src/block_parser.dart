@@ -2335,15 +2335,15 @@ final class _BlockEngine {
 
   int _lineNumber(int lineIdx) => startLine + lineIdx;
 
+  // A full parse (no [idPrefix], so no [firstBlockId]) takes its ids from
+  // the precomputed table without reading [firstBlockId].
   String _nextId() {
     final int idx = ++_idCounter;
-    if (idx == 1) {
-      final String? first = firstBlockId;
+    if (_idPrefixGroupOffset >= 0 && idx <= _precomputedSettledIdsPerGroup) {
+      final String? first = idx == 1 ? firstBlockId : null;
       if (first != null) {
         return first;
       }
-    }
-    if (_idPrefixGroupOffset >= 0 && idx <= _precomputedSettledIdsPerGroup) {
       final int slot = _idPrefixGroupOffset + idx - 1;
       return slot < _precomputedSettledTotalSlots
           ? _precomputedSettledBlockIds[slot]
@@ -2351,6 +2351,10 @@ final class _BlockEngine {
     }
     if (idPrefix.isEmpty && idx < _precomputedBlockIds.length) {
       return _precomputedBlockIds[idx];
+    }
+    final String? first = idx == 1 ? firstBlockId : null;
+    if (first != null) {
+      return first;
     }
     return idPrefix.isEmpty ? 'b-$idx' : '${idPrefix}b-$idx';
   }
