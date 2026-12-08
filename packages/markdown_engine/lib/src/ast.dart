@@ -900,9 +900,13 @@ sealed class MarkdownBlockNode {
   final Object? _identity;
 
   /// Stable identifier for this logical block across incremental parses and
-  /// `reconcileBlockIds`, even when a partially matched container, list item,
-  /// or footnote definition updates its content (contrast with
-  /// [contentIdentity], which identifies unchanged block content).
+  /// `reconcileBlockIds`, even when its content changes: an edited block
+  /// that fills a one-to-one gap between unchanged neighbours keeps its id,
+  /// at the top level, inside a container and as a list item, and so does a
+  /// partially matched container, list item or footnote definition (contrast
+  /// with [contentIdentity], which identifies unchanged block content). Key a
+  /// cache of anything built from a block's content on [blockId] and
+  /// [contentIdentity] together.
   final String blockId;
 
   /// Source span covering this block node.
@@ -917,9 +921,10 @@ sealed class MarkdownBlockNode {
   /// block is its own [contentIdentity] (`this`), shifted and rebound copies
   /// ([shiftSpan], `rebindBlockIdsWithAllocator`, and exact-matched
   /// `reconcileBlockIds` blocks) carry their source's [contentIdentity], and
-  /// a partially matched block whose content changed during
-  /// `reconcileBlockIds` keeps its [blockId] while taking itself as a fresh
-  /// [contentIdentity].
+  /// a block whose content changed but that keeps its [blockId] (paired by
+  /// position with its previous version, or partially matched) takes a fresh
+  /// [contentIdentity], never identical to the previous one: that of the
+  /// parsed block it was made from, or itself.
   Object get contentIdentity => _identity ?? this;
 
   /// Lazy structural hash of this block's content, excluding [SourceSpan]s,
@@ -8266,6 +8271,143 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
         span: node.span,
         contentIdentity: node.contentIdentity,
       );
+  }
+}
+
+/// Package-internal helper pairing a changed block with the block it
+/// replaces: the result has [next]'s content, [SourceSpan]s and
+/// `contentIdentity` under [prev]'s `blockId`, so every cache keyed by
+/// identity sees the change while the logical block keeps its id.
+///
+/// [prev] and [next] have the same `runtimeType`. A container whose children
+/// form one block list (block quote, alert, list item, details, aligned
+/// block, figure, footnote definition) takes the list [children] returns for
+/// the two child lists; a definition list or footnote section keeps [next]'s
+/// nested blocks under ids from [allocateId]; a leaf keeps its own nested
+/// content. Lists are paired by the reconciler's list plan, not here.
+MarkdownBlockNode rebindChangedBlock(
+  MarkdownBlockNode prev,
+  MarkdownBlockNode next, {
+  required List<MarkdownBlockNode> Function(
+    List<MarkdownBlockNode> prevChildren,
+    List<MarkdownBlockNode> nextChildren,
+  )
+  children,
+  required String Function(String currentId) allocateId,
+}) {
+  assert(prev.runtimeType == next.runtimeType);
+  assert(next is! ListNode);
+  final String id = prev.blockId;
+  final Object identity = next.contentIdentity;
+  List<MarkdownBlockNode> frozenChildren(
+    List<MarkdownBlockNode> p,
+    List<MarkdownBlockNode> n,
+  ) => _toUniformFrozenList(children(p, n), emptyFrozenBlockList);
+  switch (next) {
+    case BlockQuoteNode():
+      return BlockQuoteNode._frozen(
+        blockId: id,
+        children: frozenChildren(
+          (prev as BlockQuoteNode).children,
+          next.children,
+        ),
+        span: next.span,
+        contentIdentity: identity,
+      );
+    case AlertNode():
+      return AlertNode._frozen(
+        blockId: id,
+        kind: next.kind,
+        title: next.title,
+        children: frozenChildren((prev as AlertNode).children, next.children),
+        span: next.span,
+        contentIdentity: identity,
+      );
+    case ListItemNode():
+      return ListItemNode._frozen(
+        blockId: id,
+        taskState: next.taskState,
+        children: frozenChildren(
+          (prev as ListItemNode).children,
+          next.children,
+        ),
+        span: next.span,
+        contentIdentity: identity,
+      );
+    case DetailsBlockNode():
+      return DetailsBlockNode._frozen(
+        blockId: id,
+        summary: next.summary,
+        summaryInlines: _toUniformFrozenList(
+          next.summaryInlines,
+          emptyFrozenInlineList,
+        ),
+        initiallyOpen: next.initiallyOpen,
+        children: frozenChildren(
+          (prev as DetailsBlockNode).children,
+          next.children,
+        ),
+        hasSummaryElement: next._hasSummaryElement,
+        span: next.span,
+        contentIdentity: identity,
+      );
+    case AlignedBlockNode():
+      return AlignedBlockNode._frozen(
+        blockId: id,
+        alignment: next.alignment,
+        children: frozenChildren(
+          (prev as AlignedBlockNode).children,
+          next.children,
+        ),
+        anchorId: next._anchorId,
+        span: next.span,
+        contentIdentity: identity,
+      );
+    case FigureBlockNode():
+      return FigureBlockNode._frozen(
+        blockId: id,
+        children: frozenChildren(
+          (prev as FigureBlockNode).children,
+          next.children,
+        ),
+        caption: next.caption,
+        captionInlines: _toUniformFrozenList(
+          next.captionInlines,
+          emptyFrozenInlineList,
+        ),
+        span: next.span,
+        contentIdentity: identity,
+      );
+    case FootnoteDefinitionNode():
+      return FootnoteDefinitionNode._frozen(
+        blockId: id,
+        label: next.label,
+        index: next.index,
+        referenceCount: next.referenceCount,
+        children: frozenChildren(
+          (prev as FootnoteDefinitionNode).children,
+          next.children,
+        ),
+        span: next.span,
+        contentIdentity: identity,
+      );
+    case DefinitionListNode():
+    case FootnoteSectionNode():
+      final String nextId = next.blockId;
+      return rebindBlockIdsWithAllocator(
+        next,
+        (String current) => current == nextId ? id : allocateId(current),
+      );
+    case FrontmatterNode():
+    case HeadingNode():
+    case ParagraphNode():
+    case CodeBlockNode():
+    case TableNode():
+    case ThematicBreakNode():
+    case HtmlBlockNode():
+    case MathBlockNode():
+    case ListNode():
+      return rebindBlockIdsWithAllocator(next, (String _) => id);
   }
 }
 

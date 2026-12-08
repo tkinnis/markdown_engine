@@ -1743,6 +1743,7 @@ final class FastMarkdownText extends Text {
     this.minWidth,
     this.maxWidth,
     this.findable = true,
+    this.selectionToken,
   }) : super.rich(
          span,
          style: effectiveStyle,
@@ -1817,6 +1818,9 @@ final class FastMarkdownText extends Text {
   /// opposed to chrome such as a list marker or a code-block badge.
   final bool findable;
 
+  /// See [RenderMarkdownParagraph.selectionToken].
+  final Object? selectionToken;
+
   @override
   Widget build(BuildContext context) {
     final InlineSpan activeSpan = textSpan!;
@@ -1884,6 +1888,7 @@ final class FastMarkdownText extends Text {
       minWidth: minWidth,
       maxWidth: maxWidth,
       findable: findable,
+      selectionToken: selectionToken,
     );
   }
 }
@@ -1915,6 +1920,7 @@ final class MarkdownParagraphLeaf extends LeafRenderObjectWidget {
     this.minWidth,
     this.maxWidth,
     this.findable = true,
+    this.selectionToken,
   });
 
   /// Span tree painted by this leaf.
@@ -1980,6 +1986,9 @@ final class MarkdownParagraphLeaf extends LeafRenderObjectWidget {
   /// Whether the text is block content that find highlights apply to.
   final bool findable;
 
+  /// See [RenderMarkdownParagraph.selectionToken].
+  final Object? selectionToken;
+
   @override
   LeafRenderObjectElement createElement() =>
       _MarkdownParagraphLeafElement(this);
@@ -2008,7 +2017,7 @@ final class MarkdownParagraphLeaf extends LeafRenderObjectWidget {
       minWidth: minWidth,
       maxWidth: maxWidth,
       isContentLeaf: findable,
-    );
+    )..selectionToken = selectionToken;
   }
 
   @override
@@ -2039,7 +2048,8 @@ final class MarkdownParagraphLeaf extends LeafRenderObjectWidget {
       ..selectionColor = selectionColor
       ..selectionMouseCursor = selectionMouseCursor
       ..registrar = registrar
-      ..isContentLeaf = findable;
+      ..isContentLeaf = findable
+      ..selectionToken = selectionToken;
   }
 }
 
@@ -2487,6 +2497,40 @@ final class RenderMarkdownParagraph extends RenderBox
     _selectionMouseCursor = value;
     // Trigger a MouseTracker device update if the cursor changes while hovered.
     markNeedsPaint();
+  }
+
+  /// The selectable this leaf registers, or `null` when it is not
+  /// selectable.
+  @visibleForTesting
+  Selectable? get debugSelectable => _selectable;
+
+  Object? _selectionToken;
+
+  /// An opaque value naming the content this leaf shows for selection: a
+  /// reading view passes the `contentIdentity` of the block that builds the
+  /// leaf, a stream passes none.
+  ///
+  /// When the token changes, a selection in this leaf is dropped by
+  /// registering a fresh selectable, as a remount of the leaf would; while
+  /// it stays the same, a content update keeps the selection on the same
+  /// offsets, clamped to the new text.
+  Object? get selectionToken => _selectionToken;
+  set selectionToken(Object? value) {
+    if (identical(_selectionToken, value)) {
+      return;
+    }
+    _selectionToken = value;
+    if (_selectable?.hasSelection ?? false) {
+      _renewSelectable();
+    }
+  }
+
+  /// Replaces the selectable with a fresh, unselected one registered with the
+  /// same registrar, as a remount of this leaf would.
+  void _renewSelectable() {
+    final SelectionRegistrar? current = _registrar;
+    registrar = null;
+    registrar = current;
   }
 
   /// Ancestor selection registrar.

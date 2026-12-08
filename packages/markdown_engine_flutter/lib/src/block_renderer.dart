@@ -1301,6 +1301,7 @@ Widget _buildHeading(
       dividerSpacing: node.level <= 2 ? bm.headingDividerSpacing : 0.0,
       dividerThickness: bm.headingDividerThickness,
       dividerColor: node.level <= 2 ? theme.border : null,
+      selectionToken: _selectionTokenOf(node, renderContext),
     );
   } else {
     headingCore = Padding(
@@ -1328,6 +1329,7 @@ Widget _buildHeading(
             positionSpan: renderContext.inlinePositionSpan,
             resolveHtml: renderContext.resolveHtml,
             softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
+            selectionToken: _selectionTokenOf(node, renderContext),
           ),
           if (node.level <= 2) ...<Widget>[
             bm.headingDividerSpacing == 6.0
@@ -1366,6 +1368,14 @@ Widget _buildHeading(
     child: headingContent,
   );
 }
+
+/// The selection token of the text leaves that [node] builds itself: its
+/// `contentIdentity` in a reading view, none in a stream (see
+/// `RenderMarkdownParagraph.selectionToken`).
+Object? _selectionTokenOf(
+  MarkdownBlockNode node,
+  MarkdownBlockRenderContext renderContext,
+) => renderContext.streamActiveListenable == null ? node.contentIdentity : null;
 
 Widget _buildParagraph(
   BuildContext context,
@@ -1453,6 +1463,7 @@ Widget _buildParagraph(
     positionSpan: renderContext.inlinePositionSpan,
     resolveHtml: renderContext.resolveHtml,
     softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
+    selectionToken: _selectionTokenOf(node, renderContext),
   );
 }
 
@@ -1498,6 +1509,7 @@ Widget _buildDefaultCodeBlock(
     node: node,
     theme: renderContext.theme,
     environment: renderContext.environment,
+    selectionToken: _selectionTokenOf(node, renderContext),
   );
 }
 
@@ -1542,11 +1554,13 @@ final class _MarkdownCodeBlock extends StatefulWidget {
     required this.node,
     required this.theme,
     this.environment,
+    this.selectionToken,
   });
 
   final CodeBlockNode node;
   final MarkdownThemeData theme;
   final MarkdownRenderEnvironment? environment;
+  final Object? selectionToken;
 
   @override
   State<_MarkdownCodeBlock> createState() => _MarkdownCodeBlockState();
@@ -1764,6 +1778,7 @@ final class _MarkdownCodeBlockState extends State<_MarkdownCodeBlock> {
               selectionRegistrar: env.selectionRegistrar,
               selectionColor: env.selectionColor,
               selectionMouseCursor: env.selectionMouseCursor,
+              selectionToken: widget.selectionToken,
             ),
           ),
         ],
@@ -1831,6 +1846,7 @@ Widget _buildBlockQuote(
         startBorderColor: theme.effectiveBlockquoteBorder,
         startBorderWidth: bm.blockquoteBorderWidth,
         expandWidth: true,
+        selectionToken: _selectionTokenOf(node, renderContext),
       );
     }
   }
@@ -2385,6 +2401,7 @@ Widget _buildTable(
         positionSpan: renderContext.inlinePositionSpan,
         resolveHtml: renderContext.resolveHtml,
         softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
+        selectionToken: _selectionTokenOf(node, renderContext),
       );
     } else {
       final AlignmentGeometry boxAlign = _boxAlignmentForTableAlignment(
@@ -2405,6 +2422,7 @@ Widget _buildTable(
         positionSpan: renderContext.inlinePositionSpan,
         resolveHtml: renderContext.resolveHtml,
         softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
+        selectionToken: _selectionTokenOf(node, renderContext),
       );
       cellContent = ConstrainedBox(
         constraints: richCellConstraints,
@@ -2517,7 +2535,9 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
         );
       }
     }
-    if (controller == null && idChanged) {
+    if (controller == null &&
+        (idChanged ||
+            oldWidget.node.initiallyOpen != widget.node.initiallyOpen)) {
       _uncontrolledIsOpen = widget.node.initiallyOpen;
     }
   }
@@ -3123,6 +3143,7 @@ Widget _buildFootnoteDefinition(
         positionSpan: noteContext.inlinePositionSpan,
         resolveHtml: noteContext.resolveHtml,
         softBreakAsHardBreak: noteContext.softBreakAsHardBreak,
+        selectionToken: _selectionTokenOf(lastBlock, noteContext),
       ),
     );
     if (node.children.length == 1) {

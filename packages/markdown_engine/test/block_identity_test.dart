@@ -3032,7 +3032,16 @@ Citation[^fn1].
         editNewEndOffset: 19,
       );
       final MarkdownDocument prev = r1.document;
-      expect(prev.blocks[1].blockId, startsWith('inc'));
+      // The edited paragraph between unchanged neighbours keeps its id and
+      // takes the new content's identity.
+      expect(prev.blocks[1].blockId, r0.document.blocks[1].blockId);
+      expect(
+        identical(
+          prev.blocks[1].contentIdentity,
+          r0.document.blocks[1].contentIdentity,
+        ),
+        isFalse,
+      );
 
       // Full parse resets raw IDs to b-1..b-4 and allocates fresh tokens.
       final MarkdownDocument rawNext = engine.parse(s2);
@@ -3052,7 +3061,7 @@ Citation[^fn1].
       );
       expect(reconciled.blocks[0].span, equals(rawNext.blocks[0].span));
 
-      // Prefix block 1 (Middle v2.) keeps its 'inc...' id and identity.
+      // Prefix block 1 (Middle v2.) keeps its id and identity.
       expect(reconciled.blocks[1].blockId, equals(prev.blocks[1].blockId));
       expect(
         identical(
@@ -3397,8 +3406,15 @@ Footer note.
       expect(identical(recNested.contentIdentity, recNested), isTrue);
       expect(recNested.items[0].blockId, equals(prevSubB1.blockId));
       _expectSameIdentity(recNested.items[0], prevSubB1);
-      final String prevSub1Id = prevNested.items[1].blockId;
-      expect(recNested.items[1].blockId, isNot(equals(prevSub1Id)));
+      // The edited last item, between the matched 'Sub B1' and the list's
+      // end, is paired by position: it keeps its id with its new content's
+      // identity.
+      final ListItemNode prevSub2 = prevNested.items[1];
+      expect(recNested.items[1].blockId, equals(prevSub2.blockId));
+      expect(
+        identical(recNested.items[1].contentIdentity, prevSub2.contentIdentity),
+        isFalse,
+      );
 
       final Set<String> seenIds = <String>{};
       for (final MarkdownBlockNode n in _allDocumentBlocks(reconciled)) {
@@ -3918,7 +3934,13 @@ Body paragraph.
             }
             final Object pId = pNode.contentIdentity;
             expect(identical(pId, rNode.contentIdentity), isFalse);
-            expect(identical(rNode.contentIdentity, rNode), isTrue);
+            expect(
+              debugBlockStructuralContentEquals(
+                rNode.contentIdentity as MarkdownBlockNode,
+                rNode,
+              ),
+              isTrue,
+            );
             partialSameIdFreshIdentityCount++;
           }
 
@@ -3954,10 +3976,22 @@ Body paragraph.
         final MarkdownBlockNode recH = listsRec.blocks[hIdx];
         expect(recH.blockId, equals(prevH.blockId));
         _expectSameIdentity(recH, prevH);
-        // Unmatched '- new $i' list gets a fresh blockId distinct from '- old $i'.
+        // The edited '- new $i' list between two matched headings is paired
+        // by position with '- old $i': it keeps its blockId and takes its
+        // new content's identity. The last list shares its gap with the
+        // edited footer, a gap of two blocks, so it takes a fresh id.
         final int lIdx = 2 + i * 2;
-        final String prevListId = lpDoc.blocks[lIdx].blockId;
-        expect(listsRec.blocks[lIdx].blockId, isNot(equals(prevListId)));
+        final MarkdownBlockNode prevList = lpDoc.blocks[lIdx];
+        final MarkdownBlockNode recList = listsRec.blocks[lIdx];
+        if (i < 1999) {
+          expect(recList.blockId, equals(prevList.blockId));
+        } else {
+          expect(recList.blockId, isNot(equals(prevList.blockId)));
+        }
+        expect(
+          identical(recList.contentIdentity, prevList.contentIdentity),
+          isFalse,
+        );
       }
       expect(listsTelemetry.totalWork, lessThan(20000));
 

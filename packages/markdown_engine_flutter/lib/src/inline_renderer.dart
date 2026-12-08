@@ -797,6 +797,7 @@ Widget buildFastOrRichInlineText(
   SourceSpan? positionSpan,
   bool resolveHtml = false,
   bool softBreakAsHardBreak = false,
+  Object? selectionToken,
 }) {
   if ((trailingSpans == null || trailingSpans.isEmpty) &&
       canBuildFastSimpleInlines(nodes)) {
@@ -826,6 +827,7 @@ Widget buildFastOrRichInlineText(
       contentPadding: contentPadding,
       minWidth: minWidth,
       maxWidth: maxWidth,
+      selectionToken: selectionToken,
     );
   }
   final Widget rich = MarkdownInlineText(
@@ -843,6 +845,7 @@ Widget buildFastOrRichInlineText(
     positionSpan: positionSpan,
     resolveHtml: resolveHtml,
     softBreakAsHardBreak: softBreakAsHardBreak,
+    selectionToken: selectionToken,
   );
   if (contentPadding == null && minWidth == null && maxWidth == null) {
     return rich;
@@ -883,6 +886,7 @@ final class MarkdownInlineText extends StatefulWidget {
     this.positionSpan,
     this.resolveHtml = false,
     this.softBreakAsHardBreak = false,
+    this.selectionToken,
   });
 
   /// Inline AST nodes to render.
@@ -928,6 +932,9 @@ final class MarkdownInlineText extends StatefulWidget {
 
   /// Whether soft line breaks render as hard line breaks.
   final bool softBreakAsHardBreak;
+
+  /// See `RenderMarkdownParagraph.selectionToken`.
+  final Object? selectionToken;
 
   @override
   State<MarkdownInlineText> createState() => _MarkdownInlineTextState();
@@ -1283,6 +1290,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
   SourceSpan? _cachedPositionSpan;
   bool? _cachedResolveHtml;
   bool? _cachedSoftBreakAsHardBreak;
+  Object? _cachedSelectionToken;
 
   @override
   void didChangeDependencies() {
@@ -1346,7 +1354,8 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         env == _cachedEnvironment &&
         widget.positionSpan == _cachedPositionSpan &&
         widget.resolveHtml == _cachedResolveHtml &&
-        widget.softBreakAsHardBreak == _cachedSoftBreakAsHardBreak) {
+        widget.softBreakAsHardBreak == _cachedSoftBreakAsHardBreak &&
+        identical(widget.selectionToken, _cachedSelectionToken)) {
       return cached;
     }
 
@@ -1412,6 +1421,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         selectionColor: env.selectionColor,
         selectionMouseCursor: env.selectionMouseCursor,
         useLeafRenderBox: nextRecognizers.isEmpty,
+        selectionToken: widget.selectionToken,
       );
     } else {
       built = MarkdownRichText.rich(
@@ -1437,6 +1447,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     _cachedPositionSpan = widget.positionSpan;
     _cachedResolveHtml = widget.resolveHtml;
     _cachedSoftBreakAsHardBreak = widget.softBreakAsHardBreak;
+    _cachedSelectionToken = widget.selectionToken;
     return built;
   }
 

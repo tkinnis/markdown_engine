@@ -47,8 +47,12 @@ final class ReconcileTelemetry {
 /// [FootnoteDefinitionNode]s in linear time by common prefix, common suffix,
 /// and cursor-indexed [MarkdownBlockNode.contentHash] buckets. Exact-matched
 /// nodes preserve both [MarkdownBlockNode.blockId] and
-/// [MarkdownBlockNode.contentIdentity]. Unmatched containers, items, and
-/// footnotes pair only on content evidence (shared items or at least half of
+/// [MarkdownBlockNode.contentIdentity]. A changed block of the same type that
+/// fills a one-to-one gap between matched neighbours (or the edge of the
+/// matched window) keeps the [MarkdownBlockNode.blockId] of the block it
+/// replaces and takes its new content's [MarkdownBlockNode.contentIdentity],
+/// at every level. Other unmatched containers, items, and footnotes pair only
+/// on content evidence (shared items or at least half of
 /// child blocks matching by [MarkdownBlockNode.contentHash]), keeping the
 /// previous logical [MarkdownBlockNode.blockId] while taking a fresh
 /// [MarkdownBlockNode.contentIdentity] (the materialized node itself); all
@@ -303,6 +307,234 @@ _matchPrefixSuffixHash<T extends MarkdownBlockNode>({
   return (prefixLen: prefixLen, prevEnd: prevEnd, nextEnd: nextEnd);
 }
 
+/// Marks in a match table produced by [_matchPrefixSuffixHash] the blocks
+/// paired by position by [_pairPositionalGaps]: the entry of a paired next
+/// block holds `-2 - p` for its previous block at absolute index `p`, so an
+/// entry of `-1` alone means unmatched.
+const int _unmatched = -1;
+
+@pragma('vm:prefer-inline')
+int _pairedPrev(int entry) => -2 - entry;
+
+/// Pairs by position the blocks that [_matchPrefixSuffixHash] left unmatched
+/// in one-to-one gaps.
+///
+/// An unmatched previous block at window index `p` and an unmatched next
+/// block at index `n` are paired when both have the same `runtimeType` and
+/// the blocks around them agree: `(p - 1, n - 1)` are matched to each other
+/// or both lie before the window, and `(p + 1, n + 1)` are matched to each
+/// other or both lie past it. Only the matcher's own matches serve as
+/// neighbours, so a gap of any other shape stays unmatched. A paired next
+/// entry becomes `-2 - p` (absolute `p`) and the previous block is marked
+/// used. Footnote sections keep their own reconciliation and never pair here.
+void _pairPositionalGaps<T extends MarkdownBlockNode>({
+  required List<T> prevNodes,
+  required List<T> nextNodes,
+  required Int32List matchPrevForNext,
+  required Uint8List prevUsed,
+  int prevStart = 0,
+  int? prevLimit,
+}) {
+  final int prevLen = (prevLimit ?? prevNodes.length) - prevStart;
+  final int nextLen = nextNodes.length;
+  if (prevLen <= 0 || nextLen == 0) {
+    return;
+  }
+  List<int>? pairs;
+  for (int n = 0; n < nextLen; n++) {
+    if (matchPrevForNext[n] != _unmatched) {
+      continue;
+    }
+    final int p;
+    if (n == 0) {
+      p = 0;
+    } else {
+      final int before = matchPrevForNext[n - 1];
+      if (before < 0) {
+        continue;
+      }
+      p = before - prevStart + 1;
+    }
+    if (p >= prevLen || prevUsed[p] != 0) {
+      continue;
+    }
+    final bool nextAtEnd = n + 1 == nextLen;
+    if (nextAtEnd != (p + 1 == prevLen)) {
+      continue;
+    }
+    if (!nextAtEnd && matchPrevForNext[n + 1] != prevStart + p + 1) {
+      continue;
+    }
+    final T prev = prevNodes[prevStart + p];
+    if (prev.runtimeType != nextNodes[n].runtimeType ||
+        prev is FootnoteSectionNode) {
+      continue;
+    }
+    (pairs ??= <int>[])
+      ..add(n)
+      ..add(p);
+  }
+  if (pairs == null) {
+    return;
+  }
+  for (int i = 0; i < pairs.length; i += 2) {
+    final int p = pairs[i + 1];
+    matchPrevForNext[pairs[i]] = -2 - (prevStart + p);
+    prevUsed[p] = 1;
+  }
+}
+
+/// Gives a changed [next] block the `blockId` of the [prev] block it was
+/// paired with by position, with [next]'s content and `contentIdentity`.
+///
+/// A list keeps its id and reconciles its items through the list plan; a
+/// container whose children form one block list reconciles them through
+/// [_planChildBlocks]; every nested block left unmatched takes an id from
+/// [allocateId].
+MarkdownBlockNode _pairChangedBlock(
+  MarkdownBlockNode prev,
+  MarkdownBlockNode next,
+  String Function(String) allocateId,
+  ReconcileTelemetry? telemetry,
+) {
+  if (prev is ListNode && next is ListNode) {
+    final Map<int, _PendingListReconcile> plans =
+        <int, _PendingListReconcile>{};
+    _planUnmatchedListReconciliation(
+      prevBlocks: <MarkdownBlockNode>[prev],
+      nextBlocks: <MarkdownBlockNode>[next],
+      prevListIndices: const <int>[0],
+      nextListIndices: const <int>[0],
+      plansOut: plans,
+      telemetry: telemetry,
+    );
+    return plans[0]!.materialize(allocateId, pairedWith: prev);
+  }
+  return rebindChangedBlock(
+    prev,
+    next,
+    allocateId: allocateId,
+    children: (List<MarkdownBlockNode> p, List<MarkdownBlockNode> n) =>
+        _planChildBlocks(p, n, telemetry).materialize(allocateId, telemetry),
+  );
+}
+
+/// The reconciliation of one container's child blocks: exact matches,
+/// positional pairs and the plans of the lists left unmatched.
+final class _ChildBlocksPlan {
+  _ChildBlocksPlan({
+    required this.prevChildren,
+    required this.nextChildren,
+    required this.matchPrevForNext,
+    required this.childListPlans,
+  });
+
+  final List<MarkdownBlockNode> prevChildren;
+  final List<MarkdownBlockNode> nextChildren;
+  final Int32List matchPrevForNext;
+  final Map<int, _PendingListReconcile> childListPlans;
+
+  void reservePreservedIds(_IdReservationState state) {
+    for (int n = 0; n < nextChildren.length; n++) {
+      final int p = matchPrevForNext[n];
+      if (p >= 0) {
+        state.collect(prevChildren[p]);
+      } else if (p != _unmatched) {
+        state.collect(prevChildren[_pairedPrev(p)]);
+      }
+    }
+    for (final _PendingListReconcile plan in childListPlans.values) {
+      plan.reservePreservedIds(state);
+    }
+  }
+
+  List<MarkdownBlockNode> materialize(
+    String Function(String) allocateFreshId,
+    ReconcileTelemetry? telemetry,
+  ) {
+    final List<MarkdownBlockNode> built = List<MarkdownBlockNode>.generate(
+      nextChildren.length,
+      (int n) {
+        final int p = matchPrevForNext[n];
+        if (p >= 0) {
+          return rebindMatchedBlock(prevChildren[p], nextChildren[n]);
+        }
+        if (p != _unmatched) {
+          return _pairChangedBlock(
+            prevChildren[_pairedPrev(p)],
+            nextChildren[n],
+            allocateFreshId,
+            telemetry,
+          );
+        }
+        final _PendingListReconcile? childPlan = childListPlans[n];
+        if (childPlan != null) {
+          return childPlan.materialize(allocateFreshId);
+        }
+        return rebindBlockIdsWithAllocator(nextChildren[n], allocateFreshId);
+      },
+      growable: false,
+    );
+    return freezeFreshList(built);
+  }
+}
+
+_ChildBlocksPlan _planChildBlocks(
+  List<MarkdownBlockNode> prevChildren,
+  List<MarkdownBlockNode> nextChildren,
+  ReconcileTelemetry? telemetry,
+) {
+  final Int32List matchPrevForNext = Int32List(nextChildren.length)
+    ..fillRange(0, nextChildren.length, _unmatched);
+  final Uint8List prevUsed = Uint8List(prevChildren.length);
+
+  final ({int prefixLen, int prevEnd, int nextEnd}) window =
+      _matchPrefixSuffixHash<MarkdownBlockNode>(
+        prevNodes: prevChildren,
+        nextNodes: nextChildren,
+        matchPrevForNext: matchPrevForNext,
+        prevUsed: prevUsed,
+        telemetry: telemetry,
+      );
+  _pairPositionalGaps<MarkdownBlockNode>(
+    prevNodes: prevChildren,
+    nextNodes: nextChildren,
+    matchPrevForNext: matchPrevForNext,
+    prevUsed: prevUsed,
+  );
+
+  final Map<int, _PendingListReconcile> childListPlans =
+      <int, _PendingListReconcile>{};
+  if (window.prefixLen <= window.prevEnd &&
+      window.prefixLen <= window.nextEnd) {
+    final List<int> pLists = <int>[
+      for (int p = window.prefixLen; p <= window.prevEnd; p++)
+        if (prevUsed[p] == 0 && prevChildren[p] is ListNode) p,
+    ];
+    final List<int> nLists = <int>[
+      for (int n = window.prefixLen; n <= window.nextEnd; n++)
+        if (matchPrevForNext[n] == _unmatched && nextChildren[n] is ListNode) n,
+    ];
+    if (pLists.isNotEmpty && nLists.isNotEmpty) {
+      _planUnmatchedListReconciliation(
+        prevBlocks: prevChildren,
+        nextBlocks: nextChildren,
+        prevListIndices: pLists,
+        nextListIndices: nLists,
+        plansOut: childListPlans,
+        telemetry: telemetry,
+      );
+    }
+  }
+
+  return _ChildBlocksPlan(
+    prevChildren: prevChildren,
+    nextChildren: nextChildren,
+    matchPrevForNext: matchPrevForNext,
+    childListPlans: childListPlans,
+  );
+}
+
 final class _IdReservationState {
   _IdReservationState(this.maxGen);
 
@@ -419,6 +651,14 @@ final class _IdReservationState {
         prevLimit: prevEnd,
         telemetry: null,
       );
+  _pairPositionalGaps<MarkdownBlockNode>(
+    prevNodes: prevBlocks,
+    nextNodes: nextBlocks,
+    matchPrevForNext: matchPrevForNext,
+    prevUsed: prevUsed,
+    prevStart: prevStart,
+    prevLimit: prevEnd,
+  );
   final int prefixLen = window.prefixLen;
   final int localPrevEnd = window.prevEnd;
   final int nextWindowEnd = window.nextEnd;
@@ -437,7 +677,7 @@ final class _IdReservationState {
     if (prevListIndices != null) {
       List<int>? nextListIndices;
       for (int n = prefixLen; n <= nextWindowEnd; n++) {
-        if (matchPrevForNext[n] < 0 && nextBlocks[n] is ListNode) {
+        if (matchPrevForNext[n] == _unmatched && nextBlocks[n] is ListNode) {
           (nextListIndices ??= <int>[]).add(n);
         }
       }
@@ -460,6 +700,8 @@ final class _IdReservationState {
     final int p = matchPrevForNext[n];
     if (p >= 0) {
       state.collect(prevBlocks[p]);
+    } else if (p != _unmatched) {
+      state.collect(prevBlocks[_pairedPrev(p)]);
     }
   }
   if (listPlans != null) {
@@ -476,6 +718,13 @@ final class _IdReservationState {
     final MarkdownBlockNode resolved;
     if (p >= 0) {
       resolved = rebindMatchedBlock(prevBlocks[p], nextBlock);
+    } else if (p != _unmatched) {
+      resolved = _pairChangedBlock(
+        prevBlocks[_pairedPrev(p)],
+        nextBlock,
+        state.allocator,
+        null,
+      );
     } else if (listPlans != null && listPlans.containsKey(n)) {
       resolved = listPlans[n]!.materialize(state.allocator);
     } else {
@@ -568,10 +817,11 @@ reconcileFallbackWindow({
       final MarkdownBlockNode prevB = carry.prevBlocks[winPrevIndices[0]];
       final MarkdownBlockNode nextB = nextBlocks[n];
       if (prevB is! ListNode && nextB is! ListNode) {
-        final MarkdownBlockNode resolved =
-            blockContentEqualsNoHash(prevB, nextB)
-            ? rebindMatchedBlock(prevB, nextB)
-            : rebindBlockIdsWithAllocator(nextB, allocateFreshId);
+        final MarkdownBlockNode resolved = pairSingleWindowBlock(
+          prevB,
+          nextB,
+          allocateFreshId,
+        );
         if (!identical(resolved, nextB)) {
           outBlocks ??= List<MarkdownBlockNode>.of(nextBlocks);
           outBlocks[n] = resolved;
@@ -612,6 +862,12 @@ reconcileFallbackWindow({
             prevUsed: prevUsed,
             telemetry: null,
           );
+      _pairPositionalGaps<MarkdownBlockNode>(
+        prevNodes: winPrev,
+        nextNodes: winNext,
+        matchPrevForNext: matchPrevForNext,
+        prevUsed: prevUsed,
+      );
       final int prefixLen = window.prefixLen;
       final int localPrevEnd = window.prevEnd;
       final int localNextEnd = window.nextEnd;
@@ -627,7 +883,7 @@ reconcileFallbackWindow({
         if (prevListIndices != null) {
           List<int>? nextListIndices;
           for (int n = prefixLen; n <= localNextEnd; n++) {
-            if (matchPrevForNext[n] < 0 && winNext[n] is ListNode) {
+            if (matchPrevForNext[n] == _unmatched && winNext[n] is ListNode) {
               (nextListIndices ??= <int>[]).add(n);
             }
           }
@@ -652,6 +908,13 @@ reconcileFallbackWindow({
         final MarkdownBlockNode resolved;
         if (pLocal >= 0) {
           resolved = rebindMatchedBlock(winPrev[pLocal], nextB);
+        } else if (pLocal != _unmatched) {
+          resolved = _pairChangedBlock(
+            winPrev[_pairedPrev(pLocal)],
+            nextB,
+            allocateFreshId,
+            null,
+          );
         } else if (listPlans != null && listPlans.containsKey(k)) {
           resolved = listPlans[k]!.materialize(allocateFreshId);
         } else {
@@ -786,26 +1049,27 @@ MarkdownBlockNode _reconcileSingleWindowBlock({
 }) {
   final MarkdownBlockNode prevB = winPrev[0];
   final MarkdownBlockNode nextB = winNext[0];
-  if (blockContentEqualsNoHash(prevB, nextB)) {
-    return rebindMatchedBlock(prevB, nextB);
+  return pairSingleWindowBlock(prevB, nextB, allocateFreshId);
+}
+
+/// Package-internal reconciliation of a window holding one previous and one
+/// next block between unchanged neighbours: equal content keeps the
+/// previous ids and identity, a changed block of the same kind keeps the
+/// previous `blockId` with its own content and identity (see
+/// [_pairChangedBlock]), and a block of another kind takes ids from
+/// [allocateId].
+MarkdownBlockNode pairSingleWindowBlock(
+  MarkdownBlockNode prev,
+  MarkdownBlockNode next,
+  String Function(String) allocateId,
+) {
+  if (blockContentEqualsNoHash(prev, next)) {
+    return rebindMatchedBlock(prev, next);
   }
-  if (prevB is ListNode && nextB is ListNode) {
-    final Map<int, _PendingListReconcile> listPlans =
-        <int, _PendingListReconcile>{};
-    _planUnmatchedListReconciliation(
-      prevBlocks: winPrev,
-      nextBlocks: winNext,
-      prevListIndices: const <int>[0],
-      nextListIndices: const <int>[0],
-      plansOut: listPlans,
-      telemetry: null,
-    );
-    final _PendingListReconcile? plan = listPlans[0];
-    if (plan != null) {
-      return plan.materialize(allocateFreshId);
-    }
+  if (prev.runtimeType != next.runtimeType || prev is FootnoteSectionNode) {
+    return rebindBlockIdsWithAllocator(next, allocateId);
   }
-  return rebindBlockIdsWithAllocator(nextB, allocateFreshId);
+  return _pairChangedBlock(prev, next, allocateId, null);
 }
 
 MarkdownDocument _reconcileBlockIdsImpl(
@@ -864,6 +1128,12 @@ MarkdownDocument _reconcileBlockIdsImpl(
         deferHeadingSlugCompare: canDeferHeadingSlugs,
         telemetry: telemetry,
       );
+  _pairPositionalGaps<MarkdownBlockNode>(
+    prevNodes: prevBlocks,
+    nextNodes: nextBlocks,
+    matchPrevForNext: matchPrevForNext,
+    prevUsed: prevUsed,
+  );
   final int prefixLen = window.prefixLen;
   final int prevEnd = window.prevEnd;
   final int nextEnd = window.nextEnd;
@@ -889,7 +1159,7 @@ MarkdownDocument _reconcileBlockIdsImpl(
       }
     }
     for (int n = prefixLen; n <= nextEnd; n++) {
-      if (matchPrevForNext[n] < 0) {
+      if (matchPrevForNext[n] == _unmatched) {
         final MarkdownBlockNode b = nextBlocks[n];
         if (b is ListNode) {
           (nextListIndices ??= <int>[]).add(n);
@@ -941,6 +1211,8 @@ MarkdownDocument _reconcileBlockIdsImpl(
     final int p = matchPrevForNext[n];
     if (p >= 0) {
       state.collect(prevBlocks[p]);
+    } else if (p != _unmatched) {
+      state.collect(prevBlocks[_pairedPrev(p)]);
     }
   }
   if (listPlans != null) {
@@ -965,6 +1237,13 @@ MarkdownDocument _reconcileBlockIdsImpl(
     final MarkdownBlockNode resolved;
     if (p >= 0) {
       resolved = rebindMatchedBlock(prevBlocks[p], nextBlock);
+    } else if (p != _unmatched) {
+      resolved = _pairChangedBlock(
+        prevBlocks[_pairedPrev(p)],
+        nextBlock,
+        state.allocator,
+        telemetry,
+      );
     } else if (listPlans != null && listPlans.containsKey(n)) {
       resolved = listPlans[n]!.materialize(state.allocator);
     } else if (footnoteSectionPlan != null &&
@@ -1189,11 +1468,23 @@ void _planUnmatchedListReconciliation({
       prebuiltPrevBuckets: prevItemBucketsBySlot[pi],
       telemetry: telemetry,
     );
+    _pairPositionalGaps<ListItemNode>(
+      prevNodes: prevItems,
+      nextNodes: nextItems,
+      matchPrevForNext: itemMatches,
+      prevUsed: prevItemUsedBySlot[pi],
+    );
     final List<ListItemNode?> matchedOut = matchedPrevItemsBySlot[ni];
     for (int n = 0; n < nextItems.length; n++) {
       final int p = itemMatches[n];
       if (p >= 0) {
         matchedOut[n] = prevItems[p];
+      } else if (p != _unmatched) {
+        nestedPlansBySlot[ni][n] = _buildNestedItemPlan(
+          prevItems[_pairedPrev(p)],
+          nextItems[n],
+          telemetry,
+        );
       }
     }
   }
@@ -1754,106 +2045,36 @@ _PendingItemNestedReconcile _buildNestedItemPlan(
   ListItemNode prevItem,
   ListItemNode nextItem,
   ReconcileTelemetry? telemetry,
-) {
-  final List<MarkdownBlockNode> prevChildren = prevItem.children;
-  final List<MarkdownBlockNode> nextChildren = nextItem.children;
-  final Int32List matchPrevForNext = Int32List(nextChildren.length)
-    ..fillRange(0, nextChildren.length, -1);
-  final Uint8List prevUsed = Uint8List(prevChildren.length);
-
-  final ({int prefixLen, int prevEnd, int nextEnd}) window =
-      _matchPrefixSuffixHash<MarkdownBlockNode>(
-        prevNodes: prevChildren,
-        nextNodes: nextChildren,
-        matchPrevForNext: matchPrevForNext,
-        prevUsed: prevUsed,
-        telemetry: telemetry,
-      );
-
-  final Map<int, _PendingListReconcile> childListPlans =
-      <int, _PendingListReconcile>{};
-  if (window.prefixLen <= window.prevEnd &&
-      window.prefixLen <= window.nextEnd) {
-    final List<int> pLists = <int>[
-      for (int p = window.prefixLen; p <= window.prevEnd; p++)
-        if (prevUsed[p] == 0 && prevChildren[p] is ListNode) p,
-    ];
-    final List<int> nLists = <int>[
-      for (int n = window.prefixLen; n <= window.nextEnd; n++)
-        if (matchPrevForNext[n] < 0 && nextChildren[n] is ListNode) n,
-    ];
-    if (pLists.isNotEmpty && nLists.isNotEmpty) {
-      _planUnmatchedListReconciliation(
-        prevBlocks: prevChildren,
-        nextBlocks: nextChildren,
-        prevListIndices: pLists,
-        nextListIndices: nLists,
-        plansOut: childListPlans,
-        telemetry: telemetry,
-      );
-    }
-  }
-
-  return _PendingItemNestedReconcile(
-    prevItem: prevItem,
-    nextItem: nextItem,
-    prevChildren: prevChildren,
-    nextChildren: nextChildren,
-    matchPrevForNext: matchPrevForNext,
-    childListPlans: childListPlans,
-  );
-}
+) => _PendingItemNestedReconcile(
+  prevItem: prevItem,
+  nextItem: nextItem,
+  children: _planChildBlocks(prevItem.children, nextItem.children, telemetry),
+  telemetry: telemetry,
+);
 
 final class _PendingItemNestedReconcile {
   _PendingItemNestedReconcile({
     required this.prevItem,
     required this.nextItem,
-    required this.prevChildren,
-    required this.nextChildren,
-    required this.matchPrevForNext,
-    required this.childListPlans,
+    required this.children,
+    required this.telemetry,
   });
 
   final ListItemNode prevItem;
   final ListItemNode nextItem;
-  final List<MarkdownBlockNode> prevChildren;
-  final List<MarkdownBlockNode> nextChildren;
-  final Int32List matchPrevForNext;
-  final Map<int, _PendingListReconcile> childListPlans;
+  final _ChildBlocksPlan children;
+  final ReconcileTelemetry? telemetry;
 
   void reservePreservedIds(_IdReservationState state) {
     state.reservedIds.add(prevItem.blockId);
-    for (int n = 0; n < nextChildren.length; n++) {
-      final int p = matchPrevForNext[n];
-      if (p >= 0) {
-        state.collect(prevChildren[p]);
-      }
-    }
-    for (final _PendingListReconcile plan in childListPlans.values) {
-      plan.reservePreservedIds(state);
-    }
+    children.reservePreservedIds(state);
   }
 
   ListItemNode materialize(String Function(String) allocateFreshId) {
-    final List<MarkdownBlockNode> built = List<MarkdownBlockNode>.generate(
-      nextChildren.length,
-      (int n) {
-        final int p = matchPrevForNext[n];
-        if (p >= 0) {
-          return rebindMatchedBlock(prevChildren[p], nextChildren[n]);
-        }
-        final _PendingListReconcile? childPlan = childListPlans[n];
-        if (childPlan != null) {
-          return childPlan.materialize(allocateFreshId);
-        }
-        return rebindBlockIdsWithAllocator(nextChildren[n], allocateFreshId);
-      },
-      growable: false,
-    );
     return createFrozenListItemNode(
       blockId: prevItem.blockId,
       taskState: nextItem.taskState,
-      children: freezeFreshList(built),
+      children: children.materialize(allocateFreshId, telemetry),
       span: nextItem.span,
     );
   }
@@ -1887,9 +2108,16 @@ final class _PendingListReconcile {
     }
   }
 
-  ListNode materialize(String Function(String) allocateFreshId) {
-    final String listId = pairedPrevList != null
-        ? pairedPrevList!.blockId
+  /// Builds the reconciled list. [pairedWith] gives the list the id of a
+  /// previous list it was paired with by position when the item evidence
+  /// paired it with none.
+  ListNode materialize(
+    String Function(String) allocateFreshId, {
+    ListNode? pairedWith,
+  }) {
+    final ListNode? idSource = pairedPrevList ?? pairedWith;
+    final String listId = idSource != null
+        ? idSource.blockId
         : allocateFreshId(nextList.blockId);
     final List<ListItemNode> nextItems = nextList.items;
     final List<ListItemNode> builtItems = List<ListItemNode>.generate(
@@ -1927,45 +2155,27 @@ final class _PendingFootnoteDefReconcile {
   _PendingFootnoteDefReconcile({
     required this.prevDef,
     required this.nextDef,
-    required this.prevChildren,
-    required this.nextChildren,
-    required this.matchPrevForNext,
+    required this.children,
+    required this.telemetry,
   });
 
   final FootnoteDefinitionNode prevDef;
   final FootnoteDefinitionNode nextDef;
-  final List<MarkdownBlockNode> prevChildren;
-  final List<MarkdownBlockNode> nextChildren;
-  final Int32List matchPrevForNext;
+  final _ChildBlocksPlan children;
+  final ReconcileTelemetry? telemetry;
 
   void reservePreservedIds(_IdReservationState state) {
     state.reservedIds.add(prevDef.blockId);
-    for (int n = 0; n < nextChildren.length; n++) {
-      final int p = matchPrevForNext[n];
-      if (p >= 0) {
-        state.collect(prevChildren[p]);
-      }
-    }
+    children.reservePreservedIds(state);
   }
 
   FootnoteDefinitionNode materialize(String Function(String) allocateFreshId) {
-    final List<MarkdownBlockNode> built = List<MarkdownBlockNode>.generate(
-      nextChildren.length,
-      (int n) {
-        final int p = matchPrevForNext[n];
-        if (p >= 0) {
-          return rebindMatchedBlock(prevChildren[p], nextChildren[n]);
-        }
-        return rebindBlockIdsWithAllocator(nextChildren[n], allocateFreshId);
-      },
-      growable: false,
-    );
     return createFrozenFootnoteDefinitionNode(
       blockId: prevDef.blockId,
       label: nextDef.label,
       index: nextDef.index,
       referenceCount: nextDef.referenceCount,
-      children: freezeFreshList(built),
+      children: children.materialize(allocateFreshId, telemetry),
       span: nextDef.span,
     );
   }
@@ -1994,22 +2204,11 @@ _PendingFootnoteDefReconcile? _tryBuildPartialFootnoteDefPlan(
   if (shared <= 0 || shared * 2 < maxLen) {
     return null;
   }
-  final Int32List matchPrevForNext = Int32List(nextChildren.length)
-    ..fillRange(0, nextChildren.length, -1);
-  final Uint8List prevUsed = Uint8List(prevChildren.length);
-  _matchPrefixSuffixHash<MarkdownBlockNode>(
-    prevNodes: prevChildren,
-    nextNodes: nextChildren,
-    matchPrevForNext: matchPrevForNext,
-    prevUsed: prevUsed,
-    telemetry: telemetry,
-  );
   return _PendingFootnoteDefReconcile(
     prevDef: prevDef,
     nextDef: nextDef,
-    prevChildren: prevChildren,
-    nextChildren: nextChildren,
-    matchPrevForNext: matchPrevForNext,
+    children: _planChildBlocks(prevChildren, nextChildren, telemetry),
+    telemetry: telemetry,
   );
 }
 
@@ -2019,14 +2218,18 @@ final class _PendingFootnoteSectionReconcile {
     required this.nextSection,
     required this.nextIndex,
     required this.matchedPrevDefs,
+    required this.pairedPrevDefs,
     required this.partialDefPlans,
+    required this.telemetry,
   });
 
   final FootnoteSectionNode prevSection;
   final FootnoteSectionNode nextSection;
   final int nextIndex;
   final List<FootnoteDefinitionNode?> matchedPrevDefs;
+  final Map<int, FootnoteDefinitionNode> pairedPrevDefs;
   final Map<int, _PendingFootnoteDefReconcile> partialDefPlans;
+  final ReconcileTelemetry? telemetry;
 
   void reservePreservedIds(_IdReservationState state) {
     state.reservedIds.add(prevSection.blockId);
@@ -2035,6 +2238,9 @@ final class _PendingFootnoteSectionReconcile {
       if (pd != null) {
         state.collect(pd);
       }
+    }
+    for (final FootnoteDefinitionNode pd in pairedPrevDefs.values) {
+      state.collect(pd);
     }
     for (final _PendingFootnoteDefReconcile partial in partialDefPlans.values) {
       partial.reservePreservedIds(state);
@@ -2048,6 +2254,16 @@ final class _PendingFootnoteSectionReconcile {
           final FootnoteDefinitionNode? pd = matchedPrevDefs[i];
           if (pd != null) {
             return rebindMatchedBlock(pd, nextDefs[i])
+                as FootnoteDefinitionNode;
+          }
+          final FootnoteDefinitionNode? paired = pairedPrevDefs[i];
+          if (paired != null) {
+            return _pairChangedBlock(
+                  paired,
+                  nextDefs[i],
+                  allocateFreshId,
+                  telemetry,
+                )
                 as FootnoteDefinitionNode;
           }
           final _PendingFootnoteDefReconcile? partial = partialDefPlans[i];
@@ -2084,13 +2300,23 @@ _PendingFootnoteSectionReconcile _planFootnoteSectionReconcile(
     prevUsed: used,
     telemetry: telemetry,
   );
+  _pairPositionalGaps<FootnoteDefinitionNode>(
+    prevNodes: pDefs,
+    nextNodes: nDefs,
+    matchPrevForNext: matchIdx,
+    prevUsed: used,
+  );
 
   final List<FootnoteDefinitionNode?> matched =
       List<FootnoteDefinitionNode?>.filled(nDefs.length, null, growable: false);
+  final Map<int, FootnoteDefinitionNode> pairedDefs =
+      <int, FootnoteDefinitionNode>{};
   for (int i = 0; i < nDefs.length; i++) {
     final int p = matchIdx[i];
     if (p >= 0) {
       matched[i] = pDefs[p];
+    } else if (p != _unmatched) {
+      pairedDefs[i] = pDefs[_pairedPrev(p)];
     }
   }
 
@@ -2105,7 +2331,7 @@ _PendingFootnoteSectionReconcile _planFootnoteSectionReconcile(
       <int, _PendingFootnoteDefReconcile>{};
   if (unusedPrevByLabel.isNotEmpty) {
     for (int n = 0; n < nDefs.length; n++) {
-      if (matched[n] != null) {
+      if (matched[n] != null || pairedDefs.containsKey(n)) {
         continue;
       }
       final int? p = unusedPrevByLabel[nDefs[n].label];
@@ -2125,7 +2351,9 @@ _PendingFootnoteSectionReconcile _planFootnoteSectionReconcile(
     nextSection: nextSection,
     nextIndex: nextIndex,
     matchedPrevDefs: matched,
+    pairedPrevDefs: pairedDefs,
     partialDefPlans: partialPlans,
+    telemetry: telemetry,
   );
 }
 

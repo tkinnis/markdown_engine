@@ -600,30 +600,33 @@ final class IncrementalMarkdownParser {
         ? (conv.convergedNewLine - conv.convergedOldLine)
         : 0;
 
+    // Whether the result holds an id of the dirty parse's generation (or of
+    // a later one the slice reconciler allocated); the document's generation
+    // advances only then.
+    bool newGenerationUsed = dirtyBlocks.isNotEmpty;
     final int oldMiddleLen = suffixStartIdx - prefixCount;
     if (oldMiddleLen > 0 && dirtyBlocks.isNotEmpty) {
-      if (oldMiddleLen == 1 && dirtyBlocks.length == 1) {
-        final MarkdownBlockNode oldSingle = prevBlocks[prefixCount];
+      if (oldMiddleLen == 1 &&
+          dirtyBlocks.length == 1 &&
+          prevBlocks[prefixCount] is! ListNode &&
+          dirtyBlocks[0] is! ListNode) {
+        // One block between unchanged neighbours: the dirty parse's ids are
+        // already collision-free, so a nested block left unmatched keeps
+        // its own id.
+        bool keptDirtyId = false;
         final MarkdownBlockNode newSingle = dirtyBlocks[0];
-        if (oldSingle is ListNode || newSingle is ListNode) {
-          final ({List<MarkdownBlockNode> blocks, int nextIdGen}) reconciled =
-              reconcileBlockSlice(
-                prevBlocks: prevBlocks,
-                prevStart: prefixCount,
-                prevEnd: suffixStartIdx,
-                nextBlocks: dirtyBlocks,
-                initialMaxGen: nextIdGen,
-              );
-          dirtyBlocks = reconciled.blocks;
-          if (reconciled.nextIdGen > nextIdGen) {
-            nextIdGen = reconciled.nextIdGen;
-          }
-        } else if (oldSingle.runtimeType == newSingle.runtimeType &&
-            blockContentEqualsNoHash(oldSingle, newSingle)) {
-          dirtyBlocks = freezeFreshList(<MarkdownBlockNode>[
-            rebindMatchedBlock(oldSingle, newSingle),
-          ]);
+        final MarkdownBlockNode resolved = pairSingleWindowBlock(
+          prevBlocks[prefixCount],
+          newSingle,
+          (String id) {
+            keptDirtyId = true;
+            return id;
+          },
+        );
+        if (!identical(resolved, newSingle)) {
+          dirtyBlocks = freezeFreshList(<MarkdownBlockNode>[resolved]);
         }
+        newGenerationUsed = keptDirtyId;
       } else {
         final ({List<MarkdownBlockNode> blocks, int nextIdGen}) reconciled =
             reconcileBlockSlice(
@@ -634,10 +637,14 @@ final class IncrementalMarkdownParser {
               initialMaxGen: nextIdGen,
             );
         dirtyBlocks = reconciled.blocks;
-        if (reconciled.nextIdGen > nextIdGen) {
+        newGenerationUsed = reconciled.nextIdGen > nextIdGen;
+        if (newGenerationUsed) {
           nextIdGen = reconciled.nextIdGen;
         }
       }
+    }
+    if (!newGenerationUsed) {
+      nextIdGen = baseGen;
     }
 
     final int dirtyCount = dirtyBlocks.length;

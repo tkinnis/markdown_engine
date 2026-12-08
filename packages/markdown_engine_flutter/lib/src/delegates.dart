@@ -307,6 +307,13 @@ typedef MarkdownMermaidTapCallback = void Function(
 /// object compare equal with `==`, so `State`-method builder tear-offs keep the
 /// block cache intact even if a new [MarkdownBuilderDelegates] wrapper is
 /// constructed with identical configuration.
+///
+/// A block keeps its `MarkdownBlockNode.blockId` while it is edited between
+/// unchanged neighbours, so the views update its widget in place: the
+/// element and `State` of a widget a node builder returns survive edits to
+/// its block. A stateful builder result must therefore take the new node in
+/// `State.didUpdateWidget`; one that reads its node only in `State.initState`
+/// keeps showing the content it first read.
 @immutable
 final class MarkdownBuilderDelegates {
   /// Creates a [MarkdownBuilderDelegates] bundle.
