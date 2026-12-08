@@ -7920,8 +7920,10 @@ List<MarkdownBlockNode> _rebindBlockListIds(
 /// blocks of its own: frontmatter, heading, paragraph, code block, table,
 /// thematic break, HTML block, math block) under [id], with its content,
 /// [SourceSpan] and `contentIdentity` unchanged, or the block itself when it
-/// already has [id]; `null` for a block with nested blocks. The copy shares
-/// [node]'s own frozen lists, as it stands for [node] itself.
+/// already has [id]; `null` for a block with nested blocks. The copy of a
+/// parsed (frozen) block shares its lists, as it stands for [node] itself; a
+/// block built with a public constructor has its lists frozen as copies, so
+/// the copy's lists stay unmodifiable.
 MarkdownBlockNode? rebindLeafBlockId(MarkdownBlockNode node, String id) =>
     _rebindLeafBlockId(node, id, shareLists: true);
 
@@ -7953,7 +7955,7 @@ MarkdownBlockNode? _rebindLeafBlockId(
           slug: node._slug,
           lazySlug: node._lazySlug,
           explicitId: node.explicitId,
-          children: shareLists
+          children: shareLists && node._frozen
               ? node._children
               : _toUniformFrozenList(node._children, emptyFrozenInlineList),
           isSetext: node.isSetext,
@@ -7982,7 +7984,7 @@ MarkdownBlockNode? _rebindLeafBlockId(
       if (node._childOffsetDelta == 0 && node._childLineDelta == 0) {
         return ParagraphNode._frozen(
           blockId: assignedId,
-          children: shareLists
+          children: shareLists && node._frozen
               ? node._children
               : _toUniformFrozenList(node._children, emptyFrozenInlineList),
           span: node.span,
@@ -8019,16 +8021,18 @@ MarkdownBlockNode? _rebindLeafBlockId(
       if (node._childOffsetDelta == 0 && node._childLineDelta == 0) {
         return TableNode._frozen(
           blockId: assignedId,
-          alignments: shareLists
+          alignments: shareLists && node._frozen
               ? node._alignments
               : _toUniformFrozenList(
                   node._alignments,
                   _emptyFrozenTableAlignments,
                 ),
-          headers: shareLists
+          headers: shareLists && node._frozen
               ? node._headers
               : _toUniformFrozenList(node._headers, emptyFrozenTableCellList),
-          rows: shareLists ? node._rows : _toUniformFrozenTableRows(node._rows),
+          rows: shareLists && node._frozen
+              ? node._rows
+              : _toUniformFrozenTableRows(node._rows),
           span: node.span,
           contentIdentity: node.contentIdentity,
         );

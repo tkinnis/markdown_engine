@@ -307,6 +307,34 @@ void main() {
       _expectPaired(i0.children[1], i1.children[1]);
     });
 
+    // Mutation: share a block's lists in the paired copy whether or not
+    // they are frozen (drop `&& node._frozen` from `_rebindLeafBlockId`).
+    test('a paired block built with a public constructor keeps unmodifiable '
+        'children', () {
+      MarkdownDocument doc(String text) => MarkdownDocument(
+        source: text,
+        blocks: <MarkdownBlockNode>[
+          const HeadingNode(blockId: 'h', level: 1, text: 'A'),
+          ParagraphNode(
+            blockId: text,
+            children: <MarkdownInlineNode>[TextNode(text)],
+          ),
+          const ParagraphNode(
+            blockId: 'z',
+            children: <MarkdownInlineNode>[TextNode('B')],
+          ),
+        ],
+      );
+      final MarkdownDocument prev = doc('one');
+      final MarkdownDocument rec = reconcileBlockIds(prev, doc('two'));
+      final ParagraphNode p = rec.blocks[1] as ParagraphNode;
+      _expectPaired(prev.blocks[1], p);
+      expect(
+        () => p.children.add(const TextNode('more')),
+        throwsUnsupportedError,
+      );
+    });
+
     test('two separate one-to-one gaps both pair', () {
       final MarkdownDocument prev = _engine.parse('A\n\nP\n\nB\n\nQ\n\nC\n');
       final MarkdownDocument rec = reconcileBlockIds(
