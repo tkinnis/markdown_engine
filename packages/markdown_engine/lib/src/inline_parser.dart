@@ -1,4 +1,3 @@
-import 'dart:async' show Zone, runZoned;
 import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
@@ -7,6 +6,7 @@ import 'ast.dart';
 import 'ast_walkers.dart';
 import 'block_parser.dart';
 import 'budgets.dart';
+import 'debug_counters.dart';
 import 'emoji.dart';
 import 'entities.dart';
 import 'html_block_parser.dart';
@@ -3480,11 +3480,8 @@ bool _matchesWwwPrefixBeforeDot(String s, int dotIdx) {
       (c2 == 0x77 || c2 == 0x57);
 }
 
-final Object _inlineRuleStepZoneKey = Object();
-
-final class _InlineRuleSteps {
-  int count = 0;
-}
+final DebugCounterSlot<DebugStepCount> _inlineRuleSteps =
+    DebugCounterSlot<DebugStepCount>();
 
 /// Runs [action] and returns its result paired with the number of steps the
 /// GitHub math walk, the `\(` walk of [MarkdownMathSyntax.both] and the tight
@@ -3492,27 +3489,21 @@ final class _InlineRuleSteps {
 /// only.
 @visibleForTesting
 (T, int) countGithubInlineRuleSteps<T>(T Function() action) {
-  final _InlineRuleSteps counter = _InlineRuleSteps();
-  final T result = runZoned<T>(
-    action,
-    zoneValues: <Object?, Object?>{_inlineRuleStepZoneKey: counter},
-  );
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _inlineRuleSteps.run(counter, action);
   return (result, counter.count);
 }
 
 @pragma('vm:prefer-inline')
 void _countInlineRuleSteps([int delta = 1]) {
   assert(() {
-    final _InlineRuleSteps? counter =
-        Zone.current[_inlineRuleStepZoneKey] as _InlineRuleSteps?;
-    if (counter != null) {
-      counter.count += delta;
-    }
+    _inlineRuleSteps.current?.count += delta;
     return true;
   }());
 }
 
-final Object _parenMathScanStepZoneKey = Object();
+final DebugCounterSlot<DebugStepCount> _parenMathScanSteps =
+    DebugCounterSlot<DebugStepCount>();
 
 /// Runs [action] and returns its result paired with the number of code units
 /// the search for the `\)` that closes an inline `\(` read inside [action],
@@ -3520,27 +3511,21 @@ final Object _parenMathScanStepZoneKey = Object();
 /// builds only.
 @visibleForTesting
 (T, int) countParenMathScanSteps<T>(T Function() action) {
-  final _InlineRuleSteps counter = _InlineRuleSteps();
-  final T result = runZoned<T>(
-    action,
-    zoneValues: <Object?, Object?>{_parenMathScanStepZoneKey: counter},
-  );
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _parenMathScanSteps.run(counter, action);
   return (result, counter.count);
 }
 
 @pragma('vm:prefer-inline')
 void _countParenMathScanSteps(int delta) {
   assert(() {
-    final _InlineRuleSteps? counter =
-        Zone.current[_parenMathScanStepZoneKey] as _InlineRuleSteps?;
-    if (counter != null) {
-      counter.count += delta;
-    }
+    _parenMathScanSteps.current?.count += delta;
     return true;
   }());
 }
 
-final Object _inlineHtmlPairingStepZoneKey = Object();
+final DebugCounterSlot<DebugStepCount> _inlineHtmlPairingSteps =
+    DebugCounterSlot<DebugStepCount>();
 
 /// Runs [action] and returns its result paired with the number of steps the
 /// pairing of raw inline HTML tags took inside [action]: each node written
@@ -3548,27 +3533,21 @@ final Object _inlineHtmlPairingStepZoneKey = Object();
 /// closing tag's search passed. Counted in debug builds only.
 @visibleForTesting
 (T, int) countInlineHtmlPairingSteps<T>(T Function() action) {
-  final _InlineRuleSteps counter = _InlineRuleSteps();
-  final T result = runZoned<T>(
-    action,
-    zoneValues: <Object?, Object?>{_inlineHtmlPairingStepZoneKey: counter},
-  );
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _inlineHtmlPairingSteps.run(counter, action);
   return (result, counter.count);
 }
 
 @pragma('vm:prefer-inline')
 void _countInlineHtmlPairingSteps([int delta = 1]) {
   assert(() {
-    final _InlineRuleSteps? counter =
-        Zone.current[_inlineHtmlPairingStepZoneKey] as _InlineRuleSteps?;
-    if (counter != null) {
-      counter.count += delta;
-    }
+    _inlineHtmlPairingSteps.current?.count += delta;
     return true;
   }());
 }
 
-final Object _inlineHtmlScanStepZoneKey = Object();
+final DebugCounterSlot<DebugStepCount> _inlineHtmlScanSteps =
+    DebugCounterSlot<DebugStepCount>();
 
 /// Runs [action] and returns its result paired with the steps the inline
 /// `<picture>` and `<kbd>` openers inside [action] took ahead of
@@ -3577,22 +3556,15 @@ final Object _inlineHtmlScanStepZoneKey = Object();
 /// ([InlinePictureSweeps.debugSteps]). Counted in debug builds only.
 @visibleForTesting
 (T, int) countInlineHtmlScanSteps<T>(T Function() action) {
-  final _InlineRuleSteps counter = _InlineRuleSteps();
-  final T result = runZoned<T>(
-    action,
-    zoneValues: <Object?, Object?>{_inlineHtmlScanStepZoneKey: counter},
-  );
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _inlineHtmlScanSteps.run(counter, action);
   return (result, counter.count);
 }
 
 @pragma('vm:prefer-inline')
 void _countInlineHtmlScanSteps(int delta) {
   assert(() {
-    final _InlineRuleSteps? counter =
-        Zone.current[_inlineHtmlScanStepZoneKey] as _InlineRuleSteps?;
-    if (counter != null) {
-      counter.count += delta;
-    }
+    _inlineHtmlScanSteps.current?.count += delta;
     return true;
   }());
 }

@@ -411,9 +411,10 @@ void main() {
       expect(_inlineMath(doc), hasLength(5000));
     });
 
-    // Mutation: give the inline HTML pairing counter the `\(` scan's zone key
-    // (`_inlineHtmlPairingStepZoneKey = _parenMathScanStepZoneKey`), or the
-    // reverse; the steps of one then land in the other's count.
+    // Mutation: make the inline HTML pairing helper install its counter in
+    // the `\(` scan's slot (`_parenMathScanSteps.run` in
+    // `countInlineHtmlPairingSteps`), or the reverse; the steps of one then
+    // land in the other's count.
     test('the `\\(` scan and inline HTML pairing count apart', () {
       const MarkdownOptions options = MarkdownOptions(
         mathSyntax: MarkdownMathSyntax.both,
@@ -434,8 +435,8 @@ void main() {
       expect(pairing(both), pairing(html));
     });
 
-    // Mutation: run `countParenMathScanSteps` with the GitHub math walk's
-    // zone key (`{_inlineRuleStepZoneKey: counter}`), or the reverse; the
+    // Mutation: make `countParenMathScanSteps` install its counter in the
+    // GitHub math walk's slot (`_inlineRuleSteps.run`), or the reverse; the
     // `$` walk's steps then land in the `\(` scan's count.
     test('the `\\(` scan and the GitHub math walk count apart', () {
       const String dollars = r'$x$ and $y$';

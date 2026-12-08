@@ -1,9 +1,9 @@
-import 'dart:async';
 import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:meta/meta.dart';
 
+import 'debug_counters.dart';
 import 'html_block_parser.dart';
 import 'options.dart';
 import 'slugs.dart';
@@ -833,17 +833,11 @@ final class DefinitionGroup {
   }
 }
 
-final Object _contentHashCounterZoneKey = Object();
+final DebugCounterSlot<DebugStepCount> _contentHashComputations =
+    DebugCounterSlot<DebugStepCount>();
 
-final class _ContentHashCounter {
-  int count = 0;
-}
-
-final Object _contentHashCacheTouchZoneKey = Object();
-
-final class _ContentHashCacheTouchCounter {
-  int count = 0;
-}
+final DebugCounterSlot<DebugStepCount> _contentHashCacheTouches =
+    DebugCounterSlot<DebugStepCount>();
 
 final class _ContentHashCache {
   final Expando<int> _expando = Expando<int>();
@@ -851,12 +845,7 @@ final class _ContentHashCache {
   @pragma('vm:prefer-inline')
   int? operator [](Object identity) {
     assert(() {
-      final _ContentHashCacheTouchCounter? counter =
-          Zone.current[_contentHashCacheTouchZoneKey]
-              as _ContentHashCacheTouchCounter?;
-      if (counter != null) {
-        counter.count++;
-      }
+      _contentHashCacheTouches.current?.count++;
       return true;
     }());
     return _expando[identity];
@@ -865,12 +854,7 @@ final class _ContentHashCache {
   @pragma('vm:prefer-inline')
   void operator []=(Object identity, int hash) {
     assert(() {
-      final _ContentHashCacheTouchCounter? counter =
-          Zone.current[_contentHashCacheTouchZoneKey]
-              as _ContentHashCacheTouchCounter?;
-      if (counter != null) {
-        counter.count++;
-      }
+      _contentHashCacheTouches.current?.count++;
       return true;
     }());
     _expando[identity] = hash;
@@ -889,11 +873,8 @@ bool hasCachedBlockContentHash(MarkdownBlockNode node) =>
 /// `_computeContentHash` evaluations performed inside [action].
 @visibleForTesting
 (T, int) countBlockContentHashComputations<T>(T Function() action) {
-  final _ContentHashCounter counter = _ContentHashCounter();
-  final T result = runZoned<T>(
-    action,
-    zoneValues: <Object?, Object?>{_contentHashCounterZoneKey: counter},
-  );
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _contentHashComputations.run(counter, action);
   return (result, counter.count);
 }
 
@@ -901,11 +882,8 @@ bool hasCachedBlockContentHash(MarkdownBlockNode node) =>
 /// `_contentHashCache` lookups and writes performed inside [action].
 @visibleForTesting
 (T, int) countBlockContentHashCacheTouches<T>(T Function() action) {
-  final _ContentHashCacheTouchCounter counter = _ContentHashCacheTouchCounter();
-  final T result = runZoned<T>(
-    action,
-    zoneValues: <Object?, Object?>{_contentHashCacheTouchZoneKey: counter},
-  );
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _contentHashCacheTouches.run(counter, action);
   return (result, counter.count);
 }
 
@@ -956,11 +934,7 @@ sealed class MarkdownBlockNode {
   @pragma('vm:prefer-inline')
   int _computeAndCountContentHash() {
     assert(() {
-      final _ContentHashCounter? counter =
-          Zone.current[_contentHashCounterZoneKey] as _ContentHashCounter?;
-      if (counter != null) {
-        counter.count++;
-      }
+      _contentHashComputations.current?.count++;
       return true;
     }());
     return _computeContentHash();
@@ -5452,7 +5426,8 @@ String formatFootnoteBackrefs(int referenceCount) {
   return out.toString();
 }
 
-final Object _lineQueryWorkZoneKey = Object();
+final DebugCounterSlot<LineQueryWork> _lineQueryWork =
+    DebugCounterSlot<LineQueryWork>();
 
 /// Span reads counted by [countLineQueryWork].
 @visibleForTesting
@@ -5482,18 +5457,14 @@ final class LineQueryWork {
 @visibleForTesting
 (T, LineQueryWork) countLineQueryWork<T>(T Function() action) {
   final LineQueryWork work = LineQueryWork();
-  final T result = runZoned<T>(
-    action,
-    zoneValues: <Object?, Object?>{_lineQueryWorkZoneKey: work},
-  );
+  final T result = _lineQueryWork.run(work, action);
   return (result, work);
 }
 
 @pragma('vm:prefer-inline')
 void _countChildSpanRead() {
   assert(() {
-    final LineQueryWork? work =
-        Zone.current[_lineQueryWorkZoneKey] as LineQueryWork?;
+    final LineQueryWork? work = _lineQueryWork.current;
     if (work != null) {
       work.childSpanReads++;
     }
@@ -5504,8 +5475,7 @@ void _countChildSpanRead() {
 @pragma('vm:prefer-inline')
 void _countFootnoteScan(int definitions) {
   assert(() {
-    final LineQueryWork? work =
-        Zone.current[_lineQueryWorkZoneKey] as LineQueryWork?;
+    final LineQueryWork? work = _lineQueryWork.current;
     if (work != null) {
       work.footnoteScans++;
       work.footnoteSpanReads += definitions;
@@ -5517,8 +5487,7 @@ void _countFootnoteScan(int definitions) {
 @pragma('vm:prefer-inline')
 void _countRunScanStep() {
   assert(() {
-    final LineQueryWork? work =
-        Zone.current[_lineQueryWorkZoneKey] as LineQueryWork?;
+    final LineQueryWork? work = _lineQueryWork.current;
     if (work != null) {
       work.runScanSteps++;
     }
@@ -5529,8 +5498,7 @@ void _countRunScanStep() {
 @pragma('vm:prefer-inline')
 void _countFootnoteGapCheck() {
   assert(() {
-    final LineQueryWork? work =
-        Zone.current[_lineQueryWorkZoneKey] as LineQueryWork?;
+    final LineQueryWork? work = _lineQueryWork.current;
     if (work != null) {
       work.footnoteGapChecks++;
     }

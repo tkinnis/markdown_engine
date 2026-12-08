@@ -1,8 +1,7 @@
-import 'dart:async';
-
 import 'package:meta/meta.dart';
 
 import 'ast.dart';
+import 'debug_counters.dart';
 import 'html_block_parser.dart';
 
 /// Contiguous slice of [MarkdownRenderedText.text] mapped to the
@@ -278,33 +277,23 @@ String renderBlockPlainText(
   return builder.text;
 }
 
-final Object _renderedTextVisitZoneKey = Object();
-
-final class _RenderedTextVisits {
-  int count = 0;
-}
+final DebugCounterSlot<DebugStepCount> _renderedTextVisits =
+    DebugCounterSlot<DebugStepCount>();
 
 /// Runs [action] and returns its result paired with the number of AST nodes
 /// the rendered-text builder visited inside [action]. Counted in debug
 /// builds only.
 @visibleForTesting
 (T, int) countRenderedTextNodeVisits<T>(T Function() action) {
-  final _RenderedTextVisits counter = _RenderedTextVisits();
-  final T result = runZoned<T>(
-    action,
-    zoneValues: <Object?, Object?>{_renderedTextVisitZoneKey: counter},
-  );
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _renderedTextVisits.run(counter, action);
   return (result, counter.count);
 }
 
 @pragma('vm:prefer-inline')
 void _countVisit() {
   assert(() {
-    final _RenderedTextVisits? counter =
-        Zone.current[_renderedTextVisitZoneKey] as _RenderedTextVisits?;
-    if (counter != null) {
-      counter.count++;
-    }
+    _renderedTextVisits.current?.count++;
     return true;
   }());
 }

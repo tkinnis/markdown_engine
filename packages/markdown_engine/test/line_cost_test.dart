@@ -313,7 +313,9 @@ void main() {
       () {
         expect(_topLevelCollections(_libSource('rendered_text.dart')), isEmpty);
         final String ast = _libSource('ast.dart');
-        final int from = ast.indexOf('final Object _lineQueryWorkZoneKey');
+        final int from = ast.indexOf(
+          'final DebugCounterSlot<LineQueryWork> _lineQueryWork',
+        );
         final int to = ast.indexOf('SourceSpan createUncheckedSpan(');
         expect(from, greaterThan(0));
         expect(to, greaterThan(from));

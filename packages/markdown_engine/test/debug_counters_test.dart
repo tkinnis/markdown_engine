@@ -1,0 +1,166 @@
+// The debug-build work counters: every counting helper installs its counter
+// for the synchronous extent of its action, every counted site reports into
+// it, and nesting, throwing and asynchronous actions behave as stated on
+// `DebugCounterSlot`.
+//
+// Each test names the mutation that fails it.
+import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/ast.dart'
+    show
+        LineQueryWork,
+        countBlockContentHashCacheTouches,
+        countBlockContentHashComputations,
+        countLineQueryWork;
+import 'package:markdown_engine/src/debug_counters.dart';
+import 'package:markdown_engine/src/document.dart'
+    show countCrOffsetIndexBuilds;
+import 'package:markdown_engine/src/inline_parser.dart'
+    show
+        countGithubInlineRuleSteps,
+        countInlineHtmlPairingSteps,
+        countInlineHtmlScanSteps,
+        countParenMathScanSteps;
+import 'package:markdown_engine/src/rendered_text.dart'
+    show countRenderedTextNodeVisits;
+import 'package:test/test.dart';
+
+const MarkdownEngine _engine = MarkdownEngine();
+
+void main() {
+  // Mutations, each red on the helper named: remove the count at one site
+  // (for example the body of `_countInlineHtmlScanSteps`), or make a helper
+  // run its action in a microtask (`scheduleMicrotask` inside `run`), which
+  // leaves every count at 0.
+  group('every counting helper sees the work its action reaches', () {
+    test('GitHub inline rule steps', () {
+      final (_, int steps) = countGithubInlineRuleSteps(
+        () => _engine.parse(
+          r'a $x$ b H~2 O~',
+          options: const MarkdownOptions(
+            mathSyntax: MarkdownMathSyntax.github,
+            subscriptRule: MarkdownSubscriptRule.tight,
+          ),
+        ),
+      );
+      expect(steps, greaterThan(0));
+    });
+
+    test(r'the \( scan', () {
+      final (_, int steps) = countParenMathScanSteps(
+        () => _engine.parse(
+          r'a \(x\) b',
+          options: const MarkdownOptions(mathSyntax: MarkdownMathSyntax.both),
+        ),
+      );
+      expect(steps, greaterThan(0));
+    });
+
+    test('inline HTML pairing', () {
+      final (_, int steps) = countInlineHtmlPairingSteps(
+        () => _engine.parse(
+          'x <mark>y</mark> z',
+          options: const MarkdownOptions.github().copyWith(
+            htmlTagSet: MarkdownHtmlTagSet.engine,
+          ),
+        ),
+      );
+      expect(steps, greaterThan(0));
+    });
+
+    test('inline HTML closer scans', () {
+      final (_, int steps) = countInlineHtmlScanSteps(
+        () => _engine.parse('press <kbd>Ctrl</kbd> now'),
+      );
+      expect(steps, greaterThan(0));
+    });
+
+    test('CR offset index builds', () {
+      final MarkdownDocument doc = _engine.parse('# A\r\n\r\nb\r\nc\r\n');
+      final (_, int builds) = countCrOffsetIndexBuilds(
+        () => doc.sourceOffsetOf(6),
+      );
+      expect(builds, 1);
+    });
+
+    test('content hash computations and cache touches', () {
+      final MarkdownBlockNode block = _engine.parse('one\n').blocks.single;
+      final (_, int touches) = countBlockContentHashCacheTouches(
+        () => countBlockContentHashComputations(() => block.contentHash),
+      );
+      final (_, int computed) = countBlockContentHashComputations(
+        () => _engine.parse('two\n').blocks.single.contentHash,
+      );
+      expect(touches, greaterThan(0));
+      expect(computed, 1);
+    });
+
+    test('line query span reads', () {
+      final MarkdownDocument doc = _engine.parse('- a\n- b\n\n> c\n');
+      final (_, LineQueryWork work) = countLineQueryWork(
+        () => doc.blockPathAtLine(4),
+      );
+      expect(work.childSpanReads, greaterThan(0));
+    });
+
+    test('rendered text node visits', () {
+      final MarkdownDocument doc = _engine.parse('a *b* `c`\n');
+      final (_, int visits) = countRenderedTextNodeVisits(
+        () => doc.renderedTextOf(doc.blocks.single),
+      );
+      expect(visits, greaterThan(0));
+    });
+  });
+
+  group('DebugCounterSlot', () {
+    // Mutation: restore the outer counter before the inner action ends (set
+    // `current = outer` ahead of `action()`), so the inner steps reach the
+    // outer counter.
+    test('an inner counter of the same kind hides the outer one, which '
+        'resumes afterwards', () {
+      final DebugCounterSlot<DebugStepCount> slot =
+          DebugCounterSlot<DebugStepCount>();
+      void step() => slot.current?.count++;
+      final DebugStepCount outer = DebugStepCount();
+      final DebugStepCount inner = DebugStepCount();
+      slot.run(outer, () {
+        step();
+        slot.run(inner, () {
+          step();
+          step();
+          step();
+        });
+        step();
+      });
+      step();
+      expect(outer.count, 2);
+      expect(inner.count, 3);
+      expect(slot.current, isNull);
+    });
+
+    // Mutation: drop the `finally` (restore only after a normal return).
+    test('an action that throws restores the counter it found', () {
+      final DebugCounterSlot<DebugStepCount> slot =
+          DebugCounterSlot<DebugStepCount>();
+      final DebugStepCount outer = DebugStepCount();
+      slot.run(outer, () {
+        expect(
+          () => slot.run(DebugStepCount(), () => throw StateError('x')),
+          throwsStateError,
+        );
+        expect(slot.current, same(outer));
+      });
+      expect(slot.current, isNull);
+    });
+
+    // Mutation: drop the assertion on the action's result.
+    test('an action that returns a Future fails the assertion', () {
+      final DebugCounterSlot<DebugStepCount> slot =
+          DebugCounterSlot<DebugStepCount>();
+      expect(
+        () => slot.run(DebugStepCount(), () async => 1),
+        throwsA(isA<AssertionError>()),
+      );
+      expect(slot.current, isNull);
+    });
+  });
+}

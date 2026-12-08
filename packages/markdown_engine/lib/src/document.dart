@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:collection';
 import 'dart:typed_data';
 
@@ -6,6 +5,7 @@ import 'package:meta/meta.dart';
 
 import 'ast.dart';
 import 'ast_walkers.dart';
+import 'debug_counters.dart';
 import 'html_render_options.dart';
 import 'html_renderer.dart';
 import 'options.dart';
@@ -469,21 +469,15 @@ final class MarkdownDocument {
   }
 }
 
-final Object _crIndexBuildCounterZoneKey = Object();
-
-final class _CrIndexBuildCounter {
-  int count = 0;
-}
+final DebugCounterSlot<DebugStepCount> _crIndexBuilds =
+    DebugCounterSlot<DebugStepCount>();
 
 /// Runs [action] and returns its result paired with the number of lazy CRLF
 /// offset index constructions performed inside [action].
 @visibleForTesting
 (T, int) countCrOffsetIndexBuilds<T>(T Function() action) {
-  final _CrIndexBuildCounter counter = _CrIndexBuildCounter();
-  final T result = runZoned<T>(
-    action,
-    zoneValues: <Object?, Object?>{_crIndexBuildCounterZoneKey: counter},
-  );
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _crIndexBuilds.run(counter, action);
   return (result, counter.count);
 }
 
@@ -497,11 +491,7 @@ final class _CrOffsetIndex {
 
   factory _CrOffsetIndex.build(String raw, {int? knownCount}) {
     assert(() {
-      final _CrIndexBuildCounter? counter =
-          Zone.current[_crIndexBuildCounterZoneKey] as _CrIndexBuildCounter?;
-      if (counter != null) {
-        counter.count++;
-      }
+      _crIndexBuilds.current?.count++;
       return true;
     }());
 
