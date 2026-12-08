@@ -20,6 +20,7 @@ import 'container_rows.dart';
 import 'controller.dart';
 import 'delegates.dart';
 import 'fast_text.dart';
+import 'list_bullet.dart';
 import 'render_options.dart';
 import 'theme.dart';
 
@@ -780,7 +781,15 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     _cachedBlockNodes.clear();
     _cachedItemNodes?.clear();
     _listPlans?.clear();
+    _markerPainters.clear();
+    _nestedReuse.clear();
   }
+
+  /// The nested blocks of the row this sliver rebuilt last.
+  final NestedReuseSlot _nestedReuse = NestedReuseSlot();
+
+  /// Painters of the unordered list markers this sliver draws.
+  final ListMarkerPainters _markerPainters = ListMarkerPainters();
 
   /// Tells the attached controller whether this sliver builds list items
   /// one by one, which changes how the controller resolves reading places.
@@ -993,13 +1002,16 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         return rebuilt;
       }
 
-      final Widget inner = buildMarkdownListItemRow(
+      Widget buildInner() => buildMarkdownListItemRow(
         itemContext,
         list,
         index,
         itemRenderContext,
         plan,
       );
+      final Widget inner = entry == null
+          ? buildInner()
+          : _nestedReuse.rebuild(itemId, buildInner);
       final Widget top = buildContainerItemWidget(
         key: ValueKey<String>(itemId),
         list: list,
@@ -1132,6 +1144,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       resolvedBodyStyle: env.resolveTextStyle(resolvedTheme.bodyTextStyle()),
       softBreakAsHardBreak: widget.document.options.softBreakAsHardBreak,
       blockAnchors: _anchorRegistry,
+      listMarkerPainters: _markerPainters,
     );
 
     final Widget? cached = _cachedSliver;
@@ -1326,12 +1339,15 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       final MarkdownBlockRenderContext blockRenderContext = spanHandle != null
           ? selectionContext.withSpanRoot(spanHandle)
           : selectionContext;
-      final Widget inner = buildMarkdownBlockWidget(
+      Widget buildInner() => buildMarkdownBlockWidget(
         itemContext,
         block,
         blockRenderContext,
         isTopLevel: true,
       );
+      final Widget inner = entry == null
+          ? buildInner()
+          : _nestedReuse.rebuild(blockId, buildInner);
       final Widget top = buildTopLevelMarkdownBlockWidget(
         key: ValueKey<String>(blockId),
         node: block,

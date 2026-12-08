@@ -24,6 +24,9 @@ import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
 
 const Size _viewport = Size(600.0, 300.0);
 const MarkdownEngine _engine = MarkdownEngine();
+const MarkdownRenderOptions _whole = MarkdownRenderOptions(
+  virtualizeContainerItems: false,
+);
 const MarkdownThemeData _theme = MarkdownThemeData.light(blockSpacing: 16.0);
 
 /// Every `corpus/github` input, the extension fixtures and the deep nesting
@@ -951,8 +954,13 @@ void main() {
                 document: doc,
                 trailingBlockSpacing: true,
                 blockDecorations: hook,
+                renderOptions: _whole,
               ),
-              SliverMarkdownDocument(document: doc, blockDecorations: hook),
+              SliverMarkdownDocument(
+                document: doc,
+                blockDecorations: hook,
+                renderOptions: _whole,
+              ),
             ],
           ),
           viewport: tall,
@@ -1228,6 +1236,7 @@ void main() {
             document: doc,
             theme: theme,
             scrollController: scroll,
+            renderOptions: _whole,
           ),
         ),
       );
@@ -1574,24 +1583,23 @@ void main() {
       _globalBox(_leaf(tester, 'Alpha para.').leafBox),
     );
 
-    // A full reparse reconciled with the shown document keeps the ids the
-    // host decorates by. The item's column is unkeyed, so the element that
-    // built the heading is updated in place with an inserted paragraph's id.
-    const String v1Source =
-        'Intro.\n\n- First item.\n\n- First paragraph.\n\n'
-        '  ## Item heading\n\n  Trailing paragraph.\n';
+    // A block quote's only child that becomes a heading takes a fresh id
+    // while the quote keeps its own. The quote builds its child in the same
+    // unkeyed slot, so the anchor that marked the paragraph is updated in
+    // place with the heading's id.
+    const String v1Source = 'Intro.\n\n> Quoted text.\n\nOutro.\n';
     final MarkdownDocument v1 = _engine.parse(v1Source);
-    final int at = v1Source.indexOf('  ## Item heading');
     final MarkdownDocument v2 = reconcileBlockIds(
       v1,
-      _engine.parse(
-        '${v1Source.substring(0, at)}  Inserted paragraph.\n\n'
-        '${v1Source.substring(at)}',
-      ),
+      _engine.parse('Intro.\n\n> # Quoted text\n\nOutro.\n'),
     );
+    final String paragraph =
+        (v1.blocks[1] as BlockQuoteNode).children.single.blockId;
     final String heading =
-        ((v1.blocks[1] as ListNode).items[1]).children[1].blockId;
-    ids.value = <String>{heading};
+        (v2.blocks[1] as BlockQuoteNode).children.single.blockId;
+    expect(v2.blocks[1].blockId, v1.blocks[1].blockId);
+    expect(heading, isNot(paragraph));
+    ids.value = <String>{paragraph, heading};
     Future<void> showDocument(MarkdownDocument doc) async {
       await tester.pumpWidget(
         _app(MarkdownView.document(document: doc, blockDecorations: hook)),
@@ -1600,22 +1608,20 @@ void main() {
     }
 
     await showDocument(v1);
-    final RenderBox headingBox = _registry(tester)
-        .debugAnchorsFor(heading)
+    final RenderBox paragraphBox = _registry(tester)
+        .debugAnchorsFor(paragraph)
         .single;
     _painted.clear();
     await showDocument(v2);
-    final ListItemNode item = (v2.blocks[1] as ListNode).items[1];
-    expect(item.children[2].blockId, heading);
     expect(
-      _registry(tester).debugAnchorsFor(item.children[1].blockId).single,
-      same(headingBox),
+      _registry(tester).debugAnchorsFor(heading).single,
+      same(paragraphBox),
     );
-    expect(_registry(tester).debugAnchorsFor(heading), hasLength(1));
+    expect(_registry(tester).debugAnchorsFor(paragraph), isEmpty);
     expect(_paintedIds(), <String>[heading]);
     expect(
       _rectOf(tester, heading),
-      _globalBox(_leaf(tester, 'Item heading').leafBox),
+      _globalBox(_leaf(tester, 'Quoted text').leafBox),
     );
     // Mutation that fails this test: the anchor taking its id in
     // `createRenderObject` only (a reused anchor keeps the id it was built

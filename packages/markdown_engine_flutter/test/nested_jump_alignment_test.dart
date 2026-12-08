@@ -690,6 +690,9 @@ void main() {
               document: listDoc,
               controller: controller,
               scrollController: scroll,
+              renderOptions: const MarkdownRenderOptions(
+                virtualizeContainerItems: false,
+              ),
             ),
           ),
         );
@@ -1445,65 +1448,48 @@ void main() {
   testWidgets('an anchor reused for another block moves its registration', (
     WidgetTester tester,
   ) async {
-    // The second item holds a paragraph, the heading and a trailing
-    // paragraph, so the heading is built inside the gap `Padding` at index
-    // 1 of the item's unkeyed column. Inserting a paragraph before it
-    // updates that element in place with the inserted paragraph's id.
-    const String before =
-        '- First item.\n\n- First paragraph.\n\n  ## Item heading\n\n'
-        '  Trailing paragraph.\n';
-    const String inserted = '  Inserted paragraph.\n\n';
+    // A block quote's only child that becomes a heading takes a fresh id
+    // while the quote keeps its own; the quote builds its child in the same
+    // unkeyed slot, so the element that built the paragraph's anchor is
+    // updated in place with the heading's id.
     final StringBuffer filler = StringBuffer();
     for (int i = 0; i < 40; i++) {
       filler.writeln('Filler $i.\n');
     }
-    final String v1Source = 'Intro.\n\n$before\n$filler';
+    final String v1Source = 'Intro.\n\n> Quoted text.\n\n$filler';
     final MarkdownDocument v1 = _engine.parse(v1Source);
-    final int at = v1Source.indexOf('  ## Item heading');
-    final String v2Source =
-        v1Source.substring(0, at) + inserted + v1Source.substring(at);
-    final MarkdownDocument v2 = reconcileBlockIds(v1, _engine.parse(v2Source));
+    final MarkdownDocument v2 = reconcileBlockIds(
+      v1,
+      _engine.parse(v1Source.replaceFirst('> Quoted text.', '> ## Quoted')),
+    );
     final MarkdownController controller = MarkdownController();
     addTearDown(controller.dispose);
     final ScrollController scroll = ScrollController();
     addTearDown(scroll.dispose);
-    ListItemNode secondItem(MarkdownDocument doc) =>
-        (doc.blocks[1] as ListNode).items[1];
-    final ListItemNode item1 = secondItem(v1);
+    MarkdownBlockNode child(MarkdownDocument doc) =>
+        (doc.blocks[1] as BlockQuoteNode).children.single;
+    expect(v2.blocks[1].blockId, v1.blocks[1].blockId);
+    expect(child(v2).blockId, isNot(child(v1).blockId));
     await tester.pumpWidget(_app(_host(_Host.view, v1, controller, scroll)));
     await tester.pumpAndSettle();
-    final RenderBox headingBox = _anchorBox(tester, item1.children[1].blockId);
+    final RenderBox paragraphBox = _anchorBox(tester, child(v1).blockId);
     await tester.pumpWidget(_app(_host(_Host.view, v2, controller, scroll)));
     await tester.pumpAndSettle();
-    final ListItemNode item2 = secondItem(v2);
-    expect(item2.children, hasLength(4));
-    expect(item2.blockId, item1.blockId);
-    expect(item2.children[2].blockId, item1.children[1].blockId);
-    expect(item2.children[1].blockId, isNot(item1.children[1].blockId));
-    // The render box that held the heading holds the inserted paragraph.
-    expect(_anchorBox(tester, item2.children[1].blockId), same(headingBox));
+    // The render box that held the paragraph holds the heading.
+    expect(_anchorBox(tester, child(v2).blockId), same(paragraphBox));
     final MarkdownBlockAnchorRegistry registry = _registryOf(tester);
-    for (final MarkdownBlockNode child in item2.children) {
-      expect(
-        registry.debugAnchorsFor(child.blockId),
-        hasLength(1),
-        reason: child.blockId,
-      );
-    }
-    for (final MarkdownBlockNode child in item2.children.take(3)) {
-      scroll.jumpTo(0.0);
-      await tester.pumpAndSettle();
-      await _jumpTo(tester, controller.scrollToLine(child.span.startLine));
-      expect(
-        scroll.offset,
-        closeTo(_boxTop(_anchorBox(tester, child.blockId)), 0.5),
-        reason: child.blockId,
-      );
-    }
+    expect(registry.debugAnchorsFor(child(v2).blockId), hasLength(1));
+    expect(registry.debugAnchorsFor(child(v1).blockId), isEmpty);
+    scroll.jumpTo(0.0);
+    await tester.pumpAndSettle();
+    await _jumpTo(tester, controller.scrollToLine(child(v2).span.startLine));
+    expect(
+      scroll.offset,
+      closeTo(_boxTop(_anchorBox(tester, child(v2).blockId)), 0.5),
+    );
     // Mutation that fails this test: the anchor reading its id only in
     // `createRenderObject` (the reused box stays registered under the
-    // heading's id, so the heading's id has two anchors and the inserted
-    // paragraph none).
+    // paragraph's id, so the heading has no anchor).
   });
 
   group('streaming', () {

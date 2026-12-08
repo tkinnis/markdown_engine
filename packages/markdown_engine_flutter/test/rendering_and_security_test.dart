@@ -15,6 +15,8 @@ import 'package:markdown_engine_flutter/src/fast_text.dart'
         compareScreenOrderRects;
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show MarkdownAnchorTarget, MarkdownInlineText;
+import 'package:markdown_engine_flutter/src/list_bullet.dart'
+    show MarkdownListBullet, RenderMarkdownListBullet;
 import 'package:tex_math_flutter/tex_math_flutter.dart' show TexMath;
 
 void main() {
@@ -1004,10 +1006,16 @@ Inside details body[^1].
         );
 
         // Chrome widgets sit inside SelectionContainer.disabled.
+        // An unordered marker is a painted leaf that registers no
+        // selectable at all.
+        final Finder bullet = find.byWidgetPredicate(
+          (Widget w) => w is MarkdownListBullet && w.markerKey.glyph == '•',
+        );
+        expect(bullet, findsOneWidget);
+        expect(tester.renderObject(bullet), isA<RenderMarkdownListBullet>());
         for (final String chrome in <String>[
           'Copy',
           'dart',
-          '•',
           '✓',
           'Note',
           '▾',
@@ -2688,8 +2696,11 @@ Hidden keyboard body[^k1].
         expect(find.text('Bullet A'), findsOneWidget);
         expect(find.text('Nested bullet B'), findsOneWidget);
         expect(find.text('Bullet C'), findsOneWidget);
-        expect(find.text('•'), findsNWidgets(2));
-        expect(find.text('◦'), findsOneWidget);
+        Finder bullets(String glyph) => find.byWidgetPredicate(
+          (Widget w) => w is MarkdownListBullet && w.markerKey.glyph == glyph,
+        );
+        expect(bullets('•'), findsNWidgets(2));
+        expect(bullets('◦'), findsOneWidget);
 
         expect(find.text('3.'), findsOneWidget);
         expect(find.text('4.'), findsOneWidget);

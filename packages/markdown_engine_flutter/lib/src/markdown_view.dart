@@ -19,6 +19,7 @@ import 'block_selection.dart';
 import 'controller.dart';
 import 'delegates.dart';
 import 'fast_text.dart';
+import 'list_bullet.dart';
 import 'render_options.dart';
 import 'sliver_markdown_document.dart';
 import 'streaming_canvas.dart';
@@ -2723,7 +2724,7 @@ final class _NonScrollingPayloadHostState
       _anchorRegistry = null;
     }
     widget.payloadListenable.removeListener(_onPayloadChanged);
-    _cachedBlockNodes.clear();
+    _clearPerBlockCache();
     final Map<String, RootBlockSpanHandle>? handles = _spanHandles;
     if (handles != null) {
       for (final RootBlockSpanHandle handle in handles.values) {
@@ -2751,7 +2752,15 @@ final class _NonScrollingPayloadHostState
 
   void _clearPerBlockCache() {
     _cachedBlockNodes.clear();
+    _markerPainters.clear();
+    _nestedReuse.clear();
   }
+
+  /// The nested blocks of the row this host rebuilt last.
+  final NestedReuseSlot _nestedReuse = NestedReuseSlot();
+
+  /// Painters of the unordered list markers this host draws.
+  final ListMarkerPainters _markerPainters = ListMarkerPainters();
 
   @override
   Widget build(BuildContext context) {
@@ -2817,6 +2826,7 @@ final class _NonScrollingPayloadHostState
       resolvedBodyStyle: env.resolveTextStyle(resolvedTheme.bodyTextStyle()),
       softBreakAsHardBreak: p.document.options.softBreakAsHardBreak,
       blockAnchors: _anchorRegistry,
+      listMarkerPainters: _markerPainters,
     );
     if (_blockCacheContext != renderContext) {
       _clearPerBlockCache();
@@ -2944,12 +2954,15 @@ final class _NonScrollingPayloadHostState
       final MarkdownBlockRenderContext blockRenderContext = spanHandle != null
           ? selectionContext.withSpanRoot(spanHandle)
           : selectionContext;
-      final Widget inner = buildMarkdownBlockWidget(
+      Widget buildInner() => buildMarkdownBlockWidget(
         context,
         block,
         blockRenderContext,
         isTopLevel: true,
       );
+      final Widget inner = entry == null
+          ? buildInner()
+          : _nestedReuse.rebuild(blockId, buildInner);
       final Widget top = buildTopLevelMarkdownBlockWidget(
         key: ValueKey<String>(blockId),
         node: block,

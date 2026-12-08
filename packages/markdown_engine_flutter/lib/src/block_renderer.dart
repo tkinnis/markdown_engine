@@ -24,7 +24,9 @@ import 'controller.dart';
 import 'delegates.dart';
 import 'fast_text.dart';
 import 'inline_renderer.dart';
+import 'list_bullet.dart';
 import 'render_options.dart';
+import 'row_repaint.dart';
 import 'theme.dart';
 
 /// Shared rendering configuration passed recursively through block builders.
@@ -52,6 +54,7 @@ final class MarkdownBlockRenderContext {
     this.inlinePositionSpan,
     this.softBreakAsHardBreak = false,
     this.blockAnchors,
+    this.listMarkerPainters,
   }) : nestedBlockWrap =
            (spanRoot != null && !suppressNestedBlockScope ? 1 : 0) |
            (blockAnchors != null && !suppressNestedBlockScope ? 2 : 0);
@@ -130,6 +133,10 @@ final class MarkdownBlockRenderContext {
   /// host tracks none.
   final MarkdownBlockAnchorRegistry? blockAnchors;
 
+  /// The host's painters of unordered list markers, or `null` when the host
+  /// owns none and each marker is a text leaf of its own.
+  final ListMarkerPainters? listMarkerPainters;
+
   /// What wraps a block built inside another block, from this context's own
   /// fields: bit `1` a [MarkdownBlockScope] on [spanRoot], bit `2` a
   /// [MarkdownBlockAnchor] in [blockAnchors]; `0` when nothing does.
@@ -170,6 +177,7 @@ final class MarkdownBlockRenderContext {
       inlinePositionSpan: inlinePositionSpan,
       softBreakAsHardBreak: softBreakAsHardBreak,
       blockAnchors: blockAnchors,
+      listMarkerPainters: listMarkerPainters,
     );
   }
 
@@ -203,6 +211,7 @@ final class MarkdownBlockRenderContext {
       inlinePositionSpan: inlinePositionSpan,
       softBreakAsHardBreak: softBreakAsHardBreak,
       blockAnchors: blockAnchors,
+      listMarkerPainters: listMarkerPainters,
     );
   }
 
@@ -232,6 +241,7 @@ final class MarkdownBlockRenderContext {
       inlinePositionSpan: inlinePositionSpan,
       softBreakAsHardBreak: softBreakAsHardBreak,
       blockAnchors: blockAnchors,
+      listMarkerPainters: listMarkerPainters,
     );
   }
 
@@ -262,6 +272,7 @@ final class MarkdownBlockRenderContext {
       inlinePositionSpan: inlinePositionSpan,
       softBreakAsHardBreak: softBreakAsHardBreak,
       blockAnchors: blockAnchors,
+      listMarkerPainters: listMarkerPainters,
     );
   }
 
@@ -294,6 +305,7 @@ final class MarkdownBlockRenderContext {
       inlinePositionSpan: inlinePositionSpan,
       softBreakAsHardBreak: softBreakAsHardBreak,
       blockAnchors: blockAnchors,
+      listMarkerPainters: listMarkerPainters,
     );
   }
 
@@ -320,7 +332,8 @@ final class MarkdownBlockRenderContext {
           suppressNestedBlockScope == other.suppressNestedBlockScope &&
           inlinePositionSpan == other.inlinePositionSpan &&
           softBreakAsHardBreak == other.softBreakAsHardBreak &&
-          identical(blockAnchors, other.blockAnchors);
+          identical(blockAnchors, other.blockAnchors) &&
+          identical(listMarkerPainters, other.listMarkerPainters);
 
   @override
   int get hashCode => Object.hash(
@@ -343,7 +356,7 @@ final class MarkdownBlockRenderContext {
     suppressNestedBlockScope,
     inlinePositionSpan,
     softBreakAsHardBreak,
-    blockAnchors,
+    Object.hash(blockAnchors, listMarkerPainters),
   );
 }
 
@@ -930,6 +943,111 @@ const EdgeInsetsDirectional _defaultFirstBacklinkPadding =
 const EdgeInsetsDirectional _defaultRepeatBacklinkPadding =
     EdgeInsetsDirectional.only(start: 6.0);
 
+/// Whether a widget built from [builtFrom] with [builtWith] and [builtFacts]
+/// can stand for [node] built with [context] and [facts]: the same block
+/// with identical content, an equal render context (selection registrar,
+/// span root and anchors included), equal caller facts, and no consumer
+/// builder that reads the node's span while building.
+bool reusableBuiltBlock({
+  required MarkdownBlockNode builtFrom,
+  required MarkdownBlockRenderContext builtWith,
+  required Object? builtFacts,
+  required MarkdownBlockNode node,
+  required MarkdownBlockRenderContext context,
+  required Object? facts,
+}) =>
+    builtFrom.blockId == node.blockId &&
+    identical(builtFrom.contentIdentity, node.contentIdentity) &&
+    (identical(builtWith, context) || builtWith == context) &&
+    builtFacts == facts &&
+    (identical(builtFrom, node) ||
+        !blockUsesConsumerPositionBuilder(node, context.delegates));
+
+/// A block built inside another block while its row was rebuilt.
+final class _NestedBuilt {
+  _NestedBuilt(this.node, this.context, this.facts, this.widget);
+
+  final MarkdownBlockNode node;
+  final MarkdownBlockRenderContext context;
+  final Object? facts;
+  final Widget widget;
+}
+
+/// The nested blocks of the row being rebuilt: what its last rebuild made,
+/// and what this one makes.
+final class _NestedBuildScope {
+  _NestedBuildScope(this.previous);
+
+  final Map<String, _NestedBuilt>? previous;
+  final Map<String, _NestedBuilt> built = <String, _NestedBuilt>{};
+}
+
+_NestedBuildScope? _activeNestedScope;
+
+/// The nested blocks of the row a host rebuilt last for a content change,
+/// so that the next rebuild of that row hands back every nested block whose
+/// content, context and facts are unchanged instead of building it again.
+///
+/// A row's first build records nothing; one slot holds one row, so memory
+/// is bounded by the largest row edited last.
+final class NestedReuseSlot {
+  String? _rowId;
+  Map<String, _NestedBuilt>? _built;
+
+  /// Runs [build] for the row [rowId], whose content changed.
+  T rebuild<T>(String rowId, T Function() build) {
+    final _NestedBuildScope scope = _NestedBuildScope(
+      rowId == _rowId ? _built : null,
+    );
+    final _NestedBuildScope? outer = _activeNestedScope;
+    _activeNestedScope = scope;
+    try {
+      return build();
+    } finally {
+      _activeNestedScope = outer;
+      _rowId = rowId;
+      _built = scope.built;
+    }
+  }
+
+  /// Forgets the recorded row.
+  void clear() {
+    _rowId = null;
+    _built = null;
+  }
+}
+
+/// The gate for a block built inside another block while its row is
+/// rebuilt: the widget [node] was built into at the row's last rebuild when
+/// [reusableBuiltBlock] holds, else [build]'s result; outside a rebuild,
+/// [build]'s result.
+Widget _buildNestedBlock(
+  MarkdownBlockRenderContext renderContext,
+  MarkdownBlockNode node,
+  Object? facts,
+  Widget Function() build,
+) {
+  final _NestedBuildScope? scope = _activeNestedScope;
+  if (scope == null) {
+    return build();
+  }
+  final _NestedBuilt? previous = scope.previous?[node.blockId];
+  final Widget widget =
+      previous != null &&
+          reusableBuiltBlock(
+            builtFrom: previous.node,
+            builtWith: previous.context,
+            builtFacts: previous.facts,
+            node: node,
+            context: renderContext,
+            facts: facts,
+          )
+      ? previous.widget
+      : build();
+  scope.built[node.blockId] = _NestedBuilt(node, renderContext, facts, widget);
+  return widget;
+}
+
 /// The one gate every block built inside another block passes: the anchor
 /// and the span scope that [MarkdownBlockRenderContext.nestedBlockWrap] asks
 /// for, or [built] itself.
@@ -1066,28 +1184,34 @@ Widget _buildBlockColumn(
     return const SizedBox.shrink();
   }
   if (blocks.length == 1 && textDirection == null) {
-    return buildMarkdownBlockWidget(context, blocks.first, renderContext);
+    return _buildNestedBlock(
+      renderContext,
+      blocks.first,
+      null,
+      () => buildMarkdownBlockWidget(context, blocks.first, renderContext),
+    );
   }
   final double gap =
       spacing ??
       renderContext.theme.blockSpacing *
           renderContext.theme.blockMetrics.nestedBlockSpacingFactor;
+  final EdgeInsets gapAfter = EdgeInsets.only(bottom: gap);
   return Column(
     crossAxisAlignment: crossAxisAlignment,
     textDirection: textDirection,
     mainAxisSize: MainAxisSize.min,
     children: <Widget>[
       for (int i = 0; i < blocks.length; i++)
-        i < blocks.length - 1
-            ? Padding(
-                padding: EdgeInsets.only(bottom: gap),
-                child: buildMarkdownBlockWidget(
-                  context,
-                  blocks[i],
-                  renderContext,
-                ),
-              )
-            : buildMarkdownBlockWidget(context, blocks[i], renderContext),
+        Padding(
+          key: ValueKey<String>(blocks[i].blockId),
+          padding: i < blocks.length - 1 ? gapAfter : EdgeInsets.zero,
+          child: _buildNestedBlock(
+            renderContext,
+            blocks[i],
+            null,
+            () => buildMarkdownBlockWidget(context, blocks[i], renderContext),
+          ),
+        ),
     ],
   );
 }
@@ -2063,16 +2187,32 @@ Widget _buildList(
     sharedBulletSpan = null;
   }
 
-  if (items.length == 1) {
-    return _wrapNestedBlockScope(
+  // What every item of this list is built from besides its own node and the
+  // render context; an ordered item adds its index.
+  final Object listFacts = (
+    node.ordered,
+    node.start,
+    node.delimiter,
+    node.tight,
+    orderedWidth,
+    markerStyle,
+    markerGapBox.width,
+    sharedBullet,
+    env,
+  );
+  Widget item(int i) => _buildNestedBlock(
+    renderContext,
+    items[i],
+    (listFacts, node.ordered ? i : -1),
+    () => _wrapNestedBlockScope(
       renderContext,
-      items.first,
+      items[i],
       _buildListItem(
         context,
-        items.first,
+        items[i],
         renderContext,
         ordered: node.ordered,
-        index: 0,
+        index: i,
         start: node.start,
         delimiter: node.delimiter,
         tight: node.tight,
@@ -2084,62 +2224,27 @@ Widget _buildList(
         sharedBullet: sharedBullet,
         sharedBulletSpan: sharedBulletSpan,
       ),
-    );
+    ),
+  );
+
+  if (items.length == 1) {
+    return item(0);
   }
 
   final double itemGap = _listItemGap(node, lm);
-  return Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    mainAxisSize: MainAxisSize.min,
-    children: <Widget>[
-      for (int i = 0; i < items.length; i++)
-        i < items.length - 1
-            ? Padding(
-                padding: EdgeInsets.only(bottom: itemGap),
-                child: _wrapNestedBlockScope(
-                  renderContext,
-                  items[i],
-                  _buildListItem(
-                    context,
-                    items[i],
-                    renderContext,
-                    ordered: node.ordered,
-                    index: i,
-                    start: node.start,
-                    delimiter: node.delimiter,
-                    tight: node.tight,
-                    childContextOverride: childContext,
-                    envOverride: env,
-                    markerStyleOverride: markerStyle,
-                    orderedMarkerWidth: orderedWidth,
-                    markerGapBoxOverride: markerGapBox,
-                    sharedBullet: sharedBullet,
-                    sharedBulletSpan: sharedBulletSpan,
-                  ),
-                ),
-              )
-            : _wrapNestedBlockScope(
-                renderContext,
-                items[i],
-                _buildListItem(
-                  context,
-                  items[i],
-                  renderContext,
-                  ordered: node.ordered,
-                  index: i,
-                  start: node.start,
-                  delimiter: node.delimiter,
-                  tight: node.tight,
-                  childContextOverride: childContext,
-                  envOverride: env,
-                  markerStyleOverride: markerStyle,
-                  orderedMarkerWidth: orderedWidth,
-                  markerGapBoxOverride: markerGapBox,
-                  sharedBullet: sharedBullet,
-                  sharedBulletSpan: sharedBulletSpan,
-                ),
-              ),
-    ],
+  return MarkdownListPaintScope(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        for (int i = 0; i < items.length; i++)
+          MarkdownItemBox(
+            key: ValueKey<String>(items[i].blockId),
+            bottomGap: i < items.length - 1 ? itemGap : 0.0,
+            child: item(i),
+          ),
+      ],
+    ),
   );
 }
 
@@ -2263,26 +2368,41 @@ Widget _buildListItem(
     final TextStyle markerStyle =
         markerStyleOverride ??
         env.resolveTextStyle(theme.bodyTextStyle(color: theme.muted));
-    final TextSpan bulletSpan =
-        sharedBulletSpan ?? TextSpan(text: bullet, style: markerStyle);
-    marker = SelectionContainer.disabled(
-      child: ExcludeSemantics(
-        child: SizedBox(
+    final ListMarkerPainters? painters = renderContext.listMarkerPainters;
+    if (painters != null) {
+      marker = MarkdownListBullet(
+        markerKey: ListMarkerKey(
+          glyph: bullet,
+          style: markerStyle,
           width: lm.effectiveUnorderedMarkerWidth(theme.fontSize),
-          child: FastMarkdownText(
-            span: bulletSpan,
-            plainText: bullet,
-            effectiveStyle: markerStyle,
-            resolvedTextAlign: TextAlign.center,
-            resolvedTextDirection: env.textDirection,
-            resolvedTextScaler: env.textScaler,
-            resolvedLocale: env.locale,
-            selectionRegistrar: null,
-            findable: false,
+          textDirection: env.textDirection,
+          textScaler: env.textScaler,
+          locale: env.locale,
+        ),
+        painters: painters,
+      );
+    } else {
+      final TextSpan bulletSpan =
+          sharedBulletSpan ?? TextSpan(text: bullet, style: markerStyle);
+      marker = SelectionContainer.disabled(
+        child: ExcludeSemantics(
+          child: SizedBox(
+            width: lm.effectiveUnorderedMarkerWidth(theme.fontSize),
+            child: FastMarkdownText(
+              span: bulletSpan,
+              plainText: bullet,
+              effectiveStyle: markerStyle,
+              resolvedTextAlign: TextAlign.center,
+              resolvedTextDirection: env.textDirection,
+              resolvedTextScaler: env.textScaler,
+              resolvedLocale: env.locale,
+              selectionRegistrar: null,
+              findable: false,
+            ),
           ),
         ),
-      ),
-    );
+      );
+    }
   }
 
   final SizedBox gapBox;
