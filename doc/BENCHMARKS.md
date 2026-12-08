@@ -274,7 +274,7 @@ The release run of 2026-12-07 at head `03b1a3f` is a gating attempt with R under
 | `flutter_5000_lines_view_first_build` | LISTED | 1.012x [1.008x, 1.017x] | 10 |
 | `flutter_document_reader_5000_lines_update` | LISTED | 1.015x [1.006x, 1.025x] | 12 |
 
-`flutter_container_items_open` and `flutter_container_items_open_virtual` exercise `MarkdownRenderOptions.virtualizeContainerItems`, which `0.2.1` lacks: they are candidate-only, so the run neither builds nor times them and no verdict covers them.
+`flutter_container_items_open` and `flutter_container_items_open_virtual` exercise `MarkdownRenderOptions.virtualizeContainerItems`, which `0.2.1` lacks: they are candidate-only, so the run neither builds nor times them and no verdict covers them. `virtualizeContainerItems` is on by default in 0.3.0, but no document a Flutter row renders has a top-level list of 16 or more items (the longest top-level lists hold 4 items in the small document, 3 in the medium and guide documents and 2 in the K56, keystroke and streaming documents; the HTML-heavy and math and Mermaid documents have none), so every Flutter row builds its lists whole under either setting; what the default adds to those rows is the scan of a sliver's top-level blocks for a long list when it first builds a document.
 
 ## Methodology & Fairness Invariants
 
