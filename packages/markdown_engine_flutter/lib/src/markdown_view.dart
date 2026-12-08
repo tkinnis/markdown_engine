@@ -236,7 +236,6 @@ final class _MarkdownViewPayload {
     required this.onRequestLoadRemoteImages,
     required this.padding,
     required this.addAutomaticKeepAlives,
-    required this.addRepaintBoundaries,
     required this.useStreamingCanvas,
     required this.blockDecorations,
     this.canvasListenable,
@@ -259,7 +258,6 @@ final class _MarkdownViewPayload {
   final VoidCallback onRequestLoadRemoteImages;
   final EdgeInsetsGeometry padding;
   final bool addAutomaticKeepAlives;
-  final bool addRepaintBoundaries;
   final bool useStreamingCanvas;
   final MarkdownBlockDecorations? blockDecorations;
   final ValueListenable<MarkdownStreamingCanvasPayload>? canvasListenable;
@@ -654,7 +652,6 @@ final class _MarkdownViewState extends State<MarkdownView>
       onRequestLoadRemoteImages: _approveRemoteImagesLocally,
       padding: widget.padding,
       addAutomaticKeepAlives: !isStreamingMode,
-      addRepaintBoundaries: isStreamingMode,
       useStreamingCanvas: useStreamingCanvas,
       blockDecorations: widget.blockDecorations,
       canvasListenable: useStreamingCanvas
@@ -2525,7 +2522,6 @@ final class _SliverPayloadHostState extends State<_SliverPayloadHost> {
       showFrontmatter: p.showFrontmatter,
       padding: effectivePadding,
       addAutomaticKeepAlives: p.addAutomaticKeepAlives,
-      addRepaintBoundaries: p.addRepaintBoundaries,
       remoteImagesApproved: p.remoteImagesApproved,
       onRequestLoadRemoteImages: p.onRequestLoadRemoteImages,
       startBlockIndex: p.startBlockIndex,

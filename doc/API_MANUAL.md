@@ -495,6 +495,8 @@ Importing `markdown_engine_flutter` also re-exports 41 core symbols from `markdo
 | `MarkdownView.document` | `required MarkdownDocument document` | Renders a pre-parsed `MarkdownDocument` (for example from `MarkdownDocumentReader`) with zero parsing work inside the widget. |
 | `MarkdownView.streaming` | `required StreamingMarkdownController controller`, optional `markdownController`, `listenable`, `pollInterval` *(deprecated no-op)* | Subscribes to `StreamingMarkdownController` push listeners without polling timers, freezing settled rich blocks while streaming trailing content. |
 
+A scrolling `MarkdownView` builds each row of its sliver (a top-level block, or an item of a list built item by item) inside its own repaint boundary, reading and streaming alike, so a scroll frame paints only the rows entering the viewport and an edit repaints only the rows it changes; the non-scrolling view (`scrollable: false`) keeps its rows in one layer.
+
 `MarkdownView(source, options: MarkdownOptions.github())` renders a GitHub file; the options object also selects the gemoji table for streamed and incrementally edited text.
 
 All three `MarkdownView` constructors accept the shared configuration parameters below:
