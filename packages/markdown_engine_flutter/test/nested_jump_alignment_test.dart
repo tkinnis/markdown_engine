@@ -1182,7 +1182,7 @@ void main() {
         const MarkdownRenderOptions().toString(),
         'MarkdownRenderOptions(headingSemantics: '
         'MarkdownHeadingSemantics.all, copyTextStyle: '
-        'MarkdownTextStyle.source, virtualizeContainerItems: false, '
+        'MarkdownTextStyle.source, virtualizeContainerItems: true, '
         'followStreamEnd: false)',
       );
       expect(place.copyWith(), place);

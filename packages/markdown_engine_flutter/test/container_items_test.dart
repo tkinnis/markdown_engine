@@ -22,6 +22,9 @@ const Size _viewport = Size(600.0, 300.0);
 const MarkdownRenderOptions _virtual = MarkdownRenderOptions(
   virtualizeContainerItems: true,
 );
+const MarkdownRenderOptions _whole = MarkdownRenderOptions(
+  virtualizeContainerItems: false,
+);
 
 /// Source of a list of [count] items `Item k`, numbered from [start] when
 /// [ordered].
@@ -49,7 +52,7 @@ MarkdownDocument _doc(String source, {bool resolveHtml = false}) =>
 
 Widget _app(
   MarkdownDocument doc, {
-  MarkdownRenderOptions options = const MarkdownRenderOptions(),
+  MarkdownRenderOptions options = _whole,
   MarkdownController? controller,
   ScrollController? scroll,
   MarkdownBuilderDelegates delegates = const MarkdownBuilderDelegates(),
@@ -130,7 +133,7 @@ ListNode _list(MarkdownDocument d) => d.blocks.whereType<ListNode>().first;
 
 void main() {
   group('virtualized list items', () {
-    testWidgets('default options build the whole list', (
+    testWidgets('the flag off builds the whole list', (
       WidgetTester tester,
     ) async {
       // Guard, not red-first. Mutation that fails this test: honour
@@ -142,6 +145,32 @@ void main() {
       );
       expect(_text('Item 59'), findsOneWidget);
       expect(controller.readingPlace.itemIndex, isNull);
+    });
+
+    testWidgets('default options build a long list item by item and a short '
+        'list whole', (WidgetTester tester) async {
+      // Mutation that fails this test: default virtualizeContainerItems to
+      // false.
+      expect(const MarkdownRenderOptions(), _virtual);
+      final MarkdownDocument d = _doc(
+        '${_listSource(15)}\n\npara\n\n${_listSource(60)}',
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: _viewport.width,
+              height: _viewport.height,
+              child: MarkdownView.document(document: d),
+            ),
+          ),
+        ),
+      );
+      final ListNode short = d.blocks[0] as ListNode;
+      final ListNode long = d.blocks[2] as ListNode;
+      expect(_rowMounted(short.blockId), isTrue);
+      expect(_rowMounted(long.blockId), isFalse);
+      expect(_rowMounted(long.items[59].blockId), isFalse);
     });
 
     testWidgets('the flag mounts a window of items', (
@@ -383,12 +412,75 @@ void main() {
         return (drag, all);
       }
 
-      final (String, String) whole = await run(const MarkdownRenderOptions());
+      final (String, String) whole = await run(_whole);
       final (String, String) rows = await run(_virtual);
       expect(whole.$1, contains('Item 3'));
       expect(rows.$1, whole.$1);
       expect(whole.$2, contains('Second 17'));
       expect(rows.$2, whole.$2);
+    });
+
+    testWidgets('a drag across either edge of a list copies what the whole '
+        'list copies, under the default options', (WidgetTester tester) async {
+      // Guard, not red-first: pins that the default's item rows copy what
+      // the whole list copies across the list's edges.
+      String? copied;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (
+            MethodCall call,
+          ) async {
+            if (call.method == 'Clipboard.setData') {
+              copied =
+                  (call.arguments as Map<Object?, Object?>)['text'] as String?;
+            }
+            return null;
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+      await tester.binding.setSurfaceSize(const Size(800, 1600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final MarkdownDocument doc = _doc(
+        'Before the list\n\n${_listSource(20)}\n\nAfter the list\n',
+      );
+      Future<List<String>> run(MarkdownRenderOptions options) async {
+        final FocusNode focus = FocusNode();
+        addTearDown(focus.dispose);
+        await tester.pumpWidget(
+          _app(doc, options: options, height: 1500, focus: focus),
+        );
+        await tester.pump();
+        final List<String> out = <String>[];
+        for (final (String, String) span in <(String, String)>[
+          ('Before the list', 'Item 5'),
+          ('Item 14', 'After the list'),
+        ]) {
+          final TestGesture g = await tester.createGesture(
+            kind: PointerDeviceKind.mouse,
+          );
+          await g.down(tester.getTopLeft(_text(span.$1)) + const Offset(1, 5));
+          await tester.pump();
+          await g.moveTo(
+            tester.getBottomRight(_text(span.$2)) - const Offset(1, 5),
+          );
+          await tester.pump();
+          await g.up();
+          await tester.pump();
+          copied = null;
+          Actions.invoke(focus.context!, CopySelectionTextIntent.copy);
+          await tester.pump();
+          out.add(copied ?? '');
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+        return out;
+      }
+
+      final List<String> whole = await run(_whole);
+      final List<String> rows = await run(const MarkdownRenderOptions());
+      expect(whole[0], allOf(contains('Before'), contains('Item 4')));
+      expect(whole[1], allOf(contains('Item 15'), contains('After')));
+      expect(rows, whole);
     });
 
     testWidgets('an item row registers one selectable with the registrar', (
@@ -754,12 +846,12 @@ void main() {
       final MarkdownDocument doc = _doc(_listSource(60));
       Future<void> pumpOptions(MarkdownRenderOptions o) =>
           tester.pumpWidget(_app(doc, options: o, controller: controller));
-      await pumpOptions(const MarkdownRenderOptions());
+      await pumpOptions(_whole);
       expect(_text('Item 59'), findsOneWidget);
       final int parses = controller.parseCount;
       await pumpOptions(_virtual);
       expect(_text('Item 59'), findsNothing);
-      await pumpOptions(const MarkdownRenderOptions());
+      await pumpOptions(_whole);
       expect(_text('Item 59'), findsOneWidget);
       expect(controller.parseCount, parses);
     });
@@ -908,7 +1000,7 @@ void main() {
       );
       final List<double> offsets = <double>[];
       for (final MarkdownRenderOptions options in <MarkdownRenderOptions>[
-        const MarkdownRenderOptions(),
+        _whole,
         _virtual,
       ]) {
         final h = await pumpView(tester, options: options, document: anchored);
@@ -1016,10 +1108,7 @@ void main() {
       expect(saved.itemIndex, 40);
 
       await tester.pumpWidget(const SizedBox.shrink());
-      final whole = await pumpView(
-        tester,
-        options: const MarkdownRenderOptions(),
-      );
+      final whole = await pumpView(tester, options: _whole);
       final Future<bool> restore = whole.controller.jumpToPlace(saved);
       await tester.pumpAndSettle();
       expect(await restore, isTrue);
@@ -1119,7 +1208,7 @@ void main() {
         );
         final List<List<bool>> results = <List<bool>>[];
         for (final MarkdownRenderOptions options in <MarkdownRenderOptions>[
-          const MarkdownRenderOptions(),
+          _whole,
           _virtual,
         ]) {
           final MarkdownController controller = MarkdownController();

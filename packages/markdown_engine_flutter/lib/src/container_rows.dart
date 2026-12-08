@@ -1,6 +1,8 @@
 import 'dart:typed_data' show Int32List;
 
 import 'package:markdown_engine/markdown_engine.dart';
+// ignore: implementation_imports
+import 'package:markdown_engine/src/ast.dart' show rawListItems;
 
 import 'render_options.dart';
 
@@ -11,7 +13,7 @@ import 'render_options.dart';
 /// every other block, are one sliver row each.
 bool isVirtualizedList(MarkdownBlockNode block) =>
     block is ListNode &&
-    block.items.length >= MarkdownRenderOptions.virtualizedListMinItems;
+    rawListItems(block).length >= MarkdownRenderOptions.virtualizedListMinItems;
 
 /// Maps the sliver rows of a document to its top-level blocks and, for a
 /// virtualized list, to the items of that list.
@@ -32,7 +34,7 @@ final class MarkdownContainerRows {
       if (isVirtualizedList(block)) {
         starts ??= Int32List(blocks.length + 1);
         starts[i] = rows;
-        rows += (block as ListNode).items.length;
+        rows += rawListItems(block as ListNode).length;
       } else {
         if (starts != null) {
           starts[i] = rows;

@@ -49,7 +49,7 @@ void main() {
       const MarkdownRenderOptions defaults = MarkdownRenderOptions();
       expect(defaults.headingSemantics, MarkdownHeadingSemantics.all);
       expect(defaults.copyTextStyle, MarkdownTextStyle.source);
-      expect(defaults.virtualizeContainerItems, isFalse);
+      expect(defaults.virtualizeContainerItems, isTrue);
       expect(defaults.followStreamEnd, isFalse);
       expect(defaults, equals(const MarkdownRenderOptions()));
       expect(defaults.hashCode, const MarkdownRenderOptions().hashCode);
@@ -68,12 +68,12 @@ void main() {
       expect(renderedCopy, isNot(defaults));
       expect(renderedCopy.hashCode, isNot(defaults.hashCode));
 
-      final MarkdownRenderOptions virtualized = defaults.copyWith(
-        virtualizeContainerItems: true,
+      final MarkdownRenderOptions whole = defaults.copyWith(
+        virtualizeContainerItems: false,
       );
-      expect(virtualized.virtualizeContainerItems, isTrue);
-      expect(virtualized, isNot(defaults));
-      expect(virtualized.hashCode, isNot(defaults.hashCode));
+      expect(whole.virtualizeContainerItems, isFalse);
+      expect(whole, isNot(defaults));
+      expect(whole.hashCode, isNot(defaults.hashCode));
 
       final MarkdownRenderOptions following = defaults.copyWith(
         followStreamEnd: true,
@@ -85,7 +85,7 @@ void main() {
       final MarkdownRenderOptions allChanged = defaults.copyWith(
         headingSemantics: MarkdownHeadingSemantics.none,
         copyTextStyle: MarkdownTextStyle.rendered,
-        virtualizeContainerItems: true,
+        virtualizeContainerItems: false,
         followStreamEnd: true,
       );
       expect(
@@ -94,7 +94,7 @@ void main() {
           const MarkdownRenderOptions(
             headingSemantics: MarkdownHeadingSemantics.none,
             copyTextStyle: MarkdownTextStyle.rendered,
-            virtualizeContainerItems: true,
+            virtualizeContainerItems: false,
             followStreamEnd: true,
           ),
         ),

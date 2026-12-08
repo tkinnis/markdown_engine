@@ -30,7 +30,7 @@ final class MarkdownRenderOptions {
   const MarkdownRenderOptions({
     this.headingSemantics = MarkdownHeadingSemantics.all,
     this.copyTextStyle = MarkdownTextStyle.source,
-    this.virtualizeContainerItems = false,
+    this.virtualizeContainerItems = true,
     this.followStreamEnd = false,
     this.alignNestedBlocks = false,
   });
@@ -84,10 +84,20 @@ final class MarkdownRenderOptions {
   /// Builds each item of a top-level list with at least
   /// [virtualizedListMinItems] items as its own sliver child, on demand.
   ///
+  /// A long list then lays out, paints and rebuilds item by item: the items
+  /// entering the viewport are built as they scroll in, and an edit in one
+  /// item rebuilds and repaints that item's row. Selection across items and
+  /// across the list's edges copies the same text as the list built whole,
+  /// and each item row has its own selection container. Each item is its own
+  /// semantics subtree, read in item order. A reading place inside the list
+  /// names its item (`MarkdownReadingPlace.itemId`, `itemIndex`), and line
+  /// jumps, nested jumps, `initialPlace` and find reveal reach an item that is
+  /// not built by building it.
+  ///
   /// Ignored by non-scrolling views and by streaming views. A list nested in
   /// another block is built whole inside its row.
   ///
-  /// Defaults to `false`.
+  /// Defaults to `true`; pass `false` to build every list whole.
   final bool virtualizeContainerItems;
 
   /// Whether a scrollable view keeps its scroll offset pinned to
