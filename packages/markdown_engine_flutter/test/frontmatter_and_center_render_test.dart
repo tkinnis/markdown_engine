@@ -1,0 +1,517 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodCall, SystemChannels;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+import 'package:markdown_engine_flutter/src/fast_text.dart'
+    show FastMarkdownText;
+
+String _resolveRepoRoot() {
+  if (File('corpus/github/manifest.json').existsSync()) {
+    return Directory.current.path;
+  }
+  final Directory upTwo = Directory.current.parent.parent;
+  if (File('${upTwo.path}/corpus/github/manifest.json').existsSync()) {
+    return upTwo.path;
+  }
+  throw StateError(
+    'Unable to locate repository root from ${Directory.current.path}.',
+  );
+}
+
+String _readGithubFixture(String fileName) {
+  final String root = _resolveRepoRoot();
+  return File('$root/corpus/github/inputs/$fileName').readAsStringSync();
+}
+
+/// Measures the global horizontal center of [target] inside the unique
+/// `FastMarkdownText` whose plain text contains it.
+double _measureGlyphCenterDx(WidgetTester tester, String target) {
+  final Finder finder = find.byWidgetPredicate(
+    (Widget w) => w is FastMarkdownText && w.plainText.contains(target),
+  );
+  expect(finder, findsOneWidget);
+  final FastMarkdownText text = tester.widget<FastMarkdownText>(finder);
+  final RenderBox box = tester.renderObject<RenderBox>(finder);
+  final int idx = text.plainText.indexOf(target);
+  expect(idx, greaterThanOrEqualTo(0));
+  final TextPainter painter = TextPainter(
+    text: text.textSpan,
+    textDirection: text.resolvedTextDirection,
+    textAlign: text.resolvedTextAlign,
+    textScaler: text.resolvedTextScaler,
+  )..layout(minWidth: box.size.width, maxWidth: box.size.width);
+  addTearDown(painter.dispose);
+  final List<TextBox> boxes = painter.getBoxesForSelection(
+    TextSelection(baseOffset: idx, extentOffset: idx + target.length),
+  );
+  expect(boxes, isNotEmpty);
+  return box.localToGlobal(boxes.first.toRect().center).dx;
+}
+
+void main() {
+  group('Structured YAML frontmatter rendering', () {
+    testWidgets(
+      'renders nested YAML map rows indented and displays block scalar content',
+      (WidgetTester tester) async {
+        // Mutations that must fail this test:
+        // (a) Ignore indentation or skip colon-less lines in `_parseYamlEntries`
+        //     -> fails `author` map equality, indentation check, and block
+        //     scalar text.
+        // (b) Omit the `Map<String, Object?>` branch in `_buildFrontmatterRow`
+        //     -> fails `author:`, `name: `, and indentation checks.
+        final String source = _readGithubFixture('frontmatter-nested-yaml.md');
+        final MarkdownDocument doc = const MarkdownEngine().parse(source);
+        expect(doc.frontmatter!['author'], <String, Object?>{
+          'name': 'Ada Lovelace',
+          'role': 'Maintainer',
+        });
+        expect(
+          doc.frontmatter!['summary'],
+          'Multi-line scalar\nvalue in YAML.\n',
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownView.document(
+                document: doc,
+                showFrontmatter: true,
+                selectable: false,
+              ),
+            ),
+          ),
+        );
+
+        expect(find.text('author:'), findsOneWidget);
+        expect(find.text('name: '), findsOneWidget);
+        expect(find.text('Ada Lovelace'), findsOneWidget);
+        expect(find.text('role: '), findsOneWidget);
+        expect(find.text('Maintainer'), findsOneWidget);
+        expect(find.text('Multi-line scalar\nvalue in YAML.'), findsOneWidget);
+        expect(find.text('|'), findsNothing);
+        expect(find.textContaining('summary: |'), findsNothing);
+
+        final double authorDx = tester.getTopLeft(find.text('author:')).dx;
+        final double nameDx = tester.getTopLeft(find.text('name: ')).dx;
+        expect(nameDx, greaterThan(authorDx));
+
+        // Verify RTL directional start indentation mirrors cleanly.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Directionality(
+              textDirection: TextDirection.rtl,
+              child: Scaffold(
+                body: MarkdownView.document(
+                  document: doc,
+                  showFrontmatter: true,
+                  selectable: false,
+                ),
+              ),
+            ),
+          ),
+        );
+
+        final double authorRtlRight = tester
+            .getTopRight(find.text('author:'))
+            .dx;
+        final double nameRtlRight = tester.getTopRight(find.text('name: ')).dx;
+        expect(nameRtlRight, lessThan(authorRtlRight));
+      },
+    );
+
+    testWidgets(
+      'renders sequence-of-mappings entries as indented structured rows',
+      (WidgetTester tester) async {
+        // Mutation: render `List<Object?>` items unconditionally as `$item`
+        // chips -> paints `{name: Ada, role: Lead}` instead of structured rows.
+        const String source = '''
+---
+authors:
+  - name: Ada
+    role: Lead
+---
+
+Body
+''';
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(
+                source,
+                showFrontmatter: true,
+                selectable: false,
+              ),
+            ),
+          ),
+        );
+
+        expect(find.text('authors:'), findsOneWidget);
+        expect(find.text('name: '), findsOneWidget);
+        expect(find.text('Ada'), findsOneWidget);
+        expect(find.text('role: '), findsOneWidget);
+        expect(find.text('Lead'), findsOneWidget);
+        expect(find.textContaining('{name:'), findsNothing);
+        expect(
+          tester.getTopLeft(find.text('name: ')).dx,
+          greaterThan(tester.getTopLeft(find.text('authors:')).dx),
+        );
+      },
+    );
+
+    testWidgets(
+      'renders nested list items and mixed scalars inside structured frontmatter sequences',
+      (WidgetTester tester) async {
+        // Mutation: delete the `item is List<Object?>` or scalar fallback
+        // branches in `_buildFrontmatterListItem` -> drops nested list
+        // indentation or stringifies `[alpha, beta]` instead of structured
+        // rows.
+        const String source = '''
+---
+matrix:
+  - - alpha
+    - beta
+  - plain_item
+  - name: Ada
+---
+
+Body
+''';
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(
+                source,
+                showFrontmatter: true,
+                selectable: false,
+              ),
+            ),
+          ),
+        );
+
+        expect(find.text('matrix:'), findsOneWidget);
+        expect(find.text('alpha'), findsOneWidget);
+        expect(find.text('beta'), findsOneWidget);
+        expect(find.text('plain_item'), findsOneWidget);
+        expect(find.text('name: '), findsOneWidget);
+        expect(find.text('Ada'), findsOneWidget);
+        expect(find.textContaining('[alpha'), findsNothing);
+
+        final double matrixDx = tester.getTopLeft(find.text('matrix:')).dx;
+        final double plainDx = tester.getTopLeft(find.text('plain_item')).dx;
+        final double alphaDx = tester.getTopLeft(find.text('alpha')).dx;
+        expect(plainDx, greaterThan(matrixDx));
+        expect(alphaDx, greaterThan(plainDx));
+      },
+    );
+
+    testWidgets(
+      'supports selectable rendered copy and MarkdownView.streaming on structured frontmatter cards',
+      (WidgetTester tester) async {
+        // Mutations that must fail this test:
+        // (a) Regress `blockNeedsOwnSelectionContainer` or atomic frontmatter
+        //     copy under `copyTextStyle: MarkdownTextStyle.rendered` -> copied
+        //     text differs from `toPlainText(style: rendered)`.
+        // (b) Return `true` from `isCanvasSupportedBlock` when
+        //     `showFrontmatter` is `true` -> `MarkdownView.streaming` skips
+        //     `_buildFrontmatterCard` and hides structured rows.
+        String? copied;
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, (
+              MethodCall call,
+            ) async {
+              if (call.method == 'Clipboard.setData') {
+                final Map<Object?, Object?> args =
+                    call.arguments as Map<Object?, Object?>;
+                copied = args['text'] as String?;
+              }
+              return null;
+            });
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(SystemChannels.platform, null);
+        });
+
+        final String source = _readGithubFixture('frontmatter-nested-yaml.md');
+        final String expectedRendered = const MarkdownEngine()
+            .parse(source)
+            .toPlainText(style: MarkdownTextStyle.rendered);
+
+        final FocusNode focus = FocusNode();
+        addTearDown(focus.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(
+                source,
+                focusNode: focus,
+                showFrontmatter: true,
+                selectable: true,
+                renderOptions: const MarkdownRenderOptions(
+                  copyTextStyle: MarkdownTextStyle.rendered,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.byType(SelectionArea), findsOneWidget);
+        expect(find.text('author:'), findsOneWidget);
+        expect(find.text('Ada Lovelace'), findsOneWidget);
+        expect(find.text('Multi-line scalar\nvalue in YAML.'), findsOneWidget);
+
+        focus.requestFocus();
+        await tester.pump();
+        Actions.invoke(
+          focus.context!,
+          const SelectAllTextIntent(SelectionChangedCause.keyboard),
+        );
+        await tester.pump();
+        Actions.invoke(focus.context!, CopySelectionTextIntent.copy);
+        await tester.pump();
+        expect(copied, expectedRendered);
+
+        // Default selectable source mode renders cleanly with SelectionArea.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(
+                source,
+                showFrontmatter: true,
+                selectable: true,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.byType(SelectionArea), findsOneWidget);
+        expect(find.text('Ada Lovelace'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        // Streaming view holds unclosed frontmatter and mounts the structured
+        // widget card once closed.
+        final StreamingMarkdownController controller =
+            StreamingMarkdownController();
+        addTearDown(controller.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownView.streaming(
+                controller: controller,
+                showFrontmatter: true,
+              ),
+            ),
+          ),
+        );
+        controller.append('---\ntitle: Release Manual\nauthor:\n');
+        await tester.pump();
+        expect(find.text('Frontmatter'), findsNothing);
+
+        controller.append(
+          '  name: Ada Lovelace\n  role: Maintainer\nsummary: |\n  Multi-line scalar\n  value in YAML.\n---\n\n# Body\n',
+        );
+        controller.finish();
+        await tester.pump();
+
+        expect(find.text('YAML'), findsOneWidget);
+        expect(find.text('Frontmatter'), findsOneWidget);
+        expect(find.text('author:'), findsOneWidget);
+        expect(find.text('name: '), findsOneWidget);
+        expect(find.text('Ada Lovelace'), findsOneWidget);
+        expect(find.text('Multi-line scalar\nvalue in YAML.'), findsOneWidget);
+        expect(
+          tester.getTopLeft(find.text('name: ')).dx,
+          greaterThan(tester.getTopLeft(find.text('author:')).dx),
+        );
+      },
+    );
+
+    testWidgets(
+      'falls back to raw monospace YAML for anchors/aliases and depth past maxStructuredDepth',
+      (WidgetTester tester) async {
+        // Mutations that must fail this test:
+        // (a) Cap depth at 17 instead of `MarkdownFrontmatter.maxStructuredDepth`
+        //     (16) -> renders structured rows instead of raw monospace fallback.
+        // (b) Return partial entries on anchor/alias YAML -> skips the
+        //     `entries.isEmpty` monospace fallback branch.
+        final MarkdownThemeData theme = MarkdownThemeData.light();
+
+        const String anchorSource = '''
+---
+defaults: &def
+  role: Maintainer
+author:
+  <<: *def
+  name: Ada
+---
+
+Body
+''';
+        final StringBuffer deepBuf = StringBuffer('---\n');
+        for (int level = 1; level < 17; level++) {
+          deepBuf
+            ..write('  ' * (level - 1))
+            ..writeln('k$level:');
+        }
+        deepBuf
+          ..write('  ' * 16)
+          ..writeln('k17: too_deep')
+          ..writeln('---')
+          ..writeln()
+          ..writeln('Body');
+        final String deepSource = deepBuf.toString();
+
+        for (final ({String label, String source}) fixture
+            in <({String label, String source})>[
+              (label: 'anchor/alias', source: anchorSource),
+              (label: 'depth 17', source: deepSource),
+            ]) {
+          final MarkdownDocument doc = const MarkdownEngine().parse(
+            fixture.source,
+          );
+          expect(doc.frontmatter, isNotNull, reason: fixture.label);
+          expect(doc.frontmatter!.entries, isEmpty, reason: fixture.label);
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: MarkdownTheme(
+                  data: theme,
+                  child: MarkdownView.document(
+                    document: doc,
+                    showFrontmatter: true,
+                    selectable: false,
+                  ),
+                ),
+              ),
+            ),
+          );
+
+          final String expectedRaw = doc.frontmatter!.raw.trim();
+          final Finder rawFinder = find.text(expectedRaw);
+          expect(rawFinder, findsOneWidget, reason: fixture.label);
+          final Text rawWidget = tester.widget<Text>(rawFinder);
+          expect(
+            rawWidget.style?.fontFamily,
+            theme.codeTextStyle().fontFamily,
+            reason: fixture.label,
+          );
+        }
+      },
+    );
+  });
+
+  group('Split <center> container rendering', () {
+    testWidgets(
+      'centres split <center> paragraph at 900 px under engine tag set and leaves it start-aligned under github',
+      (WidgetTester tester) async {
+        // Mutations that must fail this test:
+        // (a) Omit split `<center>` folding in `_extractHtmlContainerExtensions`
+        //     -> `'between'` remains start-aligned under `engine`.
+        // (b) Omit `options.htmlTagSet == MarkdownHtmlTagSet.engine` guard ->
+        //     `'between'` centres under `github`.
+        tester.view.physicalSize = const Size(900, 600);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        const String source = '<center id="hero">\n\n*between*\n\n</center>\n';
+        const MarkdownOptions engineOptions = MarkdownOptions(
+          resolveHtml: true,
+          htmlTagSet: MarkdownHtmlTagSet.engine,
+        );
+
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(
+                source,
+                options: engineOptions,
+                selectable: false,
+              ),
+            ),
+          ),
+        );
+
+        final Finder textFinder = find.byWidgetPredicate(
+          (Widget w) => w is FastMarkdownText && w.plainText == 'between',
+        );
+        expect(textFinder, findsOneWidget);
+        expect(
+          tester.widget<FastMarkdownText>(textFinder).resolvedTextAlign,
+          TextAlign.center,
+        );
+        final double engineCenterDx = _measureGlyphCenterDx(tester, 'between');
+        expect((engineCenterDx - 450.0).abs(), lessThanOrEqualTo(2.0));
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(
+                source,
+                options: const MarkdownOptions.github(),
+                selectable: false,
+              ),
+            ),
+          ),
+        );
+
+        expect(textFinder, findsOneWidget);
+        expect(
+          tester.widget<FastMarkdownText>(textFinder).resolvedTextAlign,
+          TextAlign.start,
+        );
+        final double githubCenterDx = _measureGlyphCenterDx(tester, 'between');
+        expect(githubCenterDx, lessThan(200.0));
+      },
+    );
+
+    testWidgets(
+      'centres inner HTML and keeps trailing HTML start-aligned when </center> shares a multi-line HTML block',
+      (WidgetTester tester) async {
+        // Mutation: discard non-`</center>` lines when `nestDepth <= 0` in
+        // `_extractHtmlContainerExtensions` -> drops `'inside'` or `'after'`.
+        tester.view.physicalSize = const Size(900, 600);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        const String source =
+            '<center>\n\n*between*\n\n<p>inside</p>\n</center>\n<p>after</p>\n';
+        const MarkdownOptions engineOptions = MarkdownOptions(
+          resolveHtml: true,
+          htmlTagSet: MarkdownHtmlTagSet.engine,
+        );
+
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(
+                source,
+                options: engineOptions,
+                selectable: false,
+              ),
+            ),
+          ),
+        );
+
+        expect(
+          (_measureGlyphCenterDx(tester, 'between') - 450.0).abs(),
+          lessThanOrEqualTo(2.0),
+        );
+        expect(
+          (_measureGlyphCenterDx(tester, 'inside') - 450.0).abs(),
+          lessThanOrEqualTo(2.0),
+        );
+        expect(_measureGlyphCenterDx(tester, 'after'), lessThan(200.0));
+      },
+    );
+  });
+}

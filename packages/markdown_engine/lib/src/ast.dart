@@ -451,6 +451,10 @@ final class MarkdownFrontmatter {
     // ignore: prefer_initializing_formals
   }) : _entries = entries;
 
+  /// Maximum nesting depth parsed for structured YAML frontmatter mappings
+  /// and sequences before falling back to raw frontmatter text.
+  static const int maxStructuredDepth = 16;
+
   /// Frontmatter syntax format (`'yaml'` or `'toml'`).
   final String format;
 
@@ -2568,7 +2572,7 @@ final class DetailsBlockNode extends MarkdownBlockNode {
   }
 }
 
-/// Explicitly aligned container block (`<div align="...">` or container).
+/// Explicitly aligned container block (`<div align="...">` or `<center>`).
 final class AlignedBlockNode extends MarkdownBlockNode {
   /// Creates an [AlignedBlockNode].
   const AlignedBlockNode({
@@ -2579,6 +2583,8 @@ final class AlignedBlockNode extends MarkdownBlockNode {
     // ignore: prefer_initializing_formals
   }) : _children = children,
        _anchorId = null,
+       _isCenterTag = false,
+       _hasExplicitAlign = false,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
        _frozen = false;
@@ -2588,10 +2594,14 @@ final class AlignedBlockNode extends MarkdownBlockNode {
     required this.alignment,
     required List<MarkdownBlockNode> children,
     required String? anchorId,
+    bool isCenterTag = false,
+    bool hasExplicitAlign = false,
     required super.span,
     super.contentIdentity,
   }) : _children = children,
        _anchorId = anchorId,
+       _isCenterTag = isCenterTag,
+       _hasExplicitAlign = hasExplicitAlign,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
        _frozen = true;
@@ -2601,12 +2611,16 @@ final class AlignedBlockNode extends MarkdownBlockNode {
     required this.alignment,
     required List<MarkdownBlockNode> children,
     required String? anchorId,
+    required bool isCenterTag,
+    required bool hasExplicitAlign,
     required super.span,
     required int childOffsetDelta,
     required int childLineDelta,
     super.contentIdentity,
   }) : _children = children,
        _anchorId = anchorId,
+       _isCenterTag = isCenterTag,
+       _hasExplicitAlign = hasExplicitAlign,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
        _frozen = false;
@@ -2616,6 +2630,8 @@ final class AlignedBlockNode extends MarkdownBlockNode {
 
   final List<MarkdownBlockNode> _children;
   final String? _anchorId;
+  final bool _isCenterTag;
+  final bool _hasExplicitAlign;
   final int _childOffsetDelta;
   final int _childLineDelta;
   final bool _frozen;
@@ -2634,6 +2650,12 @@ final class AlignedBlockNode extends MarkdownBlockNode {
   int _computeContentHash() {
     int h = _hashCombine(13, alignment.index);
     h = _hashCombine(h, _nullableStringHash(_anchorId));
+    if (_isCenterTag) {
+      h = _hashCombine(h, 1);
+    }
+    if (_hasExplicitAlign) {
+      h = _hashCombine(h, 2);
+    }
     h = _hashCombine(h, _blocksContentHash(_children));
     return _hashFinish(h);
   }
@@ -2652,6 +2674,8 @@ final class AlignedBlockNode extends MarkdownBlockNode {
       alignment: alignment,
       children: _children,
       anchorId: _anchorId,
+      isCenterTag: _isCenterTag,
+      hasExplicitAlign: _hasExplicitAlign,
       span: span._shiftNonZero(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
@@ -2668,7 +2692,9 @@ final class AlignedBlockNode extends MarkdownBlockNode {
         blockId != other.blockId ||
         span != other.span ||
         alignment != other.alignment ||
-        _anchorId != other._anchorId) {
+        _anchorId != other._anchorId ||
+        _isCenterTag != other._isCenterTag ||
+        _hasExplicitAlign != other._hasExplicitAlign) {
       return false;
     }
     if (_childOffsetDelta == other._childOffsetDelta &&
@@ -2687,6 +2713,8 @@ final class AlignedBlockNode extends MarkdownBlockNode {
       span,
       alignment,
       _anchorId,
+      _isCenterTag,
+      _hasExplicitAlign,
       Object.hashAll(resolved),
     );
   }
@@ -5216,6 +5244,8 @@ AlignedBlockNode createFrozenAlignedBlockNode({
   required TableAlignment alignment,
   required List<MarkdownBlockNode> children,
   required String? anchorId,
+  bool isCenterTag = false,
+  bool hasExplicitAlign = false,
   required SourceSpan span,
   Object? contentIdentity,
 }) => AlignedBlockNode._frozen(
@@ -5223,6 +5253,8 @@ AlignedBlockNode createFrozenAlignedBlockNode({
   alignment: alignment,
   children: children,
   anchorId: anchorId,
+  isCenterTag: isCenterTag,
+  hasExplicitAlign: hasExplicitAlign,
   span: span,
   contentIdentity: contentIdentity,
 );
@@ -5414,6 +5446,8 @@ List<MarkdownBlockNode> rawDetailsChildren(DetailsBlockNode n) => n._children;
 bool rawDetailsHasSummaryElement(DetailsBlockNode n) => n._hasSummaryElement;
 List<MarkdownBlockNode> rawAlignedChildren(AlignedBlockNode n) => n._children;
 String? rawAlignedAnchorId(AlignedBlockNode n) => n._anchorId;
+bool rawAlignedIsCenterTag(AlignedBlockNode n) => n._isCenterTag;
+bool rawAlignedHasExplicitAlign(AlignedBlockNode n) => n._hasExplicitAlign;
 List<MarkdownBlockNode> rawFigureChildren(FigureBlockNode n) => n._children;
 List<MarkdownInlineNode> rawFigureCaptionInlines(FigureBlockNode n) =>
     n._captionInlines;
@@ -7277,6 +7311,8 @@ bool _blockFieldsContentEqual(
       return b is AlignedBlockNode &&
           a.alignment == b.alignment &&
           a._anchorId == b._anchorId &&
+          a._isCenterTag == b._isCenterTag &&
+          a._hasExplicitAlign == b._hasExplicitAlign &&
           blocksEq(a._children, b._children);
     case FigureBlockNode():
       return b is FigureBlockNode &&
@@ -7720,7 +7756,9 @@ MarkdownBlockNode rebindMatchedBlock(
       );
       if (identical(rebound, prevChildren) &&
           prev.span == next.span &&
-          prev._anchorId == next._anchorId) {
+          prev._anchorId == next._anchorId &&
+          prev._isCenterTag == next._isCenterTag &&
+          prev._hasExplicitAlign == next._hasExplicitAlign) {
         return prev;
       }
       return AlignedBlockNode._frozen(
@@ -7728,6 +7766,8 @@ MarkdownBlockNode rebindMatchedBlock(
         alignment: next.alignment,
         children: rebound,
         anchorId: next._anchorId,
+        isCenterTag: next._isCenterTag,
+        hasExplicitAlign: next._hasExplicitAlign,
         span: next.span,
         contentIdentity: _reboundListContainerIdentity(
           prev,
@@ -8260,6 +8300,8 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
         alignment: node.alignment,
         children: rebound,
         anchorId: node._anchorId,
+        isCenterTag: node._isCenterTag,
+        hasExplicitAlign: node._hasExplicitAlign,
         span: node.span,
         contentIdentity: node.contentIdentity,
       );
@@ -8465,6 +8507,8 @@ MarkdownBlockNode rebindChangedBlock(
           next.children,
         ),
         anchorId: next._anchorId,
+        isCenterTag: next._isCenterTag,
+        hasExplicitAlign: next._hasExplicitAlign,
         span: next.span,
         contentIdentity: identity,
       );

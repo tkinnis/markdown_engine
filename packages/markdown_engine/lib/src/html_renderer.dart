@@ -341,10 +341,21 @@ final class _HtmlRenderState {
         renderBlocks(rawDetailsChildren(block));
         buffer.writeln('</details>');
       case AlignedBlockNode():
-        buffer
-          ..write('<div align="')
-          ..write(block.alignment.name)
-          ..write('"');
+        final bool isCenter = rawAlignedIsCenterTag(block);
+        if (isCenter) {
+          buffer.write('<center');
+          if (rawAlignedHasExplicitAlign(block)) {
+            buffer
+              ..write(' align="')
+              ..write(block.alignment.name)
+              ..write('"');
+          }
+        } else {
+          buffer
+            ..write('<div align="')
+            ..write(block.alignment.name)
+            ..write('"');
+        }
         if (options.resolveHtml) {
           final String? anchorId = rawAlignedAnchorId(block);
           if (anchorId != null && anchorId.isNotEmpty) {
@@ -355,7 +366,7 @@ final class _HtmlRenderState {
         }
         buffer.writeln('>');
         renderBlocks(rawAlignedChildren(block));
-        buffer.writeln('</div>');
+        buffer.writeln(isCenter ? '</center>' : '</div>');
       case FigureBlockNode():
         buffer.writeln('<figure>');
         renderBlocks(rawFigureChildren(block));

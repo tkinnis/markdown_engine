@@ -412,13 +412,15 @@ void main() {
       );
       expect(seen, hasLength(1));
       expect(seen.single.format, 'yaml');
-      expect(seen.single.entries.keys, <String>[
-        'title',
-        'author',
-        'name',
-        'role',
-        'summary',
-      ]);
+      expect(seen.single.entries.keys, <String>['title', 'author', 'summary']);
+      expect(seen.single.entries['author'], <String, Object?>{
+        'name': 'Ada Lovelace',
+        'role': 'Maintainer',
+      });
+      expect(
+        seen.single.entries['summary'],
+        'Multi-line scalar\nvalue in YAML.\n',
+      );
       expect(find.text('custom card'), findsOneWidget);
       expect(find.text('YAML'), findsNothing);
       expect(find.textContaining('Body After Nested Frontmatter'), findsOne);

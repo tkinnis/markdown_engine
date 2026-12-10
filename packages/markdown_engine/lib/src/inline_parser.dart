@@ -540,6 +540,8 @@ bool _rawTreeMatchesBlock(RawBlock raw, MarkdownBlockNode prev) {
       return prev is AlignedBlockNode &&
           raw.alignment == prev.alignment &&
           raw.anchorId == rawAlignedAnchorId(prev) &&
+          raw.isCenterTag == rawAlignedIsCenterTag(prev) &&
+          raw.hasExplicitAlign == rawAlignedHasExplicitAlign(prev) &&
           _rawListMatchesBlocks(raw.children, rawAlignedChildren(prev));
     case RawFigureBlock():
       if (prev is! FigureBlockNode) {
@@ -2007,6 +2009,8 @@ final class _InlineResolver {
           span: raw.span,
           alignment: raw.alignment,
           anchorId: raw.anchorId,
+          isCenterTag: raw.isCenterTag,
+          hasExplicitAlign: raw.hasExplicitAlign,
           children: _resolveBlockListFresh(raw.children),
         );
       case RawFigureBlock():
@@ -2240,13 +2244,18 @@ final class _InlineResolver {
           rawAlignedChildren(prev),
         );
         final bool keepId =
-            _carryKept && raw.anchorId == rawAlignedAnchorId(prev);
+            _carryKept &&
+            raw.anchorId == rawAlignedAnchorId(prev) &&
+            raw.isCenterTag == rawAlignedIsCenterTag(prev) &&
+            raw.hasExplicitAlign == rawAlignedHasExplicitAlign(prev);
         _carryKept = keepId;
         return createFrozenAlignedBlockNode(
           blockId: prev.blockId,
           span: raw.span,
           alignment: raw.alignment,
           anchorId: raw.anchorId,
+          isCenterTag: raw.isCenterTag,
+          hasExplicitAlign: raw.hasExplicitAlign,
           children: ch,
           contentIdentity: keepId ? prev.contentIdentity : null,
         );

@@ -1361,8 +1361,71 @@ Widget _buildFrontmatterRow(
     fontSize: theme.fontSize * chrome.frontmatterValueFontScale,
     fontFamily: theme.fontFamily,
   );
+  final EdgeInsetsDirectional nestedIndent = chrome.frontmatterPadding == 12.0
+      ? const EdgeInsetsDirectional.only(start: 12.0)
+      : EdgeInsetsDirectional.only(start: chrome.frontmatterPadding);
+  final EdgeInsets entryPadding = chrome.frontmatterEntryVerticalPadding == 2.5
+      ? const EdgeInsets.symmetric(vertical: 2.5)
+      : EdgeInsets.symmetric(vertical: chrome.frontmatterEntryVerticalPadding);
+
+  if (value is Map<String, Object?>) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        MarkdownRichText('$key:', style: keyStyle),
+        if (value.isNotEmpty)
+          Padding(
+            padding: nestedIndent,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                for (final MapEntry<String, Object?> child in value.entries)
+                  Padding(
+                    padding: entryPadding,
+                    child: _buildFrontmatterRow(child.key, child.value, theme),
+                  ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
 
   if (value is List<Object?>) {
+    final bool hasStructuredItem = value.any(
+      (Object? item) => item is Map<String, Object?> || item is List<Object?>,
+    );
+    if (hasStructuredItem) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          MarkdownRichText('$key:', style: keyStyle),
+          Padding(
+            padding: nestedIndent,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                for (final Object? item in value)
+                  Padding(
+                    padding: entryPadding,
+                    child: _buildFrontmatterListItem(
+                      item,
+                      theme,
+                      valStyle,
+                      nestedIndent,
+                      entryPadding,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
     final EdgeInsets chipPadding =
         chrome.frontmatterChipPaddingHorizontal == 7.0 &&
             chrome.frontmatterChipPaddingVertical == 2.0
@@ -1388,19 +1451,71 @@ Widget _buildFrontmatterRow(
                 chrome.frontmatterChipBorderRadius,
               ),
             ),
-            child: MarkdownRichText('$item', style: valStyle),
+            child: MarkdownRichText(
+              item is String ? item.trimRight() : '${item ?? ''}',
+              style: valStyle,
+            ),
           ),
       ],
     );
   }
 
+  final String displayValue = value is String
+      ? value.trimRight()
+      : '${value ?? ''}';
   return Row(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: <Widget>[
       MarkdownRichText('$key: ', style: keyStyle),
-      Expanded(child: MarkdownRichText('${value ?? ''}', style: valStyle)),
+      Expanded(child: MarkdownRichText(displayValue, style: valStyle)),
     ],
   );
+}
+
+Widget _buildFrontmatterListItem(
+  Object? item,
+  MarkdownThemeData theme,
+  TextStyle valStyle,
+  EdgeInsetsDirectional nestedIndent,
+  EdgeInsets entryPadding,
+) {
+  if (item is Map<String, Object?>) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        for (final MapEntry<String, Object?> child in item.entries)
+          Padding(
+            padding: entryPadding,
+            child: _buildFrontmatterRow(child.key, child.value, theme),
+          ),
+      ],
+    );
+  }
+  if (item is List<Object?>) {
+    return Padding(
+      padding: nestedIndent,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          for (final Object? nested in item)
+            Padding(
+              padding: entryPadding,
+              child: _buildFrontmatterListItem(
+                nested,
+                theme,
+                valStyle,
+                nestedIndent,
+                entryPadding,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+  final String text = item is String ? item.trimRight() : '${item ?? ''}';
+  return MarkdownRichText(text, style: valStyle);
 }
 
 Widget _buildHeading(

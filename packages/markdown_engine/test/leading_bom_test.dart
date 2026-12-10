@@ -1009,7 +1009,9 @@ void main() {
       expect(finishedDocumentDifference(listFinished, listFull), isEmpty);
 
       // Unclosed-then-closed BOM frontmatter settles blocks, then discards via
-      // the two-notification `settledPrefixBlockCount == 0` sequence.
+      // the two-notification `settledPrefixBlockCount == 0` sequence. The bare
+      // `Para` line makes this body invalid YAML, so the parser keeps the raw
+      // frontmatter text with empty structured `entries`.
       debugResetStreamingCounters();
       final StreamingMarkdownController fmRestart =
           StreamingMarkdownController();
@@ -1024,16 +1026,56 @@ void main() {
       expect(prefixHistory.length, 2);
       expect(prefixHistory[0], 0);
       expect(prefixHistory[1], 2);
-      expect(fmRestart.currentDocument.frontmatter?['title'], 'x');
+      final MarkdownFrontmatter? fmRaw = fmRestart.currentDocument.frontmatter;
+      expect(fmRaw, isNotNull);
+      expect(fmRaw!.entries, isEmpty);
+      expect(fmRaw.raw, 'title: x\n\n# Body\n\nPara');
       final MarkdownDocument fmFinished = fmRestart.finish();
       final MarkdownDocument fmFull = const MarkdownEngine().parse(
         fmRestart.buffer,
       );
+      expect(fmRaw, fmFull.frontmatter);
       expect(finishedDocumentDifference(fmFinished, fmFull), isEmpty);
       expect(
         recordDiff(
           boundaryRecords(cachedResumableBoundaries(fmFinished)),
           boundaryRecords(cachedResumableBoundaries(fmFull)),
+        ),
+        isEmpty,
+      );
+
+      // Valid-YAML BOM frontmatter restart exercises the same two-notification
+      // discard sequence and preserves structured `entries` (`title == 'x'`).
+      debugResetStreamingCounters();
+      final StreamingMarkdownController fmValidRestart =
+          StreamingMarkdownController();
+      fmValidRestart.append('\uFEFF---\ntitle: x\n\n# Body\n\nauthor: Ada\n');
+      expect(fmValidRestart.settledPrefixBlockCount, greaterThan(0));
+      final List<int> validPrefixHistory = <int>[];
+      fmValidRestart.addListener(
+        () => validPrefixHistory.add(fmValidRestart.settledPrefixBlockCount),
+      );
+      fmValidRestart.append('---\n# Real\n\nNext\n');
+      expect(debugStreamingRestarts, 1);
+      expect(validPrefixHistory.length, 2);
+      expect(validPrefixHistory[0], 0);
+      expect(validPrefixHistory[1], 2);
+      final MarkdownFrontmatter? fmValid =
+          fmValidRestart.currentDocument.frontmatter;
+      expect(fmValid, isNotNull);
+      expect(fmValid!['title'], 'x');
+      expect(fmValid['author'], 'Ada');
+      expect(fmValid.raw, 'title: x\n\n# Body\n\nauthor: Ada');
+      final MarkdownDocument fmValidFinished = fmValidRestart.finish();
+      final MarkdownDocument fmValidFull = const MarkdownEngine().parse(
+        fmValidRestart.buffer,
+      );
+      expect(fmValid, fmValidFull.frontmatter);
+      expect(finishedDocumentDifference(fmValidFinished, fmValidFull), isEmpty);
+      expect(
+        recordDiff(
+          boundaryRecords(cachedResumableBoundaries(fmValidFinished)),
+          boundaryRecords(cachedResumableBoundaries(fmValidFull)),
         ),
         isEmpty,
       );

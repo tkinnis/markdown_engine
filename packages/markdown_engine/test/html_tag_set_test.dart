@@ -7,6 +7,8 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart'
     show
         rawAlignedAnchorId,
+        rawAlignedHasExplicitAlign,
+        rawAlignedIsCenterTag,
         rawHtmlBlockOptions,
         resolveHtmlBlockFragment,
         sameHtmlResolutionOptions;
@@ -772,6 +774,666 @@ void main() {
       );
       expect(_resolved(_case('center-id'), _github), 'P(Mid, L1)-h0');
     });
+
+    // Mutation: omit the `options.htmlTagSet == MarkdownHtmlTagSet.engine`
+    // guard in `_extractHtmlContainerExtensions` -> folds under `_github`;
+    // omit `_isCenterTag` / `_hasExplicitAlign` on `AlignedBlockNode` ->
+    // emits `<div align="center">` instead of `<center>`.
+    test('folds split <center> across blank lines under engine tag set only', () {
+      final String splitSrc = _case('center-split');
+      final MarkdownDocument engineDoc = _engine.parse(
+        splitSrc,
+        options: _engineSet,
+      );
+      expect(engineDoc.blocks.length, 1);
+      expect(engineDoc.blocks.single, isA<AlignedBlockNode>());
+      final AlignedBlockNode aligned =
+          engineDoc.blocks.single as AlignedBlockNode;
+      expect(aligned.alignment, TableAlignment.center);
+      expect(rawAlignedAnchorId(aligned), isNull);
+      expect(rawAlignedIsCenterTag(aligned), isTrue);
+      expect(rawAlignedHasExplicitAlign(aligned), isFalse);
+      expect(aligned.children.single, isA<ParagraphNode>());
+      expect(aligned.children.single.toPlainText(), 'between');
+      expect(
+        engineDoc.toHtml(),
+        '<center>\n<p><em>between</em></p>\n</center>\n',
+      );
+
+      final MarkdownDocument withId = _engine.parse(
+        '<center id="hero">\n\n*between*\n\n</center>\n',
+        options: _engineSet,
+      );
+      expect(withId.blocks.single, isA<AlignedBlockNode>());
+      expect(
+        rawAlignedAnchorId(withId.blocks.single as AlignedBlockNode),
+        'hero',
+      );
+      expect(
+        withId.toHtml(),
+        '<center id="user-content-hero">\n<p><em>between</em></p>\n</center>\n',
+      );
+
+      final MarkdownDocument withAlign = _engine.parse(
+        '<center align="left" id="hero">\n\n*between*\n\n</center>\n',
+        options: _engineSet,
+      );
+      final AlignedBlockNode alignedLeft =
+          withAlign.blocks.single as AlignedBlockNode;
+      expect(alignedLeft.alignment, TableAlignment.left);
+      expect(rawAlignedIsCenterTag(alignedLeft), isTrue);
+      expect(rawAlignedHasExplicitAlign(alignedLeft), isTrue);
+      expect(
+        withAlign.toHtml(),
+        '<center align="left" id="user-content-hero">\n<p><em>between</em></p>\n</center>\n',
+      );
+
+      final MarkdownDocument githubDoc = _engine.parse(
+        splitSrc,
+        options: _github,
+      );
+      expect(githubDoc.blocks.length, 3);
+      expect(githubDoc.blocks[0], isA<HtmlBlockNode>());
+      expect(githubDoc.blocks[1], isA<ParagraphNode>());
+      expect(githubDoc.blocks[2], isA<HtmlBlockNode>());
+
+      final MarkdownDocument defaultDoc = _engine.parse(splitSrc);
+      expect(defaultDoc.blocks.length, 3);
+      expect(defaultDoc.blocks[0], isA<HtmlBlockNode>());
+    });
+
+    // Mutation: drop `isCenterTag` or `hasExplicitAlign` in
+    // `ast_walkers.dart`'s `createFrozenAlignedBlockNode` rebuilds ->
+    // rebuilding the split `<center>` during heading slug resolution turns
+    // `<center>` into `<div align="center">` in `toHtml()`.
+    test(
+      'split <center> holding a heading preserves center tag across slug walks',
+      () {
+        const String source =
+            '<center id="hero">\n\n# Centered Title\n\n</center>\n\n# Centered Title\n';
+        final MarkdownDocument doc = _engine.parse(source, options: _engineSet);
+        expect(doc.blocks.length, 2);
+        expect(doc.blocks.first, isA<AlignedBlockNode>());
+        final AlignedBlockNode aligned = doc.blocks.first as AlignedBlockNode;
+        expect(rawAlignedIsCenterTag(aligned), isTrue);
+        expect(rawAlignedHasExplicitAlign(aligned), isFalse);
+        final HeadingNode inner = aligned.children.single as HeadingNode;
+        final HeadingNode outer = doc.blocks[1] as HeadingNode;
+        expect(inner.slug, 'centered-title');
+        expect(outer.slug, 'centered-title-1');
+        expect(
+          doc.toHtml(),
+          '<center id="user-content-hero">\n<h1 id="user-content-centered-title">Centered Title</h1>\n</center>\n<h1 id="user-content-centered-title-1">Centered Title</h1>\n',
+        );
+        expect(
+          doc.toHtml(
+            render: const MarkdownHtmlRenderOptions(
+              headingIds: MarkdownHtmlHeadingIds.none,
+            ),
+          ),
+          '<center id="user-content-hero">\n<h1>Centered Title</h1>\n</center>\n<h1>Centered Title</h1>\n',
+        );
+
+        // Incremental edit inserting a duplicate heading ahead of the split
+        // `<center>` triggers `recomputeSlugsAndOutline` rebuilds on the
+        // shifted `AlignedBlockNode`.
+        const IncrementalMarkdownParser inc = IncrementalMarkdownParser();
+        const String edited = '# Centered Title\n\n$source';
+        final IncrementalParseResult incRes = inc.parseIncremental(
+          edited,
+          previousDocument: doc,
+          options: _engineSet,
+        );
+        final AlignedBlockNode shiftedAligned =
+            incRes.document.blocks[1] as AlignedBlockNode;
+        expect(rawAlignedIsCenterTag(shiftedAligned), isTrue);
+        expect(
+          (shiftedAligned.children.single as HeadingNode).slug,
+          'centered-title-1',
+        );
+        expect(
+          incRes.document.toHtml(),
+          _engine.parse(edited, options: _engineSet).toHtml(),
+        );
+      },
+    );
+
+    // Mutation: keep 2-bit `state & 3` mask with `kind == 4` in
+    // `_advanceHtmlContainerState` -> settles `<center>` prematurely before
+    // `</center>`; omit `isCenterTag` / `hasExplicitAlign` in
+    // `inline_parser.dart`'s `_rawBlockMatches` / `_resolveCarriedBlock` ->
+    // drops `<center>` to `<div align="center">` or keeps stale identity on
+    // carry-over.
+    test(
+      'split <center> stays open while streaming and preserves center tag on carry-over',
+      () {
+        const String source =
+            '<center id="hero">\n\n*between*\n\n</center>\n\nAfter.\n';
+        final StreamingMarkdownController stream = StreamingMarkdownController(
+          options: _engineSet,
+        );
+        stream.append('<center id="hero">\n\n');
+        expect(stream.settledPrefixBlockCount, 0);
+        stream.append('*between*\n\n');
+        expect(stream.settledPrefixBlockCount, 0);
+        stream.append('</center>\n\n');
+        stream.append('After.\n');
+        final MarkdownDocument finished = stream.finish();
+        final MarkdownDocument full = _engine.parse(
+          source,
+          options: _engineSet,
+        );
+        expect(finished.toHtml(), full.toHtml());
+        expect(
+          finished.toHtml(),
+          '<center id="user-content-hero">\n<p><em>between</em></p>\n</center>\n<p>After.</p>\n',
+        );
+        expect(finished.blocks.first, isA<AlignedBlockNode>());
+        expect(
+          rawAlignedIsCenterTag(finished.blocks.first as AlignedBlockNode),
+          isTrue,
+        );
+
+        // Carry-over through `IncrementalMarkdownParser` fallback (adding a
+        // link definition triggers `FallbackIdCarryOver` -> `_rawBlockMatches`
+        // and `_resolveCarriedBlock` in `inline_parser.dart`).
+        const IncrementalMarkdownParser inc = IncrementalMarkdownParser();
+        final AlignedBlockNode prevCenter =
+            full.blocks.first as AlignedBlockNode;
+        const String withDef =
+            '<center id="hero">\n\n*between*\n\n</center>\n\n[ref]: https://example.com\n\nAfter.\n';
+        final IncrementalParseResult carriedRes = inc.parseIncremental(
+          withDef,
+          previousDocument: full,
+          options: _engineSet,
+        );
+        final AlignedBlockNode carried =
+            carriedRes.document.blocks.first as AlignedBlockNode;
+        expect(carried.blockId, prevCenter.blockId);
+        expect(
+          identical(carried.contentIdentity, prevCenter.contentIdentity),
+          isTrue,
+        );
+        expect(rawAlignedIsCenterTag(carried), isTrue);
+        expect(
+          carriedRes.document.toHtml(),
+          '<center id="user-content-hero">\n<p><em>between</em></p>\n</center>\n<p>After.</p>\n',
+        );
+
+        // Changing `<center>` to `<div align="center">` must not reuse
+        // `_isCenterTag` or `contentIdentity`.
+        const String swappedToDiv =
+            '<div align="center" id="hero">\n\n*between*\n\n</div>\n\nAfter.\n';
+        final IncrementalParseResult swappedRes = inc.parseIncremental(
+          swappedToDiv,
+          previousDocument: full,
+          options: _engineSet,
+        );
+        final AlignedBlockNode swapped =
+            swappedRes.document.blocks.first as AlignedBlockNode;
+        expect(rawAlignedIsCenterTag(swapped), isFalse);
+        expect(
+          identical(swapped.contentIdentity, prevCenter.contentIdentity),
+          isFalse,
+        );
+        expect(
+          swappedRes.document.toHtml(),
+          '<div align="center" id="user-content-hero">\n<p><em>between</em></p>\n</div>\n<p>After.</p>\n',
+        );
+      },
+    );
+
+    // Mutation: treat multi-line HTML blocks containing `</center>` alongside
+    // other lines as whole-block closers (dropping non-`</center>` lines) or
+    // compute net depth on `</center>\n<center>` without splitting -> drops
+    // `<p>inside</p>` / `<p>after</p>` or merges sibling `<center>` blocks.
+    test(
+      'split <center> closes cleanly inside multi-line HTML blocks without dropping content or merging siblings',
+      () {
+        final MarkdownDocument withPre = _engine.parse(
+          '<center>\n\n*between*\n\n<p>inside</p>\n</center>\n',
+          options: _engineSet,
+        );
+        expect(withPre.blocks.length, 1);
+        final AlignedBlockNode preAligned =
+            withPre.blocks.single as AlignedBlockNode;
+        expect(preAligned.children.length, 2);
+        expect(preAligned.children[0], isA<ParagraphNode>());
+        expect(preAligned.children[1], isA<HtmlBlockNode>());
+        expect(
+          withPre.toHtml(),
+          '<center>\n<p><em>between</em></p>\n<p>inside</p>\n</center>\n',
+        );
+
+        final MarkdownDocument withPost = _engine.parse(
+          '<center>\n\n*between*\n\n</center>\n<p>after</p>\n',
+          options: _engineSet,
+        );
+        expect(withPost.blocks.length, 2);
+        expect(withPost.blocks[0], isA<AlignedBlockNode>());
+        expect((withPost.blocks[0] as AlignedBlockNode).children.length, 1);
+        expect(withPost.blocks[1], isA<HtmlBlockNode>());
+        expect(
+          withPost.toHtml(),
+          '<center>\n<p><em>between</em></p>\n</center>\n<p>after</p>\n',
+        );
+
+        final MarkdownDocument withBoth = _engine.parse(
+          '<center>\n\n*between*\n\n<p>inside</p>\n</center>\n<p>after</p>\n',
+          options: _engineSet,
+        );
+        expect(withBoth.blocks.length, 2);
+        expect((withBoth.blocks[0] as AlignedBlockNode).children.length, 2);
+        expect(
+          withBoth.toHtml(),
+          '<center>\n<p><em>between</em></p>\n<p>inside</p>\n</center>\n<p>after</p>\n',
+        );
+
+        final MarkdownDocument siblings = _engine.parse(
+          '<center>\n\n*one*\n\n</center>\n<center>\n\n*two*\n\n</center>\n',
+          options: _engineSet,
+        );
+        expect(siblings.blocks.length, 2);
+        expect(siblings.blocks[0], isA<AlignedBlockNode>());
+        expect(siblings.blocks[1], isA<AlignedBlockNode>());
+        expect(
+          rawAlignedIsCenterTag(siblings.blocks[0] as AlignedBlockNode),
+          isTrue,
+        );
+        expect(
+          rawAlignedIsCenterTag(siblings.blocks[1] as AlignedBlockNode),
+          isTrue,
+        );
+        expect(
+          siblings.toHtml(),
+          '<center>\n<p><em>one</em></p>\n</center>\n<center>\n<p><em>two</em></p>\n</center>\n',
+        );
+
+        final MarkdownDocument sameLine = _engine.parse(
+          '<center>\n\n*between*\n\n<p>inside</p></center><p>after</p>\n',
+          options: _engineSet,
+        );
+        expect(sameLine.blocks.length, 2);
+        expect(
+          sameLine.toHtml(),
+          '<center>\n<p><em>between</em></p>\n<p>inside</p>\n</center>\n<p>after</p>\n',
+        );
+      },
+    );
+
+    // Mutations: delete `<center>` tracking in `_mayOpenHtmlContainerExtension`
+    // or `_advanceHtmlContainerState` -> incremental edit inside `<center>`
+    // resumes past the opening tag; revert `state & 7` to `state & 3` ->
+    // `</center>` never closes container state so editing `Tail.` cannot reuse
+    // blocks before it; skip post-close scanning in `_advanceHtmlContainerState`
+    // -> editing `*two*` after `</center>\n<center>` resumes past `<center>`.
+    test(
+      'split <center> tracks container state across incremental edits inside and after containers',
+      () {
+        const IncrementalMarkdownParser inc = IncrementalMarkdownParser();
+        const String source =
+            'Intro.\n\n<center align="left" id="hero">\n\n*para one*\n\n*para two*\n\n</center>\n\nMiddle.\n\nTail.\n';
+        final MarkdownDocument doc = _engine.parse(source, options: _engineSet);
+        expect(doc.blocks.length, 4);
+
+        final String editedInside = source.replaceFirst(
+          '*para two*',
+          '*para two edited*',
+        );
+        final IncrementalParseResult incInside = inc.parseIncremental(
+          editedInside,
+          previousDocument: doc,
+          options: _engineSet,
+        );
+        expect(
+          incInside.document.toHtml(),
+          _engine.parse(editedInside, options: _engineSet).toHtml(),
+        );
+        final AlignedBlockNode editedCenter =
+            incInside.document.blocks[1] as AlignedBlockNode;
+        expect(editedCenter.alignment, TableAlignment.left);
+        expect(rawAlignedIsCenterTag(editedCenter), isTrue);
+        expect(rawAlignedHasExplicitAlign(editedCenter), isTrue);
+        expect(incInside.reusedBlockCount, greaterThanOrEqualTo(2));
+
+        final String editedTail = source.replaceFirst('Tail.', 'Tail edited.');
+        final IncrementalParseResult incTail = inc.parseIncremental(
+          editedTail,
+          previousDocument: doc,
+          options: _engineSet,
+        );
+        expect(
+          incTail.document.toHtml(),
+          _engine.parse(editedTail, options: _engineSet).toHtml(),
+        );
+        expect(incTail.reusedBlockCount, 3);
+        expect(incTail.reparsedBlockCount, 1);
+
+        const String siblingSource =
+            'Intro.\n\n<center>\n\n*one*\n\n</center>\n<center>\n\n*two*\n\n</center>\n\nTail.\n';
+        final MarkdownDocument sibDoc = _engine.parse(
+          siblingSource,
+          options: _engineSet,
+        );
+        expect(sibDoc.blocks.length, 4);
+
+        final String sibEdited = siblingSource.replaceFirst(
+          '*two*',
+          '*two edited*',
+        );
+        final IncrementalParseResult incSib = inc.parseIncremental(
+          sibEdited,
+          previousDocument: sibDoc,
+          options: _engineSet,
+        );
+        expect(
+          incSib.document.toHtml(),
+          _engine.parse(sibEdited, options: _engineSet).toHtml(),
+        );
+        expect(incSib.document.blocks[2], isA<AlignedBlockNode>());
+
+        final String sibTailEdited = siblingSource.replaceFirst(
+          'Tail.',
+          'Tail edited.',
+        );
+        final IncrementalParseResult incSibTail = inc.parseIncremental(
+          sibTailEdited,
+          previousDocument: sibDoc,
+          options: _engineSet,
+        );
+        expect(incSibTail.reusedBlockCount, 3);
+        expect(incSibTail.reparsedBlockCount, 1);
+      },
+    );
+
+    // Mutations: remove `nestDepth` tracking or recursive container extraction
+    // inside split `<center>` -> flattens or miscloses nested `<center>`;
+    // omit `_demoteInnerAlerts` inside split `<center>` -> leaves `AlertNode`
+    // under `MarkdownAlertPlacement.topLevel`.
+    test(
+      'nested split <center> preserves depth and demotes inner alerts under topLevel placement',
+      () {
+        const String nestedSrc =
+            '<center id="outer">\n\nOuter.\n\n<center id="inner">\n\n*inner*\n\n</center>\n\nAfter inner.\n\n</center>\n';
+        final MarkdownDocument nestedDoc = _engine.parse(
+          nestedSrc,
+          options: _engineSet,
+        );
+        expect(nestedDoc.blocks.length, 1);
+        final AlignedBlockNode outer =
+            nestedDoc.blocks.single as AlignedBlockNode;
+        expect(rawAlignedIsCenterTag(outer), isTrue);
+        expect(rawAlignedAnchorId(outer), 'outer');
+        expect(outer.children.length, 3);
+        expect(outer.children[1], isA<AlignedBlockNode>());
+        final AlignedBlockNode inner = outer.children[1] as AlignedBlockNode;
+        expect(rawAlignedIsCenterTag(inner), isTrue);
+        expect(rawAlignedAnchorId(inner), 'inner');
+        expect(
+          nestedDoc.toHtml(),
+          '<center id="user-content-outer">\n<p>Outer.</p>\n<center id="user-content-inner">\n<p><em>inner</em></p>\n</center>\n<p>After inner.</p>\n</center>\n',
+        );
+
+        final MarkdownDocument stackedClose = _engine.parse(
+          '<center>\n\n<center>\n\n*inner*\n\n</center>\n</center>\n',
+          options: _engineSet,
+        );
+        expect(
+          stackedClose.toHtml(),
+          '<center>\n<center>\n<p><em>inner</em></p>\n</center>\n</center>\n',
+        );
+
+        const String alertSrc =
+            '<center>\n\n> [!NOTE]\n> Inside center.\n\n</center>\n';
+        final MarkdownDocument topLevelAlert = _engine.parse(
+          alertSrc,
+          options: _engineSet,
+        );
+        expect(
+          (topLevelAlert.blocks.single as AlignedBlockNode).children.single,
+          isA<BlockQuoteNode>(),
+        );
+
+        final MarkdownDocument anyDepthAlert = _engine.parse(
+          alertSrc,
+          options: _engineSet.copyWith(
+            alertPlacement: MarkdownAlertPlacement.anyDepth,
+          ),
+        );
+        expect(
+          (anyDepthAlert.blocks.single as AlignedBlockNode).children.single,
+          isA<AlertNode>(),
+        );
+      },
+    );
+
+    // Mutations: drop `hasExplicitAlign` or hardcode `isCenterTag: false` in
+    // `shiftSpan`, `_computeContentHash`, `==`, `_blockContentEqual`,
+    // `rebindMatchedBlock`, `rebindBlockIdsWithAllocator`, `rebindChangedBlock`,
+    // `recomputeSlugsAndOutline`, `_rawBlockMatches`, or `_resolveCarriedBlock`.
+    test(
+      'split <center> preserves hasExplicitAlign and isCenterTag across shiftSpan, hashing, equality, reconciliation, slug walks, and carry-over',
+      () {
+        const IncrementalMarkdownParser inc = IncrementalMarkdownParser();
+        // Both lines are 23 chars so blockId, span, alignment, anchorId,
+        // isCenterTag, and children match identically while only
+        // hasExplicitAlign differs.
+        const String explicitCenter =
+            '<center align="center">\n\n*x*\n\n</center>\n';
+        const String implicitCenter =
+            '<center               >\n\n*x*\n\n</center>\n';
+        final AlignedBlockNode bExp =
+            _engine.parse(explicitCenter, options: _engineSet).blocks.single
+                as AlignedBlockNode;
+        final AlignedBlockNode bImp =
+            _engine.parse(implicitCenter, options: _engineSet).blocks.single
+                as AlignedBlockNode;
+        expect(bExp.blockId, bImp.blockId);
+        expect(bExp.span, bImp.span);
+        expect(bExp.alignment, bImp.alignment);
+        expect(rawAlignedIsCenterTag(bExp), isTrue);
+        expect(rawAlignedIsCenterTag(bImp), isTrue);
+        expect(rawAlignedHasExplicitAlign(bExp), isTrue);
+        expect(rawAlignedHasExplicitAlign(bImp), isFalse);
+        expect(bExp.contentHash, isNot(bImp.contentHash));
+        expect(bExp == bImp, isFalse);
+
+        final AlignedBlockNode shifted = bExp.shiftSpan(5, 1);
+        expect(rawAlignedIsCenterTag(shifted), isTrue);
+        expect(rawAlignedHasExplicitAlign(shifted), isTrue);
+
+        // Matched prefix and shifted suffix -> rebindMatchedBlock (early-return
+        // and rebuild paths).
+        final MarkdownDocument prev = _engine.parse(
+          '$explicitCenter\nTail 1.\n',
+          options: _engineSet,
+        );
+        final MarkdownDocument nextSame = _engine.parse(
+          '$explicitCenter\nTail 2.\n',
+          options: _engineSet,
+        );
+        final MarkdownDocument recSame = reconcileBlockIds(prev, nextSame);
+        final AlignedBlockNode matched =
+            recSame.blocks.first as AlignedBlockNode;
+        expect(matched.blockId, prev.blocks.first.blockId);
+        expect(
+          identical(matched.contentIdentity, prev.blocks.first.contentIdentity),
+          isTrue,
+        );
+        expect(rawAlignedIsCenterTag(matched), isTrue);
+        expect(rawAlignedHasExplicitAlign(matched), isTrue);
+        expect(recSame.toHtml(), startsWith('<center align="center">\n'));
+
+        final MarkdownDocument nextShiftedSame = _engine.parse(
+          'Lead.\n\n$explicitCenter\nTail 1.\n',
+          options: _engineSet,
+        );
+        final MarkdownDocument recShiftedSame = reconcileBlockIds(
+          prev,
+          nextShiftedSame,
+        );
+        final AlignedBlockNode matchedShifted =
+            recShiftedSame.blocks[1] as AlignedBlockNode;
+        expect(matchedShifted.blockId, prev.blocks.first.blockId);
+        expect(matchedShifted.span, isNot(prev.blocks.first.span));
+        expect(
+          identical(
+            matchedShifted.contentIdentity,
+            prev.blocks.first.contentIdentity,
+          ),
+          isTrue,
+        );
+        expect(rawAlignedIsCenterTag(matchedShifted), isTrue);
+        expect(rawAlignedHasExplicitAlign(matchedShifted), isTrue);
+        expect(recShiftedSame.toHtml(), contains('<center align="center">\n'));
+
+        // Changed hasExplicitAlign in a one-to-one gap before matched `Tail 1.`
+        // -> _blockContentEqual + _pairPositionalGaps + rebindChangedBlock.
+        final MarkdownDocument nextImp = _engine.parse(
+          '$implicitCenter\nTail 1.\n',
+          options: _engineSet,
+        );
+        final MarkdownDocument recToImp = reconcileBlockIds(prev, nextImp);
+        final AlignedBlockNode changedToImp =
+            recToImp.blocks.first as AlignedBlockNode;
+        expect(changedToImp.blockId, prev.blocks.first.blockId);
+        expect(
+          identical(
+            changedToImp.contentIdentity,
+            prev.blocks.first.contentIdentity,
+          ),
+          isFalse,
+        );
+        expect(rawAlignedIsCenterTag(changedToImp), isTrue);
+        expect(rawAlignedHasExplicitAlign(changedToImp), isFalse);
+        expect(recToImp.toHtml(), startsWith('<center>\n'));
+
+        final MarkdownDocument recToExp = reconcileBlockIds(nextImp, prev);
+        final AlignedBlockNode changedToExp =
+            recToExp.blocks.first as AlignedBlockNode;
+        expect(changedToExp.blockId, nextImp.blocks.first.blockId);
+        expect(
+          identical(
+            changedToExp.contentIdentity,
+            nextImp.blocks.first.contentIdentity,
+          ),
+          isFalse,
+        );
+        expect(rawAlignedIsCenterTag(changedToExp), isTrue);
+        expect(rawAlignedHasExplicitAlign(changedToExp), isTrue);
+        expect(recToExp.toHtml(), startsWith('<center align="center">\n'));
+
+        // Unmatched newly inserted block -> rebindBlockIdsWithAllocator.
+        final MarkdownDocument prevIntro = _engine.parse(
+          'Intro.\n',
+          options: _engineSet,
+        );
+        final MarkdownDocument nextInserted = _engine.parse(
+          'Intro.\n\n$explicitCenter',
+          options: _engineSet,
+        );
+        final MarkdownDocument recIns = reconcileBlockIds(
+          prevIntro,
+          nextInserted,
+        );
+        final AlignedBlockNode allocated = recIns.blocks[1] as AlignedBlockNode;
+        expect(rawAlignedIsCenterTag(allocated), isTrue);
+        expect(rawAlignedHasExplicitAlign(allocated), isTrue);
+        expect(recIns.toHtml(), contains('<center align="center">\n'));
+
+        // Child edit inside `<center align="center">` -> rebindChangedBlock.
+        final MarkdownDocument prevChild = _engine.parse(
+          '<center align="center">\n\nOne.\n\nTwo.\n\n</center>\n',
+          options: _engineSet,
+        );
+        final MarkdownDocument nextChild = _engine.parse(
+          '<center align="center">\n\nOne.\n\nTwo edited.\n\n</center>\n',
+          options: _engineSet,
+        );
+        final MarkdownDocument recChild = reconcileBlockIds(
+          prevChild,
+          nextChild,
+        );
+        final AlignedBlockNode rebound =
+            recChild.blocks.single as AlignedBlockNode;
+        expect(rebound.blockId, prevChild.blocks.single.blockId);
+        expect(rawAlignedIsCenterTag(rebound), isTrue);
+        expect(rawAlignedHasExplicitAlign(rebound), isTrue);
+        expect(
+          rebound.children.first.blockId,
+          (prevChild.blocks.single as AlignedBlockNode).children.first.blockId,
+        );
+
+        // Slug walk rebuild on `<center align="left">` -> recomputeSlugsAndOutline.
+        const String slugBase =
+            '<center align="left" id="hero">\n\n# Centered Title\n\n</center>\n\n# Centered Title\n';
+        final MarkdownDocument slugDoc = _engine.parse(
+          slugBase,
+          options: _engineSet,
+        );
+        final IncrementalParseResult slugInc = inc.parseIncremental(
+          '# Centered Title\n\n$slugBase',
+          previousDocument: slugDoc,
+          options: _engineSet,
+        );
+        final AlignedBlockNode slugCenter =
+            slugInc.document.blocks[1] as AlignedBlockNode;
+        expect(slugCenter.alignment, TableAlignment.left);
+        expect(rawAlignedIsCenterTag(slugCenter), isTrue);
+        expect(rawAlignedHasExplicitAlign(slugCenter), isTrue);
+        expect(
+          slugInc.document.toHtml(),
+          contains('<center align="left" id="user-content-hero">\n'),
+        );
+
+        // Carry-over fallback -> _rawBlockMatches and _resolveCarriedBlock.
+        final MarkdownDocument carryBase = _engine.parse(
+          '<center align="center" id="hero">\n\n*between*\n\n</center>\n\nAfter.\n',
+          options: _engineSet,
+        );
+        final IncrementalParseResult carrySame = inc.parseIncremental(
+          '<center align="center" id="hero">\n\n*between*\n\n</center>\n\n[ref]: https://example.com\n\nAfter.\n',
+          previousDocument: carryBase,
+          options: _engineSet,
+        );
+        final AlignedBlockNode carriedSame =
+            carrySame.document.blocks.first as AlignedBlockNode;
+        expect(
+          identical(
+            carriedSame.contentIdentity,
+            carryBase.blocks.first.contentIdentity,
+          ),
+          isTrue,
+        );
+        expect(rawAlignedIsCenterTag(carriedSame), isTrue);
+        expect(rawAlignedHasExplicitAlign(carriedSame), isTrue);
+        expect(
+          carrySame.document.toHtml(),
+          startsWith('<center align="center" id="user-content-hero">\n'),
+        );
+
+        final IncrementalParseResult carryDropped = inc.parseIncremental(
+          '<center id="hero">\n\n*between*\n\n</center>\n\n[ref]: https://example.com\n\nAfter.\n',
+          previousDocument: carryBase,
+          options: _engineSet,
+        );
+        final AlignedBlockNode carriedDropped =
+            carryDropped.document.blocks.first as AlignedBlockNode;
+        expect(
+          identical(
+            carriedDropped.contentIdentity,
+            carryBase.blocks.first.contentIdentity,
+          ),
+          isFalse,
+        );
+        expect(rawAlignedIsCenterTag(carriedDropped), isTrue);
+        expect(rawAlignedHasExplicitAlign(carriedDropped), isFalse);
+        expect(
+          carryDropped.document.toHtml(),
+          startsWith('<center id="user-content-hero">\n'),
+        );
+      },
+    );
   });
 
   group('one owner across paths', () {

@@ -73,6 +73,523 @@ void main() {
       },
     );
 
+    test(
+      'parses nested YAML mappings, sequences of mappings, and block scalars',
+      () {
+        // Mutation: ignore indentation or skip colon-less lines in
+        // `_parseYamlEntries` -> fails `author` map equality and `summary`
+        // block-scalar equality.
+        final String nestedSrc = File(
+          '$root/github/inputs/frontmatter-nested-yaml.md',
+        ).readAsStringSync();
+        final MarkdownDocument nestedDoc = engine.parse(nestedSrc);
+
+        expect(nestedDoc.frontmatter, isNotNull);
+        expect(nestedDoc.frontmatter!.format, 'yaml');
+        expect(nestedDoc.frontmatter!.entries.keys.toList(), <String>[
+          'title',
+          'author',
+          'summary',
+        ]);
+        expect(nestedDoc.frontmatter!['title'], 'Release Manual');
+        expect(nestedDoc.frontmatter!['author'], <String, Object?>{
+          'name': 'Ada Lovelace',
+          'role': 'Maintainer',
+        });
+        expect(
+          () =>
+              (nestedDoc.frontmatter!['author']! as Map<String, Object?>)['x'] =
+                  1,
+          throwsUnsupportedError,
+        );
+        expect(
+          nestedDoc.frontmatter!['summary'],
+          'Multi-line scalar\nvalue in YAML.\n',
+        );
+        expect(nestedDoc.toHtml(), '<h1>Body After Nested Frontmatter</h1>\n');
+
+        const String richYaml = '''
+---
+lit_strip: |-
+  alpha
+  beta
+lit_keep: |+
+  alpha
+
+folded: >
+  first
+  second
+
+  third
+folded_strip: >-
+  one
+  two
+authors:
+  - name: Ada Lovelace
+    role: Maintainer
+  - name: Grace Hopper
+    role: Reviewer
+---
+
+Body
+''';
+        final MarkdownDocument richDoc = engine.parse(richYaml);
+        expect(richDoc.frontmatter, isNotNull);
+        expect(richDoc.frontmatter!['lit_strip'], 'alpha\nbeta');
+        expect(richDoc.frontmatter!['lit_keep'], 'alpha\n\n');
+        expect(richDoc.frontmatter!['folded'], 'first second\nthird\n');
+        expect(richDoc.frontmatter!['folded_strip'], 'one two');
+        expect(richDoc.frontmatter!['authors'], <Object?>[
+          <String, Object?>{'name': 'Ada Lovelace', 'role': 'Maintainer'},
+          <String, Object?>{'name': 'Grace Hopper', 'role': 'Reviewer'},
+        ]);
+      },
+    );
+
+    test(
+      'falls back to empty entries on unsupported YAML constructs and depth past maxStructuredDepth',
+      () {
+        // Mutation: cap depth at 17 instead of
+        // `MarkdownFrontmatter.maxStructuredDepth` (16) -> fails the depth-17
+        // raw-fallback assertion; returning partial maps on anchor/alias, tag,
+        // complex key, flow, tab, or inconsistent dedent fails empty checks.
+        expect(MarkdownFrontmatter.maxStructuredDepth, 16);
+
+        String buildNestedMap(int levels) {
+          final StringBuffer buf = StringBuffer('---\n');
+          for (int level = 1; level < levels; level++) {
+            buf
+              ..write('  ' * (level - 1))
+              ..writeln('k$level:');
+          }
+          buf
+            ..write('  ' * (levels - 1))
+            ..writeln('k$levels: leaf')
+            ..writeln('---')
+            ..writeln()
+            ..writeln('Body');
+          return buf.toString();
+        }
+
+        final MarkdownDocument depth16 = engine.parse(buildNestedMap(16));
+        expect(depth16.frontmatter, isNotNull);
+        Map<String, Object?> current = depth16.frontmatter!.entries;
+        for (int level = 1; level < 16; level++) {
+          final Object? child = current['k$level'];
+          expect(child, isA<Map<String, Object?>>(), reason: 'level $level');
+          current = child! as Map<String, Object?>;
+        }
+        expect(current['k16'], 'leaf');
+
+        final MarkdownDocument depth17 = engine.parse(buildNestedMap(17));
+        expect(depth17.frontmatter, isNotNull);
+        expect(depth17.frontmatter!.entries, isEmpty);
+        expect(depth17.frontmatter!.raw, contains('k17: leaf'));
+
+        final List<({String name, String source})>
+        unsupported = <({String name, String source})>[
+          (
+            name: 'anchors and aliases',
+            source:
+                '---\ndefaults: &def\n  role: Maintainer\nauthor:\n  <<: *def\n  name: Ada\n---\n\nBody\n',
+          ),
+          (
+            name: 'explicit tags',
+            source: '---\nversion: !custom 1\n---\n\nBody\n',
+          ),
+          (
+            name: 'complex mapping keys',
+            source: '---\n? complex_key\n: value\n---\n\nBody\n',
+          ),
+          (
+            name: 'unclosed multi-line flow array',
+            source: '---\ntags: [\n  a,\n  b\n]\n---\n\nBody\n',
+          ),
+          (name: 'flow mapping', source: '---\nmeta: {a: 1}\n---\n\nBody\n'),
+          (
+            name: 'tab indentation',
+            source: '---\nauthor:\n\tname: Ada\n---\n\nBody\n',
+          ),
+          (
+            name: 'inconsistent dedent',
+            source: '---\na:\n    b: 1\n  c: 2\n---\n\nBody\n',
+          ),
+        ];
+        for (final ({String name, String source}) item in unsupported) {
+          final MarkdownDocument doc = engine.parse(item.source);
+          expect(doc.frontmatter, isNotNull, reason: item.name);
+          expect(doc.frontmatter!.entries, isEmpty, reason: item.name);
+          expect(doc.frontmatter!.raw.trim(), isNotEmpty, reason: item.name);
+        }
+      },
+    );
+
+    test(
+      'parses flat YAML through the unified parser with inline comments, quoted keys, unescaping, and malformed fallback',
+      () {
+        // Mutations that must fail this test:
+        // (a) Route flat-looking YAML to a separate parser that skips inline
+        //     comments, quote-aware colons, key unquoting, or malformed checks
+        //     -> breaks `tags`, `a:b`, `quoted_key`, `empty`, and malformed
+        //     inputs.
+        // (b) Strip quotes without unescaping in `_tryUnescapeYamlQuoted` or
+        //     omit `@`, backtick, or `%` rejection -> fails escape assertions
+        //     or returns non-empty maps on reserved starters / directives.
+        const String flatRich = '''
+---
+tags: # inline comment before block sequence
+  - a # item comment
+  - b
+title: Hello # trailing comment
+quoted_hash: "a # b"
+url: https://example.com#frag
+"a:b": val
+"quoted_key": Hi
+'k:1': "a \\"b\\" \\\\ \\n \\t \\r \\/ \\u0041"
+'it''s': 'don''t'
+empty:
+after_empty: ok
+---
+
+Body
+''';
+        final MarkdownDocument doc = engine.parse(flatRich);
+        expect(doc.frontmatter, isNotNull);
+        final Map<String, Object?> entries = doc.frontmatter!.entries;
+        expect(entries['tags'], <Object?>['a', 'b']);
+        expect(entries['title'], 'Hello');
+        expect(entries['quoted_hash'], 'a # b');
+        expect(entries['url'], 'https://example.com#frag');
+        expect(entries['a:b'], 'val');
+        expect(entries['quoted_key'], 'Hi');
+        expect(entries['k:1'], 'a "b" \\ \n \t \r / A');
+        expect(entries["it's"], "don't");
+        expect(entries.containsKey('empty'), isTrue);
+        expect(entries['empty'], isNull);
+        expect(entries['after_empty'], 'ok');
+
+        final List<({String name, String source})>
+        malformed = <({String name, String source})>[
+          (
+            name: 'colon-less line',
+            source: '---\ntitle: Ok\njust text\n---\n\nBody\n',
+          ),
+          (name: 'bare URL', source: '---\nhttps://example.com\n---\n\nBody\n'),
+          (
+            name: 'colon without space',
+            source: '---\ntitle:NoSpace\n---\n\nBody\n',
+          ),
+          (
+            name: 'quoted colon key with anchor value',
+            source: '---\n"a:b": &def x\n---\n\nBody\n',
+          ),
+          (
+            name: 'unclosed double quote',
+            source: '---\ntitle: "unclosed\n---\n\nBody\n',
+          ),
+          (
+            name: 'unclosed single quote',
+            source: "---\ntitle: 'unclosed\n---\n\nBody\n",
+          ),
+          (
+            name: 'post-quote trailing token',
+            source: '---\ntitle: "a" extra\n---\n\nBody\n',
+          ),
+          (
+            name: 'indented orphan list item',
+            source: '---\ntitle: Hi\n  - orphan\n---\n\nBody\n',
+          ),
+          (
+            name: 'zero-indent orphan list item',
+            source: '---\ntitle: Hi\n- orphan\n---\n\nBody\n',
+          ),
+          (
+            name: 'misaligned sequence item',
+            source: '---\ntags:\n  - a\n- b\n---\n\nBody\n',
+          ),
+          (
+            name: 'root sequence mixed with keys',
+            source: '---\n- item\ntitle: Hi\n---\n\nBody\n',
+          ),
+          (
+            name: 'unsupported double-quote escape',
+            source: '---\ntitle: "bad \\x41"\n---\n\nBody\n',
+          ),
+          (
+            name: 'surrogate unicode escape',
+            source: '---\ntitle: "bad \\uD800"\n---\n\nBody\n',
+          ),
+          (
+            name: 'reserved @ scalar starter',
+            source: '---\na: @at\n---\n\nBody\n',
+          ),
+          (
+            name: 'reserved backtick scalar starter',
+            source: '---\na: `tick\n---\n\nBody\n',
+          ),
+          (
+            name: 'reserved % scalar starter',
+            source: '---\na: %pct\n---\n\nBody\n',
+          ),
+          (
+            name: 'reserved @ key starter',
+            source: '---\n@key: 1\n---\n\nBody\n',
+          ),
+          (
+            name: 'reserved backtick key starter',
+            source: '---\n`key: 1\n---\n\nBody\n',
+          ),
+          (
+            name: 'leading %YAML directive',
+            source: '---\n%YAML 1.2\ntitle: Hi\n---\n\nBody\n',
+          ),
+          (
+            name: 'leading %TAG directive with colon',
+            source:
+                '---\n%TAG !e! tag:example.com,2000:app/\ntitle: Hi\n---\n\nBody\n',
+          ),
+        ];
+        for (final ({String name, String source}) item in malformed) {
+          final MarkdownDocument badDoc = engine.parse(item.source);
+          expect(badDoc.frontmatter, isNotNull, reason: item.name);
+          expect(badDoc.frontmatter!.entries, isEmpty, reason: item.name);
+          expect(badDoc.frontmatter!.raw.trim(), isNotEmpty, reason: item.name);
+        }
+      },
+    );
+
+    test(
+      'parses compact nested sequences and enforces alignment and maxStructuredDepth',
+      () {
+        // Mutation: remove the compact nested sequence branch in
+        // `_parseSequenceItem` -> misparses `matrix` as `['- a']` and `people`
+        // as a corrupt map key `'- name'`.
+        const String compactSrc = '''
+---
+matrix:
+  - - a
+    - b
+  - - c
+people:
+  - - name: Ada
+      role: Lead
+    - name: Grace
+      role: Reviewer
+block_in_compact:
+  - - |
+      line 1
+      line 2
+---
+
+Body
+''';
+        final MarkdownDocument doc = engine.parse(compactSrc);
+        expect(doc.frontmatter, isNotNull);
+        expect(doc.frontmatter!['matrix'], <Object?>[
+          <Object?>['a', 'b'],
+          <Object?>['c'],
+        ]);
+        expect(doc.frontmatter!['people'], <Object?>[
+          <Object?>[
+            <String, Object?>{'name': 'Ada', 'role': 'Lead'},
+            <String, Object?>{'name': 'Grace', 'role': 'Reviewer'},
+          ],
+        ]);
+        expect(doc.frontmatter!['block_in_compact'], <Object?>[
+          <Object?>['line 1\nline 2\n'],
+        ]);
+
+        // Misaligned continuation key under a compact nested sequence falls
+        // back to empty entries.
+        const String misaligned = '''
+---
+matrix:
+  - - name: Ada
+    role: Lead
+---
+
+Body
+''';
+        final MarkdownDocument misalignedDoc = engine.parse(misaligned);
+        expect(misalignedDoc.frontmatter!.entries, isEmpty);
+
+        // Depth 16 (root map + 15 nested compact sequences) parses; depth 17
+        // (16 nested sequences) falls back to empty entries.
+        final MarkdownDocument compactDepth16 = engine.parse(
+          '---\nk:\n  ${'- ' * 15}ok\n---\n\nBody\n',
+        );
+        Object? node = compactDepth16.frontmatter!['k'];
+        for (int i = 0; i < 15; i++) {
+          expect(node, isA<List<Object?>>(), reason: 'depth ${i + 2}');
+          node = (node! as List<Object?>).single;
+        }
+        expect(node, 'ok');
+
+        final MarkdownDocument compactDepth17 = engine.parse(
+          '---\nk:\n  ${'- ' * 16}too_deep\n---\n\nBody\n',
+        );
+        expect(compactDepth17.frontmatter!.entries, isEmpty);
+      },
+    );
+
+    test('validates and parses single-line YAML flow arrays in one pass', () {
+      // Mutation: escape backslashes inside single quotes in flow arrays or
+      // accept unquoted mapping colons / post-quote trailing tokens ->
+      // corrupts `paths` into one string or accepts `[name: Ada]` /
+      // `["a" bad]`.
+      const String flowValid = '''
+---
+paths: ['C:\\', 'D:\\']
+quoted: ['it''s', "a \\"b\\"", 'a, b']
+urls: [https://example.com, http://a.b:8080/x]
+empty_arr: []
+---
+
+Body
+''';
+      final MarkdownDocument doc = engine.parse(flowValid);
+      expect(doc.frontmatter!['paths'], <Object?>['C:\\', 'D:\\']);
+      expect(doc.frontmatter!['quoted'], <Object?>["it's", 'a "b"', 'a, b']);
+      expect(doc.frontmatter!['urls'], <Object?>[
+        'https://example.com',
+        'http://a.b:8080/x',
+      ]);
+      expect(doc.frontmatter!['empty_arr'], <Object?>[]);
+
+      for (final ({String name, String source}) bad
+          in <({String name, String source})>[
+            (
+              name: 'flow mapping in sequence',
+              source: '---\nbad: [name: Ada]\n---\n\nBody\n',
+            ),
+            (
+              name: 'post-quote trailing token',
+              source: '---\nbad: ["a" bad]\n---\n\nBody\n',
+            ),
+            (
+              name: 'quoted key flow mapping',
+              source: '---\nbad: ["a": 1]\n---\n\nBody\n',
+            ),
+            (
+              name: 'nested flow sequence',
+              source: '---\nbad: [[1, 2]]\n---\n\nBody\n',
+            ),
+            (
+              name: 'flow mapping item',
+              source: '---\nbad: [{a: 1}]\n---\n\nBody\n',
+            ),
+            (
+              name: 'anchor inside flow sequence',
+              source: '---\nbad: [&a x]\n---\n\nBody\n',
+            ),
+            (
+              name: 'unsupported escape in flow sequence',
+              source: '---\nbad: ["\\x41"]\n---\n\nBody\n',
+            ),
+            (
+              name: 'empty comma slot',
+              source: '---\nbad: [a, , b]\n---\n\nBody\n',
+            ),
+            (
+              name: 'reserved starter in flow sequence',
+              source: '---\nbad: [@bad]\n---\n\nBody\n',
+            ),
+          ]) {
+        final MarkdownDocument badDoc = engine.parse(bad.source);
+        expect(badDoc.frontmatter!.entries, isEmpty, reason: bad.name);
+      }
+    });
+
+    test(
+      'covers block scalar indicators, nested sequence items, and maxFrontmatterEntries bounds',
+      () {
+        // Mutations that must fail this test:
+        // (a) Drop `>+` chomp, explicit `|2`/`>2` indent, `moreIndented`
+        //     preservation in folded scalars, or empty block scalar handling.
+        // (b) Remove nested sequence / block scalar / flow array branches in
+        //     `_parseSequenceItem`.
+        // (c) Omit `maxFrontmatterEntries` cap or drop the parent key after
+        //     children consume the budget.
+        const String richBlocks = '''
+---
+folded_keep: >+
+  first
+  second
+
+lit_indent: |2
+    indented two
+  flush
+fold_indent: >2
+    more indented
+  plain one
+  plain two
+folded_code: >
+  para one
+  para two
+    code 1
+    code 2
+  after
+empty_clip: |
+empty_keep: |+
+
+seq_nested:
+  -
+    - x
+    - y
+  - |
+    alpha
+    beta
+  - [1, 2]
+---
+
+Body
+''';
+        final MarkdownDocument doc = engine.parse(richBlocks);
+        final Map<String, Object?> entries = doc.frontmatter!.entries;
+        expect(entries['folded_keep'], 'first second\n\n');
+        expect(entries['lit_indent'], '  indented two\nflush\n');
+        expect(
+          entries['fold_indent'],
+          '  more indented\nplain one plain two\n',
+        );
+        expect(
+          entries['folded_code'],
+          'para one para two\n  code 1\n  code 2\nafter\n',
+        );
+        expect(entries['empty_clip'], '');
+        expect(entries['empty_keep'], '\n');
+        expect(entries['seq_nested'], <Object?>[
+          <Object?>['x', 'y'],
+          'alpha\nbeta\n',
+          <Object?>[1, 2],
+        ]);
+
+        // Entry budget cap across flat keys and nested sequence items.
+        final StringBuffer manyKeys = StringBuffer('---\n');
+        for (int i = 0; i < 1030; i++) {
+          manyKeys.writeln('k$i: $i');
+        }
+        manyKeys.writeln('---\n\nBody');
+        final MarkdownDocument flatCap = engine.parse(manyKeys.toString());
+        expect(flatCap.frontmatter!.entries.length, 1024);
+        expect(flatCap.frontmatter!['k0'], 0);
+        expect(flatCap.frontmatter!['k1023'], 1023);
+        expect(flatCap.frontmatter!.entries.containsKey('k1024'), isFalse);
+
+        final StringBuffer manyItems = StringBuffer('---\nitems:\n');
+        for (int i = 0; i < 1030; i++) {
+          manyItems.writeln('  - v$i');
+        }
+        manyItems.writeln('---\n\nBody');
+        final MarkdownDocument seqCap = engine.parse(manyItems.toString());
+        final List<Object?> items =
+            seqCap.frontmatter!['items']! as List<Object?>;
+        expect(items.length, 1023);
+        expect(items.first, 'v0');
+        expect(items.last, 'v1022');
+      },
+    );
+
     test('parses footnotes, repeated refs, and skips unused definitions', () {
       final String source = File(
         '$root/extensions/footnotes.md',

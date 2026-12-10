@@ -718,6 +718,8 @@ recomputeSlugsAndOutline(
                     blockId: child.blockId,
                     alignment: child.alignment,
                     anchorId: rawAlignedAnchorId(child),
+                    isCenterTag: rawAlignedIsCenterTag(child),
+                    hasExplicitAlign: rawAlignedHasExplicitAlign(child),
                     children: nextC,
                     span: child.span,
                   );
@@ -928,6 +930,8 @@ recomputeSlugsAndOutline(
           blockId: b.blockId,
           alignment: b.alignment,
           anchorId: rawAlignedAnchorId(b),
+          isCenterTag: rawAlignedIsCenterTag(b),
+          hasExplicitAlign: rawAlignedHasExplicitAlign(b),
           children: updated,
           span: b.span,
         );

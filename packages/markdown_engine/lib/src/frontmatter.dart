@@ -201,73 +201,1125 @@ ParsedFrontmatter? tryParseFrontmatter(String source) {
   return null;
 }
 
-/// Maximum number of top-level frontmatter entries parsed per document.
+/// Maximum number of frontmatter entries parsed per document across all levels.
 const int maxFrontmatterEntries = 1024;
 
 Map<String, Object?> _parseYamlEntries(String raw) {
-  final Map<String, Object?> entries = <String, Object?>{};
-  final List<String> lines = raw.split('\n');
-  String? currentListKey;
+  if (raw.isEmpty) {
+    return const <String, Object?>{};
+  }
+  final String trimmedRaw = raw.endsWith('\n')
+      ? raw.substring(0, raw.length - 1)
+      : raw;
+  return _StructuredYamlParser(trimmedRaw.split('\n')).parse();
+}
 
-  for (int i = 0; i < lines.length; i++) {
-    final String line = lines[i];
-    final String trimmed = line.trim();
-    if (trimmed.isEmpty || trimmed.startsWith('#')) {
+bool _isBlockScalarIndicator(int cu) => cu == 0x7C || cu == 0x3E;
+
+int _findYamlMappingColonSlice(String s, int start, int end) {
+  int quote = 0;
+  for (int i = start; i < end; i++) {
+    final int cu = s.codeUnitAt(i);
+    if (quote != 0) {
+      if (quote == 0x22 && cu == 0x5C && i + 1 < end) {
+        i++;
+        continue;
+      }
+      if (quote == 0x27 &&
+          cu == 0x27 &&
+          i + 1 < end &&
+          s.codeUnitAt(i + 1) == 0x27) {
+        i++;
+        continue;
+      }
+      if (cu == quote) {
+        quote = 0;
+      }
       continue;
     }
+    if (cu == 0x22 || cu == 0x27) {
+      quote = cu;
+      continue;
+    }
+    if (cu == 0x3A && i > start) {
+      if (i + 1 == end ||
+          s.codeUnitAt(i + 1) == 0x20 ||
+          s.codeUnitAt(i + 1) == 0x09) {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
 
-    // YAML list item under the preceding key.
-    if (currentListKey != null &&
-        (line.startsWith(' ') ||
-            line.startsWith('\t') ||
-            line.startsWith('-')) &&
-        trimmed.startsWith('-')) {
-      final String itemRaw = trimmed.length > 1
-          ? trimmed.substring(1).trim()
-          : '';
-      final Object? existing = entries[currentListKey];
-      if (existing is List<Object?>) {
-        existing.add(_parseYamlScalar(itemRaw));
+String _stripYamlInlineComment(String s) {
+  int quote = 0;
+  for (int i = 0; i < s.length; i++) {
+    final int cu = s.codeUnitAt(i);
+    if (quote != 0) {
+      if (quote == 0x22 && cu == 0x5C && i + 1 < s.length) {
+        i++;
+        continue;
+      }
+      if (quote == 0x27 &&
+          cu == 0x27 &&
+          i + 1 < s.length &&
+          s.codeUnitAt(i + 1) == 0x27) {
+        i++;
+        continue;
+      }
+      if (cu == quote) {
+        quote = 0;
+      }
+      continue;
+    }
+    if (cu == 0x22 || cu == 0x27) {
+      quote = cu;
+      continue;
+    }
+    if (cu == 0x23 &&
+        (i == 0 ||
+            s.codeUnitAt(i - 1) == 0x20 ||
+            s.codeUnitAt(i - 1) == 0x09)) {
+      return s.substring(0, i).trimRight();
+    }
+  }
+  return s.trimRight();
+}
+
+int _hexDigitValue(int cu) {
+  if (cu >= 0x30 && cu <= 0x39) {
+    return cu - 0x30;
+  }
+  if (cu >= 0x41 && cu <= 0x46) {
+    return cu - 0x41 + 10;
+  }
+  if (cu >= 0x61 && cu <= 0x66) {
+    return cu - 0x61 + 10;
+  }
+  return -1;
+}
+
+/// Validates and unescapes a closed YAML single-quoted or double-quoted scalar.
+///
+/// Returns `null` when [s] is unclosed, has trailing characters after the
+/// closing quote, or uses an unsupported double-quote escape sequence.
+String? _tryUnescapeYamlQuoted(String s) {
+  final int len = s.length;
+  if (len < 2) {
+    return null;
+  }
+  final int quote = s.codeUnitAt(0);
+  if (quote == 0x27) {
+    StringBuffer? buf;
+    int i = 1;
+    while (i < len) {
+      final int cu = s.codeUnitAt(i);
+      if (cu == 0x27) {
+        if (i + 1 < len && s.codeUnitAt(i + 1) == 0x27) {
+          buf ??= StringBuffer(s.substring(1, i));
+          buf.writeCharCode(0x27);
+          i += 2;
+          continue;
+        }
+        if (i != len - 1) {
+          return null;
+        }
+        return buf == null ? s.substring(1, len - 1) : buf.toString();
+      }
+      buf?.writeCharCode(cu);
+      i++;
+    }
+    return null;
+  }
+  if (quote == 0x22) {
+    StringBuffer? buf;
+    int i = 1;
+    while (i < len) {
+      final int cu = s.codeUnitAt(i);
+      if (cu == 0x22) {
+        if (i != len - 1) {
+          return null;
+        }
+        return buf == null ? s.substring(1, len - 1) : buf.toString();
+      }
+      if (cu == 0x5C) {
+        if (i + 1 >= len) {
+          return null;
+        }
+        buf ??= StringBuffer(s.substring(1, i));
+        final int esc = s.codeUnitAt(i + 1);
+        switch (esc) {
+          case 0x22: // \"
+            buf.writeCharCode(0x22);
+            i += 2;
+          case 0x5C: // \\
+            buf.writeCharCode(0x5C);
+            i += 2;
+          case 0x2F: // \/
+            buf.writeCharCode(0x2F);
+            i += 2;
+          case 0x6E: // \n
+            buf.writeCharCode(0x0A);
+            i += 2;
+          case 0x74: // \t
+            buf.writeCharCode(0x09);
+            i += 2;
+          case 0x72: // \r
+            buf.writeCharCode(0x0D);
+            i += 2;
+          case 0x75: // \uXXXX
+            if (i + 6 >= len) {
+              return null;
+            }
+            final int d0 = _hexDigitValue(s.codeUnitAt(i + 2));
+            final int d1 = _hexDigitValue(s.codeUnitAt(i + 3));
+            final int d2 = _hexDigitValue(s.codeUnitAt(i + 4));
+            final int d3 = _hexDigitValue(s.codeUnitAt(i + 5));
+            if (d0 < 0 || d1 < 0 || d2 < 0 || d3 < 0) {
+              return null;
+            }
+            final int codeUnit = (d0 << 12) | (d1 << 8) | (d2 << 4) | d3;
+            if (codeUnit >= 0xD800 && codeUnit <= 0xDFFF) {
+              return null;
+            }
+            buf.writeCharCode(codeUnit);
+            i += 6;
+          default:
+            return null;
+        }
+        continue;
+      }
+      buf?.writeCharCode(cu);
+      i++;
+    }
+    return null;
+  }
+  return null;
+}
+
+bool _isUnsupportedPlainScalar(String s, {bool rejectBlockScalars = false}) {
+  if (s.isEmpty) {
+    return false;
+  }
+  final int cu = s.codeUnitAt(0);
+  if (cu == 0x26 || // &
+      cu == 0x2A || // *
+      cu == 0x21 || // !
+      cu == 0x7B || // {
+      cu == 0x7D || // }
+      cu == 0x5B || // [
+      cu == 0x5D || // ]
+      cu == 0x2C || // ,
+      cu == 0x25 || // %
+      cu == 0x40 || // @
+      cu == 0x60 || // `
+      cu == 0x23 || // #
+      cu == 0x22 || // "
+      cu == 0x27) {
+    return true;
+  }
+  if (rejectBlockScalars && (cu == 0x7C || cu == 0x3E)) {
+    return true;
+  }
+  if ((cu == 0x3F || cu == 0x3A || cu == 0x2D) &&
+      (s.length == 1 || s.codeUnitAt(1) == 0x20 || s.codeUnitAt(1) == 0x09)) {
+    return true;
+  }
+  return false;
+}
+
+/// Validates and parses a single-line YAML flow sequence `[...]`.
+///
+/// Returns `null` when [raw] contains unsupported or malformed constructs
+/// (nested collections, flow mappings, unclosed quotes, unsupported escapes,
+/// post-quote trailing tokens, empty comma slots, or unsupported indicators).
+List<Object?>? _tryParseYamlFlowArray(String raw) {
+  final int len = raw.length;
+  if (len < 2 || raw.codeUnitAt(0) != 0x5B || raw.codeUnitAt(len - 1) != 0x5D) {
+    return null;
+  }
+  final List<Object?> items = <Object?>[];
+  final int end = len - 1;
+  int i = 1;
+  while (true) {
+    while (i < end &&
+        (raw.codeUnitAt(i) == 0x20 || raw.codeUnitAt(i) == 0x09)) {
+      i++;
+    }
+    if (i >= end) {
+      break;
+    }
+    final int cu = raw.codeUnitAt(i);
+    if (cu == 0x2C || cu == 0x5B || cu == 0x5D || cu == 0x7B || cu == 0x7D) {
+      return null;
+    }
+    if (cu == 0x22 || cu == 0x27) {
+      final int quote = cu;
+      int j = i + 1;
+      int closeIdx = -1;
+      while (j < end) {
+        final int c = raw.codeUnitAt(j);
+        if (quote == 0x22 && c == 0x5C && j + 1 < end) {
+          j += 2;
+          continue;
+        }
+        if (quote == 0x27 &&
+            c == 0x27 &&
+            j + 1 < end &&
+            raw.codeUnitAt(j + 1) == 0x27) {
+          j += 2;
+          continue;
+        }
+        if (c == quote) {
+          closeIdx = j;
+          break;
+        }
+        j++;
+      }
+      if (closeIdx < 0) {
+        return null;
+      }
+      final String? unescaped = _tryUnescapeYamlQuoted(
+        raw.substring(i, closeIdx + 1),
+      );
+      if (unescaped == null) {
+        return null;
+      }
+      items.add(unescaped);
+      i = closeIdx + 1;
+      while (i < end &&
+          (raw.codeUnitAt(i) == 0x20 || raw.codeUnitAt(i) == 0x09)) {
+        i++;
+      }
+      if (i < end) {
+        if (raw.codeUnitAt(i) != 0x2C) {
+          return null;
+        }
+        i++;
       }
       continue;
     }
 
-    final int colon = line.indexOf(':');
-    if (colon <= 0) {
-      currentListKey = null;
-      continue;
+    final int elemStart = i;
+    while (i < end) {
+      final int c = raw.codeUnitAt(i);
+      if (c == 0x2C) {
+        break;
+      }
+      if (c == 0x5B || c == 0x5D || c == 0x7B || c == 0x7D) {
+        return null;
+      }
+      if (c == 0x3A) {
+        final bool isMapColon =
+            i + 1 == end ||
+            raw.codeUnitAt(i + 1) == 0x20 ||
+            raw.codeUnitAt(i + 1) == 0x09 ||
+            raw.codeUnitAt(i + 1) == 0x2C;
+        if (isMapColon) {
+          return null;
+        }
+      }
+      if (c == 0x23 &&
+          (i == elemStart ||
+              raw.codeUnitAt(i - 1) == 0x20 ||
+              raw.codeUnitAt(i - 1) == 0x09)) {
+        return null;
+      }
+      i++;
+    }
+    int elemEnd = i;
+    while (elemEnd > elemStart &&
+        (raw.codeUnitAt(elemEnd - 1) == 0x20 ||
+            raw.codeUnitAt(elemEnd - 1) == 0x09)) {
+      elemEnd--;
+    }
+    if (elemEnd <= elemStart) {
+      return null;
+    }
+    final String token = raw.substring(elemStart, elemEnd);
+    if (_isUnsupportedPlainScalar(token, rejectBlockScalars: true)) {
+      return null;
+    }
+    items.add(_parsePlainYamlScalar(token));
+    if (i < end && raw.codeUnitAt(i) == 0x2C) {
+      i++;
+    }
+  }
+  return items;
+}
+
+final class _StructuredYamlParser {
+  _StructuredYamlParser(this.lines);
+
+  final List<String> lines;
+  int _entryCount = 0;
+  bool _failed = false;
+
+  Map<String, Object?> parse() {
+    final int first = _skipBlankAndComments(0);
+    if (_failed || first >= lines.length) {
+      return const <String, Object?>{};
+    }
+    final int rootIndent = _measureIndent(lines[first]);
+    if (_failed || rootIndent != 0) {
+      return const <String, Object?>{};
+    }
+    final ({Map<String, Object?> map, int nextIndex})? root = _parseMapping(
+      first,
+      0,
+      1,
+    );
+    if (_failed || root == null) {
+      return const <String, Object?>{};
+    }
+    final int trailing = _skipBlankAndComments(root.nextIndex);
+    if (_failed || trailing < lines.length) {
+      return const <String, Object?>{};
+    }
+    return root.map;
+  }
+
+  int _measureIndent(String line) {
+    int i = 0;
+    while (i < line.length && line.codeUnitAt(i) == 0x20) {
+      i++;
+    }
+    if (i < line.length && line.codeUnitAt(i) == 0x09) {
+      _failed = true;
+      return -1;
+    }
+    return i;
+  }
+
+  int _skipBlankAndComments(int index) {
+    int i = index;
+    while (i < lines.length) {
+      final String line = lines[i];
+      int p = 0;
+      while (p < line.length && line.codeUnitAt(p) == 0x20) {
+        p++;
+      }
+      if (p == line.length) {
+        i++;
+        continue;
+      }
+      if (line.codeUnitAt(p) == 0x09) {
+        int q = p;
+        while (q < line.length &&
+            (line.codeUnitAt(q) == 0x20 || line.codeUnitAt(q) == 0x09)) {
+          q++;
+        }
+        if (q == line.length) {
+          i++;
+          continue;
+        }
+        _failed = true;
+        return i;
+      }
+      if (line.codeUnitAt(p) == 0x23) {
+        i++;
+        continue;
+      }
+      return i;
+    }
+    return i;
+  }
+
+  String? _parseYamlKey(String rawKey) {
+    if (rawKey.isEmpty) {
+      return null;
+    }
+    final int cu = rawKey.codeUnitAt(0);
+    if (cu == 0x22 || cu == 0x27) {
+      return _tryUnescapeYamlQuoted(rawKey);
+    }
+    if (_isUnsupportedPlainScalar(rawKey, rejectBlockScalars: true)) {
+      return null;
+    }
+    return rawKey;
+  }
+
+  ({Object? value})? _parseValidatedScalar(String raw) {
+    if (raw.isEmpty) {
+      return const (value: null);
+    }
+    final int cu = raw.codeUnitAt(0);
+    if (cu == 0x22 || cu == 0x27) {
+      final String? unescaped = _tryUnescapeYamlQuoted(raw);
+      if (unescaped == null) {
+        _failed = true;
+        return null;
+      }
+      return (value: unescaped);
+    }
+    if (_isUnsupportedPlainScalar(raw, rejectBlockScalars: true)) {
+      _failed = true;
+      return null;
+    }
+    return (value: _parsePlainYamlScalar(raw));
+  }
+
+  ({Map<String, Object?> map, int nextIndex})? _parseMapping(
+    int startIndex,
+    int expectedIndent,
+    int depth,
+  ) {
+    if (depth > MarkdownFrontmatter.maxStructuredDepth) {
+      _failed = true;
+      return null;
+    }
+    final Map<String, Object?> map = <String, Object?>{};
+    final int nextIndex = _parseMappingEntriesInto(
+      map,
+      startIndex,
+      expectedIndent,
+      depth,
+    );
+    if (_failed) {
+      return null;
+    }
+    return (map: Map<String, Object?>.unmodifiable(map), nextIndex: nextIndex);
+  }
+
+  int _parseMappingEntriesInto(
+    Map<String, Object?> map,
+    int startIndex,
+    int expectedIndent,
+    int depth,
+  ) {
+    int i = startIndex;
+    while (true) {
+      i = _skipBlankAndComments(i);
+      if (_failed || i >= lines.length) {
+        return i;
+      }
+      final int indent = _measureIndent(lines[i]);
+      if (_failed) {
+        return i;
+      }
+      if (indent < expectedIndent) {
+        return i;
+      }
+      if (indent > expectedIndent) {
+        _failed = true;
+        return i;
+      }
+      final String content = lines[i].substring(indent);
+      if (content == '-' ||
+          content.startsWith('- ') ||
+          content.startsWith('-\t') ||
+          content == '?' ||
+          content.startsWith('? ') ||
+          content.startsWith('?\t') ||
+          content.startsWith('%')) {
+        _failed = true;
+        return i;
+      }
+      final int colon = _findYamlMappingColonSlice(content, 0, content.length);
+      if (colon <= 0) {
+        _failed = true;
+        return i;
+      }
+      final String? key = _parseYamlKey(content.substring(0, colon).trim());
+      if (key == null) {
+        _failed = true;
+        return i;
+      }
+      final String rest = _stripYamlInlineComment(
+        content.substring(colon + 1).trim(),
+      );
+      final bool isNewKey = !map.containsKey(key);
+      final bool acceptKey = !isNewKey || _entryCount < maxFrontmatterEntries;
+      if (isNewKey && acceptKey) {
+        _entryCount++;
+      }
+      final ({Object? value, int nextIndex})? parsed = _parseValueAfterColon(
+        i,
+        indent,
+        rest,
+        depth,
+      );
+      if (_failed || parsed == null) {
+        return i;
+      }
+      if (acceptKey) {
+        map[key] = parsed.value;
+      }
+      i = parsed.nextIndex;
+    }
+  }
+
+  ({Object? value, int nextIndex})? _parseValueAfterColon(
+    int lineIndex,
+    int keyIndent,
+    String rest,
+    int depth,
+  ) {
+    if (rest.isEmpty) {
+      final int next = _skipBlankAndComments(lineIndex + 1);
+      if (_failed) {
+        return null;
+      }
+      if (next >= lines.length) {
+        return (value: null, nextIndex: next);
+      }
+      final int nextIndent = _measureIndent(lines[next]);
+      if (_failed) {
+        return null;
+      }
+      final String nextContent = lines[next].substring(nextIndent);
+      final bool isSeq =
+          nextContent == '-' ||
+          nextContent.startsWith('- ') ||
+          nextContent.startsWith('-\t');
+      if (isSeq && nextIndent >= keyIndent) {
+        final ({List<Object?> list, int nextIndex})? seq = _parseSequence(
+          next,
+          nextIndent,
+          depth + 1,
+        );
+        if (_failed || seq == null) {
+          return null;
+        }
+        return (value: seq.list, nextIndex: seq.nextIndex);
+      }
+      if (nextIndent > keyIndent) {
+        final ({Map<String, Object?> map, int nextIndex})? child =
+            _parseMapping(next, nextIndent, depth + 1);
+        if (_failed || child == null) {
+          return null;
+        }
+        return (value: child.map, nextIndex: child.nextIndex);
+      }
+      return (value: null, nextIndex: next);
     }
 
-    final String key = line.substring(0, colon).trim();
-    if (key.isEmpty) {
-      currentListKey = null;
-      continue;
+    final int first = rest.codeUnitAt(0);
+    if (_isBlockScalarIndicator(first)) {
+      return _parseBlockScalar(lineIndex + 1, keyIndent, rest);
     }
-    if (!entries.containsKey(key) && entries.length >= maxFrontmatterEntries) {
-      currentListKey = null;
-      continue;
-    }
-    final String rest = line.substring(colon + 1).trim();
-    if (rest.isEmpty) {
-      entries[key] = <Object?>[];
-      currentListKey = key;
-    } else if (rest.startsWith('[') && rest.endsWith(']')) {
-      entries[key] = List<Object?>.unmodifiable(
-        _parseInlineArray(rest.substring(1, rest.length - 1)),
+    if (first == 0x5B) {
+      if (depth + 1 > MarkdownFrontmatter.maxStructuredDepth) {
+        _failed = true;
+        return null;
+      }
+      final List<Object?>? items = _tryParseYamlFlowArray(rest);
+      if (items == null) {
+        _failed = true;
+        return null;
+      }
+      final int remaining = maxFrontmatterEntries - _entryCount;
+      final List<Object?> bounded = remaining <= 0
+          ? const <Object?>[]
+          : (items.length <= remaining ? items : items.sublist(0, remaining));
+      _entryCount += bounded.length;
+      return (
+        value: List<Object?>.unmodifiable(bounded),
+        nextIndex: lineIndex + 1,
       );
-      currentListKey = null;
+    }
+    final ({Object? value})? scalar = _parseValidatedScalar(rest);
+    if (_failed || scalar == null) {
+      return null;
+    }
+    return (value: scalar.value, nextIndex: lineIndex + 1);
+  }
+
+  ({List<Object?> list, int nextIndex})? _parseSequence(
+    int startIndex,
+    int expectedIndent,
+    int depth,
+  ) {
+    if (depth > MarkdownFrontmatter.maxStructuredDepth) {
+      _failed = true;
+      return null;
+    }
+    final List<Object?> items = <Object?>[];
+    final int nextIndex = _parseSequenceItemsInto(
+      items,
+      startIndex,
+      expectedIndent,
+      depth,
+    );
+    if (_failed) {
+      return null;
+    }
+    return (list: List<Object?>.unmodifiable(items), nextIndex: nextIndex);
+  }
+
+  ({List<Object?> list, int nextIndex})? _parseCompactSequence(
+    int lineIndex,
+    int dashIndent,
+    String firstContentFromDash,
+    int depth,
+  ) {
+    if (depth > MarkdownFrontmatter.maxStructuredDepth) {
+      _failed = true;
+      return null;
+    }
+    final List<Object?> items = <Object?>[];
+    final bool acceptFirst = _entryCount < maxFrontmatterEntries;
+    if (acceptFirst) {
+      _entryCount++;
+    }
+    final ({Object? value, int nextIndex})? firstItem = _parseSequenceItem(
+      lineIndex,
+      dashIndent,
+      firstContentFromDash,
+      depth,
+    );
+    if (_failed || firstItem == null) {
+      return null;
+    }
+    if (acceptFirst) {
+      items.add(firstItem.value);
+    }
+    final int nextIndex = _parseSequenceItemsInto(
+      items,
+      firstItem.nextIndex,
+      dashIndent,
+      depth,
+    );
+    if (_failed) {
+      return null;
+    }
+    return (list: List<Object?>.unmodifiable(items), nextIndex: nextIndex);
+  }
+
+  int _parseSequenceItemsInto(
+    List<Object?> items,
+    int startIndex,
+    int expectedIndent,
+    int depth,
+  ) {
+    int i = startIndex;
+    while (true) {
+      i = _skipBlankAndComments(i);
+      if (_failed || i >= lines.length) {
+        return i;
+      }
+      final int indent = _measureIndent(lines[i]);
+      if (_failed) {
+        return i;
+      }
+      if (indent < expectedIndent) {
+        return i;
+      }
+      if (indent > expectedIndent) {
+        _failed = true;
+        return i;
+      }
+      final String content = lines[i].substring(indent);
+      final bool isSeqItem =
+          content == '-' ||
+          content.startsWith('- ') ||
+          content.startsWith('-\t');
+      if (!isSeqItem) {
+        return i;
+      }
+      final bool acceptItem = _entryCount < maxFrontmatterEntries;
+      if (acceptItem) {
+        _entryCount++;
+      }
+      final ({Object? value, int nextIndex})? parsed = _parseSequenceItem(
+        i,
+        indent,
+        content,
+        depth,
+      );
+      if (_failed || parsed == null) {
+        return i;
+      }
+      if (acceptItem) {
+        items.add(parsed.value);
+      }
+      i = parsed.nextIndex;
+    }
+  }
+
+  ({Object? value, int nextIndex})? _parseSequenceItem(
+    int lineIndex,
+    int dashIndent,
+    String content,
+    int depth,
+  ) {
+    if (content.length > 1 && content.codeUnitAt(1) == 0x09) {
+      _failed = true;
+      return null;
+    }
+    int afterSpaces = 1;
+    while (afterSpaces < content.length &&
+        content.codeUnitAt(afterSpaces) == 0x20) {
+      afterSpaces++;
+    }
+    if (afterSpaces < content.length &&
+        content.codeUnitAt(afterSpaces) == 0x09) {
+      _failed = true;
+      return null;
+    }
+    final int itemContentIndent = dashIndent + afterSpaces;
+    final String rawAfterSpaces = afterSpaces < content.length
+        ? content.substring(afterSpaces)
+        : '';
+
+    // Compact nested block sequence (`- - item`, `- - name: Ada`).
+    if (rawAfterSpaces == '-' ||
+        rawAfterSpaces.startsWith('- ') ||
+        rawAfterSpaces.startsWith('-\t')) {
+      final ({List<Object?> list, int nextIndex})? nested =
+          _parseCompactSequence(
+            lineIndex,
+            itemContentIndent,
+            rawAfterSpaces,
+            depth + 1,
+          );
+      if (_failed || nested == null) {
+        return null;
+      }
+      return (value: nested.list, nextIndex: nested.nextIndex);
+    }
+
+    final String itemRaw = rawAfterSpaces.isEmpty
+        ? ''
+        : _stripYamlInlineComment(rawAfterSpaces);
+    if (itemRaw.isEmpty) {
+      final int next = _skipBlankAndComments(lineIndex + 1);
+      if (_failed) {
+        return null;
+      }
+      if (next < lines.length) {
+        final int nextIndent = _measureIndent(lines[next]);
+        if (_failed) {
+          return null;
+        }
+        if (nextIndent > dashIndent) {
+          final String nextContent = lines[next].substring(nextIndent);
+          final bool nestedSeq =
+              nextContent == '-' ||
+              nextContent.startsWith('- ') ||
+              nextContent.startsWith('-\t');
+          if (nestedSeq) {
+            final ({List<Object?> list, int nextIndex})? seq = _parseSequence(
+              next,
+              nextIndent,
+              depth + 1,
+            );
+            if (_failed || seq == null) {
+              return null;
+            }
+            return (value: seq.list, nextIndex: seq.nextIndex);
+          }
+          final ({Map<String, Object?> map, int nextIndex})? child =
+              _parseMapping(next, nextIndent, depth + 1);
+          if (_failed || child == null) {
+            return null;
+          }
+          return (value: child.map, nextIndex: child.nextIndex);
+        }
+      }
+      return (value: null, nextIndex: next);
+    }
+    if (itemRaw == '?' ||
+        itemRaw.startsWith('? ') ||
+        itemRaw.startsWith('?\t')) {
+      _failed = true;
+      return null;
+    }
+    if (_isBlockScalarIndicator(itemRaw.codeUnitAt(0))) {
+      final ({String value, int nextIndex})? scalar = _parseBlockScalar(
+        lineIndex + 1,
+        dashIndent,
+        itemRaw,
+      );
+      if (_failed || scalar == null) {
+        return null;
+      }
+      return (value: scalar.value, nextIndex: scalar.nextIndex);
+    }
+    if (itemRaw.codeUnitAt(0) == 0x5B) {
+      if (depth + 1 > MarkdownFrontmatter.maxStructuredDepth) {
+        _failed = true;
+        return null;
+      }
+      final List<Object?>? parsed = _tryParseYamlFlowArray(itemRaw);
+      if (parsed == null) {
+        _failed = true;
+        return null;
+      }
+      final int remaining = maxFrontmatterEntries - _entryCount;
+      final List<Object?> bounded = remaining <= 0
+          ? const <Object?>[]
+          : (parsed.length <= remaining
+                ? parsed
+                : parsed.sublist(0, remaining));
+      _entryCount += bounded.length;
+      return (
+        value: List<Object?>.unmodifiable(bounded),
+        nextIndex: lineIndex + 1,
+      );
+    }
+    final int colon = _findYamlMappingColonSlice(itemRaw, 0, itemRaw.length);
+    if (colon > 0) {
+      if (depth + 1 > MarkdownFrontmatter.maxStructuredDepth) {
+        _failed = true;
+        return null;
+      }
+      final String? key = _parseYamlKey(itemRaw.substring(0, colon).trim());
+      if (key == null) {
+        _failed = true;
+        return null;
+      }
+      final String rest = _stripYamlInlineComment(
+        itemRaw.substring(colon + 1).trim(),
+      );
+      final Map<String, Object?> itemMap = <String, Object?>{};
+      final bool acceptFirstKey = _entryCount < maxFrontmatterEntries;
+      if (acceptFirstKey) {
+        _entryCount++;
+      }
+      final ({Object? value, int nextIndex})? firstVal = _parseValueAfterColon(
+        lineIndex,
+        itemContentIndent,
+        rest,
+        depth + 1,
+      );
+      if (_failed || firstVal == null) {
+        return null;
+      }
+      if (acceptFirstKey) {
+        itemMap[key] = firstVal.value;
+      }
+      final int nextIdx = _parseMappingEntriesInto(
+        itemMap,
+        firstVal.nextIndex,
+        itemContentIndent,
+        depth + 1,
+      );
+      if (_failed) {
+        return null;
+      }
+      return (
+        value: Map<String, Object?>.unmodifiable(itemMap),
+        nextIndex: nextIdx,
+      );
+    }
+    final ({Object? value})? scalar = _parseValidatedScalar(itemRaw);
+    if (_failed || scalar == null) {
+      return null;
+    }
+    return (value: scalar.value, nextIndex: lineIndex + 1);
+  }
+
+  ({String value, int nextIndex})? _parseBlockScalar(
+    int startIndex,
+    int parentIndent,
+    String header,
+  ) {
+    final bool isFolded = header.codeUnitAt(0) == 0x3E;
+    int chomp = 0; // -1 = strip, 0 = clip, 1 = keep
+    int explicitIndent = 0;
+    int p = 1;
+    while (p < header.length) {
+      final int cu = header.codeUnitAt(p);
+      if (cu == 0x2D && chomp == 0) {
+        chomp = -1;
+        p++;
+      } else if (cu == 0x2B && chomp == 0) {
+        chomp = 1;
+        p++;
+      } else if (cu >= 0x31 && cu <= 0x39 && explicitIndent == 0) {
+        explicitIndent = cu - 0x30;
+        p++;
+      } else {
+        break;
+      }
+    }
+    if (p < header.length) {
+      final int cu = header.codeUnitAt(p);
+      if (cu != 0x20 && cu != 0x09) {
+        _failed = true;
+        return null;
+      }
+      while (p < header.length &&
+          (header.codeUnitAt(p) == 0x20 || header.codeUnitAt(p) == 0x09)) {
+        p++;
+      }
+      if (p < header.length && header.codeUnitAt(p) != 0x23) {
+        _failed = true;
+        return null;
+      }
+    }
+
+    int blockIndent = explicitIndent > 0 ? parentIndent + explicitIndent : -1;
+    if (blockIndent < 0) {
+      int maxLeadingSpaces = 0;
+      int scan = startIndex;
+      while (scan < lines.length) {
+        final String line = lines[scan];
+        int s = 0;
+        while (s < line.length && line.codeUnitAt(s) == 0x20) {
+          s++;
+        }
+        if (s < line.length && line.codeUnitAt(s) == 0x09) {
+          _failed = true;
+          return null;
+        }
+        if (s == line.length) {
+          if (s > maxLeadingSpaces) {
+            maxLeadingSpaces = s;
+          }
+          scan++;
+          continue;
+        }
+        if (s > parentIndent) {
+          if (maxLeadingSpaces > s) {
+            _failed = true;
+            return null;
+          }
+          blockIndent = s;
+        }
+        break;
+      }
+      if (blockIndent < 0) {
+        // No content lines at all; count only blank lines before the next line.
+        final int blankCount = scan - startIndex;
+        final String emptyResult = chomp == 1 ? '\n' * blankCount : '';
+        return (value: emptyResult, nextIndex: scan);
+      }
+    }
+
+    final List<String?> contentLines = <String?>[];
+    int pendingEmpty = 0;
+    int i = startIndex;
+    while (i < lines.length) {
+      final String line = lines[i];
+      int s = 0;
+      final int prefixLimit = line.length < blockIndent
+          ? line.length
+          : blockIndent;
+      while (s < prefixLimit) {
+        final int cu = line.codeUnitAt(s);
+        if (cu == 0x09) {
+          _failed = true;
+          return null;
+        }
+        if (cu != 0x20) {
+          break;
+        }
+        s++;
+      }
+      if (s < blockIndent) {
+        // Check if this line is blank (all spaces).
+        if (s == line.length) {
+          pendingEmpty++;
+          i++;
+          continue;
+        }
+        // Non-blank line indented less than `blockIndent`: block scalar ends.
+        break;
+      }
+      // Line has at least `blockIndent` leading spaces.
+      final String body = line.substring(blockIndent);
+      if (body.isEmpty) {
+        pendingEmpty++;
+        i++;
+        continue;
+      }
+      for (int e = 0; e < pendingEmpty; e++) {
+        contentLines.add(null);
+      }
+      pendingEmpty = 0;
+      contentLines.add(body);
+      i++;
+    }
+
+    final StringBuffer out = StringBuffer();
+    if (contentLines.isEmpty) {
+      if (chomp == 1) {
+        for (int e = 0; e < pendingEmpty; e++) {
+          out.write('\n');
+        }
+      }
+      return (value: out.toString(), nextIndex: i);
+    }
+
+    if (!isFolded) {
+      for (int k = 0; k < contentLines.length; k++) {
+        if (k > 0) {
+          out.write('\n');
+        }
+        final String? line = contentLines[k];
+        if (line != null) {
+          out.write(line);
+        }
+      }
     } else {
-      entries[key] = _parseYamlScalar(rest);
-      currentListKey = null;
+      bool hasPrev = false;
+      bool prevMoreIndented = false;
+      int emptyRun = 0;
+      for (int k = 0; k < contentLines.length; k++) {
+        final String? line = contentLines[k];
+        if (line == null) {
+          emptyRun++;
+          continue;
+        }
+        final bool moreIndented =
+            line.isNotEmpty &&
+            (line.codeUnitAt(0) == 0x20 || line.codeUnitAt(0) == 0x09);
+        if (!hasPrev) {
+          for (int e = 0; e < emptyRun; e++) {
+            out.write('\n');
+          }
+        } else if (prevMoreIndented || moreIndented) {
+          for (int e = 0; e < emptyRun + 1; e++) {
+            out.write('\n');
+          }
+        } else if (emptyRun > 0) {
+          for (int e = 0; e < emptyRun; e++) {
+            out.write('\n');
+          }
+        } else {
+          out.write(' ');
+        }
+        out.write(line);
+        hasPrev = true;
+        prevMoreIndented = moreIndented;
+        emptyRun = 0;
+      }
     }
-  }
-  for (final String key in entries.keys.toList(growable: false)) {
-    final Object? value = entries[key];
-    if (value is List<Object?>) {
-      entries[key] = List<Object?>.unmodifiable(value);
+
+    if (chomp == 0) {
+      out.write('\n');
+    } else if (chomp == 1) {
+      out.write('\n');
+      for (int e = 0; e < pendingEmpty; e++) {
+        out.write('\n');
+      }
     }
+    return (value: out.toString(), nextIndex: i);
   }
-  return Map<String, Object?>.unmodifiable(entries);
+}
+
+Object? _parsePlainYamlScalar(String value) {
+  if (value.isEmpty || value == 'null' || value == '~') {
+    return null;
+  }
+  if (value == 'true') {
+    return true;
+  }
+  if (value == 'false') {
+    return false;
+  }
+  final int? asInt = int.tryParse(value);
+  if (asInt != null) {
+    return asInt;
+  }
+  final double? asDouble = double.tryParse(value);
+  if (asDouble != null && !value.contains(' ')) {
+    return asDouble;
+  }
+  return value;
 }
 
 Map<String, Object?> _parseTomlEntries(String raw) {
@@ -282,7 +1334,7 @@ Map<String, Object?> _parseTomlEntries(String raw) {
     if (eq <= 0) {
       continue;
     }
-    final String key = _unquote(trimmed.substring(0, eq).trim());
+    final String key = _unquoteToml(trimmed.substring(0, eq).trim());
     if (key.isEmpty) {
       continue;
     }
@@ -292,16 +1344,16 @@ Map<String, Object?> _parseTomlEntries(String raw) {
     final String val = trimmed.substring(eq + 1).trim();
     if (val.startsWith('[') && val.endsWith(']')) {
       entries[key] = List<Object?>.unmodifiable(
-        _parseInlineArray(val.substring(1, val.length - 1)),
+        _parseTomlInlineArray(val.substring(1, val.length - 1)),
       );
     } else {
-      entries[key] = _parseYamlScalar(val);
+      entries[key] = _parseTomlScalar(val);
     }
   }
   return Map<String, Object?>.unmodifiable(entries);
 }
 
-List<Object?> _parseInlineArray(String inner) {
+List<Object?> _parseTomlInlineArray(String inner) {
   final List<Object?> items = <Object?>[];
   if (inner.trim().isEmpty) {
     return items;
@@ -328,7 +1380,7 @@ List<Object?> _parseInlineArray(String inner) {
     } else if (ch == ',') {
       final String token = current.toString().trim();
       if (token.isNotEmpty) {
-        items.add(_parseYamlScalar(token));
+        items.add(_parseTomlScalar(token));
       }
       current.clear();
     } else {
@@ -337,37 +1389,20 @@ List<Object?> _parseInlineArray(String inner) {
   }
   final String tail = current.toString().trim();
   if (tail.isNotEmpty) {
-    items.add(_parseYamlScalar(tail));
+    items.add(_parseTomlScalar(tail));
   }
   return items;
 }
 
-Object? _parseYamlScalar(String value) {
-  if (value.isEmpty || value == 'null' || value == '~') {
-    return null;
-  }
+Object? _parseTomlScalar(String value) {
   if ((value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||
       (value.startsWith("'") && value.endsWith("'") && value.length >= 2)) {
-    return _unquote(value);
+    return _unquoteToml(value);
   }
-  if (value == 'true') {
-    return true;
-  }
-  if (value == 'false') {
-    return false;
-  }
-  final int? asInt = int.tryParse(value);
-  if (asInt != null) {
-    return asInt;
-  }
-  final double? asDouble = double.tryParse(value);
-  if (asDouble != null && !value.contains(' ')) {
-    return asDouble;
-  }
-  return value;
+  return _parsePlainYamlScalar(value);
 }
 
-String _unquote(String raw) {
+String _unquoteToml(String raw) {
   if (raw.length >= 2 &&
       ((raw.startsWith('"') && raw.endsWith('"')) ||
           (raw.startsWith("'") && raw.endsWith("'")))) {
