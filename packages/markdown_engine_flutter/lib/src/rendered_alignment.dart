@@ -89,8 +89,10 @@ final class RenderedAlignment {
 ///
 /// Both a leftmost and a rightmost greedy placement are computed; they agree
 /// exactly when no other placement exists, so a leaf is never mapped to text
-/// that merely equals its own. Returns `null` when a piece is missing or the
-/// placement is ambiguous.
+/// that merely equals its own. A placeholder flanked symmetrically by matching
+/// directional marks (`U+200E` or `U+200F`) absorbs that flanking pair as part
+/// of its wildcard run, while unpaired marks remain literal leaf text. Returns
+/// `null` when a piece is missing or the placement is ambiguous.
 RenderedAlignment? alignLeavesToRenderedText(
   String rendered,
   List<String> leafTexts,
@@ -102,14 +104,24 @@ RenderedAlignment? alignLeavesToRenderedText(
     final String text = leafTexts[leaf];
     int start = 0;
     while (start <= text.length) {
-      int stop = text.indexOf(markdownPlaceholderCharacter, start);
-      if (stop < 0) {
-        stop = text.length;
+      final int ph = text.indexOf(markdownPlaceholderCharacter, start);
+      if (ph < 0) {
+        if (text.length > start) {
+          raw.add((leaf, start, text.length));
+        }
+        break;
       }
-      if (stop > start) {
-        raw.add((leaf, start, stop));
+      final bool hasFlank =
+          ph > start &&
+          ph + 1 < text.length &&
+          (text.codeUnitAt(ph - 1) == 0x200F ||
+              text.codeUnitAt(ph - 1) == 0x200E) &&
+          text.codeUnitAt(ph - 1) == text.codeUnitAt(ph + 1);
+      final int pieceEnd = hasFlank ? ph - 1 : ph;
+      if (pieceEnd > start) {
+        raw.add((leaf, start, pieceEnd));
       }
-      start = stop + 1;
+      start = hasFlank ? ph + 2 : ph + 1;
     }
   }
   final List<int> left = List<int>.filled(raw.length, 0);

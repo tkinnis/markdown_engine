@@ -1,5 +1,15 @@
 import 'dart:math' as math;
-import 'dart:ui' as ui show PictureRecorder, TextBox, TextHeightBehavior;
+import 'dart:ui'
+    as ui
+    show
+        BoxHeightStyle,
+        BoxWidthStyle,
+        LineMetrics,
+        ParagraphBuilder,
+        PictureRecorder,
+        PlaceholderAlignment,
+        TextBox,
+        TextHeightBehavior;
 
 import 'package:flutter/foundation.dart'
     show precisionErrorTolerance, visibleForTesting;
@@ -446,6 +456,40 @@ final class _SafeRenderParagraph extends RenderParagraph
   bool _needsLayoutFlag = true;
   VoidCallback? onDidLayout;
   InlineSpan? _highlightBase;
+  List<int>? _remappedPlaceholderOffsets;
+  List<ui.TextBox>? _remappedPlaceholderBoxes;
+
+  // Cached neighbour-derived RTL placeholder permutation σ: logical child `i`
+  // belongs in SkParagraph placeholder slot `σ[i]`. `null` when the mapping is
+  // the identity permutation (or skipped).
+  bool _hasCachedRtlPermutation = false;
+  InlineSpan? _cachedRtlText;
+  TextDirection? _cachedRtlTextDirection;
+  double? _cachedRtlMinWidth;
+  double? _cachedRtlMaxWidth;
+  TextAlign? _cachedRtlTextAlign;
+  TextScaler? _cachedRtlTextScaler;
+  int? _cachedRtlMaxLines;
+  TextOverflow? _cachedRtlOverflow;
+  Locale? _cachedRtlLocale;
+  StrutStyle? _cachedRtlStrutStyle;
+  TextWidthBasis? _cachedRtlTextWidthBasis;
+  ui.TextHeightBehavior? _cachedRtlTextHeightBehavior;
+  List<PlaceholderDimensions>? _cachedRtlLogicalDims;
+  List<int>? _cachedRtlPermutation;
+  List<int>? _cachedRtlSlotLines;
+  List<double>? _cachedRtlLineTops;
+  List<double>? _cachedRtlLineBottoms;
+  int _debugRtlProbeCount = 0;
+
+  // Per-performLayout transient state bridging layoutInlineChildren and
+  // positionInlineChildren.
+  bool _inPerformLayout = false;
+  bool _isRefiningRtlWrap = false;
+  bool _needsRtlWrapRefine = false;
+  List<int>? _activeRtlPermutation;
+  List<PlaceholderDimensions>? _activeRtlLogicalDims;
+  List<int>? _activeRtlPlaceholderOffsets;
 
   bool get isLayoutClean =>
       attached && hasSize && !_needsLayoutFlag && !debugNeedsLayout;
@@ -526,22 +570,763 @@ final class _SafeRenderParagraph extends RenderParagraph
   }
 
   @override
+  set textAlign(TextAlign value) {
+    final bool changed = textAlign != value;
+    super.textAlign = value;
+    if (changed && childCount >= 2) {
+      markNeedsLayout();
+    }
+  }
+
+  @override
+  List<ui.TextBox> getBoxesForSelection(
+    TextSelection selection, {
+    ui.BoxHeightStyle boxHeightStyle = ui.BoxHeightStyle.tight,
+    ui.BoxWidthStyle boxWidthStyle = ui.BoxWidthStyle.tight,
+  }) {
+    final List<int>? phOffsets = _remappedPlaceholderOffsets;
+    final List<ui.TextBox>? phBoxes = _remappedPlaceholderBoxes;
+    if (phOffsets == null || phBoxes == null || !selection.isValid) {
+      return super.getBoxesForSelection(
+        selection,
+        boxHeightStyle: boxHeightStyle,
+        boxWidthStyle: boxWidthStyle,
+      );
+    }
+    assert(!debugNeedsLayout);
+    final int selStart = selection.start;
+    final int selEnd = selection.end;
+    if (selEnd <= selStart) {
+      return super.getBoxesForSelection(
+        selection,
+        boxHeightStyle: boxHeightStyle,
+        boxWidthStyle: boxWidthStyle,
+      );
+    }
+    bool overlapsPlaceholder = false;
+    for (int i = 0; i < phOffsets.length; i++) {
+      final int ph = phOffsets[i];
+      if (ph >= selStart && ph < selEnd) {
+        overlapsPlaceholder = true;
+        break;
+      }
+    }
+    if (!overlapsPlaceholder) {
+      return super.getBoxesForSelection(
+        selection,
+        boxHeightStyle: boxHeightStyle,
+        boxWidthStyle: boxWidthStyle,
+      );
+    }
+    final List<ui.TextBox> out = <ui.TextBox>[];
+    int cursor = selStart;
+    for (int i = 0; i < phOffsets.length; i++) {
+      final int ph = phOffsets[i];
+      if (ph < selStart) {
+        continue;
+      }
+      if (ph >= selEnd) {
+        break;
+      }
+      if (ph > cursor) {
+        out.addAll(
+          super.getBoxesForSelection(
+            TextSelection(baseOffset: cursor, extentOffset: ph),
+            boxHeightStyle: boxHeightStyle,
+            boxWidthStyle: boxWidthStyle,
+          ),
+        );
+      }
+      out.add(phBoxes[i]);
+      cursor = ph + 1;
+    }
+    if (cursor < selEnd) {
+      out.addAll(
+        super.getBoxesForSelection(
+          TextSelection(baseOffset: cursor, extentOffset: selEnd),
+          boxHeightStyle: boxHeightStyle,
+          boxWidthStyle: boxWidthStyle,
+        ),
+      );
+    }
+    return out;
+  }
+
+  @override
   void markNeedsLayout() {
     _needsLayoutFlag = true;
+    _remappedPlaceholderOffsets = null;
+    _remappedPlaceholderBoxes = null;
     super.markNeedsLayout();
   }
 
   @override
   void systemFontsDidChange() {
     _needsLayoutFlag = true;
+    _remappedPlaceholderOffsets = null;
+    _remappedPlaceholderBoxes = null;
+    _invalidateRtlPermutationCache();
     super.systemFontsDidChange();
+  }
+
+  void _invalidateRtlPermutationCache() {
+    _hasCachedRtlPermutation = false;
+    _cachedRtlText = null;
+    _cachedRtlTextDirection = null;
+    _cachedRtlMinWidth = null;
+    _cachedRtlMaxWidth = null;
+    _cachedRtlTextAlign = null;
+    _cachedRtlTextScaler = null;
+    _cachedRtlMaxLines = null;
+    _cachedRtlOverflow = null;
+    _cachedRtlLocale = null;
+    _cachedRtlStrutStyle = null;
+    _cachedRtlTextWidthBasis = null;
+    _cachedRtlTextHeightBehavior = null;
+    _cachedRtlLogicalDims = null;
+    _cachedRtlPermutation = null;
+    _cachedRtlSlotLines = null;
+    _cachedRtlLineTops = null;
+    _cachedRtlLineBottoms = null;
+  }
+
+  double _effectiveMaxLayoutWidth(double maxWidth) =>
+      softWrap || overflow == TextOverflow.ellipsis
+      ? maxWidth
+      : double.infinity;
+
+  bool _matchesRtlPermutationCache({
+    required double minWidth,
+    required double maxWidth,
+    required List<PlaceholderDimensions> logicalDims,
+  }) {
+    if (!_hasCachedRtlPermutation) {
+      return false;
+    }
+    final InlineSpan? cachedText = _cachedRtlText;
+    if (cachedText == null) {
+      return false;
+    }
+    if (!identical(cachedText, text) &&
+        cachedText.compareTo(text) == RenderComparison.layout) {
+      return false;
+    }
+    return _cachedRtlTextDirection == textDirection &&
+        _cachedRtlMinWidth == minWidth &&
+        _cachedRtlMaxWidth == maxWidth &&
+        _cachedRtlTextAlign == textAlign &&
+        _cachedRtlTextScaler == textScaler &&
+        _cachedRtlMaxLines == maxLines &&
+        _cachedRtlOverflow == overflow &&
+        _cachedRtlLocale == locale &&
+        _cachedRtlStrutStyle == strutStyle &&
+        _cachedRtlTextWidthBasis == textWidthBasis &&
+        _cachedRtlTextHeightBehavior == textHeightBehavior &&
+        _placeholderDimensionsEqual(_cachedRtlLogicalDims, logicalDims);
+  }
+
+  void _storeRtlPermutationCache({
+    required double minWidth,
+    required double maxWidth,
+    required List<PlaceholderDimensions> logicalDims,
+    required _RtlPermutationResult result,
+  }) {
+    _hasCachedRtlPermutation = true;
+    _cachedRtlText = text;
+    _cachedRtlTextDirection = textDirection;
+    _cachedRtlMinWidth = minWidth;
+    _cachedRtlMaxWidth = maxWidth;
+    _cachedRtlTextAlign = textAlign;
+    _cachedRtlTextScaler = textScaler;
+    _cachedRtlMaxLines = maxLines;
+    _cachedRtlOverflow = overflow;
+    _cachedRtlLocale = locale;
+    _cachedRtlStrutStyle = strutStyle;
+    _cachedRtlTextWidthBasis = textWidthBasis;
+    _cachedRtlTextHeightBehavior = textHeightBehavior;
+    _cachedRtlLogicalDims = List<PlaceholderDimensions>.of(
+      logicalDims,
+      growable: false,
+    );
+    _cachedRtlPermutation = result.permutation;
+    _cachedRtlSlotLines = result.slotLines;
+    _cachedRtlLineTops = result.lineTops;
+    _cachedRtlLineBottoms = result.lineBottoms;
+  }
+
+  @override
+  List<PlaceholderDimensions> layoutInlineChildren(
+    double maxWidth,
+    ChildLayouter layoutChild,
+    ChildBaselineGetter getChildBaseline,
+  ) {
+    final List<PlaceholderDimensions> logicalDims = super.layoutInlineChildren(
+      maxWidth,
+      layoutChild,
+      getChildBaseline,
+    );
+    if (!_inPerformLayout) {
+      return logicalDims;
+    }
+    if (logicalDims.length < 2) {
+      if (_hasCachedRtlPermutation) {
+        _invalidateRtlPermutationCache();
+      }
+      _activeRtlPermutation = null;
+      _activeRtlLogicalDims = null;
+      _activeRtlPlaceholderOffsets = null;
+      return logicalDims;
+    }
+
+    final String plainText = text.toPlainText(includeSemanticsLabels: false);
+    if ((textDirection != TextDirection.rtl && !_hasRtlCodeUnit(plainText)) ||
+        !_hasHardLineWithMultiplePlaceholders(plainText)) {
+      if (_hasCachedRtlPermutation) {
+        _invalidateRtlPermutationCache();
+      }
+      _activeRtlPermutation = null;
+      _activeRtlLogicalDims = null;
+      _activeRtlPlaceholderOffsets = null;
+      return logicalDims;
+    }
+
+    final List<int> placeholderOffsets = _collectPlaceholderOffsets(plainText);
+    if (placeholderOffsets.length != logicalDims.length) {
+      if (_hasCachedRtlPermutation) {
+        _invalidateRtlPermutationCache();
+      }
+      _activeRtlPermutation = null;
+      _activeRtlLogicalDims = null;
+      _activeRtlPlaceholderOffsets = null;
+      return logicalDims;
+    }
+
+    final double effectiveMaxWidth = _effectiveMaxLayoutWidth(maxWidth);
+    final double effectiveMinWidth = constraints.minWidth;
+    List<int>? sigma;
+    if (_matchesRtlPermutationCache(
+      minWidth: effectiveMinWidth,
+      maxWidth: effectiveMaxWidth,
+      logicalDims: logicalDims,
+    )) {
+      sigma = _cachedRtlPermutation;
+    } else {
+      final _RtlPermutationResult result = _probeRtlPermutation(
+        plainText: plainText,
+        placeholderOffsets: placeholderOffsets,
+        probeDims: logicalDims,
+        minWidth: effectiveMinWidth,
+        maxWidth: effectiveMaxWidth,
+      );
+      _storeRtlPermutationCache(
+        minWidth: effectiveMinWidth,
+        maxWidth: effectiveMaxWidth,
+        logicalDims: logicalDims,
+        result: result,
+      );
+      sigma = result.permutation;
+    }
+
+    _activeRtlPermutation = sigma;
+    _activeRtlLogicalDims = logicalDims;
+    _activeRtlPlaceholderOffsets = placeholderOffsets;
+
+    if (sigma == null) {
+      return logicalDims;
+    }
+    return _permutePlaceholderDimensions(logicalDims, sigma);
+  }
+
+  @override
+  void positionInlineChildren(List<ui.TextBox> boxes) {
+    final List<int>? sigma = _activeRtlPermutation;
+    final List<PlaceholderDimensions>? logicalDims = _activeRtlLogicalDims;
+    final List<int>? phOffsets = _activeRtlPlaceholderOffsets;
+    if (!_inPerformLayout ||
+        sigma == null ||
+        logicalDims == null ||
+        phOffsets == null) {
+      super.positionInlineChildren(boxes);
+      return;
+    }
+
+    if (!_isRefiningRtlWrap &&
+        !_rtlBoxesMatchPermutation(
+          boxes: boxes,
+          sigma: sigma,
+          logicalDims: logicalDims,
+          slotLines: _cachedRtlSlotLines,
+          lineTops: _cachedRtlLineTops,
+          lineBottoms: _cachedRtlLineBottoms,
+        )) {
+      _needsRtlWrapRefine = true;
+      return;
+    }
+
+    final int count = math.min(boxes.length, sigma.length);
+    final List<ui.TextBox> logicalBoxes = List<ui.TextBox>.generate(count, (
+      int i,
+    ) {
+      final int slotIndex = sigma[i];
+      return slotIndex >= 0 && slotIndex < boxes.length
+          ? boxes[slotIndex]
+          : boxes[i];
+    }, growable: false);
+
+    _remappedPlaceholderOffsets = phOffsets.sublist(0, count);
+    _remappedPlaceholderBoxes = logicalBoxes;
+    super.positionInlineChildren(logicalBoxes);
   }
 
   @override
   void performLayout() {
-    super.performLayout();
+    _remappedPlaceholderOffsets = null;
+    _remappedPlaceholderBoxes = null;
+    _activeRtlPermutation = null;
+    _activeRtlLogicalDims = null;
+    _activeRtlPlaceholderOffsets = null;
+    _needsRtlWrapRefine = false;
+    _isRefiningRtlWrap = false;
+    _inPerformLayout = true;
+    try {
+      super.performLayout();
+      if (_needsRtlWrapRefine &&
+          _activeRtlLogicalDims != null &&
+          _activeRtlPlaceholderOffsets != null &&
+          _activeRtlPermutation != null) {
+        _needsRtlWrapRefine = false;
+        _isRefiningRtlWrap = true;
+        final List<PlaceholderDimensions> logicalDims = _activeRtlLogicalDims!;
+        final List<int> placeholderOffsets = _activeRtlPlaceholderOffsets!;
+        final List<PlaceholderDimensions> permutedDims =
+            _permutePlaceholderDimensions(logicalDims, _activeRtlPermutation!);
+        final String plainText = text.toPlainText(
+          includeSemanticsLabels: false,
+        );
+        final double effectiveMaxWidth = _effectiveMaxLayoutWidth(
+          constraints.maxWidth,
+        );
+        final double effectiveMinWidth = constraints.minWidth;
+        final _RtlPermutationResult refined = _probeRtlPermutation(
+          plainText: plainText,
+          placeholderOffsets: placeholderOffsets,
+          probeDims: permutedDims,
+          minWidth: effectiveMinWidth,
+          maxWidth: effectiveMaxWidth,
+        );
+        _storeRtlPermutationCache(
+          minWidth: effectiveMinWidth,
+          maxWidth: effectiveMaxWidth,
+          logicalDims: logicalDims,
+          result: refined,
+        );
+        super.performLayout();
+      }
+    } finally {
+      _inPerformLayout = false;
+      _isRefiningRtlWrap = false;
+      _needsRtlWrapRefine = false;
+      _activeRtlPermutation = null;
+      _activeRtlLogicalDims = null;
+      _activeRtlPlaceholderOffsets = null;
+    }
     _needsLayoutFlag = false;
     onDidLayout?.call();
+  }
+
+  /// Computes the neighbour-derived permutation σ mapping each logical inline
+  /// placeholder index `i` to the SkParagraph placeholder slot index `σ[i]`
+  /// adjacent to its logical neighbour.
+  ///
+  /// Runs a single temporary [TextPainter] probe and disposes it immediately in
+  /// `finally`. Returns `permutation: null` when SkParagraph's assignment is
+  /// already the identity permutation.
+  _RtlPermutationResult _probeRtlPermutation({
+    required String plainText,
+    required List<int> placeholderOffsets,
+    required List<PlaceholderDimensions> probeDims,
+    required double minWidth,
+    required double maxWidth,
+  }) {
+    _debugRtlProbeCount++;
+    final TextPainter probe = TextPainter(
+      text: text,
+      textAlign: textAlign,
+      textDirection: textDirection,
+      textScaler: textScaler,
+      maxLines: maxLines,
+      ellipsis: overflow == TextOverflow.ellipsis ? '\u2026' : null,
+      locale: locale,
+      strutStyle: strutStyle,
+      textWidthBasis: textWidthBasis,
+      textHeightBehavior: textHeightBehavior,
+    );
+    try {
+      probe.setPlaceholderDimensions(probeDims);
+      probe.layout(minWidth: minWidth, maxWidth: maxWidth);
+
+      final List<ui.TextBox>? rawInlineBoxes = probe.inlinePlaceholderBoxes;
+      if (rawInlineBoxes == null || rawInlineBoxes.length < 2) {
+        return const _RtlPermutationResult.identity();
+      }
+      final int visibleCount = math.min(
+        rawInlineBoxes.length,
+        placeholderOffsets.length,
+      );
+      if (visibleCount < 2) {
+        return const _RtlPermutationResult.identity();
+      }
+      final List<ui.LineMetrics> lineMetrics = probe.computeLineMetrics();
+      if (lineMetrics.isEmpty) {
+        return const _RtlPermutationResult.identity();
+      }
+
+      final int lineCount = lineMetrics.length;
+      final List<double> lineTops = List<double>.filled(lineCount, 0.0);
+      final List<double> lineBottoms = List<double>.filled(lineCount, 0.0);
+      for (int l = 0; l < lineCount; l++) {
+        final ui.LineMetrics lm = lineMetrics[l];
+        final double top = lm.baseline - lm.ascent;
+        lineTops[l] = top;
+        lineBottoms[l] = top + lm.height;
+      }
+
+      final List<int> slotLines = List<int>.filled(visibleCount, 0);
+      if (lineCount > 1) {
+        int currentLine = 0;
+        for (int i = 0; i < visibleCount; i++) {
+          final ui.TextBox box = rawInlineBoxes[i];
+          final double midY = (box.top + box.bottom) * 0.5;
+          while (currentLine + 1 < lineCount &&
+              midY >= lineBottoms[currentLine] - 0.5) {
+            currentLine++;
+          }
+          slotLines[i] = currentLine;
+        }
+      }
+
+      final List<int> sigma = List<int>.generate(
+        visibleCount,
+        (int i) => i,
+        growable: false,
+      );
+      bool anyNonIdentity = false;
+
+      int groupStart = 0;
+      while (groupStart < visibleCount) {
+        final int lineIndex = slotLines[groupStart];
+        int groupEnd = groupStart + 1;
+        while (groupEnd < visibleCount && slotLines[groupEnd] == lineIndex) {
+          groupEnd++;
+        }
+        final int m = groupEnd - groupStart;
+        if (m >= 2) {
+          final double lineTop = lineTops[lineIndex];
+          final double lineBottom = lineBottoms[lineIndex];
+          bool lineHasRtl = textDirection == TextDirection.rtl;
+          if (!lineHasRtl) {
+            for (int i = groupStart; i < groupEnd; i++) {
+              if (rawInlineBoxes[i].direction == TextDirection.rtl) {
+                lineHasRtl = true;
+                break;
+              }
+            }
+          }
+          if (!lineHasRtl) {
+            final int scanStart = groupStart == 0
+                ? 0
+                : placeholderOffsets[groupStart - 1] + 1;
+            final int scanEnd = groupEnd == placeholderOffsets.length
+                ? plainText.length
+                : placeholderOffsets[groupEnd];
+            lineHasRtl = _hasRtlCodeUnitInRange(plainText, scanStart, scanEnd);
+          }
+          if (lineHasRtl) {
+            if (_computeLinePermutation(
+              probe: probe,
+              plainText: plainText,
+              placeholderOffsets: placeholderOffsets,
+              rawInlineBoxes: rawInlineBoxes,
+              groupStart: groupStart,
+              countOnLine: m,
+              lineTop: lineTop,
+              lineBottom: lineBottom,
+              sigmaOut: sigma,
+            )) {
+              anyNonIdentity = true;
+            }
+          }
+        }
+        groupStart = groupEnd;
+      }
+
+      if (!anyNonIdentity) {
+        return _RtlPermutationResult(
+          permutation: null,
+          slotLines: slotLines,
+          lineTops: lineTops,
+          lineBottoms: lineBottoms,
+        );
+      }
+      return _RtlPermutationResult(
+        permutation: sigma,
+        slotLines: slotLines,
+        lineTops: lineTops,
+        lineBottoms: lineBottoms,
+      );
+    } finally {
+      probe.dispose();
+    }
+  }
+
+  bool _computeLinePermutation({
+    required TextPainter probe,
+    required String plainText,
+    required List<int> placeholderOffsets,
+    required List<ui.TextBox> rawInlineBoxes,
+    required int groupStart,
+    required int countOnLine,
+    required double lineTop,
+    required double lineBottom,
+    required List<int> sigmaOut,
+  }) {
+    final int m = countOnLine;
+    final int totalCount = placeholderOffsets.length;
+    final List<_IndexedPlaceholderBox> visualSlots = <_IndexedPlaceholderBox>[
+      for (int i = 0; i < m; i++)
+        _IndexedPlaceholderBox(
+          box: rawInlineBoxes[groupStart + i],
+          globalSlotIndex: groupStart + i,
+        ),
+    ];
+    visualSlots.sort((_IndexedPlaceholderBox a, _IndexedPlaceholderBox b) {
+      final int byLeft = a.box.left.compareTo(b.box.left);
+      if (byLeft != 0) {
+        return byLeft;
+      }
+      final int byRight = a.box.right.compareTo(b.box.right);
+      return byRight != 0
+          ? byRight
+          : a.globalSlotIndex.compareTo(b.globalSlotIndex);
+    });
+
+    final List<TextDirection> phDirs = List<TextDirection>.generate(
+      m,
+      (int i) => _resolvePlaceholderDirection(
+        plainText,
+        placeholderOffsets[groupStart + i],
+        textDirection,
+      ),
+      growable: false,
+    );
+    final List<_NeighborBox?> prevBoxes = List<_NeighborBox?>.filled(m, null);
+    final List<_NeighborBox?> nextBoxes = List<_NeighborBox?>.filled(m, null);
+    for (int i = 0; i < m; i++) {
+      final int globalIdx = groupStart + i;
+      final int ph = placeholderOffsets[globalIdx];
+      final int prevStop = globalIdx == 0
+          ? 0
+          : placeholderOffsets[globalIdx - 1] + 1;
+      final int nextStop = globalIdx + 1 == totalCount
+          ? plainText.length
+          : placeholderOffsets[globalIdx + 1];
+      prevBoxes[i] = _findPrevVisibleBox(
+        probe,
+        plainText,
+        prevStop,
+        ph,
+        lineTop,
+        lineBottom,
+      );
+      nextBoxes[i] = _findNextVisibleBox(
+        probe,
+        plainText,
+        ph + 1,
+        nextStop,
+        lineTop,
+        lineBottom,
+      );
+    }
+
+    final List<int> assignedSlot = List<int>.filled(m, -1);
+    final List<bool> slotTaken = List<bool>.filled(m, false);
+    final List<_SlotAnchorCandidate> candidates = <_SlotAnchorCandidate>[];
+
+    for (int i = 0; i < m; i++) {
+      final TextDirection dir = phDirs[i];
+      final _NeighborBox? prev = prevBoxes[i];
+      final _NeighborBox? next = nextBoxes[i];
+      for (int s = 0; s < m; s++) {
+        final ui.TextBox slot = visualSlots[s].box;
+        int hits = 0;
+        double edgeErr = 0.0;
+        bool preferRightSlot = false;
+        if (prev != null && _isSameRunNeighbor(prev, dir)) {
+          final double err = dir == TextDirection.rtl
+              ? (slot.right - prev.box.left).abs()
+              : (slot.left - prev.box.right).abs();
+          if (err <= _kPlaceholderEdgeTolerance) {
+            hits++;
+            edgeErr += err;
+            if (dir == TextDirection.rtl) {
+              preferRightSlot = true;
+            }
+          }
+        }
+        if (next != null && _isSameRunNeighbor(next, dir)) {
+          final double err = dir == TextDirection.rtl
+              ? (slot.left - next.box.right).abs()
+              : (slot.right - next.box.left).abs();
+          if (err <= _kPlaceholderEdgeTolerance) {
+            hits++;
+            edgeErr += err;
+            if (dir == TextDirection.ltr) {
+              preferRightSlot = true;
+            }
+          }
+        }
+        if (hits > 0) {
+          candidates.add(
+            _SlotAnchorCandidate(
+              logicalIndex: i,
+              slotIndex: s,
+              hits: hits,
+              edgeErr: edgeErr,
+              preferRightSlot: preferRightSlot,
+            ),
+          );
+        }
+      }
+    }
+
+    candidates.sort((_SlotAnchorCandidate a, _SlotAnchorCandidate b) {
+      final int byHits = b.hits.compareTo(a.hits);
+      if (byHits != 0) {
+        return byHits;
+      }
+      if ((a.edgeErr - b.edgeErr).abs() > 0.05) {
+        return a.edgeErr.compareTo(b.edgeErr);
+      }
+      if (a.logicalIndex == b.logicalIndex && a.preferRightSlot) {
+        return b.slotIndex.compareTo(a.slotIndex);
+      }
+      final int byLogical = a.logicalIndex.compareTo(b.logicalIndex);
+      return byLogical != 0 ? byLogical : a.slotIndex.compareTo(b.slotIndex);
+    });
+
+    for (final _SlotAnchorCandidate c in candidates) {
+      if (assignedSlot[c.logicalIndex] != -1 || slotTaken[c.slotIndex]) {
+        continue;
+      }
+      assignedSlot[c.logicalIndex] = c.slotIndex;
+      slotTaken[c.slotIndex] = true;
+    }
+
+    // Forward propagation through adjacent same-direction placeholders.
+    for (int i = 0; i < m - 1; i++) {
+      final int s = assignedSlot[i];
+      if (s == -1 ||
+          assignedSlot[i + 1] != -1 ||
+          nextBoxes[i] != null ||
+          prevBoxes[i + 1] != null ||
+          phDirs[i] != phDirs[i + 1]) {
+        continue;
+      }
+      final int nextS = phDirs[i] == TextDirection.rtl ? s - 1 : s + 1;
+      if (nextS < 0 || nextS >= m || slotTaken[nextS]) {
+        continue;
+      }
+      final double gap = phDirs[i] == TextDirection.rtl
+          ? (visualSlots[s].box.left - visualSlots[nextS].box.right).abs()
+          : (visualSlots[nextS].box.left - visualSlots[s].box.right).abs();
+      if (gap <= _kPlaceholderEdgeTolerance) {
+        assignedSlot[i + 1] = nextS;
+        slotTaken[nextS] = true;
+      }
+    }
+
+    // Backward propagation through adjacent same-direction placeholders.
+    for (int i = m - 1; i > 0; i--) {
+      final int s = assignedSlot[i];
+      if (s == -1 ||
+          assignedSlot[i - 1] != -1 ||
+          prevBoxes[i] != null ||
+          nextBoxes[i - 1] != null ||
+          phDirs[i] != phDirs[i - 1]) {
+        continue;
+      }
+      final int prevS = phDirs[i] == TextDirection.rtl ? s + 1 : s - 1;
+      if (prevS < 0 || prevS >= m || slotTaken[prevS]) {
+        continue;
+      }
+      final double gap = phDirs[i] == TextDirection.rtl
+          ? (visualSlots[prevS].box.left - visualSlots[s].box.right).abs()
+          : (visualSlots[s].box.left - visualSlots[prevS].box.right).abs();
+      if (gap <= _kPlaceholderEdgeTolerance) {
+        assignedSlot[i - 1] = prevS;
+        slotTaken[prevS] = true;
+      }
+    }
+
+    // Resolve any remaining placeholders without same-direction neighbours,
+    // splitting opposing-direction runs wherever intervening paragraph-direction
+    // strong text separates distinct runs.
+    final List<int> remLogical = <int>[];
+    final List<int> remSlots = <int>[];
+    for (int i = 0; i < m; i++) {
+      if (assignedSlot[i] == -1) {
+        remLogical.add(i);
+      }
+      if (!slotTaken[i]) {
+        remSlots.add(i);
+      }
+    }
+    if (remLogical.isNotEmpty) {
+      final List<int> visualOrder = List<int>.of(remLogical);
+      if (textDirection == TextDirection.rtl) {
+        _reverseIntRange(visualOrder, 0, visualOrder.length);
+      }
+      int runStart = 0;
+      while (runStart < visualOrder.length) {
+        final TextDirection runDir = phDirs[visualOrder[runStart]];
+        int runEnd = runStart + 1;
+        while (runEnd < visualOrder.length &&
+            phDirs[visualOrder[runEnd]] == runDir) {
+          if (runDir != textDirection) {
+            final int prevLogical = visualOrder[runEnd - 1];
+            final int currLogical = visualOrder[runEnd];
+            final int lo = math.min(prevLogical, currLogical);
+            final int hi = math.max(prevLogical, currLogical);
+            if (_hasStrongDirInRange(
+              plainText,
+              placeholderOffsets[groupStart + lo] + 1,
+              placeholderOffsets[groupStart + hi],
+              textDirection,
+            )) {
+              break;
+            }
+          }
+          runEnd++;
+        }
+        if (runDir != textDirection && runEnd - runStart > 1) {
+          _reverseIntRange(visualOrder, runStart, runEnd);
+        }
+        runStart = runEnd;
+      }
+      for (int k = 0; k < visualOrder.length; k++) {
+        assignedSlot[visualOrder[k]] = remSlots[k];
+      }
+    }
+
+    bool nonIdentity = false;
+    for (int i = 0; i < m; i++) {
+      final int targetGlobalSlot = visualSlots[assignedSlot[i]].globalSlotIndex;
+      sigmaOut[groupStart + i] = targetGlobalSlot;
+      if (targetGlobalSlot != groupStart + i) {
+        nonIdentity = true;
+      }
+    }
+    return nonIdentity;
   }
 
   @override
@@ -560,6 +1345,9 @@ final class _SafeRenderParagraph extends RenderParagraph
   void dispose() {
     onDidLayout = null;
     onHighlightDropped = null;
+    _remappedPlaceholderOffsets = null;
+    _remappedPlaceholderBoxes = null;
+    _invalidateRtlPermutationCache();
     super.dispose();
   }
 }
@@ -850,10 +1638,655 @@ final class _HorizontalHandleFilteringPaintingContext
   }
 }
 
+/// Returns the number of RTL placeholder probe [TextPainter] layouts performed
+/// by [paragraph] when backed by [_SafeRenderParagraph], or `0` otherwise.
+@visibleForTesting
+int debugRtlPlaceholderProbeCount(RenderParagraph paragraph) =>
+    paragraph is _SafeRenderParagraph ? paragraph._debugRtlProbeCount : 0;
+
+/// [WidgetSpan] subclass that forwards [PlaceholderDimensions.alignment] to
+/// [ui.ParagraphBuilder.addPlaceholder] so permuted placeholder dimensions
+/// carry each child's vertical alignment and baseline into SkParagraph.
+final class _DimensionAlignedWidgetSpan extends WidgetSpan {
+  const _DimensionAlignedWidgetSpan({
+    required super.child,
+    super.alignment = ui.PlaceholderAlignment.bottom,
+    super.baseline,
+    super.style,
+  });
+
+  @override
+  void build(
+    ui.ParagraphBuilder builder, {
+    TextScaler textScaler = TextScaler.noScaling,
+    List<PlaceholderDimensions>? dimensions,
+  }) {
+    assert(debugAssertIsValid());
+    assert(dimensions != null);
+    final bool hasStyle = style != null;
+    if (hasStyle) {
+      builder.pushStyle(style!.getTextStyle(textScaler: textScaler));
+    }
+    assert(builder.placeholderCount < dimensions!.length);
+    final PlaceholderDimensions currentDimensions =
+        dimensions![builder.placeholderCount];
+    builder.addPlaceholder(
+      currentDimensions.size.width,
+      currentDimensions.size.height,
+      currentDimensions.alignment,
+      baseline: currentDimensions.baseline,
+      baselineOffset: currentDimensions.baselineOffset,
+    );
+    if (hasStyle) {
+      builder.pop();
+    }
+  }
+}
+
+InlineSpan _wrapMixedAlignmentWidgetSpans(InlineSpan root) {
+  ui.PlaceholderAlignment? firstAlignment;
+  TextBaseline? firstBaseline;
+  bool seenFirst = false;
+  bool hasMixed = false;
+
+  void scan(InlineSpan span) {
+    if (hasMixed) {
+      return;
+    }
+    if (span is WidgetSpan && span.runtimeType == WidgetSpan) {
+      if (!seenFirst) {
+        seenFirst = true;
+        firstAlignment = span.alignment;
+        firstBaseline = span.baseline;
+      } else if (span.alignment != firstAlignment ||
+          span.baseline != firstBaseline) {
+        hasMixed = true;
+      }
+      return;
+    }
+    if (span is TextSpan && span.children != null) {
+      for (final InlineSpan child in span.children!) {
+        scan(child);
+        if (hasMixed) {
+          return;
+        }
+      }
+    }
+  }
+
+  scan(root);
+  if (!hasMixed) {
+    return root;
+  }
+
+  InlineSpan rewrite(InlineSpan span) {
+    if (span is WidgetSpan && span.runtimeType == WidgetSpan) {
+      return _DimensionAlignedWidgetSpan(
+        child: span.child,
+        alignment: span.alignment,
+        baseline: span.baseline,
+        style: span.style,
+      );
+    }
+    if (span is TextSpan &&
+        span.runtimeType == TextSpan &&
+        span.children != null) {
+      return TextSpan(
+        text: span.text,
+        children: span.children!.map(rewrite).toList(growable: false),
+        style: span.style,
+        recognizer: span.recognizer,
+        mouseCursor: span.mouseCursor,
+        onEnter: span.onEnter,
+        onExit: span.onExit,
+        semanticsLabel: span.semanticsLabel,
+        semanticsIdentifier: span.semanticsIdentifier,
+        locale: span.locale,
+        spellOut: span.spellOut,
+      );
+    }
+    return span;
+  }
+
+  return rewrite(root);
+}
+
+final class _RtlPermutationResult {
+  const _RtlPermutationResult({
+    required this.permutation,
+    required this.slotLines,
+    required this.lineTops,
+    required this.lineBottoms,
+  });
+
+  const _RtlPermutationResult.identity()
+    : permutation = null,
+      slotLines = null,
+      lineTops = null,
+      lineBottoms = null;
+
+  final List<int>? permutation;
+  final List<int>? slotLines;
+  final List<double>? lineTops;
+  final List<double>? lineBottoms;
+}
+
+final class _NeighborBox {
+  const _NeighborBox({required this.box, required this.isNumericCluster});
+
+  final ui.TextBox box;
+  final bool isNumericCluster;
+}
+
+bool _isSameRunNeighbor(_NeighborBox neighbor, TextDirection placeholderDir) =>
+    neighbor.box.direction == placeholderDir ||
+    (placeholderDir == TextDirection.rtl && neighbor.isNumericCluster);
+
+bool _placeholderDimensionsEqual(
+  List<PlaceholderDimensions>? a,
+  List<PlaceholderDimensions> b,
+) {
+  if (a == null || a.length != b.length) {
+    return false;
+  }
+  for (int i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+List<PlaceholderDimensions> _permutePlaceholderDimensions(
+  List<PlaceholderDimensions> logicalDims,
+  List<int> sigma,
+) {
+  final List<PlaceholderDimensions> permuted = List<PlaceholderDimensions>.of(
+    logicalDims,
+    growable: false,
+  );
+  final int count = math.min(logicalDims.length, sigma.length);
+  for (int i = 0; i < count; i++) {
+    final int slotIndex = sigma[i];
+    if (slotIndex >= 0 && slotIndex < permuted.length) {
+      permuted[slotIndex] = logicalDims[i];
+    }
+  }
+  return permuted;
+}
+
+bool _rtlBoxesMatchPermutation({
+  required List<ui.TextBox> boxes,
+  required List<int> sigma,
+  required List<PlaceholderDimensions> logicalDims,
+  required List<int>? slotLines,
+  required List<double>? lineTops,
+  required List<double>? lineBottoms,
+}) {
+  if (boxes.length != sigma.length) {
+    return false;
+  }
+  for (int i = 0; i < sigma.length; i++) {
+    final int slotIndex = sigma[i];
+    if (slotIndex < 0 || slotIndex >= boxes.length) {
+      return false;
+    }
+    final ui.TextBox slot = boxes[slotIndex];
+    final double expectedWidth = logicalDims[i].size.width;
+    if (((slot.right - slot.left) - expectedWidth).abs() > 0.5) {
+      return false;
+    }
+  }
+  if (slotLines != null &&
+      lineTops != null &&
+      lineBottoms != null &&
+      slotLines.length == boxes.length) {
+    for (int k = 0; k < boxes.length; k++) {
+      final int line = slotLines[k];
+      if (line < 0 || line >= lineTops.length || line >= lineBottoms.length) {
+        return false;
+      }
+      final double midY = (boxes[k].top + boxes[k].bottom) * 0.5;
+      if (midY < lineTops[line] - 0.5 || midY > lineBottoms[line] + 0.5) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+bool _hasHardLineWithMultiplePlaceholders(String plainText) {
+  int countOnLine = 0;
+  for (int i = 0; i < plainText.length; i++) {
+    final int cu = plainText.codeUnitAt(i);
+    if (cu == 0x0A) {
+      countOnLine = 0;
+    } else if (cu == PlaceholderSpan.placeholderCodeUnit) {
+      countOnLine++;
+      if (countOnLine >= 2) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+List<int> _collectPlaceholderOffsets(String plainText) {
+  final List<int> offsets = <int>[];
+  for (int i = 0; i < plainText.length; i++) {
+    if (plainText.codeUnitAt(i) == PlaceholderSpan.placeholderCodeUnit) {
+      offsets.add(i);
+    }
+  }
+  return offsets;
+}
+
+const double _kPlaceholderEdgeTolerance = 2.0;
+
+final class _IndexedPlaceholderBox {
+  const _IndexedPlaceholderBox({
+    required this.box,
+    required this.globalSlotIndex,
+  });
+
+  final ui.TextBox box;
+  final int globalSlotIndex;
+}
+
+final class _SlotAnchorCandidate {
+  const _SlotAnchorCandidate({
+    required this.logicalIndex,
+    required this.slotIndex,
+    required this.hits,
+    required this.edgeErr,
+    required this.preferRightSlot,
+  });
+
+  final int logicalIndex;
+  final int slotIndex;
+  final int hits;
+  final double edgeErr;
+  final bool preferRightSlot;
+}
+
+void _reverseIntRange(List<int> list, int start, int end) {
+  int left = start;
+  int right = end - 1;
+  while (left < right) {
+    final int tmp = list[left];
+    list[left] = list[right];
+    list[right] = tmp;
+    left++;
+    right--;
+  }
+}
+
+bool _isPotentialRtlCodeUnit(int cu) {
+  if (cu < 0x0590) {
+    return false;
+  }
+  return cu <= 0x08FF ||
+      cu == 0x200F ||
+      cu == 0x202B ||
+      cu == 0x202E ||
+      cu == 0x2067 ||
+      (cu >= 0xFB1D && cu <= 0xFDFF) ||
+      (cu >= 0xFE70 && cu <= 0xFEFF) ||
+      cu == 0xD802 ||
+      cu == 0xD803 ||
+      cu == 0xD83A ||
+      cu == 0xD83B;
+}
+
+bool _hasRtlCodeUnit(String text) =>
+    _hasRtlCodeUnitInRange(text, 0, text.length);
+
+bool _hasRtlCodeUnitInRange(String text, int start, int end) {
+  for (int i = start; i < end; i++) {
+    if (_isPotentialRtlCodeUnit(text.codeUnitAt(i))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool _isBidiControlCodeUnit(int cu) =>
+    cu == 0x200E ||
+    cu == 0x200F ||
+    cu == 0x061C ||
+    (cu >= 0x202A && cu <= 0x202E) ||
+    (cu >= 0x2066 && cu <= 0x2069);
+
+int _strongBidiDirOfCodePoint(int cp) {
+  if ((cp >= 0x41 && cp <= 0x5A) ||
+      (cp >= 0x61 && cp <= 0x7A) ||
+      cp == 0x200E ||
+      cp == 0x202A ||
+      cp == 0x202D ||
+      cp == 0x2066) {
+    return 1;
+  }
+  if (cp == 0x200F ||
+      cp == 0x061C ||
+      cp == 0x202B ||
+      cp == 0x202E ||
+      cp == 0x2067) {
+    return -1;
+  }
+  if ((cp >= 0x0590 && cp <= 0x08FF && cp != 0x060C) ||
+      (cp >= 0xFB1D && cp <= 0xFDFF && cp != 0xFD3E && cp != 0xFD3F) ||
+      (cp >= 0xFE70 && cp <= 0xFEFC) ||
+      (cp >= 0x10800 && cp <= 0x10FFF) ||
+      (cp >= 0x1E800 && cp <= 0x1EFFF)) {
+    return -1;
+  }
+  if ((cp >= 0x00C0 && cp <= 0x00D6) ||
+      (cp >= 0x00D8 && cp <= 0x00F6) ||
+      (cp >= 0x00F8 && cp <= 0x02AF) ||
+      (cp >= 0x0370 && cp <= 0x058F) ||
+      (cp >= 0x0900 && cp <= 0x1FFF) ||
+      (cp >= 0x3040 && cp <= 0xA48F) ||
+      (cp >= 0xA4D0 && cp <= 0xD7FF) ||
+      (cp >= 0xF900 && cp <= 0xFAFF) ||
+      (cp >= 0xFF21 && cp <= 0xFF3A) ||
+      (cp >= 0xFF41 && cp <= 0xFF5A) ||
+      (cp >= 0xFF66 && cp <= 0xFFDC) ||
+      (cp >= 0x10000 && cp <= 0x107FF) ||
+      (cp >= 0x11000 && cp <= 0x1E7FF) ||
+      (cp >= 0x20000 && cp <= 0x3FFFF)) {
+    return 1;
+  }
+  return 0;
+}
+
+TextDirection _resolvePlaceholderDirection(
+  String plainText,
+  int phOffset,
+  TextDirection paragraphDirection,
+) {
+  int prevStrong = 0;
+  for (int i = phOffset - 1; i >= 0; i--) {
+    final int cu = plainText.codeUnitAt(i);
+    if (cu == 0x0A) {
+      break;
+    }
+    int cp = cu;
+    if (cu >= 0xDC00 && cu <= 0xDFFF && i > 0) {
+      final int high = plainText.codeUnitAt(i - 1);
+      if (high >= 0xD800 && high <= 0xDBFF) {
+        cp = 0x10000 + ((high - 0xD800) << 10) + (cu - 0xDC00);
+        i--;
+      }
+    }
+    final int dir = _strongBidiDirOfCodePoint(cp);
+    if (dir != 0) {
+      prevStrong = dir;
+      break;
+    }
+  }
+
+  int nextStrong = 0;
+  for (int i = phOffset + 1; i < plainText.length; i++) {
+    final int cu = plainText.codeUnitAt(i);
+    if (cu == 0x0A) {
+      break;
+    }
+    if (cu >= 0x30 && cu <= 0x39) {
+      nextStrong = prevStrong != 0
+          ? prevStrong
+          : (paragraphDirection == TextDirection.rtl ? -1 : 1);
+      break;
+    }
+    int cp = cu;
+    if (cu >= 0xD800 && cu <= 0xDBFF && i + 1 < plainText.length) {
+      final int low = plainText.codeUnitAt(i + 1);
+      if (low >= 0xDC00 && low <= 0xDFFF) {
+        cp = 0x10000 + ((cu - 0xD800) << 10) + (low - 0xDC00);
+        i++;
+      }
+    }
+    final int dir = _strongBidiDirOfCodePoint(cp);
+    if (dir != 0) {
+      nextStrong = dir;
+      break;
+    }
+  }
+
+  if (prevStrong != 0 && prevStrong == nextStrong) {
+    return prevStrong < 0 ? TextDirection.rtl : TextDirection.ltr;
+  }
+  return paragraphDirection;
+}
+
+bool _hasStrongDirInRange(
+  String plainText,
+  int start,
+  int end,
+  TextDirection targetDir,
+) {
+  final int want = targetDir == TextDirection.rtl ? -1 : 1;
+  for (int i = start; i < end; i++) {
+    final int cu = plainText.codeUnitAt(i);
+    if (cu == 0x0A) {
+      return true;
+    }
+    int cp = cu;
+    if (cu >= 0xD800 && cu <= 0xDBFF && i + 1 < end) {
+      final int low = plainText.codeUnitAt(i + 1);
+      if (low >= 0xDC00 && low <= 0xDFFF) {
+        cp = 0x10000 + ((cu - 0xD800) << 10) + (low - 0xDC00);
+        i++;
+      }
+    }
+    if (_strongBidiDirOfCodePoint(cp) == want) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool _isDigitCodeUnit(int cu) =>
+    (cu >= 0x30 && cu <= 0x39) ||
+    (cu >= 0x0660 && cu <= 0x0669) ||
+    (cu >= 0x06F0 && cu <= 0x06F9);
+
+bool _isNumericSeparatorCodeUnit(int cu) =>
+    cu == 0x2E || cu == 0x2C || cu == 0x3A || cu == 0x066B || cu == 0x066C;
+
+ui.TextBox? _unionLineBoxes(
+  List<ui.TextBox> boxes,
+  double lineTop,
+  double lineBottom,
+) {
+  double? minLeft;
+  double? minTop;
+  double? maxRight;
+  double? maxBottom;
+  TextDirection? dir;
+  for (final ui.TextBox box in boxes) {
+    final double midY = (box.top + box.bottom) * 0.5;
+    if (midY < lineTop - 0.5 || midY > lineBottom + 0.5) {
+      continue;
+    }
+    if ((box.right - box.left).abs() <= 0.01) {
+      continue;
+    }
+    minLeft = minLeft == null ? box.left : math.min(minLeft, box.left);
+    minTop = minTop == null ? box.top : math.min(minTop, box.top);
+    maxRight = maxRight == null ? box.right : math.max(maxRight, box.right);
+    maxBottom = maxBottom == null
+        ? box.bottom
+        : math.max(maxBottom, box.bottom);
+    dir ??= box.direction;
+  }
+  if (minLeft == null || dir == null) {
+    return null;
+  }
+  return ui.TextBox.fromLTRBD(minLeft, minTop!, maxRight!, maxBottom!, dir);
+}
+
+_NeighborBox? _findPrevVisibleBox(
+  TextPainter probe,
+  String plainText,
+  int prevStop,
+  int endExclusive,
+  double lineTop,
+  double lineBottom,
+) {
+  int end = endExclusive;
+  while (end > prevStop &&
+      _isBidiControlCodeUnit(plainText.codeUnitAt(end - 1))) {
+    end--;
+  }
+  if (end <= prevStop || plainText.codeUnitAt(end - 1) == 0x0A) {
+    return null;
+  }
+  if (_isDigitCodeUnit(plainText.codeUnitAt(end - 1))) {
+    int clusterStart = end - 1;
+    while (clusterStart > prevStop) {
+      final int cu = plainText.codeUnitAt(clusterStart - 1);
+      if (_isDigitCodeUnit(cu)) {
+        clusterStart--;
+      } else if (_isNumericSeparatorCodeUnit(cu) &&
+          clusterStart - 2 >= prevStop &&
+          _isDigitCodeUnit(plainText.codeUnitAt(clusterStart - 2))) {
+        clusterStart -= 2;
+      } else {
+        break;
+      }
+    }
+    final List<ui.TextBox> clusterBoxes = probe.getBoxesForSelection(
+      TextSelection(baseOffset: clusterStart, extentOffset: end),
+      boxHeightStyle: ui.BoxHeightStyle.max,
+    );
+    final ui.TextBox? union = _unionLineBoxes(
+      clusterBoxes,
+      lineTop,
+      lineBottom,
+    );
+    if (union != null) {
+      return _NeighborBox(box: union, isNumericCluster: true);
+    }
+  }
+  int start = end - 1;
+  int steps = 0;
+  while (start >= prevStop && steps < 32) {
+    steps++;
+    if (plainText.codeUnitAt(start) == 0x0A) {
+      return null;
+    }
+    final List<ui.TextBox> boxes = probe.getBoxesForSelection(
+      TextSelection(baseOffset: start, extentOffset: end),
+      boxHeightStyle: ui.BoxHeightStyle.max,
+    );
+    if (boxes.isNotEmpty) {
+      final ui.TextBox box = boxes.first;
+      final double midY = (box.top + box.bottom) * 0.5;
+      if (midY < lineTop - 0.5 || midY > lineBottom + 0.5) {
+        return null;
+      }
+      if ((box.right - box.left).abs() > 0.01) {
+        return _NeighborBox(box: box, isNumericCluster: false);
+      }
+      end = start;
+      while (end > prevStop &&
+          _isBidiControlCodeUnit(plainText.codeUnitAt(end - 1))) {
+        end--;
+      }
+      if (end <= prevStop || plainText.codeUnitAt(end - 1) == 0x0A) {
+        return null;
+      }
+      start = end - 1;
+      continue;
+    }
+    start--;
+  }
+  return null;
+}
+
+_NeighborBox? _findNextVisibleBox(
+  TextPainter probe,
+  String plainText,
+  int startInclusive,
+  int nextStop,
+  double lineTop,
+  double lineBottom,
+) {
+  int start = startInclusive;
+  while (start < nextStop &&
+      _isBidiControlCodeUnit(plainText.codeUnitAt(start))) {
+    start++;
+  }
+  if (start >= nextStop || plainText.codeUnitAt(start) == 0x0A) {
+    return null;
+  }
+  if (_isDigitCodeUnit(plainText.codeUnitAt(start))) {
+    int clusterEnd = start + 1;
+    while (clusterEnd < nextStop) {
+      final int cu = plainText.codeUnitAt(clusterEnd);
+      if (_isDigitCodeUnit(cu)) {
+        clusterEnd++;
+      } else if (_isNumericSeparatorCodeUnit(cu) &&
+          clusterEnd + 1 < nextStop &&
+          _isDigitCodeUnit(plainText.codeUnitAt(clusterEnd + 1))) {
+        clusterEnd += 2;
+      } else {
+        break;
+      }
+    }
+    final List<ui.TextBox> clusterBoxes = probe.getBoxesForSelection(
+      TextSelection(baseOffset: start, extentOffset: clusterEnd),
+      boxHeightStyle: ui.BoxHeightStyle.max,
+    );
+    final ui.TextBox? union = _unionLineBoxes(
+      clusterBoxes,
+      lineTop,
+      lineBottom,
+    );
+    if (union != null) {
+      return _NeighborBox(box: union, isNumericCluster: true);
+    }
+  }
+  int end = start + 1;
+  int steps = 0;
+  while (end <= nextStop && steps < 32) {
+    steps++;
+    if (plainText.codeUnitAt(end - 1) == 0x0A) {
+      return null;
+    }
+    final List<ui.TextBox> boxes = probe.getBoxesForSelection(
+      TextSelection(baseOffset: start, extentOffset: end),
+      boxHeightStyle: ui.BoxHeightStyle.max,
+    );
+    if (boxes.isNotEmpty) {
+      final ui.TextBox box = boxes.first;
+      final double midY = (box.top + box.bottom) * 0.5;
+      if (midY < lineTop - 0.5 || midY > lineBottom + 0.5) {
+        return null;
+      }
+      if ((box.right - box.left).abs() > 0.01) {
+        return _NeighborBox(box: box, isNumericCluster: false);
+      }
+      start = end;
+      while (start < nextStop &&
+          _isBidiControlCodeUnit(plainText.codeUnitAt(start))) {
+        start++;
+      }
+      if (start >= nextStop || plainText.codeUnitAt(start) == 0x0A) {
+        return null;
+      }
+      end = start + 1;
+      continue;
+    }
+    end++;
+  }
+  return null;
+}
+
 final class _SafeRichText extends RichText {
   _SafeRichText({
     super.key,
-    required super.text,
+    required InlineSpan text,
     super.textAlign = TextAlign.start,
     super.textDirection,
     super.softWrap = true,
@@ -867,7 +2300,7 @@ final class _SafeRichText extends RichText {
     super.selectionRegistrar,
     super.selectionColor,
     this.onDidLayout,
-  });
+  }) : super(text: _wrapMixedAlignmentWidgetSpans(text));
 
   final VoidCallback? onDidLayout;
 

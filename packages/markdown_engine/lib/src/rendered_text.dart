@@ -2,6 +2,7 @@ import 'package:meta/meta.dart';
 
 import 'ast.dart';
 import 'debug_counters.dart';
+import 'entities.dart';
 import 'html_block_parser.dart';
 
 /// Contiguous slice of [MarkdownRenderedText.text] mapped to the
@@ -344,6 +345,9 @@ final class _RenderedTextAstBuilder {
   final List<String> _chunks = <String>[];
   final List<MarkdownRenderedSpan> _spans = <MarkdownRenderedSpan>[];
   int _renderedLen = 0;
+  bool _afterLineBreak = false;
+  bool _spaceBeforeDroppedHtml = false;
+  bool _trailingAsciiWs = false;
 
   String get text => _chunks.isEmpty ? '' : _chunks.join();
 
@@ -631,36 +635,268 @@ final class _RenderedTextAstBuilder {
     }
   }
 
-  void _writeInlines(List<MarkdownInlineNode> nodes, int offD, int lineD) {
-    for (int i = 0; i < nodes.length; i++) {
-      _writeInline(nodes[i], offD, lineD);
+  void _clearInlineWsState() {
+    _afterLineBreak = false;
+    _spaceBeforeDroppedHtml = false;
+    _trailingAsciiWs = false;
+  }
+
+  void _recordDroppedRawHtml() {
+    if (_trailingAsciiWs) {
+      _spaceBeforeDroppedHtml = true;
     }
   }
 
-  void _writeInline(MarkdownInlineNode node, int offD, int lineD) {
+  void _writeInlines(List<MarkdownInlineNode> nodes, int offD, int lineD) {
+    _clearInlineWsState();
+    _writeInlineRange(nodes, offD, lineD);
+  }
+
+  void _writeWidgetInlineRange(
+    List<MarkdownInlineNode> nodes,
+    int offD,
+    int lineD, {
+    int start = 0,
+    int? end,
+    Map<int, int>? rawPairCloseByOpen,
+    int inlineHtmlDepth = 0,
+    int kbdDepth = 0,
+  }) {
+    _clearInlineWsState();
+    _writeInlineRange(
+      nodes,
+      offD,
+      lineD,
+      start: start,
+      end: end,
+      rawPairCloseByOpen: rawPairCloseByOpen,
+      inlineHtmlDepth: inlineHtmlDepth,
+      kbdDepth: kbdDepth,
+    );
+    _clearInlineWsState();
+  }
+
+  void _writeInlineRange(
+    List<MarkdownInlineNode> nodes,
+    int offD,
+    int lineD, {
+    int start = 0,
+    int? end,
+    Map<int, int>? rawPairCloseByOpen,
+    int inlineHtmlDepth = 0,
+    int kbdDepth = 0,
+  }) {
+    final int limit = end ?? nodes.length;
+    for (int i = start; i < limit; i++) {
+      final MarkdownInlineNode node = nodes[i];
+      if (node is RawHtmlInlineNode) {
+        _countVisit();
+        final _RawWidgetPairDirective directive = _parseRawWidgetPairDirective(
+          node.html,
+        );
+        switch (directive.kind) {
+          case _RawWidgetPairKind.openSub:
+          case _RawWidgetPairKind.openSup:
+            if (inlineHtmlDepth >= _maxRenderedInlineHtmlDepth) {
+              _recordDroppedRawHtml();
+              break;
+            }
+            rawPairCloseByOpen ??= _computeRawWidgetPairCloses(
+              nodes,
+              start,
+              limit,
+            );
+            final int? closeIndex = rawPairCloseByOpen[i];
+            if (closeIndex != null && closeIndex < limit) {
+              if (i + 1 < closeIndex) {
+                _writeWidgetInlineRange(
+                  nodes,
+                  offD,
+                  lineD,
+                  start: i + 1,
+                  end: closeIndex,
+                  rawPairCloseByOpen: rawPairCloseByOpen,
+                  inlineHtmlDepth: inlineHtmlDepth + 1,
+                  kbdDepth: kbdDepth,
+                );
+              } else {
+                _recordDroppedRawHtml();
+              }
+              _countVisit();
+              i = closeIndex;
+            } else {
+              _recordDroppedRawHtml();
+            }
+          case _RawWidgetPairKind.openAbbr:
+            if (inlineHtmlDepth >= _maxRenderedInlineHtmlDepth) {
+              _recordDroppedRawHtml();
+              break;
+            }
+            rawPairCloseByOpen ??= _computeRawWidgetPairCloses(
+              nodes,
+              start,
+              limit,
+            );
+            final int? closeIndex = rawPairCloseByOpen[i];
+            if (closeIndex != null && closeIndex < limit) {
+              if (i + 1 < closeIndex) {
+                if (directive.hasNonEmptyTitle) {
+                  _writeWidgetInlineRange(
+                    nodes,
+                    offD,
+                    lineD,
+                    start: i + 1,
+                    end: closeIndex,
+                    rawPairCloseByOpen: rawPairCloseByOpen,
+                    inlineHtmlDepth: inlineHtmlDepth + 1,
+                    kbdDepth: kbdDepth,
+                  );
+                } else {
+                  _recordDroppedRawHtml();
+                  _writeInlineRange(
+                    nodes,
+                    offD,
+                    lineD,
+                    start: i + 1,
+                    end: closeIndex,
+                    rawPairCloseByOpen: rawPairCloseByOpen,
+                    inlineHtmlDepth: inlineHtmlDepth + 1,
+                    kbdDepth: kbdDepth,
+                  );
+                  _recordDroppedRawHtml();
+                }
+              } else {
+                _recordDroppedRawHtml();
+              }
+              _countVisit();
+              i = closeIndex;
+            } else {
+              _recordDroppedRawHtml();
+            }
+          case _RawWidgetPairKind.closeSub:
+          case _RawWidgetPairKind.closeSup:
+          case _RawWidgetPairKind.closeAbbr:
+          case _RawWidgetPairKind.none:
+            _recordDroppedRawHtml();
+        }
+        continue;
+      }
+      _writeInline(
+        node,
+        offD,
+        lineD,
+        inlineHtmlDepth: inlineHtmlDepth,
+        kbdDepth: kbdDepth,
+      );
+    }
+  }
+
+  void _writeInline(
+    MarkdownInlineNode node,
+    int offD,
+    int lineD, {
+    int inlineHtmlDepth = 0,
+    int kbdDepth = 0,
+  }) {
     _countVisit();
     switch (node) {
       case TextNode():
-        _emitRun(node.text, node, offD, lineD);
+        final String text = (_afterLineBreak || _spaceBeforeDroppedHtml)
+            ? _stripLeadingAsciiSpaceOrTab(node.text)
+            : node.text;
+        if (text.isNotEmpty) {
+          _emitRun(text, node, offD, lineD);
+          _afterLineBreak = false;
+          _spaceBeforeDroppedHtml = false;
+          _trailingAsciiWs = _endsWithAsciiSpaceOrTab(text);
+        }
       case SoftBreakNode():
-        _emitRun(_softBreakAsHardBreak ? '\n' : ' ', node, offD, lineD);
+        if (_softBreakAsHardBreak) {
+          _emitRun('\n', node, offD, lineD);
+          _afterLineBreak = true;
+          _spaceBeforeDroppedHtml = false;
+          _trailingAsciiWs = false;
+        } else if (!_afterLineBreak && !_spaceBeforeDroppedHtml) {
+          _emitRun(' ', node, offD, lineD);
+          _trailingAsciiWs = true;
+        }
       case HardBreakNode():
       case InlineBreakNode():
         _emitRun('\n', node, offD, lineD);
+        _afterLineBreak = true;
+        _spaceBeforeDroppedHtml = false;
+        _trailingAsciiWs = false;
       case CodeSpanNode():
         _emitRun(node.literal, node, offD, lineD);
+        _clearInlineWsState();
       case EmphasisNode():
-        _writeInlines(rawEmphasisChildren(node), offD, lineD);
+        _writeInlineRange(
+          rawEmphasisChildren(node),
+          offD,
+          lineD,
+          inlineHtmlDepth: inlineHtmlDepth,
+          kbdDepth: kbdDepth,
+        );
       case StrongNode():
-        _writeInlines(rawStrongChildren(node), offD, lineD);
+        _writeInlineRange(
+          rawStrongChildren(node),
+          offD,
+          lineD,
+          inlineHtmlDepth: inlineHtmlDepth,
+          kbdDepth: kbdDepth,
+        );
       case StrikethroughNode():
-        _writeInlines(rawStrikethroughChildren(node), offD, lineD);
+        _writeInlineRange(
+          rawStrikethroughChildren(node),
+          offD,
+          lineD,
+          inlineHtmlDepth: inlineHtmlDepth,
+          kbdDepth: kbdDepth,
+        );
       case HighlightNode():
-        _writeInlines(rawHighlightChildren(node), offD, lineD);
+        _writeInlineRange(
+          rawHighlightChildren(node),
+          offD,
+          lineD,
+          inlineHtmlDepth: inlineHtmlDepth,
+          kbdDepth: kbdDepth,
+        );
       case SubscriptNode():
-        _writeInlines(rawSubscriptChildren(node), offD, lineD);
+        if (inlineHtmlDepth >= _maxRenderedInlineHtmlDepth) {
+          _writeInlineRange(
+            rawSubscriptChildren(node),
+            offD,
+            lineD,
+            inlineHtmlDepth: inlineHtmlDepth,
+            kbdDepth: kbdDepth,
+          );
+        } else {
+          _writeWidgetInlineRange(
+            rawSubscriptChildren(node),
+            offD,
+            lineD,
+            inlineHtmlDepth: inlineHtmlDepth + 1,
+            kbdDepth: kbdDepth,
+          );
+        }
       case SuperscriptNode():
-        _writeInlines(rawSuperscriptChildren(node), offD, lineD);
+        if (inlineHtmlDepth >= _maxRenderedInlineHtmlDepth) {
+          _writeInlineRange(
+            rawSuperscriptChildren(node),
+            offD,
+            lineD,
+            inlineHtmlDepth: inlineHtmlDepth,
+            kbdDepth: kbdDepth,
+          );
+        } else {
+          _writeWidgetInlineRange(
+            rawSuperscriptChildren(node),
+            offD,
+            lineD,
+            inlineHtmlDepth: inlineHtmlDepth + 1,
+            kbdDepth: kbdDepth,
+          );
+        }
       case LinkNode():
         if (node.isAutolink) {
           final _RenderedTextAstBuilder inner = _RenderedTextAstBuilder(
@@ -668,25 +904,320 @@ final class _RenderedTextAstBuilder {
             softBreakAsHardBreak: _softBreakAsHardBreak,
           ).._writeInlines(rawLinkChildren(node), offD, lineD);
           _emitRun(inner.text, node, offD, lineD);
+          if (inner.text.isNotEmpty) {
+            _afterLineBreak = false;
+            _spaceBeforeDroppedHtml = false;
+            _trailingAsciiWs = _endsWithAsciiSpaceOrTab(inner.text);
+          }
         } else {
-          _writeInlines(rawLinkChildren(node), offD, lineD);
+          _writeInlineRange(
+            rawLinkChildren(node),
+            offD,
+            lineD,
+            inlineHtmlDepth: inlineHtmlDepth,
+            kbdDepth: kbdDepth,
+          );
         }
       case ImageNode():
         _emitRun(node.alt, node, offD, lineD);
+        _clearInlineWsState();
       case PictureInlineNode():
         _emitRun(node.alt, node, offD, lineD);
+        _clearInlineWsState();
       case MathInlineNode():
         _emitRun(node.latex, node, offD, lineD);
+        _clearInlineWsState();
       case FootnoteRefNode():
         _emitRun('[${node.index}]', node, offD, lineD);
+        _clearInlineWsState();
       case KbdInlineNode():
-        _writeInlines(rawKbdChildren(node), offD, lineD);
+        if (kbdDepth >= _maxRenderedVisualKbdDepth) {
+          _writeInlineRange(
+            rawKbdChildren(node),
+            offD,
+            lineD,
+            inlineHtmlDepth: inlineHtmlDepth,
+            kbdDepth: kbdDepth + 1,
+          );
+        } else {
+          _writeWidgetInlineRange(
+            rawKbdChildren(node),
+            offD,
+            lineD,
+            inlineHtmlDepth: inlineHtmlDepth,
+            kbdDepth: kbdDepth + 1,
+          );
+        }
       case AbbrInlineNode():
-        _writeInlines(rawAbbrChildren(node), offD, lineD);
+        if (inlineHtmlDepth >= _maxRenderedInlineHtmlDepth) {
+          _writeInlineRange(
+            rawAbbrChildren(node),
+            offD,
+            lineD,
+            inlineHtmlDepth: inlineHtmlDepth,
+            kbdDepth: kbdDepth,
+          );
+        } else {
+          _writeWidgetInlineRange(
+            rawAbbrChildren(node),
+            offD,
+            lineD,
+            inlineHtmlDepth: inlineHtmlDepth + 1,
+            kbdDepth: kbdDepth,
+          );
+        }
       case AnchorInlineNode():
-        _writeInlines(rawAnchorChildren(node), offD, lineD);
+        _recordDroppedRawHtml();
+        _writeInlineRange(
+          rawAnchorChildren(node),
+          offD,
+          lineD,
+          inlineHtmlDepth: inlineHtmlDepth,
+          kbdDepth: kbdDepth,
+        );
       case RawHtmlInlineNode():
+        _recordDroppedRawHtml();
+    }
+  }
+}
+
+const int _maxRenderedVisualKbdDepth = 2;
+const int _maxRenderedInlineHtmlDepth = 32;
+
+enum _RawWidgetPairKind {
+  none,
+  openSub,
+  closeSub,
+  openSup,
+  closeSup,
+  openAbbr,
+  closeAbbr,
+}
+
+final class _RawWidgetPairDirective {
+  const _RawWidgetPairDirective(this.kind, [this.hasNonEmptyTitle = false]);
+
+  static const _RawWidgetPairDirective none = _RawWidgetPairDirective(
+    _RawWidgetPairKind.none,
+  );
+
+  final _RawWidgetPairKind kind;
+  final bool hasNonEmptyTitle;
+}
+
+bool _isRenderedHtmlWhitespace(int cu) =>
+    cu == 0x20 || cu == 0x09 || cu == 0x0A || cu == 0x0C || cu == 0x0D;
+
+_RawWidgetPairDirective _parseAbbrOpenWidgetDirective(
+  String rawHtml,
+  int start,
+  int end,
+) {
+  int i = start;
+  String? title;
+  bool selfClosing = false;
+
+  while (i < end) {
+    while (i < end && _isRenderedHtmlWhitespace(rawHtml.codeUnitAt(i))) {
+      i++;
+    }
+    if (i >= end) {
+      break;
+    }
+    final int cu = rawHtml.codeUnitAt(i);
+    if (cu == 0x2F) {
+      if (i == end - 1) {
+        selfClosing = true;
+      }
+      i++;
+      continue;
+    }
+    final int attrNameStart = i;
+    while (i < end) {
+      final int c = rawHtml.codeUnitAt(i);
+      if (_isRenderedHtmlWhitespace(c) || c == 0x3D || c == 0x2F) {
+        break;
+      }
+      i++;
+    }
+    if (i == attrNameStart) {
+      i++;
+      continue;
+    }
+    final String attrName = rawHtml.substring(attrNameStart, i).toLowerCase();
+    while (i < end && _isRenderedHtmlWhitespace(rawHtml.codeUnitAt(i))) {
+      i++;
+    }
+    String rawVal = '';
+    if (i < end && rawHtml.codeUnitAt(i) == 0x3D) {
+      i++;
+      while (i < end && _isRenderedHtmlWhitespace(rawHtml.codeUnitAt(i))) {
+        i++;
+      }
+      if (i < end) {
+        final int q = rawHtml.codeUnitAt(i);
+        if (q == 0x22 || q == 0x27) {
+          i++;
+          final int valStart = i;
+          while (i < end && rawHtml.codeUnitAt(i) != q) {
+            i++;
+          }
+          rawVal = rawHtml.substring(valStart, i);
+          if (i < end && rawHtml.codeUnitAt(i) == q) {
+            i++;
+          }
+        } else {
+          final int valStart = i;
+          while (i < end && !_isRenderedHtmlWhitespace(rawHtml.codeUnitAt(i))) {
+            i++;
+          }
+          if (i == end && i > valStart && rawHtml.codeUnitAt(i - 1) == 0x2F) {
+            rawVal = rawHtml.substring(valStart, i - 1);
+            selfClosing = true;
+          } else {
+            rawVal = rawHtml.substring(valStart, i);
+          }
+        }
+      }
+    }
+    if (attrName == 'title' && title == null) {
+      title = decodeHtmlEntities(rawVal).trim();
+    }
+  }
+
+  if (selfClosing) {
+    return _RawWidgetPairDirective.none;
+  }
+  return _RawWidgetPairDirective(
+    _RawWidgetPairKind.openAbbr,
+    title != null && title.isNotEmpty,
+  );
+}
+
+_RawWidgetPairDirective _parseRawWidgetPairDirective(String rawHtml) {
+  final int len = rawHtml.length;
+  if (len < 5 ||
+      rawHtml.codeUnitAt(0) != 0x3C ||
+      rawHtml.codeUnitAt(len - 1) != 0x3E) {
+    return _RawWidgetPairDirective.none;
+  }
+  final bool isClosing = rawHtml.codeUnitAt(1) == 0x2F;
+  final int nameStart = isClosing ? 2 : 1;
+  int pos = nameStart;
+  while (pos < len - 1) {
+    final int cu = rawHtml.codeUnitAt(pos);
+    if ((cu >= 0x41 && cu <= 0x5A) ||
+        (cu >= 0x61 && cu <= 0x7A) ||
+        (cu >= 0x30 && cu <= 0x39)) {
+      pos++;
+    } else {
+      break;
+    }
+  }
+  final int nameLen = pos - nameStart;
+  if (nameLen != 3 && nameLen != 4) {
+    return _RawWidgetPairDirective.none;
+  }
+  if (pos < len - 1) {
+    final int afterCu = rawHtml.codeUnitAt(pos);
+    if (!_isRenderedHtmlWhitespace(afterCu) && (isClosing || afterCu != 0x2F)) {
+      return _RawWidgetPairDirective.none;
+    }
+    if (isClosing) {
+      int scan = pos;
+      while (scan < len - 1) {
+        if (!_isRenderedHtmlWhitespace(rawHtml.codeUnitAt(scan))) {
+          return _RawWidgetPairDirective.none;
+        }
+        scan++;
+      }
+    }
+  }
+  final String tag = rawHtml.substring(nameStart, pos).toLowerCase();
+  final bool isSelfClosing = !isClosing && len >= 4 && rawHtml.endsWith('/>');
+  switch (tag) {
+    case 'sub':
+      if (isClosing) {
+        return const _RawWidgetPairDirective(_RawWidgetPairKind.closeSub);
+      }
+      return isSelfClosing
+          ? _RawWidgetPairDirective.none
+          : const _RawWidgetPairDirective(_RawWidgetPairKind.openSub);
+    case 'sup':
+      if (isClosing) {
+        return const _RawWidgetPairDirective(_RawWidgetPairKind.closeSup);
+      }
+      return isSelfClosing
+          ? _RawWidgetPairDirective.none
+          : const _RawWidgetPairDirective(_RawWidgetPairKind.openSup);
+    case 'abbr':
+      if (isClosing) {
+        return const _RawWidgetPairDirective(_RawWidgetPairKind.closeAbbr);
+      }
+      return _parseAbbrOpenWidgetDirective(rawHtml, pos, len - 1);
+    default:
+      return _RawWidgetPairDirective.none;
+  }
+}
+
+Map<int, int> _computeRawWidgetPairCloses(
+  List<MarkdownInlineNode> nodes,
+  int start,
+  int limit,
+) {
+  final Map<int, int> closeByOpen = <int, int>{};
+  final List<int> subStack = <int>[];
+  final List<int> supStack = <int>[];
+  final List<int> abbrStack = <int>[];
+
+  for (int i = start; i < limit; i++) {
+    final MarkdownInlineNode candidate = nodes[i];
+    if (candidate is! RawHtmlInlineNode) {
+      continue;
+    }
+    switch (_parseRawWidgetPairDirective(candidate.html).kind) {
+      case _RawWidgetPairKind.openSub:
+        subStack.add(i);
+      case _RawWidgetPairKind.closeSub:
+        if (subStack.isNotEmpty) {
+          closeByOpen[subStack.removeLast()] = i;
+        }
+      case _RawWidgetPairKind.openSup:
+        supStack.add(i);
+      case _RawWidgetPairKind.closeSup:
+        if (supStack.isNotEmpty) {
+          closeByOpen[supStack.removeLast()] = i;
+        }
+      case _RawWidgetPairKind.openAbbr:
+        abbrStack.add(i);
+      case _RawWidgetPairKind.closeAbbr:
+        if (abbrStack.isNotEmpty) {
+          closeByOpen[abbrStack.removeLast()] = i;
+        }
+      case _RawWidgetPairKind.none:
         break;
     }
   }
+  return closeByOpen;
+}
+
+String _stripLeadingAsciiSpaceOrTab(String text) {
+  final int len = text.length;
+  int i = 0;
+  while (i < len) {
+    final int cu = text.codeUnitAt(i);
+    if (cu != 0x20 && cu != 0x09) {
+      break;
+    }
+    i++;
+  }
+  return i == 0 ? text : text.substring(i);
+}
+
+bool _endsWithAsciiSpaceOrTab(String text) {
+  if (text.isEmpty) {
+    return false;
+  }
+  final int cu = text.codeUnitAt(text.length - 1);
+  return cu == 0x20 || cu == 0x09;
 }

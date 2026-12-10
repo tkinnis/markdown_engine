@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:test/test.dart';
 
@@ -97,5 +99,258 @@ void main() {
     test('an instance built by hand has no path', () {
       expect(MarkdownRenderedText(text: 'abc').blockPathAt(1), isEmpty);
     });
+  });
+
+  group('inline whitespace collapse in rendered text', () {
+    // Mutation: omit `_spaceBeforeDroppedHtml` tracking on `RawHtmlInlineNode`
+    // in `_RenderedTextAstBuilder._writeInline`, leaving double spaces around
+    // dropped PI/declaration/CDATA nodes.
+    test(
+      'collapses spaces around dropped inline HTML while preserving source plain text',
+      () {
+        final String fixture = File(
+          '../../corpus/github/inputs/inline-pi-decl-cdata.md',
+        ).readAsStringSync();
+        final MarkdownDocument doc = const MarkdownEngine().parse(fixture);
+        final MarkdownRenderedText rendered = doc.renderedTextOf(
+          doc.blocks.single,
+        );
+        expect(rendered.text, 'Inline and and in one paragraph.');
+        expect(
+          doc.toPlainText(style: MarkdownTextStyle.rendered),
+          'Inline and and in one paragraph.',
+        );
+        expect(
+          doc.toPlainText(style: MarkdownTextStyle.source),
+          'Inline  and  and  in one paragraph.',
+        );
+        expect(rendered.spans, isNotEmpty);
+        int cursor = 0;
+        for (final MarkdownRenderedSpan span in rendered.spans) {
+          expect(span.renderedStart, cursor);
+          expect(span.renderedLength, greaterThan(0));
+          cursor = span.renderedEnd;
+        }
+        expect(cursor, rendered.length);
+        final int tail = rendered.text.indexOf('in one paragraph.');
+        expect(rendered.inlineAt(tail), isA<TextNode>());
+        expect(_types(rendered.blockPathAt(tail)), <Type>[ParagraphNode]);
+      },
+    );
+
+    // Mutation: omit `_afterLineBreak` leading-space stripping after
+    // `InlineBreakNode` / `HardBreakNode` / hard `SoftBreakNode`, leaving
+    // leading spaces after newlines.
+    test('strips leading ASCII spaces and tabs after inline and hard breaks', () {
+      final String fixture = File(
+        '../../corpus/github/inputs/comment-extensions-alerts-math-details-kbd.md',
+      ).readAsStringSync();
+      for (final MarkdownOptions opts in const <MarkdownOptions>[
+        MarkdownOptions(),
+        MarkdownOptions.githubComment(),
+      ]) {
+        final MarkdownDocument doc = const MarkdownEngine().parse(
+          fixture,
+          options: opts,
+        );
+        final MarkdownBlockNode alert = doc.blocks.first;
+        expect(
+          doc.renderedTextOf(alert).text,
+          'Tip\nComment alert with inline math x + 1, Enter, and \nbreak.',
+        );
+      }
+
+      const MarkdownEngine engine = MarkdownEngine();
+      final MarkdownDocument brDoc = engine.parse('Line with<br> break.');
+      expect(
+        brDoc.renderedTextOf(brDoc.blocks.single).text,
+        'Line with\nbreak.',
+      );
+
+      final MarkdownDocument tabBrDoc = engine.parse(
+        'Line with<br>   \t break.',
+      );
+      expect(
+        tabBrDoc.renderedTextOf(tabBrDoc.blocks.single).text,
+        'Line with\nbreak.',
+      );
+
+      final MarkdownDocument brSoftDoc = engine.parse('a<br>\nb');
+      expect(brSoftDoc.renderedTextOf(brSoftDoc.blocks.single).text, 'a\nb');
+
+      final MarkdownDocument hardSoftDoc = engine.parse(
+        'a\n b',
+        options: const MarkdownOptions(softBreakAsHardBreak: true),
+      );
+      expect(
+        hardSoftDoc.renderedTextOf(hardSoftDoc.blocks.single).text,
+        'a\nb',
+      );
+    });
+
+    // Mutation: strip spaces unconditionally in prose or inside `CodeSpanNode`,
+    // emit empty `MarkdownRenderedSpan`s when a whitespace-only `TextNode` is
+    // stripped, or leak `_afterLineBreak` across sibling blocks.
+    test(
+      'preserves plain double spaces, code spans, NBSP, empty-node span partitions, and block boundaries',
+      () {
+        const MarkdownEngine engine = MarkdownEngine();
+        final MarkdownDocument plainDoc = engine.parse('keep  two');
+        expect(
+          plainDoc.renderedTextOf(plainDoc.blocks.single).text,
+          'keep  two',
+        );
+
+        final MarkdownDocument codeDoc = engine.parse('a `  code  ` b');
+        expect(
+          codeDoc.renderedTextOf(codeDoc.blocks.single).text,
+          'a  code  b',
+        );
+
+        final MarkdownDocument nbspDoc = engine.parse('a<br>\u00A0nb');
+        expect(
+          nbspDoc.renderedTextOf(nbspDoc.blocks.single).text,
+          'a\n\u00A0nb',
+        );
+
+        final MarkdownDocument emptyBetweenDoc = engine.parse(
+          'a <?pi?>   <?pi?> b',
+        );
+        final MarkdownRenderedText emptyRt = emptyBetweenDoc.renderedTextOf(
+          emptyBetweenDoc.blocks.single,
+        );
+        expect(emptyRt.text, 'a b');
+        for (final MarkdownRenderedSpan span in emptyRt.spans) {
+          expect(span.renderedLength, greaterThan(0));
+        }
+
+        final BlockQuoteNode quote = BlockQuoteNode(
+          blockId: 'q0',
+          children: const <MarkdownBlockNode>[
+            ParagraphNode(
+              blockId: 'p0',
+              children: <MarkdownInlineNode>[
+                TextNode('One'),
+                InlineBreakNode(),
+              ],
+            ),
+            ParagraphNode(
+              blockId: 'p1',
+              children: <MarkdownInlineNode>[TextNode(' Two')],
+            ),
+          ],
+        );
+        final MarkdownDocument synthDoc = MarkdownDocument(
+          source: '',
+          blocks: <MarkdownBlockNode>[quote],
+        );
+        expect(synthDoc.renderedTextOf(quote).text, 'One\n\n\n Two');
+
+        // Mutation: strip leading spaces on `CodeSpanNode.literal` when
+        // `_afterLineBreak` or `_spaceBeforeDroppedHtml` is active -> loses
+        // the two leading spaces inside `` `  code` ``.
+        final MarkdownDocument brCodeDoc = engine.parse('a<br>`  code`');
+        expect(
+          brCodeDoc.renderedTextOf(brCodeDoc.blocks.single).text,
+          'a\n  code',
+        );
+        final MarkdownDocument htmlCodeDoc = engine.parse('a <!--c-->`  code`');
+        expect(
+          htmlCodeDoc.renderedTextOf(htmlCodeDoc.blocks.single).text,
+          'a   code',
+        );
+      },
+    );
+
+    // Mutations:
+    // (a) treat paired raw `<sup>`/`<sub>`/`<abbr title="...">` as flat
+    //     dropped HTML in `_RenderedTextAstBuilder` -> strips `' b'` in
+    //     `'a <sup>1\t</sup> b'`, `'a <sup>x<br></sup> b'`, and
+    //     `'a <abbr title="Hypertext">H </abbr> b'`;
+    // (b) ignore `kbdDepth >= 2` in `_RenderedTextAstBuilder` -> keeps `' b'`
+    //     in `'<kbd><kbd>a<br><kbd> b</kbd></kbd></kbd>'` (`'a\n b'` instead
+    //     of `'a\nb'`).
+    test(
+      'isolates paired raw sup/sub/titled abbr atoms and shares whitespace state at kbd depth >= 2',
+      () {
+        const MarkdownEngine engine = MarkdownEngine();
+
+        final MarkdownDocument supTabDoc = engine.parse('a <sup>1\t</sup> b');
+        expect(
+          supTabDoc.renderedTextOf(supTabDoc.blocks.single).text,
+          'a 1\t b',
+        );
+        final MarkdownDocument supBrDoc = engine.parse('a <sup>x<br></sup> b');
+        expect(supBrDoc.renderedTextOf(supBrDoc.blocks.single).text, 'a x\n b');
+        final MarkdownDocument subSpaceDoc = engine.parse('a <sub>1 </sub> b');
+        expect(
+          subSpaceDoc.renderedTextOf(subSpaceDoc.blocks.single).text,
+          'a 1  b',
+        );
+        final MarkdownDocument abbrTitledDoc = engine.parse(
+          'a <abbr title="Hypertext">H </abbr> b',
+        );
+        expect(
+          abbrTitledDoc.renderedTextOf(abbrTitledDoc.blocks.single).text,
+          'a H  b',
+        );
+
+        // Untitled `<abbr>` and empty `<sup></sup>` are not widget atoms.
+        final MarkdownDocument untitledAbbrDoc = engine.parse(
+          'a <abbr>H </abbr> b',
+        );
+        expect(
+          untitledAbbrDoc.renderedTextOf(untitledAbbrDoc.blocks.single).text,
+          'a H b',
+        );
+        final MarkdownDocument emptySupDoc = engine.parse('a <sup></sup> b');
+        expect(
+          emptySupDoc.renderedTextOf(emptySupDoc.blocks.single).text,
+          'a b',
+        );
+
+        // Depth-1 `<kbd>` isolates whitespace; depth-2 `<kbd>` shares outer
+        // whitespace collapse state with its enclosing span.
+        final MarkdownDocument kbdDepth1Doc = engine.parse(
+          '<kbd>a<br><kbd> b</kbd></kbd>',
+          options: const MarkdownOptions.github(),
+        );
+        expect(
+          kbdDepth1Doc.renderedTextOf(kbdDepth1Doc.blocks.single).text,
+          'a\n b',
+        );
+
+        final MarkdownDocument kbdDepth2Doc = engine.parse(
+          '<kbd><kbd>a<br><kbd> b</kbd></kbd></kbd>',
+          options: const MarkdownOptions.github(),
+        );
+        expect(
+          kbdDepth2Doc.renderedTextOf(kbdDepth2Doc.blocks.single).text,
+          'a\nb',
+        );
+
+        // Under default options an HTML block is not resolved, and its
+        // rendered text is its source.
+        final MarkdownDocument htmlBlockKbdDepth2Doc = engine.parse(
+          '<div><kbd><kbd>a<br><kbd> b</kbd></kbd></kbd></div>',
+        );
+        expect(
+          htmlBlockKbdDepth2Doc
+              .renderedTextOf(htmlBlockKbdDepth2Doc.blocks.single)
+              .text,
+          '<div><kbd><kbd>a<br><kbd> b</kbd></kbd></kbd></div>',
+        );
+        final MarkdownDocument resolvedBlockKbdDepth2Doc = engine.parse(
+          '<div><kbd><kbd>a<br><kbd> b</kbd></kbd></kbd></div>',
+          options: const MarkdownOptions.github(),
+        );
+        expect(
+          resolvedBlockKbdDepth2Doc
+              .renderedTextOf(resolvedBlockKbdDepth2Doc.blocks.single)
+              .text,
+          'a\nb',
+        );
+      },
+    );
   });
 }

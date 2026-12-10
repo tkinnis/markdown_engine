@@ -306,6 +306,28 @@ void main() {
       }
     }
   });
+
+  for (final String tag in <String>['cite', 'dfn']) {
+    testWidgets('<$tag> runs are styled in linear steps', (
+      WidgetTester tester,
+    ) async {
+      // Mutation: omit `<cite>` or `<dfn>` from `_InlineHtmlStyleTag` /
+      // `_parseRawHtmlDirective`, or walk every open tag per node.
+      int? previous;
+      for (final int n in <int>[1000, 2000, 4000]) {
+        final String source = 'x ${'<$tag>t ' * n}';
+        final int tags = '<'.allMatches(source).length;
+        final int steps = await styleSteps(tester, source);
+        if (previous == null) {
+          expect(steps, greaterThan(0));
+        } else {
+          expect(steps, lessThanOrEqualTo(previous * 2.2));
+        }
+        expect(steps, lessThanOrEqualTo(6 * tags));
+        previous = steps;
+      }
+    });
+  }
 }
 
 /// The style of the first drawn text span that holds [text].

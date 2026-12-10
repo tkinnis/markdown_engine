@@ -563,11 +563,13 @@ bool canBuildFastSimpleInlines(List<MarkdownInlineNode> nodes) {
   }
 
   final StringBuffer plainBuffer = StringBuffer();
+  final _FastInlineWsState wsState = _FastInlineWsState();
   final List<InlineSpan> spans = _buildSimpleInlineChildren(
     nodes,
     effectiveStyle,
     theme,
     plainBuffer,
+    wsState,
     cachedCodeSpanStyle: cachedCodeSpanStyle,
     softBreakAsHardBreak: softBreakAsHardBreak,
   );
@@ -575,6 +577,31 @@ bool canBuildFastSimpleInlines(List<MarkdownInlineNode> nodes) {
     span: TextSpan(style: effectiveStyle, children: spans),
     plainText: plainBuffer.toString(),
   );
+}
+
+final class _FastInlineWsState {
+  bool afterLineBreak = false;
+}
+
+String _stripLeadingAsciiSpaceOrTab(String text) {
+  final int len = text.length;
+  int i = 0;
+  while (i < len) {
+    final int cu = text.codeUnitAt(i);
+    if (cu != 0x20 && cu != 0x09) {
+      break;
+    }
+    i++;
+  }
+  return i == 0 ? text : text.substring(i);
+}
+
+bool _endsWithAsciiSpaceOrTab(String text) {
+  if (text.isEmpty) {
+    return false;
+  }
+  final int cu = text.codeUnitAt(text.length - 1);
+  return cu == 0x20 || cu == 0x09;
 }
 
 TextStyle _deriveFastCodeSpanStyle(TextStyle base, MarkdownThemeData theme) {
@@ -588,38 +615,47 @@ TextStyle _deriveFastCodeSpanStyle(TextStyle base, MarkdownThemeData theme) {
   );
 }
 
-String? _trySinglePlainText(
-  List<MarkdownInlineNode> nodes, {
-  bool softBreakAsHardBreak = false,
-}) {
-  if (nodes.length == 1) {
-    final MarkdownInlineNode single = nodes.first;
-    return switch (single) {
-      TextNode() => single.text,
-      SoftBreakNode() => softBreakAsHardBreak ? '\n' : ' ',
-      HardBreakNode() || InlineBreakNode() => '\n',
-      _ => null,
-    };
-  }
-  return null;
-}
-
 void _appendStyledSimpleSpan(
   List<InlineSpan> result,
   List<MarkdownInlineNode> children,
   TextStyle childStyle,
   MarkdownThemeData theme,
-  StringBuffer plainBuffer, {
+  StringBuffer plainBuffer,
+  _FastInlineWsState wsState, {
   bool softBreakAsHardBreak = false,
 }) {
-  final String? singleChild = _trySinglePlainText(
-    children,
-    softBreakAsHardBreak: softBreakAsHardBreak,
-  );
-  if (singleChild != null) {
-    plainBuffer.write(singleChild);
-    result.add(TextSpan(text: singleChild, style: childStyle));
-    return;
+  if (children.length == 1) {
+    final MarkdownInlineNode single = children.first;
+    switch (single) {
+      case TextNode():
+        final String text = wsState.afterLineBreak
+            ? _stripLeadingAsciiSpaceOrTab(single.text)
+            : single.text;
+        if (text.isNotEmpty) {
+          wsState.afterLineBreak = false;
+          plainBuffer.write(text);
+          result.add(TextSpan(text: text, style: childStyle));
+        }
+        return;
+      case SoftBreakNode():
+        if (softBreakAsHardBreak) {
+          wsState.afterLineBreak = true;
+          plainBuffer.write('\n');
+          result.add(TextSpan(text: '\n', style: childStyle));
+        } else if (!wsState.afterLineBreak) {
+          plainBuffer.write(' ');
+          result.add(TextSpan(text: ' ', style: childStyle));
+        }
+        return;
+      case HardBreakNode():
+      case InlineBreakNode():
+        wsState.afterLineBreak = true;
+        plainBuffer.write('\n');
+        result.add(TextSpan(text: '\n', style: childStyle));
+        return;
+      default:
+        break;
+    }
   }
   result.add(
     TextSpan(
@@ -629,6 +665,7 @@ void _appendStyledSimpleSpan(
         childStyle,
         theme,
         plainBuffer,
+        wsState,
         softBreakAsHardBreak: softBreakAsHardBreak,
       ),
     ),
@@ -639,11 +676,11 @@ List<InlineSpan> _buildSimpleInlineChildren(
   List<MarkdownInlineNode> nodes,
   TextStyle style,
   MarkdownThemeData theme,
-  StringBuffer plainBuffer, {
+  StringBuffer plainBuffer,
+  _FastInlineWsState wsState, {
   TextStyle? cachedCodeSpanStyle,
   bool softBreakAsHardBreak = false,
 }) {
-  final String softBreakPiece = softBreakAsHardBreak ? '\n' : ' ';
   final List<InlineSpan> result = <InlineSpan>[];
   String? singlePlain;
   StringBuffer? runBuf;
@@ -678,13 +715,26 @@ List<InlineSpan> _buildSimpleInlineChildren(
     final MarkdownInlineNode node = nodes[i];
     switch (node) {
       case TextNode():
-        pushPlain(node.text);
+        final String text = wsState.afterLineBreak
+            ? _stripLeadingAsciiSpaceOrTab(node.text)
+            : node.text;
+        if (text.isNotEmpty) {
+          wsState.afterLineBreak = false;
+          pushPlain(text);
+        }
       case SoftBreakNode():
-        pushPlain(softBreakPiece);
+        if (softBreakAsHardBreak) {
+          wsState.afterLineBreak = true;
+          pushPlain('\n');
+        } else if (!wsState.afterLineBreak) {
+          pushPlain(' ');
+        }
       case HardBreakNode():
       case InlineBreakNode():
+        wsState.afterLineBreak = true;
         pushPlain('\n');
       case CodeSpanNode():
+        wsState.afterLineBreak = false;
         flushPlain();
         plainBuffer.write(node.literal);
         final TextStyle codeStyle =
@@ -698,6 +748,7 @@ List<InlineSpan> _buildSimpleInlineChildren(
           style.copyWith(fontStyle: FontStyle.italic),
           theme,
           plainBuffer,
+          wsState,
           softBreakAsHardBreak: softBreakAsHardBreak,
         );
       case StrongNode():
@@ -708,6 +759,7 @@ List<InlineSpan> _buildSimpleInlineChildren(
           style.copyWith(fontWeight: FontWeight.w700),
           theme,
           plainBuffer,
+          wsState,
           softBreakAsHardBreak: softBreakAsHardBreak,
         );
       case StrikethroughNode():
@@ -723,6 +775,7 @@ List<InlineSpan> _buildSimpleInlineChildren(
           ),
           theme,
           plainBuffer,
+          wsState,
           softBreakAsHardBreak: softBreakAsHardBreak,
         );
       case HighlightNode():
@@ -733,6 +786,7 @@ List<InlineSpan> _buildSimpleInlineChildren(
           theme.resolveHighlightStyle(style),
           theme,
           plainBuffer,
+          wsState,
           softBreakAsHardBreak: softBreakAsHardBreak,
         );
       default:
@@ -947,11 +1001,150 @@ final class _TrackedRecognizer {
   final TapGestureRecognizer recognizer;
 }
 
+/// Maximum nesting depth of visual keycap boxes rendered for nested `<kbd>`
+/// elements; deeper `<kbd>` nodes render as inline styled text spans.
+const int _maxVisualKbdBoxDepth = 2;
+
+int _strongBidiDirOfCodePoint(int cp) {
+  if (cp < 0x0080) {
+    if ((cp >= 0x41 && cp <= 0x5A) || (cp >= 0x61 && cp <= 0x7A)) {
+      return 1;
+    }
+    return 0;
+  }
+  if (cp == 0x200E) {
+    return 1;
+  }
+  if (cp == 0x200F) {
+    return -1;
+  }
+  if ((cp >= 0x0590 && cp <= 0x08FF) ||
+      (cp >= 0xFB1D && cp <= 0xFDFF) ||
+      (cp >= 0xFE70 && cp <= 0xFEFC) ||
+      (cp >= 0x10800 && cp <= 0x10FFF) ||
+      (cp >= 0x1E800 && cp <= 0x1EFFF)) {
+    return -1;
+  }
+  if ((cp >= 0x00C0 && cp <= 0x00D6) ||
+      (cp >= 0x00D8 && cp <= 0x00F6) ||
+      (cp >= 0x00F8 && cp <= 0x02AF) ||
+      (cp >= 0x0370 && cp <= 0x058F) ||
+      (cp >= 0x0900 && cp <= 0x1FFF) ||
+      (cp >= 0x3040 && cp <= 0xA48F) ||
+      (cp >= 0xA4D0 && cp <= 0xD7FF) ||
+      (cp >= 0xF900 && cp <= 0xFAFF) ||
+      (cp >= 0xFF21 && cp <= 0xFF3A) ||
+      (cp >= 0xFF41 && cp <= 0xFF5A) ||
+      (cp >= 0xFF66 && cp <= 0xFFDC) ||
+      (cp >= 0x10000 && cp <= 0x107FF) ||
+      (cp >= 0x11000 && cp <= 0x1E7FF) ||
+      (cp >= 0x20000 && cp <= 0x3FFFF)) {
+    return 1;
+  }
+  return 0;
+}
+
+int _lastStrongBidiDirection(String text) {
+  for (int i = text.length - 1; i >= 0; i--) {
+    final int cu = text.codeUnitAt(i);
+    if (cu < 0x0080) {
+      if ((cu >= 0x41 && cu <= 0x5A) || (cu >= 0x61 && cu <= 0x7A)) {
+        return 1;
+      }
+      continue;
+    }
+    int cp = cu;
+    if (cu >= 0xDC00 && cu <= 0xDFFF && i > 0) {
+      final int high = text.codeUnitAt(i - 1);
+      if (high >= 0xD800 && high <= 0xDBFF) {
+        cp = 0x10000 + ((high - 0xD800) << 10) + (cu - 0xDC00);
+        i--;
+      }
+    }
+    final int dir = _strongBidiDirOfCodePoint(cp);
+    if (dir != 0) {
+      return dir;
+    }
+  }
+  return 0;
+}
+
 final class _InlineBuildAccumulator {
   _InlineBuildAccumulator(this.env);
 
   final MarkdownRenderEnvironment env;
   bool hasWidgetSpan = false;
+  int lastStrongBidiDir = 0;
+  bool afterLineBreak = false;
+  bool spaceBeforeDroppedHtml = false;
+  bool trailingAsciiWs = false;
+
+  void recordText(String text) {
+    if (text.isEmpty) {
+      return;
+    }
+    afterLineBreak = false;
+    spaceBeforeDroppedHtml = false;
+    trailingAsciiWs = _endsWithAsciiSpaceOrTab(text);
+    final int dir = _lastStrongBidiDirection(text);
+    if (dir != 0) {
+      lastStrongBidiDir = dir;
+    }
+  }
+
+  void recordLineBreak() {
+    afterLineBreak = true;
+    spaceBeforeDroppedHtml = false;
+    trailingAsciiWs = false;
+    lastStrongBidiDir = 0;
+  }
+
+  void recordDroppedRawHtml() {
+    if (trailingAsciiWs) {
+      spaceBeforeDroppedHtml = true;
+    }
+  }
+
+  void recordVisibleAtom({String? bidiText}) {
+    afterLineBreak = false;
+    spaceBeforeDroppedHtml = false;
+    trailingAsciiWs = false;
+    if (bidiText != null && bidiText.isNotEmpty) {
+      final int dir = _lastStrongBidiDirection(bidiText);
+      if (dir != 0) {
+        lastStrongBidiDir = dir;
+      }
+    }
+  }
+}
+
+InlineSpan _flankVisibleWidgetSpan(
+  WidgetSpan span,
+  _InlineBuildAccumulator acc,
+) {
+  final TextDirection paragraphDir = acc.env.textDirection;
+  final InlineSpan out;
+  if (paragraphDir == TextDirection.ltr && acc.lastStrongBidiDir == -1) {
+    out = TextSpan(
+      children: <InlineSpan>[
+        const TextSpan(text: '\u200F'),
+        span,
+        const TextSpan(text: '\u200F'),
+      ],
+    );
+  } else if (paragraphDir == TextDirection.rtl && acc.lastStrongBidiDir == 1) {
+    out = TextSpan(
+      children: <InlineSpan>[
+        const TextSpan(text: '\u200E'),
+        span,
+        const TextSpan(text: '\u200E'),
+      ],
+    );
+  } else {
+    out = span;
+  }
+  acc.recordVisibleAtom();
+  return out;
 }
 
 enum _InlineHtmlStyleTag {
@@ -959,6 +1152,8 @@ enum _InlineHtmlStyleTag {
   strikethrough,
   strong,
   emphasis,
+  cite,
+  dfn,
   small,
   quote,
   code,
@@ -1525,6 +1720,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     int? end,
     Map<int, int>? rawPairCloseByOpen,
     int inlineHtmlDepth = 0,
+    int kbdDepth = 0,
     required TapGestureRecognizer? linkRecognizer,
     required bool isLink,
     bool underlineLinkText = false,
@@ -1556,36 +1752,64 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
               style,
               isLink: isLink,
             )).push(_InlineHtmlStyleTag.underline);
+            acc.recordDroppedRawHtml();
           case _RawHtmlDirectiveKind.closeUnderline:
             tagStack?.pop(_InlineHtmlStyleTag.underline);
+            acc.recordDroppedRawHtml();
           case _RawHtmlDirectiveKind.openStrikethrough:
             (tagStack ??= _htmlStyleStack(
               style,
               isLink: isLink,
             )).push(_InlineHtmlStyleTag.strikethrough);
+            acc.recordDroppedRawHtml();
           case _RawHtmlDirectiveKind.closeStrikethrough:
             tagStack?.pop(_InlineHtmlStyleTag.strikethrough);
+            acc.recordDroppedRawHtml();
           case _RawHtmlDirectiveKind.openStrong:
             (tagStack ??= _htmlStyleStack(
               style,
               isLink: isLink,
             )).push(_InlineHtmlStyleTag.strong);
+            acc.recordDroppedRawHtml();
           case _RawHtmlDirectiveKind.closeStrong:
             tagStack?.pop(_InlineHtmlStyleTag.strong);
+            acc.recordDroppedRawHtml();
           case _RawHtmlDirectiveKind.openEmphasis:
             (tagStack ??= _htmlStyleStack(
               style,
               isLink: isLink,
             )).push(_InlineHtmlStyleTag.emphasis);
+            acc.recordDroppedRawHtml();
           case _RawHtmlDirectiveKind.closeEmphasis:
             tagStack?.pop(_InlineHtmlStyleTag.emphasis);
+            acc.recordDroppedRawHtml();
+          case _RawHtmlDirectiveKind.openCite:
+            (tagStack ??= _htmlStyleStack(
+              style,
+              isLink: isLink,
+            )).push(_InlineHtmlStyleTag.cite);
+            acc.recordDroppedRawHtml();
+          case _RawHtmlDirectiveKind.closeCite:
+            tagStack?.pop(_InlineHtmlStyleTag.cite);
+            acc.recordDroppedRawHtml();
+          case _RawHtmlDirectiveKind.openDfn:
+            (tagStack ??= _htmlStyleStack(
+              style,
+              isLink: isLink,
+            )).push(_InlineHtmlStyleTag.dfn);
+            acc.recordDroppedRawHtml();
+          case _RawHtmlDirectiveKind.closeDfn:
+            tagStack?.pop(_InlineHtmlStyleTag.dfn);
+            acc.recordDroppedRawHtml();
           case _RawHtmlDirectiveKind.openSmall:
             (tagStack ??= _htmlStyleStack(
               style,
               isLink: isLink,
             )).push(_InlineHtmlStyleTag.small);
+            acc.recordDroppedRawHtml();
           case _RawHtmlDirectiveKind.closeSmall:
             tagStack?.pop(_InlineHtmlStyleTag.small);
+            acc.recordDroppedRawHtml();
           case _RawHtmlDirectiveKind.openQuote:
             (tagStack ??= _htmlStyleStack(
               style,
@@ -1599,6 +1823,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
                 mouseCursor: linkCursor,
               ),
             );
+            acc.recordVisibleAtom();
           case _RawHtmlDirectiveKind.closeQuote:
             if (tagStack?.pop(_InlineHtmlStyleTag.quote) ?? false) {
               result.add(
@@ -1609,38 +1834,50 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
                   mouseCursor: linkCursor,
                 ),
               );
+              acc.recordVisibleAtom();
+            } else {
+              acc.recordDroppedRawHtml();
             }
           case _RawHtmlDirectiveKind.openCode:
             (tagStack ??= _htmlStyleStack(
               style,
               isLink: isLink,
             )).push(_InlineHtmlStyleTag.code);
+            acc.recordDroppedRawHtml();
           case _RawHtmlDirectiveKind.closeCode:
             tagStack?.pop(_InlineHtmlStyleTag.code);
+            acc.recordDroppedRawHtml();
           case _RawHtmlDirectiveKind.openSamp:
             (tagStack ??= _htmlStyleStack(
               style,
               isLink: isLink,
             )).push(_InlineHtmlStyleTag.samp);
+            acc.recordDroppedRawHtml();
           case _RawHtmlDirectiveKind.closeSamp:
             tagStack?.pop(_InlineHtmlStyleTag.samp);
+            acc.recordDroppedRawHtml();
           case _RawHtmlDirectiveKind.openVar:
             (tagStack ??= _htmlStyleStack(
               style,
               isLink: isLink,
             )).push(_InlineHtmlStyleTag.variable);
+            acc.recordDroppedRawHtml();
           case _RawHtmlDirectiveKind.closeVar:
             tagStack?.pop(_InlineHtmlStyleTag.variable);
+            acc.recordDroppedRawHtml();
           case _RawHtmlDirectiveKind.openHighlight:
             (tagStack ??= _htmlStyleStack(
               style,
               isLink: isLink,
             )).push(_InlineHtmlStyleTag.highlight);
+            acc.recordDroppedRawHtml();
           case _RawHtmlDirectiveKind.closeHighlight:
             tagStack?.pop(_InlineHtmlStyleTag.highlight);
+            acc.recordDroppedRawHtml();
           case _RawHtmlDirectiveKind.openSubscript:
           case _RawHtmlDirectiveKind.openSuperscript:
             if (inlineHtmlDepth >= _maxInlineHtmlDepth) {
+              acc.recordDroppedRawHtml();
               break;
             }
             rawPairCloseByOpen ??= _computeRawHtmlPairCloses(
@@ -1662,6 +1899,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
                     end: closeIndex,
                     rawPairCloseByOpen: rawPairCloseByOpen,
                     inlineHtmlDepth: inlineHtmlDepth,
+                    kbdDepth: kbdDepth,
                     isSuperscript: isSuperscript,
                     linkRecognizer: linkRecognizer,
                     isLink: isLink,
@@ -1671,14 +1909,19 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
                     acc: acc,
                   ),
                 );
+              } else {
+                acc.recordDroppedRawHtml();
               }
               i = closeIndex;
+            } else {
+              acc.recordDroppedRawHtml();
             }
           case _RawHtmlDirectiveKind.closeSubscript:
           case _RawHtmlDirectiveKind.closeSuperscript:
-            break;
+            acc.recordDroppedRawHtml();
           case _RawHtmlDirectiveKind.openAbbr:
             if (inlineHtmlDepth >= _maxInlineHtmlDepth) {
+              acc.recordDroppedRawHtml();
               break;
             }
             rawPairCloseByOpen ??= _computeRawHtmlPairCloses(
@@ -1701,6 +1944,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
                       end: closeIndex,
                       rawPairCloseByOpen: rawPairCloseByOpen,
                       inlineHtmlDepth: inlineHtmlDepth,
+                      kbdDepth: kbdDepth,
                       linkRecognizer: linkRecognizer,
                       isLink: isLink,
                       recognizerPool: recognizerPool,
@@ -1709,6 +1953,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
                     ),
                   );
                 } else {
+                  acc.recordDroppedRawHtml();
                   result.addAll(
                     _buildInlines(
                       context,
@@ -1718,6 +1963,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
                       end: closeIndex,
                       rawPairCloseByOpen: rawPairCloseByOpen,
                       inlineHtmlDepth: inlineHtmlDepth + 1,
+                      kbdDepth: kbdDepth,
                       linkRecognizer: linkRecognizer,
                       isLink: isLink,
                       underlineLinkText: underlineLinkText,
@@ -1726,12 +1972,17 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
                       acc: acc,
                     ),
                   );
+                  acc.recordDroppedRawHtml();
                 }
+              } else {
+                acc.recordDroppedRawHtml();
               }
               i = closeIndex;
+            } else {
+              acc.recordDroppedRawHtml();
             }
           case _RawHtmlDirectiveKind.closeAbbr:
-            break;
+            acc.recordDroppedRawHtml();
           case _RawHtmlDirectiveKind.anchor:
             final String? anchorId = directive.value;
             if (anchorId != null && anchorId.isNotEmpty) {
@@ -1749,8 +2000,9 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
                 ),
               );
             }
+            acc.recordDroppedRawHtml();
           case _RawHtmlDirectiveKind.none:
-            break;
+            acc.recordDroppedRawHtml();
         }
         continue;
       }
@@ -1761,6 +2013,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           node,
           activeStyle,
           inlineHtmlDepth: inlineHtmlDepth,
+          kbdDepth: kbdDepth,
           linkRecognizer: linkRecognizer,
           isLink: isLink,
           underlineLinkText: underlineLinkText,
@@ -1806,6 +2059,8 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       case _InlineHtmlStyleTag.strong:
         return current.copyWith(fontWeight: FontWeight.w700);
       case _InlineHtmlStyleTag.emphasis:
+      case _InlineHtmlStyleTag.cite:
+      case _InlineHtmlStyleTag.dfn:
       case _InlineHtmlStyleTag.variable:
         return current.copyWith(fontStyle: FontStyle.italic);
       case _InlineHtmlStyleTag.small:
@@ -1837,6 +2092,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     MarkdownInlineNode node,
     TextStyle style, {
     int inlineHtmlDepth = 0,
+    int kbdDepth = 0,
     required TapGestureRecognizer? linkRecognizer,
     required bool isLink,
     bool underlineLinkText = false,
@@ -1866,6 +2122,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           children,
           resolvedStyle,
           inlineHtmlDepth: inlineHtmlDepth,
+          kbdDepth: kbdDepth,
           linkRecognizer: linkRecognizer,
           isLink: isLink,
           underlineLinkText: hasChildMedia,
@@ -1878,16 +2135,28 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
 
     switch (node) {
       case TextNode():
+        final String text = (acc.afterLineBreak || acc.spaceBeforeDroppedHtml)
+            ? _stripLeadingAsciiSpaceOrTab(node.text)
+            : node.text;
+        if (text.isEmpty) {
+          return const TextSpan();
+        }
+        acc.recordText(text);
         return TextSpan(
-          text: node.text,
+          text: text,
           style: _applyLinkUnderline(style, underlineLinkText),
           recognizer: linkRecognizer,
           mouseCursor: linkCursor,
         );
       case SoftBreakNode():
         if (widget.softBreakAsHardBreak) {
+          acc.recordLineBreak();
           return TextSpan(text: '\n', style: style);
         }
+        if (acc.afterLineBreak || acc.spaceBeforeDroppedHtml) {
+          return const TextSpan();
+        }
+        acc.trailingAsciiWs = true;
         return TextSpan(
           text: ' ',
           style: _applyLinkUnderline(style, underlineLinkText),
@@ -1896,8 +2165,10 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         );
       case HardBreakNode():
       case InlineBreakNode():
+        acc.recordLineBreak();
         return TextSpan(text: '\n', style: style);
       case CodeSpanNode():
+        acc.recordVisibleAtom(bidiText: node.literal);
         final double baseSize = style.fontSize ?? theme.fontSize;
         final TextStyle codeStyle = _applyLinkUnderline(
           style.copyWith(
@@ -1948,6 +2219,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           node.children,
           style,
           inlineHtmlDepth: inlineHtmlDepth,
+          kbdDepth: kbdDepth,
           isSuperscript: false,
           linkRecognizer: linkRecognizer,
           isLink: isLink,
@@ -1962,6 +2234,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           node.children,
           style,
           inlineHtmlDepth: inlineHtmlDepth,
+          kbdDepth: kbdDepth,
           isSuperscript: true,
           linkRecognizer: linkRecognizer,
           isLink: isLink,
@@ -1976,16 +2249,20 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           node,
           style,
           inlineHtmlDepth: inlineHtmlDepth,
+          kbdDepth: kbdDepth,
           recognizerPool: recognizerPool,
           nextRecognizers: nextRecognizers,
           acc: acc,
         );
       case ImageNode():
         acc.hasWidgetSpan = true;
-        return WidgetSpan(
-          alignment: PlaceholderAlignment.middle,
-          style: const TextStyle(decoration: TextDecoration.none),
-          child: _buildInlineImage(context, node, isLink: isLink),
+        return _flankVisibleWidgetSpan(
+          WidgetSpan(
+            alignment: PlaceholderAlignment.middle,
+            style: const TextStyle(decoration: TextDecoration.none),
+            child: _buildInlineImage(context, node, isLink: isLink),
+          ),
+          acc,
         );
       case PictureInlineNode():
         acc.hasWidgetSpan = true;
@@ -2017,10 +2294,13 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
             span: node.span,
           );
         }
-        return WidgetSpan(
-          alignment: PlaceholderAlignment.middle,
-          style: const TextStyle(decoration: TextDecoration.none),
-          child: _buildInlineImage(context, syntheticImage, isLink: isLink),
+        return _flankVisibleWidgetSpan(
+          WidgetSpan(
+            alignment: PlaceholderAlignment.middle,
+            style: const TextStyle(decoration: TextDecoration.none),
+            child: _buildInlineImage(context, syntheticImage, isLink: isLink),
+          ),
+          acc,
         );
       case MathInlineNode():
         final MarkdownMathInlineBuilder? builder = delegates.mathInlineBuilder;
@@ -2033,7 +2313,9 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           );
           if (custom is WidgetSpan) {
             acc.hasWidgetSpan = true;
+            return _flankVisibleWidgetSpan(custom, acc);
           }
+          acc.recordVisibleAtom(bidiText: node.latex);
           return custom;
         }
         acc.hasWidgetSpan = true;
@@ -2049,11 +2331,14 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
             hasAncestorSelection: acc.env.selectionRegistrar != null,
             textScaler: acc.env.textScaler,
           );
-          return WidgetSpan(
-            alignment: PlaceholderAlignment.baseline,
-            baseline: TextBaseline.alphabetic,
-            style: style,
-            child: _wrapAtomInLink(builtInMath, isLink: isLink),
+          return _flankVisibleWidgetSpan(
+            WidgetSpan(
+              alignment: PlaceholderAlignment.baseline,
+              baseline: TextBaseline.alphabetic,
+              style: style,
+              child: _wrapAtomInLink(builtInMath, isLink: isLink),
+            ),
+            acc,
           );
         }
         final double baseSize = style.fontSize ?? theme.fontSize;
@@ -2088,37 +2373,62 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
             ),
           ),
         );
-        return WidgetSpan(
-          alignment: PlaceholderAlignment.baseline,
-          baseline: TextBaseline.alphabetic,
-          child: _wrapAtomInLink(mathChip, isLink: isLink),
+        return _flankVisibleWidgetSpan(
+          WidgetSpan(
+            alignment: PlaceholderAlignment.baseline,
+            baseline: TextBaseline.alphabetic,
+            child: _wrapAtomInLink(mathChip, isLink: isLink),
+          ),
+          acc,
         );
       case FootnoteRefNode():
         acc.hasWidgetSpan = true;
-        return _buildFootnoteRefSpan(node, style);
+        return _flankVisibleWidgetSpan(_buildFootnoteRefSpan(node, style), acc);
       case KbdInlineNode():
-        acc.hasWidgetSpan = true;
         final double baseSize = style.fontSize ?? theme.fontSize;
         final MarkdownChromeMetrics chrome = theme.chromeMetrics;
         final TextStyle kbdStyle = style.copyWith(
           fontFamily: theme.effectiveCodeFontFamily,
           fontFamilyFallback: MarkdownThemeData.defaultCodeFontFallback,
-          fontSize: baseSize * chrome.kbdFontScale,
+          fontSize: kbdDepth == 0 ? baseSize * chrome.kbdFontScale : baseSize,
           height: chrome.kbdLineHeight,
           color: linkRecognizer != null
               ? style.color
               : theme.effectiveCodeForeground,
+        );
+        if (kbdDepth >= _maxVisualKbdBoxDepth) {
+          return TextSpan(
+            style: kbdStyle,
+            children: _buildInlines(
+              context,
+              node.children,
+              kbdStyle,
+              inlineHtmlDepth: inlineHtmlDepth,
+              kbdDepth: kbdDepth + 1,
+              linkRecognizer: linkRecognizer,
+              isLink: isLink,
+              underlineLinkText: underlineLinkText,
+              recognizerPool: recognizerPool,
+              nextRecognizers: nextRecognizers,
+              acc: acc,
+            ),
+          );
+        }
+        acc.hasWidgetSpan = true;
+        final _InlineBuildAccumulator childAcc = _InlineBuildAccumulator(
+          acc.env,
         );
         final List<InlineSpan> kbdChildren = _buildInlines(
           context,
           node.children,
           kbdStyle,
           inlineHtmlDepth: inlineHtmlDepth,
+          kbdDepth: kbdDepth + 1,
           linkRecognizer: null,
           isLink: false,
           recognizerPool: recognizerPool,
           nextRecognizers: nextRecognizers,
-          acc: acc,
+          acc: childAcc,
         );
         final Widget keycap = Semantics(
           label: 'Key ${node.toPlainText()}',
@@ -2159,10 +2469,13 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
             ),
           ),
         );
-        return WidgetSpan(
-          alignment: PlaceholderAlignment.baseline,
-          baseline: TextBaseline.alphabetic,
-          child: _wrapAtomInLink(keycap, isLink: isLink),
+        return _flankVisibleWidgetSpan(
+          WidgetSpan(
+            alignment: PlaceholderAlignment.baseline,
+            baseline: TextBaseline.alphabetic,
+            child: _wrapAtomInLink(keycap, isLink: isLink),
+          ),
+          acc,
         );
       case AbbrInlineNode():
         return _buildAbbrSpan(
@@ -2172,6 +2485,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           node: node,
           title: node.title,
           inlineHtmlDepth: inlineHtmlDepth,
+          kbdDepth: kbdDepth,
           linkRecognizer: linkRecognizer,
           isLink: isLink,
           recognizerPool: recognizerPool,
@@ -2198,6 +2512,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
             ),
           ),
         );
+        acc.recordDroppedRawHtml();
         if (node.children.isEmpty) {
           return anchorSpan;
         }
@@ -2210,6 +2525,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
               node.children,
               style,
               inlineHtmlDepth: inlineHtmlDepth,
+              kbdDepth: kbdDepth,
               linkRecognizer: linkRecognizer,
               isLink: isLink,
               underlineLinkText: underlineLinkText,
@@ -2220,6 +2536,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           ],
         );
       case RawHtmlInlineNode():
+        acc.recordDroppedRawHtml();
         return const TextSpan();
     }
   }
@@ -2232,6 +2549,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     int? end,
     Map<int, int>? rawPairCloseByOpen,
     required int inlineHtmlDepth,
+    int kbdDepth = 0,
     required bool isSuperscript,
     required TapGestureRecognizer? linkRecognizer,
     required bool isLink,
@@ -2251,6 +2569,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           end: end,
           rawPairCloseByOpen: rawPairCloseByOpen,
           inlineHtmlDepth: inlineHtmlDepth,
+          kbdDepth: kbdDepth,
           linkRecognizer: linkRecognizer,
           isLink: isLink,
           underlineLinkText: underlineLinkText,
@@ -2268,6 +2587,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       height: 1.0,
     );
     final int controlsBefore = _controlsBuilt;
+    final _InlineBuildAccumulator childAcc = _InlineBuildAccumulator(acc.env);
     final List<InlineSpan> childSpans = _buildInlines(
       context,
       nodes,
@@ -2276,12 +2596,13 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       end: end,
       rawPairCloseByOpen: rawPairCloseByOpen,
       inlineHtmlDepth: inlineHtmlDepth + 1,
+      kbdDepth: kbdDepth,
       linkRecognizer: null,
       isLink: false,
       underlineLinkText: underlineLinkText,
       recognizerPool: recognizerPool,
       nextRecognizers: nextRecognizers,
-      acc: acc,
+      acc: childAcc,
     );
     final double dy = isSuperscript
         ? -baseSize * chrome.superscriptOffsetFactor
@@ -2293,10 +2614,13 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       ),
     );
     if (!isLink) {
-      return WidgetSpan(
-        alignment: PlaceholderAlignment.baseline,
-        baseline: TextBaseline.alphabetic,
-        child: scriptWidget,
+      return _flankVisibleWidgetSpan(
+        WidgetSpan(
+          alignment: PlaceholderAlignment.baseline,
+          baseline: TextBaseline.alphabetic,
+          child: scriptWidget,
+        ),
+        acc,
       );
     }
     assert(_enclosingLink != null);
@@ -2305,14 +2629,17 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     final _LinkNodeMode mode = _controlsBuilt != controlsBefore
         ? _LinkNodeMode.container
         : _LinkNodeMode.merged;
-    return WidgetSpan(
-      alignment: PlaceholderAlignment.baseline,
-      baseline: TextBaseline.alphabetic,
-      child: _InlineLink(
-        link: _enclosingLink!,
-        content: (BuildContext _, FocusNode? _) =>
-            (child: scriptWidget, mode: mode),
+    return _flankVisibleWidgetSpan(
+      WidgetSpan(
+        alignment: PlaceholderAlignment.baseline,
+        baseline: TextBaseline.alphabetic,
+        child: _InlineLink(
+          link: _enclosingLink!,
+          content: (BuildContext _, FocusNode? _) =>
+              (child: scriptWidget, mode: mode),
+        ),
       ),
+      acc,
     );
   }
 
@@ -2326,6 +2653,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     int? end,
     Map<int, int>? rawPairCloseByOpen,
     required int inlineHtmlDepth,
+    int kbdDepth = 0,
     required TapGestureRecognizer? linkRecognizer,
     required bool isLink,
     required Map<String, List<TapGestureRecognizer>>? recognizerPool,
@@ -2353,6 +2681,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           end: limit,
           rawPairCloseByOpen: rawPairCloseByOpen,
           inlineHtmlDepth: inlineHtmlDepth,
+          kbdDepth: kbdDepth,
           linkRecognizer: linkRecognizer,
           isLink: isLink,
           recognizerPool: recognizerPool,
@@ -2362,6 +2691,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       );
     }
     acc.hasWidgetSpan = true;
+    final _InlineBuildAccumulator childAcc = _InlineBuildAccumulator(acc.env);
     final List<InlineSpan> abbrChildren = _buildInlines(
       context,
       nodes,
@@ -2370,11 +2700,12 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       end: limit,
       rawPairCloseByOpen: rawPairCloseByOpen,
       inlineHtmlDepth: inlineHtmlDepth + 1,
+      kbdDepth: kbdDepth,
       linkRecognizer: null,
       isLink: false,
       recognizerPool: recognizerPool,
       nextRecognizers: nextRecognizers,
-      acc: acc,
+      acc: childAcc,
     );
     Widget labelWidget = MarkdownRichText.rich(
       TextSpan(style: abbrStyle, children: abbrChildren),
@@ -2404,10 +2735,13 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       excludeSemantics: true,
       child: labelWidget,
     );
-    return WidgetSpan(
-      alignment: PlaceholderAlignment.baseline,
-      baseline: TextBaseline.alphabetic,
-      child: _wrapAtomInLink(semanticAbbr, isLink: isLink),
+    return _flankVisibleWidgetSpan(
+      WidgetSpan(
+        alignment: PlaceholderAlignment.baseline,
+        baseline: TextBaseline.alphabetic,
+        child: _wrapAtomInLink(semanticAbbr, isLink: isLink),
+      ),
+      acc,
     );
   }
 
@@ -2431,6 +2765,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     LinkNode node,
     TextStyle style, {
     int inlineHtmlDepth = 0,
+    int kbdDepth = 0,
     required Map<String, List<TapGestureRecognizer>>? recognizerPool,
     required List<_TrackedRecognizer> nextRecognizers,
     required _InlineBuildAccumulator acc,
@@ -2476,6 +2811,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         node.children,
         style,
         inlineHtmlDepth: inlineHtmlDepth,
+        kbdDepth: kbdDepth,
         linkRecognizer: null,
         isLink: false,
         recognizerPool: recognizerPool,
@@ -2554,6 +2890,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         node.children,
         linkStyle,
         inlineHtmlDepth: inlineHtmlDepth,
+        kbdDepth: kbdDepth,
         linkRecognizer: recognizer,
         isLink: true,
         underlineLinkText: hasVisualMedia,
@@ -2572,7 +2909,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     );
   }
 
-  InlineSpan _buildFootnoteRefSpan(FootnoteRefNode node, TextStyle style) {
+  WidgetSpan _buildFootnoteRefSpan(FootnoteRefNode node, TextStyle style) {
     _controlsBuilt++;
     final MarkdownThemeData theme = widget.theme;
     final double baseSize = style.fontSize ?? theme.fontSize;
@@ -3319,6 +3656,10 @@ enum _RawHtmlDirectiveKind {
   closeStrong,
   openEmphasis,
   closeEmphasis,
+  openCite,
+  closeCite,
+  openDfn,
+  closeDfn,
   openSmall,
   closeSmall,
   openQuote,
@@ -3635,6 +3976,20 @@ _RawHtmlDirective _parseRawHtmlDirective(
       return isSelfClosing
           ? _RawHtmlDirective.none
           : const _RawHtmlDirective(_RawHtmlDirectiveKind.openEmphasis);
+    case 'cite':
+      if (isClosing) {
+        return const _RawHtmlDirective(_RawHtmlDirectiveKind.closeCite);
+      }
+      return isSelfClosing
+          ? _RawHtmlDirective.none
+          : const _RawHtmlDirective(_RawHtmlDirectiveKind.openCite);
+    case 'dfn':
+      if (isClosing) {
+        return const _RawHtmlDirective(_RawHtmlDirectiveKind.closeDfn);
+      }
+      return isSelfClosing
+          ? _RawHtmlDirective.none
+          : const _RawHtmlDirective(_RawHtmlDirectiveKind.openDfn);
     case 'small':
       if (isClosing) {
         return const _RawHtmlDirective(_RawHtmlDirectiveKind.closeSmall);

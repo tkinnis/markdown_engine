@@ -43,6 +43,56 @@ void main() {
       expect(b.toRendered(1, 0, isEnd: false), 2);
       expect(b.toRendered(1, 1, isEnd: true), 5);
     });
+
+    // Mutation: omit symmetric directional-mark flanking absorption in
+    // `alignLeavesToRenderedText`, or consume marks greedily across adjacent
+    // placeholders so `'مرجع\u200F\uFFFC\u200F\u200F\uFFFC\u200F.'` returns null.
+    test('absorbs symmetric directional flanks around single and adjacent placeholders while keeping unpaired marks', () {
+      const String rlm = '\u200F';
+      const String lrm = '\u200E';
+      const String ph = markdownPlaceholderCharacter;
+
+      final RenderedAlignment singleRtl = alignLeavesToRenderedText(
+        'نص عربي مع مرجع[1].',
+        <String>['نص عربي مع مرجع$rlm$ph$rlm.'],
+      )!;
+      expect(singleRtl.toLeafRanges(0, 18, 19), <(int, int)>[(18, 19)]);
+      expect(singleRtl.toRendered(0, 15, isEnd: false), 15);
+      expect(singleRtl.toRendered(0, 18, isEnd: true), 18);
+
+      final RenderedAlignment adjacentRtl = alignLeavesToRenderedText(
+        'مرجع[1][2].',
+        <String>['مرجع$rlm$ph$rlm$rlm$ph$rlm.'],
+      )!;
+      expect(adjacentRtl.toLeafRanges(0, 0, 4), <(int, int)>[(0, 4)]);
+      expect(adjacentRtl.toLeafRanges(0, 4, 10), isEmpty);
+      expect(adjacentRtl.toLeafRanges(0, 10, 11), <(int, int)>[(10, 11)]);
+      expect(adjacentRtl.toRendered(0, 4, isEnd: false), 4);
+      expect(adjacentRtl.toRendered(0, 10, isEnd: true), 10);
+
+      final RenderedAlignment singleLtrInRtl = alignLeavesToRenderedText(
+        'Definition body indented from the right edge[1].',
+        <String>['Definition body indented from the right edge$lrm$ph$lrm.'],
+      )!;
+      expect(singleLtrInRtl.toLeafRanges(0, 47, 48), <(int, int)>[(47, 48)]);
+
+      // An unpaired user-authored directional mark before an unflanked
+      // placeholder stays part of the text piece.
+      final RenderedAlignment? unpairedMatch = alignLeavesToRenderedText(
+        'abc${rlm}def',
+        <String>['abc$rlm${ph}def'],
+      );
+      expect(unpairedMatch, isNotNull);
+      expect(
+        alignLeavesToRenderedText('abcdef', <String>['abc$rlm${ph}def']),
+        isNull,
+      );
+      final RenderedAlignment? mismatchedFlank = alignLeavesToRenderedText(
+        'abc[1]def',
+        <String>['abc$rlm$ph${lrm}def'],
+      );
+      expect(mismatchedFlank, isNull);
+    });
   });
 
   group('highlightInlineSpan', () {
