@@ -33,6 +33,7 @@ final class MarkdownRenderOptions {
     this.virtualizeContainerItems = true,
     this.followStreamEnd = false,
     this.alignNestedBlocks = false,
+    this.horizontalScrollbar = true,
   });
 
   /// Controls which headings emit `Semantics(header: true)` nodes.
@@ -141,6 +142,27 @@ final class MarkdownRenderOptions {
   /// fraction of that block's lines.
   final bool alignNestedBlocks;
 
+  /// Whether overflowing tables and code blocks reserve a bottom scrollbar band
+  /// and draw an interactive horizontal scrollbar.
+  ///
+  /// When `true` (default), any table or code block wider than its available
+  /// width reserves fixed clearance below its content and paints a proportional
+  /// horizontal scrollbar across desktop and touch platforms, brightening on
+  /// hover and while scrolling. When `false`, no scrollbar is painted and no
+  /// bottom clearance is reserved while trackpad pan, touch drag, wheel,
+  /// selection-handle, and reveal-match horizontal scrolling remain active.
+  ///
+  /// Keyboard `Tab` focus traversal (`ArrowLeft`/`ArrowRight`) and per-block
+  /// horizontal scroll semantics apply wherever tables and code blocks are
+  /// built as widgets (`MarkdownView`, `SliverMarkdownDocument`, settled
+  /// hybrid-streaming prefixes, streaming views backed by a
+  /// `MarkdownController`, and widget-path streaming views); the single-canvas
+  /// streaming path keeps one flat semantics node without per-block focus nodes
+  /// or horizontal scroll semantics actions.
+  ///
+  /// Defaults to `true`.
+  final bool horizontalScrollbar;
+
   /// Returns a copy with selected fields replaced.
   MarkdownRenderOptions copyWith({
     MarkdownHeadingSemantics? headingSemantics,
@@ -148,6 +170,7 @@ final class MarkdownRenderOptions {
     bool? virtualizeContainerItems,
     bool? followStreamEnd,
     bool? alignNestedBlocks,
+    bool? horizontalScrollbar,
   }) {
     return MarkdownRenderOptions(
       headingSemantics: headingSemantics ?? this.headingSemantics,
@@ -156,6 +179,7 @@ final class MarkdownRenderOptions {
           virtualizeContainerItems ?? this.virtualizeContainerItems,
       followStreamEnd: followStreamEnd ?? this.followStreamEnd,
       alignNestedBlocks: alignNestedBlocks ?? this.alignNestedBlocks,
+      horizontalScrollbar: horizontalScrollbar ?? this.horizontalScrollbar,
     );
   }
 
@@ -167,7 +191,8 @@ final class MarkdownRenderOptions {
           copyTextStyle == other.copyTextStyle &&
           virtualizeContainerItems == other.virtualizeContainerItems &&
           followStreamEnd == other.followStreamEnd &&
-          alignNestedBlocks == other.alignNestedBlocks;
+          alignNestedBlocks == other.alignNestedBlocks &&
+          horizontalScrollbar == other.horizontalScrollbar;
 
   @override
   int get hashCode => Object.hash(
@@ -176,6 +201,7 @@ final class MarkdownRenderOptions {
     virtualizeContainerItems,
     followStreamEnd,
     alignNestedBlocks,
+    horizontalScrollbar,
   );
 
   @override
@@ -185,7 +211,8 @@ final class MarkdownRenderOptions {
       'copyTextStyle: $copyTextStyle, '
       'virtualizeContainerItems: $virtualizeContainerItems, '
       'followStreamEnd: $followStreamEnd'
-      '${alignNestedBlocks ? ', alignNestedBlocks: true' : ''})';
+      '${alignNestedBlocks ? ', alignNestedBlocks: true' : ''}'
+      '${!horizontalScrollbar ? ', horizontalScrollbar: false' : ''})';
 }
 
 /// Package-internal state machine keeping a scrollable Markdown viewport pinned

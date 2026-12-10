@@ -1661,6 +1661,7 @@ Widget _buildDefaultCodeBlock(
     theme: renderContext.theme,
     environment: renderContext.environment,
     selectionToken: _selectionTokenOf(node, renderContext),
+    showHorizontalScrollbar: renderContext.renderOptions.horizontalScrollbar,
   );
 }
 
@@ -1706,12 +1707,14 @@ final class _MarkdownCodeBlock extends StatefulWidget {
     required this.theme,
     this.environment,
     this.selectionToken,
+    this.showHorizontalScrollbar = true,
   });
 
   final CodeBlockNode node;
   final MarkdownThemeData theme;
   final MarkdownRenderEnvironment? environment;
   final Object? selectionToken;
+  final bool showHorizontalScrollbar;
 
   @override
   State<_MarkdownCodeBlock> createState() => _MarkdownCodeBlockState();
@@ -1918,6 +1921,9 @@ final class _MarkdownCodeBlockState extends State<_MarkdownCodeBlock> {
                 ? const EdgeInsets.all(12.0)
                 : EdgeInsets.all(chrome.codeBodyPadding),
             textDirection: env.textDirection,
+            theme: theme,
+            showScrollbar: widget.showHorizontalScrollbar,
+            focusBorderRadius: chrome.cardBorderRadius,
             child: FastMarkdownText(
               span: TextSpan(text: trimmed, style: codeStyle),
               plainText: trimmed,
@@ -2630,6 +2636,9 @@ Widget _buildTable(
         env?.textDirection ??
         Directionality.maybeOf(context) ??
         TextDirection.ltr,
+    theme: theme,
+    showScrollbar: renderContext.renderOptions.horizontalScrollbar,
+    focusBorderRadius: tm.borderRadius,
     child: Table(
       defaultColumnWidth: const IntrinsicColumnWidth(),
       defaultVerticalAlignment: TableCellVerticalAlignment.middle,

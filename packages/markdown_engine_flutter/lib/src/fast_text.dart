@@ -1,19 +1,45 @@
 import 'dart:math' as math;
-import 'dart:ui' as ui show TextBox, TextHeightBehavior;
+import 'dart:ui' as ui show PictureRecorder, TextBox, TextHeightBehavior;
 
-import 'package:flutter/foundation.dart' show precisionErrorTolerance;
-import 'package:flutter/gestures.dart' show PointerScrollEvent;
+import 'package:flutter/foundation.dart'
+    show precisionErrorTolerance, visibleForTesting;
+import 'package:flutter/gestures.dart'
+    show
+        GestureBinding,
+        GestureDisposition,
+        OneSequenceGestureRecognizer,
+        PointerCancelEvent,
+        PointerDeviceKind,
+        PointerDownEvent,
+        PointerEvent,
+        PointerHoverEvent,
+        PointerMoveEvent,
+        PointerPanZoomEndEvent,
+        PointerPanZoomStartEvent,
+        PointerPanZoomUpdateEvent,
+        PointerScrollEvent,
+        PointerSignalEvent,
+        PointerUpEvent,
+        kPrimaryMouseButton;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart'
     show
+        HardwareKeyboard,
+        KeyDownEvent,
+        KeyEvent,
+        KeyRepeatEvent,
+        KeyUpEvent,
+        LogicalKeyboardKey,
         MouseCursor,
         MouseTrackerAnnotation,
         PointerEnterEventListener,
-        PointerExitEventListener;
+        PointerExitEventListener,
+        SystemMouseCursors;
 import 'package:flutter/widgets.dart';
 
 import 'find_highlight.dart';
+import 'theme.dart';
 
 /// Ambient Flutter environment values resolved once at `SliverMarkdownDocument`
 /// or `MarkdownView` rather than per-block or per-inline span.
@@ -519,10 +545,308 @@ final class _SafeRenderParagraph extends RenderParagraph
   }
 
   @override
+  void paint(PaintingContext context, Offset offset) {
+    if (registrar == null || !_hasOverflowingHorizontalAncestor(this)) {
+      super.paint(context, offset);
+      return;
+    }
+    super.paint(
+      _HorizontalHandleFilteringPaintingContext(context, this, offset),
+      offset,
+    );
+  }
+
+  @override
   void dispose() {
     onDidLayout = null;
     onHighlightDropped = null;
     super.dispose();
+  }
+}
+
+final class _HorizontalHandleFilteringPaintingContext
+    implements PaintingContext {
+  _HorizontalHandleFilteringPaintingContext(
+    this._inner,
+    this._paragraph,
+    this._paintOffset,
+  );
+
+  final PaintingContext _inner;
+  final RenderBox _paragraph;
+  final Offset _paintOffset;
+
+  bool _shouldSkipLayer(Layer layer) {
+    if (layer is! LeaderLayer) {
+      return false;
+    }
+    return !isLocalPointInHorizontalBand(
+      _paragraph,
+      layer.offset - _paintOffset,
+    );
+  }
+
+  PaintingContextCallback _wrapPainter(PaintingContextCallback painter) {
+    return (PaintingContext childContext, Offset childOffset) {
+      painter(
+        identical(childContext, _inner)
+            ? this
+            : _HorizontalHandleFilteringPaintingContext(
+                childContext,
+                _paragraph,
+                childOffset,
+              ),
+        childOffset,
+      );
+    };
+  }
+
+  @override
+  Rect get estimatedBounds => _inner.estimatedBounds;
+
+  @override
+  Canvas get canvas => _inner.canvas;
+
+  @override
+  void paintChild(RenderObject child, Offset offset) {
+    _inner.paintChild(child, offset);
+  }
+
+  @override
+  void appendLayer(Layer layer) {
+    if (_shouldSkipLayer(layer)) {
+      return;
+    }
+    // ignore: invalid_use_of_protected_member
+    _inner.appendLayer(layer);
+  }
+
+  @override
+  void addLayer(Layer layer) {
+    if (_shouldSkipLayer(layer)) {
+      return;
+    }
+    _inner.addLayer(layer);
+  }
+
+  @override
+  void pushLayer(
+    ContainerLayer childLayer,
+    PaintingContextCallback painter,
+    Offset offset, {
+    Rect? childPaintBounds,
+  }) {
+    if (_shouldSkipLayer(childLayer)) {
+      return;
+    }
+    _inner.pushLayer(
+      childLayer,
+      painter,
+      offset,
+      childPaintBounds: childPaintBounds,
+    );
+  }
+
+  @override
+  PaintingContext createChildContext(ContainerLayer childLayer, Rect bounds) {
+    return _inner.createChildContext(childLayer, bounds);
+  }
+
+  @override
+  void stopRecordingIfNeeded() {
+    _inner.stopRecordingIfNeeded();
+  }
+
+  @override
+  void setIsComplexHint() {
+    _inner.setIsComplexHint();
+  }
+
+  @override
+  void setWillChangeHint() {
+    _inner.setWillChangeHint();
+  }
+
+  @override
+  ClipRectLayer? pushClipRect(
+    bool needsCompositing,
+    Offset offset,
+    Rect clipRect,
+    PaintingContextCallback painter, {
+    Clip clipBehavior = Clip.hardEdge,
+    ClipRectLayer? oldLayer,
+  }) {
+    return _inner.pushClipRect(
+      needsCompositing,
+      offset,
+      clipRect,
+      _wrapPainter(painter),
+      clipBehavior: clipBehavior,
+      oldLayer: oldLayer,
+    );
+  }
+
+  @override
+  ClipRRectLayer? pushClipRRect(
+    bool needsCompositing,
+    Offset offset,
+    Rect bounds,
+    RRect clipRRect,
+    PaintingContextCallback painter, {
+    Clip clipBehavior = Clip.antiAlias,
+    ClipRRectLayer? oldLayer,
+  }) {
+    return _inner.pushClipRRect(
+      needsCompositing,
+      offset,
+      bounds,
+      clipRRect,
+      _wrapPainter(painter),
+      clipBehavior: clipBehavior,
+      oldLayer: oldLayer,
+    );
+  }
+
+  @override
+  ClipPathLayer? pushClipPath(
+    bool needsCompositing,
+    Offset offset,
+    Rect bounds,
+    Path clipPath,
+    PaintingContextCallback painter, {
+    Clip clipBehavior = Clip.antiAlias,
+    ClipPathLayer? oldLayer,
+  }) {
+    return _inner.pushClipPath(
+      needsCompositing,
+      offset,
+      bounds,
+      clipPath,
+      _wrapPainter(painter),
+      clipBehavior: clipBehavior,
+      oldLayer: oldLayer,
+    );
+  }
+
+  @override
+  ColorFilterLayer pushColorFilter(
+    Offset offset,
+    ColorFilter colorFilter,
+    PaintingContextCallback painter, {
+    ColorFilterLayer? oldLayer,
+  }) {
+    return _inner.pushColorFilter(
+      offset,
+      colorFilter,
+      _wrapPainter(painter),
+      oldLayer: oldLayer,
+    );
+  }
+
+  @override
+  TransformLayer? pushTransform(
+    bool needsCompositing,
+    Offset offset,
+    Matrix4 transform,
+    PaintingContextCallback painter, {
+    TransformLayer? oldLayer,
+  }) {
+    return _inner.pushTransform(
+      needsCompositing,
+      offset,
+      transform,
+      _wrapPainter(painter),
+      oldLayer: oldLayer,
+    );
+  }
+
+  @override
+  OpacityLayer pushOpacity(
+    Offset offset,
+    int alpha,
+    PaintingContextCallback painter, {
+    OpacityLayer? oldLayer,
+  }) {
+    return _inner.pushOpacity(
+      offset,
+      alpha,
+      _wrapPainter(painter),
+      oldLayer: oldLayer,
+    );
+  }
+
+  @override
+  void clipRectAndPaint(
+    Rect rect,
+    Clip clipBehavior,
+    Rect bounds,
+    VoidCallback painter,
+  ) {
+    _inner.clipRectAndPaint(rect, clipBehavior, bounds, painter);
+  }
+
+  @override
+  void clipRRectAndPaint(
+    RRect rrect,
+    Clip clipBehavior,
+    Rect bounds,
+    VoidCallback painter,
+  ) {
+    _inner.clipRRectAndPaint(rrect, clipBehavior, bounds, painter);
+  }
+
+  @override
+  ui.PictureRecorder get recorder => _inner.recorder;
+
+  @override
+  VoidCallback addCompositionCallback(CompositionCallback callback) {
+    return _inner.addCompositionCallback(callback);
+  }
+
+  @override
+  ClipRSuperellipseLayer? pushClipRSuperellipse(
+    bool needsCompositing,
+    Offset offset,
+    Rect bounds,
+    RSuperellipse clipRSuperellipse,
+    PaintingContextCallback painter, {
+    Clip clipBehavior = Clip.antiAlias,
+    ClipRSuperellipseLayer? oldLayer,
+  }) {
+    return _inner.pushClipRSuperellipse(
+      needsCompositing,
+      offset,
+      bounds,
+      clipRSuperellipse,
+      _wrapPainter(painter),
+      clipBehavior: clipBehavior,
+      oldLayer: oldLayer,
+    );
+  }
+
+  @override
+  void clipRSuperellipseAndPaint(
+    RSuperellipse rsuperellipse,
+    Clip clipBehavior,
+    Rect bounds,
+    VoidCallback painter,
+  ) {
+    _inner.clipRSuperellipseAndPaint(
+      rsuperellipse,
+      clipBehavior,
+      bounds,
+      painter,
+    );
+  }
+
+  @override
+  void clipPathAndPaint(
+    Path path,
+    Clip clipBehavior,
+    Rect bounds,
+    VoidCallback painter,
+  ) {
+    _inner.clipPathAndPaint(path, clipBehavior, bounds, painter);
   }
 }
 
@@ -1234,7 +1558,33 @@ final class _SafeRichTextSelectionContainerDelegate
     }
     _pendingSelectAll = false;
     _resortIfNeeded();
-    return super.dispatchSelectionEvent(event);
+    final SelectionGeometry prevValue = value;
+    final SelectionResult result = super.dispatchSelectionEvent(event);
+    final SelectionGeometry nextValue = value;
+    final bool valueChanged = nextValue != prevValue;
+    if ((valueChanged ||
+            (event is SelectionEdgeUpdateEvent && nextValue.hasSelection)) &&
+        (event is SelectionEdgeUpdateEvent ||
+            event is GranularlyExtendSelectionEvent ||
+            event is DirectionallyExtendSelectionEvent)) {
+      final bool isEnd = switch (event) {
+        final SelectionEdgeUpdateEvent e =>
+          e.type == SelectionEventType.endEdgeUpdate,
+        final GranularlyExtendSelectionEvent e => e.isEnd,
+        final DirectionallyExtendSelectionEvent e => e.isEnd,
+        _ => true,
+      };
+      final SelectionPoint? endpoint = isEnd
+          ? nextValue.endSelectionPoint
+          : nextValue.startSelectionPoint;
+      final _SafeRenderParagraph? host = _paragraph;
+      if (host != null && endpoint != null) {
+        if (revealSelectionEndpointInHorizontalOverflow(host, endpoint)) {
+          layoutDidChange();
+        }
+      }
+    }
+    return result;
   }
 
   @override
@@ -2504,6 +2854,15 @@ final class RenderMarkdownParagraph extends RenderBox
   @visibleForTesting
   Selectable? get debugSelectable => _selectable;
 
+  /// Whether the start touch selection handle `LeaderLayer` is active.
+  @visibleForTesting
+  bool get debugHasStartHandleLayer =>
+      _selectable?._startHandleLayer.layer != null;
+
+  /// Whether the end touch selection handle `LeaderLayer` is active.
+  @visibleForTesting
+  bool get debugHasEndHandleLayer => _selectable?._endHandleLayer.layer != null;
+
   Object? _selectionToken;
 
   /// An opaque value naming the content this leaf shows for selection: a
@@ -2664,7 +3023,7 @@ final class RenderMarkdownParagraph extends RenderBox
 
   @override
   double computeMinIntrinsicHeight(double width) {
-    _layoutFor(width, width);
+    _layoutFor(0.0, width);
     final double h = _textPainter.height + _extraHeight;
     _restoreLayoutIfSized();
     return h;
@@ -3065,7 +3424,9 @@ final class _MarkdownTextSelectable extends ChangeNotifier
   void pushLeaderLayers(PaintingContext context, Offset offset) {
     final LayerLink? startLink = _startHandleLink;
     final SelectionPoint? startPt = _geometry.startSelectionPoint;
-    if (startLink != null && startPt != null) {
+    if (startLink != null &&
+        startPt != null &&
+        isSelectionPointInHorizontalBand(_box, startPt)) {
       final LeaderLayer layer = _startHandleLayer.layer ??= LeaderLayer(
         link: startLink,
         offset: offset + startPt.localPosition,
@@ -3080,7 +3441,9 @@ final class _MarkdownTextSelectable extends ChangeNotifier
 
     final LayerLink? endLink = _endHandleLink;
     final SelectionPoint? endPt = _geometry.endSelectionPoint;
-    if (endLink != null && endPt != null) {
+    if (endLink != null &&
+        endPt != null &&
+        isSelectionPointInHorizontalBand(_box, endPt)) {
       final LeaderLayer layer = _endHandleLayer.layer ??= LeaderLayer(
         link: endLink,
         offset: offset + endPt.localPosition,
@@ -3274,9 +3637,30 @@ final class _MarkdownTextSelectable extends ChangeNotifier
       }
     }
 
-    if (prevStart != _start || prevEnd != _end) {
-      _box.markNeedsPaint();
-      _updateGeometry();
+    final bool selectionChanged = prevStart != _start || prevEnd != _end;
+    if (selectionChanged ||
+        (event is SelectionEdgeUpdateEvent && hasSelection)) {
+      if (selectionChanged) {
+        _box.markNeedsPaint();
+        _updateGeometry();
+      }
+      if (event is SelectionEdgeUpdateEvent ||
+          event is GranularlyExtendSelectionEvent ||
+          event is DirectionallyExtendSelectionEvent) {
+        final bool isEnd = switch (event) {
+          final SelectionEdgeUpdateEvent e =>
+            e.type == SelectionEventType.endEdgeUpdate,
+          final GranularlyExtendSelectionEvent e => e.isEnd,
+          final DirectionallyExtendSelectionEvent e => e.isEnd,
+          _ => true,
+        };
+        final SelectionPoint? endpoint = isEnd
+            ? _geometry.endSelectionPoint
+            : _geometry.startSelectionPoint;
+        if (revealSelectionEndpointInHorizontalOverflow(_box, endpoint)) {
+          _notifyGeometryChanged();
+        }
+      }
     }
     return result;
   }
@@ -3425,13 +3809,505 @@ final class _MarkdownTextSelectable extends ChangeNotifier
 
 void _paintNothing(PaintingContext context, Offset offset) {}
 
-/// Lean single-child box replacing heavy `SingleChildScrollView` (`Scrollable` +
-/// `Viewport` + `Ticker` + `RawGestureDetector`) on code blocks and tables.
+/// Axis-lock travel threshold in logical pixels for horizontal overflow pans.
+const double horizontalOverflowAxisLockSlop = 4.0;
+
+/// Resolves effective horizontal and vertical wheel deltas, mapping Shift +
+/// vertical wheel (`dx == 0 && dy != 0`) to horizontal travel.
+({double dx, double dy}) resolveEffectiveWheelDelta(Offset scrollDelta) {
+  if (scrollDelta.dx == 0.0 &&
+      scrollDelta.dy != 0.0 &&
+      HardwareKeyboard.instance.isShiftPressed) {
+    return (dx: scrollDelta.dy, dy: 0.0);
+  }
+  return (dx: scrollDelta.dx, dy: scrollDelta.dy);
+}
+
+/// Resolved scrollbar track and thumb geometry inside a horizontal band rect.
+final class HorizontalScrollbarMetrics {
+  const HorizontalScrollbarMetrics({
+    required this.trackRect,
+    required this.thumbRect,
+    required this.thumbLeft,
+    required this.thumbRight,
+    required this.thumbWidth,
+    required this.thumbTravel,
+  });
+
+  /// Computes proportional horizontal scrollbar geometry inside [bandRect].
+  factory HorizontalScrollbarMetrics.compute({
+    required Rect bandRect,
+    required double viewportWidth,
+    required double maxScrollOffset,
+    required double scrollOffset,
+    required TextDirection textDirection,
+    required MarkdownChromeMetrics chromeMetrics,
+  }) {
+    final double margin = chromeMetrics.scrollbarMainAxisMargin;
+    final double trackLeft = bandRect.left + margin;
+    final double trackWidth = math.max(0.0, bandRect.width - margin * 2.0);
+    final double thumbTop = bandRect.top + chromeMetrics.scrollbarTopSpacing;
+    final double thumbHeight = chromeMetrics.scrollbarThickness;
+    final double contentWidth = viewportWidth + maxScrollOffset;
+    final double rawThumbWidth = contentWidth > 0.0
+        ? trackWidth * (viewportWidth / contentWidth)
+        : trackWidth;
+    final double thumbWidth = math.min(
+      trackWidth,
+      math.max(chromeMetrics.scrollbarMinThumbLength, rawThumbWidth),
+    );
+    final double thumbTravel = math.max(0.0, trackWidth - thumbWidth);
+    final double fraction = maxScrollOffset > 0.0
+        ? (scrollOffset / maxScrollOffset).clamp(0.0, 1.0)
+        : 0.0;
+    final bool isRtl = textDirection == TextDirection.rtl;
+    final double thumbLeft =
+        trackLeft + (isRtl ? (1.0 - fraction) : fraction) * thumbTravel;
+    final double thumbRight = thumbLeft + thumbWidth;
+    return HorizontalScrollbarMetrics(
+      trackRect: Rect.fromLTWH(trackLeft, thumbTop, trackWidth, thumbHeight),
+      thumbRect: Rect.fromLTWH(thumbLeft, thumbTop, thumbWidth, thumbHeight),
+      thumbLeft: thumbLeft,
+      thumbRight: thumbRight,
+      thumbWidth: thumbWidth,
+      thumbTravel: thumbTravel,
+    );
+  }
+
+  /// Track pill rectangle in the same coordinate space as the input band rect.
+  final Rect trackRect;
+
+  /// Thumb pill rectangle in the same coordinate space as the input band rect.
+  final Rect thumbRect;
+
+  /// Leading edge of the thumb pill.
+  final double thumbLeft;
+
+  /// Trailing edge of the thumb pill.
+  final double thumbRight;
+
+  /// Width of the thumb pill.
+  final double thumbWidth;
+
+  /// Available travel range (`trackWidth - thumbWidth`).
+  final double thumbTravel;
+}
+
+/// Paints a themed horizontal overflow scrollbar directly onto [canvas].
+void paintHorizontalScrollbar({
+  required Canvas canvas,
+  required Rect bandRect,
+  required double viewportWidth,
+  required double maxScrollOffset,
+  required double scrollOffset,
+  required TextDirection textDirection,
+  required MarkdownThemeData theme,
+  required bool isActive,
+  required bool isTrackVisible,
+  required bool isDragging,
+}) {
+  if (maxScrollOffset <= 0.0 || bandRect.isEmpty) {
+    return;
+  }
+  final MarkdownChromeMetrics chrome = theme.chromeMetrics;
+  final HorizontalScrollbarMetrics metrics = HorizontalScrollbarMetrics.compute(
+    bandRect: bandRect,
+    viewportWidth: viewportWidth,
+    maxScrollOffset: maxScrollOffset,
+    scrollOffset: scrollOffset,
+    textDirection: textDirection,
+    chromeMetrics: chrome,
+  );
+  if (metrics.trackRect.width <= 0.0 || metrics.trackRect.height <= 0.0) {
+    return;
+  }
+  final Radius radius = Radius.circular(chrome.scrollbarRadius);
+  if (isTrackVisible) {
+    final Color trackColor = theme.resolveScrollbarTrackColor(visible: true);
+    if (trackColor.a > 0.0) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(metrics.trackRect, radius),
+        Paint()..color = trackColor,
+      );
+    }
+  }
+  final Color thumbColor = theme.resolveScrollbarThumbColor(
+    active: isActive,
+    dragging: isDragging,
+  );
+  if (thumbColor.a > 0.0 && metrics.thumbRect.width > 0.0) {
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(metrics.thumbRect, radius),
+      Paint()..color = thumbColor,
+    );
+  }
+}
+
+/// Arena-participating horizontal pan recognizer for overflowing tables and
+/// code blocks across both [RenderHorizontalOverflowBox] and the streaming
+/// canvas.
+final class HorizontalOverflowPanRecognizer
+    extends OneSequenceGestureRecognizer {
+  /// Creates a [HorizontalOverflowPanRecognizer].
+  HorizontalOverflowPanRecognizer({
+    required this.canClaimHorizontal,
+    required this.onPanDelta,
+    required this.onPanActiveChanged,
+  });
+
+  /// Returns whether the owning overflow box should claim a horizontal pan
+  /// with raw pointer delta `panDeltaDx`.
+  final bool Function(double panDeltaDx) canClaimHorizontal;
+
+  /// Invoked with horizontal pointer delta `dx` once the horizontal pan wins
+  /// the gesture arena.
+  final void Function(double dx) onPanDelta;
+
+  /// Invoked when active horizontal panning starts (`true`) or ends (`false`).
+  final void Function(bool active) onPanActiveChanged;
+
+  int? _activePointer;
+  Offset _cumulativePan = Offset.zero;
+  bool _arenaAccepted = false;
+  bool _panStarted = false;
+  bool _rejected = false;
+
+  @override
+  String get debugDescription => 'horizontal overflow pan';
+
+  @override
+  bool isPointerAllowed(PointerDownEvent event) {
+    if (_activePointer != null) {
+      return false;
+    }
+    final PointerDeviceKind kind = event.kind;
+    if (kind != PointerDeviceKind.touch &&
+        kind != PointerDeviceKind.stylus &&
+        kind != PointerDeviceKind.invertedStylus) {
+      return false;
+    }
+    return super.isPointerAllowed(event);
+  }
+
+  @override
+  bool isPointerPanZoomAllowed(PointerPanZoomStartEvent event) {
+    if (_activePointer != null) {
+      return false;
+    }
+    return super.isPointerPanZoomAllowed(event);
+  }
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    _activePointer = event.pointer;
+    _cumulativePan = Offset.zero;
+    _arenaAccepted = false;
+    _panStarted = false;
+    _rejected = false;
+    startTrackingPointer(event.pointer, event.transform);
+  }
+
+  @override
+  void addAllowedPointerPanZoom(PointerPanZoomStartEvent event) {
+    _activePointer = event.pointer;
+    _cumulativePan = Offset.zero;
+    _arenaAccepted = false;
+    _panStarted = false;
+    _rejected = false;
+    startTrackingPointer(event.pointer, event.transform);
+  }
+
+  void _handleMoveDelta(int pointer, Offset delta) {
+    if (_panStarted) {
+      if (delta.dx != 0.0) {
+        onPanDelta(delta.dx);
+      }
+      return;
+    }
+    _cumulativePan += delta;
+    if (_cumulativePan.distance < horizontalOverflowAxisLockSlop) {
+      return;
+    }
+    if (_cumulativePan.dy.abs() > _cumulativePan.dx.abs() ||
+        !canClaimHorizontal(_cumulativePan.dx)) {
+      if (!_arenaAccepted && !_rejected) {
+        _rejected = true;
+        resolve(GestureDisposition.rejected);
+      }
+      stopTrackingPointer(pointer);
+      _finishGesture();
+      return;
+    }
+    _panStarted = true;
+    if (!_arenaAccepted) {
+      _arenaAccepted = true;
+      resolve(GestureDisposition.accepted);
+    }
+    onPanActiveChanged(true);
+    onPanDelta(_cumulativePan.dx);
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (event.pointer != _activePointer) {
+      return;
+    }
+    if (event is PointerPanZoomUpdateEvent) {
+      if ((event.scale - 1.0).abs() > 0.01 || event.rotation.abs() > 0.01) {
+        if (!_arenaAccepted && !_rejected) {
+          _rejected = true;
+          resolve(GestureDisposition.rejected);
+        }
+        stopTrackingPointer(event.pointer);
+        _finishGesture();
+        return;
+      }
+      _handleMoveDelta(event.pointer, event.localPanDelta);
+    } else if (event is PointerMoveEvent) {
+      _handleMoveDelta(event.pointer, event.localDelta);
+    } else if (event is PointerPanZoomEndEvent ||
+        event is PointerUpEvent ||
+        event is PointerCancelEvent) {
+      stopTrackingIfPointerNoLongerDown(event);
+    }
+  }
+
+  @override
+  void acceptGesture(int pointer) {
+    if (pointer == _activePointer) {
+      _arenaAccepted = true;
+    }
+  }
+
+  @override
+  void rejectGesture(int pointer) {
+    if (pointer == _activePointer) {
+      _rejected = true;
+      stopTrackingPointer(pointer);
+      _finishGesture();
+    }
+  }
+
+  @override
+  void didStopTrackingLastPointer(int pointer) {
+    if (!_arenaAccepted && !_rejected) {
+      _rejected = true;
+      resolve(GestureDisposition.rejected);
+    }
+    _finishGesture();
+  }
+
+  void _finishGesture() {
+    final bool wasPanning = _panStarted;
+    _activePointer = null;
+    _cumulativePan = Offset.zero;
+    _arenaAccepted = false;
+    _panStarted = false;
+    _rejected = false;
+    if (wasPanning) {
+      onPanActiveChanged(false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _activePointer = null;
+    _cumulativePan = Offset.zero;
+    _arenaAccepted = false;
+    _panStarted = false;
+    _rejected = false;
+    super.dispose();
+  }
+}
+
+/// Immediate-claim recognizer for horizontal scrollbar thumb dragging and
+/// open-track page stepping.
+final class ScrollbarThumbDragRecognizer extends OneSequenceGestureRecognizer {
+  /// Creates a [ScrollbarThumbDragRecognizer].
+  ScrollbarThumbDragRecognizer({
+    required this.onDown,
+    required this.onThumbDragDelta,
+    required this.onThumbDragEnd,
+  });
+
+  /// Called on primary press inside the scrollbar band with the local pointer
+  /// position. Returns `true` when the press landed on the thumb (starting a
+  /// drag) or `false` when it landed on the open track (stepping one page).
+  final bool Function(Offset localPosition) onDown;
+
+  /// Called on pointer move with local horizontal delta `dx` while dragging
+  /// the thumb.
+  final void Function(double dx) onThumbDragDelta;
+
+  /// Called when an active thumb drag ends or cancels.
+  final VoidCallback onThumbDragEnd;
+
+  int? _activePointer;
+  bool _draggingThumb = false;
+
+  @override
+  String get debugDescription => 'horizontal scrollbar thumb drag';
+
+  @override
+  bool isPointerAllowed(PointerDownEvent event) {
+    if (_activePointer != null) {
+      return false;
+    }
+    if (event.kind == PointerDeviceKind.mouse &&
+        event.buttons != kPrimaryMouseButton) {
+      return false;
+    }
+    return super.isPointerAllowed(event);
+  }
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    _activePointer = event.pointer;
+    startTrackingPointer(event.pointer, event.transform);
+    resolve(GestureDisposition.accepted);
+    _draggingThumb = onDown(event.localPosition);
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (event.pointer != _activePointer) {
+      return;
+    }
+    if (event is PointerMoveEvent) {
+      if (_draggingThumb && event.localDelta.dx != 0.0) {
+        onThumbDragDelta(event.localDelta.dx);
+      }
+    } else if (event is PointerUpEvent || event is PointerCancelEvent) {
+      stopTrackingIfPointerNoLongerDown(event);
+    }
+  }
+
+  @override
+  void acceptGesture(int pointer) {}
+
+  @override
+  void rejectGesture(int pointer) {
+    if (pointer == _activePointer) {
+      stopTrackingPointer(pointer);
+      _finishDrag();
+    }
+  }
+
+  @override
+  void didStopTrackingLastPointer(int pointer) {
+    _finishDrag();
+  }
+
+  void _finishDrag() {
+    final bool wasDragging = _draggingThumb;
+    _activePointer = null;
+    _draggingThumb = false;
+    if (wasDragging) {
+      onThumbDragEnd();
+    }
+  }
+
+  @override
+  void dispose() {
+    _activePointer = null;
+    _draggingThumb = false;
+    super.dispose();
+  }
+}
+
+/// Scrolls any overflowing [RenderHorizontalOverflowBox] ancestor of [leafBox]
+/// horizontally so that [endpoint]'s caret rectangle lies inside the box's
+/// visible horizontal band.
+bool revealSelectionEndpointInHorizontalOverflow(
+  RenderBox leafBox,
+  SelectionPoint? endpoint,
+) {
+  if (endpoint == null || !leafBox.attached || !leafBox.hasSize) {
+    return false;
+  }
+  bool scrolled = false;
+  final Rect caretRect = Rect.fromLTWH(
+    endpoint.localPosition.dx,
+    endpoint.localPosition.dy - endpoint.lineHeight,
+    0.0,
+    endpoint.lineHeight,
+  );
+  RenderObject? ancestor = leafBox.parent;
+  while (ancestor != null &&
+      ancestor is! RenderSliver &&
+      ancestor is! RenderViewportBase) {
+    if (ancestor is RenderHorizontalOverflowBox && ancestor.isOverflowing) {
+      final Rect boxRect = MatrixUtils.transformRect(
+        leafBox.getTransformTo(ancestor),
+        caretRect,
+      );
+      if (ancestor.scrollRectIntoViewHorizontally(boxRect)) {
+        scrolled = true;
+      }
+    }
+    ancestor = ancestor.parent;
+  }
+  return scrolled;
+}
+
+/// Returns `true` when [leafBox] sits beneath at least one overflowing
+/// [RenderHorizontalOverflowBox] within the same sliver or viewport.
+bool _hasOverflowingHorizontalAncestor(RenderBox leafBox) {
+  if (!leafBox.attached || !leafBox.hasSize) {
+    return false;
+  }
+  RenderObject? ancestor = leafBox.parent;
+  while (ancestor != null &&
+      ancestor is! RenderSliver &&
+      ancestor is! RenderViewportBase) {
+    if (ancestor is RenderHorizontalOverflowBox && ancestor.isOverflowing) {
+      return true;
+    }
+    ancestor = ancestor.parent;
+  }
+  return false;
+}
+
+/// Returns `true` when [localPosition] on [leafBox] lies inside the visible
+/// horizontal band of every overflowing [RenderHorizontalOverflowBox] ancestor.
+bool isLocalPointInHorizontalBand(RenderBox leafBox, Offset localPosition) {
+  if (!leafBox.attached || !leafBox.hasSize) {
+    return true;
+  }
+  RenderObject? ancestor = leafBox.parent;
+  while (ancestor != null &&
+      ancestor is! RenderSliver &&
+      ancestor is! RenderViewportBase) {
+    if (ancestor is RenderHorizontalOverflowBox && ancestor.isOverflowing) {
+      final Offset inBox = MatrixUtils.transformPoint(
+        leafBox.getTransformTo(ancestor),
+        localPosition,
+      );
+      if (inBox.dx < ancestor.visibleLeft - precisionErrorTolerance ||
+          inBox.dx > ancestor.visibleRight + precisionErrorTolerance) {
+        return false;
+      }
+    }
+    ancestor = ancestor.parent;
+  }
+  return true;
+}
+
+/// Returns `true` when [point] on [leafBox] lies inside the visible horizontal
+/// band of every overflowing [RenderHorizontalOverflowBox] ancestor.
+bool isSelectionPointInHorizontalBand(RenderBox leafBox, SelectionPoint point) {
+  return isLocalPointInHorizontalBand(leafBox, point.localPosition);
+}
+
+/// Lean single-child box for horizontal scrolling on wide tables and code
+/// blocks without mounting an inner `Scrollable` or `Viewport`.
 ///
 /// Lays out [child] with unbounded width; when [child] fits inside the parent
-/// constraints it paints with zero clip layer and zero gesture/scroll overhead,
-/// and when [child] overflows horizontally it clips and supports pointer wheel
-/// and horizontal drag scrolling.
+/// constraints it paints with zero clip layer, zero scrollbar, zero focus
+/// node, and zero gesture overhead, and when [child] overflows horizontally it
+/// clips, draws a themed scrollbar in reserved bottom clearance, participates
+/// in the gesture arena and `pointerSignalResolver`, exposes screen-reader
+/// scroll actions, and joins keyboard `Tab` focus traversal.
 final class MarkdownHorizontalOverflowBox
     extends SingleChildRenderObjectWidget {
   /// Creates a [MarkdownHorizontalOverflowBox].
@@ -3439,6 +4315,9 @@ final class MarkdownHorizontalOverflowBox
     super.key,
     this.padding,
     this.textDirection,
+    this.theme = MarkdownThemeData.fallback,
+    this.showScrollbar = true,
+    this.focusBorderRadius,
     required super.child,
   });
 
@@ -3448,12 +4327,30 @@ final class MarkdownHorizontalOverflowBox
   /// Optional resolved text direction anchoring overflow alignment.
   final TextDirection? textDirection;
 
+  /// Theme supplying scrollbar colors, scrollbar geometry, and focus ring
+  /// styling.
+  final MarkdownThemeData theme;
+
+  /// Whether to reserve bottom scrollbar clearance and paint the horizontal
+  /// scrollbar while [child] overflows.
+  final bool showScrollbar;
+
+  /// Optional corner radius for the keyboard focus ring.
+  final double? focusBorderRadius;
+
+  @override
+  SingleChildRenderObjectElement createElement() =>
+      _HorizontalOverflowElement(this);
+
   @override
   RenderHorizontalOverflowBox createRenderObject(BuildContext context) {
     return RenderHorizontalOverflowBox(
       padding: padding,
       textDirection:
           textDirection ?? Directionality.maybeOf(context) ?? TextDirection.ltr,
+      theme: theme,
+      showScrollbar: showScrollbar,
+      focusBorderRadius: focusBorderRadius,
     );
   }
 
@@ -3465,21 +4362,201 @@ final class MarkdownHorizontalOverflowBox
     renderObject
       ..padding = padding
       ..textDirection =
-          textDirection ?? Directionality.maybeOf(context) ?? TextDirection.ltr;
+          textDirection ?? Directionality.maybeOf(context) ?? TextDirection.ltr
+      ..theme = theme
+      ..showScrollbar = showScrollbar
+      ..focusBorderRadius = focusBorderRadius;
+  }
+}
+
+final class _HorizontalOverflowElement extends SingleChildRenderObjectElement {
+  _HorizontalOverflowElement(super.widget);
+
+  FocusNode? _focusNode;
+  FocusAttachment? _focusAttachment;
+  bool _hasKeyboardFocus = false;
+
+  @override
+  RenderHorizontalOverflowBox get renderObject =>
+      super.renderObject as RenderHorizontalOverflowBox;
+
+  @override
+  void mount(Element? parent, Object? newSlot) {
+    super.mount(parent, newSlot);
+    renderObject.onOverflowStateChanged = _handleOverflowStateChanged;
+  }
+
+  @override
+  void activate() {
+    super.activate();
+    renderObject.onOverflowStateChanged = _handleOverflowStateChanged;
+    if (_focusAttachment != null) {
+      _reparentFocusNode();
+    }
+  }
+
+  @override
+  void deactivate() {
+    _focusAttachment?.detach();
+    super.deactivate();
+  }
+
+  @override
+  void unmount() {
+    final RenderHorizontalOverflowBox ro = renderObject;
+    ro.onOverflowStateChanged = null;
+    ro.hasKeyboardFocus = false;
+    ro.setKeyboardScrolling(false);
+    ro._debugFocusNode = null;
+    _disposeFocusNode();
+    super.unmount();
+  }
+
+  void _reparentFocusNode() {
+    final FocusAttachment? attachment = _focusAttachment;
+    if (attachment == null || !mounted) {
+      return;
+    }
+    attachment.reparent(parent: Focus.maybeOf(this, createDependency: false));
+  }
+
+  void _handleOverflowStateChanged() {
+    if (!mounted) {
+      return;
+    }
+    final RenderHorizontalOverflowBox ro = renderObject;
+    if (ro.isOverflowing) {
+      FocusNode? node = _focusNode;
+      if (node == null) {
+        node = FocusNode(
+          debugLabel: 'MarkdownHorizontalOverflowBox',
+          onKeyEvent: _handleKeyEvent,
+        );
+        node.addListener(_handleFocusChange);
+        _focusNode = node;
+        _focusAttachment = node.attach(this, onKeyEvent: _handleKeyEvent);
+        FocusManager.instance.addHighlightModeListener(
+          _handleHighlightModeChange,
+        );
+        ro._debugFocusNode = node;
+      } else {
+        node.canRequestFocus = true;
+      }
+      _reparentFocusNode();
+    } else {
+      final FocusNode? node = _focusNode;
+      if (node != null) {
+        if (node.hasFocus) {
+          node.unfocus();
+        }
+        node.canRequestFocus = false;
+      }
+      _hasKeyboardFocus = false;
+      ro.hasKeyboardFocus = false;
+      ro.setKeyboardScrolling(false);
+    }
+  }
+
+  void _handleFocusChange() {
+    if (!mounted) {
+      return;
+    }
+    final RenderHorizontalOverflowBox ro = renderObject;
+    final bool focused = _focusNode?.hasPrimaryFocus ?? false;
+    if (!focused) {
+      ro.setKeyboardScrolling(false);
+    }
+    final bool showRing =
+        focused &&
+        FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
+    if (_hasKeyboardFocus != showRing) {
+      _hasKeyboardFocus = showRing;
+      ro.hasKeyboardFocus = showRing;
+    }
+  }
+
+  void _handleHighlightModeChange(FocusHighlightMode mode) {
+    _handleFocusChange();
+  }
+
+  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
+    if (!mounted) {
+      return KeyEventResult.ignored;
+    }
+    final LogicalKeyboardKey key = event.logicalKey;
+    final bool isLeft = key == LogicalKeyboardKey.arrowLeft;
+    final bool isRight = key == LogicalKeyboardKey.arrowRight;
+    if (!isLeft && !isRight) {
+      return KeyEventResult.ignored;
+    }
+    final RenderHorizontalOverflowBox ro = renderObject;
+    if (event is KeyUpEvent) {
+      if (ro.isKeyboardScrolling) {
+        ro.setKeyboardScrolling(false);
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+    final HardwareKeyboard kb = HardwareKeyboard.instance;
+    if (kb.isShiftPressed ||
+        kb.isControlPressed ||
+        kb.isMetaPressed ||
+        kb.isAltPressed) {
+      return KeyEventResult.ignored;
+    }
+    if (!ro.isOverflowing) {
+      return KeyEventResult.ignored;
+    }
+    if (event is KeyDownEvent || event is KeyRepeatEvent) {
+      final double step = ro.theme.chromeMetrics.scrollbarKeyboardStep;
+      final double rawDelta = isRight ? step : -step;
+      final double signedDelta = ro.textDirection == TextDirection.rtl
+          ? -rawDelta
+          : rawDelta;
+      ro.setKeyboardScrolling(true);
+      ro.scrollBy(signedDelta);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  void _disposeFocusNode() {
+    final FocusNode? node = _focusNode;
+    if (node == null) {
+      return;
+    }
+    FocusManager.instance.removeHighlightModeListener(
+      _handleHighlightModeChange,
+    );
+    node.removeListener(_handleFocusChange);
+    _focusAttachment?.detach();
+    _focusAttachment = null;
+    node.dispose();
+    _focusNode = null;
   }
 }
 
 /// RenderBox backing [MarkdownHorizontalOverflowBox].
-final class RenderHorizontalOverflowBox extends RenderShiftedBox {
+final class RenderHorizontalOverflowBox extends RenderShiftedBox
+    implements MouseTrackerAnnotation {
   /// Creates a [RenderHorizontalOverflowBox].
   RenderHorizontalOverflowBox({
     EdgeInsetsGeometry? padding,
     TextDirection textDirection = TextDirection.ltr,
+    MarkdownThemeData theme = MarkdownThemeData.fallback,
+    bool showScrollbar = true,
+    double? focusBorderRadius,
     // ignore: prefer_initializing_formals
   }) : _padding = padding,
        // ignore: prefer_initializing_formals
        _textDirection = textDirection,
        _resolvedPadding = _resolveInsets(padding, textDirection),
+       // ignore: prefer_initializing_formals
+       _theme = theme,
+       // ignore: prefer_initializing_formals
+       _showScrollbar = showScrollbar,
+       // ignore: prefer_initializing_formals
+       _focusBorderRadius = focusBorderRadius,
        super(null);
 
   static EdgeInsets? _resolveInsets(
@@ -3495,8 +4572,116 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox {
   EdgeInsetsGeometry? _padding;
   TextDirection _textDirection;
   EdgeInsets? _resolvedPadding;
+  MarkdownThemeData _theme;
+  bool _showScrollbar;
+  double? _focusBorderRadius;
+
   double _scrollOffset = 0.0;
   double _maxScrollOffset = 0.0;
+  bool _isOverflowing = false;
+  bool _overflowNotifyScheduled = false;
+  bool _isPointerInside = false;
+  bool _isScrollbarHovered = false;
+  bool _isPanning = false;
+  bool _isThumbDragging = false;
+  bool _isKeyboardScrolling = false;
+  bool _hasKeyboardFocus = false;
+
+  final LayerHandle<ClipRectLayer> _clipLayer = LayerHandle<ClipRectLayer>();
+  HorizontalOverflowPanRecognizer? _panRecognizer;
+  ScrollbarThumbDragRecognizer? _thumbDragRecognizer;
+  VoidCallback? _onOverflowStateChanged;
+  FocusNode? _debugFocusNode;
+
+  /// Current text direction governing overflow anchoring and scroll sign.
+  TextDirection get textDirection => _textDirection;
+
+  /// Current theme supplying scrollbar colors, geometry, and focus styling.
+  MarkdownThemeData get theme => _theme;
+
+  /// Whether this box currently overflows horizontally.
+  bool get isOverflowing => _isOverflowing;
+
+  /// Whether keyboard ArrowLeft/ArrowRight scrolling is currently active.
+  bool get isKeyboardScrolling => _isKeyboardScrolling;
+
+  /// Leading visible content edge in box-local coordinates.
+  double get visibleLeft => _padLeft;
+
+  /// Trailing visible content edge in box-local coordinates.
+  double get visibleRight =>
+      hasSize ? math.max(_padLeft, size.width - _padRight) : _padLeft;
+
+  /// Current horizontal scroll offset exposed for package tests.
+  @visibleForTesting
+  double get debugScrollOffset => _scrollOffset;
+
+  /// Maximum horizontal scroll extent exposed for package tests.
+  @visibleForTesting
+  double get debugMaxScrollOffset => _maxScrollOffset;
+
+  /// Whether this box currently overflows horizontally.
+  @visibleForTesting
+  bool get debugIsOverflowing => _isOverflowing;
+
+  /// Number of lazily allocated gesture recognizers held by this box.
+  @visibleForTesting
+  int get debugRecognizerCount =>
+      (_panRecognizer != null ? 1 : 0) + (_thumbDragRecognizer != null ? 1 : 0);
+
+  /// Whether a composited clip layer is currently retained.
+  @visibleForTesting
+  bool get debugHasClipLayer => _clipLayer.layer != null;
+
+  /// Whether the element has allocated a [FocusNode] for this box.
+  @visibleForTesting
+  bool get debugHasFocusNode => _debugFocusNode != null;
+
+  /// Whether the element's [FocusNode] currently allows keyboard focus.
+  @visibleForTesting
+  bool get debugCanRequestFocus => _debugFocusNode?.canRequestFocus ?? false;
+
+  /// Whether this box is currently panning via trackpad or touch.
+  @visibleForTesting
+  bool get debugIsPanning => _isPanning;
+
+  /// Whether the scrollbar thumb is currently being dragged.
+  @visibleForTesting
+  bool get debugIsThumbDragging => _isThumbDragging;
+
+  /// Whether the pointer currently hovers the scrollbar band.
+  @visibleForTesting
+  bool get debugIsScrollbarHovered => _isScrollbarHovered;
+
+  /// Whether keyboard scrolling is currently held active.
+  @visibleForTesting
+  bool get debugIsKeyboardScrolling => _isKeyboardScrolling;
+
+  /// Whether this box currently paints its keyboard focus ring.
+  @visibleForTesting
+  bool get debugHasKeyboardFocus => _hasKeyboardFocus;
+
+  set onOverflowStateChanged(VoidCallback? value) {
+    _onOverflowStateChanged = value;
+  }
+
+  set hasKeyboardFocus(bool value) {
+    if (_hasKeyboardFocus == value) {
+      return;
+    }
+    _hasKeyboardFocus = value;
+    markNeedsPaint();
+  }
+
+  /// Sets whether keyboard ArrowLeft/ArrowRight scrolling is active,
+  /// brightening the scrollbar while keys are held.
+  void setKeyboardScrolling(bool value) {
+    if (_isKeyboardScrolling == value) {
+      return;
+    }
+    _isKeyboardScrolling = value;
+    markNeedsPaint();
+  }
 
   set padding(EdgeInsetsGeometry? value) {
     if (_padding == value) {
@@ -3516,17 +4701,374 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox {
     markNeedsLayout();
   }
 
+  set theme(MarkdownThemeData value) {
+    if (_theme == value) {
+      return;
+    }
+    final MarkdownChromeMetrics oldCm = _theme.chromeMetrics;
+    final MarkdownChromeMetrics newCm = value.chromeMetrics;
+    final bool bandChanged =
+        oldCm.scrollbarTopSpacing != newCm.scrollbarTopSpacing ||
+        oldCm.scrollbarThickness != newCm.scrollbarThickness ||
+        oldCm.scrollbarCrossAxisMargin != newCm.scrollbarCrossAxisMargin;
+    _theme = value;
+    if (bandChanged) {
+      markNeedsLayout();
+    } else if (_maxScrollOffset > 0.0) {
+      markNeedsPaint();
+    }
+  }
+
+  set showScrollbar(bool value) {
+    if (_showScrollbar == value) {
+      return;
+    }
+    _showScrollbar = value;
+    if (!value) {
+      _isPointerInside = false;
+      _isScrollbarHovered = false;
+      _isThumbDragging = false;
+    }
+    markNeedsLayout();
+  }
+
+  set focusBorderRadius(double? value) {
+    if (_focusBorderRadius == value) {
+      return;
+    }
+    _focusBorderRadius = value;
+    if (_hasKeyboardFocus) {
+      markNeedsPaint();
+    }
+  }
+
   double get _padLeft => _resolvedPadding?.left ?? 0.0;
   double get _padRight => _resolvedPadding?.right ?? 0.0;
   double get _padTop => _resolvedPadding?.top ?? 0.0;
+  double get _padBottom => _resolvedPadding?.bottom ?? 0.0;
   double get _hPad => _resolvedPadding?.horizontal ?? 0.0;
   double get _vPad => _resolvedPadding?.vertical ?? 0.0;
+
+  double get _scrollbarBandExtent {
+    final MarkdownChromeMetrics cm = _theme.chromeMetrics;
+    return cm.scrollbarTopSpacing +
+        cm.scrollbarThickness +
+        cm.scrollbarCrossAxisMargin;
+  }
+
+  double get _viewportWidth =>
+      hasSize ? math.max(0.0, size.width - _padLeft - _padRight) : 0.0;
+
+  bool _isInScrollbarBand(Offset position) {
+    if (!_showScrollbar || _maxScrollOffset <= 0.0 || !hasSize) {
+      return false;
+    }
+    return position.dy >= size.height - _scrollbarBandExtent &&
+        position.dy <= size.height &&
+        position.dx >= 0.0 &&
+        position.dx <= size.width;
+  }
 
   double _childOffsetX(double childWidth) {
     if (_textDirection == TextDirection.rtl) {
       return size.width - _padRight - childWidth + _scrollOffset;
     }
     return _padLeft - _scrollOffset;
+  }
+
+  bool _hasOverflowingAncestor() {
+    RenderObject? node = parent;
+    while (node != null &&
+        node is! RenderSliver &&
+        node is! RenderViewportBase) {
+      if (node is RenderHorizontalOverflowBox && node._maxScrollOffset > 0.0) {
+        return true;
+      }
+      node = node.parent;
+    }
+    return false;
+  }
+
+  bool _hasTravelInDirection(double scrollDelta) {
+    if (scrollDelta > 0.0) {
+      return _scrollOffset < _maxScrollOffset - precisionErrorTolerance;
+    }
+    if (scrollDelta < 0.0) {
+      return _scrollOffset > precisionErrorTolerance;
+    }
+    return false;
+  }
+
+  bool _setScrollOffset(double value) {
+    final double next = value.clamp(0.0, _maxScrollOffset);
+    if ((next - _scrollOffset).abs() <= precisionErrorTolerance &&
+        (next != 0.0 && next != _maxScrollOffset)) {
+      return false;
+    }
+    if (next == _scrollOffset) {
+      return false;
+    }
+    _scrollOffset = next;
+    final RenderBox? c = child;
+    if (c != null) {
+      (c.parentData! as BoxParentData).offset = Offset(
+        _childOffsetX(c.size.width),
+        _padTop,
+      );
+    }
+    markNeedsPaint();
+    markNeedsSemanticsUpdate();
+    return true;
+  }
+
+  /// Advances horizontal scroll offset by [delta], clamped to
+  /// `[0.0, _maxScrollOffset]`.
+  bool scrollBy(double delta) => _setScrollOffset(_scrollOffset + delta);
+
+  /// Scrolls horizontally so [targetLocal] (in this box's local coordinates)
+  /// lies inside `[visibleLeft, visibleRight]`.
+  bool scrollRectIntoViewHorizontally(Rect targetLocal) {
+    if (_maxScrollOffset <= 0.0 || !hasSize) {
+      return false;
+    }
+    final double visLeft = visibleLeft;
+    final double visRight = visibleRight;
+    final double visWidth = visRight - visLeft;
+    double shiftX = 0.0;
+    if (_textDirection == TextDirection.rtl) {
+      if (targetLocal.width > visWidth || targetLocal.right > visRight) {
+        shiftX = visRight - targetLocal.right;
+      } else if (targetLocal.left < visLeft) {
+        shiftX = visLeft - targetLocal.left;
+      }
+      if (shiftX == 0.0) {
+        return false;
+      }
+      return _setScrollOffset(_scrollOffset + shiftX);
+    }
+    if (targetLocal.width > visWidth || targetLocal.left < visLeft) {
+      shiftX = visLeft - targetLocal.left;
+    } else if (targetLocal.right > visRight) {
+      shiftX = visRight - targetLocal.right;
+    }
+    if (shiftX == 0.0) {
+      return false;
+    }
+    return _setScrollOffset(_scrollOffset - shiftX);
+  }
+
+  void _updateOverflowMetrics(double maxScroll) {
+    final bool nextOverflowing = maxScroll > 0.0;
+    final double nextOffset = _scrollOffset.clamp(0.0, maxScroll);
+    final bool changed =
+        nextOverflowing != _isOverflowing ||
+        maxScroll != _maxScrollOffset ||
+        nextOffset != _scrollOffset;
+    final bool overflowToggled = nextOverflowing != _isOverflowing;
+    _maxScrollOffset = maxScroll;
+    _scrollOffset = nextOffset;
+    _isOverflowing = nextOverflowing;
+    if (!nextOverflowing) {
+      _clipLayer.layer = null;
+      _isPointerInside = false;
+      _isScrollbarHovered = false;
+      _isPanning = false;
+      _isThumbDragging = false;
+      _isKeyboardScrolling = false;
+    }
+    if (changed) {
+      markNeedsSemanticsUpdate();
+    }
+    if (overflowToggled) {
+      _scheduleOverflowStateNotification();
+    }
+  }
+
+  void _scheduleOverflowStateNotification() {
+    if (_overflowNotifyScheduled) {
+      return;
+    }
+    _overflowNotifyScheduled = true;
+    SchedulerBinding.instance.addPostFrameCallback((Duration _) {
+      _overflowNotifyScheduled = false;
+      if (!attached) {
+        return;
+      }
+      _onOverflowStateChanged?.call();
+    });
+  }
+
+  HorizontalOverflowPanRecognizer _ensurePanRecognizer() {
+    return _panRecognizer ??= HorizontalOverflowPanRecognizer(
+      canClaimHorizontal: (double panDeltaDx) {
+        if (_maxScrollOffset <= 0.0) {
+          return false;
+        }
+        final double scrollDelta = _textDirection == TextDirection.rtl
+            ? panDeltaDx
+            : -panDeltaDx;
+        if (_hasTravelInDirection(scrollDelta)) {
+          return true;
+        }
+        return !_hasOverflowingAncestor();
+      },
+      onPanDelta: (double dx) {
+        final double scrollDelta = _textDirection == TextDirection.rtl
+            ? dx
+            : -dx;
+        _setScrollOffset(_scrollOffset + scrollDelta);
+      },
+      onPanActiveChanged: (bool active) {
+        if (_isPanning != active) {
+          _isPanning = active;
+          if (attached) {
+            markNeedsPaint();
+          }
+        }
+      },
+    );
+  }
+
+  ScrollbarThumbDragRecognizer _ensureThumbDragRecognizer() {
+    return _thumbDragRecognizer ??= ScrollbarThumbDragRecognizer(
+      onDown: _handleScrollbarDown,
+      onThumbDragDelta: _handleScrollbarThumbDrag,
+      onThumbDragEnd: () {
+        if (_isThumbDragging) {
+          _isThumbDragging = false;
+          if (attached) {
+            markNeedsPaint();
+          }
+        }
+      },
+    );
+  }
+
+  bool _handleScrollbarDown(Offset localPosition) {
+    if (_maxScrollOffset <= 0.0 || !hasSize) {
+      return false;
+    }
+    final double bandExtent = _scrollbarBandExtent;
+    final Rect bandRect = Rect.fromLTWH(
+      0.0,
+      size.height - bandExtent,
+      size.width,
+      bandExtent,
+    );
+    final HorizontalScrollbarMetrics metrics =
+        HorizontalScrollbarMetrics.compute(
+          bandRect: bandRect,
+          viewportWidth: _viewportWidth,
+          maxScrollOffset: _maxScrollOffset,
+          scrollOffset: _scrollOffset,
+          textDirection: _textDirection,
+          chromeMetrics: _theme.chromeMetrics,
+        );
+    final double localX = localPosition.dx;
+    if (localX >= metrics.thumbLeft && localX <= metrics.thumbRight) {
+      if (!_isThumbDragging) {
+        _isThumbDragging = true;
+        markNeedsPaint();
+      }
+      return true;
+    }
+    final bool isRtl = _textDirection == TextDirection.rtl;
+    final bool moveThumbRight = localX > metrics.thumbRight;
+    final double pageStep = 0.8 * _viewportWidth;
+    final double delta = (isRtl ? !moveThumbRight : moveThumbRight)
+        ? pageStep
+        : -pageStep;
+    _setScrollOffset(_scrollOffset + delta);
+    return false;
+  }
+
+  void _handleScrollbarThumbDrag(double dx) {
+    if (_maxScrollOffset <= 0.0 || !hasSize) {
+      return;
+    }
+    final double bandExtent = _scrollbarBandExtent;
+    final Rect bandRect = Rect.fromLTWH(
+      0.0,
+      size.height - bandExtent,
+      size.width,
+      bandExtent,
+    );
+    final HorizontalScrollbarMetrics metrics =
+        HorizontalScrollbarMetrics.compute(
+          bandRect: bandRect,
+          viewportWidth: _viewportWidth,
+          maxScrollOffset: _maxScrollOffset,
+          scrollOffset: _scrollOffset,
+          textDirection: _textDirection,
+          chromeMetrics: _theme.chromeMetrics,
+        );
+    if (metrics.thumbTravel <= 0.0) {
+      return;
+    }
+    final double rawDelta = (dx / metrics.thumbTravel) * _maxScrollOffset;
+    final double signedDelta = _textDirection == TextDirection.rtl
+        ? -rawDelta
+        : rawDelta;
+    _setScrollOffset(_scrollOffset + signedDelta);
+  }
+
+  @override
+  MouseCursor get cursor => (_isScrollbarHovered || _isThumbDragging)
+      ? SystemMouseCursors.basic
+      : MouseCursor.defer;
+
+  @override
+  PointerEnterEventListener? get onEnter => _handleMouseEnter;
+
+  @override
+  PointerExitEventListener? get onExit => _handleMouseExit;
+
+  @override
+  bool get validForMouseTracker =>
+      attached && _maxScrollOffset > 0.0 && _showScrollbar;
+
+  void _handleMouseEnter(PointerEvent event) {
+    final bool inBand = _isInScrollbarBand(event.localPosition);
+    if (!_isPointerInside || _isScrollbarHovered != inBand) {
+      _isPointerInside = true;
+      _isScrollbarHovered = inBand;
+      if (attached) {
+        markNeedsPaint();
+      }
+    }
+  }
+
+  void _handleMouseExit(PointerEvent event) {
+    if (_isPointerInside || _isScrollbarHovered) {
+      _isPointerInside = false;
+      _isScrollbarHovered = false;
+      if (attached) {
+        markNeedsPaint();
+      }
+    }
+  }
+
+  @override
+  void detach() {
+    _isPointerInside = false;
+    _isScrollbarHovered = false;
+    _isPanning = false;
+    _isThumbDragging = false;
+    _isKeyboardScrolling = false;
+    _clipLayer.layer = null;
+    super.detach();
+  }
+
+  @override
+  void dispose() {
+    _onOverflowStateChanged = null;
+    _debugFocusNode = null;
+    _clipLayer.layer = null;
+    _panRecognizer?.dispose();
+    _panRecognizer = null;
+    _thumbDragRecognizer?.dispose();
+    _thumbDragRecognizer = null;
+    super.dispose();
   }
 
   @override
@@ -3555,6 +5097,16 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox {
     return c.getMaxIntrinsicWidth(innerH) + hPad;
   }
 
+  double _intrinsicExtraBottom(RenderBox c, double width) {
+    if (!width.isFinite || !_showScrollbar) {
+      return 0.0;
+    }
+    if (c.getMaxIntrinsicWidth(double.infinity) + _hPad <= width) {
+      return 0.0;
+    }
+    return math.max(0.0, _scrollbarBandExtent - _padBottom);
+  }
+
   @override
   double computeMinIntrinsicHeight(double width) {
     final RenderBox? c = child;
@@ -3562,12 +5114,21 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox {
     if (c == null) {
       return vPad;
     }
-    return c.getMinIntrinsicHeight(double.infinity) + vPad;
+    return c.getMinIntrinsicHeight(double.infinity) +
+        vPad +
+        _intrinsicExtraBottom(c, width);
   }
 
   @override
   double computeMaxIntrinsicHeight(double width) {
-    return computeMinIntrinsicHeight(width);
+    final RenderBox? c = child;
+    final double vPad = _vPad;
+    if (c == null) {
+      return vPad;
+    }
+    return c.getMaxIntrinsicHeight(double.infinity) +
+        vPad +
+        _intrinsicExtraBottom(c, width);
   }
 
   BoxConstraints _childConstraints(BoxConstraints parent) {
@@ -3591,7 +5152,13 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox {
       return constraints.constrain(Size(hPad, vPad));
     }
     final Size dry = c.getDryLayout(_childConstraints(constraints));
-    return constraints.constrain(Size(dry.width + hPad, dry.height + vPad));
+    final double totalW = dry.width + hPad;
+    final double constrainedW = constraints.constrainWidth(totalW);
+    final double maxScroll = math.max(0.0, totalW - constrainedW);
+    final double extraBottom = (maxScroll > 0.0 && _showScrollbar)
+        ? math.max(0.0, _scrollbarBandExtent - _padBottom)
+        : 0.0;
+    return constraints.constrain(Size(totalW, dry.height + vPad + extraBottom));
   }
 
   @override
@@ -3601,17 +5168,19 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox {
     final double vPad = _vPad;
     if (c == null) {
       size = constraints.constrain(Size(hPad, vPad));
-      _maxScrollOffset = 0.0;
-      _scrollOffset = 0.0;
+      _updateOverflowMetrics(0.0);
       return;
     }
     c.layout(_childConstraints(constraints), parentUsesSize: true);
     final double totalW = c.size.width + hPad;
-    final double totalH = c.size.height + vPad;
+    final double constrainedW = constraints.constrainWidth(totalW);
+    final double maxScroll = math.max(0.0, totalW - constrainedW);
+    final double extraBottom = (maxScroll > 0.0 && _showScrollbar)
+        ? math.max(0.0, _scrollbarBandExtent - _padBottom)
+        : 0.0;
+    final double totalH = c.size.height + vPad + extraBottom;
     size = constraints.constrain(Size(totalW, totalH));
-    final double maxScroll = math.max(0.0, totalW - size.width);
-    _maxScrollOffset = maxScroll;
-    _scrollOffset = _scrollOffset.clamp(0.0, maxScroll);
+    _updateOverflowMetrics(maxScroll);
     (c.parentData! as BoxParentData).offset = Offset(
       _childOffsetX(c.size.width),
       _padTop,
@@ -3619,50 +5188,215 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox {
   }
 
   @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    if (_maxScrollOffset > 0.0 &&
+        _showScrollbar &&
+        _isInScrollbarBand(position)) {
+      return false;
+    }
+    return super.hitTestChildren(result, position: position);
+  }
+
+  @override
   bool hitTestSelf(Offset position) => _maxScrollOffset > 0.0;
+
+  void _updateMouseHoverState(Offset localPosition) {
+    final bool inside = hasSize && paintBounds.contains(localPosition);
+    final bool inBand = inside && _isInScrollbarBand(localPosition);
+    if (_isPointerInside != inside || _isScrollbarHovered != inBand) {
+      _isPointerInside = inside;
+      _isScrollbarHovered = inBand;
+      markNeedsPaint();
+    }
+  }
 
   @override
   void handleEvent(PointerEvent event, HitTestEntry entry) {
     if (_maxScrollOffset <= 0.0) {
       return;
     }
-    double delta = 0.0;
-    if (event is PointerScrollEvent) {
-      delta = event.scrollDelta.dx;
-    } else if (event is PointerMoveEvent) {
-      delta = -event.delta.dx;
-    }
-    if (delta == 0.0) {
+    if (event is PointerHoverEvent) {
+      _updateMouseHoverState(event.localPosition);
       return;
     }
-    if (_textDirection == TextDirection.rtl) {
-      delta = -delta;
-    }
-    final double next = (_scrollOffset + delta).clamp(0.0, _maxScrollOffset);
-    if (next != _scrollOffset) {
-      _scrollOffset = next;
-      final RenderBox? c = child;
-      if (c != null) {
-        (c.parentData! as BoxParentData).offset = Offset(
-          _childOffsetX(c.size.width),
-          _padTop,
-        );
+    if (event is PointerMoveEvent) {
+      if (event.kind == PointerDeviceKind.mouse) {
+        _updateMouseHoverState(event.localPosition);
       }
-      markNeedsPaint();
+      return;
+    }
+    if (event is PointerUpEvent) {
+      if (event.kind == PointerDeviceKind.mouse) {
+        _updateMouseHoverState(event.localPosition);
+      } else if (_isPointerInside || _isScrollbarHovered) {
+        _isPointerInside = false;
+        _isScrollbarHovered = false;
+        markNeedsPaint();
+      }
+      return;
+    }
+    if (event is PointerCancelEvent) {
+      if (event.kind != PointerDeviceKind.mouse &&
+          (_isPointerInside || _isScrollbarHovered)) {
+        _isPointerInside = false;
+        _isScrollbarHovered = false;
+        markNeedsPaint();
+      }
+      return;
+    }
+    if (event is PointerPanZoomStartEvent) {
+      _ensurePanRecognizer().addPointerPanZoom(event);
+      return;
+    }
+    if (event is PointerDownEvent) {
+      if (_showScrollbar && _isInScrollbarBand(event.localPosition)) {
+        if (!_isPointerInside || !_isScrollbarHovered) {
+          _isPointerInside = true;
+          _isScrollbarHovered = true;
+          markNeedsPaint();
+        }
+        _ensureThumbDragRecognizer().addPointer(event);
+        return;
+      }
+      if (event.kind == PointerDeviceKind.mouse) {
+        _updateMouseHoverState(event.localPosition);
+      }
+      if (event.kind == PointerDeviceKind.touch ||
+          event.kind == PointerDeviceKind.stylus ||
+          event.kind == PointerDeviceKind.invertedStylus) {
+        _ensurePanRecognizer().addPointer(event);
+      }
+      return;
+    }
+    if (event is PointerScrollEvent) {
+      final ({double dx, double dy}) eff = resolveEffectiveWheelDelta(
+        event.scrollDelta,
+      );
+      if (eff.dx == 0.0 || eff.dx.abs() < eff.dy.abs()) {
+        return;
+      }
+      final double signedDelta = _textDirection == TextDirection.rtl
+          ? -eff.dx
+          : eff.dx;
+      if (!_hasTravelInDirection(signedDelta) && _hasOverflowingAncestor()) {
+        return;
+      }
+      GestureBinding.instance.pointerSignalResolver.register(event, (
+        PointerSignalEvent resolved,
+      ) {
+        if (!attached || _maxScrollOffset <= 0.0) {
+          return;
+        }
+        _setScrollOffset(_scrollOffset + signedDelta);
+      });
+    }
+  }
+
+  @override
+  void showOnScreen({
+    RenderObject? descendant,
+    Rect? rect,
+    Duration duration = Duration.zero,
+    Curve curve = Curves.ease,
+  }) {
+    if (_maxScrollOffset > 0.0 && descendant != null && hasSize) {
+      final Rect sourceRect = rect ?? descendant.paintBounds;
+      final Rect targetLocal = MatrixUtils.transformRect(
+        descendant.getTransformTo(this),
+        sourceRect,
+      );
+      scrollRectIntoViewHorizontally(targetLocal);
+    }
+    super.showOnScreen(
+      descendant: descendant,
+      rect: rect,
+      duration: duration,
+      curve: curve,
+    );
+  }
+
+  @override
+  void describeSemanticsConfiguration(SemanticsConfiguration config) {
+    super.describeSemanticsConfiguration(config);
+    if (_maxScrollOffset <= 0.0) {
+      return;
+    }
+    final bool isRtl = _textDirection == TextDirection.rtl;
+    config
+      ..isSemanticBoundary = true
+      ..explicitChildNodes = true
+      ..hasImplicitScrolling = true
+      ..textDirection = _textDirection
+      ..scrollExtentMin = 0.0
+      ..scrollPosition = _scrollOffset
+      ..scrollExtentMax = _maxScrollOffset;
+    final bool canScrollPhysicallyLeft = isRtl
+        ? _scrollOffset > precisionErrorTolerance
+        : _scrollOffset < _maxScrollOffset - precisionErrorTolerance;
+    final bool canScrollPhysicallyRight = isRtl
+        ? _scrollOffset < _maxScrollOffset - precisionErrorTolerance
+        : _scrollOffset > precisionErrorTolerance;
+    final double pageStep = 0.8 * _viewportWidth;
+    if (canScrollPhysicallyLeft) {
+      config.onScrollLeft = () {
+        _setScrollOffset(_scrollOffset + (isRtl ? -pageStep : pageStep));
+      };
+    }
+    if (canScrollPhysicallyRight) {
+      config.onScrollRight = () {
+        _setScrollOffset(_scrollOffset + (isRtl ? pageStep : -pageStep));
+      };
     }
   }
 
   @override
   void paint(PaintingContext context, Offset offset) {
     if (_maxScrollOffset <= 0.0) {
+      _clipLayer.layer = null;
       super.paint(context, offset);
       return;
     }
-    context.pushClipRect(
+    _clipLayer.layer = context.pushClipRect(
       needsCompositing,
       offset,
       Offset.zero & size,
       super.paint,
+      oldLayer: _clipLayer.layer,
     );
+    if (_showScrollbar) {
+      final double bandExtent = _scrollbarBandExtent;
+      final Rect bandRect = Rect.fromLTWH(
+        offset.dx,
+        offset.dy + size.height - bandExtent,
+        size.width,
+        bandExtent,
+      );
+      paintHorizontalScrollbar(
+        canvas: context.canvas,
+        bandRect: bandRect,
+        viewportWidth: _viewportWidth,
+        maxScrollOffset: _maxScrollOffset,
+        scrollOffset: _scrollOffset,
+        textDirection: _textDirection,
+        theme: _theme,
+        isActive: _isPointerInside || _isPanning || _isKeyboardScrolling,
+        isTrackVisible: _isScrollbarHovered || _isThumbDragging,
+        isDragging: _isThumbDragging,
+      );
+    }
+    if (_hasKeyboardFocus) {
+      final MarkdownChromeMetrics cm = _theme.chromeMetrics;
+      final double bw = cm.focusBorderWidth;
+      final double radius = _focusBorderRadius ?? cm.focusBorderRadius;
+      final Rect ringRect = (offset & size).deflate(bw * 0.5);
+      final Paint ringPaint = Paint()
+        ..color = _theme.accent
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = bw;
+      context.canvas.drawRRect(
+        RRect.fromRectAndRadius(ringRect, Radius.circular(radius)),
+        ringPaint,
+      );
+    }
   }
 }

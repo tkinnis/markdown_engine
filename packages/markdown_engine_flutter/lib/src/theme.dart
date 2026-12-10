@@ -1313,6 +1313,17 @@ final class MarkdownChromeMetrics {
     this.mermaidToolbarButtonPaddingVertical = 2.0,
     this.mermaidToolbarBackgroundAlpha = 0.94,
     this.mermaidToolbarDividerHeight = 12.0,
+    this.scrollbarThickness = 6.0,
+    this.scrollbarRadius = 3.0,
+    this.scrollbarMinThumbLength = 24.0,
+    this.scrollbarMainAxisMargin = 4.0,
+    this.scrollbarCrossAxisMargin = 4.0,
+    this.scrollbarTopSpacing = 4.0,
+    this.scrollbarThumbIdleAlpha = 0.35,
+    this.scrollbarThumbHoverAlpha = 0.55,
+    this.scrollbarThumbDragAlpha = 0.75,
+    this.scrollbarTrackHoverAlpha = 0.20,
+    this.scrollbarKeyboardStep = 48.0,
   });
 
   /// Corner radius shared by card containers (code blocks, frontmatter,
@@ -1605,6 +1616,39 @@ final class MarkdownChromeMetrics {
   /// Vertical divider height between Mermaid hover toolbar actions.
   final double mermaidToolbarDividerHeight;
 
+  /// Cross-axis thickness of the horizontal overflow scrollbar thumb and track.
+  final double scrollbarThickness;
+
+  /// Corner radius of the horizontal overflow scrollbar thumb and track pill.
+  final double scrollbarRadius;
+
+  /// Minimum main-axis length of the horizontal overflow scrollbar thumb.
+  final double scrollbarMinThumbLength;
+
+  /// Leading and trailing inset along the horizontal overflow scrollbar track.
+  final double scrollbarMainAxisMargin;
+
+  /// Bottom margin below the horizontal overflow scrollbar thumb.
+  final double scrollbarCrossAxisMargin;
+
+  /// Spacing between overflowing block content and the top of the scrollbar.
+  final double scrollbarTopSpacing;
+
+  /// Resting opacity applied to the horizontal overflow scrollbar thumb.
+  final double scrollbarThumbIdleAlpha;
+
+  /// Active opacity applied to the scrollbar thumb on hover or active scroll.
+  final double scrollbarThumbHoverAlpha;
+
+  /// Opacity applied to the scrollbar thumb while dragging the thumb.
+  final double scrollbarThumbDragAlpha;
+
+  /// Opacity applied to the scrollbar track pill while hovering or dragging.
+  final double scrollbarTrackHoverAlpha;
+
+  /// Horizontal scroll distance moved per unmodified ArrowLeft/ArrowRight key.
+  final double scrollbarKeyboardStep;
+
   /// Returns a copy with selected metrics replaced.
   MarkdownChromeMetrics copyWith({
     double? cardBorderRadius,
@@ -1695,6 +1739,17 @@ final class MarkdownChromeMetrics {
     double? mermaidToolbarButtonPaddingVertical,
     double? mermaidToolbarBackgroundAlpha,
     double? mermaidToolbarDividerHeight,
+    double? scrollbarThickness,
+    double? scrollbarRadius,
+    double? scrollbarMinThumbLength,
+    double? scrollbarMainAxisMargin,
+    double? scrollbarCrossAxisMargin,
+    double? scrollbarTopSpacing,
+    double? scrollbarThumbIdleAlpha,
+    double? scrollbarThumbHoverAlpha,
+    double? scrollbarThumbDragAlpha,
+    double? scrollbarTrackHoverAlpha,
+    double? scrollbarKeyboardStep,
   }) {
     return MarkdownChromeMetrics(
       cardBorderRadius: cardBorderRadius ?? this.cardBorderRadius,
@@ -1863,6 +1918,25 @@ final class MarkdownChromeMetrics {
           mermaidToolbarBackgroundAlpha ?? this.mermaidToolbarBackgroundAlpha,
       mermaidToolbarDividerHeight:
           mermaidToolbarDividerHeight ?? this.mermaidToolbarDividerHeight,
+      scrollbarThickness: scrollbarThickness ?? this.scrollbarThickness,
+      scrollbarRadius: scrollbarRadius ?? this.scrollbarRadius,
+      scrollbarMinThumbLength:
+          scrollbarMinThumbLength ?? this.scrollbarMinThumbLength,
+      scrollbarMainAxisMargin:
+          scrollbarMainAxisMargin ?? this.scrollbarMainAxisMargin,
+      scrollbarCrossAxisMargin:
+          scrollbarCrossAxisMargin ?? this.scrollbarCrossAxisMargin,
+      scrollbarTopSpacing: scrollbarTopSpacing ?? this.scrollbarTopSpacing,
+      scrollbarThumbIdleAlpha:
+          scrollbarThumbIdleAlpha ?? this.scrollbarThumbIdleAlpha,
+      scrollbarThumbHoverAlpha:
+          scrollbarThumbHoverAlpha ?? this.scrollbarThumbHoverAlpha,
+      scrollbarThumbDragAlpha:
+          scrollbarThumbDragAlpha ?? this.scrollbarThumbDragAlpha,
+      scrollbarTrackHoverAlpha:
+          scrollbarTrackHoverAlpha ?? this.scrollbarTrackHoverAlpha,
+      scrollbarKeyboardStep:
+          scrollbarKeyboardStep ?? this.scrollbarKeyboardStep,
     );
   }
 
@@ -2279,6 +2353,57 @@ final class MarkdownChromeMetrics {
         b.mermaidToolbarDividerHeight,
         t,
       ),
+      scrollbarThickness: _lerpDouble(
+        a.scrollbarThickness,
+        b.scrollbarThickness,
+        t,
+      ),
+      scrollbarRadius: _lerpDouble(a.scrollbarRadius, b.scrollbarRadius, t),
+      scrollbarMinThumbLength: _lerpDouble(
+        a.scrollbarMinThumbLength,
+        b.scrollbarMinThumbLength,
+        t,
+      ),
+      scrollbarMainAxisMargin: _lerpDouble(
+        a.scrollbarMainAxisMargin,
+        b.scrollbarMainAxisMargin,
+        t,
+      ),
+      scrollbarCrossAxisMargin: _lerpDouble(
+        a.scrollbarCrossAxisMargin,
+        b.scrollbarCrossAxisMargin,
+        t,
+      ),
+      scrollbarTopSpacing: _lerpDouble(
+        a.scrollbarTopSpacing,
+        b.scrollbarTopSpacing,
+        t,
+      ),
+      scrollbarThumbIdleAlpha: _lerpDouble(
+        a.scrollbarThumbIdleAlpha,
+        b.scrollbarThumbIdleAlpha,
+        t,
+      ),
+      scrollbarThumbHoverAlpha: _lerpDouble(
+        a.scrollbarThumbHoverAlpha,
+        b.scrollbarThumbHoverAlpha,
+        t,
+      ),
+      scrollbarThumbDragAlpha: _lerpDouble(
+        a.scrollbarThumbDragAlpha,
+        b.scrollbarThumbDragAlpha,
+        t,
+      ),
+      scrollbarTrackHoverAlpha: _lerpDouble(
+        a.scrollbarTrackHoverAlpha,
+        b.scrollbarTrackHoverAlpha,
+        t,
+      ),
+      scrollbarKeyboardStep: _lerpDouble(
+        a.scrollbarKeyboardStep,
+        b.scrollbarKeyboardStep,
+        t,
+      ),
     );
   }
 
@@ -2400,7 +2525,18 @@ final class MarkdownChromeMetrics {
               other.mermaidToolbarButtonPaddingVertical &&
           mermaidToolbarBackgroundAlpha ==
               other.mermaidToolbarBackgroundAlpha &&
-          mermaidToolbarDividerHeight == other.mermaidToolbarDividerHeight;
+          mermaidToolbarDividerHeight == other.mermaidToolbarDividerHeight &&
+          scrollbarThickness == other.scrollbarThickness &&
+          scrollbarRadius == other.scrollbarRadius &&
+          scrollbarMinThumbLength == other.scrollbarMinThumbLength &&
+          scrollbarMainAxisMargin == other.scrollbarMainAxisMargin &&
+          scrollbarCrossAxisMargin == other.scrollbarCrossAxisMargin &&
+          scrollbarTopSpacing == other.scrollbarTopSpacing &&
+          scrollbarThumbIdleAlpha == other.scrollbarThumbIdleAlpha &&
+          scrollbarThumbHoverAlpha == other.scrollbarThumbHoverAlpha &&
+          scrollbarThumbDragAlpha == other.scrollbarThumbDragAlpha &&
+          scrollbarTrackHoverAlpha == other.scrollbarTrackHoverAlpha &&
+          scrollbarKeyboardStep == other.scrollbarKeyboardStep;
 
   @override
   int get hashCode => Object.hash(
@@ -2501,6 +2637,17 @@ final class MarkdownChromeMetrics {
       mermaidToolbarButtonPaddingVertical,
       mermaidToolbarBackgroundAlpha,
       mermaidToolbarDividerHeight,
+      scrollbarThickness,
+      scrollbarRadius,
+      scrollbarMinThumbLength,
+      scrollbarMainAxisMargin,
+      scrollbarCrossAxisMargin,
+      scrollbarTopSpacing,
+      scrollbarThumbIdleAlpha,
+      scrollbarThumbHoverAlpha,
+      scrollbarThumbDragAlpha,
+      scrollbarTrackHoverAlpha,
+      scrollbarKeyboardStep,
     ),
   );
 }
@@ -2551,6 +2698,8 @@ final class MarkdownThemeData {
     this.inheritInlineCodeForeground = false,
     this.blockquoteForeground,
     this.footnoteForeground,
+    this.scrollbarThumbColor,
+    this.scrollbarTrackColor,
     this.blockMetrics = const MarkdownBlockMetrics(),
     this.listMetrics = const MarkdownListMetrics(),
     this.tableMetrics = const MarkdownTableMetrics(),
@@ -2583,6 +2732,8 @@ final class MarkdownThemeData {
     this.inheritInlineCodeForeground = false,
     this.blockquoteForeground,
     this.footnoteForeground,
+    this.scrollbarThumbColor,
+    this.scrollbarTrackColor,
     this.blockMetrics = const MarkdownBlockMetrics(),
     this.listMetrics = const MarkdownListMetrics(),
     this.tableMetrics = const MarkdownTableMetrics(),
@@ -2629,6 +2780,8 @@ final class MarkdownThemeData {
     this.inheritInlineCodeForeground = false,
     this.blockquoteForeground,
     this.footnoteForeground,
+    this.scrollbarThumbColor,
+    this.scrollbarTrackColor,
     this.blockMetrics = const MarkdownBlockMetrics(),
     this.listMetrics = const MarkdownListMetrics(),
     this.tableMetrics = const MarkdownTableMetrics(),
@@ -2665,6 +2818,8 @@ final class MarkdownThemeData {
     bool inheritInlineCodeForeground = false,
     Color? blockquoteForeground,
     Color? footnoteForeground,
+    Color? scrollbarThumbColor,
+    Color? scrollbarTrackColor,
     MarkdownBlockMetrics blockMetrics = const MarkdownBlockMetrics(),
     MarkdownListMetrics listMetrics = const MarkdownListMetrics(),
     MarkdownTableMetrics tableMetrics = const MarkdownTableMetrics(),
@@ -2712,6 +2867,8 @@ final class MarkdownThemeData {
       inheritInlineCodeForeground: inheritInlineCodeForeground,
       blockquoteForeground: blockquoteForeground,
       footnoteForeground: footnoteForeground,
+      scrollbarThumbColor: scrollbarThumbColor,
+      scrollbarTrackColor: scrollbarTrackColor,
       blockMetrics: blockMetrics,
       listMetrics: listMetrics,
       tableMetrics: tableMetrics,
@@ -2735,6 +2892,8 @@ final class MarkdownThemeData {
     bool inheritInlineCodeForeground = false,
     Color? blockquoteForeground,
     Color? footnoteForeground,
+    Color? scrollbarThumbColor,
+    Color? scrollbarTrackColor,
     MarkdownBlockMetrics blockMetrics = const MarkdownBlockMetrics(),
     MarkdownListMetrics listMetrics = const MarkdownListMetrics(),
     MarkdownTableMetrics tableMetrics = const MarkdownTableMetrics(),
@@ -2761,6 +2920,8 @@ final class MarkdownThemeData {
       inheritInlineCodeForeground: inheritInlineCodeForeground,
       blockquoteForeground: blockquoteForeground,
       footnoteForeground: footnoteForeground,
+      scrollbarThumbColor: scrollbarThumbColor,
+      scrollbarTrackColor: scrollbarTrackColor,
       blockMetrics: blockMetrics,
       listMetrics: listMetrics,
       tableMetrics: tableMetrics,
@@ -2903,6 +3064,14 @@ final class MarkdownThemeData {
   /// [foreground].
   final Color? footnoteForeground;
 
+  /// Optional base color for horizontal overflow scrollbar thumbs, overriding
+  /// [muted].
+  final Color? scrollbarThumbColor;
+
+  /// Optional base color for horizontal overflow scrollbar tracks, overriding
+  /// [border].
+  final Color? scrollbarTrackColor;
+
   /// Block-level spacing, border, rule, alert, definition-list, and footnote
   /// geometry.
   final MarkdownBlockMetrics blockMetrics;
@@ -2962,6 +3131,29 @@ final class MarkdownThemeData {
 
   /// Resolved text foreground color for footnote definition prose.
   Color get effectiveFootnoteForeground => footnoteForeground ?? foreground;
+
+  /// Resolves the horizontal overflow scrollbar thumb color for its current
+  /// interaction state ([active] on hover/scroll, [dragging] while dragging).
+  Color resolveScrollbarThumbColor({
+    bool active = false,
+    bool dragging = false,
+  }) {
+    final Color base = scrollbarThumbColor ?? muted;
+    final double alpha = dragging
+        ? chromeMetrics.scrollbarThumbDragAlpha
+        : (active
+              ? chromeMetrics.scrollbarThumbHoverAlpha
+              : chromeMetrics.scrollbarThumbIdleAlpha);
+    return base.withValues(alpha: alpha.clamp(0.0, 1.0));
+  }
+
+  /// Resolves the horizontal overflow scrollbar track fill color when
+  /// [visible] is `true`, or transparent when `false`.
+  Color resolveScrollbarTrackColor({bool visible = false}) {
+    final Color base = scrollbarTrackColor ?? border;
+    final double alpha = visible ? chromeMetrics.scrollbarTrackHoverAlpha : 0.0;
+    return base.withValues(alpha: alpha.clamp(0.0, 1.0));
+  }
 
   /// Resolves inline code foreground color given [enclosingColor].
   Color? resolveInlineCodeForeground(Color? enclosingColor) {
@@ -3198,6 +3390,10 @@ final class MarkdownThemeData {
     css.writeln('}');
 
     css.writeln('table {');
+    css.writeln('  display: block;');
+    css.writeln('  width: max-content;');
+    css.writeln('  max-width: 100%;');
+    css.writeln('  overflow-x: auto;');
     css.writeln('  border-collapse: collapse;');
     css.writeln('  margin: 0 0 ${_cssPx(blockSpacing)};');
     css.writeln(
@@ -3587,6 +3783,8 @@ final class MarkdownThemeData {
     bool? inheritInlineCodeForeground,
     Color? blockquoteForeground,
     Color? footnoteForeground,
+    Color? scrollbarThumbColor,
+    Color? scrollbarTrackColor,
     MarkdownBlockMetrics? blockMetrics,
     MarkdownListMetrics? listMetrics,
     MarkdownTableMetrics? tableMetrics,
@@ -3636,6 +3834,8 @@ final class MarkdownThemeData {
           inheritInlineCodeForeground ?? this.inheritInlineCodeForeground,
       blockquoteForeground: blockquoteForeground ?? this.blockquoteForeground,
       footnoteForeground: footnoteForeground ?? this.footnoteForeground,
+      scrollbarThumbColor: scrollbarThumbColor ?? this.scrollbarThumbColor,
+      scrollbarTrackColor: scrollbarTrackColor ?? this.scrollbarTrackColor,
       blockMetrics: blockMetrics ?? this.blockMetrics,
       listMetrics: listMetrics ?? this.listMetrics,
       tableMetrics: tableMetrics ?? this.tableMetrics,
@@ -3768,6 +3968,20 @@ final class MarkdownThemeData {
         b.effectiveFootnoteForeground,
         t,
       ),
+      scrollbarThumbColor: _lerpNullableColor(
+        a.scrollbarThumbColor,
+        b.scrollbarThumbColor,
+        a.muted,
+        b.muted,
+        t,
+      ),
+      scrollbarTrackColor: _lerpNullableColor(
+        a.scrollbarTrackColor,
+        b.scrollbarTrackColor,
+        a.border,
+        b.border,
+        t,
+      ),
       blockMetrics: MarkdownBlockMetrics.lerp(
         a.blockMetrics,
         b.blockMetrics,
@@ -3830,6 +4044,8 @@ final class MarkdownThemeData {
           inheritInlineCodeForeground == other.inheritInlineCodeForeground &&
           blockquoteForeground == other.blockquoteForeground &&
           footnoteForeground == other.footnoteForeground &&
+          scrollbarThumbColor == other.scrollbarThumbColor &&
+          scrollbarTrackColor == other.scrollbarTrackColor &&
           blockMetrics == other.blockMetrics &&
           listMetrics == other.listMetrics &&
           tableMetrics == other.tableMetrics &&
@@ -3881,6 +4097,8 @@ final class MarkdownThemeData {
       footnoteForeground,
       blockMetrics,
     ),
+    scrollbarThumbColor,
+    scrollbarTrackColor,
     listMetrics,
     tableMetrics,
     chromeMetrics,
