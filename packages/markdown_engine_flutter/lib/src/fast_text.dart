@@ -49,6 +49,7 @@ import 'package:flutter/services.dart'
 import 'package:flutter/widgets.dart';
 
 import 'find_highlight.dart';
+import 'row_repaint.dart' show paintInsideHorizontalScroll;
 import 'theme.dart';
 
 /// Ambient Flutter environment values resolved once at `SliverMarkdownDocument`
@@ -5732,6 +5733,23 @@ bool isSelectionPointInHorizontalBand(RenderBox leafBox, SelectionPoint point) {
   return isLocalPointInHorizontalBand(leafBox, point.localPosition);
 }
 
+/// Resolves whether a nested container at [availableWidth] activates horizontal
+/// scrolling and the finite layout width handed to its children.
+({bool overflows, double layoutWidth}) resolveNestedContainerOverflowWidth({
+  required double availableWidth,
+  required double triggerWidth,
+  required double expandedChildWidth,
+}) {
+  final bool overflows =
+      availableWidth + precisionErrorTolerance < triggerWidth;
+  return (
+    overflows: overflows,
+    layoutWidth: overflows
+        ? math.max(availableWidth, expandedChildWidth)
+        : availableWidth,
+  );
+}
+
 /// Lean single-child box for horizontal scrolling on wide tables and code
 /// blocks without mounting an inner `Scrollable` or `Viewport`.
 ///
@@ -5751,6 +5769,8 @@ final class MarkdownHorizontalOverflowBox
     this.theme = MarkdownThemeData.fallback,
     this.showScrollbar = true,
     this.focusBorderRadius,
+    this.triggerWidth,
+    this.expandedChildWidth,
     required super.child,
   });
 
@@ -5771,6 +5791,19 @@ final class MarkdownHorizontalOverflowBox
   /// Optional corner radius for the keyboard focus ring.
   final double? focusBorderRadius;
 
+  /// Optional threshold width for nested-container overflow mode.
+  ///
+  /// When both [triggerWidth] and [expandedChildWidth] are non-null, [child]
+  /// receives finite bounded width constraints: the available parent width
+  /// when it meets [triggerWidth] (zero overflow), or [expandedChildWidth]
+  /// when the available width falls below [triggerWidth] (activating
+  /// horizontal scrolling at this container level only).
+  final double? triggerWidth;
+
+  /// Finite width handed to [child] when available width falls below
+  /// [triggerWidth].
+  final double? expandedChildWidth;
+
   @override
   SingleChildRenderObjectElement createElement() =>
       _HorizontalOverflowElement(this);
@@ -5784,6 +5817,8 @@ final class MarkdownHorizontalOverflowBox
       theme: theme,
       showScrollbar: showScrollbar,
       focusBorderRadius: focusBorderRadius,
+      triggerWidth: triggerWidth,
+      expandedChildWidth: expandedChildWidth,
     );
   }
 
@@ -5798,7 +5833,9 @@ final class MarkdownHorizontalOverflowBox
           textDirection ?? Directionality.maybeOf(context) ?? TextDirection.ltr
       ..theme = theme
       ..showScrollbar = showScrollbar
-      ..focusBorderRadius = focusBorderRadius;
+      ..focusBorderRadius = focusBorderRadius
+      ..triggerWidth = triggerWidth
+      ..expandedChildWidth = expandedChildWidth;
   }
 }
 
@@ -5979,6 +6016,8 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
     MarkdownThemeData theme = MarkdownThemeData.fallback,
     bool showScrollbar = true,
     double? focusBorderRadius,
+    double? triggerWidth,
+    double? expandedChildWidth,
     // ignore: prefer_initializing_formals
   }) : _padding = padding,
        // ignore: prefer_initializing_formals
@@ -5990,6 +6029,10 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
        _showScrollbar = showScrollbar,
        // ignore: prefer_initializing_formals
        _focusBorderRadius = focusBorderRadius,
+       // ignore: prefer_initializing_formals
+       _triggerWidth = triggerWidth,
+       // ignore: prefer_initializing_formals
+       _expandedChildWidth = expandedChildWidth,
        super(null);
 
   static EdgeInsets? _resolveInsets(
@@ -6008,6 +6051,8 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
   MarkdownThemeData _theme;
   bool _showScrollbar;
   double? _focusBorderRadius;
+  double? _triggerWidth;
+  double? _expandedChildWidth;
 
   double _scrollOffset = 0.0;
   double _maxScrollOffset = 0.0;
@@ -6019,6 +6064,8 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
   bool _isThumbDragging = false;
   bool _isKeyboardScrolling = false;
   bool _hasKeyboardFocus = false;
+  bool _hasPendingContentPaint = false;
+  bool _hasPendingScrollPaint = false;
 
   final LayerHandle<ClipRectLayer> _clipLayer = LayerHandle<ClipRectLayer>();
   HorizontalOverflowPanRecognizer? _panRecognizer;
@@ -6098,12 +6145,23 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
     _onOverflowStateChanged = value;
   }
 
+  @override
+  void markNeedsPaint() {
+    _hasPendingContentPaint = true;
+    super.markNeedsPaint();
+  }
+
+  void _markNeedsScrollPaint() {
+    _hasPendingScrollPaint = true;
+    super.markNeedsPaint();
+  }
+
   set hasKeyboardFocus(bool value) {
     if (_hasKeyboardFocus == value) {
       return;
     }
     _hasKeyboardFocus = value;
-    markNeedsPaint();
+    _markNeedsScrollPaint();
   }
 
   /// Sets whether keyboard ArrowLeft/ArrowRight scrolling is active,
@@ -6113,7 +6171,7 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
       return;
     }
     _isKeyboardScrolling = value;
-    markNeedsPaint();
+    _markNeedsScrollPaint();
   }
 
   set padding(EdgeInsetsGeometry? value) {
@@ -6171,8 +6229,29 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
     }
     _focusBorderRadius = value;
     if (_hasKeyboardFocus) {
-      markNeedsPaint();
+      _markNeedsScrollPaint();
     }
+  }
+
+  /// Optional threshold width for nested-container overflow mode.
+  double? get triggerWidth => _triggerWidth;
+  set triggerWidth(double? value) {
+    if (_triggerWidth == value) {
+      return;
+    }
+    _triggerWidth = value;
+    markNeedsLayout();
+  }
+
+  /// Finite width handed to the child when available width falls below
+  /// [triggerWidth].
+  double? get expandedChildWidth => _expandedChildWidth;
+  set expandedChildWidth(double? value) {
+    if (_expandedChildWidth == value) {
+      return;
+    }
+    _expandedChildWidth = value;
+    markNeedsLayout();
   }
 
   double get _padLeft => _resolvedPadding?.left ?? 0.0;
@@ -6249,7 +6328,7 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
         _padTop,
       );
     }
-    markNeedsPaint();
+    _markNeedsScrollPaint();
     markNeedsSemanticsUpdate();
     return true;
   }
@@ -6355,7 +6434,7 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
         if (_isPanning != active) {
           _isPanning = active;
           if (attached) {
-            markNeedsPaint();
+            _markNeedsScrollPaint();
           }
         }
       },
@@ -6370,7 +6449,7 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
         if (_isThumbDragging) {
           _isThumbDragging = false;
           if (attached) {
-            markNeedsPaint();
+            _markNeedsScrollPaint();
           }
         }
       },
@@ -6401,7 +6480,7 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
     if (localX >= metrics.thumbLeft && localX <= metrics.thumbRight) {
       if (!_isThumbDragging) {
         _isThumbDragging = true;
-        markNeedsPaint();
+        _markNeedsScrollPaint();
       }
       return true;
     }
@@ -6466,7 +6545,7 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
       _isPointerInside = true;
       _isScrollbarHovered = inBand;
       if (attached) {
-        markNeedsPaint();
+        _markNeedsScrollPaint();
       }
     }
   }
@@ -6476,7 +6555,7 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
       _isPointerInside = false;
       _isScrollbarHovered = false;
       if (attached) {
-        markNeedsPaint();
+        _markNeedsScrollPaint();
       }
     }
   }
@@ -6488,6 +6567,8 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
     _isPanning = false;
     _isThumbDragging = false;
     _isKeyboardScrolling = false;
+    _hasPendingContentPaint = false;
+    _hasPendingScrollPaint = false;
     _clipLayer.layer = null;
     super.detach();
   }
@@ -6506,8 +6587,11 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
 
   @override
   double computeMinIntrinsicWidth(double height) {
-    final RenderBox? c = child;
     final double hPad = _hPad;
+    if (_triggerWidth != null && _expandedChildWidth != null) {
+      return _expandedChildWidth! + hPad;
+    }
+    final RenderBox? c = child;
     if (c == null) {
       return hPad;
     }
@@ -6519,8 +6603,11 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
 
   @override
   double computeMaxIntrinsicWidth(double height) {
-    final RenderBox? c = child;
     final double hPad = _hPad;
+    if (_triggerWidth != null && _expandedChildWidth != null) {
+      return _expandedChildWidth! + hPad;
+    }
+    final RenderBox? c = child;
     if (c == null) {
       return hPad;
     }
@@ -6547,6 +6634,23 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
     if (c == null) {
       return vPad;
     }
+    final double? trigger = _triggerWidth;
+    final double? expanded = _expandedChildWidth;
+    if (trigger != null && expanded != null) {
+      final double avail = width.isFinite
+          ? math.max(0.0, width - _hPad)
+          : expanded;
+      final ({bool overflows, double layoutWidth}) resolved =
+          resolveNestedContainerOverflowWidth(
+            availableWidth: avail,
+            triggerWidth: trigger,
+            expandedChildWidth: expanded,
+          );
+      final double extraBottom = (resolved.overflows && _showScrollbar)
+          ? math.max(0.0, _scrollbarBandExtent - _padBottom)
+          : 0.0;
+      return c.getMinIntrinsicHeight(resolved.layoutWidth) + vPad + extraBottom;
+    }
     return c.getMinIntrinsicHeight(double.infinity) +
         vPad +
         _intrinsicExtraBottom(c, width);
@@ -6559,6 +6663,23 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
     if (c == null) {
       return vPad;
     }
+    final double? trigger = _triggerWidth;
+    final double? expanded = _expandedChildWidth;
+    if (trigger != null && expanded != null) {
+      final double avail = width.isFinite
+          ? math.max(0.0, width - _hPad)
+          : expanded;
+      final ({bool overflows, double layoutWidth}) resolved =
+          resolveNestedContainerOverflowWidth(
+            availableWidth: avail,
+            triggerWidth: trigger,
+            expandedChildWidth: expanded,
+          );
+      final double extraBottom = (resolved.overflows && _showScrollbar)
+          ? math.max(0.0, _scrollbarBandExtent - _padBottom)
+          : 0.0;
+      return c.getMaxIntrinsicHeight(resolved.layoutWidth) + vPad + extraBottom;
+    }
     return c.getMaxIntrinsicHeight(double.infinity) +
         vPad +
         _intrinsicExtraBottom(c, width);
@@ -6566,14 +6687,50 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
 
   BoxConstraints _childConstraints(BoxConstraints parent) {
     final double vPad = _vPad;
+    final double minH = math.max(0.0, parent.minHeight - vPad);
+    final double maxH = parent.maxHeight.isFinite
+        ? math.max(0.0, parent.maxHeight - vPad)
+        : double.infinity;
+    final double? trigger = _triggerWidth;
+    final double? expanded = _expandedChildWidth;
+    if (trigger != null && expanded != null) {
+      final double avail = parent.maxWidth.isFinite
+          ? math.max(0.0, parent.maxWidth - _hPad)
+          : expanded;
+      final double childW = resolveNestedContainerOverflowWidth(
+        availableWidth: avail,
+        triggerWidth: trigger,
+        expandedChildWidth: expanded,
+      ).layoutWidth;
+      return BoxConstraints(
+        minWidth: childW,
+        maxWidth: childW,
+        minHeight: minH,
+        maxHeight: maxH,
+      );
+    }
     return BoxConstraints(
       minWidth: 0.0,
       maxWidth: double.infinity,
-      minHeight: math.max(0.0, parent.minHeight - vPad),
-      maxHeight: parent.maxHeight.isFinite
-          ? math.max(0.0, parent.maxHeight - vPad)
-          : double.infinity,
+      minHeight: minH,
+      maxHeight: maxH,
     );
+  }
+
+  @override
+  double? computeDryBaseline(
+    covariant BoxConstraints constraints,
+    TextBaseline baseline,
+  ) {
+    final RenderBox? c = child;
+    if (c == null) {
+      return null;
+    }
+    final double? result = c.getDryBaseline(
+      _childConstraints(constraints),
+      baseline,
+    );
+    return result == null ? null : result + _padTop;
   }
 
   @override
@@ -6639,7 +6796,7 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
     if (_isPointerInside != inside || _isScrollbarHovered != inBand) {
       _isPointerInside = inside;
       _isScrollbarHovered = inBand;
-      markNeedsPaint();
+      _markNeedsScrollPaint();
     }
   }
 
@@ -6664,7 +6821,7 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
       } else if (_isPointerInside || _isScrollbarHovered) {
         _isPointerInside = false;
         _isScrollbarHovered = false;
-        markNeedsPaint();
+        _markNeedsScrollPaint();
       }
       return;
     }
@@ -6673,7 +6830,7 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
           (_isPointerInside || _isScrollbarHovered)) {
         _isPointerInside = false;
         _isScrollbarHovered = false;
-        markNeedsPaint();
+        _markNeedsScrollPaint();
       }
       return;
     }
@@ -6686,7 +6843,7 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
         if (!_isPointerInside || !_isScrollbarHovered) {
           _isPointerInside = true;
           _isScrollbarHovered = true;
-          markNeedsPaint();
+          _markNeedsScrollPaint();
         }
         _ensureThumbDragRecognizer().addPointer(event);
         return;
@@ -6784,6 +6941,9 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
 
   @override
   void paint(PaintingContext context, Offset offset) {
+    final bool scrollOnly = _hasPendingScrollPaint && !_hasPendingContentPaint;
+    _hasPendingContentPaint = false;
+    _hasPendingScrollPaint = false;
     if (_maxScrollOffset <= 0.0) {
       _clipLayer.layer = null;
       super.paint(context, offset);
@@ -6793,7 +6953,10 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
       needsCompositing,
       offset,
       Offset.zero & size,
-      super.paint,
+      scrollOnly
+          ? (PaintingContext ctx, Offset off) =>
+                paintInsideHorizontalScroll(() => super.paint(ctx, off))
+          : super.paint,
       oldLayer: _clipLayer.layer,
     );
     if (_showScrollbar) {

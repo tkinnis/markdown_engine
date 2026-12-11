@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/widgets.dart';
@@ -6,6 +8,341 @@ import 'package:flutter/widgets.dart';
 /// something inside it changed (`true`), or because an ancestor repainted
 /// (`false`), or `null` outside every such box.
 bool? _boxPaintsForOwnChange;
+
+/// Runs [paint] with [_boxPaintsForOwnChange] forced to `false` so repainting
+/// an enclosing horizontal overflow box solely for a scroll offset or
+/// scrollbar visual change does not promote unchanged descendant
+/// [RenderMarkdownItemRow]s into repaint boundaries.
+void paintInsideHorizontalScroll(void Function() paint) {
+  final bool? outer = _boxPaintsForOwnChange;
+  _boxPaintsForOwnChange = false;
+  try {
+    paint();
+  } finally {
+    _boxPaintsForOwnChange = outer;
+  }
+}
+
+/// Computes vertical offsets and aligned row height for aligning a marker and
+/// its leading content block on their alphabetic baselines.
+///
+/// Shifts whichever side has the shallower baseline downward so both baselines
+/// meet at `max(markerBaseline, contentBaseline)`, and extends `rowHeight` when
+/// the shifted box extends past the other child.
+({double markerDy, double contentDy, double alignedBaseline, double rowHeight})
+alignBaselinePair({
+  required double markerBaseline,
+  required double contentBaseline,
+  required double markerHeight,
+  required double contentHeight,
+}) {
+  final double alignedBaseline = math.max(markerBaseline, contentBaseline);
+  final double markerDy = alignedBaseline - markerBaseline;
+  final double contentDy = alignedBaseline - contentBaseline;
+  final double rowHeight = math.max(
+    markerDy + markerHeight,
+    contentDy + contentHeight,
+  );
+  return (
+    markerDy: markerDy,
+    contentDy: contentDy,
+    alignedBaseline: alignedBaseline,
+    rowHeight: rowHeight,
+  );
+}
+
+({double? leaderBaseline, double? contentBaseline})
+_dryHorizontalEndChildBaselines(
+  RenderFlex flex,
+  BoxConstraints constraints,
+  TextBaseline baseline,
+) {
+  final RenderBox? first = flex.firstChild;
+  final RenderBox? last = flex.lastChild;
+  if (first == null || last == null || identical(first, last)) {
+    return (leaderBaseline: null, contentBaseline: null);
+  }
+  final BoxConstraints nonFlexConstraints = BoxConstraints(
+    maxHeight: constraints.maxHeight,
+  );
+  double allocatedWidth = 0.0;
+  int childCount = 0;
+  int totalFlex = 0;
+  RenderBox? child = first;
+  while (child != null) {
+    final FlexParentData data = child.parentData! as FlexParentData;
+    final int childFlex = data.flex ?? 0;
+    if (childFlex > 0) {
+      totalFlex += childFlex;
+    } else {
+      allocatedWidth += child.getDryLayout(nonFlexConstraints).width;
+    }
+    childCount++;
+    child = data.nextSibling;
+  }
+  final double totalSpacing = childCount > 1
+      ? flex.spacing * (childCount - 1)
+      : 0.0;
+  final double freeSpace = constraints.maxWidth.isFinite
+      ? math.max(0.0, constraints.maxWidth - allocatedWidth - totalSpacing)
+      : double.infinity;
+
+  BoxConstraints constraintsFor(RenderBox box) {
+    final FlexParentData data = box.parentData! as FlexParentData;
+    final int childFlex = data.flex ?? 0;
+    if (childFlex > 0 && totalFlex > 0 && freeSpace.isFinite) {
+      final double share = freeSpace * (childFlex / totalFlex);
+      final FlexFit fit = data.fit ?? FlexFit.tight;
+      return BoxConstraints(
+        minWidth: fit == FlexFit.tight ? share : 0.0,
+        maxWidth: share,
+        maxHeight: constraints.maxHeight,
+      );
+    }
+    return nonFlexConstraints;
+  }
+
+  return (
+    leaderBaseline: first.getDryBaseline(constraintsFor(first), baseline),
+    contentBaseline: last.getDryBaseline(constraintsFor(last), baseline),
+  );
+}
+
+/// Vertical [Column] whose alphabetic baseline comes solely from its first
+/// visually non-empty child ([firstBaselineChildIndex]) rather than falling
+/// through to later siblings when that child has no baseline (such as an
+/// image or thematic break above a caption).
+final class FirstChildBaselineColumn extends Column {
+  /// Creates a [FirstChildBaselineColumn].
+  const FirstChildBaselineColumn({
+    super.key,
+    super.mainAxisAlignment,
+    super.mainAxisSize,
+    super.crossAxisAlignment,
+    super.textDirection,
+    super.verticalDirection,
+    super.textBaseline,
+    super.spacing,
+    this.firstBaselineChildIndex = 0,
+    super.children,
+  });
+
+  /// Zero-based index of the child whose baseline represents this column.
+  final int firstBaselineChildIndex;
+
+  @override
+  RenderFirstChildBaselineColumn createRenderObject(BuildContext context) =>
+      RenderFirstChildBaselineColumn(
+        direction: direction,
+        mainAxisAlignment: mainAxisAlignment,
+        mainAxisSize: mainAxisSize,
+        crossAxisAlignment: crossAxisAlignment,
+        textDirection: getEffectiveTextDirection(context),
+        verticalDirection: verticalDirection,
+        textBaseline: textBaseline,
+        clipBehavior: clipBehavior,
+        spacing: spacing,
+        firstBaselineChildIndex: firstBaselineChildIndex,
+      );
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    RenderFirstChildBaselineColumn renderObject,
+  ) {
+    super.updateRenderObject(context, renderObject);
+    renderObject.firstBaselineChildIndex = firstBaselineChildIndex;
+  }
+}
+
+/// Render box backing [FirstChildBaselineColumn].
+final class RenderFirstChildBaselineColumn extends RenderFlex {
+  /// Creates a [RenderFirstChildBaselineColumn].
+  RenderFirstChildBaselineColumn({
+    super.direction,
+    super.mainAxisAlignment,
+    super.mainAxisSize,
+    super.crossAxisAlignment,
+    super.textDirection,
+    super.verticalDirection,
+    super.textBaseline,
+    super.clipBehavior,
+    super.spacing,
+    int firstBaselineChildIndex = 0,
+    // ignore: prefer_initializing_formals
+  }) : _firstBaselineChildIndex = firstBaselineChildIndex;
+
+  int _firstBaselineChildIndex;
+
+  /// Zero-based index of the child whose baseline represents this column.
+  int get firstBaselineChildIndex => _firstBaselineChildIndex;
+  set firstBaselineChildIndex(int value) {
+    if (value == _firstBaselineChildIndex) {
+      return;
+    }
+    _firstBaselineChildIndex = value;
+    markNeedsLayout();
+  }
+
+  @override
+  double? computeDryBaseline(
+    covariant BoxConstraints constraints,
+    TextBaseline baseline,
+  ) {
+    final bool stretch = crossAxisAlignment == CrossAxisAlignment.stretch;
+    final double maxW = constraints.maxWidth;
+    final BoxConstraints childConstraints = stretch && maxW.isFinite
+        ? BoxConstraints(minWidth: maxW, maxWidth: maxW)
+        : BoxConstraints(maxWidth: maxW);
+    RenderBox? child = firstChild;
+    double dy = 0.0;
+    int i = 0;
+    while (child != null && i < _firstBaselineChildIndex) {
+      dy += child.getDryLayout(childConstraints).height + spacing;
+      child = (child.parentData! as FlexParentData).nextSibling;
+      i++;
+    }
+    if (child == null) {
+      return null;
+    }
+    final double? result = child.getDryBaseline(childConstraints, baseline);
+    return result == null ? null : dy + result;
+  }
+
+  @override
+  double? computeDistanceToActualBaseline(TextBaseline baseline) {
+    RenderBox? child = firstChild;
+    int i = 0;
+    while (child != null && i < _firstBaselineChildIndex) {
+      child = (child.parentData! as FlexParentData).nextSibling;
+      i++;
+    }
+    if (child == null) {
+      return null;
+    }
+    final double? result = child.getDistanceToActualBaseline(baseline);
+    if (result == null) {
+      return null;
+    }
+    return result + (child.parentData! as BoxParentData).offset.dy;
+  }
+}
+
+/// Proxy widget whose render box reports no text baseline, used for decorative
+/// icon badges inside header rows (such as alert callout badges) so the row's
+/// baseline comes from its title text.
+final class MarkdownSuppressBaseline extends SingleChildRenderObjectWidget {
+  /// Creates a [MarkdownSuppressBaseline].
+  const MarkdownSuppressBaseline({super.key, required super.child});
+
+  @override
+  RenderMarkdownSuppressBaseline createRenderObject(BuildContext context) =>
+      RenderMarkdownSuppressBaseline();
+}
+
+/// Render box backing [MarkdownSuppressBaseline].
+final class RenderMarkdownSuppressBaseline extends RenderProxyBox {
+  @override
+  double? computeDistanceToActualBaseline(TextBaseline baseline) => null;
+
+  @override
+  double? computeDryBaseline(
+    covariant BoxConstraints constraints,
+    TextBaseline baseline,
+  ) => null;
+}
+
+/// Horizontal [Row] that aligns its leading child (for example a `<details>`
+/// disclosure chevron) to the first line's alphabetic baseline of its trailing
+/// content child without expanding the row's cross-axis height.
+final class MarkdownBaselineLeaderRow extends Row {
+  /// Creates a [MarkdownBaselineLeaderRow].
+  const MarkdownBaselineLeaderRow({super.key, required super.children})
+    : super(crossAxisAlignment: CrossAxisAlignment.start);
+
+  @override
+  RenderMarkdownBaselineLeaderRow createRenderObject(BuildContext context) =>
+      RenderMarkdownBaselineLeaderRow(
+        direction: direction,
+        mainAxisAlignment: mainAxisAlignment,
+        mainAxisSize: mainAxisSize,
+        crossAxisAlignment: crossAxisAlignment,
+        textDirection: getEffectiveTextDirection(context),
+        verticalDirection: verticalDirection,
+        textBaseline: textBaseline,
+        clipBehavior: clipBehavior,
+        spacing: spacing,
+      );
+}
+
+/// Render box backing [MarkdownBaselineLeaderRow].
+final class RenderMarkdownBaselineLeaderRow extends RenderFlex {
+  /// Creates a [RenderMarkdownBaselineLeaderRow].
+  RenderMarkdownBaselineLeaderRow({
+    super.direction,
+    super.mainAxisAlignment,
+    super.mainAxisSize,
+    super.crossAxisAlignment,
+    super.textDirection,
+    super.verticalDirection,
+    super.textBaseline,
+    super.clipBehavior,
+    super.spacing,
+  });
+
+  double? _alignedBaseline;
+
+  @override
+  double? computeDryBaseline(
+    covariant BoxConstraints constraints,
+    TextBaseline baseline,
+  ) {
+    if (baseline == TextBaseline.alphabetic) {
+      final ({double? leaderBaseline, double? contentBaseline}) pair =
+          _dryHorizontalEndChildBaselines(this, constraints, baseline);
+      if (pair.leaderBaseline != null && pair.contentBaseline != null) {
+        return pair.contentBaseline;
+      }
+    }
+    return super.computeDryBaseline(constraints, baseline);
+  }
+
+  @override
+  double? computeDistanceToActualBaseline(TextBaseline baseline) {
+    if (baseline == TextBaseline.alphabetic && _alignedBaseline != null) {
+      return _alignedBaseline;
+    }
+    return super.computeDistanceToActualBaseline(baseline);
+  }
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    _alignedBaseline = null;
+    final RenderBox? leader = firstChild;
+    final RenderBox? content = lastChild;
+    if (leader == null || content == null || identical(leader, content)) {
+      return;
+    }
+    final double? leaderBaseline = leader.getDistanceToBaseline(
+      TextBaseline.alphabetic,
+      onlyReal: true,
+    );
+    final double? contentBaseline = content.getDistanceToBaseline(
+      TextBaseline.alphabetic,
+      onlyReal: true,
+    );
+    if (leaderBaseline == null || contentBaseline == null) {
+      return;
+    }
+    final double leaderDy = contentBaseline - leaderBaseline;
+    if (leaderDy != 0.0) {
+      final BoxParentData leaderData = leader.parentData! as BoxParentData;
+      leaderData.offset = Offset(leaderData.offset.dx, leaderDy);
+    }
+    _alignedBaseline = contentBaseline;
+  }
+}
 
 /// The row of one list item (its marker, the marker gap and its blocks),
 /// which becomes its own repaint boundary once its siblings' edits have
@@ -61,12 +398,85 @@ final class RenderMarkdownItemRow extends RenderFlex {
   int _siblingPaints = 0;
   bool _promotionScheduled = false;
   bool _promoted = false;
+  double? _alignedBaseline;
 
   /// Whether the item paints into a layer of its own.
   bool get isPromoted => _promoted;
 
   @override
   bool get isRepaintBoundary => _promoted;
+
+  @override
+  double? computeDryBaseline(
+    covariant BoxConstraints constraints,
+    TextBaseline baseline,
+  ) {
+    if (baseline == TextBaseline.alphabetic) {
+      final ({double? leaderBaseline, double? contentBaseline}) pair =
+          _dryHorizontalEndChildBaselines(this, constraints, baseline);
+      if (pair.leaderBaseline != null && pair.contentBaseline != null) {
+        return math.max(pair.leaderBaseline!, pair.contentBaseline!);
+      }
+    }
+    return super.computeDryBaseline(constraints, baseline);
+  }
+
+  @override
+  double? computeDistanceToActualBaseline(TextBaseline baseline) {
+    if (baseline == TextBaseline.alphabetic && _alignedBaseline != null) {
+      return _alignedBaseline;
+    }
+    return super.computeDistanceToActualBaseline(baseline);
+  }
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    _alignedBaseline = null;
+    final RenderBox? marker = firstChild;
+    final RenderBox? content = lastChild;
+    if (marker == null || content == null || identical(marker, content)) {
+      return;
+    }
+    final double? markerBaseline = marker.getDistanceToBaseline(
+      TextBaseline.alphabetic,
+      onlyReal: true,
+    );
+    final double? contentBaseline = content.getDistanceToBaseline(
+      TextBaseline.alphabetic,
+      onlyReal: true,
+    );
+    if (markerBaseline == null || contentBaseline == null) {
+      return;
+    }
+    final ({
+      double markerDy,
+      double contentDy,
+      double alignedBaseline,
+      double rowHeight,
+    })
+    aligned = alignBaselinePair(
+      markerBaseline: markerBaseline,
+      contentBaseline: contentBaseline,
+      markerHeight: marker.size.height,
+      contentHeight: content.size.height,
+    );
+    if (aligned.markerDy != 0.0) {
+      final BoxParentData markerData = marker.parentData! as BoxParentData;
+      markerData.offset = Offset(markerData.offset.dx, aligned.markerDy);
+    }
+    if (aligned.contentDy != 0.0) {
+      final BoxParentData contentData = content.parentData! as BoxParentData;
+      contentData.offset = Offset(contentData.offset.dx, aligned.contentDy);
+    }
+    final double nextHeight = constraints.constrainHeight(
+      math.max(size.height, aligned.rowHeight),
+    );
+    if (nextHeight != size.height) {
+      size = Size(size.width, nextHeight);
+    }
+    _alignedBaseline = aligned.alignedBaseline;
+  }
 
   @override
   void markNeedsPaint() {

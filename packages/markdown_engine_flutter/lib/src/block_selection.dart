@@ -5,8 +5,6 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart';
 // ignore: implementation_imports
-import 'package:markdown_engine/src/ast.dart' show resolveHtmlBlockFragment;
-// ignore: implementation_imports
 import 'package:markdown_engine/src/html_block_parser.dart'
     show HtmlBlockEntry, ResolvedHtmlFragment;
 
@@ -63,6 +61,7 @@ bool blockNeedsOwnSelectionContainer(
   MarkdownBlockNode block,
   MarkdownBuilderDelegates delegates, {
   required bool showFrontmatter,
+  MarkdownOptions? fallbackOptions,
 }) {
   return switch (block) {
     FrontmatterNode() => showFrontmatter,
@@ -77,10 +76,16 @@ bool blockNeedsOwnSelectionContainer(
       block.children,
       delegates,
       showFrontmatter,
+      fallbackOptions: fallbackOptions,
     ),
     AlertNode() =>
       delegates.alertBuilder != null ||
-          _blockListNeedsContainer(block.children, delegates, showFrontmatter),
+          _blockListNeedsContainer(
+            block.children,
+            delegates,
+            showFrontmatter,
+            fallbackOptions: fallbackOptions,
+          ),
     ListNode() =>
       block.items.length > 1 ||
           (block.items.length == 1 &&
@@ -88,11 +93,13 @@ bool blockNeedsOwnSelectionContainer(
                 block.items.first,
                 delegates,
                 showFrontmatter: showFrontmatter,
+                fallbackOptions: fallbackOptions,
               )),
     ListItemNode() => _blockListNeedsContainer(
       block.children,
       delegates,
       showFrontmatter,
+      fallbackOptions: fallbackOptions,
     ),
     TableNode() =>
       block.headers.length + block.rows.fold<int>(0, _addRowCells) >= 2,
@@ -101,16 +108,23 @@ bool blockNeedsOwnSelectionContainer(
       block.children,
       delegates,
       showFrontmatter,
+      fallbackOptions: fallbackOptions,
     ),
     FigureBlockNode() => _figureNeedsContainer(
       block,
       delegates,
       showFrontmatter,
+      fallbackOptions: fallbackOptions,
     ),
     DefinitionListNode() => block.groups.isNotEmpty,
     FootnoteSectionNode() => block.definitions.isNotEmpty,
     FootnoteDefinitionNode() => true,
-    HtmlBlockNode() => _htmlNeedsContainer(block, delegates, showFrontmatter),
+    HtmlBlockNode() => _htmlNeedsContainer(
+      block,
+      delegates,
+      showFrontmatter,
+      fallbackOptions: fallbackOptions,
+    ),
   };
 }
 
@@ -120,6 +134,7 @@ typedef MarkdownSelectionContainerRule = bool Function(
   MarkdownBlockNode block,
   MarkdownBuilderDelegates delegates, {
   required bool showFrontmatter,
+  MarkdownOptions? fallbackOptions,
 });
 
 /// Returns whether [block] mounts under its own [SelectionContainer] when
@@ -129,6 +144,7 @@ bool blockNeedsRenderedCopyContainer(
   MarkdownBlockNode block,
   MarkdownBuilderDelegates delegates, {
   required bool showFrontmatter,
+  MarkdownOptions? fallbackOptions,
 }) => !_blockRegistersNothing(block, delegates, showFrontmatter);
 
 /// The container rule for [options], chosen once per options change.
@@ -163,8 +179,9 @@ bool _blockRegistersNothing(
 bool _blockListNeedsContainer(
   List<MarkdownBlockNode> children,
   MarkdownBuilderDelegates delegates,
-  bool showFrontmatter,
-) {
+  bool showFrontmatter, {
+  MarkdownOptions? fallbackOptions,
+}) {
   MarkdownBlockNode? only;
   for (final MarkdownBlockNode child in children) {
     if (_blockRegistersNothing(child, delegates, showFrontmatter)) {
@@ -180,14 +197,16 @@ bool _blockListNeedsContainer(
         only,
         delegates,
         showFrontmatter: showFrontmatter,
+        fallbackOptions: fallbackOptions,
       );
 }
 
 bool _figureNeedsContainer(
   FigureBlockNode block,
   MarkdownBuilderDelegates delegates,
-  bool showFrontmatter,
-) {
+  bool showFrontmatter, {
+  MarkdownOptions? fallbackOptions,
+}) {
   int selectables =
       block.captionInlines.isNotEmpty || (block.caption?.isNotEmpty ?? false)
       ? 1
@@ -200,6 +219,7 @@ bool _figureNeedsContainer(
           child,
           delegates,
           showFrontmatter: showFrontmatter,
+          fallbackOptions: fallbackOptions,
         ) ||
         ++selectables > 1) {
       return true;
@@ -211,9 +231,13 @@ bool _figureNeedsContainer(
 bool _htmlNeedsContainer(
   HtmlBlockNode block,
   MarkdownBuilderDelegates delegates,
-  bool showFrontmatter,
-) {
-  final ResolvedHtmlFragment fragment = resolveHtmlBlockFragment(block);
+  bool showFrontmatter, {
+  MarkdownOptions? fallbackOptions,
+}) {
+  final ResolvedHtmlFragment fragment = resolveHtmlBlockForRender(
+    block,
+    fallbackOptions: fallbackOptions,
+  );
   final List<HtmlBlockEntry>? entries = fragment.entries;
   if (entries != null) {
     if (entries.length != 1) {
@@ -226,9 +250,15 @@ bool _htmlNeedsContainer(
           only.block,
           delegates,
           showFrontmatter: showFrontmatter,
+          fallbackOptions: fallbackOptions,
         );
   }
-  return _blockListNeedsContainer(fragment.blocks, delegates, showFrontmatter);
+  return _blockListNeedsContainer(
+    fragment.blocks,
+    delegates,
+    showFrontmatter,
+    fallbackOptions: fallbackOptions,
+  );
 }
 
 /// [StaticSelectionContainerDelegate] grouping every [Selectable] of one

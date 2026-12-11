@@ -286,6 +286,7 @@ final class MarkdownBlockMetrics {
     this.footnoteFirstBacklinkGap = 5.0,
     this.footnoteRepeatBacklinkGap = 6.0,
     this.footnoteTrailingWrapTopGap = 2.0,
+    this.minNestedContentEm = 12.0,
   });
 
   /// Multiplier applied to [MarkdownThemeData.blockSpacing] inside nested
@@ -409,6 +410,19 @@ final class MarkdownBlockMetrics {
   /// Top spacing before wrapped back-links under non-paragraph footnote bodies.
   final double footnoteTrailingWrapTopGap;
 
+  /// Minimum readable content width, in multiples of
+  /// [MarkdownThemeData.fontSize] (em), preserved inside deeply nested
+  /// containers (blockquotes, alerts, lists, and definition lists) before an
+  /// overflowing nested container activates horizontal scrolling.
+  final double minNestedContentEm;
+
+  /// Effective minimum readable content width (in logical pixels) inside
+  /// deeply nested containers for body [fontSize] and [textScaler].
+  double effectiveMinNestedContentWidth(
+    double fontSize, {
+    TextScaler textScaler = TextScaler.noScaling,
+  }) => math.max(0.0, textScaler.scale(fontSize) * minNestedContentEm);
+
   /// Returns a copy with selected metrics replaced.
   MarkdownBlockMetrics copyWith({
     double? nestedBlockSpacingFactor,
@@ -450,6 +464,7 @@ final class MarkdownBlockMetrics {
     double? footnoteFirstBacklinkGap,
     double? footnoteRepeatBacklinkGap,
     double? footnoteTrailingWrapTopGap,
+    double? minNestedContentEm,
   }) {
     return MarkdownBlockMetrics(
       nestedBlockSpacingFactor:
@@ -511,6 +526,7 @@ final class MarkdownBlockMetrics {
           footnoteRepeatBacklinkGap ?? this.footnoteRepeatBacklinkGap,
       footnoteTrailingWrapTopGap:
           footnoteTrailingWrapTopGap ?? this.footnoteTrailingWrapTopGap,
+      minNestedContentEm: minNestedContentEm ?? this.minNestedContentEm,
     );
   }
 
@@ -698,6 +714,11 @@ final class MarkdownBlockMetrics {
         b.footnoteTrailingWrapTopGap,
         t,
       ),
+      minNestedContentEm: _lerpDouble(
+        a.minNestedContentEm,
+        b.minNestedContentEm,
+        t,
+      ),
     );
   }
 
@@ -744,7 +765,8 @@ final class MarkdownBlockMetrics {
           footnoteGutterGap == other.footnoteGutterGap &&
           footnoteFirstBacklinkGap == other.footnoteFirstBacklinkGap &&
           footnoteRepeatBacklinkGap == other.footnoteRepeatBacklinkGap &&
-          footnoteTrailingWrapTopGap == other.footnoteTrailingWrapTopGap;
+          footnoteTrailingWrapTopGap == other.footnoteTrailingWrapTopGap &&
+          minNestedContentEm == other.minNestedContentEm;
 
   @override
   int get hashCode => Object.hash(
@@ -790,6 +812,7 @@ final class MarkdownBlockMetrics {
       footnoteFirstBacklinkGap,
       footnoteRepeatBacklinkGap,
       footnoteTrailingWrapTopGap,
+      minNestedContentEm,
     ),
   );
 }

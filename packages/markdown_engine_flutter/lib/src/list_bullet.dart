@@ -1,3 +1,6 @@
+import 'dart:math' as math;
+
+import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:flutter/widgets.dart';
 
 /// What an unordered list marker paints: its glyph, its style, the width of
@@ -54,19 +57,93 @@ final class ListMarkerKey {
   );
 }
 
+/// Cache key for the body-line alphabetic baseline measured under a style and
+/// ambient text environment.
+@immutable
+final class _BodyBaselineKey {
+  const _BodyBaselineKey({
+    required this.style,
+    required this.textDirection,
+    required this.textScaler,
+    required this.locale,
+  });
+
+  final TextStyle style;
+  final TextDirection textDirection;
+  final TextScaler textScaler;
+  final Locale? locale;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _BodyBaselineKey &&
+          textDirection == other.textDirection &&
+          textScaler == other.textScaler &&
+          locale == other.locale &&
+          style == other.style;
+
+  @override
+  int get hashCode => Object.hash(style, textDirection, textScaler, locale);
+}
+
+/// Returns the body line height in logical pixels under [textScaler].
+double scaledBodyLineHeight({
+  required double fontSize,
+  required double lineHeight,
+  required TextScaler textScaler,
+}) => textScaler.scale(fontSize) * lineHeight;
+
+/// Returns the top padding that vertically centres a task-list checkbox of
+/// [checkboxSize] inside a single line of [lineHeightPx].
+double taskCheckboxTopOffset({
+  required double lineHeightPx,
+  required double checkboxSize,
+}) => math.max(0.0, (lineHeightPx - checkboxSize) * 0.5);
+
+/// Measures the alphabetic baseline of a single Latin body-text character
+/// (`'x'`) laid out with [style] and the given ambient text settings.
+double measureBodyAlphabeticBaseline({
+  required TextStyle style,
+  required TextDirection textDirection,
+  required TextScaler textScaler,
+  required Locale? locale,
+}) {
+  final TextPainter painter = TextPainter(
+    text: TextSpan(text: 'x', style: style),
+    textDirection: textDirection,
+    textScaler: textScaler,
+    locale: locale,
+  )..layout();
+  final double baseline = painter.computeDistanceToActualBaseline(
+    TextBaseline.alphabetic,
+  );
+  painter.dispose();
+  return baseline;
+}
+
+typedef _ListMarkerEntry = ({
+  TextPainter painter,
+  double bodyBaseline,
+  double paintDy,
+});
+
 /// The laid-out painters of the unordered list markers one host draws, one
 /// per [ListMarkerKey], owned by that host.
 ///
 /// Every bullet with the same key paints the same painter, so a list of N
 /// items lays out one marker painter instead of N marker paragraphs. The
 /// painter is configured as a text leaf's painter is (the glyph centred in
-/// the marker column), so it places the glyph on the pixels a text leaf
-/// would. The host clears it when its theme, environment or options change
-/// and disposes it with itself; a bullet holds the painter it looked up only
-/// until the cache is cleared, and looks it up again by key afterwards.
+/// the marker column), and each cached entry records the vertical baseline
+/// adjustment (`paintDy`) needed so fallback-font glyphs align to the body
+/// alphabetic baseline. The host clears it when its theme, environment or
+/// options change and disposes it with itself; a bullet holds the entry it
+/// looked up only until the cache is cleared, and looks it up again by key
+/// afterwards.
 final class ListMarkerPainters {
-  final Map<ListMarkerKey, TextPainter> _painters =
-      <ListMarkerKey, TextPainter>{};
+  final Map<ListMarkerKey, _ListMarkerEntry> _entries =
+      <ListMarkerKey, _ListMarkerEntry>{};
+  final Map<_BodyBaselineKey, double> _bodyBaselines =
+      <_BodyBaselineKey, double>{};
 
   /// Advances whenever [clear] disposes the painters, so a bullet that
   /// resolved a painter before can tell it is gone.
@@ -74,26 +151,73 @@ final class ListMarkerPainters {
 
   /// Number of painters this cache holds.
   @visibleForTesting
-  int get debugPainterCount => _painters.length;
+  int get debugPainterCount => _entries.length;
+
+  _ListMarkerEntry _entryFor(ListMarkerKey key) {
+    final _ListMarkerEntry? existing = _entries[key];
+    if (existing != null) {
+      return existing;
+    }
+    final TextPainter painter = TextPainter(
+      text: TextSpan(text: key.glyph, style: key.style),
+      textAlign: TextAlign.center,
+      textDirection: key.textDirection,
+      textScaler: key.textScaler,
+      locale: key.locale,
+    )..layout(minWidth: key.width, maxWidth: key.width);
+    final double bodyBaseline = bodyBaselineFor(
+      style: key.style,
+      textDirection: key.textDirection,
+      textScaler: key.textScaler,
+      locale: key.locale,
+    );
+    final double glyphBaseline = painter.computeDistanceToActualBaseline(
+      TextBaseline.alphabetic,
+    );
+    final _ListMarkerEntry entry = (
+      painter: painter,
+      bodyBaseline: bodyBaseline,
+      paintDy: bodyBaseline - glyphBaseline,
+    );
+    _entries[key] = entry;
+    return entry;
+  }
 
   /// The painter for [key], laid out in its column; created on first use.
-  TextPainter painterFor(ListMarkerKey key) => _painters[key] ??= TextPainter(
-    text: TextSpan(text: key.glyph, style: key.style),
-    textAlign: TextAlign.center,
-    textDirection: key.textDirection,
-    textScaler: key.textScaler,
-    locale: key.locale,
-  )..layout(minWidth: key.width, maxWidth: key.width);
+  TextPainter painterFor(ListMarkerKey key) => _entryFor(key).painter;
+
+  /// The alphabetic baseline of body text in [style] under the given ambient
+  /// text settings, cached once per unique style and environment.
+  double bodyBaselineFor({
+    required TextStyle style,
+    required TextDirection textDirection,
+    required TextScaler textScaler,
+    required Locale? locale,
+  }) {
+    final _BodyBaselineKey key = _BodyBaselineKey(
+      style: style,
+      textDirection: textDirection,
+      textScaler: textScaler,
+      locale: locale,
+    );
+    return _bodyBaselines[key] ??= measureBodyAlphabeticBaseline(
+      style: style,
+      textDirection: textDirection,
+      textScaler: textScaler,
+      locale: locale,
+    );
+  }
 
   /// Disposes every painter; a bullet that asks afterwards gets a new one.
   void clear() {
-    if (_painters.isEmpty) {
+    _bodyBaselines.clear();
+    if (_entries.isEmpty) {
       return;
     }
-    for (final TextPainter painter in _painters.values) {
-      painter.dispose();
+    for (final _ListMarkerEntry entry in _entries.values) {
+      entry.painter.dispose();
     }
-    _painters.clear();
+    _entries.clear();
     _generation++;
   }
 }
@@ -152,7 +276,7 @@ final class RenderMarkdownListBullet extends RenderBox {
       return;
     }
     _markerKey = value;
-    _painter = null;
+    _entry = null;
     markNeedsLayout();
   }
 
@@ -165,26 +289,32 @@ final class RenderMarkdownListBullet extends RenderBox {
       return;
     }
     _painters = value;
-    _painter = null;
+    _entry = null;
     markNeedsLayout();
   }
 
-  TextPainter? _painter;
+  _ListMarkerEntry? _entry;
   int _painterGeneration = -1;
 
-  /// The painter for [markerKey], resolved once and held while the cache
-  /// keeps it.
-  TextPainter get _resolvedPainter {
-    final TextPainter? held = _painter;
+  /// The cached marker entry for [markerKey], resolved once and held while the
+  /// cache keeps it.
+  _ListMarkerEntry get _resolvedEntry {
+    final _ListMarkerEntry? held = _entry;
     if (held != null && _painterGeneration == _painters._generation) {
       return held;
     }
     _painterGeneration = _painters._generation;
-    return _painter = _painters.painterFor(_markerKey);
+    return _entry = _painters._entryFor(_markerKey);
   }
 
-  Size _sizeFor(BoxConstraints constraints) =>
-      constraints.constrain(Size(_markerKey.width, _resolvedPainter.height));
+  /// Vertical paint shift applied so fallback-font marker glyphs land on the
+  /// body alphabetic baseline, exposed for package tests.
+  @visibleForTesting
+  double get debugPaintDy => _resolvedEntry.paintDy;
+
+  Size _sizeFor(BoxConstraints constraints) => constraints.constrain(
+    Size(_markerKey.width, _resolvedEntry.painter.height),
+  );
 
   @override
   double computeMinIntrinsicWidth(double height) => _markerKey.width;
@@ -193,10 +323,12 @@ final class RenderMarkdownListBullet extends RenderBox {
   double computeMaxIntrinsicWidth(double height) => _markerKey.width;
 
   @override
-  double computeMinIntrinsicHeight(double width) => _resolvedPainter.height;
+  double computeMinIntrinsicHeight(double width) =>
+      _resolvedEntry.painter.height;
 
   @override
-  double computeMaxIntrinsicHeight(double width) => _resolvedPainter.height;
+  double computeMaxIntrinsicHeight(double width) =>
+      _resolvedEntry.painter.height;
 
   @override
   Size computeDryLayout(covariant BoxConstraints constraints) =>
@@ -206,12 +338,11 @@ final class RenderMarkdownListBullet extends RenderBox {
   double? computeDryBaseline(
     covariant BoxConstraints constraints,
     TextBaseline baseline,
-  ) =>
-      _resolvedPainter.computeDistanceToActualBaseline(TextBaseline.alphabetic);
+  ) => _resolvedEntry.bodyBaseline;
 
   @override
   double computeDistanceToActualBaseline(TextBaseline baseline) =>
-      _resolvedPainter.computeDistanceToActualBaseline(TextBaseline.alphabetic);
+      _resolvedEntry.bodyBaseline;
 
   /// Layouts of every bullet so far, counted in debug builds only.
   @visibleForTesting
@@ -231,6 +362,67 @@ final class RenderMarkdownListBullet extends RenderBox {
 
   @override
   void paint(PaintingContext context, Offset offset) {
-    _resolvedPainter.paint(context.canvas, offset);
+    final _ListMarkerEntry entry = _resolvedEntry;
+    final Offset paintOffset = entry.paintDy == 0.0
+        ? offset
+        : Offset(offset.dx, offset.dy + entry.paintDy);
+    entry.painter.paint(context.canvas, paintOffset);
   }
+}
+
+/// Proxy box that reports a fixed alphabetic baseline for a GFM task-list
+/// checkbox marker so `RenderMarkdownItemRow` aligns it with the first line of
+/// the item's leading block.
+final class MarkdownTaskCheckboxBaseline extends SingleChildRenderObjectWidget {
+  /// Creates a [MarkdownTaskCheckboxBaseline].
+  const MarkdownTaskCheckboxBaseline({
+    super.key,
+    required this.baselineOffset,
+    required super.child,
+  });
+
+  /// Alphabetic baseline offset from the top of this box.
+  final double baselineOffset;
+
+  @override
+  RenderMarkdownTaskCheckboxBaseline createRenderObject(BuildContext context) =>
+      RenderMarkdownTaskCheckboxBaseline(baselineOffset: baselineOffset);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    RenderMarkdownTaskCheckboxBaseline renderObject,
+  ) {
+    renderObject.baselineOffset = baselineOffset;
+  }
+}
+
+/// Render box backing [MarkdownTaskCheckboxBaseline].
+final class RenderMarkdownTaskCheckboxBaseline extends RenderProxyBox {
+  /// Creates a [RenderMarkdownTaskCheckboxBaseline].
+  RenderMarkdownTaskCheckboxBaseline({required double baselineOffset})
+    // ignore: prefer_initializing_formals
+    : _baselineOffset = baselineOffset;
+
+  double _baselineOffset;
+
+  /// Alphabetic baseline offset from the top of this box.
+  double get baselineOffset => _baselineOffset;
+  set baselineOffset(double value) {
+    if (value == _baselineOffset) {
+      return;
+    }
+    _baselineOffset = value;
+    markNeedsLayout();
+  }
+
+  @override
+  double? computeDryBaseline(
+    covariant BoxConstraints constraints,
+    TextBaseline baseline,
+  ) => _baselineOffset;
+
+  @override
+  double computeDistanceToActualBaseline(TextBaseline baseline) =>
+      _baselineOffset;
 }

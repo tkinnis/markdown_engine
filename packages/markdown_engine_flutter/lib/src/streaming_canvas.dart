@@ -32,10 +32,18 @@ import 'package:flutter/services.dart'
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart';
 
+import 'block_renderer.dart'
+    show containerOwnHorizontalInset, resolveCanvasNestedContainerOverflow;
 import 'delegates.dart';
 import 'fast_text.dart';
 import 'inline_renderer.dart';
+import 'list_bullet.dart'
+    show
+        measureBodyAlphabeticBaseline,
+        scaledBodyLineHeight,
+        taskCheckboxTopOffset;
 import 'render_options.dart';
+import 'row_repaint.dart' show alignBaselinePair;
 import 'theme.dart';
 
 /// Immutable snapshot delivered to [MarkdownStreamingCanvasLeaf] during
@@ -380,6 +388,7 @@ final class _CanvasTextRun {
     required this.dy,
     required this.plainText,
     this.overflowBlockId,
+    this.outerOverflowBlockId,
   });
 
   final TextPainter painter;
@@ -387,6 +396,7 @@ final class _CanvasTextRun {
   final double dy;
   final String plainText;
   final String? overflowBlockId;
+  final String? outerOverflowBlockId;
 
   double get width => painter.width;
   double get height => painter.height;
@@ -403,6 +413,7 @@ final class _HorizontalScrollRegion {
     required this.scrollbarRect,
     required this.bandTop,
     required this.bandBottom,
+    this.isContainer = false,
   });
 
   final String blockId;
@@ -414,6 +425,7 @@ final class _HorizontalScrollRegion {
   final Rect scrollbarRect;
   final double bandTop;
   final double bandBottom;
+  final bool isContainer;
 }
 
 final class _CanvasBlockScrollState {
@@ -459,6 +471,10 @@ sealed class _CanvasNodeLayout {
   final int totalRunCount;
   final int totalCharCount;
 
+  /// Alphabetic baseline of this node's first leading text line in local
+  /// coordinates, or `null` when the node has no leading text baseline.
+  double? get firstBaseline => null;
+
   List<_CanvasTextRun> get textRuns;
 
   /// Appends the plain text of every text run, in [textRuns] order, to [out]
@@ -490,6 +506,10 @@ final class _CanvasHeadingLayout extends _CanvasNodeLayout {
   final TextPainter painter;
   final double topPad;
   final double? dividerY;
+
+  @override
+  double? get firstBaseline =>
+      topPad + painter.computeDistanceToActualBaseline(TextBaseline.alphabetic);
 }
 
 final class _CanvasParagraphLayout extends _CanvasNodeLayout {
@@ -505,18 +525,22 @@ final class _CanvasParagraphLayout extends _CanvasNodeLayout {
   @override
   final List<_CanvasTextRun> textRuns;
   final TextPainter painter;
+
+  @override
+  double? get firstBaseline => textRuns.isEmpty
+      ? null
+      : painter.computeDistanceToActualBaseline(TextBaseline.alphabetic);
 }
 
 final class _CanvasThematicBreakLayout extends _CanvasNodeLayout {
   const _CanvasThematicBreakLayout({
     required super.height,
+    required this.width,
     required this.topPadding,
     required this.thickness,
   }) : super(totalRunCount: 0, totalCharCount: 0);
 
-  static const _CanvasThematicBreakLayout defaultLayout =
-      _CanvasThematicBreakLayout(height: 17.0, topPadding: 8.0, thickness: 1.0);
-
+  final double width;
   final double topPadding;
   final double thickness;
 
@@ -528,7 +552,10 @@ final class _CanvasBlockQuoteLayout extends _CanvasNodeLayout {
   _CanvasBlockQuoteLayout({
     required super.height,
     required this.textRuns,
+    required this.blockId,
     required this.width,
+    required this.contentWidth,
+    required this.contentHeight,
     required this.childDx,
     required this.childOffsetsY,
     required this.children,
@@ -541,12 +568,26 @@ final class _CanvasBlockQuoteLayout extends _CanvasNodeLayout {
 
   @override
   final List<_CanvasTextRun> textRuns;
+  final String blockId;
   final double width;
+  final double contentWidth;
+  final double contentHeight;
   final double childDx;
   final List<double> childOffsetsY;
   final List<_CanvasNodeLayout> children;
   final Color backgroundColor;
   final Color borderColor;
+
+  bool get overflowsHorizontally => contentWidth > width;
+
+  @override
+  double? get firstBaseline {
+    if (children.isEmpty) {
+      return null;
+    }
+    final double? childBase = children.first.firstBaseline;
+    return childBase == null ? null : childOffsetsY.first + childBase;
+  }
 }
 
 final class _CanvasListItemLayout {
@@ -561,11 +602,13 @@ final class _CanvasListItemLayout {
     required this.bulletCenterY,
     required this.markerPainter,
     required this.markerDx,
+    this.markerDy = 0.0,
     required this.contentDx,
     required this.childOffsetsY,
     required this.children,
     required this.runCount,
     required this.charCount,
+    this.alignedBaseline,
   });
 
   final double offsetY;
@@ -578,11 +621,13 @@ final class _CanvasListItemLayout {
   final double bulletCenterY;
   final TextPainter? markerPainter;
   final double markerDx;
+  final double markerDy;
   final double contentDx;
   final List<double> childOffsetsY;
   final List<_CanvasNodeLayout> children;
   final int runCount;
   final int charCount;
+  final double? alignedBaseline;
 }
 
 final class _CanvasListLayout extends _CanvasNodeLayout {
@@ -594,6 +639,11 @@ final class _CanvasListLayout extends _CanvasNodeLayout {
     required this.prefixCharCount,
     required this.tailItems,
     this.orderedMarkerWidth = 0.0,
+    this.blockId = '',
+    this.viewportWidth = 0.0,
+    this.contentWidth = 0.0,
+    this.contentHeight = 0.0,
+    this.isRtl = false,
     required super.totalRunCount,
     required super.totalCharCount,
   });
@@ -616,7 +666,25 @@ final class _CanvasListLayout extends _CanvasNodeLayout {
   final int prefixCharCount;
   final List<_CanvasListItemLayout> tailItems;
   final double orderedMarkerWidth;
+  final String blockId;
+  final double viewportWidth;
+  final double contentWidth;
+  final double contentHeight;
+  final bool isRtl;
   List<_CanvasTextRun>? _cachedTextRuns;
+
+  bool get overflowsHorizontally => contentWidth > viewportWidth;
+
+  @override
+  double? get firstBaseline {
+    if (itemCount == 0) {
+      return null;
+    }
+    final _CanvasListItemLayout first = itemAt(0);
+    return first.alignedBaseline == null
+        ? null
+        : first.offsetY + first.alignedBaseline!;
+  }
 
   int get itemCount => prefixCount + tailItems.length;
 
@@ -653,6 +721,10 @@ final class _CanvasListLayout extends _CanvasNodeLayout {
       return _cachedTextRuns = const <_CanvasTextRun>[];
     }
     final List<_CanvasTextRun> runs = <_CanvasTextRun>[];
+    final bool overflows = overflowsHorizontally;
+    final double baseShiftX = (overflows && isRtl)
+        ? (viewportWidth - contentWidth)
+        : 0.0;
     for (int i = 0; i < count; i++) {
       final _CanvasListItemLayout item = itemAt(i);
       for (int j = 0; j < item.children.length; j++) {
@@ -661,13 +733,19 @@ final class _CanvasListLayout extends _CanvasNodeLayout {
         final List<_CanvasTextRun> childRuns = cl.textRuns;
         for (int r = 0; r < childRuns.length; r++) {
           final _CanvasTextRun run = childRuns[r];
+          final String? innerOverflow = run.overflowBlockId;
           runs.add(
             _CanvasTextRun(
               painter: run.painter,
-              dx: item.contentDx + run.dx,
+              dx: baseShiftX + item.contentDx + run.dx,
               dy: item.offsetY + cy + run.dy,
               plainText: run.plainText,
-              overflowBlockId: run.overflowBlockId,
+              overflowBlockId: overflows
+                  ? (innerOverflow ?? blockId)
+                  : innerOverflow,
+              outerOverflowBlockId: overflows && innerOverflow != null
+                  ? blockId
+                  : run.outerOverflowBlockId,
             ),
           );
         }
@@ -847,6 +925,7 @@ final class _SelectableSlice {
     required this.top,
     required this.bottom,
     this.overflowBlockId,
+    this.outerOverflowBlockId,
   });
 
   final TextPainter painter;
@@ -857,6 +936,7 @@ final class _SelectableSlice {
   final double top;
   final double bottom;
   final String? overflowBlockId;
+  final String? outerOverflowBlockId;
 }
 
 /// High-speed leaf [RenderBox] painting plain and formatted Markdown streaming
@@ -1038,6 +1118,126 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
   /// Whether the end touch selection handle `LeaderLayer` is active.
   @visibleForTesting
   bool get debugHasEndHandleLayer => _selectable?._endHandleLayer.layer != null;
+
+  /// List-item marker baseline metrics collected across laid-out canvas lists,
+  /// exposed for package widget tests.
+  @visibleForTesting
+  List<
+    ({
+      double markerDy,
+      double contentDy,
+      double markerBaseline,
+      double? firstBlockBaseline,
+      double checkboxTop,
+      double bulletCenterY,
+      double height,
+      bool isTaskItem,
+      bool isOrdered,
+    })
+  >
+  get debugListItemBaselines {
+    final List<
+      ({
+        double markerDy,
+        double contentDy,
+        double markerBaseline,
+        double? firstBlockBaseline,
+        double checkboxTop,
+        double bulletCenterY,
+        double height,
+        bool isTaskItem,
+        bool isOrdered,
+      })
+    >
+    out =
+        <
+          ({
+            double markerDy,
+            double contentDy,
+            double markerBaseline,
+            double? firstBlockBaseline,
+            double checkboxTop,
+            double bulletCenterY,
+            double height,
+            bool isTaskItem,
+            bool isOrdered,
+          })
+        >[];
+    final _ResolvedCanvasStyles? styles = _styles;
+    final double baseBodyBaseline = styles?.bodyBaseline ?? 0.0;
+    void visit(_CanvasNodeLayout layout) {
+      if (layout is _CanvasBlockQuoteLayout) {
+        for (int i = 0; i < layout.children.length; i++) {
+          visit(layout.children[i]);
+        }
+      } else if (layout is _CanvasListLayout) {
+        final int count = layout.itemCount;
+        for (int i = 0; i < count; i++) {
+          final _CanvasListItemLayout item = layout.itemAt(i);
+          final double contentDy = item.childOffsetsY.isEmpty
+              ? 0.0
+              : item.childOffsetsY.first;
+          final double? childBase = item.children.isEmpty
+              ? null
+              : item.children.first.firstBaseline;
+          final double? firstBase = childBase == null
+              ? null
+              : contentDy + childBase;
+          final double mBase = item.isTaskItem
+              ? item.markerDy + baseBodyBaseline
+              : (item.markerPainter != null
+                    ? item.markerDy +
+                          item.markerPainter!.computeDistanceToActualBaseline(
+                            TextBaseline.alphabetic,
+                          )
+                    : item.markerDy + baseBodyBaseline);
+          out.add((
+            markerDy: item.markerDy,
+            contentDy: contentDy,
+            markerBaseline: mBase,
+            firstBlockBaseline: firstBase,
+            checkboxTop: item.checkboxTop,
+            bulletCenterY: item.bulletCenterY,
+            height: item.height,
+            isTaskItem: item.isTaskItem,
+            isOrdered: item.markerPainter != null,
+          ));
+          for (int j = 0; j < item.children.length; j++) {
+            visit(item.children[j]);
+          }
+        }
+      }
+    }
+
+    for (int i = 0; i < _entries.length; i++) {
+      visit(_entries[i].layout);
+    }
+    return out;
+  }
+
+  /// Paints every laid-out entry directly onto [canvas] at [Offset.zero]
+  /// without picture caching, for inspecting painted geometry in package tests.
+  @visibleForTesting
+  void debugPaintDirect(Canvas canvas) {
+    final _ResolvedCanvasStyles? styles = _styles;
+    if (styles == null) {
+      return;
+    }
+    final EdgeInsets pad =
+        _laidOutPadding ??
+        _resolvePadding(_listenable.value.padding, _textDirection);
+    for (int i = 0; i < _entries.length; i++) {
+      final _CanvasTopBlockEntry entry = _entries[i];
+      _paintLayout(
+        canvas,
+        entry.layout,
+        Offset(pad.left, entry.top),
+        styles,
+        0.0,
+        _totalHeight,
+      );
+    }
+  }
 
   /// Internal text runs (plain text, span, canvas offset, width, and line
   /// count) exposed for package widget tests.
@@ -1788,12 +1988,19 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         final int len = run.plainText.length;
         final double runTop = entry.top + run.dy;
         final String? overflowId = run.overflowBlockId;
-        final double shiftDx;
-        if (overflowId != null && _hScrollStates != null) {
-          final double scrollX = _scrollOffsetOf(overflowId);
-          shiftDx = _textDirection == TextDirection.rtl ? scrollX : -scrollX;
-        } else {
-          shiftDx = 0.0;
+        final String? outerOverflowId = run.outerOverflowBlockId;
+        double shiftDx = 0.0;
+        if (_hScrollStates != null) {
+          if (overflowId != null) {
+            final double scrollX = _scrollOffsetOf(overflowId);
+            shiftDx += _textDirection == TextDirection.rtl ? scrollX : -scrollX;
+          }
+          if (outerOverflowId != null) {
+            final double outerScrollX = _scrollOffsetOf(outerOverflowId);
+            shiftDx += _textDirection == TextDirection.rtl
+                ? outerScrollX
+                : -outerScrollX;
+          }
         }
         _slices.add(
           _SelectableSlice(
@@ -1805,6 +2012,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
             top: runTop,
             bottom: runTop + run.height,
             overflowBlockId: overflowId,
+            outerOverflowBlockId: outerOverflowId,
           ),
         );
         offset += len;
@@ -1843,12 +2051,23 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
   void _collectCopyTargetsRecursive(
     _CanvasNodeLayout layout,
     double dx,
-    double dy,
-  ) {
+    double dy, {
+    double? clipLeft,
+    double? clipRight,
+  }) {
     if (layout is _CanvasCodeBlockLayout) {
+      Rect rect = layout.copyRect.shift(Offset(dx, dy));
+      if (clipLeft != null && clipRight != null) {
+        final double l = math.max(rect.left, clipLeft);
+        final double r = math.min(rect.right, clipRight);
+        if (r <= l) {
+          return;
+        }
+        rect = Rect.fromLTRB(l, rect.top, r, rect.bottom);
+      }
       _copyTargets.add(
         _CopyButtonTarget(
-          rect: layout.copyRect.shift(Offset(dx, dy)),
+          rect: rect,
           codeText: layout.codeText,
           blockId: layout.blockId,
         ),
@@ -1856,24 +2075,64 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       return;
     }
     if (layout is _CanvasBlockQuoteLayout) {
+      final bool overflows = layout.overflowsHorizontally;
+      final double shiftDx;
+      final double? childClipLeft;
+      final double? childClipRight;
+      if (overflows) {
+        final double scrollX = _scrollOffsetOf(layout.blockId);
+        shiftDx = _textDirection == TextDirection.rtl
+            ? (layout.width - layout.contentWidth + scrollX)
+            : -scrollX;
+        childClipLeft = clipLeft == null ? dx : math.max(clipLeft, dx);
+        childClipRight = clipRight == null
+            ? dx + layout.width
+            : math.min(clipRight, dx + layout.width);
+      } else {
+        shiftDx = 0.0;
+        childClipLeft = clipLeft;
+        childClipRight = clipRight;
+      }
       for (int i = 0; i < layout.children.length; i++) {
         _collectCopyTargetsRecursive(
           layout.children[i],
-          dx + layout.childDx,
+          dx + shiftDx + layout.childDx,
           dy + layout.childOffsetsY[i],
+          clipLeft: childClipLeft,
+          clipRight: childClipRight,
         );
       }
       return;
     }
     if (layout is _CanvasListLayout) {
+      final bool overflows = layout.overflowsHorizontally;
+      final double shiftDx;
+      final double? childClipLeft;
+      final double? childClipRight;
+      if (overflows) {
+        final double scrollX = _scrollOffsetOf(layout.blockId);
+        shiftDx = _textDirection == TextDirection.rtl
+            ? (layout.viewportWidth - layout.contentWidth + scrollX)
+            : -scrollX;
+        childClipLeft = clipLeft == null ? dx : math.max(clipLeft, dx);
+        childClipRight = clipRight == null
+            ? dx + layout.viewportWidth
+            : math.min(clipRight, dx + layout.viewportWidth);
+      } else {
+        shiftDx = 0.0;
+        childClipLeft = clipLeft;
+        childClipRight = clipRight;
+      }
       final int count = layout.itemCount;
       for (int i = 0; i < count; i++) {
         final _CanvasListItemLayout item = layout.itemAt(i);
         for (int j = 0; j < item.children.length; j++) {
           _collectCopyTargetsRecursive(
             item.children[j],
-            dx + item.contentDx,
+            dx + shiftDx + item.contentDx,
             dy + item.offsetY + item.childOffsetsY[j],
+            clipLeft: childClipLeft,
+            clipRight: childClipRight,
           );
         }
       }
@@ -1958,17 +2217,16 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
     required double codeBodyPadding,
     required double bandExtent,
     required bool showScrollbar,
+    double? clipLeft,
+    double? clipRight,
   }) {
     if (layout is _CanvasCodeBlockLayout) {
       if (layout.clipCode && layout.maxScrollOffset > 0.0) {
         final double bw = cardBorderWidth;
-        final Rect blockRect = Rect.fromLTWH(
-          dx,
-          dy,
-          layout.width,
-          layout.height,
-        );
-        final Rect barRect = showScrollbar
+        Rect blockRect = Rect.fromLTWH(dx, dy, layout.width, layout.height);
+        double vpLeft = dx + bw + codeBodyPadding;
+        double vpRight = vpLeft + layout.viewportWidth;
+        Rect barRect = showScrollbar
             ? Rect.fromLTWH(
                 dx + bw,
                 dy + layout.height - bw - bandExtent,
@@ -1976,12 +2234,29 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
                 bandExtent,
               )
             : Rect.zero;
+        if (clipLeft != null && clipRight != null) {
+          final double bl = math.max(blockRect.left, clipLeft);
+          final double br = math.min(blockRect.right, clipRight);
+          if (br <= bl) {
+            return;
+          }
+          blockRect = Rect.fromLTRB(bl, blockRect.top, br, blockRect.bottom);
+          vpLeft = math.max(vpLeft, clipLeft);
+          vpRight = math.min(vpRight, clipRight);
+          if (!barRect.isEmpty) {
+            final double sbl = math.max(barRect.left, clipLeft);
+            final double sbr = math.min(barRect.right, clipRight);
+            barRect = sbr > sbl
+                ? Rect.fromLTRB(sbl, barRect.top, sbr, barRect.bottom)
+                : Rect.zero;
+          }
+        }
         final _HorizontalScrollRegion region = _HorizontalScrollRegion(
           blockId: layout.blockId,
           slotIndex: slotIndex,
           blockRect: blockRect,
-          viewportLeft: dx + bw + codeBodyPadding,
-          viewportWidth: layout.viewportWidth,
+          viewportLeft: vpLeft,
+          viewportWidth: math.max(0.0, vpRight - vpLeft),
           maxScrollOffset: layout.maxScrollOffset,
           scrollbarRect: barRect,
           bandTop: bandTop,
@@ -1995,13 +2270,15 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
     if (layout is _CanvasTableLayout) {
       final double maxScroll = layout.totalWidth - layout.maxAvailableWidth;
       if (maxScroll > 0.0) {
-        final Rect blockRect = Rect.fromLTWH(
+        Rect blockRect = Rect.fromLTWH(
           dx,
           dy,
           layout.maxAvailableWidth,
           layout.height,
         );
-        final Rect barRect = showScrollbar
+        double vpLeft = dx;
+        double vpRight = dx + layout.maxAvailableWidth;
+        Rect barRect = showScrollbar
             ? Rect.fromLTWH(
                 dx,
                 dy + layout.gridHeight,
@@ -2009,12 +2286,29 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
                 bandExtent,
               )
             : Rect.zero;
+        if (clipLeft != null && clipRight != null) {
+          final double bl = math.max(blockRect.left, clipLeft);
+          final double br = math.min(blockRect.right, clipRight);
+          if (br <= bl) {
+            return;
+          }
+          blockRect = Rect.fromLTRB(bl, blockRect.top, br, blockRect.bottom);
+          vpLeft = math.max(vpLeft, clipLeft);
+          vpRight = math.min(vpRight, clipRight);
+          if (!barRect.isEmpty) {
+            final double sbl = math.max(barRect.left, clipLeft);
+            final double sbr = math.min(barRect.right, clipRight);
+            barRect = sbr > sbl
+                ? Rect.fromLTRB(sbl, barRect.top, sbr, barRect.bottom)
+                : Rect.zero;
+          }
+        }
         final _HorizontalScrollRegion region = _HorizontalScrollRegion(
           blockId: layout.blockId,
           slotIndex: slotIndex,
           blockRect: blockRect,
-          viewportLeft: dx,
-          viewportWidth: layout.maxAvailableWidth,
+          viewportLeft: vpLeft,
+          viewportWidth: math.max(0.0, vpRight - vpLeft),
           maxScrollOffset: maxScroll,
           scrollbarRect: barRect,
           bandTop: bandTop,
@@ -2026,10 +2320,28 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       return;
     }
     if (layout is _CanvasBlockQuoteLayout) {
+      final bool overflows = layout.overflowsHorizontally;
+      final double shiftDx;
+      final double? childClipLeft;
+      final double? childClipRight;
+      if (overflows) {
+        final double scrollX = _scrollOffsetOf(layout.blockId);
+        shiftDx = _textDirection == TextDirection.rtl
+            ? (layout.width - layout.contentWidth + scrollX)
+            : -scrollX;
+        childClipLeft = clipLeft == null ? dx : math.max(clipLeft, dx);
+        childClipRight = clipRight == null
+            ? dx + layout.width
+            : math.min(clipRight, dx + layout.width);
+      } else {
+        shiftDx = 0.0;
+        childClipLeft = clipLeft;
+        childClipRight = clipRight;
+      }
       for (int i = 0; i < layout.children.length; i++) {
         _collectHorizontalScrollRegionsRecursive(
           layout.children[i],
-          dx + layout.childDx,
+          dx + shiftDx + layout.childDx,
           dy + layout.childOffsetsY[i],
           slotIndex: slotIndex,
           bandTop: bandTop,
@@ -2038,18 +2350,69 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
           codeBodyPadding: codeBodyPadding,
           bandExtent: bandExtent,
           showScrollbar: showScrollbar,
+          clipLeft: childClipLeft,
+          clipRight: childClipRight,
         );
+      }
+      if (overflows) {
+        final double maxScroll = layout.contentWidth - layout.width;
+        final Rect blockRect = Rect.fromLTWH(
+          dx,
+          dy,
+          layout.width,
+          layout.height,
+        );
+        final Rect barRect = showScrollbar
+            ? Rect.fromLTWH(
+                dx,
+                dy + layout.contentHeight,
+                layout.width,
+                bandExtent,
+              )
+            : Rect.zero;
+        final _HorizontalScrollRegion region = _HorizontalScrollRegion(
+          blockId: layout.blockId,
+          slotIndex: slotIndex,
+          blockRect: blockRect,
+          viewportLeft: dx,
+          viewportWidth: layout.width,
+          maxScrollOffset: maxScroll,
+          scrollbarRect: barRect,
+          bandTop: bandTop,
+          bandBottom: bandBottom,
+          isContainer: true,
+        );
+        _hScrollRegions.add(region);
+        _hScrollRegionsById[layout.blockId] = region;
       }
       return;
     }
     if (layout is _CanvasListLayout) {
+      final bool overflows = layout.overflowsHorizontally;
+      final double shiftDx;
+      final double? childClipLeft;
+      final double? childClipRight;
+      if (overflows) {
+        final double scrollX = _scrollOffsetOf(layout.blockId);
+        shiftDx = _textDirection == TextDirection.rtl
+            ? (layout.viewportWidth - layout.contentWidth + scrollX)
+            : -scrollX;
+        childClipLeft = clipLeft == null ? dx : math.max(clipLeft, dx);
+        childClipRight = clipRight == null
+            ? dx + layout.viewportWidth
+            : math.min(clipRight, dx + layout.viewportWidth);
+      } else {
+        shiftDx = 0.0;
+        childClipLeft = clipLeft;
+        childClipRight = clipRight;
+      }
       final int count = layout.itemCount;
       for (int i = 0; i < count; i++) {
         final _CanvasListItemLayout item = layout.itemAt(i);
         for (int j = 0; j < item.children.length; j++) {
           _collectHorizontalScrollRegionsRecursive(
             item.children[j],
-            dx + item.contentDx,
+            dx + shiftDx + item.contentDx,
             dy + item.offsetY + item.childOffsetsY[j],
             slotIndex: slotIndex,
             bandTop: bandTop,
@@ -2058,8 +2421,41 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
             codeBodyPadding: codeBodyPadding,
             bandExtent: bandExtent,
             showScrollbar: showScrollbar,
+            clipLeft: childClipLeft,
+            clipRight: childClipRight,
           );
         }
+      }
+      if (overflows) {
+        final double maxScroll = layout.contentWidth - layout.viewportWidth;
+        final Rect blockRect = Rect.fromLTWH(
+          dx,
+          dy,
+          layout.viewportWidth,
+          layout.height,
+        );
+        final Rect barRect = showScrollbar
+            ? Rect.fromLTWH(
+                dx,
+                dy + layout.contentHeight,
+                layout.viewportWidth,
+                bandExtent,
+              )
+            : Rect.zero;
+        final _HorizontalScrollRegion region = _HorizontalScrollRegion(
+          blockId: layout.blockId,
+          slotIndex: slotIndex,
+          blockRect: blockRect,
+          viewportLeft: dx,
+          viewportWidth: layout.viewportWidth,
+          maxScrollOffset: maxScroll,
+          scrollbarRect: barRect,
+          bandTop: bandTop,
+          bandBottom: bandBottom,
+          isContainer: true,
+        );
+        _hScrollRegions.add(region);
+        _hScrollRegionsById[layout.blockId] = region;
       }
     }
   }
@@ -2072,6 +2468,64 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       }
     }
     return null;
+  }
+
+  bool _hasRegionTravelInDirection(
+    _HorizontalScrollRegion region,
+    double signedDelta,
+  ) {
+    if (region.maxScrollOffset <= 0.0) {
+      return false;
+    }
+    final double current = _scrollOffsetOf(region.blockId);
+    if (signedDelta > 0.0) {
+      return current < region.maxScrollOffset - precisionErrorTolerance;
+    }
+    if (signedDelta < 0.0) {
+      return current > precisionErrorTolerance;
+    }
+    return false;
+  }
+
+  bool _hasOuterScrollableRegion(String blockId) {
+    final _HorizontalScrollRegion? inner = _hScrollRegionsById[blockId];
+    if (inner == null) {
+      return false;
+    }
+    bool passedInner = false;
+    for (int i = 0; i < _hScrollRegions.length; i++) {
+      final _HorizontalScrollRegion candidate = _hScrollRegions[i];
+      if (!passedInner) {
+        if (candidate.blockId == blockId) {
+          passedInner = true;
+        }
+        continue;
+      }
+      if (candidate.slotIndex == inner.slotIndex &&
+          candidate.maxScrollOffset > 0.0 &&
+          candidate.blockRect.overlaps(inner.blockRect)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  _HorizontalScrollRegion? _regionAtForScrollDelta(
+    Offset localPosition,
+    double signedDelta,
+  ) {
+    _HorizontalScrollRegion? fallback;
+    for (int i = 0; i < _hScrollRegions.length; i++) {
+      final _HorizontalScrollRegion r = _hScrollRegions[i];
+      if (!r.blockRect.contains(localPosition)) {
+        continue;
+      }
+      if (_hasRegionTravelInDirection(r, signedDelta)) {
+        return r;
+      }
+      fallback = r;
+    }
+    return fallback;
   }
 
   _HorizontalScrollRegion? _regionForY(double localY) {
@@ -2116,6 +2570,10 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
     }
     state.scrollOffset = clamped;
     _slicesDirty = true;
+    if (region.isContainer) {
+      _copyTargetsDirty = true;
+      _hScrollRegionsDirty = true;
+    }
     (_dirtyPictureSlots ??= <int>{}).add(region.slotIndex);
     if (_selectable?.hasSelection ?? false) {
       _selectable!.didChangeLayout();
@@ -2135,9 +2593,9 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
     final double visRight = region.viewportLeft + region.viewportWidth;
     double shiftX = 0.0;
     if (_textDirection == TextDirection.rtl) {
-      if (caretX > visRight) {
+      if (caretX > visRight + precisionErrorTolerance) {
         shiftX = visRight - caretX;
-      } else if (caretX < visLeft) {
+      } else if (caretX < visLeft - precisionErrorTolerance) {
         shiftX = visLeft - caretX;
       }
       if (shiftX == 0.0) {
@@ -2145,9 +2603,9 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       }
       return _scrollBlockBy(region.blockId, shiftX);
     }
-    if (caretX < visLeft) {
+    if (caretX < visLeft - precisionErrorTolerance) {
       shiftX = visLeft - caretX;
-    } else if (caretX > visRight) {
+    } else if (caretX > visRight + precisionErrorTolerance) {
       shiftX = visRight - caretX;
     }
     if (shiftX == 0.0) {
@@ -2161,7 +2619,16 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       canClaimHorizontal: (double panDeltaDx) {
         _ensureHorizontalScrollRegions();
         final _HorizontalScrollRegion? region = _hScrollRegionsById[blockId];
-        return region != null && region.maxScrollOffset > 0.0;
+        if (region == null || region.maxScrollOffset <= 0.0) {
+          return false;
+        }
+        final double signedDelta = _textDirection == TextDirection.rtl
+            ? panDeltaDx
+            : -panDeltaDx;
+        if (_hasRegionTravelInDirection(region, signedDelta)) {
+          return true;
+        }
+        return !_hasOuterScrollableRegion(blockId);
       },
       onPanDelta: (double dx) {
         final double signedDelta = _textDirection == TextDirection.rtl
@@ -2348,8 +2815,11 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
     }
     if (event is PointerPanZoomStartEvent) {
       _ensureHorizontalScrollRegions();
-      final _HorizontalScrollRegion? region = _regionAt(event.localPosition);
-      if (region != null) {
+      for (int i = 0; i < _hScrollRegions.length; i++) {
+        final _HorizontalScrollRegion region = _hScrollRegions[i];
+        if (!region.blockRect.contains(event.localPosition)) {
+          continue;
+        }
         final _CanvasBlockScrollState state = _ensureScrollState(
           region.blockId,
         );
@@ -2361,16 +2831,19 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
     }
     if (event is PointerScrollEvent) {
       _ensureHorizontalScrollRegions();
-      final _HorizontalScrollRegion? region = _regionAt(event.localPosition);
-      if (region != null) {
-        final ({double dx, double dy}) eff = resolveEffectiveWheelDelta(
-          event.scrollDelta,
+      final ({double dx, double dy}) eff = resolveEffectiveWheelDelta(
+        event.scrollDelta,
+      );
+      if (eff.dx != 0.0 && eff.dx.abs() >= eff.dy.abs()) {
+        final double signedDelta = _textDirection == TextDirection.rtl
+            ? -eff.dx
+            : eff.dx;
+        final _HorizontalScrollRegion? region = _regionAtForScrollDelta(
+          event.localPosition,
+          signedDelta,
         );
-        if (eff.dx != 0.0 && eff.dx.abs() >= eff.dy.abs()) {
+        if (region != null) {
           final String blockId = region.blockId;
-          final double signedDelta = _textDirection == TextDirection.rtl
-              ? -eff.dx
-              : eff.dx;
           GestureBinding.instance.pointerSignalResolver.register(event, (
             PointerSignalEvent resolved,
           ) {
@@ -2415,12 +2888,18 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         if (event.kind == PointerDeviceKind.touch ||
             event.kind == PointerDeviceKind.stylus ||
             event.kind == PointerDeviceKind.invertedStylus) {
-          final _CanvasBlockScrollState state = _ensureScrollState(
-            region.blockId,
-          );
-          final HorizontalOverflowPanRecognizer rec = state.panRecognizer ??=
-              _createCanvasPanRecognizer(region.blockId);
-          rec.addPointer(event);
+          for (int i = 0; i < _hScrollRegions.length; i++) {
+            final _HorizontalScrollRegion candidate = _hScrollRegions[i];
+            if (!candidate.blockRect.contains(event.localPosition)) {
+              continue;
+            }
+            final _CanvasBlockScrollState state = _ensureScrollState(
+              candidate.blockId,
+            );
+            final HorizontalOverflowPanRecognizer rec = state.panRecognizer ??=
+                _createCanvasPanRecognizer(candidate.blockId);
+            rec.addPointer(event);
+          }
         }
       }
     } else if (event is PointerMoveEvent) {
@@ -2758,21 +3237,41 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         );
         if (localStart < localEnd) {
           final String? overflowId = slice.overflowBlockId;
+          final String? outerOverflowId = slice.outerOverflowBlockId;
           _HorizontalScrollRegion? clipRegion;
-          if (overflowId != null) {
+          _HorizontalScrollRegion? outerClipRegion;
+          if (overflowId != null || outerOverflowId != null) {
             _ensureHorizontalScrollRegions();
-            clipRegion = _hScrollRegionsById[overflowId];
+            clipRegion = overflowId != null
+                ? _hScrollRegionsById[overflowId]
+                : null;
+            outerClipRegion = outerOverflowId != null
+                ? _hScrollRegionsById[outerOverflowId]
+                : null;
           }
-          if (clipRegion != null) {
+          final bool clipped = clipRegion != null || outerClipRegion != null;
+          if (clipped) {
             canvas.save();
-            canvas.clipRect(
-              Rect.fromLTWH(
-                offset.dx + clipRegion.viewportLeft,
-                offset.dy + clipRegion.blockRect.top,
-                clipRegion.viewportWidth,
-                clipRegion.blockRect.height,
-              ),
-            );
+            if (outerClipRegion != null) {
+              canvas.clipRect(
+                Rect.fromLTWH(
+                  offset.dx + outerClipRegion.viewportLeft,
+                  offset.dy + outerClipRegion.blockRect.top,
+                  outerClipRegion.viewportWidth,
+                  outerClipRegion.blockRect.height,
+                ),
+              );
+            }
+            if (clipRegion != null) {
+              canvas.clipRect(
+                Rect.fromLTWH(
+                  offset.dx + clipRegion.viewportLeft,
+                  offset.dy + clipRegion.blockRect.top,
+                  clipRegion.viewportWidth,
+                  clipRegion.blockRect.height,
+                ),
+              );
+            }
           }
           final List<ui.TextBox> boxes = slice.painter.getBoxesForSelection(
             TextSelection(baseOffset: localStart, extentOffset: localEnd),
@@ -2783,7 +3282,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
               selPaint,
             );
           }
-          if (clipRegion != null) {
+          if (clipped) {
             canvas.restore();
           }
         }
@@ -2820,7 +3319,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         );
         final double? divY = layout.dividerY;
         if (divY != null) {
-          final double width = _laidOutContentWidth ?? size.width;
+          final double width = layout.painter.width;
           final double thickness =
               styles.theme.blockMetrics.headingDividerThickness;
           if (thickness > 0.0) {
@@ -2833,13 +3332,12 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       case _CanvasParagraphLayout():
         layout.painter.paint(canvas, topLeft);
       case _CanvasThematicBreakLayout():
-        final double width = _laidOutContentWidth ?? size.width;
         if (layout.thickness > 0.0) {
           canvas.drawRect(
             Rect.fromLTWH(
               topLeft.dx,
               topLeft.dy + layout.topPadding,
-              width,
+              layout.width,
               layout.thickness,
             ),
             styles.borderFillPaint,
@@ -2847,19 +3345,32 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         }
       case _CanvasBlockQuoteLayout():
         final double barW = styles.theme.blockMetrics.blockquoteBorderWidth;
-        final Rect outerRect = Rect.fromLTWH(
-          topLeft.dx,
-          topLeft.dy,
-          layout.width,
-          layout.height,
-        );
+        final bool overflows = layout.overflowsHorizontally;
+        final double scrollX = overflows
+            ? _scrollOffsetOf(layout.blockId)
+            : 0.0;
+        final double shiftDx = overflows
+            ? (_textDirection == TextDirection.rtl
+                  ? (layout.width - layout.contentWidth + scrollX)
+                  : -scrollX)
+            : 0.0;
+        final double drawW = overflows ? layout.contentWidth : layout.width;
+        final double drawH = overflows ? layout.contentHeight : layout.height;
+        if (overflows) {
+          canvas.save();
+          canvas.clipRect(
+            Rect.fromLTWH(topLeft.dx, topLeft.dy, layout.width, drawH),
+          );
+        }
+        final double originX = topLeft.dx + shiftDx;
+        final Rect outerRect = Rect.fromLTWH(originX, topLeft.dy, drawW, drawH);
         canvas.drawRect(outerRect, styles.quoteBgPaint);
         if (barW > 0.0) {
           final double barX = _textDirection == TextDirection.rtl
-              ? topLeft.dx + layout.width - barW
-              : topLeft.dx;
+              ? originX + drawW - barW
+              : originX;
           canvas.drawRect(
-            Rect.fromLTWH(barX, topLeft.dy, barW, layout.height),
+            Rect.fromLTWH(barX, topLeft.dy, barW, drawH),
             styles.quoteBorderPaint,
           );
         }
@@ -2868,13 +3379,38 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
             canvas,
             layout.children[i],
             Offset(
-              topLeft.dx + layout.childDx,
+              originX + layout.childDx,
               topLeft.dy + layout.childOffsetsY[i],
             ),
             styles,
             canvasClipTop,
             canvasClipBottom,
           );
+        }
+        if (overflows) {
+          canvas.restore();
+          if (styles.horizontalScrollbar) {
+            final MarkdownChromeMetrics cm = styles.theme.chromeMetrics;
+            final double bandExtent =
+                cm.scrollbarTopSpacing +
+                cm.scrollbarThickness +
+                cm.scrollbarCrossAxisMargin;
+            final Rect bandRect = Rect.fromLTWH(
+              topLeft.dx,
+              topLeft.dy + drawH,
+              layout.width,
+              bandExtent,
+            );
+            _paintCanvasScrollbar(
+              canvas: canvas,
+              blockId: layout.blockId,
+              bandRect: bandRect,
+              viewportWidth: layout.width,
+              maxScrollOffset: layout.contentWidth - layout.width,
+              scrollOffset: scrollX,
+              theme: styles.theme,
+            );
+          }
         }
       case _CanvasListLayout():
         final int count = layout.itemCount;
@@ -2885,6 +3421,27 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         final double localClipBottom = canvasClipBottom - topLeft.dy;
         if (localClipBottom < 0.0 || localClipTop > layout.height) {
           break;
+        }
+        final bool overflows = layout.overflowsHorizontally;
+        final double scrollX = overflows
+            ? _scrollOffsetOf(layout.blockId)
+            : 0.0;
+        final double shiftDx = overflows
+            ? (_textDirection == TextDirection.rtl
+                  ? (layout.viewportWidth - layout.contentWidth + scrollX)
+                  : -scrollX)
+            : 0.0;
+        final double itemOriginX = topLeft.dx + shiftDx;
+        if (overflows) {
+          canvas.save();
+          canvas.clipRect(
+            Rect.fromLTWH(
+              topLeft.dx,
+              topLeft.dy,
+              layout.viewportWidth,
+              layout.contentHeight,
+            ),
+          );
         }
         final MarkdownListMetrics lm = styles.theme.listMetrics;
         final double listScale = lm.scaleFactorFor(styles.theme.fontSize);
@@ -2915,7 +3472,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
           }());
           final double itemY = topLeft.dy + item.offsetY;
           if (item.isTaskItem) {
-            final double bx = topLeft.dx + item.markerDx;
+            final double bx = itemOriginX + item.markerDx;
             final double by = itemY + item.checkboxTop;
             final RRect rrect = RRect.fromRectAndRadius(
               Rect.fromLTWH(bx, by, item.checkboxSize, item.checkboxSize),
@@ -2940,7 +3497,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
             }
           } else if (item.bulletDepth != null) {
             final Offset center = Offset(
-              topLeft.dx + item.markerDx + bulletBoxHalfW,
+              itemOriginX + item.markerDx + bulletBoxHalfW,
               itemY + item.bulletCenterY,
             );
             switch (item.bulletDepth!) {
@@ -2969,7 +3526,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
           } else if (item.markerPainter != null) {
             item.markerPainter!.paint(
               canvas,
-              Offset(topLeft.dx + item.markerDx, itemY),
+              Offset(itemOriginX + item.markerDx, itemY + item.markerDy),
             );
           }
 
@@ -2978,12 +3535,37 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
               canvas,
               item.children[j],
               Offset(
-                topLeft.dx + item.contentDx,
+                itemOriginX + item.contentDx,
                 itemY + item.childOffsetsY[j],
               ),
               styles,
               canvasClipTop,
               canvasClipBottom,
+            );
+          }
+        }
+        if (overflows) {
+          canvas.restore();
+          if (styles.horizontalScrollbar) {
+            final MarkdownChromeMetrics cm = styles.theme.chromeMetrics;
+            final double bandExtent =
+                cm.scrollbarTopSpacing +
+                cm.scrollbarThickness +
+                cm.scrollbarCrossAxisMargin;
+            final Rect bandRect = Rect.fromLTWH(
+              topLeft.dx,
+              topLeft.dy + layout.contentHeight,
+              layout.viewportWidth,
+              bandExtent,
+            );
+            _paintCanvasScrollbar(
+              canvas: canvas,
+              blockId: layout.blockId,
+              bandRect: bandRect,
+              viewportWidth: layout.viewportWidth,
+              maxScrollOffset: layout.contentWidth - layout.viewportWidth,
+              scrollOffset: scrollX,
+              theme: styles.theme,
             );
           }
         }
@@ -3692,6 +4274,21 @@ final class _ResolvedCanvasStyles {
     );
   }
 
+  double? _bodyBaseline;
+  double get bodyBaseline => _bodyBaseline ??= measureBodyAlphabeticBaseline(
+    style: bodyStyle,
+    textDirection: env.textDirection,
+    textScaler: env.textScaler,
+    locale: env.locale,
+  );
+
+  double get scrollbarBandExtent {
+    final MarkdownChromeMetrics cm = theme.chromeMetrics;
+    return cm.scrollbarTopSpacing +
+        cm.scrollbarThickness +
+        cm.scrollbarCrossAxisMargin;
+  }
+
   _CanvasNodeLayout layoutBlock(
     MarkdownBlockNode node,
     double maxWidth, {
@@ -3701,6 +4298,8 @@ final class _ResolvedCanvasStyles {
     TextAlign textAlign = TextAlign.start,
     TextStyle? paragraphStyleOverride,
     MarkdownThemeData? themeOverride,
+    bool insideContainerHScroll = false,
+    Map<Object, double>? nestedInsetMemo,
   }) {
     final MarkdownThemeData activeTheme = themeOverride ?? theme;
     switch (node) {
@@ -3801,13 +4400,10 @@ final class _ResolvedCanvasStyles {
 
       case ThematicBreakNode():
         final MarkdownBlockMetrics bm = activeTheme.blockMetrics;
-        if (bm.thematicBreakVerticalPadding == 8.0 &&
-            bm.thematicBreakThickness == 1.0) {
-          return _CanvasThematicBreakLayout.defaultLayout;
-        }
         return _CanvasThematicBreakLayout(
           height:
               bm.thematicBreakVerticalPadding * 2.0 + bm.thematicBreakThickness,
+          width: maxWidth,
           topPadding: bm.thematicBreakVerticalPadding,
           thickness: bm.thematicBreakThickness,
         );
@@ -3825,16 +4421,29 @@ final class _ResolvedCanvasStyles {
             ? quoteBodyStyle
             : env.resolveTextStyle(quoteThemeResolved.bodyTextStyle());
         final bool isRtl = env.textDirection == TextDirection.rtl;
+        final double ownInset = containerOwnHorizontalInset(
+          node,
+          activeTheme,
+          activeTheme.fontSize,
+          env.textScaler,
+        );
+        final ({bool overflows, double layoutWidth, Map<Object, double>? memo})
+        overflowPlan = resolveCanvasNestedContainerOverflow(
+          node: node,
+          availableWidth: maxWidth,
+          theme: activeTheme,
+          textScaler: env.textScaler,
+          insideContainerHScroll: insideContainerHScroll,
+          nestedInsetMemo: nestedInsetMemo,
+        );
+        final bool startsHScroll = overflowPlan.overflows;
+        final double contentWidth = overflowPlan.layoutWidth;
+        final Map<Object, double>? childMemo = overflowPlan.memo;
+        final bool childInsideHScroll = insideContainerHScroll || startsHScroll;
         final double childDx = isRtl
             ? bm.blockquotePaddingEnd
             : bm.blockquoteBorderWidth + bm.blockquotePaddingStart;
-        final double childMaxW = math.max(
-          0.0,
-          maxWidth -
-              (bm.blockquoteBorderWidth +
-                  bm.blockquotePaddingStart +
-                  bm.blockquotePaddingEnd),
-        );
+        final double childMaxW = math.max(0.0, contentWidth - ownInset);
         final double gap =
             quoteThemeResolved.blockSpacing * bm.nestedBlockSpacingFactor;
         final List<_CanvasNodeLayout> childLayouts = <_CanvasNodeLayout>[];
@@ -3844,8 +4453,15 @@ final class _ResolvedCanvasStyles {
             ? previousNode
             : null;
         final _CanvasBlockQuoteLayout? prevQuoteLayout =
-            previousLayout is _CanvasBlockQuoteLayout ? previousLayout : null;
+            previousLayout is _CanvasBlockQuoteLayout &&
+                previousLayout.contentWidth == contentWidth &&
+                previousLayout.width == maxWidth
+            ? previousLayout
+            : null;
         final double padV = bm.blockquotePaddingVertical;
+        final double baseShiftX = (startsHScroll && isRtl)
+            ? (maxWidth - contentWidth)
+            : 0.0;
         double cy = padV;
         for (int i = 0; i < node.children.length; i++) {
           if (i > 0) {
@@ -3876,29 +4492,44 @@ final class _ResolvedCanvasStyles {
               textAlign: textAlign,
               paragraphStyleOverride: quoteBodyResolved,
               themeOverride: quoteThemeResolved,
+              insideContainerHScroll: childInsideHScroll,
+              nestedInsetMemo: childMemo,
             );
           }
           childOffsetsY.add(cy);
           childLayouts.add(cl);
           for (int r = 0; r < cl.textRuns.length; r++) {
             final _CanvasTextRun run = cl.textRuns[r];
+            final String? innerOverflow = run.overflowBlockId;
             allRuns.add(
               _CanvasTextRun(
                 painter: run.painter,
-                dx: childDx + run.dx,
+                dx: baseShiftX + childDx + run.dx,
                 dy: cy + run.dy,
                 plainText: run.plainText,
-                overflowBlockId: run.overflowBlockId,
+                overflowBlockId: startsHScroll
+                    ? (innerOverflow ?? node.blockId)
+                    : innerOverflow,
+                outerOverflowBlockId: startsHScroll && innerOverflow != null
+                    ? node.blockId
+                    : run.outerOverflowBlockId,
               ),
             );
           }
           cy += cl.height;
         }
-        final double totalHeight = math.max(padV * 2.0, cy + padV);
+        final double contentHeight = math.max(padV * 2.0, cy + padV);
+        final double barExtent = (startsHScroll && horizontalScrollbar)
+            ? scrollbarBandExtent
+            : 0.0;
+        final double totalHeight = contentHeight + barExtent;
         return _CanvasBlockQuoteLayout(
           height: totalHeight,
           textRuns: allRuns,
+          blockId: node.blockId,
           width: maxWidth,
+          contentWidth: contentWidth,
+          contentHeight: contentHeight,
           childDx: childDx,
           childOffsetsY: childOffsetsY,
           children: childLayouts,
@@ -3917,6 +4548,8 @@ final class _ResolvedCanvasStyles {
           previousLayout: previousLayout is _CanvasListLayout
               ? previousLayout
               : null,
+          insideContainerHScroll: insideContainerHScroll,
+          nestedInsetMemo: nestedInsetMemo,
         );
 
       case ListItemNode():
@@ -3931,6 +4564,8 @@ final class _ResolvedCanvasStyles {
           listDepth: listDepth,
           activeTheme: activeTheme,
           textAlign: textAlign,
+          insideContainerHScroll: insideContainerHScroll,
+          nestedInsetMemo: nestedInsetMemo,
         );
 
       case CodeBlockNode():
@@ -3979,6 +4614,8 @@ final class _ResolvedCanvasStyles {
     required TextAlign textAlign,
     ListNode? previousNode,
     _CanvasListLayout? previousLayout,
+    bool insideContainerHScroll = false,
+    Map<Object, double>? nestedInsetMemo,
   }) {
     final List<ListItemNode> items = node.items;
     if (items.isEmpty) {
@@ -3995,6 +4632,19 @@ final class _ResolvedCanvasStyles {
             textScaler: env.textScaler,
           )
         : 0.0;
+    final ({bool overflows, double layoutWidth, Map<Object, double>? memo})
+    overflowPlan = resolveCanvasNestedContainerOverflow(
+      node: node,
+      availableWidth: maxWidth,
+      theme: activeTheme,
+      textScaler: env.textScaler,
+      insideContainerHScroll: insideContainerHScroll,
+      nestedInsetMemo: nestedInsetMemo,
+    );
+    final bool startsHScroll = overflowPlan.overflows;
+    final double layoutWidth = overflowPlan.layoutWidth;
+    final Map<Object, double>? childMemo = overflowPlan.memo;
+    final bool childInsideHScroll = insideContainerHScroll || startsHScroll;
     final bool canReuseItems =
         previousNode != null &&
         previousLayout != null &&
@@ -4002,6 +4652,8 @@ final class _ResolvedCanvasStyles {
         previousNode.start == node.start &&
         previousNode.delimiter == node.delimiter &&
         previousNode.tight == node.tight &&
+        previousLayout.contentWidth == layoutWidth &&
+        previousLayout.viewportWidth == maxWidth &&
         (!node.ordered || previousLayout.orderedMarkerWidth == orderedWidth);
 
     final double itemGap = node.tight
@@ -4010,8 +4662,13 @@ final class _ResolvedCanvasStyles {
     final double childGap = node.tight
         ? lm.tightChildSpacing
         : activeTheme.blockSpacing * lm.looseChildSpacingFactor;
-    final double lineHeightPx = activeTheme.fontSize * activeTheme.lineHeight;
+    final double lineHeightPx = scaledBodyLineHeight(
+      fontSize: activeTheme.fontSize,
+      lineHeight: activeTheme.lineHeight,
+      textScaler: env.textScaler,
+    );
     final double bulletCenterY = lineHeightPx * 0.5;
+    final double baseBodyBaseline = bodyBaseline;
     final int? sharedBulletDepth = node.ordered ? null : listDepth % 3;
     final double checkboxSize = lm.effectiveCheckboxSize(activeTheme.fontSize);
     final double unorderedWidth = lm.effectiveUnorderedMarkerWidth(
@@ -4108,11 +4765,13 @@ final class _ResolvedCanvasStyles {
                 bulletCenterY: prevItem.bulletCenterY,
                 markerPainter: prevItem.markerPainter,
                 markerDx: prevItem.markerDx,
+                markerDy: prevItem.markerDy,
                 contentDx: prevItem.contentDx,
                 childOffsetsY: prevItem.childOffsetsY,
                 children: prevItem.children,
                 runCount: prevItem.runCount,
                 charCount: prevItem.charCount,
+                alignedBaseline: prevItem.alignedBaseline,
               );
         tailItems.add(reused);
         if (reused.runCount > 0) {
@@ -4135,9 +4794,9 @@ final class _ResolvedCanvasStyles {
       int? bulletDepth;
       final bool isTask = item.isTaskItem;
       final bool checked = item.taskState ?? false;
-      final double checkboxTop = math.max(
-        0.0,
-        (lineHeightPx - checkboxSize) * 0.5,
+      final double checkboxTop = taskCheckboxTopOffset(
+        lineHeightPx: lineHeightPx,
+        checkboxSize: checkboxSize,
       );
 
       if (isTask) {
@@ -4155,10 +4814,10 @@ final class _ResolvedCanvasStyles {
 
       final double gutterW = markerWidth + effMarkerGap;
       final double markerDx = isRtl
-          ? math.max(0.0, maxWidth - markerWidth)
+          ? math.max(0.0, layoutWidth - markerWidth)
           : 0.0;
       final double contentDx = isRtl ? 0.0 : gutterW;
-      final double childMaxW = math.max(0.0, maxWidth - gutterW);
+      final double childMaxW = math.max(0.0, layoutWidth - gutterW);
       final List<_CanvasNodeLayout> childLayouts = <_CanvasNodeLayout>[];
       final List<double> childOffsetsY = <double>[];
       final ListItemNode? prevItemNode = hasPrevItem
@@ -4189,6 +4848,8 @@ final class _ResolvedCanvasStyles {
           textAlign: textAlign,
           paragraphStyleOverride: itemParagraphStyle,
           themeOverride: childThemeOverride,
+          insideContainerHScroll: childInsideHScroll,
+          nestedInsetMemo: childMemo,
         );
         childOffsetsY.add(cy);
         childLayouts.add(cl);
@@ -4201,10 +4862,51 @@ final class _ResolvedCanvasStyles {
         cy += cl.height;
       }
 
+      final double? child0Baseline = childLayouts.isEmpty
+          ? null
+          : childLayouts.first.firstBaseline;
+      final double markerBaseline = markerPainter != null
+          ? markerPainter.computeDistanceToActualBaseline(
+              TextBaseline.alphabetic,
+            )
+          : baseBodyBaseline;
       final double minMarkerH = isTask
           ? checkboxTop + checkboxSize
-          : (markerPainter?.height ?? lineHeightPx);
-      final double itemHeight = math.max(minMarkerH, cy);
+          : (markerPainter != null ? markerPainter.height : lineHeightPx);
+      final double markerDy;
+      final double contentDy;
+      final double alignedBaseline;
+      final double itemHeight;
+      if (child0Baseline != null) {
+        final ({
+          double markerDy,
+          double contentDy,
+          double alignedBaseline,
+          double rowHeight,
+        })
+        aligned = alignBaselinePair(
+          markerBaseline: markerBaseline,
+          contentBaseline: child0Baseline,
+          markerHeight: minMarkerH,
+          contentHeight: cy,
+        );
+        markerDy = aligned.markerDy;
+        contentDy = aligned.contentDy;
+        alignedBaseline = aligned.alignedBaseline;
+        itemHeight = aligned.rowHeight;
+      } else {
+        markerDy = 0.0;
+        contentDy = 0.0;
+        alignedBaseline = markerBaseline;
+        itemHeight = math.max(minMarkerH, cy);
+      }
+      if (contentDy > 0.0) {
+        for (int j = 0; j < childOffsetsY.length; j++) {
+          childOffsetsY[j] += contentDy;
+        }
+      }
+      final double itemCheckboxTop = checkboxTop + markerDy;
+      final double itemBulletCenterY = bulletCenterY + markerDy;
       tailItems.add(
         _CanvasListItemLayout(
           offsetY: y,
@@ -4212,16 +4914,18 @@ final class _ResolvedCanvasStyles {
           isTaskItem: isTask,
           taskChecked: checked,
           checkboxSize: checkboxSize,
-          checkboxTop: checkboxTop,
+          checkboxTop: itemCheckboxTop,
           bulletDepth: bulletDepth,
-          bulletCenterY: bulletCenterY,
+          bulletCenterY: itemBulletCenterY,
           markerPainter: markerPainter,
           markerDx: markerDx,
+          markerDy: markerDy,
           contentDx: contentDx,
           childOffsetsY: childOffsetsY,
           children: childLayouts,
           runCount: itemRuns,
           charCount: itemChars,
+          alignedBaseline: alignedBaseline,
         ),
       );
       if (itemRuns > 0) {
@@ -4235,14 +4939,22 @@ final class _ResolvedCanvasStyles {
     final int totalChars = prefixRuns == 0
         ? tailChars
         : (tailRuns == 0 ? prefixChars : prefixChars + 1 + tailChars);
+    final double barExtent = (startsHScroll && horizontalScrollbar)
+        ? scrollbarBandExtent
+        : 0.0;
     return _CanvasListLayout(
-      height: y,
+      height: y + barExtent,
       prefixItems: nextPrefix,
       prefixCount: shared,
       prefixRunCount: prefixRuns,
       prefixCharCount: prefixChars,
       tailItems: tailItems,
       orderedMarkerWidth: orderedWidth,
+      blockId: node.blockId,
+      viewportWidth: maxWidth,
+      contentWidth: layoutWidth,
+      contentHeight: y,
+      isRtl: isRtl,
       totalRunCount: totalRuns,
       totalCharCount: totalChars,
     );
@@ -5039,19 +5751,38 @@ final class _StreamingCanvasSelectable extends ChangeNotifier
     }
     final _SelectableSlice? slice = _sliceForOffset(textOffset);
     final String? overflowId = slice?.overflowBlockId;
-    if (overflowId == null) {
+    final String? outerOverflowId = slice?.outerOverflowBlockId;
+    if (overflowId == null && outerOverflowId == null) {
       return true;
     }
     _box._ensureHorizontalScrollRegions();
-    final _HorizontalScrollRegion? region =
-        _box._hScrollRegionsById[overflowId];
-    if (region == null) {
-      return true;
+    if (outerOverflowId != null) {
+      final _HorizontalScrollRegion? outer =
+          _box._hScrollRegionsById[outerOverflowId];
+      if (outer != null) {
+        final double minX = outer.viewportLeft - precisionErrorTolerance;
+        final double maxX =
+            outer.viewportLeft + outer.viewportWidth + precisionErrorTolerance;
+        if (pt.localPosition.dx < minX || pt.localPosition.dx > maxX) {
+          return false;
+        }
+      }
     }
-    final double minX = region.viewportLeft - precisionErrorTolerance;
-    final double maxX =
-        region.viewportLeft + region.viewportWidth + precisionErrorTolerance;
-    return pt.localPosition.dx >= minX && pt.localPosition.dx <= maxX;
+    if (overflowId != null) {
+      final _HorizontalScrollRegion? region =
+          _box._hScrollRegionsById[overflowId];
+      if (region != null) {
+        final double minX = region.viewportLeft - precisionErrorTolerance;
+        final double maxX =
+            region.viewportLeft +
+            region.viewportWidth +
+            precisionErrorTolerance;
+        if (pt.localPosition.dx < minX || pt.localPosition.dx > maxX) {
+          return false;
+        }
+      }
+    }
+    return true;
   }
 
   void pushLeaderLayers(PaintingContext context, Offset offset) {
@@ -5507,6 +6238,8 @@ final class _StreamingCanvasSelectable extends ChangeNotifier
         if (movedOffset != null) {
           final _SelectableSlice? slice = _sliceForOffset(movedOffset);
           final String? overflowId = slice?.overflowBlockId;
+          final String? outerOverflowId = slice?.outerOverflowBlockId;
+          bool scrolledInner = false;
           if (overflowId != null) {
             _box._ensureHorizontalScrollRegions();
             final _HorizontalScrollRegion? region =
@@ -5516,7 +6249,40 @@ final class _StreamingCanvasSelectable extends ChangeNotifier
                 movedOffset,
                 lineHeightFallback: slice!.painter.preferredLineHeight,
               );
-              scrolled = _box._revealCaretInRegion(region, caret.dx);
+              if (_box._revealCaretInRegion(region, caret.dx)) {
+                scrolled = true;
+                scrolledInner = true;
+              }
+            }
+          }
+          bool scrolledOuter = false;
+          if (outerOverflowId != null) {
+            _box._ensureHorizontalScrollRegions();
+            final _HorizontalScrollRegion? outer =
+                _box._hScrollRegionsById[outerOverflowId];
+            if (outer != null) {
+              final Offset caret = _caretForOffset(
+                movedOffset,
+                lineHeightFallback: slice!.painter.preferredLineHeight,
+              );
+              if (_box._revealCaretInRegion(outer, caret.dx)) {
+                scrolled = true;
+                scrolledOuter = true;
+              }
+            }
+          }
+          if (overflowId != null && !scrolledInner && scrolledOuter) {
+            _box._ensureHorizontalScrollRegions();
+            final _HorizontalScrollRegion? region =
+                _box._hScrollRegionsById[overflowId];
+            if (region != null) {
+              final Offset caret = _caretForOffset(
+                movedOffset,
+                lineHeightFallback: slice!.painter.preferredLineHeight,
+              );
+              if (_box._revealCaretInRegion(region, caret.dx)) {
+                scrolled = true;
+              }
             }
           }
         }

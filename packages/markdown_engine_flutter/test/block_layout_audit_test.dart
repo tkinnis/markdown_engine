@@ -1,0 +1,2784 @@
+import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui show Paragraph;
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart' show FontLoader, rootBundle;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:markdown_engine/markdown_engine.dart'
+    show
+        BlockQuoteNode,
+        DetailsBlockNode,
+        FigureBlockNode,
+        HeadingNode,
+        ListItemNode,
+        ListNode,
+        ParagraphNode,
+        TextNode;
+// ignore: implementation_imports
+import 'package:markdown_engine/src/html_block_parser.dart'
+    show debugHtmlFragmentParseCount, debugResetHtmlFragmentParseCount;
+import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/block_renderer.dart'
+    show
+        debugNestedInsetPrePassCount,
+        isVisuallyEmptyBlock,
+        listIndexHasBottomSpacing;
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/fast_text.dart'
+    show
+        MarkdownHorizontalOverflowBox,
+        MarkdownRenderEnvironment,
+        RenderHorizontalOverflowBox,
+        isLocalPointInHorizontalBand,
+        revealSelectionEndpointInHorizontalOverflow;
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/list_bullet.dart'
+    show
+        ListMarkerKey,
+        ListMarkerPainters,
+        MarkdownListBullet,
+        MarkdownTaskCheckboxBaseline,
+        RenderMarkdownListBullet,
+        RenderMarkdownTaskCheckboxBaseline,
+        measureBodyAlphabeticBaseline;
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/row_repaint.dart'
+    show
+        FirstChildBaselineColumn,
+        MarkdownBaselineLeaderRow,
+        MarkdownItemRow,
+        RenderFirstChildBaselineColumn,
+        RenderMarkdownBaselineLeaderRow,
+        RenderMarkdownItemRow;
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
+    show
+        MarkdownStreamingCanvasLeaf,
+        MarkdownStreamingCanvasPayload,
+        RenderMarkdownStreamingCanvas;
+
+String _resolveRepoRoot() {
+  if (File('corpus/github/manifest.json').existsSync()) {
+    return Directory.current.path;
+  }
+  final Directory upTwo = Directory.current.parent.parent;
+  if (File('${upTwo.path}/corpus/github/manifest.json').existsSync()) {
+    return upTwo.path;
+  }
+  throw StateError(
+    'Unable to locate repository root from ${Directory.current.path}.',
+  );
+}
+
+String _readCorpusFile(String relativePath) {
+  final String root = _resolveRepoRoot();
+  return File('$root/$relativePath').readAsStringSync();
+}
+
+Widget _wrapViewport({
+  required Size size,
+  required Widget child,
+  TextDirection textDirection = TextDirection.ltr,
+}) {
+  return MaterialApp(
+    home: Directionality(
+      textDirection: textDirection,
+      child: Scaffold(
+        body: Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox(width: size.width, height: size.height, child: child),
+        ),
+      ),
+    ),
+  );
+}
+
+List<RenderMarkdownItemRow> _descendantItemRows(RenderObject root) {
+  final List<RenderMarkdownItemRow> rows = <RenderMarkdownItemRow>[];
+  void visit(RenderObject node) {
+    if (node is RenderMarkdownItemRow) {
+      rows.add(node);
+    }
+    node.visitChildren(visit);
+  }
+
+  root.visitChildren(visit);
+  return rows;
+}
+
+bool _hasOverflowingAncestor(RenderObject node) {
+  RenderObject? parent = node.parent;
+  while (parent != null) {
+    if (parent is RenderHorizontalOverflowBox && parent.isOverflowing) {
+      return true;
+    }
+    parent = parent.parent;
+  }
+  return false;
+}
+
+HtmlBlockNode _htmlBlock(String blockId, String literal) =>
+    HtmlBlockNode(blockId: blockId, literal: literal);
+
+double _globalAlphabeticBaseline(RenderBox box) {
+  final double? baseline = box.getDryBaseline(
+    box.constraints,
+    TextBaseline.alphabetic,
+  );
+  expect(baseline, isNotNull);
+  return box.localToGlobal(Offset.zero).dy + baseline!;
+}
+
+final class _ActualBaselineProbe extends SingleChildRenderObjectWidget {
+  const _ActualBaselineProbe({required this.onBaseline, required super.child});
+
+  final ValueChanged<double?> onBaseline;
+
+  @override
+  _RenderActualBaselineProbe createRenderObject(BuildContext context) =>
+      _RenderActualBaselineProbe(onBaseline);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderActualBaselineProbe renderObject,
+  ) {
+    renderObject.onBaseline = onBaseline;
+  }
+}
+
+final class _RenderActualBaselineProbe extends RenderProxyBox {
+  _RenderActualBaselineProbe(this.onBaseline);
+
+  ValueChanged<double?> onBaseline;
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    onBaseline(
+      child?.getDistanceToBaseline(TextBaseline.alphabetic, onlyReal: true),
+    );
+  }
+}
+
+double _totalSliverScrollExtent(RenderObject root) {
+  double total = 0.0;
+  void visit(RenderObject node) {
+    if (node is RenderSliver && node.geometry != null) {
+      total += node.geometry!.scrollExtent;
+      return;
+    }
+    node.visitChildren(visit);
+  }
+
+  root.visitChildren(visit);
+  return total;
+}
+
+BlockQuoteNode _wrapQuotes(int count, MarkdownBlockNode inner, String prefix) {
+  MarkdownBlockNode current = inner;
+  for (int i = count - 1; i >= 0; i--) {
+    current = BlockQuoteNode(
+      blockId: '$prefix-q$i',
+      children: <MarkdownBlockNode>[current],
+    );
+  }
+  return current as BlockQuoteNode;
+}
+
+final class _CaptureSelectionRegistrar extends SelectionRegistrar {
+  Selectable? captured;
+
+  @override
+  void add(Selectable selectable) {
+    captured = selectable;
+  }
+
+  @override
+  void remove(Selectable selectable) {
+    if (identical(captured, selectable)) {
+      captured = null;
+    }
+  }
+}
+
+final class _SpyCanvas implements Canvas {
+  final List<Offset> paragraphOffsets = <Offset>[];
+  final List<Rect> drawnRects = <Rect>[];
+
+  @override
+  void drawParagraph(ui.Paragraph paragraph, Offset offset) {
+    paragraphOffsets.add(offset);
+  }
+
+  @override
+  void drawRect(Rect rect, Paint paint) {
+    drawnRects.add(rect);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+final class _SpyPaintingContext extends PaintingContext {
+  _SpyPaintingContext(this.spyCanvas)
+    : super(ContainerLayer(), const Rect.fromLTWH(0.0, 0.0, 400.0, 400.0));
+
+  final _SpyCanvas spyCanvas;
+
+  @override
+  Canvas get canvas => spyCanvas;
+}
+
+void main() {
+  const MarkdownThemeData lightTheme = MarkdownThemeData.light();
+
+  group('Group 1 — Deep-nesting container horizontal overflow', () {
+    test('MarkdownBlockMetrics.minNestedContentEm defaults to 12 em and resolves against font size and text scale', () {
+      // Mutation: hardcode 160 px instead of 12.0 em, or omit
+      // minNestedContentEm from copyWith / lerp / == / hashCode.
+      const MarkdownBlockMetrics defaults = MarkdownBlockMetrics();
+      expect(defaults.minNestedContentEm, 12.0);
+      expect(defaults.effectiveMinNestedContentWidth(16.0), 192.0);
+      expect(defaults.effectiveMinNestedContentWidth(20.0), 240.0);
+      expect(
+        defaults.effectiveMinNestedContentWidth(
+          16.0,
+          textScaler: const TextScaler.linear(1.5),
+        ),
+        288.0,
+      );
+
+      final MarkdownBlockMetrics custom = defaults.copyWith(
+        minNestedContentEm: 10.0,
+      );
+      expect(custom.minNestedContentEm, 10.0);
+      expect(custom, isNot(defaults));
+      expect(
+        MarkdownBlockMetrics.lerp(defaults, custom, 0.5).minNestedContentEm,
+        11.0,
+      );
+      expect(
+        defaults.copyWith(minNestedContentEm: 12.0).hashCode,
+        defaults.hashCode,
+      );
+    });
+
+    testWidgets(
+      'container-nesting-cap.md and deep_nesting.md activate one overflow box per deep branch at the exact threshold level with single pre-pass (N1) and zero shallow cost',
+      (WidgetTester tester) async {
+        // Mutations:
+        // (a) pass maxWidth: double.infinity when triggerWidth != null ->
+        //     RenderFlex unbounded Expanded assertion on MarkdownItemRow;
+        // (b) omit expandedChildWidth / container overflow wrapping ->
+        //     RenderFlex overflow at 420 px and zero-width level-64 text;
+        // (c) recompute descendant insets per level instead of once per pass ->
+        //     debugNestedInsetPrePassCount > 1 for a 64-level blockquote.
+        tester.view.physicalSize = const Size(960.0, 600.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final String nestingCapMd = _readCorpusFile(
+          'corpus/github/inputs/container-nesting-cap.md',
+        );
+        final String deepNestingMd = _readCorpusFile(
+          'corpus/security/deep_nesting.md',
+        );
+        final String quoteOnly64 = '${'> ' * 68}Deep quote leaf text.';
+
+        // Shallow 2-level containers mount zero overflow boxes and run zero
+        // pre-passes.
+        debugNestedInsetPrePassCount = 0;
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 600.0),
+            child: const MarkdownView(
+              '> > Shallow quote\n\n- Outer\n  - Inner',
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(find.byType(MarkdownHorizontalOverflowBox), findsNothing);
+        expect(debugNestedInsetPrePassCount, 0);
+
+        // Single 64-level quote at 420 px: level 8 (index 7) is the sole
+        // overflowing box, pre-pass runs exactly once.
+        debugNestedInsetPrePassCount = 0;
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 600.0),
+            child: MarkdownView(
+              quoteOnly64,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(debugNestedInsetPrePassCount, 1);
+
+        final List<RenderHorizontalOverflowBox> boxes420 = tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            )
+            .toList();
+        final List<int> overflowingAt420 = <int>[
+          for (int i = 0; i < boxes420.length; i++)
+            if (boxes420[i].debugIsOverflowing) i,
+        ];
+        expect(overflowingAt420, <int>[7]);
+
+        // Resize to 900 px: single layout pass moves the sole overflowing box
+        // to level 24 (index 23).
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(900.0, 600.0),
+            child: MarkdownView(
+              quoteOnly64,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        final List<RenderHorizontalOverflowBox> boxes900 = tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            )
+            .toList();
+        final List<int> overflowingAt900 = <int>[
+          for (int i = 0; i < boxes900.length; i++)
+            if (boxes900[i].debugIsOverflowing) i,
+        ];
+        expect(overflowingAt900, <int>[23]);
+
+        // Full corpus fixtures render cleanly at 420 px and 900 px across
+        // MarkdownView (virtualizeContainerItems true & false) and
+        // SliverMarkdownDocument.
+        for (final String fixture in <String>[nestingCapMd, deepNestingMd]) {
+          for (final double width in <double>[420.0, 900.0]) {
+            for (final bool virtualize in <bool>[true, false]) {
+              await tester.pumpWidget(
+                _wrapViewport(
+                  size: Size(width, 600.0),
+                  child: MarkdownView(
+                    fixture,
+                    padding: EdgeInsets.zero,
+                    theme: lightTheme,
+                    renderOptions: MarkdownRenderOptions(
+                      virtualizeContainerItems: virtualize,
+                    ),
+                  ),
+                ),
+              );
+              await tester.pump();
+              expect(tester.takeException(), isNull);
+            }
+
+            final MarkdownDocument doc = const MarkdownEngine().parse(fixture);
+            await tester.pumpWidget(
+              _wrapViewport(
+                size: Size(width, 600.0),
+                child: CustomScrollView(
+                  slivers: <Widget>[
+                    SliverMarkdownDocument(
+                      document: doc,
+                      padding: EdgeInsets.zero,
+                      theme: lightTheme,
+                    ),
+                  ],
+                ),
+              ),
+            );
+            await tester.pump();
+            expect(tester.takeException(), isNull);
+          }
+        }
+      },
+    );
+
+    testWidgets(
+      'mixed sibling-plus-deep fixture keeps shallow siblings un-scrolled, reveals deep match in LTR and RTL, and prevents inner item-row promotion during pan',
+      (WidgetTester tester) async {
+        // Mutations:
+        // (a) wrap the outer list as overflowing -> shallow siblings sit inside
+        //     an overflowing RenderHorizontalOverflowBox;
+        // (b) omit paintInsideHorizontalScroll _boxPaintsForOwnChange
+        //     suppression -> inner RenderMarkdownItemRows promote after 2 pans.
+        final String mixedDeep =
+            '- Shallow sibling\n'
+            '- ${'> ' * 32}Deep needle\n'
+            '- Trailing sibling';
+
+        for (final TextDirection dir in <TextDirection>[
+          TextDirection.ltr,
+          TextDirection.rtl,
+        ]) {
+          final MarkdownController controller = MarkdownController();
+          addTearDown(controller.dispose);
+
+          await tester.pumpWidget(
+            _wrapViewport(
+              size: const Size(420.0, 600.0),
+              textDirection: dir,
+              child: MarkdownView(
+                mixedDeep,
+                key: ValueKey<TextDirection>(dir),
+                controller: controller,
+                padding: EdgeInsets.zero,
+                theme: lightTheme,
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+
+          final RenderBox shallow1 = tester.renderObject<RenderBox>(
+            find.text('Shallow sibling'),
+          );
+          final RenderBox shallow2 = tester.renderObject<RenderBox>(
+            find.text('Trailing sibling'),
+          );
+          expect(_hasOverflowingAncestor(shallow1), isFalse);
+          expect(_hasOverflowingAncestor(shallow2), isFalse);
+          // Shallow siblings span full viewport width minus one list gutter
+          // (420 - 26 = 394 px).
+          expect(shallow1.size.width, closeTo(394.0, 1.0));
+          expect(shallow2.size.width, closeTo(394.0, 1.0));
+
+          final List<RenderHorizontalOverflowBox> overflowing = tester
+              .renderObjectList<RenderHorizontalOverflowBox>(
+                find.byType(MarkdownHorizontalOverflowBox),
+              )
+              .where((RenderHorizontalOverflowBox b) => b.debugIsOverflowing)
+              .toList();
+          expect(overflowing, hasLength(1));
+
+          final List<MarkdownTextMatch> matches = controller.find(
+            'Deep needle',
+          );
+          expect(matches, hasLength(1));
+          final Future<MarkdownRevealResult> revealFuture = controller
+              .revealMatch(matches.single);
+          await tester.pumpAndSettle();
+          final MarkdownRevealResult revealed = await revealFuture;
+          expect(revealed, MarkdownRevealResult.matchShown);
+          expect(overflowing.single.debugScrollOffset, greaterThan(0.0));
+
+          final RenderBox leafBox = tester.renderObject<RenderBox>(
+            find.text('Deep needle'),
+          );
+          final Rect leafGlobal =
+              leafBox.localToGlobal(Offset.zero) & leafBox.size;
+          expect(
+            leafGlobal.overlaps(const Rect.fromLTWH(0.0, 0.0, 420.0, 600.0)),
+            isTrue,
+          );
+          // Leaf quote box has 12 em (192 px) content + 30 px quote padding.
+          expect(leafBox.size.width, greaterThanOrEqualTo(192.0));
+        }
+
+        // Virtualized top-level list (20 items) with one deeply nested item:
+        // shallow items mount no overflow boxes, deep item scrolls cleanly.
+        final StringBuffer virtualMd = StringBuffer();
+        for (int i = 1; i <= 20; i++) {
+          if (i == 2) {
+            virtualMd.writeln('- ${'> ' * 32}Deep virtual needle');
+          } else {
+            virtualMd.writeln('- Virtual item $i');
+          }
+        }
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 600.0),
+            child: MarkdownView(
+              virtualMd.toString(),
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+              renderOptions: const MarkdownRenderOptions(
+                virtualizeContainerItems: true,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(
+          _hasOverflowingAncestor(
+            tester.renderObject<RenderBox>(find.text('Virtual item 1')),
+          ),
+          isFalse,
+        );
+        expect(
+          tester
+              .renderObjectList<RenderHorizontalOverflowBox>(
+                find.byType(MarkdownHorizontalOverflowBox),
+              )
+              .where((RenderHorizontalOverflowBox b) => b.debugIsOverflowing),
+          hasLength(1),
+        );
+
+        // Trackpad pan over 4 frames on a 30-level nested list promotes 0 inner
+        // RenderMarkdownItemRows.
+        final StringBuffer deepListMd = StringBuffer();
+        for (int i = 0; i < 30; i++) {
+          deepListMd.writeln('${'  ' * i}- Level ${i + 1}');
+        }
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 600.0),
+            child: MarkdownView(
+              deepListMd.toString(),
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final RenderHorizontalOverflowBox listOverflow = tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            )
+            .singleWhere(
+              (RenderHorizontalOverflowBox b) => b.debugIsOverflowing,
+            );
+        final List<RenderMarkdownItemRow> innerRows = _descendantItemRows(
+          listOverflow,
+        );
+        expect(innerRows, isNotEmpty);
+
+        final Offset panPoint = listOverflow.localToGlobal(
+          Offset(listOverflow.size.width * 0.5, 24.0),
+        );
+        final TestPointer pointer = TestPointer(1, PointerDeviceKind.trackpad);
+        await tester.sendEventToBinding(pointer.panZoomStart(panPoint));
+        for (int frame = 1; frame <= 4; frame++) {
+          await tester.sendEventToBinding(
+            pointer.panZoomUpdate(panPoint, pan: Offset(-40.0 * frame, 0.0)),
+          );
+          await tester.pump();
+        }
+        await tester.sendEventToBinding(pointer.panZoomEnd());
+        await tester.pump();
+
+        expect(listOverflow.debugScrollOffset, greaterThan(0.0));
+        for (final RenderMarkdownItemRow row in innerRows) {
+          expect(row.isPromoted, isFalse);
+        }
+      },
+    );
+
+    testWidgets('ordered list uses widest marker width across all items (N2)', (
+      WidgetTester tester,
+    ) async {
+      // Mutation: compute ordered marker width per item (index + 1) instead
+      // of across the full list (itemCount) -> item 1 and item 15 content
+      // edges shift horizontally.
+      final StringBuffer orderedMd = StringBuffer();
+      for (int i = 1; i <= 15; i++) {
+        orderedMd.writeln('$i. Ordered entry $i');
+      }
+      await tester.pumpWidget(
+        _wrapViewport(
+          size: const Size(420.0, 600.0),
+          child: MarkdownView(
+            orderedMd.toString(),
+            padding: EdgeInsets.zero,
+            theme: lightTheme,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+
+      final double item1X = tester
+          .renderObject<RenderBox>(find.text('Ordered entry 1'))
+          .localToGlobal(Offset.zero)
+          .dx;
+      final double item15X = tester
+          .renderObject<RenderBox>(find.text('Ordered entry 15'))
+          .localToGlobal(Offset.zero)
+          .dx;
+      expect((item1X - item15X).abs(), lessThanOrEqualTo(0.01));
+    });
+
+    testWidgets(
+      'RenderMarkdownStreamingCanvas registers deep quote/list horizontal scroll regions and pans in LTR and RTL',
+      (WidgetTester tester) async {
+        // Mutation: omit _CanvasBlockQuoteLayout / _CanvasListLayout scroll
+        // regions in RenderMarkdownStreamingCanvas -> debugHorizontalScrollRegions
+        // is empty, pan leaves scrollX == 0.0, and leaf text is crushed to 0 px.
+        final String nestingCapMd = _readCorpusFile(
+          'corpus/github/inputs/container-nesting-cap.md',
+        );
+        for (final TextDirection dir in <TextDirection>[
+          TextDirection.ltr,
+          TextDirection.rtl,
+        ]) {
+          final StreamingMarkdownController streamCtrl =
+              StreamingMarkdownController();
+          addTearDown(streamCtrl.dispose);
+          streamCtrl.append(nestingCapMd);
+          streamCtrl.finish();
+
+          await tester.pumpWidget(
+            _wrapViewport(
+              size: const Size(420.0, 600.0),
+              textDirection: dir,
+              child: MarkdownView.streaming(
+                key: ValueKey<TextDirection>(dir),
+                controller: streamCtrl,
+                padding: EdgeInsets.zero,
+                theme: lightTheme,
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+
+          final RenderMarkdownStreamingCanvas canvas = tester
+              .renderObject<RenderMarkdownStreamingCanvas>(
+                find.byType(MarkdownStreamingCanvasLeaf),
+              );
+          final regions = canvas.debugHorizontalScrollRegions;
+          expect(regions, hasLength(2));
+          expect(regions[0].maxScrollOffset, greaterThan(1000.0));
+          expect(regions[1].maxScrollOffset, greaterThan(400.0));
+
+          final Offset quoteHit = canvas.localToGlobal(
+            Offset(
+              regions[0].blockRect.center.dx,
+              regions[0].blockRect.top + 40.0,
+            ),
+          );
+          final TestPointer pointer = TestPointer(
+            1,
+            PointerDeviceKind.trackpad,
+          );
+          await tester.sendEventToBinding(pointer.panZoomStart(quoteHit));
+          await tester.sendEventToBinding(
+            pointer.panZoomUpdate(
+              quoteHit,
+              pan: Offset(dir == TextDirection.rtl ? 120.0 : -120.0, 0.0),
+            ),
+          );
+          await tester.pump();
+          await tester.sendEventToBinding(pointer.panZoomEnd());
+          await tester.pump();
+
+          expect(
+            canvas.debugHorizontalScrollOffsetOf(regions[0].blockId),
+            closeTo(120.0, 1.0),
+          );
+
+          final deepRun = canvas.debugTextRuns.firstWhere(
+            (r) => r.plainText.contains('Deep quote past 64 levels'),
+          );
+          expect(deepRun.width, greaterThanOrEqualTo(190.0));
+        }
+      },
+    );
+
+    testWidgets(
+      'container-mode RenderHorizontalOverflowBox computes intrinsic width and height across trigger threshold',
+      (WidgetTester tester) async {
+        // Mutation: delete the _triggerWidth != null && _expandedChildWidth !=
+        // null branches in computeMinIntrinsicWidth, computeMaxIntrinsicWidth,
+        // computeMinIntrinsicHeight, or computeMaxIntrinsicHeight -> intrinsic
+        // width returns 80.0 instead of 400.0 and intrinsic height at 180.0
+        // omits scrollbarBandExtent.
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(300.0, 200.0),
+            child: const MarkdownHorizontalOverflowBox(
+              triggerWidth: 220.0,
+              expandedChildWidth: 400.0,
+              showScrollbar: true,
+              theme: lightTheme,
+              child: SizedBox(width: 80.0, height: 50.0),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final RenderHorizontalOverflowBox box = tester
+            .renderObject<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            );
+        final MarkdownChromeMetrics cm = lightTheme.chromeMetrics;
+        final double bandExtent =
+            cm.scrollbarTopSpacing +
+            cm.scrollbarThickness +
+            cm.scrollbarCrossAxisMargin;
+        expect(box.getMinIntrinsicWidth(double.infinity), closeTo(400.0, 0.01));
+        expect(box.getMaxIntrinsicWidth(double.infinity), closeTo(400.0, 0.01));
+        expect(
+          box.getMinIntrinsicHeight(180.0),
+          closeTo(50.0 + bandExtent, 0.01),
+        );
+        expect(
+          box.getMaxIntrinsicHeight(180.0),
+          closeTo(50.0 + bandExtent, 0.01),
+        );
+        expect(box.getMinIntrinsicHeight(300.0), closeTo(50.0, 0.01));
+        expect(box.getMaxIntrinsicHeight(300.0), closeTo(50.0, 0.01));
+      },
+    );
+
+    testWidgets(
+      'accounts for FigureBlockNode, DetailsBlockNode, AlertNode, DefinitionListNode, and FootnoteDefinitionNode insets and overflow wrapping in deep nesting',
+      (WidgetTester tester) async {
+        // Mutations:
+        // (a) assign 0.0 own inset to FigureBlockNode, DetailsBlockNode,
+        //     AlertNode, DefinitionListNode, or FootnoteDefinitionNode in
+        //     populateNestedInsetMemo -> expandedChildWidth under-expands and
+        //     leaf width drops below 12 em (192 px);
+        // (b) return false in _hasDeepNesting or omit
+        //     _maybeWrapNestedContainerOverflow in _buildAlert or
+        //     _buildDefinitionList -> zero overflowing boxes and RenderFlex
+        //     overflow / crushed leaf.
+        const double minContentW = 192.0;
+
+        // 1. FigureBlockNode inside deep quotes (Finding 7): 26 px own inset.
+        final MarkdownDocument figDoc = MarkdownDocument(
+          source: '',
+          blocks: <MarkdownBlockNode>[
+            _wrapQuotes(
+              10,
+              FigureBlockNode(
+                blockId: 'fig-1',
+                children: <MarkdownBlockNode>[
+                  _wrapQuotes(
+                    3,
+                    const ParagraphNode(
+                      blockId: 'fig-leaf',
+                      children: <MarkdownInlineNode>[
+                        TextNode('Deep figure leaf'),
+                      ],
+                    ),
+                    'fig-in',
+                  ),
+                ],
+              ),
+              'fig-out',
+            ),
+          ],
+        );
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 600.0),
+            child: MarkdownView.document(
+              document: figDoc,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        final List<RenderHorizontalOverflowBox> figOverflows = tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            )
+            .where((RenderHorizontalOverflowBox b) => b.debugIsOverflowing)
+            .toList();
+        expect(figOverflows, hasLength(1));
+        expect(
+          figOverflows.single.child!.size.width,
+          closeTo(6 * 30.0 + 26.0 + minContentW, 0.5),
+        );
+        expect(
+          tester
+              .renderObject<RenderBox>(find.text('Deep figure leaf'))
+              .size
+              .width,
+          greaterThanOrEqualTo(minContentW - 0.5),
+        );
+
+        // 2. DetailsBlockNode inside deep quotes: 26 px own inset.
+        final MarkdownDocument detailsDoc = MarkdownDocument(
+          source: '',
+          blocks: <MarkdownBlockNode>[
+            _wrapQuotes(
+              10,
+              DetailsBlockNode(
+                blockId: 'det-1',
+                summary: 'Deep details',
+                initiallyOpen: true,
+                children: <MarkdownBlockNode>[
+                  _wrapQuotes(
+                    3,
+                    const ParagraphNode(
+                      blockId: 'det-leaf',
+                      children: <MarkdownInlineNode>[
+                        TextNode('Deep details leaf'),
+                      ],
+                    ),
+                    'det-in',
+                  ),
+                ],
+              ),
+              'det-out',
+            ),
+          ],
+        );
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 600.0),
+            child: MarkdownView.document(
+              document: detailsDoc,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        final List<RenderHorizontalOverflowBox> detailsOverflows = tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            )
+            .where((RenderHorizontalOverflowBox b) => b.debugIsOverflowing)
+            .toList();
+        expect(detailsOverflows, hasLength(1));
+        expect(
+          detailsOverflows.single.child!.size.width,
+          closeTo(6 * 30.0 + 26.0 + minContentW, 0.5),
+        );
+        expect(
+          tester
+              .renderObject<RenderBox>(find.text('Deep details leaf'))
+              .size
+              .width,
+          greaterThanOrEqualTo(minContentW - 0.5),
+        );
+
+        // 3. Nested AlertNode (default and custom alertBuilder).
+        MarkdownBlockNode alertChain = const ParagraphNode(
+          blockId: 'al-leaf',
+          children: <MarkdownInlineNode>[TextNode('Deep alert leaf')],
+        );
+        for (int i = 11; i >= 0; i--) {
+          alertChain = AlertNode(
+            blockId: 'al-$i',
+            kind: AlertKind.note,
+            title: 'Note',
+            children: <MarkdownBlockNode>[alertChain],
+          );
+        }
+        final MarkdownDocument alertDoc = MarkdownDocument(
+          source: '',
+          blocks: <MarkdownBlockNode>[alertChain],
+        );
+        for (final bool useBuilder in <bool>[false, true]) {
+          await tester.pumpWidget(
+            _wrapViewport(
+              size: const Size(420.0, 600.0),
+              child: MarkdownView.document(
+                key: ValueKey<bool>(useBuilder),
+                document: alertDoc,
+                padding: EdgeInsets.zero,
+                theme: lightTheme,
+                delegates: useBuilder
+                    ? MarkdownBuilderDelegates(
+                        alertBuilder:
+                            (BuildContext ctx, AlertNode node, Widget body) =>
+                                Container(
+                                  padding: const EdgeInsets.only(
+                                    left: 18.0,
+                                    right: 14.0,
+                                  ),
+                                  child: body,
+                                ),
+                      )
+                    : const MarkdownBuilderDelegates(),
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+          final List<RenderHorizontalOverflowBox> alertOverflows = tester
+              .renderObjectList<RenderHorizontalOverflowBox>(
+                find.byType(MarkdownHorizontalOverflowBox),
+              )
+              .where((RenderHorizontalOverflowBox b) => b.debugIsOverflowing)
+              .toList();
+          expect(alertOverflows, hasLength(1));
+          expect(
+            tester
+                .renderObject<RenderBox>(find.text('Deep alert leaf'))
+                .size
+                .width,
+            greaterThanOrEqualTo(minContentW - 0.5),
+          );
+        }
+
+        // 4. Nested DefinitionListNode.
+        MarkdownBlockNode defChain = const ParagraphNode(
+          blockId: 'dl-leaf',
+          children: <MarkdownInlineNode>[TextNode('Deep def leaf')],
+        );
+        for (int i = 11; i >= 0; i--) {
+          defChain = DefinitionListNode(
+            blockId: 'dl-$i',
+            groups: <DefinitionGroup>[
+              DefinitionGroup(
+                term: const <MarkdownInlineNode>[TextNode('Term')],
+                definitions: <List<MarkdownBlockNode>>[
+                  <MarkdownBlockNode>[defChain],
+                ],
+              ),
+            ],
+          );
+        }
+        final MarkdownDocument defDoc = MarkdownDocument(
+          source: '',
+          blocks: <MarkdownBlockNode>[defChain],
+        );
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 600.0),
+            child: MarkdownView.document(
+              document: defDoc,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        final List<RenderHorizontalOverflowBox> defOverflows = tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            )
+            .where((RenderHorizontalOverflowBox b) => b.debugIsOverflowing)
+            .toList();
+        expect(defOverflows, hasLength(1));
+        expect(
+          tester.renderObject<RenderBox>(find.text('Deep def leaf')).size.width,
+          greaterThanOrEqualTo(minContentW - 0.5),
+        );
+
+        // 5. FootnoteDefinitionNode inside deep quotes:
+        // footnoteGutterWidth (24) + footnoteGutterGap (8) = 32 px own inset.
+        final double expectedFnInset =
+            lightTheme.blockMetrics.footnoteGutterWidth +
+            lightTheme.blockMetrics.footnoteGutterGap;
+        final MarkdownDocument fnDoc = MarkdownDocument(
+          source: '',
+          blocks: <MarkdownBlockNode>[
+            _wrapQuotes(
+              10,
+              FootnoteSectionNode(
+                blockId: 'fn-sec',
+                definitions: <FootnoteDefinitionNode>[
+                  FootnoteDefinitionNode(
+                    blockId: 'fn-def',
+                    label: '1',
+                    index: 1,
+                    referenceCount: 1,
+                    children: <MarkdownBlockNode>[
+                      _wrapQuotes(
+                        3,
+                        const ParagraphNode(
+                          blockId: 'fn-leaf',
+                          children: <MarkdownInlineNode>[
+                            TextNode('Deep fn leaf'),
+                          ],
+                        ),
+                        'fn-in',
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+              'fn-out',
+            ),
+          ],
+        );
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 600.0),
+            child: MarkdownView.document(
+              document: fnDoc,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        final List<RenderHorizontalOverflowBox> fnOverflows = tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            )
+            .where((RenderHorizontalOverflowBox b) => b.debugIsOverflowing)
+            .toList();
+        expect(fnOverflows, hasLength(1));
+        expect(
+          fnOverflows.single.child!.size.width,
+          closeTo(6 * 30.0 + expectedFnInset + minContentW, 0.5),
+        );
+        expect(
+          tester.renderObject<RenderBox>(find.text('Deep fn leaf')).size.width,
+          greaterThanOrEqualTo(minContentW - 0.5),
+        );
+      },
+    );
+
+    testWidgets(
+      'multi-ancestor widget selection auto-scrolls and band-checks both inner code box and outer deep container',
+      (WidgetTester tester) async {
+        // Mutation: break out of the ancestor while-loop after the first
+        // RenderHorizontalOverflowBox in revealSelectionEndpointInHorizontalOverflow
+        // or isLocalPointInHorizontalBand -> outerBox stays at 0.0 on reveal
+        // and band check returns true when outerBox clips the inner start edge.
+        final String wideCode = 'final String wide = "${'a' * 100}";';
+        final MarkdownBlockNode level7Content = BlockQuoteNode(
+          blockId: 'q7',
+          children: <MarkdownBlockNode>[
+            _wrapQuotes(
+              3,
+              CodeBlockNode(
+                blockId: 'inner-code',
+                literal: '$wideCode\n',
+                isFenced: true,
+              ),
+              'branch-a',
+            ),
+            _wrapQuotes(
+              10,
+              const ParagraphNode(
+                blockId: 'deep-leaf',
+                children: <MarkdownInlineNode>[TextNode('Deep sibling leaf')],
+              ),
+              'branch-b',
+            ),
+          ],
+        );
+        final MarkdownDocument doc = MarkdownDocument(
+          source: '',
+          blocks: <MarkdownBlockNode>[_wrapQuotes(7, level7Content, 'outer')],
+        );
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 600.0),
+            child: MarkdownView.document(
+              document: doc,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final List<RenderHorizontalOverflowBox> overflowing = tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            )
+            .where((RenderHorizontalOverflowBox b) => b.debugIsOverflowing)
+            .toList();
+        expect(overflowing, hasLength(2));
+        final RenderHorizontalOverflowBox outerBox = overflowing[0];
+        final RenderHorizontalOverflowBox innerBox = overflowing[1];
+        expect(outerBox.debugMaxScrollOffset, greaterThan(200.0));
+        expect(innerBox.debugMaxScrollOffset, greaterThan(200.0));
+
+        final RenderBox codeLeaf = tester.renderObject<RenderBox>(
+          find.text(wideCode),
+        );
+        final bool revealed = revealSelectionEndpointInHorizontalOverflow(
+          codeLeaf,
+          SelectionPoint(
+            localPosition: Offset(codeLeaf.size.width, 16.0),
+            lineHeight: 16.0,
+            handleType: TextSelectionHandleType.right,
+          ),
+        );
+        expect(revealed, isTrue);
+        expect(innerBox.debugScrollOffset, greaterThan(0.0));
+        expect(outerBox.debugScrollOffset, greaterThan(0.0));
+
+        // Reset inner to 0 and scroll outer to max so codeLeaf's left edge
+        // sits inside innerBox's visible band yet outside outerBox's band.
+        innerBox.scrollBy(-innerBox.debugMaxScrollOffset);
+        outerBox.scrollBy(outerBox.debugMaxScrollOffset);
+        await tester.pump();
+        expect(innerBox.debugScrollOffset, 0.0);
+        expect(
+          isLocalPointInHorizontalBand(codeLeaf, const Offset(0.0, 8.0)),
+          isFalse,
+        );
+      },
+    );
+
+    testWidgets(
+      'RenderMarkdownStreamingCanvas handles nested-container selection, inner-before-outer reveal, boundary handoff, and container-width rules',
+      (WidgetTester tester) async {
+        // Mutations:
+        // (a) reveal outerOverflowId before overflowId in dispatchSelectionEvent
+        //     -> outer scrolls instead of inner when extending into visible code;
+        // (b) omit directional boundary handoff in _createCanvasPanRecognizer
+        //     or PointerScrollEvent -> pan/wheel at inner boundary fails to
+        //     scroll enclosing quote;
+        // (c) omit outerOverflowBlockId / overflowBlockId on canvas quote/list
+        //     layouts, _ensureSlices, or _isEndpointInHorizontalBand -> slice
+        //     offsets fail to shift with outer scroll and off-band handle stays
+        //     mounted;
+        // (d) paint heading dividers or thematic breaks at _laidOutContentWidth
+        //     -> rules cross RTL quote border/padding.
+        final String wideWords = List<String>.generate(
+          80,
+          (int i) => 'word${i.toString().padLeft(2, '0')}',
+        ).join(' ');
+        final String deepQuoteLines = List<String>.generate(
+          24,
+          (_) => '>',
+        ).join(' ');
+        final String deepListPrefix = List<String>.generate(
+          19,
+          (int i) => '${'  ' * i}- Level $i',
+        ).join('\n');
+        final String offscreenCode = 'offscreen_${'q' * 120}';
+        final String md =
+            '${'> ' * 8}```\n'
+            '${'> ' * 8}$wideWords\n'
+            '${'> ' * 8}```\n'
+            '${'> ' * 8}\n'
+            '$deepQuoteLines ```\n'
+            '$deepQuoteLines $offscreenCode\n'
+            '$deepQuoteLines ```\n'
+            '$deepQuoteLines\n'
+            '$deepQuoteLines Deepest quote leaf\n\n'
+            '$deepListPrefix\n'
+            '${'  ' * 19}- Deep list leaf';
+
+        final MarkdownDocument doc = const MarkdownEngine().parse(md);
+        final ValueNotifier<MarkdownStreamingCanvasPayload> payload =
+            ValueNotifier<MarkdownStreamingCanvasPayload>(
+              MarkdownStreamingCanvasPayload(
+                document: doc,
+                themeOverride: lightTheme,
+                padding: EdgeInsets.zero,
+                showFrontmatter: false,
+                revision: 1,
+              ),
+            );
+        addTearDown(payload.dispose);
+        final _CaptureSelectionRegistrar registrar =
+            _CaptureSelectionRegistrar();
+
+        tester.view.physicalSize = const Size(420.0, 1600.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 1600.0),
+            child: SelectionRegistrarScope(
+              registrar: registrar,
+              child: Builder(
+                builder: (BuildContext context) => MarkdownStreamingCanvasLeaf(
+                  listenable: payload,
+                  ambientTheme: lightTheme,
+                  environment: MarkdownRenderEnvironment.resolve(context),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(registrar.captured, isNotNull);
+
+        final Selectable selectable = registrar.captured!;
+        final RenderMarkdownStreamingCanvas canvas = tester
+            .renderObject<RenderMarkdownStreamingCanvas>(
+              find.byType(MarkdownStreamingCanvasLeaf),
+            );
+        final regions = canvas.debugHorizontalScrollRegions;
+        // Inner code block (registered ahead of enclosing quote), outer quote,
+        // and outer deep list.
+        expect(regions.length, greaterThanOrEqualTo(3));
+        final innerCodeRegion = regions[0];
+        final outerQuoteRegion = regions[1];
+        final deepListRegion = regions[2];
+        expect(innerCodeRegion.maxScrollOffset, greaterThan(400.0));
+        expect(outerQuoteRegion.maxScrollOffset, greaterThan(200.0));
+        expect(deepListRegion.maxScrollOffset, greaterThan(100.0));
+
+        // 0. Off-screen nested code block at outerScroll == 0 is clipped out of
+        // _hScrollRegionsById so only outerOverflowBlockId suppresses handles.
+        final LayerLink startLink = LayerLink();
+        final LayerLink endLink = LayerLink();
+        selectable.pushHandleLayers(startLink, endLink);
+        final offscreenRun = canvas.debugTextRuns.firstWhere(
+          (r) => r.plainText.startsWith('offscreen_'),
+        );
+        selectable.dispatchSelectionEvent(
+          SelectParagraphSelectionEvent(
+            globalPosition: canvas.localToGlobal(
+              offscreenRun.offset + const Offset(4.0, 8.0),
+            ),
+            absorb: false,
+          ),
+        );
+        await tester.pump();
+        expect(canvas.debugHasStartHandleLayer, isFalse);
+        expect(canvas.debugHasEndHandleLayer, isFalse);
+
+        // 1. Extending selection inside visible code scrolls inner BEFORE outer.
+        final codeRun0 = canvas.debugTextRuns.firstWhere(
+          (r) => r.plainText.startsWith('word00'),
+        );
+        final Offset codeStartGlobal = canvas.localToGlobal(
+          codeRun0.offset + const Offset(4.0, 8.0),
+        );
+        selectable.dispatchSelectionEvent(
+          SelectionEdgeUpdateEvent.forStart(globalPosition: codeStartGlobal),
+        );
+        selectable.dispatchSelectionEvent(
+          SelectionEdgeUpdateEvent.forEnd(globalPosition: codeStartGlobal),
+        );
+        for (int c = 0; c < 30; c++) {
+          selectable.dispatchSelectionEvent(
+            const GranularlyExtendSelectionEvent(
+              forward: true,
+              isEnd: true,
+              granularity: TextGranularity.character,
+            ),
+          );
+        }
+        await tester.pump();
+        expect(
+          canvas.debugHorizontalScrollOffsetOf(innerCodeRegion.blockId),
+          greaterThan(0.0),
+        );
+        expect(
+          canvas.debugHorizontalScrollOffsetOf(outerQuoteRegion.blockId),
+          0.0,
+        );
+
+        // 2. Handle band check + _ensureSlices outer shift on outer scroll.
+        // Reset selection onto start of codeRun0 at innerScroll == 0 by panning
+        // inner back to 0 first.
+        final Offset innerHit = canvas.localToGlobal(
+          innerCodeRegion.blockRect.center,
+        );
+        final TestPointer innerPtr = TestPointer(
+          10,
+          PointerDeviceKind.trackpad,
+        );
+        await tester.sendEventToBinding(innerPtr.panZoomStart(innerHit));
+        await tester.sendEventToBinding(
+          innerPtr.panZoomUpdate(innerHit, pan: const Offset(10000.0, 0.0)),
+        );
+        await tester.sendEventToBinding(innerPtr.panZoomEnd());
+        await tester.pump();
+        expect(
+          canvas.debugHorizontalScrollOffsetOf(innerCodeRegion.blockId),
+          0.0,
+        );
+
+        selectable.dispatchSelectionEvent(
+          SelectionEdgeUpdateEvent.forStart(globalPosition: codeStartGlobal),
+        );
+        selectable.dispatchSelectionEvent(
+          SelectionEdgeUpdateEvent.forEnd(
+            globalPosition: codeStartGlobal + const Offset(16.0, 0.0),
+          ),
+        );
+        await tester.pump();
+        expect(canvas.debugHasStartHandleLayer, isTrue);
+        final double codeDxBeforeOuter = canvas.debugTextRuns
+            .firstWhere((r) => r.plainText.startsWith('word00'))
+            .offset
+            .dx;
+
+        // Pan outer quote below the code block to scroll outer by 100 px.
+        final Offset outerOnlyHit = canvas.localToGlobal(
+          Offset(
+            outerQuoteRegion.blockRect.center.dx,
+            outerQuoteRegion.blockRect.bottom - 30.0,
+          ),
+        );
+        final TestPointer outerPtr = TestPointer(
+          11,
+          PointerDeviceKind.trackpad,
+        );
+        await tester.sendEventToBinding(outerPtr.panZoomStart(outerOnlyHit));
+        await tester.sendEventToBinding(
+          outerPtr.panZoomUpdate(outerOnlyHit, pan: const Offset(-100.0, 0.0)),
+        );
+        await tester.sendEventToBinding(outerPtr.panZoomEnd());
+        await tester.pump();
+        expect(
+          canvas.debugHorizontalScrollOffsetOf(outerQuoteRegion.blockId),
+          closeTo(100.0, 1.0),
+        );
+        final double codeDxAfterOuter = canvas.debugTextRuns
+            .firstWhere((r) => r.plainText.startsWith('word00'))
+            .offset
+            .dx;
+        expect(codeDxBeforeOuter - codeDxAfterOuter, closeTo(100.0, 1.0));
+        // Code start endpoint sits left of outerQuoteRegion.viewportLeft ->
+        // start handle suppressed solely by outerOverflowBlockId.
+        expect(canvas.debugHasStartHandleLayer, isFalse);
+
+        // 3. Directional boundary handoff (pan and horizontal wheel) over inner
+        // code block at innerScroll == 0 hands off to outer quote (at 100 px).
+        final refreshedInner = canvas.debugHorizontalScrollRegions.firstWhere(
+          (r) => r.blockId == innerCodeRegion.blockId,
+        );
+        final Offset handoffHit = canvas.localToGlobal(
+          refreshedInner.blockRect.center,
+        );
+        final TestPointer handoffPan = TestPointer(
+          12,
+          PointerDeviceKind.trackpad,
+        );
+        await tester.sendEventToBinding(handoffPan.panZoomStart(handoffHit));
+        await tester.sendEventToBinding(
+          handoffPan.panZoomUpdate(handoffHit, pan: const Offset(40.0, 0.0)),
+        );
+        await tester.sendEventToBinding(handoffPan.panZoomEnd());
+        await tester.pump();
+        expect(
+          canvas.debugHorizontalScrollOffsetOf(outerQuoteRegion.blockId),
+          closeTo(60.0, 1.0),
+        );
+
+        // Send horizontal wheel directly at handoffHit via PointerScrollEvent.
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            position: handoffHit,
+            scrollDelta: const Offset(-20.0, 0.0),
+          ),
+        );
+        await tester.pump();
+        expect(
+          canvas.debugHorizontalScrollOffsetOf(outerQuoteRegion.blockId),
+          closeTo(40.0, 1.0),
+        );
+
+        // 4. Deep list selection reveals deep list overflow region.
+        final listLeafRun = canvas.debugTextRuns.firstWhere(
+          (r) => r.plainText.contains('Deep list leaf'),
+        );
+        final Offset listLeafGlobal = canvas.localToGlobal(
+          listLeafRun.offset + const Offset(4.0, 8.0),
+        );
+        selectable.dispatchSelectionEvent(
+          SelectionEdgeUpdateEvent.forStart(globalPosition: listLeafGlobal),
+        );
+        selectable.dispatchSelectionEvent(
+          SelectionEdgeUpdateEvent.forEnd(globalPosition: listLeafGlobal),
+        );
+        await tester.pump();
+        expect(
+          canvas.debugHorizontalScrollOffsetOf(deepListRegion.blockId),
+          greaterThan(0.0),
+        );
+
+        // 5. RTL blockquote heading divider and thematic break paint at
+        // container inner width (390 px), never full canvas width (420 px).
+        final MarkdownDocument rtlRuleDoc = const MarkdownEngine().parse(
+          '> # RTL Heading\n>\n> ---',
+        );
+        final ValueNotifier<MarkdownStreamingCanvasPayload> rtlPayload =
+            ValueNotifier<MarkdownStreamingCanvasPayload>(
+              MarkdownStreamingCanvasPayload(
+                document: rtlRuleDoc,
+                themeOverride: lightTheme,
+                padding: EdgeInsets.zero,
+                showFrontmatter: false,
+                revision: 1,
+              ),
+            );
+        addTearDown(rtlPayload.dispose);
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 300.0),
+            textDirection: TextDirection.rtl,
+            child: Builder(
+              builder: (BuildContext context) => MarkdownStreamingCanvasLeaf(
+                listenable: rtlPayload,
+                ambientTheme: lightTheme,
+                environment: MarkdownRenderEnvironment.resolve(context),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final RenderMarkdownStreamingCanvas rtlCanvas = tester
+            .renderObject<RenderMarkdownStreamingCanvas>(
+              find.byType(MarkdownStreamingCanvasLeaf),
+            );
+        final _SpyCanvas spy = _SpyCanvas();
+        rtlCanvas.debugPaintDirect(spy);
+        final List<Rect> rules = spy.drawnRects
+            .where((Rect r) => r.height == 1.0 && r.width > 100.0)
+            .toList();
+        expect(rules, hasLength(2));
+        for (final Rect rule in rules) {
+          expect(rule.left, closeTo(12.0, 0.01));
+          expect(rule.width, closeTo(390.0, 0.01));
+          expect(rule.right, lessThan(416.0));
+        }
+      },
+    );
+  });
+
+  group('Group 5 — List marker alphabetic baseline alignment', () {
+    testWidgets(
+      'aligns bullet, nested bullet, and task checkbox to heading and alert baselines while keeping leading-image bullet at top',
+      (WidgetTester tester) async {
+        // Mutations:
+        // (a) keep markerDy = 0.0 in RenderMarkdownItemRow.performLayout ->
+        //     fails on heading, nested-heading, alert, and task-heading items;
+        // (b) walk all vertical Column children instead of firstChild only ->
+        //     drops the leading-image bullet down onto 'Caption'.
+        final String headingInList = _readCorpusFile(
+          'corpus/github/inputs/perf-heading-semantics-platform.md',
+        );
+        final String alertInList = _readCorpusFile(
+          'corpus/github/inputs/alert-nested-in-list.md',
+        );
+
+        // 1. Heading inside list item.
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(600.0, 400.0),
+            child: MarkdownView(
+              headingInList,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        final RenderMarkdownItemRow headingRow = tester
+            .renderObject<RenderMarkdownItemRow>(
+              find.byType(MarkdownItemRow).first,
+            );
+        final double headingMarkerBase = _globalAlphabeticBaseline(
+          headingRow.firstChild!,
+        );
+        final double headingTextBase = _globalAlphabeticBaseline(
+          tester.renderObject<RenderBox>(find.text('Heading Inside List Item')),
+        );
+        expect(
+          (headingMarkerBase - headingTextBase).abs(),
+          lessThanOrEqualTo(1.0),
+        );
+
+        // 2. Alert nested inside list item.
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(600.0, 400.0),
+            child: MarkdownView(
+              alertInList,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        final RenderMarkdownItemRow alertRow = tester
+            .renderObject<RenderMarkdownItemRow>(
+              find.byType(MarkdownItemRow).first,
+            );
+        final double alertMarkerBase = _globalAlphabeticBaseline(
+          alertRow.firstChild!,
+        );
+        final double alertTitleBase = _globalAlphabeticBaseline(
+          tester.renderObject<RenderBox>(find.text('Note')),
+        );
+        expect(
+          (alertMarkerBase - alertTitleBase).abs(),
+          lessThanOrEqualTo(1.0),
+        );
+
+        // 3. Double-nested list with H1 heading aligns both outer and inner
+        // bullets.
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(600.0, 400.0),
+            child: const MarkdownView(
+              '- - # Nested Heading',
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        final List<RenderMarkdownItemRow> nestedRows = tester
+            .renderObjectList<RenderMarkdownItemRow>(
+              find.byType(MarkdownItemRow),
+            )
+            .toList();
+        expect(nestedRows, hasLength(2));
+        final double nestedHeadingBase = _globalAlphabeticBaseline(
+          tester.renderObject<RenderBox>(find.text('Nested Heading')),
+        );
+        for (final RenderMarkdownItemRow row in nestedRows) {
+          expect(
+            (_globalAlphabeticBaseline(row.firstChild!) - nestedHeadingBase)
+                .abs(),
+            lessThanOrEqualTo(1.0),
+          );
+        }
+
+        // 4. Task checkbox with heading shifts down onto the heading baseline,
+        // while a plain task paragraph keeps its content unshifted at top 0.
+        final MarkdownDocument taskHeadingDoc = MarkdownDocument(
+          source: '',
+          blocks: <MarkdownBlockNode>[
+            const ListNode(
+              blockId: 'tl1',
+              ordered: false,
+              items: <ListItemNode>[
+                ListItemNode(
+                  blockId: 'ti1',
+                  taskState: true,
+                  children: <MarkdownBlockNode>[
+                    HeadingNode(
+                      blockId: 'th1',
+                      level: 2,
+                      text: 'Task Heading',
+                      children: <MarkdownInlineNode>[TextNode('Task Heading')],
+                    ),
+                  ],
+                ),
+                ListItemNode(
+                  blockId: 'ti2',
+                  taskState: false,
+                  children: <MarkdownBlockNode>[
+                    ParagraphNode(
+                      blockId: 'tp2',
+                      children: <MarkdownInlineNode>[TextNode('Plain Task')],
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ],
+        );
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(600.0, 400.0),
+            child: MarkdownView.document(
+              document: taskHeadingDoc,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        final List<RenderMarkdownItemRow> taskRows = tester
+            .renderObjectList<RenderMarkdownItemRow>(
+              find.byType(MarkdownItemRow),
+            )
+            .toList();
+        expect(taskRows, hasLength(2));
+        final RenderMarkdownItemRow taskRow = taskRows[0];
+        expect(taskRow.firstChild, isA<RenderMarkdownTaskCheckboxBaseline>());
+        final double taskMarkerBase = _globalAlphabeticBaseline(
+          taskRow.firstChild!,
+        );
+        final double taskHeadingBase = _globalAlphabeticBaseline(
+          tester.renderObject<RenderBox>(find.text('Task Heading')),
+        );
+        expect(
+          (taskMarkerBase - taskHeadingBase).abs(),
+          lessThanOrEqualTo(1.0),
+        );
+        expect(
+          taskRow.firstChild!.localToGlobal(Offset.zero).dy,
+          greaterThan(taskRow.localToGlobal(Offset.zero).dy + 4.0),
+        );
+        final RenderMarkdownItemRow plainTaskRow = taskRows[1];
+        expect(
+          (plainTaskRow.firstChild!.localToGlobal(Offset.zero).dy -
+                  plainTaskRow.localToGlobal(Offset.zero).dy)
+              .abs(),
+          lessThanOrEqualTo(0.01),
+        );
+        expect(
+          (plainTaskRow.lastChild!.localToGlobal(Offset.zero).dy -
+                  plainTaskRow.localToGlobal(Offset.zero).dy)
+              .abs(),
+          lessThanOrEqualTo(0.01),
+        );
+        expect(
+          plainTaskRow.size.height,
+          closeTo(plainTaskRow.lastChild!.size.height, 0.01),
+        );
+
+        // 5. Leading baseline-less image followed by a caption keeps bullet at
+        // top == 0.0 instead of dropping onto 'Caption'.
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(600.0, 400.0),
+            child: MarkdownView(
+              '- ![alt](pic.png)\n\n  Caption',
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+              delegates: MarkdownBuilderDelegates(
+                imageBuilder: (BuildContext context, ImageNode node) =>
+                    const SizedBox(width: 80.0, height: 60.0),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final RenderMarkdownItemRow imgRow = tester
+            .renderObject<RenderMarkdownItemRow>(
+              find.byType(MarkdownItemRow).first,
+            );
+        expect(
+          (imgRow.firstChild!.localToGlobal(Offset.zero).dy -
+                  imgRow.localToGlobal(Offset.zero).dy)
+              .abs(),
+          lessThanOrEqualTo(0.01),
+        );
+      },
+    );
+
+    testWidgets(
+      'streaming canvas aligns list markers to heading, quote, nested list, ordered, and task baselines and leaves leading rule at top',
+      (WidgetTester tester) async {
+        // Mutation: hardcode bulletCenterY = lineHeightPx * 0.5 and ordered
+        // markerDy = 0 in _layoutList -> markerDy stays 0 on heading/quote
+        // items and baselines diverge by > 10 px.
+        const String canvasListMd =
+            '- ## Heading Inside List\n\n'
+            '- > Quote Inside List\n\n'
+            '- - # Nested Canvas Heading\n\n'
+            '1. ## Ordered Heading\n\n'
+            '- [x] Plain Canvas Task\n\n'
+            '- ***\n\n'
+            '  After rule';
+        final StreamingMarkdownController streamCtrl =
+            StreamingMarkdownController();
+        addTearDown(streamCtrl.dispose);
+        streamCtrl.append(canvasListMd);
+        streamCtrl.finish();
+
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(600.0, 600.0),
+            child: MarkdownView.streaming(
+              controller: streamCtrl,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final RenderMarkdownStreamingCanvas canvas = tester
+            .renderObject<RenderMarkdownStreamingCanvas>(
+              find.byType(MarkdownStreamingCanvasLeaf),
+            );
+        final items = canvas.debugListItemBaselines;
+        // 6 top-level items + 1 inner item from `- - # Nested Canvas Heading`.
+        expect(items, hasLength(7));
+        for (int i = 0; i < 5; i++) {
+          expect(items[i].firstBlockBaseline, isNotNull);
+          expect(items[i].markerDy, greaterThan(4.0));
+          expect(
+            (items[i].markerBaseline - items[i].firstBlockBaseline!).abs(),
+            lessThanOrEqualTo(1.0),
+          );
+        }
+        // Plain task item keeps markerDy == 0.0.
+        expect(items[5].isTaskItem, isTrue);
+        expect(items[5].markerDy, 0.0);
+        // Leading thematic break item has no first-block baseline -> markerDy 0.
+        expect(items[6].firstBlockBaseline, isNull);
+        expect(items[6].markerDy, 0.0);
+
+        // Task item whose leading block is a heading shifts checkbox down onto
+        // the heading baseline in RenderMarkdownStreamingCanvas.
+        final MarkdownDocument canvasTaskHeadingDoc = MarkdownDocument(
+          source: '',
+          blocks: <MarkdownBlockNode>[
+            const ListNode(
+              blockId: 'ctl1',
+              ordered: false,
+              items: <ListItemNode>[
+                ListItemNode(
+                  blockId: 'cti1',
+                  taskState: true,
+                  children: <MarkdownBlockNode>[
+                    HeadingNode(
+                      blockId: 'cth1',
+                      level: 2,
+                      text: 'Task Canvas Heading',
+                      children: <MarkdownInlineNode>[
+                        TextNode('Task Canvas Heading'),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ],
+        );
+        final ValueNotifier<MarkdownStreamingCanvasPayload> taskPayload =
+            ValueNotifier<MarkdownStreamingCanvasPayload>(
+              MarkdownStreamingCanvasPayload(
+                document: canvasTaskHeadingDoc,
+                themeOverride: lightTheme,
+                padding: EdgeInsets.zero,
+                showFrontmatter: false,
+                revision: 1,
+              ),
+            );
+        addTearDown(taskPayload.dispose);
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(600.0, 200.0),
+            child: Builder(
+              builder: (BuildContext context) => MarkdownStreamingCanvasLeaf(
+                listenable: taskPayload,
+                ambientTheme: lightTheme,
+                environment: MarkdownRenderEnvironment.resolve(context),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        final RenderMarkdownStreamingCanvas taskCanvas = tester
+            .renderObject<RenderMarkdownStreamingCanvas>(
+              find.byType(MarkdownStreamingCanvasLeaf),
+            );
+        final taskItems = taskCanvas.debugListItemBaselines;
+        expect(taskItems, hasLength(1));
+        expect(taskItems.single.isTaskItem, isTrue);
+        expect(taskItems.single.markerDy, greaterThan(4.0));
+        expect(
+          (taskItems.single.markerBaseline -
+                  taskItems.single.firstBlockBaseline!)
+              .abs(),
+          lessThanOrEqualTo(1.0),
+        );
+      },
+    );
+
+    testWidgets(
+      'scales task checkbox topPad, canvas checkboxTop, canvas bulletCenterY, and baseline probes under TextScaler.linear(2.0), and updates baselineOffset dynamically',
+      (WidgetTester tester) async {
+        // Mutations:
+        // (a) compute topPad / lineHeightPx from unscaled fontSize -> widget
+        //     checkbox topPad stays 4.4 instead of 16.8 and canvas
+        //     bulletCenterY stays 12.4 instead of 24.8 at 2.0x text scale;
+        // (b) hardcode TextScaler.noScaling in bodyBaselineFor /
+        //     measureBodyAlphabeticBaseline -> marker baselines fail to match
+        //     2.0x paragraph baseline;
+        // (c) omit markNeedsLayout() in
+        //     RenderMarkdownTaskCheckboxBaseline.baselineOffset setter ->
+        //     updating baselineOffset leaves marker offset unchanged.
+        const TextScaler scale2x = TextScaler.linear(2.0);
+        final double scaledLineH =
+            lightTheme.fontSize * 2.0 * lightTheme.lineHeight;
+        final double expectedTopPad = (scaledLineH - 16.0) / 2.0;
+
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(600.0, 400.0),
+            child: const MediaQuery(
+              data: MediaQueryData(textScaler: scale2x),
+              child: MarkdownView(
+                '- [x] Scaled task\n- Scaled bullet',
+                padding: EdgeInsets.zero,
+                theme: lightTheme,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final List<RenderMarkdownItemRow> rows = tester
+            .renderObjectList<RenderMarkdownItemRow>(
+              find.byType(MarkdownItemRow),
+            )
+            .toList();
+        expect(rows, hasLength(2));
+        final RenderBox checkboxBox = tester.renderObject<RenderBox>(
+          find.descendant(
+            of: find.byType(MarkdownTaskCheckboxBaseline),
+            matching: find.byType(Container),
+          ),
+        );
+        expect(
+          checkboxBox.localToGlobal(Offset.zero).dy -
+              rows[0].localToGlobal(Offset.zero).dy,
+          closeTo(expectedTopPad, 1.0),
+        );
+        final double taskTextBase = _globalAlphabeticBaseline(
+          tester.renderObject<RenderBox>(find.text('Scaled task')),
+        );
+        expect(
+          (_globalAlphabeticBaseline(rows[0].firstChild!) - taskTextBase).abs(),
+          lessThanOrEqualTo(1.0),
+        );
+        final double bulletTextBase = _globalAlphabeticBaseline(
+          tester.renderObject<RenderBox>(find.text('Scaled bullet')),
+        );
+        expect(
+          (_globalAlphabeticBaseline(rows[1].firstChild!) - bulletTextBase)
+              .abs(),
+          lessThanOrEqualTo(1.0),
+        );
+        expect(
+          rows[0].firstChild!.getDryBaseline(
+            rows[0].firstChild!.constraints,
+            TextBaseline.alphabetic,
+          )!,
+          greaterThan(28.0),
+        );
+
+        // Streaming canvas under TextScaler.linear(2.0).
+        final StreamingMarkdownController streamCtrl =
+            StreamingMarkdownController();
+        addTearDown(streamCtrl.dispose);
+        streamCtrl.append('- [x] Scaled canvas task\n- Scaled canvas bullet');
+        streamCtrl.finish();
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(600.0, 400.0),
+            child: MediaQuery(
+              data: const MediaQueryData(textScaler: scale2x),
+              child: MarkdownView.streaming(
+                controller: streamCtrl,
+                padding: EdgeInsets.zero,
+                theme: lightTheme,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final RenderMarkdownStreamingCanvas canvas = tester
+            .renderObject<RenderMarkdownStreamingCanvas>(
+              find.byType(MarkdownStreamingCanvasLeaf),
+            );
+        final canvasItems = canvas.debugListItemBaselines;
+        expect(canvasItems, hasLength(2));
+        expect(canvasItems[0].checkboxTop, closeTo(expectedTopPad, 1.0));
+        expect(canvasItems[1].bulletCenterY, closeTo(scaledLineH * 0.5, 1.0));
+
+        // Dynamic RenderMarkdownTaskCheckboxBaseline.baselineOffset setter.
+        double? probedMarkerActual;
+        Widget buildSetterHarness(double baselineOffset) => _wrapViewport(
+          size: const Size(400.0, 200.0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              MarkdownItemRow(
+                children: <Widget>[
+                  _ActualBaselineProbe(
+                    onBaseline: (double? b) => probedMarkerActual = b,
+                    child: MarkdownTaskCheckboxBaseline(
+                      baselineOffset: baselineOffset,
+                      child: const SizedBox(width: 16.0, height: 16.0),
+                    ),
+                  ),
+                  const SizedBox(width: 8.0),
+                  const Expanded(
+                    child: MarkdownTaskCheckboxBaseline(
+                      baselineOffset: 30.0,
+                      child: SizedBox(width: 100.0, height: 40.0),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+        await tester.pumpWidget(buildSetterHarness(10.0));
+        await tester.pump();
+        final RenderMarkdownItemRow setterRow = tester
+            .renderObject<RenderMarkdownItemRow>(find.byType(MarkdownItemRow));
+        expect(probedMarkerActual, closeTo(10.0, 0.01));
+        expect(
+          setterRow.firstChild!.localToGlobal(Offset.zero).dy -
+              setterRow.localToGlobal(Offset.zero).dy,
+          closeTo(20.0, 0.01),
+        );
+        await tester.pumpWidget(buildSetterHarness(24.0));
+        await tester.pump();
+        expect(probedMarkerActual, closeTo(24.0, 0.01));
+        expect(
+          setterRow.firstChild!.localToGlobal(Offset.zero).dy -
+              setterRow.localToGlobal(Offset.zero).dy,
+          closeTo(6.0, 0.01),
+        );
+      },
+    );
+
+    testWidgets(
+      'RenderMarkdownListBullet shifts fallback-font bullet painters onto the body alphabetic baseline',
+      (WidgetTester tester) async {
+        // Mutation: paint _resolvedPainter at unshifted offset in
+        // RenderMarkdownListBullet.paint -> fallback glyph U+25E6 paints at
+        // dy == 0.0, sitting off the body alphabetic baseline by > 0.5 px.
+        await tester.runAsync(() async {
+          final ByteData mathFontBytes = await rootBundle.load(
+            'packages/tex_math_flutter/assets/fonts/NewCMMath-Regular.otf',
+          );
+          final FontLoader loader = FontLoader('NewCMMath')
+            ..addFont(Future<ByteData>.value(mathFontBytes));
+          await loader.load();
+        });
+
+        const TextStyle fallbackStyle = TextStyle(
+          fontFamily: 'Ahem',
+          fontFamilyFallback: <String>['NewCMMath'],
+          fontSize: 16.0,
+          height: 1.55,
+        );
+        final double bodyBase = measureBodyAlphabeticBaseline(
+          style: fallbackStyle,
+          textDirection: TextDirection.ltr,
+          textScaler: TextScaler.noScaling,
+          locale: null,
+        );
+        final TextPainter rawGlyph = TextPainter(
+          text: const TextSpan(text: '◦', style: fallbackStyle),
+          textAlign: TextAlign.center,
+          textDirection: TextDirection.ltr,
+        )..layout(minWidth: 18.0, maxWidth: 18.0);
+        final double rawGlyphBase = rawGlyph.computeDistanceToActualBaseline(
+          TextBaseline.alphabetic,
+        );
+        rawGlyph.dispose();
+        expect((bodyBase - rawGlyphBase).abs(), greaterThan(0.5));
+
+        final ListMarkerPainters painters = ListMarkerPainters();
+        addTearDown(painters.clear);
+        final ListMarkerKey markerKey = ListMarkerKey(
+          glyph: '◦',
+          style: fallbackStyle,
+          width: 18.0,
+          textDirection: TextDirection.ltr,
+          textScaler: TextScaler.noScaling,
+          locale: null,
+        );
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(200.0, 100.0),
+            child: MarkdownListBullet(markerKey: markerKey, painters: painters),
+          ),
+        );
+        await tester.pump();
+        final RenderMarkdownListBullet bullet = tester
+            .renderObject<RenderMarkdownListBullet>(
+              find.byType(MarkdownListBullet),
+            );
+        final _SpyCanvas spy = _SpyCanvas();
+        bullet.paint(_SpyPaintingContext(spy), Offset.zero);
+        expect(spy.paragraphOffsets, hasLength(1));
+        expect(
+          spy.paragraphOffsets.single.dy,
+          closeTo(bodyBase - rawGlyphBase, 0.01),
+        );
+        expect(
+          rawGlyphBase + spy.paragraphOffsets.single.dy,
+          closeTo(bodyBase, 0.01),
+        );
+      },
+    );
+
+    testWidgets(
+      'aligns shallower first-line baselines (code span), extends row height when needed, honors FirstChildBaselineColumn index/setter, and overrides computeDryBaseline on custom flex boxes',
+      (WidgetTester tester) async {
+        // Mutations:
+        // (a) clamp markerDy = max(0, contentBaseline - markerBaseline) without
+        //     shifting content down -> `- \`code\`` stays misaligned in widget
+        //     and streaming canvas modes;
+        // (b) omit row height extension in RenderMarkdownItemRow -> shifted
+        //     tall marker overflows row.size.height;
+        // (c) hardcode firstBaselineChildIndex: 0 or omit markNeedsLayout() in
+        //     set firstBaselineChildIndex -> leading empty HTML ahead of
+        //     heading keeps marker at top;
+        // (d) omit computeDryBaseline on RenderFirstChildBaselineColumn,
+        //     RenderMarkdownBaselineLeaderRow, or RenderMarkdownItemRow -> dry
+        //     baseline disagrees with actual baseline.
+
+        // 1. Shallower first-line baseline (`- \`code\``) in widget mode.
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(600.0, 200.0),
+            child: const MarkdownView(
+              '- `code`',
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        final RenderMarkdownItemRow codeRow = tester
+            .renderObject<RenderMarkdownItemRow>(
+              find.byType(MarkdownItemRow).first,
+            );
+        expect(
+          codeRow.lastChild!.localToGlobal(Offset.zero).dy,
+          greaterThan(codeRow.localToGlobal(Offset.zero).dy + 0.5),
+        );
+        expect(
+          (_globalAlphabeticBaseline(codeRow.firstChild!) -
+                  _globalAlphabeticBaseline(
+                    tester.renderObject<RenderBox>(find.text('code')),
+                  ))
+              .abs(),
+          lessThanOrEqualTo(0.5),
+        );
+        final double codeRowLocalBaseline =
+            _globalAlphabeticBaseline(codeRow.firstChild!) -
+            codeRow.localToGlobal(Offset.zero).dy;
+        expect(
+          codeRow.getDryBaseline(codeRow.constraints, TextBaseline.alphabetic),
+          closeTo(codeRowLocalBaseline, 0.01),
+        );
+
+        // 2. Shallower first-line baseline (`- \`code\``) in streaming canvas.
+        final StreamingMarkdownController codeStream =
+            StreamingMarkdownController();
+        addTearDown(codeStream.dispose);
+        codeStream.append('- `code`\n- Plain item');
+        codeStream.finish();
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(600.0, 200.0),
+            child: MarkdownView.streaming(
+              controller: codeStream,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        final RenderMarkdownStreamingCanvas codeCanvas = tester
+            .renderObject<RenderMarkdownStreamingCanvas>(
+              find.byType(MarkdownStreamingCanvasLeaf),
+            );
+        final canvasCodeItem = codeCanvas.debugListItemBaselines.first;
+        expect(canvasCodeItem.contentDy, greaterThan(0.5));
+        expect(
+          (canvasCodeItem.markerBaseline - canvasCodeItem.firstBlockBaseline!)
+              .abs(),
+          lessThanOrEqualTo(0.5),
+        );
+
+        // 3. Row height extends when markerDy + markerHeight > contentHeight,
+        // and RenderMarkdownItemRow.computeDryBaseline matches actual baseline.
+        double? probedTallRowActual;
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(400.0, 200.0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                _ActualBaselineProbe(
+                  onBaseline: (double? b) => probedTallRowActual = b,
+                  child: const MarkdownItemRow(
+                    children: <Widget>[
+                      MarkdownTaskCheckboxBaseline(
+                        baselineOffset: 6.0,
+                        child: SizedBox(width: 16.0, height: 30.0),
+                      ),
+                      SizedBox(width: 8.0),
+                      Expanded(
+                        child: MarkdownTaskCheckboxBaseline(
+                          baselineOffset: 24.0,
+                          child: SizedBox(width: 100.0, height: 28.0),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+        await tester.pump();
+        final RenderMarkdownItemRow tallMarkerRow = tester
+            .renderObject<RenderMarkdownItemRow>(find.byType(MarkdownItemRow));
+        expect(tallMarkerRow.size.height, closeTo(48.0, 0.01));
+        expect(probedTallRowActual, closeTo(24.0, 0.01));
+        expect(
+          tallMarkerRow.getDryBaseline(
+            tallMarkerRow.constraints,
+            TextBaseline.alphabetic,
+          ),
+          closeTo(probedTallRowActual!, 0.01),
+        );
+
+        // 4. Leading empty HTML ahead of heading inside a list item uses
+        // non-zero firstBaselineChildIndex and matches computeDryBaseline.
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(600.0, 300.0),
+            child: const MarkdownView(
+              '- <!-- c -->\n\n  # Heading After Empty',
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        final RenderMarkdownItemRow htmlHeadingRow = tester
+            .renderObject<RenderMarkdownItemRow>(
+              find.byType(MarkdownItemRow).first,
+            );
+        expect(
+          htmlHeadingRow.firstChild!.localToGlobal(Offset.zero).dy,
+          greaterThan(htmlHeadingRow.localToGlobal(Offset.zero).dy + 4.0),
+        );
+        final double headingGlobalBase = _globalAlphabeticBaseline(
+          tester.renderObject<RenderBox>(find.text('Heading After Empty')),
+        );
+        expect(
+          (_globalAlphabeticBaseline(htmlHeadingRow.firstChild!) -
+                  headingGlobalBase)
+              .abs(),
+          lessThanOrEqualTo(1.0),
+        );
+        final RenderFirstChildBaselineColumn col = tester
+            .renderObject<RenderFirstChildBaselineColumn>(
+              find.descendant(
+                of: find.byType(MarkdownItemRow).first,
+                matching: find.byType(FirstChildBaselineColumn),
+              ),
+            );
+        expect(col.firstBaselineChildIndex, 1);
+        expect(
+          col.getDryBaseline(col.constraints, TextBaseline.alphabetic),
+          closeTo(headingGlobalBase - col.localToGlobal(Offset.zero).dy, 0.01),
+        );
+        expect(
+          htmlHeadingRow.getDryBaseline(
+            htmlHeadingRow.constraints,
+            TextBaseline.alphabetic,
+          ),
+          closeTo(
+            headingGlobalBase - htmlHeadingRow.localToGlobal(Offset.zero).dy,
+            0.01,
+          ),
+        );
+
+        // 5. Dynamic firstBaselineChildIndex setter & null dry/actual baseline
+        // when index 0 has no baseline.
+        double? probedDynColActual;
+        Widget buildColumnIndexHarness(int index) => _wrapViewport(
+          size: const Size(400.0, 200.0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              MarkdownItemRow(
+                children: <Widget>[
+                  const MarkdownTaskCheckboxBaseline(
+                    baselineOffset: 10.0,
+                    child: SizedBox(width: 16.0, height: 16.0),
+                  ),
+                  const SizedBox(width: 8.0),
+                  Expanded(
+                    child: _ActualBaselineProbe(
+                      onBaseline: (double? b) => probedDynColActual = b,
+                      child: FirstChildBaselineColumn(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        mainAxisSize: MainAxisSize.min,
+                        firstBaselineChildIndex: index,
+                        children: const <Widget>[
+                          SizedBox(width: 20.0, height: 20.0),
+                          MarkdownTaskCheckboxBaseline(
+                            baselineOffset: 14.0,
+                            child: SizedBox(width: 100.0, height: 24.0),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+        await tester.pumpWidget(buildColumnIndexHarness(0));
+        await tester.pump();
+        final RenderFirstChildBaselineColumn dynCol = tester
+            .renderObject<RenderFirstChildBaselineColumn>(
+              find.byType(FirstChildBaselineColumn),
+            );
+        final RenderMarkdownItemRow dynRow = tester
+            .renderObject<RenderMarkdownItemRow>(find.byType(MarkdownItemRow));
+        expect(probedDynColActual, isNull);
+        expect(
+          dynCol.getDryBaseline(dynCol.constraints, TextBaseline.alphabetic),
+          isNull,
+        );
+        expect(
+          dynRow.firstChild!.localToGlobal(Offset.zero).dy -
+              dynRow.localToGlobal(Offset.zero).dy,
+          closeTo(0.0, 0.01),
+        );
+        await tester.pumpWidget(buildColumnIndexHarness(1));
+        await tester.pump();
+        expect(probedDynColActual, closeTo(34.0, 0.01));
+        expect(
+          dynCol.getDryBaseline(dynCol.constraints, TextBaseline.alphabetic),
+          closeTo(probedDynColActual!, 0.01),
+        );
+        expect(
+          dynRow.firstChild!.localToGlobal(Offset.zero).dy -
+              dynRow.localToGlobal(Offset.zero).dy,
+          closeTo(24.0, 0.01),
+        );
+
+        // 6. RenderMarkdownBaselineLeaderRow.computeDryBaseline returns summary
+        // baseline rather than chevron baseline, matching actual baseline.
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(600.0, 200.0),
+            child: const MarkdownView(
+              '<details>\n<summary>Dry Summary</summary>\n\nBody\n\n</details>',
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        final RenderMarkdownBaselineLeaderRow leaderRow = tester
+            .renderObject<RenderMarkdownBaselineLeaderRow>(
+              find.byType(MarkdownBaselineLeaderRow),
+            );
+        final double summaryLocalBaseline =
+            _globalAlphabeticBaseline(
+              tester.renderObject<RenderBox>(find.text('Dry Summary')),
+            ) -
+            leaderRow.localToGlobal(Offset.zero).dy;
+        expect(
+          leaderRow.getDryBaseline(
+            leaderRow.constraints,
+            TextBaseline.alphabetic,
+          ),
+          closeTo(summaryLocalBaseline, 0.01),
+        );
+
+        double? probedLeaderActual;
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(400.0, 120.0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                _ActualBaselineProbe(
+                  onBaseline: (double? b) => probedLeaderActual = b,
+                  child: const MarkdownBaselineLeaderRow(
+                    children: <Widget>[
+                      MarkdownTaskCheckboxBaseline(
+                        baselineOffset: 10.0,
+                        child: SizedBox(width: 16.0, height: 16.0),
+                      ),
+                      SizedBox(width: 4.0),
+                      Expanded(
+                        child: MarkdownTaskCheckboxBaseline(
+                          baselineOffset: 22.0,
+                          child: SizedBox(width: 100.0, height: 28.0),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+        await tester.pump();
+        final RenderMarkdownBaselineLeaderRow probedLeader = tester
+            .renderObject<RenderMarkdownBaselineLeaderRow>(
+              find.byType(MarkdownBaselineLeaderRow),
+            );
+        expect(probedLeaderActual, closeTo(22.0, 0.01));
+        expect(
+          probedLeader.getDryBaseline(
+            probedLeader.constraints,
+            TextBaseline.alphabetic,
+          ),
+          closeTo(probedLeaderActual!, 0.01),
+        );
+      },
+    );
+  });
+
+  group('Group 12 — Empty HTML block spacing', () {
+    setUp(debugResetHtmlFragmentParseCount);
+
+    testWidgets(
+      'suppresses block spacing for visually empty HTML blocks across scrolling, non-scrolling, hybrid streaming, nested block columns, and cold-cache manual ASTs',
+      (WidgetTester tester) async {
+        // Mutations:
+        // (a) return hasBottomSpacing = true on empty HtmlBlockNode -> gap
+        //     becomes 5 * theme.blockSpacing;
+        // (b) omit forward scan for trailing empty blocks -> adds extra
+        //     theme.blockSpacing below 'Paragraph B'.
+        const String md =
+            'Paragraph A\n\n'
+            '<!-- c1 -->\n\n'
+            '<?xml version="1.0"?>\n\n'
+            '<!DOCTYPE html>\n\n'
+            '<![CDATA[plain cdata]]>\n\n'
+            'Paragraph B\n\n'
+            '<!-- trailing -->';
+
+        // 1. Scrolling MarkdownView.
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(600.0, 400.0),
+            child: const MarkdownView(
+              md,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        final Rect rectAScroll = tester.getRect(find.text('Paragraph A'));
+        final Rect rectBScroll = tester.getRect(find.text('Paragraph B'));
+        expect(
+          rectBScroll.top - rectAScroll.bottom,
+          closeTo(lightTheme.blockSpacing, 0.5),
+        );
+
+        // 2. Non-scrolling MarkdownView (verifies zero trailing gap too).
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: 600.0,
+                  child: MarkdownView(
+                    md,
+                    scrollable: false,
+                    padding: EdgeInsets.zero,
+                    theme: lightTheme,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final Rect rectANonScroll = tester.getRect(find.text('Paragraph A'));
+        final Rect rectBNonScroll = tester.getRect(find.text('Paragraph B'));
+        final Rect viewRect = tester.getRect(find.byType(MarkdownView));
+        expect(
+          rectBNonScroll.top - rectANonScroll.bottom,
+          closeTo(lightTheme.blockSpacing, 0.5),
+        );
+        expect(
+          viewRect.height,
+          closeTo(rectBNonScroll.bottom - rectANonScroll.top, 0.5),
+        );
+
+        // 3. Active (un-finished) hybrid streaming view suppresses trailing
+        // blockSpacing when only empty HTML blocks follow settled content.
+        final StreamingMarkdownController activeStreamCtrl =
+            StreamingMarkdownController();
+        addTearDown(activeStreamCtrl.dispose);
+        activeStreamCtrl.append(md);
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(600.0, 400.0),
+            child: MarkdownView.streaming(
+              controller: activeStreamCtrl,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        final Rect rectAActive = tester.getRect(find.text('Paragraph A'));
+        final Rect rectBActive = tester.getRect(find.text('Paragraph B'));
+        expect(
+          rectBActive.top - rectAActive.bottom,
+          closeTo(lightTheme.blockSpacing, 0.5),
+        );
+        final double activeExtent = _totalSliverScrollExtent(
+          tester.renderObject(find.byType(CustomScrollView)),
+        );
+        expect(
+          activeExtent,
+          closeTo(rectBActive.bottom - rectAActive.top, 0.5),
+        );
+
+        // Finished streaming view preserves the same spacing.
+        activeStreamCtrl.finish();
+        await tester.pumpAndSettle();
+        final Rect rectAStream = tester.getRect(find.text('Paragraph A'));
+        final Rect rectBStream = tester.getRect(find.text('Paragraph B'));
+        expect(
+          rectBStream.top - rectAStream.bottom,
+          closeTo(lightTheme.blockSpacing, 0.5),
+        );
+
+        // 3b. Leading empty HTML inside a multi-block footnote definition
+        // leaks zero vertical padding above the trailing paragraph.
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(600.0, 400.0),
+            child: const MarkdownView(
+              'Ref[^1].\n\n[^1]: <!-- c -->\n\n    Footnote body',
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(
+          (tester.getTopLeft(find.textContaining('Footnote body')).dy -
+                  tester.getTopLeft(find.text('1.')).dy)
+              .abs(),
+          lessThanOrEqualTo(1.0),
+        );
+
+        // 4. Nested blockquote (_buildBlockColumn).
+        const String quotedMd =
+            '> Paragraph A\n'
+            '>\n'
+            '> <!-- c1 -->\n'
+            '>\n'
+            '> <?xml version="1.0"?>\n'
+            '>\n'
+            '> <!DOCTYPE html>\n'
+            '>\n'
+            '> <![CDATA[plain cdata]]>\n'
+            '>\n'
+            '> Paragraph B\n'
+            '>\n'
+            '> <!-- trailing -->';
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(600.0, 400.0),
+            child: const MarkdownView(
+              quotedMd,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        final Rect rectAQuote = tester.getRect(find.text('Paragraph A'));
+        final Rect rectBQuote = tester.getRect(find.text('Paragraph B'));
+        expect(
+          rectBQuote.top - rectAQuote.bottom,
+          closeTo(
+            lightTheme.blockSpacing *
+                lightTheme.blockMetrics.nestedBlockSpacingFactor,
+            0.5,
+          ),
+        );
+
+        // 5. Cold-cache manual AST (rawHtmlBlockOptions == null) with
+        // non-default MarkdownOptions.github() under default selectable: true:
+        // honors fallback options in both block_selection and block_renderer
+        // and parses each unique HtmlBlockNode at most once across rebuilds.
+        await tester.pumpWidget(const SizedBox.shrink());
+        debugResetHtmlFragmentParseCount();
+        final MarkdownDocument manualDoc = MarkdownDocument(
+          source: '',
+          blocks: <MarkdownBlockNode>[
+            const ParagraphNode(
+              blockId: 'p1',
+              children: <MarkdownInlineNode>[TextNode('Manual A')],
+            ),
+            _htmlBlock('h1', '<div><cite>Visible cite</cite></div>'),
+            _htmlBlock('h2', '<!-- empty -->'),
+            const ParagraphNode(
+              blockId: 'p2',
+              children: <MarkdownInlineNode>[TextNode('Manual B')],
+            ),
+          ],
+          options: MarkdownOptions.github(),
+        );
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(600.0, 400.0),
+            child: MarkdownView.document(
+              document: manualDoc,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('Visible cite'), findsOneWidget);
+        expect(debugHtmlFragmentParseCount, 2);
+
+        final Rect citeRect = tester.getRect(find.text('Visible cite'));
+        final Rect manualBRect = tester.getRect(find.text('Manual B'));
+        expect(
+          manualBRect.top - citeRect.bottom,
+          closeTo(lightTheme.blockSpacing, 0.5),
+        );
+
+        // Rebuild with dark theme and non-scrolling host under default
+        // selectable: true triggers zero additional HTML fragment parses.
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(600.0, 400.0),
+            child: MarkdownView.document(
+              document: manualDoc,
+              padding: EdgeInsets.zero,
+              theme: const MarkdownThemeData.dark(),
+              scrollable: false,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(debugHtmlFragmentParseCount, 2);
+
+        // Direct unit checks on isVisuallyEmptyBlock & listIndexHasBottomSpacing.
+        expect(
+          isVisuallyEmptyBlock(
+            const FrontmatterNode(
+              blockId: 'fm',
+              frontmatter: MarkdownFrontmatter(
+                format: 'yaml',
+                raw: 'title: x',
+                entries: <String, Object?>{'title': 'x'},
+              ),
+            ),
+            showFrontmatter: false,
+          ),
+          isTrue,
+        );
+        expect(
+          listIndexHasBottomSpacing(
+            const <MarkdownBlockNode>[
+              ParagraphNode(
+                blockId: 'a',
+                children: <MarkdownInlineNode>[TextNode('A')],
+              ),
+              HtmlBlockNode(blockId: 'e', literal: '<!-- end -->'),
+            ],
+            0,
+            showFrontmatter: false,
+            trailingSpacing: false,
+          ),
+          isFalse,
+        );
+      },
+    );
+  });
+
+  group('Group 14 — Repeat footnote back-link superscripts', () {
+    testWidgets(
+      'renders repeat back-link occurrence as superscript digit with indexed semantics label',
+      (WidgetTester tester) async {
+        // Mutation: render '↩\uFE0E$occurrence' in a single Text at
+        // noteTheme.fontSize with semanticLabel 'Back to footnote reference 1'
+        // -> fails superscript font-size/offset and '1-2' semantics checks.
+        final String fnMd = _readCorpusFile(
+          'corpus/github/inputs/footnote-case-insensitive-label.md',
+        );
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(600.0, 400.0),
+            child: MarkdownView(
+              fnMd,
+              options: const MarkdownOptions(
+                footnoteLabelMatching: MarkdownFootnoteLabelMatching.normalized,
+              ),
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        expect(find.text('↩\uFE0E2'), findsNothing);
+        expect(find.text('↩\uFE0E'), findsNWidgets(2));
+        expect(find.text('2'), findsOneWidget);
+
+        final Text digitWidget = tester.widget<Text>(find.text('2'));
+        final double noteFontSize =
+            lightTheme.fontSize * lightTheme.blockMetrics.footnoteFontScale;
+        expect(
+          digitWidget.style?.fontSize,
+          closeTo(
+            noteFontSize * lightTheme.chromeMetrics.footnoteRefFontScale,
+            0.01,
+          ),
+        );
+
+        final double firstArrowTop = tester
+            .getTopLeft(find.text('↩\uFE0E').first)
+            .dy;
+        final double repeatArrowTop = tester
+            .getTopLeft(find.text('↩\uFE0E').last)
+            .dy;
+        final double digitTop = tester.getTopLeft(find.text('2')).dy;
+        expect((firstArrowTop - repeatArrowTop).abs(), lessThanOrEqualTo(0.5));
+        expect(digitTop, lessThan(repeatArrowTop - 1.0));
+
+        expect(
+          find.bySemanticsLabel('Back to footnote reference 1'),
+          findsOneWidget,
+        );
+        expect(
+          find.bySemanticsLabel('Back to footnote reference 1-2'),
+          findsOneWidget,
+        );
+
+        // Non-paragraph footnote ending with a code block uses the Wrap
+        // fallback and still renders superscript repeat back-links cleanly.
+        const String nonParaFnMd =
+            'Ref[^1] and again[^1].\n\n'
+            '[^1]: Intro.\n\n'
+            '    ```dart\n'
+            '    void main() {}\n'
+            '    ```\n';
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(600.0, 400.0),
+            child: const MarkdownView(
+              nonParaFnMd,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(find.text('↩\uFE0E2'), findsNothing);
+        expect(find.text('↩\uFE0E'), findsNWidgets(2));
+        expect(find.text('2'), findsOneWidget);
+        final double wrapFirstTop = tester
+            .getTopLeft(find.text('↩\uFE0E').first)
+            .dy;
+        final double wrapRepeatTop = tester
+            .getTopLeft(find.text('↩\uFE0E').last)
+            .dy;
+        expect((wrapFirstTop - wrapRepeatTop).abs(), lessThanOrEqualTo(0.5));
+        expect(
+          tester.getTopLeft(find.text('2')).dy,
+          lessThan(wrapRepeatTop - 1.0),
+        );
+        expect(
+          find.bySemanticsLabel('Back to footnote reference 1-2'),
+          findsOneWidget,
+        );
+      },
+    );
+  });
+
+  group('Group 15 — <details> disclosure triangle baseline', () {
+    testWidgets(
+      'aligns disclosure chevron alphabetic baseline with line 1 of single-line and multi-line wrapped summaries',
+      (WidgetTester tester) async {
+        // Mutation: restore CrossAxisAlignment.center with height: 1.1 on the
+        // chevron -> chevron baseline sits > 2.0 px above single-line summary
+        // and drops to line 2 on a 3-line wrapped summary.
+        final String detailsMd = _readCorpusFile(
+          'corpus/github/inputs/html-details-open-attribute.md',
+        );
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(600.0, 400.0),
+            child: MarkdownView(
+              detailsMd,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final RenderBox openSummaryBox = tester.renderObject<RenderBox>(
+          find.text('Expanded Details'),
+        );
+        final RenderBox openSummaryRow = tester.renderObject<RenderBox>(
+          find.byType(MarkdownBaselineLeaderRow).first,
+        );
+        final double openChevronBase = _globalAlphabeticBaseline(
+          tester.renderObject<RenderBox>(find.text('▾')),
+        );
+        final double openSummaryBase = _globalAlphabeticBaseline(
+          openSummaryBox,
+        );
+        expect(
+          (openChevronBase - openSummaryBase).abs(),
+          lessThanOrEqualTo(0.5),
+        );
+        expect(
+          openSummaryRow.size.height,
+          closeTo(openSummaryBox.size.height, 0.01),
+        );
+
+        const String wrappedDetailsMd =
+            '<details>\n'
+            '<summary>This is a deliberately long disclosure summary that wraps cleanly across at least three lines inside a four hundred twenty pixel viewport</summary>\n\n'
+            'Body text.\n\n'
+            '</details>';
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 400.0),
+            child: const MarkdownView(
+              wrappedDetailsMd,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final RenderBox wrappedSummaryBox = tester.renderObject<RenderBox>(
+          find.textContaining('This is a deliberately long'),
+        );
+        expect(
+          wrappedSummaryBox.size.height,
+          greaterThanOrEqualTo(
+            lightTheme.fontSize * lightTheme.lineHeight * 2.5,
+          ),
+        );
+        final double wrappedChevronBase = _globalAlphabeticBaseline(
+          tester.renderObject<RenderBox>(find.text('▸')),
+        );
+        final double wrappedSummaryBase = _globalAlphabeticBaseline(
+          wrappedSummaryBox,
+        );
+        expect(
+          (wrappedChevronBase - wrappedSummaryBase).abs(),
+          lessThanOrEqualTo(0.5),
+        );
+      },
+    );
+  });
+}

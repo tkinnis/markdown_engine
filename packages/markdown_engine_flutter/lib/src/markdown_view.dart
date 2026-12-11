@@ -522,18 +522,20 @@ final class _MarkdownViewState extends State<MarkdownView>
     List<MarkdownBlockNode> blocks,
     int start,
     int end,
-    bool showFrontmatter,
-  ) {
+    bool showFrontmatter, {
+    MarkdownOptions? fallbackOptions,
+  }) {
     final int clampedStart = start.clamp(0, blocks.length);
     final int clampedEnd = end.clamp(clampedStart, blocks.length);
     if (clampedStart >= clampedEnd) {
       return false;
     }
-    if (showFrontmatter) {
-      return true;
-    }
     for (int i = clampedStart; i < clampedEnd; i++) {
-      if (blocks[i] is! FrontmatterNode) {
+      if (!isVisuallyEmptyBlock(
+        blocks[i],
+        showFrontmatter: showFrontmatter,
+        fallbackOptions: fallbackOptions,
+      )) {
         return true;
       }
     }
@@ -602,12 +604,14 @@ final class _MarkdownViewState extends State<MarkdownView>
           0,
           settledCount,
           widget.showFrontmatter,
+          fallbackOptions: _document.options,
         ) &&
         _hasVisibleBlocksInRange(
           blocks,
           settledCount,
           blocks.length,
           widget.showFrontmatter,
+          fallbackOptions: _document.options,
         )) {
       final bool tailCanvasOk =
           _activeController == null &&
@@ -2831,6 +2835,7 @@ final class _NonScrollingPayloadHostState
       softBreakAsHardBreak: p.document.options.softBreakAsHardBreak,
       blockAnchors: _anchorRegistry,
       listMarkerPainters: _markerPainters,
+      documentOptions: p.document.options,
     );
     if (_blockCacheContext != renderContext) {
       _clearPerBlockCache();
@@ -2860,10 +2865,12 @@ final class _NonScrollingPayloadHostState
     ) {
       final MarkdownBlockNode block = visibleBlocks[index];
       final String blockId = block.blockId;
-      final bool hasBottomSpacing = blockHasBottomSpacing(
+      final bool hasBottomSpacing = listIndexHasBottomSpacing(
+        visibleBlocks,
         index,
-        visibleBlocks.length,
+        showFrontmatter: p.showFrontmatter,
         trailingSpacing: false,
+        fallbackOptions: p.document.options,
       );
       final bool needsBlockScope =
           baseNeedsScope ||
@@ -2899,6 +2906,7 @@ final class _NonScrollingPayloadHostState
                   block,
                   p.delegates,
                   showFrontmatter: p.showFrontmatter,
+                  fallbackOptions: p.document.options,
                 ));
       final MarkdownBlockSelectionContainerDelegate? selectionDelegate =
           selectionBook?.delegateFor(
@@ -3010,10 +3018,12 @@ final class _NonScrollingPayloadHostState
           registry: anchors,
           blockId: visibleBlocks[i].blockId,
           bottomSpacing: blockBottomSpacing(
-            hasBottomSpacing: blockHasBottomSpacing(
+            hasBottomSpacing: listIndexHasBottomSpacing(
+              visibleBlocks,
               i,
-              visibleBlocks.length,
+              showFrontmatter: p.showFrontmatter,
               trailingSpacing: false,
+              fallbackOptions: p.document.options,
             ),
             blockSpacing: blockSpacing,
           ),

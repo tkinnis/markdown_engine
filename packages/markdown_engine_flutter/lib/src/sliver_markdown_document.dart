@@ -950,10 +950,12 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       final double bottomSpacing = _itemRowBottomSpacing(
         lastItem: index == list.items.length - 1,
         itemGap: plan.itemGap,
-        hasBottomSpacing: blockHasBottomSpacing(
+        hasBottomSpacing: listIndexHasBottomSpacing(
+          blocks,
           blockIndex,
-          blocks.length,
+          showFrontmatter: widget.showFrontmatter,
           trailingSpacing: trailingSpacing,
+          fallbackOptions: widget.document.options,
         ),
         blockSpacing: blockSpacing,
       );
@@ -970,6 +972,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
                   item,
                   widget.delegates,
                   showFrontmatter: widget.showFrontmatter,
+                  fallbackOptions: widget.document.options,
                 ));
       final MarkdownBlockSelectionContainerDelegate? selectionDelegate =
           itemBook?.delegateFor(
@@ -1085,10 +1088,12 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       final int blockIndex = rows?.blockIndexOfRow(row) ?? row;
       final int? itemIndex = rows?.itemIndexOfRow(row);
       final MarkdownBlockNode block = blocks[blockIndex];
-      final bool hasBottomSpacing = blockHasBottomSpacing(
+      final bool hasBottomSpacing = listIndexHasBottomSpacing(
+        blocks,
         blockIndex,
-        blocks.length,
+        showFrontmatter: widget.showFrontmatter,
         trailingSpacing: trailingSpacing,
+        fallbackOptions: widget.document.options,
       );
       if (itemIndex == null) {
         return MarkdownRowDecorationAnchor(
@@ -1172,6 +1177,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       listMarkerPainters: _markerPainters,
       adaptiveRowBoundaries:
           hostAdaptiveRows && widget.blockDecorations == null,
+      documentOptions: widget.document.options,
     );
 
     // A reading MarkdownView asks for adaptive row boundaries, which take
@@ -1241,10 +1247,12 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     Widget? buildBlock(BuildContext itemContext, int index) {
       final MarkdownBlockNode block = blocks[index];
       final String blockId = block.blockId;
-      final bool hasBottomSpacing = blockHasBottomSpacing(
+      final bool hasBottomSpacing = listIndexHasBottomSpacing(
+        blocks,
         index,
-        blocks.length,
+        showFrontmatter: widget.showFrontmatter,
         trailingSpacing: trailingSpacing,
+        fallbackOptions: widget.document.options,
       );
       final bool needsBlockScope =
           baseNeedsScope ||
@@ -1313,6 +1321,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
                   block,
                   widget.delegates,
                   showFrontmatter: widget.showFrontmatter,
+                  fallbackOptions: widget.document.options,
                 ));
       final MarkdownBlockSelectionContainerDelegate? selectionDelegate =
           selectionBook?.delegateFor(
@@ -1665,6 +1674,7 @@ final class _StreamingBlockSlotState extends State<_StreamingBlockSlot>
                 node,
                 delegates,
                 showFrontmatter: widget.showFrontmatter,
+                fallbackOptions: widget.renderContext.documentOptions,
               ));
     MarkdownBlockSelectionContainerDelegate? selectionDelegate;
     if (needsSelectionContainer) {
