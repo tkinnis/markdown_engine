@@ -1,7 +1,10 @@
+import 'dart:collection' show LinkedHashMap;
 import 'dart:math' as math;
 
 import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:flutter/widgets.dart';
+
+import 'row_repaint.dart' show DirectAlphabeticBaselineBox;
 
 /// What an unordered list marker paints: its glyph, its style, the width of
 /// its column and the ambient text settings it is laid out with.
@@ -100,14 +103,89 @@ double taskCheckboxTopOffset({
   required double checkboxSize,
 }) => math.max(0.0, (lineHeightPx - checkboxSize) * 0.5);
 
+const int _maxSharedBodyBaselines = 64;
+
+final LinkedHashMap<_BodyBaselineKey, double> _sharedBodyBaselines =
+    LinkedHashMap<_BodyBaselineKey, double>();
+bool _systemFontsListenerRegistered = false;
+
+// Single-entry identity fast cache avoiding `_BodyBaselineKey` allocation and
+// `TextStyle.hashCode` when a host queries the same resolved body style across
+// consecutive list items.
+TextStyle? _lastBaselineStyle;
+TextDirection? _lastBaselineDirection;
+TextScaler? _lastBaselineScaler;
+Locale? _lastBaselineLocale;
+double? _lastBaselineValue;
+
+/// Number of uncached `TextPainter` layouts performed by
+/// [measureBodyAlphabeticBaseline] in debug builds.
+@visibleForTesting
+int debugBodyBaselineMeasureCount = 0;
+
+void _clearSharedBodyBaselines() {
+  _sharedBodyBaselines.clear();
+  _lastBaselineStyle = null;
+  _lastBaselineDirection = null;
+  _lastBaselineScaler = null;
+  _lastBaselineLocale = null;
+  _lastBaselineValue = null;
+}
+
+/// Clears the shared body-baseline cache for package tests.
+@visibleForTesting
+void debugClearBodyBaselineCache() {
+  _clearSharedBodyBaselines();
+}
+
+void _ensureSystemFontsListener() {
+  if (_systemFontsListenerRegistered) {
+    return;
+  }
+  try {
+    PaintingBinding.instance.systemFonts.addListener(_clearSharedBodyBaselines);
+    _systemFontsListenerRegistered = true;
+  } on Object {
+    // Pure unit tests may run before a Flutter binding is initialized.
+  }
+}
+
 /// Measures the alphabetic baseline of a single Latin body-text character
-/// (`'x'`) laid out with [style] and the given ambient text settings.
+/// (`'x'`) laid out with [style] and the given ambient text settings, caching
+/// the resulting metric across hosts and clearing it on system font changes.
 double measureBodyAlphabeticBaseline({
   required TextStyle style,
   required TextDirection textDirection,
   required TextScaler textScaler,
   required Locale? locale,
 }) {
+  if (_lastBaselineValue != null &&
+      identical(style, _lastBaselineStyle) &&
+      textDirection == _lastBaselineDirection &&
+      textScaler == _lastBaselineScaler &&
+      locale == _lastBaselineLocale) {
+    return _lastBaselineValue!;
+  }
+  final _BodyBaselineKey key = _BodyBaselineKey(
+    style: style,
+    textDirection: textDirection,
+    textScaler: textScaler,
+    locale: locale,
+  );
+  final double? cached = _sharedBodyBaselines[key];
+  if (cached != null) {
+    _lastBaselineStyle = style;
+    _lastBaselineDirection = textDirection;
+    _lastBaselineScaler = textScaler;
+    _lastBaselineLocale = locale;
+    _lastBaselineValue = cached;
+    return cached;
+  }
+  _ensureSystemFontsListener();
+  assert(() {
+    debugBodyBaselineMeasureCount++;
+    return true;
+  }());
   final TextPainter painter = TextPainter(
     text: TextSpan(text: 'x', style: style),
     textDirection: textDirection,
@@ -118,6 +196,15 @@ double measureBodyAlphabeticBaseline({
     TextBaseline.alphabetic,
   );
   painter.dispose();
+  if (_sharedBodyBaselines.length >= _maxSharedBodyBaselines) {
+    _sharedBodyBaselines.remove(_sharedBodyBaselines.keys.first);
+  }
+  _sharedBodyBaselines[key] = baseline;
+  _lastBaselineStyle = style;
+  _lastBaselineDirection = textDirection;
+  _lastBaselineScaler = textScaler;
+  _lastBaselineLocale = locale;
+  _lastBaselineValue = baseline;
   return baseline;
 }
 
@@ -142,8 +229,6 @@ typedef _ListMarkerEntry = ({
 final class ListMarkerPainters {
   final Map<ListMarkerKey, _ListMarkerEntry> _entries =
       <ListMarkerKey, _ListMarkerEntry>{};
-  final Map<_BodyBaselineKey, double> _bodyBaselines =
-      <_BodyBaselineKey, double>{};
 
   /// Advances whenever [clear] disposes the painters, so a bullet that
   /// resolved a painter before can tell it is gone.
@@ -193,24 +278,15 @@ final class ListMarkerPainters {
     required TextDirection textDirection,
     required TextScaler textScaler,
     required Locale? locale,
-  }) {
-    final _BodyBaselineKey key = _BodyBaselineKey(
-      style: style,
-      textDirection: textDirection,
-      textScaler: textScaler,
-      locale: locale,
-    );
-    return _bodyBaselines[key] ??= measureBodyAlphabeticBaseline(
-      style: style,
-      textDirection: textDirection,
-      textScaler: textScaler,
-      locale: locale,
-    );
-  }
+  }) => measureBodyAlphabeticBaseline(
+    style: style,
+    textDirection: textDirection,
+    textScaler: textScaler,
+    locale: locale,
+  );
 
   /// Disposes every painter; a bullet that asks afterwards gets a new one.
   void clear() {
-    _bodyBaselines.clear();
     if (_entries.isEmpty) {
       return;
     }
@@ -257,7 +333,8 @@ final class MarkdownListBullet extends LeafRenderObjectWidget {
 
 /// Render box of a [MarkdownListBullet]: the marker column's width by the
 /// painter's line height.
-final class RenderMarkdownListBullet extends RenderBox {
+final class RenderMarkdownListBullet extends RenderBox
+    implements DirectAlphabeticBaselineBox {
   /// Creates a [RenderMarkdownListBullet].
   RenderMarkdownListBullet({
     required ListMarkerKey markerKey,
@@ -341,6 +418,9 @@ final class RenderMarkdownListBullet extends RenderBox {
   ) => _resolvedEntry.bodyBaseline;
 
   @override
+  double get directAlphabeticBaseline => _resolvedEntry.bodyBaseline;
+
+  @override
   double computeDistanceToActualBaseline(TextBaseline baseline) =>
       _resolvedEntry.bodyBaseline;
 
@@ -398,7 +478,8 @@ final class MarkdownTaskCheckboxBaseline extends SingleChildRenderObjectWidget {
 }
 
 /// Render box backing [MarkdownTaskCheckboxBaseline].
-final class RenderMarkdownTaskCheckboxBaseline extends RenderProxyBox {
+final class RenderMarkdownTaskCheckboxBaseline extends RenderProxyBox
+    implements DirectAlphabeticBaselineBox {
   /// Creates a [RenderMarkdownTaskCheckboxBaseline].
   RenderMarkdownTaskCheckboxBaseline({required double baselineOffset})
     // ignore: prefer_initializing_formals
@@ -421,6 +502,9 @@ final class RenderMarkdownTaskCheckboxBaseline extends RenderProxyBox {
     covariant BoxConstraints constraints,
     TextBaseline baseline,
   ) => _baselineOffset;
+
+  @override
+  double get directAlphabeticBaseline => _baselineOffset;
 
   @override
   double computeDistanceToActualBaseline(TextBaseline baseline) =>

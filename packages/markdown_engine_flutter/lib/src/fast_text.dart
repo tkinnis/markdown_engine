@@ -49,7 +49,8 @@ import 'package:flutter/services.dart'
 import 'package:flutter/widgets.dart';
 
 import 'find_highlight.dart';
-import 'row_repaint.dart' show paintInsideHorizontalScroll;
+import 'row_repaint.dart'
+    show DirectAlphabeticBaselineBox, paintInsideHorizontalScroll;
 import 'theme.dart';
 
 /// Ambient Flutter environment values resolved once at `SliverMarkdownDocument`
@@ -1332,7 +1333,12 @@ final class _SafeRenderParagraph extends RenderParagraph
 
   @override
   void paint(PaintingContext context, Offset offset) {
-    if (registrar == null || !_hasOverflowingHorizontalAncestor(this)) {
+    final SelectionRegistrar? reg = registrar;
+    if (reg == null ||
+        RenderHorizontalOverflowBox._activeOverflowingBoxCount == 0 ||
+        (reg is _SafeRichTextSelectionContainerDelegate &&
+            !reg.hasActiveHandleLayers) ||
+        !_hasOverflowingHorizontalAncestor(this)) {
       super.paint(context, offset);
       return;
     }
@@ -2729,6 +2735,15 @@ final class _SafeRichTextSelectionContainerDelegate
   bool _needsSyncAfterLayout = false;
   bool _postFrameFlushScheduled = false;
   bool _disposed = false;
+  bool _hasActiveHandleLayers = false;
+
+  bool get hasActiveHandleLayers => _hasActiveHandleLayers;
+
+  @override
+  void pushHandleLayers(LayerLink? startHandle, LayerLink? endHandle) {
+    _hasActiveHandleLayers = startHandle != null || endHandle != null;
+    super.pushHandleLayers(startHandle, endHandle);
+  }
 
   _SafeRenderParagraph? get _paragraph {
     final RenderObject? ro = _textKey.currentContext?.findRenderObject();
@@ -3898,7 +3913,10 @@ final class _MarkdownParagraphLeafElement extends LeafRenderObjectElement {
 /// Custom leaf [RenderBox] backed by a reusable [TextPainter] and persistent
 /// [Selectable] integration.
 final class RenderMarkdownParagraph extends RenderBox
-    implements MouseTrackerAnnotation, MarkdownTextLeaf {
+    implements
+        MouseTrackerAnnotation,
+        MarkdownTextLeaf,
+        DirectAlphabeticBaselineBox {
   /// Creates a [RenderMarkdownParagraph].
   RenderMarkdownParagraph({
     required InlineSpan text,
@@ -4053,6 +4071,7 @@ final class RenderMarkdownParagraph extends RenderBox
   void _relayoutAfterSpanSwap() {
     _laidOutMinWidth = null;
     _laidOutMaxWidth = null;
+    _cachedAlphabeticBaseline = null;
     markNeedsLayout();
     _selectable?.didUpdateContent();
   }
@@ -4088,6 +4107,7 @@ final class RenderMarkdownParagraph extends RenderBox
 
   double? _laidOutMinWidth;
   double? _laidOutMaxWidth;
+  double? _cachedAlphabeticBaseline;
   bool _needsLayoutFlag = true;
 
   /// Whether this paragraph is attached, sized, and has clean layout state in
@@ -4244,6 +4264,7 @@ final class RenderMarkdownParagraph extends RenderBox
     if (needsLayout) {
       _laidOutMinWidth = null;
       _laidOutMaxWidth = null;
+      _cachedAlphabeticBaseline = null;
       markNeedsLayout();
       _selectable?.didUpdateContent();
     } else if (semanticsChanged) {
@@ -4291,11 +4312,12 @@ final class RenderMarkdownParagraph extends RenderBox
   /// Whether the start touch selection handle `LeaderLayer` is active.
   @visibleForTesting
   bool get debugHasStartHandleLayer =>
-      _selectable?._startHandleLayer.layer != null;
+      _selectable?._startHandleLayer?.layer != null;
 
   /// Whether the end touch selection handle `LeaderLayer` is active.
   @visibleForTesting
-  bool get debugHasEndHandleLayer => _selectable?._endHandleLayer.layer != null;
+  bool get debugHasEndHandleLayer =>
+      _selectable?._endHandleLayer?.layer != null;
 
   Object? _selectionToken;
 
@@ -4396,6 +4418,7 @@ final class RenderMarkdownParagraph extends RenderBox
     _textPainter.markNeedsLayout();
     _laidOutMinWidth = null;
     _laidOutMaxWidth = null;
+    _cachedAlphabeticBaseline = null;
     markNeedsLayout();
   }
 
@@ -4429,6 +4452,7 @@ final class RenderMarkdownParagraph extends RenderBox
     _textPainter.layout(minWidth: textMinW, maxWidth: textMaxW);
     _laidOutMinWidth = textMinW;
     _laidOutMaxWidth = textMaxW;
+    _cachedAlphabeticBaseline = null;
   }
 
   void _restoreLayoutIfSized() {
@@ -4469,11 +4493,25 @@ final class RenderMarkdownParagraph extends RenderBox
   }
 
   @override
-  double computeDistanceToActualBaseline(TextBaseline baseline) {
+  double get directAlphabeticBaseline {
     assert(!debugNeedsLayout);
-    _layoutFor(constraints.minWidth, constraints.maxWidth);
-    return _padTop +
+    if (_needsLayoutFlag) {
+      _layoutFor(constraints.minWidth, constraints.maxWidth);
+    }
+    return _cachedAlphabeticBaseline ??=
+        _padTop +
         _textPainter.computeDistanceToActualBaseline(TextBaseline.alphabetic);
+  }
+
+  @override
+  double computeDistanceToActualBaseline(TextBaseline baseline) {
+    if (baseline == TextBaseline.alphabetic) {
+      return directAlphabeticBaseline;
+    }
+    if (_needsLayoutFlag) {
+      _layoutFor(constraints.minWidth, constraints.maxWidth);
+    }
+    return _padTop + _textPainter.computeDistanceToActualBaseline(baseline);
   }
 
   @override
@@ -4598,7 +4636,10 @@ final class RenderMarkdownParagraph extends RenderBox
       );
     }
 
-    selectable?.pushLeaderLayers(context, offset);
+    if (selectable != null &&
+        (selectable.hasHandleLayers || selectable.hasRetainedHandleLayers)) {
+      selectable.pushLeaderLayers(context, offset);
+    }
   }
 }
 
@@ -4617,8 +4658,8 @@ final class _MarkdownTextSelectable extends ChangeNotifier
   int? _end;
   LayerLink? _startHandleLink;
   LayerLink? _endHandleLink;
-  final LayerHandle<LeaderLayer> _startHandleLayer = LayerHandle<LeaderLayer>();
-  final LayerHandle<LeaderLayer> _endHandleLayer = LayerHandle<LeaderLayer>();
+  LayerHandle<LeaderLayer>? _startHandleLayer;
+  LayerHandle<LeaderLayer>? _endHandleLayer;
   SelectionGeometry _geometry;
   bool _geometryNotifyScheduled = false;
   bool _disposed = false;
@@ -4628,6 +4669,9 @@ final class _MarkdownTextSelectable extends ChangeNotifier
   bool get hasHandleLayers =>
       (_startHandleLink != null && _geometry.startSelectionPoint != null) ||
       (_endHandleLink != null && _geometry.endSelectionPoint != null);
+
+  bool get hasRetainedHandleLayers =>
+      _startHandleLayer != null || _endHandleLayer != null;
 
   @override
   bool get isLayoutReady => _box.isLayoutClean;
@@ -4670,8 +4714,10 @@ final class _MarkdownTextSelectable extends ChangeNotifier
   void clearHandleLayers() {
     _startHandleLink = null;
     _endHandleLink = null;
-    _startHandleLayer.layer = null;
-    _endHandleLayer.layer = null;
+    _startHandleLayer?.layer = null;
+    _startHandleLayer = null;
+    _endHandleLayer?.layer = null;
+    _endHandleLayer = null;
   }
 
   @override
@@ -4849,6 +4895,14 @@ final class _MarkdownTextSelectable extends ChangeNotifier
     final bool hadHandles = hasHandleLayers;
     _startHandleLink = startHandle;
     _endHandleLink = endHandle;
+    if (startHandle == null && _startHandleLayer != null) {
+      _startHandleLayer!.layer = null;
+      _startHandleLayer = null;
+    }
+    if (endHandle == null && _endHandleLayer != null) {
+      _endHandleLayer!.layer = null;
+      _endHandleLayer = null;
+    }
     if (hadHandles != hasHandleLayers) {
       _box.markNeedsCompositingBitsUpdate();
     }
@@ -4861,7 +4915,9 @@ final class _MarkdownTextSelectable extends ChangeNotifier
     if (startLink != null &&
         startPt != null &&
         isSelectionPointInHorizontalBand(_box, startPt)) {
-      final LeaderLayer layer = _startHandleLayer.layer ??= LeaderLayer(
+      final LayerHandle<LeaderLayer> handle = _startHandleLayer ??=
+          LayerHandle<LeaderLayer>();
+      final LeaderLayer layer = handle.layer ??= LeaderLayer(
         link: startLink,
         offset: offset + startPt.localPosition,
       );
@@ -4869,8 +4925,9 @@ final class _MarkdownTextSelectable extends ChangeNotifier
         ..link = startLink
         ..offset = offset + startPt.localPosition;
       context.pushLayer(layer, _paintNothing, Offset.zero);
-    } else {
-      _startHandleLayer.layer = null;
+    } else if (_startHandleLayer != null) {
+      _startHandleLayer!.layer = null;
+      _startHandleLayer = null;
     }
 
     final LayerLink? endLink = _endHandleLink;
@@ -4878,7 +4935,9 @@ final class _MarkdownTextSelectable extends ChangeNotifier
     if (endLink != null &&
         endPt != null &&
         isSelectionPointInHorizontalBand(_box, endPt)) {
-      final LeaderLayer layer = _endHandleLayer.layer ??= LeaderLayer(
+      final LayerHandle<LeaderLayer> handle = _endHandleLayer ??=
+          LayerHandle<LeaderLayer>();
+      final LeaderLayer layer = handle.layer ??= LeaderLayer(
         link: endLink,
         offset: offset + endPt.localPosition,
       );
@@ -4886,8 +4945,9 @@ final class _MarkdownTextSelectable extends ChangeNotifier
         ..link = endLink
         ..offset = offset + endPt.localPosition;
       context.pushLayer(layer, _paintNothing, Offset.zero);
-    } else {
-      _endHandleLayer.layer = null;
+    } else if (_endHandleLayer != null) {
+      _endHandleLayer!.layer = null;
+      _endHandleLayer = null;
     }
   }
 
@@ -5656,9 +5716,16 @@ bool revealSelectionEndpointInHorizontalOverflow(
   RenderBox leafBox,
   SelectionPoint? endpoint,
 ) {
-  if (endpoint == null || !leafBox.attached || !leafBox.hasSize) {
+  if (RenderHorizontalOverflowBox._activeOverflowingBoxCount == 0 ||
+      endpoint == null ||
+      !leafBox.attached ||
+      !leafBox.hasSize) {
     return false;
   }
+  assert(() {
+    RenderHorizontalOverflowBox.debugOverflowAncestorWalkCount++;
+    return true;
+  }());
   bool scrolled = false;
   final Rect caretRect = Rect.fromLTWH(
     endpoint.localPosition.dx,
@@ -5687,9 +5754,15 @@ bool revealSelectionEndpointInHorizontalOverflow(
 /// Returns `true` when [leafBox] sits beneath at least one overflowing
 /// [RenderHorizontalOverflowBox] within the same sliver or viewport.
 bool _hasOverflowingHorizontalAncestor(RenderBox leafBox) {
-  if (!leafBox.attached || !leafBox.hasSize) {
+  if (RenderHorizontalOverflowBox._activeOverflowingBoxCount == 0 ||
+      !leafBox.attached ||
+      !leafBox.hasSize) {
     return false;
   }
+  assert(() {
+    RenderHorizontalOverflowBox.debugOverflowAncestorWalkCount++;
+    return true;
+  }());
   RenderObject? ancestor = leafBox.parent;
   while (ancestor != null &&
       ancestor is! RenderSliver &&
@@ -5705,9 +5778,15 @@ bool _hasOverflowingHorizontalAncestor(RenderBox leafBox) {
 /// Returns `true` when [localPosition] on [leafBox] lies inside the visible
 /// horizontal band of every overflowing [RenderHorizontalOverflowBox] ancestor.
 bool isLocalPointInHorizontalBand(RenderBox leafBox, Offset localPosition) {
-  if (!leafBox.attached || !leafBox.hasSize) {
+  if (RenderHorizontalOverflowBox._activeOverflowingBoxCount == 0 ||
+      !leafBox.attached ||
+      !leafBox.hasSize) {
     return true;
   }
+  assert(() {
+    RenderHorizontalOverflowBox.debugOverflowAncestorWalkCount++;
+    return true;
+  }());
   RenderObject? ancestor = leafBox.parent;
   while (ancestor != null &&
       ancestor is! RenderSliver &&
@@ -5853,13 +5932,13 @@ final class _HorizontalOverflowElement extends SingleChildRenderObjectElement {
   @override
   void mount(Element? parent, Object? newSlot) {
     super.mount(parent, newSlot);
-    renderObject.onOverflowStateChanged = _handleOverflowStateChanged;
+    renderObject._element = this;
   }
 
   @override
   void activate() {
     super.activate();
-    renderObject.onOverflowStateChanged = _handleOverflowStateChanged;
+    renderObject._element = this;
     if (_focusAttachment != null) {
       _reparentFocusNode();
     }
@@ -5874,11 +5953,13 @@ final class _HorizontalOverflowElement extends SingleChildRenderObjectElement {
   @override
   void unmount() {
     final RenderHorizontalOverflowBox ro = renderObject;
-    ro.onOverflowStateChanged = null;
-    ro.hasKeyboardFocus = false;
-    ro.setKeyboardScrolling(false);
-    ro._debugFocusNode = null;
-    _disposeFocusNode();
+    ro._element = null;
+    if (_focusNode != null) {
+      ro.hasKeyboardFocus = false;
+      ro.setKeyboardScrolling(false);
+      ro._debugFocusNode = null;
+      _disposeFocusNode();
+    }
     super.unmount();
   }
 
@@ -6054,9 +6135,21 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
   double? _triggerWidth;
   double? _expandedChildWidth;
 
+  static int _activeOverflowingBoxCount = 0;
+
+  /// Ancestor-chain walks performed by horizontal-overflow selection helpers
+  /// in debug builds.
+  @visibleForTesting
+  static int debugOverflowAncestorWalkCount = 0;
+
+  /// Count of attached [RenderHorizontalOverflowBox]es currently overflowing.
+  @visibleForTesting
+  static int get debugActiveOverflowingBoxCount => _activeOverflowingBoxCount;
+
   double _scrollOffset = 0.0;
   double _maxScrollOffset = 0.0;
   bool _isOverflowing = false;
+  bool _countedAsOverflowing = false;
   bool _overflowNotifyScheduled = false;
   bool _isPointerInside = false;
   bool _isScrollbarHovered = false;
@@ -6067,10 +6160,10 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
   bool _hasPendingContentPaint = false;
   bool _hasPendingScrollPaint = false;
 
-  final LayerHandle<ClipRectLayer> _clipLayer = LayerHandle<ClipRectLayer>();
+  LayerHandle<ClipRectLayer>? _clipLayer;
   HorizontalOverflowPanRecognizer? _panRecognizer;
   ScrollbarThumbDragRecognizer? _thumbDragRecognizer;
-  VoidCallback? _onOverflowStateChanged;
+  _HorizontalOverflowElement? _element;
   FocusNode? _debugFocusNode;
 
   /// Current text direction governing overflow anchoring and scroll sign.
@@ -6111,7 +6204,11 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
 
   /// Whether a composited clip layer is currently retained.
   @visibleForTesting
-  bool get debugHasClipLayer => _clipLayer.layer != null;
+  bool get debugHasClipLayer => _clipLayer?.layer != null;
+
+  /// Whether a `LayerHandle<ClipRectLayer>` has been allocated for this box.
+  @visibleForTesting
+  bool get debugHasClipLayerHandle => _clipLayer != null;
 
   /// Whether the element has allocated a [FocusNode] for this box.
   @visibleForTesting
@@ -6141,13 +6238,11 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
   @visibleForTesting
   bool get debugHasKeyboardFocus => _hasKeyboardFocus;
 
-  set onOverflowStateChanged(VoidCallback? value) {
-    _onOverflowStateChanged = value;
-  }
-
   @override
   void markNeedsPaint() {
-    _hasPendingContentPaint = true;
+    if (_maxScrollOffset > 0.0) {
+      _hasPendingContentPaint = true;
+    }
     super.markNeedsPaint();
   }
 
@@ -6369,7 +6464,27 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
     return _setScrollOffset(_scrollOffset - shiftX);
   }
 
+  void _syncOverflowingCount() {
+    final bool shouldCount = attached && _isOverflowing;
+    if (shouldCount == _countedAsOverflowing) {
+      return;
+    }
+    _countedAsOverflowing = shouldCount;
+    if (shouldCount) {
+      _activeOverflowingBoxCount++;
+    } else {
+      _activeOverflowingBoxCount--;
+      assert(_activeOverflowingBoxCount >= 0);
+    }
+  }
+
   void _updateOverflowMetrics(double maxScroll) {
+    if (maxScroll <= 0.0 &&
+        !_isOverflowing &&
+        _maxScrollOffset == 0.0 &&
+        _scrollOffset == 0.0) {
+      return;
+    }
     final bool nextOverflowing = maxScroll > 0.0;
     final double nextOffset = _scrollOffset.clamp(0.0, maxScroll);
     final bool changed =
@@ -6381,12 +6496,18 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
     _scrollOffset = nextOffset;
     _isOverflowing = nextOverflowing;
     if (!nextOverflowing) {
-      _clipLayer.layer = null;
+      if (_clipLayer != null) {
+        _clipLayer!.layer = null;
+        _clipLayer = null;
+      }
       _isPointerInside = false;
       _isScrollbarHovered = false;
       _isPanning = false;
       _isThumbDragging = false;
       _isKeyboardScrolling = false;
+    }
+    if (overflowToggled) {
+      _syncOverflowingCount();
     }
     if (changed) {
       markNeedsSemanticsUpdate();
@@ -6406,7 +6527,7 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
       if (!attached) {
         return;
       }
-      _onOverflowStateChanged?.call();
+      _element?._handleOverflowStateChanged();
     });
   }
 
@@ -6561,27 +6682,41 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
   }
 
   @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _syncOverflowingCount();
+  }
+
+  @override
   void detach() {
-    _isPointerInside = false;
-    _isScrollbarHovered = false;
-    _isPanning = false;
-    _isThumbDragging = false;
-    _isKeyboardScrolling = false;
-    _hasPendingContentPaint = false;
-    _hasPendingScrollPaint = false;
-    _clipLayer.layer = null;
+    if (_isOverflowing || _clipLayer != null) {
+      _isPointerInside = false;
+      _isScrollbarHovered = false;
+      _isPanning = false;
+      _isThumbDragging = false;
+      _isKeyboardScrolling = false;
+      _hasPendingContentPaint = false;
+      _hasPendingScrollPaint = false;
+      _clipLayer?.layer = null;
+      _clipLayer = null;
+    }
     super.detach();
+    _syncOverflowingCount();
   }
 
   @override
   void dispose() {
-    _onOverflowStateChanged = null;
+    _element = null;
     _debugFocusNode = null;
-    _clipLayer.layer = null;
+    if (_clipLayer != null) {
+      _clipLayer!.layer = null;
+      _clipLayer = null;
+    }
     _panRecognizer?.dispose();
     _panRecognizer = null;
     _thumbDragRecognizer?.dispose();
     _thumbDragRecognizer = null;
+    _syncOverflowingCount();
     super.dispose();
   }
 
@@ -6686,32 +6821,40 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
   }
 
   BoxConstraints _childConstraints(BoxConstraints parent) {
+    final double? trigger = _triggerWidth;
+    final double? expanded = _expandedChildWidth;
+    if (trigger == null || expanded == null) {
+      if (parent.minHeight == 0.0 && !parent.maxHeight.isFinite) {
+        return const BoxConstraints();
+      }
+      final double vPad = _vPad;
+      final double minH = math.max(0.0, parent.minHeight - vPad);
+      final double maxH = parent.maxHeight.isFinite
+          ? math.max(0.0, parent.maxHeight - vPad)
+          : double.infinity;
+      return BoxConstraints(
+        minWidth: 0.0,
+        maxWidth: double.infinity,
+        minHeight: minH,
+        maxHeight: maxH,
+      );
+    }
     final double vPad = _vPad;
     final double minH = math.max(0.0, parent.minHeight - vPad);
     final double maxH = parent.maxHeight.isFinite
         ? math.max(0.0, parent.maxHeight - vPad)
         : double.infinity;
-    final double? trigger = _triggerWidth;
-    final double? expanded = _expandedChildWidth;
-    if (trigger != null && expanded != null) {
-      final double avail = parent.maxWidth.isFinite
-          ? math.max(0.0, parent.maxWidth - _hPad)
-          : expanded;
-      final double childW = resolveNestedContainerOverflowWidth(
-        availableWidth: avail,
-        triggerWidth: trigger,
-        expandedChildWidth: expanded,
-      ).layoutWidth;
-      return BoxConstraints(
-        minWidth: childW,
-        maxWidth: childW,
-        minHeight: minH,
-        maxHeight: maxH,
-      );
-    }
+    final double avail = parent.maxWidth.isFinite
+        ? math.max(0.0, parent.maxWidth - _hPad)
+        : expanded;
+    final double childW = resolveNestedContainerOverflowWidth(
+      availableWidth: avail,
+      triggerWidth: trigger,
+      expandedChildWidth: expanded,
+    ).layoutWidth;
     return BoxConstraints(
-      minWidth: 0.0,
-      maxWidth: double.infinity,
+      minWidth: childW,
+      maxWidth: childW,
       minHeight: minH,
       maxHeight: maxH,
     );
@@ -6754,27 +6897,32 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
   @override
   void performLayout() {
     final RenderBox? c = child;
-    final double hPad = _hPad;
-    final double vPad = _vPad;
+    final EdgeInsets? pad = _resolvedPadding;
+    final double hPad = pad?.horizontal ?? 0.0;
+    final double vPad = pad?.vertical ?? 0.0;
     if (c == null) {
       size = constraints.constrain(Size(hPad, vPad));
       _updateOverflowMetrics(0.0);
       return;
     }
     c.layout(_childConstraints(constraints), parentUsesSize: true);
-    final double totalW = c.size.width + hPad;
+    final double childW = c.size.width;
+    final double totalW = childW + hPad;
     final double constrainedW = constraints.constrainWidth(totalW);
-    final double maxScroll = math.max(0.0, totalW - constrainedW);
+    final double maxScroll = totalW > constrainedW
+        ? totalW - constrainedW
+        : 0.0;
+    final double padTop = pad?.top ?? 0.0;
     final double extraBottom = (maxScroll > 0.0 && _showScrollbar)
-        ? math.max(0.0, _scrollbarBandExtent - _padBottom)
+        ? math.max(0.0, _scrollbarBandExtent - (pad?.bottom ?? 0.0))
         : 0.0;
     final double totalH = c.size.height + vPad + extraBottom;
     size = constraints.constrain(Size(totalW, totalH));
     _updateOverflowMetrics(maxScroll);
-    (c.parentData! as BoxParentData).offset = Offset(
-      _childOffsetX(c.size.width),
-      _padTop,
-    );
+    final double dx = _childOffsetX(childW);
+    (c.parentData! as BoxParentData).offset = (dx == 0.0 && padTop == 0.0)
+        ? Offset.zero
+        : Offset(dx, padTop);
   }
 
   @override
@@ -6941,15 +7089,18 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
 
   @override
   void paint(PaintingContext context, Offset offset) {
-    final bool scrollOnly = _hasPendingScrollPaint && !_hasPendingContentPaint;
-    _hasPendingContentPaint = false;
-    _hasPendingScrollPaint = false;
     if (_maxScrollOffset <= 0.0) {
-      _clipLayer.layer = null;
+      _hasPendingContentPaint = false;
+      _hasPendingScrollPaint = false;
       super.paint(context, offset);
       return;
     }
-    _clipLayer.layer = context.pushClipRect(
+    final bool scrollOnly = _hasPendingScrollPaint && !_hasPendingContentPaint;
+    _hasPendingContentPaint = false;
+    _hasPendingScrollPaint = false;
+    final LayerHandle<ClipRectLayer> clipHandle = _clipLayer ??=
+        LayerHandle<ClipRectLayer>();
+    clipHandle.layer = context.pushClipRect(
       needsCompositing,
       offset,
       Offset.zero & size,
@@ -6957,7 +7108,7 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
           ? (PaintingContext ctx, Offset off) =>
                 paintInsideHorizontalScroll(() => super.paint(ctx, off))
           : super.paint,
-      oldLayer: _clipLayer.layer,
+      oldLayer: clipHandle.layer,
     );
     if (_showScrollbar) {
       final double bandExtent = _scrollbarBandExtent;

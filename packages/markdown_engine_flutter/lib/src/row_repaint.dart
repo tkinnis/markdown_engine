@@ -4,6 +4,42 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/widgets.dart';
 
+/// Package-internal interface for render boxes that expose their laid-out
+/// alphabetic baseline directly without populating `RenderBox._cachedBaselines`.
+abstract interface class DirectAlphabeticBaselineBox {
+  /// Sentinel returned by [directAlphabeticBaseline] when this box cannot
+  /// report its laid-out alphabetic baseline directly and the parent must fall
+  /// back to `RenderBox.getDistanceToBaseline` on its direct child.
+  static const double useFallback = double.nan;
+
+  /// Laid-out alphabetic baseline offset from the top of this box, `null` when
+  /// the box definitively has no alphabetic baseline, or [useFallback] when
+  /// the parent must fall back to `getDistanceToBaseline`.
+  ///
+  /// Implementations must never call `getDistanceToBaseline` on their own
+  /// children here, because this getter runs while the parent is laying out.
+  double? get directAlphabeticBaseline;
+}
+
+double? _readDirectAlphabeticBaseline(
+  RenderBox child, {
+  bool countFallback = false,
+}) {
+  if (child case final DirectAlphabeticBaselineBox direct) {
+    final double? value = direct.directAlphabeticBaseline;
+    if (value == null || !value.isNaN) {
+      return value;
+    }
+  }
+  if (countFallback) {
+    assert(() {
+      RenderMarkdownItemRow.debugBaselineMapFallbackCount++;
+      return true;
+    }());
+  }
+  return child.getDistanceToBaseline(TextBaseline.alphabetic, onlyReal: true);
+}
+
 /// Whether the innermost row or list item box painting now paints because
 /// something inside it changed (`true`), or because an ancestor repainted
 /// (`false`), or `null` outside every such box.
@@ -156,7 +192,8 @@ final class FirstChildBaselineColumn extends Column {
 }
 
 /// Render box backing [FirstChildBaselineColumn].
-final class RenderFirstChildBaselineColumn extends RenderFlex {
+final class RenderFirstChildBaselineColumn extends RenderFlex
+    implements DirectAlphabeticBaselineBox {
   /// Creates a [RenderFirstChildBaselineColumn].
   RenderFirstChildBaselineColumn({
     super.direction,
@@ -207,6 +244,30 @@ final class RenderFirstChildBaselineColumn extends RenderFlex {
     }
     final double? result = child.getDryBaseline(childConstraints, baseline);
     return result == null ? null : dy + result;
+  }
+
+  @override
+  double? get directAlphabeticBaseline {
+    RenderBox? child = firstChild;
+    int i = 0;
+    while (child != null && i < _firstBaselineChildIndex) {
+      child = (child.parentData! as FlexParentData).nextSibling;
+      i++;
+    }
+    if (child == null) {
+      return null;
+    }
+    if (child case final DirectAlphabeticBaselineBox direct) {
+      final double? result = direct.directAlphabeticBaseline;
+      if (result == null) {
+        return null;
+      }
+      if (result.isNaN) {
+        return DirectAlphabeticBaselineBox.useFallback;
+      }
+      return result + (child.parentData! as BoxParentData).offset.dy;
+    }
+    return DirectAlphabeticBaselineBox.useFallback;
   }
 
   @override
@@ -324,14 +385,8 @@ final class RenderMarkdownBaselineLeaderRow extends RenderFlex {
     if (leader == null || content == null || identical(leader, content)) {
       return;
     }
-    final double? leaderBaseline = leader.getDistanceToBaseline(
-      TextBaseline.alphabetic,
-      onlyReal: true,
-    );
-    final double? contentBaseline = content.getDistanceToBaseline(
-      TextBaseline.alphabetic,
-      onlyReal: true,
-    );
+    final double? leaderBaseline = _readDirectAlphabeticBaseline(leader);
+    final double? contentBaseline = _readDirectAlphabeticBaseline(content);
     if (leaderBaseline == null || contentBaseline == null) {
       return;
     }
@@ -377,7 +432,8 @@ final class MarkdownItemRow extends Row {
 }
 
 /// Render box of a [MarkdownItemRow].
-final class RenderMarkdownItemRow extends RenderFlex {
+final class RenderMarkdownItemRow extends RenderFlex
+    implements DirectAlphabeticBaselineBox {
   /// Creates a [RenderMarkdownItemRow].
   RenderMarkdownItemRow({
     super.direction,
@@ -421,6 +477,16 @@ final class RenderMarkdownItemRow extends RenderFlex {
     return super.computeDryBaseline(constraints, baseline);
   }
 
+  /// Fallbacks to `RenderBox.getDistanceToBaseline` (which allocates
+  /// `RenderBox._cachedBaselines`) during [performLayout], counted in debug
+  /// builds only.
+  @visibleForTesting
+  static int debugBaselineMapFallbackCount = 0;
+
+  @override
+  double get directAlphabeticBaseline =>
+      _alignedBaseline ?? DirectAlphabeticBaselineBox.useFallback;
+
   @override
   double? computeDistanceToActualBaseline(TextBaseline baseline) {
     if (baseline == TextBaseline.alphabetic && _alignedBaseline != null) {
@@ -438,15 +504,22 @@ final class RenderMarkdownItemRow extends RenderFlex {
     if (marker == null || content == null || identical(marker, content)) {
       return;
     }
-    final double? markerBaseline = marker.getDistanceToBaseline(
-      TextBaseline.alphabetic,
-      onlyReal: true,
+    final double? markerBaseline = _readDirectAlphabeticBaseline(
+      marker,
+      countFallback: true,
     );
-    final double? contentBaseline = content.getDistanceToBaseline(
-      TextBaseline.alphabetic,
-      onlyReal: true,
+    if (markerBaseline == null) {
+      return;
+    }
+    final double? contentBaseline = _readDirectAlphabeticBaseline(
+      content,
+      countFallback: true,
     );
-    if (markerBaseline == null || contentBaseline == null) {
+    if (contentBaseline == null) {
+      return;
+    }
+    if (markerBaseline == contentBaseline) {
+      _alignedBaseline = markerBaseline;
       return;
     }
     final ({

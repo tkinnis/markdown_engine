@@ -66,6 +66,7 @@ final class MarkdownBlockRenderContext {
     this.adaptiveRowBoundaries = false,
     this.documentOptions,
     this.nestedInsetMemo,
+    this.nestedInsetCheckedShallow = false,
   }) : nestedBlockWrap =
            (spanRoot != null && !suppressNestedBlockScope ? 1 : 0) |
            (blockAnchors != null && !suppressNestedBlockScope ? 2 : 0);
@@ -162,6 +163,11 @@ final class MarkdownBlockRenderContext {
   /// container reaching nesting depth `>= 3` and `null` on shallow subtrees.
   final Map<Object, double>? nestedInsetMemo;
 
+  /// Whether an enclosing container has already verified that this subtree
+  /// stays below the deep-nesting threshold, avoiding redundant descendant
+  /// scans.
+  final bool nestedInsetCheckedShallow;
+
   /// What wraps a block built inside another block, from this context's own
   /// fields: bit `1` a [MarkdownBlockScope] on [spanRoot], bit `2` a
   /// [MarkdownBlockAnchor] in [blockAnchors]; `0` when nothing does.
@@ -206,6 +212,7 @@ final class MarkdownBlockRenderContext {
       adaptiveRowBoundaries: adaptiveRowBoundaries,
       documentOptions: documentOptions,
       nestedInsetMemo: nestedInsetMemo,
+      nestedInsetCheckedShallow: nestedInsetCheckedShallow,
     );
   }
 
@@ -240,6 +247,42 @@ final class MarkdownBlockRenderContext {
       adaptiveRowBoundaries: adaptiveRowBoundaries,
       documentOptions: documentOptions,
       nestedInsetMemo: memo,
+      nestedInsetCheckedShallow: false,
+    );
+  }
+
+  /// Returns a derived context marking this subtree as already verified shallow
+  /// so descendant containers skip deep-nesting scans.
+  MarkdownBlockRenderContext withShallowNestedSubtree() {
+    if (nestedInsetCheckedShallow || nestedInsetMemo != null) {
+      return this;
+    }
+    return MarkdownBlockRenderContext(
+      theme: theme,
+      delegates: delegates,
+      urlPolicy: urlPolicy,
+      headingSlugStyle: headingSlugStyle,
+      resolveHtml: resolveHtml,
+      renderOptions: renderOptions,
+      controller: controller,
+      blockRegistry: blockRegistry,
+      textAlign: textAlign,
+      listDepth: listDepth,
+      remoteImagesApproved: remoteImagesApproved,
+      onRequestLoadRemoteImages: onRequestLoadRemoteImages,
+      streamActiveListenable: streamActiveListenable,
+      environment: environment,
+      resolvedBodyStyle: resolvedBodyStyle,
+      spanRoot: spanRoot,
+      suppressNestedBlockScope: suppressNestedBlockScope,
+      inlinePositionSpan: inlinePositionSpan,
+      softBreakAsHardBreak: softBreakAsHardBreak,
+      blockAnchors: blockAnchors,
+      listMarkerPainters: listMarkerPainters,
+      adaptiveRowBoundaries: adaptiveRowBoundaries,
+      documentOptions: documentOptions,
+      nestedInsetMemo: null,
+      nestedInsetCheckedShallow: true,
     );
   }
 
@@ -277,6 +320,7 @@ final class MarkdownBlockRenderContext {
       adaptiveRowBoundaries: adaptiveRowBoundaries,
       documentOptions: documentOptions,
       nestedInsetMemo: nestedInsetMemo,
+      nestedInsetCheckedShallow: nestedInsetCheckedShallow,
     );
   }
 
@@ -310,6 +354,7 @@ final class MarkdownBlockRenderContext {
       adaptiveRowBoundaries: adaptiveRowBoundaries,
       documentOptions: documentOptions,
       nestedInsetMemo: nestedInsetMemo,
+      nestedInsetCheckedShallow: nestedInsetCheckedShallow,
     );
   }
 
@@ -344,6 +389,7 @@ final class MarkdownBlockRenderContext {
       adaptiveRowBoundaries: adaptiveRowBoundaries,
       documentOptions: documentOptions,
       nestedInsetMemo: nestedInsetMemo,
+      nestedInsetCheckedShallow: nestedInsetCheckedShallow,
     );
   }
 
@@ -380,6 +426,7 @@ final class MarkdownBlockRenderContext {
       adaptiveRowBoundaries: adaptiveRowBoundaries,
       documentOptions: documentOptions,
       nestedInsetMemo: nestedInsetMemo,
+      nestedInsetCheckedShallow: nestedInsetCheckedShallow,
     );
   }
 
@@ -410,7 +457,8 @@ final class MarkdownBlockRenderContext {
           identical(listMarkerPainters, other.listMarkerPainters) &&
           adaptiveRowBoundaries == other.adaptiveRowBoundaries &&
           documentOptions == other.documentOptions &&
-          (nestedInsetMemo != null) == (other.nestedInsetMemo != null);
+          (nestedInsetMemo != null) == (other.nestedInsetMemo != null) &&
+          nestedInsetCheckedShallow == other.nestedInsetCheckedShallow;
 
   @override
   int get hashCode => Object.hash(
@@ -439,6 +487,7 @@ final class MarkdownBlockRenderContext {
       adaptiveRowBoundaries,
       documentOptions,
       nestedInsetMemo != null,
+      nestedInsetCheckedShallow,
     ),
   );
 }
@@ -791,43 +840,52 @@ Widget buildMarkdownListItemRow(
   double? itemTriggerWidth;
   double? itemExpandedWidth;
   if (renderContext.nestedInsetMemo == null &&
-      _hasDeepNesting(item, fallbackOptions: renderContext.documentOptions)) {
-    final MarkdownThemeData theme = renderContext.theme;
-    final MarkdownListMetrics lm = theme.listMetrics;
-    final double ownInset =
-        (item.isTaskItem
-            ? lm.effectiveCheckboxSize(theme.fontSize)
-            : (plan.ordered
-                  ? plan.orderedWidth
-                  : lm.effectiveUnorderedMarkerWidth(theme.fontSize))) +
-        lm.effectiveMarkerGap(theme.fontSize);
-    final Map<Object, double> memo = <Object, double>{};
-    assert(() {
-      debugNestedInsetPrePassCount++;
-      return true;
-    }());
-    double maxChildInset = 0.0;
-    for (int i = 0; i < item.children.length; i++) {
-      final double childInset = populateNestedInsetMemo(
-        item.children[i],
-        theme,
-        theme.fontSize,
-        plan.env.textScaler,
-        memo,
-        fallbackOptions: renderContext.documentOptions,
-      );
-      if (childInset > maxChildInset) {
-        maxChildInset = childInset;
-      }
-    }
-    final double minContentW = theme.blockMetrics
-        .effectiveMinNestedContentWidth(
+      !renderContext.nestedInsetCheckedShallow &&
+      _listHasPotentialContainer(item.children)) {
+    final bool deep = _checkDeepNesting(
+      item,
+      fallbackOptions: renderContext.documentOptions,
+    );
+    if (deep) {
+      final MarkdownThemeData theme = renderContext.theme;
+      final MarkdownListMetrics lm = theme.listMetrics;
+      final double ownInset =
+          (item.isTaskItem
+              ? lm.effectiveCheckboxSize(theme.fontSize)
+              : (plan.ordered
+                    ? plan.orderedWidth
+                    : lm.effectiveUnorderedMarkerWidth(theme.fontSize))) +
+          lm.effectiveMarkerGap(theme.fontSize);
+      final Map<Object, double> memo = <Object, double>{};
+      assert(() {
+        debugNestedInsetPrePassCount++;
+        return true;
+      }());
+      double maxChildInset = 0.0;
+      for (int i = 0; i < item.children.length; i++) {
+        final double childInset = populateNestedInsetMemo(
+          item.children[i],
+          theme,
           theme.fontSize,
-          textScaler: plan.env.textScaler,
+          plan.env.textScaler,
+          memo,
+          fallbackOptions: renderContext.documentOptions,
         );
-    itemTriggerWidth = ownInset + minContentW;
-    itemExpandedWidth = ownInset + maxChildInset + minContentW;
-    effectiveContext = renderContext.withNestedInsetMemo(memo);
+        if (childInset > maxChildInset) {
+          maxChildInset = childInset;
+        }
+      }
+      final double minContentW = theme.blockMetrics
+          .effectiveMinNestedContentWidth(
+            theme.fontSize,
+            textScaler: plan.env.textScaler,
+          );
+      itemTriggerWidth = ownInset + minContentW;
+      itemExpandedWidth = ownInset + maxChildInset + minContentW;
+      effectiveContext = renderContext.withNestedInsetMemo(memo);
+    } else {
+      effectiveContext = renderContext.withShallowNestedSubtree();
+    }
   }
   Widget built = _buildListItem(
     context,
@@ -1326,6 +1384,14 @@ Widget buildMarkdownBlockWidget(
 @visibleForTesting
 int debugNestedInsetPrePassCount = 0;
 
+/// Count of recursive deep-nesting structural walks executed in debug builds.
+@visibleForTesting
+int debugDeepNestingCheckCount = 0;
+
+/// Count of [isVisuallyEmptyBlock] evaluations executed in debug builds.
+@visibleForTesting
+int debugVisuallyEmptyCheckCount = 0;
+
 final Expando<
   ({String blockId, MarkdownOptions options, ResolvedHtmlFragment fragment})
 >
@@ -1378,6 +1444,9 @@ ResolvedHtmlFragment resolveHtmlBlockForRender(
   return parsed;
 }
 
+bool _canBeVisuallyEmpty(MarkdownBlockNode block, bool showFrontmatter) =>
+    block is HtmlBlockNode || (!showFrontmatter && block is FrontmatterNode);
+
 /// Returns whether [block] renders no visible content (for example a hidden
 /// [FrontmatterNode] or an [HtmlBlockNode] whose resolved fragment has no
 /// entries, blocks, or fallback plain text).
@@ -1386,6 +1455,10 @@ bool isVisuallyEmptyBlock(
   required bool showFrontmatter,
   MarkdownOptions? fallbackOptions,
 }) {
+  assert(() {
+    debugVisuallyEmptyCheckCount++;
+    return true;
+  }());
   if (block is FrontmatterNode) {
     return !showFrontmatter;
   }
@@ -1401,6 +1474,55 @@ bool isVisuallyEmptyBlock(
   return false;
 }
 
+/// Returns the index of the last block in [blocks] that is not visually empty,
+/// or `-1` when every block in [blocks] is visually empty.
+///
+/// Scans backwards from the end so documents whose final block is visible
+/// finish in a single check.
+int findLastVisibleBlockIndex(
+  List<MarkdownBlockNode> blocks, {
+  required bool showFrontmatter,
+  MarkdownOptions? fallbackOptions,
+}) {
+  for (int i = blocks.length - 1; i >= 0; i--) {
+    final MarkdownBlockNode block = blocks[i];
+    if (!_canBeVisuallyEmpty(block, showFrontmatter) ||
+        !isVisuallyEmptyBlock(
+          block,
+          showFrontmatter: showFrontmatter,
+          fallbackOptions: fallbackOptions,
+        )) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/// Returns whether the top-level block at [index] of [blocks] receives bottom
+/// block spacing, using a precomputed [lastVisibleIndex] from
+/// [findLastVisibleBlockIndex] in `O(1)` time.
+bool blockIndexHasBottomSpacing(
+  List<MarkdownBlockNode> blocks,
+  int index, {
+  required int lastVisibleIndex,
+  required bool showFrontmatter,
+  required bool trailingSpacing,
+  MarkdownOptions? fallbackOptions,
+}) {
+  if (!trailingSpacing && index >= lastVisibleIndex) {
+    return false;
+  }
+  final MarkdownBlockNode block = blocks[index];
+  if (!_canBeVisuallyEmpty(block, showFrontmatter)) {
+    return true;
+  }
+  return !isVisuallyEmptyBlock(
+    block,
+    showFrontmatter: showFrontmatter,
+    fallbackOptions: fallbackOptions,
+  );
+}
+
 /// Returns whether the top-level block at [index] of [blocks] receives bottom
 /// block spacing.
 ///
@@ -1414,26 +1536,121 @@ bool listIndexHasBottomSpacing(
   required bool trailingSpacing,
   MarkdownOptions? fallbackOptions,
 }) {
-  if (isVisuallyEmptyBlock(
-    blocks[index],
-    showFrontmatter: showFrontmatter,
-    fallbackOptions: fallbackOptions,
-  )) {
+  final MarkdownBlockNode current = blocks[index];
+  if (_canBeVisuallyEmpty(current, showFrontmatter) &&
+      isVisuallyEmptyBlock(
+        current,
+        showFrontmatter: showFrontmatter,
+        fallbackOptions: fallbackOptions,
+      )) {
     return false;
   }
   if (trailingSpacing) {
     return true;
   }
   for (int j = index + 1; j < blocks.length; j++) {
-    if (!isVisuallyEmptyBlock(
-      blocks[j],
-      showFrontmatter: showFrontmatter,
-      fallbackOptions: fallbackOptions,
-    )) {
+    final MarkdownBlockNode next = blocks[j];
+    if (!_canBeVisuallyEmpty(next, showFrontmatter) ||
+        !isVisuallyEmptyBlock(
+          next,
+          showFrontmatter: showFrontmatter,
+          fallbackOptions: fallbackOptions,
+        )) {
       return true;
     }
   }
   return false;
+}
+
+bool _isPotentialNestedContainer(MarkdownBlockNode node) =>
+    node is! ParagraphNode &&
+    node is! HeadingNode &&
+    node is! CodeBlockNode &&
+    node is! TableNode &&
+    node is! ThematicBreakNode &&
+    node is! MathBlockNode &&
+    node is! FrontmatterNode;
+
+bool _listHasPotentialContainer(List<MarkdownBlockNode> blocks) {
+  for (int i = 0; i < blocks.length; i++) {
+    if (_isPotentialNestedContainer(blocks[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool _containerHasPotentialChildContainer(MarkdownBlockNode node) {
+  switch (node) {
+    case BlockQuoteNode():
+      return _listHasPotentialContainer(node.children);
+    case AlertNode():
+      return _listHasPotentialContainer(node.children);
+    case ListNode():
+      for (int i = 0; i < node.items.length; i++) {
+        if (_listHasPotentialContainer(node.items[i].children)) {
+          return true;
+        }
+      }
+      return false;
+    case ListItemNode():
+      return _listHasPotentialContainer(node.children);
+    case DefinitionListNode():
+      for (int g = 0; g < node.groups.length; g++) {
+        final List<List<MarkdownBlockNode>> defs = node.groups[g].definitions;
+        for (int d = 0; d < defs.length; d++) {
+          if (_listHasPotentialContainer(defs[d])) {
+            return true;
+          }
+        }
+      }
+      return false;
+    case DetailsBlockNode():
+    case AlignedBlockNode():
+    case FigureBlockNode():
+    case HtmlBlockNode():
+    case FootnoteSectionNode():
+    case FootnoteDefinitionNode():
+      return true;
+    case FrontmatterNode():
+    case HeadingNode():
+    case ParagraphNode():
+    case CodeBlockNode():
+    case TableNode():
+    case ThematicBreakNode():
+    case MathBlockNode():
+      return false;
+  }
+}
+
+final Expando<({MarkdownOptions? options, bool deep})> _deepNestingExpando =
+    Expando<({MarkdownOptions? options, bool deep})>();
+
+bool _checkDeepNesting(
+  MarkdownBlockNode node, {
+  MarkdownOptions? fallbackOptions,
+}) {
+  final Object key = node.contentIdentity;
+  ({MarkdownOptions? options, bool deep})? cached;
+  try {
+    cached = _deepNestingExpando[key];
+  } on ArgumentError {
+    cached = null;
+  }
+  if (cached != null && cached.options == fallbackOptions) {
+    return cached.deep;
+  }
+  assert(() {
+    debugDeepNestingCheckCount++;
+    return true;
+  }());
+  final bool deep = _hasDeepNesting(node, fallbackOptions: fallbackOptions);
+  try {
+    _deepNestingExpando[key] = (options: fallbackOptions, deep: deep);
+  } on ArgumentError {
+    // Compile-time const nodes cannot host Expando values on all runtimes.
+  }
+  return deep;
 }
 
 bool _hasDeepNesting(
@@ -2016,11 +2233,18 @@ MarkdownBlockRenderContext _ensureNestedInsetContext(
   MarkdownBlockRenderContext renderContext, {
   MarkdownRenderEnvironment? env,
 }) {
-  if (renderContext.nestedInsetMemo != null) {
+  if (renderContext.nestedInsetMemo != null ||
+      renderContext.nestedInsetCheckedShallow) {
     return renderContext;
   }
-  if (!_hasDeepNesting(node, fallbackOptions: renderContext.documentOptions)) {
+  if (!_containerHasPotentialChildContainer(node)) {
     return renderContext;
+  }
+  if (!_checkDeepNesting(
+    node,
+    fallbackOptions: renderContext.documentOptions,
+  )) {
+    return renderContext.withShallowNestedSubtree();
   }
   final MarkdownRenderEnvironment resolvedEnv =
       env ??
@@ -2112,15 +2336,26 @@ Widget _buildBlockColumn(
   final MarkdownOptions? fallbackOptions = renderContext.documentOptions;
   bool hasEmpty = false;
   int firstVisibleBlockIndex = -1;
+  int lastVisibleBlockIndex = -1;
+  List<bool>? emptyFlags;
   for (int i = 0; i < blocks.length; i++) {
-    if (isVisuallyEmptyBlock(
-      blocks[i],
-      showFrontmatter: false,
-      fallbackOptions: fallbackOptions,
-    )) {
+    final MarkdownBlockNode block = blocks[i];
+    final bool empty =
+        _canBeVisuallyEmpty(block, false) &&
+        isVisuallyEmptyBlock(
+          block,
+          showFrontmatter: false,
+          fallbackOptions: fallbackOptions,
+        );
+    if (empty) {
       hasEmpty = true;
-    } else if (firstVisibleBlockIndex < 0) {
-      firstVisibleBlockIndex = i;
+      emptyFlags ??= List<bool>.filled(blocks.length, false);
+      emptyFlags[i] = true;
+    } else {
+      if (firstVisibleBlockIndex < 0) {
+        firstVisibleBlockIndex = i;
+      }
+      lastVisibleBlockIndex = i;
     }
   }
   if (!hasEmpty) {
@@ -2160,14 +2395,7 @@ Widget _buildBlockColumn(
         ),
       ),
     );
-    if (gap > 0.0 &&
-        listIndexHasBottomSpacing(
-          blocks,
-          i,
-          showFrontmatter: false,
-          trailingSpacing: false,
-          fallbackOptions: fallbackOptions,
-        )) {
+    if (gap > 0.0 && i < lastVisibleBlockIndex && !emptyFlags![i]) {
       children.add(SizedBox(height: gap));
     }
   }
@@ -3008,12 +3236,6 @@ Widget _buildBlockQuote(
   );
   final MarkdownThemeData theme = effectiveContext.theme;
   final MarkdownBlockMetrics bm = theme.blockMetrics;
-  final double ownInset = containerOwnHorizontalInset(
-    node,
-    theme,
-    theme.fontSize,
-    TextScaler.noScaling,
-  );
   final MarkdownThemeData quoteTheme = theme.copyWith(
     foreground: theme.effectiveBlockquoteForeground,
     codeForeground: theme.codeForeground ?? theme.foreground,
@@ -3068,11 +3290,19 @@ Widget _buildBlockQuote(
         expandWidth: true,
         selectionToken: _selectionTokenOf(node, effectiveContext),
       );
+      if (effectiveContext.nestedInsetMemo == null) {
+        return fastQuote;
+      }
       return _maybeWrapNestedContainerOverflow(
         context,
         node,
         effectiveContext,
-        ownInset: ownInset,
+        ownInset: containerOwnHorizontalInset(
+          node,
+          theme,
+          theme.fontSize,
+          TextScaler.noScaling,
+        ),
         env: env,
         child: fastQuote,
       );
@@ -3105,11 +3335,19 @@ Widget _buildBlockQuote(
     ),
     child: _buildBlockColumn(context, node.children, quoteContext),
   );
+  if (effectiveContext.nestedInsetMemo == null) {
+    return container;
+  }
   return _maybeWrapNestedContainerOverflow(
     context,
     node,
     effectiveContext,
-    ownInset: ownInset,
+    ownInset: containerOwnHorizontalInset(
+      node,
+      theme,
+      theme.fontSize,
+      TextScaler.noScaling,
+    ),
     child: container,
   );
 }
@@ -3126,28 +3364,49 @@ Widget _buildAlert(
   );
   final MarkdownThemeData theme = effectiveContext.theme;
   final MarkdownBlockMetrics bm = theme.blockMetrics;
-  final double ownInset = containerOwnHorizontalInset(
-    node,
-    theme,
-    theme.fontSize,
-    TextScaler.noScaling,
-  );
   final MarkdownAlertBuilder? builder = effectiveContext.delegates.alertBuilder;
   if (builder != null) {
+    final Widget customAlert = builder(
+      context,
+      node,
+      _buildBlockColumn(context, node.children, effectiveContext),
+    );
+    if (effectiveContext.nestedInsetMemo == null) {
+      return customAlert;
+    }
     return _maybeWrapNestedContainerOverflow(
       context,
       node,
       effectiveContext,
-      ownInset: ownInset,
-      child: builder(
-        context,
+      ownInset: containerOwnHorizontalInset(
         node,
-        _buildBlockColumn(context, node.children, effectiveContext),
+        theme,
+        theme.fontSize,
+        TextScaler.noScaling,
       ),
+      child: customAlert,
     );
   }
   final MarkdownAlertColors colors = theme.alertPalette.forKind(node.kind);
   final String glyph = _alertGlyph(node.kind);
+  final Widget iconBadge = Container(
+    width: bm.alertIconBadgeSize,
+    height: bm.alertIconBadgeSize,
+    alignment: Alignment.center,
+    decoration: BoxDecoration(
+      color: colors.border.withValues(alpha: bm.alertIconBadgeFillAlpha),
+      shape: BoxShape.circle,
+    ),
+    child: Text(
+      glyph,
+      style: TextStyle(
+        color: colors.foreground,
+        fontSize: bm.alertIconFontSize,
+        fontWeight: FontWeight.w800,
+        height: 1.0,
+      ),
+    ),
+  );
 
   final Widget alertWidget = Semantics(
     container: true,
@@ -3187,28 +3446,10 @@ Widget _buildAlert(
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  MarkdownSuppressBaseline(
-                    child: Container(
-                      width: bm.alertIconBadgeSize,
-                      height: bm.alertIconBadgeSize,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: colors.border.withValues(
-                          alpha: bm.alertIconBadgeFillAlpha,
-                        ),
-                        shape: BoxShape.circle,
-                      ),
-                      child: Text(
-                        glyph,
-                        style: TextStyle(
-                          color: colors.foreground,
-                          fontSize: bm.alertIconFontSize,
-                          fontWeight: FontWeight.w800,
-                          height: 1.0,
-                        ),
-                      ),
-                    ),
-                  ),
+                  if (effectiveContext.listDepth > 0)
+                    MarkdownSuppressBaseline(child: iconBadge)
+                  else
+                    iconBadge,
                   bm.alertHeaderGap == 8.0
                       ? const SizedBox(width: 8.0)
                       : SizedBox(width: bm.alertHeaderGap),
@@ -3235,11 +3476,19 @@ Widget _buildAlert(
       ),
     ),
   );
+  if (effectiveContext.nestedInsetMemo == null) {
+    return alertWidget;
+  }
   return _maybeWrapNestedContainerOverflow(
     context,
     node,
     effectiveContext,
-    ownInset: ownInset,
+    ownInset: containerOwnHorizontalInset(
+      node,
+      theme,
+      theme.fontSize,
+      TextScaler.noScaling,
+    ),
     child: alertWidget,
   );
 }
@@ -4329,12 +4578,6 @@ Widget _buildDefinitionList(
   );
   final MarkdownThemeData theme = effectiveContext.theme;
   final MarkdownBlockMetrics bm = theme.blockMetrics;
-  final double ownInset = containerOwnHorizontalInset(
-    node,
-    theme,
-    theme.fontSize,
-    TextScaler.noScaling,
-  );
   final EdgeInsetsDirectional indentPadding =
       bm.definitionIndent == 16.0 && bm.definitionTopSpacing == 4.0
       ? _defaultDefinitionIndent
@@ -4351,22 +4594,31 @@ Widget _buildDefinitionList(
   final MarkdownDefinitionListBuilder? builder =
       effectiveContext.delegates.definitionListBuilder;
   if (builder != null) {
+    final Widget customDefList = builder(context, node, <Widget>[
+      for (final DefinitionGroup group in groups)
+        _buildDefinitionGroup(
+          context,
+          group,
+          effectiveContext,
+          indentPadding,
+          contentPadding,
+          selectionToken,
+        ),
+    ]);
+    if (effectiveContext.nestedInsetMemo == null) {
+      return customDefList;
+    }
     return _maybeWrapNestedContainerOverflow(
       context,
       node,
       effectiveContext,
-      ownInset: ownInset,
-      child: builder(context, node, <Widget>[
-        for (final DefinitionGroup group in groups)
-          _buildDefinitionGroup(
-            context,
-            group,
-            effectiveContext,
-            indentPadding,
-            contentPadding,
-            selectionToken,
-          ),
-      ]),
+      ownInset: containerOwnHorizontalInset(
+        node,
+        theme,
+        theme.fontSize,
+        TextScaler.noScaling,
+      ),
+      child: customDefList,
     );
   }
 
@@ -4390,11 +4642,19 @@ Widget _buildDefinitionList(
         ),
     ],
   );
+  if (effectiveContext.nestedInsetMemo == null) {
+    return listWidget;
+  }
   return _maybeWrapNestedContainerOverflow(
     context,
     node,
     effectiveContext,
-    ownInset: ownInset,
+    ownInset: containerOwnHorizontalInset(
+      node,
+      theme,
+      theme.fontSize,
+      TextScaler.noScaling,
+    ),
     child: listWidget,
   );
 }
@@ -4667,11 +4927,13 @@ Widget _buildFootnoteDefinition(
         node.children.length - 1,
       );
       final bool hasVisibleLeading = leadingBlocks.any(
-        (MarkdownBlockNode b) => !isVisuallyEmptyBlock(
-          b,
-          showFrontmatter: false,
-          fallbackOptions: noteContext.documentOptions,
-        ),
+        (MarkdownBlockNode b) =>
+            !_canBeVisuallyEmpty(b, false) ||
+            !isVisuallyEmptyBlock(
+              b,
+              showFrontmatter: false,
+              fallbackOptions: noteContext.documentOptions,
+            ),
       );
       bodyContent = Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,

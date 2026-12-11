@@ -531,8 +531,13 @@ final class _MarkdownViewState extends State<MarkdownView>
       return false;
     }
     for (int i = clampedStart; i < clampedEnd; i++) {
+      final MarkdownBlockNode block = blocks[i];
+      if (block is! HtmlBlockNode &&
+          (showFrontmatter || block is! FrontmatterNode)) {
+        return true;
+      }
       if (!isVisuallyEmptyBlock(
-        blocks[i],
+        block,
         showFrontmatter: showFrontmatter,
         fallbackOptions: fallbackOptions,
       )) {
@@ -2859,15 +2864,21 @@ final class _NonScrollingPayloadHostState
     final bool latePositions = p.delegates.buildersReadPositionsLate;
     final bool anyConsumerBuilder = hasConsumerNodeBuilders(p.delegates);
     final bool baseNeedsScope = latePositions || anyConsumerBuilder;
+    final int lastVisibleIndex = findLastVisibleBlockIndex(
+      visibleBlocks,
+      showFrontmatter: p.showFrontmatter,
+      fallbackOptions: p.document.options,
+    );
 
     final List<Widget> children = List<Widget>.generate(visibleBlocks.length, (
       int index,
     ) {
       final MarkdownBlockNode block = visibleBlocks[index];
       final String blockId = block.blockId;
-      final bool hasBottomSpacing = listIndexHasBottomSpacing(
+      final bool hasBottomSpacing = blockIndexHasBottomSpacing(
         visibleBlocks,
         index,
+        lastVisibleIndex: lastVisibleIndex,
         showFrontmatter: p.showFrontmatter,
         trailingSpacing: false,
         fallbackOptions: p.document.options,
@@ -3018,9 +3029,10 @@ final class _NonScrollingPayloadHostState
           registry: anchors,
           blockId: visibleBlocks[i].blockId,
           bottomSpacing: blockBottomSpacing(
-            hasBottomSpacing: listIndexHasBottomSpacing(
+            hasBottomSpacing: blockIndexHasBottomSpacing(
               visibleBlocks,
               i,
+              lastVisibleIndex: lastVisibleIndex,
               showFrontmatter: p.showFrontmatter,
               trailingSpacing: false,
               fallbackOptions: p.document.options,
