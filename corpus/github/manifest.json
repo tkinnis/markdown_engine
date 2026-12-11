@@ -1060,7 +1060,7 @@
       "differenceIds": [
         "html-document/html-tables"
       ],
-      "description": "505-row HTML <table> with colspan and cell alignment while stripping disallowed <caption> tags.",
+      "description": "HTML <table> with 1 header row and 505 body rows, colspan, and cell alignment while stripping disallowed <caption> tags.",
       "capturedAt": "2026-11-28",
       "capturedMode": "markdown",
       "inputSha256": "5b5cebf1002eeb37d96d0790ffde6d600b6cc6aff8ba9468677d00b221338f17",
@@ -1669,7 +1669,7 @@
       "id": "perf-virtualization-and-selection-containers",
       "mode": "markdown",
       "authority": "preview",
-      "previewDecision": "Opt-in virtualizeContainerItems exposes the items of top-level lists as individual sliver children.",
+      "previewDecision": "virtualizeContainerItems exposes the items of top-level lists as individual sliver children.",
       "section": "keystroke_cost",
       "targetCard": "engine-flutter-container-items",
       "inputPath": "corpus/github/inputs/perf-virtualization-and-selection-containers.md",
@@ -1680,7 +1680,7 @@
         "widgets/chrome-caching",
         "surfaces/long-document-virtualization"
       ],
-      "description": "List and aligned HTML container blocks for opt-in item virtualization.",
+      "description": "List and aligned HTML container blocks for item virtualization.",
       "capturedAt": "2026-11-28",
       "capturedMode": "markdown",
       "inputSha256": "7dbf361535075694ff460b15efa7c141867c650c582eff5457a3fcf44b4dcea7",
