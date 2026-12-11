@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -17,6 +19,8 @@ import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show MarkdownAnchorTarget, MarkdownInlineText;
 import 'package:markdown_engine_flutter/src/list_bullet.dart'
     show MarkdownListBullet, RenderMarkdownListBullet;
+import 'package:markdown_engine_flutter/src/table_span_layout.dart'
+    show MarkdownSpanTable;
 import 'package:tex_math_flutter/tex_math_flutter.dart' show TexMath;
 
 void main() {
@@ -2491,7 +2495,8 @@ Hidden keyboard body[^k1].
         '<kbd>',
       );
 
-      // Colspan is bounded to defaultMaxHtmlColspan (16) and row count to defaultMaxHtmlTableRows (500).
+      // Colspan is bounded to defaultMaxHtmlColspan (16) and row count to
+      // defaultMaxHtmlTableRows (1000).
       final StringBuffer hugeTable = StringBuffer('<table>');
       for (int i = 0; i < MarkdownBudgets.defaultMaxHtmlTableRows + 25; i++) {
         hugeTable.write('<tr><td colspan="999">R$i</td></tr>');
@@ -2505,6 +2510,7 @@ Hidden keyboard body[^k1].
       expect(boundedBlocks, hasLength(1));
       final TableNode boundedTable = boundedBlocks.single as TableNode;
       expect(boundedTable.rows.length, MarkdownBudgets.defaultMaxHtmlTableRows);
+      expect(boundedTable.omittedRowCount, 25);
       expect(
         boundedTable.rows.first.length,
         MarkdownBudgets.defaultMaxHtmlColspan,
@@ -2578,24 +2584,26 @@ Hidden keyboard body[^k1].
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
+        // First table contains colspan cells and renders via MarkdownSpanTable
+        // (1 promoted header + 1 extra thead + 3 tbody + 1 tfoot = 6 rows, 3 cols).
+        final Finder spanTables = find.byType(MarkdownSpanTable);
+        expect(spanTables, findsOneWidget);
+        final MarkdownSpanTable firstTable = tester.widget<MarkdownSpanTable>(
+          spanTables,
+        );
+        expect(firstTable.rowCount, 6);
+        expect(firstTable.columnCount, 3);
+
+        // Second table has no colspan and stays on Flutter's Table (1 row, 2 cols).
         final Finder tables = find.byType(Table);
-        expect(tables, findsNWidgets(2));
-
-        // First table has 1 promoted header row + 1 extra thead row + 3 tbody rows + 1 tfoot row = 6 TableRows.
-        final Table firstTable = tester.widget<Table>(tables.at(0));
-        expect(firstTable.children, hasLength(6));
-        for (final TableRow row in firstTable.children) {
-          expect(row.children, hasLength(3));
-        }
-
-        // Second table is headerless -> NO phantom empty header row (1 TableRow total).
-        final Table secondTable = tester.widget<Table>(tables.at(1));
+        expect(tables, findsOneWidget);
+        final Table secondTable = tester.widget<Table>(tables);
         expect(secondTable.children, hasLength(1));
         expect(secondTable.children.single.children, hasLength(2));
         expect(find.text('Headerless Alpha'), findsOneWidget);
         expect(find.text('Headerless Beta'), findsOneWidget);
 
-        // Caption sits centered and above the first Table widget.
+        // Caption sits centered and above the first table widget.
         final Finder captionFinder = find.byWidgetPredicate(
           (Widget w) =>
               w is Text &&
@@ -2607,7 +2615,7 @@ Hidden keyboard body[^k1].
         expect(captionWidget.textAlign, TextAlign.center);
         expect(
           tester.getBottomLeft(captionFinder).dy,
-          lessThanOrEqualTo(tester.getTopLeft(tables.at(0)).dy),
+          lessThanOrEqualTo(tester.getTopLeft(spanTables).dy),
         );
 
         // Alignment check on <th align="center"> and <td align="center">.
@@ -4492,6 +4500,153 @@ Paragraph note[^1] and multi-block note[^2].
           'https://flutter.dev/badge',
           'https://flutter.dev/hero',
         ]);
+      },
+    );
+
+    // Mutation: terminate CDATA at the first `>` in `_HtmlTokenizer.step`
+    // instead of `]]>` -> `find.textContaining('cdata block')` matches.
+    testWidgets(
+      'suppresses CDATA sections containing > in corpus/extensions/html_blocks.md',
+      (WidgetTester tester) async {
+        final String repoRoot =
+            File('corpus/extensions/html_blocks.md').existsSync()
+            ? Directory.current.path
+            : Directory.current.parent.parent.path;
+        final String doc = File('$repoRoot/corpus/extensions/html_blocks.md')
+            .readAsStringSync();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: MarkdownView(doc, scrollable: false, selectable: false),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        expect(find.textContaining('cdata block'), findsNothing);
+        expect(find.textContaining(']]>'), findsNothing);
+        expect(
+          find.textContaining('Line one inside pre block'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    // Mutations:
+    // (a) Omit `gfmTagFilter` literal-token handling in `_HtmlTokenizer.step` ->
+    //     `MarkdownView` draws empty blocks instead of literal `<script>` and
+    //     `<iframe>` text under `resolveHtml: true && gfmTagFilter: true`.
+    // (b) Enable literal-token handling when `resolveHtml` or `gfmTagFilter` is
+    //     `false` -> renders `<script>` text when it must be stripped.
+    testWidgets(
+      'renders GFM tagfilter-escaped script and iframe blocks as literal text '
+      'under resolveHtml: true && gfmTagFilter: true and strips them otherwise',
+      (WidgetTester tester) async {
+        final String repoRoot =
+            File('corpus/security/html_tag_set_vectors.md').existsSync()
+            ? Directory.current.path
+            : Directory.current.parent.parent.path;
+        final String vectors = File(
+          '$repoRoot/corpus/security/html_tag_set_vectors.md',
+        ).readAsStringSync();
+        final String xss = File('$repoRoot/corpus/security/xss_vectors.md')
+            .readAsStringSync();
+
+        for (final MarkdownOptions opt in <MarkdownOptions>[
+          const MarkdownOptions.github(),
+          const MarkdownOptions(
+            resolveHtml: true,
+            htmlTagSet: MarkdownHtmlTagSet.engine,
+          ),
+        ]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: SingleChildScrollView(
+                  child: MarkdownView(
+                    vectors,
+                    options: opt,
+                    scrollable: false,
+                    selectable: false,
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: '$opt');
+          expect(
+            find.text('<script>alert(1)</script>'),
+            findsOneWidget,
+            reason: '$opt',
+          );
+          expect(
+            find.text('<iframe src="javascript:alert(1)"></iframe>'),
+            findsOneWidget,
+            reason: '$opt',
+          );
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: SingleChildScrollView(
+                  child: MarkdownView(
+                    xss,
+                    options: opt,
+                    scrollable: false,
+                    selectable: false,
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: 'xss $opt');
+          expect(
+            find.text('<script>alert(1)</script>'),
+            findsOneWidget,
+            reason: 'xss $opt',
+          );
+        }
+
+        const String htmlBlocksOnly =
+            '<div><center><script>alert(1)</script></center></div>\n\n'
+            '<div><cite><iframe src="javascript:alert(1)"></iframe></cite></div>\n';
+        for (final MarkdownOptions opt in <MarkdownOptions>[
+          const MarkdownOptions(),
+          const MarkdownOptions(resolveHtml: true, gfmTagFilter: false),
+        ]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: SingleChildScrollView(
+                  child: MarkdownView(
+                    htmlBlocksOnly,
+                    options: opt,
+                    scrollable: false,
+                    selectable: false,
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: '$opt');
+          expect(
+            find.textContaining('<script>alert(1)</script>'),
+            findsNothing,
+            reason: '$opt',
+          );
+          expect(
+            find.textContaining('<iframe src="javascript:alert(1)"></iframe>'),
+            findsNothing,
+            reason: '$opt',
+          );
+        }
       },
     );
   });

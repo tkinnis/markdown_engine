@@ -714,7 +714,8 @@ void main() {
         'html-table-structure-and-rows.md',
       );
 
-      // Default maxHtmlTableRows (500) = 1 header + 499 body rows; caption
+      // Default maxHtmlTableRows (1000) resolves all 1 header + 505 body rows
+      // of html-table-structure-and-rows.md with omittedRowCount == 0; caption
       // stays attached to HtmlBlockEntry.tableCaption (1 block slot).
       final MarkdownDocument defaultTableDoc = engine.parse(tableFixture);
       final HtmlBlockNode defaultTableHtml =
@@ -723,7 +724,15 @@ void main() {
       final TableNode defaultTable =
           defaultTableHtml.resolvedBlocks.single as TableNode;
       expect(defaultTable.headers, hasLength(2));
-      expect(defaultTable.rows, hasLength(499));
+      expect(defaultTable.headers[0].colspan, 2);
+      expect(defaultTable.rows, hasLength(505));
+      expect(defaultTable.omittedRowCount, 0);
+      expect(defaultTable.rows.last[0].toPlainText(), 'Row 505');
+      expect(defaultTable.rows.last[1].toPlainText(), '505 ms');
+      expect(
+        defaultTable.toPlainText().startsWith('Measurements\nRow 1\t1 ms'),
+        isTrue,
+      );
       final ResolvedHtmlFragment defaultFrag = resolveHtmlBlockFragment(
         defaultTableHtml,
       );
@@ -745,19 +754,54 @@ void main() {
       expect(oneBlockHtml.resolvedBlocks, hasLength(1));
       expect(oneBlockHtml.resolvedBlocks.single, isA<TableNode>());
 
-      // Raising maxHtmlTableRows to 600 resolves all 505 body rows.
-      final MarkdownDocument fullTableDoc = engine.parse(
+      // Explicit maxHtmlTableRows: 500 caps at 1 header + 499 body rows and
+      // counts the 6 omitted rows.
+      final MarkdownDocument capped500Doc = engine.parse(
         tableFixture,
         options: const MarkdownOptions(
-          budgets: MarkdownBudgets(maxHtmlTableRows: 600),
+          budgets: MarkdownBudgets(maxHtmlTableRows: 500),
         ),
       );
-      final TableNode fullTable =
-          (fullTableDoc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+      final TableNode capped500Table =
+          (capped500Doc.blocks.single as HtmlBlockNode).resolvedBlocks.single
               as TableNode;
-      expect(fullTable.rows, hasLength(505));
-      expect(fullTable.rows.last[0].toPlainText(), 'Row 505');
-      expect(fullTable.rows.last[1].toPlainText(), '505 ms');
+      expect(capped500Table.rows, hasLength(499));
+      expect(capped500Table.omittedRowCount, 6);
+      expect(capped500Table.rows.last[0].toPlainText(), 'Row 499');
+      expect(capped500Table.shiftSpan(5, 1).omittedRowCount, 6);
+
+      // Singular omission count when maxHtmlTableRows leaves 1 row omitted.
+      final MarkdownDocument capped505Doc = engine.parse(
+        tableFixture,
+        options: const MarkdownOptions(
+          budgets: MarkdownBudgets(maxHtmlTableRows: 505),
+        ),
+      );
+      final TableNode capped505Table =
+          (capped505Doc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+              as TableNode;
+      expect(capped505Table.rows, hasLength(504));
+      expect(capped505Table.omittedRowCount, 1);
+
+      // Default maxHtmlTableRows caps corpus/security/html_large_table.md
+      // (1 header + 2,005 body rows = 2,006 total rows) and records the exact
+      // omitted row count.
+      final String largeTableFixture = readCorpusFile(
+        'security/html_large_table.md',
+      );
+      final MarkdownDocument largeTableDoc = engine.parse(largeTableFixture);
+      final TableNode largeTable =
+          (largeTableDoc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+              as TableNode;
+      expect(
+        largeTable.rows,
+        hasLength(MarkdownBudgets.defaultMaxHtmlTableRows - 1),
+      );
+      expect(
+        largeTable.omittedRowCount,
+        2006 - MarkdownBudgets.defaultMaxHtmlTableRows,
+      );
+      expect(largeTable.headers[0].colspan, 2);
 
       // <a id="tbl"> around a captioned top-level <table> attaches to the
       // TableNode's first cell and keeps b0-h0 / b0-h1 sibling numbering.
@@ -1302,6 +1346,521 @@ void main() {
       for (int i = 0; i < fullSettleHtmls.length; i++) {
         expect(isoHtmls[i].resolvedBlocks, fullSettleHtmls[i].resolvedBlocks);
       }
+    });
+
+    // Mutation: terminate CDATA or processing instructions on the first `>`
+    // in `_HtmlTokenizer.step` instead of `]]>` / `?>` -> `fallbackPlainText`
+    // leaks `' cdata block\n]]>'` and `' b ?>'`.
+    test('CDATA and processing instructions with internal > yield empty '
+        'fallbackPlainText', () {
+      final String htmlBlocksFixture = readCorpusFile(
+        'extensions/html_blocks.md',
+      );
+      final MarkdownDocument doc = engine.parse(htmlBlocksFixture);
+      final List<HtmlBlockNode> htmlBlocks = doc.blocks
+          .whereType<HtmlBlockNode>()
+          .toList();
+      final HtmlBlockNode cdataBlock = htmlBlocks.firstWhere(
+        (HtmlBlockNode b) => b.literal.contains('<![CDATA['),
+      );
+      final ResolvedHtmlFragment cdataFrag = resolveHtmlBlockFragment(
+        cdataBlock,
+      );
+      expect(cdataFrag.blocks, isEmpty);
+      expect(cdataFrag.fallbackPlainText, isEmpty);
+
+      final MarkdownDocument piDoc = engine.parse('<?pi a > b ?>\n');
+      final HtmlBlockNode piBlock = piDoc.blocks.single as HtmlBlockNode;
+      final ResolvedHtmlFragment piFrag = resolveHtmlBlockFragment(piBlock);
+      expect(piFrag.blocks, isEmpty);
+      expect(piFrag.fallbackPlainText, isEmpty);
+    });
+
+    // Mutation: emit `\t` for covered colspan filler slots in
+    // `TableNode.toPlainText` or `_RenderedTextAstBuilder._writeTableRow` ->
+    // `toPlainText()` and `renderedTextOf()` emit duplicate tabs after `'Span'`.
+    test('TableCellNode.colspan omits covered-slot tabs in toPlainText and '
+        'renderedTextOf while preserving grid width', () {
+      const String src =
+          '<table>'
+          '<thead><tr><th colspan="2">Span</th><th>Tail</th></tr></thead>'
+          '<tbody><tr><td>A</td><td colspan="2">BC</td></tr></tbody>'
+          '</table>\n';
+      final MarkdownDocument doc = engine.parse(
+        src,
+        options: const MarkdownOptions(resolveHtml: true),
+      );
+      final HtmlBlockNode html = doc.blocks.single as HtmlBlockNode;
+      final TableNode table = html.resolvedBlocks.single as TableNode;
+      expect(table.headers, hasLength(3));
+      expect(table.headers[0].colspan, 2);
+      expect(table.headers[2].colspan, 1);
+      expect(table.rows.single, hasLength(3));
+      expect(table.rows.single[1].colspan, 2);
+      expect(table.toPlainText(), 'Span\tTail\nA\tBC');
+      expect(doc.renderedTextOf(html).text, 'Span\tTail\nA\tBC');
+      expect(
+        doc.toPlainText(style: MarkdownTextStyle.rendered),
+        'Span\tTail\nA\tBC',
+      );
+      expect(table.shiftSpan(4, 1).headers[0].colspan, 2);
+    });
+
+    // Mutation: copy `cell.alignment` onto covered colspan filler slots
+    // (`html_block_parser.dart:5340`) or emit spanning header `alignment` in
+    // `TableNode.alignments` (`html_block_parser.dart:5428`) -> covered slots
+    // or `table.alignments` inherit the spanning banner's alignment.
+    test(
+      'spanning <th align> keeps covered filler slots and TableNode.alignments '
+      'at TableAlignment.none while preserving single-column header alignment',
+      () {
+        const String src =
+            '<table>'
+            '<thead><tr><th colspan="2" align="center">Banner</th>'
+            '<th align="right">Num</th></tr></thead>'
+            '<tbody><tr><td>A</td><td>B</td><td>1</td></tr></tbody>'
+            '</table>\n';
+        final MarkdownDocument doc = engine.parse(
+          src,
+          options: const MarkdownOptions(resolveHtml: true),
+        );
+        final TableNode table =
+            (doc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+                as TableNode;
+        expect(table.headers[0].alignment, TableAlignment.center);
+        expect(table.headers[0].colspan, 2);
+        expect(table.headers[1].alignment, TableAlignment.none);
+        expect(table.headers[2].alignment, TableAlignment.right);
+        expect(table.alignments, const <TableAlignment>[
+          TableAlignment.none,
+          TableAlignment.none,
+          TableAlignment.right,
+        ]);
+      },
+    );
+
+    // Mutation: ignore `cell.colspan` in `HtmlRenderer` (emits `<th>Span</th><th></th>`
+    // without `colspan="2"`) or advance `c += cell.colspan` blindly without
+    // using `forEachActiveTableCell` (drops `'Tail'` on unpadded public rows).
+    test('HtmlRenderer, toPlainText, and renderedTextOf share one colspan row '
+        'walker across rectangular and unpadded public TableNode rows', () {
+      // 1. Parser-produced rectangular TableNode rendered through HtmlRenderer.
+      const String src =
+          '<table>'
+          '<thead><tr><th colspan="2" align="center">Span</th><th>Tail</th></tr></thead>'
+          '<tbody><tr><td>A</td><td colspan="2" align="right">BC</td></tr></tbody>'
+          '</table>\n';
+      final MarkdownDocument parsedDoc = engine.parse(
+        src,
+        options: const MarkdownOptions(resolveHtml: true),
+      );
+      final TableNode parsedTable =
+          (parsedDoc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+              as TableNode;
+      final String renderedParsed = const HtmlRenderer().render(
+        <MarkdownBlockNode>[parsedTable],
+      );
+      expect(
+        renderedParsed,
+        contains('<th colspan="2" align="center">Span</th>\n<th>Tail</th>'),
+      );
+      expect(
+        renderedParsed,
+        contains('<td>A</td>\n<td colspan="2" align="right">BC</td>'),
+      );
+      expect(renderedParsed, isNot(contains('<th></th>')));
+      expect(renderedParsed, isNot(contains('<td></td>')));
+
+      // 2. Publicly constructed unpadded TableNode (no dummy filler cells).
+      const TableNode manualTable = TableNode(
+        blockId: 't-manual',
+        headers: <TableCellNode>[
+          TableCellNode(
+            children: <MarkdownInlineNode>[TextNode('Span')],
+            colspan: 2,
+          ),
+          TableCellNode(children: <MarkdownInlineNode>[TextNode('Tail')]),
+        ],
+        rows: <List<TableCellNode>>[
+          <TableCellNode>[
+            TableCellNode(children: <MarkdownInlineNode>[TextNode('A')]),
+            TableCellNode(children: <MarkdownInlineNode>[TextNode('B')]),
+            TableCellNode(children: <MarkdownInlineNode>[TextNode('C')]),
+          ],
+        ],
+      );
+      expect(tableHasColspan(manualTable), isTrue);
+      expect(tableColumnCount(manualTable), 3);
+      final String renderedManual = const HtmlRenderer().render(
+        <MarkdownBlockNode>[manualTable],
+      );
+      expect(
+        renderedManual,
+        contains('<th colspan="2">Span</th>\n<th>Tail</th>'),
+      );
+      expect(manualTable.toPlainText(), 'Span\tTail\nA\tB\tC');
+      final MarkdownDocument manualDoc = MarkdownDocument(
+        source: '',
+        blocks: const <MarkdownBlockNode>[manualTable],
+      );
+      expect(manualDoc.toPlainText(), 'Span\tTail\nA\tB\tC');
+      expect(manualDoc.renderedTextOf(manualTable).text, 'Span\tTail\nA\tB\tC');
+    });
+
+    // Mutation: call `int.tryParse(raw.trim())` in `_parseColspan` -> 64-bit
+    // overflowing digits (`99999999999999999999999999`) and HTML5 leading-digit
+    // forms (`+2`, `3px`) collapse to `1`.
+    test('_parseColspan parses HTML5 leading digits and saturates overflow '
+        'strings to maxHtmlColspan', () {
+      int parsedSpan(String attr) {
+        final MarkdownDocument doc = engine.parse(
+          '<table><tr><td colspan="$attr">A</td></tr></table>\n',
+        );
+        final TableNode table =
+            (doc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+                as TableNode;
+        return table.rows.single.first.colspan;
+      }
+
+      expect(parsedSpan('99999999999999999999999999'), 16);
+      expect(parsedSpan('+2'), 2);
+      expect(parsedSpan(' 3px '), 3);
+      expect(parsedSpan('000000000000000000000004'), 4);
+      expect(parsedSpan('0'), 1);
+      expect(parsedSpan('-2'), 1);
+      expect(parsedSpan('abc'), 1);
+    });
+
+    // Mutations:
+    // (a) Unconditionally emit `'\n'` before row 0 in `TableNode.toPlainText`,
+    //     `_writeBlockPlainTextIfNonEmpty`, or `_RenderedTextAstBuilder` ->
+    //     headerless HTML tables prepend `'\n'`.
+    // (b) Delete `pendingOmittedLooseCells` tracking -> loose cells past
+    //     `maxHtmlTableRows` report `omittedRowCount == 0`.
+    // (c) Replace `trWouldProduceRow(child)` with `true` or treat empty
+    //     stray-element `<tr><span> </span></tr>` as producing a row ->
+    //     overcounts `omittedRowCount`.
+    // (d) Call `parseTr(child) != null` past `maxHtmlTableRows` or fail to
+    //     restore `_inlineCount` in `trWouldProduceRow` -> omitted rows exhaust
+    //     `maxHtmlInlines` and drop trailing `<p>After</p>`.
+    test('omits leading newline on headerless tables and counts omitted loose '
+        'cells, empty stray rows, and inline budget accurately', () {
+      // Headerless tables emit no leading '\n'.
+      final MarkdownDocument singleHeaderlessDoc = engine.parse(
+        '<table><tbody><tr><td>Alpha</td><td>Beta</td></tr></tbody></table>\n',
+        options: const MarkdownOptions(resolveHtml: true),
+      );
+      final HtmlBlockNode singleHtml =
+          singleHeaderlessDoc.blocks.single as HtmlBlockNode;
+      final TableNode singleTable =
+          singleHtml.resolvedBlocks.single as TableNode;
+      expect(singleTable.headers, isEmpty);
+      expect(singleTable.toPlainText(), 'Alpha\tBeta');
+      expect(
+        MarkdownDocument(
+          source: '',
+          blocks: <MarkdownBlockNode>[singleTable],
+        ).toPlainText(),
+        'Alpha\tBeta',
+      );
+      expect(
+        singleHeaderlessDoc.renderedTextOf(singleHtml).text,
+        'Alpha\tBeta',
+      );
+      expect(
+        singleHeaderlessDoc.toPlainText(style: MarkdownTextStyle.rendered),
+        'Alpha\tBeta',
+      );
+
+      final MarkdownDocument twoHeaderlessDoc = engine.parse(
+        '<table><tbody><tr><td>A</td><td>B</td></tr>'
+        '<tr><td>C</td><td>D</td></tr></tbody></table>\n',
+        options: const MarkdownOptions(resolveHtml: true),
+      );
+      final HtmlBlockNode twoHtml =
+          twoHeaderlessDoc.blocks.single as HtmlBlockNode;
+      final TableNode twoTable = twoHtml.resolvedBlocks.single as TableNode;
+      expect(twoTable.toPlainText(), 'A\tB\nC\tD');
+      expect(
+        MarkdownDocument(
+          source: '',
+          blocks: <MarkdownBlockNode>[twoTable],
+        ).toPlainText(),
+        'A\tB\nC\tD',
+      );
+      expect(twoHeaderlessDoc.renderedTextOf(twoHtml).text, 'A\tB\nC\tD');
+
+      const MarkdownOptions capOneRow = MarkdownOptions(
+        budgets: MarkdownBudgets(maxHtmlTableRows: 1),
+      );
+
+      // Loose <td>/<th> cells past maxHtmlTableRows inside <tbody> and directly
+      // under <table> count as omitted rows.
+      final TableNode sectionLoose =
+          (engine
+                          .parse(
+                            '<table><tbody><tr><td>R1</td></tr>'
+                            '<td>L1</td><td>L2</td></tbody></table>\n',
+                            options: capOneRow,
+                          )
+                          .blocks
+                          .single
+                      as HtmlBlockNode)
+                  .resolvedBlocks
+                  .single
+              as TableNode;
+      expect(sectionLoose.rows, hasLength(1));
+      expect(sectionLoose.omittedRowCount, 1);
+
+      final TableNode directLoose =
+          (engine
+                          .parse(
+                            '<table><tr><td>R1</td></tr>'
+                            '<td>L1</td><tr><td>R2</td></tr><td>L2</td></table>\n',
+                            options: capOneRow,
+                          )
+                          .blocks
+                          .single
+                      as HtmlBlockNode)
+                  .resolvedBlocks
+                  .single
+              as TableNode;
+      expect(directLoose.rows, hasLength(1));
+      expect(directLoose.omittedRowCount, 3);
+
+      // Empty <tr>, whitespace-only <tr>, and empty stray-element
+      // <tr><span> </span></tr> past maxHtmlTableRows do not increment
+      // omittedRowCount, while non-empty stray <tr><span>ok</span></tr> does.
+      for (final String wrapped in <String>[
+        '<table><tbody><tr><td>R1</td></tr><tr></tr><tr>   </tr>'
+            '<tr><span> </span></tr><tr><td>R2</td></tr></tbody></table>\n',
+        '<table><tr><td>R1</td></tr><tr></tr><tr>   </tr>'
+            '<tr><span> </span></tr><tr><td>R2</td></tr></table>\n',
+      ]) {
+        final TableNode t =
+            (engine.parse(wrapped, options: capOneRow).blocks.single
+                        as HtmlBlockNode)
+                    .resolvedBlocks
+                    .single
+                as TableNode;
+        expect(t.rows, hasLength(1), reason: wrapped);
+        expect(t.omittedRowCount, 1, reason: wrapped);
+      }
+
+      final TableNode nonEmptyStray =
+          (engine
+                          .parse(
+                            '<table><tr><td>R1</td></tr>'
+                            '<tr><span>stray</span></tr><tr><td>R2</td></tr></table>\n',
+                            options: capOneRow,
+                          )
+                          .blocks
+                          .single
+                      as HtmlBlockNode)
+                  .resolvedBlocks
+                  .single
+              as TableNode;
+      expect(nonEmptyStray.omittedRowCount, 2);
+
+      // Omitted rows must not consume maxHtmlInlines budget.
+      final HtmlBlockNode budgetBlock =
+          engine
+                  .parse(
+                    '<table><tr><td>R1</td></tr>'
+                    '<tr><td><b>O1</b><i>O2</i><u>O3</u></td></tr>'
+                    '<tr><span>StrayOmitted</span></tr></table>'
+                    '<p>After</p>\n',
+                    options: const MarkdownOptions(
+                      budgets: MarkdownBudgets(
+                        maxHtmlTableRows: 1,
+                        maxHtmlInlines: 2,
+                      ),
+                    ),
+                  )
+                  .blocks
+                  .single
+              as HtmlBlockNode;
+      expect(budgetBlock.resolvedBlocks, hasLength(2));
+      final TableNode budgetTable = budgetBlock.resolvedBlocks[0] as TableNode;
+      expect(budgetTable.omittedRowCount, 2);
+      expect(budgetBlock.resolvedBlocks[1].toPlainText(), 'After');
+    });
+
+    // Mutation: replace `omittedRowCount: next._omittedRowCount` or
+    // `node._omittedRowCount` with `0` in `reconcileBlockIds` /
+    // `rebindBlockIdsWithAllocator` (`ast.dart:7669, 7681, 8131, 8143`) ->
+    // reconciled or rebound `TableNode.omittedRowCount` drops to `0`.
+    test('reconcileBlockIds and rebindBlockIdsWithAllocator preserve '
+        'TableNode.omittedRowCount across frozen and shifted nodes', () {
+      const MarkdownOptions opts = MarkdownOptions(
+        resolveHtml: true,
+        budgets: MarkdownBudgets(maxHtmlTableRows: 1),
+      );
+      const String tableSrc =
+          '<table><tr><td>R1</td></tr><tr><td>R2</td></tr>'
+          '<tr><td>R3</td></tr></table>\n';
+      final MarkdownDocument doc1 = engine.parse(tableSrc, options: opts);
+      final HtmlBlockNode html1 = doc1.blocks.single as HtmlBlockNode;
+      final TableNode table1 = html1.resolvedBlocks.single as TableNode;
+      expect(table1.omittedRowCount, 2);
+
+      final MarkdownDocument doc2 = engine.parse(
+        'Lead\n\n$tableSrc',
+        options: opts,
+      );
+      final TableNode table2Frozen =
+          (doc2.blocks[1] as HtmlBlockNode).resolvedBlocks.single as TableNode;
+      expect(table2Frozen.omittedRowCount, 2);
+
+      // 1. reconcileBlockIds on frozen TableNode (childOffsetDelta == 0).
+      final MarkdownDocument recFrozen = reconcileBlockIds(
+        MarkdownDocument(source: '', blocks: <MarkdownBlockNode>[table1]),
+        MarkdownDocument(source: '', blocks: <MarkdownBlockNode>[table2Frozen]),
+      );
+      expect((recFrozen.blocks.single as TableNode).omittedRowCount, 2);
+
+      // 2. reconcileBlockIds on shifted TableNode (childOffsetDelta != 0).
+      final TableNode table1Shifted = table1.shiftSpan(4, 1);
+      final MarkdownDocument recShifted = reconcileBlockIds(
+        MarkdownDocument(source: '', blocks: <MarkdownBlockNode>[table1]),
+        MarkdownDocument(
+          source: '',
+          blocks: <MarkdownBlockNode>[table1Shifted],
+        ),
+      );
+      expect((recShifted.blocks.single as TableNode).omittedRowCount, 2);
+
+      // 3. rebindBlockIdsWithAllocator on frozen and shifted TableNode.
+      final TableNode reboundFrozen =
+          rebindBlockIdsWithAllocator(table1, (String _) => 'rebound-f')
+              as TableNode;
+      expect(reboundFrozen.omittedRowCount, 2);
+      final TableNode reboundShifted =
+          rebindBlockIdsWithAllocator(table1Shifted, (String _) => 'rebound-s')
+              as TableNode;
+      expect(reboundShifted.omittedRowCount, 2);
+
+      // 4. rebindBlockIdsWithAllocator on pre-resolved HtmlBlockNode.
+      final HtmlBlockNode reboundHtml =
+          rebindBlockIdsWithAllocator(html1, (String _) => 'rebound-h')
+              as HtmlBlockNode;
+      expect(
+        (reboundHtml.resolvedBlocks.single as TableNode).omittedRowCount,
+        2,
+      );
+    });
+
+    // Mutations:
+    // (a) Delete `_line += _countNewlinesInRange(...)` in PI or CDATA branches
+    //     of `_HtmlTokenizer.step` -> trailing `<p>` span `startLine` drops.
+    // (b) Mutate unclosed-EOF `if (endPi == -1) return len;` or
+    //     `if (endCdata == -1) return len;` -> unclosed `<?...>` / `<![CDATA[...`
+    //     containing `>` leaks trailing text into `fallbackPlainText`.
+    test('tracks line deltas across multi-line PI and CDATA blocks and discards '
+        'unclosed EOF PI and CDATA containing >', () {
+      const MarkdownOptions resolvedOpts = MarkdownOptions(resolveHtml: true);
+
+      final HtmlBlockNode multiLinePi =
+          engine
+                  .parse(
+                    '<div>\n<?pi line1 >\nline2\nline3 ?>\n<p>AfterPI</p>\n</div>\n',
+                    options: resolvedOpts,
+                  )
+                  .blocks
+                  .single
+              as HtmlBlockNode;
+      final ParagraphNode afterPi =
+          multiLinePi.resolvedBlocks.single as ParagraphNode;
+      expect(afterPi.toPlainText(), 'AfterPI');
+      expect(afterPi.span.startLine, 5);
+
+      final HtmlBlockNode multiLineCdata =
+          engine
+                  .parse(
+                    '<div>\n<![CDATA[\nline1 >\nline2\n]]>\n<p>AfterCDATA</p>\n</div>\n',
+                    options: resolvedOpts,
+                  )
+                  .blocks
+                  .single
+              as HtmlBlockNode;
+      final ParagraphNode afterCdata =
+          multiLineCdata.resolvedBlocks.single as ParagraphNode;
+      expect(afterCdata.toPlainText(), 'AfterCDATA');
+      expect(afterCdata.span.startLine, 6);
+
+      final HtmlBlockNode unclosedPi =
+          engine.parse('<?pi a > b').blocks.single as HtmlBlockNode;
+      final ResolvedHtmlFragment unclosedPiFrag = resolveHtmlBlockFragment(
+        unclosedPi,
+      );
+      expect(unclosedPiFrag.blocks, isEmpty);
+      expect(unclosedPiFrag.fallbackPlainText, isEmpty);
+
+      final HtmlBlockNode unclosedCdata =
+          engine.parse('<![CDATA[a > b').blocks.single as HtmlBlockNode;
+      final ResolvedHtmlFragment unclosedCdataFrag = resolveHtmlBlockFragment(
+        unclosedCdata,
+      );
+      expect(unclosedCdataFrag.blocks, isEmpty);
+      expect(unclosedCdataFrag.fallbackPlainText, isEmpty);
+    });
+
+    // Mutations:
+    // (a) Remove `if (!lastCellIncluded) continue;` in `parseTr` -> stray text
+    //     after a `maxHtmlTableColumns`-dropped cell merges onto the last kept
+    //     cell (`'C1StrayAfterCap'`).
+    // (b) Remove `if (walkDepth >= budgets.maxHtmlBlockDepth) return;` or pass
+    //     `walkDepth` instead of `walkDepth + 1` in `walkTableChildren` ->
+    //     deeply nested unlisted table wrappers resolve past `maxHtmlBlockDepth`.
+    test('drops stray nodes after column-capped cells and bounds unlisted table '
+        'wrapper recursion to maxHtmlBlockDepth', () {
+      final TableNode colCapped =
+          (engine
+                          .parse(
+                            '<table><tr><td>C1</td><td>C2</td>StrayAfterCap</tr></table>\n',
+                            options: const MarkdownOptions(
+                              budgets: MarkdownBudgets(maxHtmlTableColumns: 1),
+                            ),
+                          )
+                          .blocks
+                          .single
+                      as HtmlBlockNode)
+                  .resolvedBlocks
+                  .single
+              as TableNode;
+      expect(colCapped.rows.single, hasLength(1));
+      expect(colCapped.rows.single.single.toPlainText(), 'C1');
+
+      final String deepWrapped =
+          '${'<blockquote>' * 4}<table>${'<section>' * 4}'
+          '<tr><td>Deep</td></tr>'
+          '${'</section>' * 4}</table>${'</blockquote>' * 4}\n';
+      final HtmlBlockNode cappedDepth =
+          engine
+                  .parse(
+                    deepWrapped,
+                    options: const MarkdownOptions(
+                      budgets: MarkdownBudgets(maxHtmlBlockDepth: 12),
+                    ),
+                  )
+                  .blocks
+                  .single
+              as HtmlBlockNode;
+      expect(cappedDepth.resolvedBlocks, isEmpty);
+
+      final HtmlBlockNode allowedDepth =
+          engine
+                  .parse(
+                    deepWrapped,
+                    options: const MarkdownOptions(
+                      budgets: MarkdownBudgets(maxHtmlBlockDepth: 14),
+                    ),
+                  )
+                  .blocks
+                  .single
+              as HtmlBlockNode;
+      expect(allowedDepth.resolvedBlocks, hasLength(1));
+      expect(allowedDepth.resolvedBlocks.single.toPlainText(), 'Deep');
     });
   });
 }

@@ -12,13 +12,22 @@ import 'security.dart';
 @immutable
 final class HtmlBlockEntry {
   /// Creates an [HtmlBlockEntry].
-  const HtmlBlockEntry(this.block, {this.tableCaption});
+  const HtmlBlockEntry(
+    this.block, {
+    this.tableCaption,
+    this.captionIsFostered = false,
+  });
 
   /// Converted AST block node.
   final MarkdownBlockNode block;
 
   /// Optional parsed `<caption>` inline nodes when [block] is a [TableNode].
   final List<MarkdownInlineNode>? tableCaption;
+
+  /// Whether [tableCaption] came from inside an allowed non-table wrapper
+  /// under `resolveHtml`, so it foster-parents as an uncentered paragraph
+  /// rather than attaching as the table's centered caption.
+  final bool captionIsFostered;
 }
 
 /// Cached result of resolving an [HtmlBlockNode] fragment in a single pass.
@@ -129,6 +138,7 @@ ResolvedHtmlFragment parseHtmlBlockFragment(
   final List<_HtmlToken> tokens = _tokenizeHtml(
     trimmed,
     resolveHtml: options.resolveHtml,
+    gfmTagFilter: options.resolveHtml && options.gfmTagFilter,
     trackSpans: trackSpans,
   );
   if (tokens.isEmpty) {
@@ -190,7 +200,11 @@ MarkdownInlineNode? debugParseWholePictureFragment(
 }) {
   final String trimmed = html.trim();
   final _HtmlElement root = _buildHtmlTree(
-    _tokenizeHtml(trimmed, resolveHtml: options.resolveHtml),
+    _tokenizeHtml(
+      trimmed,
+      resolveHtml: options.resolveHtml,
+      gfmTagFilter: options.resolveHtml && options.gfmTagFilter,
+    ),
     maxDepth: options.effectiveBudgets.maxHtmlBlockDepth,
     resolveHtml: options.resolveHtml,
   );
@@ -217,7 +231,11 @@ MarkdownInlineNode? debugParseWholePictureFragment(
 int debugWholePictureFragmentTokens(
   String html, {
   required MarkdownOptions options,
-}) => _tokenizeHtml(html.trim(), resolveHtml: options.resolveHtml).length;
+}) => _tokenizeHtml(
+  html.trim(),
+  resolveHtml: options.resolveHtml,
+  gfmTagFilter: options.resolveHtml && options.gfmTagFilter,
+).length;
 
 /// The inline `<picture>` fragments that end at one closing `</picture>`:
 /// each is the text of the run from an opener to its end, and [parseAt]
@@ -279,6 +297,7 @@ final class InlinePictureSweeps {
     _tokenizer = _HtmlTokenizer(
       html,
       resolveHtml: _resolveHtml,
+      gfmTagFilter: _resolveHtml && options.gfmTagFilter,
       trackSpans: false,
       keptAttributes: _pictureChildTags,
     );
@@ -2231,11 +2250,13 @@ int _countNewlinesInRange(String input, int start, int end) {
 List<_HtmlToken> _tokenizeHtml(
   String html, {
   bool resolveHtml = false,
+  bool gfmTagFilter = false,
   bool trackSpans = false,
 }) {
   final _HtmlTokenizer tokenizer = _HtmlTokenizer(
     html,
     resolveHtml: resolveHtml,
+    gfmTagFilter: gfmTagFilter,
     trackSpans: trackSpans,
   );
   int pos = 0;
@@ -2254,12 +2275,14 @@ final class _HtmlTokenizer {
   _HtmlTokenizer(
     this.html, {
     required this.resolveHtml,
+    this.gfmTagFilter = false,
     required this.trackSpans,
     this.keptAttributes,
   });
 
   final String html;
   final bool resolveHtml;
+  final bool gfmTagFilter;
   final bool trackSpans;
 
   /// Answers the searches that can read on to the end of [html], once set.
@@ -2345,8 +2368,32 @@ final class _HtmlTokenizer {
 
     final int nextCu = html.codeUnitAt(pos + 1);
 
-    // Declarations / processing instructions (`<!...>`, `<?...>`).
-    if (nextCu == 0x21 || nextCu == 0x3F) {
+    // Processing instructions (`<?...?>`).
+    if (nextCu == 0x3F) {
+      final int endPi = _indexOf('?>', pos + 2);
+      if (endPi == -1) {
+        return len;
+      }
+      final int nextPos = endPi + 2;
+      if (trackSpans) {
+        _line += _countNewlinesInRange(html, pos, nextPos);
+      }
+      return nextPos;
+    }
+
+    // CDATA sections (`<![CDATA[...]]>`) and declarations (`<!...>`).
+    if (nextCu == 0x21) {
+      if (html.startsWith('<![CDATA[', pos)) {
+        final int endCdata = _indexOf(']]>', pos + 9);
+        if (endCdata == -1) {
+          return len;
+        }
+        final int nextPos = endCdata + 3;
+        if (trackSpans) {
+          _line += _countNewlinesInRange(html, pos, nextPos);
+        }
+        return nextPos;
+      }
       final int gt = _indexOf('>', pos + 2);
       if (gt == -1) {
         return len;
@@ -2365,6 +2412,15 @@ final class _HtmlTokenizer {
         return pos + 1;
       }
       final int nameEnd = _tagNameEnd(html, pos + 3);
+      if (gfmTagFilter &&
+          (nameEnd >= len ||
+              isGfmTagFilterBoundaryCodeUnit(html.codeUnitAt(nameEnd)))) {
+        final String filteredName = _tagNameOf(html, pos + 2, nameEnd);
+        if (gfmTagFilterNames.contains(filteredName)) {
+          tokens.add(_strayLessThanToken(trackSpans, pos, pos + 1, _line));
+          return pos + 1;
+        }
+      }
       int scan = nameEnd;
       while (scan < len && _isAsciiWhitespace(html.codeUnitAt(scan))) {
         scan++;
@@ -2428,6 +2484,10 @@ final class _HtmlTokenizer {
     }
 
     final String tagName = _tagNameOf(html, pos + 1, nameEnd);
+    if (gfmTagFilter && gfmTagFilterNames.contains(tagName)) {
+      tokens.add(_strayLessThanToken(trackSpans, pos, pos + 1, _line));
+      return pos + 1;
+    }
     final Set<String>? keptAttributes = this.keptAttributes;
     final bool keepsAttributes =
         keptAttributes == null || keptAttributes.contains(tagName);
@@ -2953,11 +3013,35 @@ const List<_HtmlCloseRule> _closesDefinition = <_HtmlCloseRule>[
   ),
 ];
 
+/// The open elements closed by an opening `<td>` or `<th>` cell tag in both
+/// the HTML tree builder and resolved HTML export sanitizer.
+const Set<String> htmlCellCloseTargets = <String>{'td', 'th', 'colgroup'};
+
+/// The scope boundary elements at which an opening `<td>` or `<th>` stops
+/// closing ancestor elements.
+const Set<String> htmlCellCloseStopTags = <String>{
+  'tr',
+  'thead',
+  'tbody',
+  'tfoot',
+  'table',
+};
+
+/// The open elements closed by an opening `<tr>` row tag in both the HTML tree
+/// builder and resolved HTML export sanitizer.
+const Set<String> htmlRowCloseTargets = <String>{'tr', 'td', 'th', 'colgroup'};
+
+/// The scope boundary elements at which an opening `<tr>` stops closing
+/// ancestor elements.
+const Set<String> htmlRowCloseStopTags = <String>{
+  'thead',
+  'tbody',
+  'tfoot',
+  'table',
+};
+
 const List<_HtmlCloseRule> _closesCell = <_HtmlCloseRule>[
-  _HtmlCloseRule(
-    <String>{'td', 'th'},
-    <String>{'tr', 'thead', 'tbody', 'tfoot', 'table'},
-  ),
+  _HtmlCloseRule(htmlCellCloseTargets, htmlCellCloseStopTags),
 ];
 
 /// The elements a table section opener ([htmlTagClosesOpenCaption]) closes
@@ -2997,10 +3081,7 @@ const Map<String, List<_HtmlCloseRule>> _openingTagCloseRules =
       'td': _closesCell,
       'th': _closesCell,
       'tr': <_HtmlCloseRule>[
-        _HtmlCloseRule(
-          <String>{'tr', 'td', 'th'},
-          <String>{'thead', 'tbody', 'tfoot', 'table'},
-        ),
+        _HtmlCloseRule(htmlRowCloseTargets, htmlRowCloseStopTags),
       ],
       'thead': _closesTableSection,
       'tbody': _closesTableSection,
@@ -3471,6 +3552,7 @@ final class _HtmlAstBuilder {
           headers: rawTableHeaders(node),
           rows: rawTableRows(node),
           span: node.span,
+          omittedRowCount: node.omittedRowCount,
         );
       case ThematicBreakNode():
         return createFrozenThematicBreakNode(blockId: newId, span: node.span);
@@ -3826,7 +3908,7 @@ final class _HtmlAstBuilder {
               _blockCount++;
               if (_resolveHtml) {
                 out.add(
-                  _engineKeepsBlock('caption')
+                  !entry.captionIsFostered && _engineKeepsBlock('caption')
                       ? _engineCaptionBlock(
                           entry.tableCaption!,
                           span: entry.block.span,
@@ -4187,11 +4269,14 @@ final class _HtmlAstBuilder {
                 ]),
                 alignment: first.alignment,
                 span: first.span,
+                colspan: first.colspan,
+                isHtmlHeaderCell: rawTableCellIsHtmlHeader(first),
               ),
               ...headers.skip(1),
             ]),
             rows: rows,
             span: block.span,
+            omittedRowCount: block.omittedRowCount,
           );
         }
         if (rows.isNotEmpty && rows.first.isNotEmpty) {
@@ -4205,6 +4290,8 @@ final class _HtmlAstBuilder {
               ]),
               alignment: firstCell.alignment,
               span: firstCell.span,
+              colspan: firstCell.colspan,
+              isHtmlHeaderCell: rawTableCellIsHtmlHeader(firstCell),
             ),
             ...firstRow.skip(1),
           ]);
@@ -4217,6 +4304,7 @@ final class _HtmlAstBuilder {
               ...rows.skip(1),
             ]),
             span: block.span,
+            omittedRowCount: block.omittedRowCount,
           );
         }
         return null;
@@ -4276,7 +4364,7 @@ final class _HtmlAstBuilder {
       _blockCount++;
       out.add(
         HtmlBlockEntry(
-          _engineKeepsBlock('caption')
+          !entry.captionIsFostered && _engineKeepsBlock('caption')
               ? _engineCaptionBlock(
                   entry.tableCaption!,
                   span: entry.block.span,
@@ -4905,29 +4993,94 @@ final class _HtmlAstBuilder {
     final int maxColsBudget = budgets.maxHtmlTableColumns;
     final int maxColspan = budgets.maxHtmlColspan;
     List<MarkdownInlineNode>? captionInlines;
+    bool captionIsFostered = false;
     final List<_ParsedRow> theadRows = <_ParsedRow>[];
     final List<_ParsedRow> bodyRows = <_ParsedRow>[];
     final List<_ParsedRow> tfootRows = <_ParsedRow>[];
     final List<_ParsedCell> looseCells = <_ParsedCell>[];
 
     int totalRows = 0;
+    int omittedRowCount = 0;
+    bool pendingOmittedLooseCells = false;
 
     void flushLooseCells(List<_ParsedRow> target) {
-      if (looseCells.isNotEmpty && totalRows < maxRows) {
-        target.add(_ParsedRow(List<_ParsedCell>.of(looseCells)));
-        totalRows++;
+      if (looseCells.isNotEmpty) {
+        if (totalRows < maxRows) {
+          target.add(_ParsedRow(List<_ParsedCell>.of(looseCells)));
+          totalRows++;
+        } else {
+          omittedRowCount++;
+        }
+        looseCells.clear();
       }
-      looseCells.clear();
+      if (pendingOmittedLooseCells) {
+        omittedRowCount++;
+        pendingOmittedLooseCells = false;
+      }
+    }
+
+    bool trWouldProduceRow(_HtmlElement trElem) {
+      if (maxColsBudget <= 0) {
+        return false;
+      }
+      bool hasPotentialStray = false;
+      for (final _HtmlNode child in trElem.children) {
+        if (child is _HtmlElement && (child.tag == 'th' || child.tag == 'td')) {
+          return true;
+        }
+        if (!hasPotentialStray) {
+          if (child is _HtmlText) {
+            if (child.rawText.trim().isNotEmpty) {
+              hasPotentialStray = true;
+            }
+          } else if (child is _HtmlElement) {
+            hasPotentialStray = true;
+          }
+        }
+      }
+      if (!hasPotentialStray) {
+        return false;
+      }
+      final int savedInlineCount = _inlineCount;
+      final bool nonEmpty = _buildNormalizedInlineCell(
+        trElem.children,
+        activeLink: activeLink,
+        depth: depth + 2,
+      ).isNotEmpty;
+      _inlineCount = savedInlineCount;
+      return nonEmpty;
     }
 
     _ParsedRow? parseTr(_HtmlElement trElem) {
-      final List<_ParsedCell> cells = <_ParsedCell>[];
-      final List<_HtmlNode> strayNodes = <_HtmlNode>[];
+      final List<
+        ({
+          List<_HtmlNode> nodes,
+          bool copied,
+          TableAlignment alignment,
+          int colspan,
+          bool isTh,
+        })
+      >
+      rawCells =
+          <
+            ({
+              List<_HtmlNode> nodes,
+              bool copied,
+              TableAlignment alignment,
+              int colspan,
+              bool isTh,
+            })
+          >[];
+      final List<_HtmlNode> leadingStrayNodes = <_HtmlNode>[];
+      final List<_HtmlNode> pendingTrailingWs = <_HtmlNode>[];
       int rowColCount = 0;
+      bool lastCellIncluded = false;
 
       for (final _HtmlNode child in trElem.children) {
         if (child is _HtmlElement && (child.tag == 'th' || child.tag == 'td')) {
+          pendingTrailingWs.clear();
           if (rowColCount >= maxColsBudget) {
+            lastCellIncluded = false;
             continue;
           }
           final int colspan = _parseColspan(
@@ -4935,32 +5088,70 @@ final class _HtmlAstBuilder {
             remainingCols: maxColsBudget - rowColCount,
             maxColspan: maxColspan,
           );
-          final List<MarkdownInlineNode> cellInlines =
-              _buildNormalizedInlineCell(
-                child.children,
-                activeLink: activeLink,
-                depth: depth + 2,
-              );
-          cells.add(
-            _ParsedCell(
-              children: cellInlines,
-              alignment: _elemAlignment(child.attrs),
-              colspan: colspan,
-              isTh: child.tag == 'th',
-            ),
-          );
+          rawCells.add((
+            nodes: child.children,
+            copied: false,
+            alignment: _elemAlignment(child.attrs),
+            colspan: colspan,
+            isTh: child.tag == 'th',
+          ));
           rowColCount += colspan;
+          lastCellIncluded = true;
+        } else if (rawCells.isNotEmpty) {
+          if (!lastCellIncluded) {
+            continue;
+          }
+          if (child is _HtmlText && child.rawText.trim().isEmpty) {
+            pendingTrailingWs.add(child);
+            continue;
+          }
+          final last = rawCells.last;
+          final List<_HtmlNode> mutableNodes = last.copied
+              ? last.nodes
+              : List<_HtmlNode>.of(last.nodes);
+          if (!last.copied) {
+            rawCells[rawCells.length - 1] = (
+              nodes: mutableNodes,
+              copied: true,
+              alignment: last.alignment,
+              colspan: last.colspan,
+              isTh: last.isTh,
+            );
+          }
+          if (pendingTrailingWs.isNotEmpty) {
+            mutableNodes.addAll(pendingTrailingWs);
+            pendingTrailingWs.clear();
+          }
+          mutableNodes.add(child);
         } else {
-          strayNodes.add(child);
+          leadingStrayNodes.add(child);
         }
       }
 
+      final List<_ParsedCell> cells = <_ParsedCell>[];
+      for (int i = 0; i < rawCells.length; i++) {
+        final raw = rawCells[i];
+        final List<MarkdownInlineNode> cellInlines = _buildNormalizedInlineCell(
+          raw.nodes,
+          activeLink: activeLink,
+          depth: depth + 2,
+        );
+        cells.add(
+          _ParsedCell(
+            children: cellInlines,
+            alignment: raw.alignment,
+            colspan: raw.colspan,
+            isTh: raw.isTh,
+          ),
+        );
+      }
+
       if (cells.isEmpty &&
-          strayNodes.isNotEmpty &&
+          leadingStrayNodes.isNotEmpty &&
           rowColCount < maxColsBudget) {
         final List<MarkdownInlineNode> fallbackInlines =
             _buildNormalizedInlineCell(
-              strayNodes,
+              leadingStrayNodes,
               activeLink: activeLink,
               depth: depth + 2,
             );
@@ -4981,101 +5172,134 @@ final class _HtmlAstBuilder {
 
     void collectSectionRows(List<_HtmlNode> children, List<_ParsedRow> target) {
       for (final _HtmlNode child in children) {
-        if (totalRows >= maxRows) {
-          break;
-        }
         if (child is! _HtmlElement) {
           continue;
         }
         if (child.tag == 'tr') {
           flushLooseCells(target);
-          final _ParsedRow? row = parseTr(child);
-          if (row != null) {
-            target.add(row);
-            totalRows++;
+          if (totalRows < maxRows) {
+            final _ParsedRow? row = parseTr(child);
+            if (row != null) {
+              target.add(row);
+              totalRows++;
+            }
+          } else if (trWouldProduceRow(child)) {
+            omittedRowCount++;
           }
         } else if (child.tag == 'th' || child.tag == 'td') {
-          if (looseCells.length < maxColsBudget) {
-            looseCells.add(
-              _ParsedCell(
-                children: _buildNormalizedInlineCell(
-                  child.children,
-                  activeLink: activeLink,
-                  depth: depth + 2,
+          if (totalRows < maxRows) {
+            if (looseCells.length < maxColsBudget) {
+              looseCells.add(
+                _ParsedCell(
+                  children: _buildNormalizedInlineCell(
+                    child.children,
+                    activeLink: activeLink,
+                    depth: depth + 2,
+                  ),
+                  alignment: _elemAlignment(child.attrs),
+                  colspan: _parseColspan(
+                    child.attrs['colspan'],
+                    remainingCols: maxColsBudget,
+                    maxColspan: maxColspan,
+                  ),
+                  isTh: child.tag == 'th',
                 ),
-                alignment: _elemAlignment(child.attrs),
-                colspan: _parseColspan(
-                  child.attrs['colspan'],
-                  remainingCols: maxColsBudget,
-                  maxColspan: maxColspan,
-                ),
-                isTh: child.tag == 'th',
-              ),
-            );
+              );
+            }
+          } else if (maxColsBudget > 0) {
+            pendingOmittedLooseCells = true;
           }
         }
       }
       flushLooseCells(target);
     }
 
-    for (final _HtmlNode child in tableElem.children) {
-      if (child is! _HtmlElement) {
-        continue;
+    void walkTableChildren(
+      List<_HtmlNode> children,
+      int walkDepth, {
+      bool insideAllowedWrapper = false,
+    }) {
+      if (walkDepth >= budgets.maxHtmlBlockDepth) {
+        return;
       }
-      switch (child.tag) {
-        case 'caption':
-          if (captionInlines == null) {
-            final List<MarkdownInlineNode> parsedCap = _buildNormalizedInlines(
-              child.children,
-              activeLink: activeLink,
-              depth: depth + 1,
-            );
-            if (parsedCap.isNotEmpty) {
-              captionInlines = parsedCap;
+      for (final _HtmlNode child in children) {
+        if (child is! _HtmlElement) {
+          continue;
+        }
+        switch (child.tag) {
+          case 'caption':
+            if (captionInlines == null ||
+                (captionIsFostered && !insideAllowedWrapper)) {
+              final List<MarkdownInlineNode> parsedCap =
+                  _buildNormalizedInlines(
+                    child.children,
+                    activeLink: activeLink,
+                    depth: depth + 1,
+                  );
+              if (parsedCap.isNotEmpty) {
+                captionInlines = parsedCap;
+                captionIsFostered = insideAllowedWrapper;
+              }
             }
-          }
-        case 'colgroup':
-        case 'col':
-          break;
-        case 'thead':
-          collectSectionRows(child.children, theadRows);
-        case 'tbody':
-          collectSectionRows(child.children, bodyRows);
-        case 'tfoot':
-          collectSectionRows(child.children, tfootRows);
-        case 'tr':
-          if (totalRows < maxRows) {
+          case 'colgroup':
+          case 'col':
+          case 'table':
+            break;
+          case 'thead':
+            collectSectionRows(child.children, theadRows);
+          case 'tbody':
+            collectSectionRows(child.children, bodyRows);
+          case 'tfoot':
+            collectSectionRows(child.children, tfootRows);
+          case 'tr':
             flushLooseCells(bodyRows);
-            final _ParsedRow? row = parseTr(child);
-            if (row != null) {
-              bodyRows.add(row);
-              totalRows++;
+            if (totalRows < maxRows) {
+              final _ParsedRow? row = parseTr(child);
+              if (row != null) {
+                bodyRows.add(row);
+                totalRows++;
+              }
+            } else if (trWouldProduceRow(child)) {
+              omittedRowCount++;
             }
-          }
-        case 'th':
-        case 'td':
-          if (looseCells.length < maxColsBudget) {
-            looseCells.add(
-              _ParsedCell(
-                children: _buildNormalizedInlineCell(
-                  child.children,
-                  activeLink: activeLink,
-                  depth: depth + 2,
-                ),
-                alignment: _elemAlignment(child.attrs),
-                colspan: _parseColspan(
-                  child.attrs['colspan'],
-                  remainingCols: maxColsBudget,
-                  maxColspan: maxColspan,
-                ),
-                isTh: child.tag == 'th',
-              ),
+          case 'th':
+          case 'td':
+            if (totalRows < maxRows) {
+              if (looseCells.length < maxColsBudget) {
+                looseCells.add(
+                  _ParsedCell(
+                    children: _buildNormalizedInlineCell(
+                      child.children,
+                      activeLink: activeLink,
+                      depth: depth + 2,
+                    ),
+                    alignment: _elemAlignment(child.attrs),
+                    colspan: _parseColspan(
+                      child.attrs['colspan'],
+                      remainingCols: maxColsBudget,
+                      maxColspan: maxColspan,
+                    ),
+                    isTh: child.tag == 'th',
+                  ),
+                );
+              }
+            } else if (maxColsBudget > 0) {
+              pendingOmittedLooseCells = true;
+            }
+          default:
+            final bool childAllowed =
+                _resolveHtml &&
+                isResolvedHtmlTagAllowed(child.tag, options.htmlTagSet);
+            walkTableChildren(
+              child.children,
+              walkDepth + 1,
+              insideAllowedWrapper: insideAllowedWrapper || childAllowed,
             );
-          }
-        default:
-          break;
+        }
       }
     }
+
+    walkTableChildren(tableElem.children, depth);
     flushLooseCells(bodyRows);
 
     final List<_ParsedRow> nonHeaderPool = <_ParsedRow>[
@@ -5138,13 +5362,15 @@ final class _HtmlAstBuilder {
             children: children,
             alignment: cell.alignment,
             span: SourceSpan.zero,
+            colspan: span,
+            isHtmlHeaderCell: cell.isTh,
           ),
         );
         for (int p = 1; p < span; p++) {
           expanded.add(
             createFrozenTableCellNode(
               children: emptyFrozenInlineList,
-              alignment: cell.alignment,
+              alignment: TableAlignment.none,
               span: SourceSpan.zero,
             ),
           );
@@ -5169,20 +5395,23 @@ final class _HtmlAstBuilder {
     }
 
     if (maxCols == 0) {
-      if (captionInlines != null && captionInlines.isNotEmpty && _canAddBlock) {
+      final List<MarkdownInlineNode>? resolvedCaption = captionInlines;
+      if (resolvedCaption != null &&
+          resolvedCaption.isNotEmpty &&
+          _canAddBlock) {
         _blockCount++;
         final SourceSpan tSpan = _spanForElement(tableElem);
         if (_resolveHtml) {
           return HtmlBlockEntry(
-            _engineKeepsBlock('caption')
+            !captionIsFostered && _engineKeepsBlock('caption')
                 ? _engineCaptionBlock(
-                    captionInlines,
+                    resolvedCaption,
                     span: tSpan,
                     idPrefix: idPrefix,
                   )
                 : createFrozenParagraphNode(
                     blockId: _nextNestedBlockId(idPrefix),
-                    children: captionInlines,
+                    children: resolvedCaption,
                     span: tSpan,
                   ),
           );
@@ -5194,7 +5423,7 @@ final class _HtmlAstBuilder {
             children: _freezeBlocks(<MarkdownBlockNode>[
               createFrozenParagraphNode(
                 blockId: _nextNestedBlockId(idPrefix),
-                children: captionInlines,
+                children: resolvedCaption,
                 span: SourceSpan.zero,
               ),
             ]),
@@ -5225,13 +5454,24 @@ final class _HtmlAstBuilder {
       ],
     );
 
-    final List<TableAlignment> alignments =
-        freezeFreshList<TableAlignment>(<TableAlignment>[
-          for (int c = 0; c < maxCols; c++)
-            c < finalHeaders.length
-                ? finalHeaders[c].alignment
-                : TableAlignment.none,
-        ]);
+    final List<TableAlignment> alignmentList = List<TableAlignment>.filled(
+      maxCols,
+      TableAlignment.none,
+    );
+    if (finalHeaders.isNotEmpty) {
+      forEachActiveTableCell(finalHeaders, (
+        TableCellNode cell,
+        int col,
+        int span,
+      ) {
+        if (span == 1) {
+          alignmentList[col] = cell.alignment;
+        }
+      }, maxColumns: maxCols);
+    }
+    final List<TableAlignment> alignments = freezeFreshList<TableAlignment>(
+      alignmentList,
+    );
 
     if (!_canAddBlock) {
       return null;
@@ -5244,8 +5484,10 @@ final class _HtmlAstBuilder {
         headers: finalHeaders,
         rows: finalRows,
         span: _spanForElement(tableElem),
+        omittedRowCount: omittedRowCount,
       ),
       tableCaption: captionInlines,
+      captionIsFostered: captionIsFostered,
     );
   }
 
@@ -6124,12 +6366,31 @@ int _parseColspan(
   if (remainingCols <= 1 || maxColspan <= 1 || raw == null || raw.isEmpty) {
     return 1;
   }
-  final int? parsed = int.tryParse(raw.trim());
-  if (parsed == null || parsed <= 1) {
+  final int cap = maxColspan < remainingCols ? maxColspan : remainingCols;
+  final int len = raw.length;
+  int i = 0;
+  while (i < len && _isAsciiWhitespace(raw.codeUnitAt(i))) {
+    i++;
+  }
+  if (i < len && raw.codeUnitAt(i) == 0x2B) {
+    i++;
+  }
+  final int digitsStart = i;
+  int value = 0;
+  while (i < len) {
+    final int cu = raw.codeUnitAt(i);
+    if (!_isAsciiDigit(cu)) {
+      break;
+    }
+    if (value <= cap) {
+      value = value * 10 + (cu - 0x30);
+    }
+    i++;
+  }
+  if (i == digitsStart || value <= 1) {
     return 1;
   }
-  final int bounded = parsed > maxColspan ? maxColspan : parsed;
-  return bounded > remainingCols ? remainingCols : bounded;
+  return value > cap ? cap : value;
 }
 
 /// Parses a signed integer from the leading ASCII digits of [raw] per HTML5

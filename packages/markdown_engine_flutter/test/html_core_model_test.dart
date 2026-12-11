@@ -1,13 +1,138 @@
 import 'dart:io';
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ContainerLayer, PaintingContext;
+import 'package:flutter/services.dart' show MethodCall, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:markdown_engine/markdown_engine.dart'
+    show TableCellNode, TableNode, TextNode;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/html_block_parser.dart'
     show debugHtmlFragmentParseCount, debugResetHtmlFragmentParseCount;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+import 'package:markdown_engine_flutter/src/fast_text.dart'
+    show
+        MarkdownHorizontalOverflowBox,
+        MarkdownParagraphLeaf,
+        RenderHorizontalOverflowBox,
+        RenderMarkdownParagraph;
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show MarkdownAnchorTarget;
+import 'package:markdown_engine_flutter/src/table_span_layout.dart'
+    show MarkdownSpanTable, MarkdownSpanTableCell, RenderMarkdownSpanTable;
+
+base class _SpyCanvas implements Canvas {
+  final List<({Rect rect, Color color, PaintingStyle style})> rects =
+      <({Rect rect, Color color, PaintingStyle style})>[];
+  final List<({RRect rrect, Color color, PaintingStyle style})> rrects =
+      <({RRect rrect, Color color, PaintingStyle style})>[];
+  final List<({Offset p1, Offset p2, Color color})> lines =
+      <({Offset p1, Offset p2, Color color})>[];
+
+  @override
+  void save() {}
+
+  @override
+  void restore() {}
+
+  @override
+  void clipRRect(RRect rrect, {bool doAntiAlias = true}) {}
+
+  @override
+  void drawRect(Rect rect, Paint paint) {
+    rects.add((rect: rect, color: paint.color, style: paint.style));
+  }
+
+  @override
+  void drawRRect(RRect rrect, Paint paint) {
+    rrects.add((rrect: rrect, color: paint.color, style: paint.style));
+  }
+
+  @override
+  void drawLine(Offset p1, Offset p2, Paint paint) {
+    lines.add((p1: p1, p2: p2, color: paint.color));
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final class _DisposingSpyCanvas extends _SpyCanvas {
+  bool disposed = false;
+
+  void _checkAlive() {
+    if (disposed) {
+      throw StateError('Spy canvas used after stopRecordingIfNeeded');
+    }
+  }
+
+  @override
+  void save() {
+    _checkAlive();
+    super.save();
+  }
+
+  @override
+  void restore() {
+    _checkAlive();
+    super.restore();
+  }
+
+  @override
+  void clipRRect(RRect rrect, {bool doAntiAlias = true}) {
+    _checkAlive();
+    super.clipRRect(rrect, doAntiAlias: doAntiAlias);
+  }
+
+  @override
+  void drawRect(Rect rect, Paint paint) {
+    _checkAlive();
+    super.drawRect(rect, paint);
+  }
+
+  @override
+  void drawRRect(RRect rrect, Paint paint) {
+    _checkAlive();
+    super.drawRRect(rrect, paint);
+  }
+
+  @override
+  void drawLine(Offset p1, Offset p2, Paint paint) {
+    _checkAlive();
+    super.drawLine(p1, p2, paint);
+  }
+}
+
+final class _RecordingPaintingContext extends PaintingContext {
+  _RecordingPaintingContext(this._spy)
+    : super(ContainerLayer(), const Rect.fromLTWH(0, 0, 1000, 1000));
+
+  final _SpyCanvas _spy;
+
+  @override
+  Canvas get canvas => _spy;
+}
+
+final class _SplitCanvasPaintingContext extends PaintingContext {
+  _SplitCanvasPaintingContext(this.beforeChild, this.afterChild)
+    : super(ContainerLayer(), const Rect.fromLTWH(0, 0, 1000, 1000));
+
+  final _DisposingSpyCanvas beforeChild;
+  final _DisposingSpyCanvas afterChild;
+  bool _paintedChild = false;
+
+  @override
+  Canvas get canvas => _paintedChild ? afterChild : beforeChild;
+
+  @override
+  void paintChild(RenderObject child, Offset offset) {
+    if (!_paintedChild) {
+      beforeChild.disposed = true;
+      _paintedChild = true;
+    }
+  }
+}
 
 String _resolveRepoRoot() {
   if (File('corpus/github/manifest.json').existsSync()) {
@@ -679,11 +804,10 @@ void main() {
           },
         );
 
+        // Default maxHtmlTableRows (1000) resolves all 505 body rows of
+        // html-table-structure-and-rows.md with no omitted-rows notice.
         await pumpAcrossAllViews(
           tableFixture,
-          options: const MarkdownOptions(
-            budgets: MarkdownBudgets(maxHtmlTableRows: 600),
-          ),
           verify: (String label) {
             final Finder capFinder = find.text('Latency Summary');
             expect(capFinder, findsOneWidget, reason: label);
@@ -695,6 +819,60 @@ void main() {
             );
             expect(capText.style?.color, theme.muted, reason: label);
             expect(find.text('Row 505'), findsOneWidget, reason: label);
+            expect(find.textContaining('omitted'), findsNothing, reason: label);
+          },
+        );
+
+        // Explicit maxHtmlTableRows: 500 caps at 1 header + 499 body rows and
+        // renders the omission footer across all three views.
+        // Mutation: stop counting omitted rows when maxRows is reached ->
+        // omits the `'… 6 more rows omitted'` footer.
+        await pumpAcrossAllViews(
+          tableFixture,
+          options: const MarkdownOptions(
+            budgets: MarkdownBudgets(maxHtmlTableRows: 500),
+          ),
+          verify: (String label) {
+            expect(find.text('Row 499'), findsOneWidget, reason: label);
+            expect(find.text('Row 500'), findsNothing, reason: label);
+            expect(
+              find.text('… 6 more rows omitted'),
+              findsOneWidget,
+              reason: label,
+            );
+          },
+        );
+
+        // Singular wording when exactly 1 row is omitted.
+        await pumpAcrossAllViews(
+          tableFixture,
+          options: const MarkdownOptions(
+            budgets: MarkdownBudgets(maxHtmlTableRows: 505),
+          ),
+          verify: (String label) {
+            expect(
+              find.text('… 1 more row omitted'),
+              findsOneWidget,
+              reason: label,
+            );
+          },
+        );
+
+        // Default maxHtmlTableRows caps corpus/security/html_large_table.md
+        // (2,006 total rows) and shows the omitted row count notice.
+        final String largeTableFixture = File(
+          '${_resolveRepoRoot()}/corpus/security/html_large_table.md',
+        ).readAsStringSync();
+        final int expectedLargeOmitted =
+            2006 - MarkdownBudgets.defaultMaxHtmlTableRows;
+        await pumpAcrossAllViews(
+          largeTableFixture,
+          verify: (String label) {
+            expect(
+              find.text('… $expectedLargeOmitted more rows omitted'),
+              findsOneWidget,
+              reason: label,
+            );
           },
         );
 
@@ -723,6 +901,1222 @@ void main() {
             final Text paraText = tester.widget<Text>(paraFinder);
             expect(paraText.style?.color, theme.foreground, reason: label);
           },
+        );
+      },
+    );
+
+    // Mutation: place the omitted-rows notice inside
+    // `MarkdownHorizontalOverflowBox` -> panning the wide table horizontally
+    // by 100 px shifts the notice left instead of keeping it pinned at the
+    // start edge.
+    testWidgets(
+      'keeps the omitted-rows notice pinned outside horizontal table scroll',
+      (WidgetTester tester) async {
+        final StringBuffer wideTable = StringBuffer('<table><thead><tr>');
+        for (int c = 0; c < 10; c++) {
+          wideTable.write('<th>WideColumnHeader_$c</th>');
+        }
+        wideTable.write('</tr></thead><tbody>');
+        for (int r = 1; r <= 6; r++) {
+          wideTable.write('<tr>');
+          for (int c = 0; c < 10; c++) {
+            wideTable.write('<td>LongCellPayload_${r}_$c</td>');
+          }
+          wideTable.write('</tr>');
+        }
+        wideTable.write('</tbody></table>\n');
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 420.0,
+                height: 400.0,
+                child: MarkdownView(
+                  wideTable.toString(),
+                  options: const MarkdownOptions(
+                    budgets: MarkdownBudgets(maxHtmlTableRows: 3),
+                  ),
+                  selectable: false,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        final Finder noticeFinder = find.text('… 4 more rows omitted');
+        expect(noticeFinder, findsOneWidget);
+        final Finder boxFinder = find.byType(MarkdownHorizontalOverflowBox);
+        expect(boxFinder, findsOneWidget);
+        final RenderHorizontalOverflowBox overflowBox = tester
+            .renderObject<RenderHorizontalOverflowBox>(boxFinder);
+        expect(overflowBox.debugMaxScrollOffset, greaterThan(100.0));
+
+        final double noticeLeftBefore = tester.getTopLeft(noticeFinder).dx;
+        final Offset boxCenter = tester.getCenter(boxFinder);
+        final TestPointer pointer = TestPointer(1, PointerDeviceKind.trackpad);
+        await tester.sendEventToBinding(pointer.panZoomStart(boxCenter));
+        await tester.sendEventToBinding(
+          pointer.panZoomUpdate(boxCenter, pan: const Offset(-100.0, 0.0)),
+        );
+        await tester.pump();
+
+        expect(overflowBox.debugScrollOffset, closeTo(100.0, 1.0));
+        expect(
+          tester.getTopLeft(noticeFinder).dx,
+          closeTo(noticeLeftBefore, 0.5),
+        );
+
+        await tester.sendEventToBinding(pointer.panZoomEnd());
+        await tester.pump();
+      },
+    );
+
+    // Mutations:
+    // (a) Ignore `cell.colspan` and render through Flutter's `Table` ->
+    //     `'Measurements'` shifts to column 0 and row 0 keeps a bisecting
+    //     vertical divider.
+    // (b) Hardcode `Alignment.center` on all `colspan > 1` cells -> fails
+    //     `'LeftTH'` and `'StartTD'` alignment checks.
+    // (c) Leave unanchored columns at 0.0 when an adjacent anchored column
+    //     absorbs `spanW` -> fails `colWidths[1] >= tm.minColumnWidth` on the
+    //     3-column all-spanning table.
+    testWidgets(
+      'renders HTML table colspan spans, alignment defaults vs explicit align, '
+      'and all-spanning column widths across LTR and RTL',
+      (WidgetTester tester) async {
+        const MarkdownThemeData theme = MarkdownThemeData.light();
+
+        // 1. corpus/github/inputs/html-table-structure-and-rows.md
+        final String tableFixture = _readGithubFixture(
+          'html-table-structure-and-rows.md',
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownTheme(
+                data: theme,
+                child: MarkdownView(tableFixture, selectable: false),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        final Finder spanTableFinder = find.byType(MarkdownSpanTable);
+        expect(spanTableFinder, findsOneWidget);
+        final RenderMarkdownSpanTable spanRender = tester
+            .renderObject<RenderMarkdownSpanTable>(spanTableFinder);
+        expect(spanRender.debugHasInteriorVerticalBorder(0, 0), isFalse);
+        expect(spanRender.debugHasInteriorVerticalBorder(1, 0), isTrue);
+
+        final Finder measurementsFinder = find.text('Measurements');
+        expect(measurementsFinder, findsOneWidget);
+        final double tableMidX = tester.getCenter(spanTableFinder).dx;
+        final RenderMarkdownParagraph measurementsLeaf = tester
+            .renderObject<RenderMarkdownParagraph>(
+              find.descendant(
+                of: measurementsFinder,
+                matching: find.byType(MarkdownParagraphLeaf),
+              ),
+            );
+        final Rect measurementsGlyph = measurementsLeaf.textRangeRect(
+          0,
+          'Measurements'.length,
+        )!;
+        final double measurementsMidX = measurementsLeaf
+            .localToGlobal(measurementsGlyph.center)
+            .dx;
+        expect(measurementsMidX, closeTo(tableMidX, 1.0));
+        expect(
+          tester.widget<Text>(find.text('Row 1')).textAlign,
+          TextAlign.left,
+        );
+        expect(
+          tester.widget<Text>(find.text('1 ms')).textAlign,
+          TextAlign.right,
+        );
+
+        // 2. Explicit align vs browser defaults on spanning <th> and <td>
+        // in both LTR and RTL.
+        const String alignSpanTable =
+            '<table>'
+            '<tr><th colspan="2" align="left">LeftTH</th></tr>'
+            '<tr><th colspan="2">DefaultTH</th></tr>'
+            '<tr><td colspan="2">StartTD</td></tr>'
+            '<tr><td colspan="2" align="center">CenterTD</td></tr>'
+            '<tr><td>ColumnAlphaWide</td><td>ColumnBetaWide</td></tr>'
+            '<tr><td>Short</td><td>Tiny</td></tr>'
+            '</table>\n';
+
+        for (final TextDirection dir in <TextDirection>[
+          TextDirection.ltr,
+          TextDirection.rtl,
+        ]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Directionality(
+                textDirection: dir,
+                child: Scaffold(
+                  body: MarkdownTheme(
+                    data: theme,
+                    child: MarkdownView(
+                      alignSpanTable,
+                      scrollable: false,
+                      selectable: false,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: '$dir');
+
+          RenderMarkdownParagraph leafOf(String text) =>
+              tester.renderObject<RenderMarkdownParagraph>(
+                find.descendant(
+                  of: find.text(text),
+                  matching: find.byType(MarkdownParagraphLeaf),
+                ),
+              );
+
+          final RenderMarkdownParagraph leftTh = leafOf('LeftTH');
+          final Rect leftThGlyph = leftTh.textRangeRect(0, 'LeftTH'.length)!;
+          expect(
+            tester.widget<Text>(find.text('LeftTH')).textAlign,
+            TextAlign.left,
+            reason: '$dir',
+          );
+          expect(
+            leftThGlyph.center.dx,
+            lessThan(leftTh.size.width * 0.5 - 20.0),
+            reason: 'LeftTH physically left in $dir',
+          );
+
+          final RenderMarkdownParagraph defaultTh = leafOf('DefaultTH');
+          final Rect defaultThGlyph = defaultTh.textRangeRect(
+            0,
+            'DefaultTH'.length,
+          )!;
+          expect(
+            tester.widget<Text>(find.text('DefaultTH')).textAlign,
+            TextAlign.center,
+            reason: '$dir',
+          );
+          expect(
+            defaultThGlyph.center.dx,
+            closeTo(defaultTh.size.width * 0.5, 1.5),
+            reason: 'DefaultTH centered in $dir',
+          );
+
+          final RenderMarkdownParagraph startTd = leafOf('StartTD');
+          final Rect startTdGlyph = startTd.textRangeRect(0, 'StartTD'.length)!;
+          expect(
+            tester.widget<Text>(find.text('StartTD')).textAlign,
+            TextAlign.start,
+            reason: '$dir',
+          );
+          if (dir == TextDirection.ltr) {
+            expect(
+              startTdGlyph.center.dx,
+              lessThan(startTd.size.width * 0.5 - 20.0),
+              reason: 'StartTD on left in LTR',
+            );
+          } else {
+            expect(
+              startTdGlyph.center.dx,
+              greaterThan(startTd.size.width * 0.5 + 20.0),
+              reason: 'StartTD on right in RTL',
+            );
+          }
+
+          final RenderMarkdownParagraph centerTd = leafOf('CenterTD');
+          final Rect centerTdGlyph = centerTd.textRangeRect(
+            0,
+            'CenterTD'.length,
+          )!;
+          expect(
+            tester.widget<Text>(find.text('CenterTD')).textAlign,
+            TextAlign.center,
+            reason: '$dir',
+          );
+          expect(
+            centerTdGlyph.center.dx,
+            closeTo(centerTd.size.width * 0.5, 1.5),
+            reason: 'CenterTD centered in $dir',
+          );
+
+          // Mutation (table_span_layout.dart:644): disable RTL column mirroring
+          // -> ColumnAlphaWide stays left of ColumnBetaWide in TextDirection.rtl.
+          final double alphaX = tester
+              .getTopLeft(find.text('ColumnAlphaWide'))
+              .dx;
+          final double betaX = tester
+              .getTopLeft(find.text('ColumnBetaWide'))
+              .dx;
+          if (dir == TextDirection.ltr) {
+            expect(alphaX, lessThan(betaX), reason: 'col 0 left of col 1 LTR');
+          } else {
+            expect(
+              alphaX,
+              greaterThan(betaX),
+              reason: 'col 0 right of col 1 RTL',
+            );
+          }
+
+          // Mutation (html_block_parser.dart:5340, 5428): leak spanning
+          // <th colspan="2" align="left"> into TableNode.alignments -> forces
+          // unaligned body <td> cells to physical TextAlign.left in RTL.
+          expect(
+            tester.widget<Text>(find.text('ColumnAlphaWide')).textAlign,
+            TextAlign.start,
+            reason: 'unaligned col 0 td stays start in $dir',
+          );
+          expect(
+            tester.widget<Text>(find.text('ColumnBetaWide')).textAlign,
+            TextAlign.start,
+            reason: 'unaligned col 1 td stays start in $dir',
+          );
+          final RenderMarkdownParagraph shortLeaf = leafOf('Short');
+          final Rect shortGlyph = shortLeaf.textRangeRect(0, 'Short'.length)!;
+          if (dir == TextDirection.ltr) {
+            expect(
+              shortGlyph.center.dx,
+              lessThan(shortLeaf.size.width * 0.5 - 15.0),
+              reason: 'Short sits on left in LTR',
+            );
+          } else {
+            expect(
+              shortGlyph.center.dx,
+              greaterThan(shortLeaf.size.width * 0.5 + 15.0),
+              reason: 'Short sits on right in RTL',
+            );
+          }
+        }
+
+        // 3. All-spanning middle column in a 3-column table.
+        const String allSpanMiddle =
+            '<table>'
+            '<tr><td>Col0</td><td colspan="2">Span12 Wide Label</td></tr>'
+            '<tr><td colspan="2">Span01 Wide Label</td><td>Col2</td></tr>'
+            '</table>\n';
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownTheme(
+                data: theme,
+                child: MarkdownView(
+                  allSpanMiddle,
+                  scrollable: false,
+                  selectable: false,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        final Finder midTableFinder = find.byType(MarkdownSpanTable);
+        expect(midTableFinder, findsOneWidget);
+        final RenderMarkdownSpanTable midRender = tester
+            .renderObject<RenderMarkdownSpanTable>(midTableFinder);
+        final List<double> colWidths = midRender.debugColumnWidths;
+        expect(colWidths, hasLength(3));
+        for (int c = 0; c < 3; c++) {
+          expect(
+            colWidths[c],
+            greaterThanOrEqualTo(theme.tableMetrics.minColumnWidth),
+            reason: 'column $c must not collapse',
+          );
+        }
+        final double sumWidths = colWidths[0] + colWidths[1] + colWidths[2];
+        expect(sumWidths, closeTo(midRender.size.width, 0.5));
+        // Mutation (table_span_layout.dart:431): remove
+        // `if (unanchoredInSpan > 0 && unanchoredInSpan < span)` -> spanning
+        // excess over-widens anchored Col0/Col2 asymmetrically.
+        expect(colWidths[1], greaterThan(colWidths[0]));
+        expect(colWidths[1], greaterThan(colWidths[2]));
+        expect(colWidths[0], closeTo(colWidths[2], 1.0));
+        expect(find.text('Span12 Wide Label'), findsOneWidget);
+        expect(find.text('Span01 Wide Label'), findsOneWidget);
+      },
+    );
+
+    // Mutation: drop post-cell stray nodes in `parseTr` or skip unlisted
+    // wrapper elements in `_convertTable` -> `'xCapy'` or `'X'` disappears from
+    // `MarkdownView`.
+    testWidgets('renders malformed HTML table captions and cell text from '
+        'corpus/extensions/html_tag_sets.md', (WidgetTester tester) async {
+      final String tagSetsFixture = File(
+        '${_resolveRepoRoot()}/corpus/extensions/html_tag_sets.md',
+      ).readAsStringSync();
+
+      for (final MarkdownOptions options in <MarkdownOptions>[
+        const MarkdownOptions(
+          resolveHtml: true,
+          htmlTagSet: MarkdownHtmlTagSet.engine,
+        ),
+        const MarkdownOptions.github(),
+      ]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: MarkdownView(
+                  tagSetsFixture,
+                  options: options,
+                  scrollable: false,
+                  selectable: false,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: '$options');
+        expect(find.text('xCapy'), findsOneWidget, reason: '$options');
+        expect(find.text('X'), findsOneWidget, reason: '$options');
+      }
+
+      // Verify unclosed <colgroup> before <tr> renders both caption and row.
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: MarkdownView(
+              '<table><caption>CapColgroup<colgroup><tr><td>AfterColgroup</td></tr></table>',
+              options: MarkdownOptions(
+                resolveHtml: true,
+                htmlTagSet: MarkdownHtmlTagSet.engine,
+              ),
+              scrollable: false,
+              selectable: false,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('CapColgroup'), findsOneWidget);
+      expect(find.text('AfterColgroup'), findsOneWidget);
+    });
+
+    // Mutations:
+    // (a) Render truncated table notice via `MarkdownRichText` (or `findable: true`)
+    //     at `block_renderer.dart:2761` -> `alignLeavesToRenderedText` returns
+    //     null, `setHighlights` paints zero highlights, and `revealMatch`
+    //     degrades from `matchShown` to `blockReached`.
+    // (b) Pass an active `selectionRegistrar` (or remove `selectionRegistrar: null`)
+    //     on the notice -> dragging across the truncated table copies
+    //     `'… 2 more rows omitted'` to the clipboard.
+    testWidgets(
+      'truncated HTML table keeps find highlights, revealMatch, and clean '
+      'selection copy excluding the omitted-rows notice',
+      (WidgetTester tester) async {
+        String? copiedText;
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, (
+              MethodCall call,
+            ) async {
+              if (call.method == 'Clipboard.setData') {
+                final Map<Object?, Object?> args =
+                    call.arguments as Map<Object?, Object?>;
+                copiedText = args['text'] as String?;
+              }
+              return null;
+            });
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(SystemChannels.platform, null);
+        });
+
+        const String src =
+            '<table>'
+            '<thead><tr><th colspan="2" align="center">Measurements</th></tr></thead>'
+            '<tbody>'
+            '<tr><td>Row 1</td><td>10 ms</td></tr>'
+            '<tr><td>Row 2</td><td>20 ms</td></tr>'
+            '<tr><td>Row 3</td><td>30 ms</td></tr>'
+            '</tbody>'
+            '</table>\n';
+        const MarkdownOptions opts = MarkdownOptions(
+          resolveHtml: true,
+          budgets: MarkdownBudgets(maxHtmlTableRows: 2),
+        );
+
+        for (final MarkdownTextStyle copyStyle in <MarkdownTextStyle>[
+          MarkdownTextStyle.rendered,
+          MarkdownTextStyle.source,
+        ]) {
+          final MarkdownController controller = MarkdownController();
+          final FocusNode focus = FocusNode();
+          addTearDown(controller.dispose);
+          addTearDown(focus.dispose);
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: MarkdownView(
+                  src,
+                  key: ValueKey<MarkdownTextStyle>(copyStyle),
+                  options: opts,
+                  controller: controller,
+                  focusNode: focus,
+                  renderOptions: MarkdownRenderOptions(
+                    copyTextStyle: copyStyle,
+                  ),
+                  scrollable: true,
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: '$copyStyle');
+
+          final Finder noticeFinder = find.text('… 2 more rows omitted');
+          expect(noticeFinder, findsOneWidget, reason: '$copyStyle');
+          final RenderMarkdownParagraph noticeLeaf = tester
+              .renderObject<RenderMarkdownParagraph>(
+                find.descendant(
+                  of: noticeFinder,
+                  matching: find.byType(MarkdownParagraphLeaf),
+                ),
+              );
+          expect(noticeLeaf.isContentLeaf, isFalse, reason: '$copyStyle');
+
+          // Find, highlight, and reveal match inside the truncated table.
+          final List<MarkdownTextMatch> matches = controller.find('Row 1');
+          expect(matches, hasLength(1), reason: '$copyStyle');
+          controller.setHighlights(matches);
+          await tester.pump();
+          final RenderMarkdownParagraph row1Leaf = tester
+              .renderObject<RenderMarkdownParagraph>(
+                find.descendant(
+                  of: find.text('Row 1'),
+                  matching: find.byType(MarkdownParagraphLeaf),
+                ),
+              );
+          expect(row1Leaf.hasHighlight, isTrue, reason: '$copyStyle');
+          final Future<MarkdownRevealResult> revealFuture = controller
+              .revealMatch(matches.single, duration: Duration.zero);
+          for (int p = 0; p < 4; p++) {
+            await tester.pump();
+          }
+          final MarkdownRevealResult reveal = await revealFuture;
+          expect(reveal, MarkdownRevealResult.matchShown, reason: '$copyStyle');
+
+          // Drag selection from table header across the notice text and copy.
+          final Rect headerRect = tester.getRect(find.text('Measurements'));
+          final Rect noticeRect = tester.getRect(noticeFinder);
+          final TestGesture drag = await tester.createGesture(
+            kind: PointerDeviceKind.mouse,
+          );
+          await drag.down(headerRect.topLeft + const Offset(1, 5));
+          await tester.pump();
+          await drag.moveTo(noticeRect.bottomRight - const Offset(1, 2));
+          await tester.pump();
+          await drag.up();
+          await tester.pump();
+
+          copiedText = null;
+          Actions.invoke(focus.context!, CopySelectionTextIntent.copy);
+          await tester.pump();
+          expect(copiedText, isNotNull, reason: '$copyStyle');
+          expect(copiedText, contains('Measurements'), reason: '$copyStyle');
+          expect(copiedText, contains('Row 1'), reason: '$copyStyle');
+          expect(copiedText, isNot(contains('omitted')), reason: '$copyStyle');
+          expect(
+            tester.takeException(),
+            isNull,
+            reason: '$copyStyle after drag/copy',
+          );
+        }
+      },
+    );
+
+    // Mutation: pass `maxWidth: effMaxW` into `FastMarkdownText` or
+    // `effRichConstraints` when `hasColspan` is true (`block_renderer.dart:2606`)
+    // -> columns widened past `maxCellWidth` clamp text layout to `effMaxW`,
+    // shifting centered cells left and pulling right/RTL-start cells away from
+    // the right border.
+    testWidgets(
+      'MarkdownSpanTable cells widened past maxCellWidth align across their '
+      'full assigned column width in LTR and RTL',
+      (WidgetTester tester) async {
+        final MarkdownThemeData theme = const MarkdownThemeData.light()
+            .copyWith(
+              tableMetrics: const MarkdownTableMetrics(maxCellWidth: 100.0),
+            );
+        const String widenedTable =
+            '<table>'
+            '<tr><th colspan="2">SuperWideSpanningBannerText</th></tr>'
+            '<tr><td align="center">EightChr</td><td align="right">Hi</td></tr>'
+            '<tr><td align="center">Mid</td><td>B</td></tr>'
+            '<tr><td align="right">End</td><td>C</td></tr>'
+            '<tr><td>Start</td><td>D</td></tr>'
+            '<tr><td align="right"><kbd>KbdEnd</kbd></td><td>E</td></tr>'
+            '</table>\n';
+        final double cellPadH = theme.tableMetrics.cellPaddingHorizontal;
+
+        for (final TextDirection dir in <TextDirection>[
+          TextDirection.ltr,
+          TextDirection.rtl,
+        ]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Directionality(
+                textDirection: dir,
+                child: Scaffold(
+                  body: MarkdownTheme(
+                    data: theme,
+                    child: MarkdownView(
+                      widenedTable,
+                      scrollable: false,
+                      selectable: false,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: '$dir');
+
+          final RenderMarkdownSpanTable spanRender = tester
+              .renderObject<RenderMarkdownSpanTable>(
+                find.byType(MarkdownSpanTable),
+              );
+          expect(
+            spanRender.debugColumnWidths[0],
+            greaterThan(115.0),
+            reason: 'col 0 widened past maxCellWidth=100 in $dir',
+          );
+
+          RenderMarkdownParagraph leafOf(String text) =>
+              tester.renderObject<RenderMarkdownParagraph>(
+                find.descendant(
+                  of: find.text(text),
+                  matching: find.byType(MarkdownParagraphLeaf),
+                ),
+              );
+
+          final RenderMarkdownParagraph midLeaf = leafOf('Mid');
+          final Rect midGlyph = midLeaf.textRangeRect(0, 'Mid'.length)!;
+          expect(
+            midGlyph.center.dx,
+            closeTo(midLeaf.size.width * 0.5, 1.5),
+            reason: 'Mid centered across full widened cell in $dir',
+          );
+
+          final RenderMarkdownParagraph endLeaf = leafOf('End');
+          final Rect endGlyph = endLeaf.textRangeRect(0, 'End'.length)!;
+          expect(
+            endGlyph.right,
+            closeTo(endLeaf.size.width - cellPadH, 1.5),
+            reason: 'End flush with right padding in $dir',
+          );
+
+          if (dir == TextDirection.rtl) {
+            final RenderMarkdownParagraph startLeaf = leafOf('Start');
+            final Rect startGlyph = startLeaf.textRangeRect(0, 'Start'.length)!;
+            expect(
+              startGlyph.right,
+              closeTo(startLeaf.size.width - cellPadH, 1.5),
+              reason: 'Start flush with right padding in RTL',
+            );
+          }
+
+          // Rich cell (`<kbd>`) widened past maxCellWidth aligns against full
+          // cell width rather than clamping to 100 px.
+          final Rect endCellRect = tester.getRect(find.text('End'));
+          final Rect kbdRect = tester.getRect(find.text('KbdEnd'));
+          expect(
+            kbdRect.right,
+            greaterThan(endCellRect.left + 95.0),
+            reason: 'rich right-aligned cell uses full widened width in $dir',
+          );
+        }
+      },
+    );
+
+    // Mutations:
+    // (a) Delete `spanning.sort((a, b) => a.span.compareTo(b.span))`
+    //     (`table_span_layout.dart:406`) -> colspan="3" widens col 2 before
+    //     colspan="2" runs, bloating col 2 and total table width.
+    // (b) Omit `Semantics(container: true, header: true)` when `hasColspan` is
+    //     true (`block_renderer.dart:2649`) -> header semantics missing.
+    // (c) Advance `c += cell.colspan` blindly instead of `forEachActiveTableCell`
+    //     in `_buildTable` -> drops `'Tail'` on manually constructed unpadded
+    //     `TableNode`.
+    testWidgets(
+      'MarkdownSpanTable sorts spanning passes by span, annotates header '
+      'semantics, and renders unpadded public TableNode rows',
+      (WidgetTester tester) async {
+        const MarkdownThemeData theme = MarkdownThemeData.light();
+
+        // 1. Mixed colspan="3" above colspan="2" + header semantics.
+        const String mixedSpans =
+            '<table>'
+            '<thead><tr><th colspan="3">SpanThreeWideLabel</th></tr></thead>'
+            '<tbody>'
+            '<tr><td colspan="2">SpanTwoWideVal</td><td>C</td></tr>'
+            '<tr><td>A</td><td>B</td><td>C</td></tr>'
+            '</tbody>'
+            '</table>\n';
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: MarkdownTheme(
+                data: theme,
+                child: MarkdownView(
+                  mixedSpans,
+                  scrollable: false,
+                  selectable: false,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        final RenderMarkdownSpanTable mixedRender = tester
+            .renderObject<RenderMarkdownSpanTable>(
+              find.byType(MarkdownSpanTable),
+            );
+        expect(mixedRender.debugColumnWidths, hasLength(3));
+        expect(mixedRender.debugColumnWidths[2], lessThan(70.0));
+        expect(mixedRender.size.width, lessThan(330.0));
+
+        final Finder headerSemantics = find.ancestor(
+          of: find.text('SpanThreeWideLabel'),
+          matching: find.byWidgetPredicate(
+            (Widget w) =>
+                w is Semantics && w.container && w.properties.header == true,
+          ),
+        );
+        expect(headerSemantics, findsOneWidget);
+        final Finder bodySemantics = find.ancestor(
+          of: find.text('SpanTwoWideVal'),
+          matching: find.byWidgetPredicate(
+            (Widget w) => w is Semantics && w.properties.header == true,
+          ),
+        );
+        expect(bodySemantics, findsNothing);
+
+        // 2. Publicly constructed unpadded TableNode without filler slots.
+        const TableNode manualTable = TableNode(
+          blockId: 't-manual',
+          headers: <TableCellNode>[
+            TableCellNode(
+              children: <MarkdownInlineNode>[TextNode('Span')],
+              colspan: 2,
+            ),
+            TableCellNode(children: <MarkdownInlineNode>[TextNode('Tail')]),
+          ],
+          rows: <List<TableCellNode>>[
+            <TableCellNode>[
+              TableCellNode(children: <MarkdownInlineNode>[TextNode('A')]),
+              TableCellNode(children: <MarkdownInlineNode>[TextNode('B')]),
+              TableCellNode(children: <MarkdownInlineNode>[TextNode('C')]),
+            ],
+          ],
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownTheme(
+                data: theme,
+                child: MarkdownView.document(
+                  document: MarkdownDocument(
+                    source: '',
+                    blocks: const <MarkdownBlockNode>[manualTable],
+                  ),
+                  scrollable: false,
+                  selectable: false,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        final MarkdownSpanTable manualWidget = tester.widget<MarkdownSpanTable>(
+          find.byType(MarkdownSpanTable),
+        );
+        expect(manualWidget.columnCount, 3);
+        expect(find.text('Span'), findsOneWidget);
+        expect(find.text('Tail'), findsOneWidget);
+        expect(find.text('A'), findsOneWidget);
+        expect(find.text('B'), findsOneWidget);
+        expect(find.text('C'), findsOneWidget);
+      },
+    );
+
+    // Mutations:
+    // (a) Replace `(isRtl ? _colEnds[c + 1] : _colStarts[c + 1])` with
+    //     `_colStarts[c + 1]` (`table_span_layout.dart:757`), or delete header /
+    //     stripe fills (`688-726`), horizontal dividers (`739-746`), or outer
+    //     border (`768-772`) -> canvas paint assertions fail.
+    // (b) Delete `maxTotal` / `minTotal` scaling (`452-462`),
+    //     `computeMinIntrinsicHeight` (`491`), `computeMaxIntrinsicHeight` (`523`),
+    //     or `computeDryLayout` (`527`) -> constraint scaling and intrinsic/dry
+    //     layout queries fail.
+    // (c) Remove `markNeedsLayout()` / `markNeedsPaint()` from any
+    //     `RenderMarkdownSpanTable` setter (`155-339`) or
+    //     `_SpanTableCellSlot.applyParentData` (`58`) -> dirty flags or live
+    //     colspan updates fail.
+    testWidgets(
+      'RenderMarkdownSpanTable paints RTL/LTR borders and fills, scales '
+      'minTotal/maxTotal and intrinsics/dry layout, and marks setters dirty',
+      (WidgetTester tester) async {
+        const Color headerBg = Color(0xFF112233);
+        const Color stripeBg = Color(0xFF445566);
+        const Color borderCol = Color(0xFF778899);
+
+        List<MarkdownSpanTableCell> asymmetricCells() =>
+            const <MarkdownSpanTableCell>[
+              MarkdownSpanTableCell(
+                row: 0,
+                column: 0,
+                colspan: 2,
+                child: SizedBox(width: 240, height: 20),
+              ),
+              MarkdownSpanTableCell(
+                row: 1,
+                column: 0,
+                colspan: 1,
+                child: SizedBox(width: 60, height: 20),
+              ),
+              MarkdownSpanTableCell(
+                row: 1,
+                column: 1,
+                colspan: 1,
+                child: SizedBox(width: 180, height: 20),
+              ),
+              MarkdownSpanTableCell(
+                row: 2,
+                column: 0,
+                colspan: 1,
+                child: SizedBox(width: 60, height: 20),
+              ),
+              MarkdownSpanTableCell(
+                row: 2,
+                column: 1,
+                colspan: 1,
+                child: SizedBox(width: 180, height: 20),
+              ),
+            ];
+
+        // 1. Canvas paint inspection in LTR & RTL, rounded and square border.
+        for (final TextDirection dir in <TextDirection>[
+          TextDirection.ltr,
+          TextDirection.rtl,
+        ]) {
+          for (final double radius in <double>[6.0, 0.0]) {
+            await tester.pumpWidget(
+              Directionality(
+                textDirection: dir,
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  child: MarkdownSpanTable(
+                    columnCount: 2,
+                    rowCount: 3,
+                    hasHeaderRow: true,
+                    textDirection: dir,
+                    minColumnWidth: 24.0,
+                    maxCellWidth: 420.0,
+                    borderColor: borderCol,
+                    borderWidth: 1.0,
+                    borderRadius: radius,
+                    headerBackground: headerBg,
+                    stripeBackground: stripeBg,
+                    cells: asymmetricCells(),
+                  ),
+                ),
+              ),
+            );
+            final RenderMarkdownSpanTable render = tester
+                .renderObject<RenderMarkdownSpanTable>(
+                  find.byType(MarkdownSpanTable),
+                );
+            final _SpyCanvas spy = _SpyCanvas();
+            render.paint(_RecordingPaintingContext(spy), Offset.zero);
+
+            expect(
+              spy.rects.any(
+                (({Rect rect, Color color, PaintingStyle style}) r) =>
+                    r.color.toARGB32() == headerBg.toARGB32() &&
+                    r.rect == const Rect.fromLTWH(0, 0, 240, 20),
+              ),
+              isTrue,
+              reason: 'header fill in $dir radius=$radius',
+            );
+            expect(
+              spy.rects.any(
+                (({Rect rect, Color color, PaintingStyle style}) r) =>
+                    r.color.toARGB32() == stripeBg.toARGB32() &&
+                    r.rect == const Rect.fromLTWH(0, 40, 240, 20),
+              ),
+              isTrue,
+              reason: 'odd body stripe fill in $dir radius=$radius',
+            );
+            // Two horizontal dividers at y=20 and y=40.
+            final List<({Offset p1, Offset p2, Color color})> hLines = spy.lines
+                .where(
+                  (({Offset p1, Offset p2, Color color}) l) =>
+                      l.p1.dy == l.p2.dy &&
+                      l.color.toARGB32() == borderCol.toARGB32(),
+                )
+                .toList();
+            expect(hLines, hasLength(2), reason: 'hLines $dir');
+            expect(hLines[0].p1.dy, 20.0);
+            expect(hLines[1].p1.dy, 40.0);
+
+            // Two vertical dividers (rows 1 & 2, none in spanning row 0) at
+            // x=60 in LTR and x=180 in RTL.
+            final double expectedV = dir == TextDirection.ltr ? 60.0 : 180.0;
+            final List<({Offset p1, Offset p2, Color color})> vLines = spy.lines
+                .where(
+                  (({Offset p1, Offset p2, Color color}) l) =>
+                      l.p1.dx == l.p2.dx &&
+                      l.color.toARGB32() == borderCol.toARGB32(),
+                )
+                .toList();
+            expect(vLines, hasLength(2), reason: 'vLines $dir');
+            expect(vLines[0].p1.dx, closeTo(expectedV, 0.5));
+            expect(vLines[0].p1.dy, 20.0);
+            expect(vLines[0].p2.dy, 40.0);
+            expect(vLines[1].p1.dx, closeTo(expectedV, 0.5));
+            expect(vLines[1].p1.dy, 40.0);
+            expect(vLines[1].p2.dy, 60.0);
+
+            if (radius > 0.0) {
+              expect(
+                spy.rrects.any(
+                  (({RRect rrect, Color color, PaintingStyle style}) r) =>
+                      r.color.toARGB32() == borderCol.toARGB32() &&
+                      r.style == PaintingStyle.stroke,
+                ),
+                isTrue,
+                reason: 'outer RRect border',
+              );
+            } else {
+              expect(
+                spy.rects.any(
+                  (({Rect rect, Color color, PaintingStyle style}) r) =>
+                      r.color.toARGB32() == borderCol.toARGB32() &&
+                      r.style == PaintingStyle.stroke &&
+                      r.rect == const Rect.fromLTWH(0, 0, 240, 60),
+                ),
+                isTrue,
+                reason: 'outer Rect border',
+              );
+            }
+          }
+        }
+
+        // 2. maxTotal scaling, minTotal scaling, intrinsic heights, dry layout.
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 150.0),
+                child: MarkdownSpanTable(
+                  columnCount: 2,
+                  rowCount: 3,
+                  hasHeaderRow: true,
+                  textDirection: TextDirection.ltr,
+                  minColumnWidth: 24.0,
+                  maxCellWidth: 420.0,
+                  borderColor: borderCol,
+                  borderWidth: 1.0,
+                  borderRadius: 0.0,
+                  headerBackground: headerBg,
+                  stripeBackground: stripeBg,
+                  cells: asymmetricCells(),
+                ),
+              ),
+            ),
+          ),
+        );
+        final RenderMarkdownSpanTable maxScaled = tester
+            .renderObject<RenderMarkdownSpanTable>(
+              find.byType(MarkdownSpanTable),
+            );
+        expect(maxScaled.size.width, closeTo(150.0, 0.5));
+        expect(
+          maxScaled.debugColumnWidths.reduce((double a, double b) => a + b),
+          closeTo(150.0, 0.5),
+        );
+        expect(maxScaled.getMinIntrinsicHeight(150.0), 60.0);
+        expect(maxScaled.getMaxIntrinsicHeight(150.0), 60.0);
+        expect(
+          maxScaled.getDryLayout(const BoxConstraints.tightFor(width: 150.0)),
+          const Size(150.0, 60.0),
+        );
+
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints.tightFor(width: 480.0),
+                child: MarkdownSpanTable(
+                  columnCount: 2,
+                  rowCount: 3,
+                  hasHeaderRow: true,
+                  textDirection: TextDirection.ltr,
+                  minColumnWidth: 24.0,
+                  maxCellWidth: 420.0,
+                  borderColor: borderCol,
+                  borderWidth: 1.0,
+                  borderRadius: 0.0,
+                  headerBackground: headerBg,
+                  stripeBackground: stripeBg,
+                  cells: asymmetricCells(),
+                ),
+              ),
+            ),
+          ),
+        );
+        final RenderMarkdownSpanTable minScaled = tester
+            .renderObject<RenderMarkdownSpanTable>(
+              find.byType(MarkdownSpanTable),
+            );
+        expect(minScaled.size.width, closeTo(480.0, 0.5));
+        expect(
+          minScaled.debugColumnWidths.reduce((double a, double b) => a + b),
+          closeTo(480.0, 0.5),
+        );
+
+        // 3. Every RenderMarkdownSpanTable setter marks layout/paint dirty,
+        //    and _SpanTableCellSlot.applyParentData updates a live cell's span
+        //    without adding or removing sibling children.
+        final GlobalKey cell0Key = GlobalKey();
+        final GlobalKey cell10Key = GlobalKey();
+        final GlobalKey cell11Key = GlobalKey();
+        int liveColspan = 1;
+        late StateSetter rebuildTable;
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: StatefulBuilder(
+                builder: (BuildContext context, StateSetter setState) {
+                  rebuildTable = setState;
+                  return MarkdownSpanTable(
+                    columnCount: 2,
+                    rowCount: 2,
+                    hasHeaderRow: true,
+                    textDirection: TextDirection.ltr,
+                    minColumnWidth: 24.0,
+                    maxCellWidth: 420.0,
+                    borderColor: borderCol,
+                    borderWidth: 1.0,
+                    borderRadius: 4.0,
+                    headerBackground: headerBg,
+                    stripeBackground: stripeBg,
+                    cells: <MarkdownSpanTableCell>[
+                      MarkdownSpanTableCell(
+                        row: 0,
+                        column: 0,
+                        colspan: liveColspan,
+                        child: SizedBox(key: cell0Key, width: 60, height: 20),
+                      ),
+                      MarkdownSpanTableCell(
+                        row: 1,
+                        column: 0,
+                        colspan: 1,
+                        child: SizedBox(key: cell10Key, width: 60, height: 20),
+                      ),
+                      MarkdownSpanTableCell(
+                        row: 1,
+                        column: 1,
+                        colspan: 1,
+                        child: SizedBox(key: cell11Key, width: 120, height: 20),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        final RenderMarkdownSpanTable liveRender = tester
+            .renderObject<RenderMarkdownSpanTable>(
+              find.byType(MarkdownSpanTable),
+            );
+        expect(liveRender.debugHasInteriorVerticalBorder(0, 0), isTrue);
+        expect(tester.getSize(find.byKey(cell0Key)).width, closeTo(60.0, 0.5));
+
+        rebuildTable(() {
+          liveColspan = 2;
+        });
+        await tester.pump();
+        expect(liveRender.debugHasInteriorVerticalBorder(0, 0), isFalse);
+        expect(tester.getSize(find.byKey(cell0Key)).width, closeTo(180.0, 0.5));
+
+        // Layout-affecting setters.
+        expect(liveRender.debugNeedsLayout, isFalse);
+        liveRender.columnCount = 3;
+        expect(liveRender.debugNeedsLayout, isTrue);
+        await tester.pump();
+        expect(liveRender.debugNeedsLayout, isFalse);
+        liveRender.rowCount = 3;
+        expect(liveRender.debugNeedsLayout, isTrue);
+        await tester.pump();
+        expect(liveRender.debugNeedsLayout, isFalse);
+        liveRender.textDirection = TextDirection.rtl;
+        expect(liveRender.debugNeedsLayout, isTrue);
+        await tester.pump();
+        expect(liveRender.debugNeedsLayout, isFalse);
+        liveRender.minColumnWidth = 36.0;
+        expect(liveRender.debugNeedsLayout, isTrue);
+        await tester.pump();
+        expect(liveRender.debugNeedsLayout, isFalse);
+        liveRender.maxCellWidth = 300.0;
+        expect(liveRender.debugNeedsLayout, isTrue);
+        await tester.pump();
+
+        // Paint-affecting setters.
+        expect(liveRender.debugNeedsPaint, isFalse);
+        liveRender.hasHeaderRow = false;
+        expect(liveRender.debugNeedsPaint, isTrue);
+        await tester.pump();
+        expect(liveRender.debugNeedsPaint, isFalse);
+        liveRender.borderColor = const Color(0xFFFF0000);
+        expect(liveRender.debugNeedsPaint, isTrue);
+        await tester.pump();
+        expect(liveRender.debugNeedsPaint, isFalse);
+        liveRender.borderWidth = 2.0;
+        expect(liveRender.debugNeedsPaint, isTrue);
+        await tester.pump();
+        expect(liveRender.debugNeedsPaint, isFalse);
+        liveRender.borderRadius = 8.0;
+        expect(liveRender.debugNeedsPaint, isTrue);
+        await tester.pump();
+        expect(liveRender.debugNeedsPaint, isFalse);
+        liveRender.headerBackground = const Color(0xFF00FF00);
+        expect(liveRender.debugNeedsPaint, isTrue);
+        await tester.pump();
+        expect(liveRender.debugNeedsPaint, isFalse);
+        liveRender.stripeBackground = const Color(0xFF0000FF);
+        expect(liveRender.debugNeedsPaint, isTrue);
+        await tester.pump();
+      },
+    );
+
+    // Mutation: cache `final Canvas canvas = context.canvas;` before
+    // `defaultPaint(context, offset)` and reuse it for borders
+    // (`table_span_layout.dart:688,736`) -> painting a composited cell (such as
+    // a `RepaintBoundary` or a selected paragraph pushing handle
+    // `LeaderLayer`s) stops recording and disposes the pre-child `Canvas`,
+    // throwing `StateError` on border paint.
+    testWidgets(
+      'RenderMarkdownSpanTable obtains a fresh Canvas after painting a '
+      'composited child',
+      (WidgetTester tester) async {
+        const Color headerBg = Color(0xFF112233);
+        const Color stripeBg = Color(0xFF445566);
+        const Color borderCol = Color(0xFF778899);
+
+        // 1. Real Flutter PaintingContext with a RepaintBoundary cell:
+        //    PaintingContext.paintChild calls stopRecordingIfNeeded(),
+        //    disposing the pre-child dart:ui Canvas before borders paint.
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: MarkdownSpanTable(
+                columnCount: 2,
+                rowCount: 3,
+                hasHeaderRow: true,
+                textDirection: TextDirection.ltr,
+                minColumnWidth: 24.0,
+                maxCellWidth: 420.0,
+                borderColor: borderCol,
+                borderWidth: 1.0,
+                borderRadius: 6.0,
+                headerBackground: headerBg,
+                stripeBackground: stripeBg,
+                cells: const <MarkdownSpanTableCell>[
+                  MarkdownSpanTableCell(
+                    row: 0,
+                    column: 0,
+                    colspan: 2,
+                    child: RepaintBoundary(
+                      child: SizedBox(width: 240, height: 20),
+                    ),
+                  ),
+                  MarkdownSpanTableCell(
+                    row: 1,
+                    column: 0,
+                    colspan: 1,
+                    child: SizedBox(width: 60, height: 20),
+                  ),
+                  MarkdownSpanTableCell(
+                    row: 1,
+                    column: 1,
+                    colspan: 1,
+                    child: SizedBox(width: 180, height: 20),
+                  ),
+                  MarkdownSpanTableCell(
+                    row: 2,
+                    column: 0,
+                    colspan: 1,
+                    child: SizedBox(width: 60, height: 20),
+                  ),
+                  MarkdownSpanTableCell(
+                    row: 2,
+                    column: 1,
+                    colspan: 1,
+                    child: SizedBox(width: 180, height: 20),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        // 2. Split spy context marking the pre-child Canvas disposed during
+        //    paintChild, confirming backgrounds paint before child painting
+        //    and all borders paint on a fresh post-child Canvas.
+        final RenderMarkdownSpanTable render = tester
+            .renderObject<RenderMarkdownSpanTable>(
+              find.byType(MarkdownSpanTable),
+            );
+        final _DisposingSpyCanvas before = _DisposingSpyCanvas();
+        final _DisposingSpyCanvas after = _DisposingSpyCanvas();
+        render.paint(_SplitCanvasPaintingContext(before, after), Offset.zero);
+        expect(before.disposed, isTrue);
+        expect(
+          before.rects.any(
+            (({Rect rect, Color color, PaintingStyle style}) r) =>
+                r.color.toARGB32() == headerBg.toARGB32(),
+          ),
+          isTrue,
+        );
+        expect(before.lines, isEmpty);
+        expect(after.lines, hasLength(4));
+        expect(
+          after.rrects.any(
+            (({RRect rrect, Color color, PaintingStyle style}) r) =>
+                r.color.toARGB32() == borderCol.toARGB32() &&
+                r.style == PaintingStyle.stroke,
+          ),
+          isTrue,
         );
       },
     );

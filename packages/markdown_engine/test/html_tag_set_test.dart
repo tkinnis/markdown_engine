@@ -644,12 +644,13 @@ void main() {
         html(_case('caption-unclosed-cell-tbody')),
         '<table><caption>Axa</caption></table>',
       );
-      // The tree builder nests the row in the open <colgroup> and the table
-      // reader skips a colgroup's children, so the AST has no table under
-      // every set; the export keeps the row.
+      // `<tr>` closes an open `<colgroup>` while leaving an open `<caption>`
+      // intact, so `caption-unclosed-colgroup` keeps both its caption and row.
+      // Mutation: omit `'colgroup'` from `_openingTagCloseRules['tr']` (loses
+      // row `a`) or add `'caption'` (breaks `caption-unclosed-tr` above).
       expect(
         _resolved(_case('caption-unclosed-colgroup'), _engineSet),
-        'Aligned(center, null, L1)-h0[P(Cap, L1)-b1]',
+        'Aligned(center, null, L1)-h0[P(Cap, L1)-b2], Table(a)-h1',
       );
       expect(
         html(_case('caption-unclosed-colgroup')),
@@ -672,9 +673,10 @@ void main() {
     // the stack (the cell case writes a caption the AST lacks); run the
     // tree builder's closings for a caption that is not kept (the cell case
     // writes bare text in a row); count an implicit tbody frame in the keep
-    // test (the row-before-cell case drops its caption); have the table
-    // reader read a caption nested in another child of the table (the
-    // unlisted-wrapper case gains the caption the export writes).
+    // test (the row-before-cell case drops its caption); drop post-cell stray
+    // nodes in `parseTr` (`caption-in-cell` renders `'x'` instead of `'xCapy'`);
+    // skip unlisted wrapper elements in `_convertTable`
+    // (`caption-in-unlisted-wrapper` drops `'X'`).
     test('a caption is kept where the export frames make it the table\'s', () {
       expect(
         html(_case('caption-stray-div')),
@@ -686,9 +688,8 @@ void main() {
         'P(Cap, L1)-h0',
       );
 
-      // The tree builder pops only the cell at the caption, and the row
-      // reader drops what follows it, so the AST loses `Cap` and `y` under
-      // every set while the export keeps them in the cell.
+      // Post-cell stray nodes inside `<tr>` merge onto the preceding cell so
+      // AST and export agree on `'xCapy'`.
       expect(
         html(_case('caption-in-cell')),
         html(_case('caption-in-cell'), _github),
@@ -697,7 +698,10 @@ void main() {
         html(_case('caption-in-cell')),
         '<table><tbody><tr><td>xCapy</td><td>z</td></tr></tbody></table>',
       );
-      expect(_resolved(_case('caption-in-cell'), _engineSet), 'Table(x|z)-h0');
+      expect(
+        _resolved(_case('caption-in-cell'), _engineSet),
+        'Table(xCapy|z)-h0',
+      );
 
       expect(
         _resolved(_case('caption-row-before-cell'), _engineSet),
@@ -717,11 +721,9 @@ void main() {
         '<table><tbody><tr><td>a</td></tr></tbody><caption>Cap</caption></table>',
       );
 
-      // The export keeps no frame for a tag outside the tag set, so a
-      // caption inside such an element opened in a table is the table's
-      // there. The tree builder makes it that element's child and the table
-      // reader skips the element, so the AST has neither the caption nor its
-      // text, under every set.
+      // Unlisted wrapper elements inside `<table>` are traversed bounded by
+      // `maxHtmlBlockDepth`, resolving the nested caption under `_engineSet`
+      // and foster-parenting its text as a preceding paragraph under `_github`.
       expect(
         html(_case('caption-in-unlisted-wrapper')),
         '<table><caption>X</caption><tbody><tr><td>a</td></tr></tbody></table>',
@@ -730,15 +732,89 @@ void main() {
         html(_case('caption-in-unlisted-wrapper'), _github),
         'X<table><tbody><tr><td>a</td></tr></tbody></table>',
       );
-      for (final MarkdownOptions options in <MarkdownOptions>[
-        _engineSet,
-        _github,
-      ]) {
-        expect(
-          _resolved(_case('caption-in-unlisted-wrapper'), options),
-          'Table(a)-h0',
-        );
-      }
+      expect(
+        _resolved(_case('caption-in-unlisted-wrapper'), _engineSet),
+        'Aligned(center, null, L1)-h0[P(X, L1)-b2], Table(a)-h1',
+      );
+      expect(
+        _resolved(_case('caption-in-unlisted-wrapper'), _github),
+        'P(X, L1)-h0, Table(a)-h1',
+      );
+
+      // Mutations:
+      // (a) Omit `'colgroup'` from `htmlRowCloseTargets` / `htmlCellCloseTargets`
+      //     in `sanitizeGithubHtmlFragment` (`security.dart:1801, 1806`) ->
+      //     `<tbody>` pops the silent `<colgroup>` instead of `<caption>`,
+      //     swallowing row `C` into `<caption>AxBC</caption>`.
+      // (b) Remove `'colgroup'` from `htmlCellCloseTargets` (`_closesCell`)
+      //     while keeping it only on `tr` -> `<colgroup><td>a</td>` without an
+      //     intervening `<tr>` traps `<td>a</td>` inside `<colgroup>` and loses
+      //     `Table(a)`.
+      const String colgroupInCaptionTr =
+          '<table><caption>A<td>x<colgroup><tr><td>B</td></tr>'
+          '<tbody><tr><td>C</td></tr></tbody></table>';
+      expect(
+        html(colgroupInCaptionTr),
+        '<table><caption>AxB</caption><tbody><tr><td>C</td></tr></tbody></table>',
+      );
+      expect(
+        _resolved(colgroupInCaptionTr, _engineSet),
+        'Aligned(center, null, L1)-h0[P(AxB, L1)-b2], Table(C)-h1',
+      );
+
+      const String colgroupInCaptionTd =
+          '<table><caption>A<td>x<colgroup><td>B</td>'
+          '<tbody><tr><td>C</td></tr></tbody></table>';
+      expect(
+        html(colgroupInCaptionTd),
+        '<table><caption>AxB</caption><tbody><tr><td>C</td></tr></tbody></table>',
+      );
+      expect(
+        _resolved(colgroupInCaptionTd, _engineSet),
+        'Aligned(center, null, L1)-h0[P(AxB, L1)-b2], Table(C)-h1',
+      );
+
+      const String colgroupThenDirectCell =
+          '<table><caption>Cap<colgroup><td>a</td></table>';
+      expect(
+        html(colgroupThenDirectCell),
+        '<table><caption>Cap</caption><td>a</td></table>',
+      );
+      expect(
+        _resolved(colgroupThenDirectCell, _engineSet),
+        'Aligned(center, null, L1)-h0[P(Cap, L1)-b2], Table(a)-h1',
+      );
+
+      // Mutation: recurse into allowed non-table wrappers (`<div>`, `<blockquote>`)
+      // inside `walkTableChildren` without marking nested captions as fostered ->
+      // attaches `X` as a centered caption under `_engineSet` while `toHtml()`
+      // drops `<caption>` and foster-parents `<div>X</div>` before `<table>`.
+      const String captionInAllowedDiv =
+          '<table><div><caption>X</caption></div><tr><td>a</td></tr></table>';
+      expect(
+        html(captionInAllowedDiv),
+        '<div>X</div><table><tbody><tr><td>a</td></tr></tbody></table>',
+      );
+      expect(
+        html(captionInAllowedDiv, _github),
+        '<div>X</div><table><tbody><tr><td>a</td></tr></tbody></table>',
+      );
+      expect(
+        _resolved(captionInAllowedDiv, _engineSet),
+        'P(X, L1)-h0, Table(a)-h1',
+      );
+      expect(
+        _resolved(captionInAllowedDiv, _github),
+        'P(X, L1)-h0, Table(a)-h1',
+      );
+
+      const String captionInAllowedQuote =
+          '<table><blockquote><caption>X</caption></blockquote>'
+          '<tr><td>a</td></tr></table>';
+      expect(
+        _resolved(captionInAllowedQuote, _engineSet),
+        'P(X, L1)-h0, Table(a)-h1',
+      );
     });
   });
 

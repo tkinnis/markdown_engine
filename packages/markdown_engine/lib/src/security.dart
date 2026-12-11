@@ -3,6 +3,10 @@ import 'package:meta/meta.dart';
 import 'entities.dart';
 import 'html_block_parser.dart'
     show
+        htmlCellCloseStopTags,
+        htmlCellCloseTargets,
+        htmlRowCloseStopTags,
+        htmlRowCloseTargets,
         htmlTableSectionCloseTargets,
         htmlTagClosesOpenCaption,
         htmlTagClosesOpenParagraph;
@@ -592,8 +596,33 @@ int _normalizedSetHash(Set<String> set) {
   return Object.hashAllUnordered(set.map((String e) => e.toLowerCase()));
 }
 
+/// Lowercase tag names escaped by the GFM `tagfilter` extension.
+const Set<String> gfmTagFilterNames = <String>{
+  'title',
+  'textarea',
+  'style',
+  'xmp',
+  'iframe',
+  'noembed',
+  'noframes',
+  'script',
+  'plaintext',
+};
+
+/// Whether [codeUnit] terminates a GFM `tagfilter` tag name per
+/// [applyGfmTagFilter] and [applyResolvedGfmTagFilter] (`[\x00-\x20/>]`).
+bool isGfmTagFilterBoundaryCodeUnit(int codeUnit) =>
+    codeUnit <= 0x20 || codeUnit == 0x2F || codeUnit == 0x3E;
+
+final String _gfmTagFilterAlternation = gfmTagFilterNames.join('|');
+
 final RegExp _gfmTagFilterPattern = RegExp(
-  r'<(?=(?:title|textarea|style|xmp|iframe|noembed|noframes|script|plaintext)(?:[\x00-\x20/>]|$))',
+  '<(?=(?:$_gfmTagFilterAlternation)(?:[\\x00-\\x20/>]|\$))',
+  caseSensitive: false,
+);
+
+final RegExp _resolvedGfmTagFilterPattern = RegExp(
+  '<(?=/??(?:$_gfmTagFilterAlternation)(?:[\\x00-\\x20/>]|\$))',
   caseSensitive: false,
 );
 
@@ -604,6 +633,16 @@ String applyGfmTagFilter(String html) {
     return html;
   }
   return html.replaceAll(_gfmTagFilterPattern, '&lt;');
+}
+
+/// Escapes both opening and closing GFM disallowed raw HTML tags (`<script`,
+/// `</script`, `<iframe`, `</iframe`, etc.) by replacing the leading `<` with
+/// `&lt;` for resolved HTML blocks.
+String applyResolvedGfmTagFilter(String html) {
+  if (!html.contains('<')) {
+    return html;
+  }
+  return html.replaceAll(_resolvedGfmTagFilterPattern, '&lt;');
 }
 
 const Set<String> _allowedHtmlTags = <String>{
@@ -1064,6 +1103,17 @@ const Set<String> _engineResolvedHtmlTags = <String>{
   ...engineHtmlBlockTags,
 };
 
+/// Returns the allowed lowercase HTML tag set for [tagSet] under `resolveHtml`.
+Set<String> resolvedHtmlAllowedTags(MarkdownHtmlTagSet tagSet) =>
+    tagSet == MarkdownHtmlTagSet.engine
+    ? _engineResolvedHtmlTags
+    : _githubAllowedHtmlTags;
+
+/// Whether [lowerTag] is kept by the active resolved-HTML tag allowlist for
+/// [tagSet].
+bool isResolvedHtmlTagAllowed(String lowerTag, MarkdownHtmlTagSet tagSet) =>
+    resolvedHtmlAllowedTags(tagSet).contains(lowerTag);
+
 const Set<String> _githubVoidHtmlTags = <String>{'br', 'hr', 'img', 'source'};
 
 const Set<String> _githubBooleanHtmlAttrs = <String>{
@@ -1414,14 +1464,14 @@ String sanitizeGithubHtmlFragment(
   if (html.isEmpty) {
     return '';
   }
-  final String source = options.gfmTagFilter ? applyGfmTagFilter(html) : html;
+  final String source = options.gfmTagFilter
+      ? applyResolvedGfmTagFilter(html)
+      : html;
   final MarkdownUrlPolicy urlPolicy = options.urlPolicy;
   final MarkdownUrlPolicy imagePolicy = options.effectiveImageUrlPolicy;
 
   final bool engineSet = options.htmlTagSet == MarkdownHtmlTagSet.engine;
-  final Set<String> allowedTags = engineSet
-      ? _engineResolvedHtmlTags
-      : _githubAllowedHtmlTags;
+  final Set<String> allowedTags = resolvedHtmlAllowedTags(options.htmlTagSet);
   final bool captionKept = engineSet && engineHtmlBlockTags.contains('caption');
 
   final StringBuffer rootOut = StringBuffer();
@@ -1767,15 +1817,9 @@ String sanitizeGithubHtmlFragment(
         stopAt: const <String>{'dl', 'table', 'td', 'th', 'ul', 'ol'},
       );
     } else if (lowerTag == 'td' || lowerTag == 'th') {
-      closeIfOpenWithin(
-        const <String>{'td', 'th'},
-        stopAt: const <String>{'tr', 'thead', 'tbody', 'tfoot', 'table'},
-      );
+      closeIfOpenWithin(htmlCellCloseTargets, stopAt: htmlCellCloseStopTags);
     } else if (lowerTag == 'tr') {
-      closeIfOpenWithin(
-        const <String>{'tr', 'td', 'th'},
-        stopAt: const <String>{'thead', 'tbody', 'tfoot', 'table'},
-      );
+      closeIfOpenWithin(htmlRowCloseTargets, stopAt: htmlRowCloseStopTags);
       if (stack.last.tag == 'table') {
         final StringBuffer tBuf = stack.last.out;
         tBuf.write('<tbody>');
@@ -2014,10 +2058,12 @@ String sanitizeGithubHtmlFragment(
 /// [htmlTableSectionCloseTargets] below a `table`; the caption is the table's
 /// when the frame below that one, or the top frame if none is open, is the
 /// table. Implicit `tbody` frames, which the tree builder never opens, are
-/// skipped. The export opens no frame for a tag outside the tag set, so a
-/// caption inside such an element opened directly in a table
-/// (`<table><section><caption>`) reads as the table's here, while the tree
-/// builder makes it that element's child and the AST has no caption.
+/// skipped. The export opens no frame for a tag outside the active allowlist,
+/// so a caption inside such an element opened directly in a table
+/// (`<table><section><caption>`) reads as the table's here, matching
+/// `_convertTable`'s bounded traversal of disallowed wrapper elements, whereas
+/// an allowed wrapper (`<table><div><caption>`) pushes a frame so this returns
+/// -1 and foster-parents its content.
 int _captionTableIndex(List<_GithubSanitizeFrame> stack) {
   int k = stack.length - 1;
   for (int j = k; j >= 1; j--) {

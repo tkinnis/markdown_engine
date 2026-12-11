@@ -9,9 +9,13 @@ import 'package:markdown_engine/markdown_engine.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine/src/ast.dart'
     show
+        forEachActiveTableCell,
         rawAlignedAnchorId,
         rawDetailsHasSummaryElement,
-        resolveHtmlBlockFragment;
+        rawTableCellIsHtmlHeader,
+        resolveHtmlBlockFragment,
+        tableColumnCount,
+        tableHasColspan;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/html_block_parser.dart'
     show HtmlBlockEntry, ResolvedHtmlFragment;
@@ -27,6 +31,7 @@ import 'inline_renderer.dart';
 import 'list_bullet.dart';
 import 'render_options.dart';
 import 'row_repaint.dart';
+import 'table_span_layout.dart';
 import 'theme.dart';
 
 /// Shared rendering configuration passed recursively through block builders.
@@ -2605,10 +2610,16 @@ Widget _buildTable(
   final List<TableCellNode> headers = node.headers;
   final List<List<TableCellNode>> rows = node.rows;
   final List<TableAlignment> alignments = node.alignments;
-  int columnCount = headers.length;
-  for (final List<TableCellNode> row in rows) {
-    if (row.length > columnCount) {
-      columnCount = row.length;
+  final bool hasColspan = tableHasColspan(node);
+  int columnCount;
+  if (hasColspan) {
+    columnCount = tableColumnCount(node);
+  } else {
+    columnCount = headers.length;
+    for (final List<TableCellNode> row in rows) {
+      if (row.length > columnCount) {
+        columnCount = row.length;
+      }
     }
   }
   if (columnCount == 0) {
@@ -2628,6 +2639,11 @@ Widget _buildTable(
   TableAlignment resolveAlignment(TableCellNode cell, int col) {
     if (cell.alignment != TableAlignment.none) {
       return cell.alignment;
+    }
+    if (cell.colspan > 1) {
+      return rawTableCellIsHtmlHeader(cell)
+          ? TableAlignment.center
+          : TableAlignment.none;
     }
     if (col < alignments.length) {
       return alignments[col];
@@ -2657,9 +2673,21 @@ Widget _buildTable(
   final TextStyle? resolvedHeaderStyle = env?.resolveTextStyle(headerStyle);
   final TextStyle? resolvedBodyStyle = env?.resolveTextStyle(bodyStyle);
 
-  Widget buildCell(TableCellNode cell, int col, {required bool isHeader}) {
+  Widget buildCell(
+    TableCellNode cell,
+    int col, {
+    required bool isHeader,
+    int span = 1,
+  }) {
     final TableAlignment alignment = resolveAlignment(cell, col);
     final TextAlign textAlign = _textAlignForTableAlignment(alignment);
+    final double effMaxW = span == 1 ? maxCellW : maxCellW * span;
+    final double? effFastMinW = span == 1
+        ? fastMinW
+        : (minColW * span > cellPadding.horizontal ? minColW * span : null);
+    final BoxConstraints effRichConstraints = hasColspan
+        ? BoxConstraints(minWidth: minColW * span)
+        : richCellConstraints;
     final Widget cellContent;
     if (canBuildFastSimpleInlines(cell.children)) {
       cellContent = buildFastOrRichInlineText(
@@ -2678,8 +2706,8 @@ Widget _buildTable(
             ? resolvedHeaderStyle
             : resolvedBodyStyle,
         contentPadding: cellPadding,
-        minWidth: fastMinW,
-        maxWidth: maxCellW,
+        minWidth: effFastMinW,
+        maxWidth: hasColspan ? null : effMaxW,
         positionSpan: renderContext.inlinePositionSpan,
         resolveHtml: renderContext.resolveHtml,
         softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
@@ -2707,7 +2735,7 @@ Widget _buildTable(
         selectionToken: _selectionTokenOf(node, renderContext),
       );
       cellContent = ConstrainedBox(
-        constraints: richCellConstraints,
+        constraints: effRichConstraints,
         child: Padding(
           padding: cellPadding,
           child: Align(
@@ -2725,36 +2753,36 @@ Widget _buildTable(
     return Semantics(container: true, header: true, child: cellContent);
   }
 
-  final List<TableRow> tableRows = <TableRow>[
-    if (headers.isNotEmpty)
-      TableRow(
-        decoration: BoxDecoration(color: theme.effectiveTableHeaderBackground),
-        children: <Widget>[
-          for (int col = 0; col < columnCount; col++)
-            buildCell(cellAt(headers, col), col, isHeader: true),
-        ],
-      ),
-    for (int r = 0; r < rows.length; r++)
-      TableRow(
-        decoration: r.isOdd
-            ? BoxDecoration(color: theme.effectiveTableStripeBackground)
-            : null,
-        children: <Widget>[
-          for (int col = 0; col < columnCount; col++)
-            buildCell(cellAt(rows[r], col), col, isHeader: false),
-        ],
-      ),
-  ];
+  final TextDirection resolvedDirection =
+      env?.textDirection ??
+      Directionality.maybeOf(context) ??
+      TextDirection.ltr;
 
-  return MarkdownHorizontalOverflowBox(
-    textDirection:
-        env?.textDirection ??
-        Directionality.maybeOf(context) ??
-        TextDirection.ltr,
-    theme: theme,
-    showScrollbar: renderContext.renderOptions.horizontalScrollbar,
-    focusBorderRadius: tm.borderRadius,
-    child: Table(
+  final Widget tableWidget;
+  if (!hasColspan) {
+    final List<TableRow> tableRows = <TableRow>[
+      if (headers.isNotEmpty)
+        TableRow(
+          decoration: BoxDecoration(
+            color: theme.effectiveTableHeaderBackground,
+          ),
+          children: <Widget>[
+            for (int col = 0; col < columnCount; col++)
+              buildCell(cellAt(headers, col), col, isHeader: true),
+          ],
+        ),
+      for (int r = 0; r < rows.length; r++)
+        TableRow(
+          decoration: r.isOdd
+              ? BoxDecoration(color: theme.effectiveTableStripeBackground)
+              : null,
+          children: <Widget>[
+            for (int col = 0; col < columnCount; col++)
+              buildCell(cellAt(rows[r], col), col, isHeader: false),
+          ],
+        ),
+    ];
+    tableWidget = Table(
       defaultColumnWidth: const IntrinsicColumnWidth(),
       defaultVerticalAlignment: TableCellVerticalAlignment.middle,
       border: TableBorder.all(
@@ -2765,7 +2793,114 @@ Widget _buildTable(
             : BorderRadius.circular(tm.borderRadius),
       ),
       children: tableRows,
-    ),
+    );
+  } else {
+    final List<MarkdownSpanTableCell> spanCells = <MarkdownSpanTableCell>[];
+    int rowIndex = 0;
+
+    void addSpanRow(List<TableCellNode> rowCells, {required bool isHeader}) {
+      int nextCol = 0;
+      forEachActiveTableCell(rowCells, (TableCellNode cell, int col, int span) {
+        spanCells.add(
+          MarkdownSpanTableCell(
+            row: rowIndex,
+            column: col,
+            colspan: span,
+            child: buildCell(cell, col, isHeader: isHeader, span: span),
+          ),
+        );
+        nextCol = col + span;
+      }, maxColumns: columnCount);
+      while (nextCol < columnCount) {
+        final TableAlignment fallbackAlign = nextCol < alignments.length
+            ? alignments[nextCol]
+            : TableAlignment.none;
+        spanCells.add(
+          MarkdownSpanTableCell(
+            row: rowIndex,
+            column: nextCol,
+            colspan: 1,
+            child: buildCell(
+              TableCellNode(alignment: fallbackAlign),
+              nextCol,
+              isHeader: isHeader,
+              span: 1,
+            ),
+          ),
+        );
+        nextCol++;
+      }
+      rowIndex++;
+    }
+
+    if (headers.isNotEmpty) {
+      addSpanRow(headers, isHeader: true);
+    }
+    for (int r = 0; r < rows.length; r++) {
+      addSpanRow(rows[r], isHeader: false);
+    }
+
+    tableWidget = MarkdownSpanTable(
+      columnCount: columnCount,
+      rowCount: rowIndex,
+      hasHeaderRow: headers.isNotEmpty,
+      textDirection: resolvedDirection,
+      minColumnWidth: minColW,
+      maxCellWidth: maxCellW,
+      borderColor: theme.effectiveTableBorder,
+      borderWidth: tm.borderWidth,
+      borderRadius: tm.borderRadius,
+      headerBackground: theme.effectiveTableHeaderBackground,
+      stripeBackground: theme.effectiveTableStripeBackground,
+      cells: spanCells,
+    );
+  }
+
+  final Widget overflowBox = MarkdownHorizontalOverflowBox(
+    textDirection: resolvedDirection,
+    theme: theme,
+    showScrollbar: renderContext.renderOptions.horizontalScrollbar,
+    focusBorderRadius: tm.borderRadius,
+    child: tableWidget,
+  );
+
+  final int omitted = node.omittedRowCount;
+  if (omitted <= 0) {
+    return overflowBox;
+  }
+
+  final String noticeText =
+      '… $omitted more ${omitted == 1 ? 'row' : 'rows'} omitted';
+  final TextStyle noticeStyle = theme
+      .bodyTextStyle(color: theme.muted)
+      .copyWith(fontSize: theme.fontSize * tm.captionFontScale);
+  final TextStyle effectiveNoticeStyle =
+      env?.resolveTextStyle(noticeStyle) ??
+      DefaultTextStyle.of(context).style.merge(noticeStyle);
+  final TextScaler resolvedTextScaler =
+      env?.textScaler ?? MediaQuery.textScalerOf(context);
+  final Locale? resolvedLocale =
+      env?.locale ?? Localizations.maybeLocaleOf(context);
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    mainAxisSize: MainAxisSize.min,
+    children: <Widget>[
+      overflowBox,
+      Padding(
+        padding: EdgeInsets.only(top: tm.captionBottomSpacing),
+        child: FastMarkdownText(
+          span: TextSpan(text: noticeText, style: effectiveNoticeStyle),
+          plainText: noticeText,
+          effectiveStyle: effectiveNoticeStyle,
+          resolvedTextAlign: TextAlign.start,
+          resolvedTextDirection: resolvedDirection,
+          resolvedTextScaler: resolvedTextScaler,
+          resolvedLocale: resolvedLocale,
+          selectionRegistrar: null,
+          findable: false,
+        ),
+      ),
+    ],
   );
 }
 

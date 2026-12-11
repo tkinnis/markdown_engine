@@ -502,6 +502,8 @@ void main() {
       ('<picture><textarea>', image),
       ('<picture><iframe>', image),
       ('<picture><!--', image),
+      ('<picture><![CDATA[a>b', image),
+      ('<picture><?pi a>b', image),
       ('<picture><!x', image),
       ('<picture><b a="', image),
       ('<picture><b a="', 'x"$image'),
@@ -1402,6 +1404,37 @@ void main() {
           reason: tags,
         );
       });
+
+      // Mutation: bypass `_openingTagCloseRules` for `'colgroup'` in
+      // `InlinePictureSweeps` -> armed sweeps diverge from
+      // `debugParseWholePictureFragment` on `<colgroup><tr>` and `<td><caption>`.
+      const List<String> colgroupCases = <String>[
+        '<table><caption><picture><colgroup><tr><picture><img src="https://example.com/a.png"></picture>',
+        '<table><tr><td><picture><caption><picture><img src="https://example.com/b.png"></picture>',
+      ];
+      for (final String text in colgroupCases) {
+        final List<int> openers = <int>[
+          for (final Match m in RegExp('<picture').allMatches(text)) m.start,
+        ];
+        for (final bool armed in <bool>[false, true]) {
+          final InlinePictureSweeps sweeps = InlinePictureSweeps(
+            text,
+            options: github,
+            debugArmed: armed,
+          );
+          for (final int at in openers) {
+            expect(
+              sweeps.parseAt(at, SourceSpan.zero),
+              debugParseWholePictureFragment(
+                text.substring(at),
+                SourceSpan.zero,
+                options: github,
+              ),
+              reason: 'armed=$armed at=$at in $text',
+            );
+          }
+        }
+      }
     });
 
     // Mutation: drop the `maxHtmlBlockDepth` budget from the tree builder's

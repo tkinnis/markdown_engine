@@ -280,14 +280,23 @@ final class _HtmlRenderState {
           ..writeln('<thead>')
           ..writeln('<tr>');
         final List<TableCellNode> headers = rawTableHeaders(block);
-        for (int i = 0; i < headers.length; i++) {
-          final TableCellNode header = headers[i];
+        forEachActiveTableCell(headers, (
+          TableCellNode header,
+          int col,
+          int span,
+        ) {
           buffer.write('<th');
+          if (span > 1) {
+            buffer
+              ..write(' colspan="')
+              ..write(span)
+              ..write('"');
+          }
           _writeAlignmentAttr(header.alignment);
           buffer.write('>');
           renderInlines(rawTableCellInlines(header));
           buffer.writeln('</th>');
-        }
+        });
         buffer
           ..writeln('</tr>')
           ..writeln('</thead>');
@@ -300,14 +309,23 @@ final class _HtmlRenderState {
             }
             final List<TableCellNode> row = rows[r];
             buffer.writeln('<tr>');
-            for (int c = 0; c < row.length; c++) {
-              final TableCellNode cell = row[c];
+            forEachActiveTableCell(row, (
+              TableCellNode cell,
+              int col,
+              int span,
+            ) {
               buffer.write('<td');
+              if (span > 1) {
+                buffer
+                  ..write(' colspan="')
+                  ..write(span)
+                  ..write('"');
+              }
               _writeAlignmentAttr(cell.alignment);
               buffer.write('>');
               renderInlines(rawTableCellInlines(cell));
               buffer.writeln('</td>');
-            }
+            });
             buffer.writeln('</tr>');
           }
           buffer.writeln('</tbody>');

@@ -420,17 +420,18 @@ final class _RenderedTextAstBuilder {
   }
 
   void _writeTableRow(List<TableCellNode> cells, int offD, int lineD) {
-    for (int c = 0; c < cells.length; c++) {
-      if (c > 0) {
+    bool first = true;
+    forEachActiveTableCell(cells, (TableCellNode cell, int col, int span) {
+      if (!first) {
         _emitRun('\t');
       }
-      final TableCellNode cell = cells[c];
+      first = false;
       _writeInlines(
         rawTableCellInlines(cell),
         offD + rawTableCellChildOffsetDelta(cell),
         lineD + rawTableCellChildLineDelta(cell),
       );
-    }
+    });
   }
 
   void _writeBlock(MarkdownBlockNode block, int offD, int lineD) {
@@ -524,10 +525,15 @@ final class _RenderedTextAstBuilder {
       case TableNode():
         final int nextOffD = offD + rawTableChildOffsetDelta(block);
         final int nextLineD = lineD + rawTableChildLineDelta(block);
-        _writeTableRow(rawTableHeaders(block), nextOffD, nextLineD);
+        final List<TableCellNode> headers = rawTableHeaders(block);
+        if (headers.isNotEmpty) {
+          _writeTableRow(headers, nextOffD, nextLineD);
+        }
         final List<List<TableCellNode>> rows = rawTableRows(block);
         for (int r = 0; r < rows.length; r++) {
-          _emitRun('\n');
+          if (headers.isNotEmpty || r > 0) {
+            _emitRun('\n');
+          }
           _writeTableRow(rows[r], nextOffD, nextLineD);
         }
       case DetailsBlockNode():

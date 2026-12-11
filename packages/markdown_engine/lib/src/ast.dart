@@ -610,9 +610,12 @@ final class TableCellNode {
   const TableCellNode({
     List<MarkdownInlineNode> children = const <MarkdownInlineNode>[],
     this.alignment = TableAlignment.none,
+    this.colspan = 1,
     this.span = SourceSpan.zero,
     // ignore: prefer_initializing_formals
-  }) : _children = children,
+  }) : assert(colspan >= 1, 'colspan must be at least 1'),
+       _children = children,
+       _isHtmlHeaderCell = false,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
        _frozen = false;
@@ -621,7 +624,11 @@ final class TableCellNode {
     required List<MarkdownInlineNode> children,
     required this.alignment,
     required this.span,
-  }) : _children = children,
+    this.colspan = 1,
+    bool isHtmlHeaderCell = false,
+  }) : assert(colspan >= 1, 'colspan must be at least 1'),
+       _children = children,
+       _isHtmlHeaderCell = isHtmlHeaderCell,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
        _frozen = true;
@@ -632,12 +639,17 @@ final class TableCellNode {
     required this.span,
     required int childOffsetDelta,
     required int childLineDelta,
-  }) : _children = children,
+    this.colspan = 1,
+    bool isHtmlHeaderCell = false,
+  }) : assert(colspan >= 1, 'colspan must be at least 1'),
+       _children = children,
+       _isHtmlHeaderCell = isHtmlHeaderCell,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
        _frozen = false;
 
   final List<MarkdownInlineNode> _children;
+  final bool _isHtmlHeaderCell;
   final int _childOffsetDelta;
   final int _childLineDelta;
   final bool _frozen;
@@ -654,6 +666,15 @@ final class TableCellNode {
 
   /// Column alignment assigned to this cell.
   final TableAlignment alignment;
+
+  /// Number of columns spanned by this cell (`1` for normal cells).
+  ///
+  /// Parser-produced [TableNode] rows are rectangular and append `colspan - 1`
+  /// empty filler `TableCellNode()` slots immediately after any spanning cell.
+  /// Exporters and views share one active-cell row walker that skips covered
+  /// empty filler slots while still visiting non-empty, aligned, or spanning
+  /// sibling cells in manually constructed unpadded rows.
+  final int colspan;
 
   /// Source span of this cell.
   final SourceSpan span;
@@ -672,6 +693,8 @@ final class TableCellNode {
       span: span.shift(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
+      colspan: colspan,
+      isHtmlHeaderCell: _isHtmlHeaderCell,
     );
   }
 
@@ -682,6 +705,8 @@ final class TableCellNode {
     }
     if (other is! TableCellNode ||
         alignment != other.alignment ||
+        colspan != other.colspan ||
+        _isHtmlHeaderCell != other._isHtmlHeaderCell ||
         span != other.span) {
       return false;
     }
@@ -696,7 +721,13 @@ final class TableCellNode {
   int get hashCode {
     final List<MarkdownInlineNode> resolved =
         (_childOffsetDelta == 0 && _childLineDelta == 0) ? _children : children;
-    return Object.hash(alignment, span, Object.hashAll(resolved));
+    return Object.hash(
+      alignment,
+      colspan,
+      _isHtmlHeaderCell,
+      span,
+      Object.hashAll(resolved),
+    );
   }
 }
 
@@ -1923,7 +1954,15 @@ final class ListItemNode extends MarkdownBlockNode {
   }
 }
 
-/// GFM pipe table (`<table>`).
+/// GFM pipe table or resolved HTML `<table>`.
+///
+/// Parser-produced rows are rectangular: each cell with `colspan > 1` is
+/// followed by `colspan - 1` empty filler `TableCellNode()` slots so column
+/// indices align across [headers], [rows], and [alignments]. Manually
+/// constructed tables may either follow that rectangular filler convention or
+/// omit filler slots ahead of non-empty, aligned, or spanning sibling cells;
+/// `HtmlRenderer`, `toPlainText`, `renderedTextOf`, and Flutter views share
+/// one row walker that handles both forms identically.
 final class TableNode extends MarkdownBlockNode {
   /// Creates a [TableNode].
   const TableNode({
@@ -1936,6 +1975,7 @@ final class TableNode extends MarkdownBlockNode {
   }) : _alignments = alignments,
        _headers = headers,
        _rows = rows,
+       _omittedRowCount = 0,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
        _frozen = false;
@@ -1946,10 +1986,12 @@ final class TableNode extends MarkdownBlockNode {
     required List<TableCellNode> headers,
     required List<List<TableCellNode>> rows,
     required super.span,
+    int omittedRowCount = 0,
     super.contentIdentity,
   }) : _alignments = alignments,
        _headers = headers,
        _rows = rows,
+       _omittedRowCount = omittedRowCount,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
        _frozen = true;
@@ -1962,10 +2004,12 @@ final class TableNode extends MarkdownBlockNode {
     required super.span,
     required int childOffsetDelta,
     required int childLineDelta,
+    int omittedRowCount = 0,
     super.contentIdentity,
   }) : _alignments = alignments,
        _headers = headers,
        _rows = rows,
+       _omittedRowCount = omittedRowCount,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
        _frozen = false;
@@ -1973,9 +2017,14 @@ final class TableNode extends MarkdownBlockNode {
   final List<TableAlignment> _alignments;
   final List<TableCellNode> _headers;
   final List<List<TableCellNode>> _rows;
+  final int _omittedRowCount;
   final int _childOffsetDelta;
   final int _childLineDelta;
   final bool _frozen;
+
+  /// Number of trailing rows omitted after reaching
+  /// `MarkdownBudgets.maxHtmlTableRows` (`0` when no rows were omitted).
+  int get omittedRowCount => _omittedRowCount;
 
   /// Column alignment specifications from the delimiter row.
   List<TableAlignment> get alignments =>
@@ -2041,27 +2090,34 @@ final class TableNode extends MarkdownBlockNode {
     for (int r = 0; r < _rows.length; r++) {
       h = _hashCombine(h, _tableRowContentHash(_rows[r]));
     }
+    if (_omittedRowCount != 0) {
+      h = _hashCombine(h, _omittedRowCount);
+    }
     return _hashFinish(h);
   }
 
   @override
   String toPlainText() {
     final StringBuffer out = StringBuffer();
-    for (int c = 0; c < _headers.length; c++) {
-      if (c > 0) {
-        out.write('\t');
-      }
-      _writeInlinesPlainText(out, _headers[c]._children);
-    }
-    for (int r = 0; r < _rows.length; r++) {
-      out.write('\n');
-      final List<TableCellNode> row = _rows[r];
-      for (int c = 0; c < row.length; c++) {
-        if (c > 0) {
+    void writeRow(List<TableCellNode> row) {
+      bool first = true;
+      forEachActiveTableCell(row, (TableCellNode cell, int col, int span) {
+        if (!first) {
           out.write('\t');
         }
-        _writeInlinesPlainText(out, row[c]._children);
+        first = false;
+        _writeInlinesPlainText(out, cell._children);
+      });
+    }
+
+    if (_headers.isNotEmpty) {
+      writeRow(_headers);
+    }
+    for (int r = 0; r < _rows.length; r++) {
+      if (_headers.isNotEmpty || r > 0) {
+        out.write('\n');
       }
+      writeRow(_rows[r]);
     }
     return out.toString();
   }
@@ -2080,6 +2136,7 @@ final class TableNode extends MarkdownBlockNode {
       span: span._shiftNonZero(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
+      omittedRowCount: _omittedRowCount,
       contentIdentity: id,
     );
   }
@@ -2092,6 +2149,7 @@ final class TableNode extends MarkdownBlockNode {
     if (other is! TableNode ||
         blockId != other.blockId ||
         span != other.span ||
+        _omittedRowCount != other._omittedRowCount ||
         !_listEquals(_alignments, other._alignments)) {
       return false;
     }
@@ -2112,6 +2170,7 @@ final class TableNode extends MarkdownBlockNode {
     return Object.hash(
       blockId,
       span,
+      _omittedRowCount,
       Object.hashAll(_alignments),
       Object.hashAll(resolvedHeaders),
       Object.hashAll(
@@ -4616,32 +4675,47 @@ bool _writeBlockPlainTextIfNonEmpty(
     case TableNode():
       final List<TableCellNode> headers = block._headers;
       final List<List<TableCellNode>> rows = block._rows;
+      bool rowHasText(List<TableCellNode> row) {
+        int activeCells = 0;
+        bool hasNonEmpty = false;
+        forEachActiveTableCell(row, (TableCellNode cell, int col, int span) {
+          activeCells++;
+          if (!hasNonEmpty && _hasNonEmptyInlinePlainText(cell._children)) {
+            hasNonEmpty = true;
+          }
+        });
+        return activeCells > 1 || hasNonEmpty;
+      }
+
       final bool nonEmpty =
-          rows.isNotEmpty ||
-          headers.length > 1 ||
-          (headers.length == 1 &&
-              _hasNonEmptyInlinePlainText(headers[0]._children));
+          (headers.isNotEmpty && (rows.isNotEmpty || rowHasText(headers))) ||
+          rows.length > 1 ||
+          (rows.length == 1 && rowHasText(rows[0]));
       if (!nonEmpty) {
         return false;
       }
       if (hasWritten) {
         out.write(separator);
       }
-      for (int c = 0; c < headers.length; c++) {
-        if (c > 0) {
-          out.write('\t');
-        }
-        _writeInlinesPlainText(out, headers[c]._children);
-      }
-      for (int r = 0; r < rows.length; r++) {
-        out.write('\n');
-        final List<TableCellNode> row = rows[r];
-        for (int c = 0; c < row.length; c++) {
-          if (c > 0) {
+      void writeRow(List<TableCellNode> row) {
+        bool first = true;
+        forEachActiveTableCell(row, (TableCellNode cell, int col, int span) {
+          if (!first) {
             out.write('\t');
           }
-          _writeInlinesPlainText(out, row[c]._children);
+          first = false;
+          _writeInlinesPlainText(out, cell._children);
+        });
+      }
+
+      if (headers.isNotEmpty) {
+        writeRow(headers);
+      }
+      for (int r = 0; r < rows.length; r++) {
+        if (headers.isNotEmpty || r > 0) {
+          out.write('\n');
         }
+        writeRow(rows[r]);
       }
       return true;
     case ListNode():
@@ -5200,8 +5274,15 @@ TableCellNode createFrozenTableCellNode({
   required List<MarkdownInlineNode> children,
   required TableAlignment alignment,
   required SourceSpan span,
-}) =>
-    TableCellNode._frozen(children: children, alignment: alignment, span: span);
+  int colspan = 1,
+  bool isHtmlHeaderCell = false,
+}) => TableCellNode._frozen(
+  children: children,
+  alignment: alignment,
+  span: span,
+  colspan: colspan,
+  isHtmlHeaderCell: isHtmlHeaderCell,
+);
 
 TableNode createFrozenTableNode({
   required String blockId,
@@ -5209,6 +5290,7 @@ TableNode createFrozenTableNode({
   required List<TableCellNode> headers,
   required List<List<TableCellNode>> rows,
   required SourceSpan span,
+  int omittedRowCount = 0,
   Object? contentIdentity,
 }) => TableNode._frozen(
   blockId: blockId,
@@ -5216,8 +5298,103 @@ TableNode createFrozenTableNode({
   headers: headers,
   rows: rows,
   span: span,
+  omittedRowCount: omittedRowCount,
   contentIdentity: contentIdentity,
 );
+
+/// Returns whether [cell] is an empty covered filler slot appended after a
+/// `colspan > 1` cell in a rectangular [TableNode] row.
+bool _isCoveredTableFillerCell(TableCellNode cell) =>
+    cell.colspan == 1 &&
+    cell.alignment == TableAlignment.none &&
+    cell._children.isEmpty &&
+    !cell._isHtmlHeaderCell;
+
+/// Computes the logical column count of a single [TableNode] [row], accounting
+/// for `colspan` cells and skipping covered empty filler slots.
+int tableRowColumnCount(List<TableCellNode> row) {
+  int col = 0;
+  int i = 0;
+  while (i < row.length) {
+    final TableCellNode cell = row[i];
+    final int span = cell.colspan;
+    col += span;
+    i++;
+    for (int skip = 1; skip < span && i < row.length; skip++) {
+      if (_isCoveredTableFillerCell(row[i])) {
+        i++;
+      } else {
+        break;
+      }
+    }
+  }
+  return col;
+}
+
+/// Computes the logical grid column count of [table] across its header and
+/// body rows.
+int tableColumnCount(TableNode table) {
+  int maxCols = tableRowColumnCount(table._headers);
+  for (int r = 0; r < table._rows.length; r++) {
+    final int rowCols = tableRowColumnCount(table._rows[r]);
+    if (rowCols > maxCols) {
+      maxCols = rowCols;
+    }
+  }
+  return maxCols;
+}
+
+/// Returns whether any cell in [table] spans more than one column.
+bool tableHasColspan(TableNode table) {
+  for (int c = 0; c < table._headers.length; c++) {
+    if (table._headers[c].colspan > 1) {
+      return true;
+    }
+  }
+  for (int r = 0; r < table._rows.length; r++) {
+    final List<TableCellNode> row = table._rows[r];
+    for (int c = 0; c < row.length; c++) {
+      if (row[c].colspan > 1) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/// Visits every active cell of [row] in logical column order, skipping up to
+/// `colspan - 1` covered empty filler slots after any spanning cell.
+///
+/// When [maxColumns] is non-null, stops once `col >= maxColumns` and clamps
+/// each cell's reported `span` to `maxColumns - col`.
+void forEachActiveTableCell(
+  List<TableCellNode> row,
+  void Function(TableCellNode cell, int col, int span) visit, {
+  int? maxColumns,
+}) {
+  int col = 0;
+  int i = 0;
+  while (i < row.length) {
+    if (maxColumns != null && col >= maxColumns) {
+      break;
+    }
+    final TableCellNode cell = row[i];
+    final int rawSpan = cell.colspan;
+    final int span = maxColumns != null
+        ? rawSpan.clamp(1, maxColumns - col)
+        : rawSpan;
+    visit(cell, col, span);
+    col += span;
+    i++;
+    for (int skip = 1; skip < rawSpan && i < row.length; skip++) {
+      if (_isCoveredTableFillerCell(row[i])) {
+        i++;
+      } else {
+        break;
+      }
+    }
+  }
+}
 
 DetailsBlockNode createFrozenDetailsBlockNode({
   required String blockId,
@@ -5440,6 +5617,7 @@ List<MarkdownBlockNode> rawListItemChildren(ListItemNode n) => n._children;
 List<TableCellNode> rawTableHeaders(TableNode n) => n._headers;
 List<List<TableCellNode>> rawTableRows(TableNode n) => n._rows;
 List<MarkdownInlineNode> rawTableCellInlines(TableCellNode n) => n._children;
+bool rawTableCellIsHtmlHeader(TableCellNode n) => n._isHtmlHeaderCell;
 List<MarkdownInlineNode> rawDetailsSummaryInlines(DetailsBlockNode n) =>
     n._summaryInlines;
 List<MarkdownBlockNode> rawDetailsChildren(DetailsBlockNode n) => n._children;
@@ -6831,6 +7009,12 @@ int _tableRowContentHash(List<TableCellNode> cells) {
   for (int i = 0; i < cells.length; i++) {
     final TableCellNode cell = cells[i];
     h = _hashCombine(h, cell.alignment.index);
+    if (cell.colspan != 1) {
+      h = _hashCombine(h, cell.colspan);
+    }
+    if (cell._isHtmlHeaderCell) {
+      h = _hashCombine(h, 1);
+    }
     h = _hashCombine(h, _inlinesContentHash(cell._children));
   }
   return _hashFinish(h);
@@ -7061,6 +7245,8 @@ bool _tableRowContentEqual(List<TableCellNode> a, List<TableCellNode> b) {
   }
   for (int i = 0; i < a.length; i++) {
     if (a[i].alignment != b[i].alignment ||
+        a[i].colspan != b[i].colspan ||
+        a[i]._isHtmlHeaderCell != b[i]._isHtmlHeaderCell ||
         !_inlinesContentEqual(a[i]._children, b[i]._children)) {
       return false;
     }
@@ -7281,6 +7467,7 @@ bool _blockFieldsContentEqual(
           blocksEq(a._children, b._children);
     case TableNode():
       return b is TableNode &&
+          a._omittedRowCount == b._omittedRowCount &&
           _listEquals(a._alignments, b._alignments) &&
           _tableRowContentEqual(a._headers, b._headers) &&
           _tableRowsContentEqual(a._rows, b._rows);
@@ -7614,6 +7801,7 @@ MarkdownBlockNode rebindMatchedBlock(
     case TableNode():
       next as TableNode;
       if (prev.span == next.span &&
+          prev._omittedRowCount == next._omittedRowCount &&
           prev._childOffsetDelta == next._childOffsetDelta &&
           prev._childLineDelta == next._childLineDelta &&
           _listEquals(prev._headers, next._headers) &&
@@ -7633,6 +7821,7 @@ MarkdownBlockNode rebindMatchedBlock(
           ),
           rows: _toUniformFrozenTableRows(next._rows),
           span: next.span,
+          omittedRowCount: next._omittedRowCount,
           contentIdentity: prev.contentIdentity,
         );
       }
@@ -7644,6 +7833,7 @@ MarkdownBlockNode rebindMatchedBlock(
         span: next.span,
         childOffsetDelta: next._childOffsetDelta,
         childLineDelta: next._childLineDelta,
+        omittedRowCount: next._omittedRowCount,
         contentIdentity: prev.contentIdentity,
       );
     case ThematicBreakNode():
@@ -8097,6 +8287,7 @@ MarkdownBlockNode? _rebindLeafBlockId(
               ? node._rows
               : _toUniformFrozenTableRows(node._rows),
           span: node.span,
+          omittedRowCount: node._omittedRowCount,
           contentIdentity: node.contentIdentity,
         );
       }
@@ -8108,6 +8299,7 @@ MarkdownBlockNode? _rebindLeafBlockId(
         span: node.span,
         childOffsetDelta: node._childOffsetDelta,
         childLineDelta: node._childLineDelta,
+        omittedRowCount: node._omittedRowCount,
         contentIdentity: node.contentIdentity,
       );
     case ThematicBreakNode():

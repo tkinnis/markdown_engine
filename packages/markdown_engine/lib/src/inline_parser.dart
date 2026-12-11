@@ -7353,18 +7353,6 @@ const Set<String> _inlineEnginePhrasingTags = <String>{
   ...engineHtmlPhrasingTags,
 };
 
-const Set<String> _inlineGfmTagFilterNames = <String>{
-  'title',
-  'textarea',
-  'style',
-  'xmp',
-  'iframe',
-  'noembed',
-  'noframes',
-  'script',
-  'plaintext',
-};
-
 const Set<String> _inlineVoidAllowTags = <String>{'br', 'hr'};
 
 enum _InlineHtmlFrameKind { root, mdContainer, mdLink, htmlLink, kbd, rawTag }
@@ -7981,7 +7969,7 @@ final class _InlineHtmlStackBuilder {
         return;
       }
       final String tagName = raw.substring(2, end).toLowerCase();
-      if (options.gfmTagFilter && _inlineGfmTagFilterNames.contains(tagName)) {
+      if (options.gfmTagFilter && gfmTagFilterNames.contains(tagName)) {
         _emit(TextNode(raw, span: node.span));
         return;
       }
@@ -8013,7 +8001,7 @@ final class _InlineHtmlStackBuilder {
       nameEnd++;
     }
     final String tagName = raw.substring(1, nameEnd).toLowerCase();
-    if (options.gfmTagFilter && _inlineGfmTagFilterNames.contains(tagName)) {
+    if (options.gfmTagFilter && gfmTagFilterNames.contains(tagName)) {
       _emit(TextNode(raw, span: node.span));
       return;
     }

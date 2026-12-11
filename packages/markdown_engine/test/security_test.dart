@@ -2,7 +2,10 @@ import 'dart:io';
 
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/security.dart'
-    show engineHtmlBlockTags, engineHtmlPhrasingTags;
+    show
+        engineHtmlBlockTags,
+        engineHtmlPhrasingTags,
+        sanitizeGithubHtmlFragment;
 import 'package:test/test.dart';
 
 import 'support/repo_root.dart';
@@ -313,5 +316,308 @@ void main() {
         }
       }
     });
+
+    // Mutations:
+    // (a) Call `applyGfmTagFilter` instead of `applyResolvedGfmTagFilter` in
+    //     `sanitizeGithubHtmlFragment` -> drops closing `&lt;/script>` and
+    //     `&lt;/iframe>` from `toHtml()`.
+    // (b) Omit `gfmTagFilter` literal-token handling in `_HtmlTokenizer.step` ->
+    //     `HtmlBlockNode.resolvedBlocks` strips `<script>` and `<iframe>`
+    //     subtrees instead of emitting literal tag text under `resolveHtml: true`.
+    test('escapes opening and closing GFM tagfilter tags in HTML blocks under '
+        'resolveHtml: true && gfmTagFilter: true while keeping strip behavior '
+        'when resolveHtml or gfmTagFilter is false', () {
+      final String vectors = File(
+        '$root/security/html_tag_set_vectors.md',
+      ).readAsStringSync();
+      final String xss = File(
+        '$root/security/xss_vectors.md',
+      ).readAsStringSync();
+
+      const MarkdownOptions engineResolved = MarkdownOptions(
+        resolveHtml: true,
+        htmlTagSet: MarkdownHtmlTagSet.engine,
+      );
+      const MarkdownOptions githubResolved = MarkdownOptions.github();
+
+      final MarkdownDocument engineVecDoc = engine.parse(
+        vectors,
+        options: engineResolved,
+      );
+      final String engineVecHtml = engineVecDoc.toHtml();
+      // `sanitizeGithubHtmlFragment` inserts a leading newline after `<div>`
+      // when immediately followed by an allowed child element (`<center>`,
+      // `<cite>` under `MarkdownHtmlTagSet.engine`).
+      expect(
+        engineVecHtml,
+        contains(
+          '<div>\n<center>&lt;script>alert(1)&lt;/script></center></div>',
+        ),
+      );
+      expect(
+        engineVecHtml,
+        contains(
+          '<div>\n<cite>&lt;iframe src="javascript:alert(1)">&lt;/iframe></cite></div>',
+        ),
+      );
+      final String engineVecText = engineVecDoc.toPlainText(
+        style: MarkdownTextStyle.rendered,
+      );
+      expect(engineVecText, contains('<script>alert(1)</script>'));
+      expect(
+        engineVecText,
+        contains('<iframe src="javascript:alert(1)"></iframe>'),
+      );
+      final String engineHtmlBlockText = engineVecDoc.blocks
+          .whereType<HtmlBlockNode>()
+          .expand((HtmlBlockNode b) => b.resolvedBlocks)
+          .map((MarkdownBlockNode c) => c.toPlainText())
+          .join('\n');
+      expect(engineHtmlBlockText, contains('<script>alert(1)</script>'));
+      expect(
+        engineHtmlBlockText,
+        contains('<iframe src="javascript:alert(1)"></iframe>'),
+      );
+
+      final MarkdownDocument githubVecDoc = engine.parse(
+        vectors,
+        options: githubResolved,
+      );
+      final String githubVecHtml = githubVecDoc.toHtml();
+      expect(
+        githubVecHtml,
+        contains('<div>&lt;script>alert(1)&lt;/script></div>'),
+      );
+      expect(
+        githubVecHtml,
+        contains(
+          '<div>&lt;iframe src="javascript:alert(1)">&lt;/iframe></div>',
+        ),
+      );
+      final String githubVecText = githubVecDoc.toPlainText(
+        style: MarkdownTextStyle.rendered,
+      );
+      expect(githubVecText, contains('<script>alert(1)</script>'));
+      expect(
+        githubVecText,
+        contains('<iframe src="javascript:alert(1)"></iframe>'),
+      );
+      final String githubHtmlBlockText = githubVecDoc.blocks
+          .whereType<HtmlBlockNode>()
+          .expand((HtmlBlockNode b) => b.resolvedBlocks)
+          .map((MarkdownBlockNode c) => c.toPlainText())
+          .join('\n');
+      expect(githubHtmlBlockText, contains('<script>alert(1)</script>'));
+      expect(
+        githubHtmlBlockText,
+        contains('<iframe src="javascript:alert(1)"></iframe>'),
+      );
+
+      for (final MarkdownOptions opt in <MarkdownOptions>[
+        engineResolved,
+        githubResolved,
+      ]) {
+        final MarkdownDocument xssDoc = engine.parse(xss, options: opt);
+        final String xssHtml = xssDoc.toHtml();
+        expect(xssHtml, contains('&lt;script>alert(1)&lt;/script>'));
+        expect(xssHtml, contains('&lt;script>alert(2)&lt;/script>'));
+        expect(
+          xssDoc.toPlainText(style: MarkdownTextStyle.rendered),
+          contains('<script>alert(1)</script>'),
+        );
+      }
+
+      // With resolveHtml: false or gfmTagFilter: false, HTML blocks strip
+      // dangerous subtrees instead of emitting literal tag text.
+      for (final MarkdownOptions strippedOpts in <MarkdownOptions>[
+        const MarkdownOptions(),
+        const MarkdownOptions(resolveHtml: true, gfmTagFilter: false),
+      ]) {
+        final MarkdownDocument strippedDoc = engine.parse(
+          '<div><center><script>alert(1)</script></center></div>\n\n'
+          '<div><cite><iframe src="javascript:alert(1)"></iframe></cite></div>\n',
+          options: strippedOpts,
+        );
+        final Iterable<HtmlBlockNode> htmlBlocks = strippedDoc.blocks
+            .whereType<HtmlBlockNode>();
+        for (final HtmlBlockNode block in htmlBlocks) {
+          for (final MarkdownBlockNode child in block.resolvedBlocks) {
+            expect(child.toPlainText(), isNot(contains('alert(1)')));
+          }
+        }
+      }
+    });
+
+    // Mutations:
+    // (a) Remove any of the 9 tag names (`title`, `textarea`, `style`, `xmp`,
+    //     `iframe`, `noembed`, `noframes`, `script`, `plaintext`) from
+    //     `gfmTagFilterNames` (`security.dart:596`) -> that tag stops escaping
+    //     in `toHtml()` and `HtmlBlockNode.resolvedBlocks`.
+    // (b) Evaluate `gfmTagFilter` in `_HtmlTokenizer.step` after attribute
+    //     scanning (`html_block_parser.dart:2577`) or without checking
+    //     `isGfmTagFilterBoundaryCodeUnit` on closing tags -> swallows `<b>`
+    //     inside unclosed/quoted `<script ...>` attributes or keeps literal
+    //     `</script"foo>`.
+    // (c) Drop unclosed `<script` at EOF before escaping (`tagEnd == null`) ->
+    //     `'<div><script'` loses `'<script'` in `resolvedBlocks`.
+    test(
+      'escapes all nine GFM tagfilter tags and matches applyResolvedGfmTagFilter '
+      'boundary rules in resolved HTML blocks',
+      () {
+        const List<String> allFilteredTags = <String>[
+          'title',
+          'textarea',
+          'style',
+          'xmp',
+          'iframe',
+          'noembed',
+          'noframes',
+          'script',
+          'plaintext',
+        ];
+        const List<MarkdownOptions> resolvedVariants = <MarkdownOptions>[
+          MarkdownOptions(
+            resolveHtml: true,
+            htmlTagSet: MarkdownHtmlTagSet.engine,
+          ),
+          MarkdownOptions.github(),
+        ];
+
+        for (final MarkdownOptions opt in resolvedVariants) {
+          for (final String tag in allFilteredTags) {
+            final MarkdownDocument doc = engine.parse(
+              '<div><$tag>body</$tag></div>\n',
+              options: opt,
+            );
+            expect(
+              doc.toHtml(),
+              '<div>&lt;$tag>body&lt;/$tag></div>\n',
+              reason: 'toHtml for <$tag> under $opt',
+            );
+            final HtmlBlockNode html = doc.blocks.single as HtmlBlockNode;
+            expect(
+              html.resolvedBlocks.single.toPlainText(),
+              '<$tag>body</$tag>',
+              reason: 'resolvedBlocks for <$tag> under $opt',
+            );
+          }
+
+          // Unclosed `<script` at EOF without `>` stays literal under
+          // gfmTagFilter: true. `_HtmlOpenBlock.materializeLiteral` appends a
+          // trailing `\n` to `HtmlBlockNode.literal`, which the sanitizer keeps
+          // inside the auto-closed `<div>` (`<div>&lt;script\n</div>\n`); a
+          // direct fragment without `\n` closes immediately at EOF.
+          final MarkdownDocument unclosedDoc = engine.parse(
+            '<div><script',
+            options: opt,
+          );
+          expect(unclosedDoc.toHtml(), '<div>&lt;script\n</div>\n');
+          expect(
+            sanitizeGithubHtmlFragment('<div><script', options: opt),
+            '<div>&lt;script</div>',
+          );
+          final HtmlBlockNode unclosedHtml =
+              unclosedDoc.blocks.single as HtmlBlockNode;
+          expect(unclosedHtml.resolvedBlocks.single.toPlainText(), '<script');
+
+          // Opening tagfilter checks post-name boundary before attribute
+          // scanning so subsequent HTML tags (`<b>`) parse identically in
+          // toHtml() and resolvedBlocks.
+          final MarkdownDocument unclosedAttrDoc = engine.parse(
+            '<div><script a="unclosed><b>bold</b></div>\n',
+            options: opt,
+          );
+          expect(
+            unclosedAttrDoc.toHtml(),
+            '<div>&lt;script a="unclosed><b>bold</b></div>\n',
+          );
+          final ParagraphNode unclosedAttrPara =
+              (unclosedAttrDoc.blocks.single as HtmlBlockNode)
+                      .resolvedBlocks
+                      .single
+                  as ParagraphNode;
+          expect(
+            unclosedAttrPara.children
+                .whereType<StrongNode>()
+                .single
+                .toPlainText(),
+            'bold',
+          );
+          expect(unclosedAttrPara.toPlainText(), '<script a="unclosed>bold');
+
+          final MarkdownDocument quotedTagDoc = engine.parse(
+            '<div><script a="<b>hi</b>">x</script></div>\n',
+            options: opt,
+          );
+          expect(
+            quotedTagDoc.toHtml(),
+            '<div>&lt;script a="<b>hi</b>">x&lt;/script></div>\n',
+          );
+          final ParagraphNode quotedTagPara =
+              (quotedTagDoc.blocks.single as HtmlBlockNode)
+                      .resolvedBlocks
+                      .single
+                  as ParagraphNode;
+          expect(
+            quotedTagPara.children.whereType<StrongNode>().single.toPlainText(),
+            'hi',
+          );
+          expect(quotedTagPara.toPlainText(), '<script a="hi">x</script>');
+
+          // Closing tag without a valid tagfilter boundary (`"` is not in
+          // `[\x00-\x20/>]`) is stripped in both toHtml() and resolvedBlocks,
+          // while space and `/` boundaries are escaped in both.
+          final MarkdownDocument nonBoundaryCloseDoc = engine.parse(
+            '<div></script"foo>x</div>\n',
+            options: opt,
+          );
+          expect(nonBoundaryCloseDoc.toHtml(), '<div>x</div>\n');
+          expect(
+            (nonBoundaryCloseDoc.blocks.single as HtmlBlockNode)
+                .resolvedBlocks
+                .single
+                .toPlainText(),
+            'x',
+          );
+
+          final MarkdownDocument spaceCloseDoc = engine.parse(
+            '<div></script >x</div>\n',
+            options: opt,
+          );
+          expect(spaceCloseDoc.toHtml(), '<div>&lt;/script >x</div>\n');
+          expect(
+            (spaceCloseDoc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+                .toPlainText(),
+            '</script >x',
+          );
+
+          final MarkdownDocument slashCloseDoc = engine.parse(
+            '<div></script/>x</div>\n',
+            options: opt,
+          );
+          expect(slashCloseDoc.toHtml(), '<div>&lt;/script/>x</div>\n');
+          expect(
+            (slashCloseDoc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+                .toPlainText(),
+            '</script/>x',
+          );
+        }
+
+        // Without gfmTagFilter, unclosed `<script` at EOF is still stripped.
+        final HtmlBlockNode unfilteredUnclosed =
+            engine
+                    .parse(
+                      '<div><script',
+                      options: const MarkdownOptions(
+                        resolveHtml: true,
+                        gfmTagFilter: false,
+                      ),
+                    )
+                    .blocks
+                    .single
+                as HtmlBlockNode;
+        expect(unfilteredUnclosed.resolvedBlocks, isEmpty);
+      },
+    );
   });
 }

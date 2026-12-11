@@ -74,8 +74,8 @@ final class MarkdownBudgets {
   /// Default maximum HTML element nesting depth inside an HTML block (`32`).
   static const int defaultMaxHtmlBlockDepth = 32;
 
-  /// Default maximum rows emitted for a single HTML `<table>` (`500`).
-  static const int defaultMaxHtmlTableRows = 500;
+  /// Default maximum rows emitted for a single HTML `<table>` (`1000`).
+  static const int defaultMaxHtmlTableRows = 1000;
 
   /// Default maximum columns emitted for a single HTML `<table>` row (`64`).
   static const int defaultMaxHtmlTableColumns = 64;
