@@ -142,11 +142,13 @@ final class MarkdownRenderOptions {
   /// fraction of that block's lines.
   final bool alignNestedBlocks;
 
-  /// Whether overflowing tables and code blocks reserve a bottom scrollbar band
-  /// and draw an interactive horizontal scrollbar.
+  /// Whether overflowing tables, code blocks and deeply nested containers
+  /// reserve a bottom scrollbar band and draw an interactive horizontal
+  /// scrollbar.
   ///
-  /// When `true` (default), any table or code block wider than its available
-  /// width reserves fixed clearance below its content and paints a proportional
+  /// When `true` (default), any table, code block or deeply nested container
+  /// wider than its available width reserves fixed clearance below its content
+  /// and paints a proportional
   /// horizontal scrollbar across desktop and touch platforms, brightening on
   /// hover and while scrolling. When `false`, no scrollbar is painted and no
   /// bottom clearance is reserved while trackpad pan, touch drag, wheel,
