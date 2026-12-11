@@ -4012,6 +4012,7 @@ final class RenderMarkdownParagraph extends RenderBox
   _MarkdownTextSelectable? _selectable;
   _MarkdownParagraphLeafElement? _leafElement;
   InlineSpan? _highlightBase;
+  int _debugPushLeaderLayersCallCount = 0;
 
   @override
   bool isContentLeaf;
@@ -4318,6 +4319,15 @@ final class RenderMarkdownParagraph extends RenderBox
   @visibleForTesting
   bool get debugHasEndHandleLayer =>
       _selectable?._endHandleLayer?.layer != null;
+
+  /// Whether either touch selection handle `LayerHandle` has been allocated.
+  @visibleForTesting
+  bool get debugHasHandleLayerHandles =>
+      _selectable?.hasRetainedHandleLayers ?? false;
+
+  /// Number of `pushLeaderLayers` calls executed by [paint] in debug builds.
+  @visibleForTesting
+  int get debugPushLeaderLayersCallCount => _debugPushLeaderLayersCallCount;
 
   Object? _selectionToken;
 
@@ -4910,6 +4920,10 @@ final class _MarkdownTextSelectable extends ChangeNotifier
   }
 
   void pushLeaderLayers(PaintingContext context, Offset offset) {
+    assert(() {
+      _box._debugPushLeaderLayersCallCount++;
+      return true;
+    }());
     final LayerLink? startLink = _startHandleLink;
     final SelectionPoint? startPt = _geometry.startSelectionPoint;
     if (startLink != null &&

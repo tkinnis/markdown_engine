@@ -138,6 +138,50 @@ void debugClearBodyBaselineCache() {
   _clearSharedBodyBaselines();
 }
 
+/// Detaches the `systemFonts` listener without clearing cached baselines,
+/// simulating entries cached before [PaintingBinding] initialized.
+@visibleForTesting
+void debugDetachBodyBaselineSystemFontsListener() {
+  if (!_systemFontsListenerRegistered) {
+    return;
+  }
+  try {
+    PaintingBinding.instance.systemFonts.removeListener(
+      _clearSharedBodyBaselines,
+    );
+  } on Object {
+    // Pure unit tests may run before a Flutter binding is initialized.
+  }
+  _systemFontsListenerRegistered = false;
+}
+
+/// Compares two body-baseline cache keys for equality in package tests.
+@visibleForTesting
+bool debugBodyBaselineKeysEqual({
+  required TextStyle styleA,
+  required TextDirection textDirectionA,
+  required TextScaler textScalerA,
+  required Locale? localeA,
+  required TextStyle styleB,
+  required TextDirection textDirectionB,
+  required TextScaler textScalerB,
+  required Locale? localeB,
+}) {
+  final _BodyBaselineKey a = _BodyBaselineKey(
+    style: styleA,
+    textDirection: textDirectionA,
+    textScaler: textScalerA,
+    locale: localeA,
+  );
+  final _BodyBaselineKey b = _BodyBaselineKey(
+    style: styleB,
+    textDirection: textDirectionB,
+    textScaler: textScalerB,
+    locale: localeB,
+  );
+  return a == b;
+}
+
 void _ensureSystemFontsListener() {
   if (_systemFontsListenerRegistered) {
     return;
@@ -159,6 +203,9 @@ double measureBodyAlphabeticBaseline({
   required TextScaler textScaler,
   required Locale? locale,
 }) {
+  if (!_systemFontsListenerRegistered) {
+    _ensureSystemFontsListener();
+  }
   if (_lastBaselineValue != null &&
       identical(style, _lastBaselineStyle) &&
       textDirection == _lastBaselineDirection &&
@@ -181,7 +228,6 @@ double measureBodyAlphabeticBaseline({
     _lastBaselineValue = cached;
     return cached;
   }
-  _ensureSystemFontsListener();
   assert(() {
     debugBodyBaselineMeasureCount++;
     return true;

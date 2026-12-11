@@ -3446,10 +3446,7 @@ Widget _buildAlert(
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  if (effectiveContext.listDepth > 0)
-                    MarkdownSuppressBaseline(child: iconBadge)
-                  else
-                    iconBadge,
+                  MarkdownSuppressBaseline(child: iconBadge),
                   bm.alertHeaderGap == 8.0
                       ? const SizedBox(width: 8.0)
                       : SizedBox(width: bm.alertHeaderGap),

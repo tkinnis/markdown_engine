@@ -386,7 +386,10 @@ final class RenderMarkdownBaselineLeaderRow extends RenderFlex {
       return;
     }
     final double? leaderBaseline = _readDirectAlphabeticBaseline(leader);
-    final double? contentBaseline = _readDirectAlphabeticBaseline(content);
+    final double? contentBaseline = _readDirectAlphabeticBaseline(
+      content,
+      countFallback: true,
+    );
     if (leaderBaseline == null || contentBaseline == null) {
       return;
     }

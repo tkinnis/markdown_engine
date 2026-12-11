@@ -1,6 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:markdown_engine/markdown_engine.dart'
+    show BlockQuoteNode, ListItemNode, ListNode, ParagraphNode, TextNode;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/block_renderer.dart'
@@ -10,19 +16,31 @@ import 'package:markdown_engine_flutter/src/block_renderer.dart'
         debugVisuallyEmptyCheckCount;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/fast_text.dart'
-    show MarkdownHorizontalOverflowBox, RenderHorizontalOverflowBox;
+    show
+        FastMarkdownText,
+        MarkdownHorizontalOverflowBox,
+        MarkdownParagraphLeaf,
+        MarkdownRenderEnvironment,
+        RenderHorizontalOverflowBox,
+        RenderMarkdownParagraph;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/list_bullet.dart'
     show
         MarkdownTaskCheckboxBaseline,
+        debugBodyBaselineKeysEqual,
         debugBodyBaselineMeasureCount,
-        debugClearBodyBaselineCache;
+        debugClearBodyBaselineCache,
+        debugDetachBodyBaselineSystemFontsListener,
+        measureBodyAlphabeticBaseline;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/row_repaint.dart'
     show MarkdownItemRow, MarkdownSuppressBaseline, RenderMarkdownItemRow;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
-    show MarkdownStreamingCanvasLeaf, RenderMarkdownStreamingCanvas;
+    show
+        MarkdownStreamingCanvasLeaf,
+        MarkdownStreamingCanvasPayload,
+        RenderMarkdownStreamingCanvas;
 
 Widget _wrapViewport({
   required Widget child,
@@ -46,6 +64,22 @@ double _globalAlphabeticBaseline(RenderBox box) {
   );
   expect(baseline, isNotNull);
   return box.localToGlobal(Offset.zero).dy + baseline!;
+}
+
+Future<void> _notifySystemFontsChanged(WidgetTester tester) async {
+  final Completer<void> done = Completer<void>();
+  await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+    SystemChannels.system.name,
+    SystemChannels.system.codec.encodeMessage(<String, Object>{
+      'type': 'fontsChange',
+    }),
+    (ByteData? _) {
+      if (!done.isCompleted) {
+        done.complete();
+      }
+    },
+  );
+  await done.future;
 }
 
 void main() {
@@ -133,6 +167,286 @@ void main() {
       );
       await tester.pump();
       expect(debugBodyBaselineMeasureCount, afterFirstBulletHost);
+    },
+  );
+
+  // Mutations:
+  // (a) register `systemFonts` listener only on cache miss (after identity-slot
+  //     and `_sharedBodyBaselines` hits) so pre-binding cached entries never
+  //     attach the listener after `PaintingBinding` initializes (fails on
+  //     87b0c08);
+  // (b) delete `_ensureSystemFontsListener()` or omit `_lastBaselineValue =
+  //     null` in `_clearSharedBodyBaselines()`;
+  // (c) omit `textDirection`, `textScaler`, or `locale` from the identity slot
+  //     or `_BodyBaselineKey.operator ==`.
+  testWidgets(
+    'measureBodyAlphabeticBaseline keys on fontSize, TextScaler, TextDirection, Locale, and invalidates on systemFonts',
+    (WidgetTester tester) async {
+      addTearDown(debugClearBodyBaselineCache);
+      debugClearBodyBaselineCache();
+      debugBodyBaselineMeasureCount = 0;
+
+      // Exercise theme fontSize, TextScaler, and TextDirection through views.
+      const String taskMd = '- [x] Task item\n';
+      await tester.pumpWidget(
+        _wrapViewport(child: const MarkdownView(taskMd, theme: lightTheme)),
+      );
+      await tester.pump();
+      expect(debugBodyBaselineMeasureCount, 1);
+
+      await tester.pumpWidget(
+        _wrapViewport(
+          child: MarkdownView(
+            taskMd,
+            theme: lightTheme.copyWith(fontSize: 24.0),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(debugBodyBaselineMeasureCount, 2);
+
+      await tester.pumpWidget(
+        _wrapViewport(
+          child: Builder(
+            builder: (BuildContext context) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: const TextScaler.linear(2.0)),
+              child: const MarkdownView(taskMd, theme: lightTheme),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(debugBodyBaselineMeasureCount, 3);
+
+      await tester.pumpWidget(
+        _wrapViewport(
+          child: const Directionality(
+            textDirection: TextDirection.rtl,
+            child: MarkdownView(taskMd, theme: lightTheme),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(debugBodyBaselineMeasureCount, 4);
+
+      // Direct cache-key and identity-slot verification with a retained
+      // `const TextStyle`.
+      debugClearBodyBaselineCache();
+      debugBodyBaselineMeasureCount = 0;
+
+      const TextStyle retainedStyle = TextStyle(fontSize: 16.0, height: 1.5);
+      final double baseLtr = measureBodyAlphabeticBaseline(
+        style: retainedStyle,
+        textDirection: TextDirection.ltr,
+        textScaler: TextScaler.noScaling,
+        locale: null,
+      );
+      expect(debugBodyBaselineMeasureCount, 1);
+
+      expect(
+        measureBodyAlphabeticBaseline(
+          style: retainedStyle,
+          textDirection: TextDirection.ltr,
+          textScaler: TextScaler.noScaling,
+          locale: null,
+        ),
+        baseLtr,
+      );
+      expect(debugBodyBaselineMeasureCount, 1);
+
+      final double scaled = measureBodyAlphabeticBaseline(
+        style: retainedStyle,
+        textDirection: TextDirection.ltr,
+        textScaler: const TextScaler.linear(2.0),
+        locale: null,
+      );
+      expect(debugBodyBaselineMeasureCount, 2);
+      expect(scaled, closeTo(baseLtr * 2.0, 0.5));
+
+      measureBodyAlphabeticBaseline(
+        style: retainedStyle,
+        textDirection: TextDirection.rtl,
+        textScaler: const TextScaler.linear(2.0),
+        locale: null,
+      );
+      expect(debugBodyBaselineMeasureCount, 3);
+
+      measureBodyAlphabeticBaseline(
+        style: retainedStyle,
+        textDirection: TextDirection.rtl,
+        textScaler: const TextScaler.linear(2.0),
+        locale: const Locale('ja', 'JP'),
+      );
+      expect(debugBodyBaselineMeasureCount, 4);
+
+      final double largeFont = measureBodyAlphabeticBaseline(
+        style: const TextStyle(fontSize: 28.0, height: 1.5),
+        textDirection: TextDirection.ltr,
+        textScaler: TextScaler.noScaling,
+        locale: null,
+      );
+      expect(debugBodyBaselineMeasureCount, 5);
+      expect(largeFont, greaterThan(baseLtr + 8.0));
+
+      final double runtimeFontSize = retainedStyle.fontSize!;
+      final TextStyle freshEqualStyle = TextStyle(
+        fontSize: runtimeFontSize,
+        height: 1.5,
+      );
+      expect(identical(freshEqualStyle, retainedStyle), isFalse);
+      expect(
+        measureBodyAlphabeticBaseline(
+          style: freshEqualStyle,
+          textDirection: TextDirection.ltr,
+          textScaler: TextScaler.noScaling,
+          locale: null,
+        ),
+        baseLtr,
+      );
+      expect(debugBodyBaselineMeasureCount, 5);
+
+      expect(
+        debugBodyBaselineKeysEqual(
+          styleA: retainedStyle,
+          textDirectionA: TextDirection.ltr,
+          textScalerA: TextScaler.noScaling,
+          localeA: null,
+          styleB: freshEqualStyle,
+          textDirectionB: TextDirection.ltr,
+          textScalerB: TextScaler.noScaling,
+          localeB: null,
+        ),
+        isTrue,
+      );
+      expect(
+        debugBodyBaselineKeysEqual(
+          styleA: retainedStyle,
+          textDirectionA: TextDirection.ltr,
+          textScalerA: TextScaler.noScaling,
+          localeA: null,
+          styleB: retainedStyle,
+          textDirectionB: TextDirection.rtl,
+          textScalerB: TextScaler.noScaling,
+          localeB: null,
+        ),
+        isFalse,
+      );
+      expect(
+        debugBodyBaselineKeysEqual(
+          styleA: retainedStyle,
+          textDirectionA: TextDirection.ltr,
+          textScalerA: TextScaler.noScaling,
+          localeA: null,
+          styleB: retainedStyle,
+          textDirectionB: TextDirection.ltr,
+          textScalerB: const TextScaler.linear(2.0),
+          localeB: null,
+        ),
+        isFalse,
+      );
+      expect(
+        debugBodyBaselineKeysEqual(
+          styleA: retainedStyle,
+          textDirectionA: TextDirection.ltr,
+          textScalerA: TextScaler.noScaling,
+          localeA: null,
+          styleB: retainedStyle,
+          textDirectionB: TextDirection.ltr,
+          textScalerB: TextScaler.noScaling,
+          localeB: const Locale('ja', 'JP'),
+        ),
+        isFalse,
+      );
+      expect(
+        debugBodyBaselineKeysEqual(
+          styleA: retainedStyle,
+          textDirectionA: TextDirection.ltr,
+          textScalerA: TextScaler.noScaling,
+          localeA: null,
+          styleB: const TextStyle(fontSize: 28.0, height: 1.5),
+          textDirectionB: TextDirection.ltr,
+          textScalerB: TextScaler.noScaling,
+          localeB: null,
+        ),
+        isFalse,
+      );
+
+      // System font notifications clear both the map and identity slot.
+      measureBodyAlphabeticBaseline(
+        style: retainedStyle,
+        textDirection: TextDirection.ltr,
+        textScaler: TextScaler.noScaling,
+        locale: null,
+      );
+      final int beforeFontChange = debugBodyBaselineMeasureCount;
+      await _notifySystemFontsChanged(tester);
+      measureBodyAlphabeticBaseline(
+        style: retainedStyle,
+        textDirection: TextDirection.ltr,
+        textScaler: TextScaler.noScaling,
+        locale: null,
+      );
+      expect(debugBodyBaselineMeasureCount, beforeFontChange + 1);
+
+      // Pre-binding simulation: listener registration must run even on
+      // identity-slot and map hits so post-binding font loads evict cached
+      // entries.
+      const TextStyle otherStyle = TextStyle(fontSize: 20.0, height: 1.5);
+      measureBodyAlphabeticBaseline(
+        style: otherStyle,
+        textDirection: TextDirection.ltr,
+        textScaler: TextScaler.noScaling,
+        locale: null,
+      );
+      final int afterWarmOther = debugBodyBaselineMeasureCount;
+
+      debugDetachBodyBaselineSystemFontsListener();
+      measureBodyAlphabeticBaseline(
+        style: otherStyle,
+        textDirection: TextDirection.ltr,
+        textScaler: TextScaler.noScaling,
+        locale: null,
+      );
+      expect(debugBodyBaselineMeasureCount, afterWarmOther);
+      await _notifySystemFontsChanged(tester);
+      measureBodyAlphabeticBaseline(
+        style: otherStyle,
+        textDirection: TextDirection.ltr,
+        textScaler: TextScaler.noScaling,
+        locale: null,
+      );
+      expect(debugBodyBaselineMeasureCount, afterWarmOther + 1);
+
+      measureBodyAlphabeticBaseline(
+        style: retainedStyle,
+        textDirection: TextDirection.ltr,
+        textScaler: TextScaler.noScaling,
+        locale: null,
+      );
+      measureBodyAlphabeticBaseline(
+        style: otherStyle,
+        textDirection: TextDirection.ltr,
+        textScaler: TextScaler.noScaling,
+        locale: null,
+      );
+      final int beforeMapHit = debugBodyBaselineMeasureCount;
+      debugDetachBodyBaselineSystemFontsListener();
+      measureBodyAlphabeticBaseline(
+        style: retainedStyle,
+        textDirection: TextDirection.ltr,
+        textScaler: TextScaler.noScaling,
+        locale: null,
+      );
+      expect(debugBodyBaselineMeasureCount, beforeMapHit);
+      await _notifySystemFontsChanged(tester);
+      measureBodyAlphabeticBaseline(
+        style: retainedStyle,
+        textDirection: TextDirection.ltr,
+        textScaler: TextScaler.noScaling,
+        locale: null,
+      );
+      expect(debugBodyBaselineMeasureCount, beforeMapHit + 1);
     },
   );
 
@@ -265,35 +579,280 @@ void main() {
       await tester.pump();
       expect(debugDeepNestingCheckCount, 1);
       expect(debugNestedInsetPrePassCount, 0);
+
+      // Virtualized lists (>= 16 items) route through
+      // `buildMarkdownListItemRow`: flat items skip `_checkDeepNesting` via
+      // `_listHasPotentialContainer(item.children)` and depth-2 items mark
+      // their subtree shallow via `withShallowNestedSubtree()`.
+      final String flatVirtualMd = List<String>.generate(
+        18,
+        (int i) => '- Flat virtual item ${i + 1}',
+      ).join('\n');
+      debugDeepNestingCheckCount = 0;
+      debugNestedInsetPrePassCount = 0;
+      await tester.pumpWidget(
+        _wrapViewport(child: MarkdownView(flatVirtualMd, theme: lightTheme)),
+      );
+      await tester.pump();
+      expect(debugDeepNestingCheckCount, 0);
+      expect(debugNestedInsetPrePassCount, 0);
+
+      final String tailVirtualMd = List<String>.generate(
+        17,
+        (int i) => '- Flat virtual item ${i + 2}',
+      ).join('\n');
+      final String depth2VirtualMd =
+          '- > <!-- shallow -->\n'
+          '  >\n'
+          '  > Quoted body in virtualized item 1\n'
+          '$tailVirtualMd\n';
+      debugDeepNestingCheckCount = 0;
+      debugNestedInsetPrePassCount = 0;
+      await tester.pumpWidget(
+        _wrapViewport(child: MarkdownView(depth2VirtualMd, theme: lightTheme)),
+      );
+      await tester.pump();
+      expect(debugDeepNestingCheckCount, 1);
+      expect(debugNestedInsetPrePassCount, 0);
     },
   );
 
-  // Mutation: drop the `effectiveContext.listDepth > 0` guard around
-  // `MarkdownSuppressBaseline` in `_buildAlert`.
+  // Mutations:
+  // (a) drop `&& cached.options == fallbackOptions` in `_checkDeepNesting`
+  //     (`block_renderer.dart:1640`);
+  // (b) drop `_lastVisibleOptions == widget.document.options` in
+  //     `_resolvedLastVisibleBlockIndex` (`sliver_markdown_document.dart:923`).
   testWidgets(
-    'top-level alerts omit MarkdownSuppressBaseline while list-nested alerts keep it',
+    'shared manual-AST HtmlBlockNode updates deep-nesting and last-visible-block caches when MarkdownOptions change',
     (WidgetTester tester) async {
+      const MarkdownOptions zeroHtmlOpts = MarkdownOptions(
+        budgets: MarkdownBudgets(maxHtmlBlocks: 0),
+      );
+      const MarkdownOptions defaultOpts = MarkdownOptions();
+
+      final HtmlBlockNode deepHtml = HtmlBlockNode(
+        blockId: 'html-deep',
+        literal: '<blockquote><p>Inner</p></blockquote>',
+      );
+      final BlockQuoteNode outerQuote = BlockQuoteNode(
+        blockId: 'bq-outer',
+        children: <MarkdownBlockNode>[
+          BlockQuoteNode(
+            blockId: 'bq-inner',
+            children: <MarkdownBlockNode>[deepHtml],
+          ),
+        ],
+      );
+      final List<MarkdownBlockNode> deepBlocks = <MarkdownBlockNode>[
+        outerQuote,
+      ];
+
+      debugDeepNestingCheckCount = 0;
+      debugNestedInsetPrePassCount = 0;
       await tester.pumpWidget(
         _wrapViewport(
-          child: const MarkdownView(
-            '> [!NOTE]\n> Top-level callout.\n',
+          child: MarkdownView.document(
+            document: MarkdownDocument(
+              source: '',
+              options: zeroHtmlOpts,
+              blocks: deepBlocks,
+            ),
             theme: lightTheme,
           ),
         ),
       );
       await tester.pump();
-      expect(find.byType(MarkdownSuppressBaseline), findsNothing);
+      expect(debugDeepNestingCheckCount, 1);
+      expect(debugNestedInsetPrePassCount, 0);
+      expect(find.byType(MarkdownHorizontalOverflowBox), findsNothing);
 
+      await tester.pumpWidget(
+        _wrapViewport(
+          child: MarkdownView.document(
+            document: MarkdownDocument(
+              source: '',
+              options: defaultOpts,
+              blocks: deepBlocks,
+            ),
+            theme: lightTheme,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(debugDeepNestingCheckCount, 2);
+      expect(debugNestedInsetPrePassCount, 1);
+      expect(find.byType(MarkdownHorizontalOverflowBox), findsWidgets);
+
+      final List<MarkdownBlockNode> sharedVisBlocks = <MarkdownBlockNode>[
+        ParagraphNode(
+          blockId: 'p-alpha',
+          children: <MarkdownInlineNode>[const TextNode('Alpha')],
+        ),
+        HtmlBlockNode(blockId: 'html-hr', literal: '<hr>'),
+      ];
+
+      await tester.pumpWidget(
+        _wrapViewport(
+          child: MarkdownView.document(
+            document: MarkdownDocument(
+              source: '',
+              options: zeroHtmlOpts,
+              blocks: sharedVisBlocks,
+            ),
+            padding: EdgeInsets.zero,
+            theme: lightTheme,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(
+        find.descendant(
+          of: find.byType(SliverMarkdownDocument),
+          matching: find.byType(ColoredBox),
+        ),
+        findsNothing,
+      );
+
+      await tester.pumpWidget(
+        _wrapViewport(
+          child: MarkdownView.document(
+            document: MarkdownDocument(
+              source: '',
+              options: defaultOpts,
+              blocks: sharedVisBlocks,
+            ),
+            padding: EdgeInsets.zero,
+            theme: lightTheme,
+          ),
+        ),
+      );
+      await tester.pump();
+      final Finder ruleFinder = find.descendant(
+        of: find.byType(SliverMarkdownDocument),
+        matching: find.byType(ColoredBox),
+      );
+      expect(ruleFinder, findsOneWidget);
+      final Rect rectAlpha = tester.getRect(find.text('Alpha'));
+      final Rect rectRule = tester.getRect(ruleFinder);
+      expect(
+        rectRule.top - rectAlpha.bottom,
+        closeTo(
+          lightTheme.blockSpacing +
+              lightTheme.blockMetrics.thematicBreakVerticalPadding,
+          0.5,
+        ),
+      );
+    },
+  );
+
+  // Mutation: gate `MarkdownSuppressBaseline(child: iconBadge)` in
+  // `_buildAlert` on `effectiveContext.listDepth > 0` (as on 87b0c08) or omit
+  // `MarkdownSuppressBaseline`, shifting top-level alert baselines onto the
+  // decorative badge glyph instead of `Text(node.title)`.
+  testWidgets(
+    'top-level and list-nested alerts suppress icon badge baseline and align to title text',
+    (WidgetTester tester) async {
+      final MarkdownThemeData largeTheme = lightTheme.copyWith(fontSize: 28.0);
+      await tester.pumpWidget(
+        _wrapViewport(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: <Widget>[
+              SizedBox(
+                width: 400.0,
+                child: MarkdownView(
+                  '> [!NOTE]\n> Top-level callout.\n',
+                  scrollable: false,
+                  padding: EdgeInsets.zero,
+                  theme: largeTheme,
+                ),
+              ),
+              const Text('Ref', style: TextStyle(fontSize: 20.0)),
+            ],
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(MarkdownSuppressBaseline), findsOneWidget);
+
+      final double titleBase = _globalAlphabeticBaseline(
+        tester.renderObject<RenderBox>(find.text('Note')),
+      );
+      final double alertViewBase = _globalAlphabeticBaseline(
+        tester.renderObject<RenderBox>(find.byType(MarkdownView)),
+      );
+      final double refBase = _globalAlphabeticBaseline(
+        tester.renderObject<RenderBox>(find.text('Ref')),
+      );
+      expect(alertViewBase, closeTo(titleBase, 0.1));
+      expect(refBase, closeTo(titleBase, 0.1));
+
+      // Also verify under TextScaler.linear(2.0), where alertIconBadgeSize
+      // stays fixed while title text scales.
+      await tester.pumpWidget(
+        _wrapViewport(
+          child: Builder(
+            builder: (BuildContext context) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: const TextScaler.linear(2.0)),
+              child: const Row(
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: <Widget>[
+                  SizedBox(
+                    width: 400.0,
+                    child: MarkdownView(
+                      '> [!NOTE]\n> Scaled top-level callout.\n',
+                      scrollable: false,
+                      padding: EdgeInsets.zero,
+                      theme: lightTheme,
+                    ),
+                  ),
+                  Text('Ref', style: TextStyle(fontSize: 16.0)),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(MarkdownSuppressBaseline), findsOneWidget);
+
+      final double scaledTitleBase = _globalAlphabeticBaseline(
+        tester.renderObject<RenderBox>(find.text('Note')),
+      );
+      final double scaledAlertBase = _globalAlphabeticBaseline(
+        tester.renderObject<RenderBox>(find.byType(MarkdownView)),
+      );
+      final double scaledRefBase = _globalAlphabeticBaseline(
+        tester.renderObject<RenderBox>(find.text('Ref')),
+      );
+      expect(scaledAlertBase, closeTo(scaledTitleBase, 0.1));
+      expect(scaledRefBase, closeTo(scaledTitleBase, 0.1));
+
+      // List-nested alerts continue to align the list marker to `Text(title)`.
       await tester.pumpWidget(
         _wrapViewport(
           child: const MarkdownView(
             '- > [!NOTE]\n  > Alert inside list item.\n',
+            padding: EdgeInsets.zero,
             theme: lightTheme,
           ),
         ),
       );
       await tester.pump();
       expect(find.byType(MarkdownSuppressBaseline), findsOneWidget);
+      final RenderMarkdownItemRow listAlertRow = tester
+          .renderObject<RenderMarkdownItemRow>(find.byType(MarkdownItemRow));
+      expect(
+        (_globalAlphabeticBaseline(listAlertRow.firstChild!) -
+                _globalAlphabeticBaseline(
+                  tester.renderObject<RenderBox>(find.text('Note')),
+                ))
+            .abs(),
+        lessThanOrEqualTo(1.0),
+      );
     },
   );
 
@@ -342,6 +901,86 @@ void main() {
         tester.renderObject<RenderBox>(find.text('Heading item')),
       );
       expect((markerBase - headingBase).abs(), lessThanOrEqualTo(1.0));
+
+      // Nested equal-baseline list keeps zero map fallbacks (kills omitting
+      // `_alignedBaseline = markerBaseline` in the equal-baseline fast return
+      // at `row_repaint.dart:522`).
+      RenderMarkdownItemRow.debugBaselineMapFallbackCount = 0;
+      await tester.pumpWidget(
+        _wrapViewport(
+          child: const MarkdownView(
+            '- - Nested bullet\n',
+            padding: EdgeInsets.zero,
+            theme: lightTheme,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(RenderMarkdownItemRow.debugBaselineMapFallbackCount, 0);
+
+      // `<details><summary>` plain summary aligns via
+      // `RenderMarkdownBaselineLeaderRow` with zero map fallbacks on `content`
+      // (`row_repaint.dart:389`).
+      RenderMarkdownItemRow.debugBaselineMapFallbackCount = 0;
+      await tester.pumpWidget(
+        _wrapViewport(
+          child: const MarkdownView(
+            '<details><summary>Plain</summary>\n\nBody\n</details>\n',
+            padding: EdgeInsets.zero,
+            theme: lightTheme,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(RenderMarkdownItemRow.debugBaselineMapFallbackCount, 0);
+
+      // `RenderMarkdownParagraph.computeDistanceToActualBaseline` honors
+      // `TextBaseline.ideographic` separately from `TextBaseline.alphabetic`
+      // (kills removing `if (baseline == TextBaseline.alphabetic)` at
+      // `fast_text.dart:4508`).
+      await tester.pumpWidget(
+        _wrapViewport(
+          child: const Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              SizedBox(
+                width: 200.0,
+                child: Baseline(
+                  baseline: 60.0,
+                  baselineType: TextBaseline.alphabetic,
+                  child: MarkdownView(
+                    'Baseline probe',
+                    scrollable: false,
+                    padding: EdgeInsets.zero,
+                    theme: lightTheme,
+                  ),
+                ),
+              ),
+              SizedBox(
+                width: 200.0,
+                child: Baseline(
+                  baseline: 60.0,
+                  baselineType: TextBaseline.ideographic,
+                  child: MarkdownView(
+                    'Baseline probe',
+                    scrollable: false,
+                    padding: EdgeInsets.zero,
+                    theme: lightTheme,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pump();
+      final Finder leaves = find.byType(MarkdownParagraphLeaf);
+      expect(leaves, findsNWidgets(2));
+      final double alphabeticBaseline =
+          60.0 - tester.getTopLeft(leaves.first).dy;
+      final double ideographicBaseline =
+          60.0 - tester.getTopLeft(leaves.last).dy;
+      expect(ideographicBaseline, greaterThan(alphabeticBaseline + 1.0));
     },
   );
 
@@ -497,12 +1136,19 @@ void main() {
           '```dart\n'
           'int x = 1;\n'
           '```\n';
+      final MarkdownBuilderDelegates linkDelegates = MarkdownBuilderDelegates(
+        onTapLink: (String _, String? _) {},
+      );
 
       RenderHorizontalOverflowBox.debugOverflowAncestorWalkCount = 0;
       await tester.pumpWidget(
         _wrapViewport(
           size: const Size(800.0, 600.0),
-          child: const MarkdownView(fittingMd, theme: lightTheme),
+          child: MarkdownView(
+            fittingMd,
+            delegates: linkDelegates,
+            theme: lightTheme,
+          ),
         ),
       );
       await tester.pump();
@@ -528,15 +1174,19 @@ void main() {
       // ancestor walks.
       const String wideMd =
           'Sibling [link](https://example.com) paragraph.\n\n'
-          '| Col1 | Col2 | Col3 | Col4 | Col5 | Col6 | Col7 | Col8 |\n'
-          '| --- | --- | --- | --- | --- | --- | --- | --- |\n'
-          '| WideA | WideB | WideC | WideD | WideE | WideF | WideG | WideH |\n';
+          '| Col1 | Col2 | Col3 | Col4 |\n'
+          '| --- | --- | --- | --- |\n'
+          '| WideA | WideB | WideC | WideD |\n';
 
       RenderHorizontalOverflowBox.debugOverflowAncestorWalkCount = 0;
       await tester.pumpWidget(
         _wrapViewport(
           size: const Size(240.0, 600.0),
-          child: const MarkdownView(wideMd, theme: lightTheme),
+          child: MarkdownView(
+            wideMd,
+            delegates: linkDelegates,
+            theme: lightTheme,
+          ),
         ),
       );
       await tester.pump();
@@ -550,10 +1200,165 @@ void main() {
       expect(RenderHorizontalOverflowBox.debugActiveOverflowingBoxCount, 1);
       expect(RenderHorizontalOverflowBox.debugOverflowAncestorWalkCount, 0);
 
-      // Unmounting decrements active overflowing count back to 0.
+      // Pushing handle links onto the sibling rich paragraph activates the
+      // ancestor walk while another box overflows; clearing them via
+      // `pushHandleLayers(null, null)` resets `_hasActiveHandleLayers` so
+      // subsequent repaints skip walks (kills omitting reset at
+      // `fast_text.dart:2744`).
+      final Finder richContainerFinder = find.descendant(
+        of: find.byType(FastMarkdownText),
+        matching: find.byType(SelectionContainer),
+      );
+      expect(richContainerFinder, findsOneWidget);
+      final SelectionContainer richContainer = tester
+          .widget<SelectionContainer>(richContainerFinder);
+      final SelectionContainerDelegate richDelegate = richContainer.delegate!;
+      final Finder richTextFinder = find.descendant(
+        of: richContainerFinder,
+        matching: find.byWidgetPredicate((Widget w) => w is RichText),
+      );
+      expect(richTextFinder, findsOneWidget);
+      final RenderParagraph richParagraph = tester
+          .renderObject<RenderParagraph>(richTextFinder);
+      richDelegate.dispatchSelectionEvent(const SelectAllSelectionEvent());
+      final LayerLink startLink = LayerLink();
+      final LayerLink endLink = LayerLink();
+      richDelegate.pushHandleLayers(startLink, endLink);
+      richParagraph.markNeedsPaint();
+      await tester.pump();
+      expect(
+        RenderHorizontalOverflowBox.debugOverflowAncestorWalkCount,
+        greaterThan(0),
+      );
+
+      richDelegate.pushHandleLayers(null, null);
+      richDelegate.dispatchSelectionEvent(const ClearSelectionEvent());
+      await tester.pump();
+      RenderHorizontalOverflowBox.debugOverflowAncestorWalkCount = 0;
+      richParagraph.markNeedsPaint();
+      await tester.pump();
+      expect(RenderHorizontalOverflowBox.debugOverflowAncestorWalkCount, 0);
+
+      // Resizing the attached overflowing box wider until it fits clears the
+      // clip handle and decrements `_activeOverflowingBoxCount` back to 0
+      // (kills omitting `_clipLayer = null` at `fast_text.dart:6501` and
+      // omitting `_syncOverflowingCount()` on `true -> false` while attached
+      // at `fast_text.dart:6468`/`6509-6511`).
+      RenderHorizontalOverflowBox.debugOverflowAncestorWalkCount = 0;
+      await tester.pumpWidget(
+        _wrapViewport(
+          size: const Size(800.0, 600.0),
+          child: MarkdownView(
+            wideMd,
+            delegates: linkDelegates,
+            theme: lightTheme,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(wideBox.attached, isTrue);
+      expect(wideBox.debugIsOverflowing, isFalse);
+      expect(wideBox.debugHasClipLayer, isFalse);
+      expect(wideBox.debugHasClipLayerHandle, isFalse);
+      expect(RenderHorizontalOverflowBox.debugActiveOverflowingBoxCount, 0);
+      expect(RenderHorizontalOverflowBox.debugOverflowAncestorWalkCount, 0);
+
+      richDelegate.dispatchSelectionEvent(const SelectAllSelectionEvent());
+      richDelegate.pushHandleLayers(startLink, endLink);
+      richParagraph.markNeedsPaint();
+      await tester.pump();
+      expect(RenderHorizontalOverflowBox.debugOverflowAncestorWalkCount, 0);
+      richDelegate.pushHandleLayers(null, null);
+      richDelegate.dispatchSelectionEvent(const ClearSelectionEvent());
+      await tester.pump();
+
+      // Narrow again so unmounting also decrements active overflowing count.
+      await tester.pumpWidget(
+        _wrapViewport(
+          size: const Size(240.0, 600.0),
+          child: MarkdownView(
+            wideMd,
+            delegates: linkDelegates,
+            theme: lightTheme,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(RenderHorizontalOverflowBox.debugActiveOverflowingBoxCount, 1);
+
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
       expect(RenderHorizontalOverflowBox.debugActiveOverflowingBoxCount, 0);
+    },
+  );
+
+  // Mutations:
+  // (a) eagerly allocate `LayerHandle<LeaderLayer>()` in
+  //     `_MarkdownTextSelectable` (`fast_text.dart:4661-4662`);
+  // (b) drop the `hasHandleLayers || hasRetainedHandleLayers` guard in
+  //     `RenderMarkdownParagraph.paint` (`fast_text.dart:4639-4642`) or drop
+  //     `|| selectable.hasRetainedHandleLayers`.
+  testWidgets(
+    'RenderMarkdownParagraph allocates handle LayerHandles lazily and skips pushLeaderLayers while idle',
+    (WidgetTester tester) async {
+      await tester.pumpWidget(
+        _wrapViewport(
+          child: const MarkdownView(
+            'Plain selectable paragraph.\n',
+            theme: lightTheme,
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final RenderMarkdownParagraph leaf = tester
+          .renderObject<RenderMarkdownParagraph>(
+            find.byType(MarkdownParagraphLeaf),
+          );
+      expect(leaf.debugHasHandleLayerHandles, isFalse);
+      expect(leaf.debugHasStartHandleLayer, isFalse);
+      expect(leaf.debugHasEndHandleLayer, isFalse);
+      expect(leaf.debugPushLeaderLayersCallCount, 0);
+
+      leaf.markNeedsPaint();
+      await tester.pump();
+      expect(leaf.debugPushLeaderLayersCallCount, 0);
+
+      final Selectable selectable = leaf.debugSelectable!;
+      selectable.dispatchSelectionEvent(const SelectAllSelectionEvent());
+      final LayerLink startLink = LayerLink();
+      final LayerLink endLink = LayerLink();
+      selectable.pushHandleLayers(startLink, endLink);
+      await tester.pump();
+      expect(leaf.debugHasHandleLayerHandles, isTrue);
+      expect(leaf.debugHasStartHandleLayer, isTrue);
+      expect(leaf.debugHasEndHandleLayer, isTrue);
+      expect(leaf.debugPushLeaderLayersCallCount, greaterThan(0));
+
+      // Clearing selection while handle links remain non-null relies on
+      // `hasRetainedHandleLayers` in `paint()` to tear down both handles.
+      selectable.dispatchSelectionEvent(const ClearSelectionEvent());
+      leaf.markNeedsPaint();
+      await tester.pump();
+      expect(leaf.debugHasHandleLayerHandles, isFalse);
+      expect(leaf.debugHasStartHandleLayer, isFalse);
+      expect(leaf.debugHasEndHandleLayer, isFalse);
+
+      selectable.pushHandleLayers(null, null);
+      await tester.pump();
+      final int callsAfterClear = leaf.debugPushLeaderLayersCallCount;
+      leaf.markNeedsPaint();
+      await tester.pump();
+      expect(leaf.debugPushLeaderLayersCallCount, callsAfterClear);
+
+      selectable.dispatchSelectionEvent(const SelectAllSelectionEvent());
+      selectable.pushHandleLayers(startLink, endLink);
+      await tester.pump();
+      expect(leaf.debugHasHandleLayerHandles, isTrue);
+      selectable.pushHandleLayers(null, null);
+      expect(leaf.debugHasHandleLayerHandles, isFalse);
+      selectable.dispatchSelectionEvent(const ClearSelectionEvent());
+      await tester.pump();
     },
   );
 
@@ -611,6 +1416,308 @@ void main() {
         canvasBox.debugHorizontalScrollRegionScanCount,
         greaterThanOrEqualTo(1),
       );
+    },
+  );
+
+  // Mutations:
+  // (a) delete `_overflowingEntryCount = 0` (`streaming_canvas.dart:1432`) or
+  //     `_overflowingEntryCount--` (`streaming_canvas.dart:1840`, `1910`);
+  // (b) drop stale region/state/hover checks from
+  //     `_hasAnyHorizontalOverflowWork` (`streaming_canvas.dart:2186-2189`);
+  // (c) drop `prefixHasHorizontalOverflow` across list graduation and shrunk
+  //     prefix reuse (`streaming_canvas.dart:4786`, `4790-4792`, `4805-4807`,
+  //     `5061`).
+  testWidgets(
+    'streaming canvas preserves graduated list-prefix overflow and cleans up overflow state when content fits',
+    (WidgetTester tester) async {
+      final StreamingMarkdownController stream = StreamingMarkdownController();
+      addTearDown(stream.dispose);
+
+      final String wideLine = 'final String wide = "${'x' * 16}";';
+      final String item1 = '- Item 1\n\n  ```dart\n  $wideLine\n  ```\n';
+      stream.append('$item1\n- Plain item 2\n');
+
+      await tester.pumpWidget(
+        _wrapViewport(
+          size: const Size(320.0, 600.0),
+          child: MarkdownView.streaming(controller: stream, theme: lightTheme),
+        ),
+      );
+      await tester.pump();
+
+      final RenderMarkdownStreamingCanvas canvasBox = tester
+          .renderObject<RenderMarkdownStreamingCanvas>(
+            find.byType(MarkdownStreamingCanvasLeaf),
+          );
+
+      // Stream two more plain items before any pointer event or region query
+      // so item 1 graduates into `prefixItems` and is preserved across a
+      // second graduation.
+      stream.append('\n- Plain item 3\n');
+      await tester.pump();
+      stream.append('\n- Plain item 4\n');
+      await tester.pump();
+
+      final List<
+        ({
+          String blockId,
+          Rect blockRect,
+          Rect scrollbarRect,
+          double maxScrollOffset,
+          double scrollOffset,
+        })
+      >
+      regions = canvasBox.debugHorizontalScrollRegions;
+      expect(regions, hasLength(1));
+      expect(regions.first.scrollbarRect.isEmpty, isFalse);
+
+      // Hover the scrollbar without scrolling so `_hScrollRegions` and
+      // `_hoveredScrollbarBlockId` are populated while `_hScrollStates` is
+      // still empty.
+      final TestPointer mouse = TestPointer(1, PointerDeviceKind.mouse);
+      final Offset scrollbarCenter = canvasBox.localToGlobal(
+        regions.first.scrollbarRect.center,
+      );
+      await tester.sendEventToBinding(mouse.hover(scrollbarCenter));
+      await tester.pump();
+      expect(canvasBox.cursor, SystemMouseCursors.basic);
+      expect(canvasBox.debugHorizontalScrollStateCount, 0);
+
+      Offset canvasCenter() =>
+          tester.getCenter(find.byType(MarkdownStreamingCanvasLeaf));
+
+      // Widen until everything fits: one scan clears regions and cursor, and
+      // subsequent fitting appends + hovers trigger 0 scans.
+      await tester.pumpWidget(
+        _wrapViewport(
+          size: const Size(800.0, 600.0),
+          child: MarkdownView.streaming(controller: stream, theme: lightTheme),
+        ),
+      );
+      await tester.pump();
+      final int scansBeforeCleanup =
+          canvasBox.debugHorizontalScrollRegionScanCount;
+      await tester.sendEventToBinding(mouse.hover(canvasCenter()));
+      await tester.pump();
+      expect(
+        canvasBox.debugHorizontalScrollRegionScanCount,
+        scansBeforeCleanup + 1,
+      );
+      expect(canvasBox.cursor, SystemMouseCursors.text);
+      expect(canvasBox.debugHorizontalScrollRegions, isEmpty);
+      expect(
+        canvasBox.debugHorizontalScrollRegionScanCount,
+        scansBeforeCleanup + 1,
+      );
+
+      stream.append('\n- Fitting item 5\n');
+      await tester.pump();
+      await tester.sendEventToBinding(mouse.hover(canvasCenter()));
+      await tester.pump();
+      expect(
+        canvasBox.debugHorizontalScrollRegionScanCount,
+        scansBeforeCleanup + 1,
+      );
+
+      // Narrow again, scroll horizontally so `_hScrollStates` is non-empty,
+      // then widen and verify states clear and future hovers trigger 0 scans.
+      await tester.pumpWidget(
+        _wrapViewport(
+          size: const Size(320.0, 600.0),
+          child: MarkdownView.streaming(controller: stream, theme: lightTheme),
+        ),
+      );
+      await tester.pump();
+      final List<
+        ({
+          String blockId,
+          Rect blockRect,
+          Rect scrollbarRect,
+          double maxScrollOffset,
+          double scrollOffset,
+        })
+      >
+      narrowRegions = canvasBox.debugHorizontalScrollRegions;
+      expect(narrowRegions, hasLength(1));
+      final Offset codeCenter = canvasBox.localToGlobal(
+        narrowRegions.first.blockRect.center,
+      );
+      await tester.sendEventToBinding(mouse.hover(codeCenter));
+      await tester.sendEventToBinding(mouse.scroll(const Offset(40.0, 0.0)));
+      await tester.pump();
+      expect(canvasBox.debugHorizontalScrollStateCount, 1);
+      expect(
+        canvasBox.debugHorizontalScrollOffsetOf(narrowRegions.first.blockId),
+        greaterThan(0.0),
+      );
+
+      await tester.pumpWidget(
+        _wrapViewport(
+          size: const Size(800.0, 600.0),
+          child: MarkdownView.streaming(controller: stream, theme: lightTheme),
+        ),
+      );
+      await tester.pump();
+      expect(canvasBox.debugHorizontalScrollStateCount, 0);
+      expect(canvasBox.debugHorizontalScrollRegions, isEmpty);
+      final int scansAfterStateClear =
+          canvasBox.debugHorizontalScrollRegionScanCount;
+      stream.append('\n- Fitting item 6\n');
+      await tester.pump();
+      await tester.sendEventToBinding(mouse.hover(canvasCenter()));
+      await tester.pump();
+      expect(
+        canvasBox.debugHorizontalScrollRegionScanCount,
+        scansAfterStateClear,
+      );
+
+      // Keep constant narrow width (`configInvalid == false`) and >= 2 blocks
+      // so the canvas stays mounted while exercising both trailing entry
+      // truncation (`streaming_canvas.dart:1910`) and in-place slot
+      // replacement (`streaming_canvas.dart:1840`).
+      await tester.pumpWidget(
+        _wrapViewport(
+          size: const Size(320.0, 600.0),
+          child: MarkdownView.streaming(controller: stream, theme: lightTheme),
+        ),
+      );
+      await tester.pump();
+
+      stream.replaceText(
+        'Lead paragraph.\n\nSecond paragraph.\n\n```dart\n$wideLine\n```\n',
+      );
+      await tester.pump();
+      expect(canvasBox.debugHorizontalScrollRegions, hasLength(1));
+
+      stream.replaceText('Lead paragraph.\n\nSecond paragraph.\n');
+      await tester.pump();
+      expect(canvasBox.debugHorizontalScrollRegions, isEmpty);
+      final int scansAfterTruncate =
+          canvasBox.debugHorizontalScrollRegionScanCount;
+      stream.append(' more');
+      await tester.pump();
+      await tester.sendEventToBinding(mouse.hover(canvasCenter()));
+      await tester.pump();
+      expect(
+        canvasBox.debugHorizontalScrollRegionScanCount,
+        scansAfterTruncate,
+      );
+
+      stream.replaceText('```dart\n$wideLine\n```\n\nTail paragraph.\n');
+      await tester.pump();
+      expect(canvasBox.debugHorizontalScrollRegions, hasLength(1));
+
+      stream.replaceText('Short replacement.\n\nTail paragraph.\n');
+      await tester.pump();
+      expect(canvasBox.debugHorizontalScrollRegions, isEmpty);
+      final int scansAfterReplace =
+          canvasBox.debugHorizontalScrollRegionScanCount;
+      stream.append(' more');
+      await tester.pump();
+      await tester.sendEventToBinding(mouse.hover(canvasCenter()));
+      await tester.pump();
+      expect(canvasBox.debugHorizontalScrollRegionScanCount, scansAfterReplace);
+
+      // Exercise the shrunk-prefix branch (`shared < previousLayout.prefixCount`
+      // at `streaming_canvas.dart:4805-4807`) by driving
+      // `MarkdownStreamingCanvasLeaf` with shared `ListItemNode` instances.
+      final ListItemNode sharedOverflowItem = ListItemNode(
+        blockId: 'li-1',
+        children: <MarkdownBlockNode>[
+          CodeBlockNode(
+            blockId: 'code-1',
+            literal: '$wideLine\n',
+            language: 'dart',
+            isFenced: true,
+          ),
+        ],
+      );
+      final ListItemNode plainItem2 = ListItemNode(
+        blockId: 'li-2',
+        children: <MarkdownBlockNode>[
+          ParagraphNode(
+            blockId: 'p-2',
+            children: <MarkdownInlineNode>[const TextNode('Plain 2')],
+          ),
+        ],
+      );
+      final ListItemNode plainItem3 = ListItemNode(
+        blockId: 'li-3',
+        children: <MarkdownBlockNode>[
+          ParagraphNode(
+            blockId: 'p-3',
+            children: <MarkdownInlineNode>[const TextNode('Plain 3')],
+          ),
+        ],
+      );
+      final ListItemNode editedItem2 = ListItemNode(
+        blockId: 'li-2',
+        children: <MarkdownBlockNode>[
+          ParagraphNode(
+            blockId: 'p-2b',
+            children: <MarkdownInlineNode>[const TextNode('Edited 2')],
+          ),
+        ],
+      );
+
+      MarkdownStreamingCanvasPayload makeListPayload(
+        int revision,
+        List<ListItemNode> items,
+      ) => MarkdownStreamingCanvasPayload(
+        document: MarkdownDocument(
+          source: '',
+          blocks: <MarkdownBlockNode>[
+            ListNode(blockId: 'list-1', ordered: false, items: items),
+          ],
+        ),
+        themeOverride: lightTheme,
+        padding: EdgeInsets.zero,
+        showFrontmatter: false,
+        revision: revision,
+      );
+
+      final ValueNotifier<MarkdownStreamingCanvasPayload> payloadNotifier =
+          ValueNotifier<MarkdownStreamingCanvasPayload>(
+            makeListPayload(1, <ListItemNode>[sharedOverflowItem]),
+          );
+      addTearDown(payloadNotifier.dispose);
+
+      await tester.pumpWidget(
+        _wrapViewport(
+          size: const Size(320.0, 600.0),
+          child: Builder(
+            builder: (BuildContext context) => MarkdownStreamingCanvasLeaf(
+              listenable: payloadNotifier,
+              ambientTheme: lightTheme,
+              environment: MarkdownRenderEnvironment.resolve(context),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      payloadNotifier.value = makeListPayload(2, <ListItemNode>[
+        sharedOverflowItem,
+        plainItem2,
+      ]);
+      await tester.pump();
+      payloadNotifier.value = makeListPayload(3, <ListItemNode>[
+        sharedOverflowItem,
+        plainItem2,
+        plainItem3,
+      ]);
+      await tester.pump();
+      payloadNotifier.value = makeListPayload(4, <ListItemNode>[
+        sharedOverflowItem,
+        editedItem2,
+      ]);
+      await tester.pump();
+
+      final RenderMarkdownStreamingCanvas directCanvas = tester
+          .renderObject<RenderMarkdownStreamingCanvas>(
+            find.byType(MarkdownStreamingCanvasLeaf),
+          );
+      expect(directCanvas.debugHorizontalScrollRegions, hasLength(1));
     },
   );
 }
