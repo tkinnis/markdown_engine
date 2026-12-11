@@ -362,6 +362,7 @@ final class MarkdownController extends ChangeNotifier {
   bool _pendingPostFrameNotify = false;
   bool _pendingPostFramePlaceNotify = false;
   bool _pendingPostFrameScrollSync = false;
+  int _debugPostFrameScrollSyncs = 0;
 
   /// Item position of each mounted context that renders one item of a
   /// virtualized list, or `null` while no such context is mounted.
@@ -828,6 +829,7 @@ final class MarkdownController extends ChangeNotifier {
     /// superseded or lost its anchor, and `null` when the document changed
     /// during the scroll and the anchor, resolved again, needs another pass.
     Future<bool?> showAnchor(BuildContext anchor) async {
+      _lockedPlace = null;
       await Scrollable.ensureVisible(
         anchor,
         duration: duration,
@@ -838,7 +840,9 @@ final class MarkdownController extends ChangeNotifier {
         return false;
       }
       if (identical(target.document, _document)) {
-        _lockNestedAnchorPlace(target);
+        if (!_lockNestedAnchorPlace(target)) {
+          _syncAnchorReadingPlace(anchor, target);
+        }
         return true;
       }
       return stillTargeted() ? null : false;
@@ -885,12 +889,7 @@ final class MarkdownController extends ChangeNotifier {
       }
       final BuildContext? mountedAnchor = anchorInTarget();
       if (mountedAnchor != null) {
-        _setReadingPlace(
-          MarkdownReadingPlace(
-            blockIndex: target.topBlockIndex,
-            blockId: target.topBlockId,
-          ),
-        );
+        _setReadingPlace(_anchorReadingPlace(target));
         return showAnchor(mountedAnchor);
       }
 
@@ -994,13 +993,86 @@ final class MarkdownController extends ChangeNotifier {
     return false;
   }
 
+  /// Item id and index of [target] when it sits inside an item of a
+  /// virtualized list, or `null` otherwise.
+  ({String itemId, int itemIndex})? _anchorVirtualItem(_AnchorTarget target) {
+    final MarkdownBlockNode top = target.path.first;
+    if (!_virtualizeItems ||
+        !isVirtualizedList(top) ||
+        target.path.length < 2 ||
+        target.path[1] is! ListItemNode) {
+      return null;
+    }
+    final ListNode list = top as ListNode;
+    final String id = target.path[1].blockId;
+    final int at = list.items.indexWhere(
+      (ListItemNode item) => item.blockId == id,
+    );
+    if (at < 0) {
+      return null;
+    }
+    return (itemId: id, itemIndex: at);
+  }
+
+  /// Target reading place for [target], preserving virtualized list item
+  /// identity when the anchor lives inside an item of a virtualized list.
+  MarkdownReadingPlace _anchorReadingPlace(_AnchorTarget target) {
+    final ({String itemId, int itemIndex})? item = _anchorVirtualItem(target);
+    if (item != null) {
+      return MarkdownReadingPlace(
+        blockIndex: target.topBlockIndex,
+        blockId: target.topBlockId,
+        itemId: item.itemId,
+        itemIndex: item.itemIndex,
+      );
+    }
+    return MarkdownReadingPlace(
+      blockIndex: target.topBlockIndex,
+      blockId: target.topBlockId,
+    );
+  }
+
+  /// Refines [readingPlace] after `Scrollable.ensureVisible` finishes on
+  /// [anchor] using [_measuredReadingPlaceAt], keeping the target's place when
+  /// the viewport clamped above it and scheduling a post-frame sync when the
+  /// position is not yet measured.
+  void _syncAnchorReadingPlace(BuildContext anchor, _AnchorTarget target) {
+    final ScrollPosition? pos =
+        (anchor.mounted ? Scrollable.maybeOf(anchor)?.position : null) ??
+        _resolveActiveScrollPosition();
+    if (pos == null || !pos.hasContentDimensions) {
+      return;
+    }
+    final List<int> visibleIndices = _visibleDocIndices();
+    if (visibleIndices.isEmpty) {
+      return;
+    }
+    final List<_MountedBlockMetrics> mounted = _measureMountedBlocks(pos);
+    final MarkdownReadingPlace? measured = _measuredReadingPlaceAt(
+      pos,
+      mounted: mounted,
+      visibleIndices: visibleIndices,
+    );
+    if (measured == null) {
+      if (mounted.isNotEmpty) {
+        _schedulePostFrameScrollSync();
+      }
+      return;
+    }
+    final String? wantItemId = _anchorVirtualItem(target)?.itemId;
+    if (measured.blockId == target.topBlockId &&
+        (wantItemId == null || measured.itemId == wantItemId)) {
+      _setReadingPlace(measured);
+    }
+  }
+
   /// On a view that aligns nested blocks, sets and locks the place of the
   /// nested block that ends [target]'s path, measured from its anchor at the
   /// present scroll offset, when that anchor is mounted. [target] is resolved
-  /// against the current [document].
-  void _lockNestedAnchorPlace(_AnchorTarget target) {
+  /// against the current [document]. Returns whether a nested place was locked.
+  bool _lockNestedAnchorPlace(_AnchorTarget target) {
     if (_nestedHosts == null || target.path.length <= 1) {
-      return;
+      return false;
     }
     final int topIndex = target.topBlockIndex;
     final List<MarkdownBlockNode> path = target.path;
@@ -1014,14 +1086,14 @@ final class MarkdownController extends ChangeNotifier {
         (ListItemNode item) => item.blockId == id,
       );
       if (at < 0) {
-        return;
+        return false;
       }
       containerDepth = 2;
       itemIndex = at;
       itemId = id;
     }
     if (path.length <= containerDepth) {
-      return;
+      return false;
     }
     final BuildContext? container = _nestedContainerContext(
       top.blockId,
@@ -1033,7 +1105,7 @@ final class MarkdownController extends ChangeNotifier {
     final ({double topOffset, double height, int depth})? nested =
         _nestedTargetIn(path, containerDepth, itemIndex);
     if (pos == null || nested == null || nested.depth != path.length - 1) {
-      return;
+      return false;
     }
     final double fraction = nested.height > 0.0
         ? ((pos.pixels - nested.topOffset) / nested.height).clamp(0.0, 1.0)
@@ -1049,6 +1121,7 @@ final class MarkdownController extends ChangeNotifier {
     _setReadingPlace(place);
     _lockedPlace = place;
     _lockedPixels = pos.pixels;
+    return true;
   }
 
   /// Scrolls so the item [item] of the virtualized [list] at [listIndex] is
@@ -2105,6 +2178,80 @@ final class MarkdownController extends ChangeNotifier {
     _syncReadingPlaceFromPosition(sc.position);
   }
 
+  /// The one owner of reading-place finality at `pos.pixels`: returns the
+  /// measured [MarkdownReadingPlace] when the block or virtualized list item
+  /// that owns `pos.pixels` was measured at that offset, or `null` when an
+  /// unmounted or extrapolated block or item may own it.
+  MarkdownReadingPlace? _measuredReadingPlaceAt(
+    ScrollPosition pos, {
+    required List<_MountedBlockMetrics> mounted,
+    required List<int> visibleIndices,
+  }) {
+    if (mounted.isEmpty || visibleIndices.isEmpty) {
+      return null;
+    }
+    final double offset = pos.pixels;
+    _MountedBlockMetrics? bestBefore;
+    _MountedBlockMetrics? bestAfter;
+    for (final _MountedBlockMetrics item in mounted) {
+      if (item.topOffset <= offset + 0.5) {
+        if (bestBefore == null ||
+            item.topOffset > bestBefore.topOffset ||
+            (item.topOffset == bestBefore.topOffset &&
+                item.blockIndex > bestBefore.blockIndex)) {
+          bestBefore = item;
+        }
+      } else {
+        if (bestAfter == null ||
+            item.topOffset < bestAfter.topOffset ||
+            (item.topOffset == bestAfter.topOffset &&
+                item.blockIndex < bestAfter.blockIndex)) {
+          bestAfter = item;
+        }
+      }
+    }
+
+    final ({int first, int last}) bounds = _hostVisibleBounds(
+      pos,
+      visibleIndices.length,
+    );
+
+    if (bestBefore != null) {
+      final bool listMeasured =
+          bestBefore is! _MountedListMetrics || bestBefore.coversOffset(offset);
+      if (listMeasured) {
+        final bool isLastHostBlock = bestBefore.visibleIndex == bounds.last;
+        final bool nextBlockMeasured =
+            bestAfter != null &&
+            bestAfter.visibleIndex == bestBefore.visibleIndex + 1 &&
+            (bestAfter is! _MountedListMetrics || bestAfter.hasFirstItem);
+        final double bottom = bestBefore.bottomOffset;
+        final bool trailingCovered =
+            isLastHostBlock ||
+            (nextBlockMeasured
+                ? offset <= bottom + 0.5
+                : offset < bottom - 0.5);
+        if (trailingCovered) {
+          final double height = bestBefore.height > 1.0
+              ? bestBefore.height
+              : 1.0;
+          final double fraction = ((offset - bestBefore.topOffset) / height)
+              .clamp(0.0, 1.0);
+          return _placeFromMetrics(bestBefore, offset, fraction);
+        }
+      }
+    }
+
+    if (bestBefore == null &&
+        bestAfter != null &&
+        bestAfter.visibleIndex == bounds.first &&
+        (bestAfter is! _MountedListMetrics || bestAfter.hasFirstItem)) {
+      return _placeFromMetrics(bestAfter, offset, 0.0);
+    }
+
+    return null;
+  }
+
   void _syncReadingPlaceFromPosition(ScrollPosition pos) {
     final MarkdownReadingPlace? locked = _lockedPlace;
     if (locked != null) {
@@ -2124,63 +2271,19 @@ final class MarkdownController extends ChangeNotifier {
       return;
     }
     if (mounted.isNotEmpty) {
-      final double offset = pos.pixels;
-      _MountedBlockMetrics? bestBefore;
-      _MountedBlockMetrics? bestAfter;
-      double minTop = mounted.first.topOffset;
-      double maxBottom = mounted.first.topOffset + mounted.first.height;
-      for (final _MountedBlockMetrics item in mounted) {
-        if (item.topOffset < minTop) {
-          minTop = item.topOffset;
-        }
-        final double bottom = item.topOffset + item.height;
-        if (bottom > maxBottom) {
-          maxBottom = bottom;
-        }
-        if (item.topOffset <= offset + 0.5) {
-          if (bestBefore == null ||
-              item.topOffset > bestBefore.topOffset ||
-              (item.topOffset == bestBefore.topOffset &&
-                  item.blockIndex > bestBefore.blockIndex)) {
-            bestBefore = item;
-          }
-        } else {
-          if (bestAfter == null ||
-              item.topOffset < bestAfter.topOffset ||
-              (item.topOffset == bestAfter.topOffset &&
-                  item.blockIndex < bestAfter.blockIndex)) {
-            bestAfter = item;
-          }
-        }
-      }
-
-      final double viewportDim = pos.hasViewportDimension
-          ? pos.viewportDimension
-          : 0.0;
-      if (bestBefore != null &&
-          (bestBefore is! _MountedListMetrics ||
-              bestBefore.coversOffset(offset)) &&
-          offset >= minTop - viewportDim &&
-          (offset <= bestBefore.topOffset + bestBefore.height + 0.5 ||
-              (bestBefore.visibleIndex == visibleIndices.length - 1 &&
-                  offset <= maxBottom + viewportDim))) {
-        final double height = bestBefore.height > 1.0 ? bestBefore.height : 1.0;
-        final double fraction = ((offset - bestBefore.topOffset) / height)
-            .clamp(0.0, 1.0);
-        _setReadingPlace(_placeFromMetrics(bestBefore, offset, fraction));
+      final MarkdownReadingPlace? measured = _measuredReadingPlaceAt(
+        pos,
+        mounted: mounted,
+        visibleIndices: visibleIndices,
+      );
+      if (measured != null) {
+        _setReadingPlace(measured);
         return;
       }
 
-      if (bestBefore == null &&
-          bestAfter != null &&
-          (bestAfter.visibleIndex == 0 ||
-              bestAfter.topOffset - offset <= viewportDim)) {
-        _setReadingPlace(_placeFromMetrics(bestAfter, offset, 0.0));
-        return;
-      }
-
-      // Mounted blocks are stale from before a large jump; refine once this
-      // frame finishes laying out the target sliver region.
+      // Mounted blocks do not yet measure the block or item that owns this
+      // offset; refine once this frame finishes laying out the target sliver
+      // region.
       _schedulePostFrameScrollSync();
     }
 
@@ -2355,6 +2458,7 @@ final class MarkdownController extends ChangeNotifier {
       height: bottom - top,
       items: items,
       pitch: pitch,
+      hasLastItem: last.itemIndex == block.items.length - 1,
     );
   }
 
@@ -2803,6 +2907,7 @@ final class MarkdownController extends ChangeNotifier {
       return;
     }
     _pendingPostFrameScrollSync = true;
+    _debugPostFrameScrollSyncs++;
     binding.addPostFrameCallback((Duration _) {
       _pendingPostFrameScrollSync = false;
       _handleScrollChange();
@@ -3717,6 +3822,55 @@ final class MarkdownController extends ChangeNotifier {
     return (low: clampedLow, high: clampedHigh);
   }
 
+  /// Inclusive visible-index range `[first, last]` covered by the sliver hosts
+  /// attached to [position], defaulting to `[0, visibleCount - 1]` when no
+  /// attached host reports slice bounds.
+  ({int first, int last}) _hostVisibleBounds(
+    ScrollPosition position,
+    int visibleCount,
+  ) {
+    final List<BlockVisibilitySource>? sources = _hostSources;
+    if (sources == null || sources.isEmpty) {
+      return (first: 0, last: visibleCount - 1);
+    }
+    int? minVisible;
+    int? maxVisible;
+    for (final BlockVisibilitySource source in sources) {
+      final BuildContext? context = source.hostContext;
+      if (context == null || !context.mounted) {
+        continue;
+      }
+      if (!identical(Scrollable.maybeOf(context)?.position, position)) {
+        continue;
+      }
+      final String? firstId = source.firstRenderedBlockId;
+      if (firstId != null) {
+        final int? docIdx = _indexForBlockId(firstId);
+        final int? visIdx = docIdx == null
+            ? null
+            : _visibleIndexForDocIndex(docIdx);
+        if (visIdx != null) {
+          minVisible = minVisible == null
+              ? visIdx
+              : math.min(minVisible, visIdx);
+        }
+      }
+      final String? lastId = source.lastRenderedBlockId;
+      if (lastId != null) {
+        final int? docIdx = _indexForBlockId(lastId);
+        final int? visIdx = docIdx == null
+            ? null
+            : _visibleIndexForDocIndex(docIdx);
+        if (visIdx != null) {
+          maxVisible = maxVisible == null
+              ? visIdx
+              : math.max(maxVisible, visIdx);
+        }
+      }
+    }
+    return (first: minVisible ?? 0, last: maxVisible ?? visibleCount - 1);
+  }
+
   void _attachHostSource(BlockVisibilitySource source) {
     if (_isDisposed) {
       return;
@@ -3927,6 +4081,14 @@ abstract interface class BlockVisibilitySource {
   /// Context of the host's sliver, or `null` when it is not mounted.
   BuildContext? get hostContext;
 
+  /// Block id of the first visible block this host renders, or `null` when
+  /// the host renders no blocks.
+  String? get firstRenderedBlockId;
+
+  /// Block id of the last visible block this host renders, or `null` when
+  /// the host renders no blocks.
+  String? get lastRenderedBlockId;
+
   /// Sets the callback run after the host's sliver finishes a layout, or
   /// removes it when [callback] is `null`.
   void setLayoutSettledCallback(VoidCallback? callback);
@@ -4000,6 +4162,11 @@ void setControllerAnchorRegistry(
 @visibleForTesting
 int debugControllerAnchorRegistryCount(MarkdownController controller) =>
     controller._nestedHosts?.length ?? 0;
+
+/// Number of post-frame reading-place syncs [controller] has scheduled.
+@visibleForTesting
+int debugControllerPostFrameScrollSyncs(MarkdownController controller) =>
+    controller._debugPostFrameScrollSyncs;
 
 /// Marks [source] as a host that builds the items of lists one by one, or
 /// clears the mark, so [controller] resolves places inside such lists to items.
@@ -4542,6 +4709,10 @@ final class _MountedBlockMetrics {
   final String blockId;
   final double topOffset;
   final double height;
+
+  /// Measured bottom offset of this block (exact for plain blocks and for
+  /// virtualized lists whose final item is mounted; extrapolated otherwise).
+  double get bottomOffset => topOffset + height;
 }
 
 /// A block that is a virtualized list, measured from the item rows mounted
@@ -4558,6 +4729,7 @@ final class _MountedListMetrics extends _MountedBlockMetrics {
     required super.height,
     required this.items,
     required this.pitch,
+    required this.hasLastItem,
   });
 
   /// Mounted item rows, ordered by item index.
@@ -4565,6 +4737,19 @@ final class _MountedListMetrics extends _MountedBlockMetrics {
 
   /// Mean height of a mounted item row, gap included.
   final double pitch;
+
+  /// Whether the list's first item is mounted, so [topOffset] is measured
+  /// rather than extrapolated from a later row.
+  bool get hasFirstItem => items.first.itemIndex == 0;
+
+  /// Whether the list's final item is mounted, so [bottomOffset] is measured
+  /// rather than extrapolated from an earlier row.
+  final bool hasLastItem;
+
+  @override
+  double get bottomOffset => hasLastItem
+      ? items.last.topOffset + items.last.height
+      : super.bottomOffset;
 
   /// The mounted row of item [index], or `null`.
   _MountedItemMetrics? itemAt(int index) {
@@ -4579,10 +4764,16 @@ final class _MountedListMetrics extends _MountedBlockMetrics {
   /// Whether [offset] lies within the region the mounted rows span, which
   /// tells rows measured at the present scroll position from rows left over
   /// from before a jump.
+  ///
+  /// When [hasLastItem] is `false`, offsets within `0.5` px of the last
+  /// mounted row's bottom are excluded because row selection assigns
+  /// `[bottom - 0.5, ...)` to the next unmounted item once it mounts. When
+  /// [hasLastItem] is `true`, trailing clamping past the measured list end is
+  /// handled by the block-level finality gate.
   bool coversOffset(double offset) {
     final _MountedItemMetrics last = items.last;
     return offset >= items.first.topOffset - 0.5 &&
-        offset <= last.topOffset + last.height + 0.5;
+        (hasLastItem || offset < last.topOffset + last.height - 0.5);
   }
 
   /// The mounted row crossing [offset]: the one with the greatest top at or

@@ -359,6 +359,14 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
   BuildContext? get hostContext => mounted ? context : null;
 
   @override
+  String? get firstRenderedBlockId =>
+      _visibleBlocks.isEmpty ? null : _visibleBlocks.first.blockId;
+
+  @override
+  String? get lastRenderedBlockId =>
+      _visibleBlocks.isEmpty ? null : _visibleBlocks.last.blockId;
+
+  @override
   void setLayoutSettledCallback(VoidCallback? callback) {
     _layoutSettledCallback = callback;
     if (callback == null) {

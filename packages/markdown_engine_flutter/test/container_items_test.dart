@@ -15,7 +15,7 @@ import 'package:markdown_engine_flutter/src/block_selection.dart'
 import 'package:markdown_engine_flutter/src/container_rows.dart'
     show MarkdownContainerRows;
 import 'package:markdown_engine_flutter/src/controller.dart'
-    show findAnchorBlockPath;
+    show debugControllerPostFrameScrollSyncs, findAnchorBlockPath;
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show FastMarkdownText;
 
@@ -954,6 +954,884 @@ void main() {
         ),
       );
     });
+
+    testWidgets(
+      'jumpTo(0) after unmounting block 0 above a long list settles readingPlace on block 0 in MarkdownView',
+      (WidgetTester tester) async {
+        // Mutation that fails this test: returning early from the bestAfter
+        // branch in _syncReadingPlaceFromPosition without scheduling
+        // _schedulePostFrameScrollSync() (for example accepting
+        // `bestAfter.topOffset - offset <= viewportDim`), or removing
+        // `_schedulePostFrameScrollSync()`.
+        final MarkdownDocument positioned = _doc(
+          '# Positioned\n\n${_listSource(200)}',
+        );
+        final MarkdownController controller = MarkdownController();
+        final ScrollController scroll = ScrollController();
+        addTearDown(scroll.dispose);
+        addTearDown(controller.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: _viewport.width,
+                  height: _viewport.height,
+                  child: MarkdownView.document(
+                    document: positioned,
+                    controller: controller,
+                    scrollController: scroll,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final ({double top, double height}) heading = _blockExtent(
+          tester,
+          positioned.blocks[0].blockId,
+        );
+        final double midHeading = heading.top + heading.height * 0.5;
+
+        scroll.jumpTo(600.0);
+        await tester.pump();
+        await tester.pump();
+        expect(_rowMounted(positioned.blocks[0].blockId), isFalse);
+        expect(controller.readingPlace.blockIndex, 1);
+
+        scroll.jumpTo(0.0);
+        await tester.pump();
+        expect(
+          controller.readingPlace,
+          MarkdownReadingPlace(
+            blockIndex: 0,
+            blockId: positioned.blocks[0].blockId,
+            offsetFraction: 0.0,
+          ),
+        );
+
+        scroll.jumpTo(600.0);
+        await tester.pump();
+        await tester.pump();
+        expect(_rowMounted(positioned.blocks[0].blockId), isFalse);
+
+        scroll.jumpTo(midHeading);
+        await tester.pump();
+        expect(controller.readingPlace.blockIndex, 0);
+        expect(controller.readingPlace.blockId, positioned.blocks[0].blockId);
+        expect(controller.readingPlace.itemIndex, isNull);
+        expect(controller.readingPlace.itemId, isNull);
+        expect(controller.readingPlace.offsetFraction, closeTo(0.5, 0.02));
+      },
+    );
+
+    testWidgets(
+      'jumpTo(0) after unmounting block 0 above a long list settles readingPlace on block 0 in SliverMarkdownDocument',
+      (WidgetTester tester) async {
+        // Mutation that fails this test: returning early from the bestAfter
+        // branch in _syncReadingPlaceFromPosition without scheduling
+        // _schedulePostFrameScrollSync() (for example accepting
+        // `bestAfter.topOffset - offset <= viewportDim`), or removing
+        // `_schedulePostFrameScrollSync()`.
+        final MarkdownDocument positioned = _doc(
+          '# Positioned\n\n${_listSource(200)}',
+        );
+        final MarkdownController controller = MarkdownController();
+        final ScrollController scroll = ScrollController();
+        addTearDown(scroll.dispose);
+        addTearDown(controller.dispose);
+        controller.attachScrollController(scroll);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: _viewport.width,
+                  height: _viewport.height,
+                  child: CustomScrollView(
+                    controller: scroll,
+                    slivers: <Widget>[
+                      SliverMarkdownDocument(
+                        document: positioned,
+                        controller: controller,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final ({double top, double height}) heading = _blockExtent(
+          tester,
+          positioned.blocks[0].blockId,
+        );
+        final double midHeading = heading.top + heading.height * 0.5;
+
+        scroll.jumpTo(600.0);
+        await tester.pump();
+        await tester.pump();
+        expect(_rowMounted(positioned.blocks[0].blockId), isFalse);
+        expect(controller.readingPlace.blockIndex, 1);
+
+        scroll.jumpTo(0.0);
+        await tester.pump();
+        expect(
+          controller.readingPlace,
+          MarkdownReadingPlace(
+            blockIndex: 0,
+            blockId: positioned.blocks[0].blockId,
+            offsetFraction: 0.0,
+          ),
+        );
+
+        scroll.jumpTo(600.0);
+        await tester.pump();
+        await tester.pump();
+        expect(_rowMounted(positioned.blocks[0].blockId), isFalse);
+
+        scroll.jumpTo(midHeading);
+        await tester.pump();
+        expect(controller.readingPlace.blockIndex, 0);
+        expect(controller.readingPlace.blockId, positioned.blocks[0].blockId);
+        expect(controller.readingPlace.itemIndex, isNull);
+        expect(controller.readingPlace.itemId, isNull);
+        expect(controller.readingPlace.offsetFraction, closeTo(0.5, 0.02));
+      },
+    );
+
+    testWidgets(
+      'jumpTo(0) after unmounting item 0 of a leading virtualized list settles readingPlace on item 0',
+      (WidgetTester tester) async {
+        // Mutation that fails this test: dropping `bestAfter.hasFirstItem` in
+        // _syncReadingPlaceFromPosition so an extrapolated leading list returns
+        // early on `bestAfter.visibleIndex == 0`, or removing
+        // `_schedulePostFrameScrollSync()`.
+        final MarkdownDocument listOnly = _doc(_listSource(200));
+        final ListNode longList = listOnly.blocks.first as ListNode;
+        final MarkdownController controller = MarkdownController();
+        final ScrollController scroll = ScrollController();
+        addTearDown(scroll.dispose);
+        addTearDown(controller.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: _viewport.width,
+                  height: _viewport.height,
+                  child: MarkdownView.document(
+                    document: listOnly,
+                    controller: controller,
+                    scrollController: scroll,
+                    padding: const EdgeInsets.all(16.0),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        scroll.jumpTo(600.0);
+        await tester.pump();
+        await tester.pump();
+        expect(_rowMounted(longList.items[0].blockId), isFalse);
+        expect(controller.readingPlace.blockIndex, 0);
+        expect(controller.readingPlace.itemIndex, greaterThan(0));
+
+        scroll.jumpTo(0.0);
+        await tester.pump();
+        expect(
+          controller.readingPlace,
+          MarkdownReadingPlace(
+            blockIndex: 0,
+            blockId: longList.blockId,
+            offsetFraction: 0.0,
+            itemId: longList.items[0].blockId,
+            itemIndex: 0,
+          ),
+        );
+      },
+    );
+
+    testWidgets(
+      'forward jumpTo trailing edge of last mounted top-level block settles on next block',
+      (WidgetTester tester) async {
+        // Mutation that fails this test: allowing `offset <= bottom + 0.5`
+        // when the next block is unmounted in _measuredReadingPlaceAt.
+        final MarkdownDocument paras = _doc(
+          <String>[for (int i = 0; i < 50; i++) 'Paragraph $i'].join('\n\n'),
+        );
+        final MarkdownController controller = MarkdownController();
+        final ScrollController scroll = ScrollController();
+        addTearDown(scroll.dispose);
+        addTearDown(controller.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: _viewport.width,
+                  height: _viewport.height,
+                  child: MarkdownView.document(
+                    document: paras,
+                    controller: controller,
+                    scrollController: scroll,
+                    cacheExtent: 0.0,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        int? lastIdx;
+        for (int i = 0; i < paras.blocks.length - 1; i++) {
+          if (_rowMounted(paras.blocks[i].blockId) &&
+              !_rowMounted(paras.blocks[i + 1].blockId)) {
+            lastIdx = i;
+            break;
+          }
+        }
+        expect(lastIdx, isNotNull);
+        final int k = lastIdx!;
+        final ({double top, double height}) lastBlock = _blockExtent(
+          tester,
+          paras.blocks[k].blockId,
+        );
+        final double edge = lastBlock.top + lastBlock.height;
+
+        scroll.jumpTo(edge);
+        await tester.pump();
+        expect(
+          controller.readingPlace,
+          MarkdownReadingPlace(
+            blockIndex: k + 1,
+            blockId: paras.blocks[k + 1].blockId,
+            offsetFraction: 0.0,
+          ),
+        );
+
+        scroll.jumpTo(0.0);
+        await tester.pump();
+        await tester.pump();
+        expect(_rowMounted(paras.blocks[k + 1].blockId), isFalse);
+
+        scroll.jumpTo(edge - 0.25);
+        await tester.pump();
+        expect(
+          controller.readingPlace,
+          MarkdownReadingPlace(
+            blockIndex: k + 1,
+            blockId: paras.blocks[k + 1].blockId,
+            offsetFraction: 0.0,
+          ),
+        );
+      },
+    );
+
+    testWidgets(
+      'forward jumpTo trailing edge of last mounted virtualized item settles on next item',
+      (WidgetTester tester) async {
+        // Mutation that fails this test: allowing
+        // `offset <= last.topOffset + last.height + 0.5` in
+        // _MountedListMetrics.coversOffset when !hasLastItem.
+        final MarkdownDocument listOnly = _doc(_listSource(200));
+        final ListNode longList = listOnly.blocks.first as ListNode;
+        final MarkdownController controller = MarkdownController();
+        final ScrollController scroll = ScrollController();
+        addTearDown(scroll.dispose);
+        addTearDown(controller.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: _viewport.width,
+                  height: _viewport.height,
+                  child: MarkdownView.document(
+                    document: listOnly,
+                    renderOptions: _virtual,
+                    controller: controller,
+                    scrollController: scroll,
+                    cacheExtent: 0.0,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        int? lastItemIdx;
+        for (int i = 0; i < longList.items.length - 1; i++) {
+          if (_rowMounted(longList.items[i].blockId) &&
+              !_rowMounted(longList.items[i + 1].blockId)) {
+            lastItemIdx = i;
+            break;
+          }
+        }
+        expect(lastItemIdx, isNotNull);
+        final int m = lastItemIdx!;
+        final ({double top, double height}) lastItem = _row(
+          tester,
+          longList.items[m].blockId,
+        );
+        final double edge = lastItem.top + lastItem.height;
+
+        scroll.jumpTo(edge);
+        await tester.pump();
+        expect(
+          controller.readingPlace,
+          MarkdownReadingPlace(
+            blockIndex: 0,
+            blockId: longList.blockId,
+            offsetFraction: 0.0,
+            itemId: longList.items[m + 1].blockId,
+            itemIndex: m + 1,
+          ),
+        );
+
+        scroll.jumpTo(0.0);
+        await tester.pump();
+        await tester.pump();
+        expect(_rowMounted(longList.items[m + 1].blockId), isFalse);
+
+        scroll.jumpTo(edge - 0.25);
+        await tester.pump();
+        expect(
+          controller.readingPlace,
+          MarkdownReadingPlace(
+            blockIndex: 0,
+            blockId: longList.blockId,
+            offsetFraction: 0.0,
+            itemId: longList.items[m + 1].blockId,
+            itemIndex: m + 1,
+          ),
+        );
+      },
+    );
+
+    testWidgets(
+      'scrolling into footer sliver past a trailing virtualized list keeps final item without post-frame syncs',
+      (WidgetTester tester) async {
+        // Mutation that fails this test: omitting `hasLastItem ||` from
+        // _MountedListMetrics.coversOffset so trailing offsets past the last
+        // item fall back to the proportional estimate and re-queue syncs.
+        final MarkdownDocument trailing = _doc('Lead\n\n${_listSource(40)}');
+        final ListNode trailingList = trailing.blocks[1] as ListNode;
+        final MarkdownController controller = MarkdownController();
+        final ScrollController scroll = ScrollController();
+        addTearDown(scroll.dispose);
+        addTearDown(controller.dispose);
+        controller.attachScrollController(scroll);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: _viewport.width,
+                  height: _viewport.height,
+                  child: CustomScrollView(
+                    controller: scroll,
+                    slivers: <Widget>[
+                      SliverMarkdownDocument(
+                        document: trailing,
+                        renderOptions: _virtual,
+                        controller: controller,
+                      ),
+                      const SliverToBoxAdapter(child: SizedBox(height: 600.0)),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final Future<bool> toEnd = controller.jumpToPlace(
+          MarkdownReadingPlace(
+            blockIndex: 1,
+            itemIndex: trailingList.items.length - 1,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(await toEnd, isTrue);
+
+        final ({double top, double height}) lastItem = _row(
+          tester,
+          trailingList.items.last.blockId,
+        );
+        final double listBottom = lastItem.top + lastItem.height;
+        final int syncsBefore = debugControllerPostFrameScrollSyncs(controller);
+
+        for (final double extra in <double>[50.0, 80.0]) {
+          scroll.jumpTo(listBottom + extra);
+          await tester.pump();
+          expect(_rowMounted(trailingList.items.last.blockId), isTrue);
+          expect(
+            controller.readingPlace,
+            MarkdownReadingPlace(
+              blockIndex: 1,
+              blockId: trailingList.blockId,
+              offsetFraction: 1.0,
+              itemId: trailingList.items.last.blockId,
+              itemIndex: trailingList.items.length - 1,
+            ),
+          );
+          expect(debugControllerPostFrameScrollSyncs(controller), syncsBefore);
+        }
+      },
+    );
+
+    testWidgets(
+      'scrollToAnchor inside a virtualized list item preserves item identity and measured offset',
+      (WidgetTester tester) async {
+        // Mutation that fails this test: overwriting _readingPlace without
+        // itemId/itemIndex in scrollToAnchor or skipping
+        // _syncAnchorReadingPlace after Scrollable.ensureVisible.
+        String itemBody(int k) {
+          if (k == 77) {
+            return '<a id="deep"></a>Item 77';
+          }
+          if (k == 55) {
+            return '### Deep Heading';
+          }
+          if (k == 40) {
+            return 'Item 40 lead\n\n'
+                '  Paragraph A\n\n'
+                '  Paragraph B\n\n'
+                '  <a id="mid"></a>Paragraph C';
+          }
+          return 'Item $k';
+        }
+
+        final MarkdownDocument anchored = _doc(
+          'Lead\n\n${_listSource(100, body: itemBody)}',
+          resolveHtml: true,
+        );
+        final ListNode longList = _list(anchored);
+        final h = await pumpView(tester, options: _virtual, document: anchored);
+
+        final Future<bool> deep = h.controller.scrollToAnchor(
+          'deep',
+          duration: Duration.zero,
+        );
+        await tester.pumpAndSettle();
+        expect(await deep, isTrue);
+        expect(h.controller.readingPlace.blockIndex, 1);
+        expect(h.controller.readingPlace.blockId, longList.blockId);
+        expect(h.controller.readingPlace.itemIndex, 77);
+        expect(h.controller.readingPlace.itemId, longList.items[77].blockId);
+        expect(
+          h.controller.lineOfPlace(h.controller.readingPlace),
+          longList.items[77].span.startLine,
+        );
+
+        final Future<bool> deepAgain = h.controller.scrollToAnchor(
+          'deep',
+          duration: Duration.zero,
+        );
+        await tester.pumpAndSettle();
+        expect(await deepAgain, isTrue);
+        expect(h.controller.readingPlace.itemIndex, 77);
+        expect(h.controller.readingPlace.itemId, longList.items[77].blockId);
+
+        final Future<bool> heading = h.controller.scrollToAnchor(
+          'deep-heading',
+          duration: Duration.zero,
+        );
+        await tester.pumpAndSettle();
+        expect(await heading, isTrue);
+        expect(h.controller.readingPlace.itemIndex, 55);
+        expect(h.controller.readingPlace.itemId, longList.items[55].blockId);
+        expect(
+          h.controller.lineOfPlace(h.controller.readingPlace),
+          longList.items[55].span.startLine,
+        );
+
+        final Future<bool> mid = h.controller.scrollToAnchor(
+          'mid',
+          duration: Duration.zero,
+        );
+        await tester.pumpAndSettle();
+        expect(await mid, isTrue);
+        final MarkdownReadingPlace firstMid = h.controller.readingPlace;
+        expect(firstMid.itemIndex, 40);
+        expect(firstMid.itemId, longList.items[40].blockId);
+        expect(firstMid.offsetFraction, greaterThan(0.0));
+
+        final Future<bool> midAgain = h.controller.scrollToAnchor(
+          'mid',
+          duration: Duration.zero,
+        );
+        await tester.pumpAndSettle();
+        expect(await midAgain, isTrue);
+        expect(h.controller.readingPlace, firstMid);
+      },
+    );
+
+    testWidgets(
+      'backward jump under viewportDimension onto unmounted block 0 settles when bestAfter is plain or hasFirstItem list',
+      (WidgetTester tester) async {
+        // Mutation that fails this test: deleting
+        // `bestAfter.visibleIndex == bounds.first` in _measuredReadingPlaceAt
+        // (or allowing `bestAfter.topOffset - offset <= viewportDim`).
+        final String tallBlock0 = List<String>.filled(
+          10,
+          'Lead line',
+        ).join('  \n');
+        final List<({String label, MarkdownDocument doc, String secondId})>
+        cases = <({String label, MarkdownDocument doc, String secondId})>[];
+        final MarkdownDocument plainDoc = _doc(
+          '$tallBlock0\n\n${<String>[for (int i = 1; i <= 40; i++) 'Block $i'].join('\n\n')}',
+        );
+        cases.add((
+          label: 'plain block 1',
+          doc: plainDoc,
+          secondId: plainDoc.blocks[1].blockId,
+        ));
+        final MarkdownDocument listDoc = _doc(
+          '$tallBlock0\n\n${_listSource(200)}',
+        );
+        cases.add((
+          label: 'virtualized list block 1 with item 0 mounted',
+          doc: listDoc,
+          secondId: (listDoc.blocks[1] as ListNode).items[0].blockId,
+        ));
+
+        for (final ({String label, MarkdownDocument doc, String secondId}) c
+            in cases) {
+          final MarkdownController controller = MarkdownController();
+          final ScrollController scroll = ScrollController();
+          addTearDown(scroll.dispose);
+          addTearDown(controller.dispose);
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: Align(
+                  alignment: Alignment.topLeft,
+                  child: SizedBox(
+                    width: _viewport.width,
+                    height: _viewport.height,
+                    child: MarkdownView.document(
+                      document: c.doc,
+                      renderOptions: _virtual,
+                      controller: controller,
+                      scrollController: scroll,
+                      cacheExtent: 100.0,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          final ({double top, double height}) b0 = _blockExtent(
+            tester,
+            c.doc.blocks[0].blockId,
+          );
+          final double b1Top = b0.top + b0.height;
+
+          scroll.jumpTo(b1Top + 102.0);
+          await tester.pump();
+          await tester.pump();
+          expect(
+            _rowMounted(c.doc.blocks[0].blockId),
+            isFalse,
+            reason: c.label,
+          );
+          expect(_rowMounted(c.secondId), isTrue, reason: c.label);
+
+          final double target = math.max(0.0, b1Top - 50.0);
+          scroll.jumpTo(target);
+          await tester.pump();
+          expect(controller.readingPlace.blockIndex, 0, reason: c.label);
+          expect(
+            controller.readingPlace.blockId,
+            c.doc.blocks[0].blockId,
+            reason: c.label,
+          );
+          expect(controller.readingPlace.itemIndex, isNull, reason: c.label);
+          expect(controller.readingPlace.itemId, isNull, reason: c.label);
+
+          await tester.pumpWidget(const SizedBox.shrink());
+        }
+      },
+    );
+
+    testWidgets(
+      'non-zero offset in top padding with hidden frontmatter settles on first visible block with zero fraction and zero syncs',
+      (WidgetTester tester) async {
+        // Mutation that fails this test: comparing `bestAfter.blockIndex`
+        // instead of `bestAfter.visibleIndex`, dropping
+        // `bestAfter is! _MountedListMetrics`, or passing a non-zero fraction
+        // to `_placeFromMetrics(bestAfter, offset, 0.0)`.
+        final MarkdownDocument fmDoc = _engine.parse(
+          '---\ntitle: Hidden\n---\n\n# First Visible\n\nBody paragraph\n\n${_listSource(30)}',
+          options: const MarkdownOptions(),
+        );
+        expect(fmDoc.blocks.first, isA<FrontmatterNode>());
+        expect(fmDoc.blocks[1], isA<HeadingNode>());
+        final MarkdownController controller = MarkdownController();
+        final ScrollController scroll = ScrollController();
+        addTearDown(scroll.dispose);
+        addTearDown(controller.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: _viewport.width,
+                  height: _viewport.height,
+                  child: MarkdownView.document(
+                    document: fmDoc,
+                    controller: controller,
+                    scrollController: scroll,
+                    showFrontmatter: false,
+                    padding: const EdgeInsets.only(top: 60.0),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final int syncsBefore = debugControllerPostFrameScrollSyncs(controller);
+        for (final double offset in <double>[20.0, 35.0]) {
+          scroll.jumpTo(offset);
+          await tester.pump();
+          expect(
+            controller.readingPlace,
+            MarkdownReadingPlace(
+              blockIndex: 1,
+              blockId: fmDoc.blocks[1].blockId,
+              offsetFraction: 0.0,
+            ),
+          );
+          expect(debugControllerPostFrameScrollSyncs(controller), syncsBefore);
+        }
+      },
+    );
+
+    testWidgets(
+      'backward jump when only item 0 has unmounted settles readingPlace on item 0',
+      (WidgetTester tester) async {
+        // Mutation that fails this test: relaxing `items.first.itemIndex == 0`
+        // to `items.first.itemIndex <= 1` in _MountedListMetrics.hasFirstItem.
+        final MarkdownDocument listOnly = _doc(_listSource(200));
+        final ListNode longList = listOnly.blocks.first as ListNode;
+        final MarkdownController controller = MarkdownController();
+        final ScrollController scroll = ScrollController();
+        addTearDown(scroll.dispose);
+        addTearDown(controller.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: _viewport.width,
+                  height: _viewport.height,
+                  child: MarkdownView.document(
+                    document: listOnly,
+                    renderOptions: _virtual,
+                    controller: controller,
+                    scrollController: scroll,
+                    padding: const EdgeInsets.all(16.0),
+                    cacheExtent: 0.0,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final ({double top, double height}) item1 = _row(
+          tester,
+          longList.items[1].blockId,
+        );
+        scroll.jumpTo(item1.top + 1.0);
+        await tester.pump();
+        await tester.pump();
+        expect(_rowMounted(longList.items[0].blockId), isFalse);
+        expect(_rowMounted(longList.items[1].blockId), isTrue);
+
+        scroll.jumpTo(0.0);
+        await tester.pump();
+        expect(
+          controller.readingPlace,
+          MarkdownReadingPlace(
+            blockIndex: 0,
+            blockId: longList.blockId,
+            offsetFraction: 0.0,
+            itemId: longList.items[0].blockId,
+            itemIndex: 0,
+          ),
+        );
+      },
+    );
+
+    testWidgets(
+      'normal scroll frames over measured blocks and items schedule zero post-frame syncs',
+      (WidgetTester tester) async {
+        // Mutation that fails this test: calling
+        // `_schedulePostFrameScrollSync()` on normal measured scroll frames.
+        final MarkdownDocument mixed = _doc(
+          '# Top\n\nIntro paragraph\n\n${_listSource(100)}',
+        );
+        final ListNode longList = mixed.blocks[2] as ListNode;
+        final MarkdownController controller = MarkdownController();
+        final ScrollController scroll = ScrollController();
+        addTearDown(scroll.dispose);
+        addTearDown(controller.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: _viewport.width,
+                  height: _viewport.height,
+                  child: MarkdownView.document(
+                    document: mixed,
+                    renderOptions: _virtual,
+                    controller: controller,
+                    scrollController: scroll,
+                    padding: const EdgeInsets.only(top: 40.0),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final ({double top, double height}) heading = _blockExtent(
+          tester,
+          mixed.blocks[0].blockId,
+        );
+        final ({double top, double height}) intro = _blockExtent(
+          tester,
+          mixed.blocks[1].blockId,
+        );
+        final double listTop = _row(tester, longList.items[0].blockId).top;
+        final int syncsBefore = debugControllerPostFrameScrollSyncs(controller);
+
+        for (final double offset in <double>[
+          10.0,
+          25.0,
+          heading.top + heading.height * 0.5,
+          intro.top + intro.height * 0.5,
+          listTop + 10.0,
+          listTop + 40.0,
+          listTop + 70.0,
+        ]) {
+          scroll.jumpTo(offset);
+          await tester.pump();
+        }
+        expect(controller.readingPlace.blockIndex, 2);
+        expect(controller.readingPlace.itemIndex, isNotNull);
+        expect(debugControllerPostFrameScrollSyncs(controller), syncsBefore);
+      },
+    );
+
+    testWidgets(
+      'standalone sliced SliverMarkdownDocument with header sliver settles on startBlockIndex without post-frame syncs',
+      (WidgetTester tester) async {
+        // Mutation that fails this test: comparing `bestAfter.visibleIndex == 0`
+        // instead of the attached host's minimum visible index in
+        // _measuredReadingPlaceAt.
+        final MarkdownDocument slicedDoc = _doc(
+          <String>[for (int i = 0; i < 60; i++) 'Paragraph $i'].join('\n\n'),
+        );
+        final MarkdownController controller = MarkdownController();
+        final ScrollController scroll = ScrollController();
+        addTearDown(scroll.dispose);
+        addTearDown(controller.dispose);
+        controller.attachScrollController(scroll);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: _viewport.width,
+                  height: _viewport.height,
+                  child: CustomScrollView(
+                    controller: scroll,
+                    slivers: <Widget>[
+                      const SliverToBoxAdapter(child: SizedBox(height: 60.0)),
+                      SliverMarkdownDocument(
+                        document: slicedDoc,
+                        controller: controller,
+                        startBlockIndex: 5,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final int syncsBefore = debugControllerPostFrameScrollSyncs(controller);
+        for (final double offset in <double>[15.0, 30.0]) {
+          scroll.jumpTo(offset);
+          await tester.pump();
+          expect(
+            controller.readingPlace,
+            MarkdownReadingPlace(
+              blockIndex: 5,
+              blockId: slicedDoc.blocks[5].blockId,
+              offsetFraction: 0.0,
+            ),
+          );
+          expect(debugControllerPostFrameScrollSyncs(controller), syncsBefore);
+        }
+
+        scroll.jumpTo(600.0);
+        await tester.pump();
+        await tester.pump();
+        expect(_rowMounted(slicedDoc.blocks[5].blockId), isFalse);
+
+        scroll.jumpTo(0.0);
+        await tester.pump();
+        expect(
+          controller.readingPlace,
+          MarkdownReadingPlace(
+            blockIndex: 5,
+            blockId: slicedDoc.blocks[5].blockId,
+            offsetFraction: 0.0,
+          ),
+        );
+
+        final int settledSyncs = debugControllerPostFrameScrollSyncs(
+          controller,
+        );
+        scroll.jumpTo(10.0);
+        await tester.pump();
+        expect(debugControllerPostFrameScrollSyncs(controller), settledSyncs);
+      },
+    );
 
     testWidgets('a place round trips through an unmounted item', (
       WidgetTester tester,
