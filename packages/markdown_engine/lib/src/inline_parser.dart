@@ -3578,6 +3578,27 @@ void _countInlineHtmlScanSteps(int delta) {
   }());
 }
 
+final DebugCounterSlot<DebugStepCount> _inlineSpanAllocations =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of
+/// [SourceSpan] instances the inline scanner allocated inside [action].
+/// Counted in debug builds only.
+@visibleForTesting
+(T, int) countInlineSpanAllocations<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _inlineSpanAllocations.run(counter, action);
+  return (result, counter.count);
+}
+
+@pragma('vm:prefer-inline')
+void _countInlineSpanAllocation() {
+  assert(() {
+    _inlineSpanAllocations.current?.count++;
+    return true;
+  }());
+}
+
 /// The first case-insensitive occurrence of [needle] at or after a start.
 ///
 /// A search from a start answers every later start up to what it found
@@ -3611,10 +3632,13 @@ final class _NextIndexCache {
 }
 
 final class _InlineItem {
-  _InlineItem.node(MarkdownInlineNode node, {this.inlineDepth = 0})
-    : _node = node,
-      itemSpan = node.span,
-      isText = node is TextNode;
+  _InlineItem.node(
+    MarkdownInlineNode node, {
+    required this.textStart,
+    required this.textEnd,
+    this.inlineDepth = 0,
+  }) : _node = node,
+       isText = node is TextNode;
 
   _InlineItem.delim({
     required this.delimChar,
@@ -3622,13 +3646,14 @@ final class _InlineItem {
     required this.origCount,
     required this.canOpen,
     required this.canClose,
-    required SourceSpan span,
+    required this.textStart,
+    required this.textEnd,
   }) : _node = null,
-       itemSpan = span,
        isText = true;
 
   MarkdownInlineNode? _node;
-  final SourceSpan itemSpan;
+  int textStart;
+  int textEnd;
   bool isText;
   int delimChar = 0;
 
@@ -3643,7 +3668,6 @@ final class _InlineItem {
   bool isBracket = false;
   bool bracketIsImage = false;
   bool bracketActive = true;
-  int bracketSourcePos = 0;
   int delimStackLen = 0;
   int savedDelimTail = -1;
   int inlineDepth = 0;
@@ -3740,14 +3764,14 @@ final class _InlineScanner {
   /// [_resolveGithubMathInActiveList].
   bool _needsMathWalk = false;
 
-  /// Source offset of the latest whitespace found by
+  /// Text start of the active item that held the latest whitespace found by
   /// [_activeRangeHasWhitespace], or -1.
   int _lastWsOffset = -1;
 
-  /// Source range `[_wsFreeLo, _wsFreeHi)` whose decoded inline content is
-  /// known to hold no whitespace.
-  int _wsFreeLo = 0;
-  int _wsFreeHi = 0;
+  /// The tight subscripts of the current block, by identity, whose decoded
+  /// content was found to hold no whitespace when they were formed; null
+  /// until the first one forms.
+  Set<MarkdownInlineNode>? _whitespaceFreeSubscripts;
 
   /// Scanner-local starts of the unmatched `[^label]` references recorded
   /// for the math walk, parallel to the tail of the resolver's
@@ -3818,8 +3842,7 @@ final class _InlineScanner {
     _depthCappedFnClose = -1;
     _needsMathWalk = false;
     _lastWsOffset = -1;
-    _wsFreeLo = 0;
-    _wsFreeHi = 0;
+    _whitespaceFreeSubscripts = null;
     _ghUndefFnLocalStarts = null;
     _pictureClose.reset();
     _kbdClose.reset();
@@ -3833,6 +3856,7 @@ final class _InlineScanner {
   int get _lastGtPos => _cachedLastGtPos ??= input.lastIndexOf('>');
 
   SourceSpan _span(int start, int end) {
+    _countInlineSpanAllocation();
     final int base = blockSpan.startOffset;
     return createUncheckedSpan(
       startOffset: base + start,
@@ -3916,7 +3940,7 @@ final class _InlineScanner {
       resolver._totalTokens++;
       if (resolver._totalTokens > budgets.maxTokens) {
         resolver._budgetTruncated = true;
-        _appendText(input, blockSpan);
+        _appendText(input, blockSpan, 0, len);
         return _collectActiveSliceCoalesced(
           _activeHead,
           -1,
@@ -3926,7 +3950,12 @@ final class _InlineScanner {
       _sawAutolinkCandidate = sawAutolinkCandidate;
       _sawEmojiColon = sawEmojiColon;
       _sawSmartPunct = sawSmartPunct;
-      _appendText(input.substring(0, firstStructPos), _span(0, firstStructPos));
+      _appendText(
+        input.substring(0, firstStructPos),
+        _span(0, firstStructPos),
+        0,
+        firstStructPos,
+      );
       pos = firstStructPos;
     }
 
@@ -3934,7 +3963,7 @@ final class _InlineScanner {
       resolver._totalTokens++;
       if (resolver._totalTokens > budgets.maxTokens) {
         resolver._budgetTruncated = true;
-        _appendText(input.substring(pos), _span(pos, len));
+        _appendText(input.substring(pos), _span(pos, len), pos, len);
         break;
       }
 
@@ -3970,7 +3999,7 @@ final class _InlineScanner {
           if (pos + 1 < len && input.codeUnitAt(pos + 1) == 0x3D) {
             pos = _handleDelimiterRun(pos, cu);
           } else {
-            _appendText('=', _span(pos, pos + 1));
+            _appendText('=', _span(pos, pos + 1), pos, pos + 1);
             pos++;
           }
         case 0x5E: // '^'
@@ -4031,13 +4060,13 @@ final class _InlineScanner {
             resolver.rawFootnotes.containsKey(
               resolver._footnoteKey(input.substring(pos + 3, closeFn)),
             )) {
-          _appendText('!', _span(pos, pos + 1));
+          _appendText('!', _span(pos, pos + 1), pos, pos + 1);
           return pos + 1;
         }
       }
       return _handleOpenBracket(pos, isImage: true);
     }
-    _appendText('!', _span(pos, pos + 1));
+    _appendText('!', _span(pos, pos + 1), pos, pos + 1);
     return pos + 1;
   }
 
@@ -4138,15 +4167,21 @@ final class _InlineScanner {
       }
       i++;
     }
-    _appendText(input.substring(start, i), _span(start, i));
+    _appendText(input.substring(start, i), _span(start, i), start, i);
     return i;
   }
 
-  void _appendText(String text, SourceSpan span) {
+  void _appendText(String text, SourceSpan span, int textStart, int textEnd) {
     if (text.isEmpty) {
       return;
     }
-    _appendActiveItem(_InlineItem.node(TextNode(text, span: span)));
+    _appendActiveItem(
+      _InlineItem.node(
+        TextNode(text, span: span),
+        textStart: textStart,
+        textEnd: textEnd,
+      ),
+    );
   }
 
   int _handleNewline(int pos) {
@@ -4169,7 +4204,10 @@ final class _InlineScanner {
       }
       if (k >= 0) {
         if (k + 1 < text.length) {
-          item._node = TextNode(text.substring(0, k + 1), span: item.itemSpan);
+          item._node = TextNode(
+            text.substring(0, k + 1),
+            span: _span(item.textStart, item.textEnd),
+          );
         }
         break;
       }
@@ -4181,6 +4219,8 @@ final class _InlineScanner {
         trailingSpaces >= 2
             ? HardBreakNode(span: _span(pos, pos + 1))
             : SoftBreakNode(span: _span(pos, pos + 1)),
+        textStart: pos,
+        textEnd: pos + 1,
       ),
     );
     return _skipLeadingSpacesAfterNewline(pos + 1);
@@ -4201,13 +4241,17 @@ final class _InlineScanner {
 
   int _handleBackslash(int pos) {
     if (pos + 1 >= input.length) {
-      _appendText(r'\', _span(pos, pos + 1));
+      _appendText(r'\', _span(pos, pos + 1), pos, pos + 1);
       return pos + 1;
     }
     final int next = input.codeUnitAt(pos + 1);
     if (next == 0x0A) {
       _appendActiveItem(
-        _InlineItem.node(HardBreakNode(span: _span(pos, pos + 2))),
+        _InlineItem.node(
+          HardBreakNode(span: _span(pos, pos + 2)),
+          textStart: pos,
+          textEnd: pos + 2,
+        ),
       );
       return _skipLeadingSpacesAfterNewline(pos + 2);
     }
@@ -4230,10 +4274,10 @@ final class _InlineScanner {
       } else if (next == 0x22 || next == 0x27 || next == 0x2D) {
         _sawSmartPunct = true;
       }
-      _appendText(String.fromCharCode(next), _span(pos, pos + 2));
+      _appendText(String.fromCharCode(next), _span(pos, pos + 2), pos, pos + 2);
       return pos + 2;
     }
-    _appendText(r'\', _span(pos, pos + 1));
+    _appendText(r'\', _span(pos, pos + 1), pos, pos + 1);
     return pos + 1;
   }
 
@@ -4246,7 +4290,7 @@ final class _InlineScanner {
       i++;
     }
     if (_hasUnmatchedBackticks && _unmatchedBacktickLengths!.contains(count)) {
-      _appendText(input.substring(pos, i), _span(pos, i));
+      _appendText(input.substring(pos, i), _span(pos, i), pos, i);
       return i;
     }
     if (count == 1) {
@@ -4254,7 +4298,7 @@ final class _InlineScanner {
       if (closeStart == -1) {
         _hasUnmatchedBackticks = true;
         (_unmatchedBacktickLengths ??= <int>{}).add(1);
-        _appendText('`', _span(pos, i));
+        _appendText('`', _span(pos, i), pos, i);
         return i;
       }
       if (closeStart + 1 >= len || input.codeUnitAt(closeStart + 1) != 0x60) {
@@ -4266,7 +4310,11 @@ final class _InlineScanner {
           raw = _InlineResolver._normalizeCodeSpanSpaces(raw);
         }
         _appendActiveItem(
-          _InlineItem.node(CodeSpanNode(raw, span: _span(pos, closeStart + 1))),
+          _InlineItem.node(
+            CodeSpanNode(raw, span: _span(pos, closeStart + 1)),
+            textStart: pos,
+            textEnd: closeStart + 1,
+          ),
         );
         return closeStart + 1;
       }
@@ -4300,7 +4348,11 @@ final class _InlineScanner {
             raw = _InlineResolver._normalizeCodeSpanSpaces(raw);
           }
           _appendActiveItem(
-            _InlineItem.node(CodeSpanNode(raw, span: _span(pos, search))),
+            _InlineItem.node(
+              CodeSpanNode(raw, span: _span(pos, search)),
+              textStart: pos,
+              textEnd: search,
+            ),
           );
           return search;
         }
@@ -4310,7 +4362,7 @@ final class _InlineScanner {
     }
     _hasUnmatchedBackticks = true;
     (_unmatchedBacktickLengths ??= <int>{}).add(count);
-    _appendText(input.substring(pos, i), _span(pos, i));
+    _appendText(input.substring(pos, i), _span(pos, i), pos, i);
     return i;
   }
 
@@ -4323,10 +4375,15 @@ final class _InlineScanner {
       _sawAutolinkCandidate = true;
       _sawEmojiColon = true;
       _sawSmartPunct = true;
-      _appendText(decoded.text, _span(pos, decoded.nextIndex));
+      _appendText(
+        decoded.text,
+        _span(pos, decoded.nextIndex),
+        pos,
+        decoded.nextIndex,
+      );
       return decoded.nextIndex;
     }
-    _appendText('&', _span(pos, pos + 1));
+    _appendText('&', _span(pos, pos + 1), pos, pos + 1);
     return pos + 1;
   }
 
@@ -4354,7 +4411,11 @@ final class _InlineScanner {
           }
           if (options.mathSyntax.readsGithubForms) {
             _appendActiveItem(
-              _InlineItem.node(TextNode('(', span: _span(pos, pos + 2)))
+              _InlineItem.node(
+                  TextNode('(', span: _span(pos, pos + 2)),
+                  textStart: pos,
+                  textEnd: pos + 2,
+                )
                 ..delimChar = 0x28
                 ..delimCount = i,
             );
@@ -4362,7 +4423,11 @@ final class _InlineScanner {
             return pos + 2;
           }
           _appendActiveItem(
-            _InlineItem.node(MathInlineNode(latex, span: _span(pos, i + 2))),
+            _InlineItem.node(
+              MathInlineNode(latex, span: _span(pos, i + 2)),
+              textStart: pos,
+              textEnd: i + 2,
+            ),
           );
           return i + 2;
         }
@@ -4387,12 +4452,12 @@ final class _InlineScanner {
     if (_noValidClosingDollar ||
         pos + 1 >= input.length ||
         input.codeUnitAt(pos + 1) == 0x24) {
-      _appendText(r'$', _span(pos, pos + 1));
+      _appendText(r'$', _span(pos, pos + 1), pos, pos + 1);
       return pos + 1;
     }
     final int nextCu = input.codeUnitAt(pos + 1);
     if (isAsciiWhitespace(nextCu)) {
-      _appendText(r'$', _span(pos, pos + 1));
+      _appendText(r'$', _span(pos, pos + 1), pos, pos + 1);
       return pos + 1;
     }
     // Scan forward for closing `$`.
@@ -4413,7 +4478,11 @@ final class _InlineScanner {
           final String latex = input.substring(pos + 1, i);
           if (latex.isNotEmpty) {
             _appendActiveItem(
-              _InlineItem.node(MathInlineNode(latex, span: _span(pos, i + 1))),
+              _InlineItem.node(
+                MathInlineNode(latex, span: _span(pos, i + 1)),
+                textStart: pos,
+                textEnd: i + 1,
+              ),
             );
             return i + 1;
           }
@@ -4422,7 +4491,7 @@ final class _InlineScanner {
       i++;
     }
     _noValidClosingDollar = true;
-    _appendText(r'$', _span(pos, pos + 1));
+    _appendText(r'$', _span(pos, pos + 1), pos, pos + 1);
     return pos + 1;
   }
 
@@ -4445,6 +4514,8 @@ final class _InlineScanner {
                 : (count == 2 ? r'$$' : input.substring(pos, end)),
             span: _span(pos, end),
           ),
+          textStart: pos,
+          textEnd: end,
         )
         ..delimChar = 0x24
         ..delimCount = count,
@@ -4537,10 +4608,9 @@ final class _InlineScanner {
     final _InlineItem c = _items[cIdx];
     final MarkdownInlineNode? code = c._node;
     if (code is! CodeSpanNode ||
-        d.itemSpan.endOffset != c.itemSpan.startOffset ||
-        c.itemSpan.length < 3 ||
-        input.codeUnitAt(c.itemSpan.startOffset - blockSpan.startOffset + 1) ==
-            0x60 ||
+        d.textEnd != c.textStart ||
+        c.textEnd - c.textStart < 3 ||
+        input.codeUnitAt(c.textStart + 1) == 0x60 ||
         code.literal.trim().isEmpty) {
       return false;
     }
@@ -4551,16 +4621,20 @@ final class _InlineScanner {
     final _InlineItem e = _items[eIdx];
     return e.delimChar == 0x24 &&
         e.delimCount == 1 &&
-        c.itemSpan.endOffset == e.itemSpan.startOffset &&
-        !_isUnescapedDollarAt(
-          d.itemSpan.startOffset - blockSpan.startOffset - 1,
-        );
+        c.textEnd == e.textStart &&
+        !_isUnescapedDollarAt(d.textStart - 1);
   }
 
   /// Replaces the active items `[firstIdx .. lastIdx]` with one item holding
   /// [node], deactivating the emphasis delimiters among them, and returns the
   /// new item's index.
-  int _spliceActive(int firstIdx, int lastIdx, MarkdownInlineNode node) {
+  int _spliceActive(
+    int firstIdx,
+    int lastIdx,
+    MarkdownInlineNode node,
+    int textStart,
+    int textEnd,
+  ) {
     final int prev = _items[firstIdx].prevActive;
     final int next = _items[lastIdx].nextActive;
     int m = firstIdx;
@@ -4575,7 +4649,7 @@ final class _InlineScanner {
     }
     final int idx = _items.length;
     _items.add(
-      _InlineItem.node(node)
+      _InlineItem.node(node, textStart: textStart, textEnd: textEnd)
         ..prevActive = prev
         ..nextActive = next,
     );
@@ -4597,7 +4671,6 @@ final class _InlineScanner {
   /// then, under [MarkdownMathSyntax.both], pairs the deferred `\(` items
   /// with [_resolveParenMathInActiveList].
   void _resolveGithubMathInActiveList() {
-    final int base = blockSpan.startOffset;
     final int inputLen = input.length;
     List<int>? intervals;
     bool inHtmlAnchor = false;
@@ -4614,21 +4687,21 @@ final class _InlineScanner {
         cur = item.nextActive;
         continue;
       }
-      final int dStart = item.itemSpan.startOffset - base;
-      final int dEnd = item.itemSpan.endOffset - base;
+      final int dStart = item.textStart;
+      final int dEnd = item.textEnd;
       final int dCount = item.delimCount;
 
       if (_isBacktickMathOpener(cur)) {
         final int cIdx = item.nextActive;
         final int eIdx = _items[cIdx].nextActive;
+        final int eEnd = _items[eIdx].textEnd;
         final CodeSpanNode code = _items[cIdx]._node! as CodeSpanNode;
         final int mathIdx = _spliceActive(
           cur,
           eIdx,
-          MathInlineNode(
-            code.literal,
-            span: _span(dStart, _items[eIdx].itemSpan.endOffset - base),
-          ),
+          MathInlineNode(code.literal, span: _span(dStart, eEnd)),
+          dStart,
+          eEnd,
         );
         cur = _items[mathIdx].nextActive;
         continue;
@@ -4649,7 +4722,7 @@ final class _InlineScanner {
             break;
           }
           if (s.delimChar == 0x24 && s.delimCount == 2) {
-            final int cStart = s.itemSpan.startOffset - base;
+            final int cStart = s.textStart;
             if (input.substring(dEnd, cStart).trim().isNotEmpty) {
               matched = scanIdx;
             }
@@ -4658,17 +4731,21 @@ final class _InlineScanner {
           scanIdx = s.nextActive;
         }
         if (matched != -1) {
-          final int cStart = _items[matched].itemSpan.startOffset - base;
+          final _InlineItem matchedItem = _items[matched];
+          final int cStart = matchedItem.textStart;
+          final int cEnd = matchedItem.textEnd;
           final int mathIdx = _spliceActive(
             cur,
             matched,
             MathInlineNode(
               input.substring(dEnd, cStart),
-              span: _span(dStart, cStart + 2),
+              span: _span(dStart, cEnd),
             ),
+            dStart,
+            cEnd,
           );
           if (_ghUndefFnLocalStarts != null) {
-            (intervals ??= <int>[]).addAll(<int>[dStart, cStart + 2]);
+            (intervals ??= <int>[]).addAll(<int>[dStart, cEnd]);
           }
           cur = _items[mathIdx].nextActive;
           continue;
@@ -4700,8 +4777,8 @@ final class _InlineScanner {
             break;
           }
           if (s.delimChar == 0x24) {
-            final int cStart = s.itemSpan.startOffset - base;
-            final int cEnd = s.itemSpan.endOffset - base;
+            final int cStart = s.textStart;
+            final int cEnd = s.textEnd;
             bool afterOk = cStart + 1 >= inputLen;
             if (!afterOk) {
               final int afterCp = codePointAt(input, cStart + 1);
@@ -4717,6 +4794,8 @@ final class _InlineScanner {
                   input.substring(dEnd, cStart),
                   span: _span(dStart, cStart + 1),
                 ),
+                dStart,
+                cStart + 1,
               );
               if (_ghUndefFnLocalStarts != null) {
                 (intervals ??= <int>[]).addAll(<int>[dStart, cStart + 1]);
@@ -4732,6 +4811,8 @@ final class _InlineScanner {
                         cCount == 2 ? r'$' : input.substring(cStart + 1, cEnd),
                         span: _span(cStart + 1, cEnd),
                       ),
+                      textStart: cStart + 1,
+                      textEnd: cEnd,
                     )
                     ..delimChar = 0x24
                     ..delimCount = cCount - 1
@@ -4796,7 +4877,6 @@ final class _InlineScanner {
   /// [dollarIntervals] and of the new spans merged in source order, when
   /// citations are tracked.
   List<int>? _resolveParenMathInActiveList(List<int>? dollarIntervals) {
-    final int base = blockSpan.startOffset;
     List<int>? parens;
     bool inHtmlAnchor = false;
     int cur = _activeHead;
@@ -4812,13 +4892,13 @@ final class _InlineScanner {
         cur = item.nextActive;
         continue;
       }
-      final int open = item.itemSpan.startOffset - base;
+      final int open = item.textStart;
       final int close = item.parenCloseOffset;
       bool blocked = false;
       int scanIdx = item.nextActive;
       while (scanIdx != -1) {
         final _InlineItem s = _items[scanIdx];
-        if (s.itemSpan.startOffset - base >= close) {
+        if (s.textStart >= close) {
           break;
         }
         _countInlineRuleSteps();
@@ -4830,18 +4910,19 @@ final class _InlineScanner {
       }
       if (!blocked && scanIdx != -1) {
         final _InlineItem closer = _items[scanIdx];
-        if (closer.itemSpan.startOffset - base == close &&
-            closer.itemSpan.endOffset - base == close + 2) {
+        if (closer.textStart == close && closer.textEnd == close + 2) {
           final int mathIdx = _spliceActive(
             cur,
             scanIdx,
             MathInlineNode(
               input.substring(open + 2, close).trim(),
-              span: _span(open, close + 2),
+              span: _span(open, closer.textEnd),
             ),
+            open,
+            closer.textEnd,
           );
           if (_ghUndefFnLocalStarts != null) {
-            (parens ??= <int>[]).addAll(<int>[open, close + 2]);
+            (parens ??= <int>[]).addAll(<int>[open, closer.textEnd]);
           }
           cur = _items[mathIdx].nextActive;
           continue;
@@ -4880,8 +4961,8 @@ final class _InlineScanner {
   /// at [closerItemIdx] holds whitespace or a line break.
   bool _activeRangeHasWhitespace(_InlineItem opener, int closerItemIdx) {
     _countInlineRuleSteps();
-    final int startOff = opener.itemSpan.endOffset;
-    final int endOff = _items[closerItemIdx].itemSpan.startOffset;
+    final int startOff = opener.textEnd;
+    final int endOff = _items[closerItemIdx].textStart;
     if (_lastWsOffset >= startOff && _lastWsOffset < endOff) {
       return true;
     }
@@ -4890,32 +4971,15 @@ final class _InlineScanner {
       _countInlineRuleSteps();
       final _InlineItem item = _items[cur];
       final MarkdownInlineNode? node = item._node;
-      if (node != null && _nodeHasDecodedWhitespace(node)) {
+      if (node != null && _nodeHasDecodedWhitespace(node, item.textStart)) {
         return true;
       }
       cur = item.nextActive;
     }
-    _noteWhitespaceFree(startOff, endOff);
     return false;
   }
 
-  /// Widens the known whitespace-free source range by `[lo, hi)` when the two
-  /// touch, and replaces it otherwise.
-  void _noteWhitespaceFree(int lo, int hi) {
-    if (_wsFreeHi > _wsFreeLo && lo <= _wsFreeHi && hi >= _wsFreeLo) {
-      if (lo < _wsFreeLo) {
-        _wsFreeLo = lo;
-      }
-      if (hi > _wsFreeHi) {
-        _wsFreeHi = hi;
-      }
-    } else {
-      _wsFreeLo = lo;
-      _wsFreeHi = hi;
-    }
-  }
-
-  bool _stringHasWhitespace(String s, int nodeStart) {
+  bool _stringHasWhitespace(String s, int itemStart) {
     final int n = s.length;
     for (int k = 0; k < n; k++) {
       final int cu = s.codeUnitAt(k);
@@ -4923,7 +4987,7 @@ final class _InlineScanner {
           (cu >= 0x09 && cu <= 0x0D) ||
           (cu >= 0x80 && isUnicodeWhitespace(codePointAt(s, k)))) {
         _countInlineRuleSteps(k + 1);
-        _lastWsOffset = nodeStart;
+        _lastWsOffset = itemStart;
         return true;
       }
     }
@@ -4931,55 +4995,61 @@ final class _InlineScanner {
     return false;
   }
 
-  bool _childrenHaveWhitespace(List<MarkdownInlineNode> children) {
+  bool _childrenHaveWhitespace(
+    List<MarkdownInlineNode> children,
+    int itemStart,
+  ) {
     for (int i = 0; i < children.length; i++) {
-      if (_nodeHasDecodedWhitespace(children[i])) {
+      if (_nodeHasDecodedWhitespace(children[i], itemStart)) {
         return true;
       }
     }
     return false;
   }
 
-  bool _nodeHasDecodedWhitespace(MarkdownInlineNode node) {
+  /// Whether [node]'s decoded inline content holds whitespace or a line break,
+  /// recording [itemStart], the text start of the active item that holds
+  /// [node], in [_lastWsOffset] when it does. A subscript in
+  /// [_whitespaceFreeSubscripts] answers without reading its children.
+  bool _nodeHasDecodedWhitespace(MarkdownInlineNode node, int itemStart) {
     _countInlineRuleSteps();
-    final int start = node.span.startOffset;
-    if (start >= _wsFreeLo && node.span.endOffset <= _wsFreeHi) {
+    if (_whitespaceFreeSubscripts?.contains(node) ?? false) {
       return false;
     }
     switch (node) {
       case SoftBreakNode() || HardBreakNode() || InlineBreakNode():
-        _lastWsOffset = start;
+        _lastWsOffset = itemStart;
         return true;
       case TextNode(:final String text):
-        return _stringHasWhitespace(text, start);
+        return _stringHasWhitespace(text, itemStart);
       case CodeSpanNode(:final String literal):
-        return _stringHasWhitespace(literal, start);
+        return _stringHasWhitespace(literal, itemStart);
       case MathInlineNode(:final String latex):
-        return _stringHasWhitespace(latex, start);
+        return _stringHasWhitespace(latex, itemStart);
       case ImageNode(:final String alt):
-        return _stringHasWhitespace(alt, start);
+        return _stringHasWhitespace(alt, itemStart);
       case PictureInlineNode(:final String alt):
-        return _stringHasWhitespace(alt, start);
+        return _stringHasWhitespace(alt, itemStart);
       case RawHtmlInlineNode() || AnchorInlineNode() || FootnoteRefNode():
         return false;
       case EmphasisNode(:final List<MarkdownInlineNode> children):
-        return _childrenHaveWhitespace(children);
+        return _childrenHaveWhitespace(children, itemStart);
       case StrongNode(:final List<MarkdownInlineNode> children):
-        return _childrenHaveWhitespace(children);
+        return _childrenHaveWhitespace(children, itemStart);
       case StrikethroughNode(:final List<MarkdownInlineNode> children):
-        return _childrenHaveWhitespace(children);
+        return _childrenHaveWhitespace(children, itemStart);
       case HighlightNode(:final List<MarkdownInlineNode> children):
-        return _childrenHaveWhitespace(children);
+        return _childrenHaveWhitespace(children, itemStart);
       case SubscriptNode(:final List<MarkdownInlineNode> children):
-        return _childrenHaveWhitespace(children);
+        return _childrenHaveWhitespace(children, itemStart);
       case SuperscriptNode(:final List<MarkdownInlineNode> children):
-        return _childrenHaveWhitespace(children);
+        return _childrenHaveWhitespace(children, itemStart);
       case LinkNode(:final List<MarkdownInlineNode> children):
-        return _childrenHaveWhitespace(children);
+        return _childrenHaveWhitespace(children, itemStart);
       case KbdInlineNode(:final List<MarkdownInlineNode> children):
-        return _childrenHaveWhitespace(children);
+        return _childrenHaveWhitespace(children, itemStart);
       case AbbrInlineNode(:final List<MarkdownInlineNode> children):
-        return _childrenHaveWhitespace(children);
+        return _childrenHaveWhitespace(children, itemStart);
     }
   }
 
@@ -4998,6 +5068,8 @@ final class _InlineScanner {
             ),
             span: _span(pos, auto.nextIndex),
           ),
+          textStart: pos,
+          textEnd: auto.nextIndex,
         ),
       );
       return auto.nextIndex;
@@ -5012,7 +5084,11 @@ final class _InlineScanner {
           : 0;
       if (tagHint == 0x62 && options.inlineBreaks && _isBrTag(rawHtml)) {
         _appendActiveItem(
-          _InlineItem.node(InlineBreakNode(span: _span(pos, htmlEnd))),
+          _InlineItem.node(
+            InlineBreakNode(span: _span(pos, htmlEnd)),
+            textStart: pos,
+            textEnd: htmlEnd,
+          ),
         );
         return htmlEnd;
       }
@@ -5031,6 +5107,8 @@ final class _InlineScanner {
             _appendActiveItem(
               _InlineItem.node(
                 AnchorInlineNode(id, span: _span(pos, htmlEnd + 4)),
+                textStart: pos,
+                textEnd: htmlEnd + 4,
               ),
             );
             return htmlEnd + 4;
@@ -5060,7 +5138,9 @@ final class _InlineScanner {
             _pictureRunSteps = _pictureRun!.debugSteps;
           }
           if (picNode != null) {
-            _appendActiveItem(_InlineItem.node(picNode));
+            _appendActiveItem(
+              _InlineItem.node(picNode, textStart: pos, textEnd: closePic + 10),
+            );
             return closePic + 10;
           }
           if (!options.resolveHtml) {
@@ -5085,7 +5165,9 @@ final class _InlineScanner {
             _span(pos, htmlEnd),
           );
           if (imgNode != null) {
-            _appendActiveItem(_InlineItem.node(imgNode));
+            _appendActiveItem(
+              _InlineItem.node(imgNode, textStart: pos, textEnd: htmlEnd),
+            );
             return htmlEnd;
           }
         }
@@ -5105,6 +5187,8 @@ final class _InlineScanner {
                 ),
                 span: _span(pos, closeKbd + 6),
               ),
+              textStart: pos,
+              textEnd: closeKbd + 6,
             ),
           );
           return closeKbd + 6;
@@ -5114,12 +5198,16 @@ final class _InlineScanner {
         _sawRawHtmlInline = true;
       }
       _appendActiveItem(
-        _InlineItem.node(RawHtmlInlineNode(rawHtml, span: _span(pos, htmlEnd))),
+        _InlineItem.node(
+          RawHtmlInlineNode(rawHtml, span: _span(pos, htmlEnd)),
+          textStart: pos,
+          textEnd: htmlEnd,
+        ),
       );
       return htmlEnd;
     }
 
-    _appendText('<', _span(pos, pos + 1));
+    _appendText('<', _span(pos, pos + 1), pos, pos + 1);
     return pos + 1;
   }
 
@@ -5563,7 +5651,9 @@ final class _InlineScanner {
           _span(pos, close + 1),
         );
         if (fnRef != null) {
-          _appendActiveItem(_InlineItem.node(fnRef));
+          _appendActiveItem(
+            _InlineItem.node(fnRef, textStart: pos, textEnd: close + 1),
+          );
           return close + 1;
         }
       }
@@ -5575,17 +5665,23 @@ final class _InlineScanner {
       if (caret) {
         _queueUndefinedFootnote(pos, isImage: isImage);
       }
-      _appendText(isImage ? '![' : '[', _span(pos, pos + markerLen));
+      _appendText(
+        isImage ? '![' : '[',
+        _span(pos, pos + markerLen),
+        pos,
+        pos + markerLen,
+      );
       return pos + markerLen;
     }
 
     final _InlineItem item =
         _InlineItem.node(
             TextNode(isImage ? '![' : '[', span: _span(pos, pos + markerLen)),
+            textStart: pos,
+            textEnd: pos + markerLen,
           )
           ..isBracket = true
           ..bracketIsImage = isImage
-          ..bracketSourcePos = pos
           ..delimStackLen = _delimiterIndices.length
           ..savedDelimTail = _delimTail;
     final int idx = _appendActiveItem(item);
@@ -5634,7 +5730,7 @@ final class _InlineScanner {
         _depthCappedFnClose = -1;
         _recordUndefinedFootnote(fnStart, pos + 1);
       }
-      _appendText(']', _span(pos, pos + 1));
+      _appendText(']', _span(pos, pos + 1), pos, pos + 1);
       return pos + 1;
     }
 
@@ -5646,7 +5742,7 @@ final class _InlineScanner {
         _depthCappedFnClose = -1;
         _recordUndefinedFootnote(fnStart, pos + 1);
       }
-      _appendText(']', _span(pos, pos + 1));
+      _appendText(']', _span(pos, pos + 1), pos, pos + 1);
       return pos + 1;
     }
 
@@ -5680,10 +5776,7 @@ final class _InlineScanner {
           final String explicitLabel = _parsedBracketLabel;
           if (explicitLabel.isEmpty) {
             // Collapsed reference `[foo][]`.
-            refLabel = input.substring(
-              opener.bracketSourcePos + (isImage ? 2 : 1),
-              pos,
-            );
+            refLabel = input.substring(opener.textEnd, pos);
           } else {
             // Full reference `[foo][bar]`.
             refLabel = explicitLabel;
@@ -5694,10 +5787,7 @@ final class _InlineScanner {
 
       // Shortcut reference `[foo]` (note: if `[foo][]` failed above or no `[` follows).
       if (refLabel == null) {
-        refLabel = input.substring(
-          opener.bracketSourcePos + (isImage ? 2 : 1),
-          pos,
-        );
+        refLabel = input.substring(opener.textEnd, pos);
         nextAfterRef = afterBracket;
       }
 
@@ -5729,7 +5819,7 @@ final class _InlineScanner {
         _depthCappedFnClose = -1;
         _recordUndefinedFootnote(fnStart, pos + 1);
       }
-      _appendText(']', _span(pos, pos + 1));
+      _appendText(']', _span(pos, pos + 1), pos, pos + 1);
       return pos + 1;
     }
     if (_depthCappedFnClose == pos) {
@@ -5789,8 +5879,10 @@ final class _InlineScanner {
             alt: alt,
             title: title,
             children: children,
-            span: _span(opener.bracketSourcePos, afterBracket),
+            span: _span(opener.textStart, afterBracket),
           ),
+          textStart: opener.textStart,
+          textEnd: afterBracket,
           inlineDepth: newDepth,
         ),
       );
@@ -5809,8 +5901,10 @@ final class _InlineScanner {
             title: title,
             children: children,
             isAutolink: false,
-            span: _span(opener.bracketSourcePos, afterBracket),
+            span: _span(opener.textStart, afterBracket),
           ),
+          textStart: opener.textStart,
+          textEnd: afterBracket,
           inlineDepth: newDepth,
         ),
       );
@@ -6026,15 +6120,15 @@ final class _InlineScanner {
     final int count = end - pos;
 
     if (delimCu == 0x7E && count >= 3) {
-      _appendText(input.substring(pos, end), _span(pos, end));
+      _appendText(input.substring(pos, end), _span(pos, end), pos, end);
       return end;
     }
     if (delimCu == 0x3D && count != 2) {
-      _appendText(input.substring(pos, end), _span(pos, end));
+      _appendText(input.substring(pos, end), _span(pos, end), pos, end);
       return end;
     }
     if (delimCu == 0x5E && count != 1) {
-      _appendText(input.substring(pos, end), _span(pos, end));
+      _appendText(input.substring(pos, end), _span(pos, end), pos, end);
       return end;
     }
 
@@ -6103,7 +6197,8 @@ final class _InlineScanner {
       origCount: count,
       canOpen: canOpen,
       canClose: canClose,
-      span: _span(pos, end),
+      textStart: pos,
+      textEnd: end,
     )..isDelimiter = true;
     _appendDelimiter(item);
     return end;
@@ -6301,12 +6396,7 @@ final class _InlineScanner {
         freezeResult: true,
       );
 
-      final SourceSpan emSpan = createUncheckedSpan(
-        startOffset: opener.itemSpan.startOffset,
-        endOffset: closer.itemSpan.endOffset,
-        startLine: opener.itemSpan.startLine,
-        endLine: closer.itemSpan.endLine,
-      );
+      final SourceSpan emSpan = _span(opener.textStart, closer.textEnd);
 
       final MarkdownInlineNode wrapped;
       if (opener.delimChar == 0x7E) {
@@ -6317,7 +6407,8 @@ final class _InlineScanner {
                 !_activeRangeHasWhitespace(opener, closerItemIdx))) {
           wrapped = createFrozenSubscriptNode(children: children, span: emSpan);
           if (resolver._tightSubscript) {
-            _noteWhitespaceFree(emSpan.startOffset, emSpan.endOffset);
+            (_whitespaceFreeSubscripts ??= Set<MarkdownInlineNode>.identity())
+                .add(wrapped);
           }
         } else {
           wrapped = createFrozenStrikethroughNode(
@@ -6347,7 +6438,12 @@ final class _InlineScanner {
       // closerItemIdx in O(1), unlinking all interior items without shifting.
       final int wrappedIdx = _items.length;
       _items.add(
-        _InlineItem.node(wrapped, inlineDepth: 1 + maxChildDepth)
+        _InlineItem.node(
+            wrapped,
+            textStart: opener.textStart,
+            textEnd: closer.textEnd,
+            inlineDepth: 1 + maxChildDepth,
+          )
           ..prevActive = openerItemIdx
           ..nextActive = closerItemIdx,
       );
@@ -6395,7 +6491,7 @@ final class _InlineScanner {
         final int dCount = item.delimCount;
         if (dCount > 0) {
           addText = _repeatDelimChar(item.delimChar, dCount);
-          addSpan = item.itemSpan;
+          addSpan = _span(item.textStart, item.textEnd);
         }
       } else if (node is TextNode) {
         if (node.text.isNotEmpty) {
@@ -6411,6 +6507,7 @@ final class _InlineScanner {
         if (buf != null) {
           buf.write(addText);
           final SourceSpan prev = pendingSpan!;
+          _countInlineSpanAllocation();
           pendingSpan = createUncheckedSpan(
             startOffset: prev.startOffset,
             endOffset: span.endOffset,
@@ -6420,6 +6517,7 @@ final class _InlineScanner {
         } else if (pending != null) {
           buf = StringBuffer(pending.text)..write(addText);
           final SourceSpan prev = pendingSpan!;
+          _countInlineSpanAllocation();
           pendingSpan = createUncheckedSpan(
             startOffset: prev.startOffset,
             endOffset: span.endOffset,
