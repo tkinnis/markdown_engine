@@ -42,6 +42,16 @@ const List<CandidateOnlyFlutterWorkload> candidateOnlyFlutterWorkloads =
         ),
         api: 'MarkdownRenderOptions(virtualizeContainerItems: true)',
       ),
+      CandidateOnlyFlutterWorkload(
+        descriptor: FlutterWorkloadDescriptor(
+          id: 'flutter_github_html_heavy_view_first_build',
+          label:
+              'HTML-heavy README MarkdownView.document first build '
+              '(MarkdownOptions.github)',
+          timedSamples: 81,
+        ),
+        api: 'MarkdownOptions(resolveHtml: true) via MarkdownOptions.github()',
+      ),
     ];
 
 /// The report's note on [candidateOnlyFlutterWorkloads]: each id with the

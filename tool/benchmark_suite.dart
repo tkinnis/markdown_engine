@@ -6,17 +6,51 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'src/benchmark_gate.dart';
 import 'src/benchmark_workloads.dart';
 import 'src/cli_args.dart';
+import 'src/github_corpus.dart' show defaultGithubManifestPath;
 
 const String _baselinePath = 'tool/benchmark_baseline.json';
 const String _docsPath = 'doc/BENCHMARKS.md';
+const String _showcasePath = 'doc/SHOWCASE.md';
+
+/// Single owner of the `resolveHtml` preset benchmark rows `(idPrefix, options)`.
+const List<(String, MarkdownOptions)> _resolveHtmlBenchPresets =
+    <(String, MarkdownOptions)>[
+      ('github', MarkdownOptions.github()),
+      ('github_comment', MarkdownOptions.githubComment()),
+    ];
+
+/// Per-row median (`p50`) latency ceilings in microseconds for each preset in
+/// [_resolveHtmlBenchPresets], keyed by the row id after `<idPrefix>_`.
+const Map<String, double> _resolveHtmlPresetRowCeilingsUs = <String, double>{
+  // HTML-heavy README under resolveHtml: 1.5x html_heavy_readme_parse_and_html
+  // (50 ms) for the same ~19 KB document with HTML5 resolution + sanitization.
+  'html_heavy_readme_parse_and_html': 75000.0,
+  // doc/SHOWCASE.md (~14 KB, ~0.75x html_heavy_readme bytes, every construct):
+  // 1.0x html_heavy_readme_parse_and_html (50 ms).
+  'showcase_parse_and_html': 50000.0,
+  // Medium README (~25 KB) wrapped or prefixed with HTML under resolveHtml:
+  // 2.0x medium_doc_parse_and_html (30 ms) for HTML container/open-tag passes.
+  'div_wrapped_readme_parse_and_html': 60000.0,
+  'unclosed_cell_list_parse_and_html': 60000.0,
+  'stray_bold_block_parse_and_html': 60000.0,
+  // 200-chunk stream + finish of stray-<b> README (~25 KB vs ~2.1 KB in
+  // streaming_llm_50_chunks_per_chunk): 12x 5.0 ms = 60.0 ms per chunk.
+  'stray_bold_block_stream_200_chunks': 60000.0,
+  // Mid-document incremental edit in the 1,000-paragraph <div> (~104 KB,
+  // ~0.62x the ~169 KB document incremental_single_paragraph_edit edits, with
+  // the HTML container to track): 1.0x incremental_single_paragraph_edit
+  // (25 ms).
+  'div_paragraphs_mid_edit_incremental': 25000.0,
+};
 
 /// Generous per-workload median (p50) latency ceilings in microseconds designed
 /// to catch catastrophic O(N^2) regressions without flaking on shared CI VMs.
-const Map<String, double> _sanityCeilingsUs = <String, double>{
+final Map<String, double>
+_sanityCeilingsUs = Map<String, double>.unmodifiable(<String, double>{
   'small_doc_parse_and_html': 2000.0, // 2.0 ms for ~1 KB parse + HTML
   'medium_doc_parse_and_html': 30000.0, // 30.0 ms for ~25 KB parse + HTML
   'html_heavy_readme_parse_and_html':
-      50000.0, // 50.0 ms for ~28 KB HTML-heavy README
+      50000.0, // 50.0 ms for ~19 KB HTML-heavy README
   'large_doc_5000_lines_parse': 200000.0, // 200.0 ms for ~5,000-line parse
   'k56_5000_lines_parse': 250000.0, // 250.0 ms for K56 ~5,000-line parse
   'guide_550kb_parse': 600000.0, // 600.0 ms for ~550 KB guide parse
@@ -27,7 +61,10 @@ const Map<String, double> _sanityCeilingsUs = <String, double>{
   'incremental_metadata_edit': 25000.0, // 25.0 ms metadata incremental edit
   'suffix_identity_after_edit': 35000.0, // 35.0 ms top-of-doc edit on K56
   'streaming_llm_50_chunks_per_chunk': 5000.0, // 5.0 ms average per chunk
-};
+  for (final (String idPrefix, MarkdownOptions _) in _resolveHtmlBenchPresets)
+    for (final String suffix in _resolveHtmlPresetRowCeilingsUs.keys)
+      '${idPrefix}_$suffix': _resolveHtmlPresetRowCeilingsUs[suffix]!,
+});
 
 const double _minIncrementalReusedRatio = 0.90;
 const double _minIncrementalSpeedup = 2.0;
@@ -465,6 +502,10 @@ List<BenchmarkResult> runBenchmarkWorkloads(List<BenchmarkWorkload> workloads) {
   return _measurePrepared(workload: workload, prepared: prepared);
 }
 
+/// Per-workload median (`p50`) sanity ceilings in microseconds checked by
+/// `--check-regressions`.
+Map<String, double> get benchmarkSanityCeilingsUs => _sanityCeilingsUs;
+
 /// Builds the suite's isolated [BenchmarkWorkload] descriptors without
 /// constructing any workload fixtures upfront.
 List<BenchmarkWorkload> buildSuiteWorkloads({bool tiny = false}) {
@@ -590,7 +631,7 @@ List<BenchmarkWorkload> _buildSuiteWorkloads({
       batchIterations: tiny ? 1 : 25,
       buildFixture: () => _prepareMediumWorkload(engine),
     ),
-    // 3. HTML-heavy README (~28 KB) full parse + toHtml().
+    // 3. HTML-heavy README (~19 KB) full parse + toHtml().
     BenchmarkWorkload(
       id: 'html_heavy_readme_parse_and_html',
       label: 'HTML-heavy README parse + toHtml',
@@ -716,7 +757,106 @@ List<BenchmarkWorkload> _buildSuiteWorkloads({
         onStats: onStreamingStats,
       ),
     ),
+    // 14-27. resolveHtml preset rows (.github() and .githubComment()).
+    ..._buildResolveHtmlPresetWorkloads(tiny: tiny),
   ];
+}
+
+List<BenchmarkWorkload> _buildResolveHtmlPresetWorkloads({required bool tiny}) {
+  final List<BenchmarkWorkload> workloads = <BenchmarkWorkload>[];
+  for (final (String idPrefix, MarkdownOptions presetOptions)
+      in _resolveHtmlBenchPresets) {
+    workloads.addAll(<BenchmarkWorkload>[
+      BenchmarkWorkload(
+        id: '${idPrefix}_html_heavy_readme_parse_and_html',
+        label: '$idPrefix HTML-heavy README parse + toHtml',
+        warmupSamples: tiny ? _tinyWarmupSamples : 4,
+        samples: tiny ? _tinyMeasuredSamples : 25,
+        batchIterations: tiny ? 1 : 20,
+        buildFixture: () => _preparePresetParseAndHtmlWorkload(
+          presetLabel: idPrefix,
+          options: presetOptions,
+          documentLabel: 'HTML-heavy README',
+          buildDocument: buildHtmlHeavyReadmeDocument,
+        ),
+      ),
+      BenchmarkWorkload(
+        id: '${idPrefix}_showcase_parse_and_html',
+        label: '$idPrefix SHOWCASE parse + toHtml',
+        warmupSamples: tiny ? _tinyWarmupSamples : 4,
+        samples: tiny ? _tinyMeasuredSamples : 25,
+        batchIterations: tiny ? 1 : 25,
+        buildFixture: () => _preparePresetParseAndHtmlWorkload(
+          presetLabel: idPrefix,
+          options: presetOptions,
+          documentLabel: 'doc/SHOWCASE.md',
+          buildDocument: _readShowcaseDocument,
+        ),
+      ),
+      BenchmarkWorkload(
+        id: '${idPrefix}_div_wrapped_readme_parse_and_html',
+        label: '$idPrefix div-wrapped README parse + toHtml',
+        warmupSamples: tiny ? _tinyWarmupSamples : 4,
+        samples: tiny ? _tinyMeasuredSamples : 25,
+        batchIterations: tiny ? 1 : 25,
+        buildFixture: () => _preparePresetParseAndHtmlWorkload(
+          presetLabel: idPrefix,
+          options: presetOptions,
+          documentLabel: '<div>-wrapped medium README',
+          buildDocument: buildDivWrappedReadmeDocument,
+        ),
+      ),
+      BenchmarkWorkload(
+        id: '${idPrefix}_unclosed_cell_list_parse_and_html',
+        label: '$idPrefix unclosed-td list README parse + toHtml',
+        warmupSamples: tiny ? _tinyWarmupSamples : 4,
+        samples: tiny ? _tinyMeasuredSamples : 25,
+        batchIterations: tiny ? 1 : 25,
+        buildFixture: () => _preparePresetParseAndHtmlWorkload(
+          presetLabel: idPrefix,
+          options: presetOptions,
+          documentLabel: 'unclosed-<td> list item + medium README',
+          buildDocument: buildUnclosedCellListDocument,
+        ),
+      ),
+      BenchmarkWorkload(
+        id: '${idPrefix}_stray_bold_block_parse_and_html',
+        label: '$idPrefix stray-<b> README parse + toHtml',
+        warmupSamples: tiny ? _tinyWarmupSamples : 4,
+        samples: tiny ? _tinyMeasuredSamples : 25,
+        batchIterations: tiny ? 1 : 25,
+        buildFixture: () => _preparePresetParseAndHtmlWorkload(
+          presetLabel: idPrefix,
+          options: presetOptions,
+          documentLabel: 'stray <b> HTML block + medium README',
+          buildDocument: buildStrayBoldBlockDocument,
+        ),
+      ),
+      BenchmarkWorkload(
+        id: '${idPrefix}_stray_bold_block_stream_200_chunks',
+        label: '$idPrefix stray-<b> stream (avg / 200 chunks)',
+        warmupSamples: tiny ? _tinyWarmupSamples : 4,
+        samples: tiny ? _tinyMeasuredSamples : 25,
+        batchIterations: tiny ? 1 : 2,
+        buildFixture: () => _preparePresetStrayBoldStreamingWorkload(
+          presetLabel: idPrefix,
+          options: presetOptions,
+        ),
+      ),
+      BenchmarkWorkload(
+        id: '${idPrefix}_div_paragraphs_mid_edit_incremental',
+        label: '$idPrefix 1k-paragraph <div> mid edit',
+        warmupSamples: tiny ? _tinyWarmupSamples : 4,
+        samples: tiny ? _tinyMeasuredSamples : 25,
+        batchIterations: tiny ? 1 : 25,
+        buildFixture: () => _preparePresetDivParagraphsIncrementalWorkload(
+          presetLabel: idPrefix,
+          options: presetOptions,
+        ),
+      ),
+    ]);
+  }
+  return workloads;
 }
 
 PreparedBenchmarkWorkload _prepareSmallWorkload(MarkdownEngine engine) {
@@ -734,7 +874,7 @@ PreparedBenchmarkWorkload _prepareSmallWorkload(MarkdownEngine engine) {
 }
 
 PreparedBenchmarkWorkload _prepareMediumWorkload(MarkdownEngine engine) {
-  final String mediumDoc = _buildMediumDocument();
+  final String mediumDoc = buildMediumReadmeDocument();
   final int mediumBytes = utf8.encode(mediumDoc).length;
   final int lineCount = _countLines(mediumDoc);
   return PreparedBenchmarkWorkload(
@@ -1148,12 +1288,12 @@ PreparedBenchmarkWorkload _prepareSuffixIdentityWorkload({
 
 (int, int) _verifyStreamingFixture({
   required MarkdownEngine engine,
-  required MarkdownOptions gfmOptions,
+  required MarkdownOptions options,
   required _StreamingFixture streamingFixture,
 }) {
   final StreamingMarkdownController verifyStream = StreamingMarkdownController(
     engine: engine,
-    options: gfmOptions,
+    options: options,
   );
   for (final String chunk in streamingFixture.chunks) {
     verifyStream.append(chunk);
@@ -1165,7 +1305,8 @@ PreparedBenchmarkWorkload _prepareSuffixIdentityWorkload({
   );
   if (finalStreamDoc.toHtml() != expectedStreamDoc.toHtml()) {
     throw StateError(
-      'Streaming finish() HTML diverged from full parse HTML on 50-chunk fixture.',
+      'Streaming finish() HTML diverged from full parse HTML on '
+      '${streamingFixture.chunks.length}-chunk fixture.',
     );
   }
   return (settledBeforeFinish, finalStreamDoc.blocks.length);
@@ -1181,7 +1322,7 @@ PreparedBenchmarkWorkload _prepareStreamingWorkload({
   final int lineCount = _countLines(streamingFixture.fullSource);
   final (int settled, int finalBlocks) = _verifyStreamingFixture(
     engine: engine,
-    gfmOptions: gfmOptions,
+    options: gfmOptions,
     streamingFixture: streamingFixture,
   );
   final List<String> chunks = streamingFixture.chunks;
@@ -1214,6 +1355,158 @@ PreparedBenchmarkWorkload _prepareStreamingWorkload({
         acc ^= doc.blocks.length;
       }
       return acc;
+    },
+  );
+}
+
+/// The text of `doc/SHOWCASE.md` in the nearest directory, from the current
+/// one upward, that holds it beside [defaultGithubManifestPath]: the
+/// repository root whether the suite runs from there or from a package.
+String _readShowcaseDocument() {
+  Directory dir = Directory.current.absolute;
+  while (true) {
+    final File candidate = File('${dir.path}/$_showcasePath');
+    if (candidate.existsSync() &&
+        File('${dir.path}/$defaultGithubManifestPath').existsSync()) {
+      return candidate.readAsStringSync();
+    }
+    final Directory parent = dir.parent;
+    if (parent.path == dir.path) {
+      break;
+    }
+    dir = parent;
+  }
+  throw StateError(
+    'Unable to locate $_showcasePath from ${Directory.current.path}.',
+  );
+}
+
+PreparedBenchmarkWorkload _preparePresetParseAndHtmlWorkload({
+  required String presetLabel,
+  required MarkdownOptions options,
+  required String documentLabel,
+  required String Function() buildDocument,
+}) {
+  final MarkdownEngine presetEngine = MarkdownEngine(defaultOptions: options);
+  final String doc = buildDocument();
+  final int docBytes = utf8.encode(doc).length;
+  final int lineCount = _countLines(doc);
+  return PreparedBenchmarkWorkload(
+    description:
+        '$presetLabel resolveHtml parse and HTML serialization of '
+        '$documentLabel (${_fmtBytes(docBytes)}, $lineCount lines)',
+    payloadBytes: docBytes,
+    lineCount: lineCount,
+    operation: () => presetEngine.parse(doc).toHtml().length,
+  );
+}
+
+PreparedBenchmarkWorkload _preparePresetStrayBoldStreamingWorkload({
+  required String presetLabel,
+  required MarkdownOptions options,
+}) {
+  const int chunkCount = 200;
+  final MarkdownEngine presetEngine = MarkdownEngine(defaultOptions: options);
+  final String fullSource = buildStrayBoldBlockDocument();
+  final int streamBytes = utf8.encode(fullSource).length;
+  final int lineCount = _countLines(fullSource);
+  final List<String> chunks = <String>[];
+  final int totalLen = fullSource.length;
+  for (int i = 0; i < chunkCount; i++) {
+    final int start = (i * totalLen) ~/ chunkCount;
+    final int end = ((i + 1) * totalLen) ~/ chunkCount;
+    chunks.add(fullSource.substring(start, end));
+  }
+  final _StreamingFixture streamingFixture = _StreamingFixture(
+    fullSource: fullSource,
+    chunks: chunks,
+  );
+  final (int settled, int finalBlocks) = _verifyStreamingFixture(
+    engine: presetEngine,
+    options: options,
+    streamingFixture: streamingFixture,
+  );
+  final StreamingMarkdownController benchStream = StreamingMarkdownController(
+    engine: presetEngine,
+    options: options,
+  );
+  return PreparedBenchmarkWorkload(
+    description:
+        '$presetLabel average per-chunk streaming + finish latency across '
+        '$chunkCount equal chunks of stray-<b> README '
+        '(${_fmtBytes(streamBytes)} total, '
+        '$settled/$finalBlocks settled blocks before finish)',
+    payloadBytes: streamBytes,
+    lineCount: lineCount,
+    unitDivisor: chunkCount,
+    throughputBytesPerUnit: streamBytes / chunkCount,
+    operation: () {
+      int acc = 0;
+      benchStream.reset();
+      for (final String chunk in chunks) {
+        final MarkdownDocument doc = benchStream.append(chunk);
+        acc ^= doc.blocks.length;
+      }
+      acc ^= benchStream.finish().blocks.length;
+      return acc;
+    },
+  );
+}
+
+PreparedBenchmarkWorkload _preparePresetDivParagraphsIncrementalWorkload({
+  required String presetLabel,
+  required MarkdownOptions options,
+}) {
+  final MarkdownEngine presetEngine = MarkdownEngine(defaultOptions: options);
+  final IncrementalMarkdownParser incrementalParser = IncrementalMarkdownParser(
+    engine: presetEngine,
+  );
+  final String baseSource = buildDivParagraphsDocument();
+  const String needle = 'Paragraph 500 exercises';
+  const String replacement = 'Paragraph 500 verifies updated';
+  final int editStart = baseSource.indexOf(needle);
+  if (editStart < 0) {
+    throw StateError('Target paragraph 500 missing in div-paragraphs fixture.');
+  }
+  final String editedSource =
+      '${baseSource.substring(0, editStart)}'
+      '$replacement'
+      '${baseSource.substring(editStart + needle.length)}';
+  final MarkdownTextEdit edit = MarkdownTextEdit(
+    startOffset: editStart,
+    oldEndOffset: editStart + needle.length,
+    newEndOffset: editStart + replacement.length,
+  );
+  final int payloadBytes = utf8.encode(baseSource).length;
+  final int lineCount = _countLines(baseSource);
+  final MarkdownDocument baseDoc = presetEngine.parse(baseSource);
+  final int verifiedBlocks = () {
+    final IncrementalParseResult verified = incrementalParser.parseIncremental(
+      editedSource,
+      previousDocument: baseDoc,
+      edit: edit,
+    );
+    if (verified.document.toHtml() !=
+        presetEngine.parse(editedSource).toHtml()) {
+      throw StateError(
+        '$presetLabel div-paragraphs incremental parse diverged from full parse HTML.',
+      );
+    }
+    return verified.document.blocks.length;
+  }();
+  return PreparedBenchmarkWorkload(
+    description:
+        '$presetLabel incremental edit inside paragraph 500 of the '
+        '1,000-paragraph <div> document ($lineCount lines, $verifiedBlocks blocks)',
+    payloadBytes: payloadBytes,
+    lineCount: lineCount,
+    operation: () {
+      final IncrementalParseResult res = incrementalParser.parseIncremental(
+        editedSource,
+        previousDocument: baseDoc,
+        edit: edit,
+      );
+      return res.document.blocks.length ^ res.reusedBlockCount;
     },
   );
 }
@@ -1339,76 +1632,6 @@ final String html = doc.toHtml();
 
 > Keeping parsing and rendering strictly pure-Dart avoids WebView cold-start latency and guarantees identical HTML output across CLI, server, mobile, and desktop builds.
 ''';
-}
-
-String _buildMediumDocument() {
-  final StringBuffer out = StringBuffer()
-    ..writeln('# Platform SDK Reference Manual')
-    ..writeln()
-    ..writeln(
-      'A deterministic, pure-Dart **CommonMark 0.31.2** and **GitHub Flavored Markdown** '
-      'pipeline designed for *high-throughput* document rendering, live editors, and '
-      'streaming feeds without WebView overhead. Explore the '
-      '[API docs](https://example.com/api), inspect https://example.com/status, '
-      'or review ~~legacy DOM hooks~~ modern sliver rendering.',
-    )
-    ..writeln();
-
-  for (int section = 1; section <= 19; section++) {
-    out
-      ..writeln('## $section. Subsystem Module $section')
-      ..writeln()
-      ..writeln(
-        'Module **$section** validates incoming payloads against `MarkdownBudgets` '
-        'and produces immutable `MarkdownBlockNode` trees. Every heading, list item, '
-        'and table cell preserves its *1-based line span* and sanitizes unsafe URIs '
-        'such as [safe docs](https://example.com/modules/$section "Module $section Docs") '
-        'while keeping `inline_code_$section()` crisp.',
-      )
-      ..writeln()
-      ..writeln('| Option | Default | Type | Behavior |')
-      ..writeln('| :--- | :---: | :--- | ---: |')
-      ..writeln(
-        '| `gfmTables` | `true` | `bool` | Parses aligned pipe tables in section $section |',
-      )
-      ..writeln(
-        '| `gfmStrikethrough` | `true` | `bool` | Resolves ~~deleted spans~~ into `<del>` |',
-      )
-      ..writeln(
-        '| `sanitizeUrls` | `true` | `bool` | Enforces `MarkdownUrlPolicy` on links & images |',
-      )
-      ..writeln(
-        '| `maxNestingDepth` | `64` | `int` | Caps nested blockquotes and emphasis runs |',
-      )
-      ..writeln()
-      ..writeln('```dart')
-      ..writeln('void runModule$section(MarkdownEngine engine, String input) {')
-      ..writeln(
-        '  final MarkdownDocument doc = engine.parse(input, options: const MarkdownOptions.gfm());',
-      )
-      ..writeln('  final String html = doc.toHtml();')
-      ..writeln('  assert(html.isNotEmpty);')
-      ..writeln('}')
-      ..writeln('```')
-      ..writeln()
-      ..writeln(
-        '- [x] Verified CommonMark phase-1 container closure ($section)',
-      )
-      ..writeln(
-        '- [x] Verified phase-2 delimiter stack resolution with **nested *emphasis***',
-      )
-      ..writeln(
-        '- [ ] Benchmark custom theme tokens for dark/light contrast ($section)',
-      )
-      ..writeln()
-      ..writeln(
-        '> Subsystem $section runs synchronously in memory with zero filesystem I/O and '
-        'deterministic output across Dart VM and native AOT binaries.',
-      )
-      ..writeln();
-  }
-
-  return out.toString();
 }
 
 _LargeFixture _buildLargeDocumentFixture({int targetSection = 104}) {

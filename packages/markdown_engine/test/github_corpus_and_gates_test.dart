@@ -8,6 +8,7 @@ import '../../../tool/benchmark_suite.dart' hide main;
 import '../../../tool/generate_emoji.dart'
     show gemojiCommit, gemojiDbSha256, gemojiLicenseSha256, gemojiTag;
 import '../../../tool/src/benchmark_gate.dart';
+import '../../../tool/src/benchmark_workloads.dart';
 import '../../../tool/src/default_options_golden.dart';
 import '../../../tool/src/github_corpus.dart';
 import '../../../tool/src/github_corpus_capture.dart';
@@ -1735,7 +1736,7 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
         final List<BenchmarkWorkload> rawSuite = buildSuiteWorkloads(
           tiny: true,
         );
-        expect(rawSuite.length, 13);
+        expect(rawSuite.length, 27);
         for (final BenchmarkWorkload w in rawSuite) {
           expect(w.warmupSamples, greaterThanOrEqualTo(2));
           expect(w.samples, greaterThanOrEqualTo(3));
@@ -1775,7 +1776,7 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
         final List<BenchmarkResult> suiteResults = runBenchmarkWorkloads(
           instrumentedSuite,
         );
-        expect(suiteResults.length, 13);
+        expect(suiteResults.length, 27);
         expect(suiteLifecycle, <String>[
           for (final BenchmarkWorkload w in rawSuite) ...<String>[
             'build:${w.id}',
@@ -1789,6 +1790,169 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
         ]);
       },
     );
+
+    test('buildSuiteWorkloads includes the fourteen resolveHtml preset rows '
+        'with sanity ceilings', () {
+      // Mutation: delete one per-row ceiling entry, or drop github_comment.
+      const List<String> expectedIds = <String>[
+        'github_html_heavy_readme_parse_and_html',
+        'github_showcase_parse_and_html',
+        'github_div_wrapped_readme_parse_and_html',
+        'github_unclosed_cell_list_parse_and_html',
+        'github_stray_bold_block_parse_and_html',
+        'github_stray_bold_block_stream_200_chunks',
+        'github_div_paragraphs_mid_edit_incremental',
+        'github_comment_html_heavy_readme_parse_and_html',
+        'github_comment_showcase_parse_and_html',
+        'github_comment_div_wrapped_readme_parse_and_html',
+        'github_comment_unclosed_cell_list_parse_and_html',
+        'github_comment_stray_bold_block_parse_and_html',
+        'github_comment_stray_bold_block_stream_200_chunks',
+        'github_comment_div_paragraphs_mid_edit_incremental',
+      ];
+      final List<String> suiteIds = buildSuiteWorkloads()
+          .map((BenchmarkWorkload w) => w.id)
+          .toList();
+      final Map<String, double> ceilings = benchmarkSanityCeilingsUs;
+      for (final String id in expectedIds) {
+        expect(
+          suiteIds.where((String candidate) => candidate == id).length,
+          1,
+          reason: id,
+        );
+      }
+      for (final String id in suiteIds) {
+        expect(ceilings.containsKey(id), isTrue, reason: id);
+        expect(ceilings[id], greaterThan(0.0), reason: id);
+      }
+    });
+
+    test('resolveHtml parse_and_html rows measure preset toHtml lengths', () {
+      // Mutation: swap _resolveHtmlBenchPresets options, or use blocks.length.
+      const MarkdownEngine githubEngine = MarkdownEngine(
+        defaultOptions: MarkdownOptions.github(),
+      );
+      const MarkdownEngine githubCommentEngine = MarkdownEngine(
+        defaultOptions: MarkdownOptions.githubComment(),
+      );
+      final Map<String, String> documentsBySuffix = <String, String>{
+        'html_heavy_readme_parse_and_html': buildHtmlHeavyReadmeDocument(),
+        'showcase_parse_and_html': readRepoFile('doc/SHOWCASE.md'),
+        'div_wrapped_readme_parse_and_html': buildDivWrappedReadmeDocument(),
+        'unclosed_cell_list_parse_and_html': buildUnclosedCellListDocument(),
+        'stray_bold_block_parse_and_html': buildStrayBoldBlockDocument(),
+      };
+      expect(
+        documentsBySuffix.values.any(
+          (String doc) =>
+              githubEngine.parse(doc).toHtml().length !=
+              githubCommentEngine.parse(doc).toHtml().length,
+        ),
+        isTrue,
+      );
+      final List<BenchmarkWorkload> suite = buildSuiteWorkloads(tiny: true);
+      final List<BenchmarkWorkload> parseWorkloads = suite
+          .where(
+            (BenchmarkWorkload w) =>
+                w.id.startsWith('github_') && w.id.endsWith('_parse_and_html'),
+          )
+          .toList();
+      expect(parseWorkloads, hasLength(10));
+      for (final BenchmarkWorkload workload in parseWorkloads) {
+        final bool isComment = workload.id.startsWith('github_comment_');
+        final MarkdownEngine expectedEngine = isComment
+            ? githubCommentEngine
+            : githubEngine;
+        final String suffix = isComment
+            ? workload.id.substring('github_comment_'.length)
+            : workload.id.substring('github_'.length);
+        final String? doc = documentsBySuffix[suffix];
+        expect(doc, isNotNull, reason: workload.id);
+        final PreparedBenchmarkWorkload prepared = workload.buildFixture();
+        expect(
+          prepared.operation(),
+          expectedEngine.parse(doc!).toHtml().length,
+          reason: workload.id,
+        );
+      }
+    });
+
+    test('resolveHtml streaming rows set unitDivisor to 200 chunks', () {
+      // Mutation: set chunkCount = 50 on the stray-bold streaming fixture.
+      final List<BenchmarkWorkload> suite = buildSuiteWorkloads(tiny: true);
+      final List<BenchmarkWorkload> streamWorkloads = suite
+          .where(
+            (BenchmarkWorkload w) =>
+                w.id.endsWith('_stray_bold_block_stream_200_chunks'),
+          )
+          .toList();
+      expect(
+        streamWorkloads.map((BenchmarkWorkload w) => w.id).toList(),
+        <String>[
+          'github_stray_bold_block_stream_200_chunks',
+          'github_comment_stray_bold_block_stream_200_chunks',
+        ],
+      );
+      for (final BenchmarkWorkload workload in streamWorkloads) {
+        final PreparedBenchmarkWorkload prepared = workload.buildFixture();
+        expect(prepared.unitDivisor, 200, reason: workload.id);
+      }
+    });
+
+    test('resolveHtml benchmark document builders hold their named HTML shapes '
+        'under MarkdownOptions.github()', () {
+      // Mutation: drop ..writeln() between paragraphs or drop closing </div>.
+      const MarkdownEngine engine = MarkdownEngine(
+        defaultOptions: MarkdownOptions.github(),
+      );
+
+      final String divWrappedSource = buildDivWrappedReadmeDocument();
+      final MarkdownDocument divWrappedDoc = engine.parse(divWrappedSource);
+      expect(divWrappedDoc.source.startsWith('<div>\n\n'), isTrue);
+      expect(divWrappedDoc.source.endsWith('\n\n</div>\n'), isTrue);
+      expect(divWrappedDoc.blocks, isNotEmpty);
+
+      final String divParagraphsSource = buildDivParagraphsDocument();
+      final MarkdownDocument divParagraphsDoc = engine.parse(
+        divParagraphsSource,
+      );
+      expect(divParagraphsDoc.source.startsWith('<div>\n\n'), isTrue);
+      expect(divParagraphsDoc.source.endsWith('\n\n</div>\n'), isTrue);
+      final List<String> paragraphLines = divParagraphsDoc.source.split('\n');
+      final int paragraphLineCount = paragraphLines
+          .where((String line) => line.startsWith('Paragraph '))
+          .length;
+      expect(paragraphLineCount, 1000);
+      for (int i = 1; i < paragraphLines.length; i++) {
+        expect(
+          paragraphLines[i - 1].isNotEmpty && paragraphLines[i].isNotEmpty,
+          isFalse,
+          reason: 'line $i',
+        );
+      }
+
+      final String unclosedCellSource = buildUnclosedCellListDocument();
+      final MarkdownDocument unclosedCellDoc = engine.parse(unclosedCellSource);
+      expect(unclosedCellDoc.blocks.length, greaterThan(1));
+      expect(unclosedCellDoc.blocks.first, isA<ListNode>());
+      final ListNode firstList = unclosedCellDoc.blocks.first as ListNode;
+      final ListItemNode firstItem = firstList.items.first;
+      final String firstItemSource = unclosedCellDoc.source.substring(
+        firstItem.span.startOffset,
+        firstItem.span.endOffset,
+      );
+      expect(firstItemSource, contains('<td>'));
+      expect(firstItemSource, isNot(contains('</td>')));
+
+      final String strayBoldSource = buildStrayBoldBlockDocument();
+      final MarkdownDocument strayBoldDoc = engine.parse(strayBoldSource);
+      expect(strayBoldDoc.blocks.length, greaterThan(1));
+      expect(strayBoldDoc.blocks.first, isA<HtmlBlockNode>());
+      final HtmlBlockNode strayBoldBlock =
+          strayBoldDoc.blocks.first as HtmlBlockNode;
+      expect(strayBoldBlock.literal, contains('<b>'));
+      expect(strayBoldBlock.literal, isNot(contains('</b>')));
+    });
 
     test(
       'doc/COVERAGE.md matches computeCoverageMarkdown from live evaluation',

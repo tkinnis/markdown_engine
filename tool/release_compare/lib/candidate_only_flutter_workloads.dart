@@ -6,8 +6,10 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 
+import 'benchmark_workloads.dart';
 import 'candidate_only_workloads.dart';
 import 'core_workloads.dart';
+import 'flutter_workloads.dart' show measureWidgetFirstBuild;
 
 /// Runs the candidate-only Flutter workload [id] against the packages this
 /// library is built with: [warmupSamples] unmeasured passes, then [samples]
@@ -47,6 +49,24 @@ Future<WorkloadRoundSample> runCandidateOnlyFlutterWorkload({
         ),
         warmupSamples: warmupSamples,
         samples: samples,
+      );
+    case 'flutter_github_html_heavy_view_first_build':
+      final MarkdownDocument githubDocument = const MarkdownEngine().parse(
+        buildHtmlHeavyReadmeDocument(),
+        options: const MarkdownOptions.github(),
+      );
+      return measureWidgetFirstBuild(
+        tester: tester,
+        id: id,
+        label: workload.descriptor.label,
+        warmupSamples: warmupSamples,
+        samples: samples,
+        buildChild: (int seed) => MarkdownView.document(
+          key: ValueKey<String>('github_html_heavy_$seed'),
+          document: githubDocument,
+          theme: const MarkdownThemeData.light(),
+          delegates: const MarkdownBuilderDelegates(),
+        ),
       );
     default:
       throw StateError('Unhandled candidate-only Flutter workload id "$id".');

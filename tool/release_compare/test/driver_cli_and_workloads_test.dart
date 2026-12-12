@@ -299,7 +299,7 @@ void main() {
           for (final FlutterWorkloadDescriptor d in flutterWorkloadDescriptors)
             d.id,
         };
-        expect(candidateOnlyFlutterWorkloads, hasLength(2));
+        expect(candidateOnlyFlutterWorkloads, hasLength(3));
         for (final CandidateOnlyFlutterWorkload w
             in candidateOnlyFlutterWorkloads) {
           expect(compared, isNot(contains(w.descriptor.id)));
@@ -348,9 +348,12 @@ void main() {
               '  - Candidate-only, not compared: flutter_container_items_open '
               '(MarkdownRenderOptions(virtualizeContainerItems: false)), '
               'flutter_container_items_open_virtual '
-              '(MarkdownRenderOptions(virtualizeContainerItems: true)). They '
-              'exercise API 0.2.1 lacks, so no side of a run builds or times '
-              'them and no verdict covers them.',
+              '(MarkdownRenderOptions(virtualizeContainerItems: true)), '
+              'flutter_github_html_heavy_view_first_build '
+              '(MarkdownOptions(resolveHtml: true) via '
+              'MarkdownOptions.github()). They exercise API 0.2.1 lacks, so '
+              'no side of a run builds or times them and no verdict covers '
+              'them.',
             ),
           );
         }

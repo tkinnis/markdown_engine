@@ -83,7 +83,79 @@ final class SuffixIdentityTelemetry {
   };
 }
 
-/// Builds an HTML-heavy ~28 KB README exercising `<div align>`, `<picture>`,
+/// Builds the ~25 KB multi-section README document with GFM pipe tables,
+/// fenced code blocks, task lists, block quotes, and links.
+String buildMediumReadmeDocument() {
+  final StringBuffer out = StringBuffer()
+    ..writeln('# Platform SDK Reference Manual')
+    ..writeln()
+    ..writeln(
+      'A deterministic, pure-Dart **CommonMark 0.31.2** and **GitHub Flavored Markdown** '
+      'pipeline designed for *high-throughput* document rendering, live editors, and '
+      'streaming feeds without WebView overhead. Explore the '
+      '[API docs](https://example.com/api), inspect https://example.com/status, '
+      'or review ~~legacy DOM hooks~~ modern sliver rendering.',
+    )
+    ..writeln();
+
+  for (int section = 1; section <= 19; section++) {
+    out
+      ..writeln('## $section. Subsystem Module $section')
+      ..writeln()
+      ..writeln(
+        'Module **$section** validates incoming payloads against `MarkdownBudgets` '
+        'and produces immutable `MarkdownBlockNode` trees. Every heading, list item, '
+        'and table cell preserves its *1-based line span* and sanitizes unsafe URIs '
+        'such as [safe docs](https://example.com/modules/$section "Module $section Docs") '
+        'while keeping `inline_code_$section()` crisp.',
+      )
+      ..writeln()
+      ..writeln('| Option | Default | Type | Behavior |')
+      ..writeln('| :--- | :---: | :--- | ---: |')
+      ..writeln(
+        '| `gfmTables` | `true` | `bool` | Parses aligned pipe tables in section $section |',
+      )
+      ..writeln(
+        '| `gfmStrikethrough` | `true` | `bool` | Resolves ~~deleted spans~~ into `<del>` |',
+      )
+      ..writeln(
+        '| `sanitizeUrls` | `true` | `bool` | Enforces `MarkdownUrlPolicy` on links & images |',
+      )
+      ..writeln(
+        '| `maxNestingDepth` | `64` | `int` | Caps nested blockquotes and emphasis runs |',
+      )
+      ..writeln()
+      ..writeln('```dart')
+      ..writeln('void runModule$section(MarkdownEngine engine, String input) {')
+      ..writeln(
+        '  final MarkdownDocument doc = engine.parse(input, options: const MarkdownOptions.gfm());',
+      )
+      ..writeln('  final String html = doc.toHtml();')
+      ..writeln('  assert(html.isNotEmpty);')
+      ..writeln('}')
+      ..writeln('```')
+      ..writeln()
+      ..writeln(
+        '- [x] Verified CommonMark phase-1 container closure ($section)',
+      )
+      ..writeln(
+        '- [x] Verified phase-2 delimiter stack resolution with **nested *emphasis***',
+      )
+      ..writeln(
+        '- [ ] Benchmark custom theme tokens for dark/light contrast ($section)',
+      )
+      ..writeln()
+      ..writeln(
+        '> Subsystem $section runs synchronously in memory with zero filesystem I/O and '
+        'deterministic output across Dart VM and native AOT binaries.',
+      )
+      ..writeln();
+  }
+
+  return out.toString();
+}
+
+/// Builds an HTML-heavy ~19 KB README exercising `<div align>`, `<picture>`,
 /// badge `<a href><img></a>`, HTML `<table>`, `<details>`, `<kbd>`, `<dl>`, and
 /// `<figure>` blocks mixed with GFM prose.
 String buildHtmlHeavyReadmeDocument() {
@@ -161,6 +233,44 @@ String buildHtmlHeavyReadmeDocument() {
       ..writeln();
   }
 
+  return out.toString();
+}
+
+/// Builds the ~25 KB medium README wrapped in a top-level `<div>` and `</div>`
+/// separated by blank lines.
+String buildDivWrappedReadmeDocument() {
+  final String medium = buildMediumReadmeDocument().trimRight();
+  return '<div>\n\n$medium\n\n</div>\n';
+}
+
+/// Builds a document with `- <table><tr><td>cell` as its first list item,
+/// followed by a blank line and the ~25 KB medium README.
+String buildUnclosedCellListDocument() {
+  return '- <table><tr><td>cell\n\n${buildMediumReadmeDocument()}';
+}
+
+/// Builds a document with a standalone `<b>` HTML block line, a blank line,
+/// and the ~25 KB medium README.
+String buildStrayBoldBlockDocument() {
+  return '<b>\n\n${buildMediumReadmeDocument()}';
+}
+
+/// Builds a `<div>`-wrapped document holding [paragraphs] one-line paragraphs
+/// separated by blank lines, closed by a blank line and `</div>`.
+String buildDivParagraphsDocument({int paragraphs = 1000}) {
+  RangeError.checkNotNegative(paragraphs, 'paragraphs');
+  final StringBuffer out = StringBuffer()
+    ..writeln('<div>')
+    ..writeln();
+  for (int i = 1; i <= paragraphs; i++) {
+    out
+      ..writeln(
+        'Paragraph $i exercises incremental updates inside an HTML '
+        'container with **strong** text and `span_$i`.',
+      )
+      ..writeln();
+  }
+  out.writeln('</div>');
   return out.toString();
 }
 
