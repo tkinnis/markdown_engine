@@ -2292,7 +2292,8 @@ bool _sameHtmlResolutionConfig(MarkdownOptions a, MarkdownOptions b) {
       a.explicitHeadingIds == b.explicitHeadingIds &&
       a.gfmAutolinks == b.gfmAutolinks &&
       a.gfmTagFilter == b.gfmTagFilter &&
-      a.htmlTagSet == b.htmlTagSet;
+      a.htmlTagSet == b.htmlTagSet &&
+      a.githubSurface == b.githubSurface;
 }
 
 /// Package-internal check returning whether [prev] and [options] share

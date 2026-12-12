@@ -39,6 +39,7 @@ const MarkdownOptions _expectedGithub = MarkdownOptions(
   inlineBreaks: true,
   resolveHtml: true,
   htmlTagSet: MarkdownHtmlTagSet.github,
+  githubSurface: MarkdownGithubSurface.fileView,
   sanitizeHtml: true,
   sanitizeUrls: true,
   collapseNestedStrong: false,
@@ -61,14 +62,16 @@ void main() {
       expect(const MarkdownOptions.github(), _expectedGithub);
     });
 
-    // Mutation: leave `frontmatter: false` out of the comment preset.
-    test('githubComment() is github() with three fields changed', () {
+    // Mutation: leave `frontmatter: false` out of the comment preset, or
+    // have it initialise `githubSurface` to fileView.
+    test('githubComment() is github() with four fields changed', () {
       expect(
         const MarkdownOptions.githubComment(),
         _expectedGithub.copyWith(
           softBreakAsHardBreak: true,
           headingSlugs: false,
           frontmatter: false,
+          githubSurface: MarkdownGithubSurface.comment,
         ),
       );
       expect(

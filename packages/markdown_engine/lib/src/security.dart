@@ -1114,6 +1114,29 @@ Set<String> resolvedHtmlAllowedTags(MarkdownHtmlTagSet tagSet) =>
 bool isResolvedHtmlTagAllowed(String lowerTag, MarkdownHtmlTagSet tagSet) =>
     resolvedHtmlAllowedTags(tagSet).contains(lowerTag);
 
+/// The HTML facts that separate the GitHub surfaces, one row per
+/// [MarkdownGithubSurface]; the only code that reads the enum.
+///
+/// - `autolinksRawHtmlText`: whether GFM extended autolinks are linked in the
+///   text of raw HTML when [MarkdownOptions.gfmAutolinks] is `true`.
+/// - `feedsFinalNewline`: whether the final newline of the rendered Markdown
+///   reaches the HTML stage. Nothing reads it yet.
+///
+/// The `<video>` disposition belongs in this table as a third fact.
+@pragma('vm:prefer-inline')
+({bool autolinksRawHtmlText, bool feedsFinalNewline}) githubSurfaceFacts(
+  MarkdownGithubSurface surface,
+) => switch (surface) {
+  MarkdownGithubSurface.fileView => const (
+    autolinksRawHtmlText: true,
+    feedsFinalNewline: true,
+  ),
+  MarkdownGithubSurface.comment => const (
+    autolinksRawHtmlText: false,
+    feedsFinalNewline: false,
+  ),
+};
+
 const Set<String> _githubVoidHtmlTags = <String>{'br', 'hr', 'img', 'source'};
 
 const Set<String> _githubBooleanHtmlAttrs = <String>{
@@ -1575,7 +1598,10 @@ String sanitizeGithubHtmlFragment(
     final StringBuffer target = (top.tag == 'table' && top.foster != null)
         ? (isWsOnly ? top.out : top.foster!)
         : top.out;
-    if (!options.gfmAutolinks || autolinkSkipDepth > 0 || isWsOnly) {
+    if (!options.gfmAutolinks ||
+        !githubSurfaceFacts(options.githubSurface).autolinksRawHtmlText ||
+        autolinkSkipDepth > 0 ||
+        isWsOnly) {
       target.write(rawText);
       return;
     }

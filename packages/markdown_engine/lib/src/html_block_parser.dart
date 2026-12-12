@@ -5682,6 +5682,7 @@ final class _HtmlAstBuilder {
       }
       if (_resolveHtml &&
           options.gfmAutolinks &&
+          githubSurfaceFacts(options.githubSurface).autolinksRawHtmlText &&
           activeLink == null &&
           !preserveWhitespace) {
         final List<TextAutolinkMatch> links = findGithubTextAutolinks(

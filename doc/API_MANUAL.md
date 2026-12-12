@@ -121,7 +121,7 @@ final String page = HtmlRenderer(
 
 ### GitHub Presets
 
-`const MarkdownOptions.github({budgets, urlPolicy, imageUrlPolicy})` renders as GitHub renders a repository file, and `const MarkdownOptions.githubComment(...)` equals `github()` with `softBreakAsHardBreak: true`, `headingSlugs: false` and `frontmatter: false`. `budgets`, `urlPolicy` (strict by default) and `imageUrlPolicy` come from the parameters.
+`const MarkdownOptions.github({budgets, urlPolicy, imageUrlPolicy})` renders as GitHub renders a repository file, and `const MarkdownOptions.githubComment(...)` equals `github()` with `softBreakAsHardBreak: true`, `headingSlugs: false`, `frontmatter: false` and `githubSurface: MarkdownGithubSurface.comment`. `.github()` uses `MarkdownGithubSurface.fileView` and `.githubComment()` uses `MarkdownGithubSurface.comment`. `budgets`, `urlPolicy` (strict by default) and `imageUrlPolicy` come from the parameters.
 
 | Field | `github()` value |
 | :--- | :--- |
@@ -137,6 +137,7 @@ final String page = HtmlRenderer(
 | `alertPlacement` | `MarkdownAlertPlacement.topLevel` |
 | `subscriptRule` | `MarkdownSubscriptRule.any` |
 | `htmlTagSet` | `MarkdownHtmlTagSet.github` |
+| `githubSurface` | `MarkdownGithubSurface.fileView` |
 | `emojiSet` | `MarkdownEmojiSet.gemoji` |
 
 `dart run tool/verify_spec.dart --github` compares both presets with GitHub's recorded output; `REFERENCE.md` lists the recorded exceptions.
@@ -173,6 +174,7 @@ See the [Markdown Showcase](SHOWCASE.md) for every supported construct, drawn, w
 | `inlineBreaks` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses inline `<br>` / `<br />` HTML tags into `InlineBreakNode`s. |
 | `resolveHtml` | `bool` | `false` | Enables parse-time `HtmlBlockNode.resolvedBlocks` resolution with 1-based child `SourceSpan`s and `blockPathAtLine` descent, shared lazy Markdown and HTML heading outline/slug deduplication, HTML `<img>`/`<picture>` URL inclusion in `remoteImageAddresses`, inline `<a href>`/`<kbd>`/`<picture>` pairing, `ImageNode`/`PictureInlineNode` attribute capture, `.rendered` plain-text HTML resolution, nested `<details>`/multi-attribute `<div align>` extraction, and attribute and URL sanitisation, with the tag set `htmlTagSet` selects. |
 | `htmlTagSet` | `MarkdownHtmlTagSet` | `MarkdownHtmlTagSet.github` | Tag allowlist `resolveHtml` applies to the raw tags it re-emits and to the HTML export; ignored when `resolveHtml` is `false`. `github` is GitHub's `html-pipeline` allowlist: in paragraphs, headings, table cells and the export a tag outside it is dropped with its content kept, and in a resolved HTML block `<abbr>` loses its title, `<cite>`, `<dfn>` and `<u>` keep their text unstyled, `<center>` does not centre and a table's `<caption>` (including captions inside unlisted wrapper elements inside `<table>`) becomes a paragraph before the table (`<mark>` and `<small>` there resolve as with `resolveHtml` off). `engine` adds `<abbr>`, `<cite>`, `<dfn>`, `<mark>`, `<small>`, `<u>`, a table's `<caption>` and `<center>`: in paragraphs, headings and table cells the phrasing tags stay tag pairs, as with `resolveHtml` off; in a resolved HTML block each resolves as with `resolveHtml` off, and a table's first `<caption>` (including captions inside unlisted wrapper elements inside `<table>`) becomes a centred paragraph directly before the table. When `alignedBlocks` is also enabled under `engine`, standalone `<center>` containers split across blank lines fold into `AlignedBlockNode` (keeping optional `id` and explicit `align`, defaulting to `TableAlignment.center`, and serializing as `<center>`). An `id` on a kept phrasing tag is an anchor target, which the HTML export of a paragraph, heading or table cell writes as an empty `<a id>` before the tag, or as an empty `<span id>` inside a link, where an `<a>` cannot nest. The export writes a `<caption>` without its `id`. Attribute, URL and dangerous-element rules are GitHub's under both sets. |
+| `githubSurface` | `MarkdownGithubSurface` | `MarkdownGithubSurface.fileView` (`comment` in `.githubComment()`) | Which GitHub surface `resolveHtml` follows where GitHub's file view and its comments render raw HTML differently; read only when `resolveHtml` is `true` (`.github()` uses `fileView`; `.githubComment()` uses `comment`). Under `fileView`, GFM extended autolinks are linked in the text of raw HTML when `gfmAutolinks` is `true`, matched in its escaped form, the final newline of the rendered Markdown reaches the HTML stage, and `<video>` is removed with its content; under `comment`, the text of raw HTML is not autolinked, the final newline does not reach the HTML stage, and `<video>` is kept in the tree and export with its fallback content drawn in the view (see the surface table below). Soft breaks, heading slugs and frontmatter are their own options. |
 | `sanitizeHtml` | `bool` | `false` | Strips dangerous raw HTML elements, `on*` event attributes, `srcdoc`, unsafe CSS styles, and disallowed URI attributes. |
 | `sanitizeUrls` | `bool` | `true` | Validates link destinations against `urlPolicy` and image/`<picture>` destinations against `effectiveImageUrlPolicy`. |
 | `collapseNestedStrong` | `bool` | `false` | Collapses nested `<strong>` tags during HTML rendering to match `cmark 0.29` output. |
@@ -187,6 +189,14 @@ See the [Markdown Showcase](SHOWCASE.md) for every supported construct, drawn, w
 | `alertPlacement` | `MarkdownAlertPlacement` | `MarkdownAlertPlacement.anyDepth` | Container depth at which `alerts` are extracted (`anyDepth`, or `topLevel` for top-level blockquotes only). |
 | `subscriptRule` | `MarkdownSubscriptRule` | `MarkdownSubscriptRule.any` | Whitespace rule for single-tilde spans when `subscript` is enabled (`any`, or `tight` so a span holding whitespace is strikethrough or literal). |
 | `softBreakAsHardBreak` | `bool` | `false` | Renders soft line breaks as hard line breaks (`<br />` in HTML, `\n` in rendered text and Flutter views). |
+
+Which HTML traits each `MarkdownGithubSurface` selects when `resolveHtml` is `true`:
+
+| Trait | `fileView` (`.github()`, default) | `comment` (`.githubComment()`) |
+| :--- | :--- | :--- |
+| Autolinks in raw-HTML text (with `gfmAutolinks`) | Linked, matched in escaped form | Not linked |
+| Final newline of rendered Markdown fed to the HTML stage | Fed | Not fed |
+| `<video>` | Removed with its content | Kept in tree and export (`src` and `poster` validated against the URL policy); fallback content drawn in the view |
 
 ### Math Syntaxes
 

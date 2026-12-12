@@ -137,6 +137,23 @@ enum MarkdownHtmlTagSet {
   engine,
 }
 
+/// Which GitHub rendering surface [MarkdownOptions.resolveHtml] follows where
+/// GitHub's repository file view and its comments render raw HTML differently.
+///
+/// Ignored when [MarkdownOptions.resolveHtml] is `false`.
+enum MarkdownGithubSurface {
+  /// GitHub's repository file view: links GFM extended autolinks in the text
+  /// of raw HTML when [MarkdownOptions.gfmAutolinks] is `true`, matched in its
+  /// escaped form; feeds the final newline of the rendered Markdown to the
+  /// HTML stage; and removes `<video>` with its content.
+  fileView,
+
+  /// GitHub's comment pipeline: leaves the text of raw HTML unlinked, does not
+  /// feed the final newline of the rendered Markdown to the HTML stage, and
+  /// keeps `<video>` (with its fallback content drawn in the view).
+  comment,
+}
+
 /// Configuration options controlling Markdown parsing, extension support,
 /// sanitization, and complexity budgets.
 @immutable
@@ -168,6 +185,7 @@ final class MarkdownOptions {
     this.inlineBreaks = true,
     this.resolveHtml = false,
     this.htmlTagSet = MarkdownHtmlTagSet.github,
+    this.githubSurface = MarkdownGithubSurface.fileView,
     this.sanitizeHtml = false,
     this.sanitizeUrls = true,
     this.collapseNestedStrong = false,
@@ -198,6 +216,7 @@ final class MarkdownOptions {
   const MarkdownOptions.commonMark({
     this.resolveHtml = false,
     this.htmlTagSet = MarkdownHtmlTagSet.github,
+    this.githubSurface = MarkdownGithubSurface.fileView,
     this.sanitizeHtml = false,
     this.sanitizeUrls = true,
     this.collapseNestedStrong = false,
@@ -269,6 +288,7 @@ final class MarkdownOptions {
     this.inlineBreaks = false,
     this.resolveHtml = false,
     this.htmlTagSet = MarkdownHtmlTagSet.github,
+    this.githubSurface = MarkdownGithubSurface.fileView,
     this.sanitizeHtml = false,
     this.sanitizeUrls = true,
     this.collapseNestedStrong = false,
@@ -304,6 +324,7 @@ final class MarkdownOptions {
   const MarkdownOptions.extended({
     this.resolveHtml = false,
     this.htmlTagSet = MarkdownHtmlTagSet.github,
+    this.githubSurface = MarkdownGithubSurface.fileView,
     this.sanitizeHtml = false,
     this.sanitizeUrls = true,
     this.collapseNestedStrong = false,
@@ -393,6 +414,7 @@ final class MarkdownOptions {
        inlineBreaks = true,
        resolveHtml = true,
        htmlTagSet = MarkdownHtmlTagSet.github,
+       githubSurface = MarkdownGithubSurface.fileView,
        sanitizeHtml = true,
        sanitizeUrls = true,
        collapseNestedStrong = false,
@@ -409,7 +431,8 @@ final class MarkdownOptions {
   /// GitHub comment rendering.
   ///
   /// Equals [MarkdownOptions.github] with `softBreakAsHardBreak: true`,
-  /// `headingSlugs: false` and `frontmatter: false`; [htmlTagSet] is fixed
+  /// `headingSlugs: false`, `frontmatter: false` and
+  /// `githubSurface: MarkdownGithubSurface.comment`; [htmlTagSet] is fixed
   /// to [MarkdownHtmlTagSet.github].
   const MarkdownOptions.githubComment({
     this.budgets = const MarkdownBudgets(),
@@ -440,6 +463,7 @@ final class MarkdownOptions {
        inlineBreaks = true,
        resolveHtml = true,
        htmlTagSet = MarkdownHtmlTagSet.github,
+       githubSurface = MarkdownGithubSurface.comment,
        sanitizeHtml = true,
        sanitizeUrls = true,
        collapseNestedStrong = false,
@@ -561,6 +585,15 @@ final class MarkdownOptions {
   /// [MarkdownHtmlTagSet.github].
   final MarkdownHtmlTagSet htmlTagSet;
 
+  /// Which GitHub surface [resolveHtml] follows where GitHub's file view and
+  /// its comments render raw HTML differently: whether the text of raw HTML is
+  /// autolinked, whether the HTML stage sees the final newline of the rendered
+  /// Markdown, and whether `<video>` is removed or kept.
+  ///
+  /// Read only when [resolveHtml] is on. Soft breaks, heading slugs and
+  /// frontmatter, which also differ between the two, are their own options.
+  final MarkdownGithubSurface githubSurface;
+
   /// Strips or escapes unsafe raw HTML elements and event-handler attributes.
   final bool sanitizeHtml;
 
@@ -657,6 +690,7 @@ final class MarkdownOptions {
     bool? inlineBreaks,
     bool? resolveHtml,
     MarkdownHtmlTagSet? htmlTagSet,
+    MarkdownGithubSurface? githubSurface,
     bool? sanitizeHtml,
     bool? sanitizeUrls,
     bool? collapseNestedStrong,
@@ -699,6 +733,7 @@ final class MarkdownOptions {
       inlineBreaks: inlineBreaks ?? this.inlineBreaks,
       resolveHtml: resolveHtml ?? this.resolveHtml,
       htmlTagSet: htmlTagSet ?? this.htmlTagSet,
+      githubSurface: githubSurface ?? this.githubSurface,
       sanitizeHtml: sanitizeHtml ?? this.sanitizeHtml,
       sanitizeUrls: sanitizeUrls ?? this.sanitizeUrls,
       collapseNestedStrong: collapseNestedStrong ?? this.collapseNestedStrong,
@@ -747,6 +782,7 @@ final class MarkdownOptions {
           inlineBreaks == other.inlineBreaks &&
           resolveHtml == other.resolveHtml &&
           htmlTagSet == other.htmlTagSet &&
+          githubSurface == other.githubSurface &&
           sanitizeHtml == other.sanitizeHtml &&
           sanitizeUrls == other.sanitizeUrls &&
           collapseNestedStrong == other.collapseNestedStrong &&
@@ -790,6 +826,7 @@ final class MarkdownOptions {
     inlineBreaks,
     resolveHtml,
     htmlTagSet,
+    githubSurface,
     sanitizeHtml,
     sanitizeUrls,
     collapseNestedStrong,
@@ -824,5 +861,6 @@ final class MarkdownOptions {
       'highlight: $highlight, '
       'subscript: $subscript, '
       'superscript: $superscript, '
-      'resolveHtml: $resolveHtml)';
+      'resolveHtml: $resolveHtml, '
+      'githubSurface: $githubSurface)';
 }
