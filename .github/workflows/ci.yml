@@ -190,6 +190,11 @@ jobs:
           dart test
           dart run example/main.dart
 
+      - name: Run pure-Dart frontmatter number tests on Chrome
+        if: steps.changes.outputs.core_pkg == 'true'
+        working-directory: packages/markdown_engine
+        run: dart test -p chrome test/frontmatter_numbers_test.dart
+
       - name: Run pure-Dart dartdoc check (core PRs & release tags)
         if: github.ref_type == 'tag' || (github.event_name == 'pull_request' && steps.changes.outputs.core_pkg == 'true')
         working-directory: packages/markdown_engine

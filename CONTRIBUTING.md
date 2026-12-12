@@ -52,6 +52,8 @@ dart analyze --fatal-infos
 (cd studio && flutter test)
 ```
 
+Frontmatter number boundary tests in `packages/markdown_engine` also run on the web via `dart test -p chrome test/frontmatter_numbers_test.dart` to verify JavaScript integer precision handling.
+
 ### Version, API Compatibility, Reference, Spec & Benchmark Gates
 
 ```bash

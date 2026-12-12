@@ -1,3 +1,5 @@
+import 'package:meta/meta.dart';
+
 import 'ast.dart';
 import 'unicode.dart';
 
@@ -203,6 +205,43 @@ ParsedFrontmatter? tryParseFrontmatter(String source) {
 
 /// Maximum number of frontmatter entries parsed per document across all levels.
 const int maxFrontmatterEntries = 1024;
+
+final class _FrontmatterBudget {
+  int _entryCount = 0;
+
+  /// Charges one stored entry against [maxFrontmatterEntries] and returns
+  /// whether the entry is kept.
+  bool tryAdmitEntry() {
+    if (_entryCount < maxFrontmatterEntries) {
+      _entryCount++;
+      return true;
+    }
+    return false;
+  }
+
+  /// Returns whether [depth] fits within
+  /// [MarkdownFrontmatter.maxStructuredDepth].
+  bool allowsDepth(int depth) =>
+      depth <= MarkdownFrontmatter.maxStructuredDepth;
+
+  /// Charges each element of [items] through [tryAdmitEntry] and returns an
+  /// unmodifiable list of the kept prefix.
+  List<Object?> admitFlowItems(List<Object?> items) {
+    int kept = 0;
+    for (int i = 0; i < items.length; i++) {
+      if (tryAdmitEntry()) {
+        kept++;
+      }
+    }
+    if (kept == 0) {
+      return const <Object?>[];
+    }
+    final List<Object?> slice = kept == items.length
+        ? items
+        : items.sublist(0, kept);
+    return List<Object?>.unmodifiable(slice);
+  }
+}
 
 Map<String, Object?> _parseYamlEntries(String raw) {
   if (raw.isEmpty) {
@@ -541,7 +580,7 @@ List<Object?>? _tryParseYamlFlowArray(String raw) {
     if (_isUnsupportedPlainScalar(token, rejectBlockScalars: true)) {
       return null;
     }
-    items.add(_parsePlainYamlScalar(token));
+    items.add(_resolveYamlScalar(token));
     if (i < end && raw.codeUnitAt(i) == 0x2C) {
       i++;
     }
@@ -553,7 +592,7 @@ final class _StructuredYamlParser {
   _StructuredYamlParser(this.lines);
 
   final List<String> lines;
-  int _entryCount = 0;
+  final _FrontmatterBudget _budget = _FrontmatterBudget();
   bool _failed = false;
 
   Map<String, Object?> parse() {
@@ -641,9 +680,6 @@ final class _StructuredYamlParser {
   }
 
   ({Object? value})? _parseValidatedScalar(String raw) {
-    if (raw.isEmpty) {
-      return const (value: null);
-    }
     final int cu = raw.codeUnitAt(0);
     if (cu == 0x22 || cu == 0x27) {
       final String? unescaped = _tryUnescapeYamlQuoted(raw);
@@ -657,7 +693,7 @@ final class _StructuredYamlParser {
       _failed = true;
       return null;
     }
-    return (value: _parsePlainYamlScalar(raw));
+    return (value: _resolveYamlScalar(raw));
   }
 
   ({Map<String, Object?> map, int nextIndex})? _parseMapping(
@@ -665,7 +701,7 @@ final class _StructuredYamlParser {
     int expectedIndent,
     int depth,
   ) {
-    if (depth > MarkdownFrontmatter.maxStructuredDepth) {
+    if (!_budget.allowsDepth(depth)) {
       _failed = true;
       return null;
     }
@@ -730,10 +766,7 @@ final class _StructuredYamlParser {
         content.substring(colon + 1).trim(),
       );
       final bool isNewKey = !map.containsKey(key);
-      final bool acceptKey = !isNewKey || _entryCount < maxFrontmatterEntries;
-      if (isNewKey && acceptKey) {
-        _entryCount++;
-      }
+      final bool acceptKey = !isNewKey || _budget.tryAdmitEntry();
       final ({Object? value, int nextIndex})? parsed = _parseValueAfterColon(
         i,
         indent,
@@ -800,7 +833,7 @@ final class _StructuredYamlParser {
       return _parseBlockScalar(lineIndex + 1, keyIndent, rest);
     }
     if (first == 0x5B) {
-      if (depth + 1 > MarkdownFrontmatter.maxStructuredDepth) {
+      if (!_budget.allowsDepth(depth + 1)) {
         _failed = true;
         return null;
       }
@@ -809,15 +842,8 @@ final class _StructuredYamlParser {
         _failed = true;
         return null;
       }
-      final int remaining = maxFrontmatterEntries - _entryCount;
-      final List<Object?> bounded = remaining <= 0
-          ? const <Object?>[]
-          : (items.length <= remaining ? items : items.sublist(0, remaining));
-      _entryCount += bounded.length;
-      return (
-        value: List<Object?>.unmodifiable(bounded),
-        nextIndex: lineIndex + 1,
-      );
+      final List<Object?> bounded = _budget.admitFlowItems(items);
+      return (value: bounded, nextIndex: lineIndex + 1);
     }
     final ({Object? value})? scalar = _parseValidatedScalar(rest);
     if (_failed || scalar == null) {
@@ -831,7 +857,7 @@ final class _StructuredYamlParser {
     int expectedIndent,
     int depth,
   ) {
-    if (depth > MarkdownFrontmatter.maxStructuredDepth) {
+    if (!_budget.allowsDepth(depth)) {
       _failed = true;
       return null;
     }
@@ -854,15 +880,12 @@ final class _StructuredYamlParser {
     String firstContentFromDash,
     int depth,
   ) {
-    if (depth > MarkdownFrontmatter.maxStructuredDepth) {
+    if (!_budget.allowsDepth(depth)) {
       _failed = true;
       return null;
     }
     final List<Object?> items = <Object?>[];
-    final bool acceptFirst = _entryCount < maxFrontmatterEntries;
-    if (acceptFirst) {
-      _entryCount++;
-    }
+    final bool acceptFirst = _budget.tryAdmitEntry();
     final ({Object? value, int nextIndex})? firstItem = _parseSequenceItem(
       lineIndex,
       dashIndent,
@@ -918,10 +941,7 @@ final class _StructuredYamlParser {
       if (!isSeqItem) {
         return i;
       }
-      final bool acceptItem = _entryCount < maxFrontmatterEntries;
-      if (acceptItem) {
-        _entryCount++;
-      }
+      final bool acceptItem = _budget.tryAdmitEntry();
       final ({Object? value, int nextIndex})? parsed = _parseSequenceItem(
         i,
         indent,
@@ -1038,7 +1058,7 @@ final class _StructuredYamlParser {
       return (value: scalar.value, nextIndex: scalar.nextIndex);
     }
     if (itemRaw.codeUnitAt(0) == 0x5B) {
-      if (depth + 1 > MarkdownFrontmatter.maxStructuredDepth) {
+      if (!_budget.allowsDepth(depth + 1)) {
         _failed = true;
         return null;
       }
@@ -1047,21 +1067,12 @@ final class _StructuredYamlParser {
         _failed = true;
         return null;
       }
-      final int remaining = maxFrontmatterEntries - _entryCount;
-      final List<Object?> bounded = remaining <= 0
-          ? const <Object?>[]
-          : (parsed.length <= remaining
-                ? parsed
-                : parsed.sublist(0, remaining));
-      _entryCount += bounded.length;
-      return (
-        value: List<Object?>.unmodifiable(bounded),
-        nextIndex: lineIndex + 1,
-      );
+      final List<Object?> bounded = _budget.admitFlowItems(parsed);
+      return (value: bounded, nextIndex: lineIndex + 1);
     }
     final int colon = _findYamlMappingColonSlice(itemRaw, 0, itemRaw.length);
     if (colon > 0) {
-      if (depth + 1 > MarkdownFrontmatter.maxStructuredDepth) {
+      if (!_budget.allowsDepth(depth + 1)) {
         _failed = true;
         return null;
       }
@@ -1074,10 +1085,7 @@ final class _StructuredYamlParser {
         itemRaw.substring(colon + 1).trim(),
       );
       final Map<String, Object?> itemMap = <String, Object?>{};
-      final bool acceptFirstKey = _entryCount < maxFrontmatterEntries;
-      if (acceptFirstKey) {
-        _entryCount++;
-      }
+      final bool acceptFirstKey = _budget.tryAdmitEntry();
       final ({Object? value, int nextIndex})? firstVal = _parseValueAfterColon(
         lineIndex,
         itemContentIndent,
@@ -1301,25 +1309,244 @@ final class _StructuredYamlParser {
   }
 }
 
-Object? _parsePlainYamlScalar(String value) {
-  if (value.isEmpty || value == 'null' || value == '~') {
-    return null;
+/// Package-internal test hook for `_FrontmatterNumber.withinSigned64`.
+@visibleForTesting
+bool debugFrontmatterWithinSigned64(int sign, int radix, String digits) =>
+    _FrontmatterNumber.withinSigned64(sign, radix, digits);
+
+abstract final class _FrontmatterNumber {
+  static const String _maxSafeBin =
+      '11111111111111111111111111111111111111111111111111111';
+  static const String _maxSafeOct = '377777777777777777';
+  static const String _maxSafeDec = '9007199254740991';
+  static const String _maxSafeHex = '1FFFFFFFFFFFFF';
+
+  static const String _maxPos64Bin =
+      '111111111111111111111111111111111111111111111111111111111111111';
+  static const String _maxPos64Oct = '777777777777777777777';
+  static const String _maxPos64Dec = '9223372036854775807';
+  static const String _maxPos64Hex = '7FFFFFFFFFFFFFFF';
+
+  static const String _maxNeg64Bin =
+      '1000000000000000000000000000000000000000000000000000000000000000';
+  static const String _maxNeg64Oct = '1000000000000000000000';
+  static const String _maxNeg64Dec = '9223372036854775808';
+  static const String _maxNeg64Hex = '8000000000000000';
+
+  static Object resolveInteger({
+    required String source,
+    required int sign,
+    required int radix,
+    required String digits,
+  }) {
+    if (!withinSafeInteger(radix, digits)) {
+      return source;
+    }
+    final int magnitude = int.parse(digits, radix: radix);
+    if (magnitude == 0) {
+      return 0;
+    }
+    return sign < 0 ? -magnitude : magnitude;
   }
-  if (value == 'true') {
+
+  static Object resolveFloat(String source) {
+    final double? value = double.tryParse(source);
+    if (value == null || !value.isFinite) {
+      return source;
+    }
+    return value;
+  }
+
+  static bool withinSafeInteger(int radix, String digits) {
+    final String bound = switch (radix) {
+      10 => _maxSafeDec,
+      16 => _maxSafeHex,
+      8 => _maxSafeOct,
+      2 => _maxSafeBin,
+      _ => throw ArgumentError.value(radix, 'radix'),
+    };
+    return _magnitudeAtMost(digits, bound);
+  }
+
+  static bool withinSigned64(int sign, int radix, String digits) {
+    if (sign < 0) {
+      final String bound = switch (radix) {
+        10 => _maxNeg64Dec,
+        16 => _maxNeg64Hex,
+        8 => _maxNeg64Oct,
+        2 => _maxNeg64Bin,
+        _ => throw ArgumentError.value(radix, 'radix'),
+      };
+      return _magnitudeAtMost(digits, bound);
+    }
+    final String bound = switch (radix) {
+      10 => _maxPos64Dec,
+      16 => _maxPos64Hex,
+      8 => _maxPos64Oct,
+      2 => _maxPos64Bin,
+      _ => throw ArgumentError.value(radix, 'radix'),
+    };
+    return _magnitudeAtMost(digits, bound);
+  }
+
+  static bool _magnitudeAtMost(String digits, String upperBound) {
+    int start = 0;
+    final int len = digits.length;
+    while (start < len && digits.codeUnitAt(start) == 0x30) {
+      start++;
+    }
+    final int sigLen = len - start;
+    if (sigLen != upperBound.length) {
+      return sigLen < upperBound.length;
+    }
+    for (int i = 0; i < sigLen; i++) {
+      int cu = digits.codeUnitAt(start + i);
+      if (cu >= 0x61 && cu <= 0x66) {
+        cu -= 0x20;
+      }
+      final int b = upperBound.codeUnitAt(i);
+      if (cu != b) {
+        return cu < b;
+      }
+    }
     return true;
   }
-  if (value == 'false') {
-    return false;
+}
+
+Object? _resolveYamlScalar(String value) {
+  final int len = value.length;
+  if (len == 0) {
+    return null;
   }
-  final int? asInt = int.tryParse(value);
-  if (asInt != null) {
-    return asInt;
+  final int c0 = value.codeUnitAt(0);
+  if (c0 > 0x39) {
+    switch (c0) {
+      case 0x7E: // ~
+        return len == 1 ? null : value;
+      case 0x6E: // n
+        return value == 'null' ? null : value;
+      case 0x4E: // N
+        return (value == 'Null' || value == 'NULL') ? null : value;
+      case 0x74: // t
+        return value == 'true' ? true : value;
+      case 0x54: // T
+        return (value == 'True' || value == 'TRUE') ? true : value;
+      case 0x66: // f
+        return value == 'false' ? false : value;
+      case 0x46: // F
+        return (value == 'False' || value == 'FALSE') ? false : value;
+      default:
+        return value;
+    }
   }
-  final double? asDouble = double.tryParse(value);
-  if (asDouble != null && !value.contains(' ')) {
-    return asDouble;
+  if (c0 >= 0x30 || c0 == 0x2D || c0 == 0x2B || c0 == 0x2E) {
+    return _resolveYamlNumber(value, c0);
   }
   return value;
+}
+
+Object _resolveYamlNumber(String value, int c0) {
+  final int len = value.length;
+  if (c0 == 0x30 && len >= 2) {
+    final int c1 = value.codeUnitAt(1);
+    if (c1 == 0x6F) {
+      if (len < 3) {
+        return value;
+      }
+      for (int i = 2; i < len; i++) {
+        final int cu = value.codeUnitAt(i);
+        if (cu < 0x30 || cu > 0x37) {
+          return value;
+        }
+      }
+      return _FrontmatterNumber.resolveInteger(
+        source: value,
+        sign: 1,
+        radix: 8,
+        digits: value.substring(2),
+      );
+    }
+    if (c1 == 0x78) {
+      if (len < 3) {
+        return value;
+      }
+      for (int i = 2; i < len; i++) {
+        if (_hexDigitValue(value.codeUnitAt(i)) < 0) {
+          return value;
+        }
+      }
+      return _FrontmatterNumber.resolveInteger(
+        source: value,
+        sign: 1,
+        radix: 16,
+        digits: value.substring(2),
+      );
+    }
+  }
+
+  int sign = 1;
+  int pos = 0;
+  if (c0 == 0x2D) {
+    sign = -1;
+    pos = 1;
+  } else if (c0 == 0x2B) {
+    pos = 1;
+  }
+  if (pos == len) {
+    return value;
+  }
+
+  final int intStart = pos;
+  while (pos < len && isAsciiDigit(value.codeUnitAt(pos))) {
+    pos++;
+  }
+  final int intDigits = pos - intStart;
+  if (pos == len) {
+    return _FrontmatterNumber.resolveInteger(
+      source: value,
+      sign: sign,
+      radix: 10,
+      digits: intStart == 0 ? value : value.substring(intStart),
+    );
+  }
+
+  if (value.codeUnitAt(pos) == 0x2E) {
+    pos++;
+    final int fracStart = pos;
+    while (pos < len && isAsciiDigit(value.codeUnitAt(pos))) {
+      pos++;
+    }
+    if (intDigits == 0 && pos == fracStart) {
+      return value;
+    }
+  } else if (intDigits == 0) {
+    return value;
+  }
+
+  if (pos < len) {
+    final int expChar = value.codeUnitAt(pos);
+    if (expChar == 0x65 || expChar == 0x45) {
+      pos++;
+      if (pos < len) {
+        final int expSign = value.codeUnitAt(pos);
+        if (expSign == 0x2B || expSign == 0x2D) {
+          pos++;
+        }
+      }
+      final int expStart = pos;
+      while (pos < len && isAsciiDigit(value.codeUnitAt(pos))) {
+        pos++;
+      }
+      if (pos == expStart) {
+        return value;
+      }
+    }
+  }
+
+  if (pos != len) {
+    return value;
+  }
+  return _FrontmatterNumber.resolveFloat(value);
 }
 
 Map<String, Object?> _parseTomlEntries(String raw) {
@@ -1399,7 +1626,7 @@ Object? _parseTomlScalar(String value) {
       (value.startsWith("'") && value.endsWith("'") && value.length >= 2)) {
     return _unquoteToml(value);
   }
-  return _parsePlainYamlScalar(value);
+  return _resolveYamlScalar(value);
 }
 
 String _unquoteToml(String raw) {

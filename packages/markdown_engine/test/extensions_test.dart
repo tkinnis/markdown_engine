@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:markdown_engine/markdown_engine.dart';
@@ -589,6 +590,170 @@ Body
         expect(items.last, 'v1022');
       },
     );
+
+    test(
+      'enforces maxFrontmatterEntries on compact sequences, sequence flow arrays, and sequence mappings',
+      () {
+        // Mutation: set acceptFirst = true in _parseCompactSequence -> admits
+        // 'a' past maxFrontmatterEntries as entry 1,025.
+        // Arithmetic: 1,022 flat keys + 1 ('seq', #1,023) + 1 (outer '-',
+        // #1,024) = 1,024; compact items 'a' (#1,025) and 'b' (#1,026) drop.
+        final StringBuffer compact = StringBuffer('---\n');
+        for (int i = 0; i < 1022; i++) {
+          compact.writeln('k$i: $i');
+        }
+        compact.writeln('seq:\n  - - a\n    - b\n---\n\nBody');
+        final MarkdownDocument compactDoc = engine.parse(compact.toString());
+        expect(compactDoc.frontmatter!.entries.length, 1023);
+        expect(compactDoc.frontmatter!['seq'], <Object?>[<Object?>[]]);
+
+        // Mutation: bypass _budget.admitFlowItems(parsed) in _parseSequenceItem
+        // -> keeps all 3 flow elements instead of capping at 1.
+        // Arithmetic: 1,021 flat keys + 1 ('seq', #1,022) + 1 ('-', #1,023) +
+        // 1 (flow item 1, #1,024) = 1,024; flow items 2 and 3 drop.
+        final StringBuffer seqFlow = StringBuffer('---\n');
+        for (int i = 0; i < 1021; i++) {
+          seqFlow.writeln('k$i: $i');
+        }
+        seqFlow.writeln('seq:\n  - [1, 2, 3]\n---\n\nBody');
+        final MarkdownDocument flowDoc = engine.parse(seqFlow.toString());
+        expect(flowDoc.frontmatter!.entries.length, 1022);
+        expect(flowDoc.frontmatter!['seq'], <Object?>[
+          <Object?>[1],
+        ]);
+
+        // Mutation: set acceptFirstKey = true in _parseSequenceItem -> admits
+        // 'k' past maxFrontmatterEntries as entry 1,025.
+        // Arithmetic: 1,022 flat keys + 1 ('seq', #1,023) + 1 ('-', #1,024) =
+        // 1,024; inline mapping key 'k' (#1,025) drops, leaving an empty map.
+        final StringBuffer seqMap = StringBuffer('---\n');
+        for (int i = 0; i < 1022; i++) {
+          seqMap.writeln('k$i: $i');
+        }
+        seqMap.writeln('seq:\n  - k: 1\n---\n\nBody');
+        final MarkdownDocument mapDoc = engine.parse(seqMap.toString());
+        expect(mapDoc.frontmatter!.entries.length, 1023);
+        expect(mapDoc.frontmatter!['seq'], <Object?>[<String, Object?>{}]);
+      },
+    );
+
+    test('keeps non-finite YAML floats and large integers as text', () {
+      // Mutation: fall back to double.tryParse on plain YAML scalars -> NaN
+      // breaks document equality, 1e400 becomes Infinity, and JSON encoding
+      // throws on non-finite values.
+      const String src = '''
+---
+a: NaN
+b: Infinity
+c: 1e400
+safe_int: 9007199254740991
+unsafe_int: 9007199254740993
+finite_float: 6.02e23
+---
+
+Body
+''';
+      final MarkdownDocument first = engine.parse(src);
+      final MarkdownDocument second = engine.parse(src);
+      expect(first, second);
+      expect(first.hashCode, second.hashCode);
+
+      final Map<String, Object?> entries = first.frontmatter!.entries;
+      expect(entries['a'], 'NaN');
+      expect(entries['b'], 'Infinity');
+      expect(entries['c'], '1e400');
+      expect(entries['safe_int'], isA<int>());
+      expect(entries['safe_int'], 9007199254740991);
+      expect(entries['unsafe_int'], '9007199254740993');
+      expect(entries['finite_float'], 6.02e23);
+
+      final Map<String, Object?> jsonMap = first.toJson();
+      expect(() => jsonEncode(jsonMap), returnsNormally);
+    });
+
+    test('resolves YAML 1.2 core-schema scalars and flow budgets', () {
+      // Mutation: check only lowercase 'true', 'false', and 'null' literals or
+      // charge only mapping keys -> True, NULL, and 0o17 stay text, -0x1F
+      // parses as an int, or flow arrays bypass maxFrontmatterEntries.
+      const String src = '''
+---
+b_true: True
+b_upper: TRUE
+b_false: False
+b_false_upper: FALSE
+n_title: Null
+n_upper: NULL
+n_tilde: ~
+n_lower: null
+oct: 0o17
+hex: 0x1F
+signed_hex: -0x1F
+plus_hex: +0x1F
+signed_oct: -0o17
+dot_inf: .inf
+dot_nan: .nan
+yes_word: Yes
+mixed_bool: tRUE
+tilde_word: ~approx
+no_word: no
+text_word: Text
+foo_word: Foo
+nil_word: nil
+slash_path: /path
+flow: [True, NULL, 0o17, -0x1F]
+---
+
+Body
+''';
+      final MarkdownDocument doc = engine.parse(src);
+      final Map<String, Object?> entries = doc.frontmatter!.entries;
+      expect(entries['b_true'], isTrue);
+      expect(entries['b_upper'], isTrue);
+      expect(entries['b_false'], isFalse);
+      expect(entries['b_false_upper'], isFalse);
+      expect(entries['n_title'], isNull);
+      expect(entries['n_upper'], isNull);
+      expect(entries['n_tilde'], isNull);
+      expect(entries['n_lower'], isNull);
+      expect(entries['oct'], 15);
+      expect(entries['hex'], 31);
+      expect(entries['signed_hex'], '-0x1F');
+      expect(entries['plus_hex'], '+0x1F');
+      expect(entries['signed_oct'], '-0o17');
+      expect(entries['dot_inf'], '.inf');
+      expect(entries['dot_nan'], '.nan');
+      expect(entries['yes_word'], 'Yes');
+      expect(entries['mixed_bool'], 'tRUE');
+      // Mutation: match prefix char alone (~, n, T, F) in _resolveYamlScalar ->
+      // coerces plain words ~approx, no, nil, Text, or Foo to null or bool.
+      expect(entries['tilde_word'], '~approx');
+      expect(entries['no_word'], 'no');
+      expect(entries['text_word'], 'Text');
+      expect(entries['foo_word'], 'Foo');
+      expect(entries['nil_word'], 'nil');
+      expect(entries['slash_path'], '/path');
+      expect(entries['flow'], <Object?>[true, null, 15, '-0x1F']);
+
+      final StringBuffer flowBudget = StringBuffer('---\n');
+      for (int i = 0; i < 1020; i++) {
+        flowBudget.writeln('k$i: $i');
+      }
+      flowBudget.writeln('arr: [1, 2, 3, 4, 5, 6]\n---\n\nBody');
+      final MarkdownDocument capped = engine.parse(flowBudget.toString());
+      expect(capped.frontmatter!['arr'], <Object?>[1, 2, 3]);
+
+      // Mutation: return mutable slice from _FrontmatterBudget.admitFlowItems
+      // -> mutating a whole or budget-cut flow array succeeds instead of
+      // throwing UnsupportedError.
+      expect(
+        () => (entries['flow']! as List<Object?>).add('extra'),
+        throwsUnsupportedError,
+      );
+      expect(
+        () => (capped.frontmatter!['arr']! as List<Object?>).add(4),
+        throwsUnsupportedError,
+      );
+    });
 
     test('parses footnotes, repeated refs, and skips unused definitions', () {
       final String source = File(
