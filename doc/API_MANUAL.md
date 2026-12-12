@@ -143,6 +143,8 @@ final String page = HtmlRenderer(
 
 ### Complete Option Reference
 
+See the [Markdown Showcase](SHOWCASE.md) for every supported construct, drawn, with the option each extension needs.
+
 | Field | Type | Default (`MarkdownOptions()`) | Description |
 | :--- | :--- | :--- | :--- |
 | `gfmTables` | `bool` | `true` | Parses GFM pipe tables (`TableNode`). |

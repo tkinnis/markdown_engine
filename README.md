@@ -206,6 +206,7 @@ Verified offline against vendored upstream specifications tracked in [`REFERENCE
 | :--- | :--- |
 | **[Architecture & Design](doc/ARCHITECTURE.md)** | Two-phase CommonMark/GFM pipeline, sealed AST, HTML sanitizer, URL policy, incremental/streaming design, and Flutter rendering layers. |
 | **[API Manual](doc/API_MANUAL.md)** | Complete public API reference across `markdown_engine` and `markdown_engine_flutter`. |
+| **[Markdown Showcase](doc/SHOWCASE.md)** | Every supported construct, drawn, with the option each extension needs. |
 | **[Studio Guide](doc/STUDIO_GUIDE.md)** | `markdown_engine Studio` workbench layout, CLI launch flags, headless widget tests, and verification tools. |
 | **[Reference Pins](REFERENCE.md)** | Pinned CommonMark `0.31.2` and `cmark-gfm` `0.29.0.gfm.13` specs and SHA-256 digests. |
 | **[Coverage Matrix](doc/COVERAGE.md)** | Live CommonMark and GFM specification parity breakdown. |
