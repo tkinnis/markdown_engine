@@ -14,6 +14,7 @@ import 'link_definitions.dart';
 import 'options.dart';
 import 'security.dart';
 import 'slugs.dart';
+import 'text_source_map.dart';
 import 'unicode.dart';
 import 'url_utils.dart';
 
@@ -652,9 +653,17 @@ final class ReusableParagraphInlineResolver {
   final _InlineResolver _resolver;
 
   /// Parses inline children of a single paragraph using cached scratch buffers.
-  List<MarkdownInlineNode> parse(String input, SourceSpan span) {
+  ///
+  /// [sourceMap] maps positions in [input] to normalized-source offsets; null
+  /// maps position 0 to `span.startOffset` and every later position one to
+  /// one.
+  List<MarkdownInlineNode> parse(
+    String input,
+    SourceSpan span, {
+    TextSourceMap? sourceMap,
+  }) {
     _resolver.resetCounters();
-    return _resolver._parseInlineString(input, span);
+    return _resolver._parseInlineString(input, span, sourceMap: sourceMap);
   }
 }
 
@@ -2629,13 +2638,23 @@ final class _InlineResolver {
     return raw;
   }
 
+  /// Resolves the inline nodes of [input], the text of the block spanning
+  /// [blockSpan].
+  ///
+  /// [sourceMap] maps positions in [input] to normalized-source offsets; null
+  /// maps position 0 to `blockSpan.startOffset` and every later position one
+  /// to one. The map is bound on [scanner] before any fast path, so every
+  /// span this call makes reads the same map; every inline span keeps
+  /// [blockSpan]'s lines.
   List<MarkdownInlineNode> _parseInlineString(
     String input,
-    SourceSpan blockSpan,
-  ) {
+    SourceSpan blockSpan, {
+    TextSourceMap? sourceMap,
+  }) {
     if (input.isEmpty) {
       return emptyFrozenInlineList;
     }
+    final _InlineScanner sc = scanner..bindSourceMap(blockSpan, sourceMap);
     if (_totalTokens >= budgets.maxTokens) {
       _budgetTruncated = true;
       return freezeSingleton<MarkdownInlineNode>(
@@ -2750,7 +2769,7 @@ final class _InlineResolver {
         if (noPost) {
           return singleList;
         }
-        return (scanner..reset(input, blockSpan))._finishPostPasses(
+        return (sc..reset(input))._finishPostPasses(
           singleList,
           runHtmlPairing: false,
           runAutolinks: runAutolinks,
@@ -2762,7 +2781,7 @@ final class _InlineResolver {
       if (btSpans != null) {
         final List<MarkdownInlineNode>? multi = _tryBuildMultiBacktickNodes(
           input,
-          blockSpan,
+          sc,
           btSpans,
           len,
         );
@@ -2770,7 +2789,7 @@ final class _InlineResolver {
           if (noPost) {
             return freezeFreshList(multi);
           }
-          return (scanner..reset(input, blockSpan))._finishPostPasses(
+          return (sc..reset(input))._finishPostPasses(
             multi,
             runHtmlPairing: false,
             runAutolinks: runAutolinks,
@@ -2794,47 +2813,23 @@ final class _InlineResolver {
           }
           if (btStart == 0 && btEnd + 1 >= len) {
             return freezeSingleton<MarkdownInlineNode>(
-              CodeSpanNode(raw, span: blockSpan),
+              CodeSpanNode(raw, span: sc._span(0, len)),
             );
           }
-          final int base = blockSpan.startOffset;
-          final int sLine = blockSpan.startLine;
-          final int eLine = blockSpan.endLine;
           final List<MarkdownInlineNode> nodes = <MarkdownInlineNode>[
             if (btStart > 0)
-              TextNode(
-                input.substring(0, btStart),
-                span: createUncheckedSpan(
-                  startOffset: base,
-                  endOffset: base + btStart,
-                  startLine: sLine,
-                  endLine: eLine,
-                ),
-              ),
-            CodeSpanNode(
-              raw,
-              span: createUncheckedSpan(
-                startOffset: base + btStart,
-                endOffset: base + btEnd + 1,
-                startLine: sLine,
-                endLine: eLine,
-              ),
-            ),
+              TextNode(input.substring(0, btStart), span: sc._span(0, btStart)),
+            CodeSpanNode(raw, span: sc._span(btStart, btEnd + 1)),
             if (btEnd + 1 < len)
               TextNode(
                 input.substring(btEnd + 1),
-                span: createUncheckedSpan(
-                  startOffset: base + btEnd + 1,
-                  endOffset: base + len,
-                  startLine: sLine,
-                  endLine: eLine,
-                ),
+                span: sc._span(btEnd + 1, len),
               ),
           ];
           if (noPost) {
             return freezeFreshList(nodes);
           }
-          return (scanner..reset(input, blockSpan))._finishPostPasses(
+          return (sc..reset(input))._finishPostPasses(
             nodes,
             runHtmlPairing: false,
             runAutolinks: runAutolinks,
@@ -2847,7 +2842,7 @@ final class _InlineResolver {
       }
     }
 
-    final _InlineScanner sc = scanner..reset(input, blockSpan);
+    sc.reset(input);
     return sc.parse(
       firstStructPos: firstStructPos,
       sawAutolinkCandidate: hasAutolink,
@@ -2856,9 +2851,13 @@ final class _InlineResolver {
     );
   }
 
+  /// Builds the text and code-span nodes of [input] when its only
+  /// structural characters are the single-backtick code spans whose
+  /// `(open, close)` positions [btSpans] lists, every span made by [sc]'s
+  /// bound map; null when the nodes would exceed the token budget.
   List<MarkdownInlineNode>? _tryBuildMultiBacktickNodes(
     String input,
-    SourceSpan blockSpan,
+    _InlineScanner sc,
     List<int> btSpans,
     int len,
   ) {
@@ -2878,9 +2877,6 @@ final class _InlineResolver {
       return null;
     }
     _totalTokens += neededTokens;
-    final int base = blockSpan.startOffset;
-    final int sLine = blockSpan.startLine;
-    final int eLine = blockSpan.endLine;
     final List<MarkdownInlineNode> nodes = <MarkdownInlineNode>[];
     cursor = 0;
     for (int k = 0; k < pairCount; k += 2) {
@@ -2888,15 +2884,7 @@ final class _InlineResolver {
       final int e = btSpans[k + 1];
       if (s > cursor) {
         nodes.add(
-          TextNode(
-            input.substring(cursor, s),
-            span: createUncheckedSpan(
-              startOffset: base + cursor,
-              endOffset: base + s,
-              startLine: sLine,
-              endLine: eLine,
-            ),
-          ),
+          TextNode(input.substring(cursor, s), span: sc._span(cursor, s)),
         );
       }
       String raw = input.substring(s + 1, e);
@@ -2906,31 +2894,11 @@ final class _InlineResolver {
               raw.codeUnitAt(raw.length - 1) == 0x20)) {
         raw = _normalizeCodeSpanSpaces(raw);
       }
-      nodes.add(
-        CodeSpanNode(
-          raw,
-          span: createUncheckedSpan(
-            startOffset: base + s,
-            endOffset: base + e + 1,
-            startLine: sLine,
-            endLine: eLine,
-          ),
-        ),
-      );
+      nodes.add(CodeSpanNode(raw, span: sc._span(s, e + 1)));
       cursor = e + 1;
     }
     if (cursor < len) {
-      nodes.add(
-        TextNode(
-          input.substring(cursor),
-          span: createUncheckedSpan(
-            startOffset: base + cursor,
-            endOffset: base + len,
-            startLine: sLine,
-            endLine: eLine,
-          ),
-        ),
-      );
+      nodes.add(TextNode(input.substring(cursor), span: sc._span(cursor, len)));
     }
     return nodes;
   }
@@ -3599,6 +3567,27 @@ void _countInlineSpanAllocation() {
   }());
 }
 
+final DebugCounterSlot<DebugStepCount> _mappedSpans =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of spans the
+/// inline scanner made through a bound segment table inside [action]. A text
+/// bound with no table makes none. Counted in debug builds only.
+@visibleForTesting
+(T, int) countMappedSpans<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _mappedSpans.run(counter, action);
+  return (result, counter.count);
+}
+
+@pragma('vm:prefer-inline')
+void _countMappedSpan() {
+  assert(() {
+    _mappedSpans.current?.count++;
+    return true;
+  }());
+}
+
 /// The first case-insensitive occurrence of [needle] at or after a start.
 ///
 /// A search from a start answers every later start up to what it found
@@ -3721,7 +3710,19 @@ final class _InlineScanner {
   final _InlineResolver resolver;
 
   late String input;
+
+  /// The span of the block whose text the scanner resolves; every span
+  /// [_span] makes carries its lines.
   late SourceSpan blockSpan;
+
+  /// With [_mapSegs] null, the normalized-source offset of text position 0;
+  /// with a table, the base its codes are relative to (see
+  /// [TextSourceMap.base]).
+  int _mapBase = 0;
+
+  /// The bound map's segment table (see [TextSourceMap.segs]), or null when
+  /// the text is one contiguous source run from [_mapBase].
+  Int32List? _mapSegs;
 
   final List<_InlineItem> _items = <_InlineItem>[];
   final List<int> _delimiterIndices = <int>[];
@@ -3800,9 +3801,26 @@ final class _InlineScanner {
   MarkdownOptions get options => resolver.options;
   MarkdownBudgets get budgets => resolver.budgets;
 
-  void reset(String nextInput, SourceSpan nextSpan) {
+  /// Binds [span] as the block span and [map] as the map from text positions
+  /// to normalized-source offsets that [_span] reads; a null [map] maps
+  /// position 0 to `span.startOffset` and every later position one to one.
+  /// Sets [blockSpan], [_mapBase] and [_mapSegs] and nothing else.
+  void bindSourceMap(SourceSpan span, TextSourceMap? map) {
+    blockSpan = span;
+    if (map == null) {
+      _mapBase = span.startOffset;
+      _mapSegs = null;
+      return;
+    }
+    _mapBase = map.base;
+    final Int32List? segs = map.segs;
+    _mapSegs = segs == null || segs.isEmpty ? null : segs;
+  }
+
+  /// Clears the scratch state of the previous scan and sets [input] to
+  /// [nextInput]; the map stays the one [bindSourceMap] bound.
+  void reset(String nextInput) {
     input = nextInput;
-    blockSpan = nextSpan;
     if (_items.length > 1024) {
       _items.length = 0;
     } else if (_items.isNotEmpty) {
@@ -3855,12 +3873,34 @@ final class _InlineScanner {
 
   int get _lastGtPos => _cachedLastGtPos ??= input.lastIndexOf('>');
 
+  /// The span of the source the text positions [start] to [end] (exclusive)
+  /// were read from, through the bound map, on [blockSpan]'s lines.
   SourceSpan _span(int start, int end) {
     _countInlineSpanAllocation();
-    final int base = blockSpan.startOffset;
+    final Int32List? segs = _mapSegs;
+    if (segs != null) {
+      return _mappedSpan(start, end, segs);
+    }
+    final int base = _mapBase;
     return createUncheckedSpan(
       startOffset: base + start,
       endOffset: base + end,
+      startLine: blockSpan.startLine,
+      endLine: blockSpan.endLine,
+    );
+  }
+
+  /// [_span] through the segment table [segs]: the start maps by
+  /// [TextSourceMap.sourceStartOf] and the end by [TextSourceMap.sourceEndOf];
+  /// an empty range maps both ends to the start's source offset.
+  @pragma('vm:never-inline')
+  SourceSpan _mappedSpan(int start, int end, Int32List segs) {
+    _countMappedSpan();
+    final TextSourceMap map = TextSourceMap(_mapBase, segs);
+    final int sourceStart = map.sourceStartOf(start);
+    return createUncheckedSpan(
+      startOffset: sourceStart,
+      endOffset: end == start ? sourceStart : map.sourceEndOf(end),
       startLine: blockSpan.startLine,
       endLine: blockSpan.endLine,
     );
@@ -4206,7 +4246,7 @@ final class _InlineScanner {
         if (k + 1 < text.length) {
           item._node = TextNode(
             text.substring(0, k + 1),
-            span: _span(item.textStart, item.textEnd),
+            span: _span(item.textStart, item.textStart + k + 1),
           );
         }
         break;
@@ -6402,6 +6442,11 @@ final class _InlineScanner {
       opener.delimCount -= useCount;
       closer.delimCount -= useCount;
 
+      // A match uses the delimiters at the inner edge of each run: the end
+      // of the opener and the start of the closer.
+      final int emStart = opener.textEnd - useCount;
+      final int emEnd = closer.textStart + useCount;
+
       // Drop all interior delimiters strictly between foundOpenerPos and
       // currentPos in O(1) via doubly-linked delimiter chain.
       _nextDelim[foundOpenerPos] = currentPos;
@@ -6414,7 +6459,7 @@ final class _InlineScanner {
         freezeResult: true,
       );
 
-      final SourceSpan emSpan = _span(opener.textStart, closer.textEnd);
+      final SourceSpan emSpan = _span(emStart, emEnd);
 
       final MarkdownInlineNode wrapped;
       if (opener.delimChar == 0x7E) {
@@ -6452,14 +6497,21 @@ final class _InlineScanner {
         );
       }
 
+      // What remains of each run spans only its unused delimiters.
+      opener.textEnd = emStart;
+      closer.textStart = emEnd;
+
       // Splice wrapped node into active item list between openerItemIdx and
       // closerItemIdx in O(1), unlinking all interior items without shifting.
+      // The item's text positions are its node's text range, the delimiters
+      // the match used and what they enclose: the whitespace check of a tight
+      // subscript records an item's start in `_lastWsOffset`.
       final int wrappedIdx = _items.length;
       _items.add(
         _InlineItem.node(
             wrapped,
-            textStart: opener.textStart,
-            textEnd: closer.textEnd,
+            textStart: emStart,
+            textEnd: emEnd,
             inlineDepth: 1 + maxChildDepth,
           )
           ..prevActive = openerItemIdx

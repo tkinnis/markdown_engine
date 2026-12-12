@@ -16,12 +16,16 @@ import 'package:markdown_engine/src/document.dart'
     show countCrOffsetIndexBuilds;
 import 'package:markdown_engine/src/inline_parser.dart'
     show
+        ReusableParagraphInlineResolver,
         countGithubInlineRuleSteps,
         countInlineHtmlPairingSteps,
         countInlineHtmlScanSteps,
+        countMappedSpans,
         countParenMathScanSteps;
 import 'package:markdown_engine/src/rendered_text.dart'
     show countRenderedTextNodeVisits;
+import 'package:markdown_engine/src/text_source_map.dart'
+    show TextSourceMap, TextSourceMapBuilder, countMappedSpanSteps;
 import 'package:test/test.dart';
 
 const MarkdownEngine _engine = MarkdownEngine();
@@ -100,6 +104,53 @@ void main() {
         () => doc.blockPathAtLine(4),
       );
       expect(work.childSpanReads, greaterThan(0));
+    });
+
+    test('mapped span lookups', () {
+      // The text `a *b*\nc *d*\ne` of the quote `> a *b*\n> c *d*\n> e`:
+      // one copy piece per line, so a lookup searches a three-pair table.
+      final TextSourceMap map =
+          (TextSourceMapBuilder()
+                ..copy(2, 6)
+                ..copy(10, 6)
+                ..copy(18, 1))
+              .build(relativeTo: 0);
+      final (_, int steps) = countMappedSpanSteps(
+        () => ReusableParagraphInlineResolver(const MarkdownOptions()).parse(
+          'a *b*\nc *d*\ne',
+          const SourceSpan(
+            startOffset: 0,
+            endOffset: 19,
+            startLine: 1,
+            endLine: 3,
+          ),
+          sourceMap: map,
+        ),
+      );
+      expect(steps, greaterThan(0));
+    });
+
+    test('mapped spans', () {
+      // The text `a *b*` of the quote `> a *b*`, bound through a one-pair
+      // table, whose lookups take no search step.
+      final TextSourceMap map = (TextSourceMapBuilder()..copy(2, 5)).build(
+        relativeTo: 0,
+        identityBase: 0,
+      );
+      expect(map.segs, hasLength(2));
+      final (_, int mapped) = countMappedSpans(
+        () => ReusableParagraphInlineResolver(const MarkdownOptions()).parse(
+          'a *b*',
+          const SourceSpan(
+            startOffset: 0,
+            endOffset: 7,
+            startLine: 1,
+            endLine: 1,
+          ),
+          sourceMap: map,
+        ),
+      );
+      expect(mapped, greaterThan(0));
     });
 
     test('rendered text node visits', () {
