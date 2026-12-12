@@ -3,6 +3,7 @@
   "baselineVersion": "0.2.1",
   "originMainCommit": "3ab36c9",
   "generatedBy": "dart run tool/generate_default_options_golden.dart",
+  "generatorEngineRef": "3ab36c9e372340ef56d8ff76daa57993f4a82bd7",
   "entryCount": 1496,
   "intendedDifferences": {},
   "outputs": {

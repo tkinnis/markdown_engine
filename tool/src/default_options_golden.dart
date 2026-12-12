@@ -126,29 +126,218 @@ Map<String, String> renderCorpusWithDefaultOptions({
   };
 }
 
-/// Writes [defaultOptionsGoldenPath] under [workspaceRoot] from the current
-/// `MarkdownEngine` (`origin/main` `0.2.1` baseline).
-void writeDefaultOptionsGoldenFile({
+/// The five corpus sources the collector takes one check key from, as key
+/// prefixes, in the order [collectMissingDefaultOptionsInputs] reads them.
+/// Every key [loadAllCorpusMarkdownInputs] returns lies under one of them.
+const List<String> defaultOptionsCheckSources = <String>[
+  'corpus/extensions/',
+  'corpus/security/',
+  'corpus/github/inputs/',
+  'corpus/streaming/',
+  'corpus/spec/',
+];
+
+/// Splits the corpus [inputs] (key to Markdown) against the golden's
+/// [goldenOutputs] for the `v0.2.1` renderer.
+///
+/// `keys` holds every input whose key has no golden entry. `check` holds, for
+/// each of [defaultOptionsCheckSources] in order, the first key in sorted
+/// order that is both an input and a golden entry: the renderer renders it
+/// again so the merge can prove the reference renders what the golden holds.
+/// An input under none of the sources, or a source with no such key, throws a
+/// [StateError] naming it.
+({Map<String, String> keys, Map<String, String> check})
+collectMissingDefaultOptionsInputs({
+  required Map<String, String> inputs,
+  required Map<String, String> goldenOutputs,
+}) {
+  final List<String> sorted = inputs.keys.toList()..sort();
+  for (final String key in sorted) {
+    if (!defaultOptionsCheckSources.any(key.startsWith)) {
+      throw StateError('corpus input outside every check source: $key');
+    }
+  }
+  final Map<String, String> keys = <String, String>{
+    for (final String key in sorted)
+      if (!goldenOutputs.containsKey(key)) key: inputs[key]!,
+  };
+  final Map<String, String> check = <String, String>{};
+  for (final String source in defaultOptionsCheckSources) {
+    final String? first = sorted
+        .where(
+          (String key) =>
+              key.startsWith(source) && goldenOutputs.containsKey(key),
+        )
+        .firstOrNull;
+    if (first == null) {
+      throw StateError('no committed golden entry to check under $source');
+    }
+    check[first] = inputs[first]!;
+  }
+  return (keys: keys, check: check);
+}
+
+/// Writes the collector's file to [outputPath]: the corpus under
+/// [workspaceRoot] split against the `outputs` of [goldenPath] by
+/// [collectMissingDefaultOptionsInputs], as a JSON object whose `keys` and
+/// `check` map each key to its Markdown. Renders nothing, and returns the two
+/// counts.
+({int missing, int check}) writeMissingDefaultOptionsInputs({
   String workspaceRoot = '.',
   String goldenPath = defaultOptionsGoldenPath,
-  String originMainCommit = '3ab36c9',
+  required String outputPath,
 }) {
-  final Map<String, String> outputs = renderCorpusWithDefaultOptions(
-    workspaceRoot: workspaceRoot,
+  final Map<String, Object?> golden =
+      jsonDecode(
+            File(
+              resolveWorkspacePath(workspaceRoot, goldenPath),
+            ).readAsStringSync(),
+          )
+          as Map<String, Object?>;
+  final ({Map<String, String> keys, Map<String, String> check}) collected =
+      collectMissingDefaultOptionsInputs(
+        inputs: loadAllCorpusMarkdownInputs(workspaceRoot: workspaceRoot),
+        goldenOutputs: _stringMap(golden['outputs'], 'golden outputs'),
+      );
+  final String encoded = const JsonEncoder.withIndent('  ').convert(
+    <String, Object?>{'keys': collected.keys, 'check': collected.check},
   );
-  final Map<String, Object?> payload = <String, Object?>{
-    'schemaVersion': 1,
-    'baselineVersion': '0.2.1',
-    'originMainCommit': originMainCommit,
-    'generatedBy': 'dart run tool/generate_default_options_golden.dart',
-    'entryCount': outputs.length,
-    'outputs': outputs,
+  File(outputPath).writeAsStringSync('$encoded\n');
+  return (missing: collected.keys.length, check: collected.check.length);
+}
+
+/// Merges the `v0.2.1` renderer's file, [rendered] (a JSON object whose
+/// `keys` and `check` map each key to its HTML, and whose `referenceCommit`
+/// names the reference checkout's commit), into the decoded [golden] and
+/// returns the merged golden; neither argument changes.
+///
+/// It refuses, with a [StateError], a rendered file without a
+/// `referenceCommit` or without a check key, a `referenceCommit` other than
+/// the golden's `generatorEngineRef` when it has one, a check key without a
+/// committed
+/// entry, a check output that differs from the committed entry (the reference
+/// is not the checkout the golden was made from), and a key that already has
+/// an entry (an existing entry is never rewritten). The merged golden holds
+/// every committed entry and the new keys, in key order; `entryCount` is the
+/// new number of entries and `generatorEngineRef` the reference commit, which
+/// goes just before `entryCount` when the golden has none. Every other field,
+/// `baselineVersion`, `originMainCommit` and `intendedDifferences` among them,
+/// is kept as it is.
+Map<String, Object?> mergeReferenceDefaultOptions({
+  required Map<String, Object?> golden,
+  required Map<String, Object?> rendered,
+}) {
+  final Map<String, String> outputs = _stringMap(
+    golden['outputs'],
+    'golden outputs',
+  );
+  final Map<String, String> keys = _stringMap(rendered['keys'], 'keys');
+  final Map<String, String> check = _stringMap(rendered['check'], 'check');
+  final Object? referenceCommit = rendered['referenceCommit'];
+  if (referenceCommit is! String || referenceCommit.trim().isEmpty) {
+    throw StateError('the rendered file has no referenceCommit');
+  }
+  final String engineRef = referenceCommit.trim();
+  final Object? recordedRef = golden['generatorEngineRef'];
+  if (recordedRef != null && recordedRef != engineRef) {
+    throw StateError(
+      'the rendered file comes from $engineRef, and the golden from '
+      '$recordedRef',
+    );
+  }
+  if (check.isEmpty) {
+    throw StateError('the rendered file checks no committed key');
+  }
+  final List<String> checkKeys = check.keys.toList()..sort();
+  for (final String key in checkKeys) {
+    final String? committed = outputs[key];
+    if (committed == null) {
+      throw StateError('check key has no committed golden entry: $key');
+    }
+    if (committed != check[key]) {
+      throw StateError(
+        'reference output differs from the committed golden for $key',
+      );
+    }
+  }
+  final List<String> newKeys = keys.keys.toList()..sort();
+  for (final String key in newKeys) {
+    if (outputs.containsKey(key)) {
+      throw StateError('an existing entry is never rewritten: $key');
+    }
+  }
+  final List<String> mergedKeys = <String>[...outputs.keys, ...newKeys]..sort();
+  final Map<String, String> mergedOutputs = <String, String>{
+    for (final String key in mergedKeys) key: outputs[key] ?? keys[key]!,
   };
-  final String resolved = resolveWorkspacePath(workspaceRoot, goldenPath);
+  final Map<String, Object?> merged = <String, Object?>{};
+  for (final MapEntry<String, Object?> e in golden.entries) {
+    switch (e.key) {
+      case 'entryCount':
+        if (!golden.containsKey('generatorEngineRef')) {
+          merged['generatorEngineRef'] = engineRef;
+        }
+        merged['entryCount'] = mergedOutputs.length;
+      case 'generatorEngineRef':
+        merged['generatorEngineRef'] = engineRef;
+      case 'outputs':
+        merged['outputs'] = mergedOutputs;
+      default:
+        merged[e.key] = e.value;
+    }
+  }
+  merged['generatorEngineRef'] ??= engineRef;
+  merged['entryCount'] ??= mergedOutputs.length;
+  return merged;
+}
+
+/// Reads the golden at [goldenPath] and the rendered file at [renderedPath],
+/// merges them with [mergeReferenceDefaultOptions], and writes the golden
+/// back with [encodeDefaultOptionsGolden]. Returns the number of keys added,
+/// the new `entryCount`, and the recorded `generatorEngineRef`.
+({int added, int entryCount, String generatorEngineRef})
+mergeReferenceDefaultOptionsFile({
+  String workspaceRoot = '.',
+  String goldenPath = defaultOptionsGoldenPath,
+  required String renderedPath,
+}) {
+  final File goldenFile = File(resolveWorkspacePath(workspaceRoot, goldenPath));
+  final Map<String, Object?> golden =
+      jsonDecode(goldenFile.readAsStringSync()) as Map<String, Object?>;
+  final Map<String, Object?> rendered =
+      jsonDecode(File(renderedPath).readAsStringSync()) as Map<String, Object?>;
+  final Map<String, Object?> merged = mergeReferenceDefaultOptions(
+    golden: golden,
+    rendered: rendered,
+  );
+  goldenFile.writeAsStringSync(encodeDefaultOptionsGolden(merged));
+  final int entryCount = merged['entryCount']! as int;
+  return (
+    added: entryCount - (golden['outputs']! as Map<String, Object?>).length,
+    entryCount: entryCount,
+    generatorEngineRef: merged['generatorEngineRef']! as String,
+  );
+}
+
+/// The golden file's text for [golden]: two-space indented JSON with U+FFFD
+/// written as `\ufffd`, and a final newline.
+String encodeDefaultOptionsGolden(Map<String, Object?> golden) {
   final String encoded = const JsonEncoder.withIndent(
     '  ',
-  ).convert(payload).replaceAll('\uFFFD', r'\ufffd');
-  File(resolved).writeAsStringSync('$encoded\n');
+  ).convert(golden).replaceAll('\ufffd', r'\ufffd');
+  return '$encoded\n';
+}
+
+Map<String, String> _stringMap(Object? raw, String label) {
+  if (raw is! Map<String, Object?>) {
+    throw StateError('$label is not a map');
+  }
+  return <String, String>{
+    for (final MapEntry<String, Object?> e in raw.entries)
+      e.key: e.value is String
+          ? e.value! as String
+          : throw StateError('$label entry is not a string: ${e.key}'),
+  };
 }
 
 /// Default path to the CHANGELOG whose **Output Differs From 0.2.1** bullet

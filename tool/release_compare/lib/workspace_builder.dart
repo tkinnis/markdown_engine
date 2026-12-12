@@ -127,25 +127,24 @@ PackagePairPaths resolvePackagePairPaths(
   );
 }
 
-/// Validates that [referencePaths] is the pinned `v0.2.1` reference checkout
-/// (without post-`0.2.1` exports) and that [candidatePaths] does not point at
-/// the reference checkout unless [selfCheck] is `true`.
-void validateComparisonPackagePairs({
-  required PackagePairPaths referencePaths,
-  required PackagePairPaths candidatePaths,
-  required bool selfCheck,
+/// Validates that [reference] is the pinned `v0.2.1` reference checkout: its
+/// `markdown_engine` version is [requiredReferenceVersion], and its public
+/// library exports no post-`0.2.1` symbol. Throws an [ArgumentError] naming
+/// the checkout otherwise.
+void validateReferencePackagePair(
+  PackagePairPaths reference, {
   String requiredReferenceVersion = expectedReferenceVersion,
 }) {
-  if (referencePaths.version != requiredReferenceVersion) {
+  if (reference.version != requiredReferenceVersion) {
     throw ArgumentError(
-      'Reference checkout at "${referencePaths.rootOrPackagesDir}" must have '
+      'Reference checkout at "${reference.rootOrPackagesDir}" must have '
       'version $requiredReferenceVersion '
-      '(found "${referencePaths.version ?? 'unknown'}").',
+      '(found "${reference.version ?? 'unknown'}").',
     );
   }
 
   final File coreEntrypoint = File(
-    '${referencePaths.corePackagePath}/lib/markdown_engine.dart',
+    '${reference.corePackagePath}/lib/markdown_engine.dart',
   );
   if (coreEntrypoint.existsSync()) {
     final String exportsSource = coreEntrypoint.readAsStringSync();
@@ -156,13 +155,28 @@ void validateComparisonPackagePairs({
     for (final String symbol in postZeroTwoOneExports) {
       if (exportsSource.contains(symbol)) {
         throw ArgumentError(
-          'Reference checkout at "${referencePaths.rootOrPackagesDir}" exports '
+          'Reference checkout at "${reference.rootOrPackagesDir}" exports '
           'post-$requiredReferenceVersion symbol "$symbol" '
           '(expected published v$requiredReferenceVersion checkout).',
         );
       }
     }
   }
+}
+
+/// Validates that [referencePaths] is the pinned `v0.2.1` reference checkout
+/// ([validateReferencePackagePair]) and that [candidatePaths] does not point
+/// at the reference checkout unless [selfCheck] is `true`.
+void validateComparisonPackagePairs({
+  required PackagePairPaths referencePaths,
+  required PackagePairPaths candidatePaths,
+  required bool selfCheck,
+  String requiredReferenceVersion = expectedReferenceVersion,
+}) {
+  validateReferencePackagePair(
+    referencePaths,
+    requiredReferenceVersion: requiredReferenceVersion,
+  );
 
   if (!selfCheck) {
     final String refCore = _canonicalDirPath(

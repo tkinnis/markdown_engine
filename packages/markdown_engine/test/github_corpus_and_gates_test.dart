@@ -3147,6 +3147,11 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
         final Map<String, Object?> rawGolden =
             jsonDecode(rawGoldenText) as Map<String, Object?>;
         expect(rawGolden['baselineVersion'], '0.2.1');
+        // The merge records the reference checkout that rendered the entries.
+        expect(
+          rawGolden['generatorEngineRef'],
+          '3ab36c9e372340ef56d8ff76daa57993f4a82bd7',
+        );
         // The one copy of the corpus count: the key checks above pass when a
         // corpus file and its golden entry are deleted together; this does not.
         expect(rawGolden['entryCount'], 1496);
@@ -3529,6 +3534,481 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
               ),
               <String>['Missing CHANGELOG: $missingChangelog'],
             );
+          } finally {
+            temp.deleteSync(recursive: true);
+          }
+        },
+      );
+    });
+
+    group('0.2.1 golden collector and merge', () {
+      const Map<String, String> inputs = <String, String>{
+        'corpus/extensions/b.md': 'ext b',
+        'corpus/extensions/a.md': 'ext a',
+        'corpus/extensions/new.md': 'ext new',
+        'corpus/security/s.md': 'sec s',
+        'corpus/security/t.md': 'sec t',
+        'corpus/github/inputs/g.md': 'gh g',
+        'corpus/github/inputs/new.md': 'gh new',
+        'corpus/streaming/llm_response_chunks.json#x': 'stream x',
+        'corpus/streaming/incremental_edits.json#y:final': 'stream y',
+        'corpus/spec/commonmark_0.31.2.json#2': 'spec 2',
+        'corpus/spec/commonmark_0.31.2.json#10': 'spec 10',
+      };
+      const Map<String, String> committed = <String, String>{
+        'corpus/extensions/a.md': '<p>ext a</p>\n',
+        'corpus/extensions/b.md': '<p>ext b</p>\n',
+        'corpus/security/s.md': '<p>sec s</p>\n',
+        'corpus/security/t.md': '<p>sec t</p>\n',
+        'corpus/github/inputs/g.md': '<p>gh g</p>\n',
+        'corpus/streaming/incremental_edits.json#y:final': '<p>y</p>\n',
+        'corpus/streaming/llm_response_chunks.json#x': '<p>x</p>\n',
+        'corpus/spec/commonmark_0.31.2.json#10': '<p>10</p>\n',
+        'corpus/spec/commonmark_0.31.2.json#2': '<p>2</p>\n',
+      };
+
+      test(
+        'the collector writes every key missing from the golden and the first existing key of each of the five sources',
+        () {
+          // Mutation: pick the check keys from `corpus/extensions` only, and
+          // the check keys hold none from the other four sources.
+          final ({Map<String, String> keys, Map<String, String> check})
+          collected = collectMissingDefaultOptionsInputs(
+            inputs: inputs,
+            goldenOutputs: committed,
+          );
+          expect(collected.keys, <String, String>{
+            'corpus/extensions/new.md': 'ext new',
+            'corpus/github/inputs/new.md': 'gh new',
+          });
+          expect(collected.check, <String, String>{
+            'corpus/extensions/a.md': 'ext a',
+            'corpus/security/s.md': 'sec s',
+            'corpus/github/inputs/g.md': 'gh g',
+            'corpus/streaming/incremental_edits.json#y:final': 'stream y',
+            'corpus/spec/commonmark_0.31.2.json#10': 'spec 10',
+          });
+          expect(
+            defaultOptionsCheckSources.map(
+              (String source) => collected.check.keys
+                  .where((String key) => key.startsWith(source))
+                  .length,
+            ),
+            <int>[1, 1, 1, 1, 1],
+          );
+
+          // A source with no committed entry has no key to prove the
+          // reference with, and the collector says which.
+          expect(
+            () => collectMissingDefaultOptionsInputs(
+              inputs: inputs,
+              goldenOutputs: <String, String>{
+                for (final MapEntry<String, String> e in committed.entries)
+                  if (!e.key.startsWith('corpus/security/')) e.key: e.value,
+              },
+            ),
+            throwsA(
+              isA<StateError>().having(
+                (StateError e) => e.message,
+                'message',
+                'no committed golden entry to check under corpus/security/',
+              ),
+            ),
+          );
+        },
+      );
+
+      test(
+        'the collector refuses an input outside every check source, and every corpus input lies under one',
+        () {
+          // Mutation: drop the source guard from the collector, and an input
+          // from a corpus source the check list lacks goes unchecked.
+          expect(
+            () => collectMissingDefaultOptionsInputs(
+              inputs: <String, String>{
+                ...inputs,
+                'corpus/other/o.md': 'other o',
+              },
+              goldenOutputs: committed,
+            ),
+            throwsA(
+              isA<StateError>().having(
+                (StateError e) => e.message,
+                'message',
+                'corpus input outside every check source: corpus/other/o.md',
+              ),
+            ),
+          );
+          final Map<String, String> corpus = loadAllCorpusMarkdownInputs(
+            workspaceRoot: repoRoot,
+          );
+          for (final String source in defaultOptionsCheckSources) {
+            expect(
+              corpus.keys.where((String key) => key.startsWith(source)),
+              isNotEmpty,
+              reason: source,
+            );
+          }
+          for (final String key in corpus.keys) {
+            expect(
+              defaultOptionsCheckSources.where(key.startsWith),
+              hasLength(1),
+              reason: key,
+            );
+          }
+        },
+      );
+
+      test(
+        'the collector reads the corpus and the golden file and writes the keys and check maps',
+        () {
+          // Mutation: write the check keys under `keys`, or read the golden's
+          // outputs from the default path, and the two removed keys are not
+          // the missing ones.
+          final Map<String, Object?> rawGolden =
+              jsonDecode(
+                    File(
+                      '$repoRoot/$defaultOptionsGoldenPath',
+                    ).readAsStringSync(),
+                  )
+                  as Map<String, Object?>;
+          final Map<String, Object?> outputs = Map<String, Object?>.of(
+            rawGolden['outputs']! as Map<String, Object?>,
+          );
+          const String removedExtension = 'corpus/extensions/alerts.md';
+          const String removedSpec = 'corpus/spec/gfm_0.29.0_spec.txt#200';
+          expect(outputs.remove(removedExtension), isNotNull);
+          expect(outputs.remove(removedSpec), isNotNull);
+          final Directory temp = Directory.systemTemp.createTempSync(
+            'golden_collect_test_',
+          );
+          try {
+            final File goldenFile = File('${temp.path}/golden.json');
+            goldenFile.writeAsStringSync(
+              jsonEncode(<String, Object?>{...rawGolden, 'outputs': outputs}),
+            );
+            final String outputPath = '${temp.path}/missing.json';
+            final ({int missing, int check}) counts =
+                writeMissingDefaultOptionsInputs(
+                  workspaceRoot: repoRoot,
+                  goldenPath: goldenFile.path,
+                  outputPath: outputPath,
+                );
+            expect(counts, (missing: 2, check: 5));
+            final Map<String, Object?> written =
+                jsonDecode(File(outputPath).readAsStringSync())
+                    as Map<String, Object?>;
+            final Map<String, String> corpus = loadAllCorpusMarkdownInputs(
+              workspaceRoot: repoRoot,
+            );
+            expect(written['keys'], <String, Object?>{
+              removedExtension: corpus[removedExtension],
+              removedSpec: corpus[removedSpec],
+            });
+            final Map<String, Object?> check =
+                written['check']! as Map<String, Object?>;
+            expect(check.keys, hasLength(5));
+            expect(check.keys, isNot(contains(removedExtension)));
+            for (final String key in check.keys) {
+              expect(check[key], corpus[key]);
+              expect(outputs, contains(key));
+            }
+          } finally {
+            temp.deleteSync(recursive: true);
+          }
+        },
+      );
+
+      Map<String, Object?> goldenWith(Map<String, String> outputs) =>
+          <String, Object?>{
+            'schemaVersion': 1,
+            'baselineVersion': '0.2.1',
+            'originMainCommit': '3ab36c9',
+            'generatedBy': 'dart run tool/generate_default_options_golden.dart',
+            'entryCount': outputs.length,
+            'intendedDifferences': <String, Object?>{
+              'corpus/extensions/b.md': <String, Object?>{
+                'changelog': 'A listed line.',
+                'output': '<p>b today</p>\n',
+              },
+            },
+            'outputs': outputs,
+          };
+      const String referenceCommit = '3ab36c9e372340ef56d8ff76daa57993f4a82bd7';
+      final Map<String, Object?> rendered = <String, Object?>{
+        'keys': <String, Object?>{
+          'corpus/github/inputs/new.md': '<p>gh new</p>\n',
+          'corpus/extensions/new.md': '<p>ext new</p>\n',
+        },
+        'check': <String, Object?>{
+          'corpus/extensions/a.md': '<p>ext a</p>\n',
+          'corpus/security/s.md': '<p>sec s</p>\n',
+        },
+        'referenceCommit': referenceCommit,
+      };
+
+      test(
+        'the merge adds only the new keys in key order, sets entryCount and generatorEngineRef, and keeps the rest of the header',
+        () {
+          // Mutation: leave entryCount or generatorEngineRef unset, or drop
+          // intendedDifferences, and the merged header differs.
+          final Map<String, Object?> golden = goldenWith(committed);
+          final Map<String, Object?> merged = mergeReferenceDefaultOptions(
+            golden: golden,
+            rendered: rendered,
+          );
+          expect(merged.keys, <String>[
+            'schemaVersion',
+            'baselineVersion',
+            'originMainCommit',
+            'generatedBy',
+            'generatorEngineRef',
+            'entryCount',
+            'intendedDifferences',
+            'outputs',
+          ]);
+          expect(merged['generatorEngineRef'], referenceCommit);
+          expect(merged['entryCount'], committed.length + 2);
+          expect(merged['baselineVersion'], '0.2.1');
+          expect(merged['originMainCommit'], '3ab36c9');
+          expect(merged['intendedDifferences'], golden['intendedDifferences']);
+          final Map<String, Object?> mergedOutputs =
+              merged['outputs']! as Map<String, Object?>;
+          final List<String> expectedKeys = <String>[
+            ...committed.keys,
+            'corpus/extensions/new.md',
+            'corpus/github/inputs/new.md',
+          ]..sort();
+          expect(mergedOutputs.keys, expectedKeys);
+          for (final MapEntry<String, String> e in committed.entries) {
+            expect(mergedOutputs[e.key], e.value);
+          }
+          expect(mergedOutputs['corpus/extensions/new.md'], '<p>ext new</p>\n');
+          expect(golden['outputs'], same(committed));
+
+          // A second merge of the same rendered file is refused: its keys are
+          // existing entries of the merged golden.
+          expect(
+            () => mergeReferenceDefaultOptions(
+              golden: merged,
+              rendered: rendered,
+            ),
+            throwsA(
+              isA<StateError>().having(
+                (StateError e) => e.message,
+                'message',
+                'an existing entry is never rewritten: '
+                    'corpus/extensions/new.md',
+              ),
+            ),
+          );
+        },
+      );
+
+      test(
+        'the merge refuses a reference commit other than the golden generatorEngineRef, and keeps an equal one',
+        () {
+          // Mutation: let the merge replace the golden generatorEngineRef,
+          // and a merge from another commit relabels every earlier entry.
+          const String otherCommit = '0123456789abcdef0123456789abcdef01234567';
+          final Map<String, Object?> recorded = <String, Object?>{
+            ...goldenWith(committed),
+            'generatorEngineRef': otherCommit,
+          };
+          expect(
+            () => mergeReferenceDefaultOptions(
+              golden: recorded,
+              rendered: rendered,
+            ),
+            throwsA(
+              isA<StateError>().having(
+                (StateError e) => e.message,
+                'message',
+                'the rendered file comes from $referenceCommit, and the '
+                    'golden from $otherCommit',
+              ),
+            ),
+          );
+          final Map<String, Object?> merged = mergeReferenceDefaultOptions(
+            golden: <String, Object?>{
+              ...goldenWith(committed),
+              'generatorEngineRef': referenceCommit,
+            },
+            rendered: <String, Object?>{
+              ...rendered,
+              'referenceCommit': ' $referenceCommit\n',
+            },
+          );
+          expect(merged['generatorEngineRef'], referenceCommit);
+          expect(merged['entryCount'], committed.length + 2);
+        },
+      );
+
+      test('the merge refuses a rendered map that holds an existing key', () {
+        // Mutation: let the merge overwrite an existing key, and the rendered
+        // map replaces the committed 0.2.1 entry.
+        final Map<String, Object?> rewriting = <String, Object?>{
+          ...rendered,
+          'keys': <String, Object?>{
+            'corpus/extensions/new.md': '<p>ext new</p>\n',
+            'corpus/security/t.md': '<p>sec t rendered elsewhere</p>\n',
+          },
+        };
+        expect(
+          () => mergeReferenceDefaultOptions(
+            golden: goldenWith(committed),
+            rendered: rewriting,
+          ),
+          throwsA(
+            isA<StateError>().having(
+              (StateError e) => e.message,
+              'message',
+              'an existing entry is never rewritten: corpus/security/t.md',
+            ),
+          ),
+        );
+      });
+
+      test(
+        'the merge refuses when a check output differs from the committed golden, or when no key was checked',
+        () {
+          // Mutation: skip the check comparison, and output rendered by a
+          // checkout other than the golden's merges.
+          final Map<String, Object?> drifted = <String, Object?>{
+            ...rendered,
+            'check': <String, Object?>{
+              'corpus/extensions/a.md': '<p>ext a</p>\n',
+              'corpus/security/s.md': '<p>sec s, another engine</p>\n',
+            },
+          };
+          expect(
+            () => mergeReferenceDefaultOptions(
+              golden: goldenWith(committed),
+              rendered: drifted,
+            ),
+            throwsA(
+              isA<StateError>().having(
+                (StateError e) => e.message,
+                'message',
+                'reference output differs from the committed golden for '
+                    'corpus/security/s.md',
+              ),
+            ),
+          );
+          // Mutation: accept an empty check map, and a rendered file that
+          // proves nothing about its reference merges.
+          expect(
+            () => mergeReferenceDefaultOptions(
+              golden: goldenWith(committed),
+              rendered: <String, Object?>{
+                ...rendered,
+                'check': <String, Object?>{},
+              },
+            ),
+            throwsA(
+              isA<StateError>().having(
+                (StateError e) => e.message,
+                'message',
+                'the rendered file checks no committed key',
+              ),
+            ),
+          );
+          expect(
+            () => mergeReferenceDefaultOptions(
+              golden: goldenWith(committed),
+              rendered: <String, Object?>{
+                ...rendered,
+                'check': <String, Object?>{
+                  'corpus/extensions/new.md': '<p>ext new</p>\n',
+                },
+              },
+            ),
+            throwsA(
+              isA<StateError>().having(
+                (StateError e) => e.message,
+                'message',
+                'check key has no committed golden entry: '
+                    'corpus/extensions/new.md',
+              ),
+            ),
+          );
+          expect(
+            () => mergeReferenceDefaultOptions(
+              golden: goldenWith(committed),
+              rendered: <String, Object?>{
+                'keys': rendered['keys'],
+                'check': rendered['check'],
+              },
+            ),
+            throwsA(
+              isA<StateError>().having(
+                (StateError e) => e.message,
+                'message',
+                'the rendered file has no referenceCommit',
+              ),
+            ),
+          );
+        },
+      );
+
+      test(
+        'the merge file wrapper writes the committed golden back byte for byte apart from the merged fields',
+        () {
+          // Mutation: encode the golden without the indent or without the
+          // U+FFFD escape, and the committed golden does not round-trip.
+          final String committedText = File(
+            '$repoRoot/$defaultOptionsGoldenPath',
+          ).readAsStringSync();
+          final Map<String, Object?> rawGolden =
+              jsonDecode(committedText) as Map<String, Object?>;
+          expect(encodeDefaultOptionsGolden(rawGolden), committedText);
+
+          final Map<String, Object?> outputs =
+              rawGolden['outputs']! as Map<String, Object?>;
+          final String checkKey = outputs.keys.first;
+          final Directory temp = Directory.systemTemp.createTempSync(
+            'golden_merge_test_',
+          );
+          try {
+            final File goldenFile = File('${temp.path}/golden.json');
+            goldenFile.writeAsStringSync(committedText);
+            final File renderedFile = File('${temp.path}/rendered.json');
+            renderedFile.writeAsStringSync(
+              jsonEncode(<String, Object?>{
+                'keys': <String, Object?>{
+                  'corpus/extensions/zz-added.md': '<p>added</p>\n',
+                },
+                'check': <String, Object?>{checkKey: outputs[checkKey]},
+                'referenceCommit': referenceCommit,
+              }),
+            );
+            final ({int added, int entryCount, String generatorEngineRef})
+            result = mergeReferenceDefaultOptionsFile(
+              workspaceRoot: repoRoot,
+              goldenPath: goldenFile.path,
+              renderedPath: renderedFile.path,
+            );
+            expect(result, (
+              added: 1,
+              entryCount: outputs.length + 1,
+              generatorEngineRef: referenceCommit,
+            ));
+            final String writtenText = goldenFile.readAsStringSync();
+            expect(
+              writtenText,
+              encodeDefaultOptionsGolden(
+                mergeReferenceDefaultOptions(
+                  golden: rawGolden,
+                  rendered:
+                      jsonDecode(renderedFile.readAsStringSync())
+                          as Map<String, Object?>,
+                ),
+              ),
+            );
+            final Map<String, Object?> written =
+                jsonDecode(writtenText) as Map<String, Object?>;
+            expect(written['entryCount'], outputs.length + 1);
+            expect(written['generatorEngineRef'], referenceCommit);
           } finally {
             temp.deleteSync(recursive: true);
           }
