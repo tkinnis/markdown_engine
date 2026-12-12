@@ -657,6 +657,706 @@ void main() {
         expect(selfClosingDiv, isNot(equals(openDiv)));
       },
     );
+
+    test(
+      'Rule 8 (stripFileViewPageWrapper) strips outer file-view div/article wrapper and keeps author articles',
+      () {
+        // Mutation: remove stripFileViewPageWrapper (positive red), match any <div><article> wrapper (negative red), or delete the <article> depth loop (closed-wrapper-then-author-article depth == 0 and unclosed-inner-article depth != 1 negatives red).
+        const String fileViewWrapped =
+            '<div id="file" class="md" data-path="docs/readme.md">'
+            '<article class="markdown-body entry-content container-lg" itemprop="text">'
+            '<p dir="auto">Hello world.</p>'
+            '</article></div>';
+        final String engineParagraph = const MarkdownEngine().renderToHtml(
+          'Hello world.\n',
+          options: const MarkdownOptions.github(),
+        );
+        expect(
+          normalizeGithubHtmlForComparison(fileViewWrapped, mode: 'markdown'),
+          normalizeGithubHtmlForComparison(engineParagraph, mode: 'markdown'),
+        );
+
+        const String fileViewBareBodyClass =
+            '<div id="file" class="md" data-path="docs/readme.md">'
+            '<article class="markdown-body" itemprop="text">'
+            '<p dir="auto">Hello world.</p>'
+            '</article></div>';
+        expect(
+          normalizeGithubHtmlForComparison(
+            fileViewBareBodyClass,
+            mode: 'markdown',
+          ),
+          normalizeGithubHtmlForComparison(engineParagraph, mode: 'markdown'),
+        );
+
+        const String authorDivArticle =
+            '<div><article><p>Author article body.</p></article></div>';
+        expect(
+          normalizeGithubHtmlForComparison(authorDivArticle, mode: 'markdown'),
+          authorDivArticle,
+        );
+
+        const String wrappedWithAuthorArticle =
+            '<div id="file" class="md" data-path="docs/guide.md">'
+            '<article class="markdown-body entry-content container-lg" itemprop="text">'
+            '<p dir="auto">Intro.</p>\n'
+            '<article><p dir="auto">Embedded article.</p></article>'
+            '</article></div>';
+        expect(
+          normalizeGithubHtmlForComparison(
+            wrappedWithAuthorArticle,
+            mode: 'markdown',
+          ),
+          '<p>Intro.</p>\n<article><p>Embedded article.</p></article>',
+        );
+
+        const String closedWrapperThenAuthorArticle =
+            '<div id="file" class="md" data-path="docs/readme.md">'
+            '<article class="markdown-body" itemprop="text">'
+            '<p>First.</p>'
+            '</article></div>\n'
+            '<div><article><p>Second.</p></article></div>';
+        expect(
+          normalizeGithubHtmlForComparison(
+            closedWrapperThenAuthorArticle,
+            mode: 'markdown',
+          ),
+          '<div class="md" data-path="docs/readme.md" id="file">'
+          '<article class="markdown-body" itemprop="text">'
+          '<p>First.</p>'
+          '</article></div>\n'
+          '<div><article><p>Second.</p></article></div>',
+        );
+
+        const String wrappedWithUnclosedArticle =
+            '<div id="file" class="md" data-path="docs/readme.md">'
+            '<article class="markdown-body" itemprop="text">'
+            '<article><p>Unclosed inner article.</p>'
+            '</article></div>';
+        expect(
+          normalizeGithubHtmlForComparison(
+            wrappedWithUnclosedArticle,
+            mode: 'markdown',
+          ),
+          '<div class="md" data-path="docs/readme.md" id="file">'
+          '<article class="markdown-body" itemprop="text">'
+          '<article><p>Unclosed inner article.</p>'
+          '</article></div>',
+        );
+      },
+    );
+
+    test(
+      'Rule 9 (stripAccessibilityTableChrome) unwraps <markdown-accessiblity-table> and strips role="table" while keeping other roles',
+      () {
+        // Mutation: remove stripAccessibilityTableChrome (positive red), strip every role attribute on <table> (negative red), or scan raw <table> attributes with a regex so role='table' inside a quoted attribute value is stripped (quoted-substring negative red).
+        const String ghWrappedTable =
+            '<markdown-accessiblity-table><table role="table">\n'
+            '<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n</thead>\n'
+            '<tbody>\n<tr>\n<td>1</td>\n<td>2</td>\n</tr>\n</tbody>\n'
+            '</table></markdown-accessiblity-table>';
+        final String engineTable = const MarkdownEngine().renderToHtml(
+          '| a | b |\n| --- | --- |\n| 1 | 2 |\n',
+          options: const MarkdownOptions.github(),
+        );
+        expect(
+          normalizeGithubHtmlForComparison(ghWrappedTable, mode: 'gfm'),
+          normalizeGithubHtmlForComparison(engineTable, mode: 'gfm'),
+        );
+
+        const String singleQuotedRoleTable =
+            "<table role='table'><tbody><tr><td>cell</td></tr></tbody></table>";
+        expect(
+          normalizeGithubHtmlForComparison(singleQuotedRoleTable, mode: 'gfm'),
+          '<table><tbody><tr><td>cell</td></tr></tbody></table>',
+        );
+
+        expect(
+          normalizeGithubHtmlForComparison(
+            "<table data-flag title='say \"hi\"' role='table'></table>",
+            mode: 'gfm',
+          ),
+          normalizeGithubHtmlForComparison(
+            "<table data-flag title='say \"hi\"'></table>",
+            mode: 'gfm',
+          ),
+        );
+
+        const String quotedRoleInTableTitle =
+            '<table title="a role=\'table\' b">';
+        expect(
+          normalizeGithubHtmlForComparison(quotedRoleInTableTitle, mode: 'gfm'),
+          '<table title="a role=\'table\' b">',
+        );
+
+        const String ghFosteredCaptionTable =
+            '<markdown-accessiblity-table>'
+            'Cap<table><tbody><tr><td>cell</td></tr></tbody></table>'
+            '</markdown-accessiblity-table>';
+        const String unwrappedFosteredCaptionTable =
+            'Cap<table><tbody><tr><td>cell</td></tr></tbody></table>';
+        expect(
+          normalizeGithubHtmlForComparison(
+            ghFosteredCaptionTable,
+            mode: 'markdown',
+          ),
+          normalizeGithubHtmlForComparison(
+            unwrappedFosteredCaptionTable,
+            mode: 'markdown',
+          ),
+        );
+        expect(
+          normalizeGithubHtmlForComparison(
+            ghFosteredCaptionTable,
+            mode: 'markdown',
+          ),
+          unwrappedFosteredCaptionTable,
+        );
+
+        const String authorGridTable =
+            '<table role="grid"><tbody><tr><td>cell</td></tr></tbody></table>';
+        expect(
+          normalizeGithubHtmlForComparison(authorGridTable, mode: 'gfm'),
+          authorGridTable,
+        );
+
+        const String preWithTableWrapper =
+            '<pre><code><markdown-accessiblity-table><table role="table"></table></markdown-accessiblity-table>\n</code></pre>';
+        expect(
+          normalizeGithubHtmlForComparison(preWithTableWrapper, mode: 'gfm'),
+          preWithTableWrapper,
+        );
+      },
+    );
+
+    test(
+      'Rule 4 (stripHighlightCodeFenceChrome) unwraps snippet-clipboard-content plain fences and keeps unwrapped <pre lang>',
+      () {
+        // Mutation: remove the clipboard-fence step, drop class="language-..." for every fence, rewrite unwrapped <pre lang>, append a trailing newline to the clipboard wrapper's code, or delete the snippet-clipboard-content / data-snippet-clipboard-copy-content guard (wrapped-div negatives red).
+        const String ghTaggedPlainFence =
+            '<div class="snippet-clipboard-content notranslate position-relative overflow-auto" '
+            'data-snippet-clipboard-copy-content="final int x = 1;">'
+            '<pre lang="dart" class="notranslate"><code>final int x = 1;\n</code></pre>'
+            '</div>';
+        // A raw-HTML `<pre><code>` with no trailing newline, as the file view
+        // wraps it: the code keeps its text as written.
+        const String ghRawPreCodeWithoutTrailingNewline =
+            '<div class="snippet-clipboard-content notranslate position-relative overflow-auto" '
+            'data-snippet-clipboard-copy-content="void main() {}">'
+            '<pre class="notranslate"><code>void main() {}</code></pre>'
+            '</div>';
+        final String engineTaggedFence = const MarkdownEngine().renderToHtml(
+          '```dart\nfinal int x = 1;\n```\n',
+          options: const MarkdownOptions.github(),
+        );
+        expect(
+          normalizeGithubHtmlForComparison(
+            ghTaggedPlainFence,
+            mode: 'markdown',
+          ),
+          normalizeGithubHtmlForComparison(engineTaggedFence, mode: 'markdown'),
+        );
+        expect(
+          normalizeGithubHtmlForComparison(
+            ghRawPreCodeWithoutTrailingNewline,
+            mode: 'markdown',
+          ),
+          '<pre><code>void main() {}</code></pre>',
+        );
+
+        const String ghUntaggedPlainFence =
+            '<div class="snippet-clipboard-content notranslate position-relative overflow-auto" '
+            'data-snippet-clipboard-copy-content="plain line">'
+            '<pre class="notranslate"><code>plain line\n</code></pre>'
+            '</div>';
+        final String engineUntaggedFence = const MarkdownEngine().renderToHtml(
+          '```\nplain line\n```\n',
+          options: const MarkdownOptions.github(),
+        );
+        expect(
+          normalizeGithubHtmlForComparison(
+            ghUntaggedPlainFence,
+            mode: 'markdown',
+          ),
+          normalizeGithubHtmlForComparison(
+            engineUntaggedFence,
+            mode: 'markdown',
+          ),
+        );
+        expect(
+          normalizeGithubHtmlForComparison(
+            ghUntaggedPlainFence,
+            mode: 'markdown',
+          ),
+          '<pre><code>plain line\n</code></pre>',
+        );
+
+        const String rawPreWithLang =
+            '<pre lang="x"><code>raw line\n</code></pre>';
+        expect(
+          normalizeGithubHtmlForComparison(rawPreWithLang, mode: 'markdown'),
+          rawPreWithLang,
+        );
+
+        const String plainDivPreWithLang =
+            '<div><pre lang="x"><code>raw line\n</code></pre></div>';
+        expect(
+          normalizeGithubHtmlForComparison(
+            plainDivPreWithLang,
+            mode: 'markdown',
+          ),
+          '<div><pre lang="x"><code>raw line\n</code></pre></div>',
+        );
+
+        const String classOnlyDivPreWithLang =
+            '<div class="snippet-clipboard-content">'
+            '<pre lang="x"><code>raw line\n</code></pre></div>';
+        expect(
+          normalizeGithubHtmlForComparison(
+            classOnlyDivPreWithLang,
+            mode: 'markdown',
+          ),
+          '<div class="snippet-clipboard-content">'
+          '<pre lang="x"><code>raw line\n</code></pre></div>',
+        );
+
+        const String copyAttrOnlyDivPreWithLang =
+            '<div data-snippet-clipboard-copy-content="raw line">'
+            '<pre lang="x"><code>raw line\n</code></pre></div>';
+        expect(
+          normalizeGithubHtmlForComparison(
+            copyAttrOnlyDivPreWithLang,
+            mode: 'markdown',
+          ),
+          '<div data-snippet-clipboard-copy-content="raw line">'
+          '<pre lang="x"><code>raw line\n</code></pre></div>',
+        );
+      },
+    );
+
+    test(
+      'Rule 6 and 7b (footnote chrome) canonicalizes file-view prefixed hrefs and 32-hex suffixes on footnote elements only',
+      () {
+        // Mutation: strip user-content- and -[0-9a-f]{32} on every element (all three negatives red), strip the suffix greedily (repeat -2 red), strip -[0-9a-f]{32} without the user-content- prefix check (32-hex label red), remove isFootnoteBackrefLink || from the id condition (backref id red), or drop the # check in _canonicalizeFootnoteHref (non-fragment href red).
+        const String hex = '1e89d7ac812d74fbcd235d955ba71b0d';
+        const String ghFileViewFootnotes =
+            '<p dir="auto">First<sup><a href="#user-content-fn-1-$hex" '
+            'id="user-content-fnref-1-$hex" data-footnote-ref="" '
+            'aria-describedby="footnote-label">1</a></sup> and repeat'
+            '<sup><a href="#user-content-fn-1-$hex" '
+            'id="user-content-fnref-1-2-$hex" data-footnote-ref="" '
+            'aria-describedby="footnote-label">1</a></sup>.</p>\n'
+            '<section data-footnotes="" class="footnotes">'
+            '<h2 id="footnote-label" class="sr-only" dir="auto">Footnotes</h2>\n'
+            '<ol dir="auto">\n'
+            '<li id="user-content-fn-1-$hex">\n'
+            '<p dir="auto">Note body. '
+            '<a href="#user-content-fnref-1-$hex" data-footnote-backref="" '
+            'aria-label="Back to reference 1" class="data-footnote-backref">↩</a> '
+            '<a href="#user-content-fnref-1-2-$hex" data-footnote-backref="" '
+            'aria-label="Back to reference 1-2" class="data-footnote-backref">'
+            '↩<sup>2</sup></a></p>\n'
+            '</li>\n'
+            '</ol>\n'
+            '</section>';
+        final String engineFootnotes = const MarkdownEngine().renderToHtml(
+          'First[^1] and repeat[^1].\n\n[^1]: Note body.\n',
+          options: const MarkdownOptions.github(),
+        );
+        final String normalizedGh = normalizeGithubHtmlForComparison(
+          ghFileViewFootnotes,
+          mode: 'markdown',
+        );
+        final String normalizedEngine = normalizeGithubHtmlForComparison(
+          engineFootnotes,
+          mode: 'markdown',
+        );
+        expect(normalizedGh, normalizedEngine);
+        expect(normalizedGh, contains('id="fnref-1-2"'));
+        expect(normalizedGh, contains('href="#fnref-1-2"'));
+        expect(normalizedGh, isNot(contains('aria-describedby')));
+        expect(normalizedGh, isNot(contains('class="footnotes"')));
+        expect(normalizedGh, isNot(contains('sr-only')));
+        expect(normalizedGh, isNot(contains('data-footnote-backref')));
+
+        const String digestHex = 'abcdef0123456789abcdef0123456789';
+        const String ghHexLabelFootnote =
+            '<p dir="auto">Hex label<sup><a '
+            'href="#user-content-fn-note-$hex-$digestHex" '
+            'id="user-content-fnref-note-$hex-$digestHex" '
+            'data-footnote-ref="" aria-describedby="footnote-label">1</a></sup>.</p>\n'
+            '<section data-footnotes="" class="footnotes">'
+            '<h2 id="footnote-label" class="sr-only" dir="auto">Footnotes</h2>\n'
+            '<ol dir="auto">\n'
+            '<li id="user-content-fn-note-$hex-$digestHex">\n'
+            '<p dir="auto">Hex note body. '
+            '<a href="#user-content-fnref-note-$hex-$digestHex" '
+            'data-footnote-backref="" aria-label="Back to reference 1" '
+            'class="data-footnote-backref">↩</a></p>\n'
+            '</li>\n'
+            '</ol>\n'
+            '</section>';
+        final String engineHexLabelFootnote = const MarkdownEngine()
+            .renderToHtml(
+              'Hex label[^note-$hex].\n\n[^note-$hex]: Hex note body.\n',
+              options: const MarkdownOptions.github(),
+            );
+        final String normalizedGhHexLabel = normalizeGithubHtmlForComparison(
+          ghHexLabelFootnote,
+          mode: 'markdown',
+        );
+        final String normalizedEngineHexLabel =
+            normalizeGithubHtmlForComparison(
+              engineHexLabelFootnote,
+              mode: 'markdown',
+            );
+        expect(normalizedEngineHexLabel, normalizedGhHexLabel);
+        expect(normalizedEngineHexLabel, contains('<li id="fn-note-$hex">'));
+        expect(normalizedEngineHexLabel, contains('href="#fn-note-$hex"'));
+
+        expect(
+          normalizeGithubHtmlForComparison(
+            '<a id="user-content-fnback-1-$hex" '
+            'href="#user-content-fnref-1-$hex" data-footnote-backref="">↩</a>',
+            mode: 'markdown',
+          ),
+          '<a href="#fnref-1" id="fnback-1">↩</a>',
+        );
+        expect(
+          normalizeGithubHtmlForComparison(
+            '<a href="https://example.org/a-$hex" data-footnote-ref="">1</a>',
+            mode: 'markdown',
+          ),
+          '<a href="https://example.org/a-$hex">1</a>',
+        );
+        expect(
+          normalizeGithubHtmlForComparison(
+            '<a href="user-content-fn-1-$hex" data-footnote-ref="">1</a>',
+            mode: 'markdown',
+          ),
+          '<a href="user-content-fn-1-$hex">1</a>',
+        );
+
+        expect(
+          normalizeGithubHtmlForComparison(
+            '<p><a id="user-content-fn-2"></a>Author anchor.</p>',
+            mode: 'markdown',
+          ),
+          '<p><a id="user-content-fn-2"></a>Author anchor.</p>',
+        );
+        expect(
+          normalizeGithubHtmlForComparison(
+            '<h2 id="user-content-digest-$hex">Digest</h2>',
+            mode: 'markdown',
+          ),
+          '<h2 id="user-content-digest-$hex">Digest</h2>',
+        );
+        expect(
+          normalizeGithubHtmlForComparison(
+            '<p><a href="#user-content-section-$hex">Jump</a></p>',
+            mode: 'markdown',
+          ),
+          '<p><a href="#user-content-section-$hex">Jump</a></p>',
+        );
+      },
+    );
+
+    test(
+      'Rule 1 (stripHeadingPermalinkChrome) removes file-view permalink <svg> octicon and keeps non-permalink <svg>',
+      () {
+        // Mutation: narrow stripHeadingPermalinkChrome to a <span> anchor body (positive red).
+        const String fileViewHeading =
+            '<div class="markdown-heading" dir="auto">'
+            '<h1 class="heading-element" dir="auto">Overview</h1>'
+            '<a id="user-content-overview" class="anchor" aria-label="Permalink: Overview" href="#overview">'
+            '<svg data-component="Octicon" class="octicon octicon-link" viewBox="0 0 16 16" version="1.1" width="16" height="16" aria-hidden="true">'
+            '<path d="m7.775 3.275 1.25-1.25"></path>'
+            '</svg></a></div>';
+        const String apiHeading =
+            '<div class="markdown-heading">'
+            '<h1 class="heading-element">Overview</h1>'
+            '<a id="user-content-overview" class="anchor" aria-label="Permalink: Overview" href="#overview">'
+            '<span aria-hidden="true" class="octicon octicon-link"></span>'
+            '</a></div>';
+        expect(
+          normalizeGithubHtmlForComparison(fileViewHeading, mode: 'markdown'),
+          normalizeGithubHtmlForComparison(apiHeading, mode: 'markdown'),
+        );
+        expect(
+          normalizeGithubHtmlForComparison(fileViewHeading, mode: 'markdown'),
+          '<h1 id="user-content-overview">Overview</h1>',
+        );
+
+        const String nonPermalinkSvg =
+            '<p><svg class="octicon octicon-link" height="16" width="16">'
+            '<path d="M0 0h16v16H0z"></path></svg>Icon</p>';
+        expect(
+          normalizeGithubHtmlForComparison(nonPermalinkSvg, mode: 'markdown'),
+          nonPermalinkSvg,
+        );
+      },
+    );
+
+    test(
+      'Rule 5 (stripCamoAndLightboxChrome) strips image fallback chrome on sized <img> only',
+      () {
+        // Mutation: strip image fallback style/class on every <img> regardless of width and height, scan raw <img> attributes with regexes (quoted-substring negatives red), return true from _isSizedImgFallbackStyleDecl (mixed author+fallback style red), or drop _applyOutsidePre around the image step (<pre> negative red).
+        const String sizedWithCamoAndFallback =
+            '<p dir="auto"><a target="_blank" rel="noopener noreferrer nofollow" '
+            'href="https://camo.githubusercontent.com/abc/123">'
+            '<img src="https://camo.githubusercontent.com/abc/123" '
+            'width="120" height="80" align="right" alt="Diagram" '
+            'data-canonical-src="https://example.org/diagram.png" '
+            'style="max-width: 100%; height: auto; max-height: 80px;; '
+            'aspect-ratio: 120 / 80; background-color: var(--bgColor-muted); '
+            'border-radius: 6px" class="js-gh-image-fallback"></a></p>';
+        const String sizedPlain =
+            '<p><img src="https://example.org/diagram.png" '
+            'width="120" height="80" align="right" alt="Diagram"></p>';
+        expect(
+          normalizeGithubHtmlForComparison(
+            sizedWithCamoAndFallback,
+            mode: 'markdown',
+          ),
+          normalizeGithubHtmlForComparison(sizedPlain, mode: 'markdown'),
+        );
+
+        const String localSizedFallback =
+            '<p><img src="assets/box.png" width="200" height="40" alt="Box" '
+            'style="aspect-ratio: 200 / 40; background-color: var(--bgColor-muted); '
+            'border-radius: 6px" class="js-gh-image-fallback"></p>';
+        const String localSizedPlain =
+            '<p><img src="assets/box.png" width="200" height="40" alt="Box"></p>';
+        expect(
+          normalizeGithubHtmlForComparison(
+            localSizedFallback,
+            mode: 'markdown',
+          ),
+          normalizeGithubHtmlForComparison(localSizedPlain, mode: 'markdown'),
+        );
+
+        const String singleQuotedSizedFallback =
+            '<p><img src="assets/box.png" width="200" height="40" alt="Box" '
+            "class='js-gh-image-fallback' "
+            "style='aspect-ratio: 200 / 40; background-color: var(--bgColor-muted); border-radius: 6px'>"
+            '</p>';
+        expect(
+          normalizeGithubHtmlForComparison(
+            singleQuotedSizedFallback,
+            mode: 'markdown',
+          ),
+          '<p><img alt="Box" height="40" src="assets/box.png" width="200"></p>',
+        );
+
+        const String quotedStyleInAlt =
+            '<img alt="a style=\'border-radius: 6px\' b" width="10" height="10">';
+        expect(
+          normalizeGithubHtmlForComparison(quotedStyleInAlt, mode: 'markdown'),
+          '<img alt="a style=\'border-radius: 6px\' b" height="10" width="10">',
+        );
+
+        const String quotedDimensionsInAlt =
+            '<img alt="a width=\'10\' height=\'10\' b" style="border-radius: 6px">';
+        expect(
+          normalizeGithubHtmlForComparison(
+            quotedDimensionsInAlt,
+            mode: 'markdown',
+          ),
+          '<img alt="a width=\'10\' height=\'10\' b" style="border-radius: 6px">',
+        );
+
+        const String sizedMixedAuthorAndFallbackStyle =
+            '<p><img alt="Faded" height="100" src="assets/box.png" '
+            'style="opacity: 0.5; aspect-ratio: 2 / 1; border-radius: 6px" '
+            'width="200"></p>';
+        expect(
+          normalizeGithubHtmlForComparison(
+            sizedMixedAuthorAndFallbackStyle,
+            mode: 'markdown',
+          ),
+          '<p><img alt="Faded" height="100" src="assets/box.png" style="opacity: 0.5" width="200"></p>',
+        );
+
+        const String preWithSizedFallbackImg =
+            '<pre><code><img src="assets/box.png" width="200" height="40" '
+            'class="js-gh-image-fallback" '
+            'style="aspect-ratio: 200 / 40; background-color: var(--bgColor-muted); border-radius: 6px">\n'
+            '</code></pre>';
+        expect(
+          normalizeGithubHtmlForComparison(
+            preWithSizedFallbackImg,
+            mode: 'markdown',
+          ),
+          preWithSizedFallbackImg,
+        );
+
+        const String sizedWithExtraClass =
+            '<p><img alt="Box" class="custom-thumb js-gh-image-fallback" '
+            'height="40" src="assets/box.png" width="200"></p>';
+        expect(
+          normalizeGithubHtmlForComparison(
+            sizedWithExtraClass,
+            mode: 'markdown',
+          ),
+          '<p><img alt="Box" class="custom-thumb" height="40" src="assets/box.png" width="200"></p>',
+        );
+
+        const String unsizedWithAuthorStyle =
+            '<p><img alt="Banner" src="https://example.org/banner.png" '
+            'style="aspect-ratio: 16 / 9; border-radius: 6px"></p>';
+        expect(
+          normalizeGithubHtmlForComparison(
+            unsizedWithAuthorStyle,
+            mode: 'markdown',
+          ),
+          unsizedWithAuthorStyle,
+        );
+
+        const String dataSizedWithStyle =
+            '<p><img alt="Data" class="js-gh-image-fallback" data-height="40" '
+            'data-width="200" src="https://example.org/data.png" '
+            'style="border-radius: 6px"></p>';
+        expect(
+          normalizeGithubHtmlForComparison(
+            dataSizedWithStyle,
+            mode: 'markdown',
+          ),
+          dataSizedWithStyle,
+        );
+
+        const String sizedWithDataClassAndStyle =
+            '<p><img alt="Box" data-class="js-gh-image-fallback" '
+            'data-style="border-radius: 6px" height="40" src="assets/box.png" '
+            'width="200"></p>';
+        expect(
+          normalizeGithubHtmlForComparison(
+            sizedWithDataClassAndStyle,
+            mode: 'markdown',
+          ),
+          sizedWithDataClassAndStyle,
+        );
+
+        const String widthOnlyWithStyle =
+            '<p><img alt="Half" src="https://example.org/half.png" '
+            'style="border-radius: 6px" width="120"></p>';
+        expect(
+          normalizeGithubHtmlForComparison(
+            widthOnlyWithStyle,
+            mode: 'markdown',
+          ),
+          widthOnlyWithStyle,
+        );
+      },
+    );
+
+    test(
+      'Rule 3 (stripMathRendererChrome) unwraps attribute-free <p> around sole display math-renderer only',
+      () {
+        // Mutation: unwrap a <p> with attributes (align="center" negative red), treat any dir value as attribute-free (dir="rtl" negative red), require dir="auto" on <p> (bare <p> positive red), drop dm.start != 0 or unwrap regardless of surrounding content (leading/trailing text negatives red), make displayMathRenderer greedy (two-display-math negative red), or drop _applyOutsidePre in the paragraph step (<pre> negative red).
+        const String ghParagraphDisplayMath =
+            '<p dir="auto"><math-renderer class="js-display-math" '
+            'style="display: block" data-run-id="a1501992">\$\$x\$\$</math-renderer></p>';
+        final String engineDisplayMath = const MarkdownEngine().renderToHtml(
+          '\$\$\nx\n\$\$\n',
+          options: const MarkdownOptions.github(),
+        );
+        expect(
+          normalizeGithubHtmlForComparison(
+            ghParagraphDisplayMath,
+            mode: 'markdown',
+          ),
+          normalizeGithubHtmlForComparison(engineDisplayMath, mode: 'markdown'),
+        );
+        expect(
+          normalizeGithubHtmlForComparison(
+            ghParagraphDisplayMath,
+            mode: 'markdown',
+          ),
+          '<div class="math math-display">\$\$\nx\n\$\$</div>',
+        );
+
+        const String bareParagraphDisplayMath =
+            '<p><math-renderer class="js-display-math">\$\$x\$\$</math-renderer></p>';
+        expect(
+          normalizeGithubHtmlForComparison(
+            bareParagraphDisplayMath,
+            mode: 'gfm',
+          ),
+          '<div class="math math-display">\$\$\nx\n\$\$</div>',
+        );
+
+        const String alignedParagraphDisplayMath =
+            '<p align="center" dir="auto">'
+            '<math-renderer class="js-display-math">\$\$x\$\$</math-renderer>'
+            '</p>';
+        expect(
+          normalizeGithubHtmlForComparison(
+            alignedParagraphDisplayMath,
+            mode: 'markdown',
+          ),
+          '<p align="center"><div class="math math-display">\$\$\nx\n\$\$</div></p>',
+        );
+
+        const String rtlParagraphDisplayMath =
+            '<p dir="rtl"><math-renderer class="js-display-math">\$\$x\$\$</math-renderer></p>';
+        expect(
+          normalizeGithubHtmlForComparison(
+            rtlParagraphDisplayMath,
+            mode: 'markdown',
+          ),
+          '<p dir="rtl"><div class="math math-display">\$\$\nx\n\$\$</div></p>',
+        );
+
+        const String inlineMathParagraph =
+            '<p>a <math-renderer class="js-inline-math">\$x\$</math-renderer> b</p>';
+        expect(
+          normalizeGithubHtmlForComparison(inlineMathParagraph, mode: 'gfm'),
+          '<p>a <span class="math math-inline">\$x\$</span> b</p>',
+        );
+
+        const String leadingTextDisplayMathParagraph =
+            '<p dir="auto">leading <math-renderer class="js-display-math">\$\$x\$\$</math-renderer></p>';
+        expect(
+          normalizeGithubHtmlForComparison(
+            leadingTextDisplayMathParagraph,
+            mode: 'markdown',
+          ),
+          '<p>leading <div class="math math-display">\$\$\nx\n\$\$</div></p>',
+        );
+
+        const String mixedDisplayMathParagraph =
+            '<p dir="auto"><math-renderer class="js-display-math">\$\$x\$\$</math-renderer> trailing</p>';
+        expect(
+          normalizeGithubHtmlForComparison(
+            mixedDisplayMathParagraph,
+            mode: 'markdown',
+          ),
+          '<p><div class="math math-display">\$\$\nx\n\$\$</div> trailing</p>',
+        );
+
+        const String twoDisplayMathParagraph =
+            '<p dir="auto"><math-renderer class="js-display-math">\$\$x\$\$</math-renderer> '
+            '<math-renderer class="js-display-math">\$\$y\$\$</math-renderer></p>';
+        expect(
+          normalizeGithubHtmlForComparison(
+            twoDisplayMathParagraph,
+            mode: 'markdown',
+          ),
+          '<p><div class="math math-display">\$\$\nx\n\$\$</div> '
+          '<div class="math math-display">\$\$\ny\n\$\$</div></p>',
+        );
+
+        const String preParagraphDisplayMath =
+            '<pre><code><p><math-renderer class="js-display-math">\$\$x\$\$</math-renderer></p>\n</code></pre>';
+        expect(
+          normalizeGithubHtmlForComparison(
+            preParagraphDisplayMath,
+            mode: 'markdown',
+          ),
+          '<pre><code><p><div class="math math-display">\$\$\nx\n\$\$</div></p>\n</code></pre>',
+        );
+      },
+    );
   });
 
   group('Stale capture detection, integrity checks, and recordedException', () {

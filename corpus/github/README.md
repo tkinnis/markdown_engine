@@ -2,6 +2,8 @@
 
 `corpus/github/` holds the recorded GitHub `/markdown` API fixture suite that serves as the parity oracle for GitHub file rendering (`mode=markdown`) and GitHub comment rendering (`mode=gfm`).
 
+Recordings and engine output are compared after `normalizeGithubHtmlForComparison` ([`tool/src/github_html_normalizer.dart`](../../tool/src/github_html_normalizer.dart)), whose dartdoc lists every presentation-chrome rule.
+
 ## Layout
 
 | Path | Role |

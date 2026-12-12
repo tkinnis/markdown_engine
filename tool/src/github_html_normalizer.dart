@@ -1,20 +1,29 @@
 /// Named presentation-chrome rules applied by [normalizeGithubHtmlForComparison].
 ///
-/// Every rule strips only GitHub `/markdown` presentation boilerplate while
-/// keeping element structure, non-chrome attributes, attribute values,
-/// duplicate attributes, and non-void self-closing slashes intact:
+/// Every rule strips only GitHub `/markdown` and file-view presentation
+/// boilerplate while keeping element structure, non-chrome attributes,
+/// attribute values, duplicate attributes, and non-void self-closing slashes
+/// intact:
 /// 1. [stripHeadingPermalinkChrome]: `<div class="markdown-heading">` wrapper,
-///    `class="heading-element"`, empty `<a id="" class="anchor">`, and GitHub's
-///    trailing newline before `</hN>`.
+///    `class="heading-element"`, permalink `<a class="anchor">` (with a
+///    `<span>` or `<svg>` octicon, or empty `id=""`), and GitHub's trailing
+///    newline before `</hN>`.
 /// 2. [stripAlertTitleOcticonAndWhitespace]: Octicon `<svg>` inside
 ///    `<p class="markdown-alert-title">` and alert container newlines.
-/// 3. [stripMathRendererChrome]: `<math-renderer>` wrapper, `data-run-id`, and
-///    `style="display: ..."`, preserving `$...$` and `$$\n...\n$$` delimiters.
-/// 4. [stripHighlightCodeFenceChrome]: `<div class="highlight ...">` wrapper,
-///    PrettyLights `<span class="pl-*">` tokens, and trailing code newline.
+/// 3. [stripMathRendererChrome]: `<math-renderer>` wrapper, `data-run-id`,
+///    `style="display: ..."`, and an attribute-free `<p>` (or `<p dir="auto">`)
+///    whose sole non-whitespace content is one display `<math-renderer>`,
+///    preserving `$...$` and `$$\n...\n$$` delimiters.
+/// 4. [stripHighlightCodeFenceChrome]: `<div class="highlight ...">` and
+///    `<div class="snippet-clipboard-content ...">` wrappers, `<pre lang="...">`
+///    inside the clipboard wrapper to `<code class="language-...">`,
+///    PrettyLights `<span class="pl-*">` tokens, and a highlighted fence's
+///    trailing code newline.
 /// 5. [stripCamoAndLightboxChrome]: `<themed-picture>`, automatic image
 ///    lightbox `<a target="_blank">`, `<img data-canonical-src>` and responsive
-///    `style`, and `<source srcset data-canonical-src>`.
+///    `style`, sized-image fallback `class="js-gh-image-fallback"` and fallback
+///    `style` declarations (`aspect-ratio`, `background-color: var(--bgColor-muted)`,
+///    `border-radius: 6px`), and `<source srcset data-canonical-src>`.
 /// 6. [stripFootnoteSectionHeadingChrome] & [canonicalizeElementChrome]:
 ///    screen-reader `<h2 id="footnote-label" class="sr-only">` heading, scoped
 ///    footnote/task-list/code chrome classes and `data-footnote*` attributes,
@@ -24,12 +33,24 @@
 ///    a. [decodeTextNodeQuotes]: `&quot;` between a `>` and the next `<`
 ///    becomes `"` outside `<pre>`, because GitHub escapes only `&`, `<` and
 ///    `>` in text nodes. Attribute values keep `&quot;`.
-///    b. GitHub's `user-content-` id prefix is stripped, inside
-///    [canonicalizeElementChrome], from the `id` of a footnote reference
-///    `<a data-footnote-ref>` and of a footnote item `<li id="user-content-fn-...">`
-///    only. Heading ids and author anchors stay compared as written.
+///    b. GitHub's `user-content-` prefix and, when that prefix is present, one
+///    per-render trailing `-[0-9a-f]{32}` digest are stripped, inside
+///    [canonicalizeElementChrome], from the `id` and `#...` `href` fragment of
+///    a footnote reference `<a data-footnote-ref>`, a footnote item
+///    `<li id="user-content-fn-...">`, and a footnote back-reference
+///    `<a data-footnote-backref>` only (preserving repeat suffixes such as `-2`
+///    and unprefixed footnote labels). Heading ids, author anchors, and
+///    non-footnote links stay compared as written.
+/// 8. [stripFileViewPageWrapper]: file-view outer `<div id="file" class="md"
+///    data-path="..."><article class="markdown-body ..." itemprop="text">` ...
+///    `</article></div>` document wrapper (applied first).
+/// 9. [stripAccessibilityTableChrome]: `<markdown-accessiblity-table>` custom
+///    element wrapper (preserving inner content and fostered caption text) and
+///    `role="table"` on `<table>` outside `<pre>`.
 String normalizeGithubHtmlForComparison(String html, {required String mode}) {
   String out = html.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+  out = stripFileViewPageWrapper(out);
+  out = stripAccessibilityTableChrome(out);
   out = stripHeadingPermalinkChrome(out);
   out = stripAlertTitleOcticonAndWhitespace(out);
   out = stripMathRendererChrome(out);
@@ -42,6 +63,81 @@ String normalizeGithubHtmlForComparison(String html, {required String mode}) {
   return out.trim();
 }
 
+final RegExp _fileViewPageWrapper = RegExp(
+  r'^\s*<div\s+id="file"\s+class="md"\s+data-path="[^"]*"\s*>\s*'
+  r'<article\s+class="markdown-body(?:\s+[^"]*)?"\s+itemprop="text"\s*>'
+  r'([\s\S]*)'
+  r'</article>\s*</div>\s*$',
+  caseSensitive: false,
+);
+
+final RegExp _articleTagToken = RegExp(
+  r'<(/?)article\b[^>]*>',
+  caseSensitive: false,
+);
+
+/// Rule 8: Removes GitHub's file-view outer `<div id="file" class="md"
+/// data-path="..."><article class="markdown-body ..." itemprop="text">` ...
+/// `</article></div>` wrapper when it encloses the whole document.
+String stripFileViewPageWrapper(String html) {
+  final RegExpMatch? match = _fileViewPageWrapper.firstMatch(html);
+  if (match == null) {
+    return html;
+  }
+  final String inner = match.group(1)!;
+  int depth = 1;
+  for (final RegExpMatch tag in _articleTagToken.allMatches(inner)) {
+    if (tag.group(1)!.isNotEmpty) {
+      depth--;
+      if (depth == 0) {
+        return html;
+      }
+    } else {
+      depth++;
+    }
+  }
+  if (depth != 1) {
+    return html;
+  }
+  return inner;
+}
+
+/// Rule 9: Unwraps GitHub's `<markdown-accessiblity-table>` wrapper while
+/// keeping its content (including fostered caption text) in place, and strips
+/// `role="table"` from `<table>` start tags outside `<pre>`.
+String stripAccessibilityTableChrome(String html) {
+  return _applyOutsidePre(html, (String segment) {
+    final String unwrapped = segment.replaceAll(
+      RegExp(r'</?markdown-accessiblity-table\b[^>]*>', caseSensitive: false),
+      '',
+    );
+    return unwrapped.replaceAllMapped(
+      RegExp(
+        r'''<table\b((?:[^>"']|"[^"]*"|'[^']*')*)>''',
+        caseSensitive: false,
+      ),
+      (Match m) {
+        final List<_HtmlAttr> attrs = _parseAttributes(m.group(1)!);
+        bool dropped = false;
+        final List<_HtmlAttr> kept = <_HtmlAttr>[];
+        for (final _HtmlAttr attr in attrs) {
+          if (attr.name.toLowerCase() == 'role' &&
+              attr.value != null &&
+              attr.value!.trim().toLowerCase() == 'table') {
+            dropped = true;
+            continue;
+          }
+          kept.add(attr);
+        }
+        if (!dropped) {
+          return m.group(0)!;
+        }
+        return '<table${_serializeAttributes(kept)}>';
+      },
+    );
+  });
+}
+
 /// Rule 7a: Replaces `&quot;` with `"` in text nodes of [segment], the runs
 /// between a `>` and the next `<`.
 String decodeTextNodeQuotes(String segment) {
@@ -51,9 +147,10 @@ String decodeTextNodeQuotes(String segment) {
   );
 }
 
-/// Rule 1: Unwraps GitHub's `<div class="markdown-heading">` permalink chrome,
-/// drops empty `<a id="" class="anchor">` anchors, and trims GitHub's
-/// pretty-printed newline immediately before `</h1..h6>`.
+/// Rule 1: Unwraps GitHub's `<div class="markdown-heading">` permalink chrome
+/// (whether its `<a class="anchor">` body is an API `<span>`, a file-view
+/// `<svg>`, or empty), drops empty `<a id="" class="anchor">` anchors, and
+/// trims GitHub's pretty-printed newline immediately before `</h1..h6>`.
 String stripHeadingPermalinkChrome(String html) {
   final RegExp githubHeadingWrapper = RegExp(
     r'<div\s+class="markdown-heading"(?:\s+dir="auto")?\s*>\s*'
@@ -120,21 +217,49 @@ String stripAlertTitleOcticonAndWhitespace(String html) {
 /// Rule 3: Unwraps GitHub's `<math-renderer>` custom element (and its
 /// per-request `data-run-id` and `style="display: ..."` attributes) into the
 /// engine's `<span class="math math-inline">$...$</span>` and
-/// `<div class="math math-display">$$\n...\n$$</div>` forms.
+/// `<div class="math math-display">$$\n...\n$$</div>` forms, and unwraps an
+/// attribute-free `<p>` (or `<p dir="auto">`) whose only non-whitespace
+/// content is one display `<math-renderer>`.
 String stripMathRendererChrome(String html) {
   final RegExp inlineMathRenderer = RegExp(
     r'<math-renderer\s+class="js-inline-math"[^>]*>([\s\S]*?)</math-renderer>',
     caseSensitive: false,
   );
-  String out = html.replaceAllMapped(inlineMathRenderer, (Match m) {
-    final String latex = _extractMathBody(m.group(1)!.trim(), display: false);
-    return '<span class="math math-inline">\$$latex\$</span>';
-  });
-
   final RegExp displayMathRenderer = RegExp(
     r'<math-renderer\s+class="js-display-math"[^>]*>([\s\S]*?)</math-renderer>',
     caseSensitive: false,
   );
+  final RegExp paragraphWrap = RegExp(
+    r'<p\b([^>]*)>((?:(?!</?p\b)[\s\S])*?)</p>',
+    caseSensitive: false,
+  );
+
+  String out = _applyOutsidePre(html, (String segment) {
+    return segment.replaceAllMapped(paragraphWrap, (Match m) {
+      final List<_HtmlAttr> attrs = _parseAttributes(m.group(1) ?? '');
+      final bool isAttrFree = attrs.every(
+        (_HtmlAttr a) =>
+            a.name.toLowerCase() == 'dir' &&
+            a.value != null &&
+            a.value!.trim().toLowerCase() == 'auto',
+      );
+      if (!isAttrFree) {
+        return m.group(0)!;
+      }
+      final String trimmedInner = m.group(2)!.trim();
+      final RegExpMatch? dm = displayMathRenderer.firstMatch(trimmedInner);
+      if (dm == null || dm.start != 0 || dm.end != trimmedInner.length) {
+        return m.group(0)!;
+      }
+      return dm.group(0)!;
+    });
+  });
+
+  out = out.replaceAllMapped(inlineMathRenderer, (Match m) {
+    final String latex = _extractMathBody(m.group(1)!.trim(), display: false);
+    return '<span class="math math-inline">\$$latex\$</span>';
+  });
+
   out = out.replaceAllMapped(displayMathRenderer, (Match m) {
     final String latex = _extractMathBody(m.group(1)!.trim(), display: true);
     return '<div class="math math-display">\$\$\n$latex\n\$\$</div>';
@@ -143,15 +268,20 @@ String stripMathRendererChrome(String html) {
 }
 
 /// Rule 4: Unwraps GitHub's `<div class="highlight ..."><pre>...</pre></div>`
-/// code-fence chrome, strips PrettyLights `<span class="pl-*">` syntax spans,
-/// and restores the standard CommonMark trailing newline before `</code>`.
+/// and `<div class="snippet-clipboard-content ..."><pre ...><code>...</code></pre></div>`
+/// code-fence chrome, converts `<pre lang="...">` inside the clipboard wrapper
+/// to `<code class="language-...">`, strips PrettyLights `<span class="pl-*">`
+/// syntax spans, and restores the standard CommonMark trailing newline before
+/// `</code>` of a highlighted fence. The clipboard wrapper's code keeps its text
+/// as written: GitHub writes a Markdown fence's trailing newline there, and a
+/// raw-HTML `<pre><code>` it wraps has only the newlines its author wrote.
 String stripHighlightCodeFenceChrome(String html) {
   final RegExp highlightBlock = RegExp(
     r'<div\s+class="highlight(?:\s+highlight-source-([a-z0-9_+-]+))?[^"]*"[^>]*>\s*'
     r'<pre[^>]*>([\s\S]*?)</pre>\s*</div>',
     caseSensitive: false,
   );
-  return html.replaceAllMapped(highlightBlock, (Match m) {
+  String out = html.replaceAllMapped(highlightBlock, (Match m) {
     final String? lang = m.group(1);
     String codeInner = m.group(2)!;
     final RegExp outerCode = RegExp(r'^<code[^>]*>([\s\S]*)</code>$');
@@ -168,11 +298,42 @@ String stripHighlightCodeFenceChrome(String html) {
         : '';
     return '<pre><code$langAttr>$codeInner</code></pre>';
   });
+
+  final RegExp clipboardFenceBlock = RegExp(
+    r'''<div\b((?:[^>"']|"[^"]*"|'[^']*')*)>\s*'''
+    r'<pre\b([^>]*)>\s*<code(?:\s+[^>]*)?>([\s\S]*?)</code>\s*</pre>\s*</div>',
+    caseSensitive: false,
+  );
+  out = out.replaceAllMapped(clipboardFenceBlock, (Match m) {
+    final List<_HtmlAttr> divAttrs = _parseAttributes(m.group(1) ?? '');
+    final bool hasClipboardClass = _hasClassToken(
+      divAttrs,
+      'snippet-clipboard-content',
+    );
+    final bool hasClipboardCopyAttr = divAttrs.any(
+      (_HtmlAttr a) =>
+          a.name.toLowerCase() == 'data-snippet-clipboard-copy-content',
+    );
+    if (!hasClipboardClass || !hasClipboardCopyAttr) {
+      return m.group(0)!;
+    }
+    final String preAttrs = m.group(2) ?? '';
+    final String? lang = _extractAttrValue(preAttrs, 'lang');
+    final String codeInner = m.group(3)!;
+    final String langAttr = (lang != null && lang.isNotEmpty)
+        ? ' class="language-$lang"'
+        : '';
+    return '<pre><code$langAttr>$codeInner</code></pre>';
+  });
+  return out;
 }
 
 /// Rule 5: Unwraps `<themed-picture>` and GitHub's automatic image lightbox
-/// `<a target="_blank" rel="noopener noreferrer..." href="...">`, and restores
-/// `data-canonical-src` on Camo-proxied `<img>` and `<source>` elements.
+/// `<a target="_blank" rel="noopener noreferrer..." href="...">`, restores
+/// `data-canonical-src` on Camo-proxied `<img>` and `<source>` elements, and
+/// strips file-view fallback `class="js-gh-image-fallback"` and fallback
+/// `style` declarations on sized `<img>` elements (those with both `width` and
+/// `height`).
 String stripCamoAndLightboxChrome(String html) {
   String out = html.replaceAll(
     RegExp(r'</?themed-picture\b[^>]*>', caseSensitive: false),
@@ -209,6 +370,17 @@ String stripCamoAndLightboxChrome(String html) {
     RegExp(r'<img\b([^>]*?)(/?)>', caseSensitive: false),
     (Match m) => '<img${_restoreCanonicalImgAttrs(m.group(1)!)}${m.group(2)!}>',
   );
+
+  // Strip file-view image fallback chrome on sized `<img>` elements outside `<pre>`.
+  out = _applyOutsidePre(out, (String segment) {
+    return segment.replaceAllMapped(
+      RegExp(
+        r'''<img\b((?:[^>/"']|/(?!>)|"[^"]*"|'[^']*')*)(/?)>''',
+        caseSensitive: false,
+      ),
+      (Match m) => '<img${_stripSizedImgAttrs(m.group(1)!)}${m.group(2)!}>',
+    );
+  });
 
   // Restore `data-canonical-src` on `<source srcset="...">`.
   out = out.replaceAllMapped(
@@ -304,10 +476,17 @@ String canonicalizeElementChrome(String segment) {
 
       if (name == 'id' &&
           value != null &&
-          value.startsWith('user-content-') &&
           (isFootnoteRefLink ||
+              isFootnoteBackrefLink ||
               (tagName == 'li' && value.startsWith('user-content-fn-')))) {
-        filtered.add((name: name, value: value.substring(13)));
+        filtered.add((name: name, value: _canonicalizeFootnoteId(value)));
+        continue;
+      }
+
+      if (name == 'href' &&
+          value != null &&
+          (isFootnoteRefLink || isFootnoteBackrefLink)) {
+        filtered.add((name: name, value: _canonicalizeFootnoteHref(value)));
         continue;
       }
 
@@ -534,6 +713,123 @@ String _stripPrettyLightsSpans(String codeHtml) {
   return out.toString();
 }
 
+final RegExp _trailingFootnoteHexDigest = RegExp(r'-[0-9a-f]{32}$');
+
+String _canonicalizeFootnoteId(String value) {
+  if (!value.startsWith('user-content-')) {
+    return value;
+  }
+  return value
+      .substring('user-content-'.length)
+      .replaceFirst(_trailingFootnoteHexDigest, '');
+}
+
+String _canonicalizeFootnoteHref(String value) {
+  if (!value.startsWith('#')) {
+    return value;
+  }
+  return '#${_canonicalizeFootnoteId(value.substring(1))}';
+}
+
+final RegExp _imgFallbackAspectRatioDecl = RegExp(
+  r'^aspect-ratio\s*:\s*.+$',
+  caseSensitive: false,
+);
+final RegExp _imgFallbackBgColorDecl = RegExp(
+  r'^background-color\s*:\s*var\(\s*--bgColor-muted\s*\)$',
+  caseSensitive: false,
+);
+final RegExp _imgFallbackBorderRadiusDecl = RegExp(
+  r'^border-radius\s*:\s*6px$',
+  caseSensitive: false,
+);
+
+bool _isSizedImgFallbackStyleDecl(String decl) {
+  return _imgFallbackAspectRatioDecl.hasMatch(decl) ||
+      _imgFallbackBgColorDecl.hasMatch(decl) ||
+      _imgFallbackBorderRadiusDecl.hasMatch(decl);
+}
+
+String _stripSizedImgAttrs(String rawAttrs) {
+  final List<_HtmlAttr> attrs = _parseAttributes(rawAttrs);
+  final String? width = _firstAttrValue(attrs, 'width');
+  final String? height = _firstAttrValue(attrs, 'height');
+  if (width == null ||
+      width.trim().isEmpty ||
+      height == null ||
+      height.trim().isEmpty) {
+    return rawAttrs;
+  }
+  bool changed = false;
+  final List<_HtmlAttr> updated = <_HtmlAttr>[];
+  for (final _HtmlAttr attr in attrs) {
+    final String lowerName = attr.name.toLowerCase();
+    final String? val = attr.value;
+    if (lowerName == 'class' && val != null) {
+      final List<String> tokens = val
+          .split(RegExp(r'\s+'))
+          .where((String t) => t.isNotEmpty)
+          .toList();
+      if (tokens.contains('js-gh-image-fallback')) {
+        changed = true;
+        final List<String> kept = tokens
+            .where((String t) => t != 'js-gh-image-fallback')
+            .toList();
+        if (kept.isNotEmpty) {
+          updated.add((name: attr.name, value: kept.join(' ')));
+        }
+        continue;
+      }
+    } else if (lowerName == 'style' && val != null) {
+      final List<String> keptDecls = <String>[];
+      bool removedAny = false;
+      for (final String part in val.split(';')) {
+        final String decl = part.trim();
+        if (decl.isEmpty) {
+          continue;
+        }
+        if (_isSizedImgFallbackStyleDecl(decl)) {
+          removedAny = true;
+        } else {
+          keptDecls.add(decl);
+        }
+      }
+      if (removedAny) {
+        changed = true;
+        if (keptDecls.isNotEmpty) {
+          final String joined = keptDecls.join('; ');
+          final bool isResponsive = _githubResponsiveImgStyle.hasMatch(
+            '$joined;',
+          );
+          final String normalizedStyle = isResponsive ? '$joined;' : joined;
+          updated.add((name: attr.name, value: normalizedStyle));
+        }
+        continue;
+      }
+    }
+    updated.add(attr);
+  }
+  if (!changed) {
+    return rawAttrs;
+  }
+  return _serializeAttributes(updated);
+}
+
+String _serializeAttributes(List<_HtmlAttr> attrs) {
+  final StringBuffer out = StringBuffer();
+  for (final _HtmlAttr attr in attrs) {
+    final String? val = attr.value;
+    if (val == null) {
+      out.write(' ${attr.name}');
+    } else if (val.contains('"')) {
+      out.write(" ${attr.name}='$val'");
+    } else {
+      out.write(' ${attr.name}="$val"');
+    }
+  }
+  return out.toString();
+}
+
 String _restoreCanonicalImgAttrs(String rawAttrs) {
   final String? canonical = _extractAttrValue(rawAttrs, 'data-canonical-src');
   if (canonical == null) {
@@ -596,15 +892,7 @@ String? _firstAttrValue(
 }
 
 String? _extractAttrValue(String attrs, String name) {
-  final RegExp pattern = RegExp(
-    '\\b${RegExp.escape(name)}\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s>]+))',
-    caseSensitive: false,
-  );
-  final RegExpMatch? match = pattern.firstMatch(attrs);
-  if (match == null) {
-    return null;
-  }
-  return match.group(1) ?? match.group(2) ?? match.group(3);
+  return _firstAttrValue(_parseAttributes(attrs), name.toLowerCase());
 }
 
 String _normalizeInterBlockBlankLines(String segment) {
@@ -620,7 +908,13 @@ String _normalizeInterBlockBlankLines(String segment) {
       .replaceAll(RegExp(r'</p>(?=<p(?:\s|>))'), '</p>\n');
 }
 
-String _transformOutsidePre(String html, String Function(String) fn) {
+/// Applies [fn] to every run of [html] outside a `<pre>...</pre>` element and
+/// [onPre] (identity when omitted) to each `<pre>` element.
+String _applyOutsidePre(
+  String html,
+  String Function(String) fn, {
+  String Function(String)? onPre,
+}) {
   final RegExp preBlock = RegExp(
     r'<pre\b[^>]*>[\s\S]*?</pre>',
     caseSensitive: false,
@@ -632,31 +926,40 @@ String _transformOutsidePre(String html, String Function(String) fn) {
       out.write(fn(html.substring(cursor, match.start)));
     }
     final String preChunk = match.group(0)!;
-    final int openClose = preChunk.indexOf('>');
-    if (openClose != -1) {
-      final String openPre = canonicalizeElementChrome(
-        preChunk.substring(0, openClose + 1),
-      );
-      String rest = preChunk.substring(openClose + 1);
-      if (rest.startsWith('<code')) {
-        final int codeClose = rest.indexOf('>');
-        if (codeClose != -1) {
-          final String openCode = canonicalizeElementChrome(
-            rest.substring(0, codeClose + 1),
-          );
-          rest = '$openCode${rest.substring(codeClose + 1)}';
-        }
-      }
-      out.write('$openPre$rest');
-    } else {
-      out.write(preChunk);
-    }
+    out.write(onPre == null ? preChunk : onPre(preChunk));
     cursor = match.end;
   }
   if (cursor < html.length) {
     out.write(fn(html.substring(cursor)));
   }
   return out.toString();
+}
+
+/// Applies [fn] outside `<pre>` and canonicalizes each `<pre>` element's
+/// opening `<pre>` and `<code>` tags with [canonicalizeElementChrome].
+String _transformOutsidePre(String html, String Function(String) fn) {
+  return _applyOutsidePre(html, fn, onPre: _canonicalizePreOpeningTags);
+}
+
+String _canonicalizePreOpeningTags(String preChunk) {
+  final int openClose = preChunk.indexOf('>');
+  if (openClose == -1) {
+    return preChunk;
+  }
+  final String openPre = canonicalizeElementChrome(
+    preChunk.substring(0, openClose + 1),
+  );
+  String rest = preChunk.substring(openClose + 1);
+  if (rest.startsWith('<code')) {
+    final int codeClose = rest.indexOf('>');
+    if (codeClose != -1) {
+      final String openCode = canonicalizeElementChrome(
+        rest.substring(0, codeClose + 1),
+      );
+      rest = '$openCode${rest.substring(codeClose + 1)}';
+    }
+  }
+  return '$openPre$rest';
 }
 
 const Set<String> _voidTags = <String>{
