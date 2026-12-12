@@ -8,7 +8,7 @@ import 'package:markdown_engine/src/ast.dart'
 import 'package:markdown_engine/src/document.dart'
     show countCrOffsetIndexBuilds;
 import 'package:markdown_engine/src/rendered_text.dart'
-    show renderBlockPlainText;
+    show renderBlockPlainText, renderedTextRulesOf;
 import 'package:test/test.dart';
 
 import 'support/repo_root.dart';
@@ -180,7 +180,9 @@ void _assertRenderedTextProperty(
     final MarkdownRenderedText rt = doc.renderedTextOf(block);
     expect(
       rt.text,
-      equals(renderBlockPlainText(block)),
+      equals(
+        renderBlockPlainText(block, rules: renderedTextRulesOf(doc.options)),
+      ),
       reason: '$label (${block.runtimeType}): rendered plain text mismatch',
     );
     if (rt.isEmpty) {
@@ -827,7 +829,12 @@ def line 2
       final MarkdownRenderedText rendered = doc.renderedTextOf(para);
 
       expect(rendered.text, equals('Lead bold and code next link & alt[1].'));
-      expect(rendered.text, equals(renderBlockPlainText(para)));
+      expect(
+        rendered.text,
+        equals(
+          renderBlockPlainText(para, rules: renderedTextRulesOf(doc.options)),
+        ),
+      );
       expect(rendered.length, equals(rendered.text.length));
       expect(rendered.isEmpty, isFalse);
 
@@ -960,7 +967,12 @@ Cite[^1].
           final MarkdownRenderedText rt = doc.renderedTextOf(block);
           expect(
             rt.text,
-            equals(renderBlockPlainText(block)),
+            equals(
+              renderBlockPlainText(
+                block,
+                rules: renderedTextRulesOf(doc.options),
+              ),
+            ),
             reason: 'Mismatch on ${block.runtimeType}',
           );
           if (block is ListNode) {
@@ -1027,7 +1039,12 @@ Cite[^1].
         expect(details.children.single, isA<DefinitionListNode>());
         expect(
           detailsDoc.renderedTextOf(details).text,
-          equals(renderBlockPlainText(details)),
+          equals(
+            renderBlockPlainText(
+              details,
+              rules: renderedTextRulesOf(detailsDoc.options),
+            ),
+          ),
         );
         expect(
           detailsDoc.renderedTextOf(details).text,
@@ -1113,7 +1130,10 @@ Cite[^1].
           ],
         );
         expect(
-          renderBlockPlainText(syntheticQuote),
+          renderBlockPlainText(
+            syntheticQuote,
+            rules: renderedTextRulesOf(const MarkdownOptions()),
+          ),
           equals('First\n\n\nSecond'),
         );
         expect(
@@ -1127,7 +1147,13 @@ Cite[^1].
           title: 'Note',
           children: <MarkdownBlockNode>[emptyTermDefList],
         );
-        expect(renderBlockPlainText(syntheticAlert), equals('Note\n\nSecond'));
+        expect(
+          renderBlockPlainText(
+            syntheticAlert,
+            rules: renderedTextRulesOf(const MarkdownOptions()),
+          ),
+          equals('Note\n\nSecond'),
+        );
         expect(
           alignedDoc.renderedTextOf(syntheticAlert).text,
           equals('Note\n\nSecond'),

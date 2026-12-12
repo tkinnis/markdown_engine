@@ -259,8 +259,8 @@ final class MarkdownDocument {
     if (style == MarkdownTextStyle.rendered) {
       return renderDocumentPlainText(
         _blocks,
+        rules: renderedTextRulesOf(options),
         showFrontmatter: showFrontmatter,
-        softBreakAsHardBreak: options.softBreakAsHardBreak,
       );
     }
     return blocksToPlainText(_blocks);
@@ -275,10 +275,7 @@ final class MarkdownDocument {
   /// how long to keep it. `toPlainText(style: MarkdownTextStyle.rendered)`
   /// is the same walk without the map.
   MarkdownRenderedText renderedTextOf(MarkdownBlockNode block) =>
-      buildRenderedText(
-        block,
-        softBreakAsHardBreak: options.softBreakAsHardBreak,
-      );
+      buildRenderedText(block, rules: renderedTextRulesOf(options));
 
   /// Maps a UTF-16 [normalizedOffset] in the CR-normalized source text to its
   /// corresponding UTF-16 offset in raw [source], building the `\r\n` offset

@@ -4,6 +4,7 @@ import 'ast.dart';
 import 'debug_counters.dart';
 import 'entities.dart';
 import 'html_block_parser.dart';
+import 'options.dart';
 
 /// Contiguous slice of [MarkdownRenderedText.text] mapped to the
 /// [MarkdownInlineNode] that produced it.
@@ -74,17 +75,17 @@ final class MarkdownRenderedText {
     this.blockSpan = SourceSpan.zero,
   }) : _spans = freezeList(spans),
        _block = null,
-       _softBreakAsHardBreak = false;
+       _rules = null;
 
   const MarkdownRenderedText._frozen({
     required this.text,
     required List<MarkdownRenderedSpan> spans,
     required this.blockSpan,
+    required RenderedTextRules rules,
     MarkdownBlockNode? block,
-    bool softBreakAsHardBreak = false,
   }) : _spans = spans,
        _block = block,
-       _softBreakAsHardBreak = softBreakAsHardBreak;
+       _rules = rules;
 
   /// Rendered plain text of this block following [MarkdownTextStyle.rendered]
   /// semantics.
@@ -95,7 +96,7 @@ final class MarkdownRenderedText {
 
   final List<MarkdownRenderedSpan> _spans;
   final MarkdownBlockNode? _block;
-  final bool _softBreakAsHardBreak;
+  final RenderedTextRules? _rules;
 
   /// Returns the block nodes whose rendered range contains [renderedOffset],
   /// outermost first, or an empty list when [renderedOffset] is outside
@@ -108,12 +109,16 @@ final class MarkdownRenderedText {
   /// call, so `MarkdownDocument.renderedTextOf` itself records none.
   List<MarkdownBlockNode> blockPathAt(int renderedOffset) {
     final MarkdownBlockNode? block = _block;
-    if (block == null || renderedOffset < 0 || renderedOffset >= text.length) {
+    final RenderedTextRules? rules = _rules;
+    if (block == null ||
+        rules == null ||
+        renderedOffset < 0 ||
+        renderedOffset >= text.length) {
       return const <MarkdownBlockNode>[];
     }
     final _RenderedTextAstBuilder builder = _RenderedTextAstBuilder(
       withSpans: false,
-      softBreakAsHardBreak: _softBreakAsHardBreak,
+      rules: rules,
       recordBlocks: true,
     );
     builder._writeBlock(block, 0, 0);
@@ -236,13 +241,37 @@ final class MarkdownRenderedText {
       'blockSpan: $blockSpan)';
 }
 
+/// Package-internal carrier for the document options the rendered-text walk
+/// reads; every internal function that builds rendered text takes one, and
+/// [renderedTextRulesOf] is the one way to build it.
+@immutable
+final class RenderedTextRules {
+  const RenderedTextRules._(this.options);
+
+  /// The document's [MarkdownOptions], held by reference.
+  final MarkdownOptions options;
+
+  /// Whether [SoftBreakNode] renders as `\n` instead of a space.
+  @pragma('vm:prefer-inline')
+  bool get softBreakAsHardBreak => options.softBreakAsHardBreak;
+
+  /// The document's [MarkdownOptions.resolveHtml].
+  @pragma('vm:prefer-inline')
+  bool get resolveHtml => options.resolveHtml;
+}
+
+/// Builds the [RenderedTextRules] for a document parsed with [options].
+@pragma('vm:prefer-inline')
+RenderedTextRules renderedTextRulesOf(MarkdownOptions options) =>
+    RenderedTextRules._(options);
+
 /// Package-internal rendered-style plain text of a document's top-level
 /// [blocks] (`MarkdownDocument.toPlainText(style: MarkdownTextStyle.rendered)`):
 /// each block's text from the rendered-text builder, joined by blank lines.
 String renderDocumentPlainText(
   List<MarkdownBlockNode> blocks, {
+  required RenderedTextRules rules,
   bool showFrontmatter = true,
-  bool softBreakAsHardBreak = false,
 }) {
   if (blocks.isEmpty) {
     return '';
@@ -253,10 +282,7 @@ String renderDocumentPlainText(
     if (!showFrontmatter && block is FrontmatterNode) {
       continue;
     }
-    final String text = renderBlockPlainText(
-      block,
-      softBreakAsHardBreak: softBreakAsHardBreak,
-    );
+    final String text = renderBlockPlainText(block, rules: rules);
     if (text.isNotEmpty) {
       parts.add(text);
     }
@@ -268,11 +294,11 @@ String renderDocumentPlainText(
 /// [buildRenderedText] gives, built by the same walk without the map.
 String renderBlockPlainText(
   MarkdownBlockNode block, {
-  bool softBreakAsHardBreak = false,
+  required RenderedTextRules rules,
 }) {
   final _RenderedTextAstBuilder builder = _RenderedTextAstBuilder(
     withSpans: false,
-    softBreakAsHardBreak: softBreakAsHardBreak,
+    rules: rules,
   );
   builder._writeBlock(block, 0, 0);
   return builder.text;
@@ -303,18 +329,14 @@ void _countVisit() {
 /// Inline nodes in the map carry document-coordinate spans.
 MarkdownRenderedText buildRenderedText(
   MarkdownBlockNode block, {
-  bool softBreakAsHardBreak = false,
+  required RenderedTextRules rules,
 }) {
   final _RenderedTextAstBuilder builder = _RenderedTextAstBuilder(
     withSpans: true,
-    softBreakAsHardBreak: softBreakAsHardBreak,
+    rules: rules,
   );
   builder._writeBlock(block, 0, 0);
-  return builder.finish(
-    block.span,
-    block: block,
-    softBreakAsHardBreak: softBreakAsHardBreak,
-  );
+  return builder.finish(block.span, block: block);
 }
 
 /// The rendered range of one block node, recorded by a walk that asks for it.
@@ -331,17 +353,17 @@ final class _BlockRange {
 final class _RenderedTextAstBuilder {
   _RenderedTextAstBuilder({
     required this.withSpans,
-    bool softBreakAsHardBreak = false,
+    required this.rules,
     this.recordBlocks = false,
-  }) : _softBreakAsHardBreak = softBreakAsHardBreak;
+  });
 
   final bool withSpans;
+  final RenderedTextRules rules;
 
   /// Whether [_writeBlock] records each block's rendered range in
   /// [_blockRanges], pre-order.
   final bool recordBlocks;
   final List<_BlockRange> _blockRanges = <_BlockRange>[];
-  final bool _softBreakAsHardBreak;
   final List<String> _chunks = <String>[];
   final List<MarkdownRenderedSpan> _spans = <MarkdownRenderedSpan>[];
   int _renderedLen = 0;
@@ -354,13 +376,12 @@ final class _RenderedTextAstBuilder {
   MarkdownRenderedText finish(
     SourceSpan blockSpan, {
     MarkdownBlockNode? block,
-    bool softBreakAsHardBreak = false,
   }) => MarkdownRenderedText._frozen(
     text: text,
     spans: freezeFreshList(_spans),
     blockSpan: blockSpan,
+    rules: rules,
     block: block,
-    softBreakAsHardBreak: softBreakAsHardBreak,
   );
 
   /// Appends [text]; with [withSpans], maps it to [inline] shifted by the
@@ -817,7 +838,7 @@ final class _RenderedTextAstBuilder {
           _trailingAsciiWs = _endsWithAsciiSpaceOrTab(text);
         }
       case SoftBreakNode():
-        if (_softBreakAsHardBreak) {
+        if (rules.softBreakAsHardBreak) {
           _emitRun('\n', node, offD, lineD);
           _afterLineBreak = true;
           _spaceBeforeDroppedHtml = false;
@@ -907,7 +928,7 @@ final class _RenderedTextAstBuilder {
         if (node.isAutolink) {
           final _RenderedTextAstBuilder inner = _RenderedTextAstBuilder(
             withSpans: false,
-            softBreakAsHardBreak: _softBreakAsHardBreak,
+            rules: rules,
           ).._writeInlines(rawLinkChildren(node), offD, lineD);
           _emitRun(inner.text, node, offD, lineD);
           if (inner.text.isNotEmpty) {

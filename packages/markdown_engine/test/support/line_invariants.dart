@@ -3,7 +3,7 @@
 // word names the invariant, so a fuzz run can count failure classes.
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/rendered_text.dart'
-    show renderBlockPlainText;
+    show renderBlockPlainText, renderedTextRulesOf;
 
 import 'line_oracle.dart' show blockChildren;
 
@@ -216,7 +216,8 @@ List<String> renderedTextFailures(MarkdownDocument doc, String label) {
     if (path.length == 1 && rt.text.isNotEmpty) {
       parts.add(rt.text);
     }
-    if (rt.text != renderBlockPlainText(b)) {
+    if (rt.text !=
+        renderBlockPlainText(b, rules: renderedTextRulesOf(doc.options))) {
       out.add('copy-text $label ${_ids(path)}');
     }
     int at = 0;
