@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'accepted_rows.dart';
 import 'core_workloads.dart';
 import 'host_cpu.dart';
 import 'pooled_verdict.dart';
@@ -756,7 +757,8 @@ typedef _CoreKeptOccurrence = ({
 /// Runs the layouts-mode core suite: the base layouts for every workload and
 /// the extension for the workloads whose H/R (or card H/B) SE exceeds
 /// `0.25%`; then counts each workload's work with [countWork] and decides it
-/// with [decideWorkRule].
+/// with [decideWorkRule] (reading owner-accepted allowances from
+/// [acceptedRowTable] on card and release runs).
 ///
 /// Each palindrome of one workload runs back to back as one CPU unit through
 /// [rssLog] (defaulting to [RssSampleLog.memory] for in-memory runs). Each
@@ -773,6 +775,7 @@ Future<List<CoreLayoutResult>> runLayoutSuite({
   CpuUnitRunner? cpu,
   RssSampleLog? rssLog,
   void Function(String line)? log,
+  List<AcceptedRow> acceptedRowTable = acceptedRows,
 }) async {
   final RssSampleLog sampleLog = rssLog ?? RssSampleLog.memory();
   final List<String> sides = layoutSides(purpose);
@@ -981,6 +984,20 @@ Future<List<CoreLayoutResult>> runLayoutSuite({
           time: pools,
           work: work,
           rssRatio: den > 0 ? num / den : 1.0,
+          acceptedWork: acceptedMeasureApplies(AcceptedMeasure.work, purpose)
+              ? acceptedAllowanceOf(
+                  w,
+                  AcceptedMeasure.work,
+                  table: acceptedRowTable,
+                )
+              : null,
+          acceptedTime: acceptedMeasureApplies(AcceptedMeasure.time, purpose)
+              ? acceptedAllowanceOf(
+                  w,
+                  AcceptedMeasure.time,
+                  table: acceptedRowTable,
+                )
+              : null,
         ),
         worstLayout: worst,
       ),

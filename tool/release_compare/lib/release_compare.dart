@@ -3,6 +3,7 @@
 /// `v0.2.1`.
 library;
 
+export 'accepted_rows.dart';
 export 'benchmark_workloads.dart';
 export 'candidate_only_workloads.dart';
 export 'core_workloads.dart';

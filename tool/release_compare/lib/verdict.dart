@@ -1,5 +1,7 @@
 import 'dart:math' as math;
 
+import 'accepted_rows.dart';
+
 /// Lower bound of the equivalence band (`0.99` = `-1%`).
 ///
 /// Comparing two staged copies of the same source, the band tests
@@ -272,6 +274,8 @@ final class WorkloadComparisonResult {
     this.firstToSecondMeanRatio,
     this.equivalenceBandLow = defaultEquivalenceBandLow,
     this.equivalenceBandHigh = defaultEquivalenceBandHigh,
+    this.acceptedLabel,
+    this.acceptedCauses = const <String>[],
   });
 
   /// Suite identifier (`core` or `flutter`).
@@ -330,6 +334,13 @@ final class WorkloadComparisonResult {
 
   /// Evaluated gate verdict (`PASS`, `LISTED` or `BLOCK`).
   final WorkloadVerdict verdict;
+
+  /// The `listed: accepted (<decisions>)` label when [ratio] exceeds
+  /// [flutterBlockRatio] within an owner-accepted ratio, or `null` otherwise.
+  final String? acceptedLabel;
+
+  /// Causes from the accepted entry that decided [acceptedLabel].
+  final List<String> acceptedCauses;
 
   /// Paired alternating rounds executed for this workload.
   int get roundsExecuted =>
@@ -441,6 +452,8 @@ final class WorkloadComparisonResult {
     'ciHalfWidth': _finiteOrNull(ciHalfWidth),
     'satisfiesEquivalenceBand': ciSatisfiesEquivalenceBand,
     'verdict': verdict.label,
+    'acceptedLabel': ?acceptedLabel,
+    if (acceptedCauses.isNotEmpty) 'acceptedCauses': acceptedCauses,
   };
 }
 
@@ -892,6 +905,8 @@ final class ReleaseGateReport {
       final String verdictText;
       if (selfCheck && !w.ciSatisfiesEquivalenceBand) {
         verdictText = 'BLOCK (CI outside $wBandText)';
+      } else if (w.acceptedLabel != null) {
+        verdictText = '${w.verdict.label} (${w.acceptedLabel})';
       } else {
         verdictText = w.verdict.label;
       }
@@ -957,11 +972,16 @@ final class ReleaseGateReport {
     final List<WorkloadComparisonResult> listedList = listedWorkloads;
     if (listedList.isNotEmpty) {
       final String details = listedList
-          .map(
-            (WorkloadComparisonResult w) =>
-                '${w.id} ${w.ratio.toStringAsFixed(4)}x '
-                '(${w.roundsExecuted} rounds, ${_formatCi(w.ciLow, w.ciHigh)})',
-          )
+          .map((WorkloadComparisonResult w) {
+            final String causes = w.acceptedCauses.join('; ');
+            final String accepted = w.acceptedLabel == null
+                ? ''
+                : '; ${w.acceptedLabel}'
+                      '${causes.isEmpty ? '' : ': $causes'}';
+            return '${w.id} ${w.ratio.toStringAsFixed(4)}x '
+                '(${w.roundsExecuted} rounds, ${_formatCi(w.ciLow, w.ciHigh)}'
+                '$accepted)';
+          })
           .join(', ');
       out
         ..writeln()
@@ -1270,10 +1290,14 @@ bool satisfiesEquivalenceBand({
 }
 
 /// Classifies a Flutter workload on its point [estimate] alone: BLOCK above
-/// [flutterBlockRatio], LISTED above [flutterListRatio], PASS otherwise. The
-/// interval is reported, never judged.
-WorkloadVerdict classifyFlutterVerdict({required double estimate}) {
-  if (estimate > flutterBlockRatio + _thresholdEpsilon) {
+/// [acceptedRatio] (or [flutterBlockRatio] when omitted), LISTED above
+/// [flutterListRatio], PASS otherwise. The interval is reported, never judged.
+WorkloadVerdict classifyFlutterVerdict({
+  required double estimate,
+  double? acceptedRatio,
+}) {
+  final double blockRatio = acceptedRatio ?? flutterBlockRatio;
+  if (estimate > blockRatio + _thresholdEpsilon) {
     return WorkloadVerdict.block;
   }
   if (estimate > flutterListRatio + _thresholdEpsilon) {
@@ -1333,6 +1357,7 @@ WorkloadComparisonResult evaluateWorkloadVerdict({
   double confidenceLevel = defaultConfidenceLevel,
   double equivalenceBandLow = defaultEquivalenceBandLow,
   double equivalenceBandHigh = defaultEquivalenceBandHigh,
+  AcceptedAllowance? acceptedTime,
 }) {
   if (referenceRoundMedians.isEmpty || candidateRoundMedians.isEmpty) {
     throw ArgumentError(
@@ -1363,7 +1388,16 @@ WorkloadComparisonResult evaluateWorkloadVerdict({
   );
   final WorkloadVerdict verdict = classifyFlutterVerdict(
     estimate: interval.pointEstimate,
+    acceptedRatio: acceptedTime?.allowance,
   );
+  final bool isAcceptedListing =
+      acceptedTime != null &&
+      verdict == WorkloadVerdict.listed &&
+      interval.pointEstimate > flutterBlockRatio + _thresholdEpsilon;
+  final String? acceptedLabel = isAcceptedListing ? acceptedTime.label : null;
+  final List<String> acceptedCauses = isAcceptedListing
+      ? acceptedTime.causes
+      : const <String>[];
   return WorkloadComparisonResult(
     suite: suite,
     id: id,
@@ -1383,6 +1417,8 @@ WorkloadComparisonResult evaluateWorkloadVerdict({
     equivalenceBandLow: equivalenceBandLow,
     equivalenceBandHigh: equivalenceBandHigh,
     verdict: verdict,
+    acceptedLabel: acceptedLabel,
+    acceptedCauses: acceptedCauses,
   );
 }
 

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'accepted_rows.dart';
 import 'candidate_only_workloads.dart';
 import 'core_workloads.dart';
 import 'gate_report.dart';
@@ -981,6 +982,7 @@ Future<int> runReleaseCompareCli(
                   w.id: <String, Object?>{
                     'ratio': w.ratio,
                     'verdict': w.verdict.label,
+                    'acceptedLabel': ?w.acceptedLabel,
                   },
               },
       ),
@@ -1077,13 +1079,26 @@ Future<int> runBuildOnly({
   }
 }
 
-/// Builds the default [GateSuitesExecutor], with optional tool and snapshot
-/// overrides so tests can exercise the production core-suite wiring without
-/// compiling AOT snapshots.
+/// Runs one Flutter benchmark worker invocation in a staged directory and
+/// returns its [WorkerRoundPayload]; injectable in
+/// [defaultGateSuitesExecutor] for tests.
+typedef FlutterBenchInvoker = Future<WorkerRoundPayload> Function({
+  required String workingDirectory,
+  required String outJsonPath,
+  required bool tiny,
+  String? workloadFilter,
+});
+
+/// Builds the default [GateSuitesExecutor], with optional tool, snapshot,
+/// Flutter worker and accepted-row overrides so tests can exercise the
+/// production suite wiring without compiling AOT snapshots or spawning
+/// `flutter_tester`.
 GateSuitesExecutor defaultGateSuitesExecutor({
   String? aotRuntime,
   String? nmPath,
   LayoutSnapshotBuilder? buildSnapshot,
+  FlutterBenchInvoker? invokeFlutterBench,
+  List<AcceptedRow> acceptedRowTable = acceptedRows,
 }) =>
     (GateRunPlan plan, GateStaging staging) => _executeGateSuites(
       plan,
@@ -1091,6 +1106,8 @@ GateSuitesExecutor defaultGateSuitesExecutor({
       aotRuntimeOverride: aotRuntime,
       nmOverride: nmPath,
       buildSnapshot: buildSnapshot,
+      invokeFlutterBench: invokeFlutterBench,
+      acceptedRowTable: acceptedRowTable,
     );
 
 /// Builds the default [GateStager]: [stageCheckedGateSides] with optional
@@ -1467,6 +1484,8 @@ _executeGateSuites(
   String? aotRuntimeOverride,
   String? nmOverride,
   LayoutSnapshotBuilder? buildSnapshot,
+  FlutterBenchInvoker? invokeFlutterBench,
+  List<AcceptedRow> acceptedRowTable = acceptedRows,
 }) async {
   final ReleaseCompareCliOptions options = plan.options;
   final LayoutPurpose purpose = options.purpose;
@@ -1534,6 +1553,7 @@ _executeGateSuites(
       cpu: plan.runner,
       rssLog: plan.rssLog,
       log: options.jsonOutput ? null : stdout.writeln,
+      acceptedRowTable: acceptedRowTable,
       invoke: processLayoutWorkerInvoker(
         aotRuntime: aotRuntime,
         runDir: plan.runDir,
@@ -1557,6 +1577,9 @@ _executeGateSuites(
       rounds: options.rounds,
       tiny: options.tiny,
       jsonOutput: options.jsonOutput,
+      applyAcceptedRows: acceptedMeasureApplies(AcceptedMeasure.time, purpose),
+      acceptedRowTable: acceptedRowTable,
+      invokeFlutterBench: invokeFlutterBench,
       cpu: plan.runner,
       rssLog: plan.rssLog,
     );
@@ -1866,9 +1889,13 @@ _runFlutterInterleavedSuite({
   required int rounds,
   required bool tiny,
   required bool jsonOutput,
+  bool applyAcceptedRows = false,
+  List<AcceptedRow> acceptedRowTable = acceptedRows,
+  FlutterBenchInvoker? invokeFlutterBench,
   CpuUnitRunner? cpu,
   RssSampleLog? rssLog,
 }) async {
+  final FlutterBenchInvoker invoke = invokeFlutterBench ?? _invokeFlutterBench;
   if (!jsonOutput) {
     stdout.writeln(
       'Pre-warming reference and candidate Flutter workload processes '
@@ -1920,7 +1947,7 @@ _runFlutterInterleavedSuite({
           final String phaseTag = isWarmup ? 'warmup' : 'r$roundNumber';
           final String outPath =
               '${staged.tempRoot.path}/flutter_${side.shortLabel}_${phaseTag}_$workloadId.json';
-          return _invokeFlutterBench(
+          return invoke(
             workingDirectory: workingDir,
             outJsonPath: outPath,
             workloadFilter: workloadId,
@@ -1937,6 +1964,8 @@ _runFlutterInterleavedSuite({
     workloads: workloads,
     referencePayloadsByWorkload: executed.referenceByTarget,
     candidatePayloadsByWorkload: executed.candidateByTarget,
+    applyAcceptedRows: applyAcceptedRows,
+    acceptedRowTable: acceptedRowTable,
   );
   return (workloads: aggregated.workloads, rssChecks: aggregated.rssChecks);
 }
@@ -1984,6 +2013,8 @@ aggregateFlutterWorkloadRounds({
   required List<FlutterWorkloadDescriptor> workloads,
   required Map<String, List<WorkerRoundPayload>> referencePayloadsByWorkload,
   required Map<String, List<WorkerRoundPayload>> candidatePayloadsByWorkload,
+  bool applyAcceptedRows = false,
+  List<AcceptedRow> acceptedRowTable = acceptedRows,
 }) {
   final List<WorkloadComparisonResult> comparisons =
       <WorkloadComparisonResult>[];
@@ -2031,6 +2062,13 @@ aggregateFlutterWorkloadRounds({
         referenceRoundSamples: refTimedSamples,
         candidateRoundSamples: candTimedSamples,
         schedule: buildRoundOrderSchedule(refMedians.length),
+        acceptedTime: applyAcceptedRows
+            ? acceptedAllowanceOf(
+                descriptor.id,
+                AcceptedMeasure.time,
+                table: acceptedRowTable,
+              )
+            : null,
       ),
     );
 
@@ -2060,6 +2098,8 @@ aggregateFlutterSuiteRounds({
   required List<WorkerRoundPayload> refRounds,
   required List<WorkerRoundPayload> candRounds,
   List<RoundExecutionOrder>? schedule,
+  bool applyAcceptedRows = false,
+  List<AcceptedRow> acceptedRowTable = acceptedRows,
 }) {
   final List<WorkloadComparisonResult> comparisons =
       <WorkloadComparisonResult>[];
@@ -2102,6 +2142,13 @@ aggregateFlutterSuiteRounds({
         referenceRoundSamples: refTimedSamples,
         candidateRoundSamples: candTimedSamples,
         schedule: schedule,
+        acceptedTime: applyAcceptedRows
+            ? acceptedAllowanceOf(
+                descriptor.id,
+                AcceptedMeasure.time,
+                table: acceptedRowTable,
+              )
+            : null,
       ),
     );
 

@@ -876,7 +876,7 @@ void main() {
           'first-touch faults and 2 scavenges before sample 8.';
       expect(text, contains(gcLimitation));
       final Map<String, Object?> cardJson = cardReport.toJson();
-      expect(cardJson['schemaVersion'], 8);
+      expect(cardJson['schemaVersion'], 9);
       expect(cardJson['runDir'], '/abs/run');
       expect(cardJson['workerWorkingDirectory'], '/abs/run');
       const List<String> expectedCoreFlags = <String>[

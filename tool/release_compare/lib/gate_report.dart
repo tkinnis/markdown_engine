@@ -9,7 +9,7 @@ import 'verdict.dart';
 import 'work_counts.dart';
 
 /// JSON schema version of the run report.
-const int gateReportSchemaVersion = 8;
+const int gateReportSchemaVersion = 9;
 
 /// The whole run: purpose, ledger attempt, CPU, layout builds, the core
 /// layouts suite and the Flutter suite, with VOID and DIAGNOSTIC overriding
@@ -133,7 +133,7 @@ final class GateRunReport {
             '${foreignBoundCores.toStringAsFixed(2)} foreign cores after their '
             'repeat';
 
-  /// Serializes the report (schema 8); a VOID run withholds statistics and
+  /// Serializes the report (schema 9); a VOID run withholds statistics and
   /// verdicts.
   Map<String, Object?> toJson({Map<String, Object?>? host}) {
     final Map<String, Object?> meta = <String, Object?>{
@@ -453,6 +453,20 @@ final class GateRunReport {
           '    RSS $rss ${r.rssRatio.toStringAsFixed(3)}x'
           '${r.decision.rssBlocks ? ' (> 1.10)' : ''}',
         );
+      if (r.decision.acceptedLabel != null) {
+        final String workPair = card ? 'H/B' : 'H/R';
+        final List<String> figures = <String>[
+          if (r.decision.workAccepted)
+            'work $workPair ${pct(r.work[workPair]!.delta)}',
+          if (r.decision.timeAccepted)
+            'time H/R ${ratio(r.pools['H/R']!.mean)}',
+        ];
+        final String causes = r.decision.acceptedCauses.join('; ');
+        out.writeln(
+          '    ${r.decision.acceptedLabel}: ${figures.join(', ')}'
+          '${causes.isEmpty ? '' : ' ($causes)'}',
+        );
+      }
       if (r.decision.rssBlocks) {
         final (String numSide, String denSide) = rssPair(purpose);
         for (final String side in <String>[numSide, denSide]) {
