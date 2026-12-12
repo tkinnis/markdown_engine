@@ -5,6 +5,7 @@ import 'package:markdown_engine/src/document.dart'
     show documentInlineTokenCount;
 import 'package:markdown_engine/src/inline_parser.dart'
     show
+        ReusableBlockInlineResolver,
         ReusableParagraphInlineResolver,
         countGithubInlineRuleSteps,
         countInlineSpanAllocations,
@@ -851,6 +852,7 @@ void main() {
           endLine: 2,
         ),
         sourceMap: map,
+        normalizedSource: source,
       );
       expect(_sourceSlices(nodes, source), <String>[
         'TextNode:a ',
@@ -1729,6 +1731,241 @@ void main() {
         }
       });
     }
+  });
+
+  group('undefined footnote references in mapped texts', () {
+    const MarkdownEngine engine = MarkdownEngine();
+    const MarkdownOptions explicitIds = MarkdownOptions(
+      explicitHeadingIds: true,
+      footnotes: true,
+    );
+
+    /// A description of [doc]'s undefined references: each one's label, the
+    /// slice of [source] its span covers, its start offset and its lines.
+    List<String> refs(MarkdownDocument doc, String source) => <String>[
+      for (final MarkdownFootnoteReference r in doc.undefinedFootnoteReferences)
+        '${r.label} '
+            '${source.substring(r.span.startOffset, r.span.endOffset)} '
+            '@${r.span.startOffset} '
+            'L${r.span.startLine}-${r.span.endLine}',
+    ];
+
+    test('a reference in a mapped paragraph, heading or term spans its own '
+        'source on its own line (mutation: the reference line is the block '
+        'start line for multi-line blocks)', () {
+      // Each row: the source, its options, the occurrence of `[^u]` the
+      // reference covers (0 for the first) and the line it is on.
+      final List<(String, MarkdownOptions, int, int)> rows =
+          <(String, MarkdownOptions, int, int)>[
+            ('> x\n> y[^u]', const MarkdownOptions(), 0, 2),
+            ('> h [^u] {#id}\n> ---', explicitIds, 0, 1),
+            ('> a\n> h [^u] {#id}\n> ---', explicitIds, 0, 2),
+            ('> a\nb [^u]', const MarkdownOptions(), 0, 2),
+            ('- a\n  b [^u]', const MarkdownOptions(), 0, 2),
+            ('- a\nb [^u]', const MarkdownOptions(), 0, 2),
+            ('> - a\n>   b\n>   c [^u]', const MarkdownOptions(), 0, 3),
+            ('> [x]: /u\n> y [^u]', const MarkdownOptions(), 0, 2),
+            ('- [ ] a\n  b [^u]', const MarkdownOptions.gfm(), 0, 2),
+            ('> [!NOTE]\n> a\n> b [^u]', const MarkdownOptions.gfm(), 0, 3),
+            (
+              '> a\n> *[A]: x\n> b [^u]',
+              const MarkdownOptions.extended(),
+              0,
+              3,
+            ),
+            ('> # h [^u] #', const MarkdownOptions(), 0, 1),
+            ('a [^u]\nb [^u]\nc [^u]', const MarkdownOptions(), 2, 3),
+            ('Term [^u]\n: Def', const MarkdownOptions.extended(), 0, 1),
+          ];
+      for (final (
+            String source,
+            MarkdownOptions options,
+            int occurrence,
+            int line,
+          )
+          in rows) {
+        final String why = source.replaceAll('\n', r'\n');
+        int at = -1;
+        for (int i = 0; i <= occurrence; i++) {
+          at = source.indexOf('[^u]', at + 1);
+        }
+        final MarkdownDocument doc = engine.parse(source, options: options);
+        expect(
+          refs(doc, source),
+          contains('u [^u] @$at L$line-$line'),
+          reason: why,
+        );
+        for (final MarkdownFootnoteReference r
+            in doc.undefinedFootnoteReferences) {
+          expect(
+            source.substring(r.span.startOffset, r.span.endOffset),
+            '[^u]',
+            reason: why,
+          );
+        }
+      }
+    });
+
+    test('every reference of a multi-line quoted paragraph is on its own '
+        'line, in source order (mutation: the reference line is the block '
+        'start line for multi-line blocks)', () {
+      final String source = List<String>.generate(
+        50,
+        (int i) => '> w$i [^a$i] x [^b$i]',
+      ).join('\n');
+      final MarkdownDocument doc = engine.parse(source);
+      final List<MarkdownFootnoteReference> found =
+          doc.undefinedFootnoteReferences;
+      expect(found.length, 100);
+      for (int i = 0; i < 50; i++) {
+        for (final (int k, String label) in <(int, String)>[
+          (2 * i, 'a$i'),
+          (2 * i + 1, 'b$i'),
+        ]) {
+          final MarkdownFootnoteReference r = found[k];
+          expect(r.label, label);
+          expect(
+            source.substring(r.span.startOffset, r.span.endOffset),
+            '[^$label]',
+          );
+          expect(r.span.startLine, i + 1, reason: label);
+          expect(r.span.endLine, i + 1, reason: label);
+        }
+      }
+    });
+
+    test('a streamed paragraph records each reference as a fresh parse does '
+        '(mutations: a paragraph resolved from its content start binds no '
+        'map; its map starts at the block start rather than the content '
+        'start)', () {
+      const List<String> sources = <String>[
+        'a b [^u] c [^v] d e',
+        '> a b [^u] c [^v] d e',
+        '- a b [^u] c [^v] d e',
+        'x\n\n> a b [^u] c [^v] d e',
+        '> a\nb [^u] c d e',
+        '- a\nb [^u] c d e',
+        '> x [^v]\n> y [^u] c d e',
+      ];
+      for (final (String name, MarkdownOptions options) in _containerPresets) {
+        final MarkdownEngine fresh = MarkdownEngine(defaultOptions: options);
+        for (final String source in sources) {
+          final StreamingMarkdownController controller =
+              StreamingMarkdownController(options: options);
+          // A short first chunk, then two units at a time, so later chunks
+          // append to an open paragraph.
+          for (int i = 0; i < source.length; i = i == 0 ? 3 : i + 2) {
+            controller.append(
+              source.substring(i, min(source.length, i == 0 ? 3 : i + 2)),
+            );
+            final String buffer = controller.buffer;
+            expect(
+              refs(controller.currentDocument, buffer),
+              refs(fresh.parse(buffer), buffer),
+              reason: '$name ${buffer.replaceAll('\n', r'\n')}',
+            );
+          }
+          expect(controller.buffer, source);
+        }
+      }
+    });
+
+    test('a paragraph resolved from its content start records a reference at '
+        'the source its text maps to, on its one line (mutation: the map '
+        'starts at the block start rather than the content start)', () {
+      // A settled prefix ends at offset 100; the quoted paragraph `> b [^u]
+      // c` starts there, on line 5, and its text starts at offset 102.
+      final ReusableBlockInlineResolver resolver = ReusableBlockInlineResolver(
+        const MarkdownOptions(),
+      );
+      resolver.parseParagraph(
+        'b [^u] c',
+        const SourceSpan(
+          startOffset: 100,
+          endOffset: 110,
+          startLine: 5,
+          endLine: 5,
+        ),
+        contentStart: 102,
+      );
+      final List<MarkdownFootnoteReference> found = resolver
+          .takeUndefinedFootnoteReferences();
+      expect(found.single.label, 'u');
+      expect(
+        found.single.span,
+        const SourceSpan(
+          startOffset: 104,
+          endOffset: 108,
+          startLine: 5,
+          endLine: 5,
+        ),
+      );
+    });
+
+    test('a paragraph resolved from its content start is one line (mutation: '
+        'the one-line assertion goes)', () {
+      final ReusableBlockInlineResolver resolver = ReusableBlockInlineResolver(
+        const MarkdownOptions(),
+      );
+      expect(
+        () => resolver.parseParagraph(
+          'a\nb [^u] c',
+          const SourceSpan(
+            startOffset: 100,
+            endOffset: 112,
+            startLine: 5,
+            endLine: 6,
+          ),
+          contentStart: 102,
+        ),
+        throwsA(isA<AssertionError>()),
+      );
+    });
+
+    test('a mapped text of two lines records a reference on its second line '
+        'from the source it is given (mutations: the source is not bound; '
+        'the reference line is the block start line for multi-line '
+        'blocks)', () {
+      // The source from offset 100 on holds the quote `> a\nb [^u] c`, on
+      // lines 5 and 6, whose text `a\nb [^u] c` starts at offset 102.
+      const String source = '> a\nb [^u] c';
+      const SourceSpan span = SourceSpan(
+        startOffset: 100,
+        endOffset: 112,
+        startLine: 5,
+        endLine: 6,
+      );
+      final ReusableParagraphInlineResolver resolver =
+          ReusableParagraphInlineResolver(const MarkdownOptions());
+      resolver.parse(
+        'a\nb [^u] c',
+        span,
+        sourceMap: TextSourceMap(102, null),
+        normalizedSource: source,
+        sourceBaseOffset: 100,
+      );
+      final List<MarkdownFootnoteReference> found = resolver
+          .takeUndefinedFootnoteReferences();
+      expect(found.single.label, 'u');
+      expect(
+        found.single.span,
+        const SourceSpan(
+          startOffset: 106,
+          endOffset: 110,
+          startLine: 6,
+          endLine: 6,
+        ),
+      );
+      // Without the source that holds it, such a text is refused.
+      expect(
+        () => resolver.parse(
+          'a\nb [^u] c',
+          span,
+          sourceMap: TextSourceMap(102, null),
+        ),
+        throwsA(isA<AssertionError>()),
+      );
+    });
   });
 
   group('CT19 bounds', () {

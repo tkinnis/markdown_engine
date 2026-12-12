@@ -656,15 +656,35 @@ final class ReusableParagraphInlineResolver {
   ///
   /// [sourceMap] maps positions in [input] to normalized-source offsets; null
   /// maps position 0 to `span.startOffset` and every later position one to
-  /// one.
+  /// one. [normalizedSource] is the source from the normalized-source offset
+  /// [sourceBaseOffset] on; a [sourceMap] over a [span] of more than one line
+  /// needs it to hold all of [span], because an unmatched footnote reference
+  /// finds its line by counting the line breaks in that source.
   List<MarkdownInlineNode> parse(
     String input,
     SourceSpan span, {
     TextSourceMap? sourceMap,
+    String normalizedSource = '',
+    int sourceBaseOffset = 0,
   }) {
+    assert(
+      sourceMap == null ||
+          span.startLine == span.endLine ||
+          (span.startOffset >= sourceBaseOffset &&
+              span.endOffset - sourceBaseOffset <= normalizedSource.length),
+      'a mapped text of more than one line needs the source that holds it',
+    );
     _resolver.resetCounters();
+    _resolver._resetUndefinedFootnoteReferences();
+    _resolver._sc.normalizedSource = normalizedSource;
+    _resolver._sc.sourceBaseOffset = sourceBaseOffset;
     return _resolver._parseInlineString(input, span, sourceMap: sourceMap);
   }
+
+  /// Returns the unmatched footnote references of the most recent [parse]
+  /// call.
+  List<MarkdownFootnoteReference> takeUndefinedFootnoteReferences() =>
+      _resolver._finalizeUndefinedFootnoteRefs();
 }
 
 /// Reusable document-level inline resolver for streaming active-tail parses,
@@ -841,22 +861,25 @@ final class ReusableBlockInlineResolver {
   ///
   /// [input] is the contiguous source run that starts at the normalized-source
   /// offset [contentStart]: every inline span maps text position `p` to
-  /// `contentStart + p`, on [span]'s lines, and an unmatched footnote
-  /// reference is recorded at the same offsets.
+  /// `contentStart + p`, and an unmatched footnote reference is recorded at
+  /// the same offsets. [span] is one line, because streaming extends only a
+  /// one-line paragraph in place, so every node and reference is on that
+  /// line and no source text is read.
   List<MarkdownInlineNode> parseParagraph(
     String input,
     SourceSpan span, {
     required int contentStart,
   }) {
+    assert(
+      span.startLine == span.endLine,
+      'a paragraph resolved from its content start is one line',
+    );
     _resolver.resetForParagraph();
-    _resolver._sc._exactInlineStartOffset = contentStart;
-    final List<MarkdownInlineNode> result = _resolver._parseInlineString(
+    return _resolver._parseInlineString(
       input,
       span,
       sourceMap: TextSourceMap(contentStart, null),
     );
-    _resolver._sc._exactInlineStartOffset = -1;
-    return result;
   }
 
   /// Resolves inline nodes for a single table row reusing internal scratch
@@ -1040,7 +1063,10 @@ final class _SpanContext {
   int sourceBaseLine;
   List<MarkdownFootnoteReference>? _undefinedFootnoteRefs;
 
-  int _exactInlineStartOffset = -1;
+  // The fields below, through `_activeTableCellIndex`, feed the line
+  // reconstruction `_InlineResolver._recordUndefinedFootnoteRef` uses for a
+  // reference in a table cell, in a text with no source map, or in a text
+  // in a definition body.
   int _inDefListSubBlocks = 0;
   int _defGroupSeedOffset = 0;
   int _defGroupSeedLine = 1;
@@ -1056,9 +1082,13 @@ final class _SpanContext {
   int _activeTableRowLocalStart = -1;
   int _activeTableRowLocalEnd = -1;
   int _activeTableCellIndex = 0;
+
+  /// The source the line cursor walks: [_undefCursorOffset], an offset into
+  /// [normalizedSource], is on document line [_undefCursorLine] while this
+  /// is [normalizedSource] itself.
   String? _undefCachedSource;
   int _undefCursorLine = 1;
-  int _undefCursorLineStart = 0;
+  int _undefCursorOffset = 0;
 }
 
 final class _InlineResolver {
@@ -1161,12 +1191,11 @@ final class _InlineResolver {
     _sc._undefinedFootnoteRefs?.clear();
     _sc._undefCachedSource = null;
     _sc._undefCursorLine = 1;
-    _sc._undefCursorLineStart = 0;
+    _sc._undefCursorOffset = 0;
   }
 
   void _resetUndefinedFootnoteContext() {
     _sc._undefinedFootnoteRefs?.clear();
-    _sc._exactInlineStartOffset = -1;
     _sc._inDefListSubBlocks = 0;
     _sc._defGroupSeedOffset = 0;
     _sc._defGroupSeedLine = 1;
@@ -1184,7 +1213,7 @@ final class _InlineResolver {
     _sc._activeTableCellIndex = 0;
     _sc._undefCachedSource = null;
     _sc._undefCursorLine = 1;
-    _sc._undefCursorLineStart = 0;
+    _sc._undefCursorOffset = 0;
   }
 
   void resetForDocument(
@@ -2504,18 +2533,15 @@ final class _InlineResolver {
     final List<DefinitionGroup> groups = <DefinitionGroup>[];
     for (int gi = 0; gi < raw.groups.length; gi++) {
       final RawDefGroup rg = raw.groups[gi];
-      _sc._activeContentEndLine = rg.termEndLine;
-      _sc._activeLineNumbers = rg.termLineNumbers;
-      _sc._activeTrimDartWs = true;
+      // A definition body parses with definition lists off, so a term is
+      // never inside one and its references map through the term's map.
+      assert(_sc._inDefListSubBlocks == 0);
       final List<MarkdownInlineNode> term = _resolveInline(
         rg.termRaw,
         rg.span,
         carry,
         sourceMap: recordedTextSourceMap(rg.span, rg.termStartRel, rg.termSegs),
       );
-      _sc._activeContentEndLine = 0;
-      _sc._activeLineNumbers = null;
-      _sc._activeTrimDartWs = false;
       if (carry != null && !_carryKept) {
         allGroupsKept = false;
       }
@@ -3014,7 +3040,7 @@ final class _InlineResolver {
         curOff = seedLocalOff;
       } else {
         curLine = _sc._undefCursorLine;
-        curOff = _sc._undefCursorLineStart;
+        curOff = _sc._undefCursorOffset;
       }
     } else if (seedDocLine <= targetDocLine) {
       curLine = seedDocLine;
@@ -3042,7 +3068,7 @@ final class _InlineResolver {
     }
     _sc._undefCachedSource = src;
     _sc._undefCursorLine = curLine;
-    _sc._undefCursorLineStart = curOff;
+    _sc._undefCursorOffset = curOff;
     final int nl = curOff < len ? src.indexOf('\n', curOff) : -1;
     final int lineEnd = nl == -1 ? len : nl;
     return (curOff, lineEnd);
@@ -3203,25 +3229,66 @@ final class _InlineResolver {
       cu == 0x3000 ||
       cu == 0xFEFF;
 
+  /// The document line the normalized-source offset [sourceOffset] is on,
+  /// for an offset inside [blockSpan]: [blockSpan]'s start line for a
+  /// one-line block, otherwise counted forward from the line cursor when it
+  /// is inside [blockSpan] at or before [sourceOffset], or from
+  /// [blockSpan]'s own start, leaving the cursor at [sourceOffset]. Offsets
+  /// asked in source order within a block cost linear time in total.
+  int _sourceLineOf(int sourceOffset, SourceSpan blockSpan) {
+    if (blockSpan.startLine == blockSpan.endLine) {
+      return blockSpan.startLine;
+    }
+    final String src = _sc.normalizedSource;
+    final int base = _sc.sourceBaseOffset;
+    final int target = sourceOffset - base;
+    final int blockStart = blockSpan.startOffset - base;
+    int line;
+    int from;
+    final int cursor = _sc._undefCursorOffset;
+    if (identical(_sc._undefCachedSource, src) &&
+        cursor >= blockStart &&
+        cursor <= target) {
+      line = _sc._undefCursorLine;
+      from = cursor;
+    } else {
+      line = blockSpan.startLine;
+      from = blockStart;
+    }
+    line += countNewlinesSlice(src, from, target);
+    _sc._undefCachedSource = src;
+    _sc._undefCursorLine = line;
+    _sc._undefCursorOffset = target;
+    return line;
+  }
+
+  /// Records the unmatched `[^label]` at text positions [fnStart] to [fnEnd]
+  /// of the text [sc] scans.
+  ///
+  /// A text resolved with a source map, outside a definition body, records
+  /// the source those positions map to, on the line its start is on. A
+  /// table cell and a text with no map, or one in a definition body, find
+  /// the reference's source line by line number and align the text's line
+  /// to it.
   @pragma('vm:never-inline')
-  void _recordUndefinedFootnoteRef(
-    String input,
-    int fnStart,
-    int fnEnd,
-    SourceSpan blockSpan,
-  ) {
+  void _recordUndefinedFootnoteRef(_InlineScanner sc, int fnStart, int fnEnd) {
+    final String input = sc.input;
+    final SourceSpan blockSpan = sc.blockSpan;
     final String rawLabel = input.substring(fnStart + 2, fnEnd - 1);
     final List<MarkdownFootnoteReference> refs = (_sc._undefinedFootnoteRefs ??=
         <MarkdownFootnoteReference>[]);
 
-    if (_sc._exactInlineStartOffset >= 0) {
-      final int line = blockSpan.startLine;
+    if (sc._textMapped && _sc._inDefListSubBlocks == 0) {
+      sc._mapSourceRange(fnStart, fnEnd);
+      final int start = sc._mappedStart;
+      final int end = sc._mappedEnd;
+      final int line = _sourceLineOf(start, blockSpan);
       refs.add(
         MarkdownFootnoteReference(
           label: rawLabel,
           span: SourceSpan(
-            startOffset: _sc._exactInlineStartOffset + fnStart,
-            endOffset: _sc._exactInlineStartOffset + fnEnd,
+            startOffset: start,
+            endOffset: end,
             startLine: line,
             endLine: line,
           ),
@@ -3762,6 +3829,10 @@ final class _InlineScanner {
   /// the text is one contiguous source run from [_mapBase].
   Int32List? _mapSegs;
 
+  /// Whether [bindSourceMap] bound a map recorded for the text, rather than
+  /// the run from [blockSpan]'s start that stands in for a text with none.
+  bool _textMapped = false;
+
   final List<_InlineItem> _items = <_InlineItem>[];
   final List<int> _delimiterIndices = <int>[];
   final List<int> _prevDelim = <int>[];
@@ -3842,14 +3913,17 @@ final class _InlineScanner {
   /// Binds [span] as the block span and [map] as the map from text positions
   /// to normalized-source offsets that [_span] reads; a null [map] maps
   /// position 0 to `span.startOffset` and every later position one to one.
-  /// Sets [blockSpan], [_mapBase] and [_mapSegs] and nothing else.
+  /// Sets [blockSpan], [_mapBase], [_mapSegs] and [_textMapped] and nothing
+  /// else.
   void bindSourceMap(SourceSpan span, TextSourceMap? map) {
     blockSpan = span;
     if (map == null) {
       _mapBase = span.startOffset;
       _mapSegs = null;
+      _textMapped = false;
       return;
     }
+    _textMapped = true;
     _mapBase = map.base;
     final Int32List? segs = map.segs;
     _mapSegs = segs == null || segs.isEmpty ? null : segs;
@@ -3966,21 +4040,26 @@ final class _InlineScanner {
     _mappedEnd = sourceEnd >= 0 ? sourceEnd : map.sourceEndOf(end);
   }
 
+  /// Sets [_mappedStart] and [_mappedEnd] to the source of the text range
+  /// [start] to [end] (exclusive) through the bound map, the offsets [_span]
+  /// gives that range, without making a span.
+  void _mapSourceRange(int start, int end) {
+    final Int32List? segs = _mapSegs;
+    if (segs == null) {
+      _mappedStart = _mapBase + start;
+      _mappedEnd = _mapBase + end;
+      return;
+    }
+    _mapRange(start, end, segs);
+  }
+
   /// [_span] of [start] to [end], or [blockSpan] itself when both cover the
   /// same source, so a lone text node whose source is its whole block
   /// allocates no span.
   SourceSpan _spanOrBlockSpan(int start, int end) {
-    final Int32List? segs = _mapSegs;
-    final int sourceStart;
-    final int sourceEnd;
-    if (segs == null) {
-      sourceStart = _mapBase + start;
-      sourceEnd = _mapBase + end;
-    } else {
-      _mapRange(start, end, segs);
-      sourceStart = _mappedStart;
-      sourceEnd = _mappedEnd;
-    }
+    _mapSourceRange(start, end);
+    final int sourceStart = _mappedStart;
+    final int sourceEnd = _mappedEnd;
     final SourceSpan block = blockSpan;
     if (sourceStart == block.startOffset && sourceEnd == block.endOffset) {
       return block;
@@ -4652,7 +4731,7 @@ final class _InlineScanner {
   /// be dropped again.
   @pragma('vm:never-inline')
   void _recordUndefinedFootnote(int fnStart, int fnEnd) {
-    resolver._recordUndefinedFootnoteRef(input, fnStart, fnEnd, blockSpan);
+    resolver._recordUndefinedFootnoteRef(this, fnStart, fnEnd);
     if (resolver._mathWalk) {
       (_ghUndefFnLocalStarts ??= <int>[]).add(fnStart);
     }

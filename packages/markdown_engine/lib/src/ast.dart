@@ -3433,7 +3433,22 @@ sealed class MarkdownInlineNode {
   /// Creates a [MarkdownInlineNode].
   const MarkdownInlineNode({this.span = SourceSpan.zero});
 
-  /// Source span covering this inline node.
+  /// The source this node was parsed from; [SourceSpan.zero] for a node
+  /// built through a public constructor without a span.
+  ///
+  /// A parsed node in the text of a paragraph, a heading, or a
+  /// definition-list term or definition covers exactly the source it was
+  /// built from, through container prefixes, indentation, lazy continuation
+  /// lines, tabs and a consumed link reference definition, task marker or
+  /// alert marker line: a text node covers its text, escapes and character
+  /// references included; a delimited node covers its opener through its
+  /// closer; a soft or hard break covers its line end. Its
+  /// [SourceSpan.startLine] and [SourceSpan.endLine] are its block's lines.
+  ///
+  /// That rule does not bind nodes in table cells, nodes built from HTML,
+  /// nodes a later pass cuts from a text (an extended autolink and its
+  /// label, an abbreviation and the text around them), or the inlines of a
+  /// block parsed from a definition's indented continuation lines.
   final SourceSpan span;
 
   /// Extracts plain text content from this inline node.

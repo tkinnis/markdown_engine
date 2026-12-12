@@ -125,6 +125,7 @@ void main() {
             endLine: 3,
           ),
           sourceMap: map,
+          normalizedSource: '> a *b*\n> c *d*\n> e',
         ),
       );
       expect(steps, greaterThan(0));

@@ -496,8 +496,6 @@ final class RawDefGroup {
     required this.definitions,
     required this.span,
     required TextSourceMap? termMap,
-    this.termEndLine = 0,
-    this.termLineNumbers,
   }) : termStartRel = termMap == null
            ? -1
            : _textStartRel(termMap, span.startOffset),
@@ -515,8 +513,6 @@ final class RawDefGroup {
   final Int32List? termSegs;
   final List<List<RawBlock>> definitions;
   final SourceSpan span;
-  final int termEndLine;
-  final Int32List? termLineNumbers;
 }
 
 /// Intermediate Phase 1 definition list node.
@@ -5873,10 +5869,6 @@ final class _BlockEngine {
           final String termLines = lines.sublist(0, firstColonIdx).join('\n');
           final String term = termLines.trim();
           final int termStart = termLines.length - termLines.trimLeft().length;
-          final ({int endLine, Int32List? lineNumbers}) termSpanLines =
-              alignTrimmedLines(lines, 0, firstColonIdx, 0, term);
-          final int termEndLine = termSpanLines.endLine;
-          final Int32List? termLineNumbers = termSpanLines.lineNumbers;
           final List<List<RawBlock>> defs = <List<RawBlock>>[];
           final List<String> currentDefLines = <String>[];
           int currentDefStartIdx = -1;
@@ -6068,8 +6060,6 @@ final class _BlockEngine {
                 startLine: b.span.startLine,
                 endLine: endLine,
               ),
-              termEndLine: termEndLine,
-              termLineNumbers: termLineNumbers,
             ),
           );
 
