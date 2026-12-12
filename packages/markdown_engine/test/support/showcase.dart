@@ -81,7 +81,216 @@ final class ShowcaseCombination {
 /// The combinations the showcase holds. Each one is present when its
 /// [ShowcaseCombination.holds] is true for at least one visit of
 /// [visitShowcaseNodes] over [showcaseDocuments].
-const List<ShowcaseCombination> showcaseCombinations = <ShowcaseCombination>[];
+final List<ShowcaseCombination> showcaseCombinations = <ShowcaseCombination>[
+  // Containers holding heavy blocks.
+  ShowcaseCombination(
+    'display math inside an alert',
+    (List<Object> a, Object n) => n is MathBlockNode && _within<AlertNode>(a),
+  ),
+  ShowcaseCombination(
+    'display math inside a list item',
+    (List<Object> a, Object n) =>
+        n is MathBlockNode && _within<ListItemNode>(a),
+  ),
+  ShowcaseCombination(
+    'display math inside a footnote',
+    (List<Object> a, Object n) =>
+        n is MathBlockNode && _within<FootnoteDefinitionNode>(a),
+  ),
+  ShowcaseCombination(
+    'Mermaid inside a list item',
+    (List<Object> a, Object n) => _isMermaid(n) && _within<ListItemNode>(a),
+  ),
+  ShowcaseCombination(
+    'Mermaid inside a quote',
+    (List<Object> a, Object n) => _isMermaid(n) && _within<BlockQuoteNode>(a),
+  ),
+  ShowcaseCombination(
+    'Mermaid inside an alert',
+    (List<Object> a, Object n) => _isMermaid(n) && _within<AlertNode>(a),
+  ),
+  ShowcaseCombination(
+    'Mermaid inside an open <details>',
+    (List<Object> a, Object n) => _isMermaid(n) && _withinOpenDetails(a),
+  ),
+  ShowcaseCombination(
+    'a table inside a list item',
+    (List<Object> a, Object n) => n is TableNode && _within<ListItemNode>(a),
+  ),
+  ShowcaseCombination(
+    'a table inside <details>',
+    (List<Object> a, Object n) =>
+        n is TableNode && _within<DetailsBlockNode>(a),
+  ),
+  ShowcaseCombination(
+    'a table inside a footnote',
+    (List<Object> a, Object n) =>
+        n is TableNode && _within<FootnoteDefinitionNode>(a),
+  ),
+  ShowcaseCombination(
+    'a table inside an alert',
+    (List<Object> a, Object n) => n is TableNode && _within<AlertNode>(a),
+  ),
+  ShowcaseCombination(
+    'a fenced code block inside an alert',
+    (List<Object> a, Object n) => _isFencedCode(n) && _within<AlertNode>(a),
+  ),
+  ShowcaseCombination(
+    'a fenced code block inside <details>',
+    (List<Object> a, Object n) =>
+        _isFencedCode(n) && _within<DetailsBlockNode>(a),
+  ),
+  ShowcaseCombination(
+    'a fenced code block inside a definition',
+    (List<Object> a, Object n) =>
+        _isFencedCode(n) && _within<DefinitionGroup>(a),
+  ),
+  ShowcaseCombination(
+    'a list inside a footnote',
+    (List<Object> a, Object n) =>
+        n is ListNode && _within<FootnoteDefinitionNode>(a),
+  ),
+  // Lists.
+  ShowcaseCombination(
+    'an ordered task item',
+    (List<Object> a, Object n) =>
+        n is ListItemNode &&
+        n.isTaskItem &&
+        a.isNotEmpty &&
+        a.last is ListNode &&
+        (a.last as ListNode).ordered,
+  ),
+  // Seven or eight digits: the nine-digit start has its own entry.
+  ShowcaseCombination(
+    'an ordered start of at least 1,000,000',
+    (List<Object> a, Object n) =>
+        n is ListNode && n.ordered && n.start >= 1000000 && n.start < 100000000,
+  ),
+  ShowcaseCombination(
+    'a nine-digit start',
+    (List<Object> a, Object n) =>
+        n is ListNode &&
+        n.ordered &&
+        n.start >= 100000000 &&
+        n.start <= 999999999,
+  ),
+  ShowcaseCombination(
+    'an empty list item',
+    (List<Object> a, Object n) => n is ListItemNode && n.children.isEmpty,
+  ),
+  ShowcaseCombination(
+    'a list item whose first block is a heading',
+    (List<Object> a, Object n) =>
+        n is ListItemNode &&
+        n.children.isNotEmpty &&
+        n.children.first is HeadingNode,
+  ),
+  ShowcaseCombination(
+    'a list item whose first block is a fence',
+    (List<Object> a, Object n) =>
+        n is ListItemNode &&
+        n.children.isNotEmpty &&
+        _isFencedCode(n.children.first),
+  ),
+  // Headings and breaks.
+  ShowcaseCombination(
+    'a multi-line setext heading',
+    (List<Object> a, Object n) =>
+        n is HeadingNode &&
+        n.isSetext &&
+        n.children.any((MarkdownInlineNode c) => c is SoftBreakNode),
+  ),
+  ShowcaseCombination(
+    'InlineBreakNode in a heading',
+    (List<Object> a, Object n) =>
+        n is InlineBreakNode && _within<HeadingNode>(a),
+  ),
+  ShowcaseCombination(
+    'KbdInlineNode in a heading',
+    (List<Object> a, Object n) => n is KbdInlineNode && _within<HeadingNode>(a),
+  ),
+  // References and images.
+  ShowcaseCombination(
+    'a footnote reference in a heading',
+    (List<Object> a, Object n) =>
+        n is FootnoteRefNode && _within<HeadingNode>(a),
+  ),
+  ShowcaseCombination(
+    'a footnote reference in a table cell',
+    (List<Object> a, Object n) =>
+        n is FootnoteRefNode && _within<TableCellNode>(a),
+  ),
+  ShowcaseCombination(
+    'an image in a heading',
+    (List<Object> a, Object n) => n is ImageNode && _within<HeadingNode>(a),
+  ),
+  ShowcaseCombination(
+    'an image in an alert',
+    (List<Object> a, Object n) => n is ImageNode && _within<AlertNode>(a),
+  ),
+  ShowcaseCombination(
+    'an image in a table cell',
+    (List<Object> a, Object n) => n is ImageNode && _within<TableCellNode>(a),
+  ),
+  // The node carries no record of how it was written, so the reference form
+  // is recognised by the title only its link reference definition supplies;
+  // the showcase test holds that the image's source is the reference form.
+  ShowcaseCombination(
+    'a reference-style image',
+    (List<Object> a, Object n) =>
+        n is ImageNode &&
+        n.destination == 'showcase/blue.png' &&
+        n.title == 'Reference title',
+  ),
+  // Inline. A code span has no children, so the check is on its text: the
+  // emoji code, the smart punctuation and the abbreviation are still there
+  // as written.
+  ShowcaseCombination(
+    'smart punctuation, emoji and abbreviation inside a code span stay '
+    'literal',
+    (List<Object> a, Object n) =>
+        n is CodeSpanNode &&
+        n.literal.contains(':tada:') &&
+        n.literal.contains(' -- ') &&
+        n.literal.contains('"quotes"') &&
+        n.literal.contains('...') &&
+        n.literal.contains('HTML'),
+  ),
+  // HTML.
+  ShowcaseCombination(
+    'three-deep <kbd>',
+    (List<Object> a, Object n) =>
+        n is KbdInlineNode && a.whereType<KbdInlineNode>().length >= 2,
+  ),
+  ShowcaseCombination(
+    'a summary holding <b>',
+    // A summary's inline tags stay raw tag pairs among its inlines.
+    (List<Object> a, Object n) =>
+        n is RawHtmlInlineNode &&
+        n.html == '<b>' &&
+        a.isNotEmpty &&
+        a.last is DetailsBlockNode,
+  ),
+  ShowcaseCombination(
+    'an <a name> anchor',
+    (List<Object> a, Object n) => n is AnchorInlineNode && n.name != null,
+  ),
+];
+
+/// Whether [ancestors] holds a [T].
+bool _within<T>(List<Object> ancestors) => ancestors.any((Object a) => a is T);
+
+/// Whether the innermost [DetailsBlockNode] in [ancestors] starts open.
+bool _withinOpenDetails(List<Object> ancestors) =>
+    ancestors.whereType<DetailsBlockNode>().lastOrNull?.initiallyOpen ?? false;
+
+/// Whether [node] is a fenced code block other than a diagram.
+bool _isFencedCode(Object node) =>
+    node is CodeBlockNode && node.isFenced && node.language != 'mermaid';
+
+/// Whether [node] is a Mermaid diagram's fenced block.
+bool _isMermaid(Object node) =>
+    node is CodeBlockNode && node.isFenced && node.language == 'mermaid';
 
 /// Calls [visit] once for every block and inline node of [document], at every
 /// depth, parents before their children and children in document order.

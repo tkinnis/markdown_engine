@@ -50,6 +50,14 @@ Setext heading 1
 Setext heading 2
 ----------------
 
+### Heading with <kbd>K</kbd>, a footnote[^heading] and<br>a break
+
+### Heading with an image ![Blue](showcase/blue.png)
+
+Setext heading
+over two lines
+--------------
+
 ### Heading with `code`, *emphasis*, **strong**, a [link](https://example.org) and :rocket:
 
 ### Heading with an explicit id {#custom-id}
@@ -97,6 +105,10 @@ A very long unbroken token that must wrap or scroll without overflowing the page
 
 AVeryLongWordWithoutAnyBreakOpportunityAVeryLongWordWithoutAnyBreakOpportunityAVeryLongWordWithoutAnyBreakOpportunity
 
+Literal inside code: `:tada: -- "quotes" ... HTML ==no mark== H~2~O x^2^`. No emoji, smart punctuation, abbreviation, mark, subscript or superscript applies inside a code span.
+
+A long code span wraps inside the column rather than widening the page: `an_extremely_long_identifier_without_any_break_opportunity_at_all_0123456789_abcdefghij`.
+
 ## 4. Links
 
 Inline [link](https://example.org), [link with title](https://example.org "The title"), reference [full][ref], [collapsed][], [shortcut], autolink <https://example.org/auto>, email autolink <someone@example.org>, bare www.example.org and https://example.org/bare extended autolinks, a [relative link](../README.md), a [fragment link](#5-lists), a link to [the custom heading id](#custom-id), and [**bold link text** with `code`](https://example.org).
@@ -108,6 +120,12 @@ An unresolved [reference][missing] stays as text.
 [ref]: https://example.org/ref "Reference title"
 [collapsed]: https://example.org/collapsed
 [shortcut]: https://example.org/shortcut
+
+Autolink edges: (https://example.org/paren). www.example.org/a_b_ and https://example.org/path), end. The closing parenthesis, the full stop and the trailing underscore stay outside each link.
+
+A reference image ![Reference image][blue] and a [reference link to it][blue].
+
+[blue]: showcase/blue.png "Reference title"
 
 ## 5. Lists
 
@@ -158,6 +176,41 @@ An unresolved [reference][missing] stays as text.
   - [x] Nested done task
   - [ ] Nested open task
 
+Ordered task items (`gfmTaskLists`):
+
+1. [ ] Ordered open task
+2. [x] Ordered done task, long enough to wrap at a narrow width so the text lines up after the checkbox
+3. [ ] `code` first, then [a link](https://example.org)
+
+A start of seven digits widens the marker column:
+
+1234567. Seven digits
+1234568. Next
+
+Nine digits is the most CommonMark reads as a start:
+
+123456789. Nine digits
+
+1234567890. Ten digits is a paragraph, not a list item.
+
+An empty item, then items that open with a heading and with a fence:
+
+-
+- The item above is empty.
+
+* # A heading opening a list item
+* ```text
+  A fence opening a list item
+  ```
+
+Ordered lists inside ordered lists and bullets:
+
+1. Ordered
+   1. Ordered in ordered
+      1. Third level
+   - Bullet in ordered
+     1. Ordered in a bullet
+
 ## 6. Block quotes and alerts
 
 > A block quote with **formatting**.
@@ -207,6 +260,50 @@ An unresolved [reference][missing] stays as text.
   > [!NOTE]
   > Nested in a list.
 
+> [!NOTE]
+> An alert holding display math, code, a diagram, a wide table and an image ![Gradient](showcase/gradient.png):
+>
+> $$
+> \sum_{k=1}^{n} k = \frac{n(n+1)}{2}
+> $$
+>
+> ```dart
+> void main() {}
+> ```
+>
+> ```mermaid
+> flowchart LR
+>   N[Alert] --> D[Diagram]
+> ```
+>
+> | Wide | Table | Inside | An | Alert | That | Must | Scroll |
+> |---|---|---|---|---|---|---|---|
+> | aaaaaaaa | bbbbbbbb | cccccccc | dddddddd | eeeeeeee | ffffffff | gggggggg | hhhhhhhh |
+
+> A quote holding a diagram:
+>
+> ```mermaid
+> flowchart LR
+>   Q[Quote] --> D[Diagram]
+> ```
+
+- A list item holding display math and a diagram:
+
+  $$
+  a^2 + b^2 = c^2
+  $$
+
+  ```mermaid
+  flowchart LR
+    A[One] --> B[Two] --> C[Three] --> D[Four] --> E[Five] --> F[Six]
+  ```
+
+- A list item holding a table:
+
+  | A | B |
+  |---|---|
+  | 1 | 2 |
+
 ## 7. Tables
 
 | Left | Center | Right | Default |
@@ -252,6 +349,18 @@ A wide table that must scroll sideways, with a scrollbar:
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | value one | value two | value three | value four | value five | value six | value seven | value eight | value nine | value ten | value eleven | value twelve |
 | a much longer cell that keeps going | b | c | d | e | f | g | h | i | j | k | l |
+
+Math, a footnote, long code and an image in cells. A `|` inside a cell is escaped, inside math too:
+
+| Math with escaped pipes | Footnote | Long code | Image |
+|---|---|---|---|
+| $\|x\| + \|y\|$ | note[^cell] | `an_extremely_long_identifier_without_any_break_opportunity_at_all_0123456789` | ![Gradient](showcase/gradient.png) |
+
+An unescaped `|` ends the cell, inside math too, so this cell holds only `$`:
+
+| Unescaped pipe in math |
+|---|
+| $|x|$ |
 
 A table with a header row only:
 
@@ -313,6 +422,30 @@ console.log('inner');
 ```
 ````
 
+```dart title="main.dart"
+void main() {}
+```
+
+```js {1,3}
+const a = 1;
+```
+
+Language aliases a highlighter resolves (`sh`, `yml`, `ts`):
+
+```sh
+echo alias
+```
+
+```yml
+key: value
+```
+
+```ts
+const n: number = 1;
+```
+
+The language is the info string's first word; the rest (`title="main.dart"`, `{1,3}`) is not drawn.
+
 ```text
 A code line that is far too long to fit in the view and must scroll sideways rather than wrap or be clipped: 0123456789 0123456789 0123456789 0123456789 0123456789
 	A line starting with a tab.
@@ -341,6 +474,8 @@ An HTML image at half width: <img src="showcase/gradient.png" width="50%" alt="H
   <img alt="Picture element" src="showcase/gradient.png">
 </picture>
 
+A local SVG image: ![Vector shape](showcase/shape.svg)
+
 ## 10. HTML
 
 <details>
@@ -366,6 +501,38 @@ Nested content.
 </details>
 
 </details>
+
+<details open>
+<summary>Details with <code>code</code>, <kbd>K</kbd>, <b>bold</b> and a <a href="https://example.org">link</a> in the summary</summary>
+
+A table, a code block and a diagram inside a disclosure:
+
+| A | B |
+|---|---|
+| 1 | 2 |
+
+```text
+code in a disclosure
+```
+
+```mermaid
+pie title In a disclosure
+  "A" : 60
+  "B" : 40
+```
+
+</details>
+
+<details>
+<summary>A closed disclosure holding a jump target</summary>
+
+### A heading inside a closed disclosure
+
+Section 17 links here; following the link opens this disclosure.
+
+</details>
+
+Three nested keys: <kbd><kbd><kbd>K</kbd> inner</kbd> outer</kbd>, and <a name="named-anchor"></a>a named anchor.
 
 <div align="center">
 
@@ -417,6 +584,25 @@ A footnote reference[^1], a named one[^named], the same one again[^1], and one w
     footnote code
     ```
 
+A footnote holding a list, a table and display math[^rich].
+
+[^cell]: A footnote referenced from a table cell.
+
+[^heading]: A footnote referenced from a heading.
+
+[^rich]: A footnote holding a list, a table and display math:
+
+    - one
+    - two
+
+    | A | B |
+    |---|---|
+    | 1 | 2 |
+
+    $$
+    e^{i\pi} + 1 = 0
+    $$
+
 ## 12. Definition lists, abbreviations and emoji
 
 A definition list (`definitionLists`):
@@ -427,6 +613,18 @@ Term one
 Term two
 : First definition of term two.
 : Second definition of term two, with **formatting**.
+
+Term with a code block
+:   A definition holding a code block:
+
+    ```text
+    code in a definition
+    ```
+
+<dl>
+<dt>HTML term</dt>
+<dd>HTML description with <b>formatting</b>.</dd>
+</dl>
 
 Abbreviations (`abbreviations`): the HTML and CSS specs are maintained by the W3C, and hovering either shows its expansion.
 
@@ -461,6 +659,24 @@ Math in a table:
 - Math in a list item: $a \le b$, and in a heading below.
 
 ### The formula $e^{i\pi}$ in a heading
+
+Long inline math stays one formula; the line breaks before or after it, not inside: $a_1 + a_2 + a_3 + a_4 + a_5 + a_6 + a_7 + a_8 + a_9 + a_{10} + a_{11} + a_{12} + a_{13} + a_{14}$ then text.
+
+A display formula wider than the column scrolls sideways:
+
+$$
+f(x) = a_0 + a_1x + a_2x^2 + a_3x^3 + a_4x^4 + a_5x^5 + a_6x^6 + a_7x^7 + a_8x^8 + a_9x^9 + a_{10}x^{10} + a_{11}x^{11}
+$$
+
+A `multline` formula:
+
+$$
+\begin{multline}
+a + b + c + d \\
++ e + f + g + h \\
++ i + j + k + l
+\end{multline}
+$$
 
 ## 14. Diagrams
 
@@ -522,7 +738,17 @@ this is not a valid diagram
 
 Mixed: English then العربية then English again.
 
-## 17. Edge cases
+## 17. Navigation targets
+
+Each link jumps to a target of a different kind:
+
+- [A heading slug](#4-links)
+- [An explicit heading id](#custom-id)
+- [An `<a id>` anchor](#anchor-here)
+- [An `<a name>` anchor](#named-anchor)
+- [A heading inside a closed disclosure](#a-heading-inside-a-closed-disclosure), which the jump opens
+
+## 18. Edge cases
 
 An empty link [](https://example.org), an empty image ![](showcase/blue.png), empty emphasis ** **, and a lone backtick `.
 

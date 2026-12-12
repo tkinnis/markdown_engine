@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="48" viewBox="0 0 96 48">
+  <title>Vector shape</title>
+  <rect x="2" y="2" width="44" height="44" rx="6" fill="#2f6fdd"/>
+  <circle cx="70" cy="24" r="20" fill="#e8a33d"/>
+  <path d="M10 38 L24 10 L38 38 Z" fill="#ffffff" fill-opacity="0.85"/>
+</svg>

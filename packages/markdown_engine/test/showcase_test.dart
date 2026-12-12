@@ -352,6 +352,10 @@ List<Type> _blockTypes(MarkdownDocument document) => <Type>[
   for (final MarkdownBlockNode block in document.blocks) block.runtimeType,
 ];
 
+/// The alt text of the image SHOWCASE.md draws to show how a missing local
+/// image looks: the one relative image path that has no file.
+const String _missingImageAlt = 'Missing image alt text';
+
 /// A document with one marker word in each child list [visitShowcaseNodes]
 /// reaches, so the walk test can name the path down to every marker.
 const String _walkSource = '''
@@ -625,6 +629,163 @@ void main() {
       rebuilt,
       showcaseOptions,
       reason: 'github() with the snippet applied equals showcaseOptions.',
+    );
+  });
+
+  test('the showcase documents hold every showcase combination', () {
+    final List<String> names = <String>[
+      for (final ShowcaseCombination combination in showcaseCombinations)
+        combination.name,
+    ];
+    expect(names.toSet(), hasLength(names.length), reason: 'Names repeat.');
+    final Set<String> present = <String>{};
+    for (final (path: _, :MarkdownDocument document) in showcaseDocuments()) {
+      visitShowcaseNodes(document, (List<Object> ancestors, Object node) {
+        for (final ShowcaseCombination combination in showcaseCombinations) {
+          if (combination.holds(ancestors, node)) {
+            present.add(combination.name);
+          }
+        }
+      });
+    }
+    final List<String> missing = <String>[
+      for (final String name in names)
+        if (!present.contains(name)) name,
+    ];
+    expect(
+      missing,
+      isEmpty,
+      reason: 'Missing combinations: ${missing.join('; ')}',
+    );
+  });
+
+  test("the heading slugs SHOWCASE.md states are GitHub's slugs", () {
+    final MarkdownDocument document = engine.parse(
+      readRepoFile(showcaseMainPath),
+      options: github,
+    );
+    final List<String> slugs = <String>[
+      for (final MarkdownOutlineItem item in document.outline) item.slug,
+    ];
+    expect(
+      slugs,
+      containsAll(<String>[
+        'heading-with-k-a-footnote1-anda-break',
+        'setext-headingover-two-lines',
+      ]),
+    );
+  });
+
+  test('SHOWCASE.md draws doc/showcase/shape.svg, every relative image path '
+      'it names is a file under doc/, and its missing-image example names '
+      'none', () {
+    final MarkdownDocument document = engine.parse(
+      readRepoFile(showcaseMainPath),
+      options: showcaseOptions,
+    );
+    final List<String> sources = <String>[];
+    final List<String> missingExamples = <String>[];
+    visitShowcaseNodes(document, (List<Object> ancestors, Object node) {
+      switch (node) {
+        case ImageNode(alt: _missingImageAlt, :final String destination):
+          missingExamples.add(destination);
+        case ImageNode(:final String destination):
+          sources.add(destination);
+        case PictureInlineNode(
+          :final String lightSource,
+          :final String darkSource,
+        ):
+          sources
+            ..add(lightSource)
+            ..add(darkSource);
+        default:
+          break;
+      }
+    });
+    expect(sources, contains('showcase/shape.svg'));
+    expect(missingExamples, hasLength(1));
+    expect(
+      File(repoPath('doc/${missingExamples.single}')).existsSync(),
+      isFalse,
+      reason: 'The missing-image example names a file that exists.',
+    );
+    final List<String> relative = <String>[
+      for (final String source in sources)
+        if (source.isNotEmpty &&
+            !source.startsWith('data:') &&
+            !source.contains('://'))
+          source,
+    ];
+    expect(relative, isNotEmpty);
+    final List<String> unresolved = <String>[
+      for (final String source in relative)
+        if (!File(repoPath('doc/$source')).existsSync()) source,
+    ];
+    expect(
+      unresolved,
+      isEmpty,
+      reason: 'Image paths with no file under doc/: ${unresolved.join(', ')}',
+    );
+  });
+
+  test('the reference-style image in SHOWCASE.md is written in the reference '
+      'form', () {
+    final String source = readRepoFile(showcaseMainPath);
+    final MarkdownDocument document = engine.parse(
+      source,
+      options: showcaseOptions,
+    );
+    final List<String> written = <String>[];
+    visitShowcaseNodes(document, (List<Object> ancestors, Object node) {
+      if (node case ImageNode(
+        title: 'Reference title',
+        :final SourceSpan span,
+      )) {
+        written.add(source.substring(span.startOffset, span.endOffset));
+      }
+    });
+    expect(written, <String>['![Reference image][blue]']);
+  });
+
+  test('every fragment link in SHOWCASE.md jumps to an id or name the page '
+      'draws', () {
+    final MarkdownDocument document = engine.parse(
+      readRepoFile(showcaseMainPath),
+      options: showcaseOptions,
+    );
+    final List<String> fragments = <String>[];
+    visitShowcaseNodes(document, (List<Object> ancestors, Object node) {
+      if (node case LinkNode(
+        :final String destination,
+      ) when destination.startsWith('#')) {
+        fragments.add(destination.substring(1));
+      }
+    });
+    expect(
+      fragments,
+      containsAll(<String>[
+        '4-links',
+        'custom-id',
+        'anchor-here',
+        'named-anchor',
+        'a-heading-inside-a-closed-disclosure',
+      ]),
+    );
+    // A standalone export writes ids bare, so a `#slug` link names its target
+    // as written.
+    final String html = document.toHtml(
+      render: const MarkdownHtmlRenderOptions(idPrefix: ''),
+    );
+    final List<String> unresolved = <String>[
+      for (final String fragment in fragments)
+        if (!html.contains('id="$fragment"') &&
+            !html.contains('name="$fragment"'))
+          fragment,
+    ];
+    expect(
+      unresolved,
+      isEmpty,
+      reason: 'Fragment links with no target: ${unresolved.join(', ')}',
     );
   });
 
