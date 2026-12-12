@@ -1,352 +1,780 @@
+import 'dart:io';
+
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:test/test.dart';
 
 import 'support/repo_root.dart';
+import 'support/showcase.dart';
 
-final MarkdownOptions _showcaseOptions = const MarkdownOptions.github()
-    .copyWith(
-      definitionLists: true,
-      highlight: true,
-      subscript: true,
-      superscript: true,
-      smartPunctuation: true,
-      explicitHeadingIds: true,
-      abbreviations: true,
-      mathSyntax: MarkdownMathSyntax.both,
-      alertPlacement: MarkdownAlertPlacement.anyDepth,
-      emojiSet: MarkdownEmojiSet.gemojiPlusCompact,
-      htmlTagSet: MarkdownHtmlTagSet.engine,
-    );
+/// Every [MarkdownBlockNode] subtype. [of] is an exhaustive switch over the
+/// sealed type, so a new subtype stops this file compiling until it has a
+/// value here, and the coverage test then asks the showcase to hold it.
+enum _BlockType {
+  frontmatterNode,
+  headingNode,
+  paragraphNode,
+  codeBlockNode,
+  blockQuoteNode,
+  alertNode,
+  listNode,
+  listItemNode,
+  tableNode,
+  thematicBreakNode,
+  htmlBlockNode,
+  detailsBlockNode,
+  alignedBlockNode,
+  figureBlockNode,
+  mathBlockNode,
+  definitionListNode,
+  footnoteDefinitionNode,
+  footnoteSectionNode;
 
-const Set<String> _expectedBlockTypes = <String>{
-  'FrontmatterNode',
-  'HeadingNode',
-  'ParagraphNode',
-  'CodeBlockNode',
-  'BlockQuoteNode',
-  'AlertNode',
-  'ListNode',
-  'ListItemNode',
-  'TableNode',
-  'ThematicBreakNode',
-  'HtmlBlockNode',
-  'DetailsBlockNode',
-  'AlignedBlockNode',
-  'FigureBlockNode',
-  'MathBlockNode',
-  'DefinitionListNode',
-  'FootnoteDefinitionNode',
-  'FootnoteSectionNode',
-};
-
-const Set<String> _expectedInlineTypes = <String>{
-  'TextNode',
-  'SoftBreakNode',
-  'HardBreakNode',
-  'CodeSpanNode',
-  'EmphasisNode',
-  'StrongNode',
-  'StrikethroughNode',
-  'HighlightNode',
-  'SubscriptNode',
-  'SuperscriptNode',
-  'LinkNode',
-  'ImageNode',
-  'MathInlineNode',
-  'FootnoteRefNode',
-  'KbdInlineNode',
-  'AbbrInlineNode',
-  'AnchorInlineNode',
-  'PictureInlineNode',
-  'InlineBreakNode',
-  'RawHtmlInlineNode',
-};
-
-String _blockTypeName(MarkdownBlockNode node) => switch (node) {
-  FrontmatterNode() => 'FrontmatterNode',
-  HeadingNode() => 'HeadingNode',
-  ParagraphNode() => 'ParagraphNode',
-  CodeBlockNode() => 'CodeBlockNode',
-  BlockQuoteNode() => 'BlockQuoteNode',
-  AlertNode() => 'AlertNode',
-  ListNode() => 'ListNode',
-  ListItemNode() => 'ListItemNode',
-  TableNode() => 'TableNode',
-  ThematicBreakNode() => 'ThematicBreakNode',
-  HtmlBlockNode() => 'HtmlBlockNode',
-  DetailsBlockNode() => 'DetailsBlockNode',
-  AlignedBlockNode() => 'AlignedBlockNode',
-  FigureBlockNode() => 'FigureBlockNode',
-  MathBlockNode() => 'MathBlockNode',
-  DefinitionListNode() => 'DefinitionListNode',
-  FootnoteDefinitionNode() => 'FootnoteDefinitionNode',
-  FootnoteSectionNode() => 'FootnoteSectionNode',
-};
-
-String _inlineTypeName(MarkdownInlineNode node) => switch (node) {
-  TextNode() => 'TextNode',
-  SoftBreakNode() => 'SoftBreakNode',
-  HardBreakNode() => 'HardBreakNode',
-  CodeSpanNode() => 'CodeSpanNode',
-  EmphasisNode() => 'EmphasisNode',
-  StrongNode() => 'StrongNode',
-  StrikethroughNode() => 'StrikethroughNode',
-  HighlightNode() => 'HighlightNode',
-  SubscriptNode() => 'SubscriptNode',
-  SuperscriptNode() => 'SuperscriptNode',
-  LinkNode() => 'LinkNode',
-  ImageNode() => 'ImageNode',
-  MathInlineNode() => 'MathInlineNode',
-  FootnoteRefNode() => 'FootnoteRefNode',
-  KbdInlineNode() => 'KbdInlineNode',
-  AbbrInlineNode() => 'AbbrInlineNode',
-  AnchorInlineNode() => 'AnchorInlineNode',
-  PictureInlineNode() => 'PictureInlineNode',
-  InlineBreakNode() => 'InlineBreakNode',
-  RawHtmlInlineNode() => 'RawHtmlInlineNode',
-};
-
-final class _ShowcaseCollector {
-  final Set<String> blockTypes = <String>{};
-  final Set<String> inlineTypes = <String>{};
-  final Set<String> frontmatterFormats = <String>{};
-  final Set<AlertKind> alertKinds = <AlertKind>{};
-  final Set<bool> taskStates = <bool>{};
-
-  void walkDocument(MarkdownDocument document) {
-    _walkBlocks(document.blocks);
-  }
-
-  void _walkBlocks(List<MarkdownBlockNode> blocks) {
-    for (final MarkdownBlockNode block in blocks) {
-      _walkBlock(block);
-    }
-  }
-
-  void _walkBlock(MarkdownBlockNode node) {
-    blockTypes.add(_blockTypeName(node));
-    switch (node) {
-      case FrontmatterNode():
-        frontmatterFormats.add(node.format);
-      case HeadingNode():
-        _walkInlines(node.children);
-      case ParagraphNode():
-        _walkInlines(node.children);
-      case CodeBlockNode():
-        break;
-      case BlockQuoteNode():
-        _walkBlocks(node.children);
-      case AlertNode():
-        alertKinds.add(node.kind);
-        _walkBlocks(node.children);
-      case ListNode():
-        for (final ListItemNode item in node.items) {
-          _walkBlock(item);
-        }
-      case ListItemNode():
-        final bool? taskState = node.taskState;
-        if (taskState != null) {
-          taskStates.add(taskState);
-        }
-        _walkBlocks(node.children);
-      case TableNode():
-        for (final TableCellNode cell in node.headers) {
-          _walkInlines(cell.children);
-        }
-        for (final List<TableCellNode> row in node.rows) {
-          for (final TableCellNode cell in row) {
-            _walkInlines(cell.children);
-          }
-        }
-      case ThematicBreakNode():
-        break;
-      case HtmlBlockNode():
-        _walkBlocks(node.resolvedBlocks);
-      case DetailsBlockNode():
-        _walkInlines(node.summaryInlines);
-        _walkBlocks(node.children);
-      case AlignedBlockNode():
-        _walkBlocks(node.children);
-      case FigureBlockNode():
-        _walkInlines(node.captionInlines);
-        _walkBlocks(node.children);
-      case MathBlockNode():
-        break;
-      case DefinitionListNode():
-        for (final DefinitionGroup group in node.groups) {
-          _walkInlines(group.term);
-          for (final List<MarkdownBlockNode> definition in group.definitions) {
-            _walkBlocks(definition);
-          }
-        }
-      case FootnoteDefinitionNode():
-        _walkBlocks(node.children);
-      case FootnoteSectionNode():
-        for (final FootnoteDefinitionNode definition in node.definitions) {
-          _walkBlock(definition);
-        }
-    }
-  }
-
-  void _walkInlines(List<MarkdownInlineNode> inlines) {
-    for (final MarkdownInlineNode inline in inlines) {
-      _walkInline(inline);
-    }
-  }
-
-  void _walkInline(MarkdownInlineNode node) {
-    inlineTypes.add(_inlineTypeName(node));
-    switch (node) {
-      case TextNode():
-      case SoftBreakNode():
-      case HardBreakNode():
-      case CodeSpanNode():
-      case MathInlineNode():
-      case FootnoteRefNode():
-      case PictureInlineNode():
-      case InlineBreakNode():
-      case RawHtmlInlineNode():
-        break;
-      case EmphasisNode():
-        _walkInlines(node.children);
-      case StrongNode():
-        _walkInlines(node.children);
-      case StrikethroughNode():
-        _walkInlines(node.children);
-      case HighlightNode():
-        _walkInlines(node.children);
-      case SubscriptNode():
-        _walkInlines(node.children);
-      case SuperscriptNode():
-        _walkInlines(node.children);
-      case LinkNode():
-        _walkInlines(node.children);
-      case ImageNode():
-        _walkInlines(node.children);
-      case KbdInlineNode():
-        _walkInlines(node.children);
-      case AbbrInlineNode():
-        _walkInlines(node.children);
-      case AnchorInlineNode():
-        _walkInlines(node.children);
-    }
-  }
+  static _BlockType of(MarkdownBlockNode node) => switch (node) {
+    FrontmatterNode() => frontmatterNode,
+    HeadingNode() => headingNode,
+    ParagraphNode() => paragraphNode,
+    CodeBlockNode() => codeBlockNode,
+    BlockQuoteNode() => blockQuoteNode,
+    AlertNode() => alertNode,
+    ListNode() => listNode,
+    ListItemNode() => listItemNode,
+    TableNode() => tableNode,
+    ThematicBreakNode() => thematicBreakNode,
+    HtmlBlockNode() => htmlBlockNode,
+    DetailsBlockNode() => detailsBlockNode,
+    AlignedBlockNode() => alignedBlockNode,
+    FigureBlockNode() => figureBlockNode,
+    MathBlockNode() => mathBlockNode,
+    DefinitionListNode() => definitionListNode,
+    FootnoteDefinitionNode() => footnoteDefinitionNode,
+    FootnoteSectionNode() => footnoteSectionNode,
+  };
 }
+
+/// Every [MarkdownInlineNode] subtype, filled the same way as [_BlockType].
+enum _InlineType {
+  textNode,
+  softBreakNode,
+  hardBreakNode,
+  codeSpanNode,
+  emphasisNode,
+  strongNode,
+  strikethroughNode,
+  highlightNode,
+  subscriptNode,
+  superscriptNode,
+  linkNode,
+  imageNode,
+  mathInlineNode,
+  footnoteRefNode,
+  kbdInlineNode,
+  abbrInlineNode,
+  anchorInlineNode,
+  pictureInlineNode,
+  inlineBreakNode,
+  rawHtmlInlineNode;
+
+  static _InlineType of(MarkdownInlineNode node) => switch (node) {
+    TextNode() => textNode,
+    SoftBreakNode() => softBreakNode,
+    HardBreakNode() => hardBreakNode,
+    CodeSpanNode() => codeSpanNode,
+    EmphasisNode() => emphasisNode,
+    StrongNode() => strongNode,
+    StrikethroughNode() => strikethroughNode,
+    HighlightNode() => highlightNode,
+    SubscriptNode() => subscriptNode,
+    SuperscriptNode() => superscriptNode,
+    LinkNode() => linkNode,
+    ImageNode() => imageNode,
+    MathInlineNode() => mathInlineNode,
+    FootnoteRefNode() => footnoteRefNode,
+    KbdInlineNode() => kbdInlineNode,
+    AbbrInlineNode() => abbrInlineNode,
+    AnchorInlineNode() => anchorInlineNode,
+    PictureInlineNode() => pictureInlineNode,
+    InlineBreakNode() => inlineBreakNode,
+    RawHtmlInlineNode() => rawHtmlInlineNode,
+  };
+}
+
+/// The AST class name an enum value of [_BlockType] or [_InlineType] stands
+/// for.
+String _typeName(Enum value) =>
+    value.name[0].toUpperCase() + value.name.substring(1);
+
+/// One option the SHOWCASE options snippet can state: `write` gives the
+/// option's value in a set of options as the snippet writes it, and `copy`
+/// gives `into` with the option's value taken from `from`.
+typedef _SnippetOption = ({
+  String Function(MarkdownOptions options) write,
+  MarkdownOptions Function(MarkdownOptions into, MarkdownOptions from) copy,
+});
+
+/// The options a snippet line can name, keyed by their `copyWith` parameter
+/// name. Options whose value has no literal form (budgets and URL policies)
+/// are left out, so a snippet line naming one is unknown, and a difference in
+/// one shows as the rebuilt options differing from [showcaseOptions].
+final Map<String, _SnippetOption> _snippetOptions = <String, _SnippetOption>{
+  'gfmTables': (
+    write: (MarkdownOptions o) => '${o.gfmTables}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(gfmTables: f.gfmTables),
+  ),
+  'gfmStrikethrough': (
+    write: (MarkdownOptions o) => '${o.gfmStrikethrough}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(gfmStrikethrough: f.gfmStrikethrough),
+  ),
+  'gfmTaskLists': (
+    write: (MarkdownOptions o) => '${o.gfmTaskLists}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(gfmTaskLists: f.gfmTaskLists),
+  ),
+  'gfmAutolinks': (
+    write: (MarkdownOptions o) => '${o.gfmAutolinks}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(gfmAutolinks: f.gfmAutolinks),
+  ),
+  'gfmTagFilter': (
+    write: (MarkdownOptions o) => '${o.gfmTagFilter}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(gfmTagFilter: f.gfmTagFilter),
+  ),
+  'footnotes': (
+    write: (MarkdownOptions o) => '${o.footnotes}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(footnotes: f.footnotes),
+  ),
+  'alerts': (
+    write: (MarkdownOptions o) => '${o.alerts}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(alerts: f.alerts),
+  ),
+  'frontmatter': (
+    write: (MarkdownOptions o) => '${o.frontmatter}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(frontmatter: f.frontmatter),
+  ),
+  'definitionLists': (
+    write: (MarkdownOptions o) => '${o.definitionLists}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(definitionLists: f.definitionLists),
+  ),
+  'math': (
+    write: (MarkdownOptions o) => '${o.math}',
+    copy: (MarkdownOptions i, MarkdownOptions f) => i.copyWith(math: f.math),
+  ),
+  'headingSlugs': (
+    write: (MarkdownOptions o) => '${o.headingSlugs}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(headingSlugs: f.headingSlugs),
+  ),
+  'highlight': (
+    write: (MarkdownOptions o) => '${o.highlight}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(highlight: f.highlight),
+  ),
+  'subscript': (
+    write: (MarkdownOptions o) => '${o.subscript}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(subscript: f.subscript),
+  ),
+  'superscript': (
+    write: (MarkdownOptions o) => '${o.superscript}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(superscript: f.superscript),
+  ),
+  'emoji': (
+    write: (MarkdownOptions o) => '${o.emoji}',
+    copy: (MarkdownOptions i, MarkdownOptions f) => i.copyWith(emoji: f.emoji),
+  ),
+  'smartPunctuation': (
+    write: (MarkdownOptions o) => '${o.smartPunctuation}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(smartPunctuation: f.smartPunctuation),
+  ),
+  'explicitHeadingIds': (
+    write: (MarkdownOptions o) => '${o.explicitHeadingIds}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(explicitHeadingIds: f.explicitHeadingIds),
+  ),
+  'detailsBlocks': (
+    write: (MarkdownOptions o) => '${o.detailsBlocks}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(detailsBlocks: f.detailsBlocks),
+  ),
+  'figureBlocks': (
+    write: (MarkdownOptions o) => '${o.figureBlocks}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(figureBlocks: f.figureBlocks),
+  ),
+  'alignedBlocks': (
+    write: (MarkdownOptions o) => '${o.alignedBlocks}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(alignedBlocks: f.alignedBlocks),
+  ),
+  'kbd': (
+    write: (MarkdownOptions o) => '${o.kbd}',
+    copy: (MarkdownOptions i, MarkdownOptions f) => i.copyWith(kbd: f.kbd),
+  ),
+  'abbreviations': (
+    write: (MarkdownOptions o) => '${o.abbreviations}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(abbreviations: f.abbreviations),
+  ),
+  'inlineBreaks': (
+    write: (MarkdownOptions o) => '${o.inlineBreaks}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(inlineBreaks: f.inlineBreaks),
+  ),
+  'resolveHtml': (
+    write: (MarkdownOptions o) => '${o.resolveHtml}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(resolveHtml: f.resolveHtml),
+  ),
+  'htmlTagSet': (
+    write: (MarkdownOptions o) => 'MarkdownHtmlTagSet.${o.htmlTagSet.name}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(htmlTagSet: f.htmlTagSet),
+  ),
+  'githubSurface': (
+    write: (MarkdownOptions o) =>
+        'MarkdownGithubSurface.${o.githubSurface.name}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(githubSurface: f.githubSurface),
+  ),
+  'sanitizeHtml': (
+    write: (MarkdownOptions o) => '${o.sanitizeHtml}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(sanitizeHtml: f.sanitizeHtml),
+  ),
+  'sanitizeUrls': (
+    write: (MarkdownOptions o) => '${o.sanitizeUrls}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(sanitizeUrls: f.sanitizeUrls),
+  ),
+  'collapseNestedStrong': (
+    write: (MarkdownOptions o) => '${o.collapseNestedStrong}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(collapseNestedStrong: f.collapseNestedStrong),
+  ),
+  'maxInputLength': (
+    write: (MarkdownOptions o) => '${o.maxInputLength}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(maxInputLength: f.maxInputLength),
+  ),
+  'maxNestingDepth': (
+    write: (MarkdownOptions o) => '${o.maxNestingDepth}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(maxNestingDepth: f.maxNestingDepth),
+  ),
+  'headingSlugStyle': (
+    write: (MarkdownOptions o) =>
+        'MarkdownSlugStyle.${o.headingSlugStyle.name}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(headingSlugStyle: f.headingSlugStyle),
+  ),
+  'footnoteLabelMatching': (
+    write: (MarkdownOptions o) =>
+        'MarkdownFootnoteLabelMatching.${o.footnoteLabelMatching.name}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(footnoteLabelMatching: f.footnoteLabelMatching),
+  ),
+  'mathSyntax': (
+    write: (MarkdownOptions o) => 'MarkdownMathSyntax.${o.mathSyntax.name}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(mathSyntax: f.mathSyntax),
+  ),
+  'alertPlacement': (
+    write: (MarkdownOptions o) =>
+        'MarkdownAlertPlacement.${o.alertPlacement.name}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(alertPlacement: f.alertPlacement),
+  ),
+  'subscriptRule': (
+    write: (MarkdownOptions o) =>
+        'MarkdownSubscriptRule.${o.subscriptRule.name}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(subscriptRule: f.subscriptRule),
+  ),
+  'emojiSet': (
+    write: (MarkdownOptions o) => 'MarkdownEmojiSet.${o.emojiSet.name}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(emojiSet: f.emojiSet),
+  ),
+  'softBreakAsHardBreak': (
+    write: (MarkdownOptions o) => '${o.softBreakAsHardBreak}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(softBreakAsHardBreak: f.softBreakAsHardBreak),
+  ),
+};
+
+/// The `name: value` lines of the Dart block that follows [lead] in
+/// `doc/SHOWCASE.md`, in order, with the block's first and last lines
+/// checked to be a `copyWith` on GitHub's preset.
+List<({String name, String value})> _snippetLines(String lead) {
+  final List<String> lines = readRepoFile(showcaseMainPath).split('\n');
+  final int leadIndex = lines.indexWhere((String line) => line.contains(lead));
+  expect(leadIndex, isNot(-1), reason: '$showcaseMainPath has no "$lead".');
+  final int open = lines.indexOf('```dart', leadIndex);
+  expect(open, isNot(-1), reason: 'No Dart block follows "$lead".');
+  final int close = lines.indexOf('```', open + 1);
+  expect(close, isNot(-1), reason: 'The Dart block after "$lead" is open.');
+  expect(
+    lines[open + 1],
+    endsWith('= const MarkdownOptions.github().copyWith('),
+    reason: "The snippet starts from GitHub's preset.",
+  );
+  expect(lines[close - 1], ');');
+  final RegExp entry = RegExp(r'^  (\w+): (.+),$');
+  return <({String name, String value})>[
+    for (final String line in lines.sublist(open + 2, close - 1))
+      switch (entry.firstMatch(line)) {
+        final RegExpMatch match => (name: match[1]!, value: match[2]!),
+        null => throw TestFailure(
+          'Snippet line "$line" is not "name: value,".',
+        ),
+      },
+  ];
+}
+
+/// The text between the opening and closing `---` lines of [source].
+String _yamlBody(String source) {
+  final List<String> lines = source.split('\n');
+  expect(lines.first, '---');
+  final int close = lines.indexOf('---', 1);
+  expect(close, isNot(-1));
+  return lines.sublist(1, close).join('\n');
+}
+
+List<Type> _blockTypes(MarkdownDocument document) => <Type>[
+  for (final MarkdownBlockNode block in document.blocks) block.runtimeType,
+];
+
+/// A document with one marker word in each child list [visitShowcaseNodes]
+/// reaches, so the walk test can name the path down to every marker.
+const String _walkSource = '''
+Lead *emphword* **strongword** ~~strikeword~~ ==highword== H~subword~O x^supword^ [linkword](https://example.org) [**nestedword**](https://example.org) ![altword](a.png) <kbd>kbdword</kbd> ABBRWORD <a id="anchor">anchorword</a> ref[^n].
+
+> quoteword
+
+> [!NOTE]
+> alertword
+
+<details>
+<summary>summaryword</summary>
+
+detailsword
+
+</details>
+
+<figure>
+
+figureword
+
+<figcaption>captionword</figcaption>
+</figure>
+
+<div align="center">
+
+alignedword
+
+</div>
+
+<div>htmlword <em>htmlinlineword</em></div>
+
+termword
+: definitionword
+
+| headerword |
+| --- |
+| bodyword |
+
+- itemword
+
+[^n]: footnoteword
+
+*[ABBRWORD]: An abbreviation
+''';
+
+/// The ancestor types [visitShowcaseNodes] passes for each marker word of
+/// [_walkSource], one list per visit of the word's text node.
+const Map<String, List<List<Type>>> _walkPaths = <String, List<List<Type>>>{
+  'emphword': <List<Type>>[
+    <Type>[ParagraphNode, EmphasisNode],
+  ],
+  'strongword': <List<Type>>[
+    <Type>[ParagraphNode, StrongNode],
+  ],
+  'strikeword': <List<Type>>[
+    <Type>[ParagraphNode, StrikethroughNode],
+  ],
+  'highword': <List<Type>>[
+    <Type>[ParagraphNode, HighlightNode],
+  ],
+  'subword': <List<Type>>[
+    <Type>[ParagraphNode, SubscriptNode],
+  ],
+  'supword': <List<Type>>[
+    <Type>[ParagraphNode, SuperscriptNode],
+  ],
+  'linkword': <List<Type>>[
+    <Type>[ParagraphNode, LinkNode],
+  ],
+  'nestedword': <List<Type>>[
+    <Type>[ParagraphNode, LinkNode, StrongNode],
+  ],
+  'altword': <List<Type>>[
+    <Type>[ParagraphNode, ImageNode],
+  ],
+  'kbdword': <List<Type>>[
+    <Type>[ParagraphNode, KbdInlineNode],
+  ],
+  'ABBRWORD': <List<Type>>[
+    <Type>[ParagraphNode, AbbrInlineNode],
+  ],
+  'anchorword': <List<Type>>[
+    <Type>[ParagraphNode, AnchorInlineNode],
+  ],
+  'quoteword': <List<Type>>[
+    <Type>[BlockQuoteNode, ParagraphNode],
+  ],
+  'alertword': <List<Type>>[
+    <Type>[AlertNode, ParagraphNode],
+  ],
+  'summaryword': <List<Type>>[
+    <Type>[DetailsBlockNode],
+  ],
+  'detailsword': <List<Type>>[
+    <Type>[DetailsBlockNode, ParagraphNode],
+  ],
+  'captionword': <List<Type>>[
+    <Type>[FigureBlockNode],
+  ],
+  'figureword': <List<Type>>[
+    <Type>[FigureBlockNode, ParagraphNode],
+  ],
+  'alignedword': <List<Type>>[
+    <Type>[AlignedBlockNode, ParagraphNode],
+  ],
+  'htmlword': <List<Type>>[
+    <Type>[HtmlBlockNode, ParagraphNode],
+  ],
+  'htmlinlineword': <List<Type>>[
+    <Type>[HtmlBlockNode, ParagraphNode, EmphasisNode],
+  ],
+  'termword': <List<Type>>[
+    <Type>[DefinitionListNode, DefinitionGroup],
+  ],
+  'definitionword': <List<Type>>[
+    <Type>[DefinitionListNode, DefinitionGroup, ParagraphNode],
+  ],
+  'headerword': <List<Type>>[
+    <Type>[TableNode, TableCellNode],
+  ],
+  'bodyword': <List<Type>>[
+    <Type>[TableNode, TableCellNode],
+  ],
+  'itemword': <List<Type>>[
+    <Type>[ListNode, ListItemNode, ParagraphNode],
+  ],
+  'footnoteword': <List<Type>>[
+    <Type>[FootnoteSectionNode, FootnoteDefinitionNode, ParagraphNode],
+  ],
+};
 
 void main() {
   const MarkdownEngine engine = MarkdownEngine();
+  const MarkdownOptions github = MarkdownOptions.github();
+  final Map<String, MarkdownOptions> optionSets = <String, MarkdownOptions>{
+    'showcaseOptions': showcaseOptions,
+    'github()': github,
+  };
 
-  test(
-    'showcase documents cover every block and inline AST subtype, alert kind, '
-    'task state, and frontmatter variant',
-    () {
-      final String showcaseSource = readRepoFile('doc/SHOWCASE.md');
-      final String tomlSource = readRepoFile(
-        'doc/showcase/frontmatter-toml.md',
-      );
-      final String invalidSource = readRepoFile(
-        'doc/showcase/frontmatter-invalid.md',
-      );
+  test('the showcase documents hold every block and inline node type, alert '
+      'kind, task state and frontmatter format', () {
+    final List<({String path, MarkdownDocument document})> documents =
+        showcaseDocuments();
+    final Set<_BlockType> blockTypes = <_BlockType>{};
+    final Set<_InlineType> inlineTypes = <_InlineType>{};
+    final Set<AlertKind> alertKinds = <AlertKind>{};
+    final Set<bool> taskStates = <bool>{};
+    final Set<String> frontmatterFormats = <String>{};
+    for (final (:String path, :MarkdownDocument document) in documents) {
+      expect(document.toHtml, returnsNormally, reason: path);
+      visitShowcaseNodes(document, (List<Object> ancestors, Object node) {
+        switch (node) {
+          case MarkdownBlockNode():
+            blockTypes.add(_BlockType.of(node));
+            switch (node) {
+              case FrontmatterNode():
+                frontmatterFormats.add(node.format);
+              case AlertNode():
+                alertKinds.add(node.kind);
+              case ListItemNode(:final bool taskState?):
+                taskStates.add(taskState);
+              default:
+                break;
+            }
+          case MarkdownInlineNode():
+            inlineTypes.add(_InlineType.of(node));
+          default:
+            fail('The walk visited ${node.runtimeType}.');
+        }
+      });
+    }
 
-      final MarkdownDocument showcaseDoc = engine.parse(
-        showcaseSource,
-        options: _showcaseOptions,
-      );
-      final MarkdownDocument tomlDoc = engine.parse(
-        tomlSource,
-        options: _showcaseOptions,
-      );
-      final MarkdownDocument invalidDoc = engine.parse(
-        invalidSource,
-        options: _showcaseOptions,
-      );
+    final List<String> missingBlocks = <String>[
+      for (final _BlockType type in _BlockType.values)
+        if (!blockTypes.contains(type)) _typeName(type),
+    ];
+    expect(
+      missingBlocks,
+      isEmpty,
+      reason: 'Missing block node types: ${missingBlocks.join(', ')}',
+    );
+    final List<String> missingInlines = <String>[
+      for (final _InlineType type in _InlineType.values)
+        if (!inlineTypes.contains(type)) _typeName(type),
+    ];
+    expect(
+      missingInlines,
+      isEmpty,
+      reason: 'Missing inline node types: ${missingInlines.join(', ')}',
+    );
+    final List<String> missingAlerts = <String>[
+      for (final AlertKind kind in AlertKind.values)
+        if (!alertKinds.contains(kind)) kind.name,
+    ];
+    expect(
+      missingAlerts,
+      isEmpty,
+      reason: 'Missing alert kinds: ${missingAlerts.join(', ')}',
+    );
+    expect(taskStates, <bool>{
+      false,
+      true,
+    }, reason: 'The showcase holds an unchecked and a checked task item.');
+    expect(frontmatterFormats, containsAll(<String>['yaml', 'toml']));
 
-      expect(showcaseDoc.toHtml(), isNotEmpty);
-      expect(tomlDoc.toHtml(), isNotEmpty);
-      expect(invalidDoc.toHtml(), isNotEmpty);
+    MarkdownDocument documentAt(String path) => documents
+        .firstWhere(
+          (({String path, MarkdownDocument document}) entry) =>
+              entry.path == path,
+        )
+        .document;
+    final MarkdownDocument main = documentAt(showcaseMainPath);
+    expect(main.frontmatter?.format, 'yaml');
+    expect(main.frontmatter?.entries, isNotEmpty);
+    final MarkdownDocument toml = documentAt(
+      'doc/showcase/frontmatter-toml.md',
+    );
+    expect(toml.frontmatter?.format, 'toml');
+    expect(toml.frontmatter?.entries, isNotEmpty);
+    final MarkdownDocument invalid = documentAt(
+      'doc/showcase/frontmatter-invalid.md',
+    );
+    expect(invalid.frontmatter?.format, 'yaml');
+    expect(invalid.frontmatter?.entries, isEmpty);
+    expect(
+      invalid.blocks.whereType<HeadingNode>().map((HeadingNode h) => h.text),
+      contains('Invalid YAML frontmatter'),
+      reason: 'A document with invalid YAML frontmatter keeps its heading.',
+    );
+  });
 
-      final _ShowcaseCollector collector = _ShowcaseCollector()
-        ..walkDocument(showcaseDoc)
-        ..walkDocument(tomlDoc)
-        ..walkDocument(invalidDoc);
-
-      final List<String> missingBlocks =
-          _expectedBlockTypes.difference(collector.blockTypes).toList()..sort();
+  test('the options snippet in SHOWCASE.md states showcaseOptions', () {
+    final List<({String name, String value})> snippet = _snippetLines(
+      "The document is written for GitHub's preset",
+    );
+    MarkdownOptions rebuilt = github;
+    for (final (:String name, :String value) in snippet) {
+      final _SnippetOption? option = _snippetOptions[name];
+      expect(option, isNotNull, reason: 'Unknown option "$name".');
       expect(
-        missingBlocks,
-        isEmpty,
-        reason:
-            'Missing MarkdownBlockNode subtypes: ${missingBlocks.join(', ')}',
+        value,
+        option!.write(showcaseOptions),
+        reason: 'The snippet writes $name as $value.',
       );
-      final List<String> unexpectedBlocks =
-          collector.blockTypes.difference(_expectedBlockTypes).toList()..sort();
       expect(
-        unexpectedBlocks,
-        isEmpty,
-        reason:
-            'Unexpected MarkdownBlockNode subtypes: '
-            '${unexpectedBlocks.join(', ')}',
+        value,
+        isNot(option.write(github)),
+        reason: 'The snippet sets $name to the value github() already has.',
+      );
+      rebuilt = option.copy(rebuilt, showcaseOptions);
+    }
+    final Set<String> stated = <String>{
+      for (final (:String name, value: _) in snippet) name,
+    };
+    final List<String> unstated = <String>[
+      for (final MapEntry<String, _SnippetOption>(:String key, :value)
+          in _snippetOptions.entries)
+        if (value.write(showcaseOptions) != value.write(github) &&
+            !stated.contains(key))
+          key,
+    ];
+    expect(
+      unstated,
+      isEmpty,
+      reason:
+          'showcaseOptions differs from github() in options the snippet '
+          'does not state: ${unstated.join(', ')}',
+    );
+    expect(
+      rebuilt,
+      showcaseOptions,
+      reason: 'github() with the snippet applied equals showcaseOptions.',
+    );
+  });
+
+  // Once doc/showcase/budgets/ holds pages, a listing that skips budgets/
+  // leaves them out of budgetPages() and turns this test red.
+  test('every Markdown file under doc/showcase/ is a showcase document or a '
+      'budget page, and parses and exports under both option sets', () {
+    final List<String> listed = <String>[
+      for (final FileSystemEntity entity in Directory(
+        repoPath(showcaseDirectoryPath),
+      ).listSync(recursive: true))
+        if (entity is File && entity.path.endsWith('.md'))
+          repoRelativePath(entity),
+    ]..sort();
+    final List<String> known = <String>[
+      for (final (:String path, document: _) in showcaseDocuments())
+        if (path != showcaseMainPath) path,
+      ...budgetPages(),
+    ]..sort();
+    expect(known, listed);
+
+    for (final String path in <String>[showcaseMainPath, ...listed]) {
+      final String source = readRepoFile(path);
+      for (final MapEntry<String, MarkdownOptions>(:String key, :value)
+          in optionSets.entries) {
+        final MarkdownDocument document = engine.parse(source, options: value);
+        expect(document.toHtml, returnsNormally, reason: '$path under $key');
+      }
+    }
+  });
+
+  group('the edge documents', () {
+    for (final MapEntry<String, MarkdownOptions>(key: String label, :value)
+        in optionSets.entries) {
+      MarkdownDocument parse(String name) => engine.parse(
+        readRepoFile('$showcaseDirectoryPath/$name'),
+        options: value,
       );
 
-      final List<String> missingInlines =
-          _expectedInlineTypes.difference(collector.inlineTypes).toList()
-            ..sort();
-      expect(
-        missingInlines,
-        isEmpty,
-        reason:
-            'Missing MarkdownInlineNode subtypes: ${missingInlines.join(', ')}',
-      );
-      final List<String> unexpectedInlines =
-          collector.inlineTypes.difference(_expectedInlineTypes).toList()
-            ..sort();
-      expect(
-        unexpectedInlines,
-        isEmpty,
-        reason:
-            'Unexpected MarkdownInlineNode subtypes: '
-            '${unexpectedInlines.join(', ')}',
-      );
+      test('empty.md and whitespace-only.md give no blocks under $label', () {
+        expect(readRepoFile('$showcaseDirectoryPath/empty.md'), isEmpty);
+        expect(
+          readRepoFile('$showcaseDirectoryPath/whitespace-only.md'),
+          '   \n\n\t\n',
+        );
+        for (final String name in <String>['empty.md', 'whitespace-only.md']) {
+          final MarkdownDocument document = parse(name);
+          expect(document.blocks, isEmpty, reason: name);
+          expect(document.frontmatter, isNull, reason: name);
+        }
+      });
 
-      expect(
-        collector.frontmatterFormats,
-        containsAll(<String>['yaml', 'toml']),
-        reason: 'Showcase must include both YAML and TOML frontmatter.',
-      );
-      expect(showcaseDoc.frontmatter?.format, 'yaml');
-      expect(showcaseDoc.frontmatter?.entries, isNotEmpty);
-      expect(tomlDoc.frontmatter?.format, 'toml');
-      expect(tomlDoc.frontmatter?.entries, isNotEmpty);
+      test('frontmatter-only.md gives the frontmatter alone under $label', () {
+        final MarkdownDocument document = parse('frontmatter-only.md');
+        expect(_blockTypes(document), <Type>[FrontmatterNode]);
+        expect(document.frontmatter?.entries, <String, Object?>{
+          'title': 'Only frontmatter',
+        });
+      });
 
-      expect(invalidDoc.frontmatter?.format, 'yaml');
-      expect(invalidDoc.frontmatter?.entries, isEmpty);
-      final List<HeadingNode> invalidHeadings = invalidDoc.blocks
-          .whereType<HeadingNode>()
-          .toList();
-      expect(
-        invalidHeadings,
-        isNotEmpty,
-        reason:
-            'Invalid YAML frontmatter document must still yield its heading.',
-      );
-      expect(invalidHeadings.first.text, 'Invalid YAML frontmatter');
+      test('frontmatter-empty.md gives an empty frontmatter, then one '
+          'paragraph, under $label', () {
+        final MarkdownDocument document = parse('frontmatter-empty.md');
+        expect(_blockTypes(document), <Type>[FrontmatterNode, ParagraphNode]);
+        expect(document.frontmatter?.raw, isEmpty);
+        expect(document.frontmatter?.entries, isEmpty);
+        expect(
+          (document.blocks[1] as ParagraphNode).toPlainText(),
+          'Text after an empty frontmatter block.',
+        );
+      });
 
-      final List<AlertKind> missingAlerts =
-          AlertKind.values.toSet().difference(collector.alertKinds).toList()
-            ..sort((AlertKind a, AlertKind b) => a.index.compareTo(b.index));
-      expect(
-        missingAlerts,
-        isEmpty,
-        reason:
-            'Missing AlertKind values: '
-            '${missingAlerts.map((AlertKind k) => k.name).join(', ')}',
-      );
+      test('frontmatter-deep.md nests one level past the structured depth, '
+          'keeps its raw text with no entries, then gives the heading, '
+          'under $label', () {
+        final String source = readRepoFile(
+          '$showcaseDirectoryPath/frontmatter-deep.md',
+        );
+        final String yaml = _yamlBody(source);
+        final MarkdownDocument document = parse('frontmatter-deep.md');
+        expect(_blockTypes(document), <Type>[FrontmatterNode, HeadingNode]);
+        expect(document.frontmatter?.format, 'yaml');
+        expect(
+          document.frontmatter?.entries,
+          isEmpty,
+          reason: 'Past the structured depth the frontmatter has no entries.',
+        );
+        expect(document.frontmatter?.raw, yaml);
+        expect(
+          yaml.split('\n'),
+          hasLength(MarkdownFrontmatter.maxStructuredDepth + 1),
+          reason: 'One mapping level per line, one past the structured depth.',
+        );
+        expect((document.blocks[1] as HeadingNode).text, 'YAML nested 17 deep');
+      });
 
-      expect(
-        collector.taskStates,
-        equals(<bool>{false, true}),
-        reason: 'Showcase must include both unchecked and checked task items.',
-      );
-    },
-  );
+      test('frontmatter-duplicate-key.md keeps one title row, first, holding '
+          'the second value, then author, under $label', () {
+        final MarkdownDocument document = parse('frontmatter-duplicate-key.md');
+        expect(_blockTypes(document), <Type>[FrontmatterNode, ParagraphNode]);
+        final Map<String, Object?> entries = document.frontmatter!.entries;
+        expect(entries.keys.toList(), <String>['title', 'author']);
+        expect(entries['title'], 'Second value');
+        expect(entries['author'], 'Someone');
+      });
+    }
+  });
+
+  test('visitShowcaseNodes reaches every child list once, parents first, '
+      'with the path down to each node as its ancestors', () {
+    final MarkdownDocument document = engine.parse(
+      _walkSource,
+      options: showcaseOptions,
+    );
+    final Set<Object> visited = Set<Object>.identity();
+    final Map<String, List<List<Type>>> paths = <String, List<List<Type>>>{};
+    final Map<String, List<Object>> parents = <String, List<Object>>{};
+    visitShowcaseNodes(document, (List<Object> ancestors, Object node) {
+      expect(visited.add(node), isTrue, reason: '$node is visited twice.');
+      for (final Object ancestor in ancestors) {
+        if (ancestor is MarkdownBlockNode || ancestor is MarkdownInlineNode) {
+          expect(
+            visited.contains(ancestor),
+            isTrue,
+            reason:
+                '${node.runtimeType} is visited before its ancestor '
+                '${ancestor.runtimeType}.',
+          );
+        }
+      }
+      if (ancestors.isEmpty) {
+        expect(
+          document.blocks.any(
+            (MarkdownBlockNode block) => identical(block, node),
+          ),
+          isTrue,
+        );
+      }
+      if (node is TextNode && _walkPaths.containsKey(node.text.trim())) {
+        final String word = node.text.trim();
+        (paths[word] ??= <List<Type>>[]).add(<Type>[
+          for (final Object ancestor in ancestors) ancestor.runtimeType,
+        ]);
+        parents[word] = ancestors;
+      }
+    });
+    expect(paths, _walkPaths);
+
+    final TableNode table = document.blocks.whereType<TableNode>().single;
+    expect(parents['headerword']![1], same(table.headers.single));
+    expect(parents['bodyword']![1], same(table.rows.single.single));
+  });
 }

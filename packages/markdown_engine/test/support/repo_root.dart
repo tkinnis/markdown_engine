@@ -30,6 +30,12 @@ String corpusPath(String relative) => '$corpusRoot/$relative';
 /// Absolute path of [relative] under this package's root.
 String packagePath(String relative) => '$packageRoot/$relative';
 
+/// The path of [entity], which lies under the repository root, relative to
+/// that root and with `/` as its separator on every platform.
+String repoRelativePath(FileSystemEntity entity) => entity.path
+    .substring(repoRoot.length + 1)
+    .replaceAll(Platform.pathSeparator, '/');
+
 /// The text of the file at [relative] under the repository root.
 String readRepoFile(String relative) =>
     File(repoPath(relative)).readAsStringSync();
