@@ -14,7 +14,7 @@ This document defines the architectural invariants, monorepo boundaries, referen
 | `packages/markdown_engine_flutter/` | Flutter `MarkdownView` / sliver / selection / theming widgets, built-in `tex_math_flutter` OpenType math & `pele_dart` + `vector_graphics` Mermaid renderers, streaming controller, and interactive hooks built atop `markdown_engine`. | Flutter (`>=3.47.0`, Dart `^3.13.0`), depends on `markdown_engine`, `tex_math_flutter`, `pele_dart`, `vector_graphics`, and `vector_graphics_compiler`, published to pub.dev. |
 | `packages/markdown_engine_flutter/example/` | Standalone Flutter example app exercising `MarkdownView`, built-in math/Mermaid rendering, custom builder overrides, and `MarkdownTheme`. | Flutter (`>=3.47.0`, Dart `^3.13.0`), `publish_to: none`. |
 | `studio/` | macOS desktop comparison and inspection workbench (`studio/macos/`). | Flutter (`>=3.47.0`, Dart `^3.13.0`), `publish_to: none`. |
-| `tool/` | Lockstep version checks (`check_versions.dart`), spec verification and coverage generation (`verify_spec.dart`, including the `--github` corpus gate), gemoji table generation (`generate_emoji.dart`), reference hash checks (`sync_reference.dart`), native AOT benchmarks (`benchmark_suite.dart`), macOS profile benchmark runner (`run_macos_profile_benchmark.dart`), head-to-head comparison suite (`tool/compare/`), and `v0.2.1` release regression gate (`release_compare.dart`, `tool/release_compare/`). | Dart CLI dev tooling. |
+| `tool/` | Lockstep version checks (`check_versions.dart`), spec verification and coverage generation (`verify_spec.dart`, including the `--github` corpus gate), gemoji table generation (`generate_emoji.dart`), Unicode bidi class table generation (`generate_bidi_classes.dart`), reference hash checks (`sync_reference.dart`), native AOT benchmarks (`benchmark_suite.dart`), macOS profile benchmark runner (`run_macos_profile_benchmark.dart`), head-to-head comparison suite (`tool/compare/`), and `v0.2.1` release regression gate (`release_compare.dart`, `tool/release_compare/`). | Dart CLI dev tooling. |
 | `corpus/` | Vendored official `CommonMark 0.31.2` (`652` examples) and `GFM 0.29.0.gfm.13` (`672` spec + `30` extension examples) fixtures plus extension, security, and streaming test suites. | Verification fixtures. |
 | `doc/` | Engineering documentation and Docsify portal (`ARCHITECTURE.md`, `API_MANUAL.md`, `COVERAGE.md`, `BENCHMARKS.md`, `STUDIO_GUIDE.md`, `REFERENCE_SYNC.md`, `RELEASING.md`). | GitHub Pages site source. |
 
@@ -77,6 +77,7 @@ Before completing any task or committing changes, verify all workspace gates pas
    dart run tool/verify_spec.dart --strict
    dart run tool/verify_spec.dart --github
    dart run tool/generate_emoji.dart --check
+   dart run tool/generate_bidi_classes.dart --check
    dart run tool/benchmark_suite.dart --check-regressions
    ```
 
