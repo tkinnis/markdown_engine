@@ -46,7 +46,7 @@ dart run tool/verify_spec.dart --github
 
 GitHub's file view parses leading YAML frontmatter above the body, whereas `POST /markdown` in `mode="markdown"` and `mode="gfm"` does not strip YAML frontmatter and renders leading `---` fences as `<hr>` and Setext `<h2>`.
 
-CI executes `dart run tool/check_api_diff.dart`, `dart run tool/sync_reference.dart --verify --require-github-captured`, and `dart run tool/verify_spec.dart --strict` on every push and pull request in `.github/workflows/ci.yml`, while `tool/default_options_golden_0.2.1.json` (generated from `origin/main` commit `3ab36c9` via `dart run tool/generate_default_options_golden.dart`) locks `const MarkdownOptions()` HTML output across every corpus input; the golden's `entryCount` holds the count.
+CI executes `dart run tool/check_api_diff.dart`, `dart run tool/sync_reference.dart --verify --require-github-captured`, and `dart run tool/verify_spec.dart --strict` on every push and pull request in `.github/workflows/ci.yml`, while `tool/default_options_golden_0.2.1.json` (generated from `origin/main` commit `3ab36c9` via `dart run tool/generate_default_options_golden.dart`) locks `const MarkdownOptions()` HTML output across every corpus input; the golden's `entryCount` holds the count. Its `outputs` hold what 0.2.1 renders and are never edited: a corpus key whose default output changes on purpose is listed in the golden's `intendedDifferences` with its live output and the exact sub-bullet of the CHANGELOG's **Output Differs From 0.2.1** entry that names the change, and the gate checks that the live output matches the listed output, that the 0.2.1 entry differs from it, and that the sub-bullet is in the first release section.
 
 ### Upstream Release Checks (`--check`)
 

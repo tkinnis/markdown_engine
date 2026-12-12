@@ -3150,6 +3150,9 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
         // The one copy of the corpus count: the key checks above pass when a
         // corpus file and its golden entry are deleted together; this does not.
         expect(rawGolden['entryCount'], 1496);
+        // No default-output change is listed yet; each step that changes one
+        // lists its keys here in its own commit.
+        expect(rawGolden['intendedDifferences'], <String, Object?>{});
 
         // Mutate one golden entry in a temp file and verify verifyDefaultOptionsGolden fails.
         final Directory temp = Directory.systemTemp.createTempSync(
@@ -3176,6 +3179,44 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
             mutatedIssues,
             contains('MarkdownOptions() HTML drift on $firstKey'),
           );
+
+          // The same drift listed in `intendedDifferences` with the live
+          // output and an Output Differs line of the CHANGELOG read from
+          // `changelogPath` passes the gate.
+          // Mutation: read the golden without `intendedDifferences`, or read
+          // the CHANGELOG from its default path, and drift or "names no
+          // CHANGELOG entry" is reported.
+          const String changelogLine =
+              'The first corpus input renders as it does today (Fixed).';
+          final File changelogFile = File('${temp.path}/CHANGELOG.md');
+          changelogFile.writeAsStringSync(
+            '## 0.3.0\n\n### Changed\n\n'
+            '- **Output Differs From 0.2.1**: Each change below is detailed '
+            'in its own entry.\n'
+            '  - $changelogLine\n',
+          );
+          final File listedFile = File('${temp.path}/listed_golden.json');
+          listedFile.writeAsStringSync(
+            jsonEncode(<String, Object?>{
+              ...rawGolden,
+              'outputs': mutatedOutputs,
+              'intendedDifferences': <String, Object?>{
+                firstKey: <String, Object?>{
+                  'changelog': changelogLine,
+                  'output':
+                      (rawGolden['outputs'] as Map<String, Object?>)[firstKey],
+                },
+              },
+            }),
+          );
+          expect(
+            verifyDefaultOptionsGolden(
+              workspaceRoot: repoRoot,
+              goldenPath: listedFile.path,
+              changelogPath: changelogFile.path,
+            ),
+            isEmpty,
+          );
         } finally {
           if (temp.existsSync()) {
             temp.deleteSync(recursive: true);
@@ -3183,6 +3224,317 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
         }
       },
     );
+
+    group('checkDefaultOptionsGolden intended differences', () {
+      const String listedLine =
+          'A synthetic input renders its second paragraph differently (Fixed).';
+      const String changelog =
+          '## 0.3.0\n'
+          '\n'
+          'Release summary.\n'
+          '\n'
+          '### Added\n'
+          '\n'
+          '- **Something New**: Added a thing.\n'
+          '\n'
+          '### Changed\n'
+          '\n'
+          '- **Output Differs From 0.2.1**: Each change below is detailed in '
+          'its own entry.\n'
+          '  - An unrelated input renders differently (Changed).\n'
+          '  - $listedLine\n'
+          '- **Other Change**: Detailed text.\n'
+          '\n'
+          '## 0.2.1\n'
+          '\n'
+          '- Earlier fix.\n';
+      const Map<String, String> golden = <String, String>{
+        'corpus/a.md': '<p>a</p>\n',
+        'corpus/b.md': '<p>b as 0.2.1 renders it</p>\n',
+        'corpus/c.md': '<p>c</p>\n',
+      };
+      const Map<String, String> live = <String, String>{
+        'corpus/a.md': '<p>a</p>\n',
+        'corpus/b.md': '<p>b as the engine renders it</p>\n',
+        'corpus/c.md': '<p>c</p>\n',
+      };
+      const Map<String, ({String changelog, String output})> listed =
+          <String, ({String changelog, String output})>{
+            'corpus/b.md': (
+              changelog: listedLine,
+              output: '<p>b as the engine renders it</p>\n',
+            ),
+          };
+
+      List<String> check({
+        Map<String, String> goldenOutputs = golden,
+        Map<String, ({String changelog, String output})> intended = listed,
+        Map<String, String> liveOutputs = live,
+        String changelogText = changelog,
+        int? entryCount,
+      }) => checkDefaultOptionsGolden(
+        goldenOutputs: goldenOutputs,
+        intendedDifferences: intended,
+        liveOutputs: liveOutputs,
+        changelogText: changelogText,
+        entryCount: entryCount,
+      );
+
+      test(
+        'a listed key whose live output is its output and whose line is an Output Differs sub-bullet passes',
+        () {
+          // Mutation: ignore `intendedDifferences` in the drift rule, and
+          // "MarkdownOptions() HTML drift on corpus/b.md" is reported.
+          expect(check(entryCount: 3), isEmpty);
+          // The same drift unlisted is reported.
+          expect(
+            check(
+              intended: const <String, ({String changelog, String output})>{},
+            ),
+            <String>['MarkdownOptions() HTML drift on corpus/b.md'],
+          );
+        },
+      );
+
+      test(
+        'a listed key whose line is not an Output Differs sub-bullet of the first section names no CHANGELOG entry',
+        () {
+          // Mutation: accept the line anywhere in the file, or under the
+          // Output Differs bullet of any section, or as a substring of a
+          // sub-bullet, and a variant below passes.
+          const List<String> expected = <String>[
+            'intended difference names no CHANGELOG entry: corpus/b.md',
+          ];
+          final String withoutLine = changelog.replaceFirst(
+            '  - $listedLine\n',
+            '',
+          );
+          expect(check(changelogText: withoutLine), expected);
+          // Under `### Added`, as a bullet and as a sub-bullet.
+          expect(
+            check(
+              changelogText: withoutLine.replaceFirst(
+                '- **Something New**: Added a thing.\n',
+                '- **Something New**: Added a thing.\n  - $listedLine\n'
+                    '- $listedLine\n',
+              ),
+            ),
+            expected,
+          );
+          // After the Output Differs sub-bullets end.
+          expect(
+            check(
+              changelogText: withoutLine.replaceFirst(
+                '- **Other Change**: Detailed text.\n',
+                '- **Other Change**: Detailed text.\n  - $listedLine\n',
+              ),
+            ),
+            expected,
+          );
+          // Under an Output Differs bullet of an older section.
+          expect(
+            check(
+              changelogText:
+                  '$withoutLine\n### Changed\n\n'
+                  '- **Output Differs From 0.2.1**: Older entry.\n'
+                  '  - $listedLine\n',
+            ),
+            expected,
+          );
+          // A sub-bullet that only contains the line.
+          expect(
+            check(
+              changelogText: changelog.replaceFirst(
+                '  - $listedLine\n',
+                '  - $listedLine Also more.\n',
+              ),
+            ),
+            expected,
+          );
+          // An empty CHANGELOG.
+          expect(check(changelogText: ''), expected);
+        },
+      );
+
+      test(
+        'a listed key whose live output equals neither its output nor its 0.2.1 entry, or reverts to the 0.2.1 entry, is reported',
+        () {
+          // Mutation: compare a listed key's live output with its 0.2.1 entry
+          // instead of its output, and the issue below becomes drift.
+          const List<String> expected = <String>[
+            "listed key's live output differs from its output: corpus/b.md",
+          ];
+          expect(
+            check(
+              liveOutputs: <String, String>{
+                ...live,
+                'corpus/b.md': '<p>b a third way</p>\n',
+              },
+            ),
+            expected,
+          );
+          expect(
+            check(
+              liveOutputs: <String, String>{
+                ...live,
+                'corpus/b.md': golden['corpus/b.md']!,
+              },
+            ),
+            expected,
+          );
+        },
+      );
+
+      test(
+        "a listed key whose output is its 0.2.1 entry is reported as listed key's 0.2.1 entry equals its output",
+        () {
+          // Mutation: drop the rule that a listed key's 0.2.1 entry differs
+          // from its output, and this passes.
+          expect(
+            check(
+              liveOutputs: golden,
+              intended: <String, ({String changelog, String output})>{
+                'corpus/b.md': (
+                  changelog: listedLine,
+                  output: golden['corpus/b.md']!,
+                ),
+              },
+            ),
+            <String>["listed key's 0.2.1 entry equals its output: corpus/b.md"],
+          );
+        },
+      );
+
+      test('an edited 0.2.1 entry of an unlisted key is drift', () {
+        // Mutation: skip the drift rule for every key when any key is listed,
+        // and this passes.
+        expect(
+          check(
+            goldenOutputs: <String, String>{
+              ...golden,
+              'corpus/a.md': '<p>edited</p>\n',
+            },
+          ),
+          <String>['MarkdownOptions() HTML drift on corpus/a.md'],
+        );
+      });
+
+      test(
+        'a listed key removed from outputs, or one that is not a corpus input, is reported',
+        () {
+          // Mutation: drop the rule that a listed key's 0.2.1 entry is still
+          // in `outputs`, or the rule that a listed key is a corpus input,
+          // and an issue below is missing.
+          expect(
+            check(
+              goldenOutputs: <String, String>{
+                'corpus/a.md': golden['corpus/a.md']!,
+                'corpus/c.md': golden['corpus/c.md']!,
+              },
+            ),
+            <String>[
+              'Uncovered corpus input key missing from golden: corpus/b.md',
+              "listed key's 0.2.1 entry is missing from outputs: corpus/b.md",
+            ],
+          );
+          expect(
+            check(
+              intended: <String, ({String changelog, String output})>{
+                ...listed,
+                'corpus/z.md': (changelog: listedLine, output: '<p>z</p>\n'),
+              },
+            ),
+            <String>[
+              'listed key is not a corpus input: corpus/z.md',
+              "listed key's 0.2.1 entry is missing from outputs: corpus/z.md",
+            ],
+          );
+        },
+      );
+
+      test('entry count, missing and uncovered keys keep their rules', () {
+        // Mutation: drop the entry-count, missing-key or uncovered-key rule,
+        // and an issue below is missing.
+        expect(check(entryCount: 4), <String>[
+          'Golden entryCount (4) != outputs.length (3).',
+        ]);
+        expect(
+          check(
+            liveOutputs: <String, String>{
+              'corpus/b.md': live['corpus/b.md']!,
+              'corpus/c.md': live['corpus/c.md']!,
+              'corpus/d.md': '<p>d</p>\n',
+            },
+          ),
+          <String>[
+            'Missing corpus input key in live workspace: corpus/a.md',
+            'Uncovered corpus input key missing from golden: corpus/d.md',
+          ],
+        );
+      });
+
+      test(
+        'verifyDefaultOptionsGolden reports a malformed intendedDifferences entry before rendering',
+        () {
+          // Mutation: read a listed entry without checking that `changelog`
+          // and `output` are strings, and the cast throws.
+          final Directory temp = Directory.systemTemp.createTempSync(
+            'golden_intended_shape_test_',
+          );
+          try {
+            final File file = File('${temp.path}/golden.json');
+            file.writeAsStringSync(
+              jsonEncode(<String, Object?>{
+                'entryCount': 0,
+                'outputs': <String, Object?>{},
+                'intendedDifferences': <String, Object?>{
+                  'corpus/b.md': <String, Object?>{'changelog': listedLine},
+                },
+              }),
+            );
+            expect(
+              verifyDefaultOptionsGolden(
+                workspaceRoot: repoRoot,
+                goldenPath: file.path,
+              ),
+              <String>[
+                'intendedDifferences entry needs string changelog and output: corpus/b.md',
+              ],
+            );
+            // Mutation: pass a missing `entryCount` to the checker as
+            // unchecked, or read a missing CHANGELOG as empty, and the corpus
+            // renders and reports uncovered keys instead.
+            file.writeAsStringSync(
+              jsonEncode(<String, Object?>{'outputs': <String, Object?>{}}),
+            );
+            expect(
+              verifyDefaultOptionsGolden(
+                workspaceRoot: repoRoot,
+                goldenPath: file.path,
+              ),
+              <String>['Golden has no entryCount.'],
+            );
+            file.writeAsStringSync(
+              jsonEncode(<String, Object?>{
+                'entryCount': 0,
+                'outputs': <String, Object?>{},
+              }),
+            );
+            final String missingChangelog = '${temp.path}/CHANGELOG.md';
+            expect(
+              verifyDefaultOptionsGolden(
+                workspaceRoot: repoRoot,
+                goldenPath: file.path,
+                changelogPath: missingChangelog,
+              ),
+              <String>['Missing CHANGELOG: $missingChangelog'],
+            );
+          } finally {
+            temp.deleteSync(recursive: true);
+          }
+        },
+      );
+    });
 
     test(
       'evaluateRelativeBaselineChecks uses strictly relative ratios, fails on unbaselined workloads when enforced, and respects host idle check',
