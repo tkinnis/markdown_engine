@@ -451,8 +451,9 @@ final class MarkdownFrontmatter {
     // ignore: prefer_initializing_formals
   }) : _entries = entries;
 
-  /// Maximum nesting depth parsed for structured YAML frontmatter mappings
-  /// and sequences before falling back to raw frontmatter text.
+  /// Maximum nesting depth parsed for structured YAML and TOML frontmatter
+  /// tables, mappings, arrays, and sequences before falling back to raw
+  /// frontmatter text.
   static const int maxStructuredDepth = 16;
 
   /// Frontmatter syntax format (`'yaml'` or `'toml'`).

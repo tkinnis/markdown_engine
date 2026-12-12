@@ -417,6 +417,26 @@ void main() {
       ]);
     });
 
+    test('toml-showcase-frontmatter', () {
+      const List<String> chunks = <String>[
+        '+++\ntitle = "TOML frontmatter"\ndraft = false\n',
+        'tags = ["a", "b"]\n\n[owner]\nname = "Test"\n',
+        '+++\n\n# TOML frontmatter\n\nA document whose frontmatter is TOML.\n',
+      ];
+      _expectRestartCase('toml-showcase-frontmatter', chunks);
+      final StreamingMarkdownController c = StreamingMarkdownController();
+      chunks.forEach(c.append);
+      final MarkdownDocument finished = c.finish();
+      final MarkdownDocument full = _default.parse(c.buffer);
+      expect(finished.frontmatter, full.frontmatter);
+      expect(finished.frontmatter!.entries, <String, Object?>{
+        'title': 'TOML frontmatter',
+        'draft': false,
+        'tags': <Object?>['a', 'b'],
+        'owner': <String, Object?>{'name': 'Test'},
+      });
+    });
+
     test('toml-twin-blank2', () {
       _expectRestartCase('toml-twin-blank2', <String>[
         '+++\n\ntitle = "x"\n',

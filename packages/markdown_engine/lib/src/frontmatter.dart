@@ -172,7 +172,7 @@ ParsedFrontmatter? tryParseFrontmatter(String source) {
       final int endOffset = nextNl == -1 ? source.length : nextNl + 1;
       final Map<String, Object?> entries = opener == 0x2D
           ? _parseYamlEntries(raw)
-          : _parseTomlEntries(raw);
+          : _StructuredTomlParser(raw).parse();
       final FrontmatterNode node = createFrozenFrontmatterNode(
         blockId: 'frontmatter-0',
         frontmatter: MarkdownFrontmatter(
@@ -1309,6 +1309,1462 @@ final class _StructuredYamlParser {
   }
 }
 
+enum _TomlTableKind {
+  root,
+  implicitHeader,
+  explicitHeader,
+  dottedKey,
+  inlineTable,
+}
+
+final class _TomlTableMeta {
+  _TomlTableMeta({required this.kind, required this.depth});
+
+  _TomlTableKind kind;
+  final int depth;
+  Map<String, Object?>? droppedChildren;
+
+  bool hasLogicalKey(Map<String, Object?> map, String key) =>
+      map.containsKey(key) ||
+      (droppedChildren != null && droppedChildren!.containsKey(key));
+
+  Object? lookupLogical(Map<String, Object?> map, String key) {
+    if (map.containsKey(key)) {
+      return map[key];
+    }
+    return droppedChildren?[key];
+  }
+
+  void putLogical(
+    Map<String, Object?> map,
+    String key,
+    Object value, {
+    required bool admit,
+  }) {
+    if (admit) {
+      map[key] = value;
+    } else {
+      (droppedChildren ??= <String, Object?>{})[key] = value;
+    }
+  }
+}
+
+final class _TomlArrayMeta {
+  _TomlArrayMeta({required this.isArrayOfTables, required this.depth});
+
+  final bool isArrayOfTables;
+  final int depth;
+  Map<String, Object?>? lastTableElement;
+}
+
+final class _StructuredTomlParser {
+  _StructuredTomlParser(String source) : _source = source, _len = source.length;
+
+  final String _source;
+  final int _len;
+  final _FrontmatterBudget _budget = _FrontmatterBudget();
+  final Map<Map<String, Object?>, _TomlTableMeta> _tableMeta =
+      Map<Map<String, Object?>, _TomlTableMeta>.identity();
+  final Map<List<Object?>, _TomlArrayMeta> _arrayMeta =
+      Map<List<Object?>, _TomlArrayMeta>.identity();
+
+  int _pos = 0;
+  bool _failed = false;
+  late final Map<String, Object?> _root;
+  late Map<String, Object?> _currentTable;
+
+  Map<String, Object?> parse() {
+    if (_len == 0) {
+      return const <String, Object?>{};
+    }
+    _root = <String, Object?>{};
+    _tableMeta[_root] = _TomlTableMeta(kind: _TomlTableKind.root, depth: 1);
+    _currentTable = _root;
+
+    while (!_failed) {
+      _skipWhitespaceCommentsAndNewlines();
+      if (_failed || _pos >= _len) {
+        break;
+      }
+      if (_source.codeUnitAt(_pos) == 0x5B) {
+        if (_pos + 1 < _len && _source.codeUnitAt(_pos + 1) == 0x5B) {
+          _parseArrayOfTablesHeader();
+        } else {
+          _parseTableHeader();
+        }
+      } else {
+        _parseTopLevelKeyVal();
+      }
+      if (_failed) {
+        break;
+      }
+      _consumeLineEndOrEof();
+    }
+
+    if (_failed) {
+      return const <String, Object?>{};
+    }
+    return _deepFreezeMap(_root);
+  }
+
+  void _skipInlineWs() {
+    while (_pos < _len) {
+      final int cu = _source.codeUnitAt(_pos);
+      if (cu != 0x20 && cu != 0x09) {
+        break;
+      }
+      _pos++;
+    }
+  }
+
+  bool _consumeNewline() {
+    if (_pos >= _len) {
+      return false;
+    }
+    final int cu = _source.codeUnitAt(_pos);
+    if (cu == 0x0A) {
+      _pos++;
+      return true;
+    }
+    if (cu == 0x0D) {
+      if (_pos + 1 < _len && _source.codeUnitAt(_pos + 1) == 0x0A) {
+        _pos += 2;
+        return true;
+      }
+      _failed = true;
+      return false;
+    }
+    return false;
+  }
+
+  void _skipCommentToEndOfLine() {
+    // Assumes `_source.codeUnitAt(_pos) == 0x23` (`#`).
+    _pos++;
+    while (_pos < _len) {
+      final int cu = _source.codeUnitAt(_pos);
+      if (cu == 0x0A) {
+        return;
+      }
+      if (cu == 0x0D) {
+        if (_pos + 1 < _len && _source.codeUnitAt(_pos + 1) == 0x0A) {
+          return;
+        }
+        _failed = true;
+        return;
+      }
+      if (!_validateAndAdvanceNonEolChar()) {
+        return;
+      }
+    }
+  }
+
+  bool _validateAndAdvanceNonEolChar() {
+    final int cu = _source.codeUnitAt(_pos);
+    if ((cu < 0x20 && cu != 0x09) || cu == 0x7F) {
+      _failed = true;
+      return false;
+    }
+    if (cu >= 0xD800 && cu <= 0xDFFF) {
+      if (cu <= 0xDBFF && _pos + 1 < _len) {
+        final int low = _source.codeUnitAt(_pos + 1);
+        if (low >= 0xDC00 && low <= 0xDFFF) {
+          _pos += 2;
+          return true;
+        }
+      }
+      _failed = true;
+      return false;
+    }
+    _pos++;
+    return true;
+  }
+
+  void _skipWhitespaceCommentsAndNewlines() {
+    while (!_failed && _pos < _len) {
+      final int cu = _source.codeUnitAt(_pos);
+      if (cu == 0x20 || cu == 0x09) {
+        _pos++;
+      } else if (cu == 0x0A) {
+        _pos++;
+      } else if (cu == 0x0D) {
+        if (!_consumeNewline()) {
+          return;
+        }
+      } else if (cu == 0x23) {
+        _skipCommentToEndOfLine();
+      } else {
+        return;
+      }
+    }
+  }
+
+  void _consumeLineEndOrEof() {
+    _skipInlineWs();
+    if (_pos < _len && _source.codeUnitAt(_pos) == 0x23) {
+      _skipCommentToEndOfLine();
+      if (_failed) {
+        return;
+      }
+    }
+    if (_pos >= _len) {
+      return;
+    }
+    if (!_consumeNewline()) {
+      _failed = true;
+    }
+  }
+
+  void _parseTableHeader() {
+    // Assumes `_source.codeUnitAt(_pos) == 0x5B` (`[`).
+    _pos++;
+    final List<String>? path = _parseKeyPath();
+    if (_failed || path == null) {
+      _failed = true;
+      return;
+    }
+    _skipInlineWs();
+    if (_pos >= _len || _source.codeUnitAt(_pos) != 0x5D) {
+      _failed = true;
+      return;
+    }
+    _pos++;
+
+    final ({Map<String, Object?> map, _TomlTableMeta meta})? parent =
+        _resolveHeaderParentPath(path);
+    if (_failed || parent == null) {
+      return;
+    }
+
+    final Map<String, Object?> cur = parent.map;
+    final _TomlTableMeta curMeta = parent.meta;
+    final String lastSeg = path[path.length - 1];
+
+    if (!curMeta.hasLogicalKey(cur, lastSeg)) {
+      final int targetDepth = curMeta.depth + 1;
+      if (!_budget.allowsDepth(targetDepth)) {
+        _failed = true;
+        return;
+      }
+      final bool admit = _budget.tryAdmitEntry();
+      final Map<String, Object?> target = <String, Object?>{};
+      _tableMeta[target] = _TomlTableMeta(
+        kind: _TomlTableKind.explicitHeader,
+        depth: targetDepth,
+      );
+      curMeta.putLogical(cur, lastSeg, target, admit: admit);
+      _currentTable = target;
+      return;
+    }
+
+    final Object? existing = curMeta.lookupLogical(cur, lastSeg);
+    if (existing is! Map<String, Object?>) {
+      _failed = true;
+      return;
+    }
+    final _TomlTableMeta existingMeta = _tableMeta[existing]!;
+    if (existingMeta.kind != _TomlTableKind.implicitHeader) {
+      _failed = true;
+      return;
+    }
+    existingMeta.kind = _TomlTableKind.explicitHeader;
+    _currentTable = existing;
+  }
+
+  void _parseArrayOfTablesHeader() {
+    // Assumes `_source` starts with `[[` at `_pos`.
+    _pos += 2;
+    final List<String>? path = _parseKeyPath();
+    if (_failed || path == null) {
+      _failed = true;
+      return;
+    }
+    _skipInlineWs();
+    if (_pos + 1 >= _len ||
+        _source.codeUnitAt(_pos) != 0x5D ||
+        _source.codeUnitAt(_pos + 1) != 0x5D) {
+      _failed = true;
+      return;
+    }
+    _pos += 2;
+
+    final ({Map<String, Object?> map, _TomlTableMeta meta})? parent =
+        _resolveHeaderParentPath(path);
+    if (_failed || parent == null) {
+      return;
+    }
+
+    final Map<String, Object?> cur = parent.map;
+    final _TomlTableMeta curMeta = parent.meta;
+    final String lastSeg = path[path.length - 1];
+
+    final List<Object?> arr;
+    final _TomlArrayMeta arrMeta;
+    if (!curMeta.hasLogicalKey(cur, lastSeg)) {
+      final int arrDepth = curMeta.depth + 1;
+      final int elemDepth = arrDepth + 1;
+      if (!_budget.allowsDepth(elemDepth)) {
+        _failed = true;
+        return;
+      }
+      final bool admitKey = _budget.tryAdmitEntry();
+      arr = <Object?>[];
+      arrMeta = _TomlArrayMeta(isArrayOfTables: true, depth: arrDepth);
+      _arrayMeta[arr] = arrMeta;
+      curMeta.putLogical(cur, lastSeg, arr, admit: admitKey);
+    } else {
+      final Object? existing = curMeta.lookupLogical(cur, lastSeg);
+      if (existing is! List<Object?>) {
+        _failed = true;
+        return;
+      }
+      arr = existing;
+      arrMeta = _arrayMeta[arr]!;
+      if (!arrMeta.isArrayOfTables || !_budget.allowsDepth(arrMeta.depth + 1)) {
+        _failed = true;
+        return;
+      }
+    }
+
+    final bool admitElem = _budget.tryAdmitEntry();
+    final Map<String, Object?> elem = <String, Object?>{};
+    _tableMeta[elem] = _TomlTableMeta(
+      kind: _TomlTableKind.explicitHeader,
+      depth: arrMeta.depth + 1,
+    );
+    arrMeta.lastTableElement = elem;
+    if (admitElem) {
+      arr.add(elem);
+    }
+    _currentTable = elem;
+  }
+
+  ({Map<String, Object?> map, _TomlTableMeta meta})? _resolveHeaderParentPath(
+    List<String> path,
+  ) {
+    Map<String, Object?> cur = _root;
+    _TomlTableMeta curMeta = _tableMeta[cur]!;
+
+    for (int i = 0; i < path.length - 1; i++) {
+      final String seg = path[i];
+      if (!curMeta.hasLogicalKey(cur, seg)) {
+        final int childDepth = curMeta.depth + 1;
+        if (!_budget.allowsDepth(childDepth)) {
+          _failed = true;
+          return null;
+        }
+        final bool admit = _budget.tryAdmitEntry();
+        final Map<String, Object?> child = <String, Object?>{};
+        final _TomlTableMeta childMeta = _TomlTableMeta(
+          kind: _TomlTableKind.implicitHeader,
+          depth: childDepth,
+        );
+        _tableMeta[child] = childMeta;
+        curMeta.putLogical(cur, seg, child, admit: admit);
+        cur = child;
+        curMeta = childMeta;
+        continue;
+      }
+
+      final Object? existing = curMeta.lookupLogical(cur, seg);
+      if (existing is Map<String, Object?>) {
+        final _TomlTableMeta existingMeta = _tableMeta[existing]!;
+        if (existingMeta.kind == _TomlTableKind.inlineTable) {
+          _failed = true;
+          return null;
+        }
+        cur = existing;
+        curMeta = existingMeta;
+      } else if (existing is List<Object?>) {
+        final _TomlArrayMeta arrMeta = _arrayMeta[existing]!;
+        if (!arrMeta.isArrayOfTables || arrMeta.lastTableElement == null) {
+          _failed = true;
+          return null;
+        }
+        cur = arrMeta.lastTableElement!;
+        curMeta = _tableMeta[cur]!;
+      } else {
+        _failed = true;
+        return null;
+      }
+    }
+    return (map: cur, meta: curMeta);
+  }
+
+  void _parseTopLevelKeyVal() {
+    _parseKeyValInto(_currentTable, null);
+  }
+
+  void _parseKeyValInto(
+    Map<String, Object?> baseTable,
+    List<Map<String, Object?>>? inlineCreatedTables,
+  ) {
+    final List<String>? path = _parseKeyPath();
+    if (_failed || path == null) {
+      _failed = true;
+      return;
+    }
+    _skipInlineWs();
+    if (_pos >= _len || _source.codeUnitAt(_pos) != 0x3D) {
+      _failed = true;
+      return;
+    }
+    _pos++;
+    _skipInlineWs();
+
+    Map<String, Object?> cur = baseTable;
+    _TomlTableMeta curMeta = _tableMeta[cur]!;
+
+    for (int i = 0; i < path.length - 1; i++) {
+      final String seg = path[i];
+      if (!curMeta.hasLogicalKey(cur, seg)) {
+        final int childDepth = curMeta.depth + 1;
+        if (!_budget.allowsDepth(childDepth)) {
+          _failed = true;
+          return;
+        }
+        final bool admit = _budget.tryAdmitEntry();
+        final Map<String, Object?> child = <String, Object?>{};
+        final _TomlTableMeta childMeta = _TomlTableMeta(
+          kind: _TomlTableKind.dottedKey,
+          depth: childDepth,
+        );
+        _tableMeta[child] = childMeta;
+        inlineCreatedTables?.add(child);
+        curMeta.putLogical(cur, seg, child, admit: admit);
+        cur = child;
+        curMeta = childMeta;
+        continue;
+      }
+
+      final Object? existing = curMeta.lookupLogical(cur, seg);
+      if (existing is! Map<String, Object?>) {
+        _failed = true;
+        return;
+      }
+      final _TomlTableMeta existingMeta = _tableMeta[existing]!;
+      if (existingMeta.kind != _TomlTableKind.dottedKey) {
+        _failed = true;
+        return;
+      }
+      cur = existing;
+      curMeta = existingMeta;
+    }
+
+    final String leafKey = path[path.length - 1];
+    if (curMeta.hasLogicalKey(cur, leafKey)) {
+      _failed = true;
+      return;
+    }
+    final bool admitLeaf = _budget.tryAdmitEntry();
+    final ({Object value})? rhs = _parseValue(curMeta.depth);
+    if (_failed || rhs == null) {
+      _failed = true;
+      return;
+    }
+    curMeta.putLogical(cur, leafKey, rhs.value, admit: admitLeaf);
+  }
+
+  List<String>? _parseKeyPath() {
+    _skipInlineWs();
+    final String? first = _parseSimpleKey();
+    if (_failed || first == null) {
+      _failed = true;
+      return null;
+    }
+    final List<String> segments = <String>[first];
+    while (true) {
+      _skipInlineWs();
+      if (_pos >= _len || _source.codeUnitAt(_pos) != 0x2E) {
+        break;
+      }
+      _pos++;
+      _skipInlineWs();
+      final String? next = _parseSimpleKey();
+      if (_failed || next == null) {
+        _failed = true;
+        return null;
+      }
+      segments.add(next);
+    }
+    return segments;
+  }
+
+  String? _parseSimpleKey() {
+    if (_pos >= _len) {
+      _failed = true;
+      return null;
+    }
+    final int c0 = _source.codeUnitAt(_pos);
+    if (c0 == 0x22) {
+      if (_pos + 2 < _len &&
+          _source.codeUnitAt(_pos + 1) == 0x22 &&
+          _source.codeUnitAt(_pos + 2) == 0x22) {
+        _failed = true;
+        return null;
+      }
+      return _parseBasicString();
+    }
+    if (c0 == 0x27) {
+      if (_pos + 2 < _len &&
+          _source.codeUnitAt(_pos + 1) == 0x27 &&
+          _source.codeUnitAt(_pos + 2) == 0x27) {
+        _failed = true;
+        return null;
+      }
+      return _parseLiteralString();
+    }
+    if (!_isBareKeyChar(c0)) {
+      _failed = true;
+      return null;
+    }
+    final int start = _pos;
+    _pos++;
+    while (_pos < _len && _isBareKeyChar(_source.codeUnitAt(_pos))) {
+      _pos++;
+    }
+    return _source.substring(start, _pos);
+  }
+
+  static bool _isBareKeyChar(int cu) =>
+      isAsciiAlnum(cu) || cu == 0x5F || cu == 0x2D;
+
+  ({Object value})? _parseValue(int containerDepth) {
+    if (_pos >= _len) {
+      _failed = true;
+      return null;
+    }
+    final int c0 = _source.codeUnitAt(_pos);
+    switch (c0) {
+      case 0x22: // " or """
+        final String? s =
+            (_pos + 2 < _len &&
+                _source.codeUnitAt(_pos + 1) == 0x22 &&
+                _source.codeUnitAt(_pos + 2) == 0x22)
+            ? _parseMultilineBasicString()
+            : _parseBasicString();
+        return s == null ? null : (value: s);
+      case 0x27: // ' or '''
+        final String? s =
+            (_pos + 2 < _len &&
+                _source.codeUnitAt(_pos + 1) == 0x27 &&
+                _source.codeUnitAt(_pos + 2) == 0x27)
+            ? _parseMultilineLiteralString()
+            : _parseLiteralString();
+        return s == null ? null : (value: s);
+      case 0x5B: // [
+        final List<Object?>? arr = _parseArray(containerDepth);
+        return arr == null ? null : (value: arr);
+      case 0x7B: // {
+        final Map<String, Object?>? tbl = _parseInlineTable(containerDepth);
+        return tbl == null ? null : (value: tbl);
+      case 0x74: // true
+        if (_pos + 4 <= _len && _source.startsWith('true', _pos)) {
+          _pos += 4;
+          if (_atValueBoundary()) {
+            return const (value: true);
+          }
+        }
+        _failed = true;
+        return null;
+      case 0x66: // false
+        if (_pos + 5 <= _len && _source.startsWith('false', _pos)) {
+          _pos += 5;
+          if (_atValueBoundary()) {
+            return const (value: false);
+          }
+        }
+        _failed = true;
+        return null;
+      case 0x69: // inf
+      case 0x6E: // nan
+      case 0x2B: // +
+      case 0x2D: // -
+        return _parseNumber();
+      default:
+        if (c0 >= 0x30 && c0 <= 0x39) {
+          if (_pos + 2 < _len && _source.codeUnitAt(_pos + 2) == 0x3A) {
+            return _parseLocalTime();
+          }
+          if (_pos + 4 < _len &&
+              isAsciiDigit(_source.codeUnitAt(_pos + 1)) &&
+              isAsciiDigit(_source.codeUnitAt(_pos + 2)) &&
+              isAsciiDigit(_source.codeUnitAt(_pos + 3)) &&
+              _source.codeUnitAt(_pos + 4) == 0x2D) {
+            return _parseDateOrDateTime();
+          }
+          return _parseNumber();
+        }
+        _failed = true;
+        return null;
+    }
+  }
+
+  bool _atValueBoundary() {
+    if (_pos >= _len) {
+      return true;
+    }
+    final int cu = _source.codeUnitAt(_pos);
+    return cu == 0x20 ||
+        cu == 0x09 ||
+        cu == 0x0A ||
+        cu == 0x0D ||
+        cu == 0x2C ||
+        cu == 0x5D ||
+        cu == 0x7D ||
+        cu == 0x23;
+  }
+
+  String? _parseBasicString() {
+    // Assumes `_source.codeUnitAt(_pos) == 0x22` (`"`).
+    _pos++;
+    final int start = _pos;
+    StringBuffer? buf;
+    while (_pos < _len) {
+      final int cu = _source.codeUnitAt(_pos);
+      if (cu == 0x22) {
+        final String result = buf == null
+            ? _source.substring(start, _pos)
+            : buf.toString();
+        _pos++;
+        return result;
+      }
+      if (cu == 0x5C) {
+        buf ??= StringBuffer(_source.substring(start, _pos));
+        if (!_consumeBasicEscape(buf)) {
+          return null;
+        }
+        continue;
+      }
+      final int charStart = _pos;
+      if (!_validateAndAdvanceNonEolChar()) {
+        return null;
+      }
+      if (buf != null) {
+        if (_pos - charStart == 1) {
+          buf.writeCharCode(cu);
+        } else {
+          buf.write(_source.substring(charStart, _pos));
+        }
+      }
+    }
+    _failed = true;
+    return null;
+  }
+
+  String? _parseMultilineBasicString() {
+    // Assumes `_source` starts with `"""` at `_pos`.
+    _pos += 3;
+    _consumeNewline();
+    if (_failed) {
+      return null;
+    }
+    final StringBuffer buf = StringBuffer();
+    while (_pos < _len) {
+      final int cu = _source.codeUnitAt(_pos);
+      if (cu == 0x22) {
+        int run = 1;
+        while (run < 6 &&
+            _pos + run < _len &&
+            _source.codeUnitAt(_pos + run) == 0x22) {
+          run++;
+        }
+        if (run < 3) {
+          for (int k = 0; k < run; k++) {
+            buf.writeCharCode(0x22);
+          }
+          _pos += run;
+          continue;
+        }
+        final int consumed = run > 5 ? 5 : run;
+        final int contentQuotes = consumed - 3;
+        for (int k = 0; k < contentQuotes; k++) {
+          buf.writeCharCode(0x22);
+        }
+        _pos += consumed;
+        return buf.toString();
+      }
+      if (cu == 0x5C) {
+        if (_tryConsumeLineEndingBackslash()) {
+          if (_failed) {
+            return null;
+          }
+          continue;
+        }
+        if (!_consumeBasicEscape(buf)) {
+          return null;
+        }
+        continue;
+      }
+      if (cu == 0x0A) {
+        buf.writeCharCode(0x0A);
+        _pos++;
+        continue;
+      }
+      if (cu == 0x0D) {
+        if (!_consumeNewline()) {
+          return null;
+        }
+        buf.writeCharCode(0x0A);
+        continue;
+      }
+      final int charStart = _pos;
+      if (!_validateAndAdvanceNonEolChar()) {
+        return null;
+      }
+      if (_pos - charStart == 1) {
+        buf.writeCharCode(cu);
+      } else {
+        buf.write(_source.substring(charStart, _pos));
+      }
+    }
+    _failed = true;
+    return null;
+  }
+
+  bool _tryConsumeLineEndingBackslash() {
+    // Assumes `_source.codeUnitAt(_pos) == 0x5C` (`\`).
+    int scan = _pos + 1;
+    while (scan < _len) {
+      final int c = _source.codeUnitAt(scan);
+      if (c == 0x20 || c == 0x09) {
+        scan++;
+      } else {
+        break;
+      }
+    }
+    if (scan >= _len) {
+      return false;
+    }
+    final int nl = _source.codeUnitAt(scan);
+    if (nl == 0x0A) {
+      scan++;
+    } else if (nl == 0x0D &&
+        scan + 1 < _len &&
+        _source.codeUnitAt(scan + 1) == 0x0A) {
+      scan += 2;
+    } else {
+      return false;
+    }
+    _pos = scan;
+    while (_pos < _len) {
+      final int c = _source.codeUnitAt(_pos);
+      if (c == 0x20 || c == 0x09 || c == 0x0A) {
+        _pos++;
+      } else if (c == 0x0D) {
+        if (!_consumeNewline()) {
+          return true;
+        }
+      } else {
+        break;
+      }
+    }
+    return true;
+  }
+
+  bool _consumeBasicEscape(StringBuffer buf) {
+    // Assumes `_source.codeUnitAt(_pos) == 0x5C` (`\`).
+    if (_pos + 1 >= _len) {
+      _failed = true;
+      return false;
+    }
+    final int esc = _source.codeUnitAt(_pos + 1);
+    switch (esc) {
+      case 0x62: // \b
+        buf.writeCharCode(0x08);
+        _pos += 2;
+        return true;
+      case 0x74: // \t
+        buf.writeCharCode(0x09);
+        _pos += 2;
+        return true;
+      case 0x6E: // \n
+        buf.writeCharCode(0x0A);
+        _pos += 2;
+        return true;
+      case 0x66: // \f
+        buf.writeCharCode(0x0C);
+        _pos += 2;
+        return true;
+      case 0x72: // \r
+        buf.writeCharCode(0x0D);
+        _pos += 2;
+        return true;
+      case 0x22: // \"
+        buf.writeCharCode(0x22);
+        _pos += 2;
+        return true;
+      case 0x5C: // \\
+        buf.writeCharCode(0x5C);
+        _pos += 2;
+        return true;
+      case 0x75: // \uXXXX
+        if (_pos + 6 > _len) {
+          _failed = true;
+          return false;
+        }
+        int cp = 0;
+        for (int k = 0; k < 4; k++) {
+          final int d = _hexDigitValue(_source.codeUnitAt(_pos + 2 + k));
+          if (d < 0) {
+            _failed = true;
+            return false;
+          }
+          cp = cp * 16 + d;
+        }
+        if (cp >= 0xD800 && cp <= 0xDFFF) {
+          _failed = true;
+          return false;
+        }
+        buf.writeCharCode(cp);
+        _pos += 6;
+        return true;
+      case 0x55: // \UXXXXXXXX
+        if (_pos + 10 > _len) {
+          _failed = true;
+          return false;
+        }
+        int cp = 0;
+        for (int k = 0; k < 8; k++) {
+          final int d = _hexDigitValue(_source.codeUnitAt(_pos + 2 + k));
+          if (d < 0) {
+            _failed = true;
+            return false;
+          }
+          cp = cp * 16 + d;
+          if (cp > 0x10FFFF) {
+            _failed = true;
+            return false;
+          }
+        }
+        if (cp >= 0xD800 && cp <= 0xDFFF) {
+          _failed = true;
+          return false;
+        }
+        buf.writeCharCode(cp);
+        _pos += 10;
+        return true;
+      default:
+        _failed = true;
+        return false;
+    }
+  }
+
+  String? _parseLiteralString() {
+    // Assumes `_source.codeUnitAt(_pos) == 0x27` (`'`).
+    _pos++;
+    final int start = _pos;
+    while (_pos < _len) {
+      if (_source.codeUnitAt(_pos) == 0x27) {
+        final String result = _source.substring(start, _pos);
+        _pos++;
+        return result;
+      }
+      if (!_validateAndAdvanceNonEolChar()) {
+        return null;
+      }
+    }
+    _failed = true;
+    return null;
+  }
+
+  String? _parseMultilineLiteralString() {
+    // Assumes `_source` starts with `'''` at `_pos`.
+    _pos += 3;
+    _consumeNewline();
+    if (_failed) {
+      return null;
+    }
+    final int start = _pos;
+    StringBuffer? buf;
+    while (_pos < _len) {
+      final int cu = _source.codeUnitAt(_pos);
+      if (cu == 0x27) {
+        int run = 1;
+        while (run < 6 &&
+            _pos + run < _len &&
+            _source.codeUnitAt(_pos + run) == 0x27) {
+          run++;
+        }
+        if (run < 3) {
+          if (buf != null) {
+            for (int k = 0; k < run; k++) {
+              buf.writeCharCode(0x27);
+            }
+          }
+          _pos += run;
+          continue;
+        }
+        final int consumed = run > 5 ? 5 : run;
+        final int contentQuotes = consumed - 3;
+        final String result;
+        if (buf == null) {
+          result = _source.substring(start, _pos + contentQuotes);
+        } else {
+          for (int k = 0; k < contentQuotes; k++) {
+            buf.writeCharCode(0x27);
+          }
+          result = buf.toString();
+        }
+        _pos += consumed;
+        return result;
+      }
+      if (cu == 0x0A) {
+        buf?.writeCharCode(0x0A);
+        _pos++;
+        continue;
+      }
+      if (cu == 0x0D) {
+        buf ??= StringBuffer(_source.substring(start, _pos));
+        if (!_consumeNewline()) {
+          return null;
+        }
+        buf.writeCharCode(0x0A);
+        continue;
+      }
+      final int charStart = _pos;
+      if (!_validateAndAdvanceNonEolChar()) {
+        return null;
+      }
+      if (buf != null) {
+        if (_pos - charStart == 1) {
+          buf.writeCharCode(cu);
+        } else {
+          buf.write(_source.substring(charStart, _pos));
+        }
+      }
+    }
+    _failed = true;
+    return null;
+  }
+
+  List<Object?>? _parseArray(int containerDepth) {
+    final int arrayDepth = containerDepth + 1;
+    if (!_budget.allowsDepth(arrayDepth)) {
+      _failed = true;
+      return null;
+    }
+    // Assumes `_source.codeUnitAt(_pos) == 0x5B` (`[`).
+    _pos++;
+    final List<Object?> items = <Object?>[];
+    _arrayMeta[items] = _TomlArrayMeta(
+      isArrayOfTables: false,
+      depth: arrayDepth,
+    );
+
+    while (true) {
+      _skipWhitespaceCommentsAndNewlines();
+      if (_failed || _pos >= _len) {
+        _failed = true;
+        return null;
+      }
+      if (_source.codeUnitAt(_pos) == 0x5D) {
+        _pos++;
+        return items;
+      }
+      final bool admit = _budget.tryAdmitEntry();
+      final ({Object value})? elem = _parseValue(arrayDepth);
+      if (_failed || elem == null) {
+        _failed = true;
+        return null;
+      }
+      if (admit) {
+        items.add(elem.value);
+      }
+      _skipWhitespaceCommentsAndNewlines();
+      if (_failed || _pos >= _len) {
+        _failed = true;
+        return null;
+      }
+      final int delim = _source.codeUnitAt(_pos);
+      if (delim == 0x2C) {
+        _pos++;
+        continue;
+      }
+      if (delim == 0x5D) {
+        _pos++;
+        return items;
+      }
+      _failed = true;
+      return null;
+    }
+  }
+
+  Map<String, Object?>? _parseInlineTable(int containerDepth) {
+    final int tableDepth = containerDepth + 1;
+    if (!_budget.allowsDepth(tableDepth)) {
+      _failed = true;
+      return null;
+    }
+    // Assumes `_source.codeUnitAt(_pos) == 0x7B` (`{`).
+    _pos++;
+    final Map<String, Object?> map = <String, Object?>{};
+    final _TomlTableMeta meta = _TomlTableMeta(
+      kind: _TomlTableKind.dottedKey,
+      depth: tableDepth,
+    );
+    _tableMeta[map] = meta;
+    final List<Map<String, Object?>> createdTables = <Map<String, Object?>>[
+      map,
+    ];
+
+    _skipInlineWs();
+    if (_pos >= _len) {
+      _failed = true;
+      return null;
+    }
+    if (_source.codeUnitAt(_pos) == 0x7D) {
+      _pos++;
+      meta.kind = _TomlTableKind.inlineTable;
+      return map;
+    }
+
+    while (true) {
+      _parseKeyValInto(map, createdTables);
+      if (_failed) {
+        return null;
+      }
+      _skipInlineWs();
+      if (_pos >= _len) {
+        _failed = true;
+        return null;
+      }
+      final int delim = _source.codeUnitAt(_pos);
+      if (delim == 0x2C) {
+        _pos++;
+        _skipInlineWs();
+        continue;
+      }
+      if (delim == 0x7D) {
+        _pos++;
+        for (final Map<String, Object?> t in createdTables) {
+          _tableMeta[t]!.kind = _TomlTableKind.inlineTable;
+        }
+        return map;
+      }
+      _failed = true;
+      return null;
+    }
+  }
+
+  static bool _isRadixDigit(int cu, int radix) {
+    return switch (radix) {
+      16 => _hexDigitValue(cu) >= 0,
+      8 => cu >= 0x30 && cu <= 0x37,
+      2 => cu == 0x30 || cu == 0x31,
+      _ => isAsciiDigit(cu),
+    };
+  }
+
+  ({Object value})? _parseNumber() {
+    final int start = _pos;
+    final int c0 = _source.codeUnitAt(_pos);
+
+    // Unsigned radix-prefixed integers: 0x, 0o, 0b.
+    if (c0 == 0x30 && _pos + 1 < _len) {
+      final int c1 = _source.codeUnitAt(_pos + 1);
+      final int radix = switch (c1) {
+        0x78 => 16,
+        0x6F => 8,
+        0x62 => 2,
+        _ => 0,
+      };
+      if (radix != 0) {
+        _pos += 2;
+        if (_pos >= _len || !_isRadixDigit(_source.codeUnitAt(_pos), radix)) {
+          _failed = true;
+          return null;
+        }
+        final int digitsStart = _pos;
+        StringBuffer? cleanBuf;
+        _pos++;
+        while (_pos < _len) {
+          final int cu = _source.codeUnitAt(_pos);
+          if (_isRadixDigit(cu, radix)) {
+            cleanBuf?.writeCharCode(cu);
+            _pos++;
+          } else if (cu == 0x5F) {
+            cleanBuf ??= StringBuffer(_source.substring(digitsStart, _pos));
+            _pos++;
+            if (_pos >= _len ||
+                !_isRadixDigit(_source.codeUnitAt(_pos), radix)) {
+              _failed = true;
+              return null;
+            }
+            cleanBuf.writeCharCode(_source.codeUnitAt(_pos));
+            _pos++;
+          } else {
+            break;
+          }
+        }
+        if (!_atValueBoundary()) {
+          _failed = true;
+          return null;
+        }
+        final String rawToken = _source.substring(start, _pos);
+        final String cleanDigits = cleanBuf == null
+            ? _source.substring(digitsStart, _pos)
+            : cleanBuf.toString();
+        if (!_FrontmatterNumber.withinSigned64(1, radix, cleanDigits)) {
+          _failed = true;
+          return null;
+        }
+        return (
+          value: _FrontmatterNumber.resolveInteger(
+            source: rawToken,
+            sign: 1,
+            radix: radix,
+            digits: cleanDigits,
+          ),
+        );
+      }
+    }
+
+    int sign = 1;
+    if (c0 == 0x2B) {
+      _pos++;
+    } else if (c0 == 0x2D) {
+      sign = -1;
+      _pos++;
+    }
+    if (_pos >= _len) {
+      _failed = true;
+      return null;
+    }
+
+    final int afterSign = _source.codeUnitAt(_pos);
+    if (afterSign == 0x69 || afterSign == 0x6E) {
+      // TOML's `inf` and `nan` are floats; Dart spells them `Infinity` and
+      // `NaN`, and the finiteness rule keeps the source token.
+      final bool isInf = afterSign == 0x69;
+      if (!_source.startsWith(isInf ? 'inf' : 'nan', _pos)) {
+        _failed = true;
+        return null;
+      }
+      _pos += 3;
+      if (!_atValueBoundary()) {
+        _failed = true;
+        return null;
+      }
+      return (
+        value: _FrontmatterNumber.resolveFloat(
+          _source.substring(start, _pos),
+          parseSource: isInf ? (sign < 0 ? '-Infinity' : 'Infinity') : 'NaN',
+        ),
+      );
+    }
+    if (!isAsciiDigit(afterSign)) {
+      _failed = true;
+      return null;
+    }
+
+    final int intStart = _pos;
+    StringBuffer? cleanBuf;
+    if (afterSign == 0x30) {
+      _pos++;
+      if (_pos < _len) {
+        final int next = _source.codeUnitAt(_pos);
+        if (isAsciiDigit(next) || next == 0x5F) {
+          _failed = true;
+          return null;
+        }
+      }
+    } else {
+      _pos++;
+      while (_pos < _len) {
+        final int cu = _source.codeUnitAt(_pos);
+        if (isAsciiDigit(cu)) {
+          cleanBuf?.writeCharCode(cu);
+          _pos++;
+        } else if (cu == 0x5F) {
+          cleanBuf ??= StringBuffer(_source.substring(intStart, _pos));
+          _pos++;
+          if (_pos >= _len || !isAsciiDigit(_source.codeUnitAt(_pos))) {
+            _failed = true;
+            return null;
+          }
+          cleanBuf.writeCharCode(_source.codeUnitAt(_pos));
+          _pos++;
+        } else {
+          break;
+        }
+      }
+    }
+
+    bool isFloat = false;
+    if (_pos < _len && _source.codeUnitAt(_pos) == 0x2E) {
+      isFloat = true;
+      cleanBuf?.writeCharCode(0x2E);
+      _pos++;
+      if (_pos >= _len || !isAsciiDigit(_source.codeUnitAt(_pos))) {
+        _failed = true;
+        return null;
+      }
+      cleanBuf?.writeCharCode(_source.codeUnitAt(_pos));
+      _pos++;
+      while (_pos < _len) {
+        final int cu = _source.codeUnitAt(_pos);
+        if (isAsciiDigit(cu)) {
+          cleanBuf?.writeCharCode(cu);
+          _pos++;
+        } else if (cu == 0x5F) {
+          cleanBuf ??= StringBuffer(_source.substring(intStart, _pos));
+          _pos++;
+          if (_pos >= _len || !isAsciiDigit(_source.codeUnitAt(_pos))) {
+            _failed = true;
+            return null;
+          }
+          cleanBuf.writeCharCode(_source.codeUnitAt(_pos));
+          _pos++;
+        } else {
+          break;
+        }
+      }
+    }
+
+    if (_pos < _len &&
+        (_source.codeUnitAt(_pos) == 0x65 ||
+            _source.codeUnitAt(_pos) == 0x45)) {
+      isFloat = true;
+      cleanBuf?.writeCharCode(_source.codeUnitAt(_pos));
+      _pos++;
+      if (_pos < _len &&
+          (_source.codeUnitAt(_pos) == 0x2B ||
+              _source.codeUnitAt(_pos) == 0x2D)) {
+        cleanBuf?.writeCharCode(_source.codeUnitAt(_pos));
+        _pos++;
+      }
+      if (_pos >= _len || !isAsciiDigit(_source.codeUnitAt(_pos))) {
+        _failed = true;
+        return null;
+      }
+      cleanBuf?.writeCharCode(_source.codeUnitAt(_pos));
+      _pos++;
+      while (_pos < _len) {
+        final int cu = _source.codeUnitAt(_pos);
+        if (isAsciiDigit(cu)) {
+          cleanBuf?.writeCharCode(cu);
+          _pos++;
+        } else if (cu == 0x5F) {
+          cleanBuf ??= StringBuffer(_source.substring(intStart, _pos));
+          _pos++;
+          if (_pos >= _len || !isAsciiDigit(_source.codeUnitAt(_pos))) {
+            _failed = true;
+            return null;
+          }
+          cleanBuf.writeCharCode(_source.codeUnitAt(_pos));
+          _pos++;
+        } else {
+          break;
+        }
+      }
+    }
+
+    if (!_atValueBoundary()) {
+      _failed = true;
+      return null;
+    }
+
+    final String rawToken = _source.substring(start, _pos);
+    if (!isFloat) {
+      final String cleanDigits = cleanBuf == null
+          ? _source.substring(intStart, _pos)
+          : cleanBuf.toString();
+      if (!_FrontmatterNumber.withinSigned64(sign, 10, cleanDigits)) {
+        _failed = true;
+        return null;
+      }
+      return (
+        value: _FrontmatterNumber.resolveInteger(
+          source: rawToken,
+          sign: sign,
+          radix: 10,
+          digits: cleanDigits,
+        ),
+      );
+    }
+
+    final String? cleanBody = cleanBuf?.toString();
+    final String cleanFloat = cleanBody == null
+        ? rawToken
+        : (sign < 0 ? '-$cleanBody' : cleanBody);
+    return (
+      value: _FrontmatterNumber.resolveFloat(rawToken, parseSource: cleanFloat),
+    );
+  }
+
+  int _readFixedDigits(int count) {
+    if (_pos + count > _len) {
+      return -1;
+    }
+    int value = 0;
+    for (int i = 0; i < count; i++) {
+      final int cu = _source.codeUnitAt(_pos + i);
+      if (!isAsciiDigit(cu)) {
+        return -1;
+      }
+      value = value * 10 + (cu - 0x30);
+    }
+    _pos += count;
+    return value;
+  }
+
+  static int _daysInMonth(int year, int month) {
+    return switch (month) {
+      1 || 3 || 5 || 7 || 8 || 10 || 12 => 31,
+      4 || 6 || 9 || 11 => 30,
+      2 => (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) ? 29 : 28,
+      _ => 0,
+    };
+  }
+
+  bool _consumeFullDate() {
+    final int year = _readFixedDigits(4);
+    if (year < 0 || _pos >= _len || _source.codeUnitAt(_pos) != 0x2D) {
+      return false;
+    }
+    _pos++;
+    final int month = _readFixedDigits(2);
+    if (month < 1 ||
+        month > 12 ||
+        _pos >= _len ||
+        _source.codeUnitAt(_pos) != 0x2D) {
+      return false;
+    }
+    _pos++;
+    final int day = _readFixedDigits(2);
+    return day >= 1 && day <= _daysInMonth(year, month);
+  }
+
+  bool _consumePartialTime() {
+    final int hour = _readFixedDigits(2);
+    if (hour < 0 ||
+        hour > 23 ||
+        _pos >= _len ||
+        _source.codeUnitAt(_pos) != 0x3A) {
+      return false;
+    }
+    _pos++;
+    final int minute = _readFixedDigits(2);
+    if (minute < 0 ||
+        minute > 59 ||
+        _pos >= _len ||
+        _source.codeUnitAt(_pos) != 0x3A) {
+      return false;
+    }
+    _pos++;
+    final int second = _readFixedDigits(2);
+    if (second < 0 || second > 60) {
+      return false;
+    }
+    if (_pos < _len && _source.codeUnitAt(_pos) == 0x2E) {
+      _pos++;
+      final int fracStart = _pos;
+      while (_pos < _len && isAsciiDigit(_source.codeUnitAt(_pos))) {
+        _pos++;
+      }
+      if (_pos == fracStart) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool _tryConsumeTimeOffset() {
+    if (_pos >= _len) {
+      return true;
+    }
+    final int cu = _source.codeUnitAt(_pos);
+    if (cu == 0x5A || cu == 0x7A) {
+      _pos++;
+      return true;
+    }
+    if (cu == 0x2B || cu == 0x2D) {
+      _pos++;
+      final int offHour = _readFixedDigits(2);
+      if (offHour < 0 ||
+          offHour > 23 ||
+          _pos >= _len ||
+          _source.codeUnitAt(_pos) != 0x3A) {
+        return false;
+      }
+      _pos++;
+      final int offMin = _readFixedDigits(2);
+      return offMin >= 0 && offMin <= 59;
+    }
+    return true;
+  }
+
+  ({Object value})? _parseLocalTime() {
+    final int start = _pos;
+    if (!_consumePartialTime() || !_atValueBoundary()) {
+      _failed = true;
+      return null;
+    }
+    return (value: _source.substring(start, _pos));
+  }
+
+  ({Object value})? _parseDateOrDateTime() {
+    final int start = _pos;
+    if (!_consumeFullDate()) {
+      _failed = true;
+      return null;
+    }
+    if (_pos < _len) {
+      final int sep = _source.codeUnitAt(_pos);
+      final bool hasTimeSep =
+          sep == 0x54 ||
+          sep == 0x74 ||
+          (sep == 0x20 &&
+              _pos + 3 < _len &&
+              isAsciiDigit(_source.codeUnitAt(_pos + 1)) &&
+              isAsciiDigit(_source.codeUnitAt(_pos + 2)) &&
+              _source.codeUnitAt(_pos + 3) == 0x3A);
+      if (hasTimeSep) {
+        _pos++;
+        if (!_consumePartialTime() || !_tryConsumeTimeOffset()) {
+          _failed = true;
+          return null;
+        }
+      }
+    }
+    if (!_atValueBoundary()) {
+      _failed = true;
+      return null;
+    }
+    return (value: _source.substring(start, _pos));
+  }
+
+  static Map<String, Object?> _deepFreezeMap(Map<String, Object?> map) {
+    if (map.isEmpty) {
+      return const <String, Object?>{};
+    }
+    final Map<String, Object?> frozen = <String, Object?>{};
+    for (final MapEntry<String, Object?> entry in map.entries) {
+      frozen[entry.key] = _deepFreezeValue(entry.value);
+    }
+    return Map<String, Object?>.unmodifiable(frozen);
+  }
+
+  static List<Object?> _deepFreezeList(List<Object?> list) {
+    if (list.isEmpty) {
+      return const <Object?>[];
+    }
+    return List<Object?>.unmodifiable(<Object?>[
+      for (int i = 0; i < list.length; i++) _deepFreezeValue(list[i]),
+    ]);
+  }
+
+  static Object? _deepFreezeValue(Object? value) {
+    if (value is Map<String, Object?>) {
+      return _deepFreezeMap(value);
+    }
+    if (value is List<Object?>) {
+      return _deepFreezeList(value);
+    }
+    return value;
+  }
+}
+
 /// Package-internal test hook for `_FrontmatterNumber.withinSigned64`.
 @visibleForTesting
 bool debugFrontmatterWithinSigned64(int sign, int radix, String digits) =>
@@ -1349,8 +2805,8 @@ abstract final class _FrontmatterNumber {
     return sign < 0 ? -magnitude : magnitude;
   }
 
-  static Object resolveFloat(String source) {
-    final double? value = double.tryParse(source);
+  static Object resolveFloat(String source, {String? parseSource}) {
+    final double? value = double.tryParse(parseSource ?? source);
     if (value == null || !value.isFinite) {
       return source;
     }
@@ -1547,93 +3003,4 @@ Object _resolveYamlNumber(String value, int c0) {
     return value;
   }
   return _FrontmatterNumber.resolveFloat(value);
-}
-
-Map<String, Object?> _parseTomlEntries(String raw) {
-  final Map<String, Object?> entries = <String, Object?>{};
-  final List<String> lines = raw.split('\n');
-  for (final String line in lines) {
-    final String trimmed = line.trim();
-    if (trimmed.isEmpty || trimmed.startsWith('#')) {
-      continue;
-    }
-    final int eq = trimmed.indexOf('=');
-    if (eq <= 0) {
-      continue;
-    }
-    final String key = _unquoteToml(trimmed.substring(0, eq).trim());
-    if (key.isEmpty) {
-      continue;
-    }
-    if (!entries.containsKey(key) && entries.length >= maxFrontmatterEntries) {
-      continue;
-    }
-    final String val = trimmed.substring(eq + 1).trim();
-    if (val.startsWith('[') && val.endsWith(']')) {
-      entries[key] = List<Object?>.unmodifiable(
-        _parseTomlInlineArray(val.substring(1, val.length - 1)),
-      );
-    } else {
-      entries[key] = _parseTomlScalar(val);
-    }
-  }
-  return Map<String, Object?>.unmodifiable(entries);
-}
-
-List<Object?> _parseTomlInlineArray(String inner) {
-  final List<Object?> items = <Object?>[];
-  if (inner.trim().isEmpty) {
-    return items;
-  }
-  final StringBuffer current = StringBuffer();
-  String? quote;
-  for (int i = 0; i < inner.length; i++) {
-    final String ch = inner[i];
-    if (quote != null) {
-      if (ch == '\\' && i + 1 < inner.length) {
-        current
-          ..write(ch)
-          ..write(inner[i + 1]);
-        i++;
-        continue;
-      }
-      current.write(ch);
-      if (ch == quote) {
-        quote = null;
-      }
-    } else if (ch == '"' || ch == "'") {
-      quote = ch;
-      current.write(ch);
-    } else if (ch == ',') {
-      final String token = current.toString().trim();
-      if (token.isNotEmpty) {
-        items.add(_parseTomlScalar(token));
-      }
-      current.clear();
-    } else {
-      current.write(ch);
-    }
-  }
-  final String tail = current.toString().trim();
-  if (tail.isNotEmpty) {
-    items.add(_parseTomlScalar(tail));
-  }
-  return items;
-}
-
-Object? _parseTomlScalar(String value) {
-  if ((value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||
-      (value.startsWith("'") && value.endsWith("'") && value.length >= 2)) {
-    return _unquoteToml(value);
-  }
-  return _resolveYamlScalar(value);
-}
-
-String _unquoteToml(String raw) {
-  if (raw.length >= 2 &&
-      ((raw.startsWith('"') && raw.endsWith('"')) ||
-          (raw.startsWith("'") && raw.endsWith("'")))) {
-    return raw.substring(1, raw.length - 1);
-  }
-  return raw;
 }

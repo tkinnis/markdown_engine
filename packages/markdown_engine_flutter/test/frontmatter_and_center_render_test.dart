@@ -404,6 +404,130 @@ Body
     );
   });
 
+  group('Structured TOML frontmatter rendering', () {
+    testWidgets(
+      'renders TOML tables and arrays of tables as nested frontmatter rows',
+      (WidgetTester tester) async {
+        // Mutation: flatten TOML tables into dotted top-level keys or skip
+        // table header lines -> renders `name: ` at the root column or omits
+        // `owner:` and `items:` nested rows.
+        const String showcaseToml = '''
++++
+title = "TOML frontmatter"
+draft = false
+tags = ["a", "b"]
+
+[owner]
+name = "Test"
++++
+
+# TOML frontmatter
+
+A document whose frontmatter is TOML.
+''';
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(
+                showcaseToml,
+                showFrontmatter: true,
+                selectable: false,
+              ),
+            ),
+          ),
+        );
+
+        expect(find.text('TOML'), findsOneWidget);
+        expect(find.text('Frontmatter'), findsOneWidget);
+        expect(find.text('title: '), findsOneWidget);
+        expect(find.text('draft: '), findsOneWidget);
+        expect(find.text('false'), findsOneWidget);
+        expect(find.text('tags:'), findsOneWidget);
+        expect(find.text('a'), findsOneWidget);
+        expect(find.text('b'), findsOneWidget);
+        expect(find.text('owner:'), findsOneWidget);
+        expect(find.text('name: '), findsOneWidget);
+        expect(find.text('Test'), findsOneWidget);
+        expect(find.text('owner.name: '), findsNothing);
+
+        final double ownerDx = tester.getTopLeft(find.text('owner:')).dx;
+        final double nameDx = tester.getTopLeft(find.text('name: ')).dx;
+        expect(nameDx, greaterThan(ownerDx));
+
+        const String arrayOfTablesToml = '''
++++
+[[items]]
+label = "First"
+count = 1
+
+[[items]]
+label = "Second"
+count = 2
++++
+
+Body
+''';
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(
+                arrayOfTablesToml,
+                showFrontmatter: true,
+                selectable: false,
+              ),
+            ),
+          ),
+        );
+
+        expect(find.text('TOML'), findsOneWidget);
+        expect(find.text('items:'), findsOneWidget);
+        expect(find.text('label: '), findsNWidgets(2));
+        expect(find.text('count: '), findsNWidgets(2));
+        expect(find.text('First'), findsOneWidget);
+        expect(find.text('1'), findsOneWidget);
+        expect(find.text('Second'), findsOneWidget);
+        expect(find.text('2'), findsOneWidget);
+        expect(find.textContaining('{label:'), findsNothing);
+
+        final double itemsDx = tester.getTopLeft(find.text('items:')).dx;
+        expect(
+          tester.getTopLeft(find.text('label: ').at(0)).dx,
+          greaterThan(itemsDx),
+        );
+        expect(
+          tester.getTopLeft(find.text('label: ').at(1)).dx,
+          greaterThan(itemsDx),
+        );
+        expect(
+          tester.getTopLeft(find.text('Second')).dy,
+          greaterThan(tester.getTopLeft(find.text('First')).dy),
+        );
+
+        final MarkdownThemeData theme = MarkdownThemeData.light();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownTheme(
+                data: theme,
+                child: const MarkdownView(
+                  '+++\na = bareword\n+++\n\nBody\n',
+                  showFrontmatter: true,
+                  selectable: false,
+                ),
+              ),
+            ),
+          ),
+        );
+        final Finder rawFinder = find.text('a = bareword');
+        expect(rawFinder, findsOneWidget);
+        expect(
+          tester.widget<Text>(rawFinder).style?.fontFamily,
+          theme.codeTextStyle().fontFamily,
+        );
+      },
+    );
+  });
+
   group('Split <center> container rendering', () {
     testWidgets(
       'centres split <center> paragraph at 900 px under engine tag set and leaves it start-aligned under github',

@@ -755,6 +755,583 @@ Body
       );
     });
 
+    test('parses structured TOML frontmatter tables, scalars, and arrays', () {
+      // Mutation: skip header lines without '=' -> drops [owner] and flattens
+      // name to the top-level map instead of nesting under owner.
+      const String showcaseToml = '''
++++
+title = "TOML frontmatter"
+draft = false
+tags = ["a", "b"]
+
+[owner]
+name = "Test"
++++
+
+# TOML frontmatter
+
+A document whose frontmatter is TOML.
+''';
+      for (final MarkdownOptions options in <MarkdownOptions>[
+        const MarkdownOptions(),
+        const MarkdownOptions.extended(),
+        const MarkdownOptions.github(),
+      ]) {
+        final MarkdownDocument doc = engine.parse(
+          showcaseToml,
+          options: options,
+        );
+        expect(doc.frontmatter, isNotNull);
+        expect(doc.frontmatter!.format, 'toml');
+        expect(doc.frontmatter!.entries.keys.toList(), <String>[
+          'title',
+          'draft',
+          'tags',
+          'owner',
+        ]);
+        expect(doc.frontmatter!.entries, <String, Object?>{
+          'title': 'TOML frontmatter',
+          'draft': false,
+          'tags': <Object?>['a', 'b'],
+          'owner': <String, Object?>{'name': 'Test'},
+        });
+      }
+    });
+
+    test('parses every TOML v1.0.0 construct with source order preserved', () {
+      // Dotted keys (bare and quoted segments):
+      // Mutation: keep dotted keys as a single flat key 'site.host'.
+      const String dottedSrc = '''
++++
+site.host = "example.com"
+site."port.http" = 8080
+'site'.tls.enabled = true
+"" = "blank"
++++
+
+Body
+''';
+      final MarkdownDocument dottedDoc = engine.parse(dottedSrc);
+      expect(dottedDoc.frontmatter!.entries, <String, Object?>{
+        'site': <String, Object?>{
+          'host': 'example.com',
+          'port.http': 8080,
+          'tls': <String, Object?>{'enabled': true},
+        },
+        '': 'blank',
+      });
+
+      // Nested table path [a.b.c]:
+      // Mutation: fail to split table header paths on unquoted dots.
+      const String tablePathSrc = '''
++++
+[a.b.c]
+leaf = 42
++++
+
+Body
+''';
+      expect(engine.parse(tablePathSrc).frontmatter!.entries, <String, Object?>{
+        'a': <String, Object?>{
+          'b': <String, Object?>{
+            'c': <String, Object?>{'leaf': 42},
+          },
+        },
+      });
+
+      // Array of tables [[items]] repeated:
+      // Mutation: treat [[items]] as [items] -> fails as duplicate table or
+      // collapses into a single map.
+      const String arrayOfTablesSrc = '''
++++
+[[items]]
+name = "alpha"
+rank = 1
+
+[[items]]
+name = "beta"
+rank = 2
++++
+
+Body
+''';
+      expect(
+        engine.parse(arrayOfTablesSrc).frontmatter!.entries,
+        <String, Object?>{
+          'items': <Object?>[
+            <String, Object?>{'name': 'alpha', 'rank': 1},
+            <String, Object?>{'name': 'beta', 'rank': 2},
+          ],
+        },
+      );
+
+      // Inline tables (including dotted keys inside and empty inline table):
+      // Mutation: leave { ... } unparsed as a string or reject dotted keys
+      // inside inline tables.
+      const String inlineTableSrc = '''
++++
+point = { x = 1, y = 2, meta.label = "origin" }
+empty_inline = {}
++++
+
+Body
+''';
+      expect(
+        engine.parse(inlineTableSrc).frontmatter!.entries,
+        <String, Object?>{
+          'point': <String, Object?>{
+            'x': 1,
+            'y': 2,
+            'meta': <String, Object?>{'label': 'origin'},
+          },
+          'empty_inline': <String, Object?>{},
+        },
+      );
+
+      // Multi-line array with comments and a trailing comma:
+      // Mutation: parse line-by-line or reject a trailing comma before ']'.
+      const String multilineArraySrc = '''
++++
+items = [
+  # leading array comment
+  "first",
+  "second", # trailing item comment
+]
++++
+
+Body
+''';
+      expect(engine.parse(multilineArraySrc).frontmatter!['items'], <Object?>[
+        'first',
+        'second',
+      ]);
+
+      // Multi-line basic (""") and multi-line literal (''') strings:
+      // Mutation: keep the immediate newline after """/''', fail to trim
+      // whitespace after a line-ending backslash in """, or unescape '''.
+      const String multilineStringsSrc =
+          '+++\n'
+          'ml_basic = """\n'
+          'line one\n'
+          'line \\\n'
+          '   two "quoted""""\n'
+          "ml_literal = '''\n"
+          'C:\\raw\\path\n'
+          "second 'quote''''\n"
+          '+++\n\nBody\n';
+      final Map<String, Object?> mlEntries = engine
+          .parse(multilineStringsSrc)
+          .frontmatter!
+          .entries;
+      expect(mlEntries['ml_basic'], 'line one\nline two "quoted"');
+      expect(mlEntries['ml_literal'], "C:\\raw\\path\nsecond 'quote'");
+
+      // Up to two quotes may sit against a closing delimiter.
+      final Map<String, Object?> closerEntries = engine
+          .parse('+++\nb = """x"""""\nl = \'\'\'x\'\'\'\'\'\n+++\n\nBody\n')
+          .frontmatter!
+          .entries;
+      expect(closerEntries, <String, Object?>{'b': 'x""', 'l': "x''"});
+
+      // Basic string escapes including \uXXXX and \UXXXXXXXX:
+      // Mutation: omit \b, \f, \uXXXX, or \UXXXXXXXX decoding in basic strings.
+      const String escapesSrc =
+          '+++\n'
+          'escaped = "\\b\\t\\n\\f\\r\\"\\\\\\u0041\\U0001F680"\n'
+          '+++\n\nBody\n';
+      expect(
+        engine.parse(escapesSrc).frontmatter!['escaped'],
+        '\b\t\n\f\r"\\A\u{1F680}',
+      );
+
+      // Underscored decimal, radix-prefixed integers, and scientific or
+      // negative floats:
+      // Mutation: pass 1_000 directly to int.tryParse, omit 0x/0o/0b radix
+      // handling, or drop exponent/negative float parsing.
+      const String numbersSrc = '''
++++
+thousand = 1_000
+hex = 0xFF
+oct = 0o755
+bin = 0b1010
+avogadro = 6.02e23
+neg_half = -0.5
+under_float = 1_000.25
++++
+
+Body
+''';
+      final Map<String, Object?> numEntries = engine
+          .parse(numbersSrc)
+          .frontmatter!
+          .entries;
+      expect(numEntries['thousand'], 1000);
+      expect(numEntries['hex'], 255);
+      expect(numEntries['oct'], 493);
+      expect(numEntries['bin'], 10);
+      expect(numEntries['avogadro'], 6.02e23);
+      expect(numEntries['neg_half'], -0.5);
+      expect(numEntries['under_float'], 1000.25);
+
+      // RFC 3339 date-time forms kept as source text:
+      // Mutation: reject unquoted date-times or split space-delimited
+      // date-times at the space between date and time.
+      const String datesSrc = '''
++++
+odt = 1979-05-27T07:32:00-08:00
+odt_space = 1979-05-27 07:32:00Z
+ldt = 1979-05-27T00:32:00.999999
+ld = 1979-05-27
+lt = 07:32:00
++++
+
+Body
+''';
+      final Map<String, Object?> dateEntries = engine
+          .parse(datesSrc)
+          .frontmatter!
+          .entries;
+      expect(dateEntries['odt'], '1979-05-27T07:32:00-08:00');
+      expect(dateEntries['odt_space'], '1979-05-27 07:32:00Z');
+      expect(dateEntries['ldt'], '1979-05-27T00:32:00.999999');
+      expect(dateEntries['ld'], '1979-05-27');
+      expect(dateEntries['lt'], '07:32:00');
+
+      // Trailing comments on key-value lines and table headers:
+      // Mutation: fail to strip '#' comments outside strings or strip '#'
+      // inside quoted strings.
+      const String commentsSrc = '''
++++
+# leading comment
+label = "a # b" # trailing comment
+[meta] # table header comment
+count = 5 # numeric comment
++++
+
+Body
+''';
+      expect(engine.parse(commentsSrc).frontmatter!.entries, <String, Object?>{
+        'label': 'a # b',
+        'meta': <String, Object?>{'count': 5},
+      });
+    });
+
+    test('returns empty entries and preserves raw on invalid TOML inputs', () {
+      // Mutation A: fall back to text for an unrecognised value -> accepts
+      // bareword, True, +0x1, 01, or 1__0.
+      // Mutation B: last definition wins -> accepts duplicate keys, [a] twice,
+      // a = 1 then [a], or extending inline tables and static arrays.
+      final String valid16Key = List<String>.generate(
+        16,
+        (int i) => 'k${i + 1}',
+      ).join('.');
+      final MarkdownDocument depth16Doc = engine.parse(
+        '+++\n$valid16Key = 1\n+++\n\nBody\n',
+      );
+      expect(depth16Doc.frontmatter!.entries, isNotEmpty);
+
+      final String invalid17Key = List<String>.generate(
+        17,
+        (int i) => 'k${i + 1}',
+      ).join('.');
+
+      // Sixteen levels parse through every container form: a header path, an
+      // array of tables (the array and its element are one level each),
+      // nested arrays and nested inline tables. One level more is invalid.
+      String keyPath(int segments) =>
+          List<String>.generate(segments, (int i) => 'k${i + 1}').join('.');
+      String nestedArray(int depth) => '${'[' * depth}1${']' * depth}';
+      String nestedInline(int depth) =>
+          '${'{ k = ' * (depth - 1)}{ k = 1${' }' * depth}';
+      final List<String> depth16Bodies = <String>[
+        '[${keyPath(15)}]\nx = 1',
+        '[[${keyPath(14)}]]\nx = 1',
+        'a = ${nestedArray(15)}',
+        'a = ${nestedInline(15)}',
+      ];
+      for (final String body in depth16Bodies) {
+        final MarkdownDocument doc = engine.parse('+++\n$body\n+++\n\nBody\n');
+        expect(doc.frontmatter!.entries, isNotEmpty, reason: body);
+      }
+
+      final List<({String name, String body})> invalidCases =
+          <({String name, String body})>[
+            (name: 'unquoted bareword', body: 'a = bareword'),
+            (name: 'capitalized True', body: 'a = True'),
+            (name: 'signed hex integer', body: 'a = +0x1'),
+            (name: 'leading zero integer', body: 'a = 01'),
+            (name: 'double underscore integer', body: 'a = 1__0'),
+            (name: 'duplicate key', body: 'a = 1\na = 2'),
+            (name: 'duplicate table header', body: '[a]\nx = 1\n[a]\ny = 2'),
+            (name: 'scalar redefined as table', body: 'a = 1\n[a]\nx = 2'),
+            (
+              name: 'dotted key table reopened by header',
+              body: 'a.b = 1\n[a]\nc = 2',
+            ),
+            (
+              name: 'header table extended by dotted key from parent',
+              body: '[a.b]\nx = 1\n[a]\nb.y = 2',
+            ),
+            (
+              name: 'inline table extended by header',
+              body: 'a = { x = 1 }\n[a.b]\ny = 2',
+            ),
+            (
+              name: 'inline table extended by dotted key',
+              body: 'a = { x = 1 }\na.y = 2',
+            ),
+            (name: 'inline table trailing comma', body: 'a = { x = 1, }'),
+            (
+              name: 'static array extended by array of tables',
+              body: 'items = [{ x = 1 }]\n[[items]]\nx = 2',
+            ),
+            (name: 'unterminated basic string', body: 'a = "unterminated'),
+            (name: 'unterminated multiline string', body: 'a = """unclosed'),
+            (name: 'bad escape sequence', body: r'a = "bad \q escape"'),
+            (name: 'surrogate unicode escape', body: r'a = "\uD800"'),
+            (name: '17-deep dotted key', body: '$invalid17Key = 1'),
+            (
+              name: 'integer above signed 64-bit max',
+              body: 'a = 9223372036854775808',
+            ),
+            (name: 'invalid calendar date', body: 'd = 2021-02-29'),
+            (name: '17-deep table header', body: '[${keyPath(16)}]\nx = 1'),
+            (
+              name: '17-deep array of tables',
+              body: '[[${keyPath(15)}]]\nx = 1',
+            ),
+            (name: '17-deep array', body: 'a = ${nestedArray(16)}'),
+            (name: '17-deep inline table', body: 'a = ${nestedInline(16)}'),
+            (name: 'six-quote basic closer', body: 'a = """x""""""'),
+            (name: 'six-quote literal closer', body: "a = '''x''''''"),
+            (name: 'escape above U+10FFFF', body: r'a = "\U00110000"'),
+            (name: 'surrogate long escape', body: r'a = "\U0000D800"'),
+          ];
+
+      for (final ({String name, String body}) c in invalidCases) {
+        final MarkdownDocument doc = engine.parse(
+          '+++\n${c.body}\n+++\n\nBody\n',
+        );
+        expect(doc.frontmatter, isNotNull, reason: c.name);
+        expect(doc.frontmatter!.format, 'toml', reason: c.name);
+        expect(doc.frontmatter!.entries, isEmpty, reason: c.name);
+        expect(doc.frontmatter!.raw, c.body, reason: c.name);
+      }
+    });
+
+    test(
+      'shares maxFrontmatterEntries budget across TOML keys, arrays, and arrays of tables',
+      () {
+        // Mutation A: charge only keys -> admits all 1,030 array elements and
+        // all 1,030 empty [[items]] tables.
+        // Mutation B: apply a TOML-only cap that fails the block -> returns
+        // empty entries instead of keeping the first 1,024 entries.
+        final StringBuffer manyKeys = StringBuffer('+++\n');
+        for (int i = 0; i < 1025; i++) {
+          manyKeys.writeln('k$i = $i');
+        }
+        manyKeys.writeln('+++\n\nBody');
+        final MarkdownDocument keysDoc = engine.parse(manyKeys.toString());
+        expect(keysDoc.frontmatter!.entries.length, 1024);
+        expect(keysDoc.frontmatter!['k0'], 0);
+        expect(keysDoc.frontmatter!['k1023'], 1023);
+        expect(keysDoc.frontmatter!.entries.containsKey('k1024'), isFalse);
+
+        // 2 preceding keys ('k0', 'k1') + 'arr' key = 3 keys charged before
+        // array elements, leaving 1,024 - 3 = 1,021 elements kept.
+        final StringBuffer arrayBuf = StringBuffer(
+          '+++\nk0 = "a"\nk1 = "b"\narr = [',
+        );
+        for (int i = 0; i < 1030; i++) {
+          if (i > 0) {
+            arrayBuf.write(', ');
+          }
+          arrayBuf.write(i);
+        }
+        arrayBuf.writeln(']\n+++\n\nBody');
+        final MarkdownDocument arrayDoc = engine.parse(arrayBuf.toString());
+        final List<Object?> keptArray =
+            arrayDoc.frontmatter!['arr']! as List<Object?>;
+        expect(keptArray.length, 1021);
+        expect(keptArray.first, 0);
+        expect(keptArray.last, 1020);
+
+        // 1,030 empty [[items]] headers: 'items' key charges 1, keeping 1,023
+        // table elements.
+        final StringBuffer emptyAotBuf = StringBuffer('+++\n');
+        for (int i = 0; i < 1030; i++) {
+          emptyAotBuf.writeln('[[items]]');
+        }
+        emptyAotBuf.writeln('+++\n\nBody');
+        final MarkdownDocument emptyAotDoc = engine.parse(
+          emptyAotBuf.toString(),
+        );
+        final List<Object?> emptyAotItems =
+            emptyAotDoc.frontmatter!['items']! as List<Object?>;
+        expect(emptyAotItems.length, 1023);
+
+        // 1,030 [[items]] headers each with one key: 'items' charges #1, tables
+        // 0..510 charge 2 each (#2..#1023), table 511 charges #1024 with its
+        // inner key skipped (#1025), and tables 512..1029 are skipped.
+        final StringBuffer keyedAotBuf = StringBuffer('+++\n');
+        for (int i = 0; i < 1030; i++) {
+          keyedAotBuf
+            ..writeln('[[items]]')
+            ..writeln('n = $i');
+        }
+        keyedAotBuf.writeln('+++\n\nBody');
+        final MarkdownDocument keyedAotDoc = engine.parse(
+          keyedAotBuf.toString(),
+        );
+        final List<Object?> keyedAotItems =
+            keyedAotDoc.frontmatter!['items']! as List<Object?>;
+        expect(keyedAotItems.length, 512);
+        expect(keyedAotItems.first, <String, Object?>{'n': 0});
+        expect(keyedAotItems[510], <String, Object?>{'n': 510});
+        expect(keyedAotItems[511], <String, Object?>{});
+
+        // Entries refused by the budget keep their names, so repeating a key
+        // or a table past the budget still makes the block invalid, while a
+        // new table past the budget is skipped and the block stays valid.
+        String pastBudget(String tail) {
+          final StringBuffer buf = StringBuffer('+++\n');
+          for (int i = 0; i < 1024; i++) {
+            buf.writeln('k$i = $i');
+          }
+          buf
+            ..writeln(tail)
+            ..writeln('+++\n\nBody');
+          return buf.toString();
+        }
+
+        final MarkdownDocument skippedDoc = engine.parse(
+          pastBudget('[t]\nx = 1\n[t.u]\ny = 2'),
+        );
+        expect(skippedDoc.frontmatter!.entries.length, 1024);
+        expect(skippedDoc.frontmatter!.entries.containsKey('t'), isFalse);
+        for (final String repeat in <String>[
+          'dup = 1\ndup = 2',
+          '[t]\n[t]',
+          '[t.u]\n[t]\n[t]',
+        ]) {
+          final MarkdownDocument doc = engine.parse(pastBudget(repeat));
+          expect(doc.frontmatter!.entries, isEmpty, reason: repeat);
+          expect(doc.frontmatter!.raw, endsWith(repeat), reason: repeat);
+        }
+      },
+    );
+
+    test(
+      'keeps non-finite TOML floats and integers beyond 53 bits as text',
+      () {
+        // Mutation: return double.parse unchecked -> NaN breaks document
+        // equality and jsonEncode throws on non-finite floats.
+        const String src = '''
++++
+a = inf
+b = nan
+c = -inf
+d = 1e400
+safe_int = 9007199254740991
+unsafe_int = 9007199254740993
++++
+
+Body
+''';
+        final MarkdownDocument first = engine.parse(src);
+        final MarkdownDocument second = engine.parse(src);
+        expect(first, second);
+        expect(first.hashCode, second.hashCode);
+
+        final Map<String, Object?> entries = first.frontmatter!.entries;
+        expect(entries['a'], 'inf');
+        expect(entries['b'], 'nan');
+        expect(entries['c'], '-inf');
+        expect(entries['d'], '1e400');
+        expect(entries['safe_int'], isA<int>());
+        expect(entries['safe_int'], 9007199254740991);
+        expect(entries['unsafe_int'], '9007199254740993');
+
+        final Map<String, Object?> jsonMap = first.toJson();
+        expect(() => jsonEncode(jsonMap), returnsNormally);
+      },
+    );
+
+    test('parses empty TOML frontmatter and frontmatter-only documents', () {
+      final MarkdownDocument emptyOnly = engine.parse('+++\n+++');
+      expect(emptyOnly.frontmatter, isNotNull);
+      expect(emptyOnly.frontmatter!.format, 'toml');
+      expect(emptyOnly.frontmatter!.raw, '');
+      expect(emptyOnly.frontmatter!.entries, isEmpty);
+      expect(emptyOnly.blocks.single, isA<FrontmatterNode>());
+      expect(emptyOnly.toHtml(), '');
+
+      final MarkdownDocument keyedOnly = engine.parse(
+        '+++\ntitle = "Only"\n+++',
+      );
+      expect(keyedOnly.frontmatter, isNotNull);
+      expect(keyedOnly.frontmatter!.entries, <String, Object?>{
+        'title': 'Only',
+      });
+      expect(keyedOnly.blocks.single, isA<FrontmatterNode>());
+      expect(keyedOnly.toHtml(), '');
+    });
+
+    test(
+      'keeps TOML tables open until the end of the block and deep-freezes once',
+      () {
+        // Mutation: freeze a table as soon as its header section ends ->
+        // reopening super-table [a] after [a.b] or adding [items.sub] under
+        // [[items]] throws or drops entries.
+        const String reopenSrc = '''
++++
+[a.b]
+x = 1
+
+[a]
+y = 2
+
+[[items]]
+n = 1
+
+[items.sub]
+k = 2
++++
+
+Body
+''';
+        final MarkdownDocument doc = engine.parse(reopenSrc);
+        final Map<String, Object?> entries = doc.frontmatter!.entries;
+        expect(entries['a'], <String, Object?>{
+          'b': <String, Object?>{'x': 1},
+          'y': 2,
+        });
+        expect(entries['items'], isA<List<Object?>>());
+        final List<Object?> items = entries['items']! as List<Object?>;
+        expect(items, <Object?>[
+          <String, Object?>{
+            'n': 1,
+            'sub': <String, Object?>{'k': 2},
+          },
+        ]);
+        expect(items.single, isA<Map<String, Object?>>());
+        final Map<String, Object?> firstItem =
+            items.single! as Map<String, Object?>;
+
+        expect(() => entries['extra'] = 1, throwsUnsupportedError);
+        expect(() => items.add('extra'), throwsUnsupportedError);
+        expect(() => firstItem['extra'] = 2, throwsUnsupportedError);
+        expect(
+          () => (firstItem['sub']! as Map<String, Object?>)['extra'] = 3,
+          throwsUnsupportedError,
+        );
+        expect(
+          () => (entries['a']! as Map<String, Object?>)['extra'] = 4,
+          throwsUnsupportedError,
+        );
+      },
+    );
+
     test('parses footnotes, repeated refs, and skips unused definitions', () {
       final String source = File(
         '$root/extensions/footnotes.md',

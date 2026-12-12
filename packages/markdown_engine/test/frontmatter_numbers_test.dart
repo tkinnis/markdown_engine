@@ -233,5 +233,100 @@ Body
       expect(_check64(-1, 2, minNegBin), isTrue);
       expect(_check64(-1, 2, overNegBin), isFalse);
     });
+
+    test(
+      'enforces signed 64-bit bounds and 53-bit text preservation on TOML numbers',
+      () {
+        // Mutation: decide TOML integer range with int.tryParse -> rounds
+        // 9007199254740993 and 9223372036854775807 on web and accepts
+        // 9223372036854775808 on web instead of rejecting outside signed 64-bit.
+        final String maxPosBin = '0b${'1' * 63}';
+        final String validToml =
+            '''
++++
+safe_max = 9007199254740991
+safe_min = -9007199254740991
+over_53 = 9007199254740993
+under_53 = -9007199254740993
+max_i64 = 9223372036854775807
+min_i64 = -9223372036854775808
+max_i64_sep = 9_223_372_036_854_775_807
+hex_safe = 0x1FFFFFFFFFFFFF
+hex_max_i64 = 0x7FFFFFFFFFFFFFFF
+oct_max_i64 = 0o777777777777777777777
+bin_max_i64 = $maxPosBin
+neg_zero = -0
+f_inf = inf
+f_pos_inf = +inf
+f_neg_inf = -inf
+f_nan = nan
+f_pos_nan = +nan
+f_neg_nan = -nan
+f_overflow = 1e400
+f_neg_overflow = -1e400
+f_finite = 6.02e23
+f_under_neg = -1_000.2_5e1_0
+f_under_overflow = 1_000e400
++++
+
+Body
+''';
+        final MarkdownDocument first = engine.parse(validToml);
+        final MarkdownDocument second = engine.parse(validToml);
+        expect(first, second);
+        expect(first.hashCode, second.hashCode);
+
+        final Map<String, Object?> entries = first.frontmatter!.entries;
+        expect(entries['safe_max'], isA<int>());
+        expect(entries['safe_max'], 9007199254740991);
+        expect(entries['safe_min'], isA<int>());
+        expect(entries['safe_min'], -9007199254740991);
+        expect(entries['over_53'], '9007199254740993');
+        expect(entries['under_53'], '-9007199254740993');
+        expect(entries['max_i64'], '9223372036854775807');
+        expect(entries['min_i64'], '-9223372036854775808');
+        expect(entries['max_i64_sep'], '9_223_372_036_854_775_807');
+        expect(entries['hex_safe'], isA<int>());
+        expect(entries['hex_safe'], 9007199254740991);
+        expect(entries['hex_max_i64'], '0x7FFFFFFFFFFFFFFF');
+        expect(entries['oct_max_i64'], '0o777777777777777777777');
+        expect(entries['bin_max_i64'], maxPosBin);
+        expect(entries['neg_zero'], 0);
+        expect((entries['neg_zero']! as int).isNegative, isFalse);
+
+        expect(entries['f_inf'], 'inf');
+        expect(entries['f_pos_inf'], '+inf');
+        expect(entries['f_neg_inf'], '-inf');
+        expect(entries['f_nan'], 'nan');
+        expect(entries['f_pos_nan'], '+nan');
+        expect(entries['f_neg_nan'], '-nan');
+        expect(entries['f_overflow'], '1e400');
+        expect(entries['f_neg_overflow'], '-1e400');
+        expect(entries['f_finite'], isA<double>());
+        expect(entries['f_finite'], 6.02e23);
+        expect(entries['f_under_neg'], -1000.25e10);
+        expect(entries['f_under_overflow'], '1_000e400');
+
+        final Map<String, Object?> jsonMap = first.toJson();
+        expect(() => jsonEncode(jsonMap), returnsNormally);
+
+        final List<String> outOfRangeValues = <String>[
+          '9223372036854775808',
+          '-9223372036854775809',
+          '9_223_372_036_854_775_808',
+          '0x8000000000000000',
+          '0o1000000000000000000000',
+          '0b1${'0' * 63}',
+        ];
+        for (final String bad in outOfRangeValues) {
+          final MarkdownDocument invalidDoc = engine.parse(
+            '+++\na = $bad\n+++\n\nBody\n',
+          );
+          expect(invalidDoc.frontmatter, isNotNull, reason: bad);
+          expect(invalidDoc.frontmatter!.entries, isEmpty, reason: bad);
+          expect(invalidDoc.frontmatter!.raw, 'a = $bad', reason: bad);
+        }
+      },
+    );
   });
 }
