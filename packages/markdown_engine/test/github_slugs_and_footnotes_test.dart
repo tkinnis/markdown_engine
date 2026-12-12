@@ -586,8 +586,8 @@ void main() {
           // list/task/footnote markers before table pipes, mishandle `\\|` vs
           // `\\\|` backslash parity, trim non-final paragraph lines with
           // two-space hard breaks, measure ATX headings against raw lineEnd
-          // instead of trailing-trimmed end, ignore `next.lineNumbers` or
-          // leading/trailing Dart-trim whitespace lines (\f/\v/\u00A0) on
+          // instead of trailing-trimmed end, ignore leading/trailing
+          // Dart-trim whitespace lines (\f/\v/\u00A0) on
           // definition-list terms or definitions, fail on dlsub / *[ABBR]: /
           // code-span suffix collisions / <details> / <figure>, gate
           // _finalizeUndefinedFootnoteRefs sort on rawFootnotes.isNotEmpty,

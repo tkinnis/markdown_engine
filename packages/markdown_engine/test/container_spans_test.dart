@@ -1,6 +1,15 @@
 import 'dart:math';
 
 import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/block_parser.dart'
+    show
+        RawBlock,
+        RawBlockQuote,
+        RawCodeBlock,
+        RawDefinitionList,
+        RawList,
+        parseBlocks,
+        recordedTextSourceMap;
 import 'package:markdown_engine/src/document.dart'
     show documentInlineTokenCount;
 import 'package:markdown_engine/src/inline_parser.dart'
@@ -1965,6 +1974,225 @@ void main() {
         ),
         throwsA(isA<AssertionError>()),
       );
+    });
+  });
+
+  group('definition bodies', () {
+    const MarkdownEngine engine = MarkdownEngine();
+
+    /// The container presets with definition lists and footnotes on.
+    final List<(String, MarkdownOptions)> presets = <(String, MarkdownOptions)>[
+      ('extended', const MarkdownOptions.extended()),
+      for (final (String name, MarkdownOptions options) in _containerPresets)
+        (name, options.copyWith(definitionLists: true, footnotes: true)),
+    ];
+
+    /// The blocks a definition's indented continuation parsed into, in every
+    /// definition of [doc], in pre-order: a `.` per nesting level, the
+    /// block's type, the slice of [source] its span covers and its lines. A
+    /// definition's first block, which carries its group's span, is left
+    /// out.
+    List<String> bodyBlocks(MarkdownDocument doc, String source) {
+      final List<String> out = <String>[];
+      void walk(List<MarkdownBlockNode> blocks, int depth) {
+        for (final MarkdownBlockNode block in blocks) {
+          final SourceSpan s = block.span;
+          out.add(
+            '${'.' * depth}${block.runtimeType}:'
+            '${source.substring(s.startOffset, s.endOffset)} '
+            'L${s.startLine}-${s.endLine}',
+          );
+          switch (block) {
+            case BlockQuoteNode(:final List<MarkdownBlockNode> children):
+            case AlertNode(:final List<MarkdownBlockNode> children):
+            case ListItemNode(:final List<MarkdownBlockNode> children):
+              walk(children, depth + 1);
+            case ListNode(:final List<ListItemNode> items):
+              walk(items, depth + 1);
+            default:
+              break;
+          }
+        }
+      }
+
+      for (final MarkdownBlockNode block in doc.blocks) {
+        if (block is DefinitionListNode) {
+          for (final DefinitionGroup group in block.groups) {
+            for (final List<MarkdownBlockNode> def in group.definitions) {
+              walk(def.sublist(1), 0);
+            }
+          }
+        }
+      }
+      return out;
+    }
+
+    test('blocks parsed from a definition body span their own source from '
+        'their first unit to their last, and every inline in them is exact '
+        '(mutations: the body parse forms offsets as the code block start plus '
+        'a body position; a recorder in the body parse copies from the code '
+        'block start plus a body position)', () {
+      final Map<String, List<String>> rows = <String, List<String>>{
+        'Term\n: def\n\n    more *x*\n    line *y*': <String>[
+          'ParagraphNode:more *x*\n    line *y* L4-5',
+        ],
+        // Every body line holds a quote marker.
+        'Term\n: def\n\n    > more *x*\n    > line *y*': <String>[
+          'BlockQuoteNode:> more *x*\n    > line *y* L4-5',
+          '.ParagraphNode:> more *x*\n    > line *y* L4-5',
+        ],
+        'Term\n: def\n\n    > q *z*': <String>[
+          'BlockQuoteNode:> q *z* L4-4',
+          '.ParagraphNode:> q *z* L4-4',
+        ],
+        // A tab ends each line's indentation; the second line keeps one.
+        'Term\n: def\n\n\tmore *x*\n\t\tline *y*': <String>[
+          'ParagraphNode:more *x*\n\t\tline *y* L4-5',
+        ],
+        'Term\n: def\n\n    a *x*\n\n    b *y*\n    - c *z*': <String>[
+          'ParagraphNode:a *x*\n L4-4',
+          'ParagraphNode:b *y*\n L6-6',
+          'ListNode:- c *z* L7-7',
+          '.ListItemNode:- c *z* L7-7',
+          '..ParagraphNode:- c *z* L7-7',
+        ],
+        'Term\n: def\n\n    # h *i*\n    > a\n    b *j*': <String>[
+          'HeadingNode:# h *i*\n L4-4',
+          'BlockQuoteNode:> a\n    b *j* L5-6',
+          '.ParagraphNode:> a\n    b *j* L5-6',
+        ],
+      };
+      for (final (String name, MarkdownOptions options) in presets) {
+        rows.forEach((String source, List<String> want) {
+          final MarkdownDocument doc = engine.parse(source, options: options);
+          final String why = '$name ${source.replaceAll('\n', r'\n')}';
+          expect(bodyBlocks(doc, source), want, reason: why);
+          _expectDocumentExact(doc, source, why);
+        });
+      }
+    });
+
+    test('a table header row in a definition body splits the paragraph above '
+        'it at its own source: the paragraph ends after its line and the '
+        'table starts at the header row (mutations: the split paragraph ends '
+        'at the code block start plus a body position; the table starts at '
+        'the code block start plus a body position)', () {
+      const String source =
+          'Term\n: def\n\n    para *p*\n    | a | b |\n    |---|---|\n'
+          '    | *c* | d |';
+      for (final (String name, MarkdownOptions options) in presets) {
+        final MarkdownDocument doc = engine.parse(source, options: options);
+        final String why = '$name ${source.replaceAll('\n', r'\n')}';
+        expect(bodyBlocks(doc, source), <String>[
+          'ParagraphNode:para *p*\n L4-4',
+          'TableNode:| a | b |\n    |---|---|\n    | *c* | d | L5-7',
+        ], reason: why);
+        // Table cells bind no source map, so only the paragraph's inlines
+        // are held exact here.
+        final ParagraphNode paragraph = doc.blocks
+            .whereType<DefinitionListNode>()
+            .single
+            .groups
+            .single
+            .definitions
+            .single
+            .whereType<ParagraphNode>()
+            .last;
+        _expectExactLeaves(paragraph.children, source, why);
+      }
+    });
+
+    test('a code literal, indented or fenced, maps each unit to its source '
+        'and the spaces left of a partly consumed tab to that tab, in a quote, '
+        'a list item and a definition body (mutations: the spaces recorded as '
+        'a copy of the source from the tab; a fenced literal records no '
+        'map)', () {
+      // Each row: the source, the path of child indexes from the first
+      // top-level block to the code block, its literal and how many of its
+      // units are spaces left of a tab.
+      final List<(String, List<int>, String, int)> rows =
+          <(String, List<int>, String, int)>[
+            ('>\t\tmore *x*', <int>[0], '  more *x*\n', 2),
+            ('>\t\ta\n>\t\tb', <int>[0], '  a\n  b\n', 4),
+            ('>\t\ta\n>\n>\t\tb\n', <int>[0], '  a\n\n  b\n', 4),
+            ('    a\n\tb\n\n    c', <int>[], 'a\nb\n\nc\n', 0),
+            ('- a\n\n\t\t  b\n\t\t  c', <int>[1], '    b\n    c\n', 4),
+            // Fenced literals: a quote's tab kept whole, a list item that
+            // consumes part of a tab, and a fence indent that ends partway
+            // through a tab.
+            ('>\t```\n>\t\tb\n>\t```', <int>[0], '\tb\n', 0),
+            ('- a\n\n  ```\n\t  b\n  ```', <int>[1], '    b\n', 2),
+            ('  ```\n\tb\n  ```', <int>[], '  b\n', 2),
+            // A definition body holding a quote: the body parse records the
+            // tab through the body's map.
+            ('Term\n: def\n\n    >\t\tcode', <int>[1, 0], '  code\n', 2),
+          ];
+      for (final (String source, List<int> path, String literal, int pads)
+          in rows) {
+        final String why = source.replaceAll('\n', r'\n');
+        RawBlock block = parseBlocks(
+          source,
+          const MarkdownOptions.extended(),
+        ).blocks.first;
+        for (final int index in path) {
+          block = switch (block) {
+            RawBlockQuote(:final List<RawBlock> children) => children[index],
+            RawList(:final items) => items.single.children[index],
+            RawDefinitionList(:final groups) =>
+              groups.single.definitions.single[index],
+            _ => throw StateError('$why: no child $index in $block'),
+          };
+        }
+        final RawCodeBlock code = block as RawCodeBlock;
+        expect(code.literal, literal, reason: why);
+        final TextSourceMap map = recordedTextSourceMap(
+          code.span,
+          code.textStartRel,
+          code.textSegs,
+        )!;
+        int padded = 0;
+        for (int p = 0; p < literal.length; p++) {
+          final int start = map.sourceStartOf(p);
+          final String at = '$why at $p';
+          if (start == source.length) {
+            // The line end after the last line, past the end of the source.
+            expect(p, literal.length - 1, reason: at);
+            continue;
+          }
+          if (literal[p] == ' ' && source[start] == '\t') {
+            padded++;
+          } else {
+            expect(source[start], literal[p], reason: at);
+          }
+          expect(map.sourceEndOf(p + 1), start + 1, reason: at);
+        }
+        expect(padded, pads, reason: why);
+      }
+    });
+
+    test('a reference in a definition body spans its own source on its own '
+        'line (mutation: the reference takes the code block start plus its '
+        'body position)', () {
+      // Each row: the source and the line its one reference is on.
+      final List<(String, int)> rows = <(String, int)>[
+        ('Term\n: d\n\n    body [^u]', 4),
+        ('Term\n: d\n\n    a\n    body [^u]', 5),
+        ('Term\n: d\n\n    > a\n    > body [^u]', 5),
+        ('Term\n: d\n\n    > a\n    body [^u]', 5),
+        ('Term\n: d\n\n    # h [^u]', 4),
+        ('Term\n: d\n\n\ta\n\t\tbody [^u]', 5),
+      ];
+      for (final (String name, MarkdownOptions options) in presets) {
+        for (final (String source, int line) in rows) {
+          final MarkdownDocument doc = engine.parse(source, options: options);
+          final String why = '$name ${source.replaceAll('\n', r'\n')}';
+          final SourceSpan span = doc.undefinedFootnoteReferences.single.span;
+          expect(span.startOffset, source.indexOf('[^u]'), reason: why);
+          expect(span.endOffset, source.indexOf('[^u]') + 4, reason: why);
+          expect(span.startLine, line, reason: why);
+          expect(span.endLine, line, reason: why);
+        }
+      }
     });
   });
 
