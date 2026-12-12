@@ -2955,13 +2955,22 @@ final class MarkdownThemeData {
   /// Default fallback theme used when no ancestor theme is configured.
   static const MarkdownThemeData fallback = MarkdownThemeData.light();
 
-  /// Platform monospace fallback chain used for code spans and code blocks.
+  /// Platform monospace fallback chain used for code spans, code blocks and
+  /// their badges, in the view, in the streaming canvas and in the `code` rule
+  /// that [toCss] writes.
+  ///
+  /// The chain follows GitHub's code stack (`ui-monospace, SFMono-Regular,
+  /// SF Mono, Menlo, Consolas, Liberation Mono, monospace`). On macOS and
+  /// Windows no listed face has Arabic glyphs, so Arabic in code falls back to
+  /// the platform's proportional Arabic face and its letters join, as they do
+  /// in a browser. On Linux `monospace` resolves through fontconfig. A host
+  /// whose only installed face from the chain would be Courier New draws
+  /// Latin code in `monospace`.
   static const List<String> defaultCodeFontFallback = <String>[
     'SF Mono',
     'Menlo',
     'Consolas',
     'Roboto Mono',
-    'Courier New',
     'monospace',
   ];
 
