@@ -1,5 +1,7 @@
 // HTML5 named character references and CommonMark numeric entity decoder.
 
+import 'html_block_parser.dart' show HtmlTokenProfile;
+
 /// Decodes an HTML5 named or numeric character reference starting at `&` at
 /// [ampersandIndex] in [source], or returns `null` if invalid.
 ({String text, int nextIndex})? decodeCharacterReference(
@@ -119,71 +121,16 @@ String decodeHtmlEntities(String input) {
     }
     // HTML5 numeric character references (semicolon-optional or >6 hex / >7
     // decimal digits such as leading-zero obfuscations `&#0000000106;`).
-    if (i + 2 < len && input.codeUnitAt(i + 1) == 0x23) {
-      final int marker = input.codeUnitAt(i + 2);
-      if (marker == 0x78 || marker == 0x58) {
-        int j = i + 3;
-        int digits = 0;
-        int value = 0;
-        while (j < len) {
-          final int hex = hexDigitValue(input.codeUnitAt(j));
-          if (hex < 0) {
-            break;
-          }
-          if (value <= 0x10FFFF) {
-            value = (value << 4) | hex;
-            if (value > 0x10FFFF) {
-              value = 0x110000;
-            }
-          }
-          digits++;
-          j++;
-        }
-        if (digits >= 1) {
-          out ??= StringBuffer();
-          if (i > last) {
-            out.write(input.substring(last, i));
-          }
-          out.writeCharCode(_sanitizeDecodedCodePoint(value));
-          if (j < len && input.codeUnitAt(j) == 0x3B) {
-            j++;
-          }
-          i = j;
-          last = i;
-          continue;
-        }
-      } else if (marker >= 0x30 && marker <= 0x39) {
-        int j = i + 2;
-        int digits = 0;
-        int value = 0;
-        while (j < len) {
-          final int cu = input.codeUnitAt(j);
-          if (cu < 0x30 || cu > 0x39) {
-            break;
-          }
-          if (value <= 0x10FFFF) {
-            value = value * 10 + (cu - 0x30);
-            if (value > 0x10FFFF) {
-              value = 0x110000;
-            }
-          }
-          digits++;
-          j++;
-        }
-        if (digits >= 1) {
-          out ??= StringBuffer();
-          if (i > last) {
-            out.write(input.substring(last, i));
-          }
-          out.writeCharCode(_sanitizeDecodedCodePoint(value));
-          if (j < len && input.codeUnitAt(j) == 0x3B) {
-            j++;
-          }
-          i = j;
-          last = i;
-          continue;
-        }
+    final ({int value, int end})? numeric = _scanNumericReference(input, i);
+    if (numeric != null) {
+      out ??= StringBuffer();
+      if (i > last) {
+        out.write(input.substring(last, i));
       }
+      out.writeCharCode(_sanitizeDecodedCodePoint(numeric.value));
+      i = numeric.end;
+      last = i;
+      continue;
     }
     i++;
   }
@@ -195,6 +142,318 @@ String decodeHtmlEntities(String input) {
   }
   return out.toString();
 }
+
+/// Decodes character references in raw HTML [text] under [profile], applying
+/// HTML5 attribute-value rules when [attribute] is `true`.
+String decodeRawHtmlEntities(
+  String text,
+  HtmlTokenProfile profile, {
+  required bool attribute,
+}) {
+  if (profile == HtmlTokenProfile.legacy) {
+    return decodeHtmlEntities(text);
+  }
+  if (!text.contains('&')) {
+    return text;
+  }
+  StringBuffer? out;
+  int last = 0;
+  int i = 0;
+  final int len = text.length;
+  while (i < len) {
+    if (text.codeUnitAt(i) != 0x26) {
+      i++;
+      continue;
+    }
+    if (i + 1 >= len) {
+      break;
+    }
+    final int next = text.codeUnitAt(i + 1);
+    if (next == 0x23) {
+      final ({int value, int end})? numeric = _scanNumericReference(text, i);
+      if (numeric != null) {
+        out ??= StringBuffer();
+        if (i > last) {
+          out.write(text.substring(last, i));
+        }
+        out.writeCharCode(_decodeHtml5NumericCodePoint(numeric.value));
+        i = numeric.end;
+        last = i;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (_isAsciiLetter(next)) {
+      final int scanLimit = i + 33 < len ? i + 33 : len;
+      int k = i + 2;
+      while (k < scanLimit && _isAsciiAlnum(text.codeUnitAt(k))) {
+        k++;
+      }
+      if (k - (i + 1) <= 31 && k < len && text.codeUnitAt(k) == 0x3B) {
+        final String? decoded = html5Entities[text.substring(i + 1, k)];
+        if (decoded != null) {
+          out ??= StringBuffer();
+          if (i > last) {
+            out.write(text.substring(last, i));
+          }
+          out.write(decoded);
+          i = k + 1;
+          last = i;
+          continue;
+        }
+      }
+      final int maxLegacyEnd = k < i + 7 ? k : i + 7;
+      bool matchedLegacy = false;
+      for (int m = maxLegacyEnd; m >= i + 3; m--) {
+        final String candidate = text.substring(i + 1, m);
+        if (html5LegacyEntityNames.contains(candidate)) {
+          if (attribute && m < len) {
+            final int afterCu = text.codeUnitAt(m);
+            if (afterCu == 0x3D || _isAsciiAlnum(afterCu)) {
+              break;
+            }
+          }
+          out ??= StringBuffer();
+          if (i > last) {
+            out.write(text.substring(last, i));
+          }
+          out.write(html5Entities[candidate]!);
+          i = m;
+          last = i;
+          matchedLegacy = true;
+          break;
+        }
+      }
+      if (matchedLegacy) {
+        continue;
+      }
+      i = k;
+      continue;
+    }
+    i++;
+  }
+  if (out == null) {
+    return text;
+  }
+  if (last < len) {
+    out.write(text.substring(last));
+  }
+  return out.toString();
+}
+
+/// Scans a semicolon-optional hexadecimal (`&#x...` / `&#X...`) or decimal
+/// (`&#0...`) numeric character reference starting at `&` at [ampersand] in
+/// [text], returning the code-point value clamped to `0x110000` and the index
+/// after the optional trailing `;`, or `null` when no digit follows.
+({int value, int end})? _scanNumericReference(String text, int ampersand) {
+  final int len = text.length;
+  if (ampersand + 2 >= len || text.codeUnitAt(ampersand + 1) != 0x23) {
+    return null;
+  }
+  final int marker = text.codeUnitAt(ampersand + 2);
+  if (marker == 0x78 || marker == 0x58) {
+    int j = ampersand + 3;
+    int digits = 0;
+    int value = 0;
+    while (j < len) {
+      final int hex = hexDigitValue(text.codeUnitAt(j));
+      if (hex < 0) {
+        break;
+      }
+      if (value <= 0x10FFFF) {
+        value = (value << 4) | hex;
+        if (value > 0x10FFFF) {
+          value = 0x110000;
+        }
+      }
+      digits++;
+      j++;
+    }
+    if (digits == 0) {
+      return null;
+    }
+    if (j < len && text.codeUnitAt(j) == 0x3B) {
+      j++;
+    }
+    return (value: value, end: j);
+  }
+  if (marker >= 0x30 && marker <= 0x39) {
+    int j = ampersand + 2;
+    int value = 0;
+    while (j < len) {
+      final int cu = text.codeUnitAt(j);
+      if (cu < 0x30 || cu > 0x39) {
+        break;
+      }
+      if (value <= 0x10FFFF) {
+        value = value * 10 + (cu - 0x30);
+        if (value > 0x10FFFF) {
+          value = 0x110000;
+        }
+      }
+      j++;
+    }
+    if (j < len && text.codeUnitAt(j) == 0x3B) {
+      j++;
+    }
+    return (value: value, end: j);
+  }
+  return null;
+}
+
+int _decodeHtml5NumericCodePoint(int value) {
+  if (value >= 0x80 && value <= 0x9F) {
+    return _html5C1Replacements[value - 0x80];
+  }
+  return _sanitizeDecodedCodePoint(value);
+}
+
+const List<int> _html5C1Replacements = <int>[
+  0x20AC, // 0x80
+  0x0081, // 0x81
+  0x201A, // 0x82
+  0x0192, // 0x83
+  0x201E, // 0x84
+  0x2026, // 0x85
+  0x2020, // 0x86
+  0x2021, // 0x87
+  0x02C6, // 0x88
+  0x2030, // 0x89
+  0x0160, // 0x8A
+  0x2039, // 0x8B
+  0x0152, // 0x8C
+  0x008D, // 0x8D
+  0x017D, // 0x8E
+  0x008F, // 0x8F
+  0x0090, // 0x90
+  0x2018, // 0x91
+  0x2019, // 0x92
+  0x201C, // 0x93
+  0x201D, // 0x94
+  0x2022, // 0x95
+  0x2013, // 0x96
+  0x2014, // 0x97
+  0x02DC, // 0x98
+  0x2122, // 0x99
+  0x0161, // 0x9A
+  0x203A, // 0x9B
+  0x0153, // 0x9C
+  0x009D, // 0x9D
+  0x017E, // 0x9E
+  0x0178, // 0x9F
+];
+
+/// WHATWG HTML5 named character references that decode without a trailing
+/// semicolon (`106` legacy names).
+const Set<String> html5LegacyEntityNames = <String>{
+  'AElig',
+  'AMP',
+  'Aacute',
+  'Acirc',
+  'Agrave',
+  'Aring',
+  'Atilde',
+  'Auml',
+  'COPY',
+  'Ccedil',
+  'ETH',
+  'Eacute',
+  'Ecirc',
+  'Egrave',
+  'Euml',
+  'GT',
+  'Iacute',
+  'Icirc',
+  'Igrave',
+  'Iuml',
+  'LT',
+  'Ntilde',
+  'Oacute',
+  'Ocirc',
+  'Ograve',
+  'Oslash',
+  'Otilde',
+  'Ouml',
+  'QUOT',
+  'REG',
+  'THORN',
+  'Uacute',
+  'Ucirc',
+  'Ugrave',
+  'Uuml',
+  'Yacute',
+  'aacute',
+  'acirc',
+  'acute',
+  'aelig',
+  'agrave',
+  'amp',
+  'aring',
+  'atilde',
+  'auml',
+  'brvbar',
+  'ccedil',
+  'cedil',
+  'cent',
+  'copy',
+  'curren',
+  'deg',
+  'divide',
+  'eacute',
+  'ecirc',
+  'egrave',
+  'eth',
+  'euml',
+  'frac12',
+  'frac14',
+  'frac34',
+  'gt',
+  'iacute',
+  'icirc',
+  'iexcl',
+  'igrave',
+  'iquest',
+  'iuml',
+  'laquo',
+  'lt',
+  'macr',
+  'micro',
+  'middot',
+  'nbsp',
+  'not',
+  'ntilde',
+  'oacute',
+  'ocirc',
+  'ograve',
+  'ordf',
+  'ordm',
+  'oslash',
+  'otilde',
+  'ouml',
+  'para',
+  'plusmn',
+  'pound',
+  'quot',
+  'raquo',
+  'reg',
+  'sect',
+  'shy',
+  'sup1',
+  'sup2',
+  'sup3',
+  'szlig',
+  'thorn',
+  'times',
+  'uacute',
+  'ucirc',
+  'ugrave',
+  'uml',
+  'uuml',
+  'yacute',
+  'yen',
+  'yuml',
+};
 
 int _sanitizeDecodedCodePoint(int value) =>
     (value == 0 || value > 0x10FFFF || (value >= 0xD800 && value <= 0xDFFF))

@@ -16,7 +16,10 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart'
     show rawAnchorHasExplicitId, rawLinkAnchorId, rawLinkAnchorName;
 // ignore: implementation_imports
-import 'package:markdown_engine/src/entities.dart' show decodeHtmlEntities;
+import 'package:markdown_engine/src/entities.dart' show decodeRawHtmlEntities;
+// ignore: implementation_imports
+import 'package:markdown_engine/src/html_block_parser.dart'
+    show HtmlTokenProfile, htmlTokenProfileFor;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/security.dart'
     show SrcsetCandidate, parseSrcsetCandidates;
@@ -1662,20 +1665,26 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     return recognizer;
   }
 
-  static bool _containsVisualMediaInline(List<MarkdownInlineNode> nodes) {
+  static bool _containsVisualMediaInline(
+    List<MarkdownInlineNode> nodes, {
+    required bool resolveHtml,
+  }) {
     for (final MarkdownInlineNode node in nodes) {
-      if (_nodeContainsVisualMedia(node)) {
+      if (_nodeContainsVisualMedia(node, resolveHtml: resolveHtml)) {
         return true;
       }
     }
     return false;
   }
 
-  static bool _nodeContainsVisualMedia(MarkdownInlineNode node) {
+  static bool _nodeContainsVisualMedia(
+    MarkdownInlineNode node, {
+    required bool resolveHtml,
+  }) {
     return switch (node) {
       ImageNode() || PictureInlineNode() => true,
       RawHtmlInlineNode(:final String html) =>
-        tryParseHtmlImageTag(html) != null,
+        tryParseHtmlImageTag(html, resolveHtml: resolveHtml) != null,
       EmphasisNode(:final List<MarkdownInlineNode> children) ||
       StrongNode(:final List<MarkdownInlineNode> children) ||
       StrikethroughNode(:final List<MarkdownInlineNode> children) ||
@@ -1686,7 +1695,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       KbdInlineNode(:final List<MarkdownInlineNode> children) ||
       AbbrInlineNode(
         :final List<MarkdownInlineNode> children,
-      ) => _containsVisualMediaInline(children),
+      ) => _containsVisualMediaInline(children, resolveHtml: resolveHtml),
       TextNode() ||
       SoftBreakNode() ||
       HardBreakNode() ||
@@ -1884,6 +1893,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
               nodes,
               start,
               limit,
+              resolveHtml: widget.resolveHtml,
             );
             final int? closeIndex = rawPairCloseByOpen[i];
             if (closeIndex != null && closeIndex < limit) {
@@ -1928,6 +1938,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
               nodes,
               start,
               limit,
+              resolveHtml: widget.resolveHtml,
             );
             final int? closeIndex = rawPairCloseByOpen[i];
             if (closeIndex != null && closeIndex < limit) {
@@ -2111,7 +2122,8 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       TextStyle childStyle,
     ) {
       final bool hasChildMedia =
-          underlineLinkText && _containsVisualMediaInline(children);
+          underlineLinkText &&
+          _containsVisualMediaInline(children, resolveHtml: widget.resolveHtml);
       final TextStyle resolvedStyle = hasChildMedia
           ? childStyle
           : _applyLinkUnderline(childStyle, underlineLinkText);
@@ -2871,7 +2883,10 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     }
 
     final Color linkColor = widget.theme.effectiveLinkColor;
-    final bool hasVisualMedia = _containsVisualMediaInline(node.children);
+    final bool hasVisualMedia = _containsVisualMediaInline(
+      node.children,
+      resolveHtml: widget.resolveHtml,
+    );
     final TextStyle linkStyle = hasVisualMedia
         ? style.copyWith(color: linkColor)
         : _applyLinkUnderline(style.copyWith(color: linkColor), true);
@@ -3705,12 +3720,15 @@ final RegExp _rawHtmlAttrPattern = RegExp(
 );
 
 /// Extracts an [ImageNode] when [rawHtml] is a standalone HTML `<img>` tag.
-ImageNode? tryParseHtmlImageTag(String rawHtml) {
+ImageNode? tryParseHtmlImageTag(String rawHtml, {bool resolveHtml = false}) {
   final RegExpMatch? tagMatch = _rawImgTagPattern.firstMatch(rawHtml.trim());
   if (tagMatch == null) {
     return null;
   }
   final String attrs = tagMatch.group(1) ?? '';
+  final HtmlTokenProfile profile = htmlTokenProfileFor(
+    resolveHtml: resolveHtml,
+  );
   String? src;
   String alt = '';
   String? title;
@@ -3719,8 +3737,10 @@ ImageNode? tryParseHtmlImageTag(String rawHtml) {
 
   for (final RegExpMatch match in _rawHtmlAttrPattern.allMatches(attrs)) {
     final String name = (match.group(1) ?? '').toLowerCase();
-    final String value = decodeHtmlEntities(
+    final String value = decodeRawHtmlEntities(
       match.group(2) ?? match.group(3) ?? match.group(4) ?? '',
+      profile,
+      attribute: true,
     );
     switch (name) {
       case 'src':
@@ -3762,8 +3782,9 @@ const int _maxInlineHtmlDepth = 32;
 Map<int, int> _computeRawHtmlPairCloses(
   List<MarkdownInlineNode> nodes,
   int start,
-  int limit,
-) {
+  int limit, {
+  bool resolveHtml = false,
+}) {
   final Map<int, int> closeByOpen = <int, int>{};
   final List<int> subStack = <int>[];
   final List<int> supStack = <int>[];
@@ -3774,7 +3795,10 @@ Map<int, int> _computeRawHtmlPairCloses(
     if (candidate is! RawHtmlInlineNode) {
       continue;
     }
-    switch (_parseRawHtmlDirective(candidate.html).kind) {
+    switch (_parseRawHtmlDirective(
+      candidate.html,
+      resolveHtml: resolveHtml,
+    ).kind) {
       case _RawHtmlDirectiveKind.openSubscript:
         subStack.add(i);
       case _RawHtmlDirectiveKind.closeSubscript:
@@ -3818,7 +3842,12 @@ String _inlinesSliceToPlainText(
   return out.toString();
 }
 
-_RawHtmlDirective _parseAbbrOpenDirective(String rawHtml, int start, int end) {
+_RawHtmlDirective _parseAbbrOpenDirective(
+  String rawHtml,
+  int start,
+  int end,
+  HtmlTokenProfile profile,
+) {
   int i = start;
   String? title;
   bool selfClosing = false;
@@ -3887,7 +3916,7 @@ _RawHtmlDirective _parseAbbrOpenDirective(String rawHtml, int start, int end) {
       }
     }
     if (attrName == 'title' && title == null) {
-      title = decodeHtmlEntities(rawVal).trim();
+      title = decodeRawHtmlEntities(rawVal, profile, attribute: true).trim();
     }
   }
 
@@ -4060,7 +4089,12 @@ _RawHtmlDirective _parseRawHtmlDirective(
       if (isClosing) {
         return const _RawHtmlDirective(_RawHtmlDirectiveKind.closeAbbr);
       }
-      return _parseAbbrOpenDirective(rawHtml, pos, len - 1);
+      return _parseAbbrOpenDirective(
+        rawHtml,
+        pos,
+        len - 1,
+        htmlTokenProfileFor(resolveHtml: resolveHtml),
+      );
     case 'a':
       if (isClosing) {
         return _RawHtmlDirective.none;

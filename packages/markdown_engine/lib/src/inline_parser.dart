@@ -5102,7 +5102,11 @@ final class _InlineScanner {
             _matchesCaseInsensitiveAt(input, htmlEnd, '</a>')) {
           final String rawId =
               (anchorMatch.group(1) ?? anchorMatch.group(2)) ?? '';
-          final String id = decodeHtmlEntities(rawId);
+          final String id = decodeRawHtmlEntities(
+            rawId,
+            htmlTokenProfileOf(options),
+            attribute: true,
+          );
           if (id.isNotEmpty) {
             _appendActiveItem(
               _InlineItem.node(
@@ -5242,11 +5246,20 @@ final class _InlineScanner {
     final RegExpMatch? altMatch = _pictureAltPattern.firstMatch(
       imgMatch.group(0)!,
     );
-    final String rawLight = decodeHtmlEntities(imgMatch.group(1)!);
-    final String rawDark = decodeHtmlEntities(darkMatch.group(1)!);
+    final HtmlTokenProfile profile = htmlTokenProfileOf(options);
+    final String rawLight = decodeRawHtmlEntities(
+      imgMatch.group(1)!,
+      profile,
+      attribute: true,
+    );
+    final String rawDark = decodeRawHtmlEntities(
+      darkMatch.group(1)!,
+      profile,
+      attribute: true,
+    );
     final String alt = altMatch == null
         ? ''
-        : decodeHtmlEntities(altMatch.group(1)!);
+        : decodeRawHtmlEntities(altMatch.group(1)!, profile, attribute: true);
     return PictureInlineNode(
       lightSource: resolver._sanitizeDestination(rawLight),
       darkSource: resolver._sanitizeSrcset(rawDark),
@@ -5267,6 +5280,7 @@ final class _InlineScanner {
     String? heightText;
     String? align;
     final bool resolveHtml = options.resolveHtml;
+    final HtmlTokenProfile profile = htmlTokenProfileOf(options);
 
     while (i < len) {
       while (i < len && _isInlineHtmlWs(rawHtml.codeUnitAt(i))) {
@@ -5326,7 +5340,11 @@ final class _InlineScanner {
           }
         }
       }
-      final String decoded = decodeHtmlEntities(value);
+      final String decoded = decodeRawHtmlEntities(
+        value,
+        profile,
+        attribute: true,
+      );
       switch (name) {
         case 'src':
           src = decoded;
@@ -7637,6 +7655,7 @@ final class _InlineHtmlStackBuilder {
   final List<int> _mdFrameIndex = <int>[];
 
   MarkdownOptions get options => resolver.options;
+  HtmlTokenProfile get _profile => htmlTokenProfileOf(options);
 
   List<MarkdownInlineNode> finish() {
     while (_stack.length > 1) {
@@ -8134,7 +8153,11 @@ final class _InlineHtmlStackBuilder {
         if (val == null) {
           continue;
         }
-        final String decoded = decodeHtmlEntities(val);
+        final String decoded = decodeRawHtmlEntities(
+          val,
+          _profile,
+          attribute: true,
+        );
         switch (attr.name) {
           case 'href':
             rawHref ??= decoded;
@@ -8246,7 +8269,7 @@ final class _InlineHtmlStackBuilder {
         return null;
       }
       final String cleaned = truncateAtC0Control(
-        decodeHtmlEntities(val),
+        decodeRawHtmlEntities(val, _profile, attribute: true),
       ).trim();
       return cleaned.isEmpty ? null : cleaned;
     }
@@ -8284,7 +8307,11 @@ final class _InlineHtmlStackBuilder {
           ..write(lowerName);
         continue;
       }
-      final String decoded = decodeHtmlEntities(rawVal);
+      final String decoded = decodeRawHtmlEntities(
+        rawVal,
+        _profile,
+        attribute: true,
+      );
       if (lowerName == 'cite') {
         final String trimmedUrl = decoded.trim();
         if (trimmedUrl.isEmpty ||

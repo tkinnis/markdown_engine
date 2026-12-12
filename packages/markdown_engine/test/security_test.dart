@@ -620,4 +620,277 @@ void main() {
       },
     );
   });
+
+  group('Entity-encoded URI schemes and authored URI attributes', () {
+    test('decodes character references in href and src before URL policy '
+        'evaluation and re-escapes decoded safe attributes in export', () {
+      // Mutations:
+      // (a) Run the URL policy on the undecoded attribute value.
+      // (b) Write the raw undecoded attribute in the HTML export.
+      const String maliciousBlock =
+          '<div>'
+          '<a href="javascript&colon;alert(1)">colon link</a> '
+          '<a href="java&Tab;script:alert(1)">tab link</a> '
+          '<img src="javascript&colon;alert(1)" alt="colon img"> '
+          '<img src="java&Tab;script:alert(1)" alt="tab img">'
+          '</div>\n';
+      const String maliciousInline =
+          'Inline '
+          '<a href="javascript&colon;alert(1)">colon link</a> '
+          '<a href="java&Tab;script:alert(1)">tab link</a> '
+          '<img src="javascript&colon;alert(1)" alt="colon img"> '
+          '<img src="java&Tab;script:alert(1)" alt="tab img">.\n';
+
+      for (final MarkdownOptions opts in <MarkdownOptions>[
+        const MarkdownOptions.github(),
+        const MarkdownOptions.githubComment(),
+      ]) {
+        final MarkdownDocument blockDoc = engine.parse(
+          maliciousBlock,
+          options: opts,
+        );
+        final String blockHtml = blockDoc.toHtml();
+        expect(blockHtml.toLowerCase(), isNot(contains('javascript')));
+        expect(blockHtml, isNot(contains('href=')));
+        expect(blockHtml, isNot(contains('src=')));
+        expect(blockDoc.remoteImageAddresses, isEmpty);
+
+        final ParagraphNode resolvedPara =
+            (blockDoc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+                as ParagraphNode;
+        final List<LinkNode> blockLinks = resolvedPara.children
+            .whereType<LinkNode>()
+            .toList();
+        final List<ImageNode> blockImages = resolvedPara.children
+            .whereType<ImageNode>()
+            .toList();
+        expect(blockLinks, hasLength(2));
+        expect(blockImages, hasLength(2));
+        for (final LinkNode link in blockLinks) {
+          expect(link.destination, isEmpty);
+        }
+        for (final ImageNode img in blockImages) {
+          expect(img.destination, isEmpty);
+        }
+
+        final MarkdownDocument inlineDoc = engine.parse(
+          maliciousInline,
+          options: opts,
+        );
+        final String inlineHtml = inlineDoc.toHtml();
+        expect(inlineHtml.toLowerCase(), isNot(contains('javascript')));
+        expect(inlineHtml, isNot(contains('href=')));
+        expect(inlineHtml, isNot(contains('src=')));
+        expect(inlineDoc.remoteImageAddresses, isEmpty);
+
+        final ParagraphNode inlinePara =
+            inlineDoc.blocks.single as ParagraphNode;
+        for (final LinkNode link in inlinePara.children.whereType<LinkNode>()) {
+          expect(link.destination, isEmpty);
+        }
+        for (final ImageNode img
+            in inlinePara.children.whereType<ImageNode>()) {
+          expect(img.destination, isEmpty);
+        }
+
+        // Safe entity-encoded attribute values decode first and re-escape.
+        final MarkdownDocument safeExportDoc = engine.parse(
+          '<div><a href="https://example.com/?q=it&apos;s&amp;k=1&amp">'
+          'safe</a></div>\n',
+          options: opts,
+        );
+        expect(
+          safeExportDoc.toHtml(),
+          '<div>\n<a href="https://example.com/?q=it\'s&amp;k=1&amp;">'
+          'safe</a></div>\n',
+        );
+        final ParagraphNode safePara =
+            (safeExportDoc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+                as ParagraphNode;
+        expect(
+          (safePara.children.single as LinkNode).destination,
+          "https://example.com/?q=it's&k=1&",
+        );
+      }
+
+      // Default MarkdownOptions() (legacy profile): inline AST and sanitized
+      // export block entity-obfuscated javascript schemes too.
+      final MarkdownDocument defaultInlineDoc = engine.parse(maliciousInline);
+      expect(defaultInlineDoc.remoteImageAddresses, isEmpty);
+      final ParagraphNode defaultPara =
+          defaultInlineDoc.blocks.single as ParagraphNode;
+      for (final ImageNode img in defaultPara.children.whereType<ImageNode>()) {
+        expect(img.destination, isEmpty);
+      }
+      final String defaultInlineHtml = defaultInlineDoc.toHtml(
+        sanitizeHtml: true,
+      );
+      expect(defaultInlineHtml.toLowerCase(), isNot(contains('javascript')));
+      expect(defaultInlineHtml, isNot(contains('href=')));
+      expect(defaultInlineHtml, isNot(contains('src=')));
+
+      final MarkdownDocument defaultBlockDoc = engine.parse(maliciousBlock);
+      expect(defaultBlockDoc.remoteImageAddresses, isEmpty);
+      final ParagraphNode defaultBlockPara =
+          (defaultBlockDoc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+              as ParagraphNode;
+      for (final LinkNode link
+          in defaultBlockPara.children.whereType<LinkNode>()) {
+        expect(link.destination, isEmpty);
+      }
+      final String defaultBlockHtml = defaultBlockDoc.toHtml(
+        sanitizeHtml: true,
+      );
+      expect(defaultBlockHtml.toLowerCase(), isNot(contains('javascript')));
+      expect(defaultBlockHtml, isNot(contains('href=')));
+      expect(defaultBlockHtml, isNot(contains('src=')));
+    });
+
+    test('stores authored href, src, and name in HTML-block and paragraph AST '
+        'nodes and writes HTML-block attributes without percent-escaping', () {
+      // Mutation: percent-escape URI attributes in the HTML-block export or in
+      // the AST.
+      const String captureSource =
+          '<a href="https://example.com/a b">space href</a>\n'
+          '\n'
+          '<a href="https://example.com/\u00E9t\u00E9">non-ascii href</a>\n'
+          '\n'
+          '<img src="i m.png" alt="space src">\n'
+          '\n'
+          '<img src="\u00FC.png" alt="non-ascii src">\n'
+          '\n'
+          '<a name="a b">space name</a>\n'
+          '\n'
+          '<a name="\u00E9">non-ascii name</a>\n'
+          '\n'
+          'Inline: <a href="https://example.com/a b">space</a> '
+          '<a href="https://example.com/\u00E9">na</a> '
+          '<img src="i m.png"> <img src="\u00FC.png"> '
+          '<a name="c d">n</a> <a name="\u00FC">n2</a>\n';
+
+      const String blockHtmlSource =
+          '<div>'
+          '<a href="https://example.com/a b">space href</a> '
+          '<a href="https://example.com/\u00E9t\u00E9">non-ascii href</a> '
+          '<img src="i m.png" alt="space src"> '
+          '<img src="\u00FC.png" alt="non-ascii src"> '
+          '<a name="a b">space name</a> '
+          '<a name="\u00E9">non-ascii name</a>'
+          '</div>\n';
+
+      for (final MarkdownOptions opts in <MarkdownOptions>[
+        const MarkdownOptions.github(),
+        const MarkdownOptions.githubComment(),
+      ]) {
+        final MarkdownDocument doc = engine.parse(captureSource, options: opts);
+        expect(doc.blocks, hasLength(7));
+
+        final LinkNode link0 =
+            (doc.blocks[0] as ParagraphNode).children.single as LinkNode;
+        expect(link0.destination, 'https://example.com/a b');
+
+        final LinkNode link1 =
+            (doc.blocks[1] as ParagraphNode).children.single as LinkNode;
+        expect(link1.destination, 'https://example.com/\u00E9t\u00E9');
+
+        final ParagraphNode imgPara2 =
+            (doc.blocks[2] as HtmlBlockNode).resolvedBlocks.single
+                as ParagraphNode;
+        final ImageNode img2 = imgPara2.children.single as ImageNode;
+        expect(img2.destination, 'i m.png');
+
+        final ParagraphNode imgPara3 =
+            (doc.blocks[3] as HtmlBlockNode).resolvedBlocks.single
+                as ParagraphNode;
+        final ImageNode img3 = imgPara3.children.single as ImageNode;
+        expect(img3.destination, '\u00FC.png');
+
+        final ParagraphNode anchorPara4 = doc.blocks[4] as ParagraphNode;
+        final AnchorInlineNode anchor4 =
+            anchorPara4.children.single as AnchorInlineNode;
+        expect(anchor4.name, 'a b');
+
+        final ParagraphNode anchorPara5 = doc.blocks[5] as ParagraphNode;
+        final AnchorInlineNode anchor5 =
+            anchorPara5.children.single as AnchorInlineNode;
+        expect(anchor5.name, '\u00E9');
+
+        final ParagraphNode inlinePara = doc.blocks[6] as ParagraphNode;
+        expect(
+          inlinePara.children
+              .whereType<LinkNode>()
+              .map((LinkNode n) => n.destination)
+              .toList(),
+          <String>['https://example.com/a b', 'https://example.com/\u00E9'],
+        );
+        expect(
+          inlinePara.children
+              .whereType<ImageNode>()
+              .map((ImageNode n) => n.destination)
+              .toList(),
+          <String>['i m.png', '\u00FC.png'],
+        );
+        expect(
+          inlinePara.children
+              .whereType<AnchorInlineNode>()
+              .map((AnchorInlineNode n) => n.name)
+              .toList(),
+          <String?>['c d', '\u00FC'],
+        );
+
+        final String exportedCapture = doc.toHtml();
+        final List<String> captureLines = exportedCapture.trimRight().split(
+          '\n',
+        );
+        expect(captureLines, hasLength(7));
+        expect(captureLines[2], '<img src="i m.png" alt="space src">');
+        expect(captureLines[3], '<img src="\u00FC.png" alt="non-ascii src">');
+        expect(
+          captureLines[4],
+          '<p><a name="user-content-a b">space name</a></p>',
+        );
+        expect(
+          captureLines[5],
+          '<p><a name="user-content-\u00E9">non-ascii name</a></p>',
+        );
+        expect(captureLines[6], contains('<a name="user-content-c d">n</a>'));
+        expect(
+          captureLines[6],
+          contains('<a name="user-content-\u00FC">n2</a>'),
+        );
+
+        // HTML block export and AST for all three attributes (`href`, `src`,
+        // `name`).
+        final MarkdownDocument blockDoc = engine.parse(
+          blockHtmlSource,
+          options: opts,
+        );
+        final String blockHtml = blockDoc.toHtml();
+        expect(blockHtml, contains('href="https://example.com/a b"'));
+        expect(blockHtml, contains('href="https://example.com/\u00E9t\u00E9"'));
+        expect(blockHtml, contains('src="i m.png"'));
+        expect(blockHtml, contains('src="\u00FC.png"'));
+        expect(blockHtml, contains('name="user-content-a b"'));
+        expect(blockHtml, contains('name="user-content-\u00E9"'));
+      }
+
+      // Raw inline HTML export under sanitizeRawHtml preserves authored URI
+      // attributes without percent-escaping.
+      final MarkdownDocument rawSanitizedDoc = engine.parse(
+        captureSource,
+        options: const MarkdownOptions.gfm(sanitizeHtml: true),
+      );
+      final String rawSanitizedHtml = rawSanitizedDoc.toHtml();
+      expect(rawSanitizedHtml, contains('href="https://example.com/a b"'));
+      expect(
+        rawSanitizedHtml,
+        contains('href="https://example.com/\u00E9t\u00E9"'),
+      );
+      expect(rawSanitizedHtml, contains('href="https://example.com/\u00E9"'));
+      expect(rawSanitizedHtml, contains('src="i m.png"'));
+      expect(rawSanitizedHtml, contains('src="\u00FC.png"'));
+      expect(rawSanitizedHtml, contains('name="c d"'));
+      expect(rawSanitizedHtml, contains('name="\u00FC"'));
+    });
+  });
 }

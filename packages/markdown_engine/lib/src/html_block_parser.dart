@@ -164,7 +164,10 @@ ResolvedHtmlFragment parseHtmlBlockFragment(
       return converted;
     }
   }
-  final String plain = _extractPlainTextFromTokens(tokens);
+  final String plain = _extractPlainTextFromTokens(
+    tokens,
+    htmlTokenProfileOf(options),
+  );
   return plain.isEmpty
       ? ResolvedHtmlFragment.empty
       : ResolvedHtmlFragment(
@@ -2002,12 +2005,17 @@ final List<_HtmlCloseRule> _closeRules =
       return rules;
     });
 
-String _extractPlainTextFromTokens(List<_HtmlToken> tokens) {
+String _extractPlainTextFromTokens(
+  List<_HtmlToken> tokens,
+  HtmlTokenProfile profile,
+) {
   StringBuffer? out;
   for (int i = 0; i < tokens.length; i++) {
     final _HtmlToken token = tokens[i];
     if (token.kind == _HtmlTokenKind.text) {
-      (out ??= StringBuffer()).write(decodeHtmlEntities(token.rawText));
+      (out ??= StringBuffer()).write(
+        decodeRawHtmlEntities(token.rawText, profile, attribute: false),
+      );
     }
   }
   return out == null ? '' : out.toString().trim();
@@ -2266,6 +2274,27 @@ List<_HtmlToken> _tokenizeHtml(
   return tokenizer.tokens;
 }
 
+/// Tokenization profile for raw HTML text, tags, and attributes.
+enum HtmlTokenProfile {
+  /// HTML5 tokenization rules, selected when `resolveHtml` is enabled.
+  html5,
+
+  /// Per-block legacy tokenization rules, selected when `resolveHtml` is
+  /// disabled.
+  legacy,
+}
+
+/// Returns the [HtmlTokenProfile] for [o], determined by
+/// [MarkdownOptions.resolveHtml] alone.
+HtmlTokenProfile htmlTokenProfileOf(MarkdownOptions o) =>
+    htmlTokenProfileFor(resolveHtml: o.resolveHtml);
+
+/// Returns the [HtmlTokenProfile] for a document parsed with
+/// `MarkdownOptions.resolveHtml` set to [resolveHtml]: [HtmlTokenProfile.html5]
+/// when it is `true`, [HtmlTokenProfile.legacy] otherwise.
+HtmlTokenProfile htmlTokenProfileFor({required bool resolveHtml}) =>
+    resolveHtml ? HtmlTokenProfile.html5 : HtmlTokenProfile.legacy;
+
 /// Reads the tokens of one HTML text, one construct at a time.
 ///
 /// The tokens a step reads, and where the next step begins, depend only on
@@ -2278,10 +2307,11 @@ final class _HtmlTokenizer {
     this.gfmTagFilter = false,
     required this.trackSpans,
     this.keptAttributes,
-  });
+  }) : profile = htmlTokenProfileFor(resolveHtml: resolveHtml);
 
   final String html;
   final bool resolveHtml;
+  final HtmlTokenProfile profile;
   final bool gfmTagFilter;
   final bool trackSpans;
 
@@ -2560,7 +2590,11 @@ final class _HtmlTokenizer {
               }
             }
             if (keepsAttributes) {
-              attrValue = decodeHtmlEntities(html.substring(valStart, i));
+              attrValue = decodeRawHtmlEntities(
+                html.substring(valStart, i),
+                profile,
+                attribute: true,
+              );
             }
             if (i < len && html.codeUnitAt(i) == q) {
               i++;
@@ -2575,7 +2609,11 @@ final class _HtmlTokenizer {
               i++;
             }
             if (keepsAttributes) {
-              attrValue = decodeHtmlEntities(html.substring(valStart, i));
+              attrValue = decodeRawHtmlEntities(
+                html.substring(valStart, i),
+                profile,
+                attribute: true,
+              );
             }
           }
         }
@@ -3360,6 +3398,7 @@ final class _HtmlAstBuilder {
   final MarkdownUrlPolicy urlPolicy;
 
   bool get _resolveHtml => options.resolveHtml;
+  HtmlTokenProfile get _profile => htmlTokenProfileOf(options);
   MarkdownUrlPolicy get _imageUrlPolicy => options.effectiveImageUrlPolicy;
 
   /// Whether the tag set keeps the phrasing tag [tag] that GitHub's set
@@ -4435,6 +4474,7 @@ final class _HtmlAstBuilder {
       final String literal = _extractVerbatimPreText(
         elem,
         maxDepth: budgets.maxHtmlBlockDepth,
+        profile: _profile,
       );
       _blockCount++;
       return HtmlBlockEntry(
@@ -5524,6 +5564,7 @@ final class _HtmlAstBuilder {
           final String text = _extractVerbatimPreText(
             node,
             maxDepth: budgets.maxHtmlBlockDepth,
+            profile: _profile,
           );
           if (text.isNotEmpty) {
             final CodeSpanNode code = CodeSpanNode(text);
@@ -5676,7 +5717,11 @@ final class _HtmlAstBuilder {
       final String collapsed = preserveWhitespace
           ? node.rawText
           : _collapseAsciiWhitespace(node.rawText);
-      final String text = decodeHtmlEntities(collapsed);
+      final String text = decodeRawHtmlEntities(
+        collapsed,
+        _profile,
+        attribute: false,
+      );
       if (text.isEmpty) {
         return;
       }
@@ -5784,7 +5829,7 @@ final class _HtmlAstBuilder {
 
     if (tag == 'code' || (_resolveHtml && tag == 'tt')) {
       if (_containsOnlySimpleCodeChildren(node.children)) {
-        final String codeText = _extractCodeLiteral(node.children);
+        final String codeText = _extractCodeLiteral(node.children, _profile);
         final CodeSpanNode span = CodeSpanNode(codeText);
         _inlineCount++;
         out.add(
@@ -6791,7 +6836,11 @@ String? _extractLanguageClass(String? classAttr) {
   return null;
 }
 
-String _extractVerbatimPreText(_HtmlElement preElem, {required int maxDepth}) {
+String _extractVerbatimPreText(
+  _HtmlElement preElem, {
+  required int maxDepth,
+  required HtmlTokenProfile profile,
+}) {
   if (maxDepth <= 0) {
     return '';
   }
@@ -6805,7 +6854,7 @@ String _extractVerbatimPreText(_HtmlElement preElem, {required int maxDepth}) {
     } else if (firstRaw.startsWith('\n') || firstRaw.startsWith('\r')) {
       firstRaw = firstRaw.substring(1);
     }
-    out.write(decodeHtmlEntities(firstRaw));
+    out.write(decodeRawHtmlEntities(firstRaw, profile, attribute: false));
     startIndex = 1;
   }
 
@@ -6816,7 +6865,9 @@ String _extractVerbatimPreText(_HtmlElement preElem, {required int maxDepth}) {
     for (int i = start; i < nodes.length; i++) {
       final _HtmlNode node = nodes[i];
       if (node is _HtmlText) {
-        out.write(decodeHtmlEntities(node.rawText));
+        out.write(
+          decodeRawHtmlEntities(node.rawText, profile, attribute: false),
+        );
       } else if (node is _HtmlElement) {
         if (node.tag == 'br') {
           out.write('\n');
@@ -6843,11 +6894,11 @@ bool _containsOnlySimpleCodeChildren(List<_HtmlNode> nodes) {
   return true;
 }
 
-String _extractCodeLiteral(List<_HtmlNode> nodes) {
+String _extractCodeLiteral(List<_HtmlNode> nodes, HtmlTokenProfile profile) {
   final StringBuffer out = StringBuffer();
   for (final _HtmlNode node in nodes) {
     if (node is _HtmlText) {
-      out.write(decodeHtmlEntities(node.rawText));
+      out.write(decodeRawHtmlEntities(node.rawText, profile, attribute: false));
     } else if (node is _HtmlElement && node.tag == 'br') {
       out.write('\n');
     }

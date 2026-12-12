@@ -720,6 +720,7 @@ final class _RenderedTextAstBuilder {
         _countVisit();
         final _RawWidgetPairDirective directive = _parseRawWidgetPairDirective(
           node.html,
+          htmlTokenProfileOf(rules.options),
         );
         switch (directive.kind) {
           case _RawWidgetPairKind.openSub:
@@ -1039,6 +1040,7 @@ _RawWidgetPairDirective _parseAbbrOpenWidgetDirective(
   String rawHtml,
   int start,
   int end,
+  HtmlTokenProfile profile,
 ) {
   int i = start;
   String? title;
@@ -1108,7 +1110,7 @@ _RawWidgetPairDirective _parseAbbrOpenWidgetDirective(
       }
     }
     if (attrName == 'title' && title == null) {
-      title = decodeHtmlEntities(rawVal).trim();
+      title = decodeRawHtmlEntities(rawVal, profile, attribute: true).trim();
     }
   }
 
@@ -1121,7 +1123,10 @@ _RawWidgetPairDirective _parseAbbrOpenWidgetDirective(
   );
 }
 
-_RawWidgetPairDirective _parseRawWidgetPairDirective(String rawHtml) {
+_RawWidgetPairDirective _parseRawWidgetPairDirective(
+  String rawHtml,
+  HtmlTokenProfile profile,
+) {
   final int len = rawHtml.length;
   if (len < 5 ||
       rawHtml.codeUnitAt(0) != 0x3C ||
@@ -1181,7 +1186,7 @@ _RawWidgetPairDirective _parseRawWidgetPairDirective(String rawHtml) {
       if (isClosing) {
         return const _RawWidgetPairDirective(_RawWidgetPairKind.closeAbbr);
       }
-      return _parseAbbrOpenWidgetDirective(rawHtml, pos, len - 1);
+      return _parseAbbrOpenWidgetDirective(rawHtml, pos, len - 1, profile);
     default:
       return _RawWidgetPairDirective.none;
   }
@@ -1202,7 +1207,11 @@ Map<int, int> _computeRawWidgetPairCloses(
     if (candidate is! RawHtmlInlineNode) {
       continue;
     }
-    switch (_parseRawWidgetPairDirective(candidate.html).kind) {
+    // Only the pairing kind is read here, which no profile changes.
+    switch (_parseRawWidgetPairDirective(
+      candidate.html,
+      HtmlTokenProfile.legacy,
+    ).kind) {
       case _RawWidgetPairKind.openSub:
         subStack.add(i);
       case _RawWidgetPairKind.closeSub:

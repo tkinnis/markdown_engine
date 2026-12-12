@@ -6,6 +6,7 @@ import 'ast.dart';
 import 'budgets.dart';
 import 'entities.dart';
 import 'frontmatter.dart';
+import 'html_block_parser.dart' show HtmlTokenProfile, htmlTokenProfileOf;
 import 'link_definitions.dart';
 import 'options.dart';
 import 'resumable_boundaries.dart';
@@ -4879,12 +4880,24 @@ final class _BlockEngine {
           }
         }
         if (options.alignedBlocks &&
-            _parseDivAlignOpenSlice(literal, pos, len) != null) {
+            _parseDivAlignOpenSlice(
+                  literal,
+                  pos,
+                  len,
+                  htmlTokenProfileOf(options),
+                ) !=
+                null) {
           return (1 << 3) | 3;
         }
         if (options.alignedBlocks &&
             options.htmlTagSet == MarkdownHtmlTagSet.engine &&
-            _parseCenterOpenSlice(literal, pos, len) != null) {
+            _parseCenterOpenSlice(
+                  literal,
+                  pos,
+                  len,
+                  htmlTokenProfileOf(options),
+                ) !=
+                null) {
           return (1 << 3) | 4;
         }
         return 0;
@@ -5908,7 +5921,12 @@ final class _BlockEngine {
       if (options.alignedBlocks && b is RawHtmlBlock) {
         if (resolveHtml) {
           final ({TableAlignment alignment, String? anchorId})? divOpen =
-              _parseDivAlignOpenSlice(b.literal, 0, b.literal.length);
+              _parseDivAlignOpenSlice(
+                b.literal,
+                0,
+                b.literal.length,
+                htmlTokenProfileOf(options),
+              );
           if (divOpen != null) {
             final List<RawBlock> inner = <RawBlock>[];
             int j = nextListIdx;
@@ -5970,7 +5988,12 @@ final class _BlockEngine {
               String? anchorId,
               bool hasExplicitAlign,
             })?
-            centerOpen = _parseCenterOpenSlice(b.literal, 0, b.literal.length);
+            centerOpen = _parseCenterOpenSlice(
+              b.literal,
+              0,
+              b.literal.length,
+              htmlTokenProfileOf(options),
+            );
             if (centerOpen != null) {
               final List<RawBlock> inner = <RawBlock>[];
               int j = nextListIdx;
@@ -8324,6 +8347,7 @@ TableAlignment? _parseDivAlignSlice(String literal, int start, int end) {
   String literal,
   int start,
   int end,
+  HtmlTokenProfile profile,
 ) {
   final ({int start, int end}) t = _trimmedSliceBounds(literal, start, end);
   final int len = t.end - t.start;
@@ -8415,7 +8439,7 @@ TableAlignment? _parseDivAlignSlice(String literal, int start, int end) {
       }
     } else if (attrName == 'id' && attrVal != null && anchorId == null) {
       final String cleaned = truncateAtC0Control(
-        decodeHtmlEntities(attrVal),
+        decodeRawHtmlEntities(attrVal, profile, attribute: true),
       ).trim();
       if (cleaned.isNotEmpty) {
         anchorId = cleaned;
@@ -8432,7 +8456,12 @@ TableAlignment? _parseDivAlignSlice(String literal, int start, int end) {
 /// entity-decoded, C0-truncated `id` and optional explicit `align` attribute
 /// (`left`, `center`, `right`, defaulting to [TableAlignment.center]).
 ({TableAlignment alignment, String? anchorId, bool hasExplicitAlign})?
-_parseCenterOpenSlice(String literal, int start, int end) {
+_parseCenterOpenSlice(
+  String literal,
+  int start,
+  int end,
+  HtmlTokenProfile profile,
+) {
   final ({int start, int end}) t = _trimmedSliceBounds(literal, start, end);
   final int len = t.end - t.start;
   if (len < 8 ||
@@ -8535,7 +8564,7 @@ _parseCenterOpenSlice(String literal, int start, int end) {
       }
     } else if (attrName == 'id' && attrVal != null && anchorId == null) {
       final String cleaned = truncateAtC0Control(
-        decodeHtmlEntities(attrVal),
+        decodeRawHtmlEntities(attrVal, profile, attribute: true),
       ).trim();
       if (cleaned.isNotEmpty) {
         anchorId = cleaned;

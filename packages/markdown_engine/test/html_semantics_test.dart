@@ -1730,4 +1730,452 @@ void main() {
       }
     });
   });
+
+  group('HTML5 numeric and named character references in raw HTML', () {
+    test('maps C1 numeric references in raw HTML blocks under resolveHtml and '
+        'keeps legacy C1 code points when resolveHtml is off', () {
+      // Mutations:
+      // (a) Skip the HTML5 C1 replacement table under html5.
+      // (b) Apply the HTML5 C1 replacement table under legacy.
+      const String numericSource =
+          '<div>A&#65 B&#0; C&#x110000; D&#x80; E&#65; F&#x9F; '
+          'G&#xD800;</div>\n'
+          '\n'
+          'Inline: <span>A&#65 B&#0; C&#x110000; D&#x80; E&#65;</span>\n'
+          '\n'
+          'Markdown text: A&#65 B&#0; C&#x110000; D&#x80; E&#65;\n';
+
+      for (final MarkdownOptions opts in <MarkdownOptions>[
+        const MarkdownOptions.github(),
+        const MarkdownOptions.githubComment(),
+      ]) {
+        final MarkdownDocument doc = engine.parse(numericSource, options: opts);
+        expect(doc.blocks, hasLength(3));
+        final HtmlBlockNode rawBlock = doc.blocks.first as HtmlBlockNode;
+        expect(
+          rawBlock.resolvedBlocks.single.toPlainText(),
+          'AA B\uFFFD C\uFFFD D\u20AC EA F\u0178 G\uFFFD',
+        );
+        expect(
+          doc.renderedTextOf(rawBlock).text,
+          'AA B\uFFFD C\uFFFD D\u20AC EA F\u0178 G\uFFFD',
+        );
+
+        final ParagraphNode inlineSpanPara = doc.blocks[1] as ParagraphNode;
+        expect(
+          inlineSpanPara.toPlainText(),
+          startsWith('Inline: A&#65 B\uFFFD C\uFFFD D'),
+        );
+        expect(inlineSpanPara.toPlainText(), endsWith(' EA'));
+        expect(
+          doc.renderedTextOf(inlineSpanPara).text,
+          startsWith('Inline: A&#65 B\uFFFD C\uFFFD D'),
+        );
+        expect(doc.renderedTextOf(inlineSpanPara).text, endsWith(' EA'));
+
+        final ParagraphNode markdownPara = doc.blocks[2] as ParagraphNode;
+        expect(
+          markdownPara.toPlainText(),
+          startsWith('Markdown text: A&#65 B\uFFFD C\uFFFD D'),
+        );
+        expect(markdownPara.toPlainText(), endsWith(' EA'));
+        expect(
+          doc.renderedTextOf(markdownPara).text,
+          startsWith('Markdown text: A&#65 B\uFFFD C\uFFFD D'),
+        );
+        expect(doc.renderedTextOf(markdownPara).text, endsWith(' EA'));
+      }
+
+      final MarkdownDocument legacyDoc = engine.parse(
+        '<div>&check; &#x80;</div>\n',
+      );
+      final HtmlBlockNode legacyBlock =
+          legacyDoc.blocks.single as HtmlBlockNode;
+      expect(legacyBlock.resolvedBlocks.single.toPlainText(), '\u2713 \u0080');
+    });
+
+    test('decodes HTML5-only named character references across block text, '
+        'inline title, picture source, table and cell ids, and abbr title', () {
+      const String namedBlockSource =
+          '<div>&hearts; &check; &mdash; '
+          '&CounterClockwiseContourIntegral;</div>\n'
+          '\n'
+          '<p><a href="https://example.org" '
+          'title="&hearts; &amp; &check;">Named entity title</a></p>\n';
+
+      for (final MarkdownOptions opts in <MarkdownOptions>[
+        const MarkdownOptions.github(),
+        const MarkdownOptions.githubComment(),
+      ]) {
+        final MarkdownDocument namedDoc = engine.parse(
+          namedBlockSource,
+          options: opts,
+        );
+        final HtmlBlockNode divBlock = namedDoc.blocks[0] as HtmlBlockNode;
+        expect(
+          divBlock.resolvedBlocks.single.toPlainText(),
+          '\u2665 \u2713 \u2014 \u2233',
+        );
+        final HtmlBlockNode pBlock = namedDoc.blocks[1] as HtmlBlockNode;
+        final ParagraphNode pPara =
+            pBlock.resolvedBlocks.single as ParagraphNode;
+        expect((pPara.children.single as LinkNode).title, '\u2665 & \u2713');
+
+        // Standalone HTML-block <img> with &apos; in alt.
+        final MarkdownDocument blockImgDoc = engine.parse(
+          '<img alt="it&apos;s" src="a.png">\n',
+          options: opts,
+        );
+        final HtmlBlockNode blockImgHtml =
+            blockImgDoc.blocks.single as HtmlBlockNode;
+        final ParagraphNode blockImgPara =
+            blockImgHtml.resolvedBlocks.single as ParagraphNode;
+        final ImageNode blockImg = blockImgPara.children.single as ImageNode;
+        expect(blockImg.alt, "it's");
+        expect(blockImg.destination, 'a.png');
+
+        // Inline title and apos attributes.
+        final MarkdownDocument inlineTitleDoc = engine.parse(
+          'Inline <a href="https://example.com/?q=it&apos;s" '
+          'title="ok &check;">link</a> and '
+          '<img alt="it&apos;s" title="img &check;" src="b.png">.\n',
+          options: opts,
+        );
+        final ParagraphNode inlinePara =
+            inlineTitleDoc.blocks.single as ParagraphNode;
+        final LinkNode inlineLink = inlinePara.children
+            .whereType<LinkNode>()
+            .single;
+        expect(inlineLink.destination, "https://example.com/?q=it's");
+        expect(inlineLink.title, 'ok \u2713');
+        final ImageNode inlineImg = inlinePara.children
+            .whereType<ImageNode>()
+            .single;
+        expect(inlineImg.alt, "it's");
+        expect(inlineImg.title, 'img \u2713');
+
+        // <picture> source and fallback img.
+        final MarkdownDocument picDoc = engine.parse(
+          'Pic <picture>'
+          '<source media="(prefers-color-scheme: dark)" '
+          'srcset="https://example.org/dark.png?k=&check;">'
+          '<img src="https://example.org/light.png?k=&check;" alt="&check;">'
+          '</picture>\n',
+          options: opts,
+        );
+        final ParagraphNode picPara = picDoc.blocks.single as ParagraphNode;
+        final PictureInlineNode pic = picPara.children
+            .whereType<PictureInlineNode>()
+            .single;
+        expect(pic.darkSource, 'https://example.org/dark.png?k=\u2713');
+        expect(pic.lightSource, 'https://example.org/light.png?k=\u2713');
+        expect(pic.alt, '\u2713');
+
+        // Table and table cell id.
+        final MarkdownDocument tableDoc = engine.parse(
+          '<table id="tbl-&check;"><tr>'
+          '<td id="cell-&check;">cell</td>'
+          '</tr></table>\n',
+          options: opts,
+        );
+        expect(tableDoc.toHtml(), contains('id="user-content-tbl-\u2713"'));
+        expect(tableDoc.toHtml(), contains('id="user-content-cell-\u2713"'));
+        final TableNode resolvedTable =
+            (tableDoc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+                as TableNode;
+        final AnchorInlineNode tableAnchor =
+            resolvedTable.rows.first.first.children.first as AnchorInlineNode;
+        expect(tableAnchor.id, 'tbl-\u2713');
+      }
+
+      // abbr title under engine tag set (resolveHtml: true) and default
+      // options (resolveHtml: false).
+      final MarkdownOptions engineTagOpts = const MarkdownOptions.github()
+          .copyWith(htmlTagSet: MarkdownHtmlTagSet.engine);
+      final MarkdownDocument abbrBlockDoc = engine.parse(
+        '<div><abbr title="ok &check;">HTML</abbr></div>\n\n'
+        'Inline <abbr title="ok &check;">HTML</abbr> end.\n',
+        options: engineTagOpts,
+      );
+      final ParagraphNode abbrDivPara =
+          (abbrBlockDoc.blocks[0] as HtmlBlockNode).resolvedBlocks.single
+              as ParagraphNode;
+      expect(
+        (abbrDivPara.children.single as AbbrInlineNode).title,
+        'ok \u2713',
+      );
+      expect(
+        abbrBlockDoc.toHtml(),
+        contains('<abbr title="ok \u2713">HTML</abbr>'),
+      );
+
+      final MarkdownDocument legacyAbbrDoc = engine.parse(
+        '<div><abbr title="ok &check;">HTML</abbr></div>\n',
+      );
+      final ParagraphNode legacyAbbrPara =
+          (legacyAbbrDoc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+              as ParagraphNode;
+      expect(
+        (legacyAbbrPara.children.single as AbbrInlineNode).title,
+        'ok \u2713',
+      );
+    });
+  });
+
+  group('Raw-HTML decode sites distinguish html5 from legacy profile', () {
+    test('fallback plain-text token extraction uses the active profile', () {
+      // Mutation: pass HtmlTokenProfile.legacy in _extractPlainTextFromTokens.
+      const String input = '<dl>&copy &#x80;</dl>\n';
+
+      final MarkdownDocument html5Doc = engine.parse(
+        input,
+        options: const MarkdownOptions.github(),
+      );
+      final HtmlBlockNode html5Block = html5Doc.blocks.single as HtmlBlockNode;
+      expect(html5Doc.renderedTextOf(html5Block).text, '\u00A9 \u20AC');
+      expect(
+        resolveHtmlBlockFragment(html5Block).fallbackPlainText,
+        '\u00A9 \u20AC',
+      );
+
+      for (final MarkdownOptions legacyOpts in <MarkdownOptions>[
+        const MarkdownOptions.gfm(),
+        const MarkdownOptions(),
+      ]) {
+        final MarkdownDocument legacyDoc = engine.parse(
+          input,
+          options: legacyOpts,
+        );
+        final HtmlBlockNode legacyBlock =
+            legacyDoc.blocks.single as HtmlBlockNode;
+        expect(
+          resolveHtmlBlockFragment(legacyBlock).fallbackPlainText,
+          '&copy \u0080',
+        );
+      }
+    });
+
+    test('unquoted HTML-block attribute decoding uses the active profile', () {
+      // Mutation: pass HtmlTokenProfile.legacy for unquoted attributes in
+      // _HtmlTokenizer.step.
+      const String input =
+          '<div><a href=https://example.org title=&copy!&#x80;>x</a></div>\n';
+
+      final MarkdownDocument html5Doc = engine.parse(
+        input,
+        options: const MarkdownOptions.github(),
+      );
+      final ParagraphNode html5Para =
+          (html5Doc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+              as ParagraphNode;
+      expect((html5Para.children.single as LinkNode).title, '\u00A9!\u20AC');
+
+      for (final MarkdownOptions legacyOpts in <MarkdownOptions>[
+        const MarkdownOptions.gfm(),
+        const MarkdownOptions(),
+      ]) {
+        final MarkdownDocument legacyDoc = engine.parse(
+          input,
+          options: legacyOpts,
+        );
+        final ParagraphNode legacyPara =
+            (legacyDoc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+                as ParagraphNode;
+        expect((legacyPara.children.single as LinkNode).title, '&copy!\u0080');
+      }
+    });
+
+    test('<pre> leading text decoding uses the active profile', () {
+      // Mutation: pass HtmlTokenProfile.legacy for leading text in
+      // _extractVerbatimPreText.
+      const String input = '<pre>&amp c &#x80;</pre>\n';
+
+      final MarkdownDocument html5Doc = engine.parse(
+        input,
+        options: const MarkdownOptions.github(),
+      );
+      final CodeBlockNode html5Pre =
+          (html5Doc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+              as CodeBlockNode;
+      expect(html5Pre.literal, '& c \u20AC');
+
+      for (final MarkdownOptions legacyOpts in <MarkdownOptions>[
+        const MarkdownOptions.gfm(),
+        const MarkdownOptions(),
+      ]) {
+        final MarkdownDocument legacyDoc = engine.parse(
+          input,
+          options: legacyOpts,
+        );
+        final CodeBlockNode legacyPre =
+            (legacyDoc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+                as CodeBlockNode;
+        expect(legacyPre.literal, '&amp c \u0080');
+      }
+    });
+
+    test('<pre> nested element text walk uses the active profile', () {
+      // Mutation: pass HtmlTokenProfile.legacy inside _extractVerbatimPreText's
+      // nested walk.
+      const String input = '<pre><code>&amp c &#x80;</code></pre>\n';
+
+      final MarkdownDocument html5Doc = engine.parse(
+        input,
+        options: const MarkdownOptions.github(),
+      );
+      final CodeBlockNode html5Pre =
+          (html5Doc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+              as CodeBlockNode;
+      expect(html5Pre.literal, '& c \u20AC');
+
+      for (final MarkdownOptions legacyOpts in <MarkdownOptions>[
+        const MarkdownOptions.gfm(),
+        const MarkdownOptions(),
+      ]) {
+        final MarkdownDocument legacyDoc = engine.parse(
+          input,
+          options: legacyOpts,
+        );
+        final CodeBlockNode legacyPre =
+            (legacyDoc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+                as CodeBlockNode;
+        expect(legacyPre.literal, '&amp c \u0080');
+      }
+    });
+
+    test('HTML-block <code> literal extraction uses the active profile', () {
+      // Mutation: pass HtmlTokenProfile.legacy in _extractCodeLiteral.
+      const String input = '<div><code>&amp c &#x80;</code></div>\n';
+
+      final MarkdownDocument html5Doc = engine.parse(
+        input,
+        options: const MarkdownOptions.github(),
+      );
+      final ParagraphNode html5Para =
+          (html5Doc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+              as ParagraphNode;
+      expect((html5Para.children.single as CodeSpanNode).literal, '& c \u20AC');
+
+      for (final MarkdownOptions legacyOpts in <MarkdownOptions>[
+        const MarkdownOptions.gfm(),
+        const MarkdownOptions(),
+      ]) {
+        final MarkdownDocument legacyDoc = engine.parse(
+          input,
+          options: legacyOpts,
+        );
+        final ParagraphNode legacyPara =
+            (legacyDoc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+                as ParagraphNode;
+        expect(
+          (legacyPara.children.single as CodeSpanNode).literal,
+          '&amp c \u0080',
+        );
+      }
+    });
+
+    test('inline <img> attribute decoding uses the active profile', () {
+      // Mutation: pass HtmlTokenProfile.legacy in _tryParseImgTag.
+      const String input =
+          'Inline <img src="https://example.org/?q=&copy" '
+          'alt="&copy &#x80;" title="&nbsp!">\n';
+
+      final MarkdownDocument html5Doc = engine.parse(
+        input,
+        options: const MarkdownOptions.github(),
+      );
+      final ImageNode html5Img = (html5Doc.blocks.single as ParagraphNode)
+          .children
+          .whereType<ImageNode>()
+          .single;
+      expect(html5Img.destination, 'https://example.org/?q=\u00A9');
+      expect(html5Img.destination, endsWith('\u00A9'));
+      expect(html5Img.alt, '\u00A9 \u20AC');
+      expect(html5Img.title, '\u00A0!');
+
+      final MarkdownDocument legacyDoc = engine.parse(input);
+      final ImageNode legacyImg = (legacyDoc.blocks.single as ParagraphNode)
+          .children
+          .whereType<ImageNode>()
+          .single;
+      expect(legacyImg.destination, 'https://example.org/?q=&copy');
+      expect(legacyImg.alt, '&copy \u0080');
+      expect(legacyImg.title, '&nbsp!');
+    });
+
+    test('inline <a> attribute decoding uses the html5 profile', () {
+      // Mutation: pass HtmlTokenProfile.legacy for inline <a> attributes in
+      // _InlineHtmlStackBuilder.
+      const String input =
+          'Inline <a href="https://example.org/?q=&copy" '
+          'title="&copy &#x80;">link</a>\n';
+
+      final MarkdownDocument html5Doc = engine.parse(
+        input,
+        options: const MarkdownOptions.github(),
+      );
+      final LinkNode link = (html5Doc.blocks.single as ParagraphNode).children
+          .whereType<LinkNode>()
+          .single;
+      expect(link.destination, 'https://example.org/?q=\u00A9');
+      expect(link.destination, endsWith('\u00A9'));
+      expect(link.title, '\u00A9 \u20AC');
+    });
+
+    test('engine phrasing inline id extraction uses the html5 profile', () {
+      // Mutation: pass HtmlTokenProfile.legacy in
+      // _InlineHtmlStackBuilder._cleanInlineId.
+      const String input = 'Inline <u id="u-&copy!&#x80;">text</u>\n';
+      final MarkdownOptions opts = const MarkdownOptions.github().copyWith(
+        htmlTagSet: MarkdownHtmlTagSet.engine,
+      );
+
+      final MarkdownDocument doc = engine.parse(input, options: opts);
+      final AnchorInlineNode anchor = (doc.blocks.single as ParagraphNode)
+          .children
+          .whereType<AnchorInlineNode>()
+          .single;
+      expect(anchor.id, 'u-\u00A9!\u20AC');
+    });
+
+    test('sanitized inline open-tag formatting uses the html5 profile', () {
+      // Mutation: pass HtmlTokenProfile.legacy in
+      // _InlineHtmlStackBuilder._formatSanitizedInlineOpenTag.
+      const String input = 'Inline <span title="&copy &#x80;">text</span>\n';
+
+      final MarkdownDocument doc = engine.parse(
+        input,
+        options: const MarkdownOptions.github(),
+      );
+      expect(doc.toHtml(), contains('title="\u00A9 \u20AC"'));
+    });
+
+    test('<div align> container id decoding uses the html5 profile', () {
+      // Mutation: pass HtmlTokenProfile.legacy in _parseDivAlignOpenSlice.
+      const String input =
+          '<div align="center" id="d-&copy!&#x80;">\n\nBody\n\n</div>\n';
+
+      final MarkdownDocument doc = engine.parse(
+        input,
+        options: const MarkdownOptions.github(),
+      );
+      final AlignedBlockNode aligned = doc.blocks.single as AlignedBlockNode;
+      expect(rawAlignedAnchorId(aligned), 'd-\u00A9!\u20AC');
+      expect(doc.toHtml(), contains('id="user-content-d-\u00A9!\u20AC"'));
+    });
+
+    test('<center> container id decoding uses the html5 profile', () {
+      // Mutation: pass HtmlTokenProfile.legacy in _parseCenterOpenSlice.
+      const String input =
+          '<center id="c-&copy!&#x80;">\n\nBody\n\n</center>\n';
+      final MarkdownOptions opts = const MarkdownOptions.github().copyWith(
+        htmlTagSet: MarkdownHtmlTagSet.engine,
+      );
+
+      final MarkdownDocument doc = engine.parse(input, options: opts);
+      final AlignedBlockNode aligned = doc.blocks.single as AlignedBlockNode;
+      expect(rawAlignedAnchorId(aligned), 'c-\u00A9!\u20AC');
+      expect(doc.toHtml(), contains('id="user-content-c-\u00A9!\u20AC"'));
+    });
+  });
 }

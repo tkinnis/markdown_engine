@@ -3,13 +3,15 @@ import 'package:meta/meta.dart';
 import 'entities.dart';
 import 'html_block_parser.dart'
     show
+        HtmlTokenProfile,
         htmlCellCloseStopTags,
         htmlCellCloseTargets,
         htmlRowCloseStopTags,
         htmlRowCloseTargets,
         htmlTableSectionCloseTargets,
         htmlTagClosesOpenCaption,
-        htmlTagClosesOpenParagraph;
+        htmlTagClosesOpenParagraph,
+        htmlTokenProfileOf;
 import 'options.dart';
 import 'unicode.dart';
 import 'url_utils.dart';
@@ -952,7 +954,11 @@ String sanitizeRawHtml(
             ..write(lowerName);
           continue;
         }
-        final String decoded = decodeHtmlEntities(rawValue);
+        final String decoded = decodeRawHtmlEntities(
+          rawValue,
+          HtmlTokenProfile.legacy,
+          attribute: true,
+        );
         if (lowerName == 'style') {
           if (!_isSafeInlineStyle(decoded, urlPolicy)) {
             continue;
@@ -1492,6 +1498,7 @@ String sanitizeGithubHtmlFragment(
       : html;
   final MarkdownUrlPolicy urlPolicy = options.urlPolicy;
   final MarkdownUrlPolicy imagePolicy = options.effectiveImageUrlPolicy;
+  final HtmlTokenProfile profile = htmlTokenProfileOf(options);
 
   final bool engineSet = options.htmlTagSet == MarkdownHtmlTagSet.engine;
   final Set<String> allowedTags = resolvedHtmlAllowedTags(options.htmlTagSet);
@@ -1946,7 +1953,11 @@ String sanitizeGithubHtmlFragment(
           }
           continue;
         }
-        final String decoded = decodeHtmlEntities(rawValue);
+        final String decoded = decodeRawHtmlEntities(
+          rawValue,
+          profile,
+          attribute: true,
+        );
         if (lowerName == 'href' || lowerName == 'cite') {
           final String trimmedUrl = decoded.trim();
           if (trimmedUrl.isEmpty ||

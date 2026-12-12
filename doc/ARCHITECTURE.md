@@ -92,6 +92,8 @@ When `MarkdownOptions.sanitizeUrls` is enabled (the default across all presets),
 
 ### GFM Tagfilter & Linear HTML5 Sanitizer
 
+Raw HTML tokenization selects between two `HtmlTokenProfile` profiles (`html_block_parser.dart`) from `MarkdownOptions.resolveHtml` alone, independent of `htmlTagSet`: `html5` when `resolveHtml` is enabled and `legacy` otherwise. Every raw-HTML text and attribute site decodes character references through one decoder, `decodeRawHtmlEntities` (`entities.dart`), which applies HTML5 character-reference rules (longest-match named references, semicolon-less legacy names in text and outside `=` or alphanumeric continuations in attributes, and HTML5 C1 numeric replacements) under `html5` and `decodeHtmlEntities` under `legacy`, always before URL policy evaluation.
+
 * **GFM `tagfilter` (`gfmTagFilter: true`)**: Under `resolveHtml: false`, escapes the opening `<` of disallowed GFM raw HTML tags (such as script, style, iframe, title, and textarea) to `&lt;` per the GFM 0.29 specification. Under `resolveHtml: true` with `gfmTagFilter: true`, escapes both opening and closing disallowed tags (`gfmTagFilterNames` in `security.dart`) in HTML export (`applyResolvedGfmTagFilter`) and emits them as literal text tokens in HTML block resolution (`_HtmlTokenizer`).
 * **Linear-Time HTML5 Sanitizer (`sanitizeHtml: true`)**: `sanitizeRawHtml()` runs a zero-backtracking state-machine allowlist tokenizer handling slash-separated attributes, unescaped `<` inside quotes, and HTML5 entity decoding before URL and CSS checks:
 
