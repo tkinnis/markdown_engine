@@ -2511,6 +2511,7 @@ final class _InlineResolver {
         rg.termRaw,
         rg.span,
         carry,
+        sourceMap: recordedTextSourceMap(rg.span, rg.termStartRel, rg.termSegs),
       );
       _sc._activeContentEndLine = 0;
       _sc._activeLineNumbers = null;

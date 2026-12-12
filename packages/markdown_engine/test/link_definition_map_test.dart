@@ -677,6 +677,39 @@ void main() {
       );
     });
 
+    test('definitions of one paragraph each start at their own [, so an '
+        'edit between them moves only the later one (mutation: every '
+        'definition of a paragraph starts at the paragraph start)', () {
+      const String source = '[a]: /u\n[b]: /v\n\nsee [a] [b]\n';
+      final int start = source.indexOf('[b]:');
+      final (_Defs parsed, LinkDefinitionMap d) = shift(
+        source,
+        start,
+        start,
+        ' ',
+        threshold: start,
+      );
+      expect(identical(d['a'], parsed['a']), isTrue);
+      expect(
+        d['a']!.span,
+        const SourceSpan(
+          startOffset: 0,
+          endOffset: 7,
+          startLine: 1,
+          endLine: 1,
+        ),
+      );
+      expect(
+        d['b']!.span,
+        const SourceSpan(
+          startOffset: 9,
+          endOffset: 16,
+          startLine: 2,
+          endLine: 2,
+        ),
+      );
+    });
+
     test('a definition that starts at the threshold moves', () {
       const String source = 'Lead xxxxx\n\n[a]: /u\n\nsee [a]\n';
       final int start = source.indexOf('[a]:');

@@ -587,7 +587,9 @@ final class MarkdownLinkDefinition {
   /// Optional unescaped title string.
   final String? title;
 
-  /// Source span of the link reference definition.
+  /// Source span of the link reference definition. Covers the definition
+  /// from its `[` to its last destination or title character, on its own
+  /// lines.
   final SourceSpan span;
 
   @override

@@ -1197,115 +1197,453 @@ void main() {
     });
   });
 
-  group('texts that bind no source map', () {
-    // A text rewritten after its block recorded its source (link
-    // definitions consumed, abbreviation definitions removed, a task marker
-    // taken) and a table cell bind no map: their spans count from the block
-    // start, and the lone text of the plain path and of a cut before the
-    // scan is the block span itself.
+  group('table cells bind no source map', () {
+    // A table cell binds no map: its spans count from the table start, and
+    // the lone text of the plain path and of a cut before the scan is the
+    // cell span itself.
     const MarkdownEngine engine = MarkdownEngine();
     const MarkdownOptions gfm = MarkdownOptions.gfm();
     final int firstTokens = documentInlineTokenCount(engine.parse('a *b* c'));
     final MarkdownBudgets spent = MarkdownBudgets(maxTokens: firstTokens);
 
-    /// The block span and inlines of the first block of [doc] that holds
-    /// inlines and does not start at offset 0 when [skipFirst] is set.
-    (SourceSpan, List<MarkdownInlineNode>) firstInlineBlock(
-      MarkdownDocument doc, {
-      bool skipFirst = false,
-    }) {
-      (SourceSpan, List<MarkdownInlineNode>)? found;
-      void walk(List<MarkdownBlockNode> level) {
-        for (final MarkdownBlockNode block in level) {
-          if (found != null) {
-            return;
-          }
-          switch (block) {
-            case ParagraphNode(:final List<MarkdownInlineNode> children):
-            case HeadingNode(:final List<MarkdownInlineNode> children):
-              if (!skipFirst || block.span.startOffset > 0) {
-                found = (block.span, children);
-              }
-            case TableNode(:final List<TableCellNode> headers):
-              found = (headers.first.span, headers.first.children);
-            case BlockQuoteNode(:final List<MarkdownBlockNode> children):
-            case ListItemNode(:final List<MarkdownBlockNode> children):
-              walk(children);
-            case ListNode(:final List<ListItemNode> items):
-              walk(items);
-            default:
-              break;
-          }
-        }
-      }
-
-      walk(doc.blocks);
-      return found!;
+    /// The span and inlines of the first header cell of the first table of
+    /// [doc].
+    (SourceSpan, List<MarkdownInlineNode>) firstCell(MarkdownDocument doc) {
+      final TableNode table = doc.blocks.whereType<TableNode>().first;
+      return (table.headers.first.span, table.headers.first.children);
     }
 
-    test('a lone text keeps the block span on the plain path (mutations: '
-        'a paragraph after link definitions keeps its recorded map; the '
+    test('a lone text keeps the cell span on the plain path (mutation: the '
         'plain path maps its text with no map bound)', () {
+      final (SourceSpan cellSpan, List<MarkdownInlineNode> inlines) = firstCell(
+        engine.parse('| a |\n|-|', options: gfm),
+      );
+      expect(inlines, isNotEmpty);
+      for (final MarkdownInlineNode node in inlines) {
+        expect(identical(node.span, cellSpan), isTrue);
+      }
+    });
+
+    test('a scanned cell counts its spans from the table start', () {
+      final (SourceSpan cellSpan, List<MarkdownInlineNode> inlines) = firstCell(
+        engine.parse('| a *b* |\n|-|', options: gfm),
+      );
+      expect(inlines.length, greaterThan(1));
+      final TextNode first = inlines.first as TextNode;
+      expect(first.span.startOffset, cellSpan.startOffset);
+      expect(first.span.endOffset, cellSpan.startOffset + first.text.length);
+    });
+
+    test('a cut before the scan keeps the cell span (mutation: the pre-scan '
+        'cut maps its text with no map bound)', () {
+      const String source = 'a *b* c\n\n| a *b* |\n|-|';
+      final (SourceSpan cellSpan, List<MarkdownInlineNode> inlines) = firstCell(
+        engine.parse(source, options: MarkdownOptions.gfm(budgets: spent)),
+      );
+      expect(cellSpan.startOffset, 9);
+      final TextNode cut = inlines.single as TextNode;
+      expect(cut.text, contains('*'));
+      expect(identical(cut.span, cellSpan), isTrue);
+    });
+  });
+
+  group('alert body', () {
+    const MarkdownEngine engine = MarkdownEngine();
+    final Map<String, (List<String>, List<String>)> rows =
+        <String, (List<String>, List<String>)>{
+          '> [!NOTE]\n> a *b*': (
+            <String>[
+              'TextNode:[!NOTE]',
+              'SoftBreakNode:\n',
+              'TextNode:a ',
+              'EmphasisNode:*b*',
+              '.TextNode:b',
+            ],
+            <String>['TextNode:a ', 'EmphasisNode:*b*', '.TextNode:b'],
+          ),
+          '> [!NOTE]\n> a *b*\n> c *d*': (
+            <String>[
+              'TextNode:[!NOTE]',
+              'SoftBreakNode:\n',
+              'TextNode:a ',
+              'EmphasisNode:*b*',
+              '.TextNode:b',
+              'SoftBreakNode:\n',
+              'TextNode:c ',
+              'EmphasisNode:*d*',
+              '.TextNode:d',
+            ],
+            <String>[
+              'TextNode:a ',
+              'EmphasisNode:*b*',
+              '.TextNode:b',
+              'SoftBreakNode:\n',
+              'TextNode:c ',
+              'EmphasisNode:*d*',
+              '.TextNode:d',
+            ],
+          ),
+          '> [!WARNING]\n> a\n*b* c': (
+            <String>[
+              'TextNode:[!WARNING]',
+              'SoftBreakNode:\n',
+              'TextNode:a',
+              'SoftBreakNode:\n',
+              'EmphasisNode:*b*',
+              '.TextNode:b',
+              'TextNode: c',
+            ],
+            <String>[
+              'TextNode:a',
+              'SoftBreakNode:\n',
+              'EmphasisNode:*b*',
+              '.TextNode:b',
+              'TextNode: c',
+            ],
+          ),
+        };
+
+    test('every leaf of the body slices its own source under gfm and github '
+        '(mutation: the alert body keeps the first paragraph\'s unsliced '
+        'map)', () {
+      rows.forEach((String source, (List<String>, List<String>) want) {
+        final String why = source.replaceAll('\n', r'\n');
+        final MarkdownDocument gfm = engine.parse(
+          source,
+          options: const MarkdownOptions.gfm(),
+        );
+        expect(_documentSlices(gfm, source), want.$1, reason: 'gfm $why');
+        _expectDocumentExact(gfm, source, 'gfm $why');
+        final MarkdownDocument github = engine.parse(
+          source,
+          options: const MarkdownOptions.github(),
+        );
+        expect(
+          _blockInlines(github).length,
+          1,
+          reason: 'github $why: the title takes no inlines',
+        );
+        expect(_documentSlices(github, source), want.$2, reason: 'github $why');
+        _expectDocumentExact(github, source, 'github $why');
+      });
+    });
+  });
+
+  group('setext heading after link definitions', () {
+    const MarkdownEngine engine = MarkdownEngine();
+    const List<String> hI = <String>[
+      'TextNode:h ',
+      'EmphasisNode:*i*',
+      '.TextNode:i',
+    ];
+
+    test('the heading text maps past the consumed definitions (mutation: '
+        'setext ignores the link-definition dropPrefix)', () {
       final List<(String, MarkdownOptions)> rows = <(String, MarkdownOptions)>[
-        ('> [x]: /u\n> plain', const MarkdownOptions()),
-        ('[x]: /u\nplain', const MarkdownOptions()),
-        ('| a |\n|-|', gfm),
-        ('- [ ] task\n', gfm),
-        ('*[HTML]: Hyper Text\nThe HTML spec\n', const MarkdownOptions()),
+        ('> [x]: /u\n> h *i*\n> ===', const MarkdownOptions()),
+        ('[x]: /u\nh *i*\n---', const MarkdownOptions()),
+        ('- [x]: /u\n  [y]: /v\n  h *i*\n  ---', const MarkdownOptions()),
+        (
+          '> [x]: /u\n> h *i* {#id}\n> ===',
+          const MarkdownOptions(explicitHeadingIds: true),
+        ),
       ];
       for (final (String source, MarkdownOptions options) in rows) {
-        final (SourceSpan blockSpan, List<MarkdownInlineNode> inlines) =
-            firstInlineBlock(engine.parse(source, options: options));
+        final MarkdownDocument doc = engine.parse(source, options: options);
         final String why = source.replaceAll('\n', r'\n');
-        expect(inlines, isNotEmpty, reason: why);
-        for (final MarkdownInlineNode node in inlines) {
-          expect(identical(node.span, blockSpan), isTrue, reason: why);
+        expect(_documentSlices(doc, source), hI, reason: why);
+        _expectDocumentExact(doc, source, why);
+        expect(doc.linkDefinitions['x'], isNotNull, reason: why);
+      }
+    });
+  });
+
+  group('link definition spans', () {
+    const MarkdownEngine engine = MarkdownEngine();
+
+    /// Each definition of a parse of [source] as `label:slice Lstart-end`.
+    List<String> definitionSlices(String source) => <String>[
+      for (final MapEntry<String, MarkdownLinkDefinition> e
+          in engine.parse(source).linkDefinitions.entries)
+        '${e.key}:'
+            '${source.substring(e.value.span.startOffset, e.value.span.endOffset)} '
+            'L${e.value.span.startLine}-${e.value.span.endLine}',
+    ];
+
+    test('each definition spans its own source from its [ to its last '
+        'destination or title unit, on its own lines (mutation: spans start '
+        'at the paragraph start)', () {
+      final Map<String, List<String>> rows = <String, List<String>>{
+        '[a]: /a\n[b]: /b\n\nx': <String>['a:[a]: /a L1-1', 'b:[b]: /b L2-2'],
+        '> [a]: /a\n> [b]:\n> /b': <String>[
+          'a:[a]: /a L1-1',
+          'b:[b]:\n> /b L2-3',
+        ],
+        '[a]: /a\n  "t"\n[b]: /b  \n\nx': <String>[
+          'a:[a]: /a\n  "t" L1-2',
+          'b:[b]: /b L3-3',
+        ],
+        '> [a]: /a\n> \'t\'\n> [b]: </b> (u)': <String>[
+          "a:[a]: /a\n> 't' L1-2",
+          'b:[b]: </b> (u) L3-3',
+        ],
+        '- x\n\n  [a]: /a\n   [b]: /b': <String>[
+          'a:[a]: /a L3-3',
+          'b:[b]: /b L4-4',
+        ],
+        '> [a]:\n/a\n> [b]: /b': <String>['a:[a]:\n/a L1-2', 'b:[b]: /b L3-3'],
+      };
+      rows.forEach((String source, List<String> want) {
+        expect(
+          definitionSlices(source),
+          want,
+          reason: source.replaceAll('\n', r'\n'),
+        );
+      });
+    });
+
+    test('a paragraph after definitions maps past them', () {
+      final Map<String, List<String>> rows = <String, List<String>>{
+        '> [a]: /a\n> [b]: /b\n> p *q*': <String>[
+          'TextNode:p ',
+          'EmphasisNode:*q*',
+          '.TextNode:q',
+        ],
+        '- [a]: /a\n  "t"\n  p\n  *q*': <String>[
+          'TextNode:p',
+          'SoftBreakNode:\n',
+          'EmphasisNode:*q*',
+          '.TextNode:q',
+        ],
+        '> [a]: /a\n> plain': <String>['TextNode:plain'],
+      };
+      rows.forEach((String source, List<String> want) {
+        final MarkdownDocument doc = engine.parse(source);
+        final String why = source.replaceAll('\n', r'\n');
+        expect(_documentSlices(doc, source), want, reason: why);
+        _expectDocumentExact(doc, source, why);
+      });
+    });
+  });
+
+  group('task and alert prefixes', () {
+    const MarkdownEngine engine = MarkdownEngine();
+    const List<String> aB = <String>[
+      'TextNode:a ',
+      'EmphasisNode:*b*',
+      '.TextNode:b',
+    ];
+
+    test('the text after a task marker or an alert marker line slices its '
+        'own source (mutation: the task rest keeps the item paragraph\'s '
+        'original map)', () {
+      final List<(String, MarkdownOptions, List<String>)> rows =
+          <(String, MarkdownOptions, List<String>)>[
+            ('- [x] a *b*', const MarkdownOptions.gfm(), aB),
+            ('- [ ] a *b*', const MarkdownOptions.github(), aB),
+            ('> - [X] a *b*', const MarkdownOptions.gfm(), aB),
+            (
+              '1. [x] a\n   *b*',
+              const MarkdownOptions.gfm(),
+              <String>[
+                'TextNode:a',
+                'SoftBreakNode:\n',
+                'EmphasisNode:*b*',
+                '.TextNode:b',
+              ],
+            ),
+            ('- [x]: /u\n  [x] a *b*', const MarkdownOptions.gfm(), aB),
+            ('> [!TIP]\n> a *b*', const MarkdownOptions.github(), aB),
+          ];
+      for (final (String source, MarkdownOptions options, List<String> want)
+          in rows) {
+        final MarkdownDocument doc = engine.parse(source, options: options);
+        final String why = source.replaceAll('\n', r'\n');
+        expect(_documentSlices(doc, source), want, reason: why);
+        _expectDocumentExact(doc, source, why);
+      }
+    });
+  });
+
+  group('abbreviation definitions and definition lists', () {
+    const MarkdownEngine engine = MarkdownEngine();
+    const MarkdownOptions extended = MarkdownOptions.extended();
+
+    /// Every node of [nodes] is exact as [_expectExactLeaves] defines it,
+    /// except a text or abbreviation node that a later pass cut from a text
+    /// run, whose span covers at least its own text.
+    void expectExactAroundAbbreviations(
+      List<MarkdownInlineNode> nodes,
+      String source,
+      String why,
+    ) {
+      for (final MarkdownInlineNode node in nodes) {
+        final String slice = source.substring(
+          node.span.startOffset,
+          node.span.endOffset,
+        );
+        switch (node) {
+          case AbbrInlineNode(:final List<MarkdownInlineNode> children):
+            for (final MarkdownInlineNode child in children) {
+              expect(slice, contains((child as TextNode).text), reason: why);
+            }
+          case TextNode(:final String text):
+            expect(slice, contains(text), reason: '$why: "$text"');
+          default:
+            _expectExactLeaves(<MarkdownInlineNode>[node], source, why);
         }
       }
-    });
+    }
 
-    test('a scanned text counts its spans from the block start (mutations: '
-        'a paragraph or setext heading after link definitions keeps its '
-        'recorded map)', () {
-      final List<(String, MarkdownOptions)> rows = <(String, MarkdownOptions)>[
-        ('> [x]: /u\n> a *b*', const MarkdownOptions()),
-        ('> [x]: /u\n> h *i*\n> ---', const MarkdownOptions()),
-        ('- [ ] task *x*\n', gfm),
-        ('*[HTML]: Hyper Text\nThe *HTML* spec\n', const MarkdownOptions()),
-      ];
-      for (final (String source, MarkdownOptions options) in rows) {
-        final MarkdownDocument doc = engine.parse(source, options: options);
-        final (SourceSpan blockSpan, List<MarkdownInlineNode> inlines) =
-            firstInlineBlock(doc);
+    test('the text left after abbreviation definitions maps around the '
+        'removed lines (mutations: the sliced map ignores removed lines; a '
+        'joining line end maps to the line end before the next kept line)', () {
+      final Map<String, List<String>> rows = <String, List<String>>{
+        '*[HTML]: Hyper\nan HTML *x*': <String>['EmphasisNode:*x*'],
+        'a *a*\n*[HTML]: Hyper\nan HTML *x*': <String>[
+          'EmphasisNode:*a*',
+          'SoftBreakNode:\n',
+          'EmphasisNode:*x*',
+        ],
+        'a *a*\n *[HTML]: Hyper\n  an HTML *x*\n*[CSS]: Style': <String>[
+          'EmphasisNode:*a*',
+          'SoftBreakNode:\n',
+          'EmphasisNode:*x*',
+        ],
+        'a *a*\nb *b*\n*[HTML]: Hyper\nan HTML *x*': <String>[
+          'EmphasisNode:*a*',
+          'SoftBreakNode:\n',
+          'EmphasisNode:*b*',
+          'SoftBreakNode:\n',
+          'EmphasisNode:*x*',
+        ],
+        // Abbreviation definitions take effect at the top level only, so in
+        // a quote the definition line stays text.
+        '> *[HTML]: Hyper\n> an HTML *x*': <String>[
+          'SoftBreakNode:\n',
+          'EmphasisNode:*x*',
+        ],
+      };
+      rows.forEach((String source, List<String> want) {
+        final MarkdownDocument doc = engine.parse(source, options: extended);
         final String why = source.replaceAll('\n', r'\n');
-        expect(inlines.first.span.startOffset, blockSpan.startOffset);
-        expect(inlines.length, greaterThan(1), reason: why);
-        expect(inlines.first, isA<TextNode>(), reason: why);
-        final TextNode first = inlines.first as TextNode;
+        final List<MarkdownInlineNode> inlines = _blockInlines(doc).single;
         expect(
-          first.span.endOffset,
-          blockSpan.startOffset + first.text.length,
+          <String>[
+            for (final String s in _sourceSlices(inlines, source))
+              if (!s.startsWith('TextNode') &&
+                  !s.startsWith('.') &&
+                  !s.startsWith('AbbrInlineNode'))
+                s,
+          ],
+          want,
           reason: why,
         );
-      }
+        expectExactAroundAbbreviations(inlines, source, why);
+        // A break after a kept line is that line's own line end, whatever
+        // lines were removed after it.
+        for (int k = 1; k < inlines.length; k++) {
+          if (inlines[k] is SoftBreakNode) {
+            expect(
+              inlines[k].span.startOffset,
+              inlines[k - 1].span.endOffset,
+              reason: why,
+            );
+          }
+        }
+        expect(
+          source.substring(inlines.last.span.endOffset),
+          anyOf('', startsWith('\n')),
+          reason: why,
+        );
+      });
     });
 
-    test('a cut before the scan keeps the block span (mutation: the pre-scan '
-        'cut maps its text with no map bound)', () {
-      final List<(String, MarkdownOptions)> rows = <(String, MarkdownOptions)>[
-        ('a *b* c\n\n> [x]: /u\n> plain *y*', MarkdownOptions(budgets: spent)),
-        ('a *b* c\n\n| a *b* |\n|-|', MarkdownOptions.gfm(budgets: spent)),
+    test('definition-list terms and definitions slice their own source '
+        '(mutations: the sliced map ignores removed lines; a term or '
+        'definition starts at its untrimmed text)', () {
+      const List<String> termDef = <String>[
+        'TextNode:Term ',
+        'EmphasisNode:*t*',
+        '.TextNode:t',
+        'TextNode:def ',
+        'EmphasisNode:*d*',
+        '.TextNode:d',
       ];
-      for (final (String source, MarkdownOptions options) in rows) {
-        final MarkdownDocument doc = engine.parse(source, options: options);
-        final (SourceSpan blockSpan, List<MarkdownInlineNode> inlines) =
-            firstInlineBlock(doc, skipFirst: true);
+      final Map<String, List<String>> rows = <String, List<String>>{
+        // The marker takes up to three spaces; the fourth is trimmed from the
+        // definition text.
+        'Term *t*\n:    def *d*': termDef,
+        // A no-break space leads the term and is trimmed from its text.
+        '\u00a0Term *t*\n: def *d*': termDef,
+        'Term *t*\n: one *d*\n:    two *e*': <String>[
+          'TextNode:Term ',
+          'EmphasisNode:*t*',
+          '.TextNode:t',
+          'TextNode:one ',
+          'EmphasisNode:*d*',
+          '.TextNode:d',
+          'TextNode:two ',
+          'EmphasisNode:*e*',
+          '.TextNode:e',
+        ],
+        'Term *t*\n: def *d*': termDef,
+        'Term *t*\n  more\n:   def *d*\n    and *e*': <String>[
+          'TextNode:Term ',
+          'EmphasisNode:*t*',
+          '.TextNode:t',
+          'SoftBreakNode:\n',
+          'TextNode:more',
+          'TextNode:def ',
+          'EmphasisNode:*d*',
+          '.TextNode:d',
+          'SoftBreakNode:\n',
+          'TextNode:and ',
+          'EmphasisNode:*e*',
+          '.TextNode:e',
+        ],
+        'Term *t*\n: one *d*\n: two *e*\n\n: three *f*\n  x': <String>[
+          'TextNode:Term ',
+          'EmphasisNode:*t*',
+          '.TextNode:t',
+          'TextNode:one ',
+          'EmphasisNode:*d*',
+          '.TextNode:d',
+          'TextNode:two ',
+          'EmphasisNode:*e*',
+          '.TextNode:e',
+          'TextNode:three ',
+          'EmphasisNode:*f*',
+          '.TextNode:f',
+          'SoftBreakNode:\n',
+          'TextNode:x',
+        ],
+        '[r]: /u\nTerm *t*\n: def *d*': <String>[
+          'TextNode:Term ',
+          'EmphasisNode:*t*',
+          '.TextNode:t',
+          'TextNode:def ',
+          'EmphasisNode:*d*',
+          '.TextNode:d',
+        ],
+        // Definition lists take effect at the top level only, so in a quote
+        // the lines stay one paragraph.
+        '> Term *t*\n> : def *d*': <String>[
+          'TextNode:Term ',
+          'EmphasisNode:*t*',
+          '.TextNode:t',
+          'SoftBreakNode:\n',
+          'TextNode:: def ',
+          'EmphasisNode:*d*',
+          '.TextNode:d',
+        ],
+      };
+      rows.forEach((String source, List<String> want) {
+        final MarkdownDocument doc = engine.parse(source, options: extended);
         final String why = source.replaceAll('\n', r'\n');
-        expect(blockSpan.startOffset, 9, reason: why);
-        final TextNode cut = inlines.single as TextNode;
-        expect(cut.text, contains('*'), reason: why);
-        expect(identical(cut.span, blockSpan), isTrue, reason: why);
-      }
+        expect(_documentSlices(doc, source), want, reason: why);
+        _expectDocumentExact(doc, source, why);
+      });
     });
   });
 

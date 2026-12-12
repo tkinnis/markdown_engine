@@ -183,25 +183,81 @@ int _textStartRel(TextSourceMap map, int relativeTo) {
   return (segs == null ? map.base : map.base + segs[1]) - relativeTo;
 }
 
+/// The map of the text range [textStart] to [textEnd] (exclusive) of the
+/// text [map] maps, its segments relative to [relativeTo]: a text that keeps
+/// one range of another keeps that range's source.
+TextSourceMap _sliceTextMap(
+  TextSourceMap map,
+  int textStart,
+  int textEnd,
+  int relativeTo,
+) {
+  if (map.segs == null) {
+    return TextSourceMap(map.base + textStart, null);
+  }
+  return (TextSourceMapBuilder()..slice(map, textStart, textEnd)).build(
+    relativeTo: relativeTo,
+  );
+}
+
+/// The map of the text made of the lines of the text [map] maps whose
+/// `(start, end)` positions [keptLines] holds, joined by `\n`, its segments
+/// relative to [relativeTo]: each line keeps its source, and the `\n` that
+/// joins two kept lines is the line end after the first of them.
+TextSourceMap _keptLinesMap(
+  TextSourceMap map,
+  Int32List keptLines,
+  int relativeTo,
+) {
+  final TextSourceMapBuilder builder = TextSourceMapBuilder();
+  for (int i = 0; i < keptLines.length; i += 2) {
+    if (i > 0) {
+      builder.slice(map, keptLines[i - 1], keptLines[i - 1] + 1);
+    }
+    builder.slice(map, keptLines[i], keptLines[i + 1]);
+  }
+  return builder.build(relativeTo: relativeTo);
+}
+
+/// [_sliceTextMap] of [paragraph]'s recorded map, or null when it records
+/// none.
+TextSourceMap? _sliceParagraphMap(
+  RawParagraph paragraph,
+  int textStart,
+  int textEnd,
+) {
+  final TextSourceMap? map = recordedTextSourceMap(
+    paragraph.span,
+    paragraph.textStartRel,
+    paragraph.textSegs,
+  );
+  return map == null
+      ? null
+      : _sliceTextMap(map, textStart, textEnd, paragraph.span.startOffset);
+}
+
 /// Intermediate Phase 1 paragraph node.
 final class RawParagraph extends RawBlock {
-  const RawParagraph({
+  /// A paragraph whose text [rawText] maps to the source through [map]
+  /// (segments relative to `span.startOffset`), or records no map when [map]
+  /// is null.
+  RawParagraph({
     required super.blockId,
     required super.span,
     required this.rawText,
+    required TextSourceMap? map,
     this.hasDefListStarter = false,
     this.sourceLines,
-    this.textStartRel = -1,
-    this.textSegs,
     super.endsWithBlankLine,
-  });
+  }) : textStartRel = map == null ? -1 : _textStartRel(map, span.startOffset),
+       textSegs = map?.segs;
 
   final String rawText;
   final bool hasDefListStarter;
 
   /// The normalized-source offset of [rawText]'s first unit relative to
   /// `span.startOffset`, or `-1` when no map from [rawText] to the source is
-  /// recorded (a text rewritten after Phase 1 recorded its lines).
+  /// recorded.
   final int textStartRel;
 
   /// The segment table of the map from [rawText] to the source, relative to
@@ -432,15 +488,31 @@ final class RawTable extends RawBlock {
 
 /// Intermediate Phase 1 definition group.
 final class RawDefGroup {
-  const RawDefGroup({
+  /// A group whose term [termRaw] maps to the source through [termMap]
+  /// (segments relative to `span.startOffset`), or records no map when
+  /// [termMap] is null.
+  RawDefGroup({
     required this.termRaw,
     required this.definitions,
     required this.span,
+    required TextSourceMap? termMap,
     this.termEndLine = 0,
     this.termLineNumbers,
-  });
+  }) : termStartRel = termMap == null
+           ? -1
+           : _textStartRel(termMap, span.startOffset),
+       termSegs = termMap?.segs;
 
   final String termRaw;
+
+  /// The normalized-source offset of [termRaw]'s first unit relative to
+  /// `span.startOffset`, or `-1` when no map is recorded.
+  final int termStartRel;
+
+  /// The segment table of the map from [termRaw] to the source, relative to
+  /// `span.startOffset` (see [TextSourceMap.segs]), or null when [termRaw] is
+  /// the contiguous source run at [termStartRel].
+  final Int32List? termSegs;
   final List<List<RawBlock>> definitions;
   final SourceSpan span;
   final int termEndLine;
@@ -1755,12 +1827,12 @@ final class _ParagraphOpenBlock extends _OpenBlock {
     _rangeLen = out;
   }
 
-  /// The map from the text [buildText] returns to the normalized source, its
-  /// segments relative to [relativeTo]; local offsets are [baseOffset] less
-  /// than source offsets.
-  TextSourceMap textMap(int baseOffset, int relativeTo) {
+  /// The map from the text [buildText] returns, less its first [dropPrefix]
+  /// units, to the normalized source, its segments relative to [relativeTo];
+  /// local offsets are [baseOffset] less than source offsets.
+  TextSourceMap textMap(int baseOffset, int relativeTo, {int dropPrefix = 0}) {
     if (rawContiguous) {
-      return TextSourceMap(baseOffset + rawStart, null);
+      return TextSourceMap(baseOffset + rawStart + dropPrefix, null);
     }
     final Int32List ranges = _ranges!;
     final TextSourceMapBuilder builder = TextSourceMapBuilder();
@@ -1770,7 +1842,7 @@ final class _ParagraphOpenBlock extends _OpenBlock {
       }
       builder.copy(baseOffset + ranges[i], ranges[i + 1] - ranges[i]);
     }
-    return builder.build(relativeTo: relativeTo);
+    return (builder..dropPrefix(dropPrefix)).build(relativeTo: relativeTo);
   }
 
   @override
@@ -4300,11 +4372,14 @@ final class _BlockEngine {
         setextContentEndLine = (cursor.lineNumber - 1) - (remLines - expLines);
       }
     }
-    // The heading text is a prefix of the paragraph's text (an explicit id
-    // only removes units from its end), so the paragraph's map is its map.
-    final TextSourceMap? textMap = oldTip.linkDefPrefix == 0
-        ? oldTip.textMap(baseOffset, oldTip.startOffset)
-        : null;
+    // The heading text is a prefix of the paragraph's text after its link
+    // definitions (an explicit id only removes units from its end), so the
+    // paragraph's map past them is its map.
+    final TextSourceMap textMap = oldTip.textMap(
+      baseOffset,
+      oldTip.startOffset,
+      dropPrefix: oldTip.linkDefPrefix,
+    );
     final _HeadingOpenBlock heading = _HeadingOpenBlock(
       blockId: _nextId(),
       startOffset: oldTip.startOffset,
@@ -4316,10 +4391,8 @@ final class _BlockEngine {
       contentLocator: setextContentMeasure >= 0
           ? setextContentMeasure
           : -1 - setextContentEndLine,
-      textStartRel: textMap == null
-          ? -1
-          : _textStartRel(textMap, oldTip.startOffset),
-      textSegs: textMap?.segs,
+      textStartRel: _textStartRel(textMap, oldTip.startOffset),
+      textSegs: textMap.segs,
     )..extendSpan(cursor.spanEndOffset, cursor.lineNumber);
     _addChild(heading, cursor);
     _popLeaf();
@@ -4538,12 +4611,7 @@ final class _BlockEngine {
           : headerLine.trimLeft();
       if (trimmed.isNotEmpty &&
           trimmed.codeUnitAt(0) == 0x5B &&
-          _parseLeadingLinkDef(
-                trimmed,
-                baseOffset: spanStartOffset,
-                baseLine: lineNum,
-              ) !=
-              null) {
+          _parseLeadingLinkDef(trimmed) != null) {
         return true;
       }
     }
@@ -5230,20 +5298,33 @@ final class _BlockEngine {
     return _consumeLinkDefsFromText(para, text);
   }
 
+  /// Records each link reference definition that leads [initialText], the
+  /// text of [para], and returns the text after them, trailing spaces and
+  /// tabs trimmed; [para]'s [_ParagraphOpenBlock.linkDefPrefix] is the number
+  /// of units they take.
+  ///
+  /// A definition's span is the source of its text from its `[` to its last
+  /// destination or title unit, through [para]'s map, on the lines that
+  /// source runs over (the paragraph's lines are consecutive source lines).
   String _consumeLinkDefsFromText(
     _ParagraphOpenBlock para,
     String initialText,
   ) {
     String text = initialText;
+    TextSourceMap? map;
+    int consumed = 0;
+    int line = para.startLine;
     while (text.isNotEmpty) {
-      final _LinkDefMatch? match = _parseLeadingLinkDef(
-        text,
-        baseOffset: para.startOffset,
-        baseLine: para.startLine,
-      );
+      final _LinkDefMatch? match = _parseLeadingLinkDef(text);
       if (match == null) {
         break;
       }
+      final int defStart = consumed + match.start;
+      final int defEnd = consumed + match.end;
+      final int startLine =
+          line + countNewlinesSlice(initialText, consumed, defStart);
+      final int endLine =
+          startLine + countNewlinesSlice(initialText, defStart, defEnd);
       final String norm = normalizeLinkLabel(match.label);
       Map<String, MarkdownLinkDefinition>? defs = _linkDefinitions;
       if (norm.isNotEmpty &&
@@ -5258,16 +5339,27 @@ final class _BlockEngine {
           destination: match.destination,
           title: match.title,
           span: SourceSpan(
-            startOffset: para.startOffset,
-            endOffset: para.startOffset + match.consumedLength,
-            startLine: para.startLine,
-            endLine: para.startLine,
+            startOffset: (map ??= para.textMap(
+              baseOffset,
+              para.startOffset,
+            )).sourceStartOf(defStart),
+            endOffset: map.sourceEndOf(defEnd),
+            startLine: startLine,
+            endLine: endLine,
           ),
         );
       }
+      line =
+          endLine +
+          countNewlinesSlice(
+            initialText,
+            defEnd,
+            consumed + match.consumedLength,
+          );
+      consumed += match.consumedLength;
       text = text.substring(match.consumedLength);
     }
-    para.linkDefPrefix = initialText.length - text.length;
+    para.linkDefPrefix = consumed;
     return trimTrailingSpacesAndTabs(text);
   }
 
@@ -5300,22 +5392,29 @@ final class _BlockEngine {
       if (text.isEmpty) {
         return null;
       }
+      // The text after the paragraph's link definitions.
+      final TextSourceMap textMap = block.textMap(
+        baseOffset,
+        span.startOffset,
+        dropPrefix: block.linkDefPrefix,
+      );
       // Check abbreviation definition `*[ABBR]: Title`.
       if (block.hasAbbrCandidate &&
           options.abbreviations &&
           isTopLevel &&
           text.contains('*[')) {
-        final ({String text, Int32List? lineNumbers})? extracted =
-            _extractAbbreviationDefs(text, span.endLine);
+        final ({String text, Int32List? lineNumbers, Int32List? keptLines})?
+        extracted = _extractAbbreviationDefs(text, span.endLine);
         if (extracted == null) {
           return null;
         }
-        if (!identical(extracted.text, text) && extracted.text != text) {
-          // The text lost abbreviation definitions; it takes no map.
+        final Int32List? keptLines = extracted.keptLines;
+        if (keptLines != null) {
           return RawParagraph(
             blockId: block.blockId,
             span: span,
             rawText: extracted.text,
+            map: _keptLinesMap(textMap, keptLines, span.startOffset),
             hasDefListStarter: block.hasDefListStarter,
             sourceLines: extracted.lineNumbers == null
                 ? null
@@ -5324,19 +5423,12 @@ final class _BlockEngine {
           );
         }
       }
-      // A text that link definitions were consumed from takes no map.
-      final TextSourceMap? textMap = block.linkDefPrefix == 0
-          ? block.textMap(baseOffset, span.startOffset)
-          : null;
       return RawParagraph(
         blockId: block.blockId,
         span: span,
         rawText: text,
+        map: textMap,
         hasDefListStarter: block.hasDefListStarter,
-        textStartRel: textMap == null
-            ? -1
-            : _textStartRel(textMap, span.startOffset),
-        textSegs: textMap?.segs,
         endsWithBlankLine: block.endsWithBlank,
       );
     }
@@ -5526,15 +5618,17 @@ final class _BlockEngine {
       if (options.gfmTaskLists && children.isNotEmpty) {
         final RawBlock first = children[0];
         if (first is RawParagraph) {
-          final ({bool checked, String rest})? task = _extractTaskMarker(
+          final ({bool checked, int restStart})? task = _extractTaskMarker(
             first.rawText,
           );
           if (task != null) {
             taskStateCode = task.checked ? 1 : 0;
+            final String text = first.rawText;
             children[0] = RawParagraph(
               blockId: first.blockId,
               span: first.span,
-              rawText: task.rest,
+              rawText: text.substring(task.restStart),
+              map: _sliceParagraphMap(first, task.restStart, text.length),
               endsWithBlankLine: first.endsWithBlankLine,
             );
           }
@@ -5637,17 +5731,25 @@ final class _BlockEngine {
     return null;
   }
 
-  ({String text, Int32List? lineNumbers})? _extractAbbreviationDefs(
-    String text,
-    int spanEndLine,
-  ) {
+  /// Records the abbreviation definitions among the lines of [text] and
+  /// returns the text of the other lines, or null when every line is one.
+  ///
+  /// When a line was removed, `lineNumbers` holds the document line of each
+  /// kept line and `keptLines` the `(start, end)` positions in [text] of each
+  /// kept line, line end excluded; both are null when [text] is kept whole.
+  ({String text, Int32List? lineNumbers, Int32List? keptLines})?
+  _extractAbbreviationDefs(String text, int spanEndLine) {
     final List<String> lines = text.split('\n');
     final int firstLine = spanEndLine - (lines.length - 1);
     final List<String> remaining = <String>[];
     List<int>? keptLines;
+    List<int>? keptRanges;
     bool strippedAny = false;
+    int lineStart = 0;
     for (int origIdx = 0; origIdx < lines.length; origIdx++) {
       final String line = lines[origIdx];
+      final int start = lineStart;
+      lineStart += line.length + 1;
       if ((_abbreviations?.length ?? 0) < _maxAbbreviations &&
           line.contains('*[')) {
         final RegExpMatch? m = _abbrDefPattern.firstMatch(line.trim());
@@ -5661,6 +5763,14 @@ final class _BlockEngine {
               keptLines = <int>[
                 for (int k = 0; k < remaining.length; k++) firstLine + k,
               ];
+              keptRanges = <int>[];
+              int keptStart = 0;
+              for (final String kept in remaining) {
+                keptRanges
+                  ..add(keptStart)
+                  ..add(keptStart + kept.length);
+                keptStart += kept.length + 1;
+              }
             }
             continue;
           }
@@ -5668,16 +5778,20 @@ final class _BlockEngine {
       }
       remaining.add(line);
       keptLines?.add(firstLine + origIdx);
+      keptRanges
+        ?..add(start)
+        ..add(start + line.length);
     }
     if (remaining.isEmpty) {
       return null;
     }
     if (!strippedAny) {
-      return (text: text, lineNumbers: null);
+      return (text: text, lineNumbers: null, keptLines: null);
     }
     return (
       text: remaining.length == 1 ? remaining.first : remaining.join('\n'),
       lineNumbers: Int32List.fromList(keptLines!),
+      keptLines: Int32List.fromList(keptRanges!),
     );
   }
 
@@ -5714,6 +5828,11 @@ final class _BlockEngine {
         if (firstColonIdx >= 1) {
           final int blocksBeforeDefList = _blockCount;
           final List<RawDefGroup> groups = <RawDefGroup>[];
+          // The position in b.rawText where each of its lines starts.
+          final Int32List lineStarts = Int32List(lines.length + 1);
+          for (int k = 0; k < lines.length; k++) {
+            lineStarts[k + 1] = lineStarts[k] + lines[k].length + 1;
+          }
           final Int32List? bLineNums = b.sourceLines?.lineNumbers;
           int bLineAt(int idx) => bLineNums != null
               ? bLineNums[idx]
@@ -5751,7 +5870,9 @@ final class _BlockEngine {
             );
           }
 
-          String term = lines.sublist(0, firstColonIdx).join('\n').trim();
+          final String termLines = lines.sublist(0, firstColonIdx).join('\n');
+          final String term = termLines.trim();
+          final int termStart = termLines.length - termLines.trimLeft().length;
           final ({int endLine, Int32List? lineNumbers}) termSpanLines =
               alignTrimmedLines(lines, 0, firstColonIdx, 0, term);
           final int termEndLine = termSpanLines.endLine;
@@ -5759,6 +5880,9 @@ final class _BlockEngine {
           final List<List<RawBlock>> defs = <List<RawBlock>>[];
           final List<String> currentDefLines = <String>[];
           int currentDefStartIdx = -1;
+          // Where the current definition's text, after its `:` marker, starts
+          // in b.rawText; its lines run on from there.
+          int currentDefFrom = 0;
 
           void flushDef() {
             if (currentDefLines.isNotEmpty &&
@@ -5766,7 +5890,10 @@ final class _BlockEngine {
               if (defs.isNotEmpty) {
                 _blockCount++;
               }
-              final String defText = currentDefLines.join('\n').trim();
+              final String defLines = currentDefLines.join('\n');
+              final String defText = defLines.trim();
+              final int defStart =
+                  currentDefFrom + defLines.length - defLines.trimLeft().length;
               final ({int endLine, Int32List? lineNumbers}) defSpanLines =
                   alignTrimmedLines(
                     currentDefLines,
@@ -5780,6 +5907,11 @@ final class _BlockEngine {
                   blockId: _nextId(),
                   span: b.span,
                   rawText: defText,
+                  map: _sliceParagraphMap(
+                    b,
+                    defStart,
+                    defStart + defText.length,
+                  ),
                   sourceLines: ParagraphSourceLines(
                     contentEndLine: defSpanLines.endLine,
                     lineNumbers: defSpanLines.lineNumbers,
@@ -5800,12 +5932,13 @@ final class _BlockEngine {
             if (line.startsWith(':')) {
               flushDef();
               currentDefStartIdx = k;
-              currentDefLines.add(_stripColonPrefix(line));
-            } else if (currentDefLines.isNotEmpty) {
-              currentDefLines.add(line);
+              final int markerLength = _colonPrefixLength(line);
+              currentDefFrom = lineStarts[k] + markerLength;
+              currentDefLines.add(line.substring(markerLength));
             } else {
-              // New term inside same contiguous paragraph.
-              term = line.trim();
+              // The loop starts on a `:` line, so any other line continues
+              // the current definition.
+              currentDefLines.add(line);
             }
           }
           flushDef();
@@ -5854,19 +5987,29 @@ final class _BlockEngine {
                   ? nextLineNums[idx]
                   : next.span.endLine - (nextLines.length - 1) + idx;
               int nextDefStartIdx = -1;
+              // Where the current definition's text, after its `:` marker,
+              // starts in next.rawText, and where the next line starts.
+              int nextDefFrom = 0;
+              int nextLineStart = 0;
               for (int k = 0; k < nextLines.length; k++) {
                 final String l = nextLines[k];
+                final int lineStart = nextLineStart;
+                final int lineEnd = lineStart + l.length;
+                nextLineStart = lineEnd + 1;
                 if (l.startsWith(':')) {
                   if (!_canOpenBlock()) {
                     break;
                   }
                   _blockCount++;
                   nextDefStartIdx = k;
+                  final int markerLength = _colonPrefixLength(l);
+                  nextDefFrom = lineStart + markerLength;
                   defs.add(<RawBlock>[
                     RawParagraph(
                       blockId: _nextId(),
                       span: next.span,
-                      rawText: _stripColonPrefix(l),
+                      rawText: l.substring(markerLength),
+                      map: _sliceParagraphMap(next, nextDefFrom, lineEnd),
                       sourceLines: ParagraphSourceLines(
                         contentEndLine: nextLineAt(k),
                         lineNumbers: nextLineNums != null
@@ -5877,10 +6020,15 @@ final class _BlockEngine {
                   ]);
                 } else if (defs.isNotEmpty && defs.last.last is RawParagraph) {
                   final RawParagraph prevP = defs.last.last as RawParagraph;
+                  // The first line of next starts a definition, so prevP is
+                  // that definition, its text the run of next.rawText from
+                  // nextDefFrom.
+                  assert(nextDefStartIdx >= 0);
                   defs.last[defs.last.length - 1] = RawParagraph(
                     blockId: prevP.blockId,
                     span: next.span,
                     rawText: '${prevP.rawText}\n$l',
+                    map: _sliceParagraphMap(next, nextDefFrom, lineEnd),
                     sourceLines: ParagraphSourceLines(
                       contentEndLine: nextLineAt(k),
                       lineNumbers: nextLineNums != null && nextDefStartIdx >= 0
@@ -5908,6 +6056,11 @@ final class _BlockEngine {
           groups.add(
             RawDefGroup(
               termRaw: term,
+              termMap: _sliceParagraphMap(
+                b,
+                termStart,
+                termStart + term.length,
+              ),
               definitions: freezeFreshList(frozenDefs),
               span: SourceSpan(
                 startOffset: b.span.startOffset,
@@ -6919,11 +7072,15 @@ final class _BlockEngine {
 
     final List<RawBlock> bodyChildren = <RawBlock>[];
     if (nl != -1) {
+      // The body keeps the first paragraph's block span; its text maps to its
+      // own source, after the marker line.
+      final String text = first.rawText;
       bodyChildren.add(
         RawParagraph(
           blockId: first.blockId,
           span: first.span,
-          rawText: first.rawText.substring(nl + 1),
+          rawText: text.substring(nl + 1),
+          map: _sliceParagraphMap(first, nl + 1, text.length),
           endsWithBlankLine: first.endsWithBlankLine,
         ),
       );
@@ -6963,7 +7120,10 @@ final class _BlockEngine {
     return out ?? blocks;
   }
 
-  ({bool checked, String rest})? _extractTaskMarker(String rawText) {
+  /// The state of the task marker that leads [rawText], and the position in
+  /// [rawText] where the text it keeps starts, or null when [rawText] does
+  /// not start with one.
+  ({bool checked, int restStart})? _extractTaskMarker(String rawText) {
     if (rawText.length < 4 || rawText.codeUnitAt(0) != 0x5B) {
       return null;
     }
@@ -6976,10 +7136,10 @@ final class _BlockEngine {
       return null;
     }
     if (stateCu == 0x20) {
-      return (checked: false, rest: rawText.substring(4));
+      return (checked: false, restStart: 4);
     }
     if (stateCu == 0x78 || stateCu == 0x58) {
-      return (checked: true, rest: rawText.substring(4));
+      return (checked: true, restStart: 4);
     }
     return null;
   }
@@ -7853,14 +8013,16 @@ bool _isDefListStarterLine(String line) {
   return line.length == 1 || _isRegExpWs(line.codeUnitAt(1));
 }
 
-String _stripColonPrefix(String line) {
+/// The length of the definition marker that leads [line]: its `:` and up to
+/// three whitespace units after it.
+int _colonPrefixLength(String line) {
   int i = 1;
   int removedWs = 0;
   while (i < line.length && removedWs < 3 && _isRegExpWs(line.codeUnitAt(i))) {
     i++;
     removedWs++;
   }
-  return line.substring(i);
+  return i;
 }
 
 bool _startsWithAsciiIgnoreCase(String s, int offset, String lowerPrefix) {
@@ -9351,20 +9513,28 @@ final class _LinkDefMatch {
     required this.label,
     required this.destination,
     required this.title,
+    required this.start,
+    required this.end,
     required this.consumedLength,
   });
 
   final String label;
   final String destination;
   final String? title;
+
+  /// The position of the definition's `[` in the text it was read from.
+  final int start;
+
+  /// The position after the definition's last destination or title unit.
+  final int end;
+
+  /// The number of units the definition takes, through its line end.
   final int consumedLength;
 }
 
-_LinkDefMatch? _parseLeadingLinkDef(
-  String text, {
-  required int baseOffset,
-  required int baseLine,
-}) {
+/// The link reference definition that leads [text], or null when [text]
+/// does not start with one.
+_LinkDefMatch? _parseLeadingLinkDef(String text) {
   final int len = text.length;
   int i = 0;
   // Optional 0-3 spaces already stripped on first line of paragraph, check anyway.
@@ -9376,6 +9546,7 @@ _LinkDefMatch? _parseLeadingLinkDef(
   if (i >= len || text.codeUnitAt(i) != 0x5B) {
     return null;
   }
+  final int start = i;
   i++;
   final int labelStart = i;
   int labelLength = 0;
@@ -9448,6 +9619,7 @@ _LinkDefMatch? _parseLeadingLinkDef(
 
   String? title;
   int consumed = -1;
+  int end = afterDestIndex;
 
   if (ws2.hadWhitespace && ws2.index < len) {
     final int tStart = ws2.index;
@@ -9465,6 +9637,7 @@ _LinkDefMatch? _parseLeadingLinkDef(
         if (eolAfterTitle != null) {
           title = unescapeMarkdownString(parsedTitle.title);
           consumed = eolAfterTitle;
+          end = parsedTitle.nextIndex;
         }
       }
     }
@@ -9482,6 +9655,8 @@ _LinkDefMatch? _parseLeadingLinkDef(
     label: label,
     destination: unescapeMarkdownString(dest.destination),
     title: title,
+    start: start,
+    end: end,
     consumedLength: consumed,
   );
 }
