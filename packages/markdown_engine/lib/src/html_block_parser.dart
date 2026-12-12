@@ -1688,7 +1688,7 @@ final class InlinePictureSweeps {
       }
       // Whether the tag may close itself: a void tag, a slash or a quote
       // before its first `>`, or no `>`.
-      bool mayClose = _voidHtmlTags.contains(name);
+      bool mayClose = isVoidHtmlElement(name);
       final bool mayOpen = !mayClose;
       if (!mayClose) {
         final int gt = html.indexOf('>', end);
@@ -2237,6 +2237,7 @@ const Set<String> _dangerousContainerTags = <String>{
   'template',
 };
 
+/// HTML5's void elements, the data of [isVoidHtmlElement].
 const Set<String> _voidHtmlTags = <String>{
   'area',
   'base',
@@ -2335,11 +2336,14 @@ List<_HtmlToken> _tokenizeHtml(
 
 /// Tokenization profile for raw HTML text, tags, and attributes.
 enum HtmlTokenProfile {
-  /// HTML5 tokenization rules, selected when `resolveHtml` is enabled.
+  /// HTML5 tokenization rules, selected when `resolveHtml` is enabled:
+  /// CDATA sections and processing instructions are bogus comments that end
+  /// at their first `>`, and `/>` on an element that is not void is ignored.
   html5,
 
   /// Per-block legacy tokenization rules, selected when `resolveHtml` is
-  /// disabled.
+  /// disabled: CDATA sections end at `]]>`, processing instructions at `?>`,
+  /// and `/>` makes any element empty.
   legacy,
 }
 
@@ -2353,6 +2357,431 @@ HtmlTokenProfile htmlTokenProfileOf(MarkdownOptions o) =>
 /// when it is `true`, [HtmlTokenProfile.legacy] otherwise.
 HtmlTokenProfile htmlTokenProfileFor({required bool resolveHtml}) =>
     resolveHtml ? HtmlTokenProfile.html5 : HtmlTokenProfile.legacy;
+
+/// Whether [name], an ASCII-lowercased tag name, names one of HTML5's void
+/// elements, which hold no content and take no end tag.
+bool isVoidHtmlElement(String name) => _voidHtmlTags.contains(name);
+
+/// Whether the start tag [tag] opens an element that holds nothing under
+/// [profile].
+///
+/// A void element holds nothing under both profiles. Under
+/// [HtmlTokenProfile.legacy] a tag written with `/>` holds nothing as well;
+/// under [HtmlTokenProfile.html5] the `/>` of an element that is not void is
+/// ignored, as HTML5 reads it, so `<kbd/>y z` opens a `kbd` that holds `y z`.
+bool opensEmptyElement(HtmlTagRead tag, HtmlTokenProfile profile) =>
+    _opensEmptyElement(tag.name, tag.selfClosingSlash, profile);
+
+bool _opensEmptyElement(
+  String name,
+  bool selfClosingSlash,
+  HtmlTokenProfile profile,
+) =>
+    isVoidHtmlElement(name) ||
+    (selfClosingSlash && profile == HtmlTokenProfile.legacy);
+
+/// One attribute of a tag [readHtmlTag] reads.
+@immutable
+final class HtmlAttribute {
+  /// Creates the attribute [name] with [value].
+  const HtmlAttribute(this.name, this.value, {this.hasValue = true});
+
+  /// The attribute's name, ASCII-lowercased.
+  final String name;
+
+  /// The attribute's value with its character references decoded by the
+  /// tag's profile, or `''` when the attribute is written with no `=`.
+  final String value;
+
+  /// Whether the attribute is written with `=` and a value, which may be
+  /// empty (`title=""`), rather than as a bare name (`open`).
+  final bool hasValue;
+
+  @override
+  bool operator ==(Object other) =>
+      other is HtmlAttribute &&
+      other.name == name &&
+      other.value == value &&
+      other.hasValue == hasValue;
+
+  @override
+  int get hashCode => Object.hash(name, value, hasValue);
+
+  @override
+  String toString() => hasValue
+      ? 'HtmlAttribute($name, $value)'
+      : 'HtmlAttribute($name, hasValue: false)';
+}
+
+/// A start or end tag as [readHtmlTag] reads it.
+@immutable
+final class HtmlTagRead {
+  /// Creates a tag read.
+  const HtmlTagRead({
+    required this.name,
+    required this.isEnd,
+    required this.attributes,
+    required this.selfClosingSlash,
+    required this.end,
+  });
+
+  /// The tag's name, ASCII-lowercased.
+  final String name;
+
+  /// Whether the tag is an end tag (`</name>`).
+  final bool isEnd;
+
+  /// The start tag's attributes in source order, keeping the first of a
+  /// repeated name; empty for an end tag. The list cannot be modified.
+  final List<HtmlAttribute> attributes;
+
+  /// Whether the start tag ends with `/>` as written. Whether that makes
+  /// the element empty is the profile's rule, [opensEmptyElement].
+  final bool selfClosingSlash;
+
+  /// The offset just past the tag's `>`.
+  final int end;
+}
+
+/// Reads the start or end tag whose `<` is at [offset] in [source] under
+/// [profile], or returns `null` when no tag starts there or the tag has no
+/// closing `>`.
+///
+/// This is the one reading of a tag's name, attributes, slash and end: a
+/// start tag is `<` and an ASCII letter, its name runs over ASCII letters,
+/// digits, `-` and `:` and is followed by white space, `/`, `>` or the end
+/// of [source]; its attributes are read with double-quoted, single-quoted
+/// and unquoted values, a `/` that does not end the tag is skipped, and the
+/// values are decoded by [decodeRawHtmlEntities] under [profile]. An end tag
+/// is `</` and an ASCII letter; under [HtmlTokenProfile.html5] what follows
+/// its name is read as a start tag's attributes are, so a quoted `>` does not
+/// end it, and under [HtmlTokenProfile.legacy] it ends at the first `>` after
+/// its name. [startsHtmlTag] answers whether a tag starts at an offset whatever its
+/// end.
+HtmlTagRead? readHtmlTag(String source, int offset, HtmlTokenProfile profile) {
+  final int nameEnd = _htmlTagNameEndAt(source, offset);
+  if (nameEnd < 0) {
+    return null;
+  }
+  if (source.codeUnitAt(offset + 1) == 0x2F) {
+    final int end = _htmlEndTagEnd(source, nameEnd, profile, null);
+    if (end < 0) {
+      return null;
+    }
+    return HtmlTagRead(
+      name: _tagNameOf(source, offset + 2, nameEnd),
+      isEnd: true,
+      attributes: const <HtmlAttribute>[],
+      selfClosingSlash: false,
+      end: end,
+    );
+  }
+  final Map<String, String> attributes = <String, String>{};
+  final Set<String> valueless = <String>{};
+  final ({int end, bool selfClosingSlash}) tail = _readStartTagTail(
+    source,
+    nameEnd,
+    profile,
+    attributes: attributes,
+    valueless: valueless,
+    index: null,
+  );
+  if (tail.end < 0) {
+    return null;
+  }
+  return HtmlTagRead(
+    name: _tagNameOf(source, offset + 1, nameEnd),
+    isEnd: false,
+    attributes: attributes.isEmpty
+        ? const <HtmlAttribute>[]
+        : List<HtmlAttribute>.unmodifiable(<HtmlAttribute>[
+            for (final MapEntry<String, String> entry in attributes.entries)
+              HtmlAttribute(
+                entry.key,
+                entry.value,
+                hasValue: !valueless.contains(entry.key),
+              ),
+          ]),
+    selfClosingSlash: tail.selfClosingSlash,
+    end: tail.end,
+  );
+}
+
+/// Whether a start or end tag starts at [offset] in [source], as
+/// [readHtmlTag] reads one, whether or not it has a closing `>`.
+bool startsHtmlTag(String source, int offset) =>
+    _htmlTagNameEndAt(source, offset) >= 0;
+
+/// Where the name of the tag whose `<` is at [offset] in [html] ends, or -1
+/// when no tag starts there (see [readHtmlTag]).
+int _htmlTagNameEndAt(String html, int offset) {
+  final int len = html.length;
+  if (offset < 0 || offset + 1 >= len || html.codeUnitAt(offset) != 0x3C) {
+    return -1;
+  }
+  final int next = html.codeUnitAt(offset + 1);
+  if (next == 0x2F) {
+    if (offset + 2 >= len || !_isAsciiAlpha(html.codeUnitAt(offset + 2))) {
+      return -1;
+    }
+    return _tagNameEnd(html, offset + 3);
+  }
+  if (!_isAsciiAlpha(next)) {
+    return -1;
+  }
+  final int nameEnd = _tagNameEnd(html, offset + 2);
+  if (nameEnd < len) {
+    final int after = html.codeUnitAt(nameEnd);
+    if (!_isAsciiWhitespace(after) && after != 0x3E && after != 0x2F) {
+      return -1;
+    }
+  }
+  return nameEnd;
+}
+
+/// The offset just past the `>` of the end tag whose name ends at
+/// [nameEnd] in [html], or -1 when it has none, as [profile] reads it (see
+/// [readHtmlTag]). [index], when given, answers the searches.
+int _htmlEndTagEnd(
+  String html,
+  int nameEnd,
+  HtmlTokenProfile profile,
+  _HtmlScanIndex? index,
+) {
+  if (profile == HtmlTokenProfile.html5) {
+    // HTML5 reads an end tag's attributes as it reads a start tag's, and
+    // then drops them.
+    return _readStartTagTail(
+      html,
+      nameEnd,
+      profile,
+      attributes: null,
+      index: index,
+    ).end;
+  }
+  final int gt = index?.indexOf('>', nameEnd) ?? html.indexOf('>', nameEnd);
+  return gt == -1 ? -1 : gt + 1;
+}
+
+/// Reads the attributes, slash and `>` of the start tag whose name ends at
+/// [nameEnd] in [html], and answers the offset just past its `>` (-1 when it
+/// has none) and whether it ends with `/>` as written.
+///
+/// When [attributes] is given, each attribute name not read before is
+/// added to it, ASCII-lowercased, with its value decoded under [profile]
+/// (`''` with no `=`), and [valueless], when given, takes the names written
+/// with no `=`; with no [attributes] the names and values are skipped
+/// unread. [index], when given, answers the searches that can read on to
+/// the end of [html].
+({int end, bool selfClosingSlash}) _readStartTagTail(
+  String html,
+  int nameEnd,
+  HtmlTokenProfile profile, {
+  required Map<String, String>? attributes,
+  Set<String>? valueless,
+  required _HtmlScanIndex? index,
+}) {
+  final int len = html.length;
+  // With no `>` ahead the tag has no end.
+  int i = index?.endIfAbsent('>', nameEnd) ?? nameEnd;
+  while (i < len) {
+    while (i < len && _isAsciiWhitespace(html.codeUnitAt(i))) {
+      i++;
+    }
+    if (i >= len) {
+      break;
+    }
+    final int cu = html.codeUnitAt(i);
+    if (cu == 0x3E) {
+      return (end: i + 1, selfClosingSlash: false);
+    }
+    if (cu == 0x2F) {
+      if (i + 1 < len && html.codeUnitAt(i + 1) == 0x3E) {
+        return (end: i + 2, selfClosingSlash: true);
+      }
+      i++;
+      continue;
+    }
+    final int attrStart = i;
+    while (i < len) {
+      final int c = html.codeUnitAt(i);
+      if (_isAsciiWhitespace(c) || c == 0x3D || c == 0x3E || c == 0x2F) {
+        break;
+      }
+      i++;
+    }
+    if (i == attrStart) {
+      i++;
+      continue;
+    }
+    final String? attrName = attributes != null
+        ? html.substring(attrStart, i).toLowerCase()
+        : null;
+    while (i < len && _isAsciiWhitespace(html.codeUnitAt(i))) {
+      i++;
+    }
+    String attrValue = '';
+    bool hasValue = false;
+    if (i < len && html.codeUnitAt(i) == 0x3D) {
+      hasValue = true;
+      i++;
+      while (i < len && _isAsciiWhitespace(html.codeUnitAt(i))) {
+        i++;
+      }
+      if (i < len) {
+        final int q = html.codeUnitAt(i);
+        if (q == 0x22 || q == 0x27) {
+          i++;
+          final int valStart = i;
+          if (index != null) {
+            i = index.find(q == 0x22 ? '"' : "'", i);
+            if (i == -1) {
+              // The value, and the tag with it, has no end.
+              break;
+            }
+          } else {
+            while (i < len && html.codeUnitAt(i) != q) {
+              i++;
+            }
+          }
+          if (attributes != null) {
+            attrValue = decodeRawHtmlEntities(
+              html.substring(valStart, i),
+              profile,
+              attribute: true,
+            );
+          }
+          if (i < len && html.codeUnitAt(i) == q) {
+            i++;
+          }
+        } else {
+          final int valStart = i;
+          while (i < len) {
+            final int c = html.codeUnitAt(i);
+            if (_isAsciiWhitespace(c) || c == 0x3E) {
+              break;
+            }
+            i++;
+          }
+          if (attributes != null) {
+            attrValue = decodeRawHtmlEntities(
+              html.substring(valStart, i),
+              profile,
+              attribute: true,
+            );
+          }
+        }
+      }
+    }
+    if (attrName != null && !attributes!.containsKey(attrName)) {
+      attributes[attrName] = attrValue;
+      if (!hasValue) {
+        valueless?.add(attrName);
+      }
+    }
+  }
+  return (end: -1, selfClosingSlash: false);
+}
+
+/// The offset just past the comment, CDATA section, processing instruction
+/// or other markup declaration whose `<` is at [offset] in [html] (`<!` or
+/// `<?`), as [profile] reads it, or the length of [html] when it is not
+/// closed.
+///
+/// A comment (`<!--`) ends at the next `-->`; under
+/// [HtmlTokenProfile.html5] the abrupt `<!-->` and `<!--->` end it at their
+/// `>`, and so does the first `--!>` that comes before a `-->`. Under
+/// [HtmlTokenProfile.html5] every other `<!` and every `<?` is a
+/// bogus comment that ends at its first `>`, and what follows is text, as
+/// HTML5 reads them. Under [HtmlTokenProfile.legacy] a CDATA section ends at
+/// `]]>` and a processing instruction at `?>`.
+int htmlMarkupDeclarationEnd(
+  String html,
+  int offset,
+  HtmlTokenProfile profile,
+) {
+  final int end = _markupDeclarationEnd(html, offset, profile, null);
+  return end < 0 ? html.length : end;
+}
+
+/// [htmlMarkupDeclarationEnd] with -1 for a construct that is not closed,
+/// its searches answered by [index] when given.
+int _markupDeclarationEnd(
+  String html,
+  int offset,
+  HtmlTokenProfile profile,
+  _HtmlScanIndex? index,
+) {
+  final bool html5 = profile == HtmlTokenProfile.html5;
+  final String closer;
+  final int from;
+  if (html.startsWith('<!--', offset)) {
+    if (html5) {
+      if (html.startsWith('<!-->', offset)) {
+        return offset + 5;
+      }
+      if (html.startsWith('<!--->', offset)) {
+        return offset + 6;
+      }
+      return _html5CommentEnd(html, offset + 4, index);
+    }
+    closer = '-->';
+    from = offset + 4;
+  } else if (html.codeUnitAt(offset + 1) == 0x3F) {
+    closer = html5 ? '>' : '?>';
+    from = offset + 2;
+  } else if (html.startsWith('<![CDATA[', offset)) {
+    // HTML5 reads CDATA as text inside `svg` or `math` content, which only
+    // a tree builder knows. The tokenizer does not know the element it is
+    // in, so under html5 it reads CDATA as a bogus comment everywhere.
+    closer = html5 ? '>' : ']]>';
+    from = offset + 9;
+  } else {
+    closer = '>';
+    from = offset + 2;
+  }
+  final int at = index?.indexOf(closer, from) ?? html.indexOf(closer, from);
+  return at == -1 ? -1 : at + closer.length;
+}
+
+/// The offset just past the `-->` or `--!>` that first ends the comment
+/// whose text begins at [from] in [html], as HTML5 reads a comment, or -1
+/// when neither follows.
+///
+/// [index], when given, answers where each closer next begins. Without
+/// one, each `--` is looked at once, so the search reads no further than
+/// the comment's end, where a search for each closer could read on to the
+/// end of [html] for the one that does not come.
+int _html5CommentEnd(String html, int from, _HtmlScanIndex? index) {
+  final int len = html.length;
+  if (index != null) {
+    final int close = index.find('-->', from);
+    final int bang = index.find('--!>', from);
+    final int end = close == -1
+        ? (bang == -1 ? -1 : bang + 4)
+        : (bang == -1 || close < bang ? close + 3 : bang + 4);
+    index.passed += (end == -1 ? len : end) - from;
+    return end;
+  }
+  int at = from;
+  while (true) {
+    final int dashes = html.indexOf('--', at);
+    if (dashes == -1) {
+      return -1;
+    }
+    final int after = dashes + 2;
+    if (after < len) {
+      final int cu = html.codeUnitAt(after);
+      if (cu == 0x3E) {
+        return after + 1;
+      }
+      if (cu == 0x21 && after + 1 < len && html.codeUnitAt(after + 1) == 0x3E) {
+        return after + 2;
+      }
+    }
+    at = dashes + 1;
+  }
+}
 
 /// Reads the tokens of one HTML text, one construct at a time.
 ///
@@ -2392,9 +2821,6 @@ final class _HtmlTokenizer {
   final List<_HtmlToken> tokens = <_HtmlToken>[];
 
   int _line = 0;
-
-  int _indexOf(String pattern, int from) =>
-      index?.indexOf(pattern, from) ?? html.indexOf(pattern, from);
 
   /// Reads the construct at [pos] into [tokens] and answers where the next
   /// one begins, or the length of [html] when none does.
@@ -2442,65 +2868,30 @@ final class _HtmlTokenizer {
       return len;
     }
 
-    // HTML comment (`<!-- ... -->`, or unclosed to EOF).
-    if (html.startsWith('<!--', pos)) {
-      final int endComment = _indexOf('-->', pos + 4);
-      if (endComment == -1) {
-        return len;
-      }
-      final int nextPos = endComment + 3;
-      if (trackSpans) {
-        _line += _countNewlinesInRange(html, pos, nextPos);
-      }
-      return nextPos;
-    }
-
     final int nextCu = html.codeUnitAt(pos + 1);
 
-    // Processing instructions (`<?...?>`).
-    if (nextCu == 0x3F) {
-      final int endPi = _indexOf('?>', pos + 2);
-      if (endPi == -1) {
+    // Comments, CDATA sections, processing instructions and declarations,
+    // each skipped to its end as the profile reads it, or to the end of the
+    // text when it is not closed.
+    if (nextCu == 0x21 || nextCu == 0x3F) {
+      final int nextPos = _markupDeclarationEnd(html, pos, profile, index);
+      if (nextPos < 0) {
         return len;
       }
-      final int nextPos = endPi + 2;
       if (trackSpans) {
         _line += _countNewlinesInRange(html, pos, nextPos);
       }
       return nextPos;
     }
 
-    // CDATA sections (`<![CDATA[...]]>`) and declarations (`<!...>`).
-    if (nextCu == 0x21) {
-      if (html.startsWith('<![CDATA[', pos)) {
-        final int endCdata = _indexOf(']]>', pos + 9);
-        if (endCdata == -1) {
-          return len;
-        }
-        final int nextPos = endCdata + 3;
-        if (trackSpans) {
-          _line += _countNewlinesInRange(html, pos, nextPos);
-        }
-        return nextPos;
-      }
-      final int gt = _indexOf('>', pos + 2);
-      if (gt == -1) {
-        return len;
-      }
-      final int nextPos = gt + 1;
-      if (trackSpans) {
-        _line += _countNewlinesInRange(html, pos, nextPos);
-      }
-      return nextPos;
+    final int nameEnd = _htmlTagNameEndAt(html, pos);
+    if (nameEnd < 0) {
+      tokens.add(_strayLessThanToken(trackSpans, pos, pos + 1, _line));
+      return pos + 1;
     }
 
     // Closing tag (`</tag>`).
     if (nextCu == 0x2F) {
-      if (pos + 2 >= len || !_isAsciiAlpha(html.codeUnitAt(pos + 2))) {
-        tokens.add(_strayLessThanToken(trackSpans, pos, pos + 1, _line));
-        return pos + 1;
-      }
-      final int nameEnd = _tagNameEnd(html, pos + 3);
       if (gfmTagFilter &&
           (nameEnd >= len ||
               isGfmTagFilterBoundaryCodeUnit(html.codeUnitAt(nameEnd)))) {
@@ -2510,12 +2901,8 @@ final class _HtmlTokenizer {
           return pos + 1;
         }
       }
-      int scan = nameEnd;
-      while (scan < len && _isAsciiWhitespace(html.codeUnitAt(scan))) {
-        scan++;
-      }
-      final int gt = _indexOf('>', scan);
-      if (gt == -1) {
+      final int nextPos = _htmlEndTagEnd(html, nameEnd, profile, index);
+      if (nextPos < 0) {
         final int endLine = trackSpans
             ? _line + _countNewlinesInRange(html, pos, len)
             : 0;
@@ -2531,7 +2918,6 @@ final class _HtmlTokenizer {
         );
         return len;
       }
-      final int nextPos = gt + 1;
       final int endLine = trackSpans
           ? _line + _countNewlinesInRange(html, pos, nextPos)
           : 0;
@@ -2558,20 +2944,6 @@ final class _HtmlTokenizer {
     }
 
     // Opening tag (`<tag ...>`).
-    if (!_isAsciiAlpha(nextCu)) {
-      tokens.add(_strayLessThanToken(trackSpans, pos, pos + 1, _line));
-      return pos + 1;
-    }
-
-    final int nameEnd = _tagNameEnd(html, pos + 2);
-    if (nameEnd < len) {
-      final int afterCu = html.codeUnitAt(nameEnd);
-      if (!_isAsciiWhitespace(afterCu) && afterCu != 0x3E && afterCu != 0x2F) {
-        tokens.add(_strayLessThanToken(trackSpans, pos, pos + 1, _line));
-        return pos + 1;
-      }
-    }
-
     final String tagName = _tagNameOf(html, pos + 1, nameEnd);
     if (gfmTagFilter && gfmTagFilterNames.contains(tagName)) {
       tokens.add(_strayLessThanToken(trackSpans, pos, pos + 1, _line));
@@ -2581,106 +2953,15 @@ final class _HtmlTokenizer {
     final bool keepsAttributes =
         keptAttributes == null || keptAttributes.contains(tagName);
     final Map<String, String> attrs = <String, String>{};
-    bool selfClosing = false;
-    int? tagEnd;
-    // With no `>` ahead the tag has no end.
-    int i = index?.endIfAbsent('>', nameEnd) ?? nameEnd;
-
-    while (i < len) {
-      while (i < len && _isAsciiWhitespace(html.codeUnitAt(i))) {
-        i++;
-      }
-      if (i >= len) {
-        break;
-      }
-      final int cu = html.codeUnitAt(i);
-      if (cu == 0x3E) {
-        tagEnd = i + 1;
-        break;
-      }
-      if (cu == 0x2F) {
-        if (i + 1 < len && html.codeUnitAt(i + 1) == 0x3E) {
-          selfClosing = true;
-          tagEnd = i + 2;
-          break;
-        }
-        i++;
-        continue;
-      }
-      final int attrStart = i;
-      while (i < len) {
-        final int c = html.codeUnitAt(i);
-        if (_isAsciiWhitespace(c) || c == 0x3D || c == 0x3E || c == 0x2F) {
-          break;
-        }
-        i++;
-      }
-      if (i == attrStart) {
-        i++;
-        continue;
-      }
-      final String? attrName = keepsAttributes
-          ? html.substring(attrStart, i).toLowerCase()
-          : null;
-      while (i < len && _isAsciiWhitespace(html.codeUnitAt(i))) {
-        i++;
-      }
-      String attrValue = '';
-      if (i < len && html.codeUnitAt(i) == 0x3D) {
-        i++;
-        while (i < len && _isAsciiWhitespace(html.codeUnitAt(i))) {
-          i++;
-        }
-        if (i < len) {
-          final int q = html.codeUnitAt(i);
-          if (q == 0x22 || q == 0x27) {
-            i++;
-            final int valStart = i;
-            final _HtmlScanIndex? index = this.index;
-            if (index != null) {
-              i = index.find(q == 0x22 ? '"' : "'", i);
-              if (i == -1) {
-                // The value, and the tag with it, has no end.
-                break;
-              }
-            } else {
-              while (i < len && html.codeUnitAt(i) != q) {
-                i++;
-              }
-            }
-            if (keepsAttributes) {
-              attrValue = decodeRawHtmlEntities(
-                html.substring(valStart, i),
-                profile,
-                attribute: true,
-              );
-            }
-            if (i < len && html.codeUnitAt(i) == q) {
-              i++;
-            }
-          } else {
-            final int valStart = i;
-            while (i < len) {
-              final int c = html.codeUnitAt(i);
-              if (_isAsciiWhitespace(c) || c == 0x3E) {
-                break;
-              }
-              i++;
-            }
-            if (keepsAttributes) {
-              attrValue = decodeRawHtmlEntities(
-                html.substring(valStart, i),
-                profile,
-                attribute: true,
-              );
-            }
-          }
-        }
-      }
-      if (attrName != null && !attrs.containsKey(attrName)) {
-        attrs[attrName] = attrValue;
-      }
-    }
+    final ({int end, bool selfClosingSlash}) tail = _readStartTagTail(
+      html,
+      nameEnd,
+      profile,
+      attributes: keepsAttributes ? attrs : null,
+      index: index,
+    );
+    final bool selfClosing = tail.selfClosingSlash;
+    final int? tagEnd = tail.end < 0 ? null : tail.end;
 
     if (tagEnd == null) {
       if (_isDangerousTag(tagName, resolveHtml: resolveHtml)) {
@@ -2736,7 +3017,7 @@ final class _HtmlTokenizer {
     final int endLine = trackSpans
         ? _line + _countNewlinesInRange(html, pos, tagEnd)
         : 0;
-    final bool isVoid = selfClosing || _voidHtmlTags.contains(tagName);
+    final bool isVoid = _opensEmptyElement(tagName, selfClosing, profile);
     tokens.add(
       trackSpans
           ? _SpannedHtmlToken.open(

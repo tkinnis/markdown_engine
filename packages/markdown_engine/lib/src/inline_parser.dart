@@ -5200,141 +5200,230 @@ final class _InlineScanner {
     // 2. CommonMark raw HTML inline.
     final int? htmlEnd = _matchRawHtmlInline(pos);
     if (htmlEnd != null) {
-      final String rawHtml = input.substring(pos, htmlEnd);
-      final int tagHint = rawHtml.length > 2
-          ? (rawHtml.codeUnitAt(1) | 0x20)
-          : 0;
-      if (tagHint == 0x62 && options.inlineBreaks && _isBrTag(rawHtml)) {
+      final int second = input.codeUnitAt(pos + 1);
+      return options.resolveHtml && (second == 0x21 || second == 0x3F)
+          ? _appendRawMarkupDeclaration(pos, htmlEnd)
+          : _appendRawHtml(pos, htmlEnd);
+    }
+
+    _appendText('<', _span(pos, pos + 1), pos, pos + 1);
+    return pos + 1;
+  }
+
+  /// Appends the raw HTML node from [pos] to [htmlEnd], a comment,
+  /// declaration, CDATA section or processing instruction the CommonMark
+  /// rule matched, under `resolveHtml`. HTML5 ends it at
+  /// [htmlMarkupDeclarationEnd], which comes no later than the CommonMark
+  /// end; what follows to [htmlEnd] is HTML text, so its tags are read as
+  /// [_appendRawHtml] reads a raw tag at their offset and the text between
+  /// them is appended decoded. A `<picture>` in it may close past
+  /// [htmlEnd], and the scan then goes on from its end. Returns where the
+  /// scan goes on. Each code unit to [htmlEnd] is read once.
+  int _appendRawMarkupDeclaration(int pos, int htmlEnd) {
+    final HtmlTokenProfile profile = htmlTokenProfileOf(options);
+    final String raw = input.substring(pos, htmlEnd);
+    final int len = raw.length;
+    int at = htmlMarkupDeclarationEnd(raw, 0, profile);
+    _sawRawHtmlInline = true;
+    _appendActiveItem(
+      _InlineItem.node(
+        RawHtmlInlineNode(raw.substring(0, at), span: _span(pos, pos + at)),
+        textStart: pos,
+        textEnd: pos + at,
+      ),
+    );
+    int textStart = at;
+    void appendText(int end) {
+      if (end > textStart) {
         _appendActiveItem(
           _InlineItem.node(
-            InlineBreakNode(span: _span(pos, htmlEnd)),
-            textStart: pos,
-            textEnd: htmlEnd,
+            TextNode(
+              decodeRawHtmlEntities(
+                raw.substring(textStart, end),
+                profile,
+                attribute: false,
+              ),
+              span: _span(pos + textStart, pos + end),
+            ),
+            textStart: pos + textStart,
+            textEnd: pos + end,
           ),
         );
-        return htmlEnd;
       }
-      if (tagHint == 0x61 &&
-          !options.resolveHtml &&
-          (options.explicitHeadingIds || options.headingSlugs) &&
-          rawHtml.length >= 4 &&
-          rawHtml.codeUnitAt(2) <= 0x20) {
-        final RegExpMatch? anchorMatch = _anchorTagPattern.firstMatch(rawHtml);
-        if (anchorMatch != null &&
-            _matchesCaseInsensitiveAt(input, htmlEnd, '</a>')) {
-          final String rawId =
-              (anchorMatch.group(1) ?? anchorMatch.group(2)) ?? '';
-          final String id = decodeRawHtmlEntities(
-            rawId,
-            htmlTokenProfileOf(options),
-            attribute: true,
-          );
-          if (id.isNotEmpty) {
-            _appendActiveItem(
-              _InlineItem.node(
-                AnchorInlineNode(id, span: _span(pos, htmlEnd + 4)),
-                textStart: pos,
-                textEnd: htmlEnd + 4,
-              ),
-            );
-            return htmlEnd + 4;
-          }
-        }
+    }
+
+    while (at < len) {
+      final int lt = raw.indexOf('<', at);
+      if (lt == -1 || lt + 1 >= len) {
+        break;
       }
-      if (tagHint == 0x70 &&
-          (options.figureBlocks || options.resolveHtml) &&
-          _matchesCaseInsensitiveAt(rawHtml, 0, '<picture')) {
-        final int closePic = _pictureClose.find(input, pos);
-        if (closePic != -1 &&
-            (options.resolveHtml || closePic != _pictureRefusedClose)) {
-          final SourceSpan picSpan = _span(pos, closePic + 10);
-          final MarkdownInlineNode? picNode = options.resolveHtml
-              ? _pictureRunTo(
-                  pos,
-                  closePic,
-                ).parseAt(pos - _pictureRunStart, picSpan)
-              : _tryParsePicture(
-                  _countedSubstring(pos, closePic + 10),
-                  picSpan,
-                );
-          if (options.resolveHtml) {
-            _countInlineHtmlScanSteps(
-              _pictureRun!.debugSteps - _pictureRunSteps,
-            );
-            _pictureRunSteps = _pictureRun!.debugSteps;
-          }
-          if (picNode != null) {
-            _appendActiveItem(
-              _InlineItem.node(picNode, textStart: pos, textEnd: closePic + 10),
-            );
-            return closePic + 10;
-          }
-          if (!options.resolveHtml) {
-            _pictureRefusedClose = closePic;
-          }
-        }
-      }
-      if (tagHint == 0x69 &&
-          (options.figureBlocks ||
-              options.kbd ||
-              options.headingSlugs ||
-              options.resolveHtml) &&
-          rawHtml.length >= 6 &&
-          _matchesCaseInsensitiveAt(rawHtml, 0, '<img')) {
-        final int afterName = rawHtml.codeUnitAt(4);
-        if (afterName == 0x20 ||
-            afterName == 0x09 ||
-            afterName == 0x0A ||
-            afterName == 0x0D) {
-          final ImageNode? imgNode = _tryParseImgTag(
-            rawHtml,
-            _span(pos, htmlEnd),
-          );
-          if (imgNode != null) {
-            _appendActiveItem(
-              _InlineItem.node(imgNode, textStart: pos, textEnd: htmlEnd),
-            );
-            return htmlEnd;
-          }
-        }
-      }
-      if (tagHint == 0x6B &&
-          options.kbd &&
-          !options.resolveHtml &&
-          _equalsAsciiIgnoreCase(rawHtml, '<kbd>')) {
-        final int closeKbd = _kbdClose.find(input, htmlEnd);
-        if (closeKbd != -1) {
-          final String inner = input.substring(htmlEnd, closeKbd);
-          _appendActiveItem(
-            _InlineItem.node(
-              createFrozenKbdInlineNode(
-                children: freezeSingleton<MarkdownInlineNode>(
-                  TextNode(inner, span: _span(htmlEnd, closeKbd)),
-                ),
-                span: _span(pos, closeKbd + 6),
-              ),
-              textStart: pos,
-              textEnd: closeKbd + 6,
+      final int second = raw.codeUnitAt(lt + 1);
+      if (second == 0x21 || second == 0x3F) {
+        final int end = htmlMarkupDeclarationEnd(raw, lt, profile);
+        appendText(lt);
+        _appendActiveItem(
+          _InlineItem.node(
+            RawHtmlInlineNode(
+              raw.substring(lt, end),
+              span: _span(pos + lt, pos + end),
             ),
-          );
-          return closeKbd + 6;
-        }
+            textStart: pos + lt,
+            textEnd: pos + end,
+          ),
+        );
+        textStart = at = end;
+        continue;
       }
-      if (options.resolveHtml) {
-        _sawRawHtmlInline = true;
+      if (!startsHtmlTag(raw, lt)) {
+        at = lt + 1;
+        continue;
       }
+      final HtmlTagRead? tag = readHtmlTag(raw, lt, profile);
+      if (tag == null) {
+        // A tag with no end leaves the rest of the text as text.
+        break;
+      }
+      appendText(lt);
+      final int next = _appendRawHtml(pos + lt, pos + tag.end);
+      if (next > htmlEnd) {
+        return next;
+      }
+      textStart = at = next - pos;
+    }
+    appendText(len);
+    return htmlEnd;
+  }
+
+  /// Appends the raw HTML tag from [pos] to [htmlEnd]: a line break, an
+  /// anchor, a `<picture>` (read on to its `</picture>`), an `<img>` or a
+  /// `<kbd>` the options turn into a node of its own, or else a raw node.
+  /// Returns where the scan goes on.
+  int _appendRawHtml(int pos, int htmlEnd) {
+    final String rawHtml = input.substring(pos, htmlEnd);
+    final int tagHint = rawHtml.length > 2 ? (rawHtml.codeUnitAt(1) | 0x20) : 0;
+    if (tagHint == 0x62 && options.inlineBreaks && _isBrTag(rawHtml)) {
       _appendActiveItem(
         _InlineItem.node(
-          RawHtmlInlineNode(rawHtml, span: _span(pos, htmlEnd)),
+          InlineBreakNode(span: _span(pos, htmlEnd)),
           textStart: pos,
           textEnd: htmlEnd,
         ),
       );
       return htmlEnd;
     }
-
-    _appendText('<', _span(pos, pos + 1), pos, pos + 1);
-    return pos + 1;
+    if (tagHint == 0x61 &&
+        !options.resolveHtml &&
+        (options.explicitHeadingIds || options.headingSlugs) &&
+        rawHtml.length >= 4 &&
+        rawHtml.codeUnitAt(2) <= 0x20) {
+      final RegExpMatch? anchorMatch = _anchorTagPattern.firstMatch(rawHtml);
+      if (anchorMatch != null &&
+          _matchesCaseInsensitiveAt(input, htmlEnd, '</a>')) {
+        final String rawId =
+            (anchorMatch.group(1) ?? anchorMatch.group(2)) ?? '';
+        final String id = decodeRawHtmlEntities(
+          rawId,
+          htmlTokenProfileOf(options),
+          attribute: true,
+        );
+        if (id.isNotEmpty) {
+          _appendActiveItem(
+            _InlineItem.node(
+              AnchorInlineNode(id, span: _span(pos, htmlEnd + 4)),
+              textStart: pos,
+              textEnd: htmlEnd + 4,
+            ),
+          );
+          return htmlEnd + 4;
+        }
+      }
+    }
+    if (tagHint == 0x70 &&
+        (options.figureBlocks || options.resolveHtml) &&
+        _matchesCaseInsensitiveAt(rawHtml, 0, '<picture')) {
+      final int closePic = _pictureClose.find(input, pos);
+      if (closePic != -1 &&
+          (options.resolveHtml || closePic != _pictureRefusedClose)) {
+        final SourceSpan picSpan = _span(pos, closePic + 10);
+        final MarkdownInlineNode? picNode = options.resolveHtml
+            ? _pictureRunTo(
+                pos,
+                closePic,
+              ).parseAt(pos - _pictureRunStart, picSpan)
+            : _tryParsePicture(_countedSubstring(pos, closePic + 10), picSpan);
+        if (options.resolveHtml) {
+          _countInlineHtmlScanSteps(_pictureRun!.debugSteps - _pictureRunSteps);
+          _pictureRunSteps = _pictureRun!.debugSteps;
+        }
+        if (picNode != null) {
+          _appendActiveItem(
+            _InlineItem.node(picNode, textStart: pos, textEnd: closePic + 10),
+          );
+          return closePic + 10;
+        }
+        if (!options.resolveHtml) {
+          _pictureRefusedClose = closePic;
+        }
+      }
+    }
+    if (tagHint == 0x69 &&
+        (options.figureBlocks ||
+            options.kbd ||
+            options.headingSlugs ||
+            options.resolveHtml) &&
+        rawHtml.length >= 6 &&
+        _matchesCaseInsensitiveAt(rawHtml, 0, '<img')) {
+      final int afterName = rawHtml.codeUnitAt(4);
+      if (afterName == 0x20 ||
+          afterName == 0x09 ||
+          afterName == 0x0A ||
+          afterName == 0x0D ||
+          afterName == 0x2F) {
+        final ImageNode? imgNode = _tryParseImgTag(
+          rawHtml,
+          _span(pos, htmlEnd),
+        );
+        if (imgNode != null) {
+          _appendActiveItem(
+            _InlineItem.node(imgNode, textStart: pos, textEnd: htmlEnd),
+          );
+          return htmlEnd;
+        }
+      }
+    }
+    if (tagHint == 0x6B &&
+        options.kbd &&
+        !options.resolveHtml &&
+        _equalsAsciiIgnoreCase(rawHtml, '<kbd>')) {
+      final int closeKbd = _kbdClose.find(input, htmlEnd);
+      if (closeKbd != -1) {
+        final String inner = input.substring(htmlEnd, closeKbd);
+        _appendActiveItem(
+          _InlineItem.node(
+            createFrozenKbdInlineNode(
+              children: freezeSingleton<MarkdownInlineNode>(
+                TextNode(inner, span: _span(htmlEnd, closeKbd)),
+              ),
+              span: _span(pos, closeKbd + 6),
+            ),
+            textStart: pos,
+            textEnd: closeKbd + 6,
+          ),
+        );
+        return closeKbd + 6;
+      }
+    }
+    if (options.resolveHtml) {
+      _sawRawHtmlInline = true;
+    }
+    _appendActiveItem(
+      _InlineItem.node(
+        RawHtmlInlineNode(rawHtml, span: _span(pos, htmlEnd)),
+        textStart: pos,
+        textEnd: htmlEnd,
+      ),
+    );
+    return htmlEnd;
   }
 
   String _countedSubstring(int start, int end) {
@@ -8204,26 +8293,28 @@ final class _InlineHtmlStackBuilder {
     if (raw.length < 3 || raw.codeUnitAt(0) != 0x3C) {
       return;
     }
+    final HtmlTokenProfile profile = _profile;
     final int second = raw.codeUnitAt(1);
-    // Drop comments (`<!--...-->`), declarations (`<!...>`), CDATA, and PIs.
+    // Comments, declarations, CDATA sections and processing instructions are
+    // dropped. The scanner ends each raw one where HTML5 ends it and reads
+    // what follows, such as the ` d ]]>` of `<![CDATA[ c > d ]]>`, as HTML
+    // text of its own.
     if (second == 0x21 || second == 0x3F) {
       return;
     }
 
+    final HtmlTagRead? tag = readHtmlTag(raw, 0, profile);
+    if (tag == null) {
+      return;
+    }
+    final String tagName = tag.name;
+    if (options.gfmTagFilter && gfmTagFilterNames.contains(tagName)) {
+      _emit(TextNode(raw, span: node.span));
+      return;
+    }
+
     // Closing tag `</tag>`.
-    if (second == 0x2F) {
-      int end = 2;
-      while (end < raw.length && _isHtmlTagNameChar(raw.codeUnitAt(end))) {
-        end++;
-      }
-      if (end == 2) {
-        return;
-      }
-      final String tagName = raw.substring(2, end).toLowerCase();
-      if (options.gfmTagFilter && gfmTagFilterNames.contains(tagName)) {
-        _emit(TextNode(raw, span: node.span));
-        return;
-      }
+    if (tag.isEnd) {
       if (tagName == 'a') {
         if (_openHtmlLinks > 0) {
           _closeNearest(_InlineHtmlFrameKind.htmlLink, tagName);
@@ -8243,26 +8334,12 @@ final class _InlineHtmlStackBuilder {
     }
 
     // Opening tag `<tag ...>`.
-    if (!_isHtmlAsciiAlpha(second)) {
-      return;
-    }
-    int nameEnd = 2;
-    while (nameEnd < raw.length &&
-        _isHtmlTagNameChar(raw.codeUnitAt(nameEnd))) {
-      nameEnd++;
-    }
-    final String tagName = raw.substring(1, nameEnd).toLowerCase();
-    if (options.gfmTagFilter && gfmTagFilterNames.contains(tagName)) {
-      _emit(TextNode(raw, span: node.span));
-      return;
-    }
-    final bool selfClosing =
-        raw.length >= 2 && raw.codeUnitAt(raw.length - 2) == 0x2F;
+    final bool isEmpty = opensEmptyElement(tag, profile);
     // An element a raw tag opens past the depth limit is kept as text. An
-    // `<a>` first closes the open link, so it opens one level shallower. A
-    // tag that closes itself holds nothing, so it adds at most one leaf
-    // level and is read at any depth.
-    if (!selfClosing &&
+    // `<a>` first closes the open link, so it opens one level shallower. An
+    // element that holds nothing adds at most one leaf level and is read at
+    // any depth.
+    if (!isEmpty &&
         _htmlDepth >= _maxHtmlDepth &&
         (tagName == 'kbd' ||
             _keptPhrasingTags.contains(tagName) ||
@@ -8271,10 +8348,7 @@ final class _InlineHtmlStackBuilder {
       return;
     }
 
-    final List<({String name, String? value})> attrs = _parseInlineTagAttrs(
-      raw,
-      nameEnd,
-    );
+    final List<HtmlAttribute> attrs = tag.attributes;
 
     if (tagName == 'a') {
       _closeEnclosingLink();
@@ -8282,16 +8356,11 @@ final class _InlineHtmlStackBuilder {
       String? title;
       String? anchorId;
       String? anchorName;
-      for (final ({String name, String? value}) attr in attrs) {
-        final String? val = attr.value;
-        if (val == null) {
+      for (final HtmlAttribute attr in attrs) {
+        if (!attr.hasValue) {
           continue;
         }
-        final String decoded = decodeRawHtmlEntities(
-          val,
-          _profile,
-          attribute: true,
-        );
+        final String decoded = attr.value;
         switch (attr.name) {
           case 'href':
             rawHref ??= decoded;
@@ -8332,7 +8401,7 @@ final class _InlineHtmlStackBuilder {
         span: node.span,
       );
       _push(frame);
-      if (selfClosing) {
+      if (isEmpty) {
         _popTop();
       }
       return;
@@ -8340,7 +8409,7 @@ final class _InlineHtmlStackBuilder {
 
     if (tagName == 'kbd') {
       _push(_InlineHtmlFrame.kbd(span: node.span));
-      if (selfClosing) {
+      if (isEmpty) {
         _popTop();
       }
       return;
@@ -8376,7 +8445,7 @@ final class _InlineHtmlStackBuilder {
       } else {
         sanitizedOpen = _formatSanitizedInlineOpenTag(tagName, attrs);
       }
-      if (selfClosing) {
+      if (isEmpty) {
         _emit(RawHtmlInlineNode(sanitizedOpen, span: node.span));
         _emit(RawHtmlInlineNode('</$tagName>', span: node.span));
         return;
@@ -8393,18 +8462,15 @@ final class _InlineHtmlStackBuilder {
 
   /// The clean value of the first `id` in [attrs], the one
   /// [_formatSanitizedInlineOpenTag] writes, or `null` when it writes none.
-  String? _cleanInlineId(List<({String name, String? value})> attrs) {
-    for (final ({String name, String? value}) attr in attrs) {
+  String? _cleanInlineId(List<HtmlAttribute> attrs) {
+    for (final HtmlAttribute attr in attrs) {
       if (attr.name != 'id') {
         continue;
       }
-      final String? val = attr.value;
-      if (val == null) {
+      if (!attr.hasValue) {
         return null;
       }
-      final String cleaned = truncateAtC0Control(
-        decodeRawHtmlEntities(val, _profile, attribute: true),
-      ).trim();
+      final String cleaned = truncateAtC0Control(attr.value).trim();
       return cleaned.isEmpty ? null : cleaned;
     }
     return null;
@@ -8415,7 +8481,7 @@ final class _InlineHtmlStackBuilder {
   /// when [omitId].
   String _formatSanitizedInlineOpenTag(
     String tagName,
-    List<({String name, String? value})> attrs, {
+    List<HtmlAttribute> attrs, {
     bool omitId = false,
   }) {
     if (attrs.isEmpty) {
@@ -8424,28 +8490,19 @@ final class _InlineHtmlStackBuilder {
     final StringBuffer out = StringBuffer()
       ..write('<')
       ..write(tagName);
-    final Set<String> seen = <String>{};
-    for (final ({String name, String? value}) attr in attrs) {
+    for (final HtmlAttribute attr in attrs) {
       final String lowerName = attr.name;
-      if (!seen.add(lowerName)) {
-        continue;
-      }
       if (!isGithubAllowedHtmlAttr(tagName, lowerName) ||
           (omitId && lowerName == 'id')) {
         continue;
       }
-      final String? rawVal = attr.value;
-      if (rawVal == null) {
+      if (!attr.hasValue) {
         out
           ..write(' ')
           ..write(lowerName);
         continue;
       }
-      final String decoded = decodeRawHtmlEntities(
-        rawVal,
-        _profile,
-        attribute: true,
-      );
+      final String decoded = attr.value;
       if (lowerName == 'cite') {
         final String trimmedUrl = decoded.trim();
         if (trimmedUrl.isEmpty ||
@@ -8478,77 +8535,6 @@ final class _InlineHtmlStackBuilder {
     out.write('>');
     return out.toString();
   }
-}
-
-List<({String name, String? value})> _parseInlineTagAttrs(
-  String rawHtml,
-  int start,
-) {
-  final List<({String name, String? value})> attrs =
-      <({String name, String? value})>[];
-  final int len = rawHtml.length;
-  int i = start;
-  while (i < len) {
-    while (i < len && _isInlineHtmlWs(rawHtml.codeUnitAt(i))) {
-      i++;
-    }
-    if (i >= len || rawHtml.codeUnitAt(i) == 0x3E) {
-      break;
-    }
-    if (rawHtml.codeUnitAt(i) == 0x2F) {
-      i++;
-      continue;
-    }
-    final int nameStart = i;
-    while (i < len && _isHtmlAttrNameChar(rawHtml.codeUnitAt(i))) {
-      i++;
-    }
-    if (i == nameStart) {
-      break;
-    }
-    final String name = rawHtml.substring(nameStart, i).toLowerCase();
-    while (i < len && _isInlineHtmlWs(rawHtml.codeUnitAt(i))) {
-      i++;
-    }
-    String? value;
-    if (i < len && rawHtml.codeUnitAt(i) == 0x3D) {
-      i++;
-      while (i < len && _isInlineHtmlWs(rawHtml.codeUnitAt(i))) {
-        i++;
-      }
-      if (i < len) {
-        final int q = rawHtml.codeUnitAt(i);
-        if (q == 0x22 || q == 0x27) {
-          i++;
-          final int valStart = i;
-          while (i < len && rawHtml.codeUnitAt(i) != q) {
-            i++;
-          }
-          value = rawHtml.substring(valStart, i);
-          if (i < len && rawHtml.codeUnitAt(i) == q) {
-            i++;
-          }
-        } else {
-          final int valStart = i;
-          while (i < len &&
-              !_isInlineHtmlWs(rawHtml.codeUnitAt(i)) &&
-              rawHtml.codeUnitAt(i) != 0x3E) {
-            i++;
-          }
-          if (i > valStart &&
-              rawHtml.codeUnitAt(i - 1) == 0x2F &&
-              i < len &&
-              rawHtml.codeUnitAt(i) == 0x3E) {
-            value = rawHtml.substring(valStart, i - 1);
-          } else {
-            value = rawHtml.substring(valStart, i);
-          }
-        }
-      }
-    }
-    attrs.add((name: name, value: value));
-  }
-  return attrs;
 }
 
 LinkNode createBlockedLinkNodeFromExisting(

@@ -3,6 +3,8 @@ import 'package:meta/meta.dart';
 import 'entities.dart';
 import 'html_block_parser.dart'
     show
+        HtmlAttribute,
+        HtmlTagRead,
         HtmlTokenProfile,
         htmlCellCloseStopTags,
         htmlCellCloseTargets,
@@ -11,7 +13,12 @@ import 'html_block_parser.dart'
         htmlTableSectionCloseTargets,
         htmlTagClosesOpenCaption,
         htmlTagClosesOpenParagraph,
-        htmlTokenProfileOf;
+        htmlMarkupDeclarationEnd,
+        htmlTokenProfileOf,
+        isVoidHtmlElement,
+        opensEmptyElement,
+        readHtmlTag,
+        startsHtmlTag;
 import 'options.dart';
 import 'unicode.dart';
 import 'url_utils.dart';
@@ -1143,8 +1150,6 @@ bool isResolvedHtmlTagAllowed(String lowerTag, MarkdownHtmlTagSet tagSet) =>
   ),
 };
 
-const Set<String> _githubVoidHtmlTags = <String>{'br', 'hr', 'img', 'source'};
-
 const Set<String> _githubBooleanHtmlAttrs = <String>{
   'checked',
   'compact',
@@ -1658,62 +1663,31 @@ String sanitizeGithubHtmlFragment(
 
     final int nextCu = source.codeUnitAt(lt + 1);
 
-    // 1. Comments, CDATA, declarations.
-    if (nextCu == 0x21) {
-      if (source.startsWith('<!--', lt)) {
-        if (source.startsWith('<!-->', lt)) {
-          i = lt + 5;
-          continue;
-        }
-        if (source.startsWith('<!--->', lt)) {
-          i = lt + 6;
-          continue;
-        }
-        final int end = source.indexOf('-->', lt + 4);
-        i = end == -1 ? len : end + 3;
-        continue;
-      }
-      if (source.startsWith('<![CDATA[', lt)) {
-        final int end = source.indexOf(']]>', lt + 9);
-        i = end == -1 ? len : end + 3;
-        continue;
-      }
-      final int end = source.indexOf('>', lt + 2);
-      i = end == -1 ? len : end + 1;
+    // 1. Comments, CDATA sections, processing instructions and
+    // declarations, each skipped to its end as the profile reads it.
+    if (nextCu == 0x21 || nextCu == 0x3F) {
+      i = htmlMarkupDeclarationEnd(source, lt, profile);
       continue;
     }
 
-    // 2. Processing instructions.
-    if (nextCu == 0x3F) {
-      final int end = source.indexOf('?>', lt + 2);
-      i = end == -1 ? len : end + 2;
+    // 2. A `<` that starts no tag is text; a tag with no `>` ends the
+    // fragment.
+    if (!startsHtmlTag(source, lt)) {
+      writeText('&lt;');
+      i = lt + 1;
       continue;
     }
+    final HtmlTagRead? tag = readHtmlTag(source, lt, profile);
+    if (tag == null) {
+      i = len;
+      continue;
+    }
+    i = tag.end;
+    final String lowerTag = tag.name;
 
     // 3. Closing tag.
-    if (nextCu == 0x2F) {
-      if (lt + 2 >= len || !_isAsciiAlpha(source.codeUnitAt(lt + 2))) {
-        writeText('&lt;');
-        i = lt + 1;
-        continue;
-      }
-      int pos = lt + 2;
-      while (pos < len && _isTagNameChar(source.codeUnitAt(pos))) {
-        pos++;
-      }
-      final String lowerTag = source.substring(lt + 2, pos).toLowerCase();
-      final _ParsedTagTail? tail = _scanTagAttributesToClose(
-        source,
-        pos,
-        collectAttrs: false,
-      );
-      if (tail == null) {
-        i = len;
-        continue;
-      }
-      i = tail.nextIndex;
-      if (!allowedTags.contains(lowerTag) ||
-          _githubVoidHtmlTags.contains(lowerTag)) {
+    if (tag.isEnd) {
+      if (!allowedTags.contains(lowerTag) || isVoidHtmlElement(lowerTag)) {
         if (captionKept && lowerTag == 'colgroup') {
           // Only a `<colgroup>` opened inside a caption has a frame.
           closeIfOpenWithin(
@@ -1772,27 +1746,8 @@ String sanitizeGithubHtmlFragment(
     }
 
     // 4. Opening tag.
-    if (!_isAsciiAlpha(nextCu)) {
-      writeText('&lt;');
-      i = lt + 1;
-      continue;
-    }
-    int pos = lt + 1;
-    while (pos < len && _isTagNameChar(source.codeUnitAt(pos))) {
-      pos++;
-    }
-    final String lowerTag = source.substring(lt + 1, pos).toLowerCase();
     final bool isAllowed = allowedTags.contains(lowerTag);
-    final _ParsedTagTail? tail = _scanTagAttributesToClose(
-      source,
-      pos,
-      collectAttrs: isAllowed,
-    );
-    if (tail == null) {
-      i = len;
-      continue;
-    }
-    i = tail.nextIndex;
+    final bool isVoid = opensEmptyElement(tag, profile);
 
     if (lowerTag == 'plaintext') {
       i = len;
@@ -1818,7 +1773,7 @@ String sanitizeGithubHtmlFragment(
           stopAt: const <String>{'table'},
         );
         if (captionScopes.length == scopes) {
-          if (!tail.selfClosing) {
+          if (!isVoid) {
             stack.add(
               _GithubSanitizeFrame(lowerTag, out: stack.last.out, silent: true),
             );
@@ -1887,7 +1842,7 @@ String sanitizeGithubHtmlFragment(
       }
     }
     if (silent) {
-      if (!tail.selfClosing) {
+      if (!isVoid) {
         stack.add(
           _GithubSanitizeFrame(lowerTag, out: stack.last.out, silent: true),
         );
@@ -1902,7 +1857,6 @@ String sanitizeGithubHtmlFragment(
       stack.last.needsDivLeadingNewline = false;
     }
 
-    final bool isVoid = _githubVoidHtmlTags.contains(lowerTag);
     final bool isTableTag = lowerTag == 'table';
     final bool isTableStructural =
         lowerTag == 'thead' ||
@@ -1929,18 +1883,13 @@ String sanitizeGithubHtmlFragment(
       ..write(lowerTag);
 
     bool emittedIdAttr = false;
-    if (tail.attrs.isNotEmpty) {
-      final Set<String> seenAttrs = <String>{};
-      for (final _RawHtmlAttr attr in tail.attrs) {
-        final String lowerName = attr.name.toLowerCase();
-        if (!seenAttrs.add(lowerName)) {
-          continue;
-        }
+    if (tag.attributes.isNotEmpty) {
+      for (final HtmlAttribute attr in tag.attributes) {
+        final String lowerName = attr.name;
         if (!isGithubAllowedHtmlAttr(lowerTag, lowerName)) {
           continue;
         }
-        final String? rawValue = attr.value;
-        if (rawValue == null) {
+        if (!attr.hasValue) {
           if (_githubBooleanHtmlAttrs.contains(lowerName)) {
             target
               ..write(' ')
@@ -1953,11 +1902,7 @@ String sanitizeGithubHtmlFragment(
           }
           continue;
         }
-        final String decoded = decodeRawHtmlEntities(
-          rawValue,
-          profile,
-          attribute: true,
-        );
+        final String decoded = attr.value;
         if (lowerName == 'href' || lowerName == 'cite') {
           final String trimmedUrl = decoded.trim();
           if (trimmedUrl.isEmpty ||
@@ -2047,7 +1992,7 @@ String sanitizeGithubHtmlFragment(
 
     target.write('>');
 
-    if (keptCaption && tail.selfClosing) {
+    if (keptCaption && isVoid) {
       target.write('</caption>');
       continue;
     }

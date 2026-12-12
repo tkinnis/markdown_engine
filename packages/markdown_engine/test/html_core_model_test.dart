@@ -1751,19 +1751,23 @@ void main() {
     });
 
     // Mutations:
-    // (a) Delete `_line += _countNewlinesInRange(...)` in PI or CDATA branches
-    //     of `_HtmlTokenizer.step` -> trailing `<p>` span `startLine` drops.
-    // (b) Mutate unclosed-EOF `if (endPi == -1) return len;` or
-    //     `if (endCdata == -1) return len;` -> unclosed `<?...>` / `<![CDATA[...`
-    //     containing `>` leaks trailing text into `fallbackPlainText`.
-    test('tracks line deltas across multi-line PI and CDATA blocks and discards '
-        'unclosed EOF PI and CDATA containing >', () {
+    // (a) Delete the `_line` count after a comment, CDATA section or
+    //     processing instruction in `_HtmlTokenizer.step` -> the trailing
+    //     `<p>` span's `startLine` drops.
+    // (b) End CDATA and processing instructions at their first `>` under the
+    //     legacy profile -> `line2 ?>` and `line2]]>` are read as text beside
+    //     the paragraph.
+    // (c) Skip an unclosed CDATA section or processing instruction to its
+    //     first `>` -> ` b` leaks into `fallbackPlainText`.
+    test('tracks line deltas across multi-line PI and CDATA blocks, and with '
+        'resolveHtml off ends them at ?> and ]]> past a > and discards them '
+        'unclosed at the end', () {
       const MarkdownOptions resolvedOpts = MarkdownOptions(resolveHtml: true);
 
       final HtmlBlockNode multiLinePi =
           engine
                   .parse(
-                    '<div>\n<?pi line1 >\nline2\nline3 ?>\n<p>AfterPI</p>\n</div>\n',
+                    '<div>\n<?pi line1\nline2\nline3 ?>\n<p>AfterPI</p>\n</div>\n',
                     options: resolvedOpts,
                   )
                   .blocks
@@ -1777,7 +1781,7 @@ void main() {
       final HtmlBlockNode multiLineCdata =
           engine
                   .parse(
-                    '<div>\n<![CDATA[\nline1 >\nline2\n]]>\n<p>AfterCDATA</p>\n</div>\n',
+                    '<div>\n<![CDATA[\nline1\nline2\n]]>\n<p>AfterCDATA</p>\n</div>\n',
                     options: resolvedOpts,
                   )
                   .blocks
@@ -1787,6 +1791,29 @@ void main() {
           multiLineCdata.resolvedBlocks.single as ParagraphNode;
       expect(afterCdata.toPlainText(), 'AfterCDATA');
       expect(afterCdata.span.startLine, 6);
+
+      final HtmlBlockNode legacyPiWithGt =
+          engine
+                  .parse(
+                    '<div>\n<?pi line1 >\nline2 ?>\n<p>LegacyPI</p>\n</div>\n',
+                  )
+                  .blocks
+                  .single
+              as HtmlBlockNode;
+      expect(legacyPiWithGt.resolvedBlocks.single.toPlainText(), 'LegacyPI');
+
+      final HtmlBlockNode legacyCdataWithGt =
+          engine
+                  .parse(
+                    '<div>\n<![CDATA[line1 >\nline2]]>\n<p>LegacyCDATA</p>\n</div>\n',
+                  )
+                  .blocks
+                  .single
+              as HtmlBlockNode;
+      expect(
+        legacyCdataWithGt.resolvedBlocks.single.toPlainText(),
+        'LegacyCDATA',
+      );
 
       final HtmlBlockNode unclosedPi =
           engine.parse('<?pi a > b').blocks.single as HtmlBlockNode;

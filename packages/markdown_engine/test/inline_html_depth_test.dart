@@ -256,10 +256,12 @@ void main() {
       );
     });
 
-    // Mutation: drop `!selfClosing &&` from the depth check, so a tag that
-    // closes itself at the limit is kept as text.
-    test('a tag that closes itself is read at the limit', () {
-      expect(_html('<b>x<b/>y</b>', 1), '<p><b>x<b></b>y</b></p>\n');
+    // Mutation: treat `/>` on an element that is not void as empty under
+    // html5, so `<b/>`, `<a id="k"/>`, `<kbd/>` and `<i/>` at the limit are
+    // read as empty elements instead of kept as text.
+    test('a tag written with /> that is not void opens an element and is text '
+        'past the limit', () {
+      expect(_html('<b>x<b/>y</b>', 1), '<p><b>x&lt;b/&gt;y</b></p>\n');
       final String open = '<b>' * 64;
       final String close = '</b>' * 64;
       final MarkdownDocument doc = _engine.parse(
@@ -268,7 +270,7 @@ void main() {
       );
       expect(
         doc.toHtml(),
-        '<p>x $open<a id="user-content-k"></a><kbd></kbd><i></i>y$close</p>\n',
+        '<p>x $open&lt;a id=&quot;k&quot;/&gt;&lt;kbd/&gt;&lt;i/&gt;y$close</p>\n',
       );
     });
 
@@ -502,6 +504,8 @@ void main() {
       ('<picture><textarea>', image),
       ('<picture><iframe>', image),
       ('<picture><!--', image),
+      ('<picture><!-- a --!>', image),
+      ('<picture><!-- -- --', image),
       ('<picture><![CDATA[a>b', image),
       ('<picture><?pi a>b', image),
       ('<picture><!x', image),
@@ -700,10 +704,12 @@ void main() {
         }
         return '$text<img src=x>${'</b></i></u>' * 40}</picture>';
       },
-      // Every reading comes to the same closing tags at once.
+      // Every reading comes to the same closing tags at once. The closers
+      // open nothing that stays open: under html5 `<p/>` opens a `p`, so the
+      // `p` and `td` closers are written as an element and its end tag.
       'closers each reading comes to': (math.Random random, int n) =>
           'x ${drawn(random, n, const <String>['<picture><dl>', '<picture><u><x-a><q><em>', '<picture>`c` < < <b>', '<picture><q><em>', '<picture></kbd><span></zz>'])}'
-          '${drawn(random, n, const <String>['<img>', '</nav></s></kbd>', '</caption>', '<p/><td/>', '</td></ul></div>', '</em></b></dt>'])}'
+          '${drawn(random, n, const <String>['<img>', '</nav></s></kbd>', '</caption>', '<p></p>', '<td></td>', '</td></ul></div>', '</em></b></dt>'])}'
           '</picture>',
     };
     // What the readings of every opener of [text] take, and hold.
@@ -1253,7 +1259,7 @@ void main() {
         '</div>', '<hr>', '<a>', '</a>', '<br>', '<img>', '<img src="a.png">',
         '<source srcset="d.png" media="(prefers-color-scheme: dark)">',
         '<script>', '</script>', '<iframe>', '</iframe>', '<!--', '-->',
-        '<b a="', '"', "<li a='>'>", 'x', ' ', //
+        '--!>', '<![CDATA[', '<?x ', '<b a="', '"', "<li a='>'>", 'x', ' ', //
       ];
       final math.Random random = math.Random(11);
       for (final int depth in <int>[2, 3, 5, 32]) {
@@ -1306,6 +1312,45 @@ void main() {
       }
     });
 
+    // Mutation: in the scan index's branch of the comment end, find no
+    // `--!>` (`final int bang = -1;`) -> the armed run reads the comment on
+    // to the end of the text and gives no picture, where the whole
+    // fragment's reading ends the comment at `--!>` and gives the image.
+    // Mutation: take the later of the two closers (`close > bang`) -> the
+    // armed run ends the comment at the `-->` after the image and so reads
+    // the image as comment text, where the whole fragment's reading ends it
+    // at the `--!>` before the image.
+    test('an armed run ends a comment at --!> as the whole fragment does', () {
+      for (final MarkdownOptions options in <MarkdownOptions>[
+        const MarkdownOptions.github(),
+        const MarkdownOptions.githubComment(),
+      ]) {
+        for (final String text in <String>[
+          '<picture><!-- a --!><img src="a.png"></picture>',
+          '<picture><!-- a --!> b --><img src="a.png"></picture>',
+          '<picture><!-- a --!><img src="a.png"> --></picture>',
+          '<picture><![CDATA[ a ><img src="a.png"> ]]></picture>',
+          '<picture><?x ><img src="a.png"> ?></picture>',
+        ]) {
+          final MarkdownInlineNode? whole = debugParseWholePictureFragment(
+            text,
+            SourceSpan.zero,
+            options: options,
+          );
+          expect(whole, isA<ImageNode>(), reason: text);
+          expect(
+            InlinePictureSweeps(
+              text,
+              options: options,
+              debugArmed: true,
+            ).parseAt(0, SourceSpan.zero),
+            whole,
+            reason: text,
+          );
+        }
+      }
+    });
+
     // Mutation: let a summary take a sweep past a carried reading's first
     // element (drop the `_cBase.last != _top` check before `_jump` in
     // `InlinePictureSweeps._open`); the first fragment's reading, whose
@@ -1349,26 +1394,27 @@ void main() {
         'closes', () {
       const MarkdownOptions github = MarkdownOptions.github();
       // Whether the <img> after each tag list is a child of the picture:
-      // the opening tag that closes itself, or the closing tag, at the end
-      // closes back to the picture unless an element it stops at is open.
+      // the closed replacement tag, or the closing tag, at the end closes
+      // back to the picture unless an element it stops at is open.
       const Map<String, bool> holdsImage = <String, bool>{
-        '<a><a/>': true,
-        '<a><ul><a/>': false,
-        '<li><li/>': true,
-        '<li><dl><li/>': false,
-        '<li><ul><li/>': false,
-        '<dt><dd/>': true,
-        '<dd><ol><dt/>': false,
-        '<td><th/>': true,
-        '<td><table><td/>': false,
-        '<tr><tr/>': true,
-        '<tr><table><tr/>': false,
-        '<th><caption/>': true,
-        '<td><table><caption/>': false,
-        '<p><div/>': true,
-        '<p><li><div/>': false,
-        '<h1><h2/>': true,
-        '<h1><li><h2/>': false,
+        '<a><a></a>': true,
+        '<a><a/>': false,
+        '<a><ul><a></a>': false,
+        '<li><li></li>': true,
+        '<li><dl><li></li>': false,
+        '<li><ul><li></li>': false,
+        '<dt><dd></dd>': true,
+        '<dd><ol><dt></dt>': false,
+        '<td><th></th>': true,
+        '<td><table><td></td>': false,
+        '<tr><tr></tr>': true,
+        '<tr><table><tr></tr>': false,
+        '<th><caption></caption>': true,
+        '<td><table><caption></caption>': false,
+        '<p><div></div>': true,
+        '<p><li><div></div>': false,
+        '<h1><h2></h2>': true,
+        '<h1><li><h2></h2>': false,
         '<li><ul></li>': false,
         '<li><dl></li>': true,
         '<ul><dl></ul>': false,
@@ -1464,10 +1510,15 @@ void main() {
         html('x <picture>q<1><img src="a.png"></picture>', github),
         '<p>x <img src="a.png" alt="" /></p>\n',
       );
-      // `<b/>` closes itself, so the picture holds the <img>.
+      // Void `<br/>` closes itself, so the picture holds the <img>; under
+      // html5 `<b/>` stays open, so `<b>` holds the <img> instead.
+      expect(
+        html('x <picture>q<br/><img src="a.png"></picture>', github),
+        '<p>x <img src="a.png" alt="" /></p>\n',
+      );
       expect(
         html('x <picture>q<b/><img src="a.png"></picture>', github),
-        '<p>x <img src="a.png" alt="" /></p>\n',
+        '<p>x q<b><img src="a.png" alt="" /></b></p>\n',
       );
       // `</b>` closes the bold, so the outer picture holds the <img>.
       expect(

@@ -143,11 +143,12 @@ void main() {
         );
         final String html = doc.toHtml();
         // The 64 unclosed keys, the keys of the 21 `<b><i><kbd>` groups
-        // that fit beside the open link (21 x 3 + 1 = 64 levels), the 64 of
-        // the 200 bare keys, and the key that closes itself at depth 64.
-        expect('<kbd>'.allMatches(html), hasLength(64 + 21 + 64 + 1));
-        // The 300 anchors of the HTML block and the one that closes itself.
-        expect(RegExp('<a id=').allMatches(html), hasLength(300 + 1));
+        // that fit beside the open link (21 x 3 + 1 = 64 levels), and the 64
+        // of the 200 bare keys (`<kbd/>` at depth 64 is non-void under html5).
+        expect('<kbd>'.allMatches(html), hasLength(64 + 21 + 64));
+        // The 300 anchors of the HTML block (`<a id="k"/>` at depth 64 is
+        // non-void under html5).
+        expect(RegExp('<a id=').allMatches(html), hasLength(300));
         // One picture of the 200 holds the image; the rest give none.
         expect('<img'.allMatches(html), hasLength(1));
         expect('<br>'.allMatches(html), hasLength(300));

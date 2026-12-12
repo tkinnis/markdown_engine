@@ -2178,4 +2178,371 @@ void main() {
       expect(doc.toHtml(), contains('id="user-content-c-\u00A9!\u20AC"'));
     });
   });
+
+  group('HTML5 CDATA, processing instructions, and comments', () {
+    test('ends CDATA and processing instructions at the first > under '
+        'resolveHtml while keeping legacy delimiters when resolveHtml is off', () {
+      // Mutations:
+      // (a) End CDATA at `]]>` or processing instructions at `?>` under
+      //     `resolveHtml` -> drops `b ]]>` and `0; ?>` from the two raw blocks.
+      // (b) Drop inline CDATA or processing-instruction nodes whole under
+      //     `resolveHtml` -> omits ` d ]]>` and ` f ?>` from the paragraph.
+      // (c) Leave the text after an inline bogus comment undecoded -> draws
+      //     `&lt;b&gt;` for `<b>`.
+      // (d) Read the abrupt `<!-->` and `<!--->` under the legacy profile ->
+      //     draws `x` with `resolveHtml` off.
+      const String source =
+          '<![CDATA[ a > b ]]>\n'
+          '\n'
+          '<?php echo 1 > 0; ?>\n'
+          '\n'
+          'Inline <![CDATA[ c > d ]]> and <?x e > f ?> and <!-- g > h --> end.\n';
+
+      for (final MarkdownOptions opts in <MarkdownOptions>[
+        const MarkdownOptions.github(),
+        const MarkdownOptions.githubComment(),
+      ]) {
+        final MarkdownDocument doc = engine.parse(source, options: opts);
+        expect(doc.blocks, hasLength(3));
+        // GitHub writes `]]&gt;` and `?&gt;`; how the export escapes `>` in
+        // the text of a raw block is the serializer's, so the comparison
+        // reads `&gt;` as `>`.
+        expect(
+          doc.toHtml().replaceAll('&gt;', '>'),
+          ' b ]]>\n'
+          ' 0; ?>\n'
+          '<p>Inline  d ]]> and  f ?> and  end.</p>\n',
+        );
+        expect(
+          doc.toHtml(),
+          endsWith('<p>Inline  d ]]&gt; and  f ?&gt; and  end.</p>\n'),
+        );
+
+        final HtmlBlockNode cdataBlock = doc.blocks[0] as HtmlBlockNode;
+        final HtmlBlockNode piBlock = doc.blocks[1] as HtmlBlockNode;
+        final ParagraphNode inlinePara = doc.blocks[2] as ParagraphNode;
+        // The rendered text drops a block's leading white space, as a
+        // browser lays it out, so ` b ]]>` and ` 0; ?>` read without their
+        // first space here; the export above keeps it.
+        expect(doc.renderedTextOf(cdataBlock).text, 'b ]]>');
+        expect(doc.renderedTextOf(piBlock).text, '0; ?>');
+        expect(
+          doc.renderedTextOf(inlinePara).text,
+          'Inline  d ]]> and  f ?> and  end.',
+        );
+
+        for (final String abruptComment in <String>[
+          '<div><!-->x</div>\n',
+          '<div><!--->x</div>\n',
+        ]) {
+          final MarkdownDocument abruptDoc = engine.parse(
+            abruptComment,
+            options: opts,
+          );
+          expect(abruptDoc.renderedTextOf(abruptDoc.blocks.single).text, 'x');
+          expect(abruptDoc.toHtml(), '<div>x</div>\n');
+        }
+
+        final MarkdownDocument decodedDoc = engine.parse(
+          'a <?x > &lt;b&gt; ?> z\n',
+          options: opts,
+        );
+        expect(
+          decodedDoc.renderedTextOf(decodedDoc.blocks.single).text,
+          'a  <b> ?> z',
+        );
+      }
+
+      final HtmlBlockNode legacyAbrupt =
+          engine.parse('<div><!-->x</div>\n').blocks.single as HtmlBlockNode;
+      expect(legacyAbrupt.resolvedBlocks, isEmpty);
+      expect(resolveHtmlBlockFragment(legacyAbrupt).fallbackPlainText, isEmpty);
+
+      final MarkdownDocument defaultDoc = engine.parse(source);
+      final HtmlBlockNode defaultCdata = defaultDoc.blocks[0] as HtmlBlockNode;
+      expect(defaultCdata.resolvedBlocks, isEmpty);
+      expect(resolveHtmlBlockFragment(defaultCdata).fallbackPlainText, isEmpty);
+      final HtmlBlockNode defaultPi = defaultDoc.blocks[1] as HtmlBlockNode;
+      expect(defaultPi.resolvedBlocks, isEmpty);
+      expect(resolveHtmlBlockFragment(defaultPi).fallbackPlainText, isEmpty);
+      expect(
+        defaultDoc.renderedTextOf(defaultDoc.blocks[2]).text,
+        'Inline and and end.',
+      );
+    });
+
+    test('reads the tags after an inline bogus comment as tags under '
+        'resolveHtml', () {
+      // Mutation: emit everything after the bogus comment's `>` as one text
+      // node -> draws the literal `<b>bold</b>` and exports it escaped, where
+      // an HTML block reads the same tags as a bold element.
+      for (final MarkdownOptions opts in <MarkdownOptions>[
+        const MarkdownOptions.github(),
+        const MarkdownOptions.githubComment(),
+      ]) {
+        final MarkdownDocument doc = engine.parse(
+          'a <?x > <b>bold</b> ?> z\n',
+          options: opts,
+        );
+        expect(doc.toHtml(), '<p>a  <b>bold</b> ?&gt; z</p>\n');
+        expect(doc.renderedTextOf(doc.blocks.single).text, 'a  bold ?> z');
+
+        final MarkdownDocument kbdDoc = engine.parse(
+          'a <![CDATA[ > <kbd>k</kbd> <!-- c --> d ]]> z\n',
+          options: opts,
+        );
+        final ParagraphNode kbdPara = kbdDoc.blocks.single as ParagraphNode;
+        final KbdInlineNode kbd = kbdPara.children
+            .whereType<KbdInlineNode>()
+            .single;
+        expect((kbd.children.single as TextNode).text, 'k');
+        expect(kbdDoc.renderedTextOf(kbdPara).text, 'a  k  d ]]> z');
+
+        final MarkdownDocument blockDoc = engine.parse(
+          '<div><![CDATA[ a > <b>x</b> ]]></div>\n',
+          options: opts,
+        );
+        // The HTML block reads the same tags; how it lays out the text
+        // around them is the export's.
+        expect(blockDoc.toHtml(), contains('<b>x</b> ]]'));
+      }
+
+      // With `resolveHtml` off the processing instruction ends at `?>` and
+      // the whole raw node draws nothing.
+      final MarkdownDocument legacy = engine.parse(
+        'a <?x > <b>bold</b> ?> z\n',
+      );
+      expect(legacy.renderedTextOf(legacy.blocks.single).text, 'a z');
+    });
+
+    test('draws the images after an inline bogus comment as a raw image is '
+        'drawn under resolveHtml', () {
+      // Mutation: emit each tag after the bogus comment's `>` as a raw node
+      // of its own instead of reading it as a raw tag at that offset is
+      // read -> the stack builder makes no image of an `<img>` or a
+      // `<picture>`, so the paragraph holds no ImageNode or
+      // PictureInlineNode and the image vanishes from the export.
+      const String img = '<img src="a.png" alt="i">';
+      const String dark =
+          '<source srcset="d.png" media="(prefers-color-scheme: dark)">';
+      for (final MarkdownOptions opts in <MarkdownOptions>[
+        const MarkdownOptions.github(),
+        const MarkdownOptions.githubComment(),
+      ]) {
+        for (final (String source, String html) in <(String, String)>[
+          (
+            'a <?x > $img ?> z\n',
+            '<p>a  <img src="a.png" alt="i" /> ?&gt; z</p>\n',
+          ),
+          (
+            'a <!-- c --!> $img --> z\n',
+            '<p>a  <img src="a.png" alt="i" /> --&gt; z</p>\n',
+          ),
+          // HTML5 reads `<img/src=…>` as an `img` with a `src`.
+          (
+            'a <?x > <img/src="a.png"> ?> z\n',
+            '<p>a  <img src="a.png" alt="" /> ?&gt; z</p>\n',
+          ),
+        ]) {
+          final MarkdownDocument doc = engine.parse(source, options: opts);
+          final ParagraphNode para = doc.blocks.single as ParagraphNode;
+          expect(para.children.whereType<ImageNode>(), hasLength(1));
+          expect(doc.toHtml(), html, reason: source);
+        }
+
+        // A `<picture>` in the tail is read as a raw `<picture>` is.
+        final MarkdownDocument picture = engine.parse(
+          'a <![CDATA[ > <picture>$dark$img</picture> ]]> z\n',
+          options: opts,
+        );
+        final ParagraphNode picPara = picture.blocks.single as ParagraphNode;
+        expect(picPara.children.whereType<PictureInlineNode>(), hasLength(1));
+        expect(picture.renderedTextOf(picPara).text, 'a  i ]]> z');
+
+        // A `<picture>` the tail opens and later text closes reads as the
+        // same `<picture>` read where the bogus comment is not.
+        final MarkdownDocument open = engine.parse(
+          'a <?x ><picture>$dark ?> $img</picture> z\n',
+          options: opts,
+        );
+        final MarkdownDocument bare = engine.parse(
+          'a <picture>$dark ?> $img</picture> z\n',
+          options: opts,
+        );
+        expect(
+          (open.blocks.single as ParagraphNode).children
+              .whereType<PictureInlineNode>(),
+          hasLength(1),
+        );
+        expect(open.toHtml(), bare.toHtml());
+      }
+    });
+
+    test('ends a comment at --!> under resolveHtml', () {
+      // Mutation: end a comment only at `-->` under `resolveHtml` -> the
+      // comment in the `div` runs to the end of the block and draws nothing,
+      // and the inline comment hides ` d `.
+      for (final MarkdownOptions opts in <MarkdownOptions>[
+        const MarkdownOptions.github(),
+        const MarkdownOptions.githubComment(),
+      ]) {
+        final MarkdownDocument blockDoc = engine.parse(
+          '<div><!-- a --!> b</div>\n',
+          options: opts,
+        );
+        expect(blockDoc.toHtml(), '<div> b</div>\n');
+        expect(blockDoc.renderedTextOf(blockDoc.blocks.single).text, 'b');
+
+        final MarkdownDocument inlineDoc = engine.parse(
+          'a <!-- c --!> d --> e\n',
+          options: opts,
+        );
+        expect(inlineDoc.toHtml(), '<p>a  d --&gt; e</p>\n');
+
+        // `--!-` does not end the comment; the `-->` after it does.
+        final MarkdownDocument bangDash = engine.parse(
+          '<div><!-- a --!--> b</div>\n',
+          options: opts,
+        );
+        expect(bangDash.toHtml(), '<div> b</div>\n');
+      }
+
+      // With `resolveHtml` off a comment ends only at `-->`.
+      final HtmlBlockNode legacy =
+          engine.parse('<div><!-- a --!> b</div>\n').blocks.single
+              as HtmlBlockNode;
+      expect(resolveHtmlBlockFragment(legacy).fallbackPlainText, isEmpty);
+    });
+  });
+
+  group('HTML5 end tags', () {
+    test('reads a quoted > in an end tag as part of the tag under '
+        'resolveHtml', () {
+      // Mutation: end an end tag at its first `>` under `resolveHtml` ->
+      // exports and draws `">c` after the bold text.
+      for (final MarkdownOptions opts in <MarkdownOptions>[
+        const MarkdownOptions.github(),
+        const MarkdownOptions.githubComment(),
+      ]) {
+        final MarkdownDocument doc = engine.parse(
+          '<div>\n<b>a</b x=">">c\n</div>\n',
+          options: opts,
+        );
+        expect(doc.toHtml(), '<div>\n<b>a</b>c\n</div>\n');
+        expect(doc.renderedTextOf(doc.blocks.single).text, 'ac');
+      }
+    });
+  });
+
+  group('HTML5 trailing slash on non-void elements', () {
+    test('ignores /> on non-void elements under resolveHtml and preserves '
+        'legacy self-closing behaviour when resolveHtml is off', () {
+      // Mutation: treat `/>` as opening an empty element under `html5` ->
+      // `<kbd/>` and `<a name="x"/>` close immediately instead of wrapping
+      // the content that follows.
+      const String source =
+          'a <kbd/>y z\n'
+          '\n'
+          'a <b><kbd/>y</b> z\n'
+          '\n'
+          'a <a name="x"/>text and [link](https://example.com) end\n';
+
+      for (final MarkdownOptions opts in <MarkdownOptions>[
+        const MarkdownOptions.github(),
+        const MarkdownOptions.githubComment(),
+      ]) {
+        final MarkdownDocument doc = engine.parse(source, options: opts);
+        expect(doc.blocks, hasLength(3));
+        expect(
+          doc.toHtml(),
+          '<p>a <kbd>y z</kbd></p>\n'
+          '<p>a <b><kbd>y</kbd></b> z</p>\n'
+          '<p>a <a name="user-content-x">text and </a>'
+          '<a href="https://example.com">link</a> end</p>\n',
+        );
+
+        final ParagraphNode p0 = doc.blocks[0] as ParagraphNode;
+        expect(p0.children, hasLength(2));
+        expect((p0.children[0] as TextNode).text, 'a ');
+        final KbdInlineNode kbd0 = p0.children[1] as KbdInlineNode;
+        expect(kbd0.children, hasLength(1));
+        expect((kbd0.children.single as TextNode).text, 'y z');
+
+        final ParagraphNode p1 = doc.blocks[1] as ParagraphNode;
+        expect(p1.children, hasLength(5));
+        expect((p1.children[0] as TextNode).text, 'a ');
+        expect((p1.children[1] as RawHtmlInlineNode).html, '<b>');
+        final KbdInlineNode kbd1 = p1.children[2] as KbdInlineNode;
+        expect(kbd1.children, hasLength(1));
+        expect((kbd1.children.single as TextNode).text, 'y');
+        expect((p1.children[3] as RawHtmlInlineNode).html, '</b>');
+        expect((p1.children[4] as TextNode).text, ' z');
+
+        final ParagraphNode p2 = doc.blocks[2] as ParagraphNode;
+        expect(p2.children, hasLength(4));
+        expect((p2.children[0] as TextNode).text, 'a ');
+        final AnchorInlineNode anchor = p2.children[1] as AnchorInlineNode;
+        expect(anchor.id, 'x');
+        expect(anchor.name, 'x');
+        expect(rawAnchorHasExplicitId(anchor), isFalse);
+        final List<MarkdownInlineNode> anchorChildren = rawAnchorChildren(
+          anchor,
+        );
+        expect(anchorChildren, hasLength(1));
+        expect((anchorChildren.single as TextNode).text, 'text and ');
+        final LinkNode mdLink = p2.children[2] as LinkNode;
+        expect(mdLink.destination, 'https://example.com');
+        expect(mdLink.children, hasLength(1));
+        expect((mdLink.children.single as TextNode).text, 'link');
+        expect((p2.children[3] as TextNode).text, ' end');
+
+        final MarkdownDocument blockDoc = engine.parse(
+          '<div>a <kbd/>y z</div>\n',
+          options: opts,
+        );
+        final ParagraphNode blockPara =
+            (blockDoc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+                as ParagraphNode;
+        expect(blockPara.children, hasLength(2));
+        expect((blockPara.children[0] as TextNode).text, 'a ');
+        final KbdInlineNode blockKbd = blockPara.children[1] as KbdInlineNode;
+        expect((blockKbd.children.single as TextNode).text, 'y z');
+
+        // Mutation: decide the export scanner's emptiness by
+        // `tag.selfClosingSlash || isVoidHtmlElement(name)` -> exports
+        // `<kbd>y z</div>` and `<b>y z</div>`, elements with no end tag.
+        expect(blockDoc.toHtml(), '<div>a <kbd>y z</kbd></div>\n');
+        expect(
+          engine.parse('<div>a <b/>y z</div>\n', options: opts).toHtml(),
+          '<div>a <b>y z</b></div>\n',
+        );
+      }
+
+      // With `resolveHtml` off (`HtmlTokenProfile.legacy`), `/>` closes a
+      // non-void `<kbd/>` in an HTML block into an empty `KbdInlineNode`
+      // followed by `y z`, and leaves inline `<kbd/>` as raw HTML followed by
+      // `y z`.
+      final MarkdownDocument legacyBlockDoc = engine.parse(
+        '<div>a <kbd/>y z</div>\n',
+      );
+      final ParagraphNode legacyBlockPara =
+          (legacyBlockDoc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+              as ParagraphNode;
+      expect(legacyBlockPara.children, hasLength(3));
+      expect((legacyBlockPara.children[0] as TextNode).text, 'a ');
+      expect((legacyBlockPara.children[1] as KbdInlineNode).children, isEmpty);
+      expect((legacyBlockPara.children[2] as TextNode).text, 'y z');
+
+      final MarkdownDocument legacyInlineDoc = engine.parse('a <kbd/>y z\n');
+      final ParagraphNode legacyInlinePara =
+          legacyInlineDoc.blocks.single as ParagraphNode;
+      expect(legacyInlinePara.children, hasLength(3));
+      expect((legacyInlinePara.children[0] as TextNode).text, 'a ');
+      expect(
+        (legacyInlinePara.children[1] as RawHtmlInlineNode).html,
+        '<kbd/>',
+      );
+      expect((legacyInlinePara.children[2] as TextNode).text, 'y z');
+    });
+  });
 }
