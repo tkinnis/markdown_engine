@@ -107,7 +107,7 @@ void main() {
       final Set<String> diffIds = <String>{};
       for (final GithubCorpusFixture f in manifest.fixtures) {
         expect(ids.add(f.id), isTrue, reason: 'Duplicate fixture ID ${f.id}');
-        expect(f.mode, anyOf('markdown', 'gfm'));
+        expect(f.mode, isIn(githubCorpusModes));
         expect(f.authority, anyOf('github', 'preview'));
         expect(f.description.trim(), isNotEmpty);
         expect(
@@ -251,6 +251,236 @@ void main() {
         expect(result.totalFixtures, 95);
         expect(result.pendingFixtures, 0);
         expect(result.errors, isEmpty);
+      },
+    );
+
+    test(
+      'verifyGithubCorpusIntegrity accepts file mode through githubCorpusModes and rejects unknown modes with three-mode message',
+      () {
+        // Mutation: drop 'file' from githubCorpusModeSources (red: file-ok fails and bogus-mode message loses `file`).
+        expect(githubCorpusModes, equals(<String>{'file', 'markdown', 'gfm'}));
+        final List<String> orderedModes = githubCorpusModes.toList();
+        expect(orderedModes, <String>['file', 'markdown', 'gfm']);
+        expect(() => githubCorpusModes.add('extra'), throwsUnsupportedError);
+        expect(describeGithubCorpusModes(), '`file`, `markdown`, or `gfm`');
+        final Directory temp = Directory.systemTemp.createTempSync(
+          'gh_integrity_modes_test_',
+        );
+        try {
+          final String inDir = '${temp.path}/corpus/github/inputs';
+          final String outDir = '${temp.path}/corpus/github/expected';
+          Directory(inDir).createSync(recursive: true);
+          Directory(outDir).createSync(recursive: true);
+
+          final File fileIn = File('$inDir/file-ok.md')
+            ..writeAsStringSync('# File view\n');
+          final File fileOut = File('$outDir/file-ok.html')
+            ..writeAsStringSync('<h1>File view</h1>\n');
+          final File bogusIn = File('$inDir/bogus-mode.md')
+            ..writeAsStringSync('# Bogus\n');
+          final File bogusOut = File('$outDir/bogus-mode.html')
+            ..writeAsStringSync('<h1>Bogus</h1>\n');
+
+          final GithubCorpusManifest testManifest = GithubCorpusManifest(
+            schemaVersion: 1,
+            description: 'Mode validation test',
+            fixtures: <GithubCorpusFixture>[
+              GithubCorpusFixture(
+                id: 'file-ok',
+                mode: 'file',
+                authority: 'github',
+                section: 'syntax',
+                targetCard: 'html-stream',
+                inputPath: 'corpus/github/inputs/file-ok.md',
+                expectedPath: 'corpus/github/expected/file-ok.html',
+                differenceIds: const <String>[],
+                description: 'Valid file-mode fixture.',
+                capturedAt: '2026-12-12',
+                capturedMode: 'file',
+                inputSha256: sha256Hex(fileIn.readAsBytesSync()),
+                expectedSha256: sha256Hex(fileOut.readAsBytesSync()),
+              ),
+              GithubCorpusFixture(
+                id: 'bogus-mode',
+                mode: 'bogus',
+                authority: 'github',
+                section: 'syntax',
+                targetCard: 'html-stream',
+                inputPath: 'corpus/github/inputs/bogus-mode.md',
+                expectedPath: 'corpus/github/expected/bogus-mode.html',
+                differenceIds: const <String>[],
+                description: 'Invalid mode fixture.',
+                capturedAt: '2026-12-12',
+                capturedMode: 'bogus',
+                inputSha256: sha256Hex(bogusIn.readAsBytesSync()),
+                expectedSha256: sha256Hex(bogusOut.readAsBytesSync()),
+              ),
+            ],
+          );
+          final String tempManifest =
+              '${temp.path}/corpus/github/manifest.json';
+          saveGithubCorpusManifest(tempManifest, testManifest);
+          final String refText = renderGithubReferenceSection(testManifest);
+          expect(refText, contains('Accept: application/vnd.github.html'));
+          expect(refText, contains('contents API'));
+          expect(refText, isNot(contains('`mode=gfm`')));
+          expect(refText, isNot(contains('`mode=markdown`')));
+          expect(refText, contains('| `file-ok` | `file` | `github` |'));
+
+          final GithubCorpusIntegrityResult result =
+              verifyGithubCorpusIntegrity(
+                manifestPath: tempManifest,
+                referenceText: refText,
+                workspaceRoot: temp.path,
+                requireAllCaptured: true,
+              );
+          expect(result.isOk, isFalse);
+          expect(
+            result.errors.where((String e) => e.contains('`file-ok`')),
+            isEmpty,
+          );
+          expect(result.errors, <String>[
+            'Invalid mode `bogus` on fixture `bogus-mode` '
+                '(expected `file`, `markdown`, or `gfm`).',
+          ]);
+        } finally {
+          if (temp.existsSync()) {
+            temp.deleteSync(recursive: true);
+          }
+        }
+      },
+    );
+
+    test(
+      'renderGithubReferenceSection and updateReferenceMarkdownGithubSection describe only manifest modes in map order',
+      () {
+        // Mutations: hardcode the file+gfm clauses (red on the markdown+gfm manifest); iterate fixture order instead of githubCorpusModeSources map order (red when gfm precedes markdown or file); change any word of the summary-row replacement text (red).
+        const String liveOverviewRow =
+            '| **GitHub Renderer** | `corpus/github/` | `95` recorded GitHub '
+            '`/markdown` REST API fixtures (`mode=markdown` and `mode=gfm`) '
+            'captured via `tool/capture_github_corpus.dart` and evaluated via '
+            '`tool/verify_spec.dart --github`. |';
+        const String seedReference =
+            '# Reference\n\n'
+            '| Suite | Path | Scope |\n'
+            '| :--- | :--- | :--- |\n'
+            '$liveOverviewRow\n\n'
+            '---\n\n'
+            '## GitHub Renderer Corpus (`corpus/github/`)\n\n'
+            'Placeholder.\n';
+
+        GithubCorpusFixture makeFixture(String id, String mode) {
+          return GithubCorpusFixture(
+            id: id,
+            mode: mode,
+            authority: 'github',
+            section: 'syntax',
+            targetCard: 'html-stream',
+            inputPath: 'corpus/github/inputs/$id.md',
+            expectedPath: 'corpus/github/expected/$id.html',
+            differenceIds: const <String>[],
+            description: 'Fixture $id.',
+            capturedAt: '2026-12-12',
+            capturedMode: mode,
+            inputSha256: 'a' * 64,
+            expectedSha256: 'b' * 64,
+          );
+        }
+
+        final GithubCorpusManifest markdownAndGfm = GithubCorpusManifest(
+          schemaVersion: 1,
+          description: 'markdown and gfm',
+          fixtures: <GithubCorpusFixture>[
+            makeFixture('gfm-sample', 'gfm'),
+            makeFixture('md-sample', 'markdown'),
+          ],
+        );
+        const String expectedMdGfmClause =
+            '`POST /markdown` with `mode=markdown` for `markdown` rows and '
+            '`POST /markdown` with `mode=gfm` for `gfm` rows';
+        const String expectedMdGfmHeader =
+            '`tool/capture_github_corpus.dart` records verbatim GitHub HTML — '
+            '$expectedMdGfmClause (`X-GitHub-Api-Version: 2022-11-28`) — '
+            'across `2` fixtures (`2` captured, `0` pending), and '
+            '`tool/sync_reference.dart --verify --require-github-captured` '
+            'validates every captured digest below:';
+        const String expectedMdGfmSummaryRow =
+            '| **GitHub Renderer** | `corpus/github/` | `2` recorded GitHub '
+            'renderer fixtures ($expectedMdGfmClause) captured via '
+            '`tool/capture_github_corpus.dart` and evaluated via '
+            '`tool/verify_spec.dart --github`. |';
+
+        final String renderedMdGfmSection = renderGithubReferenceSection(
+          markdownAndGfm,
+        );
+        expect(renderedMdGfmSection.split('\n')[2], expectedMdGfmHeader);
+        final String updatedMdGfm = updateReferenceMarkdownGithubSection(
+          seedReference,
+          markdownAndGfm,
+        );
+        expect(updatedMdGfm.split('\n')[4], expectedMdGfmSummaryRow);
+        expect(updatedMdGfm, contains(expectedMdGfmHeader));
+        expect(updatedMdGfm, isNot(contains('contents API')));
+
+        final GithubCorpusManifest fileAndGfm = GithubCorpusManifest(
+          schemaVersion: 1,
+          description: 'file and gfm',
+          fixtures: <GithubCorpusFixture>[
+            makeFixture('gfm-sample', 'gfm'),
+            makeFixture('file-sample', 'file'),
+          ],
+        );
+        const String expectedFileGfmClause =
+            'the repository file view, read back through the contents API '
+            '(`Accept: application/vnd.github.html`) for `file` rows and '
+            '`POST /markdown` with `mode=gfm` for `gfm` rows';
+        const String expectedFileGfmHeader =
+            '`tool/capture_github_corpus.dart` records verbatim GitHub HTML — '
+            '$expectedFileGfmClause (`X-GitHub-Api-Version: 2022-11-28`) — '
+            'across `2` fixtures (`2` captured, `0` pending), and '
+            '`tool/sync_reference.dart --verify --require-github-captured` '
+            'validates every captured digest below:';
+        const String expectedFileGfmSummaryRow =
+            '| **GitHub Renderer** | `corpus/github/` | `2` recorded GitHub '
+            'renderer fixtures ($expectedFileGfmClause) captured via '
+            '`tool/capture_github_corpus.dart` and evaluated via '
+            '`tool/verify_spec.dart --github`. |';
+
+        final String renderedFileGfmSection = renderGithubReferenceSection(
+          fileAndGfm,
+        );
+        expect(renderedFileGfmSection.split('\n')[2], expectedFileGfmHeader);
+        final String updatedFileGfm = updateReferenceMarkdownGithubSection(
+          seedReference,
+          fileAndGfm,
+        );
+        expect(updatedFileGfm.split('\n')[4], expectedFileGfmSummaryRow);
+        expect(updatedFileGfm, contains(expectedFileGfmHeader));
+        expect(updatedFileGfm, isNot(contains('mode=markdown')));
+
+        final GithubCorpusManifest allThreeModes = GithubCorpusManifest(
+          schemaVersion: 1,
+          description: 'file, markdown, and gfm',
+          fixtures: <GithubCorpusFixture>[
+            makeFixture('gfm-sample', 'gfm'),
+            makeFixture('md-sample', 'markdown'),
+            makeFixture('file-sample', 'file'),
+          ],
+        );
+        const String expectedAllThreeHeader =
+            '`tool/capture_github_corpus.dart` records verbatim GitHub HTML — '
+            'the repository file view, read back through the contents API '
+            '(`Accept: application/vnd.github.html`) for `file` rows, '
+            '`POST /markdown` with `mode=markdown` for `markdown` rows, and '
+            '`POST /markdown` with `mode=gfm` for `gfm` rows '
+            '(`X-GitHub-Api-Version: 2022-11-28`) — across `3` fixtures '
+            '(`3` captured, `0` pending), and '
+            '`tool/sync_reference.dart --verify --require-github-captured` '
+            'validates every captured digest below:';
+        expect(
+          renderGithubReferenceSection(allThreeModes).split('\n')[2],
+          expectedAllThreeHeader,
+        );
       },
     );
   });
@@ -1516,6 +1746,735 @@ void main() {
             requireAllCaptured: true,
           );
           expect(afterModeOk.isOk, isTrue);
+        } finally {
+          if (temp.existsSync()) {
+            temp.deleteSync(recursive: true);
+          }
+        }
+      },
+    );
+
+    test(
+      'file-view request builders build exact gh argument lists, PUT payloads, and repository fallback',
+      () {
+        // Mutations: drop the Accept: application/vnd.github.html header (red); omit sha on update (red); delete the slash trimming on folder (red); delete the empty-folder branch (red); fail to fall back on spaces-only flagValue, return spaces-only env instead of null, or return untrimmed flagValue (red).
+        const String repo = 'example-owner/example-captures';
+        const String folder = 'corpus';
+        const String id = 'sample';
+
+        expect(
+          buildFileViewReadBlobArgs(
+            repository: repo,
+            folder: folder,
+            fixtureId: id,
+          ),
+          <String>[
+            'api',
+            'repos/example-owner/example-captures/contents/corpus/sample.md',
+          ],
+        );
+        expect(
+          buildFileViewReadBlobArgs(
+            repository: repo,
+            folder: '/nested/dir/',
+            fixtureId: id,
+          ),
+          <String>[
+            'api',
+            'repos/example-owner/example-captures/contents/nested/dir/sample.md',
+          ],
+        );
+        expect(
+          buildFileViewReadBlobArgs(
+            repository: repo,
+            folder: '',
+            fixtureId: id,
+          ),
+          <String>[
+            'api',
+            'repos/example-owner/example-captures/contents/sample.md',
+          ],
+        );
+        expect(
+          buildFileViewPutBlobArgs(
+            repository: repo,
+            folder: folder,
+            fixtureId: id,
+            requestFilePath: '/tmp/sample.put.json',
+          ),
+          <String>[
+            'api',
+            '--method',
+            'PUT',
+            'repos/example-owner/example-captures/contents/corpus/sample.md',
+            '--input',
+            '/tmp/sample.put.json',
+          ],
+        );
+        expect(
+          buildFileViewRenderHtmlArgs(
+            repository: repo,
+            folder: folder,
+            fixtureId: id,
+          ),
+          <String>[
+            'api',
+            'repos/example-owner/example-captures/contents/corpus/sample.md',
+            '-H',
+            'Accept: application/vnd.github.html',
+            '-H',
+            'X-GitHub-Api-Version: 2022-11-28',
+          ],
+        );
+
+        final List<int> inputBytes = utf8.encode('# Sample\n\nBody.\n');
+        expect(
+          buildFileViewPutBlobBody(fixtureId: id, inputBytes: inputBytes),
+          <String, Object?>{
+            'message': 'capture sample',
+            'content': base64Encode(inputBytes),
+          },
+        );
+        expect(
+          buildFileViewPutBlobBody(
+            fixtureId: id,
+            inputBytes: inputBytes,
+            existingBlobSha: 'abc123def',
+          ),
+          <String, Object?>{
+            'message': 'capture sample',
+            'content': base64Encode(inputBytes),
+            'sha': 'abc123def',
+          },
+        );
+        expect(
+          buildFileViewPutBlobBody(
+            fixtureId: id,
+            inputBytes: inputBytes,
+            existingBlobSha: '',
+          ),
+          <String, Object?>{
+            'message': 'capture sample',
+            'content': base64Encode(inputBytes),
+            'sha': '',
+          },
+        );
+
+        expect(
+          resolveCaptureRepository(
+            flagValue: repo,
+            environment: const <String, String>{
+              captureRepositoryEnvVar: 'other-owner/other-captures',
+            },
+          ),
+          repo,
+        );
+        expect(
+          resolveCaptureRepository(
+            flagValue: '  example-owner/example-captures  ',
+            environment: const <String, String>{},
+          ),
+          repo,
+        );
+        expect(
+          resolveCaptureRepository(
+            flagValue: '   ',
+            environment: const <String, String>{
+              captureRepositoryEnvVar: 'other-owner/other-captures',
+            },
+          ),
+          'other-owner/other-captures',
+        );
+        expect(
+          resolveCaptureRepository(
+            environment: const <String, String>{captureRepositoryEnvVar: repo},
+          ),
+          repo,
+        );
+        expect(
+          resolveCaptureRepository(
+            environment: const <String, String>{captureRepositoryEnvVar: '  '},
+          ),
+          isNull,
+        );
+        expect(
+          resolveCaptureRepository(environment: const <String, String>{}),
+          isNull,
+        );
+      },
+    );
+
+    test(
+      'captureGithubCorpus captures file fixtures via contents API, passes sha on refresh, and errors without captureRepository',
+      () {
+        // Mutations: render before the PUT (log order red); capture a file fixture through api markdown (red: fake page never produced); treat every non-zero read as "no blob" (red: PUT is logged); match "not found" instead of "HTTP 404" (red on "Host not found"); pass defaultCaptureFolder instead of captureFolder (red).
+        final Directory temp = Directory.systemTemp.createTempSync(
+          'gh_file_view_capture_test_',
+        );
+        try {
+          final String inDir = '${temp.path}/corpus/github/inputs';
+          final String outDir = '${temp.path}/corpus/github/expected';
+          Directory(inDir).createSync(recursive: true);
+          Directory(outDir).createSync(recursive: true);
+
+          final File logFile = File('${temp.path}/gh_calls.log');
+          final File putBodiesFile = File('${temp.path}/gh_put_bodies.log');
+          final File blobStateFile = File('${temp.path}/blob_state.txt');
+          final File fakeGh = File('${temp.path}/fake_gh.sh');
+          fakeGh.writeAsStringSync(
+            '#!/bin/sh\n'
+            'set -eu\n'
+            'LOG_FILE="${logFile.path}"\n'
+            'PUT_BODIES="${putBodiesFile.path}"\n'
+            'STATE_FILE="${blobStateFile.path}"\n'
+            'first=1\n'
+            'for a in "\$@"; do\n'
+            '  if [ "\$first" -eq 1 ]; then\n'
+            '    printf "%s" "\$a" >> "\$LOG_FILE"\n'
+            '    first=0\n'
+            '  else\n'
+            '    printf "\\t%s" "\$a" >> "\$LOG_FILE"\n'
+            '  fi\n'
+            'done\n'
+            'printf "\\n" >> "\$LOG_FILE"\n'
+            'method="GET"\n'
+            'accept=""\n'
+            'input_file=""\n'
+            'endpoint=""\n'
+            'prev=""\n'
+            'for arg in "\$@"; do\n'
+            '  case "\$prev" in\n'
+            '    --method) method="\$arg"; prev=""; continue ;;\n'
+            '    -H)\n'
+            '      case "\$arg" in\n'
+            '        Accept:*) accept="\$arg" ;;\n'
+            '      esac\n'
+            '      prev=""; continue ;;\n'
+            '    --input) input_file="\$arg"; prev=""; continue ;;\n'
+            '  esac\n'
+            '  case "\$arg" in\n'
+            '    --method|-H|--input) prev="\$arg" ;;\n'
+            '    api) ;;\n'
+            '    *) if [ -z "\$endpoint" ]; then endpoint="\$arg"; fi ;;\n'
+            '  esac\n'
+            'done\n'
+            'if [ "\$endpoint" = "markdown" ]; then\n'
+            '  printf "<p>markdown-endpoint</p>\\n"\n'
+            '  exit 0\n'
+            'fi\n'
+            'if [ "\$method" = "PUT" ]; then\n'
+            '  printf "%s\\n" "\$(cat "\$input_file")" >> "\$PUT_BODIES"\n'
+            '  printf "%s\\n" "\$(cat "\$input_file")" | '
+            'sed -n \'s/.*"content":"\\([^"]*\\)".*/\\1/p\' | '
+            'base64 -d > "\$STATE_FILE"\n'
+            '  printf \'{"content":{"sha":"abc"}}\\n\'\n'
+            '  exit 0\n'
+            'fi\n'
+            'if [ "\$accept" = "Accept: application/vnd.github.html" ]; then\n'
+            '  if [ ! -f "\$STATE_FILE" ]; then\n'
+            '    echo "gh: Not Found (HTTP 404)" >&2\n'
+            '    exit 1\n'
+            '  fi\n'
+            '  printf "<p>file-view:%s</p>\\n" "\$(cat "\$STATE_FILE")"\n'
+            '  exit 0\n'
+            'fi\n'
+            'if [ ! -f "\$STATE_FILE" ]; then\n'
+            '  echo "gh: Not Found (HTTP 404)" >&2\n'
+            '  exit 1\n'
+            'fi\n'
+            'printf \'{"sha":"abc"}\\n\'\n',
+          );
+          Process.runSync('chmod', <String>['+x', fakeGh.path]);
+
+          final File readErrLogFile = File('${temp.path}/read_err_calls.log');
+          final File readErrMsgFile = File('${temp.path}/read_err_msg.txt');
+          final File non404ReadGh = File('${temp.path}/non_404_read_gh.sh')
+            ..writeAsStringSync(
+              '#!/bin/sh\n'
+              'set -eu\n'
+              'printf "%s\\n" "\$*" >> "${readErrLogFile.path}"\n'
+              'for arg in "\$@"; do\n'
+              '  if [ "\$arg" = "PUT" ]; then\n'
+              '    printf \'{"content":{"sha":"abc"}}\\n\'\n'
+              '    exit 0\n'
+              '  fi\n'
+              '  if [ "\$arg" = "Accept: application/vnd.github.html" ]; then\n'
+              '    printf "<p>unexpected-render</p>\\n"\n'
+              '    exit 0\n'
+              '  fi\n'
+              'done\n'
+              'cat "${readErrMsgFile.path}" >&2\n'
+              'exit 1\n',
+            );
+          Process.runSync('chmod', <String>['+x', non404ReadGh.path]);
+
+          final File inputFile = File('$inDir/sample.md')
+            ..writeAsStringSync('Hello file view\n');
+          final File expectedFile = File('$outDir/sample.html');
+
+          const GithubCorpusFixture initialFixture = GithubCorpusFixture(
+            id: 'sample',
+            mode: 'file',
+            authority: 'github',
+            section: 'syntax',
+            targetCard: 'html-stream',
+            inputPath: 'corpus/github/inputs/sample.md',
+            expectedPath: 'corpus/github/expected/sample.html',
+            differenceIds: <String>['d1'],
+            description: 'Sample file-view fixture.',
+          );
+          const GithubCorpusManifest initialManifest = GithubCorpusManifest(
+            schemaVersion: 1,
+            description: 'Test',
+            fixtures: <GithubCorpusFixture>[initialFixture],
+          );
+          final String tempManifestPath =
+              '${temp.path}/corpus/github/manifest.json';
+          final String tempRefPath = '${temp.path}/REFERENCE.md';
+          saveGithubCorpusManifest(tempManifestPath, initialManifest);
+          File(tempRefPath).writeAsStringSync(
+            '# Reference\n\n${renderGithubReferenceSection(initialManifest)}\n',
+          );
+
+          // 1. Missing captureRepository reports error naming --capture-repo (both normal and --dry-run) and leaves manifest unchanged.
+          final GithubCorpusCaptureReport noRepoReport = captureGithubCorpus(
+            manifestPath: tempManifestPath,
+            referencePath: tempRefPath,
+            workspaceRoot: temp.path,
+            ghExecutable: fakeGh.path,
+          );
+          expect(noRepoReport.isOk, isFalse);
+          expect(noRepoReport.capturedNow, 0);
+          expect(noRepoReport.errors, hasLength(1));
+          expect(noRepoReport.errors.single, contains('--capture-repo'));
+          expect(noRepoReport.errors.single, contains(captureRepositoryEnvVar));
+          expect(logFile.existsSync(), isFalse);
+          expect(expectedFile.existsSync(), isFalse);
+          expect(
+            loadGithubCorpusManifest(tempManifestPath).fixtures.single.toJson(),
+            initialFixture.toJson(),
+          );
+
+          final GithubCorpusCaptureReport dryNoRepoReport = captureGithubCorpus(
+            manifestPath: tempManifestPath,
+            referencePath: tempRefPath,
+            workspaceRoot: temp.path,
+            ghExecutable: fakeGh.path,
+            dryRun: true,
+          );
+          expect(dryNoRepoReport.isOk, isFalse);
+          expect(dryNoRepoReport.capturedNow, 0);
+          expect(dryNoRepoReport.errors, hasLength(1));
+          expect(dryNoRepoReport.errors.single, contains('--capture-repo'));
+
+          // 2. Non-404 blob read failures report a blob-read error with no PUT call, even if PUT and render would succeed.
+          for (final String stderrMsg in const <String>[
+            'gh: HTTP 500 Internal Server Error',
+            'gh: Host not found',
+            'command not found',
+            'config file does not exist',
+          ]) {
+            if (readErrLogFile.existsSync()) {
+              readErrLogFile.deleteSync();
+            }
+            readErrMsgFile.writeAsStringSync('$stderrMsg\n');
+            final GithubCorpusCaptureReport errReport = captureGithubCorpus(
+              manifestPath: tempManifestPath,
+              referencePath: tempRefPath,
+              workspaceRoot: temp.path,
+              ghExecutable: non404ReadGh.path,
+              captureRepository: 'example-owner/example-captures',
+              captureFolder: 'engine-corpus',
+            );
+            expect(errReport.isOk, isFalse, reason: stderrMsg);
+            expect(errReport.capturedNow, 0, reason: stderrMsg);
+            expect(errReport.errors, hasLength(1), reason: stderrMsg);
+            expect(
+              errReport.errors.single,
+              contains('blob read'),
+              reason: stderrMsg,
+            );
+            expect(
+              errReport.errors.single,
+              contains(stderrMsg),
+              reason: stderrMsg,
+            );
+            expect(
+              readErrLogFile.readAsLinesSync(),
+              hasLength(1),
+              reason: stderrMsg,
+            );
+            expect(expectedFile.existsSync(), isFalse, reason: stderrMsg);
+          }
+
+          // 3. First capture with custom captureFolder: HTTP 404 -> PUT without sha -> HTML render.
+          const String expectedEndpoint =
+              'repos/example-owner/example-captures/contents/engine-corpus/sample.md';
+          final GithubCorpusCaptureReport firstReport = captureGithubCorpus(
+            manifestPath: tempManifestPath,
+            referencePath: tempRefPath,
+            workspaceRoot: temp.path,
+            ghExecutable: fakeGh.path,
+            captureRepository: 'example-owner/example-captures',
+            captureFolder: 'engine-corpus',
+            captureDateOverride: '2026-12-12',
+          );
+          expect(
+            firstReport.isOk,
+            isTrue,
+            reason: firstReport.errors.join('\n'),
+          );
+          expect(firstReport.capturedNow, 1);
+          expect(
+            expectedFile.readAsStringSync(),
+            '<p>file-view:Hello file view</p>\n',
+          );
+
+          final GithubCorpusFixture afterFirst = loadGithubCorpusManifest(
+            tempManifestPath,
+          ).fixtures.single;
+          expect(afterFirst.capturedMode, 'file');
+          expect(afterFirst.capturedAt, '2026-12-12');
+          expect(
+            afterFirst.inputSha256,
+            sha256Hex(inputFile.readAsBytesSync()),
+          );
+          expect(
+            afterFirst.expectedSha256,
+            sha256Hex(expectedFile.readAsBytesSync()),
+          );
+
+          final List<List<String>> firstCalls = logFile
+              .readAsLinesSync()
+              .map((String line) => line.split('\t'))
+              .toList();
+          expect(firstCalls, hasLength(3));
+          expect(firstCalls[0], <String>['api', expectedEndpoint]);
+          expect(firstCalls[1].sublist(0, 5), <String>[
+            'api',
+            '--method',
+            'PUT',
+            expectedEndpoint,
+            '--input',
+          ]);
+          expect(firstCalls[1][5], endsWith('/sample.put.json'));
+          expect(firstCalls[2], <String>[
+            'api',
+            expectedEndpoint,
+            '-H',
+            'Accept: application/vnd.github.html',
+            '-H',
+            'X-GitHub-Api-Version: 2022-11-28',
+          ]);
+
+          final List<String> putLinesAfterFirst = putBodiesFile
+              .readAsLinesSync();
+          expect(putLinesAfterFirst, hasLength(1));
+          final Map<String, Object?> firstPutJson =
+              jsonDecode(putLinesAfterFirst[0]) as Map<String, Object?>;
+          expect(firstPutJson, <String, Object?>{
+            'message': 'capture sample',
+            'content': base64Encode(inputFile.readAsBytesSync()),
+          });
+
+          // 4. Second run with refreshAll: true reads {"sha":"abc"} and sends sha: abc on PUT.
+          final GithubCorpusCaptureReport secondReport = captureGithubCorpus(
+            manifestPath: tempManifestPath,
+            referencePath: tempRefPath,
+            workspaceRoot: temp.path,
+            ghExecutable: fakeGh.path,
+            captureRepository: 'example-owner/example-captures',
+            captureFolder: 'engine-corpus',
+            refreshAll: true,
+            captureDateOverride: '2026-12-12',
+          );
+          expect(
+            secondReport.isOk,
+            isTrue,
+            reason: secondReport.errors.join('\n'),
+          );
+          expect(secondReport.capturedNow, 1);
+
+          final List<List<String>> allCalls = logFile
+              .readAsLinesSync()
+              .map((String line) => line.split('\t'))
+              .toList();
+          expect(allCalls, hasLength(6));
+          expect(allCalls[3], <String>['api', expectedEndpoint]);
+          expect(allCalls[4].sublist(0, 5), <String>[
+            'api',
+            '--method',
+            'PUT',
+            expectedEndpoint,
+            '--input',
+          ]);
+          expect(allCalls[5], <String>[
+            'api',
+            expectedEndpoint,
+            '-H',
+            'Accept: application/vnd.github.html',
+            '-H',
+            'X-GitHub-Api-Version: 2022-11-28',
+          ]);
+
+          final List<String> putLinesAfterSecond = putBodiesFile
+              .readAsLinesSync();
+          expect(putLinesAfterSecond, hasLength(2));
+          final Map<String, Object?> secondPutJson =
+              jsonDecode(putLinesAfterSecond[1]) as Map<String, Object?>;
+          expect(secondPutJson, <String, Object?>{
+            'message': 'capture sample',
+            'content': base64Encode(inputFile.readAsBytesSync()),
+            'sha': 'abc',
+          });
+
+          final _IntegrityResult integrityAfterSecond =
+              verifyGithubCorpusIntegrity(
+                manifestPath: tempManifestPath,
+                referenceText: File(tempRefPath).readAsStringSync(),
+                workspaceRoot: temp.path,
+                requireAllCaptured: true,
+              );
+          expect(integrityAfterSecond.isOk, isTrue);
+        } finally {
+          if (temp.existsSync()) {
+            temp.deleteSync(recursive: true);
+          }
+        }
+      },
+    );
+
+    test(
+      'captureGithubCorpus covers invalid mode, dryRun, malformed captureRepository, missing blob sha, PUT/render failures, and missing ghExecutable',
+      () {
+        // Mutations: delete the capture loop invalid-mode check (red: fake gh is called); delete if (dryRun) (red: fake gh is called and manifest changes); accept any non-empty captureRepository (red: fake gh is called); treat a missing blob sha on exit 0 as "no blob" (red: PUT is logged); skip the PUT exit check (red: render call runs); skip the render exit check (red: expected file is written); omit ProcessException handling (red: throws).
+        final Directory temp = Directory.systemTemp.createTempSync(
+          'gh_file_view_branches_test_',
+        );
+        try {
+          final String inDir = '${temp.path}/corpus/github/inputs';
+          final String outDir = '${temp.path}/corpus/github/expected';
+          Directory(inDir).createSync(recursive: true);
+          Directory(outDir).createSync(recursive: true);
+          File('$inDir/sample.md').writeAsStringSync('Branch probe\n');
+          final File expectedFile = File('$outDir/sample.html');
+          final String tempManifestPath =
+              '${temp.path}/corpus/github/manifest.json';
+
+          final File callLog = File('${temp.path}/branch_gh.log');
+          final File modeFile = File('${temp.path}/branch_mode.txt')
+            ..writeAsStringSync('ok\n');
+          final File branchGh = File('${temp.path}/branch_gh.sh')
+            ..writeAsStringSync(
+              '#!/bin/sh\n'
+              'set -eu\n'
+              'MODE="\$(tr -d "\\r\\n" < "${modeFile.path}")"\n'
+              'printf "%s\\n" "\$*" >> "${callLog.path}"\n'
+              'is_put=0\n'
+              'is_html=0\n'
+              'for arg in "\$@"; do\n'
+              '  if [ "\$arg" = "PUT" ]; then is_put=1; fi\n'
+              '  if [ "\$arg" = "Accept: application/vnd.github.html" ]; then is_html=1; fi\n'
+              'done\n'
+              'if [ "\$is_put" -eq 1 ]; then\n'
+              '  if [ "\$MODE" = "put_fail" ]; then\n'
+              '    echo "gh: HTTP 422 Unprocessable Entity" >&2\n'
+              '    exit 1\n'
+              '  fi\n'
+              '  printf \'{"content":{"sha":"abc"}}\\n\'\n'
+              '  exit 0\n'
+              'fi\n'
+              'if [ "\$is_html" -eq 1 ]; then\n'
+              '  if [ "\$MODE" = "render_fail" ]; then\n'
+              '    echo "gh: HTTP 502 Bad Gateway" >&2\n'
+              '    exit 1\n'
+              '  fi\n'
+              '  printf "<p>ok</p>\\n"\n'
+              '  exit 0\n'
+              'fi\n'
+              'if [ "\$MODE" = "no_sha" ]; then\n'
+              '  printf "{}\\n"\n'
+              '  exit 0\n'
+              'fi\n'
+              'echo "gh: Not Found (HTTP 404)" >&2\n'
+              'exit 1\n',
+            );
+          Process.runSync('chmod', <String>['+x', branchGh.path]);
+
+          // 1. Invalid mode reports the exact verifyGithubCorpusIntegrity message and makes no gh call.
+          const GithubCorpusManifest bogusManifest = GithubCorpusManifest(
+            schemaVersion: 1,
+            description: 'Invalid mode',
+            fixtures: <GithubCorpusFixture>[
+              GithubCorpusFixture(
+                id: 'sample',
+                mode: 'bogus',
+                authority: 'github',
+                section: 'syntax',
+                targetCard: 'html-stream',
+                inputPath: 'corpus/github/inputs/sample.md',
+                expectedPath: 'corpus/github/expected/sample.html',
+                differenceIds: <String>[],
+                description: 'Invalid mode fixture.',
+              ),
+            ],
+          );
+          saveGithubCorpusManifest(tempManifestPath, bogusManifest);
+          final GithubCorpusIntegrityResult bogusIntegrity =
+              verifyGithubCorpusIntegrity(
+                manifestPath: tempManifestPath,
+                referenceText: renderGithubReferenceSection(bogusManifest),
+                workspaceRoot: temp.path,
+              );
+          final GithubCorpusCaptureReport bogusCapture = captureGithubCorpus(
+            manifestPath: tempManifestPath,
+            workspaceRoot: temp.path,
+            ghExecutable: branchGh.path,
+            captureRepository: 'example-owner/example-captures',
+            updateReference: false,
+          );
+          expect(bogusCapture.isOk, isFalse);
+          expect(bogusCapture.capturedNow, 0);
+          expect(bogusCapture.errors, bogusIntegrity.errors);
+          expect(bogusCapture.errors, <String>[
+            'Invalid mode `bogus` on fixture `sample` '
+                '(expected `file`, `markdown`, or `gfm`).',
+          ]);
+          expect(callLog.existsSync(), isFalse);
+
+          // Switch manifest to a valid file-mode fixture for file-view branch cases.
+          const GithubCorpusFixture initialFileFixture = GithubCorpusFixture(
+            id: 'sample',
+            mode: 'file',
+            authority: 'github',
+            section: 'syntax',
+            targetCard: 'html-stream',
+            inputPath: 'corpus/github/inputs/sample.md',
+            expectedPath: 'corpus/github/expected/sample.html',
+            differenceIds: <String>[],
+            description: 'File-view branch fixture.',
+          );
+          const GithubCorpusManifest fileManifest = GithubCorpusManifest(
+            schemaVersion: 1,
+            description: 'File branches',
+            fixtures: <GithubCorpusFixture>[initialFileFixture],
+          );
+          final File tempManifestFile = File(tempManifestPath);
+          saveGithubCorpusManifest(tempManifestPath, fileManifest);
+          final String savedManifestRaw = tempManifestFile.readAsStringSync();
+
+          // 2. dryRun: true with a valid captureRepository counts capturedNow == 1, calls no gh, and leaves manifest unchanged.
+          final GithubCorpusCaptureReport dryOk = captureGithubCorpus(
+            manifestPath: tempManifestPath,
+            workspaceRoot: temp.path,
+            ghExecutable: branchGh.path,
+            captureRepository: 'example-owner/example-captures',
+            dryRun: true,
+            updateReference: false,
+          );
+          expect(dryOk.isOk, isTrue);
+          expect(dryOk.capturedNow, 1);
+          expect(callLog.existsSync(), isFalse);
+          expect(expectedFile.existsSync(), isFalse);
+          expect(File(tempManifestPath).readAsStringSync(), savedManifestRaw);
+
+          // 3. Malformed non-empty captureRepository values ('badrepo' and 'a/b/c') fail with no gh call.
+          for (final String badRepo in const <String>['badrepo', 'a/b/c']) {
+            final GithubCorpusCaptureReport badReport = captureGithubCorpus(
+              manifestPath: tempManifestPath,
+              workspaceRoot: temp.path,
+              ghExecutable: branchGh.path,
+              captureRepository: badRepo,
+              updateReference: false,
+            );
+            expect(badReport.isOk, isFalse, reason: badRepo);
+            expect(badReport.capturedNow, 0, reason: badRepo);
+            expect(badReport.errors, hasLength(1), reason: badRepo);
+            expect(badReport.errors.single, contains(badRepo), reason: badRepo);
+            expect(
+              badReport.errors.single,
+              contains('--capture-repo'),
+              reason: badRepo,
+            );
+            expect(callLog.existsSync(), isFalse, reason: badRepo);
+          }
+
+          // 4. Exit-0 blob read with {} (no sha) reports an error containing 'sha' and skips PUT.
+          modeFile.writeAsStringSync('no_sha\n');
+          final GithubCorpusCaptureReport noShaReport = captureGithubCorpus(
+            manifestPath: tempManifestPath,
+            workspaceRoot: temp.path,
+            ghExecutable: branchGh.path,
+            captureRepository: 'example-owner/example-captures',
+            updateReference: false,
+          );
+          expect(noShaReport.isOk, isFalse);
+          expect(noShaReport.capturedNow, 0);
+          expect(noShaReport.errors, hasLength(1));
+          expect(noShaReport.errors.single, contains('sha'));
+          expect(callLog.readAsLinesSync(), hasLength(1));
+          expect(expectedFile.existsSync(), isFalse);
+          expect(
+            loadGithubCorpusManifest(tempManifestPath).fixtures.single.toJson(),
+            initialFileFixture.toJson(),
+          );
+
+          // 5. PUT exiting 1 reports an error containing 'PUT', skips render, writes no expected file, and keeps manifest unchanged.
+          callLog.deleteSync();
+          modeFile.writeAsStringSync('put_fail\n');
+          final GithubCorpusCaptureReport putFailReport = captureGithubCorpus(
+            manifestPath: tempManifestPath,
+            workspaceRoot: temp.path,
+            ghExecutable: branchGh.path,
+            captureRepository: 'example-owner/example-captures',
+            updateReference: false,
+          );
+          expect(putFailReport.isOk, isFalse);
+          expect(putFailReport.capturedNow, 0);
+          expect(putFailReport.errors, hasLength(1));
+          expect(putFailReport.errors.single, contains('PUT'));
+          expect(callLog.readAsLinesSync(), hasLength(2));
+          expect(expectedFile.existsSync(), isFalse);
+          expect(
+            loadGithubCorpusManifest(tempManifestPath).fixtures.single.toJson(),
+            initialFileFixture.toJson(),
+          );
+
+          // 6. Render HTML read exiting 1 reports an error containing 'HTML read', writes no expected file, and keeps manifest unchanged.
+          callLog.deleteSync();
+          modeFile.writeAsStringSync('render_fail\n');
+          final GithubCorpusCaptureReport renderFailReport =
+              captureGithubCorpus(
+                manifestPath: tempManifestPath,
+                workspaceRoot: temp.path,
+                ghExecutable: branchGh.path,
+                captureRepository: 'example-owner/example-captures',
+                updateReference: false,
+              );
+          expect(renderFailReport.isOk, isFalse);
+          expect(renderFailReport.capturedNow, 0);
+          expect(renderFailReport.errors, hasLength(1));
+          expect(renderFailReport.errors.single, contains('HTML read'));
+          expect(callLog.readAsLinesSync(), hasLength(3));
+          expect(expectedFile.existsSync(), isFalse);
+          expect(
+            loadGithubCorpusManifest(tempManifestPath).fixtures.single.toJson(),
+            initialFileFixture.toJson(),
+          );
+
+          // 7. Non-existent ghExecutable reports an error containing 'Failed to execute'.
+          final GithubCorpusCaptureReport noGhReport = captureGithubCorpus(
+            manifestPath: tempManifestPath,
+            workspaceRoot: temp.path,
+            ghExecutable: '${temp.path}/does_not_exist_gh',
+            captureRepository: 'example-owner/example-captures',
+            updateReference: false,
+          );
+          expect(noGhReport.isOk, isFalse);
+          expect(noGhReport.capturedNow, 0);
+          expect(noGhReport.errors, hasLength(1));
+          expect(noGhReport.errors.single, contains('Failed to execute'));
+          expect(expectedFile.existsSync(), isFalse);
         } finally {
           if (temp.existsSync()) {
             temp.deleteSync(recursive: true);
@@ -2867,10 +3826,170 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
         }
       },
     );
+
+    test(
+      'capture_github_corpus CLI resolves --capture-repo, MARKDOWN_ENGINE_CAPTURE_REPO fallback, --capture-folder, and --dry-run errors',
+      () {
+        // Mutations: drop the --capture-repo parse (red); drop the MARKDOWN_ENGINE_CAPTURE_REPO environment fallback (red); drop the --capture-folder pass-through (red).
+        final Directory temp = Directory.systemTemp.createTempSync(
+          'capture_cli_subprocess_test_',
+        );
+        try {
+          final String inDir = '${temp.path}/corpus/github/inputs';
+          final String outDir = '${temp.path}/corpus/github/expected';
+          Directory(inDir).createSync(recursive: true);
+          Directory(outDir).createSync(recursive: true);
+          File('$inDir/cli-sample.md').writeAsStringSync('# CLI capture\n');
+          final File expectedFile = File('$outDir/cli-sample.html');
+          final String tempManifestPath =
+              '${temp.path}/corpus/github/manifest.json';
+          const GithubCorpusManifest initialManifest = GithubCorpusManifest(
+            schemaVersion: 1,
+            description: 'CLI test',
+            fixtures: <GithubCorpusFixture>[
+              GithubCorpusFixture(
+                id: 'cli-sample',
+                mode: 'file',
+                authority: 'github',
+                section: 'syntax',
+                targetCard: 'html-stream',
+                inputPath: 'corpus/github/inputs/cli-sample.md',
+                expectedPath: 'corpus/github/expected/cli-sample.html',
+                differenceIds: <String>[],
+                description: 'CLI file-view fixture.',
+              ),
+            ],
+          );
+
+          final File logFile = File('${temp.path}/cli_gh.log');
+          final File fakeGh = File('${temp.path}/fake_cli_gh.sh')
+            ..writeAsStringSync(
+              '#!/bin/sh\n'
+              'set -eu\n'
+              'LOG_FILE="${logFile.path}"\n'
+              'first=1\n'
+              'for a in "\$@"; do\n'
+              '  if [ "\$first" -eq 1 ]; then\n'
+              '    printf "%s" "\$a" >> "\$LOG_FILE"\n'
+              '    first=0\n'
+              '  else\n'
+              '    printf "\\t%s" "\$a" >> "\$LOG_FILE"\n'
+              '  fi\n'
+              'done\n'
+              'printf "\\n" >> "\$LOG_FILE"\n'
+              'is_put=0\n'
+              'is_html=0\n'
+              'for arg in "\$@"; do\n'
+              '  if [ "\$arg" = "PUT" ]; then is_put=1; fi\n'
+              '  if [ "\$arg" = "Accept: application/vnd.github.html" ]; then is_html=1; fi\n'
+              'done\n'
+              'if [ "\$is_put" -eq 1 ]; then\n'
+              '  printf \'{"content":{"sha":"abc"}}\\n\'\n'
+              '  exit 0\n'
+              'fi\n'
+              'if [ "\$is_html" -eq 1 ]; then\n'
+              '  printf "<p>cli-captured</p>\\n"\n'
+              '  exit 0\n'
+              'fi\n'
+              'echo "gh: Not Found (HTTP 404)" >&2\n'
+              'exit 1\n',
+            );
+          Process.runSync('chmod', <String>['+x', fakeGh.path]);
+
+          void resetCliWorkspace() {
+            saveGithubCorpusManifest(tempManifestPath, initialManifest);
+            if (expectedFile.existsSync()) {
+              expectedFile.deleteSync();
+            }
+            if (logFile.existsSync()) {
+              logFile.deleteSync();
+            }
+          }
+
+          ProcessResult runCaptureCli(
+            List<String> extraArgs, {
+            required String envRepo,
+          }) {
+            return Process.runSync(
+              Platform.resolvedExecutable,
+              <String>[
+                '--packages=$repoRoot/.dart_tool/package_config.json',
+                '$repoRoot/tool/capture_github_corpus.dart',
+                '--manifest=$tempManifestPath',
+                '--gh-bin=${fakeGh.path}',
+                '--no-update-reference',
+                ...extraArgs,
+              ],
+              workingDirectory: temp.path,
+              environment: <String, String>{
+                'MARKDOWN_ENGINE_CAPTURE_REPO': envRepo,
+              },
+            );
+          }
+
+          resetCliWorkspace();
+          final ProcessResult flagRun = runCaptureCli(const <String>[
+            '--capture-repo=example-owner/example-captures',
+            '--capture-folder=engine-corpus',
+          ], envRepo: '');
+          expect(
+            flagRun.exitCode,
+            0,
+            reason: 'stdout:\n${flagRun.stdout}\nstderr:\n${flagRun.stderr}',
+          );
+          final List<List<String>> flagCalls = logFile
+              .readAsLinesSync()
+              .map((String l) => l.split('\t'))
+              .toList();
+          expect(flagCalls, hasLength(3));
+          const String expectedFlagEndpoint =
+              'repos/example-owner/example-captures/contents/engine-corpus/cli-sample.md';
+          expect(flagCalls[0], <String>['api', expectedFlagEndpoint]);
+          expect(flagCalls[1][3], expectedFlagEndpoint);
+          expect(flagCalls[2][1], expectedFlagEndpoint);
+
+          resetCliWorkspace();
+          final ProcessResult envRun = runCaptureCli(
+            const <String>[],
+            envRepo: 'example-owner/env-captures',
+          );
+          expect(
+            envRun.exitCode,
+            0,
+            reason: 'stdout:\n${envRun.stdout}\nstderr:\n${envRun.stderr}',
+          );
+          final List<List<String>> envCalls = logFile
+              .readAsLinesSync()
+              .map((String l) => l.split('\t'))
+              .toList();
+          expect(envCalls, hasLength(3));
+          const String expectedEnvEndpoint =
+              'repos/example-owner/env-captures/contents/corpus/cli-sample.md';
+          expect(envCalls[0], <String>['api', expectedEnvEndpoint]);
+          expect(envCalls[1][3], expectedEnvEndpoint);
+          expect(envCalls[2][1], expectedEnvEndpoint);
+
+          resetCliWorkspace();
+          final ProcessResult dryMissingRepoRun = runCaptureCli(const <String>[
+            '--dry-run',
+          ], envRepo: '');
+          expect(dryMissingRepoRun.exitCode, isNot(0));
+          expect(
+            '${dryMissingRepoRun.stdout}\n${dryMissingRepoRun.stderr}',
+            contains('--capture-repo'),
+          );
+          expect(logFile.existsSync(), isFalse);
+        } finally {
+          if (temp.existsSync()) {
+            temp.deleteSync(recursive: true);
+          }
+        }
+      },
+    );
   });
 
   group('GitHub presets drive the corpus gate', () {
-    // Mutation: swap the two presets in defaultOptionsForGithubFixture.
+    // Mutation: swap the two presets in defaultOptionsForGithubFixture, map file to githubComment(), or return github() for an unknown mode.
     test('the fixture mapping uses github() and githubComment()', () {
       final GithubCorpusManifest manifest = loadGithubCorpusManifest(
         manifestPath,
@@ -2884,6 +4003,28 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
           reason: f.id,
         );
       }
+      final GithubCorpusFixture fileFixture = manifest.fixtures.first.copyWith(
+        mode: 'file',
+        capturedMode: 'file',
+      );
+      expect(
+        defaultOptionsForGithubFixture(fileFixture),
+        const MarkdownOptions.github(),
+      );
+      final GithubCorpusFixture badFixture = manifest.fixtures.first.copyWith(
+        mode: 'bogus',
+        capturedMode: 'bogus',
+      );
+      expect(
+        () => defaultOptionsForGithubFixture(badFixture),
+        throwsA(
+          isA<ArgumentError>().having(
+            (ArgumentError e) => e.message.toString(),
+            'message',
+            contains(describeGithubCorpusModes()),
+          ),
+        ),
+      );
     });
 
     // Mutation: delete one recorded exception, or restore MarkdownOptions().

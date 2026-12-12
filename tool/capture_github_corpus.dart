@@ -12,6 +12,7 @@ void main(List<String> args) {
       'Usage: dart run tool/capture_github_corpus.dart '
       '[--all] [--id=<fixture-id[,id2]>] [--manifest=<path>] '
       '[--reference=<path>] [--gh-bin=<path>] [--date=<YYYY-MM-DD>] '
+      '[--capture-repo=<owner/name>] [--capture-folder=<path>] '
       '[--no-update-reference] [--dry-run] [--json]',
     );
     return;
@@ -27,6 +28,11 @@ void main(List<String> args) {
       parseStringFlag(args, 'reference') ?? 'REFERENCE.md';
   final String ghBin = parseStringFlag(args, 'gh-bin') ?? 'gh';
   final String? dateOverride = parseStringFlag(args, 'date');
+  final String? captureRepo = resolveCaptureRepository(
+    flagValue: parseStringFlag(args, 'capture-repo'),
+  );
+  final String captureFolder =
+      parseStringFlag(args, 'capture-folder') ?? defaultCaptureFolder;
   final String? rawIds = parseStringFlag(args, 'id');
   final Set<String>? onlyIds = rawIds
       ?.split(',')
@@ -38,6 +44,8 @@ void main(List<String> args) {
     manifestPath: manifestPath,
     referencePath: referencePath,
     ghExecutable: ghBin,
+    captureRepository: captureRepo,
+    captureFolder: captureFolder,
     refreshAll: refreshAll,
     onlyFixtureIds: onlyIds,
     captureDateOverride: dateOverride,

@@ -378,7 +378,7 @@ Future<({int statusCode, String body})> _getGithubJson(
       .getUrl(uri)
       .timeout(const Duration(seconds: 20));
   request.headers.set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
-  request.headers.set('X-GitHub-Api-Version', '2022-11-28');
+  request.headers.set('X-GitHub-Api-Version', githubApiVersion);
   request.headers.set(
     HttpHeaders.userAgentHeader,
     'markdown_engine-reference-sync',

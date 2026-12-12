@@ -6,9 +6,37 @@ import 'sha256.dart';
 /// Default workspace-relative path to the GitHub corpus manifest.
 const String defaultGithubManifestPath = 'corpus/github/manifest.json';
 
+/// Supported fixture capture modes in `corpus/github/manifest.json`
+/// (`file`, `markdown`, or `gfm`) mapped to the upstream HTML source for each
+/// mode.
+const Map<String, String> githubCorpusModeSources = <String, String>{
+  'file':
+      'the repository file view, read back through the contents API '
+      '(`Accept: application/vnd.github.html`)',
+  'markdown': '`POST /markdown` with `mode=markdown`',
+  'gfm': '`POST /markdown` with `mode=gfm`',
+};
+
+/// Supported fixture capture modes, in [githubCorpusModeSources] order.
+final Set<String> githubCorpusModes = Set<String>.unmodifiable(
+  githubCorpusModeSources.keys,
+);
+
+/// Pinned GitHub REST API version sent in `X-GitHub-Api-Version` headers.
+const String githubApiVersion = '2022-11-28';
+
 /// Markdown section heading in `REFERENCE.md` tracking GitHub corpus digests.
 const String githubReferenceHeading =
     '## GitHub Renderer Corpus (`corpus/github/`)';
+
+/// Formats [githubCorpusModes] in [githubCorpusModeSources] order for
+/// validation messages.
+String describeGithubCorpusModes() {
+  final List<String> quoted = githubCorpusModeSources.keys
+      .map((String mode) => '`$mode`')
+      .toList(growable: false);
+  return '${quoted.sublist(0, quoted.length - 1).join(', ')}, or ${quoted.last}';
+}
 
 /// Single fixture entry in `corpus/github/manifest.json`.
 final class GithubCorpusFixture {
@@ -61,7 +89,7 @@ final class GithubCorpusFixture {
   /// Unique kebab-case fixture identifier.
   final String id;
 
-  /// GitHub `/markdown` API mode (`markdown` or `gfm`).
+  /// Fixture capture mode, one of [githubCorpusModes].
   final String mode;
 
   /// Governing behavior authority (`github` or `preview`).
@@ -102,7 +130,8 @@ final class GithubCorpusFixture {
   /// ISO-8601 UTC date (`YYYY-MM-DD`) when [expectedPath] was captured.
   final String? capturedAt;
 
-  /// API mode (`markdown` or `gfm`) passed when [expectedPath] was captured.
+  /// Capture mode, one of [githubCorpusModes], recorded when [expectedPath]
+  /// was captured.
   final String? capturedMode;
 
   /// Lowercase SHA-256 digest of [inputPath] at capture time.
@@ -232,7 +261,7 @@ final class GithubReferenceRow {
   /// Fixture identifier.
   final String id;
 
-  /// Recorded API mode (`markdown` or `gfm`).
+  /// Recorded capture mode, one of [githubCorpusModes].
   final String mode;
 
   /// Recorded authority (`github` or `preview`).
@@ -365,11 +394,17 @@ String renderGithubReferenceSection(GithubCorpusManifest manifest) {
       capturedCount++;
     }
   }
+  final String modeSources = _describeManifestModeSources(manifest);
   final StringBuffer out = StringBuffer()
     ..writeln(githubReferenceHeading)
     ..writeln()
     ..writeln(
-      '`tool/capture_github_corpus.dart` records verbatim HTML from `gh api markdown` (`X-GitHub-Api-Version: 2022-11-28`) across `${manifest.fixtures.length}` fixtures (`$capturedCount` captured, `${manifest.fixtures.length - capturedCount}` pending), and `tool/sync_reference.dart --verify --require-github-captured` validates every captured digest below:',
+      '`tool/capture_github_corpus.dart` records verbatim GitHub HTML — '
+      '$modeSources (`X-GitHub-Api-Version: $githubApiVersion`) — across '
+      '`${manifest.fixtures.length}` fixtures (`$capturedCount` captured, '
+      '`${manifest.fixtures.length - capturedCount}` pending), and '
+      '`tool/sync_reference.dart --verify --require-github-captured` '
+      'validates every captured digest below:',
     )
     ..writeln()
     ..writeln(
@@ -400,11 +435,16 @@ String updateReferenceMarkdownGithubSection(
   String referenceContent,
   GithubCorpusManifest manifest,
 ) {
+  final String modeSources = _describeManifestModeSources(manifest);
   final String updated = referenceContent.replaceAllMapped(
     RegExp(
-      r'(\|\s*\*\*GitHub Renderer\*\*\s*\|\s*`corpus/github/`\s*\|\s*)`\d+`(\s+recorded GitHub)',
+      r'(\|\s*\*\*GitHub Renderer\*\*\s*\|\s*`corpus/github/`\s*\|\s*)`\d+`\s+recorded GitHub[^\n|]*(\|)',
     ),
-    (Match m) => '${m.group(1)!}`${manifest.fixtures.length}`${m.group(2)!}',
+    (Match m) =>
+        '${m.group(1)!}`${manifest.fixtures.length}` recorded GitHub renderer '
+        'fixtures ($modeSources) captured via '
+        '`tool/capture_github_corpus.dart` and evaluated via '
+        '`tool/verify_spec.dart --github`. ${m.group(2)!}',
   );
 
   final String renderedSection = renderGithubReferenceSection(manifest);
@@ -498,10 +538,10 @@ GithubCorpusIntegrityResult verifyGithubCorpusIntegrity({
     if (!seenIds.add(fixture.id)) {
       errors.add('Duplicate GitHub corpus fixture ID `${fixture.id}`.');
     }
-    if (fixture.mode != 'markdown' && fixture.mode != 'gfm') {
+    if (!githubCorpusModes.contains(fixture.mode)) {
       errors.add(
         'Invalid mode `${fixture.mode}` on fixture `${fixture.id}` '
-        '(expected `markdown` or `gfm`).',
+        '(expected ${describeGithubCorpusModes()}).',
       );
     }
     if (fixture.authority != 'github' && fixture.authority != 'preview') {
@@ -714,4 +754,24 @@ GithubCorpusIntegrityResult verifyGithubCorpusIntegrity({
     pendingFixtures: pendingCount,
     errors: errors,
   );
+}
+
+String _describeManifestModeSources(GithubCorpusManifest manifest) {
+  final Set<String> presentModes = <String>{
+    for (final GithubCorpusFixture fixture in manifest.fixtures)
+      fixture.capturedMode ?? fixture.mode,
+  };
+  final List<String> clauses = <String>[
+    for (final MapEntry<String, String> entry
+        in githubCorpusModeSources.entries)
+      if (presentModes.contains(entry.key))
+        '${entry.value} for `${entry.key}` rows',
+  ];
+  if (clauses.length <= 1) {
+    return clauses.join();
+  }
+  if (clauses.length == 2) {
+    return '${clauses[0]} and ${clauses[1]}';
+  }
+  return '${clauses.sublist(0, clauses.length - 1).join(', ')}, and ${clauses.last}';
 }

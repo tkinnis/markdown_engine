@@ -20,7 +20,7 @@ final class GithubFixtureFailure {
   /// Fixture identifier.
   final String id;
 
-  /// Fixture mode (`markdown` or `gfm`).
+  /// Fixture capture mode, one of [githubCorpusModes].
   final String mode;
 
   /// Failure summary (`uncaptured`, `html_mismatch`, or `recorded_exception_mismatch`).
@@ -72,8 +72,9 @@ final class GithubCorpusEvaluation {
 
 /// Evaluates `corpus/github/manifest.json` against [engine].
 ///
-/// `markdown` mode maps to `MarkdownOptions.github()` and `gfm` mode maps to
-/// `MarkdownOptions.githubComment()`.
+/// Uses [defaultOptionsForGithubFixture] unless [optionsResolver] is provided:
+/// `file` (and `markdown`) fixtures map to [MarkdownOptions.github], and `gfm`
+/// fixtures map to [MarkdownOptions.githubComment].
 GithubCorpusEvaluation evaluateGithubCorpus({
   required String manifestPath,
   String workspaceRoot = '.',
@@ -223,12 +224,27 @@ GithubCorpusEvaluation evaluateGithubCorpus({
   );
 }
 
-/// Default `MarkdownOptions` mapping for a [GithubCorpusFixture]:
-/// `MarkdownOptions.githubComment()` for `gfm` mode and
-/// `MarkdownOptions.github()` otherwise.
+/// Default [MarkdownOptions] mapping for a [GithubCorpusFixture].
+///
+/// - `file` follows GitHub's repository file view
+///   ([MarkdownOptions.github]).
+/// - `gfm` follows `POST /markdown` with `mode=gfm`
+///   ([MarkdownOptions.githubComment]).
+/// - `markdown` (`POST /markdown` with `mode=markdown`) maps to
+///   [MarkdownOptions.github].
 MarkdownOptions defaultOptionsForGithubFixture(GithubCorpusFixture fixture) {
-  if (fixture.mode == 'gfm') {
-    return const MarkdownOptions.githubComment();
+  switch (fixture.mode) {
+    case 'gfm':
+      return const MarkdownOptions.githubComment();
+    case 'file':
+      return const MarkdownOptions.github();
+    case 'markdown':
+      return const MarkdownOptions.github();
+    default:
+      throw ArgumentError.value(
+        fixture.mode,
+        'fixture.mode',
+        'Expected ${describeGithubCorpusModes()}.',
+      );
   }
-  return const MarkdownOptions.github();
 }
