@@ -4,7 +4,7 @@ import 'dart:math';
 
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart'
-    show LineQueryWork, countLineQueryWork;
+    show LineQueryWork, countLineQueryWork, rawPreResolvedHtmlFragment;
 import 'package:markdown_engine/src/document.dart'
     show countCrOffsetIndexBuilds;
 import 'package:markdown_engine/src/rendered_text.dart'
@@ -208,6 +208,20 @@ void _assertRenderedTextProperty(
       }
       final MarkdownInlineNode? inline = sp.inline;
       if (inline == null) {
+        continue;
+      }
+      // A leaf of an HTML block fragment that rendered text resolves for the
+      // call carries the span the HTML converter gives it, which is
+      // `SourceSpan.zero` for a leaf the converter builds without one; the
+      // property checks every other leaf, those of fragments attached at
+      // parse time included.
+      if (inline.span == SourceSpan.zero &&
+          rt
+              .blockPathAt(sp.renderedStart)
+              .any(
+                (MarkdownBlockNode b) =>
+                    b is HtmlBlockNode && rawPreResolvedHtmlFragment(b) == null,
+              )) {
         continue;
       }
       expect(

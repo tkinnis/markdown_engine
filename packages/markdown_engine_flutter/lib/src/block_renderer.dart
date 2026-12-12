@@ -11,6 +11,7 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart'
     show
         forEachActiveTableCell,
+        htmlBlockResolutionOptions,
         rawAlignedAnchorId,
         rawDetailsHasSummaryElement,
         rawHtmlBlockOptions,
@@ -1400,17 +1401,22 @@ _syntheticHtmlFragmentExpando =
       ({String blockId, MarkdownOptions options, ResolvedHtmlFragment fragment})
     >();
 
-/// Resolves the HTML fragment for [node], using [fallbackOptions] with per-node
-/// caching when [node] was constructed manually without parser-attached
-/// options.
+/// Resolves the HTML fragment for [node], taking its resolution options from
+/// [htmlBlockResolutionOptions] with [fallbackOptions] and keeping a per-node
+/// memo when [node] was constructed manually with non-default options.
 ResolvedHtmlFragment resolveHtmlBlockForRender(
   HtmlBlockNode node, {
   MarkdownOptions? fallbackOptions,
 }) {
   if (rawPreResolvedHtmlFragment(node) != null ||
-      rawHtmlBlockOptions(node) != null ||
-      fallbackOptions == null ||
-      fallbackOptions == const MarkdownOptions()) {
+      rawHtmlBlockOptions(node) != null) {
+    return resolveHtmlBlockFragment(node);
+  }
+  final MarkdownOptions effectiveOptions = htmlBlockResolutionOptions(
+    node,
+    fallbackOptions ?? const MarkdownOptions(),
+  );
+  if (effectiveOptions == const MarkdownOptions()) {
     return resolveHtmlBlockFragment(node);
   }
   final Object key = node.contentIdentity;
@@ -1423,18 +1429,18 @@ ResolvedHtmlFragment resolveHtmlBlockForRender(
   }
   if (cached != null &&
       cached.blockId == node.blockId &&
-      cached.options == fallbackOptions) {
+      cached.options == effectiveOptions) {
     return cached.fragment;
   }
   final ResolvedHtmlFragment parsed = parseHtmlBlockFragment(
     node.literal,
     parentBlockId: node.blockId,
-    options: fallbackOptions,
+    options: effectiveOptions,
   );
   try {
     _syntheticHtmlFragmentExpando[key] = (
       blockId: node.blockId,
-      options: fallbackOptions,
+      options: effectiveOptions,
       fragment: parsed,
     );
   } on ArgumentError {

@@ -270,10 +270,13 @@ final class MarkdownDocument {
   /// offsets to the inline nodes that produced them.
   ///
   /// Built in one walk of [block]'s subtree, in `O(nodes and text of the
-  /// subtree)`, with no parse and no read of [source]. Nothing is cached:
-  /// each call returns a new [MarkdownRenderedText], and the caller decides
-  /// how long to keep it. `toPlainText(style: MarkdownTextStyle.rendered)`
-  /// is the same walk without the map.
+  /// subtree)`, with no read of [source]; an [HtmlBlockNode] the parse left
+  /// unresolved is resolved for the call and nothing is kept. Each call
+  /// returns a new [MarkdownRenderedText], and the caller decides how long to
+  /// keep it. A node built through a public constructor keeps the span it was
+  /// given, [SourceSpan.zero] by default, which maps to no source position.
+  /// `toPlainText(style: MarkdownTextStyle.rendered)` is the same walk without
+  /// the map.
   MarkdownRenderedText renderedTextOf(MarkdownBlockNode block) =>
       buildRenderedText(block, rules: renderedTextRulesOf(options));
 

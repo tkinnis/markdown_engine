@@ -329,8 +329,8 @@ void main() {
           'a\nb',
         );
 
-        // Under default options an HTML block is not resolved, and its
-        // rendered text is its source.
+        // An HTML block under default options resolves transiently to the same
+        // rendered text as under the GitHub preset.
         final MarkdownDocument htmlBlockKbdDepth2Doc = engine.parse(
           '<div><kbd><kbd>a<br><kbd> b</kbd></kbd></kbd></div>',
         );
@@ -338,7 +338,7 @@ void main() {
           htmlBlockKbdDepth2Doc
               .renderedTextOf(htmlBlockKbdDepth2Doc.blocks.single)
               .text,
-          '<div><kbd><kbd>a<br><kbd> b</kbd></kbd></kbd></div>',
+          'a\nb',
         );
         final MarkdownDocument resolvedBlockKbdDepth2Doc = engine.parse(
           '<div><kbd><kbd>a<br><kbd> b</kbd></kbd></kbd></div>',

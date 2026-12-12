@@ -8,9 +8,11 @@
 // version included at the same percentile; shuffled footnotes at F=5,000
 // are judged per line class at a median of 100 µs and a p99 of 150 µs, and
 // F=20,000 by its ratio to F=5,000 (at most 4.5x); renderedTextOf over
-// every top-level block at most 0.6x a full parse, fresh and after an edit;
-// find at most 1x a parse; rendered toPlainText at most 0.5x a parse. Exits
-// 1 when a budget is missed.
+// every top-level block at most 0.6x a full parse, fresh and after an edit,
+// and on an HTML-heavy document under MarkdownOptions() at most 1.0x a
+// MarkdownOptions(resolveHtml: true) parse; find at most 1x a parse;
+// rendered toPlainText at most 0.5x a parse. Exits 1 when a budget is
+// missed.
 import 'dart:io';
 import 'dart:math';
 
@@ -408,6 +410,25 @@ void main() {
   );
   ratio('find (renderedTextOf + RegExp over the top-level blocks)', find, 1.0);
   ratio('rendered toPlainText, whole document', plain, 0.5);
+
+  final String htmlHeavy = buildHtmlHeavyReadmeDocument();
+  const MarkdownEngine defaultEngine = MarkdownEngine();
+  const MarkdownEngine resolvedHtmlEngine = MarkdownEngine(
+    defaultOptions: MarkdownOptions(resolveHtml: true),
+  );
+  final double htmlHeavyResolvedParse = timeMedian(
+    () => sink += resolvedHtmlEngine.parse(htmlHeavy).blocks.length,
+  );
+  final MarkdownDocument htmlHeavyDoc = defaultEngine.parse(htmlHeavy);
+  final double rHtmlHeavy = allTop(htmlHeavyDoc) / htmlHeavyResolvedParse;
+  rows.add(
+    'htmlHeavy resolveHtml full parse: ${htmlHeavyResolvedParse.toStringAsFixed(0)} µs (median of 31, AOT)',
+  );
+  ratio(
+    'renderedTextOf, every top-level block, HTML-heavy document, MarkdownOptions()',
+    rHtmlHeavy,
+    1.0,
+  );
 
   rows.forEach(stdout.writeln);
   stdout.writeln(

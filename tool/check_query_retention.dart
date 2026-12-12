@@ -11,7 +11,9 @@
 // document and top-level block collected; a held document queried with the
 // results dropped stays within 1% of the unqueried one, plus 4 bytes per
 // CR on a CRLF source; a 151-version k56 history with 50 blockPathAtLine
-// calls on each stays within 1%. Exits 1 when a check fails.
+// calls on each stays within 1%; sixteen held HTML-heavy documents under
+// MarkdownOptions() queried with the results dropped grow the heap by at
+// most 1% of what the unqueried documents take. Exits 1 when a check fails.
 import 'dart:developer';
 import 'dart:io';
 import 'dart:isolate' as iso;
@@ -103,6 +105,27 @@ int query(MarkdownDocument d, int lines) {
   for (int l = 1; l <= lines; l += 10) {
     sink += d.lineOf(d.blockPathAtLine(l));
   }
+  return sink;
+}
+
+/// HTML-heavy copy [k], under default options. Each copy's blocks differ in
+/// content from every other copy's, so no cache keyed by content can serve
+/// one copy from another.
+String htmlHeavy(int k) => buildHtmlHeavyReadmeDocument().replaceAllMapped(
+  RegExp(r'\b([A-Za-z]{5,})\b'),
+  (Match m) => '${m[1]}$k',
+);
+
+/// Every rendered-text query on an HTML-heavy document [d] under default
+/// options: each top-level renderedTextOf and a rendered toPlainText. Results
+/// are dropped.
+@pragma('vm:never-inline')
+int queryHtmlHeavy(MarkdownDocument d) {
+  int sink = 0;
+  for (final MarkdownBlockNode b in d.blocks) {
+    sink += d.renderedTextOf(b).length;
+  }
+  sink += d.toPlainText(style: MarkdownTextStyle.rendered).length;
   return sink;
 }
 
@@ -236,6 +259,34 @@ Future<void> main(List<String> args) async {
     '${history.length} versions, unqueried ${mb(k0)}, queried ${mb(k1)} '
         '(${((k1 - k0) / k0 * 100).toStringAsFixed(2)}%)',
   );
+
+  // 4. Sixteen held HTML-heavy documents under MarkdownOptions(), queried,
+  // results dropped, against the heap the unqueried documents take. Four
+  // rounds over sixteen other copies run first, here rather than with the
+  // warm-up above, so the measured round runs code the compiler optimized
+  // after the earlier checks.
+  for (int r = 0; r < 4; r++) {
+    for (int k = 100; k < 116; k++) {
+      queryHtmlHeavy(const MarkdownEngine().parse(htmlHeavy(k)));
+    }
+  }
+  final int hb = await heap();
+  final List<MarkdownDocument> heldHtml = <MarkdownDocument>[
+    for (int k = 0; k < 16; k++) const MarkdownEngine().parse(htmlHeavy(k)),
+  ];
+  final int hh0 = await heap();
+  for (final MarkdownDocument d in heldHtml) {
+    queryHtmlHeavy(d);
+  }
+  final int hh1 = await heap();
+  check(
+    'held html-heavy',
+    hh1 - hh0,
+    (hh0 - hb) ~/ 100,
+    'documents ${mb(hh0 - hb)}, growth when queried ${mb(hh1 - hh0)} '
+        '(${((hh1 - hh0) / (hh0 - hb) * 100).toStringAsFixed(2)}%)',
+  );
+  if (heldHtml.isEmpty) stdout.writeln('unreachable');
 
   await vm.dispose();
   stdout.writeln(

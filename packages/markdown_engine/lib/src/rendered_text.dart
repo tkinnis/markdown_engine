@@ -28,9 +28,13 @@ final class MarkdownRenderedSpan {
   final int renderedEnd;
 
   /// Leaf [MarkdownInlineNode] that produced this slice, or `null` for block
-  /// literals, synthesized alert titles, back-link arrows, and structural
-  /// separators. Its `span` is the node's parse-time span in document
-  /// coordinates.
+  /// literals, synthesized alert titles, back-link arrows, HTML-block fallback
+  /// plain text, and structural separators.
+  ///
+  /// For a node the parser produced from source, `inline.span` is its
+  /// parse-time span in document coordinates. A node built through a public
+  /// constructor keeps the span it was given, [SourceSpan.zero] by default,
+  /// which maps to no source position.
   final MarkdownInlineNode? inline;
 
   /// Length of this rendered slice in UTF-16 code units.
@@ -64,8 +68,9 @@ final class MarkdownRenderedSpan {
 /// `toPlainText` text.
 ///
 /// Each call to `MarkdownDocument.renderedTextOf` builds a new instance in
-/// `O(nodes and text of the block's subtree)` and keeps nothing; the caller
-/// owns its lifetime.
+/// `O(nodes and text of the block's subtree)` with no read of source,
+/// resolving any unresolved [HtmlBlockNode] for the call, and keeps nothing;
+/// the caller owns its lifetime.
 @immutable
 final class MarkdownRenderedText {
   /// Creates a [MarkdownRenderedText].
@@ -326,7 +331,6 @@ void _countVisit() {
 }
 
 /// Builds the [MarkdownRenderedText] of [block] in one walk of its subtree.
-/// Inline nodes in the map carry document-coordinate spans.
 MarkdownRenderedText buildRenderedText(
   MarkdownBlockNode block, {
   required RenderedTextRules rules,
@@ -337,6 +341,49 @@ MarkdownRenderedText buildRenderedText(
   );
   builder._writeBlock(block, 0, 0);
   return builder.finish(block.span, block: block);
+}
+
+/// The one reader of an [HtmlBlockNode]'s fragment for rendered text, returning
+/// the fragment, whether it tracks spans, and the offset and line deltas to
+/// write its blocks with.
+({ResolvedHtmlFragment fragment, bool tracksSpans, int offD, int lineD})
+_htmlFragmentForText(
+  HtmlBlockNode block,
+  RenderedTextRules rules, {
+  required bool withSpans,
+  required int offD,
+  required int lineD,
+}) {
+  final ResolvedHtmlFragment? pre = rawPreResolvedHtmlFragment(block);
+  if (pre != null) {
+    return (
+      fragment: pre,
+      tracksSpans: true,
+      offD: offD + rawHtmlChildOffsetDelta(block),
+      lineD: lineD + rawHtmlChildLineDelta(block),
+    );
+  }
+  if (!withSpans) {
+    final ResolvedHtmlFragment? memo = peekHtmlBlockFragment(
+      block,
+      rules.options,
+    );
+    if (memo != null) {
+      return (fragment: memo, tracksSpans: false, offD: offD, lineD: lineD);
+    }
+  }
+  final SourceSpan baseSpan = withSpans ? block.span : SourceSpan.zero;
+  return (
+    fragment: resolveHtmlBlockFragmentTransient(
+      block,
+      options: htmlBlockResolutionOptions(block, rules.options),
+      baseSpan: baseSpan,
+      literalMap: null,
+    ),
+    tracksSpans: baseSpan != SourceSpan.zero,
+    offD: offD,
+    lineD: lineD,
+  );
 }
 
 /// The rendered range of one block node, recorded by a walk that asks for it.
@@ -370,6 +417,9 @@ final class _RenderedTextAstBuilder {
   bool _afterLineBreak = false;
   bool _spaceBeforeDroppedHtml = false;
   bool _trailingAsciiWs = false;
+  bool _inTrackedHtmlFragment = false;
+
+  bool get inTrackedHtmlFragment => _inTrackedHtmlFragment;
 
   String get text => _chunks.isEmpty ? '' : _chunks.join();
 
@@ -424,20 +474,54 @@ final class _RenderedTextAstBuilder {
     }
   }
 
-  void _writeBlockList(List<MarkdownBlockNode> children, int offD, int lineD) {
+  /// The one block-join rule: writes units `0` to `count - 1` through
+  /// [writeAt], joining two units that both write text with `\n\n` and
+  /// dropping the separator before a unit that writes none.
+  void _writeJoined(int count, void Function(int index) writeAt) {
     bool emittedAny = false;
-    for (int i = 0; i < children.length; i++) {
-      final MarkdownBlockNode child = children[i];
+    for (int i = 0; i < count; i++) {
       if (!emittedAny) {
         final int before = _renderedLen;
-        _writeBlock(child, offD, lineD);
+        writeAt(i);
         if (_renderedLen > before) {
           emittedAny = true;
         }
       } else {
-        _writeWithTentativeSep('\n\n', () => _writeBlock(child, offD, lineD));
+        _writeWithTentativeSep('\n\n', () => writeAt(i));
       }
     }
+  }
+
+  void _writeBlockList(List<MarkdownBlockNode> children, int offD, int lineD) {
+    _writeJoined(
+      children.length,
+      (int i) => _writeBlock(children[i], offD, lineD),
+    );
+  }
+
+  void _writeHtmlEntries(List<HtmlBlockEntry> entries, int offD, int lineD) {
+    _writeJoined(
+      entries.length,
+      (int i) => _writeHtmlEntry(entries[i], offD, lineD),
+    );
+  }
+
+  void _writeHtmlEntry(HtmlBlockEntry entry, int offD, int lineD) {
+    final List<MarkdownInlineNode>? caption = entry.tableCaption;
+    if (entry.block is TableNode && caption != null && caption.isNotEmpty) {
+      final int beforeCaption = _renderedLen;
+      _writeInlines(caption, offD, lineD);
+      if (_renderedLen > beforeCaption) {
+        _writeWithTentativeSep(
+          '\n',
+          () => _writeBlock(entry.block, offD, lineD),
+        );
+      } else {
+        _writeBlock(entry.block, offD, lineD);
+      }
+      return;
+    }
+    _writeBlock(entry.block, offD, lineD);
   }
 
   void _writeTableRow(List<TableCellNode> cells, int offD, int lineD) {
@@ -492,19 +576,33 @@ final class _RenderedTextAstBuilder {
       case ThematicBreakNode():
         break;
       case HtmlBlockNode():
-        final ResolvedHtmlFragment? pre = rawPreResolvedHtmlFragment(block);
-        if (pre != null) {
-          if (pre.blocks.isNotEmpty) {
-            _writeBlockList(
-              pre.blocks,
-              offD + rawHtmlChildOffsetDelta(block),
-              lineD + rawHtmlChildLineDelta(block),
-            );
-          } else if (pre.fallbackPlainText.isNotEmpty) {
-            _emitRun(pre.fallbackPlainText);
-          }
-        } else {
-          _emitRun(block.literal.trimRight());
+        final ({
+          ResolvedHtmlFragment fragment,
+          bool tracksSpans,
+          int offD,
+          int lineD,
+        })
+        resolved = _htmlFragmentForText(
+          block,
+          rules,
+          withSpans: withSpans,
+          offD: offD,
+          lineD: lineD,
+        );
+        final ResolvedHtmlFragment fragment = resolved.fragment;
+        final List<HtmlBlockEntry>? entries = fragment.entries;
+        if (entries != null) {
+          final bool prevTracked = _inTrackedHtmlFragment;
+          _inTrackedHtmlFragment = resolved.tracksSpans;
+          _writeHtmlEntries(entries, resolved.offD, resolved.lineD);
+          _inTrackedHtmlFragment = prevTracked;
+        } else if (fragment.blocks.isNotEmpty) {
+          final bool prevTracked = _inTrackedHtmlFragment;
+          _inTrackedHtmlFragment = resolved.tracksSpans;
+          _writeBlockList(fragment.blocks, resolved.offD, resolved.lineD);
+          _inTrackedHtmlFragment = prevTracked;
+        } else if (fragment.fallbackPlainText.isNotEmpty) {
+          _emitRun(fragment.fallbackPlainText);
         }
       case MathBlockNode():
         _emitRun(block.latex);

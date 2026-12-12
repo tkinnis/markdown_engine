@@ -6,7 +6,14 @@ import 'dart:math';
 
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart'
-    show LineQueryWork, countLineQueryWork;
+    show
+        LineQueryWork,
+        countLineQueryWork,
+        htmlBlockResolutionOptions,
+        rawPreResolvedHtmlFragment,
+        resolveHtmlBlockFragmentTransient;
+import 'package:markdown_engine/src/html_block_parser.dart'
+    show HtmlBlockEntry, ResolvedHtmlFragment;
 import 'package:markdown_engine/src/rendered_text.dart'
     show countRenderedTextNodeVisits;
 import 'package:test/test.dart';
@@ -15,6 +22,7 @@ import 'support/fuzz_r8.dart' as r8;
 import 'support/line_cost.dart';
 import 'support/line_generator.dart';
 import 'support/line_invariants.dart' show allPaths, blockInlines;
+import 'support/line_oracle.dart' show blockChildren;
 import 'support/repo_root.dart';
 
 const MarkdownEngine _engine = MarkdownEngine();
@@ -72,8 +80,13 @@ List<MarkdownInlineNode> _inlineKids(MarkdownInlineNode n) => switch (n) {
 };
 
 /// The blocks and inline nodes of [b]'s subtree, an image or picture
-/// counting as one node (its rendered text is its `alt`).
-int subtreeNodeCount(MarkdownBlockNode b, List<List<MarkdownBlockNode>> paths) {
+/// counting as one node (its rendered text is its `alt`), with the blocks and
+/// table captions of each HTML block's fragment resolved under [options].
+int subtreeNodeCount(
+  MarkdownBlockNode b,
+  List<List<MarkdownBlockNode>> paths,
+  MarkdownOptions options,
+) {
   int count = 0;
   void inline(MarkdownInlineNode n) {
     count++;
@@ -82,15 +95,46 @@ int subtreeNodeCount(MarkdownBlockNode b, List<List<MarkdownBlockNode>> paths) {
     }
   }
 
-  for (final List<MarkdownBlockNode> path in paths) {
-    if (!path.any((MarkdownBlockNode x) => x.blockId == b.blockId)) {
-      continue;
-    }
-    final MarkdownBlockNode node = path.last;
+  late final void Function(MarkdownBlockNode) fragmentBlock;
+  void block(MarkdownBlockNode node) {
     count++;
     for (final List<MarkdownInlineNode> list in blockInlines(node)) {
       list.forEach(inline);
     }
+    if (node is! HtmlBlockNode) {
+      return;
+    }
+    final ResolvedHtmlFragment fragment =
+        rawPreResolvedHtmlFragment(node) ??
+        resolveHtmlBlockFragmentTransient(
+          node,
+          options: htmlBlockResolutionOptions(node, options),
+          baseSpan: SourceSpan.zero,
+        );
+    final List<HtmlBlockEntry>? entries = fragment.entries;
+    if (entries == null) {
+      fragment.blocks.forEach(fragmentBlock);
+      return;
+    }
+    for (final HtmlBlockEntry entry in entries) {
+      final List<MarkdownInlineNode>? caption = entry.tableCaption;
+      if (entry.block is TableNode && caption != null) {
+        caption.forEach(inline);
+      }
+      fragmentBlock(entry.block);
+    }
+  }
+
+  fragmentBlock = (MarkdownBlockNode node) {
+    block(node);
+    blockChildren(node).forEach(fragmentBlock);
+  };
+
+  for (final List<MarkdownBlockNode> path in paths) {
+    if (!path.any((MarkdownBlockNode x) => x.blockId == b.blockId)) {
+      continue;
+    }
+    block(path.last);
   }
   return count;
 }
@@ -231,7 +275,7 @@ void main() {
           );
           expect(
             visits,
-            subtreeNodeCount(b, paths),
+            subtreeNodeCount(b, paths, doc.options),
             reason: '${b.runtimeType} in $src',
           );
         }
@@ -261,7 +305,7 @@ void main() {
           final List<List<MarkdownBlockNode>> paths = allPaths(doc);
           int expected = 0;
           for (final MarkdownBlockNode b in doc.blocks) {
-            expected += subtreeNodeCount(b, paths);
+            expected += subtreeNodeCount(b, paths, doc.options);
           }
           final (String text, int visits) = countRenderedTextNodeVisits(
             () => doc.toPlainText(style: MarkdownTextStyle.rendered),

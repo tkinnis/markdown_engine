@@ -75,6 +75,21 @@ void debugResetHtmlFragmentParseCount() {
   _debugHtmlFragmentParseCount = 0;
 }
 
+int _debugTransientHtmlFragmentParseCount = 0;
+
+/// Number of transient HTML block fragment parses executed in assert-enabled
+/// builds since the most recent [debugResetTransientHtmlFragmentParseCount]
+/// call.
+@visibleForTesting
+int get debugTransientHtmlFragmentParseCount =>
+    _debugTransientHtmlFragmentParseCount;
+
+/// Resets [debugTransientHtmlFragmentParseCount] to `0`.
+@visibleForTesting
+void debugResetTransientHtmlFragmentParseCount() {
+  _debugTransientHtmlFragmentParseCount = 0;
+}
+
 int _debugHtmlInlineTrimSteps = 0;
 
 /// Number of inline nodes the trailing-space trim of resolved HTML inlines
@@ -111,6 +126,50 @@ ResolvedHtmlFragment parseHtmlBlockFragment(
     _debugHtmlFragmentParseCount++;
     return true;
   }());
+  return _parseHtmlBlockFragmentBody(
+    rawHtml,
+    parentBlockId: parentBlockId,
+    options: options,
+    baseSpan: baseSpan,
+    obtainSlugBatch: obtainSlugBatch,
+    onHeadingCreated: onHeadingCreated,
+  );
+}
+
+/// Package-internal transient HTML block fragment entry for
+/// [resolveHtmlBlockFragmentTransient], counted in
+/// [debugTransientHtmlFragmentParseCount] rather than
+/// [debugHtmlFragmentParseCount].
+///
+/// [literalMap] is the block's literal-to-source offset map; span mapping
+/// reads it once spans map through the block's literal.
+ResolvedHtmlFragment parseHtmlBlockFragmentTransient(
+  String rawHtml, {
+  required String parentBlockId,
+  required MarkdownOptions options,
+  required SourceSpan baseSpan,
+  Int32List? literalMap,
+}) {
+  assert(() {
+    _debugTransientHtmlFragmentParseCount++;
+    return true;
+  }());
+  return _parseHtmlBlockFragmentBody(
+    rawHtml,
+    parentBlockId: parentBlockId,
+    options: options,
+    baseSpan: baseSpan,
+  );
+}
+
+ResolvedHtmlFragment _parseHtmlBlockFragmentBody(
+  String rawHtml, {
+  required String parentBlockId,
+  required MarkdownOptions options,
+  required SourceSpan baseSpan,
+  HeadingSlugBatch Function()? obtainSlugBatch,
+  void Function()? onHeadingCreated,
+}) {
   final String trimmed = rawHtml.trim();
   if (trimmed.isEmpty) {
     return ResolvedHtmlFragment.empty;

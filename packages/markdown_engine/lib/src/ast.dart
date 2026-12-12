@@ -1,5 +1,6 @@
 import 'dart:collection';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 
@@ -2313,11 +2314,74 @@ ResolvedHtmlFragment? rawPreResolvedHtmlFragment(HtmlBlockNode node) =>
 /// Package-internal accessor returning the parse options stored on [node].
 MarkdownOptions? rawHtmlBlockOptions(HtmlBlockNode node) => node._options;
 
+/// Package-internal owner of the [MarkdownOptions] [node] resolves under:
+/// [node]'s parse options, or [documentOptions] for a node built by hand.
+MarkdownOptions htmlBlockResolutionOptions(
+  HtmlBlockNode node,
+  MarkdownOptions documentOptions,
+) => node._options ?? documentOptions;
+
 /// Package-internal resolver returning [node]'s memoized
 /// [ResolvedHtmlFragment] (sharing the single cache slot with
 /// [HtmlBlockNode.resolvedBlocks]).
 ResolvedHtmlFragment resolveHtmlBlockFragment(HtmlBlockNode node) =>
     node._resolveFragment();
+
+/// Package-internal `Expando` lookup returning [block]'s memoized
+/// [ResolvedHtmlFragment] when its `blockId` matches and it was resolved under
+/// the options [block] resolves under in a document with [documentOptions]
+/// ([htmlBlockResolutionOptions]), with no parse and no write, or `null` when
+/// absent or when [block] carries a fragment attached at parse time.
+ResolvedHtmlFragment? peekHtmlBlockFragment(
+  HtmlBlockNode block,
+  MarkdownOptions documentOptions,
+) {
+  if (block._preResolved != null) {
+    return null;
+  }
+  return _validHtmlMemo(
+    block,
+    htmlBlockResolutionOptions(block, documentOptions),
+  );
+}
+
+/// The one validity check of [block]'s view memo: the `Expando` entry keyed by
+/// [block]'s `contentIdentity` when it was resolved for [block]'s `blockId`
+/// under options with the same HTML resolution config as [effectiveOptions],
+/// or `null`.
+ResolvedHtmlFragment? _validHtmlMemo(
+  HtmlBlockNode block,
+  MarkdownOptions effectiveOptions,
+) {
+  final _CachedHtmlFragment? cached = _readResolvedHtmlExpando(
+    block.contentIdentity,
+  );
+  if (cached != null &&
+      cached.blockId == block.blockId &&
+      _sameHtmlResolutionConfig(cached.options, effectiveOptions)) {
+    return cached.fragment;
+  }
+  return null;
+}
+
+/// Package-internal resolver parsing [block]'s literal for one call under
+/// [options] and [baseSpan] without reading or writing any memo.
+///
+/// Counted in [debugTransientHtmlFragmentParseCount], never in
+/// [debugHtmlFragmentParseCount]. [literalMap] is [block]'s literal-to-source
+/// offset map; span mapping reads it once spans map through [block]'s literal.
+ResolvedHtmlFragment resolveHtmlBlockFragmentTransient(
+  HtmlBlockNode block, {
+  required MarkdownOptions options,
+  required SourceSpan baseSpan,
+  Int32List? literalMap,
+}) => parseHtmlBlockFragmentTransient(
+  block.literal,
+  parentBlockId: block.blockId,
+  options: options,
+  baseSpan: baseSpan,
+  literalMap: literalMap,
+);
 
 /// Raw CommonMark HTML block (types 1 through 7).
 final class HtmlBlockNode extends MarkdownBlockNode {
@@ -2403,12 +2467,9 @@ final class HtmlBlockNode extends MarkdownBlockNode {
     }
     final MarkdownOptions effectiveOptions =
         _options ?? const MarkdownOptions();
-    final Object key = contentIdentity;
-    final _CachedHtmlFragment? cached = _readResolvedHtmlExpando(key);
-    if (cached != null &&
-        cached.blockId == blockId &&
-        _sameHtmlResolutionConfig(cached.options, effectiveOptions)) {
-      return cached.fragment;
+    final ResolvedHtmlFragment? memo = _validHtmlMemo(this, effectiveOptions);
+    if (memo != null) {
+      return memo;
     }
     final ResolvedHtmlFragment parsed = parseHtmlBlockFragment(
       literal,
@@ -2416,7 +2477,7 @@ final class HtmlBlockNode extends MarkdownBlockNode {
       options: effectiveOptions,
     );
     _writeResolvedHtmlExpando(
-      key,
+      contentIdentity,
       _CachedHtmlFragment(
         blockId: blockId,
         options: effectiveOptions,
