@@ -1,6 +1,6 @@
 # Reference Specification & Upstream Pins
 
-This document is the **single source of truth** for the upstream CommonMark and GitHub Flavored Markdown (`cmark-gfm`) specifications, the recorded GitHub `/markdown` renderer corpus, fixture counts, and SHA-256 digests that **`markdown_engine`** targets and verifies via `tool/sync_reference.dart`, `tool/capture_github_corpus.dart`, and `tool/verify_spec.dart`.
+This document is the **single source of truth** for the upstream CommonMark and GitHub Flavored Markdown (`cmark-gfm`) specifications, the recorded GitHub renderer corpus, fixture counts, and SHA-256 digests that **`markdown_engine`** targets and verifies via `tool/sync_reference.dart`, `tool/capture_github_corpus.dart`, and `tool/verify_spec.dart`.
 
 ---
 
@@ -47,7 +47,7 @@ The official CommonMark 0.31.2 JSON test suite covers:
 
 | Suite | Path | Scope |
 | :--- | :--- | :--- |
-| **GitHub Renderer** | `corpus/github/` | `95` recorded GitHub `/markdown` REST API fixtures (`mode=markdown` and `mode=gfm`) captured via `tool/capture_github_corpus.dart` and evaluated via `tool/verify_spec.dart --github`. |
+| **GitHub Renderer** | `corpus/github/` | `313` recorded GitHub renderer fixtures (the repository file view, read back through the contents API (`Accept: application/vnd.github.html`) for `file` rows and `POST /markdown` with `mode=gfm` for `gfm` rows) captured via `tool/capture_github_corpus.dart` and evaluated via `tool/verify_spec.dart --github`. |
 | **Extensions** | `corpus/extensions/` | GitHub alerts, YAML/TOML frontmatter, footnotes, definition lists, inline/display math in each math syntax, subscript/superscript/highlight/emoji/smartypants formatting, heading slugs, HTML blocks, and the tags and table captions each `htmlTagSet` keeps. |
 | **Security** | `corpus/security/` | XSS HTML injection vectors, unsafe URL schemes (`javascript:`, `vbscript:`, `data:`), deep block, Markdown inline and inline HTML nesting stress tests, large GFM (`large_table.md`) and HTML (`html_large_table.md`) table bounds, and handler, style and URL vectors on the tags `MarkdownHtmlTagSet.engine` adds. |
 | **Streaming** | `corpus/streaming/` | Chunked streaming response sequences and incremental editor diff updates. |
@@ -56,121 +56,509 @@ The official CommonMark 0.31.2 JSON test suite covers:
 
 ## GitHub Renderer Corpus (`corpus/github/`)
 
-`tool/capture_github_corpus.dart` records verbatim HTML from `gh api markdown` (`X-GitHub-Api-Version: 2022-11-28`) across `95` fixtures (`95` captured, `0` pending), and `tool/sync_reference.dart --verify --require-github-captured` validates every captured digest below:
+`tool/capture_github_corpus.dart` records verbatim GitHub HTML — the repository file view, read back through the contents API (`Accept: application/vnd.github.html`) for `file` rows and `POST /markdown` with `mode=gfm` for `gfm` rows (`X-GitHub-Api-Version: 2022-11-28`) — across `313` fixtures (`313` captured, `0` pending), and `tool/sync_reference.dart --verify --require-github-captured` validates every captured digest below:
 
 | Fixture ID | Mode | Authority | Capture Date | Expected HTML SHA-256 |
 | :--- | :--- | :--- | :--- | :--- |
-| `inline-html-a-href-paragraph` | `markdown` | `github` | `2026-11-28` | `96b60924934a7c491f33d3dcd575528ef834405be49768e41abc7764d688363a` |
-| `inline-html-a-href-containers` | `markdown` | `github` | `2026-11-28` | `88e9febc1b081968a2d7df11e4ed220fb42f93da5e4fd309c0eaa6934e45446d` |
-| `nested-links-html-block` | `markdown` | `github` | `2026-11-28` | `1234245a9443031fc3ba2964bc4dca5d8fbe3d9abc9ec23e1a34f52f59c37830` |
-| `nested-links-inline-and-markdown` | `markdown` | `github` | `2026-11-28` | `027394d6b3935c517ad15092efd133f9a9f3c1d3e9c01bc46345fdad28da325e` |
-| `inline-unknown-tags-dropped` | `markdown` | `github` | `2026-11-28` | `69e54a67fe02c45c5f6f0038046cb2333203caa3acfd9d93825194adabe9066a` |
-| `inline-pi-decl-cdata` | `markdown` | `github` | `2026-11-28` | `3569b7e11cc1ca15bc49e00d79ccc681f9be553d0c0b1061ee87db7da00baf49` |
-| `inline-unclosed-formatting-tag` | `markdown` | `github` | `2026-11-28` | `ef77f6beca0efc9f9e2b11daf1f128baf8741a931e7b925d3e7c82733cef80e0` |
-| `inline-crossed-formatting-tags` | `markdown` | `github` | `2026-11-28` | `14e2b08efbe6edd62ea12a42422c75b4b64f42cb8eb8c6eb7cf1b84afef4a1b6` |
-| `inline-cite-dfn-tt` | `markdown` | `github` | `2026-11-28` | `36be8337d20ed15950d1999bac0bedc8eeef5c83fbad624f4d6980d76775eb9a` |
-| `inline-kbd-bare-vs-attributed` | `markdown` | `github` | `2026-11-28` | `292034fdc8fd8321aaec943d17afefb943a18f19076a6903c69c94099054c15a` |
-| `inline-abbr-tooltip` | `markdown` | `github` | `2026-11-28` | `30c8ceec245779395067e98814fe058d4910c3820e733a3f480eb644673fc8c0` |
-| `inline-widget-span-runs` | `markdown` | `preview` | `2026-11-28` | `eacc902baa166cd25376fdaa1817dbd0673a7e10b16f28bb56e3cd1428475b63` |
-| `linked-image-focus` | `markdown` | `github` | `2026-11-28` | `502cfa0c579883dafe2bbf8ae72824da4a722504cd0b7b17015b18c0a16bc56d` |
+| `inline-html-a-href-paragraph` | `file` | `github` | `2026-12-12` | `f72ee22d5e7953da8e356b4253e370e2d2a97935b38c484feb8e28fc30cadc1f` |
+| `inline-html-a-href-containers` | `file` | `github` | `2026-12-12` | `70755382cd2362041fde0d6cd0eb427e201be44beb25b66be8e1d845b9ef980d` |
+| `nested-links-html-block` | `file` | `github` | `2026-12-12` | `04712787b897c730ad47a2e173d9f0011fb47f06017f8f4a25d0b1ba3054a396` |
+| `nested-links-inline-and-markdown` | `file` | `github` | `2026-12-12` | `1bc99dd02d4e625d842c10dadf3bae8d0392a93edb26851339ced303a256d547` |
+| `inline-unknown-tags-dropped` | `file` | `github` | `2026-12-12` | `a5af1bf6a9b9241cf2fc4622c59ee666df92b787d88815281270e48e0efd7695` |
+| `inline-pi-decl-cdata` | `file` | `github` | `2026-12-12` | `703f21de1fde35a7bdb35e7af06c9b4dfbb5c0b82f2df30a2326cd2c61544627` |
+| `inline-unclosed-formatting-tag` | `file` | `github` | `2026-12-12` | `7d53a58a410eb94e866bcaa942510a086947d8282d65f5b4e26334129fcd0d33` |
+| `inline-crossed-formatting-tags` | `file` | `github` | `2026-12-12` | `3f3f61b9bb0a1a32e7d303a1d31c45475d2d8036cfcbc2afa6d7199264ed51ca` |
+| `inline-cite-dfn-tt` | `file` | `github` | `2026-12-12` | `e4b73e909c1ff6c23bed94e925533a8aa20d981589552de87cec1a083f356f8d` |
+| `inline-kbd-bare-vs-attributed` | `file` | `github` | `2026-12-12` | `5079a7fc8ce2b3377c03fe5e7c3d91fb96e4dbcfd9ad673430e9b93b72fbfa17` |
+| `inline-abbr-tooltip` | `file` | `github` | `2026-12-12` | `3f49b60b5890c55e635bd0fc0439190264e52fe69476d5f43579e7a09247dde9` |
+| `inline-widget-span-runs` | `file` | `preview` | `2026-12-12` | `8b3cc4c72cba19e5b92462ce7cd5ae4d167723c08de7cb4b589798ee0e56b594` |
+| `linked-image-focus` | `file` | `github` | `2026-12-12` | `08e0d3dcb18526a2704e372874f0fe55bb6467d9a85f3bf1905407b0da7e62ef` |
 | `math-inline-double-dollar` | `gfm` | `github` | `2026-11-28` | `93af4e6633f5497521aeadec8bceaf8ba6a90ca465ef40e283f381b0c7358bd4` |
 | `math-escaped-parens-brackets` | `gfm` | `github` | `2026-11-28` | `6ae8913392c7664ea5d021fa6dfb2bae8a2e1a11a8d8e4ed1eb15cab24ff9f94` |
 | `math-dollar-currency-probe` | `gfm` | `github` | `2026-11-28` | `92e24a30eda94de4933f8684dd60e596c361dfce95b4338a3046425f8d0d1a86` |
 | `math-dollar-spacing-rules` | `gfm` | `github` | `2026-11-28` | `7eb044f5cd9fd8b792784f3e6f15060971704179ac6f486ebb338ad65169c009` |
 | `math-backtick-inline` | `gfm` | `github` | `2026-11-28` | `ebba57240e8783e18563688d3baeee9d991ee840a993732901d804d34d8a1bbe` |
 | `math-fenced-code-block` | `gfm` | `github` | `2026-11-28` | `42b49b0c5ae346f44ee58f1c6ccd7a73505d65c0ebb93c42800c562c1ec361b7` |
-| `tilde-spaced-strikethrough` | `markdown` | `github` | `2026-11-28` | `0fbd68baf267cba4d7df143585a98399ac5c107c2aaf1a7541497e0add9d0e82` |
-| `tilde-tight-subscript-vs-strike` | `markdown` | `github` | `2026-11-28` | `68bd7de3ea4ae6858c26ebcbefdaee60b4349c3949e299bf308a5d8b9765b511` |
-| `superscript-spaces-and-brackets` | `markdown` | `github` | `2026-11-28` | `07c36631d2234f72d38b97e6e7f16b9053a0978ad86d8b196b55a9cc64594cc3` |
-| `emoji-gemoji-sparkles` | `markdown` | `github` | `2026-11-28` | `d9d2ef62df4c4e8ea19b9138de9bd83b56638657a7413c93e6617579316fd479` |
-| `emoji-image-only-octocat` | `markdown` | `github` | `2026-11-28` | `6dc5662f1563f053f0dfe8f875ae29f540662be1d26beee1ec02233d4e2a244e` |
+| `tilde-spaced-strikethrough` | `file` | `github` | `2026-12-12` | `2a2b7d817d79bd33a602641705d545117877b1c96409eac8b80e11979b49adb9` |
+| `tilde-tight-subscript-vs-strike` | `file` | `github` | `2026-12-12` | `c52e564fd1b7b5c34b0c8e2bd7ff3643e83a02df781175ec46dc8c3f0a0008dc` |
+| `superscript-spaces-and-brackets` | `file` | `github` | `2026-12-12` | `65bf6e133db096d644f60aa574dada85287523de7dc034f7ca275bb770f2d609` |
+| `emoji-gemoji-sparkles` | `file` | `github` | `2026-12-12` | `9702134a2fcdda28778da6aca5f69c25f4399da9395fb3b6379023f0f7f2c19c` |
+| `emoji-image-only-octocat` | `file` | `github` | `2026-12-12` | `3efa730d10127766b779a67d4be7ee15e3978bcaf5d435c460a2d1b4dd4f37fb` |
 | `alert-lowercase-marker` | `gfm` | `github` | `2026-11-28` | `b956ce212df2a7df07fce2f7812f819b456c80c434fbd325a5c6d9307ce2114d` |
 | `alert-text-on-marker-line` | `gfm` | `github` | `2026-11-28` | `bed25020b18c620e874cbace4dca9055b298ff294e54684bf5ce60ed1f22a81f` |
 | `alert-nested-in-list` | `gfm` | `github` | `2026-11-28` | `9f5770b6d86659681c99ab8a2410ba91f681d5fac0aec24a1df665c639fc745d` |
 | `alert-nested-in-blockquote` | `gfm` | `github` | `2026-11-28` | `174bce9ad1b95be8a24cb5782a77325999b46d2aeea447b3cc3afbdbff1f4aac` |
-| `footnote-case-insensitive-label` | `markdown` | `github` | `2026-11-28` | `0e011b7df1ab6cdc8054c3ddd62e2211bc485c5742a3c2e41305787c8fcd8e24` |
-| `footnote-undefined-reference` | `markdown` | `github` | `2026-11-28` | `e90af04d1962fb66dcba848b1dd07d2f8b1b5411afbe6ceeaebe00d9f5569ed3` |
-| `container-nesting-cap` | `markdown` | `github` | `2026-11-28` | `f996877b36a797ae401323e398db8b532804f0083b25ad152e972a696c21beb5` |
-| `heading-explicit-id-atx` | `markdown` | `github` | `2026-11-28` | `d6364a23ad55e9ef268e046273f00bc5bba00ea30a62c9ad3a44bf1d2a38c6dc` |
-| `heading-explicit-id-setext-nested-charset` | `markdown` | `github` | `2026-11-28` | `11923745d520982fcda8f27cb3f954e04c148d5b65a467f5cf66e010bec89bf4` |
-| `heading-slug-underscore-and-spaces` | `markdown` | `github` | `2026-11-28` | `e27bbe889304518c3a985467e945d8076e842fd36311697d8df6de3d65dcf356` |
-| `heading-slug-strasse` | `markdown` | `github` | `2026-11-28` | `f90e139cef1f29e4eac2e6506ca4963042f6831eafdca5b0c459206bf397b9b5` |
-| `heading-slug-emoji` | `markdown` | `github` | `2026-11-28` | `fee5264122dc7d2013796bf00c84e1d63b1cf2aa8e8104655133cd4cf332c3d7` |
-| `heading-slug-tab` | `markdown` | `github` | `2026-11-28` | `9b925469ea378129ca496859bc473cf5735dad73304f4d21ecaaa6c02fa90b10` |
-| `heading-slug-empty` | `markdown` | `github` | `2026-11-28` | `0348a692675f0de1e7b6e3e95daaebb2d066b01de1e8186ed59b567406feff4a` |
-| `heading-slug-duplicate-dedup` | `markdown` | `github` | `2026-11-28` | `2224946d13827f4db08bc8da458963dc5049c301c5fafc558d9fa1e4727fb610` |
-| `smart-punctuation-literal` | `markdown` | `github` | `2026-11-28` | `8ada27970ccb148af76ba6446535b612c8c6c3f557411a44985b54d51e680d43` |
-| `abbreviations-literal` | `markdown` | `github` | `2026-11-28` | `65e888c00b471d342ae3f128e60f9614f26bf1a7c48e26905c9dc74b6a22619a` |
-| `highlight-and-deflist-literal` | `markdown` | `github` | `2026-11-28` | `15b92d3b9feb56882bb3cf423686ed26a10bc54df6db788ecd3ddd049a790145` |
-| `html-type6-no-markdown` | `markdown` | `github` | `2026-11-28` | `c72e59190289ca1528d237d52bbf376199e19cf424333ac68506c9630f0affc1` |
-| `html-td-and-li-no-markdown` | `markdown` | `github` | `2026-11-28` | `38f8b1ceb48a217750bcd5be6e52b2d33227be81b6794fd1439fb1fcf7ac4995` |
-| `html-div-align-blank-lines` | `markdown` | `github` | `2026-11-28` | `27f6e2ca348f16830940d3ff2a40cfe7c6eb17c48b1839649d80814d7ba363f5` |
-| `html-multi-attr-align-blank-lines` | `markdown` | `github` | `2026-11-28` | `ac80a5d48c5d1bb45fd06c587166dbeba53e59199839f7aa1038b07f651db1f1` |
-| `html-containers-in-list-and-quote` | `markdown` | `github` | `2026-11-28` | `36fbb9bebba5c4e68ab62cc81617fdf5ea3dc4bc163463caf4a9d0df5baba1f3` |
-| `html-unknown-block-elements` | `markdown` | `github` | `2026-11-28` | `80ce2acf44294975953737800f22c52ec8f023f0c4ac68bbfb6a05670b819ff6` |
-| `html-svg-stripped` | `markdown` | `github` | `2026-11-28` | `09613e18984dd2d3e7da8cebac059d612aa45a36b36b0af41fb88c70579a4f24` |
-| `html-inline-script-and-style` | `markdown` | `github` | `2026-11-28` | `47f0a19c3ff95499204963032d225875daee449df03776d3cc117bfd819a012c` |
-| `html-fieldset-and-label` | `markdown` | `github` | `2026-11-28` | `b03c02e37610064208c193490efcc29679db5d7c3e194df4ff42c5f9c23e22ff` |
-| `html-headings-anchors-and-dedup` | `markdown` | `github` | `2026-11-28` | `3847da8609517ece4992e8f6a48dfc71fe02556586c8cc0f99563d399a618e08` |
-| `html-block-anchor-id` | `markdown` | `github` | `2026-11-28` | `9b28a5a9cc48de8c3b4d16dfeb5f609e41c485da1b30e9171a888d12d15a359c` |
-| `html-inline-anchor-name` | `markdown` | `github` | `2026-11-28` | `cc07d935e7df3313488fcc6eaaf6384ee207291aabd2c6153a236666aab915c9` |
-| `html-pre-leading-newline` | `markdown` | `github` | `2026-11-28` | `a2faaeb67215671e9d85070ade06f3af9bf9cd66b726cc14f5d7596b010fe073` |
-| `html-named-entities-full` | `markdown` | `github` | `2026-11-28` | `2924362a4d511aa1454404c39ef086b70d720bb6da21430b814b4f34f0e1dd1c` |
-| `html-img-percent-width` | `markdown` | `github` | `2026-11-28` | `e4d12136ea20e504139adee989b8ce16a36d4da93e5473003ffebd5912fbe7d8` |
-| `html-img-align-attribute` | `markdown` | `github` | `2026-11-28` | `0314f61da49b49088c2e5a9a968673904db5ad78d1ae1b38232e2e5837658a3e` |
-| `html-picture-prefers-color-scheme` | `markdown` | `github` | `2026-11-28` | `eeb2b777049884ec5d821f676ee428c2123fc69f5be4261658f0ce055784525d` |
-| `html-table-structure-and-rows` | `markdown` | `github` | `2026-11-28` | `48a8849ee783885f05de2c76c1641f20800610ed319c85cf3e1904347b503d48` |
-| `html-ol-start-leading-digits` | `markdown` | `github` | `2026-11-28` | `a5b4295fc13adde95b50fc742ea9850fc7316458aa7d80869f1018c497a9b6f0` |
-| `html-details-no-summary` | `markdown` | `github` | `2026-11-28` | `d15ada9c4062ecd4c49ae7b6828bccf69c4f90f9907be506e8c023ab402c49f0` |
-| `html-details-open-attribute` | `markdown` | `github` | `2026-11-28` | `ca981e6fe56f18b3cf7503d3df9a70886676a30f6cc42202236b6d1a2c1e5d72` |
-| `html-img-control-and-bidi-attrs` | `markdown` | `github` | `2026-11-28` | `c82ac14dfc969f143343d6e6ed83d10b7384b50ff6b63ac5de7bb4d5b2aeb783` |
-| `html-deep-fragment-cap` | `markdown` | `github` | `2026-11-28` | `8fa6b70c56c84947e51eeb42d39d8a8a2e5427c60d670819f4b7b7fac5a8106e` |
-| `mailto-links-live` | `markdown` | `github` | `2026-11-28` | `cb28d0c24d44ed61e974a1f362e3151db28e4bd7d6d3626347639c782225f9b5` |
+| `footnote-case-insensitive-label` | `file` | `github` | `2026-12-12` | `c05dec3b3baa362f75844181725782de19a7aee2a2d92e46a88150eea24f7e30` |
+| `footnote-undefined-reference` | `file` | `github` | `2026-12-12` | `2fda37471e459ec4f3f88ce06177484b3ce60f97ccbe7242cd811507d129a662` |
+| `container-nesting-cap` | `file` | `github` | `2026-12-12` | `7a36216aecfa431d3385bb13322053e44f3d27bf08239046c7243c455d71724b` |
+| `heading-explicit-id-atx` | `file` | `github` | `2026-12-12` | `4517ecab896ecd844147dd1be440ec279345639b95c1228fc35134d383edbfe9` |
+| `heading-explicit-id-setext-nested-charset` | `file` | `github` | `2026-12-12` | `fb79ea3c8f5c0333687938db4ae5b60532af8de0d4ec007630af1228e3d8d7ba` |
+| `heading-slug-underscore-and-spaces` | `file` | `github` | `2026-12-12` | `7483db893b8c240d42d9643072e021c046ddcdd6878d2c8a460759af501d64d2` |
+| `heading-slug-strasse` | `file` | `github` | `2026-12-12` | `0c72df197851e48fb72b05e0a3f836cf2b23933da9f24e915d7c917b10e3392d` |
+| `heading-slug-emoji` | `file` | `github` | `2026-12-12` | `be4fe90bdd8fa9d33c9b2b9e87a19ec0a39380c3f35e1769f340e9deb60e7644` |
+| `heading-slug-tab` | `file` | `github` | `2026-12-12` | `03b17d7347e43f9344f759a734d5647a42850d60e09889b73afd44c17e0649dd` |
+| `heading-slug-empty` | `file` | `github` | `2026-12-12` | `2aeaa41c02792b682d5ef563776719ad617aeaaa8e9f7a127038ed31fba2c964` |
+| `heading-slug-duplicate-dedup` | `file` | `github` | `2026-12-12` | `ffdc685bb08ff87a02af8dd00d60334bc2972dd4cf2f133d7fc1608eb4e4e0ce` |
+| `smart-punctuation-literal` | `file` | `github` | `2026-12-12` | `0191daad31ff7cfbe0a9a9c0d6cd554846a23ba4b6c90935ff033e48e040c111` |
+| `abbreviations-literal` | `file` | `github` | `2026-12-12` | `49039b88e6dc31ed09c2c0099887429381da9d505c95ec599a4f7ccde349ca20` |
+| `highlight-and-deflist-literal` | `file` | `github` | `2026-12-12` | `939bc6d698f39b646646eeaeebfad1fe33159814ce0973d456758689da340847` |
+| `html-type6-no-markdown` | `file` | `github` | `2026-12-12` | `a78fbe321ba5555a29c5fa5f7702e19b1cc52c9e671be3de783ab79a996d8dd9` |
+| `html-td-and-li-no-markdown` | `file` | `github` | `2026-12-12` | `262e5c2ead947bbf08bc02b622fb818b852be8d44a71dd4cf286d522b35213a3` |
+| `html-div-align-blank-lines` | `file` | `github` | `2026-12-12` | `4bd482b40776ce7ef9b6e497adf0921da4f00d873c1050d6e12334b9d1827fa7` |
+| `html-multi-attr-align-blank-lines` | `file` | `github` | `2026-12-12` | `9852c102f78843d81d7339c892833ec31112a7b8181734599d23003602c7147a` |
+| `html-containers-in-list-and-quote` | `file` | `github` | `2026-12-12` | `9e9f8a74e38ad46d89fdf29a47f7b8a1dde3f511414a0040b864971a03825975` |
+| `html-unknown-block-elements` | `file` | `github` | `2026-12-12` | `565af1d46926809d7da61a7be8eac0764d4acef88d726f321d8820c2e20869be` |
+| `html-svg-stripped` | `file` | `github` | `2026-12-12` | `1c803c00318f03c2d8a005cc39fee0412b31f41061587f63e7b7fa15abfd66c1` |
+| `html-inline-script-and-style` | `file` | `github` | `2026-12-12` | `fa07f118b00056d007f033c0f8b37d171e216fa47b570cfa876380ac3ff80861` |
+| `html-fieldset-and-label` | `file` | `github` | `2026-12-12` | `961e9eaa4ee7e83d8b1f14f41c93dd29a1a5a7729a9d2dba86274a69e7ecd03f` |
+| `html-headings-anchors-and-dedup` | `file` | `github` | `2026-12-12` | `3ee167f0f4c376a27f825d1b5d5decc17048d1020569ca7d4d71b8235d71d348` |
+| `html-block-anchor-id` | `file` | `github` | `2026-12-12` | `43d52834b6bdbce9dbc6391cf268ae0ed26275264c85ae66e938fde523a0d953` |
+| `html-inline-anchor-name` | `file` | `github` | `2026-12-12` | `682f25ea269841eec726eb672567e003343e98097e329fabdf24ba2fb5b637b7` |
+| `html-pre-leading-newline` | `file` | `github` | `2026-12-12` | `c8eb8d9e5cdb85a6a28b3f3358b9fb7398ce135f3ff7fc55439840ed09827c3e` |
+| `html-named-entities-full` | `file` | `github` | `2026-12-12` | `b4b3a9077d2a59ff6d70a56faef632c23762f60ed7074646f63953591921a327` |
+| `html-img-percent-width` | `file` | `github` | `2026-12-12` | `951886cf62df1c47990f5536d42dcd913b15451cde7384a54217af943d399c18` |
+| `html-img-align-attribute` | `file` | `github` | `2026-12-12` | `5c4dbfc813075821b77e161bfc08a9e2bac9e7bac27ebdd56bd9f7aa05aa9769` |
+| `html-picture-prefers-color-scheme` | `file` | `github` | `2026-12-12` | `dfae8812f34a0c1e0508d49b08f5ad871816c5e6863185e2e18072b451ebf135` |
+| `html-table-structure-and-rows` | `file` | `github` | `2026-12-12` | `b141db36a7bad7c585747338014e1dea7c68d4506fefaff7a7e29ae97565b7e1` |
+| `html-ol-start-leading-digits` | `file` | `github` | `2026-12-12` | `4c198caf7f821d154d6e4a89f89f6dc85f08aa7927d1428b123b81813a0c186e` |
+| `html-details-no-summary` | `file` | `github` | `2026-12-12` | `ea646ebef6118ad778128870e1b26d0d0fcef5ebf98eb07b8047cb32be9074a0` |
+| `html-details-open-attribute` | `file` | `github` | `2026-12-12` | `7bb01b20053d28c48d9bf9e9661f87c889fc96c041baa4291fd3c56f82e05391` |
+| `html-img-control-and-bidi-attrs` | `file` | `github` | `2026-12-12` | `33add871e1815ac43a881760a810c2ebab9ba9eb17909976a5505680ef4cbb94` |
+| `html-deep-fragment-cap` | `file` | `github` | `2026-12-12` | `96af53933ac59a2c87d8303a182b6898942aa9edf7de2c805e9fd0a0604c02ea` |
+| `mailto-links-live` | `file` | `github` | `2026-12-12` | `2919ed41f53d89d0803df3b6ac2a362bbb5d7b56bb0372812ff38fb0c7dfbd82` |
 | `comment-soft-break-br` | `gfm` | `github` | `2026-11-28` | `a5cf790d705e375b9450b4c2ed869bb3ec15b59585f8f6aa4edae251394addaf` |
 | `comment-headings-no-anchors` | `gfm` | `github` | `2026-11-28` | `b40fbc867cc8823121ec8c857a012edaf6c9106f7d988cea1dd6453bf1c74ac9` |
 | `comment-extensions-alerts-math-details-kbd` | `gfm` | `github` | `2026-11-28` | `3ff6e7f4ee46c961826c9167a8ab62dae669f79110682141e562f063b0f0c639` |
 | `comment-frontmatter-not-stripped` | `gfm` | `github` | `2026-11-28` | `87f96958dd49ee22fbe80c56ef4c5537242c0755b22d3dddaeb9595e37a56d14` |
 | `comment-inline-html-a-href` | `gfm` | `github` | `2026-11-28` | `3b23c21777a817200056bf3045712ce9761cf9808651f7f7859fd398a42e189e` |
 | `look-task-checkbox-sizing` | `gfm` | `preview` | `2026-11-28` | `b62fbd2685a6c1daba3562f2aee5e879f777deb16668e0ad58af96b507da947b` |
-| `look-list-marker-alignment` | `markdown` | `preview` | `2026-11-28` | `6e627b982d698286565d6f0f12396a6f10970fa40ebdb16070e554d4562dd365` |
-| `heading-weight` | `markdown` | `github` | `2026-11-28` | `00f881f2d990be5eb26151512926d5dc80b1cc749230989a8b4c3874a56289bc` |
-| `look-inline-code-run-colour` | `markdown` | `preview` | `2026-11-28` | `a97a8257b9d9e0e0108ffd8adfcc13766f24dd6eb0e89824814ee23acbd92bb4` |
-| `look-footnote-section-muted-gutter` | `markdown` | `preview` | `2026-11-28` | `899f106232554c09ea6e6cd482b44d27af1524c66011f182f4b0055c10ddd88d` |
-| `rtl-blockquote-bar` | `markdown` | `preview` | `2026-11-28` | `c75b051144fef5056bca66c9782727a435e2bd002295c8120a07b23e73f66d9f` |
+| `look-list-marker-alignment` | `file` | `preview` | `2026-12-12` | `382f3d4724e0ec792e0fbeaa438aea5ad907125f3e8d1c224772ecf992141060` |
+| `heading-weight` | `file` | `github` | `2026-12-12` | `dce5e6e61d042ed3074ca337f57068371bfeab3ac4f070b77aa2eb3ada2d5f40` |
+| `look-inline-code-run-colour` | `file` | `preview` | `2026-12-12` | `4ac0602d2c8c4745064656e2b0440917078091b4a4fe5781cad6c25b441bc3cd` |
+| `look-footnote-section-muted-gutter` | `file` | `preview` | `2026-12-12` | `e65e362ad0f0ff2f816184f9a0e8a8e091394b4c54a0fc87472c5fc92dd9e3b0` |
+| `rtl-blockquote-bar` | `file` | `preview` | `2026-12-12` | `b2fe5bf02308f3c028ef11f6969241363dd028044a593f16d70521e236a86ac6` |
 | `rtl-alert-bar-and-corners` | `gfm` | `preview` | `2026-11-28` | `eed398bb66f38cb161f765dc4cad3f92959943269605cc9ab721e0c5805d4bd1` |
-| `rtl-definition-list-indent` | `markdown` | `preview` | `2026-11-28` | `6b2732e9b8047a8bcdac5138cfe523e58b1cf17954c15284fc9beceb107ee109` |
-| `rtl-footnote-backlink-gap` | `markdown` | `preview` | `2026-11-28` | `ed5c4b53a1096548f821964ad6b9835e1dcab64f8a5c505f2bf7037106e0664c` |
-| `rtl-unaligned-table-cells` | `markdown` | `preview` | `2026-11-28` | `313f4fa1ca1402201c003d629b3e2af308e073e56a16ece6ce3d184fcbd366a5` |
-| `copy-soft-break-as-space` | `markdown` | `preview` | `2026-11-28` | `219df0dd66ce057988d63b94ed80fc05acdf1ef0292ba39e7b4a9fb4f35c0d25` |
+| `rtl-definition-list-indent` | `file` | `preview` | `2026-12-12` | `b41f7543cb0d76c6ef44493a71c48e02d99996363e6bc461bbdd6a430f062376` |
+| `rtl-footnote-backlink-gap` | `file` | `preview` | `2026-12-12` | `c13e117247273ba03c3af8f86b4a6ebf1605193e89415147125c4a5c9787b6b6` |
+| `rtl-unaligned-table-cells` | `file` | `preview` | `2026-12-12` | `8055fd54ad331f15ac6f9119bc71fb06f85c534c7768a759ec866222047a6a2b` |
+| `copy-soft-break-as-space` | `file` | `preview` | `2026-12-12` | `5b676aa76f4fee10efbb907ba0cfe60de9dee72259ab0074b2b5267333002f8c` |
 | `copy-alert-title-and-list-markers` | `gfm` | `preview` | `2026-11-28` | `2141ac6b4f33fdad978389e01cc521d69692b08505e55d9ca8bcf62b4ff4aed9` |
-| `copy-frontmatter-and-footnote-backlinks` | `markdown` | `preview` | `2026-11-28` | `83df90d1ad1f2f6fe3a7561e95f10178fd658e8b33c882545063e8d60f32e15b` |
-| `copy-keyboard-extend-unbuilt` | `markdown` | `preview` | `2026-11-28` | `64ad8613b43c6b65f9c8e92adbfedc69e45939b416b824b08734248cbef3e35e` |
-| `nav-anchor-case-sensitivity` | `markdown` | `github` | `2026-11-28` | `754c3cd3f3867b7badfa6a94a261c265218ac194643f975eddc96da0b77f605d` |
-| `nav-footnote-anchor-namespace` | `markdown` | `github` | `2026-11-28` | `a59649a4be4b4ddbf8fbf200a174cdc302ccca09974713a13be81ca4e0d64e96` |
-| `nav-jump-to-place-fraction` | `markdown` | `preview` | `2026-11-28` | `f243ed0d55fcc318c9d2610555ac2b01f43716f042095ad22a4f733e27b07e11` |
-| `nav-details-closed-anchor-reveal` | `markdown` | `preview` | `2026-11-28` | `cdc41969c96f00915f9d038da8e42471eb4fb4bfe5de9134c67ab1f39ee9a58a` |
-| `outline-nested-headings-quotes-lists` | `markdown` | `github` | `2026-11-28` | `19f571a2445098bc5dca12d6eafc2746462a36141e65ee62a7d508910a2b4ace` |
-| `outline-cr-normalisation-lines` | `markdown` | `preview` | `2026-11-28` | `50cd401396ed813142c229dc94c90955a7232db4110cad2e4e98e1e0fb901acf` |
-| `frontmatter-nested-yaml` | `markdown` | `github` | `2026-11-28` | `aeffc3b37ea6cce7bb3ca8d66f39ba124a548c233f714a09728f10609f0b5be8` |
-| `perf-keystroke-suffix-identity` | `markdown` | `preview` | `2026-11-28` | `cdc0d4fb2e269f9237c54dd1fb2d2c02c851396a78f42321d2b90eccea41927b` |
-| `perf-virtualization-and-selection-containers` | `markdown` | `preview` | `2026-11-28` | `4c0611f62d883189fcf6f22264e2502009469f2330d013fcc5c8cb779ebfeb1f` |
-| `perf-heading-semantics-platform` | `markdown` | `preview` | `2026-11-28` | `1568b373fce67d005752479cc5f99c63e87147793209aaf9b1564aa3b588bf5c` |
+| `copy-frontmatter-and-footnote-backlinks` | `file` | `preview` | `2026-12-12` | `d50b7ca182024dcb0585c3767b2c6551c9640bfef92cfc2d421eb08f3fc6bee2` |
+| `copy-keyboard-extend-unbuilt` | `file` | `preview` | `2026-12-12` | `f8c7112562685afb16a6cc895a3e93e72be343febf23a5dad817fab473ebc7f9` |
+| `nav-anchor-case-sensitivity` | `file` | `github` | `2026-12-12` | `02c93c7cc21c94d50714f6f5de621206b0eb07210c38219618941c018ad301f7` |
+| `nav-footnote-anchor-namespace` | `file` | `github` | `2026-12-12` | `0720c78c93a4d35885bb018f1e1cd06883cfaa01dca967ed9157694d16e95575` |
+| `nav-jump-to-place-fraction` | `file` | `preview` | `2026-12-12` | `99b865927260deb7de0339f0d8de622275d74f85fdf46728437fa6996617d9c6` |
+| `nav-details-closed-anchor-reveal` | `file` | `preview` | `2026-12-12` | `025416800dc4a73ea0192470a25688dc5aab32716f3759aedaffbb627a9ddf7f` |
+| `outline-nested-headings-quotes-lists` | `file` | `github` | `2026-12-12` | `4d7678e6ec82f17681ef8fa59e8b4d28aa5a0a46dc204daaf6c94e641dbba7f8` |
+| `outline-cr-normalisation-lines` | `file` | `preview` | `2026-12-12` | `c611ae32bb5575f498fa140fe21b6c123a3998a841542de7580e5b0b56c6300d` |
+| `frontmatter-nested-yaml` | `file` | `github` | `2026-12-12` | `1ad1ad11ccb05c86c4ea2639be64fb48a4de7bace7859deacadeb744a765f1dd` |
+| `perf-keystroke-suffix-identity` | `file` | `preview` | `2026-12-12` | `a760f8c057510263f004fcabc0579f606f5c480bc4e0406752c9a76b9abdbb0f` |
+| `perf-virtualization-and-selection-containers` | `file` | `preview` | `2026-12-12` | `78acffd5922e7660e4af71111534bcce25c5a05081e40d12b5b75cfe8172a03a` |
+| `perf-heading-semantics-platform` | `file` | `preview` | `2026-12-12` | `2decb87830e87f234acae2f916a5a58995d43335126506a0d62ab7a3f3533a8e` |
+| `html5-after-td` | `file` | `github` | `2026-12-12` | `67973985d6ceca1ad05bbaf339470cc56b22a2b545813aec0053cad4b3dee983` |
+| `html5-after-td-comment` | `gfm` | `github` | `2026-12-12` | `e94e649ee8c5f3d734efc8f96a532a8c5820263d8172ff76b1260f59f297c6cc` |
+| `html5-br-p` | `file` | `github` | `2026-12-12` | `bba388fd09275479c98de6d821f6b664eee1f0b344458f37bee3e483dcfaae9e` |
+| `html5-br-p-comment` | `gfm` | `github` | `2026-12-12` | `029e93ef8800fc170743dd9079987aebc449770600416cdecd56132a4027f1de` |
+| `html5-captions` | `file` | `github` | `2026-12-12` | `f0bca79e33aa3e6d4261637f7ea114d403ab25ea4217f9cb5af7b09058657cd3` |
+| `html5-captions-comment` | `gfm` | `github` | `2026-12-12` | `10e9b3a4f98da53e50cf10c0dbfb1940e903b30b81cfa04d6034707ba098e4ae` |
+| `html5-cdata-pi` | `file` | `github` | `2026-12-12` | `4d0dd6d5683f1957279288d477f651cfed7ed07b7bae591b6cd65691f0c7b573` |
+| `html5-cdata-pi-comment` | `gfm` | `github` | `2026-12-12` | `b56542554be178b490f6cf0f43ab0e149c06dfed5c7a5969c689d83863d732e3` |
+| `html5-cell-markdown` | `file` | `github` | `2026-12-12` | `8f6d42fc62358539959ffe2330799f50583c49cb0f0a4883e4cf0001372302b6` |
+| `html5-cell-markdown-comment` | `gfm` | `github` | `2026-12-12` | `5bc7e2a34f4b4df283762cc8d8f57fe4f0eaf37c64e2f8817bf6f8c50b24bb73` |
+| `html5-entities` | `file` | `github` | `2026-12-12` | `b3130bb6260c18c7aec8197a30ce293ce87b2baac2fa38e7c4f406ec1acf10e0` |
+| `html5-entities-comment` | `gfm` | `github` | `2026-12-12` | `e6c9b1f078c9ca9db71f6cbb502bf0c8779f7e8826b08005747bd8fcd27c5848` |
+| `html5-iframe-url` | `file` | `github` | `2026-12-12` | `ab9b3f11e9c21141fb1d472236b1379b2eac382333100916a792dbd2c577c1a7` |
+| `html5-iframe-url-comment` | `gfm` | `github` | `2026-12-12` | `78fc88fadcc64615c739cb97b6ee3eb4991da1a39c85819b42b9600d3142dba5` |
+| `html5-list-open-td` | `file` | `github` | `2026-12-12` | `63c0ecaa40b1e94020236f289b84165237d555ef007b27a6fac4d97807ed3e8c` |
+| `html5-list-open-td-comment` | `gfm` | `github` | `2026-12-12` | `9ce663277dbfb0d5ea0891cd19634f2513d3c8e4a05a3a32526c234016bf363b` |
+| `html5-open-b` | `file` | `github` | `2026-12-12` | `bc0507701d03c3c15abeae0c13229086fb035510643c525388ceb20d759ca6f8` |
+| `html5-open-b-comment` | `gfm` | `github` | `2026-12-12` | `fa31e214038a0fafd96dcb8801784871b2c04d3dc58be3c06ca0b99328c56b5c` |
+| `html5-rowspan` | `file` | `github` | `2026-12-12` | `93257d9558dfec33e57596fcab177e82d1e377cf6e86d153514d45dbc1533f62` |
+| `html5-rowspan-comment` | `gfm` | `github` | `2026-12-12` | `40a21078d2d11fd96f2881da0a58ad3b68f851fa2838b62858ac60e102cf3389` |
+| `html5-selfclose` | `file` | `github` | `2026-12-12` | `6f3d1ccd8082cace30f1c80cf16566ce9598152a03d8c86299dc566dfad591e3` |
+| `html5-selfclose-comment` | `gfm` | `github` | `2026-12-12` | `52cae18ba2f75c26283b0da5535457c3a913c94c2901b2d5b46f0e02a5e23bb3` |
+| `html5-table-in-table` | `file` | `github` | `2026-12-12` | `861e3d62735a002d3b0c09db42de53df96a70b579c7948c905c3bf00631a10c2` |
+| `html5-table-in-table-comment` | `gfm` | `github` | `2026-12-12` | `0f4e3e87c205e30009f9f85673b1245fa53c10c0dff8ce6b73c8ba25f31040a5` |
+| `html5-apos-attr` | `file` | `github` | `2026-12-12` | `5699ea91c4d3056e2141cf87c6fe66d60d038ec45d834099ce0c25c90fe747bf` |
+| `html5-apos-attr-comment` | `gfm` | `github` | `2026-12-12` | `41031b017467e0591902a10ae1cf8653630f549d6beff765feccd3465fda06d8` |
+| `html5-bare-li-under-b-ol` | `file` | `github` | `2026-12-12` | `929a07e15ca1e26c8d58943ba51fa809c0c26195c9f01df67e9100ded8ffbf3f` |
+| `html5-bare-li-under-b-ol-comment` | `gfm` | `github` | `2026-12-12` | `e58f0ec86681f2be5b9da13673160be64ed8cdac0442137f1688323e061b873e` |
+| `html5-bare-li-under-b-ul` | `file` | `github` | `2026-12-12` | `7f2f548e2740e1494ebb0090fe1b2a08d11f55d99a52da270515857df202c8f0` |
+| `html5-bare-li-under-b-ul-comment` | `gfm` | `github` | `2026-12-12` | `140d3da3c84b04ce71413c680bb3212b7f9434496ccef659334b08159713ab35` |
+| `html5-gfm-cell-block` | `file` | `github` | `2026-12-12` | `f661dbef57f9923decc4c3aac9b1cbaf51b61712d6ae193b124b969ff9114792` |
+| `html5-gfm-cell-block-comment` | `gfm` | `github` | `2026-12-12` | `46c22110c330578675e821cce4c3df3d90f4650b7f98aa1d49ab4706fd40c304` |
+| `html5-li-after-open-div-md` | `file` | `github` | `2026-12-12` | `bcd20ee85ae1a3c07dd77643dea5243456faa1b61f57c97c292de3f2a6759b00` |
+| `html5-li-after-open-div-md-comment` | `gfm` | `github` | `2026-12-12` | `d92aa251e31eee9ed78c0df4336091b76c677b8e6b6db5dd8dd9e7d27d505e9e` |
+| `html5-li-after-open-div-raw` | `file` | `github` | `2026-12-12` | `12d167abcb02a6245a4f46dbd3d5409723dfc8b386847cf1633386354bf76fcf` |
+| `html5-li-after-open-div-raw-comment` | `gfm` | `github` | `2026-12-12` | `45eeae6fe0d3ad697c8c5cd16b5193e29ef99829ba793caaa65bd1cb28cbd42f` |
+| `html5-numeric-refs` | `file` | `github` | `2026-12-12` | `7305dbf2816143cc0b84e175261aea375ebbe1f9f0dd7e6d798ae9a81fa73198` |
+| `html5-numeric-refs-comment` | `gfm` | `github` | `2026-12-12` | `4c4904d1b578ba3c0e9fa8b71038949f4c76a2360e59a31d1f3602d3a4b40426` |
+| `html5-open-b-block-all` | `file` | `github` | `2026-12-12` | `b0eb87fe5b0a6b8479c4eb404561333a24eac1b0bb10df749dbc4e0fa2949dfe` |
+| `html5-open-b-block-all-comment` | `gfm` | `github` | `2026-12-12` | `d1e63e40e1b08db2370c829aadb3df48f97058bb2a38c7b12fb5e4306ef03a74` |
+| `html5-open-b-block-fence` | `file` | `github` | `2026-12-12` | `7d1952bed0a64acfbe86fcc7b11cd94363bcd3d632a1cc6c7c3d4979252548ed` |
+| `html5-open-b-block-fence-comment` | `gfm` | `github` | `2026-12-12` | `7753e7d9b46f3d2ec0f35f71b5fc0373ea7ef67f16422877cb01444fe9685a8d` |
+| `html5-open-b-block-heading` | `file` | `github` | `2026-12-12` | `fa73ac3f8943c77b6e3b67ce6274431bef070007b14bdbbd72623637dd98db93` |
+| `html5-open-b-block-heading-comment` | `gfm` | `github` | `2026-12-12` | `f97cc2d578f2a1d0bdc92c8ab001cdc9c48b8bebd12bd36102b1d61e3ddfbd09` |
+| `html5-open-b-block-list` | `file` | `github` | `2026-12-12` | `b6b8b7be3e8e78f653b5ba52f6a0990f3aac5406eba1a66ba2e8261ba078c50c` |
+| `html5-open-b-block-list-comment` | `gfm` | `github` | `2026-12-12` | `a86d5e1a7102ee152513cb6eb7c7e6a69855584553c26d34dc11567c7df9445e` |
+| `html5-open-b-block-para` | `file` | `github` | `2026-12-12` | `e6853dd67105ebe84cd7b5e0faf276ec8b774afd5f6c584db82bfd0a1e463ee3` |
+| `html5-open-b-block-para-comment` | `gfm` | `github` | `2026-12-12` | `3a1a157c074eaa7cdea3df09730e55b9708b8a3cb6884757ac8858b8aec4552c` |
+| `html5-open-b-block-quote` | `file` | `github` | `2026-12-12` | `09c162fa65f7f9f9edfd7ed52e3f874db94fd74a842bb9d2701a77a46032a999` |
+| `html5-open-b-block-quote-comment` | `gfm` | `github` | `2026-12-12` | `37ff3056bcd6496987bf0b1b8f5896343cc26a4500d1548dc3bdab40519e29ad` |
+| `html5-open-b-block-table` | `file` | `github` | `2026-12-12` | `2d164f83dbdc110fe316f35778e4a2ece363c74fca15d6dae58b5eb7d5fe1e09` |
+| `html5-open-b-block-table-comment` | `gfm` | `github` | `2026-12-12` | `7a7e1ff6353231faca79713f80dfe1ab9c2c0b988b647aa2cb06dc2e47580733` |
+| `html5-raw-end-blockquote` | `file` | `github` | `2026-12-12` | `0bddc05f79bcadf90ae3f50315c2b0605b9428fa669d806d7c28891c56fd3551` |
+| `html5-raw-end-blockquote-comment` | `gfm` | `github` | `2026-12-12` | `d9acee6a471bd354bac2f66f990489b2750622811f449eff44e4bdbbedc8831a` |
+| `html5-raw-end-div-align-stray` | `file` | `github` | `2026-12-12` | `7e25c5194eb5254dbbb6a50acaa04681cee79142b2a77ae41c74efa472260178` |
+| `html5-raw-end-div-align-stray-comment` | `gfm` | `github` | `2026-12-12` | `fcb1ba42bf1d2ca62331600dc940383837e65c76283555455322f672ef139cc3` |
+| `html5-raw-end-div-align` | `file` | `github` | `2026-12-12` | `732bdf5f7ef62760daee8e1c617ce87f22c51a90b517135deec74ca9b699fea3` |
+| `html5-raw-end-div-align-comment` | `gfm` | `github` | `2026-12-12` | `5425e9bcd1f51a60332a98ecee11d224b31c821188e74aee65a3bbca5cbaccb6` |
+| `html5-raw-end-li` | `file` | `github` | `2026-12-12` | `709113e4d3aaa5c8050247463a999a61aed0996c723b5e4ad4c62ab81d3ec311` |
+| `html5-raw-end-li-comment` | `gfm` | `github` | `2026-12-12` | `19bd82bf17a216312dc18d1572b5973f7d6073420bf87331ff413d14d6970fab` |
+| `html5-raw-end-ul` | `file` | `github` | `2026-12-12` | `007b211093db5bdadba03b6a775c8b1a7267e447154d7440b091a8d384fe26ff` |
+| `html5-raw-end-ul-comment` | `gfm` | `github` | `2026-12-12` | `ebd38093079b23c30dacd600869fc44b3fe9fcb66b8fee6f00df6c403c768e07` |
+| `html5-select` | `file` | `github` | `2026-12-12` | `df7f988bfee58968e3f3eb4b4255fe12f21b84f73142d9d0373a4b22bc4a161c` |
+| `html5-select-comment` | `gfm` | `github` | `2026-12-12` | `9770c465463777799136d7e23d9216df68ccbb4af89037257423bf573a844c9f` |
+| `html5-star-b` | `file` | `github` | `2026-12-12` | `fb4ff690a443c7a18cd4d98b3d6bcffb6ca4bc8cdbf914a058bdb47e8a138db5` |
+| `html5-star-b-comment` | `gfm` | `github` | `2026-12-12` | `5861ea36ba9c85943b4a083b178c1c6b4b499f7646770df3c1fc53dc2215dc45` |
+| `html5-td-in-b-bare` | `file` | `github` | `2026-12-12` | `dafe6db2b3604718badb3ef1c291f149fd58a23d118ea00b16a771e72444850c` |
+| `html5-td-in-b-bare-comment` | `gfm` | `github` | `2026-12-12` | `c229fd81e4d58670844c80cad8b1d6d28b7956e3109cb7c2993c10de6a712263` |
+| `html5-td-in-b-cell` | `file` | `github` | `2026-12-12` | `bc79db1627a0feadb3f2fec56e6a7de68287e8cd6e015a5feb5c8781e83040eb` |
+| `html5-td-in-b-cell-comment` | `gfm` | `github` | `2026-12-12` | `3b367e66c4da323a0b52af6370297b32f72df305982c09426ee28e4b42649a14` |
+| `html5-td-in-b-table` | `file` | `github` | `2026-12-12` | `a0254c30e2261aeabd8ee564087152b811df7e5372d19be5234afd468aa7f712` |
+| `html5-td-in-b-table-comment` | `gfm` | `github` | `2026-12-12` | `2c6a4289ecf4de48fcbe0a9e3ee028e28fdf71a83e7038e00a6a5a622db07574` |
+| `html5-uri-escape` | `file` | `github` | `2026-12-12` | `bf6737a7b92566fba591b083db7e04ed71ff75b256d1256fd876d809cc25c3aa` |
+| `html5-uri-escape-comment` | `gfm` | `github` | `2026-12-12` | `7261441afa1966c1b0195a4099b6875301a5588beaef16d97cf84fcf53422a01` |
+| `html5-c0-literal` | `file` | `github` | `2026-12-12` | `0cccd6edb46536627a5e4d275f8b4913257be834fa105b97c0b6f00cbe07992b` |
+| `html5-c0-literal-comment` | `gfm` | `github` | `2026-12-12` | `8fa4b6e8ad693a2f55e4e6f2693ae07089707750bf33a42aefda2e635a407abb` |
+| `html5-c1-literal` | `file` | `github` | `2026-12-12` | `064cea881ed95945dc667caa0906af0a78fae2d63fc17c683a9c263123a2087c` |
+| `html5-c1-literal-comment` | `gfm` | `github` | `2026-12-12` | `839fe025e2c2ac3d60d19e64b714e0d9f6fea1cd5417b539629b1ef728a3c6d4` |
+| `html5-list-leading-content` | `file` | `github` | `2026-12-12` | `0f2d12772cef390ae33ef818047506313bc0d5d1e26d9ec7a86b3d969bd81dee` |
+| `html5-list-leading-content-comment` | `gfm` | `github` | `2026-12-12` | `261ae686c8fc49c65b768c33029d29e237d567472bd5b13ef12c3919a6fad5eb` |
+| `html5-open-a-href-then-link` | `file` | `github` | `2026-12-12` | `346f89b44f259dd074a9c258fd9ff2bb15eee309eab41ddeebdabf6cefd8cdb8` |
+| `html5-open-a-href-then-link-comment` | `gfm` | `github` | `2026-12-12` | `e369c5e7fb124dfe7b6ef52e26adf947e518fcd7be1cec533961d1530f9a5a0f` |
+| `html5-open-a-name-then-link` | `file` | `github` | `2026-12-12` | `69446241c65834372a20a6cf10c50202e6b2d009427f9da1c0c6afac9f7502ae` |
+| `html5-open-a-name-then-link-comment` | `gfm` | `github` | `2026-12-12` | `91ab04e0b37b46466840385ffc5b6dbfa058cd7b45810e4b1c41a48997b18d30` |
+| `html5-open-a-name-then-para` | `file` | `github` | `2026-12-12` | `c748190df41e5335b5649f1baaf228fd0d2399b2d2150d538432596276246a2a` |
+| `html5-open-a-name-then-para-comment` | `gfm` | `github` | `2026-12-12` | `fe3df74522d5001497bd3344f259bfd7e4bd40f97dfd7c7d5806dbc80ef9c8d0` |
+| `html5-open-a-title-then-link` | `file` | `github` | `2026-12-12` | `6ab1561f7c9e540773e9d12bb945f365e349990b81909969f17ee383a4113f11` |
+| `html5-open-a-title-then-link-comment` | `gfm` | `github` | `2026-12-12` | `deacaa64603391db74526a22a367aaed8a624fd7ac7b773b2150bdba6b436bce` |
+| `html5-pre-newline-1-then-caption` | `file` | `github` | `2026-12-12` | `376b34e1bd447cca1acd3ebb49c35aa95ffa3d46408d33947128e1c0ded31dda` |
+| `html5-pre-newline-1-then-caption-comment` | `gfm` | `github` | `2026-12-12` | `36d88f5171f83990a92d83b0046dad894697efaf5233604fdbae689122062a5a` |
+| `html5-pre-newline-1` | `file` | `github` | `2026-12-12` | `f808d94e8cda99a10624e1e086887a9f30ee24524bbe5bc16b120e3cc325f15f` |
+| `html5-pre-newline-1-comment` | `gfm` | `github` | `2026-12-12` | `afaf3bcaa44a4f4b72fac174bd917c230ae4655a0bbd6913bebf44acef32d685` |
+| `html5-pre-newline-2-after-caption-block` | `file` | `github` | `2026-12-12` | `aff131e49fb58a301230edaf493d424d69633e1814cefd04a598cc66dd3eec86` |
+| `html5-pre-newline-2-after-caption-block-comment` | `gfm` | `github` | `2026-12-12` | `d27bb804e34a80b9043358b94a8056b62d9bc6a6c831204e8c4e5a9d4f82860f` |
+| `html5-pre-newline-2-after-caption-line` | `file` | `github` | `2026-12-12` | `df072dde3c4c2261bbfe583005ee38a51ccf7d2ed10cd3781b17f6cd76b10a53` |
+| `html5-pre-newline-2-after-caption-line-comment` | `gfm` | `github` | `2026-12-12` | `d6b2f272e25b9eb2a1150bdab5090218d02fbd86a76c38f46efa43b15be63fae` |
+| `html5-pre-newline-2-then-caption` | `file` | `github` | `2026-12-12` | `0496387befa197b62497f34ed035e888f364707169b5e3202389f61a5550abaf` |
+| `html5-pre-newline-2-then-caption-comment` | `gfm` | `github` | `2026-12-12` | `36d88f5171f83990a92d83b0046dad894697efaf5233604fdbae689122062a5a` |
+| `html5-pre-newline-2` | `file` | `github` | `2026-12-12` | `6f67e4c3abcf354b4b7c7c60bd4b157b65f6fd9195d512e45632a604ebf56f22` |
+| `html5-pre-newline-2-comment` | `gfm` | `github` | `2026-12-12` | `afaf3bcaa44a4f4b72fac174bd917c230ae4655a0bbd6913bebf44acef32d685` |
+| `html5-pre-newline-3` | `file` | `github` | `2026-12-12` | `8a8f2139ef65e51ee48cf922b27f62e8b925f23ee95389637c6b49d44a927fd8` |
+| `html5-pre-newline-3-comment` | `gfm` | `github` | `2026-12-12` | `afaf3bcaa44a4f4b72fac174bd917c230ae4655a0bbd6913bebf44acef32d685` |
+| `html5-pre-newline-5` | `file` | `github` | `2026-12-12` | `51ad80969640712fb108f40793a911d7e32857b74ab21e6b1367be9cb8b0c495` |
+| `html5-pre-newline-5-comment` | `gfm` | `github` | `2026-12-12` | `e01bc1f99c766fac1f75ef609ad03484aa659587ef1bcc21dc8e830183e60116` |
+| `html5-pre-newline-code` | `file` | `github` | `2026-12-12` | `2e16dee7f0111e22dbee359923056d6ed2545940a9cf763aa7f85f7f9c71cb7a` |
+| `html5-pre-newline-code-comment` | `gfm` | `github` | `2026-12-12` | `cf1e07e26825ac9c294e5a1b33947a75a0287027810af7127d93944ee06a76a2` |
+| `html5-pre-newline-indent` | `file` | `github` | `2026-12-12` | `9878cd9a032a3213ec052612c538813efb9ef4568e0c426e913dac8f50181871` |
+| `html5-pre-newline-indent-comment` | `gfm` | `github` | `2026-12-12` | `ed7c9e2ca666ee1acaf092e56005821a30056a237c39fe513f324e0f54c12b8c` |
+| `html5-pre-newline-inner` | `file` | `github` | `2026-12-12` | `286f0b8577b5f33a245cde14f57fcc8df3432802370ea60d0fb63b4655d19403` |
+| `html5-pre-newline-inner-comment` | `gfm` | `github` | `2026-12-12` | `76c6e3f590291804aa1e9e96f7976d2ddc138b8e9d19d21a0ca0476f9ed4ffa8` |
+| `html5-pre-newline-space-line` | `file` | `github` | `2026-12-12` | `15c52623093440044921277daa85e784a7750b6e781159735bb20e9729eb1eab` |
+| `html5-pre-newline-space-line-comment` | `gfm` | `github` | `2026-12-12` | `38bb9f10d9533b3bb253a634918e1bf028e5bbc01691f48844791c3cb0e60b96` |
+| `html5-quote-open-td-inside` | `file` | `github` | `2026-12-12` | `14656446ad19e6edf09845cff0ecd428141d227903fd99dcc6e46388baa899e3` |
+| `html5-quote-open-td-inside-comment` | `gfm` | `github` | `2026-12-12` | `cf9002532c068d2df7afe932c277da77ed9beb28f01ccb59d253b8e31fdb246a` |
+| `html5-quote-open-td` | `file` | `github` | `2026-12-12` | `bc6a4ee086614884d596c7f9d903f18deab21e7cfaddf534d4828a5a5585a67c` |
+| `html5-quote-open-td-comment` | `gfm` | `github` | `2026-12-12` | `1c5ee5dd3c26fa66acf4bb20869d9712024ed2cd13fe73f15c4bdfbdc4055f77` |
+| `html5-real-element-autolink` | `file` | `github` | `2026-12-12` | `e38da07df7c884f6b88e5e28fb0a382a16541b4eb59235aa3446032e8a80fa78` |
+| `html5-real-element-autolink-comment` | `gfm` | `github` | `2026-12-12` | `fd57d12516add7afcb51589349ddd56bde3228fbd739279fcd914edcb32f577d` |
+| `html5-unclosed-div-align-footnotes` | `file` | `github` | `2026-12-12` | `bdcea95f77ee561e13ef7d6ae07e9b70932b2cf9db6c34f2d327e73c89b4b002` |
+| `html5-unclosed-div-align-footnotes-comment` | `gfm` | `github` | `2026-12-12` | `e242cc2a75af7aa38f45d0e3d46e72d34ca54e28fa045a5104d943962848fa53` |
+| `html5-unclosed-div-footnotes` | `file` | `github` | `2026-12-12` | `ed591b8cc04549594b7b9f614d4a3d19c807e7eb036b3023df8acc6fb663b4f1` |
+| `html5-unclosed-div-footnotes-comment` | `gfm` | `github` | `2026-12-12` | `857e8eaac2de1fd598fa9629c9e6724904de691bc4017ee95f5a8fc75228158a` |
+| `html5-unclosed-select-then-para` | `file` | `github` | `2026-12-12` | `3ee440d2273c704e78322ec4f85298dfecd3bf2cee6622ccf2760e9f57003beb` |
+| `html5-unclosed-select-then-para-comment` | `gfm` | `github` | `2026-12-12` | `8c15e7b6ef2a327ed496b4ba9e935d93d67aaacfde9f1c2dee317cc4874bcd2e` |
+| `html5-unclosed-table-td-then-gfm-table` | `file` | `github` | `2026-12-12` | `bfc2519131a3f21b48e78ebb9349f2a6c826f95a686d9f0c8e7bab78b09aaf30` |
+| `html5-unclosed-table-td-then-gfm-table-comment` | `gfm` | `github` | `2026-12-12` | `fd52697858efca14fc4fdd10aa92aea239c2dc9be5750a8df87edb02ea69fc55` |
+| `html5-unclosed-table-then-gfm-table` | `file` | `github` | `2026-12-12` | `85caf8a58c277007aa1c93df5ec717be8cae69338c954b1fff414c708298cf01` |
+| `html5-unclosed-table-then-gfm-table-comment` | `gfm` | `github` | `2026-12-12` | `bccad254aaa71aa9e1146c4b1340dbce5db228f633b74169aaaf0c6e10df51e4` |
+| `html5-align-center-math-p` | `file` | `github` | `2026-12-12` | `54b70920ad1a6b46b26206e3aa73146beaf00fee557f164da3535acae4bafa21` |
+| `html5-align-center-math-p-comment` | `gfm` | `github` | `2026-12-12` | `7a9975d91fe077dda7d17eaf2920674191a826b1c54cfe7fa98408cdea649be5` |
+| `html5-align-center-math-tight` | `file` | `github` | `2026-12-12` | `bc284de81e106e8131ddb532f2ceace7b95e87510f2518f782ec4b5cc8ac4ff0` |
+| `html5-align-center-math-tight-comment` | `gfm` | `github` | `2026-12-12` | `3232fbc950841efcf688b7b521516529da1f2cfaf4a3bb3c75ed20753dfb1b36` |
+| `html5-align-center-math` | `file` | `github` | `2026-12-12` | `b962f36f6c3e4f2f8baf6a95996b7b678aaeb636ce15fd4840975179e26a825f` |
+| `html5-align-center-math-comment` | `gfm` | `github` | `2026-12-12` | `fcfe1bd62f946cd31e4238bc0cc7e62f02afa8354906340afeb857d033933ca3` |
+| `html5-bare-ul-content` | `file` | `github` | `2026-12-12` | `c2b40bc0bd91724be3de8b2c480f6ea0ae48a25e128e20d634339a6b9aa5a8ac` |
+| `html5-bare-ul-content-comment` | `gfm` | `github` | `2026-12-12` | `ec79996242a12eaccda22f7fb047ff0af90b7f6ac12af4dce4b85e0dec9c1fbc` |
+| `html5-bare-ul-md` | `file` | `github` | `2026-12-12` | `cddf7f7bc96f49e701c460b4194613183ef150971db8b3b5b4f84fde730be7b1` |
+| `html5-bare-ul-md-comment` | `gfm` | `github` | `2026-12-12` | `558d0921503da0dbe2ce5eb77f45eeae4e6d774f721d08f0d8bf2156917f9fd8` |
+| `github-text-ctl-cr-text` | `file` | `github` | `2026-12-12` | `af1d767edb0def34f6673a8235a6540147a0553344db97eac14e87d03b8a7c99` |
+| `github-text-ctl-cr-text-comment` | `gfm` | `github` | `2026-12-12` | `7bf2432b2b1ecf4e88ea0e6daef23a69de10daf45558d5e7018f4ec6e53d08dd` |
+| `github-text-ctl-crlf-attr` | `file` | `github` | `2026-12-12` | `5a179bc3185be0aa532be143764213a706201bbfee6e296aeb554a26faf5bf28` |
+| `github-text-ctl-crlf-attr-comment` | `gfm` | `github` | `2026-12-12` | `d2db836fdb6dbe2677a3e0ac463c930154deb727a85f4b94b41e8a3e2773cda7` |
+| `github-text-ctl-del-c1-attrs` | `file` | `github` | `2026-12-12` | `87b753233580318d34ca0e230da79d2758c360c9bdead577d1325abafdeaab65` |
+| `github-text-ctl-del-c1-attrs-comment` | `gfm` | `github` | `2026-12-12` | `e218295ecb2e120ba0a0efb471bb7fa699866e5001ea4148b31ebd693e1a9463` |
+| `github-text-ctl-ff-text` | `file` | `github` | `2026-12-12` | `df8e99dbfcfa0e32625235986e69672c8609e09b500fcd7121102acb82a5831e` |
+| `github-text-ctl-ff-text-comment` | `gfm` | `github` | `2026-12-12` | `b8c3e3ba5bb13588aab687c8505ce45cbd80e2049c7be9924922226f3e2eeac7` |
+| `github-text-ctl-in-attrs` | `file` | `github` | `2026-12-12` | `7a905f74d810ae5ea053878db1a102204add7931b6d230dd28a23f67391d45cb` |
+| `github-text-ctl-in-attrs-comment` | `gfm` | `github` | `2026-12-12` | `353bee76b5ff86d1493d7ddfbb35ab6441d4551166d4b6386961eab77cdd6087` |
+| `github-text-ctl-in-href-ff-cr` | `file` | `github` | `2026-12-12` | `d9c7c183de03411a02d9afe14348fd20f4b70813fdea9d614eef30040d820184` |
+| `github-text-ctl-in-href-ff-cr-comment` | `gfm` | `github` | `2026-12-12` | `6b8fea3a167749382353ce45d60406deee2b4a4e940e2dbc725e1cc0c7b3e682` |
+| `github-text-ctl-in-href-tab` | `file` | `github` | `2026-12-12` | `ba11f0c31ac6a097de45414c9e59452c2aa7a334bb5344a3fdeaf32f632bdd32` |
+| `github-text-ctl-in-href-tab-comment` | `gfm` | `github` | `2026-12-12` | `889a9dcc9cf097409e63498f217509a3069036be52670ad94a9b455225cd7a67` |
+| `github-text-ctl-tab-text` | `file` | `github` | `2026-12-12` | `31757877a2b0e091af690970a3b4e85ce024d521e7ed2da0d9b5cac57a04b5e8` |
+| `github-text-ctl-tab-text-comment` | `gfm` | `github` | `2026-12-12` | `e0a457486482330ea0a9770391ca19ea884a094be1d2348102485cf374699ce1` |
+| `github-text-id-name-case` | `file` | `github` | `2026-12-12` | `46361264b021664432adc0e84f1569ba395e1778a4ebad8a480facc15faab8e4` |
+| `github-text-id-name-case-comment` | `gfm` | `github` | `2026-12-12` | `6095b860961068c0ff2c424d38d14514f39dff5ead1decd9cb45935cf7f2197b` |
+| `github-text-id-unicode` | `file` | `github` | `2026-12-12` | `3363148eba5bcfffc73de90e92b1b586ee05ab6fc24141c9f4c1b695e479a067` |
+| `github-text-id-unicode-comment` | `gfm` | `github` | `2026-12-12` | `b0605f012f886fd1d72356effbcf37ddd9355af8fa608a4358de9beb4aa8a072` |
+| `html5-table-wrapper-caption` | `file` | `github` | `2026-12-12` | `a71fe4c4c3332c8b1b8752f5d837cb4a3190a148e096be3cd823edccbb717d5e` |
+| `html5-table-wrapper-caption-comment` | `gfm` | `github` | `2026-12-12` | `5c134c1a22830c3b9380665a77e9f25519edd7750eb6cf171c677081c4ef1256` |
+| `html5-table-wrapper` | `file` | `github` | `2026-12-12` | `eccd82140540e73e259d3c01c6f1ac21ba025b4ad16e233bdb31cfe23c9983f7` |
+| `html5-table-wrapper-comment` | `gfm` | `github` | `2026-12-12` | `4517c7d574bae40cceaba9a348ca54170d1db03a3a0dbd1012d0fac1f2f3dc4e` |
+| `html-tag-set-center-img` | `file` | `github` | `2026-12-12` | `a3b37eb77781e93c00822eaaaedfae47ea568fff48c0fe6a0d8332af195d9055` |
+| `html-tag-set-center-img-comment` | `gfm` | `github` | `2026-12-12` | `27cd016d5c81e77b41e115fb8c3a03aff3090ee16edcffefddb8955d5f8b1e46` |
+| `html-tag-set-figure-between` | `file` | `github` | `2026-12-12` | `9c39071eb06605550d59b4724c8e06fada4ffe0ebfcda6f4b3088d6fe97deb71` |
+| `html-tag-set-figure-between-comment` | `gfm` | `github` | `2026-12-12` | `e89cdedc383db456483f00fa2f500cfd03eff6aa39bc2200d8c0e6ba11b002f8` |
+| `html-tag-set-figure-first` | `file` | `github` | `2026-12-12` | `8f7a98ea8c6013bca9f75774f4e97556b324942de9c70740267b3376b2e3f253` |
+| `html-tag-set-figure-first-comment` | `gfm` | `github` | `2026-12-12` | `2fde0ee86d3a0d433241560f51c9b58f67fc4123ad04f1a5743adbfaae746e96` |
+| `html-tag-set-figure-last` | `file` | `github` | `2026-12-12` | `9e5d9f26341acc893f6c25f11f7a5e08b9906cc64a2082c6db09576bf5a4521b` |
+| `html-tag-set-figure-last-comment` | `gfm` | `github` | `2026-12-12` | `8ff1c60221c426f9af3f483c64c3a88210d953d3a9020afee8103cf6277ba0b2` |
+| `html-tag-set-figure-markdown` | `file` | `github` | `2026-12-12` | `34e1aa915f42d0e14d26215ab40aaccfff273ecbc3165b44f15c1e06701bf0d4` |
+| `html-tag-set-figure-markdown-comment` | `gfm` | `github` | `2026-12-12` | `d8c9b5c43b9d9aeb74644ea69dc990fcfd4aaf01f1aeefd6d662799d7aeb1eca` |
+| `html-tag-set-figure-none` | `file` | `github` | `2026-12-12` | `11cebcc113219a263c976fea5893e51abe852b1df09a638e5f19907417a4d20c` |
+| `html-tag-set-figure-none-comment` | `gfm` | `github` | `2026-12-12` | `6923a836447d3a4c658e8dbe54b971be7d2650d21a6cadfe4fd153b24023cf71` |
+| `html-tag-set-img-root` | `file` | `github` | `2026-12-12` | `2e57f037acc82c489c51563ea9049b17eea9d8d6651ac55280e39438a79fd409` |
+| `html-tag-set-img-root-comment` | `gfm` | `github` | `2026-12-12` | `27cd016d5c81e77b41e115fb8c3a03aff3090ee16edcffefddb8955d5f8b1e46` |
+| `html-tag-set-reach-beside-text-root` | `file` | `github` | `2026-12-12` | `0ce20dfd59db771f06cb6cc9dc0db799058c466afff472fc463371c6bf9ead68` |
+| `html-tag-set-reach-beside-text-root-comment` | `gfm` | `github` | `2026-12-12` | `dc7aac4ea2a4024c0ac8e10ba8ba80375759b95203487f663e6a3a7f54e952d8` |
+| `html-tag-set-reach-beside-text` | `file` | `github` | `2026-12-12` | `e1f7c5d6e2cf29e3eeb95b1f32c15862d74dc4886829f8e22ac680b8c107de5f` |
+| `html-tag-set-reach-beside-text-comment` | `gfm` | `github` | `2026-12-12` | `64b4eb18c5cad1cdef52816ac9031ba050bde6943617d7a37214882d0537824a` |
+| `html-tag-set-reach-blockquote` | `file` | `github` | `2026-12-12` | `3fe018fc03bf3c60925648bce0f433210e38c2e5f196fa1bf24728dbffb9a89c` |
+| `html-tag-set-reach-blockquote-comment` | `gfm` | `github` | `2026-12-12` | `261bddf58c902838ee92c2ade67cf6900e4dff45ad45e855e77c68d6b6a9cc98` |
+| `html-tag-set-reach-center-b` | `file` | `github` | `2026-12-12` | `93a3180b5ae839d690ae71b509c63a794d58aaf6ba6bfbc0c3e6cfcd1c6c63e1` |
+| `html-tag-set-reach-center-b-comment` | `gfm` | `github` | `2026-12-12` | `18555b9e1a4bdd854dc427c09c8b769938504122fdcd0d19a960878fbd37ceb5` |
+| `html-tag-set-reach-center-beside-text` | `file` | `github` | `2026-12-12` | `52fb2b4b1414d9de7914f3c70a72a59f97cbc2546b074e77fbf43c99477a850d` |
+| `html-tag-set-reach-center-beside-text-comment` | `gfm` | `github` | `2026-12-12` | `a104e7268e378919edc432ff0e26f45789361155736d2d62a70d5167b8aa1154` |
+| `html-tag-set-reach-center-linked` | `file` | `github` | `2026-12-12` | `a82914da7f8e4d8435b46eb3afb5ec8cb22e01099a3432876a8ddc9dfb3e613c` |
+| `html-tag-set-reach-center-linked-comment` | `gfm` | `github` | `2026-12-12` | `963ef1c3dd90b600c77800a9716845457f54d95d66d52c3561c57d24fc7b4475` |
+| `html-tag-set-reach-center-picture` | `file` | `github` | `2026-12-12` | `8227261191b9d6244f2aaad20ee6bc60f912cc305ccc417be5e5ae52365bf81b` |
+| `html-tag-set-reach-center-picture-comment` | `gfm` | `github` | `2026-12-12` | `a19d9791b65a75b6e063f17fb1eacded0a92dbe640935b307a9feddcdf46b662` |
+| `html-tag-set-reach-center-text` | `file` | `github` | `2026-12-12` | `e09f55f64780eb3e9cb93ee3a96a06a070b9c4901c6bf71d36578d765753c769` |
+| `html-tag-set-reach-center-text-comment` | `gfm` | `github` | `2026-12-12` | `f78e21e5656400918200dc775144a56580fb66ad4dc97a539456b91886cbd3b1` |
+| `html-tag-set-reach-center-two-imgs` | `file` | `github` | `2026-12-12` | `e8328d930b5340702bd9731bbb1d17285fc74d4dc52fc0a0ab185c0b42c086d6` |
+| `html-tag-set-reach-center-two-imgs-comment` | `gfm` | `github` | `2026-12-12` | `0152956344d3feb21a463fea69ea7d4bd44b40baec77bedb7f654249ce762063` |
+| `html-tag-set-reach-dd` | `file` | `github` | `2026-12-12` | `a4d1ae90da6174befa81523d29eff4acdc93ae7ed32aea57710b8071bc30e842` |
+| `html-tag-set-reach-dd-comment` | `gfm` | `github` | `2026-12-12` | `d4cb6569fa9acad918fadd7e7cc799bd60fda7c42be700a457d252a053cf0b06` |
+| `html-tag-set-reach-details` | `file` | `github` | `2026-12-12` | `dcf0a98e6390e0fc6ef80ba5866ef1a98f30c73b9e1b815bee08ef3e9ec2eb47` |
+| `html-tag-set-reach-details-comment` | `gfm` | `github` | `2026-12-12` | `09f8235965d3395f58bc73296636edc1efdc2a9ee274848b08ef3fb033118b01` |
+| `html-tag-set-reach-div` | `file` | `github` | `2026-12-12` | `986603caaa2fe52f218936ae302007eae848abb07dcaeed82b6d2affe54d9947` |
+| `html-tag-set-reach-div-comment` | `gfm` | `github` | `2026-12-12` | `97e5b98a4143866102ffff32181b6dfde917fd1aead5e410a97acd1374bc0fdb` |
+| `html-tag-set-reach-figure-text-img` | `file` | `github` | `2026-12-12` | `a159bc06b503aa1a38a4f9ed1cc2ee613f7f6342d47e202803b5bcbe5e5b8c48` |
+| `html-tag-set-reach-figure-text-img-comment` | `gfm` | `github` | `2026-12-12` | `a104e7268e378919edc432ff0e26f45789361155736d2d62a70d5167b8aa1154` |
+| `html-tag-set-reach-float-alone-tight` | `file` | `github` | `2026-12-12` | `4959e36f968bbf8e482f3875b1e6e3d99eabba17d83f3a664b810511e30b0f9d` |
+| `html-tag-set-reach-float-alone-tight-comment` | `gfm` | `github` | `2026-12-12` | `544e24b6139b7f517588c9a362e085b0f7f2a270cc1cf9b7f7c1ad30f2da20c7` |
+| `html-tag-set-reach-float-alone` | `file` | `github` | `2026-12-12` | `eb76f232861c4ac87984bec57e5e38e883057ef90b672a2c75099d546b160bdd` |
+| `html-tag-set-reach-float-alone-comment` | `gfm` | `github` | `2026-12-12` | `b7cd0d7f18c2294c43b02dd2e4bee041283c91b7be6e2b579507966b2c228b8f` |
+| `html-tag-set-reach-li` | `file` | `github` | `2026-12-12` | `4d9167894b7a25f2cad99d66af134bcd6a7d1a94758111682e541a70e121be12` |
+| `html-tag-set-reach-li-comment` | `gfm` | `github` | `2026-12-12` | `e49977b51102bbe194cf6226b457dac7377bc8d1260c8bd71262e8a9f4cc300b` |
+| `html-tag-set-reach-linked-root` | `file` | `github` | `2026-12-12` | `e2f245bbb4fc788bc3cb0fbf15e86a0cfbeddc9c06ad9f9d99c63a01ce7d533a` |
+| `html-tag-set-reach-linked-root-comment` | `gfm` | `github` | `2026-12-12` | `19a00dd75f569c8d966d6685a7a1b0974b6af3628502651dce506b27e12e0c88` |
+| `html-tag-set-reach-root-img-then-b` | `file` | `github` | `2026-12-12` | `7d3492f1cc10b19bd98795db365f10f41d9966f2bfe5ae19fac1c60c82de6f9d` |
+| `html-tag-set-reach-root-img-then-b-comment` | `gfm` | `github` | `2026-12-12` | `1a921bbaafa1edcca3d998f289c9582efaea26cf5ed6298e7c9145462191447f` |
+| `html-tag-set-reach-root-two-imgs` | `file` | `github` | `2026-12-12` | `0db25a72836a021b339dcbe9260f8f5b32e869e04e89de605d255f5004269830` |
+| `html-tag-set-reach-root-two-imgs-comment` | `gfm` | `github` | `2026-12-12` | `1801faf526e18adb09d273887a30c8be366d7ad3626836ca1714b5a0202181d1` |
+| `html-tag-set-reach-td` | `file` | `github` | `2026-12-12` | `fef610cdddc4487a5cc0bf28d63e57d9a44cf3e3b59e062c0701bb6c9c5dee24` |
+| `html-tag-set-reach-td-comment` | `gfm` | `github` | `2026-12-12` | `e5f6a32789ed7bd5fe71b7201b6e3f1a5ac9b8b57ac6b83e3095c6b2f4b9a6ab` |
+| `github-text-id-final-sigma` | `file` | `github` | `2026-12-12` | `b53a8ad9afc62d363923b7b91571c3baf4e9bf9dd66133ec81e9b9bb84463145` |
+| `github-text-id-final-sigma-comment` | `gfm` | `github` | `2026-12-12` | `cd578eeeebbad8a633f74f8ce56471824e1e2a2631e1961cd7d6d7cdf0f311bf` |
 
 ### Recorded Exceptions
 
-Fixtures where `MarkdownOptions.github()` or `MarkdownOptions.githubComment()` differs from GitHub by a serialization, budget or privacy difference no option removes. Each carries its engine output in `manifest.json` (`expectedEngineHtml`, or `expectedEngineSha256` of the normalized HTML for a large output), so the gate holds the engine to that output. The Area column is the fixture's `targetCard`, the area of the engine whose behaviour the fixture checks, which every fixture in the manifest names; it says where the difference lives, not that it will be removed. The Reason column says why the engine keeps its output.
+Fixtures whose engine output differs from GitHub's recording. Each carries its engine output in `manifest.json` (`expectedEngineHtml`, or `expectedEngineSha256` of the normalized HTML), so the gate holds the engine to that output. The Area column is the fixture's `targetCard`, the area of the engine whose behaviour the fixture checks; it says where the difference lives. The Reason column states the difference, or why the engine keeps its output.
 
 | Fixture ID | Area | Reason |
 | :--- | :--- | :--- |
+| `nested-links-html-block` | `engine-html-semantics` | GitHub writes the raw `div`'s first child with no newline after `<div>`; the engine keeps the source newline after `<div>`. |
+| `inline-unclosed-formatting-tag` | `engine-html-semantics` | GitHub carries the unclosed `<b>` over the next paragraph and reconstructs `<i>` around the final newline; the engine closes `<b>` and `<i>` at the end of each paragraph. |
+| `inline-crossed-formatting-tags` | `engine-html-semantics` | GitHub reconstructs the italic after the crossed `</b>`, giving `<i> italic</i>`; the engine leaves ` italic` outside any element. |
 | `emoji-image-only-octocat` | `engine-github-preset-emoji` | GitHub renders :octocat: as a remote githubassets.com <img>; image-only gemoji stay literal text to preserve remote-image privacy. |
 | `container-nesting-cap` | `engine-budgets` | maxNestingDepth defaults to 64 as a hostile-input guard, so deeper quotes parse as text while GitHub nests every level. The guard is deliberate, so the output differs from GitHub by design. |
 | `heading-slug-empty` | `engine-github-slugs-footnotes` | GitHub gives the third empty-slug heading (`### ***` after `#` and `## 😀`) no anchor and no markdown-heading wrapper; probes of the same text alone and after `#` give an anchor, so no single slug rule derives it. |
+| `html-multi-attr-align-blank-lines` | `engine-html-semantics` | GitHub writes `<p></p>` for the unmatched `</p>` after the right-aligned paragraph; the engine writes nothing for it. |
+| `html-unknown-block-elements` | `engine-html-semantics` | GitHub's file view removes `<video>` together with its fallback text, leaving `<p></p>`; the engine drops the tags and keeps the text. |
 | `html-pre-leading-newline` | `engine-html-core-model` | GitHub's HTML serializer drops the newline after <pre>; toHtml passes HTML blocks through verbatim. |
 | `html-named-entities-full` | `engine-html-core-model` | GitHub decodes named entities in HTML blocks; toHtml keeps the source text. |
 | `html-table-structure-and-rows` | `engine-html-core-model` | GitHub re-serializes HTML tables (caption, thead and whitespace); toHtml passes them through verbatim. Engine output is held as a SHA-256 of the normalized HTML because it is 36 KB; input is corpus/github/inputs/html-table-structure-and-rows.md. |
+| `html-details-no-summary` | `engine-html-semantics` | GitHub inserts `<summary>Details</summary>` into a `<details>` that has none; the engine writes the `<details>` without a summary. |
+| `html-img-control-and-bidi-attrs` | `engine-html-semantics` | GitHub replaces the U+0007 in the `title` with U+FFFD; the engine cuts the `title` at the control character. |
 | `html-deep-fragment-cap` | `engine-html-core-model` | GitHub's re-serialization drops newlines between tags; toHtml passes the fragment through verbatim. |
-| `copy-frontmatter-and-footnote-backlinks` | `engine-text-and-lines` | github.com's blob viewer handles frontmatter above /markdown, which renders <hr> and <h2>; github() extracts a FrontmatterNode. |
-| `frontmatter-nested-yaml` | `engine-flutter-block-builders` | github.com's blob viewer handles frontmatter above /markdown, which renders <hr> and <h2>; github() extracts a FrontmatterNode. |
+| `copy-frontmatter-and-footnote-backlinks` | `engine-text-and-lines` | GitHub's file view draws the YAML frontmatter as a table above the body; `github()` extracts it as a `FrontmatterNode`, which `toHtml` does not write. |
+| `nav-anchor-case-sensitivity` | `engine-flutter-navigation` | GitHub lowercases the author id after the `user-content-` prefix (`user-content-setup`); the engine keeps the author's case (`user-content-Setup`). |
+| `frontmatter-nested-yaml` | `engine-flutter-block-builders` | GitHub's file view draws the YAML frontmatter as a table, the nested map as a nested table; `github()` extracts it as a `FrontmatterNode`, which `toHtml` does not write. |
+| `html5-after-td` | `engine-html-semantics` | GitHub fosters the text between `</td>` and `<td>` before the table; the engine keeps it inside the row between the cells. |
+| `html5-after-td-comment` | `engine-html-semantics` | GitHub fosters the text between `</td>` and `<td>` before the table; the engine keeps it inside the row between the cells. |
+| `html5-br-p` | `engine-html-semantics` | GitHub turns `</br>` into `<br>` and splits `<b>x <div>y</div> z</b>` around the `div`, closing the paragraph before it and writing `<p></p>` for its own `</p>`; the engine drops `</br>` and keeps `x y z` in one `<b>` inside the paragraph. |
+| `html5-br-p-comment` | `engine-html-semantics` | GitHub turns `</br>` into `<br>` and splits `<b>x <div>y</div> z</b>` around the `div`, closing the paragraph before it and writing `<p></p>` for its own `</p>`; the engine drops `</br>` and keeps `x y z` in one `<b>` inside the paragraph. |
+| `html5-captions` | `engine-html-semantics` | GitHub draws a raw `<table>` inside a paragraph, a tight list item and an ATX heading as a table, closing the paragraph first, and fosters the caption-in-cell text before the table as `yCapC2`; the engine keeps only the text of those tables and leaves `C2y` inside the cell. |
+| `html5-captions-comment` | `engine-html-semantics` | GitHub draws a raw `<table>` inside a paragraph, a tight list item and an ATX heading as a table, closing the paragraph first, and fosters the caption-in-cell text before the table as `yCapC2`; the engine keeps only the text of those tables and leaves `C2y` inside the cell. |
+| `html5-cdata-pi` | `engine-html-semantics` | GitHub writes the text left after a CDATA section or a processing instruction that ends at the first `>` with `>` escaped (`]]&gt;`, `?&gt;`); the engine writes that text of the HTML block through as written. |
+| `html5-cdata-pi-comment` | `engine-html-semantics` | GitHub writes the text left after a CDATA section or a processing instruction that ends at the first `>` with `>` escaped (`]]&gt;`, `?&gt;`); the engine writes that text of the HTML block through as written. |
+| `html5-cell-markdown` | `engine-html-semantics` | GitHub keeps the Markdown after the blank line inside the open `<td>`; the engine closes the table at the end of its HTML block and draws the Markdown after it, with the second `<td>` left bare. |
+| `html5-cell-markdown-comment` | `engine-html-semantics` | GitHub keeps the Markdown after the blank line inside the open `<td>`; the engine closes the table at the end of its HTML block and draws the Markdown after it, with the second `<td>` left bare. |
+| `html5-entities` | `engine-html-semantics` | GitHub decodes character references in raw HTML text by HTML5's rules, legacy names without a semicolon included (`&amp c` gives `&`); the engine writes the references as the source spells them. |
+| `html5-entities-comment` | `engine-html-semantics` | GitHub decodes character references in raw HTML text by HTML5's rules, legacy names without a semicolon included (`&amp c` gives `&`); the engine writes the references as the source spells them. |
+| `html5-iframe-url` | `engine-html-semantics` | GitHub's file view autolinks the escaped text of the tag-filtered `<iframe>`, so the link text holds `&gt;` and the last `href` holds `&lt;/iframe&gt;`; the engine writes `>` in the link text and `&amp;lt;` in that `href`. |
+| `html5-iframe-url-comment` | `engine-html-semantics` | GitHub writes the text of the tag-filtered `<iframe>` with `>` escaped as `&gt;`; the engine writes `>` unescaped. |
+| `html5-list-open-td` | `engine-html-semantics` | GitHub keeps the rest of the document inside the unclosed `<td>`, starting the cell with `<p></p>`; the engine drops the table markup and continues the list after it. |
+| `html5-list-open-td-comment` | `engine-html-semantics` | GitHub keeps the rest of the document inside the unclosed `<td>`, starting the cell with `<p></p>`; the engine drops the table markup and continues the list after it. |
+| `html5-open-b` | `engine-html-semantics` | GitHub carries the `<b>` left open in the paragraph over the next paragraph; the engine closes it at the end of its paragraph. |
+| `html5-open-b-comment` | `engine-html-semantics` | GitHub carries the `<b>` left open in the paragraph over the next paragraph; the engine closes it at the end of its paragraph. |
+| `html5-table-in-table` | `engine-html-semantics` | GitHub closes the first table at a `<table>` that follows `</tr>` and starts a second table beside it; the engine nests the second table inside the first table's body. |
+| `html5-table-in-table-comment` | `engine-html-semantics` | GitHub closes the first table at a `<table>` that follows `</tr>` and starts a second table beside it; the engine nests the second table inside the first table's body. |
+| `html5-apos-attr` | `engine-html-semantics` | GitHub writes the decoded `'` in the `href` and wraps the root `<img>` in its own paragraph; the engine writes `&#x27;` in the `href` and leaves the `<img>` bare. |
+| `html5-apos-attr-comment` | `engine-html-semantics` | GitHub writes the decoded `'` in the `href` and wraps the root `<img>` in its own paragraph; the engine writes `&#x27;` in the `href` and leaves the `<img>` bare. |
+| `html5-bare-li-under-b-ol` | `engine-html-semantics` | GitHub reconstructs the open `<b>` inside the ordered list around the second item and carries it past the list over the next paragraph; the engine closes it inside the first item. |
+| `html5-bare-li-under-b-ol-comment` | `engine-html-semantics` | GitHub reconstructs the open `<b>` inside the ordered list around the second item and carries it past the list over the next paragraph; the engine closes it inside the first item. |
+| `html5-bare-li-under-b-ul` | `engine-html-semantics` | GitHub reconstructs the open `<b>` inside the unordered list around the second item and carries it past the list over the next paragraph; the engine closes it inside the first item. |
+| `html5-bare-li-under-b-ul-comment` | `engine-html-semantics` | GitHub reconstructs the open `<b>` inside the unordered list around the second item and carries it past the list over the next paragraph; the engine closes it inside the first item. |
+| `html5-gfm-cell-block` | `engine-html-semantics` | GitHub keeps the raw `<ul>` and `<div>` in the GFM pipe cells as block elements; the engine drops their tags and keeps only their text (`ax`, `bdc`). |
+| `html5-gfm-cell-block-comment` | `engine-html-semantics` | GitHub keeps the raw `<ul>` and `<div>` in the GFM pipe cells as block elements; the engine drops their tags and keeps only their text (`ax`, `bdc`). |
+| `html5-li-after-open-div-md` | `engine-html-semantics` | GitHub writes `</li>` directly after the `div` that the next `<li>` closes; the engine writes a newline between them. |
+| `html5-li-after-open-div-md-comment` | `engine-html-semantics` | GitHub writes `</li>` directly after the `div` that the next `<li>` closes; the engine writes a newline between them. |
+| `html5-numeric-refs` | `engine-html-semantics` | GitHub decodes numeric references in raw HTML by HTML5's rules (`&#65` gives `A`, `&#0;` gives U+FFFD, `&#x80;` gives `€`) and replaces the U+0080 a Markdown reference gives with U+FFFD; the engine writes the raw-HTML references as spelled and keeps U+0080. |
+| `html5-numeric-refs-comment` | `engine-html-semantics` | GitHub decodes numeric references in raw HTML by HTML5's rules (`&#65` gives `A`, `&#0;` gives U+FFFD, `&#x80;` gives `€`) and replaces the U+0080 a Markdown reference gives with U+FFFD; the engine writes the raw-HTML references as spelled and keeps U+0080. |
+| `html5-open-b-block-all` | `engine-html-semantics` | GitHub carries the `<b>` left open in the HTML block over every later block to the end of the document; the engine closes it at the end of its HTML block. |
+| `html5-open-b-block-all-comment` | `engine-html-semantics` | GitHub carries the `<b>` left open in the HTML block over every later block to the end of the document; the engine closes it at the end of its HTML block. |
+| `html5-open-b-block-fence` | `engine-html-semantics` | GitHub carries the `<b>` left open in the HTML block over the fenced code block and the paragraph after it; the engine closes it at the end of its HTML block. |
+| `html5-open-b-block-fence-comment` | `engine-html-semantics` | GitHub carries the `<b>` left open in the HTML block over the fenced code block and the paragraph after it; the engine closes it at the end of its HTML block. |
+| `html5-open-b-block-heading` | `engine-html-semantics` | GitHub carries the `<b>` left open in the HTML block over the heading and the paragraph after it; the engine closes it at the end of its HTML block. |
+| `html5-open-b-block-heading-comment` | `engine-html-semantics` | GitHub carries the `<b>` left open in the HTML block over the heading and the paragraph after it; the engine closes it at the end of its HTML block. |
+| `html5-open-b-block-list` | `engine-html-semantics` | GitHub carries the `<b>` left open in the HTML block over the list and the paragraph after it; the engine closes it at the end of its HTML block. |
+| `html5-open-b-block-list-comment` | `engine-html-semantics` | GitHub carries the `<b>` left open in the HTML block over the list and the paragraph after it; the engine closes it at the end of its HTML block. |
+| `html5-open-b-block-para` | `engine-html-semantics` | GitHub carries the `<b>` left open in the HTML block over both later paragraphs; the engine closes it at the end of its HTML block. |
+| `html5-open-b-block-para-comment` | `engine-html-semantics` | GitHub carries the `<b>` left open in the HTML block over both later paragraphs; the engine closes it at the end of its HTML block. |
+| `html5-open-b-block-quote` | `engine-html-semantics` | GitHub carries the `<b>` left open in the HTML block over the block quote and the paragraph after it; the engine closes it at the end of its HTML block. |
+| `html5-open-b-block-quote-comment` | `engine-html-semantics` | GitHub carries the `<b>` left open in the HTML block over the block quote and the paragraph after it; the engine closes it at the end of its HTML block. |
+| `html5-open-b-block-table` | `engine-html-semantics` | GitHub carries the `<b>` left open in the HTML block over the GFM table and the paragraph after it; the engine closes it at the end of its HTML block. |
+| `html5-open-b-block-table-comment` | `engine-html-semantics` | GitHub carries the `<b>` left open in the HTML block over the GFM table and the paragraph after it; the engine closes it at the end of its HTML block. |
+| `html5-raw-end-blockquote` | `engine-html-semantics` | GitHub closes the quote at the raw `</blockquote>`, so `still` follows at the top level; the engine keeps `still` inside the quote. |
+| `html5-raw-end-blockquote-comment` | `engine-html-semantics` | GitHub closes the quote at the raw `</blockquote>`, so `still` follows at the top level; the engine keeps `still` inside the quote. |
+| `html5-raw-end-div-align` | `engine-html-semantics` | GitHub closes the aligned `div` at the stray `</div>` and keeps `two` at the top level after it; the engine drops `two`. |
+| `html5-raw-end-div-align-comment` | `engine-html-semantics` | GitHub closes the aligned `div` at the stray `</div>` and keeps `two` at the top level after it; the engine drops `two`. |
+| `html5-raw-end-li` | `engine-html-semantics` | GitHub closes the item at the raw `</li>`, leaving `still` a bare child of the list between the items; the engine keeps `still` inside the first item. |
+| `html5-raw-end-li-comment` | `engine-html-semantics` | GitHub closes the item at the raw `</li>`, leaving `still` a bare child of the list between the items; the engine keeps `still` inside the first item. |
+| `html5-raw-end-ul` | `engine-html-semantics` | GitHub closes the inner list at the raw `</ul>`, and cmark's own end tags then close the outer item and list, so `<li>next</li>` stands bare at the top level; the engine keeps `still` in the inner item and `next` in the outer list. |
+| `html5-raw-end-ul-comment` | `engine-html-semantics` | GitHub closes the inner list at the raw `</ul>`, and cmark's own end tags then close the outer item and list, so `<li>next</li>` stands bare at the top level; the engine keeps `still` in the inner item and `next` in the outer list. |
+| `html5-select` | `engine-html-semantics` | GitHub drops the `<b>` inside `<select>` and keeps its text; the engine keeps the `<b>` element. |
+| `html5-select-comment` | `engine-html-semantics` | GitHub drops the `<b>` inside `<select>` and keeps its text; the engine keeps the `<b>` element. |
+| `html5-star-b` | `engine-html-semantics` | GitHub reconstructs `<b>` after the emphasis closes (`<b> c</b>`) and carries it over the next paragraph; the engine leaves ` c` bare and ends `<b>` inside the emphasis. |
+| `html5-star-b-comment` | `engine-html-semantics` | GitHub reconstructs `<b>` after the emphasis closes (`<b> c</b>`) and carries it over the next paragraph; the engine leaves ` c` bare and ends `<b>` inside the emphasis. |
+| `html5-td-in-b-table` | `engine-html-semantics` | GitHub fosters an empty `<b></b>` before the table and keeps the cell normal; the engine keeps the `<b>` inside the row around the cell. |
+| `html5-td-in-b-table-comment` | `engine-html-semantics` | GitHub fosters an empty `<b></b>` before the table and keeps the cell normal; the engine keeps the `<b>` inside the row around the cell. |
+| `html5-uri-escape` | `engine-html-semantics` | GitHub writes `href` and `src` values as the author wrote them and wraps each root `<img>` in its own paragraph; the engine percent-encodes spaces and non-ASCII characters, leaves the root images bare and gives the inline images an empty `alt`. |
+| `html5-uri-escape-comment` | `engine-html-semantics` | GitHub writes `href` and `src` values as the author wrote them and wraps each root `<img>` in its own paragraph; the engine percent-encodes spaces and non-ASCII characters, leaves the root images bare and gives the inline images an empty `alt`. |
+| `html5-c0-literal` | `engine-html-semantics` | GitHub replaces U+0001, U+0007 and U+007F, literal or referenced, with U+FFFD in Markdown text and raw HTML; the engine keeps the characters and writes the raw-HTML references as spelled. |
+| `html5-c0-literal-comment` | `engine-html-semantics` | GitHub replaces U+0001, U+0007 and U+007F, literal or referenced, with U+FFFD in Markdown text and raw HTML; the engine keeps the characters and writes the raw-HTML references as spelled. |
+| `html5-c1-literal` | `engine-html-semantics` | GitHub replaces U+0080, U+0085 and U+009F with U+FFFD in every text, maps the C1 references in raw HTML through windows-1252 (`€`, `…`, `Ÿ`) and wraps the root `<img>` in its own paragraph; the engine keeps the C1 characters, writes the raw-HTML references as spelled and leaves the `<img>` bare. |
+| `html5-c1-literal-comment` | `engine-html-semantics` | GitHub replaces U+0080, U+0085 and U+009F with U+FFFD in every text, maps the C1 references in raw HTML through windows-1252 (`€`, `…`, `Ÿ`) and wraps the root `<img>` in its own paragraph; the engine keeps the C1 characters, writes the raw-HTML references as spelled and leaves the `<img>` bare. |
+| `html5-open-a-href-then-link` | `engine-html-semantics` | GitHub writes the paragraph directly after the closed `</a>` with no newline between; the engine writes a newline there. |
+| `html5-open-a-href-then-link-comment` | `engine-html-semantics` | GitHub writes the paragraph directly after the closed `</a>` with no newline between; the engine writes a newline there. |
+| `html5-open-a-name-then-link` | `engine-html-semantics` | GitHub writes the paragraph directly after the closed `</a>` with no newline between; the engine writes a newline there. |
+| `html5-open-a-name-then-link-comment` | `engine-html-semantics` | GitHub writes the paragraph directly after the closed `</a>` with no newline between; the engine writes a newline there. |
+| `html5-open-a-name-then-para` | `engine-html-semantics` | GitHub's open `<a name>` takes in the rest of the document; the engine closes it at the end of its HTML block. |
+| `html5-open-a-name-then-para-comment` | `engine-html-semantics` | GitHub's open `<a name>` takes in the rest of the document; the engine closes it at the end of its HTML block. |
+| `html5-open-a-title-then-link` | `engine-html-semantics` | GitHub removes an `<a>` with neither `href` nor `name` and keeps its content; the engine keeps the `<a title>`. |
+| `html5-open-a-title-then-link-comment` | `engine-html-semantics` | GitHub removes an `<a>` with neither `href` nor `name` and keeps its content; the engine keeps the `<a title>`. |
+| `html5-pre-newline-1-then-caption` | `engine-html-semantics` | GitHub drops the line feed after `<pre>` in a block where it also repairs a caption; the engine keeps it. |
+| `html5-pre-newline-1-then-caption-comment` | `engine-html-semantics` | GitHub drops the line feed after `<pre>` in a block where it also repairs a caption; the engine keeps it. |
+| `html5-pre-newline-1` | `engine-html-semantics` | GitHub drops the line feed after `<pre>`; the engine keeps it. |
+| `html5-pre-newline-1-comment` | `engine-html-semantics` | GitHub drops the line feed after `<pre>`; the engine keeps it. |
+| `html5-pre-newline-2-after-caption-block` | `engine-html-semantics` | GitHub's `<pre>` takes in the next paragraph and writes `<p></p>` for that paragraph's own end tag; the engine closes the `<pre>` at the end of its HTML block and draws `line` as a paragraph after it. |
+| `html5-pre-newline-2-after-caption-block-comment` | `engine-html-semantics` | GitHub's `<pre>` takes in the next paragraph and writes `<p></p>` for that paragraph's own end tag; the engine closes the `<pre>` at the end of its HTML block and draws `line` as a paragraph after it. |
+| `html5-pre-newline-2-after-caption-line` | `engine-html-semantics` | GitHub's `<pre>` takes in the next paragraph and writes `<p></p>` for that paragraph's own end tag; the engine closes the `<pre>` at the end of its HTML block and draws `line` as a paragraph after it. |
+| `html5-pre-newline-2-after-caption-line-comment` | `engine-html-semantics` | GitHub's `<pre>` takes in the next paragraph and writes `<p></p>` for that paragraph's own end tag; the engine closes the `<pre>` at the end of its HTML block and draws `line` as a paragraph after it. |
+| `html5-pre-newline-2-then-caption` | `engine-html-semantics` | GitHub drops both leading line feeds after `<pre>` in a block where it also repairs a caption; the engine keeps them. |
+| `html5-pre-newline-2-then-caption-comment` | `engine-html-semantics` | GitHub drops both leading line feeds after `<pre>` in a block where it also repairs a caption; the engine keeps them. |
+| `html5-pre-newline-2` | `engine-html-semantics` | GitHub drops both leading line feeds after `<pre>`; the engine keeps them. |
+| `html5-pre-newline-2-comment` | `engine-html-semantics` | GitHub drops both leading line feeds after `<pre>`; the engine keeps them. |
+| `html5-pre-newline-3` | `engine-html-semantics` | GitHub drops all three leading line feeds after `<pre>`; the engine keeps them. |
+| `html5-pre-newline-3-comment` | `engine-html-semantics` | GitHub drops all three leading line feeds after `<pre>`; the engine keeps them. |
+| `html5-pre-newline-5` | `engine-html-semantics` | GitHub drops three of the five leading line feeds after `<pre>`; the engine keeps all five. |
+| `html5-pre-newline-5-comment` | `engine-html-semantics` | GitHub drops three of the five leading line feeds after `<pre>`; the engine keeps all five. |
+| `html5-pre-newline-indent` | `engine-html-semantics` | GitHub drops both leading line feeds after `<pre>` and keeps the indent of the line; the engine keeps the line feeds. |
+| `html5-pre-newline-indent-comment` | `engine-html-semantics` | GitHub drops both leading line feeds after `<pre>` and keeps the indent of the line; the engine keeps the line feeds. |
+| `html5-pre-newline-inner` | `engine-html-semantics` | GitHub drops both leading line feeds after `<pre>` and keeps the interior blank lines; the engine keeps the leading line feeds too. |
+| `html5-pre-newline-inner-comment` | `engine-html-semantics` | GitHub drops both leading line feeds after `<pre>` and keeps the interior blank lines; the engine keeps the leading line feeds too. |
+| `html5-pre-newline-space-line` | `engine-html-semantics` | GitHub drops the line feed after `<pre>` and stops at the line of spaces; the engine keeps that line feed. |
+| `html5-pre-newline-space-line-comment` | `engine-html-semantics` | GitHub drops the line feed after `<pre>` and stops at the line of spaces; the engine keeps that line feed. |
+| `html5-quote-open-td-inside` | `engine-html-semantics` | GitHub keeps the quoted paragraph and the later paragraphs inside the cell opened in the quote, so the quote takes in the rest of the document; the engine closes the table and the quote at the end of their blocks. |
+| `html5-quote-open-td-inside-comment` | `engine-html-semantics` | GitHub keeps the quoted paragraph and the later paragraphs inside the cell opened in the quote, so the quote takes in the rest of the document; the engine closes the table and the quote at the end of their blocks. |
+| `html5-quote-open-td` | `engine-html-semantics` | GitHub keeps the later paragraphs inside the cell opened in the quote, so the quote takes in the rest of the document; the engine closes the table and the quote at the end of their blocks. |
+| `html5-quote-open-td-comment` | `engine-html-semantics` | GitHub keeps the later paragraphs inside the cell opened in the quote, so the quote takes in the rest of the document; the engine closes the table and the quote at the end of their blocks. |
+| `html5-unclosed-div-align-footnotes` | `engine-html-semantics` | GitHub's unclosed `<div align>` takes in the rest of the document, the footnote section included; the engine closes it at the end of its HTML block. |
+| `html5-unclosed-div-align-footnotes-comment` | `engine-html-semantics` | GitHub's unclosed `<div align>` takes in the rest of the document, the footnote section included; the engine closes it at the end of its HTML block. |
+| `html5-unclosed-div-footnotes` | `engine-html-semantics` | GitHub's unclosed `<div>` takes in the rest of the document, the footnote section included; the engine closes it at the end of its HTML block. |
+| `html5-unclosed-div-footnotes-comment` | `engine-html-semantics` | GitHub's unclosed `<div>` takes in the rest of the document, the footnote section included; the engine closes it at the end of its HTML block. |
+| `html5-unclosed-select-then-para` | `engine-html-semantics` | GitHub's unclosed `<select>` takes the later paragraphs into one `<p>`, dropping their tags and keeping their text joined by newlines; the engine closes the `<select>` at the end of its block and draws the paragraphs. |
+| `html5-unclosed-select-then-para-comment` | `engine-html-semantics` | GitHub's unclosed `<select>` takes the later paragraphs into one `<p>`, dropping their tags and keeping their text joined by newlines; the engine closes the `<select>` at the end of its block and draws the paragraphs. |
+| `html5-unclosed-table-td-then-gfm-table` | `engine-html-semantics` | GitHub keeps the GFM table and the paragraph inside the unclosed `<td>`; the engine closes the raw table at the end of its HTML block and draws them after it. |
+| `html5-unclosed-table-td-then-gfm-table-comment` | `engine-html-semantics` | GitHub keeps the GFM table and the paragraph inside the unclosed `<td>`; the engine closes the raw table at the end of its HTML block and draws them after it. |
+| `html5-unclosed-table-then-gfm-table` | `engine-html-semantics` | GitHub writes the GFM table directly after the empty raw table with no newline between; the engine writes a newline there. |
+| `html5-unclosed-table-then-gfm-table-comment` | `engine-html-semantics` | GitHub writes the GFM table directly after the empty raw table with no newline between; the engine writes a newline there. |
+| `html5-align-center-math-tight` | `engine-html-semantics` | GitHub typesets `$$x$$` inside the unclosed `<p align=center>` as display math; the engine keeps `$$x$$` as raw HTML text. |
+| `html5-align-center-math-tight-comment` | `engine-html-semantics` | GitHub typesets `$$x$$` inside the unclosed `<p align=center>` as display math; the engine keeps `$$x$$` as raw HTML text. |
+| `html5-align-center-math` | `engine-html-semantics` | GitHub writes the display math directly after the empty aligned paragraph with no newline between; the engine writes a newline there. |
+| `html5-align-center-math-comment` | `engine-html-semantics` | GitHub writes the display math directly after the empty aligned paragraph with no newline between; the engine writes a newline there. |
+| `html5-bare-ul-md` | `engine-html-semantics` | GitHub keeps the Markdown paragraphs and the item inside the unclosed raw `<ul>`; the engine closes the `<ul>` at the end of its HTML block and draws them after it. |
+| `html5-bare-ul-md-comment` | `engine-html-semantics` | GitHub keeps the Markdown paragraphs and the item inside the unclosed raw `<ul>`; the engine closes the `<ul>` at the end of its HTML block and draws them after it. |
+| `github-text-ctl-del-c1-attrs` | `engine-html-semantics` | GitHub replaces U+007F and U+0085 in `href`, `id` and `name` with U+FFFD; the engine percent-encodes them in `href` and drops them from `id` and `name`. |
+| `github-text-ctl-del-c1-attrs-comment` | `engine-html-semantics` | GitHub replaces U+007F and U+0085 in `href`, `id` and `name` with U+FFFD; the engine percent-encodes them in `href` and drops them from `id` and `name`. |
+| `github-text-ctl-ff-text` | `engine-html-semantics` | GitHub keeps the form feed in the `title` attribute; the engine cuts the attribute value at the form feed. |
+| `github-text-ctl-ff-text-comment` | `engine-html-semantics` | GitHub keeps the form feed in the `title` attribute; the engine cuts the attribute value at the form feed. |
+| `github-text-ctl-in-attrs` | `engine-html-semantics` | GitHub replaces the C0 controls in `href`, `src`, `id` and `name` with U+FFFD, keeps the `div`'s `name` and wraps the root `<img>` in its own paragraph; the engine cuts each value at the control character, drops the `div`'s `name` and leaves the `<img>` bare. |
+| `github-text-ctl-in-attrs-comment` | `engine-html-semantics` | GitHub replaces the C0 controls in `href`, `src`, `id` and `name` with U+FFFD, keeps the `div`'s `name` and wraps the root `<img>` in its own paragraph; the engine cuts each value at the control character, drops the `div`'s `name` and leaves the `<img>` bare. |
+| `github-text-ctl-in-href-ff-cr` | `engine-html-semantics` | GitHub keeps a form feed in `href`, `id` and `name` and writes a carriage return there as a line feed; the engine cuts the values at the form feed and percent-encodes the line feed in `href`. |
+| `github-text-ctl-in-href-ff-cr-comment` | `engine-html-semantics` | GitHub keeps a form feed in `href`, `id` and `name` and writes a carriage return there as a line feed; the engine cuts the values at the form feed and percent-encodes the line feed in `href`. |
+| `github-text-ctl-in-href-tab` | `engine-html-semantics` | GitHub keeps the tabs in `href`, empties the `src` of an `<img>` that holds a tab and wraps that root image in its own paragraph; the engine percent-encodes the tabs in `href` and keeps the image bare with its `src`. |
+| `github-text-ctl-in-href-tab-comment` | `engine-html-semantics` | GitHub keeps the tabs in `href`, empties the `src` of an `<img>` that holds a tab and wraps that root image in its own paragraph; the engine percent-encodes the tabs in `href` and keeps the image bare with its `src`. |
+| `github-text-id-name-case` | `engine-html-semantics` | GitHub lowercases author `id` and `name` values after the `user-content-` prefix; the engine keeps the author's case. |
+| `github-text-id-name-case-comment` | `engine-html-semantics` | GitHub lowercases author `id` and `name` values after the `user-content-` prefix; the engine keeps the author's case. |
+| `github-text-id-unicode` | `engine-html-semantics` | GitHub lowercases author ids by full Unicode case mapping (`ÉTÉ` gives `été`, `İ` gives `i` and U+0307); the engine keeps the author's case. |
+| `github-text-id-unicode-comment` | `engine-html-semantics` | GitHub lowercases author ids by full Unicode case mapping (`ÉTÉ` gives `été`, `İ` gives `i` and U+0307); the engine keeps the author's case. |
+| `html-tag-set-center-img` | `engine-html-semantics` | GitHub wraps the `<img>` left at the root once `<center>` is dropped in its own paragraph; the engine leaves the image bare. |
+| `html-tag-set-center-img-comment` | `engine-html-semantics` | GitHub wraps the `<img>` left at the root once `<center>` is dropped in its own paragraph; the engine leaves the image bare. |
+| `html-tag-set-figure-between` | `engine-html-semantics` | GitHub drops `<figure>` and `<figcaption>`, wraps each image in its own paragraph and keeps the caption text bare between them; the engine keeps the `figure` and moves the caption after both images. |
+| `html-tag-set-figure-between-comment` | `engine-html-semantics` | GitHub drops `<figure>` and `<figcaption>`, wraps each image in its own paragraph and keeps the caption text bare between them; the engine keeps the `figure` and moves the caption after both images. |
+| `html-tag-set-figure-first` | `engine-html-semantics` | GitHub drops `<figure>` and `<figcaption>`, keeps the caption text bare and wraps the image in its own paragraph after it; the engine keeps the `figure` and moves the caption after the image. |
+| `html-tag-set-figure-first-comment` | `engine-html-semantics` | GitHub drops `<figure>` and `<figcaption>`, keeps the caption text bare and wraps the image in its own paragraph after it; the engine keeps the `figure` and moves the caption after the image. |
+| `html-tag-set-figure-last` | `engine-html-semantics` | GitHub drops `<figure>` and `<figcaption>`, wraps the image in its own paragraph and keeps the caption text bare after it; the engine keeps the `figure` and its caption. |
+| `html-tag-set-figure-last-comment` | `engine-html-semantics` | GitHub drops `<figure>` and `<figcaption>`, wraps the image in its own paragraph and keeps the caption text bare after it; the engine keeps the `figure` and its caption. |
+| `html-tag-set-figure-markdown` | `engine-html-semantics` | GitHub drops `<figure>` and `<figcaption>` around the Markdown image paragraph and keeps the caption text bare; the engine keeps the `figure` and its caption. |
+| `html-tag-set-figure-markdown-comment` | `engine-html-semantics` | GitHub drops `<figure>` and `<figcaption>` around the Markdown image paragraph and keeps the caption text bare; the engine keeps the `figure` and its caption. |
+| `html-tag-set-figure-none` | `engine-html-semantics` | GitHub drops `<figure>` and wraps the image in its own paragraph; the engine keeps the `figure` with the image bare inside it. |
+| `html-tag-set-figure-none-comment` | `engine-html-semantics` | GitHub drops `<figure>` and wraps the image in its own paragraph; the engine keeps the `figure` with the image bare inside it. |
+| `html-tag-set-img-root` | `engine-html-semantics` | GitHub wraps the root `<img>` in its own paragraph; the engine leaves the image bare. |
+| `html-tag-set-img-root-comment` | `engine-html-semantics` | GitHub wraps the root `<img>` in its own paragraph; the engine leaves the image bare. |
+| `html-tag-set-reach-center-beside-text` | `engine-html-semantics` | GitHub wraps the root `<img>` beside text in its own paragraph, splitting the bare text; the engine leaves the image inline in the text. |
+| `html-tag-set-reach-center-beside-text-comment` | `engine-html-semantics` | GitHub wraps the root `<img>` beside text in its own paragraph, splitting the bare text; the engine leaves the image inline in the text. |
+| `html-tag-set-reach-center-two-imgs` | `engine-html-semantics` | GitHub wraps each of the two root images in its own paragraph; the engine leaves both bare. |
+| `html-tag-set-reach-center-two-imgs-comment` | `engine-html-semantics` | GitHub wraps each of the two root images in its own paragraph; the engine leaves both bare. |
+| `html-tag-set-reach-div` | `engine-html-semantics` | GitHub writes the image directly after `<div>`; the engine writes a newline after `<div>`. |
+| `html-tag-set-reach-div-comment` | `engine-html-semantics` | GitHub writes the image directly after `<div>`; the engine writes a newline after `<div>`. |
+| `html-tag-set-reach-figure-text-img` | `engine-html-semantics` | GitHub drops `<figure>` and wraps the `<img>` beside text in its own paragraph, splitting the bare text; the engine keeps the `figure` with the image inline in the text. |
+| `html-tag-set-reach-figure-text-img-comment` | `engine-html-semantics` | GitHub drops `<figure>` and wraps the `<img>` beside text in its own paragraph, splitting the bare text; the engine keeps the `figure` with the image inline in the text. |
+| `html-tag-set-reach-float-alone-tight` | `engine-html-semantics` | GitHub wraps the floated root `<img>` in its own paragraph and leaves the next line of the block bare; the engine leaves the image bare. |
+| `html-tag-set-reach-float-alone-tight-comment` | `engine-html-semantics` | GitHub wraps the floated root `<img>` in its own paragraph and leaves the next line of the block bare; the engine leaves the image bare. |
+| `html-tag-set-reach-float-alone` | `engine-html-semantics` | GitHub wraps the floated root `<img>` in its own paragraph; the engine leaves the image bare. |
+| `html-tag-set-reach-float-alone-comment` | `engine-html-semantics` | GitHub wraps the floated root `<img>` in its own paragraph; the engine leaves the image bare. |
+| `html-tag-set-reach-root-img-then-b` | `engine-html-semantics` | GitHub wraps the root `<img>` in its own paragraph and leaves the `<b>` line of the block bare; the engine leaves the image bare. |
+| `html-tag-set-reach-root-img-then-b-comment` | `engine-html-semantics` | GitHub wraps the root `<img>` in its own paragraph and leaves the `<b>` line of the block bare; the engine leaves the image bare. |
+| `html-tag-set-reach-root-two-imgs` | `engine-html-semantics` | GitHub wraps each of the two root images in its own paragraph; the engine leaves both bare. |
+| `html-tag-set-reach-root-two-imgs-comment` | `engine-html-semantics` | GitHub wraps each of the two root images in its own paragraph; the engine leaves both bare. |
+| `github-text-id-final-sigma` | `engine-html-semantics` | GitHub lowercases the author id `ΟΔΟΣ` to `οδοσ`, with no final-sigma form; the engine keeps `ΟΔΟΣ`. |
+| `github-text-id-final-sigma-comment` | `engine-html-semantics` | GitHub lowercases the author id `ΟΔΟΣ` to `οδοσ`, with no final-sigma form; the engine keeps `ΟΔΟΣ`. |
 
 ### Comparison Normalizer Rules
 

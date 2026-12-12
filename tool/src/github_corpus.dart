@@ -7,14 +7,20 @@ import 'sha256.dart';
 const String defaultGithubManifestPath = 'corpus/github/manifest.json';
 
 /// Supported fixture capture modes in `corpus/github/manifest.json`
-/// (`file`, `markdown`, or `gfm`) mapped to the upstream HTML source for each
-/// mode.
+/// (`file` or `gfm`) mapped to the upstream HTML source for each mode.
 const Map<String, String> githubCorpusModeSources = <String, String>{
   'file':
       'the repository file view, read back through the contents API '
       '(`Accept: application/vnd.github.html`)',
-  'markdown': '`POST /markdown` with `mode=markdown`',
   'gfm': '`POST /markdown` with `mode=gfm`',
+};
+
+/// The preset each capture mode is compared with, by name: `file` fixtures
+/// with `MarkdownOptions.github()` and `gfm` fixtures with
+/// `MarkdownOptions.githubComment()` (`defaultOptionsForGithubFixture`).
+const Map<String, String> githubCorpusModePresets = <String, String>{
+  'file': 'MarkdownOptions.github()',
+  'gfm': 'MarkdownOptions.githubComment()',
 };
 
 /// Supported fixture capture modes, in [githubCorpusModeSources] order.
@@ -29,13 +35,36 @@ const String githubApiVersion = '2022-11-28';
 const String githubReferenceHeading =
     '## GitHub Renderer Corpus (`corpus/github/`)';
 
-/// Formats [githubCorpusModes] in [githubCorpusModeSources] order for
-/// validation messages.
-String describeGithubCorpusModes() {
-  final List<String> quoted = githubCorpusModeSources.keys
-      .map((String mode) => '`$mode`')
-      .toList(growable: false);
-  return '${quoted.sublist(0, quoted.length - 1).join(', ')}, or ${quoted.last}';
+/// Subsection heading under [githubReferenceHeading] listing every fixture
+/// with a `recordedException`, written by [renderGithubReferenceSection].
+const String githubRecordedExceptionsHeading = '### Recorded Exceptions';
+
+/// Paragraph under [githubRecordedExceptionsHeading] that says what its table
+/// holds.
+const String githubRecordedExceptionsIntro =
+    'Fixtures whose engine output differs from GitHub\'s recording. Each '
+    'carries its engine output in `manifest.json` (`expectedEngineHtml`, or '
+    '`expectedEngineSha256` of the normalized HTML), so the gate holds the '
+    'engine to that output. The Area column is the fixture\'s `targetCard`, '
+    'the area of the engine whose behaviour the fixture checks; it says where '
+    'the difference lives. The Reason column states the difference, or why '
+    'the engine keeps its output.';
+
+/// Formats each mode of [modePresets] in its order with the preset it names,
+/// for validation messages; [modePresets] defaults to
+/// [githubCorpusModePresets], whose keys are [githubCorpusModes].
+String describeGithubCorpusModes({
+  Map<String, String> modePresets = githubCorpusModePresets,
+}) {
+  final List<String> described = <String>[
+    for (final MapEntry<String, String> entry in modePresets.entries)
+      '`${entry.key}`, compared with `${entry.value}`',
+  ];
+  if (described.length == 1) {
+    return described.single;
+  }
+  return '${described.sublist(0, described.length - 1).join(', ')}, or '
+      '${described.last}';
 }
 
 /// Single fixture entry in `corpus/github/manifest.json`.
@@ -367,26 +396,48 @@ GithubReferenceRow? extractGithubReferenceRow(
   return null;
 }
 
-String? _extractGithubReferenceSectionSlice(String referenceContent) {
+/// Matches the end of the generated GitHub corpus span: the next `---` rule,
+/// `## ` heading, or `### ` heading other than
+/// [githubRecordedExceptionsHeading]. A hand-written subsection after the
+/// generated ones starts with such a `### ` heading, so it lies outside the
+/// span.
+final RegExp _githubGeneratedSectionEnd = RegExp(
+  '\\n---\\n|\\n## |'
+  '\\n(?!${RegExp.escape(githubRecordedExceptionsHeading)}\\n)### ',
+);
+
+/// The generated span of [referenceContent], from [githubReferenceHeading] to
+/// [_githubGeneratedSectionEnd] or the end of the text, or `null` when the
+/// heading is absent. Reading rows and counts, the drift check and the
+/// rewrite all take this span.
+({int start, int end})? _githubGeneratedSectionSpan(String referenceContent) {
   final int headingIndex = referenceContent.indexOf(githubReferenceHeading);
   if (headingIndex == -1) {
     return null;
   }
   final int afterHeading = headingIndex + githubReferenceHeading.length;
-  final RegExp nextBoundary = RegExp(r'\n---\n|\n## ', multiLine: true);
-  final RegExpMatch? boundaryMatch = nextBoundary.firstMatch(
+  final RegExpMatch? boundaryMatch = _githubGeneratedSectionEnd.firstMatch(
     referenceContent.substring(afterHeading),
   );
-  if (boundaryMatch == null) {
-    return referenceContent.substring(headingIndex);
-  }
-  return referenceContent.substring(
-    headingIndex,
-    afterHeading + boundaryMatch.start,
+  return (
+    start: headingIndex,
+    end: boundaryMatch == null
+        ? referenceContent.length
+        : afterHeading + boundaryMatch.start,
   );
 }
 
-/// Renders the `## GitHub Renderer Corpus` Markdown section for `REFERENCE.md`.
+String? _extractGithubReferenceSectionSlice(String referenceContent) {
+  final ({int start, int end})? span = _githubGeneratedSectionSpan(
+    referenceContent,
+  );
+  return span == null ? null : referenceContent.substring(span.start, span.end);
+}
+
+/// Renders the `## GitHub Renderer Corpus` Markdown section for `REFERENCE.md`:
+/// the capture summary, one digest row per fixture, and, when any fixture
+/// holds a `recordedException`, the [githubRecordedExceptionsHeading]
+/// subsection with one row per exception.
 String renderGithubReferenceSection(GithubCorpusManifest manifest) {
   int capturedCount = 0;
   for (final GithubCorpusFixture f in manifest.fixtures) {
@@ -426,11 +477,40 @@ String renderGithubReferenceSection(GithubCorpusManifest manifest) {
       '| `${fixture.id}` | `$recordedMode` | `${fixture.authority}` | `$date` | `$sha` |',
     );
   }
+
+  final List<GithubCorpusFixture> exceptions = <GithubCorpusFixture>[
+    for (final GithubCorpusFixture fixture in manifest.fixtures)
+      if (fixture.recordedException != null &&
+          fixture.recordedException!.trim().isNotEmpty)
+        fixture,
+  ];
+  if (exceptions.isNotEmpty) {
+    out
+      ..writeln()
+      ..writeln(githubRecordedExceptionsHeading)
+      ..writeln()
+      ..writeln(githubRecordedExceptionsIntro)
+      ..writeln()
+      ..writeln('| Fixture ID | Area | Reason |')
+      ..writeln('| :--- | :--- | :--- |');
+    for (final GithubCorpusFixture fixture in exceptions) {
+      final String reason = fixture.recordedException!
+          .trim()
+          .replaceAll(RegExp(r'\s*\n\s*'), ' ')
+          .replaceAll('|', r'\|');
+      out.writeln('| `${fixture.id}` | `${fixture.targetCard}` | $reason |');
+    }
+  }
   return out.toString().trimRight();
 }
 
 /// Replaces or appends the `## GitHub Renderer Corpus` section in
 /// [referenceContent] with fresh rows from [manifest].
+///
+/// The rewritten span is [_githubGeneratedSectionSpan], the span
+/// [verifyGithubCorpusIntegrity] compares with [renderGithubReferenceSection],
+/// so a hand-written subsection after the generated ones stays as written,
+/// one blank line after them.
 String updateReferenceMarkdownGithubSection(
   String referenceContent,
   GithubCorpusManifest manifest,
@@ -448,26 +528,14 @@ String updateReferenceMarkdownGithubSection(
   );
 
   final String renderedSection = renderGithubReferenceSection(manifest);
-  final int headingIndex = updated.indexOf(githubReferenceHeading);
-  if (headingIndex == -1) {
+  final ({int start, int end})? span = _githubGeneratedSectionSpan(updated);
+  if (span == null) {
     final String trimmed = updated.trimRight();
     return '$trimmed\n\n---\n\n$renderedSection\n';
   }
-
-  final int afterHeading = headingIndex + githubReferenceHeading.length;
-  final RegExp nextBoundary = RegExp(r'\n---\n|\n## ', multiLine: true);
-  final RegExpMatch? boundaryMatch = nextBoundary.firstMatch(
-    updated.substring(afterHeading),
-  );
-  if (boundaryMatch == null) {
-    final String prefix = updated.substring(0, headingIndex);
-    return '$prefix$renderedSection\n';
-  }
-
-  final int boundaryOffset = afterHeading + boundaryMatch.start;
-  final String prefix = updated.substring(0, headingIndex);
-  final String suffix = updated.substring(boundaryOffset);
-  return '$prefix$renderedSection$suffix';
+  final String prefix = updated.substring(0, span.start);
+  final String suffix = updated.substring(span.end);
+  return '$prefix$renderedSection\n$suffix';
 }
 
 /// Resolves a workspace-relative [relativePath] under [workspaceRoot].
@@ -485,7 +553,9 @@ String resolveWorkspacePath(String workspaceRoot, String relativePath) {
 }
 
 /// Verifies `corpus/github/manifest.json`, input files, captured expected HTML
-/// files, and `REFERENCE.md` table rows and summary counts.
+/// files, and `REFERENCE.md` table rows and summary counts, and that the
+/// generated `REFERENCE.md` section, recorded exceptions included, equals
+/// [renderGithubReferenceSection] of the manifest.
 GithubCorpusIntegrityResult verifyGithubCorpusIntegrity({
   required String manifestPath,
   required String referenceText,
@@ -540,8 +610,8 @@ GithubCorpusIntegrityResult verifyGithubCorpusIntegrity({
     }
     if (!githubCorpusModes.contains(fixture.mode)) {
       errors.add(
-        'Invalid mode `${fixture.mode}` on fixture `${fixture.id}` '
-        '(expected ${describeGithubCorpusModes()}).',
+        'Invalid mode `${fixture.mode}` on fixture `${fixture.id}`: '
+        'expected ${describeGithubCorpusModes()}.',
       );
     }
     if (fixture.authority != 'github' && fixture.authority != 'preview') {
@@ -730,6 +800,18 @@ GithubCorpusIntegrityResult verifyGithubCorpusIntegrity({
         );
       }
     }
+    final String? drift = _describeGeneratedSectionDrift(
+      sectionSlice.trimRight(),
+      renderGithubReferenceSection(manifest),
+    );
+    if (drift != null) {
+      errors.add(
+        'REFERENCE.md `$githubReferenceHeading` section differs from the '
+        'section manifest.json generates, $drift. '
+        '`dart run tool/capture_github_corpus.dart` rewrites it from '
+        'manifest.json.',
+      );
+    }
   }
 
   final RegExp overviewRowPattern = RegExp(
@@ -754,6 +836,27 @@ GithubCorpusIntegrityResult verifyGithubCorpusIntegrity({
     pendingFixtures: pendingCount,
     errors: errors,
   );
+}
+
+/// Names the first line where [documented] and [generated] differ, counted
+/// from the section heading, or returns `null` when they are equal.
+String? _describeGeneratedSectionDrift(String documented, String generated) {
+  if (documented == generated) {
+    return null;
+  }
+  final List<String> documentedLines = documented.split('\n');
+  final List<String> generatedLines = generated.split('\n');
+  int index = 0;
+  while (index < documentedLines.length &&
+      index < generatedLines.length &&
+      documentedLines[index] == generatedLines[index]) {
+    index++;
+  }
+  String lineAt(List<String> lines) =>
+      index < lines.length ? lines[index] : '<end of section>';
+  return 'first at line ${index + 1} of the section: '
+      'REFERENCE.md=${lineAt(documentedLines)}, '
+      'manifest=${lineAt(generatedLines)}';
 }
 
 String _describeManifestModeSources(GithubCorpusManifest manifest) {

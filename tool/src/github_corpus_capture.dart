@@ -134,8 +134,8 @@ final class GithubCorpusCaptureReport {
 
 /// Captures expected HTML outputs for fixtures in [manifestPath] using
 /// [ghExecutable] (the GitHub contents API for `file` mode in
-/// [captureRepository]/[captureFolder], and `gh api markdown` for `markdown`
-/// and `gfm` modes) and updates [manifestPath] and [referencePath].
+/// [captureRepository]/[captureFolder], and `gh api markdown` with
+/// `mode=gfm` for `gfm` mode) and updates [manifestPath] and [referencePath].
 ///
 /// A fixture whose `expectedPath` already exists is skipped only when
 /// `refreshAll` is false, `onlyFixtureIds` is null, and its live input SHA-256,
@@ -220,8 +220,8 @@ GithubCorpusCaptureReport captureGithubCorpus({
 
       if (!githubCorpusModes.contains(fixture.mode)) {
         errors.add(
-          'Invalid mode `${fixture.mode}` on fixture `${fixture.id}` '
-          '(expected ${describeGithubCorpusModes()}).',
+          'Invalid mode `${fixture.mode}` on fixture `${fixture.id}`: '
+          'expected ${describeGithubCorpusModes()}.',
         );
         updatedFixtures.add(fixture);
         continue;

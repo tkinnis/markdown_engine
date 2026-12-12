@@ -12,30 +12,10 @@ import 'package:markdown_engine/src/html_block_parser.dart'
 import 'package:test/test.dart';
 
 import '../../../tool/src/github_corpus.dart';
+import '../../../tool/src/github_corpus_eval.dart'
+    show defaultOptionsForGithubFixture;
 import '../../../tool/src/github_html_normalizer.dart';
 import 'support/repo_root.dart';
-
-MarkdownOptions _githubResolveOptionsForMode(String mode) {
-  if (mode == 'gfm') {
-    return const MarkdownOptions(
-      resolveHtml: true,
-      headingSlugStyle: MarkdownSlugStyle.github,
-      headingSlugs: false,
-      explicitHeadingIds: false,
-      frontmatter: false,
-      abbreviations: false,
-      smartPunctuation: false,
-      inlineBreaks: true,
-    );
-  }
-  return const MarkdownOptions(
-    resolveHtml: true,
-    headingSlugStyle: MarkdownSlugStyle.github,
-    explicitHeadingIds: false,
-    abbreviations: false,
-    smartPunctuation: false,
-  );
-}
 
 MarkdownDocument _streamAll(
   String source, {
@@ -426,9 +406,7 @@ void main() {
       //     recomputeSlugsAndOutline.
       // (c) Failing to advance baseSpan past rawHtml leading whitespace.
       // (d) Consuming headingSlugs inside <td>/<th> or emitting empty id="user-content-".
-      final MarkdownOptions githubOpts = _githubResolveOptionsForMode(
-        'markdown',
-      );
+      const MarkdownOptions githubOpts = MarkdownOptions.github();
 
       // (a) Unmodified corpus fixture.
       final String fixtureInput = readRepoFile(
@@ -1338,10 +1316,11 @@ void main() {
       expect(htmlDetailsPathDoc.lineOf(path), 4);
     });
 
-    test('Test 6: all 30 targetCard engine-html-semantics GitHub corpus '
-        'fixtures match normalized expected HTML', () {
+    test('Test 6: all 79 targetCard engine-html-semantics GitHub corpus '
+        'fixtures without a recorded exception match normalized expected '
+        'HTML', () {
       // Mutations that must fail this test:
-      // Any divergence from the 30 recorded GitHub corpus fixtures on tag/attribute
+      // Any divergence from the 79 recorded GitHub corpus fixtures on tag/attribute
       // allowlisting, <center>/style/<caption>/<svg>/<fieldset>/<abbr>/<cite>/<dfn>/<u>,
       // <details> summary omission, <tbody> wrapping, or crossed/unclosed inline tags.
       final Map<String, Object?> rawManifest =
@@ -1350,17 +1329,21 @@ void main() {
       final GithubCorpusManifest manifest = GithubCorpusManifest.fromJson(
         rawManifest,
       );
+      // A fixture with a recorded exception is held to its engine output by
+      // the corpus gate (`evaluateGithubCorpus`), not to GitHub's recording.
       final List<GithubCorpusFixture> targetFixtures = manifest.fixtures
           .where(
-            (GithubCorpusFixture f) => f.targetCard == 'engine-html-semantics',
+            (GithubCorpusFixture f) =>
+                f.targetCard == 'engine-html-semantics' &&
+                f.recordedException == null,
           )
           .toList();
-      expect(targetFixtures, hasLength(30));
+      expect(targetFixtures, hasLength(79));
 
       for (final GithubCorpusFixture fixture in targetFixtures) {
         final String input = readRepoFile(fixture.inputPath);
         final String expected = readRepoFile(fixture.expectedPath);
-        final MarkdownOptions opts = _githubResolveOptionsForMode(fixture.mode);
+        final MarkdownOptions opts = defaultOptionsForGithubFixture(fixture);
         final MarkdownDocument doc = engine.parse(input, options: opts);
         final String actualNorm = normalizeGithubHtmlForComparison(
           doc.toHtml(),

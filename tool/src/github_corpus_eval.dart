@@ -73,8 +73,8 @@ final class GithubCorpusEvaluation {
 /// Evaluates `corpus/github/manifest.json` against [engine].
 ///
 /// Uses [defaultOptionsForGithubFixture] unless [optionsResolver] is provided:
-/// `file` (and `markdown`) fixtures map to [MarkdownOptions.github], and `gfm`
-/// fixtures map to [MarkdownOptions.githubComment].
+/// `file` fixtures map to [MarkdownOptions.github], and `gfm` fixtures map to
+/// [MarkdownOptions.githubComment].
 GithubCorpusEvaluation evaluateGithubCorpus({
   required String manifestPath,
   String workspaceRoot = '.',
@@ -230,15 +230,14 @@ GithubCorpusEvaluation evaluateGithubCorpus({
 ///   ([MarkdownOptions.github]).
 /// - `gfm` follows `POST /markdown` with `mode=gfm`
 ///   ([MarkdownOptions.githubComment]).
-/// - `markdown` (`POST /markdown` with `mode=markdown`) maps to
-///   [MarkdownOptions.github].
+///
+/// Any other mode throws an [ArgumentError] naming each mode's preset
+/// ([describeGithubCorpusModes]).
 MarkdownOptions defaultOptionsForGithubFixture(GithubCorpusFixture fixture) {
   switch (fixture.mode) {
     case 'gfm':
       return const MarkdownOptions.githubComment();
     case 'file':
-      return const MarkdownOptions.github();
-    case 'markdown':
       return const MarkdownOptions.github();
     default:
       throw ArgumentError.value(

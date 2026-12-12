@@ -1,6 +1,6 @@
 # GitHub Renderer Oracle Corpus (`corpus/github/`)
 
-`corpus/github/` holds the recorded GitHub renderer fixture suite that serves as the parity oracle for GitHub repository file rendering (`file` and `markdown` modes, compared with `MarkdownOptions.github()`) and GitHub comment rendering (`gfm` mode, compared with `MarkdownOptions.githubComment()`).
+`corpus/github/` holds the recorded GitHub renderer fixture suite that serves as the parity oracle for GitHub repository file rendering (`file` mode, compared with `MarkdownOptions.github()`) and GitHub comment rendering (`gfm` mode, compared with `MarkdownOptions.githubComment()`).
 
 Recordings and engine output are compared after `normalizeGithubHtmlForComparison` ([`tool/src/github_html_normalizer.dart`](../../tool/src/github_html_normalizer.dart)), whose dartdoc lists every presentation-chrome rule.
 
@@ -8,21 +8,21 @@ Recordings and engine output are compared after `normalizeGithubHtmlForCompariso
 
 | Path | Role |
 | :--- | :--- |
-| `corpus/github/manifest.json` | Authoritative fixture manifest listing every fixture ID, capture mode (`file`, `markdown`, or `gfm`), `capturedMode`, authority (`github` or `preview`), mapped difference IDs, optional `recordedException`, capture date, `inputSha256`, and `expectedSha256`. |
-| `corpus/github/inputs/<id>.md` | Raw Markdown input written to the capture repository for `file` fixtures or passed verbatim as `text` to `gh api markdown` for `markdown` and `gfm` fixtures. |
+| `corpus/github/manifest.json` | Authoritative fixture manifest listing every fixture ID, capture mode (`file` or `gfm`), `capturedMode`, authority (`github` or `preview`), mapped difference IDs, optional `recordedException`, capture date, `inputSha256`, and `expectedSha256`. |
+| `corpus/github/inputs/<id>.md` | Raw Markdown input written to the capture repository for `file` fixtures or passed verbatim as `text` to `gh api markdown` for `gfm` fixtures. |
 | `corpus/github/expected/<id>.html` | Verbatim HTML returned by GitHub's contents API (`Accept: application/vnd.github.html`) or `gh api markdown`, written by `tool/capture_github_corpus.dart` and verified by `tool/sync_reference.dart --verify --require-github-captured` and `tool/verify_spec.dart --github`. |
 
-## Capture Modes (`file`, `gfm`, and `markdown`)
+## Capture Modes (`file` and `gfm`)
 
 `file` fixtures record GitHub's file view, read back through the contents API (`Accept: application/vnd.github.html`) from a capture repository that `tool/capture_github_corpus.dart` takes as `--capture-repo` or `MARKDOWN_ENGINE_CAPTURE_REPO`, and are compared with `MarkdownOptions.github()`.
 
-`gfm` fixtures record `POST /markdown` with `mode=gfm` and are compared with `MarkdownOptions.githubComment()`; because `mode="gfm"` turns soft line breaks inside paragraphs into `<br>`, fixtures in `gfm` mode avoid soft line breaks inside paragraphs (keeping each paragraph on one line or separating blocks with blank lines) unless soft-break conversion itself is what the fixture tests.
+`gfm` fixtures record `POST /markdown` with `mode=gfm` and are compared with `MarkdownOptions.githubComment()`; because `mode="gfm"` turns soft line breaks inside paragraphs into `<br>`, fixtures in `gfm` mode avoid soft line breaks inside paragraphs (keeping each paragraph on one line or separating blocks with blank lines) unless soft-break conversion itself is what the fixture tests or the fixture is the `-comment` twin of a `file` fixture, recording the same input.
 
 Both the file view and `mode=gfm` read raw HTML as HTML5 and render alerts, math, and task-list checkboxes; they differ in Markdown-level traits (soft breaks, raw-HTML text autolinks, the final newline, `<video>`, and heading and fence decorations).
 
-`markdown` fixtures record `POST /markdown` with `mode=markdown` (where alerts return plain `<blockquote>` elements, math expressions return literal dollar delimiters or plain code blocks without `<math-renderer>`, and task items return literal bracket text) and are compared with `MarkdownOptions.github()`.
+GitHub's file view parses leading YAML frontmatter and draws it as a table above the body, so the frontmatter fixtures are `file` fixtures; `POST /markdown` with `mode=gfm` does not parse frontmatter and renders leading `---` fences as `<hr>` and a Setext `<h2>`, while `MarkdownOptions.github()` parses a `FrontmatterNode`.
 
-GitHub's file view parses leading YAML frontmatter above the body, whereas the `POST /markdown` endpoint in `mode=markdown` and `mode=gfm` does not strip frontmatter and renders leading `---` fences as `<hr>` and Setext `<h2>` while `MarkdownOptions.github()` parses `FrontmatterNode`.
+Three fixture groups record each input twice, as a `file` fixture `<id>` and a `gfm` fixture `<id>-comment` over the same input file: `html5-` fixtures pin HTML5 tree construction and sanitizing under both presets, `github-text-` fixtures pin GitHub's text rules for control characters and author ids, and `html-tag-set-` fixtures pin the reach of the tag sets' `<figure>`, `<center>` and root images.
 
 ## Capturing & Verifying
 

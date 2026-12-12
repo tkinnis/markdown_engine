@@ -199,7 +199,7 @@ const MarkdownOptions hardenedOptions = MarkdownOptions.gfm(
 
 ## Specification Parity & Native AOT Performance
 
-Verified against the vendored CommonMark 0.31.2 and `github/cmark-gfm` 0.29.0.gfm.13 test suites (with additional GitHub `/markdown` renderer fixtures and a public API compatibility check against `0.2.1`, both run in the [repository](https://github.com/tkinnis/markdown_engine)):
+Verified against the vendored CommonMark 0.31.2 and `github/cmark-gfm` 0.29.0.gfm.13 test suites (with additional GitHub renderer fixtures and a public API compatibility check against `0.2.1`, both run in the [repository](https://github.com/tkinnis/markdown_engine)):
 
 | Suite | Passed | Failed | Disabled | Total | Pass Rate |
 | :--- | ---: | ---: | ---: | ---: | ---: |

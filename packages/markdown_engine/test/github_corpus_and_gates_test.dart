@@ -97,17 +97,18 @@ void main() {
   final String manifestPath = '$repoRoot/corpus/github/manifest.json';
 
   group('GitHub corpus manifest, modes, inputs, and targetCards', () {
-    test('manifest declares 95 unique fixtures with existing inputs', () {
-      // Mutation: drop a fixture, duplicate an ID, or reference a missing .md file.
+    test('manifest declares 313 unique fixtures with existing inputs', () {
+      // Mutation: drop a fixture, duplicate an ID, reference a missing .md file, or record a fixture in a mode other than file or gfm.
       final GithubCorpusManifest manifest = loadGithubCorpusManifest(
         manifestPath,
       );
-      expect(manifest.fixtures.length, 95);
+      expect(manifest.fixtures.length, 313);
       final Set<String> ids = <String>{};
       final Set<String> diffIds = <String>{};
       for (final GithubCorpusFixture f in manifest.fixtures) {
         expect(ids.add(f.id), isTrue, reason: 'Duplicate fixture ID ${f.id}');
         expect(f.mode, isIn(githubCorpusModes));
+        expect(f.mode, anyOf('file', 'gfm'));
         expect(f.authority, anyOf('github', 'preview'));
         expect(f.description.trim(), isNotEmpty);
         expect(
@@ -121,9 +122,66 @@ void main() {
     });
 
     test(
+      'every imported file fixture has a gfm -comment twin with the same input bytes, and the 77 single file recordings are the fixtures outside the imported groups',
+      () {
+        // Mutations: delete one imported `-comment` fixture (red); point a twin at other input bytes (red); record a twin in file mode (red).
+        const List<String> importedGroupPrefixes = <String>[
+          'html5-',
+          'github-text-',
+          'html-tag-set-',
+        ];
+        // Imported `file` fixtures recorded once, each with the reason it has
+        // no comment twin.
+        const Map<String, String> singleRecordingAllowlist = <String, String>{};
+        final GithubCorpusManifest manifest = loadGithubCorpusManifest(
+          manifestPath,
+        );
+        final Map<String, GithubCorpusFixture> byId = _fixturesById(manifest);
+        bool imported(String id) => importedGroupPrefixes.any(id.startsWith);
+        int singleFileRecordings = 0;
+        int twins = 0;
+        for (final GithubCorpusFixture f in manifest.fixtures) {
+          if (imported(f.id) && f.id.endsWith('-comment')) {
+            final String fileId = f.id.substring(
+              0,
+              f.id.length - '-comment'.length,
+            );
+            expect(f.mode, 'gfm', reason: f.id);
+            expect(byId[fileId]?.mode, 'file', reason: '${f.id} file twin');
+            continue;
+          }
+          if (f.mode != 'file') {
+            continue;
+          }
+          if (!imported(f.id)) {
+            singleFileRecordings++;
+            continue;
+          }
+          if (singleRecordingAllowlist.containsKey(f.id)) {
+            continue;
+          }
+          final GithubCorpusFixture? twin = byId['${f.id}-comment'];
+          expect(twin, isNotNull, reason: '${f.id} has no -comment twin');
+          expect(twin!.mode, 'gfm', reason: twin.id);
+          expect(
+            File('$repoRoot/${twin.inputPath}').readAsBytesSync(),
+            File('$repoRoot/${f.inputPath}').readAsBytesSync(),
+            reason: twin.id,
+          );
+          twins++;
+        }
+        expect(singleFileRecordings, 77);
+        expect(twins, 109);
+        for (final String id in singleRecordingAllowlist.keys) {
+          expect(byId[id]?.mode, 'file', reason: id);
+        }
+      },
+    );
+
+    test(
       'alerts, math, and GFM task-checkbox fixtures use gfm mode without soft breaks',
       () {
-        // Mutation: revert alert/math/task fixtures to mode="markdown" or add a soft break in prose.
+        // Mutation: move an alert/math/task fixture to mode="file", add a soft break in its prose, or move a frontmatter fixture to mode="gfm".
         final GithubCorpusManifest manifest = loadGithubCorpusManifest(
           manifestPath,
         );
@@ -163,12 +221,9 @@ void main() {
           );
         }
 
-        // Frontmatter is stripped by neither mode on /markdown, so frontmatter fixtures remain in markdown mode.
-        expect(byId['frontmatter-nested-yaml']!.mode, 'markdown');
-        expect(
-          byId['copy-frontmatter-and-footnote-backlinks']!.mode,
-          'markdown',
-        );
+        // The file view parses frontmatter (mode=gfm does not), so the frontmatter fixtures record the file view.
+        expect(byId['frontmatter-nested-yaml']!.mode, 'file');
+        expect(byId['copy-frontmatter-and-footnote-backlinks']!.mode, 'file');
       },
     );
 
@@ -248,21 +303,39 @@ void main() {
           workspaceRoot: repoRoot,
           requireAllCaptured: true,
         );
-        expect(result.totalFixtures, 95);
+        expect(result.totalFixtures, 313);
         expect(result.pendingFixtures, 0);
         expect(result.errors, isEmpty);
       },
     );
 
     test(
-      'verifyGithubCorpusIntegrity accepts file mode through githubCorpusModes and rejects unknown modes with three-mode message',
+      'verifyGithubCorpusIntegrity accepts file mode through githubCorpusModes and rejects unknown modes naming the preset of each mode',
       () {
-        // Mutation: drop 'file' from githubCorpusModeSources (red: file-ok fails and bogus-mode message loses `file`).
-        expect(githubCorpusModes, equals(<String>{'file', 'markdown', 'gfm'}));
+        // Mutation: drop 'file' from githubCorpusModeSources (red: file-ok fails and bogus-mode message loses `file`); name the wrong preset for a mode (red); join a single mode like a list (red).
+        expect(githubCorpusModes, equals(<String>{'file', 'gfm'}));
         final List<String> orderedModes = githubCorpusModes.toList();
-        expect(orderedModes, <String>['file', 'markdown', 'gfm']);
+        expect(orderedModes, <String>['file', 'gfm']);
+        expect(githubCorpusModePresets, <String, String>{
+          'file': 'MarkdownOptions.github()',
+          'gfm': 'MarkdownOptions.githubComment()',
+        });
         expect(() => githubCorpusModes.add('extra'), throwsUnsupportedError);
-        expect(describeGithubCorpusModes(), '`file`, `markdown`, or `gfm`');
+        expect(githubCorpusModePresets.keys, orderedModes);
+        expect(
+          describeGithubCorpusModes(),
+          '`file`, compared with `MarkdownOptions.github()`, or `gfm`, '
+          'compared with `MarkdownOptions.githubComment()`',
+        );
+        // One mode is named alone, with no list separator before it.
+        expect(
+          describeGithubCorpusModes(
+            modePresets: const <String, String>{
+              'file': 'MarkdownOptions.github()',
+            },
+          ),
+          '`file`, compared with `MarkdownOptions.github()`',
+        );
         final Directory temp = Directory.systemTemp.createTempSync(
           'gh_integrity_modes_test_',
         );
@@ -340,8 +413,69 @@ void main() {
             isEmpty,
           );
           expect(result.errors, <String>[
-            'Invalid mode `bogus` on fixture `bogus-mode` '
-                '(expected `file`, `markdown`, or `gfm`).',
+            'Invalid mode `bogus` on fixture `bogus-mode`: expected `file`, '
+                'compared with `MarkdownOptions.github()`, or `gfm`, compared '
+                'with `MarkdownOptions.githubComment()`.',
+          ]);
+        } finally {
+          if (temp.existsSync()) {
+            temp.deleteSync(recursive: true);
+          }
+        }
+      },
+    );
+
+    test(
+      'verifyGithubCorpusIntegrity reports a markdown fixture as an invalid mode naming file for MarkdownOptions.github()',
+      () {
+        // Mutation: keep 'markdown' in githubCorpusModeSources (red: the fixture passes the check).
+        final Directory temp = Directory.systemTemp.createTempSync(
+          'gh_integrity_markdown_mode_test_',
+        );
+        try {
+          final String inDir = '${temp.path}/corpus/github/inputs';
+          final String outDir = '${temp.path}/corpus/github/expected';
+          Directory(inDir).createSync(recursive: true);
+          Directory(outDir).createSync(recursive: true);
+          final File input = File('$inDir/md-mode.md')
+            ..writeAsStringSync('# Title\n');
+          final File expected = File('$outDir/md-mode.html')
+            ..writeAsStringSync('<h1>Title</h1>\n');
+          final GithubCorpusManifest testManifest = GithubCorpusManifest(
+            schemaVersion: 1,
+            description: 'markdown mode',
+            fixtures: <GithubCorpusFixture>[
+              GithubCorpusFixture(
+                id: 'md-mode',
+                mode: 'markdown',
+                authority: 'github',
+                section: 'syntax',
+                targetCard: 'html-stream',
+                inputPath: 'corpus/github/inputs/md-mode.md',
+                expectedPath: 'corpus/github/expected/md-mode.html',
+                differenceIds: const <String>[],
+                description: 'A POST /markdown recording with mode=markdown.',
+                capturedAt: '2026-12-12',
+                capturedMode: 'markdown',
+                inputSha256: sha256Hex(input.readAsBytesSync()),
+                expectedSha256: sha256Hex(expected.readAsBytesSync()),
+              ),
+            ],
+          );
+          final String tempManifest =
+              '${temp.path}/corpus/github/manifest.json';
+          saveGithubCorpusManifest(tempManifest, testManifest);
+          final GithubCorpusIntegrityResult result =
+              verifyGithubCorpusIntegrity(
+                manifestPath: tempManifest,
+                referenceText: renderGithubReferenceSection(testManifest),
+                workspaceRoot: temp.path,
+                requireAllCaptured: true,
+              );
+          expect(result.errors, <String>[
+            'Invalid mode `markdown` on fixture `md-mode`: expected `file`, '
+                'compared with `MarkdownOptions.github()`, or `gfm`, compared '
+                'with `MarkdownOptions.githubComment()`.',
           ]);
         } finally {
           if (temp.existsSync()) {
@@ -354,7 +488,7 @@ void main() {
     test(
       'renderGithubReferenceSection and updateReferenceMarkdownGithubSection describe only manifest modes in map order',
       () {
-        // Mutations: hardcode the file+gfm clauses (red on the markdown+gfm manifest); iterate fixture order instead of githubCorpusModeSources map order (red when gfm precedes markdown or file); change any word of the summary-row replacement text (red).
+        // Mutations: hardcode the file+gfm clauses (red on the gfm-only manifest); iterate fixture order instead of githubCorpusModeSources map order (red when gfm precedes file); change any word of the summary-row replacement text (red).
         const String liveOverviewRow =
             '| **GitHub Renderer** | `corpus/github/` | `95` recorded GitHub '
             '`/markdown` REST API fixtures (`mode=markdown` and `mode=gfm`) '
@@ -387,100 +521,284 @@ void main() {
           );
         }
 
-        final GithubCorpusManifest markdownAndGfm = GithubCorpusManifest(
-          schemaVersion: 1,
-          description: 'markdown and gfm',
-          fixtures: <GithubCorpusFixture>[
-            makeFixture('gfm-sample', 'gfm'),
-            makeFixture('md-sample', 'markdown'),
-          ],
-        );
-        const String expectedMdGfmClause =
-            '`POST /markdown` with `mode=markdown` for `markdown` rows and '
-            '`POST /markdown` with `mode=gfm` for `gfm` rows';
-        const String expectedMdGfmHeader =
+        String header(String clause, int count) =>
             '`tool/capture_github_corpus.dart` records verbatim GitHub HTML — '
-            '$expectedMdGfmClause (`X-GitHub-Api-Version: 2022-11-28`) — '
-            'across `2` fixtures (`2` captured, `0` pending), and '
+            '$clause (`X-GitHub-Api-Version: 2022-11-28`) — '
+            'across `$count` fixtures (`$count` captured, `0` pending), and '
             '`tool/sync_reference.dart --verify --require-github-captured` '
             'validates every captured digest below:';
-        const String expectedMdGfmSummaryRow =
-            '| **GitHub Renderer** | `corpus/github/` | `2` recorded GitHub '
-            'renderer fixtures ($expectedMdGfmClause) captured via '
+        String summaryRow(String clause, int count) =>
+            '| **GitHub Renderer** | `corpus/github/` | `$count` recorded GitHub '
+            'renderer fixtures ($clause) captured via '
             '`tool/capture_github_corpus.dart` and evaluated via '
             '`tool/verify_spec.dart --github`. |';
 
-        final String renderedMdGfmSection = renderGithubReferenceSection(
-          markdownAndGfm,
-        );
-        expect(renderedMdGfmSection.split('\n')[2], expectedMdGfmHeader);
-        final String updatedMdGfm = updateReferenceMarkdownGithubSection(
-          seedReference,
-          markdownAndGfm,
-        );
-        expect(updatedMdGfm.split('\n')[4], expectedMdGfmSummaryRow);
-        expect(updatedMdGfm, contains(expectedMdGfmHeader));
-        expect(updatedMdGfm, isNot(contains('contents API')));
-
-        final GithubCorpusManifest fileAndGfm = GithubCorpusManifest(
+        final GithubCorpusManifest gfmOnly = GithubCorpusManifest(
           schemaVersion: 1,
-          description: 'file and gfm',
+          description: 'gfm only',
+          fixtures: <GithubCorpusFixture>[makeFixture('gfm-sample', 'gfm')],
+        );
+        const String gfmClause =
+            '`POST /markdown` with `mode=gfm` for `gfm` rows';
+        expect(
+          renderGithubReferenceSection(gfmOnly).split('\n')[2],
+          header(gfmClause, 1),
+        );
+        final String updatedGfm = updateReferenceMarkdownGithubSection(
+          seedReference,
+          gfmOnly,
+        );
+        expect(updatedGfm.split('\n')[4], summaryRow(gfmClause, 1));
+        expect(updatedGfm, isNot(contains('contents API')));
+        expect(updatedGfm, isNot(contains('mode=markdown')));
+
+        final GithubCorpusManifest gfmThenFile = GithubCorpusManifest(
+          schemaVersion: 1,
+          description: 'gfm and file',
           fixtures: <GithubCorpusFixture>[
             makeFixture('gfm-sample', 'gfm'),
             makeFixture('file-sample', 'file'),
           ],
         );
-        const String expectedFileGfmClause =
+        const String fileGfmClause =
             'the repository file view, read back through the contents API '
             '(`Accept: application/vnd.github.html`) for `file` rows and '
             '`POST /markdown` with `mode=gfm` for `gfm` rows';
-        const String expectedFileGfmHeader =
-            '`tool/capture_github_corpus.dart` records verbatim GitHub HTML — '
-            '$expectedFileGfmClause (`X-GitHub-Api-Version: 2022-11-28`) — '
-            'across `2` fixtures (`2` captured, `0` pending), and '
-            '`tool/sync_reference.dart --verify --require-github-captured` '
-            'validates every captured digest below:';
-        const String expectedFileGfmSummaryRow =
-            '| **GitHub Renderer** | `corpus/github/` | `2` recorded GitHub '
-            'renderer fixtures ($expectedFileGfmClause) captured via '
-            '`tool/capture_github_corpus.dart` and evaluated via '
-            '`tool/verify_spec.dart --github`. |';
-
-        final String renderedFileGfmSection = renderGithubReferenceSection(
-          fileAndGfm,
+        expect(
+          renderGithubReferenceSection(gfmThenFile).split('\n')[2],
+          header(fileGfmClause, 2),
         );
-        expect(renderedFileGfmSection.split('\n')[2], expectedFileGfmHeader);
         final String updatedFileGfm = updateReferenceMarkdownGithubSection(
           seedReference,
-          fileAndGfm,
+          gfmThenFile,
         );
-        expect(updatedFileGfm.split('\n')[4], expectedFileGfmSummaryRow);
-        expect(updatedFileGfm, contains(expectedFileGfmHeader));
+        expect(updatedFileGfm.split('\n')[4], summaryRow(fileGfmClause, 2));
+        expect(updatedFileGfm, contains(header(fileGfmClause, 2)));
         expect(updatedFileGfm, isNot(contains('mode=markdown')));
+      },
+    );
 
-        final GithubCorpusManifest allThreeModes = GithubCorpusManifest(
+    test(
+      'the generated GitHub section lists every recorded exception and an update keeps the hand-written subsections after it',
+      () {
+        // Mutations: end the rewritten span at the next `## ` only (red: the normalizer subsection is lost); render the exception rows without the Area or Reason column (red); escape no pipe in a reason (red); keep a reason's newlines (red: the `wrapped` row splits).
+        GithubCorpusFixture makeFixture(String id, {String? exception}) {
+          return GithubCorpusFixture(
+            id: id,
+            mode: 'file',
+            authority: 'github',
+            section: 'syntax',
+            targetCard: 'area-$id',
+            inputPath: 'corpus/github/inputs/$id.md',
+            expectedPath: 'corpus/github/expected/$id.html',
+            differenceIds: const <String>[],
+            description: 'Fixture $id.',
+            capturedAt: '2026-12-12',
+            capturedMode: 'file',
+            inputSha256: 'a' * 64,
+            expectedSha256: 'b' * 64,
+            recordedException: exception,
+            expectedEngineSha256: exception == null ? null : 'c' * 64,
+          );
+        }
+
+        final GithubCorpusManifest manifest = GithubCorpusManifest(
           schemaVersion: 1,
-          description: 'file, markdown, and gfm',
+          description: 'exceptions',
           fixtures: <GithubCorpusFixture>[
-            makeFixture('gfm-sample', 'gfm'),
-            makeFixture('md-sample', 'markdown'),
-            makeFixture('file-sample', 'file'),
+            makeFixture('plain'),
+            makeFixture(
+              'held',
+              exception: 'GitHub draws `a|b`; the engine draws `a`.',
+            ),
+            makeFixture(
+              'wrapped',
+              exception:
+                  '  GitHub draws two lines;\n   the engine draws one.\n',
+            ),
           ],
         );
-        const String expectedAllThreeHeader =
-            '`tool/capture_github_corpus.dart` records verbatim GitHub HTML — '
-            'the repository file view, read back through the contents API '
-            '(`Accept: application/vnd.github.html`) for `file` rows, '
-            '`POST /markdown` with `mode=markdown` for `markdown` rows, and '
-            '`POST /markdown` with `mode=gfm` for `gfm` rows '
-            '(`X-GitHub-Api-Version: 2022-11-28`) — across `3` fixtures '
-            '(`3` captured, `0` pending), and '
-            '`tool/sync_reference.dart --verify --require-github-captured` '
-            'validates every captured digest below:';
+        final String section = renderGithubReferenceSection(manifest);
+        final List<String> lines = section.split('\n');
+        final int headingIndex = lines.indexOf('### Recorded Exceptions');
+        expect(headingIndex, greaterThan(0));
+        expect(lines[headingIndex + 1], isEmpty);
+        expect(lines[headingIndex + 2], githubRecordedExceptionsIntro);
+        expect(lines[headingIndex + 3], isEmpty);
+        expect(lines.sublist(headingIndex + 4), <String>[
+          '| Fixture ID | Area | Reason |',
+          '| :--- | :--- | :--- |',
+          r'| `held` | `area-held` | GitHub draws `a\|b`; the engine draws `a`. |',
+          '| `wrapped` | `area-wrapped` | GitHub draws two lines; the engine '
+              'draws one. |',
+        ]);
         expect(
-          renderGithubReferenceSection(allThreeModes).split('\n')[2],
-          expectedAllThreeHeader,
+          renderGithubReferenceSection(
+            GithubCorpusManifest(
+              schemaVersion: 1,
+              description: 'no exceptions',
+              fixtures: <GithubCorpusFixture>[makeFixture('plain')],
+            ),
+          ),
+          isNot(contains('### Recorded Exceptions')),
         );
+
+        const String normalizerSubsection =
+            '### Comparison Normalizer Rules\n\nHand-written rules.\n';
+        const String reference =
+            '# Reference\n\n'
+            '## GitHub Renderer Corpus (`corpus/github/`)\n\n'
+            'Stale summary.\n\n'
+            '### Recorded Exceptions\n\n'
+            '| Fixture ID | Area | Reason |\n'
+            '| :--- | :--- | :--- |\n'
+            '| `gone` | `area-gone` | Stale row. |\n\n'
+            '$normalizerSubsection\n'
+            '## Gemoji Emoji Table\n\nPins.\n';
+        final String updated = updateReferenceMarkdownGithubSection(
+          reference,
+          manifest,
+        );
+        expect(
+          updated,
+          '# Reference\n\n$section\n\n$normalizerSubsection\n'
+          '## Gemoji Emoji Table\n\nPins.\n',
+        );
+        expect(
+          updateReferenceMarkdownGithubSection(updated, manifest),
+          updated,
+        );
+      },
+    );
+
+    test(
+      'verifyGithubCorpusIntegrity holds the generated section, recorded exceptions included, to the manifest and leaves the hand-written subsections after it alone',
+      () {
+        // Mutations: skip the comparison with renderGithubReferenceSection (red: a changed, dropped or added exception passes); read the section up to the next `## ` only (red: the hand-written subsection counts as drift).
+        final Directory temp = Directory.systemTemp.createTempSync(
+          'gh_integrity_exceptions_test_',
+        );
+        try {
+          final String inDir = '${temp.path}/corpus/github/inputs';
+          final String outDir = '${temp.path}/corpus/github/expected';
+          Directory(inDir).createSync(recursive: true);
+          Directory(outDir).createSync(recursive: true);
+          GithubCorpusFixture makeFixture(String id, {String? exception}) {
+            final File input = File('$inDir/$id.md')
+              ..writeAsStringSync('# $id\n');
+            final File expected = File('$outDir/$id.html')
+              ..writeAsStringSync('<h1>$id</h1>\n');
+            return GithubCorpusFixture(
+              id: id,
+              mode: 'file',
+              authority: 'github',
+              section: 'syntax',
+              targetCard: 'area-$id',
+              inputPath: 'corpus/github/inputs/$id.md',
+              expectedPath: 'corpus/github/expected/$id.html',
+              differenceIds: const <String>[],
+              description: 'Fixture $id.',
+              capturedAt: '2026-12-12',
+              capturedMode: 'file',
+              inputSha256: sha256Hex(input.readAsBytesSync()),
+              expectedSha256: sha256Hex(expected.readAsBytesSync()),
+              recordedException: exception,
+              expectedEngineSha256: exception == null ? null : 'c' * 64,
+            );
+          }
+
+          final String tempManifest =
+              '${temp.path}/corpus/github/manifest.json';
+          List<String> errorsFor(
+            List<GithubCorpusFixture> fixtures,
+            String referenceText,
+          ) {
+            saveGithubCorpusManifest(
+              tempManifest,
+              GithubCorpusManifest(
+                schemaVersion: 1,
+                description: 'exceptions',
+                fixtures: fixtures,
+              ),
+            );
+            return verifyGithubCorpusIntegrity(
+              manifestPath: tempManifest,
+              referenceText: referenceText,
+              workspaceRoot: temp.path,
+              requireAllCaptured: true,
+            ).errors;
+          }
+
+          final List<GithubCorpusFixture> recorded = <GithubCorpusFixture>[
+            makeFixture('plain'),
+            makeFixture('held', exception: 'GitHub draws a; the engine b.'),
+          ];
+          final String recordedSection = renderGithubReferenceSection(
+            GithubCorpusManifest(
+              schemaVersion: 1,
+              description: 'exceptions',
+              fixtures: recorded,
+            ),
+          );
+          final String reference =
+              '# Reference\n\n$recordedSection\n\n'
+              '### Comparison Normalizer Rules\n\nHand-written rules.\n\n'
+              '## Gemoji Emoji Table\n\nPins.\n';
+          expect(errorsFor(recorded, reference), isEmpty);
+
+          const String drift =
+              'REFERENCE.md `## GitHub Renderer Corpus (`corpus/github/`)` '
+              'section differs from the section manifest.json generates, ';
+          const String rewrite =
+              '. `dart run tool/capture_github_corpus.dart` rewrites it from '
+              'manifest.json.';
+          // The `held` exception row is the section's last line.
+          final int heldLine = recordedSection.split('\n').length;
+
+          // A changed reason.
+          expect(
+            errorsFor(<GithubCorpusFixture>[
+              recorded[0],
+              makeFixture('held', exception: 'GitHub draws a; the engine c.'),
+            ], reference),
+            <String>[
+              '${drift}first at line $heldLine of the section: '
+                  'REFERENCE.md=| `held` | `area-held` | GitHub draws a; the '
+                  'engine b. |, manifest=| `held` | `area-held` | GitHub draws '
+                  'a; the engine c. |$rewrite',
+            ],
+          );
+
+          // A dropped exception: the manifest generates no exception table.
+          expect(
+            errorsFor(<GithubCorpusFixture>[
+              recorded[0],
+              makeFixture('held'),
+            ], reference),
+            <String>[
+              '${drift}first at line ${heldLine - 7} of the section: '
+                  'REFERENCE.md=, manifest=<end of section>$rewrite',
+            ],
+          );
+
+          // An added exception: REFERENCE.md lacks its row.
+          expect(
+            errorsFor(<GithubCorpusFixture>[
+              makeFixture('plain', exception: 'GitHub draws p; the engine q.'),
+              recorded[1],
+            ], reference),
+            <String>[
+              '${drift}first at line $heldLine of the section: '
+                  'REFERENCE.md=| `held` | `area-held` | GitHub draws a; the '
+                  'engine b. |, manifest=| `plain` | `area-plain` | GitHub '
+                  'draws p; the engine q. |$rewrite',
+            ],
+          );
+        } finally {
+          if (temp.existsSync()) {
+            temp.deleteSync(recursive: true);
+          }
+        }
       },
     );
   });
@@ -562,7 +880,7 @@ void main() {
           '$repoRoot/corpus/github/expected/perf-keystroke-suffix-identity.html',
         ).readAsStringSync();
         final RegExp highlightBlock = RegExp(
-          r'<div class="highlight highlight-source-dart">[\s\S]*?</div>',
+          r'<div class="highlight highlight-source-dart[^"]*"[^>]*>[\s\S]*?</div>',
         );
         final RegExpMatch fenceMatch = highlightBlock.firstMatch(captured)!;
         final String capturedFence = fenceMatch.group(0)!;
@@ -1593,7 +1911,7 @@ void main() {
     test(
       'captureGithubCorpus recaptures when inputSha256 or mode changes and preserves stale metadata if gh fails',
       () {
-        // Mutation: skip gh api markdown whenever expectedFile.existsSync() and overwrite inputSha256.
+        // Mutation: skip gh whenever expectedFile.existsSync() and overwrite inputSha256.
         final Directory temp = Directory.systemTemp.createTempSync(
           'gh_stale_capture_test_',
         );
@@ -1603,9 +1921,21 @@ void main() {
           Directory(inDir).createSync(recursive: true);
           Directory(outDir).createSync(recursive: true);
 
+          // `api markdown` echoes its request body; the contents API reports
+          // no blob, accepts the PUT and renders a fixed file view.
           final File fakeGh = File('${temp.path}/fake_gh.sh');
           fakeGh.writeAsStringSync(
             '#!/bin/sh\n'
+            'for a; do\n'
+            '  case "\$a" in\n'
+            '    PUT) printf \'{"content":{"sha":"abc"}}\\n\'; exit 0 ;;\n'
+            '    "Accept: application/vnd.github.html") '
+            'printf "<p>file-view</p>\\n"; exit 0 ;;\n'
+            '  esac\n'
+            'done\n'
+            'case "\$2" in\n'
+            '  repos/*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;\n'
+            'esac\n'
             'for last; do :; done\n'
             'printf "<p>recaptured:%s</p>\\n" "\$(cat "\$last")"\n',
           );
@@ -1631,7 +1961,7 @@ void main() {
             fixtures: <GithubCorpusFixture>[
               GithubCorpusFixture(
                 id: 'sample',
-                mode: 'markdown',
+                mode: 'gfm',
                 authority: 'github',
                 section: 'syntax',
                 targetCard: 'engine-github-inline-rules',
@@ -1640,7 +1970,7 @@ void main() {
                 differenceIds: const <String>['d1'],
                 description: 'Sample fixture.',
                 capturedAt: '2026-11-28',
-                capturedMode: 'markdown',
+                capturedMode: 'gfm',
                 inputSha256: oldInputSha,
                 expectedSha256: oldExpectedSha,
               ),
@@ -1707,7 +2037,7 @@ void main() {
           expect(okInputReport.capturedNow, 1);
           expect(expectedFile.readAsStringSync(), contains('Updated input'));
 
-          // 4. Changing mode ("markdown" -> "gfm") triggers recapture even when input bytes match.
+          // 4. Changing mode ("gfm" -> "file") triggers recapture even when input bytes match.
           final GithubCorpusManifest afterCap = loadGithubCorpusManifest(
             tempManifestPath,
           );
@@ -1717,7 +2047,7 @@ void main() {
               schemaVersion: 1,
               description: 'Test',
               fixtures: <GithubCorpusFixture>[
-                afterCap.fixtures.single.copyWith(mode: 'gfm'),
+                afterCap.fixtures.single.copyWith(mode: 'file'),
               ],
             ),
           );
@@ -1734,11 +2064,12 @@ void main() {
             referencePath: tempRefPath,
             workspaceRoot: temp.path,
             ghExecutable: fakeGh.path,
+            captureRepository: 'owner/captures',
             captureDateOverride: '2026-11-29',
           );
-          expect(okModeReport.isOk, isTrue);
+          expect(okModeReport.errors, isEmpty);
           expect(okModeReport.capturedNow, 1);
-          expect(expectedFile.readAsStringSync(), contains('"mode":"gfm"'));
+          expect(expectedFile.readAsStringSync(), '<p>file-view</p>\n');
           final _IntegrityResult afterModeOk = verifyGithubCorpusIntegrity(
             manifestPath: tempManifestPath,
             referenceText: File(tempRefPath).readAsStringSync(),
@@ -2337,8 +2668,9 @@ void main() {
           expect(bogusCapture.capturedNow, 0);
           expect(bogusCapture.errors, bogusIntegrity.errors);
           expect(bogusCapture.errors, <String>[
-            'Invalid mode `bogus` on fixture `sample` '
-                '(expected `file`, `markdown`, or `gfm`).',
+            'Invalid mode `bogus` on fixture `sample`: expected `file`, '
+                'compared with `MarkdownOptions.github()`, or `gfm`, compared '
+                'with `MarkdownOptions.githubComment()`.',
           ]);
           expect(callLog.existsSync(), isFalse);
 
@@ -2505,7 +2837,7 @@ void main() {
           GithubCorpusFixture validFixture() {
             return GithubCorpusFixture(
               id: 'a',
-              mode: 'markdown',
+              mode: 'file',
               authority: 'github',
               section: 'syntax',
               targetCard: 'c1',
@@ -2514,7 +2846,7 @@ void main() {
               differenceIds: const <String>[],
               description: 'Fixture A.',
               capturedAt: '2026-11-28',
-              capturedMode: 'markdown',
+              capturedMode: 'file',
               inputSha256: inSha,
               expectedSha256: outSha,
             );
@@ -2547,7 +2879,7 @@ void main() {
               fixtures: <GithubCorpusFixture>[
                 GithubCorpusFixture(
                   id: 'a',
-                  mode: 'markdown',
+                  mode: 'file',
                   authority: 'github',
                   section: 'syntax',
                   targetCard: 'c1',
@@ -2556,7 +2888,7 @@ void main() {
                   differenceIds: const <String>[],
                   description: 'Fixture A.',
                   capturedAt: '2026-11-28',
-                  capturedMode: 'markdown',
+                  capturedMode: 'file',
                   expectedSha256: outSha,
                 ),
               ],
@@ -2573,7 +2905,7 @@ void main() {
           // Restore valid manifest; add extra orphan row to REFERENCE.md -> fails.
           saveGithubCorpusManifest(tempManifest, baseManifest);
           final String extraRowRef =
-              '$validRef\n| `orphan-id` | `markdown` | `github` | `2026-11-28` | `$outSha` |\n';
+              '$validRef\n| `orphan-id` | `file` | `github` | `2026-11-28` | `$outSha` |\n';
           final _IntegrityResult orphanRes = verifyGithubCorpusIntegrity(
             manifestPath: tempManifest,
             referenceText: extraRowRef,
@@ -2609,7 +2941,7 @@ void main() {
             fixtures: <GithubCorpusFixture>[
               const GithubCorpusFixture(
                 id: 'a',
-                mode: 'markdown',
+                mode: 'file',
                 authority: 'github',
                 section: 'syntax',
                 targetCard: 'c1',
@@ -2675,7 +3007,7 @@ void main() {
               fixtures: <GithubCorpusFixture>[
                 GithubCorpusFixture(
                   id: 'octo',
-                  mode: 'markdown',
+                  mode: 'file',
                   authority: 'github',
                   section: 'syntax',
                   targetCard: 'engine-github-preset-emoji',
@@ -2709,7 +3041,7 @@ void main() {
               fixtures: <GithubCorpusFixture>[
                 GithubCorpusFixture(
                   id: 'octo',
-                  mode: 'markdown',
+                  mode: 'file',
                   authority: 'github',
                   section: 'syntax',
                   targetCard: 'engine-github-preset-emoji',
@@ -3154,7 +3486,7 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
         );
         // The one copy of the corpus count: the key checks above pass when a
         // corpus file and its golden entry are deleted together; this does not.
-        expect(rawGolden['entryCount'], 1496);
+        expect(rawGolden['entryCount'], 1605);
         // No default-output change is listed yet; each step that changes one
         // lists its keys here in its own commit.
         expect(rawGolden['intendedDifferences'], <String, Object?>{});
@@ -4821,7 +5153,7 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
   });
 
   group('GitHub presets drive the corpus gate', () {
-    // Mutation: swap the two presets in defaultOptionsForGithubFixture, map file to githubComment(), or return github() for an unknown mode.
+    // Mutation: swap the two presets in defaultOptionsForGithubFixture, map file to githubComment(), or return github() for an unknown mode or for markdown.
     test('the fixture mapping uses github() and githubComment()', () {
       final GithubCorpusManifest manifest = loadGithubCorpusManifest(
         manifestPath,
@@ -4843,24 +5175,30 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
         defaultOptionsForGithubFixture(fileFixture),
         const MarkdownOptions.github(),
       );
-      final GithubCorpusFixture badFixture = manifest.fixtures.first.copyWith(
-        mode: 'bogus',
-        capturedMode: 'bogus',
-      );
-      expect(
-        () => defaultOptionsForGithubFixture(badFixture),
-        throwsA(
-          isA<ArgumentError>().having(
-            (ArgumentError e) => e.message.toString(),
-            'message',
-            contains(describeGithubCorpusModes()),
+      for (final String badMode in <String>['bogus', 'markdown']) {
+        final GithubCorpusFixture badFixture = manifest.fixtures.first.copyWith(
+          mode: badMode,
+          capturedMode: badMode,
+        );
+        expect(
+          () => defaultOptionsForGithubFixture(badFixture),
+          throwsA(
+            isA<ArgumentError>().having(
+              (ArgumentError e) => e.message.toString(),
+              'message',
+              allOf(
+                contains(describeGithubCorpusModes()),
+                contains('`file`, compared with `MarkdownOptions.github()`'),
+              ),
+            ),
           ),
-        ),
-      );
+          reason: badMode,
+        );
+      }
     });
 
     // Mutation: delete one recorded exception, or restore MarkdownOptions().
-    test('the corpus is green with 86 passed and 9 recorded exceptions', () {
+    test('the corpus is green with 134 passed and 179 recorded exceptions', () {
       final GithubCorpusEvaluation e = evaluateGithubCorpus(
         manifestPath: manifestPath,
         workspaceRoot: repoRoot,
@@ -4869,8 +5207,8 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
       expect(e.isGreen, isTrue);
       expect(e.failed, 0);
       expect(e.uncaptured, 0);
-      expect(e.passed, 86);
-      expect(e.recordedExceptions, 9);
+      expect(e.passed, 134);
+      expect(e.recordedExceptions, 179);
     });
 
     // Mutation: add an exception with neither engine HTML nor a digest.
@@ -4914,7 +5252,7 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
         expect(e.failed, 1);
         expect(e.failures.single.id, 'html-table-structure-and-rows');
         expect(e.failures.single.reason, 'recorded_exception_mismatch');
-        expect(e.recordedExceptions, 8);
+        expect(e.recordedExceptions, 178);
       } finally {
         temp.deleteSync(recursive: true);
       }
