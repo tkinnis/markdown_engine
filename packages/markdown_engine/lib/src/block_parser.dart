@@ -11,6 +11,7 @@ import 'link_definitions.dart';
 import 'options.dart';
 import 'resumable_boundaries.dart';
 import 'security.dart';
+import 'text_source_map.dart';
 import 'unicode.dart';
 import 'url_utils.dart';
 
@@ -154,6 +155,34 @@ sealed class RawBlock {
   final bool endsWithBlankLine;
 }
 
+/// The map from positions in a raw block's text to normalized-source offsets
+/// that [textStartRel] and [textSegs] record for a block spanning [span], or
+/// null when [textStartRel] is negative (no map recorded).
+///
+/// With [textSegs] null the text is the contiguous source run that starts at
+/// `span.startOffset + textStartRel`; otherwise [textSegs] holds the
+/// [TextSourceMap.segs] table relative to `span.startOffset`.
+TextSourceMap? recordedTextSourceMap(
+  SourceSpan span,
+  int textStartRel,
+  Int32List? textSegs,
+) {
+  if (textStartRel < 0) {
+    return null;
+  }
+  return textSegs == null
+      ? TextSourceMap(span.startOffset + textStartRel, null)
+      : TextSourceMap(span.startOffset, textSegs);
+}
+
+/// The source offset of [map]'s text position 0 relative to [relativeTo],
+/// for a map whose first segment is a copy, as every paragraph and heading
+/// map is.
+int _textStartRel(TextSourceMap map, int relativeTo) {
+  final Int32List? segs = map.segs;
+  return (segs == null ? map.base : map.base + segs[1]) - relativeTo;
+}
+
 /// Intermediate Phase 1 paragraph node.
 final class RawParagraph extends RawBlock {
   const RawParagraph({
@@ -162,11 +191,23 @@ final class RawParagraph extends RawBlock {
     required this.rawText,
     this.hasDefListStarter = false,
     this.sourceLines,
+    this.textStartRel = -1,
+    this.textSegs,
     super.endsWithBlankLine,
   });
 
   final String rawText;
   final bool hasDefListStarter;
+
+  /// The normalized-source offset of [rawText]'s first unit relative to
+  /// `span.startOffset`, or `-1` when no map from [rawText] to the source is
+  /// recorded (a text rewritten after Phase 1 recorded its lines).
+  final int textStartRel;
+
+  /// The segment table of the map from [rawText] to the source, relative to
+  /// `span.startOffset` (see [TextSourceMap.segs]), or null when [rawText] is
+  /// the contiguous source run at [textStartRel] or no map is recorded.
+  final Int32List? textSegs;
 
   /// Document lines [rawText] was taken from, when they are not the
   /// contiguous lines ending at the span's end line; null otherwise.
@@ -206,6 +247,8 @@ final class RawHeading extends RawBlock {
     required this.isSetext,
     this.explicitId,
     this.contentLocator = -1,
+    this.textStartRel = -1,
+    this.textSegs,
     super.endsWithBlankLine,
   });
 
@@ -213,6 +256,16 @@ final class RawHeading extends RawBlock {
   final String rawText;
   final bool isSetext;
   final String? explicitId;
+
+  /// The normalized-source offset of [rawText]'s first unit relative to
+  /// `span.startOffset`, or `-1` when no map from [rawText] to the source is
+  /// recorded.
+  final int textStartRel;
+
+  /// The segment table of the map from [rawText] to the source, relative to
+  /// `span.startOffset` (see [TextSourceMap.segs]), or null when [rawText] is
+  /// the contiguous source run at [textStartRel] or no map is recorded.
+  final Int32List? textSegs;
 
   /// Where the heading's content ends in the source: a non-negative length
   /// of the trimmed content on its last line, or `-1 - endLine` when only the
@@ -1568,12 +1621,25 @@ final class _ParagraphOpenBlock extends _OpenBlock {
     required super.startLine,
   });
 
+  /// While [rawContiguous], the text is the source run from [rawStart] to
+  /// [rawEnd] (local offsets, exclusive end).
   int rawStart = -1;
   int rawEnd = -1;
   bool rawContiguous = false;
   int firstLineIndex = -1;
   int lineCount = 0;
-  List<String>? _lines;
+
+  /// Once the lines stop being one contiguous run: `(start, end)` local source
+  /// offsets of each run of lines, the text being the runs joined by `\n`
+  /// (each joining `\n` is the source line end at its run's `end`).
+  Int32List? _ranges;
+
+  /// Number of `int` elements of [_ranges] in use (`2 * runs`).
+  int _rangeLen = 0;
+
+  /// Number of units of the text that link reference definitions consumed
+  /// when [finalizedText] was last extracted.
+  int linkDefPrefix = 0;
   String? finalizedText;
   bool hadPredecessorBlankLine = false;
   bool hasDefListStarter = false;
@@ -1589,6 +1655,8 @@ final class _ParagraphOpenBlock extends _OpenBlock {
   static final List<String> _emptyTableHeaderCells = <String>[];
   static final List<List<String>> _emptyTableRows = <List<String>>[];
 
+  /// Appends the line whose content is the local source range [segStart] to
+  /// [segEnd] (exclusive, before its line end).
   void appendLine(String source, int segStart, int segEnd, int lineIdx) {
     if (lineCount == 0) {
       firstLineIndex = lineIdx;
@@ -1599,21 +1667,110 @@ final class _ParagraphOpenBlock extends _OpenBlock {
       return;
     }
     lineCount++;
-    if (rawContiguous &&
-        segStart == rawEnd + 1 &&
-        source.codeUnitAt(rawEnd) == 0x0A) {
-      rawEnd = segEnd;
+    if (rawContiguous) {
+      if (segStart == rawEnd + 1 && source.codeUnitAt(rawEnd) == 0x0A) {
+        rawEnd = segEnd;
+        return;
+      }
+      rawContiguous = false;
+      _rangeLen = 0;
+      _addRange(rawStart, rawEnd);
+      _addRange(segStart, segEnd);
       return;
     }
-    final List<String> lines = _lines ??= _materializeLines(source);
-    lines.add(source.substring(segStart, segEnd));
+    final Int32List ranges = _ranges!;
+    final int lastEnd = ranges[_rangeLen - 1];
+    if (segStart == lastEnd + 1 && source.codeUnitAt(lastEnd) == 0x0A) {
+      ranges[_rangeLen - 1] = segEnd;
+      return;
+    }
+    _addRange(segStart, segEnd);
   }
 
-  List<String> _materializeLines(String source) {
-    rawContiguous = false;
-    return rawStart >= 0 && rawStart <= rawEnd
-        ? source.substring(rawStart, rawEnd).split('\n')
-        : <String>[];
+  void _addRange(int start, int end) {
+    Int32List? ranges = _ranges;
+    if (ranges == null) {
+      ranges = _ranges = Int32List(8);
+    } else if (_rangeLen + 2 > ranges.length) {
+      final Int32List grown = Int32List(ranges.length << 1);
+      grown.setRange(0, _rangeLen, ranges);
+      ranges = _ranges = grown;
+    }
+    ranges[_rangeLen] = start;
+    ranges[_rangeLen + 1] = end;
+    _rangeLen += 2;
+  }
+
+  /// The paragraph's text before trailing trimming: the contiguous run, or
+  /// the recorded runs joined by `\n`; empty when no line holds content.
+  String buildText(String source) {
+    if (rawContiguous) {
+      return rawStart >= 0 && rawStart < rawEnd
+          ? source.substring(rawStart, rawEnd)
+          : '';
+    }
+    final Int32List? ranges = _ranges;
+    if (ranges == null || _rangeLen == 0) {
+      return '';
+    }
+    final StringBuffer sb = StringBuffer();
+    for (int i = 0; i < _rangeLen; i += 2) {
+      if (i > 0) {
+        sb.writeCharCode(0x0A);
+      }
+      sb.write(source.substring(ranges[i], ranges[i + 1]));
+    }
+    return sb.toString();
+  }
+
+  /// Keeps only the text positions [textStart] to [textEnd] (exclusive) of
+  /// the text [buildText] returns, recording them as source runs.
+  void keepTextRange(int textStart, int textEnd) {
+    if (rawContiguous) {
+      final int start = rawStart;
+      rawStart = start + textStart;
+      rawEnd = start + textEnd;
+      return;
+    }
+    final Int32List ranges = _ranges!;
+    final int oldLen = _rangeLen;
+    int out = 0;
+    int pos = 0;
+    for (int i = 0; i < oldLen; i += 2) {
+      final int start = ranges[i];
+      final int end = ranges[i + 1];
+      final int runEnd = pos + (end - start);
+      final int from = textStart > pos ? textStart : pos;
+      final int to = textEnd < runEnd ? textEnd : runEnd;
+      if (from < to) {
+        ranges[out] = start + (from - pos);
+        ranges[out + 1] = start + (to - pos);
+        out += 2;
+      }
+      pos = runEnd + 1;
+      if (pos >= textEnd) {
+        break;
+      }
+    }
+    _rangeLen = out;
+  }
+
+  /// The map from the text [buildText] returns to the normalized source, its
+  /// segments relative to [relativeTo]; local offsets are [baseOffset] less
+  /// than source offsets.
+  TextSourceMap textMap(int baseOffset, int relativeTo) {
+    if (rawContiguous) {
+      return TextSourceMap(baseOffset + rawStart, null);
+    }
+    final Int32List ranges = _ranges!;
+    final TextSourceMapBuilder builder = TextSourceMapBuilder();
+    for (int i = 0; i < _rangeLen; i += 2) {
+      if (i > 0) {
+        builder.copy(baseOffset + ranges[i - 1], 1);
+      }
+      builder.copy(baseOffset + ranges[i], ranges[i + 1] - ranges[i]);
+    }
+    return builder.build(relativeTo: relativeTo);
   }
 
   @override
@@ -1630,6 +1787,8 @@ final class _HeadingOpenBlock extends _OpenBlock {
     required this.isSetext,
     this.explicitId,
     this.contentLocator = -1,
+    this.textStartRel = -1,
+    this.textSegs,
   });
 
   final int level;
@@ -1637,6 +1796,12 @@ final class _HeadingOpenBlock extends _OpenBlock {
   final bool isSetext;
   final String? explicitId;
   final int contentLocator;
+
+  /// [RawHeading.textStartRel], relative to [startOffset].
+  final int textStartRel;
+
+  /// [RawHeading.textSegs], relative to [startOffset].
+  final Int32List? textSegs;
 }
 
 final class _CodeOpenBlock extends _OpenBlock {
@@ -2262,6 +2427,7 @@ final class _BlockEngine {
     _atxContent = '';
     _atxExplicitId = null;
     _atxContentMeasure = -1;
+    _atxContentStart = 0;
     _explicitText = '';
     _explicitId = null;
     _listOrdered = false;
@@ -2327,6 +2493,10 @@ final class _BlockEngine {
   String _atxContent = '';
   String? _atxExplicitId;
   int _atxContentMeasure = -1;
+
+  /// Local source offset at which the last matched ATX heading's content
+  /// starts; its text is the source run from there.
+  int _atxContentStart = 0;
   String _explicitText = '';
   String? _explicitId;
   bool _listOrdered = false;
@@ -3357,6 +3527,8 @@ final class _BlockEngine {
               isSetext: false,
               explicitId: _atxExplicitId,
               contentLocator: _atxContentMeasure,
+              textStartRel:
+                  baseOffset + _atxContentStart - cursor.spanStartOffset,
             ),
             cursor,
           );
@@ -4128,6 +4300,11 @@ final class _BlockEngine {
         setextContentEndLine = (cursor.lineNumber - 1) - (remLines - expLines);
       }
     }
+    // The heading text is a prefix of the paragraph's text (an explicit id
+    // only removes units from its end), so the paragraph's map is its map.
+    final TextSourceMap? textMap = oldTip.linkDefPrefix == 0
+        ? oldTip.textMap(baseOffset, oldTip.startOffset)
+        : null;
     final _HeadingOpenBlock heading = _HeadingOpenBlock(
       blockId: _nextId(),
       startOffset: oldTip.startOffset,
@@ -4139,6 +4316,10 @@ final class _BlockEngine {
       contentLocator: setextContentMeasure >= 0
           ? setextContentMeasure
           : -1 - setextContentEndLine,
+      textStartRel: textMap == null
+          ? -1
+          : _textStartRel(textMap, oldTip.startOffset),
+      textSegs: textMap?.segs,
     )..extendSpan(cursor.spanEndOffset, cursor.lineNumber);
     _addChild(heading, cursor);
     _popLeaf();
@@ -4238,14 +4419,14 @@ final class _BlockEngine {
       if (!_canOpenBlock()) {
         return false;
       }
-      final List<String> remainingLines = remaining.split('\n');
       // Split preceding lines into closed paragraph, then open table.
       final int origParaLineCount = para.lineCount;
       final int headerSourceLineIdx = origParaLineCount - 1;
       final int headerSrcLineIndex = para.firstLineIndex + headerSourceLineIdx;
-      para.rawContiguous = false;
+      final int keptStart = para.linkDefPrefix;
+      para.keepTextRange(keptStart, keptStart + lastNl);
+      para.linkDefPrefix = 0;
       para.finalizedText = null;
-      para._lines = remainingLines.sublist(0, remainingLines.length - 1);
       if (headerSourceLineIdx > 0) {
         final int prevLineIndex = headerSrcLineIndex - 1;
         final int prevEnd = lineRanges[prevLineIndex * 2 + 1];
@@ -5001,6 +5182,7 @@ final class _BlockEngine {
   }
 
   String _extractLinkDefsFromParagraph(_ParagraphOpenBlock para) {
+    para.linkDefPrefix = 0;
     if (para.lineCount == 0) {
       return '';
     }
@@ -5029,28 +5211,22 @@ final class _BlockEngine {
       return _consumeLinkDefsFromText(para, source.substring(start, end));
     }
 
-    final List<String>? lines = para._lines;
-    if (lines == null || lines.isEmpty) {
+    final String text = para.buildText(source);
+    if (text.isEmpty) {
       return '';
     }
-    final String first = lines.first;
     bool mayStartWithBracket = false;
-    if (first.isNotEmpty) {
-      final int cu0 = first.codeUnitAt(0);
-      if (cu0 == 0x5B) {
-        mayStartWithBracket = true;
-      } else if (cu0 <= 0x20 || cu0 >= 0x80) {
-        final String trimmed = first.trimLeft();
-        mayStartWithBracket =
-            trimmed.isNotEmpty && trimmed.codeUnitAt(0) == 0x5B;
-      }
+    final int cu0 = text.codeUnitAt(0);
+    if (cu0 == 0x5B) {
+      mayStartWithBracket = true;
+    } else if (cu0 <= 0x20 || cu0 >= 0x80) {
+      final int nl = text.indexOf('\n');
+      final String trimmed = (nl < 0 ? text : text.substring(0, nl)).trimLeft();
+      mayStartWithBracket = trimmed.isNotEmpty && trimmed.codeUnitAt(0) == 0x5B;
     }
     if (!mayStartWithBracket) {
-      return trimTrailingSpacesAndTabs(
-        lines.length == 1 ? first : lines.join('\n'),
-      );
+      return trimTrailingSpacesAndTabs(text);
     }
-    final String text = lines.length == 1 ? first : lines.join('\n');
     return _consumeLinkDefsFromText(para, text);
   }
 
@@ -5091,6 +5267,7 @@ final class _BlockEngine {
       }
       text = text.substring(match.consumedLength);
     }
+    para.linkDefPrefix = initialText.length - text.length;
     return trimTrailingSpacesAndTabs(text);
   }
 
@@ -5134,6 +5311,7 @@ final class _BlockEngine {
           return null;
         }
         if (!identical(extracted.text, text) && extracted.text != text) {
+          // The text lost abbreviation definitions; it takes no map.
           return RawParagraph(
             blockId: block.blockId,
             span: span,
@@ -5146,11 +5324,19 @@ final class _BlockEngine {
           );
         }
       }
+      // A text that link definitions were consumed from takes no map.
+      final TextSourceMap? textMap = block.linkDefPrefix == 0
+          ? block.textMap(baseOffset, span.startOffset)
+          : null;
       return RawParagraph(
         blockId: block.blockId,
         span: span,
         rawText: text,
         hasDefListStarter: block.hasDefListStarter,
+        textStartRel: textMap == null
+            ? -1
+            : _textStartRel(textMap, span.startOffset),
+        textSegs: textMap?.segs,
         endsWithBlankLine: block.endsWithBlank,
       );
     }
@@ -5165,6 +5351,8 @@ final class _BlockEngine {
         isSetext: block.isSetext,
         explicitId: block.explicitId,
         contentLocator: block.contentLocator,
+        textStartRel: block.textStartRel,
+        textSegs: block.textSegs,
         endsWithBlankLine: block.endsWithBlank,
       );
     }
@@ -6853,6 +7041,7 @@ final class _BlockEngine {
     _atxContent = _explicitText;
     _atxExplicitId = _explicitId;
     _atxContentMeasure = contentMeasure;
+    _atxContentStart = start;
     return true;
   }
 

@@ -625,6 +625,51 @@ void main() {
       expect(map.sourceStartOf(0), 6);
       expect(map.sourceEndOf(4), 10);
     });
+
+    // Mutations: sourceEndIn drops the check that the unit e - 1 lies at
+    // or after its segment's start; sourceEndIn drops the check that it
+    // lies before the next segment's start.
+    test('19. segment lookups map like the per-position rules and '
+        'sourceEndIn answers -1 outside its segment', () {
+      final TextSourceMap map =
+          (TextSourceMapBuilder()
+                ..copy(2, 3)
+                ..pad(9, 2)
+                ..pipe(11)
+                ..copy(20, 2))
+              .build(relativeTo: 0);
+      // Text units: 0..2 copy from 2, 3..4 pad of the tab at 9, 5 the pipe
+      // at 11 (two source units), 6..7 copy from 20.
+      final List<int> segOf = <int>[0, 0, 0, 2, 2, 4, 6, 6];
+      int start(int p) => switch (p) {
+        < 3 => 2 + p,
+        < 5 => 9,
+        5 => 11,
+        _ => 20 + (p - 6),
+      };
+      int end(int e) => switch (e - 1) {
+        < 3 => 2 + e,
+        < 5 => 10,
+        5 => 13,
+        _ => 20 + (e - 6),
+      };
+      expect(map.segs!.length, 8);
+      for (int p = 0; p < segOf.length; p++) {
+        expect(map.segmentOf(p), segOf[p], reason: 'segmentOf($p)');
+        expect(map.sourceStartIn(segOf[p], p), start(p), reason: 'start $p');
+        expect(map.sourceStartOf(p), start(p), reason: 'startOf $p');
+      }
+      for (int e = 1; e <= segOf.length; e++) {
+        expect(map.sourceEndOf(e), end(e), reason: 'endOf $e');
+        for (final int seg in <int>[0, 2, 4, 6]) {
+          expect(
+            map.sourceEndIn(seg, e),
+            seg == segOf[e - 1] ? end(e) : -1,
+            reason: 'sourceEndIn($seg, $e)',
+          );
+        }
+      }
+    });
   });
 }
 

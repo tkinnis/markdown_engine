@@ -1023,7 +1023,7 @@ final class StreamingMarkdownController {
         children: _blockInlineResolver.parseParagraph(
           rawText,
           newSpan,
-          exactStartOffset: _tailOffset + _fastParaRawStart,
+          contentStart: _tailOffset + _fastParaRawStart,
         ),
         span: newSpan,
       ),
@@ -1061,7 +1061,7 @@ final class StreamingMarkdownController {
       children: _blockInlineResolver.parseParagraph(
         rawText,
         newParaSpan,
-        exactStartOffset: _tailOffset + _fastParaRawStart,
+        contentStart: _tailOffset + _fastParaRawStart,
       ),
       span: newParaSpan,
     );
@@ -1106,7 +1106,7 @@ final class StreamingMarkdownController {
       children: _blockInlineResolver.parseParagraph(
         rawText,
         newParaSpan,
-        exactStartOffset: _tailOffset + _fastParaRawStart,
+        contentStart: _tailOffset + _fastParaRawStart,
       ),
       span: newParaSpan,
     );

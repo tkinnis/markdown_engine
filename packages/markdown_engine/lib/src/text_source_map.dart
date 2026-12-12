@@ -125,13 +125,7 @@ final class TextSourceMap {
     if (segs == null || segs.isEmpty) {
       return base + p;
     }
-    final int idx = _findPairOffset(segs, segs.length >> 1, p, counted: true);
-    final int textStart = segs[idx];
-    final int code = segs[idx + 1];
-    if (code >= 0) {
-      return base + code + (p - textStart);
-    }
-    return base + _synthesisedSrc(code);
+    return sourceStartIn(segmentOf(p), p);
   }
 
   /// Returns the normalized-source exclusive end offset of exclusive text end
@@ -147,16 +141,47 @@ final class TextSourceMap {
     if (segs == null || segs.isEmpty) {
       return base + e;
     }
-    final int idx = _findPairOffset(
-      segs,
-      segs.length >> 1,
-      e - 1,
-      counted: true,
-    );
-    final int textStart = segs[idx];
-    final int code = segs[idx + 1];
+    return sourceEndIn(segmentOf(e - 1), e);
+  }
+
+  /// Returns the offset in [segs] of the segment holding text position [p],
+  /// the `seg` that [sourceStartIn] and [sourceEndIn] take. [segs] must hold
+  /// at least one segment.
+  ///
+  /// A caller mapping both ends of a range searches once for its start and
+  /// passes the result to [sourceEndIn], which answers without a search when
+  /// the same segment holds the range's last unit.
+  int segmentOf(int p) {
+    assert(p >= 0);
+    final Int32List segs = this.segs!;
+    return _findPairOffset(segs, segs.length >> 1, p, counted: true);
+  }
+
+  /// Returns [sourceStartOf] of text position [p], which the segment at
+  /// offset [seg] of [segs] holds.
+  int sourceStartIn(int seg, int p) {
+    final Int32List segs = this.segs!;
+    final int code = segs[seg + 1];
     if (code >= 0) {
-      return base + code + (e - textStart);
+      return base + code + (p - segs[seg]);
+    }
+    return base + _synthesisedSrc(code);
+  }
+
+  /// Returns [sourceEndOf] of exclusive text end [e] (`e > 0`) when the
+  /// segment at offset [seg] of [segs] holds the text unit `e - 1`, and `-1`
+  /// when it does not.
+  int sourceEndIn(int seg, int e) {
+    assert(e > 0);
+    final Int32List segs = this.segs!;
+    final int last = e - 1;
+    final int next = seg + 2;
+    if (last < segs[seg] || (next < segs.length && last >= segs[next])) {
+      return -1;
+    }
+    final int code = segs[seg + 1];
+    if (code >= 0) {
+      return base + code + (e - segs[seg]);
     }
     return base + _synthesisedSrc(code) + (_synthesisedIsPipe(code) ? 2 : 1);
   }

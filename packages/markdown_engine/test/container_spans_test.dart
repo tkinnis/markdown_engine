@@ -1,4 +1,8 @@
+import 'dart:math';
+
 import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/document.dart'
+    show documentInlineTokenCount;
 import 'package:markdown_engine/src/inline_parser.dart'
     show
         ReusableParagraphInlineResolver,
@@ -154,6 +158,202 @@ Set<SourceSpan> _collectDistinctInlineSpans(MarkdownDocument doc) {
   walkBlocks(doc.footnotes);
   return spans;
 }
+
+/// The inline lists of every block of [doc] that holds inlines, in document
+/// order and at any depth: paragraphs, headings, table cells, definition
+/// terms, details summaries and figure captions, inside quotes, alerts,
+/// lists, footnote definitions, definition bodies, aligned, details and
+/// figure blocks and resolved HTML blocks, then the definitions of
+/// [MarkdownDocument.footnotes] that no footnote section of the blocks
+/// holds.
+List<List<MarkdownInlineNode>> _blockInlines(MarkdownDocument doc) {
+  final List<List<MarkdownInlineNode>> out = <List<MarkdownInlineNode>>[];
+  final Set<FootnoteDefinitionNode> seen =
+      Set<FootnoteDefinitionNode>.identity();
+  void walk(List<MarkdownBlockNode> level) {
+    for (final MarkdownBlockNode block in level) {
+      switch (block) {
+        case ParagraphNode(:final List<MarkdownInlineNode> children):
+        case HeadingNode(:final List<MarkdownInlineNode> children):
+          out.add(children);
+        case FootnoteDefinitionNode(:final List<MarkdownBlockNode> children):
+          seen.add(block);
+          walk(children);
+        case BlockQuoteNode(:final List<MarkdownBlockNode> children):
+        case AlertNode(:final List<MarkdownBlockNode> children):
+        case ListItemNode(:final List<MarkdownBlockNode> children):
+        case AlignedBlockNode(:final List<MarkdownBlockNode> children):
+          walk(children);
+        case ListNode(:final List<ListItemNode> items):
+          walk(items);
+        case FootnoteSectionNode(
+          :final List<FootnoteDefinitionNode> definitions,
+        ):
+          walk(definitions);
+        case TableNode(
+          :final List<TableCellNode> headers,
+          :final List<List<TableCellNode>> rows,
+        ):
+          for (final TableCellNode cell in headers) {
+            out.add(cell.children);
+          }
+          for (final List<TableCellNode> row in rows) {
+            for (final TableCellNode cell in row) {
+              out.add(cell.children);
+            }
+          }
+        case DefinitionListNode(:final List<DefinitionGroup> groups):
+          for (final DefinitionGroup group in groups) {
+            out.add(group.term);
+            for (final List<MarkdownBlockNode> def in group.definitions) {
+              walk(def);
+            }
+          }
+        case DetailsBlockNode(
+          :final List<MarkdownInlineNode> summaryInlines,
+          :final List<MarkdownBlockNode> children,
+        ):
+          out.add(summaryInlines);
+          walk(children);
+        case FigureBlockNode(
+          :final List<MarkdownInlineNode> captionInlines,
+          :final List<MarkdownBlockNode> children,
+        ):
+          out.add(captionInlines);
+          walk(children);
+        case HtmlBlockNode():
+          if (doc.options.resolveHtml) {
+            walk(block.resolvedBlocks);
+          }
+        case FrontmatterNode():
+        case CodeBlockNode():
+        case ThematicBreakNode():
+        case MathBlockNode():
+          break;
+      }
+    }
+  }
+
+  walk(doc.blocks);
+  walk(<MarkdownBlockNode>[
+    for (final FootnoteDefinitionNode def in doc.footnotes)
+      if (!seen.contains(def)) def,
+  ]);
+  return out;
+}
+
+/// [_sourceSlices] over every block of [doc] that holds inlines, in
+/// document order.
+List<String> _documentSlices(MarkdownDocument doc, String source) => <String>[
+  for (final List<MarkdownInlineNode> nodes in _blockInlines(doc))
+    ..._sourceSlices(nodes, source),
+];
+
+/// Every inline node of every block of [doc] that holds inlines, in
+/// pre-order, described by its type and its span's offsets and lines.
+List<String> _documentSpans(MarkdownDocument doc) {
+  final List<String> out = <String>[];
+  void walk(List<MarkdownInlineNode> nodes, int depth) {
+    for (final MarkdownInlineNode node in nodes) {
+      final SourceSpan s = node.span;
+      out.add(
+        '${'.' * depth}${node.runtimeType} ${s.startOffset}..${s.endOffset} '
+        'L${s.startLine}-${s.endLine}',
+      );
+      walk(_inlineChildren(node), depth + 1);
+    }
+  }
+
+  for (final List<MarkdownInlineNode> nodes in _blockInlines(doc)) {
+    walk(nodes, 0);
+  }
+  return out;
+}
+
+/// The length of the delimiter run a delimited node's [slice] opens and
+/// closes with, or null for a node this check does not treat as delimited.
+int? _delimiterLength(MarkdownInlineNode node, String slice) => switch (node) {
+  EmphasisNode() || SubscriptNode() || SuperscriptNode() => 1,
+  StrongNode() || HighlightNode() => 2,
+  StrikethroughNode() => slice.startsWith('~~') ? 2 : 1,
+  _ => null,
+};
+
+/// Every node of [nodes] covers exactly its own construct in [source]: a
+/// text node its text, a soft break `\n`, a hard break `\n` or a backslash
+/// and `\n`, a code span its backticks around its code, a footnote reference
+/// its brackets and label, and a delimited node the same delimiter run at
+/// both ends with its children inside them; siblings do not overlap.
+void _expectExactLeaves(
+  List<MarkdownInlineNode> nodes,
+  String source,
+  String why,
+) {
+  int previousEnd = -1;
+  for (final MarkdownInlineNode node in nodes) {
+    final SourceSpan span = node.span;
+    final String slice = source.substring(span.startOffset, span.endOffset);
+    final String what = '$why: ${node.runtimeType} "$slice"';
+    expect(span.startOffset, greaterThanOrEqualTo(previousEnd), reason: what);
+    previousEnd = span.endOffset;
+    switch (node) {
+      case TextNode(:final String text):
+        expect(slice, text, reason: what);
+      case SoftBreakNode():
+        expect(slice, '\n', reason: what);
+      case HardBreakNode():
+        expect(slice, anyOf('\n', '\\\n'), reason: what);
+      case CodeSpanNode(:final String code):
+        expect(slice, startsWith('`'), reason: what);
+        expect(slice, endsWith('`'), reason: what);
+        expect(slice, contains(code), reason: what);
+      case FootnoteRefNode():
+        expect(slice, matches(RegExp(r'^\[\^[^\]]+\]$')), reason: what);
+      default:
+        final int delim = _delimiterLength(node, slice) ?? 0;
+        if (delim > 0) {
+          expect(slice.length, greaterThanOrEqualTo(2 * delim), reason: what);
+          expect(
+            slice.substring(slice.length - delim),
+            slice.substring(0, delim),
+            reason: what,
+          );
+        }
+        final List<MarkdownInlineNode> children = _inlineChildren(node);
+        for (final MarkdownInlineNode child in children) {
+          expect(
+            child.span.startOffset,
+            greaterThanOrEqualTo(span.startOffset + delim),
+            reason: what,
+          );
+          expect(
+            child.span.endOffset,
+            lessThanOrEqualTo(span.endOffset - delim),
+            reason: what,
+          );
+        }
+        _expectExactLeaves(children, source, why);
+    }
+  }
+}
+
+/// [_expectExactLeaves] over every block of [doc] that holds inlines.
+void _expectDocumentExact(MarkdownDocument doc, String source, String why) {
+  final List<List<MarkdownInlineNode>> lists = _blockInlines(doc);
+  expect(lists, isNotEmpty, reason: why);
+  for (final List<MarkdownInlineNode> nodes in lists) {
+    _expectExactLeaves(nodes, source, why);
+  }
+}
+
+/// The presets every container row is checked under.
+const List<(String, MarkdownOptions)> _containerPresets =
+    <(String, MarkdownOptions)>[
+      ('default', MarkdownOptions()),
+      ('gfm', MarkdownOptions.gfm()),
+      ('github', MarkdownOptions.github()),
+      ('githubComment', MarkdownOptions.githubComment()),
+    ];
 
 void main() {
   group('CT20 scanner on text positions', () {
@@ -789,6 +989,496 @@ void main() {
       expect(doc.blocks, hasLength(200));
       expect(mapped, 0);
       expect(steps, 0);
+    });
+  });
+
+  group('CT1 paragraphs and headings in containers', () {
+    const MarkdownEngine engine = MarkdownEngine();
+    const List<String> emB = <String>['EmphasisNode:*b*', '.TextNode:b'];
+    final Map<String, List<String>> rows = <String, List<String>>{
+      '> a *b*': <String>['TextNode:a ', ...emB],
+      '- a *b*\n  c *d*': <String>[
+        'TextNode:a ',
+        ...emB,
+        'SoftBreakNode:\n',
+        'TextNode:c ',
+        'EmphasisNode:*d*',
+        '.TextNode:d',
+      ],
+      '> a\n*b* lazy': <String>[
+        'TextNode:a',
+        'SoftBreakNode:\n',
+        ...emB,
+        'TextNode: lazy',
+      ],
+      '>\tx *y*': <String>['TextNode:x ', 'EmphasisNode:*y*', '.TextNode:y'],
+      '- > # h *i*': <String>['TextNode:h ', 'EmphasisNode:*i*', '.TextNode:i'],
+      'x[^1]\n\n[^1]: a *b*\n    c *d*': <String>[
+        'TextNode:x',
+        'FootnoteRefNode:[^1]',
+        'TextNode:a ',
+        ...emB,
+        'SoftBreakNode:\n',
+        'TextNode:c ',
+        'EmphasisNode:*d*',
+        '.TextNode:d',
+      ],
+      '> foo **a*': <String>[
+        'TextNode:foo *',
+        'EmphasisNode:*a*',
+        '.TextNode:a',
+      ],
+      '> *a** bar': <String>[
+        'EmphasisNode:*a*',
+        '.TextNode:a',
+        'TextNode:* bar',
+      ],
+      '> ***a* b**': <String>[
+        'StrongNode:***a* b**',
+        '.EmphasisNode:*a*',
+        '..TextNode:a',
+        '.TextNode: b',
+      ],
+      // The blank line ends the HTML block, so the quote is a block of its
+      // own beside the two HTML blocks, under every preset.
+      '<div>\n\n> a *b*\n\n</div>': <String>['TextNode:a ', ...emB],
+    };
+
+    for (final (String name, MarkdownOptions options) in _containerPresets) {
+      test('$name: every leaf slices its own construct, prefixes, lazy '
+          'lines, tabs and footnote markers excluded (mutation: _span adds '
+          'the position to blockSpan.startOffset)', () {
+        rows.forEach((String source, List<String> expected) {
+          final MarkdownDocument doc = engine.parse(source, options: options);
+          final String why = '$name ${source.replaceAll('\n', r'\n')}';
+          expect(_documentSlices(doc, source), expected, reason: why);
+          _expectDocumentExact(doc, source, why);
+        });
+      });
+    }
+  });
+
+  group('CT3 headings', () {
+    const MarkdownEngine engine = MarkdownEngine();
+    const MarkdownOptions ids = MarkdownOptions(explicitHeadingIds: true);
+    const List<String> emI = <String>['EmphasisNode:*i*', '.TextNode:i'];
+
+    test('ATX and setext content spans its own source at any depth '
+        '(mutation: the heading keeps the block start as base)', () {
+      final List<(String, MarkdownOptions, List<String>)> rows =
+          <(String, MarkdownOptions, List<String>)>[
+            (
+              '# a *b*',
+              const MarkdownOptions(),
+              <String>['TextNode:a ', 'EmphasisNode:*b*', '.TextNode:b'],
+            ),
+            (
+              '# T *e* {#id}',
+              ids,
+              <String>['TextNode:T ', 'EmphasisNode:*e*', '.TextNode:e'],
+            ),
+            (
+              '  ## T *e* ##',
+              const MarkdownOptions(),
+              <String>['TextNode:T ', 'EmphasisNode:*e*', '.TextNode:e'],
+            ),
+            (
+              '> h *i*\n> ---',
+              const MarkdownOptions(),
+              <String>['TextNode:h ', ...emI],
+            ),
+            (
+              '> h *i*\n> j\n> ===',
+              const MarkdownOptions(),
+              <String>['TextNode:h ', ...emI, 'SoftBreakNode:\n', 'TextNode:j'],
+            ),
+            (
+              '- h *i*\n  j {#id}\n  ---',
+              ids,
+              <String>['TextNode:h ', ...emI, 'SoftBreakNode:\n', 'TextNode:j'],
+            ),
+          ];
+      for (final (String source, MarkdownOptions options, List<String> want)
+          in rows) {
+        final MarkdownDocument doc = engine.parse(source, options: options);
+        final String why = source.replaceAll('\n', r'\n');
+        expect(_documentSlices(doc, source), want, reason: why);
+        _expectDocumentExact(doc, source, why);
+      }
+    });
+  });
+
+  group('CT4 lone text', () {
+    const MarkdownEngine engine = MarkdownEngine();
+
+    test('the lone text node excludes prefixes and the trailing newline '
+        '(mutation: the plain path keeps blockSpan)', () {
+      final Map<String, List<String>> rows = <String, List<String>>{
+        '# Title\n': <String>['TextNode:Title'],
+        '- item\n': <String>['TextNode:item'],
+        '> quote\n': <String>['TextNode:quote'],
+        'para\n\nnext': <String>['TextNode:para', 'TextNode:next'],
+        '  indented\n': <String>['TextNode:indented'],
+      };
+      rows.forEach((String source, List<String> expected) {
+        final MarkdownDocument doc = engine.parse(source);
+        expect(
+          _documentSlices(doc, source),
+          expected,
+          reason: source.replaceAll('\n', r'\n'),
+        );
+      });
+    });
+
+    test('a lone text equal to its block span reuses the block span object '
+        '(mutation: the reuse check dropped)', () {
+      for (final String source in <String>['x', 'para\n\nnext', '> a\n\nb']) {
+        final MarkdownDocument doc = engine.parse(source);
+        final ParagraphNode last = doc.blocks.last as ParagraphNode;
+        expect(
+          identical(last.children.single.span, last.span),
+          isTrue,
+          reason: source.replaceAll('\n', r'\n'),
+        );
+      }
+    });
+  });
+
+  group('CT5 budget cuts', () {
+    const MarkdownEngine engine = MarkdownEngine();
+
+    MarkdownOptions withMaxTokens(int maxTokens) =>
+        MarkdownOptions(budgets: MarkdownBudgets(maxTokens: maxTokens));
+
+    test('a quoted paragraph that meets a spent budget before its scan spans '
+        'its own content (mutation: the pre-scan cut keeps blockSpan)', () {
+      final int firstTokens = documentInlineTokenCount(engine.parse('a *b* c'));
+      const String source = 'a *b* c\n\n> x *y*\n> z';
+      final MarkdownDocument doc = engine.parse(
+        source,
+        options: withMaxTokens(firstTokens),
+      );
+      final ParagraphNode first = doc.blocks.first as ParagraphNode;
+      expect(_sourceSlices(first.children, source), <String>[
+        'TextNode:a ',
+        'EmphasisNode:*b*',
+        '.TextNode:b',
+        'TextNode: c',
+      ]);
+      final ParagraphNode quoted =
+          (doc.blocks.last as BlockQuoteNode).children.single as ParagraphNode;
+      final TextNode cut = quoted.children.single as TextNode;
+      expect(cut.text, 'x *y*\nz');
+      expect(
+        source.substring(cut.span.startOffset, cut.span.endOffset),
+        'x *y*\n> z',
+      );
+      expect(cut.span.startLine, 3);
+      expect(cut.span.endLine, 4);
+    });
+
+    test('a quoted paragraph cut inside its scan spans its own source '
+        '(mutation: the in-scan cut adds positions to the block start)', () {
+      const String source = '> a *b* c\n> d *e*';
+      final MarkdownDocument doc = engine.parse(
+        source,
+        options: withMaxTokens(3),
+      );
+      final ParagraphNode quoted =
+          (doc.blocks.single as BlockQuoteNode).children.single
+              as ParagraphNode;
+      final TextNode cut = quoted.children.last as TextNode;
+      expect(cut.text, endsWith('d *e*'));
+      expect(
+        source.substring(cut.span.startOffset, cut.span.endOffset),
+        cut.text.replaceAll('\n', '\n> '),
+      );
+      expect(cut.span.endOffset, source.length);
+    });
+  });
+
+  group('texts that bind no source map', () {
+    // A text rewritten after its block recorded its source (link
+    // definitions consumed, abbreviation definitions removed, a task marker
+    // taken) and a table cell bind no map: their spans count from the block
+    // start, and the lone text of the plain path and of a cut before the
+    // scan is the block span itself.
+    const MarkdownEngine engine = MarkdownEngine();
+    const MarkdownOptions gfm = MarkdownOptions.gfm();
+    final int firstTokens = documentInlineTokenCount(engine.parse('a *b* c'));
+    final MarkdownBudgets spent = MarkdownBudgets(maxTokens: firstTokens);
+
+    /// The block span and inlines of the first block of [doc] that holds
+    /// inlines and does not start at offset 0 when [skipFirst] is set.
+    (SourceSpan, List<MarkdownInlineNode>) firstInlineBlock(
+      MarkdownDocument doc, {
+      bool skipFirst = false,
+    }) {
+      (SourceSpan, List<MarkdownInlineNode>)? found;
+      void walk(List<MarkdownBlockNode> level) {
+        for (final MarkdownBlockNode block in level) {
+          if (found != null) {
+            return;
+          }
+          switch (block) {
+            case ParagraphNode(:final List<MarkdownInlineNode> children):
+            case HeadingNode(:final List<MarkdownInlineNode> children):
+              if (!skipFirst || block.span.startOffset > 0) {
+                found = (block.span, children);
+              }
+            case TableNode(:final List<TableCellNode> headers):
+              found = (headers.first.span, headers.first.children);
+            case BlockQuoteNode(:final List<MarkdownBlockNode> children):
+            case ListItemNode(:final List<MarkdownBlockNode> children):
+              walk(children);
+            case ListNode(:final List<ListItemNode> items):
+              walk(items);
+            default:
+              break;
+          }
+        }
+      }
+
+      walk(doc.blocks);
+      return found!;
+    }
+
+    test('a lone text keeps the block span on the plain path (mutations: '
+        'a paragraph after link definitions keeps its recorded map; the '
+        'plain path maps its text with no map bound)', () {
+      final List<(String, MarkdownOptions)> rows = <(String, MarkdownOptions)>[
+        ('> [x]: /u\n> plain', const MarkdownOptions()),
+        ('[x]: /u\nplain', const MarkdownOptions()),
+        ('| a |\n|-|', gfm),
+        ('- [ ] task\n', gfm),
+        ('*[HTML]: Hyper Text\nThe HTML spec\n', const MarkdownOptions()),
+      ];
+      for (final (String source, MarkdownOptions options) in rows) {
+        final (SourceSpan blockSpan, List<MarkdownInlineNode> inlines) =
+            firstInlineBlock(engine.parse(source, options: options));
+        final String why = source.replaceAll('\n', r'\n');
+        expect(inlines, isNotEmpty, reason: why);
+        for (final MarkdownInlineNode node in inlines) {
+          expect(identical(node.span, blockSpan), isTrue, reason: why);
+        }
+      }
+    });
+
+    test('a scanned text counts its spans from the block start (mutations: '
+        'a paragraph or setext heading after link definitions keeps its '
+        'recorded map)', () {
+      final List<(String, MarkdownOptions)> rows = <(String, MarkdownOptions)>[
+        ('> [x]: /u\n> a *b*', const MarkdownOptions()),
+        ('> [x]: /u\n> h *i*\n> ---', const MarkdownOptions()),
+        ('- [ ] task *x*\n', gfm),
+        ('*[HTML]: Hyper Text\nThe *HTML* spec\n', const MarkdownOptions()),
+      ];
+      for (final (String source, MarkdownOptions options) in rows) {
+        final MarkdownDocument doc = engine.parse(source, options: options);
+        final (SourceSpan blockSpan, List<MarkdownInlineNode> inlines) =
+            firstInlineBlock(doc);
+        final String why = source.replaceAll('\n', r'\n');
+        expect(inlines.first.span.startOffset, blockSpan.startOffset);
+        expect(inlines.length, greaterThan(1), reason: why);
+        expect(inlines.first, isA<TextNode>(), reason: why);
+        final TextNode first = inlines.first as TextNode;
+        expect(
+          first.span.endOffset,
+          blockSpan.startOffset + first.text.length,
+          reason: why,
+        );
+      }
+    });
+
+    test('a cut before the scan keeps the block span (mutation: the pre-scan '
+        'cut maps its text with no map bound)', () {
+      final List<(String, MarkdownOptions)> rows = <(String, MarkdownOptions)>[
+        ('a *b* c\n\n> [x]: /u\n> plain *y*', MarkdownOptions(budgets: spent)),
+        ('a *b* c\n\n| a *b* |\n|-|', MarkdownOptions.gfm(budgets: spent)),
+      ];
+      for (final (String source, MarkdownOptions options) in rows) {
+        final MarkdownDocument doc = engine.parse(source, options: options);
+        final (SourceSpan blockSpan, List<MarkdownInlineNode> inlines) =
+            firstInlineBlock(doc, skipFirst: true);
+        final String why = source.replaceAll('\n', r'\n');
+        expect(blockSpan.startOffset, 9, reason: why);
+        final TextNode cut = inlines.single as TextNode;
+        expect(cut.text, contains('*'), reason: why);
+        expect(identical(cut.span, blockSpan), isTrue, reason: why);
+      }
+    });
+  });
+
+  group('CT12 trimmed text and breaks in a quote', () {
+    const MarkdownEngine engine = MarkdownEngine();
+
+    test('text before a line end ends at its last kept unit and each break '
+        'spans its line end (mutation: the trimmed node keeps its untrimmed '
+        'span)', () {
+      final Map<String, List<String>> rows = <String, List<String>>{
+        '> a \nb': <String>['TextNode:a', 'SoftBreakNode:\n', 'TextNode:b'],
+        '> a  \n> b': <String>['TextNode:a', 'HardBreakNode:\n', 'TextNode:b'],
+        '> a\\\n> b': <String>[
+          'TextNode:a',
+          'HardBreakNode:\\\n',
+          'TextNode:b',
+        ],
+      };
+      rows.forEach((String source, List<String> expected) {
+        final MarkdownDocument doc = engine.parse(source);
+        expect(
+          _documentSlices(doc, source),
+          expected,
+          reason: source.replaceAll('\n', r'\n'),
+        );
+      });
+    });
+  });
+
+  group('CT16 A streamed container paragraphs', () {
+    const List<String> sources = <String>['> a *b* c', '- item *x*'];
+
+    void expectStreamMatchesFreshParse(
+      String source,
+      List<String> chunks,
+      MarkdownOptions options,
+      String why,
+    ) {
+      final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
+      final StreamingMarkdownController controller =
+          StreamingMarkdownController(options: options);
+      for (final String chunk in chunks) {
+        controller.append(chunk);
+        final MarkdownDocument streamed = controller.currentDocument;
+        final MarkdownDocument fresh = engine.parse(controller.buffer);
+        final String at = '$why at ${controller.buffer.length}';
+        expect(_documentSpans(streamed), _documentSpans(fresh), reason: at);
+        expect(streamed == fresh, isTrue, reason: at);
+      }
+      expect(controller.buffer, source, reason: why);
+    }
+
+    List<String> randomChunks(String source, Random rng) {
+      final List<String> chunks = <String>[];
+      int pos = 0;
+      while (pos < source.length) {
+        final int end = min(source.length, pos + 1 + rng.nextInt(4));
+        chunks.add(source.substring(pos, end));
+        pos = end;
+      }
+      return chunks;
+    }
+
+    for (final (String name, MarkdownOptions options) in _containerPresets) {
+      test('$name: every published document equals a fresh parse, inline '
+          'spans included (mutation: parseParagraph ignores contentStart for '
+          'non-footnote spans)', () {
+        for (final String source in sources) {
+          expectStreamMatchesFreshParse(
+            source,
+            <String>[for (int i = 0; i < source.length; i++) source[i]],
+            options,
+            '$name ${source.replaceAll('\n', r'\n')} by character',
+          );
+          for (int seed = 1; seed <= 20; seed++) {
+            expectStreamMatchesFreshParse(
+              source,
+              randomChunks(source, Random(seed)),
+              options,
+              '$name ${source.replaceAll('\n', r'\n')} seed $seed',
+            );
+          }
+        }
+      });
+    }
+  });
+
+  group('CT19 bounds', () {
+    const MarkdownEngine engine = MarkdownEngine();
+
+    String quoted(int lines) =>
+        List<String>.generate(lines, (int i) => '> w$i *e* x').join('\n');
+
+    // Each lazy line continues the quoted line before it, so the paragraph
+    // holds one source run per quoted line and binds a segment table.
+    String lazy(int lines) => List<String>.generate(
+      lines,
+      (int i) => i.isEven ? '> w$i *e* x' : 'w$i *e* x',
+    ).join('\n');
+
+    final Map<String, String Function(int)> fixtures =
+        <String, String Function(int)>{'quoted': quoted, 'lazy': lazy};
+
+    test('20,000-line quoted and lazy paragraphs take at most log2(lines) + '
+        '2 search steps per mapped span (mutation: segment lookup by linear '
+        'scan)', () {
+      const int lines = 20000;
+      fixtures.forEach((String name, String Function(int) build) {
+        final String source = build(lines);
+        final (
+          (MarkdownDocument doc, int mapped),
+          int steps,
+        ) = countMappedSpanSteps(
+          () => countMappedSpans(() => engine.parse(source)),
+        );
+        final ParagraphNode para =
+            (doc.blocks.single as BlockQuoteNode).children.single
+                as ParagraphNode;
+        expect(para.children.length, greaterThan(4 * lines - 2), reason: name);
+        expect(
+          mapped,
+          greaterThanOrEqualTo(para.children.length),
+          reason: name,
+        );
+        // A paragraph with one source run maps without a search.
+        expect(steps, greaterThan(mapped), reason: name);
+        expect(
+          steps,
+          lessThanOrEqualTo(mapped * (log(lines) / ln2 + 2)),
+          reason: name,
+        );
+        final List<MarkdownInlineNode> tail = para.children.sublist(
+          para.children.length - 3,
+        );
+        expect(_sourceSlices(tail, source), <String>[
+          'TextNode:w19999 ',
+          'EmphasisNode:*e*',
+          '.TextNode:e',
+          'TextNode: x',
+        ], reason: name);
+      });
+    });
+
+    test('quoted and lazy paragraphs of 20,000 lines map at most 2.5 times '
+        'the spans and search steps of their 10,000-line halves (mutation: '
+        'segment lookup by linear scan)', () {
+      fixtures.forEach((String name, String Function(int) build) {
+        // The mapped spans and the search steps over the parse, at a size
+        // and at its double, compared as work counts rather than wall-clock
+        // times.
+        (int, int) work(int lines) {
+          final String source = build(lines);
+          final (
+            (MarkdownDocument _, int mapped),
+            int steps,
+          ) = countMappedSpanSteps(
+            () => countMappedSpans(() => engine.parse(source)),
+          );
+          return (mapped, steps);
+        }
+
+        final (int mappedHalf, int stepsHalf) = work(10000);
+        final (int mappedFull, int stepsFull) = work(20000);
+        final String why =
+            '$name: 10,000 lines $mappedHalf spans $stepsHalf steps, '
+            '20,000 lines $mappedFull spans $stepsFull steps';
+        expect(stepsHalf, greaterThan(0), reason: why);
+        // Linear work doubles the spans, and a binary search adds one step
+        // per span for the double: about 2.1 times the steps. A lookup that
+        // scans the segments takes four times the steps for the double.
+        expect(mappedFull, lessThanOrEqualTo(2 * mappedHalf + 2), reason: why);
+        expect(stepsFull, lessThanOrEqualTo(2.5 * stepsHalf), reason: why);
+      });
     });
   });
 }

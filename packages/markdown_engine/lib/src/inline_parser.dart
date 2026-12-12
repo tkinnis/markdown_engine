@@ -838,16 +838,22 @@ final class ReusableBlockInlineResolver {
 
   /// Resolves inline nodes for a single paragraph string reusing internal
   /// scratch buffers.
+  ///
+  /// [input] is the contiguous source run that starts at the normalized-source
+  /// offset [contentStart]: every inline span maps text position `p` to
+  /// `contentStart + p`, on [span]'s lines, and an unmatched footnote
+  /// reference is recorded at the same offsets.
   List<MarkdownInlineNode> parseParagraph(
     String input,
     SourceSpan span, {
-    int exactStartOffset = -1,
+    required int contentStart,
   }) {
     _resolver.resetForParagraph();
-    _resolver._sc._exactInlineStartOffset = exactStartOffset;
+    _resolver._sc._exactInlineStartOffset = contentStart;
     final List<MarkdownInlineNode> result = _resolver._parseInlineString(
       input,
       span,
+      sourceMap: TextSourceMap(contentStart, null),
     );
     _resolver._sc._exactInlineStartOffset = -1;
     return result;
@@ -1687,22 +1693,33 @@ final class _InlineResolver {
   List<MarkdownInlineNode> _resolveInline(
     String input,
     SourceSpan span,
-    _CarryContext? carry,
-  ) {
+    _CarryContext? carry, {
+    TextSourceMap? sourceMap,
+  }) {
     if (carry == null) {
-      return _parseInlineString(input, span);
+      return _parseInlineString(input, span, sourceMap: sourceMap);
     }
-    return _parseInlineStringWithCarry(input, span, carry);
+    return _parseInlineStringWithCarry(
+      input,
+      span,
+      carry,
+      sourceMap: sourceMap,
+    );
   }
 
   List<MarkdownInlineNode> _parseInlineStringWithCarry(
     String input,
     SourceSpan span,
-    _CarryContext carry,
-  ) {
+    _CarryContext carry, {
+    TextSourceMap? sourceMap,
+  }) {
     _leafSawOpenBracket = false;
     _leafResolvedFootnoteRef = false;
-    final List<MarkdownInlineNode> nodes = _parseInlineString(input, span);
+    final List<MarkdownInlineNode> nodes = _parseInlineString(
+      input,
+      span,
+      sourceMap: sourceMap,
+    );
     final FallbackIdCarryOver over = carry.over;
     final bool fnSafe = carry.isPrefixOutside || !_leafResolvedFootnoteRef;
     final bool defsSafe =
@@ -1808,6 +1825,11 @@ final class _InlineResolver {
       raw.rawText,
       raw.span,
       carry,
+      sourceMap: recordedTextSourceMap(
+        raw.span,
+        raw.textStartRel,
+        raw.textSegs,
+      ),
     );
     _sc._activeHeadingKind = 0;
     _sc._activeHeadingMeasure = -1;
@@ -1902,6 +1924,11 @@ final class _InlineResolver {
         final List<MarkdownInlineNode> ch = _parseInlineString(
           raw.rawText,
           raw.span,
+          sourceMap: recordedTextSourceMap(
+            raw.span,
+            raw.textStartRel,
+            raw.textSegs,
+          ),
         );
         if (lines != null) {
           _sc._activeContentEndLine = 0;
@@ -2059,6 +2086,11 @@ final class _InlineResolver {
           raw.rawText,
           raw.span,
           carry,
+          sourceMap: recordedTextSourceMap(
+            raw.span,
+            raw.textStartRel,
+            raw.textSegs,
+          ),
         );
         if (lines != null) {
           _sc._activeContentEndLine = 0;
@@ -2645,7 +2677,8 @@ final class _InlineResolver {
   /// maps position 0 to `blockSpan.startOffset` and every later position one
   /// to one. The map is bound on [scanner] before any fast path, so every
   /// span this call makes reads the same map; every inline span keeps
-  /// [blockSpan]'s lines.
+  /// [blockSpan]'s lines. A call without a map gives the lone text node of
+  /// the plain path and of a budget cut before the scan [blockSpan] itself.
   List<MarkdownInlineNode> _parseInlineString(
     String input,
     SourceSpan blockSpan, {
@@ -2655,10 +2688,11 @@ final class _InlineResolver {
       return emptyFrozenInlineList;
     }
     final _InlineScanner sc = scanner..bindSourceMap(blockSpan, sourceMap);
+    final bool mapped = sourceMap != null;
     if (_totalTokens >= budgets.maxTokens) {
       _budgetTruncated = true;
       return freezeSingleton<MarkdownInlineNode>(
-        TextNode(input, span: blockSpan),
+        TextNode(input, span: mapped ? sc._span(0, input.length) : blockSpan),
       );
     }
 
@@ -2764,7 +2798,10 @@ final class _InlineResolver {
         _totalTokens++;
         final List<MarkdownInlineNode> singleList =
             freezeSingleton<MarkdownInlineNode>(
-              TextNode(input, span: blockSpan),
+              TextNode(
+                input,
+                span: mapped ? sc._spanOrBlockSpan(0, len) : blockSpan,
+              ),
             );
         if (noPost) {
           return singleList;
@@ -3890,19 +3927,69 @@ final class _InlineScanner {
     );
   }
 
-  /// [_span] through the segment table [segs]: the start maps by
-  /// [TextSourceMap.sourceStartOf] and the end by [TextSourceMap.sourceEndOf];
-  /// an empty range maps both ends to the start's source offset.
+  /// [_span] through the segment table [segs].
   @pragma('vm:never-inline')
   SourceSpan _mappedSpan(int start, int end, Int32List segs) {
-    _countMappedSpan();
-    final TextSourceMap map = TextSourceMap(_mapBase, segs);
-    final int sourceStart = map.sourceStartOf(start);
+    _mapRange(start, end, segs);
     return createUncheckedSpan(
-      startOffset: sourceStart,
-      endOffset: end == start ? sourceStart : map.sourceEndOf(end),
+      startOffset: _mappedStart,
+      endOffset: _mappedEnd,
       startLine: blockSpan.startLine,
       endLine: blockSpan.endLine,
+    );
+  }
+
+  /// The source start offset [_mapRange] computed last.
+  int _mappedStart = 0;
+
+  /// The source end offset [_mapRange] computed last.
+  int _mappedEnd = 0;
+
+  /// Sets [_mappedStart] and [_mappedEnd] to the source of the text range
+  /// [start] to [end] (exclusive) through the segment table [segs]: the start
+  /// maps by [TextSourceMap.sourceStartOf] and the end by
+  /// [TextSourceMap.sourceEndOf], with one segment search when one segment
+  /// holds the whole range; an empty range maps both ends to the start's
+  /// source offset.
+  void _mapRange(int start, int end, Int32List segs) {
+    _countMappedSpan();
+    final TextSourceMap map = TextSourceMap(_mapBase, segs);
+    final int seg = map.segmentOf(start);
+    final int sourceStart = map.sourceStartIn(seg, start);
+    _mappedStart = sourceStart;
+    if (end == start) {
+      _mappedEnd = sourceStart;
+      return;
+    }
+    final int sourceEnd = map.sourceEndIn(seg, end);
+    _mappedEnd = sourceEnd >= 0 ? sourceEnd : map.sourceEndOf(end);
+  }
+
+  /// [_span] of [start] to [end], or [blockSpan] itself when both cover the
+  /// same source, so a lone text node whose source is its whole block
+  /// allocates no span.
+  SourceSpan _spanOrBlockSpan(int start, int end) {
+    final Int32List? segs = _mapSegs;
+    final int sourceStart;
+    final int sourceEnd;
+    if (segs == null) {
+      sourceStart = _mapBase + start;
+      sourceEnd = _mapBase + end;
+    } else {
+      _mapRange(start, end, segs);
+      sourceStart = _mappedStart;
+      sourceEnd = _mappedEnd;
+    }
+    final SourceSpan block = blockSpan;
+    if (sourceStart == block.startOffset && sourceEnd == block.endOffset) {
+      return block;
+    }
+    _countInlineSpanAllocation();
+    return createUncheckedSpan(
+      startOffset: sourceStart,
+      endOffset: sourceEnd,
+      startLine: block.startLine,
+      endLine: block.endLine,
     );
   }
 
@@ -3977,16 +4064,11 @@ final class _InlineScanner {
     final Uint8List lut = resolver.structuralLut;
     int pos = 0;
     if (firstStructPos > 0) {
+      // Only the resolver's pre-scan passes a leading plain run, and it
+      // returns before the scan when the budget is spent and takes tokens
+      // only within it, so this run's token always fits the budget.
       resolver._totalTokens++;
-      if (resolver._totalTokens > budgets.maxTokens) {
-        resolver._budgetTruncated = true;
-        _appendText(input, blockSpan, 0, len);
-        return _collectActiveSliceCoalesced(
-          _activeHead,
-          -1,
-          freezeResult: true,
-        );
-      }
+      assert(resolver._totalTokens <= budgets.maxTokens);
       _sawAutolinkCandidate = sawAutolinkCandidate;
       _sawEmojiColon = sawEmojiColon;
       _sawSmartPunct = sawSmartPunct;
