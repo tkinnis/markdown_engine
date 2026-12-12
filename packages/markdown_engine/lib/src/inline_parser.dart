@@ -1247,6 +1247,13 @@ final class _InlineResolver {
 
   _InlineScanner get scanner => _scanner ??= _InlineScanner(resolver: this);
 
+  /// [text] as the final text of a leaf: under `resolveHtml`, each control
+  /// character GitHub writes as U+FFFD is replaced
+  /// ([replaceGithubControlCharacters]); otherwise [text] itself.
+  @pragma('vm:prefer-inline')
+  String _finalText(String text) =>
+      options.resolveHtml ? replaceGithubControlCharacters(text) : text;
+
   RegExp? get abbrPattern {
     if (_cachedAbbrPattern != null) {
       return _cachedAbbrPattern;
@@ -1943,7 +1950,7 @@ final class _InlineResolver {
           span: raw.span,
           info: raw.info,
           language: raw.language,
-          literal: raw.literal,
+          literal: _finalText(raw.literal),
           isFenced: raw.isFenced,
           isFenceClosed: raw.isClosed,
           codeUnitOffset: raw.codeUnitOffset,
@@ -1976,7 +1983,7 @@ final class _InlineResolver {
         return createFrozenMathBlockNode(
           blockId: raw.blockId,
           span: raw.span,
-          latex: raw.latex,
+          latex: _finalText(raw.latex),
         );
       case RawBlockQuote():
         return createFrozenBlockQuoteNode(
@@ -2102,7 +2109,7 @@ final class _InlineResolver {
           span: raw.span,
           info: raw.info,
           language: raw.language,
-          literal: raw.literal,
+          literal: _finalText(raw.literal),
           isFenced: raw.isFenced,
           isFenceClosed: raw.isClosed,
           codeUnitOffset: raw.codeUnitOffset,
@@ -2195,7 +2202,7 @@ final class _InlineResolver {
         return createFrozenMathBlockNode(
           blockId: prev.blockId,
           span: raw.span,
-          latex: raw.latex,
+          latex: _finalText(raw.latex),
           contentIdentity: prev.contentIdentity,
         );
       case RawBlockQuote():
@@ -2662,7 +2669,10 @@ final class _InlineResolver {
     if (_totalTokens >= budgets.maxTokens) {
       _budgetTruncated = true;
       return freezeSingleton<MarkdownInlineNode>(
-        TextNode(input, span: mapped ? sc._span(0, input.length) : blockSpan),
+        TextNode(
+          _finalText(input),
+          span: mapped ? sc._span(0, input.length) : blockSpan,
+        ),
       );
     }
 
@@ -2769,7 +2779,7 @@ final class _InlineResolver {
         final List<MarkdownInlineNode> singleList =
             freezeSingleton<MarkdownInlineNode>(
               TextNode(
-                input,
+                _finalText(input),
                 span: mapped ? sc._spanOrBlockSpan(0, len) : blockSpan,
               ),
             );
@@ -2811,7 +2821,10 @@ final class _InlineResolver {
             1 + (btStart > 0 ? 1 : 0) + (btEnd + 1 < len ? 1 : 0);
         if (_totalTokens + neededTokens <= budgets.maxTokens) {
           _totalTokens += neededTokens;
-          String raw = input.substring(btStart + 1, btEnd);
+          // Each replacement keeps the length, so offsets into [text] are
+          // offsets into [input].
+          final String text = _finalText(input);
+          String raw = text.substring(btStart + 1, btEnd);
           if (raw.contains('\n') ||
               (raw.length >= 2 &&
                   raw.codeUnitAt(0) == 0x20 &&
@@ -2825,11 +2838,11 @@ final class _InlineResolver {
           }
           final List<MarkdownInlineNode> nodes = <MarkdownInlineNode>[
             if (btStart > 0)
-              TextNode(input.substring(0, btStart), span: sc._span(0, btStart)),
+              TextNode(text.substring(0, btStart), span: sc._span(0, btStart)),
             CodeSpanNode(raw, span: sc._span(btStart, btEnd + 1)),
             if (btEnd + 1 < len)
               TextNode(
-                input.substring(btEnd + 1),
+                text.substring(btEnd + 1),
                 span: sc._span(btEnd + 1, len),
               ),
           ];
@@ -2884,6 +2897,9 @@ final class _InlineResolver {
       return null;
     }
     _totalTokens += neededTokens;
+    // Each replacement keeps the length, so offsets into [text] are offsets
+    // into [input].
+    final String text = _finalText(input);
     final List<MarkdownInlineNode> nodes = <MarkdownInlineNode>[];
     cursor = 0;
     for (int k = 0; k < pairCount; k += 2) {
@@ -2891,10 +2907,10 @@ final class _InlineResolver {
       final int e = btSpans[k + 1];
       if (s > cursor) {
         nodes.add(
-          TextNode(input.substring(cursor, s), span: sc._span(cursor, s)),
+          TextNode(text.substring(cursor, s), span: sc._span(cursor, s)),
         );
       }
-      String raw = input.substring(s + 1, e);
+      String raw = text.substring(s + 1, e);
       if (raw.contains('\n') ||
           (raw.length >= 2 &&
               raw.codeUnitAt(0) == 0x20 &&
@@ -2905,7 +2921,7 @@ final class _InlineResolver {
       cursor = e + 1;
     }
     if (cursor < len) {
-      nodes.add(TextNode(input.substring(cursor), span: sc._span(cursor, len)));
+      nodes.add(TextNode(text.substring(cursor), span: sc._span(cursor, len)));
     }
     return nodes;
   }
@@ -3320,6 +3336,9 @@ final class _InlineResolver {
     String? anchorName,
     required SourceSpan span,
   }) {
+    if (title != null) {
+      title = _finalText(title);
+    }
     if (!options.sanitizeUrls || options.urlPolicy.isAllowed(rawDestination)) {
       return createFrozenLinkNode(
         destination: rawDestination,
@@ -3365,6 +3384,10 @@ final class _InlineResolver {
     required List<MarkdownInlineNode> children,
     required SourceSpan span,
   }) {
+    alt = _finalText(alt);
+    if (title != null) {
+      title = _finalText(title);
+    }
     if (!options.sanitizeUrls ||
         options.effectiveImageUrlPolicy.isAllowed(rawDestination)) {
       return createFrozenImageNode(
@@ -4234,13 +4257,19 @@ final class _InlineScanner {
     return i;
   }
 
+  /// The inline math leaf for [latex] over [span]; [latex] takes the final
+  /// text pass ([_InlineResolver._finalText]) like every other leaf, and
+  /// keeps its length, so [span] still covers it.
+  MathInlineNode _mathLeaf(String latex, SourceSpan span) =>
+      MathInlineNode(resolver._finalText(latex), span: span);
+
   void _appendText(String text, SourceSpan span, int textStart, int textEnd) {
     if (text.isEmpty) {
       return;
     }
     _appendActiveItem(
       _InlineItem.node(
-        TextNode(text, span: span),
+        TextNode(resolver._finalText(text), span: span),
         textStart: textStart,
         textEnd: textEnd,
       ),
@@ -4374,7 +4403,10 @@ final class _InlineScanner {
         }
         _appendActiveItem(
           _InlineItem.node(
-            CodeSpanNode(raw, span: _span(pos, closeStart + 1)),
+            CodeSpanNode(
+              resolver._finalText(raw),
+              span: _span(pos, closeStart + 1),
+            ),
             textStart: pos,
             textEnd: closeStart + 1,
           ),
@@ -4412,7 +4444,7 @@ final class _InlineScanner {
           }
           _appendActiveItem(
             _InlineItem.node(
-              CodeSpanNode(raw, span: _span(pos, search)),
+              CodeSpanNode(resolver._finalText(raw), span: _span(pos, search)),
               textStart: pos,
               textEnd: search,
             ),
@@ -4487,7 +4519,7 @@ final class _InlineScanner {
           }
           _appendActiveItem(
             _InlineItem.node(
-              MathInlineNode(latex, span: _span(pos, i + 2)),
+              _mathLeaf(latex, _span(pos, i + 2)),
               textStart: pos,
               textEnd: i + 2,
             ),
@@ -4542,7 +4574,7 @@ final class _InlineScanner {
           if (latex.isNotEmpty) {
             _appendActiveItem(
               _InlineItem.node(
-                MathInlineNode(latex, span: _span(pos, i + 1)),
+                _mathLeaf(latex, _span(pos, i + 1)),
                 textStart: pos,
                 textEnd: i + 1,
               ),
@@ -4762,7 +4794,7 @@ final class _InlineScanner {
         final int mathIdx = _spliceActive(
           cur,
           eIdx,
-          MathInlineNode(code.literal, span: _span(dStart, eEnd)),
+          _mathLeaf(code.literal, _span(dStart, eEnd)),
           dStart,
           eEnd,
         );
@@ -4800,10 +4832,7 @@ final class _InlineScanner {
           final int mathIdx = _spliceActive(
             cur,
             matched,
-            MathInlineNode(
-              input.substring(dEnd, cStart),
-              span: _span(dStart, cEnd),
-            ),
+            _mathLeaf(input.substring(dEnd, cStart), _span(dStart, cEnd)),
             dStart,
             cEnd,
           );
@@ -4853,9 +4882,9 @@ final class _InlineScanner {
               final int mathIdx = _spliceActive(
                 cur,
                 closeIdx,
-                MathInlineNode(
+                _mathLeaf(
                   input.substring(dEnd, cStart),
-                  span: _span(dStart, cStart + 1),
+                  _span(dStart, cStart + 1),
                 ),
                 dStart,
                 cStart + 1,
@@ -4977,9 +5006,9 @@ final class _InlineScanner {
           final int mathIdx = _spliceActive(
             cur,
             scanIdx,
-            MathInlineNode(
+            _mathLeaf(
               input.substring(open + 2, close).trim(),
-              span: _span(open, closer.textEnd),
+              _span(open, closer.textEnd),
             ),
             open,
             closer.textEnd,
@@ -5127,7 +5156,10 @@ final class _InlineScanner {
             rawDestination: auto.href,
             isAutolink: true,
             children: freezeSingleton<MarkdownInlineNode>(
-              TextNode(auto.label, span: _span(pos + 1, auto.nextIndex - 1)),
+              TextNode(
+                resolver._finalText(auto.label),
+                span: _span(pos + 1, auto.nextIndex - 1),
+              ),
             ),
             span: _span(pos, auto.nextIndex),
           ),
@@ -5179,7 +5211,7 @@ final class _InlineScanner {
         _appendActiveItem(
           _InlineItem.node(
             TextNode(
-              decodeRawHtmlEntities(
+              decodeRawHtmlText(
                 raw.substring(textStart, end),
                 profile,
                 attribute: false,
@@ -5492,22 +5524,18 @@ final class _InlineScanner {
           }
         }
       }
-      final String decoded = decodeRawHtmlEntities(
-        value,
-        profile,
-        attribute: true,
-      );
+      final String decoded = decodeRawHtmlText(value, profile, attribute: true);
       switch (name) {
         case 'src':
           src = decoded;
         case 'alt':
-          alt = resolveHtml ? truncateAtC0Control(decoded) : decoded;
+          alt = decoded;
         case 'title':
-          title = resolveHtml ? truncateAtC0Control(decoded) : decoded;
+          title = decoded;
         case 'width':
           width = _parseHtmlDimension(decoded);
           if (resolveHtml) {
-            final String trimmedW = truncateAtC0Control(decoded).trim();
+            final String trimmedW = decoded.trim();
             if (trimmedW.isNotEmpty) {
               widthText = trimmedW;
             }
@@ -5515,7 +5543,7 @@ final class _InlineScanner {
         case 'height':
           height = _parseHtmlDimension(decoded);
           if (resolveHtml) {
-            final String trimmedH = truncateAtC0Control(decoded).trim();
+            final String trimmedH = decoded.trim();
             if (trimmedH.isNotEmpty) {
               heightText = trimmedH;
             }
@@ -5540,7 +5568,10 @@ final class _InlineScanner {
       return null;
     }
     return resolver._makeImageNode(
-      rawDestination: src,
+      // A src holding a tab gives no image address; the image keeps its alt.
+      rawDestination: resolveHtml && githubDropsImageSource(src.trim())
+          ? ''
+          : src,
       alt: alt,
       title: title,
       width: width,
@@ -8250,7 +8281,7 @@ final class _InlineHtmlStackBuilder {
     }
     final String tagName = tag.name;
     if (options.gfmTagFilter && gfmTagFilterNames.contains(tagName)) {
-      _emit(TextNode(raw, span: node.span));
+      _emit(TextNode(replaceGithubControlCharacters(raw), span: node.span));
       return;
     }
 
@@ -8285,7 +8316,7 @@ final class _InlineHtmlStackBuilder {
         (tagName == 'kbd' ||
             _keptPhrasingTags.contains(tagName) ||
             (tagName == 'a' && _htmlDepth - _openHtmlLinks >= _maxHtmlDepth))) {
-      _emit(TextNode(raw, span: node.span));
+      _emit(TextNode(replaceGithubControlCharacters(raw), span: node.span));
       return;
     }
 
@@ -8306,17 +8337,17 @@ final class _InlineHtmlStackBuilder {
           case 'href':
             rawHref ??= decoded;
           case 'title':
-            title ??= truncateAtC0Control(decoded);
+            title ??= decoded;
           case 'id':
             if (anchorId == null) {
-              final String c = truncateAtC0Control(decoded).trim();
+              final String c = decoded.trim();
               if (c.isNotEmpty) {
                 anchorId = c;
               }
             }
           case 'name':
             if (anchorName == null) {
-              final String c = truncateAtC0Control(decoded).trim();
+              final String c = decoded.trim();
               if (c.isNotEmpty) {
                 anchorName = c;
               }
@@ -8329,9 +8360,7 @@ final class _InlineHtmlStackBuilder {
           hasHref &&
           options.sanitizeUrls &&
           !options.urlPolicy.isAllowed(trimmedHref);
-      final String destination = (hasHref && !isBlocked)
-          ? truncateAtC0Control(trimmedHref)
-          : '';
+      final String destination = (hasHref && !isBlocked) ? trimmedHref : '';
       final _InlineHtmlFrame frame = _InlineHtmlFrame.htmlLink(
         hasHref: hasHref,
         destination: destination,
@@ -8411,7 +8440,7 @@ final class _InlineHtmlStackBuilder {
       if (!attr.hasValue) {
         return null;
       }
-      final String cleaned = truncateAtC0Control(attr.value).trim();
+      final String cleaned = attr.value.trim();
       return cleaned.isEmpty ? null : cleaned;
     }
     return null;
@@ -8452,12 +8481,12 @@ final class _InlineHtmlStackBuilder {
           continue;
         }
         out.write(' cite="');
-        writeEscapedHtml(out, truncateAtC0Control(trimmedUrl));
+        writeEscapedHtml(out, trimmedUrl);
         out.write('"');
         continue;
       }
       if (lowerName == 'id') {
-        final String cleanedId = truncateAtC0Control(decoded).trim();
+        final String cleanedId = decoded.trim();
         if (cleanedId.isEmpty) {
           continue;
         }
@@ -8470,7 +8499,7 @@ final class _InlineHtmlStackBuilder {
         ..write(' ')
         ..write(lowerName)
         ..write('="');
-      writeEscapedHtml(out, truncateAtC0Control(decoded));
+      writeEscapedHtml(out, decoded);
       out.write('"');
     }
     out.write('>');

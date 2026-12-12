@@ -628,6 +628,7 @@ void main() {
       // Mutations:
       // (a) Run the URL policy on the undecoded attribute value.
       // (b) Write the raw undecoded attribute in the HTML export.
+      // (c) Write the decoded src that holds a tab.
       const String maliciousBlock =
           '<div>'
           '<a href="javascript&colon;alert(1)">colon link</a> '
@@ -653,7 +654,9 @@ void main() {
         final String blockHtml = blockDoc.toHtml();
         expect(blockHtml.toLowerCase(), isNot(contains('javascript')));
         expect(blockHtml, isNot(contains('href=')));
-        expect(blockHtml, isNot(contains('src=')));
+        // A src holding a tab keeps an empty value, as GitHub writes it.
+        expect(blockHtml, isNot(contains(RegExp('src="[^"]'))));
+        expect(blockHtml, contains('<img src="" alt="tab img">'));
         expect(blockDoc.remoteImageAddresses, isEmpty);
 
         final ParagraphNode resolvedPara =
@@ -681,7 +684,8 @@ void main() {
         final String inlineHtml = inlineDoc.toHtml();
         expect(inlineHtml.toLowerCase(), isNot(contains('javascript')));
         expect(inlineHtml, isNot(contains('href=')));
-        expect(inlineHtml, isNot(contains('src=')));
+        expect(inlineHtml, isNot(contains(RegExp('src="[^"]'))));
+        expect(inlineHtml, contains('<img src="" alt="tab img"'));
         expect(inlineDoc.remoteImageAddresses, isEmpty);
 
         final ParagraphNode inlinePara =

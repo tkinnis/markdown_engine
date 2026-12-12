@@ -10,7 +10,6 @@ import 'html_block_parser.dart' show HtmlTokenProfile, htmlTokenProfileOf;
 import 'link_definitions.dart';
 import 'options.dart';
 import 'resumable_boundaries.dart';
-import 'security.dart';
 import 'text_source_map.dart';
 import 'unicode.dart';
 import 'url_utils.dart';
@@ -8818,7 +8817,7 @@ TableAlignment? _parseDivAlignSlice(String literal, int start, int end) {
 
 /// Parses a single-line `<div ...>` opening tag containing a valid `align`
 /// attribute (`left`, `center`, `right`, alongside arbitrary attributes such as
-/// `id`) and extracts an entity-decoded, C0-truncated `id` when present.
+/// `id`) and extracts its `id`, decoded by [decodeRawHtmlText], when present.
 ({TableAlignment alignment, String? anchorId})? _parseDivAlignOpenSlice(
   String literal,
   int start,
@@ -8914,8 +8913,10 @@ TableAlignment? _parseDivAlignSlice(String literal, int start, int end) {
           alignment = TableAlignment.right;
       }
     } else if (attrName == 'id' && attrVal != null && anchorId == null) {
-      final String cleaned = truncateAtC0Control(
-        decodeRawHtmlEntities(attrVal, profile, attribute: true),
+      final String cleaned = decodeRawHtmlText(
+        attrVal,
+        profile,
+        attribute: true,
       ).trim();
       if (cleaned.isNotEmpty) {
         anchorId = cleaned;
@@ -8928,8 +8929,8 @@ TableAlignment? _parseDivAlignSlice(String literal, int start, int end) {
   return (alignment: alignment, anchorId: anchorId);
 }
 
-/// Parses a single-line `<center ...>` opening tag, reading an optional
-/// entity-decoded, C0-truncated `id` and optional explicit `align` attribute
+/// Parses a single-line `<center ...>` opening tag, reading an optional `id`,
+/// decoded by [decodeRawHtmlText], and an optional explicit `align` attribute
 /// (`left`, `center`, `right`, defaulting to [TableAlignment.center]).
 ({TableAlignment alignment, String? anchorId, bool hasExplicitAlign})?
 _parseCenterOpenSlice(
@@ -9039,8 +9040,10 @@ _parseCenterOpenSlice(
           hasExplicitAlign = true;
       }
     } else if (attrName == 'id' && attrVal != null && anchorId == null) {
-      final String cleaned = truncateAtC0Control(
-        decodeRawHtmlEntities(attrVal, profile, attribute: true),
+      final String cleaned = decodeRawHtmlText(
+        attrVal,
+        profile,
+        attribute: true,
       ).trim();
       if (cleaned.isNotEmpty) {
         anchorId = cleaned;

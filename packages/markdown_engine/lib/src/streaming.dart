@@ -9,6 +9,7 @@ import 'block_parser.dart';
 import 'budgets.dart';
 import 'document.dart';
 import 'engine.dart';
+import 'entities.dart' show replaceGithubControlCharacters;
 import 'frontmatter.dart';
 import 'inline_parser.dart';
 import 'options.dart';
@@ -1696,7 +1697,12 @@ final class StreamingMarkdownController {
     final String nextTail = '$_tail$chunk';
     _tail = nextTail;
     final String body = nextTail.substring(_fastCodeBodyStart);
-    final String literal = body.isEmpty ? '' : (prevNl ? body : '$body\n');
+    final String raw = body.isEmpty ? '' : (prevNl ? body : '$body\n');
+    // The literal is built here from the raw tail, so it takes the final-text
+    // pass the inline resolver gives a parsed code block.
+    final String literal = effectiveOptions.resolveHtml
+        ? replaceGithubControlCharacters(raw)
+        : raw;
     final CodeBlockNode prevCode = _activeBlocks[0] as CodeBlockNode;
     final SourceSpan newSpan = createUncheckedSpan(
       startOffset: prevCode.span.startOffset,

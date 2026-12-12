@@ -1024,18 +1024,10 @@ const String userContentIdPrefix = 'user-content-';
 String ensureIdPrefix(String id, String prefix) =>
     id.startsWith(prefix) ? id : '$prefix$id';
 
-/// Truncates [s] at the first ASCII C0 control code unit (`< 0x20`) other than
-/// horizontal tab (`0x09`), line feed (`0x0A`), or carriage return (`0x0D`).
-String truncateAtC0Control(String s) {
-  final int len = s.length;
-  for (int i = 0; i < len; i++) {
-    final int cu = s.codeUnitAt(i);
-    if (cu < 0x20 && cu != 0x09 && cu != 0x0A && cu != 0x0D) {
-      return s.substring(0, i);
-    }
-  }
-  return s;
-}
+/// Whether an `<img>` whose decoded `src` is [decodedSrc] keeps `src` with
+/// an empty value, as GitHub writes it: a `src` holding a tab (U+0009) gives
+/// no image address, while a tab in `href` is kept.
+bool githubDropsImageSource(String decodedSrc) => decodedSrc.contains('\t');
 
 const Set<String> _githubAllowedHtmlTags = <String>{
   'h1',
@@ -1594,10 +1586,11 @@ String sanitizeGithubHtmlFragment(
     }
   }
 
-  void writeText(String rawText) {
-    if (rawText.isEmpty) {
+  void writeText(String text) {
+    if (text.isEmpty) {
       return;
     }
+    final String rawText = replaceGithubControlCharactersInRawHtml(text);
     final _GithubSanitizeFrame top = stack.last;
     final bool isWsOnly = _isAllHtmlWs(rawText);
     if (top.needsDivLeadingNewline) {
@@ -1916,12 +1909,18 @@ String sanitizeGithubHtmlFragment(
             ..write(' ')
             ..write(lowerName)
             ..write('="');
-          writeEscapedHtml(target, truncateAtC0Control(trimmedUrl));
+          writeEscapedHtml(target, trimmedUrl);
           target.write('"');
           continue;
         }
         if (lowerName == 'src' || lowerName == 'longdesc') {
           final String trimmedUrl = decoded.trim();
+          if (lowerTag == 'img' &&
+              lowerName == 'src' &&
+              githubDropsImageSource(trimmedUrl)) {
+            target.write(' src=""');
+            continue;
+          }
           if (trimmedUrl.isEmpty ||
               (options.sanitizeUrls && !imagePolicy.isAllowed(trimmedUrl))) {
             continue;
@@ -1930,7 +1929,7 @@ String sanitizeGithubHtmlFragment(
             ..write(' ')
             ..write(lowerName)
             ..write('="');
-          writeEscapedHtml(target, truncateAtC0Control(trimmedUrl));
+          writeEscapedHtml(target, trimmedUrl);
           target.write('"');
           continue;
         }
@@ -1942,12 +1941,12 @@ String sanitizeGithubHtmlFragment(
             continue;
           }
           target.write(' srcset="');
-          writeEscapedHtml(target, truncateAtC0Control(trimmedSrcset));
+          writeEscapedHtml(target, trimmedSrcset);
           target.write('"');
           continue;
         }
         if (lowerName == 'id' || (lowerTag == 'a' && lowerName == 'name')) {
-          final String cleanedId = truncateAtC0Control(decoded).trim();
+          final String cleanedId = decoded.trim();
           if (cleanedId.isEmpty || keptCaption) {
             // A caption's id has no anchor target in the AST.
             continue;
@@ -1964,12 +1963,11 @@ String sanitizeGithubHtmlFragment(
           }
           continue;
         }
-        final String cleanedVal = truncateAtC0Control(decoded);
         target
           ..write(' ')
           ..write(lowerName)
           ..write('="');
-        writeEscapedHtml(target, cleanedVal);
+        writeEscapedHtml(target, decoded);
         target.write('"');
       }
     }

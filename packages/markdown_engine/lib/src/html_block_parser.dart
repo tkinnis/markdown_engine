@@ -2073,7 +2073,7 @@ String _extractPlainTextFromTokens(
     final _HtmlToken token = tokens[i];
     if (token.kind == _HtmlTokenKind.text) {
       (out ??= StringBuffer()).write(
-        decodeRawHtmlEntities(token.rawText, profile, attribute: false),
+        decodeRawHtmlText(token.rawText, profile, attribute: false),
       );
     }
   }
@@ -2452,7 +2452,7 @@ final class HtmlTagRead {
 /// digits, `-` and `:` and is followed by white space, `/`, `>` or the end
 /// of [source]; its attributes are read with double-quoted, single-quoted
 /// and unquoted values, a `/` that does not end the tag is skipped, and the
-/// values are decoded by [decodeRawHtmlEntities] under [profile]. An end tag
+/// values are decoded by [decodeRawHtmlText] under [profile]. An end tag
 /// is `</` and an ASCII letter; under [HtmlTokenProfile.html5] what follows
 /// its name is read as a start tag's attributes are, so a quoted `>` does not
 /// end it, and under [HtmlTokenProfile.legacy] it ends at the first `>` after
@@ -2645,7 +2645,7 @@ int _htmlEndTagEnd(
             }
           }
           if (attributes != null) {
-            attrValue = decodeRawHtmlEntities(
+            attrValue = decodeRawHtmlText(
               html.substring(valStart, i),
               profile,
               attribute: true,
@@ -2664,7 +2664,7 @@ int _htmlEndTagEnd(
             i++;
           }
           if (attributes != null) {
-            attrValue = decodeRawHtmlEntities(
+            attrValue = decodeRawHtmlText(
               html.substring(valStart, i),
               profile,
               attribute: true,
@@ -3828,8 +3828,7 @@ final class _HtmlAstBuilder {
     if (raw == null) {
       return null;
     }
-    final String cleaned = _resolveHtml ? truncateAtC0Control(raw) : raw;
-    return _nonEmptyOrNull(cleaned);
+    return _nonEmptyOrNull(raw);
   }
 
   String? _extractCleanId(Map<String, String> attrs) =>
@@ -6057,7 +6056,7 @@ final class _HtmlAstBuilder {
       final String collapsed = preserveWhitespace
           ? node.rawText
           : _collapseAsciiWhitespace(node.rawText);
-      final String text = decodeRawHtmlEntities(
+      final String text = decodeRawHtmlText(
         collapsed,
         _profile,
         attribute: false,
@@ -6883,12 +6882,13 @@ ImageNode? _parseImageElement(
   final String? widthText = _nonEmptyOrNull(img.attrs['width']);
   final String? heightText = _nonEmptyOrNull(img.attrs['height']);
   final String? align = _normalizeHtmlAlignAttr(img.attrs['align']);
-  final String? rawTitle = img.attrs['title'];
-  final String? title = rawTitle == null ? null : truncateAtC0Control(rawTitle);
-  final String alt = truncateAtC0Control(img.attrs['alt'] ?? '');
+  final String? title = img.attrs['title'];
+  final String alt = img.attrs['alt'] ?? '';
   final int? width = _parseHtmlDimension(widthText);
   final int? height = _parseHtmlDimension(heightText);
-  if (sanitizeUrls && !imageUrlPolicy.isAllowed(src)) {
+  // A src holding a tab gives no image address; the image keeps its alt.
+  final bool dropsSource = githubDropsImageSource(src);
+  if (!dropsSource && sanitizeUrls && !imageUrlPolicy.isAllowed(src)) {
     return createBlockedImageNode(
       alt: alt,
       title: title,
@@ -6903,7 +6903,7 @@ ImageNode? _parseImageElement(
     );
   }
   return createFrozenImageNode(
-    destination: src,
+    destination: dropsSource ? '' : src,
     alt: alt,
     title: title,
     width: width,
@@ -7194,7 +7194,7 @@ String _extractVerbatimPreText(
     } else if (firstRaw.startsWith('\n') || firstRaw.startsWith('\r')) {
       firstRaw = firstRaw.substring(1);
     }
-    out.write(decodeRawHtmlEntities(firstRaw, profile, attribute: false));
+    out.write(decodeRawHtmlText(firstRaw, profile, attribute: false));
     startIndex = 1;
   }
 
@@ -7205,9 +7205,7 @@ String _extractVerbatimPreText(
     for (int i = start; i < nodes.length; i++) {
       final _HtmlNode node = nodes[i];
       if (node is _HtmlText) {
-        out.write(
-          decodeRawHtmlEntities(node.rawText, profile, attribute: false),
-        );
+        out.write(decodeRawHtmlText(node.rawText, profile, attribute: false));
       } else if (node is _HtmlElement) {
         if (node.tag == 'br') {
           out.write('\n');
@@ -7238,7 +7236,7 @@ String _extractCodeLiteral(List<_HtmlNode> nodes, HtmlTokenProfile profile) {
   final StringBuffer out = StringBuffer();
   for (final _HtmlNode node in nodes) {
     if (node is _HtmlText) {
-      out.write(decodeRawHtmlEntities(node.rawText, profile, attribute: false));
+      out.write(decodeRawHtmlText(node.rawText, profile, attribute: false));
     } else if (node is _HtmlElement && node.tag == 'br') {
       out.write('\n');
     }

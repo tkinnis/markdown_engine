@@ -242,6 +242,111 @@ String decodeRawHtmlEntities(
   return out.toString();
 }
 
+/// Decodes raw HTML [text] by [decodeRawHtmlEntities] under [profile] and,
+/// under [HtmlTokenProfile.html5] (`MarkdownOptions.resolveHtml`), replaces
+/// each control character left in the decoded text by
+/// [replaceGithubControlCharacters]: the final text of raw-HTML character
+/// data, or of an attribute value when [attribute] is `true`. A C1 reference
+/// maps through HTML5's windows-1252 table before the replacement, so
+/// `&#x80;` gives `€` and a literal U+0080 or `&#x81;` gives U+FFFD.
+String decodeRawHtmlText(
+  String text,
+  HtmlTokenProfile profile, {
+  required bool attribute,
+}) {
+  final String decoded = decodeRawHtmlEntities(
+    text,
+    profile,
+    attribute: attribute,
+  );
+  return profile == HtmlTokenProfile.html5
+      ? replaceGithubControlCharacters(decoded)
+      : decoded;
+}
+
+/// The C0 controls GitHub writes as U+FFFD, one bit per code unit U+0000 to
+/// U+001F: U+0001-U+0008, U+000B and U+000E-U+001F. Tab, line feed, form feed
+/// and carriage return are kept, and U+0000 never reaches final text.
+const int _githubReplacedC0Bits = 0xFFFFC9FE;
+
+/// Whether GitHub writes the code unit [cu] as U+FFFD when it is left in
+/// final text: a C0 control in [_githubReplacedC0Bits], U+007F, or a C1
+/// control U+0080-U+009F.
+@pragma('vm:prefer-inline')
+bool _isGithubReplacedControl(int cu) => cu < 0x20
+    ? (_githubReplacedC0Bits >> cu) & 1 == 1
+    : cu >= 0x7F && cu <= 0x9F;
+
+/// Replaces each control character in [text] that GitHub writes as U+FFFD
+/// (U+0001-U+0008, U+000B, U+000E-U+001F, U+007F and U+0080-U+009F) with
+/// U+FFFD, keeping tab, line feed and form feed.
+///
+/// It scans code units and returns [text] itself when nothing is replaced.
+/// Each replacement is one code unit for one, so positions in the result
+/// are positions in [text].
+String replaceGithubControlCharacters(String text) {
+  final int len = text.length;
+  int i = 0;
+  while (i < len && !_isGithubReplacedControl(text.codeUnitAt(i))) {
+    i++;
+  }
+  if (i == len) {
+    return text;
+  }
+  final StringBuffer out = StringBuffer();
+  int last = 0;
+  for (; i < len; i++) {
+    if (_isGithubReplacedControl(text.codeUnitAt(i))) {
+      if (i > last) {
+        out.write(text.substring(last, i));
+      }
+      out.writeCharCode(0xFFFD);
+      last = i + 1;
+    }
+  }
+  if (last < len) {
+    out.write(text.substring(last));
+  }
+  return out.toString();
+}
+
+/// Replaces in raw HTML [text], written as it stands, each control
+/// character GitHub writes as U+FFFD ([replaceGithubControlCharacters]),
+/// whether literal or a numeric character reference that HTML5 decodes to
+/// one (`&#x01;`, `&#x81;`), with U+FFFD; every other character and
+/// reference is kept as written, so `&#x80;` still reads `€`.
+String replaceGithubControlCharactersInRawHtml(String text) {
+  final String literal = replaceGithubControlCharacters(text);
+  if (!literal.contains('&#')) {
+    return literal;
+  }
+  StringBuffer? out;
+  int last = 0;
+  int i = literal.indexOf('&#');
+  while (i != -1) {
+    final ({int value, int end})? numeric = _scanNumericReference(literal, i);
+    if (numeric != null &&
+        _isGithubReplacedControl(_decodeHtml5NumericCodePoint(numeric.value))) {
+      out ??= StringBuffer();
+      if (i > last) {
+        out.write(literal.substring(last, i));
+      }
+      out.writeCharCode(0xFFFD);
+      last = numeric.end;
+      i = literal.indexOf('&#', last);
+      continue;
+    }
+    i = literal.indexOf('&#', i + 2);
+  }
+  if (out == null) {
+    return literal;
+  }
+  if (last < literal.length) {
+    out.write(literal.substring(last));
+  }
+  return out.toString();
+}
+
 /// Scans a semicolon-optional hexadecimal (`&#x...` / `&#X...`) or decimal
 /// (`&#0...`) numeric character reference starting at `&` at [ampersand] in
 /// [text], returning the code-point value clamped to `0x110000` and the index

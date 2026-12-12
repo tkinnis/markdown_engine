@@ -5213,7 +5213,7 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
     });
 
     // Mutation: delete one recorded exception, or restore MarkdownOptions().
-    test('the corpus is green with 134 passed and 179 recorded exceptions', () {
+    test('the corpus is green with 139 passed and 174 recorded exceptions', () {
       final GithubCorpusEvaluation e = evaluateGithubCorpus(
         manifestPath: manifestPath,
         workspaceRoot: repoRoot,
@@ -5222,8 +5222,8 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
       expect(e.isGreen, isTrue);
       expect(e.failed, 0);
       expect(e.uncaptured, 0);
-      expect(e.passed, 134);
-      expect(e.recordedExceptions, 179);
+      expect(e.passed, 139);
+      expect(e.recordedExceptions, 174);
     });
 
     // Mutation: add an exception with neither engine HTML nor a digest.
@@ -5267,7 +5267,7 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
         expect(e.failed, 1);
         expect(e.failures.single.id, 'html-table-structure-and-rows');
         expect(e.failures.single.reason, 'recorded_exception_mismatch');
-        expect(e.recordedExceptions, 178);
+        expect(e.recordedExceptions, 173);
       } finally {
         temp.deleteSync(recursive: true);
       }

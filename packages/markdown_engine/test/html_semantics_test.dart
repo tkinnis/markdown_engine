@@ -806,7 +806,8 @@ void main() {
       expect(rawAlignedAnchorId(alignedInHtml), 'hero');
       expect(rawDetailsHasSummaryElement(detailsInHtml), isFalse);
 
-      // Allowed and blocked <img> with % width, height, align, and C0-truncated title.
+      // Allowed and blocked <img> with % width, height, align, and a title
+      // whose control character is U+FFFD.
       final MarkdownDocument imgDoc = engine.parse(
         '<p><img src="https://example.org/a.png" width="50%" height="25%" '
         'align="right" title="ctrl&#x0007;title" alt="bidi&#x202E;label"></p>\n\n'
@@ -825,7 +826,7 @@ void main() {
       expect(allowedImg.widthText, '50%');
       expect(allowedImg.heightText, '25%');
       expect(allowedImg.align, 'right');
-      expect(allowedImg.title, 'ctrl');
+      expect(allowedImg.title, 'ctrl\uFFFDtitle');
       expect(allowedImg.alt, 'bidi\u202Elabel');
 
       final ImageNode blockedImg =
@@ -838,7 +839,7 @@ void main() {
       expect(blockedImg.widthText, '50%');
       expect(blockedImg.heightText, '25%');
       expect(blockedImg.align, 'right');
-      expect(blockedImg.title, 'ctrl');
+      expect(blockedImg.title, 'ctrl\uFFFDtitle');
 
       // Mutating each new field flips ==, hashCode, contentHash, and blockContentEqualsNoHash.
       void assertBlockPairDiffers(
@@ -1292,7 +1293,7 @@ void main() {
       final AlignedBlockNode aligned =
           nestedAlignedDoc.blocks.single as AlignedBlockNode;
       expect(aligned.alignment, TableAlignment.center);
-      expect(rawAlignedAnchorId(aligned), 'hero-1');
+      expect(rawAlignedAnchorId(aligned), 'hero-1\uFFFDx');
       expect(aligned.children.last, isA<ParagraphNode>());
       expect(aligned.children.last.toPlainText(), 'After');
 
@@ -1316,11 +1317,11 @@ void main() {
       expect(htmlDetailsPathDoc.lineOf(path), 4);
     });
 
-    test('Test 6: all 79 targetCard engine-html-semantics GitHub corpus '
+    test('Test 6: all 84 targetCard engine-html-semantics GitHub corpus '
         'fixtures without a recorded exception match normalized expected '
         'HTML', () {
       // Mutations that must fail this test:
-      // Any divergence from the 79 recorded GitHub corpus fixtures on tag/attribute
+      // Any divergence from the 84 recorded GitHub corpus fixtures on tag/attribute
       // allowlisting, <center>/style/<caption>/<svg>/<fieldset>/<abbr>/<cite>/<dfn>/<u>,
       // <details> summary omission, <tbody> wrapping, or crossed/unclosed inline tags.
       final Map<String, Object?> rawManifest =
@@ -1338,7 +1339,7 @@ void main() {
                 f.recordedException == null,
           )
           .toList();
-      expect(targetFixtures, hasLength(79));
+      expect(targetFixtures, hasLength(84));
 
       for (final GithubCorpusFixture fixture in targetFixtures) {
         final String input = readRepoFile(fixture.inputPath);
