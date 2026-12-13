@@ -678,7 +678,13 @@ final class ReusableParagraphInlineResolver {
     _resolver._resetUndefinedFootnoteReferences();
     _resolver._sc.normalizedSource = normalizedSource;
     _resolver._sc.sourceBaseOffset = sourceBaseOffset;
-    return _resolver._parseInlineString(input, span, sourceMap: sourceMap);
+    final Int32List? segs = sourceMap?.segs;
+    return _resolver._parseInlineString(
+      input,
+      span,
+      sourceMap == null ? noTextSourceMap : sourceMap.base,
+      segs == null || segs.isEmpty ? null : segs,
+    );
   }
 
   /// Returns the unmatched footnote references of the most recent [parse]
@@ -874,12 +880,9 @@ final class ReusableBlockInlineResolver {
       span.startLine == span.endLine,
       'a paragraph resolved from its content start is one line',
     );
+    assert(contentStart >= 0);
     _resolver.resetForParagraph();
-    return _resolver._parseInlineString(
-      input,
-      span,
-      sourceMap: TextSourceMap(contentStart, null),
-    );
+    return _resolver._parseInlineString(input, span, contentStart, null);
   }
 
   /// Resolves inline nodes for a single table row reusing internal scratch
@@ -1076,7 +1079,8 @@ final class _SpanContext {
 
   /// The source the line cursor walks: [_undefCursorOffset], an offset into
   /// [normalizedSource], is on document line [_undefCursorLine] while this
-  /// is [normalizedSource] itself.
+  /// is [normalizedSource] itself. Null until the first lookup that sets the
+  /// cursor, which is read only while this is [normalizedSource].
   String? _undefCachedSource;
   int _undefCursorLine = 1;
   int _undefCursorOffset = 0;
@@ -1181,8 +1185,6 @@ final class _InlineResolver {
   void _resetUndefinedFootnoteReferences() {
     _sc._undefinedFootnoteRefs?.clear();
     _sc._undefCachedSource = null;
-    _sc._undefCursorLine = 1;
-    _sc._undefCursorOffset = 0;
   }
 
   void _resetUndefinedFootnoteContext() {
@@ -1195,8 +1197,6 @@ final class _InlineResolver {
     _sc._activeTableRowLocalEnd = -1;
     _sc._activeTableCellIndex = 0;
     _sc._undefCachedSource = null;
-    _sc._undefCursorLine = 1;
-    _sc._undefCursorOffset = 0;
   }
 
   void resetForDocument(
@@ -1712,32 +1712,30 @@ final class _InlineResolver {
   List<MarkdownInlineNode> _resolveInline(
     String input,
     SourceSpan span,
-    _CarryContext? carry, {
-    TextSourceMap? sourceMap,
-  }) {
+    _CarryContext? carry,
+    int mapBase,
+    Int32List? mapSegs,
+  ) {
     if (carry == null) {
-      return _parseInlineString(input, span, sourceMap: sourceMap);
+      return _parseInlineString(input, span, mapBase, mapSegs);
     }
-    return _parseInlineStringWithCarry(
-      input,
-      span,
-      carry,
-      sourceMap: sourceMap,
-    );
+    return _parseInlineStringWithCarry(input, span, carry, mapBase, mapSegs);
   }
 
   List<MarkdownInlineNode> _parseInlineStringWithCarry(
     String input,
     SourceSpan span,
-    _CarryContext carry, {
-    TextSourceMap? sourceMap,
-  }) {
+    _CarryContext carry,
+    int mapBase,
+    Int32List? mapSegs,
+  ) {
     _leafSawOpenBracket = false;
     _leafResolvedFootnoteRef = false;
     final List<MarkdownInlineNode> nodes = _parseInlineString(
       input,
       span,
-      sourceMap: sourceMap,
+      mapBase,
+      mapSegs,
     );
     final FallbackIdCarryOver over = carry.over;
     final bool fnSafe = carry.isPrefixOutside || !_leafResolvedFootnoteRef;
@@ -1841,11 +1839,8 @@ final class _InlineResolver {
       raw.rawText,
       raw.span,
       carry,
-      sourceMap: recordedTextSourceMap(
-        raw.span,
-        raw.textStartRel,
-        raw.textSegs,
-      ),
+      recordedTextMapBase(raw.span, raw.textStartRel, raw.textSegs),
+      raw.textSegs,
     );
     final String plain = children.length == 1 && children[0] is TextNode
         ? (children[0] as TextNode).text
@@ -1931,11 +1926,8 @@ final class _InlineResolver {
         final List<MarkdownInlineNode> ch = _parseInlineString(
           raw.rawText,
           raw.span,
-          sourceMap: recordedTextSourceMap(
-            raw.span,
-            raw.textStartRel,
-            raw.textSegs,
-          ),
+          recordedTextMapBase(raw.span, raw.textStartRel, raw.textSegs),
+          raw.textSegs,
         );
         return createFrozenParagraphNode(
           blockId: raw.blockId,
@@ -2082,11 +2074,8 @@ final class _InlineResolver {
           raw.rawText,
           raw.span,
           carry,
-          sourceMap: recordedTextSourceMap(
-            raw.span,
-            raw.textStartRel,
-            raw.textSegs,
-          ),
+          recordedTextMapBase(raw.span, raw.textStartRel, raw.textSegs),
+          raw.textSegs,
         );
         return createFrozenParagraphNode(
           blockId: prev.blockId,
@@ -2361,7 +2350,7 @@ final class _InlineResolver {
       _sc._activeTableCellIndex = 0;
       return freezeSingleton<TableCellNode>(
         createFrozenTableCellNode(
-          children: _parseInlineString(cellText, span),
+          children: _parseUnmappedInlineString(cellText, span),
           alignment: alignments[0],
           span: span,
         ),
@@ -2372,7 +2361,7 @@ final class _InlineResolver {
       _sc._activeTableCellIndex = c;
       cells.add(
         createFrozenTableCellNode(
-          children: _parseInlineString(
+          children: _parseUnmappedInlineString(
             c < rawCells.length ? rawCells[c] : '',
             span,
           ),
@@ -2406,6 +2395,8 @@ final class _InlineResolver {
         c < rawCells.length ? rawCells[c] : '',
         span,
         carry,
+        noTextSourceMap,
+        null,
       );
       if (!_carryKept) {
         allKept = false;
@@ -2499,7 +2490,8 @@ final class _InlineResolver {
         rg.termRaw,
         rg.span,
         carry,
-        sourceMap: recordedTextSourceMap(rg.span, rg.termStartRel, rg.termSegs),
+        recordedTextMapBase(rg.span, rg.termStartRel, rg.termSegs),
+        rg.termSegs,
       );
       if (carry != null && !_carryKept) {
         allGroupsKept = false;
@@ -2552,6 +2544,8 @@ final class _InlineResolver {
       raw.summaryRaw,
       raw.span,
       carry,
+      noTextSourceMap,
+      null,
     );
     _sc._activeTagBody = null;
     if (prev == null) {
@@ -2600,7 +2594,7 @@ final class _InlineResolver {
       capInlines = emptyFrozenInlineList;
     } else {
       _sc._activeTagBody = raw.captionBody;
-      capInlines = _resolveInline(cap, raw.span, carry);
+      capInlines = _resolveInline(cap, raw.span, carry, noTextSourceMap, null);
       _sc._activeTagBody = null;
     }
     if (prev == null) {
@@ -2648,36 +2642,73 @@ final class _InlineResolver {
   }
 
   /// Resolves the inline nodes of [input], the text of the block spanning
-  /// [blockSpan].
-  ///
-  /// [sourceMap] maps positions in [input] to normalized-source offsets; null
-  /// maps position 0 to `blockSpan.startOffset` and every later position one
-  /// to one. The map is bound on [scanner] before any fast path, so every
-  /// span this call makes reads the same map; every inline span keeps
-  /// [blockSpan]'s lines. A call without a map gives the lone text node of
-  /// the plain path and of a budget cut before the scan [blockSpan] itself.
+  /// [blockSpan], through the map [mapBase] and [mapSegs] (see
+  /// [_parseInlineText]).
   List<MarkdownInlineNode> _parseInlineString(
     String input,
-    SourceSpan blockSpan, {
-    TextSourceMap? sourceMap,
-  }) {
+    SourceSpan blockSpan,
+    int mapBase,
+    Int32List? mapSegs,
+  ) => _parseInlineText(input, blockSpan, mapBase, mapSegs);
+
+  /// Resolves the inline nodes of [input], the text of the block spanning
+  /// [blockSpan], with no map (see [_parseInlineText]): a table cell's text.
+  /// Its own copy of [_parseInlineText], compiled with the map absent, keeps
+  /// the map's arguments and tests out of every cell's resolution.
+  List<MarkdownInlineNode> _parseUnmappedInlineString(
+    String input,
+    SourceSpan blockSpan,
+  ) => _parseInlineText(input, blockSpan, noTextSourceMap, null);
+
+  /// Resolves the inline nodes of [input], the text of the block spanning
+  /// [blockSpan], for [_parseInlineString] and [_parseUnmappedInlineString],
+  /// each of which compiles its own copy.
+  ///
+  /// [mapBase] and [mapSegs] are the [TextSourceMap.base] and
+  /// [TextSourceMap.segs] of the map from positions in [input] to
+  /// normalized-source offsets, [mapSegs] null or holding a segment; a
+  /// [mapBase] of [noTextSourceMap] gives no map, and position 0 maps to
+  /// `blockSpan.startOffset` and every later position one to one. Every
+  /// inline span keeps [blockSpan]'s lines. The map is bound on [scanner]
+  /// where a path maps through the scanner; the fast paths make the spans of
+  /// a text with no segment table from its one source run without it, the
+  /// plain path the lone text span of a text with a table from that table's
+  /// first segment and the segment holding its last unit, and both run their
+  /// post passes, which read no map, on the scanner unbound. A call
+  /// without a map gives the lone text node of the plain path and of a
+  /// budget cut before the scan [blockSpan] itself. The parameters are
+  /// positional, so a call reads no named-argument descriptor.
+  @pragma('vm:prefer-inline')
+  List<MarkdownInlineNode> _parseInlineText(
+    String input,
+    SourceSpan blockSpan,
+    int mapBase,
+    Int32List? mapSegs,
+  ) {
+    assert(mapBase >= 0 || (mapBase == noTextSourceMap && mapSegs == null));
+    assert(mapSegs == null || mapSegs.isNotEmpty);
     if (input.isEmpty) {
       return emptyFrozenInlineList;
     }
-    final _InlineScanner sc = scanner..bindSourceMap(blockSpan, sourceMap);
-    final bool mapped = sourceMap != null;
     if (_totalTokens >= budgets.maxTokens) {
       _budgetTruncated = true;
       return freezeSingleton<MarkdownInlineNode>(
         TextNode(
           _finalText(input),
-          span: mapped ? sc._span(0, input.length) : blockSpan,
+          span: mapBase != noTextSourceMap
+              ? _boundScanner(
+                  blockSpan,
+                  mapBase,
+                  mapSegs,
+                )._span(0, input.length)
+              : blockSpan,
         ),
       );
     }
 
     // Zero-alloc plain-text pre-scan: skip _InlineScanner when no structural
-    // delimiter/marker exists and detect exact post-processing triggers in 1 pass.
+    // delimiter/marker exists and detect exact post-processing triggers in 1
+    // pass.
     final int len = input.length;
     final Uint8List lut = structuralLut;
     int firstStructPos = -1;
@@ -2776,17 +2807,32 @@ final class _InlineResolver {
       final bool noPost = !runAutolinks && !runEmoji && !runSmart && !runAbbr;
       if (btStart == -1) {
         _totalTokens++;
+        final SourceSpan span;
+        if (mapBase == noTextSourceMap) {
+          span = blockSpan;
+        } else if (mapSegs == null) {
+          span = _InlineScanner._runSpanOrBlockSpanAt(
+            blockSpan,
+            mapBase,
+            0,
+            len,
+          );
+        } else {
+          span = _InlineScanner._wholeTextSpanOrBlockSpanIn(
+            blockSpan,
+            mapBase,
+            mapSegs,
+            len,
+          );
+        }
         final List<MarkdownInlineNode> singleList =
             freezeSingleton<MarkdownInlineNode>(
-              TextNode(
-                _finalText(input),
-                span: mapped ? sc._spanOrBlockSpan(0, len) : blockSpan,
-              ),
+              TextNode(_finalText(input), span: span),
             );
         if (noPost) {
           return singleList;
         }
-        return (sc..reset(input))._finishPostPasses(
+        return (scanner..reset(input))._finishPostPasses(
           singleList,
           runHtmlPairing: false,
           runAutolinks: runAutolinks,
@@ -2795,10 +2841,23 @@ final class _InlineResolver {
           runAbbr: runAbbr,
         );
       }
+      // The backtick paths make a text's spans from its one source run from
+      // runBase. A text with a segment table takes the path for several code
+      // spans even with one, and that path makes its spans through the
+      // scanner bound to the table.
+      final int runBase = _InlineScanner._runBaseOf(blockSpan, mapBase);
+      if (mapSegs != null && btSpans == null) {
+        btSpans = (_scratchBtSpans ??= <int>[])
+          ..clear()
+          ..add(btStart)
+          ..add(btEnd);
+      }
       if (btSpans != null) {
         final List<MarkdownInlineNode>? multi = _tryBuildMultiBacktickNodes(
           input,
-          sc,
+          blockSpan,
+          runBase,
+          mapSegs == null ? null : _boundScanner(blockSpan, mapBase, mapSegs),
           btSpans,
           len,
         );
@@ -2806,7 +2865,7 @@ final class _InlineResolver {
           if (noPost) {
             return freezeFreshList(multi);
           }
-          return (sc..reset(input))._finishPostPasses(
+          return (scanner..reset(input))._finishPostPasses(
             multi,
             runHtmlPairing: false,
             runAutolinks: runAutolinks,
@@ -2833,23 +2892,42 @@ final class _InlineResolver {
           }
           if (btStart == 0 && btEnd + 1 >= len) {
             return freezeSingleton<MarkdownInlineNode>(
-              CodeSpanNode(raw, span: sc._span(0, len)),
+              CodeSpanNode(
+                raw,
+                span: _InlineScanner._runSpanAt(blockSpan, runBase, 0, len),
+              ),
             );
           }
           final List<MarkdownInlineNode> nodes = <MarkdownInlineNode>[
             if (btStart > 0)
-              TextNode(text.substring(0, btStart), span: sc._span(0, btStart)),
-            CodeSpanNode(raw, span: sc._span(btStart, btEnd + 1)),
+              TextNode(
+                text.substring(0, btStart),
+                span: _InlineScanner._runSpanAt(blockSpan, runBase, 0, btStart),
+              ),
+            CodeSpanNode(
+              raw,
+              span: _InlineScanner._runSpanAt(
+                blockSpan,
+                runBase,
+                btStart,
+                btEnd + 1,
+              ),
+            ),
             if (btEnd + 1 < len)
               TextNode(
                 text.substring(btEnd + 1),
-                span: sc._span(btEnd + 1, len),
+                span: _InlineScanner._runSpanAt(
+                  blockSpan,
+                  runBase,
+                  btEnd + 1,
+                  len,
+                ),
               ),
           ];
           if (noPost) {
             return freezeFreshList(nodes);
           }
-          return (sc..reset(input))._finishPostPasses(
+          return (scanner..reset(input))._finishPostPasses(
             nodes,
             runHtmlPairing: false,
             runAutolinks: runAutolinks,
@@ -2862,7 +2940,8 @@ final class _InlineResolver {
       }
     }
 
-    sc.reset(input);
+    final _InlineScanner sc = _boundScanner(blockSpan, mapBase, mapSegs)
+      ..reset(input);
     return sc.parse(
       firstStructPos: firstStructPos,
       sawAutolinkCandidate: hasAutolink,
@@ -2871,13 +2950,16 @@ final class _InlineResolver {
     );
   }
 
-  /// Builds the text and code-span nodes of [input] when its only
-  /// structural characters are the single-backtick code spans whose
-  /// `(open, close)` positions [btSpans] lists, every span made by [sc]'s
-  /// bound map; null when the nodes would exceed the token budget.
+  /// Builds the text and code-span nodes of [input], the text of the block
+  /// spanning [blockSpan], when its only structural characters are the
+  /// single-backtick code spans whose `(open, close)` positions [btSpans]
+  /// lists, every span made by [_fastPathSpan] from [tableScanner] and
+  /// [runBase]; null when the nodes would exceed the token budget.
   List<MarkdownInlineNode>? _tryBuildMultiBacktickNodes(
     String input,
-    _InlineScanner sc,
+    SourceSpan blockSpan,
+    int runBase,
+    _InlineScanner? tableScanner,
     List<int> btSpans,
     int len,
   ) {
@@ -2907,7 +2989,10 @@ final class _InlineResolver {
       final int e = btSpans[k + 1];
       if (s > cursor) {
         nodes.add(
-          TextNode(text.substring(cursor, s), span: sc._span(cursor, s)),
+          TextNode(
+            text.substring(cursor, s),
+            span: _fastPathSpan(tableScanner, blockSpan, runBase, cursor, s),
+          ),
         );
       }
       String raw = text.substring(s + 1, e);
@@ -2917,14 +3002,50 @@ final class _InlineResolver {
               raw.codeUnitAt(raw.length - 1) == 0x20)) {
         raw = _normalizeCodeSpanSpaces(raw);
       }
-      nodes.add(CodeSpanNode(raw, span: sc._span(s, e + 1)));
+      nodes.add(
+        CodeSpanNode(
+          raw,
+          span: _fastPathSpan(tableScanner, blockSpan, runBase, s, e + 1),
+        ),
+      );
       cursor = e + 1;
     }
     if (cursor < len) {
-      nodes.add(TextNode(text.substring(cursor), span: sc._span(cursor, len)));
+      nodes.add(
+        TextNode(
+          text.substring(cursor),
+          span: _fastPathSpan(tableScanner, blockSpan, runBase, cursor, len),
+        ),
+      );
     }
     return nodes;
   }
+
+  /// [scanner] with [blockSpan] and the map [mapBase] and [mapSegs] bound
+  /// (see [_InlineScanner.bindSourceMap]). Never inlined, so the binding
+  /// takes no registers or code in [_parseInlineText]'s paths that make no
+  /// span through the scanner.
+  @pragma('vm:never-inline')
+  _InlineScanner _boundScanner(
+    SourceSpan blockSpan,
+    int mapBase,
+    Int32List? mapSegs,
+  ) => scanner..bindSourceMap(blockSpan, mapBase, mapSegs);
+
+  /// The span of text positions [start] to [end] (exclusive) of a text
+  /// [_tryBuildMultiBacktickNodes] resolves: through [tableScanner] when it
+  /// is bound to the text's segment table, otherwise from the text's one
+  /// source run, which starts at offset [runBase], on [blockSpan]'s lines.
+  @pragma('vm:prefer-inline')
+  static SourceSpan _fastPathSpan(
+    _InlineScanner? tableScanner,
+    SourceSpan blockSpan,
+    int runBase,
+    int start,
+    int end,
+  ) => tableScanner == null
+      ? _InlineScanner._runSpanAt(blockSpan, runBase, start, end)
+      : tableScanner._span(start, end);
 
   @pragma('vm:prefer-inline')
   String _footnoteKey(String rawLabel) =>
@@ -3701,21 +3822,15 @@ final class _InlineScanner {
   late String input;
 
   /// The span of the block whose text the scanner resolves; every span
-  /// [_span] makes carries its lines.
-  late SourceSpan blockSpan;
+  /// [_span] makes carries its lines. It starts as [SourceSpan.zero] rather
+  /// than being late, so a read takes no initialization check.
+  SourceSpan blockSpan = SourceSpan.zero;
 
-  /// With [_mapSegs] null, the normalized-source offset of text position 0;
-  /// with a table, the base its codes are relative to (see
-  /// [TextSourceMap.base]).
-  int _mapBase = 0;
-
-  /// The bound map's segment table (see [TextSourceMap.segs]), or null when
-  /// the text is one contiguous source run from [_mapBase].
-  Int32List? _mapSegs;
-
-  /// Whether [bindSourceMap] bound a map recorded for the text, rather than
-  /// the run from [blockSpan]'s start that stands in for a text with none.
-  bool _textMapped = false;
+  /// For a text bound with no segment table, the normalized-source offset of
+  /// text position 0, every later position mapping one to one from it; -1
+  /// for a text bound with a table. [_span] reads this one field to map a
+  /// text with no table and to tell the two apart, choosing by its sign.
+  int _runBase = 0;
 
   final List<_InlineItem> _items = <_InlineItem>[];
   final List<int> _delimiterIndices = <int>[];
@@ -3739,8 +3854,6 @@ final class _InlineScanner {
   int _noClosingDoubleQuoteFrom = 0;
   Set<int>? _failedAttrBoundaries;
   bool _noCommentClose = false;
-  bool _noPiClose = false;
-  bool _noCdataClose = false;
   bool _noValidClosingDollar = false;
   bool _noClosingParenMath = false;
   bool _hasUnmatchedBackticks = false;
@@ -3794,23 +3907,29 @@ final class _InlineScanner {
   MarkdownOptions get options => resolver.options;
   MarkdownBudgets get budgets => resolver.budgets;
 
-  /// Binds [span] as the block span and [map] as the map from text positions
-  /// to normalized-source offsets that [_span] reads; a null [map] maps
-  /// position 0 to `span.startOffset` and every later position one to one.
-  /// Sets [blockSpan], [_mapBase], [_mapSegs] and [_textMapped] and nothing
-  /// else.
-  void bindSourceMap(SourceSpan span, TextSourceMap? map) {
+  /// Binds [span] as the block span and the map whose [TextSourceMap.base]
+  /// is [mapBase] and whose [TextSourceMap.segs] is [mapSegs] (null or
+  /// holding a segment) as the map from text positions to normalized-source
+  /// offsets that [_span] reads; a [mapBase] of [noTextSourceMap] maps
+  /// position 0 to `span.startOffset` and every later position one to one
+  /// ([_runBaseOf]). Sets [blockSpan], [_textMapped] and, without a table,
+  /// [_runBase]; with a table, [_runBase] to -1, [_mapBase], [_mapSegs] and
+  /// the segment cursor at the table's first segment (see
+  /// [_setSegmentCursor]), so the first spans of a text map without a
+  /// lookup. Without a table neither the table nor the cursor is read.
+  @pragma('vm:prefer-inline')
+  void bindSourceMap(SourceSpan span, int mapBase, Int32List? mapSegs) {
     blockSpan = span;
-    if (map == null) {
-      _mapBase = span.startOffset;
-      _mapSegs = null;
-      _textMapped = false;
-      return;
+    _textMapped = mapBase != noTextSourceMap;
+    if (mapSegs == null) {
+      _runBase = _runBaseOf(span, mapBase);
+      assert(_runBase >= 0);
+    } else {
+      _runBase = -1;
+      _mapBase = mapBase;
+      _mapSegs = mapSegs;
+      _setSegmentCursor(mapSegs, 0);
     }
-    _textMapped = true;
-    _mapBase = map.base;
-    final Int32List? segs = map.segs;
-    _mapSegs = segs == null || segs.isEmpty ? null : segs;
   }
 
   /// Clears the scratch state of the previous scan and sets [input] to
@@ -3870,33 +3989,134 @@ final class _InlineScanner {
   int get _lastGtPos => _cachedLastGtPos ??= input.lastIndexOf('>');
 
   /// The span of the source the text positions [start] to [end] (exclusive)
-  /// were read from, through the bound map, on [blockSpan]'s lines.
+  /// were read from, through the bound map, on [blockSpan]'s lines. With a
+  /// segment table, a range inside the copy segment the cursor holds maps by
+  /// that segment's shift here, and any other range is looked up by
+  /// [_mappedSpan]. Which of the two a text takes is chosen at its binding,
+  /// as the sign of [_runBase].
   SourceSpan _span(int start, int end) {
-    _countInlineSpanAllocation();
-    final Int32List? segs = _mapSegs;
-    if (segs != null) {
-      return _mappedSpan(start, end, segs);
+    final int runBase = _runBase;
+    if (runBase >= 0) {
+      return _runSpanAt(blockSpan, runBase, start, end);
     }
-    final int base = _mapBase;
+    if (_inCursorSegment(start, end)) {
+      _countMappedSpan();
+      return _runSpanAt(blockSpan, _segShift, start, end);
+    }
+    return _mappedSpan(start, end, _mapSegs!);
+  }
+
+  /// The normalized-source offset of position 0 of a text with no segment
+  /// table, bound with [mapBase] to the block spanning [block]: [mapBase], or
+  /// `block.startOffset` when [mapBase] is [noTextSourceMap]. With a segment
+  /// table, [mapBase] itself is the table's base.
+  @pragma('vm:prefer-inline')
+  static int _runBaseOf(SourceSpan block, int mapBase) =>
+      mapBase != noTextSourceMap ? mapBase : block.startOffset;
+
+  /// The span of text positions [start] to [end] (exclusive) of a text with
+  /// no segment table whose position 0 is at source offset [base] (see
+  /// [_runBaseOf]), or inside a copy segment whose shift is [base] (see
+  /// [_runOffset]), on [block]'s lines.
+  @pragma('vm:prefer-inline')
+  static SourceSpan _runSpanAt(
+    SourceSpan block,
+    int base,
+    int start,
+    int end,
+  ) => _runSpan(block, _runOffset(base, start), _runOffset(base, end));
+
+  /// The source offset of text position [p] of a text with no segment table
+  /// whose position 0 is at source offset [base]; with [base] a copy
+  /// segment's shift ([_segShift]), of a position that segment holds.
+  @pragma('vm:prefer-inline')
+  static int _runOffset(int base, int p) => base + p;
+
+  /// [_runSpanAt], or [block] itself when it covers the same source.
+  @pragma('vm:prefer-inline')
+  static SourceSpan _runSpanOrBlockSpanAt(
+    SourceSpan block,
+    int base,
+    int start,
+    int end,
+  ) => _runSpanOrBlockSpan(
+    block,
+    _runOffset(base, start),
+    _runOffset(base, end),
+  );
+
+  /// The span of the source from offset [sourceStart] to [sourceEnd] on
+  /// [block]'s lines.
+  @pragma('vm:prefer-inline')
+  static SourceSpan _runSpan(SourceSpan block, int sourceStart, int sourceEnd) {
+    _countInlineSpanAllocation();
     return createUncheckedSpan(
-      startOffset: base + start,
-      endOffset: base + end,
-      startLine: blockSpan.startLine,
-      endLine: blockSpan.endLine,
+      startOffset: sourceStart,
+      endOffset: sourceEnd,
+      startLine: block.startLine,
+      endLine: block.endLine,
     );
   }
 
-  /// [_span] through the segment table [segs].
+  /// [_runSpan] of [sourceStart] to [sourceEnd], or [block] itself when both
+  /// cover the same source, so a lone text node whose source is its whole
+  /// block allocates no span.
+  @pragma('vm:prefer-inline')
+  static SourceSpan _runSpanOrBlockSpan(
+    SourceSpan block,
+    int sourceStart,
+    int sourceEnd,
+  ) {
+    if (sourceStart == block.startOffset && sourceEnd == block.endOffset) {
+      return block;
+    }
+    return _runSpan(block, sourceStart, sourceEnd);
+  }
+
+  /// [_span] through the segment table [segs] of a range outside the copy
+  /// segment the cursor holds (see [_mapRangeBySegments], which compiles
+  /// into this call).
   @pragma('vm:never-inline')
   SourceSpan _mappedSpan(int start, int end, Int32List segs) {
-    _mapRange(start, end, segs);
-    return createUncheckedSpan(
-      startOffset: _mappedStart,
-      endOffset: _mappedEnd,
-      startLine: blockSpan.startLine,
-      endLine: blockSpan.endLine,
-    );
+    _countMappedSpan();
+    _mapRangeBySegments(start, end, segs);
+    return _runSpan(blockSpan, _mappedStart, _mappedEnd);
   }
+
+  // The fields below are read only by a binding, a mapped span or the rarer
+  // HTML constructs. They come last, so the fields the scan reads per
+  // character or item keep the field offsets one load or store reaches.
+
+  bool _noPiClose = false;
+  bool _noCdataClose = false;
+
+  /// Whether [bindSourceMap] bound a map recorded for the text, rather than
+  /// the run from [blockSpan]'s start that stands in for a text with none.
+  bool _textMapped = false;
+
+  /// The base the codes of [_mapSegs] are relative to (see
+  /// [TextSourceMap.base]). Read only while a table is bound.
+  int _mapBase = 0;
+
+  /// The segment table (see [TextSourceMap.segs]) of the text bound with
+  /// one, while [_runBase] is -1. Read only while a table is bound.
+  Int32List? _mapSegs;
+
+  /// The offset in [_mapSegs] of the segment a lookup of a text position
+  /// starts from: the first segment from [bindSourceMap] on, then the segment
+  /// the latest lookup found, so the spans a scan makes in text order pass
+  /// each segment once and a span a few segments away from the one before it
+  /// takes a few steps.
+  int _segCursor = 0;
+
+  /// The text positions from [_segLo] to [_segHi] (exclusive) of the copy
+  /// segment at [_segCursor], whose positions map to the source by adding
+  /// [_segShift], so a range inside it maps without a lookup; no position
+  /// when [_segHi] is 0, while the cursor's segment is synthesised. Read only
+  /// while a table is bound.
+  int _segLo = 0;
+  int _segHi = 0;
+  int _segShift = 0;
 
   /// The source start offset [_mapRange] computed last.
   int _mappedStart = 0;
@@ -3907,53 +4127,126 @@ final class _InlineScanner {
   /// Sets [_mappedStart] and [_mappedEnd] to the source of the text range
   /// [start] to [end] (exclusive) through the segment table [segs]: the start
   /// maps by [TextSourceMap.sourceStartOf] and the end by
-  /// [TextSourceMap.sourceEndOf], with one segment search when one segment
+  /// [TextSourceMap.sourceEndOf], with one segment lookup when one segment
   /// holds the whole range; an empty range maps both ends to the start's
-  /// source offset.
+  /// source offset. A range inside the copy segment at [_segCursor] maps by
+  /// [_segShift]; each other range looks its segments up from
+  /// [_segCursor].
+  @pragma('vm:prefer-inline')
   void _mapRange(int start, int end, Int32List segs) {
     _countMappedSpan();
-    final TextSourceMap map = TextSourceMap(_mapBase, segs);
-    final int seg = map.segmentOf(start);
-    final int sourceStart = map.sourceStartIn(seg, start);
-    _mappedStart = sourceStart;
-    if (end == start) {
-      _mappedEnd = sourceStart;
+    if (_inCursorSegment(start, end)) {
+      _mapByCursorShift(start, end);
       return;
     }
-    final int sourceEnd = map.sourceEndIn(seg, end);
-    _mappedEnd = sourceEnd >= 0 ? sourceEnd : map.sourceEndOf(end);
+    _mapRangeBySegments(start, end, segs);
+  }
+
+  /// [_mapRange] of a range outside the copy segment at [_segCursor]: the
+  /// segment holding [start] becomes the cursor's, and a range inside it
+  /// when it is a copy segment maps by [_segShift]. Otherwise the end maps
+  /// through the segment holding its last unit, which one walk from the
+  /// start's segment finds and makes the cursor's.
+  @pragma('vm:prefer-inline')
+  void _mapRangeBySegments(int start, int end, Int32List segs) {
+    final int seg = _segmentAt(start, segs);
+    if (_inCursorSegment(start, end)) {
+      _mapByCursorShift(start, end);
+      return;
+    }
+    final int base = _mapBase;
+    final int sourceStart = TextSourceMap.sourceStartInTable(
+      base,
+      segs,
+      seg,
+      start,
+    );
+    _mappedStart = sourceStart;
+    _mappedEnd = end == start
+        ? sourceStart
+        : TextSourceMap.sourceEndThroughInTable(
+            base,
+            segs,
+            _segmentAt(end - 1, segs),
+            end,
+          );
+  }
+
+  /// The offset in the segment table [segs] of the segment holding text
+  /// position [p], looked up from [_segCursor] (see
+  /// [TextSourceMap.segmentFrom]); the segment found becomes the cursor's,
+  /// with [_segLo], [_segHi] and [_segShift] set for it.
+  @pragma('vm:prefer-inline')
+  int _segmentAt(int p, Int32List segs) {
+    final int seg = TextSourceMap.segmentFrom(segs, _segCursor, p);
+    _setSegmentCursor(segs, seg);
+    return seg;
+  }
+
+  /// Makes the segment at offset [seg] of the segment table [segs] the
+  /// cursor's, with [_segLo], [_segHi] and [_segShift] set for it when it is
+  /// a copy segment and [_segHi] 0 when it is synthesised.
+  @pragma('vm:prefer-inline')
+  void _setSegmentCursor(Int32List segs, int seg) {
+    _segCursor = seg;
+    if (TextSourceMap.isCopyInTable(segs, seg)) {
+      _segLo = TextSourceMap.segmentStartInTable(segs, seg);
+      _segHi = TextSourceMap.segmentEndInTable(segs, seg);
+      _segShift = TextSourceMap.copyShiftInTable(_mapBase, segs, seg);
+    } else {
+      _segHi = 0;
+    }
+  }
+
+  /// Whether the text range [start] to [end] (exclusive) lies inside the copy
+  /// segment at [_segCursor], so that adding [_segShift] maps both ends.
+  @pragma('vm:prefer-inline')
+  bool _inCursorSegment(int start, int end) =>
+      start >= _segLo && start < _segHi && end <= _segHi;
+
+  /// Sets [_mappedStart] and [_mappedEnd] to the source of the text range
+  /// [start] to [end] (exclusive) inside the copy segment at [_segCursor]
+  /// (see [_inCursorSegment]): each end plus [_segShift].
+  @pragma('vm:prefer-inline')
+  void _mapByCursorShift(int start, int end) {
+    final int shift = _segShift;
+    _mappedStart = _runOffset(shift, start);
+    _mappedEnd = _runOffset(shift, end);
   }
 
   /// Sets [_mappedStart] and [_mappedEnd] to the source of the text range
   /// [start] to [end] (exclusive) through the bound map, the offsets [_span]
   /// gives that range, without making a span.
   void _mapSourceRange(int start, int end) {
-    final Int32List? segs = _mapSegs;
-    if (segs == null) {
-      _mappedStart = _mapBase + start;
-      _mappedEnd = _mapBase + end;
+    final int runBase = _runBase;
+    if (runBase >= 0) {
+      _mappedStart = _runOffset(runBase, start);
+      _mappedEnd = _runOffset(runBase, end);
       return;
     }
-    _mapRange(start, end, segs);
+    _mapRange(start, end, _mapSegs!);
   }
 
-  /// [_span] of [start] to [end], or [blockSpan] itself when both cover the
-  /// same source, so a lone text node whose source is its whole block
-  /// allocates no span.
-  SourceSpan _spanOrBlockSpan(int start, int end) {
-    _mapSourceRange(start, end);
-    final int sourceStart = _mappedStart;
-    final int sourceEnd = _mappedEnd;
-    final SourceSpan block = blockSpan;
-    if (sourceStart == block.startOffset && sourceEnd == block.endOffset) {
-      return block;
-    }
-    _countInlineSpanAllocation();
-    return createUncheckedSpan(
-      startOffset: sourceStart,
-      endOffset: sourceEnd,
-      startLine: block.startLine,
-      endLine: block.endLine,
+  /// The span of the whole of a text of [len] code units (`len > 0`) with
+  /// the segment table [segs] and the base [mapBase], on [block]'s lines, or
+  /// [block] itself when that span covers the same source; the [_span] of 0
+  /// to [len] of the scanner bound to that map, made with no binding and no
+  /// cursor. Its start maps through the first segment, which holds position
+  /// 0, and its end by [TextSourceMap.sourceEndFromLastInTable].
+  @pragma('vm:prefer-inline')
+  static SourceSpan _wholeTextSpanOrBlockSpanIn(
+    SourceSpan block,
+    int mapBase,
+    Int32List segs,
+    int len,
+  ) {
+    assert(len > 0);
+    assert(TextSourceMap.segmentFrom(segs, 0, 0) == 0);
+    _countMappedSpan();
+    return _runSpanOrBlockSpan(
+      block,
+      TextSourceMap.sourceStartInTable(mapBase, segs, 0, 0),
+      TextSourceMap.sourceEndFromLastInTable(mapBase, segs, len),
     );
   }
 
@@ -4156,6 +4449,11 @@ final class _InlineScanner {
     return pos + 1;
   }
 
+  /// Runs the post passes the flags name over [nodes] and coalesces adjacent
+  /// text. Each node a pass makes takes the span of the node it came from, so
+  /// the passes read no bound map or block span, and a fast path of
+  /// [_InlineResolver._parseInlineText] runs them on a scanner it only
+  /// resets.
   @pragma('vm:never-inline')
   List<MarkdownInlineNode> _finishPostPasses(
     List<MarkdownInlineNode> nodes, {

@@ -750,6 +750,98 @@ void main() {
         }
       }
     });
+
+    // Mutations: a lookup before the starting segment walks forward from it
+    // rather than searching; the walk stops one segment short; the end
+    // through the segment holding the last unit maps a pipe's end one unit
+    // past it.
+    test('22. segmentFrom finds segmentOf from every starting segment, '
+        'before or after the position, and the end through the segment it '
+        'finds is sourceEndOf', () {
+      final TextSourceMap map =
+          (TextSourceMapBuilder()
+                ..copy(2, 3)
+                ..pad(9, 2)
+                ..pipe(11)
+                ..copy(20, 2)
+                ..copy(30, 4))
+              .build(relativeTo: 0);
+      final Int32List table = map.segs!;
+      final int units = 12;
+      for (int from = 0; from < table.length; from += 2) {
+        for (int p = 0; p < units; p++) {
+          final int seg = TextSourceMap.segmentFrom(table, from, p);
+          final String why = 'segmentFrom($from, $p)';
+          expect(seg, map.segmentOf(p), reason: why);
+          expect(
+            TextSourceMap.sourceStartInTable(map.base, table, seg, p),
+            map.sourceStartOf(p),
+            reason: why,
+          );
+          expect(
+            TextSourceMap.sourceEndInTable(map.base, table, seg, p + 1),
+            map.sourceEndOf(p + 1),
+            reason: why,
+          );
+          expect(
+            TextSourceMap.sourceEndThroughInTable(map.base, table, seg, p + 1),
+            map.sourceEndOf(p + 1),
+            reason: why,
+          );
+        }
+      }
+    });
+
+    // Mutations: the end maps through the last segment with no lookup; the
+    // lookup starts from the first segment and walks.
+    test('22a. sourceEndFromLastInTable is sourceEndOf for every end, the '
+        'whole text and every prefix a table runs past', () {
+      final TextSourceMap map =
+          (TextSourceMapBuilder()
+                ..copy(2, 3)
+                ..pad(9, 2)
+                ..pipe(11)
+                ..copy(20, 2)
+                ..copy(30, 4))
+              .build(relativeTo: 0);
+      final Int32List table = map.segs!;
+      final (int end, int steps) = countMappedSpanSteps(
+        () => TextSourceMap.sourceEndFromLastInTable(map.base, table, 12),
+      );
+      expect(end, map.sourceEndOf(12));
+      expect(steps, 0, reason: 'the last segment holds the last unit');
+      for (int e = 1; e <= 12; e++) {
+        expect(
+          TextSourceMap.sourceEndFromLastInTable(map.base, table, e),
+          map.sourceEndOf(e),
+          reason: 'e $e',
+        );
+      }
+    });
+
+    // Mutation: the walk restarts from the first segment.
+    test('23. lookups in increasing order, each from the segment the one '
+        'before it found, take one step per segment passed', () {
+      const int lineCount = 1000;
+      final TextSourceMapBuilder builder = TextSourceMapBuilder();
+      for (int line = 0; line < lineCount; line++) {
+        builder.copy(line * 7 + 2, 5);
+      }
+      final TextSourceMap map = builder.build(relativeTo: 0);
+      final Int32List table = map.segs!;
+      final List<int> found = <int>[];
+      final (_, int steps) = countMappedSpanSteps(() {
+        int seg = 0;
+        for (int p = 0; p < lineCount * 5; p++) {
+          seg = TextSourceMap.segmentFrom(table, seg, p);
+          found.add(seg);
+        }
+      });
+      for (int p = 0; p < lineCount * 5; p++) {
+        expect(found[p], (p ~/ 5) * 2, reason: 'p $p');
+      }
+      expect(steps, lineCount - 1);
+    });
   });
 }
 

@@ -970,6 +970,41 @@ void main() {
       _expectLines(singleNodes + multiNodes, 1, 1);
     });
 
+    test('a lone text with a segment table spans from its first segment to '
+        'the segment holding its last unit, also when the table runs past '
+        'it (mutations: the start maps from the block start; the end maps '
+        'through the last segment with no lookup)', () {
+      const SourceSpan blockSpan = SourceSpan(
+        startOffset: 0,
+        endOffset: 14,
+        startLine: 1,
+        endLine: 1,
+      );
+      final TextSourceMap twoRuns =
+          (TextSourceMapBuilder()
+                ..copy(2, 2)
+                ..copy(10, 2))
+              .build(relativeTo: 0);
+      expect(twoRuns.segs, isNotNull);
+      final List<MarkdownInlineNode> whole = resolver.parse(
+        'abcd',
+        blockSpan,
+        sourceMap: twoRuns,
+      );
+      expect(whole.single, isA<TextNode>());
+      expect(whole.single.span.startOffset, 2);
+      expect(whole.single.span.endOffset, 12);
+      final List<MarkdownInlineNode> prefix = resolver.parse(
+        'ab',
+        blockSpan,
+        sourceMap: twoRuns,
+      );
+      expect(prefix.single, isA<TextNode>());
+      expect(prefix.single.span.startOffset, 2);
+      expect(prefix.single.span.endOffset, 4);
+      _expectLines(whole + prefix, 1, 1);
+    });
+
     test('a whole-input code span maps through the map (mutation: the '
         'whole-input code span keeps blockSpan)', () {
       // The second paragraph of a quote: `> `x`` on its third line.
@@ -1027,6 +1062,41 @@ void main() {
         'KbdInlineNode:<kbd>XY</kbd>',
         '.TextNode:',
       ]);
+    });
+
+    test('an empty range at the end of the segment the span before it maps '
+        'in maps to the start of the later segment (mutation: a range that '
+        "starts at the end of the cursor's segment maps by its shift)", () {
+      // The text `a <kbd></kbd>` read from `a <kbd>XY</kbd>` in two copy
+      // pieces that meet between the tags: the text before the tag maps
+      // in the first piece, and the empty range between the tags follows.
+      const String source = 'a <kbd>XY</kbd>';
+      final TextSourceMap map =
+          (TextSourceMapBuilder()
+                ..copy(0, 7)
+                ..copy(9, 6))
+              .build(relativeTo: 0);
+      expect(map.segs, isNotNull);
+      final List<MarkdownInlineNode> nodes =
+          ReusableParagraphInlineResolver(const MarkdownOptions()).parse(
+            'a <kbd></kbd>',
+            const SourceSpan(
+              startOffset: 0,
+              endOffset: 15,
+              startLine: 1,
+              endLine: 1,
+            ),
+            sourceMap: map,
+          );
+      expect(_sourceSlices(nodes, source), <String>[
+        'TextNode:a ',
+        'KbdInlineNode:<kbd>XY</kbd>',
+        '.TextNode:',
+      ]);
+      final SourceSpan inner =
+          (nodes.last as KbdInlineNode).children.single.span;
+      expect(inner.startOffset, 9);
+      expect(inner.endOffset, 9);
     });
 
     test('a top-level document takes no mapped lookup (mutation: the '
@@ -2426,6 +2496,238 @@ void main() {
     });
   });
 
+  group('fast paths in mapped texts', () {
+    const MarkdownEngine engine = MarkdownEngine();
+
+    // Each row: a heading, a task item or a quoted paragraph whose text
+    // starts after its block's start, resolved by the plain path or a
+    // backtick path: a one-run text maps from its own start, a text of more
+    // than one run through its segment table.
+    final Map<String, List<String>> rows = <String, List<String>>{
+      '# a `c` b': <String>['TextNode:a ', 'CodeSpanNode:`c`', 'TextNode: b'],
+      '# `c`': <String>['CodeSpanNode:`c`'],
+      '# a `c` b `d` e': <String>[
+        'TextNode:a ',
+        'CodeSpanNode:`c`',
+        'TextNode: b ',
+        'CodeSpanNode:`d`',
+        'TextNode: e',
+      ],
+      '- [ ] a `c` b': <String>[
+        'TextNode:a ',
+        'CodeSpanNode:`c`',
+        'TextNode: b',
+      ],
+      '- [ ] `c` and `d`': <String>[
+        'CodeSpanNode:`c`',
+        'TextNode: and ',
+        'CodeSpanNode:`d`',
+      ],
+      '> a `c`\n> b `d` e': <String>[
+        'TextNode:a ',
+        'CodeSpanNode:`c`',
+        'SoftBreakNode:\n',
+        'TextNode:b ',
+        'CodeSpanNode:`d`',
+        'TextNode: e',
+      ],
+      '> plain\n> text': <String>[
+        'TextNode:plain',
+        'SoftBreakNode:\n',
+        'TextNode:text',
+      ],
+    };
+
+    for (final (String name, MarkdownOptions options) in _containerPresets) {
+      test('$name: every span of a text the plain or a backtick path '
+          'resolves slices its own source (mutations: the backtick paths map '
+          'a one-run text from the block start; the plain path keeps the '
+          'block span)', () {
+        rows.forEach((String source, List<String> expected) {
+          final MarkdownDocument doc = engine.parse(source, options: options);
+          final String why = '$name ${source.replaceAll('\n', r'\n')}';
+          expect(_documentSlices(doc, source), expected, reason: why);
+        });
+      });
+    }
+  });
+
+  group('mapped spans out of text order', () {
+    const MarkdownEngine engine = MarkdownEngine();
+
+    /// Each undefined reference of [doc]: its label, the slice of [source]
+    /// its span covers, its start offset and its lines.
+    List<String> refs(MarkdownDocument doc, String source) => <String>[
+      for (final MarkdownFootnoteReference r in doc.undefinedFootnoteReferences)
+        '${r.label} '
+            '${source.substring(r.span.startOffset, r.span.endOffset)} '
+            '@${r.span.startOffset} '
+            'L${r.span.startLine}-${r.span.endLine}',
+    ];
+
+    // Each row: a paragraph of more than one source run in a quote or a list
+    // item, whose emphasis, strong, link or code span closes on a later line
+    // than it opens, so its span starts in a segment before the segment of
+    // the span made just before it; then the text after it, and the
+    // references in it, map from their own segments again.
+    final Map<String, (List<String>, List<String>)> rows =
+        <String, (List<String>, List<String>)>{
+          '> a *b\n> c* d': (
+            <String>[
+              'TextNode:a ',
+              'EmphasisNode:*b\n> c*',
+              '.TextNode:b',
+              '.SoftBreakNode:\n',
+              '.TextNode:c',
+              'TextNode: d',
+            ],
+            <String>[],
+          ),
+          '> a **b\n> c\n> d** e *f*': (
+            <String>[
+              'TextNode:a ',
+              'StrongNode:**b\n> c\n> d**',
+              '.TextNode:b',
+              '.SoftBreakNode:\n',
+              '.TextNode:c',
+              '.SoftBreakNode:\n',
+              '.TextNode:d',
+              'TextNode: e ',
+              'EmphasisNode:*f*',
+              '.TextNode:f',
+            ],
+            <String>[],
+          ),
+          '- [a\n  b](u) c *d*': (
+            <String>[
+              'LinkNode:[a\n  b](u)',
+              '.TextNode:a',
+              '.SoftBreakNode:\n',
+              '.TextNode:b',
+              'TextNode: c ',
+              'EmphasisNode:*d*',
+              '.TextNode:d',
+            ],
+            <String>[],
+          ),
+          '- x `a\n  b` y': (
+            <String>['TextNode:x ', 'CodeSpanNode:`a\n  b`', 'TextNode: y'],
+            <String>[],
+          ),
+          '> *a\n> b* [^1] *c\n> d* [^u] e\n\n[^1]: n': (
+            <String>[
+              'EmphasisNode:*a\n> b*',
+              '.TextNode:a',
+              '.SoftBreakNode:\n',
+              '.TextNode:b',
+              'TextNode: ',
+              'FootnoteRefNode:[^1]',
+              'TextNode: ',
+              'EmphasisNode:*c\n> d*',
+              '.TextNode:c',
+              '.SoftBreakNode:\n',
+              '.TextNode:d',
+              'TextNode: [^u] e',
+              'TextNode:n',
+            ],
+            <String>['u [^u] @23 L3-3'],
+          ),
+          '> [a\n> *b*\n> c](u) [^v] d': (
+            <String>[
+              'LinkNode:[a\n> *b*\n> c](u)',
+              '.TextNode:a',
+              '.SoftBreakNode:\n',
+              '.EmphasisNode:*b*',
+              '..TextNode:b',
+              '.SoftBreakNode:\n',
+              '.TextNode:c',
+              'TextNode: [^v] d',
+            ],
+            <String>['v [^v] @19 L3-3'],
+          ),
+          '- a *b [c\n  d](u)\n  e* f [^w]': (
+            <String>[
+              'TextNode:a ',
+              'EmphasisNode:*b [c\n  d](u)\n  e*',
+              '.TextNode:b ',
+              '.LinkNode:[c\n  d](u)',
+              '..TextNode:c',
+              '..SoftBreakNode:\n',
+              '..TextNode:d',
+              '.SoftBreakNode:\n',
+              '.TextNode:e',
+              'TextNode: f [^w]',
+            ],
+            <String>['w [^w] @25 L3-3'],
+          ),
+          '> a\nb *c\nd* e [^u]': (
+            <String>[
+              'TextNode:a',
+              'SoftBreakNode:\n',
+              'TextNode:b ',
+              'EmphasisNode:*c\nd*',
+              '.TextNode:c',
+              '.SoftBreakNode:\n',
+              '.TextNode:d',
+              'TextNode: e [^u]',
+            ],
+            <String>['u [^u] @14 L3-3'],
+          ),
+        };
+
+    for (final (String name, MarkdownOptions options) in _containerPresets) {
+      test('$name: a span that starts in a segment before the one the span '
+          'made before it maps from its own segment, and the spans and '
+          'references after it from theirs (mutation: a lookup before the '
+          "cursor's segment walks forward from the cursor)", () {
+        rows.forEach((String source, (List<String>, List<String>) expected) {
+          final MarkdownDocument doc = engine.parse(source, options: options);
+          final String why = '$name ${source.replaceAll('\n', r'\n')}';
+          expect(_documentSlices(doc, source), expected.$1, reason: why);
+          expect(refs(doc, source), expected.$2, reason: why);
+        });
+      });
+    }
+  });
+
+  group('mapped spans across copy segments', () {
+    const MarkdownEngine engine = MarkdownEngine();
+
+    // Each row: a paragraph in a quote or a list item, read with the token
+    // budget given, whose first span starts in its first copy segment and
+    // ends one unit into the next segment, which starts at a source offset
+    // that does not follow the first segment's end: tab pads and container
+    // prefixes lie between them. The span's end maps from that next segment.
+    final Map<String, (int?, List<String>)> rows =
+        <String, (int?, List<String>)>{
+          '>\ta\tb `c`\n>\t\td': (0, <String>['TextNode:a\tb `c`\n>\t\td']),
+          '- \ta `b`\n\t c': (0, <String>['TextNode:a `b`\n\t c']),
+          '> ab\n> c': (0, <String>['TextNode:ab\n> c']),
+          '> `a\n> `': (null, <String>['CodeSpanNode:`a\n> `']),
+          '- `a\n  `': (null, <String>['CodeSpanNode:`a\n  `']),
+        };
+
+    for (final (String name, MarkdownOptions options) in _containerPresets) {
+      test('$name: a span from one copy segment to the first unit of the '
+          'next ends where that unit does in the source (mutation: a range '
+          "ending one unit past the cursor's copy segment maps by that "
+          "segment's shift)", () {
+        rows.forEach((String source, (int?, List<String>) row) {
+          final int? maxTokens = row.$1;
+          final MarkdownOptions effective = maxTokens == null
+              ? options
+              : options.copyWith(
+                  budgets: options.budgets.copyWith(maxTokens: maxTokens),
+                );
+          final MarkdownDocument doc = engine.parse(source, options: effective);
+          final String why =
+              '$name ${source.replaceAll('\n', r'\n').replaceAll('\t', r'\t')}';
+          expect(_documentSlices(doc, source), row.$2, reason: why);
+        });
+      });
+    }
+  });
+
   group('CT19 bounds', () {
     const MarkdownEngine engine = MarkdownEngine();
 
@@ -2442,45 +2744,48 @@ void main() {
     final Map<String, String Function(int)> fixtures =
         <String, String Function(int)>{'quoted': quoted, 'lazy': lazy};
 
-    test('20,000-line quoted and lazy paragraphs take at most log2(lines) + '
-        '2 search steps per mapped span (mutation: segment lookup by linear '
-        'scan)', () {
-      const int lines = 20000;
-      fixtures.forEach((String name, String Function(int) build) {
-        final String source = build(lines);
-        final (
-          (MarkdownDocument doc, int mapped),
-          int steps,
-        ) = countMappedSpanSteps(
-          () => countMappedSpans(() => engine.parse(source)),
-        );
-        final ParagraphNode para =
-            (doc.blocks.single as BlockQuoteNode).children.single
-                as ParagraphNode;
-        expect(para.children.length, greaterThan(4 * lines - 2), reason: name);
-        expect(
-          mapped,
-          greaterThanOrEqualTo(para.children.length),
-          reason: name,
-        );
-        // A paragraph with one source run maps without a search.
-        expect(steps, greaterThan(mapped), reason: name);
-        expect(
-          steps,
-          lessThanOrEqualTo(mapped * (log(lines) / ln2 + 2)),
-          reason: name,
-        );
-        final List<MarkdownInlineNode> tail = para.children.sublist(
-          para.children.length - 3,
-        );
-        expect(_sourceSlices(tail, source), <String>[
-          'TextNode:w19999 ',
-          'EmphasisNode:*e*',
-          '.TextNode:e',
-          'TextNode: x',
-        ], reason: name);
-      });
-    });
+    test(
+      '20,000-line quoted and lazy paragraphs take fewer segment lookup '
+      'steps than mapped spans (mutation: segment lookup by linear scan)',
+      () {
+        const int lines = 20000;
+        fixtures.forEach((String name, String Function(int) build) {
+          final String source = build(lines);
+          final (
+            (MarkdownDocument doc, int mapped),
+            int steps,
+          ) = countMappedSpanSteps(
+            () => countMappedSpans(() => engine.parse(source)),
+          );
+          final ParagraphNode para =
+              (doc.blocks.single as BlockQuoteNode).children.single
+                  as ParagraphNode;
+          expect(
+            para.children.length,
+            greaterThan(4 * lines - 2),
+            reason: name,
+          );
+          expect(
+            mapped,
+            greaterThanOrEqualTo(para.children.length),
+            reason: name,
+          );
+          // A paragraph with one source run maps without a lookup step; the
+          // spans a scan makes near the one before them take a step or none.
+          expect(steps, greaterThan(0), reason: name);
+          expect(steps, lessThan(mapped), reason: name);
+          final List<MarkdownInlineNode> tail = para.children.sublist(
+            para.children.length - 3,
+          );
+          expect(_sourceSlices(tail, source), <String>[
+            'TextNode:w19999 ',
+            'EmphasisNode:*e*',
+            '.TextNode:e',
+            'TextNode: x',
+          ], reason: name);
+        });
+      },
+    );
 
     test('quoted and lazy paragraphs of 20,000 lines map at most 2.5 times '
         'the spans and search steps of their 10,000-line halves (mutation: '

@@ -177,10 +177,22 @@ TextSourceMap? recordedTextSourceMap(
     return null;
   }
   return TextSourceMap(
-    _recordedMapBase(span.startOffset, textStartRel, textSegs),
+    recordedTextMapBase(span, textStartRel, textSegs),
     textSegs,
   );
 }
+
+/// The [TextSourceMap.base] of the map [recordedTextSourceMap] makes for
+/// [span], [textStartRel] and [textSegs], or [noTextSourceMap] when it makes
+/// none.
+@pragma('vm:prefer-inline')
+int recordedTextMapBase(
+  SourceSpan span,
+  int textStartRel,
+  Int32List? textSegs,
+) => textStartRel < 0
+    ? noTextSourceMap
+    : _recordedMapBase(span.startOffset, textStartRel, textSegs);
 
 /// The [TextSourceMap.base] of the map [recordedTextSourceMap] makes for a
 /// block starting at [relativeTo] that records [textStartRel] and

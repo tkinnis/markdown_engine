@@ -9,14 +9,15 @@ import 'package:meta/meta.dart';
 import 'debug_counters.dart';
 
 /// The counter [countMappedSpanSteps] installs; each binary-search iteration
-/// of a [TextSourceMap] lookup adds one step to it.
+/// of a [TextSourceMap] lookup, and each segment a
+/// [TextSourceMap.segmentFrom] walk passes, adds one step to it.
 final DebugCounterSlot<DebugStepCount> _mappedSpanSteps =
     DebugCounterSlot<DebugStepCount>();
 
 /// Runs [action] and returns its result paired with the number of
-/// binary-search iterations [TextSourceMap.sourceStartOf] and
-/// [TextSourceMap.sourceEndOf] took inside [action]. Counted in debug builds
-/// only.
+/// binary-search iterations the [TextSourceMap] lookups took inside
+/// [action], and of segments the [TextSourceMap.segmentFrom] walks passed.
+/// Counted in debug builds only.
 @visibleForTesting
 (T, int) countMappedSpanSteps<T>(T Function() action) {
   final DebugStepCount counter = DebugStepCount();
@@ -33,6 +34,11 @@ void _countMappedSpanStep() {
     return true;
   }());
 }
+
+/// The map base a text without a map from its positions to the source is
+/// given in place of a [TextSourceMap.base]: such a text maps position 0 to
+/// its block's start and every later position one to one.
+const int noTextSourceMap = -1;
 
 /// Maximum non-negative copy source offset or buffered text start position
 /// storable in a signed 32-bit [Int32List] entry.
@@ -81,8 +87,19 @@ int _findPairOffset(
   int pairCount,
   int pos, {
   required bool counted,
-}) {
-  int lo = 0;
+}) => _findPairOffsetIn(pairs, 0, pairCount, pos, counted);
+
+/// [_findPairOffset] among the pairs from index [firstPair] to [pairCount]
+/// (exclusive): the last one whose `textStart` is at most [pos], or the pair
+/// at [firstPair] when none is.
+int _findPairOffsetIn(
+  Int32List pairs,
+  int firstPair,
+  int pairCount,
+  int pos,
+  bool counted,
+) {
+  int lo = firstPair;
   int hi = pairCount - 1;
   while (lo < hi) {
     if (counted) {
@@ -159,31 +176,131 @@ final class TextSourceMap {
 
   /// Returns [sourceStartOf] of text position [p], which the segment at
   /// offset [seg] of [segs] holds.
-  int sourceStartIn(int seg, int p) {
-    final Int32List segs = this.segs!;
-    final int code = segs[seg + 1];
-    if (code >= 0) {
-      return base + code + (p - segs[seg]);
-    }
-    return base + _synthesisedSrc(code);
-  }
+  int sourceStartIn(int seg, int p) => sourceStartInTable(base, segs!, seg, p);
 
   /// Returns [sourceEndOf] of exclusive text end [e] (`e > 0`) when the
   /// segment at offset [seg] of [segs] holds the text unit `e - 1`, and `-1`
   /// when it does not.
-  int sourceEndIn(int seg, int e) {
+  int sourceEndIn(int seg, int e) => sourceEndInTable(base, segs!, seg, e);
+
+  /// [segmentOf] text position [p] in the map whose [segs] is [table], looked
+  /// up from the segment at offset [from] of [table]: when that segment
+  /// starts after [p], by a search of the segments before it; otherwise by
+  /// walking forward from it, past at most [_segmentWalkLimit] segments, and
+  /// by a search of the segments after the last one passed when [p] is
+  /// further on. Each segment the walk passes, and each search iteration,
+  /// adds one step to the counter [countMappedSpanSteps] installs, so
+  /// lookups of positions in increasing order, each from the segment the one
+  /// before it found, take as many steps in all as the segments they pass.
+  @pragma('vm:prefer-inline')
+  static int segmentFrom(Int32List table, int from, int p) {
+    assert(p >= 0);
+    assert(from >= 0 && from < table.length && from.isEven);
+    if (table[from] > p) {
+      return _findPairOffsetIn(table, 0, from >> 1, p, true);
+    }
+    int seg = from;
+    final int last = table.length - 2;
+    for (int k = 0; k < _segmentWalkLimit; k++) {
+      if (seg >= last || table[seg + 2] > p) {
+        return seg;
+      }
+      _countMappedSpanStep();
+      seg += 2;
+    }
+    return _findPairOffsetIn(table, seg >> 1, table.length >> 1, p, true);
+  }
+
+  /// The most segments [segmentFrom] walks past before it searches.
+  static const int _segmentWalkLimit = 4;
+
+  /// [sourceStartIn] of the map whose [base] is [mapBase] and whose [segs] is
+  /// [table], read as that map without making it.
+  @pragma('vm:prefer-inline')
+  static int sourceStartInTable(int mapBase, Int32List table, int seg, int p) {
+    final int code = table[seg + 1];
+    if (code >= 0) {
+      return p + copyShiftInTable(mapBase, table, seg);
+    }
+    return mapBase + _synthesisedSrc(code);
+  }
+
+  /// The text position the segment at offset [seg] of [table] starts at.
+  @pragma('vm:prefer-inline')
+  static int segmentStartInTable(Int32List table, int seg) => table[seg];
+
+  /// The text position the segment at offset [seg] of [table] ends at,
+  /// exclusive: the next segment's start, or for the last segment a position
+  /// after every position a text can hold.
+  @pragma('vm:prefer-inline')
+  static int segmentEndInTable(Int32List table, int seg) {
+    final int next = seg + 2;
+    return next < table.length ? table[next] : _maxCopyOffset + 1;
+  }
+
+  /// Whether the segment at offset [seg] of [table] is a copy segment, whose
+  /// text positions map to source offsets by [copyShiftInTable].
+  @pragma('vm:prefer-inline')
+  static bool isCopyInTable(Int32List table, int seg) => table[seg + 1] >= 0;
+
+  /// For the copy segment at offset [seg] of [table], in the map whose
+  /// [base] is [mapBase]: the shift that, added to a text position the
+  /// segment holds, gives [sourceStartInTable], and added to an exclusive
+  /// end whose last unit it holds, gives [sourceEndInTable].
+  @pragma('vm:prefer-inline')
+  static int copyShiftInTable(int mapBase, Int32List table, int seg) {
+    assert(isCopyInTable(table, seg));
+    return mapBase + table[seg + 1] - table[seg];
+  }
+
+  /// [sourceEndIn] of the map whose [base] is [mapBase] and whose [segs] is
+  /// [table], read as that map without making it.
+  static int sourceEndInTable(int mapBase, Int32List table, int seg, int e) {
     assert(e > 0);
-    final Int32List segs = this.segs!;
     final int last = e - 1;
     final int next = seg + 2;
-    if (last < segs[seg] || (next < segs.length && last >= segs[next])) {
+    if (last < table[seg] || (next < table.length && last >= table[next])) {
       return -1;
     }
-    final int code = segs[seg + 1];
+    return sourceEndThroughInTable(mapBase, table, seg, e);
+  }
+
+  /// [sourceEndInTable] of exclusive text end [e] (`e > 0`) through the
+  /// segment at offset [seg] of [table], which holds the text unit `e - 1`
+  /// (as [segmentFrom] of `e - 1` finds it), with no test that it does.
+  @pragma('vm:prefer-inline')
+  static int sourceEndThroughInTable(
+    int mapBase,
+    Int32List table,
+    int seg,
+    int e,
+  ) {
+    assert(e > 0);
+    assert(
+      e - 1 >= table[seg] &&
+          (seg + 2 >= table.length || e - 1 < table[seg + 2]),
+    );
+    final int code = table[seg + 1];
     if (code >= 0) {
-      return base + code + (e - segs[seg]);
+      return e + copyShiftInTable(mapBase, table, seg);
     }
-    return base + _synthesisedSrc(code) + (_synthesisedIsPipe(code) ? 2 : 1);
+    return mapBase + _synthesisedSrc(code) + (_synthesisedIsPipe(code) ? 2 : 1);
+  }
+
+  /// [sourceEndOf] of exclusive text end [e] (`e > 0`) in the map whose
+  /// [base] is [mapBase] and whose [segs] is [table], read as that map
+  /// without making it: through the segment holding the text unit `e - 1`,
+  /// looked up from the last segment, which holds it whenever no segment
+  /// starts at or after [e], and otherwise by a search of the segments before
+  /// it. The end of a whole text of [e] units, found with no cursor.
+  static int sourceEndFromLastInTable(int mapBase, Int32List table, int e) {
+    assert(e > 0);
+    return sourceEndInTable(
+      mapBase,
+      table,
+      segmentFrom(table, table.length - 2, e - 1),
+      e,
+    );
   }
 }
 
