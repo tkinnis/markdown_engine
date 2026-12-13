@@ -3907,6 +3907,12 @@ final class _InlineScanner {
   /// attribute-pattern reading refused, or -1.
   int _pictureRefusedClose = -1;
 
+  /// Reads raw tags in place under the options' profile, made when the
+  /// first raw tag is read.
+  late final HtmlTagCursor _tagCursor = HtmlTagCursor(
+    htmlTokenProfileOf(options),
+  );
+
   MarkdownOptions get options => resolver.options;
   MarkdownBudgets get budgets => resolver.budgets;
 
@@ -5472,10 +5478,13 @@ final class _InlineScanner {
     // 2. CommonMark raw HTML inline.
     final int? htmlEnd = _matchRawHtmlInline(pos);
     if (htmlEnd != null) {
-      final int second = input.codeUnitAt(pos + 1);
-      return options.resolveHtml && (second == 0x21 || second == 0x3F)
-          ? _appendRawMarkupDeclaration(pos, htmlEnd)
-          : _appendRawHtml(pos, htmlEnd);
+      if (options.resolveHtml) {
+        final int second = input.codeUnitAt(pos + 1);
+        if (second == 0x21 || second == 0x3F) {
+          return _appendRawMarkupDeclaration(pos, htmlEnd);
+        }
+      }
+      return _appendRawHtml(pos, htmlEnd);
     }
 
     _appendText('<', _span(pos, pos + 1), pos, pos + 1);
@@ -5546,17 +5555,18 @@ final class _InlineScanner {
         textStart = at = end;
         continue;
       }
-      if (!startsHtmlTag(raw, lt)) {
+      final HtmlTagCursor tag = _tagCursor;
+      if (!tag.start(raw, lt)) {
         at = lt + 1;
         continue;
       }
-      final HtmlTagRead? tag = readHtmlTag(raw, lt, profile);
-      if (tag == null) {
+      final int tagEnd = tag.skipToEnd();
+      if (tagEnd < 0) {
         // A tag with no end leaves the rest of the text as text.
         break;
       }
       appendText(lt);
-      final int next = _appendRawHtml(pos + lt, pos + tag.end);
+      final int next = _appendRawHtml(pos + lt, pos + tagEnd);
       if (next > htmlEnd) {
         return next;
       }
@@ -5570,6 +5580,10 @@ final class _InlineScanner {
   /// anchor, a `<picture>` (read on to its `</picture>`), an `<img>` or a
   /// `<kbd>` the options turn into a node of its own, or else a raw node.
   /// Returns where the scan goes on.
+  ///
+  /// Inlined into its callers: the call is a measurable share of reading a
+  /// raw tag.
+  @pragma('vm:prefer-inline')
   int _appendRawHtml(int pos, int htmlEnd) {
     final String rawHtml = input.substring(pos, htmlEnd);
     final int tagHint = rawHtml.length > 2 ? (rawHtml.codeUnitAt(1) | 0x20) : 0;
@@ -5751,13 +5765,13 @@ final class _InlineScanner {
     );
   }
 
+  /// The image the `<img>` tag [rawHtml] gives, read in place by the tag
+  /// cursor, or null when [rawHtml] is no `<img>` start tag with a `>` and
+  /// a `src`. Of a repeated attribute the first is read, and a value is
+  /// decoded only for an attribute the image takes.
   ImageNode? _tryParseImgTag(String rawHtml, SourceSpan span) {
-    final HtmlTagRead? tag = readHtmlTag(
-      rawHtml,
-      0,
-      htmlTokenProfileOf(options),
-    );
-    if (tag == null || tag.isEnd || tag.name != 'img') {
+    final HtmlTagCursor tag = _tagCursor;
+    if (!tag.start(rawHtml, 0) || tag.isEnd || !tag.nameIs('img')) {
       return null;
     }
     String? src;
@@ -5769,16 +5783,39 @@ final class _InlineScanner {
     String? heightText;
     String? align;
     final bool resolveHtml = options.resolveHtml;
-    for (final HtmlAttribute attribute in tag.attributes) {
-      final String value = attribute.value;
-      switch (attribute.name) {
-        case 'src':
-          src = value;
-        case 'alt':
-          alt = value;
-        case 'title':
-          title = value;
-        case 'width':
+    // One bit for each attribute read: src, alt, title, width, height and
+    // align.
+    int seen = 0;
+    while (tag.moveNextAttribute()) {
+      final int bit;
+      if (tag.attributeNameIs('src')) {
+        bit = 1;
+      } else if (tag.attributeNameIs('alt')) {
+        bit = 2;
+      } else if (tag.attributeNameIs('title')) {
+        bit = 4;
+      } else if (tag.attributeNameIs('width')) {
+        bit = 8;
+      } else if (tag.attributeNameIs('height')) {
+        bit = 16;
+      } else if (tag.attributeNameIs('align')) {
+        bit = 32;
+      } else {
+        continue;
+      }
+      if (seen & bit != 0) {
+        continue;
+      }
+      seen |= bit;
+      switch (bit) {
+        case 1:
+          src = tag.attributeValue;
+        case 2:
+          alt = tag.attributeValue;
+        case 4:
+          title = tag.attributeValue;
+        case 8:
+          final String value = tag.attributeValue;
           width = _parseHtmlDimension(value);
           if (resolveHtml) {
             final String trimmedW = value.trim();
@@ -5786,7 +5823,8 @@ final class _InlineScanner {
               widthText = trimmedW;
             }
           }
-        case 'height':
+        case 16:
+          final String value = tag.attributeValue;
           height = _parseHtmlDimension(value);
           if (resolveHtml) {
             final String trimmedH = value.trim();
@@ -5794,14 +5832,15 @@ final class _InlineScanner {
               heightText = trimmedH;
             }
           }
-        case 'align':
+        default:
           // Kept as written; htmlImgAlignOf reads it.
           if (resolveHtml) {
-            align = value;
+            align = tag.attributeValue;
           }
-        default:
-          break;
       }
+    }
+    if (tag.end < 0) {
+      return null;
     }
 
     if (src == null) {

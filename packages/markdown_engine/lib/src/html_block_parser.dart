@@ -2457,17 +2457,17 @@ final class HtmlTagRead {
 /// its name. [startsHtmlTag] answers whether a tag starts at an offset whatever its
 /// end.
 HtmlTagRead? readHtmlTag(String source, int offset, HtmlTokenProfile profile) {
-  final int nameEnd = _htmlTagNameEndAt(source, offset);
-  if (nameEnd < 0) {
+  final HtmlTagCursor tag = HtmlTagCursor(profile);
+  if (!tag.start(source, offset)) {
     return null;
   }
-  if (source.codeUnitAt(offset + 1) == 0x2F) {
-    final int end = _htmlEndTagEnd(source, nameEnd, profile, null);
+  if (tag.isEnd) {
+    final int end = tag.end;
     if (end < 0) {
       return null;
     }
     return HtmlTagRead(
-      name: _tagNameOf(source, offset + 2, nameEnd),
+      name: tag.name,
       isEnd: true,
       attributes: const <HtmlAttribute>[],
       selfClosingSlash: false,
@@ -2476,19 +2476,13 @@ HtmlTagRead? readHtmlTag(String source, int offset, HtmlTokenProfile profile) {
   }
   final Map<String, String> attributes = <String, String>{};
   final Set<String> valueless = <String>{};
-  final ({int end, bool selfClosingSlash}) tail = _readStartTagTail(
-    source,
-    nameEnd,
-    profile,
-    attributes: attributes,
-    valueless: valueless,
-    index: null,
-  );
-  if (tail.end < 0) {
+  tag._readAttributesInto(attributes, valueless);
+  final int end = tag.end;
+  if (end < 0) {
     return null;
   }
   return HtmlTagRead(
-    name: _tagNameOf(source, offset + 1, nameEnd),
+    name: tag.name,
     isEnd: false,
     attributes: attributes.isEmpty
         ? const <HtmlAttribute>[]
@@ -2500,9 +2494,303 @@ HtmlTagRead? readHtmlTag(String source, int offset, HtmlTokenProfile profile) {
                 hasValue: !valueless.contains(entry.key),
               ),
           ]),
-    selfClosingSlash: tail.selfClosingSlash,
-    end: tail.end,
+    selfClosingSlash: tag.selfClosingSlash,
+    end: end,
   );
+}
+
+/// Reads one start or end tag in place, an attribute at a time, copying a
+/// name or decoding a value only when asked to.
+///
+/// This is the one reading of a tag's name, attributes, slash and end, the
+/// reading [readHtmlTag] describes; [readHtmlTag] reads its tags through a
+/// cursor and copies what it reads. [start] places the cursor on the tag
+/// whose `<` is at an offset. Each [moveNextAttribute] then reads the next
+/// attribute of a start tag and answers `true`, or answers `false` once the
+/// tag ends; while it answers `true`, [attributeNameIs], [attributeName],
+/// [attributeHasValue] and [attributeValue] answer for the attribute it
+/// read. Once the tag ends, [end] is the offset just past its `>`, or -1
+/// when it has none, and [selfClosingSlash] says whether it ends with `/>`
+/// as written. An end tag has no attributes: [start] reads it to its end.
+/// One cursor reads any number of tags under its [profile], one after
+/// another.
+final class HtmlTagCursor {
+  /// Creates a cursor placed on no tag, reading tags under [profile].
+  HtmlTagCursor(this.profile);
+
+  /// The profile the cursor reads and decodes tags under.
+  final HtmlTokenProfile profile;
+
+  String _html = '';
+  _HtmlScanIndex? _index;
+
+  /// Where the reading of the tag goes on, while [_reading].
+  int _pos = 0;
+
+  /// Whether the tag has attributes or an end left to read.
+  bool _reading = false;
+  int _nameStart = 0;
+  int _nameEnd = 0;
+  bool _isEnd = false;
+  int _attrStart = 0;
+  int _attrEnd = 0;
+
+  /// Where the value of the attribute read begins, or -1 when it has no
+  /// value to decode.
+  int _valueStart = -1;
+  int _valueEnd = -1;
+  bool _hasValue = false;
+  int _end = -1;
+  bool _selfClosingSlash = false;
+
+  /// Places the cursor on the start or end tag whose `<` is at [offset] in
+  /// [source] and answers whether a tag starts there (see [startsHtmlTag]).
+  bool start(String source, int offset) {
+    final int nameEnd = _htmlTagNameEndAt(source, offset);
+    if (nameEnd < 0) {
+      _reading = false;
+      return false;
+    }
+    final bool isEnd = source.codeUnitAt(offset + 1) == 0x2F;
+    if (isEnd) {
+      _end = _endTagEnd(source, nameEnd, null);
+      _selfClosingSlash = false;
+      _reading = false;
+    } else {
+      _beginTail(source, nameEnd, null);
+    }
+    _html = source;
+    _isEnd = isEnd;
+    _nameStart = offset + (isEnd ? 2 : 1);
+    _nameEnd = nameEnd;
+    return true;
+  }
+
+  /// Whether the tag is an end tag (`</name>`).
+  bool get isEnd => _isEnd;
+
+  /// The tag's name, ASCII-lowercased.
+  String get name => _tagNameOf(_html, _nameStart, _nameEnd);
+
+  /// Whether the tag's name is [lowerName], a lowercase name, without regard
+  /// to ASCII case.
+  bool nameIs(String lowerName) =>
+      _nameEnd - _nameStart == lowerName.length &&
+      _matchesAsciiIgnoreCase(_html, _nameStart, lowerName);
+
+  /// The offset just past the tag's `>`, or -1 when it has none, once the
+  /// tag is read to its end.
+  int get end => _end;
+
+  /// Whether the start tag ends with `/>` as written, once it is read to its
+  /// end. Whether that makes the element empty is the profile's rule,
+  /// [opensEmptyElement].
+  bool get selfClosingSlash => _selfClosingSlash;
+
+  /// Whether the name of the attribute read is [lowerName] as
+  /// [attributeName] reads it, compared in place.
+  bool attributeNameIs(String lowerName) {
+    final String html = _html;
+    final int start = _attrStart;
+    final int length = _attrEnd - start;
+    final int targetLength = lowerName.length;
+    for (int k = 0; k < length; k++) {
+      int cu = html.codeUnitAt(start + k);
+      if (cu >= 0x80) {
+        // Lowercasing beyond ASCII can change a name's length.
+        return attributeName == lowerName;
+      }
+      if (k >= targetLength) {
+        return false;
+      }
+      if (cu >= 0x41 && cu <= 0x5A) {
+        cu += 0x20;
+      }
+      if (cu != lowerName.codeUnitAt(k)) {
+        return false;
+      }
+    }
+    return length == targetLength;
+  }
+
+  /// The name of the attribute read, lowercased.
+  String get attributeName =>
+      _html.substring(_attrStart, _attrEnd).toLowerCase();
+
+  /// Whether the attribute read is written with `=` and a value, which may
+  /// be empty, rather than as a bare name.
+  bool get attributeHasValue => _hasValue;
+
+  /// The value of the attribute read with its character references decoded
+  /// under [profile], or `''` when it is written with no value.
+  String get attributeValue => _valueStart < 0
+      ? ''
+      : decodeRawHtmlText(
+          _html.substring(_valueStart, _valueEnd),
+          profile,
+          attribute: true,
+        );
+
+  /// Reads the rest of the tag unread and answers [end].
+  int skipToEnd() {
+    while (moveNextAttribute()) {}
+    return _end;
+  }
+
+  /// Reads the next attribute of the tag and answers `true`, or answers
+  /// `false` when the tag has ended or has no `>`.
+  ///
+  /// An attribute name runs to white space, `=`, `>` or `/`; a value is
+  /// double-quoted, single-quoted or unquoted, an unquoted one running to
+  /// white space or `>`; a `/` that does not end the tag is skipped.
+  bool moveNextAttribute() {
+    if (!_reading) {
+      return false;
+    }
+    final String html = _html;
+    final int len = html.length;
+    int i = _pos;
+    while (i < len) {
+      while (i < len && isHtmlAsciiWhitespace(html.codeUnitAt(i))) {
+        i++;
+      }
+      if (i >= len) {
+        break;
+      }
+      final int cu = html.codeUnitAt(i);
+      if (cu == 0x3E) {
+        return _finish(i + 1, selfClosingSlash: false);
+      }
+      if (cu == 0x2F) {
+        if (i + 1 < len && html.codeUnitAt(i + 1) == 0x3E) {
+          return _finish(i + 2, selfClosingSlash: true);
+        }
+        i++;
+        continue;
+      }
+      final int attrStart = i;
+      while (i < len) {
+        final int c = html.codeUnitAt(i);
+        if (isHtmlAsciiWhitespace(c) || c == 0x3D || c == 0x3E || c == 0x2F) {
+          break;
+        }
+        i++;
+      }
+      if (i == attrStart) {
+        i++;
+        continue;
+      }
+      _attrStart = attrStart;
+      _attrEnd = i;
+      while (i < len && isHtmlAsciiWhitespace(html.codeUnitAt(i))) {
+        i++;
+      }
+      int valueStart = -1;
+      int valueEnd = -1;
+      bool hasValue = false;
+      if (i < len && html.codeUnitAt(i) == 0x3D) {
+        hasValue = true;
+        i++;
+        while (i < len && isHtmlAsciiWhitespace(html.codeUnitAt(i))) {
+          i++;
+        }
+        if (i < len) {
+          final int q = html.codeUnitAt(i);
+          if (q == 0x22 || q == 0x27) {
+            i++;
+            valueStart = i;
+            final _HtmlScanIndex? index = _index;
+            if (index != null) {
+              i = index.find(q == 0x22 ? '"' : "'", i);
+              if (i == -1) {
+                // The value, and the tag with it, has no end.
+                return _finish(-1, selfClosingSlash: false);
+              }
+            } else {
+              while (i < len && html.codeUnitAt(i) != q) {
+                i++;
+              }
+            }
+            valueEnd = i;
+            if (i < len && html.codeUnitAt(i) == q) {
+              i++;
+            }
+          } else {
+            valueStart = i;
+            while (i < len) {
+              final int c = html.codeUnitAt(i);
+              if (isHtmlAsciiWhitespace(c) || c == 0x3E) {
+                break;
+              }
+              i++;
+            }
+            valueEnd = i;
+          }
+        }
+      }
+      _valueStart = valueStart;
+      _valueEnd = valueEnd;
+      _hasValue = hasValue;
+      _pos = i;
+      return true;
+    }
+    return _finish(-1, selfClosingSlash: false);
+  }
+
+  /// Ends the reading of the tag at [end] and answers `false`, as
+  /// [moveNextAttribute] does once the tag ends.
+  bool _finish(int end, {required bool selfClosingSlash}) {
+    _end = end;
+    _selfClosingSlash = selfClosingSlash;
+    _reading = false;
+    return false;
+  }
+
+  /// Places the cursor on the attributes of the start tag whose name ends at
+  /// [nameEnd] in [html]. [index], when given, answers the searches that can
+  /// read on to the end of [html].
+  void _beginTail(String html, int nameEnd, _HtmlScanIndex? index) {
+    _html = html;
+    _index = index;
+    _end = -1;
+    _selfClosingSlash = false;
+    _reading = true;
+    // With no `>` ahead the tag has no end.
+    _pos = index?.endIfAbsent('>', nameEnd) ?? nameEnd;
+  }
+
+  /// The offset just past the `>` of the end tag whose name ends at
+  /// [nameEnd] in [html], or -1 when it has none, as [profile] reads it (see
+  /// [readHtmlTag]). [index], when given, answers the searches.
+  int _endTagEnd(String html, int nameEnd, _HtmlScanIndex? index) {
+    if (profile == HtmlTokenProfile.html5) {
+      // HTML5 reads an end tag's attributes as it reads a start tag's, and
+      // then drops them.
+      _beginTail(html, nameEnd, index);
+      return skipToEnd();
+    }
+    final int gt = index?.indexOf('>', nameEnd) ?? html.indexOf('>', nameEnd);
+    return gt == -1 ? -1 : gt + 1;
+  }
+
+  /// Reads the rest of the start tag's attributes into [attributes]: each
+  /// name not read before, lowercased, with its value decoded (`''` with no
+  /// `=`), and into [valueless], when given, each such name written with no
+  /// `=`.
+  void _readAttributesInto(
+    Map<String, String> attributes,
+    Set<String>? valueless,
+  ) {
+    while (moveNextAttribute()) {
+      final String name = attributeName;
+      if (!attributes.containsKey(name)) {
+        attributes[name] = attributeValue;
+        if (!_hasValue) {
+          valueless?.add(name);
+        }
+      }
+    }
+  }
 }
 
 /// The keyword the `align` attribute value [raw] of an `<img>` names,
@@ -2572,150 +2860,6 @@ int _htmlTagNameEndAt(String html, int offset) {
     }
   }
   return nameEnd;
-}
-
-/// The offset just past the `>` of the end tag whose name ends at
-/// [nameEnd] in [html], or -1 when it has none, as [profile] reads it (see
-/// [readHtmlTag]). [index], when given, answers the searches.
-int _htmlEndTagEnd(
-  String html,
-  int nameEnd,
-  HtmlTokenProfile profile,
-  _HtmlScanIndex? index,
-) {
-  if (profile == HtmlTokenProfile.html5) {
-    // HTML5 reads an end tag's attributes as it reads a start tag's, and
-    // then drops them.
-    return _readStartTagTail(
-      html,
-      nameEnd,
-      profile,
-      attributes: null,
-      index: index,
-    ).end;
-  }
-  final int gt = index?.indexOf('>', nameEnd) ?? html.indexOf('>', nameEnd);
-  return gt == -1 ? -1 : gt + 1;
-}
-
-/// Reads the attributes, slash and `>` of the start tag whose name ends at
-/// [nameEnd] in [html], and answers the offset just past its `>` (-1 when it
-/// has none) and whether it ends with `/>` as written.
-///
-/// When [attributes] is given, each attribute name not read before is
-/// added to it, ASCII-lowercased, with its value decoded under [profile]
-/// (`''` with no `=`), and [valueless], when given, takes the names written
-/// with no `=`; with no [attributes] the names and values are skipped
-/// unread. [index], when given, answers the searches that can read on to
-/// the end of [html].
-({int end, bool selfClosingSlash}) _readStartTagTail(
-  String html,
-  int nameEnd,
-  HtmlTokenProfile profile, {
-  required Map<String, String>? attributes,
-  Set<String>? valueless,
-  required _HtmlScanIndex? index,
-}) {
-  final int len = html.length;
-  // With no `>` ahead the tag has no end.
-  int i = index?.endIfAbsent('>', nameEnd) ?? nameEnd;
-  while (i < len) {
-    while (i < len && isHtmlAsciiWhitespace(html.codeUnitAt(i))) {
-      i++;
-    }
-    if (i >= len) {
-      break;
-    }
-    final int cu = html.codeUnitAt(i);
-    if (cu == 0x3E) {
-      return (end: i + 1, selfClosingSlash: false);
-    }
-    if (cu == 0x2F) {
-      if (i + 1 < len && html.codeUnitAt(i + 1) == 0x3E) {
-        return (end: i + 2, selfClosingSlash: true);
-      }
-      i++;
-      continue;
-    }
-    final int attrStart = i;
-    while (i < len) {
-      final int c = html.codeUnitAt(i);
-      if (isHtmlAsciiWhitespace(c) || c == 0x3D || c == 0x3E || c == 0x2F) {
-        break;
-      }
-      i++;
-    }
-    if (i == attrStart) {
-      i++;
-      continue;
-    }
-    final String? attrName = attributes != null
-        ? html.substring(attrStart, i).toLowerCase()
-        : null;
-    while (i < len && isHtmlAsciiWhitespace(html.codeUnitAt(i))) {
-      i++;
-    }
-    String attrValue = '';
-    bool hasValue = false;
-    if (i < len && html.codeUnitAt(i) == 0x3D) {
-      hasValue = true;
-      i++;
-      while (i < len && isHtmlAsciiWhitespace(html.codeUnitAt(i))) {
-        i++;
-      }
-      if (i < len) {
-        final int q = html.codeUnitAt(i);
-        if (q == 0x22 || q == 0x27) {
-          i++;
-          final int valStart = i;
-          if (index != null) {
-            i = index.find(q == 0x22 ? '"' : "'", i);
-            if (i == -1) {
-              // The value, and the tag with it, has no end.
-              break;
-            }
-          } else {
-            while (i < len && html.codeUnitAt(i) != q) {
-              i++;
-            }
-          }
-          if (attributes != null) {
-            attrValue = decodeRawHtmlText(
-              html.substring(valStart, i),
-              profile,
-              attribute: true,
-            );
-          }
-          if (i < len && html.codeUnitAt(i) == q) {
-            i++;
-          }
-        } else {
-          final int valStart = i;
-          while (i < len) {
-            final int c = html.codeUnitAt(i);
-            if (isHtmlAsciiWhitespace(c) || c == 0x3E) {
-              break;
-            }
-            i++;
-          }
-          if (attributes != null) {
-            attrValue = decodeRawHtmlText(
-              html.substring(valStart, i),
-              profile,
-              attribute: true,
-            );
-          }
-        }
-      }
-    }
-    if (attrName != null && !attributes!.containsKey(attrName)) {
-      attributes[attrName] = attrValue;
-      if (!hasValue) {
-        valueless?.add(attrName);
-      }
-    }
-  }
-  return (end: -1, selfClosingSlash: false);
 }
 
 /// The offset just past the comment, CDATA section, processing instruction
@@ -2855,6 +2999,9 @@ final class _HtmlTokenizer {
   /// The tokens read so far.
   final List<_HtmlToken> tokens = <_HtmlToken>[];
 
+  /// Reads each tag's attributes and end.
+  late final HtmlTagCursor _tag = HtmlTagCursor(profile);
+
   int _line = 0;
 
   /// Reads the construct at [pos] into [tokens] and answers where the next
@@ -2936,7 +3083,7 @@ final class _HtmlTokenizer {
           return pos + 1;
         }
       }
-      final int nextPos = _htmlEndTagEnd(html, nameEnd, profile, index);
+      final int nextPos = _tag._endTagEnd(html, nameEnd, index);
       if (nextPos < 0) {
         final int endLine = trackSpans
             ? _line + _countNewlinesInRange(html, pos, len)
@@ -2988,15 +3135,14 @@ final class _HtmlTokenizer {
     final bool keepsAttributes =
         keptAttributes == null || keptAttributes.contains(tagName);
     final Map<String, String> attrs = <String, String>{};
-    final ({int end, bool selfClosingSlash}) tail = _readStartTagTail(
-      html,
-      nameEnd,
-      profile,
-      attributes: keepsAttributes ? attrs : null,
-      index: index,
-    );
-    final bool selfClosing = tail.selfClosingSlash;
-    final int? tagEnd = tail.end < 0 ? null : tail.end;
+    final HtmlTagCursor tag = _tag.._beginTail(html, nameEnd, index);
+    if (keepsAttributes) {
+      tag._readAttributesInto(attrs, null);
+    } else {
+      tag.skipToEnd();
+    }
+    final bool selfClosing = tag.selfClosingSlash;
+    final int? tagEnd = tag.end < 0 ? null : tag.end;
 
     if (tagEnd == null) {
       if (_isDangerousTag(tagName, resolveHtml: resolveHtml)) {
