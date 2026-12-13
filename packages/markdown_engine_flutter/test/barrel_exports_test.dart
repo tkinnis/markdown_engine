@@ -1,6 +1,6 @@
 import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter/widgets.dart'
-    show BuildContext, Canvas, Rect, SizedBox, TextDirection, Widget;
+    show BuildContext, Canvas, Color, Rect, SizedBox, TextDirection, Widget;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 
@@ -50,6 +50,16 @@ void main() {
     expect(
       sizeMarkdownImage(const ImageNode(destination: 'a.png', alt: ''), child),
       same(child),
+    );
+  });
+
+  test('the barrel exports the text-on-fill rule', () {
+    // Mutation: drop the find_highlight.dart export from the barrel.
+    final Color Function({required Color fill, required Color surface}) rule =
+        markdownTextOnFill;
+    expect(
+      rule(fill: const Color(0xFFFFFFFF), surface: const Color(0xFF000000)),
+      const Color(0xFF000000),
     );
   });
 
