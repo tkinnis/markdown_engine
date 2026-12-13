@@ -1470,6 +1470,25 @@
       "expectedSha256": "8055fd54ad331f15ac6f9119bc71fb06f85c534c7768a759ec866222047a6a2b"
     },
     {
+      "id": "fence-languages",
+      "mode": "file",
+      "authority": "github",
+      "recordedException": "GitHub names a highlighted fence by its grammar scope, so `Dart` and `DART` are `dart`, `py` and `python3` are `python`, `rb` and `ruby,linenos` are `ruby`, `C#` is `cs`, `objective-c` is `objc` and `txt` takes a text scope with no source name, and draws `mermaid`, `geojson`, `topojson` and `stl` as diagram placeholders; the engine writes each fence as `<pre><code class=\"language-…\">` with its info string as written.",
+      "expectedEngineHtml": "<p>Fence dart:</p>\n<pre><code class=\"language-dart\">a = 1\n</code></pre>\n<p>Fence Dart:</p>\n<pre><code class=\"language-Dart\">a = 1\n</code></pre>\n<p>Fence DART:</p>\n<pre><code class=\"language-DART\">a = 1\n</code></pre>\n<p>Fence py:</p>\n<pre><code class=\"language-py\">a = 1\n</code></pre>\n<p>Fence python:</p>\n<pre><code class=\"language-python\">a = 1\n</code></pre>\n<p>Fence python3:</p>\n<pre><code class=\"language-python3\">a = 1\n</code></pre>\n<p>Fence js:</p>\n<pre><code class=\"language-js\">a = 1\n</code></pre>\n<p>Fence rb:</p>\n<pre><code class=\"language-rb\">a = 1\n</code></pre>\n<p>Fence ruby,linenos:</p>\n<pre><code class=\"language-ruby,linenos\">a = 1\n</code></pre>\n<p>Fence c++:</p>\n<pre><code class=\"language-c++\">a = 1\n</code></pre>\n<p>Fence C#:</p>\n<pre><code class=\"language-C#\">a = 1\n</code></pre>\n<p>Fence objective-c:</p>\n<pre><code class=\"language-objective-c\">a = 1\n</code></pre>\n<p>Fence shell-session:</p>\n<pre><code class=\"language-shell-session\">a = 1\n</code></pre>\n<p>Fence diff:</p>\n<pre><code class=\"language-diff\">a = 1\n</code></pre>\n<p>Fence text:</p>\n<pre><code class=\"language-text\">a = 1\n</code></pre>\n<p>Fence plaintext:</p>\n<pre><code class=\"language-plaintext\">a = 1\n</code></pre>\n<p>Fence txt:</p>\n<pre><code class=\"language-txt\">a = 1\n</code></pre>\n<p>Fence foo:</p>\n<pre><code class=\"language-foo\">a = 1\n</code></pre>\n<p>Fence math:</p>\n<div class=\"math math-display\">$$\nx^2\n$$</div>\n<p>Fence mermaid:</p>\n<pre><code class=\"language-mermaid\">graph LR\n  A --&gt; B\n</code></pre>\n<p>Fence geojson:</p>\n<pre><code class=\"language-geojson\">{&quot;type&quot;:&quot;Point&quot;,&quot;coordinates&quot;:[0,0]}\n</code></pre>\n<p>Fence topojson:</p>\n<pre><code class=\"language-topojson\">{&quot;type&quot;:&quot;Topology&quot;,&quot;objects&quot;:{},&quot;arcs&quot;:[]}\n</code></pre>\n<p>Fence stl:</p>\n<pre><code class=\"language-stl\">solid s\nendsolid s\n</code></pre>\n<p>Fence with no language:</p>\n<pre><code>a = 1\n</code></pre>\n<p>Indented:</p>\n<pre><code>a = 1\n</code></pre>\n",
+      "section": "look_rtl",
+      "targetCard": "engine-flutter-render-options-theme",
+      "inputPath": "corpus/github/inputs/fence-languages.md",
+      "expectedPath": "corpus/github/expected/fence-languages.html",
+      "differenceIds": [
+        "builders-extensions/rtl-directional-layout"
+      ],
+      "description": "Which fenced code blocks GitHub highlights: a language name, alias or extension matched without regard to ASCII case up to the first comma is highlighted, txt included; text, plaintext, shell-session, an unknown name, a fence with no language and indented code are plain; a math fence is display math; mermaid, geojson, topojson and stl are diagram placeholders.",
+      "capturedAt": "2026-12-13",
+      "capturedMode": "file",
+      "inputSha256": "b46a92f77d5db5c7776fc26d7ac8bf7f2c6b12bf830816758b6a5abb68f3938c",
+      "expectedSha256": "8251570cd7e97aa3c51dc530ee922bc4edfc78571af53f241ab868671ecf6616"
+    },
+    {
       "id": "copy-soft-break-as-space",
       "mode": "file",
       "authority": "preview",

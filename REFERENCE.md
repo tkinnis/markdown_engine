@@ -47,7 +47,7 @@ The official CommonMark 0.31.2 JSON test suite covers:
 
 | Suite | Path | Scope |
 | :--- | :--- | :--- |
-| **GitHub Renderer** | `corpus/github/` | `314` recorded GitHub renderer fixtures (the repository file view, read back through the contents API (`Accept: application/vnd.github.html`) for `file` rows and `POST /markdown` with `mode=gfm` for `gfm` rows) captured via `tool/capture_github_corpus.dart` and evaluated via `tool/verify_spec.dart --github`. |
+| **GitHub Renderer** | `corpus/github/` | `315` recorded GitHub renderer fixtures (the repository file view, read back through the contents API (`Accept: application/vnd.github.html`) for `file` rows and `POST /markdown` with `mode=gfm` for `gfm` rows) captured via `tool/capture_github_corpus.dart` and evaluated via `tool/verify_spec.dart --github`. |
 | **Extensions** | `corpus/extensions/` | GitHub alerts, YAML/TOML frontmatter, footnotes, definition lists, inline/display math in each math syntax, subscript/superscript/highlight/emoji/smartypants formatting, heading slugs, HTML blocks, and the tags and table captions each `htmlTagSet` keeps. |
 | **Security** | `corpus/security/` | XSS HTML injection vectors, unsafe URL schemes (`javascript:`, `vbscript:`, `data:`), deep block, Markdown inline and inline HTML nesting stress tests, large GFM (`large_table.md`) and HTML (`html_large_table.md`) table bounds, and handler, style and URL vectors on the tags `MarkdownHtmlTagSet.engine` adds. |
 | **Streaming** | `corpus/streaming/` | Chunked streaming response sequences and incremental editor diff updates. |
@@ -56,7 +56,7 @@ The official CommonMark 0.31.2 JSON test suite covers:
 
 ## GitHub Renderer Corpus (`corpus/github/`)
 
-`tool/capture_github_corpus.dart` records verbatim GitHub HTML — the repository file view, read back through the contents API (`Accept: application/vnd.github.html`) for `file` rows and `POST /markdown` with `mode=gfm` for `gfm` rows (`X-GitHub-Api-Version: 2022-11-28`) — across `314` fixtures (`314` captured, `0` pending), and `tool/sync_reference.dart --verify --require-github-captured` validates every captured digest below:
+`tool/capture_github_corpus.dart` records verbatim GitHub HTML — the repository file view, read back through the contents API (`Accept: application/vnd.github.html`) for `file` rows and `POST /markdown` with `mode=gfm` for `gfm` rows (`X-GitHub-Api-Version: 2022-11-28`) — across `315` fixtures (`315` captured, `0` pending), and `tool/sync_reference.dart --verify --require-github-captured` validates every captured digest below:
 
 | Fixture ID | Mode | Authority | Capture Date | Expected HTML SHA-256 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -142,6 +142,7 @@ The official CommonMark 0.31.2 JSON test suite covers:
 | `rtl-definition-list-indent` | `file` | `preview` | `2026-12-12` | `b41f7543cb0d76c6ef44493a71c48e02d99996363e6bc461bbdd6a430f062376` |
 | `rtl-footnote-backlink-gap` | `file` | `preview` | `2026-12-12` | `c13e117247273ba03c3af8f86b4a6ebf1605193e89415147125c4a5c9787b6b6` |
 | `rtl-unaligned-table-cells` | `file` | `preview` | `2026-12-12` | `8055fd54ad331f15ac6f9119bc71fb06f85c534c7768a759ec866222047a6a2b` |
+| `fence-languages` | `file` | `github` | `2026-12-13` | `8251570cd7e97aa3c51dc530ee922bc4edfc78571af53f241ab868671ecf6616` |
 | `copy-soft-break-as-space` | `file` | `preview` | `2026-12-12` | `5b676aa76f4fee10efbb907ba0cfe60de9dee72259ab0074b2b5267333002f8c` |
 | `copy-alert-title-and-list-markers` | `gfm` | `preview` | `2026-11-28` | `2141ac6b4f33fdad978389e01cc521d69692b08505e55d9ca8bcf62b4ff4aed9` |
 | `copy-frontmatter-and-footnote-backlinks` | `file` | `preview` | `2026-12-12` | `d50b7ca182024dcb0585c3767b2c6551c9640bfef92cfc2d421eb08f3fc6bee2` |
@@ -395,6 +396,7 @@ Fixtures whose engine output differs from GitHub's recording. Each carries its e
 | `html-table-structure-and-rows` | `engine-html-core-model` | GitHub re-serializes HTML tables (caption, thead and whitespace); toHtml passes them through verbatim. Engine output is held as a SHA-256 of the normalized HTML because it is 36 KB; input is corpus/github/inputs/html-table-structure-and-rows.md. |
 | `html-details-no-summary` | `engine-html-semantics` | GitHub inserts `<summary>Details</summary>` into a `<details>` that has none; the engine writes the `<details>` without a summary. |
 | `html-deep-fragment-cap` | `engine-html-core-model` | GitHub's re-serialization drops newlines between tags; toHtml passes the fragment through verbatim. |
+| `fence-languages` | `engine-flutter-render-options-theme` | GitHub names a highlighted fence by its grammar scope, so `Dart` and `DART` are `dart`, `py` and `python3` are `python`, `rb` and `ruby,linenos` are `ruby`, `C#` is `cs`, `objective-c` is `objc` and `txt` takes a text scope with no source name, and draws `mermaid`, `geojson`, `topojson` and `stl` as diagram placeholders; the engine writes each fence as `<pre><code class="language-…">` with its info string as written. |
 | `copy-frontmatter-and-footnote-backlinks` | `engine-text-and-lines` | GitHub's file view draws the YAML frontmatter as a table above the body; `github()` extracts it as a `FrontmatterNode`, which `toHtml` does not write. |
 | `frontmatter-nested-yaml` | `engine-flutter-block-builders` | GitHub's file view draws the YAML frontmatter as a table, the nested map as a nested table; `github()` extracts it as a `FrontmatterNode`, which `toHtml` does not write. |
 | `html5-after-td` | `engine-html-semantics` | GitHub fosters the text between `</td>` and `<td>` before the table; the engine keeps it inside the row between the cells. |

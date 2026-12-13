@@ -24,6 +24,8 @@ GitHub's file view parses leading YAML frontmatter and draws it as a table above
 
 Three fixture groups record each input twice, as a `file` fixture `<id>` and a `gfm` fixture `<id>-comment` over the same input file: `html5-` fixtures pin HTML5 tree construction and sanitizing under both presets, `github-text-` fixtures pin GitHub's text rules for control characters and author ids, and `html-tag-set-` fixtures pin the reach of the tag sets' `<figure>`, `<center>` and root images.
 
+The `fence-languages` fixture pins, fence by fence, which fenced code blocks the file view highlights (`div.highlight`), which it draws plain (a `<pre>` in the clipboard wrapper, with `lang` when the fence names a language), display math, and the diagram placeholders; `packages/markdown_engine/test/github_languages_test.dart` holds `githubHighlightsFence` to it.
+
 ## Capturing & Verifying
 
 Capture missing or stale expected HTML outputs (whenever a fixture's live `inputSha256` or `mode` differs from `manifest.json`, or pass `--all` to refresh every fixture) using an authenticated GitHub CLI (`gh`) session, supplying `--capture-repo=<owner/name>` (or `MARKDOWN_ENGINE_CAPTURE_REPO`) when capturing `file` fixtures, which updates both `manifest.json` and [`REFERENCE.md`](../../REFERENCE.md) only for fixtures captured in that run:
