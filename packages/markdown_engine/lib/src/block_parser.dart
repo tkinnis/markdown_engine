@@ -4,6 +4,7 @@ import 'package:meta/meta.dart';
 
 import 'ast.dart';
 import 'budgets.dart';
+import 'debug_counters.dart';
 import 'entities.dart';
 import 'frontmatter.dart';
 import 'html_block_parser.dart' show HtmlTokenProfile, htmlTokenProfileOf;
@@ -643,6 +644,12 @@ String normalizeMarkdownSource(String source) {
 /// position at a time, so a sub-block spans its own source and the text maps
 /// it records compose with [sourceMap]. Lines stay [baseLine] plus the line
 /// of [source], which needs [source]'s lines to be consecutive source lines.
+///
+/// [blocksBefore] is the number of blocks of the document opened before
+/// [source], so `MarkdownBudgets.maxBlocks` counts them: the parse opens
+/// blocks while the document total stays within the budget and keeps no
+/// more top-level blocks than the budget leaves, and its
+/// [Phase1Result.totalBlockCount] includes them.
 Phase1Result parseBlocks(
   String source,
   MarkdownOptions options, {
@@ -653,6 +660,7 @@ Phase1Result parseBlocks(
   bool alreadyNormalized = false,
   bool recordBoundaries = true,
   TextSourceMap? sourceMap,
+  int blocksBefore = 0,
 }) {
   final MarkdownBudgets budgets = budgetsOverride ?? options.effectiveBudgets;
 
@@ -751,6 +759,7 @@ Phase1Result parseBlocks(
     hasUnclosedFrontmatter: hasUnclosedFrontmatter,
     recordBoundaries: recordBoundaries,
     sourceMap: sourceMap,
+    blocksBefore: blocksBefore,
   );
 }
 
@@ -1142,6 +1151,7 @@ Phase1Result _parseSplitBlocks({
   required bool hasUnclosedFrontmatter,
   required bool recordBoundaries,
   TextSourceMap? sourceMap,
+  int blocksBefore = 0,
 }) {
   final _BlockEngine engine = _BlockEngine(
     source: normalized,
@@ -1156,6 +1166,11 @@ Phase1Result _parseSplitBlocks({
     hasUnclosedFrontmatter: hasUnclosedFrontmatter,
     sourceMap: sourceMap,
   );
+  if (blocksBefore != 0) {
+    engine._blockCount = blocksBefore;
+    engine._blockCountStart = blocksBefore;
+    engine.topSlotsBefore = blocksBefore;
+  }
   if (recordBoundaries) {
     if (baseOffset == 0) {
       engine._recordBoundary(0, 1);
@@ -1178,9 +1193,38 @@ Phase1Result _parseSplitBlocks({
 
 final Int32List _emptyInt32List = Int32List(0);
 
+/// The id of the [index]th block a parse with id prefix [prefix] opens.
+String _prefixedBlockId(String prefix, int index) =>
+    prefix.isEmpty ? 'b-$index' : '${prefix}b-$index';
+
+/// The id prefix of the blocks of the [index]th definition body a parse
+/// with id prefix [prefix] reads.
+String _definitionBodyIdPrefix(String prefix, int index) =>
+    '${prefix}dlsub-$index-';
+
+/// The ids of the first block of the definition bodies of a parse with no id
+/// prefix, by body index, made as bodies need them up to
+/// [_definitionBodyFirstIdLimit].
+final List<String> _definitionBodyFirstIds = <String>[''];
+
+const int _definitionBodyFirstIdLimit = 4096;
+
+/// The id of the first block of the [index]th definition body a parse with
+/// id prefix [prefix] reads.
+String _definitionBodyFirstId(String prefix, int index) {
+  if (prefix.isEmpty && index < _definitionBodyFirstIdLimit) {
+    final List<String> ids = _definitionBodyFirstIds;
+    while (ids.length <= index) {
+      ids.add(_prefixedBlockId(_definitionBodyIdPrefix('', ids.length), 1));
+    }
+    return ids[index];
+  }
+  return _prefixedBlockId(_definitionBodyIdPrefix(prefix, index), 1);
+}
+
 final List<String> _precomputedBlockIds = List<String>.generate(
   4096,
-  (int i) => 'b-$i',
+  (int i) => _prefixedBlockId('', i),
   growable: false,
 );
 
@@ -1196,16 +1240,20 @@ const int _precomputedSettledTotalSlots =
 /// incremental parse only [_precomputedIncBlockIds].
 final List<String> _precomputedSettledBlockIds = List<String>.generate(
   _precomputedSettledTotalSlots,
-  (int slot) =>
-      's${slot ~/ _precomputedSettledIdsPerGroup}-b-${(slot % _precomputedSettledIdsPerGroup) + 1}',
+  (int slot) => _prefixedBlockId(
+    's${slot ~/ _precomputedSettledIdsPerGroup}-',
+    (slot % _precomputedSettledIdsPerGroup) + 1,
+  ),
   growable: false,
 );
 
 /// Block IDs for the incremental re-parse prefixes `inc0-` to `inc31-`.
 final List<String> _precomputedIncBlockIds = List<String>.generate(
   _precomputedSettledTotalSlots,
-  (int slot) =>
-      'inc${slot ~/ _precomputedSettledIdsPerGroup}-b-${(slot % _precomputedSettledIdsPerGroup) + 1}',
+  (int slot) => _prefixedBlockId(
+    'inc${slot ~/ _precomputedSettledIdsPerGroup}-',
+    (slot % _precomputedSettledIdsPerGroup) + 1,
+  ),
   growable: false,
 );
 
@@ -1395,6 +1443,20 @@ bool _isCleanLfPrefix(String source, int end) {
   String normalized,
   int startOffset,
 ) => _splitLineRanges(normalized, startOffset: startOffset);
+
+final DebugCounterSlot<DebugStepCount> _fullDefinitionBodyParses =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] with every definition body parsed in full, a body of one
+/// line that opens a paragraph included, and returns its result paired with
+/// the number of such one-line bodies parsed. Debug builds only: the switch
+/// is read inside an assertion.
+@visibleForTesting
+(T, int) debugParseDefinitionBodiesInFull<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _fullDefinitionBodyParses.run(counter, action);
+  return (result, counter.count);
+}
 
 /// Counts of top-level finalize work, kept by debug assertions only so
 /// release builds never touch them.
@@ -2426,6 +2488,15 @@ final class _BlockEngine {
   /// Whether alerts are extracted from top-level blockquotes only
   /// ([MarkdownAlertPlacement.topLevel]).
   final bool _topLevelAlertsOnly;
+
+  /// The options a definition body parses with: [options] without
+  /// definition lists or frontmatter, and with alerts only where they may
+  /// stand below the top level.
+  late final MarkdownOptions _definitionBodyOptions = options.copyWith(
+    definitionLists: false,
+    frontmatter: false,
+    alerts: options.alerts && !_topLevelAlertsOnly,
+  );
   final MarkdownBudgets budgets;
   String idPrefix;
   bool recordBoundaries;
@@ -2646,6 +2717,13 @@ final class _BlockEngine {
     return lut;
   }
 
+  /// Whether a line whose first unit is [cu] opens a paragraph at the top
+  /// level of a parse with no block start to try: the unit is neither a
+  /// space, a tab or another control unit nor one that can begin a block.
+  @pragma('vm:prefer-inline')
+  static bool _opensParagraph(int cu) =>
+      cu > 0x20 && (cu >= 128 || _blockStarterLut[cu] == 0);
+
   final _DocOpenBlock _root = _DocOpenBlock();
   final List<_OpenBlock> _stack = <_OpenBlock>[];
   Map<String, MarkdownLinkDefinition>? _linkDefinitions;
@@ -2711,7 +2789,7 @@ final class _BlockEngine {
     if (first != null) {
       return first;
     }
-    return idPrefix.isEmpty ? 'b-$idx' : '${idPrefix}b-$idx';
+    return _prefixedBlockId(idPrefix, idx);
   }
 
   bool _canOpenBlock([int count = 1]) {
@@ -3540,8 +3618,7 @@ final class _BlockEngine {
           return;
         }
       } else if (singleChild == null || singleChild is _ParagraphOpenBlock) {
-        final int cu = source.codeUnitAt(lineStart);
-        if (cu > 0x20 && (cu >= 128 || _blockStarterLut[cu] == 0)) {
+        if (_opensParagraph(source.codeUnitAt(lineStart))) {
           final int lineNum = _lineNumber(lineIdx);
           if (singleChild is _ParagraphOpenBlock) {
             singleChild.appendLine(source, lineStart, lineEnd, lineIdx);
@@ -6160,24 +6237,65 @@ final class _BlockEngine {
   /// against the block budget. A body that parses to no block (an empty
   /// one, or one of link reference definitions only) holds one empty
   /// paragraph spanning the empty range at its start.
+  ///
+  /// A body of one line that opens a paragraph ([_opensParagraph]) parses
+  /// to that paragraph alone, its text the line and its map the line's own
+  /// source run, so it is built here as the parse would build it.
   List<RawBlock> _parseDefinitionBody(int start, int end, int line) {
+    while (end > start) {
+      final int cu = source.codeUnitAt(end - 1);
+      if (!isSpaceOrTab(cu) && cu != 0x0A) {
+        break;
+      }
+      end--;
+    }
+    final int bodyIndex = ++_subIdCounter;
+    if (end > start &&
+        _opensParagraph(source.codeUnitAt(start)) &&
+        !_containsLineFeed(start, end)) {
+      bool parseInFull = false;
+      assert(() {
+        final DebugStepCount? counter = _fullDefinitionBodyParses.current;
+        if (counter != null) {
+          counter.count++;
+          parseInFull = true;
+        }
+        return true;
+      }());
+      if (!parseInFull) {
+        final int at = baseOffset + start;
+        return <RawBlock>[
+          RawParagraph(
+            blockId: _definitionBodyFirstId(idPrefix, bodyIndex),
+            span: createUncheckedSpan(
+              startOffset: at,
+              endOffset: baseOffset + end,
+              startLine: line,
+              endLine: line,
+            ),
+            rawText: source.substring(start, end),
+            map: TextSourceMap(at, null),
+          ),
+        ];
+      }
+    }
+    // The definition's first block is counted, so the body counts the
+    // blocks before it as opened before the body, leaving that block room
+    // under the budget.
+    final int maxBlocks = budgets.maxBlocks;
+    final int blocksBefore =
+        (_blockCount <= maxBlocks ? _blockCount : maxBlocks) - 1;
     final (String text, TextSourceMap map) = _definitionBody(start, end);
-    final int remainingBlocks = budgets.maxBlocks - _blockCount + 1;
     final Phase1Result sub = parseBlocks(
       text,
-      options.copyWith(
-        definitionLists: false,
-        frontmatter: false,
-        alerts: options.alerts && !_topLevelAlertsOnly,
-      ),
+      _definitionBodyOptions,
       baseOffset: baseOffset + start,
       baseLine: line,
-      idPrefix: '${idPrefix}dlsub-${++_subIdCounter}-',
-      budgetsOverride: budgets.copyWith(
-        maxBlocks: remainingBlocks < 1 ? 1 : remainingBlocks,
-      ),
+      idPrefix: _definitionBodyIdPrefix(idPrefix, bodyIndex),
+      budgetsOverride: budgets,
       recordBoundaries: false,
       sourceMap: map,
+      blocksBefore: blocksBefore,
     );
     if (sub.hasHeading) {
       _hasHeading = true;
@@ -6201,26 +6319,27 @@ final class _BlockEngine {
         ),
       ];
     }
-    if (sub.totalBlockCount > 1) {
-      _blockCount += sub.totalBlockCount - 1;
+    final int opened = sub.totalBlockCount - blocksBefore;
+    if (opened > 1) {
+      _blockCount += opened - 1;
     }
     return sub.blocks;
   }
 
+  /// Whether the local positions [start] to [end] of [source] hold a line
+  /// end.
+  bool _containsLineFeed(int start, int end) {
+    final int nl = source.indexOf('\n', start);
+    return nl >= 0 && nl < end;
+  }
+
   /// The text of the definition body whose source is the local positions
-  /// [start] to [end] of [source], with the map from its positions to the
-  /// source: the first line as it stands after the definition's marker, and
-  /// each later line without its first four columns of indentation, as the
-  /// line cursor counts them, each line end mapping to itself, with the
-  /// trailing spaces, tabs and line ends of the source left out.
+  /// [start] to [end] of [source], which ends on neither a space, a tab nor
+  /// a line end, with the map from its positions to the source: the first
+  /// line as it stands after the definition's marker, and each later line
+  /// without its first four columns of indentation, as the line cursor
+  /// counts them, each line end mapping to itself.
   (String, TextSourceMap) _definitionBody(int start, int end) {
-    while (end > start) {
-      final int cu = source.codeUnitAt(end - 1);
-      if (!isSpaceOrTab(cu) && cu != 0x0A) {
-        break;
-      }
-      end--;
-    }
     final StringBuffer text = StringBuffer();
     final TextSourceMapBuilder builder = TextSourceMapBuilder();
     final _LineCursor cursor = _LineCursor(source);
