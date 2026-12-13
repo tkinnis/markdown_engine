@@ -11,7 +11,7 @@ import 'package:markdown_engine/src/block_parser.dart'
         parseBlocks,
         recordedTextSourceMap;
 import 'package:markdown_engine/src/document.dart'
-    show documentInlineTokenCount;
+    show documentInlineTokenCount, hasDocumentHitBudget;
 import 'package:markdown_engine/src/inline_parser.dart'
     show
         ReusableBlockInlineResolver,
@@ -56,6 +56,53 @@ List<String> _sourceSlices(List<MarkdownInlineNode> nodes, String source) {
   }
 
   walk(nodes, 0);
+  return out;
+}
+
+/// Every block of every definition of [doc], in pre-order and preceded by
+/// `dd` per definition: a `.` per nesting level, the block's type, the slice
+/// of [source] its span covers and its lines, then for a paragraph the
+/// [_sourceSlices] of its inlines when [inlines] is true.
+List<String> _definitionBlocks(
+  MarkdownDocument doc,
+  String source, {
+  bool inlines = true,
+}) {
+  final List<String> out = <String>[];
+  void walk(List<MarkdownBlockNode> blocks, int depth) {
+    for (final MarkdownBlockNode block in blocks) {
+      final SourceSpan s = block.span;
+      final String slices = inlines && block is ParagraphNode
+          ? ' ${_sourceSlices(block.children, source)}'
+          : '';
+      out.add(
+        '${'.' * depth}${block.runtimeType}:'
+        '${source.substring(s.startOffset, s.endOffset)} '
+        'L${s.startLine}-${s.endLine}$slices',
+      );
+      switch (block) {
+        case BlockQuoteNode(:final List<MarkdownBlockNode> children):
+        case AlertNode(:final List<MarkdownBlockNode> children):
+        case ListItemNode(:final List<MarkdownBlockNode> children):
+          walk(children, depth + 1);
+        case ListNode(:final List<ListItemNode> items):
+          walk(items, depth + 1);
+        default:
+          break;
+      }
+    }
+  }
+
+  for (final MarkdownBlockNode block in doc.blocks) {
+    if (block is DefinitionListNode) {
+      for (final DefinitionGroup group in block.groups) {
+        for (final List<MarkdownBlockNode> def in group.definitions) {
+          out.add('dd');
+          walk(def, 0);
+        }
+      }
+    }
+  }
   return out;
 }
 
@@ -1987,46 +2034,6 @@ void main() {
         (name, options.copyWith(definitionLists: true, footnotes: true)),
     ];
 
-    /// The blocks a definition's indented continuation parsed into, in every
-    /// definition of [doc], in pre-order: a `.` per nesting level, the
-    /// block's type, the slice of [source] its span covers and its lines. A
-    /// definition's first block, which carries its group's span, is left
-    /// out.
-    List<String> bodyBlocks(MarkdownDocument doc, String source) {
-      final List<String> out = <String>[];
-      void walk(List<MarkdownBlockNode> blocks, int depth) {
-        for (final MarkdownBlockNode block in blocks) {
-          final SourceSpan s = block.span;
-          out.add(
-            '${'.' * depth}${block.runtimeType}:'
-            '${source.substring(s.startOffset, s.endOffset)} '
-            'L${s.startLine}-${s.endLine}',
-          );
-          switch (block) {
-            case BlockQuoteNode(:final List<MarkdownBlockNode> children):
-            case AlertNode(:final List<MarkdownBlockNode> children):
-            case ListItemNode(:final List<MarkdownBlockNode> children):
-              walk(children, depth + 1);
-            case ListNode(:final List<ListItemNode> items):
-              walk(items, depth + 1);
-            default:
-              break;
-          }
-        }
-      }
-
-      for (final MarkdownBlockNode block in doc.blocks) {
-        if (block is DefinitionListNode) {
-          for (final DefinitionGroup group in block.groups) {
-            for (final List<MarkdownBlockNode> def in group.definitions) {
-              walk(def.sublist(1), 0);
-            }
-          }
-        }
-      }
-      return out;
-    }
-
     test('blocks parsed from a definition body span their own source from '
         'their first unit to their last, and every inline in them is exact '
         '(mutations: the body parse forms offsets as the code block start plus '
@@ -2034,22 +2041,32 @@ void main() {
         'block start plus a body position)', () {
       final Map<String, List<String>> rows = <String, List<String>>{
         'Term\n: def\n\n    more *x*\n    line *y*': <String>[
+          'dd',
+          'ParagraphNode:def\n L2-2',
           'ParagraphNode:more *x*\n    line *y* L4-5',
         ],
         // Every body line holds a quote marker.
         'Term\n: def\n\n    > more *x*\n    > line *y*': <String>[
+          'dd',
+          'ParagraphNode:def\n L2-2',
           'BlockQuoteNode:> more *x*\n    > line *y* L4-5',
           '.ParagraphNode:> more *x*\n    > line *y* L4-5',
         ],
         'Term\n: def\n\n    > q *z*': <String>[
+          'dd',
+          'ParagraphNode:def\n L2-2',
           'BlockQuoteNode:> q *z* L4-4',
           '.ParagraphNode:> q *z* L4-4',
         ],
         // A tab ends each line's indentation; the second line keeps one.
         'Term\n: def\n\n\tmore *x*\n\t\tline *y*': <String>[
+          'dd',
+          'ParagraphNode:def\n L2-2',
           'ParagraphNode:more *x*\n\t\tline *y* L4-5',
         ],
         'Term\n: def\n\n    a *x*\n\n    b *y*\n    - c *z*': <String>[
+          'dd',
+          'ParagraphNode:def\n L2-2',
           'ParagraphNode:a *x*\n L4-4',
           'ParagraphNode:b *y*\n L6-6',
           'ListNode:- c *z* L7-7',
@@ -2057,6 +2074,8 @@ void main() {
           '..ParagraphNode:- c *z* L7-7',
         ],
         'Term\n: def\n\n    # h *i*\n    > a\n    b *j*': <String>[
+          'dd',
+          'ParagraphNode:def\n L2-2',
           'HeadingNode:# h *i*\n L4-4',
           'BlockQuoteNode:> a\n    b *j* L5-6',
           '.ParagraphNode:> a\n    b *j* L5-6',
@@ -2066,7 +2085,11 @@ void main() {
         rows.forEach((String source, List<String> want) {
           final MarkdownDocument doc = engine.parse(source, options: options);
           final String why = '$name ${source.replaceAll('\n', r'\n')}';
-          expect(bodyBlocks(doc, source), want, reason: why);
+          expect(
+            _definitionBlocks(doc, source, inlines: false),
+            want,
+            reason: why,
+          );
           _expectDocumentExact(doc, source, why);
         });
       }
@@ -2083,7 +2106,9 @@ void main() {
       for (final (String name, MarkdownOptions options) in presets) {
         final MarkdownDocument doc = engine.parse(source, options: options);
         final String why = '$name ${source.replaceAll('\n', r'\n')}';
-        expect(bodyBlocks(doc, source), <String>[
+        expect(_definitionBlocks(doc, source, inlines: false), <String>[
+          'dd',
+          'ParagraphNode:def\n L2-2',
           'ParagraphNode:para *p*\n L4-4',
           'TableNode:| a | b |\n    |---|---|\n    | *c* | d | L5-7',
         ], reason: why);
@@ -2193,6 +2218,211 @@ void main() {
           expect(span.endLine, line, reason: why);
         }
       }
+    });
+  });
+
+  group('definition bodies as blocks', () {
+    const MarkdownEngine engine = MarkdownEngine();
+
+    void expectRows(
+      Map<String, List<String>> rows, {
+      MarkdownOptions options = const MarkdownOptions(),
+      bool exact = true,
+    }) {
+      rows.forEach((String source, List<String> want) {
+        final MarkdownDocument doc = engine.parse(source, options: options);
+        final String why = source.replaceAll('\n', r'\n');
+        expect(
+          _definitionBlocks(doc, source, inlines: exact),
+          want,
+          reason: why,
+        );
+        if (exact) {
+          _expectDocumentExact(doc, source, why);
+        }
+      });
+    }
+
+    test('a list after a definition marker is a list of sibling items, its '
+        'four-column continuation lines included (mutations: the body is '
+        'inline text; continuation lines keep their indentation, so the '
+        'second item nests)', () {
+      expectRows(<String, List<String>>{
+        'Term\n:   - a list\n    - item': <String>[
+          'dd',
+          'ListNode:- a list\n    - item L2-3',
+          '.ListItemNode:- a list\n L2-2',
+          '..ParagraphNode:- a list\n L2-2 [TextNode:a list]',
+          '.ListItemNode:- item L3-3',
+          '..ParagraphNode:- item L3-3 [TextNode:item]',
+        ],
+        // Eight columns nest the second item under the first.
+        'Term\n:   - a\n        - b': <String>[
+          'dd',
+          'ListNode:- a\n        - b L2-3',
+          '.ListItemNode:- a\n        - b L2-3',
+          '..ParagraphNode:- a\n L2-2 [TextNode:a]',
+          // A nested block starts at the start of its line in the body.
+          '..ListNode:    - b L3-3',
+          '...ListItemNode:    - b L3-3',
+          '....ParagraphNode:    - b L3-3 [TextNode:b]',
+        ],
+      });
+    });
+
+    test('a body split by a blank line before its indented continuation is '
+        'one run of blocks (mutation: the indented continuation parses '
+        'apart from the lines on the marker paragraph)', () {
+      expectRows(<String, List<String>>{
+        'Term\n:   - a\n\n    - b': <String>[
+          'dd',
+          'ListNode:- a\n\n    - b L2-4',
+          '.ListItemNode:- a\n L2-2',
+          '..ParagraphNode:- a\n L2-2 [TextNode:a]',
+          '.ListItemNode:- b L4-4',
+          '..ParagraphNode:- b L4-4 [TextNode:b]',
+        ],
+      });
+      final DefinitionListNode list =
+          engine.parse('Term\n:   - a\n\n    - b').blocks.single
+              as DefinitionListNode;
+      final ListNode items =
+          list.groups.single.definitions.single.single as ListNode;
+      expect(items.tight, isFalse);
+    });
+
+    test('every block of a definition spans its own source and lines, from '
+        'its first unit after the marker (mutations: the first line is '
+        'trimmed, so seven spaces after the marker give a paragraph; the '
+        'body starts on the paragraph first line)', () {
+      expectRows(<String, List<String>>{
+        'Term\n: a\n: b': <String>[
+          'dd',
+          'ParagraphNode:a L2-2 [TextNode:a]',
+          'dd',
+          'ParagraphNode:b L3-3 [TextNode:b]',
+        ],
+        'Term\n: a *x*\n  more\n: b': <String>[
+          'dd',
+          'ParagraphNode:a *x*\n  more L2-3 [TextNode:a , EmphasisNode:*x*, '
+              '.TextNode:x, SoftBreakNode:\n, TextNode:more]',
+          'dd',
+          'ParagraphNode:b L4-4 [TextNode:b]',
+        ],
+        'Term\n: a\n\n: b\n  c': <String>[
+          'dd',
+          'ParagraphNode:a L2-2 [TextNode:a]',
+          'dd',
+          'ParagraphNode:b\n  c L4-5 [TextNode:b, SoftBreakNode:\n, '
+              'TextNode:c]',
+        ],
+        'Term\n:   > q\n    > r': <String>[
+          'dd',
+          'BlockQuoteNode:> q\n    > r L2-3',
+          '.ParagraphNode:> q\n    > r L2-3 [TextNode:q, SoftBreakNode:\n, '
+              'TextNode:r]',
+        ],
+        'Term\n:   1. one\n    2. two': <String>[
+          'dd',
+          'ListNode:1. one\n    2. two L2-3',
+          '.ListItemNode:1. one\n L2-2',
+          '..ParagraphNode:1. one\n L2-2 [TextNode:one]',
+          '.ListItemNode:2. two L3-3',
+          '..ParagraphNode:2. two L3-3 [TextNode:two]',
+        ],
+        'Term\n:   # h *i*\n    para': <String>[
+          'dd',
+          'HeadingNode:# h *i*\n L2-2',
+          'ParagraphNode:para L3-3 [TextNode:para]',
+        ],
+      });
+      // Seven spaces after the marker leave four: an indented code block.
+      final MarkdownBlockNode body =
+          (engine.parse('Term\n:       x').blocks.single as DefinitionListNode)
+              .groups
+              .single
+              .definitions
+              .single
+              .single;
+      expect(body, isA<CodeBlockNode>());
+      expect((body as CodeBlockNode).literal, 'x\n');
+      expect(body.span.startLine, 2);
+      // An abbreviation definition line the top-level paragraph removed is
+      // a source line of the body, which removes it again; the blocks after
+      // it keep their own lines.
+      expectRows(
+        <String, List<String>>{
+          'Term\n: a\n*[HTML]: Hyper\n  more HTML\n\n    - x': <String>[
+            'dd',
+            'ParagraphNode:a\n*[HTML]: Hyper\n  more HTML\n L2-4',
+            'ListNode:- x L6-6',
+            '.ListItemNode:- x L6-6',
+            '..ParagraphNode:- x L6-6',
+          ],
+        },
+        options: const MarkdownOptions.extended(),
+        exact: false,
+      );
+      final MarkdownDocument abbreviated = engine.parse(
+        'Term\n: a\n*[HTML]: Hyper\n  more HTML',
+        options: const MarkdownOptions.extended(),
+      );
+      expect(abbreviated.abbreviations, <String, String>{'HTML': 'Hyper'});
+      expect(
+        (abbreviated.blocks.single as DefinitionListNode)
+            .groups
+            .single
+            .definitions
+            .single
+            .single
+            .toPlainText(),
+        'a\nmore HTML',
+      );
+    });
+
+    test('an empty body holds one empty paragraph at the end of its marker, '
+        'and draws an empty dd (mutation: the definition holds no block)', () {
+      expectRows(<String, List<String>>{
+        'Term\n:': <String>['dd', 'ParagraphNode: L2-2'],
+        'Term\n:\n: b': <String>[
+          'dd',
+          'ParagraphNode: L2-2',
+          'dd',
+          'ParagraphNode:b L3-3',
+        ],
+      }, exact: false);
+      final MarkdownDocument doc = engine.parse('Term\n:\n: b');
+      final ParagraphNode empty =
+          (doc.blocks.single as DefinitionListNode)
+                  .groups
+                  .single
+                  .definitions
+                  .first
+                  .single
+              as ParagraphNode;
+      expect(empty.span.startOffset, 'Term\n:'.length);
+      expect(empty.span.endOffset, 'Term\n:'.length);
+      expect(
+        doc.toHtml(),
+        '<dl>\n<dt>Term</dt>\n<dd></dd>\n<dd>b</dd>\n</dl>\n',
+      );
+    });
+
+    test('a definition the block budget refuses is dropped with its line and '
+        'the indented code after it, and the definition before it keeps only '
+        'its own line (mutation: an indented block after a refused definition '
+        'extends the definition before it)', () {
+      const String source = 'Term\n: a\n: b\n\n    code';
+      const MarkdownOptions options = MarkdownOptions(
+        budgets: MarkdownBudgets(maxBlocks: 2),
+      );
+      final MarkdownDocument doc = engine.parse(source, options: options);
+      expect(hasDocumentHitBudget(doc), isTrue);
+      expect(_definitionBlocks(doc, source), <String>[
+        'dd',
+        'ParagraphNode:a L2-2 [TextNode:a]',
+      ]);
+      expect(doc.toHtml(), '<dl>\n<dt>Term</dt>\n<dd>a</dd>\n</dl>\n');
     });
   });
 

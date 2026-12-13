@@ -3486,10 +3486,15 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
         );
         // The one copy of the corpus count: the key checks above pass when a
         // corpus file and its golden entry are deleted together; this does not.
-        expect(rawGolden['entryCount'], 1605);
-        // No default-output change is listed yet; each step that changes one
-        // lists its keys here in its own commit.
-        expect(rawGolden['intendedDifferences'], <String, Object?>{});
+        expect(rawGolden['entryCount'], 1606);
+        // Each step that changes default output lists its keys here in its
+        // own commit.
+        expect(
+          (rawGolden['intendedDifferences']! as Map<String, Object?>).keys,
+          unorderedEquals(<String>[
+            'corpus/extensions/definition_list_bodies.md',
+          ]),
+        );
 
         // Mutate one golden entry in a temp file and verify verifyDefaultOptionsGolden fails.
         final Directory temp = Directory.systemTemp.createTempSync(
@@ -3525,12 +3530,21 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
           // CHANGELOG entry" is reported.
           const String changelogLine =
               'The first corpus input renders as it does today (Fixed).';
+          // The committed intended differences stay listed, with their lines.
+          final Map<String, Object?> committed =
+              rawGolden['intendedDifferences']! as Map<String, Object?>;
+          final StringBuffer committedLines = StringBuffer();
+          for (final Object? entry in committed.values) {
+            final Map<String, Object?> listed = entry! as Map<String, Object?>;
+            committedLines.write('  - ${listed['changelog']}\n');
+          }
           final File changelogFile = File('${temp.path}/CHANGELOG.md');
           changelogFile.writeAsStringSync(
             '## 0.3.0\n\n### Changed\n\n'
             '- **Output Differs From 0.2.1**: Each change below is detailed '
             'in its own entry.\n'
-            '  - $changelogLine\n',
+            '  - $changelogLine\n'
+            '$committedLines',
           );
           final File listedFile = File('${temp.path}/listed_golden.json');
           listedFile.writeAsStringSync(
@@ -3538,6 +3552,7 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
               ...rawGolden,
               'outputs': mutatedOutputs,
               'intendedDifferences': <String, Object?>{
+                ...committed,
                 firstKey: <String, Object?>{
                   'changelog': changelogLine,
                   'output':

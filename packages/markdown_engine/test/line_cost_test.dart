@@ -45,7 +45,7 @@ _shapes = <String, String Function(int)>{
 };
 
 /// The most child-span reads any line's blockPathAtLine, and any lineOf on
-/// its answer (less the run scan, counted apart), make on [doc].
+/// its answer, make on [doc].
 (int, int) _maxReads(MarkdownDocument doc, int lines) {
   int path = 0;
   int line = 0;
@@ -55,7 +55,6 @@ _shapes = <String, String Function(int)>{
     );
     path = max(path, w.childSpanReads);
     final (_, LineQueryWork lw) = countLineQueryWork(() => doc.lineOf(p, 1));
-    expect(lw.runScanSteps, lessThanOrEqualTo(runBound(p)));
     line = max(line, lw.childSpanReads);
     expect(w.childSpanReads, lessThanOrEqualTo(childReadBound(doc, p)));
     expect(lw.childSpanReads, lessThanOrEqualTo(childReadBound(doc, p)));

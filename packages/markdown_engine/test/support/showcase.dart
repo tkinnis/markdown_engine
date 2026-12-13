@@ -146,6 +146,10 @@ final List<ShowcaseCombination> showcaseCombinations = <ShowcaseCombination>[
         _isFencedCode(n) && _within<DefinitionGroup>(a),
   ),
   ShowcaseCombination(
+    'a list inside a definition',
+    (List<Object> a, Object n) => n is ListNode && _within<DefinitionGroup>(a),
+  ),
+  ShowcaseCombination(
     'a list inside a footnote',
     (List<Object> a, Object n) =>
         n is ListNode && _within<FootnoteDefinitionNode>(a),

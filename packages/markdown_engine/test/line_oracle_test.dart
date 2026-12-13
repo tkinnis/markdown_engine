@@ -92,7 +92,7 @@ int checkGenerated(GeneratedDocument g, String source, String tag) {
     for (final LineQueryWork lw in <LineQueryWork>[w0, w1]) {
       expect(
         lw.childSpanReads,
-        lessThanOrEqualTo(childReadBound(doc, wantPath) + runBound(wantPath)),
+        lessThanOrEqualTo(childReadBound(doc, wantPath)),
         reason: '$why\nlineOf reads',
       );
       expect(lw.footnoteSpanReads, 0, reason: '$why\nlineOf footnote reads');

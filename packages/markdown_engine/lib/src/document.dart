@@ -331,22 +331,18 @@ final class MarkdownDocument {
   /// less resolves as line `1`. Returns an empty list only when [blocks] is
   /// empty.
   ///
-  /// Three rules correct parse-time lines:
+  /// Two rules correct parse-time lines:
   /// - An alert body carried on in the marker paragraph starts on the line
   ///   after the marker; the marker line resolves to the alert.
-  /// - The definitions carved from one paragraph get one line each, aligned
-  ///   to the paragraph's last lines; a term line resolves to its first
-  ///   definition.
   /// - A line before a details or figure block's first child, or after its
   ///   last child (the tag, `<summary>` and `<figcaption>` lines), resolves
   ///   to the container.
   ///
-  /// These cases keep parse-time lines: an alert whose quote opens with
-  /// blank `>` lines before the marker maps the marker line to the body; in
-  /// a definition paragraph, lines other than the `:` lines after a
-  /// definition (continuation lines, link reference or abbreviation
-  /// definitions) shift the definitions before them; and the blank line
-  /// after a definition ending in indented code belongs to that
+  /// A definition's blocks span their own lines, so a term line resolves to
+  /// its group's first definition, as any line before a block does. These
+  /// cases keep parse-time lines: an alert whose quote opens with blank `>`
+  /// lines before the marker maps the marker line to the body; and the
+  /// blank line after a definition ending in indented code belongs to that
   /// definition's group. When footnote definitions nest on one line and
   /// share all their lines, and the innermost holds nothing (no children,
   /// or only empty block quotes, lists and items), the later-cited one
@@ -377,9 +373,7 @@ final class MarkdownDocument {
 
   /// Reverse of [blockPathAtLine], mapping [blockPath] and an intra-block
   /// [fraction] (`0.0` to `1.0`) to a 1-based normalized source line, using
-  /// the same lines, in `O(depth)`, plus `O(log G + log K + m)` for `G`
-  /// groups and `K` definitions when the last entry is a definition's first
-  /// child in a run of `m` definitions sharing one paragraph.
+  /// the same lines, in `O(depth)`.
   int lineOf(List<MarkdownBlockNode> blockPath, [double fraction = 0.0]) =>
       resolveLineOfBlockPath(blockPath, fraction);
 

@@ -621,6 +621,10 @@ Term with a code block
     code in a definition
     ```
 
+Term with a list
+:   - a list
+    - in a definition
+
 <dl>
 <dt>HTML term</dt>
 <dd>HTML description with <b>formatting</b>.</dd>

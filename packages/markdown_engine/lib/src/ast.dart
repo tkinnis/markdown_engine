@@ -3436,19 +3436,19 @@ sealed class MarkdownInlineNode {
   /// The source this node was parsed from; [SourceSpan.zero] for a node
   /// built through a public constructor without a span.
   ///
-  /// A parsed node in the text of a paragraph, a heading, or a
-  /// definition-list term or definition covers exactly the source it was
-  /// built from, through container prefixes, indentation, lazy continuation
-  /// lines, tabs and a consumed link reference definition, task marker or
-  /// alert marker line: a text node covers its text, escapes and character
-  /// references included; a delimited node covers its opener through its
-  /// closer; a soft or hard break covers its line end. Its
-  /// [SourceSpan.startLine] and [SourceSpan.endLine] are its block's lines.
+  /// A parsed node in the text of a paragraph or a heading, at any depth
+  /// and in a definition's body, or of a definition-list term, covers
+  /// exactly the source it was built from, through container prefixes,
+  /// indentation, lazy continuation lines, tabs and a consumed link reference
+  /// definition, task marker or alert marker line: a text node covers its
+  /// text, escapes and character references included; a delimited node
+  /// covers its opener through its closer; a soft or hard break covers its
+  /// line end. Its [SourceSpan.startLine] and [SourceSpan.endLine] are its
+  /// block's lines.
   ///
-  /// That rule does not bind nodes in table cells, nodes built from HTML,
+  /// That rule does not bind nodes in table cells, nodes built from HTML, or
   /// nodes a later pass cuts from a text (an extended autolink and its
-  /// label, an abbreviation and the text around them), or the inlines of a
-  /// block parsed from a definition's indented continuation lines.
+  /// label, an abbreviation and the text around them).
   final SourceSpan span;
 
   /// Extracts plain text content from this inline node.
@@ -5768,10 +5768,6 @@ final class LineQueryWork {
   /// Levels of the descent whose line fell in a gap that was checked for a
   /// footnote definition.
   int footnoteGapChecks = 0;
-
-  /// Definitions a `lineOf` call compared while finding its block in a run
-  /// of definitions sharing one span.
-  int runScanSteps = 0;
 }
 
 /// Runs [action] and returns its result paired with the span reads the line
@@ -5808,17 +5804,6 @@ void _countFootnoteScan(int definitions) {
 }
 
 @pragma('vm:prefer-inline')
-void _countRunScanStep() {
-  assert(() {
-    final LineQueryWork? work = _lineQueryWork.current;
-    if (work != null) {
-      work.runScanSteps++;
-    }
-    return true;
-  }());
-}
-
-@pragma('vm:prefer-inline')
 void _countFootnoteGapCheck() {
   assert(() {
     final LineQueryWork? work = _lineQueryWork.current;
@@ -5840,37 +5825,18 @@ int _shiftedLine(int rawLine, int lineDelta) =>
 /// the body carried on in the marker paragraph, whose first body line is the
 /// next line, so it starts one line later.
 ///
-/// R2: inside a [DefinitionGroup], the definitions whose first children
-/// share one parse-time span were carved from one paragraph, which ends with
-/// their `:` lines. For the first child of definition [runIndex] (1-based)
-/// of such a run of [runLength], the lines are bottom-aligned, one per
-/// definition, and the first definition also takes the term lines. A run of
-/// one, and every later child of a definition, keeps its own lines.
-///
-/// Every other child keeps its parse-time lines. A line before a
-/// container's first child or after its last child resolves to the container
-/// (R3), which the descent applies with these lines.
+/// Every other child keeps its parse-time lines, a definition's blocks
+/// included, since each spans its own source. A line before a container's
+/// first child or after its last child resolves to the container (R2),
+/// which the descent applies with these lines.
 (int, int) _effectiveLines(
   MarkdownBlockNode? parent,
   int startLine,
-  int endLine, {
-  int runLength = 1,
-  int runIndex = 1,
-}) {
-  switch (parent) {
-    case AlertNode():
-      if (startLine == parent.span.startLine) {
-        assert(endLine > startLine, 'an alert body starts after its marker');
-        return (startLine + 1, endLine);
-      }
-    case DefinitionListNode():
-      assert(
-        runLength <= endLine - startLine + 1,
-        'a run of definitions has one line per definition',
-      );
-      final int end = endLine - runLength + runIndex;
-      return (runIndex == 1 ? startLine : end, end);
-    default:
+  int endLine,
+) {
+  if (parent is AlertNode && startLine == parent.span.startLine) {
+    assert(endLine > startLine, 'an alert body starts after its marker');
+    return (startLine + 1, endLine);
   }
   return (startLine, endLine);
 }
@@ -5938,28 +5904,6 @@ int _binarySearchFirstGroupEndAtOrAfter(
   return found;
 }
 
-int _binarySearchLastGroupStartAtOrBefore(
-  List<DefinitionGroup> groups,
-  int targetLine,
-  int lineDelta,
-) {
-  int low = 0;
-  int high = groups.length - 1;
-  int found = -1;
-  while (low <= high) {
-    final int mid = (low + high) >>> 1;
-    _countChildSpanRead();
-    final int startLine = _shiftedLine(groups[mid].span.startLine, lineDelta);
-    if (startLine <= targetLine) {
-      found = mid;
-      low = mid + 1;
-    } else {
-      high = mid - 1;
-    }
-  }
-  return found;
-}
-
 int _binarySearchFirstDefEndAtOrAfter(
   List<List<MarkdownBlockNode>> defs,
   int targetLine,
@@ -5988,52 +5932,6 @@ int _binarySearchFirstDefEndAtOrAfter(
     }
   }
   return found;
-}
-
-/// The span of definition [i]'s first child, or `null` when it is empty.
-@pragma('vm:prefer-inline')
-SourceSpan? _firstChildSpan(List<List<MarkdownBlockNode>> defs, int i) {
-  final List<MarkdownBlockNode> d = defs[i];
-  if (d.isEmpty) {
-    return null;
-  }
-  _countChildSpanRead();
-  return d.first.span;
-}
-
-/// The bounds `(first, last)` of the run of definitions around [index] in
-/// [defs] whose first children have [span]: two binary searches, since
-/// source order sorts first children by start offset and one span's run is
-/// contiguous.
-(int, int) _definitionRunBounds(
-  List<List<MarkdownBlockNode>> defs,
-  int index,
-  SourceSpan span,
-) {
-  int low = 0;
-  int high = index;
-  while (low < high) {
-    final int mid = (low + high) >>> 1;
-    final SourceSpan? s = _firstChildSpan(defs, mid);
-    if (s != null && s == span) {
-      high = mid;
-    } else {
-      low = mid + 1;
-    }
-  }
-  final int first = low;
-  low = index;
-  high = defs.length - 1;
-  while (low < high) {
-    final int mid = (low + high + 1) >>> 1;
-    final SourceSpan? s = _firstChildSpan(defs, mid);
-    if (s != null && s == span) {
-      low = mid;
-    } else {
-      high = mid - 1;
-    }
-  }
-  return (first, low);
 }
 
 /// Stateless lookups over a footnote section's definitions, each one linear
@@ -6528,7 +6426,7 @@ void _descendDefinitionListAtLine(
   if (dIdx < 0) {
     return;
   }
-  List<MarkdownBlockNode> targetDef = defs[dIdx];
+  final List<MarkdownBlockNode> targetDef = defs[dIdx];
   final int bIdx = _binarySearchFirstEndAtOrAfter(
     parent,
     targetDef,
@@ -6539,28 +6437,7 @@ void _descendDefinitionListAtLine(
   if (bIdx < 0) {
     return;
   }
-  int childStart;
-  if (bIdx == 0) {
-    final SourceSpan s = targetDef.first.span;
-    final (int first, int last) = _definitionRunBounds(defs, dIdx, s);
-    final int runLength = last - first + 1;
-    final int runEnd = _shiftedLine(s.endLine, totalLineD);
-    final int offset = defLookupLine - (runEnd - runLength);
-    final int runIndex = offset < 1
-        ? 1
-        : (offset > runLength ? runLength : offset);
-    dIdx = first + runIndex - 1;
-    targetDef = defs[dIdx];
-    (childStart, _) = _effectiveLines(
-      parent,
-      _shiftedLine(s.startLine, totalLineD),
-      runEnd,
-      runLength: runLength,
-      runIndex: runIndex,
-    );
-  } else {
-    (childStart, _) = _childLines(parent, targetDef[bIdx], totalLineD);
-  }
+  final (int childStart, _) = _childLines(parent, targetDef[bIdx], totalLineD);
   if (fnCtx != null && (dIdx > 0 || bIdx > 0) && childStart > defLookupLine) {
     final FootnoteDefinitionNode? gapFn = fnCtx.findFirstInRange(
       defLookupLine + 1,
@@ -6853,70 +6730,6 @@ List<MarkdownBlockNode> resolveBlockPathAtLine(
   return freezeFreshList(path);
 }
 
-/// The R2 lines of [block] when it is the first child of a definition in
-/// [parent], found by a binary search over the groups by start line, one
-/// over the definitions by first-child span, and a scan of that span's run
-/// for [block]'s [MarkdownBlockNode.contentIdentity] and
-/// [MarkdownBlockNode.blockId]; `null` otherwise.
-(int, int)? _definitionRunLinesOf(
-  DefinitionListNode parent,
-  MarkdownBlockNode block,
-) {
-  final List<DefinitionGroup> groups = parent._groups;
-  final int pLineD = parent._childLineDelta;
-  final int gIdx = _binarySearchLastGroupStartAtOrBefore(
-    groups,
-    block.span.startLine,
-    pLineD,
-  );
-  if (gIdx < 0) {
-    return null;
-  }
-  final DefinitionGroup group = groups[gIdx];
-  final List<List<MarkdownBlockNode>> defs = group._definitions;
-  final int totalOffD = parent._childOffsetDelta + group._childOffsetDelta;
-  final int totalLineD = pLineD + group._childLineDelta;
-  final int rawStart = block.span.startOffset - totalOffD;
-  int low = 0;
-  int high = defs.length;
-  while (low < high) {
-    final int mid = (low + high) >>> 1;
-    final SourceSpan? s = _firstChildSpan(defs, mid);
-    if (s == null || s.startOffset < rawStart) {
-      low = mid + 1;
-    } else {
-      high = mid;
-    }
-  }
-  if (low >= defs.length) {
-    return null;
-  }
-  final SourceSpan? s = _firstChildSpan(defs, low);
-  if (s == null ||
-      s.startOffset != rawStart ||
-      s.endOffset != block.span.endOffset - totalOffD ||
-      _shiftedLine(s.startLine, totalLineD) != block.span.startLine ||
-      _shiftedLine(s.endLine, totalLineD) != block.span.endLine) {
-    return null;
-  }
-  final (int first, int last) = _definitionRunBounds(defs, low, s);
-  for (int k = first; k <= last; k++) {
-    _countRunScanStep();
-    final MarkdownBlockNode c = defs[k].first;
-    if (identical(c.contentIdentity, block.contentIdentity) &&
-        c.blockId == block.blockId) {
-      return _effectiveLines(
-        parent,
-        block.span.startLine,
-        block.span.endLine,
-        runLength: last - first + 1,
-        runIndex: k - first + 1,
-      );
-    }
-  }
-  return null;
-}
-
 /// The lines of [blockPath] entry [i]: its own span, through
 /// [_effectiveLines] for its parent entry.
 (int, int) _pathEntryLines(List<MarkdownBlockNode> blockPath, int i) {
@@ -6926,14 +6739,7 @@ List<MarkdownBlockNode> resolveBlockPathAtLine(
   if (i == 0) {
     return (s.startLine, s.endLine);
   }
-  final MarkdownBlockNode parent = blockPath[i - 1];
-  if (parent is DefinitionListNode) {
-    final (int, int)? run = _definitionRunLinesOf(parent, block);
-    if (run != null) {
-      return run;
-    }
-  }
-  return _effectiveLines(parent, s.startLine, s.endLine);
+  return _effectiveLines(blockPath[i - 1], s.startLine, s.endLine);
 }
 
 /// Package-internal reverse mapping from [blockPath] and intra-block [fraction]

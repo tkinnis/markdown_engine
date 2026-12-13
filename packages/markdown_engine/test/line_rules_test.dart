@@ -1,5 +1,5 @@
-// The three line corrections (alert bodies, definition runs, details and
-// figure tag lines), the footnote lookups, the documented carve-outs, and
+// The two line corrections (alert bodies, details and figure tag lines),
+// definition lines, the footnote lookups, the documented carve-outs, and
 // the rendered text's one truth with copy text, each on the input that
 // tells it apart.
 import 'package:markdown_engine/markdown_engine.dart';
@@ -76,9 +76,9 @@ void main() {
     );
   });
 
-  group('definition runs', () {
+  group('definition lines', () {
     test(
-      'definitions carved from one paragraph get one bottom-aligned line each',
+      'each definition spans its own lines, and a term line resolves to the first',
       () {
         final MarkdownDocument doc = _engine.parse('Term\n: a\n: b\n');
         expect(_text(doc.blockPathAtLine(1)), 'a');
@@ -88,13 +88,13 @@ void main() {
         expect(doc.lineOf(b, 0), 3);
         expect(doc.lineOf(b, 1), 3);
         final List<MarkdownBlockNode> a = doc.blockPathAtLine(2);
-        expect(doc.lineOf(a, 0), 1);
+        expect(doc.lineOf(a, 0), 2);
         expect(doc.lineOf(a, 1), 2);
         _noInvariantFailures(doc);
       },
     );
 
-    test('runs are per identical span, not per group', () {
+    test('definitions in a following paragraph keep their own lines', () {
       final MarkdownDocument doc = _engine.parse('Term\n: a\n: b\n\n: c\n');
       expect(_text(doc.blockPathAtLine(2)), 'a');
       expect(_text(doc.blockPathAtLine(3)), 'b');
@@ -103,7 +103,7 @@ void main() {
       _noInvariantFailures(doc);
     });
 
-    test('lineOf finds each definition of a long run on its own line', () {
+    test('lineOf finds each definition of a long list on its own line', () {
       final StringBuffer src = StringBuffer('Term\n');
       for (int i = 0; i < 50; i++) {
         src.write(': d$i\n');
@@ -117,17 +117,16 @@ void main() {
       _noInvariantFailures(doc);
     });
 
-    test(
-      'carve-out: a continuation line on a later definition shifts the definitions before it',
-      () {
-        final MarkdownDocument doc = _engine.parse('Term\n: a\n: b\n  more\n');
-        // The paragraph's last two lines are the run's last line each; the
-        // continuation line takes b's place and b's `:` line goes to a.
-        expect(_text(doc.blockPathAtLine(3)), 'a');
-        expect(_text(doc.blockPathAtLine(4)), startsWith('b'));
-        _noInvariantFailures(doc);
-      },
-    );
+    test('a continuation line on a later definition stays with it', () {
+      final MarkdownDocument doc = _engine.parse('Term\n: a\n: b\n  more\n');
+      expect(_text(doc.blockPathAtLine(2)), 'a');
+      expect(_text(doc.blockPathAtLine(3)), startsWith('b'));
+      final List<MarkdownBlockNode> b = doc.blockPathAtLine(4);
+      expect(_text(b), startsWith('b'));
+      expect(doc.lineOf(b, 0), 3);
+      expect(doc.lineOf(b, 1), 4);
+      _noInvariantFailures(doc);
+    });
 
     test('a continuation line on an earlier definition stays exact', () {
       final MarkdownDocument doc = _engine.parse('Term\n: a\n  more\n: b\n');
@@ -137,7 +136,7 @@ void main() {
     });
 
     test(
-      'carve-out: a definition list past the block budget keeps the definitions it made, bottom-aligned',
+      'a definition list past the block budget keeps the definitions it made, each on its own line',
       () {
         final MarkdownDocument doc = _engine.parse(
           'Term\n: a\n: b\n: c\n: d\n',
@@ -146,10 +145,13 @@ void main() {
           ),
         );
         final DefinitionListNode list = doc.blocks.single as DefinitionListNode;
-        final int made = list.groups.single.definitions.length;
-        expect(made, lessThan(4));
-        final List<MarkdownBlockNode> last = doc.blockPathAtLine(5);
-        expect(doc.lineOf(last), 5);
+        final List<List<MarkdownBlockNode>> made =
+            list.groups.single.definitions;
+        expect(made.length, lessThan(4));
+        for (int i = 0; i < made.length; i++) {
+          expect(made[i].single.span.startLine, i + 2);
+          expect(doc.lineOf(<MarkdownBlockNode>[list, made[i].single]), i + 2);
+        }
         expect(_text(doc.blockPathAtLine(1)), 'a');
         _noInvariantFailures(doc);
       },

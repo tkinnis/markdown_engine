@@ -5954,6 +5954,9 @@ final class _BlockEngine {
   }
 
   List<RawBlock> _extractDefinitionLists(List<RawBlock> blocks) {
+    // Definition lists form at the top level of a parse, whose positions
+    // are source offsets from baseOffset.
+    assert(sourceMap == null);
     final List<RawBlock> out = <RawBlock>[];
     int i = 0;
     while (i < blocks.length) {
@@ -5972,147 +5975,96 @@ final class _BlockEngine {
         if (firstColonIdx >= 1) {
           final int blocksBeforeDefList = _blockCount;
           final List<RawDefGroup> groups = <RawDefGroup>[];
-          // The position in b.rawText where each of its lines starts.
-          final Int32List lineStarts = Int32List(lines.length + 1);
-          for (int k = 0; k < lines.length; k++) {
-            lineStarts[k + 1] = lineStarts[k] + lines[k].length + 1;
-          }
           final String termLines = lines.sublist(0, firstColonIdx).join('\n');
           final String term = termLines.trim();
           final int termStart = termLines.length - termLines.trimLeft().length;
-          final List<List<RawBlock>> defs = <List<RawBlock>>[];
-          final List<String> currentDefLines = <String>[];
-          // Where the current definition's text, after its `:` marker, starts
-          // in b.rawText; its lines run on from there.
-          int currentDefFrom = 0;
+          // Each definition's body as three ints: the local source position
+          // after its marker, the local end of its source and the line it
+          // starts on.
+          final List<int> bodies = <int>[];
+          // Whether the last definition the budget refused is the last one
+          // read, so the lines and blocks after it are dropped with it.
+          bool lastRefused = false;
+          // A local source position and its line, moved forward to each
+          // body start, so the group's lines are counted once.
+          int linePos = b.span.startOffset - baseOffset;
+          int lineAtPos = b.span.startLine;
 
-          void flushDef() {
-            if (currentDefLines.isNotEmpty &&
-                (defs.isEmpty || _canOpenBlock())) {
-              if (defs.isNotEmpty) {
-                _blockCount++;
+          // Reads the lines of [p] from line [from] on: each `:` line opens
+          // a definition after its marker and ends the one open in [p] at
+          // the end of the line before it, and [p]'s end ends the last. A
+          // definition the budget refuses drops its lines and every later
+          // definition in the group.
+          void readDefinitionLines(
+            RawParagraph p,
+            List<String> pLines,
+            int from,
+          ) {
+            final TextSourceMap map = recordedTextSourceMap(
+              p.span,
+              p.textStartRel,
+              p.textSegs,
+            )!;
+            int pos = 0;
+            for (int k = 0; k < from; k++) {
+              pos += pLines[k].length + 1;
+            }
+            bool open = false;
+            for (int k = from; k < pLines.length; k++) {
+              final String line = pLines[k];
+              if (line.startsWith(':')) {
+                if (open) {
+                  bodies[bodies.length - 2] =
+                      map.sourceEndOf(pos - 1) - baseOffset;
+                  open = false;
+                }
+                if (bodies.isNotEmpty && !_canOpenBlock()) {
+                  lastRefused = true;
+                  return;
+                }
+                if (bodies.isNotEmpty) {
+                  _blockCount++;
+                }
+                lastRefused = false;
+                final int start =
+                    map.sourceEndOf(pos + _colonPrefixLength(line)) -
+                    baseOffset;
+                lineAtPos += countNewlinesSlice(source, linePos, start);
+                linePos = start;
+                bodies
+                  ..add(start)
+                  ..add(start)
+                  ..add(lineAtPos);
+                open = true;
               }
-              final String defLines = currentDefLines.join('\n');
-              final String defText = defLines.trim();
-              final int defStart =
-                  currentDefFrom + defLines.length - defLines.trimLeft().length;
-              defs.add(<RawBlock>[
-                RawParagraph(
-                  blockId: _nextId(),
-                  span: b.span,
-                  rawText: defText,
-                  map: _sliceParagraphMap(
-                    b,
-                    defStart,
-                    defStart + defText.length,
-                  ),
-                ),
-              ]);
+              pos += line.length + 1;
             }
-            currentDefLines.clear();
-          }
-
-          for (int k = firstColonIdx; k < lines.length; k++) {
-            final String line = lines[k];
-            if (line.startsWith(':')) {
-              flushDef();
-              final int markerLength = _colonPrefixLength(line);
-              currentDefFrom = lineStarts[k] + markerLength;
-              currentDefLines.add(line.substring(markerLength));
-            } else {
-              // The loop starts on a `:` line, so any other line continues
-              // the current definition.
-              currentDefLines.add(line);
+            if (open) {
+              bodies[bodies.length - 2] =
+                  map.sourceEndOf(p.rawText.length) - baseOffset;
             }
           }
-          flushDef();
 
-          // Attach indented code blocks or follow-up `: ...` paragraphs.
+          readDefinitionLines(b, lines, firstColonIdx);
+
+          // Indented blocks after the paragraph continue the last
+          // definition's body; a following `:` paragraph adds definitions.
           int endOffset = b.span.endOffset;
           int endLine = b.span.endLine;
           int j = i + 1;
           while (j < blocks.length) {
             final RawBlock next = blocks[j];
-            if (next is RawCodeBlock && !next.isFenced && defs.isNotEmpty) {
-              final String bodyText = _trimDefListBodyRight(next.literal);
-              final int remainingBlocks = (budgets.maxBlocks - _blockCount) < 1
-                  ? 1
-                  : budgets.maxBlocks - _blockCount;
-              final Phase1Result sub = parseBlocks(
-                bodyText,
-                options.copyWith(
-                  definitionLists: false,
-                  frontmatter: false,
-                  alerts: options.alerts && !_topLevelAlertsOnly,
-                ),
-                baseOffset: next.span.startOffset,
-                baseLine: next.span.startLine,
-                idPrefix: '${idPrefix}dlsub-${++_subIdCounter}-',
-                budgetsOverride: budgets.copyWith(maxBlocks: remainingBlocks),
-                recordBoundaries: false,
-                // The body trims only its right end, so its positions are
-                // the literal's.
-                sourceMap: recordedTextSourceMap(
-                  next.span,
-                  next.textStartRel,
-                  next.textSegs,
-                ),
-              );
-              if (sub.hasHeading) {
-                _hasHeading = true;
+            if (next is RawCodeBlock && !next.isFenced) {
+              if (!lastRefused) {
+                bodies[bodies.length - 2] = next.span.endOffset - baseOffset;
               }
-              if (sub.budgetExceeded) {
-                _budgetExceeded = true;
-              }
-              _blockCount += sub.totalBlockCount;
-              defs.last.addAll(sub.blocks);
               endOffset = next.span.endOffset;
               endLine = next.span.endLine;
               j++;
               continue;
             }
             if (next is RawParagraph && next.rawText.startsWith(':')) {
-              final List<String> nextLines = next.rawText.split('\n');
-              int nextDefStartIdx = -1;
-              // Where the current definition's text, after its `:` marker,
-              // starts in next.rawText, and where the next line starts.
-              int nextDefFrom = 0;
-              int nextLineStart = 0;
-              for (int k = 0; k < nextLines.length; k++) {
-                final String l = nextLines[k];
-                final int lineStart = nextLineStart;
-                final int lineEnd = lineStart + l.length;
-                nextLineStart = lineEnd + 1;
-                if (l.startsWith(':')) {
-                  if (!_canOpenBlock()) {
-                    break;
-                  }
-                  _blockCount++;
-                  nextDefStartIdx = k;
-                  final int markerLength = _colonPrefixLength(l);
-                  nextDefFrom = lineStart + markerLength;
-                  defs.add(<RawBlock>[
-                    RawParagraph(
-                      blockId: _nextId(),
-                      span: next.span,
-                      rawText: l.substring(markerLength),
-                      map: _sliceParagraphMap(next, nextDefFrom, lineEnd),
-                    ),
-                  ]);
-                } else if (defs.isNotEmpty && defs.last.last is RawParagraph) {
-                  final RawParagraph prevP = defs.last.last as RawParagraph;
-                  // The first line of next starts a definition, so prevP is
-                  // that definition, its text the run of next.rawText from
-                  // nextDefFrom.
-                  assert(nextDefStartIdx >= 0);
-                  defs.last[defs.last.length - 1] = RawParagraph(
-                    blockId: prevP.blockId,
-                    span: next.span,
-                    rawText: '${prevP.rawText}\n$l',
-                    map: _sliceParagraphMap(next, nextDefFrom, lineEnd),
-                  );
-                }
-              }
+              readDefinitionLines(next, next.rawText.split('\n'), 0);
               endOffset = next.span.endOffset;
               endLine = next.span.endLine;
               j++;
@@ -6122,7 +6074,10 @@ final class _BlockEngine {
           }
 
           final List<List<RawBlock>> frozenDefs = <List<RawBlock>>[
-            for (final List<RawBlock> d in defs) freezeFreshList(d),
+            for (int d = 0; d < bodies.length; d += 3)
+              freezeFreshList(
+                _parseDefinitionBody(bodies[d], bodies[d + 1], bodies[d + 2]),
+              ),
           ];
           groups.add(
             RawDefGroup(
@@ -6191,6 +6146,110 @@ final class _BlockEngine {
       _creditDefListBlocksBefore(source.length + 1);
     }
     return out;
+  }
+
+  /// The blocks of the definition body whose source is the local positions
+  /// [start] to [end] of [source], starting on line [line], parsed once
+  /// through the map [_definitionBody] records, so each block spans its own
+  /// source and lines. The definition's first block is already counted
+  /// against the block budget. A body that parses to no block (an empty
+  /// one, or one of link reference definitions only) holds one empty
+  /// paragraph spanning the empty range at its start.
+  List<RawBlock> _parseDefinitionBody(int start, int end, int line) {
+    final (String text, TextSourceMap map) = _definitionBody(start, end);
+    final int remainingBlocks = budgets.maxBlocks - _blockCount + 1;
+    final Phase1Result sub = parseBlocks(
+      text,
+      options.copyWith(
+        definitionLists: false,
+        frontmatter: false,
+        alerts: options.alerts && !_topLevelAlertsOnly,
+      ),
+      baseOffset: baseOffset + start,
+      baseLine: line,
+      idPrefix: '${idPrefix}dlsub-${++_subIdCounter}-',
+      budgetsOverride: budgets.copyWith(
+        maxBlocks: remainingBlocks < 1 ? 1 : remainingBlocks,
+      ),
+      recordBoundaries: false,
+      sourceMap: map,
+    );
+    if (sub.hasHeading) {
+      _hasHeading = true;
+    }
+    if (sub.budgetExceeded) {
+      _budgetExceeded = true;
+    }
+    if (sub.blocks.isEmpty) {
+      final int at = baseOffset + start;
+      return <RawBlock>[
+        RawParagraph(
+          blockId: _nextId(),
+          span: SourceSpan(
+            startOffset: at,
+            endOffset: at,
+            startLine: line,
+            endLine: line,
+          ),
+          rawText: '',
+          map: TextSourceMap(at, null),
+        ),
+      ];
+    }
+    if (sub.totalBlockCount > 1) {
+      _blockCount += sub.totalBlockCount - 1;
+    }
+    return sub.blocks;
+  }
+
+  /// The text of the definition body whose source is the local positions
+  /// [start] to [end] of [source], with the map from its positions to the
+  /// source: the first line as it stands after the definition's marker, and
+  /// each later line without its first four columns of indentation, as the
+  /// line cursor counts them, each line end mapping to itself, with the
+  /// trailing spaces, tabs and line ends of the source left out.
+  (String, TextSourceMap) _definitionBody(int start, int end) {
+    while (end > start) {
+      final int cu = source.codeUnitAt(end - 1);
+      if (!isSpaceOrTab(cu) && cu != 0x0A) {
+        break;
+      }
+      end--;
+    }
+    final StringBuffer text = StringBuffer();
+    final TextSourceMapBuilder builder = TextSourceMapBuilder();
+    final _LineCursor cursor = _LineCursor(source);
+    int lineStart = start;
+    while (true) {
+      final int nl = source.indexOf('\n', lineStart);
+      final int lineEnd = nl < 0 || nl >= end ? end : nl;
+      int contentStart = lineStart;
+      if (lineStart != start) {
+        cursor.reset(
+          lineIndex: 0,
+          lineStart: lineStart,
+          lineEnd: lineEnd,
+          spanStartOffset: 0,
+          spanEndOffset: 0,
+          lineNumber: 0,
+        );
+        cursor.advanceColumns(4);
+        // Definition lists form at the top level, where a line starts at
+        // column 0, so its first four columns end on a tab stop and no tab
+        // is left partly consumed.
+        assert(cursor.pendingTabSpaces == 0);
+        contentStart = cursor.index;
+      }
+      text.write(source.substring(contentStart, lineEnd));
+      builder.copy(baseOffset + contentStart, lineEnd - contentStart);
+      if (lineEnd >= end) {
+        break;
+      }
+      text.write('\n');
+      builder.copy(baseOffset + lineEnd, 1);
+      lineStart = lineEnd + 1;
+    }
+    return (text.toString(), builder.build(relativeTo: baseOffset + start));
   }
 
   List<RawBlock> _extractHtmlContainerExtensions(
@@ -9858,18 +9917,6 @@ int? _consumeSpacesToLineEnd(String text, int start) {
     i++;
   }
   return null;
-}
-
-String _trimDefListBodyRight(String s) {
-  int i = s.length;
-  while (i > 0) {
-    final int cu = s.codeUnitAt(i - 1);
-    if (!isSpaceOrTab(cu) && cu != 0x0A) {
-      break;
-    }
-    i--;
-  }
-  return i == s.length ? s : s.substring(0, i);
 }
 
 // =============================================================================

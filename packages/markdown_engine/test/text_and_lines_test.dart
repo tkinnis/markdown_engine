@@ -2892,16 +2892,17 @@ continued line 31.
             'Term 3\n: Def 3\n';
         final MarkdownDocument doc = engine.parse(multiGroupSrc);
 
-        // The first definition of each group also takes the term line.
-        expect(doc.lineOf(doc.blockPathAtLine(1), 0.0), equals(1));
-        expect(doc.lineOf(doc.blockPathAtLine(2), 0.0), equals(1));
+        // A term line, and the gap before it, resolves to its group's first
+        // definition, which spans its own line.
+        expect(doc.lineOf(doc.blockPathAtLine(1), 0.0), equals(2));
+        expect(doc.lineOf(doc.blockPathAtLine(2), 0.0), equals(2));
         expect(doc.lineOf(doc.blockPathAtLine(2), 1.0), equals(2));
-        expect(doc.lineOf(doc.blockPathAtLine(3), 0.0), equals(4));
-        expect(doc.lineOf(doc.blockPathAtLine(4), 0.0), equals(4));
-        expect(doc.lineOf(doc.blockPathAtLine(5), 0.0), equals(4));
-        expect(doc.lineOf(doc.blockPathAtLine(6), 0.0), equals(7));
-        expect(doc.lineOf(doc.blockPathAtLine(7), 0.0), equals(7));
-        expect(doc.lineOf(doc.blockPathAtLine(8), 0.0), equals(7));
+        expect(doc.lineOf(doc.blockPathAtLine(3), 0.0), equals(5));
+        expect(doc.lineOf(doc.blockPathAtLine(4), 0.0), equals(5));
+        expect(doc.lineOf(doc.blockPathAtLine(5), 0.0), equals(5));
+        expect(doc.lineOf(doc.blockPathAtLine(6), 0.0), equals(8));
+        expect(doc.lineOf(doc.blockPathAtLine(7), 0.0), equals(8));
+        expect(doc.lineOf(doc.blockPathAtLine(8), 0.0), equals(8));
         expect(
           _pathTypes(doc.blockPathAtLine(7)),
           equals(<Type>[DefinitionListNode, ParagraphNode]),
@@ -3054,7 +3055,7 @@ continued line 31.
           equals(<Type>[DefinitionListNode, ParagraphNode]),
         );
         expect(p2.last.toPlainText(), equals('Def 1'));
-        expect(multiDefDoc.lineOf(p2, 0.0), equals(1));
+        expect(multiDefDoc.lineOf(p2, 0.0), equals(2));
         expect(multiDefDoc.lineOf(p2, 1.0), equals(2));
 
         final List<MarkdownBlockNode> p3 = multiDefDoc.blockPathAtLine(3);
@@ -3069,7 +3070,7 @@ continued line 31.
         final MarkdownDocument singleDefDoc = engine.parse(singleDefSrc);
         expect(
           singleDefDoc.lineOf(singleDefDoc.blockPathAtLine(2), 0.0),
-          equals(1),
+          equals(2),
         );
 
         const String followMultiDefSrc = 'Term\n: Def 1\n\n: Def 2\n: Def 3\n';
@@ -3089,10 +3090,9 @@ continued line 31.
             '[ref]: /u\nTerm\n: Def 1\n: Def 2 [ref]\n';
         final MarkdownDocument leadDoc = engine.parse(leadDefListSrc);
         expect(leadDoc.blockPathAtLine(3).last.toPlainText(), equals('Def 1'));
-        // The first definition starts where its paragraph's parse-time span
-        // does, which takes in the link reference definition line above the
-        // term.
-        expect(leadDoc.lineOf(leadDoc.blockPathAtLine(3), 0.0), equals(1));
+        // The first definition starts on its own line, after the link
+        // reference definition and the term above it.
+        expect(leadDoc.lineOf(leadDoc.blockPathAtLine(3), 0.0), equals(3));
         expect(leadDoc.lineOf(leadDoc.blockPathAtLine(3), 1.0), equals(3));
         expect(
           leadDoc.blockPathAtLine(4).last.toPlainText(),

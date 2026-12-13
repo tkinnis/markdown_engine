@@ -36,17 +36,3 @@ int footnoteCount(MarkdownDocument doc) {
   final MarkdownBlockNode? last = doc.blocks.isEmpty ? null : doc.blocks.last;
   return last is FootnoteSectionNode ? last.definitions.length : 0;
 }
-
-/// The longest run of definitions a lineOf call may scan: the definitions
-/// of the largest group in a definition list on [path].
-int runBound(List<MarkdownBlockNode> path) {
-  int m = 0;
-  for (final MarkdownBlockNode p in path) {
-    if (p is DefinitionListNode) {
-      for (final DefinitionGroup g in p.groups) {
-        m = math.max(m, g.definitions.length);
-      }
-    }
-  }
-  return m;
-}

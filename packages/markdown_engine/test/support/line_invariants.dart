@@ -11,9 +11,7 @@ String _norm(String s) => s.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
 
 /// The lines the line queries give [node] under parent [parent]: its
 /// parse-time lines, except an alert body carried on in the marker
-/// paragraph (one line later) and the first child of a definition carved
-/// from a shared paragraph (bottom-aligned, the first one taking the term
-/// lines).
+/// paragraph (one line later).
 (int, int) expectedEffectiveLines(
   MarkdownBlockNode? parent,
   MarkdownBlockNode node,
@@ -22,33 +20,6 @@ String _norm(String s) => s.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
   final int e = node.span.endLine;
   if (parent is AlertNode && s == parent.span.startLine) {
     return (s + 1, e);
-  }
-  if (parent is DefinitionListNode) {
-    for (final DefinitionGroup g in parent.groups) {
-      final List<List<MarkdownBlockNode>> defs = g.definitions;
-      for (int j = 0; j < defs.length; j++) {
-        if (defs[j].isEmpty || defs[j].first.blockId != node.blockId) {
-          continue;
-        }
-        final SourceSpan span = defs[j].first.span;
-        int first = j;
-        while (first > 0 &&
-            defs[first - 1].isNotEmpty &&
-            defs[first - 1].first.span == span) {
-          first--;
-        }
-        int last = j;
-        while (last + 1 < defs.length &&
-            defs[last + 1].isNotEmpty &&
-            defs[last + 1].first.span == span) {
-          last++;
-        }
-        final int m = last - first + 1;
-        final int index = j - first + 1;
-        final int end = e - m + index;
-        return (index == 1 ? s : end, end);
-      }
-    }
   }
   return (s, e);
 }

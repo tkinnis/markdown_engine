@@ -415,7 +415,6 @@ final class LineGenerator {
         lines.add('');
       }
       final GGroup group = GGroup()..start = lines.length;
-      final int termStart = lines.length;
       lines.add('Term $g ${_words[_r.nextInt(3)]}');
       if (_r.nextInt(4) == 0) {
         lines.add('Second $g');
@@ -423,7 +422,7 @@ final class LineGenerator {
       final int m = 1 + _r.nextInt(6);
       for (int j = 0; j < m; j++) {
         final GNode b = GNode('para')
-          ..start = j == 0 ? termStart : lines.length
+          ..start = lines.length
           ..end = lines.length;
         lines.add(':   def $g.$j ${_text()}');
         group.defs.add(<GNode>[b]);
