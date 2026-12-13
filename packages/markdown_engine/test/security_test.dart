@@ -287,6 +287,8 @@ void main() {
         'center',
         'cite',
         'dfn',
+        'figcaption',
+        'figure',
         'mark',
         'small',
         'u',
@@ -300,6 +302,8 @@ void main() {
         final List<String> sources = <String>[
           if (tag == 'caption')
             '<div><table>$inner<tr><td>a</td></tr></table></div>'
+          else if (tag == 'figcaption')
+            '<div><figure>$inner</figure></div>'
           else
             '<div>$inner</div>',
           if (engineHtmlPhrasingTags.contains(tag)) 'x $inner y',

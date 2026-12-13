@@ -10,7 +10,12 @@ import 'html_block_parser.dart' show HtmlTokenProfile, htmlTokenProfileOf;
 import 'link_definitions.dart';
 import 'options.dart';
 import 'resumable_boundaries.dart';
-import 'security.dart' show githubAuthorIdOf, lowercasesAuthorIds;
+import 'security.dart'
+    show
+        foldsFigureContainers,
+        githubAuthorIdOf,
+        keepsHtmlElement,
+        lowercasesAuthorIds;
 import 'text_source_map.dart';
 import 'unicode.dart';
 import 'url_utils.dart';
@@ -2336,10 +2341,11 @@ final class _BlockEngine {
     this.sourceMap,
   }) : _cursor = _LineCursor(source),
        _idPrefixGroupOffset = _computeIdPrefixGroupOffset(idPrefix),
+       _foldsFigures = foldsFigureContainers(options),
        _hasTopLevelFinalizeOptions =
            options.definitionLists ||
            options.detailsBlocks ||
-           options.figureBlocks ||
+           foldsFigureContainers(options) ||
            options.alignedBlocks,
        _bracketDisplayMath =
            options.math && options.mathSyntax.readsBackslashForms,
@@ -2399,6 +2405,11 @@ final class _BlockEngine {
     _appendSource(builder, start, end);
     return builder.build(relativeTo: relativeTo);
   }
+
+  /// Whether Markdown written between `<figure>` and `</figure>` lines folds
+  /// into a figure ([foldsFigureContainers]); every figure-container read of
+  /// this parser reads it.
+  final bool _foldsFigures;
 
   /// Whether [options] turn on an extension whose state
   /// [_onTopLevelBlockFinalized] keeps: definition lists, or the details,
@@ -4934,9 +4945,7 @@ final class _BlockEngine {
     }
     _inTopLevelDefList = false;
     if (block is _HtmlOpenBlock &&
-        (options.detailsBlocks ||
-            options.figureBlocks ||
-            options.alignedBlocks)) {
+        (options.detailsBlocks || _foldsFigures || options.alignedBlocks)) {
       if (_htmlContainerState == 0 && !_mayOpenHtmlContainerExtension(block)) {
         return;
       }
@@ -4963,12 +4972,12 @@ final class _BlockEngine {
       }
       return (options.detailsBlocks &&
               _matchesAsciiIgnoreCaseSpan(source, pos, end, '<details')) ||
-          (options.figureBlocks &&
+          (_foldsFigures &&
               _matchesAsciiIgnoreCaseSpan(source, pos, end, '<figure')) ||
           (options.alignedBlocks &&
               (_matchesAsciiIgnoreCaseSpan(source, pos, end, '<div') ||
                   (options.resolveHtml &&
-                      options.htmlTagSet == MarkdownHtmlTagSet.engine &&
+                      keepsHtmlElement(options, 'center') &&
                       _matchesAsciiIgnoreCaseSpan(
                         source,
                         pos,
@@ -4976,6 +4985,9 @@ final class _BlockEngine {
                         '<center',
                       ))));
     }
+    // A top-level HTML block's lines are one source run: with no container
+    // around it no line starts inside a tab, and line endings are normalized
+    // before parsing. The block reaches this branch only if that changes.
     final List<String>? lines = block._lines;
     if (lines == null) {
       return false;
@@ -4994,12 +5006,11 @@ final class _BlockEngine {
       }
       return (options.detailsBlocks &&
               _startsWithAsciiIgnoreCase(line, pos, '<details')) ||
-          (options.figureBlocks &&
-              _startsWithAsciiIgnoreCase(line, pos, '<figure')) ||
+          (_foldsFigures && _startsWithAsciiIgnoreCase(line, pos, '<figure')) ||
           (options.alignedBlocks &&
               (_startsWithAsciiIgnoreCase(line, pos, '<div') ||
                   (options.resolveHtml &&
-                      options.htmlTagSet == MarkdownHtmlTagSet.engine &&
+                      keepsHtmlElement(options, 'center') &&
                       _startsWithAsciiIgnoreCase(line, pos, '<center'))));
     }
     return false;
@@ -5051,7 +5062,7 @@ final class _BlockEngine {
                 _matchesDetailsOpenSlice(literal, pos, len)) {
               return 1;
             }
-            if (options.figureBlocks) {
+            if (_foldsFigures) {
               if (_isFigureOpenSlice(literal, pos, len)) {
                 return 2;
               }
@@ -5158,7 +5169,7 @@ final class _BlockEngine {
             _matchesDetailsOpenSlice(literal, pos, len, resolveHtml: true)) {
           return (1 << 3) | 1;
         }
-        if (options.figureBlocks) {
+        if (_foldsFigures) {
           if (_isFigureOpenSlice(literal, pos, len)) {
             return (1 << 3) | 2;
           }
@@ -5210,7 +5221,7 @@ final class _BlockEngine {
           return (1 << 3) | 3;
         }
         if (options.alignedBlocks &&
-            options.htmlTagSet == MarkdownHtmlTagSet.engine &&
+            keepsHtmlElement(options, 'center') &&
             _parseCenterOpenSlice(
                   literal,
                   pos,
@@ -5694,9 +5705,7 @@ final class _BlockEngine {
       }
       if (options.resolveHtml &&
           hasHtmlChild &&
-          (options.detailsBlocks ||
-              options.figureBlocks ||
-              options.alignedBlocks)) {
+          (options.detailsBlocks || _foldsFigures || options.alignedBlocks)) {
         children = _extractHtmlContainerExtensions(children);
       }
       if (options.alerts &&
@@ -5763,9 +5772,7 @@ final class _BlockEngine {
       }
       if (options.resolveHtml &&
           hasHtmlChild &&
-          (options.detailsBlocks ||
-              options.figureBlocks ||
-              options.alignedBlocks)) {
+          (options.detailsBlocks || _foldsFigures || options.alignedBlocks)) {
         children = _extractHtmlContainerExtensions(children);
       }
       int taskStateCode = -1;
@@ -5856,9 +5863,7 @@ final class _BlockEngine {
       }
       if (options.resolveHtml &&
           hasHtmlChild &&
-          (options.detailsBlocks ||
-              options.figureBlocks ||
-              options.alignedBlocks)) {
+          (options.detailsBlocks || _foldsFigures || options.alignedBlocks)) {
         children = _extractHtmlContainerExtensions(children);
       }
       final String key =
@@ -5947,9 +5952,7 @@ final class _BlockEngine {
       current = _extractDefinitionLists(current);
     }
     if (_hasTopLevelHtmlBlock &&
-        (options.detailsBlocks ||
-            options.figureBlocks ||
-            options.alignedBlocks)) {
+        (options.detailsBlocks || _foldsFigures || options.alignedBlocks)) {
       current = _extractHtmlContainerExtensions(current);
     }
     return current;
@@ -6375,7 +6378,7 @@ final class _BlockEngine {
         }
       }
 
-      if (options.figureBlocks && b is RawHtmlBlock) {
+      if (_foldsFigures && b is RawHtmlBlock) {
         final _FigureParseAttempt? figureAttempt = _tryParseFigureContainer(
           b,
           blocks,
@@ -6454,7 +6457,7 @@ final class _BlockEngine {
               continue;
             }
           }
-          if (options.htmlTagSet == MarkdownHtmlTagSet.engine) {
+          if (keepsHtmlElement(options, 'center')) {
             final ({
               TableAlignment alignment,
               String? anchorId,

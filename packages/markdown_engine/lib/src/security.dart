@@ -1136,8 +1136,6 @@ const Set<String> _githubAllowedHtmlTags = <String>{
   'span',
   'picture',
   'source',
-  'figure',
-  'figcaption',
 };
 
 /// Phrasing tags [MarkdownHtmlTagSet.engine] keeps beyond GitHub's tag
@@ -1154,7 +1152,12 @@ const Set<String> engineHtmlPhrasingTags = <String>{
 
 /// Block tags [MarkdownHtmlTagSet.engine] keeps beyond GitHub's tag
 /// allowlist, in resolved HTML blocks and in the HTML export.
-const Set<String> engineHtmlBlockTags = <String>{'caption', 'center'};
+const Set<String> engineHtmlBlockTags = <String>{
+  'caption',
+  'center',
+  'figure',
+  'figcaption',
+};
 
 /// Tags the HTML export keeps under [MarkdownHtmlTagSet.engine].
 const Set<String> _engineResolvedHtmlTags = <String>{
@@ -1173,6 +1176,27 @@ Set<String> resolvedHtmlAllowedTags(MarkdownHtmlTagSet tagSet) =>
 /// [tagSet].
 bool isResolvedHtmlTagAllowed(String lowerTag, MarkdownHtmlTagSet tagSet) =>
     resolvedHtmlAllowedTags(tagSet).contains(lowerTag);
+
+/// Whether [o] keeps the element [tag] (lowercase) when it builds the AST
+/// from raw HTML.
+///
+/// With [MarkdownOptions.resolveHtml] off every element is kept. With it on,
+/// the tag set's allowlist decides ([isResolvedHtmlTagAllowed]), the rule the
+/// HTML export filters by, so the AST and the export keep the same elements:
+/// under [MarkdownHtmlTagSet.github] a `<figure>`, `<figcaption>` or
+/// `<center>` is dropped and its content kept in its place, with the
+/// element's attributes, `align` included, dropped with it.
+bool keepsHtmlElement(MarkdownOptions o, String tag) =>
+    !o.resolveHtml || isResolvedHtmlTagAllowed(tag, o.htmlTagSet);
+
+/// Whether the block parser folds Markdown written between `<figure>` and
+/// `</figure>` lines into a figure.
+///
+/// With [MarkdownOptions.resolveHtml] on the tag set decides
+/// ([keepsHtmlElement]) and [MarkdownOptions.figureBlocks] has no effect; with
+/// it off [MarkdownOptions.figureBlocks] decides.
+bool foldsFigureContainers(MarkdownOptions o) =>
+    o.resolveHtml ? keepsHtmlElement(o, 'figure') : o.figureBlocks;
 
 /// The HTML facts that separate the GitHub surfaces, one row per
 /// [MarkdownGithubSurface]; the only code that reads the enum.
@@ -1314,6 +1338,7 @@ const Set<String> _githubImplicitParagraphClosers = <String>{
   'ol',
   'p',
   'pre',
+  'summary',
   'table',
   'ul',
 };
@@ -1836,6 +1861,12 @@ String sanitizeGithubHtmlFragment(
       }
     }
     if (!isAllowed) {
+      // GitHub builds the HTML tree before it filters tags, so a dropped tag
+      // that closes an open `<p>` in the tree builder still closes it, by
+      // the tree builder's own rule, as the AST does.
+      if (htmlTagClosesOpenParagraph(lowerTag)) {
+        closeIfOpenWithin(const <String>{'p'});
+      }
       continue;
     }
 

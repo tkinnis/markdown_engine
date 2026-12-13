@@ -3470,9 +3470,12 @@ const Map<String, List<_HtmlCloseRule>> _openingTagCloseRules =
       'blockquote': _closesParagraph,
       'center': _closesParagraph,
       'details': _closesParagraph,
+      'dialog': _closesParagraph,
+      'dir': _closesParagraph,
       'div': _closesParagraph,
       'dl': _closesParagraph,
       'fieldset': _closesParagraph,
+      'figcaption': _closesParagraph,
       'figure': _closesParagraph,
       'footer': _closesParagraph,
       'h1': _closesParagraphAndHeading,
@@ -3482,13 +3485,18 @@ const Map<String, List<_HtmlCloseRule>> _openingTagCloseRules =
       'h5': _closesParagraphAndHeading,
       'h6': _closesParagraphAndHeading,
       'header': _closesParagraph,
+      'hgroup': _closesParagraph,
       'hr': _closesParagraph,
+      'listing': _closesParagraph,
       'main': _closesParagraph,
+      'menu': _closesParagraph,
       'nav': _closesParagraph,
       'ol': _closesParagraph,
       'p': _closesParagraph,
       'pre': _closesParagraph,
+      'search': _closesParagraph,
       'section': _closesParagraph,
+      'summary': _closesParagraph,
       'table': _closesParagraph,
       'ul': _closesParagraph,
     };
@@ -3750,6 +3758,15 @@ final class _HtmlAstBuilder {
   bool _engineKeepsBlock(String tag) =>
       options.htmlTagSet == MarkdownHtmlTagSet.engine &&
       engineHtmlBlockTags.contains(tag);
+
+  /// Whether [node] is a `<figure>` or `<center>` the tag set drops
+  /// ([keepsHtmlElement]). Its children take its place in the parent and its
+  /// `align` is dropped with it, as the export drops it, so it never makes an
+  /// aligned block; its `id` stays a target, as for every element the tag
+  /// set drops.
+  bool _isDroppedElement(_HtmlElement node) =>
+      (node.tag == 'figure' || node.tag == 'center') &&
+      !keepsHtmlElement(options, node.tag);
 
   HeadingSlugBatch? _localSlugBatch;
   bool _hasHeadings = false;
@@ -4033,11 +4050,9 @@ final class _HtmlAstBuilder {
       }
       if (node is _HtmlElement && _isBlockElement(node)) {
         flushPendingInlines();
-        if ((node.tag == 'div' ||
-                (_resolveHtml &&
-                    node.tag == 'center' &&
-                    !_engineKeepsBlock('center'))) &&
-            _elemAlignment(node.attrs) == TableAlignment.none) {
+        if (_isDroppedElement(node) ||
+            (node.tag == 'div' &&
+                _elemAlignment(node.attrs) == TableAlignment.none)) {
           final String? elemId = _resolveHtml
               ? _extractCleanId(node.attrs)
               : null;
@@ -4224,20 +4239,18 @@ final class _HtmlAstBuilder {
       }
       if (node is _HtmlElement && _isBlockElement(node)) {
         flushPendingInlines();
-        if ((node.tag == 'div' ||
-                node.tag == 'section' ||
-                node.tag == 'article' ||
-                node.tag == 'header' ||
-                node.tag == 'footer' ||
-                node.tag == 'main' ||
-                node.tag == 'aside' ||
-                node.tag == 'nav' ||
-                node.tag == 'fieldset' ||
-                node.tag == 'address' ||
-                (_resolveHtml &&
-                    node.tag == 'center' &&
-                    !_engineKeepsBlock('center'))) &&
-            _elemAlignment(node.attrs) == TableAlignment.none) {
+        if (_isDroppedElement(node) ||
+            ((node.tag == 'div' ||
+                    node.tag == 'section' ||
+                    node.tag == 'article' ||
+                    node.tag == 'header' ||
+                    node.tag == 'footer' ||
+                    node.tag == 'main' ||
+                    node.tag == 'aside' ||
+                    node.tag == 'nav' ||
+                    node.tag == 'fieldset' ||
+                    node.tag == 'address') &&
+                _elemAlignment(node.attrs) == TableAlignment.none)) {
           final String? elemId = _resolveHtml
               ? _extractCleanId(node.attrs)
               : null;
@@ -4898,7 +4911,7 @@ final class _HtmlAstBuilder {
       );
     }
 
-    if (tag == 'figure') {
+    if (tag == 'figure' && keepsHtmlElement(options, 'figure')) {
       return _convertFigure(
         elem,
         idPrefix: idPrefix,
@@ -5042,7 +5055,7 @@ final class _HtmlAstBuilder {
       return HtmlBlockEntry(para);
     }
 
-    if (tag == 'center' && (!_resolveHtml || _engineKeepsBlock('center'))) {
+    if (tag == 'center' && keepsHtmlElement(options, 'center')) {
       final List<MarkdownBlockNode> children = _convertBlockChildren(
         elem.children,
         idPrefix: idPrefix,

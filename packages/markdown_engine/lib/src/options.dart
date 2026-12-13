@@ -119,21 +119,22 @@ enum MarkdownHtmlTagSet {
   /// text without its title, `<cite>`, `<dfn>` and `<u>` keep their text
   /// unstyled, `<center>` does not centre, and a table's `<caption>` text
   /// becomes a paragraph before the table; `<mark>` and `<small>` there
-  /// resolve as they do with `resolveHtml` off.
+  /// resolve as they do with `resolveHtml` off. `<figure>` and
+  /// `<figcaption>` are dropped with their content kept, and an `<img>` left
+  /// at the fragment root is its own paragraph.
   github,
 
-  /// [github]'s allowlist plus the phrasing tags `<abbr>`, `<cite>`,
-  /// `<dfn>`, `<mark>`, `<small>` and `<u>`, a table's `<caption>` and
-  /// `<center>`. In paragraphs, headings and table cells the phrasing tags
-  /// stay tag pairs, as with `resolveHtml` off. When an HTML block is
-  /// resolved into blocks, each of them resolves as it does with
+  /// [github]'s allowlist plus the phrasing tags `<abbr>`, `<cite>`, `<dfn>`,
+  /// `<mark>`, `<small>` and `<u>`, a table's `<caption>`, `<center>`,
+  /// `<figure>` and `<figcaption>`. In paragraphs, headings and table cells the
+  /// phrasing tags stay tag pairs, as with `resolveHtml` off. When an HTML
+  /// block is resolved into blocks, each of them resolves as it does with
   /// `resolveHtml` off, and a table's first `<caption>` becomes a centred
-  /// paragraph directly before the table. Attribute, URL and
-  /// dangerous-element rules are those of [github]. An `id` on a kept
-  /// phrasing tag is an anchor target; in a paragraph, heading or table
-  /// cell the HTML export writes it as an empty `<a id>` before the tag, or
-  /// as an empty `<span id>` inside a link, where an `<a>` cannot nest. An
-  /// `id` on a `<caption>` is not written.
+  /// paragraph directly before the table. Attribute, URL and dangerous-element
+  /// rules are those of [github]. An `id` on a kept phrasing tag is an anchor
+  /// target; in a paragraph, heading or table cell the HTML export writes it as
+  /// an empty `<a id>` before the tag, or as an empty `<span id>` inside a
+  /// link, where an `<a>` cannot nest. An `id` on a `<caption>` is not written.
   engine,
 }
 
@@ -377,14 +378,15 @@ final class MarkdownOptions {
   /// GitHub file rendering.
   ///
   /// Enables GFM, footnotes, alerts, frontmatter, math, heading slugs, gemoji
-  /// shortcodes, `<details>`, `<figure>`, aligned blocks, `<kbd>` and resolved
-  /// raw HTML, with GitHub's slug, footnote-label, math and alert rules and
-  /// the strict URL policy. Highlight, definition lists, superscript,
-  /// subscript, smart punctuation, explicit heading ids and abbreviations stay
-  /// literal text. Raw HTML keeps GitHub's tag set ([htmlTagSet] is fixed to
+  /// shortcodes, `<details>`, aligned blocks, `<kbd>` and resolved raw HTML,
+  /// with GitHub's slug, footnote-label, math and alert rules and the strict
+  /// URL policy. Highlight, definition lists, superscript, subscript, smart
+  /// punctuation, explicit heading ids and abbreviations stay literal text.
+  /// Raw HTML keeps GitHub's tag set ([htmlTagSet] is fixed to
   /// [MarkdownHtmlTagSet.github]) and [sanitizeHtml] is `true`, so the HTML
-  /// export sanitises it as GitHub does. Budgets and URL policies come from
-  /// the parameters.
+  /// export sanitises it as GitHub does: `<figure>`, `<figcaption>` and
+  /// `<center>` follow GitHub's tag set, the tags dropped and their content
+  /// kept. Budgets and URL policies come from the parameters.
   const MarkdownOptions.github({
     this.budgets = const MarkdownBudgets(),
     this.urlPolicy = const MarkdownUrlPolicy.strict(),
@@ -551,7 +553,12 @@ final class MarkdownOptions {
   /// Enables structured `DetailsBlockNode` extraction for `<details>` blocks.
   final bool detailsBlocks;
 
-  /// Enables structured `FigureBlockNode` extraction for `<figure>` blocks.
+  /// With [resolveHtml] `false`, reads Markdown written between `<figure>`
+  /// and `</figure>` lines into a `FigureBlockNode`. A `<figure>` element
+  /// inside one HTML block is a figure either way.
+  ///
+  /// With [resolveHtml] `true` it has no effect: raw HTML is read as one
+  /// stream, and `<figure>` is a figure where [htmlTagSet] keeps it.
   final bool figureBlocks;
 
   /// Enables structured `AlignedBlockNode` extraction for `<div align="...">`.
@@ -580,6 +587,11 @@ final class MarkdownOptions {
 
   /// Tag allowlist applied to raw HTML when [resolveHtml] is `true`; ignored
   /// when it is `false`.
+  ///
+  /// The default tag set is [MarkdownHtmlTagSet.github], so
+  /// `MarkdownOptions(resolveHtml: true)` draws `<figure>` and `<center>` as
+  /// GitHub does; choose [MarkdownHtmlTagSet.engine] to keep figure cards and
+  /// centring.
   ///
   /// [MarkdownOptions.github] and [MarkdownOptions.githubComment] fix it to
   /// [MarkdownHtmlTagSet.github].

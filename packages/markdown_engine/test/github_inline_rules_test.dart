@@ -721,18 +721,23 @@ void main() {
     // Mutation: drop `_demoteInnerAlerts` from the resolved container
     // children; a resolveHtml container then keeps an alert.
     test('containers extracted by resolveHtml demote inner alerts', () {
-      const List<String> sources = <String>[
-        '<details>\n<summary>s</summary>\n\n> [!NOTE]\n> inner\n\n</details>\n',
-        '<div align="center">\n\n> [!NOTE]\n> inner\n\n</div>\n',
-        '<figure>\n\n> [!NOTE]\n> inner\n\n</figure>\n',
-      ];
-      for (final String src in sources) {
+      const String figure = '<figure>\n\n> [!NOTE]\n> inner\n\n</figure>\n';
+      final Map<String, MarkdownOptions> sources = <String, MarkdownOptions>{
+        '<details>\n<summary>s</summary>\n\n> [!NOTE]\n> inner\n\n</details>\n':
+            opts,
+        '<div align="center">\n\n> [!NOTE]\n> inner\n\n</div>\n': opts,
+        figure: opts.copyWith(htmlTagSet: MarkdownHtmlTagSet.engine),
+      };
+      for (final MapEntry<String, MarkdownOptions> src in sources.entries) {
         expect(
-          hasAlert(_engine.parse(src, options: opts).blocks),
+          hasAlert(_engine.parse(src.key, options: src.value).blocks),
           isFalse,
-          reason: src,
+          reason: src.key,
         );
       }
+      // GitHub's tag set drops `<figure>`, so it holds nothing and the
+      // quote between its tags is a top-level alert.
+      expect(hasAlert(_engine.parse(figure, options: opts).blocks), isTrue);
       expect(
         hasAlert(_engine.parse('> [!NOTE]\n> top\n', options: opts).blocks),
         isTrue,

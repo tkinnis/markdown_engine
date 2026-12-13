@@ -13,6 +13,7 @@ import 'entities.dart' show replaceGithubControlCharacters;
 import 'frontmatter.dart';
 import 'inline_parser.dart';
 import 'options.dart';
+import 'security.dart' show foldsFigureContainers;
 import 'unicode.dart';
 
 final class _PrefixedList<T extends MarkdownBlockNode> extends ListBase<T>
@@ -3288,7 +3289,9 @@ final class StreamingMarkdownController {
     MarkdownOptions opts,
   ) {
     if (candidate is HtmlBlockNode) {
-      return opts.detailsBlocks || opts.figureBlocks || opts.alignedBlocks;
+      return opts.detailsBlocks ||
+          foldsFigureContainers(opts) ||
+          opts.alignedBlocks;
     }
     return opts.definitionLists && _holdsDefinitionList(candidate);
   }

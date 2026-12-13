@@ -13,7 +13,12 @@ import 'package:markdown_engine/src/ast.dart'
         resolveHtmlBlockFragment,
         sameHtmlResolutionOptions;
 import 'package:markdown_engine/src/security.dart'
-    show engineHtmlBlockTags, engineHtmlPhrasingTags;
+    show
+        engineHtmlBlockTags,
+        engineHtmlPhrasingTags,
+        foldsFigureContainers,
+        keepsHtmlElement,
+        sanitizeRawHtml;
 import 'package:test/test.dart';
 
 import '../../../tool/src/default_options_golden.dart';
@@ -233,6 +238,52 @@ List<Object?> _outputs(MarkdownDocument doc) => <Object?>[
   for (final HtmlBlockNode h in _htmlBlocks(doc.blocks)) h.resolvedBlocks,
 ];
 
+/// Every block in [blocks] at any depth, an HTML block's resolved blocks and
+/// container children included, parents before their children. With
+/// [intoFigures] false a figure is listed and its children are not.
+Iterable<MarkdownBlockNode> _allBlocks(
+  List<MarkdownBlockNode> blocks, {
+  bool intoFigures = true,
+}) sync* {
+  Iterable<MarkdownBlockNode> walk(List<MarkdownBlockNode> children) =>
+      _allBlocks(children, intoFigures: intoFigures);
+  for (final MarkdownBlockNode b in blocks) {
+    yield b;
+    if (b is FigureBlockNode && !intoFigures) {
+      continue;
+    }
+    switch (b) {
+      case HtmlBlockNode():
+        yield* walk(b.resolvedBlocks);
+      case BlockQuoteNode():
+        yield* walk(b.children);
+      case ListNode():
+        for (final ListItemNode item in b.items) {
+          yield* walk(item.children);
+        }
+      case AlertNode():
+        yield* walk(b.children);
+      case DetailsBlockNode():
+        yield* walk(b.children);
+      case FigureBlockNode():
+        yield* walk(b.children);
+      case AlignedBlockNode():
+        yield* walk(b.children);
+      case FootnoteSectionNode():
+        yield* walk(b.definitions);
+      case FootnoteDefinitionNode():
+        yield* walk(b.children);
+      default:
+        break;
+    }
+  }
+}
+
+/// The block types of [blocks] at any depth, in order.
+List<String> _deepShape(List<MarkdownBlockNode> blocks) => _allBlocks(
+  blocks,
+).map((MarkdownBlockNode b) => '${b.runtimeType}').toList();
+
 void main() {
   group('htmlTagSet option', () {
     // Mutations: default `htmlTagSet` to engine in MarkdownOptions(); leave
@@ -285,16 +336,18 @@ void main() {
       }
     });
 
-    // Mutation: build `_engineResolvedHtmlTags` without spreading
-    // `_githubAllowedHtmlTags`.
-    test('input with none of the eight tags reads as under github', () {
-      final RegExp eight = RegExp(
-        r'<(abbr|caption|center|cite|dfn|mark|small|u)[\s/>]',
+    // Mutations: build `_engineResolvedHtmlTags` without spreading
+    // `_githubAllowedHtmlTags`; write the pattern as a literal list of tag
+    // names that leaves out `figure` (a corpus input holding `<figure>`
+    // reads differently under the two sets).
+    test('input with no engine-only tag reads as under github', () {
+      final RegExp engineOnly = RegExp(
+        '<(${<String>[...engineHtmlPhrasingTags, ...engineHtmlBlockTags].join('|')})[\\s/>]',
         caseSensitive: false,
       );
       int compared = 0;
       for (final MapEntry<String, String> e in corpus.entries) {
-        if (eight.hasMatch(e.value)) {
+        if (engineOnly.hasMatch(e.value)) {
           continue;
         }
         compared++;
@@ -1512,6 +1565,402 @@ void main() {
     );
   });
 
+  group('figure', () {
+    // `<figure>` under each configuration: one figure per input.
+    const Map<String, String> inputs = <String, String>{
+      'compact':
+          '<figure><img src="i.png" alt="a"><figcaption>c</figcaption></figure>\n',
+      'multi-line':
+          '<figure>\n<img src="i.png" alt="a">\n<figcaption>c</figcaption>\n</figure>\n',
+      'multi-block':
+          '<figure>\n\n![a](i.png)\n\n<figcaption>c</figcaption>\n</figure>\n',
+      'multi-block in a quote':
+          '> <figure>\n>\n> ![a](i.png)\n>\n> <figcaption>c</figcaption>\n'
+          '> </figure>\n',
+      'multi-block in a list item':
+          '- <figure>\n\n  ![a](i.png)\n\n  <figcaption>c</figcaption>\n'
+          '  </figure>\n',
+      'multi-block in a footnote':
+          'Note[^1]\n\n[^1]: <figure>\n\n    ![a](i.png)\n\n'
+          '    <figcaption>c</figcaption>\n    </figure>\n',
+      'two children': '<figure><p>one</p><p>two</p></figure>\n',
+      'two children, nested':
+          '<blockquote><figure><p>one</p><p>two</p></figure></blockquote>\n',
+      'aligned, root': '<figure align="center"><p>x</p></figure>\n',
+      'aligned, in a div':
+          '<div><figure align="center"><p>x</p></figure></div>\n',
+      'aligned, in a quote':
+          '<blockquote><figure align="center"><p>x</p></figure></blockquote>\n',
+    };
+
+    /// The dropped `figure` or `center` inputs and the blocks each resolves
+    /// to under the GitHub tag set, ids and spans left out.
+    final Map<String, String> dropped = <String, String>{
+      inputs['aligned, root']!: 'P(x)',
+      inputs['aligned, in a div']!: 'P(x)',
+      inputs['aligned, in a quote']!: 'Quote[P(x)]',
+      _case('center-align'): 'P(Left)',
+      '<blockquote><center align="left">Left</center></blockquote>':
+          'Quote[P(Left)]',
+    };
+
+    MarkdownOptions withFigureBlocks(MarkdownOptions o, bool on) =>
+        o.copyWith(figureBlocks: on);
+
+    final Map<String, MarkdownOptions> githubSets = <String, MarkdownOptions>{
+      for (final bool on in <bool>[true, false]) ...<String, MarkdownOptions>{
+        'github() figureBlocks: $on': withFigureBlocks(_github, on),
+        'githubComment() figureBlocks: $on': withFigureBlocks(
+          const MarkdownOptions.githubComment(),
+          on,
+        ),
+        'MarkdownOptions(resolveHtml: true) figureBlocks: $on':
+            withFigureBlocks(const MarkdownOptions(resolveHtml: true), on),
+      },
+    };
+
+    final Map<String, MarkdownOptions> engineSets = <String, MarkdownOptions>{
+      'engine set': _engineSet,
+      'engine set figureBlocks: false': withFigureBlocks(_engineSet, false),
+    };
+
+    /// Under resolveHtml with the four container options off, nothing but
+    /// the tag set turns on the block parser's top-level finalize hook or
+    /// widens streaming's boundary deferral.
+    const MarkdownOptions engineNoContainers = MarkdownOptions(
+      resolveHtml: true,
+      htmlTagSet: MarkdownHtmlTagSet.engine,
+      figureBlocks: false,
+      detailsBlocks: false,
+      alignedBlocks: false,
+      definitionLists: false,
+    );
+
+    String shape(String source, MarkdownOptions options) => _resolved(
+      source,
+      options,
+    ).replaceAll(RegExp(r'-[hb]\d+|, (zero|L\d+)'), '');
+
+    // Mutations: drop the `resolveHtml` term from `keepsHtmlElement`; read
+    // `figureBlocks` in `foldsFigureContainers` under resolveHtml.
+    test('keepsHtmlElement and foldsFigureContainers truth tables', () {
+      const List<String> dropTags = <String>['figure', 'figcaption', 'center'];
+      for (final MarkdownHtmlTagSet set in MarkdownHtmlTagSet.values) {
+        for (final String tag in <String>[...dropTags, 'div', 'details']) {
+          expect(
+            keepsHtmlElement(MarkdownOptions(htmlTagSet: set), tag),
+            isTrue,
+            reason: '$tag $set without resolveHtml',
+          );
+          expect(
+            keepsHtmlElement(
+              MarkdownOptions(resolveHtml: true, htmlTagSet: set),
+              tag,
+            ),
+            set == MarkdownHtmlTagSet.engine || !dropTags.contains(tag),
+            reason: '$tag $set',
+          );
+        }
+      }
+      for (final MarkdownOptions o in <MarkdownOptions>[
+        _github,
+        const MarkdownOptions.githubComment(),
+      ]) {
+        for (final String tag in dropTags) {
+          expect(keepsHtmlElement(o, tag), isFalse, reason: '$tag $o');
+          expect(
+            keepsHtmlElement(
+              o.copyWith(htmlTagSet: MarkdownHtmlTagSet.engine),
+              tag,
+            ),
+            isTrue,
+            reason: '$tag engine',
+          );
+        }
+      }
+      for (final bool resolveHtml in <bool>[false, true]) {
+        for (final MarkdownHtmlTagSet set in MarkdownHtmlTagSet.values) {
+          for (final bool figureBlocks in <bool>[false, true]) {
+            expect(
+              foldsFigureContainers(
+                MarkdownOptions(
+                  resolveHtml: resolveHtml,
+                  htmlTagSet: set,
+                  figureBlocks: figureBlocks,
+                ),
+              ),
+              resolveHtml ? set == MarkdownHtmlTagSet.engine : figureBlocks,
+              reason:
+                  'resolveHtml: $resolveHtml $set figureBlocks: '
+                  '$figureBlocks',
+            );
+          }
+        }
+      }
+    });
+
+    // Mutations: put `figure` back in `_githubAllowedHtmlTags`; have the
+    // block parser's fold read `figureBlocks`; drop the `figure` clause from
+    // the dropped-element arm of `_convertBlockChildren` (the nested
+    // two-child figure becomes an `AlignedBlockNode`) or of
+    // `_collectTopLevelEntries`.
+    test('the GitHub tag set builds no figure, and the export writes none', () {
+      for (final MapEntry<String, MarkdownOptions> o in githubSets.entries) {
+        for (final MapEntry<String, String> input in inputs.entries) {
+          final MarkdownDocument doc = _engine.parse(
+            input.value,
+            options: o.value,
+          );
+          final List<String> types = _deepShape(doc.blocks);
+          final String html = doc.toHtml();
+          final String reason = '${o.key}, ${input.key}: $types $html';
+          expect(types, isNot(contains('FigureBlockNode')), reason: reason);
+          expect(types, isNot(contains('AlignedBlockNode')), reason: reason);
+          expect(html, isNot(contains('<figure')), reason: reason);
+          expect(html, isNot(contains('<figcaption')), reason: reason);
+          expect(html, isNot(contains('align=')), reason: reason);
+        }
+      }
+    });
+
+    // Mutations: put the dropped-element arm back inside the alignment gate
+    // of `_collectTopLevelEntries` (the root aligned figure and
+    // `center-align` become `AlignedBlockNode`s) or of
+    // `_convertBlockChildren` (the quoted ones do, the root ones stay
+    // paragraphs).
+    test('a dropped figure or center takes its align with it', () {
+      for (final MapEntry<String, MarkdownOptions> o in githubSets.entries) {
+        for (final MapEntry<String, String> input in dropped.entries) {
+          final MarkdownDocument doc = _engine.parse(
+            input.key,
+            options: o.value,
+          );
+          final String reason = '${o.key}, ${input.key}';
+          expect(shape(input.key, o.value), input.value, reason: reason);
+          expect(
+            _deepShape(doc.blocks),
+            isNot(contains('AlignedBlockNode')),
+            reason: reason,
+          );
+          final String html = doc.toHtml();
+          expect(html, isNot(contains('<figure')), reason: reason);
+          expect(html, isNot(contains('<center')), reason: reason);
+          expect(html, isNot(contains('align=')), reason: reason);
+        }
+      }
+    });
+
+    // Mutation: have the block parser's fold, or its container pass at the
+    // top level, in a quote, in a list item or in a footnote, read
+    // `figureBlocks` under resolveHtml (a multi-block figure is no card with
+    // `figureBlocks: false`).
+    test(
+      'the engine tag set builds every figure, and the export writes it',
+      () {
+        for (final MapEntry<String, MarkdownOptions> o
+            in <String, MarkdownOptions>{
+              ...engineSets,
+              'no containers': engineNoContainers,
+            }.entries) {
+          for (final MapEntry<String, String> input in inputs.entries) {
+            final MarkdownDocument doc = _engine.parse(
+              input.value,
+              options: o.value,
+            );
+            final List<String> types = _deepShape(doc.blocks);
+            final String html = doc.toHtml();
+            final String reason = '${o.key}, ${input.key}: $types $html';
+            expect(
+              types.where((String t) => t == 'FigureBlockNode'),
+              hasLength(1),
+              reason: reason,
+            );
+            expect(
+              _allBlocks(
+                doc.blocks,
+                intoFigures: false,
+              ).whereType<ParagraphNode>().where(
+                (ParagraphNode p) => !p.toPlainText().startsWith('Note'),
+              ),
+              isEmpty,
+              reason: '$reason: content outside the figure',
+            );
+            expect(
+              RegExp('<figure[ >]').allMatches(html),
+              hasLength(1),
+              reason: reason,
+            );
+          }
+        }
+      },
+    );
+
+    // Mutation: drop the `resolveHtml` term from `keepsHtmlElement` (with
+    // `resolveHtml` off the AST drops a figure the export keeps).
+    test('the AST and the export agree on every figure', () {
+      for (final MapEntry<String, MarkdownOptions> o
+          in <String, MarkdownOptions>{
+            ...githubSets,
+            ...engineSets,
+            'no containers': engineNoContainers,
+            'MarkdownOptions()': const MarkdownOptions(),
+            'gfm()': const MarkdownOptions.gfm(),
+          }.entries) {
+        for (final MapEntry<String, String> input in <String, String>{
+          ...inputs,
+          'paragraph closed by figure': '<p>a<figure>b</figure>',
+        }.entries) {
+          final MarkdownDocument doc = _engine.parse(
+            input.value,
+            options: o.value,
+          );
+          final int cards = _deepShape(
+            doc.blocks,
+          ).where((String t) => t == 'FigureBlockNode').length;
+          final int tags = RegExp(
+            '<figure[ >]',
+          ).allMatches(doc.toHtml()).length;
+          expect(cards, tags, reason: '${o.key}, ${input.key}');
+        }
+      }
+    });
+
+    // Mutation: have streaming's boundary deferral read `figureBlocks` (with
+    // the four container options off, the stream settles the `<figure>`
+    // line before the full parse folds it).
+    test(
+      'a multi-block figure streamed a line at a time equals the full parse',
+      () {
+        final String source = inputs['multi-block']!;
+        for (final MapEntry<String, MarkdownOptions> o
+            in <String, MarkdownOptions>{
+              'github()': _github,
+              ...engineSets,
+              'no containers': engineNoContainers,
+            }.entries) {
+          final StreamingMarkdownController stream =
+              StreamingMarkdownController(options: o.value);
+          final List<String> lines = source.split('\n');
+          for (int i = 0; i < lines.length; i++) {
+            stream.append(i == lines.length - 1 ? lines[i] : '${lines[i]}\n');
+          }
+          final MarkdownDocument streamed = stream.finish();
+          final MarkdownDocument full = _engine.parse(source, options: o.value);
+          expect(
+            _deepShape(streamed.blocks),
+            _deepShape(full.blocks),
+            reason: o.key,
+          );
+          expect(streamed.toHtml(), full.toHtml(), reason: o.key);
+          expect(
+            _deepShape(full.blocks).contains('FigureBlockNode'),
+            o.value.htmlTagSet == MarkdownHtmlTagSet.engine,
+            reason: o.key,
+          );
+        }
+      },
+    );
+
+    // Mutations: have the block parser's figure-open detection or container
+    // state read `figureBlocks` (with `figureBlocks: false` under the engine
+    // tag set, the lines inside the figure are recorded as resumable
+    // boundaries and an edit there reparses as if no figure were open);
+    // leave `foldsFigureContainers` out of the top-level finalize hook's
+    // flag (with the four container options off the hook never runs, so the
+    // same happens).
+    test('an edit inside a multi-block figure equals the full parse', () {
+      const String before =
+          'Intro.\n\n<figure>\n\n![a](i.png)\n\n'
+          '<figcaption>c</figcaption>\n</figure>\n\nAfter.\n';
+      final String after = before.replaceFirst('![a]', '![b]');
+      const IncrementalMarkdownParser inc = IncrementalMarkdownParser();
+      for (final MapEntry<String, MarkdownOptions> o
+          in <String, MarkdownOptions>{
+            'github()': _github,
+            ...engineSets,
+            'no containers': engineNoContainers,
+          }.entries) {
+        final MarkdownDocument previous = _engine.parse(
+          before,
+          options: o.value,
+        );
+        final MarkdownDocument edited = inc
+            .parseIncremental(
+              after,
+              previousDocument: previous,
+              options: o.value,
+            )
+            .document;
+        final MarkdownDocument full = _engine.parse(after, options: o.value);
+        expect(
+          _deepShape(edited.blocks),
+          _deepShape(full.blocks),
+          reason: o.key,
+        );
+        expect(edited.toHtml(), full.toHtml(), reason: o.key);
+        expect(
+          _deepShape(full.blocks).contains('FigureBlockNode'),
+          o.value.htmlTagSet == MarkdownHtmlTagSet.engine,
+          reason: o.key,
+        );
+      }
+    });
+
+    // Mutations: remove `figure`, `center`, `figcaption`, `summary` or any
+    // other name of the HTML5 list from the HTML tree builder's opening-tag
+    // close rules (the AST keeps `b` in the paragraph); skip a dropped tag
+    // before its paragraph closure, or have the export's dropped-tag closure
+    // read the GitHub allowlist's paragraph closers, which hold no `center`
+    // or `section` (the export keeps `b` in the paragraph the AST closes);
+    // remove `summary` from those closers (the same, for a kept tag). Remove
+    // `figure` from `sanitizeRawHtml`'s allowlist.
+    test('every HTML5 paragraph closer closes a paragraph in the AST and the '
+        'export alike, and figure passes sanitizeRawHtml', () {
+      // The start tags HTML5's in-body rules close an open `<p>` for, each
+      // read with block content.
+      const List<String> closers = <String>[
+        'address', 'article', 'aside', 'blockquote', 'center', 'details',
+        'dialog', 'dir', 'div', 'dl', 'fieldset', 'figcaption', 'figure',
+        'footer', 'h1', 'h6', 'header', 'hgroup', 'listing', 'main',
+        'menu', 'nav', 'ol', 'p', 'pre', 'search', 'section', 'summary',
+        'ul', //
+      ];
+      for (final MapEntry<String, MarkdownOptions> o
+          in <String, MarkdownOptions>{
+            'github()': _github,
+            'engine set': _engineSet,
+          }.entries) {
+        for (final String tag in closers) {
+          final String source = '<p>a<$tag>b</$tag>';
+          final String reason = '${o.key}, $tag';
+          final List<MarkdownBlockNode> resolved = _htmlBlock(
+            source,
+            o.value,
+          ).resolvedBlocks;
+          expect(resolved.first, isA<ParagraphNode>(), reason: reason);
+          expect(
+            (resolved.first as ParagraphNode).toPlainText(),
+            'a',
+            reason: reason,
+          );
+          final String html = _engine.parse(source, options: o.value).toHtml();
+          expect(html, startsWith('<p>a</p>'), reason: reason);
+          if (!keepsHtmlElement(o.value, tag)) {
+            expect(html, '<p>a</p>b\n', reason: reason);
+            expect(shape(source, o.value), 'P(a), P(b)', reason: reason);
+          }
+        }
+      }
+      expect(
+        sanitizeRawHtml(
+          '<figure><img src="i.png"><figcaption>c</figcaption></figure>',
+          const MarkdownUrlPolicy(),
+        ),
+        allOf(contains('<figure>'), contains('<figcaption>')),
+      );
+    });
+  });
+
   group('one owner across paths', () {
     MarkdownOptions on(MarkdownHtmlTagSet set) =>
         MarkdownOptions(resolveHtml: true, htmlTagSet: set);
@@ -1543,9 +1992,11 @@ void main() {
       const Set<String> githubBlockPhrasing = <String>{'mark', 'small'};
       for (final String tag in union) {
         final bool phrasing = engineHtmlPhrasingTags.contains(tag);
-        final String block = tag == 'caption'
-            ? '<div>$_t</div>'
-            : '<div>${open(tag)}kept</$tag></div>';
+        final String block = switch (tag) {
+          'caption' => '<div>$_t</div>',
+          'figcaption' => '<div><figure>${open(tag)}kept</$tag></figure></div>',
+          _ => '<div>${open(tag)}kept</$tag></div>',
+        };
         for (final MarkdownHtmlTagSet set in MarkdownHtmlTagSet.values) {
           final bool engine = set == MarkdownHtmlTagSet.engine;
           final String exported = _engine
