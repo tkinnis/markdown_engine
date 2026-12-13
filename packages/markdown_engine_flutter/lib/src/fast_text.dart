@@ -47,6 +47,12 @@ import 'package:flutter/services.dart'
         PointerExitEventListener,
         SystemMouseCursors;
 import 'package:flutter/widgets.dart';
+// ignore: implementation_imports
+import 'package:markdown_engine/src/unicode_bidi.dart'
+    show
+        firstStrongDirection,
+        neutralContextDirection,
+        neutralContextEuropeanNumber;
 
 import 'find_highlight.dart';
 import 'row_repaint.dart'
@@ -1945,6 +1951,12 @@ bool _isPotentialRtlCodeUnit(int cu) {
       cu == 0xD83B;
 }
 
+/// [_isPotentialRtlCodeUnit], the prefilter that admits every code unit of
+/// an R, AL or AN code point, for tests.
+@visibleForTesting
+bool debugIsPotentialRtlCodeUnit(int codeUnit) =>
+    _isPotentialRtlCodeUnit(codeUnit);
+
 bool _hasRtlCodeUnit(String text) =>
     _hasRtlCodeUnitInRange(text, 0, text.length);
 
@@ -1964,54 +1976,23 @@ bool _isBidiControlCodeUnit(int cu) =>
     (cu >= 0x202A && cu <= 0x202E) ||
     (cu >= 0x2066 && cu <= 0x2069);
 
-int _strongBidiDirOfCodePoint(int cp) {
-  if ((cp >= 0x41 && cp <= 0x5A) ||
-      (cp >= 0x61 && cp <= 0x7A) ||
-      cp == 0x200E ||
-      cp == 0x202A ||
-      cp == 0x202D ||
-      cp == 0x2066) {
-    return 1;
-  }
-  if (cp == 0x200F ||
-      cp == 0x061C ||
-      cp == 0x202B ||
-      cp == 0x202E ||
-      cp == 0x2067) {
-    return -1;
-  }
-  if ((cp >= 0x0590 && cp <= 0x08FF && cp != 0x060C) ||
-      (cp >= 0xFB1D && cp <= 0xFDFF && cp != 0xFD3E && cp != 0xFD3F) ||
-      (cp >= 0xFE70 && cp <= 0xFEFC) ||
-      (cp >= 0x10800 && cp <= 0x10FFF) ||
-      (cp >= 0x1E800 && cp <= 0x1EFFF)) {
-    return -1;
-  }
-  if ((cp >= 0x00C0 && cp <= 0x00D6) ||
-      (cp >= 0x00D8 && cp <= 0x00F6) ||
-      (cp >= 0x00F8 && cp <= 0x02AF) ||
-      (cp >= 0x0370 && cp <= 0x058F) ||
-      (cp >= 0x0900 && cp <= 0x1FFF) ||
-      (cp >= 0x3040 && cp <= 0xA48F) ||
-      (cp >= 0xA4D0 && cp <= 0xD7FF) ||
-      (cp >= 0xF900 && cp <= 0xFAFF) ||
-      (cp >= 0xFF21 && cp <= 0xFF3A) ||
-      (cp >= 0xFF41 && cp <= 0xFF5A) ||
-      (cp >= 0xFF66 && cp <= 0xFFDC) ||
-      (cp >= 0x10000 && cp <= 0x107FF) ||
-      (cp >= 0x11000 && cp <= 0x1E7FF) ||
-      (cp >= 0x20000 && cp <= 0x3FFFF)) {
-    return 1;
-  }
-  return 0;
-}
-
+/// The direction rule N1 gives the placeholder at [phOffset] in
+/// [plainText]: the direction of its two neighbours when they agree, else
+/// [paragraphDirection].
+///
+/// Each neighbour is the nearest code point on its side, within the line,
+/// whose [neutralContextDirection] is not 0. A European number there takes
+/// the direction rule W7 gives it: the last strong letter's before the
+/// placeholder, an R or AL leaving it a number that counts as R, else the
+/// paragraph direction.
 TextDirection _resolvePlaceholderDirection(
   String plainText,
   int phOffset,
   TextDirection paragraphDirection,
 ) {
-  int prevStrong = 0;
+  final int paragraph = paragraphDirection == TextDirection.rtl ? -1 : 1;
+  int prevContext = 0;
+  int strongBefore = 0;
   for (int i = phOffset - 1; i >= 0; i--) {
     final int cu = plainText.codeUnitAt(i);
     if (cu == 0x0A) {
@@ -2025,23 +2006,26 @@ TextDirection _resolvePlaceholderDirection(
         i--;
       }
     }
-    final int dir = _strongBidiDirOfCodePoint(cp);
-    if (dir != 0) {
-      prevStrong = dir;
+    if (prevContext == 0) {
+      prevContext = neutralContextDirection(cp);
+      if (prevContext == 0) {
+        continue;
+      }
+    }
+    strongBefore = firstStrongDirection(cp);
+    if (strongBefore != 0) {
       break;
     }
   }
+  final int europeanNumber = strongBefore != 0 ? strongBefore : paragraph;
+  final int prevStrong = prevContext == neutralContextEuropeanNumber
+      ? europeanNumber
+      : prevContext;
 
   int nextStrong = 0;
   for (int i = phOffset + 1; i < plainText.length; i++) {
     final int cu = plainText.codeUnitAt(i);
     if (cu == 0x0A) {
-      break;
-    }
-    if (cu >= 0x30 && cu <= 0x39) {
-      nextStrong = prevStrong != 0
-          ? prevStrong
-          : (paragraphDirection == TextDirection.rtl ? -1 : 1);
       break;
     }
     int cp = cu;
@@ -2052,9 +2036,11 @@ TextDirection _resolvePlaceholderDirection(
         i++;
       }
     }
-    final int dir = _strongBidiDirOfCodePoint(cp);
-    if (dir != 0) {
-      nextStrong = dir;
+    final int context = neutralContextDirection(cp);
+    if (context != 0) {
+      nextStrong = context == neutralContextEuropeanNumber
+          ? europeanNumber
+          : context;
       break;
     }
   }
@@ -2065,6 +2051,9 @@ TextDirection _resolvePlaceholderDirection(
   return paragraphDirection;
 }
 
+/// Whether [plainText] between [start] and [end] holds a line break or a
+/// code point whose [neutralContextDirection] is [targetDir]'s; a European
+/// number matches neither direction.
 bool _hasStrongDirInRange(
   String plainText,
   int start,
@@ -2085,12 +2074,22 @@ bool _hasStrongDirInRange(
         i++;
       }
     }
-    if (_strongBidiDirOfCodePoint(cp) == want) {
+    if (neutralContextDirection(cp) == want) {
       return true;
     }
   }
   return false;
 }
+
+/// [_hasStrongDirInRange], the run-break scan of the placeholder
+/// permutation, for tests.
+@visibleForTesting
+bool debugHasStrongDirInRange(
+  String plainText,
+  int start,
+  int end,
+  TextDirection targetDir,
+) => _hasStrongDirInRange(plainText, start, end, targetDir);
 
 bool _isDigitCodeUnit(int cu) =>
     (cu >= 0x30 && cu <= 0x39) ||

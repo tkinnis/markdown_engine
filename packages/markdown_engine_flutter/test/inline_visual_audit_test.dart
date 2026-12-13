@@ -203,6 +203,106 @@ Rect _semanticsLogicalRect(WidgetTester tester, SemanticsNode node) {
   );
 }
 
+/// One item of a paragraph as a browser recording drew it: the text (null
+/// for the paragraph's one keycap), which occurrence of that text, and the
+/// recorded left and right edge in px.
+typedef _RecordedItem = (
+  String? text,
+  int occurrence,
+  double left,
+  double right,
+);
+
+/// The global rect spanning every box of the [occurrence]th [text] in
+/// [plain], the layout text of [rp].
+Rect _textRect(RenderParagraph rp, String plain, String text, int occurrence) {
+  int start = -1;
+  for (int i = 0; i <= occurrence; i++) {
+    start = plain.indexOf(text, start + 1);
+  }
+  expect(start, isNonNegative, reason: 'occurrence $occurrence of $text');
+  final List<TextBox> boxes = rp.getBoxesForSelection(
+    TextSelection(baseOffset: start, extentOffset: start + text.length),
+  );
+  expect(boxes, isNotEmpty, reason: text);
+  Rect rect = boxes.first.toRect();
+  for (final TextBox box in boxes.skip(1)) {
+    rect = rect.expandToInclude(box.toRect());
+  }
+  return rect.shift(rp.localToGlobal(Offset.zero));
+}
+
+/// Pumps [source] in a left-to-right view with [options] and checks the
+/// paragraph holding the first named item of [items] against a browser
+/// recording: U+200F flanks a placeholder in its layout text exactly when
+/// [flanked], U+200E flanks one when [ltrFlanked] and no U+200E is written
+/// otherwise, and the items follow each other from left to right as the
+/// recording orders them. A null name stands for the widget whose text is
+/// [atom], and a name in [widgetTexts] for the widget with that text.
+Future<void> _expectRecordedParagraph(
+  WidgetTester tester, {
+  required String source,
+  required bool flanked,
+  required List<_RecordedItem> items,
+  bool ltrFlanked = false,
+  String? atom,
+  Set<String> widgetTexts = const <String>{},
+  MarkdownOptions options = const MarkdownOptions.github(),
+}) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: MarkdownView(source, options: options, selectable: false),
+      ),
+    ),
+  );
+  await tester.pump();
+
+  final String needle = items
+      .firstWhere(
+        (_RecordedItem item) =>
+            item.$1 != null && !widgetTexts.contains(item.$1),
+      )
+      .$1!;
+  final RenderParagraph rp = _findParagraphContaining(tester, needle);
+  final String plain = rp.text.toPlainText(includeSemanticsLabels: false);
+  expect(
+    plain.contains('\u200F\uFFFC\u200F'),
+    flanked,
+    reason: '$source: U+200F flanks in the layout text',
+  );
+  if (ltrFlanked) {
+    expect(
+      plain,
+      contains('\u200E\uFFFC\u200E'),
+      reason: '$source: U+200E flanks in the layout text',
+    );
+  } else {
+    expect(plain, isNot(contains('\u200E')), reason: source);
+  }
+
+  final List<_RecordedItem> recorded = List<_RecordedItem>.of(items)
+    ..sort((_RecordedItem a, _RecordedItem b) => a.$3.compareTo(b.$3));
+  final List<Rect> measured = <Rect>[
+    for (final _RecordedItem item in recorded)
+      if (item.$1 == null)
+        tester.getRect(find.text(atom!))
+      else if (widgetTexts.contains(item.$1))
+        tester.getRect(find.text(item.$1!))
+      else
+        _textRect(rp, plain, item.$1!, item.$2),
+  ];
+  for (int i = 1; i < measured.length; i++) {
+    expect(
+      measured[i - 1].right,
+      lessThanOrEqualTo(measured[i].left + 1.0),
+      reason:
+          '$source: ${recorded[i - 1].$1 ?? atom} is left of '
+          '${recorded[i].$1 ?? atom} in the recording',
+    );
+  }
+}
+
 void main() {
   group('nested <kbd> cap and non-compounding font size', () {
     // Mutations:
@@ -639,10 +739,17 @@ void main() {
       },
     );
 
+    // An Arabic-led paragraph is right to left under GitHub's `dir="auto"`,
+    // so each label sits left of the Arabic word before it, with Latin text
+    // after it too (Chromium with GitHub's CSS draws `مرجع<kbd>K</kbd> end.`
+    // with the keycap at 553-570 px, the word at 570-600 and `end` at
+    // 522-549 in a 600 px article).
+    //
     // Mutation: share the outer `_InlineBuildAccumulator` when building nested
     // `<kbd>`, `<sup>`, or `<abbr>` children -> inner Latin `'K'`/`'S'`/`'A'`
-    // overwrites `lastStrongBidiDir` to `+1` before flanking the outer
-    // `WidgetSpan`.
+    // becomes the context before the outer `WidgetSpan`, which agrees with
+    // the Latin `end` after it, so the rows ending in ` end.` lose their
+    // flank and the label moves right of the word.
     testWidgets(
       'flanks <kbd>, <sup>, and <abbr> with Latin labels after RTL word in TextDirection.ltr',
       (WidgetTester tester) async {
@@ -650,6 +757,9 @@ void main() {
           ('مرجع<kbd>K</kbd>.', 'K'),
           ('مرجع<sup>S</sup>.', 'S'),
           ('مرجع<abbr title="t">A</abbr>.', 'A'),
+          ('مرجع<kbd>K</kbd> end.', 'K'),
+          ('مرجع<sup>S</sup> end.', 'S'),
+          ('مرجع<abbr title="t">A</abbr> end.', 'A'),
         ]) {
           await tester.pumpWidget(
             MaterialApp(
@@ -687,9 +797,391 @@ void main() {
         }
       },
     );
+
+    // Each row is one paragraph as Chromium draws it with GitHub's CSS in a
+    // 600 px article: the left and right edge of each named item, in px
+    // from the article's left edge, a null name standing for the keycap. A
+    // row recorded under `dir="auto"` that GitHub lays out right to left (an
+    // Arabic-led paragraph) holds where the engine's left-to-right layout
+    // must put the keycap relative to its neighbours: inside their
+    // right-to-left run, which the flank marks do.
+    //
+    // Mutations:
+    // (a) an Arabic number gives the neutral context 0 (before the keycap,
+    //     or after it) -> the first row, or the second, loses its U+200F
+    //     flank;
+    // (b) a European number counts as R whatever strong letter precedes it
+    //     -> the third row gains a flank and its keycap moves right of the
+    //     Hebrew word;
+    // (c) the flank reads the context before the keycap alone -> the fifth
+    //     and sixth rows gain a flank and the keycap moves left of the
+    //     right-to-left word or digits before it;
+    // (d) the paragraph direction is the laid-out direction rather than the
+    //     first strong letter -> the two Arabic-led rows lose their flank and
+    //     the keycap moves right of the Arabic word;
+    // (e) a European number after the keycap resolves by the paragraph
+    //     direction rather than by the strong letter before it (rule W7)
+    //     -> the `123` row loses its flank;
+    // (f) rule W7 reads no strong letter from an earlier text, here the
+    //     emphasis before the digits -> the `**שלום**` row loses its flank;
+    // (g) a line break leaves the keycaps waiting before it to the text
+    //     after it -> the first line-break row gains a flank from the next
+    //     line's Hebrew and its keycap moves left of the Hebrew word;
+    // (h) a line break keeps the context before it -> the second
+    //     line-break row's keycap, at the line start, takes the Hebrew of
+    //     the line before as its context, gains a flank and moves right of
+    //     the Hebrew word after it;
+    // (i) a line break keeps the last strong letter -> the `123` at the
+    //     start of the third line-break row takes the Hebrew of the line
+    //     before by rule W7, so the keycap after it gains a flank and moves
+    //     right of the Hebrew word after it.
+    testWidgets(
+      'flanks a keycap when its two neighbours resolve it by rule N1, Arabic '
+      'numbers counting as right-to-left and European numbers by rule W7, '
+      'against the laid-out direction',
+      (WidgetTester tester) async {
+        for (final (String source, bool flanked, List<_RecordedItem> items)
+            in const <(String, bool, List<_RecordedItem>)>[
+              (
+                'Hello ١٢٣ <kbd>x</kbd> שלום',
+                true,
+                <_RecordedItem>[
+                  ('שלום', 0, 41, 73),
+                  (null, 0, 77, 94),
+                  ('١٢٣', 0, 99, 124),
+                ],
+              ),
+              (
+                'Hello שלום <kbd>x</kbd> ١٢٣',
+                true,
+                <_RecordedItem>[
+                  ('١٢٣', 0, 41, 66),
+                  (null, 0, 71, 87),
+                  ('שלום', 0, 92, 124),
+                ],
+              ),
+              (
+                'Hello ۱۲۳ <kbd>x</kbd> שלום',
+                false,
+                <_RecordedItem>[
+                  ('۱۲۳', 0, 41, 66),
+                  (null, 0, 71, 87),
+                  ('שלום', 0, 92, 124),
+                ],
+              ),
+              (
+                'שלום ۱۲۳ <kbd>x</kbd> שלום',
+                true,
+                <_RecordedItem>[
+                  ('שלום', 1, 0, 32),
+                  (null, 0, 37, 53),
+                  ('۱۲۳', 0, 58, 83),
+                  ('שלום', 0, 87, 120),
+                ],
+              ),
+              (
+                'Hello שלום <kbd>x</kbd>',
+                false,
+                <_RecordedItem>[('שלום', 0, 41, 73), (null, 0, 77, 94)],
+              ),
+              (
+                'Hello ١٢٣ <kbd>x</kbd>',
+                false,
+                <_RecordedItem>[('١٢٣', 0, 41, 66), (null, 0, 71, 87)],
+              ),
+              (
+                '۱۲۳ <kbd>x</kbd>',
+                false,
+                <_RecordedItem>[('۱۲۳', 0, 0, 25), (null, 0, 30, 47)],
+              ),
+              (
+                'مرحبا <kbd>x</kbd>',
+                true,
+                <_RecordedItem>[(null, 0, 549, 565), ('مرحبا', 0, 570, 600)],
+              ),
+              (
+                'مرحبا ۱۲۳ <kbd>x</kbd>',
+                true,
+                <_RecordedItem>[
+                  (null, 0, 519, 536),
+                  ('۱۲۳', 0, 540, 565),
+                  ('مرحبا', 0, 570, 600),
+                ],
+              ),
+              (
+                'Hello שלום <kbd>x</kbd> 123',
+                true,
+                <_RecordedItem>[
+                  ('123', 0, 41, 68),
+                  (null, 0, 72, 89),
+                  ('שלום', 0, 93, 125),
+                ],
+              ),
+              (
+                'Hello **שלום** ۱۲۳ <kbd>x</kbd> שלום',
+                true,
+                <_RecordedItem>[
+                  ('שלום', 1, 41, 73),
+                  (null, 0, 77, 94),
+                  ('۱۲۳', 0, 99, 124),
+                  ('שלום', 0, 128, 162),
+                ],
+              ),
+              // Two lines: the items listed are those of the keycap's line.
+              (
+                'Hello שלום <kbd>x</kbd>\\\nשלום',
+                false,
+                <_RecordedItem>[('שלום', 0, 41, 73), (null, 0, 77, 94)],
+              ),
+              (
+                'Hello שלום\\\n<kbd>x</kbd> שלום',
+                false,
+                <_RecordedItem>[(null, 0, 0, 17), ('שלום', 1, 21, 53)],
+              ),
+              (
+                'Hello שלום\\\n123 <kbd>x</kbd> שלום',
+                false,
+                <_RecordedItem>[
+                  ('123', 0, 0, 27),
+                  (null, 0, 31, 48),
+                  ('שלום', 1, 52, 84),
+                ],
+              ),
+            ]) {
+          await _expectRecordedParagraph(
+            tester,
+            source: source,
+            flanked: flanked,
+            items: items,
+            atom: 'x',
+          );
+        }
+      },
+    );
+
+    // A keycap led by a Latin label decides the paragraph direction as
+    // GitHub's `dir="auto"` reads it, from the text inside the `kbd`:
+    // Chromium with GitHub's CSS in a 600 px `dir="auto"` article lays the
+    // paragraph out left to right, with the keycap after the Arabic word on
+    // its right.
+    //
+    // Mutation: recordAtomContent ignores the child's first strong letter
+    // -> the Arabic word decides a right-to-left paragraph, both keycaps
+    // gain a U+200F flank and the second one moves left of the Arabic word.
+    testWidgets(
+      'reads the paragraph direction from the first strong letter inside a '
+      'keycap',
+      (WidgetTester tester) async {
+        await _expectRecordedParagraph(
+          tester,
+          source: '<kbd>K</kbd> مرحبا <kbd>x</kbd>',
+          flanked: false,
+          items: const <_RecordedItem>[
+            ('K', 0, 0, 17),
+            ('مرحبا', 0, 21, 51),
+            ('x', 0, 56, 73),
+          ],
+          widgetTexts: const <String>{'K', 'x'},
+        );
+      },
+    );
+
+    // GitHub draws a footnote reference as `<sup><a>1</a></sup>`, whose
+    // label is a European number in the text run: rule W7 leaves it a
+    // number after a right-to-left letter, so it sits in that letter's
+    // right-to-left run, left of the word, whatever follows it, and makes it
+    // left to right after a Latin letter or with no strong letter before it
+    // in a left-to-right paragraph, even with Arabic digits between.
+    // Each row's rects are Chromium's with GitHub's CSS in a 600 px
+    // `dir="auto"` article, `[1]` standing for the reference.
+    //
+    // Mutations:
+    // (a) flank a footnote reference as a neutral atom resolved from both
+    //     neighbours -> the first two rows lose their flank and each
+    //     reference moves right of the right-to-left word;
+    // (b) a reference whose direction is the laid-out one takes no marks
+    //     after a right-to-left context -> the last two rows lose their
+    //     U+200E flank and the reference moves into the right-to-left run,
+    //     between the Hebrew word and the Arabic digits;
+    // (c) a reference does not set the context after the keycaps waiting
+    //     before it -> the keycap of the fifth row takes the Hebrew after
+    //     the reference as that context, gains a U+200F flank and moves
+    //     into the right-to-left run;
+    // (d) the firstStrongLetter branch drops markLaidOut -> the sixth row,
+    //     whose line break leaves no strong letter before the reference,
+    //     loses its U+200E flank and the reference moves into the
+    //     right-to-left run, between the Arabic digits and the Hebrew word;
+    // (e) a deferred reference drops markLaidOut -> the last row, with no
+    //     strong letter at all, loses its U+200E flank, rule N1 makes the
+    //     reference right to left between the two Arabic numbers, and the
+    //     two numbers swap round it.
+    testWidgets(
+      'flanks a footnote reference as the European number GitHub draws',
+      (WidgetTester tester) async {
+        for (final (
+              String source,
+              bool flanked,
+              bool ltrFlanked,
+              List<_RecordedItem> items,
+            )
+            in const <(String, bool, bool, List<_RecordedItem>)>[
+              (
+                'Alpha مرجع[^1].\n\n[^1]: Note\n',
+                true,
+                false,
+                <_RecordedItem>[
+                  ('Alpha', 0, 0, 41),
+                  ('[1]', 0, 45, 59),
+                  ('مرجع', 0, 59, 89),
+                  ('.', 0, 89, 93),
+                ],
+              ),
+              (
+                'Hello שלום[^1] world\n\n[^1]: Note\n',
+                true,
+                false,
+                <_RecordedItem>[
+                  ('Hello', 0, 0, 36),
+                  ('[1]', 0, 41, 54),
+                  ('שלום', 0, 54, 86),
+                  ('world', 0, 91, 129),
+                ],
+              ),
+              (
+                'Hello שלום <kbd>x</kbd>[^1] world\n\n[^1]: Note\n',
+                true,
+                false,
+                <_RecordedItem>[
+                  ('Hello', 0, 0, 36),
+                  ('[1]', 0, 41, 54),
+                  ('x', 0, 54, 71),
+                  ('שלום', 0, 76, 108),
+                  ('world', 0, 112, 150),
+                ],
+              ),
+              (
+                'Hello ١٢٣[^1] שלום\n\n[^1]: Note\n',
+                false,
+                true,
+                <_RecordedItem>[
+                  ('Hello', 0, 0, 36),
+                  ('١٢٣', 0, 41, 66),
+                  ('[1]', 0, 66, 80),
+                  ('שלום', 0, 84, 116),
+                ],
+              ),
+              (
+                'Hello ١٢٣ <kbd>x</kbd>[^1] שלום\n\n[^1]: Note\n',
+                false,
+                true,
+                <_RecordedItem>[
+                  ('Hello', 0, 0, 36),
+                  ('١٢٣', 0, 41, 66),
+                  ('x', 0, 71, 87),
+                  ('[1]', 0, 87, 101),
+                  ('שלום', 0, 105, 137),
+                ],
+              ),
+              // Two lines: the items listed are those of the reference's
+              // line.
+              (
+                'Hello\\\n١٢٣[^1] שלום\n\n[^1]: Note\n',
+                false,
+                true,
+                <_RecordedItem>[
+                  ('١٢٣', 0, 0, 25),
+                  ('[1]', 0, 25, 39),
+                  ('שלום', 0, 43, 75),
+                ],
+              ),
+              (
+                '١٢٣[^1] ١٢٣\n\n[^1]: Note\n',
+                false,
+                true,
+                <_RecordedItem>[
+                  ('١٢٣', 0, 0, 25),
+                  ('[1]', 0, 25, 39),
+                  ('١٢٣', 1, 43, 68),
+                ],
+              ),
+            ]) {
+          await _expectRecordedParagraph(
+            tester,
+            source: source,
+            flanked: flanked,
+            ltrFlanked: ltrFlanked,
+            items: items,
+            widgetTexts: const <String>{'[1]', 'x'},
+          );
+        }
+      },
+    );
   });
 
   group('RTL multi-WidgetSpan placement', () {
+    // Chromium with GitHub's CSS in a 600 px article draws each row's digits,
+    // two keycaps and Hebrew word at these px edges: rule W7 makes the
+    // European digits after `Hello` left to right, so both keycaps, between
+    // them and the Hebrew word, take the paragraph direction and keep their
+    // logical order. In the last row the European digits follow the keycaps
+    // and Arabic digits precede them: rule W7 reads the strong letter before
+    // the keycaps, `Hello`, not the Arabic number, so the digits after them
+    // are left to right, the keycaps' neighbours disagree and they take the
+    // paragraph direction.
+    //
+    // Mutations:
+    // (a) the permutation's backward scan counts a European number as R
+    //     -> it resolves both keycaps of the first row right to left and
+    //     swaps their slots;
+    // (b) the forward scan counts a European number as R, or (c) resolves
+    //     it by the context before the keycap (the Arabic number) rather
+    //     than by the strong letter -> both keycaps of the last row resolve
+    //     right to left and swap their slots.
+    testWidgets(
+      'keeps two keycaps next to European digits that a Latin word makes '
+      'left to right in logical order by rule W7',
+      (WidgetTester tester) async {
+        for (final (String source, List<_RecordedItem> items)
+            in const <(String, List<_RecordedItem>)>[
+              (
+                'Hello ۱۲۳ <kbd>x</kbd> <kbd>y</kbd> שלום',
+                <_RecordedItem>[
+                  ('۱۲۳', 0, 41, 66),
+                  ('x', 0, 71, 87),
+                  ('y', 0, 92, 109),
+                  ('שלום', 0, 113, 145),
+                ],
+              ),
+              (
+                'Hello 123 <kbd>x</kbd> <kbd>y</kbd> שלום',
+                <_RecordedItem>[
+                  ('123', 0, 41, 68),
+                  ('x', 0, 72, 89),
+                  ('y', 0, 93, 110),
+                  ('שלום', 0, 115, 147),
+                ],
+              ),
+              (
+                'Hello ١٢٣ <kbd>x</kbd> <kbd>y</kbd> 456',
+                <_RecordedItem>[
+                  ('١٢٣', 0, 41, 66),
+                  ('x', 0, 71, 87),
+                  ('y', 0, 92, 109),
+                  ('456', 0, 113, 140),
+                ],
+              ),
+            ]) {
+          await _expectRecordedParagraph(
+            tester,
+            source: source,
+            flanked: false,
+            items: items,
+            widgetTexts: const <String>{'x', 'y'},
+          );
+        }
+      },
+    );
+
     // Mutation: skip `_remapRtlInlineChildren` in `_SafeRenderParagraph.performLayout`
     // -> `[1]` and `[2]` swap slots, failing `badge1.left >= secondRight - 2.0`,
     // `badge2.right <= secondLeft + 2.0`, `getBoxesForSelection` agreement, and

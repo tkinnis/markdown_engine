@@ -25,6 +25,12 @@ import 'package:markdown_engine/src/security.dart'
     show SrcsetCandidate, parseSrcsetCandidates;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/unicode.dart' show isHtmlAsciiWhitespace;
+// ignore: implementation_imports
+import 'package:markdown_engine/src/unicode_bidi.dart'
+    show
+        firstStrongDirection,
+        neutralContextDirection,
+        neutralContextEuropeanNumber;
 
 import 'built_in_math.dart';
 import 'controller.dart';
@@ -1010,68 +1016,25 @@ final class _TrackedRecognizer {
 /// elements; deeper `<kbd>` nodes render as inline styled text spans.
 const int _maxVisualKbdBoxDepth = 2;
 
-int _strongBidiDirOfCodePoint(int cp) {
-  if (cp < 0x0080) {
-    if ((cp >= 0x41 && cp <= 0x5A) || (cp >= 0x61 && cp <= 0x7A)) {
-      return 1;
-    }
-    return 0;
-  }
-  if (cp == 0x200E) {
-    return 1;
-  }
-  if (cp == 0x200F) {
-    return -1;
-  }
-  if ((cp >= 0x0590 && cp <= 0x08FF) ||
-      (cp >= 0xFB1D && cp <= 0xFDFF) ||
-      (cp >= 0xFE70 && cp <= 0xFEFC) ||
-      (cp >= 0x10800 && cp <= 0x10FFF) ||
-      (cp >= 0x1E800 && cp <= 0x1EFFF)) {
-    return -1;
-  }
-  if ((cp >= 0x00C0 && cp <= 0x00D6) ||
-      (cp >= 0x00D8 && cp <= 0x00F6) ||
-      (cp >= 0x00F8 && cp <= 0x02AF) ||
-      (cp >= 0x0370 && cp <= 0x058F) ||
-      (cp >= 0x0900 && cp <= 0x1FFF) ||
-      (cp >= 0x3040 && cp <= 0xA48F) ||
-      (cp >= 0xA4D0 && cp <= 0xD7FF) ||
-      (cp >= 0xF900 && cp <= 0xFAFF) ||
-      (cp >= 0xFF21 && cp <= 0xFF3A) ||
-      (cp >= 0xFF41 && cp <= 0xFF5A) ||
-      (cp >= 0xFF66 && cp <= 0xFFDC) ||
-      (cp >= 0x10000 && cp <= 0x107FF) ||
-      (cp >= 0x11000 && cp <= 0x1E7FF) ||
-      (cp >= 0x20000 && cp <= 0x3FFFF)) {
-    return 1;
-  }
-  return 0;
-}
+/// An atom whose flank waits for the paragraph's text after it.
+final class _DeferredFlank {
+  _DeferredFlank(this.children, this.before, {this.markLaidOut = false});
 
-int _lastStrongBidiDirection(String text) {
-  for (int i = text.length - 1; i >= 0; i--) {
-    final int cu = text.codeUnitAt(i);
-    if (cu < 0x0080) {
-      if ((cu >= 0x41 && cu <= 0x5A) || (cu >= 0x61 && cu <= 0x7A)) {
-        return 1;
-      }
-      continue;
-    }
-    int cp = cu;
-    if (cu >= 0xDC00 && cu <= 0xDFFF && i > 0) {
-      final int high = text.codeUnitAt(i - 1);
-      if (high >= 0xD800 && high <= 0xDBFF) {
-        cp = 0x10000 + ((high - 0xD800) << 10) + (cu - 0xDC00);
-        i--;
-      }
-    }
-    final int dir = _strongBidiDirOfCodePoint(cp);
-    if (dir != 0) {
-      return dir;
-    }
-  }
-  return 0;
+  /// The children of the span that holds the atom; the flank marks go in
+  /// around it.
+  final List<InlineSpan> children;
+
+  /// The context before the atom: +1, -1, or 0 when the paragraph direction
+  /// decides.
+  final int before;
+
+  /// Whether the atom takes marks of the laid-out direction too, when that
+  /// is its direction.
+  final bool markLaidOut;
+
+  /// The context after the atom, in the same values; it stays 0 when the
+  /// atom ends its line or paragraph.
+  int after = 0;
 }
 
 final class _InlineBuildAccumulator {
@@ -1079,10 +1042,36 @@ final class _InlineBuildAccumulator {
 
   final MarkdownRenderEnvironment env;
   bool hasWidgetSpan = false;
-  int lastStrongBidiDir = 0;
   bool afterLineBreak = false;
   bool spaceBeforeDroppedHtml = false;
   bool trailingAsciiWs = false;
+
+  /// The direction the text since the line start gives a neutral after it
+  /// under rule N1: +1, -1, or 0 when the paragraph direction decides.
+  int contextBefore = 0;
+
+  /// The direction of the last strong letter since the line start, or 0;
+  /// rule W7 resolves a European number by it.
+  int lastStrongLetter = 0;
+
+  /// The direction of the paragraph's first strong letter, 0 until one is
+  /// recorded.
+  int firstStrongLetter = 0;
+
+  /// The atoms whose flank [finish] settles, in paragraph order.
+  List<_DeferredFlank>? _deferred;
+
+  /// The index in [_deferred] of the first atom whose context after it is
+  /// not yet known; every atom after that one waits too.
+  int _awaitingAfter = 0;
+
+  /// The direction the paragraph is laid out in: +1 or -1.
+  int get laidOutDirection => env.textDirection == TextDirection.rtl ? -1 : 1;
+
+  /// The direction GitHub's `dir="auto"` gives the paragraph: its first
+  /// strong letter's, else the laid-out direction.
+  int get paragraphDirection =>
+      firstStrongLetter != 0 ? firstStrongLetter : laidOutDirection;
 
   void recordText(String text) {
     if (text.isEmpty) {
@@ -1091,17 +1080,16 @@ final class _InlineBuildAccumulator {
     afterLineBreak = false;
     spaceBeforeDroppedHtml = false;
     trailingAsciiWs = _endsWithAsciiSpaceOrTab(text);
-    final int dir = _lastStrongBidiDirection(text);
-    if (dir != 0) {
-      lastStrongBidiDir = dir;
-    }
+    _recordBidiText(text);
   }
 
   void recordLineBreak() {
     afterLineBreak = true;
     spaceBeforeDroppedHtml = false;
     trailingAsciiWs = false;
-    lastStrongBidiDir = 0;
+    resolveAfter(0);
+    contextBefore = 0;
+    lastStrongLetter = 0;
   }
 
   void recordDroppedRawHtml() {
@@ -1115,38 +1103,258 @@ final class _InlineBuildAccumulator {
     spaceBeforeDroppedHtml = false;
     trailingAsciiWs = false;
     if (bidiText != null && bidiText.isNotEmpty) {
-      final int dir = _lastStrongBidiDirection(bidiText);
-      if (dir != 0) {
-        lastStrongBidiDir = dir;
+      _recordBidiText(bidiText);
+    }
+  }
+
+  /// Records the content of an atom that [child] built at this point: its
+  /// first strong letter is the paragraph's when the paragraph has none
+  /// yet, as GitHub's `dir="auto"` reads the text inside a `kbd`, `sup` or
+  /// `abbr`. The content stays out of the neutral context, since the atom
+  /// is one neutral in the layout.
+  void recordAtomContent(_InlineBuildAccumulator child) {
+    if (firstStrongLetter == 0) {
+      firstStrongLetter = child.firstStrongLetter;
+    }
+  }
+
+  /// Holds [atom] in a span whose flank [finish] settles, with [before] as
+  /// the context before it. An atom [awaitingAfter] takes the next context
+  /// recorded as the context after it; any other one keeps 0. An atom that
+  /// [markLaidOut] takes marks of the laid-out direction too, when that is
+  /// its direction.
+  InlineSpan defer(
+    WidgetSpan atom,
+    int before, {
+    required bool awaitingAfter,
+    bool markLaidOut = false,
+  }) {
+    final List<InlineSpan> children = <InlineSpan>[atom];
+    final List<_DeferredFlank> deferred = _deferred ??= <_DeferredFlank>[];
+    deferred.add(_DeferredFlank(children, before, markLaidOut: markLaidOut));
+    if (!awaitingAfter) {
+      assert(
+        _awaitingAfter == deferred.length - 1,
+        'An atom that does not wait follows no waiting atom.',
+      );
+      _awaitingAfter = deferred.length;
+    }
+    return TextSpan(children: children);
+  }
+
+  /// Sets [context] as the context after every atom still waiting for one.
+  void resolveAfter(int context) {
+    final List<_DeferredFlank>? deferred = _deferred;
+    if (deferred == null) {
+      return;
+    }
+    for (int i = _awaitingAfter; i < deferred.length; i++) {
+      deferred[i].after = context;
+    }
+    _awaitingAfter = deferred.length;
+  }
+
+  /// Settles every deferred flank once the paragraph's last inline is
+  /// built; the paragraph end is the context after the atoms still
+  /// waiting. Rule N1 gives an atom its neighbours' direction when they
+  /// agree and the paragraph direction otherwise, and the atom is flanked
+  /// when that opposes the laid-out direction or the atom takes marks of
+  /// the laid-out direction too.
+  void finish() {
+    final List<_DeferredFlank>? deferred = _deferred;
+    if (deferred == null) {
+      return;
+    }
+    _deferred = null;
+    _awaitingAfter = 0;
+    final int paragraph = paragraphDirection;
+    final int laidOut = laidOutDirection;
+    for (final _DeferredFlank flank in deferred) {
+      final int before = flank.before != 0 ? flank.before : paragraph;
+      final int after = flank.after != 0 ? flank.after : paragraph;
+      final int direction = before == after ? before : paragraph;
+      if (direction != laidOut || flank.markLaidOut) {
+        final TextSpan mark = _flankMark(direction);
+        flank.children
+          ..insert(0, mark)
+          ..add(mark);
       }
     }
   }
+
+  void _recordBidiText(String text) {
+    if (firstStrongLetter == 0) {
+      firstStrongLetter = _firstStrongLetterIn(text);
+    }
+    final List<_DeferredFlank>? deferred = _deferred;
+    if (deferred != null && _awaitingAfter < deferred.length) {
+      final int? after = _leadingContext(text);
+      if (after != null) {
+        resolveAfter(after);
+      }
+    }
+    // The last code point with a neutral context, and the last strong
+    // letter at or before it.
+    int context = 0;
+    int strong = 0;
+    for (int i = text.length; i > 0;) {
+      int cp = text.codeUnitAt(--i);
+      if (cp >= 0xDC00 && cp <= 0xDFFF && i > 0) {
+        final int high = text.codeUnitAt(i - 1);
+        if (high >= 0xD800 && high <= 0xDBFF) {
+          cp = 0x10000 + ((high - 0xD800) << 10) + (cp - 0xDC00);
+          i--;
+        }
+      }
+      if (context == 0) {
+        context = neutralContextDirection(cp);
+        if (context == 0) {
+          continue;
+        }
+      }
+      strong = firstStrongDirection(cp);
+      if (strong != 0) {
+        break;
+      }
+    }
+    if (context == 0) {
+      return;
+    }
+    if (strong == 0) {
+      strong = lastStrongLetter;
+    }
+    contextBefore = _resolvedContext(context, strong);
+    lastStrongLetter = strong;
+  }
+
+  /// The context the start of [text] gives the atoms waiting before it, or
+  /// null when no code point in [text] has a neutral context.
+  int? _leadingContext(String text) {
+    for (int i = 0; i < text.length; i++) {
+      int cp = text.codeUnitAt(i);
+      if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < text.length) {
+        final int low = text.codeUnitAt(i + 1);
+        if (low >= 0xDC00 && low <= 0xDFFF) {
+          cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+          i++;
+        }
+      }
+      final int context = neutralContextDirection(cp);
+      if (context != 0) {
+        return _resolvedContext(context, lastStrongLetter);
+      }
+    }
+    return null;
+  }
 }
 
+/// [context] as rule N1 reads it: a European number takes the direction of
+/// [strongBefore], the last strong letter before it, by rule W7 (an L makes
+/// it L, an R or AL leaves it a number that counts as R), and 0, the
+/// paragraph direction, when there is none.
+int _resolvedContext(int context, int strongBefore) =>
+    context == neutralContextEuropeanNumber ? strongBefore : context;
+
+/// The direction of the first strong letter in [text], or 0.
+int _firstStrongLetterIn(String text) {
+  for (int i = 0; i < text.length; i++) {
+    int cp = text.codeUnitAt(i);
+    if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < text.length) {
+      final int low = text.codeUnitAt(i + 1);
+      if (low >= 0xDC00 && low <= 0xDFFF) {
+        cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+        i++;
+      }
+    }
+    final int direction = firstStrongDirection(cp);
+    if (direction != 0) {
+      return direction;
+    }
+  }
+  return 0;
+}
+
+/// The mark that gives an atom [direction]: U+200F for right to left,
+/// U+200E for left to right.
+TextSpan _flankMark(int direction) => direction < 0
+    ? const TextSpan(text: '\u200F')
+    : const TextSpan(text: '\u200E');
+
+/// [span] between two marks of [direction] when that opposes the laid-out
+/// direction of [acc]'s paragraph or [markLaidOut] is true, else [span]
+/// itself.
+InlineSpan _flankedWith(
+  WidgetSpan span,
+  int direction,
+  _InlineBuildAccumulator acc, {
+  bool markLaidOut = false,
+}) {
+  if (direction == acc.laidOutDirection && !markLaidOut) {
+    return span;
+  }
+  final TextSpan mark = _flankMark(direction);
+  return TextSpan(children: <InlineSpan>[mark, span, mark]);
+}
+
+/// [span], an atom the layout holds as one neutral U+FFFC, flanked so it
+/// lands where GitHub draws it.
+///
+/// Rule N1 resolves the atom from both neighbours: the context before it
+/// and the context after it, each the direction of the nearest code point
+/// with a neutral context (an Arabic number counting as R, a European number
+/// resolved by rule W7) or the paragraph direction at a line or paragraph
+/// end. When the neighbours agree, the atom takes their direction, and
+/// otherwise the paragraph direction, which is GitHub's `dir="auto"`: the
+/// first strong letter, else the laid-out direction. The atom is flanked
+/// with U+200F or U+200E when that direction opposes the laid-out one. When
+/// the paragraph direction is known to be the laid-out one and the context
+/// before the atom does not oppose it, no flank can follow and the atom is
+/// returned as it is; otherwise it waits for [_InlineBuildAccumulator.finish].
 InlineSpan _flankVisibleWidgetSpan(
   WidgetSpan span,
   _InlineBuildAccumulator acc,
 ) {
-  final TextDirection paragraphDir = acc.env.textDirection;
+  final int laidOut = acc.laidOutDirection;
+  final int before = acc.contextBefore;
+  final InlineSpan out = acc.firstStrongLetter == laidOut && before != -laidOut
+      ? span
+      : acc.defer(span, before, awaitingAfter: true);
+  acc.recordVisibleAtom();
+  return out;
+}
+
+/// [span], an atom GitHub draws as a European number (a footnote
+/// reference's label), flanked by the direction rule W7 gives the number:
+/// the last strong letter's since the line start, an R or AL keeping it a
+/// number that sits in their right-to-left run, else the paragraph
+/// direction. The number is the context after the atoms waiting before it
+/// and the context before the next atom.
+///
+/// The layout reads the atom as a neutral, which rule N1 carries into an
+/// opposing run on both sides of it. So when the context before the atom
+/// opposes the laid-out direction, the atom takes marks of its direction
+/// even when that is the laid-out one: `Hello ١٢٣[^1] שלום` keeps the
+/// reference left to right after the digits, as a left-to-right number.
+InlineSpan _flankEuropeanNumberSpan(
+  WidgetSpan span,
+  _InlineBuildAccumulator acc,
+) {
+  final int direction = acc.lastStrongLetter;
+  final bool markLaidOut = acc.contextBefore == -acc.laidOutDirection;
+  acc.resolveAfter(direction);
+  acc.contextBefore = direction;
   final InlineSpan out;
-  if (paragraphDir == TextDirection.ltr && acc.lastStrongBidiDir == -1) {
-    out = TextSpan(
-      children: <InlineSpan>[
-        const TextSpan(text: '\u200F'),
-        span,
-        const TextSpan(text: '\u200F'),
-      ],
-    );
-  } else if (paragraphDir == TextDirection.rtl && acc.lastStrongBidiDir == 1) {
-    out = TextSpan(
-      children: <InlineSpan>[
-        const TextSpan(text: '\u200E'),
-        span,
-        const TextSpan(text: '\u200E'),
-      ],
+  if (direction != 0) {
+    out = _flankedWith(span, direction, acc, markLaidOut: markLaidOut);
+  } else if (acc.firstStrongLetter != 0) {
+    out = _flankedWith(
+      span,
+      acc.firstStrongLetter,
+      acc,
+      markLaidOut: markLaidOut,
     );
   } else {
-    out = span;
+    out = acc.defer(span, 0, awaitingAfter: false, markLaidOut: markLaidOut);
   }
   acc.recordVisibleAtom();
   return out;
@@ -1582,6 +1790,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       nextRecognizers: nextRecognizers,
       acc: acc,
     );
+    acc.finish();
     final List<InlineSpan> effectiveSpans;
     if (hasTrailingSpans) {
       effectiveSpans = List<InlineSpan>.of(spans)..addAll(trailingSpans);
@@ -2397,7 +2606,10 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         );
       case FootnoteRefNode():
         acc.hasWidgetSpan = true;
-        return _flankVisibleWidgetSpan(_buildFootnoteRefSpan(node, style), acc);
+        return _flankEuropeanNumberSpan(
+          _buildFootnoteRefSpan(node, style),
+          acc,
+        );
       case KbdInlineNode():
         final double baseSize = style.fontSize ?? theme.fontSize;
         final MarkdownChromeMetrics chrome = theme.chromeMetrics;
@@ -2444,6 +2656,8 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           nextRecognizers: nextRecognizers,
           acc: childAcc,
         );
+        childAcc.finish();
+        acc.recordAtomContent(childAcc);
         final Widget keycap = Semantics(
           label: 'Key ${node.toPlainText()}',
           excludeSemantics: true,
@@ -2618,6 +2832,8 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       nextRecognizers: nextRecognizers,
       acc: childAcc,
     );
+    childAcc.finish();
+    acc.recordAtomContent(childAcc);
     final double dy = isSuperscript
         ? -baseSize * chrome.superscriptOffsetFactor
         : baseSize * chrome.subscriptOffsetFactor;
@@ -2721,6 +2937,8 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       nextRecognizers: nextRecognizers,
       acc: childAcc,
     );
+    childAcc.finish();
+    acc.recordAtomContent(childAcc);
     Widget labelWidget = MarkdownRichText.rich(
       TextSpan(style: abbrStyle, children: abbrChildren),
     );
