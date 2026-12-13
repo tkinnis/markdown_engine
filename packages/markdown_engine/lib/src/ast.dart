@@ -2018,6 +2018,25 @@ final class TableNode extends MarkdownBlockNode {
        _childLineDelta = childLineDelta,
        _frozen = false;
 
+  /// A copy of [source] with [span], child deltas and [contentIdentity]
+  /// replaced. The copied fields are read after the copy is allocated, so a
+  /// shift holds none of them across the allocation.
+  @pragma('vm:prefer-inline')
+  TableNode._shiftedCopy(
+    TableNode source, {
+    required super.span,
+    required int childOffsetDelta,
+    required int childLineDelta,
+    required super.contentIdentity,
+  }) : _alignments = source._alignments,
+       _headers = source._headers,
+       _rows = source._rows,
+       _omittedRowCount = source._omittedRowCount,
+       _childOffsetDelta = childOffsetDelta,
+       _childLineDelta = childLineDelta,
+       _frozen = false,
+       super(blockId: source.blockId);
+
   final List<TableAlignment> _alignments;
   final List<TableCellNode> _headers;
   final List<List<TableCellNode>> _rows;
@@ -2131,17 +2150,12 @@ final class TableNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    final Object id = contentIdentity;
-    return TableNode._shifted(
-      blockId: blockId,
-      alignments: _alignments,
-      headers: _headers,
-      rows: _rows,
+    return TableNode._shiftedCopy(
+      this,
       span: span._shiftNonZero(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
-      omittedRowCount: _omittedRowCount,
-      contentIdentity: id,
+      contentIdentity: contentIdentity,
     );
   }
 
@@ -5408,23 +5422,34 @@ bool _isCoveredTableFillerCell(TableCellNode cell) =>
     cell._children.isEmpty &&
     !cell._isHtmlHeaderCell;
 
+/// Returns the index of the first slot of [row] at or after [next] that is
+/// not one of the up to `span - 1` covered empty filler slots following a
+/// cell spanning [span] columns, looking no further than [length].
+@pragma('vm:prefer-inline')
+int _afterCoveredFillers(
+  List<TableCellNode> row,
+  int next,
+  int span,
+  int length,
+) {
+  for (int skip = 1; skip < span && next < length; skip++) {
+    if (!_isCoveredTableFillerCell(row[next])) {
+      break;
+    }
+    next++;
+  }
+  return next;
+}
+
 /// Computes the logical column count of a single [TableNode] [row], accounting
 /// for `colspan` cells and skipping covered empty filler slots.
 int tableRowColumnCount(List<TableCellNode> row) {
   int col = 0;
   int i = 0;
   while (i < row.length) {
-    final TableCellNode cell = row[i];
-    final int span = cell.colspan;
+    final int span = row[i].colspan;
     col += span;
-    i++;
-    for (int skip = 1; skip < span && i < row.length; skip++) {
-      if (_isCoveredTableFillerCell(row[i])) {
-        i++;
-      } else {
-        break;
-      }
-    }
+    i = _afterCoveredFillers(row, i + 1, span, row.length);
   }
   return col;
 }
@@ -5465,32 +5490,38 @@ bool tableHasColspan(TableNode table) {
 ///
 /// When [maxColumns] is non-null, stops once `col >= maxColumns` and clamps
 /// each cell's reported `span` to `maxColumns - col`.
+///
+/// [visit] must not change [row]'s length. Without [maxColumns], the filler
+/// scan runs only after a cell spanning more than one column, so a row of
+/// single-column cells is one pass with no per-cell scan setup.
 void forEachActiveTableCell(
   List<TableCellNode> row,
   void Function(TableCellNode cell, int col, int span) visit, {
   int? maxColumns,
 }) {
+  final int length = row.length;
   int col = 0;
   int i = 0;
-  while (i < row.length) {
-    if (maxColumns != null && col >= maxColumns) {
-      break;
-    }
-    final TableCellNode cell = row[i];
-    final int rawSpan = cell.colspan;
-    final int span = maxColumns != null
-        ? rawSpan.clamp(1, maxColumns - col)
-        : rawSpan;
-    visit(cell, col, span);
-    col += span;
-    i++;
-    for (int skip = 1; skip < rawSpan && i < row.length; skip++) {
-      if (_isCoveredTableFillerCell(row[i])) {
-        i++;
-      } else {
-        break;
+  if (maxColumns == null) {
+    while (i < length) {
+      final TableCellNode cell = row[i];
+      final int span = cell.colspan;
+      visit(cell, col, span);
+      col += span;
+      i++;
+      if (span > 1) {
+        i = _afterCoveredFillers(row, i, span, length);
       }
     }
+    return;
+  }
+  while (i < length && col < maxColumns) {
+    final TableCellNode cell = row[i];
+    final int rawSpan = cell.colspan;
+    final int span = rawSpan.clamp(1, maxColumns - col);
+    visit(cell, col, span);
+    col += span;
+    i = _afterCoveredFillers(row, i + 1, rawSpan, length);
   }
 }
 
