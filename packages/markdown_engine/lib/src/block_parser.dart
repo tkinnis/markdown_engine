@@ -10,6 +10,7 @@ import 'html_block_parser.dart' show HtmlTokenProfile, htmlTokenProfileOf;
 import 'link_definitions.dart';
 import 'options.dart';
 import 'resumable_boundaries.dart';
+import 'security.dart' show githubAuthorIdOf, lowercasesAuthorIds;
 import 'text_source_map.dart';
 import 'unicode.dart';
 import 'url_utils.dart';
@@ -5203,6 +5204,7 @@ final class _BlockEngine {
                   pos,
                   len,
                   htmlTokenProfileOf(options),
+                  lowercaseIds: lowercasesAuthorIds(options),
                 ) !=
                 null) {
           return (1 << 3) | 3;
@@ -5214,6 +5216,7 @@ final class _BlockEngine {
                   pos,
                   len,
                   htmlTokenProfileOf(options),
+                  lowercaseIds: lowercasesAuthorIds(options),
                 ) !=
                 null) {
           return (1 << 3) | 4;
@@ -6394,6 +6397,7 @@ final class _BlockEngine {
                 0,
                 b.literal.length,
                 htmlTokenProfileOf(options),
+                lowercaseIds: lowercasesAuthorIds(options),
               );
           if (divOpen != null) {
             final List<RawBlock> inner = <RawBlock>[];
@@ -6461,6 +6465,7 @@ final class _BlockEngine {
               0,
               b.literal.length,
               htmlTokenProfileOf(options),
+              lowercaseIds: lowercasesAuthorIds(options),
             );
             if (centerOpen != null) {
               final List<RawBlock> inner = <RawBlock>[];
@@ -8815,6 +8820,21 @@ TableAlignment? _parseDivAlignSlice(String literal, int start, int end) {
   return i == t.end - 1 ? alignment : null;
 }
 
+/// The anchor an author `id` value [attrVal], as written in the source, names:
+/// decoded by [decodeRawHtmlText], then, under the html5 profile, read by
+/// [githubAuthorIdOf], lowercased when [lowercaseIds] holds; under the legacy
+/// profile it is trimmed.
+String _authorIdOfSlice(
+  String attrVal,
+  HtmlTokenProfile profile, {
+  required bool lowercaseIds,
+}) {
+  final String decoded = decodeRawHtmlText(attrVal, profile, attribute: true);
+  return profile == HtmlTokenProfile.html5
+      ? githubAuthorIdOf(decoded, lowercase: lowercaseIds)
+      : decoded.trim();
+}
+
 /// Parses a single-line `<div ...>` opening tag containing a valid `align`
 /// attribute (`left`, `center`, `right`, alongside arbitrary attributes such as
 /// `id`) and extracts its `id`, decoded by [decodeRawHtmlText], when present.
@@ -8822,8 +8842,9 @@ TableAlignment? _parseDivAlignSlice(String literal, int start, int end) {
   String literal,
   int start,
   int end,
-  HtmlTokenProfile profile,
-) {
+  HtmlTokenProfile profile, {
+  required bool lowercaseIds,
+}) {
   final ({int start, int end}) t = _trimmedSliceBounds(literal, start, end);
   final int len = t.end - t.start;
   if (len < 13 ||
@@ -8913,11 +8934,11 @@ TableAlignment? _parseDivAlignSlice(String literal, int start, int end) {
           alignment = TableAlignment.right;
       }
     } else if (attrName == 'id' && attrVal != null && anchorId == null) {
-      final String cleaned = decodeRawHtmlText(
+      final String cleaned = _authorIdOfSlice(
         attrVal,
         profile,
-        attribute: true,
-      ).trim();
+        lowercaseIds: lowercaseIds,
+      );
       if (cleaned.isNotEmpty) {
         anchorId = cleaned;
       }
@@ -8937,8 +8958,9 @@ _parseCenterOpenSlice(
   String literal,
   int start,
   int end,
-  HtmlTokenProfile profile,
-) {
+  HtmlTokenProfile profile, {
+  required bool lowercaseIds,
+}) {
   final ({int start, int end}) t = _trimmedSliceBounds(literal, start, end);
   final int len = t.end - t.start;
   if (len < 8 ||
@@ -9040,11 +9062,11 @@ _parseCenterOpenSlice(
           hasExplicitAlign = true;
       }
     } else if (attrName == 'id' && attrVal != null && anchorId == null) {
-      final String cleaned = decodeRawHtmlText(
+      final String cleaned = _authorIdOfSlice(
         attrVal,
         profile,
-        attribute: true,
-      ).trim();
+        lowercaseIds: lowercaseIds,
+      );
       if (cleaned.isNotEmpty) {
         anchorId = cleaned;
       }

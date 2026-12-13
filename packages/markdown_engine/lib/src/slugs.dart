@@ -13,6 +13,9 @@ enum MarkdownSlugStyle {
   /// removes tabs, newlines, and any character outside Unicode word
   /// characters (`\p{Word}`), `-`, and ASCII space (`' '`), converts each
   /// ASCII space to `-`, and returns `''` (no anchor) when empty.
+  ///
+  /// Under `MarkdownOptions.resolveHtml`, author `id` and `name` values
+  /// follow this style too and are lowercased, as GitHub writes them.
   github,
 }
 

@@ -5,6 +5,7 @@ import 'debug_counters.dart';
 import 'entities.dart';
 import 'html_block_parser.dart';
 import 'options.dart';
+import 'unicode.dart';
 
 /// Contiguous slice of [MarkdownRenderedText.text] mapped to the
 /// [MarkdownInlineNode] that produced it.
@@ -1131,9 +1132,6 @@ final class _RawWidgetPairDirective {
   final bool hasNonEmptyTitle;
 }
 
-bool _isRenderedHtmlWhitespace(int cu) =>
-    cu == 0x20 || cu == 0x09 || cu == 0x0A || cu == 0x0C || cu == 0x0D;
-
 _RawWidgetPairDirective _parseAbbrOpenWidgetDirective(
   String rawHtml,
   int start,
@@ -1145,7 +1143,7 @@ _RawWidgetPairDirective _parseAbbrOpenWidgetDirective(
   bool selfClosing = false;
 
   while (i < end) {
-    while (i < end && _isRenderedHtmlWhitespace(rawHtml.codeUnitAt(i))) {
+    while (i < end && isHtmlAsciiWhitespace(rawHtml.codeUnitAt(i))) {
       i++;
     }
     if (i >= end) {
@@ -1162,7 +1160,7 @@ _RawWidgetPairDirective _parseAbbrOpenWidgetDirective(
     final int attrNameStart = i;
     while (i < end) {
       final int c = rawHtml.codeUnitAt(i);
-      if (_isRenderedHtmlWhitespace(c) || c == 0x3D || c == 0x2F) {
+      if (isHtmlAsciiWhitespace(c) || c == 0x3D || c == 0x2F) {
         break;
       }
       i++;
@@ -1172,13 +1170,13 @@ _RawWidgetPairDirective _parseAbbrOpenWidgetDirective(
       continue;
     }
     final String attrName = rawHtml.substring(attrNameStart, i).toLowerCase();
-    while (i < end && _isRenderedHtmlWhitespace(rawHtml.codeUnitAt(i))) {
+    while (i < end && isHtmlAsciiWhitespace(rawHtml.codeUnitAt(i))) {
       i++;
     }
     String rawVal = '';
     if (i < end && rawHtml.codeUnitAt(i) == 0x3D) {
       i++;
-      while (i < end && _isRenderedHtmlWhitespace(rawHtml.codeUnitAt(i))) {
+      while (i < end && isHtmlAsciiWhitespace(rawHtml.codeUnitAt(i))) {
         i++;
       }
       if (i < end) {
@@ -1195,7 +1193,7 @@ _RawWidgetPairDirective _parseAbbrOpenWidgetDirective(
           }
         } else {
           final int valStart = i;
-          while (i < end && !_isRenderedHtmlWhitespace(rawHtml.codeUnitAt(i))) {
+          while (i < end && !isHtmlAsciiWhitespace(rawHtml.codeUnitAt(i))) {
             i++;
           }
           if (i == end && i > valStart && rawHtml.codeUnitAt(i - 1) == 0x2F) {
@@ -1250,13 +1248,13 @@ _RawWidgetPairDirective _parseRawWidgetPairDirective(
   }
   if (pos < len - 1) {
     final int afterCu = rawHtml.codeUnitAt(pos);
-    if (!_isRenderedHtmlWhitespace(afterCu) && (isClosing || afterCu != 0x2F)) {
+    if (!isHtmlAsciiWhitespace(afterCu) && (isClosing || afterCu != 0x2F)) {
       return _RawWidgetPairDirective.none;
     }
     if (isClosing) {
       int scan = pos;
       while (scan < len - 1) {
-        if (!_isRenderedHtmlWhitespace(rawHtml.codeUnitAt(scan))) {
+        if (!isHtmlAsciiWhitespace(rawHtml.codeUnitAt(scan))) {
           return _RawWidgetPairDirective.none;
         }
         scan++;

@@ -394,7 +394,6 @@ Fixtures whose engine output differs from GitHub's recording. Each carries its e
 | `html-details-no-summary` | `engine-html-semantics` | GitHub inserts `<summary>Details</summary>` into a `<details>` that has none; the engine writes the `<details>` without a summary. |
 | `html-deep-fragment-cap` | `engine-html-core-model` | GitHub's re-serialization drops newlines between tags; toHtml passes the fragment through verbatim. |
 | `copy-frontmatter-and-footnote-backlinks` | `engine-text-and-lines` | GitHub's file view draws the YAML frontmatter as a table above the body; `github()` extracts it as a `FrontmatterNode`, which `toHtml` does not write. |
-| `nav-anchor-case-sensitivity` | `engine-flutter-navigation` | GitHub lowercases the author id after the `user-content-` prefix (`user-content-setup`); the engine keeps the author's case (`user-content-Setup`). |
 | `frontmatter-nested-yaml` | `engine-flutter-block-builders` | GitHub's file view draws the YAML frontmatter as a table, the nested map as a nested table; `github()` extracts it as a `FrontmatterNode`, which `toHtml` does not write. |
 | `html5-after-td` | `engine-html-semantics` | GitHub fosters the text between `</td>` and `<td>` before the table; the engine keeps it inside the row between the cells. |
 | `html5-after-td-comment` | `engine-html-semantics` | GitHub fosters the text between `</td>` and `<td>` before the table; the engine keeps it inside the row between the cells. |
@@ -518,10 +517,6 @@ Fixtures whose engine output differs from GitHub's recording. Each carries its e
 | `github-text-ctl-in-href-ff-cr-comment` | `engine-html-semantics` | GitHub keeps a form feed and a line feed in the `href` of an `<a>` in a paragraph; the engine percent-encodes them. |
 | `github-text-ctl-in-href-tab` | `engine-html-semantics` | GitHub keeps the tabs in the `href` of an `<a>` in a paragraph and wraps the root `<img>` in its own paragraph; the engine percent-encodes the tabs and leaves the `<img>` bare. |
 | `github-text-ctl-in-href-tab-comment` | `engine-html-semantics` | GitHub keeps the tabs in the `href` of an `<a>` in a paragraph and wraps the root `<img>` in its own paragraph; the engine percent-encodes the tabs and leaves the `<img>` bare. |
-| `github-text-id-name-case` | `engine-html-semantics` | GitHub lowercases author `id` and `name` values after the `user-content-` prefix; the engine keeps the author's case. |
-| `github-text-id-name-case-comment` | `engine-html-semantics` | GitHub lowercases author `id` and `name` values after the `user-content-` prefix; the engine keeps the author's case. |
-| `github-text-id-unicode` | `engine-html-semantics` | GitHub lowercases author ids by full Unicode case mapping (`ÉTÉ` gives `été`, `İ` gives `i` and U+0307); the engine keeps the author's case. |
-| `github-text-id-unicode-comment` | `engine-html-semantics` | GitHub lowercases author ids by full Unicode case mapping (`ÉTÉ` gives `été`, `İ` gives `i` and U+0307); the engine keeps the author's case. |
 | `html-tag-set-center-img` | `engine-html-semantics` | GitHub wraps the `<img>` left at the root once `<center>` is dropped in its own paragraph; the engine leaves the image bare. |
 | `html-tag-set-center-img-comment` | `engine-html-semantics` | GitHub wraps the `<img>` left at the root once `<center>` is dropped in its own paragraph; the engine leaves the image bare. |
 | `html-tag-set-figure-between` | `engine-html-semantics` | GitHub drops `<figure>` and `<figcaption>`, wraps each image in its own paragraph and keeps the caption text bare between them; the engine keeps the `figure` and moves the caption after both images. |
@@ -552,8 +547,6 @@ Fixtures whose engine output differs from GitHub's recording. Each carries its e
 | `html-tag-set-reach-root-img-then-b-comment` | `engine-html-semantics` | GitHub wraps the root `<img>` in its own paragraph and leaves the `<b>` line of the block bare; the engine leaves the image bare. |
 | `html-tag-set-reach-root-two-imgs` | `engine-html-semantics` | GitHub wraps each of the two root images in its own paragraph; the engine leaves both bare. |
 | `html-tag-set-reach-root-two-imgs-comment` | `engine-html-semantics` | GitHub wraps each of the two root images in its own paragraph; the engine leaves both bare. |
-| `github-text-id-final-sigma` | `engine-html-semantics` | GitHub lowercases the author id `ΟΔΟΣ` to `οδοσ`, with no final-sigma form; the engine keeps `ΟΔΟΣ`. |
-| `github-text-id-final-sigma-comment` | `engine-html-semantics` | GitHub lowercases the author id `ΟΔΟΣ` to `οδοσ`, with no final-sigma form; the engine keeps `ΟΔΟΣ`. |
 
 ### Comparison Normalizer Rules
 

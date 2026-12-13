@@ -36,6 +36,10 @@ import 'package:markdown_engine/src/ast.dart'
         rawLinkAnchorName,
         rawPreResolvedHtmlFragment,
         resolveBlockPathToId;
+// The lookup reads the author-id rule the parser applies.
+// ignore: implementation_imports
+import 'package:markdown_engine/src/security.dart'
+    show githubAuthorIdOf, lowercasesAuthorIds;
 
 import 'block_anchor_registry.dart';
 import 'block_renderer.dart'
@@ -748,7 +752,12 @@ final class MarkdownController extends ChangeNotifier {
   /// Anchors match case-sensitively after a leading `#` is removed and, when
   /// the document was parsed with [MarkdownOptions.resolveHtml], a lowercase
   /// `user-content-` prefix; the first match in document order
-  /// wins. When the match sits inside a closed `<details>` disclosure, the
+  /// wins. Where author `id` and `name` values are lowercased
+  /// ([MarkdownOptions.resolveHtml] with [MarkdownSlugStyle.github], as
+  /// [MarkdownOptions.github] and [MarkdownOptions.githubComment] set), a
+  /// [slug] no anchor answers to is tried again lowercased the same way, so
+  /// `Setup` reaches the anchor `<a id="Setup">` names. When the match sits
+  /// inside a closed `<details>` disclosure, the
   /// call returns `false` without scrolling, unless [revealCollapsed] is
   /// `true`: then every closed enclosing disclosure is opened with
   /// [setDetailsOpen] before scrolling.
@@ -777,10 +786,11 @@ final class MarkdownController extends ChangeNotifier {
     if (_isDisposed) {
       return false;
     }
-    final String key = _anchorKey(slug);
-    if (key.isEmpty) {
+    final String given = _anchorKey(slug);
+    if (given.isEmpty) {
       return false;
     }
+    final String key = _resolvingAnchorKey(given);
     _pendingInitialPlace = null;
     final int navEpoch = ++_navigationEpoch;
 
@@ -810,7 +820,9 @@ final class MarkdownController extends ChangeNotifier {
       if (identical(target.document, _document)) {
         return true;
       }
-      final _AnchorTarget? next = _resolveAnchorTarget(_anchorKey(slug));
+      final _AnchorTarget? next = _resolveAnchorTarget(
+        _resolvingAnchorKey(given),
+      );
       if (next == null || next.enclosingDetails.any(_isClosedNode)) {
         return false;
       }
@@ -2941,6 +2953,27 @@ final class MarkdownController extends ChangeNotifier {
 
   // ---- anchors -----------------------------------------------------------
 
+  /// The lookup key under which the normalized [key] names an anchor of the
+  /// current [document]: [key] itself when a mounted anchor registered it or
+  /// a block of the document defines it; otherwise, where
+  /// [lowercasesAuthorIds] holds for the document's options, [key]
+  /// lowercased as author ids are lowercased ([githubAuthorIdOf]), when an
+  /// anchor answers to that. When neither resolves it is [key], so the
+  /// lookup fails as an exact one does.
+  String _resolvingAnchorKey(String key) {
+    if (!lowercasesAuthorIds(_document.options) || _anchorKeyResolves(key)) {
+      return key;
+    }
+    final String lowered = githubAuthorIdOf(key, lowercase: true);
+    return lowered != key && _anchorKeyResolves(lowered) ? lowered : key;
+  }
+
+  /// Whether a mounted anchor registered [key] or a block of the current
+  /// [document] defines it.
+  bool _anchorKeyResolves(String key) =>
+      _selectEarliestAnchorContext(key) != null ||
+      _findAnchorPathInDocument(key) != null;
+
   /// The anchor [key] resolved against the current [document], or `null`
   /// when no block of the document defines it.
   _AnchorTarget? _resolveAnchorTarget(String key) {
@@ -4692,7 +4725,9 @@ List<MarkdownBlockNode>? findAnchorBlockPath(
   if (key.isEmpty) {
     return null;
   }
-  return controller._findAnchorPathInDocument(key)?.path;
+  return controller
+      ._findAnchorPathInDocument(controller._resolvingAnchorKey(key))
+      ?.path;
 }
 
 final class _MountedBlockMetrics {

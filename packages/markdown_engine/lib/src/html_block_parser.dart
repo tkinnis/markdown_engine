@@ -7,6 +7,7 @@ import 'budgets.dart';
 import 'entities.dart';
 import 'options.dart';
 import 'security.dart';
+import 'unicode.dart';
 
 /// Single parsed top-level block emitted from an [HtmlBlockNode] fragment.
 @immutable
@@ -2263,9 +2264,6 @@ bool _isDangerousTag(String tag, {required bool resolveHtml}) =>
     _dangerousRawTextTags.contains(tag) ||
     _isDangerousContainerTag(tag, resolveHtml: resolveHtml);
 
-bool _isAsciiWhitespace(int cu) =>
-    cu == 0x20 || cu == 0x09 || cu == 0x0A || cu == 0x0C || cu == 0x0D;
-
 bool _isAsciiAlpha(int cu) =>
     (cu >= 0x41 && cu <= 0x5A) || (cu >= 0x61 && cu <= 0x7A);
 
@@ -2532,7 +2530,7 @@ int _htmlTagNameEndAt(String html, int offset) {
   final int nameEnd = _tagNameEnd(html, offset + 2);
   if (nameEnd < len) {
     final int after = html.codeUnitAt(nameEnd);
-    if (!_isAsciiWhitespace(after) && after != 0x3E && after != 0x2F) {
+    if (!isHtmlAsciiWhitespace(after) && after != 0x3E && after != 0x2F) {
       return -1;
     }
   }
@@ -2585,7 +2583,7 @@ int _htmlEndTagEnd(
   // With no `>` ahead the tag has no end.
   int i = index?.endIfAbsent('>', nameEnd) ?? nameEnd;
   while (i < len) {
-    while (i < len && _isAsciiWhitespace(html.codeUnitAt(i))) {
+    while (i < len && isHtmlAsciiWhitespace(html.codeUnitAt(i))) {
       i++;
     }
     if (i >= len) {
@@ -2605,7 +2603,7 @@ int _htmlEndTagEnd(
     final int attrStart = i;
     while (i < len) {
       final int c = html.codeUnitAt(i);
-      if (_isAsciiWhitespace(c) || c == 0x3D || c == 0x3E || c == 0x2F) {
+      if (isHtmlAsciiWhitespace(c) || c == 0x3D || c == 0x3E || c == 0x2F) {
         break;
       }
       i++;
@@ -2617,7 +2615,7 @@ int _htmlEndTagEnd(
     final String? attrName = attributes != null
         ? html.substring(attrStart, i).toLowerCase()
         : null;
-    while (i < len && _isAsciiWhitespace(html.codeUnitAt(i))) {
+    while (i < len && isHtmlAsciiWhitespace(html.codeUnitAt(i))) {
       i++;
     }
     String attrValue = '';
@@ -2625,7 +2623,7 @@ int _htmlEndTagEnd(
     if (i < len && html.codeUnitAt(i) == 0x3D) {
       hasValue = true;
       i++;
-      while (i < len && _isAsciiWhitespace(html.codeUnitAt(i))) {
+      while (i < len && isHtmlAsciiWhitespace(html.codeUnitAt(i))) {
         i++;
       }
       if (i < len) {
@@ -2658,7 +2656,7 @@ int _htmlEndTagEnd(
           final int valStart = i;
           while (i < len) {
             final int c = html.codeUnitAt(i);
-            if (_isAsciiWhitespace(c) || c == 0x3E) {
+            if (isHtmlAsciiWhitespace(c) || c == 0x3E) {
               break;
             }
             i++;
@@ -3135,7 +3133,7 @@ final class _HtmlScanIndex {
           continue;
         }
         int after = lt + 2 + tag.length;
-        while (after < len && _isAsciiWhitespace(html.codeUnitAt(after))) {
+        while (after < len && isHtmlAsciiWhitespace(html.codeUnitAt(after))) {
           after++;
         }
         if (after < len && html.codeUnitAt(after) == 0x3E) {
@@ -3183,7 +3181,7 @@ final class _HtmlScanIndex {
         if (nameStart + tagLen <= len &&
             _matchesAsciiIgnoreCase(html, nameStart, tag)) {
           int after = nameStart + tagLen;
-          while (after < len && _isAsciiWhitespace(html.codeUnitAt(after))) {
+          while (after < len && isHtmlAsciiWhitespace(html.codeUnitAt(after))) {
             after++;
           }
           if (after < len && html.codeUnitAt(after) == 0x3E) {
@@ -3198,7 +3196,7 @@ final class _HtmlScanIndex {
       } else if (lt + 1 + tagLen < len &&
           _matchesAsciiIgnoreCase(html, lt + 1, tag)) {
         final int afterName = html.codeUnitAt(lt + 1 + tagLen);
-        if (_isAsciiWhitespace(afterName) ||
+        if (isHtmlAsciiWhitespace(afterName) ||
             afterName == 0x3E ||
             afterName == 0x2F) {
           final int gt = find('>', lt + 1 + tagLen);
@@ -3254,7 +3252,7 @@ int _skipDangerousElement(
       if (nameStart + tagLen <= len &&
           _matchesAsciiIgnoreCase(html, nameStart, tagName)) {
         int after = nameStart + tagLen;
-        while (after < len && _isAsciiWhitespace(html.codeUnitAt(after))) {
+        while (after < len && isHtmlAsciiWhitespace(html.codeUnitAt(after))) {
           after++;
         }
         if (after < len && html.codeUnitAt(after) == 0x3E) {
@@ -3270,7 +3268,7 @@ int _skipDangerousElement(
         lt + 1 + tagLen < len &&
         _matchesAsciiIgnoreCase(html, lt + 1, tagName)) {
       final int afterName = html.codeUnitAt(lt + 1 + tagLen);
-      if (_isAsciiWhitespace(afterName) ||
+      if (isHtmlAsciiWhitespace(afterName) ||
           afterName == 0x3E ||
           afterName == 0x2F) {
         final int gt = html.indexOf('>', lt + 1 + tagLen);
@@ -3831,11 +3829,26 @@ final class _HtmlAstBuilder {
     return _nonEmptyOrNull(raw);
   }
 
+  /// The anchor the author `id` in [attrs] names under `resolveHtml`
+  /// ([githubAuthorIdOf]), or `null` when it names none.
   String? _extractCleanId(Map<String, String> attrs) =>
-      _cleanAttrText(attrs['id']);
+      _authorIdOf(attrs['id']);
 
+  /// The anchor the author `name` in [attrs] names under `resolveHtml`
+  /// ([githubAuthorIdOf]), or `null` when it names none.
   String? _extractCleanName(Map<String, String> attrs) =>
-      _cleanAttrText(attrs['name']);
+      _authorIdOf(attrs['name']);
+
+  String? _authorIdOf(String? raw) {
+    if (raw == null) {
+      return null;
+    }
+    final String id = githubAuthorIdOf(
+      raw,
+      lowercase: lowercasesAuthorIds(options),
+    );
+    return id.isEmpty ? null : id;
+  }
 
   TableAlignment _elemAlignment(Map<String, String> attrs) =>
       _extractAlignment(attrs, resolveHtml: _resolveHtml);
@@ -6754,7 +6767,7 @@ int _parseColspan(
   final int cap = maxColspan < remainingCols ? maxColspan : remainingCols;
   final int len = raw.length;
   int i = 0;
-  while (i < len && _isAsciiWhitespace(raw.codeUnitAt(i))) {
+  while (i < len && isHtmlAsciiWhitespace(raw.codeUnitAt(i))) {
     i++;
   }
   if (i < len && raw.codeUnitAt(i) == 0x2B) {
@@ -6787,7 +6800,7 @@ int? _parseHtmlInteger(String? raw) {
   }
   final int len = raw.length;
   int i = 0;
-  while (i < len && _isAsciiWhitespace(raw.codeUnitAt(i))) {
+  while (i < len && isHtmlAsciiWhitespace(raw.codeUnitAt(i))) {
     i++;
   }
   if (i >= len) {
@@ -7099,7 +7112,7 @@ bool _mediaTargetsColorScheme(String mediaLower, String scheme) {
   }
   int p = colon + 1;
   while (p < mediaLower.length &&
-      _isAsciiWhitespace(mediaLower.codeUnitAt(p))) {
+      isHtmlAsciiWhitespace(mediaLower.codeUnitAt(p))) {
     p++;
   }
   return mediaLower.startsWith(scheme, p);
@@ -7112,7 +7125,7 @@ String _extractFirstSrcsetUrl(String srcset) {
   }
   if (_matchesAsciiIgnoreCase(trimmed, 0, 'data:')) {
     for (int i = 0; i < trimmed.length; i++) {
-      if (_isAsciiWhitespace(trimmed.codeUnitAt(i))) {
+      if (isHtmlAsciiWhitespace(trimmed.codeUnitAt(i))) {
         return trimmed.substring(0, i);
       }
     }
@@ -7123,7 +7136,7 @@ String _extractFirstSrcsetUrl(String srcset) {
       ? trimmed
       : trimmed.substring(0, comma).trim();
   for (int i = 0; i < firstEntry.length; i++) {
-    if (_isAsciiWhitespace(firstEntry.codeUnitAt(i))) {
+    if (isHtmlAsciiWhitespace(firstEntry.codeUnitAt(i))) {
       return firstEntry.substring(0, i);
     }
   }
@@ -7153,14 +7166,14 @@ String? _extractLanguageClass(String? classAttr) {
   int start = 0;
   final int len = classAttr.length;
   while (start < len) {
-    while (start < len && _isAsciiWhitespace(classAttr.codeUnitAt(start))) {
+    while (start < len && isHtmlAsciiWhitespace(classAttr.codeUnitAt(start))) {
       start++;
     }
     if (start >= len) {
       break;
     }
     int end = start;
-    while (end < len && !_isAsciiWhitespace(classAttr.codeUnitAt(end))) {
+    while (end < len && !isHtmlAsciiWhitespace(classAttr.codeUnitAt(end))) {
       end++;
     }
     final String token = classAttr.substring(start, end);
@@ -7246,7 +7259,7 @@ String _extractCodeLiteral(List<_HtmlNode> nodes, HtmlTokenProfile profile) {
 
 bool _isAllAsciiWhitespace(String input) {
   for (int i = 0; i < input.length; i++) {
-    if (!_isAsciiWhitespace(input.codeUnitAt(i))) {
+    if (!isHtmlAsciiWhitespace(input.codeUnitAt(i))) {
       return false;
     }
   }
@@ -7261,12 +7274,12 @@ String _collapseAsciiWhitespace(String input) {
 
   while (i < len) {
     final int cu = input.codeUnitAt(i);
-    if (!_isAsciiWhitespace(cu)) {
+    if (!isHtmlAsciiWhitespace(cu)) {
       i++;
       continue;
     }
     int end = i + 1;
-    while (end < len && _isAsciiWhitespace(input.codeUnitAt(end))) {
+    while (end < len && isHtmlAsciiWhitespace(input.codeUnitAt(end))) {
       end++;
     }
     if (end - i > 1 || cu != 0x20) {

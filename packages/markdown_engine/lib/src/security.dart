@@ -20,6 +20,7 @@ import 'html_block_parser.dart'
         readHtmlTag,
         startsHtmlTag;
 import 'options.dart';
+import 'slugs.dart' show MarkdownSlugStyle;
 import 'unicode.dart';
 import 'url_utils.dart';
 
@@ -1024,6 +1025,60 @@ const String userContentIdPrefix = 'user-content-';
 String ensureIdPrefix(String id, String prefix) =>
     id.startsWith(prefix) ? id : '$prefix$id';
 
+/// Whether [o] lowercases author `id` and `name` values, as GitHub writes
+/// them: raw HTML is resolved ([MarkdownOptions.resolveHtml]) and anchors
+/// are named as GitHub names them ([MarkdownSlugStyle.github]), which
+/// [MarkdownOptions.github] and [MarkdownOptions.githubComment] both set.
+///
+/// Every other option set keeps an author id's case.
+bool lowercasesAuthorIds(MarkdownOptions o) =>
+    o.resolveHtml && o.headingSlugStyle == MarkdownSlugStyle.github;
+
+/// The anchor an author `id` or `name` attribute [value] names under
+/// `resolveHtml`, before any id prefix is added.
+///
+/// [value] is the attribute value as the tag reader gives it, already
+/// decoded; it is not decoded again. Each control character GitHub writes as
+/// U+FFFD becomes U+FFFD ([replaceGithubControlCharacters]), ASCII
+/// whitespace is trimmed from both ends, and, when [lowercase] holds (see
+/// [lowercasesAuthorIds]), the value is lowercased with full Unicode case
+/// mapping that gives the same result on every platform: U+0130 becomes
+/// U+0069 U+0307 and U+03A3 becomes U+03C3 in every position, with no
+/// final-sigma form, as GitHub writes them.
+String githubAuthorIdOf(String value, {required bool lowercase}) {
+  final String trimmed = _trimAsciiWhitespace(
+    replaceGithubControlCharacters(value),
+  );
+  return lowercase ? _githubLowercase(trimmed) : trimmed;
+}
+
+String _trimAsciiWhitespace(String s) {
+  int start = 0;
+  int end = s.length;
+  while (start < end && isHtmlAsciiWhitespace(s.codeUnitAt(start))) {
+    start++;
+  }
+  while (end > start && isHtmlAsciiWhitespace(s.codeUnitAt(end - 1))) {
+    end--;
+  }
+  return start == 0 && end == s.length ? s : s.substring(start, end);
+}
+
+/// [s] lowercased with full Unicode case mapping. `String.toLowerCase`
+/// differs by platform on two characters, so they are mapped first: the VM
+/// maps U+0130 to `i` alone, and the web gives U+03A3 its final form at the
+/// end of a word.
+String _githubLowercase(String s) {
+  String mapped = s;
+  if (mapped.contains('İ')) {
+    mapped = mapped.replaceAll('İ', 'i̇');
+  }
+  if (mapped.contains('Σ')) {
+    mapped = mapped.replaceAll('Σ', 'σ');
+  }
+  return mapped.toLowerCase();
+}
+
 /// Whether an `<img>` whose decoded `src` is [decodedSrc] keeps `src` with
 /// an empty value, as GitHub writes it: a `src` holding a tab (U+0009) gives
 /// no image address, while a tab in `href` is kept.
@@ -1496,6 +1551,7 @@ String sanitizeGithubHtmlFragment(
   final MarkdownUrlPolicy urlPolicy = options.urlPolicy;
   final MarkdownUrlPolicy imagePolicy = options.effectiveImageUrlPolicy;
   final HtmlTokenProfile profile = htmlTokenProfileOf(options);
+  final bool lowercaseIds = lowercasesAuthorIds(options);
 
   final bool engineSet = options.htmlTagSet == MarkdownHtmlTagSet.engine;
   final Set<String> allowedTags = resolvedHtmlAllowedTags(options.htmlTagSet);
@@ -1946,7 +2002,10 @@ String sanitizeGithubHtmlFragment(
           continue;
         }
         if (lowerName == 'id' || (lowerTag == 'a' && lowerName == 'name')) {
-          final String cleanedId = decoded.trim();
+          final String cleanedId = githubAuthorIdOf(
+            decoded,
+            lowercase: lowercaseIds,
+          );
           if (cleanedId.isEmpty || keptCaption) {
             // A caption's id has no anchor target in the AST.
             continue;
@@ -2067,7 +2126,7 @@ int _captionTableIndex(List<_GithubSanitizeFrame> stack) {
 
 bool _isAllHtmlWs(String s) {
   for (int i = 0; i < s.length; i++) {
-    if (!_isHtmlWs(s.codeUnitAt(i))) {
+    if (!isHtmlAsciiWhitespace(s.codeUnitAt(i))) {
       return false;
     }
   }
@@ -2107,7 +2166,7 @@ _ParsedTagTail? _scanTagAttributesToClose(
 
   while (pos < len) {
     final int cu = html.codeUnitAt(pos);
-    if (_isHtmlWs(cu)) {
+    if (isHtmlAsciiWhitespace(cu)) {
       pos++;
       continue;
     }
@@ -2129,21 +2188,24 @@ _ParsedTagTail? _scanTagAttributesToClose(
     final int nameStart = pos;
     while (pos < len) {
       final int ncu = html.codeUnitAt(pos);
-      if (_isHtmlWs(ncu) || ncu == 0x3D || ncu == 0x2F || ncu == 0x3E) {
+      if (isHtmlAsciiWhitespace(ncu) ||
+          ncu == 0x3D ||
+          ncu == 0x2F ||
+          ncu == 0x3E) {
         break;
       }
       pos++;
     }
     final String attrName = html.substring(nameStart, pos);
 
-    while (pos < len && _isHtmlWs(html.codeUnitAt(pos))) {
+    while (pos < len && isHtmlAsciiWhitespace(html.codeUnitAt(pos))) {
       pos++;
     }
 
     String? attrValue;
     if (pos < len && html.codeUnitAt(pos) == 0x3D) {
       pos++; // consume '='
-      while (pos < len && _isHtmlWs(html.codeUnitAt(pos))) {
+      while (pos < len && isHtmlAsciiWhitespace(html.codeUnitAt(pos))) {
         pos++;
       }
       if (pos >= len) {
@@ -2164,7 +2226,7 @@ _ParsedTagTail? _scanTagAttributesToClose(
         final int valStart = pos;
         while (pos < len) {
           final int vcu = html.codeUnitAt(pos);
-          if (_isHtmlWs(vcu) || vcu == 0x3E) {
+          if (isHtmlAsciiWhitespace(vcu) || vcu == 0x3E) {
             break;
           }
           pos++;
@@ -2202,7 +2264,7 @@ int _skipUntilRawTextClose(String html, int start, String lowerTag) {
           if (c == 0x3E) {
             return after + 1;
           }
-          if (_isHtmlWs(c) || c == 0x2F) {
+          if (isHtmlAsciiWhitespace(c) || c == 0x2F) {
             final int gt = html.indexOf('>', after);
             return gt == -1 ? len : gt + 1;
           }
@@ -2234,7 +2296,7 @@ int _skipUntilContainerClose(String html, int start, String lowerTag) {
             i = after + 1;
             continue;
           }
-          if (_isHtmlWs(c) || c == 0x2F) {
+          if (isHtmlAsciiWhitespace(c) || c == 0x2F) {
             final _ParsedTagTail? tail = _scanTagAttributesToClose(
               html,
               after,
@@ -2259,7 +2321,7 @@ int _skipUntilContainerClose(String html, int start, String lowerTag) {
           i = after + 1;
           continue;
         }
-        if (_isHtmlWs(c) || c == 0x2F) {
+        if (isHtmlAsciiWhitespace(c) || c == 0x2F) {
           final _ParsedTagTail? tail = _scanTagAttributesToClose(
             html,
             after,
@@ -2297,9 +2359,6 @@ bool _equalsLowerAt(String haystack, int start, String lowerNeedle) {
   }
   return true;
 }
-
-bool _isHtmlWs(int cu) =>
-    cu == 0x20 || cu == 0x09 || cu == 0x0A || cu == 0x0D || cu == 0x0C;
 
 bool _isTagNameChar(int cu) => _isAsciiAlnum(cu) || cu == 0x2D;
 
@@ -2585,7 +2644,7 @@ String _decodeCssEscapesAndStripComments(String css) {
           j++;
         }
         // Optional single whitespace after CSS hex escape.
-        if (j < len && _isHtmlWs(css.codeUnitAt(j))) {
+        if (j < len && isHtmlAsciiWhitespace(css.codeUnitAt(j))) {
           j++;
         }
         final int cp = (val == 0 || val > 0x10FFFF) ? 0xFFFD : val;

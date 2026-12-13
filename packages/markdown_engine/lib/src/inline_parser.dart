@@ -4661,9 +4661,6 @@ final class _InlineScanner {
         node is MathInlineNode;
   }
 
-  static bool _isInlineHtmlWs(int cu) =>
-      cu == 0x20 || cu == 0x09 || cu == 0x0A || cu == 0x0D || cu == 0x0C;
-
   /// Whether an HTML `<a>` element is open after [node], given whether one
   /// was open before it.
   bool _updateHtmlAnchorState(MarkdownInlineNode? node, bool inHtmlAnchor) {
@@ -4676,13 +4673,14 @@ final class _InlineScanner {
           (html.codeUnitAt(1) | 0x20) == 0x61 &&
           (html.codeUnitAt(2) == 0x3E ||
               html.codeUnitAt(2) == 0x2F ||
-              _isInlineHtmlWs(html.codeUnitAt(2)))) {
+              isHtmlAsciiWhitespace(html.codeUnitAt(2)))) {
         return true;
       }
       if (html.length >= 4 &&
           html.codeUnitAt(1) == 0x2F &&
           (html.codeUnitAt(2) | 0x20) == 0x61 &&
-          (html.codeUnitAt(3) == 0x3E || _isInlineHtmlWs(html.codeUnitAt(3)))) {
+          (html.codeUnitAt(3) == 0x3E ||
+              isHtmlAsciiWhitespace(html.codeUnitAt(3)))) {
         return false;
       }
     }
@@ -5467,7 +5465,7 @@ final class _InlineScanner {
     final HtmlTokenProfile profile = htmlTokenProfileOf(options);
 
     while (i < len) {
-      while (i < len && _isInlineHtmlWs(rawHtml.codeUnitAt(i))) {
+      while (i < len && isHtmlAsciiWhitespace(rawHtml.codeUnitAt(i))) {
         i++;
       }
       if (i >= len || rawHtml.codeUnitAt(i) == 0x3E) {
@@ -5485,13 +5483,13 @@ final class _InlineScanner {
         break;
       }
       final String name = rawHtml.substring(nameStart, i).toLowerCase();
-      while (i < len && _isInlineHtmlWs(rawHtml.codeUnitAt(i))) {
+      while (i < len && isHtmlAsciiWhitespace(rawHtml.codeUnitAt(i))) {
         i++;
       }
       String value = '';
       if (i < len && rawHtml.codeUnitAt(i) == 0x3D) {
         i++;
-        while (i < len && _isInlineHtmlWs(rawHtml.codeUnitAt(i))) {
+        while (i < len && isHtmlAsciiWhitespace(rawHtml.codeUnitAt(i))) {
           i++;
         }
         if (i < len) {
@@ -5509,7 +5507,7 @@ final class _InlineScanner {
           } else {
             final int valStart = i;
             while (i < len &&
-                !_isInlineHtmlWs(rawHtml.codeUnitAt(i)) &&
+                !isHtmlAsciiWhitespace(rawHtml.codeUnitAt(i)) &&
                 rawHtml.codeUnitAt(i) != 0x3E) {
               i++;
             }
@@ -5661,7 +5659,7 @@ final class _InlineScanner {
         while (i < len && _isHtmlAsciiAlpha(input.codeUnitAt(i))) {
           i++;
         }
-        if (i < len && _isInlineHtmlWs(input.codeUnitAt(i))) {
+        if (i < len && isHtmlAsciiWhitespace(input.codeUnitAt(i))) {
           final int gt = input.indexOf('>', i + 1);
           if (gt != -1) {
             return gt + 1;
@@ -5702,7 +5700,7 @@ final class _InlineScanner {
       while (i < len && _isHtmlTagNameChar(input.codeUnitAt(i))) {
         i++;
       }
-      while (i < len && _isInlineHtmlWs(input.codeUnitAt(i))) {
+      while (i < len && isHtmlAsciiWhitespace(input.codeUnitAt(i))) {
         i++;
       }
       if (i < len && input.codeUnitAt(i) == 0x3E) {
@@ -5725,7 +5723,7 @@ final class _InlineScanner {
     int? failFrom;
     while (i < len) {
       final int wsStart = i;
-      while (i < len && _isInlineHtmlWs(input.codeUnitAt(i))) {
+      while (i < len && isHtmlAsciiWhitespace(input.codeUnitAt(i))) {
         i++;
       }
       if (i >= len) {
@@ -5763,12 +5761,12 @@ final class _InlineScanner {
       }
       final int afterName = i;
       int wsEq = i;
-      while (wsEq < len && _isInlineHtmlWs(input.codeUnitAt(wsEq))) {
+      while (wsEq < len && isHtmlAsciiWhitespace(input.codeUnitAt(wsEq))) {
         wsEq++;
       }
       if (wsEq < len && input.codeUnitAt(wsEq) == 0x3D) {
         i = wsEq + 1;
-        while (i < len && _isInlineHtmlWs(input.codeUnitAt(i))) {
+        while (i < len && isHtmlAsciiWhitespace(input.codeUnitAt(i))) {
           i++;
         }
         if (i >= len) {
@@ -5808,7 +5806,7 @@ final class _InlineScanner {
           final int valStart = i;
           while (i < len) {
             final int ch = input.codeUnitAt(i);
-            if (_isInlineHtmlWs(ch) ||
+            if (isHtmlAsciiWhitespace(ch) ||
                 ch == 0x22 ||
                 ch == 0x27 ||
                 ch == 0x3D ||
@@ -7852,6 +7850,11 @@ final class _InlineHtmlStackBuilder {
   MarkdownOptions get options => resolver.options;
   HtmlTokenProfile get _profile => htmlTokenProfileOf(options);
 
+  /// The anchor an author `id` or `name` attribute [value] names, lowercased
+  /// where the options name anchors as GitHub does.
+  String _authorIdOf(String value) =>
+      githubAuthorIdOf(value, lowercase: lowercasesAuthorIds(options));
+
   List<MarkdownInlineNode> finish() {
     while (_stack.length > 1) {
       _popTop();
@@ -8340,14 +8343,14 @@ final class _InlineHtmlStackBuilder {
             title ??= decoded;
           case 'id':
             if (anchorId == null) {
-              final String c = decoded.trim();
+              final String c = _authorIdOf(decoded);
               if (c.isNotEmpty) {
                 anchorId = c;
               }
             }
           case 'name':
             if (anchorName == null) {
-              final String c = decoded.trim();
+              final String c = _authorIdOf(decoded);
               if (c.isNotEmpty) {
                 anchorName = c;
               }
@@ -8440,7 +8443,7 @@ final class _InlineHtmlStackBuilder {
       if (!attr.hasValue) {
         return null;
       }
-      final String cleaned = attr.value.trim();
+      final String cleaned = _authorIdOf(attr.value);
       return cleaned.isEmpty ? null : cleaned;
     }
     return null;
@@ -8486,7 +8489,7 @@ final class _InlineHtmlStackBuilder {
         continue;
       }
       if (lowerName == 'id') {
-        final String cleanedId = decoded.trim();
+        final String cleanedId = _authorIdOf(decoded);
         if (cleanedId.isEmpty) {
           continue;
         }
@@ -8672,9 +8675,6 @@ bool _isHtmlAttrNameStart(int cu) =>
 bool _isHtmlAttrNameChar(int cu) =>
     _isHtmlTagNameChar(cu) || cu == 0x5F || cu == 0x3A || cu == 0x2E;
 
-bool _isInlineHtmlWs(int cu) =>
-    cu == 0x20 || cu == 0x09 || cu == 0x0A || cu == 0x0D;
-
 bool _isBrTag(String rawHtml) {
   final int len = rawHtml.length;
   if (len < 4 || rawHtml.codeUnitAt(len - 1) != 0x3E) {
@@ -8689,7 +8689,7 @@ bool _isBrTag(String rawHtml) {
     return false;
   }
   int i = 3;
-  while (i < len - 1 && _isInlineHtmlWs(rawHtml.codeUnitAt(i))) {
+  while (i < len - 1 && isHtmlAsciiWhitespace(rawHtml.codeUnitAt(i))) {
     i++;
   }
   if (i == len - 1) {

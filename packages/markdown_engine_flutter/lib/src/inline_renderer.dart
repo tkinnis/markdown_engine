@@ -23,6 +23,8 @@ import 'package:markdown_engine/src/html_block_parser.dart'
 // ignore: implementation_imports
 import 'package:markdown_engine/src/security.dart'
     show SrcsetCandidate, parseSrcsetCandidates;
+// ignore: implementation_imports
+import 'package:markdown_engine/src/unicode.dart' show isHtmlAsciiWhitespace;
 
 import 'built_in_math.dart';
 import 'controller.dart';
@@ -3774,9 +3776,6 @@ ImageNode? tryParseHtmlImageTag(String rawHtml, {bool resolveHtml = false}) {
   );
 }
 
-bool _isInlineHtmlWhitespace(int cu) =>
-    cu == 0x20 || cu == 0x09 || cu == 0x0A || cu == 0x0C || cu == 0x0D;
-
 const int _maxInlineHtmlDepth = 32;
 
 Map<int, int> _computeRawHtmlPairCloses(
@@ -3853,7 +3852,7 @@ _RawHtmlDirective _parseAbbrOpenDirective(
   bool selfClosing = false;
 
   while (i < end) {
-    while (i < end && _isInlineHtmlWhitespace(rawHtml.codeUnitAt(i))) {
+    while (i < end && isHtmlAsciiWhitespace(rawHtml.codeUnitAt(i))) {
       i++;
     }
     if (i >= end) {
@@ -3870,7 +3869,7 @@ _RawHtmlDirective _parseAbbrOpenDirective(
     final int attrNameStart = i;
     while (i < end) {
       final int c = rawHtml.codeUnitAt(i);
-      if (_isInlineHtmlWhitespace(c) || c == 0x3D || c == 0x2F) {
+      if (isHtmlAsciiWhitespace(c) || c == 0x3D || c == 0x2F) {
         break;
       }
       i++;
@@ -3880,13 +3879,13 @@ _RawHtmlDirective _parseAbbrOpenDirective(
       continue;
     }
     final String attrName = rawHtml.substring(attrNameStart, i).toLowerCase();
-    while (i < end && _isInlineHtmlWhitespace(rawHtml.codeUnitAt(i))) {
+    while (i < end && isHtmlAsciiWhitespace(rawHtml.codeUnitAt(i))) {
       i++;
     }
     String rawVal = '';
     if (i < end && rawHtml.codeUnitAt(i) == 0x3D) {
       i++;
-      while (i < end && _isInlineHtmlWhitespace(rawHtml.codeUnitAt(i))) {
+      while (i < end && isHtmlAsciiWhitespace(rawHtml.codeUnitAt(i))) {
         i++;
       }
       if (i < end) {
@@ -3903,7 +3902,7 @@ _RawHtmlDirective _parseAbbrOpenDirective(
           }
         } else {
           final int valStart = i;
-          while (i < end && !_isInlineHtmlWhitespace(rawHtml.codeUnitAt(i))) {
+          while (i < end && !isHtmlAsciiWhitespace(rawHtml.codeUnitAt(i))) {
             i++;
           }
           if (i == end && i > valStart && rawHtml.codeUnitAt(i - 1) == 0x2F) {
@@ -3954,13 +3953,13 @@ _RawHtmlDirective _parseRawHtmlDirective(
   }
   if (pos < len - 1) {
     final int afterCu = rawHtml.codeUnitAt(pos);
-    if (!_isInlineHtmlWhitespace(afterCu) && (isClosing || afterCu != 0x2F)) {
+    if (!isHtmlAsciiWhitespace(afterCu) && (isClosing || afterCu != 0x2F)) {
       return _RawHtmlDirective.none;
     }
     if (isClosing) {
       int scan = pos;
       while (scan < len - 1) {
-        if (!_isInlineHtmlWhitespace(rawHtml.codeUnitAt(scan))) {
+        if (!isHtmlAsciiWhitespace(rawHtml.codeUnitAt(scan))) {
           return _RawHtmlDirective.none;
         }
         scan++;

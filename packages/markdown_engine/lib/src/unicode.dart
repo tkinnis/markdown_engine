@@ -10,6 +10,17 @@ bool isAsciiWhitespace(int codeUnit) =>
     codeUnit == 0x0C ||
     codeUnit == 0x0D;
 
+/// Returns whether [codeUnit] is ASCII whitespace as HTML defines it: tab,
+/// line feed, form feed, carriage return or space. Line tabulation (U+000B),
+/// which [isAsciiWhitespace] accepts, is not whitespace in HTML.
+@pragma('vm:prefer-inline')
+bool isHtmlAsciiWhitespace(int codeUnit) =>
+    codeUnit == 0x20 ||
+    codeUnit == 0x09 ||
+    codeUnit == 0x0A ||
+    codeUnit == 0x0C ||
+    codeUnit == 0x0D;
+
 /// Returns whether [codePoint] is a Unicode whitespace character.
 bool isUnicodeWhitespace(int codePoint) {
   if (codePoint < 0x80) {
