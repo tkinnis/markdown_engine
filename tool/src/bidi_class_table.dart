@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+export 'generated_file.dart' show generatedFileMatches;
+
 /// A run of code points with one bidi class: it starts at `start` and lasts
 /// until the next run's start (the last run lasts to U+10FFFF).
 ///
@@ -288,11 +290,6 @@ String bidiCanonicalText(List<BidiRun> runs) {
   }
   return out.toString();
 }
-
-/// Whether a committed generated file equals the one regenerated from the
-/// pinned inputs; `--check` fails when it does not.
-bool generatedFileMatches(String committed, String regenerated) =>
-    committed == regenerated;
 
 /// The lookup functions of the generated library, after its data.
 const String _lookupSource = r'''
