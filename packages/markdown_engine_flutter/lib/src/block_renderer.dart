@@ -66,7 +66,6 @@ final class MarkdownBlockRenderContext {
     this.inlinePositionSpan,
     this.softBreakAsHardBreak = false,
     this.blockAnchors,
-    this.listMarkerPainters,
     this.adaptiveRowBoundaries = false,
     this.documentOptions,
     this.nestedInsetMemo,
@@ -149,10 +148,6 @@ final class MarkdownBlockRenderContext {
   /// host tracks none.
   final MarkdownBlockAnchorRegistry? blockAnchors;
 
-  /// The host's painters of unordered list markers, or `null` when the host
-  /// owns none and each marker is a text leaf of its own.
-  final ListMarkerPainters? listMarkerPainters;
-
   /// Whether each top-level row's padding may become the row's own repaint
   /// boundary (see [MarkdownRowPadding]), as in a reading `MarkdownView`.
   final bool adaptiveRowBoundaries;
@@ -212,7 +207,6 @@ final class MarkdownBlockRenderContext {
       inlinePositionSpan: inlinePositionSpan,
       softBreakAsHardBreak: softBreakAsHardBreak,
       blockAnchors: blockAnchors,
-      listMarkerPainters: listMarkerPainters,
       adaptiveRowBoundaries: adaptiveRowBoundaries,
       documentOptions: documentOptions,
       nestedInsetMemo: nestedInsetMemo,
@@ -247,7 +241,6 @@ final class MarkdownBlockRenderContext {
       inlinePositionSpan: inlinePositionSpan,
       softBreakAsHardBreak: softBreakAsHardBreak,
       blockAnchors: blockAnchors,
-      listMarkerPainters: listMarkerPainters,
       adaptiveRowBoundaries: adaptiveRowBoundaries,
       documentOptions: documentOptions,
       nestedInsetMemo: memo,
@@ -282,7 +275,6 @@ final class MarkdownBlockRenderContext {
       inlinePositionSpan: inlinePositionSpan,
       softBreakAsHardBreak: softBreakAsHardBreak,
       blockAnchors: blockAnchors,
-      listMarkerPainters: listMarkerPainters,
       adaptiveRowBoundaries: adaptiveRowBoundaries,
       documentOptions: documentOptions,
       nestedInsetMemo: null,
@@ -320,7 +312,6 @@ final class MarkdownBlockRenderContext {
       inlinePositionSpan: inlinePositionSpan,
       softBreakAsHardBreak: softBreakAsHardBreak,
       blockAnchors: blockAnchors,
-      listMarkerPainters: listMarkerPainters,
       adaptiveRowBoundaries: adaptiveRowBoundaries,
       documentOptions: documentOptions,
       nestedInsetMemo: nestedInsetMemo,
@@ -354,7 +345,6 @@ final class MarkdownBlockRenderContext {
       inlinePositionSpan: inlinePositionSpan,
       softBreakAsHardBreak: softBreakAsHardBreak,
       blockAnchors: blockAnchors,
-      listMarkerPainters: listMarkerPainters,
       adaptiveRowBoundaries: adaptiveRowBoundaries,
       documentOptions: documentOptions,
       nestedInsetMemo: nestedInsetMemo,
@@ -389,7 +379,6 @@ final class MarkdownBlockRenderContext {
       inlinePositionSpan: inlinePositionSpan,
       softBreakAsHardBreak: softBreakAsHardBreak,
       blockAnchors: blockAnchors,
-      listMarkerPainters: listMarkerPainters,
       adaptiveRowBoundaries: adaptiveRowBoundaries,
       documentOptions: documentOptions,
       nestedInsetMemo: nestedInsetMemo,
@@ -426,7 +415,6 @@ final class MarkdownBlockRenderContext {
       inlinePositionSpan: inlinePositionSpan,
       softBreakAsHardBreak: softBreakAsHardBreak,
       blockAnchors: blockAnchors,
-      listMarkerPainters: listMarkerPainters,
       adaptiveRowBoundaries: adaptiveRowBoundaries,
       documentOptions: documentOptions,
       nestedInsetMemo: nestedInsetMemo,
@@ -458,7 +446,6 @@ final class MarkdownBlockRenderContext {
           inlinePositionSpan == other.inlinePositionSpan &&
           softBreakAsHardBreak == other.softBreakAsHardBreak &&
           identical(blockAnchors, other.blockAnchors) &&
-          identical(listMarkerPainters, other.listMarkerPainters) &&
           adaptiveRowBoundaries == other.adaptiveRowBoundaries &&
           documentOptions == other.documentOptions &&
           (nestedInsetMemo != null) == (other.nestedInsetMemo != null) &&
@@ -487,7 +474,6 @@ final class MarkdownBlockRenderContext {
     softBreakAsHardBreak,
     Object.hash(
       blockAnchors,
-      listMarkerPainters,
       adaptiveRowBoundaries,
       documentOptions,
       nestedInsetMemo != null,
@@ -737,8 +723,7 @@ final class MarkdownListRowPlan {
     required this.markerStyle,
     required this.orderedWidth,
     required this.markerGapBox,
-    required this.sharedBullet,
-    required this.sharedBulletSpan,
+    required this.sharedShape,
     required this.itemGap,
     required this.ordered,
     required this.tight,
@@ -758,18 +743,14 @@ final class MarkdownListRowPlan {
     final MarkdownRenderEnvironment env =
         renderContext.environment ?? MarkdownRenderEnvironment.resolve(context);
     final TextStyle markerStyle = _listMarkerStyle(env, theme);
-    final String? bullet = node.ordered
-        ? null
-        : _listBulletFor(renderContext.listDepth);
     return MarkdownListRowPlan._(
       env: env,
       markerStyle: markerStyle,
       orderedWidth: _listOrderedMarkerWidth(node, lm, env, theme),
       markerGapBox: _listMarkerGapBox(lm, theme),
-      sharedBullet: bullet,
-      sharedBulletSpan: bullet == null
+      sharedShape: node.ordered
           ? null
-          : TextSpan(text: bullet, style: markerStyle),
+          : bulletShapeForDepth(renderContext.listDepth),
       itemGap: _listItemGap(node, lm),
       ordered: node.ordered,
       tight: node.tight,
@@ -791,11 +772,9 @@ final class MarkdownListRowPlan {
   /// Gap between marker and content.
   final SizedBox markerGapBox;
 
-  /// Bullet glyph of an unordered list at this nesting depth.
-  final String? sharedBullet;
-
-  /// Span of [sharedBullet].
-  final TextSpan? sharedBulletSpan;
+  /// Marker shape of an unordered list at this nesting depth, `null` for an
+  /// ordered list.
+  final MarkdownBulletShape? sharedShape;
 
   /// Vertical gap between consecutive items.
   final double itemGap;
@@ -821,7 +800,7 @@ final class MarkdownListRowPlan {
       markerStyle == other.markerStyle &&
       orderedWidth == other.orderedWidth &&
       markerGapBox.width == other.markerGapBox.width &&
-      sharedBullet == other.sharedBullet &&
+      sharedShape == other.sharedShape &&
       itemGap == other.itemGap &&
       ordered == other.ordered &&
       tight == other.tight &&
@@ -907,8 +886,7 @@ Widget buildMarkdownListItemRow(
     markerStyleOverride: plan.markerStyle,
     orderedMarkerWidth: plan.orderedWidth,
     markerGapBoxOverride: plan.markerGapBox,
-    sharedBullet: plan.sharedBullet,
-    sharedBulletSpan: plan.sharedBulletSpan,
+    sharedShape: plan.sharedShape,
   );
   if (itemTriggerWidth != null && itemExpandedWidth != null) {
     built = MarkdownHorizontalOverflowBox(
@@ -3541,12 +3519,6 @@ SizedBox _listMarkerGapBox(MarkdownListMetrics lm, MarkdownThemeData theme) {
       : SizedBox(width: effMarkerGap);
 }
 
-String _listBulletFor(int listDepth) => switch (listDepth % 3) {
-  0 => '•',
-  1 => '◦',
-  _ => '▪',
-};
-
 double _listItemGap(ListNode node, MarkdownListMetrics lm) =>
     node.tight ? lm.tightItemSpacing : lm.looseItemSpacing;
 
@@ -3575,27 +3547,9 @@ Widget _buildList(
   final TextStyle markerStyle = _listMarkerStyle(env, theme);
   final double orderedWidth = _listOrderedMarkerWidth(node, lm, env, theme);
   final SizedBox markerGapBox = _listMarkerGapBox(lm, theme);
-  final String? sharedBullet;
-  final TextSpan? sharedBulletSpan;
-  final ListMarkerKey? sharedBulletKey;
-  if (!node.ordered) {
-    sharedBullet = _listBulletFor(effectiveContext.listDepth);
-    sharedBulletSpan = TextSpan(text: sharedBullet, style: markerStyle);
-    sharedBulletKey = effectiveContext.listMarkerPainters == null
-        ? null
-        : ListMarkerKey(
-            glyph: sharedBullet,
-            style: markerStyle,
-            width: lm.effectiveUnorderedMarkerWidth(theme.fontSize),
-            textDirection: env.textDirection,
-            textScaler: env.textScaler,
-            locale: env.locale,
-          );
-  } else {
-    sharedBullet = null;
-    sharedBulletSpan = null;
-    sharedBulletKey = null;
-  }
+  final MarkdownBulletShape? sharedShape = node.ordered
+      ? null
+      : bulletShapeForDepth(effectiveContext.listDepth);
 
   // What every item of this list is built from besides its own node and the
   // render context; an ordered item adds its index.
@@ -3607,7 +3561,7 @@ Widget _buildList(
     orderedWidth,
     markerStyle,
     markerGapBox.width,
-    sharedBullet,
+    sharedShape,
     env,
   );
   // A list of two or more items keys each item by its blockId, so an
@@ -3635,9 +3589,7 @@ Widget _buildList(
         markerStyleOverride: markerStyle,
         orderedMarkerWidth: orderedWidth,
         markerGapBoxOverride: markerGapBox,
-        sharedBullet: sharedBullet,
-        sharedBulletSpan: sharedBulletSpan,
-        sharedBulletKey: sharedBulletKey,
+        sharedShape: sharedShape,
         key: keyed ? ValueKey<String>(items[i].blockId) : null,
       ),
     ),
@@ -3687,9 +3639,7 @@ Widget _buildListItem(
   TextStyle? markerStyleOverride,
   double? orderedMarkerWidth,
   SizedBox? markerGapBoxOverride,
-  String? sharedBullet,
-  TextSpan? sharedBulletSpan,
-  ListMarkerKey? sharedBulletKey,
+  MarkdownBulletShape? sharedShape,
   Key? key,
 }) {
   final MarkdownThemeData theme = renderContext.theme;
@@ -3708,20 +3658,12 @@ Widget _buildListItem(
     final TextStyle bodyStyle =
         renderContext.resolvedBodyStyle ??
         env.resolveTextStyle(theme.bodyTextStyle());
-    final ListMarkerPainters? painters = renderContext.listMarkerPainters;
-    final double bodyBaseline = painters != null
-        ? painters.bodyBaselineFor(
-            style: bodyStyle,
-            textDirection: env.textDirection,
-            textScaler: env.textScaler,
-            locale: env.locale,
-          )
-        : measureBodyAlphabeticBaseline(
-            style: bodyStyle,
-            textDirection: env.textDirection,
-            textScaler: env.textScaler,
-            locale: env.locale,
-          );
+    final double bodyBaseline = measureBodyAlphabeticBaseline(
+      style: bodyStyle,
+      textDirection: env.textDirection,
+      textScaler: env.textScaler,
+      locale: env.locale,
+    );
     final double scale = lm.scaleFactorFor(theme.fontSize);
     final double boxSize = lm.checkboxSize * scale;
     final double borderRadius = lm.checkboxBorderRadius * scale;
@@ -3814,53 +3756,16 @@ Widget _buildListItem(
         envOverride ??
         renderContext.environment ??
         MarkdownRenderEnvironment.resolve(context);
-    final String bullet =
-        sharedBullet ??
-        switch (renderContext.listDepth % 3) {
-          0 => '•',
-          1 => '◦',
-          _ => '▪',
-        };
+    final MarkdownBulletShape shape =
+        sharedShape ?? bulletShapeForDepth(renderContext.listDepth);
     final TextStyle markerStyle =
         markerStyleOverride ??
         env.resolveTextStyle(theme.bodyTextStyle(color: theme.muted));
-    final ListMarkerPainters? painters = renderContext.listMarkerPainters;
-    if (painters != null) {
-      marker = MarkdownListBullet(
-        markerKey:
-            sharedBulletKey ??
-            ListMarkerKey(
-              glyph: bullet,
-              style: markerStyle,
-              width: lm.effectiveUnorderedMarkerWidth(theme.fontSize),
-              textDirection: env.textDirection,
-              textScaler: env.textScaler,
-              locale: env.locale,
-            ),
-        painters: painters,
-      );
-    } else {
-      final TextSpan bulletSpan =
-          sharedBulletSpan ?? TextSpan(text: bullet, style: markerStyle);
-      marker = SelectionContainer.disabled(
-        child: ExcludeSemantics(
-          child: SizedBox(
-            width: lm.effectiveUnorderedMarkerWidth(theme.fontSize),
-            child: FastMarkdownText(
-              span: bulletSpan,
-              plainText: bullet,
-              effectiveStyle: markerStyle,
-              resolvedTextAlign: TextAlign.center,
-              resolvedTextDirection: env.textDirection,
-              resolvedTextScaler: env.textScaler,
-              resolvedLocale: env.locale,
-              selectionRegistrar: null,
-              findable: false,
-            ),
-          ),
-        ),
-      );
-    }
+    marker = MarkdownListBullet(
+      shape: shape,
+      geometry: BulletGeometry.of(shape, lm, markerStyle, env),
+      color: theme.muted,
+    );
   }
 
   final SizedBox gapBox;
@@ -4731,8 +4636,9 @@ Widget _buildFootnoteSection(
     codeForeground: theme.codeForeground ?? theme.foreground,
     fontSize: theme.fontSize * bm.footnoteFontScale,
   );
-  final MarkdownBlockRenderContext noteContext = renderContext.copyWith(
-    theme: noteTheme,
+  final MarkdownBlockRenderContext noteContext = _footnoteNoteContext(
+    renderContext,
+    noteTheme,
   );
   final MarkdownFootnoteSectionBuilder? builder =
       renderContext.delegates.footnoteSectionBuilder;
@@ -4780,6 +4686,20 @@ Widget _buildFootnoteSection(
   );
 }
 
+/// The render context of a footnote definition's blocks: [renderContext]
+/// with [noteTheme] and one list level deeper, as a definition is an item of
+/// the footnotes' ordered list.
+///
+/// It is the only builder of a definition's context, for a definition inside
+/// the footnote section and for one built alone.
+MarkdownBlockRenderContext _footnoteNoteContext(
+  MarkdownBlockRenderContext renderContext,
+  MarkdownThemeData noteTheme,
+) => renderContext.copyWith(
+  theme: noteTheme,
+  listDepth: renderContext.listDepth + 1,
+);
+
 Widget _buildFootnoteNote(
   BuildContext context,
   FootnoteDefinitionNode definition,
@@ -4816,7 +4736,7 @@ Widget _buildFootnoteDefinition(
         fontSize: theme.fontSize * bm.footnoteFontScale,
       );
   final MarkdownBlockRenderContext noteContext =
-      noteContextOverride ?? renderContext.copyWith(theme: noteTheme);
+      noteContextOverride ?? _footnoteNoteContext(renderContext, noteTheme);
   final int backCount = node.referenceCount > 0 ? node.referenceCount : 1;
 
   void navigateBack(int occurrence) {

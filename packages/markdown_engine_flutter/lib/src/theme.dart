@@ -817,7 +817,7 @@ final class MarkdownBlockMetrics {
   );
 }
 
-/// Spacing, marker-width, bullet, and task-checkbox geometry for ordered,
+/// Spacing, marker-width, and task-checkbox geometry for ordered,
 /// unordered, and GFM task lists.
 @immutable
 final class MarkdownListMetrics {
@@ -836,9 +836,6 @@ final class MarkdownListMetrics {
     this.checkboxBorderWidth = 1.5,
     this.checkboxGlyphFontSize = 11.0,
     this.checkboxStrokeWidth = 1.8,
-    this.bulletRadius = 2.5,
-    this.bulletStrokeWidth = 1.25,
-    this.squareBulletSize = 4.5,
     this.scaleWithFontSize = false,
   });
 
@@ -882,15 +879,6 @@ final class MarkdownListMetrics {
 
   /// Base stroke width of the checkmark path inside canvas-rendered checkboxes.
   final double checkboxStrokeWidth;
-
-  /// Radius of circular depth-0 and depth-1 bullets on the streaming canvas.
-  final double bulletRadius;
-
-  /// Stroke width of hollow depth-1 circular bullets on the streaming canvas.
-  final double bulletStrokeWidth;
-
-  /// Side length of square depth-2 bullets on the streaming canvas.
-  final double squareBulletSize;
 
   /// Whether task checkbox, unordered marker box, and marker gap dimensions
   /// scale proportionally with `fontSize / 16.0`.
@@ -954,9 +942,6 @@ final class MarkdownListMetrics {
     double? checkboxBorderWidth,
     double? checkboxGlyphFontSize,
     double? checkboxStrokeWidth,
-    double? bulletRadius,
-    double? bulletStrokeWidth,
-    double? squareBulletSize,
     bool? scaleWithFontSize,
   }) {
     return MarkdownListMetrics(
@@ -977,9 +962,6 @@ final class MarkdownListMetrics {
       checkboxGlyphFontSize:
           checkboxGlyphFontSize ?? this.checkboxGlyphFontSize,
       checkboxStrokeWidth: checkboxStrokeWidth ?? this.checkboxStrokeWidth,
-      bulletRadius: bulletRadius ?? this.bulletRadius,
-      bulletStrokeWidth: bulletStrokeWidth ?? this.bulletStrokeWidth,
-      squareBulletSize: squareBulletSize ?? this.squareBulletSize,
       scaleWithFontSize: scaleWithFontSize ?? this.scaleWithFontSize,
     );
   }
@@ -1046,13 +1028,6 @@ final class MarkdownListMetrics {
         b.checkboxStrokeWidth,
         t,
       ),
-      bulletRadius: _lerpDouble(a.bulletRadius, b.bulletRadius, t),
-      bulletStrokeWidth: _lerpDouble(
-        a.bulletStrokeWidth,
-        b.bulletStrokeWidth,
-        t,
-      ),
-      squareBulletSize: _lerpDouble(a.squareBulletSize, b.squareBulletSize, t),
       scaleWithFontSize: t < 0.5 ? a.scaleWithFontSize : b.scaleWithFontSize,
     );
   }
@@ -1074,9 +1049,6 @@ final class MarkdownListMetrics {
           checkboxBorderWidth == other.checkboxBorderWidth &&
           checkboxGlyphFontSize == other.checkboxGlyphFontSize &&
           checkboxStrokeWidth == other.checkboxStrokeWidth &&
-          bulletRadius == other.bulletRadius &&
-          bulletStrokeWidth == other.bulletStrokeWidth &&
-          squareBulletSize == other.squareBulletSize &&
           scaleWithFontSize == other.scaleWithFontSize;
 
   @override
@@ -1094,9 +1066,6 @@ final class MarkdownListMetrics {
     checkboxBorderWidth,
     checkboxGlyphFontSize,
     checkboxStrokeWidth,
-    bulletRadius,
-    bulletStrokeWidth,
-    squareBulletSize,
     scaleWithFontSize,
   );
 }

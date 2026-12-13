@@ -18,7 +18,7 @@ import 'package:markdown_engine_flutter/src/fast_text.dart'
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show MarkdownAnchorTarget, MarkdownInlineText;
 import 'package:markdown_engine_flutter/src/list_bullet.dart'
-    show MarkdownListBullet, RenderMarkdownListBullet;
+    show MarkdownBulletShape, MarkdownListBullet, RenderMarkdownListBullet;
 import 'package:markdown_engine_flutter/src/table_span_layout.dart'
     show MarkdownSpanTable;
 import 'package:tex_math_flutter/tex_math_flutter.dart' show TexMath;
@@ -1013,7 +1013,8 @@ Inside details body[^1].
         // An unordered marker is a painted leaf that registers no
         // selectable at all.
         final Finder bullet = find.byWidgetPredicate(
-          (Widget w) => w is MarkdownListBullet && w.markerKey.glyph == '•',
+          (Widget w) =>
+              w is MarkdownListBullet && w.shape == MarkdownBulletShape.disc,
         );
         expect(bullet, findsOneWidget);
         expect(tester.renderObject(bullet), isA<RenderMarkdownListBullet>());
@@ -2704,11 +2705,11 @@ Hidden keyboard body[^k1].
         expect(find.text('Bullet A'), findsOneWidget);
         expect(find.text('Nested bullet B'), findsOneWidget);
         expect(find.text('Bullet C'), findsOneWidget);
-        Finder bullets(String glyph) => find.byWidgetPredicate(
-          (Widget w) => w is MarkdownListBullet && w.markerKey.glyph == glyph,
+        Finder bullets(MarkdownBulletShape shape) => find.byWidgetPredicate(
+          (Widget w) => w is MarkdownListBullet && w.shape == shape,
         );
-        expect(bullets('•'), findsNWidgets(2));
-        expect(bullets('◦'), findsOneWidget);
+        expect(bullets(MarkdownBulletShape.disc), findsNWidgets(2));
+        expect(bullets(MarkdownBulletShape.circle), findsOneWidget);
 
         expect(find.text('3.'), findsOneWidget);
         expect(find.text('4.'), findsOneWidget);

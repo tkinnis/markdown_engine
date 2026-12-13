@@ -4,61 +4,10 @@ import 'dart:math' as math;
 import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:flutter/widgets.dart';
 
+import 'fast_text.dart' show MarkdownRenderEnvironment;
 import 'row_repaint.dart' show DirectAlphabeticBaselineBox;
-
-/// What an unordered list marker paints: its glyph, its style, the width of
-/// its column and the ambient text settings it is laid out with.
-@immutable
-final class ListMarkerKey {
-  /// Creates a [ListMarkerKey].
-  ListMarkerKey({
-    required this.glyph,
-    required this.style,
-    required this.width,
-    required this.textDirection,
-    required this.textScaler,
-    required this.locale,
-  });
-
-  /// The marker glyph.
-  final String glyph;
-
-  /// The resolved marker style.
-  final TextStyle style;
-
-  /// Width of the marker column the glyph is centred in.
-  final double width;
-
-  /// Ambient text direction.
-  final TextDirection textDirection;
-
-  /// Ambient text scaler.
-  final TextScaler textScaler;
-
-  /// Ambient locale.
-  final Locale? locale;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is ListMarkerKey &&
-          glyph == other.glyph &&
-          width == other.width &&
-          textDirection == other.textDirection &&
-          textScaler == other.textScaler &&
-          locale == other.locale &&
-          style == other.style;
-
-  @override
-  late final int hashCode = Object.hash(
-    glyph,
-    style,
-    width,
-    textDirection,
-    textScaler,
-    locale,
-  );
-}
+import 'text_metrics.dart';
+import 'theme.dart' show MarkdownListMetrics;
 
 /// Cache key for the body-line alphabetic baseline measured under a style and
 /// ambient text environment.
@@ -105,8 +54,11 @@ double taskCheckboxTopOffset({
 
 const int _maxSharedBodyBaselines = 64;
 
-final LinkedHashMap<_BodyBaselineKey, double> _sharedBodyBaselines =
-    LinkedHashMap<_BodyBaselineKey, double>();
+/// The alphabetic baseline and height of one body line.
+typedef BodyLineMetrics = ({double baseline, double height});
+
+final LinkedHashMap<_BodyBaselineKey, BodyLineMetrics> _sharedBodyBaselines =
+    LinkedHashMap<_BodyBaselineKey, BodyLineMetrics>();
 bool _systemFontsListenerRegistered = false;
 
 // Single-entry identity fast cache avoiding `_BodyBaselineKey` allocation and
@@ -116,7 +68,7 @@ TextStyle? _lastBaselineStyle;
 TextDirection? _lastBaselineDirection;
 TextScaler? _lastBaselineScaler;
 Locale? _lastBaselineLocale;
-double? _lastBaselineValue;
+BodyLineMetrics? _lastBaselineValue;
 
 /// Number of uncached `TextPainter` layouts performed by
 /// [measureBodyAlphabeticBaseline] in debug builds.
@@ -125,6 +77,7 @@ int debugBodyBaselineMeasureCount = 0;
 
 void _clearSharedBodyBaselines() {
   _sharedBodyBaselines.clear();
+  BulletGeometry._lastGeometry = null;
   _lastBaselineStyle = null;
   _lastBaselineDirection = null;
   _lastBaselineScaler = null;
@@ -202,16 +155,33 @@ double measureBodyAlphabeticBaseline({
   required TextDirection textDirection,
   required TextScaler textScaler,
   required Locale? locale,
+}) => measureBodyLine(
+  style: style,
+  textDirection: textDirection,
+  textScaler: textScaler,
+  locale: locale,
+).baseline;
+
+/// Measures the alphabetic baseline and the height of one line holding a
+/// single Latin body-text character (`'x'`) laid out with [style] and the
+/// given ambient text settings, from the same cached layout as
+/// [measureBodyAlphabeticBaseline].
+BodyLineMetrics measureBodyLine({
+  required TextStyle style,
+  required TextDirection textDirection,
+  required TextScaler textScaler,
+  required Locale? locale,
 }) {
   if (!_systemFontsListenerRegistered) {
     _ensureSystemFontsListener();
   }
-  if (_lastBaselineValue != null &&
+  final BodyLineMetrics? last = _lastBaselineValue;
+  if (last != null &&
       identical(style, _lastBaselineStyle) &&
       textDirection == _lastBaselineDirection &&
       textScaler == _lastBaselineScaler &&
       locale == _lastBaselineLocale) {
-    return _lastBaselineValue!;
+    return last;
   }
   final _BodyBaselineKey key = _BodyBaselineKey(
     style: style,
@@ -219,7 +189,7 @@ double measureBodyAlphabeticBaseline({
     textScaler: textScaler,
     locale: locale,
   );
-  final double? cached = _sharedBodyBaselines[key];
+  final BodyLineMetrics? cached = _sharedBodyBaselines[key];
   if (cached != null) {
     _lastBaselineStyle = style;
     _lastBaselineDirection = textDirection;
@@ -238,113 +208,208 @@ double measureBodyAlphabeticBaseline({
     textScaler: textScaler,
     locale: locale,
   )..layout();
-  final double baseline = painter.computeDistanceToActualBaseline(
-    TextBaseline.alphabetic,
+  final BodyLineMetrics line = (
+    baseline: painter.computeDistanceToActualBaseline(TextBaseline.alphabetic),
+    height: painter.height,
   );
   painter.dispose();
   if (_sharedBodyBaselines.length >= _maxSharedBodyBaselines) {
     _sharedBodyBaselines.remove(_sharedBodyBaselines.keys.first);
   }
-  _sharedBodyBaselines[key] = baseline;
+  _sharedBodyBaselines[key] = line;
   _lastBaselineStyle = style;
   _lastBaselineDirection = textDirection;
   _lastBaselineScaler = textScaler;
   _lastBaselineLocale = locale;
-  _lastBaselineValue = baseline;
-  return baseline;
+  _lastBaselineValue = line;
+  return line;
 }
 
-typedef _ListMarkerEntry = ({
-  TextPainter painter,
-  double bodyBaseline,
-  double paintDy,
-});
+/// The shape of an unordered list marker.
+enum MarkdownBulletShape {
+  /// A filled circle.
+  disc,
 
-/// The laid-out painters of the unordered list markers one host draws, one
-/// per [ListMarkerKey], owned by that host.
+  /// A stroked circle.
+  circle,
+
+  /// A filled square.
+  square,
+}
+
+/// The marker shape of an unordered list nested in [depth] lists.
 ///
-/// Every bullet with the same key paints the same painter, so a list of N
-/// items lays out one marker painter instead of N marker paragraphs. The
-/// painter is configured as a text leaf's painter is (the glyph centred in
-/// the marker column), and each cached entry records the vertical baseline
-/// adjustment (`paintDy`) needed so fallback-font glyphs align to the body
-/// alphabetic baseline. The host clears it when its theme, environment or
-/// options change and disposes it with itself; a bullet holds the entry it
-/// looked up only until the cache is cleared, and looks it up again by key
-/// afterwards.
-final class ListMarkerPainters {
-  final Map<ListMarkerKey, _ListMarkerEntry> _entries =
-      <ListMarkerKey, _ListMarkerEntry>{};
+/// [depth] counts every ancestor list, ordered or not, and a footnote
+/// definition as an item of the footnotes' list; a top-level list has depth
+/// `0`. A list at depth `0` draws discs, at depth `1` circles, and at every
+/// deeper level squares, as the HTML Standard's rendering section (§15.3.8)
+/// styles nested `ul` and `ol` lists.
+MarkdownBulletShape bulletShapeForDepth(int depth) => switch (depth) {
+  <= 0 => MarkdownBulletShape.disc,
+  1 => MarkdownBulletShape.circle,
+  _ => MarkdownBulletShape.square,
+};
 
-  /// Advances whenever [clear] disposes the painters, so a bullet that
-  /// resolved a painter before can tell it is gone.
-  int _generation = 0;
+/// Where and how large an unordered list marker is drawn in its column.
+///
+/// The marker box is [width] wide and one laid-out line of the marker style
+/// tall, with the body alphabetic [baseline] of that style. The shape is a
+/// square or circle [extent] wide whose centre is [centreDy] below the box
+/// top: a third of the font's ascent above the baseline. A circle is stroked
+/// [stroke] wide inside that extent.
+@immutable
+final class BulletGeometry {
+  const BulletGeometry._({
+    required this.width,
+    required this.height,
+    required this.baseline,
+    required this.extent,
+    required this.stroke,
+    required this.centreDy,
+  });
 
-  /// Number of painters this cache holds.
-  @visibleForTesting
-  int get debugPainterCount => _entries.length;
-
-  _ListMarkerEntry _entryFor(ListMarkerKey key) {
-    final _ListMarkerEntry? existing = _entries[key];
-    if (existing != null) {
-      return existing;
+  /// The geometry of a [shape] marker in [markerStyle], in a list laid out
+  /// with [metrics], under [env]'s text settings.
+  ///
+  /// With `a` the font's scaled ascent ([FontVerticalMetrics.ascent]) the
+  /// shape's [extent] is `(a * 2 / 3 + 1) / 2`, about a third of the ascent,
+  /// and its centre sits `a / 3` above the baseline. A circle's [stroke] is
+  /// one logical pixel at a 16-pixel scaled font size and scales with it; a
+  /// disc and a square have none. The column [width] is
+  /// [MarkdownListMetrics.effectiveUnorderedMarkerWidth] at the style's font
+  /// size.
+  static BulletGeometry of(
+    MarkdownBulletShape shape,
+    MarkdownListMetrics metrics,
+    TextStyle markerStyle,
+    MarkdownRenderEnvironment env,
+  ) {
+    final BulletGeometry? last = _lastGeometry;
+    if (last != null &&
+        shape == _lastShape &&
+        identical(metrics, _lastMetrics) &&
+        identical(markerStyle, _lastStyle) &&
+        env.textScaler == _lastScaler &&
+        env.textDirection == _lastDirection &&
+        env.locale == _lastLocale) {
+      return last;
     }
-    final TextPainter painter = TextPainter(
-      text: TextSpan(text: key.glyph, style: key.style),
-      textAlign: TextAlign.center,
-      textDirection: key.textDirection,
-      textScaler: key.textScaler,
-      locale: key.locale,
-    )..layout(minWidth: key.width, maxWidth: key.width);
-    final double bodyBaseline = bodyBaselineFor(
-      style: key.style,
-      textDirection: key.textDirection,
-      textScaler: key.textScaler,
-      locale: key.locale,
+    final double fontSize = markerStyle.fontSize ?? kDefaultFontSize;
+    final double scaledFontSize = env.textScaler.scale(fontSize);
+    final FontVerticalMetrics font = FontVerticalMetrics.of(
+      markerStyle,
+      env.textScaler,
     );
-    final double glyphBaseline = painter.computeDistanceToActualBaseline(
-      TextBaseline.alphabetic,
+    final BodyLineMetrics line = measureBodyLine(
+      style: markerStyle,
+      textDirection: env.textDirection,
+      textScaler: env.textScaler,
+      locale: env.locale,
     );
-    final _ListMarkerEntry entry = (
-      painter: painter,
-      bodyBaseline: bodyBaseline,
-      paintDy: bodyBaseline - glyphBaseline,
+    final double baseline = line.baseline;
+    final BulletGeometry geometry = BulletGeometry._(
+      width: metrics.effectiveUnorderedMarkerWidth(fontSize),
+      height: line.height,
+      baseline: baseline,
+      extent: (font.ascent * 2 / 3 + 1) / 2,
+      stroke: shape == MarkdownBulletShape.circle ? scaledFontSize / 16 : 0.0,
+      centreDy: baseline - font.ascent / 3,
     );
-    _entries[key] = entry;
-    return entry;
+    _lastShape = shape;
+    _lastMetrics = metrics;
+    _lastStyle = markerStyle;
+    _lastScaler = env.textScaler;
+    _lastDirection = env.textDirection;
+    _lastLocale = env.locale;
+    _lastGeometry = geometry;
+    return geometry;
   }
 
-  /// The painter for [key], laid out in its column; created on first use.
-  TextPainter painterFor(ListMarkerKey key) => _entryFor(key).painter;
+  // Single-entry identity cache: the items of one list ask with the same
+  // style and metrics objects.
+  static MarkdownBulletShape? _lastShape;
+  static MarkdownListMetrics? _lastMetrics;
+  static TextStyle? _lastStyle;
+  static TextScaler? _lastScaler;
+  static TextDirection? _lastDirection;
+  static Locale? _lastLocale;
+  static BulletGeometry? _lastGeometry;
 
-  /// The alphabetic baseline of body text in [style] under the given ambient
-  /// text settings, cached once per unique style and environment.
-  double bodyBaselineFor({
-    required TextStyle style,
-    required TextDirection textDirection,
-    required TextScaler textScaler,
-    required Locale? locale,
-  }) => measureBodyAlphabeticBaseline(
-    style: style,
-    textDirection: textDirection,
-    textScaler: textScaler,
-    locale: locale,
-  );
+  /// Width of the marker column.
+  final double width;
 
-  /// Disposes every painter; a bullet that asks afterwards gets a new one.
-  void clear() {
-    if (_entries.isEmpty) {
-      return;
-    }
-    for (final _ListMarkerEntry entry in _entries.values) {
-      entry.painter.dispose();
-    }
-    _entries.clear();
-    _generation++;
+  /// Height of the marker box: one laid-out line of the marker style.
+  final double height;
+
+  /// Alphabetic baseline of body text in the marker style, from the box top.
+  final double baseline;
+
+  /// Side of the square, and diameter of the disc and of the circle's outer
+  /// edge.
+  final double extent;
+
+  /// Stroke width of a circle; `0.0` for a filled shape.
+  final double stroke;
+
+  /// Distance from the box top to the shape's centre.
+  final double centreDy;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BulletGeometry &&
+          width == other.width &&
+          height == other.height &&
+          baseline == other.baseline &&
+          extent == other.extent &&
+          stroke == other.stroke &&
+          centreDy == other.centreDy;
+
+  @override
+  int get hashCode =>
+      Object.hash(width, height, baseline, extent, stroke, centreDy);
+
+  @override
+  String toString() =>
+      'BulletGeometry(width: $width, height: $height, baseline: $baseline, '
+      'extent: $extent, stroke: $stroke, centreDy: $centreDy)';
+}
+
+/// Paints a [shape] marker of [geometry] centred on [centre] with [paint]'s
+/// colour: a disc and a square filled, a circle stroked inside its extent.
+///
+/// It sets [paint]'s style and stroke width, so a caller passes a paint kept
+/// for markers only.
+void paintMarkdownBullet(
+  Canvas canvas,
+  MarkdownBulletShape shape,
+  BulletGeometry geometry,
+  Offset centre,
+  Paint paint,
+) {
+  switch (shape) {
+    case MarkdownBulletShape.disc:
+      paint.style = PaintingStyle.fill;
+      canvas.drawCircle(centre, geometry.extent / 2, paint);
+    case MarkdownBulletShape.circle:
+      paint
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = geometry.stroke;
+      canvas.drawCircle(centre, (geometry.extent - geometry.stroke) / 2, paint);
+    case MarkdownBulletShape.square:
+      paint.style = PaintingStyle.fill;
+      canvas.drawRect(
+        Rect.fromCenter(
+          center: centre,
+          width: geometry.extent,
+          height: geometry.extent,
+        ),
+        paint,
+      );
   }
 }
 
-/// An unordered list marker drawn from its host's [ListMarkerPainters].
+/// An unordered list marker: a [shape] painted with [geometry] in [color].
 ///
 /// It has no semantics and is not selectable, as the marker of a list item
 /// is neither read out nor copied.
@@ -352,106 +417,95 @@ final class MarkdownListBullet extends LeafRenderObjectWidget {
   /// Creates a [MarkdownListBullet].
   const MarkdownListBullet({
     super.key,
-    required this.markerKey,
-    required this.painters,
+    required this.shape,
+    required this.geometry,
+    required this.color,
   });
 
-  /// What the marker paints.
-  final ListMarkerKey markerKey;
+  /// The marker shape.
+  final MarkdownBulletShape shape;
 
-  /// The host's painter cache.
-  final ListMarkerPainters painters;
+  /// The marker's box and shape geometry.
+  final BulletGeometry geometry;
+
+  /// The marker colour.
+  final Color color;
 
   @override
   RenderMarkdownListBullet createRenderObject(BuildContext context) =>
-      RenderMarkdownListBullet(markerKey: markerKey, painters: painters);
+      RenderMarkdownListBullet(shape: shape, geometry: geometry, color: color);
 
   @override
   void updateRenderObject(
     BuildContext context,
     RenderMarkdownListBullet renderObject,
   ) {
-    renderObject
-      ..markerKey = markerKey
-      ..painters = painters;
+    renderObject.configure(shape: shape, geometry: geometry, color: color);
   }
 }
 
-/// Render box of a [MarkdownListBullet]: the marker column's width by the
-/// painter's line height.
+/// Render box of a [MarkdownListBullet]: the marker column's width by one
+/// line of the marker style, reporting that style's body baseline.
 final class RenderMarkdownListBullet extends RenderBox
     implements DirectAlphabeticBaselineBox {
   /// Creates a [RenderMarkdownListBullet].
   RenderMarkdownListBullet({
-    required ListMarkerKey markerKey,
-    required ListMarkerPainters painters,
-    // ignore: prefer_initializing_formals
-  }) : _markerKey = markerKey,
-       // ignore: prefer_initializing_formals
-       _painters = painters;
+    required this._shape,
+    required this._geometry,
+    required this._color,
+  });
 
-  ListMarkerKey _markerKey;
+  MarkdownBulletShape _shape;
+  BulletGeometry _geometry;
+  Color _color;
 
-  /// What the marker paints; an equal key changes nothing.
-  ListMarkerKey get markerKey => _markerKey;
-  set markerKey(ListMarkerKey value) {
-    if (value == _markerKey) {
-      return;
-    }
-    _markerKey = value;
-    _entry = null;
-    markNeedsLayout();
-  }
-
-  ListMarkerPainters _painters;
-
-  /// The host's painter cache.
-  ListMarkerPainters get painters => _painters;
-  set painters(ListMarkerPainters value) {
-    if (identical(value, _painters)) {
-      return;
-    }
-    _painters = value;
-    _entry = null;
-    markNeedsLayout();
-  }
-
-  _ListMarkerEntry? _entry;
-  int _painterGeneration = -1;
-
-  /// The cached marker entry for [markerKey], resolved once and held while the
-  /// cache keeps it.
-  _ListMarkerEntry get _resolvedEntry {
-    final _ListMarkerEntry? held = _entry;
-    if (held != null && _painterGeneration == _painters._generation) {
-      return held;
-    }
-    _painterGeneration = _painters._generation;
-    return _entry = _painters._entryFor(_markerKey);
-  }
-
-  /// Vertical paint shift applied so fallback-font marker glyphs land on the
-  /// body alphabetic baseline, exposed for package tests.
+  /// The shape this bullet paints, exposed for package tests.
   @visibleForTesting
-  double get debugPaintDy => _resolvedEntry.paintDy;
+  MarkdownBulletShape get debugShape => _shape;
 
-  Size _sizeFor(BoxConstraints constraints) => constraints.constrain(
-    Size(_markerKey.width, _resolvedEntry.painter.height),
-  );
+  /// The marker's box and shape geometry.
+  BulletGeometry get geometry => _geometry;
+
+  /// The marker colour.
+  Color get color => _color;
+
+  /// Updates what the bullet paints: a new geometry lays it out again, a new
+  /// shape or colour only repaints it, and equal values change nothing.
+  void configure({
+    required MarkdownBulletShape shape,
+    required BulletGeometry geometry,
+    required Color color,
+  }) {
+    if (geometry != _geometry) {
+      _geometry = geometry;
+      _shape = shape;
+      _color = color;
+      markNeedsLayout();
+      return;
+    }
+    if (shape != _shape || color != _color) {
+      _shape = shape;
+      _color = color;
+      markNeedsPaint();
+    }
+  }
+
+  final Paint _paint = Paint();
+
+  Size _sizeFor(BoxConstraints constraints) =>
+      constraints.constrain(Size(_geometry.width, _geometry.height));
 
   @override
-  double computeMinIntrinsicWidth(double height) => _markerKey.width;
+  double computeMinIntrinsicWidth(double height) => _geometry.width;
 
   @override
-  double computeMaxIntrinsicWidth(double height) => _markerKey.width;
+  double computeMaxIntrinsicWidth(double height) => _geometry.width;
 
   @override
-  double computeMinIntrinsicHeight(double width) =>
-      _resolvedEntry.painter.height;
+  double computeMinIntrinsicHeight(double width) => _geometry.height;
 
   @override
-  double computeMaxIntrinsicHeight(double width) =>
-      _resolvedEntry.painter.height;
+  double computeMaxIntrinsicHeight(double width) => _geometry.height;
 
   @override
   Size computeDryLayout(covariant BoxConstraints constraints) =>
@@ -461,14 +515,14 @@ final class RenderMarkdownListBullet extends RenderBox
   double? computeDryBaseline(
     covariant BoxConstraints constraints,
     TextBaseline baseline,
-  ) => _resolvedEntry.bodyBaseline;
+  ) => _geometry.baseline;
 
   @override
-  double get directAlphabeticBaseline => _resolvedEntry.bodyBaseline;
+  double get directAlphabeticBaseline => _geometry.baseline;
 
   @override
   double computeDistanceToActualBaseline(TextBaseline baseline) =>
-      _resolvedEntry.bodyBaseline;
+      _geometry.baseline;
 
   /// Layouts of every bullet so far, counted in debug builds only.
   @visibleForTesting
@@ -488,11 +542,13 @@ final class RenderMarkdownListBullet extends RenderBox
 
   @override
   void paint(PaintingContext context, Offset offset) {
-    final _ListMarkerEntry entry = _resolvedEntry;
-    final Offset paintOffset = entry.paintDy == 0.0
-        ? offset
-        : Offset(offset.dx, offset.dy + entry.paintDy);
-    entry.painter.paint(context.canvas, paintOffset);
+    paintMarkdownBullet(
+      context.canvas,
+      _shape,
+      _geometry,
+      offset + Offset(size.width / 2, _geometry.centreDy),
+      _paint..color = _color,
+    );
   }
 }
 

@@ -20,7 +20,6 @@ import 'container_rows.dart';
 import 'controller.dart';
 import 'delegates.dart';
 import 'fast_text.dart';
-import 'list_bullet.dart';
 import 'render_options.dart';
 import 'row_repaint.dart';
 import 'theme.dart';
@@ -799,15 +798,11 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     _cachedBlockNodes.clear();
     _cachedItemNodes?.clear();
     _listPlans?.clear();
-    _markerPainters.clear();
     _nestedReuse.clear();
   }
 
   /// The nested blocks of the row this sliver rebuilt last.
   final NestedReuseSlot _nestedReuse = NestedReuseSlot();
-
-  /// Painters of the unordered list markers this sliver draws.
-  final ListMarkerPainters _markerPainters = ListMarkerPainters();
 
   /// Tells the attached controller whether this sliver builds list items
   /// one by one, which changes how the controller resolves reading places.
@@ -1207,7 +1202,6 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       resolvedBodyStyle: env.resolveTextStyle(resolvedTheme.bodyTextStyle()),
       softBreakAsHardBreak: widget.document.options.softBreakAsHardBreak,
       blockAnchors: _anchorRegistry,
-      listMarkerPainters: _markerPainters,
       adaptiveRowBoundaries:
           hostAdaptiveRows && widget.blockDecorations == null,
       documentOptions: widget.document.options,

@@ -39,7 +39,11 @@ import 'fast_text.dart';
 import 'inline_renderer.dart';
 import 'list_bullet.dart'
     show
+        BulletGeometry,
+        MarkdownBulletShape,
+        bulletShapeForDepth,
         measureBodyAlphabeticBaseline,
+        paintMarkdownBullet,
         scaledBodyLineHeight,
         taskCheckboxTopOffset;
 import 'render_options.dart';
@@ -605,7 +609,8 @@ final class _CanvasListItemLayout {
     required this.taskChecked,
     required this.checkboxSize,
     required this.checkboxTop,
-    required this.bulletDepth,
+    required this.bulletShape,
+    required this.bulletGeometry,
     required this.bulletCenterY,
     required this.markerPainter,
     required this.markerDx,
@@ -625,7 +630,8 @@ final class _CanvasListItemLayout {
   final bool taskChecked;
   final double checkboxSize;
   final double checkboxTop;
-  final int? bulletDepth;
+  final MarkdownBulletShape? bulletShape;
+  final BulletGeometry? bulletGeometry;
   final double bulletCenterY;
   final TextPainter? markerPainter;
   final double markerDx;
@@ -1156,6 +1162,8 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       double? firstBlockBaseline,
       double checkboxTop,
       double bulletCenterY,
+      MarkdownBulletShape? bulletShape,
+      BulletGeometry? bulletGeometry,
       double height,
       bool isTaskItem,
       bool isOrdered,
@@ -1170,6 +1178,8 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         double? firstBlockBaseline,
         double checkboxTop,
         double bulletCenterY,
+        MarkdownBulletShape? bulletShape,
+        BulletGeometry? bulletGeometry,
         double height,
         bool isTaskItem,
         bool isOrdered,
@@ -1184,6 +1194,8 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
             double? firstBlockBaseline,
             double checkboxTop,
             double bulletCenterY,
+            MarkdownBulletShape? bulletShape,
+            BulletGeometry? bulletGeometry,
             double height,
             bool isTaskItem,
             bool isOrdered,
@@ -1216,7 +1228,8 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
                           item.markerPainter!.computeDistanceToActualBaseline(
                             TextBaseline.alphabetic,
                           )
-                    : item.markerDy + baseBodyBaseline);
+                    : item.markerDy +
+                          (item.bulletGeometry?.baseline ?? baseBodyBaseline));
           out.add((
             markerDy: item.markerDy,
             contentDy: contentDy,
@@ -1224,6 +1237,8 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
             firstBlockBaseline: firstBase,
             checkboxTop: item.checkboxTop,
             bulletCenterY: item.bulletCenterY,
+            bulletShape: item.bulletShape,
+            bulletGeometry: item.bulletGeometry,
             height: item.height,
             isTaskItem: item.isTaskItem,
             isOrdered: item.markerPainter != null,
@@ -3515,8 +3530,6 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         final MarkdownListMetrics lm = styles.theme.listMetrics;
         final double listScale = lm.scaleFactorFor(styles.theme.fontSize);
         final double checkboxRadius = lm.checkboxBorderRadius * listScale;
-        final double bulletBoxHalfW =
-            lm.effectiveUnorderedMarkerWidth(styles.theme.fontSize) * 0.5;
         int lo = 0;
         int hi = count;
         if (localClipTop > 0.0) {
@@ -3564,34 +3577,18 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
                 ..lineTo(bx + 12.2 * s, by + 5.2 * s);
               canvas.drawPath(checkPath, styles.checkmarkStrokePaint);
             }
-          } else if (item.bulletDepth != null) {
-            final Offset center = Offset(
-              itemOriginX + item.markerDx + bulletBoxHalfW,
-              itemY + item.bulletCenterY,
+          } else if (item.bulletShape != null) {
+            final BulletGeometry geometry = item.bulletGeometry!;
+            paintMarkdownBullet(
+              canvas,
+              item.bulletShape!,
+              geometry,
+              Offset(
+                itemOriginX + item.markerDx + geometry.width * 0.5,
+                itemY + item.bulletCenterY,
+              ),
+              styles.bulletPaint,
             );
-            switch (item.bulletDepth!) {
-              case 0:
-                canvas.drawCircle(
-                  center,
-                  lm.bulletRadius,
-                  styles.mutedFillPaint,
-                );
-              case 1:
-                canvas.drawCircle(
-                  center,
-                  lm.bulletRadius,
-                  styles.mutedThinStrokePaint,
-                );
-              default:
-                canvas.drawRect(
-                  Rect.fromCenter(
-                    center: center,
-                    width: lm.squareBulletSize,
-                    height: lm.squareBulletSize,
-                  ),
-                  styles.mutedFillPaint,
-                );
-            }
           } else if (item.markerPainter != null) {
             item.markerPainter!.paint(
               canvas,
@@ -4236,14 +4233,11 @@ final class _ResolvedCanvasStyles {
         theme.listMetrics.checkboxBorderWidth *
         theme.listMetrics.scaleFactorFor(theme.fontSize);
 
-  Paint? _mutedFillPaint;
-  Paint get mutedFillPaint => _mutedFillPaint ??= Paint()..color = theme.muted;
+  Paint? _bulletPaint;
 
-  Paint? _mutedThinStrokePaint;
-  Paint get mutedThinStrokePaint => _mutedThinStrokePaint ??= Paint()
-    ..color = theme.muted
-    ..style = PaintingStyle.stroke
-    ..strokeWidth = theme.listMetrics.bulletStrokeWidth;
+  /// The paint of unordered list markers, kept for them alone, as
+  /// `paintMarkdownBullet` sets its style and stroke width.
+  Paint get bulletPaint => _bulletPaint ??= Paint()..color = theme.muted;
 
   Paint? _checkmarkStrokePaint;
   Paint get checkmarkStrokePaint => _checkmarkStrokePaint ??= Paint()
@@ -4744,13 +4738,8 @@ final class _ResolvedCanvasStyles {
       lineHeight: activeTheme.lineHeight,
       textScaler: env.textScaler,
     );
-    final double bulletCenterY = lineHeightPx * 0.5;
     final double baseBodyBaseline = bodyBaseline;
-    final int? sharedBulletDepth = node.ordered ? null : listDepth % 3;
     final double checkboxSize = lm.effectiveCheckboxSize(activeTheme.fontSize);
-    final double unorderedWidth = lm.effectiveUnorderedMarkerWidth(
-      activeTheme.fontSize,
-    );
     final double effMarkerGap = lm.effectiveMarkerGap(activeTheme.fontSize);
     final bool isRtl = env.textDirection == TextDirection.rtl;
     final bool isRootTheme =
@@ -4766,6 +4755,12 @@ final class _ResolvedCanvasStyles {
     final MarkdownThemeData? childThemeOverride = isRootTheme
         ? null
         : activeTheme;
+    final MarkdownBulletShape? sharedShape = node.ordered
+        ? null
+        : bulletShapeForDepth(listDepth);
+    final BulletGeometry? sharedGeometry = sharedShape == null
+        ? null
+        : BulletGeometry.of(sharedShape, lm, itemParagraphStyle, env);
 
     final int shared = canReuseItems
         ? sharedListItemPrefix(previousNode.items, items)
@@ -4847,7 +4842,8 @@ final class _ResolvedCanvasStyles {
                 taskChecked: prevItem.taskChecked,
                 checkboxSize: prevItem.checkboxSize,
                 checkboxTop: prevItem.checkboxTop,
-                bulletDepth: prevItem.bulletDepth,
+                bulletShape: prevItem.bulletShape,
+                bulletGeometry: prevItem.bulletGeometry,
                 bulletCenterY: prevItem.bulletCenterY,
                 markerPainter: prevItem.markerPainter,
                 markerDx: prevItem.markerDx,
@@ -4881,7 +4877,8 @@ final class _ResolvedCanvasStyles {
 
       final double markerWidth;
       TextPainter? markerPainter;
-      int? bulletDepth;
+      MarkdownBulletShape? bulletShape;
+      BulletGeometry? bulletGeometry;
       final bool isTask = item.isTaskItem;
       final bool checked = item.taskState ?? false;
       final double checkboxTop = taskCheckboxTopOffset(
@@ -4898,8 +4895,9 @@ final class _ResolvedCanvasStyles {
           orderedWidth,
         );
       } else {
-        markerWidth = unorderedWidth;
-        bulletDepth = sharedBulletDepth;
+        bulletShape = sharedShape;
+        bulletGeometry = sharedGeometry;
+        markerWidth = sharedGeometry!.width;
       }
 
       final double gutterW = markerWidth + effMarkerGap;
@@ -4959,10 +4957,10 @@ final class _ResolvedCanvasStyles {
           ? markerPainter.computeDistanceToActualBaseline(
               TextBaseline.alphabetic,
             )
-          : baseBodyBaseline;
+          : (bulletGeometry?.baseline ?? baseBodyBaseline);
       final double minMarkerH = isTask
           ? checkboxTop + checkboxSize
-          : (markerPainter != null ? markerPainter.height : lineHeightPx);
+          : (markerPainter?.height ?? bulletGeometry?.height ?? lineHeightPx);
       final double markerDy;
       final double contentDy;
       final double alignedBaseline;
@@ -4996,7 +4994,8 @@ final class _ResolvedCanvasStyles {
         }
       }
       final double itemCheckboxTop = checkboxTop + markerDy;
-      final double itemBulletCenterY = bulletCenterY + markerDy;
+      final double itemBulletCenterY =
+          (bulletGeometry?.centreDy ?? 0.0) + markerDy;
       bool itemHasOverflow = false;
       for (int j = 0; j < childLayouts.length; j++) {
         if (childLayouts[j].hasHorizontalOverflow) {
@@ -5015,7 +5014,8 @@ final class _ResolvedCanvasStyles {
           taskChecked: checked,
           checkboxSize: checkboxSize,
           checkboxTop: itemCheckboxTop,
-          bulletDepth: bulletDepth,
+          bulletShape: bulletShape,
+          bulletGeometry: bulletGeometry,
           bulletCenterY: itemBulletCenterY,
           markerPainter: markerPainter,
           markerDx: markerDx,

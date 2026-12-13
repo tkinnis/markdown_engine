@@ -38,8 +38,8 @@ import 'package:markdown_engine_flutter/src/fast_text.dart'
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/list_bullet.dart'
     show
-        ListMarkerKey,
-        ListMarkerPainters,
+        BulletGeometry,
+        MarkdownBulletShape,
         MarkdownListBullet,
         MarkdownTaskCheckboxBaseline,
         RenderMarkdownListBullet,
@@ -1787,8 +1787,9 @@ void main() {
       (WidgetTester tester) async {
         // Mutations:
         // (a) compute topPad / lineHeightPx from unscaled fontSize -> widget
-        //     checkbox topPad stays 4.4 instead of 16.8 and canvas
-        //     bulletCenterY stays 12.4 instead of 24.8 at 2.0x text scale;
+        //     checkbox topPad stays 4.4 instead of 16.8 at 2.0x text scale;
+        //     measure the bullet's ascent unscaled -> canvas bulletCenterY
+        //     sits 4 px above the marker baseline instead of 8 px;
         // (b) hardcode TextScaler.noScaling in bodyBaselineFor /
         //     measureBodyAlphabeticBaseline -> marker baselines fail to match
         //     2.0x paragraph baseline;
@@ -1883,7 +1884,16 @@ void main() {
         final canvasItems = canvas.debugListItemBaselines;
         expect(canvasItems, hasLength(2));
         expect(canvasItems[0].checkboxTop, closeTo(expectedTopPad, 1.0));
-        expect(canvasItems[1].bulletCenterY, closeTo(scaledLineH * 0.5, 1.0));
+        // The bullet's centre is a third of the scaled ascent (the test
+        // font's 0.75 em) above the marker baseline.
+        expect(
+          canvasItems[1].bulletCenterY,
+          closeTo(
+            canvasItems[1].markerBaseline -
+                lightTheme.fontSize * 2.0 * 0.75 / 3,
+            0.01,
+          ),
+        );
 
         // Dynamic RenderMarkdownTaskCheckboxBaseline.baselineOffset setter.
         double? probedMarkerActual;
@@ -1936,11 +1946,11 @@ void main() {
     );
 
     testWidgets(
-      'RenderMarkdownListBullet shifts fallback-font bullet painters onto the body alphabetic baseline',
+      'RenderMarkdownListBullet places a marker from its style\'s body baseline and primary-font ascent, whatever font a glyph would fall back to',
       (WidgetTester tester) async {
-        // Mutation: paint _resolvedPainter at unshifted offset in
-        // RenderMarkdownListBullet.paint -> fallback glyph U+25E6 paints at
-        // dy == 0.0, sitting off the body alphabetic baseline by > 0.5 px.
+        // Mutation: measure the ascent in FontVerticalMetrics with the
+        // style's line height (the laid-out line's ascent) -> the square
+        // grows and its centre rises by more than 2 px.
         await tester.runAsync(() async {
           final ByteData mathFontBytes = await rootBundle.load(
             'packages/tex_math_flutter/assets/fonts/NewCMMath-Regular.otf',
@@ -1956,29 +1966,10 @@ void main() {
           fontSize: 16.0,
           height: 1.55,
         );
+        // Ahem's ascent is 0.8 em.
+        const double ascent = 16.0 * 0.8;
         final double bodyBase = measureBodyAlphabeticBaseline(
           style: fallbackStyle,
-          textDirection: TextDirection.ltr,
-          textScaler: TextScaler.noScaling,
-          locale: null,
-        );
-        final TextPainter rawGlyph = TextPainter(
-          text: const TextSpan(text: '◦', style: fallbackStyle),
-          textAlign: TextAlign.center,
-          textDirection: TextDirection.ltr,
-        )..layout(minWidth: 18.0, maxWidth: 18.0);
-        final double rawGlyphBase = rawGlyph.computeDistanceToActualBaseline(
-          TextBaseline.alphabetic,
-        );
-        rawGlyph.dispose();
-        expect((bodyBase - rawGlyphBase).abs(), greaterThan(0.5));
-
-        final ListMarkerPainters painters = ListMarkerPainters();
-        addTearDown(painters.clear);
-        final ListMarkerKey markerKey = ListMarkerKey(
-          glyph: '◦',
-          style: fallbackStyle,
-          width: 18.0,
           textDirection: TextDirection.ltr,
           textScaler: TextScaler.noScaling,
           locale: null,
@@ -1986,7 +1977,18 @@ void main() {
         await tester.pumpWidget(
           _wrapViewport(
             size: const Size(200.0, 100.0),
-            child: MarkdownListBullet(markerKey: markerKey, painters: painters),
+            child: Builder(
+              builder: (BuildContext context) => MarkdownListBullet(
+                shape: MarkdownBulletShape.square,
+                geometry: BulletGeometry.of(
+                  MarkdownBulletShape.square,
+                  const MarkdownListMetrics(),
+                  fallbackStyle,
+                  MarkdownRenderEnvironment.resolve(context),
+                ),
+                color: const Color(0xFF57606A),
+              ),
+            ),
           ),
         );
         await tester.pump();
@@ -1994,17 +1996,18 @@ void main() {
             .renderObject<RenderMarkdownListBullet>(
               find.byType(MarkdownListBullet),
             );
-        final _SpyCanvas spy = _SpyCanvas();
-        bullet.paint(_SpyPaintingContext(spy), Offset.zero);
-        expect(spy.paragraphOffsets, hasLength(1));
         expect(
-          spy.paragraphOffsets.single.dy,
-          closeTo(bodyBase - rawGlyphBase, 0.01),
-        );
-        expect(
-          rawGlyphBase + spy.paragraphOffsets.single.dy,
+          bullet.getDryBaseline(bullet.constraints, TextBaseline.alphabetic),
           closeTo(bodyBase, 0.01),
         );
+        final _SpyCanvas spy = _SpyCanvas();
+        bullet.paint(_SpyPaintingContext(spy), Offset.zero);
+        expect(spy.paragraphOffsets, isEmpty);
+        final Rect square = spy.drawnRects.single;
+        expect(square.width, closeTo((ascent * 2 / 3 + 1) / 2, 0.01));
+        expect(square.height, closeTo((ascent * 2 / 3 + 1) / 2, 0.01));
+        expect(square.center.dy, closeTo(bodyBase - ascent / 3, 0.01));
+        expect(square.center.dx, closeTo(bullet.size.width / 2, 0.01));
       },
     );
 

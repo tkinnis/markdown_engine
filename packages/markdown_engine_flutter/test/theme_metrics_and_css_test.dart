@@ -814,29 +814,6 @@ void main() {
               (MarkdownListMetrics m, double v) =>
                   m.copyWith(checkboxStrokeWidth: v),
             ),
-            _doubleField(
-              'bulletRadius',
-              2.5,
-              3.5,
-              (MarkdownListMetrics m) => m.bulletRadius,
-              (MarkdownListMetrics m, double v) => m.copyWith(bulletRadius: v),
-            ),
-            _doubleField(
-              'bulletStrokeWidth',
-              1.25,
-              1.75,
-              (MarkdownListMetrics m) => m.bulletStrokeWidth,
-              (MarkdownListMetrics m, double v) =>
-                  m.copyWith(bulletStrokeWidth: v),
-            ),
-            _doubleField(
-              'squareBulletSize',
-              4.5,
-              6.5,
-              (MarkdownListMetrics m) => m.squareBulletSize,
-              (MarkdownListMetrics m, double v) =>
-                  m.copyWith(squareBulletSize: v),
-            ),
             _FieldContract<MarkdownListMetrics>(
               name: 'scaleWithFontSize',
               defaultValue: false,
@@ -847,7 +824,7 @@ void main() {
                   m.copyWith(scaleWithFontSize: true),
             ),
           ];
-      expect(listFields, hasLength(17));
+      expect(listFields, hasLength(14));
       _verifyFieldContracts<MarkdownListMetrics>(
         className: 'MarkdownListMetrics',
         defaults: const MarkdownListMetrics(),
