@@ -2718,83 +2718,86 @@ final class _InlineResolver {
     bool hasAutolink = false;
     bool hasEmojiColon = false;
     bool hasSmartPunct = false;
+    scan:
     for (int i = 0; i < len; i++) {
-      final int cu = input.codeUnitAt(i);
-      if (cu < 128) {
-        final int cls = lut[cu];
-        if (cls == 0) {
+      int cu = input.codeUnitAt(i);
+      // The code units that never form structure or trigger a post pass are
+      // skipped by a loop that makes no call, so the values this function
+      // keeps for after the scan take no load or store per code unit.
+      while (cu >= 128 || lut[cu] == 0) {
+        if (++i == len) {
+          break scan;
+        }
+        cu = input.codeUnitAt(i);
+      }
+      final int cls = lut[cu];
+      if (cls == 1) {
+        // Single '=' in prose never forms highlight (`==`); skip false hits.
+        if (cu == 0x3D && !(i + 1 < len && input.codeUnitAt(i + 1) == 0x3D)) {
           continue;
         }
-        if (cls == 1) {
-          // Single '=' in prose never forms highlight (`==`); skip false hits.
-          if (cu == 0x3D && !(i + 1 < len && input.codeUnitAt(i + 1) == 0x3D)) {
+        // '&' followed by non-entity starter (e.g. '& ') never decodes.
+        if (cu == 0x26) {
+          if (i + 2 >= len) {
             continue;
           }
-          // '&' followed by non-entity starter (e.g. '& ') never decodes.
-          if (cu == 0x26) {
-            if (i + 2 >= len) {
-              continue;
-            }
-            final int next = input.codeUnitAt(i + 1);
-            if (next != 0x23 &&
-                !((next >= 0x41 && next <= 0x5A) ||
-                    (next >= 0x61 && next <= 0x7A))) {
-              continue;
-            }
+          final int next = input.codeUnitAt(i + 1);
+          if (next != 0x23 &&
+              !((next >= 0x41 && next <= 0x5A) ||
+                  (next >= 0x61 && next <= 0x7A))) {
+            continue;
           }
-          // Track isolated single-backtick spans inline so prose with code
-          // spans avoids _InlineScanner + _InlineItem allocations.
-          if (cu == 0x60 && i + 1 < len && input.codeUnitAt(i + 1) != 0x60) {
-            final int close = input.indexOf('`', i + 1);
-            if (close != -1 &&
-                (close + 1 >= len || input.codeUnitAt(close + 1) != 0x60)) {
-              if (btStart == -1) {
-                btStart = i;
-                btEnd = close;
-              } else {
-                btSpans ??= (_scratchBtSpans ??= <int>[])
-                  ..clear()
-                  ..add(btStart)
-                  ..add(btEnd);
-                btSpans.add(i);
-                btSpans.add(close);
-              }
-              i = close;
-              continue;
-            }
-          }
-          firstStructPos = btStart != -1 ? btStart : i;
-          break;
         }
-        if (cu == 0x40) {
+        // Track isolated single-backtick spans inline so prose with code
+        // spans avoids _InlineScanner + _InlineItem allocations.
+        if (cu == 0x60 && i + 1 < len && input.codeUnitAt(i + 1) != 0x60) {
+          final int close = input.indexOf('`', i + 1);
+          if (close != -1 &&
+              (close + 1 >= len || input.codeUnitAt(close + 1) != 0x60)) {
+            if (btStart == -1) {
+              btStart = i;
+              btEnd = close;
+            } else {
+              btSpans ??= (_scratchBtSpans ??= <int>[])
+                ..clear()
+                ..add(btStart)
+                ..add(btEnd);
+              btSpans.add(i);
+              btSpans.add(close);
+            }
+            i = close;
+            continue;
+          }
+        }
+        firstStructPos = btStart != -1 ? btStart : i;
+        break;
+      }
+      if (cu == 0x40) {
+        hasAutolink = true;
+      } else if (cu == 0x3A) {
+        if (i + 2 < len &&
+            input.codeUnitAt(i + 1) == 0x2F &&
+            input.codeUnitAt(i + 2) == 0x2F) {
           hasAutolink = true;
-        } else if (cu == 0x3A) {
-          if (i + 2 < len &&
-              input.codeUnitAt(i + 1) == 0x2F &&
-              input.codeUnitAt(i + 2) == 0x2F) {
-            hasAutolink = true;
-          } else if (!hasEmojiColon &&
-              _hasEmojiShortcodeCandidate(input, i, len)) {
-            hasEmojiColon = true;
-          }
-        } else if (cu == 0x2E) {
-          if (!hasAutolink && i >= 3 && _matchesWwwPrefixBeforeDot(input, i)) {
-            hasAutolink = true;
-          }
-          if (!hasSmartPunct &&
-              i + 2 < len &&
-              input.codeUnitAt(i + 1) == 0x2E &&
-              input.codeUnitAt(i + 2) == 0x2E) {
-            hasSmartPunct = true;
-          }
-        } else if (cu == 0x22 || cu == 0x27) {
+        } else if (!hasEmojiColon &&
+            _hasEmojiShortcodeCandidate(input, i, len)) {
+          hasEmojiColon = true;
+        }
+      } else if (cu == 0x2E) {
+        if (!hasAutolink && i >= 3 && _matchesWwwPrefixBeforeDot(input, i)) {
+          hasAutolink = true;
+        }
+        if (!hasSmartPunct &&
+            i + 2 < len &&
+            input.codeUnitAt(i + 1) == 0x2E &&
+            input.codeUnitAt(i + 2) == 0x2E) {
           hasSmartPunct = true;
-        } else if (cu == 0x2D) {
-          if (!hasSmartPunct &&
-              i + 1 < len &&
-              input.codeUnitAt(i + 1) == 0x2D) {
-            hasSmartPunct = true;
-          }
+        }
+      } else if (cu == 0x22 || cu == 0x27) {
+        hasSmartPunct = true;
+      } else if (cu == 0x2D) {
+        if (!hasSmartPunct && i + 1 < len && input.codeUnitAt(i + 1) == 0x2D) {
+          hasSmartPunct = true;
         }
       }
     }
