@@ -889,7 +889,7 @@ Widget buildMarkdownListItemRow(
     sharedShape: plan.sharedShape,
   );
   if (itemTriggerWidth != null && itemExpandedWidth != null) {
-    built = MarkdownHorizontalOverflowBox(
+    built = nestedContainerOverflowBox(
       textDirection: plan.env.textDirection,
       theme: effectiveContext.theme,
       showScrollbar: effectiveContext.renderOptions.horizontalScrollbar,
@@ -2287,7 +2287,7 @@ Widget _maybeWrapNestedContainerOverflow(
         theme: theme,
         textScaler: resolvedEnv.textScaler,
       );
-  return MarkdownHorizontalOverflowBox(
+  return nestedContainerOverflowBox(
     textDirection: resolvedEnv.textDirection,
     theme: theme,
     showScrollbar: renderContext.renderOptions.horizontalScrollbar,
@@ -4052,7 +4052,7 @@ Widget _buildTable(
     );
   }
 
-  final Widget overflowBox = MarkdownHorizontalOverflowBox(
+  final Widget overflowBox = tableOverflowBox(
     textDirection: resolvedDirection,
     theme: theme,
     showScrollbar: renderContext.renderOptions.horizontalScrollbar,

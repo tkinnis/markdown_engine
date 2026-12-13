@@ -86,7 +86,8 @@ export 'src/delegates.dart'
         MarkdownMermaidTapCallback,
         MarkdownWebLinkCallback;
 export 'src/document_reader.dart' show MarkdownDocumentReader;
-export 'src/fast_text.dart' show MarkdownRichText;
+export 'src/fast_text.dart'
+    show MarkdownHorizontalOverflowBox, MarkdownRichText;
 export 'src/find_highlight.dart' show markdownTextOnFill;
 export 'src/image_sizing.dart' show sizeMarkdownImage;
 export 'src/markdown_view.dart' show MarkdownView;

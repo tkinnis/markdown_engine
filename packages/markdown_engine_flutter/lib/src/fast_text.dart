@@ -5842,29 +5842,69 @@ bool isSelectionPointInHorizontalBand(RenderBox leafBox, SelectionPoint point) {
   );
 }
 
-/// Lean single-child box for horizontal scrolling on wide tables and code
-/// blocks without mounting an inner `Scrollable` or `Viewport`.
+/// Single-child box that scrolls content wider than its column sideways,
+/// without mounting an inner `Scrollable` or `Viewport`.
 ///
-/// Lays out [child] with unbounded width; when [child] fits inside the parent
-/// constraints it paints with zero clip layer, zero scrollbar, zero focus
-/// node, and zero gesture overhead, and when [child] overflows horizontally it
-/// clips, draws a themed scrollbar in reserved bottom clearance, participates
-/// in the gesture arena and `pointerSignalResolver`, exposes screen-reader
-/// scroll actions, and joins keyboard `Tab` focus traversal.
+/// The engine draws its code blocks in this box, and a builder (for example a
+/// `MarkdownCodeBlockBuilder`) can draw a body wider than the column in it.
+/// The box lays out [child] with unbounded width, so each line keeps its full
+/// width and the box scrolls instead of wrapping.
+///
+/// While [child] fits, the box paints it with no clip layer, no scrollbar, no
+/// focus node and no gesture recognizer. While [child] overflows, the box:
+///
+/// * clips [child] to its padded inner width;
+/// * reserves clearance below [child] and draws a scrollbar there in the
+///   colours and geometry of [theme], when [showScrollbar] is `true`;
+/// * scrolls on trackpad pans, touch drags, horizontal and Shift-held wheel
+///   events, and scrollbar thumb drags and track clicks;
+/// * joins `Tab` focus traversal, draws the [theme]'s focus ring and scrolls
+///   one keyboard step on ArrowLeft and ArrowRight while focused;
+/// * exposes horizontal scroll semantics (scroll position, extent, and the
+///   scroll-left and scroll-right actions) to assistive technology;
+/// * scrolls a selection endpoint dragged or extended past either edge back
+///   into view, so a drag selection autoscrolls the content;
+/// * scrolls a descendant's rectangle into view when the descendant calls
+///   [RenderObject.showOnScreen], as find reveals a match.
+///
+/// When [child] narrows, the scroll offset clamps to the new extent.
 final class MarkdownHorizontalOverflowBox
     extends SingleChildRenderObjectWidget {
-  /// Creates a [MarkdownHorizontalOverflowBox].
+  /// Creates a box that lays out [child] with unbounded width and scrolls it
+  /// sideways while it overflows.
+  ///
+  /// [theme] supplies the scrollbar colours and geometry, the keyboard step
+  /// and the focus ring, and [showScrollbar] decides whether the box reserves
+  /// scrollbar clearance and paints the scrollbar. Both are required because
+  /// a `MarkdownView` installs no [MarkdownTheme] for its builders: pass the
+  /// view's theme and its `renderOptions.horizontalScrollbar`, so the box
+  /// matches the view that holds it.
+  ///
+  /// [padding] insets [child] inside the box, [textDirection] anchors the
+  /// content and sets the scroll direction (the ambient [Directionality] when
+  /// `null`, then [TextDirection.ltr]), and [focusBorderRadius] rounds the
+  /// focus ring.
   const MarkdownHorizontalOverflowBox({
     super.key,
     this.padding,
     this.textDirection,
-    this.theme = MarkdownThemeData.fallback,
-    this.showScrollbar = true,
+    required this.theme,
+    required this.showScrollbar,
     this.focusBorderRadius,
-    this.triggerWidth,
-    this.expandedChildWidth,
     required super.child,
-  });
+  }) : _triggerWidth = null,
+       _expandedChildWidth = null;
+
+  const MarkdownHorizontalOverflowBox._withPolicy({
+    super.key,
+    this.textDirection,
+    required this.theme,
+    required this.showScrollbar,
+    this.focusBorderRadius,
+    this._triggerWidth,
+    this._expandedChildWidth,
+    required super.child,
+  }) : padding = null;
 
   /// Optional padding around [child].
   final EdgeInsetsGeometry? padding;
@@ -5883,25 +5923,25 @@ final class MarkdownHorizontalOverflowBox
   /// Optional corner radius for the keyboard focus ring.
   final double? focusBorderRadius;
 
-  /// Optional threshold width for nested-container overflow mode.
+  /// Threshold width for nested-container overflow mode.
   ///
-  /// When both [triggerWidth] and [expandedChildWidth] are non-null, [child]
+  /// When both [_triggerWidth] and [_expandedChildWidth] are non-null, [child]
   /// receives finite bounded width constraints: the available parent width
-  /// when it meets [triggerWidth] (zero overflow), or [expandedChildWidth]
-  /// when the available width falls below [triggerWidth] (activating
+  /// when it meets [_triggerWidth] (zero overflow), or [_expandedChildWidth]
+  /// when the available width falls below [_triggerWidth] (activating
   /// horizontal scrolling at this container level only).
-  final double? triggerWidth;
+  final double? _triggerWidth;
 
   /// Finite width handed to [child] when available width falls below
-  /// [triggerWidth].
-  final double? expandedChildWidth;
+  /// [_triggerWidth].
+  final double? _expandedChildWidth;
 
   @override
   SingleChildRenderObjectElement createElement() =>
       _HorizontalOverflowElement(this);
 
   @override
-  RenderHorizontalOverflowBox createRenderObject(BuildContext context) {
+  RenderBox createRenderObject(BuildContext context) {
     return RenderHorizontalOverflowBox(
       padding: padding,
       textDirection:
@@ -5909,26 +5949,70 @@ final class MarkdownHorizontalOverflowBox
       theme: theme,
       showScrollbar: showScrollbar,
       focusBorderRadius: focusBorderRadius,
-      triggerWidth: triggerWidth,
-      expandedChildWidth: expandedChildWidth,
+      triggerWidth: _triggerWidth,
+      expandedChildWidth: _expandedChildWidth,
     );
   }
 
   @override
   void updateRenderObject(
     BuildContext context,
-    RenderHorizontalOverflowBox renderObject,
+    covariant RenderBox renderObject,
   ) {
-    renderObject
+    (renderObject as RenderHorizontalOverflowBox)
       ..padding = padding
       ..textDirection =
           textDirection ?? Directionality.maybeOf(context) ?? TextDirection.ltr
       ..theme = theme
       ..showScrollbar = showScrollbar
       ..focusBorderRadius = focusBorderRadius
-      ..triggerWidth = triggerWidth
-      ..expandedChildWidth = expandedChildWidth;
+      ..triggerWidth = _triggerWidth
+      ..expandedChildWidth = _expandedChildWidth;
   }
+}
+
+/// Builds the [MarkdownHorizontalOverflowBox] of a nested container: [child]
+/// takes the available width while it meets [triggerWidth], and
+/// [expandedChildWidth] below it, so a deep container scrolls at its own level
+/// (see [resolveNestedContainerOverflowWidth]).
+MarkdownHorizontalOverflowBox nestedContainerOverflowBox({
+  Key? key,
+  TextDirection? textDirection,
+  required MarkdownThemeData theme,
+  required bool showScrollbar,
+  required double triggerWidth,
+  required double expandedChildWidth,
+  required Widget child,
+}) {
+  return MarkdownHorizontalOverflowBox._withPolicy(
+    key: key,
+    textDirection: textDirection,
+    theme: theme,
+    showScrollbar: showScrollbar,
+    triggerWidth: triggerWidth,
+    expandedChildWidth: expandedChildWidth,
+    child: child,
+  );
+}
+
+/// Builds the [MarkdownHorizontalOverflowBox] that holds a table: [child] is
+/// laid out with unbounded width and scrolls sideways while it overflows.
+MarkdownHorizontalOverflowBox tableOverflowBox({
+  Key? key,
+  TextDirection? textDirection,
+  required MarkdownThemeData theme,
+  required bool showScrollbar,
+  double? focusBorderRadius,
+  required Widget child,
+}) {
+  return MarkdownHorizontalOverflowBox._withPolicy(
+    key: key,
+    textDirection: textDirection,
+    theme: theme,
+    showScrollbar: showScrollbar,
+    focusBorderRadius: focusBorderRadius,
+    child: child,
+  );
 }
 
 final class _HorizontalOverflowElement extends SingleChildRenderObjectElement {

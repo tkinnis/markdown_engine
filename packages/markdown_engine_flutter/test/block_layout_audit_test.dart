@@ -34,6 +34,7 @@ import 'package:markdown_engine_flutter/src/fast_text.dart'
         MarkdownRenderEnvironment,
         RenderHorizontalOverflowBox,
         isLocalPointInHorizontalBand,
+        nestedContainerOverflowBox,
         revealSelectionEndpointInHorizontalOverflow;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/list_bullet.dart'
@@ -701,12 +702,12 @@ void main() {
         await tester.pumpWidget(
           _wrapViewport(
             size: const Size(300.0, 200.0),
-            child: const MarkdownHorizontalOverflowBox(
+            child: nestedContainerOverflowBox(
               triggerWidth: 220.0,
               expandedChildWidth: 400.0,
               showScrollbar: true,
               theme: lightTheme,
-              child: SizedBox(width: 80.0, height: 50.0),
+              child: const SizedBox(width: 80.0, height: 50.0),
             ),
           ),
         );

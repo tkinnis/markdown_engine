@@ -443,12 +443,16 @@ void main() {
               slivers: <Widget>[
                 SliverToBoxAdapter(
                   child: MarkdownHorizontalOverflowBox(
+                    theme: MarkdownThemeData.fallback,
+                    showScrollbar: true,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
                         SizedBox(
                           width: 240.0,
                           child: MarkdownHorizontalOverflowBox(
+                            theme: MarkdownThemeData.fallback,
+                            showScrollbar: true,
                             child: SizedBox(width: 520.0, height: 60.0),
                           ),
                         ),
@@ -616,12 +620,16 @@ void main() {
               slivers: <Widget>[
                 SliverToBoxAdapter(
                   child: MarkdownHorizontalOverflowBox(
+                    theme: MarkdownThemeData.fallback,
+                    showScrollbar: true,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
                         SizedBox(
                           width: 240.0,
                           child: MarkdownHorizontalOverflowBox(
+                            theme: MarkdownThemeData.fallback,
+                            showScrollbar: true,
                             child: SizedBox(width: 520.0, height: 60.0),
                           ),
                         ),
