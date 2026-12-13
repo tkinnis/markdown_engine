@@ -2505,6 +2505,43 @@ HtmlTagRead? readHtmlTag(String source, int offset, HtmlTokenProfile profile) {
   );
 }
 
+/// The keyword the `align` attribute value [raw] of an `<img>` names,
+/// lowercased, or `null` when it names none.
+///
+/// This is the one reading of an image's `align`: [raw] names a keyword when
+/// it equals one of `baseline`, `bottom`, `top`, `texttop`, `absbottom`,
+/// `middle`, `center`, `absmiddle`, `abscenter`, `left` and `right` without
+/// regard to ASCII case, as HTML maps the attribute to the image's
+/// placement. White space around the value is part of it, so `" middle "`,
+/// `""` and `null` name none.
+String? htmlImgAlignOf(String? raw) {
+  if (raw == null) {
+    return null;
+  }
+  for (final String keyword in _htmlImgAlignKeywords) {
+    if (keyword.length == raw.length &&
+        _matchesAsciiIgnoreCase(raw, 0, keyword)) {
+      return keyword;
+    }
+  }
+  return null;
+}
+
+/// The values [htmlImgAlignOf] names.
+const List<String> _htmlImgAlignKeywords = <String>[
+  'baseline',
+  'bottom',
+  'top',
+  'texttop',
+  'absbottom',
+  'middle',
+  'center',
+  'absmiddle',
+  'abscenter',
+  'left',
+  'right',
+];
+
 /// Whether a start or end tag starts at [offset] in [source], as
 /// [readHtmlTag] reads one, whether or not it has a closing `>`.
 bool startsHtmlTag(String source, int offset) =>
@@ -6860,22 +6897,6 @@ int? _parseHtmlDimension(String? raw) {
   return parsed;
 }
 
-String? _normalizeHtmlAlignAttr(String? raw) {
-  if (raw == null) {
-    return null;
-  }
-  switch (raw.trim().toLowerCase()) {
-    case 'left':
-      return 'left';
-    case 'right':
-      return 'right';
-    case 'center':
-      return 'center';
-    default:
-      return null;
-  }
-}
-
 /// The source of the `<img>` element [img], or `''` when it has none and
 /// gives no image.
 String _imageElementSource(_HtmlElement img) => (img.attrs['src'] ?? '').trim();
@@ -6907,7 +6928,7 @@ ImageNode? _parseImageElement(
   }
   final String? widthText = _nonEmptyOrNull(img.attrs['width']);
   final String? heightText = _nonEmptyOrNull(img.attrs['height']);
-  final String? align = _normalizeHtmlAlignAttr(img.attrs['align']);
+  final String? align = img.attrs['align'];
   final String? title = img.attrs['title'];
   final String alt = img.attrs['alt'] ?? '';
   final int? width = _parseHtmlDimension(widthText);

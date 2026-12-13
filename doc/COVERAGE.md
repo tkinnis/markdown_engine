@@ -16,6 +16,6 @@ Note: `gfm_extensions` (30/30) includes 1 `<IGNORE>` crash-regression fixture fr
 
 | Suite | Passed | Recorded Exceptions | Failed | Uncaptured | Total | Pass Rate |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `github` | 148 | 165 | 0 | 0 | 313 | 100.0% |
+| `github` | 148 | 166 | 0 | 0 | 314 | 100.0% |
 
 Populate or refresh `corpus/github/expected/*.html` with `dart run tool/capture_github_corpus.dart` and enforce parity with `dart run tool/verify_spec.dart --github`.

@@ -21,6 +21,9 @@ import 'package:markdown_engine/src/ast.dart'
         tableColumnCount,
         tableHasColspan;
 // ignore: implementation_imports
+import 'package:markdown_engine/src/float_hosts.dart'
+    show MarkdownFloatSide, floatSideOf;
+// ignore: implementation_imports
 import 'package:markdown_engine/src/html_block_parser.dart'
     show HtmlBlockEntry, ResolvedHtmlFragment, parseHtmlBlockFragment;
 
@@ -5240,15 +5243,16 @@ CrossAxisAlignment _crossAxisForTextAlign(TextAlign align) {
   }
 }
 
-/// Physical placement for an HTML `align="left"` or `align="right"` image, or
-/// `null` for any other value so the paragraph's text alignment applies.
+/// Physical placement for an image whose `align` attribute [floatSideOf]
+/// reads as a float side, or `null` for any other value so the paragraph's
+/// text alignment applies.
 ///
-/// `align="center"` is not a placement: browsers ignore it on an image, and an
-/// enclosing `<p align="center">` already centres through the text alignment.
-Alignment? _floatAlignment(String? align) => switch (align) {
-  'left' => Alignment.centerLeft,
-  'right' => Alignment.centerRight,
-  _ => null,
+/// `align="center"` is not a float: an enclosing `<p align="center">` centres
+/// the image through the text alignment.
+Alignment? _floatAlignment(String? align) => switch (floatSideOf(align)) {
+  MarkdownFloatSide.left => Alignment.centerLeft,
+  MarkdownFloatSide.right => Alignment.centerRight,
+  null => null,
 };
 
 AlignmentGeometry _alignmentForTextAlign(TextAlign align) {

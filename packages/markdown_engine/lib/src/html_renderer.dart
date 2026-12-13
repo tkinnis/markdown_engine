@@ -804,7 +804,7 @@ final class _HtmlRenderState {
             writeEscapedHtml(buffer, heightStr);
             buffer.write('"');
           }
-          if (node.align != null && node.align!.isNotEmpty) {
+          if (node.align != null) {
             buffer.write(' align="');
             writeEscapedHtml(buffer, node.align!);
             buffer.write('"');
@@ -967,7 +967,7 @@ final class _HtmlRenderState {
             writeEscapedHtml(buffer, heightStr);
             buffer.write('"');
           }
-          if (node.align != null && node.align!.isNotEmpty) {
+          if (node.align != null) {
             buffer.write(' align="');
             writeEscapedHtml(buffer, node.align!);
             buffer.write('"');

@@ -1038,6 +1038,26 @@
       "expectedSha256": "5c4dbfc813075821b77e161bfc08a9e2bac9e7bac27ebdd56bd9f7aa05aa9769"
     },
     {
+      "id": "img-align",
+      "mode": "file",
+      "authority": "github",
+      "recordedException": "GitHub wraps each root `<img>` in its own paragraph, keeps each `<picture>` with its `<source>`, and writes no `alt` on an `<img>` written without one; the engine leaves the root images bare, writes each picture as its fallback `<img>`, and gives the images in paragraphs an empty `alt`. Every `align` value matches.",
+      "expectedEngineHtml": "<p>Inline \"baseline\": x <img align=\"baseline\" alt=\"\" src=\"a.png\"> y</p>\n<p>Inline \"bottom\": x <img align=\"bottom\" alt=\"\" src=\"a.png\"> y</p>\n<p>Inline \"top\": x <img align=\"top\" alt=\"\" src=\"a.png\"> y</p>\n<p>Inline \"texttop\": x <img align=\"texttop\" alt=\"\" src=\"a.png\"> y</p>\n<p>Inline \"absbottom\": x <img align=\"absbottom\" alt=\"\" src=\"a.png\"> y</p>\n<p>Inline \"middle\": x <img align=\"middle\" alt=\"\" src=\"a.png\"> y</p>\n<p>Inline \"center\": x <img align=\"center\" alt=\"\" src=\"a.png\"> y</p>\n<p>Inline \"absmiddle\": x <img align=\"absmiddle\" alt=\"\" src=\"a.png\"> y</p>\n<p>Inline \"abscenter\": x <img align=\"abscenter\" alt=\"\" src=\"a.png\"> y</p>\n<p>Inline \"left\": x <img align=\"left\" alt=\"\" src=\"a.png\"> y</p>\n<p>Inline \"right\": x <img align=\"right\" alt=\"\" src=\"a.png\"> y</p>\n<p>Inline \"TOP\": x <img align=\"TOP\" alt=\"\" src=\"a.png\"> y</p>\n<p>Inline \"Left\": x <img align=\"Left\" alt=\"\" src=\"a.png\"> y</p>\n<p>Inline \"foo\": x <img align=\"foo\" alt=\"\" src=\"a.png\"> y</p>\n<p>Inline \" middle \": x <img align=\" middle \" alt=\"\" src=\"a.png\"> y</p>\n<p>Inline \"\": x <img align=\"\" alt=\"\" src=\"a.png\"> y</p>\n<img align=\"baseline\" src=\"b.png\">\n<img align=\"bottom\" src=\"b.png\">\n<img align=\"top\" src=\"b.png\">\n<img align=\"texttop\" src=\"b.png\">\n<img align=\"absbottom\" src=\"b.png\">\n<img align=\"middle\" src=\"b.png\">\n<img align=\"center\" src=\"b.png\">\n<img align=\"absmiddle\" src=\"b.png\">\n<img align=\"abscenter\" src=\"b.png\">\n<img align=\"left\" src=\"b.png\">\n<img align=\"right\" src=\"b.png\">\n<img align=\"TOP\" src=\"b.png\">\n<img align=\"Left\" src=\"b.png\">\n<img align=\"foo\" src=\"b.png\">\n<img align=\" middle \" src=\"b.png\">\n<img align=\"\" src=\"b.png\">\n<p><img align=\"right\" alt=\"\" src=\"c.png\"></p>\n<p>Inline picture: x <img align=\"left\" alt=\"\" src=\"d.png\"> y</p>",
+      "section": "html_blocks",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/img-align.md",
+      "expectedPath": "corpus/github/expected/img-align.html",
+      "differenceIds": [
+        "images-links/image-request-attributes",
+        "html-document/html-img"
+      ],
+      "description": "An <img> keeps its align attribute exactly as written, in paragraphs, HTML blocks and pictures, for the eleven HTML values in lower, upper and mixed case and for values HTML gives no meaning.",
+      "capturedAt": "2026-12-12",
+      "capturedMode": "file",
+      "inputSha256": "e942824890ba82dec7d47b46ac5c368ebe283d8d9aa7dfa4b70ed0996cef687e",
+      "expectedSha256": "169a111bccb71567148b719b36ac3e8ec82e6c047e48316ab021fa06cce29088"
+    },
+    {
       "id": "html-picture-prefers-color-scheme",
       "mode": "file",
       "authority": "github",

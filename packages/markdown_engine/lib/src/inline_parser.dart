@@ -5451,8 +5451,14 @@ final class _InlineScanner {
   }
 
   ImageNode? _tryParseImgTag(String rawHtml, SourceSpan span) {
-    final int len = rawHtml.length;
-    int i = 4;
+    final HtmlTagRead? tag = readHtmlTag(
+      rawHtml,
+      0,
+      htmlTokenProfileOf(options),
+    );
+    if (tag == null || tag.isEnd || tag.name != 'img') {
+      return null;
+    }
     String? src;
     String alt = '';
     String? title;
@@ -5462,100 +5468,35 @@ final class _InlineScanner {
     String? heightText;
     String? align;
     final bool resolveHtml = options.resolveHtml;
-    final HtmlTokenProfile profile = htmlTokenProfileOf(options);
-
-    while (i < len) {
-      while (i < len && isHtmlAsciiWhitespace(rawHtml.codeUnitAt(i))) {
-        i++;
-      }
-      if (i >= len || rawHtml.codeUnitAt(i) == 0x3E) {
-        break;
-      }
-      if (rawHtml.codeUnitAt(i) == 0x2F) {
-        i++;
-        continue;
-      }
-      final int nameStart = i;
-      while (i < len && _isHtmlAttrNameChar(rawHtml.codeUnitAt(i))) {
-        i++;
-      }
-      if (i == nameStart) {
-        break;
-      }
-      final String name = rawHtml.substring(nameStart, i).toLowerCase();
-      while (i < len && isHtmlAsciiWhitespace(rawHtml.codeUnitAt(i))) {
-        i++;
-      }
-      String value = '';
-      if (i < len && rawHtml.codeUnitAt(i) == 0x3D) {
-        i++;
-        while (i < len && isHtmlAsciiWhitespace(rawHtml.codeUnitAt(i))) {
-          i++;
-        }
-        if (i < len) {
-          final int q = rawHtml.codeUnitAt(i);
-          if (q == 0x22 || q == 0x27) {
-            i++;
-            final int valStart = i;
-            while (i < len && rawHtml.codeUnitAt(i) != q) {
-              i++;
-            }
-            value = rawHtml.substring(valStart, i);
-            if (i < len && rawHtml.codeUnitAt(i) == q) {
-              i++;
-            }
-          } else {
-            final int valStart = i;
-            while (i < len &&
-                !isHtmlAsciiWhitespace(rawHtml.codeUnitAt(i)) &&
-                rawHtml.codeUnitAt(i) != 0x3E) {
-              i++;
-            }
-            if (i > valStart &&
-                rawHtml.codeUnitAt(i - 1) == 0x2F &&
-                i < len &&
-                rawHtml.codeUnitAt(i) == 0x3E) {
-              value = rawHtml.substring(valStart, i - 1);
-            } else {
-              value = rawHtml.substring(valStart, i);
-            }
-          }
-        }
-      }
-      final String decoded = decodeRawHtmlText(value, profile, attribute: true);
-      switch (name) {
+    for (final HtmlAttribute attribute in tag.attributes) {
+      final String value = attribute.value;
+      switch (attribute.name) {
         case 'src':
-          src = decoded;
+          src = value;
         case 'alt':
-          alt = decoded;
+          alt = value;
         case 'title':
-          title = decoded;
+          title = value;
         case 'width':
-          width = _parseHtmlDimension(decoded);
+          width = _parseHtmlDimension(value);
           if (resolveHtml) {
-            final String trimmedW = decoded.trim();
+            final String trimmedW = value.trim();
             if (trimmedW.isNotEmpty) {
               widthText = trimmedW;
             }
           }
         case 'height':
-          height = _parseHtmlDimension(decoded);
+          height = _parseHtmlDimension(value);
           if (resolveHtml) {
-            final String trimmedH = decoded.trim();
+            final String trimmedH = value.trim();
             if (trimmedH.isNotEmpty) {
               heightText = trimmedH;
             }
           }
         case 'align':
+          // Kept as written; htmlImgAlignOf reads it.
           if (resolveHtml) {
-            switch (decoded.trim().toLowerCase()) {
-              case 'left':
-                align = 'left';
-              case 'right':
-                align = 'right';
-              case 'center':
-                align = 'center';
-            }
+            align = value;
           }
         default:
           break;

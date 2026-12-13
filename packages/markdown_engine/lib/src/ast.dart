@@ -4066,8 +4066,17 @@ final class ImageNode extends MarkdownInlineNode {
   /// Raw HTML `height` attribute text (such as `'50%'` or `'120'`), if present.
   final String? heightText;
 
-  /// Normalized HTML `align` attribute (`'left'`, `'right'`, or `'center'`),
-  /// if present.
+  /// The HTML `align` attribute of an `<img>`, exactly as written, or `null`
+  /// when the tag has none (`''` for `align=""`).
+  ///
+  /// Filled only under `MarkdownOptions.resolveHtml`, from HTML blocks and
+  /// paragraphs alike, with its character references decoded, each control
+  /// character GitHub writes as U+FFFD replaced with it, and no trimming or
+  /// case change. The image's placement reads it through `htmlImgAlignOf`,
+  /// which names one of the eleven HTML values, `baseline`, `bottom`, `top`,
+  /// `texttop`, `absbottom`, `middle`, `center`, `absmiddle`, `abscenter`,
+  /// `left` and `right`, matched without regard to ASCII case; any other
+  /// value places the image as no value does.
   final String? align;
 
   final List<MarkdownInlineNode> _children;
@@ -4439,8 +4448,17 @@ final class PictureInlineNode extends MarkdownInlineNode {
   /// Raw HTML `height` attribute text from the fallback `<img>` element.
   final String? heightText;
 
-  /// Normalized HTML `align` attribute (`'left'`, `'right'`, or `'center'`)
-  /// from the fallback `<img>` element.
+  /// The HTML `align` attribute of the fallback `<img>` element, exactly as
+  /// written, or `null` when it has none (`''` for `align=""`).
+  ///
+  /// Filled only under `MarkdownOptions.resolveHtml`, with its character
+  /// references decoded, each control character GitHub writes as U+FFFD
+  /// replaced with it, and no trimming or case change. The picture's
+  /// placement reads it through `htmlImgAlignOf`, which names one of the
+  /// eleven HTML values, `baseline`, `bottom`, `top`, `texttop`, `absbottom`,
+  /// `middle`, `center`, `absmiddle`, `abscenter`, `left` and `right`,
+  /// matched without regard to ASCII case; any other value places the picture
+  /// as no value does.
   final String? align;
 
   @override
