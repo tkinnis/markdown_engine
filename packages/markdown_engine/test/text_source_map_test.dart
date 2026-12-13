@@ -670,6 +670,86 @@ void main() {
         }
       }
     });
+
+    // Mutations: the first segment one unit longer; a second copy that
+    // continues the first kept as its own segment.
+    test('20. twoCopySegs matches the builder given the same two copies', () {
+      for (final int relativeTo in <int>[0, 3]) {
+        for (int firstStart = 3; firstStart < 8; firstStart++) {
+          for (int firstLength = 1; firstLength < 4; firstLength++) {
+            for (int secondStart = 3; secondStart < 14; secondStart++) {
+              for (int secondLength = 0; secondLength < 3; secondLength++) {
+                final TextSourceMapBuilder builder = TextSourceMapBuilder()
+                  ..copy(firstStart, firstLength)
+                  ..copy(secondStart, secondLength);
+                final String why =
+                    'copy($firstStart, $firstLength), '
+                    'copy($secondStart, $secondLength) from $relativeTo';
+                expect(
+                  TextSourceMapBuilder.twoCopySegs(
+                    firstStart,
+                    firstLength,
+                    secondStart,
+                    secondLength,
+                    relativeTo,
+                  ),
+                  builder.buildSegs(relativeTo: relativeTo),
+                  reason: why,
+                );
+              }
+            }
+          }
+        }
+      }
+    });
+
+    // Mutations: an empty map starts at relativeTo; a reset keeps the last
+    // map's segments.
+    test('21. startRelativeTo and buildSegs read the map build returns, and '
+        'a reset builder builds as a new one', () {
+      final TextSourceMapBuilder reused = TextSourceMapBuilder();
+      final List<void Function(TextSourceMapBuilder)> fills =
+          <void Function(TextSourceMapBuilder)>[
+            (TextSourceMapBuilder b) {},
+            (TextSourceMapBuilder b) => b.copy(9, 4),
+            (TextSourceMapBuilder b) => b
+              ..copy(9, 4)
+              ..copy(20, 3),
+            (TextSourceMapBuilder b) => b
+              ..pad(12, 2)
+              ..copy(13, 3),
+            (TextSourceMapBuilder b) => b
+              ..copy(9, 2)
+              ..pipe(14)
+              ..copy(30, 1)
+              ..dropPrefix(1),
+            (TextSourceMapBuilder b) => b.sliceRecorded(
+              5,
+              Int32List.fromList(<int>[0, 4, 3, 15]),
+              1,
+              5,
+            ),
+          ];
+      for (int i = 0; i < fills.length; i++) {
+        for (final int relativeTo in <int>[5, 9]) {
+          final TextSourceMapBuilder fresh = TextSourceMapBuilder();
+          fills[i](fresh);
+          fills[i](reused..reset());
+          final TextSourceMap built = fresh.build(relativeTo: relativeTo);
+          final String why = 'fill $i from $relativeTo';
+          expect(
+            reused.startRelativeTo(relativeTo),
+            built.sourceStartOf(0) - relativeTo,
+            reason: why,
+          );
+          expect(
+            reused.buildSegs(relativeTo: relativeTo),
+            built.segs,
+            reason: why,
+          );
+        }
+      }
+    });
   });
 }
 

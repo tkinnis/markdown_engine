@@ -301,14 +301,19 @@ final class TextSourceMapBuilder {
   /// Appends the mapping of the text range from [textStart] (inclusive) to
   /// [textEnd] (exclusive) in [map].
   void slice(TextSourceMap map, int textStart, int textEnd) {
+    sliceRecorded(map.base, map.segs, textStart, textEnd);
+  }
+
+  /// [slice] of the map whose [TextSourceMap.base] is [base] and whose
+  /// [TextSourceMap.segs] is [segs], read as that map without making it.
+  void sliceRecorded(int base, Int32List? segs, int textStart, int textEnd) {
     assert(textStart >= 0);
     assert(textEnd >= textStart);
     if (textStart == textEnd) {
       return;
     }
-    final Int32List? segs = map.segs;
     if (segs == null || segs.isEmpty) {
-      copy(map.base + textStart, textEnd - textStart);
+      copy(base + textStart, textEnd - textStart);
       return;
     }
     final int pairCount = segs.length >> 1;
@@ -327,9 +332,9 @@ final class TextSourceMapBuilder {
           : textEnd;
       final int chunkLen = to - from;
       if (code >= 0) {
-        copy(map.base + code + (from - segStart), chunkLen);
+        copy(base + code + (from - segStart), chunkLen);
       } else {
-        final int absSrc = map.base + _synthesisedSrc(code);
+        final int absSrc = base + _synthesisedSrc(code);
         if (_synthesisedIsPipe(code)) {
           for (int i = 0; i < chunkLen; i++) {
             pipe(absSrc);
@@ -391,18 +396,47 @@ final class TextSourceMapBuilder {
   /// contiguous in the source and, if [identityBase] is provided, the run
   /// starts at [identityBase]. When empty, returns identity at [relativeTo].
   TextSourceMap build({required int relativeTo, int? identityBase}) {
+    final Int32List? segs = buildSegs(
+      relativeTo: relativeTo,
+      identityBase: identityBase,
+    );
+    if (segs != null) {
+      return TextSourceMap(relativeTo, segs);
+    }
+    return TextSourceMap(_textLen == 0 ? relativeTo : _singleSrcStart, null);
+  }
+
+  /// The [TextSourceMap.sourceStartOf] text position 0 of the map [build]
+  /// returns for [relativeTo], less [relativeTo]: the source of this
+  /// builder's text as a block that starts at [relativeTo] records it, with
+  /// [buildSegs] for its segments.
+  int startRelativeTo(int relativeTo) {
     if (_textLen == 0) {
-      return TextSourceMap(relativeTo, null);
+      return 0;
+    }
+    if (_len == 0) {
+      return _singleSrcStart - relativeTo;
+    }
+    final int code = _buf![1];
+    return (code >= 0 ? code : _synthesisedSrc(code)) - relativeTo;
+  }
+
+  /// The [TextSourceMap.segs] of the map [build] returns for [relativeTo]
+  /// and [identityBase], or null for its identity form, without making the
+  /// map.
+  Int32List? buildSegs({required int relativeTo, int? identityBase}) {
+    if (_textLen == 0) {
+      return null;
     }
     if (_len == 0) {
       if (identityBase == null || _singleSrcStart == identityBase) {
-        return TextSourceMap(_singleSrcStart, null);
+        return null;
       }
       final int rel = _rebaseOffset(_singleSrcStart, relativeTo);
       final Int32List out = Int32List(2);
       out[0] = 0;
       out[1] = rel;
-      return TextSourceMap(relativeTo, out);
+      return out;
     }
     final Int32List buf = _buf!;
     final Int32List out = Int32List(_len);
@@ -417,7 +451,41 @@ final class TextSourceMapBuilder {
         out[i + 1] = _encodeSynthesised(rel, k);
       }
     }
-    return TextSourceMap(relativeTo, out);
+    return out;
+  }
+
+  /// Empties this builder so it builds a new map, keeping its buffer.
+  void reset() {
+    _len = 0;
+    _singleSrcStart = 0;
+    _textLen = 0;
+  }
+
+  /// The [buildSegs] of a builder that was given `copy(firstStart,
+  /// firstLength)` then `copy(secondStart, secondLength)` and nothing else,
+  /// for [relativeTo], made without a builder; [firstLength] is positive.
+  ///
+  /// The text is one source run, and the result null, when the second copy
+  /// is empty or continues the first in the source.
+  static Int32List? twoCopySegs(
+    int firstStart,
+    int firstLength,
+    int secondStart,
+    int secondLength,
+    int relativeTo,
+  ) {
+    assert(firstLength > 0);
+    assert(secondLength >= 0);
+    assert(firstStart >= 0 && firstStart <= _maxCopyOffset);
+    assert(secondStart >= 0 && secondStart <= _maxCopyOffset);
+    if (secondLength == 0 || secondStart == firstStart + firstLength) {
+      return null;
+    }
+    final Int32List out = Int32List(4);
+    out[1] = _rebaseOffset(firstStart, relativeTo);
+    out[2] = firstLength;
+    out[3] = _rebaseOffset(secondStart, relativeTo);
+    return out;
   }
 
   /// Converts absolute normalized-source offset [absOffset] to an offset
