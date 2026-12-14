@@ -2898,8 +2898,13 @@ final class _InlineResolver {
   /// where a path maps through the scanner; the fast paths make the spans of
   /// a text with no segment table from its one source run without it, the
   /// plain path the lone text span of a text with a table from that table's
-  /// first segment and the segment holding its last unit, and both run their
-  /// post passes, which read no map, on the scanner unbound. A call
+  /// first segment and the segment holding its last unit. Their post passes
+  /// read no map, only the runs recorded for the text nodes the paths make
+  /// where those do not copy their source (see
+  /// [_InlineScanner._recordTableRuns]): the plain path runs them on the
+  /// scanner unbound, and the multi-backtick path on the scanner unbound for
+  /// a text with no table and on the scanner bound to the table, which
+  /// recorded those runs, for a text with one. A call
   /// without a map gives the lone text node of the plain path and of a
   /// budget cut before the scan [blockSpan] itself. The parameters are
   /// positional, so a call reads no named-argument descriptor.
@@ -3053,14 +3058,17 @@ final class _InlineResolver {
             len,
           );
         }
+        final TextNode lone = TextNode(_finalText(input), span: span);
         final List<MarkdownInlineNode> singleList =
-            freezeSingleton<MarkdownInlineNode>(
-              TextNode(_finalText(input), span: span),
-            );
+            freezeSingleton<MarkdownInlineNode>(lone);
         if (noPost) {
           return singleList;
         }
-        return (scanner..reset(input))._finishPostPasses(
+        final _InlineScanner sc = scanner..reset(input);
+        if (mapSegs != null) {
+          sc._recordTableRuns(lone, mapBase, mapSegs, 0, 0, len);
+        }
+        return sc._finishPostPasses(
           singleList,
           runHtmlPairing: false,
           runAutolinks: runAutolinks,
@@ -3081,11 +3089,16 @@ final class _InlineResolver {
           ..add(btEnd);
       }
       if (btSpans != null) {
+        // A scanner bound to a segment table is reset before the nodes are
+        // built, so the runs it records for them stay for the post passes.
+        final _InlineScanner? tableScanner = mapSegs == null
+            ? null
+            : (_boundScanner(blockSpan, mapBase, mapSegs)..reset(input));
         final List<MarkdownInlineNode>? multi = _tryBuildMultiBacktickNodes(
           input,
           blockSpan,
           runBase,
-          mapSegs == null ? null : _boundScanner(blockSpan, mapBase, mapSegs),
+          tableScanner,
           btSpans,
           len,
         );
@@ -3093,7 +3106,7 @@ final class _InlineResolver {
           if (noPost) {
             return freezeFreshList(multi);
           }
-          return (scanner..reset(input))._finishPostPasses(
+          return (tableScanner ?? (scanner..reset(input)))._finishPostPasses(
             multi,
             runHtmlPairing: false,
             runAutolinks: runAutolinks,
@@ -3216,12 +3229,12 @@ final class _InlineResolver {
       final int s = btSpans[k];
       final int e = btSpans[k + 1];
       if (s > cursor) {
-        nodes.add(
-          TextNode(
-            text.substring(cursor, s),
-            span: _fastPathSpan(tableScanner, blockSpan, runBase, cursor, s),
-          ),
+        final TextNode piece = TextNode(
+          text.substring(cursor, s),
+          span: _fastPathSpan(tableScanner, blockSpan, runBase, cursor, s),
         );
+        tableScanner?._noteTableRuns(piece, cursor, s);
+        nodes.add(piece);
       }
       String raw = text.substring(s + 1, e);
       if (raw.contains('\n') ||
@@ -3239,12 +3252,12 @@ final class _InlineResolver {
       cursor = e + 1;
     }
     if (cursor < len) {
-      nodes.add(
-        TextNode(
-          text.substring(cursor),
-          span: _fastPathSpan(tableScanner, blockSpan, runBase, cursor, len),
-        ),
+      final TextNode piece = TextNode(
+        text.substring(cursor),
+        span: _fastPathSpan(tableScanner, blockSpan, runBase, cursor, len),
       );
+      tableScanner?._noteTableRuns(piece, cursor, len);
+      nodes.add(piece);
     }
     return nodes;
   }
@@ -3883,6 +3896,28 @@ void _countInlineSpanAllocation() {
   }());
 }
 
+final DebugCounterSlot<DebugStepCount> _decodedRunScratchAllocations =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of records of
+/// decoded runs the inline scanner allocated inside [action]: the map of a
+/// scan's text nodes to their runs, made once per scanner, and each list of
+/// one text node's runs. Counted in debug builds only.
+@visibleForTesting
+(T, int) countDecodedRunScratchAllocations<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _decodedRunScratchAllocations.run(counter, action);
+  return (result, counter.count);
+}
+
+@pragma('vm:prefer-inline')
+void _countDecodedRunScratchAllocation() {
+  assert(() {
+    _decodedRunScratchAllocations.current?.count++;
+    return true;
+  }());
+}
+
 final DebugCounterSlot<DebugStepCount> _tablePipeCursorSteps =
     DebugCounterSlot<DebugStepCount>();
 
@@ -4108,6 +4143,20 @@ final class _InlineScanner {
   /// they were formed; null until the first one forms.
   Set<MarkdownInlineNode>? _whitespaceFreeScripts;
 
+  /// The decoded runs of this scan's text nodes, by node identity: for each
+  /// text node whose text is not a copy of its span's source, the runs of
+  /// its text that differ from their source (see [_DecodedRuns]). A text node
+  /// with no entry is a copy of its span's source. Made by the first run
+  /// recorded in the scanner's life, and cleared by [reset].
+  Map<TextNode, List<int>>? _runsByNode;
+
+  /// Whether [_runsByNode] holds an entry.
+  bool _hasRuns = false;
+
+  /// Whether a pass that cuts text nodes reads the runs of the nodes the
+  /// post pass at hand emits; set by [_finishPostPasses].
+  bool _runsReadLater = false;
+
   /// Scanner-local starts of the unmatched `[^label]` references recorded
   /// for the math walk, parallel to the tail of the resolver's
   /// undefined-reference list; null until one is recorded.
@@ -4211,6 +4260,10 @@ final class _InlineScanner {
     _lastWsOffset = -1;
     _whitespaceFreeScripts = null;
     _ghUndefFnLocalStarts = null;
+    if (_hasRuns) {
+      _runsByNode!.clear();
+      _hasRuns = false;
+    }
     _pictureClose.reset();
     _kbdClose.reset();
     _pictureRun = null;
@@ -4684,10 +4737,12 @@ final class _InlineScanner {
   }
 
   /// Runs the post passes the flags name over [nodes] and coalesces adjacent
-  /// text. Each node a pass makes takes the span of the node it came from, so
+  /// text. A node a pass cuts from a text node spans the source of its
+  /// slice, read through the text node's recorded runs (see [_cutText]), and
+  /// a text node a pass rewrites keeps the span of the node it came from, so
   /// the passes read no bound map or block span, and a fast path of
-  /// [_InlineResolver._parseInlineText] runs them on a scanner it only
-  /// resets.
+  /// [_InlineResolver._parseInlineText] runs them on a scanner it resets
+  /// before it records the runs of the nodes it makes.
   @pragma('vm:never-inline')
   List<MarkdownInlineNode> _finishPostPasses(
     List<MarkdownInlineNode> nodes, {
@@ -4700,6 +4755,9 @@ final class _InlineScanner {
     if (runHtmlPairing) {
       nodes = _resolveRawHtmlInlinePairs(nodes);
     }
+    // Only the abbreviation pass cuts text after the autolink pass, so the
+    // runs of the nodes the passes before it make are kept for it alone.
+    _runsReadLater = runAbbr;
     if (runAutolinks) {
       nodes = _applyGfmAutolinks(nodes);
     }
@@ -4710,6 +4768,7 @@ final class _InlineScanner {
       nodes = _applySmartPunctuation(nodes);
     }
     if (runAbbr) {
+      _runsReadLater = false;
       nodes = _applyAbbreviations(nodes);
     }
     return freezeFreshList(_coalesceTextNodes(nodes));
@@ -4795,16 +4854,35 @@ final class _InlineScanner {
   MathInlineNode _mathLeaf(String latex, SourceSpan span) =>
       MathInlineNode(resolver._finalText(latex), span: span);
 
+  /// Appends the text node of [text], a copy of the text positions
+  /// [textStart] to [textEnd] (exclusive), whose source is [span]. Where
+  /// that stretch does not copy its source (an unescaped pipe of a table
+  /// cell, or a line end and the prefix after it), records its runs (see
+  /// [_noteTableRuns]).
   void _appendText(String text, SourceSpan span, int textStart, int textEnd) {
     if (text.isEmpty) {
       return;
     }
+    final TextNode node = TextNode(resolver._finalText(text), span: span);
+    _noteTableRuns(node, textStart, textEnd);
     _appendActiveItem(
-      _InlineItem.node(
-        TextNode(resolver._finalText(text), span: span),
-        textStart: textStart,
-        textEnd: textEnd,
-      ),
+      _InlineItem.node(node, textStart: textStart, textEnd: textEnd),
+    );
+  }
+
+  /// Appends the text node of [text], decoded from the text positions
+  /// [textStart] to [textEnd] (exclusive), whose source is [span]: an escape
+  /// or a character reference, recorded as one run.
+  void _appendDecodedText(
+    String text,
+    SourceSpan span,
+    int textStart,
+    int textEnd,
+  ) {
+    final TextNode node = TextNode(resolver._finalText(text), span: span);
+    _recordWholeRun(node);
+    _appendActiveItem(
+      _InlineItem.node(node, textStart: textStart, textEnd: textEnd),
     );
   }
 
@@ -4828,10 +4906,7 @@ final class _InlineScanner {
       }
       if (k >= 0) {
         if (k + 1 < text.length) {
-          item._node = TextNode(
-            text.substring(0, k + 1),
-            span: _span(item.textStart, item.textStart + k + 1),
-          );
+          item._node = _cutText(rawNode, _runReaderOf(rawNode), 0, k + 1, true);
         }
         break;
       }
@@ -4898,7 +4973,12 @@ final class _InlineScanner {
       } else if (next == 0x22 || next == 0x27 || next == 0x2D) {
         _sawSmartPunct = true;
       }
-      _appendText(String.fromCharCode(next), _span(pos, pos + 2), pos, pos + 2);
+      _appendDecodedText(
+        String.fromCharCode(next),
+        _span(pos, pos + 2),
+        pos,
+        pos + 2,
+      );
       return pos + 2;
     }
     _appendText(r'\', _span(pos, pos + 1), pos, pos + 1);
@@ -5002,7 +5082,7 @@ final class _InlineScanner {
       _sawAutolinkCandidate = true;
       _sawEmojiColon = true;
       _sawSmartPunct = true;
-      _appendText(
+      _appendDecodedText(
         decoded.text,
         _span(pos, decoded.nextIndex),
         pos,
@@ -5037,12 +5117,10 @@ final class _InlineScanner {
             return null;
           }
           if (options.mathSyntax.readsGithubForms) {
+            final TextNode paren = TextNode('(', span: _span(pos, pos + 2));
+            _recordWholeRun(paren);
             _appendActiveItem(
-              _InlineItem.node(
-                  TextNode('(', span: _span(pos, pos + 2)),
-                  textStart: pos,
-                  textEnd: pos + 2,
-                )
+              _InlineItem.node(paren, textStart: pos, textEnd: pos + 2)
                 ..delimChar = 0x28
                 ..delimCount = i,
             );
@@ -5741,17 +5819,38 @@ final class _InlineScanner {
     int textStart = at;
     void appendText(int end) {
       if (end > textStart) {
+        final String source = raw.substring(textStart, end);
+        final List<int>? edits = _recordsRuns && source.contains('&')
+            ? <int>[]
+            : null;
+        final TextNode node = TextNode(
+          decodeRawHtmlText(
+            source,
+            profile,
+            attribute: false,
+            controlFree: resolver._controlFree,
+            edits: edits,
+          ),
+          span: _span(pos + textStart, pos + end),
+        );
+        if (edits == null || edits.isEmpty) {
+          _noteTableRuns(node, pos + textStart, pos + end);
+        } else {
+          // Each reference is one run; the text between copies its source.
+          final int sourceStart = node.span.startOffset;
+          _countDecodedRunScratchAllocation();
+          _recordRuns(
+            node,
+            _DecodedRuns.rewrite(
+              _boundTableRuns(sourceStart, pos + textStart, pos + end),
+              sourceStart,
+              edits,
+            ),
+          );
+        }
         _appendActiveItem(
           _InlineItem.node(
-            TextNode(
-              decodeRawHtmlText(
-                raw.substring(textStart, end),
-                profile,
-                attribute: false,
-                controlFree: resolver._controlFree,
-              ),
-              span: _span(pos + textStart, pos + end),
-            ),
+            node,
             textStart: pos + textStart,
             textEnd: pos + end,
           ),
@@ -7198,6 +7297,10 @@ final class _InlineScanner {
     }
   }
 
+  /// The nodes of the active items from [startIdx] up to [stopIdx], with
+  /// each run of adjacent text merged into one text node spanning the union
+  /// of their spans, which meet in the source. A merged node's runs are its
+  /// parts' runs, moved to their place in its text.
   List<MarkdownInlineNode> _collectActiveSliceCoalesced(
     int startIdx,
     int stopIdx, {
@@ -7208,6 +7311,9 @@ final class _InlineScanner {
     StringBuffer? buf;
     SourceSpan? pendingSpan;
     List<MarkdownInlineNode>? out;
+    // The runs of the merged text so far, and its length.
+    List<int>? mergedRuns;
+    int mergedLength = 0;
 
     int cur = startIdx;
     while (cur != -1 && cur != stopIdx) {
@@ -7237,9 +7343,34 @@ final class _InlineScanner {
       }
       if (addText != null) {
         final SourceSpan span = addSpan!;
-        if (buf != null) {
-          buf.write(addText);
+        if (buf != null || pending != null) {
           final SourceSpan prev = pendingSpan!;
+          if (pending != null) {
+            buf = StringBuffer(pending.text);
+            final List<int>? pendingRuns = _runsOf(pending);
+            mergedRuns = pendingRuns == null
+                ? null
+                : (_newRuns()..addAll(pendingRuns));
+            pending = null;
+          }
+          // Each scanned unit belongs to an item and a line end is a break,
+          // so adjacent text items are adjacent in the source too.
+          assert(span.startOffset == prev.endOffset);
+          final List<int>? addRuns = addTextNode == null
+              ? null
+              : _runsOf(addTextNode);
+          if (addRuns != null) {
+            mergedRuns ??= _newRuns();
+            for (int k = 0; k < addRuns.length; k += _DecodedRuns.stride) {
+              mergedRuns
+                ..add(addRuns[k] + mergedLength)
+                ..add(addRuns[k + 1] + mergedLength)
+                ..add(addRuns[k + 2])
+                ..add(addRuns[k + 3]);
+            }
+          }
+          buf!.write(addText);
+          mergedLength += addText.length;
           _countInlineSpanAllocation();
           pendingSpan = createUncheckedSpan(
             startOffset: prev.startOffset,
@@ -7247,26 +7378,17 @@ final class _InlineScanner {
             startLine: prev.startLine,
             endLine: span.endLine,
           );
-        } else if (pending != null) {
-          buf = StringBuffer(pending.text)..write(addText);
-          final SourceSpan prev = pendingSpan!;
-          _countInlineSpanAllocation();
-          pendingSpan = createUncheckedSpan(
-            startOffset: prev.startOffset,
-            endOffset: span.endOffset,
-            startLine: prev.startLine,
-            endLine: span.endLine,
-          );
-          pending = null;
         } else {
           pending = addTextNode ?? TextNode(addText, span: span);
           pendingSpan = span;
+          mergedLength = addText.length;
         }
       } else if (nonTextNode != null) {
         if (buf != null) {
           out ??= <MarkdownInlineNode>[];
-          out.add(TextNode(buf.toString(), span: pendingSpan!));
+          out.add(_mergedText(buf, pendingSpan!, mergedRuns));
           buf = null;
+          mergedRuns = null;
           pending = null;
           pendingSpan = null;
         } else if (pending != null) {
@@ -7285,7 +7407,7 @@ final class _InlineScanner {
 
     if (out == null) {
       final TextNode? only = buf != null
-          ? TextNode(buf.toString(), span: pendingSpan!)
+          ? _mergedText(buf, pendingSpan!, mergedRuns)
           : pending;
       if (only == null) {
         return emptyFrozenInlineList;
@@ -7296,7 +7418,7 @@ final class _InlineScanner {
     }
 
     if (buf != null) {
-      out.add(TextNode(buf.toString(), span: pendingSpan!));
+      out.add(_mergedText(buf, pendingSpan!, mergedRuns));
     } else if (pending != null) {
       out.add(pending);
     }
@@ -7307,6 +7429,217 @@ final class _InlineScanner {
       return freezeSingleton<MarkdownInlineNode>(out[0]);
     }
     return freezeFreshList<MarkdownInlineNode>(out);
+  }
+
+  /// The text node of the merged text [buf] over [span], with [runs]
+  /// recorded as its runs when there are any.
+  TextNode _mergedText(StringBuffer buf, SourceSpan span, List<int>? runs) {
+    final TextNode node = TextNode(buf.toString(), span: span);
+    if (runs != null) {
+      _recordRuns(node, runs);
+    }
+    return node;
+  }
+
+  // ===========================================================================
+  // Decoded runs: where the text of a text node came from
+  // ===========================================================================
+
+  /// Whether a pass may cut this scan's text nodes into pieces: the
+  /// extended autolink pass, or the abbreviation pass with an abbreviation
+  /// defined. Only then are runs recorded.
+  bool get _recordsRuns =>
+      options.gfmAutolinks ||
+      (options.abbreviations && resolver.abbreviations.isNotEmpty);
+
+  /// A new, empty list of runs (see [_DecodedRuns]).
+  static List<int> _newRuns() {
+    _countDecodedRunScratchAllocation();
+    return <int>[];
+  }
+
+  /// Records [runs] as the decoded runs of [node].
+  void _recordRuns(TextNode node, List<int> runs) {
+    Map<TextNode, List<int>>? map = _runsByNode;
+    if (map == null) {
+      _countDecodedRunScratchAllocation();
+      map = _runsByNode = Map<TextNode, List<int>>.identity();
+    }
+    map[node] = runs;
+    _hasRuns = true;
+  }
+
+  /// The decoded runs recorded for [node], or null when its text is a copy
+  /// of its span's source.
+  @pragma('vm:prefer-inline')
+  List<int>? _runsOf(TextNode node) => _hasRuns ? _runsByNode![node] : null;
+
+  /// Records the whole text of [node] as one run read from its whole span:
+  /// an escape, a character reference or the `(` of a backslash math
+  /// opener, which a cut never splits.
+  void _recordWholeRun(TextNode node) {
+    if (!_recordsRuns) {
+      return;
+    }
+    final SourceSpan span = node.span;
+    _recordRuns(
+      node,
+      _newRuns()
+        ..add(0)
+        ..add(node.text.length)
+        ..add(span.startOffset)
+        ..add(span.endOffset),
+    );
+  }
+
+  /// Records the runs of [node], whose text copies the text positions
+  /// [start] to [end] (exclusive) of a text with the segment table [segs]
+  /// and the base [mapBase], where that stretch does not copy its source:
+  /// one run per synthesised segment (an unescaped pipe or a tab's spaces)
+  /// and one with no text for the source between two copy segments, such as
+  /// a container prefix after a line end. [from] is the offset in [segs] of
+  /// a segment to look [start] up from (see [TextSourceMap.segmentFrom]).
+  void _recordTableRuns(
+    TextNode node,
+    int mapBase,
+    Int32List segs,
+    int from,
+    int start,
+    int end,
+  ) {
+    final List<int>? runs = _tableRuns(
+      node.span.startOffset,
+      mapBase,
+      segs,
+      from,
+      start,
+      end,
+    );
+    if (runs != null) {
+      _recordRuns(node, runs);
+    }
+  }
+
+  /// The runs [_recordTableRuns] records for a text whose span starts at
+  /// [sourceStart], or null when it has none or no runs are recorded.
+  @pragma('vm:never-inline')
+  List<int>? _tableRuns(
+    int sourceStart,
+    int mapBase,
+    Int32List segs,
+    int from,
+    int start,
+    int end,
+  ) {
+    if (end <= start || !_recordsRuns) {
+      return null;
+    }
+    List<int>? runs;
+    int seg = TextSourceMap.segmentFrom(segs, from, start);
+    int sourceEnd = sourceStart;
+    int p = start;
+    while (p < end) {
+      final int segEnd = TextSourceMap.segmentEndInTable(segs, seg);
+      final int pieceEnd = segEnd < end ? segEnd : end;
+      final int source = TextSourceMap.sourceStartInTable(
+        mapBase,
+        segs,
+        seg,
+        p,
+      );
+      if (source != sourceEnd) {
+        (runs ??= _newRuns())
+          ..add(p - start)
+          ..add(p - start)
+          ..add(sourceEnd)
+          ..add(source);
+      }
+      if (TextSourceMap.isCopyInTable(segs, seg)) {
+        sourceEnd = source + (pieceEnd - p);
+      } else {
+        sourceEnd = TextSourceMap.sourceEndThroughInTable(
+          mapBase,
+          segs,
+          seg,
+          pieceEnd,
+        );
+        (runs ??= _newRuns())
+          ..add(p - start)
+          ..add(pieceEnd - start)
+          ..add(source)
+          ..add(sourceEnd);
+      }
+      p = pieceEnd;
+      seg += 2;
+    }
+    return runs;
+  }
+
+  /// [_recordTableRuns] of [node] through the bound segment table, when the
+  /// text positions [start] to [end] (exclusive) it copies do not lie inside
+  /// the copy segment at the cursor. Read right after [_span] of the same
+  /// range, which leaves the cursor at that segment when one copy segment
+  /// holds the range.
+  @pragma('vm:prefer-inline')
+  void _noteTableRuns(TextNode node, int start, int end) {
+    if (_runBase < 0 && !_inCursorSegment(start, end)) {
+      _recordTableRuns(node, _mapBase, _mapSegs!, _segCursor, start, end);
+    }
+  }
+
+  /// The runs [_noteTableRuns] records for the text positions [start] to
+  /// [end] (exclusive) whose span starts at [sourceStart], or null when it
+  /// records none; read at the same point.
+  List<int>? _boundTableRuns(int sourceStart, int start, int end) =>
+      _runBase < 0 && !_inCursorSegment(start, end)
+      ? _tableRuns(sourceStart, _mapBase, _mapSegs!, _segCursor, start, end)
+      : null;
+
+  /// The piece of [node]'s text from [start] to [end] (exclusive) that a
+  /// post pass or the trim before a line end cuts from it, spanning the
+  /// source of that slice on the node's lines: read through [reader], the
+  /// reader of the node's runs, or for a node with none (a copy of its
+  /// source) from its span start one to one. When [keepRuns] is true (runs
+  /// are read after the cut), the piece keeps the slice of the node's runs.
+  /// Pieces of one node are cut in text order.
+  ///
+  /// Every table kept per text node is cut here, so each cut point is
+  /// computed once.
+  TextNode _cutText(
+    TextNode node,
+    _DecodedRunReader? reader,
+    int start,
+    int end,
+    bool keepRuns,
+  ) {
+    final SourceSpan span = node.span;
+    final int sourceStart;
+    final int sourceEnd;
+    List<int>? runs;
+    if (reader == null) {
+      sourceStart = span.startOffset + start;
+      sourceEnd = span.startOffset + end;
+    } else {
+      sourceStart = reader.startOf(start);
+      if (keepRuns) {
+        runs = reader.runsOf(start, end);
+      }
+      sourceEnd = reader.endOf(end);
+    }
+    final TextNode piece = TextNode(
+      node.text.substring(start, end),
+      span: _runSpan(span, sourceStart, sourceEnd),
+    );
+    if (runs != null) {
+      _recordRuns(piece, runs);
+    }
+    return piece;
+  }
+
+  /// The reader of [node]'s runs, or null when its text copies its source.
+  _DecodedRunReader? _runReaderOf(TextNode node) {
+    final List<int>? runs = _runsOf(node);
+    return runs == null ? null : _DecodedRunReader(runs, node.span.startOffset);
   }
 
   // ===========================================================================
@@ -7486,10 +7819,15 @@ final class _InlineScanner {
     return 0;
   }
 
+  /// The nodes [node] becomes when its text holds extended autolinks: the
+  /// links, each with its label, and the text around them, each cut from
+  /// [node] by [_cutText] and spanning the source of its slice; the link and
+  /// its label span the same slice. Null when it holds none.
   List<MarkdownInlineNode>? _autolinkTextNodeOrNull(TextNode node) {
     final String text = node.text;
     final int len = text.length;
     List<MarkdownInlineNode>? out;
+    _DecodedRunReader? reader;
     int lastEmit = 0;
     int i = 0;
 
@@ -7510,22 +7848,12 @@ final class _InlineScanner {
               allowSingleSegmentDomain: false,
             );
         if (match != null) {
-          out ??= <MarkdownInlineNode>[];
-          if (i > lastEmit) {
-            out.add(TextNode(text.substring(lastEmit, i), span: node.span));
+          if (out == null) {
+            out = <MarkdownInlineNode>[];
+            reader = _runReaderOf(node);
           }
-          out.add(
-            resolver._makeLinkNode(
-              rawDestination: match.url,
-              isAutolink: true,
-              children: freezeSingleton<MarkdownInlineNode>(
-                TextNode(match.label),
-              ),
-              span: node.span,
-            ),
-          );
-          lastEmit = match.end;
-          i = match.end;
+          _emitAutolink(out, node, reader, lastEmit, match.url, i, match.end);
+          lastEmit = i = match.end;
           continue;
         }
       }
@@ -7555,22 +7883,12 @@ final class _InlineScanner {
                 allowSingleSegmentDomain: true,
               );
           if (match != null) {
-            out ??= <MarkdownInlineNode>[];
-            if (i > lastEmit) {
-              out.add(TextNode(text.substring(lastEmit, i), span: node.span));
+            if (out == null) {
+              out = <MarkdownInlineNode>[];
+              reader = _runReaderOf(node);
             }
-            out.add(
-              resolver._makeLinkNode(
-                rawDestination: match.url,
-                isAutolink: true,
-                children: freezeSingleton<MarkdownInlineNode>(
-                  TextNode(match.label),
-                ),
-                span: node.span,
-              ),
-            );
-            lastEmit = match.end;
-            i = match.end;
+            _emitAutolink(out, node, reader, lastEmit, match.url, i, match.end);
+            lastEmit = i = match.end;
             continue;
           }
         }
@@ -7581,27 +7899,20 @@ final class _InlineScanner {
         final ({String href, String label, int start, int end})? emailMatch =
             _scanGfmEmailAt(text, i, minStart: lastEmit);
         if (emailMatch != null) {
-          out ??= <MarkdownInlineNode>[];
-          if (emailMatch.start > lastEmit) {
-            out.add(
-              TextNode(
-                text.substring(lastEmit, emailMatch.start),
-                span: node.span,
-              ),
-            );
+          if (out == null) {
+            out = <MarkdownInlineNode>[];
+            reader = _runReaderOf(node);
           }
-          out.add(
-            resolver._makeLinkNode(
-              rawDestination: emailMatch.href,
-              isAutolink: true,
-              children: freezeSingleton<MarkdownInlineNode>(
-                TextNode(emailMatch.label),
-              ),
-              span: node.span,
-            ),
+          _emitAutolink(
+            out,
+            node,
+            reader,
+            lastEmit,
+            emailMatch.href,
+            emailMatch.start,
+            emailMatch.end,
           );
-          lastEmit = emailMatch.end;
-          i = emailMatch.end;
+          lastEmit = i = emailMatch.end;
           continue;
         }
       }
@@ -7613,9 +7924,36 @@ final class _InlineScanner {
       return null;
     }
     if (lastEmit < len) {
-      out.add(TextNode(text.substring(lastEmit), span: node.span));
+      out.add(_cutText(node, reader, lastEmit, len, _runsReadLater));
     }
     return out;
+  }
+
+  /// Adds to [out] the extended autolink to [destination] over the slice
+  /// [start] to [end] of [node]'s text, after the text from [lastEmit] to
+  /// [start], each cut by [_cutText] through [reader]; the link spans its
+  /// label's slice.
+  void _emitAutolink(
+    List<MarkdownInlineNode> out,
+    TextNode node,
+    _DecodedRunReader? reader,
+    int lastEmit,
+    String destination,
+    int start,
+    int end,
+  ) {
+    if (start > lastEmit) {
+      out.add(_cutText(node, reader, lastEmit, start, _runsReadLater));
+    }
+    final TextNode label = _cutText(node, reader, start, end, _runsReadLater);
+    out.add(
+      resolver._makeLinkNode(
+        rawDestination: destination,
+        isAutolink: true,
+        children: freezeSingleton<MarkdownInlineNode>(label),
+        span: label.span,
+      ),
+    );
   }
 
   bool _isValidAutolinkStart(String text, int index) {
@@ -7879,50 +8217,158 @@ final class _InlineScanner {
   // Extended Inline Post-Processors (Emoji, Smart Punctuation, Abbreviations)
   // ===========================================================================
 
+  /// Replaces each emoji shortcode of the options' set in a text node by its
+  /// emoji. The rewritten node keeps the node's span and, when the
+  /// abbreviation pass reads runs after it, records each replacement as a
+  /// run (see [_rewriteRunsOf]).
   List<MarkdownInlineNode> _applyEmojiShortcodes(
     List<MarkdownInlineNode> nodes,
   ) {
     final String Function(Match) replace = emojiReplacement(options.emojiSet);
     return _mapTextNodes(nodes, (TextNode t) {
-      if (!t.text.contains(':')) {
+      final String text = t.text;
+      if (!text.contains(':')) {
         return null;
       }
-      final String replaced = t.text.replaceAllMapped(
-        _emojiShortcodePattern,
-        replace,
-      );
-      if (identical(replaced, t.text)) {
+      StringBuffer? out;
+      List<int>? edits;
+      int last = 0;
+      for (final Match m in _emojiShortcodePattern.allMatches(text)) {
+        final String emoji = replace(m);
+        if (emoji == m[0]) {
+          continue;
+        }
+        (out ??= StringBuffer())
+          ..write(text.substring(last, m.start))
+          ..write(emoji);
+        if (_runsReadLater) {
+          (edits ??= <int>[])
+            ..add(m.start)
+            ..add(m.end)
+            ..add(emoji.length);
+        }
+        last = m.end;
+      }
+      if (out == null) {
         return null;
       }
+      out.write(text.substring(last));
       return freezeSingleton<MarkdownInlineNode>(
-        TextNode(replaced, span: t.span),
+        _rewriteRunsOf(t, TextNode(out.toString(), span: t.span), edits),
       );
     });
   }
 
+  /// [rewritten], the text node a pass made from [node] by the [edits]
+  /// (see [_DecodedRuns.rewrite]; null when it made none that change the
+  /// length), with its runs recorded when the abbreviation pass reads runs
+  /// after the pass at hand: [node]'s runs moved past the edits, with one
+  /// run per edit.
+  TextNode _rewriteRunsOf(TextNode node, TextNode rewritten, List<int>? edits) {
+    if (!_runsReadLater) {
+      return rewritten;
+    }
+    final List<int>? runs = _runsOf(node);
+    if (edits == null) {
+      if (runs != null) {
+        _recordRuns(rewritten, runs);
+      }
+      return rewritten;
+    }
+    _countDecodedRunScratchAllocation();
+    _recordRuns(
+      rewritten,
+      _DecodedRuns.rewrite(runs, node.span.startOffset, edits),
+    );
+    return rewritten;
+  }
+
+  /// Replaces dashes, ellipses and straight quotes in a text node by their
+  /// typographic forms. The dashes and dots it replaces are the edits
+  /// [_smartDashAndEllipsisEdits] finds, written by
+  /// [_writeSmartDashesAndEllipses], so the text and the runs it records come
+  /// from one list. The rewritten node keeps the node's span and, when the
+  /// abbreviation pass reads runs after it, records each of those edits as a
+  /// run (see [_rewriteRunsOf]); a quote becomes one unit and maps one to
+  /// one.
   List<MarkdownInlineNode> _applySmartPunctuation(
     List<MarkdownInlineNode> nodes,
   ) {
     return _mapTextNodes(nodes, (TextNode t) {
       String s = t.text;
-      bool changed = false;
-      if (s.contains('--')) {
-        s = s.replaceAll('---', '\u2014').replaceAll('--', '\u2013');
-        changed = true;
+      final List<int>? edits = _smartDashAndEllipsisEdits(s);
+      if (edits != null) {
+        s = _writeSmartDashesAndEllipses(s, edits);
       }
-      if (s.contains('...')) {
-        s = s.replaceAll('...', '\u2026');
-        changed = true;
-      }
-      if (s.contains('"') || s.contains("'")) {
+      final bool quoted = s.contains('"') || s.contains("'");
+      if (quoted) {
         s = _smartQuotes(s);
-        changed = true;
-      }
-      if (!changed) {
+      } else if (edits == null) {
         return null;
       }
-      return freezeSingleton<MarkdownInlineNode>(TextNode(s, span: t.span));
+      return freezeSingleton<MarkdownInlineNode>(
+        _rewriteRunsOf(t, TextNode(s, span: t.span), edits),
+      );
     });
+  }
+
+  /// The edits (see [_DecodedRuns.rewrite]) by which smart punctuation
+  /// replaces the dashes and dots of [text], or null when it replaces none:
+  /// in each run of `-`, every `---` from its start by an em dash and a `--`
+  /// left over by an en dash; in each run of `.`, every `...` from its start
+  /// by an ellipsis. Each edit writes one unit.
+  static List<int>? _smartDashAndEllipsisEdits(String text) {
+    List<int>? edits;
+    final int len = text.length;
+    int i = 0;
+    while (i < len) {
+      final int cu = text.codeUnitAt(i);
+      if (cu != 0x2D && cu != 0x2E) {
+        i++;
+        continue;
+      }
+      int end = i + 1;
+      while (end < len && text.codeUnitAt(end) == cu) {
+        end++;
+      }
+      while (end - i >= 3) {
+        (edits ??= <int>[])
+          ..add(i)
+          ..add(i + 3)
+          ..add(1);
+        i += 3;
+      }
+      if (cu == 0x2D && end - i == 2) {
+        (edits ??= <int>[])
+          ..add(i)
+          ..add(i + 2)
+          ..add(1);
+      }
+      i = end;
+    }
+    return edits;
+  }
+
+  /// [text] with each of [edits], the edits [_smartDashAndEllipsisEdits]
+  /// found in it, written: three dots as an ellipsis, three dashes as an em
+  /// dash and two as an en dash.
+  static String _writeSmartDashesAndEllipses(String text, List<int> edits) {
+    final StringBuffer out = StringBuffer();
+    int last = 0;
+    for (int e = 0; e < edits.length; e += 3) {
+      final int start = edits[e];
+      final int end = edits[e + 1];
+      out
+        ..write(text.substring(last, start))
+        ..write(
+          text.codeUnitAt(start) == 0x2E
+              ? '\u2026'
+              : (end - start == 3 ? '\u2014' : '\u2013'),
+        );
+      last = end;
+    }
+    out.write(text.substring(last));
+    return out.toString();
   }
 
   String _smartQuotes(String s) {
@@ -7964,6 +8410,7 @@ final class _InlineScanner {
     }
     return _mapTextNodes(nodes, (TextNode t) {
       List<MarkdownInlineNode>? out;
+      _DecodedRunReader? reader;
       int last = 0;
       for (final Match m in abbrPattern.allMatches(t.text)) {
         final String abbr = m.group(1)!;
@@ -7971,17 +8418,19 @@ final class _InlineScanner {
         if (title == null || !resolver.tryConsumeExpandedBytes(title.length)) {
           break;
         }
-        out ??= <MarkdownInlineNode>[];
-        if (m.start > last) {
-          out.add(TextNode(t.text.substring(last, m.start), span: t.span));
+        if (out == null) {
+          out = <MarkdownInlineNode>[];
+          reader = _runReaderOf(t);
         }
+        if (m.start > last) {
+          out.add(_cutText(t, reader, last, m.start, false));
+        }
+        final TextNode piece = _cutText(t, reader, m.start, m.end, false);
         out.add(
           createFrozenAbbrInlineNode(
             title: title,
-            children: freezeSingleton<MarkdownInlineNode>(
-              TextNode(abbr, span: t.span),
-            ),
-            span: t.span,
+            children: freezeSingleton<MarkdownInlineNode>(piece),
+            span: piece.span,
           ),
         );
         last = m.end;
@@ -7990,7 +8439,7 @@ final class _InlineScanner {
         return null;
       }
       if (last < t.text.length) {
-        out.add(TextNode(t.text.substring(last), span: t.span));
+        out.add(_cutText(t, reader, last, t.text.length, false));
       }
       return out;
     });
@@ -8187,6 +8636,191 @@ const Set<String> _inlineEnginePhrasingTags = <String>{
 const Set<String> _inlineVoidAllowTags = <String>{'br', 'hr'};
 
 enum _InlineHtmlFrameKind { root, mdContainer, mdLink, htmlLink, kbd, rawTag }
+
+/// The layout of a text node's decoded runs, the record the inline scanner
+/// keeps for each text node whose text is not a copy of its span's source.
+///
+/// A list of runs holds four ints per run, in text order:
+/// `(textStart, textEnd, sourceStart, sourceEnd)`. The text positions are
+/// relative to the node's text, the source offsets absolute. A run is a
+/// stretch of the text read from a stretch of source it does not copy: an
+/// escape (one unit from two), a character reference, an unescaped pipe of
+/// a table cell, the emoji or smart punctuation a pass writes for its source,
+/// the spaces a tab stands for, or (with no text, `textStart == textEnd`)
+/// source the text skips, such as a container prefix after a line end.
+/// The text between runs copies its source one to one, continuing from the
+/// node's span start or the source end of the run before it. A run is cut
+/// only at its edges: a position inside one starts at its source start and
+/// ends at its source end.
+abstract final class _DecodedRuns {
+  /// The number of ints a run takes.
+  static const int stride = 4;
+
+  /// The runs of a text whose old text the [edits] rewrite, given the runs
+  /// [old] of the old text (null when it copies its source) and the source
+  /// offset [sourceStart] of the old text's start.
+  ///
+  /// [edits] holds three ints per edit, in text order and not overlapping:
+  /// `(start, end, length)`, replacing the old text from `start` to `end`
+  /// (exclusive) by `length` units. Each edit becomes one run, widened to
+  /// take in whole any old run it cuts into, and every other old run moves
+  /// with the text around it. One pass over both lists.
+  static List<int> rewrite(List<int>? old, int sourceStart, List<int> edits) {
+    final List<int> out = <int>[];
+    final int oldLength = old?.length ?? 0;
+    int k = 0;
+    // The old text position from which the text copies its source again,
+    // and that position's source offset.
+    int text = 0;
+    int source = sourceStart;
+    // The new text position minus the old one, after the edits done.
+    int shift = 0;
+    for (int e = 0; e < edits.length; e += 3) {
+      final int start = edits[e];
+      final int end = edits[e + 1];
+      final int length = edits[e + 2];
+      // The old runs wholly before the edit move with the text.
+      while (k < oldLength) {
+        final int ts = old![k];
+        final int te = old[k + 1];
+        if (te > ts ? te > start : ts > start) {
+          break;
+        }
+        out
+          ..add(ts + shift)
+          ..add(te + shift)
+          ..add(old[k + 2])
+          ..add(old[k + 3]);
+        text = te;
+        source = old[k + 3];
+        k += stride;
+      }
+      int runStart = start;
+      int runSourceStart = source + (start - text);
+      if (k < oldLength && old![k] < start && old[k + 1] > old[k]) {
+        runStart = old[k];
+        runSourceStart = old[k + 2];
+      }
+      // The old runs the edit cuts into or covers become part of its run.
+      int runEnd = end;
+      while (k < oldLength) {
+        final int ts = old![k];
+        final int te = old[k + 1];
+        if (ts >= end) {
+          break;
+        }
+        if (te > runEnd) {
+          runEnd = te;
+        }
+        text = te;
+        source = old[k + 3];
+        k += stride;
+      }
+      final int runSourceEnd = source + (runEnd - text);
+      final int delta = length - (end - start);
+      out
+        ..add(runStart + shift)
+        ..add(runEnd + shift + delta)
+        ..add(runSourceStart)
+        ..add(runSourceEnd);
+      shift += delta;
+      text = runEnd;
+      source = runSourceEnd;
+    }
+    while (k < oldLength) {
+      out
+        ..add(old![k] + shift)
+        ..add(old[k + 1] + shift)
+        ..add(old[k + 2])
+        ..add(old[k + 3]);
+      k += stride;
+    }
+    return out;
+  }
+}
+
+/// Reads the source of positions in one text node's text through the node's
+/// decoded runs (see [_DecodedRuns]), for positions asked in increasing
+/// order: each run is passed once, so cutting a node into pieces reads its
+/// runs once in all.
+final class _DecodedRunReader {
+  /// A reader of [runs], the runs of a text whose span starts at
+  /// [sourceStart].
+  _DecodedRunReader(this.runs, int sourceStart) : _source = sourceStart;
+
+  /// The runs read.
+  final List<int> runs;
+
+  /// The offset in [runs] of the first run not yet passed.
+  int _k = 0;
+
+  /// The text position from which the text copies its source, after the
+  /// runs passed, and that position's source offset.
+  int _text = 0;
+  int _source;
+
+  /// The source offset where the text unit at [p] starts, or for [p] at the
+  /// text's end the source end. Not less than any position asked before.
+  int startOf(int p) {
+    final List<int> r = runs;
+    while (_k < r.length) {
+      final int ts = r[_k];
+      final int te = r[_k + 1];
+      if (p < ts) {
+        break;
+      }
+      if (p < te) {
+        return r[_k + 2];
+      }
+      _text = te;
+      _source = r[_k + 3];
+      _k += _DecodedRuns.stride;
+    }
+    return _source + (p - _text);
+  }
+
+  /// The source offset where the text unit before [e] (`e > 0`) ends. Not
+  /// less than any position asked before.
+  int endOf(int e) {
+    final List<int> r = runs;
+    while (_k < r.length) {
+      final int ts = r[_k];
+      final int te = r[_k + 1];
+      if (e <= ts) {
+        break;
+      }
+      if (e <= te) {
+        return r[_k + 3];
+      }
+      _text = te;
+      _source = r[_k + 3];
+      _k += _DecodedRuns.stride;
+    }
+    return _source + (e - _text);
+  }
+
+  /// The runs of the text from [start] to [end] (exclusive), relative to
+  /// [start], or null when none falls inside; asked after [startOf] of
+  /// [start] and before [endOf] of [end]. A run the range cuts keeps its
+  /// whole source.
+  List<int>? runsOf(int start, int end) {
+    final List<int> r = runs;
+    List<int>? out;
+    for (int k = _k; k < r.length; k += _DecodedRuns.stride) {
+      final int ts = r[k];
+      if (ts >= end) {
+        break;
+      }
+      final int te = r[k + 1];
+      (out ??= _InlineScanner._newRuns())
+        ..add((ts > start ? ts : start) - start)
+        ..add((te < end ? te : end) - start)
+        ..add(r[k + 2])
+        ..add(r[k + 3]);
+    }
+    return out;
+  }
+}
 
 final class _InlineHtmlFrame {
   _InlineHtmlFrame.root()

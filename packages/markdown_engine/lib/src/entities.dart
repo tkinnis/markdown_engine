@@ -87,12 +87,32 @@ import 'html_block_parser.dart' show HtmlTokenProfile;
   return null;
 }
 
+/// Adds to [edits], when given, the decode of the character reference from
+/// [start] to [end] (exclusive) of a text into [length] code units: the
+/// three ints `(start, end, length)`.
+@pragma('vm:prefer-inline')
+void _noteReferenceEdit(List<int>? edits, int start, int end, int length) {
+  if (edits != null) {
+    edits
+      ..add(start)
+      ..add(end)
+      ..add(length);
+  }
+}
+
+/// The number of UTF-16 code units of the code point [cp].
+@pragma('vm:prefer-inline')
+int _codeUnitCount(int cp) => cp > 0xFFFF ? 2 : 1;
+
 /// Decodes HTML5 named character references and semicolon-optional numeric
 /// character references in a single linear pass.
 ///
 /// Invoke only on post-tokenization text payloads and attribute values, never
 /// on raw HTML prior to tokenization.
-String decodeHtmlEntities(String input) {
+///
+/// When [edits] is given, each reference decoded adds three ints to it, in
+/// text order (see [_noteReferenceEdit]).
+String decodeHtmlEntities(String input, {List<int>? edits}) {
   if (!input.contains('&')) {
     return input;
   }
@@ -115,6 +135,7 @@ String decodeHtmlEntities(String input) {
         out.write(input.substring(last, i));
       }
       out.write(standard.text);
+      _noteReferenceEdit(edits, i, standard.nextIndex, standard.text.length);
       i = standard.nextIndex;
       last = i;
       continue;
@@ -127,7 +148,9 @@ String decodeHtmlEntities(String input) {
       if (i > last) {
         out.write(input.substring(last, i));
       }
-      out.writeCharCode(_sanitizeDecodedCodePoint(numeric.value));
+      final int cp = _sanitizeDecodedCodePoint(numeric.value);
+      out.writeCharCode(cp);
+      _noteReferenceEdit(edits, i, numeric.end, _codeUnitCount(cp));
       i = numeric.end;
       last = i;
       continue;
@@ -145,13 +168,18 @@ String decodeHtmlEntities(String input) {
 
 /// Decodes character references in raw HTML [text] under [profile], applying
 /// HTML5 attribute-value rules when [attribute] is `true`.
+///
+/// When [edits] is given, each reference decoded adds three ints to it, in
+/// text order: its start and end (exclusive) in [text] and the number of
+/// code units it decodes to. The text between references is copied.
 String decodeRawHtmlEntities(
   String text,
   HtmlTokenProfile profile, {
   required bool attribute,
+  List<int>? edits,
 }) {
   if (profile == HtmlTokenProfile.legacy) {
-    return decodeHtmlEntities(text);
+    return decodeHtmlEntities(text, edits: edits);
   }
   if (!text.contains('&')) {
     return text;
@@ -176,7 +204,9 @@ String decodeRawHtmlEntities(
         if (i > last) {
           out.write(text.substring(last, i));
         }
-        out.writeCharCode(_decodeHtml5NumericCodePoint(numeric.value));
+        final int cp = _decodeHtml5NumericCodePoint(numeric.value);
+        out.writeCharCode(cp);
+        _noteReferenceEdit(edits, i, numeric.end, _codeUnitCount(cp));
         i = numeric.end;
         last = i;
         continue;
@@ -198,6 +228,7 @@ String decodeRawHtmlEntities(
             out.write(text.substring(last, i));
           }
           out.write(decoded);
+          _noteReferenceEdit(edits, i, k + 1, decoded.length);
           i = k + 1;
           last = i;
           continue;
@@ -218,7 +249,9 @@ String decodeRawHtmlEntities(
           if (i > last) {
             out.write(text.substring(last, i));
           }
-          out.write(html5Entities[candidate]!);
+          final String legacy = html5Entities[candidate]!;
+          out.write(legacy);
+          _noteReferenceEdit(edits, i, m, legacy.length);
           i = m;
           last = i;
           matchedLegacy = true;
@@ -254,16 +287,22 @@ String decodeRawHtmlEntities(
 /// [controlFree] says [text] comes from a document whose normalized source
 /// has no control site ([firstGithubControlSite]): its decoded text then
 /// holds no character to replace, and the replacement is not run.
+///
+/// [edits] receives the references decoded, as [decodeRawHtmlEntities]
+/// gives them; the replacement writes one code unit for one, so they hold
+/// for the result too.
 String decodeRawHtmlText(
   String text,
   HtmlTokenProfile profile, {
   required bool attribute,
   bool controlFree = false,
+  List<int>? edits,
 }) {
   final String decoded = decodeRawHtmlEntities(
     text,
     profile,
     attribute: attribute,
+    edits: edits,
   );
   return profile == HtmlTokenProfile.html5 && !controlFree
       ? replaceGithubControlCharacters(decoded)

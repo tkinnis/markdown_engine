@@ -1,6 +1,6 @@
 // A block shifted left by an incremental parse keeps a valid span on every
-// inline node, including a GFM autolink's child, whose span is
-// `SourceSpan.zero`.
+// inline node, including a GFM autolink's label, which spans its slice of
+// the heading's text.
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:test/test.dart';
 
@@ -29,6 +29,10 @@ void main() {
               .first
               .span;
       expect(link.children.first.span, fresh);
+      expect(
+        'Lead\n\n# www.w.org y\n'.substring(fresh.startOffset, fresh.endOffset),
+        'www.w.org',
+      );
       expect(after.renderedTextOf(heading).text, 'www.w.org y');
     },
   );

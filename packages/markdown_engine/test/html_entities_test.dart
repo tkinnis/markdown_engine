@@ -260,6 +260,61 @@ void main() {
       },
     );
 
+    test('decodeRawHtmlEntities reports each reference it decodes as its '
+        'start, end and decoded length, and copies the text between them '
+        '(mutations: a reference reports no edit; an astral numeric '
+        'reference reports one unit)', () {
+      const String text = 'a &amp; b &#x1F600; c &notit; d &amp e &#; f';
+      final List<int> html5 = <int>[];
+      final String html5Text = decodeRawHtmlEntities(
+        text,
+        HtmlTokenProfile.html5,
+        attribute: false,
+        edits: html5,
+      );
+      expect(html5Text, 'a & b \u{1F600} c \u00ACit; d & e &#; f');
+      expect(html5, <int>[2, 7, 1, 10, 19, 2, 22, 26, 1, 32, 36, 1]);
+      final List<int> legacy = <int>[];
+      final String legacyText = decodeRawHtmlEntities(
+        text,
+        HtmlTokenProfile.legacy,
+        attribute: false,
+        edits: legacy,
+      );
+      expect(legacyText, 'a & b \u{1F600} c &notit; d &amp e &#; f');
+      expect(legacy, <int>[2, 7, 1, 10, 19, 2]);
+      // Adjacent references are two edits.
+      final List<int> adjacent = <int>[];
+      expect(
+        decodeRawHtmlEntities(
+          'x &lt;&#65; y',
+          HtmlTokenProfile.html5,
+          attribute: false,
+          edits: adjacent,
+        ),
+        'x <A y',
+      );
+      expect(adjacent, <int>[2, 6, 1, 6, 11, 1]);
+      // The edits rebuild the decoded text from the source.
+      for (final (List<int> edits, String decoded) in <(List<int>, String)>[
+        (html5, html5Text),
+        (legacy, legacyText),
+      ]) {
+        final StringBuffer rebuilt = StringBuffer();
+        int last = 0;
+        int at = 0;
+        for (int e = 0; e < edits.length; e += 3) {
+          rebuilt.write(text.substring(last, edits[e]));
+          at += edits[e] - last;
+          rebuilt.write(decoded.substring(at, at + edits[e + 2]));
+          at += edits[e + 2];
+          last = edits[e + 1];
+        }
+        rebuilt.write(text.substring(last));
+        expect(rebuilt.toString(), decoded);
+      }
+    });
+
     test('decodeRawHtmlEntities handles html5 and legacy profiles across text '
         'and attribute modes', () {
       // Fast returns when no character reference matches.

@@ -26,6 +26,7 @@ import 'package:markdown_engine/src/inline_parser.dart'
     show
         ReusableBlockInlineResolver,
         ReusableParagraphInlineResolver,
+        countDecodedRunScratchAllocations,
         countGithubInlineRuleSteps,
         countInlineSpanAllocations,
         countMappedSpans,
@@ -2002,32 +2003,6 @@ void main() {
     const MarkdownEngine engine = MarkdownEngine();
     const MarkdownOptions extended = MarkdownOptions.extended();
 
-    /// Every node of [nodes] is exact as [_expectExactLeaves] defines it,
-    /// except a text or abbreviation node that a later pass cut from a text
-    /// run, whose span covers at least its own text.
-    void expectExactAroundAbbreviations(
-      List<MarkdownInlineNode> nodes,
-      String source,
-      String why,
-    ) {
-      for (final MarkdownInlineNode node in nodes) {
-        final String slice = source.substring(
-          node.span.startOffset,
-          node.span.endOffset,
-        );
-        switch (node) {
-          case AbbrInlineNode(:final List<MarkdownInlineNode> children):
-            for (final MarkdownInlineNode child in children) {
-              expect(slice, contains((child as TextNode).text), reason: why);
-            }
-          case TextNode(:final String text):
-            expect(slice, contains(text), reason: '$why: "$text"');
-          default:
-            _expectExactLeaves(<MarkdownInlineNode>[node], source, why);
-        }
-      }
-    }
-
     test('the text left after abbreviation definitions maps around the '
         'removed lines (mutations: the sliced map ignores removed lines; a '
         'joining line end maps to the line end before the next kept line)', () {
@@ -2072,7 +2047,7 @@ void main() {
           want,
           reason: why,
         );
-        expectExactAroundAbbreviations(inlines, source, why);
+        _expectExactLeaves(inlines, source, why);
         // A break after a kept line is that line's own line end, whatever
         // lines were removed after it.
         for (int k = 1; k < inlines.length; k++) {
@@ -3934,6 +3909,404 @@ void main() {
         expect(span.startLine, line, reason: why);
         expect(span.endLine, line, reason: why);
       }
+    });
+  });
+
+  group('pieces the post passes cut from text', () {
+    // A node a post pass cuts from a text node (an extended autolink, its
+    // label, an abbreviation and the text around them) spans the source of
+    // the slice it was cut from, through the escapes, character references,
+    // unescaped pipes, emoji and smart punctuation the text node holds.
+    const MarkdownEngine engine = MarkdownEngine();
+    const MarkdownOptions github = MarkdownOptions.github();
+    // Every extension on, with gemoji shortcodes.
+    const MarkdownOptions everything = MarkdownOptions(
+      emojiSet: MarkdownEmojiSet.gemoji,
+    );
+
+    void expectSlices(Map<String, List<String>> rows, MarkdownOptions options) {
+      rows.forEach((String source, List<String> expected) {
+        expect(
+          _documentSlices(engine.parse(source, options: options), source),
+          expected,
+          reason: source.replaceAll('\n', r'\n'),
+        );
+      });
+    }
+
+    test('an extended autolink, its label and the text around it each span '
+        'their own source (mutations: the pieces keep the text node span; '
+        'the label keeps SourceSpan.zero)', () {
+      for (final (String name, MarkdownOptions options) in _containerPresets) {
+        for (final String source in <String>[
+          '> foo www.example.com bar',
+          'foo www.example.com bar',
+          '- foo https://example.com/x bar',
+          '> foo a@b.example bar',
+        ]) {
+          final MarkdownDocument doc = engine.parse(source, options: options);
+          _expectDocumentExact(doc, source, '$name: $source');
+        }
+      }
+      expectSlices(<String, List<String>>{
+        '> foo www.example.com bar': <String>[
+          'TextNode:foo ',
+          'LinkNode:www.example.com',
+          '.TextNode:www.example.com',
+          'TextNode: bar',
+        ],
+      }, github);
+    });
+
+    test('a link after a decoded run spans its own source (mutation: the '
+        "text node's runs are ignored)", () {
+      expectSlices(<String, List<String>>{
+        '> a &amp; www.x.com': <String>[
+          'TextNode:a &amp; ',
+          'LinkNode:www.x.com',
+          '.TextNode:www.x.com',
+        ],
+        r'> a \* www.x.com': <String>[
+          r'TextNode:a \* ',
+          'LinkNode:www.x.com',
+          '.TextNode:www.x.com',
+        ],
+        '> a www.x.com/&amp;b c': <String>[
+          'TextNode:a ',
+          'LinkNode:www.x.com/&amp;b',
+          '.TextNode:www.x.com/&amp;b',
+          'TextNode: c',
+        ],
+        '> *a &amp; www.x.com*': <String>[
+          'EmphasisNode:*a &amp; www.x.com*',
+          '.TextNode:a &amp; ',
+          '.LinkNode:www.x.com',
+          '..TextNode:www.x.com',
+        ],
+      }, github);
+    });
+
+    test('a text whose length equals its source length still maps through '
+        'its runs (mutation: a node is taken as a copy of its source when '
+        'the lengths are equal)', () {
+      // Each decode changes the length; together they cancel: the escape
+      // and the reference are shorter than their source, the gemoji flag
+      // longer than its shortcode.
+      const String body = r'\*&amp; HTML :england:';
+      final TextNode lone =
+          (engine.parse(body, options: everything).blocks.single
+                      as ParagraphNode)
+                  .children
+                  .single
+              as TextNode;
+      expect(lone.text, isNot(body));
+      expect(lone.text.length, lone.span.endOffset - lone.span.startOffset);
+      expectSlices(<String, List<String>>{
+        '*[HTML]: Hyper\n\n$body': <String>[
+          r'TextNode:\*&amp; ',
+          'AbbrInlineNode:HTML',
+          '.TextNode:HTML',
+          'TextNode: :england:',
+        ],
+        '*[HTML]: Hyper\n\n> $body': <String>[
+          r'TextNode:\*&amp; ',
+          'AbbrInlineNode:HTML',
+          '.TextNode:HTML',
+          'TextNode: :england:',
+        ],
+      }, everything);
+      expectSlices(<String, List<String>>{
+        r'\*&amp;:england: www.x.com': <String>[
+          r'TextNode:\*&amp;:england: ',
+          'LinkNode:www.x.com',
+          '.TextNode:www.x.com',
+        ],
+      }, github);
+    });
+
+    test('a link after an unescaped pipe in a cell spans its own source '
+        '(mutation: no run recorded for a pipe segment)', () {
+      for (final MarkdownOptions options in <MarkdownOptions>[
+        const MarkdownOptions.gfm(),
+        github,
+      ]) {
+        expectSlices(<String, List<String>>{
+          '| x\\|y www.a.com |\n| --- |': <String>[
+            r'TextNode:x\|y ',
+            'LinkNode:www.a.com',
+            '.TextNode:www.a.com',
+          ],
+          '> | x\\|y www.a.com |\n> | --- |': <String>[
+            r'TextNode:x\|y ',
+            'LinkNode:www.a.com',
+            '.TextNode:www.a.com',
+          ],
+          '| *z* x\\|y www.a.com |\n| --- |': <String>[
+            'EmphasisNode:*z*',
+            '.TextNode:z',
+            r'TextNode: x\|y ',
+            'LinkNode:www.a.com',
+            '.TextNode:www.a.com',
+          ],
+          '| `c` x\\|y www.a.com |\n| --- |': <String>[
+            'CodeSpanNode:`c`',
+            r'TextNode: x\|y ',
+            'LinkNode:www.a.com',
+            '.TextNode:www.a.com',
+          ],
+        }, options);
+      }
+    });
+
+    test('the text after a link is cut again by the emoji and abbreviation '
+        'passes, each piece exact (mutation: a piece the autolink pass emits '
+        "carries no slice of its parent's runs)", () {
+      expectSlices(<String, List<String>>{
+        '*[HTML]: Hyper\n\n> a www.x.com b :smile: HTML': <String>[
+          'TextNode:a ',
+          'LinkNode:www.x.com',
+          '.TextNode:www.x.com',
+          'TextNode: b :smile: ',
+          'AbbrInlineNode:HTML',
+          '.TextNode:HTML',
+        ],
+        '*[HTML]: Hyper\n\n> a www.x.com \\* b :smile: HTML': <String>[
+          'TextNode:a ',
+          'LinkNode:www.x.com',
+          '.TextNode:www.x.com',
+          r'TextNode: \* b :smile: ',
+          'AbbrInlineNode:HTML',
+          '.TextNode:HTML',
+        ],
+        '*[HTML]: Hyper\n\n> a &amp; www.x.com &lt; HTML &gt; d': <String>[
+          'TextNode:a &amp; ',
+          'LinkNode:www.x.com',
+          '.TextNode:www.x.com',
+          'TextNode: &lt; ',
+          'AbbrInlineNode:HTML',
+          '.TextNode:HTML',
+          'TextNode: &gt; d',
+        ],
+      }, everything);
+    });
+
+    test(
+      'smart punctuation and an emoji before an abbreviation leave every '
+      'piece exact (mutation: the smart punctuation pass records no run)',
+      () {
+        expectSlices(<String, List<String>>{
+          '*[HTML]: Hyper\n\n> a -- b :smile: HTML': <String>[
+            'TextNode:a -- b :smile: ',
+            'AbbrInlineNode:HTML',
+            '.TextNode:HTML',
+          ],
+          '*[HTML]: Hyper\n\n> a --- b ... c HTML d -- e': <String>[
+            'TextNode:a --- b ... c ',
+            'AbbrInlineNode:HTML',
+            '.TextNode:HTML',
+            'TextNode: d -- e',
+          ],
+          '*[HTML]: Hyper\n\n> a \\--- b "q" HTML': <String>[
+            r'TextNode:a \--- b "q" ',
+            'AbbrInlineNode:HTML',
+            '.TextNode:HTML',
+          ],
+          '*[HTML]: Hyper\n\n> \\*a\\* HTML and HTML': <String>[
+            r'TextNode:\*a\* ',
+            'AbbrInlineNode:HTML',
+            '.TextNode:HTML',
+            'TextNode: and ',
+            'AbbrInlineNode:HTML',
+            '.TextNode:HTML',
+          ],
+        }, everything);
+      },
+    );
+
+    test('a run of four dashes, a lone dash and five dots before an '
+        'abbreviation get the replacements and leave every piece exact '
+        '(mutation: a lone dash is taken as an en dash)', () {
+      // The text the replacements give, which the runs follow.
+      for (final (String body, String text) in <(String, String)>[
+        ('a ---- b - c HTML', 'a \u2014- b - c HTML'),
+        ('a -- b - c HTML', 'a \u2013 b - c HTML'),
+        ('a ----- b ..... c HTML', 'a \u2014\u2013 b \u2026.. c HTML'),
+      ]) {
+        final BlockQuoteNode quote =
+            engine
+                    .parse('*[HTML]: Hyper\n\n> $body', options: everything)
+                    .blocks
+                    .last
+                as BlockQuoteNode;
+        expect(
+          (quote.children.single as ParagraphNode).toPlainText(),
+          text,
+          reason: body,
+        );
+      }
+      expectSlices(<String, List<String>>{
+        '*[HTML]: Hyper\n\n> a ---- b - c HTML': <String>[
+          'TextNode:a ---- b - c ',
+          'AbbrInlineNode:HTML',
+          '.TextNode:HTML',
+        ],
+        '*[HTML]: Hyper\n\n> a -- b - c HTML': <String>[
+          'TextNode:a -- b - c ',
+          'AbbrInlineNode:HTML',
+          '.TextNode:HTML',
+        ],
+        '*[HTML]: Hyper\n\n> a ----- b ..... c HTML': <String>[
+          'TextNode:a ----- b ..... c ',
+          'AbbrInlineNode:HTML',
+          '.TextNode:HTML',
+        ],
+      }, everything);
+    });
+
+    test('a decoded run after an emoji or a dash, and one in a text whose '
+        'only rewrite is its quotes, keeps its place before an abbreviation '
+        '(mutations: the runs after the last edit are not moved; a rewrite '
+        'with no edit drops the runs)', () {
+      expectSlices(<String, List<String>>{
+        '*[HTML]: Hyper\n\n> a :smile: &amp; HTML': <String>[
+          'TextNode:a :smile: &amp; ',
+          'AbbrInlineNode:HTML',
+          '.TextNode:HTML',
+        ],
+        '*[HTML]: Hyper\n\n> a -- &amp; HTML': <String>[
+          'TextNode:a -- &amp; ',
+          'AbbrInlineNode:HTML',
+          '.TextNode:HTML',
+        ],
+        '*[HTML]: Hyper\n\n> a &amp; "q" HTML': <String>[
+          'TextNode:a &amp; "q" ',
+          'AbbrInlineNode:HTML',
+          '.TextNode:HTML',
+        ],
+      }, everything);
+    });
+
+    test('a text that starts with an escape or a reference merges with the '
+        'text after it and keeps its runs (mutation: the first part of a '
+        'merge drops its runs)', () {
+      expectSlices(<String, List<String>>{
+        r'> \*a www.x.com': <String>[
+          r'TextNode:\*a ',
+          'LinkNode:www.x.com',
+          '.TextNode:www.x.com',
+        ],
+        '> &amp;a www.x.com': <String>[
+          'TextNode:&amp;a ',
+          'LinkNode:www.x.com',
+          '.TextNode:www.x.com',
+        ],
+      }, github);
+    });
+
+    test('a link after an unescaped pipe and before a code span in a cell '
+        'spans its own source (mutation: the text before a code span records '
+        'no runs)', () {
+      expectSlices(<String, List<String>>{
+        '| x\\|y www.a.com `c` |\n| --- |': <String>[
+          r'TextNode:x\|y ',
+          'LinkNode:www.a.com',
+          '.TextNode:www.a.com',
+          'TextNode: ',
+          'CodeSpanNode:`c`',
+        ],
+      }, github);
+    });
+
+    test('the HTML text after a markup declaration HTML5 ends early maps each '
+        'character reference on its own (mutations: the decoded text is one '
+        'run; it is a copy of its source)', () {
+      expectSlices(<String, List<String>>{
+        '> www.y.com z <?x> a &amp; www.x.com c ?>': <String>[
+          'LinkNode:www.y.com',
+          '.TextNode:www.y.com',
+          'TextNode: z <?x> a &amp; ',
+          'LinkNode:www.x.com',
+          '.TextNode:www.x.com',
+          'TextNode: c ?>',
+        ],
+      }, github);
+      expectSlices(
+        <String, List<String>>{
+          '*[HTML]: Hyper\n\n> z <?x> a &amp; HTML c ?>': <String>[
+            'TextNode:z <?x> a &amp; ',
+            'AbbrInlineNode:HTML',
+            '.TextNode:HTML',
+            'TextNode: c ?>',
+          ],
+          '*[HTML]: Hyper\n\n> z <?x> &#x1F600;&lt; HTML &gt; HTML c ?>':
+              <String>[
+                'TextNode:z <?x> &#x1F600;&lt; ',
+                'AbbrInlineNode:HTML',
+                '.TextNode:HTML',
+                'TextNode: &gt; ',
+                'AbbrInlineNode:HTML',
+                '.TextNode:HTML',
+                'TextNode: c ?>',
+              ],
+        },
+        const MarkdownOptions(
+          emojiSet: MarkdownEmojiSet.gemoji,
+          resolveHtml: true,
+        ),
+      );
+    });
+
+    test('a backslash math opener left as a literal parenthesis maps as its '
+        'two source units (mutation: the parenthesis records no run)', () {
+      expectSlices(<String, List<String>>{
+        r'> \(a www.x.com `c` b\)': <String>[
+          r'TextNode:\(a ',
+          'LinkNode:www.x.com',
+          '.TextNode:www.x.com',
+          'TextNode: ',
+          'CodeSpanNode:`c`',
+          r'TextNode: b\)',
+        ],
+      }, const MarkdownOptions(mathSyntax: MarkdownMathSyntax.both));
+    });
+
+    test('a text cut by the token budget across a quote line maps its pieces '
+        'past the prefix (mutation: no run for the source between two '
+        'lines)', () {
+      // The autolink before the cut has the post passes run; the text cut
+      // by the budget holds the line end and the next line's prefix.
+      const String source = '> www.a.com *b* c\n> d www.x.com e';
+      final MarkdownDocument doc = engine.parse(
+        source,
+        options: const MarkdownOptions.github(
+          budgets: MarkdownBudgets(maxTokens: 3),
+        ),
+      );
+      expect(hasDocumentHitBudget(doc), isTrue);
+      expect(_documentSlices(doc, source), <String>[
+        'LinkNode:www.a.com',
+        '.TextNode:www.a.com',
+        'TextNode: *b* c\n> d ',
+        'LinkNode:www.x.com',
+        '.TextNode:www.x.com',
+        'TextNode: e',
+      ]);
+    });
+
+    test('a block with no decoded text allocates no record of decoded runs '
+        '(mutation: the record is allocated for every block)', () {
+      final (_, int plain) = countDecodedRunScratchAllocations(
+        () => engine.parse(
+          '> foo www.example.com bar\n\nx www.y.com *z*\n\n| a www.b.com |\n'
+          '| --- |',
+          options: github,
+        ),
+      );
+      expect(plain, 0);
+      final (_, int decoded) = countDecodedRunScratchAllocations(
+        () => engine.parse('> a &amp; www.x.com', options: github),
+      );
+      expect(decoded, greaterThan(0));
     });
   });
 }

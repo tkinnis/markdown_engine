@@ -1,6 +1,7 @@
-// SourceSpan.zero, the span of a synthetic node, stays unchanged when its
-// block is shifted, so a shifted block's inline spans equal a fresh parse of
-// the edited source.
+// A block an incremental parse reuses and shifts gives its extended
+// autolinks and their labels, cut from the text around them, the spans a
+// fresh parse of the edited source gives them; SourceSpan.zero, the span of
+// a node built with none, stays unchanged when its block is shifted.
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:test/test.dart';
 
@@ -9,13 +10,24 @@ const IncrementalMarkdownParser incremental = IncrementalMarkdownParser(
   engine: engine,
 );
 
-List<SourceSpan> lineZeroSpans(List<MarkdownInlineNode> nodes) {
+/// The spans of every extended autolink in [nodes] and of its label, in
+/// document order, each checked to cover the label's text in [source].
+List<SourceSpan> autolinkSpans(List<MarkdownInlineNode> nodes, String source) {
   final List<SourceSpan> out = <SourceSpan>[];
   for (final MarkdownInlineNode n in nodes) {
-    if (n.span.startLine == 0) out.add(n.span);
-    if (n is LinkNode) out.addAll(lineZeroSpans(n.children));
-    if (n is EmphasisNode) out.addAll(lineZeroSpans(n.children));
-    if (n is StrongNode) out.addAll(lineZeroSpans(n.children));
+    if (n is LinkNode && n.isAutolink) {
+      final TextNode label = n.children.single as TextNode;
+      expect(
+        source.substring(label.span.startOffset, label.span.endOffset),
+        label.text,
+      );
+      expect(n.span, label.span);
+      out
+        ..add(n.span)
+        ..add(label.span);
+    }
+    if (n is EmphasisNode) out.addAll(autolinkSpans(n.children, source));
+    if (n is StrongNode) out.addAll(autolinkSpans(n.children, source));
   }
   return out;
 }
@@ -31,7 +43,8 @@ List<MarkdownInlineNode> inlinesOf(MarkdownBlockNode b) => switch (b) {
 };
 
 /// Checks that the block at [blockIndex], reused and shifted by the edit from
-/// [before] to [after], has the same line-0 inline spans as a fresh parse.
+/// [before] to [after], gives its autolinks and their labels the spans a
+/// fresh parse gives them.
 void expectShiftedLikeFresh(String before, String after, int blockIndex) {
   final MarkdownDocument prev = engine.parse(before);
   final IncrementalParseResult result = incremental.parseIncremental(
@@ -50,14 +63,15 @@ void expectShiftedLikeFresh(String before, String after, int blockIndex) {
     reason: 'block $blockIndex is the previous block, shifted',
   );
   final MarkdownDocument fresh = engine.parse(after);
-  final List<SourceSpan> incSpans = lineZeroSpans(
+  final List<SourceSpan> incSpans = autolinkSpans(
     inlinesOf(inc.blocks[blockIndex]),
+    after,
   );
-  final List<SourceSpan> freshSpans = lineZeroSpans(
+  final List<SourceSpan> freshSpans = autolinkSpans(
     inlinesOf(fresh.blocks[blockIndex]),
+    after,
   );
   expect(freshSpans, isNotEmpty);
-  expect(freshSpans, everyElement(same(SourceSpan.zero)));
   expect(incSpans, freshSpans);
 }
 

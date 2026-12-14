@@ -20,6 +20,7 @@ import 'package:markdown_engine/src/inline_parser.dart'
         countGithubInlineRuleSteps,
         countInlineHtmlPairingSteps,
         countInlineHtmlScanSteps,
+        countDecodedRunScratchAllocations,
         countMappedSpans,
         countParenMathScanSteps;
 import 'package:markdown_engine/src/rendered_text.dart'
@@ -152,6 +153,13 @@ void main() {
         ),
       );
       expect(mapped, greaterThan(0));
+    });
+
+    test('records of decoded runs', () {
+      final (_, int records) = countDecodedRunScratchAllocations(
+        () => _engine.parse('a &amp; www.x.com'),
+      );
+      expect(records, greaterThan(0));
     });
 
     test('rendered text node visits', () {
