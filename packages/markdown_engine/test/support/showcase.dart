@@ -154,6 +154,14 @@ final List<ShowcaseCombination> showcaseCombinations = <ShowcaseCombination>[
     (List<Object> a, Object n) =>
         n is ListNode && _within<FootnoteDefinitionNode>(a),
   ),
+  // Code. A tab after other text on its line ends at a stop that text
+  // decides; a tab that starts a line always ends at the first stop.
+  ShowcaseCombination(
+    'tab stops in a code block',
+    (List<Object> a, Object n) =>
+        _isFencedCode(n) &&
+        (n as CodeBlockNode).literal.contains(_tabAfterText),
+  ),
   // Lists.
   ShowcaseCombination(
     'an ordered task item',
@@ -372,6 +380,9 @@ bool _withinOpenDetails(List<Object> ancestors) =>
 /// Whether [node] is a fenced code block other than a diagram.
 bool _isFencedCode(Object node) =>
     node is CodeBlockNode && node.isFenced && node.language != 'mermaid';
+
+/// A tab that follows other text on its line.
+final RegExp _tabAfterText = RegExp('[^\t\n]\t');
 
 /// Whether [node] is a Mermaid diagram's fenced block.
 bool _isMermaid(Object node) =>

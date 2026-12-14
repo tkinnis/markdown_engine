@@ -34,6 +34,8 @@ import 'package:markdown_engine/markdown_engine.dart';
 
 import 'block_renderer.dart'
     show containerOwnHorizontalInset, resolveCanvasNestedContainerOverflow;
+import 'code_tab_stops.dart'
+    show applyMarkdownCodeTabStops, layoutCodeTabStopsText;
 import 'delegates.dart';
 import 'design_values.dart';
 import 'fast_text.dart';
@@ -5169,16 +5171,18 @@ final class _ResolvedCanvasStyles {
       copyPillH,
     );
 
-    final TextPainter codePainter;
-    if (previousLayout != null) {
-      codePainter = previousLayout.codePainter
-        ..text = TextSpan(text: trimmed, style: codeStyle)
-        ..layout(maxWidth: double.infinity);
-    } else {
-      codePainter = _newPainter(
-        span: TextSpan(text: trimmed, style: codeStyle),
-      )..layout(maxWidth: double.infinity);
-    }
+    // The resolved code style holds the text-spacing overrides, so the tab
+    // stops count them. The code does not wrap, so the painter is laid out
+    // with no width limit, wide enough for a line that starts with a tab.
+    final TextSpan codeSpan = applyMarkdownCodeTabStops(
+      TextSpan(text: trimmed, style: codeStyle),
+      textScaler: env.textScaler,
+      textDirection: env.textDirection,
+    );
+    final TextPainter codePainter = previousLayout != null
+        ? (previousLayout.codePainter..text = codeSpan)
+        : _newPainter(span: codeSpan);
+    layoutCodeTabStopsText(codePainter);
 
     final double codeTop = bw + headerHeight + bw + bodyPad;
     final double innerCodeLeft = bw + bodyPad;

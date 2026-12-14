@@ -32,6 +32,7 @@ import 'block_anchor_registry.dart';
 import 'block_scope.dart';
 import 'built_in_math.dart';
 import 'built_in_mermaid.dart';
+import 'code_tab_stops.dart' show applyMarkdownCodeTabStops;
 import 'controller.dart';
 import 'delegates.dart';
 import 'design_values.dart';
@@ -3187,7 +3188,14 @@ final class _MarkdownCodeBlockState extends State<_MarkdownCodeBlock> {
             showScrollbar: widget.showHorizontalScrollbar,
             focusBorderRadius: chrome.cardBorderRadius,
             child: FastMarkdownText(
-              span: TextSpan(text: trimmed, style: codeStyle),
+              // The code style already holds the text-spacing overrides, so
+              // the tab stops count them and no later merge replaces a tab's
+              // letter spacing.
+              span: applyMarkdownCodeTabStops(
+                TextSpan(text: trimmed, style: codeStyle),
+                textScaler: env.textScaler,
+                textDirection: env.textDirection,
+              ),
               plainText: trimmed,
               effectiveStyle: codeStyle,
               resolvedTextAlign: TextAlign.start,
@@ -3198,6 +3206,7 @@ final class _MarkdownCodeBlockState extends State<_MarkdownCodeBlock> {
               selectionColor: env.selectionColor,
               selectionMouseCursor: env.selectionMouseCursor,
               selectionToken: widget.selectionToken,
+              codeTabStops: true,
             ),
           ),
         ],
@@ -4529,6 +4538,7 @@ Widget _buildMathBlock(
           child: MarkdownRichText(
             node.latex,
             style: theme.codeTextStyle().copyWith(fontStyle: FontStyle.italic),
+            codeTabStops: true,
           ),
         ),
       ),

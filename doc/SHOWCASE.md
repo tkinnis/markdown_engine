@@ -450,6 +450,13 @@ const n: number = 1;
 
 The language is the info string's first word; the rest (`title="main.dart"`, `{1,3}`) is not drawn.
 
+Tabs stop every eight columns:
+
+```text
+name	value	note
+a	bb	ccc
+```
+
 ```text
 A code line that is far too long to fit in the view and must scroll sideways rather than wrap or be clipped: 0123456789 0123456789 0123456789 0123456789 0123456789
 	A line starting with a tab.

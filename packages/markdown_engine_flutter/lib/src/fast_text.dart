@@ -3943,6 +3943,7 @@ final class FastMarkdownText extends Text {
     this.chrome = FastTextChrome.none,
     this.findable = true,
     this.selectionToken,
+    this.codeTabStops = false,
   }) : super.rich(
          span,
          style: effectiveStyle,
@@ -3991,6 +3992,13 @@ final class FastMarkdownText extends Text {
   /// See [RenderMarkdownParagraph.selectionToken].
   final Object? selectionToken;
 
+  /// Whether the text is code text that `applyMarkdownCodeTabStops` has
+  /// spaced, which the leaf lays out wide enough for each line that starts
+  /// with a letter-spaced character, such as a tab (see
+  /// [RenderMarkdownParagraph.codeTabStops]). The caller applies the tab
+  /// stops to the span.
+  final bool codeTabStops;
+
   @override
   Widget build(BuildContext context) {
     final InlineSpan activeSpan = textSpan!;
@@ -4007,6 +4015,7 @@ final class FastMarkdownText extends Text {
           locale: resolvedLocale,
           selectionRegistrar: null,
           selectionColor: selectionColor,
+          codeTabStops: codeTabStops,
         );
       }
       final TextSpan selectableSpan = activeSpan is TextSpan
@@ -4032,6 +4041,7 @@ final class FastMarkdownText extends Text {
               selectionColor ??
               DefaultSelectionStyle.of(context).selectionColor ??
               DefaultSelectionStyle.defaultColor,
+          codeTabStops: codeTabStops,
           text: selectableSpan,
         ),
       );
@@ -4049,6 +4059,7 @@ final class FastMarkdownText extends Text {
       chrome: chrome,
       findable: findable,
       selectionToken: selectionToken,
+      codeTabStops: codeTabStops,
     );
   }
 }
@@ -4071,6 +4082,7 @@ final class MarkdownParagraphLeaf extends LeafRenderObjectWidget {
     this.chrome = FastTextChrome.none,
     this.findable = true,
     this.selectionToken,
+    this.codeTabStops = false,
   });
 
   /// Span tree painted by this leaf.
@@ -4109,6 +4121,9 @@ final class MarkdownParagraphLeaf extends LeafRenderObjectWidget {
   /// See [RenderMarkdownParagraph.selectionToken].
   final Object? selectionToken;
 
+  /// See [RenderMarkdownParagraph.codeTabStops].
+  final bool codeTabStops;
+
   @override
   LeafRenderObjectElement createElement() =>
       _MarkdownParagraphLeafElement(this);
@@ -4127,6 +4142,7 @@ final class MarkdownParagraphLeaf extends LeafRenderObjectWidget {
       selectionMouseCursor: selectionMouseCursor,
       chrome: chrome,
       isContentLeaf: findable,
+      codeTabStops: codeTabStops,
     )..selectionToken = selectionToken;
   }
 
@@ -4149,7 +4165,8 @@ final class MarkdownParagraphLeaf extends LeafRenderObjectWidget {
       ..selectionMouseCursor = selectionMouseCursor
       ..registrar = registrar
       ..isContentLeaf = findable
-      ..selectionToken = selectionToken;
+      ..selectionToken = selectionToken
+      ..codeTabStops = codeTabStops;
   }
 }
 
@@ -4231,6 +4248,7 @@ final class RenderMarkdownParagraph extends RenderBox
     MouseCursor? selectionMouseCursor,
     FastTextChrome chrome = FastTextChrome.none,
     this.isContentLeaf = true,
+    bool codeTabStops = false,
     // ignore: prefer_initializing_formals
   }) : _plainText = plainText,
        _registrar = registrar,
@@ -4240,6 +4258,8 @@ final class RenderMarkdownParagraph extends RenderBox
        _selectionMouseCursor = selectionMouseCursor,
        // ignore: prefer_initializing_formals
        _chrome = chrome,
+       // ignore: prefer_initializing_formals
+       _codeTabStops = codeTabStops,
        _resolvedContentPadding = _resolveInsets(
          chrome.contentPadding,
          textDirection,
@@ -4277,6 +4297,30 @@ final class RenderMarkdownParagraph extends RenderBox
   _MarkdownParagraphLeafElement? _leafElement;
   InlineSpan? _highlightBase;
   int _debugPushLeaderLayersCallCount = 0;
+
+  /// Whether the text is code text with tab stops, which the leaf lays out
+  /// wide enough for each line that starts with a letter-spaced character.
+  ///
+  /// The paragraph layout draws such a line half that character's letter
+  /// spacing in from its left edge and leaves that half out of the widths it
+  /// reports, and a line aligned to the right or the centre keeps it only
+  /// while it fills the width it is laid out at. With this flag the leaf lays
+  /// its text out through `layoutCodeTabStopsText`, so its size, its max and
+  /// min intrinsic widths and its dry layout hold the farthest glyph of a
+  /// line aligned to the left, and a line aligned otherwise that does not
+  /// wrap runs from its start edge. Defaults to false.
+  bool get codeTabStops => _codeTabStops;
+  bool _codeTabStops;
+  set codeTabStops(bool value) {
+    if (_codeTabStops == value) {
+      return;
+    }
+    _codeTabStops = value;
+    _laidOutMinWidth = null;
+    _laidOutMaxWidth = null;
+    _cachedAlphabeticBaseline = null;
+    markNeedsLayout();
+  }
 
   @override
   bool isContentLeaf;
@@ -4701,7 +4745,15 @@ final class RenderMarkdownParagraph extends RenderBox
     if (_laidOutMinWidth == textMinW && _laidOutMaxWidth == textMaxW) {
       return;
     }
-    _textPainter.layout(minWidth: textMinW, maxWidth: textMaxW);
+    if (_codeTabStops) {
+      layoutCodeTabStopsText(
+        _textPainter,
+        minWidth: textMinW,
+        maxWidth: textMaxW,
+      );
+    } else {
+      _textPainter.layout(minWidth: textMinW, maxWidth: textMaxW);
+    }
     _laidOutMinWidth = textMinW;
     _laidOutMaxWidth = textMaxW;
     _cachedAlphabeticBaseline = null;
@@ -4716,7 +4768,21 @@ final class RenderMarkdownParagraph extends RenderBox
   @override
   double computeMinIntrinsicWidth(double height) {
     _layoutFor(0.0, double.infinity);
-    final double raw = _textPainter.minIntrinsicWidth + _horizontalPad;
+    final double text;
+    if (_codeTabStops) {
+      // Lays the painter out at the widths it tries, so the next layout
+      // starts afresh.
+      text = codeTabStopsMinIntrinsicWidth(
+        _textPainter,
+        _textPainter.minIntrinsicWidth,
+      );
+      _laidOutMinWidth = null;
+      _laidOutMaxWidth = null;
+      _cachedAlphabeticBaseline = null;
+    } else {
+      text = _textPainter.minIntrinsicWidth;
+    }
+    final double raw = text + _horizontalPad;
     final double w = _chrome.minWidth != null
         ? math.max(raw, _chrome.minWidth!)
         : raw;
@@ -4727,7 +4793,12 @@ final class RenderMarkdownParagraph extends RenderBox
   @override
   double computeMaxIntrinsicWidth(double height) {
     _layoutFor(0.0, double.infinity);
-    final double raw = _textPainter.maxIntrinsicWidth + _horizontalPad;
+    // With code tab stops the layout at no width limit is as wide as every
+    // line needs, past the text's own max intrinsic width.
+    final double text = _codeTabStops
+        ? math.max(_textPainter.maxIntrinsicWidth, _textPainter.width)
+        : _textPainter.maxIntrinsicWidth;
+    final double raw = text + _horizontalPad;
     final double w = _chrome.minWidth != null
         ? math.max(raw, _chrome.minWidth!)
         : raw;

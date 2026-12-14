@@ -1157,7 +1157,11 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 padding: bodyPadding,
-                child: MarkdownRichText(trimmed, style: theme.codeTextStyle()),
+                child: MarkdownRichText(
+                  trimmed,
+                  style: theme.codeTextStyle(),
+                  codeTabStops: true,
+                ),
               )
             else
               Padding(
@@ -1288,7 +1292,11 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
                 padding: chrome.codeBodyPadding == 12.0
                     ? const EdgeInsets.all(12.0)
                     : EdgeInsets.all(chrome.codeBodyPadding),
-                child: MarkdownRichText(trimmed, style: theme.codeTextStyle()),
+                child: MarkdownRichText(
+                  trimmed,
+                  style: theme.codeTextStyle(),
+                  codeTabStops: true,
+                ),
               ),
             SelectionContainer.disabled(
               child: Container(

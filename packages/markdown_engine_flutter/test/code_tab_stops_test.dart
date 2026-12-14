@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:flutter/material.dart' show MaterialApp, Scaffold;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -19,7 +21,10 @@ import 'package:markdown_engine_flutter/src/code_tab_stops.dart'
         nextCodeTabStop;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/fast_text.dart'
-    show RenderHorizontalOverflowBox;
+    show RenderHorizontalOverflowBox, RenderMarkdownParagraph;
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
+    show MarkdownStreamingCanvasLeaf, RenderMarkdownStreamingCanvas;
 
 // The test font draws every glyph, the space and the tab one em wide, so a
 // 10 px code style is monospace with a 10 px glyph.
@@ -1375,6 +1380,607 @@ void main() {
       expect(p.size.width, closeTo(9 * _glyph, 1e-6));
     });
   });
+
+  group('the engine draws its code text to tab stops', () {
+    final double glyph = _theme.codeFontSize;
+    for (final bool overrides in <bool>[false, true]) {
+      final String label = overrides ? ' under spacing overrides' : '';
+      final double unit =
+          glyph +
+          (overrides ? _overrideLetterSpacing + _overrideWordSpacing : 0);
+      final double letter = glyph + (overrides ? _overrideLetterSpacing : 0);
+
+      for (final _Site site in _Site.values) {
+        testWidgets('the text after each tab in ${site.label} meets its '
+            'stop$label', (WidgetTester tester) async {
+          // Mutation, one per site: the code body, the canvas's code block,
+          // the invalid diagram's source card, the streaming diagram preview
+          // or the raw display-math fallback drawn without the tab stops (the
+          // text after a tab sits one tab advance past the text before it).
+          for (final String code in <String>[
+            'ab\tc',
+            'abcdefg\tx',
+            'abcdefgh\tx',
+            '\tx',
+            'a\tb\tc',
+          ]) {
+            final _CodeText laid = await _pumpSite(
+              tester,
+              site,
+              code,
+              overrides: overrides,
+            );
+            final List<(int, double)> after = _afterTabs(
+              code,
+              glyph: glyph,
+              overrides: overrides,
+            );
+            expect(after, isNotEmpty);
+            for (final (int offset, double x) in after) {
+              expect(
+                laid.box(offset, offset + 1).left,
+                closeTo(x, 1e-3),
+                reason: '${_escaped(code)} at $offset',
+              );
+            }
+            expect(laid.text, code);
+          }
+          // The cases of a browser at the test font's advance.
+          if (!overrides) {
+            expect(
+              _afterTabs('ab\tc', glyph: glyph, overrides: false),
+              <(int, double)>[(3, 8 * unit)],
+            );
+            expect(
+              _afterTabs('abcdefgh\tx', glyph: glyph, overrides: false),
+              <(int, double)>[(9, 16 * unit)],
+            );
+          }
+        });
+      }
+
+      testWidgets('a streamed code block places each character after a tab '
+          'where the code block does$label', (WidgetTester tester) async {
+        // Mutation: the canvas applies the tab stops to its code text before
+        // it resolves the code style (the unit and the tabs' letter spacing
+        // leave out the spacing overrides).
+        const String code = 'ab\tc\n\tx\nabcdefgh\ty\ta\nあ\tい';
+        final _CodeText block = await _pumpSite(
+          tester,
+          _Site.codeBlock,
+          code,
+          overrides: overrides,
+        );
+        final List<double> blockLefts = <double>[
+          for (int i = 1; i < code.length; i++)
+            if (code[i - 1] == '\t' && code[i] != '\t')
+              block.box(i, i + 1).left,
+        ];
+        final _CodeText canvas = await _pumpSite(
+          tester,
+          _Site.canvas,
+          code,
+          overrides: overrides,
+        );
+        final List<double> canvasLefts = <double>[
+          for (int i = 1; i < code.length; i++)
+            if (code[i - 1] == '\t' && code[i] != '\t')
+              canvas.box(i, i + 1).left,
+        ];
+        expect(blockLefts, hasLength(5));
+        for (int i = 0; i < blockLefts.length; i++) {
+          expect(canvasLefts[i], closeTo(blockLefts[i], 1e-3), reason: '$i');
+        }
+        expect(blockLefts.first, closeTo(8 * unit, 1e-3));
+      });
+
+      testWidgets('a painted find match on a tab covers the whole gap to its '
+          'stop$label', (WidgetTester tester) async {
+        // Mutation: the highlight drops the tab leaf's letter spacing (the
+        // match box is one tab advance wide).
+        final MarkdownController controller = MarkdownController();
+        addTearDown(controller.dispose);
+        await tester.pumpWidget(
+          _viewHost(
+            MarkdownView(
+              '```\nab\tc\n```\n',
+              controller: controller,
+              theme: _theme,
+            ),
+            overrides: overrides,
+          ),
+        );
+        await tester.pump();
+        final List<MarkdownTextMatch> found = controller.find('\t');
+        expect(found, hasLength(1));
+        controller.setHighlights(found, current: found.single);
+        await tester.pump();
+        final RenderMarkdownParagraph leaf = _codeLeaf(tester, 'ab\tc');
+        expect(leaf.hasHighlight, isTrue);
+        final List<Color?> tabFills = <Color?>[];
+        void visit(InlineSpan span) {
+          if (span is TextSpan) {
+            if (span.text == '\t') {
+              tabFills.add(span.style?.backgroundColor);
+            }
+            span.children?.forEach(visit);
+          }
+        }
+
+        visit(leaf.paintedText);
+        expect(tabFills, hasLength(1));
+        expect(tabFills.single, isNotNull);
+        final Rect match = leaf.textRangeRect(2, 3)!;
+        final double start =
+            (overrides ? _overrideLetterSpacing / 2 : 0) + 2 * letter;
+        expect(match.left, closeTo(start, 1e-3));
+        expect(match.right, closeTo(8 * unit, 1e-3));
+      });
+    }
+
+    testWidgets('a copy of a code block holding tabs keeps its tabs', (
+      WidgetTester tester,
+    ) async {
+      // Mutation: the code body's text with its tabs expanded to spaces (the
+      // drag inside the block copies spaces; Select All copies the block's
+      // source, which keeps its tabs under the default copy style).
+      String? copied;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (MethodCall call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied =
+                (call.arguments as Map<Object?, Object?>)['text'] as String?;
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      const String code = 'name\tvalue\tnote\na\tbb\tccc';
+      await tester.pumpWidget(
+        _viewHost(
+          MarkdownView(
+            '```text\n$code\n```\n',
+            focusNode: focus,
+            theme: _theme,
+          ),
+          overrides: false,
+        ),
+      );
+      focus.requestFocus();
+      await tester.pump();
+      Actions.invoke(
+        focus.context!,
+        const SelectAllTextIntent(SelectionChangedCause.keyboard),
+      );
+      await tester.pump();
+      Actions.invoke(focus.context!, CopySelectionTextIntent.copy);
+      await tester.pump();
+      expect(copied, code);
+
+      // A drag inside the block, then the same drag across painted find
+      // matches on its tabs.
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _viewHost(
+          MarkdownView(
+            '```text\n$code\n```\n',
+            focusNode: focus,
+            controller: controller,
+            theme: _theme,
+          ),
+          overrides: false,
+        ),
+      );
+      await tester.pump();
+      RenderMarkdownParagraph body() =>
+          (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+              .whereType<RenderMarkdownParagraph>()
+              .where((RenderMarkdownParagraph p) => p.isContentLeaf)
+              .single;
+      Future<String?> dragCopy() async {
+        final RenderMarkdownParagraph leaf = body();
+        final Rect from = leaf.textRangeRect(5, 6)!;
+        final Rect to = leaf.textRangeRect(19, 20)!;
+        final TestGesture drag = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+        );
+        await drag.down(
+          leaf.localToGlobal(from.centerLeft + const Offset(1, 0)),
+        );
+        await tester.pump();
+        await drag.moveTo(
+          leaf.localToGlobal(to.centerRight - const Offset(1, 0)),
+        );
+        await tester.pump();
+        await drag.up();
+        await tester.pump();
+        await drag.removePointer();
+        copied = null;
+        Actions.invoke(focus.context!, CopySelectionTextIntent.copy);
+        await tester.pump();
+        return copied;
+      }
+
+      expect(await dragCopy(), 'value\tnote\na\tbb');
+      final List<MarkdownTextMatch> tabs = controller.find('\t');
+      expect(tabs, hasLength(4));
+      controller.setHighlights(tabs);
+      await tester.pump();
+      expect(body().hasHighlight, isTrue);
+      expect(await dragCopy(), 'value\tnote\na\tbb');
+    });
+  });
+
+  group('a code block holds every line of its code text', () {
+    final double glyph = _theme.codeFontSize;
+    final MarkdownChromeMetrics chrome = _theme.chromeMetrics;
+    for (final bool overrides in <bool>[false, true]) {
+      final String label = overrides ? ' under spacing overrides' : '';
+      final double unit =
+          glyph +
+          (overrides ? _overrideLetterSpacing + _overrideWordSpacing : 0);
+      final double letter = glyph + (overrides ? _overrideLetterSpacing : 0);
+      for (final _Site site in <_Site>[_Site.codeBlock, _Site.canvas]) {
+        testWidgets('a line that starts with a tab ends inside '
+            '${site.label}$label', (WidgetTester tester) async {
+          // Mutation, one per layout owner: the fast leaf or the canvas's code
+          // painter laid out without layoutCodeTabStopsText (the width and the
+          // scroll extent stop half the tab's letter spacing short of the last
+          // glyph).
+          final _CodeText laid = await _pumpSite(
+            tester,
+            site,
+            'x\n\tabcdefghij',
+            overrides: overrides,
+            width: 200,
+          );
+          final double lastRight = laid.box(12, 13).right;
+          expect(laid.box(3, 4).left / unit, closeTo(8, 1e-4));
+          expect(lastRight, closeTo(8 * unit + 10 * letter, 1e-3));
+          expect(laid.width, closeTo(lastRight, 1e-3));
+          final double extent;
+          if (site == _Site.codeBlock) {
+            final RenderHorizontalOverflowBox box = tester
+                .renderObject<RenderHorizontalOverflowBox>(
+                  find.byType(MarkdownHorizontalOverflowBox),
+                );
+            extent =
+                box.debugMaxScrollOffset +
+                box.size.width -
+                2 * chrome.codeBodyPadding;
+          } else {
+            final region = _canvas(tester).debugHorizontalScrollRegions.single;
+            extent =
+                region.maxScrollOffset +
+                region.blockRect.width -
+                2 * (chrome.cardBorderWidth + chrome.codeBodyPadding);
+          }
+          expect(extent, closeTo(lastRight, 1e-3));
+          expect(laid.maxIntrinsicWidth, closeTo(lastRight, 1e-3));
+          expect(laid.dryWidth, closeTo(lastRight, 1e-3));
+        });
+
+        testWidgets('a right-to-left tab that starts a line runs from the '
+            'start edge to its stop in ${site.label}$label', (
+          WidgetTester tester,
+        ) async {
+          // Mutation, one per layout owner: the fast leaf or the canvas's code
+          // painter laid out without layoutCodeTabStopsText (the line that
+          // fills the text's own width keeps its inset, so the tab starts past
+          // the start edge).
+          final _CodeText laid = await _pumpSite(
+            tester,
+            site,
+            '\tab\nxyz',
+            overrides: overrides,
+            direction: TextDirection.rtl,
+          );
+          final double edge = laid.width;
+          final TextBox tab = laid.box(0, 1);
+          expect(tab.right, closeTo(edge, 1e-3));
+          expect((edge - tab.left) / unit, closeTo(8, 1e-4));
+          expect(laid.box(6, 7).right, closeTo(edge, 1e-3));
+          expect(laid.box(1, 2).left, greaterThanOrEqualTo(0));
+          expect(edge - (8 * unit + 2 * letter), inInclusiveRange(0, 0.01));
+          expect(laid.maxIntrinsicWidth, closeTo(edge, 1e-6));
+          expect(laid.dryWidth, closeTo(edge, 1e-6));
+        });
+      }
+
+      testWidgets('the min intrinsic width of a fenced code block holds a '
+          'line that starts with a tab$label', (WidgetTester tester) async {
+        // Mutation: the fast leaf's min intrinsic width left uncorrected (the
+        // tab's line fits beside the longest word by the width the layout
+        // reports, but reaches past it by half the tab's letter spacing).
+        final String word = 'abcdefghij'.substring(0, overrides ? 10 : 9);
+        final String code = '$word\n\tab';
+        await _pumpSite(tester, _Site.codeBlock, code, overrides: overrides);
+        final double reach = 8 * unit + 2 * letter;
+        expect(word.length * letter, lessThan(reach));
+        final double min = _codeLeaf(
+          tester,
+          code,
+        ).getMinIntrinsicWidth(double.infinity);
+        expect(min, greaterThanOrEqualTo(reach - 1e-3));
+        expect(min, lessThan(reach + letter));
+      });
+    }
+  });
+}
+
+const MarkdownThemeData _theme = MarkdownThemeData.light();
+
+/// Where the engine draws code text with tab stops.
+enum _Site {
+  /// The body of a fenced code block.
+  codeBlock('a fenced code block'),
+
+  /// A fenced code block the streaming canvas draws.
+  canvas('a streamed code block'),
+
+  /// The source card of a diagram that does not compile.
+  diagramSource("an invalid diagram's source card"),
+
+  /// The source card of a diagram whose fence is still open while streaming.
+  diagramPreview('a streaming diagram preview'),
+
+  /// Display math drawn as its source.
+  mathFallback('a raw display-math fallback');
+
+  const _Site(this.label);
+
+  final String label;
+}
+
+/// Code text as a site laid it out, read in its paragraph's coordinates.
+final class _CodeText {
+  _CodeText({
+    required this.text,
+    required this.boxesOf,
+    required this.width,
+    required this.maxIntrinsicWidth,
+    required this.dryWidth,
+  });
+
+  /// The code text the paragraph holds.
+  final String text;
+
+  /// The boxes of the characters from a start to an end offset.
+  final List<TextBox> Function(int start, int end) boxesOf;
+
+  /// The width the paragraph is laid out at.
+  final double width;
+
+  /// The paragraph's max intrinsic width.
+  final double maxIntrinsicWidth;
+
+  /// The width of the paragraph's dry layout in loose constraints.
+  final double dryWidth;
+
+  /// The box around the characters of [text] from [start] to [end].
+  TextBox box(int start, int end) {
+    final List<TextBox> boxes = boxesOf(start, end);
+    return TextBox.fromLTRBD(
+      boxes
+          .map((TextBox b) => b.left)
+          .reduce((double a, double b) => a < b ? a : b),
+      boxes.first.top,
+      boxes
+          .map((TextBox b) => b.right)
+          .reduce((double a, double b) => a > b ? a : b),
+      boxes.first.bottom,
+      boxes.first.direction,
+    );
+  }
+}
+
+/// The left edge, from the paragraph's left edge, of each character that
+/// follows a tab in left-to-right [code] drawn in the test font at [glyph]
+/// per character, worked out here so the cases do not read the arithmetic
+/// they test: a line starts half the letter spacing in, and a tab ends at the
+/// first multiple of eight space advances at least half a glyph on.
+List<(int, double)> _afterTabs(
+  String code, {
+  required double glyph,
+  required bool overrides,
+}) {
+  final double letterSpacing = overrides ? _overrideLetterSpacing : 0;
+  final double unit =
+      glyph + (overrides ? _overrideLetterSpacing + _overrideWordSpacing : 0);
+  final List<(int, double)> out = <(int, double)>[];
+  double x = letterSpacing / 2;
+  for (int i = 0; i < code.length; i++) {
+    if (code[i] == '\n') {
+      x = letterSpacing / 2;
+    } else if (code[i] == '\t') {
+      x = _expectedStop(x, 8 * unit, glyph / 2);
+      if (i + 1 < code.length && code[i + 1] != '\t' && code[i + 1] != '\n') {
+        out.add((i + 1, x));
+      }
+    } else {
+      x += glyph + letterSpacing;
+    }
+  }
+  return out;
+}
+
+/// [view] in an app [width] wide, in [direction], with the spacing overrides
+/// when [overrides] is true.
+Widget _viewHost(
+  Widget view, {
+  required bool overrides,
+  TextDirection direction = TextDirection.ltr,
+  double width = 600,
+}) => MaterialApp(
+  home: Scaffold(
+    body: MediaQuery.applyTextStyleOverrides(
+      lineHeightScaleFactorOverride: null,
+      letterSpacingOverride: overrides ? _overrideLetterSpacing : null,
+      wordSpacingOverride: overrides ? _overrideWordSpacing : null,
+      paragraphSpacingOverride: null,
+      child: Directionality(
+        textDirection: direction,
+        // The app's text theme sets a letter spacing of its own; the cases
+        // count only the overrides' spacing.
+        child: DefaultTextStyle.merge(
+          style: const TextStyle(letterSpacing: 0, wordSpacing: 0),
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(width: width, height: 600, child: view),
+          ),
+        ),
+      ),
+    ),
+  ),
+);
+
+RenderMarkdownStreamingCanvas _canvas(WidgetTester tester) =>
+    tester.renderObject<RenderMarkdownStreamingCanvas>(
+      find.byType(MarkdownStreamingCanvasLeaf),
+    );
+
+RenderMarkdownParagraph _codeLeaf(WidgetTester tester, String code) =>
+    (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+        .whereType<RenderMarkdownParagraph>()
+        .where((RenderMarkdownParagraph p) => p.leafText == code)
+        .single;
+
+/// Pumps [code] at [site] in a view [width] wide and reads it back.
+Future<_CodeText> _pumpSite(
+  WidgetTester tester,
+  _Site site,
+  String code, {
+  required bool overrides,
+  TextDirection direction = TextDirection.ltr,
+  double width = 600,
+}) async {
+  Future<void> pump(Widget view) => tester.pumpWidget(
+    _viewHost(view, overrides: overrides, direction: direction, width: width),
+  );
+  StreamingMarkdownController stream(String source) {
+    final StreamingMarkdownController controller =
+        StreamingMarkdownController();
+    addTearDown(controller.dispose);
+    controller.append(source);
+    return controller;
+  }
+
+  switch (site) {
+    case _Site.codeBlock:
+      await pump(MarkdownView('```\n$code\n```\n', theme: _theme));
+      await tester.pump();
+      final RenderMarkdownParagraph leaf = _codeLeaf(tester, code);
+      return _CodeText(
+        text: leaf.leafText,
+        boxesOf: (int start, int end) {
+          final Rect rect = leaf.textRangeRect(start, end)!;
+          return <TextBox>[
+            TextBox.fromLTRBD(
+              rect.left,
+              rect.top,
+              rect.right,
+              rect.bottom,
+              direction,
+            ),
+          ];
+        },
+        width: leaf.size.width,
+        maxIntrinsicWidth: leaf.getMaxIntrinsicWidth(double.infinity),
+        dryWidth: leaf.getDryLayout(const BoxConstraints()).width,
+      );
+    case _Site.canvas:
+      await pump(
+        MarkdownView.streaming(
+          // A view of one block is not drawn on the canvas.
+          controller: stream('Code:\n\n```\n$code\n```\n'),
+          theme: _theme,
+        ),
+      );
+      await tester.pump();
+      final ({
+        String plainText,
+        InlineSpan? span,
+        Offset offset,
+        double width,
+        int lineCount,
+      })
+      run = _canvas(tester).debugTextRuns
+          .where((r) => r.plainText == code)
+          .single;
+      // The canvas paints its code painter at the width it is laid out at.
+      final TextPainter painter = TextPainter(
+        text: run.span,
+        textDirection: direction,
+      )..layout(minWidth: run.width, maxWidth: run.width);
+      addTearDown(painter.dispose);
+      return _CodeText(
+        text: run.span!.toPlainText(),
+        boxesOf: (int start, int end) => painter.getBoxesForSelection(
+          TextSelection(baseOffset: start, extentOffset: end),
+        ),
+        width: run.width,
+        maxIntrinsicWidth: run.width,
+        dryWidth: run.width,
+      );
+    case _Site.diagramSource:
+      await pump(MarkdownView('```mermaid\n$code\n```\n', theme: _theme));
+      await tester.pumpAndSettle();
+      expect(find.text('Copy'), findsOneWidget);
+      return _paragraphText(tester, code);
+    case _Site.diagramPreview:
+      await pump(
+        MarkdownView.streaming(
+          controller: stream('```mermaid\n$code\n'),
+          theme: _theme,
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Mermaid diagram preview'), findsOneWidget);
+      return _paragraphText(tester, code);
+    case _Site.mathFallback:
+      await pump(
+        MarkdownView(
+          // Display math drops the white space around its source, so the
+          // code starts the source's second line.
+          '\$\$\nm\n$code\n\$\$\n',
+          theme: _theme,
+          delegates: const MarkdownBuilderDelegates(enableBuiltInMath: false),
+        ),
+      );
+      await tester.pump();
+      return _paragraphText(tester, code);
+  }
+}
+
+/// The paragraph whose text holds [code] at the start of a line, read from
+/// [code]'s start.
+_CodeText _paragraphText(WidgetTester tester, String code) {
+  final RenderParagraph p =
+      (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+          .whereType<RenderParagraph>()
+          .where((RenderParagraph p) => p.text.toPlainText().contains(code))
+          .single;
+  final String text = p.text.toPlainText();
+  final int base = text.indexOf(code);
+  expect(base == 0 || text[base - 1] == '\n', isTrue);
+  return _CodeText(
+    text: text.substring(base, base + code.length),
+    boxesOf: (int start, int end) => p.getBoxesForSelection(
+      TextSelection(baseOffset: base + start, extentOffset: base + end),
+    ),
+    width: p.size.width,
+    maxIntrinsicWidth: p.getMaxIntrinsicWidth(double.infinity),
+    dryWidth: p.getDryLayout(const BoxConstraints()).width,
+  );
 }
 
 /// The edge a paragraph's lines meet.
