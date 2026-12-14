@@ -7,6 +7,8 @@ import 'dart:io';
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart';
 import 'package:markdown_engine/src/block_direction.dart' show HtmlDirection;
+import 'package:markdown_engine/src/block_parser.dart'
+    show ReusableNormalizedBlockParser, TrailingListMeta;
 import 'package:markdown_engine/src/html_block_parser.dart'
     show ResolvedHtmlFragment;
 import 'package:markdown_engine/src/list_nesting.dart';
@@ -1003,6 +1005,132 @@ void main() {
         ),
       );
       expect(deepWalks, 2);
+    });
+
+    // Mutations: give the trailing list its metadata whatever HTML it holds
+    // (red: the list holding a `div` gets one); withhold it after any HTML
+    // block of the parse (red: the list after the paragraph gets none).
+    test('a trailing list holding a read HTML block takes the general '
+        'streaming path', () {
+      TrailingListMeta? meta(String source, MarkdownOptions options) {
+        final ReusableNormalizedBlockParser parser =
+            ReusableNormalizedBlockParser(options)..streamRecording = true;
+        parser.parse(source, reportBlockUse: true);
+        return parser.trailingListMeta;
+      }
+
+      const String htmlInList = '- a\n\n  <div>x</div>\n- b\n';
+      expect(meta(htmlInList, _github), isNull);
+      expect(meta(htmlInList, const MarkdownOptions.gfm()), isNotNull);
+      expect(meta('- a\n- b\n', _github), isNotNull);
+      expect(meta('$htmlInList\npara\n\n- c\n- d\n', _github), isNotNull);
+    });
+
+    /// Raw HTML lists of [tag] nested [levels] deep, item `i` named
+    /// `<prefix><i>`.
+    String rawLists(int levels, String tag, String prefix) {
+      String out = '';
+      for (int i = levels; i >= 1; i--) {
+        out = '<$tag><li>$prefix$i$out</li></$tag>';
+      }
+      return out;
+    }
+
+    int walks(String source, [MarkdownOptions options = _github]) =>
+        countListNestingWalks(() => _engine.parse(source, options: options)).$2;
+
+    // Mutations: walk a block holding any HTML block (red: the flat and
+    // shallow blocks walk one each); check the fragment against no lists
+    // (red: the block two lists deep inside nine walks none and its lists
+    // stay nested); drop the check from finishing a top-level block (red:
+    // every deep block, the disclosure's too, walks none); record a
+    // definition's HTML block for that check instead of marking the
+    // definition (red: the definition holding one list walks none).
+    test('an HTML block walks only when its lists can reach the limit', () {
+      expect(walks('<div>\n<p>text</p>\n</div>\n'), 0);
+      expect(walks('${rawLists(10, 'ul', 'U')}\n'), 0);
+      expect(walks('${rawLists(11, 'ul', 'U')}\n'), 1);
+      final String upper = '${rawLists(11, 'UL', 'U')}\n';
+      expect(walks(upper), 1);
+      expect(
+        _siblingsOf(_engine.parse(upper, options: _github).blocks, 'U11'),
+        <String>['U10', 'U11'],
+      );
+      String inNine(int levels) =>
+          '${_bulletLevels(9)}\n${' ' * 18}${rawLists(levels, 'ul', 'H')}\n';
+      expect(walks(inNine(1)), 0);
+      expect(walks(inNine(2)), 1);
+      expect(
+        _siblingsOf(_engine.parse(inNine(2), options: _github).blocks, 'H2'),
+        <String>['H1', 'H2'],
+      );
+      final String disclosure =
+          '<details>\n<summary>S</summary>\n\n'
+          '${rawLists(11, 'ul', 'D')}\n\n</details>\n';
+      final MarkdownOptions folding = _github.copyWith(detailsBlocks: true);
+      final MarkdownDocument folded = _engine.parse(
+        disclosure,
+        options: folding,
+      );
+      expect(folded.blocks.single, isA<DetailsBlockNode>());
+      expect(walks(disclosure, folding), 1);
+      expect(_siblingsOf(folded.blocks, 'D11'), <String>['D10', 'D11']);
+      // A footnote definition holding an HTML block is walked whatever the
+      // block holds.
+      String inDefinition(int levels) =>
+          'x[^1]\n\n[^1]: Note\n\n    ${rawLists(levels, 'ol', 'O')}\n';
+      expect(walks(inDefinition(1)), 1);
+      expect(walks(inDefinition(10)), 1);
+    });
+
+    // Mutations: read every block's mark whatever the document's bit says
+    // (red: the workload reads one per top-level block); read a carried
+    // block's rebuilt mark under any options (red: the default edit reads
+    // one per carried block and definition).
+    test('a parse reads no list-nesting mark it cannot need', () {
+      final String workload = buildK56DocumentFixture().baseSource;
+      final (_, int githubReads) = countListNestingMarkReads(
+        () => _engine.parse(workload, options: _github),
+      );
+      expect(githubReads, 0);
+      final (MarkdownDocument deep, int deepReads) = countListNestingMarkReads(
+        () => _engine.parse(
+          _input('list-nesting-ten-per-kind'),
+          options: _github,
+        ),
+      );
+      expect(deepReads, deep.blocks.length);
+
+      final String notes = <String>[
+        for (int i = 0; i < 8; i++) 'Paragraph $i cites [^n$i].',
+        for (int i = 0; i < 8; i++) '[^n$i]: Note $i\n\n    - item $i',
+      ].join('\n\n');
+      final String edited = notes.replaceFirst('Paragraph 4', 'Paragraph 4x');
+      const IncrementalMarkdownParser parser = IncrementalMarkdownParser();
+      int editReads(MarkdownOptions options) {
+        final IncrementalParseResult first = parser.parseIncremental(
+          notes,
+          options: options,
+        );
+        final (
+          IncrementalParseResult result,
+          int reads,
+        ) = countListNestingMarkReads(
+          () => parser.parseIncremental(
+            edited,
+            previousResult: first,
+            options: options,
+          ),
+        );
+        expect(
+          result.document.toHtml(),
+          _engine.parse(edited, options: options).toHtml(),
+        );
+        return reads;
+      }
+
+      expect(editReads(const MarkdownOptions.extended()), 0);
+      expect(editReads(_github), greaterThan(0));
     });
   });
 }

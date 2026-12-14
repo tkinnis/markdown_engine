@@ -94,6 +94,30 @@ final DebugCounterSlot<DebugStepCount> _walkedTopLevelBlocks =
   return (result, counter.count);
 }
 
+final DebugCounterSlot<DebugStepCount> _markReads =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Counts one read of a mark the rule keeps off the blocks themselves:
+/// [isListNestingRebuilt], or the block parser's mark of a raw block whose
+/// lists the rule may move. Counted in debug builds only.
+@pragma('vm:prefer-inline')
+void debugCountListNestingMarkRead() {
+  assert(() {
+    _markReads.current?.count++;
+    return true;
+  }());
+}
+
+/// Runs [action] and returns its result paired with the number of marks
+/// ([debugCountListNestingMarkRead]) read inside it. Counted in debug builds
+/// only.
+@visibleForTesting
+(T, int) countListNestingMarkReads<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _markReads.run(counter, action);
+  return (result, counter.count);
+}
+
 /// The content identities of the top-level blocks [applyGitHubListNesting]
 /// rebuilt. A shifted or rebound copy carries its source's identity, so it
 /// is found here too.
@@ -102,8 +126,10 @@ final Expando<bool> _rebuiltTopLevelBlocks = Expando<bool>();
 /// Whether [block] is a top-level block [applyGitHubListNesting] rebuilt,
 /// or a copy of one. Incremental carry resolves such a block fresh: its
 /// lists differ from the lists the parser read.
-bool isListNestingRebuilt(MarkdownBlockNode block) =>
-    _rebuiltTopLevelBlocks[block.contentIdentity] ?? false;
+bool isListNestingRebuilt(MarkdownBlockNode block) {
+  debugCountListNestingMarkRead();
+  return _rebuiltTopLevelBlocks[block.contentIdentity] ?? false;
+}
 
 /// [topLevel] with every over-deep list placed as GitHub draws it, or
 /// [topLevel] itself when no list in it is over-deep.

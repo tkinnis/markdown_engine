@@ -9,7 +9,7 @@ import 'entities.dart';
 import 'frontmatter.dart';
 import 'html_block_parser.dart' show HtmlTokenProfile, htmlTokenProfileOf;
 import 'link_definitions.dart';
-import 'list_nesting.dart' show ListAncestry;
+import 'list_nesting.dart' show ListAncestry, debugCountListNestingMarkRead;
 import 'options.dart';
 import 'resumable_boundaries.dart';
 import 'security.dart'
@@ -47,6 +47,7 @@ final class Phase1Result {
     this.omittedFromOffset = -1,
     this.omittedFromLine = 0,
     this.lineCount = 0,
+    this.mayHoistLists = false,
   });
 
   /// Top-level block builders/nodes produced by Phase 1.
@@ -126,6 +127,10 @@ final class Phase1Result {
   /// omitted rest, when [omittedFromOffset] is set; 0 otherwise.
   final int lineCount;
 
+  /// Whether a block of [blocks] or a definition of [footnoteDefinitions] is
+  /// [rawBlockMayHoistLists]; false lets Phase 2 skip every block's check.
+  final bool mayHoistLists;
+
   /// Where the omitted rest starts, as `MarkdownDocument.omittedRest` reads
   /// it, or `null` when the parse omitted nothing.
   ({int offset, int line, int lineCount})? get omittedFrom =>
@@ -140,8 +145,9 @@ final class Phase1Result {
 
 /// Streaming-only metadata for the [RawList] ending `Phase1Result.blocks` when
 /// that list is the parser's trailing root child (`rootChildren.last`),
-/// holds at least two items and holds no list GitHub's list nesting may move
-/// ([rawBlockMayHoistLists]).
+/// holds at least two items, holds no list GitHub's list nesting may move
+/// ([rawBlockMayHoistLists]) and holds no HTML block that rule reads at
+/// parse time.
 final class TrailingListMeta {
   TrailingListMeta({
     required this.list,
@@ -213,7 +219,10 @@ final Expando<bool> _rawMayHoistLists = Expando<bool>();
 /// inside ten lists of its own kind, so GitHub's list nesting may move it.
 /// Always false unless the parse ran under [MarkdownListNesting.github].
 @pragma('vm:prefer-inline')
-bool rawBlockMayHoistLists(RawBlock raw) => _rawMayHoistLists[raw] ?? false;
+bool rawBlockMayHoistLists(RawBlock raw) {
+  debugCountListNestingMarkRead();
+  return _rawMayHoistLists[raw] ?? false;
+}
 
 /// The map from positions in a raw block's text to normalized-source offsets
 /// that [textStartRel] and [textSegs] record for a block spanning [span], or
@@ -388,6 +397,7 @@ final class RawHtmlBlock extends RawBlock {
     required this.literalMap,
     required this.blockType,
     super.endsWithBlankLine,
+    this.listAncestry,
   });
 
   /// The block's lines, each ending with a line end, the last one too when
@@ -399,6 +409,13 @@ final class RawHtmlBlock extends RawBlock {
   /// [literal] is the source run that starts there.
   final Int32List? literalMap;
   final int blockType;
+
+  /// Under GitHub's list nesting with HTML resolved at parse time, the lists
+  /// around this block when it sits in a top-level block, which Phase 2
+  /// checks its fragment's recorded list depths against
+  /// ([ListAncestry.reachesLimit]); null otherwise. A block split from
+  /// another keeps it.
+  final ListAncestry? listAncestry;
 }
 
 /// Intermediate Phase 1 display math block node.
@@ -2010,8 +2027,6 @@ sealed class _OpenBlock {
   int endLine;
   final bool isContainer;
 
-  bool isOpen = true;
-  bool lastLineBlank = false;
   bool endsWithBlank = false;
 
   /// The ids the parse had given when this block last closed as a
@@ -2154,21 +2169,15 @@ final class _ParagraphOpenBlock extends _OpenBlock {
   /// when [finalizedText] was last extracted.
   int linkDefPrefix = 0;
   String? finalizedText;
-  bool hadPredecessorBlankLine = false;
   bool hasDefListStarter = false;
   bool hasAbbrCandidate = false;
-  bool isTable = false;
-  List<TableAlignment> tableAlignments = _emptyTableAlignments;
-  List<String> tableHeaderCells = _emptyTableHeaderCells;
-  List<List<String>> tableRows = _emptyTableRows;
 
-  /// Where the cells of [tableHeaderCells] and [tableRows] start in the
-  /// source, once this block is a table.
-  TableCellSources? tableCellSources;
+  /// The table this block became once a delimiter row confirmed it, or null
+  /// while it is a paragraph.
+  _OpenTable? table;
 
-  static final List<TableAlignment> _emptyTableAlignments = <TableAlignment>[];
-  static final List<String> _emptyTableHeaderCells = <String>[];
-  static final List<List<String>> _emptyTableRows = <List<String>>[];
+  /// Whether this block is a table ([table]).
+  bool get isTable => table != null;
 
   /// Appends the line whose content is the local source range [segStart] to
   /// [segEnd] (exclusive, before its line end).
@@ -2342,6 +2351,20 @@ final class _ParagraphOpenBlock extends _OpenBlock {
 
   @override
   bool get acceptsLines => true;
+}
+
+/// The table an open paragraph became: allocated only once a delimiter row
+/// confirms it, so a paragraph that stays one holds a single null field for
+/// it.
+final class _OpenTable {
+  _OpenTable(this.alignments, this.headerCells, this.cellSources);
+
+  final List<TableAlignment> alignments;
+  final List<String> headerCells;
+  final List<List<String>> rows = <List<String>>[];
+
+  /// Where the cells of [headerCells] and [rows] start in the source.
+  final TableCellSources cellSources;
 }
 
 final class _HeadingOpenBlock extends _OpenBlock {
@@ -2594,6 +2617,9 @@ final class _HtmlOpenBlock extends _OpenBlock with _LineRecords {
 
   final int blockType;
   String? finalizedLiteral;
+
+  /// [RawHtmlBlock.listAncestry] ([_BlockEngine._noteHtmlBlockNesting]).
+  ListAncestry? listAncestry;
 
   /// The block's literal: its lines, each with its spaces from a partly
   /// consumed tab, joined by line ends, with one final line end; a lone line
@@ -3055,6 +3081,20 @@ final class _BlockEngine {
   /// [rawBlockMayHoistLists].
   bool _anyMayHoistLists = false;
 
+  /// The block [_stackListAncestry] last found GitHub's list nesting marks.
+  _OpenBlock? _nestingHost;
+
+  /// The block GitHub's list nesting marks for the HTML block this parse
+  /// opened last under it with HTML resolved at parse time
+  /// ([_noteHtmlBlockNesting]), or null before one opens. Every block opened
+  /// after the last top-level block started is inside it, so that block
+  /// holds such an HTML block exactly when it is this one.
+  _OpenBlock? _lastHtmlNestingHost;
+
+  /// Whether a footnote definition of this parse was marked
+  /// [rawBlockMayHoistLists].
+  bool _anyDefinitionMayHoistLists = false;
+
   /// The options a definition body parses with: [options] without
   /// definition lists or frontmatter, and with alerts only where they may
   /// stand below the top level.
@@ -3234,12 +3274,11 @@ final class _BlockEngine {
     _lookaheadCursor?.source = source;
     _root
       ..children.clear()
-      ..isOpen = true
-      ..lastLineBlank = false
       ..endsWithBlank = false
       ..endOffset = 0
       ..endLine = 1;
     _stack.clear();
+    _lastHtmlNestingHost = null;
     _linkDefinitions = null;
     _footnoteDefs = null;
     _abbreviations = null;
@@ -4058,6 +4097,7 @@ final class _BlockEngine {
     _idCountAfterLoop = _idCounter;
     _blockCountAfterLoop = _blockCount;
     _anyMayHoistLists = false;
+    _anyDefinitionMayHoistLists = false;
     final List<RawBlock> topBlocks = <RawBlock>[];
     final List<_OpenBlock> rootChildren = _root.children;
     Int32List? entryRoots;
@@ -4209,6 +4249,7 @@ final class _BlockEngine {
       omittedFromOffset: _refusedOffset,
       omittedFromLine: _refusedLine,
       lineCount: _refusedOffset < 0 ? 0 : _sourceEndLine(),
+      mayHoistLists: _anyMayHoistLists || _anyDefinitionMayHoistLists,
     );
   }
 
@@ -4291,6 +4332,8 @@ final class _BlockEngine {
 
   /// Builds [TrailingListMeta] when [transformed] ends with [rootChildren]'s
   /// last child as a [RawList] of at least two items, or returns `null`.
+  /// A list holding an HTML block GitHub's list nesting reads at parse time
+  /// ([_lastHtmlNestingHost]) gets none, as a list that rule may move does.
   @pragma('vm:never-inline')
   TrailingListMeta? _buildTrailingListMeta(
     List<_OpenBlock> rootChildren,
@@ -4301,6 +4344,7 @@ final class _BlockEngine {
         rootChildren.isEmpty ||
         rootChildren.last is! _ListOpenBlock ||
         rootChildren.last.mayHoistLists ||
+        identical(rootChildren.last, _lastHtmlNestingHost) ||
         transformed.last.blockId != rootChildren.last.blockId) {
       return null;
     }
@@ -4416,23 +4460,20 @@ final class _BlockEngine {
       final _OpenBlock? singleChild = stackLen == 2 ? _stack[1] : null;
       if (lineStart == lineEnd) {
         if (singleChild == null) {
-          _root.lastLineBlank = true;
           _root.endsWithBlank = true;
           return;
         }
         if (singleChild is _ParagraphOpenBlock) {
           _popLeaf();
-          _root.lastLineBlank = true;
           _root.endsWithBlank = true;
           return;
         }
       } else if (singleChild is _ParagraphOpenBlock && singleChild.isTable) {
+        final _OpenTable table = singleChild.table!;
         if (lineStart < lineEnd &&
             source.codeUnitAt(lineStart) == 0x7C &&
-            singleChild.tableRows.length < budgets.maxTableRows) {
-          singleChild.tableRows.add(
-            _splitRecordedTableRow(singleChild, lineStart, lineEnd),
-          );
+            table.rows.length < budgets.maxTableRows) {
+          table.rows.add(_splitRecordedTableRow(table, lineStart, lineEnd));
           singleChild.extendSpan(spanEndOffset, _lineNumber(lineIdx));
           return;
         }
@@ -4442,9 +4483,7 @@ final class _BlockEngine {
           if (singleChild is _ParagraphOpenBlock) {
             singleChild.appendLine(source, lineStart, lineEnd, lineIdx);
             singleChild.extendSpan(spanEndOffset, lineNum);
-            singleChild.lastLineBlank = false;
             singleChild.endsWithBlank = false;
-            _root.lastLineBlank = false;
             _root.endsWithBlank = false;
             return;
           }
@@ -4458,7 +4497,6 @@ final class _BlockEngine {
           );
           para.appendLine(source, lineStart, lineEnd, lineIdx);
           para.extendSpan(spanEndOffset, lineNum);
-          _root.lastLineBlank = false;
           _root.endsWithBlank = false;
           _root.children.add(para);
           _stack.add(para);
@@ -4743,7 +4781,7 @@ final class _BlockEngine {
         if (reportBlockUse &&
             !(allMatched &&
                 !closedUnmatched &&
-                oldTip.tableRows.length < budgets.maxTableRows)) {
+                oldTip.table!.rows.length < budgets.maxTableRows)) {
           _hazards!.recordContextLineHazard(_src(lineStart));
         }
       }
@@ -4919,7 +4957,7 @@ final class _BlockEngine {
         }
         oldTip.appendLine(source, idx, lineEnd, lineIdx);
         oldTip.extendSpan(cursor.spanEndOffset, cursor.lineNumber);
-        _clearLastLineBlankUpTo(oldTip);
+        _clearEndsWithBlankUpTo(oldTip);
         return;
       }
       _closeStackDownTo(lastMatched);
@@ -4942,9 +4980,10 @@ final class _BlockEngine {
         _markBlankLineOnStack();
         return;
       }
-      if (tip.tableRows.length < budgets.maxTableRows) {
-        tip.tableRows.add(
-          _splitRecordedTableRow(tip, cursor.index, cursor.lineEnd),
+      final _OpenTable table = tip.table!;
+      if (table.rows.length < budgets.maxTableRows) {
+        table.rows.add(
+          _splitRecordedTableRow(table, cursor.index, cursor.lineEnd),
         );
         tip.extendSpan(cursor.spanEndOffset, cursor.lineNumber);
         return;
@@ -4981,7 +5020,7 @@ final class _BlockEngine {
       }
       activeTip.appendLine(source, idx, lineEnd, lineIdx);
       activeTip.extendSpan(cursor.spanEndOffset, cursor.lineNumber);
-      _clearLastLineBlankUpTo(activeTip);
+      _clearEndsWithBlankUpTo(activeTip);
       return;
     }
 
@@ -5012,7 +5051,7 @@ final class _BlockEngine {
     }
     para.appendLine(source, idx, lineEnd, lineIdx);
     para.extendSpan(cursor.spanEndOffset, cursor.lineNumber);
-    _clearLastLineBlankUpTo(para);
+    _clearEndsWithBlankUpTo(para);
     _addChild(para, cursor);
   }
 
@@ -5119,16 +5158,13 @@ final class _BlockEngine {
     return 1;
   }
 
-  /// Marks the block an opening list belongs to as
-  /// [_OpenBlock.mayHoistLists] when the list, of the kind [ordered] names,
-  /// is over-deep: the innermost open footnote definition, counted as one
-  /// ordered list as GitHub draws footnotes, or else the top-level block.
-  /// The open-block stack is the list's ancestry.
-  @pragma('vm:never-inline')
-  void _noteListNesting({required bool ordered}) {
-    if (_stack.length < 2) {
-      return;
-    }
+  /// The lists the open-block stack holds, counted by kind as GitHub's list
+  /// nesting counts them, with [_nestingHost] set to the block that rule
+  /// marks [_OpenBlock.mayHoistLists] for a list among them: the innermost
+  /// open footnote definition, counted as one ordered list as GitHub draws
+  /// footnotes, or else the top-level block. The stack holds at least one
+  /// block below the document.
+  ListAncestry _stackListAncestry() {
     _OpenBlock host = _stack[1];
     int ul = 0;
     int ol = 0;
@@ -5146,27 +5182,38 @@ final class _BlockEngine {
         ol = ListAncestry.footnote.ol;
       }
     }
-    if (ListAncestry(ul, ol).overDeep(ordered: ordered)) {
-      host.mayHoistLists = true;
+    _nestingHost = host;
+    return ul == 0 && ol == 0 ? ListAncestry.none : ListAncestry(ul, ol);
+  }
+
+  /// Marks the block an opening list belongs to ([_stackListAncestry]) as
+  /// [_OpenBlock.mayHoistLists] when the list, of the kind [ordered] names,
+  /// is over-deep. The open-block stack is the list's ancestry.
+  @pragma('vm:never-inline')
+  void _noteListNesting({required bool ordered}) {
+    if (_stack.length < 2) {
+      return;
+    }
+    if (_stackListAncestry().overDeep(ordered: ordered)) {
+      _nestingHost!.mayHoistLists = true;
     }
   }
 
-  /// Marks the block the HTML block just opened belongs to as
-  /// [_OpenBlock.mayHoistLists]: the innermost open footnote definition, or
-  /// else the top-level block, which is the HTML block itself at the top
-  /// level. A fragment's list depth is known only once it is resolved, so
-  /// the list-nesting pass checks it then.
+  /// Records what GitHub's list nesting needs for the HTML block [html],
+  /// just opened on the stack ([_stackListAncestry]): inside a footnote
+  /// definition, it marks the definition [_OpenBlock.mayHoistLists];
+  /// otherwise it records on [html] the lists around it, which Phase 2
+  /// checks against the depths the resolved fragment records
+  /// ([RawHtmlBlock.listAncestry]).
   @pragma('vm:never-inline')
-  void _noteHtmlBlockNesting() {
-    _OpenBlock host = _stack[1];
-    for (int d = _stack.length - 1; d > 1; d--) {
-      final _OpenBlock open = _stack[d];
-      if (open is _FootnoteDefOpenBlock) {
-        host = open;
-        break;
-      }
+  void _noteHtmlBlockNesting(_HtmlOpenBlock html) {
+    final ListAncestry around = _stackListAncestry();
+    final _OpenBlock host = _lastHtmlNestingHost = _nestingHost!;
+    if (host is _FootnoteDefOpenBlock) {
+      host.mayHoistLists = true;
+    } else {
+      html.listAncestry = around;
     }
-    host.mayHoistLists = true;
   }
 
   bool _tryOpenFencedCode(
@@ -5256,14 +5303,12 @@ final class _BlockEngine {
         if (cursor.blank) {
           cursor.advanceColumns(4);
           tip.appendLine(source, cursor, allowContiguous: false);
-          tip.lastLineBlank = true;
           tip.extendSpan(cursor.spanEndOffset, cursor.lineNumber);
           return true;
         }
         if (cursor.indent >= 4) {
           cursor.advanceColumns(4);
           tip.appendLine(source, cursor, allowContiguous: false);
-          tip.lastLineBlank = false;
           tip.extendSpan(cursor.spanEndOffset, cursor.lineNumber);
           return true;
         }
@@ -5376,7 +5421,7 @@ final class _BlockEngine {
     htmlBlock.extendSpan(cursor.spanEndOffset, cursor.lineNumber);
     _addChild(htmlBlock, cursor);
     if (_githubListNesting && options.resolveHtml) {
-      _noteHtmlBlockNesting();
+      _noteHtmlBlockNesting(htmlBlock);
     }
     if (htmlType <= 5 &&
         _matchHtmlBlockEndSpan(
@@ -5512,12 +5557,7 @@ final class _BlockEngine {
       if (!identical(para.blockId, firstBlockId)) {
         para.blockId = _nextId();
       }
-      para.isTable = true;
-      para.tableAlignments = alignments;
-      para.tableHeaderCells = headerCells;
-      para.tableRows = <List<String>>[];
-      para.tableCellSources = cellSources;
-      para.lastLineBlank = false;
+      para.table = _OpenTable(alignments, headerCells, cellSources);
       para.endsWithBlank = false;
       para.extendSpan(
         delimiterCursor.spanEndOffset,
@@ -5579,11 +5619,7 @@ final class _BlockEngine {
               startOffset: headerStartOffset,
               startLine: headerStartLine,
             )
-            ..isTable = true
-            ..tableAlignments = alignments
-            ..tableHeaderCells = headerCells
-            ..tableRows = <List<String>>[]
-            ..tableCellSources = cellSources
+            ..table = _OpenTable(alignments, headerCells, cellSources)
             ..extendSpan(
               delimiterCursor.spanEndOffset,
               delimiterCursor.lineNumber,
@@ -5595,16 +5631,16 @@ final class _BlockEngine {
 
   /// Splits the row of [table] that is the local range [lineStart] to
   /// [lineEnd] of [source] into at most its columns, and records in its
-  /// [_ParagraphOpenBlock.tableCellSources] where each cell starts in the
-  /// source, a full row of entries.
+  /// [_OpenTable.cellSources] where each cell starts in the source, a full
+  /// row of entries.
   @pragma('vm:prefer-inline')
   List<String> _splitRecordedTableRow(
-    _ParagraphOpenBlock table,
+    _OpenTable table,
     int lineStart,
     int lineEnd,
   ) {
-    final TableCellSources cellSources = table.tableCellSources!;
-    assert(cellSources.columns == table.tableAlignments.length);
+    final TableCellSources cellSources = table.cellSources;
+    assert(cellSources.columns == table.alignments.length);
     return splitTableRowRecording(
       source,
       lineStart,
@@ -5807,7 +5843,6 @@ final class _BlockEngine {
 
   void _markBlankLineOnStack() {
     final _OpenBlock tip = _stack[_stack.length - 1];
-    tip.lastLineBlank = true;
     tip.endsWithBlank = true;
     if (tip is _ListItemOpenBlock) {
       if (tip.children.isNotEmpty) {
@@ -5834,15 +5869,13 @@ final class _BlockEngine {
     }
   }
 
-  void _clearLastLineBlankUpTo(_OpenBlock node) {
+  void _clearEndsWithBlankUpTo(_OpenBlock node) {
     for (int i = _stack.length - 1; i >= 1; i--) {
-      _stack[i].lastLineBlank = false;
       _stack[i].endsWithBlank = false;
     }
   }
 
   void _finalizeOpenBlock(_OpenBlock block) {
-    block.isOpen = false;
     if (block is _ParagraphOpenBlock && !block.isTable) {
       block.finalizedText = _extractLinkDefsFromParagraph(block);
     } else if (block is _BlockQuoteOpenBlock) {
@@ -6611,14 +6644,15 @@ final class _BlockEngine {
     );
 
     if (block is _ParagraphOpenBlock) {
-      if (block.isTable) {
+      final _OpenTable? table = block.table;
+      if (table != null) {
         return RawTable(
           blockId: block.blockId,
           span: span,
-          alignments: freezeFreshList(block.tableAlignments),
-          headerCells: block.tableHeaderCells,
-          rows: block.tableRows,
-          cellSources: block.tableCellSources!,
+          alignments: freezeFreshList(table.alignments),
+          headerCells: table.headerCells,
+          rows: table.rows,
+          cellSources: table.cellSources,
           endsWithBlankLine: block.endsWithBlank,
         );
       }
@@ -6922,6 +6956,7 @@ final class _BlockEngine {
         literalMap: _htmlLiteralMap(block, span.startOffset),
         blockType: block.blockType,
         endsWithBlankLine: block.endsWithBlank,
+        listAncestry: block.listAncestry,
       );
     }
 
@@ -6969,6 +7004,7 @@ final class _BlockEngine {
           );
           if (block.mayHoistLists) {
             _rawMayHoistLists[def] = true;
+            _anyDefinitionMayHoistLists = true;
           }
           fnDefs[key] = def;
         }
@@ -8035,6 +8071,7 @@ final class _BlockEngine {
                             addsLineEnd: !hasFullPreLine,
                           ),
                           blockType: nb.blockType,
+        listAncestry: nb.listAncestry,
                           endsWithBlankLine: false,
                         ),
                       );
@@ -8078,6 +8115,7 @@ final class _BlockEngine {
                           lit.length,
                         ),
                         blockType: nb.blockType,
+        listAncestry: nb.listAncestry,
                         endsWithBlankLine: nb.endsWithBlankLine,
                       );
                       closeSpan = _htmlSubBlockSpan(
@@ -8336,6 +8374,7 @@ final class _BlockEngine {
         ),
         blockType: block.blockType,
         endsWithBlankLine: block.endsWithBlankLine,
+        listAncestry: block.listAncestry,
       ),
     );
   }
@@ -8549,6 +8588,7 @@ final class _BlockEngine {
         addsLineEnd: true,
       ),
       blockType: nb.blockType,
+        listAncestry: nb.listAncestry,
     );
     final List<_HtmlLineSpan> prefixLines = _splitHtmlLinesWithOffsets(
       prefixLit,
@@ -8687,6 +8727,7 @@ final class _BlockEngine {
       literal: lit.substring(start, end),
       literalMap: _htmlSubBlockMap(nb, span.startOffset, start, end),
       blockType: nb.blockType,
+        listAncestry: nb.listAncestry,
       endsWithBlankLine: isLastLine ? nb.endsWithBlankLine : false,
     );
   }

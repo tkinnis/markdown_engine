@@ -183,9 +183,16 @@ final class FallbackIdCarryOver {
     return -1;
   }
 
-  FootnoteDefinitionNode? _matchOutside(RawFootnoteDef rawDef) {
+  /// The previous definition [rawDef] carries from when both lie outside
+  /// the edit and match, or null. A definition GitHub's list nesting
+  /// rebuilt ([isListNestingRebuilt]), read only when lists nest as GitHub
+  /// draws them ([nestsLists]), resolves fresh.
+  FootnoteDefinitionNode? _matchOutside(
+    RawFootnoteDef rawDef, {
+    required bool nestsLists,
+  }) {
     final FootnoteDefinitionNode? prevDef = prevFootnotesByLabel[rawDef.label];
-    if (prevDef == null || isListNestingRebuilt(prevDef)) {
+    if (prevDef == null || (nestsLists && isListNestingRebuilt(prevDef))) {
       return null;
     }
     final SourceSpan rawSpan = rawDef.span;
@@ -646,6 +653,7 @@ Phase2Result parseInlines(
     seedHeadingCount: seedHeadingCount,
     idCarryOver: idCarryOver,
     githubControlSite: phase1.githubControlSite,
+    mayHoistLists: phase1.mayHoistLists,
   );
   return resolver.resolveDocument(
     phase1.blocks,
@@ -1072,13 +1080,30 @@ final class _CarryContext {
 
 /// Source-position context an [_InlineResolver] tracks while resolving a block,
 /// read when an unmatched `[^label]` token needs its span, and with it
-/// [controlFree], read where final text is made.
+/// [controlFree], read where final text is made, and [mayHoistLists] and
+/// [htmlListsDue], read where a top-level block is finished.
 final class _SpanContext {
-  _SpanContext(this.normalizedSource, this.sourceBaseOffset, this.controlFree);
+  _SpanContext(
+    this.normalizedSource,
+    this.sourceBaseOffset,
+    this.controlFree,
+    this.mayHoistLists,
+  );
 
   /// The resolver's `_controlFree`, held here with the document's other
   /// source facts.
   bool controlFree;
+
+  /// Whether lists nest as GitHub draws them and Phase 1 marked a top-level
+  /// block or footnote definition of the document [rawBlockMayHoistLists]
+  /// ([Phase1Result.mayHoistLists]); while false, no block's mark is read.
+  bool mayHoistLists;
+
+  /// Whether an HTML block resolved since the last top-level block was
+  /// finished holds a list GitHub's list nesting may move: its fragment's
+  /// recorded list depths reach the limit with the lists around it
+  /// ([RawHtmlBlock.listAncestry]). Finishing a top-level block clears it.
+  bool htmlListsDue = false;
 
   String normalizedSource;
   int sourceBaseOffset;
@@ -1108,10 +1133,12 @@ final class _InlineResolver {
     int seedHeadingCount = 0,
     this.idCarryOver,
     int githubControlSite = 0,
+    bool mayHoistLists = false,
   }) : _sc = _SpanContext(
          normalizedSource,
          sourceBaseOffset,
          githubControlSite < 0,
+         mayHoistLists && options.listNesting == MarkdownListNesting.github,
        ),
        _seedSlugs = seedSlugs,
        _seedHeadingTexts = seedHeadingTexts ?? _emptySeedHeadingTexts,
@@ -1218,6 +1245,10 @@ final class _InlineResolver {
     idPrefix = phase1.idPrefix;
     idCarryOver = null;
     _sc.controlFree = phase1.githubControlSite < 0;
+    _sc.mayHoistLists =
+        phase1.mayHoistLists &&
+        options.listNesting == MarkdownListNesting.github;
+    _sc.htmlListsDue = false;
     _sc.normalizedSource = phase1.normalizedSource;
     _sc.sourceBaseOffset = phase1.baseOffset;
     _seedSlugs = seedSlugs;
@@ -1241,6 +1272,8 @@ final class _InlineResolver {
     idPrefix = '';
     idCarryOver = null;
     _sc.controlFree = false;
+    _sc.mayHoistLists = false;
+    _sc.htmlListsDue = false;
     _sc.normalizedSource = '';
     _sc.sourceBaseOffset = 0;
     _seedSlugs = null;
@@ -1272,6 +1305,11 @@ final class _InlineResolver {
   /// anything for the control replacement to change.
   @pragma('vm:prefer-inline')
   bool get _controlFree => _sc.controlFree;
+
+  /// Whether lists nest as GitHub draws them ([MarkdownListNesting.github]),
+  /// the only options under which a block can be [isListNestingRebuilt]: a
+  /// carried document has the options of the one it carries from.
+  bool get _nestsLists => options.listNesting == MarkdownListNesting.github;
 
   RegExp? get abbrPattern {
     if (_cachedAbbrPattern != null) {
@@ -1365,7 +1403,10 @@ final class _InlineResolver {
         if (rawDef == null) {
           continue;
         }
-        final FootnoteDefinitionNode? prevDef = carry?._matchOutside(rawDef);
+        final FootnoteDefinitionNode? prevDef = carry?._matchOutside(
+          rawDef,
+          nestsLists: _nestsLists,
+        );
         if (prevDef != null) {
           final List<MarkdownBlockNode> body = _resolveBlockList(
             rawDef.children,
@@ -1507,7 +1548,10 @@ final class _InlineResolver {
     for (final MapEntry<String, RawFootnoteDef> entry in rawFootnotes.entries) {
       if (indexByLabel == null || !indexByLabel.containsKey(entry.key)) {
         final RawFootnoteDef rawDef = entry.value;
-        final FootnoteDefinitionNode? prevDef = carry?._matchOutside(rawDef);
+        final FootnoteDefinitionNode? prevDef = carry?._matchOutside(
+          rawDef,
+          nestsLists: _nestsLists,
+        );
         if (prevDef != null) {
           final List<MarkdownBlockNode> body = _resolveBlockList(
             rawDef.children,
@@ -1566,14 +1610,21 @@ final class _InlineResolver {
   /// [resolved], the block the top-level raw block or footnote definition
   /// [raw] resolved to, with GitHub's list nesting applied when the options
   /// select it ([MarkdownListNesting.github]) and [raw] holds a list it may
-  /// move ([rawBlockMayHoistLists]); otherwise [resolved] itself.
+  /// move ([rawBlockMayHoistLists]) or an HTML block resolved fresh in it
+  /// does ([_SpanContext.htmlListsDue]); otherwise [resolved] itself. A
+  /// document whose Phase 1 marked no block ([_SpanContext.mayHoistLists])
+  /// reads no block's mark.
   ///
   /// Every top-level block and footnote definition a parse resolves passes
-  /// through here once, fresh or carried.
+  /// through here once, fresh or carried. A carried block needs no HTML
+  /// check: it lies outside the edit, and the pass left the block it carries
+  /// from unchanged ([isListNestingRebuilt]).
   @pragma('vm:prefer-inline')
   MarkdownBlockNode _finishTopLevel(RawBlock raw, MarkdownBlockNode resolved) {
-    if (options.listNesting != MarkdownListNesting.github ||
-        !rawBlockMayHoistLists(raw)) {
+    final _SpanContext sc = _sc;
+    if (sc.htmlListsDue) {
+      sc.htmlListsDue = false;
+    } else if (!sc.mayHoistLists || !rawBlockMayHoistLists(raw)) {
       return resolved;
     }
     return applyGitHubListNesting(resolved);
@@ -1718,7 +1769,7 @@ final class _InlineResolver {
         if (p >= 0 && carry.usedPrevMask[p] == 0) {
           final MarkdownBlockNode prev = carry.prevBlocks[p];
           if (prev.span.endOffset == raw.span.endOffset &&
-              !isListNestingRebuilt(prev) &&
+              !(_nestsLists && isListNestingRebuilt(prev)) &&
               _rawTreeMatchesBlock(raw, prev)) {
             matchedPrevIdx = p;
           }
@@ -1730,7 +1781,7 @@ final class _InlineResolver {
           if (p >= 0 && carry.usedPrevMask[p] == 0) {
             final MarkdownBlockNode prev = carry.prevBlocks[p];
             if (prev.span.length == raw.span.length &&
-                !isListNestingRebuilt(prev) &&
+                !(_nestsLists && isListNestingRebuilt(prev)) &&
                 _rawTreeMatchesBlock(raw, prev)) {
               matchedPrevIdx = p;
             }
@@ -2040,6 +2091,15 @@ final class _InlineResolver {
                 controlFree: _controlFree,
               )
             : null;
+        final ListAncestry? around = raw.listAncestry;
+        if (around != null &&
+            preResolved != null &&
+            around.reachesLimit(
+              ulDepth: preResolved.maxUlDepth,
+              olDepth: preResolved.maxOlDepth,
+            )) {
+          _sc.htmlListsDue = true;
+        }
         return createFrozenHtmlBlockNode(
           blockId: raw.blockId,
           span: raw.span,
