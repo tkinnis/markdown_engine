@@ -71,11 +71,6 @@ const Map<String, List<_WeightSite>> _expectedWeightLiterals =
         ),
         _WeightSite(
           'w600',
-          'nodes: summaryNodes',
-          'disclosure summary text, drawn only in a summary row',
-        ),
-        _WeightSite(
-          'w600',
           'final TextStyle arrowStyle',
           'footnote back-link arrow, drawn only in a footnote definition',
         ),
@@ -108,6 +103,9 @@ const Map<String, List<_WeightSite>> _expectedWeightLiterals =
     };
 
 final RegExp _weightLiteral = RegExp(r'FontWeight\.(w[1-9]00)\b');
+
+/// A `font-weight` declaration in the stylesheet export, with its value.
+final RegExp _cssWeightDeclaration = RegExp(r'font-weight:\s*([^;]*);');
 
 /// The token values every public [MarkdownThemeData] constructor defaults:
 /// sizes, line heights, spacing, heading scales and weight, the metrics
@@ -813,6 +811,27 @@ void main() {
         );
       });
     }
+
+    test('the stylesheet export reads every weight from a value', () {
+      final List<String> literal = <String>[];
+      int declarations = 0;
+      for (final String line in File('lib/src/theme.dart').readAsLinesSync()) {
+        for (final RegExpMatch m in _cssWeightDeclaration.allMatches(line)) {
+          declarations++;
+          if (!m.group(1)!.startsWith(r'${')) {
+            literal.add(line.trim());
+          }
+        }
+      }
+      expect(declarations, greaterThan(0), reason: 'toCss writes weights');
+      expect(
+        literal,
+        isEmpty,
+        reason:
+            'a weight the view also draws is written from its constant, so '
+            'the stylesheet and the view have one owner',
+      );
+    });
 
     test('the shared weights hold GitHub\'s values', () {
       expect(definitionTermFontWeight, FontWeight.w700);

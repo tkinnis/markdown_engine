@@ -4264,7 +4264,7 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
                       context,
                       nodes: summaryNodes,
                       baseStyle: theme.bodyTextStyle().copyWith(
-                        fontWeight: FontWeight.w600,
+                        fontWeight: bodyRunFontWeight,
                       ),
                       theme: theme,
                       delegates: widget.renderContext.delegates,

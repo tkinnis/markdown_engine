@@ -3547,7 +3547,7 @@ final class MarkdownThemeData {
     css.writeln('}');
     css.writeln('summary {');
     css.writeln('  cursor: pointer;');
-    css.writeln('  font-weight: 600;');
+    css.writeln('  font-weight: ${bodyRunFontWeight.value};');
     css.writeln(
       '  padding: ${_cssPx(cm.detailsSummaryPaddingVertical)} ${_cssPx(cm.detailsSummaryPaddingHorizontal)};',
     );

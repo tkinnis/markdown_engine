@@ -17,7 +17,12 @@ const FontWeight alertTitleFontWeight = FontWeight.w700;
 const FontWeight tableHeaderFontWeight = FontWeight.w700;
 
 /// GitHub's normal weight for body text inside chrome that sets its own
-/// weight, such as a table body cell.
+/// weight.
+///
+/// Its readers are the `<details>` summary (the view and
+/// `MarkdownThemeData.toCss`) and the table body cell (the view, the streaming
+/// canvas and `MarkdownThemeData.toCss`). Each sets the weight explicitly, so
+/// the host's ambient text weight reaches neither.
 const FontWeight bodyRunFontWeight = FontWeight.w400;
 
 /// Weight of a footnote reference's bracketed number.

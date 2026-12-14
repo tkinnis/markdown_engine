@@ -46,6 +46,7 @@ Lockstep minor release aligned with `markdown_engine` 0.3.0. The public API of 0
   - `defaultCodeFontFallback` leaves out Courier New, so Arabic in code joins through the platform's own face; on Linux `monospace` resolves through fontconfig (Changed).
   - An ordered list that reaches 10 reserves a marker column sized from its largest number, wider than 0.2.1's fixed column (Changed).
   - Unordered list markers are painted shapes (Changed).
+  - A `<details>` summary is drawn at GitHub's normal text weight (400); formatting such as `<b>` inside it shows (Changed).
   - `MarkdownController.scrollToAnchor` matches anchors case-sensitively: `'#Intro'` does not reach a heading whose slug is `intro` (Changed).
   - `MarkdownDocumentReader.update` reconciles every background parse once the reader holds a document, its `initialDocument` or one read since creation or the last `clear()` (inputs of `syncThreshold`, `4096` code units by default, or more) against the previous document, so unchanged blocks keep their `blockId` and a large document's ids, and so its nodes' `==`, follow the previous document rather than a fresh `MarkdownEngine.parse` (Changed).
   - A live link around an image, `<picture>`, math, `<kbd>`, `<sub>`/`<sup>` or `<abbr>` is one semantics node named by its content, and a control an `imageBuilder` or `imageRequestBuilder` draws inside such a link joins the link's node, so activating it follows the link (Fixed).
