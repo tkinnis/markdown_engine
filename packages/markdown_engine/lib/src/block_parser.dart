@@ -343,6 +343,8 @@ final class RawHtmlBlock extends RawBlock {
     super.endsWithBlankLine,
   });
 
+  /// The block's lines, each ending with a line end, the last one too when
+  /// its source has none; a block split from another keeps that.
   final String literal;
 
   /// The map from positions of [literal] to source offsets, as
@@ -513,8 +515,8 @@ final class RawDetailsBlock extends RawBlock {
     required this.summaryRaw,
     required this.initiallyOpen,
     required this.children,
+    required this.summaryBody,
     this.hasSummaryElement = true,
-    this.summaryBody,
     super.endsWithBlankLine,
   });
 
@@ -523,9 +525,9 @@ final class RawDetailsBlock extends RawBlock {
   final List<RawBlock> children;
   final bool hasSummaryElement;
 
-  /// Source measurements of the summary text, read only when a diagnostic
-  /// needs the summary's position.
-  final TagBodySlice? summaryBody;
+  /// The summary text, [summaryRaw], with the map from its positions to the
+  /// source that inline resolution reads.
+  final TagBodySlice summaryBody;
 }
 
 /// Intermediate Phase 1 aligned container block.
@@ -556,7 +558,7 @@ final class RawFigureBlock extends RawBlock {
     required this.children,
     required this.captionRaw,
     required this.captionIndex,
-    this.captionBody,
+    required this.captionBody,
     super.endsWithBlankLine,
   });
 
@@ -567,8 +569,8 @@ final class RawFigureBlock extends RawBlock {
   /// is taken; `null` when the figure has no caption.
   final int? captionIndex;
 
-  /// Source measurements of the caption text, read only when a diagnostic
-  /// needs the caption's position.
+  /// The caption text, [captionRaw], with the map from its positions to the
+  /// source that inline resolution reads; null with no caption.
   final TagBodySlice? captionBody;
 }
 
@@ -6797,15 +6799,11 @@ final class _BlockEngine {
       final int nextListIdx = fromPending ? i : i + 1;
 
       if (options.detailsBlocks && b is RawHtmlBlock) {
-        final ({bool open, TagBodySlice summary, bool hasSummary})?
-        openDetails = _parseDetailsOpen(
-          b.literal,
-          b.span.startLine,
-          resolveHtml: resolveHtml,
-        );
+        final ({bool open, ({int start, int end}) summary, bool hasSummary})?
+        openDetails = _parseDetailsOpen(b.literal, resolveHtml: resolveHtml);
         if (openDetails != null) {
           final bool open = openDetails.open;
-          TagBodySlice summary = openDetails.summary;
+          TagBodySlice summary = _tagBodyOf(b, openDetails.summary);
           bool hasSummary = openDetails.hasSummary;
           final List<RawBlock> inner = <RawBlock>[];
           int j = nextListIdx;
@@ -6816,12 +6814,13 @@ final class _BlockEngine {
               final RawBlock nb = blocks[j];
               if (nb is RawHtmlBlock) {
                 if (nestDepth == 1 && !hasSummary && inner.isEmpty) {
-                  final TagBodySlice? sumBody = _extractSummaryTagBody(
+                  final ({int start, int end})? sumBody = _summaryBodyRange(
                     nb.literal,
-                    nb.span.startLine,
+                    0,
+                    nb.literal.length,
                   );
                   if (sumBody != null) {
-                    summary = sumBody;
+                    summary = _tagBodyOf(nb, sumBody);
                     hasSummary = true;
                     j++;
                     continue;
@@ -6856,14 +6855,15 @@ final class _BlockEngine {
                 break;
               }
               if (summary.text.isEmpty && nb is RawHtmlBlock) {
-                final TagBodySlice? sumBody = _extractTagBody(
+                final ({int start, int end})? sumBody = _tagBodyRange(
                   nb.literal,
-                  nb.span.startLine,
+                  0,
+                  nb.literal.length,
                   '<summary>',
                   '</summary>',
                 );
                 if (sumBody != null) {
-                  summary = sumBody;
+                  summary = _tagBodyOf(nb, sumBody);
                   j++;
                   continue;
                 }
@@ -7041,31 +7041,27 @@ final class _BlockEngine {
                       final String preLit = hasFullPreLine
                           ? lit.substring(0, preEnd)
                           : '${lit.substring(0, preEnd)}\n';
-                      final int preEndOffset =
-                          nb.span.startOffset + preEnd > nb.span.endOffset
-                          ? nb.span.endOffset
-                          : nb.span.startOffset + preEnd;
-                      final int preEndLine =
-                          nb.span.startLine +
-                          _countNewlines(lit, 0, preTrim.end);
-                      final int clampedPreEndLine = preEndLine > nb.span.endLine
-                          ? nb.span.endLine
-                          : preEndLine;
+                      final SourceSpan preSpan = _htmlSubBlockSpan(
+                        nb,
+                        0,
+                        preEnd,
+                        startLine: nb.span.startLine,
+                        endLine:
+                            nb.span.startLine +
+                            _countNewlines(lit, 0, preTrim.end),
+                      );
                       inner.add(
                         RawHtmlBlock(
                           blockId: _nextId(),
-                          span: SourceSpan(
-                            startOffset: nb.span.startOffset,
-                            endOffset: preEndOffset < nb.span.startOffset
-                                ? nb.span.startOffset
-                                : preEndOffset,
-                            startLine: nb.span.startLine,
-                            endLine: clampedPreEndLine < nb.span.startLine
-                                ? nb.span.startLine
-                                : clampedPreEndLine,
-                          ),
+                          span: preSpan,
                           literal: preLit,
-                          literalMap: null,
+                          literalMap: _htmlSubBlockMap(
+                            nb,
+                            preSpan.startOffset,
+                            0,
+                            preEnd,
+                            addsLineEnd: !hasFullPreLine,
+                          ),
                           blockType: nb.blockType,
                           endsWithBlankLine: false,
                         ),
@@ -7086,55 +7082,40 @@ final class _BlockEngine {
                     final ({int start, int end}) trailTrim =
                         _trimmedSliceBounds(lit, trailStart, lit.length);
                     if (trailTrim.start < trailTrim.end) {
-                      String trailLit = lit.substring(trailStart);
-                      if (!trailLit.endsWith('\n')) {
-                        trailLit = '$trailLit\n';
-                      }
-                      final int trailStartOffset =
-                          nb.span.startOffset + trailStart > nb.span.endOffset
-                          ? nb.span.endOffset
-                          : nb.span.startOffset + trailStart;
-                      final int trailStartLine =
-                          nb.span.startLine +
-                          _countNewlines(lit, 0, trailStart);
-                      final int clampedTrailStartLine =
-                          trailStartLine > nb.span.endLine
-                          ? nb.span.endLine
-                          : trailStartLine;
+                      assert(
+                        lit.endsWith('\n'),
+                        'an HTML block literal ends with a line end',
+                      );
+                      final SourceSpan trailSpan = _htmlSubBlockSpan(
+                        nb,
+                        trailStart,
+                        null,
+                        startLine:
+                            nb.span.startLine +
+                            _countNewlines(lit, 0, trailStart),
+                        endLine: nb.span.endLine,
+                      );
                       trailingBlock = RawHtmlBlock(
                         blockId: _nextId(),
-                        span: SourceSpan(
-                          startOffset: trailStartOffset,
-                          endOffset: nb.span.endOffset,
-                          startLine: clampedTrailStartLine,
-                          endLine: nb.span.endLine,
+                        span: trailSpan,
+                        literal: lit.substring(trailStart),
+                        literalMap: _htmlSubBlockMap(
+                          nb,
+                          trailSpan.startOffset,
+                          trailStart,
+                          lit.length,
                         ),
-                        literal: trailLit,
-                        literalMap: null,
                         blockType: nb.blockType,
                         endsWithBlankLine: nb.endsWithBlankLine,
                       );
-                      final int closeEndOffset =
-                          nb.span.startOffset + closeEndInLit >
-                              nb.span.endOffset
-                          ? nb.span.endOffset
-                          : nb.span.startOffset + closeEndInLit;
-                      final int closeEndLine =
-                          nb.span.startLine +
-                          _countNewlines(lit, 0, scan.closeEnd);
-                      final int clampedCloseEndLine =
-                          closeEndLine > nb.span.endLine
-                          ? nb.span.endLine
-                          : closeEndLine;
-                      closeSpan = SourceSpan(
-                        startOffset: nb.span.startOffset,
-                        endOffset: closeEndOffset < nb.span.startOffset
-                            ? nb.span.startOffset
-                            : closeEndOffset,
+                      closeSpan = _htmlSubBlockSpan(
+                        nb,
+                        0,
+                        closeEndInLit,
                         startLine: nb.span.startLine,
-                        endLine: clampedCloseEndLine < nb.span.startLine
-                            ? nb.span.startLine
-                            : clampedCloseEndLine,
+                        endLine:
+                            nb.span.startLine +
+                            _countNewlines(lit, 0, scan.closeEnd),
                       );
                     } else {
                       closeSpan = nb.span;
@@ -7346,6 +7327,10 @@ final class _BlockEngine {
     );
   }
 
+  /// Whether [block]'s literal opens a figure, and the block made of what
+  /// follows the `<figure>` start tag on its line and the lines after it,
+  /// when anything does, its span and literal map from [block]'s through
+  /// [_htmlSubBlockSpan] and [_htmlSubBlockMap].
   ({bool matched, RawHtmlBlock? remaining}) _parseFigureOpenBlock(
     RawHtmlBlock block,
   ) {
@@ -7357,26 +7342,25 @@ final class _BlockEngine {
     if (remLit == null) {
       return const (matched: true, remaining: null);
     }
-    final int spanStartOffset = block.span.startOffset + info.remStart;
-    final int clampedOffset = spanStartOffset > block.span.endOffset
-        ? block.span.endOffset
-        : spanStartOffset;
-    final int spanStartLine = block.span.startLine + info.lineShift;
-    final int clampedLine = spanStartLine > block.span.endLine
-        ? block.span.endLine
-        : spanStartLine;
+    final SourceSpan span = _htmlSubBlockSpan(
+      block,
+      info.remStart,
+      null,
+      startLine: block.span.startLine + info.lineShift,
+      endLine: block.span.endLine,
+    );
     return (
       matched: true,
       remaining: RawHtmlBlock(
         blockId: block.blockId,
-        span: SourceSpan(
-          startOffset: clampedOffset,
-          endOffset: block.span.endOffset,
-          startLine: clampedLine,
-          endLine: block.span.endLine,
-        ),
+        span: span,
         literal: remLit,
-        literalMap: null,
+        literalMap: _htmlSubBlockMap(
+          block,
+          span.startOffset,
+          info.remStart,
+          block.literal.length,
+        ),
         blockType: block.blockType,
         endsWithBlankLine: block.endsWithBlankLine,
       ),
@@ -7452,11 +7436,10 @@ final class _BlockEngine {
         caption: currentCaption,
       );
     }
-    final TagBodySlice? directCaption = _extractFigcaptionBodySlice(
+    final ({int start, int end})? directCaption = _figcaptionBodyRange(
       lit,
       0,
       lit.length,
-      nb.span.startLine,
     );
     if (directCaption != null && !_holdsTwoFigcaptionCloses(lit)) {
       if (currentCaption != null) {
@@ -7466,7 +7449,9 @@ final class _BlockEngine {
         closed: false,
         closeSpan: null,
         trailing: null,
-        caption: currentCaption ?? (body: directCaption, index: inner.length),
+        caption:
+            currentCaption ??
+            (body: _tagBodyOf(nb, directCaption), index: inner.length),
       );
     }
 
@@ -7529,13 +7514,7 @@ final class _BlockEngine {
     final bool isLast = closeLineIndex == lines.length - 1;
     final SourceSpan closeSpan = isLast
         ? nb.span
-        : _spanForHtmlLineRange(
-            nb.span,
-            lines,
-            0,
-            closeLineIndex,
-            isLastLine: false,
-          );
+        : _htmlLineRangeSpan(nb, lines, 0, closeLineIndex, isLastLine: false);
     final RawHtmlBlock? trailing =
         (!isLast &&
             _hasNonWhitespaceLines(
@@ -7554,6 +7533,13 @@ final class _BlockEngine {
     );
   }
 
+  /// Adds to [inner] the blocks, and returns the caption, held by the
+  /// lines of [nb]'s literal before the `</figure>` that closes line
+  /// [lineIndex] after content ending at [beforeCloseEnd], that line's
+  /// content starting at [trimmedLineStart]: they form one block, its span
+  /// and literal map from [nb]'s through [_htmlSubBlockSpan] and
+  /// [_htmlSubBlockMap], which [_extractCaptionAndInnerFromHtmlLines]
+  /// splits.
   _FigureCaption? _extractPrefixBeforeInlineFigureClose(
     RawHtmlBlock nb,
     List<_HtmlLineSpan> lines, {
@@ -7564,37 +7550,31 @@ final class _BlockEngine {
     required _FigureCaption? currentCaption,
   }) {
     final String lit = nb.literal;
-    final int trimmedOrigLineEnd = trimTrailingSpacesAndTabsEnd(
-      lit,
-      lines[lineIndex].start,
-      lines[lineIndex].end,
-    );
-    final int extraRightTrimmed = trimmedOrigLineEnd > beforeCloseEnd
-        ? trimmedOrigLineEnd - beforeCloseEnd
-        : 0;
-    final int prefixStartOffset = lineIndex == 0 ? trimmedLineStart : 0;
+    final int lineStart = lines[lineIndex].start;
+    final int prefixStart = lineIndex == 0 ? trimmedLineStart : 0;
     final String prefixLit =
-        '${lineIndex > 0 ? lit.substring(0, lines[lineIndex].start) : ''}'
+        '${lineIndex > 0 ? lit.substring(0, lineStart) : ''}'
         '${lit.substring(trimmedLineStart, beforeCloseEnd)}\n';
-    final int spanStart = nb.span.startOffset + prefixStartOffset;
-    final int clampedStart = spanStart > nb.span.endOffset
-        ? nb.span.endOffset
-        : spanStart;
-    final int spanEnd = nb.span.startOffset + beforeCloseEnd;
-    final int clampedEnd = spanEnd > nb.span.endOffset
-        ? nb.span.endOffset
-        : spanEnd;
-    final int endLine = nb.span.startLine + lineIndex;
+    final SourceSpan span = _htmlSubBlockSpan(
+      nb,
+      prefixStart,
+      beforeCloseEnd,
+      startLine: nb.span.startLine,
+      endLine: nb.span.startLine + lineIndex,
+    );
     final RawHtmlBlock prefixBlock = RawHtmlBlock(
       blockId: nb.blockId,
-      span: SourceSpan(
-        startOffset: clampedStart,
-        endOffset: clampedEnd < clampedStart ? clampedStart : clampedEnd,
-        startLine: nb.span.startLine,
-        endLine: endLine > nb.span.endLine ? nb.span.endLine : endLine,
-      ),
+      span: span,
       literal: prefixLit,
-      literalMap: null,
+      literalMap: _htmlSubBlockMap(
+        nb,
+        span.startOffset,
+        prefixStart,
+        beforeCloseEnd,
+        skipStart: lineIndex > 0 ? lineStart : 0,
+        skipEnd: lineIndex > 0 ? trimmedLineStart : 0,
+        addsLineEnd: true,
+      ),
       blockType: nb.blockType,
     );
     final List<_HtmlLineSpan> prefixLines = _splitHtmlLinesWithOffsets(
@@ -7610,7 +7590,6 @@ final class _BlockEngine {
       prefixLines.length - 1,
       inner,
       currentCaption,
-      extraRightTrimmed: extraRightTrimmed,
     );
   }
 
@@ -7624,9 +7603,8 @@ final class _BlockEngine {
     int fromLine,
     int toLine,
     List<RawBlock> inner,
-    _FigureCaption? currentCaption, {
-    int extraRightTrimmed = 0,
-  }) {
+    _FigureCaption? currentCaption,
+  ) {
     final String lit = nb.literal;
     _FigureCaption? caption = currentCaption;
     int pos = fromLine;
@@ -7669,15 +7647,13 @@ final class _BlockEngine {
           lines[capStart].start,
           lines[capEnd].end,
         );
-        final TagBodySlice? capBody = _extractFigcaptionBodySlice(
+        final ({int start, int end})? capBody = _figcaptionBodyRange(
           lit,
           lines[capStart].start,
           captionEnd,
-          nb.span.startLine,
-          extraRightTrimmed: extraRightTrimmed,
         );
         if (capBody != null) {
-          caption = (body: capBody, index: inner.length);
+          caption = (body: _tagBodyOf(nb, capBody), index: inner.length);
           final int restStart = _trimmedSliceBounds(
             lit,
             captionEnd,
@@ -7700,9 +7676,12 @@ final class _BlockEngine {
     return caption;
   }
 
-  /// The lines [fromLine]..[toLine] of [nb] as an HTML sub-block, starting
+  /// The block made of the lines [fromLine] to [toLine] of [nb]'s literal,
+  /// each with its line end ([RawHtmlBlock.literal] ends with one), starting
   /// at the literal offset [from] when given (an offset on one of those
-  /// lines) and at the start of [fromLine] otherwise.
+  /// lines) and at the start of [fromLine] otherwise: [nb] itself for all of
+  /// its literal, otherwise a block whose span and literal map come from
+  /// [nb]'s through [_htmlSubBlockSpan] and [_htmlSubBlockMap].
   RawHtmlBlock _sliceHtmlSubBlock(
     RawHtmlBlock nb,
     List<_HtmlLineSpan> lines,
@@ -7711,51 +7690,142 @@ final class _BlockEngine {
     int? from,
   }) {
     final String lit = nb.literal;
-    int firstLine = fromLine;
-    if (from != null) {
-      while (firstLine < toLine && lines[firstLine].nextOffset <= from) {
-        firstLine++;
-      }
-    }
+    assert(lit.endsWith('\n'), 'an HTML block literal ends with a line end');
     final int start = from ?? lines[fromLine].start;
-    final int endWithNl = lines[toLine].nextOffset;
-    String subLit = lit.substring(start, endWithNl);
-    if (!subLit.endsWith('\n')) {
-      subLit = '$subLit\n';
+    if (start == 0 && toLine == lines.length - 1) {
+      return nb;
     }
-    final bool isFullRange =
-        start == 0 && fromLine == 0 && toLine == lines.length - 1;
-    SourceSpan span = isFullRange
-        ? nb.span
-        : _spanForHtmlLineRange(
-            nb.span,
-            lines,
-            firstLine,
-            toLine,
-            isLastLine: toLine == lines.length - 1,
-          );
-    if (start > lines[firstLine].start) {
-      final int startOffset = span.startOffset + start - lines[firstLine].start;
-      span = SourceSpan(
-        startOffset: startOffset > span.endOffset
-            ? span.endOffset
-            : startOffset,
-        endOffset: span.endOffset,
-        startLine: span.startLine,
-        endLine: span.endLine,
-      );
+    int firstLine = fromLine;
+    while (firstLine < toLine && lines[firstLine].nextOffset <= start) {
+      firstLine++;
     }
+    final int end = lines[toLine].nextOffset;
+    final bool isLastLine = toLine == lines.length - 1;
+    final SourceSpan span = _htmlSubBlockSpan(
+      nb,
+      start,
+      isLastLine ? null : end,
+      startLine: nb.span.startLine + firstLine,
+      endLine: isLastLine ? nb.span.endLine : nb.span.startLine + toLine,
+    );
     return RawHtmlBlock(
-      blockId: isFullRange ? nb.blockId : _nextId(),
+      blockId: _nextId(),
       span: span,
-      literal: subLit,
-      literalMap: null,
+      literal: lit.substring(start, end),
+      literalMap: _htmlSubBlockMap(nb, span.startOffset, start, end),
       blockType: nb.blockType,
-      endsWithBlankLine: toLine == lines.length - 1
-          ? nb.endsWithBlankLine
-          : false,
+      endsWithBlankLine: isLastLine ? nb.endsWithBlankLine : false,
     );
   }
+
+  /// [body], the positions of a tag body in [holder]'s literal, as a
+  /// [TagBodySlice]: its text and the slice of [holder]'s literal map over
+  /// it, or [emptyTagBodySlice] for an empty range.
+  TagBodySlice _tagBodyOf(RawHtmlBlock holder, ({int start, int end}) body) {
+    if (body.start >= body.end) {
+      return emptyTagBodySlice;
+    }
+    final String text = holder.literal.substring(body.start, body.end);
+    final int holderStart = holder.span.startOffset;
+    final Int32List? holderMap = holder.literalMap;
+    if (holderMap == null) {
+      return TagBodySlice._(text, holderStart + body.start, null);
+    }
+    _emptyMapBuilder().sliceRecorded(
+      holderStart,
+      holderMap,
+      body.start,
+      body.end,
+    );
+    final Int32List? segs = _builtMap(holderStart);
+    return TagBodySlice._(
+      text,
+      _recordedMapBase(holderStart, _mapStartRel, segs),
+      segs,
+    );
+  }
+
+  /// The span of a block split from [parent]: from the source of position
+  /// [from] of [parent]'s literal to the end of the source of its exclusive
+  /// end [to], or to [parent]'s span end when [to] is null, through
+  /// [parent]'s literal map, on lines [startLine] to [endLine] (an HTML
+  /// literal's lines are consecutive source lines), each clamped to
+  /// [parent]'s span.
+  SourceSpan _htmlSubBlockSpan(
+    RawHtmlBlock parent,
+    int from,
+    int? to, {
+    required int startLine,
+    required int endLine,
+  }) {
+    final SourceSpan p = parent.span;
+    final TextSourceMap map = TextSourceMap(p.startOffset, parent.literalMap);
+    final int mappedStart = map.sourceStartOf(from);
+    final int start = mappedStart > p.endOffset ? p.endOffset : mappedStart;
+    final int mappedEnd = to == null ? p.endOffset : map.sourceEndOf(to);
+    final int end = mappedEnd > p.endOffset ? p.endOffset : mappedEnd;
+    final int first = startLine > p.endLine ? p.endLine : startLine;
+    final int last = endLine > p.endLine ? p.endLine : endLine;
+    return SourceSpan(
+      startOffset: start,
+      endOffset: end < start ? start : end,
+      startLine: first,
+      endLine: last < first ? first : last,
+    );
+  }
+
+  /// The literal map of a block split from [parent] whose span starts at
+  /// [spanStart] and whose literal is the range [from] to [to] of
+  /// [parent]'s literal, less the range [skipStart] to [skipEnd] when that
+  /// range is not empty, then a line end when [addsLineEnd]: the slice of
+  /// [parent]'s literal map over those ranges, relative to [spanStart], or
+  /// null when that text is the source run that starts at [spanStart]. The
+  /// added line end has no source and maps to the end of the source of the
+  /// range before it.
+  Int32List? _htmlSubBlockMap(
+    RawHtmlBlock parent,
+    int spanStart,
+    int from,
+    int to, {
+    int skipStart = 0,
+    int skipEnd = 0,
+    bool addsLineEnd = false,
+  }) {
+    final int base = parent.span.startOffset;
+    final Int32List? segs = parent.literalMap;
+    final bool skips = skipEnd > skipStart;
+    if (segs == null && !skips && !addsLineEnd && base + from == spanStart) {
+      return null;
+    }
+    final TextSourceMapBuilder builder = _emptyMapBuilder();
+    if (skips) {
+      builder
+        ..sliceRecorded(base, segs, from, skipStart)
+        ..sliceRecorded(base, segs, skipEnd, to);
+    } else {
+      builder.sliceRecorded(base, segs, from, to);
+    }
+    if (addsLineEnd) {
+      builder.copy(TextSourceMap(base, segs).sourceEndOf(to), 1);
+    }
+    return builder.buildSegs(relativeTo: spanStart, identityBase: spanStart);
+  }
+
+  /// [_htmlSubBlockSpan] of the lines [fromLine] to [toLine] of [parent]'s
+  /// literal, which end at [parent]'s span end when [isLastLine].
+  SourceSpan _htmlLineRangeSpan(
+    RawHtmlBlock parent,
+    List<_HtmlLineSpan> lines,
+    int fromLine,
+    int toLine, {
+    required bool isLastLine,
+  }) => _htmlSubBlockSpan(
+    parent,
+    lines[fromLine].start,
+    isLastLine ? null : lines[toLine].nextOffset,
+    startLine: parent.span.startLine + fromLine,
+    endLine: isLastLine ? parent.span.endLine : parent.span.startLine + toLine,
+  );
 
   RawAlert? _tryExtractAlert({
     required String blockId,
@@ -8781,133 +8851,37 @@ int countNewlinesSlice(String s, int start, int end) {
   return count;
 }
 
-/// The text between a tag pair inside an HTML literal, with its source
-/// position measured on first read.
+/// The text between a tag pair inside an HTML literal, and the map from its
+/// positions to the source.
 final class TagBodySlice {
-  TagBodySlice._empty()
-    : text = '',
-      _literal = '',
-      _blockStartLine = 0,
-      _bodyStart = 0,
-      _bodyEnd = 0,
-      _extraRightTrimmed = 0;
-
-  TagBodySlice._(
-    this.text,
-    this._literal,
-    this._blockStartLine,
-    this._bodyStart,
-    this._bodyEnd,
-    this._extraRightTrimmed,
-  );
+  const TagBodySlice._(this.text, this.mapBase, this.mapSegs);
 
   /// The body text, without the enclosing tags.
   final String text;
 
-  final String _literal;
-  final int _blockStartLine;
-  final int _bodyStart;
-  final int _bodyEnd;
-  final int _extraRightTrimmed;
+  /// The [TextSourceMap.base] of the map from positions of [text] to
+  /// normalized-source offsets, or [noTextSourceMap] for the empty body.
+  final int mapBase;
 
-  int? _startLine;
-  int? _firstLineSuffixLen;
-  int? _lastLineSuffixLen;
-
-  /// 1-based document line on which [text] starts, or `0` for an empty body.
-  int get startLine {
-    if (text.isEmpty) {
-      return 0;
-    }
-    return _startLine ??=
-        _blockStartLine + countNewlinesSlice(_literal, 0, _bodyStart);
-  }
-
-  /// Length of the source on the first body line from the body start to the
-  /// end of that line (or its trimmed end for a single-line body).
-  int get firstLineSuffixLen {
-    _measureLines();
-    return _firstLineSuffixLen ?? 0;
-  }
-
-  /// Length of the source on the last body line from that line's start to its
-  /// right-trimmed end.
-  int get lastLineSuffixLen {
-    _measureLines();
-    return _lastLineSuffixLen ?? 0;
-  }
-
-  void _measureLines() {
-    if (text.isEmpty || _lastLineSuffixLen != null) {
-      return;
-    }
-    final String lit = _literal;
-    final int firstNl = lit.indexOf('\n', _bodyStart);
-    final int firstLineEnd = firstNl == -1 ? lit.length : firstNl;
-    final int lastBodyNl = lit.lastIndexOf('\n', _bodyEnd - 1);
-    final int lastBodyLineStart = lastBodyNl < _bodyStart
-        ? _bodyStart
-        : lastBodyNl + 1;
-    final int lastNl = lit.indexOf('\n', lastBodyLineStart);
-    final int lastLineEnd = lastNl == -1 ? lit.length : lastNl;
-    final bool singleLine = firstLineEnd == lastLineEnd;
-    final int trimmedLastLineEnd = trimTrailingSpacesAndTabsEnd(
-      lit,
-      lastBodyLineStart,
-      lastLineEnd,
-    );
-    final int extraOnLast =
-        _extraRightTrimmed > 0 && lastLineEnd == lit.length - 1
-        ? _extraRightTrimmed
-        : 0;
-    final int lastLen = (trimmedLastLineEnd - lastBodyLineStart) + extraOnLast;
-    _lastLineSuffixLen = lastLen;
-    _firstLineSuffixLen = singleLine ? lastLen : (firstLineEnd - _bodyStart);
-  }
+  /// The [TextSourceMap.segs] of that map: null when [text] is the source
+  /// run that starts at [mapBase].
+  final Int32List? mapSegs;
 }
 
 /// The empty tag body.
-final TagBodySlice emptyTagBodySlice = TagBodySlice._empty();
-
-TagBodySlice _measureTagBodySlice(
-  String lit,
-  int blockStartLine,
-  int bodyStart,
-  int bodyEnd, {
-  int extraRightTrimmed = 0,
-}) {
-  if (bodyStart >= bodyEnd) {
-    return emptyTagBodySlice;
-  }
-  return TagBodySlice._(
-    lit.substring(bodyStart, bodyEnd),
-    lit,
-    blockStartLine,
-    bodyStart,
-    bodyEnd,
-    extraRightTrimmed,
-  );
-}
-
-TagBodySlice? _extractTagBody(
-  String literal,
-  int blockStartLine,
-  String lowerOpen,
-  String lowerClose,
-) => _extractTagBodySlice(
-  literal,
-  0,
-  literal.length,
-  blockStartLine,
-  lowerOpen,
-  lowerClose,
+const TagBodySlice emptyTagBodySlice = TagBodySlice._(
+  '',
+  noTextSourceMap,
+  null,
 );
 
-TagBodySlice? _extractTagBodySlice(
+/// The positions of the body between [lowerOpen] and [lowerClose] when the
+/// trimmed range [start] to [end] of [literal] is that tag pair, the body
+/// trimmed; null when it is not.
+({int start, int end})? _tagBodyRange(
   String literal,
   int start,
   int end,
-  int blockStartLine,
   String lowerOpen,
   String lowerClose,
 ) {
@@ -8922,29 +8896,17 @@ TagBodySlice? _extractTagBodySlice(
       )) {
     return null;
   }
-  final ({int start, int end}) body = _trimmedSliceBounds(
+  return _trimmedSliceBounds(
     literal,
     t.start + lowerOpen.length,
     t.end - lowerClose.length,
   );
-  return _measureTagBodySlice(literal, blockStartLine, body.start, body.end);
 }
 
-TagBodySlice? _extractSummaryTagBody(String literal, int blockStartLine) {
-  return _extractSummaryTagBodySlice(
-    literal,
-    0,
-    literal.length,
-    blockStartLine,
-  );
-}
-
-TagBodySlice? _extractSummaryTagBodySlice(
-  String literal,
-  int start,
-  int end,
-  int blockStartLine,
-) {
+/// The positions of the trimmed summary body when the trimmed range [start]
+/// to [end] of [literal] is a `<summary>` element, its start tag allowed
+/// attributes; null when it is not.
+({int start, int end})? _summaryBodyRange(String literal, int start, int end) {
   final ({int start, int end}) t = _trimmedSliceBounds(literal, start, end);
   final int? openEnd = _findHtmlOpenTagEnd(literal, t.start, '<summary');
   if (openEnd == null || openEnd > t.end) {
@@ -8954,12 +8916,7 @@ TagBodySlice? _extractSummaryTagBodySlice(
       !_startsWithAsciiIgnoreCase(literal, t.end - 10, '</summary>')) {
     return null;
   }
-  final ({int start, int end}) body = _trimmedSliceBounds(
-    literal,
-    openEnd,
-    t.end - 10,
-  );
-  return _measureTagBodySlice(literal, blockStartLine, body.start, body.end);
+  return _trimmedSliceBounds(literal, openEnd, t.end - 10);
 }
 
 bool _matchesDetailsOpenSlice(
@@ -9014,11 +8971,12 @@ bool _matchesDetailsOpenSlice(
       _startsWithAsciiIgnoreCase(literal, sumTrim.end - 10, '</summary>');
 }
 
-({bool open, TagBodySlice summary, bool hasSummary})? _parseDetailsOpen(
-  String literal,
-  int blockStartLine, {
-  bool resolveHtml = false,
-}) {
+/// The facts of a `<details>` opener when [literal] is one: whether it
+/// opens expanded, and the positions of its trimmed summary body when the
+/// opener holds a summary element (`(0, 0)` and `hasSummary` false when it
+/// holds nothing after the start tag); null when [literal] is not an opener.
+({bool open, ({int start, int end}) summary, bool hasSummary})?
+_parseDetailsOpen(String literal, {bool resolveHtml = false}) {
   final ({int start, int end}) t = _trimmedSliceBounds(
     literal,
     0,
@@ -9049,18 +9007,11 @@ bool _matchesDetailsOpenSlice(
     afterGt++;
   }
   if (afterGt >= t.end) {
-    return (open: open, summary: emptyTagBodySlice, hasSummary: false);
+    return (open: open, summary: (start: 0, end: 0), hasSummary: false);
   }
-  final TagBodySlice? summary = resolveHtml
-      ? _extractSummaryTagBodySlice(literal, afterGt, t.end, blockStartLine)
-      : _extractTagBodySlice(
-          literal,
-          afterGt,
-          t.end,
-          blockStartLine,
-          '<summary>',
-          '</summary>',
-        );
+  final ({int start, int end})? summary = resolveHtml
+      ? _summaryBodyRange(literal, afterGt, t.end)
+      : _tagBodyRange(literal, afterGt, t.end, '<summary>', '</summary>');
   if (summary == null) {
     return null;
   }
@@ -9239,13 +9190,14 @@ bool _isFigcaptionBodySlice(String literal, int start, int end) {
       _startsWithAsciiIgnoreCase(literal, t.end - closeLen, '</figcaption>');
 }
 
-TagBodySlice? _extractFigcaptionBodySlice(
+/// The positions of the trimmed caption body when the trimmed range [start]
+/// to [end] of [literal] is a `<figcaption>` element, its start tag allowed
+/// attributes; null when it is not.
+({int start, int end})? _figcaptionBodyRange(
   String literal,
   int start,
   int end,
-  int blockStartLine, {
-  int extraRightTrimmed = 0,
-}) {
+) {
   final ({int start, int end}) t = _trimmedSliceBounds(literal, start, end);
   const int closeLen = 13; // '</figcaption>'.length
   if (t.end - t.start < 12 + closeLen) {
@@ -9257,18 +9209,7 @@ TagBodySlice? _extractFigcaptionBodySlice(
       !_startsWithAsciiIgnoreCase(literal, t.end - closeLen, '</figcaption>')) {
     return null;
   }
-  final ({int start, int end}) body = _trimmedSliceBounds(
-    literal,
-    openEnd,
-    t.end - closeLen,
-  );
-  return _measureTagBodySlice(
-    literal,
-    blockStartLine,
-    body.start,
-    body.end,
-    extraRightTrimmed: extraRightTrimmed,
-  );
+  return _trimmedSliceBounds(literal, openEnd, t.end - closeLen);
 }
 
 List<_HtmlLineSpan> _splitHtmlLinesWithOffsets(String literal) {
@@ -9338,41 +9279,6 @@ bool _hasNonWhitespaceLines(
     }
   }
   return false;
-}
-
-SourceSpan _spanForHtmlLineRange(
-  SourceSpan parent,
-  List<_HtmlLineSpan> lines,
-  int fromLine,
-  int toLine, {
-  required bool isLastLine,
-}) {
-  final int startOffset = parent.startOffset + lines[fromLine].start;
-  final int clampedStart = startOffset > parent.endOffset
-      ? parent.endOffset
-      : startOffset;
-  final int endOffset = isLastLine
-      ? parent.endOffset
-      : parent.startOffset + lines[toLine].nextOffset;
-  final int clampedEnd = endOffset > parent.endOffset
-      ? parent.endOffset
-      : endOffset;
-  final int startLine = parent.startLine + fromLine;
-  final int clampedStartLine = startLine > parent.endLine
-      ? parent.endLine
-      : startLine;
-  final int endLine = isLastLine ? parent.endLine : parent.startLine + toLine;
-  final int clampedEndLine = endLine > parent.endLine
-      ? parent.endLine
-      : endLine;
-  return SourceSpan(
-    startOffset: clampedStart,
-    endOffset: clampedEnd < clampedStart ? clampedStart : clampedEnd,
-    startLine: clampedStartLine,
-    endLine: clampedEndLine < clampedStartLine
-        ? clampedStartLine
-        : clampedEndLine,
-  );
 }
 
 TableAlignment? _parseDivAlign(String literal) =>

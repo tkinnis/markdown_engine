@@ -1091,7 +1091,6 @@ final class _SpanContext {
   // The fields below, through `_activeTableCellIndex`, feed the line
   // reconstruction `_InlineResolver._recordUndefinedFootnoteRef` uses for a
   // reference in a table cell or in a text with no source map.
-  TagBodySlice? _activeTagBody;
   int _activeTableRowLine = -1;
   int _activeTableHeaderTrimmedLen = -1;
   int _activeTableBqDepth = 0;
@@ -1217,7 +1216,6 @@ final class _InlineResolver {
 
   void _resetUndefinedFootnoteContext() {
     _sc._undefinedFootnoteRefs?.clear();
-    _sc._activeTagBody = null;
     _sc._activeTableRowLine = -1;
     _sc._activeTableHeaderTrimmedLen = -1;
     _sc._activeTableBqDepth = 0;
@@ -2598,15 +2596,14 @@ final class _InlineResolver {
     _CarryContext? carry,
     MarkdownBlockNode? prev,
   ) {
-    _sc._activeTagBody = raw.summaryBody;
+    final TagBodySlice summary = raw.summaryBody;
     final List<MarkdownInlineNode> sumInlines = _resolveInline(
       raw.summaryRaw,
       raw.span,
       carry,
-      noTextSourceMap,
-      null,
+      summary.mapBase,
+      summary.mapSegs,
     );
-    _sc._activeTagBody = null;
     if (prev == null) {
       return createFrozenDetailsBlockNode(
         blockId: raw.blockId,
@@ -2648,14 +2645,16 @@ final class _InlineResolver {
     MarkdownBlockNode? prev,
   ) {
     final String? cap = raw.captionRaw;
-    final List<MarkdownInlineNode> capInlines;
-    if (cap == null) {
-      capInlines = emptyFrozenInlineList;
-    } else {
-      _sc._activeTagBody = raw.captionBody;
-      capInlines = _resolveInline(cap, raw.span, carry, noTextSourceMap, null);
-      _sc._activeTagBody = null;
-    }
+    final TagBodySlice? capBody = raw.captionBody;
+    final List<MarkdownInlineNode> capInlines = cap == null || capBody == null
+        ? emptyFrozenInlineList
+        : _resolveInline(
+            cap,
+            raw.span,
+            carry,
+            capBody.mapBase,
+            capBody.mapSegs,
+          );
     if (prev == null) {
       return createFrozenFigureBlockNode(
         blockId: raw.blockId,
@@ -3439,14 +3438,8 @@ final class _InlineResolver {
     final int inLineEnd = nextNl == -1 ? input.length : nextNl;
     final int inLineLen = inLineEnd - inLineStart;
 
-    final int targetDocLine;
-    final TagBodySlice? tagBody = _sc._activeTagBody;
-    final bool inTagBody = tagBody != null && tagBody.startLine > 0;
-    if (inTagBody) {
-      targetDocLine = tagBody.startLine + inputLineIdx;
-    } else {
-      targetDocLine = blockSpan.endLine - (totalInputLines - 1) + inputLineIdx;
-    }
+    final int targetDocLine =
+        blockSpan.endLine - (totalInputLines - 1) + inputLineIdx;
 
     final (int srcLineStart, int srcLineEnd) = _locateSourceLine(
       targetDocLine,
@@ -3454,34 +3447,17 @@ final class _InlineResolver {
       blockSpan.startLine,
     );
 
-    final String src = _sc.normalizedSource;
-    final int inLineSrcStart;
-    if (inTagBody) {
-      if (inputLineIdx == totalInputLines - 1) {
-        final int trimmedEnd = trimTrailingSpacesAndTabsEnd(
-          src,
-          srcLineStart,
-          srcLineEnd,
-        );
-        inLineSrcStart = trimmedEnd - tagBody.lastLineSuffixLen;
-      } else if (inputLineIdx == 0) {
-        inLineSrcStart = srcLineEnd - tagBody.firstLineSuffixLen;
-      } else {
-        inLineSrcStart = srcLineEnd - inLineLen;
-      }
-    } else {
-      int alignedLineEnd = srcLineEnd;
-      if (inputLineIdx == totalInputLines - 1 &&
-          inLineEnd > inLineStart &&
-          !isSpaceOrTab(input.codeUnitAt(inLineEnd - 1))) {
-        alignedLineEnd = trimTrailingSpacesAndTabsEnd(
-          src,
-          srcLineStart,
-          srcLineEnd,
-        );
-      }
-      inLineSrcStart = alignedLineEnd - inLineLen;
+    int alignedLineEnd = srcLineEnd;
+    if (inputLineIdx == totalInputLines - 1 &&
+        inLineEnd > inLineStart &&
+        !isSpaceOrTab(input.codeUnitAt(inLineEnd - 1))) {
+      alignedLineEnd = trimTrailingSpacesAndTabsEnd(
+        _sc.normalizedSource,
+        srcLineStart,
+        srcLineEnd,
+      );
     }
+    final int inLineSrcStart = alignedLineEnd - inLineLen;
 
     refs.add(
       MarkdownFootnoteReference(
