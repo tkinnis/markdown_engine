@@ -1354,7 +1354,6 @@ final class MarkdownChromeMetrics {
     this.mermaidLoadingFontScale = 0.85,
     this.mermaidStreamingHintFontScale = 0.82,
     this.mermaidErrorBannerVerticalPadding = 8.0,
-    this.mermaidMinReadableScale = 0.55,
     this.mermaidToolbarOffset = 8.0,
     this.mermaidToolbarPaddingHorizontal = 4.0,
     this.mermaidToolbarPaddingVertical = 3.0,
@@ -1649,10 +1648,6 @@ final class MarkdownChromeMetrics {
   /// Vertical inner padding of the Mermaid diagnostic error banner.
   final double mermaidErrorBannerVerticalPadding;
 
-  /// Minimum downscale factor before wide Mermaid diagrams switch to horizontal
-  /// scrolling.
-  final double mermaidMinReadableScale;
-
   /// Top and trailing inset of the Mermaid hover toolbar pill.
   final double mermaidToolbarOffset;
 
@@ -1793,7 +1788,6 @@ final class MarkdownChromeMetrics {
     double? mermaidLoadingFontScale,
     double? mermaidStreamingHintFontScale,
     double? mermaidErrorBannerVerticalPadding,
-    double? mermaidMinReadableScale,
     double? mermaidToolbarOffset,
     double? mermaidToolbarPaddingHorizontal,
     double? mermaidToolbarPaddingVertical,
@@ -1963,8 +1957,6 @@ final class MarkdownChromeMetrics {
       mermaidErrorBannerVerticalPadding:
           mermaidErrorBannerVerticalPadding ??
           this.mermaidErrorBannerVerticalPadding,
-      mermaidMinReadableScale:
-          mermaidMinReadableScale ?? this.mermaidMinReadableScale,
       mermaidToolbarOffset: mermaidToolbarOffset ?? this.mermaidToolbarOffset,
       mermaidToolbarPaddingHorizontal:
           mermaidToolbarPaddingHorizontal ??
@@ -2377,11 +2369,6 @@ final class MarkdownChromeMetrics {
         b.mermaidErrorBannerVerticalPadding,
         t,
       ),
-      mermaidMinReadableScale: _lerpDouble(
-        a.mermaidMinReadableScale,
-        b.mermaidMinReadableScale,
-        t,
-      ),
       mermaidToolbarOffset: _lerpDouble(
         a.mermaidToolbarOffset,
         b.mermaidToolbarOffset,
@@ -2582,7 +2569,6 @@ final class MarkdownChromeMetrics {
               other.mermaidStreamingHintFontScale &&
           mermaidErrorBannerVerticalPadding ==
               other.mermaidErrorBannerVerticalPadding &&
-          mermaidMinReadableScale == other.mermaidMinReadableScale &&
           mermaidToolbarOffset == other.mermaidToolbarOffset &&
           mermaidToolbarPaddingHorizontal ==
               other.mermaidToolbarPaddingHorizontal &&
@@ -2699,7 +2685,6 @@ final class MarkdownChromeMetrics {
       mermaidErrorBannerVerticalPadding,
     ),
     Object.hash(
-      mermaidMinReadableScale,
       mermaidToolbarOffset,
       mermaidToolbarPaddingHorizontal,
       mermaidToolbarPaddingVertical,

@@ -1,12 +1,17 @@
 // The built-in Mermaid viewer: the card and view geometry of a diagram, as
 // pure functions of its natural size, the available width and the view
-// state.
+// state, and the viewport that paints a diagram through that geometry.
 
-import 'package:flutter/painting.dart';
+import 'dart:typed_data' show Float64List;
+
+import 'package:flutter/material.dart' show MaterialApp, Scaffold;
+import 'package:flutter/rendering.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/diagram_view.dart';
+import 'package:vector_graphics/vector_graphics.dart' show VectorGraphic;
 
 /// The card insets the tests use: 14 px of padding and a 1 px border on
 /// every side.
@@ -322,5 +327,186 @@ void main() {
         isNot(DiagramViewState.fit),
       );
     });
+
+    test('under constraints, the card is the free card constrained and the viewport that card less its insets', () {
+      const Size natural = Size(1200, 300);
+      final DiagramCardGeometry free = resolveDiagramCard(
+        natural: natural,
+        maxWidth: 420,
+        insets: _insets,
+        minHeight: 0,
+      );
+      final DiagramCardGeometry loose = resolveDiagramCardWithin(
+        const BoxConstraints(maxWidth: 420),
+        natural: natural,
+        insets: _insets,
+        minHeight: 0,
+      );
+      expect(loose.fit, free.fit);
+      expect(loose.card, free.card);
+      expect(loose.viewport, free.viewport);
+
+      final DiagramCardGeometry taller = resolveDiagramCardWithin(
+        BoxConstraints.tight(Size(420, free.card.height + 100)),
+        natural: natural,
+        insets: _insets,
+        minHeight: 0,
+      );
+      expect(taller.fit, free.fit);
+      expect(taller.card, Size(420, free.card.height + 100));
+      expect(taller.viewport, Size(390, free.card.height + 70));
+
+      final DiagramCardGeometry wider = resolveDiagramCardWithin(
+        const BoxConstraints(minWidth: 1500),
+        natural: natural,
+        insets: _insets,
+        minHeight: 0,
+      );
+      expect(wider.fit, 1);
+      expect(wider.card, const Size(1500, 330));
+      expect(wider.viewport, const Size(1470, 300));
+
+      final DiagramCardGeometry crushed = resolveDiagramCardWithin(
+        BoxConstraints.tight(const Size(20, 10)),
+        natural: natural,
+        insets: _insets,
+        minHeight: 0,
+      );
+      expect(crushed.card, const Size(20, 10));
+      expect(crushed.viewport, Size.zero);
+      _expectFiniteCard(crushed, 'crushed');
+    });
+  });
+
+  group('viewport', () {
+    /// Pumps a wide, flat chain at 420 px whose card has controls, so the
+    /// fitted diagram is scaled well down and centred vertically in a taller
+    /// viewport, and returns that viewport.
+    Future<RenderMarkdownDiagramViewport> pumpFlatChain(
+      WidgetTester tester,
+    ) async {
+      tester.view.physicalSize = const Size(420, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final String chain = List<String>.generate(
+        20,
+        (int i) => 'N$i',
+      ).join(' --> ');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MarkdownView(
+              '```mermaid\nflowchart LR\n  $chain\n```\n',
+              delegates: MarkdownBuilderDelegates(
+                onTapMermaid: (
+                  BuildContext context,
+                  MarkdownMermaidDiagram diagram,
+                ) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      return tester.renderObject<RenderMarkdownDiagramViewport>(
+        find.byType(MarkdownDiagramViewport),
+      );
+    }
+
+    testWidgets(
+      'at the fit, the child transform is the paint transform: translate by the offset, then scale',
+      (WidgetTester tester) async {
+        final RenderMarkdownDiagramViewport viewport = await pumpFlatChain(
+          tester,
+        );
+        final RenderBox graphic = tester.renderObject<RenderBox>(
+          find.byType(VectorGraphic),
+        );
+        final DiagramViewGeometry geometry = viewport.geometry;
+        // Both parts of the transform act, so their order shows.
+        expect(geometry.scale, lessThan(0.5));
+        expect(geometry.offset.dy, greaterThan(2));
+
+        final Matrix4 expected = Matrix4.translationValues(
+          geometry.offset.dx,
+          geometry.offset.dy,
+          0,
+        )..scaleByDouble(geometry.scale, geometry.scale, 1, 1);
+        expect(
+          graphic.getTransformTo(viewport),
+          matrixMoreOrLessEquals(expected),
+        );
+
+        // Record the viewport's paint and take the canvas transform its
+        // child is painted under.
+        final TestRecordingCanvas canvas = TestRecordingCanvas();
+        viewport.paint(TestRecordingPaintingContext(canvas), Offset.zero);
+        final Matrix4 painted = Matrix4.identity();
+        for (final RecordedInvocation call in canvas.invocations) {
+          final Invocation invocation = call.invocation;
+          if (invocation.memberName == #transform) {
+            painted.multiply(
+              Matrix4.fromFloat64List(
+                invocation.positionalArguments.single as Float64List,
+              ),
+            );
+          } else if (invocation.memberName != #save) {
+            break;
+          }
+        }
+        final Offset viewportOrigin = viewport.localToGlobal(Offset.zero);
+        for (final Offset point in <Offset>[
+          Offset.zero,
+          Offset(graphic.size.width * 0.75, graphic.size.height * 0.25),
+          graphic.size.bottomRight(Offset.zero),
+        ]) {
+          final Offset paintedPoint = MatrixUtils.transformPoint(
+            painted,
+            point,
+          );
+          final Offset mapped = graphic.localToGlobal(point) - viewportOrigin;
+          expect(
+            mapped.dx,
+            moreOrLessEquals(paintedPoint.dx, epsilon: 0.5),
+            reason: 'x of $point',
+          );
+          expect(
+            mapped.dy,
+            moreOrLessEquals(paintedPoint.dy, epsilon: 0.5),
+            reason: 'y of $point',
+          );
+        }
+      },
+    );
+
+    testWidgets(
+      'the viewport sits directly under a repaint boundary and takes no pointer for the diagram',
+      (WidgetTester tester) async {
+        final RenderMarkdownDiagramViewport viewport = await pumpFlatChain(
+          tester,
+        );
+        expect(viewport.parent, isA<RenderRepaintBoundary>());
+
+        final Set<RenderObject> diagram = <RenderObject>{};
+        void collect(RenderObject object) {
+          diagram.add(object);
+          object.visitChildren(collect);
+        }
+
+        collect(viewport.child!);
+        expect(
+          diagram,
+          contains(tester.renderObject(find.byType(VectorGraphic))),
+        );
+        final Offset centre = tester.getRect(find.byType(VectorGraphic)).center;
+        final HitTestResult result = tester.hitTestOnBinding(centre);
+        expect(
+          result.path.where(
+            (HitTestEntry entry) => diagram.contains(entry.target),
+          ),
+          isEmpty,
+        );
+      },
+    );
   });
 }

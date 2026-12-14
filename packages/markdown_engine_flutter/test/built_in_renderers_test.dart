@@ -10,6 +10,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/built_in_mermaid.dart';
 import 'package:markdown_engine_flutter/src/built_in_mermaid_worker.dart';
+import 'package:markdown_engine_flutter/src/diagram_view.dart'
+    show
+        MarkdownDiagramViewport,
+        RenderMarkdownDiagramViewport,
+        controlRowMinHeight;
 import 'package:pele_dart/pele_dart.dart' show PelePalette;
 import 'package:tex_math_flutter/tex_math_flutter.dart'
     show
@@ -24,6 +29,120 @@ import 'package:vector_graphics/vector_graphics.dart' show VectorGraphic;
 /// The `#rrggbb` form a Mermaid palette writes for [color].
 String _hexRgb(Color color) =>
     '#${(color.toARGB32() & 0x00FFFFFF).toRadixString(16).padLeft(6, '0')}';
+
+/// A six-node left-to-right flowchart, about 730 px wide at its natural size
+/// under the default theme.
+const String _sixNodeFlowchart =
+    'flowchart LR\n'
+    '  A[Alpha] --> B[Bravo] --> C[Charlie] --> D[Delta] --> E[Echo] --> F[Foxtrot]\n';
+
+/// A twenty-node left-to-right chain: so wide and flat that at 420 px it
+/// fits at under a fifth of its size and is only a few pixels tall.
+final String _flatChain =
+    'flowchart LR\n  ${List<String>.generate(20, (int i) => 'N$i').join(' --> ')}\n';
+
+/// The insets of a diagram card under [theme]: the card padding plus the
+/// border width on every side.
+EdgeInsets _cardInsets(MarkdownThemeData theme) {
+  final MarkdownChromeMetrics chrome = theme.chromeMetrics;
+  return EdgeInsets.all(
+    chrome.mermaidCardPadding +
+        (chrome.cardBorderWidth > 0 ? chrome.cardBorderWidth : 0),
+  );
+}
+
+/// The fenced code block of a Mermaid diagram with [source].
+CodeBlockNode _mermaidNode(String source) =>
+    const MarkdownEngine().parse('```mermaid\n$source```\n').blocks.single
+        as CodeBlockNode;
+
+/// The compiled natural size of [source] under [theme], before the font
+/// scale.
+Size _logicalSize(String source, MarkdownThemeData theme) =>
+    (BuiltInMermaidCache.instance.renderSync(
+      source,
+      deriveMermaidTheme(theme),
+    ) as BuiltInMermaidSuccess).logicalSize;
+
+/// Pumps one built-in diagram of [source], [width] wide (unbounded when not
+/// finite), at the top-left of a bare host.
+Future<void> _pumpDiagram(
+  WidgetTester tester,
+  String source, {
+  required double width,
+  MarkdownThemeData theme = const MarkdownThemeData.light(),
+  MarkdownMermaidTapCallback? onTapMermaid,
+}) async {
+  final Widget diagram = BuiltInMermaidDiagram(
+    node: _mermaidNode(source),
+    theme: theme,
+    onTapMermaid: onTapMermaid,
+  );
+  await tester.pumpWidget(
+    Directionality(
+      textDirection: TextDirection.ltr,
+      child: Align(
+        alignment: Alignment.topLeft,
+        child: width.isFinite
+            ? SizedBox(width: width, child: diagram)
+            : UnconstrainedBox(
+                alignment: Alignment.topLeft,
+                constrainedAxis: Axis.vertical,
+                child: diagram,
+              ),
+      ),
+    ),
+  );
+}
+
+/// Where a built-in diagram sits on screen: its card, the card's inner area
+/// and the diagram as painted.
+final class _DiagramPlacement {
+  factory _DiagramPlacement.of(
+    WidgetTester tester,
+    Finder diagram, {
+    MarkdownThemeData theme = const MarkdownThemeData.light(),
+  }) {
+    final Rect card = tester.getRect(
+      find.descendant(of: diagram, matching: find.byType(DecoratedBox)).first,
+    );
+    final Finder graphic = find.descendant(
+      of: diagram,
+      matching: find.byType(VectorGraphic),
+    );
+    return _DiagramPlacement._(
+      card: card,
+      inner: _cardInsets(theme).deflateRect(card),
+      natural: tester.getSize(graphic),
+      painted: tester.getRect(graphic),
+    );
+  }
+
+  const _DiagramPlacement._({
+    required this.card,
+    required this.inner,
+    required this.natural,
+    required this.painted,
+  });
+
+  /// The card, border included.
+  final Rect card;
+
+  /// The card less its padding and border.
+  final Rect inner;
+
+  /// The size the diagram is laid out at.
+  final Size natural;
+
+  /// The diagram as painted, through every paint transform above it.
+  final Rect painted;
+
+  /// The painted horizontal scale.
+  double get scaleX => painted.width / natural.width;
+
+  /// The painted vertical scale.
+  double get scaleY => painted.height / natural.height;
+}
 
 void main() {
   setUp(() {
@@ -336,7 +455,7 @@ End of document.
     );
 
     testWidgets(
-      'constrains ultra-wide Mermaid diagrams cleanly with horizontal scroll',
+      'fits an ultra-wide Mermaid diagram to a narrow column at one scale, with no horizontal scroll',
       (WidgetTester tester) async {
         await tester.pumpWidget(
           const MaterialApp(
@@ -344,10 +463,7 @@ End of document.
               body: SizedBox(
                 width: 240.0,
                 height: 400.0,
-                child: MarkdownView(
-                  '```mermaid\nflowchart LR\n'
-                  '  A[Alpha] --> B[Bravo] --> C[Charlie] --> D[Delta] --> E[Echo] --> F[Foxtrot]\n```',
-                ),
+                child: MarkdownView('```mermaid\n$_sixNodeFlowchart```'),
               ),
             ),
           ),
@@ -356,17 +472,432 @@ End of document.
 
         expect(find.byType(VectorGraphic), findsOneWidget);
         expect(tester.takeException(), isNull);
+        final _DiagramPlacement placed = _DiagramPlacement.of(
+          tester,
+          find.byType(BuiltInMermaidDiagram),
+        );
+        // At its natural size the diagram is wider than 0.55 of the inner
+        // width, so only a full fit keeps it inside the card.
+        expect(placed.natural.width * 0.55, greaterThan(placed.inner.width));
+
+        expect(
+          tester.getSize(find.byType(MarkdownDiagramViewport)).width,
+          moreOrLessEquals(placed.inner.width),
+        );
+        expect(
+          placed.painted.width,
+          lessThanOrEqualTo(placed.inner.width + 0.5),
+        );
+        expect(
+          placed.painted.left,
+          greaterThanOrEqualTo(placed.inner.left - 0.5),
+        );
+        expect(
+          placed.painted.height,
+          moreOrLessEquals(placed.natural.height * placed.scaleX, epsilon: 0.5),
+        );
         expect(
           find.ancestor(
             of: find.byType(VectorGraphic),
             matching: find.byWidgetPredicate(
               (Widget w) =>
-                  w is SingleChildScrollView &&
-                  w.scrollDirection == Axis.horizontal,
+                  w is Scrollable &&
+                  axisDirectionToAxis(w.axisDirection) == Axis.horizontal,
             ),
           ),
-          findsOneWidget,
+          findsNothing,
         );
+        expect(
+          find.ancestor(
+            of: find.byType(VectorGraphic),
+            matching: find.byType(MarkdownHorizontalOverflowBox),
+          ),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'a wide Mermaid diagram fits the inner width of a list item, a quote, an alert and an open details block',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(420, 1400);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        String fenced(String prefix) => _sixNodeFlowchart
+            .split('\n')
+            .where((String line) => line.isNotEmpty)
+            .map((String line) => '$prefix$line\n')
+            .join();
+        final String source =
+            '- Item\n\n  ```mermaid\n${fenced('  ')}  ```\n\n'
+            '> ```mermaid\n${fenced('> ')}> ```\n\n'
+            '> [!NOTE]\n> ```mermaid\n${fenced('> ')}> ```\n\n'
+            '<details open>\n<summary>More</summary>\n\n'
+            '```mermaid\n${fenced('')}```\n\n</details>\n';
+        await tester.pumpWidget(
+          MaterialApp(home: Scaffold(body: MarkdownView(source))),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        final Finder diagrams = find.byType(BuiltInMermaidDiagram);
+        expect(diagrams, findsNWidgets(4));
+        for (int i = 0; i < 4; i++) {
+          final _DiagramPlacement placed = _DiagramPlacement.of(
+            tester,
+            diagrams.at(i),
+          );
+          final String reason = 'diagram $i, card ${placed.card}';
+          // Each card sits inside its container, narrower than the view.
+          expect(placed.card.left, greaterThan(0), reason: reason);
+          expect(placed.card.right, lessThanOrEqualTo(420), reason: reason);
+          expect(
+            placed.painted.left,
+            greaterThanOrEqualTo(placed.inner.left - 0.5),
+            reason: reason,
+          );
+          expect(
+            placed.painted.right,
+            lessThanOrEqualTo(placed.inner.right + 0.5),
+            reason: reason,
+          );
+          expect(
+            placed.painted.width,
+            moreOrLessEquals(placed.inner.width, epsilon: 0.5),
+            reason: reason,
+          );
+          expect(
+            placed.scaleY,
+            moreOrLessEquals(
+              placed.scaleX,
+              epsilon: 0.5 / placed.natural.height,
+            ),
+            reason: reason,
+          );
+        }
+      },
+    );
+
+    testWidgets(
+      'at zoom 1 a diagram narrower than its column paints at its natural size, centred, and a wider one at the fit, centred',
+      (WidgetTester tester) async {
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 600.0,
+                height: 400.0,
+                child: MarkdownView('```mermaid\nflowchart LR\n  A --> B\n```'),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final _DiagramPlacement narrow = _DiagramPlacement.of(
+          tester,
+          find.byType(BuiltInMermaidDiagram),
+        );
+        expect(narrow.natural.width, lessThan(narrow.inner.width / 2));
+        expect(narrow.painted.width, moreOrLessEquals(narrow.natural.width));
+        expect(narrow.painted.height, moreOrLessEquals(narrow.natural.height));
+        expect(
+          narrow.painted.center.dx,
+          moreOrLessEquals(narrow.inner.center.dx, epsilon: 0.5),
+        );
+        expect(
+          narrow.painted.center.dy,
+          moreOrLessEquals(narrow.inner.center.dy, epsilon: 0.5),
+        );
+
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 420.0,
+                height: 400.0,
+                child: MarkdownView('```mermaid\n$_sixNodeFlowchart```'),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final _DiagramPlacement wide = _DiagramPlacement.of(
+          tester,
+          find.byType(BuiltInMermaidDiagram),
+        );
+        expect(wide.natural.width, greaterThan(wide.inner.width));
+        expect(
+          wide.painted.width,
+          moreOrLessEquals(wide.inner.width, epsilon: 0.5),
+        );
+        expect(
+          wide.painted.center.dx,
+          moreOrLessEquals(wide.inner.center.dx, epsilon: 0.5),
+        );
+        expect(
+          wide.painted.center.dy,
+          moreOrLessEquals(wide.inner.center.dy, epsilon: 0.5),
+        );
+      },
+    );
+
+    testWidgets(
+      'a diagram card answers its intrinsic sizes and dry layout as replaced content',
+      (WidgetTester tester) async {
+        final EdgeInsets insets = _cardInsets(const MarkdownThemeData.light());
+        for (final double width in <double>[240, 420, double.infinity]) {
+          await _pumpDiagram(tester, _sixNodeFlowchart, width: width);
+          expect(tester.takeException(), isNull);
+          final RenderBox card = tester.renderObject<RenderBox>(
+            find.byType(BuiltInMermaidDiagram),
+          );
+          final Size natural = tester.getSize(find.byType(VectorGraphic));
+          final String reason = 'at width $width';
+          expect(
+            card.size.width,
+            width.isFinite ? width : natural.width + insets.horizontal,
+            reason: reason,
+          );
+          expect(
+            card.getMinIntrinsicWidth(double.infinity),
+            insets.horizontal,
+            reason: reason,
+          );
+          expect(
+            card.getMaxIntrinsicWidth(double.infinity),
+            moreOrLessEquals(natural.width + insets.horizontal),
+            reason: reason,
+          );
+          expect(
+            card.getMinIntrinsicHeight(width),
+            moreOrLessEquals(card.size.height),
+            reason: reason,
+          );
+          expect(
+            card.getMaxIntrinsicHeight(width),
+            moreOrLessEquals(card.size.height),
+            reason: reason,
+          );
+          expect(
+            card.getDryLayout(BoxConstraints(maxWidth: width)),
+            card.size,
+            reason: reason,
+          );
+          // The dry layout is constrained: a taller minimum raises the card.
+          final BoxConstraints taller = BoxConstraints(
+            maxWidth: width,
+            minHeight: card.size.height + 40,
+          );
+          expect(
+            card.getDryLayout(taller),
+            taller.constrain(card.size),
+            reason: reason,
+          );
+          expect(
+            card.getDryBaseline(
+              BoxConstraints(maxWidth: width),
+              TextBaseline.alphabetic,
+            ),
+            isNull,
+            reason: reason,
+          );
+        }
+
+        final Widget diagram = BuiltInMermaidDiagram(
+          node: _mermaidNode(_sixNodeFlowchart),
+          theme: const MarkdownThemeData.light(),
+        );
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: IntrinsicWidth(child: diagram),
+            ),
+          ),
+        );
+        expect(tester.takeException(), isNull);
+        expect(
+          tester.getSize(find.byType(BuiltInMermaidDiagram)).width,
+          moreOrLessEquals(
+            tester.getSize(find.byType(VectorGraphic)).width +
+                insets.horizontal,
+          ),
+        );
+      },
+    );
+
+    testWidgets(
+      'a diagram card a parent forces taller keeps the diagram centred, and one forced shorter clips the diagram to the card',
+      (WidgetTester tester) async {
+        Future<void> pumpForced(double height) => tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: 420,
+                height: height,
+                child: BuiltInMermaidDiagram(
+                  node: _mermaidNode(_sixNodeFlowchart),
+                  theme: const MarkdownThemeData.light(),
+                ),
+              ),
+            ),
+          ),
+        );
+        RenderMarkdownDiagramViewport viewport() =>
+            tester.renderObject<RenderMarkdownDiagramViewport>(
+              find.byType(MarkdownDiagramViewport),
+            );
+
+        await _pumpDiagram(tester, _sixNodeFlowchart, width: 420);
+        final _DiagramPlacement free = _DiagramPlacement.of(
+          tester,
+          find.byType(BuiltInMermaidDiagram),
+        );
+        expect(viewport(), isNot(paints..clipRect()));
+
+        await pumpForced(free.card.height + 120);
+        expect(tester.takeException(), isNull);
+        final _DiagramPlacement taller = _DiagramPlacement.of(
+          tester,
+          find.byType(BuiltInMermaidDiagram),
+        );
+        expect(taller.card.height, moreOrLessEquals(free.card.height + 120));
+        expect(
+          taller.painted.size.width,
+          moreOrLessEquals(free.painted.width, epsilon: 0.5),
+        );
+        expect(
+          taller.painted.size.height,
+          moreOrLessEquals(free.painted.height, epsilon: 0.5),
+        );
+        expect(
+          taller.painted.center.dx,
+          moreOrLessEquals(taller.inner.center.dx, epsilon: 0.5),
+        );
+        expect(
+          taller.painted.center.dy,
+          moreOrLessEquals(taller.inner.center.dy, epsilon: 0.5),
+        );
+        expect(viewport(), isNot(paints..clipRect()));
+
+        await pumpForced(free.card.height - free.painted.height / 2);
+        expect(tester.takeException(), isNull);
+        final _DiagramPlacement shorter = _DiagramPlacement.of(
+          tester,
+          find.byType(BuiltInMermaidDiagram),
+        );
+        expect(shorter.painted.height, greaterThan(shorter.inner.height + 4));
+        expect(
+          shorter.painted.center.dy,
+          moreOrLessEquals(shorter.inner.center.dy, epsilon: 0.5),
+        );
+        expect(
+          viewport(),
+          paints..clipRect(rect: Offset.zero & viewport().size),
+        );
+      },
+    );
+
+    testWidgets(
+      'a diagram sizes from its compiled size times the font scale, and fits when that size is wider than its column',
+      (WidgetTester tester) async {
+        final MarkdownThemeData theme = const MarkdownThemeData.light()
+            .copyWith(fontSize: 20);
+        final EdgeInsets insets = _cardInsets(theme);
+
+        const String small = 'flowchart LR\n  A --> B\n';
+        final Size smallLogical = _logicalSize(small, theme);
+        await _pumpDiagram(tester, small, width: 600, theme: theme);
+        final _DiagramPlacement smallPlaced = _DiagramPlacement.of(
+          tester,
+          find.byType(BuiltInMermaidDiagram),
+          theme: theme,
+        );
+        expect(
+          smallPlaced.painted.width,
+          moreOrLessEquals(smallLogical.width * 1.25, epsilon: 0.5),
+        );
+        expect(
+          smallPlaced.painted.height,
+          moreOrLessEquals(smallLogical.height * 1.25, epsilon: 0.5),
+        );
+
+        // A column the compiled width fits but the font-scaled width does not.
+        const String medium = 'flowchart LR\n  A[Start] --> B[End]\n';
+        final Size mediumLogical = _logicalSize(medium, theme);
+        final double inner = mediumLogical.width * 1.125;
+        await _pumpDiagram(
+          tester,
+          medium,
+          width: inner + insets.horizontal,
+          theme: theme,
+        );
+        final _DiagramPlacement mediumPlaced = _DiagramPlacement.of(
+          tester,
+          find.byType(BuiltInMermaidDiagram),
+          theme: theme,
+        );
+        expect(
+          mediumPlaced.painted.width,
+          moreOrLessEquals(inner, epsilon: 0.5),
+        );
+        expect(
+          mediumPlaced.painted.height,
+          moreOrLessEquals(
+            mediumLogical.height * inner / mediumLogical.width,
+            epsilon: 0.5,
+          ),
+        );
+      },
+    );
+
+    testWidgets(
+      'a diagram card with onTapMermaid is at least one control row tall, and one without is not raised',
+      (WidgetTester tester) async {
+        const MarkdownThemeData theme = MarkdownThemeData.light();
+        final double minHeight = controlRowMinHeight(theme.chromeMetrics);
+
+        await _pumpDiagram(
+          tester,
+          _flatChain,
+          width: 420,
+          onTapMermaid: (BuildContext context, MarkdownMermaidDiagram d) {},
+        );
+        final _DiagramPlacement withCallback = _DiagramPlacement.of(
+          tester,
+          find.byType(BuiltInMermaidDiagram),
+        );
+        expect(
+          withCallback.painted.height + _cardInsets(theme).vertical,
+          lessThan(minHeight - 4),
+        );
+        expect(withCallback.card.height, moreOrLessEquals(minHeight));
+        expect(
+          tester.getSize(find.byType(BuiltInMermaidDiagram)).height,
+          moreOrLessEquals(minHeight),
+        );
+        // The diagram is centred vertically in the taller viewport.
+        expect(
+          withCallback.painted.center.dy,
+          moreOrLessEquals(withCallback.inner.center.dy, epsilon: 0.5),
+        );
+
+        await _pumpDiagram(tester, _flatChain, width: 420);
+        final _DiagramPlacement withoutCallback = _DiagramPlacement.of(
+          tester,
+          find.byType(BuiltInMermaidDiagram),
+        );
+        expect(
+          withoutCallback.card.height,
+          moreOrLessEquals(
+            withoutCallback.painted.height + _cardInsets(theme).vertical,
+            epsilon: 0.5,
+          ),
+        );
+        expect(withoutCallback.card.height, lessThan(minHeight - 4));
       },
     );
 
@@ -507,7 +1038,7 @@ End of document.
         await tester.pumpAndSettle();
 
         expect(find.byType(VectorGraphic), findsOneWidget);
-        await tester.tap(find.byType(VectorGraphic));
+        await tester.tap(find.byType(BuiltInMermaidDiagram));
         await tester.pump();
 
         expect(tapped, hasLength(1));
@@ -549,7 +1080,7 @@ End of document.
         );
         await tester.pumpAndSettle();
 
-        await tester.tap(find.byType(VectorGraphic));
+        await tester.tap(find.byType(BuiltInMermaidDiagram));
         await tester.pump();
         expect(tapped, hasLength(1));
         expect(tapped.single.brightness, Brightness.dark);
@@ -709,7 +1240,7 @@ End of document.
           isNot(SystemMouseCursors.zoomIn),
         );
 
-        await tester.tap(find.byType(VectorGraphic));
+        await tester.tap(find.byType(BuiltInMermaidDiagram));
         await tester.pump();
         expect(tester.takeException(), isNull);
       },

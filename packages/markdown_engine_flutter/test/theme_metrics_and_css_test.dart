@@ -1568,14 +1568,6 @@ void main() {
                   m.copyWith(mermaidErrorBannerVerticalPadding: v),
             ),
             _doubleField(
-              'mermaidMinReadableScale',
-              0.55,
-              0.75,
-              (MarkdownChromeMetrics m) => m.mermaidMinReadableScale,
-              (MarkdownChromeMetrics m, double v) =>
-                  m.copyWith(mermaidMinReadableScale: v),
-            ),
-            _doubleField(
               'mermaidToolbarOffset',
               8.0,
               12.0,
@@ -1642,7 +1634,7 @@ void main() {
                   m.copyWith(mermaidControlSize: v),
             ),
           ];
-      expect(chromeFields, hasLength(89));
+      expect(chromeFields, hasLength(88));
       _verifyFieldContracts<MarkdownChromeMetrics>(
         className: 'MarkdownChromeMetrics',
         defaults: const MarkdownChromeMetrics(),

@@ -1790,6 +1790,11 @@ $tail
             'flowchart LR\n'
             '  A[Alpha] --> B[Bravo] --> C[Charlie] --> D[Delta] --> E[Echo]\n'
             '```\n\n'
+            // An invalid diagram shows its source in a sideways scroll view.
+            '```mermaid\n'
+            'not_a_valid_diagram_header\n'
+            '  A --> B\n'
+            '```\n\n'
             '| Col 1 | Col 2 | Col 3 |\n'
             '| :--- | :--- | :--- |\n'
             '| Wide cell \$a^2\$ | Second cell alpha | Third cell beta |\n\n'

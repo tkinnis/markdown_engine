@@ -11,6 +11,7 @@ import 'package:vector_graphics/vector_graphics_compat.dart';
 import 'built_in_mermaid_worker.dart';
 import 'delegates.dart' show MarkdownMermaidDiagram, MarkdownMermaidTapCallback;
 import 'design_values.dart';
+import 'diagram_view.dart';
 import 'fast_text.dart' show MarkdownRichText;
 import 'inline_renderer.dart' show MarkdownInteractiveAction;
 import 'theme.dart';
@@ -856,82 +857,93 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
     );
 
     final MarkdownChromeMetrics chrome = theme.chromeMetrics;
-    final Widget cardContent = Container(
-      width: double.infinity,
-      decoration: BoxDecoration(
-        color: _mermaidTheme.cardBackground,
-        borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
-        border: themeBorderAll(theme.border, chrome.cardBorderWidth),
-      ),
-      clipBehavior: Clip.antiAlias,
-      padding: chrome.mermaidCardPadding == 14.0
-          ? const EdgeInsets.all(14.0)
-          : EdgeInsets.all(chrome.mermaidCardPadding),
-      child: RepaintBoundary(
-        child: LayoutBuilder(
-          builder: (BuildContext ctx, BoxConstraints constraints) {
-            if (!constraints.hasBoundedWidth ||
-                constraints.maxWidth.isInfinite) {
-              return Center(
-                child: SizedBox.fromSize(size: targetSize, child: graphic),
-              );
-            }
-            final double availableWidth = constraints.maxWidth;
-            if (targetSize.width <= availableWidth) {
-              return Center(
-                child: SizedBox.fromSize(size: targetSize, child: graphic),
-              );
-            }
-            final double minReadableScale = chrome.mermaidMinReadableScale;
-            if (targetSize.width * minReadableScale <= availableWidth) {
-              return Center(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: SizedBox.fromSize(size: targetSize, child: graphic),
-                ),
-              );
-            }
-            return SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: SizedBox.fromSize(size: targetSize, child: graphic),
-            );
-          },
-        ),
-      ),
+    // One value for the card's padding and border, read by both the padding
+    // and the geometry, so the two cannot disagree.
+    final EdgeInsets insets = EdgeInsets.all(
+      chrome.mermaidCardPadding +
+          (themeDrawsLine(chrome.cardBorderWidth) ? chrome.cardBorderWidth : 0),
+    );
+    final double minHeight = widget.onTapMermaid != null
+        ? controlRowMinHeight(chrome)
+        : 0;
+    final Widget naturalGraphic = SizedBox.fromSize(
+      size: targetSize,
+      child: graphic,
     );
 
-    if (widget.onTapMermaid == null) {
-      return Semantics(
-        container: true,
-        label: result.semanticsLabel,
-        child: cardContent,
-      );
-    }
-
-    return MouseRegion(
-      cursor: SystemMouseCursors.zoomIn,
-      onEnter: (_) => _setHovered(true),
-      onExit: (_) => _setHovered(false),
-      child: Stack(
-        children: <Widget>[
-          Semantics(
-            container: true,
-            label: result.semanticsLabel,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => _invokeOnTapMermaid(result),
-              child: cardContent,
+    return MarkdownDiagramCardSizing(
+      natural: targetSize,
+      insets: insets,
+      minHeight: minHeight,
+      child: LayoutBuilder(
+        builder: (BuildContext ctx, BoxConstraints constraints) {
+          final DiagramCardGeometry card = resolveDiagramCardWithin(
+            constraints,
+            natural: targetSize,
+            insets: insets,
+            minHeight: minHeight,
+          );
+          final DiagramViewGeometry view = resolveDiagramView(
+            natural: targetSize,
+            viewport: card.viewport,
+            fitHeight: false,
+            state: DiagramViewState.fit,
+            maxZoom: 1,
+          );
+          final Widget cardContent = DecoratedBox(
+            decoration: BoxDecoration(
+              color: _mermaidTheme.cardBackground,
+              borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
+              border: themeBorderAll(theme.border, chrome.cardBorderWidth),
             ),
-          ),
-          if (_isHovered)
-            PositionedDirectional(
-              top: chrome.mermaidToolbarOffset,
-              end: chrome.mermaidToolbarOffset,
-              child: SelectionContainer.disabled(
-                child: _buildHoverToolbar(result),
+            child: Padding(
+              padding: insets,
+              child: RepaintBoundary(
+                child: MarkdownDiagramViewport(
+                  natural: targetSize,
+                  viewport: card.viewport,
+                  geometry: view,
+                  child: naturalGraphic,
+                ),
               ),
             ),
-        ],
+          );
+
+          if (widget.onTapMermaid == null) {
+            return Semantics(
+              container: true,
+              label: result.semanticsLabel,
+              child: cardContent,
+            );
+          }
+
+          return MouseRegion(
+            cursor: SystemMouseCursors.zoomIn,
+            onEnter: (_) => _setHovered(true),
+            onExit: (_) => _setHovered(false),
+            child: Stack(
+              children: <Widget>[
+                Semantics(
+                  container: true,
+                  label: result.semanticsLabel,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _invokeOnTapMermaid(result),
+                    child: cardContent,
+                  ),
+                ),
+                if (_isHovered)
+                  PositionedDirectional(
+                    top: chrome.mermaidToolbarOffset,
+                    end: chrome.mermaidToolbarOffset,
+                    child: SelectionContainer.disabled(
+                      child: _buildHoverToolbar(result),
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
       ),
     );
   }
