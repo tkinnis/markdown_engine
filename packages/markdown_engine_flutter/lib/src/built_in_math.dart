@@ -669,7 +669,7 @@ Widget buildBuiltInMathBlockWidget({
         alpha: chrome.mathBlockBackgroundAlpha,
       ),
       borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
-      border: Border.all(color: theme.border, width: chrome.cardBorderWidth),
+      border: themeBorderAll(theme.border, chrome.cardBorderWidth),
     ),
     child: Center(
       child: TexMathTheme(data: mathTheme, child: innerMath),

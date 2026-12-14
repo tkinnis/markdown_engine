@@ -4554,7 +4554,7 @@ final class RenderMarkdownParagraph extends RenderBox
       canvas.drawRect(offset & size, Paint()..color = bgColor);
     }
     final Color? barColor = _chrome.startBorderColor;
-    if (barColor != null && _chrome.startBorderWidth > 0.0) {
+    if (barColor != null && themeDrawsLine(_chrome.startBorderWidth)) {
       final double barX = textDirection == TextDirection.rtl
           ? offset.dx + size.width - _chrome.startBorderWidth
           : offset.dx;
@@ -7181,16 +7181,18 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
     if (_hasKeyboardFocus) {
       final MarkdownChromeMetrics cm = _theme.chromeMetrics;
       final double bw = cm.focusBorderWidth;
-      final double radius = _focusBorderRadius ?? cm.focusBorderRadius;
-      final Rect ringRect = (offset & size).deflate(bw * 0.5);
-      final Paint ringPaint = Paint()
-        ..color = _theme.accent
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = bw;
-      context.canvas.drawRRect(
-        RRect.fromRectAndRadius(ringRect, Radius.circular(radius)),
-        ringPaint,
-      );
+      if (themeDrawsLine(bw)) {
+        final double radius = _focusBorderRadius ?? cm.focusBorderRadius;
+        final Rect ringRect = (offset & size).deflate(bw * 0.5);
+        final Paint ringPaint = Paint()
+          ..color = _theme.accent
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = bw;
+        context.canvas.drawRRect(
+          RRect.fromRectAndRadius(ringRect, Radius.circular(radius)),
+          ringPaint,
+        );
+      }
     }
   }
 }

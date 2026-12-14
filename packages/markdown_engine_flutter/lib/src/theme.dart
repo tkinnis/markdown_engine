@@ -242,6 +242,49 @@ final class MarkdownAlertPalette {
   int get hashCode => Object.hash(note, tip, important, warning, caution);
 }
 
+/// The border side a theme width of [width] draws in [color].
+///
+/// A width of 0 draws no line: the side is [BorderSide.none], since Flutter
+/// paints a `BorderSide(width: 0)` as a hairline one physical pixel wide.
+BorderSide themeBorderSide(Color color, double width) => themeDrawsLine(width)
+    ? BorderSide(color: color, width: width)
+    : BorderSide.none;
+
+/// A [Border] whose four sides are the [themeBorderSide] of [color] and
+/// [width].
+///
+/// A width of 0 draws no line: every side is [BorderSide.none], since Flutter
+/// paints a `BorderSide(width: 0)` as a hairline one physical pixel wide.
+Border themeBorderAll(Color color, double width) =>
+    Border.fromBorderSide(themeBorderSide(color, width));
+
+/// A [TableBorder] whose outer and inner lines are the [themeBorderSide] of
+/// [color] and [width], with corners of [radius].
+///
+/// A width of 0 draws no line: the border keeps [radius] and has no sides,
+/// since Flutter paints a `BorderSide(width: 0)` as a hairline one physical
+/// pixel wide.
+TableBorder themeTableBorder(Color color, double width, BorderRadius radius) {
+  final BorderSide side = themeBorderSide(color, width);
+  return TableBorder(
+    top: side,
+    right: side,
+    bottom: side,
+    left: side,
+    horizontalInside: side,
+    verticalInside: side,
+    borderRadius: radius,
+  );
+}
+
+/// Whether a painter strokes a line of the theme width [width].
+///
+/// A width of 0 draws no line: a painter skips the stroke when this is false,
+/// since Flutter paints a `Paint` whose `strokeWidth` is 0 as a hairline one
+/// physical pixel wide. The border helpers and every painter that draws a
+/// theme width read this one test.
+bool themeDrawsLine(double width) => width > 0;
+
 /// Spacing, border-width, rule, and callout geometry for block-level Markdown
 /// elements (headings, thematic breaks, blockquotes, alerts, definition lists,
 /// and footnote sections).
@@ -314,6 +357,8 @@ final class MarkdownBlockMetrics {
   final double thematicBreakThickness;
 
   /// Thickness of the leading accent bar on blockquotes.
+  ///
+  /// A width of 0 draws no line.
   final double blockquoteBorderWidth;
 
   /// Inner leading padding between the blockquote accent bar and content.
@@ -330,6 +375,8 @@ final class MarkdownBlockMetrics {
   final double blockquoteFallbackAlpha;
 
   /// Thickness of the leading accent bar on GitHub alerts.
+  ///
+  /// A width of 0 draws no line.
   final double alertBorderWidth;
 
   /// Trailing corner radius on GitHub alert callout containers.
@@ -376,6 +423,8 @@ final class MarkdownBlockMetrics {
   final double definitionTopSpacing;
 
   /// Width of the leading vertical accent bar on definition descriptions.
+  ///
+  /// A width of 0 draws no line.
   final double definitionBarWidth;
 
   /// Leading inner padding between the definition bar and description blocks.
@@ -874,12 +923,16 @@ final class MarkdownListMetrics {
   final double checkboxBorderRadius;
 
   /// Base border stroke width of GFM task-list checkboxes.
+  ///
+  /// A width of 0 draws no line.
   final double checkboxBorderWidth;
 
   /// Base font size of the checkmark glyph inside widget-rendered checkboxes.
   final double checkboxGlyphFontSize;
 
   /// Base stroke width of the checkmark path inside canvas-rendered checkboxes.
+  ///
+  /// A width of 0 draws no line.
   final double checkboxStrokeWidth;
 
   /// Whether task checkbox, unordered marker box, and marker gap dimensions
@@ -1102,6 +1155,8 @@ final class MarkdownTableMetrics {
   final double minColumnWidth;
 
   /// Stroke width of outer and interior table grid borders.
+  ///
+  /// A width of 0 draws no line.
   final double borderWidth;
 
   /// Corner radius of widget-rendered tables.
@@ -1325,9 +1380,13 @@ final class MarkdownChromeMetrics {
   final double cardBorderRadius;
 
   /// Border width shared by card containers and header dividers.
+  ///
+  /// A width of 0 draws no line.
   final double cardBorderWidth;
 
   /// Border width of the keyboard focus ring on interactive Markdown actions.
+  ///
+  /// A width of 0 draws no line.
   final double focusBorderWidth;
 
   /// Default corner radius of the keyboard focus ring on interactive actions.
@@ -1486,9 +1545,13 @@ final class MarkdownChromeMetrics {
   final double kbdBorderRadius;
 
   /// Top, left, and right border width of `<kbd>` keycaps.
+  ///
+  /// A width of 0 draws no line.
   final double kbdBorderWidth;
 
   /// Bottom border width giving `<kbd>` keycaps depth.
+  ///
+  /// A width of 0 draws no line.
   final double kbdBottomBorderWidth;
 
   /// Horizontal inner padding of fallback inline math chips.

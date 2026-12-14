@@ -2414,7 +2414,7 @@ Widget _buildFrontmatterCard(FrontmatterNode node, MarkdownThemeData theme) {
           alpha: chrome.frontmatterBackgroundAlpha,
         ),
         borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
-        border: Border.all(color: theme.border, width: chrome.cardBorderWidth),
+        border: themeBorderAll(theme.border, chrome.cardBorderWidth),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -3079,10 +3079,7 @@ final class _MarkdownCodeBlockState extends State<_MarkdownCodeBlock> {
             ),
       decoration: BoxDecoration(
         border: Border(
-          bottom: BorderSide(
-            color: theme.border,
-            width: chrome.cardBorderWidth,
-          ),
+          bottom: themeBorderSide(theme.border, chrome.cardBorderWidth),
         ),
       ),
       child: Row(
@@ -3173,7 +3170,7 @@ final class _MarkdownCodeBlockState extends State<_MarkdownCodeBlock> {
       decoration: BoxDecoration(
         color: theme.codeBackground,
         borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
-        border: Border.all(color: theme.border, width: chrome.cardBorderWidth),
+        border: themeBorderAll(theme.border, chrome.cardBorderWidth),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3313,9 +3310,9 @@ Widget _buildBlockQuote(
     decoration: BoxDecoration(
       color: theme.effectiveBlockquoteBackground,
       border: BorderDirectional(
-        start: BorderSide(
-          color: theme.effectiveBlockquoteBorder,
-          width: bm.blockquoteBorderWidth,
+        start: themeBorderSide(
+          theme.effectiveBlockquoteBorder,
+          bm.blockquoteBorderWidth,
         ),
       ),
     ),
@@ -3420,7 +3417,7 @@ Widget _buildAlert(
                 bottomEnd: Radius.circular(bm.alertBorderRadius),
               ),
         border: BorderDirectional(
-          start: BorderSide(color: colors.border, width: bm.alertBorderWidth),
+          start: themeBorderSide(colors.border, bm.alertBorderWidth),
         ),
       ),
       child: Column(
@@ -3694,9 +3691,9 @@ Widget _buildListItem(
                 decoration: BoxDecoration(
                   color: checked ? theme.accent : const Color(0x00000000),
                   borderRadius: BorderRadius.circular(borderRadius),
-                  border: Border.all(
-                    color: checked ? theme.accent : theme.muted,
-                    width: borderWidth,
+                  border: themeBorderAll(
+                    checked ? theme.accent : theme.muted,
+                    borderWidth,
                   ),
                 ),
                 child: checked
@@ -3984,10 +3981,10 @@ Widget _buildTable(
     tableWidget = Table(
       defaultColumnWidth: const IntrinsicColumnWidth(),
       defaultVerticalAlignment: TableCellVerticalAlignment.middle,
-      border: TableBorder.all(
-        color: theme.effectiveTableBorder,
-        width: tm.borderWidth,
-        borderRadius: tm.borderRadius == 6.0
+      border: themeTableBorder(
+        theme.effectiveTableBorder,
+        tm.borderWidth,
+        tm.borderRadius == 6.0
             ? _defaultTableBorderRadius
             : BorderRadius.circular(tm.borderRadius),
       ),
@@ -4217,7 +4214,7 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
       width: double.infinity,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
-        border: Border.all(color: theme.border, width: chrome.cardBorderWidth),
+        border: themeBorderAll(theme.border, chrome.cardBorderWidth),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -4373,7 +4370,7 @@ Widget _buildFigureBlock(
         : EdgeInsets.all(chrome.figurePadding),
     decoration: BoxDecoration(
       borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
-      border: Border.all(color: theme.border, width: chrome.cardBorderWidth),
+      border: themeBorderAll(theme.border, chrome.cardBorderWidth),
     ),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.center,
@@ -4461,7 +4458,7 @@ Widget _buildMathBlock(
           alpha: chrome.mathBlockBackgroundAlpha,
         ),
         borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
-        border: Border.all(color: theme.border, width: chrome.cardBorderWidth),
+        border: themeBorderAll(theme.border, chrome.cardBorderWidth),
       ),
       child: Center(
         child: SingleChildScrollView(
@@ -4612,10 +4609,7 @@ Widget _buildDefinitionGroup(
             padding: contentPadding,
             decoration: BoxDecoration(
               border: BorderDirectional(
-                start: BorderSide(
-                  color: theme.border,
-                  width: bm.definitionBarWidth,
-                ),
+                start: themeBorderSide(theme.border, bm.definitionBarWidth),
               ),
             ),
             child: _buildBlockColumn(context, def, renderContext),

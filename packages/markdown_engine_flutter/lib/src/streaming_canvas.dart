@@ -3456,7 +3456,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         final double originX = topLeft.dx + shiftDx;
         final Rect outerRect = Rect.fromLTWH(originX, topLeft.dy, drawW, drawH);
         canvas.drawRect(outerRect, styles.quoteBgPaint);
-        if (barW > 0.0) {
+        if (themeDrawsLine(barW)) {
           final double barX = _textDirection == TextDirection.rtl
               ? originX + drawW - barW
               : originX;
@@ -3570,19 +3570,20 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
             if (item.taskChecked) {
               canvas.drawRRect(rrect, styles.accentFillPaint);
             }
-            canvas.drawRRect(
-              rrect,
-              item.taskChecked
-                  ? styles.accentStrokePaint
-                  : styles.mutedStrokePaint,
-            );
-            if (item.taskChecked) {
+            final Paint? boxStroke = item.taskChecked
+                ? styles.accentStrokePaint
+                : styles.mutedStrokePaint;
+            if (boxStroke != null) {
+              canvas.drawRRect(rrect, boxStroke);
+            }
+            final Paint? checkStroke = styles.checkmarkStrokePaint;
+            if (item.taskChecked && checkStroke != null) {
               final double s = item.checkboxSize / 16.0;
               final Path checkPath = Path()
                 ..moveTo(bx + 4.0 * s, by + 8.3 * s)
                 ..lineTo(bx + 6.9 * s, by + 11.2 * s)
                 ..lineTo(bx + 12.2 * s, by + 5.2 * s);
-              canvas.drawPath(checkPath, styles.checkmarkStrokePaint);
+              canvas.drawPath(checkPath, checkStroke);
             }
           } else if (item.bulletShape != null) {
             final BulletGeometry geometry = item.bulletGeometry!;
@@ -3658,8 +3659,9 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
           Radius.circular(cm.cardBorderRadius),
         );
         canvas.drawRRect(outerRRect, styles.codeBgPaint);
-        if (bw > 0.0) {
-          canvas.drawRRect(outerRRect, styles.borderStrokePaint);
+        final Paint? cardStroke = styles.borderStrokePaint;
+        if (cardStroke != null) {
+          canvas.drawRRect(outerRRect, cardStroke);
         }
 
         canvas.drawRRect(
@@ -3695,7 +3697,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         );
 
         final double headerLineY = topLeft.dy + bw + layout.headerHeight;
-        if (bw > 0.0) {
+        if (themeDrawsLine(bw)) {
           canvas.drawRect(
             Rect.fromLTWH(
               topLeft.dx + bw,
@@ -3775,8 +3777,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
           );
         }
         final double tx = topLeft.dx + layout.tableStartX + shiftDx;
-        final Paint borderPaint = styles.tableBorderStrokePaint;
-        final double bw = styles.theme.tableMetrics.borderWidth;
+        final Paint? borderPaint = styles.tableBorderStrokePaint;
 
         for (int r = 0; r < layout.rows.length; r++) {
           final _CanvasTableRowLayout row = layout.rows[r];
@@ -3800,7 +3801,8 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
           }
         }
 
-        if (bw > 0.0) {
+        if (borderPaint != null) {
+          final double bw = borderPaint.strokeWidth;
           final double halfBw = bw * 0.5;
           canvas.drawRect(
             Rect.fromLTWH(
@@ -4184,18 +4186,36 @@ final class _ResolvedCanvasStyles {
     ..isAntiAlias = false;
 
   Paint? _borderStrokePaint;
-  Paint get borderStrokePaint => _borderStrokePaint ??= Paint()
-    ..color = theme.border
-    ..style = PaintingStyle.stroke
-    ..isAntiAlias = false
-    ..strokeWidth = theme.chromeMetrics.cardBorderWidth;
+
+  /// The stroke of a card's border, or null when the card border width
+  /// draws no line.
+  Paint? get borderStrokePaint {
+    final double width = theme.chromeMetrics.cardBorderWidth;
+    if (themeDrawsLine(width)) {
+      return _borderStrokePaint ??= Paint()
+        ..color = theme.border
+        ..style = PaintingStyle.stroke
+        ..isAntiAlias = false
+        ..strokeWidth = width;
+    }
+    return null;
+  }
 
   Paint? _tableBorderStrokePaint;
-  Paint get tableBorderStrokePaint => _tableBorderStrokePaint ??= Paint()
-    ..color = theme.effectiveTableBorder
-    ..style = PaintingStyle.stroke
-    ..isAntiAlias = false
-    ..strokeWidth = theme.tableMetrics.borderWidth;
+
+  /// The stroke of a table's grid, or null when the table border width
+  /// draws no line.
+  Paint? get tableBorderStrokePaint {
+    final double width = theme.tableMetrics.borderWidth;
+    if (themeDrawsLine(width)) {
+      return _tableBorderStrokePaint ??= Paint()
+        ..color = theme.effectiveTableBorder
+        ..style = PaintingStyle.stroke
+        ..isAntiAlias = false
+        ..strokeWidth = width;
+    }
+    return null;
+  }
 
   Paint? _codeBgPaint;
   Paint get codeBgPaint =>
@@ -4221,21 +4241,39 @@ final class _ResolvedCanvasStyles {
   Paint get accentFillPaint =>
       _accentFillPaint ??= Paint()..color = theme.accent;
 
+  double get _checkboxBorderWidth =>
+      theme.listMetrics.checkboxBorderWidth *
+      theme.listMetrics.scaleFactorFor(theme.fontSize);
+
   Paint? _accentStrokePaint;
-  Paint get accentStrokePaint => _accentStrokePaint ??= Paint()
-    ..color = theme.accent
-    ..style = PaintingStyle.stroke
-    ..strokeWidth =
-        theme.listMetrics.checkboxBorderWidth *
-        theme.listMetrics.scaleFactorFor(theme.fontSize);
+
+  /// The border stroke of a checked task box, or null when the checkbox
+  /// border width draws no line.
+  Paint? get accentStrokePaint {
+    final double width = _checkboxBorderWidth;
+    if (themeDrawsLine(width)) {
+      return _accentStrokePaint ??= Paint()
+        ..color = theme.accent
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = width;
+    }
+    return null;
+  }
 
   Paint? _mutedStrokePaint;
-  Paint get mutedStrokePaint => _mutedStrokePaint ??= Paint()
-    ..color = theme.muted
-    ..style = PaintingStyle.stroke
-    ..strokeWidth =
-        theme.listMetrics.checkboxBorderWidth *
-        theme.listMetrics.scaleFactorFor(theme.fontSize);
+
+  /// The border stroke of an unchecked task box, or null when the checkbox
+  /// border width draws no line.
+  Paint? get mutedStrokePaint {
+    final double width = _checkboxBorderWidth;
+    if (themeDrawsLine(width)) {
+      return _mutedStrokePaint ??= Paint()
+        ..color = theme.muted
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = width;
+    }
+    return null;
+  }
 
   Paint? _bulletPaint;
 
@@ -4244,14 +4282,23 @@ final class _ResolvedCanvasStyles {
   Paint get bulletPaint => _bulletPaint ??= Paint()..color = theme.muted;
 
   Paint? _checkmarkStrokePaint;
-  Paint get checkmarkStrokePaint => _checkmarkStrokePaint ??= Paint()
-    ..color = theme.effectiveTaskCheckColor
-    ..style = PaintingStyle.stroke
-    ..strokeWidth =
+
+  /// The stroke of a checked task box's mark, or null when the checkmark
+  /// stroke width draws no line.
+  Paint? get checkmarkStrokePaint {
+    final double width =
         theme.listMetrics.checkboxStrokeWidth *
-        theme.listMetrics.scaleFactorFor(theme.fontSize)
-    ..strokeCap = StrokeCap.round
-    ..strokeJoin = StrokeJoin.round;
+        theme.listMetrics.scaleFactorFor(theme.fontSize);
+    if (themeDrawsLine(width)) {
+      return _checkmarkStrokePaint ??= Paint()
+        ..color = theme.effectiveTaskCheckColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = width
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round;
+    }
+    return null;
+  }
 
   Paint? _tableHeaderBgPaint;
   Paint get tableHeaderBgPaint => _tableHeaderBgPaint ??= Paint()

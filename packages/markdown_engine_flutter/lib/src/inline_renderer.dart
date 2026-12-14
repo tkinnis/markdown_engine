@@ -146,9 +146,9 @@ final class _MarkdownInteractiveActionState
                         (widget.focusBorderRadius == 4.0
                             ? const BorderRadius.all(Radius.circular(4.0))
                             : BorderRadius.circular(widget.focusBorderRadius)),
-                    border: Border.all(
-                      color: widget.focusBorderColor,
-                      width: widget.focusBorderWidth,
+                    border: themeBorderAll(
+                      widget.focusBorderColor,
+                      widget.focusBorderWidth,
                     ),
                   )
                 : const BoxDecoration(),
@@ -2658,21 +2658,12 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
               color: theme.codeBackground,
               borderRadius: BorderRadius.circular(chrome.kbdBorderRadius),
               border: Border(
-                top: BorderSide(
-                  color: theme.border,
-                  width: chrome.kbdBorderWidth,
-                ),
-                left: BorderSide(
-                  color: theme.border,
-                  width: chrome.kbdBorderWidth,
-                ),
-                right: BorderSide(
-                  color: theme.border,
-                  width: chrome.kbdBorderWidth,
-                ),
-                bottom: BorderSide(
-                  color: theme.border,
-                  width: chrome.kbdBottomBorderWidth,
+                top: themeBorderSide(theme.border, chrome.kbdBorderWidth),
+                left: themeBorderSide(theme.border, chrome.kbdBorderWidth),
+                right: themeBorderSide(theme.border, chrome.kbdBorderWidth),
+                bottom: themeBorderSide(
+                  theme.border,
+                  chrome.kbdBottomBorderWidth,
                 ),
               ),
             ),
@@ -3729,10 +3720,7 @@ final class _ImagePlaceholderCard extends StatelessWidget {
           decoration: BoxDecoration(
             color: theme.codeBackground,
             borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
-            border: Border.all(
-              color: theme.border,
-              width: chrome.cardBorderWidth,
-            ),
+            border: themeBorderAll(theme.border, chrome.cardBorderWidth),
           ),
           child: Wrap(
             spacing: chrome.imagePlaceholderWrapSpacing,

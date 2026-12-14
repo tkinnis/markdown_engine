@@ -1,6 +1,8 @@
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
+import 'theme.dart' show themeDrawsLine;
+
 /// Placement metadata for a single active cell inside [MarkdownSpanTable].
 @immutable
 final class MarkdownSpanTableCell {
@@ -732,7 +734,7 @@ final class RenderMarkdownSpanTable extends RenderBox
 
     // 3. Interior horizontal dividers, per-row vertical dividers, and outer
     // border on a fresh Canvas obtained after child painting.
-    if (_borderWidth > 0.0) {
+    if (themeDrawsLine(_borderWidth)) {
       final Canvas borderCanvas = context.canvas;
       final Paint borderPaint = Paint()
         ..color = _borderColor

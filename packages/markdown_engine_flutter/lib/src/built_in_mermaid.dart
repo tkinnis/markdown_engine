@@ -861,7 +861,7 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
       decoration: BoxDecoration(
         color: _mermaidTheme.cardBackground,
         borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
-        border: Border.all(color: theme.border, width: chrome.cardBorderWidth),
+        border: themeBorderAll(theme.border, chrome.cardBorderWidth),
       ),
       clipBehavior: Clip.antiAlias,
       padding: chrome.mermaidCardPadding == 14.0
@@ -978,10 +978,7 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
               alpha: chrome.mermaidToolbarBackgroundAlpha,
             ),
             borderRadius: BorderRadius.circular(999.0),
-            border: Border.all(
-              color: theme.border,
-              width: chrome.cardBorderWidth,
-            ),
+            border: themeBorderAll(theme.border, chrome.cardBorderWidth),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -1042,10 +1039,7 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
           decoration: BoxDecoration(
             color: _mermaidTheme.cardBackground,
             borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
-            border: Border.all(
-              color: theme.border,
-              width: chrome.cardBorderWidth,
-            ),
+            border: themeBorderAll(theme.border, chrome.cardBorderWidth),
           ),
           child: Center(
             child: Text(
@@ -1079,10 +1073,7 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
         decoration: BoxDecoration(
           color: theme.codeBackground,
           borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
-          border: Border.all(
-            color: theme.border,
-            width: chrome.cardBorderWidth,
-          ),
+          border: themeBorderAll(theme.border, chrome.cardBorderWidth),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1104,9 +1095,9 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
                         ),
                   decoration: BoxDecoration(
                     border: Border(
-                      bottom: BorderSide(
-                        color: theme.border,
-                        width: chrome.cardBorderWidth,
+                      bottom: themeBorderSide(
+                        theme.border,
+                        chrome.cardBorderWidth,
                       ),
                     ),
                   ),
@@ -1216,10 +1207,7 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
         decoration: BoxDecoration(
           color: theme.codeBackground,
           borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
-          border: Border.all(
-            color: theme.border,
-            width: chrome.cardBorderWidth,
-          ),
+          border: themeBorderAll(theme.border, chrome.cardBorderWidth),
         ),
         clipBehavior: Clip.antiAlias,
         child: Column(
@@ -1237,10 +1225,7 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
                     ),
               decoration: BoxDecoration(
                 border: Border(
-                  bottom: BorderSide(
-                    color: theme.border,
-                    width: chrome.cardBorderWidth,
-                  ),
+                  bottom: themeBorderSide(theme.border, chrome.cardBorderWidth),
                 ),
               ),
               child: Row(
@@ -1321,10 +1306,7 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
                 decoration: BoxDecoration(
                   color: warningBg,
                   border: Border(
-                    top: BorderSide(
-                      color: theme.border,
-                      width: chrome.cardBorderWidth,
-                    ),
+                    top: themeBorderSide(theme.border, chrome.cardBorderWidth),
                   ),
                 ),
                 child: Text(
