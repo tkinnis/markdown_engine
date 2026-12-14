@@ -5,6 +5,7 @@ import 'package:markdown_engine/src/ast.dart'
     show createShiftedHtmlBlockNode, htmlBlockLiteralMapOf, rebindMatchedBlock;
 import 'package:markdown_engine/src/html_block_parser.dart'
     show parseHtmlBlockFragment;
+import 'package:markdown_engine/src/incremental.dart' show fellBackToFullParse;
 import 'package:test/test.dart';
 
 const MarkdownEngine _engine = MarkdownEngine();
@@ -70,8 +71,14 @@ List<MarkdownInlineNode> _inlinesOf(MarkdownInlineNode node) => switch (node) {
   StrongNode(:final List<MarkdownInlineNode> children) ||
   EmphasisNode(:final List<MarkdownInlineNode> children) ||
   StrikethroughNode(:final List<MarkdownInlineNode> children) ||
+  HighlightNode(:final List<MarkdownInlineNode> children) ||
+  SubscriptNode(:final List<MarkdownInlineNode> children) ||
+  SuperscriptNode(:final List<MarkdownInlineNode> children) ||
   LinkNode(:final List<MarkdownInlineNode> children) ||
-  ImageNode(:final List<MarkdownInlineNode> children) => children,
+  ImageNode(:final List<MarkdownInlineNode> children) ||
+  KbdInlineNode(:final List<MarkdownInlineNode> children) ||
+  AbbrInlineNode(:final List<MarkdownInlineNode> children) ||
+  AnchorInlineNode(:final List<MarkdownInlineNode> children) => children,
   _ => const <MarkdownInlineNode>[],
 };
 
@@ -91,9 +98,10 @@ void _expectSameInlineSpans(
   }
 }
 
-/// Every block of [a], and every block and inline node inside it, HTML
-/// blocks' converted blocks included, has the type and span of the node at
-/// its place in [b]; each HTML block has the literal map of its counterpart.
+/// Every block of [a], and every block, table cell and inline node inside
+/// it, HTML blocks' converted blocks included, has the type and span of the
+/// node at its place in [b]; each HTML block has the literal map of its
+/// counterpart.
 void _expectSameSpans(
   List<MarkdownBlockNode> a,
   List<MarkdownBlockNode> b,
@@ -113,12 +121,27 @@ void _expectSameSpans(
         _expectSameSpans(x.resolvedBlocks, y.resolvedBlocks, at);
       case BlockQuoteNode():
         _expectSameSpans(x.children, (y as BlockQuoteNode).children, at);
+      case AlertNode():
+        _expectSameSpans(x.children, (y as AlertNode).children, at);
+      case TableNode():
+        y as TableNode;
+        _expectSameCells(x.headers, y.headers, '$at/head');
+        expect(x.rows.length, y.rows.length, reason: at);
+        for (int r = 0; r < x.rows.length; r++) {
+          _expectSameCells(x.rows[r], y.rows[r], '$at/row$r');
+        }
       case AlignedBlockNode():
         _expectSameSpans(x.children, (y as AlignedBlockNode).children, at);
       case ListNode():
         _expectSameSpans(x.items, (y as ListNode).items, at);
       case ListItemNode():
         _expectSameSpans(x.children, (y as ListItemNode).children, at);
+      case FootnoteDefinitionNode():
+        _expectSameSpans(
+          x.children,
+          (y as FootnoteDefinitionNode).children,
+          at,
+        );
       case ParagraphNode():
         _expectSameInlineSpans(x.children, (y as ParagraphNode).children, at);
       case HeadingNode():
@@ -129,7 +152,190 @@ void _expectSameSpans(
   }
 }
 
+/// Every cell of [a] has the span of the cell at its place in [b], and so
+/// does every inline node inside it.
+void _expectSameCells(
+  List<TableCellNode> a,
+  List<TableCellNode> b,
+  String path,
+) {
+  expect(a.length, b.length, reason: path);
+  for (int i = 0; i < a.length; i++) {
+    expect(a[i].span, b[i].span, reason: '$path/$i');
+    _expectSameInlineSpans(a[i].children, b[i].children, '$path/$i');
+  }
+}
+
+/// How the document after an edit is built from the one before it.
+enum _Route {
+  /// The windowed incremental parse of a previous document whose outline
+  /// and rendered text have been read.
+  warm,
+
+  /// The windowed incremental parse of a previous document nobody read.
+  cold,
+
+  /// A full parse paired with the previous document by [reconcileBlockIds].
+  reconciled,
+
+  /// The incremental parse of a previous document holding a footnote, which
+  /// parses the whole document and carries each block outside the edit from
+  /// the previous document.
+  carried,
+}
+
+/// Replaces `[at, oldEnd)` of [before] with [insert] along [route] under
+/// [options], checks that the edit took that route, and checks that every
+/// block, cell and inline span of the result equals a fresh parse's and
+/// that the result equals the fresh parse once its ids are paired.
+///
+/// When [carriedIndex] is given, the carried route resolves the top-level
+/// block at that index through the previous document's block there.
+void _expectEditMatchesFresh(
+  _Route route,
+  String before,
+  int at,
+  int oldEnd,
+  String insert,
+  MarkdownOptions options, {
+  int? carriedIndex,
+}) {
+  final String after =
+      before.substring(0, at) + insert + before.substring(oldEnd);
+  final MarkdownDocument prev = _engine.parse(before, options: options);
+  if (route != _Route.cold) {
+    expect(prev.outline, isNotNull);
+    for (final MarkdownBlockNode b in prev.blocks) {
+      expect(prev.renderedTextOf(b), isNotNull);
+    }
+  }
+  final MarkdownDocument result;
+  if (route == _Route.reconciled) {
+    result = reconcileBlockIds(prev, _engine.parse(after, options: options));
+    // An unchanged neighbour pairs with its previous block and keeps that
+    // block's content identity.
+    expect(
+      result.blocks.any(
+        (MarkdownBlockNode b) => prev.blocks.any(
+          (MarkdownBlockNode p) =>
+              identical(p.contentIdentity, b.contentIdentity),
+        ),
+      ),
+      isTrue,
+      reason: 'the full parse pairs with the previous document',
+    );
+  } else {
+    final IncrementalParseResult r = _parser.parseIncremental(
+      after,
+      previousDocument: prev,
+      editStartOffset: at,
+      editOldEndOffset: oldEnd,
+      editNewEndOffset: at + insert.length,
+    );
+    if (route == _Route.carried) {
+      expect(prev.footnotes, isNotEmpty);
+      expect(
+        fellBackToFullParse(r),
+        isTrue,
+        reason: 'the edit takes the full parse that carries blocks',
+      );
+      if (carriedIndex != null) {
+        final MarkdownBlockNode was = prev.blocks[carriedIndex];
+        final MarkdownBlockNode now = r.document.blocks[carriedIndex];
+        expect(now.blockId, was.blockId);
+        expect(
+          identical(now.contentIdentity, was.contentIdentity),
+          isTrue,
+          reason: 'the block outside the edit is carried',
+        );
+      }
+    } else {
+      expect(
+        r.reusedBlockCount,
+        greaterThan(0),
+        reason: 'the edit takes the windowed path',
+      );
+    }
+    result = r.document;
+  }
+  final MarkdownDocument fresh = _engine.parse(after, options: options);
+  expect(result.source, after);
+  expect(result.toHtml(), fresh.toHtml());
+  _expectSameSpans(result.blocks, fresh.blocks, 'blocks');
+  _expectSameSpans(result.footnotes, fresh.footnotes, 'footnotes');
+  expect(result == reconcileBlockIds(result, fresh), isTrue);
+}
+
 void main() {
+  group(
+    'an edit inside or around a container gives a fresh parse\'s spans',
+    () {
+      const MarkdownOptions github = MarkdownOptions.github();
+
+      /// Each container sits between two paragraphs, so an edit to one of them
+      /// leaves blocks to reuse.
+      const Map<String, String> containers = <String, String>{
+        'a quoted paragraph': '> a *b* c\n> d `e` f\n',
+        'a listed paragraph': '- a *b* c\n  d `e` f\n',
+        'a quoted table': '> | a | *b* |\n> | - | - |\n> | c `d` | e |\n',
+        'a quoted HTML block': '> <div>\n> a <img src="i.png">\n> </div>\n',
+      };
+
+      for (final MapEntry<String, String> c in containers.entries) {
+        for (final _Route route in _Route.values) {
+          // A footnote sends every edit through the full parse that carries
+          // blocks.
+          final String before = route == _Route.carried
+              ? 'Lead xx[^n]\n\n${c.value}\nTail yy\n\n[^n]: Note.\n'
+              : 'Lead xx\n\n${c.value}\nTail yy\n';
+          final int body = before.indexOf(c.value);
+          final int lastLine =
+              body + c.value.lastIndexOf('\n', c.value.length - 2) + 1;
+          final int inside = before.indexOf('a ', body) + 1;
+          final int tail = before.indexOf('yy');
+          // Each edit is (name, start, old end, insert, whether the container
+          // lies outside it).
+          final List<(String, int, int, String, bool)>
+          edits = <(String, int, int, String, bool)>[
+            ('above', 5, 7, 'zz\nmore', true),
+            ('inside', inside, inside, 'x', false),
+            ('below', tail, tail + 2, 'z\nw', true),
+            if (c.value.startsWith('>')) ...<(String, int, int, String, bool)>[
+              ('to the first line\'s prefix', body + 1, body + 1, ' ', false),
+              (
+                'to the last line\'s prefix',
+                lastLine + 1,
+                lastLine + 1,
+                ' ',
+                false,
+              ),
+            ] else
+              (
+                'to the continuation line\'s indent',
+                lastLine,
+                lastLine,
+                ' ',
+                false,
+              ),
+          ];
+          for (final (String, int, int, String, bool) e in edits) {
+            test('${c.key}, an edit ${e.$1} (${route.name})', () {
+              _expectEditMatchesFresh(
+                route,
+                before,
+                e.$2,
+                e.$3,
+                e.$4,
+                github,
+                carriedIndex: e.$5 ? 1 : null,
+              );
+            });
+          }
+        }
+      }
+    },
+  );
+
   group('HTML blocks in quotes after an edit', () {
     const MarkdownOptions github = MarkdownOptions.github();
     const String block = '> <div>\n> a <img src="i.png">\n> </div>\n';
