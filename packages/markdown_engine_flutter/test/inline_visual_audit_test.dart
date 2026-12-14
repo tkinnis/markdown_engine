@@ -2500,6 +2500,38 @@ void main() {
     );
   });
 
+  group('raw style tags in one sibling list', () {
+    // Mutation: the style stack decides pops itself and pops the top. The
+    // `</b>` then closes the `<i>` opened after it, so `z` draws bold and
+    // upright.
+    testWidgets('a closing tag closes the latest open tag of its own kind', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: MarkdownView(
+              '<b>x<i>y</b>z</i>\n',
+              options: MarkdownOptions(),
+              selectable: false,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final TextStyle? x = _effectiveStyleOf(tester, 'x');
+      final TextStyle? y = _effectiveStyleOf(tester, 'y');
+      final TextStyle? z = _effectiveStyleOf(tester, 'z');
+      expect(x?.fontWeight, FontWeight.w700);
+      expect(x?.fontStyle, isNot(FontStyle.italic));
+      expect(y?.fontWeight, FontWeight.w700);
+      expect(y?.fontStyle, FontStyle.italic);
+      expect(z?.fontWeight, isNot(FontWeight.w700));
+      expect(z?.fontStyle, FontStyle.italic);
+    });
+  });
+
   group('inline whitespace collapse and find highlight alignment', () {
     // Mutations:
     // (a) omit `spaceBeforeDroppedHtml` in `inline_renderer.dart` -> leaf text

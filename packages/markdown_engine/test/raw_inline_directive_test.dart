@@ -438,6 +438,184 @@ void main() {
     }
   });
 
+  group('raw tag scope', () {
+    /// Reads each of [tags] under [scope]'s profile, pushing an opening tag
+    /// and popping a closing one, and answers what each push or pop
+    /// reported: the opening order of the tag pushed or popped, or `null`.
+    List<int?> step(RawTagScope scope, List<String> tags) {
+      final List<int?> reported = <int?>[];
+      for (final String tag in tags) {
+        final RawInlineDirective directive = scope.read(tag);
+        final RawOpenTag? opened = scope.push(directive);
+        reported.add(opened?.order ?? scope.pop(directive.kind)?.order);
+      }
+      return reported;
+    }
+
+    for (final bool resolveHtml in <bool>[false, true]) {
+      // Mutation: pop the top of the stack whatever its kind. The `</b>`
+      // then pops the `<i>` opened after it, and the `<b>` stays open.
+      test('a closing tag pops the latest open tag of its own kind with '
+          'resolveHtml: $resolveHtml', () {
+        final RawTagScope scope = RawTagScope(resolveHtml: resolveHtml);
+        expect(step(scope, <String>['<b>', '<i>']), <int?>[0, 1]);
+        final RawOpenTag? bold = scope.pop(scope.read('</b>').kind);
+        expect(bold?.kind, RawInlineDirectiveKind.openStrong);
+        expect(bold?.order, 0);
+        expect(scope.openKinds, <RawInlineDirectiveKind>[
+          RawInlineDirectiveKind.openEmphasis,
+        ]);
+        final RawOpenTag? italic = scope.pop(scope.read('</i>').kind);
+        expect(italic?.kind, RawInlineDirectiveKind.openEmphasis);
+        expect(italic?.order, 1);
+        expect(scope.openKinds, isEmpty);
+
+        final RawOpenTag? cite = RawTagScope(
+          resolveHtml: resolveHtml,
+        ).pop(RawInlineDirectiveKind.closeCite);
+        expect(cite, isNull);
+        expect(
+          step(RawTagScope(resolveHtml: resolveHtml), <String>[
+            '<em>',
+            '<code>',
+            '<b>',
+            '</em>',
+            '<strong>',
+            '</b>',
+            '</code>',
+            '</strong>',
+          ]),
+          <int?>[0, 1, 2, 0, 3, 3, 1, 2],
+        );
+      });
+
+      // Mutation: let an unmatched close pop the top. The `</u>` then pops
+      // the `<b>`, and the scope holds no open tag.
+      test('an unmatched closing tag is ignored with resolveHtml: '
+          '$resolveHtml', () {
+        final RawTagScope scope = RawTagScope(resolveHtml: resolveHtml);
+        expect(step(scope, <String>['</u>', '<b>', '</u>']), <int?>[
+          null,
+          0,
+          null,
+        ]);
+        expect(scope.openKinds, <RawInlineDirectiveKind>[
+          RawInlineDirectiveKind.openStrong,
+        ]);
+        expect(step(scope, <String>['</b>', '</b>', '</q>']), <int?>[
+          0,
+          null,
+          null,
+        ]);
+        expect(scope.openKinds, isEmpty);
+      });
+
+      // Mutations: treat `<tt>` as preserve under `resolveHtml: false`,
+      // which makes `<tt>` open a preserve region there; clear the state on
+      // the first of two closes, which ends the region while one `<code>`
+      // is still open.
+      test('opensPreserve holds while a raw <code>, or <tt> under '
+          'resolveHtml, is open with resolveHtml: $resolveHtml', () {
+        final RawTagScope scope = RawTagScope(resolveHtml: resolveHtml);
+        expect(scope.opensPreserve, isFalse);
+        step(scope, <String>['<code>']);
+        expect(scope.opensPreserve, isTrue);
+        step(scope, <String>['<b>', '</b>']);
+        expect(scope.opensPreserve, isTrue);
+        step(scope, <String>['</code>']);
+        expect(scope.opensPreserve, isFalse);
+
+        final RawTagScope tt = RawTagScope(resolveHtml: resolveHtml);
+        step(tt, <String>['<tt>']);
+        expect(tt.opensPreserve, resolveHtml);
+        step(tt, <String>['</tt>']);
+        expect(tt.opensPreserve, isFalse);
+
+        final RawTagScope nested = RawTagScope(resolveHtml: resolveHtml);
+        step(nested, <String>['<code>', '<CODE >', '</code>']);
+        expect(nested.opensPreserve, isTrue);
+        step(nested, <String>['</code>']);
+        expect(nested.opensPreserve, isFalse);
+        step(nested, <String>['</code>']);
+        expect(nested.opensPreserve, isFalse);
+      });
+
+      // Mutation: read the child's state from its own scope alone. The
+      // child list under the open `<code>` then reads as outside a
+      // preserve region.
+      test('a frame below a preserve region is in it with resolveHtml: '
+          '$resolveHtml', () {
+        final RawTagScope parent = RawTagScope(resolveHtml: resolveHtml);
+        expect(parent.inPreserve(false), isFalse);
+        step(parent, <String>['<code>']);
+        final bool parentInPreserve = parent.inPreserve(false);
+        expect(parentInPreserve, isTrue);
+        final RawTagScope child = RawTagScope(resolveHtml: resolveHtml);
+        expect(child.opensPreserve, isFalse);
+        expect(child.inPreserve(parentInPreserve), isTrue);
+        final RawTagScope grandchild = RawTagScope(resolveHtml: resolveHtml);
+        expect(
+          grandchild.inPreserve(child.inPreserve(parentInPreserve)),
+          isTrue,
+        );
+
+        step(parent, <String>['</code>']);
+        final RawTagScope sibling = RawTagScope(resolveHtml: resolveHtml);
+        expect(sibling.inPreserve(parent.inPreserve(false)), isFalse);
+        step(sibling, <String>['<code>']);
+        expect(sibling.inPreserve(parent.inPreserve(false)), isTrue);
+      });
+
+      // Mutation: push `<span>`. The scope then holds an open tag after
+      // `<span>`, and its `</span>` pops it.
+      test('tags that open no style or quote push and pop nothing with '
+          'resolveHtml: $resolveHtml', () {
+        const List<String> transparent = <String>[
+          '<span>',
+          '<span class="x">',
+          '<bdi>',
+          '<bdo dir="rtl">',
+          '<kbd>',
+          '<!-- c -->',
+          '<sub>',
+          '<sup>',
+          '<abbr title="t">',
+          '<a id="x">',
+          '<b/>',
+          '</kbd>',
+          '</bdo>',
+          '</bdi>',
+          '</span>',
+          '</sub>',
+          '</sup>',
+          '</abbr>',
+          '</a>',
+        ];
+        final RawTagScope scope = RawTagScope(resolveHtml: resolveHtml);
+        expect(step(scope, transparent), everyElement(isNull));
+        expect(scope.openKinds, isEmpty);
+        expect(scope.opensPreserve, isFalse);
+
+        step(scope, <String>['<b>']);
+        expect(step(scope, transparent), everyElement(isNull));
+        expect(scope.openKinds, <RawInlineDirectiveKind>[
+          RawInlineDirectiveKind.openStrong,
+        ]);
+      });
+    }
+
+    test('openKinds lists the open tags in opening order', () {
+      final RawTagScope scope = RawTagScope(resolveHtml: false);
+      step(scope, <String>['<q>', '<u>', '<mark>', '<u>', '<small>']);
+      step(scope, <String>['</mark>', '</u>']);
+      expect(scope.openKinds, <RawInlineDirectiveKind>[
+        RawInlineDirectiveKind.openQuote,
+        RawInlineDirectiveKind.openUnderline,
+        RawInlineDirectiveKind.openSmall,
+      ]);
+    });
+  });
+
   group('depth bounds', () {
     test('are the hostile-input bounds', () {
       expect(maxVisualKbdDepth, 2);

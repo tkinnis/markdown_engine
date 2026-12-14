@@ -356,3 +356,159 @@ Map<int, int> rawWidgetPairCloses(
   }
   return closeByOpen;
 }
+
+/// One tag open in a [RawTagScope].
+final class RawOpenTag {
+  RawOpenTag._(this.kind, this.order);
+
+  /// The opening kind the tag was pushed with: a style, quote or code kind.
+  final RawInlineDirectiveKind kind;
+
+  /// How many tags the scope opened before this one.
+  final int order;
+
+  /// Whether no closing tag has popped the tag yet.
+  bool _open = true;
+}
+
+/// The raw style, quote and code tags open in one sibling list, the inline
+/// children of one Markdown container, read under one `resolveHtml`.
+///
+/// An opening style, quote or code tag pushes; a closing tag pops the most
+/// recent open tag of its kind, wherever it is, and is ignored when none is
+/// open. Every other tag pushes and pops nothing: `<span>`, `<bdi>`,
+/// `<bdo>`, `<kbd>`, a comment, the widget pairs [rawWidgetPairCloses]
+/// pairs, and an anchor. Each list has a scope of its own, so a tag never
+/// pops a tag opened in another list.
+///
+/// A raw `<code>`, or `<tt>` under `resolveHtml`, opens a preserve region,
+/// in which white space is drawn as written; [opensPreserve] says whether
+/// one is open in this list, and [inPreserve] whether a frame of this list
+/// is inside one, its own or one around its list.
+///
+/// Each push and pop costs O(1) amortised: the scope keeps the open tags of
+/// each kind in opening order, and all of its tags in opening order, where a
+/// popped tag stays until every tag opened after it is popped too.
+final class RawTagScope {
+  /// Creates the scope of one sibling list of a document parsed with
+  /// `MarkdownOptions.resolveHtml` set to [resolveHtml].
+  RawTagScope({required this.resolveHtml});
+
+  /// Whether the list's document was parsed with
+  /// `MarkdownOptions.resolveHtml`, the profile [read] reads tags under.
+  final bool resolveHtml;
+
+  /// The tags opened so far, the earliest first, with popped tags dropped
+  /// from the end; created at the first push.
+  List<RawOpenTag>? _opened;
+
+  /// The open tags of each opening kind, indexed by the kind's index, the
+  /// earliest first; created at the first push.
+  List<List<RawOpenTag>?>? _openByKind;
+
+  /// The number of tags pushed so far.
+  int _pushed = 0;
+
+  /// The number of open tags that open a preserve region.
+  int _preserveOpen = 0;
+
+  /// What the raw inline tag [rawHtml] asks of the drawing, read by
+  /// [parseRawInlineDirective] under this scope's [resolveHtml].
+  RawInlineDirective read(String rawHtml) =>
+      parseRawInlineDirective(rawHtml, resolveHtml: resolveHtml);
+
+  /// Whether a raw `<code>`, or `<tt>` under `resolveHtml`, is open in this
+  /// list.
+  bool get opensPreserve => _preserveOpen > 0;
+
+  /// Whether a frame of this list is inside a preserve region, where
+  /// [parentInPreserve] says whether the frame around this list is: a
+  /// region open around the list reaches every frame below it.
+  bool inPreserve(bool parentInPreserve) => parentInPreserve || opensPreserve;
+
+  /// The opening kinds of the tags still open, the earliest opened first.
+  List<RawInlineDirectiveKind> get openKinds => <RawInlineDirectiveKind>[
+    for (final RawOpenTag tag in _opened ?? const <RawOpenTag>[])
+      if (tag._open) tag.kind,
+  ];
+
+  /// Opens the tag [directive] reads as when it opens a style, quote or
+  /// code, and answers that tag; answers `null` and opens nothing for any
+  /// other directive.
+  RawOpenTag? push(RawInlineDirective directive) {
+    final RawInlineDirectiveKind kind = directive.kind;
+    if (_scopedKindOf(kind) != kind) {
+      return null;
+    }
+    final RawOpenTag tag = RawOpenTag._(kind, _pushed++);
+    (_opened ??= <RawOpenTag>[]).add(tag);
+    final List<List<RawOpenTag>?> byKind = _openByKind ??=
+        List<List<RawOpenTag>?>.filled(
+          RawInlineDirectiveKind.values.length,
+          null,
+        );
+    (byKind[kind.index] ??= <RawOpenTag>[]).add(tag);
+    if (kind == RawInlineDirectiveKind.openCode) {
+      _preserveOpen++;
+    }
+    return tag;
+  }
+
+  /// Closes the most recent open tag that the closing kind [closeKind]
+  /// closes, and answers it; answers `null` and closes nothing when no such
+  /// tag is open or [closeKind] closes no style, quote or code.
+  RawOpenTag? pop(RawInlineDirectiveKind closeKind) {
+    final RawInlineDirectiveKind? openKind = _scopedKindOf(closeKind);
+    if (openKind == null || openKind == closeKind) {
+      return null;
+    }
+    final List<RawOpenTag>? open = _openByKind?[openKind.index];
+    if (open == null || open.isEmpty) {
+      return null;
+    }
+    final RawOpenTag tag = open.removeLast().._open = false;
+    if (openKind == RawInlineDirectiveKind.openCode) {
+      _preserveOpen--;
+    }
+    final List<RawOpenTag> opened = _opened!;
+    while (opened.isNotEmpty && !opened.last._open) {
+      opened.removeLast();
+    }
+    return tag;
+  }
+
+  /// The opening kind of the style, quote or code that [kind] opens or
+  /// closes, or `null` when [kind] opens or closes none.
+  static RawInlineDirectiveKind? _scopedKindOf(RawInlineDirectiveKind kind) =>
+      switch (kind) {
+        RawInlineDirectiveKind.openUnderline ||
+        RawInlineDirectiveKind.closeUnderline =>
+          RawInlineDirectiveKind.openUnderline,
+        RawInlineDirectiveKind.openStrikethrough ||
+        RawInlineDirectiveKind.closeStrikethrough =>
+          RawInlineDirectiveKind.openStrikethrough,
+        RawInlineDirectiveKind.openStrong ||
+        RawInlineDirectiveKind.closeStrong => RawInlineDirectiveKind.openStrong,
+        RawInlineDirectiveKind.openEmphasis ||
+        RawInlineDirectiveKind.closeEmphasis =>
+          RawInlineDirectiveKind.openEmphasis,
+        RawInlineDirectiveKind.openCite ||
+        RawInlineDirectiveKind.closeCite => RawInlineDirectiveKind.openCite,
+        RawInlineDirectiveKind.openDfn ||
+        RawInlineDirectiveKind.closeDfn => RawInlineDirectiveKind.openDfn,
+        RawInlineDirectiveKind.openSmall ||
+        RawInlineDirectiveKind.closeSmall => RawInlineDirectiveKind.openSmall,
+        RawInlineDirectiveKind.openQuote ||
+        RawInlineDirectiveKind.closeQuote => RawInlineDirectiveKind.openQuote,
+        RawInlineDirectiveKind.openCode ||
+        RawInlineDirectiveKind.closeCode => RawInlineDirectiveKind.openCode,
+        RawInlineDirectiveKind.openSamp ||
+        RawInlineDirectiveKind.closeSamp => RawInlineDirectiveKind.openSamp,
+        RawInlineDirectiveKind.openVar ||
+        RawInlineDirectiveKind.closeVar => RawInlineDirectiveKind.openVar,
+        RawInlineDirectiveKind.openHighlight ||
+        RawInlineDirectiveKind.closeHighlight =>
+          RawInlineDirectiveKind.openHighlight,
+        _ => null,
+      };
+}

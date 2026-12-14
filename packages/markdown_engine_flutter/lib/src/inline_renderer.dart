@@ -1423,8 +1423,10 @@ final class _InlineHtmlStyleLevel {
 /// among them is drawn in.
 ///
 /// A node is drawn in the style that applying the style of every open tag
-/// to [base] gives, the earliest opened first, and a closing tag closes the
-/// latest opened open tag of its kind, wherever it is. Only a tag that
+/// to [base] gives, the earliest opened first. Which tag opens and which
+/// tag a closing tag closes is the run's [RawTagScope]'s decision: the stack
+/// opens and closes the tag the scope names, and keeps only the style each
+/// open tag gives. Only a tag that
 /// changes the style of the tags opened before it keeps a style; one that
 /// leaves that style as it is keeps none. So a node takes the style of the
 /// latest tag that keeps one without walking the open tags, and closing a
@@ -1451,19 +1453,17 @@ final class _InlineHtmlStyleStack {
   /// The latest opened level that keeps a style.
   _InlineHtmlStyleLevel? _top;
 
-  /// The number of tags opened so far.
-  int _opened = 0;
-
   /// The style of the content inside every open tag.
   TextStyle get style => _top?.style ?? base;
 
-  /// Opens [tag].
-  void push(_InlineHtmlStyleTag tag) {
+  /// Opens [opened], the tag the run's [RawTagScope] just pushed.
+  void push(RawOpenTag opened) {
+    final _InlineHtmlStyleTag tag = _styleTagOf(opened.kind);
     final TextStyle current = style;
     final List<_InlineHtmlStyleLevel> open = _open[tag.index];
     final _InlineHtmlStyleLevel level = _InlineHtmlStyleLevel(
       tag,
-      _opened++,
+      opened.order,
       open.isEmpty ? null : open.last,
     );
     final TextStyle built = _build(current, tag);
@@ -1479,13 +1479,15 @@ final class _InlineHtmlStyleStack {
     open.add(level);
   }
 
-  /// Closes the latest opened open [tag], or answers false when none is
-  /// open.
-  bool pop(_InlineHtmlStyleTag tag) {
-    final List<_InlineHtmlStyleLevel> open = _open[tag.index];
-    if (open.isEmpty) {
-      return false;
-    }
+  /// Closes [closed], the tag the run's [RawTagScope] just popped, which
+  /// is the latest opened open tag of its kind.
+  void pop(RawOpenTag closed) {
+    final List<_InlineHtmlStyleLevel> open =
+        _open[_styleTagOf(closed.kind).index];
+    assert(
+      open.isNotEmpty && open.last.order == closed.order,
+      'the scope pops the latest open tag of a kind',
+    );
     final _InlineHtmlStyleLevel level = open.removeLast()..open = false;
     if (level.style != null) {
       final _InlineHtmlStyleLevel? below = level.below;
@@ -1493,8 +1495,26 @@ final class _InlineHtmlStyleStack {
       _unlink(level);
       _rebuild(below, above);
     }
-    return true;
   }
+
+  /// The style tag of the opening kind [kind] a [RawTagScope] pushes.
+  static _InlineHtmlStyleTag _styleTagOf(RawInlineDirectiveKind kind) =>
+      switch (kind) {
+        RawInlineDirectiveKind.openUnderline => _InlineHtmlStyleTag.underline,
+        RawInlineDirectiveKind.openStrikethrough =>
+          _InlineHtmlStyleTag.strikethrough,
+        RawInlineDirectiveKind.openStrong => _InlineHtmlStyleTag.strong,
+        RawInlineDirectiveKind.openEmphasis => _InlineHtmlStyleTag.emphasis,
+        RawInlineDirectiveKind.openCite => _InlineHtmlStyleTag.cite,
+        RawInlineDirectiveKind.openDfn => _InlineHtmlStyleTag.dfn,
+        RawInlineDirectiveKind.openSmall => _InlineHtmlStyleTag.small,
+        RawInlineDirectiveKind.openQuote => _InlineHtmlStyleTag.quote,
+        RawInlineDirectiveKind.openCode => _InlineHtmlStyleTag.code,
+        RawInlineDirectiveKind.openSamp => _InlineHtmlStyleTag.samp,
+        RawInlineDirectiveKind.openVar => _InlineHtmlStyleTag.variable,
+        RawInlineDirectiveKind.openHighlight => _InlineHtmlStyleTag.highlight,
+        _ => throw ArgumentError.value(kind, 'kind', 'opens no style tag'),
+      };
 
   TextStyle _build(TextStyle current, _InlineHtmlStyleTag tag) {
     _countInlineHtmlStyleSteps();
@@ -1943,6 +1963,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       return const <InlineSpan>[];
     }
     final List<InlineSpan> result = <InlineSpan>[];
+    RawTagScope? scope;
     _InlineHtmlStyleStack? tagStack;
     final MouseCursor? linkCursor = linkRecognizer != null
         ? SystemMouseCursors.click
@@ -1952,79 +1973,48 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       final MarkdownInlineNode node = nodes[i];
       final TextStyle activeStyle = tagStack?.style ?? style;
       if (node is RawHtmlInlineNode) {
-        final RawInlineDirective directive = parseRawInlineDirective(
-          node.html,
+        final RawTagScope tags = scope ??= RawTagScope(
           resolveHtml: widget.resolveHtml,
         );
+        final RawInlineDirective directive = tags.read(node.html);
         switch (directive.kind) {
           case RawInlineDirectiveKind.openUnderline:
+          case RawInlineDirectiveKind.openStrikethrough:
+          case RawInlineDirectiveKind.openStrong:
+          case RawInlineDirectiveKind.openEmphasis:
+          case RawInlineDirectiveKind.openCite:
+          case RawInlineDirectiveKind.openDfn:
+          case RawInlineDirectiveKind.openSmall:
+          case RawInlineDirectiveKind.openCode:
+          case RawInlineDirectiveKind.openSamp:
+          case RawInlineDirectiveKind.openVar:
+          case RawInlineDirectiveKind.openHighlight:
             (tagStack ??= _htmlStyleStack(
               style,
               isLink: isLink,
-            )).push(_InlineHtmlStyleTag.underline);
+            )).push(tags.push(directive)!);
             acc.recordDroppedRawHtml();
           case RawInlineDirectiveKind.closeUnderline:
-            tagStack?.pop(_InlineHtmlStyleTag.underline);
-            acc.recordDroppedRawHtml();
-          case RawInlineDirectiveKind.openStrikethrough:
-            (tagStack ??= _htmlStyleStack(
-              style,
-              isLink: isLink,
-            )).push(_InlineHtmlStyleTag.strikethrough);
-            acc.recordDroppedRawHtml();
           case RawInlineDirectiveKind.closeStrikethrough:
-            tagStack?.pop(_InlineHtmlStyleTag.strikethrough);
-            acc.recordDroppedRawHtml();
-          case RawInlineDirectiveKind.openStrong:
-            (tagStack ??= _htmlStyleStack(
-              style,
-              isLink: isLink,
-            )).push(_InlineHtmlStyleTag.strong);
-            acc.recordDroppedRawHtml();
           case RawInlineDirectiveKind.closeStrong:
-            tagStack?.pop(_InlineHtmlStyleTag.strong);
-            acc.recordDroppedRawHtml();
-          case RawInlineDirectiveKind.openEmphasis:
-            (tagStack ??= _htmlStyleStack(
-              style,
-              isLink: isLink,
-            )).push(_InlineHtmlStyleTag.emphasis);
-            acc.recordDroppedRawHtml();
           case RawInlineDirectiveKind.closeEmphasis:
-            tagStack?.pop(_InlineHtmlStyleTag.emphasis);
-            acc.recordDroppedRawHtml();
-          case RawInlineDirectiveKind.openCite:
-            (tagStack ??= _htmlStyleStack(
-              style,
-              isLink: isLink,
-            )).push(_InlineHtmlStyleTag.cite);
-            acc.recordDroppedRawHtml();
           case RawInlineDirectiveKind.closeCite:
-            tagStack?.pop(_InlineHtmlStyleTag.cite);
-            acc.recordDroppedRawHtml();
-          case RawInlineDirectiveKind.openDfn:
-            (tagStack ??= _htmlStyleStack(
-              style,
-              isLink: isLink,
-            )).push(_InlineHtmlStyleTag.dfn);
-            acc.recordDroppedRawHtml();
           case RawInlineDirectiveKind.closeDfn:
-            tagStack?.pop(_InlineHtmlStyleTag.dfn);
-            acc.recordDroppedRawHtml();
-          case RawInlineDirectiveKind.openSmall:
-            (tagStack ??= _htmlStyleStack(
-              style,
-              isLink: isLink,
-            )).push(_InlineHtmlStyleTag.small);
-            acc.recordDroppedRawHtml();
           case RawInlineDirectiveKind.closeSmall:
-            tagStack?.pop(_InlineHtmlStyleTag.small);
+          case RawInlineDirectiveKind.closeCode:
+          case RawInlineDirectiveKind.closeSamp:
+          case RawInlineDirectiveKind.closeVar:
+          case RawInlineDirectiveKind.closeHighlight:
+            final RawOpenTag? closed = tags.pop(directive.kind);
+            if (closed != null) {
+              tagStack!.pop(closed);
+            }
             acc.recordDroppedRawHtml();
           case RawInlineDirectiveKind.openQuote:
             (tagStack ??= _htmlStyleStack(
               style,
               isLink: isLink,
-            )).push(_InlineHtmlStyleTag.quote);
+            )).push(tags.push(directive)!);
             result.add(
               TextSpan(
                 text: '\u201C',
@@ -2035,7 +2025,9 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
             );
             acc.recordVisibleAtom();
           case RawInlineDirectiveKind.closeQuote:
-            if (tagStack?.pop(_InlineHtmlStyleTag.quote) ?? false) {
+            final RawOpenTag? closed = tags.pop(directive.kind);
+            if (closed != null) {
+              tagStack!.pop(closed);
               result.add(
                 TextSpan(
                   text: '\u201D',
@@ -2048,42 +2040,6 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
             } else {
               acc.recordDroppedRawHtml();
             }
-          case RawInlineDirectiveKind.openCode:
-            (tagStack ??= _htmlStyleStack(
-              style,
-              isLink: isLink,
-            )).push(_InlineHtmlStyleTag.code);
-            acc.recordDroppedRawHtml();
-          case RawInlineDirectiveKind.closeCode:
-            tagStack?.pop(_InlineHtmlStyleTag.code);
-            acc.recordDroppedRawHtml();
-          case RawInlineDirectiveKind.openSamp:
-            (tagStack ??= _htmlStyleStack(
-              style,
-              isLink: isLink,
-            )).push(_InlineHtmlStyleTag.samp);
-            acc.recordDroppedRawHtml();
-          case RawInlineDirectiveKind.closeSamp:
-            tagStack?.pop(_InlineHtmlStyleTag.samp);
-            acc.recordDroppedRawHtml();
-          case RawInlineDirectiveKind.openVar:
-            (tagStack ??= _htmlStyleStack(
-              style,
-              isLink: isLink,
-            )).push(_InlineHtmlStyleTag.variable);
-            acc.recordDroppedRawHtml();
-          case RawInlineDirectiveKind.closeVar:
-            tagStack?.pop(_InlineHtmlStyleTag.variable);
-            acc.recordDroppedRawHtml();
-          case RawInlineDirectiveKind.openHighlight:
-            (tagStack ??= _htmlStyleStack(
-              style,
-              isLink: isLink,
-            )).push(_InlineHtmlStyleTag.highlight);
-            acc.recordDroppedRawHtml();
-          case RawInlineDirectiveKind.closeHighlight:
-            tagStack?.pop(_InlineHtmlStyleTag.highlight);
-            acc.recordDroppedRawHtml();
           case RawInlineDirectiveKind.openSubscript:
           case RawInlineDirectiveKind.openSuperscript:
             if (inlineHtmlDepth >= maxInlineHtmlWidgetDepth) {
