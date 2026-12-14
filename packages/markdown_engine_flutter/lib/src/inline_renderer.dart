@@ -2017,7 +2017,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
             )).push(tags.push(directive)!);
             result.add(
               TextSpan(
-                text: '\u201C',
+                text: quoteOpenMark,
                 style: _applyLinkUnderline(activeStyle, underlineLinkText),
                 recognizer: linkRecognizer,
                 mouseCursor: linkCursor,
@@ -2030,7 +2030,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
               tagStack!.pop(closed);
               result.add(
                 TextSpan(
-                  text: '\u201D',
+                  text: quoteCloseMark,
                   style: _applyLinkUnderline(activeStyle, underlineLinkText),
                   recognizer: linkRecognizer,
                   mouseCursor: linkCursor,
@@ -2191,7 +2191,57 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         ),
       );
     }
+    if (scope != null && scope.hasOpenTags) {
+      _closeOpenRawTags(
+        scope.closeAll(),
+        tagStack!,
+        result,
+        linkRecognizer: linkRecognizer,
+        linkCursor: linkCursor,
+        underlineLinkText: underlineLinkText,
+        acc: acc,
+      );
+    }
     return result;
+  }
+
+  /// Ends, at the end of a list, the raw tags [closed] that no closing tag
+  /// closed, the latest opened first, as [RawTagScope.closeAll] answers
+  /// them: each one's style ends there, and a `<q>` draws its closing mark
+  /// there, in the style inside it, as its closing tag would.
+  ///
+  /// Styles end only down to the earliest open `<q>`; the list draws
+  /// nothing after it, so the styles of the tags opened before it are
+  /// left as they are.
+  void _closeOpenRawTags(
+    List<RawOpenTag> closed,
+    _InlineHtmlStyleStack tagStack,
+    List<InlineSpan> result, {
+    required TapGestureRecognizer? linkRecognizer,
+    required MouseCursor? linkCursor,
+    required bool underlineLinkText,
+    required _InlineBuildAccumulator acc,
+  }) {
+    int lastQuote = closed.length - 1;
+    while (lastQuote >= 0 &&
+        closed[lastQuote].kind != RawInlineDirectiveKind.openQuote) {
+      lastQuote--;
+    }
+    for (int i = 0; i <= lastQuote; i++) {
+      final RawOpenTag tag = closed[i];
+      if (tag.kind == RawInlineDirectiveKind.openQuote) {
+        result.add(
+          TextSpan(
+            text: quoteCloseMark,
+            style: _applyLinkUnderline(tagStack.style, underlineLinkText),
+            recognizer: linkRecognizer,
+            mouseCursor: linkCursor,
+          ),
+        );
+        acc.recordVisibleAtom();
+      }
+      tagStack.pop(tag);
+    }
   }
 
   _InlineHtmlStyleStack _htmlStyleStack(

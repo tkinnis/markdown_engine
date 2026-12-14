@@ -138,6 +138,14 @@ const int maxVisualKbdDepth = 2;
 /// rendered text, so the two agree on which runs are widgets.
 const int maxInlineHtmlWidgetDepth = 32;
 
+/// The mark a raw `<q>` draws where it opens, read by every drawing and by
+/// the rendered text, which holds it as drawn content.
+const String quoteOpenMark = '“';
+
+/// The mark a raw `<q>` draws where it closes, at its closing tag or at the
+/// end of its list, read by every drawing and by the rendered text.
+const String quoteCloseMark = '”';
+
 /// The tag reader for documents parsed without `resolveHtml`.
 final HtmlTagCursor _unresolvedTag = HtmlTagCursor(
   htmlTokenProfileFor(resolveHtml: false),
@@ -379,7 +387,8 @@ final class RawOpenTag {
 /// open. Every other tag pushes and pops nothing: `<span>`, `<bdi>`,
 /// `<bdo>`, `<kbd>`, a comment, the widget pairs [rawWidgetPairCloses]
 /// pairs, and an anchor. Each list has a scope of its own, so a tag never
-/// pops a tag opened in another list.
+/// pops a tag opened in another list, and a tag left open closes at the end
+/// of its list ([closeAll]).
 ///
 /// A raw `<code>`, or `<tt>` under `resolveHtml`, opens a preserve region,
 /// in which white space is drawn as written; [opensPreserve] says whether
@@ -475,6 +484,41 @@ final class RawTagScope {
       opened.removeLast();
     }
     return tag;
+  }
+
+  /// Whether a tag is still open in this list.
+  bool get hasOpenTags {
+    final List<RawOpenTag>? opened = _opened;
+    return opened != null && opened.isNotEmpty;
+  }
+
+  /// Closes every tag still open, at the end of the list, and answers them,
+  /// the latest opened first: the order in which each tag's content ends,
+  /// so a caller ends each tag's style there and draws the closing mark of
+  /// a `<q>` there, as a closing tag would. Answers an empty list when no
+  /// tag is open, which is every list of a document parsed with
+  /// `resolveHtml`, whose parser balances the raw tags of each list.
+  ///
+  /// A closing tag read after this pops nothing that was open before it.
+  List<RawOpenTag> closeAll() {
+    final List<RawOpenTag>? opened = _opened;
+    if (opened == null || opened.isEmpty) {
+      return const <RawOpenTag>[];
+    }
+    final List<List<RawOpenTag>?> byKind = _openByKind!;
+    final List<RawOpenTag> closed = <RawOpenTag>[];
+    for (int i = opened.length - 1; i >= 0; i--) {
+      final RawOpenTag tag = opened[i];
+      if (tag._open) {
+        // The latest open tag is the last of its kind still open.
+        final RawOpenTag last = byKind[tag.kind.index]!.removeLast();
+        assert(identical(last, tag), 'tags of a kind close latest first');
+        closed.add(tag.._open = false);
+      }
+    }
+    opened.clear();
+    _preserveOpen = 0;
+    return closed;
   }
 
   /// The opening kind of the style, quote or code that [kind] opens or

@@ -828,15 +828,51 @@ final class _RenderedTextAstBuilder {
     int kbdDepth = 0,
   }) {
     final int limit = end ?? nodes.length;
+    RawTagScope? scope;
     for (int i = start; i < limit; i++) {
       final MarkdownInlineNode node = nodes[i];
       if (node is RawHtmlInlineNode) {
         _countVisit();
-        final RawInlineDirective directive = parseRawInlineDirective(
-          node.html,
+        final RawTagScope tags = scope ??= RawTagScope(
           resolveHtml: rules.options.resolveHtml,
         );
+        final RawInlineDirective directive = tags.read(node.html);
         switch (directive.kind) {
+          case RawInlineDirectiveKind.openQuote:
+            tags.push(directive);
+            _writeQuoteMark(quoteOpenMark);
+          case RawInlineDirectiveKind.closeQuote:
+            if (tags.pop(directive.kind) != null) {
+              _writeQuoteMark(quoteCloseMark);
+            } else {
+              _recordDroppedRawHtml();
+            }
+          case RawInlineDirectiveKind.openUnderline:
+          case RawInlineDirectiveKind.openStrikethrough:
+          case RawInlineDirectiveKind.openStrong:
+          case RawInlineDirectiveKind.openEmphasis:
+          case RawInlineDirectiveKind.openCite:
+          case RawInlineDirectiveKind.openDfn:
+          case RawInlineDirectiveKind.openSmall:
+          case RawInlineDirectiveKind.openCode:
+          case RawInlineDirectiveKind.openSamp:
+          case RawInlineDirectiveKind.openVar:
+          case RawInlineDirectiveKind.openHighlight:
+            tags.push(directive);
+            _recordDroppedRawHtml();
+          case RawInlineDirectiveKind.closeUnderline:
+          case RawInlineDirectiveKind.closeStrikethrough:
+          case RawInlineDirectiveKind.closeStrong:
+          case RawInlineDirectiveKind.closeEmphasis:
+          case RawInlineDirectiveKind.closeCite:
+          case RawInlineDirectiveKind.closeDfn:
+          case RawInlineDirectiveKind.closeSmall:
+          case RawInlineDirectiveKind.closeCode:
+          case RawInlineDirectiveKind.closeSamp:
+          case RawInlineDirectiveKind.closeVar:
+          case RawInlineDirectiveKind.closeHighlight:
+            tags.pop(directive.kind);
+            _recordDroppedRawHtml();
           case RawInlineDirectiveKind.openSubscript:
           case RawInlineDirectiveKind.openSuperscript:
             if (inlineHtmlDepth >= maxInlineHtmlWidgetDepth) {
@@ -918,7 +954,11 @@ final class _RenderedTextAstBuilder {
             } else {
               _recordDroppedRawHtml();
             }
-          default:
+          case RawInlineDirectiveKind.closeSubscript:
+          case RawInlineDirectiveKind.closeSuperscript:
+          case RawInlineDirectiveKind.closeAbbr:
+          case RawInlineDirectiveKind.anchor:
+          case RawInlineDirectiveKind.none:
             _recordDroppedRawHtml();
         }
         continue;
@@ -931,6 +971,20 @@ final class _RenderedTextAstBuilder {
         kbdDepth: kbdDepth,
       );
     }
+    if (scope != null && scope.hasOpenTags) {
+      for (final RawOpenTag closed in scope.closeAll()) {
+        if (closed.kind == RawInlineDirectiveKind.openQuote) {
+          _writeQuoteMark(quoteCloseMark);
+        }
+      }
+    }
+  }
+
+  /// Writes the mark a raw `<q>` draws where it opens or closes: drawn
+  /// content, mapped to no inline node, that ends any run of white space.
+  void _writeQuoteMark(String mark) {
+    _emitRun(mark);
+    _clearInlineWsState();
   }
 
   void _writeInline(
