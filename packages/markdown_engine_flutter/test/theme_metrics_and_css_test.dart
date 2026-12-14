@@ -1738,10 +1738,10 @@ void main() {
             ),
             _FieldContract<MarkdownThemeData>(
               name: 'inlineCodeBackground',
-              defaultValue: null,
+              defaultValue: const Color(0x1F818B98),
               altValue: const Color(0xFFEEEEEE),
               expectedMid: Color.lerp(
-                const Color(0xFFF1F5F9),
+                const Color(0x1F818B98),
                 const Color(0xFFEEEEEE),
                 0.5,
               ),

@@ -2515,7 +2515,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
                     vertical: chrome.inlineMathPaddingVertical,
                   ),
             decoration: BoxDecoration(
-              color: theme.codeBackground,
+              color: theme.effectiveInlineCodeBackground,
               borderRadius: BorderRadius.circular(
                 chrome.inlineMathBorderRadius,
               ),

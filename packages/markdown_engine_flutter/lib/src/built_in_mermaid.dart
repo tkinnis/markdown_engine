@@ -104,7 +104,7 @@ DerivedMermaidTheme deriveMermaidTheme(MarkdownThemeData theme) {
       Color.lerp(borderBase, mutedColor, isDark ? 0.4 : 0.45) ?? borderBase;
   final Color accentColor = Color.alphaBlend(theme.accent, cardBg);
   final Color codeColor = Color.alphaBlend(
-    theme.effectiveTableHeaderBackground,
+    theme.effectiveInlineCodeBackground,
     cardBg,
   );
   final Color criticalColor = Color.alphaBlend(

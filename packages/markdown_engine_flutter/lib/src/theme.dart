@@ -2782,6 +2782,10 @@ final class MarkdownThemeData {
   });
 
   /// Built-in high-contrast light Markdown theme.
+  ///
+  /// Inline pills draw on a translucent neutral chip, [inlineCodeBackground]
+  /// `Color(0x1F818B98)`, which stays visible over the page, table header
+  /// cells and diagram cards.
   const MarkdownThemeData.light({
     this.fontSize = _defaultFontSize,
     this.lineHeight = _defaultLineHeight,
@@ -2803,7 +2807,7 @@ final class MarkdownThemeData {
     this.currentFindMatchColor = const Color(0xB3F97316),
     this.taskCheckColor,
     this.inlineCodeForeground,
-    this.inlineCodeBackground,
+    this.inlineCodeBackground = const Color(0x1F818B98),
     this.inheritInlineCodeForeground = _defaultInheritInlineCodeForeground,
     this.blockquoteForeground,
     this.footnoteForeground,
@@ -2830,6 +2834,10 @@ final class MarkdownThemeData {
        alertPalette = const MarkdownAlertPalette.light();
 
   /// Built-in high-contrast dark Markdown theme.
+  ///
+  /// Inline pills draw on a translucent neutral chip, [inlineCodeBackground]
+  /// `Color(0x33656C76)`, which stays visible over the page, table header
+  /// cells and diagram cards.
   const MarkdownThemeData.dark({
     this.fontSize = _defaultFontSize,
     this.lineHeight = _defaultLineHeight,
@@ -2851,7 +2859,7 @@ final class MarkdownThemeData {
     this.currentFindMatchColor = const Color(0xB3FB923C),
     this.taskCheckColor,
     this.inlineCodeForeground,
-    this.inlineCodeBackground,
+    this.inlineCodeBackground = const Color(0x33656C76),
     this.inheritInlineCodeForeground = _defaultInheritInlineCodeForeground,
     this.blockquoteForeground,
     this.footnoteForeground,
@@ -3134,8 +3142,15 @@ final class MarkdownThemeData {
   /// and `<code>`/`<samp>`).
   final Color? inlineCodeForeground;
 
-  /// Optional background color dedicated to inline code spans, overriding
-  /// [codeBackground].
+  /// Optional fill of every inline pill: code spans, the inline math source
+  /// pill, and code in diagram labels, overriding [codeBackground].
+  ///
+  /// [MarkdownThemeData.light] defaults it to `Color(0x1F818B98)` and
+  /// [MarkdownThemeData.dark] to `Color(0x33656C76)`, a translucent chip
+  /// composited over whatever surface the pill sits on. The unnamed
+  /// constructor, [MarkdownThemeData.fromColorScheme] and
+  /// [MarkdownThemeData.fromTheme] default it to `null`, so their pills draw
+  /// on [codeBackground].
   final Color? inlineCodeBackground;
 
   /// Whether inline code spans inherit their enclosing run color when
@@ -3207,7 +3222,9 @@ final class MarkdownThemeData {
           ? const Color(0xFF0F172A)
           : const Color(0xFFFFFFFF));
 
-  /// Resolved background color for inline code spans.
+  /// Resolved fill of every inline pill: code spans, the inline math source
+  /// pill, and code in diagram labels ([inlineCodeBackground], else
+  /// [codeBackground]).
   Color get effectiveInlineCodeBackground =>
       inlineCodeBackground ?? codeBackground;
 
@@ -3649,6 +3666,7 @@ final class MarkdownThemeData {
 
     css.writeln('.math-inline {');
     css.writeln('  font-family: $codeFont;');
+    css.writeln('  background-color: var(--md-inline-code-bg);');
     css.writeln('  font-size: ${_cssNum(cm.inlineMathFontScale)}em;');
     css.writeln(
       '  padding: ${_cssPx(cm.inlineMathPaddingVertical)} ${_cssPx(cm.inlineMathPaddingHorizontal)};',
