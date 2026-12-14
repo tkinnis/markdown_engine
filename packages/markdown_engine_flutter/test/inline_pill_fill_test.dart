@@ -15,10 +15,6 @@ import 'package:markdown_engine_flutter/src/fast_text.dart'
 /// it sits on, so a code span stays visible as a pill.
 const double chipMinContrast = 1.10;
 
-/// The page each default theme is drawn on.
-const Color _lightPage = Color(0xFFFFFFFF);
-const Color _darkPage = Color(0xFF0F172A);
-
 const Color _inlineFill = Color(0x80C2185B);
 const Color _headerFill = Color(0xFF2E7D32);
 const Color _codeFill = Color(0xFF1565C0);
@@ -156,28 +152,20 @@ void main() {
   });
 
   group('the default themes draw a translucent chip', () {
-    final Map<String, (MarkdownThemeData, Color, Color)> themes =
-        <String, (MarkdownThemeData, Color, Color)>{
-          'light()': (
-            const MarkdownThemeData.light(),
-            const Color(0x1F818B98),
-            _lightPage,
-          ),
-          'dark()': (
-            const MarkdownThemeData.dark(),
-            const Color(0x33656C76),
-            _darkPage,
-          ),
+    final Map<String, (MarkdownThemeData, Color)> themes =
+        <String, (MarkdownThemeData, Color)>{
+          'light()': (const MarkdownThemeData.light(), const Color(0x1F818B98)),
+          'dark()': (const MarkdownThemeData.dark(), const Color(0x33656C76)),
         };
 
-    for (final MapEntry<String, (MarkdownThemeData, Color, Color)> entry
+    for (final MapEntry<String, (MarkdownThemeData, Color)> entry
         in themes.entries) {
-      final (MarkdownThemeData theme, Color chip, Color page) = entry.value;
+      final (MarkdownThemeData theme, Color chip) = entry.value;
       test('${entry.key} sets its inlineCodeBackground chip, visible on the '
           'page, the table header fill and the diagram card', () {
         expect(theme.inlineCodeBackground, chip);
         final Map<String, Color> surfaces = <String, Color>{
-          'page': page,
+          'page': theme.effectivePageBackground,
           'table header fill': theme.effectiveTableHeaderBackground,
           'diagram card': deriveMermaidTheme(theme).cardBackground,
         };

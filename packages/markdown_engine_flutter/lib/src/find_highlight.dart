@@ -6,17 +6,18 @@ import 'package:flutter/painting.dart';
 /// [surface] is the opaque colour the fill is painted on; a translucent
 /// surface fails an assertion in debug builds and is treated as opaque in
 /// release builds. Composite translucent layers onto the page first, for
-/// example `Color.alphaBlend(theme.codeBackground, pageColor)` for text on a
-/// code background, where `pageColor` is the opaque colour behind the view.
-/// The result contrasts at least √21 ≈ 4.58:1 with the composite, which meets
-/// WCAG AA for body text (4.5:1) and every larger size. Where a translucent
-/// selection lies under the fill, pass the selection composited over the
-/// surface.
+/// example `Color.alphaBlend(theme.codeBackground,
+/// theme.effectivePageBackground)` for text on a code background. The result
+/// contrasts at least √21 ≈ 4.58:1 with the composite, which meets WCAG AA
+/// for body text (4.5:1) and every larger size. Where a translucent selection
+/// lies under the fill, pass the selection composited over the surface.
 Color markdownTextOnFill({required Color fill, required Color surface}) {
   assert(
     surface.a == 1.0,
-    'markdownTextOnFill needs an opaque surface; composite a translucent '
-    'surface over the opaque page colour behind the view first.',
+    'markdownTextOnFill needs an opaque surface. A translucent surface '
+    'usually comes from MarkdownThemeData.pageBackground, which must be the '
+    'opaque colour drawn under the view; composite translucent layers over '
+    'that page colour first.',
   );
   final Color composite = Color.alphaBlend(fill, surface.withAlpha(0xFF));
   final double l = composite.computeLuminance();

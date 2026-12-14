@@ -1650,7 +1650,7 @@ void main() {
         isTrue,
       );
 
-      // Per-field contract over all 14 new MarkdownThemeData fields.
+      // Per-field contract over all 15 new MarkdownThemeData fields.
       const TextStyle altHighlightStyle = TextStyle(color: Color(0xFF112233));
       const MarkdownBlockMetrics altBlockMetrics = MarkdownBlockMetrics(
         blockquoteBorderWidth: 8.0,
@@ -1722,6 +1722,21 @@ void main() {
               read: (MarkdownThemeData t) => t.taskCheckColor,
               copyWithAlt: (MarkdownThemeData t) =>
                   t.copyWith(taskCheckColor: const Color(0xFF123456)),
+            ),
+            // Read through the resolved value: lerp writes the interpolated
+            // page colour even where both ends leave the field unset.
+            _FieldContract<MarkdownThemeData>(
+              name: 'pageBackground',
+              defaultValue: const Color(0xFFFFFFFF),
+              altValue: const Color(0xFF223344),
+              expectedMid: Color.lerp(
+                const Color(0xFFFFFFFF),
+                const Color(0xFF223344),
+                0.5,
+              ),
+              read: (MarkdownThemeData t) => t.effectivePageBackground,
+              copyWithAlt: (MarkdownThemeData t) =>
+                  t.copyWith(pageBackground: const Color(0xFF223344)),
             ),
             _FieldContract<MarkdownThemeData>(
               name: 'inlineCodeForeground',
@@ -1823,7 +1838,7 @@ void main() {
                   t.copyWith(chromeMetrics: altChromeMetrics),
             ),
           ];
-      expect(themeFields, hasLength(14));
+      expect(themeFields, hasLength(15));
       _verifyFieldContracts<MarkdownThemeData>(
         className: 'MarkdownThemeData',
         defaults: const MarkdownThemeData.light(),
@@ -1860,22 +1875,144 @@ void main() {
       expect(atZero.inheritInlineCodeForeground, isTrue);
     });
 
+    test('pageBackground resolves to the page each constructor draws on', () {
+      const Color white = Color(0xFFFFFFFF);
+      const Color slate = Color(0xFF0F172A);
+      expect(const MarkdownThemeData.light().pageBackground, isNull);
+      expect(const MarkdownThemeData.light().effectivePageBackground, white);
+      expect(const MarkdownThemeData.dark().pageBackground, isNull);
+      expect(const MarkdownThemeData.dark().effectivePageBackground, slate);
+
+      final ColorScheme scheme = ColorScheme.fromSeed(
+        seedColor: const Color(0xFF6750A4),
+        brightness: Brightness.dark,
+      );
+      final MarkdownThemeData fromScheme = MarkdownThemeData.fromColorScheme(
+        scheme,
+      );
+      expect(fromScheme.pageBackground, scheme.surface);
+      expect(fromScheme.effectivePageBackground, scheme.surface);
+      expect(
+        MarkdownThemeData.fromColorScheme(
+          scheme,
+          pageBackground: const Color(0xFF102030),
+        ).effectivePageBackground,
+        const Color(0xFF102030),
+      );
+
+      // A light-to-dark lerp moves the page colour smoothly instead of
+      // switching at t = 0.5 with the brightness.
+      expect(
+        MarkdownThemeData.lerp(
+          const MarkdownThemeData.light(),
+          const MarkdownThemeData.dark(),
+          0.5,
+        ).effectivePageBackground,
+        Color.lerp(white, slate, 0.5),
+      );
+    });
+
+    testWidgets('fromTheme reads the page from the scaffold colour', (
+      WidgetTester tester,
+    ) async {
+      const Color scaffold = Color(0xFF203040);
+      final ThemeData material = ThemeData(
+        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF6750A4)),
+        scaffoldBackgroundColor: scaffold,
+      );
+      expect(material.colorScheme.surface, isNot(scaffold));
+      late MarkdownThemeData derived;
+      late MarkdownThemeData overridden;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: material,
+          home: Builder(
+            builder: (BuildContext context) {
+              derived = MarkdownThemeData.fromTheme(context);
+              overridden = MarkdownThemeData.fromTheme(
+                context,
+                pageBackground: const Color(0xFF405060),
+              );
+              return const SizedBox.shrink();
+            },
+          ),
+        ),
+      );
+      expect(derived.pageBackground, scaffold);
+      expect(derived.effectivePageBackground, scaffold);
+      expect(overridden.effectivePageBackground, const Color(0xFF405060));
+    });
+
+    test('the task checkmark draws in the page colour unless taskCheckColor '
+        'is set', () {
+      expect(
+        const MarkdownThemeData.light().effectiveTaskCheckColor,
+        const Color(0xFFFFFFFF),
+      );
+      expect(
+        const MarkdownThemeData.dark().effectiveTaskCheckColor,
+        const Color(0xFF0F172A),
+      );
+      for (final MarkdownThemeData base in const <MarkdownThemeData>[
+        MarkdownThemeData.light(),
+        MarkdownThemeData.dark(),
+      ]) {
+        final MarkdownThemeData onPage = base.copyWith(
+          pageBackground: const Color(0xFF203040),
+        );
+        expect(onPage.effectiveTaskCheckColor, const Color(0xFF203040));
+        expect(
+          onPage
+              .copyWith(taskCheckColor: const Color(0xFF123456))
+              .effectiveTaskCheckColor,
+          const Color(0xFF123456),
+        );
+      }
+    });
+
     testWidgets(
-      'fromColorScheme keeps 0.2.1 default task checkmark color on dark M3 themes',
+      'the task checkmark of a view with no MarkdownTheme draws in the '
+      'scaffold colour, and an explicit taskCheckColor wins',
       (WidgetTester tester) async {
-        // Mutation that must fail this test: setting taskCheckColor:
-        // scheme.onPrimary in MarkdownThemeData.fromColorScheme.
+        final ThemeData material = ThemeData.dark(useMaterial3: true);
+        expect(
+          material.scaffoldBackgroundColor,
+          isNot(const Color(0xFF0F172A)),
+        );
         await tester.pumpWidget(
           MaterialApp(
-            theme: ThemeData.dark(useMaterial3: true),
+            theme: material,
             home: const Scaffold(
               body: MarkdownView('- [x] Done', selectable: false),
             ),
           ),
         );
         await tester.pump();
-        final Text checkGlyph = tester.widget<Text>(find.text('✓'));
-        expect(checkGlyph.style?.color, const Color(0xFF0F172A));
+        expect(
+          tester.widget<Text>(find.text('✓')).style?.color,
+          material.scaffoldBackgroundColor,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: material,
+            home: Scaffold(
+              body: MarkdownView(
+                '- [x] Done',
+                theme: const MarkdownThemeData.dark().copyWith(
+                  pageBackground: const Color(0xFF203040),
+                  taskCheckColor: const Color(0xFF123456),
+                ),
+                selectable: false,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(
+          tester.widget<Text>(find.text('✓')).style?.color,
+          const Color(0xFF123456),
+        );
       },
     );
 

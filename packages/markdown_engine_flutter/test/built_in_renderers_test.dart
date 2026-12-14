@@ -21,6 +21,10 @@ import 'package:tex_math_flutter/tex_math_flutter.dart'
         TexMathThemeData;
 import 'package:vector_graphics/vector_graphics.dart' show VectorGraphic;
 
+/// The `#rrggbb` form a Mermaid palette writes for [color].
+String _hexRgb(Color color) =>
+    '#${(color.toARGB32() & 0x00FFFFFF).toRadixString(16).padLeft(6, '0')}';
+
 void main() {
   setUp(() {
     MarkdownBuiltInRenderers.resetCacheDefaults();
@@ -867,6 +871,114 @@ End of document.
         expect(MarkdownBuiltInRenderers.mermaidCacheHitCount, 1);
       },
     );
+  });
+
+  group('Mermaid palette over the page colour', () {
+    test('the diagram card composites the code background over '
+        'pageBackground', () {
+      const Color page = Color(0xFF203040);
+      const Color translucentCode = Color(0x80C2185B);
+      final List<MarkdownThemeData> themes = <MarkdownThemeData>[
+        const MarkdownThemeData.light().copyWith(
+          codeBackground: translucentCode,
+        ),
+        const MarkdownThemeData.dark().copyWith(
+          codeBackground: translucentCode,
+        ),
+        MarkdownThemeData.fromColorScheme(
+          ColorScheme.fromSeed(seedColor: const Color(0xFF6750A4)),
+        ),
+      ];
+      for (final MarkdownThemeData theme in themes) {
+        expect(theme.codeBackground.a, lessThan(1.0));
+        final DerivedMermaidTheme derived = deriveMermaidTheme(
+          theme.copyWith(pageBackground: page),
+        );
+        final Color card = Color.alphaBlend(theme.codeBackground, page);
+        expect(derived.cardBackground, card);
+        expect(derived.palette.bg, _hexRgb(card));
+      }
+
+      final ColorScheme scheme = ColorScheme.fromSeed(
+        seedColor: const Color(0xFF6750A4),
+        brightness: Brightness.dark,
+      );
+      final MarkdownThemeData fromScheme = MarkdownThemeData.fromColorScheme(
+        scheme,
+      );
+      expect(
+        deriveMermaidTheme(fromScheme).cardBackground,
+        Color.alphaBlend(fromScheme.codeBackground, scheme.surface),
+      );
+    });
+
+    test('the built-in light and dark palettes keep their colours', () {
+      final Map<String, (MarkdownThemeData, List<String>)> snapshots =
+          <String, (MarkdownThemeData, List<String>)>{
+            'light()': (
+              const MarkdownThemeData.light(),
+              <String>[
+                '#f1f5f9', // bg
+                '#0f172a', // fg
+                '#0f172a', // fgOnLight
+                '#f8fafc', // fgOnDark
+                '#475569', // muted
+                '#192235', // line
+                '#fbfcfd', // surface
+                '#ecf0f6', // surfaceAlt
+                '#9ca6b3', // border
+                '#0284c7', // accent
+                '#e3e8ed', // code
+                '#cf222e', // critical
+                '#0284c7', '#1a7f37', '#8250df', '#9a6700', // colors
+                '#cf222e', '#0969da', '#4c78a8', '#b279a2',
+              ],
+            ),
+            'dark()': (
+              const MarkdownThemeData.dark(),
+              <String>[
+                '#1e293b', // bg
+                '#e2e8f0', // fg
+                '#0f172a', // fgOnLight
+                '#e2e8f0', // fgOnDark
+                '#94a3b8', // muted
+                '#d4dce6', // line
+                '#273447', // surface
+                '#303d50', // surfaceAlt
+                '#5a687d', // border
+                '#38bdf8', // accent
+                '#2c3647', // code
+                '#ff7b72', // critical
+                '#38bdf8', '#56d364', '#d2a8ff', '#e3b341', // colors
+                '#ff7b72', '#79c0ff', '#72b7b2', '#f5c2e7',
+              ],
+            ),
+          };
+      for (final MapEntry<String, (MarkdownThemeData, List<String>)> entry
+          in snapshots.entries) {
+        final (MarkdownThemeData theme, List<String> expected) = entry.value;
+        final PelePalette palette = deriveMermaidTheme(theme).palette;
+        expect(
+          <String?>[
+            palette.bg,
+            palette.fg,
+            palette.fgOnLight,
+            palette.fgOnDark,
+            palette.muted,
+            palette.line,
+            palette.surface,
+            palette.surfaceAlt,
+            palette.border,
+            palette.accent,
+            palette.code,
+            palette.critical,
+            ...palette.colors,
+          ],
+          expected,
+          reason: entry.key,
+        );
+      }
+    });
   });
 
   group('Streaming settled-prefix & memoization optimization', () {

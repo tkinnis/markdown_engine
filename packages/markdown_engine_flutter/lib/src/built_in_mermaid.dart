@@ -86,10 +86,10 @@ String _colorToHexRgb(Color color) {
 /// Derives a theme-reactive [pele.PelePalette] from [theme].
 DerivedMermaidTheme deriveMermaidTheme(MarkdownThemeData theme) {
   final bool isDark = theme.brightness == Brightness.dark;
-  final Color baseCanvas = isDark
-      ? const Color(0xFF0F172A)
-      : const Color(0xFFFFFFFF);
-  final Color cardBg = Color.alphaBlend(theme.codeBackground, baseCanvas);
+  final Color cardBg = Color.alphaBlend(
+    theme.codeBackground,
+    theme.effectivePageBackground,
+  );
   final Color fgColor = Color.alphaBlend(theme.foreground, cardBg);
   final Color mutedColor = Color.alphaBlend(theme.muted, cardBg);
   final Color lineColor = Color.lerp(fgColor, mutedColor, 0.18) ?? fgColor;

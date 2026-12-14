@@ -2768,6 +2768,7 @@ final class MarkdownThemeData {
     this.findMatchColor = const Color(0x66FACC15),
     this.currentFindMatchColor = const Color(0xB3F97316),
     this.taskCheckColor,
+    this.pageBackground,
     this.inlineCodeForeground,
     this.inlineCodeBackground,
     this.inheritInlineCodeForeground = _defaultInheritInlineCodeForeground,
@@ -2806,6 +2807,7 @@ final class MarkdownThemeData {
     this.findMatchColor = const Color(0x66FACC15),
     this.currentFindMatchColor = const Color(0xB3F97316),
     this.taskCheckColor,
+    this.pageBackground,
     this.inlineCodeForeground,
     this.inlineCodeBackground = const Color(0x1F818B98),
     this.inheritInlineCodeForeground = _defaultInheritInlineCodeForeground,
@@ -2858,6 +2860,7 @@ final class MarkdownThemeData {
     this.findMatchColor = const Color(0x66EAB308),
     this.currentFindMatchColor = const Color(0xB3FB923C),
     this.taskCheckColor,
+    this.pageBackground,
     this.inlineCodeForeground,
     this.inlineCodeBackground = const Color(0x33656C76),
     this.inheritInlineCodeForeground = _defaultInheritInlineCodeForeground,
@@ -2886,6 +2889,8 @@ final class MarkdownThemeData {
        alertPalette = const MarkdownAlertPalette.dark();
 
   /// Derives a [MarkdownThemeData] from a Material [ColorScheme].
+  ///
+  /// [pageBackground] defaults to the scheme's [ColorScheme.surface].
   factory MarkdownThemeData.fromColorScheme(
     ColorScheme scheme, {
     double fontSize = _defaultFontSize,
@@ -2896,6 +2901,7 @@ final class MarkdownThemeData {
     Color? findMatchColor,
     Color? currentFindMatchColor,
     Color? taskCheckColor,
+    Color? pageBackground,
     Color? inlineCodeForeground,
     Color? inlineCodeBackground,
     bool inheritInlineCodeForeground = _defaultInheritInlineCodeForeground,
@@ -2946,6 +2952,7 @@ final class MarkdownThemeData {
           currentFindMatchColor ??
           (isDark ? const Color(0xB3FB923C) : const Color(0xB3F97316)),
       taskCheckColor: taskCheckColor,
+      pageBackground: pageBackground ?? scheme.surface,
       inlineCodeForeground: inlineCodeForeground,
       inlineCodeBackground: inlineCodeBackground,
       inheritInlineCodeForeground: inheritInlineCodeForeground,
@@ -2962,6 +2969,10 @@ final class MarkdownThemeData {
 
   /// Derives a [MarkdownThemeData] from the ambient Material [Theme] in
   /// [context].
+  ///
+  /// [pageBackground] defaults to the theme's
+  /// [ThemeData.scaffoldBackgroundColor], the colour a Material `Scaffold`
+  /// paints behind its body.
   factory MarkdownThemeData.fromTheme(
     BuildContext context, {
     double? fontSize,
@@ -2971,6 +2982,7 @@ final class MarkdownThemeData {
     Color? findMatchColor,
     Color? currentFindMatchColor,
     Color? taskCheckColor,
+    Color? pageBackground,
     Color? inlineCodeForeground,
     Color? inlineCodeBackground,
     bool inheritInlineCodeForeground = _defaultInheritInlineCodeForeground,
@@ -2999,6 +3011,7 @@ final class MarkdownThemeData {
       findMatchColor: findMatchColor,
       currentFindMatchColor: currentFindMatchColor,
       taskCheckColor: taskCheckColor,
+      pageBackground: pageBackground ?? themeData.scaffoldBackgroundColor,
       inlineCodeForeground: inlineCodeForeground,
       inlineCodeBackground: inlineCodeBackground,
       inheritInlineCodeForeground: inheritInlineCodeForeground,
@@ -3136,7 +3149,28 @@ final class MarkdownThemeData {
   final Color currentFindMatchColor;
 
   /// Optional foreground color for checked GFM task-list checkmarks.
+  ///
+  /// When `null`, the checkmark draws in [effectivePageBackground], so it reads
+  /// as a cut-out of the accent-filled box.
   final Color? taskCheckColor;
+
+  /// Optional colour of the page the view is drawn on.
+  ///
+  /// It must be the opaque colour drawn under the view: the scaffold or window
+  /// colour, or, when the view sits on a `Card`, the card's colour. Find
+  /// painting composites its fills over it, the built-in Mermaid palette
+  /// derives its card and node colours over it, a checked task's checkmark
+  /// draws in it when [taskCheckColor] is `null`, the diagram viewer's barrier
+  /// reads it, and hosts read it through [effectivePageBackground] to
+  /// composite translucent surfaces before choosing a text colour with
+  /// `markdownTextOnFill`.
+  ///
+  /// [MarkdownThemeData.fromColorScheme] defaults it to the scheme's
+  /// [ColorScheme.surface] and [MarkdownThemeData.fromTheme] to the theme's
+  /// [ThemeData.scaffoldBackgroundColor]. The unnamed constructor,
+  /// [MarkdownThemeData.light] and [MarkdownThemeData.dark] default it to
+  /// `null`, which resolves by [brightness].
+  final Color? pageBackground;
 
   /// Optional foreground color dedicated to inline code spans (`CodeSpanNode`
   /// and `<code>`/`<samp>`).
@@ -3215,12 +3249,18 @@ final class MarkdownThemeData {
   /// Resolved monospace font family (`codeFontFamily ?? 'monospace'`).
   String get effectiveCodeFontFamily => codeFontFamily ?? 'monospace';
 
-  /// Resolved checkmark foreground color for checked GFM task boxes.
-  Color get effectiveTaskCheckColor =>
-      taskCheckColor ??
+  /// Resolved page colour ([pageBackground], else `Color(0xFF0F172A)` for a
+  /// dark [brightness] and `Color(0xFFFFFFFF)` for a light one).
+  Color get effectivePageBackground =>
+      pageBackground ??
       (brightness == Brightness.dark
           ? const Color(0xFF0F172A)
           : const Color(0xFFFFFFFF));
+
+  /// Resolved checkmark foreground color for checked GFM task boxes
+  /// ([taskCheckColor], else [effectivePageBackground]).
+  Color get effectiveTaskCheckColor =>
+      taskCheckColor ?? effectivePageBackground;
 
   /// Resolved fill of every inline pill: code spans, the inline math source
   /// pill, and code in diagram labels ([inlineCodeBackground], else
@@ -3894,6 +3934,7 @@ final class MarkdownThemeData {
     Color? findMatchColor,
     Color? currentFindMatchColor,
     Color? taskCheckColor,
+    Color? pageBackground,
     Color? inlineCodeForeground,
     Color? inlineCodeBackground,
     bool? inheritInlineCodeForeground,
@@ -3944,6 +3985,7 @@ final class MarkdownThemeData {
       currentFindMatchColor:
           currentFindMatchColor ?? this.currentFindMatchColor,
       taskCheckColor: taskCheckColor ?? this.taskCheckColor,
+      pageBackground: pageBackground ?? this.pageBackground,
       inlineCodeForeground: inlineCodeForeground ?? this.inlineCodeForeground,
       inlineCodeBackground: inlineCodeBackground ?? this.inlineCodeBackground,
       inheritInlineCodeForeground:
@@ -4051,6 +4093,11 @@ final class MarkdownThemeData {
         b.effectiveTaskCheckColor,
         t,
       ),
+      pageBackground: Color.lerp(
+        a.effectivePageBackground,
+        b.effectivePageBackground,
+        t,
+      ),
       inlineCodeForeground: _lerpNullableColor(
         a.inlineCodeForeground,
         b.inlineCodeForeground,
@@ -4155,6 +4202,7 @@ final class MarkdownThemeData {
           findMatchColor == other.findMatchColor &&
           currentFindMatchColor == other.currentFindMatchColor &&
           taskCheckColor == other.taskCheckColor &&
+          pageBackground == other.pageBackground &&
           inlineCodeForeground == other.inlineCodeForeground &&
           inlineCodeBackground == other.inlineCodeBackground &&
           inheritInlineCodeForeground == other.inheritInlineCodeForeground &&
@@ -4218,6 +4266,7 @@ final class MarkdownThemeData {
     listMetrics,
     tableMetrics,
     chromeMetrics,
+    pageBackground,
   );
 }
 
