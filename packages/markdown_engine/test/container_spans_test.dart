@@ -29,6 +29,7 @@ import 'package:markdown_engine/src/inline_parser.dart'
         countDecodedRunScratchAllocations,
         countGithubInlineRuleSteps,
         countInlineSpanAllocations,
+        countMapFreeTableCells,
         countMappedSpans,
         countTablePipeCursorSteps;
 import 'package:markdown_engine/src/rendered_text.dart'
@@ -1826,6 +1827,33 @@ void main() {
       expect(arraysHalf, lessThanOrEqualTo(11), reason: why);
       expect(arraysFull, lessThanOrEqualTo(arraysHalf + 1), reason: why);
       expect(spansFull, lessThanOrEqualTo(2 * spansHalf), reason: why);
+    });
+
+    test('a cell whose text is its own source run resolves through the '
+        'map-free copy, a cell holding an unescaped pipe through its map, '
+        'at the top level, in a quote and in a list item (mutation: every '
+        'cell resolves through the mapped copy)', () {
+      const String base =
+          '| a | `b` | c \\| d |\n|---|---|---|\n| *e* | | f \\| g |\n| h |';
+      placements(base).forEach((String where, String source) {
+        final (MarkdownDocument doc, int mapFree) = countMapFreeTableCells(
+          () => engine.parse(source, options: gfm),
+        );
+        final TableNode table = tablesIn(doc.blocks).single;
+        expect(
+          <String>[
+            for (final TableCellNode cell in cellsOf(table))
+              _sliceOf(source, cell.span),
+          ],
+          <String>['a', '`b`', r'c \| d', '*e*', '', r'f \| g', 'h', '', ''],
+          reason: where,
+        );
+        // The cells a, `b`, *e*, the empty one and h are their own source
+        // runs; the two holding `\|` map around it, and the two the last
+        // row lacks hold no source.
+        expect(mapFree, 5, reason: where);
+        _expectDocumentExact(doc, source, where);
+      });
     });
 
     test('a header row after a lazy line, or itself a lazy line, is exact '

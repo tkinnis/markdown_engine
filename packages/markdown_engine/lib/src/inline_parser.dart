@@ -2651,7 +2651,9 @@ final class _InlineResolver {
         endLine: line,
       );
       return createFrozenTableCellNode(
-        children: _resolveInline(text, span, carry, start, null),
+        children: carry == null
+            ? _parseMapFreeTableCell(text, span)
+            : _parseInlineStringWithCarry(text, span, carry, start, null),
         alignment: alignment,
         span: span,
       );
@@ -2988,8 +2990,24 @@ final class _InlineResolver {
     Int32List? mapSegs,
   ) => _parseInlineText(input, blockSpan, mapBase, mapSegs);
 
+  /// Resolves the inline nodes of [input], the text of a table cell that is
+  /// its own source run, the run [cellSpan] spans, with no map (see
+  /// [_parseInlineText]): position 0 maps to the cell's start and every later
+  /// position one to one. Its own copy of [_parseInlineText], compiled with
+  /// the map absent, keeps the map's arguments and tests out of each such
+  /// cell's resolution.
+  List<MarkdownInlineNode> _parseMapFreeTableCell(
+    String input,
+    SourceSpan cellSpan,
+  ) {
+    assert(cellSpan.endOffset - cellSpan.startOffset == input.length);
+    _countMapFreeTableCell();
+    return _parseInlineText(input, cellSpan, noTextSourceMap, null);
+  }
+
   /// Resolves the inline nodes of [input], the text of the block spanning
-  /// [blockSpan], for [_parseInlineString].
+  /// [blockSpan], for [_parseInlineString] and [_parseMapFreeTableCell], each
+  /// of which compiles its own copy.
   ///
   /// [mapBase] and [mapSegs] are the [TextSourceMap.base] and
   /// [TextSourceMap.segs] of the map from positions in [input] to
@@ -3835,6 +3853,28 @@ final DebugCounterSlot<DebugStepCount> _tablePipeCursorSteps =
 void _countTablePipeCursorStep() {
   assert(() {
     _tablePipeCursorSteps.current?.count++;
+    return true;
+  }());
+}
+
+final DebugCounterSlot<DebugStepCount> _mapFreeTableCells =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of table
+/// cells resolved inside [action] through the copy of the inline parse that
+/// reads no map: each cell whose text is its own source run, resolved with
+/// no previous document to carry from. Counted in debug builds only.
+@visibleForTesting
+(T, int) countMapFreeTableCells<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _mapFreeTableCells.run(counter, action);
+  return (result, counter.count);
+}
+
+@pragma('vm:prefer-inline')
+void _countMapFreeTableCell() {
+  assert(() {
+    _mapFreeTableCells.current?.count++;
     return true;
   }());
 }
