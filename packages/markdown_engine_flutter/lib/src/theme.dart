@@ -6,6 +6,8 @@ import 'package:flutter/material.dart' show ColorScheme, Theme, ThemeData;
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart' show AlertKind;
 
+import 'design_values.dart';
+
 double _lerpDouble(double a, double b, double t) => a + (b - a) * t;
 
 Duration _lerpDuration(Duration a, Duration b, double t) => Duration(
@@ -2644,6 +2646,24 @@ final class MarkdownChromeMetrics {
   );
 }
 
+// The non-colour defaults of the five public MarkdownThemeData
+// constructors. Each is written once here and read by every constructor, so
+// a theme built any way starts from the same sizes, scales and weight.
+const double _defaultFontSize = 16.0;
+const double _defaultLineHeight = 1.55;
+const double _defaultCodeFontSize = 14.0;
+const double _defaultCodeLineHeight = 1.45;
+const double _defaultBlockSpacing = 12.0;
+const double _defaultH1Scale = 2.0;
+const double _defaultH2Scale = 1.6;
+const double _defaultH3Scale = 1.35;
+const double _defaultH4Scale = 1.15;
+const double _defaultH5Scale = 1.0;
+const double _defaultH6Scale = 0.9;
+const double _defaultHeadingLineHeight = 1.25;
+const FontWeight _defaultHeadingFontWeight = FontWeight.w700;
+const bool _defaultInheritInlineCodeForeground = false;
+
 /// Immutable theme values governing Markdown colors, surfaces, alert palettes,
 /// typography scales, spacing, geometry metrics, and font families in Flutter
 /// widgets.
@@ -2666,28 +2686,28 @@ final class MarkdownThemeData {
     this.tableStripeBackground,
     this.highlightFill = const Color(0x66FDE047),
     this.alertPalette = const MarkdownAlertPalette.light(),
-    this.fontSize = 16.0,
-    this.lineHeight = 1.55,
-    this.codeFontSize = 14.0,
-    this.codeLineHeight = 1.45,
-    this.blockSpacing = 12.0,
-    this.h1Scale = 2.0,
-    this.h2Scale = 1.6,
-    this.h3Scale = 1.35,
-    this.h4Scale = 1.15,
-    this.h5Scale = 1.0,
-    this.h6Scale = 0.9,
-    this.headingLineHeight = 1.25,
+    this.fontSize = _defaultFontSize,
+    this.lineHeight = _defaultLineHeight,
+    this.codeFontSize = _defaultCodeFontSize,
+    this.codeLineHeight = _defaultCodeLineHeight,
+    this.blockSpacing = _defaultBlockSpacing,
+    this.h1Scale = _defaultH1Scale,
+    this.h2Scale = _defaultH2Scale,
+    this.h3Scale = _defaultH3Scale,
+    this.h4Scale = _defaultH4Scale,
+    this.h5Scale = _defaultH5Scale,
+    this.h6Scale = _defaultH6Scale,
+    this.headingLineHeight = _defaultHeadingLineHeight,
     this.fontFamily,
     this.codeFontFamily,
-    this.headingFontWeight = FontWeight.w700,
+    this.headingFontWeight = _defaultHeadingFontWeight,
     this.highlightStyle,
     this.findMatchColor = const Color(0x66FACC15),
     this.currentFindMatchColor = const Color(0xB3F97316),
     this.taskCheckColor,
     this.inlineCodeForeground,
     this.inlineCodeBackground,
-    this.inheritInlineCodeForeground = false,
+    this.inheritInlineCodeForeground = _defaultInheritInlineCodeForeground,
     this.blockquoteForeground,
     this.footnoteForeground,
     this.scrollbarThumbColor,
@@ -2700,28 +2720,28 @@ final class MarkdownThemeData {
 
   /// Built-in high-contrast light Markdown theme.
   const MarkdownThemeData.light({
-    this.fontSize = 16.0,
-    this.lineHeight = 1.55,
-    this.codeFontSize = 14.0,
-    this.codeLineHeight = 1.45,
-    this.blockSpacing = 12.0,
-    this.h1Scale = 2.0,
-    this.h2Scale = 1.6,
-    this.h3Scale = 1.35,
-    this.h4Scale = 1.15,
-    this.h5Scale = 1.0,
-    this.h6Scale = 0.9,
-    this.headingLineHeight = 1.25,
+    this.fontSize = _defaultFontSize,
+    this.lineHeight = _defaultLineHeight,
+    this.codeFontSize = _defaultCodeFontSize,
+    this.codeLineHeight = _defaultCodeLineHeight,
+    this.blockSpacing = _defaultBlockSpacing,
+    this.h1Scale = _defaultH1Scale,
+    this.h2Scale = _defaultH2Scale,
+    this.h3Scale = _defaultH3Scale,
+    this.h4Scale = _defaultH4Scale,
+    this.h5Scale = _defaultH5Scale,
+    this.h6Scale = _defaultH6Scale,
+    this.headingLineHeight = _defaultHeadingLineHeight,
     this.fontFamily,
     this.codeFontFamily,
-    this.headingFontWeight = FontWeight.w700,
+    this.headingFontWeight = _defaultHeadingFontWeight,
     this.highlightStyle,
     this.findMatchColor = const Color(0x66FACC15),
     this.currentFindMatchColor = const Color(0xB3F97316),
     this.taskCheckColor,
     this.inlineCodeForeground,
     this.inlineCodeBackground,
-    this.inheritInlineCodeForeground = false,
+    this.inheritInlineCodeForeground = _defaultInheritInlineCodeForeground,
     this.blockquoteForeground,
     this.footnoteForeground,
     this.scrollbarThumbColor,
@@ -2748,28 +2768,28 @@ final class MarkdownThemeData {
 
   /// Built-in high-contrast dark Markdown theme.
   const MarkdownThemeData.dark({
-    this.fontSize = 16.0,
-    this.lineHeight = 1.55,
-    this.codeFontSize = 14.0,
-    this.codeLineHeight = 1.45,
-    this.blockSpacing = 12.0,
-    this.h1Scale = 2.0,
-    this.h2Scale = 1.6,
-    this.h3Scale = 1.35,
-    this.h4Scale = 1.15,
-    this.h5Scale = 1.0,
-    this.h6Scale = 0.9,
-    this.headingLineHeight = 1.25,
+    this.fontSize = _defaultFontSize,
+    this.lineHeight = _defaultLineHeight,
+    this.codeFontSize = _defaultCodeFontSize,
+    this.codeLineHeight = _defaultCodeLineHeight,
+    this.blockSpacing = _defaultBlockSpacing,
+    this.h1Scale = _defaultH1Scale,
+    this.h2Scale = _defaultH2Scale,
+    this.h3Scale = _defaultH3Scale,
+    this.h4Scale = _defaultH4Scale,
+    this.h5Scale = _defaultH5Scale,
+    this.h6Scale = _defaultH6Scale,
+    this.headingLineHeight = _defaultHeadingLineHeight,
     this.fontFamily,
     this.codeFontFamily,
-    this.headingFontWeight = FontWeight.w700,
+    this.headingFontWeight = _defaultHeadingFontWeight,
     this.highlightStyle,
     this.findMatchColor = const Color(0x66EAB308),
     this.currentFindMatchColor = const Color(0xB3FB923C),
     this.taskCheckColor,
     this.inlineCodeForeground,
     this.inlineCodeBackground,
-    this.inheritInlineCodeForeground = false,
+    this.inheritInlineCodeForeground = _defaultInheritInlineCodeForeground,
     this.blockquoteForeground,
     this.footnoteForeground,
     this.scrollbarThumbColor,
@@ -2797,17 +2817,17 @@ final class MarkdownThemeData {
   /// Derives a [MarkdownThemeData] from a Material [ColorScheme].
   factory MarkdownThemeData.fromColorScheme(
     ColorScheme scheme, {
-    double fontSize = 16.0,
+    double fontSize = _defaultFontSize,
     String? fontFamily,
     String? codeFontFamily,
-    FontWeight headingFontWeight = FontWeight.w700,
+    FontWeight headingFontWeight = _defaultHeadingFontWeight,
     TextStyle? highlightStyle,
     Color? findMatchColor,
     Color? currentFindMatchColor,
     Color? taskCheckColor,
     Color? inlineCodeForeground,
     Color? inlineCodeBackground,
-    bool inheritInlineCodeForeground = false,
+    bool inheritInlineCodeForeground = _defaultInheritInlineCodeForeground,
     Color? blockquoteForeground,
     Color? footnoteForeground,
     Color? scrollbarThumbColor,
@@ -2842,7 +2862,8 @@ final class MarkdownThemeData {
           ? const MarkdownAlertPalette.dark()
           : const MarkdownAlertPalette.light(),
       fontSize: fontSize,
-      codeFontSize: (fontSize * 0.875).clamp(11.0, 28.0),
+      codeFontSize: (fontSize * (_defaultCodeFontSize / _defaultFontSize))
+          .clamp(11.0, 28.0),
       fontFamily: fontFamily,
       codeFontFamily: codeFontFamily,
       headingFontWeight: headingFontWeight,
@@ -2874,14 +2895,14 @@ final class MarkdownThemeData {
     BuildContext context, {
     double? fontSize,
     String? codeFontFamily,
-    FontWeight headingFontWeight = FontWeight.w700,
+    FontWeight headingFontWeight = _defaultHeadingFontWeight,
     TextStyle? highlightStyle,
     Color? findMatchColor,
     Color? currentFindMatchColor,
     Color? taskCheckColor,
     Color? inlineCodeForeground,
     Color? inlineCodeBackground,
-    bool inheritInlineCodeForeground = false,
+    bool inheritInlineCodeForeground = _defaultInheritInlineCodeForeground,
     Color? blockquoteForeground,
     Color? footnoteForeground,
     Color? scrollbarThumbColor,
@@ -2896,7 +2917,7 @@ final class MarkdownThemeData {
         fontSize ??
         themeData.textTheme.bodyLarge?.fontSize ??
         themeData.textTheme.bodyMedium?.fontSize ??
-        16.0;
+        _defaultFontSize;
     return MarkdownThemeData.fromColorScheme(
       themeData.colorScheme,
       fontSize: resolvedSize,
@@ -3302,13 +3323,14 @@ final class MarkdownThemeData {
     css.writeln('p { margin: 0 0 ${_cssPx(blockSpacing)}; }');
     css.writeln('a { color: var(--md-link); }');
 
-    css.writeln('code {');
+    // The view draws `<tt>` and `<samp>` as inline code, and an inline code
+    // run carries no padding there, because a run background cannot be padded.
+    css.writeln('code, tt, samp {');
     css.writeln('  font-family: $codeFont;');
     css.writeln('  font-size: ${_cssNum(cm.inlineCodeFontScale)}em;');
     css.writeln('  color: var(--md-inline-code-fg);');
     css.writeln('  background-color: var(--md-inline-code-bg);');
     css.writeln('  border-radius: ${_cssPx(cm.codeBadgeBorderRadius)};');
-    css.writeln('  padding: 0.1em 0.3em;');
     css.writeln('}');
 
     css.writeln('pre {');
@@ -3373,11 +3395,17 @@ final class MarkdownThemeData {
     }
     css.writeln('.markdown-alert-title {');
     css.writeln('  font-size: ${_cssPx(fontSize * bm.alertTitleFontScale)};');
-    css.writeln('  font-weight: 700;');
+    css.writeln('  font-weight: ${alertTitleFontWeight.value};');
     css.writeln('  margin: 0 0 ${_cssPx(bm.alertBodySpacing)};');
     css.writeln('}');
 
-    css.writeln('ul, ol {');
+    css.writeln('ul {');
+    css.writeln('  margin: 0 0 ${_cssPx(blockSpacing)};');
+    css.writeln(
+      '  padding-inline-start: ${_cssPx(lm.unorderedMarkerWidth + lm.markerGap)};',
+    );
+    css.writeln('}');
+    css.writeln('ol {');
     css.writeln('  margin: 0 0 ${_cssPx(blockSpacing)};');
     css.writeln(
       '  padding-inline-start: ${_cssPx(lm.orderedMarkerMinWidth + lm.markerGap)};',
@@ -3403,7 +3431,7 @@ final class MarkdownThemeData {
     css.writeln('}');
     css.writeln('thead th {');
     css.writeln('  background-color: var(--md-table-header-bg);');
-    css.writeln('  font-weight: 700;');
+    css.writeln('  font-weight: ${tableHeaderFontWeight.value};');
     css.writeln(
       '  padding: ${_cssPx(tm.cellPaddingVertical)} ${_cssPx(tm.cellPaddingHorizontal)};',
     );
@@ -3415,6 +3443,7 @@ final class MarkdownThemeData {
     css.writeln('  text-align: start;');
     css.writeln('}');
     css.writeln('tbody td {');
+    css.writeln('  font-weight: ${bodyRunFontWeight.value};');
     css.writeln(
       '  padding: ${_cssPx(tm.cellPaddingVertical)} ${_cssPx(tm.cellPaddingHorizontal)};',
     );
@@ -3480,7 +3509,7 @@ final class MarkdownThemeData {
     css.writeln('}');
 
     css.writeln('dl { margin: 0 0 ${_cssPx(blockSpacing)}; }');
-    css.writeln('dt { font-weight: 700; }');
+    css.writeln('dt { font-weight: ${definitionTermFontWeight.value}; }');
     css.writeln('dd {');
     css.writeln('  margin-top: ${_cssPx(bm.definitionTopSpacing)};');
     css.writeln('  margin-bottom: ${_cssPx(bm.definitionGroupSpacing)};');
@@ -3505,8 +3534,10 @@ final class MarkdownThemeData {
     css.writeln('.footnote-ref {');
     css.writeln('  color: var(--md-link);');
     css.writeln('  font-size: ${_cssNum(cm.footnoteRefFontScale)}em;');
-    css.writeln('  font-weight: 600;');
+    css.writeln('  font-weight: ${footnoteRefFontWeight.value};');
     css.writeln('}');
+    css.writeln('[data-footnote-ref]::before { content: "["; }');
+    css.writeln('[data-footnote-ref]::after { content: "]"; }');
     css.writeln('.footnote-backref {');
     css.writeln('  color: var(--md-link);');
     css.writeln(

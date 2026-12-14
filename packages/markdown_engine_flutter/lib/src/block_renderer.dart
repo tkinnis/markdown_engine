@@ -33,6 +33,7 @@ import 'built_in_math.dart';
 import 'built_in_mermaid.dart';
 import 'controller.dart';
 import 'delegates.dart';
+import 'design_values.dart';
 import 'fast_text.dart';
 import 'inline_renderer.dart';
 import 'list_bullet.dart';
@@ -3044,7 +3045,7 @@ final class _MarkdownCodeBlockState extends State<_MarkdownCodeBlock> {
       TextStyle(
         color: theme.muted,
         fontSize: theme.codeFontSize * chrome.codeBadgeFontScale,
-        fontWeight: FontWeight.w600,
+        fontWeight: codeBadgeFontWeight,
         fontFamily: theme.effectiveCodeFontFamily,
         fontFamilyFallback: MarkdownThemeData.defaultCodeFontFallback,
       ),
@@ -3054,7 +3055,7 @@ final class _MarkdownCodeBlockState extends State<_MarkdownCodeBlock> {
       TextStyle(
         color: _copied ? theme.accent : theme.muted,
         fontSize: theme.fontSize * chrome.codeCopyFontScale,
-        fontWeight: FontWeight.w600,
+        fontWeight: codeCopyFontWeight,
         fontFamily: theme.fontFamily,
       ),
     );
@@ -3440,7 +3441,7 @@ Widget _buildAlert(
                     style: TextStyle(
                       color: colors.foreground,
                       fontSize: theme.fontSize * bm.alertTitleFontScale,
-                      fontWeight: FontWeight.w700,
+                      fontWeight: alertTitleFontWeight,
                       fontFamily: theme.fontFamily,
                     ),
                   ),
@@ -3862,8 +3863,10 @@ Widget _buildTable(
       : BoxConstraints(minWidth: minColW, maxWidth: maxCellW);
   final MarkdownRenderEnvironment? env = renderContext.environment;
   final TextStyle baseBody = theme.bodyTextStyle();
-  final TextStyle headerStyle = baseBody.copyWith(fontWeight: FontWeight.w700);
-  final TextStyle bodyStyle = baseBody.copyWith(fontWeight: FontWeight.w400);
+  final TextStyle headerStyle = baseBody.copyWith(
+    fontWeight: tableHeaderFontWeight,
+  );
+  final TextStyle bodyStyle = baseBody.copyWith(fontWeight: bodyRunFontWeight);
   final TextStyle? resolvedHeaderStyle = env?.resolveTextStyle(headerStyle);
   final TextStyle? resolvedBodyStyle = env?.resolveTextStyle(bodyStyle);
 
@@ -4587,7 +4590,9 @@ Widget _buildDefinitionGroup(
       buildFastOrRichInlineText(
         context,
         nodes: group.term,
-        baseStyle: theme.bodyTextStyle().copyWith(fontWeight: FontWeight.w700),
+        baseStyle: theme.bodyTextStyle().copyWith(
+          fontWeight: definitionTermFontWeight,
+        ),
         theme: theme,
         delegates: renderContext.delegates,
         urlPolicy: renderContext.urlPolicy,

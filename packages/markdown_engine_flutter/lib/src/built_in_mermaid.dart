@@ -10,6 +10,7 @@ import 'package:vector_graphics/vector_graphics_compat.dart';
 
 import 'built_in_mermaid_worker.dart';
 import 'delegates.dart' show MarkdownMermaidDiagram, MarkdownMermaidTapCallback;
+import 'design_values.dart';
 import 'fast_text.dart' show MarkdownRichText;
 import 'inline_renderer.dart' show MarkdownInteractiveAction;
 import 'theme.dart';
@@ -941,13 +942,13 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
     final TextStyle zoomStyle = TextStyle(
       color: theme.foreground,
       fontSize: theme.fontSize * chrome.codeCopyFontScale,
-      fontWeight: FontWeight.w600,
+      fontWeight: codeCopyFontWeight,
       fontFamily: theme.fontFamily,
     );
     final TextStyle copyStyle = TextStyle(
       color: _copied ? theme.accent : theme.muted,
       fontSize: theme.fontSize * chrome.codeCopyFontScale,
-      fontWeight: FontWeight.w600,
+      fontWeight: codeCopyFontWeight,
       fontFamily: theme.fontFamily,
     );
     final EdgeInsets buttonPadding =
@@ -1137,7 +1138,7 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
                             color: theme.muted,
                             fontSize:
                                 theme.codeFontSize * chrome.codeBadgeFontScale,
-                            fontWeight: FontWeight.w600,
+                            fontWeight: codeBadgeFontWeight,
                             fontFamily: theme.effectiveCodeFontFamily,
                             fontFamilyFallback:
                                 MarkdownThemeData.defaultCodeFontFallback,
@@ -1263,7 +1264,7 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
                             color: theme.muted,
                             fontSize:
                                 theme.codeFontSize * chrome.codeBadgeFontScale,
-                            fontWeight: FontWeight.w600,
+                            fontWeight: codeBadgeFontWeight,
                             fontFamily: theme.effectiveCodeFontFamily,
                             fontFamilyFallback:
                                 MarkdownThemeData.defaultCodeFontFallback,
@@ -1286,7 +1287,7 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
                           style: TextStyle(
                             color: _copied ? theme.accent : theme.muted,
                             fontSize: theme.fontSize * chrome.codeCopyFontScale,
-                            fontWeight: FontWeight.w600,
+                            fontWeight: codeCopyFontWeight,
                             fontFamily: theme.fontFamily,
                           ),
                         ),

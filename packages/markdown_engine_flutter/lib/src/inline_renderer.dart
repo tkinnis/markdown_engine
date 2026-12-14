@@ -35,6 +35,7 @@ import 'package:markdown_engine/src/unicode_bidi.dart'
 import 'built_in_math.dart';
 import 'controller.dart';
 import 'delegates.dart';
+import 'design_values.dart';
 import 'fast_text.dart';
 import 'image_sizing.dart';
 import 'link_resolver.dart';
@@ -541,7 +542,7 @@ bool canBuildFastSimpleInlines(List<MarkdownInlineNode> nodes) {
       case CodeSpanNode():
         final TextStyle codeStyle =
             cachedCodeSpanStyle ??
-            _deriveFastCodeSpanStyle(effectiveStyle, theme);
+            inlineCodeRunStyle(effectiveStyle, theme, keepForeground: false);
         return (
           span: TextSpan(text: single.literal, style: codeStyle),
           plainText: single.literal,
@@ -613,17 +614,6 @@ bool _endsWithAsciiSpaceOrTab(String text) {
   }
   final int cu = text.codeUnitAt(text.length - 1);
   return cu == 0x20 || cu == 0x09;
-}
-
-TextStyle _deriveFastCodeSpanStyle(TextStyle base, MarkdownThemeData theme) {
-  final double baseSize = base.fontSize ?? theme.fontSize;
-  return base.copyWith(
-    fontFamily: theme.effectiveCodeFontFamily,
-    fontFamilyFallback: MarkdownThemeData.defaultCodeFontFallback,
-    fontSize: baseSize * theme.chromeMetrics.inlineCodeFontScale,
-    color: theme.resolveInlineCodeForeground(base.color),
-    backgroundColor: theme.effectiveInlineCodeBackground,
-  );
 }
 
 void _appendStyledSimpleSpan(
@@ -749,7 +739,8 @@ List<InlineSpan> _buildSimpleInlineChildren(
         flushPlain();
         plainBuffer.write(node.literal);
         final TextStyle codeStyle =
-            cachedCodeSpanStyle ?? _deriveFastCodeSpanStyle(style, theme);
+            cachedCodeSpanStyle ??
+            inlineCodeRunStyle(style, theme, keepForeground: false);
         result.add(TextSpan(text: node.literal, style: codeStyle));
       case EmphasisNode():
         flushPlain();
@@ -2297,15 +2288,10 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         return current;
       case _InlineHtmlStyleTag.code:
       case _InlineHtmlStyleTag.samp:
-        final double baseSize = current.fontSize ?? widget.theme.fontSize;
-        return current.copyWith(
-          fontFamily: widget.theme.effectiveCodeFontFamily,
-          fontFamilyFallback: MarkdownThemeData.defaultCodeFontFallback,
-          fontSize: baseSize * widget.theme.chromeMetrics.inlineCodeFontScale,
-          color: isLink
-              ? current.color
-              : widget.theme.resolveInlineCodeForeground(current.color),
-          backgroundColor: widget.theme.effectiveInlineCodeBackground,
+        return inlineCodeRunStyle(
+          current,
+          widget.theme,
+          keepForeground: isLink,
         );
       case _InlineHtmlStyleTag.highlight:
         return widget.theme.resolveHighlightStyle(current);
@@ -2395,16 +2381,11 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         return TextSpan(text: '\n', style: style);
       case CodeSpanNode():
         acc.recordVisibleAtom(bidiText: node.literal);
-        final double baseSize = style.fontSize ?? theme.fontSize;
         final TextStyle codeStyle = _applyLinkUnderline(
-          style.copyWith(
-            fontFamily: theme.effectiveCodeFontFamily,
-            fontFamilyFallback: MarkdownThemeData.defaultCodeFontFallback,
-            fontSize: baseSize * theme.chromeMetrics.inlineCodeFontScale,
-            color: linkRecognizer != null
-                ? style.color
-                : theme.resolveInlineCodeForeground(style.color),
-            backgroundColor: theme.effectiveInlineCodeBackground,
+          inlineCodeRunStyle(
+            style,
+            theme,
+            keepForeground: linkRecognizer != null,
           ),
           underlineLinkText,
         );
@@ -3183,7 +3164,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
             style: style.copyWith(
               color: theme.effectiveLinkColor,
               fontSize: baseSize * chrome.footnoteRefFontScale,
-              fontWeight: FontWeight.w600,
+              fontWeight: footnoteRefFontWeight,
               height: 1.0,
             ),
           ),

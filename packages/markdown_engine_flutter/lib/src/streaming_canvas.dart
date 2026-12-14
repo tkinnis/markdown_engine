@@ -35,6 +35,7 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'block_renderer.dart'
     show containerOwnHorizontalInset, resolveCanvasNestedContainerOverflow;
 import 'delegates.dart';
+import 'design_values.dart';
 import 'fast_text.dart';
 import 'inline_renderer.dart';
 import 'list_bullet.dart'
@@ -4083,19 +4084,11 @@ final class _ResolvedCanvasStyles {
       _bodyStyle ??= env.resolveTextStyle(theme.bodyTextStyle());
 
   TextStyle? _bodyCodeSpanStyle;
-  TextStyle get bodyCodeSpanStyle =>
-      _bodyCodeSpanStyle ??= _deriveCodeSpanStyle(bodyStyle, theme);
-
-  TextStyle _deriveCodeSpanStyle(TextStyle base, MarkdownThemeData active) {
-    final double baseSize = base.fontSize ?? active.fontSize;
-    return base.copyWith(
-      fontFamily: active.effectiveCodeFontFamily,
-      fontFamilyFallback: MarkdownThemeData.defaultCodeFontFallback,
-      fontSize: baseSize * active.chromeMetrics.inlineCodeFontScale,
-      color: active.resolveInlineCodeForeground(base.color),
-      backgroundColor: active.effectiveInlineCodeBackground,
-    );
-  }
+  TextStyle get bodyCodeSpanStyle => _bodyCodeSpanStyle ??= inlineCodeRunStyle(
+    bodyStyle,
+    theme,
+    keepForeground: false,
+  );
 
   final List<TextStyle?> _headingStyles = List<TextStyle?>.filled(6, null);
   TextStyle headingStyleFor(int level) {
@@ -4116,8 +4109,8 @@ final class _ResolvedCanvasStyles {
       _quoteBodyStyle ??= env.resolveTextStyle(quoteTheme.bodyTextStyle());
 
   TextStyle? _quoteCodeSpanStyle;
-  TextStyle get quoteCodeSpanStyle =>
-      _quoteCodeSpanStyle ??= _deriveCodeSpanStyle(quoteBodyStyle, quoteTheme);
+  TextStyle get quoteCodeSpanStyle => _quoteCodeSpanStyle ??=
+      inlineCodeRunStyle(quoteBodyStyle, quoteTheme, keepForeground: false);
 
   TextStyle? _markerStyle;
   TextStyle get markerStyle => _markerStyle ??= env.resolveTextStyle(
@@ -4133,7 +4126,7 @@ final class _ResolvedCanvasStyles {
     TextStyle(
       color: theme.muted,
       fontSize: theme.codeFontSize * theme.chromeMetrics.codeBadgeFontScale,
-      fontWeight: FontWeight.w600,
+      fontWeight: codeBadgeFontWeight,
       fontFamily: theme.effectiveCodeFontFamily,
       fontFamilyFallback: MarkdownThemeData.defaultCodeFontFallback,
     ),
@@ -4141,44 +4134,49 @@ final class _ResolvedCanvasStyles {
 
   TextStyle? _tableHeaderStyle;
   TextStyle get tableHeaderStyle => _tableHeaderStyle ??= env.resolveTextStyle(
-    theme.bodyTextStyle().copyWith(fontWeight: FontWeight.w700),
+    theme.bodyTextStyle().copyWith(fontWeight: tableHeaderFontWeight),
   );
 
   TextStyle? _tableHeaderCodeSpanStyle;
   TextStyle get tableHeaderCodeSpanStyle => _tableHeaderCodeSpanStyle ??=
-      _deriveCodeSpanStyle(tableHeaderStyle, theme);
+      inlineCodeRunStyle(tableHeaderStyle, theme, keepForeground: false);
 
   TextStyle? _tableBodyStyle;
   TextStyle get tableBodyStyle => _tableBodyStyle ??= env.resolveTextStyle(
-    theme.bodyTextStyle().copyWith(fontWeight: FontWeight.w400),
+    theme.bodyTextStyle().copyWith(fontWeight: bodyRunFontWeight),
   );
 
   TextStyle? _tableBodyCodeSpanStyle;
-  TextStyle get tableBodyCodeSpanStyle =>
-      _tableBodyCodeSpanStyle ??= _deriveCodeSpanStyle(tableBodyStyle, theme);
+  TextStyle get tableBodyCodeSpanStyle => _tableBodyCodeSpanStyle ??=
+      inlineCodeRunStyle(tableBodyStyle, theme, keepForeground: false);
 
   TextStyle? _quoteTableHeaderStyle;
   TextStyle get quoteTableHeaderStyle =>
       _quoteTableHeaderStyle ??= env.resolveTextStyle(
-        quoteTheme.bodyTextStyle().copyWith(fontWeight: FontWeight.w700),
+        quoteTheme.bodyTextStyle().copyWith(fontWeight: tableHeaderFontWeight),
       );
 
   TextStyle? _quoteTableHeaderCodeSpanStyle;
   TextStyle get quoteTableHeaderCodeSpanStyle =>
-      _quoteTableHeaderCodeSpanStyle ??= _deriveCodeSpanStyle(
+      _quoteTableHeaderCodeSpanStyle ??= inlineCodeRunStyle(
         quoteTableHeaderStyle,
         quoteTheme,
+        keepForeground: false,
       );
 
   TextStyle? _quoteTableBodyStyle;
   TextStyle get quoteTableBodyStyle =>
       _quoteTableBodyStyle ??= env.resolveTextStyle(
-        quoteTheme.bodyTextStyle().copyWith(fontWeight: FontWeight.w400),
+        quoteTheme.bodyTextStyle().copyWith(fontWeight: bodyRunFontWeight),
       );
 
   TextStyle? _quoteTableBodyCodeSpanStyle;
-  TextStyle get quoteTableBodyCodeSpanStyle => _quoteTableBodyCodeSpanStyle ??=
-      _deriveCodeSpanStyle(quoteTableBodyStyle, quoteTheme);
+  TextStyle get quoteTableBodyCodeSpanStyle =>
+      _quoteTableBodyCodeSpanStyle ??= inlineCodeRunStyle(
+        quoteTableBodyStyle,
+        quoteTheme,
+        keepForeground: false,
+      );
 
   Paint? _borderFillPaint;
   Paint get borderFillPaint => _borderFillPaint ??= Paint()
@@ -4270,7 +4268,7 @@ final class _ResolvedCanvasStyles {
     TextStyle(
       color: theme.muted,
       fontSize: theme.fontSize * theme.chromeMetrics.codeCopyFontScale,
-      fontWeight: FontWeight.w600,
+      fontWeight: codeCopyFontWeight,
       fontFamily: theme.fontFamily,
     ),
   );
@@ -5262,7 +5260,7 @@ final class _ResolvedCanvasStyles {
               ? quoteTableHeaderStyle
               : env.resolveTextStyle(
                   activeTheme.bodyTextStyle().copyWith(
-                    fontWeight: FontWeight.w700,
+                    fontWeight: tableHeaderFontWeight,
                   ),
                 ));
     final TextStyle resolvedBodyStyle = isRootTheme
@@ -5271,19 +5269,27 @@ final class _ResolvedCanvasStyles {
               ? quoteTableBodyStyle
               : env.resolveTextStyle(
                   activeTheme.bodyTextStyle().copyWith(
-                    fontWeight: FontWeight.w400,
+                    fontWeight: bodyRunFontWeight,
                   ),
                 ));
     final TextStyle resolvedHeaderCodeSpanStyle = isRootTheme
         ? tableHeaderCodeSpanStyle
         : (isQuoteTheme
               ? quoteTableHeaderCodeSpanStyle
-              : _deriveCodeSpanStyle(resolvedHeaderStyle, activeTheme));
+              : inlineCodeRunStyle(
+                  resolvedHeaderStyle,
+                  activeTheme,
+                  keepForeground: false,
+                ));
     final TextStyle resolvedBodyCodeSpanStyle = isRootTheme
         ? tableBodyCodeSpanStyle
         : (isQuoteTheme
               ? quoteTableBodyCodeSpanStyle
-              : _deriveCodeSpanStyle(resolvedBodyStyle, activeTheme));
+              : inlineCodeRunStyle(
+                  resolvedBodyStyle,
+                  activeTheme,
+                  keepForeground: false,
+                ));
 
     for (int r = 0; r < totalRows; r++) {
       final bool isHeader = r == 0;

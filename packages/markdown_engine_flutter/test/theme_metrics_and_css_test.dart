@@ -7,6 +7,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show FontLoader;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+import 'package:markdown_engine_flutter/src/design_values.dart';
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show FastMarkdownText;
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
@@ -2735,5 +2736,124 @@ Body
       expect(safeCss, contains(r'\3c /style\3e \3c script\3e '));
       expect(safeCss, contains(r'\"'));
     });
+
+    test(
+      'toCss writes the values it shares with the view from the same owner',
+      () {
+        // Mutations that must fail this test: writing the bracket rule on
+        // `.footnote-ref a`; writing the inline-code rule as `code {` alone;
+        // writing a literal weight for `dt` while the shared constant changes.
+        const MarkdownThemeData theme = MarkdownThemeData.light(
+          listMetrics: MarkdownListMetrics(
+            unorderedMarkerWidth: 20.0,
+            orderedMarkerMinWidth: 30.0,
+            markerGap: 5.0,
+          ),
+        );
+        final String css = theme.toCss();
+
+        final List<String> bracketRules = css
+            .split('\n')
+            .where((String line) => line.contains('[data-footnote-ref]'))
+            .toList();
+        expect(bracketRules, <String>[
+          '[data-footnote-ref]::before { content: "["; }',
+          '[data-footnote-ref]::after { content: "]"; }',
+        ]);
+        expect(
+          RegExp(r'\.footnote-ref[^{]*::(before|after)').hasMatch(css),
+          isFalse,
+          reason: 'the brackets go on the reference link only',
+        );
+
+        expect(_cssSelectorsNaming(css, 'samp'), <String>[
+          'code, tt, samp',
+        ], reason: '<samp> takes the inline-code rule');
+        final List<String> inlineCode = _cssRuleBody(css, 'code, tt, samp');
+        expect(
+          inlineCode.where((String d) => d.startsWith('font-family: ')),
+          hasLength(1),
+        );
+        expect(inlineCode, contains('color: var(--md-inline-code-fg);'));
+        expect(
+          inlineCode.where((String d) => d.startsWith('padding')),
+          isEmpty,
+          reason: 'a run background cannot be padded',
+        );
+
+        expect(
+          _cssRuleBody(css, 'ul'),
+          contains('padding-inline-start: 25px;'),
+          reason: 'unorderedMarkerWidth + markerGap',
+        );
+        expect(
+          _cssRuleBody(css, 'ol'),
+          contains('padding-inline-start: 35px;'),
+          reason: 'orderedMarkerMinWidth + markerGap',
+        );
+        expect(_cssSelectorsNaming(css, 'ul'), <String>['ul']);
+        expect(_cssSelectorsNaming(css, 'ol'), <String>['ol']);
+
+        expect(_cssRuleBody(css, 'dt'), <String>[
+          'font-weight: ${definitionTermFontWeight.value};',
+        ]);
+        expect(
+          _cssRuleBody(css, '.footnote-ref'),
+          contains('font-weight: ${footnoteRefFontWeight.value};'),
+        );
+        expect(
+          _cssRuleBody(css, '.markdown-alert-title'),
+          contains('font-weight: ${alertTitleFontWeight.value};'),
+        );
+        expect(
+          _cssRuleBody(css, 'thead th'),
+          contains('font-weight: ${tableHeaderFontWeight.value};'),
+        );
+        expect(
+          _cssRuleBody(css, 'tbody td'),
+          contains('font-weight: ${bodyRunFontWeight.value};'),
+        );
+      },
+    );
   });
 }
+
+/// The declarations of the `toCss` rule whose selector is exactly [selector],
+/// written on one line (`sel { a; b; }`) or over several.
+List<String> _cssRuleBody(String css, String selector) {
+  final List<String> lines = css.split('\n');
+  for (int i = 0; i < lines.length; i++) {
+    final String line = lines[i];
+    if (line == '$selector {') {
+      return <String>[
+        for (int j = i + 1; j < lines.length && lines[j] != '}'; j++)
+          lines[j].trim(),
+      ];
+    }
+    final String onePrefix = '$selector { ';
+    if (line.startsWith(onePrefix) && line.endsWith(' }')) {
+      return <String>[
+        for (final String d
+            in line
+                .substring(onePrefix.length, line.length - 2)
+                .split(';')
+                .map((String d) => d.trim())
+                .where((String d) => d.isNotEmpty))
+          '$d;',
+      ];
+    }
+  }
+  fail('no "$selector" rule in the stylesheet');
+}
+
+/// The selectors of every `toCss` rule whose selector list names [element].
+List<String> _cssSelectorsNaming(String css, String element) => <String>[
+  for (final String line in css.split('\n'))
+    if (line.contains('{') &&
+        line
+            .substring(0, line.indexOf('{'))
+            .split(',')
+            .map((String s) => s.trim())
+            .contains(element))
+      line.substring(0, line.indexOf('{')).trim(),
+];

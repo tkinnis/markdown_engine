@@ -180,7 +180,7 @@ void main() {
     test('toCss writes it as the code font-family', () {
       final List<String> families = _cssFontFamilies(
         const MarkdownThemeData.light().toCss(),
-        'code',
+        'code, tt, samp',
       );
       _expectCodeChain(families, 'toCss code rule');
       expect(
