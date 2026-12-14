@@ -628,6 +628,7 @@ Phase2Result parseInlines(
     seedHeadingTexts: seedHeadingTexts,
     seedHeadingCount: seedHeadingCount,
     idCarryOver: idCarryOver,
+    githubControlSite: phase1.githubControlSite,
   );
   return resolver.resolveDocument(
     phase1.blocks,
@@ -1053,13 +1054,19 @@ final class _CarryContext {
 }
 
 /// Source-position context an [_InlineResolver] tracks while resolving a block,
-/// read only when an unmatched `[^label]` token needs its span.
+/// read when an unmatched `[^label]` token needs its span, and with it
+/// [controlFree], read where final text is made.
 final class _SpanContext {
   _SpanContext(
     this.normalizedSource,
     this.sourceBaseOffset,
     this.sourceBaseLine,
+    this.controlFree,
   );
+
+  /// The resolver's `_controlFree`, held here with the document's other
+  /// source facts.
+  bool controlFree;
 
   String normalizedSource;
   int sourceBaseOffset;
@@ -1101,7 +1108,13 @@ final class _InlineResolver {
     List<String>? seedHeadingTexts,
     int seedHeadingCount = 0,
     this.idCarryOver,
-  }) : _sc = _SpanContext(normalizedSource, sourceBaseOffset, sourceBaseLine),
+    int githubControlSite = 0,
+  }) : _sc = _SpanContext(
+         normalizedSource,
+         sourceBaseOffset,
+         sourceBaseLine,
+         githubControlSite < 0,
+       ),
        _seedSlugs = seedSlugs,
        _seedHeadingTexts = seedHeadingTexts ?? _emptySeedHeadingTexts,
        _seedHeadingCount = seedHeadingCount,
@@ -1136,9 +1149,9 @@ final class _InlineResolver {
   _InlineScanner? _scanner;
   List<int>? _scratchBtSpans;
 
-  /// Source-position context read only when an unmatched `[^label]` token
-  /// needs its span. One object keeps this resolver within the instance size
-  /// the VM allocates inline.
+  /// Source-position context read when an unmatched `[^label]` token needs
+  /// its span, and the document's [_controlFree]. One object keeps this
+  /// resolver within the instance size the VM allocates inline.
   final _SpanContext _sc;
 
   HeadingSlugGenerator? _seedSlugs;
@@ -1210,6 +1223,7 @@ final class _InlineResolver {
     abbreviations = phase1.abbreviations;
     idPrefix = phase1.idPrefix;
     idCarryOver = null;
+    _sc.controlFree = phase1.githubControlSite < 0;
     _sc.normalizedSource = phase1.normalizedSource;
     _sc.sourceBaseOffset = phase1.baseOffset;
     _sc.sourceBaseLine = phase1.baseLine;
@@ -1233,6 +1247,7 @@ final class _InlineResolver {
     abbreviations = const <String, String>{};
     idPrefix = '';
     idCarryOver = null;
+    _sc.controlFree = false;
     _sc.normalizedSource = '';
     _sc.sourceBaseOffset = 0;
     _sc.sourceBaseLine = 1;
@@ -1249,10 +1264,24 @@ final class _InlineResolver {
 
   /// [text] as the final text of a leaf: under `resolveHtml`, each control
   /// character GitHub writes as U+FFFD is replaced
-  /// ([replaceGithubControlCharacters]); otherwise [text] itself.
+  /// ([replaceGithubControlCharacters]) unless [_controlFree] says the
+  /// document holds none; otherwise [text] itself.
   @pragma('vm:prefer-inline')
   String _finalText(String text) =>
-      options.resolveHtml ? replaceGithubControlCharacters(text) : text;
+      options.resolveHtml ? _replaceControlsUnlessFree(text) : text;
+
+  /// [text] with the control replacement, or [text] itself when
+  /// [_controlFree] says the document holds no control site. Kept out of
+  /// line, so each inlined [_finalText] tests `resolveHtml` alone.
+  @pragma('vm:never-inline')
+  String _replaceControlsUnlessFree(String text) =>
+      _controlFree ? text : replaceGithubControlCharacters(text);
+
+  /// Whether the document being resolved has no control site
+  /// ([Phase1Result.githubControlSite] is -1), which leaves no final text
+  /// anything for the control replacement to change.
+  @pragma('vm:prefer-inline')
+  bool get _controlFree => _sc.controlFree;
 
   RegExp? get abbrPattern {
     if (_cachedAbbrPattern != null) {
@@ -1961,6 +1990,7 @@ final class _InlineResolver {
                 baseSpan: raw.span,
                 obtainSlugBatch: _obtainSlugBatch,
                 onHeadingCreated: _onHtmlHeadingCreated,
+                controlFree: _controlFree,
               )
             : null;
         return createFrozenHtmlBlockNode(
@@ -2128,6 +2158,7 @@ final class _InlineResolver {
                   baseSpan: raw.span,
                   obtainSlugBatch: _obtainSlugBatch,
                   onHeadingCreated: _onHtmlHeadingCreated,
+                  controlFree: _controlFree,
                 )
               : null;
           return createFrozenHtmlBlockNode(
@@ -5523,6 +5554,7 @@ final class _InlineScanner {
                 raw.substring(textStart, end),
                 profile,
                 attribute: false,
+                controlFree: resolver._controlFree,
               ),
               span: _span(pos + textStart, pos + end),
             ),
@@ -5555,7 +5587,7 @@ final class _InlineScanner {
         textStart = at = end;
         continue;
       }
-      final HtmlTagCursor tag = _tagCursor;
+      final HtmlTagCursor tag = _tagCursor..controlFree = resolver._controlFree;
       if (!tag.start(raw, lt)) {
         at = lt + 1;
         continue;
@@ -5731,6 +5763,7 @@ final class _InlineScanner {
     return _pictureRun = InlinePictureSweeps(
       _countedSubstring(pos, close + 10),
       options: options,
+      controlFree: resolver._controlFree,
     );
   }
 
@@ -5770,7 +5803,7 @@ final class _InlineScanner {
   /// a `src`. Of a repeated attribute the first is read, and a value is
   /// decoded only for an attribute the image takes.
   ImageNode? _tryParseImgTag(String rawHtml, SourceSpan span) {
-    final HtmlTagCursor tag = _tagCursor;
+    final HtmlTagCursor tag = _tagCursor..controlFree = resolver._controlFree;
     if (!tag.start(rawHtml, 0) || tag.isEnd || !tag.nameIs('img')) {
       return null;
     }
@@ -8132,15 +8165,19 @@ final class _InlineHtmlStackBuilder {
   HtmlTokenProfile get _profile => htmlTokenProfileOf(options);
 
   /// Reads every raw tag of the list in place, made when the first is read.
-  late final HtmlTagCursor _rawTag = HtmlTagCursor(_profile);
+  late final HtmlTagCursor _rawTag = HtmlTagCursor(_profile)
+    ..controlFree = resolver._controlFree;
 
   /// The attributes [_rawTag] keeps of each start tag that uses them.
   late final HtmlAttributeBuffer _rawTagAttributes = HtmlAttributeBuffer();
 
   /// The anchor an author `id` or `name` attribute [value] names, lowercased
   /// where the options name anchors as GitHub does.
-  String _authorIdOf(String value) =>
-      githubAuthorIdOf(value, lowercase: lowercasesAuthorIds(options));
+  String _authorIdOf(String value) => githubAuthorIdOf(
+    value,
+    lowercase: lowercasesAuthorIds(options),
+    controlFree: resolver._controlFree,
+  );
 
   List<MarkdownInlineNode> finish() {
     while (_stack.length > 1) {
@@ -8588,7 +8625,7 @@ final class _InlineHtmlStackBuilder {
       return;
     }
     if (options.gfmTagFilter && gfmTagFilterNames.contains(tagName)) {
-      _emit(TextNode(replaceGithubControlCharacters(raw), span: node.span));
+      _emit(TextNode(resolver._finalText(raw), span: node.span));
       return;
     }
 
@@ -8627,7 +8664,7 @@ final class _InlineHtmlStackBuilder {
         (tagName == 'kbd' ||
             _keptPhrasingTags.contains(tagName) ||
             (tagName == 'a' && _htmlDepth - _openHtmlLinks >= _maxHtmlDepth))) {
-      _emit(TextNode(replaceGithubControlCharacters(raw), span: node.span));
+      _emit(TextNode(resolver._finalText(raw), span: node.span));
       return;
     }
 

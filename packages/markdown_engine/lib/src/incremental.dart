@@ -8,6 +8,7 @@ import 'block_parser.dart';
 import 'budgets.dart';
 import 'document.dart';
 import 'engine.dart';
+import 'entities.dart' show githubControlSiteAfterEdit;
 import 'inline_parser.dart';
 import 'link_definitions.dart';
 import 'options.dart';
@@ -502,6 +503,17 @@ final class IncrementalMarkdownParser {
         ? prevBlocks[prefixCount].blockId
         : null;
 
+    // The edit leaves every control site outside it in place, so the new
+    // document's site is read near the edit alone.
+    final int controlSite = effective.resolveHtml
+        ? githubControlSiteAfterEdit(
+            newText: newNorm,
+            editStart: normStart,
+            oldEnd: normOldEnd,
+            newEnd: normNewEnd,
+            oldSite: documentGithubControlSite(prevDoc),
+          )
+        : 0;
     final IncrementalBlockConvergenceResult conv = parseBlocksWithConvergence(
       newNorm: newNorm,
       options: effective,
@@ -512,6 +524,7 @@ final class IncrementalMarkdownParser {
       prevBoundaries: prevBoundaries,
       idPrefix: dirtyIdPrefix,
       firstBlockId: windowBlockId,
+      githubControlSite: controlSite,
     );
     final Phase1Result dirtyPhase1 = conv.phase1;
 
@@ -779,6 +792,7 @@ final class IncrementalMarkdownParser {
       abbreviations: prevDoc.abbreviations,
       normalizedSource: newNorm,
       idGeneration: nextIdGen,
+      githubControlSite: controlSite,
       resumableBoundaries: nextBoundaries,
       budgetHit: false,
       totalBlockCount: nextBlockCount,
@@ -837,6 +851,15 @@ final class IncrementalMarkdownParser {
       newNorm,
       effective,
       alreadyNormalized: true,
+      githubControlSite: effective.resolveHtml
+          ? githubControlSiteAfterEdit(
+              newText: newNorm,
+              editStart: win.normStart,
+              oldEnd: win.normOldEnd,
+              newEnd: win.normNewEnd,
+              oldSite: documentGithubControlSite(prevDoc),
+            )
+          : 0,
     );
     final List<MarkdownBlockNode> prevBlocks = rawDocumentBlocks(prevDoc);
     final FallbackIdCarryOver carry = FallbackIdCarryOver(
@@ -881,6 +904,7 @@ final class IncrementalMarkdownParser {
       abbreviations: phase1.abbreviations,
       normalizedSource: phase1.normalizedSource,
       idGeneration: reconciled.nextIdGen,
+      githubControlSite: phase1.githubControlSite,
       resumableBoundaries: phase1.resumableBoundaries,
       budgetHit: phase1.budgetExceeded || phase2.budgetTruncated,
       totalBlockCount: phase1.totalBlockCount,
@@ -1144,6 +1168,7 @@ MarkdownDocument _rewrapUnchangedDocument({
     abbreviations: prevDoc.abbreviations,
     normalizedSource: newNorm,
     idGeneration: cachedIdGeneration(prevDoc),
+    githubControlSite: documentGithubControlSite(prevDoc),
     resumableBoundaries: prevBoundaries,
     budgetHit: hasDocumentHitBudget(prevDoc),
     totalBlockCount: documentTotalBlockCount(prevDoc),

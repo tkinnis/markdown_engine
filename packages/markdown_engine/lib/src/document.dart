@@ -6,6 +6,7 @@ import 'package:meta/meta.dart';
 import 'ast.dart';
 import 'ast_walkers.dart';
 import 'debug_counters.dart';
+import 'entities.dart' show firstGithubControlSite;
 import 'html_render_options.dart';
 import 'html_renderer.dart';
 import 'options.dart';
@@ -71,6 +72,7 @@ final class MarkdownDocument {
        _normDeferred = normalizedSource == null,
        _html = html,
        _idGeneration = idGeneration ?? -1,
+       _githubControlSite = 0,
        _totals = null,
        _collectionsFrozen = false,
        _lazy = null;
@@ -89,6 +91,7 @@ final class MarkdownDocument {
     required String? normalizedSource,
     required String? html,
     required int? idGeneration,
+    required int githubControlSite,
     required _DocumentTotals? totals,
     required _DocumentLazyState? lazy,
   }) : _source = source ?? '',
@@ -104,6 +107,7 @@ final class MarkdownDocument {
        _normDeferred = normalizedSource == null,
        _html = html,
        _idGeneration = idGeneration ?? -1,
+       _githubControlSite = githubControlSite,
        _totals = totals,
        _collectionsFrozen = true,
        _lazy = lazy;
@@ -132,6 +136,12 @@ final class MarkdownDocument {
   final bool _normDeferred;
   final String? _html;
   final int _idGeneration;
+
+  /// A control site of the normalized source ([firstGithubControlSite]): -1
+  /// when the parse found none, so no final text holds a control character
+  /// GitHub writes as U+FFFD, otherwise at or before the first, and 0 when
+  /// the document was not read for one.
+  final int _githubControlSite;
 
   /// The resumable boundary table and exact budget totals, or `null` for a
   /// document with no table, no budget hit, and zero totals.
@@ -236,15 +246,20 @@ final class MarkdownDocument {
     if (cachedHtml != null) {
       return cachedHtml;
     }
+    final bool controlFree = _githubControlSite < 0;
     if (sanitizeHtml == null && render == null) {
-      return HtmlRenderer(options: options).render(_blocks);
+      return documentHtmlRenderer(
+        options,
+        controlFree: controlFree,
+      ).render(_blocks);
     }
     final MarkdownOptions effective =
         sanitizeHtml == null || sanitizeHtml == options.sanitizeHtml
         ? options
         : options.copyWith(sanitizeHtml: sanitizeHtml);
-    return HtmlRenderer(
-      options: effective,
+    return documentHtmlRenderer(
+      effective,
+      controlFree: controlFree,
     ).renderWithResult(_blocks, render: render).html;
   }
 
@@ -754,6 +769,7 @@ MarkdownDocument createFrozenDocument({
   String? normalizedSource,
   String? html,
   int? idGeneration,
+  int githubControlSite = 0,
   ResumableBoundaryTable? resumableBoundaries,
   bool budgetHit = false,
   int totalBlockCount = 0,
@@ -779,6 +795,7 @@ MarkdownDocument createFrozenDocument({
     normalizedSource: normalizedSource,
     html: html,
     idGeneration: idGeneration,
+    githubControlSite: githubControlSite,
     totals:
         resumableBoundaries == null &&
             !budgetHit &&
@@ -841,6 +858,7 @@ MarkdownDocument createStreamingDocument({
     normalizedSource: normalizedSource,
     html: null,
     idGeneration: null,
+    githubControlSite: 0,
     totals: null,
     lazy: _DocumentLazyState(
       sourceChunks: sourceChunks,
@@ -930,6 +948,11 @@ String? cachedNormalizedSource(MarkdownDocument doc) =>
 /// counter for [doc], or `null` if constructed externally.
 int? cachedIdGeneration(MarkdownDocument doc) =>
     doc._idGeneration < 0 ? null : doc._idGeneration;
+
+/// Package-internal accessor returning the control site recorded for [doc]'s
+/// normalized source ([firstGithubControlSite]): -1 when it has none, 0 when
+/// it was not read for one.
+int documentGithubControlSite(MarkdownDocument doc) => doc._githubControlSite;
 
 /// Package-internal accessor returning the resumable boundary table recorded
 /// by the block parser for [doc].
@@ -1051,6 +1074,7 @@ MarkdownDocument replaceDocumentBlocks(
     normalizedSource: cachedNormalizedSource(doc),
     html: doc._html,
     idGeneration: nextGen,
+    githubControlSite: doc._githubControlSite,
     resumableBoundaries: doc._totals?.resumableBoundaries,
     budgetHit: doc._totals?.budgetHit ?? false,
     totalBlockCount: doc._totals?.totalBlockCount ?? 0,

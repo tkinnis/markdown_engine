@@ -249,17 +249,22 @@ String decodeRawHtmlEntities(
 /// data, or of an attribute value when [attribute] is `true`. A C1 reference
 /// maps through HTML5's windows-1252 table before the replacement, so
 /// `&#x80;` gives `€` and a literal U+0080 or `&#x81;` gives U+FFFD.
+///
+/// [controlFree] says [text] comes from a document whose normalized source
+/// has no control site ([firstGithubControlSite]): its decoded text then
+/// holds no character to replace, and the replacement is not run.
 String decodeRawHtmlText(
   String text,
   HtmlTokenProfile profile, {
   required bool attribute,
+  bool controlFree = false,
 }) {
   final String decoded = decodeRawHtmlEntities(
     text,
     profile,
     attribute: attribute,
   );
-  return profile == HtmlTokenProfile.html5
+  return profile == HtmlTokenProfile.html5 && !controlFree
       ? replaceGithubControlCharacters(decoded)
       : decoded;
 }
@@ -274,8 +279,20 @@ const int _githubReplacedC0Bits = 0xFFFFC9FE;
 /// control U+0080-U+009F.
 @pragma('vm:prefer-inline')
 bool _isGithubReplacedControl(int cu) => cu < 0x20
-    ? (_githubReplacedC0Bits >> cu) & 1 == 1
-    : cu >= 0x7F && cu <= 0x9F;
+    ? isGithubReplacedC0Control(cu)
+    : isGithubReplacedDeleteOrC1Control(cu);
+
+/// Whether GitHub writes the C0 code unit [cu], below U+0020, as U+FFFD: the
+/// C0 half of [_isGithubReplacedControl].
+@pragma('vm:prefer-inline')
+bool isGithubReplacedC0Control(int cu) =>
+    (_githubReplacedC0Bits >> cu) & 1 == 1;
+
+/// Whether the code unit [cu] is U+007F or a C1 control U+0080-U+009F, which
+/// GitHub writes as U+FFFD: the half of [_isGithubReplacedControl] above
+/// U+0020.
+@pragma('vm:prefer-inline')
+bool isGithubReplacedDeleteOrC1Control(int cu) => cu >= 0x7F && cu <= 0x9F;
 
 /// Replaces each control character in [text] that GitHub writes as U+FFFD
 /// (U+0001-U+0008, U+000B, U+000E-U+001F, U+007F and U+0080-U+009F) with
@@ -347,17 +364,136 @@ String replaceGithubControlCharactersInRawHtml(String text) {
   return out.toString();
 }
 
+/// The first control site of [text] from [start] to before [end], or -1
+/// when there is none ([beginsGithubControlSite]).
+///
+/// A normalized source with no control site gives a document none of whose
+/// final texts holds a character GitHub writes as U+FFFD
+/// ([replaceGithubControlCharacters]), so replacing them there changes
+/// nothing: every final text is source text, source text with its character
+/// references decoded, or text the engine writes, which holds none.
+int firstGithubControlSite(String text, int start, int end) {
+  for (int i = start; i < end; i++) {
+    if (beginsGithubControlSite(text, i, text.codeUnitAt(i))) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/// Whether a control site begins at [i] in [text], whose code unit there is
+/// [cu]: a character GitHub writes as U+FFFD
+/// ([replaceGithubControlCharacters]), or the `&` of a numeric character
+/// reference whose value is one (`&#1;`, `&#x9F;`, with or without the `;`,
+/// its digits read to their end).
+///
+/// Every value in the set counts, those HTML5 maps through its windows-1252
+/// table included, because Markdown text decodes a reference to the value
+/// as written. No named reference decodes to such a character. Printable
+/// ASCII other than `&` begins none and is tested first, so a scan of mostly
+/// ASCII text makes two comparisons a code unit.
+@pragma('vm:prefer-inline')
+bool beginsGithubControlSite(String text, int i, int cu) {
+  if (cu > 0x26 && cu < 0x7F) {
+    return false;
+  }
+  return cu == 0x26
+      ? referencesGithubControl(text, i)
+      : _isGithubReplacedControl(cu);
+}
+
+/// Whether the `&` at [ampersand] in [text] begins a numeric character
+/// reference whose value GitHub writes as U+FFFD
+/// ([beginsGithubControlSite]). Kept out of line, so a scan that tests each
+/// code unit in place calls it only at an `&`.
+@pragma('vm:never-inline')
+bool referencesGithubControl(String text, int ampersand) {
+  final ({int value, int end})? numeric = _scanNumericReference(
+    text,
+    ampersand,
+  );
+  return numeric != null && _isGithubReplacedControl(numeric.value);
+}
+
+/// The control site of [newText], made from an old text by replacing its
+/// code units from [editStart] to before [oldEnd] with those of [newText]
+/// from [editStart] to before [newEnd], found from [oldSite], the control
+/// site of the old text, by reading [newText] only near the edit when it can.
+///
+/// A control site is a lower bound on the first offset
+/// [firstGithubControlSite] finds in the whole text: -1 only when that finds
+/// none, otherwise at or before the first it finds, and 0 when nothing was
+/// read. The result is a control site of [newText] whenever [oldSite] is
+/// one of the old text, and it is exact when [oldSite] is exact.
+///
+/// A site holds the same character or reference after the edit when it ends
+/// before [editStart], since a reference's value depends only on the code
+/// units from its `&` on, or when it starts at or after [oldEnd], whose text
+/// is the same text moved by the edit's change of length. The read starts
+/// before [editStart] at the `&` of a reference whose body
+/// ([_isNumericReferenceBody]) runs up to the edit, and goes past [newEnd]
+/// only when the old first site was inside the edit.
+int githubControlSiteAfterEdit({
+  required String newText,
+  required int editStart,
+  required int oldEnd,
+  required int newEnd,
+  required int oldSite,
+}) {
+  int from = editStart;
+  while (from > 0 && _isNumericReferenceBody(newText.codeUnitAt(from - 1))) {
+    from--;
+  }
+  from = from > 0 && newText.codeUnitAt(from - 1) == 0x26
+      ? from - 1
+      : editStart;
+  if (oldSite >= 0 && oldSite < from) {
+    return oldSite;
+  }
+  final int inEdit = firstGithubControlSite(newText, from, newEnd);
+  if (inEdit >= 0 || oldSite < 0) {
+    return inEdit;
+  }
+  if (oldSite >= oldEnd) {
+    return oldSite + newEnd - oldEnd;
+  }
+  return firstGithubControlSite(newText, newEnd, newText.length);
+}
+
+/// Whether [cu] can be a code unit [_scanNumericReference] reads between a
+/// reference's `&` and the `;` or the end of its digits: the
+/// [_referenceNumberSign], a hexadecimal marker ([_isHexReferenceMarker]) or a
+/// hexadecimal digit ([hexDigitValue]), which takes in every decimal digit
+/// ([_isDecimalReferenceDigit]).
+bool _isNumericReferenceBody(int cu) =>
+    cu == _referenceNumberSign ||
+    _isHexReferenceMarker(cu) ||
+    hexDigitValue(cu) >= 0;
+
+/// The `#` that follows the `&` of a numeric character reference.
+const int _referenceNumberSign = 0x23;
+
+/// Whether [cu], read after a reference's `&#`, makes it hexadecimal: `x` or
+/// `X`.
+@pragma('vm:prefer-inline')
+bool _isHexReferenceMarker(int cu) => cu == 0x78 || cu == 0x58;
+
+/// Whether [cu] is a digit of a decimal numeric character reference.
+@pragma('vm:prefer-inline')
+bool _isDecimalReferenceDigit(int cu) => cu >= 0x30 && cu <= 0x39;
+
 /// Scans a semicolon-optional hexadecimal (`&#x...` / `&#X...`) or decimal
 /// (`&#0...`) numeric character reference starting at `&` at [ampersand] in
 /// [text], returning the code-point value clamped to `0x110000` and the index
 /// after the optional trailing `;`, or `null` when no digit follows.
 ({int value, int end})? _scanNumericReference(String text, int ampersand) {
   final int len = text.length;
-  if (ampersand + 2 >= len || text.codeUnitAt(ampersand + 1) != 0x23) {
+  if (ampersand + 2 >= len ||
+      text.codeUnitAt(ampersand + 1) != _referenceNumberSign) {
     return null;
   }
   final int marker = text.codeUnitAt(ampersand + 2);
-  if (marker == 0x78 || marker == 0x58) {
+  if (_isHexReferenceMarker(marker)) {
     int j = ampersand + 3;
     int digits = 0;
     int value = 0;
@@ -383,12 +519,12 @@ String replaceGithubControlCharactersInRawHtml(String text) {
     }
     return (value: value, end: j);
   }
-  if (marker >= 0x30 && marker <= 0x39) {
+  if (_isDecimalReferenceDigit(marker)) {
     int j = ampersand + 2;
     int value = 0;
     while (j < len) {
       final int cu = text.codeUnitAt(j);
-      if (cu < 0x30 || cu > 0x39) {
+      if (!_isDecimalReferenceDigit(cu)) {
         break;
       }
       if (value <= 0x10FFFF) {

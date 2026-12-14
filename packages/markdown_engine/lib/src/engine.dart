@@ -45,7 +45,11 @@ final class MarkdownEngine {
       );
     }
 
-    final Phase1Result phase1 = parseBlocks(source, effective);
+    final Phase1Result phase1 = parseBlocks(
+      source,
+      effective,
+      findGithubControlSite: true,
+    );
     final Phase2Result phase2 = parseInlines(phase1, effective);
 
     return createFrozenDocument(
@@ -61,6 +65,7 @@ final class MarkdownEngine {
       abbreviations: phase1.abbreviations,
       normalizedSource: phase1.normalizedSource,
       idGeneration: 0,
+      githubControlSite: phase1.githubControlSite,
       resumableBoundaries: phase1.resumableBoundaries,
       budgetHit: phase1.budgetExceeded || phase2.budgetTruncated,
       totalBlockCount: phase1.totalBlockCount,

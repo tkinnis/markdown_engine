@@ -1,7 +1,11 @@
 import 'dart:math';
 
 import 'package:markdown_engine/src/block_parser.dart'
-    show debugSplitLineRanges, debugTrySplitCleanNormalizedLines;
+    show
+        debugSplitLineRanges,
+        debugTrySplitCleanFindingControlSite,
+        debugTrySplitCleanNormalizedLines;
+import 'package:markdown_engine/src/entities.dart' show firstGithubControlSite;
 import 'package:markdown_engine/src/frontmatter.dart' show tryParseFrontmatter;
 import 'package:test/test.dart';
 
@@ -35,7 +39,103 @@ String _cleanDocument(Random random, int length, {required bool wide}) {
   return out.toString();
 }
 
+/// A clean document of [length] code units that also holds, here and there, a
+/// control character GitHub writes as U+FFFD, a kept tab or form feed, an
+/// `&`, and numeric references with and without a control value.
+String _documentWithControls(Random random, int length) {
+  const List<String> pieces = <String>[
+    'a',
+    'b',
+    ' ',
+    '"',
+    '\n',
+    '\n',
+    '<',
+    '&',
+    '&amp;',
+    '&#169;',
+    '&#x2014;',
+    '&#1;',
+    '&#x9f',
+    '&#X0B;',
+    '&#',
+    '\t',
+    '\u000C',
+    '\u0001',
+    '\u000B',
+    '\u001F',
+    '\u007F',
+    '\u0085',
+    '\u00A0',
+    'é',
+    '中',
+    '\u{1F600}',
+  ];
+  final StringBuffer out = StringBuffer();
+  while (out.length < length) {
+    final int k = random.nextInt(4 * pieces.length);
+    // Most pieces are plain, so a document often holds no control site.
+    out.write(k < pieces.length ? pieces[k] : pieces[k % 3]);
+  }
+  return out.toString();
+}
+
 void main() {
+  group('The clean line split that reads a source for its control site', () {
+    test('splits as the plain split and finds the first control site from '
+        'every offset of random documents', () {
+      // Mutations: drop the delete-or-C1 test above `&`, the C0 test or the
+      // reference test at `&`; keep the last site instead of the first; or
+      // search from 0 instead of the start offset.
+      final Random random = Random(20261213);
+      int found = 0;
+      int none = 0;
+      for (int doc = 0; doc < 800; doc++) {
+        final String s = _documentWithControls(
+          random,
+          random.nextInt(doc.isEven ? 30 : 400),
+        );
+        for (int k = 0; k < 4; k++) {
+          final int? start = k == 0 ? null : random.nextInt(s.length + 1);
+          final ({({List<int> ranges, int lineCount}) split, int controlSite})?
+          searched = debugTrySplitCleanFindingControlSite(
+            s,
+            startOffset: start,
+          );
+          expect(
+            _pairs(searched!.split),
+            equals(
+              _pairs(debugTrySplitCleanNormalizedLines(s, startOffset: start)!),
+            ),
+            reason: 'doc $doc from $start',
+          );
+          final int expected = firstGithubControlSite(s, start ?? 0, s.length);
+          expect(
+            searched.controlSite,
+            expected,
+            reason: 'doc $doc from $start',
+          );
+          expected < 0 ? none++ : found++;
+        }
+      }
+      expect(found, greaterThan(500));
+      expect(none, greaterThan(500));
+    });
+
+    test('returns null for a carriage return or NUL, as the plain split', () {
+      // Mutation: test the control site before the line ends.
+      expect(debugTrySplitCleanFindingControlSite('\u0001\r\n'), isNull);
+      expect(debugTrySplitCleanFindingControlSite('&#1;\u0000'), isNull);
+      expect(
+        debugTrySplitCleanFindingControlSite(
+          'a\r\n\u0085',
+          startOffset: 3,
+        )!.controlSite,
+        3,
+      );
+    });
+  });
+
   group('The clean line split', () {
     const List<String> shapes = <String>[
       '',

@@ -115,6 +115,10 @@ void _countHtmlInlineTrimSteps([int delta = 1]) {
 
 /// Parses [rawHtml] in a single linear pass into a [ResolvedHtmlFragment]
 /// scoped under [parentBlockId] and governed by [options].
+///
+/// [controlFree] says [rawHtml] comes from a document whose normalized
+/// source has no control site ([firstGithubControlSite]), so its decoded
+/// text and attribute values take no control replacement.
 ResolvedHtmlFragment parseHtmlBlockFragment(
   String rawHtml, {
   required String parentBlockId,
@@ -122,6 +126,7 @@ ResolvedHtmlFragment parseHtmlBlockFragment(
   SourceSpan baseSpan = SourceSpan.zero,
   HeadingSlugBatch Function()? obtainSlugBatch,
   void Function()? onHeadingCreated,
+  bool controlFree = false,
 }) {
   assert(() {
     _debugHtmlFragmentParseCount++;
@@ -134,6 +139,7 @@ ResolvedHtmlFragment parseHtmlBlockFragment(
     baseSpan: baseSpan,
     obtainSlugBatch: obtainSlugBatch,
     onHeadingCreated: onHeadingCreated,
+    controlFree: controlFree,
   );
 }
 
@@ -170,6 +176,7 @@ ResolvedHtmlFragment _parseHtmlBlockFragmentBody(
   required SourceSpan baseSpan,
   HeadingSlugBatch Function()? obtainSlugBatch,
   void Function()? onHeadingCreated,
+  bool controlFree = false,
 }) {
   final String trimmed = rawHtml.trim();
   if (trimmed.isEmpty) {
@@ -200,6 +207,7 @@ ResolvedHtmlFragment _parseHtmlBlockFragmentBody(
     resolveHtml: options.resolveHtml,
     gfmTagFilter: options.resolveHtml && options.gfmTagFilter,
     trackSpans: trackSpans,
+    controlFree: controlFree,
   );
   if (tokens.isEmpty) {
     return ResolvedHtmlFragment.empty;
@@ -218,6 +226,7 @@ ResolvedHtmlFragment _parseHtmlBlockFragmentBody(
       baseSpan: effectiveBaseSpan,
       obtainSlugBatch: obtainSlugBatch,
       onHeadingCreated: onHeadingCreated,
+      controlFree: controlFree,
     );
     final ResolvedHtmlFragment? converted = builder.convertRoot(root);
     if (converted != null) {
@@ -227,6 +236,7 @@ ResolvedHtmlFragment _parseHtmlBlockFragmentBody(
   final String plain = _extractPlainTextFromTokens(
     tokens,
     htmlTokenProfileOf(options),
+    controlFree: controlFree,
   );
   return plain.isEmpty
       ? ResolvedHtmlFragment.empty
@@ -346,9 +356,13 @@ int debugWholePictureFragmentTokens(
 final class InlinePictureSweeps {
   /// Creates the run whose text is [html], read under [options]; with
   /// [debugArmed], [_armed] from the start, with the tokenizer's index.
+  /// [controlFree] says [html] comes from a document whose normalized source
+  /// has no control site ([firstGithubControlSite]), so attribute values
+  /// take no control replacement.
   InlinePictureSweeps(
     this.html, {
     required MarkdownOptions options,
+    bool controlFree = false,
     @visibleForTesting bool debugArmed = false,
   }) : _maxDepth = options.effectiveBudgets.maxHtmlBlockDepth,
        _resolveHtml = options.resolveHtml,
@@ -363,6 +377,7 @@ final class InlinePictureSweeps {
       gfmTagFilter: _resolveHtml && options.gfmTagFilter,
       trackSpans: false,
       keptAttributes: _pictureChildTags,
+      controlFree: controlFree,
     );
     _rootTag = _tagOf('#root');
     _stack[0] = _rootTag;
@@ -2067,14 +2082,20 @@ final List<_HtmlCloseRule> _closeRules =
 
 String _extractPlainTextFromTokens(
   List<_HtmlToken> tokens,
-  HtmlTokenProfile profile,
-) {
+  HtmlTokenProfile profile, {
+  required bool controlFree,
+}) {
   StringBuffer? out;
   for (int i = 0; i < tokens.length; i++) {
     final _HtmlToken token = tokens[i];
     if (token.kind == _HtmlTokenKind.text) {
       (out ??= StringBuffer()).write(
-        decodeRawHtmlText(token.rawText, profile, attribute: false),
+        decodeRawHtmlText(
+          token.rawText,
+          profile,
+          attribute: false,
+          controlFree: controlFree,
+        ),
       );
     }
   }
@@ -2519,12 +2540,14 @@ List<_HtmlToken> _tokenizeHtml(
   bool resolveHtml = false,
   bool gfmTagFilter = false,
   bool trackSpans = false,
+  bool controlFree = false,
 }) {
   final _HtmlTokenizer tokenizer = _HtmlTokenizer(
     html,
     resolveHtml: resolveHtml,
     gfmTagFilter: gfmTagFilter,
     trackSpans: trackSpans,
+    controlFree: controlFree,
   );
   int pos = 0;
   while (pos < html.length) {
@@ -2717,6 +2740,12 @@ final class HtmlTagCursor {
   /// The profile the cursor reads and decodes tags under.
   final HtmlTokenProfile profile;
 
+  /// Whether the tags read come from a document whose normalized source has
+  /// no control site ([firstGithubControlSite]), so [attributeValue] decodes
+  /// a value with no control replacement to run ([decodeRawHtmlText]). The
+  /// cursor's owner sets it for each document it reads.
+  bool controlFree = false;
+
   String _html = '';
   _HtmlScanIndex? _index;
 
@@ -2835,6 +2864,7 @@ final class HtmlTagCursor {
           _html.substring(_valueStart, _valueEnd),
           profile,
           attribute: true,
+          controlFree: controlFree,
         );
 
   /// Reads the rest of the tag unread and answers [end].
@@ -3317,6 +3347,7 @@ final class _HtmlTokenizer {
     this.gfmTagFilter = false,
     required this.trackSpans,
     this.keptAttributes,
+    this.controlFree = false,
   }) : profile = htmlTokenProfileFor(resolveHtml: resolveHtml);
 
   final String html;
@@ -3342,8 +3373,14 @@ final class _HtmlTokenizer {
   /// The tokens read so far.
   final List<_HtmlToken> tokens = <_HtmlToken>[];
 
+  /// Whether [html] comes from a document whose normalized source has no
+  /// control site ([firstGithubControlSite]), so the attribute values [_tag]
+  /// decodes take no control replacement.
+  final bool controlFree;
+
   /// Reads each tag's attributes and end.
-  late final HtmlTagCursor _tag = HtmlTagCursor(profile);
+  late final HtmlTagCursor _tag = HtmlTagCursor(profile)
+    ..controlFree = controlFree;
 
   /// Fills the map of attributes of each start tag [_tag] reads.
   late final _HtmlAttributeMap _attributes = _HtmlAttributeMap();
@@ -4260,10 +4297,16 @@ final class _HtmlAstBuilder {
     required this.baseSpan,
     this.obtainSlugBatch,
     this.onHeadingCreated,
+    required this.controlFree,
   }) : sanitizeUrls = options.sanitizeUrls,
        urlPolicy = options.urlPolicy;
 
   final String parentBlockId;
+
+  /// Whether the fragment comes from a document whose normalized source has
+  /// no control site ([firstGithubControlSite]), so the text and author ids
+  /// the builder decodes take no control replacement.
+  final bool controlFree;
   final MarkdownOptions options;
   final MarkdownBudgets budgets;
   final SourceSpan baseSpan;
@@ -4392,6 +4435,7 @@ final class _HtmlAstBuilder {
     final String id = githubAuthorIdOf(
       raw,
       lowercase: lowercasesAuthorIds(options),
+      controlFree: controlFree,
     );
     return id.isEmpty ? null : id;
   }
@@ -5369,6 +5413,7 @@ final class _HtmlAstBuilder {
         elem,
         maxDepth: budgets.maxHtmlBlockDepth,
         profile: _profile,
+        controlFree: controlFree,
       );
       _blockCount++;
       return HtmlBlockEntry(
@@ -6459,6 +6504,7 @@ final class _HtmlAstBuilder {
             node,
             maxDepth: budgets.maxHtmlBlockDepth,
             profile: _profile,
+            controlFree: controlFree,
           );
           if (text.isNotEmpty) {
             final CodeSpanNode code = CodeSpanNode(text);
@@ -6615,6 +6661,7 @@ final class _HtmlAstBuilder {
         collapsed,
         _profile,
         attribute: false,
+        controlFree: controlFree,
       );
       if (text.isEmpty) {
         return;
@@ -6723,7 +6770,11 @@ final class _HtmlAstBuilder {
 
     if (tag == 'code' || (_resolveHtml && tag == 'tt')) {
       if (_containsOnlySimpleCodeChildren(node.children)) {
-        final String codeText = _extractCodeLiteral(node.children, _profile);
+        final String codeText = _extractCodeLiteral(
+          node.children,
+          _profile,
+          controlFree: controlFree,
+        );
         final CodeSpanNode span = CodeSpanNode(codeText);
         _inlineCount++;
         out.add(
@@ -7719,6 +7770,7 @@ String _extractVerbatimPreText(
   _HtmlElement preElem, {
   required int maxDepth,
   required HtmlTokenProfile profile,
+  required bool controlFree,
 }) {
   if (maxDepth <= 0) {
     return '';
@@ -7733,7 +7785,14 @@ String _extractVerbatimPreText(
     } else if (firstRaw.startsWith('\n') || firstRaw.startsWith('\r')) {
       firstRaw = firstRaw.substring(1);
     }
-    out.write(decodeRawHtmlText(firstRaw, profile, attribute: false));
+    out.write(
+      decodeRawHtmlText(
+        firstRaw,
+        profile,
+        attribute: false,
+        controlFree: controlFree,
+      ),
+    );
     startIndex = 1;
   }
 
@@ -7744,7 +7803,14 @@ String _extractVerbatimPreText(
     for (int i = start; i < nodes.length; i++) {
       final _HtmlNode node = nodes[i];
       if (node is _HtmlText) {
-        out.write(decodeRawHtmlText(node.rawText, profile, attribute: false));
+        out.write(
+          decodeRawHtmlText(
+            node.rawText,
+            profile,
+            attribute: false,
+            controlFree: controlFree,
+          ),
+        );
       } else if (node is _HtmlElement) {
         if (node.tag == 'br') {
           out.write('\n');
@@ -7771,11 +7837,22 @@ bool _containsOnlySimpleCodeChildren(List<_HtmlNode> nodes) {
   return true;
 }
 
-String _extractCodeLiteral(List<_HtmlNode> nodes, HtmlTokenProfile profile) {
+String _extractCodeLiteral(
+  List<_HtmlNode> nodes,
+  HtmlTokenProfile profile, {
+  required bool controlFree,
+}) {
   final StringBuffer out = StringBuffer();
   for (final _HtmlNode node in nodes) {
     if (node is _HtmlText) {
-      out.write(decodeRawHtmlText(node.rawText, profile, attribute: false));
+      out.write(
+        decodeRawHtmlText(
+          node.rawText,
+          profile,
+          attribute: false,
+          controlFree: controlFree,
+        ),
+      );
     } else if (node is _HtmlElement && node.tag == 'br') {
       out.write('\n');
     }

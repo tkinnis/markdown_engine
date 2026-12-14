@@ -1133,10 +1133,17 @@ bool lowercasesAuthorIds(MarkdownOptions o) =>
 /// [lowercasesAuthorIds]), the value is lowercased with full Unicode case
 /// mapping that gives the same result on every platform: U+0130 becomes
 /// U+0069 U+0307 and U+03A3 becomes U+03C3 in every position, with no
-/// final-sigma form, as GitHub writes them.
-String githubAuthorIdOf(String value, {required bool lowercase}) {
+/// final-sigma form, as GitHub writes them. With [controlFree], [value] comes
+/// from a document whose normalized source has no control site
+/// ([firstGithubControlSite]), so it holds no character to replace and the
+/// replacement is not run.
+String githubAuthorIdOf(
+  String value, {
+  required bool lowercase,
+  bool controlFree = false,
+}) {
   final String trimmed = _trimAsciiWhitespace(
-    replaceGithubControlCharacters(value),
+    controlFree ? value : replaceGithubControlCharacters(value),
   );
   return lowercase ? _githubLowercase(trimmed) : trimmed;
 }
@@ -1648,6 +1655,12 @@ final class _GithubSanitizeFrame {
 /// [MarkdownHtmlTagSet.engine], a `<caption>` kept where the export's frames
 /// make it the table's caption by the HTML tree builder's rules; see
 /// [_captionTableIndex]), nested `<a>` closing, and GFM autolinking.
+///
+/// Each control character GitHub writes as U+FFFD, literal or a numeric
+/// reference, is written as U+FFFD in text and attribute values, unless
+/// [controlFree] says [html] comes from a document whose normalized source
+/// has no control site ([firstGithubControlSite]), which leaves none to
+/// write.
 String sanitizeGithubHtmlFragment(
   String html, {
   required MarkdownOptions options,
@@ -1655,6 +1668,7 @@ String sanitizeGithubHtmlFragment(
   String idPrefix = userContentIdPrefix,
   MarkdownLinkFilter? linkFilter,
   bool injectHeadingSlugIds = true,
+  bool controlFree = false,
 }) {
   if (html.isEmpty) {
     return '';
@@ -1760,7 +1774,9 @@ String sanitizeGithubHtmlFragment(
     if (text.isEmpty) {
       return;
     }
-    final String rawText = replaceGithubControlCharactersInRawHtml(text);
+    final String rawText = controlFree
+        ? text
+        : replaceGithubControlCharactersInRawHtml(text);
     final _GithubSanitizeFrame top = stack.last;
     final bool isWsOnly = _isAllHtmlWs(rawText);
     if (top.needsDivLeadingNewline) {
@@ -1811,7 +1827,7 @@ String sanitizeGithubHtmlFragment(
   int i = 0;
   // One cursor reads every tag, and one buffer holds the attributes each
   // allowed start tag keeps.
-  final HtmlTagCursor tag = HtmlTagCursor(profile);
+  final HtmlTagCursor tag = HtmlTagCursor(profile)..controlFree = controlFree;
   final HtmlAttributeBuffer attrs = HtmlAttributeBuffer();
 
   while (i < len) {
@@ -2140,6 +2156,7 @@ String sanitizeGithubHtmlFragment(
           final String cleanedId = githubAuthorIdOf(
             decoded,
             lowercase: lowercaseIds,
+            controlFree: controlFree,
           );
           if (cleanedId.isEmpty || keptCaption) {
             // A caption's id has no anchor target in the AST.

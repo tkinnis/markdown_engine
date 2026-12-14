@@ -1,19 +1,38 @@
 import 'ast.dart';
 import 'budgets.dart';
+import 'entities.dart' show firstGithubControlSite;
 import 'html_block_parser.dart';
 import 'html_render_options.dart';
 import 'options.dart';
 import 'security.dart';
 import 'url_utils.dart';
 
+/// An [HtmlRenderer] for [options] that writes the blocks of one parsed
+/// document, whose normalized source has no control site
+/// ([firstGithubControlSite]) when [controlFree] holds: its raw HTML blocks
+/// are then written with no control replacement to run, which changes no
+/// output.
+@pragma('vm:prefer-inline')
+HtmlRenderer documentHtmlRenderer(
+  MarkdownOptions options, {
+  required bool controlFree,
+}) => HtmlRenderer._(options, controlFree);
+
 /// Renders parsed [MarkdownBlockNode]s into CommonMark `0.31.2` and
 /// `cmark-gfm 0.29.0.gfm.13` compliant HTML.
 final class HtmlRenderer {
   /// Creates an [HtmlRenderer] configured with [options].
-  const HtmlRenderer({this.options = const MarkdownOptions()});
+  const HtmlRenderer({this.options = const MarkdownOptions()})
+    : _controlFree = false;
+
+  const HtmlRenderer._(this.options, this._controlFree);
 
   /// Options controlling tagfilter, sanitization, and rendering behavior.
   final MarkdownOptions options;
+
+  /// Whether the blocks rendered come from one document whose normalized
+  /// source has no control site (see [documentHtmlRenderer]).
+  final bool _controlFree;
 
   /// Renders [blocks] to an HTML string.
   String render(List<MarkdownBlockNode> blocks) {
@@ -23,6 +42,7 @@ final class HtmlRenderer {
     final _HtmlRenderState state = _HtmlRenderState(
       options: options,
       budgets: options.effectiveBudgets,
+      controlFree: _controlFree,
     );
     state.renderBlocks(blocks);
     return state.buffer.toString();
@@ -44,6 +64,7 @@ final class HtmlRenderer {
       options: options,
       budgets: options.effectiveBudgets,
       render: render,
+      controlFree: _controlFree,
     );
     state.renderBlocks(blocks);
     return MarkdownHtmlResult(
@@ -121,7 +142,9 @@ final class _HtmlRenderState {
     required this.options,
     required this.budgets,
     MarkdownHtmlRenderOptions? render,
-  }) : _idPrefix =
+    required bool controlFree,
+  }) : _controlFree = controlFree,
+       _idPrefix =
            render?.idPrefix ?? (options.resolveHtml ? userContentIdPrefix : ''),
        _explicitIds = switch (render?.headingIds) {
          null => options.explicitHeadingIds,
@@ -143,6 +166,9 @@ final class _HtmlRenderState {
   final MarkdownOptions options;
   final MarkdownBudgets budgets;
   final StringBuffer buffer = StringBuffer();
+
+  /// See [HtmlRenderer._controlFree].
+  final bool _controlFree;
   final String _idPrefix;
   final bool _explicitIds;
   final bool _slugIds;
@@ -1001,6 +1027,7 @@ final class _HtmlRenderState {
       idPrefix: _idPrefix,
       linkFilter: _linkFilter,
       injectHeadingSlugIds: _slugIds,
+      controlFree: _controlFree,
     );
     if (output.isEmpty) {
       return;

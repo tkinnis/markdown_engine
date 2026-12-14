@@ -43,6 +43,7 @@ final class Phase1Result {
     this.resumableBoundaries,
     this.boundaryRecords,
     this.boundaryRecordCount = 0,
+    this.githubControlSite = 0,
   });
 
   /// Top-level block builders/nodes produced by Phase 1.
@@ -93,6 +94,12 @@ final class Phase1Result {
 
   /// Number of records in [boundaryRecords].
   final int boundaryRecordCount;
+
+  /// A control site of the whole document's normalized source
+  /// ([firstGithubControlSite]): -1 when it has none, so Phase 2 and the
+  /// export run no control replacement, otherwise at or before the first,
+  /// and 0 when the parse was not given or asked to find one.
+  final int githubControlSite;
 }
 
 /// Streaming-only metadata for the [RawList] ending `Phase1Result.blocks` when
@@ -623,6 +630,14 @@ String normalizeMarkdownSource(String source) {
 /// blocks while the document total stays within the budget and keeps no
 /// more top-level blocks than the budget leaves, and its
 /// [Phase1Result.totalBlockCount] includes them.
+///
+/// [Phase1Result.githubControlSite] records [githubControlSite], a control
+/// site ([firstGithubControlSite]) of the whole normalized document that a
+/// caller who knows one gives. [findGithubControlSite] says [source] is a
+/// whole document whose site the parse finds instead, under
+/// `MarkdownOptions.resolveHtml`: the clean line split finds it as it reads
+/// each code unit, and a source that split does not take, one to normalize
+/// or one given as already normalized, records 0.
 Phase1Result parseBlocks(
   String source,
   MarkdownOptions options, {
@@ -634,6 +649,8 @@ Phase1Result parseBlocks(
   bool recordBoundaries = true,
   TextSourceMap? sourceMap,
   int blocksBefore = 0,
+  int githubControlSite = 0,
+  bool findGithubControlSite = false,
 }) {
   final MarkdownBudgets budgets = budgetsOverride ?? options.effectiveBudgets;
 
@@ -663,13 +680,27 @@ Phase1Result parseBlocks(
       srcLen >= bom + 3 &&
       (firstAfterBom == 0x2D || firstAfterBom == 0x2B);
 
+  // The control site is read by the line split of a clean source, which
+  // already reads every code unit; a source the split cannot take as it is
+  // records 0, and its texts take the control replacement.
+  final _ControlSiteSearch? controls =
+      findGithubControlSite && options.resolveHtml
+      ? _ControlSiteSearch()
+      : null;
+  int controlSite = controls == null ? githubControlSite : 0;
+
   if (!alreadyNormalized && !mayHaveFrontmatter) {
-    final ({Int32List ranges, int lineCount})? clean = bom == 0
-        ? _trySplitCleanNormalizedLines(source)
-        : _trySplitCleanNormalizedLinesFrom(source, bom);
+    final ({Int32List ranges, int lineCount})? clean = controls == null
+        ? (bom == 0
+              ? _trySplitCleanNormalizedLines(source)
+              : _trySplitCleanNormalizedLinesFrom(source, bom))
+        : (bom == 0
+              ? _trySplitCleanFindingControlSite(source, controls)
+              : _trySplitCleanFindingControlSiteFrom(source, bom, controls));
     if (clean != null) {
       normalized = source;
       split = clean;
+      controlSite = controls?.site ?? 0;
     } else {
       normalized = normalizeMarkdownSource(source);
       split = _splitLineRanges(normalized, startOffset: bom);
@@ -682,7 +713,16 @@ Phase1Result parseBlocks(
     final ({Int32List ranges, int lineCount})? cleanBody =
         (preParsed != null &&
             _isCleanLfPrefix(source, preParsed.bodyStartOffset))
-        ? _trySplitCleanNormalizedLinesFrom(source, preParsed.bodyStartOffset)
+        ? (controls == null
+              ? _trySplitCleanNormalizedLinesFrom(
+                  source,
+                  preParsed.bodyStartOffset,
+                )
+              : _trySplitCleanFindingControlSiteFrom(
+                  source,
+                  preParsed.bodyStartOffset,
+                  controls,
+                ))
         : null;
     if (preParsed != null && cleanBody != null) {
       normalized = source;
@@ -690,6 +730,16 @@ Phase1Result parseBlocks(
       bodyStartOffset = preParsed.bodyStartOffset;
       bodyStartLine = preParsed.bodyStartLine;
       split = cleanBody;
+      if (controls != null) {
+        // The frontmatter ends on a line of its own, so no reference runs
+        // from it into the body.
+        final int inFrontmatter = firstGithubControlSite(
+          source,
+          0,
+          bodyStartOffset,
+        );
+        controlSite = inFrontmatter >= 0 ? inFrontmatter : controls.site;
+      }
     } else {
       normalized = normalizeMarkdownSource(source);
       final ParsedFrontmatter? parsed = tryParseFrontmatter(normalized);
@@ -733,7 +783,14 @@ Phase1Result parseBlocks(
     recordBoundaries: recordBoundaries && sourceMap == null,
     sourceMap: sourceMap,
     blocksBefore: blocksBefore,
+    githubControlSite: controlSite,
   );
+}
+
+/// Where a line split that reads a source for its control site
+/// ([firstGithubControlSite]) puts the site it finds: -1 when there is none.
+final class _ControlSiteSearch {
+  int site = -1;
 }
 
 /// Executes Phase 1 block parsing on already-normalized [normalizedSource].
@@ -812,6 +869,9 @@ Phase1Result parseNormalizedBlocks(
 /// the id of the previous block at the resume boundary, which the first
 /// block replaces. A first block that converts in place (a paragraph that
 /// becomes a table) keeps it.
+///
+/// [githubControlSite] is the control site of all of [newNorm]
+/// ([Phase1Result.githubControlSite]), recorded on the slice's result.
 IncrementalBlockConvergenceResult parseBlocksWithConvergence({
   required String newNorm,
   required MarkdownOptions options,
@@ -822,6 +882,7 @@ IncrementalBlockConvergenceResult parseBlocksWithConvergence({
   required ResumableBoundaryTable prevBoundaries,
   required String idPrefix,
   String? firstBlockId,
+  int githubControlSite = 0,
 }) {
   final MarkdownBudgets budgets = options.effectiveBudgets;
   FrontmatterNode? frontmatterNode;
@@ -844,18 +905,21 @@ IncrementalBlockConvergenceResult parseBlocksWithConvergence({
     }
   }
 
-  final _BlockEngine engine = _BlockEngine(
-    source: newNorm,
-    lineCount: 0,
-    baseOffset: 0,
-    baseLine: 1,
-    startLine: engineStartLine,
-    options: options,
-    budgets: budgets,
-    idPrefix: idPrefix,
-    recordBoundaries: true,
-    hasUnclosedFrontmatter: hasUnclosedFrontmatter,
-  )..firstBlockId = frontmatterNode == null ? firstBlockId : null;
+  final _BlockEngine engine =
+      _BlockEngine(
+          source: newNorm,
+          lineCount: 0,
+          baseOffset: 0,
+          baseLine: 1,
+          startLine: engineStartLine,
+          options: options,
+          budgets: budgets,
+          idPrefix: idPrefix,
+          recordBoundaries: true,
+          hasUnclosedFrontmatter: hasUnclosedFrontmatter,
+        )
+        ..firstBlockId = frontmatterNode == null ? firstBlockId : null
+        ..githubControlSite = githubControlSite;
 
   return engine.processLinesWithConvergence(
     frontmatter: frontmatterNode,
@@ -1125,6 +1189,7 @@ Phase1Result _parseSplitBlocks({
   required bool recordBoundaries,
   TextSourceMap? sourceMap,
   int blocksBefore = 0,
+  int githubControlSite = 0,
 }) {
   final _BlockEngine engine = _BlockEngine(
     source: normalized,
@@ -1138,7 +1203,7 @@ Phase1Result _parseSplitBlocks({
     recordBoundaries: recordBoundaries,
     hasUnclosedFrontmatter: hasUnclosedFrontmatter,
     sourceMap: sourceMap,
-  );
+  )..githubControlSite = githubControlSite;
   if (blocksBefore != 0) {
     engine._blockCount = blocksBefore;
     engine._blockCountStart = blocksBefore;
@@ -1300,17 +1365,42 @@ bool _isCleanLfPrefix(String source, int end) {
   String source,
 ) => _trySplitCleanNormalizedLinesFrom(source, 0);
 
+/// [_trySplitCleanNormalizedLines] reading [source] for its control site
+/// into [controls] as it splits.
+///
+/// Kept out of line, so the loop is compiled on its own rather than inside
+/// the parse that calls it, and with the constant start 0.
+@pragma('vm:never-inline')
+({Int32List ranges, int lineCount})? _trySplitCleanFindingControlSite(
+  String source,
+  _ControlSiteSearch controls,
+) => _trySplitCleanNormalizedLinesFrom(source, 0, controls: controls);
+
+/// [_trySplitCleanFindingControlSite] from [startOffset].
+@pragma('vm:never-inline')
+({Int32List ranges, int lineCount})? _trySplitCleanFindingControlSiteFrom(
+  String source,
+  int startOffset,
+  _ControlSiteSearch controls,
+) => _trySplitCleanNormalizedLinesFrom(source, startOffset, controls: controls);
+
 /// Splits [source] from [startOffset] to its end into line ranges, or returns
 /// null when that part holds a carriage return or NUL.
 ///
 /// Each line is a `(start, end)` pair of offsets into [source], `end`
 /// excluding the line feed. Throws a [RangeError] when [startOffset] is
 /// negative; a [startOffset] at or past the end gives no lines.
+///
+/// With [controls], the same reading of each code unit finds the first
+/// control site from [startOffset] on ([beginsGithubControlSite]) and puts
+/// it in [controls] when the split succeeds. A split that does not search
+/// leaves [controls] out, so its inlined loop tests nothing more.
 @pragma('vm:prefer-inline')
 ({Int32List ranges, int lineCount})? _trySplitCleanNormalizedLinesFrom(
   String source,
-  int startOffset,
-) {
+  int startOffset, {
+  _ControlSiteSearch? controls,
+}) {
   final int len = source.length;
   if (startOffset < 0) {
     throw RangeError.range(startOffset, 0, len, 'startOffset');
@@ -1329,9 +1419,19 @@ bool _isCleanLfPrefix(String source, int end) {
   int rangesLen = ranges.length;
   int slot = 0;
   int lineStart = startOffset;
+  int site = -1;
   for (int i = startOffset; i < len; i++) {
     final int cu = source.codeUnitAt(i);
-    if (cu > 0x0D) {
+    // A search takes every code unit up to `&` down the line-end tests
+    // below, and above it tests only for a delete or C1 control: printable
+    // ASCII past `&` begins no control site ([beginsGithubControlSite]).
+    if (cu > (controls == null ? 0x0D : 0x26)) {
+      if (controls == null ||
+          !isGithubReplacedDeleteOrC1Control(cu) ||
+          site >= 0) {
+        continue;
+      }
+      site = i;
       continue;
     }
     if (cu == 0x0A) {
@@ -1346,6 +1446,14 @@ bool _isCleanLfPrefix(String source, int end) {
       lineStart = i + 1;
     } else if (cu == 0x0D || cu == 0x00) {
       return null;
+    } else if (controls != null) {
+      if (cu < 0x20) {
+        if (site < 0 && isGithubReplacedC0Control(cu)) {
+          site = i;
+        }
+      } else if (cu == 0x26 && site < 0 && referencesGithubControl(source, i)) {
+        site = i;
+      }
     }
   }
   if (lineStart < len) {
@@ -1357,6 +1465,7 @@ bool _isCleanLfPrefix(String source, int end) {
     ranges[slot++] = lineStart;
     ranges[slot++] = len;
   }
+  controls?.site = site;
   return (ranges: ranges, lineCount: slot >> 1);
 }
 
@@ -1408,6 +1517,21 @@ bool _isCleanLfPrefix(String source, int end) {
 }) => startOffset == null
     ? _trySplitCleanNormalizedLines(source)
     : _trySplitCleanNormalizedLinesFrom(source, startOffset);
+
+/// Splits clean [source] into line ranges as a parse that reads it for its
+/// control site does, from the start through the zero-start entry when
+/// [startOffset] is null, otherwise from [startOffset], with the control
+/// site the split finds from there (-1 for none). Returns null when the split
+/// part holds a carriage return or NUL.
+@visibleForTesting
+({({Int32List ranges, int lineCount}) split, int controlSite})?
+debugTrySplitCleanFindingControlSite(String source, {int? startOffset}) {
+  final _ControlSiteSearch controls = _ControlSiteSearch();
+  final ({Int32List ranges, int lineCount})? split = startOffset == null
+      ? _trySplitCleanFindingControlSite(source, controls)
+      : _trySplitCleanFindingControlSiteFrom(source, startOffset, controls);
+  return split == null ? null : (split: split, controlSite: controls.site);
+}
 
 /// Splits normalized [normalized] into line ranges from [startOffset] with
 /// the line-feed search a parse uses for normalized text.
@@ -2453,6 +2577,10 @@ final class _BlockEngine {
   int baseLine;
   int startLine;
   final MarkdownOptions options;
+
+  /// The document's control site ([Phase1Result.githubControlSite]): -1
+  /// lets an author id read here skip its control replacement.
+  int githubControlSite = 0;
 
   /// The map from positions in [source] to normalized-source offsets when
   /// [source] is not one contiguous source run (a definition body, its
@@ -3528,6 +3656,7 @@ final class _BlockEngine {
       resumableBoundaries: resumableBoundaries,
       boundaryRecords: boundaryRecords,
       boundaryRecordCount: boundaryRecordCount,
+      githubControlSite: githubControlSite,
     );
   }
 
@@ -5438,6 +5567,7 @@ final class _BlockEngine {
                   len,
                   htmlTokenProfileOf(options),
                   lowercaseIds: lowercasesAuthorIds(options),
+                  controlFree: githubControlSite < 0,
                 ) !=
                 null) {
           return (1 << 3) | 3;
@@ -5450,6 +5580,7 @@ final class _BlockEngine {
                   len,
                   htmlTokenProfileOf(options),
                   lowercaseIds: lowercasesAuthorIds(options),
+                  controlFree: githubControlSite < 0,
                 ) !=
                 null) {
           return (1 << 3) | 4;
@@ -6721,6 +6852,7 @@ final class _BlockEngine {
                 b.literal.length,
                 htmlTokenProfileOf(options),
                 lowercaseIds: lowercasesAuthorIds(options),
+                controlFree: githubControlSite < 0,
               );
           if (divOpen != null) {
             final List<RawBlock> inner = <RawBlock>[];
@@ -6789,6 +6921,7 @@ final class _BlockEngine {
               b.literal.length,
               htmlTokenProfileOf(options),
               lowercaseIds: lowercasesAuthorIds(options),
+              controlFree: githubControlSite < 0,
             );
             if (centerOpen != null) {
               final List<RawBlock> inner = <RawBlock>[];
@@ -9156,15 +9289,26 @@ TableAlignment? _parseDivAlignSlice(String literal, int start, int end) {
 /// The anchor an author `id` value [attrVal], as written in the source, names:
 /// decoded by [decodeRawHtmlText], then, under the html5 profile, read by
 /// [githubAuthorIdOf], lowercased when [lowercaseIds] holds; under the legacy
-/// profile it is trimmed.
+/// profile it is trimmed. [controlFree] says the document has no control
+/// site ([firstGithubControlSite]), so neither runs a control replacement.
 String _authorIdOfSlice(
   String attrVal,
   HtmlTokenProfile profile, {
   required bool lowercaseIds,
+  required bool controlFree,
 }) {
-  final String decoded = decodeRawHtmlText(attrVal, profile, attribute: true);
+  final String decoded = decodeRawHtmlText(
+    attrVal,
+    profile,
+    attribute: true,
+    controlFree: controlFree,
+  );
   return profile == HtmlTokenProfile.html5
-      ? githubAuthorIdOf(decoded, lowercase: lowercaseIds)
+      ? githubAuthorIdOf(
+          decoded,
+          lowercase: lowercaseIds,
+          controlFree: controlFree,
+        )
       : decoded.trim();
 }
 
@@ -9177,6 +9321,7 @@ String _authorIdOfSlice(
   int end,
   HtmlTokenProfile profile, {
   required bool lowercaseIds,
+  required bool controlFree,
 }) {
   final ({int start, int end}) t = _trimmedSliceBounds(literal, start, end);
   final int len = t.end - t.start;
@@ -9271,6 +9416,7 @@ String _authorIdOfSlice(
         attrVal,
         profile,
         lowercaseIds: lowercaseIds,
+        controlFree: controlFree,
       );
       if (cleaned.isNotEmpty) {
         anchorId = cleaned;
@@ -9293,6 +9439,7 @@ _parseCenterOpenSlice(
   int end,
   HtmlTokenProfile profile, {
   required bool lowercaseIds,
+  required bool controlFree,
 }) {
   final ({int start, int end}) t = _trimmedSliceBounds(literal, start, end);
   final int len = t.end - t.start;
@@ -9399,6 +9546,7 @@ _parseCenterOpenSlice(
         attrVal,
         profile,
         lowercaseIds: lowercaseIds,
+        controlFree: controlFree,
       );
       if (cleaned.isNotEmpty) {
         anchorId = cleaned;
