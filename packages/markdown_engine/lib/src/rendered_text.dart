@@ -2,10 +2,9 @@ import 'package:meta/meta.dart';
 
 import 'ast.dart';
 import 'debug_counters.dart';
-import 'entities.dart';
 import 'html_block_parser.dart';
 import 'options.dart';
-import 'unicode.dart';
+import 'raw_inline_directive.dart';
 
 /// Contiguous slice of [MarkdownRenderedText.text] mapped to the
 /// [MarkdownInlineNode] that produced it.
@@ -833,21 +832,22 @@ final class _RenderedTextAstBuilder {
       final MarkdownInlineNode node = nodes[i];
       if (node is RawHtmlInlineNode) {
         _countVisit();
-        final _RawWidgetPairDirective directive = _parseRawWidgetPairDirective(
+        final RawInlineDirective directive = parseRawInlineDirective(
           node.html,
-          htmlTokenProfileOf(rules.options),
+          resolveHtml: rules.options.resolveHtml,
         );
         switch (directive.kind) {
-          case _RawWidgetPairKind.openSub:
-          case _RawWidgetPairKind.openSup:
-            if (inlineHtmlDepth >= _maxRenderedInlineHtmlDepth) {
+          case RawInlineDirectiveKind.openSubscript:
+          case RawInlineDirectiveKind.openSuperscript:
+            if (inlineHtmlDepth >= maxInlineHtmlWidgetDepth) {
               _recordDroppedRawHtml();
               break;
             }
-            rawPairCloseByOpen ??= _computeRawWidgetPairCloses(
+            rawPairCloseByOpen ??= rawWidgetPairCloses(
               nodes,
               start,
               limit,
+              resolveHtml: rules.options.resolveHtml,
             );
             final int? closeIndex = rawPairCloseByOpen[i];
             if (closeIndex != null && closeIndex < limit) {
@@ -870,20 +870,22 @@ final class _RenderedTextAstBuilder {
             } else {
               _recordDroppedRawHtml();
             }
-          case _RawWidgetPairKind.openAbbr:
-            if (inlineHtmlDepth >= _maxRenderedInlineHtmlDepth) {
+          case RawInlineDirectiveKind.openAbbr:
+            if (inlineHtmlDepth >= maxInlineHtmlWidgetDepth) {
               _recordDroppedRawHtml();
               break;
             }
-            rawPairCloseByOpen ??= _computeRawWidgetPairCloses(
+            rawPairCloseByOpen ??= rawWidgetPairCloses(
               nodes,
               start,
               limit,
+              resolveHtml: rules.options.resolveHtml,
             );
             final int? closeIndex = rawPairCloseByOpen[i];
             if (closeIndex != null && closeIndex < limit) {
               if (i + 1 < closeIndex) {
-                if (directive.hasNonEmptyTitle) {
+                final String? title = directive.value;
+                if (title != null && title.isNotEmpty) {
                   _writeWidgetInlineRange(
                     nodes,
                     offD,
@@ -916,10 +918,7 @@ final class _RenderedTextAstBuilder {
             } else {
               _recordDroppedRawHtml();
             }
-          case _RawWidgetPairKind.closeSub:
-          case _RawWidgetPairKind.closeSup:
-          case _RawWidgetPairKind.closeAbbr:
-          case _RawWidgetPairKind.none:
+          default:
             _recordDroppedRawHtml();
         }
         continue;
@@ -1005,7 +1004,7 @@ final class _RenderedTextAstBuilder {
           kbdDepth: kbdDepth,
         );
       case SubscriptNode():
-        if (inlineHtmlDepth >= _maxRenderedInlineHtmlDepth) {
+        if (inlineHtmlDepth >= maxInlineHtmlWidgetDepth) {
           _writeInlineRange(
             rawSubscriptChildren(node),
             offD,
@@ -1023,7 +1022,7 @@ final class _RenderedTextAstBuilder {
           );
         }
       case SuperscriptNode():
-        if (inlineHtmlDepth >= _maxRenderedInlineHtmlDepth) {
+        if (inlineHtmlDepth >= maxInlineHtmlWidgetDepth) {
           _writeInlineRange(
             rawSuperscriptChildren(node),
             offD,
@@ -1074,7 +1073,7 @@ final class _RenderedTextAstBuilder {
         _emitRun('[${node.index}]', node, offD, lineD);
         _clearInlineWsState();
       case KbdInlineNode():
-        if (kbdDepth >= _maxRenderedVisualKbdDepth) {
+        if (kbdDepth >= maxVisualKbdDepth) {
           _writeInlineRange(
             rawKbdChildren(node),
             offD,
@@ -1092,7 +1091,7 @@ final class _RenderedTextAstBuilder {
           );
         }
       case AbbrInlineNode():
-        if (inlineHtmlDepth >= _maxRenderedInlineHtmlDepth) {
+        if (inlineHtmlDepth >= maxInlineHtmlWidgetDepth) {
           _writeInlineRange(
             rawAbbrChildren(node),
             offD,
@@ -1122,231 +1121,6 @@ final class _RenderedTextAstBuilder {
         _recordDroppedRawHtml();
     }
   }
-}
-
-const int _maxRenderedVisualKbdDepth = 2;
-const int _maxRenderedInlineHtmlDepth = 32;
-
-enum _RawWidgetPairKind {
-  none,
-  openSub,
-  closeSub,
-  openSup,
-  closeSup,
-  openAbbr,
-  closeAbbr,
-}
-
-final class _RawWidgetPairDirective {
-  const _RawWidgetPairDirective(this.kind, [this.hasNonEmptyTitle = false]);
-
-  static const _RawWidgetPairDirective none = _RawWidgetPairDirective(
-    _RawWidgetPairKind.none,
-  );
-
-  final _RawWidgetPairKind kind;
-  final bool hasNonEmptyTitle;
-}
-
-_RawWidgetPairDirective _parseAbbrOpenWidgetDirective(
-  String rawHtml,
-  int start,
-  int end,
-  HtmlTokenProfile profile,
-) {
-  int i = start;
-  String? title;
-  bool selfClosing = false;
-
-  while (i < end) {
-    while (i < end && isHtmlAsciiWhitespace(rawHtml.codeUnitAt(i))) {
-      i++;
-    }
-    if (i >= end) {
-      break;
-    }
-    final int cu = rawHtml.codeUnitAt(i);
-    if (cu == 0x2F) {
-      if (i == end - 1) {
-        selfClosing = true;
-      }
-      i++;
-      continue;
-    }
-    final int attrNameStart = i;
-    while (i < end) {
-      final int c = rawHtml.codeUnitAt(i);
-      if (isHtmlAsciiWhitespace(c) || c == 0x3D || c == 0x2F) {
-        break;
-      }
-      i++;
-    }
-    if (i == attrNameStart) {
-      i++;
-      continue;
-    }
-    final String attrName = rawHtml.substring(attrNameStart, i).toLowerCase();
-    while (i < end && isHtmlAsciiWhitespace(rawHtml.codeUnitAt(i))) {
-      i++;
-    }
-    String rawVal = '';
-    if (i < end && rawHtml.codeUnitAt(i) == 0x3D) {
-      i++;
-      while (i < end && isHtmlAsciiWhitespace(rawHtml.codeUnitAt(i))) {
-        i++;
-      }
-      if (i < end) {
-        final int q = rawHtml.codeUnitAt(i);
-        if (q == 0x22 || q == 0x27) {
-          i++;
-          final int valStart = i;
-          while (i < end && rawHtml.codeUnitAt(i) != q) {
-            i++;
-          }
-          rawVal = rawHtml.substring(valStart, i);
-          if (i < end && rawHtml.codeUnitAt(i) == q) {
-            i++;
-          }
-        } else {
-          final int valStart = i;
-          while (i < end && !isHtmlAsciiWhitespace(rawHtml.codeUnitAt(i))) {
-            i++;
-          }
-          if (i == end && i > valStart && rawHtml.codeUnitAt(i - 1) == 0x2F) {
-            rawVal = rawHtml.substring(valStart, i - 1);
-            selfClosing = true;
-          } else {
-            rawVal = rawHtml.substring(valStart, i);
-          }
-        }
-      }
-    }
-    if (attrName == 'title' && title == null) {
-      title = decodeRawHtmlEntities(rawVal, profile, attribute: true).trim();
-    }
-  }
-
-  if (selfClosing) {
-    return _RawWidgetPairDirective.none;
-  }
-  return _RawWidgetPairDirective(
-    _RawWidgetPairKind.openAbbr,
-    title != null && title.isNotEmpty,
-  );
-}
-
-_RawWidgetPairDirective _parseRawWidgetPairDirective(
-  String rawHtml,
-  HtmlTokenProfile profile,
-) {
-  final int len = rawHtml.length;
-  if (len < 5 ||
-      rawHtml.codeUnitAt(0) != 0x3C ||
-      rawHtml.codeUnitAt(len - 1) != 0x3E) {
-    return _RawWidgetPairDirective.none;
-  }
-  final bool isClosing = rawHtml.codeUnitAt(1) == 0x2F;
-  final int nameStart = isClosing ? 2 : 1;
-  int pos = nameStart;
-  while (pos < len - 1) {
-    final int cu = rawHtml.codeUnitAt(pos);
-    if ((cu >= 0x41 && cu <= 0x5A) ||
-        (cu >= 0x61 && cu <= 0x7A) ||
-        (cu >= 0x30 && cu <= 0x39)) {
-      pos++;
-    } else {
-      break;
-    }
-  }
-  final int nameLen = pos - nameStart;
-  if (nameLen != 3 && nameLen != 4) {
-    return _RawWidgetPairDirective.none;
-  }
-  if (pos < len - 1) {
-    final int afterCu = rawHtml.codeUnitAt(pos);
-    if (!isHtmlAsciiWhitespace(afterCu) && (isClosing || afterCu != 0x2F)) {
-      return _RawWidgetPairDirective.none;
-    }
-    if (isClosing) {
-      int scan = pos;
-      while (scan < len - 1) {
-        if (!isHtmlAsciiWhitespace(rawHtml.codeUnitAt(scan))) {
-          return _RawWidgetPairDirective.none;
-        }
-        scan++;
-      }
-    }
-  }
-  final String tag = rawHtml.substring(nameStart, pos).toLowerCase();
-  final bool isSelfClosing = !isClosing && len >= 4 && rawHtml.endsWith('/>');
-  switch (tag) {
-    case 'sub':
-      if (isClosing) {
-        return const _RawWidgetPairDirective(_RawWidgetPairKind.closeSub);
-      }
-      return isSelfClosing
-          ? _RawWidgetPairDirective.none
-          : const _RawWidgetPairDirective(_RawWidgetPairKind.openSub);
-    case 'sup':
-      if (isClosing) {
-        return const _RawWidgetPairDirective(_RawWidgetPairKind.closeSup);
-      }
-      return isSelfClosing
-          ? _RawWidgetPairDirective.none
-          : const _RawWidgetPairDirective(_RawWidgetPairKind.openSup);
-    case 'abbr':
-      if (isClosing) {
-        return const _RawWidgetPairDirective(_RawWidgetPairKind.closeAbbr);
-      }
-      return _parseAbbrOpenWidgetDirective(rawHtml, pos, len - 1, profile);
-    default:
-      return _RawWidgetPairDirective.none;
-  }
-}
-
-Map<int, int> _computeRawWidgetPairCloses(
-  List<MarkdownInlineNode> nodes,
-  int start,
-  int limit,
-) {
-  final Map<int, int> closeByOpen = <int, int>{};
-  final List<int> subStack = <int>[];
-  final List<int> supStack = <int>[];
-  final List<int> abbrStack = <int>[];
-
-  for (int i = start; i < limit; i++) {
-    final MarkdownInlineNode candidate = nodes[i];
-    if (candidate is! RawHtmlInlineNode) {
-      continue;
-    }
-    // Only the pairing kind is read here, which no profile changes.
-    switch (_parseRawWidgetPairDirective(
-      candidate.html,
-      HtmlTokenProfile.legacy,
-    ).kind) {
-      case _RawWidgetPairKind.openSub:
-        subStack.add(i);
-      case _RawWidgetPairKind.closeSub:
-        if (subStack.isNotEmpty) {
-          closeByOpen[subStack.removeLast()] = i;
-        }
-      case _RawWidgetPairKind.openSup:
-        supStack.add(i);
-      case _RawWidgetPairKind.closeSup:
-        if (supStack.isNotEmpty) {
-          closeByOpen[supStack.removeLast()] = i;
-        }
-      case _RawWidgetPairKind.openAbbr:
-        abbrStack.add(i);
-      case _RawWidgetPairKind.closeAbbr:
-        if (abbrStack.isNotEmpty) {
-          closeByOpen[abbrStack.removeLast()] = i;
-        }
-      case _RawWidgetPairKind.none:
-        break;
-    }
-  }
-  return closeByOpen;
 }
 
 String _stripLeadingAsciiSpaceOrTab(String text) {

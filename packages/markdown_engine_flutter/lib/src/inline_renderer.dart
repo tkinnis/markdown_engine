@@ -21,10 +21,10 @@ import 'package:markdown_engine/src/entities.dart' show decodeRawHtmlEntities;
 import 'package:markdown_engine/src/html_block_parser.dart'
     show HtmlTokenProfile, htmlTokenProfileFor;
 // ignore: implementation_imports
+import 'package:markdown_engine/src/raw_inline_directive.dart';
+// ignore: implementation_imports
 import 'package:markdown_engine/src/security.dart'
     show SrcsetCandidate, parseSrcsetCandidates;
-// ignore: implementation_imports
-import 'package:markdown_engine/src/unicode.dart' show isHtmlAsciiWhitespace;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/unicode_bidi.dart'
     show
@@ -1006,10 +1006,6 @@ final class _TrackedRecognizer {
   final TapGestureRecognizer recognizer;
 }
 
-/// Maximum nesting depth of visual keycap boxes rendered for nested `<kbd>`
-/// elements; deeper `<kbd>` nodes render as inline styled text spans.
-const int _maxVisualKbdBoxDepth = 2;
-
 /// An atom whose flank waits for the paragraph's text after it.
 final class _DeferredFlank {
   _DeferredFlank(this.children, this.before, {this.markLaidOut = false});
@@ -1956,75 +1952,75 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       final MarkdownInlineNode node = nodes[i];
       final TextStyle activeStyle = tagStack?.style ?? style;
       if (node is RawHtmlInlineNode) {
-        final _RawHtmlDirective directive = _parseRawHtmlDirective(
+        final RawInlineDirective directive = parseRawInlineDirective(
           node.html,
           resolveHtml: widget.resolveHtml,
         );
         switch (directive.kind) {
-          case _RawHtmlDirectiveKind.openUnderline:
+          case RawInlineDirectiveKind.openUnderline:
             (tagStack ??= _htmlStyleStack(
               style,
               isLink: isLink,
             )).push(_InlineHtmlStyleTag.underline);
             acc.recordDroppedRawHtml();
-          case _RawHtmlDirectiveKind.closeUnderline:
+          case RawInlineDirectiveKind.closeUnderline:
             tagStack?.pop(_InlineHtmlStyleTag.underline);
             acc.recordDroppedRawHtml();
-          case _RawHtmlDirectiveKind.openStrikethrough:
+          case RawInlineDirectiveKind.openStrikethrough:
             (tagStack ??= _htmlStyleStack(
               style,
               isLink: isLink,
             )).push(_InlineHtmlStyleTag.strikethrough);
             acc.recordDroppedRawHtml();
-          case _RawHtmlDirectiveKind.closeStrikethrough:
+          case RawInlineDirectiveKind.closeStrikethrough:
             tagStack?.pop(_InlineHtmlStyleTag.strikethrough);
             acc.recordDroppedRawHtml();
-          case _RawHtmlDirectiveKind.openStrong:
+          case RawInlineDirectiveKind.openStrong:
             (tagStack ??= _htmlStyleStack(
               style,
               isLink: isLink,
             )).push(_InlineHtmlStyleTag.strong);
             acc.recordDroppedRawHtml();
-          case _RawHtmlDirectiveKind.closeStrong:
+          case RawInlineDirectiveKind.closeStrong:
             tagStack?.pop(_InlineHtmlStyleTag.strong);
             acc.recordDroppedRawHtml();
-          case _RawHtmlDirectiveKind.openEmphasis:
+          case RawInlineDirectiveKind.openEmphasis:
             (tagStack ??= _htmlStyleStack(
               style,
               isLink: isLink,
             )).push(_InlineHtmlStyleTag.emphasis);
             acc.recordDroppedRawHtml();
-          case _RawHtmlDirectiveKind.closeEmphasis:
+          case RawInlineDirectiveKind.closeEmphasis:
             tagStack?.pop(_InlineHtmlStyleTag.emphasis);
             acc.recordDroppedRawHtml();
-          case _RawHtmlDirectiveKind.openCite:
+          case RawInlineDirectiveKind.openCite:
             (tagStack ??= _htmlStyleStack(
               style,
               isLink: isLink,
             )).push(_InlineHtmlStyleTag.cite);
             acc.recordDroppedRawHtml();
-          case _RawHtmlDirectiveKind.closeCite:
+          case RawInlineDirectiveKind.closeCite:
             tagStack?.pop(_InlineHtmlStyleTag.cite);
             acc.recordDroppedRawHtml();
-          case _RawHtmlDirectiveKind.openDfn:
+          case RawInlineDirectiveKind.openDfn:
             (tagStack ??= _htmlStyleStack(
               style,
               isLink: isLink,
             )).push(_InlineHtmlStyleTag.dfn);
             acc.recordDroppedRawHtml();
-          case _RawHtmlDirectiveKind.closeDfn:
+          case RawInlineDirectiveKind.closeDfn:
             tagStack?.pop(_InlineHtmlStyleTag.dfn);
             acc.recordDroppedRawHtml();
-          case _RawHtmlDirectiveKind.openSmall:
+          case RawInlineDirectiveKind.openSmall:
             (tagStack ??= _htmlStyleStack(
               style,
               isLink: isLink,
             )).push(_InlineHtmlStyleTag.small);
             acc.recordDroppedRawHtml();
-          case _RawHtmlDirectiveKind.closeSmall:
+          case RawInlineDirectiveKind.closeSmall:
             tagStack?.pop(_InlineHtmlStyleTag.small);
             acc.recordDroppedRawHtml();
-          case _RawHtmlDirectiveKind.openQuote:
+          case RawInlineDirectiveKind.openQuote:
             (tagStack ??= _htmlStyleStack(
               style,
               isLink: isLink,
@@ -2038,7 +2034,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
               ),
             );
             acc.recordVisibleAtom();
-          case _RawHtmlDirectiveKind.closeQuote:
+          case RawInlineDirectiveKind.closeQuote:
             if (tagStack?.pop(_InlineHtmlStyleTag.quote) ?? false) {
               result.add(
                 TextSpan(
@@ -2052,49 +2048,49 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
             } else {
               acc.recordDroppedRawHtml();
             }
-          case _RawHtmlDirectiveKind.openCode:
+          case RawInlineDirectiveKind.openCode:
             (tagStack ??= _htmlStyleStack(
               style,
               isLink: isLink,
             )).push(_InlineHtmlStyleTag.code);
             acc.recordDroppedRawHtml();
-          case _RawHtmlDirectiveKind.closeCode:
+          case RawInlineDirectiveKind.closeCode:
             tagStack?.pop(_InlineHtmlStyleTag.code);
             acc.recordDroppedRawHtml();
-          case _RawHtmlDirectiveKind.openSamp:
+          case RawInlineDirectiveKind.openSamp:
             (tagStack ??= _htmlStyleStack(
               style,
               isLink: isLink,
             )).push(_InlineHtmlStyleTag.samp);
             acc.recordDroppedRawHtml();
-          case _RawHtmlDirectiveKind.closeSamp:
+          case RawInlineDirectiveKind.closeSamp:
             tagStack?.pop(_InlineHtmlStyleTag.samp);
             acc.recordDroppedRawHtml();
-          case _RawHtmlDirectiveKind.openVar:
+          case RawInlineDirectiveKind.openVar:
             (tagStack ??= _htmlStyleStack(
               style,
               isLink: isLink,
             )).push(_InlineHtmlStyleTag.variable);
             acc.recordDroppedRawHtml();
-          case _RawHtmlDirectiveKind.closeVar:
+          case RawInlineDirectiveKind.closeVar:
             tagStack?.pop(_InlineHtmlStyleTag.variable);
             acc.recordDroppedRawHtml();
-          case _RawHtmlDirectiveKind.openHighlight:
+          case RawInlineDirectiveKind.openHighlight:
             (tagStack ??= _htmlStyleStack(
               style,
               isLink: isLink,
             )).push(_InlineHtmlStyleTag.highlight);
             acc.recordDroppedRawHtml();
-          case _RawHtmlDirectiveKind.closeHighlight:
+          case RawInlineDirectiveKind.closeHighlight:
             tagStack?.pop(_InlineHtmlStyleTag.highlight);
             acc.recordDroppedRawHtml();
-          case _RawHtmlDirectiveKind.openSubscript:
-          case _RawHtmlDirectiveKind.openSuperscript:
-            if (inlineHtmlDepth >= _maxInlineHtmlDepth) {
+          case RawInlineDirectiveKind.openSubscript:
+          case RawInlineDirectiveKind.openSuperscript:
+            if (inlineHtmlDepth >= maxInlineHtmlWidgetDepth) {
               acc.recordDroppedRawHtml();
               break;
             }
-            rawPairCloseByOpen ??= _computeRawHtmlPairCloses(
+            rawPairCloseByOpen ??= rawWidgetPairCloses(
               nodes,
               start,
               limit,
@@ -2104,7 +2100,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
             if (closeIndex != null && closeIndex < limit) {
               if (i + 1 < closeIndex) {
                 final bool isSuperscript =
-                    directive.kind == _RawHtmlDirectiveKind.openSuperscript;
+                    directive.kind == RawInlineDirectiveKind.openSuperscript;
                 result.add(
                   _buildScriptSpan(
                     context,
@@ -2131,15 +2127,15 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
             } else {
               acc.recordDroppedRawHtml();
             }
-          case _RawHtmlDirectiveKind.closeSubscript:
-          case _RawHtmlDirectiveKind.closeSuperscript:
+          case RawInlineDirectiveKind.closeSubscript:
+          case RawInlineDirectiveKind.closeSuperscript:
             acc.recordDroppedRawHtml();
-          case _RawHtmlDirectiveKind.openAbbr:
-            if (inlineHtmlDepth >= _maxInlineHtmlDepth) {
+          case RawInlineDirectiveKind.openAbbr:
+            if (inlineHtmlDepth >= maxInlineHtmlWidgetDepth) {
               acc.recordDroppedRawHtml();
               break;
             }
-            rawPairCloseByOpen ??= _computeRawHtmlPairCloses(
+            rawPairCloseByOpen ??= rawWidgetPairCloses(
               nodes,
               start,
               limit,
@@ -2197,9 +2193,9 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
             } else {
               acc.recordDroppedRawHtml();
             }
-          case _RawHtmlDirectiveKind.closeAbbr:
+          case RawInlineDirectiveKind.closeAbbr:
             acc.recordDroppedRawHtml();
-          case _RawHtmlDirectiveKind.anchor:
+          case RawInlineDirectiveKind.anchor:
             final String? anchorId = directive.value;
             if (anchorId != null && anchorId.isNotEmpty) {
               acc.hasWidgetSpan = true;
@@ -2217,7 +2213,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
               );
             }
             acc.recordDroppedRawHtml();
-          case _RawHtmlDirectiveKind.none:
+          case RawInlineDirectiveKind.none:
             acc.recordDroppedRawHtml();
         }
         continue;
@@ -2606,7 +2602,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
               ? style.color
               : theme.effectiveCodeForeground,
         );
-        if (kbdDepth >= _maxVisualKbdBoxDepth) {
+        if (kbdDepth >= maxVisualKbdDepth) {
           return TextSpan(
             style: kbdStyle,
             children: _buildInlines(
@@ -2761,7 +2757,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     required List<_TrackedRecognizer> nextRecognizers,
     required _InlineBuildAccumulator acc,
   }) {
-    if (inlineHtmlDepth >= _maxInlineHtmlDepth) {
+    if (inlineHtmlDepth >= maxInlineHtmlWidgetDepth) {
       return TextSpan(
         style: style,
         children: _buildInlines(
@@ -2875,7 +2871,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       decorationStyle: TextDecorationStyle.dotted,
       decorationColor: theme.muted,
     );
-    if (inlineHtmlDepth >= _maxInlineHtmlDepth) {
+    if (inlineHtmlDepth >= maxInlineHtmlWidgetDepth) {
       return TextSpan(
         style: abbrStyle,
         children: _buildInlines(
@@ -3853,56 +3849,6 @@ final class _ImagePlaceholderCard extends StatelessWidget {
   }
 }
 
-enum _RawHtmlDirectiveKind {
-  none,
-  openUnderline,
-  closeUnderline,
-  openStrikethrough,
-  closeStrikethrough,
-  openStrong,
-  closeStrong,
-  openEmphasis,
-  closeEmphasis,
-  openCite,
-  closeCite,
-  openDfn,
-  closeDfn,
-  openSmall,
-  closeSmall,
-  openQuote,
-  closeQuote,
-  openCode,
-  closeCode,
-  openSamp,
-  closeSamp,
-  openVar,
-  closeVar,
-  openHighlight,
-  closeHighlight,
-  openSubscript,
-  closeSubscript,
-  openSuperscript,
-  closeSuperscript,
-  openAbbr,
-  closeAbbr,
-  anchor,
-}
-
-final class _RawHtmlDirective {
-  const _RawHtmlDirective(this.kind, [this.value]);
-
-  final _RawHtmlDirectiveKind kind;
-  final String? value;
-
-  static const _RawHtmlDirective none = _RawHtmlDirective(
-    _RawHtmlDirectiveKind.none,
-  );
-}
-
-final RegExp _rawAnchorAttrPattern = RegExp(
-  r'''^<a\b[^>]*\b(?:id|name)\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>$''',
-  caseSensitive: false,
-);
 final RegExp _rawImgTagPattern = RegExp(
   r'''^<img\b([^>]*)/?>$''',
   caseSensitive: false,
@@ -3966,53 +3912,6 @@ ImageNode? tryParseHtmlImageTag(String rawHtml, {bool resolveHtml = false}) {
   );
 }
 
-const int _maxInlineHtmlDepth = 32;
-
-Map<int, int> _computeRawHtmlPairCloses(
-  List<MarkdownInlineNode> nodes,
-  int start,
-  int limit, {
-  bool resolveHtml = false,
-}) {
-  final Map<int, int> closeByOpen = <int, int>{};
-  final List<int> subStack = <int>[];
-  final List<int> supStack = <int>[];
-  final List<int> abbrStack = <int>[];
-
-  for (int i = start; i < limit; i++) {
-    final MarkdownInlineNode candidate = nodes[i];
-    if (candidate is! RawHtmlInlineNode) {
-      continue;
-    }
-    switch (_parseRawHtmlDirective(
-      candidate.html,
-      resolveHtml: resolveHtml,
-    ).kind) {
-      case _RawHtmlDirectiveKind.openSubscript:
-        subStack.add(i);
-      case _RawHtmlDirectiveKind.closeSubscript:
-        if (subStack.isNotEmpty) {
-          closeByOpen[subStack.removeLast()] = i;
-        }
-      case _RawHtmlDirectiveKind.openSuperscript:
-        supStack.add(i);
-      case _RawHtmlDirectiveKind.closeSuperscript:
-        if (supStack.isNotEmpty) {
-          closeByOpen[supStack.removeLast()] = i;
-        }
-      case _RawHtmlDirectiveKind.openAbbr:
-        abbrStack.add(i);
-      case _RawHtmlDirectiveKind.closeAbbr:
-        if (abbrStack.isNotEmpty) {
-          closeByOpen[abbrStack.removeLast()] = i;
-        }
-      default:
-        break;
-    }
-  }
-  return closeByOpen;
-}
-
 String _inlinesSliceToPlainText(
   List<MarkdownInlineNode> nodes,
   int start,
@@ -4029,274 +3928,6 @@ String _inlinesSliceToPlainText(
     out.write(nodes[i].toPlainText());
   }
   return out.toString();
-}
-
-_RawHtmlDirective _parseAbbrOpenDirective(
-  String rawHtml,
-  int start,
-  int end,
-  HtmlTokenProfile profile,
-) {
-  int i = start;
-  String? title;
-  bool selfClosing = false;
-
-  while (i < end) {
-    while (i < end && isHtmlAsciiWhitespace(rawHtml.codeUnitAt(i))) {
-      i++;
-    }
-    if (i >= end) {
-      break;
-    }
-    final int cu = rawHtml.codeUnitAt(i);
-    if (cu == 0x2F) {
-      if (i == end - 1) {
-        selfClosing = true;
-      }
-      i++;
-      continue;
-    }
-    final int attrNameStart = i;
-    while (i < end) {
-      final int c = rawHtml.codeUnitAt(i);
-      if (isHtmlAsciiWhitespace(c) || c == 0x3D || c == 0x2F) {
-        break;
-      }
-      i++;
-    }
-    if (i == attrNameStart) {
-      i++;
-      continue;
-    }
-    final String attrName = rawHtml.substring(attrNameStart, i).toLowerCase();
-    while (i < end && isHtmlAsciiWhitespace(rawHtml.codeUnitAt(i))) {
-      i++;
-    }
-    String rawVal = '';
-    if (i < end && rawHtml.codeUnitAt(i) == 0x3D) {
-      i++;
-      while (i < end && isHtmlAsciiWhitespace(rawHtml.codeUnitAt(i))) {
-        i++;
-      }
-      if (i < end) {
-        final int q = rawHtml.codeUnitAt(i);
-        if (q == 0x22 || q == 0x27) {
-          i++;
-          final int valStart = i;
-          while (i < end && rawHtml.codeUnitAt(i) != q) {
-            i++;
-          }
-          rawVal = rawHtml.substring(valStart, i);
-          if (i < end && rawHtml.codeUnitAt(i) == q) {
-            i++;
-          }
-        } else {
-          final int valStart = i;
-          while (i < end && !isHtmlAsciiWhitespace(rawHtml.codeUnitAt(i))) {
-            i++;
-          }
-          if (i == end && i > valStart && rawHtml.codeUnitAt(i - 1) == 0x2F) {
-            rawVal = rawHtml.substring(valStart, i - 1);
-            selfClosing = true;
-          } else {
-            rawVal = rawHtml.substring(valStart, i);
-          }
-        }
-      }
-    }
-    if (attrName == 'title' && title == null) {
-      title = decodeRawHtmlEntities(rawVal, profile, attribute: true).trim();
-    }
-  }
-
-  if (selfClosing) {
-    return _RawHtmlDirective.none;
-  }
-  return _RawHtmlDirective(_RawHtmlDirectiveKind.openAbbr, title);
-}
-
-_RawHtmlDirective _parseRawHtmlDirective(
-  String rawHtml, {
-  bool resolveHtml = false,
-}) {
-  final int len = rawHtml.length;
-  if (len < 3 ||
-      rawHtml.codeUnitAt(0) != 0x3C ||
-      rawHtml.codeUnitAt(len - 1) != 0x3E) {
-    return _RawHtmlDirective.none;
-  }
-  final bool isClosing = rawHtml.codeUnitAt(1) == 0x2F;
-  final int nameStart = isClosing ? 2 : 1;
-  int pos = nameStart;
-  while (pos < len - 1) {
-    final int cu = rawHtml.codeUnitAt(pos);
-    if ((cu >= 0x41 && cu <= 0x5A) ||
-        (cu >= 0x61 && cu <= 0x7A) ||
-        (cu >= 0x30 && cu <= 0x39)) {
-      pos++;
-    } else {
-      break;
-    }
-  }
-  if (pos == nameStart) {
-    return _RawHtmlDirective.none;
-  }
-  if (pos < len - 1) {
-    final int afterCu = rawHtml.codeUnitAt(pos);
-    if (!isHtmlAsciiWhitespace(afterCu) && (isClosing || afterCu != 0x2F)) {
-      return _RawHtmlDirective.none;
-    }
-    if (isClosing) {
-      int scan = pos;
-      while (scan < len - 1) {
-        if (!isHtmlAsciiWhitespace(rawHtml.codeUnitAt(scan))) {
-          return _RawHtmlDirective.none;
-        }
-        scan++;
-      }
-    }
-  }
-  final String tag = rawHtml.substring(nameStart, pos).toLowerCase();
-  final bool isSelfClosing = !isClosing && len >= 4 && rawHtml.endsWith('/>');
-  switch (tag) {
-    case 'u':
-    case 'ins':
-      if (isClosing) {
-        return const _RawHtmlDirective(_RawHtmlDirectiveKind.closeUnderline);
-      }
-      return isSelfClosing
-          ? _RawHtmlDirective.none
-          : const _RawHtmlDirective(_RawHtmlDirectiveKind.openUnderline);
-    case 'del':
-    case 's':
-    case 'strike':
-      if (isClosing) {
-        return const _RawHtmlDirective(
-          _RawHtmlDirectiveKind.closeStrikethrough,
-        );
-      }
-      return isSelfClosing
-          ? _RawHtmlDirective.none
-          : const _RawHtmlDirective(_RawHtmlDirectiveKind.openStrikethrough);
-    case 'strong':
-    case 'b':
-      if (isClosing) {
-        return const _RawHtmlDirective(_RawHtmlDirectiveKind.closeStrong);
-      }
-      return isSelfClosing
-          ? _RawHtmlDirective.none
-          : const _RawHtmlDirective(_RawHtmlDirectiveKind.openStrong);
-    case 'em':
-    case 'i':
-      if (isClosing) {
-        return const _RawHtmlDirective(_RawHtmlDirectiveKind.closeEmphasis);
-      }
-      return isSelfClosing
-          ? _RawHtmlDirective.none
-          : const _RawHtmlDirective(_RawHtmlDirectiveKind.openEmphasis);
-    case 'cite':
-      if (isClosing) {
-        return const _RawHtmlDirective(_RawHtmlDirectiveKind.closeCite);
-      }
-      return isSelfClosing
-          ? _RawHtmlDirective.none
-          : const _RawHtmlDirective(_RawHtmlDirectiveKind.openCite);
-    case 'dfn':
-      if (isClosing) {
-        return const _RawHtmlDirective(_RawHtmlDirectiveKind.closeDfn);
-      }
-      return isSelfClosing
-          ? _RawHtmlDirective.none
-          : const _RawHtmlDirective(_RawHtmlDirectiveKind.openDfn);
-    case 'small':
-      if (isClosing) {
-        return const _RawHtmlDirective(_RawHtmlDirectiveKind.closeSmall);
-      }
-      return isSelfClosing
-          ? _RawHtmlDirective.none
-          : const _RawHtmlDirective(_RawHtmlDirectiveKind.openSmall);
-    case 'q':
-      if (isClosing) {
-        return const _RawHtmlDirective(_RawHtmlDirectiveKind.closeQuote);
-      }
-      return isSelfClosing
-          ? _RawHtmlDirective.none
-          : const _RawHtmlDirective(_RawHtmlDirectiveKind.openQuote);
-    case 'code':
-      if (isClosing) {
-        return const _RawHtmlDirective(_RawHtmlDirectiveKind.closeCode);
-      }
-      return isSelfClosing
-          ? _RawHtmlDirective.none
-          : const _RawHtmlDirective(_RawHtmlDirectiveKind.openCode);
-    case 'tt':
-      if (!resolveHtml) {
-        return _RawHtmlDirective.none;
-      }
-      if (isClosing) {
-        return const _RawHtmlDirective(_RawHtmlDirectiveKind.closeCode);
-      }
-      return isSelfClosing
-          ? _RawHtmlDirective.none
-          : const _RawHtmlDirective(_RawHtmlDirectiveKind.openCode);
-    case 'samp':
-      if (isClosing) {
-        return const _RawHtmlDirective(_RawHtmlDirectiveKind.closeSamp);
-      }
-      return isSelfClosing
-          ? _RawHtmlDirective.none
-          : const _RawHtmlDirective(_RawHtmlDirectiveKind.openSamp);
-    case 'var':
-      if (isClosing) {
-        return const _RawHtmlDirective(_RawHtmlDirectiveKind.closeVar);
-      }
-      return isSelfClosing
-          ? _RawHtmlDirective.none
-          : const _RawHtmlDirective(_RawHtmlDirectiveKind.openVar);
-    case 'mark':
-      if (isClosing) {
-        return const _RawHtmlDirective(_RawHtmlDirectiveKind.closeHighlight);
-      }
-      return isSelfClosing
-          ? _RawHtmlDirective.none
-          : const _RawHtmlDirective(_RawHtmlDirectiveKind.openHighlight);
-    case 'sub':
-      if (isClosing) {
-        return const _RawHtmlDirective(_RawHtmlDirectiveKind.closeSubscript);
-      }
-      return isSelfClosing
-          ? _RawHtmlDirective.none
-          : const _RawHtmlDirective(_RawHtmlDirectiveKind.openSubscript);
-    case 'sup':
-      if (isClosing) {
-        return const _RawHtmlDirective(_RawHtmlDirectiveKind.closeSuperscript);
-      }
-      return isSelfClosing
-          ? _RawHtmlDirective.none
-          : const _RawHtmlDirective(_RawHtmlDirectiveKind.openSuperscript);
-    case 'abbr':
-      if (isClosing) {
-        return const _RawHtmlDirective(_RawHtmlDirectiveKind.closeAbbr);
-      }
-      return _parseAbbrOpenDirective(
-        rawHtml,
-        pos,
-        len - 1,
-        htmlTokenProfileFor(resolveHtml: resolveHtml),
-      );
-    case 'a':
-      if (isClosing) {
-        return _RawHtmlDirective.none;
-      }
-      final RegExpMatch? match = _rawAnchorAttrPattern.firstMatch(rawHtml);
-      final String? id = match?.group(1) ?? match?.group(2);
-      if (id != null && id.isNotEmpty) {
-        return _RawHtmlDirective(_RawHtmlDirectiveKind.anchor, id);
-      }
-      return _RawHtmlDirective.none;
-    default:
-      return _RawHtmlDirective.none;
-  }
 }
 
 TextDecoration _combineDecoration(

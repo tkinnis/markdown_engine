@@ -2414,7 +2414,7 @@ void main() {
 
   group('<cite> and <dfn> inline italic parity', () {
     // Mutations:
-    // (a) omit `'cite'` / `'dfn'` from `_parseRawHtmlDirective` -> `c` and `d`
+    // (a) omit `'cite'` / `'dfn'` from `parseRawInlineDirective` -> `c` and `d`
     //     draw upright in `paragraph-phrasing` while italic in `block-phrasing`;
     // (b) alias `'cite'` to `closeEmphasis` -> `<em>a </cite> b</em>` draws
     //     `b` upright.

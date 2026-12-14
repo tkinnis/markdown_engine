@@ -1,9 +1,15 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show MethodCall, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/raw_inline_directive.dart'
+    show maxInlineHtmlWidgetDepth;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+import 'package:markdown_engine_flutter/src/fast_text.dart'
+    show RenderMarkdownParagraph;
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show debugInlineHtmlStyleSteps, debugResetInlineHtmlStyleSteps;
 
@@ -312,7 +318,7 @@ void main() {
       WidgetTester tester,
     ) async {
       // Mutation: omit `<cite>` or `<dfn>` from `_InlineHtmlStyleTag` /
-      // `_parseRawHtmlDirective`, or walk every open tag per node.
+      // `parseRawInlineDirective`, or walk every open tag per node.
       int? previous;
       for (final int n in <int>[1000, 2000, 4000]) {
         final String source = 'x ${'<$tag>t ' * n}';
@@ -328,7 +334,124 @@ void main() {
       }
     });
   }
+
+  // Mutation: compare the depth with a literal 3 in any one of the five
+  // view callers, or with 33 at a raw tag's; that kind then draws in line
+  // below the bound, or as a widget at it.
+  group('inline widgets stop at the depth bound', () {
+    /// The drawn paragraphs that hold the `1` of the nest [view] draws.
+    Future<List<String>> drawn(WidgetTester tester, Widget view) async {
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: view)));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      final List<String> paragraphs = <String>[
+        for (final String text in _drawnParagraphs(tester))
+          if (text.contains('1')) text,
+      ];
+      await tester.pumpWidget(const SizedBox.shrink());
+      return paragraphs;
+    }
+
+    // A widget draws ` 1 ` in a paragraph of its own; in line, the white
+    // space on both sides of each tag that draws nothing is drawn once.
+    const List<String> drawnAsWidget = <String>[' 1 '];
+    const List<String> drawnInLine = <String>['a 1 b'];
+
+    for (final MapEntry<String, String Function(int outer)> kind
+        in _rawWidgetNests.entries) {
+      testWidgets(kind.key, (WidgetTester tester) async {
+        Future<List<String>> holding1(int outer) => drawn(
+          tester,
+          MarkdownView(kind.value(outer), options: const MarkdownOptions()),
+        );
+        expect(await holding1(maxInlineHtmlWidgetDepth - 1), drawnAsWidget);
+        expect(await holding1(maxInlineHtmlWidgetDepth), drawnInLine);
+      });
+    }
+    for (final MapEntry<
+          String,
+          MarkdownInlineNode Function(List<MarkdownInlineNode>)
+        >
+        kind
+        in _parsedWidgets.entries) {
+      testWidgets(kind.key, (WidgetTester tester) async {
+        Future<List<String>> holding1(int outer) => drawn(
+          tester,
+          MarkdownView.document(document: _parsedWidgetNest(kind.value, outer)),
+        );
+        expect(await holding1(maxInlineHtmlWidgetDepth - 1), drawnAsWidget);
+        expect(await holding1(maxInlineHtmlWidgetDepth), drawnInLine);
+      });
+    }
+  });
 }
+
+/// For each raw tag that makes an inline widget: `outer` nested tags of it
+/// around `a `, one more holding ` 1 `, and ` b`, so the innermost one is
+/// at depth `outer`. The core rendered-text test nests the same tags.
+final Map<String, String Function(int outer)> _rawWidgetNests =
+    <String, String Function(int outer)>{
+      'raw <sub>': (int outer) =>
+          '${'<sub>' * outer}a <sub> 1 </sub> b${'</sub>' * outer}',
+      'raw <sup>': (int outer) =>
+          '${'<sup>' * outer}a <sup> 1 </sup> b${'</sup>' * outer}',
+      'raw titled <abbr>': (int outer) =>
+          '${'<abbr title="t">' * outer}a <abbr title="t"> 1 </abbr> b'
+          '${'</abbr>' * outer}',
+    };
+
+/// For each parsed node that makes an inline widget, the node around
+/// `children`.
+final Map<String, MarkdownInlineNode Function(List<MarkdownInlineNode>)>
+_parsedWidgets =
+    <String, MarkdownInlineNode Function(List<MarkdownInlineNode>)>{
+      'parsed subscript': (List<MarkdownInlineNode> children) =>
+          SubscriptNode(children: children),
+      'parsed superscript': (List<MarkdownInlineNode> children) =>
+          SuperscriptNode(children: children),
+      'parsed abbreviation': (List<MarkdownInlineNode> children) =>
+          AbbrInlineNode(title: 't', children: children),
+    };
+
+/// A document of one paragraph that nests the parsed widget [wrap] as
+/// [_rawWidgetNests] nests a raw tag: [outer] nodes around `a `, one more
+/// holding ` 1 ` between a raw `<span>` and `</span>`, which draw nothing,
+/// and ` b`. It is built without parsing, so that the innermost node holds
+/// white space and raw tags at the ends of its content as a raw pair does.
+MarkdownDocument _parsedWidgetNest(
+  MarkdownInlineNode Function(List<MarkdownInlineNode>) wrap,
+  int outer,
+) {
+  List<MarkdownInlineNode> children = <MarkdownInlineNode>[
+    const TextNode('a '),
+    wrap(const <MarkdownInlineNode>[
+      RawHtmlInlineNode('<span>'),
+      TextNode(' 1 '),
+      RawHtmlInlineNode('</span>'),
+    ]),
+    const TextNode(' b'),
+  ];
+  for (int i = 0; i < outer; i++) {
+    children = <MarkdownInlineNode>[wrap(children)];
+  }
+  return MarkdownDocument(
+    source: '',
+    blocks: <MarkdownBlockNode>[
+      ParagraphNode(blockId: 'p', children: children),
+    ],
+  );
+}
+
+/// The text of each drawn paragraph, a widget's own paragraph included, in
+/// which an inline widget is U+FFFC.
+List<String> _drawnParagraphs(WidgetTester tester) => <String>[
+  for (final RenderObject ro
+      in Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+    if (ro is RenderMarkdownParagraph)
+      ro.paintedText.toPlainText(includeSemanticsLabels: false)
+    else if (ro is RenderParagraph)
+      ro.text.toPlainText(includeSemanticsLabels: false),
+];
 
 /// The style of the first drawn text span that holds [text].
 TextStyle? _styleOf(WidgetTester tester, String text) {
