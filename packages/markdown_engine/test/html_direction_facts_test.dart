@@ -1,16 +1,22 @@
+import 'dart:typed_data';
+
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart';
 import 'package:markdown_engine/src/ast_walkers.dart'
     show recomputeSlugsAndOutline;
 import 'package:markdown_engine/src/block_direction.dart';
 import 'package:markdown_engine/src/html_block_parser.dart'
-    show ResolvedHtmlFragment, parseHtmlBlockFragment;
+    show
+        ResolvedHtmlFragment,
+        parseHtmlBlockFragment,
+        rebindCarriedHtmlFragmentHeadings;
 import 'package:markdown_engine/src/reconcile.dart' show pairSingleWindowBlock;
 import 'package:test/test.dart';
 
 // The direction values an HTML `dir` attribute gives, the one reading of an
 // `align` value, and the packed fields that hold a direction on list items,
-// aligned blocks and figures. Nothing writes a direction from a parse here,
+// aligned blocks, figures, disclosure blocks, definition groups, definition
+// lists and HTML tables. Nothing writes a direction from a parse here,
 // so every node below is built by hand through the package-internal
 // creators, and every rebuild function is checked to carry the bits.
 
@@ -80,6 +86,157 @@ FigureBlockNode _figure({
   captionDirection: captionDirection,
   span: _itemSpan,
 );
+
+/// The [HtmlDirection] codes of [directions], one byte each.
+Uint8List _codes(List<HtmlDirection> directions) => Uint8List.fromList(<int>[
+  for (final HtmlDirection d in directions) d.index,
+]);
+
+/// The packed `(first, count, direction)` triples of [triples].
+Int32List _scopes(List<(int, int, HtmlDirection)> triples) =>
+    Int32List.fromList(<int>[
+      for (final (int first, int count, HtmlDirection d) in triples) ...<int>[
+        first,
+        count,
+        d.index,
+      ],
+    ]);
+
+/// The `div` scopes `[(0, 1, rtl), (1, 1, auto)]` over two groups.
+final Int32List _twoDivScopes = _scopes(<(int, int, HtmlDirection)>[
+  (0, 1, HtmlDirection.rtl),
+  (1, 1, HtmlDirection.auto),
+]);
+
+/// Two row scopes: the header row rtl, then both body rows auto.
+final Int32List _twoRowScopes = _scopes(<(int, int, HtmlDirection)>[
+  (0, 1, HtmlDirection.rtl),
+  (1, 2, HtmlDirection.auto),
+]);
+
+DetailsBlockNode _details({
+  String id = 'dd',
+  bool hasSummaryElement = true,
+  HtmlDirection summaryDirection = HtmlDirection.rtl,
+  List<MarkdownBlockNode>? children,
+}) => createFrozenDetailsBlockNode(
+  blockId: id,
+  summary: 'sum',
+  summaryInlines: freezeFreshList(<MarkdownInlineNode>[TextNode('sum')]),
+  initiallyOpen: true,
+  children: children ?? freezeFreshList(<MarkdownBlockNode>[_para('p', 'a')]),
+  hasSummaryElement: hasSummaryElement,
+  summaryDirection: summaryDirection,
+  span: _itemSpan,
+);
+
+/// A group whose term is rtl and whose two definitions are ltr and none,
+/// unless told otherwise.
+DefinitionGroup _group({
+  String suffix = '',
+  HtmlDirection termDirection = HtmlDirection.rtl,
+  List<HtmlDirection>? definitionDirections = const <HtmlDirection>[
+    HtmlDirection.ltr,
+    HtmlDirection.none,
+  ],
+  List<MarkdownBlockNode>? first,
+}) => createFrozenDefinitionGroup(
+  term: freezeFreshList(<MarkdownInlineNode>[TextNode('term$suffix')]),
+  definitions: freezeFreshList(<List<MarkdownBlockNode>>[
+    first ?? freezeFreshList(<MarkdownBlockNode>[_para('d1$suffix', 'one')]),
+    freezeFreshList(<MarkdownBlockNode>[_para('d2$suffix', 'two')]),
+  ]),
+  termDirection: termDirection,
+  definitionDirections: definitionDirections == null
+      ? null
+      : _codes(definitionDirections),
+  span: _bodySpan,
+);
+
+/// A definition list from an HTML `dl` with [_twoDivScopes] over two groups,
+/// unless told otherwise.
+DefinitionListNode _defList({
+  String id = 'dl',
+  bool fromHtml = true,
+  bool scoped = true,
+  Int32List? divScopes,
+  List<DefinitionGroup>? groups,
+}) => createFrozenDefinitionListNode(
+  blockId: id,
+  groups:
+      groups ??
+      freezeFreshList(<DefinitionGroup>[
+        _group(),
+        _group(suffix: 'b', termDirection: HtmlDirection.none),
+      ]),
+  fromHtml: fromHtml,
+  divScopes: scoped ? (divScopes ?? _twoDivScopes) : null,
+  span: _itemSpan,
+);
+
+TableCellNode _cell(String text) => createFrozenTableCellNode(
+  children: freezeFreshList(<MarkdownInlineNode>[TextNode(text)]),
+  alignment: TableAlignment.none,
+  span: _bodySpan,
+);
+
+/// An HTML table with [_twoRowScopes] over a header row and two body rows,
+/// unless told otherwise; with [html] false, the plain table with the same
+/// cells.
+TableNode _table({
+  String id = 'tb',
+  bool html = true,
+  bool scoped = true,
+  Int32List? rowScopes,
+}) {
+  final List<TableAlignment> alignments = freezeFreshList(<TableAlignment>[
+    TableAlignment.none,
+  ]);
+  final List<TableCellNode> headers = freezeFreshList(<TableCellNode>[
+    _cell('h'),
+  ]);
+  final List<List<TableCellNode>> rows = freezeFreshList(<List<TableCellNode>>[
+    freezeFreshList(<TableCellNode>[_cell('a')]),
+    freezeFreshList(<TableCellNode>[_cell('b')]),
+  ]);
+  if (!html) {
+    return createFrozenTableNode(
+      blockId: id,
+      alignments: alignments,
+      headers: headers,
+      rows: rows,
+      span: _itemSpan,
+    );
+  }
+  return createHtmlTableNode(
+    blockId: id,
+    alignments: alignments,
+    headers: headers,
+    rows: rows,
+    span: _itemSpan,
+    rowScopes: scoped ? (rowScopes ?? _twoRowScopes) : null,
+  );
+}
+
+/// Every direction fact of a group, read through the raw accessors.
+List<Object?> _groupFacts(DefinitionGroup g) => <Object?>[
+  rawDefinitionTermDirection(g),
+  rawDefinitionDirections(g)?.toList(),
+];
+
+/// Every fact of a definition list and its groups.
+List<Object?> _defListFacts(DefinitionListNode n) => <Object?>[
+  rawDefinitionListFromHtml(n),
+  rawDefinitionListDivScopes(n)?.toList(),
+  for (final DefinitionGroup g in n.groups) ..._groupFacts(g),
+];
+
+/// Every fact of a table's class and row scopes.
+List<Object?> _tableFacts(TableNode n) => <Object?>[
+  rawTableIsHtml(n),
+  rawTableRowScopes(n)?.toList(),
+  n.omittedRowCount,
+];
 
 /// Every fact of an aligned block, read through the raw accessors.
 List<Object?> _alignedFacts(AlignedBlockNode n) => <Object?>[
@@ -462,6 +619,536 @@ void main() {
       ]);
       expect(html, contains('<div align="none">'));
     });
+
+    test('details, definition groups, definition lists and HTML tables read '
+        'back each direction home', () {
+      // Mutations, one per home, each in its factory: drop the summary
+      // direction, the term direction, the definition directions, the
+      // from-HTML bit, the div scopes or the row scopes (the value then
+      // reads none, false or null).
+      for (final HtmlDirection direction in HtmlDirection.values) {
+        for (final bool hasSummary in <bool>[true, false]) {
+          final DetailsBlockNode details = _details(
+            hasSummaryElement: hasSummary,
+            summaryDirection: direction,
+          );
+          for (final DetailsBlockNode n in <DetailsBlockNode>[
+            details,
+            details.shiftSpan(3, 1),
+          ]) {
+            expect(rawDetailsSummaryDirection(n), direction);
+            expect(rawDetailsHasSummaryElement(n), hasSummary);
+          }
+        }
+      }
+
+      final DefinitionGroup group = _group();
+      expect(rawDefinitionTermDirection(group), HtmlDirection.rtl);
+      expect(rawDefinitionDirections(group), <int>[
+        HtmlDirection.ltr.index,
+        HtmlDirection.none.index,
+      ]);
+      expect(_groupFacts(group.shiftSpan(3, 1)), _groupFacts(group));
+      expect(
+        _groupFacts(
+          _group(
+            termDirection: HtmlDirection.auto,
+            definitionDirections: <HtmlDirection>[
+              HtmlDirection.none,
+              HtmlDirection.rtl,
+            ],
+          ),
+        ),
+        <Object?>[
+          HtmlDirection.auto,
+          <int>[0, HtmlDirection.rtl.index],
+        ],
+      );
+      expect(
+        _groupFacts(
+          _group(termDirection: HtmlDirection.none, definitionDirections: null),
+        ),
+        <Object?>[HtmlDirection.none, null],
+      );
+
+      final DefinitionListNode list = _defList();
+      expect(rawDefinitionListFromHtml(list), isTrue);
+      expect(rawDefinitionListDivScopes(list), <int>[
+        0,
+        1,
+        HtmlDirection.rtl.index,
+        1,
+        1,
+        HtmlDirection.auto.index,
+      ]);
+      expect(_defListFacts(list.shiftSpan(3, 1)), _defListFacts(list));
+      final DefinitionListNode markdownList = _defList(
+        fromHtml: false,
+        scoped: false,
+      );
+      expect(rawDefinitionListFromHtml(markdownList), isFalse);
+      expect(rawDefinitionListDivScopes(markdownList), isNull);
+
+      final TableNode table = _table();
+      expect(rawTableIsHtml(table), isTrue);
+      expect(rawTableRowScopes(table), <int>[
+        0,
+        1,
+        HtmlDirection.rtl.index,
+        1,
+        2,
+        HtmlDirection.auto.index,
+      ]);
+      expect(_tableFacts(_table(scoped: false)), <Object?>[true, null, 0]);
+      expect(_tableFacts(_table(html: false)), <Object?>[false, null, 0]);
+
+      // The public constructors build nodes that carry no direction.
+      const DetailsBlockNode publicDetails = DetailsBlockNode(
+        blockId: 'pd',
+        summary: 's',
+      );
+      expect(rawDetailsHasSummaryElement(publicDetails), isTrue);
+      expect(rawDetailsSummaryDirection(publicDetails), HtmlDirection.none);
+      expect(_groupFacts(const DefinitionGroup()), <Object?>[
+        HtmlDirection.none,
+        null,
+      ]);
+      const DefinitionListNode publicList = DefinitionListNode(blockId: 'pl');
+      expect(rawDefinitionListFromHtml(publicList), isFalse);
+      expect(rawDefinitionListDivScopes(publicList), isNull);
+      expect(_tableFacts(const TableNode(blockId: 'pt')), <Object?>[
+        false,
+        null,
+        0,
+      ]);
+    });
+
+    test('details, groups, lists and HTML tables differing only in a '
+        'direction home are unequal; frozen and unfrozen nodes are equal', () {
+      // Mutations: leave the summary flags, a group's flags or definition
+      // directions, the list's flags or div scopes, or the table's row
+      // scopes out of `==` (or out of hashCode and the content hash).
+      final List<DefinitionGroup> plainGroups = <DefinitionGroup>[
+        _group(suffix: 'b', termDirection: HtmlDirection.none),
+      ];
+      DefinitionListNode listWith(DefinitionGroup first) => _defList(
+        groups: freezeFreshList(<DefinitionGroup>[first, ...plainGroups]),
+      );
+      final List<(MarkdownBlockNode, MarkdownBlockNode)> differing =
+          <(MarkdownBlockNode, MarkdownBlockNode)>[
+            (_details(), _details(summaryDirection: HtmlDirection.ltr)),
+            (_details(), _details(summaryDirection: HtmlDirection.none)),
+            (
+              _details(hasSummaryElement: false),
+              _details(
+                hasSummaryElement: false,
+                summaryDirection: HtmlDirection.none,
+              ),
+            ),
+            (
+              listWith(_group()),
+              listWith(_group(termDirection: HtmlDirection.ltr)),
+            ),
+            (
+              listWith(_group()),
+              listWith(
+                _group(
+                  definitionDirections: <HtmlDirection>[
+                    HtmlDirection.rtl,
+                    HtmlDirection.none,
+                  ],
+                ),
+              ),
+            ),
+            (listWith(_group()), listWith(_group(definitionDirections: null))),
+            (_defList(), _defList(fromHtml: false)),
+            (_defList(), _defList(scoped: false)),
+            (
+              _defList(),
+              _defList(
+                divScopes: _scopes(<(int, int, HtmlDirection)>[
+                  (0, 2, HtmlDirection.rtl),
+                ]),
+              ),
+            ),
+            (_table(), _table(scoped: false)),
+            (
+              _table(),
+              _table(
+                rowScopes: _scopes(<(int, int, HtmlDirection)>[
+                  (0, 3, HtmlDirection.rtl),
+                ]),
+              ),
+            ),
+          ];
+      for (final (MarkdownBlockNode a, MarkdownBlockNode b) in differing) {
+        expect(a, isNot(equals(b)), reason: '${a.runtimeType} ==');
+        expect(b, isNot(equals(a)), reason: '${a.runtimeType} == reversed');
+        expect(a.hashCode, isNot(b.hashCode), reason: '${a.runtimeType} hash');
+        expect(
+          a.contentHash,
+          isNot(b.contentHash),
+          reason: '${a.runtimeType} content hash',
+        );
+      }
+      for (final (DefinitionGroup a, DefinitionGroup b)
+          in <(DefinitionGroup, DefinitionGroup)>[
+            (_group(), _group(termDirection: HtmlDirection.auto)),
+            (_group(), _group(definitionDirections: null)),
+          ]) {
+        expect(a, isNot(equals(b)));
+        expect(a.hashCode, isNot(b.hashCode));
+      }
+
+      for (final MarkdownBlockNode frozen in <MarkdownBlockNode>[
+        _details(),
+        _defList(),
+        _table(),
+        _table(html: false),
+      ]) {
+        final MarkdownBlockNode unfrozen = frozen
+            .shiftSpan(5, 2)
+            .shiftSpan(-5, -2);
+        expect(unfrozen, equals(frozen), reason: '${frozen.runtimeType} ==');
+        expect(unfrozen.hashCode, frozen.hashCode);
+        expect(unfrozen.contentHash, frozen.contentHash);
+      }
+      final DefinitionGroup group = _group();
+      final DefinitionGroup unfrozenGroup = group
+          .shiftSpan(5, 2)
+          .shiftSpan(-5, -2);
+      expect(unfrozenGroup, equals(group));
+      expect(unfrozenGroup.hashCode, group.hashCode);
+
+      // A public node, which is not frozen, equals the frozen node that
+      // carries no direction.
+      final DefinitionGroup plain = _group(
+        termDirection: HtmlDirection.none,
+        definitionDirections: null,
+      );
+      final DefinitionGroup public = DefinitionGroup(
+        term: plain.term,
+        definitions: plain.definitions,
+        span: plain.span,
+      );
+      expect(public, equals(plain));
+      expect(public.hashCode, plain.hashCode);
+      final DetailsBlockNode plainDetails = _details(
+        summaryDirection: HtmlDirection.none,
+      );
+      final DetailsBlockNode publicDetails = DetailsBlockNode(
+        blockId: plainDetails.blockId,
+        summary: plainDetails.summary,
+        summaryInlines: plainDetails.summaryInlines,
+        initiallyOpen: plainDetails.initiallyOpen,
+        children: plainDetails.children,
+        span: plainDetails.span,
+      );
+      expect(publicDetails, equals(plainDetails));
+      expect(publicDetails.hashCode, plainDetails.hashCode);
+      expect(publicDetails.contentHash, plainDetails.contentHash);
+      final DefinitionListNode plainList = _defList(
+        fromHtml: false,
+        scoped: false,
+        groups: freezeFreshList(<DefinitionGroup>[plain]),
+      );
+      final DefinitionListNode publicList = DefinitionListNode(
+        blockId: plainList.blockId,
+        groups: <DefinitionGroup>[public],
+        span: plainList.span,
+      );
+      expect(publicList, equals(plainList));
+      expect(publicList.hashCode, plainList.hashCode);
+      expect(publicList.contentHash, plainList.contentHash);
+    });
+
+    test('the content equality reconcile pairs on tells each direction home '
+        'apart, and a one-block window takes the next one', () {
+      // Mutations: leave the summary flags, the group facts or the list
+      // facts out of the content-equality arm, or the row scopes out of the
+      // table arm. Each pairs a node edited only in a direction as equal,
+      // so the window keeps the previous node and its stale facts.
+      final List<(MarkdownBlockNode, MarkdownBlockNode)> differing =
+          <(MarkdownBlockNode, MarkdownBlockNode)>[
+            (_details(), _details(summaryDirection: HtmlDirection.none)),
+            (
+              _defList(),
+              _defList(
+                groups: freezeFreshList(<DefinitionGroup>[
+                  _group(termDirection: HtmlDirection.none),
+                  _group(suffix: 'b', termDirection: HtmlDirection.none),
+                ]),
+              ),
+            ),
+            (
+              _defList(),
+              _defList(
+                groups: freezeFreshList(<DefinitionGroup>[
+                  _group(definitionDirections: null),
+                  _group(suffix: 'b', termDirection: HtmlDirection.none),
+                ]),
+              ),
+            ),
+            (_defList(), _defList(fromHtml: false)),
+            (_defList(), _defList(scoped: false)),
+            (_table(), _table(scoped: false)),
+            (_table(), _table(html: false)),
+          ];
+      for (final (MarkdownBlockNode a, MarkdownBlockNode b) in differing) {
+        final String kind = '${a.runtimeType}';
+        expect(blockContentEqualsNoHash(a, b), isFalse, reason: kind);
+        expect(
+          blockContentEqualsNoHash(a, b, compareHeadingSlugs: false),
+          isFalse,
+          reason: kind,
+        );
+        expect(debugBlockStructuralContentEquals(a, b), isFalse, reason: kind);
+        expect(blockContentEquals(a, b), isFalse, reason: kind);
+      }
+      for (final MarkdownBlockNode frozen in <MarkdownBlockNode>[
+        _details(),
+        _defList(),
+        _table(),
+      ]) {
+        final MarkdownBlockNode unfrozen = frozen
+            .shiftSpan(5, 2)
+            .shiftSpan(-5, -2);
+        expect(blockContentEqualsNoHash(frozen, unfrozen), isTrue);
+        expect(debugBlockStructuralContentEquals(frozen, unfrozen), isTrue);
+        expect(blockContentEquals(frozen, unfrozen), isTrue);
+      }
+
+      String allocate(String id) => 'fresh-$id';
+      final MarkdownBlockNode details = pairSingleWindowBlock(
+        _details(),
+        _details(summaryDirection: HtmlDirection.auto),
+        allocate,
+      );
+      expect(details.blockId, 'dd');
+      expect(
+        rawDetailsSummaryDirection(details as DetailsBlockNode),
+        HtmlDirection.auto,
+      );
+      final DefinitionListNode nextList = _defList(
+        divScopes: _scopes(<(int, int, HtmlDirection)>[
+          (0, 2, HtmlDirection.ltr),
+        ]),
+        groups: freezeFreshList(<DefinitionGroup>[
+          _group(termDirection: HtmlDirection.auto),
+          _group(suffix: 'b', definitionDirections: null),
+        ]),
+      );
+      final MarkdownBlockNode list = pairSingleWindowBlock(
+        _defList(),
+        nextList,
+        allocate,
+      );
+      expect(list.blockId, 'dl');
+      expect(
+        _defListFacts(list as DefinitionListNode),
+        _defListFacts(nextList),
+      );
+      final MarkdownBlockNode table = pairSingleWindowBlock(
+        _table(),
+        _table(
+          rowScopes: _scopes(<(int, int, HtmlDirection)>[
+            (2, 1, HtmlDirection.ltr),
+          ]),
+        ),
+        allocate,
+      );
+      expect(table.blockId, 'tb');
+      expect(rawTableIsHtml(table as TableNode), isTrue);
+      expect(rawTableRowScopes(table), <int>[2, 1, HtmlDirection.ltr.index]);
+    });
+
+    test('the HTML table class survives shiftSpan, rebindBlockIdsWithAllocator '
+        'and rebindChangedBlock, and equals only an HTML table with the same '
+        'row scopes', () {
+      // Mutation: `shiftSpan` returns a plain `TableNode` (the base class's
+      // shifted copy), which drops the class and its row scopes.
+      final TableNode table = _table();
+      final TableNode plain = _table(html: false);
+      expect(table, isNot(equals(plain)));
+      expect(plain, isNot(equals(table)));
+      expect(table.hashCode, isNot(plain.hashCode));
+      expect(blockContentEquals(table, plain), isFalse);
+      expect(table, equals(_table()));
+      expect(table.hashCode, _table().hashCode);
+
+      final TableNode shifted = table.shiftSpan(4, 1);
+      expect(rawTableIsHtml(shifted), isTrue);
+      expect(rawTableRowScopes(shifted), _twoRowScopes);
+      expect(shifted.span.startOffset, _itemSpan.startOffset + 4);
+      expect(shifted.rows.first.single.span.startOffset, 16);
+      expect(shifted.shiftSpan(-4, -1), equals(table));
+      expect(shifted.shiftSpan(-4, -1), isNot(equals(plain)));
+
+      for (final TableNode source in <TableNode>[table, shifted]) {
+        final MarkdownBlockNode rebound = rebindBlockIdsWithAllocator(
+          source,
+          (String id) => 'new-$id',
+        );
+        expect(rebound.blockId, 'new-tb');
+        expect(_tableFacts(rebound as TableNode), _tableFacts(table));
+        expect(rebound.span, source.span);
+        expect(rebound.rows.first.single.span, source.rows.first.single.span);
+        final MarkdownBlockNode changed = rebindChangedBlock(
+          _table(id: 'prev', scoped: false),
+          source,
+          children: (List<MarkdownBlockNode> p, List<MarkdownBlockNode> n) => n,
+          allocateId: (String id) => id,
+        );
+        expect(changed.blockId, 'prev');
+        expect(_tableFacts(changed as TableNode), _tableFacts(table));
+        expect(changed.span, source.span);
+      }
+    });
+
+    test('HTML tables with the same row scopes differ by their cells, id '
+        'and span as plain tables do', () {
+      // Mutations: drop `super == other` from the HTML table's `==` (any
+      // two HTML tables with equal scopes compare equal), hash only the
+      // row scopes in its `hashCode`, or hash only the scopes in its
+      // content hash (dropping the base table hash). Each makes a table
+      // whose one body cell differs read as equal or hash alike.
+      TableNode htmlTable({
+        String id = 'tb',
+        String body = 'b',
+        SourceSpan span = _itemSpan,
+      }) => createHtmlTableNode(
+        blockId: id,
+        alignments: freezeFreshList(<TableAlignment>[TableAlignment.none]),
+        headers: freezeFreshList(<TableCellNode>[_cell('h')]),
+        rows: freezeFreshList(<List<TableCellNode>>[
+          freezeFreshList(<TableCellNode>[_cell('a')]),
+          freezeFreshList(<TableCellNode>[_cell(body)]),
+        ]),
+        span: span,
+        rowScopes: _twoRowScopes,
+      );
+      final TableNode table = htmlTable();
+      expect(table, equals(_table()));
+      final TableNode otherCell = htmlTable(body: 'c');
+      for (final TableNode other in <TableNode>[
+        otherCell,
+        htmlTable(id: 'tb2'),
+        htmlTable(
+          span: const SourceSpan(
+            startOffset: 10,
+            endOffset: 31,
+            startLine: 2,
+            endLine: 4,
+          ),
+        ),
+      ]) {
+        expect(table, isNot(equals(other)), reason: other.blockId);
+        expect(other, isNot(equals(table)), reason: other.blockId);
+        expect(table.hashCode, isNot(other.hashCode), reason: other.blockId);
+      }
+      expect(table.contentHash, isNot(otherCell.contentHash));
+      expect(blockContentEqualsNoHash(table, otherCell), isFalse);
+      expect(blockContentEquals(table, otherCell), isFalse);
+      // The id and span are not content.
+      expect(htmlTable(id: 'tb2').contentHash, table.contentHash);
+    });
+
+    test('the rebind helpers of details, groups, lists and tables keep every '
+        'field', () {
+      // Mutations: leave the summary flags out of
+      // `rebindFrozenDetailsBlock`, the flags or definition directions out
+      // of `rebindFrozenDefinitionGroup`, the flags or div scopes out of
+      // `rebindFrozenDefinitionList`, or the class out of
+      // `rebindFrozenTable`.
+      final List<MarkdownBlockNode> body = freezeFreshList(<MarkdownBlockNode>[
+        _para('p2', 'b'),
+      ]);
+      final DetailsBlockNode details = _details();
+      for (final DetailsBlockNode source in <DetailsBlockNode>[
+        details,
+        details.shiftSpan(4, 1),
+      ]) {
+        for (final DetailsBlockNode copy in <DetailsBlockNode>[
+          rebindFrozenDetailsBlock(source, blockId: 'renamed'),
+          rebindFrozenDetailsBlock(source, children: body),
+          rebindFrozenDetailsBlock(
+            source,
+            summaryInlines: freezeFreshList(<MarkdownInlineNode>[
+              TextNode('x'),
+            ]),
+          ),
+          rebindFrozenDetailsBlock(source, span: _bodySpan),
+        ]) {
+          expect(rawDetailsSummaryDirection(copy), HtmlDirection.rtl);
+          expect(rawDetailsHasSummaryElement(copy), isTrue);
+          expect(copy.summary, 'sum');
+          expect(copy.initiallyOpen, isTrue);
+        }
+        expect(
+          rawDetailsHasSummaryElement(
+            rebindFrozenDetailsBlock(
+              _details(hasSummaryElement: false),
+              children: body,
+            ),
+          ),
+          isFalse,
+        );
+      }
+
+      final DefinitionGroup group = _group();
+      for (final DefinitionGroup source in <DefinitionGroup>[
+        group,
+        group.shiftSpan(4, 1),
+      ]) {
+        for (final DefinitionGroup copy in <DefinitionGroup>[
+          rebindFrozenDefinitionGroup(source),
+          rebindFrozenDefinitionGroup(source, span: _itemSpan),
+          rebindFrozenDefinitionGroup(
+            source,
+            term: freezeFreshList(<MarkdownInlineNode>[TextNode('t')]),
+          ),
+          rebindFrozenDefinitionGroup(
+            source,
+            definitions: freezeFreshList(<List<MarkdownBlockNode>>[body, body]),
+          ),
+        ]) {
+          expect(_groupFacts(copy), _groupFacts(group));
+        }
+      }
+
+      final DefinitionListNode list = _defList();
+      for (final DefinitionListNode source in <DefinitionListNode>[
+        list,
+        list.shiftSpan(4, 1),
+      ]) {
+        for (final DefinitionListNode copy in <DefinitionListNode>[
+          rebindFrozenDefinitionList(source, blockId: 'renamed'),
+          rebindFrozenDefinitionList(source, span: _bodySpan),
+          rebindFrozenDefinitionList(source, groups: rawDefinitionGroups(list)),
+        ]) {
+          expect(_defListFacts(copy), _defListFacts(list));
+        }
+      }
+
+      final TableNode table = _table();
+      for (final TableNode source in <TableNode>[
+        table,
+        table.shiftSpan(4, 1),
+      ]) {
+        for (final TableNode copy in <TableNode>[
+          rebindFrozenTable(source, blockId: 'renamed'),
+          rebindFrozenTable(source, span: _bodySpan),
+          rebindFrozenTable(source, rows: rawTableRows(table)),
+          rebindFrozenTable(source, headers: rawTableHeaders(table)),
+        ]) {
+          expect(_tableFacts(copy), _tableFacts(table));
+        }
+        expect(
+          _tableFacts(rebindFrozenTable(_table(html: false), blockId: 'p')),
+          <Object?>[false, null, 0],
+        );
+      }
+    });
   });
 
   group('rebuilds', () {
@@ -736,6 +1423,338 @@ void main() {
         expect(reconciled.blocks.first.blockId, 'n');
         expect(reconciled.blocks.last.blockId, 'ab');
         expectTreeFacts(reconciled.blocks.last, 'reconcileBlockIds');
+      }
+    });
+
+    /// An HTML definition list ([_twoDivScopes]) whose first group (term
+    /// rtl, definitions ltr and none) holds a disclosure block (summary ltr)
+    /// over a paragraph or heading and an HTML table ([_twoRowScopes]); its
+    /// second group's term is auto and its definitions none and rtl.
+    /// With [heading], the paragraph is a heading with no slug, so a slug
+    /// walk rebuilds the group, the disclosure block and the list.
+    DefinitionListNode dlTree({
+      String suffix = '',
+      String text = 'a',
+      bool heading = false,
+    }) {
+      final MarkdownBlockNode body = heading
+          ? createFrozenHeadingNode(
+              blockId: 'h$suffix',
+              level: 2,
+              text: text,
+              children: freezeFreshList(<MarkdownInlineNode>[TextNode(text)]),
+              isSetext: false,
+              span: _bodySpan,
+            )
+          : _para('p$suffix', text);
+      final DetailsBlockNode details = _details(
+        id: 'dt$suffix',
+        summaryDirection: HtmlDirection.ltr,
+        children: freezeFreshList(<MarkdownBlockNode>[
+          body,
+          _table(id: 'tb$suffix'),
+        ]),
+      );
+      return _defList(
+        id: 'dl$suffix',
+        groups: freezeFreshList(<DefinitionGroup>[
+          _group(
+            suffix: suffix,
+            first: freezeFreshList(<MarkdownBlockNode>[details]),
+          ),
+          _group(
+            suffix: '$suffix-b',
+            termDirection: HtmlDirection.auto,
+            definitionDirections: <HtmlDirection>[
+              HtmlDirection.none,
+              HtmlDirection.rtl,
+            ],
+          ),
+        ]),
+      );
+    }
+
+    void expectDlTreeFacts(MarkdownBlockNode node, String reason) {
+      final DefinitionListNode list = node as DefinitionListNode;
+      expect(rawDefinitionListFromHtml(list), isTrue, reason: reason);
+      expect(rawDefinitionListDivScopes(list), _twoDivScopes, reason: reason);
+      final List<DefinitionGroup> groups = list.groups;
+      expect(_groupFacts(groups[0]), <Object?>[
+        HtmlDirection.rtl,
+        <int>[HtmlDirection.ltr.index, 0],
+      ], reason: reason);
+      expect(_groupFacts(groups[1]), <Object?>[
+        HtmlDirection.auto,
+        <int>[0, HtmlDirection.rtl.index],
+      ], reason: reason);
+      final DetailsBlockNode details =
+          groups[0].definitions.first.single as DetailsBlockNode;
+      expect(
+        rawDetailsSummaryDirection(details),
+        HtmlDirection.ltr,
+        reason: reason,
+      );
+      expect(rawDetailsHasSummaryElement(details), isTrue, reason: reason);
+      expect(_tableFacts(details.children.last as TableNode), <Object?>[
+        true,
+        _twoRowScopes.toList(),
+        0,
+      ], reason: reason);
+    }
+
+    test('shiftSpan keeps every fact of details, groups, lists and tables', () {
+      // Mutation: drop the packed field in a `shiftSpan` (`flags: 0`,
+      // `summaryFlags: 1`, `divScopes: null` or `definitionDirections:
+      // null`).
+      final DefinitionListNode shifted = dlTree().shiftSpan(9, 3);
+      expect(shifted.span.startOffset, _itemSpan.startOffset + 9);
+      expectDlTreeFacts(shifted, 'shifted');
+      expectDlTreeFacts(shifted.shiftSpan(2, 1), 'shifted twice');
+    });
+
+    test('rebindBlockIdsWithAllocator keeps every fact of details, groups, '
+        'lists and tables', () {
+      // Mutation: construct `DefinitionGroup._frozen` in
+      // `rebindBlockIdsWithAllocator` with a default `_flags` (made by
+      // giving the parameter a default of `0`), or drop a field in a
+      // `rebindFrozen…` helper.
+      final MarkdownBlockNode rebound = rebindBlockIdsWithAllocator(
+        dlTree(),
+        (String id) => 'new-$id',
+      );
+      expect(rebound.blockId, 'new-dl');
+      final DetailsBlockNode details =
+          (rebound as DefinitionListNode).groups.first.definitions.first.single
+              as DetailsBlockNode;
+      expect(details.blockId, 'new-dt');
+      expect(details.children.last.blockId, 'new-tb');
+      expectDlTreeFacts(rebound, 'rebindBlockIdsWithAllocator');
+      expectDlTreeFacts(
+        rebindBlockIdsWithAllocator(
+          dlTree().shiftSpan(4, 1),
+          (String id) => 'shifted-$id',
+        ),
+        'rebindBlockIdsWithAllocator, shifted',
+      );
+    });
+
+    test('rebindChangedBlock keeps the next node facts of details, groups, '
+        'lists and tables', () {
+      // Mutation: drop a field in a `rebindFrozen…` helper.
+      final DefinitionListNode prev = _defList(fromHtml: false, scoped: false);
+      final MarkdownBlockNode rebound = rebindChangedBlock(
+        prev,
+        dlTree(suffix: '-next', text: 'b'),
+        children: (List<MarkdownBlockNode> p, List<MarkdownBlockNode> n) => n,
+        allocateId: (String id) => id,
+      );
+      expect(rebound.blockId, prev.blockId);
+      expectDlTreeFacts(rebound, 'rebindChangedBlock');
+      final MarkdownBlockNode details = rebindChangedBlock(
+        _details(summaryDirection: HtmlDirection.none),
+        _details(id: 'dd2', summaryDirection: HtmlDirection.auto),
+        children: (List<MarkdownBlockNode> p, List<MarkdownBlockNode> n) => n,
+        allocateId: (String id) => id,
+      );
+      expect(details.blockId, 'dd');
+      expect(
+        rawDetailsSummaryDirection(details as DetailsBlockNode),
+        HtmlDirection.auto,
+      );
+    });
+
+    test('rebindMatchedBlock keeps every fact of details, groups, lists and '
+        'tables when each level rebuilds', () {
+      // Mutations: build the details arm of `rebindMatchedBlock` without
+      // its summary direction, a rebuilt group without its flags or
+      // definition directions, the list without its flags or div scopes,
+      // or the table arm through `TableNode._frozen`. The next tree's spans
+      // differ at every level, so no arm returns the previous node.
+      final DefinitionListNode prev = dlTree();
+      for (final DefinitionListNode next in <DefinitionListNode>[
+        dlTree(suffix: '-y').shiftSpan(5, 1),
+        dlTree().shiftSpan(5, 1),
+      ]) {
+        final MarkdownBlockNode rebound = rebindMatchedBlock(prev, next);
+        expect(identical(rebound, prev), isFalse);
+        expect(rebound.blockId, 'dl');
+        expect(rebound.span, next.span);
+        expectDlTreeFacts(rebound, 'rebindMatchedBlock');
+      }
+    });
+
+    test('rebindMatchedBlock takes the next facts of details, groups, lists '
+        'and tables whose children and span are unchanged', () {
+      // Mutations, one per case below, each case varying one fact: leave
+      // the summary flags out of the details arm's early return, the list's
+      // flags or its div scopes out of the list's early return, the group's
+      // flags or its definition directions out of the group rebuild check,
+      // or the row scopes out of the table arm's early return. The arm then
+      // hands back the previous node and its directions.
+      final List<MarkdownBlockNode> body = freezeFreshList(<MarkdownBlockNode>[
+        _para('p', 'a'),
+      ]);
+      final MarkdownBlockNode details = rebindMatchedBlock(
+        _details(children: body),
+        _details(children: body, summaryDirection: HtmlDirection.none),
+      );
+      expect(
+        rawDetailsSummaryDirection(details as DetailsBlockNode),
+        HtmlDirection.none,
+      );
+      final List<DefinitionGroup> groups = rawDefinitionGroups(_defList());
+      for (final DefinitionListNode nextList in <DefinitionListNode>[
+        _defList(fromHtml: false, groups: groups),
+        _defList(scoped: false, groups: groups),
+      ]) {
+        expect(
+          _defListFacts(
+            rebindMatchedBlock(_defList(groups: groups), nextList)
+                as DefinitionListNode,
+          ),
+          _defListFacts(nextList),
+        );
+      }
+      final List<MarkdownBlockNode> first = freezeFreshList(<MarkdownBlockNode>[
+        _para('d1', 'one'),
+      ]);
+      DefinitionListNode singleGroupList(DefinitionGroup group) => _defList(
+        scoped: false,
+        groups: freezeFreshList(<DefinitionGroup>[group]),
+      );
+      for (final DefinitionListNode nextGroups in <DefinitionListNode>[
+        singleGroupList(
+          _group(first: first, termDirection: HtmlDirection.none),
+        ),
+        singleGroupList(_group(first: first, definitionDirections: null)),
+      ]) {
+        expect(
+          _defListFacts(
+            rebindMatchedBlock(
+                  singleGroupList(_group(first: first)),
+                  nextGroups,
+                )
+                as DefinitionListNode,
+          ),
+          _defListFacts(nextGroups),
+        );
+      }
+      final MarkdownBlockNode table = rebindMatchedBlock(
+        _table(),
+        _table(scoped: false),
+      );
+      expect(_tableFacts(table as TableNode), <Object?>[true, null, 0]);
+    });
+
+    test('the heading-slug walk keeps every fact of details, groups, lists '
+        'and tables, at the top level and inside a resolved HTML block', () {
+      // Mutation: build the details, group or list rebuild of
+      // `recomputeSlugsAndOutline` (the top-level walk or the walk over a
+      // resolved HTML block's children) without its packed field. The
+      // heading has no slug, so the walk rebuilds every level above it.
+      final DefinitionListNode top = dlTree(heading: true, text: 'Title');
+      final HtmlBlockNode html = createFrozenHtmlBlockNode(
+        blockId: 'html',
+        literal: '<dl></dl>',
+        span: _itemSpan,
+        literalMap: null,
+        options: const MarkdownOptions(resolveHtml: true),
+        preResolved: ResolvedHtmlFragment(
+          blocks: freezeFreshList(<MarkdownBlockNode>[
+            dlTree(suffix: '-h', heading: true, text: 'Inner'),
+          ]),
+          fallbackPlainText: 'Inner',
+          hasHeadings: true,
+        ),
+      );
+      final ({
+        List<MarkdownBlockNode> blocks,
+        List<MarkdownOutlineItem> outline,
+      })
+      result = recomputeSlugsAndOutline(<MarkdownBlockNode>[
+        top,
+        html,
+      ], const MarkdownOptions());
+      expect(result.outline.map((MarkdownOutlineItem o) => o.slug), <String>[
+        'title',
+        'inner',
+      ]);
+      final MarkdownBlockNode walkedTop = result.blocks.first;
+      expect(identical(walkedTop, top), isFalse);
+      expectDlTreeFacts(walkedTop, 'top-level walk');
+      final MarkdownBlockNode walkedInner = rawPreResolvedHtmlFragment(
+        result.blocks.last as HtmlBlockNode,
+      )!.blocks.single;
+      expectDlTreeFacts(walkedInner, 'resolved HTML walk');
+      final HeadingNode heading =
+          ((walkedInner as DefinitionListNode)
+                          .groups
+                          .first
+                          .definitions
+                          .first
+                          .single
+                      as DetailsBlockNode)
+                  .children
+                  .first
+              as HeadingNode;
+      expect(heading.slug, 'inner');
+    });
+
+    test('the carried HTML heading walk keeps every fact of details, groups, '
+        'lists and tables', () {
+      // Mutation: build the details, group or list rebuild of
+      // `rebindCarriedHtmlFragmentHeadings` without its packed field (a
+      // factory call passing none, false or null). The carried heading is
+      // rebuilt, so the walk rebuilds every level above it.
+      final ResolvedHtmlFragment fragment = ResolvedHtmlFragment(
+        blocks: freezeFreshList(<MarkdownBlockNode>[
+          dlTree(heading: true, text: 'Carried'),
+        ]),
+        fallbackPlainText: 'Carried',
+        hasHeadings: true,
+      );
+      for (final MarkdownOptions options in const <MarkdownOptions>[
+        MarkdownOptions(),
+        MarkdownOptions(headingSlugs: false),
+      ]) {
+        final HeadingSlugBatch batch = HeadingSlugBatch();
+        int created = 0;
+        final ({ResolvedHtmlFragment fragment, bool allHeadingsSlugSafe})
+        result = rebindCarriedHtmlFragmentHeadings(
+          fragment,
+          options: options,
+          headingsStable: true,
+          obtainSlugBatch: () => batch,
+          onHeadingCreated: () => created++,
+        );
+        final String reason = 'headingSlugs: ${options.headingSlugs}';
+        expect(created, 1, reason: reason);
+        final MarkdownBlockNode walked = result.fragment.blocks.single;
+        expect(identical(walked, fragment.blocks.single), isFalse);
+        expectDlTreeFacts(walked, reason);
+      }
+    });
+
+    test('reconcileBlockIds keeps every fact of details, groups, lists and '
+        'tables beside an unchanged neighbour', () {
+      // Mutation: drop a field in a `rebindFrozen…` helper.
+      final ParagraphNode neighbour = _para('n', 'same');
+      final MarkdownDocument previous = MarkdownDocument(
+        source: '',
+        blocks: <MarkdownBlockNode>[neighbour, dlTree()],
+      );
+      for (final DefinitionListNode changed in <DefinitionListNode>[
+        dlTree(suffix: '-x', text: 'b'),
+        dlTree(suffix: '-y'),
+      ]) {
+        final MarkdownDocument next = MarkdownDocument(
+          source: '',
+          blocks: <MarkdownBlockNode>[_para('n2', 'same'), changed],
+        );
+        final MarkdownDocument reconciled = reconcileBlockIds(previous, next);
+        expect(reconciled.blocks.first.blockId, 'n');
+        expect(reconciled.blocks.last.blockId, 'dl');
+        expectDlTreeFacts(reconciled.blocks.last, 'reconcileBlockIds');
       }
     });
   });

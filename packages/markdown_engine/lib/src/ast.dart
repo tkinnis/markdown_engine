@@ -737,6 +737,12 @@ final class TableCellNode {
   }
 }
 
+/// The frozen-children bit of [DefinitionGroup._flags].
+const int _definitionGroupFrozenBit = 1;
+
+/// Where the term's [HtmlDirection] code starts in [DefinitionGroup._flags].
+const int _definitionTermDirectionShift = 1;
+
 /// Term-and-definitions group within a [DefinitionListNode].
 @immutable
 final class DefinitionGroup {
@@ -751,21 +757,30 @@ final class DefinitionGroup {
        _definitions = definitions,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
-       _frozen = false;
+       _flags = 0,
+       _definitionDirections = null;
 
+  /// [flags] is the packed [_flags] without the frozen bit, which this
+  /// constructor sets.
   const DefinitionGroup._frozen({
     required List<MarkdownInlineNode> term,
     required List<List<MarkdownBlockNode>> definitions,
+    required int flags,
+    required Uint8List? definitionDirections,
     required this.span,
   }) : _term = term,
        _definitions = definitions,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
-       _frozen = true;
+       _flags = flags | _definitionGroupFrozenBit,
+       _definitionDirections = definitionDirections;
 
+  /// [flags] is the packed [_flags]; this constructor clears its frozen bit.
   const DefinitionGroup._shifted({
     required List<MarkdownInlineNode> term,
     required List<List<MarkdownBlockNode>> definitions,
+    required int flags,
+    required Uint8List? definitionDirections,
     required this.span,
     required int childOffsetDelta,
     required int childLineDelta,
@@ -773,13 +788,31 @@ final class DefinitionGroup {
        _definitions = definitions,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
-       _frozen = false;
+       _flags = flags & ~_definitionGroupFrozenBit,
+       _definitionDirections = definitionDirections;
 
   final List<MarkdownInlineNode> _term;
   final List<List<MarkdownBlockNode>> _definitions;
   final int _childOffsetDelta;
   final int _childLineDelta;
-  final bool _frozen;
+
+  /// The group's packed facts:
+  ///
+  /// - bit 0 (value `1`): the frozen-children flag;
+  /// - bits 1-2: the term's (`dt`) [HtmlDirection] code.
+  final int _flags;
+
+  /// One [HtmlDirection] code per definition (`dd`), in order, or `null`
+  /// when no definition carries a direction.
+  final Uint8List? _definitionDirections;
+
+  /// [_flags] without the frozen bit: every fact equality compares.
+  int get _flagFacts => _flags & ~_definitionGroupFrozenBit;
+
+  bool get _frozen => (_flags & _definitionGroupFrozenBit) != 0;
+
+  /// The term's [HtmlDirection] code in bits 1-2 of [_flags].
+  int get _termDirectionCode => (_flags >> _definitionTermDirectionShift) & 3;
 
   /// Inline nodes comprising the defined term (`<dt>`).
   List<MarkdownInlineNode> get term {
@@ -834,6 +867,8 @@ final class DefinitionGroup {
     return DefinitionGroup._shifted(
       term: _term,
       definitions: _definitions,
+      flags: _flags,
+      definitionDirections: _definitionDirections,
       span: span.shift(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
@@ -845,7 +880,10 @@ final class DefinitionGroup {
     if (identical(this, other)) {
       return true;
     }
-    if (other is! DefinitionGroup || span != other.span) {
+    if (other is! DefinitionGroup ||
+        span != other.span ||
+        _flagFacts != other._flagFacts ||
+        !_intListsEqual(_definitionDirections, other._definitionDirections)) {
       return false;
     }
     if (_childOffsetDelta == other._childOffsetDelta &&
@@ -866,6 +904,8 @@ final class DefinitionGroup {
         : definitions;
     return Object.hash(
       span,
+      _flagFacts,
+      _intListHash(_definitionDirections),
       Object.hashAll(resolvedTerm),
       Object.hashAll(
         resolvedDefs.map((List<MarkdownBlockNode> d) => Object.hashAll(d)),
@@ -873,6 +913,27 @@ final class DefinitionGroup {
     );
   }
 }
+
+/// Whether [a] and [b] hold the same values, a `null` list equal only to
+/// another `null`.
+bool _intListsEqual(List<int>? a, List<int>? b) {
+  if (identical(a, b)) {
+    return true;
+  }
+  if (a == null || b == null || a.length != b.length) {
+    return false;
+  }
+  for (int i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// A hash of [values] consistent with [_intListsEqual].
+int _intListHash(List<int>? values) =>
+    values == null ? 0 : Object.hashAll(values);
 
 final DebugCounterSlot<DebugStepCount> _shiftedChildLists =
     DebugCounterSlot<DebugStepCount>();
@@ -2198,6 +2259,7 @@ final class TableNode extends MarkdownBlockNode {
       return true;
     }
     if (other is! TableNode ||
+        (this is _HtmlTableNode) != (other is _HtmlTableNode) ||
         blockId != other.blockId ||
         span != other.span ||
         _omittedRowCount != other._omittedRowCount ||
@@ -2230,6 +2292,96 @@ final class TableNode extends MarkdownBlockNode {
     );
   }
 }
+
+/// Package-internal: a [TableNode] built from an HTML `<table>`, holding
+/// the direction scopes its `tr`, `thead`, `tbody` and `tfoot` elements
+/// give its rows.
+///
+/// Built only through [createHtmlTableNode]. It overrides no getter the
+/// parse and render paths read, so those calls stay devirtualized; its
+/// `shiftSpan`, `==`, `hashCode` and content hash carry [rowScopes], and
+/// every rebuild goes through [rebindFrozenTable], which keeps the class.
+final class _HtmlTableNode extends TableNode {
+  const _HtmlTableNode._frozen({
+    required super.blockId,
+    required super.alignments,
+    required super.headers,
+    required super.rows,
+    required super.span,
+    required this.rowScopes,
+    super.omittedRowCount,
+    super.contentIdentity,
+  }) : super._frozen();
+
+  const _HtmlTableNode._shifted({
+    required super.blockId,
+    required super.alignments,
+    required super.headers,
+    required super.rows,
+    required super.span,
+    required super.childOffsetDelta,
+    required super.childLineDelta,
+    required this.rowScopes,
+    super.omittedRowCount,
+    super.contentIdentity,
+  }) : super._shifted();
+
+  /// A copy of [source], row scopes included, that takes the given [span],
+  /// child deltas and [contentIdentity], as [TableNode]'s shifted copy does.
+  @pragma('vm:prefer-inline')
+  _HtmlTableNode._shiftedCopy(
+    _HtmlTableNode super.source, {
+    required super.span,
+    required super.childOffsetDelta,
+    required super.childLineDelta,
+    required super.contentIdentity,
+  }) : rowScopes = source.rowScopes,
+       super._shiftedCopy();
+
+  /// The row direction scopes as `(firstRow, rowCount, direction)` triples
+  /// in tree order, or `null` when no row group or row carries a direction.
+  ///
+  /// Rows count in tree order, the header row (when [headers] is not empty)
+  /// first; `direction` is an [HtmlDirection] code.
+  final Int32List? rowScopes;
+
+  @override
+  int _computeContentHash() {
+    final int base = super._computeContentHash();
+    final Int32List? scopes = rowScopes;
+    return scopes == null ? base : _hashFinish(_intsContentHash(base, scopes));
+  }
+
+  @override
+  TableNode shiftSpan(int offsetDelta, int lineDelta) {
+    if (offsetDelta == 0 && lineDelta == 0) {
+      return this;
+    }
+    return _HtmlTableNode._shiftedCopy(
+      this,
+      span: span._shiftNonZero(offsetDelta, lineDelta),
+      childOffsetDelta: _childOffsetDelta + offsetDelta,
+      childLineDelta: _childLineDelta + lineDelta,
+      contentIdentity: contentIdentity,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _HtmlTableNode &&
+          _intListsEqual(rowScopes, other.rowScopes) &&
+          super == other;
+
+  @override
+  int get hashCode => Object.hash(super.hashCode, _intListHash(rowScopes));
+}
+
+/// The row direction scopes of [table], or `null` when it is not an HTML
+/// table or none of its rows carries a direction.
+@pragma('vm:prefer-inline')
+Int32List? _tableRowScopesOf(TableNode table) =>
+    table is _HtmlTableNode ? table.rowScopes : null;
 
 /// Thematic break (`<hr />`).
 final class ThematicBreakNode extends MarkdownBlockNode {
@@ -2600,6 +2752,18 @@ final class HtmlBlockNode extends MarkdownBlockNode {
   int get hashCode => Object.hash(blockId, span, literal, blockType);
 }
 
+/// The has-`<summary>`-element bit of [DetailsBlockNode._summaryFlags].
+const int _detailsHasSummaryBit = 1;
+
+/// Where the summary's [HtmlDirection] code starts in
+/// [DetailsBlockNode._summaryFlags].
+const int _detailsSummaryDirectionShift = 1;
+
+/// The packed [DetailsBlockNode._summaryFlags] for the given facts.
+int _detailsSummaryFlagsOf(bool hasSummaryElement, HtmlDirection direction) =>
+    (hasSummaryElement ? _detailsHasSummaryBit : 0) |
+    (direction.index << _detailsSummaryDirectionShift);
+
 /// Collapsible `<details>` / `<summary>` disclosure block.
 final class DetailsBlockNode extends MarkdownBlockNode {
   /// Creates a [DetailsBlockNode].
@@ -2613,7 +2777,7 @@ final class DetailsBlockNode extends MarkdownBlockNode {
     // ignore: prefer_initializing_formals
   }) : _summaryInlines = summaryInlines,
        _children = children,
-       _hasSummaryElement = true,
+       _summaryFlags = _detailsHasSummaryBit,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
        _frozen = false;
@@ -2624,12 +2788,12 @@ final class DetailsBlockNode extends MarkdownBlockNode {
     required List<MarkdownInlineNode> summaryInlines,
     required this.initiallyOpen,
     required List<MarkdownBlockNode> children,
-    required bool hasSummaryElement,
+    required int summaryFlags,
     required super.span,
     super.contentIdentity,
   }) : _summaryInlines = summaryInlines,
        _children = children,
-       _hasSummaryElement = hasSummaryElement,
+       _summaryFlags = summaryFlags,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
        _frozen = true;
@@ -2640,14 +2804,14 @@ final class DetailsBlockNode extends MarkdownBlockNode {
     required List<MarkdownInlineNode> summaryInlines,
     required this.initiallyOpen,
     required List<MarkdownBlockNode> children,
-    required bool hasSummaryElement,
+    required int summaryFlags,
     required super.span,
     required int childOffsetDelta,
     required int childLineDelta,
     super.contentIdentity,
   }) : _summaryInlines = summaryInlines,
        _children = children,
-       _hasSummaryElement = hasSummaryElement,
+       _summaryFlags = summaryFlags,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
        _frozen = false;
@@ -2673,7 +2837,19 @@ final class DetailsBlockNode extends MarkdownBlockNode {
   final bool initiallyOpen;
 
   final List<MarkdownBlockNode> _children;
-  final bool _hasSummaryElement;
+
+  /// The summary's packed facts:
+  ///
+  /// - bit 0 (value `1`): the block holds a `<summary>` element;
+  /// - bits 1-2: the summary's [HtmlDirection] code.
+  final int _summaryFlags;
+
+  bool get _hasSummaryElement => (_summaryFlags & _detailsHasSummaryBit) != 0;
+
+  /// The summary's [HtmlDirection] code in bits 1-2 of [_summaryFlags].
+  int get _summaryDirectionCode =>
+      (_summaryFlags >> _detailsSummaryDirectionShift) & 3;
+
   final int _childOffsetDelta;
   final int _childLineDelta;
   final bool _frozen;
@@ -2695,6 +2871,10 @@ final class DetailsBlockNode extends MarkdownBlockNode {
     h = _hashCombine(h, _hasSummaryElement ? 1 : 0);
     h = _hashCombine(h, _inlinesContentHash(_summaryInlines));
     h = _hashCombine(h, _blocksContentHash(_children));
+    final int summaryDirection = _summaryDirectionCode;
+    if (summaryDirection != 0) {
+      h = _hashCombine(h, 16 + summaryDirection);
+    }
     return _hashFinish(h);
   }
 
@@ -2716,7 +2896,7 @@ final class DetailsBlockNode extends MarkdownBlockNode {
       summaryInlines: _summaryInlines,
       initiallyOpen: initiallyOpen,
       children: _children,
-      hasSummaryElement: _hasSummaryElement,
+      summaryFlags: _summaryFlags,
       span: span._shiftNonZero(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
@@ -2734,7 +2914,7 @@ final class DetailsBlockNode extends MarkdownBlockNode {
         span != other.span ||
         summary != other.summary ||
         initiallyOpen != other.initiallyOpen ||
-        _hasSummaryElement != other._hasSummaryElement) {
+        _summaryFlags != other._summaryFlags) {
       return false;
     }
     if (_childOffsetDelta == other._childOffsetDelta &&
@@ -2754,7 +2934,7 @@ final class DetailsBlockNode extends MarkdownBlockNode {
       span,
       summary,
       initiallyOpen,
-      _hasSummaryElement,
+      _summaryFlags,
       Object.hashAll(unshifted ? _summaryInlines : summaryInlines),
       Object.hashAll(unshifted ? _children : children),
     );
@@ -3273,6 +3453,12 @@ final class MathBlockNode extends MarkdownBlockNode {
   int get hashCode => Object.hash(blockId, span, latex);
 }
 
+/// The frozen-children bit of [DefinitionListNode._flags].
+const int _definitionListFrozenBit = 1;
+
+/// The from-HTML bit of [DefinitionListNode._flags].
+const int _definitionListFromHtmlBit = 2;
+
 /// PHP Markdown Extra style definition list (`<dl>`).
 final class DefinitionListNode extends MarkdownBlockNode {
   /// Creates a [DefinitionListNode].
@@ -3284,21 +3470,30 @@ final class DefinitionListNode extends MarkdownBlockNode {
   }) : _groups = groups,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
-       _frozen = false;
+       _flags = 0,
+       _divScopes = null;
 
+  /// [flags] is the packed [_flags] without the frozen bit, which this
+  /// constructor sets.
   const DefinitionListNode._frozen({
     required super.blockId,
     required List<DefinitionGroup> groups,
+    required int flags,
+    required Int32List? divScopes,
     required super.span,
     super.contentIdentity,
   }) : _groups = groups,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
-       _frozen = true;
+       _flags = flags | _definitionListFrozenBit,
+       _divScopes = divScopes;
 
+  /// [flags] is the packed [_flags]; this constructor clears its frozen bit.
   const DefinitionListNode._shifted({
     required super.blockId,
     required List<DefinitionGroup> groups,
+    required int flags,
+    required Int32List? divScopes,
     required super.span,
     required int childOffsetDelta,
     required int childLineDelta,
@@ -3306,12 +3501,31 @@ final class DefinitionListNode extends MarkdownBlockNode {
   }) : _groups = groups,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
-       _frozen = false;
+       _flags = flags & ~_definitionListFrozenBit,
+       _divScopes = divScopes;
 
   final List<DefinitionGroup> _groups;
   final int _childOffsetDelta;
   final int _childLineDelta;
-  final bool _frozen;
+
+  /// The list's packed facts:
+  ///
+  /// - bit 0 (value `1`): the frozen-children flag;
+  /// - bit 1 (value `2`): the list comes from an HTML `<dl>` element.
+  final int _flags;
+
+  /// The `div` elements directly inside an HTML `<dl>`, as
+  /// `(firstGroup, groupCount, direction)` triples in tree order, or `null`
+  /// when the list holds none.
+  ///
+  /// `firstGroup` and `groupCount` index [groups]; `direction` is an
+  /// [HtmlDirection] code.
+  final Int32List? _divScopes;
+
+  /// [_flags] without the frozen bit: every fact equality compares.
+  int get _flagFacts => _flags & ~_definitionListFrozenBit;
+
+  bool get _frozen => (_flags & _definitionListFrozenBit) != 0;
 
   /// Term/definition groups in this definition list.
   List<DefinitionGroup> get groups {
@@ -3339,6 +3553,21 @@ final class DefinitionListNode extends MarkdownBlockNode {
       for (int j = 0; j < g._definitions.length; j++) {
         h = _hashCombine(h, _blocksContentHash(g._definitions[j]));
       }
+      final int termDirection = g._termDirectionCode;
+      if (termDirection != 0) {
+        h = _hashCombine(h, 16 + termDirection);
+      }
+      final Uint8List? definitionDirections = g._definitionDirections;
+      if (definitionDirections != null) {
+        h = _intsContentHash(h, definitionDirections);
+      }
+    }
+    if ((_flags & _definitionListFromHtmlBit) != 0) {
+      h = _hashCombine(h, 1);
+    }
+    final Int32List? divScopes = _divScopes;
+    if (divScopes != null) {
+      h = _intsContentHash(h, divScopes);
     }
     return _hashFinish(h);
   }
@@ -3371,6 +3600,8 @@ final class DefinitionListNode extends MarkdownBlockNode {
     return DefinitionListNode._shifted(
       blockId: blockId,
       groups: _groups,
+      flags: _flags,
+      divScopes: _divScopes,
       span: span._shiftNonZero(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
@@ -3385,7 +3616,9 @@ final class DefinitionListNode extends MarkdownBlockNode {
     }
     if (other is! DefinitionListNode ||
         blockId != other.blockId ||
-        span != other.span) {
+        span != other.span ||
+        _flagFacts != other._flagFacts ||
+        !_intListsEqual(_divScopes, other._divScopes)) {
       return false;
     }
     if (_childOffsetDelta == other._childOffsetDelta &&
@@ -3399,7 +3632,13 @@ final class DefinitionListNode extends MarkdownBlockNode {
   int get hashCode {
     final List<DefinitionGroup> resolved =
         (_childOffsetDelta == 0 && _childLineDelta == 0) ? _groups : groups;
-    return Object.hash(blockId, span, Object.hashAll(resolved));
+    return Object.hash(
+      blockId,
+      span,
+      _flagFacts,
+      _intListHash(_divScopes),
+      Object.hashAll(resolved),
+    );
   }
 }
 
@@ -5710,6 +5949,115 @@ TableNode createFrozenTableNode({
   contentIdentity: contentIdentity,
 );
 
+/// Package-internal: builds the [TableNode] of an HTML `<table>`, the one
+/// creator of the HTML table class.
+///
+/// [rowScopes] holds the `(firstRow, rowCount, direction)` triples the
+/// table's `tr`, `thead`, `tbody` and `tfoot` directions give, in tree
+/// order, counting the header row first; `null` when no row carries one.
+/// The node equals only another HTML table with equal fields and the same
+/// [rowScopes].
+@internal
+TableNode createHtmlTableNode({
+  required String blockId,
+  required List<TableAlignment> alignments,
+  required List<TableCellNode> headers,
+  required List<List<TableCellNode>> rows,
+  required SourceSpan span,
+  required Int32List? rowScopes,
+  int omittedRowCount = 0,
+  Object? contentIdentity,
+}) {
+  assert(rowScopes == null || rowScopes.length % 3 == 0);
+  return _HtmlTableNode._frozen(
+    blockId: blockId,
+    alignments: alignments,
+    headers: headers,
+    rows: rows,
+    span: span,
+    rowScopes: rowScopes,
+    omittedRowCount: omittedRowCount,
+    contentIdentity: contentIdentity,
+  );
+}
+
+/// Package-internal helper copying [source] with every field it is not
+/// given, so a rebuilt table keeps its omitted row count and, for an HTML
+/// table, its class and row scopes.
+///
+/// With neither [headers] nor [rows] given, a shifted [source] stays
+/// shifted; otherwise the copy is frozen and reads the fields it is not
+/// given through [source]'s getters. A null [contentIdentity] gives the
+/// copy its own identity.
+TableNode rebindFrozenTable(
+  TableNode source, {
+  String? blockId,
+  List<TableAlignment>? alignments,
+  List<TableCellNode>? headers,
+  List<List<TableCellNode>>? rows,
+  SourceSpan? span,
+  Object? contentIdentity,
+}) {
+  final String resolvedId = blockId ?? source.blockId;
+  final SourceSpan resolvedSpan = span ?? source.span;
+  if (headers == null &&
+      rows == null &&
+      (source._childOffsetDelta != 0 || source._childLineDelta != 0)) {
+    final List<TableAlignment> resolvedAlignments =
+        alignments ?? source._alignments;
+    if (source is _HtmlTableNode) {
+      return _HtmlTableNode._shifted(
+        blockId: resolvedId,
+        alignments: resolvedAlignments,
+        headers: source._headers,
+        rows: source._rows,
+        span: resolvedSpan,
+        childOffsetDelta: source._childOffsetDelta,
+        childLineDelta: source._childLineDelta,
+        rowScopes: source.rowScopes,
+        omittedRowCount: source._omittedRowCount,
+        contentIdentity: contentIdentity,
+      );
+    }
+    return TableNode._shifted(
+      blockId: resolvedId,
+      alignments: resolvedAlignments,
+      headers: source._headers,
+      rows: source._rows,
+      span: resolvedSpan,
+      childOffsetDelta: source._childOffsetDelta,
+      childLineDelta: source._childLineDelta,
+      omittedRowCount: source._omittedRowCount,
+      contentIdentity: contentIdentity,
+    );
+  }
+  final List<TableAlignment> resolvedAlignments =
+      alignments ?? source.alignments;
+  final List<TableCellNode> resolvedHeaders = headers ?? source.headers;
+  final List<List<TableCellNode>> resolvedRows = rows ?? source.rows;
+  if (source is _HtmlTableNode) {
+    return _HtmlTableNode._frozen(
+      blockId: resolvedId,
+      alignments: resolvedAlignments,
+      headers: resolvedHeaders,
+      rows: resolvedRows,
+      span: resolvedSpan,
+      rowScopes: source.rowScopes,
+      omittedRowCount: source._omittedRowCount,
+      contentIdentity: contentIdentity,
+    );
+  }
+  return TableNode._frozen(
+    blockId: resolvedId,
+    alignments: resolvedAlignments,
+    headers: resolvedHeaders,
+    rows: resolvedRows,
+    span: resolvedSpan,
+    omittedRowCount: source._omittedRowCount,
+    contentIdentity: contentIdentity,
+  );
+}
+
 /// Returns whether [cell] is an empty covered filler slot appended after a
 /// `colspan > 1` cell in a rectangular [TableNode] row.
 bool _isCoveredTableFillerCell(TableCellNode cell) =>
@@ -5828,6 +6176,7 @@ DetailsBlockNode createFrozenDetailsBlockNode({
   required bool initiallyOpen,
   required List<MarkdownBlockNode> children,
   required bool hasSummaryElement,
+  required HtmlDirection summaryDirection,
   required SourceSpan span,
   Object? contentIdentity,
 }) => DetailsBlockNode._frozen(
@@ -5836,10 +6185,57 @@ DetailsBlockNode createFrozenDetailsBlockNode({
   summaryInlines: summaryInlines,
   initiallyOpen: initiallyOpen,
   children: children,
-  hasSummaryElement: hasSummaryElement,
+  summaryFlags: _detailsSummaryFlagsOf(hasSummaryElement, summaryDirection),
   span: span,
   contentIdentity: contentIdentity,
 );
+
+/// Package-internal helper copying [source] with every field it is not
+/// given, so a rebuilt disclosure block keeps its summary text, its open
+/// state, whether it holds a `<summary>` element and the summary's
+/// direction.
+///
+/// With neither [children] nor [summaryInlines] given, a shifted [source]
+/// stays shifted; otherwise the copy is frozen and reads the fields it is
+/// not given through [source]'s getters. A null [contentIdentity] gives the
+/// copy its own identity.
+DetailsBlockNode rebindFrozenDetailsBlock(
+  DetailsBlockNode source, {
+  List<MarkdownBlockNode>? children,
+  List<MarkdownInlineNode>? summaryInlines,
+  String? blockId,
+  SourceSpan? span,
+  Object? contentIdentity,
+}) {
+  final String resolvedId = blockId ?? source.blockId;
+  final SourceSpan resolvedSpan = span ?? source.span;
+  if (children == null &&
+      summaryInlines == null &&
+      (source._childOffsetDelta != 0 || source._childLineDelta != 0)) {
+    return DetailsBlockNode._shifted(
+      blockId: resolvedId,
+      summary: source.summary,
+      summaryInlines: source._summaryInlines,
+      initiallyOpen: source.initiallyOpen,
+      children: source._children,
+      summaryFlags: source._summaryFlags,
+      span: resolvedSpan,
+      childOffsetDelta: source._childOffsetDelta,
+      childLineDelta: source._childLineDelta,
+      contentIdentity: contentIdentity,
+    );
+  }
+  return DetailsBlockNode._frozen(
+    blockId: resolvedId,
+    summary: source.summary,
+    summaryInlines: summaryInlines ?? source.summaryInlines,
+    initiallyOpen: source.initiallyOpen,
+    children: children ?? source.children,
+    summaryFlags: source._summaryFlags,
+    span: resolvedSpan,
+    contentIdentity: contentIdentity,
+  );
+}
 
 AlignedBlockNode createFrozenAlignedBlockNode({
   required String blockId,
@@ -6012,23 +6408,131 @@ void forEachFigurePart(
   }
 }
 
+/// Package-internal: builds a frozen [DefinitionGroup].
+///
+/// [termDirection] is the `dt` element's direction. [definitionDirections]
+/// holds one [HtmlDirection] code per entry of [definitions], or is `null`
+/// when no `dd` element carries a direction.
 DefinitionGroup createFrozenDefinitionGroup({
   required List<MarkdownInlineNode> term,
   required List<List<MarkdownBlockNode>> definitions,
+  required HtmlDirection termDirection,
+  required Uint8List? definitionDirections,
   required SourceSpan span,
-}) => DefinitionGroup._frozen(term: term, definitions: definitions, span: span);
+}) {
+  assert(
+    definitionDirections == null ||
+        (definitionDirections.length == definitions.length &&
+            definitionDirections.any((int code) => code != 0)),
+  );
+  return DefinitionGroup._frozen(
+    term: term,
+    definitions: definitions,
+    flags: termDirection.index << _definitionTermDirectionShift,
+    definitionDirections: definitionDirections,
+    span: span,
+  );
+}
 
+/// Package-internal helper copying [source] with every field it is not
+/// given, so a rebuilt group keeps its term's and its definitions'
+/// directions.
+///
+/// With neither [term] nor [definitions] given, a shifted [source] stays
+/// shifted; otherwise the copy is frozen and reads the fields it is not
+/// given through [source]'s getters.
+DefinitionGroup rebindFrozenDefinitionGroup(
+  DefinitionGroup source, {
+  List<MarkdownInlineNode>? term,
+  List<List<MarkdownBlockNode>>? definitions,
+  SourceSpan? span,
+}) {
+  final SourceSpan resolvedSpan = span ?? source.span;
+  if (term == null &&
+      definitions == null &&
+      (source._childOffsetDelta != 0 || source._childLineDelta != 0)) {
+    return DefinitionGroup._shifted(
+      term: source._term,
+      definitions: source._definitions,
+      flags: source._flags,
+      definitionDirections: source._definitionDirections,
+      span: resolvedSpan,
+      childOffsetDelta: source._childOffsetDelta,
+      childLineDelta: source._childLineDelta,
+    );
+  }
+  return DefinitionGroup._frozen(
+    term: term ?? source.term,
+    definitions: definitions ?? source.definitions,
+    flags: source._flagFacts,
+    definitionDirections: source._definitionDirections,
+    span: resolvedSpan,
+  );
+}
+
+/// Package-internal: builds a frozen [DefinitionListNode].
+///
+/// [fromHtml] marks a list built from an HTML `<dl>` element. [divScopes]
+/// holds the `(firstGroup, groupCount, direction)` triples of the `div`
+/// elements directly inside that `<dl>`, in tree order, or is `null` when
+/// it holds none.
 DefinitionListNode createFrozenDefinitionListNode({
   required String blockId,
   required List<DefinitionGroup> groups,
+  required bool fromHtml,
+  required Int32List? divScopes,
   required SourceSpan span,
   Object? contentIdentity,
-}) => DefinitionListNode._frozen(
-  blockId: blockId,
-  groups: groups,
-  span: span,
-  contentIdentity: contentIdentity,
-);
+}) {
+  assert(divScopes == null || divScopes.length % 3 == 0);
+  return DefinitionListNode._frozen(
+    blockId: blockId,
+    groups: groups,
+    flags: fromHtml ? _definitionListFromHtmlBit : 0,
+    divScopes: divScopes,
+    span: span,
+    contentIdentity: contentIdentity,
+  );
+}
+
+/// Package-internal helper copying [source] with every field it is not
+/// given, so a rebuilt definition list keeps its HTML origin and its `div`
+/// scopes.
+///
+/// With [groups] not given, a shifted [source] stays shifted; otherwise the
+/// copy is frozen. A null [contentIdentity] gives the copy its own
+/// identity.
+DefinitionListNode rebindFrozenDefinitionList(
+  DefinitionListNode source, {
+  List<DefinitionGroup>? groups,
+  String? blockId,
+  SourceSpan? span,
+  Object? contentIdentity,
+}) {
+  final String resolvedId = blockId ?? source.blockId;
+  final SourceSpan resolvedSpan = span ?? source.span;
+  if (groups == null &&
+      (source._childOffsetDelta != 0 || source._childLineDelta != 0)) {
+    return DefinitionListNode._shifted(
+      blockId: resolvedId,
+      groups: source._groups,
+      flags: source._flags,
+      divScopes: source._divScopes,
+      span: resolvedSpan,
+      childOffsetDelta: source._childOffsetDelta,
+      childLineDelta: source._childLineDelta,
+      contentIdentity: contentIdentity,
+    );
+  }
+  return DefinitionListNode._frozen(
+    blockId: resolvedId,
+    groups: groups ?? source.groups,
+    flags: source._flagFacts,
+    divScopes: source._divScopes,
+    span: resolvedSpan,
+    contentIdentity: contentIdentity,
+  );
+}
 
 FootnoteDefinitionNode createFrozenFootnoteDefinitionNode({
   required String blockId,
@@ -6180,6 +6684,10 @@ HtmlDirection rawListItemDirection(ListItemNode n) =>
 /// The item's packed state, for tests that pin its bit layout.
 int rawListItemState(ListItemNode n) => n._state;
 List<TableCellNode> rawTableHeaders(TableNode n) => n._headers;
+
+/// Whether [n] is the HTML table class [createHtmlTableNode] builds.
+bool rawTableIsHtml(TableNode n) => n is _HtmlTableNode;
+Int32List? rawTableRowScopes(TableNode n) => _tableRowScopesOf(n);
 List<List<TableCellNode>> rawTableRows(TableNode n) => n._rows;
 List<MarkdownInlineNode> rawTableCellInlines(TableCellNode n) => n._children;
 bool rawTableCellIsHtmlHeader(TableCellNode n) => n._isHtmlHeaderCell;
@@ -6187,6 +6695,8 @@ List<MarkdownInlineNode> rawDetailsSummaryInlines(DetailsBlockNode n) =>
     n._summaryInlines;
 List<MarkdownBlockNode> rawDetailsChildren(DetailsBlockNode n) => n._children;
 bool rawDetailsHasSummaryElement(DetailsBlockNode n) => n._hasSummaryElement;
+HtmlDirection rawDetailsSummaryDirection(DetailsBlockNode n) =>
+    htmlDirectionOfCode(n._summaryDirectionCode);
 List<MarkdownBlockNode> rawAlignedChildren(AlignedBlockNode n) => n._children;
 String? rawAlignedAnchorId(AlignedBlockNode n) => n._anchorId;
 bool rawAlignedIsCenterTag(AlignedBlockNode n) => n._isCenterTag;
@@ -6204,6 +6714,13 @@ List<DefinitionGroup> rawDefinitionGroups(DefinitionListNode n) => n._groups;
 List<MarkdownInlineNode> rawDefinitionTerm(DefinitionGroup g) => g._term;
 List<List<MarkdownBlockNode>> rawDefinitionBodies(DefinitionGroup g) =>
     g._definitions;
+HtmlDirection rawDefinitionTermDirection(DefinitionGroup g) =>
+    htmlDirectionOfCode(g._termDirectionCode);
+Uint8List? rawDefinitionDirections(DefinitionGroup g) =>
+    g._definitionDirections;
+bool rawDefinitionListFromHtml(DefinitionListNode n) =>
+    (n._flags & _definitionListFromHtmlBit) != 0;
+Int32List? rawDefinitionListDivScopes(DefinitionListNode n) => n._divScopes;
 List<MarkdownBlockNode> rawFootnoteDefChildren(FootnoteDefinitionNode n) =>
     n._children;
 List<FootnoteDefinitionNode> rawFootnoteSectionDefs(FootnoteSectionNode n) =>
@@ -7309,6 +7826,15 @@ int _hashCombine(int hash, int value) {
   return h ^ (h >> 6);
 }
 
+/// [hash] combined with the length and every value of [values].
+int _intsContentHash(int hash, List<int> values) {
+  int h = _hashCombine(hash, values.length);
+  for (int i = 0; i < values.length; i++) {
+    h = _hashCombine(h, values[i]);
+  }
+  return h;
+}
+
 int _hashFinish(int hash) {
   int h = 0x1fffffff & (hash + ((0x03ffffff & hash) << 3));
   h = h ^ (h >> 11);
@@ -7663,7 +8189,9 @@ bool _defGroupsContentEqual(
   for (int i = 0; i < a.length; i++) {
     final DefinitionGroup ga = a[i];
     final DefinitionGroup gb = b[i];
-    if (!_inlinesContentEqual(ga._term, gb._term) ||
+    if (ga._flagFacts != gb._flagFacts ||
+        !_intListsEqual(ga._definitionDirections, gb._definitionDirections) ||
+        !_inlinesContentEqual(ga._term, gb._term) ||
         ga._definitions.length != gb._definitions.length) {
       return false;
     }
@@ -7845,6 +8373,7 @@ bool _blockFieldsContentEqual(
     case TableNode():
       return b is TableNode &&
           a._omittedRowCount == b._omittedRowCount &&
+          _intListsEqual(_tableRowScopesOf(a), _tableRowScopesOf(b)) &&
           _listEquals(a._alignments, b._alignments) &&
           _tableRowContentEqual(a._headers, b._headers) &&
           _tableRowsContentEqual(a._rows, b._rows);
@@ -7868,7 +8397,7 @@ bool _blockFieldsContentEqual(
       return b is DetailsBlockNode &&
           a.summary == b.summary &&
           a.initiallyOpen == b.initiallyOpen &&
-          a._hasSummaryElement == b._hasSummaryElement &&
+          a._summaryFlags == b._summaryFlags &&
           _inlinesContentEqual(a._summaryInlines, b._summaryInlines) &&
           blocksEq(a._children, b._children);
     case AlignedBlockNode():
@@ -7888,6 +8417,8 @@ bool _blockFieldsContentEqual(
       return b is MathBlockNode && a.latex == b.latex;
     case DefinitionListNode():
       return b is DefinitionListNode &&
+          a._flagFacts == b._flagFacts &&
+          _intListsEqual(a._divScopes, b._divScopes) &&
           _defGroupsContentEqual(a._groups, b._groups, blocksEq);
     case FootnoteDefinitionNode():
       return b is FootnoteDefinitionNode &&
@@ -8183,12 +8714,14 @@ MarkdownBlockNode rebindMatchedBlock(
           prev._omittedRowCount == next._omittedRowCount &&
           prev._childOffsetDelta == next._childOffsetDelta &&
           prev._childLineDelta == next._childLineDelta &&
+          _intListsEqual(_tableRowScopesOf(prev), _tableRowScopesOf(next)) &&
           _listEquals(prev._headers, next._headers) &&
           _nestedCellListEquals(prev._rows, next._rows)) {
         return prev;
       }
       if (next._childOffsetDelta == 0 && next._childLineDelta == 0) {
-        return TableNode._frozen(
+        return rebindFrozenTable(
+          next,
           blockId: prev.blockId,
           alignments: _toUniformFrozenList(
             next._alignments,
@@ -8199,20 +8732,12 @@ MarkdownBlockNode rebindMatchedBlock(
             emptyFrozenTableCellList,
           ),
           rows: _toUniformFrozenTableRows(next._rows),
-          span: next.span,
-          omittedRowCount: next._omittedRowCount,
           contentIdentity: prev.contentIdentity,
         );
       }
-      return TableNode._shifted(
+      return rebindFrozenTable(
+        next,
         blockId: prev.blockId,
-        alignments: next._alignments,
-        headers: next._headers,
-        rows: next._rows,
-        span: next.span,
-        childOffsetDelta: next._childOffsetDelta,
-        childLineDelta: next._childLineDelta,
-        omittedRowCount: next._omittedRowCount,
         contentIdentity: prev.contentIdentity,
       );
     case ThematicBreakNode():
@@ -8289,21 +8814,18 @@ MarkdownBlockNode rebindMatchedBlock(
       final List<MarkdownInlineNode> nextSummary = next.summaryInlines;
       if (identical(rebound, prevChildren) &&
           prev.span == next.span &&
-          prev._hasSummaryElement == next._hasSummaryElement &&
+          prev._summaryFlags == next._summaryFlags &&
           _listEquals(prev.summaryInlines, nextSummary)) {
         return prev;
       }
-      return DetailsBlockNode._frozen(
+      return rebindFrozenDetailsBlock(
+        next,
         blockId: prev.blockId,
-        summary: next.summary,
         summaryInlines: _toUniformFrozenList(
           nextSummary,
           emptyFrozenInlineList,
         ),
-        initiallyOpen: next.initiallyOpen,
         children: rebound,
-        hasSummaryElement: next._hasSummaryElement,
-        span: next.span,
         contentIdentity: _reboundListContainerIdentity(
           prev,
           next,
@@ -8405,30 +8927,38 @@ MarkdownBlockNode rebindMatchedBlock(
         final List<MarkdownInlineNode> nTerm = ng.term;
         if (reboundDefs != null ||
             pg.span != ng.span ||
+            pg._flagFacts != ng._flagFacts ||
+            !_intListsEqual(
+              pg._definitionDirections,
+              ng._definitionDirections,
+            ) ||
             !_listEquals(pg.term, nTerm)) {
           reboundGroups ??= List<DefinitionGroup>.of(prevGroups);
           final List<List<MarkdownBlockNode>> finalDefs = _toUniformFrozenList(
             reboundDefs ?? pDefs,
             _emptyFrozenDefBodies,
           );
-          reboundGroups[gi] = DefinitionGroup._frozen(
+          reboundGroups[gi] = rebindFrozenDefinitionGroup(
+            ng,
             term: _toUniformFrozenList(nTerm, emptyFrozenInlineList),
             definitions: finalDefs,
-            span: ng.span,
           );
         }
       }
-      if (reboundGroups == null && prev.span == next.span) {
+      if (reboundGroups == null &&
+          prev.span == next.span &&
+          prev._flagFacts == next._flagFacts &&
+          _intListsEqual(prev._divScopes, next._divScopes)) {
         return prev;
       }
       final List<DefinitionGroup> finalGroups = _toUniformFrozenList(
         reboundGroups ?? prevGroups,
         _emptyFrozenDefGroups,
       );
-      return DefinitionListNode._frozen(
+      return rebindFrozenDefinitionList(
+        next,
         blockId: prev.blockId,
         groups: finalGroups,
-        span: next.span,
         contentIdentity: _reboundContainerIdentity(
           prev,
           next,
@@ -8642,7 +9172,8 @@ MarkdownBlockNode? _rebindLeafBlockId(
         return node;
       }
       if (node._childOffsetDelta == 0 && node._childLineDelta == 0) {
-        return TableNode._frozen(
+        return rebindFrozenTable(
+          node,
           blockId: assignedId,
           alignments: shareLists && node._frozen
               ? node._alignments
@@ -8656,20 +9187,12 @@ MarkdownBlockNode? _rebindLeafBlockId(
           rows: shareLists && node._frozen
               ? node._rows
               : _toUniformFrozenTableRows(node._rows),
-          span: node.span,
-          omittedRowCount: node._omittedRowCount,
           contentIdentity: node.contentIdentity,
         );
       }
-      return TableNode._shifted(
+      return rebindFrozenTable(
+        node,
         blockId: assignedId,
-        alignments: node._alignments,
-        headers: node._headers,
-        rows: node._rows,
-        span: node.span,
-        childOffsetDelta: node._childOffsetDelta,
-        childLineDelta: node._childLineDelta,
-        omittedRowCount: node._omittedRowCount,
         contentIdentity: node.contentIdentity,
       );
     case ThematicBreakNode():
@@ -8829,17 +9352,14 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
       if (assignedId == node.blockId && identical(rebound, children)) {
         return node;
       }
-      return DetailsBlockNode._frozen(
+      return rebindFrozenDetailsBlock(
+        node,
         blockId: assignedId,
-        summary: node.summary,
         summaryInlines: _toUniformFrozenList(
           node.summaryInlines,
           emptyFrozenInlineList,
         ),
-        initiallyOpen: node.initiallyOpen,
         children: rebound,
-        hasSummaryElement: node._hasSummaryElement,
-        span: node.span,
         contentIdentity: node.contentIdentity,
       );
     case AlignedBlockNode():
@@ -8895,13 +9415,13 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
         }
         if (reboundDefs != null) {
           reboundGroups ??= List<DefinitionGroup>.of(groups);
-          reboundGroups[gi] = DefinitionGroup._frozen(
+          reboundGroups[gi] = rebindFrozenDefinitionGroup(
+            g,
             term: _toUniformFrozenList(g.term, emptyFrozenInlineList),
             definitions: _toUniformFrozenList(
               reboundDefs,
               _emptyFrozenDefBodies,
             ),
-            span: g.span,
           );
         }
       }
@@ -8912,10 +9432,10 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
         reboundGroups ?? groups,
         _emptyFrozenDefGroups,
       );
-      return DefinitionListNode._frozen(
+      return rebindFrozenDefinitionList(
+        node,
         blockId: assignedId,
         groups: finalGroups,
-        span: node.span,
         contentIdentity: node.contentIdentity,
       );
     case FootnoteDefinitionNode():
@@ -9032,20 +9552,17 @@ MarkdownBlockNode rebindChangedBlock(
         contentIdentity: identity,
       );
     case DetailsBlockNode():
-      return DetailsBlockNode._frozen(
+      return rebindFrozenDetailsBlock(
+        next,
         blockId: id,
-        summary: next.summary,
         summaryInlines: _toUniformFrozenList(
           next.summaryInlines,
           emptyFrozenInlineList,
         ),
-        initiallyOpen: next.initiallyOpen,
         children: frozenChildren(
           (prev as DetailsBlockNode).children,
           next.children,
         ),
-        hasSummaryElement: next._hasSummaryElement,
-        span: next.span,
         contentIdentity: identity,
       );
     case AlignedBlockNode():

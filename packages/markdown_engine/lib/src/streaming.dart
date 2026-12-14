@@ -1458,8 +1458,8 @@ final class StreamingMarkdownController {
     SourceSpan newSpan,
   ) {
     _activeBlocks = freezeFreshList(<MarkdownBlockNode>[
-      createFrozenTableNode(
-        blockId: prevTable.blockId,
+      rebindFrozenTable(
+        prevTable,
         alignments: alignments,
         headers: rawTableHeaders(prevTable),
         rows: nextRows,

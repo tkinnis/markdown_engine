@@ -1170,7 +1170,7 @@ void main() {
         'LinkNode._anchorName',
       );
 
-      // DetailsBlockNode._hasSummaryElement.
+      // The has-summary bit of DetailsBlockNode._summaryFlags.
       assertBlockPairDiffers(
         createFrozenDetailsBlockNode(
           blockId: 'd0',
@@ -1179,6 +1179,7 @@ void main() {
           initiallyOpen: false,
           children: emptyFrozenBlockList,
           hasSummaryElement: true,
+          summaryDirection: HtmlDirection.none,
           span: SourceSpan.zero,
         ),
         createFrozenDetailsBlockNode(
@@ -1188,9 +1189,10 @@ void main() {
           initiallyOpen: false,
           children: emptyFrozenBlockList,
           hasSummaryElement: false,
+          summaryDirection: HtmlDirection.none,
           span: SourceSpan.zero,
         ),
-        'DetailsBlockNode._hasSummaryElement',
+        'DetailsBlockNode._summaryFlags',
       );
 
       // AlignedBlockNode._anchorId.

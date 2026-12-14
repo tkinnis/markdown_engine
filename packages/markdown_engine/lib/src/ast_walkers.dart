@@ -691,14 +691,10 @@ recomputeSlugsAndOutline(
             );
             return identical(nextC, prevC)
                 ? child
-                : createFrozenDetailsBlockNode(
-                    blockId: child.blockId,
-                    summary: child.summary,
-                    summaryInlines: rawDetailsSummaryInlines(child),
-                    initiallyOpen: child.initiallyOpen,
-                    hasSummaryElement: rawDetailsHasSummaryElement(child),
+                : rebindFrozenDetailsBlock(
+                    child,
                     children: nextC,
-                    span: child.span,
+                    summaryInlines: rawDetailsSummaryInlines(child),
                   );
           }
           if (child is AlignedBlockNode && blockContainsHeading(child)) {
@@ -746,19 +742,18 @@ recomputeSlugsAndOutline(
               }
               if (nextDefs != null) {
                 nextGroups ??= List<DefinitionGroup>.of(prevGroups);
-                nextGroups[gi] = createFrozenDefinitionGroup(
+                nextGroups[gi] = rebindFrozenDefinitionGroup(
+                  g,
                   term: rawDefinitionTerm(g),
                   definitions: freezeFreshList(nextDefs),
-                  span: g.span,
                 );
               }
             }
             return nextGroups == null
                 ? child
-                : createFrozenDefinitionListNode(
-                    blockId: child.blockId,
+                : rebindFrozenDefinitionList(
+                    child,
                     groups: freezeFreshList(nextGroups),
-                    span: child.span,
                   );
           }
           return child;
@@ -879,14 +874,10 @@ recomputeSlugsAndOutline(
         if (identical(updated, prevChildren)) {
           return b;
         }
-        return createFrozenDetailsBlockNode(
-          blockId: b.blockId,
-          summary: b.summary,
-          summaryInlines: b.summaryInlines,
-          initiallyOpen: b.initiallyOpen,
-          hasSummaryElement: rawDetailsHasSummaryElement(b),
+        return rebindFrozenDetailsBlock(
+          b,
           children: updated,
-          span: b.span,
+          summaryInlines: b.summaryInlines,
         );
       case AlignedBlockNode():
         if (!blockContainsHeading(b)) {
@@ -941,20 +932,19 @@ recomputeSlugsAndOutline(
           }
           if (nextDefs != null) {
             nextGroups ??= List<DefinitionGroup>.of(prevGroups);
-            nextGroups[gi] = createFrozenDefinitionGroup(
+            nextGroups[gi] = rebindFrozenDefinitionGroup(
+              g,
               term: g.term,
               definitions: freezeFreshList(nextDefs),
-              span: g.span,
             );
           }
         }
         if (nextGroups == null) {
           return b;
         }
-        return createFrozenDefinitionListNode(
-          blockId: b.blockId,
+        return rebindFrozenDefinitionList(
+          b,
           groups: freezeFreshList(nextGroups),
-          span: b.span,
         );
       case FootnoteDefinitionNode():
         if (!blockContainsHeading(b)) {

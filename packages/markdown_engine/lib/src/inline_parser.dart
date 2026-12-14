@@ -2684,6 +2684,8 @@ final class _InlineResolver {
         createFrozenDefinitionGroup(
           term: term,
           definitions: freezeFreshList(defs),
+          termDirection: HtmlDirection.none,
+          definitionDirections: null,
           span: rg.span,
         ),
       );
@@ -2693,6 +2695,8 @@ final class _InlineResolver {
         blockId: raw.blockId,
         span: raw.span,
         groups: freezeFreshList(groups),
+        fromHtml: false,
+        divScopes: null,
       );
     }
     _carryKept = allGroupsKept;
@@ -2700,6 +2704,8 @@ final class _InlineResolver {
       blockId: prev.blockId,
       span: raw.span,
       groups: freezeFreshList(groups),
+      fromHtml: false,
+      divScopes: null,
       contentIdentity: allGroupsKept ? prev.contentIdentity : null,
     );
   }
@@ -2726,6 +2732,7 @@ final class _InlineResolver {
         initiallyOpen: raw.initiallyOpen,
         children: _resolveBlockListFresh(raw.children),
         hasSummaryElement: raw.hasSummaryElement,
+        summaryDirection: HtmlDirection.none,
       );
     }
     prev as DetailsBlockNode;
@@ -2748,6 +2755,7 @@ final class _InlineResolver {
       initiallyOpen: raw.initiallyOpen,
       children: ch,
       hasSummaryElement: raw.hasSummaryElement,
+      summaryDirection: HtmlDirection.none,
       contentIdentity: keepId ? prev.contentIdentity : null,
     );
   }

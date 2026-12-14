@@ -3461,6 +3461,53 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
         );
       },
     );
+
+    test(
+      'counts a subtype a switch over the sealed class must name, private or '
+      'not, and not a subclass of a final subtype',
+      () {
+        // Mutation: collect every transitive descendant of the sealed class,
+        // also through a subtype that is not sealed (the subclass of the
+        // final TableNode reads as a new subtype).
+        final Map<String, String> mutated = Map<String, String>.of(
+          coreSources021,
+        );
+        mutated['src/extra_blocks.dart'] = '''
+import 'ast.dart';
+
+final class _PrivateBlockNode extends MarkdownBlockNode {
+  const _PrivateBlockNode({required super.blockId});
+  @override
+  String toPlainText() => '';
+  @override
+  MarkdownBlockNode shiftSpan(int offsetDelta, int lineDelta) => this;
+}
+
+final class ExtraTableNode extends TableNode {
+  const ExtraTableNode({required super.blockId});
+}
+''';
+        final PackageApiSnapshot snap = extractPackageApiFromSources(
+          packageName: 'markdown_engine',
+          version: 'mutated',
+          sources: mutated,
+          entryKey: 'markdown_engine.dart',
+        );
+        final List<String> sealedChanges = diffPackageApi(
+          coreBaseline021,
+          snap,
+        ).breakingChanges.where((String c) => c.contains('subtype')).toList();
+        expect(sealedChanges, <String>[
+          'Added new subtype `_PrivateBlockNode` to sealed class '
+              '`MarkdownBlockNode` (breaks exhaustive consumer switches).',
+        ]);
+        expect(
+          snap.sealedSubtypes['MarkdownBlockNode'],
+          isNot(contains('ExtraTableNode')),
+        );
+        expect(snap.sealedSubtypes['MarkdownBlockNode'], contains('TableNode'));
+      },
+    );
   });
 
   group('0.2.1 golden, relative benchmarks, and CLI gates', () {

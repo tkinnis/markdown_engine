@@ -584,7 +584,9 @@ final class PackageApiSnapshot {
   /// Sorted external package symbols (or bare export URIs) re-exported by the entrypoint.
   final List<String> reExports;
 
-  /// Transitive subtype names keyed by each `sealed` exported class name.
+  /// The subtypes an exhaustive `switch` over each `sealed` exported class
+  /// must name (its direct subtypes, and descending through `sealed`
+  /// subtypes only), keyed by that class's name.
   final Map<String, List<String>> sealedSubtypes;
 
   /// Enum constant lists keyed by exported `enum` name.
@@ -879,11 +881,15 @@ PackageApiSnapshot extractPackageApiFromSources({
   }
   // Package's own declarations take precedence over external ones.
   final Map<String, Set<String>> inPackageSupertypes = <String, Set<String>>{};
+  final Set<String> inPackageSealed = <String>{};
   for (final _ParsedFile unit in parsedFiles.values) {
     allClasses.addAll(unit.classes);
     allMixins.addAll(unit.mixins);
     for (final MapEntry<String, _RawClassDecl> entry in unit.classes.entries) {
       inPackageSupertypes[entry.key] = entry.value.directSupertypeNames;
+      if (entry.value.isSealed) {
+        inPackageSealed.add(entry.key);
+      }
     }
   }
 
@@ -952,7 +958,7 @@ PackageApiSnapshot extractPackageApiFromSources({
     }
   }
 
-  return _buildSnapshotWithTransitiveSealedSubtypes(
+  return _buildSnapshotWithSwitchSealedSubtypes(
     packageName: packageName,
     version: version,
     exports: localExports.toList()..sort(),
@@ -966,10 +972,18 @@ PackageApiSnapshot extractPackageApiFromSources({
     mixins: mixins,
     extensions: extensions,
     inPackageSupertypes: inPackageSupertypes,
+    inPackageSealed: inPackageSealed,
   );
 }
 
-PackageApiSnapshot _buildSnapshotWithTransitiveSealedSubtypes({
+/// Builds the snapshot, recording for each exported `sealed` class the
+/// subtypes an exhaustive `switch` over it must name: its direct subtypes,
+/// and the direct subtypes of every one of them that is itself `sealed`.
+///
+/// A subtype of a class that is not `sealed` is matched by that class's own
+/// pattern, so it is not recorded; a library-private direct subtype is,
+/// because a consumer's switch over the sealed class stops being exhaustive.
+PackageApiSnapshot _buildSnapshotWithSwitchSealedSubtypes({
   required String packageName,
   required String version,
   required List<String> exports,
@@ -983,6 +997,7 @@ PackageApiSnapshot _buildSnapshotWithTransitiveSealedSubtypes({
   required Map<String, MixinApi> mixins,
   required Map<String, ExtensionApi> extensions,
   required Map<String, Set<String>> inPackageSupertypes,
+  required Set<String> inPackageSealed,
 }) {
   final Map<String, List<String>> sealedSubtypes = <String, List<String>>{};
   for (final MapEntry<String, ClassApi> entry in classes.entries) {
@@ -1000,7 +1015,10 @@ PackageApiSnapshot _buildSnapshotWithTransitiveSealedSubtypes({
           continue;
         }
         if (sub.value.contains(sealedRoot) ||
-            sub.value.any(descendants.contains)) {
+            sub.value.any(
+              (String sup) =>
+                  descendants.contains(sup) && inPackageSealed.contains(sup),
+            )) {
           descendants.add(sub.key);
           changed = true;
         }

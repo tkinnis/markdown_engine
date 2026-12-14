@@ -4955,25 +4955,20 @@ final class _HtmlAstBuilder {
           span: node.span,
         );
       case TableNode():
-        return createFrozenTableNode(
+        return rebindFrozenTable(
+          node,
           blockId: newId,
-          alignments: node.alignments,
           headers: rawTableHeaders(node),
           rows: rawTableRows(node),
-          span: node.span,
-          omittedRowCount: node.omittedRowCount,
         );
       case ThematicBreakNode():
         return createFrozenThematicBreakNode(blockId: newId, span: node.span);
       case DetailsBlockNode():
-        return createFrozenDetailsBlockNode(
+        return rebindFrozenDetailsBlock(
+          node,
           blockId: newId,
-          summary: node.summary,
           summaryInlines: rawDetailsSummaryInlines(node),
-          initiallyOpen: node.initiallyOpen,
           children: rawDetailsChildren(node),
-          hasSummaryElement: rawDetailsHasSummaryElement(node),
-          span: node.span,
         );
       case AlignedBlockNode():
         return rebindFrozenAlignedBlock(
@@ -4989,10 +4984,10 @@ final class _HtmlAstBuilder {
           captionInlines: rawFigureCaptionInlines(node),
         );
       case DefinitionListNode():
-        return createFrozenDefinitionListNode(
+        return rebindFrozenDefinitionList(
+          node,
           blockId: newId,
           groups: rawDefinitionGroups(node),
-          span: node.span,
         );
       case FrontmatterNode():
       case AlertNode():
@@ -5594,17 +5589,13 @@ final class _HtmlAstBuilder {
         final List<MarkdownInlineNode> summary = rawSummary.isNotEmpty
             ? rawSummary
             : <MarkdownInlineNode>[TextNode(block.summary)];
-        return createFrozenDetailsBlockNode(
-          blockId: block.blockId,
-          summary: block.summary,
+        return rebindFrozenDetailsBlock(
+          block,
           summaryInlines: _freezeInlines(<MarkdownInlineNode>[
             anchor,
             ...summary,
           ]),
-          initiallyOpen: block.initiallyOpen,
           children: rawDetailsChildren(block),
-          hasSummaryElement: rawDetailsHasSummaryElement(block),
-          span: block.span,
         );
       case ListNode():
         final List<ListItemNode> items = rawListItems(block);
@@ -5656,9 +5647,8 @@ final class _HtmlAstBuilder {
         final List<List<TableCellNode>> rows = rawTableRows(block);
         if (headers.isNotEmpty) {
           final TableCellNode first = headers.first;
-          return createFrozenTableNode(
-            blockId: block.blockId,
-            alignments: block.alignments,
+          return rebindFrozenTable(
+            block,
             headers: _freezeCells(<TableCellNode>[
               createFrozenTableCellNode(
                 children: _freezeInlines(<MarkdownInlineNode>[
@@ -5673,8 +5663,6 @@ final class _HtmlAstBuilder {
               ...headers.skip(1),
             ]),
             rows: rows,
-            span: block.span,
-            omittedRowCount: block.omittedRowCount,
           );
         }
         if (rows.isNotEmpty && rows.first.isNotEmpty) {
@@ -5693,16 +5681,13 @@ final class _HtmlAstBuilder {
             ),
             ...firstRow.skip(1),
           ]);
-          return createFrozenTableNode(
-            blockId: block.blockId,
-            alignments: block.alignments,
+          return rebindFrozenTable(
+            block,
             headers: headers,
             rows: _freezeRows(<List<TableCellNode>>[
               updatedRow,
               ...rows.skip(1),
             ]),
-            span: block.span,
-            omittedRowCount: block.omittedRowCount,
           );
         }
         return null;
@@ -5712,20 +5697,19 @@ final class _HtmlAstBuilder {
           return null;
         }
         final DefinitionGroup first = groups.first;
-        return createFrozenDefinitionListNode(
-          blockId: block.blockId,
+        return rebindFrozenDefinitionList(
+          block,
           groups: freezeFreshList<DefinitionGroup>(<DefinitionGroup>[
-            createFrozenDefinitionGroup(
+            rebindFrozenDefinitionGroup(
+              first,
               term: _freezeInlines(<MarkdownInlineNode>[
                 anchor,
                 ...rawDefinitionTerm(first),
               ]),
               definitions: rawDefinitionBodies(first),
-              span: first.span,
             ),
             ...groups.skip(1),
           ]),
-          span: block.span,
         );
       case CodeBlockNode():
       case ThematicBreakNode():
@@ -6162,6 +6146,7 @@ final class _HtmlAstBuilder {
         initiallyOpen: initiallyOpen,
         children: bodyBlocks,
         hasSummaryElement: !_resolveHtml || foundSummary,
+        summaryDirection: HtmlDirection.none,
         span: _spanForElement(elem),
       ),
     );
@@ -6352,6 +6337,8 @@ final class _HtmlAstBuilder {
           createFrozenDefinitionGroup(
             term: currentTerm!,
             definitions: freezeFreshList<List<MarkdownBlockNode>>(currentDefs),
+            termDirection: HtmlDirection.none,
+            definitionDirections: null,
             span: SourceSpan.zero,
           ),
         );
@@ -6405,6 +6392,8 @@ final class _HtmlAstBuilder {
     return createFrozenDefinitionListNode(
       blockId: _nextNestedBlockId(idPrefix),
       groups: freezeFreshList<DefinitionGroup>(groups),
+      fromHtml: false,
+      divScopes: null,
       span: _spanForElement(elem),
     );
   }
@@ -8929,14 +8918,10 @@ rebindCarriedHtmlFragmentHeadings(
         if (identical(updated, children)) {
           return block;
         }
-        return createFrozenDetailsBlockNode(
-          blockId: block.blockId,
-          summary: block.summary,
+        return rebindFrozenDetailsBlock(
+          block,
           summaryInlines: rawDetailsSummaryInlines(block),
-          initiallyOpen: block.initiallyOpen,
           children: updated,
-          hasSummaryElement: rawDetailsHasSummaryElement(block),
-          span: block.span,
         );
       case AlignedBlockNode():
         final List<MarkdownBlockNode> children = rawAlignedChildren(block);
@@ -8972,20 +8957,19 @@ rebindCarriedHtmlFragmentHeadings(
           }
           if (outDefs != null) {
             outGroups ??= List<DefinitionGroup>.of(groups);
-            outGroups[g] = createFrozenDefinitionGroup(
+            outGroups[g] = rebindFrozenDefinitionGroup(
+              group,
               term: rawDefinitionTerm(group),
               definitions: freezeFreshList<List<MarkdownBlockNode>>(outDefs),
-              span: group.span,
             );
           }
         }
         if (outGroups == null) {
           return block;
         }
-        return createFrozenDefinitionListNode(
-          blockId: block.blockId,
+        return rebindFrozenDefinitionList(
+          block,
           groups: freezeFreshList<DefinitionGroup>(outGroups),
-          span: block.span,
         );
       case FrontmatterNode():
       case ParagraphNode():
