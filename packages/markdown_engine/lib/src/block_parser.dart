@@ -338,11 +338,17 @@ final class RawHtmlBlock extends RawBlock {
     required super.blockId,
     required super.span,
     required this.literal,
+    required this.literalMap,
     required this.blockType,
     super.endsWithBlankLine,
   });
 
   final String literal;
+
+  /// The map from positions of [literal] to source offsets, as
+  /// [TextSourceMap.segs] relative to [span]'s start offset, or null when
+  /// [literal] is the source run that starts there.
+  final Int32List? literalMap;
   final int blockType;
 }
 
@@ -2117,27 +2123,11 @@ final class _HeadingOpenBlock extends _OpenBlock {
   final Int32List? textSegs;
 }
 
-final class _CodeOpenBlock extends _OpenBlock {
-  _CodeOpenBlock({
-    required super.blockId,
-    required super.startOffset,
-    required super.startLine,
-    required this.isFenced,
-    this.fenceChar = 0,
-    this.fenceLength = 0,
-    this.fenceIndent = 0,
-    this.info = '',
-    this.codeUnitOffset = 0,
-  });
-
-  final bool isFenced;
-  final int fenceChar;
-  final int fenceLength;
-  final int fenceIndent;
-  final String info;
-  final int codeUnitOffset;
-  bool isClosed = false;
-
+/// The lines of a block whose literal keeps each line's source after its
+/// container prefixes: one contiguous source run while the lines are one,
+/// then each line's local source range and the spaces it takes from a partly
+/// consumed tab.
+mixin _LineRecords {
   /// While [rawContiguous], the literal's lines are the source run from
   /// [rawStart] to [rawEnd] (local offsets, exclusive end).
   int rawStart = -1;
@@ -2275,6 +2265,50 @@ final class _CodeOpenBlock extends _OpenBlock {
     pads[at + 1] = width;
   }
 
+  /// The literal of the first [lineCount] recorded lines: each line's spaces
+  /// from a partly consumed tab, then its source, then a line end.
+  String recordedLiteral(String source, int lineCount) {
+    int length = 0;
+    for (int i = 0; i < lineCount; i++) {
+      length += padWidthOf(i) + lineEndOf(i) - lineStartOf(i) + 1;
+    }
+    final Uint16List units = Uint16List(length);
+    int j = 0;
+    for (int i = 0; i < lineCount; i++) {
+      for (int k = padWidthOf(i); k > 0; k--) {
+        units[j++] = 0x20;
+      }
+      final int end = lineEndOf(i);
+      for (int k = lineStartOf(i); k < end; k++) {
+        units[j++] = source.codeUnitAt(k);
+      }
+      units[j++] = 0x0A;
+    }
+    return String.fromCharCodes(units);
+  }
+}
+
+final class _CodeOpenBlock extends _OpenBlock with _LineRecords {
+  _CodeOpenBlock({
+    required super.blockId,
+    required super.startOffset,
+    required super.startLine,
+    required this.isFenced,
+    this.fenceChar = 0,
+    this.fenceLength = 0,
+    this.fenceIndent = 0,
+    this.info = '',
+    this.codeUnitOffset = 0,
+  });
+
+  final bool isFenced;
+  final int fenceChar;
+  final int fenceLength;
+  final int fenceIndent;
+  final String info;
+  final int codeUnitOffset;
+  bool isClosed = false;
+
   @override
   bool get acceptsLines => true;
 }
@@ -2304,7 +2338,7 @@ final class _MathOpenBlock extends _OpenBlock {
   bool get acceptsLines => !isClosed;
 }
 
-final class _HtmlOpenBlock extends _OpenBlock {
+final class _HtmlOpenBlock extends _OpenBlock with _LineRecords {
   _HtmlOpenBlock({
     required super.blockId,
     required super.startOffset,
@@ -2313,44 +2347,11 @@ final class _HtmlOpenBlock extends _OpenBlock {
   });
 
   final int blockType;
-  int rawStart = -1;
-  int rawEnd = -1;
-  bool rawContiguous = false;
-  List<String>? _lines;
   String? finalizedLiteral;
 
-  void appendLine(String source, _LineCursor cursor) {
-    if (cursor.pendingTabSpaces == 0) {
-      final int segStart = cursor.index;
-      final int segEnd = cursor.lineEnd;
-      if (rawStart < 0 && _lines == null) {
-        rawStart = segStart;
-        rawEnd = segEnd;
-        rawContiguous = true;
-        return;
-      }
-      if (rawContiguous &&
-          segStart == rawEnd + 1 &&
-          source.codeUnitAt(rawEnd) == 0x0A) {
-        rawEnd = segEnd;
-        return;
-      }
-      final List<String> lines = _lines ??= _materializeLines(source);
-      lines.add(source.substring(segStart, segEnd));
-      return;
-    }
-    final List<String> lines = _lines ??= _materializeLines(source);
-    lines.add(cursor.restOfLine());
-  }
-
-  List<String> _materializeLines(String source) {
-    rawContiguous = false;
-    if (rawStart < 0) {
-      return <String>[];
-    }
-    return source.substring(rawStart, rawEnd).split('\n');
-  }
-
+  /// The block's literal: its lines, each with its spaces from a partly
+  /// consumed tab, joined by line ends, with one final line end; a lone line
+  /// end with no line.
   String materializeLiteral(String source) {
     final String? cached = finalizedLiteral;
     if (cached != null) {
@@ -2358,16 +2359,14 @@ final class _HtmlOpenBlock extends _OpenBlock {
     }
     final String built;
     if (rawContiguous) {
-      if (rawStart < 0) {
-        built = '\n';
-      } else if (rawEnd < source.length && source.codeUnitAt(rawEnd) == 0x0A) {
+      if (rawEnd < source.length && source.codeUnitAt(rawEnd) == 0x0A) {
         built = source.substring(rawStart, rawEnd + 1);
       } else {
         built = '${source.substring(rawStart, rawEnd)}\n';
       }
     } else {
-      final List<String>? lines = _lines;
-      built = lines == null || lines.isEmpty ? '\n' : '${lines.join('\n')}\n';
+      final int lineCount = recordedLineCount;
+      built = lineCount == 0 ? '\n' : recordedLiteral(source, lineCount);
     }
     finalizedLiteral = built;
     return built;
@@ -5382,51 +5381,42 @@ final class _BlockEngine {
       if (pos >= end || source.codeUnitAt(pos) != 0x3C) {
         return false;
       }
-      return (options.detailsBlocks &&
-              _matchesAsciiIgnoreCaseSpan(source, pos, end, '<details')) ||
-          (_foldsFigures &&
-              _matchesAsciiIgnoreCaseSpan(source, pos, end, '<figure')) ||
-          (options.alignedBlocks &&
-              (_matchesAsciiIgnoreCaseSpan(source, pos, end, '<div') ||
-                  (options.resolveHtml &&
-                      keepsHtmlElement(options, 'center') &&
-                      _matchesAsciiIgnoreCaseSpan(
-                        source,
-                        pos,
-                        end,
-                        '<center',
-                      ))));
+      return _opensHtmlContainerExtensionAt(pos, end);
     }
     // A top-level HTML block's lines are one source run: with no container
     // around it no line starts inside a tab, and line endings are normalized
     // before parsing. The block reaches this branch only if that changes.
-    final List<String>? lines = block._lines;
-    if (lines == null) {
-      return false;
-    }
-    for (int i = 0; i < lines.length; i++) {
-      final String line = lines[i];
-      int pos = 0;
-      while (pos < line.length && _isRegExpWs(line.codeUnitAt(pos))) {
+    // A line's spaces from a partly consumed tab are blank, so the scan
+    // reads each line's source alone.
+    for (int i = 0; i < block.recordedLineCount; i++) {
+      int pos = block.lineStartOf(i);
+      final int end = block.lineEndOf(i);
+      while (pos < end && _isRegExpWs(source.codeUnitAt(pos))) {
         pos++;
       }
-      if (pos >= line.length) {
+      if (pos >= end) {
         continue;
       }
-      if (line.codeUnitAt(pos) != 0x3C) {
+      if (source.codeUnitAt(pos) != 0x3C) {
         return false;
       }
-      return (options.detailsBlocks &&
-              _startsWithAsciiIgnoreCase(line, pos, '<details')) ||
-          (_foldsFigures && _startsWithAsciiIgnoreCase(line, pos, '<figure')) ||
-          (options.alignedBlocks &&
-              (_startsWithAsciiIgnoreCase(line, pos, '<div') ||
-                  (options.resolveHtml &&
-                      keepsHtmlElement(options, 'center') &&
-                      _startsWithAsciiIgnoreCase(line, pos, '<center'))));
+      return _opensHtmlContainerExtensionAt(pos, end);
     }
     return false;
   }
+
+  /// Whether the tag at [pos] of [source], before [end], opens a container
+  /// one of the HTML container extensions folds.
+  bool _opensHtmlContainerExtensionAt(int pos, int end) =>
+      (options.detailsBlocks &&
+          _matchesAsciiIgnoreCaseSpan(source, pos, end, '<details')) ||
+      (_foldsFigures &&
+          _matchesAsciiIgnoreCaseSpan(source, pos, end, '<figure')) ||
+      (options.alignedBlocks &&
+          (_matchesAsciiIgnoreCaseSpan(source, pos, end, '<div') ||
+              (options.resolveHtml &&
+                  keepsHtmlElement(options, 'center') &&
+                  _matchesAsciiIgnoreCaseSpan(source, pos, end, '<center'))));
 
   static bool _paragraphStartsDefList(String text) {
     int pos = 0;
@@ -5916,24 +5906,7 @@ final class _BlockEngine {
     if (lineCount == 0) {
       return '';
     }
-    int length = 0;
-    for (int i = 0; i < lineCount; i++) {
-      length +=
-          block.padWidthOf(i) + block.lineEndOf(i) - block.lineStartOf(i) + 1;
-    }
-    final Uint16List units = Uint16List(length);
-    int j = 0;
-    for (int i = 0; i < lineCount; i++) {
-      for (int k = block.padWidthOf(i); k > 0; k--) {
-        units[j++] = 0x20;
-      }
-      final int end = block.lineEndOf(i);
-      for (int k = block.lineStartOf(i); k < end; k++) {
-        units[j++] = source.codeUnitAt(k);
-      }
-      units[j++] = 0x0A;
-    }
-    return String.fromCharCodes(units);
+    return block.recordedLiteral(source, lineCount);
   }
 
   /// The map from the positions of [_codeLiteral] of [block] and
@@ -5962,26 +5935,60 @@ final class _BlockEngine {
     int lineCount,
     int relativeTo,
   ) {
+    _appendLineRecords(_emptyMapBuilder(), block, lineCount);
+    return _builtMap(relativeTo);
+  }
+
+  /// Appends to [builder] the source of the first [lineCount] lines of
+  /// [block] (all of its contiguous run when its lines are one), each line's
+  /// spaces from a partly consumed tab as a pad at that tab, then its source
+  /// and its line end where the source has one. Returns the local end of the
+  /// last line appended, before its line end.
+  int _appendLineRecords(
+    TextSourceMapBuilder builder,
+    _LineRecords block,
+    int lineCount,
+  ) {
     final int srcLen = source.length;
-    final TextSourceMapBuilder builder = _emptyMapBuilder();
     if (block.rawContiguous) {
       final int end = block.rawEnd;
       _appendSource(builder, block.rawStart, end < srcLen ? end + 1 : end);
-    } else {
-      for (int i = 0; i < lineCount; i++) {
-        final int width = block.padWidthOf(i);
-        if (width > 0) {
-          builder.pad(_src(block.padTabOf(i)), width);
-        }
-        final int end = block.lineEndOf(i);
-        _appendSource(
-          builder,
-          block.lineStartOf(i),
-          end < srcLen ? end + 1 : end,
-        );
-      }
+      return end;
     }
-    return _builtMap(relativeTo);
+    int end = 0;
+    for (int i = 0; i < lineCount; i++) {
+      final int width = block.padWidthOf(i);
+      if (width > 0) {
+        builder.pad(_src(block.padTabOf(i)), width);
+      }
+      end = block.lineEndOf(i);
+      _appendSource(
+        builder,
+        block.lineStartOf(i),
+        end < srcLen ? end + 1 : end,
+      );
+    }
+    return end;
+  }
+
+  /// The map from the positions of [_HtmlOpenBlock.materializeLiteral] of
+  /// [block] to the source, relative to [spanStart], the block's span start
+  /// ([RawHtmlBlock.literalMap]): null when the literal is the source run
+  /// that starts at [spanStart], which the builder's identity start alone
+  /// decides. Each line's spaces from a partly consumed tab map to that
+  /// tab, its source and line end to themselves, and the final line end the
+  /// literal adds where the source has none to the source end.
+  Int32List? _htmlLiteralMap(_HtmlOpenBlock block, int spanStart) {
+    final int lineCount = block.rawContiguous ? 1 : block.recordedLineCount;
+    if (lineCount == 0) {
+      return null;
+    }
+    final TextSourceMapBuilder builder = _emptyMapBuilder();
+    final int lastEnd = _appendLineRecords(builder, block, lineCount);
+    if (lastEnd >= source.length) {
+      builder.copy(_srcEnd(lastEnd), 1);
+    }
+    return builder.buildSegs(relativeTo: spanStart, identityBase: spanStart);
   }
 
   RawBlock? _buildBlock(_OpenBlock block, {required bool isTopLevel}) {
@@ -6302,6 +6309,7 @@ final class _BlockEngine {
         blockId: block.blockId,
         span: span,
         literal: literal,
+        literalMap: _htmlLiteralMap(block, span.startOffset),
         blockType: block.blockType,
         endsWithBlankLine: block.endsWithBlank,
       );
@@ -7052,6 +7060,7 @@ final class _BlockEngine {
                                 : clampedPreEndLine,
                           ),
                           literal: preLit,
+                          literalMap: null,
                           blockType: nb.blockType,
                           endsWithBlankLine: false,
                         ),
@@ -7096,6 +7105,7 @@ final class _BlockEngine {
                           endLine: nb.span.endLine,
                         ),
                         literal: trailLit,
+                        literalMap: null,
                         blockType: nb.blockType,
                         endsWithBlankLine: nb.endsWithBlankLine,
                       );
@@ -7360,6 +7370,7 @@ final class _BlockEngine {
           endLine: block.span.endLine,
         ),
         literal: remLit,
+        literalMap: null,
         blockType: block.blockType,
         endsWithBlankLine: block.endsWithBlankLine,
       ),
@@ -7574,6 +7585,7 @@ final class _BlockEngine {
         endLine: endLine > nb.span.endLine ? nb.span.endLine : endLine,
       ),
       literal: prefixLit,
+      literalMap: null,
       blockType: nb.blockType,
     );
     final List<_HtmlLineSpan> prefixLines = _splitHtmlLinesWithOffsets(
@@ -7680,6 +7692,7 @@ final class _BlockEngine {
       blockId: isFullRange ? nb.blockId : _nextId(),
       span: span,
       literal: subLit,
+      literalMap: null,
       blockType: nb.blockType,
       endsWithBlankLine: toLine == lines.length - 1
           ? nb.endsWithBlankLine

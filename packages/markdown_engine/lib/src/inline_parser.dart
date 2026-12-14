@@ -1986,6 +1986,7 @@ final class _InlineResolver {
                 parentBlockId: raw.blockId,
                 options: options,
                 baseSpan: raw.span,
+                literalMap: raw.literalMap,
                 obtainSlugBatch: _obtainSlugBatch,
                 onHeadingCreated: _onHtmlHeadingCreated,
                 controlFree: _controlFree,
@@ -1995,6 +1996,7 @@ final class _InlineResolver {
           blockId: raw.blockId,
           span: raw.span,
           literal: raw.literal,
+          literalMap: raw.literalMap,
           blockType: raw.blockType,
           options: options,
           preResolved: preResolved,
@@ -2146,7 +2148,16 @@ final class _InlineResolver {
         prev as HtmlBlockNode;
         final bool sameConfig = sameHtmlResolutionOptions(prev, options);
         final ResolvedHtmlFragment? prevPre = rawPreResolvedHtmlFragment(prev);
-        if (!sameConfig || (options.resolveHtml && prevPre == null)) {
+        // [prev]'s fragment and spans stand for [raw] only when its literal
+        // maps to the source as [raw]'s does; otherwise the block resolves
+        // afresh, as under a configuration change.
+        final bool sameMap = literalMapsEqual(
+          htmlBlockLiteralMapOf(prev),
+          raw.literalMap,
+        );
+        if (!sameConfig ||
+            !sameMap ||
+            (options.resolveHtml && prevPre == null)) {
           _carryKept = false;
           final ResolvedHtmlFragment? freshPre = options.resolveHtml
               ? parseHtmlBlockFragment(
@@ -2154,6 +2165,7 @@ final class _InlineResolver {
                   parentBlockId: prev.blockId,
                   options: options,
                   baseSpan: raw.span,
+                  literalMap: raw.literalMap,
                   obtainSlugBatch: _obtainSlugBatch,
                   onHeadingCreated: _onHtmlHeadingCreated,
                   controlFree: _controlFree,
@@ -2163,6 +2175,7 @@ final class _InlineResolver {
             blockId: prev.blockId,
             span: raw.span,
             literal: raw.literal,
+            literalMap: raw.literalMap,
             blockType: raw.blockType,
             contentIdentity: null,
             options: options,
@@ -2184,6 +2197,7 @@ final class _InlineResolver {
             blockId: prev.blockId,
             span: raw.span,
             literal: raw.literal,
+            literalMap: raw.literalMap,
             blockType: raw.blockType,
             contentIdentity: prev.contentIdentity,
             options: options,
@@ -2205,6 +2219,7 @@ final class _InlineResolver {
           blockId: prev.blockId,
           span: raw.span,
           literal: raw.literal,
+          literalMap: raw.literalMap,
           blockType: raw.blockType,
           contentIdentity: _carryKept ? prev.contentIdentity : null,
           options: options,

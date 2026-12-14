@@ -8,6 +8,7 @@ import 'debug_counters.dart';
 import 'html_block_parser.dart';
 import 'options.dart';
 import 'slugs.dart';
+import 'text_source_map.dart';
 
 /// Package-internal mixin making a [ListBase] strictly unmodifiable across all
 /// mutating operations (including `sort`, `shuffle`, and `clear`).
@@ -2327,6 +2328,14 @@ bool sameHtmlResolutionOptions(HtmlBlockNode prev, MarkdownOptions options) =>
 ResolvedHtmlFragment? rawPreResolvedHtmlFragment(HtmlBlockNode node) =>
     node._preResolved;
 
+/// Package-internal accessor returning the map from positions of [node]'s
+/// `literal` to source offsets, as `TextSourceMap.segs` relative to
+/// [node]'s span start: null when the literal is the source run that starts
+/// there, which is also what a node built through the public constructor
+/// holds. The HTML converter maps every span it computes from a literal
+/// offset through it.
+Int32List? htmlBlockLiteralMapOf(HtmlBlockNode node) => node._literalMap;
+
 /// Package-internal accessor returning the parse options stored on [node].
 MarkdownOptions? rawHtmlBlockOptions(HtmlBlockNode node) => node._options;
 
@@ -2384,8 +2393,11 @@ ResolvedHtmlFragment? _validHtmlMemo(
 /// [options] and [baseSpan] without reading or writing any memo.
 ///
 /// Counted in [debugTransientHtmlFragmentParseCount], never in
-/// [debugHtmlFragmentParseCount]. [literalMap] is [block]'s literal-to-source
-/// offset map; span mapping reads it once spans map through [block]'s literal.
+/// [debugHtmlFragmentParseCount]. [literalMap] is [block]'s map from literal
+/// positions to source offsets ([htmlBlockLiteralMapOf]), relative to
+/// [baseSpan]'s start offset: every span the converter computes from a
+/// literal offset maps through it, and null maps each offset to [baseSpan]'s
+/// start plus that offset.
 ResolvedHtmlFragment resolveHtmlBlockFragmentTransient(
   HtmlBlockNode block, {
   required MarkdownOptions options,
@@ -2409,6 +2421,7 @@ final class HtmlBlockNode extends MarkdownBlockNode {
     super.span,
   }) : _options = null,
        _preResolved = null,
+       _literalMap = null,
        _childOffsetDelta = 0,
        _childLineDelta = 0;
 
@@ -2417,11 +2430,13 @@ final class HtmlBlockNode extends MarkdownBlockNode {
     required this.literal,
     this.blockType = 6,
     required super.span,
+    required Int32List? literalMap,
     super.contentIdentity,
     MarkdownOptions? options,
     ResolvedHtmlFragment? preResolved,
   }) : _options = options,
        _preResolved = preResolved,
+       _literalMap = literalMap,
        _childOffsetDelta = 0,
        _childLineDelta = 0;
 
@@ -2430,6 +2445,7 @@ final class HtmlBlockNode extends MarkdownBlockNode {
     required this.literal,
     this.blockType = 6,
     required super.span,
+    required Int32List? literalMap,
     required int childOffsetDelta,
     required int childLineDelta,
     super.contentIdentity,
@@ -2437,11 +2453,17 @@ final class HtmlBlockNode extends MarkdownBlockNode {
     ResolvedHtmlFragment? preResolved,
   }) : _options = options,
        _preResolved = preResolved,
+       _literalMap = literalMap,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta;
 
   final MarkdownOptions? _options;
   final ResolvedHtmlFragment? _preResolved;
+
+  /// The map from positions of [literal] to source offsets, as
+  /// `TextSourceMap.segs` relative to [span]'s start offset; null when
+  /// [literal] is the source run that starts there.
+  final Int32List? _literalMap;
   final int _childOffsetDelta;
   final int _childLineDelta;
 
@@ -2523,16 +2545,12 @@ final class HtmlBlockNode extends MarkdownBlockNode {
       return this;
     }
     final Object id = contentIdentity;
-    return createShiftedHtmlBlockNode(
-      blockId: blockId,
-      literal: literal,
-      blockType: blockType,
+    return rebindFrozenHtmlBlock(
+      this,
       span: span._shiftNonZero(offsetDelta, lineDelta),
-      contentIdentity: id,
-      options: _options,
-      preResolved: _preResolved,
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
+      contentIdentity: id,
     );
   }
 
@@ -2543,6 +2561,7 @@ final class HtmlBlockNode extends MarkdownBlockNode {
           blockId == other.blockId &&
           span == other.span &&
           literal == other.literal &&
+          literalMapsEqual(_literalMap, other._literalMap) &&
           blockType == other.blockType;
 
   @override
@@ -5255,11 +5274,15 @@ ThematicBreakNode createFrozenThematicBreakNode({
   contentIdentity: contentIdentity,
 );
 
+/// Package-internal helper constructing a frozen [HtmlBlockNode] whose
+/// [literalMap] maps its literal's positions to source offsets
+/// ([htmlBlockLiteralMapOf]).
 HtmlBlockNode createFrozenHtmlBlockNode({
   required String blockId,
   required String literal,
   int blockType = 6,
   required SourceSpan span,
+  required Int32List? literalMap,
   Object? contentIdentity,
   MarkdownOptions? options,
   ResolvedHtmlFragment? preResolved,
@@ -5268,18 +5291,21 @@ HtmlBlockNode createFrozenHtmlBlockNode({
   literal: literal,
   blockType: blockType,
   span: span,
+  literalMap: literalMap,
   contentIdentity: contentIdentity,
   options: options,
   preResolved: preResolved,
 );
 
 /// Package-internal helper constructing a frozen or shifted [HtmlBlockNode]
-/// preserving any pre-resolved child span deltas.
+/// preserving any pre-resolved child span deltas; [literalMap] is as for
+/// [createFrozenHtmlBlockNode].
 HtmlBlockNode createShiftedHtmlBlockNode({
   required String blockId,
   required String literal,
   int blockType = 6,
   required SourceSpan span,
+  required Int32List? literalMap,
   Object? contentIdentity,
   MarkdownOptions? options,
   ResolvedHtmlFragment? preResolved,
@@ -5292,6 +5318,7 @@ HtmlBlockNode createShiftedHtmlBlockNode({
       literal: literal,
       blockType: blockType,
       span: span,
+      literalMap: literalMap,
       contentIdentity: contentIdentity,
       options: options,
       preResolved: preResolved,
@@ -5302,6 +5329,7 @@ HtmlBlockNode createShiftedHtmlBlockNode({
     literal: literal,
     blockType: blockType,
     span: span,
+    literalMap: literalMap,
     childOffsetDelta: childOffsetDelta,
     childLineDelta: childLineDelta,
     contentIdentity: contentIdentity,
@@ -5309,6 +5337,34 @@ HtmlBlockNode createShiftedHtmlBlockNode({
     preResolved: preResolved,
   );
 }
+
+/// Package-internal helper copying every field of [node] (its literal, block
+/// type, span, literal map, parse options, attached fragment and that
+/// fragment's child span deltas) into a new node, replacing only the ones its
+/// caller names: [blockId], [span] with [childOffsetDelta] and
+/// [childLineDelta] for a shift, and the attached fragment [preResolved].
+/// [contentIdentity] is the new node's, as [createShiftedHtmlBlockNode] takes
+/// it.
+HtmlBlockNode rebindFrozenHtmlBlock(
+  HtmlBlockNode node, {
+  String? blockId,
+  SourceSpan? span,
+  int? childOffsetDelta,
+  int? childLineDelta,
+  ResolvedHtmlFragment? preResolved,
+  required Object? contentIdentity,
+}) => createShiftedHtmlBlockNode(
+  blockId: blockId ?? node.blockId,
+  literal: node.literal,
+  blockType: node.blockType,
+  span: span ?? node.span,
+  literalMap: node._literalMap,
+  contentIdentity: contentIdentity,
+  options: node._options,
+  preResolved: preResolved ?? node._preResolved,
+  childOffsetDelta: childOffsetDelta ?? node._childOffsetDelta,
+  childLineDelta: childLineDelta ?? node._childLineDelta,
+);
 
 MathBlockNode createFrozenMathBlockNode({
   required String blockId,
@@ -7789,12 +7845,16 @@ MarkdownBlockNode rebindMatchedBlock(
         prev._options ?? const MarkdownOptions(),
         next._options ?? const MarkdownOptions(),
       );
+      // Equal spans and literals leave the prefixes each literal line drops
+      // free to differ, so [prev] stands for [next] only when their literal
+      // maps also agree.
+      final bool sameMap = literalMapsEqual(prev._literalMap, next._literalMap);
       if (next._preResolved != null) {
         final bool slugsMatch =
             sameConfig &&
             prev._preResolved != null &&
             sameResolvedHtmlHeadingSlugs(prev._preResolved, next._preResolved);
-        if (slugsMatch && prev.span == next.span) {
+        if (slugsMatch && sameMap && prev.span == next.span) {
           return prev;
         }
         if (!sameConfig &&
@@ -7809,21 +7869,16 @@ MarkdownBlockNode rebindMatchedBlock(
                 next.blockId,
                 prev.blockId,
               );
-        return createShiftedHtmlBlockNode(
+        return rebindFrozenHtmlBlock(
+          next,
           blockId: prev.blockId,
-          literal: next.literal,
-          blockType: next.blockType,
-          span: next.span,
+          preResolved: reboundPre,
           contentIdentity: slugsMatch
               ? prev.contentIdentity
               : next.contentIdentity,
-          options: next._options,
-          preResolved: reboundPre,
-          childOffsetDelta: next._childOffsetDelta,
-          childLineDelta: next._childLineDelta,
         );
       }
-      if (sameConfig && prev.span == next.span) {
+      if (sameConfig && sameMap && prev.span == next.span) {
         return prev;
       }
       if (!sameConfig &&
@@ -7831,16 +7886,12 @@ MarkdownBlockNode rebindMatchedBlock(
           prev.span == next.span) {
         return next;
       }
-      return HtmlBlockNode._frozen(
+      return rebindFrozenHtmlBlock(
+        next,
         blockId: prev.blockId,
-        literal: next.literal,
-        blockType: next.blockType,
-        span: next.span,
         contentIdentity: sameConfig
             ? prev.contentIdentity
             : next.contentIdentity,
-        options: next._options,
-        preResolved: null,
       );
     case DetailsBlockNode():
       next as DetailsBlockNode;
@@ -8259,16 +8310,11 @@ MarkdownBlockNode? _rebindLeafBlockId(
               node.blockId,
               assignedId,
             );
-      return createShiftedHtmlBlockNode(
+      return rebindFrozenHtmlBlock(
+        node,
         blockId: assignedId,
-        literal: node.literal,
-        blockType: node.blockType,
-        span: node.span,
-        contentIdentity: node.contentIdentity,
-        options: node._options,
         preResolved: reboundPre,
-        childOffsetDelta: node._childOffsetDelta,
-        childLineDelta: node._childLineDelta,
+        contentIdentity: node.contentIdentity,
       );
     case MathBlockNode():
       if (assignedId == node.blockId) {

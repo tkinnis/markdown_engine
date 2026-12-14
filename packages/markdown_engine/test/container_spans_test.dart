@@ -1,12 +1,21 @@
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/ast.dart'
+    show
+        createFrozenHtmlBlockNode,
+        htmlBlockLiteralMapOf,
+        rawPreResolvedHtmlFragment,
+        rebindFrozenHtmlBlock,
+        resolveHtmlBlockFragmentTransient;
 import 'package:markdown_engine/src/block_parser.dart'
     show
         RawBlock,
         RawBlockQuote,
         RawCodeBlock,
         RawDefinitionList,
+        RawHtmlBlock,
         RawList,
         parseBlocks,
         recordedTextSourceMap;
@@ -19,6 +28,8 @@ import 'package:markdown_engine/src/inline_parser.dart'
         countGithubInlineRuleSteps,
         countInlineSpanAllocations,
         countMappedSpans;
+import 'package:markdown_engine/src/rendered_text.dart'
+    show buildRenderedText, renderedTextRulesOf;
 import 'package:markdown_engine/src/text_source_map.dart'
     show TextSourceMap, TextSourceMapBuilder, countMappedSpanSteps;
 import 'package:test/test.dart';
@@ -412,8 +423,75 @@ const List<(String, MarkdownOptions)> _containerPresets =
       ('githubComment', MarkdownOptions.githubComment()),
     ];
 
+/// The source [span] covers in [source].
+String _sliceOf(String source, SourceSpan span) =>
+    source.substring(span.startOffset, span.endOffset);
+
+/// The first [HtmlBlockNode] in [blocks], searching quotes and list items in
+/// document order.
+HtmlBlockNode? _firstHtmlBlock(List<MarkdownBlockNode> blocks) {
+  for (final MarkdownBlockNode block in blocks) {
+    final HtmlBlockNode? found = switch (block) {
+      HtmlBlockNode() => block,
+      BlockQuoteNode(:final List<MarkdownBlockNode> children) =>
+        _firstHtmlBlock(children),
+      ListNode(:final List<ListItemNode> items) => _firstHtmlBlock(
+        <MarkdownBlockNode>[
+          for (final ListItemNode item in items) ...item.children,
+        ],
+      ),
+      _ => null,
+    };
+    if (found != null) {
+      return found;
+    }
+  }
+  return null;
+}
+
+/// The first [ParagraphNode] among [blocks], searching aligned blocks.
+ParagraphNode? _firstParagraph(List<MarkdownBlockNode> blocks) {
+  for (final MarkdownBlockNode block in blocks) {
+    final ParagraphNode? found = switch (block) {
+      ParagraphNode() => block,
+      AlignedBlockNode(:final List<MarkdownBlockNode> children) =>
+        _firstParagraph(children),
+      _ => null,
+    };
+    if (found != null) {
+      return found;
+    }
+  }
+  return null;
+}
+
+/// The first [ImageNode] among the inlines of [blocks], converted from an
+/// HTML block, paired with the block whose inlines hold it.
+(ImageNode, MarkdownBlockNode)? _imageAndHolder(
+  List<MarkdownBlockNode> blocks,
+) {
+  for (final MarkdownBlockNode block in blocks) {
+    switch (block) {
+      case ParagraphNode(:final List<MarkdownInlineNode> children):
+        for (final MarkdownInlineNode node in children) {
+          if (node is ImageNode) {
+            return (node, block);
+          }
+        }
+      case AlignedBlockNode(:final List<MarkdownBlockNode> children):
+        final (ImageNode, MarkdownBlockNode)? found = _imageAndHolder(children);
+        if (found != null) {
+          return found;
+        }
+      default:
+        break;
+    }
+  }
+  return null;
+}
+
 void main() {
-  group('CT20 scanner on text positions', () {
+  group('scanner on text positions', () {
     test('delimiter items allocate no span and scanner allocations stay within '
         'published inline spans', () {
       const MarkdownEngine engine = MarkdownEngine();
@@ -464,7 +542,7 @@ void main() {
     });
   });
 
-  group('CT20 whitespace cache', () {
+  group('whitespace cache', () {
     const MarkdownEngine engine = MarkdownEngine();
     const MarkdownOptions tight = MarkdownOptions(
       subscriptRule: MarkdownSubscriptRule.tight,
@@ -536,7 +614,7 @@ void main() {
     });
   });
 
-  group('CT20 span guard', () {
+  group('span guard', () {
     const MarkdownEngine engine = MarkdownEngine();
 
     void expectSpan(
@@ -806,7 +884,7 @@ void main() {
     });
   });
 
-  group('CS2 emphasis edges', () {
+  group('emphasis edges', () {
     const MarkdownEngine engine = MarkdownEngine();
     const List<(String, MarkdownOptions)> presets = <(String, MarkdownOptions)>[
       ('gfm', MarkdownOptions.gfm()),
@@ -858,7 +936,7 @@ void main() {
     }
   });
 
-  group('CS2 trimmed text', () {
+  group('trimmed text', () {
     const MarkdownEngine engine = MarkdownEngine();
 
     // Mutation: the trimmed text node keeps the untrimmed item's span.
@@ -885,7 +963,7 @@ void main() {
     });
   });
 
-  group('CS2 mapped _span', () {
+  group('mapped span lookups', () {
     final ReusableParagraphInlineResolver resolver =
         ReusableParagraphInlineResolver(const MarkdownOptions.gfm());
 
@@ -1120,7 +1198,7 @@ void main() {
     });
   });
 
-  group('CT1 paragraphs and headings in containers', () {
+  group('paragraphs and headings in containers', () {
     const MarkdownEngine engine = MarkdownEngine();
     const List<String> emB = <String>['EmphasisNode:*b*', '.TextNode:b'];
     final Map<String, List<String>> rows = <String, List<String>>{
@@ -1186,7 +1264,7 @@ void main() {
     }
   });
 
-  group('CT3 headings', () {
+  group('headings', () {
     const MarkdownEngine engine = MarkdownEngine();
     const MarkdownOptions ids = MarkdownOptions(explicitHeadingIds: true);
     const List<String> emI = <String>['EmphasisNode:*i*', '.TextNode:i'];
@@ -1236,7 +1314,7 @@ void main() {
     });
   });
 
-  group('CT4 lone text', () {
+  group('lone text', () {
     const MarkdownEngine engine = MarkdownEngine();
 
     test('the lone text node excludes prefixes and the trailing newline '
@@ -1272,7 +1350,7 @@ void main() {
     });
   });
 
-  group('CT5 budget cuts', () {
+  group('budget cuts', () {
     const MarkdownEngine engine = MarkdownEngine();
 
     MarkdownOptions withMaxTokens(int maxTokens) =>
@@ -1775,7 +1853,7 @@ void main() {
     });
   });
 
-  group('CT12 trimmed text and breaks in a quote', () {
+  group('trimmed text and breaks in a quote', () {
     const MarkdownEngine engine = MarkdownEngine();
 
     test('text before a line end ends at its last kept unit and each break '
@@ -1801,7 +1879,7 @@ void main() {
     });
   });
 
-  group('CT16 A streamed container paragraphs', () {
+  group('streamed container paragraphs', () {
     const List<String> sources = <String>['> a *b* c', '- item *x*'];
 
     void expectStreamMatchesFreshParse(
@@ -2728,7 +2806,7 @@ void main() {
     }
   });
 
-  group('CT19 bounds', () {
+  group('bounds of mapped spans', () {
     const MarkdownEngine engine = MarkdownEngine();
 
     String quoted(int lines) =>
@@ -2817,6 +2895,368 @@ void main() {
         expect(mappedFull, lessThanOrEqualTo(2 * mappedHalf + 2), reason: why);
         expect(stepsFull, lessThanOrEqualTo(2.5 * stepsHalf), reason: why);
       });
+    });
+  });
+
+  group('HTML blocks in containers', () {
+    test('an image in an HTML block in a quote or list item spans its own '
+        'start tag, and the converted block holding it maps through the '
+        'literal (mutations: the converter adds a literal offset to the block '
+        'start; a tab pad recorded as a copy)', () {
+      // Each row: the source, the image's source and the source of the
+      // converted block that holds it. The adding mutation reddens the rows
+      // whose prefixes differ in length from what the literal keeps of them
+      // (the first, second and fourth); the copy mutation reddens the last,
+      // whose holder ends on the spaces left of the second line's tab.
+      final List<(String, String, String)> rows = <(String, String, String)>[
+        (
+          '> <div>\n> a <img src="i.png" alt="P">\n> </div>',
+          '<img src="i.png" alt="P">',
+          '\n> a <img src="i.png" alt="P">',
+        ),
+        (
+          '- <div>\n  <img src="i.png">\n  </div>',
+          '<img src="i.png">',
+          '<img src="i.png">',
+        ),
+        (
+          '>\t<div><img src="i.png"></div>',
+          '<img src="i.png">',
+          '<img src="i.png">',
+        ),
+        // At the end of input with no final line end.
+        (
+          '> <div><img src="i.png"></div>',
+          '<img src="i.png">',
+          '<img src="i.png">',
+        ),
+        (
+          '>\t<div><img src="i.png"> b\n>\t</div>',
+          '<img src="i.png">',
+          '<img src="i.png"> b\n>\t',
+        ),
+      ];
+      for (final (String source, String image, String holder) in rows) {
+        final String why = source
+            .replaceAll('\n', r'\n')
+            .replaceAll('\t', r'\t');
+        final MarkdownDocument doc = const MarkdownEngine().parse(
+          source,
+          options: const MarkdownOptions.github(),
+        );
+        final HtmlBlockNode block = _firstHtmlBlock(doc.blocks)!;
+        final (ImageNode, MarkdownBlockNode)? found = _imageAndHolder(
+          block.resolvedBlocks,
+        );
+        expect(found, isNotNull, reason: why);
+        final (ImageNode img, MarkdownBlockNode held) = found!;
+        expect(_sliceOf(source, img.span), image, reason: '$why: image');
+        expect(_sliceOf(source, held.span), holder, reason: '$why: holder');
+        expect(img.span.endOffset, lessThanOrEqualTo(block.span.endOffset));
+      }
+    });
+
+    test(
+      'a converted block that ends at a line end in a quote or list item '
+      'ends right after that line end, not after the next line\'s prefix '
+      '(mutation: the converter maps a range\'s end with the start rule)',
+      () {
+        // Each row: the source and the source of the first converted
+        // paragraph. Each paragraph's last unit is a literal line end, whose
+        // end the end rule puts after its own source line end and the start
+        // rule after the prefix of the line that follows.
+        final List<(String, String)> rows = <(String, String)>[
+          (
+            '> <div>\n> a\n> <img src="i.png">\n> b\n> </div>',
+            '\n> a\n> <img src="i.png">\n> b\n',
+          ),
+          ('> <div align="center">\n> x\n> </div>', '\n> x\n'),
+          ('- <div>\n  x\n  </div>\n', '\n  x\n'),
+        ];
+        for (final (String source, String paragraph) in rows) {
+          final String why = source.replaceAll('\n', r'\n');
+          final MarkdownDocument doc = const MarkdownEngine().parse(
+            source,
+            options: const MarkdownOptions.github(),
+          );
+          final ParagraphNode? held = _firstParagraph(
+            _firstHtmlBlock(doc.blocks)!.resolvedBlocks,
+          );
+          expect(held, isNotNull, reason: why);
+          expect(_sliceOf(source, held!.span), paragraph, reason: why);
+        }
+      },
+    );
+
+    test('an HTML literal maps each unit to its source and the spaces left of '
+        'a partly consumed tab to that tab, in a quote, a list item and a '
+        'definition body, and its added final line end to the source end '
+        '(mutations: the spaces recorded as a copy of the source from the '
+        'tab; the map built with no identity start; the added line end left '
+        'unmapped, so it extends the last line\'s map)', () {
+      // Each row: the source, the path of child indexes from the first
+      // top-level block to the HTML block, its literal and how many of its
+      // units are spaces left of a tab.
+      final List<(String, List<int>, String, int)>
+      rows = <(String, List<int>, String, int)>[
+        (
+          '> <div>\n> a <img src="i.png" alt="P">\n> </div>',
+          <int>[0],
+          '<div>\na <img src="i.png" alt="P">\n</div>\n',
+          0,
+        ),
+        (
+          '- <div>\n  <img src="i.png">\n  </div>',
+          <int>[0],
+          '<div>\n<img src="i.png">\n</div>\n',
+          0,
+        ),
+        (
+          '>\t<div><img src="i.png"></div>',
+          <int>[0],
+          '  <div><img src="i.png"></div>\n',
+          2,
+        ),
+        (
+          '>\t<div>\n>\t\t<img src="i.png">\n>\t</div>\n',
+          <int>[0],
+          '  <div>\n  \t<img src="i.png">\n  </div>\n',
+          6,
+        ),
+        // One source run that starts after the block's span start.
+        (
+          '> <div><img src="i.png"></div>',
+          <int>[0],
+          '<div><img src="i.png"></div>\n',
+          0,
+        ),
+        ('> <div>\n> x\n', <int>[0], '<div>\nx\n', 0),
+        // A last line that is empty or only a tab's spaces, at the end of
+        // input: the added line end maps to the source end, not into the
+        // line's tab.
+        ('- <pre>\n\t', <int>[0], '<pre>\n\n', 0),
+        ('> <pre>\n>\t', <int>[0], '<pre>\n  \n', 2),
+        ('> <!--\n> x\n>\t', <int>[0], '<!--\nx\n  \n', 2),
+        // A definition body: the body parse records the block through
+        // the body's map.
+        ('Term\n: def\n\n    > <div>\n    > x', <int>[1, 0], '<div>\nx\n', 0),
+      ];
+      for (final (String source, List<int> path, String literal, int pads)
+          in rows) {
+        final String why = source
+            .replaceAll('\n', r'\n')
+            .replaceAll('\t', r'\t');
+        RawBlock block = parseBlocks(
+          source,
+          const MarkdownOptions.extended(),
+        ).blocks.first;
+        for (final int index in path) {
+          block = switch (block) {
+            RawBlockQuote(:final List<RawBlock> children) => children[index],
+            RawList(:final items) => items.single.children[index],
+            RawDefinitionList(:final groups) =>
+              groups.single.definitions.single[index],
+            _ => throw StateError('$why: no child $index in $block'),
+          };
+        }
+        final RawHtmlBlock html = block as RawHtmlBlock;
+        expect(html.literal, literal, reason: why);
+        expect(html.literalMap, isNotNull, reason: why);
+        final TextSourceMap map = TextSourceMap(
+          html.span.startOffset,
+          html.literalMap,
+        );
+        int padded = 0;
+        for (int p = 0; p < literal.length; p++) {
+          final int start = map.sourceStartOf(p);
+          final String at = '$why at $p';
+          if (start == source.length) {
+            // The line end the literal adds after a last line that has none.
+            expect(p, literal.length - 1, reason: at);
+            continue;
+          }
+          if (literal[p] == ' ' && source[start] == '\t') {
+            padded++;
+          } else {
+            expect(source[start], literal[p], reason: at);
+          }
+          expect(map.sourceEndOf(p + 1), start + 1, reason: at);
+        }
+        expect(padded, pads, reason: why);
+        if (!source.endsWith('\n')) {
+          expect(
+            map.sourceStartOf(literal.length - 1),
+            source.length,
+            reason: '$why: the added line end',
+          );
+        }
+      }
+    });
+
+    test('a transient resolution maps the converted block holding an image '
+        'through the literal map it is given (mutation: the transient entry '
+        'drops the map)', () {
+      // Each row: the source and the source of the converted block holding
+      // the image. Under these options the converter gives the image no
+      // span of its own.
+      final List<(String, String)> rows = <(String, String)>[
+        (
+          '> <div>\n> a <img src="i.png" alt="P">\n> </div>',
+          '\n> a <img src="i.png" alt="P">',
+        ),
+        ('- <div>\n  <img src="i.png">\n  </div>', '<img src="i.png">'),
+        ('> <div><img src="i.png"></div>', '<img src="i.png">'),
+        ('>\t<div><img src="i.png"> b\n>\t</div>', '<img src="i.png"> b\n>\t'),
+      ];
+      for (final (String source, String holder) in rows) {
+        final String why = source
+            .replaceAll('\n', r'\n')
+            .replaceAll('\t', r'\t');
+        const MarkdownOptions options = MarkdownOptions();
+        final MarkdownDocument doc = const MarkdownEngine().parse(
+          source,
+          options: options,
+        );
+        final HtmlBlockNode block = _firstHtmlBlock(doc.blocks)!;
+        final List<MarkdownBlockNode> converted =
+            resolveHtmlBlockFragmentTransient(
+              block,
+              options: options,
+              baseSpan: block.span,
+              literalMap: htmlBlockLiteralMapOf(block),
+            ).blocks;
+        final (ImageNode, MarkdownBlockNode)? found = _imageAndHolder(
+          converted,
+        );
+        expect(found, isNotNull, reason: why);
+        expect(_sliceOf(source, found!.$2.span), holder, reason: why);
+      }
+    });
+
+    test('rendered text of an HTML block with no attached fragment maps the '
+        'image it resolves through the block\'s literal map (mutation: the '
+        'rendered-text resolution passes no map)', () {
+      const MarkdownOptions options = MarkdownOptions.github();
+      final List<String> rows = <String>[
+        '> <div>\n> a <img src="i.png" alt="P">\n> </div>',
+        '- <div>\n  <img src="i.png" alt="P">\n  </div>',
+        '>\t<div><img src="i.png" alt="P"></div>',
+        '> <div><img src="i.png" alt="P"></div>',
+      ];
+      for (final String source in rows) {
+        final String why = source
+            .replaceAll('\n', r'\n')
+            .replaceAll('\t', r'\t');
+        final HtmlBlockNode parsed = _firstHtmlBlock(
+          const MarkdownEngine().parse(source, options: options).blocks,
+        )!;
+        // The parsed block with its fragment left off, so rendered text
+        // resolves the literal itself, with spans.
+        final HtmlBlockNode bare = createFrozenHtmlBlockNode(
+          blockId: parsed.blockId,
+          literal: parsed.literal,
+          span: parsed.span,
+          literalMap: htmlBlockLiteralMapOf(parsed),
+          options: options,
+        );
+        expect(rawPreResolvedHtmlFragment(bare), isNull, reason: why);
+        final MarkdownRenderedText text = buildRenderedText(
+          bare,
+          rules: renderedTextRulesOf(options),
+        );
+        final MarkdownRenderedSpan slice = text.spans.firstWhere(
+          (MarkdownRenderedSpan s) => s.inline is ImageNode,
+        );
+        expect(
+          _sliceOf(source, slice.inline!.span),
+          '<img src="i.png" alt="P">',
+          reason: why,
+        );
+      }
+    });
+
+    test('a top-level HTML block keeps its spans and records no map, its '
+        'literal being the source run from its span start (mutation: the map '
+        'builder\'s identity start ignored, so a run from the span start '
+        'records a one-segment table)', () {
+      // Each row: the source and the image's offsets.
+      final List<(String, int, int)> rows = <(String, int, int)>[
+        ('<div>\n<img src="i.png">\n</div>', 6, 23),
+        // The literal keeps the indentation, so it starts at the span start.
+        ('  <div><img src="i.png"></div>', 7, 24),
+      ];
+      for (final (String source, int start, int end) in rows) {
+        final MarkdownDocument doc = const MarkdownEngine().parse(
+          source,
+          options: const MarkdownOptions.github(),
+        );
+        final HtmlBlockNode block = doc.blocks.single as HtmlBlockNode;
+        expect(htmlBlockLiteralMapOf(block), isNull, reason: source);
+        final (ImageNode img, MarkdownBlockNode _) = _imageAndHolder(
+          block.resolvedBlocks,
+        )!;
+        expect(img.span.startOffset, start, reason: source);
+        expect(img.span.endOffset, end, reason: source);
+      }
+    });
+
+    test('HTML blocks that differ only in their literal maps are unequal and '
+        'hash alike (mutation: the map left out of ==)', () {
+      const SourceSpan span = SourceSpan(
+        startOffset: 0,
+        endOffset: 30,
+        startLine: 1,
+        endLine: 1,
+      );
+      HtmlBlockNode node(Int32List? map) => createFrozenHtmlBlockNode(
+        blockId: 'b0',
+        literal: '<div><img src="i.png"></div>\n',
+        span: span,
+        literalMap: map,
+      );
+      final HtmlBlockNode identity = node(null);
+      final HtmlBlockNode quoted = node(Int32List.fromList(<int>[0, 2]));
+      final HtmlBlockNode padded = node(Int32List.fromList(<int>[0, 1]));
+      expect(quoted == identity, isFalse);
+      expect(identity == quoted, isFalse);
+      expect(quoted == padded, isFalse);
+      expect(quoted == node(Int32List.fromList(<int>[0, 2])), isTrue);
+      expect(quoted.hashCode, identity.hashCode);
+      expect(quoted.contentHash, identity.contentHash);
+      expect(quoted.hashCode, padded.hashCode);
+      expect(quoted.contentHash, padded.contentHash);
+    });
+
+    test('a parsed HTML block copied to a new block id or shifted keeps its '
+        'literal, literal map and fragment (mutation: the copy drops the '
+        'map)', () {
+      const String source = '> <div><img src="i.png"></div>';
+      final MarkdownDocument doc = const MarkdownEngine().parse(
+        source,
+        options: const MarkdownOptions.github(),
+      );
+      final HtmlBlockNode node = _firstHtmlBlock(doc.blocks)!;
+      final Int32List? map = htmlBlockLiteralMapOf(node);
+      expect(map, isNotNull);
+      final HtmlBlockNode rebound = rebindFrozenHtmlBlock(
+        node,
+        blockId: 'b9',
+        contentIdentity: node.contentIdentity,
+      );
+      expect(rebound.blockId, 'b9');
+      expect(rebound.literal, node.literal);
+      expect(rebound.span, node.span);
+      expect(htmlBlockLiteralMapOf(rebound), same(map));
+      expect(
+        rawPreResolvedHtmlFragment(rebound),
+        same(rawPreResolvedHtmlFragment(node)),
+      );
+      final HtmlBlockNode shifted = node.shiftSpan(5, 1);
+      expect(htmlBlockLiteralMapOf(shifted), same(map));
+      final (ImageNode img, MarkdownBlockNode _) = _imageAndHolder(
+        shifted.resolvedBlocks,
+      )!;
+      expect(img.span.startOffset, 7 + 5);
     });
   });
 }

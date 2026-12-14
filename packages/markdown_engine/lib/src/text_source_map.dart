@@ -304,6 +304,25 @@ final class TextSourceMap {
   }
 }
 
+/// Whether the segment tables [a] and [b] of two block literals' maps, each
+/// relative to its own block's span start ([TextSourceMap.segs]), are the
+/// same map: both null (the literal is the source run from the span start),
+/// or equal in length and in every element.
+bool literalMapsEqual(Int32List? a, Int32List? b) {
+  if (identical(a, b)) {
+    return true;
+  }
+  if (a == null || b == null || a.length != b.length) {
+    return false;
+  }
+  for (int i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /// Builds a [TextSourceMap] from absolute normalized-source pieces.
 ///
 /// Because pending segments are buffered in a signed 32-bit [Int32List] before

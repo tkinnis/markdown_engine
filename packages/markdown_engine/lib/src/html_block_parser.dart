@@ -7,6 +7,7 @@ import 'budgets.dart';
 import 'entities.dart';
 import 'options.dart';
 import 'security.dart';
+import 'text_source_map.dart';
 import 'unicode.dart';
 
 /// Single parsed top-level block emitted from an [HtmlBlockNode] fragment.
@@ -119,11 +120,18 @@ void _countHtmlInlineTrimSteps([int delta = 1]) {
 /// [controlFree] says [rawHtml] comes from a document whose normalized
 /// source has no control site ([firstGithubControlSite]), so its decoded
 /// text and attribute values take no control replacement.
+///
+/// With a [baseSpan], [literalMap] is the map from positions of [rawHtml] to
+/// source offsets, as `TextSourceMap.segs` relative to [baseSpan]'s start
+/// offset: every span the converter computes from an offset in [rawHtml]
+/// maps through it, and null maps each offset to [baseSpan]'s start plus
+/// that offset.
 ResolvedHtmlFragment parseHtmlBlockFragment(
   String rawHtml, {
   required String parentBlockId,
   MarkdownOptions options = const MarkdownOptions(),
   SourceSpan baseSpan = SourceSpan.zero,
+  Int32List? literalMap,
   HeadingSlugBatch Function()? obtainSlugBatch,
   void Function()? onHeadingCreated,
   bool controlFree = false,
@@ -137,6 +145,7 @@ ResolvedHtmlFragment parseHtmlBlockFragment(
     parentBlockId: parentBlockId,
     options: options,
     baseSpan: baseSpan,
+    literalMap: literalMap,
     obtainSlugBatch: obtainSlugBatch,
     onHeadingCreated: onHeadingCreated,
     controlFree: controlFree,
@@ -148,8 +157,9 @@ ResolvedHtmlFragment parseHtmlBlockFragment(
 /// [debugTransientHtmlFragmentParseCount] rather than
 /// [debugHtmlFragmentParseCount].
 ///
-/// [literalMap] is the block's literal-to-source offset map; span mapping
-/// reads it once spans map through the block's literal.
+/// [literalMap] maps positions of [rawHtml] to source offsets as for
+/// [parseHtmlBlockFragment]: every span the converter computes from an
+/// offset in [rawHtml] maps through it.
 ResolvedHtmlFragment parseHtmlBlockFragmentTransient(
   String rawHtml, {
   required String parentBlockId,
@@ -166,6 +176,7 @@ ResolvedHtmlFragment parseHtmlBlockFragmentTransient(
     parentBlockId: parentBlockId,
     options: options,
     baseSpan: baseSpan,
+    literalMap: literalMap,
   );
 }
 
@@ -174,6 +185,7 @@ ResolvedHtmlFragment _parseHtmlBlockFragmentBody(
   required String parentBlockId,
   required MarkdownOptions options,
   required SourceSpan baseSpan,
+  Int32List? literalMap,
   HeadingSlugBatch Function()? obtainSlugBatch,
   void Function()? onHeadingCreated,
   bool controlFree = false,
@@ -182,26 +194,24 @@ ResolvedHtmlFragment _parseHtmlBlockFragmentBody(
   if (trimmed.isEmpty) {
     return ResolvedHtmlFragment.empty;
   }
-  SourceSpan effectiveBaseSpan = baseSpan;
-  if (baseSpan != SourceSpan.zero) {
-    final String leftTrimmed = rawHtml.trimLeft();
-    final int leadOffset = rawHtml.length - leftTrimmed.length;
-    if (leadOffset > 0) {
-      int leadLines = 0;
-      for (int i = 0; i < leadOffset; i++) {
-        if (rawHtml.codeUnitAt(i) == 0x0A) {
-          leadLines++;
-        }
+  final bool trackSpans = baseSpan != SourceSpan.zero;
+  _HtmlLiteralSpans? spans;
+  if (trackSpans) {
+    // Element offsets index [trimmed], which starts [leadOffset] units into
+    // [rawHtml] and [leadLines] lines below its first.
+    final int leadOffset = rawHtml.length - rawHtml.trimLeft().length;
+    int leadLines = 0;
+    for (int i = 0; i < leadOffset; i++) {
+      if (rawHtml.codeUnitAt(i) == 0x0A) {
+        leadLines++;
       }
-      effectiveBaseSpan = createUncheckedSpan(
-        startOffset: baseSpan.startOffset + leadOffset,
-        endOffset: baseSpan.endOffset,
-        startLine: baseSpan.startLine + leadLines,
-        endLine: baseSpan.endLine,
-      );
     }
+    spans = _HtmlLiteralSpans(
+      TextSourceMap(baseSpan.startOffset, literalMap),
+      leadOffset,
+      baseSpan.startLine + leadLines,
+    );
   }
-  final bool trackSpans = effectiveBaseSpan != SourceSpan.zero;
   final List<_HtmlToken> tokens = _tokenizeHtml(
     trimmed,
     resolveHtml: options.resolveHtml,
@@ -223,7 +233,7 @@ ResolvedHtmlFragment _parseHtmlBlockFragmentBody(
       parentBlockId: parentBlockId,
       options: options,
       budgets: budgets,
-      baseSpan: effectiveBaseSpan,
+      spans: spans,
       obtainSlugBatch: obtainSlugBatch,
       onHeadingCreated: onHeadingCreated,
       controlFree: controlFree,
@@ -4289,12 +4299,44 @@ final class _ParsedRow {
   final List<_ParsedCell> cells;
 }
 
+/// The one mapping from ranges of an HTML block's trimmed literal to source
+/// spans.
+final class _HtmlLiteralSpans {
+  _HtmlLiteralSpans(this.map, this.leadOffset, this.startLine);
+
+  /// The block literal's map to the source, based at the block's span start.
+  final TextSourceMap map;
+
+  /// The units the trim removed from the front of the literal: a position
+  /// in the trimmed literal is this many units into the literal.
+  final int leadOffset;
+
+  /// The source line of the trimmed literal's first line. The literal's
+  /// lines are consecutive source lines, so a line delta adds to it.
+  final int startLine;
+
+  /// The source span of the trimmed literal's range [start] to [end]
+  /// (exclusive) on the line deltas [startDelta] to [endDelta]: its start
+  /// is the source of its first unit, its end the end of its last unit's
+  /// source, and an empty range sits at the source of its position.
+  SourceSpan spanOf(int start, int end, int startDelta, int endDelta) {
+    final int s = leadOffset + start;
+    final int startOffset = map.sourceStartOf(s);
+    return createUncheckedSpan(
+      startOffset: startOffset,
+      endOffset: end > start ? map.sourceEndOf(leadOffset + end) : startOffset,
+      startLine: startLine + startDelta,
+      endLine: startLine + endDelta,
+    );
+  }
+}
+
 final class _HtmlAstBuilder {
   _HtmlAstBuilder({
     required this.parentBlockId,
     required this.options,
     required this.budgets,
-    required this.baseSpan,
+    required this.spans,
     this.obtainSlugBatch,
     this.onHeadingCreated,
     required this.controlFree,
@@ -4309,7 +4351,10 @@ final class _HtmlAstBuilder {
   final bool controlFree;
   final MarkdownOptions options;
   final MarkdownBudgets budgets;
-  final SourceSpan baseSpan;
+
+  /// The one mapping from the fragment's literal to source spans, or null
+  /// when the fragment tracks no spans.
+  final _HtmlLiteralSpans? spans;
   final HeadingSlugBatch Function()? obtainSlugBatch;
   final void Function()? onHeadingCreated;
   final bool sanitizeUrls;
@@ -4357,23 +4402,20 @@ final class _HtmlAstBuilder {
   }
 
   SourceSpan _spanForElement(_HtmlElement elem) {
-    if (baseSpan == SourceSpan.zero) {
+    final _HtmlLiteralSpans? spans = this.spans;
+    if (spans == null) {
       return SourceSpan.zero;
     }
     final int sOff = elem.startOffset;
     final int eOff = elem.endOffset >= sOff ? elem.endOffset : sOff;
     final int sLine = elem.startLineDelta;
     final int eLine = elem.endLineDelta >= sLine ? elem.endLineDelta : sLine;
-    return createUncheckedSpan(
-      startOffset: baseSpan.startOffset + sOff,
-      endOffset: baseSpan.startOffset + eOff,
-      startLine: baseSpan.startLine + sLine,
-      endLine: baseSpan.startLine + eLine,
-    );
+    return spans.spanOf(sOff, eOff, sLine, eLine);
   }
 
   SourceSpan _spanForNodes(List<_HtmlNode> nodes) {
-    if (baseSpan == SourceSpan.zero || nodes.isEmpty) {
+    final _HtmlLiteralSpans? spans = this.spans;
+    if (spans == null || nodes.isEmpty) {
       return SourceSpan.zero;
     }
     int firstIdx = 0;
@@ -4403,12 +4445,7 @@ final class _HtmlAstBuilder {
     final int eOff = last.endOffset >= sOff ? last.endOffset : sOff;
     final int sLine = first.startLineDelta;
     final int eLine = last.endLineDelta >= sLine ? last.endLineDelta : sLine;
-    return createUncheckedSpan(
-      startOffset: baseSpan.startOffset + sOff,
-      endOffset: baseSpan.startOffset + eOff,
-      startLine: baseSpan.startLine + sLine,
-      endLine: baseSpan.startLine + eLine,
-    );
+    return spans.spanOf(sOff, eOff, sLine, eLine);
   }
 
   String? _cleanAttrText(String? raw) {

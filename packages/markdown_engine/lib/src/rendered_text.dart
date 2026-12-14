@@ -379,7 +379,7 @@ _htmlFragmentForText(
       block,
       options: htmlBlockResolutionOptions(block, rules.options),
       baseSpan: baseSpan,
-      literalMap: null,
+      literalMap: htmlBlockLiteralMapOf(block),
     ),
     tracksSpans: baseSpan != SourceSpan.zero,
     offD: offD,

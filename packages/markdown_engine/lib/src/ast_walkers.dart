@@ -802,16 +802,10 @@ recomputeSlugsAndOutline(
           fallbackPlainText: pre.fallbackPlainText,
           hasHeadings: pre.hasHeadings,
         );
-        return createShiftedHtmlBlockNode(
-          blockId: b.blockId,
-          literal: b.literal,
-          blockType: b.blockType,
-          span: b.span,
-          contentIdentity: null,
-          options: rawHtmlBlockOptions(b),
+        return rebindFrozenHtmlBlock(
+          b,
           preResolved: updatedPre,
-          childOffsetDelta: childOffD,
-          childLineDelta: childLineD,
+          contentIdentity: null,
         );
       case BlockQuoteNode():
         if (!blockContainsHeading(b)) {
