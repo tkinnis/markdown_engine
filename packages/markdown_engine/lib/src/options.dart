@@ -200,7 +200,7 @@ final class MarkdownOptions {
     this.footnoteLabelMatching = MarkdownFootnoteLabelMatching.exact,
     this.mathSyntax = MarkdownMathSyntax.engine,
     this.alertPlacement = MarkdownAlertPlacement.anyDepth,
-    this.scriptRule = MarkdownScriptRule.any,
+    this.scriptRule = MarkdownScriptRule.tight,
     this.emojiSet = MarkdownEmojiSet.compact,
     this.softBreakAsHardBreak = false,
   }) : _maxInputLength = maxInputLength,
@@ -255,7 +255,7 @@ final class MarkdownOptions {
        footnoteLabelMatching = MarkdownFootnoteLabelMatching.exact,
        mathSyntax = MarkdownMathSyntax.engine,
        alertPlacement = MarkdownAlertPlacement.anyDepth,
-       scriptRule = MarkdownScriptRule.any,
+       scriptRule = MarkdownScriptRule.tight,
        emojiSet = MarkdownEmojiSet.compact,
        _maxInputLength = maxInputLength,
        _maxNestingDepth = maxNestingDepth,
@@ -303,7 +303,7 @@ final class MarkdownOptions {
     this.footnoteLabelMatching = MarkdownFootnoteLabelMatching.exact,
     this.mathSyntax = MarkdownMathSyntax.engine,
     this.alertPlacement = MarkdownAlertPlacement.anyDepth,
-    this.scriptRule = MarkdownScriptRule.any,
+    this.scriptRule = MarkdownScriptRule.tight,
     this.emojiSet = MarkdownEmojiSet.compact,
     this.softBreakAsHardBreak = false,
   }) : gfmTables = true,
@@ -339,7 +339,7 @@ final class MarkdownOptions {
     this.footnoteLabelMatching = MarkdownFootnoteLabelMatching.exact,
     this.mathSyntax = MarkdownMathSyntax.engine,
     this.alertPlacement = MarkdownAlertPlacement.anyDepth,
-    this.scriptRule = MarkdownScriptRule.any,
+    this.scriptRule = MarkdownScriptRule.tight,
     this.emojiSet = MarkdownEmojiSet.compact,
     this.softBreakAsHardBreak = false,
   }) : gfmTables = true,
@@ -427,7 +427,7 @@ final class MarkdownOptions {
        footnoteLabelMatching = MarkdownFootnoteLabelMatching.normalized,
        mathSyntax = MarkdownMathSyntax.github,
        alertPlacement = MarkdownAlertPlacement.topLevel,
-       scriptRule = MarkdownScriptRule.any,
+       scriptRule = MarkdownScriptRule.tight,
        emojiSet = MarkdownEmojiSet.gemoji,
        softBreakAsHardBreak = false;
 
@@ -476,7 +476,7 @@ final class MarkdownOptions {
        footnoteLabelMatching = MarkdownFootnoteLabelMatching.normalized,
        mathSyntax = MarkdownMathSyntax.github,
        alertPlacement = MarkdownAlertPlacement.topLevel,
-       scriptRule = MarkdownScriptRule.any,
+       scriptRule = MarkdownScriptRule.tight,
        emojiSet = MarkdownEmojiSet.gemoji,
        softBreakAsHardBreak = true;
 
@@ -645,6 +645,9 @@ final class MarkdownOptions {
 
   /// Whitespace rule for single-tilde subscript spans when [subscript] is
   /// enabled and caret superscript spans when [superscript] is enabled.
+  /// Every constructor defaults it to [MarkdownScriptRule.tight];
+  /// [MarkdownScriptRule.any] is chosen through the constructor or
+  /// [copyWith].
   final MarkdownScriptRule scriptRule;
 
   /// Shortcode table used when [emoji] is enabled.

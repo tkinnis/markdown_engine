@@ -135,7 +135,7 @@ final String page = HtmlRenderer(
 | `footnoteLabelMatching` | `MarkdownFootnoteLabelMatching.normalized` |
 | `mathSyntax` | `MarkdownMathSyntax.github` |
 | `alertPlacement` | `MarkdownAlertPlacement.topLevel` |
-| `scriptRule` | `MarkdownScriptRule.any` |
+| `scriptRule` | `MarkdownScriptRule.tight` |
 | `htmlTagSet` | `MarkdownHtmlTagSet.github` |
 | `githubSurface` | `MarkdownGithubSurface.fileView` |
 | `emojiSet` | `MarkdownEmojiSet.gemoji` |
@@ -189,7 +189,7 @@ See the [Markdown Showcase](SHOWCASE.md) for every supported construct, drawn, w
 | `footnoteLabelMatching` | `MarkdownFootnoteLabelMatching` | `MarkdownFootnoteLabelMatching.exact` | Footnote citation-to-definition label comparison rule (`exact` case-sensitive code-unit matching or `normalized` CommonMark link-label normalization). |
 | `mathSyntax` | `MarkdownMathSyntax` | `MarkdownMathSyntax.engine` | Delimiter and fence syntax used when `math` is enabled (`engine`, `github` or `both`; see [Math Syntaxes](#math-syntaxes)). |
 | `alertPlacement` | `MarkdownAlertPlacement` | `MarkdownAlertPlacement.anyDepth` | Container depth at which `alerts` are extracted (`anyDepth`, or `topLevel` for top-level blockquotes only). |
-| `scriptRule` | `MarkdownScriptRule` | `MarkdownScriptRule.any` | Whitespace rule for single-tilde spans when `subscript` is enabled and caret spans when `superscript` is enabled (`any`, or `tight` so a span holding whitespace is not a script: a tilde span is strikethrough or literal, a caret span literal). |
+| `scriptRule` | `MarkdownScriptRule` | `MarkdownScriptRule.tight` (in every constructor) | Whitespace rule for single-tilde spans when `subscript` is enabled and caret spans when `superscript` is enabled: `tight`, so a span whose decoded content holds whitespace or a line break is not a script (a tilde span is strikethrough, or literal with `gfmStrikethrough` off; a caret span is literal), or `any`, chosen through the constructor or `copyWith`, so every matched span is a script. |
 | `softBreakAsHardBreak` | `bool` | `false` | Renders soft line breaks as hard line breaks (`<br />` in HTML, `\n` in rendered text and Flutter views). |
 
 Which HTML traits each `MarkdownGithubSurface` selects when `resolveHtml` is `true`:
@@ -385,7 +385,7 @@ MarkdownDocument consumeStream(Iterable<String> chunks) {
 | `MarkdownFootnoteLabelMatching` | `exact`, `normalized` | Selects exact code-unit vs CommonMark link-label normalized footnote citation-to-definition matching. |
 | `MarkdownMathSyntax` | `engine`, `github`, `both` | Selects the default `markdown_engine` math delimiters, GitHub math (inline `$$...$$`, `` $`...`$ ``, fenced `math` blocks, math suppressed inside links, images and HTML `<a>`, `\(...\)` and `\[...\]` literal), or both (every GitHub form read as GitHub reads it, plus `\(...\)` and `\[...\]` around them). |
 | `MarkdownAlertPlacement` | `anyDepth`, `topLevel` | Selects alert extraction at any blockquote depth vs top-level blockquotes only. |
-| `MarkdownScriptRule` | `any`, `tight` | Selects every single-tilde span as subscript and every caret span as superscript vs only spans whose decoded content holds no whitespace or line break. |
+| `MarkdownScriptRule` | `any`, `tight` | Selects every single-tilde span as subscript and every caret span as superscript vs only spans whose decoded content holds no whitespace or line break (`tight`, the default in every constructor). |
 | `MarkdownHtmlTagSet` | `github`, `engine` | Selects the tag allowlist `resolveHtml` applies: GitHub's `html-pipeline` tags, or those plus `<abbr>`, `<cite>`, `<dfn>`, `<mark>`, `<small>`, `<u>`, a table's `<caption>`, `<center>`, `<figure>` and `<figcaption>`, each resolved as with `resolveHtml` off. |
 | `MarkdownLinkDefinition` | `label`, `normalizedLabel`, `destination`, `title`, `span` | Resolved CommonMark link reference definition exposed via `MarkdownDocument.linkDefinitions`. |
 
@@ -428,8 +428,8 @@ Every `MarkdownInlineNode` exposes `span` (see `SourceSpan` for where it is exac
 | `StrongNode` | `children`, `delimiter` (`'**'` / `'__'`) | Bold strong emphasis (`<strong>`). |
 | `StrikethroughNode` | `children` | GFM strikethrough (`<del>`). |
 | `HighlightNode` | `children` | Highlighted text (`==text==` -> `<mark>`). |
-| `SubscriptNode` | `children` | Subscript span (`~text~` -> `<sub>`), only when its content holds no whitespace under `scriptRule: tight`. |
-| `SuperscriptNode` | `children` | Superscript span (`^text^` -> `<sup>`). |
+| `SubscriptNode` | `children` | Subscript span (`~text~` -> `<sub>`), only when its decoded content holds no whitespace or line break under `scriptRule: tight`, the default. |
+| `SuperscriptNode` | `children` | Superscript span (`^text^` -> `<sup>`), only when its decoded content holds no whitespace or line break under `scriptRule: tight`, the default. |
 | `LinkNode` | `destination`, `title`, `children`, `isAutolink` | Inline, reference, or autolink hyperlink (`<a>`). |
 | `ImageNode` | `destination`, `alt`, `title`, `width`, `height`, `widthText`, `heightText`, `align`, `children` | Markdown or HTML image (`<img>`), capturing percentage/raw `widthText`/`heightText` and `align` when `resolveHtml` is `true`. `align` is the attribute exactly as written, from HTML blocks and paragraphs alike, with its character references decoded, each control character GitHub writes as U+FFFD replaced with it, and no trimming or case change (`null` with no attribute, `''` for `align=""`), and the HTML export writes it back unchanged; the image's placement reads it as one of the eleven HTML values `baseline`, `bottom`, `top`, `texttop`, `absbottom`, `middle`, `center`, `absmiddle`, `abscenter`, `left` and `right`, matched without regard to ASCII case, and any other value places the image as no value does. The Flutter renderer draws a percentage `widthText` as that share of the container width (with `height` as a maximum height) and places a standalone image whose `align` reads as `left` or `right` at that physical edge; `center` is not a placement. |
 | `MathInlineNode` | `latex` | Inline LaTeX math (`$...$` or `\(...\)`; `$...$`, `$$...$$` and `` $`...`$ `` under `mathSyntax: github`; those and `\(...\)` under `mathSyntax: both`). |
@@ -440,6 +440,11 @@ Every `MarkdownInlineNode` exposes `span` (see `SourceSpan` for where it is exac
 | `PictureInlineNode` | `lightSource`, `darkSource`, `alt`, `lightSourceSet`, `title`, `width`, `height`, `widthText`, `heightText`, `align` | Light/dark theme-aware `<picture>` element carrying `<source media>` `srcset` strings and fallback `<img>` metadata when `resolveHtml` is `true`. `align` is the fallback `<img>`'s attribute exactly as written, read for placement as `ImageNode.align` is, through the eleven HTML values. |
 | `InlineBreakNode` | *(inherits `span`)* | Parsed inline `<br>` / `<br />` element. |
 | `RawHtmlInlineNode` | `html`, `literal` | Raw inline HTML tag, comment, or declaration. |
+
+Script spans under `scriptRule: tight` differ from other readers of `~...~` and `^...^` in two ways:
+
+- The rule tests decoded content, so `^a\ b^` stays literal: a backslash before a space is not a CommonMark escape, and the span holds a space. Pandoc and markdown-it-sup accept it as a superscript.
+- `~**marked**~` is a `SubscriptNode` whenever `subscript` is on, because its content holds no whitespace. GitHub, which has no subscript, draws it as strikethrough.
 
 ### Exhaustive Pattern Matching Example
 

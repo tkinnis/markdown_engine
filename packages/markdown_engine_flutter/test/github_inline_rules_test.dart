@@ -53,6 +53,59 @@ void main() {
     });
   });
 
+  group('scripts holding whitespace', () {
+    // Mutation: keep `MarkdownScriptRule.any` in `MarkdownOptions()` (the
+    // spaced tilde span draws as a subscript with no line through it). Every
+    // `Text` subclass the views build (the fast leaf and the rich run) and
+    // every `RichText` is read.
+    testWidgets('a spaced tilde span draws struck through', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        _app(
+          const MarkdownView(
+            'Single-tilde ~a phrase~ and ~**marked**~ alongside double-tilde '
+            '~~struck text~~.',
+            selectable: false,
+          ),
+        ),
+      );
+      await tester.pump();
+      // The texts drawn with a line through them, each decoration read with
+      // the styles of the spans that enclose it.
+      final List<String> struck = <String>[];
+      void visit(InlineSpan span, bool inherited) {
+        final bool through =
+            inherited ||
+            (span.style?.decoration?.contains(TextDecoration.lineThrough) ??
+                false);
+        if (span is TextSpan) {
+          if (through && span.text != null) {
+            struck.add(span.text!);
+          }
+          for (final InlineSpan child in span.children ?? <InlineSpan>[]) {
+            visit(child, through);
+          }
+        }
+      }
+
+      for (final Widget w in tester.widgetList(
+        find.byWidgetPredicate((Widget w) => w is Text || w is RichText),
+      )) {
+        final InlineSpan? root = switch (w) {
+          Text(:final InlineSpan? textSpan) => textSpan,
+          RichText(:final InlineSpan text) => text,
+          _ => null,
+        };
+        if (root != null) {
+          visit(root, false);
+        }
+      }
+      expect(struck, contains('a phrase'));
+      expect(struck, contains('struck text'));
+    });
+  });
+
   group('softBreakAsHardBreak in views', () {
     Future<void> pumpView(
       WidgetTester tester,

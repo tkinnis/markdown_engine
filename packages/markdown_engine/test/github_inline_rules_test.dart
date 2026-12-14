@@ -21,7 +21,10 @@ const MarkdownOptions _ghMath = MarkdownOptions(
 const MarkdownOptions _ghAlerts = MarkdownOptions(
   alertPlacement: MarkdownAlertPlacement.topLevel,
 );
-const MarkdownOptions _anyStrike = MarkdownOptions(gfmStrikethrough: false);
+const MarkdownOptions _anyStrike = MarkdownOptions(
+  gfmStrikethrough: false,
+  scriptRule: MarkdownScriptRule.any,
+);
 const MarkdownOptions _tight = MarkdownOptions(
   scriptRule: MarkdownScriptRule.tight,
 );
@@ -92,13 +95,14 @@ void main() {
   });
 
   group('defaults keep the engine rules', () {
-    // Mutation: change any new option default to its GitHub value, or set
-    // any preset's `mathSyntax` to `MarkdownMathSyntax.both`.
+    // Mutation: change any new option default to its GitHub value, set any
+    // preset's `mathSyntax` to `MarkdownMathSyntax.both`, or keep
+    // `MarkdownScriptRule.any` in any one constructor.
     test('explicit defaults equal the implicit ones', () {
       const MarkdownOptions explicit = MarkdownOptions(
         mathSyntax: MarkdownMathSyntax.engine,
         alertPlacement: MarkdownAlertPlacement.anyDepth,
-        scriptRule: MarkdownScriptRule.any,
+        scriptRule: MarkdownScriptRule.tight,
         softBreakAsHardBreak: false,
       );
       expect(const MarkdownOptions(), explicit);
@@ -124,6 +128,16 @@ void main() {
         const MarkdownOptions.githubComment().mathSyntax,
         MarkdownMathSyntax.github,
       );
+      for (final MarkdownOptions o in <MarkdownOptions>[
+        const MarkdownOptions(),
+        const MarkdownOptions.extended(),
+        const MarkdownOptions.gfm(),
+        const MarkdownOptions.commonMark(),
+        const MarkdownOptions.github(),
+        const MarkdownOptions.githubComment(),
+      ]) {
+        expect(o.scriptRule, MarkdownScriptRule.tight, reason: '$o');
+      }
     });
 
     // Mutation: omit one of the four fields from `==`, `hashCode` or
@@ -135,7 +149,7 @@ void main() {
         base.copyWith(mathSyntax: MarkdownMathSyntax.github),
         base.copyWith(mathSyntax: MarkdownMathSyntax.both),
         base.copyWith(alertPlacement: MarkdownAlertPlacement.topLevel),
-        base.copyWith(scriptRule: MarkdownScriptRule.tight),
+        base.copyWith(scriptRule: MarkdownScriptRule.any),
         base.copyWith(softBreakAsHardBreak: true),
       ];
       for (final MarkdownOptions o in changed) {
@@ -484,6 +498,107 @@ void main() {
     });
   });
 
+  group('scripts holding whitespace in every preset', () {
+    const String tildeLine =
+        'Single-tilde ~a phrase~ and ~**marked**~ alongside double-tilde '
+        '~~struck text~~.';
+    const String caretLine =
+        'Caret x^2^, spaced ^a b^, bracketed x^[1]^, and undefined footnote '
+        '[^missing]^2^.';
+    final Map<String, MarkdownOptions> presets = <String, MarkdownOptions>{
+      'MarkdownOptions()': const MarkdownOptions(),
+      'extended()': const MarkdownOptions.extended(),
+      'github() with scripts': const MarkdownOptions.github().copyWith(
+        subscript: true,
+        superscript: true,
+      ),
+    };
+
+    // Mutation: any one of these constructors keeps `MarkdownScriptRule.any`
+    // (its spaced tilde span becomes `<sub>`).
+    test('a spaced tilde span is struck through, a tight one a subscript', () {
+      for (final MapEntry<String, MarkdownOptions> e in presets.entries) {
+        expect(
+          _html(tildeLine, e.value),
+          '<p>Single-tilde <del>a phrase</del> and '
+          '<sub><strong>marked</strong></sub> alongside double-tilde '
+          '<del>struck text</del>.</p>',
+          reason: e.key,
+        );
+      }
+    });
+
+    // Mutation: drop the caret arm of the opener search in
+    // `_processEmphasis` (the spaced caret span becomes `<sup>`).
+    test('a spaced caret span stays text, a tight one a superscript', () {
+      for (final MapEntry<String, MarkdownOptions> e in presets.entries) {
+        expect(
+          _html(caretLine, e.value),
+          '<p>Caret x<sup>2</sup>, spaced ^a b^, bracketed x^[1]^, and '
+          'undefined footnote [^missing]<sup>2</sup>.</p>',
+          reason: e.key,
+        );
+      }
+    });
+
+    // Mutation: read the caret rule through `_tightSubscript`, which asks
+    // `options.subscript`.
+    test('the caret rule does not read the subscript extension', () {
+      expect(
+        _html('^a b^', const MarkdownOptions(subscript: false)),
+        '<p>^a b^</p>',
+      );
+      expect(
+        _html(
+          '^a b^',
+          const MarkdownOptions.github().copyWith(superscript: true),
+        ),
+        '<p>^a b^</p>',
+      );
+    });
+
+    // Mutation: treat `MarkdownScriptRule.any` as `tight` in
+    // `_tightScripts`.
+    test('the any rule keeps spaced spans scripts when chosen', () {
+      final MarkdownOptions any = const MarkdownOptions().copyWith(
+        scriptRule: MarkdownScriptRule.any,
+      );
+      expect(_html('~a phrase~', any), '<p><sub>a phrase</sub></p>');
+      expect(_html('^a b^', any), '<p><sup>a b</sup></p>');
+      expect(
+        _html('~a phrase~', const MarkdownOptions(gfmStrikethrough: false)),
+        '<p>~a phrase~</p>',
+      );
+    });
+
+    // Mutation: unlink the rejected caret closer, so it cannot open the
+    // later span.
+    test('a rejected caret closer opens a later span', () {
+      expect(
+        _html('^a b^c^', const MarkdownOptions()),
+        '<p>^a b<sup>c</sup></p>',
+      );
+    });
+
+    // Mutation: test only the top-level `TextNode`s between the carets.
+    test('whitespace inside nested markup rejects a caret span', () {
+      expect(
+        _html('^*a b*^', const MarkdownOptions()),
+        '<p>^<em>a b</em>^</p>',
+      );
+    });
+
+    // Mutation: test the raw input between the carets for an unescaped
+    // space, so `\ ` passes as no whitespace.
+    test('the rule reads decoded content: the documented divergences', () {
+      expect(_html(r'^a\ b^', const MarkdownOptions()), r'<p>^a\ b^</p>');
+      expect(
+        _html('~**marked**~', const MarkdownOptions()),
+        '<p><sub><strong>marked</strong></sub></p>',
+      );
+    });
+  });
+
   group('softBreakAsHardBreak', () {
     const MarkdownOptions on = MarkdownOptions(softBreakAsHardBreak: true);
 
@@ -683,8 +798,11 @@ void main() {
     // `_tryHandleParenInlineMath`, or count its closer scan through
     // `_countInlineRuleSteps`.
     test('the counter reports zero outside the tight and GitHub rules', () {
-      expect(_count('plain *text* and ~~x~~', const MarkdownOptions()), 0);
-      expect(_count('a \\(x\\) b \$y\$', const MarkdownOptions()), 0);
+      const MarkdownOptions any = MarkdownOptions(
+        scriptRule: MarkdownScriptRule.any,
+      );
+      expect(_count('plain *text* and ~~x~~ ~y~ ^z^', any), 0);
+      expect(_count('a \\(x\\) b \$y\$', any), 0);
     });
   });
 

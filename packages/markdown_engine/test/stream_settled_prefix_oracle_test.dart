@@ -465,6 +465,51 @@ List<String> _splitRandomChunks(String text, Random rng, int splitIndex) {
 }
 
 void main() {
+  // The streamed tail reads the script rule through the same resolver
+  // options a full parse does, and an options change has no incremental
+  // path to take, so each chunk's document equals a full parse of the
+  // buffer it holds.
+  test('spaced and tight script spans stream as a full parse reads them', () {
+    const String source =
+        'Single-tilde ~a phrase~ and ~**marked**~ alongside double-tilde '
+        '~~struck text~~.\n\n'
+        'Caret x^2^, spaced ^a b^, bracketed x^[1]^, and undefined footnote '
+        '[^missing]^2^.\n\n'
+        '^a b^c^ and ^*a b*^ end\n';
+    for (final MarkdownOptions options in <MarkdownOptions>[
+      const MarkdownOptions(),
+      const MarkdownOptions.extended(),
+      const MarkdownOptions.github().copyWith(
+        subscript: true,
+        superscript: true,
+      ),
+    ]) {
+      final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
+      for (final int size in <int>[1, 2, 5, 13, source.length]) {
+        final StreamingMarkdownController c = StreamingMarkdownController(
+          engine: engine,
+        );
+        for (int i = 0; i < source.length; i += size) {
+          c.append(source.substring(i, min(i + size, source.length)));
+          final MarkdownDocument full = engine.parse(c.buffer);
+          expect(
+            sameContent(c.currentDocument, full),
+            isTrue,
+            reason: 'chunk $size at ${c.buffer.length} under $options',
+          );
+        }
+        final MarkdownDocument finished = c.finish();
+        expect(
+          finishedDocumentDifference(finished, engine.parse(source)),
+          isEmpty,
+          reason: 'chunk $size under $options',
+        );
+        expect(finished.toHtml(), isNot(contains('<sup>a b</sup>')));
+        expect(finished.toHtml(), contains('<del>a phrase</del>'));
+      }
+    }
+  });
+
   test(
     'randomized mid-stream settled-prefix and frozen-item oracle across 1,500 documents x 3 splits',
     () {

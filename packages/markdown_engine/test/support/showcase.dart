@@ -213,6 +213,18 @@ final List<ShowcaseCombination> showcaseCombinations = <ShowcaseCombination>[
     'KbdInlineNode in a heading',
     (List<Object> a, Object n) => n is KbdInlineNode && _within<HeadingNode>(a),
   ),
+  ShowcaseCombination(
+    'a hard break inside strong',
+    (List<Object> a, Object n) => n is HardBreakNode && _within<StrongNode>(a),
+  ),
+  ShowcaseCombination(
+    'a soft break inside a link',
+    (List<Object> a, Object n) => n is SoftBreakNode && _within<LinkNode>(a),
+  ),
+  ShowcaseCombination(
+    'KbdInlineNode in a link',
+    (List<Object> a, Object n) => n is KbdInlineNode && _within<LinkNode>(a),
+  ),
   // References and images.
   ShowcaseCombination(
     'a footnote reference in a heading',
@@ -259,6 +271,35 @@ final List<ShowcaseCombination> showcaseCombinations = <ShowcaseCombination>[
         n.literal.contains('"quotes"') &&
         n.literal.contains('...') &&
         n.literal.contains('HTML'),
+  ),
+  ShowcaseCombination(
+    'a superscript holding emphasis',
+    (List<Object> a, Object n) =>
+        n is EmphasisNode && a.isNotEmpty && a.last is SuperscriptNode,
+  ),
+  // A spaced single-tilde span is struck through under the tight script
+  // rule: the strike's source is its text and one tilde on each side.
+  ShowcaseCombination(
+    'a spaced single-tilde span struck through',
+    (List<Object> a, Object n) =>
+        n is StrikethroughNode &&
+        n.toPlainText().contains(' ') &&
+        n.span.endOffset - n.span.startOffset == n.toPlainText().length + 2,
+  ),
+  ShowcaseCombination(
+    'a highlight holding a link',
+    (List<Object> a, Object n) =>
+        n is LinkNode && a.isNotEmpty && a.last is HighlightNode,
+  ),
+  ShowcaseCombination(
+    'a strike holding a highlight',
+    (List<Object> a, Object n) =>
+        n is HighlightNode && a.isNotEmpty && a.last is StrikethroughNode,
+  ),
+  ShowcaseCombination(
+    'a highlight holding a strike',
+    (List<Object> a, Object n) =>
+        n is StrikethroughNode && a.isNotEmpty && a.last is HighlightNode,
   ),
   // HTML.
   ShowcaseCombination(

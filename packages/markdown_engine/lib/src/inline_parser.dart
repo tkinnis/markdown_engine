@@ -1150,10 +1150,13 @@ final class _InlineResolver {
   /// are paired by the walk after the scan.
   bool get _mathWalk => options.math && options.mathSyntax.readsGithubForms;
 
-  /// Whether single-tilde spans holding whitespace are not subscript
-  /// ([MarkdownScriptRule.tight]).
-  bool get _tightSubscript =>
-      options.subscript && options.scriptRule == MarkdownScriptRule.tight;
+  /// Whether a single-tilde or caret span holding whitespace is not a script
+  /// ([MarkdownScriptRule.tight]); each delimiter reads it only when its own
+  /// extension is on.
+  bool get _tightScripts => options.scriptRule == MarkdownScriptRule.tight;
+
+  /// Whether single-tilde spans holding whitespace are not subscript.
+  bool get _tightSubscript => options.subscript && _tightScripts;
 
   /// Whether [_tightSubscript] applies with GFM strikethrough off, where a
   /// tilde span that is not subscript stays literal.
@@ -3775,7 +3778,7 @@ final DebugCounterSlot<DebugStepCount> _inlineRuleSteps =
 
 /// Runs [action] and returns its result paired with the number of steps the
 /// GitHub math walk, the `\(` walk of [MarkdownMathSyntax.both] and the tight
-/// subscript whitespace check took inside [action]. Counted in debug builds
+/// script whitespace check took inside [action]. Counted in debug builds
 /// only.
 @visibleForTesting
 (T, int) countGithubInlineRuleSteps<T>(T Function() action) {
@@ -4100,10 +4103,10 @@ final class _InlineScanner {
   /// [_activeRangeHasWhitespace], or -1.
   int _lastWsOffset = -1;
 
-  /// The tight subscripts of the current block, by identity, whose decoded
-  /// content was found to hold no whitespace when they were formed; null
-  /// until the first one forms.
-  Set<MarkdownInlineNode>? _whitespaceFreeSubscripts;
+  /// The tight subscripts and superscripts of the current block, by
+  /// identity, whose decoded content was found to hold no whitespace when
+  /// they were formed; null until the first one forms.
+  Set<MarkdownInlineNode>? _whitespaceFreeScripts;
 
   /// Scanner-local starts of the unmatched `[^label]` references recorded
   /// for the math walk, parallel to the tail of the resolver's
@@ -4206,7 +4209,7 @@ final class _InlineScanner {
     _depthCappedFnClose = -1;
     _needsMathWalk = false;
     _lastWsOffset = -1;
-    _whitespaceFreeSubscripts = null;
+    _whitespaceFreeScripts = null;
     _ghUndefFnLocalStarts = null;
     _pictureClose.reset();
     _kbdClose.reset();
@@ -5628,11 +5631,11 @@ final class _InlineScanner {
 
   /// Whether [node]'s decoded inline content holds whitespace or a line break,
   /// recording [itemStart], the text start of the active item that holds
-  /// [node], in [_lastWsOffset] when it does. A subscript in
-  /// [_whitespaceFreeSubscripts] answers without reading its children.
+  /// [node], in [_lastWsOffset] when it does. A subscript or superscript in
+  /// [_whitespaceFreeScripts] answers without reading its children.
   bool _nodeHasDecodedWhitespace(MarkdownInlineNode node, int itemStart) {
     _countInlineRuleSteps();
-    if (_whitespaceFreeSubscripts?.contains(node) ?? false) {
+    if (_whitespaceFreeScripts?.contains(node) ?? false) {
       return false;
     }
     switch (node) {
@@ -6995,6 +6998,14 @@ final class _InlineScanner {
           break;
         }
 
+        // A caret span holding whitespace is not a superscript: the closer
+        // stays literal and may still open a later span.
+        if (closer.delimChar == 0x5E &&
+            resolver._tightScripts &&
+            _activeRangeHasWhitespace(opener, closerItemIdx)) {
+          break;
+        }
+
         foundOpenerPos = openerPos;
         break;
       }
@@ -7116,8 +7127,9 @@ final class _InlineScanner {
                 !_activeRangeHasWhitespace(opener, closerItemIdx))) {
           wrapped = createFrozenSubscriptNode(children: children, span: emSpan);
           if (resolver._tightSubscript) {
-            (_whitespaceFreeSubscripts ??= Set<MarkdownInlineNode>.identity())
-                .add(wrapped);
+            (_whitespaceFreeScripts ??= Set<MarkdownInlineNode>.identity()).add(
+              wrapped,
+            );
           }
         } else {
           wrapped = createFrozenStrikethroughNode(
@@ -7129,6 +7141,11 @@ final class _InlineScanner {
         wrapped = createFrozenHighlightNode(children: children, span: emSpan);
       } else if (opener.delimChar == 0x5E) {
         wrapped = createFrozenSuperscriptNode(children: children, span: emSpan);
+        if (resolver._tightScripts) {
+          (_whitespaceFreeScripts ??= Set<MarkdownInlineNode>.identity()).add(
+            wrapped,
+          );
+        }
       } else if (useCount == 2) {
         wrapped = createFrozenStrongNode(
           children: children,

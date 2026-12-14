@@ -163,6 +163,47 @@ void main() {
     });
   });
 
+  group('the tight script check takes linear steps', () {
+    int steps(String source) =>
+        countGithubInlineRuleSteps(() => _engine.parse(source)).$2;
+
+    // The check runs under the default options for both script kinds; each
+    // input is measured at a size and at its double, so a quadratic check
+    // shows as a fourfold count.
+    void expectLinear(String Function(int n) build) {
+      final String small = build(2000);
+      final String large = build(4000);
+      final int a = steps(small);
+      final int b = steps(large);
+      expect(a, inInclusiveRange(1, 3 * small.length), reason: 'size 2000');
+      expect(b, inInclusiveRange(1, 3 * large.length), reason: 'size 4000');
+      expect(b, lessThanOrEqualTo(2 * a + 64), reason: '$a then $b');
+    }
+
+    // Mutation: skip adding a superscript to `_whitespaceFreeScripts`, so
+    // every enclosing level of the nested runs rereads the text inside it.
+    test('spaced, tight and nested caret runs', () {
+      // Every caret of `x^a ` opens and closes, and each span it would close
+      // holds a space; `^a` pairs as tight superscripts.
+      expectLinear((int n) => 'x^a ' * n);
+      expectLinear((int n) => '^a' * n + '^');
+      for (final (String open, String close) in <(String, String)>[
+        ('(^a', 'a^)'),
+        ('(~a(^a', 'a^)a~)'),
+      ]) {
+        expectLinear((int n) => '${open * 30}${'x' * n}${close * 30}');
+      }
+      expect(
+        _engine.parse('(^a(^axa^)a^)').toHtml().trim(),
+        '<p>(<sup>a(<sup>axa</sup>)a</sup>)</p>',
+      );
+      expect(
+        _engine.parse('x^a x^a x^a ').toHtml().trim(),
+        '<p>x^a x^a x^a</p>',
+      );
+    });
+  });
+
   group('DebugCounterSlot', () {
     // Mutation: restore the outer counter before the inner action ends (set
     // `current = outer` ahead of `action()`), so the inner steps reach the

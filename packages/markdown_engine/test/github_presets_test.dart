@@ -50,7 +50,7 @@ const MarkdownOptions _expectedGithub = MarkdownOptions(
   footnoteLabelMatching: MarkdownFootnoteLabelMatching.normalized,
   mathSyntax: MarkdownMathSyntax.github,
   alertPlacement: MarkdownAlertPlacement.topLevel,
-  scriptRule: MarkdownScriptRule.any,
+  scriptRule: MarkdownScriptRule.tight,
   emojiSet: MarkdownEmojiSet.gemoji,
   softBreakAsHardBreak: false,
 );
@@ -325,7 +325,9 @@ void main() {
     // incremental parser keeps the document parsed under the other rule.
     test('a scriptRule change routes parseIncremental to a full reparse', () {
       const String source = 'Chemical H~a phrase~O.\n';
-      const MarkdownOptions any = MarkdownOptions();
+      const MarkdownOptions any = MarkdownOptions(
+        scriptRule: MarkdownScriptRule.any,
+      );
       final MarkdownOptions tight = any.copyWith(
         scriptRule: MarkdownScriptRule.tight,
       );

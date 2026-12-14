@@ -109,6 +109,10 @@ Literal inside code: `:tada: -- "quotes" ... HTML ==no mark== H~2~O x^2^`. No em
 
 A long code span wraps inside the column rather than widening the page: `an_extremely_long_identifier_without_any_break_opportunity_at_all_0123456789_abcdefghij`.
 
+Crossings: ==a [link in a mark](https://example.org)==, ~~==struck mark==~~, ==~~marked strike~~==, x^2*k*^, Ca^2+^, [<kbd>Ctrl</kbd> in a link](https://example.org), **bold with a hard\
+break**, [link with a soft
+break](https://example.org), and ***strong emphasis with `code`***. `x^2*k*^` is a superscript holding emphasis and `Ca^2+^` a superscript `2+` (`superscript`, read as Pandoc reads `^…^`). A spaced pair is not a script: ~a struck phrase~ is struck through, and H~2~O holds a subscript.
+
 ## 4. Links
 
 Inline [link](https://example.org), [link with title](https://example.org "The title"), reference [full][ref], [collapsed][], [shortcut], autolink <https://example.org/auto>, email autolink <someone@example.org>, bare www.example.org and https://example.org/bare extended autolinks, a [relative link](../README.md), a [fragment link](#5-lists), a link to [the custom heading id](#custom-id), and [**bold link text** with `code`](https://example.org).

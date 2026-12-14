@@ -21,6 +21,18 @@
     "corpus/github/inputs/html-tag-set-figure-first.md": {
       "changelog": "A `<figure>` whose `<figcaption>` comes before or between its other content keeps the caption at that place in `toHtml()`, plain text, rendered text, find offsets, footnote numbering and `remoteImageAddresses` (Fixed).",
       "output": "<figure>\n<figcaption>Caption first</figcaption>\n<img src=\"a.png\" alt=\"A\">\n</figure>\n<p>After.</p>\n"
+    },
+    "corpus/github/inputs/superscript-spaces-and-brackets.md": {
+      "changelog": "A single-tilde or caret span whose content holds whitespace is not a subscript or superscript in any preset; `MarkdownScriptRule.any` keeps the earlier reading (Changed).",
+      "output": "<p>Caret x<sup>2</sup>, spaced ^a b^, bracketed x^[1]^, and undefined footnote [^missing]<sup>2</sup>.</p>\n"
+    },
+    "corpus/github/inputs/tilde-spaced-strikethrough.md": {
+      "changelog": "A single-tilde or caret span whose content holds whitespace is not a subscript or superscript in any preset; `MarkdownScriptRule.any` keeps the earlier reading (Changed).",
+      "output": "<p>Single-tilde <del>a phrase</del> and <sub><strong>marked</strong></sub> alongside double-tilde <del>struck text</del>.</p>\n"
+    },
+    "corpus/spec/gfm_0.29.0_extensions.txt#18": {
+      "changelog": "A single-tilde or caret span whose content holds whitespace is not a subscript or superscript in any preset; `MarkdownScriptRule.any` keeps the earlier reading (Changed).",
+      "output": "<p>These are ~not strikethroughs.</p>\n<p>No, they are not~</p>\n<p>This <del>is ~ legit</del> isn’t ~ legit.</p>\n<p>This is not ~~~~~one~~~~~ huge strikethrough.</p>\n<p><sub>one</sub> <del>two</del> ~~~three~~~</p>\n<p>No ~mismatch~~</p>\n"
     }
   },
   "outputs": {
