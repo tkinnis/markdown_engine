@@ -279,6 +279,46 @@ final List<ShowcaseCombination> showcaseCombinations = <ShowcaseCombination>[
     'an <a name> anchor',
     (List<Object> a, Object n) => n is AnchorInlineNode && n.name != null,
   ),
+  // Figures, by where the caption sits among the figure's children.
+  ShowcaseCombination(
+    'a figure with its caption last',
+    (List<Object> a, Object n) =>
+        n is FigureBlockNode &&
+        n.hasCaption &&
+        n.children.isNotEmpty &&
+        n.captionPosition == n.children.length,
+  ),
+  ShowcaseCombination(
+    'a figure with its caption first',
+    (List<Object> a, Object n) =>
+        n is FigureBlockNode &&
+        n.hasCaption &&
+        n.children.isNotEmpty &&
+        n.captionPosition == 0,
+  ),
+  ShowcaseCombination(
+    'a figure with its caption between two blocks',
+    (List<Object> a, Object n) =>
+        n is FigureBlockNode &&
+        n.hasCaption &&
+        n.captionPosition > 0 &&
+        n.captionPosition < n.children.length,
+  ),
+  ShowcaseCombination(
+    'a figure with no caption',
+    (List<Object> a, Object n) =>
+        n is FigureBlockNode && !n.hasCaption && n.children.isNotEmpty,
+  ),
+  // A figure's HTML content resolves inside an HtmlBlockNode; Markdown
+  // content written between blank lines is a direct child block.
+  ShowcaseCombination(
+    'a figure holding Markdown content',
+    (List<Object> a, Object n) =>
+        n is FigureBlockNode &&
+        n.hasCaption &&
+        n.captionPosition == n.children.length &&
+        n.children.any(_isMarkdownImageParagraph),
+  ),
 ];
 
 /// Whether [ancestors] holds a [T].
@@ -295,6 +335,12 @@ bool _isFencedCode(Object node) =>
 /// Whether [node] is a Mermaid diagram's fenced block.
 bool _isMermaid(Object node) =>
     node is CodeBlockNode && node.isFenced && node.language == 'mermaid';
+
+/// Whether [node] is a paragraph the Markdown parser built that holds an
+/// image, not one an HTML block resolves to.
+bool _isMarkdownImageParagraph(MarkdownBlockNode node) =>
+    node is ParagraphNode &&
+    node.children.any((MarkdownInlineNode c) => c is ImageNode);
 
 /// Calls [visit] once for every block and inline node of [document], at every
 /// depth, parents before their children and children in document order.

@@ -546,8 +546,32 @@ Three nested keys: <kbd><kbd><kbd>K</kbd> inner</kbd> outer</kbd>, and <a name="
 
 <figure>
   <img src="showcase/blue.png" alt="Figure image">
-  <figcaption>A figure caption.</figcaption>
+  <figcaption>A caption written last.</figcaption>
 </figure>
+
+<figure>
+  <figcaption>A caption written <b>first</b>, with a <a href="https://example.org">link</a></figcaption>
+  <img src="showcase/gradient.png" alt="Figure with the caption first">
+</figure>
+
+<figure>
+  <img src="showcase/blue.png" alt="Before the caption">
+  <figcaption>A caption written between two images.</figcaption>
+  <img src="showcase/gradient.png" alt="After the caption">
+</figure>
+
+<figure>
+  <img src="showcase/blue.png" alt="Figure without a caption">
+</figure>
+
+<figure>
+
+![Markdown image in a figure](showcase/gradient.png)
+
+<figcaption>A caption after Markdown content.</figcaption>
+</figure>
+
+Each caption sits where it is written.
 
 Inline tags (`<abbr>`, `<mark>`, `<u>`, `<small>`, `<cite>`, `<dfn>`, `<caption>` and `<center>` need `htmlTagSet: engine`): <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>, <kbd><kbd>Cmd</kbd>+<kbd>K</kbd></kbd>, <sub>sub</sub>, <sup>sup</sup>, <mark>mark</mark>, <u>underline</u>, <del>del</del>, <ins>ins</ins>, <s>s</s>, <abbr title="HyperText Markup Language">HTML</abbr>, <small>small</small>, <q>quote</q>, <samp>samp</samp>, <var>var</var>, <cite>cite</cite>, <dfn>dfn</dfn>, <b>b</b>, <i>i</i>, <strong>strong</strong>, <em>em</em>, <code>code</code>, <a href="https://example.org">HTML link</a>, <a id="anchor-here"></a>an anchor, <span>span</span>, and <!-- a comment --> a comment.
 
