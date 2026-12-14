@@ -3,9 +3,18 @@ import 'package:meta/meta.dart';
 import 'entities.dart';
 import 'html_block_parser.dart'
     show
+        HtmlAttribute,
         HtmlAttributeBuffer,
+        HtmlElement,
+        HtmlNamespace,
+        HtmlNode,
         HtmlTagCursor,
+        HtmlTagNames,
+        HtmlText,
         HtmlTokenProfile,
+        HtmlTree,
+        copyHtmlSkippedTag,
+        htmlSkippedTagOf,
         htmlCellCloseStopTags,
         htmlCellCloseTargets,
         htmlRowCloseStopTags,
@@ -1201,6 +1210,78 @@ String _githubLowercase(String s) {
 /// no image address, while a tab in `href` is kept.
 bool githubDropsImageSource(String decodedSrc) => decodedSrc.contains('\t');
 
+/// Whether an attribute named [name] (lowercase) holds a URL, whose value
+/// [githubHtmlUrlAttributeValue] filters.
+bool isGithubHtmlUrlAttribute(String name) => switch (name) {
+  'href' || 'cite' || 'src' || 'longdesc' || 'poster' || 'srcset' => true,
+  _ => false,
+};
+
+/// The value a URL attribute named [name] (lowercase, one for which
+/// [isGithubHtmlUrlAttribute] holds) of an element named [tag] keeps after
+/// GitHub's sanitizer, from its decoded value [decoded], or `null` when the
+/// attribute is dropped: the one rule the HTML export and the tree
+/// sanitizer both read.
+///
+/// The value is kept as written, white space included, and an empty value
+/// is kept (`<a href="">`). Under [sanitizeUrls], `href` and `cite` go
+/// through [urlPolicy] and the image attributes (`src`, `longdesc`,
+/// `poster`) through [imagePolicy], a `srcset` candidate by candidate
+/// ([isAllowedSrcset]), and a value whose scheme reads only once white space
+/// or control characters are stripped from it (` https://e.com`,
+/// `java\tscript:x`) is dropped, as GitHub reads a scheme as written. An
+/// `href` that [linkFilter] refuses is dropped whatever [sanitizeUrls]
+/// says; the filter reads the value with its white space trimmed, the
+/// address a browser resolves. An `img`'s `src` that is kept loses its
+/// leading ASCII white space, and keeps the attribute with an empty value
+/// when it is then empty or holds a tab ([githubDropsImageSource]), as
+/// GitHub writes `src=""`.
+String? githubHtmlUrlAttributeValue(
+  String tag,
+  String name,
+  String decoded, {
+  required bool sanitizeUrls,
+  required MarkdownUrlPolicy urlPolicy,
+  required MarkdownUrlPolicy imagePolicy,
+  MarkdownLinkFilter? linkFilter,
+}) {
+  if (sanitizeUrls) {
+    final bool allowed = switch (name) {
+      'href' || 'cite' => urlPolicy.isAllowed(decoded),
+      'srcset' => isAllowedSrcset(decoded, imagePolicy),
+      _ => imagePolicy.isAllowed(decoded),
+    };
+    if (!allowed ||
+        (name != 'srcset' && _githubSchemeReadsOnlyStripped(decoded))) {
+      return null;
+    }
+  }
+  if (name == 'href' && linkFilter != null && !linkFilter(decoded.trim())) {
+    return null;
+  }
+  if (tag == 'img' && name == 'src') {
+    final String src = _trimLeadingAsciiWhitespace(decoded);
+    return src.isEmpty || githubDropsImageSource(src) ? '' : src;
+  }
+  return decoded;
+}
+
+/// Whether [value] has a URI scheme only once white space and control
+/// characters are stripped from it ([stripControlAndWhitespaceForUrl]), as
+/// ` https://e.com` and `java\tscript:x` do: GitHub reads the scheme of a
+/// URL attribute as written, so such a value names no scheme it allows.
+bool _githubSchemeReadsOnlyStripped(String value) =>
+    _schemeColonIndex(value) < 0 &&
+    _schemeColonIndex(stripControlAndWhitespaceForUrl(value)) >= 0;
+
+String _trimLeadingAsciiWhitespace(String s) {
+  int start = 0;
+  while (start < s.length && isHtmlAsciiWhitespace(s.codeUnitAt(start))) {
+    start++;
+  }
+  return start == 0 ? s : s.substring(start);
+}
+
 const Set<String> _githubAllowedHtmlTags = <String>{
   'h1',
   'h2',
@@ -1375,6 +1456,269 @@ bool htmlRemovesWithContent(int tagId, MarkdownGithubSurface? surface) =>
     (tagId == _videoTagId &&
         surface != null &&
         githubSurfaceFacts(surface).removesVideo);
+
+/// The tree of [tree] filtered as GitHub's sanitizer filters the tree its
+/// HTML parser builds, under [tagSet]'s allowlist and [surface]: a new
+/// tree, [tree] left as it is, whose [HtmlTree.filteredElements] says
+/// whether an element was unwrapped or removed.
+///
+/// - An element [htmlRemovesWithContent] names under [surface] is removed
+///   with its content.
+/// - An element outside [resolvedHtmlAllowedTags] of [tagSet] is unwrapped:
+///   its children take its place. A `template`'s children are its contents,
+///   so they stay in its place too. Under [MarkdownGithubSurface.comment] a
+///   `video` is kept (the file view removes it), with its `src` and
+///   `controls` attributes alone.
+/// - Attributes are filtered after the tree is built, through
+///   [isGithubAllowedHtmlAttr], so a `class` or `style` is gone before any
+///   reader sees the tree. A URL attribute ([isGithubHtmlUrlAttribute]) takes
+///   the value [githubHtmlUrlAttributeValue] gives its decoded value under
+///   [options]' URL policies, the rule the HTML export reads too, and is
+///   dropped where that gives none. An `id` or `name` stays as read: its
+///   value is converted where it is read, and its prefix written by the
+///   export.
+/// - An `a` left with neither `href` nor `name` is unwrapped.
+/// - The marker of a tag met past an HTML depth bound is filtered as an
+///   element of its tag: dropped where its tag is unwrapped, its attributes
+///   filtered by the same rules otherwise.
+///
+/// [options] is read for its URL policies alone ([MarkdownOptions.sanitizeUrls],
+/// [MarkdownOptions.urlPolicy], [MarkdownOptions.effectiveImageUrlPolicy]).
+/// Sanitizing is idempotent: a tree this returns comes back unchanged.
+HtmlTree sanitizeHtmlTree(
+  HtmlTree tree, {
+  required MarkdownHtmlTagSet tagSet,
+  required MarkdownGithubSurface surface,
+  required MarkdownOptions options,
+}) {
+  final _HtmlTreeSanitizer sanitizer = _HtmlTreeSanitizer(
+    tree.names,
+    allowedTags: resolvedHtmlAllowedTags(tagSet),
+    surface: surface,
+    options: options,
+  );
+  final HtmlElement source = tree.root;
+  final HtmlElement root = _copyOfElement(source, source.attrs);
+  sanitizer.copyChildren(source.children, root.children);
+  return HtmlTree.derived(
+    root,
+    tree.names,
+    repairs: tree.repairs,
+    filteredElements: sanitizer.filtered,
+  );
+}
+
+/// [element] with no children and [attrs] in place of its attributes, at
+/// its offsets and lines.
+HtmlElement _copyOfElement(HtmlElement element, List<HtmlAttribute> attrs) =>
+    HtmlElement(
+      element.tagId,
+      attrs,
+      namespace: element.namespace,
+      literalStart: element.literalStart,
+      literalEnd: element.literalEnd,
+      startLineDelta: element.startLineDelta,
+      endLineDelta: element.endLineDelta,
+    );
+
+/// One run of [sanitizeHtmlTree].
+final class _HtmlTreeSanitizer {
+  _HtmlTreeSanitizer(
+    this.names, {
+    required this.allowedTags,
+    required this.surface,
+    required MarkdownOptions options,
+  }) : sanitizeUrls = options.sanitizeUrls,
+       urlPolicy = options.urlPolicy,
+       imagePolicy = options.effectiveImageUrlPolicy;
+
+  final HtmlTagNames names;
+  final Set<String> allowedTags;
+  final MarkdownGithubSurface surface;
+  final bool sanitizeUrls;
+  final MarkdownUrlPolicy urlPolicy;
+  final MarkdownUrlPolicy imagePolicy;
+
+  /// Whether an element was unwrapped or removed, or a marker dropped.
+  bool filtered = false;
+
+  /// Appends the filtered copies of [nodes] to [into], in order.
+  void copyChildren(List<HtmlNode> nodes, List<HtmlNode> into) {
+    for (final HtmlNode node in nodes) {
+      switch (node) {
+        case HtmlText():
+          into.add(
+            HtmlText(
+              node.text,
+              literalStart: node.literalStart,
+              literalEnd: node.literalEnd,
+              startLineDelta: node.startLineDelta,
+              endLineDelta: node.endLineDelta,
+            ),
+          );
+        case HtmlElement():
+          _copyElement(node, into);
+        default:
+          _copyMarker(node, into);
+      }
+    }
+  }
+
+  void _copyElement(HtmlElement element, List<HtmlNode> into) {
+    final int tagId = element.tagId;
+    if (htmlRemovesWithContent(tagId, surface)) {
+      filtered = true;
+      return;
+    }
+    final String tag = _lowerNameOf(tagId);
+    if (!_keeps(tagId, tag)) {
+      filtered = true;
+      copyChildren(element.children, into);
+      return;
+    }
+    final List<HtmlAttribute> attrs = _attributes(tag, element.attrs);
+    if (tag == 'a' && !_holdsHrefOrName(attrs)) {
+      filtered = true;
+      copyChildren(element.children, into);
+      return;
+    }
+    final HtmlElement copy = _copyOfElement(element, attrs);
+    copyChildren(element.children, copy.children);
+    into.add(copy);
+  }
+
+  void _copyMarker(HtmlNode node, List<HtmlNode> into) {
+    final ({bool isEnd, int tagId, List<HtmlAttribute> attrs}) marker =
+        htmlSkippedTagOf(node)!;
+    final int tagId = marker.tagId;
+    final String tag = _lowerNameOf(tagId);
+    if (htmlRemovesWithContent(tagId, surface) || !_keeps(tagId, tag)) {
+      filtered = true;
+      return;
+    }
+    into.add(
+      copyHtmlSkippedTag(
+        node,
+        marker.isEnd ? const <HtmlAttribute>[] : _attributes(tag, marker.attrs),
+      ),
+    );
+  }
+
+  /// The name of the element of [tagId], lowercased as the allowlists are
+  /// written (an SVG element's adjusted name, `foreignObject`, among them).
+  String _lowerNameOf(int tagId) => names.nameOf(tagId).toLowerCase();
+
+  /// Whether an element of [tagId], named [tag], that is not removed stays:
+  /// the tag set allows it, or it is a `video`, which only the file view
+  /// removes.
+  bool _keeps(int tagId, String tag) =>
+      allowedTags.contains(tag) || tagId == _videoTagId;
+
+  static bool _holdsHrefOrName(List<HtmlAttribute> attrs) {
+    for (final HtmlAttribute attribute in attrs) {
+      if (attribute.name == 'href' || attribute.name == 'name') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// [attrs] of an element named [tag], filtered: the allowed ones, each
+  /// URL through its policy.
+  List<HtmlAttribute> _attributes(String tag, List<HtmlAttribute> attrs) {
+    if (attrs.isEmpty) {
+      return const <HtmlAttribute>[];
+    }
+    final List<HtmlAttribute> kept = <HtmlAttribute>[];
+    for (final HtmlAttribute attribute in attrs) {
+      final String name = attribute.name.toLowerCase();
+      final bool allowed = tag == 'video'
+          ? name == 'src' || name == 'controls'
+          : isGithubAllowedHtmlAttr(tag, name);
+      if (!allowed) {
+        continue;
+      }
+      if (!attribute.hasValue || !isGithubHtmlUrlAttribute(name)) {
+        kept.add(attribute);
+        continue;
+      }
+      final String? url = githubHtmlUrlAttributeValue(
+        tag,
+        name,
+        attribute.value,
+        sanitizeUrls: sanitizeUrls,
+        urlPolicy: urlPolicy,
+        imagePolicy: imagePolicy,
+      );
+      if (url != null) {
+        kept.add(
+          url == attribute.value
+              ? attribute
+              : HtmlAttribute(attribute.name, url),
+        );
+      }
+    }
+    return kept.isEmpty
+        ? const <HtmlAttribute>[]
+        : List<HtmlAttribute>.unmodifiable(kept);
+  }
+}
+
+/// The tag ids of `img` and `p`, which [wrapRootImagesInParagraphs] reads.
+final int _imgTagId = htmlModelTagIdOf('img');
+final int _paragraphTagId = htmlModelTagIdOf('p');
+
+/// [tree] with every `img` whose parent is the root moved into a new `p`
+/// element of its own at its place, at the image's offsets and lines, as
+/// GitHub's pipeline wraps an image left at the top level after its tag
+/// filter: the last step of the resolved-HTML pipeline, under every tag
+/// set.
+///
+/// Text beside such an image stays bare, and two images give two
+/// paragraphs. An image whose parent is any element is not wrapped: one
+/// inside a kept container, a linked image (`a > img`) and an image in a
+/// `picture`. [tree] itself is returned when it has no root image.
+HtmlTree wrapRootImagesInParagraphs(HtmlTree tree) {
+  final List<HtmlNode> children = tree.root.children;
+  bool any = false;
+  for (final HtmlNode node in children) {
+    if (_isHtmlImage(node)) {
+      any = true;
+      break;
+    }
+  }
+  if (!any) {
+    return tree;
+  }
+  final HtmlElement root = _copyOfElement(tree.root, tree.root.attrs);
+  for (final HtmlNode node in children) {
+    if (_isHtmlImage(node)) {
+      final HtmlElement paragraph = HtmlElement(
+        _paragraphTagId,
+        const <HtmlAttribute>[],
+        literalStart: node.literalStart,
+        literalEnd: node.literalEnd,
+        startLineDelta: node.startLineDelta,
+        endLineDelta: node.endLineDelta,
+      );
+      paragraph.children.add(node);
+      root.children.add(paragraph);
+    } else {
+      root.children.add(node);
+    }
+  }
+  return HtmlTree.derived(
+    root,
+    tree.names,
+    repairs: tree.repairs,
+    filteredElements: tree.filteredElements,
+  );
+}
+
+bool _isHtmlImage(HtmlNode node) =>
+    node is HtmlElement &&
+    node.tagId == _imgTagId &&
+    node.namespace == HtmlNamespace.html;
 
 const Set<String> _githubBooleanHtmlAttrs = <String>{
   'checked',
@@ -2162,52 +2506,24 @@ String sanitizeGithubHtmlFragment(
           continue;
         }
         final String decoded = attrs.valueAt(a);
-        if (lowerName == 'href' || lowerName == 'cite') {
-          final String trimmedUrl = decoded.trim();
-          if (trimmedUrl.isEmpty ||
-              (options.sanitizeUrls && !urlPolicy.isAllowed(trimmedUrl)) ||
-              (lowerName == 'href' &&
-                  linkFilter != null &&
-                  !linkFilter(trimmedUrl))) {
+        if (isGithubHtmlUrlAttribute(lowerName)) {
+          final String? url = githubHtmlUrlAttributeValue(
+            lowerTag,
+            lowerName,
+            decoded,
+            sanitizeUrls: options.sanitizeUrls,
+            urlPolicy: urlPolicy,
+            imagePolicy: imagePolicy,
+            linkFilter: linkFilter,
+          );
+          if (url == null) {
             continue;
           }
           target
             ..write(' ')
             ..write(lowerName)
             ..write('="');
-          writeEscapedHtml(target, trimmedUrl);
-          target.write('"');
-          continue;
-        }
-        if (lowerName == 'src' || lowerName == 'longdesc') {
-          final String trimmedUrl = decoded.trim();
-          if (lowerTag == 'img' &&
-              lowerName == 'src' &&
-              githubDropsImageSource(trimmedUrl)) {
-            target.write(' src=""');
-            continue;
-          }
-          if (trimmedUrl.isEmpty ||
-              (options.sanitizeUrls && !imagePolicy.isAllowed(trimmedUrl))) {
-            continue;
-          }
-          target
-            ..write(' ')
-            ..write(lowerName)
-            ..write('="');
-          writeEscapedHtml(target, trimmedUrl);
-          target.write('"');
-          continue;
-        }
-        if (lowerName == 'srcset') {
-          final String trimmedSrcset = decoded.trim();
-          if (trimmedSrcset.isEmpty ||
-              (options.sanitizeUrls &&
-                  !isAllowedSrcset(trimmedSrcset, imagePolicy))) {
-            continue;
-          }
-          target.write(' srcset="');
-          writeEscapedHtml(target, trimmedSrcset);
+          writeEscapedHtml(target, url);
           target.write('"');
           continue;
         }

@@ -140,9 +140,9 @@ const List<_Case> _cases = <_Case>[
     leadingTag: null,
   ),
   (
-    why: 'a repeated href whose first value is empty is dropped',
+    why: 'a repeated href whose first value is empty keeps the empty one',
     html: '<a href="" href="https://example.com/x">l</a>',
-    out: '<a>l</a>',
+    out: '<a href="">l</a>',
     leadingTag: null,
   ),
   // Mutation: pack the shared-name key six bits a code unit with `<<` and

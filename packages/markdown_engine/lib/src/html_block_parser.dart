@@ -9617,6 +9617,32 @@ debugHtmlSkippedTagOf(HtmlNode node) => node is _HtmlSkippedTag
       )
     : null;
 
+/// The tag of [node] when it is the marker of a tag met past an HTML depth
+/// bound: its tag id, whether it stands for an end tag, and its start tag's
+/// attributes; `null` for an element or a text.
+({bool isEnd, int tagId, List<HtmlAttribute> attrs})? htmlSkippedTagOf(
+  HtmlNode node,
+) => node is _HtmlSkippedTag
+    ? (isEnd: node.isEnd, tagId: node.tagId, attrs: node.attrs)
+    : null;
+
+/// A marker of the tag [marker] stands for, at its offsets and lines,
+/// holding [attrs] in place of its attributes: the copy [sanitizeHtmlTree]
+/// makes of a marker it keeps. [marker] is a marker ([htmlSkippedTagOf]
+/// answers it).
+HtmlNode copyHtmlSkippedTag(HtmlNode marker, List<HtmlAttribute> attrs) {
+  final _HtmlSkippedTag source = marker as _HtmlSkippedTag;
+  return _HtmlSkippedTag(
+    source.tagId,
+    attrs,
+    isEnd: source.isEnd,
+    literalStart: source.literalStart,
+    literalEnd: source.literalEnd,
+    startLineDelta: source.startLineDelta,
+    endLineDelta: source.endLineDelta,
+  );
+}
+
 /// A run of consecutive entries of one tag on [HtmlTreeBuilder]'s stack of
 /// open elements that the builder met past an HTML depth bound: it stands
 /// on the stack as [count] elements of its tag would, and creates none.
@@ -9653,9 +9679,22 @@ final class _SkippedRun extends HtmlElement {
   bool get writesMarkers => !removing && !discarded;
 }
 
-/// The tree [buildHtmlTree] builds from one HTML fragment.
+/// The tree [buildHtmlTree] builds from one HTML fragment, or a tree made
+/// from one: [sanitizeHtmlTree]'s, [replayHtmlTree]'s and
+/// [wrapRootImagesInParagraphs]'s.
 final class HtmlTree {
-  HtmlTree._(this.root, this.names, this.repairs);
+  HtmlTree._(this.root, this.names, this.repairs) : filteredElements = false;
+
+  /// A tree whose nodes are made from another tree's, named through that
+  /// tree's [names]: [repairs] are the repairs of the built tree it comes
+  /// from, and [filteredElements] says whether the sanitizer that made it
+  /// unwrapped or removed an element.
+  HtmlTree.derived(
+    this.root,
+    this.names, {
+    required this.repairs,
+    required this.filteredElements,
+  });
 
   /// The fragment's root, the `html` element HTML5's fragment parsing
   /// builds under, whose children are the fragment's nodes.
@@ -9682,6 +9721,11 @@ final class HtmlTree {
   /// The bit of [repairs] for a `table` closed by a `<table>` start tag met
   /// while it was open.
   static const int tableClosedByTableRepair = 1 << 2;
+
+  /// Whether [sanitizeHtmlTree] unwrapped or removed an element, or dropped
+  /// the marker of a tag it unwraps, when it made this tree; `false` for a
+  /// tree the builder built.
+  final bool filteredElements;
 }
 
 /// The facts on which the tree builder's rows differ: GitHub's parser, the
@@ -9767,6 +9811,94 @@ HtmlTree buildHtmlTree(
   surface: surface,
   trackSpans: trackSpans,
 ).build();
+
+/// The second pass: [sanitized], a tree [sanitizeHtmlTree] returned or
+/// one it returns unchanged, fed back through a fresh [HtmlTreeBuilder]
+/// under [facts], [budgets] and [surface] as tokens in document order,
+/// with no serialization between.
+///
+/// Each element is taken as its start tag, its children and its end tag (a
+/// void element as its start tag alone), each text as one character token
+/// with no re-tokenizing and no character reference decoded, and each
+/// marker as the start or end tag it stands for, so the past-limit rule
+/// meets it at its depth and writes its marker again. The builder drops no
+/// leading line feed after a `pre`, `listing` or `textarea` start tag: that
+/// drop is the first pass's, taken from the tokens the author wrote. Every
+/// node the replay builds in the place of one keeps that node's literal
+/// offsets and lines.
+///
+/// Where the first tree was built with no repair and nothing was filtered
+/// from it, the replay builds the same tree: the tree is a fixed point of
+/// the round trip, so [resolveHtmlTree] replays only a tree that needs it.
+HtmlTree replayHtmlTree(
+  HtmlTree sanitized, {
+  required HtmlBuilderFacts facts,
+  required MarkdownBudgets budgets,
+  required MarkdownGithubSurface? surface,
+}) => HtmlTreeBuilder(
+  '',
+  profile: HtmlTokenProfile.html5,
+  gfmTagFilter: false,
+  facts: facts,
+  budgets: budgets,
+  surface: surface,
+  trackSpans: true,
+  names: sanitized.names,
+)._replay(sanitized);
+
+/// The tree of the raw HTML fragment [html] under [options] with
+/// [MarkdownOptions.resolveHtml] on: GitHub's pipeline, in order.
+///
+/// 1. Pass 1: [buildHtmlTree] under the html5 profile and GitHub's builder
+///    row, with [MarkdownOptions.gfmTagFilter], [MarkdownOptions.budgets]
+///    and [MarkdownOptions.githubSurface].
+/// 2. [sanitizeHtmlTree] under [MarkdownOptions.htmlTagSet] and the
+///    surface.
+/// 3. Pass 2, only when pass 1 recorded a repair ([HtmlTree.repairs]) or
+///    the sanitizer unwrapped or removed an element
+///    ([HtmlTree.filteredElements]): [replayHtmlTree], then
+///    [sanitizeHtmlTree] again, which sanitizing's idempotence makes the
+///    last filter.
+/// 4. [wrapRootImagesInParagraphs].
+///
+/// [trackSpans] records each node's literal offsets and lines in pass 1,
+/// which pass 2 keeps.
+HtmlTree resolveHtmlTree(
+  String html,
+  MarkdownOptions options, {
+  bool trackSpans = false,
+}) {
+  final MarkdownGithubSurface surface = options.githubSurface;
+  final HtmlTree built = buildHtmlTree(
+    html,
+    profile: HtmlTokenProfile.html5,
+    gfmTagFilter: options.gfmTagFilter,
+    facts: HtmlBuilderFacts.github,
+    budgets: options.budgets,
+    surface: surface,
+    trackSpans: trackSpans,
+  );
+  HtmlTree tree = sanitizeHtmlTree(
+    built,
+    tagSet: options.htmlTagSet,
+    surface: surface,
+    options: options,
+  );
+  if (built.repairs != 0 || tree.filteredElements) {
+    tree = sanitizeHtmlTree(
+      replayHtmlTree(
+        tree,
+        facts: HtmlBuilderFacts.github,
+        budgets: options.budgets,
+        surface: surface,
+      ),
+      tagSet: options.htmlTagSet,
+      surface: surface,
+      options: options,
+    );
+  }
+  return wrapRootImagesInParagraphs(tree);
+}
 
 /// The insertion modes of [HtmlTreeBuilder]: the ones HTML5 reaches from
 /// a fragment in a `body` context.
@@ -10024,7 +10156,9 @@ final class HtmlTreeBuilder {
     required MarkdownBudgets budgets,
     required this.surface,
     this.trackSpans = false,
-  }) : _maxBlockDepth = budgets.maxHtmlBlockDepth,
+    HtmlTagNames? names,
+  }) : names = names ?? HtmlTagNames(),
+       _maxBlockDepth = budgets.maxHtmlBlockDepth,
        _maxInlineDepth = budgets.maxHtmlInlineDepth {
     _push(root);
   }
@@ -10054,8 +10188,10 @@ final class HtmlTreeBuilder {
   final int _maxBlockDepth;
   final int _maxInlineDepth;
 
-  /// The names of the tree's elements.
-  final HtmlTagNames names = HtmlTagNames();
+  /// The names of the tree's elements: a table of its own, or, for a
+  /// replay ([replayHtmlTree]), the table of the tree it replays, whose tag
+  /// ids the replayed nodes carry.
+  final HtmlTagNames names;
 
   /// The `html` element the fragment is built under.
   late final HtmlElement root = HtmlElement(
@@ -10212,6 +10348,13 @@ final class HtmlTreeBuilder {
   int _at = 0;
   int _atLine = 0;
 
+  /// Where the fragment ends, and on which line of it: the end markers of
+  /// the skipped entries open at the end of the parse sit there.
+  late final int _fragmentEnd = html.length;
+  late final int _fragmentEndLine = trackSpans
+      ? _countNewlinesInRange(html, 0, html.length)
+      : 0;
+
   /// Builds the fragment's tree.
   HtmlTree build() {
     // Intern the foreign names first, so every tree gives them the same ids.
@@ -10362,6 +10505,134 @@ final class HtmlTreeBuilder {
         startLine: token.startLineDelta,
         endLine: token.endLineDelta,
       );
+
+  // The replay: a tree's nodes taken as tokens ([replayHtmlTree]).
+
+  /// Builds the tree of [tree]'s nodes taken as tokens in document order,
+  /// in place of the tokenizer's: an element as its start tag, its
+  /// children and its end tag (a void element as its start tag alone), a
+  /// text as one character token, its text as it stands, and a marker as
+  /// the start or end tag it stands for. No leading line feed is dropped
+  /// after a `pre`, `listing` or `textarea`: the text is what the first
+  /// tree holds. Each token carries its node's offsets and lines, so a
+  /// node the replay builds in the place of one keeps them.
+  ///
+  /// [tree] is one [sanitizeHtmlTree] returned, or one it returns
+  /// unchanged: each of its elements and markers is of the element model,
+  /// so its tag id is the one the tokenizer gives its name, and none puts
+  /// the tokenizer in a raw-text state, since those are removed with their
+  /// content. Each element's children hold balanced markers, so every
+  /// skipped entry the replay opens is closed by the end marker the tree
+  /// holds for it, at that marker's offsets.
+  HtmlTree _replay(HtmlTree tree) {
+    _replayNodes(tree.root.children);
+    _endOfFile();
+    return HtmlTree._(root, names, _repairs);
+  }
+
+  void _replayNodes(List<HtmlNode> nodes) {
+    for (final HtmlNode node in nodes) {
+      switch (node) {
+        case HtmlText():
+          _replayText(node);
+        case _HtmlSkippedTag():
+          final _BuilderTag tag = _replayTagOf(
+            node.tagId,
+            node.attrs,
+            start: node.literalStart,
+            end: node.literalEnd,
+            startLine: node.startLineDelta,
+            endLine: node.endLineDelta,
+          );
+          if (node.isEnd) {
+            _replayEndTag(tag);
+          } else {
+            _replayStartTag(tag);
+          }
+        case HtmlElement():
+          _replayStartTag(
+            _replayTagOf(
+              node.tagId,
+              node.attrs,
+              start: node.literalStart,
+              end: node.literalEnd,
+              startLine: node.startLineDelta,
+              endLine: node.endLineDelta,
+            ),
+          );
+          if (node.namespace == HtmlNamespace.html &&
+              _htmlTagFactsOf(node.tagId) & _voidFact != 0) {
+            break;
+          }
+          _replayNodes(node.children);
+          _replayEndTag(
+            _replayTagOf(
+              node.tagId,
+              const <HtmlAttribute>[],
+              start: node.literalEnd,
+              end: node.literalEnd,
+              startLine: node.endLineDelta,
+              endLine: node.endLineDelta,
+            ),
+          );
+      }
+    }
+  }
+
+  /// The tag of a replayed node of [tagId], spanning [start] to [end].
+  _BuilderTag _replayTagOf(
+    int tagId,
+    List<HtmlAttribute> attrs, {
+    required int start,
+    required int end,
+    required int startLine,
+    required int endLine,
+  }) => _BuilderTag(
+    tagId,
+    attrs,
+    selfClosing: false,
+    start: start,
+    end: end,
+    startLine: startLine,
+    endLine: endLine,
+  );
+
+  /// Takes a replayed start tag as [_take] takes a start tag.
+  void _replayStartTag(_BuilderTag tag) {
+    _at = tag.start;
+    _atLine = tag.startLine;
+    _flushTableText();
+    _startTag(tag);
+    _lineFeedsToDrop = 0;
+  }
+
+  void _replayEndTag(_BuilderTag tag) {
+    _at = tag.start;
+    _atLine = tag.startLine;
+    _lineFeedsToDrop = 0;
+    _flushTableText();
+    _endTag(tag);
+  }
+
+  void _replayText(HtmlText node) {
+    _at = node.literalStart;
+    _atLine = node.startLineDelta;
+    _lineFeedsToDrop = 0;
+    final String text = node.text;
+    if (text.isEmpty) {
+      return;
+    }
+    _text(
+      text,
+      _SpannedHtmlToken.text(
+        text,
+        startOffset: node.literalStart,
+        endOffset: node.literalEnd,
+        startLineDelta: node.startLineDelta,
+        endLineDelta: node.endLineDelta,
+      ),
+    );
+  }
 
   /// A start tag of [tag] with no attributes, as HTML5 inserts for a tag
   /// it implies, at the start of [at].
@@ -12130,14 +12401,11 @@ final class HtmlTreeBuilder {
     // Parsing stops: every open element leaves the stack, the current node
     // first, and every skipped entry closes with an end marker at the end
     // of the fragment.
-    final int endLine = trackSpans
-        ? _countNewlinesInRange(html, 0, html.length)
-        : 0;
     for (int i = _stack.length - 1; i > 0; i--) {
       final HtmlElement entry = _stack[i];
       if (entry is _SkippedRun) {
         while (entry._open) {
-          _popSkippedUnit(entry, at: html.length, atLine: endLine);
+          _popSkippedUnit(entry, at: _fragmentEnd, atLine: _fragmentEndLine);
         }
       } else {
         _closed(entry);
