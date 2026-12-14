@@ -212,6 +212,7 @@ final class StreamingMarkdownController {
       remoteImageAddresses: const <String>[],
       normalizedSource: '',
       html: '',
+      omittedFrom: null,
     );
   }
 
@@ -1813,6 +1814,7 @@ final class StreamingMarkdownController {
       frontmatter: _frontmatter,
       hasBlocks: _settledBlocks.isNotEmpty || _activeBlocks.isNotEmpty,
       undefinedFootnoteReferences: _buildStreamingUndefinedFootnotes(),
+      omittedRest: null,
     );
   }
 
@@ -1899,6 +1901,7 @@ final class StreamingMarkdownController {
         hasBlocks: _settledBlocks.isNotEmpty || _activeBlocks.isNotEmpty,
         undefinedFootnoteReferences: _buildStreamingUndefinedFootnotes(),
         normalizedSource: newNorm,
+        omittedRest: null,
       );
     }
     _notifyListeners();
@@ -1999,6 +2002,7 @@ final class StreamingMarkdownController {
         remoteImageAddresses: const <String>[],
         normalizedSource: '',
         html: '',
+        omittedFrom: null,
       );
       _notifyListeners();
       return _currentDocument;
@@ -2146,6 +2150,7 @@ final class StreamingMarkdownController {
       totalBlockCount: table == null ? 0 : totBlocks,
       inlineTokenCount: table == null ? 0 : totTokens,
       expandedOutputBytes: table == null ? 0 : totBytes,
+      omittedFrom: null,
     );
     _notifyListeners();
     return _currentDocument;
@@ -2169,6 +2174,7 @@ final class StreamingMarkdownController {
       remoteImageAddresses: const <String>[],
       normalizedSource: '',
       html: '',
+      omittedFrom: null,
     );
     _notifyListeners();
   }
@@ -3381,6 +3387,7 @@ final class StreamingMarkdownController {
         remoteImageAddresses: const <String>[],
         normalizedSource: '',
         html: '',
+        omittedFrom: null,
       );
       return;
     }
@@ -3427,6 +3434,7 @@ final class StreamingMarkdownController {
       remoteImageAddresses: const <String>[],
       normalizedSource: fullNormOverride,
       html: '',
+      omittedFrom: null,
     );
   }
 }

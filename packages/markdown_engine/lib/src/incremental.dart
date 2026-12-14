@@ -798,6 +798,8 @@ final class IncrementalMarkdownParser {
       totalBlockCount: nextBlockCount,
       expandedOutputBytes: nextExpandedBytes,
       inlineTokenCount: nextTokenCount,
+      // Every edit that can reach the block budget takes the full parse.
+      omittedFrom: null,
     );
 
     return IncrementalParseResult._(
@@ -910,6 +912,7 @@ final class IncrementalMarkdownParser {
       totalBlockCount: phase1.totalBlockCount,
       expandedOutputBytes: phase2.expandedOutputBytes,
       inlineTokenCount: phase2.totalTokens,
+      omittedFrom: phase1.omittedFrom,
     );
     return IncrementalParseResult._(
       document: resolved,
@@ -1174,6 +1177,7 @@ MarkdownDocument _rewrapUnchangedDocument({
     totalBlockCount: documentTotalBlockCount(prevDoc),
     expandedOutputBytes: documentExpandedOutputBytes(prevDoc),
     inlineTokenCount: documentInlineTokenCount(prevDoc),
+    omittedFrom: documentOmittedFrom(prevDoc),
   );
 }
 

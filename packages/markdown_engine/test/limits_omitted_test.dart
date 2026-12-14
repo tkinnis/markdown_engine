@@ -1,10 +1,18 @@
-// What the HTML tree builder does with what lies past the HTML depth
-// bounds: the past-limit rule's skipped entries on the one ordered stack,
-// their markers, and the entries removed together with their content.
+// What the limits leave out and how the result says so: under maxBlocks
+// the document is a prefix of the source and its omitted rest spans the
+// remainder from the first line the budget left out; past the HTML depth
+// bounds the HTML tree builder applies the past-limit rule, with skipped
+// entries on the one ordered stack, their markers, and the entries removed
+// together with their content.
 //
 // Each test names the mutation that fails it.
-import 'package:markdown_engine/markdown_engine.dart'
-    show MarkdownBudgets, MarkdownGithubSurface;
+import 'dart:typed_data';
+
+import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/block_parser.dart'
+    show Phase1Result, parseBlocksWithConvergence, parseNormalizedBlocks;
+import 'package:markdown_engine/src/document.dart'
+    show createFrozenDocument, replaceDocumentBlocks;
 import 'package:markdown_engine/src/html_block_parser.dart'
     show
         HtmlBuilderFacts,
@@ -16,6 +24,8 @@ import 'package:markdown_engine/src/html_block_parser.dart'
         buildHtmlTree,
         debugHtmlSkippedTagOf,
         htmlTagNameOf;
+import 'package:markdown_engine/src/resumable_boundaries.dart'
+    show ResumableBoundaryTable;
 import 'package:test/test.dart';
 
 import 'support/html_tree_dump.dart';
@@ -142,6 +152,196 @@ List<String> _unbalanced(HtmlTree tree) {
 
 /// Whether some text of [tree] holds [word].
 bool _holds(HtmlTree tree, String word) => _words(tree).contains(word);
+
+MarkdownEngine _engine(int maxBlocks) => MarkdownEngine(
+  defaultOptions: MarkdownOptions(
+    budgets: MarkdownBudgets(maxBlocks: maxBlocks),
+  ),
+);
+
+String _rendered(MarkdownDocument doc) =>
+    doc.toPlainText(style: MarkdownTextStyle.rendered);
+
+/// The source line number (1-based) that starts at normalized offset
+/// [offset] of [normalized].
+int _lineAt(String normalized, int offset) =>
+    '\n'.allMatches(normalized.substring(0, offset)).length + 1;
+
+/// The normalized text of [source]: CRLF and lone CR read as LF.
+String _normalized(String source) =>
+    source.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+
+/// The line of the last character of [normalized]: the end line of a span
+/// that reaches its end.
+int _endLineOf(String normalized) {
+  final int newlines = '\n'.allMatches(normalized).length;
+  return normalized.endsWith('\n') ? newlines : newlines + 1;
+}
+
+/// The block children of [block], list items included, in document order.
+List<MarkdownBlockNode> _childBlocks(MarkdownBlockNode block) =>
+    switch (block) {
+      BlockQuoteNode() => block.children,
+      AlertNode() => block.children,
+      ListNode() => block.items,
+      ListItemNode() => block.children,
+      DetailsBlockNode() => block.children,
+      AlignedBlockNode() => block.children,
+      FigureBlockNode() => block.children,
+      FootnoteDefinitionNode() => block.children,
+      FootnoteSectionNode() => block.definitions,
+      DefinitionListNode() => <MarkdownBlockNode>[
+        for (final DefinitionGroup group in block.groups)
+          for (final List<MarkdownBlockNode> body in group.definitions) ...body,
+      ],
+      _ => const <MarkdownBlockNode>[],
+    };
+
+/// One line per block of [blocks], nested blocks after their container:
+/// its depth, type, id and span.
+List<String> _blockTree(List<MarkdownBlockNode> blocks) {
+  final List<String> out = <String>[];
+  void walk(List<MarkdownBlockNode> list, int depth) {
+    for (final MarkdownBlockNode block in list) {
+      final SourceSpan s = block.span;
+      out.add(
+        '$depth ${block.runtimeType} ${block.blockId} '
+        '${s.startOffset}..${s.endOffset} L${s.startLine}..L${s.endLine}',
+      );
+      walk(_childBlocks(block), depth + 1);
+    }
+  }
+
+  walk(blocks, 0);
+  return out;
+}
+
+/// Expects [doc] to be the parse of its raw source cut where its omitted
+/// rest starts: the same blocks, ids and spans at every depth, the same
+/// HTML and the same rendered text. No kept block reaches the rest.
+void _expectPrefixOracle(MarkdownEngine engine, MarkdownDocument doc) {
+  final SourceSpan rest = doc.omittedRest!;
+  final String prefix = doc.source.substring(
+    0,
+    doc.sourceOffsetOf(rest.startOffset),
+  );
+  final MarkdownDocument cut = engine.parse(prefix);
+  const String reason =
+      'the document is the parse of the source before its '
+      'rest';
+  expect(_blockTree(doc.blocks), _blockTree(cut.blocks), reason: reason);
+  expect(doc.toHtml(), cut.toHtml(), reason: reason);
+  expect(_rendered(doc), _rendered(cut), reason: reason);
+  for (final String line in _blockTree(doc.blocks)) {
+    final int end = int.parse(RegExp(r'\.\.(\d+) L').firstMatch(line)![1]!);
+    expect(end, lessThanOrEqualTo(rest.startOffset), reason: line);
+  }
+}
+
+/// Expects [doc]'s omitted rest to start at normalized [offset] on [line]
+/// and to end at the end of the normalized source.
+void _expectRest(
+  MarkdownDocument doc, {
+  required int offset,
+  required int line,
+}) {
+  final String norm = _normalized(doc.source);
+  expect(
+    doc.omittedRest,
+    SourceSpan(
+      startOffset: offset,
+      endOffset: norm.length,
+      startLine: line,
+      endLine: _endLineOf(norm),
+    ),
+  );
+}
+
+/// One line-loop case: [source] under `maxBlocks: [maxBlocks]`, its rest
+/// starting at the line that begins with [restLine].
+final class _Case {
+  const _Case(this.name, this.source, this.maxBlocks, this.restLine);
+
+  final String name;
+  final String source;
+  final int maxBlocks;
+  final String restLine;
+}
+
+// Each refusal-site case refuses inside an open container (or, for the
+// list, two blocks at one slot left), so the loop never stops on the block
+// count before the refused line. Recording the line where the loop stops
+// instead of the refused line moves every start one line or more on.
+const List<_Case> _siteCases = <_Case>[
+  _Case('block quote', '> a\n> > b\n> c\n\nafter\n', 2, '> > b'),
+  _Case('ATX heading', '> a\n> # H\n\nafter\n', 2, '> # H'),
+  _Case('indented code', '> a\n>\n>     code\n\nafter\n', 2, '>     code'),
+  _Case('paragraph', '> a\n>\n> b\n\nafter\n', 2, '> b'),
+  _Case('fenced code', '> a\n> ```\n> x\n> ```\n\nafter\n', 2, '> ```'),
+  _Case('footnote definition', '> a\n> [^1]: note\n\nafter\n', 2, '> [^1]'),
+  _Case('thematic break', '> a\n> ***\n\nafter\n', 2, '> ***'),
+  _Case(
+    'list (two blocks, one slot left)',
+    'p1\n- a\n- b\n\nafter\n',
+    2,
+    '- a',
+  ),
+  _Case(
+    'setext heading text refused as a paragraph',
+    '> a\n>\n> Title\n> =====\n\nafter\n',
+    2,
+    '> Title',
+  ),
+  _Case('HTML block', '> a\n> <div>\n> x\n> </div>\n\nafter\n', 2, '> <div>'),
+  _Case('display math', '> a\n>\n> \$\$\n> x\n> \$\$\n\nafter\n', 2, '> \$\$'),
+];
+
+// A refused line drops whatever it opened before the refusal and leaves
+// the containers it continued as they were before it. Mutation: keep the
+// blocks the refused line opened, or the ends it gave the containers it
+// continued, or the block count and ids it took (the definition pass then
+// refuses the list, or numbers it past the parse of the source before the
+// line); each case's block tree or HTML reddens against that parse.
+const List<_Case> _droppedLineCases = <_Case>[
+  _Case('a quote the refused line opened', 'p\n> # h\n\nafter\n', 2, '> # h'),
+  _Case('a list the refused line opened', 'p\n- x\n\nafter\n', 3, '- x'),
+  _Case(
+    'a footnote definition the refused line opened',
+    'p[^1]\n\n[^1]: > # h\n\nafter\n',
+    3,
+    '[^1]: >',
+  ),
+  _Case(
+    'a lazy line before the refused line',
+    '> a\nb\n> # h\n\nafter\n',
+    2,
+    '> # h',
+  ),
+  _Case(
+    'a list item the refused line added to its list',
+    '- a\n\n- > # h\n\nafter\n',
+    5,
+    '- > # h',
+  ),
+  _Case(
+    'a quote the refused line opened after a blank line in an item',
+    '- a\n\n  > # h\n\nafter\n',
+    4,
+    '  > # h',
+  ),
+  _Case(
+    'a definition list before the refused line',
+    'Term\n: d1\n: d2\n\n> # h\n\nafter\n',
+    2,
+    '> # h',
+  ),
+  _Case(
+    'a list item continued past a blank line',
+    '- a\n\n  b\n\n  c\n\nafter\n',
+    3,
+    '  b',
+  ),
+];
 
 void main() {
   group('past-limit rule, tree', () {
@@ -768,6 +968,355 @@ void main() {
           );
         }
       }
+    });
+  });
+
+  group('maxBlocks rest', () {
+    // Mutation: record where the loop stops instead of the refused line;
+    // (b) reddens, since the loop stops on the blank line 6 and the first
+    // text past it is `after` on line 7, while the refused `> q3` is line 5.
+    test('a top-level stop and a refusal inside a quote', () {
+      final MarkdownEngine three = _engine(3);
+      const String a = '# H\n\np1\n\np2\n\np3\n';
+      final MarkdownDocument docA = three.parse(a);
+      expect(docA.blocks.length, 3);
+      expect(_rendered(docA), _rendered(three.parse('# H\n\np1\n\np2\n')));
+      _expectRest(docA, offset: 13, line: 7);
+      expect(docA.omittedRest!.endOffset, a.length);
+      expect(docA.omittedRest!.endLine, 7);
+      _expectPrefixOracle(three, docA);
+
+      const String b = '> q1\n>\n> q2\n>\n> q3\n\nafter\n';
+      final MarkdownDocument docB = three.parse(b);
+      expect(docB.blocks.single, isA<BlockQuoteNode>());
+      _expectRest(docB, offset: 14, line: 5);
+      expect(docB.omittedRest!.endLine, 7);
+      _expectPrefixOracle(three, docB);
+    });
+
+    // Mutation: derive the fact from the budget flag, which a stop sets
+    // whatever follows; (c) reddens, since only blank lines follow.
+    test('only blank lines past the stop omit nothing', () {
+      final MarkdownDocument doc = _engine(
+        3,
+      ).parse('# H\n\np1\n\np2\n\n\n \t\n');
+      expect(doc.blocks.length, 3);
+      expect(doc.omittedRest, isNull);
+    });
+
+    // Mutation: record the stop line (line 6, blank) instead of scanning to
+    // the first line with text; the start reddens.
+    test('blank lines then text: the rest starts at the line of the text', () {
+      final MarkdownEngine three = _engine(3);
+      const String source = '# H\n\np1\n\np2\n\n\n  x\n';
+      final MarkdownDocument doc = three.parse(source);
+      _expectRest(doc, offset: 14, line: 8);
+      _expectPrefixOracle(three, doc);
+    });
+
+    for (final _Case c in _siteCases) {
+      // Mutation: record the stop line instead of the refused line; every
+      // case reddens, since the loop stops on the line after the refusal.
+      test('refusal site: ${c.name}', () {
+        final MarkdownEngine engine = _engine(c.maxBlocks);
+        final MarkdownDocument doc = engine.parse(c.source);
+        final int offset = c.source.indexOf(c.restLine);
+        expect(offset, greaterThan(0));
+        _expectRest(doc, offset: offset, line: _lineAt(c.source, offset));
+        _expectPrefixOracle(engine, doc);
+      });
+    }
+
+    for (final _Case c in _droppedLineCases) {
+      test('refused line: ${c.name}', () {
+        final MarkdownEngine engine = _engine(c.maxBlocks);
+        final MarkdownDocument doc = engine.parse(c.source);
+        final int offset = c.source.indexOf(c.restLine);
+        expect(offset, greaterThan(0));
+        _expectRest(doc, offset: offset, line: _lineAt(c.source, offset));
+        _expectPrefixOracle(engine, doc);
+        expect(
+          doc.blockPathAtLine(doc.omittedRest!.startLine),
+          isNot(
+            contains(
+              predicate<MarkdownBlockNode>(
+                (MarkdownBlockNode b) =>
+                    b.span.endLine >= doc.omittedRest!.startLine,
+              ),
+            ),
+          ),
+        );
+      });
+    }
+
+    // Each line loop records the rest itself: the loop that records no
+    // boundaries, the one that does, and the one an incremental edit runs
+    // to convergence. Mutations: drop the first-text-line scan at one
+    // loop's stop, or the line position one loop sets before it
+    // incorporates a line; that loop's stop case or refusal case reddens
+    // (a refusal with no position recorded falls to the stop scan, which
+    // names `after` on line 7).
+    test('every line loop records the rest', () {
+      const String stop = '# H\n\np1\n\np2\n\n\n  x\n';
+      const String refusal = '> q1\n>\n> q2\n>\n> q3\n\nafter\n';
+      final MarkdownOptions options = MarkdownOptions(
+        budgets: MarkdownBudgets(maxBlocks: 3),
+      );
+      final Map<String, Phase1Result Function(String)> loops =
+          <String, Phase1Result Function(String)>{
+            'no boundaries': (String source) =>
+                parseNormalizedBlocks(source, options, recordBoundaries: false),
+            'boundaries': (String source) =>
+                parseNormalizedBlocks(source, options),
+            'convergence': (String source) => parseBlocksWithConvergence(
+              newNorm: source,
+              options: options,
+              resumeOffset: 0,
+              resumeLine: 1,
+              minConvergeNewOffset: 0,
+              offsetDelta: 0,
+              prevBoundaries: ResumableBoundaryTable.flat(Int32List(0), 0),
+              idPrefix: '',
+            ).phase1,
+          };
+      for (final MapEntry<String, Phase1Result Function(String)> loop
+          in loops.entries) {
+        expect(loop.value(stop).omittedFrom, (
+          offset: 14,
+          line: 8,
+          lineCount: 8,
+        ), reason: loop.key);
+        expect(loop.value(refusal).omittedFrom, (
+          offset: 14,
+          line: 5,
+          lineCount: 7,
+        ), reason: loop.key);
+      }
+    });
+
+    // Mutation: slice the raw source with the normalized offset; the CRLF
+    // oracle reddens (the cut lands six units early, inside `p2`).
+    test('CRLF and BOM sources count the rest as spans count offsets', () {
+      final MarkdownEngine three = _engine(3);
+      const String crlf = '# H\r\n\r\np1\r\n\r\np2\r\n\r\np3\r\n';
+      final MarkdownDocument crlfDoc = three.parse(crlf);
+      _expectRest(crlfDoc, offset: 13, line: 7);
+      expect(crlfDoc.sourceOffsetOf(crlfDoc.omittedRest!.startOffset), 19);
+      _expectPrefixOracle(three, crlfDoc);
+
+      const String bom = '﻿# H\n\np1\n\np2\n\np3\n';
+      final MarkdownDocument bomDoc = three.parse(bom);
+      _expectRest(bomDoc, offset: 14, line: 7);
+      _expectPrefixOracle(three, bomDoc);
+
+      const String both = '﻿# H\r\n\r\np1\r\n\r\np2\r\n\r\np3';
+      final MarkdownDocument bothDoc = three.parse(both);
+      _expectRest(bothDoc, offset: 14, line: 7);
+      expect(bothDoc.omittedRest!.endOffset, 16);
+      _expectPrefixOracle(three, bothDoc);
+    });
+
+    // Mutation: keep the split's fall-through (return false on the
+    // refusal), so the delimiter row joins the paragraph: its span reaches
+    // line 5 and the oracle text gains `|---|`.
+    test('a refused table split leaves the paragraph before the delimiter '
+        'row', () {
+      final MarkdownEngine two = _engine(2);
+      const String source = 'a\n\nx\n| h |\n|---|\n| c |\n\nmore\n';
+      final MarkdownDocument doc = two.parse(source);
+      expect(doc.blocks.length, 2);
+      final MarkdownBlockNode para = doc.blocks[1];
+      expect(para, isA<ParagraphNode>());
+      expect(para.span.startLine, 3);
+      expect(para.span.endLine, 4);
+      expect(para.span.endOffset, 11);
+      _expectRest(doc, offset: 11, line: 5);
+      _expectPrefixOracle(two, doc);
+    });
+
+    // Mutation: record nothing where the frontmatter is dropped; the loop
+    // stop then records line 4 (`# H`), not the frontmatter's start.
+    test('a frontmatter dropped at maxBlocks 0 starts the rest', () {
+      final MarkdownEngine none = _engine(0);
+      const String source = '---\na: 1\n---\n# H\n';
+      final MarkdownDocument doc = none.parse(source);
+      expect(doc.blocks, isEmpty);
+      _expectRest(doc, offset: 0, line: 1);
+      _expectPrefixOracle(none, doc);
+
+      final MarkdownDocument bomDoc = none.parse('﻿$source');
+      expect(bomDoc.blocks, isEmpty);
+      expect(bomDoc.omittedRest!.startLine, 1);
+      _expectPrefixOracle(none, bomDoc);
+    });
+
+    // Mutation: record nothing at the top-level slot cut; the line loop
+    // admits both blocks (the frontmatter takes no block count), so no
+    // other site records and the fact is null.
+    test('the first top-level slot past the budget starts the rest', () {
+      final MarkdownEngine two = _engine(2);
+      const String source = '---\na: 1\n---\n# H\n\np1\n';
+      final MarkdownDocument doc = two.parse(source);
+      expect(doc.blocks.length, 2);
+      _expectRest(doc, offset: source.indexOf('p1'), line: 6);
+      _expectPrefixOracle(two, doc);
+    });
+
+    // Mutation: pass no fact at the incremental fallback's full parse;
+    // every edit whose result has a rest reddens.
+    test('incremental edits across maxBlocks equal a full parse', () {
+      final MarkdownEngine three = _engine(3);
+      final IncrementalMarkdownParser incremental = IncrementalMarkdownParser(
+        engine: three,
+      );
+      // [sameIds]: the edit kept every block id a full parse gives, so the
+      // documents compare equal as a whole; an edit that removes a block
+      // carries the later blocks' ids, which a full parse numbers afresh.
+      void expectSame(
+        IncrementalParseResult result,
+        String source, {
+        bool sameIds = true,
+      }) {
+        final MarkdownDocument full = three.parse(source);
+        expect(result.document.omittedRest, full.omittedRest, reason: source);
+        expect(
+          result.document.toJson()['omittedRest'],
+          full.toJson()['omittedRest'],
+          reason: source,
+        );
+        expect(result.document.toHtml(), full.toHtml(), reason: source);
+        expect(_rendered(result.document), _rendered(full), reason: source);
+        if (sameIds) {
+          expect(result.document, full, reason: source);
+        }
+      }
+
+      const String fits = '# H\n\np1\n\np2\n';
+      final IncrementalParseResult r0 = incremental.parseIncremental(fits);
+      expect(r0.document.omittedRest, isNull);
+
+      // Adding the block past the budget.
+      const String over = '# H\n\np1\n\np2\n\np3\n';
+      final IncrementalParseResult r1 = incremental.parseIncremental(
+        over,
+        previousResult: r0,
+        edit: const MarkdownTextEdit(
+          startOffset: fits.length,
+          oldEndOffset: fits.length,
+          newEndOffset: over.length,
+        ),
+      );
+      expect(r1.document.omittedRest, isNotNull);
+      expectSame(r1, over);
+
+      // Removing a block so the rest fits.
+      const String fitsAgain = '# H\n\np2\n\np3\n';
+      final IncrementalParseResult r2 = incremental.parseIncremental(
+        fitsAgain,
+        previousResult: r1,
+        edit: const MarkdownTextEdit(
+          startOffset: 5,
+          oldEndOffset: 9,
+          newEndOffset: 5,
+        ),
+      );
+      expect(r2.document.omittedRest, isNull);
+      expectSame(r2, fitsAgain, sameIds: false);
+
+      // A list, two blocks, with one slot left.
+      const String two = 'p1\n\np2\n';
+      final IncrementalParseResult r3 = incremental.parseIncremental(two);
+      const String listed = 'p1\n\np2\n\n- a\n';
+      final IncrementalParseResult r4 = incremental.parseIncremental(
+        listed,
+        previousResult: r3,
+        edit: const MarkdownTextEdit(
+          startOffset: two.length,
+          oldEndOffset: two.length,
+          newEndOffset: listed.length,
+        ),
+      );
+      expect(r4.document.omittedRest!.startLine, 5);
+      expectSame(r4, listed);
+
+      // An edit before the rest of a document that keeps it.
+      const String edited = '# Heading\n\np1\n\np2\n\np3\n';
+      final IncrementalParseResult r5 = incremental.parseIncremental(
+        edited,
+        previousResult: r1,
+        edit: const MarkdownTextEdit(
+          startOffset: 3,
+          oldEndOffset: 3,
+          newEndOffset: 9,
+        ),
+      );
+      expect(r5.document.omittedRest!.startOffset, 19);
+      expectSame(r5, edited);
+
+      // An edit that leaves the normalized source as it is (a line feed
+      // written as CRLF) keeps the previous document's rest. Mutation: pass
+      // no fact where the unchanged document is rewrapped; this reddens.
+      const String crlf = '# H\r\n\np1\n\np2\n\np3\n';
+      final IncrementalParseResult r6 = incremental.parseIncremental(
+        crlf,
+        previousResult: r1,
+        edit: const MarkdownTextEdit(
+          startOffset: 3,
+          oldEndOffset: 3,
+          newEndOffset: 4,
+        ),
+      );
+      expect(r6.document.omittedRest!.startOffset, 13);
+      expectSame(r6, crlf);
+    });
+
+    // Mutation: write `omittedRest` always (null when unset); the document
+    // with no rest reddens.
+    test('toJson writes the rest exactly when it is set', () {
+      final MarkdownEngine three = _engine(3);
+      final Map<String, Object?> cut = three
+          .parse('# H\n\np1\n\np2\n\np3\n')
+          .toJson();
+      expect(cut['omittedRest'], <String, Object?>{
+        'startOffset': 13,
+        'startLine': 7,
+      });
+      final Map<String, Object?> whole = three
+          .parse('# H\n\np1\n\np2\n')
+          .toJson();
+      expect(whole.containsKey('omittedRest'), isFalse);
+    });
+
+    // Mutation: leave the rest out of `==`; the two documents compare
+    // equal.
+    test('documents that differ only in the rest are not equal', () {
+      final MarkdownEngine three = _engine(3);
+      const String source = '# H\n\np1\n\np2\n\np3\n';
+      final MarkdownDocument cut = three.parse(source);
+      MarkdownDocument build({required bool withRest}) => createFrozenDocument(
+        source: source,
+        options: cut.options,
+        blocks: cut.blocks,
+        normalizedSource: source,
+        omittedFrom: withRest ? (offset: 13, line: 7, lineCount: 7) : null,
+      );
+      final MarkdownDocument withRest = build(withRest: true);
+      final MarkdownDocument without = build(withRest: false);
+      expect(withRest.omittedRest, cut.omittedRest);
+      expect(without.omittedRest, isNull);
+      expect(withRest == without, isFalse);
+      expect(withRest, build(withRest: true));
+      expect(withRest.hashCode, build(withRest: true).hashCode);
+
+      // Mutation: pass no fact where a document's blocks are replaced; the
+      // copy loses its rest.
+      final MarkdownDocument copy = replaceDocumentBlocks(
+        cut,
+        blocks: List<MarkdownBlockNode>.of(cut.blocks),
+      );
+      expect(identical(copy, cut), isFalse);
+      expect(copy.omittedRest, cut.omittedRest);
+      expect(copy, cut);
     });
   });
 }

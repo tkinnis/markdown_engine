@@ -42,6 +42,7 @@ final class MarkdownEngine {
         normalizedSource: '',
         html: '',
         resumableBoundaries: emptyDocResumableBoundaries,
+        omittedFrom: null,
       );
     }
 
@@ -71,6 +72,7 @@ final class MarkdownEngine {
       totalBlockCount: phase1.totalBlockCount,
       expandedOutputBytes: phase2.expandedOutputBytes,
       inlineTokenCount: phase2.totalTokens,
+      omittedFrom: phase1.omittedFrom,
     );
   }
 

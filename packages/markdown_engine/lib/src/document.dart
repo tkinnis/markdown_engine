@@ -202,6 +202,37 @@ final class MarkdownDocument {
   /// Whether the document contains no parsed block content.
   bool get isEmpty => _blocks.isEmpty;
 
+  /// The source `MarkdownBudgets.maxBlocks` left out of [blocks]: from the
+  /// start of the first omitted line to the end of the source, or `null`
+  /// when the budget refused nothing.
+  ///
+  /// Under `maxBlocks` the document is the parse of the source before this
+  /// span: the same blocks with the same spans at every depth, so no block
+  /// reaches into it. Its offsets and lines are those of every other [SourceSpan],
+  /// in the normalized source (a CRLF pair read as one line feed, a leading
+  /// byte-order mark counted); [sourceOffsetOf] maps them to [source]. Its
+  /// start is the start of a line that holds text, or the start of a
+  /// dropped frontmatter block.
+  SourceSpan? get omittedRest {
+    final _DocumentTotals? totals = _totals;
+    if (totals == null || totals.restOffset < 0) {
+      return null;
+    }
+    return totals._restSpan ??= SourceSpan(
+      startOffset: totals.restOffset,
+      endOffset: _normDeferred
+          ? normalizedOffsetOf(
+              _sourceDeferred ? _lazy!.sourceLength : _source.length,
+            )
+          : _normalizedSource.length,
+      startLine: totals.restLine,
+      endLine: totals.restEndLine,
+    );
+  }
+
+  /// The normalized offset [omittedRest] starts at, or -1 when it is null.
+  int get _restOffset => _totals?.restOffset ?? -1;
+
   static void _consumeFacet(Object? _) {}
 
   /// Eagerly materializes the document metadata and AST fields selected by
@@ -397,8 +428,14 @@ final class MarkdownDocument {
   Map<String, Object?> toJson() {
     final List<MarkdownOutlineItem> resolvedOutline = outline;
     final List<String> resolvedRemoteImages = remoteImageAddresses;
+    final SourceSpan? rest = omittedRest;
     return <String, Object?>{
       'blockCount': _blocks.length,
+      if (rest != null)
+        'omittedRest': <String, Object?>{
+          'startOffset': rest.startOffset,
+          'startLine': rest.startLine,
+        },
       if (frontmatter != null)
         'frontmatter': <String, Object?>{
           'format': frontmatter!.format,
@@ -445,7 +482,8 @@ final class MarkdownDocument {
           _listEquals(remoteImageAddresses, other.remoteImageAddresses) &&
           _mapEquals(_linkDefinitions, other._linkDefinitions) &&
           _mapEquals(_abbreviations, other._abbreviations) &&
-          _html == other._html;
+          _html == other._html &&
+          _restOffset == other._restOffset;
 
   @override
   int get hashCode => Object.hash(
@@ -469,6 +507,7 @@ final class MarkdownDocument {
       ),
     ),
     _html,
+    _restOffset,
   );
 
   @override
@@ -618,23 +657,59 @@ void _writeCrIndexExpando(MarkdownDocument doc, _CrOffsetIndex index) {
   }
 }
 
+/// Where the source a parse's `MarkdownBudgets.maxBlocks` left out starts:
+/// the normalized `offset` and the 1-based `line` of the first omitted line,
+/// and `lineCount`, the line of the source's last character (the end line of
+/// [MarkdownDocument.omittedRest]).
+typedef DocumentRestStart = ({int offset, int line, int lineCount});
+
 /// The incremental bookkeeping of a parsed [MarkdownDocument]: its resumable
-/// boundary table and its exact block, expanded-byte, and inline-token
-/// totals.
+/// boundary table, its exact block, expanded-byte, and inline-token totals,
+/// and where its omitted rest starts.
 final class _DocumentTotals {
-  const _DocumentTotals({
+  _DocumentTotals({
     required this.resumableBoundaries,
     required this.budgetHit,
     required this.totalBlockCount,
     required this.expandedOutputBytes,
     required this.inlineTokenCount,
-  });
+    required DocumentRestStart? omittedFrom,
+  }) : restOffset = omittedFrom?.offset ?? -1,
+       restLine = omittedFrom?.line ?? 0,
+       restEndLine = omittedFrom?.lineCount ?? 0;
+
+  /// The totals of a streaming snapshot, which keeps only the omitted rest
+  /// it was given.
+  _DocumentTotals.streamedRest(SourceSpan rest)
+    : resumableBoundaries = null,
+      budgetHit = false,
+      totalBlockCount = 0,
+      expandedOutputBytes = 0,
+      inlineTokenCount = 0,
+      restOffset = rest.startOffset,
+      restLine = rest.startLine,
+      restEndLine = rest.endLine,
+      _restSpan = rest;
 
   final ResumableBoundaryTable? resumableBoundaries;
   final bool budgetHit;
   final int totalBlockCount;
   final int expandedOutputBytes;
   final int inlineTokenCount;
+
+  /// The normalized offset where the omitted rest starts, or -1 when the
+  /// parse omitted nothing.
+  final int restOffset;
+
+  /// The line where the omitted rest starts (0 when [restOffset] is -1).
+  final int restLine;
+
+  /// The line of the source's last character, the omitted rest's end line
+  /// (0 when [restOffset] is -1).
+  final int restEndLine;
+
+  /// [MarkdownDocument.omittedRest], built on its first read.
+  SourceSpan? _restSpan;
 }
 
 final class _DocumentLazyState {
@@ -775,6 +850,7 @@ MarkdownDocument createFrozenDocument({
   int totalBlockCount = 0,
   int expandedOutputBytes = 0,
   int inlineTokenCount = 0,
+  required DocumentRestStart? omittedFrom,
 }) {
   final List<MarkdownBlockNode> resolvedBlocks = blocks ?? emptyFrozenBlockList;
   final bool lazyOutline = outline == null && resolvedBlocks.isNotEmpty;
@@ -801,7 +877,8 @@ MarkdownDocument createFrozenDocument({
             !budgetHit &&
             totalBlockCount == 0 &&
             expandedOutputBytes == 0 &&
-            inlineTokenCount == 0
+            inlineTokenCount == 0 &&
+            omittedFrom == null
         ? null
         : _DocumentTotals(
             resumableBoundaries: resumableBoundaries,
@@ -809,6 +886,7 @@ MarkdownDocument createFrozenDocument({
             totalBlockCount: totalBlockCount,
             expandedOutputBytes: expandedOutputBytes,
             inlineTokenCount: inlineTokenCount,
+            omittedFrom: omittedFrom,
           ),
     lazy: needsLazy
         ? _DocumentLazyState(
@@ -842,6 +920,7 @@ MarkdownDocument createStreamingDocument({
       const <String, MarkdownLinkDefinition>{},
   Map<String, String> abbreviations = const <String, String>{},
   String? normalizedSource,
+  required SourceSpan? omittedRest,
 }) {
   final bool lazyMeta = hasBlocks ?? blocks.isNotEmpty;
   return MarkdownDocument._frozen(
@@ -859,7 +938,9 @@ MarkdownDocument createStreamingDocument({
     html: null,
     idGeneration: null,
     githubControlSite: 0,
-    totals: null,
+    totals: omittedRest == null
+        ? null
+        : _DocumentTotals.streamedRest(omittedRest),
     lazy: _DocumentLazyState(
       sourceChunks: sourceChunks,
       sourceChunkCount: sourceChunkCount,
@@ -963,6 +1044,20 @@ ResumableBoundaryTable? cachedResumableBoundaries(MarkdownDocument doc) =>
 /// or expanded-output budget during parsing.
 bool hasDocumentHitBudget(MarkdownDocument doc) =>
     doc._totals?.budgetHit ?? false;
+
+/// Package-internal accessor returning where [doc]'s omitted rest starts
+/// ([MarkdownDocument.omittedRest]), or `null` when it omitted nothing.
+DocumentRestStart? documentOmittedFrom(MarkdownDocument doc) {
+  final _DocumentTotals? totals = doc._totals;
+  if (totals == null || totals.restOffset < 0) {
+    return null;
+  }
+  return (
+    offset: totals.restOffset,
+    line: totals.restLine,
+    lineCount: totals.restEndLine,
+  );
+}
 
 /// Package-internal accessor returning the blocks opened in [doc], nested
 /// blocks included, which is the count `MarkdownBudgets.maxBlocks` limits.
@@ -1080,6 +1175,7 @@ MarkdownDocument replaceDocumentBlocks(
     totalBlockCount: doc._totals?.totalBlockCount ?? 0,
     expandedOutputBytes: doc._totals?.expandedOutputBytes ?? 0,
     inlineTokenCount: doc._totals?.inlineTokenCount ?? 0,
+    omittedFrom: documentOmittedFrom(doc),
   );
 }
 

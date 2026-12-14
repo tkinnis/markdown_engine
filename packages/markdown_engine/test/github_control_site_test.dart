@@ -42,6 +42,7 @@ MarkdownDocument replacingEverywhere(String source, MarkdownOptions options) {
     linkDefinitions: phase1.linkDefinitions,
     abbreviations: phase1.abbreviations,
     normalizedSource: phase1.normalizedSource,
+    omittedFrom: phase1.omittedFrom,
   );
   expect(documentGithubControlSite(document), 0);
   return document;

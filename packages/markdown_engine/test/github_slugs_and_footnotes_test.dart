@@ -304,6 +304,7 @@ void main() {
           options: fallbackGithubOptions,
           blocks: const <MarkdownBlockNode>[nullSlugHeading],
           headingCount: 1,
+          omittedFrom: null,
         );
         expect(topLevelNullSlugDoc.outline.single.slug, equals('straße'));
 
@@ -317,6 +318,7 @@ void main() {
             ),
           ],
           headingCount: 1,
+          omittedFrom: null,
         );
         expect(nestedNullSlugDoc.outline.single.slug, equals('straße'));
       },

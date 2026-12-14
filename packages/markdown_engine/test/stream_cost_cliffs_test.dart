@@ -1062,7 +1062,9 @@ void main() {
       final int t60k = _measureMedianList(60000, 3, highBudget);
       expect(t60k, lessThanOrEqualTo(2000000), reason: 't60k=${t60k}us');
 
-      // Default maxBlocks (50,000) stops at append 25,001.
+      // Default maxBlocks (50,000) stops at append 25,001. The list takes
+      // one block and each item two, so the budget refuses the paragraph of
+      // item 25,000 and drops its line, item and all.
       debugResetStreamingCounters();
       final StreamingMarkdownController cDef = StreamingMarkdownController();
       for (int i = 0; i < 60000; i++) {
@@ -1070,11 +1072,13 @@ void main() {
       }
       expect(debugStreamingTailParses, 25001);
       expect(debugStreamingTailParseUnits, lessThanOrEqualTo(250010));
-      expect(debugStreamingBudgetUse(cDef).blocksOpened, 50000);
+      expect(debugStreamingBudgetUse(cDef).blocksOpened, 49999);
 
       for (final int mb in <int>[1000, 2000]) {
-        final int expectedItems = mb ~/ 2;
-        final int expectedParses = expectedItems + 1;
+        // The appends parse up to the one whose item the budget refuses;
+        // that item's line is dropped, item and all.
+        final int expectedParses = mb ~/ 2 + 1;
+        final int expectedItems = (mb - 1) ~/ 2;
         final MarkdownOptions mbOpts = MarkdownOptions(
           budgets: MarkdownBudgets(maxBlocks: mb),
         );
@@ -1331,7 +1335,9 @@ void main() {
         final MarkdownDocument fin = c.finish();
         _expectEqualsFull(fin, eng.parse(c.buffer), 'multi-list mb=$mb');
         if (mb <= 8) {
-          expect((fin.blocks[1] as ListNode).items.length, 2);
+          // At 7 the budget refuses the paragraph of `* b` and drops its
+          // line, item and all.
+          expect((fin.blocks[1] as ListNode).items.length, mb - 6);
         }
       }
 

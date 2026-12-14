@@ -618,6 +618,7 @@ a + b = c
           normalizedSource: cachedNormalizedSource(cleanDoc),
           idGeneration: cachedIdGeneration(cleanDoc),
           resumableBoundaries: cachedResumableBoundaries(cleanDoc),
+          omittedFrom: null,
         );
         expect(hasMaterializedDocumentSource(chunkDeferredDoc), isFalse);
 

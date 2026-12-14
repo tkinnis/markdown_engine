@@ -210,7 +210,9 @@ void main() {
 
   // Bodies that open blocks parse in full, each counting the blocks the
   // document opened before it against the block budget, so the budget cuts
-  // the definitions where the document total reaches it.
+  // the definitions where the document total reaches it. A body line the
+  // budget refuses is dropped whole, with the blocks it opened before the
+  // refusal, so a later body that fits what is left still parses.
   test('a block budget counts every body against the document total', () {
     const String source =
         'Term\n: > one\n: - two\n: > three\n: four\n\nAfter\n';
@@ -220,10 +222,7 @@ void main() {
         true,
         '<dl>\n'
             '<dt>Term</dt>\n'
-            '<dd>\n'
-            '<blockquote>\n'
-            '</blockquote>\n'
-            '</dd>\n'
+            '<dd></dd>\n'
             '</dl>\n',
       ),
       (
@@ -231,10 +230,7 @@ void main() {
         true,
         '<dl>\n'
             '<dt>Term</dt>\n'
-            '<dd>\n'
-            '<blockquote>\n'
-            '</blockquote>\n'
-            '</dd>\n'
+            '<dd></dd>\n'
             '</dl>\n'
             '<p>After</p>\n',
       ),
@@ -243,10 +239,7 @@ void main() {
         true,
         '<dl>\n'
             '<dt>Term</dt>\n'
-            '<dd>\n'
-            '<blockquote>\n'
-            '</blockquote>\n'
-            '</dd>\n'
+            '<dd></dd>\n'
             '<dd></dd>\n'
             '</dl>\n'
             '<p>After</p>\n',
@@ -256,15 +249,9 @@ void main() {
         true,
         '<dl>\n'
             '<dt>Term</dt>\n'
-            '<dd>\n'
-            '<blockquote>\n'
-            '</blockquote>\n'
-            '</dd>\n'
             '<dd></dd>\n'
-            '<dd>\n'
-            '<blockquote>\n'
-            '</blockquote>\n'
-            '</dd>\n'
+            '<dd></dd>\n'
+            '<dd></dd>\n'
             '</dl>\n'
             '<p>After</p>\n',
       ),
@@ -273,15 +260,9 @@ void main() {
         true,
         '<dl>\n'
             '<dt>Term</dt>\n'
-            '<dd>\n'
-            '<blockquote>\n'
-            '</blockquote>\n'
-            '</dd>\n'
             '<dd></dd>\n'
-            '<dd>\n'
-            '<blockquote>\n'
-            '</blockquote>\n'
-            '</dd>\n'
+            '<dd></dd>\n'
+            '<dd></dd>\n'
             '<dd>four</dd>\n'
             '</dl>\n'
             '<p>After</p>\n',
@@ -297,10 +278,7 @@ void main() {
             '</blockquote>\n'
             '</dd>\n'
             '<dd></dd>\n'
-            '<dd>\n'
-            '<blockquote>\n'
-            '</blockquote>\n'
-            '</dd>\n'
+            '<dd></dd>\n'
             '<dd>four</dd>\n'
             '</dl>\n'
             '<p>After</p>\n',
@@ -315,13 +293,10 @@ void main() {
             '<p>one</p>\n'
             '</blockquote>\n'
             '</dd>\n'
-            '<dd>\n'
-            '<ul>\n'
-            '<li></li>\n'
-            '</ul>\n'
-            '</dd>\n'
+            '<dd></dd>\n'
             '<dd>\n'
             '<blockquote>\n'
+            '<p>three</p>\n'
             '</blockquote>\n'
             '</dd>\n'
             '<dd>four</dd>\n'
@@ -343,10 +318,7 @@ void main() {
             '<li>two</li>\n'
             '</ul>\n'
             '</dd>\n'
-            '<dd>\n'
-            '<blockquote>\n'
-            '</blockquote>\n'
-            '</dd>\n'
+            '<dd></dd>\n'
             '<dd>four</dd>\n'
             '</dl>\n'
             '<p>After</p>\n',
