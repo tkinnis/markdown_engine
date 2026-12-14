@@ -1,0 +1,3 @@
+# html5lib tree-construction data
+
+The files under `tree-construction/` are the `tree-construction/*.dat` files of [html5lib-tests](https://github.com/html5lib/html5lib-tests) at commit `9329e64694e7835d0dcff9811e22856ef6ad16f9`, the last commit of that repository that holds the tree-construction suite (the repository's later commits keep the suite in web-platform-tests), copied unchanged; `LICENSE` is that repository's MIT licence, copied unchanged. `test/html_tree_builder_test.dart` reads them as the HTML5 tree builder's conformance suite, and `REFERENCE.md` records the commit and each file's SHA-256 digest. `.pubignore` keeps `test/` out of the published package.
