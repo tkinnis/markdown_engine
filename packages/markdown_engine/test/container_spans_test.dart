@@ -17,6 +17,7 @@ import 'package:markdown_engine/src/block_parser.dart'
         RawDefinitionList,
         RawHtmlBlock,
         RawList,
+        countTableCellStartArrays,
         parseBlocks,
         recordedTextSourceMap;
 import 'package:markdown_engine/src/document.dart'
@@ -27,7 +28,8 @@ import 'package:markdown_engine/src/inline_parser.dart'
         ReusableParagraphInlineResolver,
         countGithubInlineRuleSteps,
         countInlineSpanAllocations,
-        countMappedSpans;
+        countMappedSpans,
+        countTablePipeCursorSteps;
 import 'package:markdown_engine/src/rendered_text.dart'
     show buildRenderedText, renderedTextRulesOf;
 import 'package:markdown_engine/src/text_source_map.dart'
@@ -1469,53 +1471,312 @@ void main() {
     });
   });
 
-  group('table cells bind no source map', () {
-    // A table cell binds no map: its spans count from the table start, and
-    // the lone text of the plain path and of a cut before the scan is the
-    // cell span itself.
+  group('table cells', () {
+    // A table cell keeps the table's span; its inlines span their own
+    // source through every container prefix, without the cell's pipes or
+    // padding, and an unescaped pipe spans its backslash and pipe.
     const MarkdownEngine engine = MarkdownEngine();
     const MarkdownOptions gfm = MarkdownOptions.gfm();
-    final int firstTokens = documentInlineTokenCount(engine.parse('a *b* c'));
-    final MarkdownBudgets spent = MarkdownBudgets(maxTokens: firstTokens);
 
-    /// The span and inlines of the first header cell of the first table of
-    /// [doc].
-    (SourceSpan, List<MarkdownInlineNode>) firstCell(MarkdownDocument doc) {
-      final TableNode table = doc.blocks.whereType<TableNode>().first;
-      return (table.headers.first.span, table.headers.first.children);
+    /// Every table in [blocks], searching quotes and list items.
+    List<TableNode> tablesIn(List<MarkdownBlockNode> blocks) => <TableNode>[
+      for (final MarkdownBlockNode block in blocks)
+        ...switch (block) {
+          TableNode() => <TableNode>[block],
+          BlockQuoteNode(:final List<MarkdownBlockNode> children) ||
+          ListItemNode(
+            :final List<MarkdownBlockNode> children,
+          ) => tablesIn(children),
+          ListNode(:final List<ListItemNode> items) => tablesIn(items),
+          _ => const <TableNode>[],
+        },
+    ];
+
+    /// Every cell of [table], the header row first.
+    List<TableCellNode> cellsOf(TableNode table) => <TableCellNode>[
+      ...table.headers,
+      for (final List<TableCellNode> row in table.rows) ...row,
+    ];
+
+    /// [source] at the top level, in a block quote and in a list item.
+    Map<String, String> placements(String source) {
+      final List<String> lines = source.split('\n');
+      return <String, String>{
+        'top': source,
+        'quote': lines.map((String l) => '> $l').join('\n'),
+        'item': <String>[
+          '- ${lines.first}',
+          for (final String l in lines.skip(1)) '  $l',
+        ].join('\n'),
+      };
     }
 
-    test('a lone text keeps the cell span on the plain path (mutation: the '
-        'plain path maps its text with no map bound)', () {
-      final (SourceSpan cellSpan, List<MarkdownInlineNode> inlines) = firstCell(
-        engine.parse('| a |\n|-|', options: gfm),
-      );
-      expect(inlines, isNotEmpty);
-      for (final MarkdownInlineNode node in inlines) {
-        expect(identical(node.span, cellSpan), isTrue);
+    test('header and body cells are exact at the top level, in a quote and '
+        'in a list item, and each cell keeps the table span (mutations: cells '
+        'parse against the table span with no map; the header row read '
+        'without the link definitions before it)', () {
+      final List<String> bases = <String>[
+        '| h *e* | `c` | [l](/u) |\n|---|:-:|---|\n| x *z* | a | b |\n'
+            '| short |',
+        '[r]: /u\n| a | b |\n|---|---|\n| c | d |',
+        'p *q*\n| a *b* | c |\n|---|---|\n| d | e |',
+        '[r]: /u\np\n| [a][r] | **b** |\n|---|---|\n| c | ~~d~~ |',
+        '| `x` | y |\n|---|---|\n|`z`| w |',
+      ];
+      for (final String base in bases) {
+        placements(base).forEach((String where, String source) {
+          for (final (String preset, MarkdownOptions options)
+              in _containerPresets) {
+            final String why =
+                '$where $preset ${source.replaceAll('\n', r'\n')}';
+            final MarkdownDocument doc = engine.parse(source, options: options);
+            final List<TableNode> tables = tablesIn(doc.blocks);
+            expect(tables, hasLength(1), reason: why);
+            for (final TableCellNode cell in cellsOf(tables.single)) {
+              expect(cell.span, tables.single.span, reason: why);
+            }
+            _expectDocumentExact(doc, source, why);
+          }
+        });
       }
     });
 
-    test('a scanned cell counts its spans from the table start', () {
-      final (SourceSpan cellSpan, List<MarkdownInlineNode> inlines) = firstCell(
-        engine.parse('| a *b* |\n|-|', options: gfm),
-      );
-      expect(inlines.length, greaterThan(1));
-      final TextNode first = inlines.first as TextNode;
-      expect(first.span.startOffset, cellSpan.startOffset);
-      expect(first.span.endOffset, cellSpan.startOffset + first.text.length);
+    test('a text holding an unescaped pipe spans the backslash and the pipe '
+        '(mutations: the pipe recorded as a copy segment; the plain path '
+        'takes the run from the cell start when the cell has a table)', () {
+      final Map<String, List<String>> rows = <String, List<String>>{
+        '| x\\|y *z* |\n|---|': <String>[
+          'TextNode:x\\|y ',
+          'EmphasisNode:*z*',
+          '.TextNode:z',
+        ],
+        '| a \\| b |\n|---|': <String>['TextNode:a \\| b'],
+        '| *a*\\| |\n|---|': <String>[
+          'EmphasisNode:*a*',
+          '.TextNode:a',
+          'TextNode:\\|',
+        ],
+        '| a | p\\|q\\|r |\n|---|---|': <String>[
+          'TextNode:a',
+          'TextNode:p\\|q\\|r',
+        ],
+      };
+      rows.forEach((String base, List<String> expected) {
+        placements(base).forEach((String where, String source) {
+          final String why = '$where ${source.replaceAll('\n', r'\n')}';
+          final MarkdownDocument doc = engine.parse(source, options: gfm);
+          expect(_documentSlices(doc, source), expected, reason: why);
+        });
+      });
+      final TextNode text =
+          tablesIn(
+                engine.parse('| a \\| b |\n|---|', options: gfm).blocks,
+              ).single.headers.single.children.single
+              as TextNode;
+      expect(text.text, 'a | b');
     });
 
-    test('a cut before the scan keeps the cell span (mutation: the pre-scan '
-        'cut maps its text with no map bound)', () {
-      const String source = 'a *b* c\n\n| a *b* |\n|-|';
-      final (SourceSpan cellSpan, List<MarkdownInlineNode> inlines) = firstCell(
-        engine.parse(source, options: MarkdownOptions.gfm(budgets: spent)),
+    test('a cell lone text spans its text, without the pipes, the padding or '
+        'the line end (mutation: the plain path keeps the table span when a '
+        'map is bound)', () {
+      placements('| a |\n|---|\n|  b  |\n').forEach((
+        String where,
+        String source,
+      ) {
+        expect(
+          _documentSlices(engine.parse(source, options: gfm), source),
+          <String>['TextNode:a', 'TextNode:b'],
+          reason: where,
+        );
+      });
+    });
+
+    test('a cell holding only a code span gives the code span its own source '
+        '(mutation: the whole-text code span counts from the table start)', () {
+      for (final String source in <String>[
+        '| `code` |\n|---|\n| `x` |',
+        '> | Column | `b` |\n> |---|---|\n> |`c`| d |',
+      ]) {
+        final List<String> codes = <String>[
+          for (final String slice in _documentSlices(
+            engine.parse(source, options: gfm),
+            source,
+          ))
+            if (slice.startsWith('CodeSpanNode:')) slice,
+        ];
+        expect(
+          codes,
+          source.startsWith('>')
+              ? <String>['CodeSpanNode:`b`', 'CodeSpanNode:`c`']
+              : <String>['CodeSpanNode:`code`', 'CodeSpanNode:`x`'],
+          reason: source.replaceAll('\n', r'\n'),
+        );
+      }
+    });
+
+    test('a cell that meets a spent budget before its scan spans its own '
+        'text (mutation: the pre-scan cut keeps the table span)', () {
+      final int firstTokens = documentInlineTokenCount(engine.parse('a *b* c'));
+      const String source = 'a *b* c\n\n> | a *b* |\n> |-|';
+      final MarkdownDocument doc = engine.parse(
+        source,
+        options: MarkdownOptions.gfm(
+          budgets: MarkdownBudgets(maxTokens: firstTokens),
+        ),
       );
-      expect(cellSpan.startOffset, 9);
-      final TextNode cut = inlines.single as TextNode;
-      expect(cut.text, contains('*'));
-      expect(identical(cut.span, cellSpan), isTrue);
+      final TableNode table = tablesIn(doc.blocks).single;
+      final TextNode cut = table.headers.single.children.single as TextNode;
+      expect(cut.text, 'a *b*');
+      expect(_sliceOf(source, cut.span), 'a *b*');
+    });
+
+    test('an undefined reference in a cell spans its source on its own line '
+        '(mutation: the reference line taken from the table start line)', () {
+      for (final String source in <String>[
+        '> | [^u] |\n> |---|\n> | x [^v] |',
+        '| [^u] |\n|---|\n| x [^v] |',
+        '- | a | [^u] |\n  |---|---|\n  | x [^v] | y |',
+      ]) {
+        final MarkdownDocument doc = engine.parse(source, options: gfm);
+        expect(
+          <String>[
+            for (final MarkdownFootnoteReference r
+                in doc.undefinedFootnoteReferences)
+              '${r.label} ${_sliceOf(source, r.span)} '
+                  'L${r.span.startLine}-${r.span.endLine}',
+          ],
+          <String>['u [^u] L1-1', 'v [^v] L3-3'],
+          reason: source.replaceAll('\n', r'\n'),
+        );
+      }
+    });
+
+    test('a 2,000-row table in a quote holds one cell-start array, grown by '
+        'doubling, and its cells pass each unescaped pipe once (mutations: '
+        'one array per row; the pipe cursor restarts at each cell)', () {
+      String quotedTable(int rows) => <String>[
+        '> | a | b *c* |',
+        '> |---|---|',
+        for (int i = 0; i < rows; i++) '> | r$i | x\\|y *z$i* |',
+      ].join('\n');
+
+      // The cell-start arrays and inline spans the parse allocates, and the
+      // steps of the cursor over the table's unescaped pipes.
+      (int, int, int) work(int rows) {
+        final String source = quotedTable(rows);
+        final (
+          ((MarkdownDocument doc, int arrays), int spans),
+          int pipeSteps,
+        ) = countTablePipeCursorSteps(
+          () => countInlineSpanAllocations(
+            () => countTableCellStartArrays(
+              () => engine.parse(source, options: gfm),
+            ),
+          ),
+        );
+        final TableNode table = tablesIn(doc.blocks).single;
+        expect(table.rows, hasLength(rows));
+        expect(
+          <String>[
+            for (final TableCellNode cell in table.rows.last)
+              ..._sourceSlices(cell.children, source),
+          ],
+          <String>[
+            'TextNode:r${rows - 1}',
+            'TextNode:x\\|y ',
+            'EmphasisNode:*z${rows - 1}*',
+            '.TextNode:z${rows - 1}',
+          ],
+        );
+        return (arrays, spans, pipeSteps);
+      }
+
+      final (int arraysHalf, int spansHalf, int stepsHalf) = work(2000);
+      final (int arraysFull, int spansFull, int stepsFull) = work(4000);
+      final String why =
+          '2,000 rows: $arraysHalf arrays, $spansHalf spans, $stepsHalf '
+          'pipe steps; 4,000 rows: $arraysFull arrays, $spansFull spans, '
+          '$stepsFull pipe steps';
+      // Each body row holds one unescaped pipe, which the cursor passes
+      // once; a cursor that restarts at each cell passes every earlier pipe
+      // again, millions of steps.
+      expect(stepsHalf, 2000, reason: why);
+      expect(stepsFull, 4000, reason: why);
+      // 4,002 entries in an array that starts at 8 and doubles take 10
+      // arrays; the double takes one more. An array per row takes thousands.
+      expect(arraysHalf, lessThanOrEqualTo(11), reason: why);
+      expect(arraysFull, lessThanOrEqualTo(arraysHalf + 1), reason: why);
+      expect(spansFull, lessThanOrEqualTo(2 * spansHalf), reason: why);
+    });
+
+    test('a header row after a lazy line, or itself a lazy line, is exact '
+        '(mutation: the header taken from the first line of its run)', () {
+      for (final String source in <String>[
+        '> p\nlazy *q*\n> | a *b* | `c` |\n> |---|---|\n> | d | e |',
+        '> p\n| a *b* | `c` |\n> |---|---|\n> | d | e |',
+        '- p\nlazy\n  | a *b* | `c` |\n  |---|---|\n  | e | f |',
+      ]) {
+        final String why = source.replaceAll('\n', r'\n');
+        final MarkdownDocument doc = engine.parse(source, options: gfm);
+        expect(tablesIn(doc.blocks), hasLength(1), reason: why);
+        _expectDocumentExact(doc, source, why);
+      }
+    });
+
+    test('a quoted table re-resolved through the previous document after its '
+        'link definition changes keeps every cell exact and equal to a fresh '
+        'parse (mutation: the carried row parses its cells with no map)', () {
+      const IncrementalMarkdownParser incremental = IncrementalMarkdownParser(
+        engine: engine,
+      );
+      const String table =
+          '> | a \\| b | [c][r] |\n> |---|---|\n> | [c][r] | x \\| *y* |\n'
+          '> | z |\n';
+      const String before = 'Lead *a*\n\n$table\n[r]: /u\n';
+      const String after = 'Lead *a*\n\n$table\n[r]: /v\n';
+      final MarkdownDocument previous = engine.parse(before, options: gfm);
+      final MarkdownDocument reparsed = incremental
+          .parseIncremental(after, previousDocument: previous)
+          .document;
+      final MarkdownDocument fresh = engine.parse(after, options: gfm);
+      final TableNode carried = tablesIn(reparsed.blocks).single;
+      final TableNode freshTable = tablesIn(fresh.blocks).single;
+      final List<TableCellNode> carriedCells = cellsOf(carried);
+      final List<TableCellNode> freshCells = cellsOf(freshTable);
+      expect(carriedCells, hasLength(freshCells.length));
+      for (int c = 0; c < freshCells.length; c++) {
+        expect(
+          _sourceSlices(carriedCells[c].children, after),
+          _sourceSlices(freshCells[c].children, after),
+          reason: 'cell $c',
+        );
+        expect(carriedCells[c], freshCells[c], reason: 'cell $c');
+      }
+      expect(
+        <String>[
+          for (final TableCellNode cell in carriedCells)
+            ..._sourceSlices(cell.children, after),
+        ],
+        <String>[
+          'TextNode:a \\| b',
+          'LinkNode:[c][r]',
+          '.TextNode:c',
+          'LinkNode:[c][r]',
+          '.TextNode:c',
+          'TextNode:x \\| ',
+          'EmphasisNode:*y*',
+          '.TextNode:y',
+          'TextNode:z',
+        ],
+      );
+      expect(
+        <String>[
+          for (final TableCellNode cell in carriedCells)
+            for (final MarkdownInlineNode node in cell.children)
+              if (node is LinkNode) node.destination,
+        ],
+        <String>['/v', '/v'],
+      );
     });
   });
 
@@ -2313,7 +2574,8 @@ void main() {
         'it at its own source: the paragraph ends after its line and the '
         'table starts at the header row (mutations: the split paragraph ends '
         'at the code block start plus a body position; the table starts at '
-        'the code block start plus a body position)', () {
+        'the code block start plus a body position; a cell start taken as '
+        'the body start plus a body position)', () {
       const String source =
           'Term\n: def\n\n    para *p*\n    | a | b |\n    |---|---|\n'
           '    | *c* | d |';
@@ -2326,18 +2588,23 @@ void main() {
           'ParagraphNode:para *p*\n L4-4',
           'TableNode:| a | b |\n    |---|---|\n    | *c* | d | L5-7',
         ], reason: why);
-        // Table cells bind no source map, so only the paragraph's inlines
-        // are held exact here.
-        final ParagraphNode paragraph = doc.blocks
+        // The term, the paragraphs and the table cells are all exact; the
+        // cells map through where they start in the body's source.
+        _expectDocumentExact(doc, source, why);
+        final TableNode table = doc.blocks
             .whereType<DefinitionListNode>()
             .single
             .groups
             .single
             .definitions
             .single
-            .whereType<ParagraphNode>()
-            .last;
-        _expectExactLeaves(paragraph.children, source, why);
+            .whereType<TableNode>()
+            .single;
+        expect(
+          _sourceSlices(table.rows.single.first.children, source),
+          <String>['EmphasisNode:*c*', '.TextNode:c'],
+          reason: why,
+        );
       }
     });
 

@@ -931,6 +931,8 @@ final class ReusableBlockInlineResolver {
       alignments,
       span,
       null,
+      null,
+      0,
     );
     _resolver._sc._activeTableRowLine = -1;
     _resolver._sc._activeTableRowLocalStart = -1;
@@ -1090,7 +1092,8 @@ final class _SpanContext {
 
   // The fields below, through `_activeTableCellIndex`, feed the line
   // reconstruction `_InlineResolver._recordUndefinedFootnoteRef` uses for a
-  // reference in a table cell or in a text with no source map.
+  // reference in a cell of a row `resolveTableRow` resolves or in a text
+  // with no source map.
   int _activeTableRowLine = -1;
   int _activeTableHeaderTrimmedLen = -1;
   int _activeTableBqDepth = 0;
@@ -2389,14 +2392,27 @@ final class _InlineResolver {
     );
   }
 
+  /// Resolves one table row's cells. With [cellSources], the record of the
+  /// table spanning [span], each cell maps its text through where it starts
+  /// in the source, the row's first cell being entry [firstCell] of the
+  /// record; without it, each cell parses against [span] with no map.
   List<TableCellNode> _resolveTableRow(
     List<String> rawCells,
     List<TableAlignment> alignments,
     SourceSpan span,
     _CarryContext? carry,
+    TableCellSources? cellSources,
+    int firstCell,
   ) {
     if (carry != null) {
-      return _resolveCarriedTableRow(rawCells, alignments, span, carry);
+      return _resolveCarriedTableRow(
+        rawCells,
+        alignments,
+        span,
+        carry,
+        cellSources,
+        firstCell,
+      );
     }
     final int colCount = alignments.length;
     if (colCount == 0) {
@@ -2407,7 +2423,9 @@ final class _InlineResolver {
       _sc._activeTableCellIndex = 0;
       return freezeSingleton<TableCellNode>(
         createFrozenTableCellNode(
-          children: _parseUnmappedInlineString(cellText, span),
+          children: cellSources == null
+              ? _parseUnmappedInlineString(cellText, span)
+              : _parseTableCell(cellText, span, cellSources, firstCell, null),
           alignment: alignments[0],
           span: span,
         ),
@@ -2416,12 +2434,18 @@ final class _InlineResolver {
     final List<TableCellNode> cells = <TableCellNode>[];
     for (int c = 0; c < colCount; c++) {
       _sc._activeTableCellIndex = c;
+      final String cellText = c < rawCells.length ? rawCells[c] : '';
       cells.add(
         createFrozenTableCellNode(
-          children: _parseUnmappedInlineString(
-            c < rawCells.length ? rawCells[c] : '',
-            span,
-          ),
+          children: cellSources == null
+              ? _parseUnmappedInlineString(cellText, span)
+              : _parseTableCell(
+                  cellText,
+                  span,
+                  cellSources,
+                  firstCell + c,
+                  null,
+                ),
           alignment: alignments[c],
           span: span,
         ),
@@ -2438,6 +2462,8 @@ final class _InlineResolver {
     List<TableAlignment> alignments,
     SourceSpan span,
     _CarryContext carry,
+    TableCellSources? cellSources,
+    int firstCell,
   ) {
     final int colCount = alignments.length;
     if (colCount == 0) {
@@ -2448,13 +2474,16 @@ final class _InlineResolver {
     final List<TableCellNode> cells = <TableCellNode>[];
     for (int c = 0; c < colCount; c++) {
       _sc._activeTableCellIndex = c;
-      final List<MarkdownInlineNode> ch = _parseInlineStringWithCarry(
-        c < rawCells.length ? rawCells[c] : '',
-        span,
-        carry,
-        noTextSourceMap,
-        null,
-      );
+      final String cellText = c < rawCells.length ? rawCells[c] : '';
+      final List<MarkdownInlineNode> ch = cellSources == null
+          ? _parseInlineStringWithCarry(
+              cellText,
+              span,
+              carry,
+              noTextSourceMap,
+              null,
+            )
+          : _parseTableCell(cellText, span, cellSources, firstCell + c, carry);
       if (!_carryKept) {
         allKept = false;
       }
@@ -2470,6 +2499,73 @@ final class _InlineResolver {
     return freezeFreshList(cells);
   }
 
+  /// The next unescaped pipe of the table being resolved that
+  /// [_parseTableCell] has not passed: an index into its
+  /// [TableCellSources] pipes.
+  int _tablePipeAt = 0;
+
+  /// The builder [_parseTableCell] forms the map of a cell holding an
+  /// unescaped pipe with.
+  TextSourceMapBuilder? _tableCellMapBuilder;
+
+  /// Resolves [text], the cell at entry [cell] of [cellSources], the record
+  /// of the table spanning [tableSpan], through the map from its text to the
+  /// source: the source run from the cell's start, or for a cell holding an
+  /// unescaped pipe the copy segments around one pipe segment per `\|`,
+  /// relative to [tableSpan]'s start. With a [carry] context, also records
+  /// in [_carryKept] whether the previous document's content identity
+  /// holds for it.
+  List<MarkdownInlineNode> _parseTableCell(
+    String text,
+    SourceSpan tableSpan,
+    TableCellSources cellSources,
+    int cell,
+    _CarryContext? carry,
+  ) {
+    final int start = cellSources.startOf(cell);
+    assert(start >= 0 || text.isEmpty, 'a cell with text records its start');
+    if (start < 0) {
+      return _resolveInline(text, tableSpan, carry, noTextSourceMap, null);
+    }
+    int at = _tablePipeAt;
+    final int pipeCount = cellSources.pipeCount;
+    while (at < pipeCount && cellSources.pipeCellAt(at) < cell) {
+      _countTablePipeCursorStep();
+      at++;
+    }
+    if (at == pipeCount || cellSources.pipeCellAt(at) != cell) {
+      _tablePipeAt = at;
+      return _resolveInline(text, tableSpan, carry, start, null);
+    }
+    final TextSourceMapBuilder builder =
+        (_tableCellMapBuilder ??= TextSourceMapBuilder())..reset();
+    int src = start;
+    int mapped = 0;
+    while (at < pipeCount && cellSources.pipeCellAt(at) == cell) {
+      _countTablePipeCursorStep();
+      final int backslash = cellSources.pipeOffsetAt(at++);
+      if (backslash > src) {
+        builder.copy(src, backslash - src);
+        mapped += backslash - src;
+      }
+      builder.pipe(backslash);
+      mapped++;
+      src = backslash + 2;
+    }
+    _tablePipeAt = at;
+    if (text.length > mapped) {
+      builder.copy(src, text.length - mapped);
+    }
+    final int relativeTo = tableSpan.startOffset;
+    return _resolveInline(
+      text,
+      tableSpan,
+      carry,
+      relativeTo,
+      builder.buildSegs(relativeTo: relativeTo),
+    );
+  }
+
   TableNode _resolveTable(
     RawTable raw,
     _CarryContext? carry,
@@ -2480,11 +2576,16 @@ final class _InlineResolver {
     _sc._activeTableBqDepth = raw.blockquoteDepth;
     _sc._activeTableRowLine = headerLine;
     _sc._activeTableHeaderTrimmedLen = raw.headerTrimmedLength;
+    final TableCellSources cellSources = raw.cellSources;
+    final int columns = raw.alignments.length;
+    _tablePipeAt = 0;
     final List<TableCellNode> headers = _resolveTableRow(
       raw.headerCells,
       raw.alignments,
       raw.span,
       carry,
+      cellSources,
+      0,
     );
     _sc._activeTableHeaderTrimmedLen = -1;
     bool allKept = carry == null || _carryKept;
@@ -2500,6 +2601,8 @@ final class _InlineResolver {
           raw.alignments,
           raw.span,
           carry,
+          cellSources,
+          (r + 1) * columns,
         );
         if (carry != null && !_carryKept) {
           allKept = false;
@@ -2749,9 +2852,11 @@ final class _InlineResolver {
   ) => _parseInlineText(input, blockSpan, mapBase, mapSegs);
 
   /// Resolves the inline nodes of [input], the text of the block spanning
-  /// [blockSpan], with no map (see [_parseInlineText]): a table cell's text.
-  /// Its own copy of [_parseInlineText], compiled with the map absent, keeps
-  /// the map's arguments and tests out of every cell's resolution.
+  /// [blockSpan], with no map (see [_parseInlineText]): the text of a cell of
+  /// a row [ReusableBlockInlineResolver.resolveTableRow] resolves with no
+  /// record of where its cells start. Its own copy of [_parseInlineText],
+  /// compiled with the map absent, keeps the map's arguments and tests out
+  /// of those cells' resolution.
   List<MarkdownInlineNode> _parseUnmappedInlineString(
     String input,
     SourceSpan blockSpan,
@@ -3422,8 +3527,9 @@ final class _InlineResolver {
   /// of the text [sc] scans.
   ///
   /// A text resolved with a source map records the source those positions
-  /// map to, on the line its start is on. A table cell and a text with no
-  /// map find the reference's source line by line number and align the
+  /// map to, on the line its start is on. A cell of a row
+  /// [ReusableBlockInlineResolver.resolveTableRow] resolves and a text with
+  /// no map find the reference's source line by line number and align the
   /// text's line to it.
   @pragma('vm:never-inline')
   void _recordUndefinedFootnoteRef(_InlineScanner sc, int fnStart, int fnEnd) {
@@ -3750,6 +3856,28 @@ final DebugCounterSlot<DebugStepCount> _inlineSpanAllocations =
 void _countInlineSpanAllocation() {
   assert(() {
     _inlineSpanAllocations.current?.count++;
+    return true;
+  }());
+}
+
+final DebugCounterSlot<DebugStepCount> _tablePipeCursorSteps =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of steps the
+/// cursor over each parsed table's unescaped pipes took inside [action]: one
+/// for each pipe it passed, on its way to a cell's first pipe or while a
+/// cell's map took it. Counted in debug builds only.
+@visibleForTesting
+(T, int) countTablePipeCursorSteps<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _tablePipeCursorSteps.run(counter, action);
+  return (result, counter.count);
+}
+
+@pragma('vm:prefer-inline')
+void _countTablePipeCursorStep() {
+  assert(() {
+    _tablePipeCursorSteps.current?.count++;
     return true;
   }());
 }

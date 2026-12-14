@@ -442,6 +442,7 @@ final class RawTable extends RawBlock {
     required this.alignments,
     required this.headerCells,
     required this.rows,
+    required this.cellSources,
     this.headerTrimmedLength = -1,
     this.blockquoteDepth = 0,
     super.endsWithBlankLine,
@@ -450,8 +451,109 @@ final class RawTable extends RawBlock {
   final List<TableAlignment> alignments;
   final List<String> headerCells;
   final List<List<String>> rows;
+
+  /// Where each cell of [headerCells] and [rows] starts in the source, and
+  /// where each `\|` its text unescapes sits.
+  final TableCellSources cellSources;
   final int headerTrimmedLength;
   final int blockquoteDepth;
+}
+
+final DebugCounterSlot<DebugStepCount> _tableCellStartArrays =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of cell-start
+/// arrays the [TableCellSources] of the tables it parses allocated, the
+/// first one of each table and each one that grows it included. Counted in
+/// debug builds only.
+@visibleForTesting
+(T, int) countTableCellStartArrays<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _tableCellStartArrays.run(counter, action);
+  return (result, counter.count);
+}
+
+/// Where the cells of one table start in the normalized source, recorded
+/// while its rows are split ([splitTableRowSpan]).
+///
+/// Holds [columns] entries per row, the header row first and then each body
+/// row in order: the source offset of the cell's first unit after its
+/// leading spaces and tabs, or -1 for a cell a short row lacks. Every row
+/// shares one flat array, which grows by doubling. For each cell whose text
+/// unescapes a `\|` to `|`, it also holds the source offset of each such
+/// backslash, as `(cell, offset)` pairs in cell order, allocated only for a
+/// table that holds one.
+///
+/// A cell's text is the source run from its start, less one unit per
+/// unescaped pipe: a cell with no such pipe maps its text position `p` to
+/// its start plus `p`.
+final class TableCellSources {
+  /// An empty record for a table of [columns] columns.
+  TableCellSources(this.columns) : _starts = _newStarts(columns * 4);
+
+  /// The number of entries each row holds.
+  final int columns;
+
+  Int32List _starts;
+  int _cellCount = 0;
+  Int32List? _pipes;
+  int _pipeLength = 0;
+
+  static Int32List _newStarts(int length) {
+    assert(() {
+      _tableCellStartArrays.current?.count++;
+      return true;
+    }());
+    return Int32List(length < 4 ? 4 : length);
+  }
+
+  /// The number of cell entries recorded.
+  int get cellCount => _cellCount;
+
+  /// The source offset where the cell at [cell] (counted across rows, the
+  /// header row first) starts, or -1 for a cell its row lacks.
+  int startOf(int cell) => _starts[cell];
+
+  /// The number of unescaped pipes recorded.
+  int get pipeCount => _pipeLength >> 1;
+
+  /// The cell holding the unescaped pipe at [index] (in cell order).
+  int pipeCellAt(int index) => _pipes![index * 2];
+
+  /// The source offset of the backslash of the unescaped pipe at [index].
+  int pipeOffsetAt(int index) => _pipes![index * 2 + 1];
+
+  /// Records the start [offset] of the next cell.
+  void _addStart(int offset) {
+    if (_cellCount == _starts.length) {
+      _starts = _newStarts(_cellCount * 2)..setRange(0, _cellCount, _starts);
+    }
+    _starts[_cellCount++] = offset;
+  }
+
+  /// Records the backslash [offset] of an unescaped pipe in the cell whose
+  /// start [_addStart] records next.
+  void _addPipe(int offset) {
+    Int32List? pipes = _pipes;
+    if (pipes == null) {
+      pipes = _pipes = Int32List(8);
+    } else if (_pipeLength == pipes.length) {
+      pipes = _pipes = Int32List(_pipeLength * 2)
+        ..setRange(0, _pipeLength, pipes);
+    }
+    pipes[_pipeLength] = _cellCount;
+    pipes[_pipeLength + 1] = offset;
+    _pipeLength += 2;
+  }
+
+  /// Fills the row whose first entry is [rowStart] to [columns] entries,
+  /// with -1 for each cell it lacks.
+  void _closeRow(int rowStart) {
+    final int end = rowStart + columns;
+    while (_cellCount < end) {
+      _addStart(-1);
+    }
+  }
 }
 
 /// Intermediate Phase 1 definition group.
@@ -1945,6 +2047,10 @@ final class _ParagraphOpenBlock extends _OpenBlock {
   List<String> tableHeaderCells = _emptyTableHeaderCells;
   List<List<String>> tableRows = _emptyTableRows;
 
+  /// Where the cells of [tableHeaderCells] and [tableRows] start in the
+  /// source, once this block is a table.
+  TableCellSources? tableCellSources;
+
   static final List<TableAlignment> _emptyTableAlignments = <TableAlignment>[];
   static final List<String> _emptyTableHeaderCells = <String>[];
   static final List<List<String>> _emptyTableRows = <List<String>>[];
@@ -2022,6 +2128,24 @@ final class _ParagraphOpenBlock extends _OpenBlock {
       sb.write(source.substring(ranges[i], ranges[i + 1]));
     }
     return sb.toString();
+  }
+
+  /// The local source offset where the last line of the text [buildText]
+  /// returns starts: that line ends the last recorded run, and the lines one
+  /// run holds are consecutive lines of [source].
+  int lastLineLocalStart(String source) {
+    final int start;
+    final int end;
+    if (rawContiguous) {
+      start = rawStart;
+      end = rawEnd;
+    } else {
+      final Int32List ranges = _ranges!;
+      start = ranges[_rangeLen - 2];
+      end = ranges[_rangeLen - 1];
+    }
+    final int nl = end > start ? source.lastIndexOf('\n', end - 1) : -1;
+    return nl < start ? start : nl + 1;
   }
 
   /// Keeps only the text positions [textStart] to [textEnd] (exclusive) of
@@ -3945,12 +4069,7 @@ final class _BlockEngine {
             source.codeUnitAt(lineStart) == 0x7C &&
             singleChild.tableRows.length < budgets.maxTableRows) {
           singleChild.tableRows.add(
-            splitTableRowSpan(
-              source,
-              lineStart,
-              lineEnd,
-              maxColumns: singleChild.tableAlignments.length,
-            ),
+            _splitRecordedTableRow(singleChild, lineStart, lineEnd),
           );
           singleChild.extendSpan(spanEndOffset, _lineNumber(lineIdx));
           return;
@@ -4462,13 +4581,9 @@ final class _BlockEngine {
         return;
       }
       if (tip.tableRows.length < budgets.maxTableRows) {
-        final List<String> rowCells = splitTableRowSpan(
-          source,
-          cursor.index,
-          cursor.lineEnd,
-          maxColumns: tip.tableAlignments.length,
+        tip.tableRows.add(
+          _splitRecordedTableRow(tip, cursor.index, cursor.lineEnd),
         );
-        tip.tableRows.add(rowCells);
         tip.extendSpan(cursor.spanEndOffset, cursor.lineNumber);
         return;
       } else {
@@ -4936,11 +5051,13 @@ final class _BlockEngine {
     final String headerLine = lastNl == -1
         ? remaining
         : remaining.substring(lastNl + 1);
+    final TableCellSources cellSources = TableCellSources(alignments.length);
     final List<String> headerCells = splitTableRowSpan(
       headerLine,
       0,
       headerLine.length,
       maxColumns: alignments.length + 1,
+      cellSources: cellSources,
     );
     if (headerCells.length != alignments.length) {
       return false;
@@ -4957,6 +5074,12 @@ final class _BlockEngine {
         )) {
       return false;
     }
+    final int headerStart = para.lastLineLocalStart(source);
+    assert(
+      source.startsWith(headerLine, headerStart),
+      'the header row is the last line of the paragraph',
+    );
+    _recordHeaderCellSources(cellSources, headerStart);
 
     int bqDepth = 0;
     for (int k = 1; k < _stack.length; k++) {
@@ -4978,6 +5101,7 @@ final class _BlockEngine {
       para.tableAlignments = alignments;
       para.tableHeaderCells = headerCells;
       para.tableRows = <List<String>>[];
+      para.tableCellSources = cellSources;
       para.lastLineBlank = false;
       para.endsWithBlank = false;
       para.extendSpan(
@@ -5044,6 +5168,7 @@ final class _BlockEngine {
             ..tableAlignments = alignments
             ..tableHeaderCells = headerCells
             ..tableRows = <List<String>>[]
+            ..tableCellSources = cellSources
             ..extendSpan(
               delimiterCursor.spanEndOffset,
               delimiterCursor.lineNumber,
@@ -5051,6 +5176,55 @@ final class _BlockEngine {
       _addChild(table, delimiterCursor);
       return true;
     }
+  }
+
+  /// Turns the header row offsets [splitTableRowSpan] recorded in
+  /// [cellSources], positions in the header line that starts at the local
+  /// source offset [headerStart], into source offsets.
+  void _recordHeaderCellSources(TableCellSources cellSources, int headerStart) {
+    final Int32List starts = cellSources._starts;
+    for (int c = 0; c < cellSources._cellCount; c++) {
+      starts[c] = _src(headerStart + starts[c]);
+    }
+    final Int32List? pipes = cellSources._pipes;
+    if (pipes != null) {
+      for (int k = 1; k < cellSources._pipeLength; k += 2) {
+        pipes[k] = _src(headerStart + pipes[k]);
+      }
+    }
+  }
+
+  /// Splits the row of [table] that is the local range [lineStart] to
+  /// [lineEnd] of [source] into at most its columns, and records in its
+  /// [_ParagraphOpenBlock.tableCellSources] where each cell starts in the
+  /// source, a full row of entries.
+  List<String> _splitRecordedTableRow(
+    _ParagraphOpenBlock table,
+    int lineStart,
+    int lineEnd,
+  ) {
+    final TableCellSources cellSources = table.tableCellSources!;
+    final int firstCell = cellSources._cellCount;
+    final int firstPipe = cellSources._pipeLength;
+    final List<String> cells = splitTableRowSpan(
+      source,
+      lineStart,
+      lineEnd,
+      maxColumns: table.tableAlignments.length,
+      cellSources: cellSources,
+    );
+    final Int32List starts = cellSources._starts;
+    for (int c = firstCell; c < cellSources._cellCount; c++) {
+      starts[c] = _src(starts[c]);
+    }
+    final Int32List? pipes = cellSources._pipes;
+    if (pipes != null) {
+      for (int k = firstPipe + 1; k < cellSources._pipeLength; k += 2) {
+        pipes[k] = _src(pipes[k]);
+      }
+    }
+    cellSources._closeRow(firstCell);
+    return cells;
   }
 
   /// Whether a paragraph continuation line split off as a top-level table
@@ -6018,6 +6192,7 @@ final class _BlockEngine {
           alignments: freezeFreshList(block.tableAlignments),
           headerCells: block.tableHeaderCells,
           rows: block.tableRows,
+          cellSources: block.tableCellSources!,
           headerTrimmedLength: block.tableHeaderTrimmedLength,
           blockquoteDepth: block.tableBlockquoteDepth,
           endsWithBlankLine: block.endsWithBlank,
@@ -10611,12 +10786,19 @@ List<TableAlignment>? _matchTableDelimiterRowSpan(
 /// trailing spaces (`U+0020`) and tabs (`U+0009`), unescaping `\|` to `|` per
 /// `cmark-gfm` (`S_row_from_string`) while leaving `\\|` as `\\` + cell
 /// separator. Stops once [maxColumns] cells are extracted.
+///
+/// With [cellSources], also records for each cell it returns the offset in
+/// [line] of the cell's first unit after its leading spaces and tabs, and,
+/// for a cell whose text unescapes one or more `\|`, the offset in [line] of
+/// each such backslash; the caller turns these offsets into source offsets.
+/// Without it, nothing more is allocated.
 List<String> splitTableRowSpan(
   String line,
   int lineStart,
   int lineEnd, {
   bool unescapePipes = true,
   int? maxColumns,
+  TableCellSources? cellSources,
 }) {
   int start = lineStart;
   int end = lineEnd;
@@ -10651,6 +10833,9 @@ List<String> splitTableRowSpan(
     final int cu = line.codeUnitAt(i);
     if (cu == 0x7C) {
       cells.add(trimSpacesAndTabsSlice(line, cellSliceStart, i));
+      cellSources?._addStart(
+        trimLeadingSpacesAndTabsStart(line, cellSliceStart, i),
+      );
       if (maxColumns != null && cells.length >= maxColumns) {
         return cells;
       }
@@ -10669,6 +10854,7 @@ List<String> splitTableRowSpan(
           cellSliceStart: cellSliceStart,
           unescapePipes: unescapePipes,
           maxColumns: maxColumns,
+          cellSources: cellSources,
         );
         return cells;
       }
@@ -10677,6 +10863,9 @@ List<String> splitTableRowSpan(
   }
   if (maxColumns == null || cells.length < maxColumns) {
     cells.add(trimSpacesAndTabsSlice(line, cellSliceStart, end));
+    cellSources?._addStart(
+      trimLeadingSpacesAndTabsStart(line, cellSliceStart, end),
+    );
   }
   return cells;
 }
@@ -10690,8 +10879,10 @@ void _splitTableRowSpanEscaped(
   required int cellSliceStart,
   required bool unescapePipes,
   required int? maxColumns,
+  required TableCellSources? cellSources,
 }) {
   StringBuffer? current;
+  int cellBegin = cellSliceStart;
   while (i < end) {
     final int cu = line.codeUnitAt(i);
     if (cu == 0x5C && i + 1 < end) {
@@ -10702,7 +10893,12 @@ void _splitTableRowSpanEscaped(
           current.write(line.substring(cellSliceStart, i));
         }
         if (next == 0x7C) {
-          current.write(unescapePipes ? '|' : r'\|');
+          if (unescapePipes) {
+            current.write('|');
+            cellSources?._addPipe(i);
+          } else {
+            current.write(r'\|');
+          }
         } else {
           current.write(r'\\');
         }
@@ -10723,11 +10919,13 @@ void _splitTableRowSpanEscaped(
         current.clear();
       }
       cells.add(cellText);
+      cellSources?._addStart(trimLeadingSpacesAndTabsStart(line, cellBegin, i));
       if (maxColumns != null && cells.length >= maxColumns) {
         return;
       }
       i++;
       cellSliceStart = i;
+      cellBegin = i;
       continue;
     }
     i++;
@@ -10743,5 +10941,6 @@ void _splitTableRowSpanEscaped(
       cellText = trimSpacesAndTabs(current.toString());
     }
     cells.add(cellText);
+    cellSources?._addStart(trimLeadingSpacesAndTabsStart(line, cellBegin, end));
   }
 }
