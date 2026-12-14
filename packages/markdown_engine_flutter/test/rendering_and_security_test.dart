@@ -12,6 +12,7 @@ import 'package:markdown_engine/src/entities.dart' show decodeHtmlEntities;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show
+        FastTextChrome,
         MarkdownParagraphLeaf,
         RenderMarkdownParagraph,
         compareScreenOrderRects;
@@ -2223,8 +2224,8 @@ Hidden keyboard body[^k1].
                                 textScaler: TextScaler.noScaling,
                                 registrar: SelectionContainer.maybeOf(ctx),
                                 selectionColor: Colors.blue,
-                                contentPadding: const EdgeInsets.only(
-                                  left: 40.0,
+                                chrome: const FastTextChrome(
+                                  contentPadding: EdgeInsets.only(left: 40.0),
                                 ),
                               );
                             },

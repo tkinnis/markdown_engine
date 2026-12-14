@@ -3507,6 +3507,118 @@ final class _SafeRichTextSelectionContainerDelegate
   }
 }
 
+/// What the text leaf ([RenderMarkdownParagraph]) draws around its text: top
+/// padding, a bottom rule, content padding, a background, a start-edge
+/// border, and the width rules.
+///
+/// Callers pass the chrome their block draws; [none] draws nothing around
+/// the text.
+@immutable
+final class FastTextChrome {
+  /// Creates a [FastTextChrome].
+  const FastTextChrome({
+    this.topPadding = 0.0,
+    this.dividerSpacing = 0.0,
+    this.dividerThickness = 1.0,
+    this.dividerColor,
+    this.contentPadding,
+    this.backgroundColor,
+    this.startBorderColor,
+    this.startBorderWidth = 0.0,
+    this.expandWidth = false,
+    this.minWidth,
+    this.maxWidth,
+  });
+
+  /// Chrome that draws nothing around the text.
+  static const FastTextChrome none = FastTextChrome();
+
+  /// Space above the text (and above [contentPadding]).
+  final double topPadding;
+
+  /// Gap between the text and the bottom rule when [dividerColor] is set.
+  final double dividerSpacing;
+
+  /// Thickness of the bottom rule when [dividerColor] is set.
+  final double dividerThickness;
+
+  /// Colour of the bottom rule; `null` draws no rule.
+  final Color? dividerColor;
+
+  /// Padding around the text, inside the background and start border.
+  final EdgeInsetsGeometry? contentPadding;
+
+  /// Fill painted behind [contentPadding] and the text.
+  final Color? backgroundColor;
+
+  /// Colour of the bar painted inside the leading edge.
+  final Color? startBorderColor;
+
+  /// Width of the start-edge bar when [startBorderColor] is set.
+  final double startBorderWidth;
+
+  /// Whether the leaf takes the full finite incoming width.
+  final bool expandWidth;
+
+  /// Minimum outer width of the leaf.
+  final double? minWidth;
+
+  /// Maximum outer width of the leaf.
+  final double? maxWidth;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FastTextChrome &&
+          other.topPadding == topPadding &&
+          other.dividerSpacing == dividerSpacing &&
+          other.dividerThickness == dividerThickness &&
+          other.dividerColor == dividerColor &&
+          other.contentPadding == contentPadding &&
+          other.backgroundColor == backgroundColor &&
+          other.startBorderColor == startBorderColor &&
+          other.startBorderWidth == startBorderWidth &&
+          other.expandWidth == expandWidth &&
+          other.minWidth == minWidth &&
+          other.maxWidth == maxWidth;
+
+  @override
+  int get hashCode => Object.hash(
+    topPadding,
+    dividerSpacing,
+    dividerThickness,
+    dividerColor,
+    contentPadding,
+    backgroundColor,
+    startBorderColor,
+    startBorderWidth,
+    expandWidth,
+    minWidth,
+    maxWidth,
+  );
+}
+
+/// The chrome of a heading of [level]: its top padding and, for levels 1 and
+/// 2, the bottom rule with its spacing and the theme's border colour.
+///
+/// Every heading path (the fast leaf, the rich heading and the streaming
+/// canvas) reads its top padding and rule from here.
+FastTextChrome headingChromeOf(
+  int level,
+  MarkdownBlockMetrics metrics,
+  MarkdownThemeData theme,
+) {
+  final bool major = level <= 2;
+  return FastTextChrome(
+    topPadding: major
+        ? metrics.majorHeadingTopPadding
+        : metrics.minorHeadingTopPadding,
+    dividerSpacing: major ? metrics.headingDividerSpacing : 0.0,
+    dividerThickness: metrics.headingDividerThickness,
+    dividerColor: major ? theme.border : null,
+  );
+}
+
 /// Fast [Text] subclass bypassing `Text.build`'s per-instance inherited-widget
 /// lookups, `MouseRegion`, and `_SelectableTextContainer` wrapper bloat.
 ///
@@ -3529,17 +3641,7 @@ final class FastMarkdownText extends Text {
     super.selectionColor,
     this.selectionMouseCursor,
     this.useLeafRenderBox = true,
-    this.topPadding = 0.0,
-    this.dividerSpacing = 0.0,
-    this.dividerThickness = 1.0,
-    this.dividerColor,
-    this.contentPadding,
-    this.backgroundColor,
-    this.startBorderColor,
-    this.startBorderWidth = 0.0,
-    this.expandWidth = false,
-    this.minWidth,
-    this.maxWidth,
+    this.chrome = FastTextChrome.none,
     this.findable = true,
     this.selectionToken,
   }) : super.rich(
@@ -3579,38 +3681,9 @@ final class FastMarkdownText extends Text {
   /// [RichText] (`false`, used when spans contain tap recognizers).
   final bool useLeafRenderBox;
 
-  /// Optional top padding baked directly into [MarkdownParagraphLeaf].
-  final double topPadding;
-
-  /// Gap between text and bottom divider rule when [dividerColor] is non-null.
-  final double dividerSpacing;
-
-  /// Thickness of the bottom hairline rule when [dividerColor] is set.
-  final double dividerThickness;
-
-  /// Optional bottom hairline color (for H1/H2 headings).
-  final Color? dividerColor;
-
-  /// Optional padding baked directly around the text (e.g. callouts/blockquotes).
-  final EdgeInsetsGeometry? contentPadding;
-
-  /// Optional background fill painted behind [contentPadding] and text.
-  final Color? backgroundColor;
-
-  /// Optional start-edge accent bar color painted inside the leading edge.
-  final Color? startBorderColor;
-
-  /// Width of the start-edge accent bar when [startBorderColor] is set.
-  final double startBorderWidth;
-
-  /// Whether to stretch width to `constraints.maxWidth` when finite.
-  final bool expandWidth;
-
-  /// Optional minimum outer width constraint baked into [MarkdownParagraphLeaf].
-  final double? minWidth;
-
-  /// Optional maximum outer width constraint baked into [MarkdownParagraphLeaf].
-  final double? maxWidth;
+  /// What [MarkdownParagraphLeaf] draws around the text; the direct
+  /// [RichText] form ([useLeafRenderBox] `false`) draws none.
+  final FastTextChrome chrome;
 
   /// Whether the text is block content that find highlights apply to, as
   /// opposed to chrome such as a list marker or a code-block badge.
@@ -3674,17 +3747,7 @@ final class FastMarkdownText extends Text {
       registrar: selectionRegistrar,
       selectionColor: selectionColor,
       selectionMouseCursor: selectionMouseCursor,
-      topPadding: topPadding,
-      dividerSpacing: dividerSpacing,
-      dividerThickness: dividerThickness,
-      dividerColor: dividerColor,
-      contentPadding: contentPadding,
-      backgroundColor: backgroundColor,
-      startBorderColor: startBorderColor,
-      startBorderWidth: startBorderWidth,
-      expandWidth: expandWidth,
-      minWidth: minWidth,
-      maxWidth: maxWidth,
+      chrome: chrome,
       findable: findable,
       selectionToken: selectionToken,
     );
@@ -3706,17 +3769,7 @@ final class MarkdownParagraphLeaf extends LeafRenderObjectWidget {
     this.registrar,
     this.selectionColor,
     this.selectionMouseCursor,
-    this.topPadding = 0.0,
-    this.dividerSpacing = 0.0,
-    this.dividerThickness = 1.0,
-    this.dividerColor,
-    this.contentPadding,
-    this.backgroundColor,
-    this.startBorderColor,
-    this.startBorderWidth = 0.0,
-    this.expandWidth = false,
-    this.minWidth,
-    this.maxWidth,
+    this.chrome = FastTextChrome.none,
     this.findable = true,
     this.selectionToken,
   });
@@ -3748,38 +3801,8 @@ final class MarkdownParagraphLeaf extends LeafRenderObjectWidget {
   /// Optional hover cursor override when selectable.
   final MouseCursor? selectionMouseCursor;
 
-  /// Top padding baked into layout/paint.
-  final double topPadding;
-
-  /// Gap between text bottom and bottom rule when [dividerColor] is set.
-  final double dividerSpacing;
-
-  /// Thickness of the bottom rule when [dividerColor] is set.
-  final double dividerThickness;
-
-  /// Optional bottom rule color.
-  final Color? dividerColor;
-
-  /// Optional padding baked around the text.
-  final EdgeInsetsGeometry? contentPadding;
-
-  /// Optional background color fill.
-  final Color? backgroundColor;
-
-  /// Optional start-edge accent bar color.
-  final Color? startBorderColor;
-
-  /// Width of start-edge accent bar when [startBorderColor] is set.
-  final double startBorderWidth;
-
-  /// Whether to stretch width to finite `constraints.maxWidth`.
-  final bool expandWidth;
-
-  /// Optional minimum outer width constraint.
-  final double? minWidth;
-
-  /// Optional maximum outer width constraint.
-  final double? maxWidth;
+  /// What the leaf draws around the text.
+  final FastTextChrome chrome;
 
   /// Whether the text is block content that find highlights apply to.
   final bool findable;
@@ -3803,17 +3826,7 @@ final class MarkdownParagraphLeaf extends LeafRenderObjectWidget {
       registrar: registrar,
       selectionColor: selectionColor,
       selectionMouseCursor: selectionMouseCursor,
-      topPadding: topPadding,
-      dividerSpacing: dividerSpacing,
-      dividerThickness: dividerThickness,
-      dividerColor: dividerColor,
-      contentPadding: contentPadding,
-      backgroundColor: backgroundColor,
-      startBorderColor: startBorderColor,
-      startBorderWidth: startBorderWidth,
-      expandWidth: expandWidth,
-      minWidth: minWidth,
-      maxWidth: maxWidth,
+      chrome: chrome,
       isContentLeaf: findable,
     )..selectionToken = selectionToken;
   }
@@ -3831,17 +3844,7 @@ final class MarkdownParagraphLeaf extends LeafRenderObjectWidget {
         textDirection: textDirection,
         textScaler: textScaler,
         locale: locale,
-        topPadding: topPadding,
-        dividerSpacing: dividerSpacing,
-        dividerThickness: dividerThickness,
-        dividerColor: dividerColor,
-        contentPadding: contentPadding,
-        backgroundColor: backgroundColor,
-        startBorderColor: startBorderColor,
-        startBorderWidth: startBorderWidth,
-        expandWidth: expandWidth,
-        minWidth: minWidth,
-        maxWidth: maxWidth,
+        chrome: chrome,
       )
       ..selectionColor = selectionColor
       ..selectionMouseCursor = selectionMouseCursor
@@ -3927,17 +3930,7 @@ final class RenderMarkdownParagraph extends RenderBox
     SelectionRegistrar? registrar,
     Color? selectionColor,
     MouseCursor? selectionMouseCursor,
-    double topPadding = 0.0,
-    double dividerSpacing = 0.0,
-    double dividerThickness = 1.0,
-    Color? dividerColor,
-    EdgeInsetsGeometry? contentPadding,
-    Color? backgroundColor,
-    Color? startBorderColor,
-    double startBorderWidth = 0.0,
-    bool expandWidth = false,
-    double? minWidth,
-    double? maxWidth,
+    FastTextChrome chrome = FastTextChrome.none,
     this.isContentLeaf = true,
     // ignore: prefer_initializing_formals
   }) : _plainText = plainText,
@@ -3947,28 +3940,11 @@ final class RenderMarkdownParagraph extends RenderBox
        // ignore: prefer_initializing_formals
        _selectionMouseCursor = selectionMouseCursor,
        // ignore: prefer_initializing_formals
-       _topPadding = topPadding,
-       // ignore: prefer_initializing_formals
-       _dividerSpacing = dividerSpacing,
-       // ignore: prefer_initializing_formals
-       _dividerThickness = dividerThickness,
-       // ignore: prefer_initializing_formals
-       _dividerColor = dividerColor,
-       // ignore: prefer_initializing_formals
-       _contentPadding = contentPadding,
-       _resolvedContentPadding = _resolveInsets(contentPadding, textDirection),
-       // ignore: prefer_initializing_formals
-       _backgroundColor = backgroundColor,
-       // ignore: prefer_initializing_formals
-       _startBorderColor = startBorderColor,
-       // ignore: prefer_initializing_formals
-       _startBorderWidth = startBorderWidth,
-       // ignore: prefer_initializing_formals
-       _expandWidth = expandWidth,
-       // ignore: prefer_initializing_formals
-       _minWidth = minWidth,
-       // ignore: prefer_initializing_formals
-       _maxWidth = maxWidth,
+       _chrome = chrome,
+       _resolvedContentPadding = _resolveInsets(
+         chrome.contentPadding,
+         textDirection,
+       ),
        _textPainter = TextPainter(
          text: text,
          textAlign: textAlign,
@@ -3996,18 +3972,8 @@ final class RenderMarkdownParagraph extends RenderBox
   SelectionRegistrar? _registrar;
   Color? _selectionColor;
   MouseCursor? _selectionMouseCursor;
-  double _topPadding;
-  double _dividerSpacing;
-  double _dividerThickness;
-  Color? _dividerColor;
-  EdgeInsetsGeometry? _contentPadding;
+  FastTextChrome _chrome;
   EdgeInsets? _resolvedContentPadding;
-  Color? _backgroundColor;
-  Color? _startBorderColor;
-  double _startBorderWidth;
-  bool _expandWidth;
-  double? _minWidth;
-  double? _maxWidth;
   _MarkdownTextSelectable? _selectable;
   _MarkdownParagraphLeafElement? _leafElement;
   InlineSpan? _highlightBase;
@@ -4133,17 +4099,7 @@ final class RenderMarkdownParagraph extends RenderBox
     required TextDirection textDirection,
     required TextScaler textScaler,
     required Locale? locale,
-    required double topPadding,
-    required double dividerSpacing,
-    required double dividerThickness,
-    required Color? dividerColor,
-    required EdgeInsetsGeometry? contentPadding,
-    required Color? backgroundColor,
-    required Color? startBorderColor,
-    required double startBorderWidth,
-    required bool expandWidth,
-    required double? minWidth,
-    required double? maxWidth,
+    required FastTextChrome chrome,
   }) {
     bool needsLayout = false;
     bool needsPaint = false;
@@ -4207,57 +4163,41 @@ final class RenderMarkdownParagraph extends RenderBox
       _textPainter.locale = locale;
       needsLayout = true;
     }
-    if (_topPadding != topPadding) {
-      _topPadding = topPadding;
-      needsLayout = true;
-    }
-    if (_dividerSpacing != dividerSpacing) {
-      _dividerSpacing = dividerSpacing;
-      needsLayout = true;
-    }
-    if (_dividerThickness != dividerThickness) {
-      _dividerThickness = dividerThickness;
-      if (_dividerColor != null) {
+    final FastTextChrome previous = _chrome;
+    if (chrome != previous) {
+      _chrome = chrome;
+      if (previous.topPadding != chrome.topPadding ||
+          previous.dividerSpacing != chrome.dividerSpacing) {
         needsLayout = true;
       }
-    }
-    if (_dividerColor != dividerColor) {
-      final bool hadRule = _dividerColor != null;
-      final bool hasRule = dividerColor != null;
-      _dividerColor = dividerColor;
-      if (hadRule != hasRule) {
+      final bool hadRule = previous.dividerColor != null;
+      final bool hasRule = chrome.dividerColor != null;
+      if (previous.dividerThickness != chrome.dividerThickness && hadRule) {
         needsLayout = true;
-      } else {
+      }
+      if (previous.dividerColor != chrome.dividerColor) {
+        if (hadRule != hasRule) {
+          needsLayout = true;
+        } else {
+          needsPaint = true;
+        }
+      }
+      if (previous.backgroundColor != chrome.backgroundColor ||
+          previous.startBorderColor != chrome.startBorderColor ||
+          previous.startBorderWidth != chrome.startBorderWidth) {
         needsPaint = true;
       }
+      if (previous.expandWidth != chrome.expandWidth ||
+          previous.minWidth != chrome.minWidth ||
+          previous.maxWidth != chrome.maxWidth) {
+        needsLayout = true;
+      }
     }
-    if (_contentPadding != contentPadding || directionChanged) {
-      _contentPadding = contentPadding;
-      _resolvedContentPadding = _resolveInsets(contentPadding, textDirection);
-      needsLayout = true;
-    }
-    if (_backgroundColor != backgroundColor) {
-      _backgroundColor = backgroundColor;
-      needsPaint = true;
-    }
-    if (_startBorderColor != startBorderColor) {
-      _startBorderColor = startBorderColor;
-      needsPaint = true;
-    }
-    if (_startBorderWidth != startBorderWidth) {
-      _startBorderWidth = startBorderWidth;
-      needsPaint = true;
-    }
-    if (_expandWidth != expandWidth) {
-      _expandWidth = expandWidth;
-      needsLayout = true;
-    }
-    if (_minWidth != minWidth) {
-      _minWidth = minWidth;
-      needsLayout = true;
-    }
-    if (_maxWidth != maxWidth) {
-      _maxWidth = maxWidth;
+    if (previous.contentPadding != chrome.contentPadding || directionChanged) {
+      _resolvedContentPadding = _resolveInsets(
+        chrome.contentPadding,
+        textDirection,
+      );
       needsLayout = true;
     }
 
@@ -4432,23 +4372,27 @@ final class RenderMarkdownParagraph extends RenderBox
   }
 
   double get _padLeft => _resolvedContentPadding?.left ?? 0.0;
-  double get _padTop => _topPadding + (_resolvedContentPadding?.top ?? 0.0);
+  double get _padTop =>
+      _chrome.topPadding + (_resolvedContentPadding?.top ?? 0.0);
   double get _horizontalPad => _resolvedContentPadding?.horizontal ?? 0.0;
   double get _extraHeight =>
       _padTop +
       (_resolvedContentPadding?.bottom ?? 0.0) +
-      (_dividerColor != null ? _dividerSpacing + _dividerThickness : 0.0);
+      (_chrome.dividerColor != null
+          ? _chrome.dividerSpacing + _chrome.dividerThickness
+          : 0.0);
 
   void _layoutFor(double minWidth, double maxWidth) {
     final double hPad = _horizontalPad;
-    final double? cap = _maxWidth;
+    final double? cap = _chrome.maxWidth;
     final double effMinW = cap != null ? math.min(minWidth, cap) : minWidth;
     final double effMaxW = cap != null ? math.min(maxWidth, cap) : maxWidth;
-    final double boundedMinW = _minWidth != null
-        ? math.max(effMinW, math.min(_minWidth!, effMaxW))
+    final double boundedMinW = _chrome.minWidth != null
+        ? math.max(effMinW, math.min(_chrome.minWidth!, effMaxW))
         : effMinW;
     final bool fillWidth =
-        (_expandWidth || _dividerColor != null) && effMaxW.isFinite;
+        (_chrome.expandWidth || _chrome.dividerColor != null) &&
+        effMaxW.isFinite;
     final double textMaxW = effMaxW.isFinite
         ? math.max(0.0, effMaxW - hPad)
         : double.infinity;
@@ -4474,18 +4418,22 @@ final class RenderMarkdownParagraph extends RenderBox
   double computeMinIntrinsicWidth(double height) {
     _layoutFor(0.0, double.infinity);
     final double raw = _textPainter.minIntrinsicWidth + _horizontalPad;
-    final double w = _minWidth != null ? math.max(raw, _minWidth!) : raw;
+    final double w = _chrome.minWidth != null
+        ? math.max(raw, _chrome.minWidth!)
+        : raw;
     _restoreLayoutIfSized();
-    return _maxWidth != null ? math.min(w, _maxWidth!) : w;
+    return _chrome.maxWidth != null ? math.min(w, _chrome.maxWidth!) : w;
   }
 
   @override
   double computeMaxIntrinsicWidth(double height) {
     _layoutFor(0.0, double.infinity);
     final double raw = _textPainter.maxIntrinsicWidth + _horizontalPad;
-    final double w = _minWidth != null ? math.max(raw, _minWidth!) : raw;
+    final double w = _chrome.minWidth != null
+        ? math.max(raw, _chrome.minWidth!)
+        : raw;
     _restoreLayoutIfSized();
-    return _maxWidth != null ? math.min(w, _maxWidth!) : w;
+    return _chrome.maxWidth != null ? math.min(w, _chrome.maxWidth!) : w;
   }
 
   @override
@@ -4539,14 +4487,15 @@ final class RenderMarkdownParagraph extends RenderBox
   @override
   Size computeDryLayout(covariant BoxConstraints constraints) {
     _layoutFor(constraints.minWidth, constraints.maxWidth);
-    final double? cap = _maxWidth;
+    final double? cap = _chrome.maxWidth;
     final double cappedMaxW = cap != null
         ? math.min(constraints.maxWidth, cap)
         : constraints.maxWidth;
     final bool fillWidth =
-        (_expandWidth || _dividerColor != null) && cappedMaxW.isFinite;
-    final double contentW = _minWidth != null
-        ? math.max(_minWidth!, _textPainter.width + _horizontalPad)
+        (_chrome.expandWidth || _chrome.dividerColor != null) &&
+        cappedMaxW.isFinite;
+    final double contentW = _chrome.minWidth != null
+        ? math.max(_chrome.minWidth!, _textPainter.width + _horizontalPad)
         : _textPainter.width + _horizontalPad;
     final double rawW = fillWidth
         ? cappedMaxW
@@ -4563,14 +4512,15 @@ final class RenderMarkdownParagraph extends RenderBox
   @override
   void performLayout() {
     _layoutFor(constraints.minWidth, constraints.maxWidth);
-    final double? cap = _maxWidth;
+    final double? cap = _chrome.maxWidth;
     final double cappedMaxW = cap != null
         ? math.min(constraints.maxWidth, cap)
         : constraints.maxWidth;
     final bool fillWidth =
-        (_expandWidth || _dividerColor != null) && cappedMaxW.isFinite;
-    final double contentW = _minWidth != null
-        ? math.max(_minWidth!, _textPainter.width + _horizontalPad)
+        (_chrome.expandWidth || _chrome.dividerColor != null) &&
+        cappedMaxW.isFinite;
+    final double contentW = _chrome.minWidth != null
+        ? math.max(_chrome.minWidth!, _textPainter.width + _horizontalPad)
         : _textPainter.width + _horizontalPad;
     final double rawW = fillWidth
         ? cappedMaxW
@@ -4599,17 +4549,17 @@ final class RenderMarkdownParagraph extends RenderBox
   void paint(PaintingContext context, Offset offset) {
     _layoutFor(constraints.minWidth, constraints.maxWidth);
     final Canvas canvas = context.canvas;
-    final Color? bgColor = _backgroundColor;
+    final Color? bgColor = _chrome.backgroundColor;
     if (bgColor != null) {
       canvas.drawRect(offset & size, Paint()..color = bgColor);
     }
-    final Color? barColor = _startBorderColor;
-    if (barColor != null && _startBorderWidth > 0.0) {
+    final Color? barColor = _chrome.startBorderColor;
+    if (barColor != null && _chrome.startBorderWidth > 0.0) {
       final double barX = textDirection == TextDirection.rtl
-          ? offset.dx + size.width - _startBorderWidth
+          ? offset.dx + size.width - _chrome.startBorderWidth
           : offset.dx;
       canvas.drawRect(
-        Rect.fromLTWH(barX, offset.dy, _startBorderWidth, size.height),
+        Rect.fromLTWH(barX, offset.dy, _chrome.startBorderWidth, size.height),
         Paint()..color = barColor,
       );
     }
@@ -4631,15 +4581,15 @@ final class RenderMarkdownParagraph extends RenderBox
 
     _textPainter.paint(canvas, textOffset);
 
-    final Color? ruleColor = _dividerColor;
-    if (ruleColor != null && _dividerThickness > 0.0) {
+    final Color? ruleColor = _chrome.dividerColor;
+    if (ruleColor != null && _chrome.dividerThickness > 0.0) {
       final Paint rulePaint = Paint()..color = ruleColor;
       canvas.drawRect(
         Rect.fromLTWH(
           offset.dx,
-          offset.dy + size.height - _dividerThickness,
+          offset.dy + size.height - _chrome.dividerThickness,
           size.width,
-          _dividerThickness,
+          _chrome.dividerThickness,
         ),
         rulePaint,
       );

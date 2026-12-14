@@ -2686,9 +2686,7 @@ Widget _buildHeading(
     MarkdownHeadingSemantics.topLevel => emitTopLevelSemantics ?? isTopLevel,
     MarkdownHeadingSemantics.none => false,
   };
-  final double topPad = node.level <= 2
-      ? bm.majorHeadingTopPadding
-      : bm.minorHeadingTopPadding;
+  final FastTextChrome chrome = headingChromeOf(node.level, bm, theme);
   final Widget headingCore;
   if (canBuildFastSimpleInlines(node.children)) {
     final MarkdownRenderEnvironment env =
@@ -2715,15 +2713,13 @@ Widget _buildHeading(
       selectionColor: env.selectionColor,
       selectionMouseCursor: env.selectionMouseCursor,
       useLeafRenderBox: true,
-      topPadding: topPad,
-      dividerSpacing: node.level <= 2 ? bm.headingDividerSpacing : 0.0,
-      dividerThickness: bm.headingDividerThickness,
-      dividerColor: node.level <= 2 ? theme.border : null,
+      chrome: chrome,
       selectionToken: _selectionTokenOf(node, renderContext),
     );
   } else {
+    final Color? ruleColor = chrome.dividerColor;
     headingCore = Padding(
-      padding: EdgeInsets.only(top: topPad),
+      padding: EdgeInsets.only(top: chrome.topPadding),
       child: Column(
         crossAxisAlignment: _crossAxisForTextAlign(renderContext.textAlign),
         textDirection:
@@ -2749,17 +2745,17 @@ Widget _buildHeading(
             softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
             selectionToken: _selectionTokenOf(node, renderContext),
           ),
-          if (node.level <= 2) ...<Widget>[
-            bm.headingDividerSpacing == 6.0
+          if (ruleColor != null) ...<Widget>[
+            chrome.dividerSpacing == 6.0
                 ? const SizedBox(height: 6.0)
-                : SizedBox(height: bm.headingDividerSpacing),
+                : SizedBox(height: chrome.dividerSpacing),
             ColoredBox(
-              color: theme.border,
-              child: bm.headingDividerThickness == 1.0
+              color: ruleColor,
+              child: chrome.dividerThickness == 1.0
                   ? const SizedBox(width: double.infinity, height: 1.0)
                   : SizedBox(
                       width: double.infinity,
-                      height: bm.headingDividerThickness,
+                      height: chrome.dividerThickness,
                     ),
             ),
           ],
@@ -3270,11 +3266,13 @@ Widget _buildBlockQuote(
         selectionRegistrar: env.selectionRegistrar,
         selectionColor: env.selectionColor,
         selectionMouseCursor: env.selectionMouseCursor,
-        contentPadding: fastPadding,
-        backgroundColor: theme.effectiveBlockquoteBackground,
-        startBorderColor: theme.effectiveBlockquoteBorder,
-        startBorderWidth: bm.blockquoteBorderWidth,
-        expandWidth: true,
+        chrome: FastTextChrome(
+          contentPadding: fastPadding,
+          backgroundColor: theme.effectiveBlockquoteBackground,
+          startBorderColor: theme.effectiveBlockquoteBorder,
+          startBorderWidth: bm.blockquoteBorderWidth,
+          expandWidth: true,
+        ),
         selectionToken: _selectionTokenOf(node, effectiveContext),
       );
       if (effectiveContext.nestedInsetMemo == null) {
@@ -3901,9 +3899,11 @@ Widget _buildTable(
         effectiveStyleOverride: isHeader
             ? resolvedHeaderStyle
             : resolvedBodyStyle,
-        contentPadding: cellPadding,
-        minWidth: effFastMinW,
-        maxWidth: hasColspan ? null : effMaxW,
+        chrome: FastTextChrome(
+          contentPadding: cellPadding,
+          minWidth: effFastMinW,
+          maxWidth: hasColspan ? null : effMaxW,
+        ),
         positionSpan: renderContext.inlinePositionSpan,
         resolveHtml: renderContext.resolveHtml,
         softBreakAsHardBreak: renderContext.softBreakAsHardBreak,

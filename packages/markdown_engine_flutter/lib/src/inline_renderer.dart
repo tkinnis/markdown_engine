@@ -842,6 +842,10 @@ String selectPictureSource(PictureInlineNode node, Brightness brightness) {
 /// Renders a list of [MarkdownInlineNode]s using [FastMarkdownText] when
 /// [nodes] contains only simple text/style inlines and [trailingSpans] is empty,
 /// or falls back to [MarkdownInlineText].
+///
+/// [chrome] is what the fast leaf draws around the text; the
+/// [MarkdownInlineText] fallback applies only its content padding and its
+/// minimum and maximum width.
 Widget buildFastOrRichInlineText(
   BuildContext context, {
   required List<MarkdownInlineNode> nodes,
@@ -855,9 +859,7 @@ Widget buildFastOrRichInlineText(
   VoidCallback? onRequestLoadRemoteImages,
   MarkdownRenderEnvironment? environment,
   TextStyle? effectiveStyleOverride,
-  EdgeInsetsGeometry? contentPadding,
-  double? minWidth,
-  double? maxWidth,
+  FastTextChrome chrome = FastTextChrome.none,
   List<InlineSpan>? trailingSpans,
   SourceSpan? positionSpan,
   bool resolveHtml = false,
@@ -889,9 +891,7 @@ Widget buildFastOrRichInlineText(
       selectionColor: env.selectionColor,
       selectionMouseCursor: env.selectionMouseCursor,
       useLeafRenderBox: true,
-      contentPadding: contentPadding,
-      minWidth: minWidth,
-      maxWidth: maxWidth,
+      chrome: chrome,
       selectionToken: selectionToken,
     );
   }
@@ -912,6 +912,9 @@ Widget buildFastOrRichInlineText(
     softBreakAsHardBreak: softBreakAsHardBreak,
     selectionToken: selectionToken,
   );
+  final EdgeInsetsGeometry? contentPadding = chrome.contentPadding;
+  final double? minWidth = chrome.minWidth;
+  final double? maxWidth = chrome.maxWidth;
   if (contentPadding == null && minWidth == null && maxWidth == null) {
     return rich;
   }

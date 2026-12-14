@@ -502,6 +502,7 @@ final class _CanvasHeadingLayout extends _CanvasNodeLayout {
     required this.painter,
     required this.topPad,
     required this.dividerY,
+    required this.dividerThickness,
   }) : super(
          totalRunCount: textRuns.length,
          totalCharCount: _CanvasTopBlockEntry._sumRunChars(textRuns),
@@ -512,7 +513,13 @@ final class _CanvasHeadingLayout extends _CanvasNodeLayout {
   final int level;
   final TextPainter painter;
   final double topPad;
+
+  /// The top of the heading rule, or null when the heading draws none.
   final double? dividerY;
+
+  /// The rule's thickness, from the same heading chrome that reserves its
+  /// height, so the painted rule fills exactly the room the layout gave it.
+  final double dividerThickness;
 
   @override
   double? get firstBaseline =>
@@ -3404,8 +3411,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         final double? divY = layout.dividerY;
         if (divY != null) {
           final double width = layout.painter.width;
-          final double thickness =
-              styles.theme.blockMetrics.headingDividerThickness;
+          final double thickness = layout.dividerThickness;
           if (thickness > 0.0) {
             canvas.drawRect(
               Rect.fromLTWH(topLeft.dx, topLeft.dy + divY, width, thickness),
@@ -4388,18 +4394,21 @@ final class _ResolvedCanvasStyles {
           tp = _newPainter(span: built.span, textAlign: textAlign)
             ..layout(minWidth: maxWidth, maxWidth: maxWidth);
         }
-        final double topPad = node.level <= 2
-            ? bm.majorHeadingTopPadding
-            : bm.minorHeadingTopPadding;
-        final bool hasDivider = node.level <= 2;
+        final FastTextChrome chrome = headingChromeOf(
+          node.level,
+          bm,
+          activeTheme,
+        );
+        final double topPad = chrome.topPadding;
+        final bool hasDivider = chrome.dividerColor != null;
         final double? dividerY = hasDivider
-            ? topPad + tp.height + bm.headingDividerSpacing
+            ? topPad + tp.height + chrome.dividerSpacing
             : null;
         final double totalHeight =
             topPad +
             tp.height +
             (hasDivider
-                ? bm.headingDividerSpacing + bm.headingDividerThickness
+                ? chrome.dividerSpacing + chrome.dividerThickness
                 : 0.0);
         return _CanvasHeadingLayout(
           height: totalHeight,
@@ -4415,6 +4424,7 @@ final class _ResolvedCanvasStyles {
           painter: tp,
           topPad: topPad,
           dividerY: dividerY,
+          dividerThickness: chrome.dividerThickness,
         );
 
       case ParagraphNode():
