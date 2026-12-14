@@ -17,6 +17,7 @@ import 'package:markdown_engine/src/block_parser.dart'
         RawDefinitionList,
         RawHtmlBlock,
         RawList,
+        countHtmlLiteralMapBuilds,
         countTableCellStartArrays,
         parseBlocks,
         recordedTextSourceMap;
@@ -4118,6 +4119,36 @@ void main() {
         for (final HtmlBlockNode b in html) {
           expect(htmlBlockLiteralMapOf(b), isNull, reason: why);
           _expectLiteralMapReproduces(b, source, why);
+        }
+      }
+    });
+
+    test('a top-level HTML block whose literal is its source run takes its '
+        'null map with no map builder, and one in a list item builds its map '
+        '(mutation: build every map, red on the first count; take the null '
+        'map in a list item, red on the second)', () {
+      const String topLevel =
+          '<div>\n<p>a</p>\n</div>\n\npara\n\n<table>\n<tr><td>x</td></tr>'
+          '\n</table>';
+      final (MarkdownDocument top, int topBuilds) = countHtmlLiteralMapBuilds(
+        () => const MarkdownEngine().parse(topLevel),
+      );
+      expect(topBuilds, 0);
+      for (final MarkdownBlockNode b in top.blocks) {
+        if (b is HtmlBlockNode) {
+          expect(htmlBlockLiteralMapOf(b), isNull);
+          _expectLiteralMapReproduces(b, topLevel, 'top level');
+        }
+      }
+      const String inItem = '- <div>\n  <p>a</p>\n  </div>\n';
+      final (MarkdownDocument item, int itemBuilds) = countHtmlLiteralMapBuilds(
+        () => const MarkdownEngine().parse(inItem),
+      );
+      expect(itemBuilds, greaterThan(0));
+      for (final MarkdownBlockNode b in _allBlocks(item.blocks)) {
+        if (b is HtmlBlockNode) {
+          expect(htmlBlockLiteralMapOf(b), isNotNull);
+          _expectLiteralMapReproduces(b, inItem, 'list item');
         }
       }
     });

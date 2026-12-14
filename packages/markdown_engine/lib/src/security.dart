@@ -25,7 +25,10 @@ import 'html_block_parser.dart'
         htmlMarkupDeclarationEnd,
         htmlModelTagIdOf,
         htmlTokenProfileOf,
+        htmlUnwrapCanMoveNodes,
+        isHtmlModelTagId,
         isVoidHtmlElement,
+        joinHtmlTexts,
         opensEmptyElement;
 import 'list_nesting.dart' show ListAncestry, ListPlacement, placementOf;
 import 'options.dart';
@@ -1458,10 +1461,12 @@ bool htmlRemovesWithContent(int tagId, MarkdownGithubSurface? surface) =>
         surface != null &&
         githubSurfaceFacts(surface).removesVideo);
 
-/// The tree of [tree] filtered as GitHub's sanitizer filters the tree its
-/// HTML parser builds, under [tagSet]'s allowlist and [surface]: a new
-/// tree, [tree] left as it is, whose [HtmlTree.filteredElements] says
-/// whether an element was unwrapped or removed.
+/// [tree] filtered in place as GitHub's sanitizer filters the tree its
+/// HTML parser builds, under [tagSet]'s allowlist and [surface]: the tree
+/// returned holds [tree]'s root and nodes, and its
+/// [HtmlTree.filteredElements] says whether an element was unwrapped or
+/// removed, its [HtmlTree.replayCanChange] whether one was where a second
+/// reading of the tree can place a node elsewhere.
 ///
 /// - An element [htmlRemovesWithContent] names under [surface] is removed
 ///   with its content.
@@ -1470,6 +1475,11 @@ bool htmlRemovesWithContent(int tagId, MarkdownGithubSurface? surface) =>
 ///   so they stay in its place too. Under [MarkdownGithubSurface.comment] a
 ///   `video` is kept (the file view removes it), with its `src` and
 ///   `controls` attributes alone.
+/// - Under [joinTexts], two texts a removal or an unwrap brings together
+///   are joined into the first ([joinHtmlTexts]), as the builder joins a
+///   run to the text before it when it reads the tree again. Without it
+///   they stay two texts, as GitHub's sanitizer leaves the last tree: the
+///   filter after a second reading takes `false`.
 /// - Attributes are filtered after the tree is built, through
 ///   [isGithubAllowedHtmlAttr], so a `class` or `style` is gone before any
 ///   reader sees the tree. A URL attribute ([isGithubHtmlUrlAttribute]) takes
@@ -1477,7 +1487,7 @@ bool htmlRemovesWithContent(int tagId, MarkdownGithubSurface? surface) =>
 ///   [options]' URL policies, the rule the HTML export reads too, and is
 ///   dropped where that gives none. An `id` or `name` stays as read: its
 ///   value is converted where it is read, and its prefix written by the
-///   export.
+///   export. An element whose attributes all stay keeps its list.
 /// - An `a` left with none of `href`, `name` and `id` is unwrapped, as
 ///   GitHub keeps `<a id>` and unwraps `<a title>`.
 /// - The marker of a tag met past an HTML depth bound is filtered as an
@@ -1486,27 +1496,31 @@ bool htmlRemovesWithContent(int tagId, MarkdownGithubSurface? surface) =>
 ///
 /// [options] is read for its URL policies alone ([MarkdownOptions.sanitizeUrls],
 /// [MarkdownOptions.urlPolicy], [MarkdownOptions.effectiveImageUrlPolicy]).
-/// Sanitizing is idempotent: a tree this returns comes back unchanged.
+/// Sanitizing is idempotent: sanitizing a tree this returns changes
+/// nothing.
 HtmlTree sanitizeHtmlTree(
   HtmlTree tree, {
   required MarkdownHtmlTagSet tagSet,
   required MarkdownGithubSurface surface,
   required MarkdownOptions options,
+  bool joinTexts = true,
 }) {
   final _HtmlTreeSanitizer sanitizer = _HtmlTreeSanitizer(
     tree.names,
     allowedTags: resolvedHtmlAllowedTags(tagSet),
+    allowedModelTags: _allowedModelTagsOf(tagSet),
     surface: surface,
+    joinTexts: joinTexts,
     options: options,
   );
-  final HtmlElement source = tree.root;
-  final HtmlElement root = _copyOfElement(source, source.attrs);
-  sanitizer.copyChildren(source.children, root.children);
+  final HtmlElement root = tree.root;
+  sanitizer.filterChildren(root);
   return HtmlTree.derived(
     root,
     tree.names,
     repairs: tree.repairs,
     filteredElements: sanitizer.filtered,
+    replayCanChange: sanitizer.replayCanChange,
   );
 }
 
@@ -1523,12 +1537,52 @@ HtmlElement _copyOfElement(HtmlElement element, List<HtmlAttribute> attrs) =>
       endLineDelta: element.endLineDelta,
     );
 
+/// Whether [tagSet] allows each element of the element model, by tag id
+/// ([isHtmlModelTagId]): the answers of [resolvedHtmlAllowedTags] the
+/// sanitizer reads in place of a lookup of the element's name.
+List<bool> _allowedModelTagsOf(MarkdownHtmlTagSet tagSet) =>
+    tagSet == MarkdownHtmlTagSet.engine
+    ? _engineAllowedModelTags
+    : _githubAllowedModelTags;
+
+final List<bool> _engineAllowedModelTags = _allowedModelTags(
+  MarkdownHtmlTagSet.engine,
+);
+final List<bool> _githubAllowedModelTags = _allowedModelTags(
+  MarkdownHtmlTagSet.github,
+);
+
+List<bool> _allowedModelTags(MarkdownHtmlTagSet tagSet) {
+  final Set<String> allowed = resolvedHtmlAllowedTags(tagSet);
+  final HtmlTagNames names = HtmlTagNames();
+  final List<bool> table = <bool>[];
+  for (int tagId = 0; isHtmlModelTagId(tagId); tagId++) {
+    table.add(allowed.contains(names.nameOf(tagId)));
+  }
+  return List<bool>.unmodifiable(table);
+}
+
+/// [name] lowercased as [String.toLowerCase] lowercases it, read without a
+/// copy when it holds no ASCII capital and no code unit past ASCII, as the
+/// names the tokenizer reads into an HTML element do.
+String _lowercased(String name) {
+  for (int i = 0; i < name.length; i++) {
+    final int cu = name.codeUnitAt(i);
+    if (cu >= 0x80 || (cu >= 0x41 && cu <= 0x5A)) {
+      return name.toLowerCase();
+    }
+  }
+  return name;
+}
+
 /// One run of [sanitizeHtmlTree].
 final class _HtmlTreeSanitizer {
   _HtmlTreeSanitizer(
     this.names, {
     required this.allowedTags,
+    required this.allowedModelTags,
     required this.surface,
+    required this.joinTexts,
     required MarkdownOptions options,
   }) : sanitizeUrls = options.sanitizeUrls,
        urlPolicy = options.urlPolicy,
@@ -1536,7 +1590,15 @@ final class _HtmlTreeSanitizer {
 
   final HtmlTagNames names;
   final Set<String> allowedTags;
+
+  /// [allowedTags]' answer for each element of the element model, by tag
+  /// id.
+  final List<bool> allowedModelTags;
   final MarkdownGithubSurface surface;
+
+  /// Whether texts a filter brings together are joined
+  /// ([sanitizeHtmlTree]'s `joinTexts`).
+  final bool joinTexts;
   final bool sanitizeUrls;
   final MarkdownUrlPolicy urlPolicy;
   final MarkdownUrlPolicy imagePolicy;
@@ -1544,77 +1606,113 @@ final class _HtmlTreeSanitizer {
   /// Whether an element was unwrapped or removed, or a marker dropped.
   bool filtered = false;
 
-  /// Appends the filtered copies of [nodes] to [into], in order.
-  void copyChildren(List<HtmlNode> nodes, List<HtmlNode> into) {
-    for (final HtmlNode node in nodes) {
+  /// Whether a filter can change where a second reading of the tree places
+  /// a node ([HtmlTree.replayCanChange]).
+  bool replayCanChange = false;
+
+  /// Filters the children of [parent] in place: each node kept stays, a
+  /// removed one goes, an unwrapped one gives way to its filtered children,
+  /// and texts brought together are joined under [joinTexts]. The list is rewritten only
+  /// when a node goes or gives way.
+  void filterChildren(HtmlElement parent) {
+    final List<HtmlNode> nodes = parent.children;
+    List<HtmlNode>? out;
+    for (int i = 0; i < nodes.length; i++) {
+      final HtmlNode node = nodes[i];
       switch (node) {
         case HtmlText():
-          into.add(
-            HtmlText(
-              node.text,
-              literalStart: node.literalStart,
-              literalEnd: node.literalEnd,
-              startLineDelta: node.startLineDelta,
-              endLineDelta: node.endLineDelta,
-            ),
-          );
+          if (out != null) {
+            _keep(out, node);
+          }
         case HtmlElement():
-          _copyElement(node, into);
+          final int tagId = node.tagId;
+          if (htmlRemovesWithContent(tagId, surface)) {
+            filtered = true;
+            out ??= nodes.sublist(0, i);
+            continue;
+          }
+          final String tag = _lowerNameOf(tagId);
+          if (_keeps(tagId, tag)) {
+            final List<HtmlAttribute> attrs = _attributes(tag, node.attrs);
+            if (tag != 'a' || _holdsAnchorAttribute(attrs)) {
+              node.attrs = attrs;
+              filterChildren(node);
+              if (out != null) {
+                out.add(node);
+              }
+              continue;
+            }
+            // An `a` is a formatting element: the builder reconstructs
+            // and adopts it, so its absence can move what follows.
+            replayCanChange = true;
+          }
+          filtered = true;
+          filterChildren(node);
+          if (!replayCanChange && htmlUnwrapCanMoveNodes(node, parent)) {
+            replayCanChange = true;
+          }
+          out ??= nodes.sublist(0, i);
+          for (final HtmlNode child in node.children) {
+            _keep(out, child);
+          }
         default:
-          _copyMarker(node, into);
+          final ({bool isEnd, int tagId, List<HtmlAttribute> attrs}) marker =
+              htmlSkippedTagOf(node)!;
+          final int tagId = marker.tagId;
+          final String tag = _lowerNameOf(tagId);
+          if (htmlRemovesWithContent(tagId, surface) || !_keeps(tagId, tag)) {
+            filtered = true;
+            replayCanChange = true;
+            out ??= nodes.sublist(0, i);
+            continue;
+          }
+          final List<HtmlAttribute> attrs = marker.isEnd
+              ? (marker.attrs.isEmpty ? marker.attrs : const <HtmlAttribute>[])
+              : _attributes(tag, marker.attrs);
+          final HtmlNode kept = identical(attrs, marker.attrs)
+              ? node
+              : copyHtmlSkippedTag(node, attrs);
+          if (out != null) {
+            out.add(kept);
+          } else if (!identical(kept, node)) {
+            nodes[i] = kept;
+          }
       }
     }
+    if (out != null) {
+      nodes
+        ..clear()
+        ..addAll(out);
+    }
   }
 
-  void _copyElement(HtmlElement element, List<HtmlNode> into) {
-    final int tagId = element.tagId;
-    if (htmlRemovesWithContent(tagId, surface)) {
-      filtered = true;
-      return;
+  /// Appends [node] to [out], joined to the text before it when both are
+  /// texts and [joinTexts] holds.
+  void _keep(List<HtmlNode> out, HtmlNode node) {
+    if (joinTexts && node is HtmlText && out.isNotEmpty) {
+      final HtmlNode last = out.last;
+      if (last is HtmlText) {
+        joinHtmlTexts(last, node);
+        return;
+      }
     }
-    final String tag = _lowerNameOf(tagId);
-    if (!_keeps(tagId, tag)) {
-      filtered = true;
-      copyChildren(element.children, into);
-      return;
-    }
-    final List<HtmlAttribute> attrs = _attributes(tag, element.attrs);
-    if (tag == 'a' && !_holdsAnchorAttribute(attrs)) {
-      filtered = true;
-      copyChildren(element.children, into);
-      return;
-    }
-    final HtmlElement copy = _copyOfElement(element, attrs);
-    copyChildren(element.children, copy.children);
-    into.add(copy);
-  }
-
-  void _copyMarker(HtmlNode node, List<HtmlNode> into) {
-    final ({bool isEnd, int tagId, List<HtmlAttribute> attrs}) marker =
-        htmlSkippedTagOf(node)!;
-    final int tagId = marker.tagId;
-    final String tag = _lowerNameOf(tagId);
-    if (htmlRemovesWithContent(tagId, surface) || !_keeps(tagId, tag)) {
-      filtered = true;
-      return;
-    }
-    into.add(
-      copyHtmlSkippedTag(
-        node,
-        marker.isEnd ? const <HtmlAttribute>[] : _attributes(tag, marker.attrs),
-      ),
-    );
+    out.add(node);
   }
 
   /// The name of the element of [tagId], lowercased as the allowlists are
   /// written (an SVG element's adjusted name, `foreignObject`, among them).
-  String _lowerNameOf(int tagId) => names.nameOf(tagId).toLowerCase();
+  String _lowerNameOf(int tagId) => isHtmlModelTagId(tagId)
+      ? names.nameOf(tagId)
+      : _lowercased(names.nameOf(tagId));
 
   /// Whether an element of [tagId], named [tag], that is not removed stays:
   /// the tag set allows it, or it is a `video`, which only the file view
   /// removes.
   bool _keeps(int tagId, String tag) =>
-      allowedTags.contains(tag) || tagId == _videoTagId;
+      (isHtmlModelTagId(tagId)
+          ? allowedModelTags[tagId]
+          : allowedTags.contains(tag)) ||
+      tagId == _videoTagId;
 
   /// Whether [attrs], an `a`'s filtered attributes, hold an `href`, a
   /// `name` or an `id`, which keep the `a` in GitHub's tree.
@@ -1630,43 +1728,61 @@ final class _HtmlTreeSanitizer {
   }
 
   /// [attrs] of an element named [tag], filtered: the allowed ones, each
-  /// URL through its policy.
+  /// URL through its policy; [attrs] itself when every one stays as it is.
   List<HtmlAttribute> _attributes(String tag, List<HtmlAttribute> attrs) {
     if (attrs.isEmpty) {
-      return const <HtmlAttribute>[];
+      return attrs;
     }
-    final List<HtmlAttribute> kept = <HtmlAttribute>[];
-    for (final HtmlAttribute attribute in attrs) {
-      final String name = attribute.name.toLowerCase();
-      final bool allowed = tag == 'video'
-          ? name == 'src' || name == 'controls'
-          : isGithubAllowedHtmlAttr(tag, name);
-      if (!allowed) {
-        continue;
+    List<HtmlAttribute>? kept;
+    for (int i = 0; i < attrs.length; i++) {
+      final HtmlAttribute attribute = attrs[i];
+      final HtmlAttribute? filtered = _attribute(tag, attribute);
+      if (kept == null) {
+        if (identical(filtered, attribute)) {
+          continue;
+        }
+        kept = attrs.sublist(0, i);
       }
-      if (!attribute.hasValue || !isGithubHtmlUrlAttribute(name)) {
-        kept.add(attribute);
-        continue;
+      if (filtered != null) {
+        kept.add(filtered);
       }
-      final String? url = githubHtmlUrlAttributeValue(
-        tag,
-        name,
-        attribute.value,
-        sanitizeUrls: sanitizeUrls,
-        urlPolicy: urlPolicy,
-        imagePolicy: imagePolicy,
-      );
-      if (url != null) {
-        kept.add(
-          url == attribute.value
-              ? attribute
-              : HtmlAttribute(attribute.name, url),
-        );
-      }
+    }
+    if (kept == null) {
+      return attrs;
     }
     return kept.isEmpty
         ? const <HtmlAttribute>[]
         : List<HtmlAttribute>.unmodifiable(kept);
+  }
+
+  /// [attribute] of an element named [tag] as the filter keeps it: itself,
+  /// a URL attribute with its value through its policy, or `null` when it
+  /// is dropped.
+  HtmlAttribute? _attribute(String tag, HtmlAttribute attribute) {
+    final String name = _lowercased(attribute.name);
+    final bool allowed = tag == 'video'
+        ? name == 'src' || name == 'controls'
+        : isGithubAllowedHtmlAttr(tag, name);
+    if (!allowed) {
+      return null;
+    }
+    if (!attribute.hasValue || !isGithubHtmlUrlAttribute(name)) {
+      return attribute;
+    }
+    final String? url = githubHtmlUrlAttributeValue(
+      tag,
+      name,
+      attribute.value,
+      sanitizeUrls: sanitizeUrls,
+      urlPolicy: urlPolicy,
+      imagePolicy: imagePolicy,
+    );
+    if (url == null) {
+      return null;
+    }
+    return url == attribute.value
+        ? attribute
+        : HtmlAttribute(attribute.name, url);
   }
 }
 
@@ -1718,6 +1834,7 @@ HtmlTree wrapRootImagesInParagraphs(HtmlTree tree) {
     tree.names,
     repairs: tree.repairs,
     filteredElements: tree.filteredElements,
+    replayCanChange: tree.replayCanChange,
   );
 }
 

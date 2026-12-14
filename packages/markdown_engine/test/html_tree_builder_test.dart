@@ -1,20 +1,26 @@
 import 'dart:io';
 import 'dart:math';
 
-import 'package:markdown_engine/markdown_engine.dart' show MarkdownBudgets;
+import 'package:markdown_engine/markdown_engine.dart'
+    show MarkdownBudgets, MarkdownGithubSurface;
 import 'package:markdown_engine/src/entities.dart'
     show replaceGithubControlCharacters;
 import 'package:markdown_engine/src/html_block_parser.dart'
     show
         HtmlBuilderFacts,
         HtmlElement,
+        HtmlTagNames,
         HtmlText,
         HtmlTokenProfile,
         HtmlTree,
         buildHtmlTree,
+        countHtmlTagNameLookups,
+        countHtmlTreeBuilderCreations,
+        debugHtmlTreeBuilderSpareHoldings,
         debugHtmlElementModelFacts,
         debugHtmlTokenReadings,
         htmlTagNameOf;
+import 'package:markdown_engine/src/security.dart' show gfmTagFilterNames;
 import 'package:test/test.dart';
 
 import 'support/html_tree_dump.dart';
@@ -1623,6 +1629,95 @@ void main() {
     );
   });
 
+  // Mutation: flag a name outside the tag filter's list, or miss one (red).
+  test('the element model flags the names of the GFM tag filter', () {
+    expect(debugHtmlElementModelFacts()['gfmFiltered'], gfmTagFilterNames);
+  });
+
+  group('the builder and its names', () {
+    HtmlTree build(String html) => buildHtmlTree(
+      html,
+      profile: HtmlTokenProfile.html5,
+      gfmTagFilter: true,
+      facts: HtmlBuilderFacts.github,
+      budgets: _unbounded,
+      surface: null,
+    );
+
+    // Mutation: make a builder for each build (red: one per tree).
+    test('one builder serves build after build', () {
+      build('<p>warm</p>');
+      final (
+        List<HtmlTree> trees,
+        int creations,
+      ) = countHtmlTreeBuilderCreations(
+        () => <HtmlTree>[
+          for (int i = 0; i < 5; i++)
+            build('<table><tr><td>$i</td>x</tr></table><b>$i<p>y</b>'),
+        ],
+      );
+      expect(creations, 0);
+      for (int i = 0; i < 5; i++) {
+        expect(trees[i].repairs, isNonZero);
+        expect(
+          dumpHtmlTree(trees[i]),
+          dumpHtmlTree(trees[0]).replaceAll('0', '$i'),
+        );
+      }
+    });
+
+    // A fragment that leaves an open form, template, select and table, an
+    // option the select took, and runs past the block depth bound. Mutation:
+    // leave any list, map, root, table of names or copy of the fragment
+    // as the build left it (red: its holding is not 0).
+    test('the spare builder holds nothing of the last tree', () {
+      final HtmlTree tree = buildHtmlTree(
+        '<form><template><select><option selected>a</option></select>'
+        '</template><table><tr><td>t${'<div>' * 40}<b>x</b>'
+        '<math><mi>m</mi></math><svg><desc>d</desc></svg>',
+        profile: HtmlTokenProfile.html5,
+        gfmTagFilter: true,
+        facts: HtmlBuilderFacts.github,
+        budgets: const MarkdownBudgets(),
+        surface: MarkdownGithubSurface.fileView,
+        trackLines: true,
+      );
+      expect(tree.root.children, isNotEmpty);
+      final Map<String, int> holdings = debugHtmlTreeBuilderSpareHoldings();
+      expect(holdings, isNotEmpty);
+      expect(holdings, <String, int>{
+        for (final String holding in holdings.keys) holding: 0,
+      });
+    });
+
+    // Mutation: look each tag's id up by its name (red: every tag counts).
+    test('a tag of the element model carries its id from the tokenizer', () {
+      final (HtmlTree tree, int lookups) = countHtmlTagNameLookups(
+        () => build('<div><p class="c">a<b>b</b></p><x-y>c</x-y></div>'),
+      );
+      // The custom element's start and end tags alone.
+      expect(lookups, 2);
+      expect(tree.names.debugInternedCount, 1);
+    });
+
+    // Mutation: intern the builder's SVG and MathML names in each table
+    // (red: a table interns them, and an unknown name's id moves).
+    test('the SVG and MathML names the builder reads share one id', () {
+      final HtmlTree tree = build(
+        '<math><mi>x</mi><mo>+</mo><annotation-xml>y</annotation-xml></math>',
+      );
+      expect(tree.names.debugInternedCount, 0);
+      final HtmlTagNames first = HtmlTagNames();
+      final HtmlTagNames second = HtmlTagNames();
+      expect(first.idOf('mi'), second.idOf('mi'));
+      expect(first.idOf('foreignObject'), second.idOf('foreignObject'));
+      expect(first.idOf('x-a'), second.idOf('x-b'));
+      expect(htmlTagNameOf(first.idOf('mi'), first), 'mi');
+      expect(htmlTagNameOf(second.idOf('x-b'), second), 'x-b');
+      expect(first.debugInternedCount, 1);
+    });
+  });
+
   group('tokenizer states', () {
     String github(String input, {bool gfmTagFilter = false}) =>
         _tree(input, HtmlBuilderFacts.github, gfmTagFilter: gfmTagFilter);
@@ -1768,29 +1863,40 @@ void main() {
     expect(htmlTagNameOf(bar, second.names), 'bar');
   });
 
-  // Mutation: record no offsets (red).
-  test('trackSpans records literal offsets and lines', () {
-    final HtmlTree tree = buildHtmlTree(
-      '<div>\na</div>b',
-      profile: HtmlTokenProfile.html5,
-      gfmTagFilter: false,
-      facts: HtmlBuilderFacts.github,
-      budgets: _unbounded,
-      surface: null,
-      trackSpans: true,
-    );
-    final HtmlElement div = tree.root.children.first as HtmlElement;
-    final HtmlText text = div.children.single as HtmlText;
-    final HtmlText after = tree.root.children.last as HtmlText;
-    expect(
-      <int>[div.literalStart, div.literalEnd, div.endLineDelta],
-      <int>[0, 13, 1],
-    );
-    expect(
-      <int>[text.literalStart, text.literalEnd, text.startLineDelta],
-      <int>[5, 7, 0],
-    );
-    expect(<int>[after.literalStart, after.literalEnd], <int>[13, 14]);
+  // Mutations: record no offsets without trackLines (red: the untracked
+  // build's offsets are 0); count lines without trackLines (red: the
+  // untracked build's line deltas are 1); count no lines with it (red).
+  test('every node records its literal offsets, and trackLines its lines', () {
+    for (final bool trackLines in <bool>[true, false]) {
+      final HtmlTree tree = buildHtmlTree(
+        '<div>\na</div>\nb',
+        profile: HtmlTokenProfile.html5,
+        gfmTagFilter: false,
+        facts: HtmlBuilderFacts.github,
+        budgets: _unbounded,
+        surface: null,
+        trackLines: trackLines,
+      );
+      final HtmlElement div = tree.root.children.first as HtmlElement;
+      final HtmlText text = div.children.single as HtmlText;
+      final HtmlText after = tree.root.children.last as HtmlText;
+      final int line = trackLines ? 1 : 0;
+      expect(
+        <int>[div.literalStart, div.literalEnd, div.endLineDelta],
+        <int>[0, 13, line],
+        reason: 'trackLines: $trackLines',
+      );
+      expect(
+        <int>[text.literalStart, text.literalEnd, text.startLineDelta],
+        <int>[5, 7, 0],
+        reason: 'trackLines: $trackLines',
+      );
+      expect(
+        <int>[after.literalStart, after.literalEnd, after.endLineDelta],
+        <int>[13, 15, trackLines ? 2 : 0],
+        reason: 'trackLines: $trackLines',
+      );
+    }
   });
 
   // The repair-flag set the second pass reads: a node fostered, the

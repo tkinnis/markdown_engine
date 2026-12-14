@@ -16,6 +16,7 @@ import 'package:markdown_engine/markdown_engine.dart'
         MarkdownOptions;
 import 'package:markdown_engine/src/html_block_parser.dart'
     show
+        HtmlAttribute,
         HtmlBuilderFacts,
         HtmlElement,
         HtmlNode,
@@ -997,24 +998,31 @@ void main() {
     });
   });
 
-  test('the input tree is left as it is', () {
+  // Mutations: copy the root, a kept element or its attribute list when
+  // every attribute stays (red: not identical); keep the dropped class
+  // (red: the dump).
+  test('the input tree is filtered in place', () {
     final HtmlTree built = buildHtmlTree(
-      '<center><a href="javascript:x" class="c">y</a></center>',
+      '<center><a href="javascript:x" class="c">y</a></center>'
+      '<p title="t">z</p>',
       profile: HtmlTokenProfile.html5,
       gfmTagFilter: true,
       facts: HtmlBuilderFacts.github,
       budgets: const MarkdownBudgets(),
       surface: MarkdownGithubSurface.fileView,
     );
-    final String before = dumpHtmlTree(built);
+    final HtmlElement paragraph = built.root.children.last as HtmlElement;
+    final List<HtmlAttribute> paragraphAttrs = paragraph.attrs;
     final HtmlTree sanitized = sanitizeHtmlTree(
       built,
       tagSet: MarkdownHtmlTagSet.github,
       surface: MarkdownGithubSurface.fileView,
       options: _github,
     );
-    expect(dumpHtmlTree(built), before);
-    expect(dumpHtmlTree(sanitized), '| "y"');
+    expect(identical(sanitized.root, built.root), isTrue);
+    expect(identical(sanitized.root.children.last, paragraph), isTrue);
+    expect(identical(paragraph.attrs, paragraphAttrs), isTrue);
+    expect(dumpHtmlTree(sanitized), '| "y"\n| <p>\n|   title="t"\n|   "z"');
     expect(sanitized.filteredElements, isTrue);
   });
 }

@@ -65,7 +65,7 @@ HtmlTree _tree(
     facts: html5 ? HtmlBuilderFacts.github : HtmlBuilderFacts.legacy,
     budgets: budgets,
     surface: html5 ? surface : null,
-    trackSpans: true,
+    trackLines: true,
   );
 }
 

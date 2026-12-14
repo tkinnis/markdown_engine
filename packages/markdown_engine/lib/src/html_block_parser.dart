@@ -5,6 +5,7 @@ import 'package:meta/meta.dart';
 import 'ast.dart';
 import 'block_direction.dart';
 import 'budgets.dart';
+import 'debug_counters.dart';
 import 'entities.dart';
 import 'options.dart';
 import 'security.dart';
@@ -231,14 +232,15 @@ ResolvedHtmlFragment _parseHtmlBlockFragmentBody(
   final MarkdownBudgets budgets = options.effectiveBudgets;
   if (budgets.maxHtmlBlockDepth > 0 && budgets.maxHtmlBlocks > 0) {
     // Under resolveHtml GitHub's pipeline builds and filters the tree; with
-    // it off the legacy profile builds it, with no filter.
-    // Every node records its literal offsets, which the converter reads a
-    // text's written form through ([_HtmlAstBuilder._drawnTextOf]).
+    // it off the legacy profile builds it, with no filter. Every node
+    // records its literal offsets, which the converter reads a text's
+    // written form through ([_HtmlAstBuilder._drawnTextOf]), and its lines
+    // when the fragment's spans are tracked.
     final HtmlTree tree = options.resolveHtml
         ? resolveHtmlTree(
             trimmed,
             options,
-            trackSpans: true,
+            trackLines: trackSpans,
             controlFree: controlFree,
           )
         : buildHtmlTree(
@@ -248,7 +250,7 @@ ResolvedHtmlFragment _parseHtmlBlockFragmentBody(
             facts: HtmlBuilderFacts.legacy,
             budgets: budgets,
             surface: null,
-            trackSpans: true,
+            trackLines: trackSpans,
             controlFree: controlFree,
           );
     if (tree.root.children.isEmpty) {
@@ -2327,6 +2329,11 @@ final class _HtmlToken {
   int get endOffset => 0;
   int get startLineDelta => 0;
   int get endLineDelta => 0;
+
+  /// The tag id of a tag whose name the element model ([_HtmlTag]) holds,
+  /// read with the name, or -1: carried only by [_SpannedHtmlToken], which
+  /// the tree builder reads.
+  int get tagId => -1;
 }
 
 /// An [_HtmlToken] that records where it sits in the fragment source.
@@ -2339,6 +2346,7 @@ final class _SpannedHtmlToken extends _HtmlToken {
     required this.endOffset,
     required this.startLineDelta,
     required this.endLineDelta,
+    required this.tagId,
   }) : super.open();
 
   const _SpannedHtmlToken.close(
@@ -2347,6 +2355,7 @@ final class _SpannedHtmlToken extends _HtmlToken {
     required this.endOffset,
     required this.startLineDelta,
     required this.endLineDelta,
+    required this.tagId,
   }) : super.close();
 
   const _SpannedHtmlToken.text(
@@ -2355,7 +2364,8 @@ final class _SpannedHtmlToken extends _HtmlToken {
     required this.endOffset,
     required this.startLineDelta,
     required this.endLineDelta,
-  }) : super.text();
+  }) : tagId = -1,
+       super.text();
 
   @override
   final int startOffset;
@@ -2365,6 +2375,8 @@ final class _SpannedHtmlToken extends _HtmlToken {
   final int startLineDelta;
   @override
   final int endLineDelta;
+  @override
+  final int tagId;
 }
 
 _HtmlToken _htmlTextToken(
@@ -2596,7 +2608,8 @@ const int _r3 = _r1 | _r2;
 /// scope of "has an element in scope". [_impliedEndFact] is [_e].
 /// [_leafBlockFact] is [_lf]. The two bits from [_contentRoomShift] hold the
 /// content room [_r1], [_r2] and [_r3] declare, which [_contentRoomOf]
-/// reads.
+/// reads. [_gfmFilteredFact] says the name is one of [gfmTagFilterNames],
+/// which the tokenizer reads in place of a test of the name's letters.
 const int _phrasingFact = 1 << 0;
 const int _specialFact = 1 << 1;
 const int _formattingFact = 1 << 2;
@@ -2609,6 +2622,7 @@ const int _selectScopeFact = 1 << 8;
 const int _impliedEndFact = 1 << 9;
 const int _leafBlockFact = 1 << 10;
 const int _contentRoomShift = 11;
+const int _gfmFilteredFact = 1 << 13;
 
 /// The element model: every HTML element name the library knows, each
 /// interned to its [index] as its tag id, with the facts HTML5 gives it.
@@ -2821,6 +2835,9 @@ int _factsOfDeclared(_HtmlTag tag) {
   if (declared & _lf != 0) {
     facts |= _leafBlockFact;
   }
+  if (gfmTagFilterNames.contains(tag.tagName)) {
+    facts |= _gfmFilteredFact;
+  }
   return facts | ((declared & _r3) ~/ _r1) << _contentRoomShift;
 }
 
@@ -2856,7 +2873,8 @@ List<int> _modelTagIdsWith(int fact) => List<int>.unmodifiable(<int>[
 /// with the names of the elements that have it: `phrasing`, `special`,
 /// `formatting`, `void`, `impliedEnd`, and the boundaries of `scope`,
 /// `listItemScope`, `buttonScope`, `tableScope` and `selectScope`, which
-/// tests hold against HTML5's lists.
+/// tests hold against HTML5's lists, and `gfmFiltered`, which they hold
+/// against [gfmTagFilterNames].
 ///
 /// `select` is not among the `scope`, `listItemScope` and `buttonScope`
 /// boundaries: whether it bounds them depends on how a `select` parses,
@@ -2874,6 +2892,7 @@ Map<String, Set<String>> debugHtmlElementModelFacts() {
     'buttonScope': _buttonScopeFact,
     'tableScope': _tableScopeFact,
     'selectScope': _selectScopeFact,
+    'gfmFiltered': _gfmFilteredFact,
   };
   return <String, Set<String>>{
     for (final MapEntry<String, int> fact in facts.entries)
@@ -3126,6 +3145,14 @@ final class HtmlTagCursor {
 
   String _html = '';
   _HtmlScanIndex? _index;
+
+  /// Lets go of the source the cursor last read, and its search index.
+  void forgetSource() {
+    _html = '';
+    _index = null;
+    _name = null;
+    _reading = false;
+  }
 
   /// Where the reading of the tag goes on, while [_reading].
   int _pos = 0;
@@ -3749,20 +3776,74 @@ final class _HtmlTokenizer {
     required this.resolveHtml,
     this.gfmTagFilter = false,
     required this.trackSpans,
+    bool? countLines,
     this.keptAttributes,
     this.controlFree = false,
     this.attributeBuffer,
   }) : profile = htmlTokenProfileFor(resolveHtml: resolveHtml),
+       countLines = countLines ?? trackSpans,
        _readsHtml5 =
            attributeBuffer != null &&
            htmlTokenProfileFor(resolveHtml: resolveHtml) ==
-               HtmlTokenProfile.html5;
+               HtmlTokenProfile.html5 {
+    _tag = HtmlTagCursor(profile)..controlFree = controlFree;
+  }
 
-  final String html;
-  final bool resolveHtml;
-  final HtmlTokenProfile profile;
-  final bool gfmTagFilter;
+  /// Places the tokenizer at the start of [html], read as the constructor
+  /// reads its text under the arguments given: the tree builder's tokenizer
+  /// ([attributeBuffer] set) reads fragment after fragment, keeping its
+  /// lists and its tag cursor.
+  void reset(
+    String html, {
+    required bool resolveHtml,
+    required bool gfmTagFilter,
+    required bool countLines,
+    required bool controlFree,
+  }) {
+    assert(attributeBuffer != null && trackSpans && keptAttributes == null);
+    final HtmlTokenProfile profile = htmlTokenProfileFor(
+      resolveHtml: resolveHtml,
+    );
+    this.html = html;
+    this.resolveHtml = resolveHtml;
+    this.gfmTagFilter = gfmTagFilter;
+    this.countLines = countLines;
+    this.controlFree = controlFree;
+    _readsHtml5 = profile == HtmlTokenProfile.html5;
+    if (profile != this.profile) {
+      this.profile = profile;
+      _tag = HtmlTagCursor(profile);
+    }
+    _tag.controlFree = controlFree;
+    index = null;
+    tokens.clear();
+    cdataAsText = false;
+    readCommentToken = false;
+    _line = 0;
+    state = HtmlTokenizerState.data;
+    _rawTextName = '';
+  }
+
+  /// Lets go of the fragment, its search index and the tokens read from it,
+  /// keeping the lists for the next [reset].
+  void forgetFragment() {
+    html = '';
+    index = null;
+    tokens.clear();
+    _tag.forgetSource();
+  }
+
+  String html;
+  bool resolveHtml;
+  HtmlTokenProfile profile;
+  bool gfmTagFilter;
+
+  /// Whether each token records its offsets ([_SpannedHtmlToken]).
   final bool trackSpans;
+
+  /// Whether each token records the lines it starts and ends on, which
+  /// counts the line feeds of the text; otherwise its line deltas are 0.
+  bool countLines;
 
   /// Answers the searches that can read on to the end of [html], once set.
   _HtmlScanIndex? index;
@@ -3784,11 +3865,10 @@ final class _HtmlTokenizer {
   /// Whether [html] comes from a document whose normalized source has no
   /// control site ([firstGithubControlSite]), so the attribute values [_tag]
   /// decodes take no control replacement.
-  final bool controlFree;
+  bool controlFree;
 
-  /// Reads each tag's attributes and end.
-  late final HtmlTagCursor _tag = HtmlTagCursor(profile)
-    ..controlFree = controlFree;
+  /// Reads each tag's attributes and end, under [profile].
+  late HtmlTagCursor _tag;
 
   /// Fills the map of attributes of each start tag [_tag] reads.
   late final _HtmlAttributeMap _attributes = _HtmlAttributeMap();
@@ -3812,7 +3892,7 @@ final class _HtmlTokenizer {
   /// bogus comment, drops a tag the text ends in, lets every element reach
   /// the tree, and keeps a start tag's `/>` as written. Every other rule of
   /// [step] is the same for both.
-  final bool _readsHtml5;
+  bool _readsHtml5;
 
   /// Whether [pull] reads a CDATA section as text, as HTML5's tokenizer
   /// reads one while the adjusted current node is an SVG or MathML element;
@@ -3835,7 +3915,7 @@ final class _HtmlTokenizer {
     final int len = html.length;
     final int lt = html.indexOf('<', pos);
     if (lt == -1) {
-      final int endLine = trackSpans
+      final int endLine = countLines
           ? _line + _countNewlinesInRange(html, pos, len)
           : 0;
       tokens.add(
@@ -3851,7 +3931,7 @@ final class _HtmlTokenizer {
       return len;
     }
     if (lt > pos) {
-      final int endLine = trackSpans
+      final int endLine = countLines
           ? _line + _countNewlinesInRange(html, pos, lt)
           : 0;
       tokens.add(
@@ -3864,7 +3944,7 @@ final class _HtmlTokenizer {
           endLine,
         ),
       );
-      if (trackSpans) {
+      if (countLines) {
         _line = endLine;
       }
       pos = lt;
@@ -3886,15 +3966,23 @@ final class _HtmlTokenizer {
       if (nextPos < 0) {
         return len;
       }
-      if (trackSpans) {
+      if (countLines) {
         _line += _countNewlinesInRange(html, pos, nextPos);
       }
       return nextPos;
     }
 
     final bool closing = nextCu == 0x2F;
+    final int nameStart = closing ? pos + 2 : pos + 1;
+    final int nameEnd = _readsHtml5
+        ? _html5TagNameEndAt(html, pos)
+        : _htmlTagNameEndAt(html, pos);
+    final int nameKey = nameEnd < 0
+        ? -1
+        : _sharedTagNameKey(html, nameStart, nameEnd);
+    final _HtmlTag? known = nameKey < 0 ? null : _htmlTagsByKey[nameKey];
     if (gfmTagFilter &&
-        startsGfmFilteredTagName(html, closing ? pos + 2 : pos + 1)) {
+        _startsFilteredName(nameStart, nameEnd, nameKey, known)) {
       tokens.add(_strayLessThanToken(trackSpans, pos, pos + 1, _line));
       return pos + 1;
     }
@@ -3911,15 +3999,12 @@ final class _HtmlTokenizer {
       readCommentToken = true;
       final int gt = index?.indexOf('>', pos + 2) ?? html.indexOf('>', pos + 2);
       final int nextPos = gt < 0 ? len : gt + 1;
-      if (trackSpans) {
+      if (countLines) {
         _line += _countNewlinesInRange(html, pos, nextPos);
       }
       return nextPos;
     }
 
-    final int nameEnd = _readsHtml5
-        ? _html5TagNameEndAt(html, pos)
-        : _htmlTagNameEndAt(html, pos);
     if (nameEnd < 0) {
       tokens.add(_strayLessThanToken(trackSpans, pos, pos + 1, _line));
       return pos + 1;
@@ -3933,7 +4018,7 @@ final class _HtmlTokenizer {
           // HTML5 drops a tag the text ends in.
           return len;
         }
-        final int endLine = trackSpans
+        final int endLine = countLines
             ? _line + _countNewlinesInRange(html, pos, len)
             : 0;
         tokens.add(
@@ -3948,10 +4033,11 @@ final class _HtmlTokenizer {
         );
         return len;
       }
-      final int endLine = trackSpans
+      final int endLine = countLines
           ? _line + _countNewlinesInRange(html, pos, nextPos)
           : 0;
-      final String tagName = _tagNameOf(html, pos + 2, nameEnd);
+      final String tagName =
+          known?.tagName ?? _tagNameOf(html, pos + 2, nameEnd);
       if (_readsHtml5 || !_isDangerousTag(tagName, resolveHtml: resolveHtml)) {
         tokens.add(
           trackSpans
@@ -3961,26 +4047,30 @@ final class _HtmlTokenizer {
                   endOffset: nextPos,
                   startLineDelta: _line,
                   endLineDelta: endLine,
+                  tagId: known?.index ?? -1,
                 )
               : this.keptAttributes == null
               ? _HtmlToken.close(tagName)
               : _closeTokens[tagName] ??= _HtmlToken.close(tagName),
         );
       }
-      if (trackSpans) {
+      if (countLines) {
         _line = endLine;
       }
       return nextPos;
     }
 
     // Opening tag (`<tag ...>`).
-    final String tagName = _tagNameOf(html, pos + 1, nameEnd);
+    final String tagName = known?.tagName ?? _tagNameOf(html, pos + 1, nameEnd);
     final Set<String>? keptAttributes = this.keptAttributes;
     final bool keepsAttributes =
         keptAttributes == null || keptAttributes.contains(tagName);
-    final Map<String, String> attrs = <String, String>{};
     final HtmlTagCursor tag = _tag.._beginTail(html, nameEnd, index);
     final HtmlAttributeBuffer? attributeBuffer = this.attributeBuffer;
+    // The buffer holds a start tag's attributes in place of its token's map.
+    final Map<String, String> attrs = attributeBuffer != null
+        ? const <String, String>{}
+        : <String, String>{};
     if (attributeBuffer != null) {
       tag.readAttributes(attributeBuffer);
     } else if (keepsAttributes) {
@@ -3997,7 +4087,7 @@ final class _HtmlTokenizer {
       if (_readsHtml5 || _isDangerousTag(tagName, resolveHtml: resolveHtml)) {
         return len;
       }
-      final int endLine = trackSpans
+      final int endLine = countLines
           ? _line + _countNewlinesInRange(html, pos, len)
           : 0;
       tokens.add(
@@ -4017,7 +4107,7 @@ final class _HtmlTokenizer {
     // HTML5's reading lets every element reach the tree.
     if (!_readsHtml5) {
       if (_dangerousVoidTags.contains(tagName)) {
-        if (trackSpans) {
+        if (countLines) {
           _line += _countNewlinesInRange(html, pos, tagEnd);
         }
         return tagEnd;
@@ -4026,7 +4116,7 @@ final class _HtmlTokenizer {
         final int nextPos =
             index?.rawTextEnd(tagName, tagEnd) ??
             _skipDangerousElement(html, tagEnd, tagName, allowNesting: false);
-        if (trackSpans) {
+        if (countLines) {
           _line += _countNewlinesInRange(html, pos, nextPos);
         }
         return nextPos;
@@ -4041,14 +4131,14 @@ final class _HtmlTokenizer {
                     tagName,
                     allowNesting: true,
                   );
-        if (trackSpans) {
+        if (countLines) {
           _line += _countNewlinesInRange(html, pos, nextPos);
         }
         return nextPos;
       }
     }
 
-    final int endLine = trackSpans
+    final int endLine = countLines
         ? _line + _countNewlinesInRange(html, pos, tagEnd)
         : 0;
     // HTML5's reading keeps the slash as written, which only foreign
@@ -4066,6 +4156,7 @@ final class _HtmlTokenizer {
               endOffset: tagEnd,
               startLineDelta: _line,
               endLineDelta: endLine,
+              tagId: known?.index ?? -1,
             )
           : keepsAttributes
           ? _HtmlToken.open(tagName, attrs, selfClosing: isVoid)
@@ -4075,10 +4166,34 @@ final class _HtmlTokenizer {
               selfClosing: isVoid,
             ),
     );
-    if (trackSpans) {
+    if (countLines) {
       _line = endLine;
     }
     return tagEnd;
+  }
+
+  /// Whether a name of [gfmTagFilterNames] starts at [nameStart], by the
+  /// rule [startsGfmFilteredTagName] states, for a tag whose name as the
+  /// step reads it ends at [nameEnd] (-1 when none is read) and has the
+  /// [_sharedTagNameKey] [nameKey], naming [known].
+  ///
+  /// A name of ASCII letters and digits is a filtered name exactly when it
+  /// is one ([_gfmFilteredFact]) and a boundary code unit or the end of
+  /// [html] follows it: a filtered name that only begins it is followed by
+  /// a letter or digit. Any other name is tested by the rule itself.
+  bool _startsFilteredName(
+    int nameStart,
+    int nameEnd,
+    int nameKey,
+    _HtmlTag? known,
+  ) {
+    if (nameKey < 0) {
+      return startsGfmFilteredTagName(html, nameStart);
+    }
+    return known != null &&
+        _htmlTagFactsOf(known.index) & _gfmFilteredFact != 0 &&
+        (nameEnd == html.length ||
+            isGfmTagFilterBoundaryCodeUnit(html.codeUnitAt(nameEnd)));
   }
 
   /// The state the tree builder's reading ([pull]) reads the text after a
@@ -4181,7 +4296,7 @@ final class _HtmlTokenizer {
         lt,
         end,
       );
-    } else if (trackSpans) {
+    } else if (countLines) {
       _line += _countNewlinesInRange(html, lt, end);
     }
     return end;
@@ -4190,11 +4305,11 @@ final class _HtmlTokenizer {
   /// Appends the text from [start] to [end] of [html] as one token holding
   /// [text], and counts its lines.
   void _addText(String text, int start, int end) {
-    final int endLine = trackSpans
+    final int endLine = countLines
         ? _line + _countNewlinesInRange(html, start, end)
         : 0;
     tokens.add(_htmlTextToken(text, trackSpans, start, end, _line, endLine));
-    if (trackSpans) {
+    if (countLines) {
       _line = endLine;
     }
   }
@@ -9507,39 +9622,118 @@ HtmlTokenizerState tokenizerStateAfter(
   };
 }
 
+/// The SVG and MathML names the tree builder reads ([HtmlTreeBuilder]),
+/// which the element model does not hold: each has the same id in every
+/// table, the one after the model's ids at its place in this list.
+const List<String> _builderForeignNames = <String>[
+  'foreignObject',
+  'desc',
+  'mi',
+  'mo',
+  'mn',
+  'ms',
+  'mtext',
+  'annotation-xml',
+  'mglyph',
+  'malignmark',
+  'selectedcontent',
+];
+
+/// The ids of [_builderForeignNames], by name.
+final Map<String, int> _builderForeignIds = <String, int>{
+  for (int i = 0; i < _builderForeignNames.length; i++)
+    _builderForeignNames[i]: _HtmlTag.values.length + i,
+};
+
+/// The id of the first name a table interns: past the element model's and
+/// [_builderForeignNames]'.
+final int _firstInternedTagId =
+    _HtmlTag.values.length + _builderForeignNames.length;
+
+/// The ids of the names of [_builderForeignNames], which the tree builder
+/// compares tag ids with.
+final int _foreignObjectId = _builderForeignIds['foreignObject']!;
+final int _descId = _builderForeignIds['desc']!;
+final int _miId = _builderForeignIds['mi']!;
+final int _moId = _builderForeignIds['mo']!;
+final int _mnId = _builderForeignIds['mn']!;
+final int _msId = _builderForeignIds['ms']!;
+final int _mtextId = _builderForeignIds['mtext']!;
+final int _annotationXmlId = _builderForeignIds['annotation-xml']!;
+final int _mglyphId = _builderForeignIds['mglyph']!;
+final int _malignmarkId = _builderForeignIds['malignmark']!;
+final int _selectedcontentId = _builderForeignIds['selectedcontent']!;
+
 /// The names of the elements of one [HtmlTree] by tag id: the element
-/// model's names, and the names it does not hold, each interned to an id
-/// above the model's the first time the tree meets it.
+/// model's names, the SVG and MathML names the tree builder reads
+/// ([_builderForeignNames]), each at an id every table shares, and the
+/// other names, each interned to an id above those the first time the
+/// tree meets it.
 ///
 /// Each tree carries its own table, so a parse interns nothing another
-/// parse sees.
+/// parse sees; a table that meets no other name allocates nothing.
 final class HtmlTagNames {
-  /// Creates a table holding only the element model's names.
+  /// Creates a table holding only the element model's names and
+  /// [_builderForeignNames].
   HtmlTagNames();
 
-  final Map<String, int> _unknownIds = <String, int>{};
-  final List<String> _unknownNames = <String>[];
+  Map<String, int>? _unknownIds;
+  List<String>? _unknownNames;
 
   /// The tag id of the element named [lowerName], a name as the tokenizer
-  /// reads it, interning it when the element model does not hold it.
+  /// reads it, interning it when neither the element model nor
+  /// [_builderForeignNames] holds it.
   int idOf(String lowerName) {
+    assert(() {
+      _htmlTagNameLookups.current?.count++;
+      return true;
+    }());
     final _HtmlTag? known = _knownHtmlTagAt(lowerName, 0, lowerName.length);
     if (known != null) {
       return known.index;
     }
-    return _unknownIds[lowerName] ??= () {
-      _unknownNames.add(lowerName);
-      return _HtmlTag.values.length + _unknownNames.length - 1;
+    final int? foreign = _builderForeignIds[lowerName];
+    if (foreign != null) {
+      return foreign;
+    }
+    final List<String> unknownNames = _unknownNames ??= <String>[];
+    return (_unknownIds ??= <String, int>{})[lowerName] ??= () {
+      unknownNames.add(lowerName);
+      return _firstInternedTagId + unknownNames.length - 1;
     }();
   }
 
   /// The name of the element whose tag id is [tagId].
   String nameOf(int tagId) {
     final int known = _HtmlTag.values.length;
-    return tagId < known
-        ? _HtmlTag.values[tagId].tagName
-        : _unknownNames[tagId - known];
+    if (tagId < known) {
+      return _HtmlTag.values[tagId].tagName;
+    }
+    final int interned = tagId - _firstInternedTagId;
+    return interned < 0
+        ? _builderForeignNames[tagId - known]
+        : _unknownNames![interned];
   }
+
+  /// How many names the table interned: those neither the element model
+  /// nor [_builderForeignNames] holds.
+  @visibleForTesting
+  int get debugInternedCount => _unknownNames?.length ?? 0;
+}
+
+final DebugCounterSlot<DebugStepCount> _htmlTagNameLookups =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of tag
+/// names looked up by name ([HtmlTagNames.idOf]) inside [action]: the tree
+/// builder takes the id of a name of the element model from its token, so
+/// it looks up only the names the model does not hold. Counted in debug
+/// builds only.
+@visibleForTesting
+(T, int) countHtmlTagNameLookups<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _htmlTagNameLookups.run(counter, action);
+  return (result, counter.count);
 }
 
 /// The name of the element whose tag id is [tagId] in [names], the table of
@@ -9620,8 +9814,9 @@ final class HtmlElement extends HtmlNode {
   /// The element's attributes in source order, the first of a repeated name
   /// kept, as [readHtmlTag] reads them; on an SVG or MathML element, with
   /// the names HTML5's SVG and MathML attribute adjustments give them
-  /// (`viewBox`, `definitionURL`).
-  final List<HtmlAttribute> attrs;
+  /// (`viewBox`, `definitionURL`). [sanitizeHtmlTree] sets the attributes
+  /// it keeps in their place.
+  List<HtmlAttribute> attrs;
 
   /// The element's namespace.
   final HtmlNamespace namespace;
@@ -9684,6 +9879,153 @@ final class HtmlText extends HtmlNode {
   void _append(String more) {
     (_more ??= StringBuffer(_text)).write(more);
   }
+}
+
+/// Joins [next], the text that follows [into] once a filter has taken away
+/// what stood between them, to [into], as HTML5's "insert a character"
+/// joins a run to the text before it: [into] holds both texts and ends
+/// where [next] ends.
+void joinHtmlTexts(HtmlText into, HtmlText next) {
+  into._append(next.text);
+  if (next.literalEnd > into.literalEnd) {
+    into.literalEnd = next.literalEnd;
+  }
+  if (next.endLineDelta > into.endLineDelta) {
+    into.endLineDelta = next.endLineDelta;
+  }
+}
+
+/// Whether the tag id [tagId] names an element of the element model, whose
+/// name is lowercase.
+bool isHtmlModelTagId(int tagId) => tagId < _HtmlTag.values.length;
+
+/// The tag ids of the elements whose unwrapping can move a node in a second
+/// reading of the tree whatever their content: those whose start tag reads
+/// or sets the insertion mode or the head of the stack in a way their
+/// absence changes (the headings, the table parts, `select` and its
+/// options, `form`, the elements a tokenizer state or a line-feed drop
+/// follows, the ruby elements), and the document elements.
+final Set<int> _unwrapMovesTagIds = <int>{
+  for (final String name
+      in ('h1 h2 h3 h4 h5 h6 table caption colgroup col tbody thead tfoot tr td '
+              'th select option optgroup form html body head frameset frame pre '
+              'listing textarea plaintext image noscript iframe xmp noembed noframes '
+              'script style title math svg input keygen ruby rb rp rt rtc template')
+          .split(' '))
+    htmlModelTagIdOf(name),
+};
+
+/// The tag ids of the elements that cannot take the children of an element
+/// unwrapped inside them without a second reading: those whose rules read
+/// the current node (a heading closes a heading, an option an option), the
+/// table parts, whose modes foster text and elements, `select`, `template`
+/// and the ruby elements.
+final Set<int> _unwrapReceiverMovesTagIds = <int>{
+  for (final String name
+      in ('h1 h2 h3 h4 h5 h6 table caption colgroup tbody thead tfoot tr select '
+              'option optgroup template ruby rb rp rt rtc')
+          .split(' '))
+    htmlModelTagIdOf(name),
+};
+
+/// The tag ids of `rb`, `rp`, `rt` and `rtc`, whose start tags generate
+/// implied end tags from the current node.
+final Set<int> _rubyTextTagIds = <int>{
+  for (final String name in const <String>['rb', 'rp', 'rt', 'rtc'])
+    htmlModelTagIdOf(name),
+};
+
+/// The tag ids of `li`, `dd` and `dt`, whose start tags walk the stack of
+/// open elements to the first special element other than `address`, `div`
+/// and `p`.
+final Set<int> _listItemTagIds = <int>{
+  for (final String name in const <String>['li', 'dd', 'dt'])
+    htmlModelTagIdOf(name),
+};
+
+/// The tag ids of `address`, `div` and `p`, the special elements the `li`,
+/// `dd` and `dt` start tags' walk passes.
+final Set<int> _walkPassesTagIds = <int>{
+  for (final String name in const <String>['address', 'div', 'p'])
+    htmlModelTagIdOf(name),
+};
+
+/// Whether unwrapping [element], whose children [sanitizeHtmlTree] has
+/// filtered, into [receiver], the element that takes its children, can
+/// change where the tree builder places a node when it reads the tree
+/// again ([HtmlTree.replayCanChange] gives the rule this answers).
+bool htmlUnwrapCanMoveNodes(HtmlElement element, HtmlElement receiver) {
+  if (element.namespace != HtmlNamespace.html ||
+      receiver.namespace != HtmlNamespace.html) {
+    return true;
+  }
+  final int tagId = element.tagId;
+  final int facts = _htmlTagFactsOf(tagId);
+  if (facts &
+              (_formattingFact |
+                  _defaultScopeFact |
+                  _listItemScopeFact |
+                  _buttonScopeFact |
+                  _tableScopeFact |
+                  _impliedEndFact) !=
+          0 ||
+      _unwrapMovesTagIds.contains(tagId) ||
+      _unwrapReceiverMovesTagIds.contains(receiver.tagId)) {
+    return true;
+  }
+  for (final HtmlNode child in element.children) {
+    if (child is HtmlElement &&
+        child.namespace == HtmlNamespace.html &&
+        _rubyTextTagIds.contains(child.tagId)) {
+      return true;
+    }
+  }
+  if (_holdsMarker(element.children)) {
+    return true;
+  }
+  return facts & _specialFact != 0 &&
+      !_walkPassesTagIds.contains(tagId) &&
+      _listItemWalkReaches(element.children);
+}
+
+/// Whether [nodes] or their content hold a marker ([_HtmlSkippedTag]).
+bool _holdsMarker(List<HtmlNode> nodes) {
+  for (final HtmlNode node in nodes) {
+    if (node is _HtmlSkippedTag) {
+      return true;
+    }
+    if (node is HtmlElement &&
+        node.children.isNotEmpty &&
+        _holdsMarker(node.children)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Whether [nodes] hold an `li`, `dd` or `dt` that the walk of its start
+/// tag would reach their parent from: one with no special element other
+/// than `address`, `div` and `p` between.
+bool _listItemWalkReaches(List<HtmlNode> nodes) {
+  for (final HtmlNode node in nodes) {
+    if (node is! HtmlElement) {
+      continue;
+    }
+    if (node.namespace == HtmlNamespace.html) {
+      final int tagId = node.tagId;
+      if (_listItemTagIds.contains(tagId)) {
+        return true;
+      }
+      if (_htmlTagFactsOf(tagId) & _specialFact != 0 &&
+          !_walkPassesTagIds.contains(tagId)) {
+        continue;
+      }
+    }
+    if (_listItemWalkReaches(node.children)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /// The marker of a start or end tag the tree builder met past one of the
@@ -9804,17 +10146,22 @@ final class _SkippedRun extends HtmlElement {
 /// from one: [sanitizeHtmlTree]'s, [replayHtmlTree]'s and
 /// [wrapRootImagesInParagraphs]'s.
 final class HtmlTree {
-  HtmlTree._(this.root, this.names, this.repairs) : filteredElements = false;
+  HtmlTree._(this.root, this.names, this.repairs)
+    : filteredElements = false,
+      replayCanChange = false;
 
-  /// A tree whose nodes are made from another tree's, named through that
-  /// tree's [names]: [repairs] are the repairs of the built tree it comes
-  /// from, and [filteredElements] says whether the sanitizer that made it
-  /// unwrapped or removed an element.
+  /// A tree whose nodes are made from another tree's, or are another
+  /// tree's, named through that tree's [names]: [repairs] are the repairs
+  /// of the built tree it comes from, [filteredElements] says whether the
+  /// sanitizer that made it unwrapped or removed an element, and
+  /// [replayCanChange] whether it did so where a second reading can place
+  /// a node elsewhere.
   HtmlTree.derived(
     this.root,
     this.names, {
     required this.repairs,
     required this.filteredElements,
+    required this.replayCanChange,
   });
 
   /// The fragment's root, the `html` element HTML5's fragment parsing
@@ -9847,6 +10194,30 @@ final class HtmlTree {
   /// the marker of a tag it unwraps, when it made this tree; `false` for a
   /// tree the builder built.
   final bool filteredElements;
+
+  /// Whether [sanitizeHtmlTree], when it made this tree, filtered it where
+  /// the tree builder, reading the tree again ([replayHtmlTree]), can place
+  /// a node elsewhere than the tree holds it; `false` for a tree the builder
+  /// built.
+  ///
+  /// Each filter the sanitizer makes is one of:
+  /// - an element removed with its content, which leaves the nodes around
+  ///   it as the builder placed them;
+  /// - an element unwrapped that bounds no scope, is no formatting element,
+  ///   is closed by no implied end tag and sets no insertion mode, whose
+  ///   content holds no marker, whose parent is none of the elements whose
+  ///   current-node rules or table modes read their children, whose direct
+  ///   children are no `rb`, `rp`, `rt` or `rtc`, and, for a special
+  ///   element other than `address`, `div` and `p`, which stops the `li`,
+  ///   `dd` and `dt` start tags' walk, whose content holds no `li`, `dd` or
+  ///   `dt` that walk reaches;
+  /// - any other: an `a` unwrapped, a marker dropped, an element unwrapped
+  ///   that is none of the above.
+  ///
+  /// The first two leave every node where the second reading places it,
+  /// once texts the filter brings together are joined as "insert a
+  /// character" joins them, which the sanitizer does; the third sets this.
+  final bool replayCanChange;
 }
 
 /// The facts on which the tree builder's rows differ: GitHub's parser, the
@@ -9914,10 +10285,11 @@ enum HtmlBuilderFacts {
 /// [MarkdownBudgets.maxHtmlInlineDepth]) the past-limit rule reads;
 /// [surface] is the GitHub surface whose remove-with-content set applies
 /// past those bounds ([htmlRemovesWithContent]), `null` where no surface
-/// applies; [trackSpans] records each node's literal offsets and lines;
-/// [controlFree] says [html] comes from a document whose normalized source
-/// has no control site ([firstGithubControlSite]), so its decoded text and
-/// attribute values take no control replacement.
+/// applies; every node records its literal offsets, and [trackLines] the
+/// lines it starts and ends on, 0 otherwise; [controlFree] says [html]
+/// comes from a document whose normalized source has no control site
+/// ([firstGithubControlSite]), so its decoded text and attribute values
+/// take no control replacement.
 HtmlTree buildHtmlTree(
   String html, {
   required HtmlTokenProfile profile,
@@ -9925,23 +10297,29 @@ HtmlTree buildHtmlTree(
   required HtmlBuilderFacts facts,
   required MarkdownBudgets budgets,
   required MarkdownGithubSurface? surface,
-  bool trackSpans = false,
+  bool trackLines = false,
   bool controlFree = false,
-}) => HtmlTreeBuilder(
-  html,
-  profile: profile,
-  gfmTagFilter: gfmTagFilter,
-  facts: facts,
-  budgets: budgets,
-  surface: surface,
-  trackSpans: trackSpans,
-  controlFree: controlFree,
-).build();
+}) {
+  final HtmlTreeBuilder builder = HtmlTreeBuilder._obtain()
+    ..reset(
+      html,
+      profile: profile,
+      gfmTagFilter: gfmTagFilter,
+      facts: facts,
+      budgets: budgets,
+      surface: surface,
+      trackLines: trackLines,
+      controlFree: controlFree,
+    );
+  final HtmlTree tree = builder.build();
+  builder._release();
+  return tree;
+}
 
 /// The second pass: [sanitized], a tree [sanitizeHtmlTree] returned or
-/// one it returns unchanged, fed back through a fresh [HtmlTreeBuilder]
-/// under [facts], [budgets] and [surface] as tokens in document order,
-/// with no serialization between.
+/// one it returns unchanged, fed back through the tree builder
+/// ([HtmlTreeBuilder]) under [facts], [budgets] and [surface] as tokens in
+/// document order, with no serialization between.
 ///
 /// Each element is taken as its start tag, its children and its end tag (a
 /// void element as its start tag alone), each text as one character token
@@ -9955,22 +10333,71 @@ HtmlTree buildHtmlTree(
 ///
 /// Where the first tree was built with no repair and nothing was filtered
 /// from it, the replay builds the same tree: the tree is a fixed point of
-/// the round trip, so [resolveHtmlTree] replays only a tree that needs it.
+/// the round trip. So is a tree the sanitizer filtered only where no
+/// element's place can change ([HtmlTree.replayCanChange]), so
+/// [resolveHtmlTree] replays only a tree that needs it.
 HtmlTree replayHtmlTree(
   HtmlTree sanitized, {
   required HtmlBuilderFacts facts,
   required MarkdownBudgets budgets,
   required MarkdownGithubSurface? surface,
-}) => HtmlTreeBuilder(
-  '',
-  profile: HtmlTokenProfile.html5,
-  gfmTagFilter: false,
-  facts: facts,
-  budgets: budgets,
-  surface: surface,
-  trackSpans: true,
-  names: sanitized.names,
-)._replay(sanitized);
+}) {
+  assert(() {
+    _htmlTreeReplays.current?.count++;
+    return true;
+  }());
+  final HtmlTreeBuilder builder = HtmlTreeBuilder._obtain()
+    ..reset(
+      '',
+      profile: HtmlTokenProfile.html5,
+      gfmTagFilter: false,
+      facts: facts,
+      budgets: budgets,
+      surface: surface,
+      trackLines: true,
+      controlFree: false,
+      names: sanitized.names,
+    );
+  final HtmlTree tree = builder._replay(sanitized);
+  builder._release();
+  return tree;
+}
+
+final DebugCounterSlot<DebugStepCount> _htmlTreeReplays =
+    DebugCounterSlot<DebugStepCount>();
+
+final DebugCounterSlot<DebugStepCount> _htmlTreeBuilderCreations =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of second
+/// passes ([replayHtmlTree]) run inside [action]. Counted in debug builds
+/// only.
+@visibleForTesting
+(T, int) countHtmlTreeReplays<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _htmlTreeReplays.run(counter, action);
+  return (result, counter.count);
+}
+
+/// Runs [action] and returns its result paired with the number of tree
+/// builders ([HtmlTreeBuilder]) created inside [action]: the builds and
+/// replays one after another reuse one builder. Counted in debug builds
+/// only.
+@visibleForTesting
+(T, int) countHtmlTreeBuilderCreations<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _htmlTreeBuilderCreations.run(counter, action);
+  return (result, counter.count);
+}
+
+/// What the spare tree builder ([HtmlTreeBuilder]) holds of the last tree
+/// it built, by the name of each holding: the entries of each list and map,
+/// the code units of each copy of the fragment, and 1 for a root or a table
+/// of names that is the tree's. Each is 0 once a build has given the
+/// builder back; the map is empty while no builder is spare.
+@visibleForTesting
+Map<String, int> debugHtmlTreeBuilderSpareHoldings() =>
+    HtmlTreeBuilder._spare?._holdings() ?? const <String, int>{};
 
 /// The tree of the raw HTML fragment [html] under [options] with
 /// [MarkdownOptions.resolveHtml] on: GitHub's pipeline, in order.
@@ -9981,18 +10408,22 @@ HtmlTree replayHtmlTree(
 /// 2. [sanitizeHtmlTree] under [MarkdownOptions.htmlTagSet] and the
 ///    surface.
 /// 3. Pass 2, only when pass 1 recorded a repair ([HtmlTree.repairs]) or
-///    the sanitizer unwrapped or removed an element
-///    ([HtmlTree.filteredElements]): [replayHtmlTree], then
+///    the sanitizer filtered the tree where a second reading can place a
+///    node elsewhere ([HtmlTree.replayCanChange]): [replayHtmlTree], then
 ///    [sanitizeHtmlTree] again, which sanitizing's idempotence makes the
-///    last filter.
+///    last filter. A tree filtered only where no node's place can change
+///    is the tree pass 2 would build, so it skips pass 2. The first filter
+///    joins the texts it brings together, as pass 2's builder would; the
+///    filter after pass 2 leaves them two texts, as GitHub's sanitizer
+///    leaves its last tree.
 /// 4. [wrapRootImagesInParagraphs].
 ///
-/// [trackSpans] records each node's literal offsets and lines in pass 1,
-/// which pass 2 keeps; [controlFree] is [buildHtmlTree]'s.
+/// [trackLines] records the lines of each node in pass 1, which pass 2
+/// keeps; [controlFree] is [buildHtmlTree]'s.
 HtmlTree resolveHtmlTree(
   String html,
   MarkdownOptions options, {
-  bool trackSpans = false,
+  bool trackLines = false,
   bool controlFree = false,
 }) {
   final MarkdownGithubSurface surface = options.githubSurface;
@@ -10003,7 +10434,7 @@ HtmlTree resolveHtmlTree(
     facts: HtmlBuilderFacts.github,
     budgets: options.budgets,
     surface: surface,
-    trackSpans: trackSpans,
+    trackLines: trackLines,
     controlFree: controlFree,
   );
   HtmlTree tree = sanitizeHtmlTree(
@@ -10012,7 +10443,7 @@ HtmlTree resolveHtmlTree(
     surface: surface,
     options: options,
   );
-  if (built.repairs != 0 || tree.filteredElements) {
+  if (built.repairs != 0 || tree.replayCanChange) {
     tree = sanitizeHtmlTree(
       replayHtmlTree(
         tree,
@@ -10023,9 +10454,95 @@ HtmlTree resolveHtmlTree(
       tagSet: options.htmlTagSet,
       surface: surface,
       options: options,
+      joinTexts: false,
+    );
+  } else {
+    assert(
+      !tree.filteredElements || _replaysToItself(tree, options),
+      'a tree filtered where no node can move replays to itself',
     );
   }
   return wrapRootImagesInParagraphs(tree);
+}
+
+/// Whether pass 2 and the filter after it give [tree] back, node for node,
+/// offsets and lines included: the check, in debug builds, that a tree
+/// [resolveHtmlTree] does not replay is the tree the replay would give.
+/// The replay it runs is not counted ([countHtmlTreeReplays]).
+bool _replaysToItself(HtmlTree tree, MarkdownOptions options) {
+  final MarkdownGithubSurface surface = options.githubSurface;
+  final HtmlTree again = _htmlTreeReplays.run(
+    DebugStepCount(),
+    () => sanitizeHtmlTree(
+      replayHtmlTree(
+        tree,
+        facts: HtmlBuilderFacts.github,
+        budgets: options.budgets,
+        surface: surface,
+      ),
+      tagSet: options.htmlTagSet,
+      surface: surface,
+      options: options,
+      joinTexts: false,
+    ),
+  );
+  return _sameHtmlNodes(tree.root.children, again.root.children);
+}
+
+/// Whether [a] and [b] hold the same nodes in order: the same texts, the
+/// same elements (tag id, namespace, attributes, children) and the same
+/// markers, each at the same offsets and lines.
+bool _sameHtmlNodes(List<HtmlNode> a, List<HtmlNode> b) {
+  if (a.length != b.length) {
+    return false;
+  }
+  for (int i = 0; i < a.length; i++) {
+    final HtmlNode x = a[i];
+    final HtmlNode y = b[i];
+    if (x.runtimeType != y.runtimeType ||
+        x.literalStart != y.literalStart ||
+        x.literalEnd != y.literalEnd ||
+        x.startLineDelta != y.startLineDelta ||
+        x.endLineDelta != y.endLineDelta) {
+      return false;
+    }
+    switch (x) {
+      case HtmlText():
+        if (x.text != (y as HtmlText).text) {
+          return false;
+        }
+      case _HtmlSkippedTag():
+        final _HtmlSkippedTag z = y as _HtmlSkippedTag;
+        if (x.isEnd != z.isEnd ||
+            x.tagId != z.tagId ||
+            !_sameHtmlAttributes(x.attrs, z.attrs)) {
+          return false;
+        }
+      case HtmlElement():
+        final HtmlElement z = y as HtmlElement;
+        if (x.tagId != z.tagId ||
+            x.namespace != z.namespace ||
+            !_sameHtmlAttributes(x.attrs, z.attrs) ||
+            !_sameHtmlNodes(x.children, z.children)) {
+          return false;
+        }
+    }
+  }
+  return true;
+}
+
+bool _sameHtmlAttributes(List<HtmlAttribute> a, List<HtmlAttribute> b) {
+  if (a.length != b.length) {
+    return false;
+  }
+  for (int i = 0; i < a.length; i++) {
+    if (a[i].name != b[i].name ||
+        a[i].value != b[i].value ||
+        a[i].hasValue != b[i].hasValue) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /// The insertion modes of [HtmlTreeBuilder]: the ones HTML5 reaches from
@@ -10275,97 +10792,243 @@ const Set<_HtmlTag> _foreignBreakoutTags = <_HtmlTag>{
 /// entry whose content is discarded (see the section "The past-limit
 /// rule" below).
 final class HtmlTreeBuilder {
-  /// Creates a builder for the fragment [html]; [build] builds its tree.
-  HtmlTreeBuilder(
-    this.html, {
-    required this.profile,
-    required this.gfmTagFilter,
-    required this.facts,
+  HtmlTreeBuilder._() {
+    assert(() {
+      _htmlTreeBuilderCreations.current?.count++;
+      return true;
+    }());
+  }
+
+  /// The builder [buildHtmlTree] and [replayHtmlTree] reuse, while none of
+  /// them holds it: one builder, its lists, its tokenizer and its attribute
+  /// buffer serve fragment after fragment, each placed by [reset].
+  static HtmlTreeBuilder? _spare;
+
+  /// The spare builder, taken so that a build that starts while it is in
+  /// use makes its own, or a new one when there is none.
+  static HtmlTreeBuilder _obtain() {
+    final HtmlTreeBuilder? spare = _spare;
+    if (spare != null) {
+      _spare = null;
+      return spare;
+    }
+    return HtmlTreeBuilder._();
+  }
+
+  /// Gives this builder back as the spare once its tree is built, holding
+  /// none of the tree's nodes, its table of names, the fragment or the
+  /// tokens read from it.
+  void _release() {
+    _stack.clear();
+    _openReal.clear();
+    _formatting.clear();
+    _pendingTableText.clear();
+    _templateModes.clear();
+    _skippedRuns.clear();
+    _skippedByTag = null;
+    _skippedHtml.clear();
+    if (_skippedForeignByName.isNotEmpty) {
+      _skippedForeignByName.clear();
+    }
+    _skippedForeignBoundaries.clear();
+    _skippedSelectBounds.clear();
+    if (_selectedOptions.isNotEmpty) {
+      _selectedOptions.clear();
+    }
+    if (_selectedContents.isNotEmpty) {
+      _selectedContents.clear();
+    }
+    _form = null;
+    _lastInserted = null;
+    _lastSkipped = null;
+    _rawTextSkipped = null;
+    root = _placeholderRoot;
+    names = _placeholderNames;
+    html = '';
+    _tokenizer.forgetFragment();
+    _spare = this;
+  }
+
+  /// The root a builder holds while no fragment is placed.
+  static final HtmlElement _placeholderRoot = HtmlElement(
+    _HtmlTag.html.index,
+    const <HtmlAttribute>[],
+  );
+
+  /// The table of names a builder holds while no fragment is placed, which
+  /// no builder writes: [reset] places the fragment's own.
+  static final HtmlTagNames _placeholderNames = HtmlTagNames();
+
+  /// [debugHtmlTreeBuilderSpareHoldings] of this builder.
+  Map<String, int> _holdings() => <String, int>{
+    'stack': _stack.length,
+    'openReal': _openReal.length,
+    'formatting': _formatting.length,
+    'pendingTableText': _pendingTableText.length,
+    'templateModes': _templateModes.length,
+    'skippedRuns': _skippedRuns.length,
+    'skippedByTag': _skippedByTag?.length ?? 0,
+    'skippedHtml': _skippedHtml.length,
+    'skippedForeignByName': _skippedForeignByName.length,
+    'skippedForeignBoundaries': _skippedForeignBoundaries.length,
+    'skippedSelectBounds': _skippedSelectBounds.length,
+    'selectedOptions': _selectedOptions.length,
+    'selectedContents': _selectedContents.length,
+    'form': _form == null ? 0 : 1,
+    'lastInserted': _lastInserted == null ? 0 : 1,
+    'lastSkipped': _lastSkipped == null ? 0 : 1,
+    'rawTextSkipped': _rawTextSkipped == null ? 0 : 1,
+    'root': identical(root, _placeholderRoot) ? 0 : 1,
+    'names': identical(names, _placeholderNames) ? 0 : 1,
+    'html': html.length,
+    'tokenizerHtml': _tokenizer.html.length,
+    'tokenizerIndex': _tokenizer.index == null ? 0 : 1,
+    'tokens': _tokenizer.tokens.length,
+    'tagCursorHtml': _tokenizer._tag._html.length,
+    'tagCursorIndex': _tokenizer._tag._index == null ? 0 : 1,
+  };
+
+  /// Places the builder at the start of the fragment [html], with an empty
+  /// tree; [build] builds the fragment's tree, and a replay
+  /// ([replayHtmlTree]) a tree's.
+  ///
+  /// [profile] is the tokenizer's ([HtmlTokenProfile]); [gfmTagFilter]
+  /// escapes the tags the GFM tag filter names before they open; [facts] is
+  /// the builder's row; [budgets] gives the two HTML depth bounds; [surface]
+  /// is the GitHub surface whose remove-with-content set applies past them,
+  /// or `null`; [trackLines] records the lines each node starts and ends
+  /// on, as every node records its literal offsets; [controlFree] says
+  /// [html] comes from a document whose normalized source has no control
+  /// site; [names] is the table of the tree's names, a new one when `null`.
+  void reset(
+    String html, {
+    required HtmlTokenProfile profile,
+    required bool gfmTagFilter,
+    required HtmlBuilderFacts facts,
     required MarkdownBudgets budgets,
-    required this.surface,
-    this.trackSpans = false,
-    this.controlFree = false,
+    required MarkdownGithubSurface? surface,
+    required bool trackLines,
+    required bool controlFree,
     HtmlTagNames? names,
-  }) : names = names ?? HtmlTagNames(),
-       _maxBlockDepth = budgets.maxHtmlBlockDepth,
-       _maxInlineDepth = budgets.maxHtmlInlineDepth {
+  }) {
+    this.html = html;
+    this.profile = profile;
+    this.gfmTagFilter = gfmTagFilter;
+    this.facts = facts;
+    this.surface = surface;
+    this.trackLines = trackLines;
+    this.controlFree = controlFree;
+    this.names = names ?? HtmlTagNames();
+    _maxBlockDepth = budgets.maxHtmlBlockDepth;
+    _maxInlineDepth = budgets.maxHtmlInlineDepth;
+    _selectBoundsScopes = facts.selectInsertionModes
+        ? 0
+        : _defaultScopeFact | _listItemScopeFact | _buttonScopeFact;
+    _tokenizer.reset(
+      html,
+      resolveHtml: profile == HtmlTokenProfile.html5,
+      gfmTagFilter: gfmTagFilter,
+      countLines: trackLines,
+      controlFree: controlFree,
+    );
+    _stack.clear();
+    _openReal.clear();
+    _nextSeq = 0;
+    _htmlBlockDepth = 0;
+    _htmlInlineDepth = 0;
+    _skippedRuns.clear();
+    _skippedByTag = null;
+    _skippedHtml.clear();
+    if (_skippedForeignByName.isNotEmpty) {
+      _skippedForeignByName.clear();
+    }
+    _skippedForeignBoundaries.clear();
+    _skippedSelectBounds.clear();
+    _skippedBlockUnits = 0;
+    _removingUnits = 0;
+    _lastSkipped = null;
+    _rawTextSkipped = null;
+    _realPops = 0;
+    _openCounts.fillRange(0, _openCounts.length, 0);
+    _formatting.clear();
+    _templateModes.clear();
+    _pendingTableText.clear();
+    _form = null;
+    _framesetOk = true;
+    _fosterParenting = false;
+    _repairs = 0;
+    _mode = _HtmlInsertionMode.inBody;
+    _originalMode = _HtmlInsertionMode.inBody;
+    _lineFeedsToDrop = 0;
+    _lastInserted = null;
+    if (_selectedOptions.isNotEmpty) {
+      _selectedOptions.clear();
+    }
+    if (_selectedContents.isNotEmpty) {
+      _selectedContents.clear();
+    }
+    _at = 0;
+    _atLine = 0;
+    _fragmentEndLineCount = null;
+    root = HtmlElement(_HtmlTag.html.index, <HtmlAttribute>[]);
     _push(root);
   }
 
   /// The fragment.
-  final String html;
+  String html = '';
 
   /// The tokenizer's profile.
-  final HtmlTokenProfile profile;
+  HtmlTokenProfile profile = HtmlTokenProfile.html5;
 
   /// Whether the tags the GFM tag filter names are escaped before they
   /// open.
-  final bool gfmTagFilter;
+  bool gfmTagFilter = false;
 
   /// The builder's row.
-  final HtmlBuilderFacts facts;
+  HtmlBuilderFacts facts = HtmlBuilderFacts.github;
 
   /// The GitHub surface whose remove-with-content set applies past the
   /// depth bounds ([htmlRemovesWithContent]), or `null`.
-  final MarkdownGithubSurface? surface;
+  MarkdownGithubSurface? surface;
 
-  /// Whether nodes record their literal offsets and lines.
-  final bool trackSpans;
+  /// Whether nodes record the lines they start and end on; every node
+  /// records its literal offsets.
+  bool trackLines = false;
 
   /// Whether [html] comes from a document whose normalized source has no
   /// control site ([firstGithubControlSite]), so the tokenizer replaces no
   /// control in the text and attribute values it decodes.
-  final bool controlFree;
+  bool controlFree = false;
 
   /// [MarkdownBudgets.maxHtmlBlockDepth] and
   /// [MarkdownBudgets.maxHtmlInlineDepth].
-  final int _maxBlockDepth;
-  final int _maxInlineDepth;
+  int _maxBlockDepth = 0;
+  int _maxInlineDepth = 0;
 
   /// The names of the tree's elements: a table of its own, or, for a
   /// replay ([replayHtmlTree]), the table of the tree it replays, whose tag
   /// ids the replayed nodes carry.
-  final HtmlTagNames names;
+  HtmlTagNames names = HtmlTagNames();
 
   /// The `html` element the fragment is built under.
-  late final HtmlElement root = HtmlElement(
-    _HtmlTag.html.index,
-    <HtmlAttribute>[],
-  );
+  HtmlElement root = _placeholderRoot;
 
-  late final HtmlAttributeBuffer _attributes = HtmlAttributeBuffer();
+  final HtmlAttributeBuffer _attributes = HtmlAttributeBuffer();
 
   late final _HtmlTokenizer _tokenizer = _HtmlTokenizer(
-    html,
-    resolveHtml: profile == HtmlTokenProfile.html5,
-    gfmTagFilter: gfmTagFilter,
-    trackSpans: trackSpans,
-    controlFree: controlFree,
+    '',
+    resolveHtml: true,
+    trackSpans: true,
+    countLines: false,
     attributeBuffer: _attributes,
   );
-
-  /// The ids of the SVG and MathML names the builder reads, which the
-  /// element model does not hold.
-  late final int _foreignObjectId = names.idOf('foreignObject');
-  late final int _descId = names.idOf('desc');
-  late final int _miId = names.idOf('mi');
-  late final int _moId = names.idOf('mo');
-  late final int _mnId = names.idOf('mn');
-  late final int _msId = names.idOf('ms');
-  late final int _mtextId = names.idOf('mtext');
-  late final int _annotationXmlId = names.idOf('annotation-xml');
-  late final int _mglyphId = names.idOf('mglyph');
-  late final int _malignmarkId = names.idOf('malignmark');
-  late final int _selectedcontentId = names.idOf('selectedcontent');
 
   /// The scopes a `select` bounds besides select scope, by
   /// [HtmlBuilderFacts.selectInsertionModes]: none under the "in select"
   /// modes, which leave a `select` open only where a `template` or a table
   /// element bounds those scopes first, and otherwise "has an element in
   /// scope" and with it the list-item and button scopes.
-  late final int _selectBoundsScopes = facts.selectInsertionModes
-      ? 0
-      : _defaultScopeFact | _listItemScopeFact | _buttonScopeFact;
+  int _selectBoundsScopes = 0;
 
   /// The stack of open elements, [root] first: the elements, and the runs
   /// of entries past a depth bound ([_SkippedRun]) in their order among
@@ -10485,25 +11148,14 @@ final class HtmlTreeBuilder {
 
   /// Where the fragment ends, and on which line of it: the end markers of
   /// the skipped entries open at the end of the parse sit there.
-  late final int _fragmentEnd = html.length;
-  late final int _fragmentEndLine = trackSpans
+  int get _fragmentEnd => html.length;
+  int get _fragmentEndLine => _fragmentEndLineCount ??= trackLines
       ? _countNewlinesInRange(html, 0, html.length)
       : 0;
+  int? _fragmentEndLineCount;
 
   /// Builds the fragment's tree.
   HtmlTree build() {
-    // Intern the foreign names first, so every tree gives them the same ids.
-    _foreignObjectId;
-    _descId;
-    _miId;
-    _moId;
-    _mnId;
-    _msId;
-    _mtextId;
-    _annotationXmlId;
-    _mglyphId;
-    _malignmarkId;
-    _selectedcontentId;
     int pos = 0;
     final List<_HtmlToken> tokens = _tokenizer.tokens;
     while (pos < html.length) {
@@ -10630,9 +11282,11 @@ final class HtmlTreeBuilder {
       profile == HtmlTokenProfile.legacy &&
       _htmlTagFactsOf(tag.tagId) & _voidFact == 0;
 
+  /// The tag [token] reads, holding [attrs]: its id is the token's, read
+  /// with its name, unless the element model does not hold the name.
   _BuilderTag _tagOf(_HtmlToken token, List<HtmlAttribute> attrs) =>
       _BuilderTag(
-        names.idOf(token.name),
+        token.tagId >= 0 ? token.tagId : names.idOf(token.name),
         attrs,
         selfClosing: token.selfClosing,
         start: token.startOffset,
@@ -10848,17 +11502,15 @@ final class HtmlTreeBuilder {
     final HtmlElement element = _stack.removeLast();
     _openReal.removeLast();
     _closed(element);
-    if (trackSpans) {
-      if (endTag != null) {
-        _extend(element, endTag.end, endTag.endLine);
-      } else if (element.children.isNotEmpty) {
-        final HtmlNode last = element.children.last;
-        _extend(element, last.literalEnd, last.endLineDelta);
-      }
-      final HtmlElement? parent = element._parent;
-      if (parent != null) {
-        _extend(parent, element.literalEnd, element.endLineDelta);
-      }
+    if (endTag != null) {
+      _extend(element, endTag.end, endTag.endLine);
+    } else if (element.children.isNotEmpty) {
+      final HtmlNode last = element.children.last;
+      _extend(element, last.literalEnd, last.endLineDelta);
+    }
+    final HtmlElement? parent = element._parent;
+    if (parent != null) {
+      _extend(parent, element.literalEnd, element.endLineDelta);
     }
     return element;
   }
@@ -11360,9 +12012,7 @@ final class HtmlTreeBuilder {
     _detach(node);
     parent.children.add(node);
     node._parent = parent;
-    if (trackSpans) {
-      _extend(parent, node.literalEnd, node.endLineDelta);
-    }
+    _extend(parent, node.literalEnd, node.endLineDelta);
   }
 
   /// Whether a node inserted into [target] while foster parenting is
@@ -11478,9 +12128,7 @@ final class HtmlTreeBuilder {
       final HtmlNode before = children[at - 1];
       if (before is HtmlText) {
         before._append(first.text);
-        if (trackSpans) {
-          _extend(before, first.literalEnd, first.endLineDelta);
-        }
+        _extend(before, first.literalEnd, first.endLineDelta);
         from = 1;
       }
     }
@@ -11596,9 +12244,7 @@ final class HtmlTreeBuilder {
         final HtmlNode? last = fostered.isEmpty ? null : fostered.last;
         if (last is HtmlText) {
           last._append(text);
-          if (trackSpans) {
-            _extend(last, token.endOffset, token.endLineDelta);
-          }
+          _extend(last, token.endOffset, token.endLineDelta);
           return;
         }
         _foster(_textNode(text, token), table, parent);
@@ -11609,10 +12255,8 @@ final class HtmlTreeBuilder {
     final HtmlNode? last = before.isEmpty ? null : before.last;
     if (last is HtmlText) {
       last._append(text);
-      if (trackSpans) {
-        _extend(last, token.endOffset, token.endLineDelta);
-        _extend(parent, token.endOffset, token.endLineDelta);
-      }
+      _extend(last, token.endOffset, token.endLineDelta);
+      _extend(parent, token.endOffset, token.endLineDelta);
       return;
     }
     _appendChild(parent, _textNode(text, token));
@@ -12546,15 +13190,13 @@ final class HtmlTreeBuilder {
         _closed(entry);
       }
     }
-    if (trackSpans) {
-      for (int i = _openReal.length - 1; i > 0; i--) {
-        final HtmlElement element = _openReal[i];
-        if (element.children.isNotEmpty) {
-          final HtmlNode last = element.children.last;
-          _extend(element, last.literalEnd, last.endLineDelta);
-        }
-        _extend(_openReal[i - 1], element.literalEnd, element.endLineDelta);
+    for (int i = _openReal.length - 1; i > 0; i--) {
+      final HtmlElement element = _openReal[i];
+      if (element.children.isNotEmpty) {
+        final HtmlNode last = element.children.last;
+        _extend(element, last.literalEnd, last.endLineDelta);
       }
+      _extend(_openReal[i - 1], element.literalEnd, element.endLineDelta);
     }
   }
 

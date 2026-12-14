@@ -9,11 +9,15 @@ import 'dart:math';
 import 'package:markdown_engine/markdown_engine.dart'
     show
         CodeBlockNode,
+        HtmlBlockNode,
         MarkdownBlockNode,
         MarkdownBudgets,
+        MarkdownEngine,
         MarkdownGithubSurface,
         MarkdownHtmlTagSet,
-        MarkdownOptions;
+        MarkdownOptions,
+        ParagraphNode,
+        TextNode;
 import 'package:markdown_engine/src/html_block_parser.dart'
     show
         HtmlBuilderFacts,
@@ -24,6 +28,7 @@ import 'package:markdown_engine/src/html_block_parser.dart'
         HtmlTokenProfile,
         HtmlTree,
         buildHtmlTree,
+        countHtmlTreeReplays,
         debugHtmlSkippedTagOf,
         htmlTagNameOf,
         replayHtmlTree,
@@ -45,7 +50,7 @@ HtmlTree _pass1(String html) => buildHtmlTree(
   facts: HtmlBuilderFacts.github,
   budgets: const MarkdownBudgets(),
   surface: MarkdownGithubSurface.fileView,
-  trackSpans: true,
+  trackLines: true,
 );
 
 HtmlTree _replay(HtmlTree tree) => replayHtmlTree(
@@ -107,6 +112,48 @@ String _soup(int seed) {
       _soupPieces[random.nextInt(_soupPieces.length)],
   ].join();
 }
+
+/// The pieces of the soups the sanitizer filters: the elements the github
+/// tag set unwraps or removes (`figure`, `figcaption`, `center`, a custom
+/// element, `button`, `form`, an `a` with no `href`, `script` and `style`)
+/// among the elements whose rules read the stack around them (`li`, `dd`,
+/// `dt`, `ul`, `dl`, the headings, `p`, `b`, `pre`), text and white space.
+const List<String> _filterSoupPieces = <String>[
+  '<figure>', '</figure>', '<figcaption>', '</figcaption>', //
+  '<center>', '</center>', '<x-y>', '</x-y>', '<button>', '</button>', //
+  '<form>', '</form>', '<a title="t">', '</a>', //
+  '<script>s</script>', '<style>t</style>', //
+  '<ul>', '</ul>', '<li>', '</li>', '<dl>', '<dd>', '<dt>', '</dl>', //
+  '<h1>', '</h1>', '<h2>', '</h2>', '<p>', '</p>', '<b>', '</b>', //
+  '<pre>', '</pre>', '<div>', '</div>', '<img src="x.png">', //
+  'x', 'yz', ' ', '\n', '&amp;',
+];
+
+String _filterSoup(int seed) {
+  final Random random = Random(seed);
+  final int length = 1 + random.nextInt(20);
+  return <String>[
+    for (int i = 0; i < length; i++)
+      _filterSoupPieces[random.nextInt(_filterSoupPieces.length)],
+  ].join();
+}
+
+HtmlTree _sanitize(HtmlTree tree) => sanitizeHtmlTree(
+  tree,
+  tagSet: MarkdownHtmlTagSet.github,
+  surface: MarkdownGithubSurface.fileView,
+  options: _github,
+);
+
+/// [tree], a replayed tree, filtered as the pipeline filters it after
+/// pass 2: texts the filter brings together stay two texts.
+HtmlTree _sanitizeReplayed(HtmlTree tree) => sanitizeHtmlTree(
+  tree,
+  tagSet: MarkdownHtmlTagSet.github,
+  surface: MarkdownGithubSurface.fileView,
+  options: _github,
+  joinTexts: false,
+);
 
 /// Whether [nodes] or their descendants hold a `br` element.
 bool _holdsBreak(List<HtmlNode> nodes, HtmlTagNames names) {
@@ -193,6 +240,124 @@ void main() {
       final HtmlTree pass1 = _pass1('<ul><li><table><li>b</table></ul>');
       expect(pass1.repairs & HtmlTree.fosteredRepair, isNonZero);
       expect(dumpHtmlTree(_replay(pass1)), isNot(dumpHtmlTree(pass1)));
+    });
+  });
+
+  group('a tree filtered where no node can move skips pass 2', () {
+    // The rule HtmlTree.replayCanChange states: a tree with no repair that
+    // the sanitizer filtered without setting it is the tree pass 2 and the
+    // filter after it build, node for node, offsets and lines included.
+    // Mutations: drop the li walk, the heading receiver or the marker check
+    // from htmlUnwrapCanMoveNodes (red: a soup whose unwrapped figure,
+    // custom element or center moves a node in the replay); join no texts
+    // in the sanitizer (red: the replay joins them).
+    test('3,000 filter soups, fixed seeds', () {
+      int skipped = 0;
+      int replayed = 0;
+      for (int seed = 0; seed < 3000; seed++) {
+        final String soup = _filterSoup(seed);
+        final HtmlTree pass1 = _pass1(soup);
+        if (pass1.repairs != 0) {
+          continue;
+        }
+        final HtmlTree sanitized = _sanitize(pass1);
+        if (!sanitized.filteredElements) {
+          continue;
+        }
+        if (sanitized.replayCanChange) {
+          replayed++;
+          continue;
+        }
+        skipped++;
+        expect(
+          _spannedDump(_sanitizeReplayed(_replay(sanitized))),
+          _spannedDump(sanitized),
+          reason: 'seed $seed: ${soup.replaceAll('\n', r'\n')}',
+        );
+      }
+      // Both sides of the rule are reached often.
+      expect(skipped, greaterThan(500));
+      expect(replayed, greaterThan(500));
+    });
+
+    // Mutation: replay every filtered tree (red: the figure replays).
+    test('a figure the github set unwraps takes no second pass', () {
+      const String html =
+          '<figure>\n  <img src="a.png" alt="A">\n'
+          '  <figcaption>Figure 1: a &amp; b</figcaption>\n</figure>\n';
+      for (final MarkdownOptions options in <MarkdownOptions>[
+        _github,
+        _comment,
+      ]) {
+        final (HtmlTree tree, int replays) = countHtmlTreeReplays(
+          () => resolveHtmlTree(html, options, trackLines: true),
+        );
+        expect(replays, 0);
+        expect(
+          edgeTrimmedDump(tree),
+          edgeTrimmedDump(
+            githubRenderingTree(
+              '<p><img src="a.png" alt="A"></p>\n  Figure 1: a &amp; b\n',
+            ),
+          ),
+        );
+      }
+    });
+
+    // Mutations: let a heading take an unwrapped element's children (red:
+    // the h2 stays in the h1); let a special element's unwrap skip the li
+    // walk (red: the second li stays in the first); keep a removed
+    // element's neighbours apart (red: two texts).
+    test('an unwrap that can move a node takes pass 2', () {
+      int replaysOf(String html) =>
+          countHtmlTreeReplays(() => resolveHtmlTree(html, _github)).$2;
+      expect(replaysOf('<h1><x-y><h2>a</h2></x-y></h1>'), 1);
+      expect(replaysOf('<ul><li><figure><li>b</li></figure></li></ul>'), 1);
+      expect(
+        replaysOf('<table><caption>c</caption><tr><td>x</td></tr></table>'),
+        1,
+      );
+      expect(replaysOf('<p><a title="t">a</a></p>'), 1);
+      expect(replaysOf('a<video>v</video>b'), 0);
+      final HtmlTree joined = resolveHtmlTree('a<video>v</video>b', _github);
+      expect(joined.root.children.single, isA<HtmlText>());
+      expect((joined.root.children.single as HtmlText).text, 'ab');
+    });
+  });
+
+  group('the filter after pass 2 joins no texts', () {
+    // Past the inline depth bound, pass 2 puts the text after the dropped
+    // markup in an element the filter after it unwraps, beside the text
+    // before it. GitHub's sanitizer leaves the texts of its last tree as
+    // they stand, so the two stay two texts, and the paragraph reads each
+    // one's written form: the spaces its character references write stay.
+    // Mutation: join texts in the filter after pass 2 (red: one text over
+    // both runs, and a paragraph whose spaces collapse to "a x& y").
+    test('two texts brought together past the depth bound stay two', () {
+      final String html =
+          '<p>${'<span>' * 61}a&#32;&#32;x<small><a><math><a title=t>'
+          '&amp;&#32;&#32;y';
+      final (HtmlTree tree, int replays) = countHtmlTreeReplays(
+        () => resolveHtmlTree(html, _github, trackLines: true),
+      );
+      expect(replays, 1);
+      HtmlElement deepest = tree.root;
+      while (deepest.children.whereType<HtmlElement>().isNotEmpty) {
+        deepest = deepest.children.whereType<HtmlElement>().last;
+      }
+      expect(
+        <(String, int, int)>[
+          for (final HtmlText text in deepest.children.cast<HtmlText>())
+            (text.text, text.literalStart, text.literalEnd),
+        ],
+        <(String, int, int)>[('a  x', 369, 381), ('&  y', 408, 424)],
+      );
+      final HtmlBlockNode block =
+          MarkdownEngine().parse(html, options: _github).blocks.single
+              as HtmlBlockNode;
+      final ParagraphNode paragraph =
+          block.resolvedBlocks.single as ParagraphNode;
+      expect((paragraph.children.single as TextNode).text, 'a  x&  y');
     });
   });
 
@@ -397,7 +562,7 @@ void main() {
       final HtmlTree resolved = resolveHtmlTree(
         html,
         _github,
-        trackSpans: true,
+        trackLines: true,
       );
       expect(
         _spannedDump(resolved),
@@ -427,7 +592,7 @@ void main() {
       final HtmlTree resolved = resolveHtmlTree(
         html,
         _github,
-        trackSpans: true,
+        trackLines: true,
       );
       final HtmlElement paragraph = resolved.root.children
           .whereType<HtmlElement>()

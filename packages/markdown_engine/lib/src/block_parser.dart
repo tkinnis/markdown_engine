@@ -519,6 +519,20 @@ final class RawTable extends RawBlock {
   final TableCellSources cellSources;
 }
 
+final DebugCounterSlot<DebugStepCount> _htmlLiteralMapBuilds =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of HTML
+/// block literal maps read through the map builder inside [action]: a
+/// block whose literal is the source run from its span start takes its
+/// null map with no builder. Counted in debug builds only.
+@visibleForTesting
+(T, int) countHtmlLiteralMapBuilds<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _htmlLiteralMapBuilds.run(counter, action);
+  return (result, counter.count);
+}
+
 final DebugCounterSlot<DebugStepCount> _tableCellStartArrays =
     DebugCounterSlot<DebugStepCount>();
 
@@ -6588,6 +6602,25 @@ final class _BlockEngine {
   /// tab, its source and line end to themselves, and the final line end the
   /// literal adds where the source has none to the source end.
   Int32List? _htmlLiteralMap(_HtmlOpenBlock block, int spanStart) {
+    if (block.rawContiguous &&
+        sourceMap == null &&
+        block.rawEnd > block.rawStart &&
+        baseOffset + block.rawStart == spanStart) {
+      // The literal is the source run from the span start: its one copy,
+      // and the final line end it adds at the source end, continue it.
+      assert(_recordedHtmlLiteralMap(block, spanStart) == null);
+      return null;
+    }
+    assert(() {
+      _htmlLiteralMapBuilds.current?.count++;
+      return true;
+    }());
+    return _recordedHtmlLiteralMap(block, spanStart);
+  }
+
+  /// [_htmlLiteralMap] read from [block]'s line records through the map
+  /// builder.
+  Int32List? _recordedHtmlLiteralMap(_HtmlOpenBlock block, int spanStart) {
     final int lineCount = block.rawContiguous ? 1 : block.recordedLineCount;
     if (lineCount == 0) {
       return null;

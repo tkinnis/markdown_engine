@@ -1713,7 +1713,7 @@ void main() {
         facts: HtmlBuilderFacts.github,
         budgets: const MarkdownBudgets(),
         surface: MarkdownGithubSurface.fileView,
-        trackSpans: true,
+        trackLines: true,
       );
       String name(int tagId) => htmlTagNameOf(tagId, tree.names);
 
