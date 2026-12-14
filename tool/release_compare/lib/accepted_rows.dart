@@ -40,9 +40,30 @@ final class AcceptedRow {
   final String cause;
 }
 
-/// The owner-accepted rows. Empty until a step's card run measures a cost the
-/// owner accepted.
-const List<AcceptedRow> acceptedRows = <AcceptedRow>[];
+/// The owner-accepted rows: each one a cost a card run measured and the owner
+/// accepted.
+const List<AcceptedRow> acceptedRows = <AcceptedRow>[
+  AcceptedRow(
+    workload: 'core_div_paragraphs_mid_edit_github',
+    measure: AcceptedMeasure.work,
+    allowance: 0.0029,
+    decision: 'owner: mid-edit median on a collection sample',
+    cause:
+        'about half the samples of one edit hold a young-generation '
+        'collection, so the median lands on one; without collections the '
+        'edit does less work than the base and allocates less',
+  ),
+  AcceptedRow(
+    workload: 'core_div_paragraphs_mid_edit_github_comment',
+    measure: AcceptedMeasure.work,
+    allowance: 0.0029,
+    decision: 'owner: mid-edit median on a collection sample',
+    cause:
+        'about half the samples of one edit hold a young-generation '
+        'collection, so the median lands on one; without collections the '
+        'edit does less work than the base and allocates less',
+  ),
+];
 
 /// Formats the accepted listing label `listed: accepted (<decisions>)` from
 /// [decisions] in table order.

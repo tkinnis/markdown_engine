@@ -523,6 +523,37 @@ void main() {
     });
 
     test(
+      'the shipped table accepts +0.29% of work on both GitHub-preset '
+      'mid-edit rows and nothing else '
+      '(Mutation: drop either entry, or change its allowance or measure)',
+      () {
+        for (final String id in <String>[
+          'core_div_paragraphs_mid_edit_github',
+          'core_div_paragraphs_mid_edit_github_comment',
+        ]) {
+          final AcceptedAllowance? work = acceptedAllowanceOf(
+            id,
+            AcceptedMeasure.work,
+          );
+          expect(work, isNotNull, reason: id);
+          expect(work!.allowance, closeTo(0.0029, 1e-12), reason: id);
+          expect(
+            acceptedAllowanceOf(id, AcceptedMeasure.time),
+            isNull,
+            reason: id,
+          );
+        }
+        expect(
+          <String>{for (final AcceptedRow row in acceptedRows) row.workload},
+          <String>{
+            'core_div_paragraphs_mid_edit_github',
+            'core_div_paragraphs_mid_edit_github_comment',
+          },
+        );
+      },
+    );
+
+    test(
       '6. checkAcceptedRows reports one message per broken entry and accepts '
       'the shipped acceptedRows table, a work entry on a GitHub-preset row '
       'and no time entry on one '
