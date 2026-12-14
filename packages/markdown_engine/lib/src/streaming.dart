@@ -1129,9 +1129,8 @@ final class StreamingMarkdownController {
       startLine: prevLastItem.span.startLine,
       endLine: prevLastItem.span.endLine,
     );
-    final ListItemNode nextLastItem = createFrozenListItemNode(
-      blockId: prevLastItem.blockId,
-      taskState: prevLastItem.taskState,
+    final ListItemNode nextLastItem = rebindFrozenListItem(
+      prevLastItem,
       children: nextItemChildren,
       span: newItemSpan,
     );

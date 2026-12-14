@@ -3,6 +3,7 @@ import 'dart:isolate';
 
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart';
+import 'package:markdown_engine/src/block_direction.dart';
 import 'package:markdown_engine/src/html_block_parser.dart'
     show
         HtmlBlockEntry,
@@ -1199,6 +1200,8 @@ void main() {
           alignment: TableAlignment.center,
           children: emptyFrozenBlockList,
           anchorId: 'hero',
+          scope: AlignedBlockScope.div,
+          direction: HtmlDirection.none,
           span: SourceSpan.zero,
         ),
         createFrozenAlignedBlockNode(
@@ -1206,6 +1209,8 @@ void main() {
           alignment: TableAlignment.center,
           children: emptyFrozenBlockList,
           anchorId: 'other',
+          scope: AlignedBlockScope.div,
+          direction: HtmlDirection.none,
           span: SourceSpan.zero,
         ),
         'AlignedBlockNode._anchorId',

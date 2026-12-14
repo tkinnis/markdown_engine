@@ -7146,6 +7146,7 @@ final class _BlockEngine {
                     endLine: blocks[j].span.endLine,
                   ),
                   alignment: divOpen.alignment,
+                  hasExplicitAlign: true,
                   anchorId: divOpen.anchorId,
                   children: freezeFreshList(
                     _topLevelAlertsOnly
@@ -7359,6 +7360,7 @@ final class _BlockEngine {
                     endLine: blocks[j].span.endLine,
                   ),
                   alignment: align,
+                  hasExplicitAlign: true,
                   children: freezeFreshList(
                     _topLevelAlertsOnly ? _demoteInnerAlerts(inner) : inner,
                   ),

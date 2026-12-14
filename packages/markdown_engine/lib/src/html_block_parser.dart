@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:meta/meta.dart';
 
 import 'ast.dart';
+import 'block_direction.dart';
 import 'budgets.dart';
 import 'entities.dart';
 import 'options.dart';
@@ -4850,6 +4851,26 @@ final class _HtmlAstBuilder {
   TableAlignment _elemAlignment(Map<String, String> attrs) =>
       _extractAlignment(attrs, resolveHtml: _resolveHtml);
 
+  /// The aligned block an element whose own `align` (or, under
+  /// `resolveHtml: false`, its `text-align` style) reads [align] wraps
+  /// [children] in, with the explicit-alignment bit set so it equals the
+  /// public [AlignedBlockNode] of that alignment.
+  AlignedBlockNode _alignedByAttribute({
+    required TableAlignment align,
+    required List<MarkdownBlockNode> children,
+    required SourceSpan span,
+    required String idPrefix,
+  }) => createFrozenAlignedBlockNode(
+    blockId: _nextNestedBlockId(idPrefix),
+    alignment: align,
+    hasExplicitAlign: true,
+    children: children,
+    anchorId: null,
+    span: span,
+    scope: AlignedBlockScope.div,
+    direction: HtmlDirection.none,
+  );
+
   ResolvedHtmlFragment? convertRoot(_HtmlElement root) {
     final List<HtmlBlockEntry> rawEntries = <HtmlBlockEntry>[];
     _collectTopLevelEntries(
@@ -4955,12 +4976,10 @@ final class _HtmlAstBuilder {
           span: node.span,
         );
       case AlignedBlockNode():
-        return createFrozenAlignedBlockNode(
+        return rebindFrozenAlignedBlock(
+          node,
           blockId: newId,
-          alignment: node.alignment,
           children: rawAlignedChildren(node),
-          anchorId: rawAlignedAnchorId(node),
-          span: node.span,
         );
       case FigureBlockNode():
         return rebindFrozenFigure(
@@ -5126,12 +5145,10 @@ final class _HtmlAstBuilder {
       final MarkdownBlockNode block = only.block;
       if (block is AlignedBlockNode && rawAlignedAnchorId(block) == null) {
         out[startIndex] = HtmlBlockEntry(
-          createFrozenAlignedBlockNode(
-            blockId: block.blockId,
-            alignment: block.alignment,
+          rebindFrozenAlignedBlock(
+            block,
             children: rawAlignedChildren(block),
             anchorId: elemId,
-            span: block.span,
           ),
           tableCaption: only.tableCaption,
         );
@@ -5157,12 +5174,10 @@ final class _HtmlAstBuilder {
     if (out.length == startIndex + 1) {
       final MarkdownBlockNode block = out[startIndex];
       if (block is AlignedBlockNode && rawAlignedAnchorId(block) == null) {
-        out[startIndex] = createFrozenAlignedBlockNode(
-          blockId: block.blockId,
-          alignment: block.alignment,
+        out[startIndex] = rebindFrozenAlignedBlock(
+          block,
           children: rawAlignedChildren(block),
           anchorId: elemId,
-          span: block.span,
         );
         return;
       }
@@ -5317,6 +5332,8 @@ final class _HtmlAstBuilder {
                     ]),
                     anchorId: null,
                     span: SourceSpan.zero,
+                    scope: AlignedBlockScope.div,
+                    direction: HtmlDirection.none,
                   ),
                 );
               }
@@ -5498,15 +5515,12 @@ final class _HtmlAstBuilder {
         if (first == null) {
           return null;
         }
-        return createFrozenAlignedBlockNode(
-          blockId: block.blockId,
-          alignment: block.alignment,
+        return rebindFrozenAlignedBlock(
+          block,
           children: _freezeBlocks(<MarkdownBlockNode>[
             first,
             ...children.skip(1),
           ]),
-          anchorId: rawAlignedAnchorId(block),
-          span: block.span,
         );
       case BlockQuoteNode():
         final List<MarkdownBlockNode> children = rawBlockQuoteChildren(block);
@@ -5630,14 +5644,12 @@ final class _HtmlAstBuilder {
         if (first == null) {
           return null;
         }
-        return createFrozenListItemNode(
-          blockId: block.blockId,
-          taskState: block.taskState,
+        return rebindFrozenListItem(
+          block,
           children: _freezeBlocks(<MarkdownBlockNode>[
             first,
             ...children.skip(1),
           ]),
-          span: block.span,
         );
       case TableNode():
         final List<TableCellNode> headers = rawTableHeaders(block);
@@ -5791,6 +5803,8 @@ final class _HtmlAstBuilder {
       ]),
       anchorId: null,
       span: span,
+      scope: AlignedBlockScope.div,
+      direction: HtmlDirection.none,
     );
   }
 
@@ -5957,12 +5971,11 @@ final class _HtmlAstBuilder {
       if (align != TableAlignment.none && _canAddBlock) {
         _blockCount++;
         return HtmlBlockEntry(
-          createFrozenAlignedBlockNode(
-            blockId: _nextNestedBlockId(idPrefix),
-            alignment: align,
+          _alignedByAttribute(
+            align: align,
             children: _freezeBlocks(<MarkdownBlockNode>[heading]),
-            anchorId: null,
             span: elemSpan,
+            idPrefix: idPrefix,
           ),
         );
       }
@@ -5986,12 +5999,11 @@ final class _HtmlAstBuilder {
         if (align != TableAlignment.none) {
           _blockCount++;
           return HtmlBlockEntry(
-            createFrozenAlignedBlockNode(
-              blockId: _nextNestedBlockId(idPrefix),
-              alignment: align,
+            _alignedByAttribute(
+              align: align,
               children: children,
-              anchorId: null,
               span: elemSpan,
+              idPrefix: idPrefix,
             ),
           );
         }
@@ -6006,6 +6018,8 @@ final class _HtmlAstBuilder {
             children: children,
             anchorId: null,
             span: elemSpan,
+            scope: AlignedBlockScope.div,
+            direction: HtmlDirection.none,
           ),
         );
       }
@@ -6026,12 +6040,11 @@ final class _HtmlAstBuilder {
       if (align != TableAlignment.none && _canAddBlock) {
         _blockCount++;
         return HtmlBlockEntry(
-          createFrozenAlignedBlockNode(
-            blockId: _nextNestedBlockId(idPrefix),
-            alignment: align,
+          _alignedByAttribute(
+            align: align,
             children: _freezeBlocks(<MarkdownBlockNode>[para]),
-            anchorId: null,
             span: elemSpan,
+            idPrefix: idPrefix,
           ),
         );
       }
@@ -6056,6 +6069,8 @@ final class _HtmlAstBuilder {
           children: children,
           anchorId: null,
           span: elemSpan,
+          scope: AlignedBlockScope.div,
+          direction: HtmlDirection.none,
         ),
       );
     }
@@ -6074,12 +6089,11 @@ final class _HtmlAstBuilder {
     if (align != TableAlignment.none) {
       _blockCount++;
       return HtmlBlockEntry(
-        createFrozenAlignedBlockNode(
-          blockId: _nextNestedBlockId(idPrefix),
-          alignment: align,
+        _alignedByAttribute(
+          align: align,
           children: children,
-          anchorId: null,
           span: elemSpan,
+          idPrefix: idPrefix,
         ),
       );
     }
@@ -6094,6 +6108,8 @@ final class _HtmlAstBuilder {
         children: children,
         anchorId: null,
         span: elemSpan,
+        scope: AlignedBlockScope.div,
+        direction: HtmlDirection.none,
       ),
     );
   }
@@ -6217,6 +6233,7 @@ final class _HtmlAstBuilder {
             ? figureCaptionIndex(blocksBefore.length, bodyBlocks.length)
             : null,
         span: _spanForElement(elem),
+        captionDirection: HtmlDirection.none,
       ),
     );
   }
@@ -6266,6 +6283,7 @@ final class _HtmlAstBuilder {
                 ),
               ]),
               span: looseSpan,
+              direction: HtmlDirection.none,
             ),
           );
         }
@@ -6294,6 +6312,7 @@ final class _HtmlAstBuilder {
             taskState: null,
             children: itemBlocks,
             span: _spanForElement(child),
+            direction: HtmlDirection.none,
           ),
         );
       }
@@ -6839,6 +6858,8 @@ final class _HtmlAstBuilder {
             ]),
             anchorId: null,
             span: SourceSpan.zero,
+            scope: AlignedBlockScope.div,
+            direction: HtmlDirection.none,
           ),
         );
       }
@@ -7721,8 +7742,8 @@ TableAlignment _extractAlignment(
 }) {
   final String? alignAttr = attrs['align'];
   if (alignAttr != null) {
-    final TableAlignment parsed = _parseAlignmentKeyword(alignAttr);
-    if (parsed != TableAlignment.none) {
+    final TableAlignment? parsed = parseHtmlAlignValue(alignAttr);
+    if (parsed != null) {
       return parsed;
     }
   }
@@ -7736,21 +7757,6 @@ TableAlignment _extractAlignment(
     }
   }
   return TableAlignment.none;
-}
-
-TableAlignment _parseAlignmentKeyword(String raw) {
-  switch (raw.trim().toLowerCase()) {
-    case 'center':
-      return TableAlignment.center;
-    case 'right':
-    case 'end':
-      return TableAlignment.right;
-    case 'left':
-    case 'start':
-      return TableAlignment.left;
-    default:
-      return TableAlignment.none;
-  }
 }
 
 TableAlignment _parseTextAlignFromStyle(String style) {
@@ -7769,8 +7775,8 @@ TableAlignment _parseTextAlignFromStyle(String style) {
         if (val.endsWith('!important')) {
           val = val.substring(0, val.length - 10).trim();
         }
-        final TableAlignment parsed = _parseAlignmentKeyword(val);
-        if (parsed != TableAlignment.none) {
+        final TableAlignment? parsed = parseHtmlAlignValue(val);
+        if (parsed != null) {
           return parsed;
         }
       }
@@ -8916,12 +8922,7 @@ rebindCarriedHtmlFragmentHeadings(
         if (identical(updated, children)) {
           return block;
         }
-        return createFrozenListItemNode(
-          blockId: block.blockId,
-          taskState: block.taskState,
-          children: updated,
-          span: block.span,
-        );
+        return rebindFrozenListItem(block, children: updated);
       case DetailsBlockNode():
         final List<MarkdownBlockNode> children = rawDetailsChildren(block);
         final List<MarkdownBlockNode> updated = walkList(children);
@@ -8943,13 +8944,7 @@ rebindCarriedHtmlFragmentHeadings(
         if (identical(updated, children)) {
           return block;
         }
-        return createFrozenAlignedBlockNode(
-          blockId: block.blockId,
-          alignment: block.alignment,
-          children: updated,
-          anchorId: rawAlignedAnchorId(block),
-          span: block.span,
-        );
+        return rebindFrozenAlignedBlock(block, children: updated);
       case FigureBlockNode():
         final List<MarkdownBlockNode> children = rawFigureChildren(block);
         final List<MarkdownBlockNode> updated = walkList(children);

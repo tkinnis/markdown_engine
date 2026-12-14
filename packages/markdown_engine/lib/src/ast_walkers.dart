@@ -681,12 +681,7 @@ recomputeSlugsAndOutline(
             );
             return identical(nextC, prevC)
                 ? child
-                : createFrozenListItemNode(
-                    blockId: child.blockId,
-                    taskState: child.taskState,
-                    children: nextC,
-                    span: child.span,
-                  );
+                : rebindFrozenListItem(child, children: nextC);
           }
           if (child is DetailsBlockNode && blockContainsHeading(child)) {
             final List<MarkdownBlockNode> prevC = rawDetailsChildren(child);
@@ -714,15 +709,7 @@ recomputeSlugsAndOutline(
             );
             return identical(nextC, prevC)
                 ? child
-                : createFrozenAlignedBlockNode(
-                    blockId: child.blockId,
-                    alignment: child.alignment,
-                    anchorId: rawAlignedAnchorId(child),
-                    isCenterTag: rawAlignedIsCenterTag(child),
-                    hasExplicitAlign: rawAlignedHasExplicitAlign(child),
-                    children: nextC,
-                    span: child.span,
-                  );
+                : rebindFrozenAlignedBlock(child, children: nextC);
           }
           if (child is FigureBlockNode && blockContainsHeading(child)) {
             final List<MarkdownBlockNode> prevC = rawFigureChildren(child);
@@ -879,12 +866,7 @@ recomputeSlugsAndOutline(
         if (identical(updated, prevChildren)) {
           return b;
         }
-        return createFrozenListItemNode(
-          blockId: b.blockId,
-          taskState: b.taskState,
-          children: updated,
-          span: b.span,
-        );
+        return rebindFrozenListItem(b, children: updated);
       case DetailsBlockNode():
         if (!blockContainsHeading(b)) {
           return b;
@@ -918,15 +900,7 @@ recomputeSlugsAndOutline(
         if (identical(updated, prevChildren)) {
           return b;
         }
-        return createFrozenAlignedBlockNode(
-          blockId: b.blockId,
-          alignment: b.alignment,
-          anchorId: rawAlignedAnchorId(b),
-          isCenterTag: rawAlignedIsCenterTag(b),
-          hasExplicitAlign: rawAlignedHasExplicitAlign(b),
-          children: updated,
-          span: b.span,
-        );
+        return rebindFrozenAlignedBlock(b, children: updated);
       case FigureBlockNode():
         if (!blockContainsHeading(b)) {
           return b;

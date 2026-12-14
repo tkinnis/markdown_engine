@@ -2192,11 +2192,10 @@ final class _PendingItemNestedReconcile {
   }
 
   ListItemNode materialize(String Function(String) allocateFreshId) {
-    return createFrozenListItemNode(
+    return rebindFrozenListItem(
+      nextItem,
       blockId: prevItem.blockId,
-      taskState: nextItem.taskState,
       children: children.materialize(allocateFreshId, telemetry),
-      span: nextItem.span,
     );
   }
 }

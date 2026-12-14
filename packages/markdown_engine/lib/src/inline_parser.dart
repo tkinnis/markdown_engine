@@ -4,6 +4,7 @@ import 'package:meta/meta.dart';
 
 import 'ast.dart';
 import 'ast_walkers.dart';
+import 'block_direction.dart';
 import 'block_parser.dart';
 import 'budgets.dart';
 import 'debug_counters.dart';
@@ -824,6 +825,7 @@ final class ReusableBlockInlineResolver {
               span: ri.span,
               taskState: ri.taskStateCode < 0 ? null : ri.taskStateCode != 0,
               children: r._resolveBlockListFresh(ri.children),
+              direction: HtmlDirection.none,
             ),
           );
           itemAfter[2 * j] = r._totalTokens;
@@ -2054,6 +2056,7 @@ final class _InlineResolver {
                     ? null
                     : raw.items[i].taskStateCode != 0,
                 children: _resolveBlockListFresh(raw.items[i].children),
+                direction: HtmlDirection.none,
               ),
           ]),
         );
@@ -2063,6 +2066,7 @@ final class _InlineResolver {
           span: raw.span,
           taskState: raw.taskStateCode < 0 ? null : raw.taskStateCode != 0,
           children: _resolveBlockListFresh(raw.children),
+          direction: HtmlDirection.none,
         );
       case RawTable():
         return _resolveTable(raw, null, null);
@@ -2088,6 +2092,8 @@ final class _InlineResolver {
           isCenterTag: raw.isCenterTag,
           hasExplicitAlign: raw.hasExplicitAlign,
           children: _resolveBlockListFresh(raw.children),
+          scope: AlignedBlockScope.div,
+          direction: HtmlDirection.none,
         );
       case RawFigureBlock():
         return _resolveFigureBlock(raw, null, null);
@@ -2294,6 +2300,7 @@ final class _InlineResolver {
           taskState: raw.taskStateCode < 0 ? null : raw.taskStateCode != 0,
           children: ch,
           contentIdentity: _carryKept ? prev.contentIdentity : null,
+          direction: HtmlDirection.none,
         );
       case RawTable():
         return _resolveTable(raw, carry, prev);
@@ -2339,6 +2346,8 @@ final class _InlineResolver {
           hasExplicitAlign: raw.hasExplicitAlign,
           children: ch,
           contentIdentity: keepId ? prev.contentIdentity : null,
+          scope: AlignedBlockScope.div,
+          direction: HtmlDirection.none,
         );
       case RawFigureBlock():
         return _resolveFigureBlock(raw, carry, prev);
@@ -2376,6 +2385,7 @@ final class _InlineResolver {
           taskState: tc < 0 ? null : tc != 0,
           children: ch,
           contentIdentity: kept ? pItem.contentIdentity : null,
+          direction: HtmlDirection.none,
         ),
       );
     }
@@ -2809,6 +2819,7 @@ final class _InlineResolver {
         caption: cap == null ? null : _extractPlainText(capInlines),
         captionInlines: capInlines,
         captionIndex: _rawFigureCaptionIndex(raw),
+        captionDirection: HtmlDirection.none,
       );
     }
     final bool keepId = beforeKept && capKept && afterKept;
@@ -2821,6 +2832,7 @@ final class _InlineResolver {
       captionInlines: capInlines,
       captionIndex: _rawFigureCaptionIndex(raw),
       contentIdentity: keepId ? prev.contentIdentity : null,
+      captionDirection: HtmlDirection.none,
     );
   }
 

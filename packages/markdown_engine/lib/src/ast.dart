@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 
+import 'block_direction.dart';
 import 'debug_counters.dart';
 import 'html_block_parser.dart';
 import 'options.dart';
@@ -1834,6 +1835,18 @@ final class ListNode extends MarkdownBlockNode {
   }
 }
 
+/// The frozen-children bit of [ListItemNode._state].
+const int _listItemFrozenBit = 4;
+
+/// Where the [HtmlDirection] code starts in [ListItemNode._state].
+const int _listItemDirectionShift = 5;
+
+/// The packed [ListItemNode._state] of an item with [taskState] and
+/// [direction], without the frozen bit and with the tightness bits zero.
+int _listItemStateOf(bool? taskState, HtmlDirection direction) =>
+    (taskState == null ? 1 : (taskState ? 3 : 2)) |
+    (direction.index << _listItemDirectionShift);
+
 /// Single list item (`<li>`), optionally carrying a GFM task checkbox state.
 final class ListItemNode extends MarkdownBlockNode {
   /// Creates a [ListItemNode].
@@ -1848,41 +1861,56 @@ final class ListItemNode extends MarkdownBlockNode {
        _childOffsetDelta = 0,
        _childLineDelta = 0;
 
+  /// [state] is the packed [_state] without the frozen bit, which this
+  /// constructor sets.
   const ListItemNode._frozen({
     required super.blockId,
-    required bool? taskState,
+    required int state,
     required List<MarkdownBlockNode> children,
     required super.span,
     super.contentIdentity,
-  }) : _state = taskState == null ? 5 : (taskState ? 7 : 6),
+  }) : _state = state | _listItemFrozenBit,
        _children = children,
        _childOffsetDelta = 0,
        _childLineDelta = 0;
 
+  /// [state] is the packed [_state]; this constructor clears its frozen bit.
   const ListItemNode._shifted({
     required super.blockId,
-    required bool? taskState,
+    required int state,
     required List<MarkdownBlockNode> children,
     required super.span,
     required int childOffsetDelta,
     required int childLineDelta,
     super.contentIdentity,
-  }) : _state = taskState == null ? 1 : (taskState ? 3 : 2),
+  }) : _state = state & ~_listItemFrozenBit,
        _children = children,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta;
 
-  /// The task state in the low two bits (`1` none, `2` unchecked, `3`
-  /// checked) and the frozen-children flag in bit `2` (value `4`). One field
-  /// holds both, so each item allocates one field fewer. Every value lies in
-  /// `1..7`, so the bit operations are exact on the VM and the web.
+  /// The item's packed facts, one field so each item allocates one field for
+  /// all of them:
+  ///
+  /// - bits 0-1: the task state (`1` none, `2` unchecked, `3` checked);
+  /// - bit 2 (value `4`): the frozen-children flag;
+  /// - bits 3-4: reserved for the item's tightness, always zero here;
+  /// - bits 5-6: the item's direction, an [HtmlDirection] code.
+  ///
+  /// Every value lies below `128`, so the bit operations are exact on the VM
+  /// and the web.
   final int _state;
+
+  /// [_state] without the frozen bit: every fact equality compares.
+  int get _stateFacts => _state & ~_listItemFrozenBit;
 
   /// `-1` for no task, `0` unchecked, `1` checked.
   int get _taskStateCode => (_state & 3) - 2;
 
+  /// The [HtmlDirection] code in bits 5-6 of [_state].
+  int get _directionCode => (_state >> _listItemDirectionShift) & 3;
+
   /// Whether [_children] is already frozen and is returned as is.
-  bool get _frozen => _state >= 4;
+  bool get _frozen => (_state & _listItemFrozenBit) != 0;
 
   /// GFM task checkbox state (`true` checked, `false` unchecked, `null` normal).
   bool? get taskState => _taskStateCode < 0 ? null : _taskStateCode != 0;
@@ -1910,6 +1938,10 @@ final class ListItemNode extends MarkdownBlockNode {
   @override
   int _computeContentHash() {
     int h = _hashCombine(8, _taskStateCode + 2);
+    final int direction = _directionCode;
+    if (direction != 0) {
+      h = _hashCombine(h, 16 + direction);
+    }
     h = _hashCombine(h, _blocksContentHash(_children));
     return _hashFinish(h);
   }
@@ -1924,7 +1956,7 @@ final class ListItemNode extends MarkdownBlockNode {
     }
     return ListItemNode._shifted(
       blockId: blockId,
-      taskState: taskState,
+      state: _state,
       children: _children,
       span: span._shiftNonZero(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
@@ -1941,7 +1973,7 @@ final class ListItemNode extends MarkdownBlockNode {
     if (other is! ListItemNode ||
         blockId != other.blockId ||
         span != other.span ||
-        taskState != other.taskState) {
+        _stateFacts != other._stateFacts) {
       return false;
     }
     if (_childOffsetDelta == other._childOffsetDelta &&
@@ -1955,7 +1987,7 @@ final class ListItemNode extends MarkdownBlockNode {
   int get hashCode {
     final List<MarkdownBlockNode> resolved =
         (_childOffsetDelta == 0 && _childLineDelta == 0) ? _children : children;
-    return Object.hash(blockId, span, taskState, Object.hashAll(resolved));
+    return Object.hash(blockId, span, _stateFacts, Object.hashAll(resolved));
   }
 }
 
@@ -2729,9 +2761,54 @@ final class DetailsBlockNode extends MarkdownBlockNode {
   }
 }
 
+/// Package-internal: which element an [AlignedBlockNode] stands for.
+enum AlignedBlockScope {
+  /// A `div`, or a centred block a `<center>` or an `align` attribute gives.
+  div,
+
+  /// The element of the node's one child, which carries the scope's
+  /// alignment and direction.
+  presentation,
+
+  /// A kept block element with no node of its own.
+  container,
+}
+
+/// The frozen-children bit of [AlignedBlockNode._flags].
+const int _alignedFrozenBit = 1;
+
+/// The `<center>` bit of [AlignedBlockNode._flags].
+const int _alignedCenterBit = 2;
+
+/// The explicit-`align` bit of [AlignedBlockNode._flags].
+const int _alignedExplicitAlignBit = 4;
+
+/// Where the [AlignedBlockScope] code starts in [AlignedBlockNode._flags].
+const int _alignedScopeShift = 3;
+
+/// Where the [HtmlDirection] code starts in [AlignedBlockNode._flags].
+const int _alignedDirectionShift = 5;
+
+/// The packed [AlignedBlockNode._flags] for the given facts, without the
+/// frozen bit.
+int _alignedFlagsOf({
+  required bool isCenterTag,
+  required bool hasExplicitAlign,
+  required AlignedBlockScope scope,
+  required HtmlDirection direction,
+}) =>
+    (isCenterTag ? _alignedCenterBit : 0) |
+    (hasExplicitAlign ? _alignedExplicitAlignBit : 0) |
+    (scope.index << _alignedScopeShift) |
+    (direction.index << _alignedDirectionShift);
+
 /// Explicitly aligned container block (`<div align="...">` or `<center>`).
 final class AlignedBlockNode extends MarkdownBlockNode {
   /// Creates an [AlignedBlockNode].
+  ///
+  /// An [alignment] other than [TableAlignment.none] counts as written in an
+  /// `align` attribute, so the node equals the one a parsed
+  /// `<div align="…">` gives.
   const AlignedBlockNode({
     required super.blockId,
     required this.alignment,
@@ -2740,58 +2817,76 @@ final class AlignedBlockNode extends MarkdownBlockNode {
     // ignore: prefer_initializing_formals
   }) : _children = children,
        _anchorId = null,
-       _isCenterTag = false,
-       _hasExplicitAlign = false,
+       _flags = alignment != TableAlignment.none ? _alignedExplicitAlignBit : 0,
        _childOffsetDelta = 0,
-       _childLineDelta = 0,
-       _frozen = false;
+       _childLineDelta = 0;
 
+  /// [flags] is the packed [_flags] without the frozen bit, which this
+  /// constructor sets.
   const AlignedBlockNode._frozen({
     required super.blockId,
     required this.alignment,
     required List<MarkdownBlockNode> children,
     required String? anchorId,
-    bool isCenterTag = false,
-    bool hasExplicitAlign = false,
+    required int flags,
     required super.span,
     super.contentIdentity,
   }) : _children = children,
        _anchorId = anchorId,
-       _isCenterTag = isCenterTag,
-       _hasExplicitAlign = hasExplicitAlign,
+       _flags = flags | _alignedFrozenBit,
        _childOffsetDelta = 0,
-       _childLineDelta = 0,
-       _frozen = true;
+       _childLineDelta = 0;
 
+  /// [flags] is the packed [_flags]; this constructor clears its frozen bit.
   const AlignedBlockNode._shifted({
     required super.blockId,
     required this.alignment,
     required List<MarkdownBlockNode> children,
     required String? anchorId,
-    required bool isCenterTag,
-    required bool hasExplicitAlign,
+    required int flags,
     required super.span,
     required int childOffsetDelta,
     required int childLineDelta,
     super.contentIdentity,
   }) : _children = children,
        _anchorId = anchorId,
-       _isCenterTag = isCenterTag,
-       _hasExplicitAlign = hasExplicitAlign,
+       _flags = flags & ~_alignedFrozenBit,
        _childOffsetDelta = childOffsetDelta,
-       _childLineDelta = childLineDelta,
-       _frozen = false;
+       _childLineDelta = childLineDelta;
 
   /// Alignment applied to the contained blocks.
   final TableAlignment alignment;
 
   final List<MarkdownBlockNode> _children;
   final String? _anchorId;
-  final bool _isCenterTag;
-  final bool _hasExplicitAlign;
   final int _childOffsetDelta;
   final int _childLineDelta;
-  final bool _frozen;
+
+  /// The node's packed facts:
+  ///
+  /// - bit 0 (value `1`): the frozen-children flag;
+  /// - bit 1 (value `2`): the node stands for a `<center>` element;
+  /// - bit 2 (value `4`): [alignment] comes from the element's own
+  ///   attributes (its `align`, or a `text-align` style where one is read),
+  ///   not from the element's kind;
+  /// - bits 3-4: the [AlignedBlockScope] code (`div` is `0`);
+  /// - bits 5-6: the scope's [HtmlDirection] code.
+  final int _flags;
+
+  /// [_flags] without the frozen bit: every fact equality compares.
+  int get _flagFacts => _flags & ~_alignedFrozenBit;
+
+  bool get _frozen => (_flags & _alignedFrozenBit) != 0;
+
+  bool get _isCenterTag => (_flags & _alignedCenterBit) != 0;
+
+  bool get _hasExplicitAlign => (_flags & _alignedExplicitAlignBit) != 0;
+
+  /// The [AlignedBlockScope] code in bits 3-4 of [_flags].
+  int get _scopeCode => (_flags >> _alignedScopeShift) & 3;
+
+  /// The [HtmlDirection] code in bits 5-6 of [_flags].
+  int get _directionCode => (_flags >> _alignedDirectionShift) & 3;
 
   /// Contained block nodes.
   List<MarkdownBlockNode> get children {
@@ -2813,6 +2908,14 @@ final class AlignedBlockNode extends MarkdownBlockNode {
     if (_hasExplicitAlign) {
       h = _hashCombine(h, 2);
     }
+    final int scope = _scopeCode;
+    if (scope != 0) {
+      h = _hashCombine(h, 8 + scope);
+    }
+    final int direction = _directionCode;
+    if (direction != 0) {
+      h = _hashCombine(h, 16 + direction);
+    }
     h = _hashCombine(h, _blocksContentHash(_children));
     return _hashFinish(h);
   }
@@ -2831,8 +2934,7 @@ final class AlignedBlockNode extends MarkdownBlockNode {
       alignment: alignment,
       children: _children,
       anchorId: _anchorId,
-      isCenterTag: _isCenterTag,
-      hasExplicitAlign: _hasExplicitAlign,
+      flags: _flags,
       span: span._shiftNonZero(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
@@ -2850,8 +2952,7 @@ final class AlignedBlockNode extends MarkdownBlockNode {
         span != other.span ||
         alignment != other.alignment ||
         _anchorId != other._anchorId ||
-        _isCenterTag != other._isCenterTag ||
-        _hasExplicitAlign != other._hasExplicitAlign) {
+        _flagFacts != other._flagFacts) {
       return false;
     }
     if (_childOffsetDelta == other._childOffsetDelta &&
@@ -2870,12 +2971,18 @@ final class AlignedBlockNode extends MarkdownBlockNode {
       span,
       alignment,
       _anchorId,
-      _isCenterTag,
-      _hasExplicitAlign,
+      _flagFacts,
       Object.hashAll(resolved),
     );
   }
 }
+
+/// The frozen-children bit of [FigureBlockNode._flags].
+const int _figureFrozenBit = 1;
+
+/// Where the caption's [HtmlDirection] code starts in
+/// [FigureBlockNode._flags].
+const int _figureCaptionDirectionShift = 1;
 
 /// Figure container (`<figure>` + optional `<figcaption>`).
 ///
@@ -2899,14 +3006,17 @@ final class FigureBlockNode extends MarkdownBlockNode {
        _captionInlines = captionInlines,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
-       _frozen = false;
+       _flags = 0;
 
+  /// [flags] is the packed [_flags] without the frozen bit, which this
+  /// constructor sets.
   const FigureBlockNode._frozen({
     required super.blockId,
     required List<MarkdownBlockNode> children,
     required this.caption,
     required List<MarkdownInlineNode> captionInlines,
     required this.captionIndex,
+    required int flags,
     required super.span,
     super.contentIdentity,
   }) : assert(captionIndex == null || captionIndex >= 0),
@@ -2914,14 +3024,16 @@ final class FigureBlockNode extends MarkdownBlockNode {
        _captionInlines = captionInlines,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
-       _frozen = true;
+       _flags = flags | _figureFrozenBit;
 
+  /// [flags] is the packed [_flags]; this constructor clears its frozen bit.
   const FigureBlockNode._shifted({
     required super.blockId,
     required List<MarkdownBlockNode> children,
     required this.caption,
     required List<MarkdownInlineNode> captionInlines,
     required this.captionIndex,
+    required int flags,
     required super.span,
     required int childOffsetDelta,
     required int childLineDelta,
@@ -2931,7 +3043,7 @@ final class FigureBlockNode extends MarkdownBlockNode {
        _captionInlines = captionInlines,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
-       _frozen = false;
+       _flags = flags & ~_figureFrozenBit;
 
   final List<MarkdownBlockNode> _children;
 
@@ -2976,7 +3088,20 @@ final class FigureBlockNode extends MarkdownBlockNode {
   final List<MarkdownInlineNode> _captionInlines;
   final int _childOffsetDelta;
   final int _childLineDelta;
-  final bool _frozen;
+
+  /// The figure's packed facts:
+  ///
+  /// - bit 0 (value `1`): the frozen-children flag;
+  /// - bits 1-2: the caption's [HtmlDirection] code.
+  final int _flags;
+
+  /// [_flags] without the frozen bit: every fact equality compares.
+  int get _flagFacts => _flags & ~_figureFrozenBit;
+
+  bool get _frozen => (_flags & _figureFrozenBit) != 0;
+
+  /// The caption's [HtmlDirection] code in bits 1-2 of [_flags].
+  int get _captionDirectionCode => (_flags >> _figureCaptionDirectionShift) & 3;
 
   /// Parsed inline nodes for `<figcaption>`.
   List<MarkdownInlineNode> get captionInlines {
@@ -2998,6 +3123,10 @@ final class FigureBlockNode extends MarkdownBlockNode {
     final int position = captionPosition;
     if (position < _children.length) {
       h = _hashCombine(h, position);
+    }
+    final int captionDirection = _captionDirectionCode;
+    if (captionDirection != 0) {
+      h = _hashCombine(h, 16 + captionDirection);
     }
     return _hashFinish(h);
   }
@@ -3048,6 +3177,7 @@ final class FigureBlockNode extends MarkdownBlockNode {
       caption: caption,
       captionInlines: _captionInlines,
       captionIndex: captionIndex,
+      flags: _flags,
       span: span._shiftNonZero(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
@@ -3064,7 +3194,8 @@ final class FigureBlockNode extends MarkdownBlockNode {
         blockId != other.blockId ||
         span != other.span ||
         caption != other.caption ||
-        captionPosition != other.captionPosition) {
+        captionPosition != other.captionPosition ||
+        _flagFacts != other._flagFacts) {
       return false;
     }
     if (_childOffsetDelta == other._childOffsetDelta &&
@@ -3084,6 +3215,7 @@ final class FigureBlockNode extends MarkdownBlockNode {
       span,
       caption,
       captionPosition,
+      _flagFacts,
       Object.hashAll(unshifted ? _children : children),
       Object.hashAll(unshifted ? _captionInlines : captionInlines),
     );
@@ -5499,14 +5631,52 @@ ListItemNode createFrozenListItemNode({
   required bool? taskState,
   required List<MarkdownBlockNode> children,
   required SourceSpan span,
+  required HtmlDirection direction,
   Object? contentIdentity,
 }) => ListItemNode._frozen(
   blockId: blockId,
-  taskState: taskState,
+  state: _listItemStateOf(taskState, direction),
   children: children,
   span: span,
   contentIdentity: contentIdentity,
 );
+
+/// Package-internal helper copying [source] with every field it is not
+/// given, so a rebuilt item keeps its task state and direction.
+///
+/// With [children] not given, a shifted [source] stays shifted; otherwise
+/// the copy is frozen and reads the children it is not given through
+/// [source]'s getter. A null [contentIdentity] gives the copy its own
+/// identity.
+ListItemNode rebindFrozenListItem(
+  ListItemNode source, {
+  List<MarkdownBlockNode>? children,
+  String? blockId,
+  SourceSpan? span,
+  Object? contentIdentity,
+}) {
+  final String resolvedId = blockId ?? source.blockId;
+  final SourceSpan resolvedSpan = span ?? source.span;
+  if (children == null &&
+      (source._childOffsetDelta != 0 || source._childLineDelta != 0)) {
+    return ListItemNode._shifted(
+      blockId: resolvedId,
+      state: source._state,
+      children: source._children,
+      span: resolvedSpan,
+      childOffsetDelta: source._childOffsetDelta,
+      childLineDelta: source._childLineDelta,
+      contentIdentity: contentIdentity,
+    );
+  }
+  return ListItemNode._frozen(
+    blockId: resolvedId,
+    state: source._stateFacts,
+    children: children ?? source.children,
+    span: resolvedSpan,
+    contentIdentity: contentIdentity,
+  );
+}
 
 TableCellNode createFrozenTableCellNode({
   required List<MarkdownInlineNode> children,
@@ -5678,6 +5848,8 @@ AlignedBlockNode createFrozenAlignedBlockNode({
   required String? anchorId,
   bool isCenterTag = false,
   bool hasExplicitAlign = false,
+  required AlignedBlockScope scope,
+  required HtmlDirection direction,
   required SourceSpan span,
   Object? contentIdentity,
 }) => AlignedBlockNode._frozen(
@@ -5685,11 +5857,59 @@ AlignedBlockNode createFrozenAlignedBlockNode({
   alignment: alignment,
   children: children,
   anchorId: anchorId,
-  isCenterTag: isCenterTag,
-  hasExplicitAlign: hasExplicitAlign,
+  flags: _alignedFlagsOf(
+    isCenterTag: isCenterTag,
+    hasExplicitAlign: hasExplicitAlign,
+    scope: scope,
+    direction: direction,
+  ),
   span: span,
   contentIdentity: contentIdentity,
 );
+
+/// Package-internal helper copying [source] with every field it is not
+/// given, so a rebuilt aligned block keeps its alignment, anchor, `<center>`
+/// and explicit-`align` facts, scope and direction.
+///
+/// [anchorId] replaces [source]'s anchor when given. With [children] not
+/// given, a shifted [source] stays shifted; otherwise the copy is frozen and
+/// reads the children it is not given through [source]'s getter. A null
+/// [contentIdentity] gives the copy its own identity.
+AlignedBlockNode rebindFrozenAlignedBlock(
+  AlignedBlockNode source, {
+  List<MarkdownBlockNode>? children,
+  String? blockId,
+  SourceSpan? span,
+  String? anchorId,
+  Object? contentIdentity,
+}) {
+  final String resolvedId = blockId ?? source.blockId;
+  final SourceSpan resolvedSpan = span ?? source.span;
+  final String? resolvedAnchor = anchorId ?? source._anchorId;
+  if (children == null &&
+      (source._childOffsetDelta != 0 || source._childLineDelta != 0)) {
+    return AlignedBlockNode._shifted(
+      blockId: resolvedId,
+      alignment: source.alignment,
+      children: source._children,
+      anchorId: resolvedAnchor,
+      flags: source._flags,
+      span: resolvedSpan,
+      childOffsetDelta: source._childOffsetDelta,
+      childLineDelta: source._childLineDelta,
+      contentIdentity: contentIdentity,
+    );
+  }
+  return AlignedBlockNode._frozen(
+    blockId: resolvedId,
+    alignment: source.alignment,
+    children: children ?? source.children,
+    anchorId: resolvedAnchor,
+    flags: source._flagFacts,
+    span: resolvedSpan,
+    contentIdentity: contentIdentity,
+  );
+}
 
 FigureBlockNode createFrozenFigureBlockNode({
   required String blockId,
@@ -5697,6 +5917,7 @@ FigureBlockNode createFrozenFigureBlockNode({
   required String? caption,
   required List<MarkdownInlineNode> captionInlines,
   required int? captionIndex,
+  required HtmlDirection captionDirection,
   required SourceSpan span,
   Object? contentIdentity,
 }) => FigureBlockNode._frozen(
@@ -5705,12 +5926,14 @@ FigureBlockNode createFrozenFigureBlockNode({
   caption: caption,
   captionInlines: captionInlines,
   captionIndex: captionIndex,
+  flags: captionDirection.index << _figureCaptionDirectionShift,
   span: span,
   contentIdentity: contentIdentity,
 );
 
 /// Package-internal helper copying [source] with every field it is not
-/// given, so a rebuilt figure keeps its caption position.
+/// given, so a rebuilt figure keeps its caption position and its caption's
+/// direction.
 ///
 /// With neither [children] nor [captionInlines] given, a shifted [source]
 /// stays shifted; otherwise the copy is frozen and reads the fields it is not
@@ -5737,6 +5960,7 @@ FigureBlockNode rebindFrozenFigure(
       caption: resolvedCaption,
       captionInlines: source._captionInlines,
       captionIndex: source.captionIndex,
+      flags: source._flags,
       span: resolvedSpan,
       childOffsetDelta: source._childOffsetDelta,
       childLineDelta: source._childLineDelta,
@@ -5749,6 +5973,7 @@ FigureBlockNode rebindFrozenFigure(
     caption: resolvedCaption,
     captionInlines: captionInlines ?? source.captionInlines,
     captionIndex: source.captionIndex,
+    flags: source._flagFacts,
     span: resolvedSpan,
     contentIdentity: contentIdentity,
   );
@@ -5949,6 +6174,11 @@ List<MarkdownBlockNode> rawBlockQuoteChildren(BlockQuoteNode n) => n._children;
 List<MarkdownBlockNode> rawAlertChildren(AlertNode n) => n._children;
 List<ListItemNode> rawListItems(ListNode n) => n._items;
 List<MarkdownBlockNode> rawListItemChildren(ListItemNode n) => n._children;
+HtmlDirection rawListItemDirection(ListItemNode n) =>
+    htmlDirectionOfCode(n._directionCode);
+
+/// The item's packed state, for tests that pin its bit layout.
+int rawListItemState(ListItemNode n) => n._state;
 List<TableCellNode> rawTableHeaders(TableNode n) => n._headers;
 List<List<TableCellNode>> rawTableRows(TableNode n) => n._rows;
 List<MarkdownInlineNode> rawTableCellInlines(TableCellNode n) => n._children;
@@ -5961,9 +6191,15 @@ List<MarkdownBlockNode> rawAlignedChildren(AlignedBlockNode n) => n._children;
 String? rawAlignedAnchorId(AlignedBlockNode n) => n._anchorId;
 bool rawAlignedIsCenterTag(AlignedBlockNode n) => n._isCenterTag;
 bool rawAlignedHasExplicitAlign(AlignedBlockNode n) => n._hasExplicitAlign;
+AlignedBlockScope rawAlignedScope(AlignedBlockNode n) =>
+    AlignedBlockScope.values[n._scopeCode];
+HtmlDirection rawAlignedDirection(AlignedBlockNode n) =>
+    htmlDirectionOfCode(n._directionCode);
 List<MarkdownBlockNode> rawFigureChildren(FigureBlockNode n) => n._children;
 List<MarkdownInlineNode> rawFigureCaptionInlines(FigureBlockNode n) =>
     n._captionInlines;
+HtmlDirection rawFigureCaptionDirection(FigureBlockNode n) =>
+    htmlDirectionOfCode(n._captionDirectionCode);
 List<DefinitionGroup> rawDefinitionGroups(DefinitionListNode n) => n._groups;
 List<MarkdownInlineNode> rawDefinitionTerm(DefinitionGroup g) => g._term;
 List<List<MarkdownBlockNode>> rawDefinitionBodies(DefinitionGroup g) =>
@@ -7604,7 +7840,7 @@ bool _blockFieldsContentEqual(
           blocksEq(a._items, b._items);
     case ListItemNode():
       return b is ListItemNode &&
-          a._taskStateCode == b._taskStateCode &&
+          a._stateFacts == b._stateFacts &&
           blocksEq(a._children, b._children);
     case TableNode():
       return b is TableNode &&
@@ -7639,13 +7875,13 @@ bool _blockFieldsContentEqual(
       return b is AlignedBlockNode &&
           a.alignment == b.alignment &&
           a._anchorId == b._anchorId &&
-          a._isCenterTag == b._isCenterTag &&
-          a._hasExplicitAlign == b._hasExplicitAlign &&
+          a._flagFacts == b._flagFacts &&
           blocksEq(a._children, b._children);
     case FigureBlockNode():
       return b is FigureBlockNode &&
           a.caption == b.caption &&
           a.captionPosition == b.captionPosition &&
+          a._flagFacts == b._flagFacts &&
           _inlinesContentEqual(a._captionInlines, b._captionInlines) &&
           blocksEq(a._children, b._children);
     case MathBlockNode():
@@ -7925,14 +8161,15 @@ MarkdownBlockNode rebindMatchedBlock(
         prevChildren,
         next.children,
       );
-      if (identical(rebound, prevChildren) && prev.span == next.span) {
+      if (identical(rebound, prevChildren) &&
+          prev.span == next.span &&
+          prev._stateFacts == next._stateFacts) {
         return prev;
       }
-      return ListItemNode._frozen(
+      return rebindFrozenListItem(
+        next,
         blockId: prev.blockId,
-        taskState: next.taskState,
         children: rebound,
-        span: next.span,
         contentIdentity: _reboundListContainerIdentity(
           prev,
           next,
@@ -8084,18 +8321,13 @@ MarkdownBlockNode rebindMatchedBlock(
       if (identical(rebound, prevChildren) &&
           prev.span == next.span &&
           prev._anchorId == next._anchorId &&
-          prev._isCenterTag == next._isCenterTag &&
-          prev._hasExplicitAlign == next._hasExplicitAlign) {
+          prev._flagFacts == next._flagFacts) {
         return prev;
       }
-      return AlignedBlockNode._frozen(
+      return rebindFrozenAlignedBlock(
+        next,
         blockId: prev.blockId,
-        alignment: next.alignment,
         children: rebound,
-        anchorId: next._anchorId,
-        isCenterTag: next._isCenterTag,
-        hasExplicitAlign: next._hasExplicitAlign,
-        span: next.span,
         contentIdentity: _reboundListContainerIdentity(
           prev,
           next,
@@ -8114,6 +8346,7 @@ MarkdownBlockNode rebindMatchedBlock(
       if (identical(rebound, prevChildren) &&
           prev.span == next.span &&
           prev.captionPosition == next.captionPosition &&
+          prev._flagFacts == next._flagFacts &&
           _listEquals(prev.captionInlines, nextCaption)) {
         return prev;
       }
@@ -8581,11 +8814,10 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
       if (assignedId == node.blockId && identical(rebound, children)) {
         return node;
       }
-      return ListItemNode._frozen(
+      return rebindFrozenListItem(
+        node,
         blockId: assignedId,
-        taskState: node.taskState,
         children: rebound,
-        span: node.span,
         contentIdentity: node.contentIdentity,
       );
     case DetailsBlockNode():
@@ -8619,14 +8851,10 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
       if (assignedId == node.blockId && identical(rebound, children)) {
         return node;
       }
-      return AlignedBlockNode._frozen(
+      return rebindFrozenAlignedBlock(
+        node,
         blockId: assignedId,
-        alignment: node.alignment,
         children: rebound,
-        anchorId: node._anchorId,
-        isCenterTag: node._isCenterTag,
-        hasExplicitAlign: node._hasExplicitAlign,
-        span: node.span,
         contentIdentity: node.contentIdentity,
       );
     case FigureBlockNode():
@@ -8794,14 +9022,13 @@ MarkdownBlockNode rebindChangedBlock(
         contentIdentity: identity,
       );
     case ListItemNode():
-      return ListItemNode._frozen(
+      return rebindFrozenListItem(
+        next,
         blockId: id,
-        taskState: next.taskState,
         children: frozenChildren(
           (prev as ListItemNode).children,
           next.children,
         ),
-        span: next.span,
         contentIdentity: identity,
       );
     case DetailsBlockNode():
@@ -8822,17 +9049,13 @@ MarkdownBlockNode rebindChangedBlock(
         contentIdentity: identity,
       );
     case AlignedBlockNode():
-      return AlignedBlockNode._frozen(
+      return rebindFrozenAlignedBlock(
+        next,
         blockId: id,
-        alignment: next.alignment,
         children: frozenChildren(
           (prev as AlignedBlockNode).children,
           next.children,
         ),
-        anchorId: next._anchorId,
-        isCenterTag: next._isCenterTag,
-        hasExplicitAlign: next._hasExplicitAlign,
-        span: next.span,
         contentIdentity: identity,
       );
     case FigureBlockNode():

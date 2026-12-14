@@ -2,6 +2,7 @@ import 'dart:math' show Random;
 
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart';
+import 'package:markdown_engine/src/block_direction.dart';
 import 'package:markdown_engine/src/document.dart';
 import 'package:markdown_engine/src/reconcile.dart';
 import 'package:test/test.dart';
@@ -4315,6 +4316,7 @@ New ![img](https://a.example/2.png), [ref], HTML, [^n1], and [^n2].
         caption: prev.caption,
         captionInlines: prev.captionInlines,
         captionIndex: null,
+        captionDirection: HtmlDirection.none,
         span: prev.span,
       );
       final MarkdownBlockNode rebound = rebindMatchedBlock(prev, next);

@@ -1,4 +1,5 @@
 import 'package:markdown_engine/src/ast.dart';
+import 'package:markdown_engine/src/block_direction.dart';
 import 'package:test/test.dart';
 
 // ListItemNode keeps its task state and its frozen-children flag in one
@@ -67,8 +68,8 @@ void _expectShiftsKeep<T extends MarkdownBlockNode, V>(
 void main() {
   group('ListItemNode task state and frozen flag', () {
     test('round-trip every task state on public, frozen and shifted items', () {
-      // Mutation: give the frozen constructor the code for an unchecked task
-      // when the task state is null (`5` -> `6`).
+      // Mutation: give the frozen factory's state the code for an unchecked
+      // task when the task state is null (`_listItemStateOf`, `1` -> `2`).
       final Map<bool?, ListItemNode> publicByState = <bool?, ListItemNode>{};
       for (final bool? state in <bool?>[null, false, true]) {
         final ListItemNode public = ListItemNode(
@@ -82,6 +83,7 @@ void main() {
           taskState: state,
           children: _body,
           span: _span,
+          direction: HtmlDirection.none,
         );
         publicByState[state] = public;
         for (final ListItemNode n in <ListItemNode>[public, frozen]) {
