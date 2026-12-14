@@ -10,9 +10,19 @@ import 'dart:typed_data';
 
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/block_parser.dart'
-    show Phase1Result, parseBlocksWithConvergence, parseNormalizedBlocks;
+    show
+        IncrementalBlockConvergenceResult,
+        Phase1Result,
+        RawDefinitionList,
+        ReusableNormalizedBlockParser,
+        parseBlocksWithConvergence,
+        parseNormalizedBlocks;
 import 'package:markdown_engine/src/document.dart'
-    show createFrozenDocument, replaceDocumentBlocks;
+    show
+        cachedResumableBoundaries,
+        createFrozenDocument,
+        documentTotalBlockCount,
+        replaceDocumentBlocks;
 import 'package:markdown_engine/src/html_block_parser.dart'
     show
         HtmlBuilderFacts,
@@ -25,7 +35,7 @@ import 'package:markdown_engine/src/html_block_parser.dart'
         debugHtmlSkippedTagOf,
         htmlTagNameOf;
 import 'package:markdown_engine/src/resumable_boundaries.dart'
-    show ResumableBoundaryTable;
+    show ResumableBoundaryTable, boundaryRecordStride;
 import 'package:test/test.dart';
 
 import 'support/html_tree_dump.dart';
@@ -216,9 +226,23 @@ List<String> _blockTree(List<MarkdownBlockNode> blocks) {
   return out;
 }
 
+/// The boundary records of [doc] that start before [limit], each as its
+/// offset, line and the blocks opened before it.
+List<(int, int, int)> _recordsBefore(MarkdownDocument doc, int limit) {
+  final ResumableBoundaryTable? table = cachedResumableBoundaries(doc);
+  return <(int, int, int)>[
+    if (table != null)
+      for (int q = 0; q < table.length; q++)
+        if (table.offsetAt(q) < limit)
+          (table.offsetAt(q), table.lineAt(q), table.blocksBeforeAt(q)),
+  ];
+}
+
 /// Expects [doc] to be the parse of its raw source cut where its omitted
 /// rest starts: the same blocks, ids and spans at every depth, the same
-/// HTML and the same rendered text. No kept block reaches the rest.
+/// HTML, the same rendered text, the same count of blocks opened and the
+/// same boundary records, with none at or after the rest. No kept block
+/// reaches the rest.
 void _expectPrefixOracle(MarkdownEngine engine, MarkdownDocument doc) {
   final SourceSpan rest = doc.omittedRest!;
   final String prefix = doc.source.substring(
@@ -232,6 +256,16 @@ void _expectPrefixOracle(MarkdownEngine engine, MarkdownDocument doc) {
   expect(_blockTree(doc.blocks), _blockTree(cut.blocks), reason: reason);
   expect(doc.toHtml(), cut.toHtml(), reason: reason);
   expect(_rendered(doc), _rendered(cut), reason: reason);
+  expect(
+    documentTotalBlockCount(doc),
+    documentTotalBlockCount(cut),
+    reason: reason,
+  );
+  expect(
+    _recordsBefore(doc, doc.source.length + 1),
+    _recordsBefore(cut, rest.startOffset),
+    reason: reason,
+  );
   for (final String line in _blockTree(doc.blocks)) {
     final int end = int.parse(RegExp(r'\.\.(\d+) L').firstMatch(line)![1]!);
     expect(end, lessThanOrEqualTo(rest.startOffset), reason: line);
@@ -1094,6 +1128,78 @@ void main() {
       }
     });
 
+    // The definition-list pass runs after each of those loops and records
+    // its own refusals, with no loop line. Mutation: drop the reset of the
+    // loop line position after one loop, or on the convergence loop's
+    // early exit at a previous record; the pass then runs with that loop's
+    // last line, which it asserts against, and that loop's case reddens.
+    test('every line loop leaves no line position for the definition-list '
+        'pass', () {
+      const String source = 'Term\n: def1\n: def2\n\nafter\n';
+      final MarkdownOptions options = MarkdownOptions(
+        budgets: MarkdownBudgets(maxBlocks: 2),
+      );
+      final Map<String, Phase1Result Function()> loops =
+          <String, Phase1Result Function()>{
+            'no boundaries': () =>
+                parseNormalizedBlocks(source, options, recordBoundaries: false),
+            'boundaries': () => parseNormalizedBlocks(source, options),
+            'convergence': () => parseBlocksWithConvergence(
+              newNorm: source,
+              options: options,
+              resumeOffset: 0,
+              resumeLine: 1,
+              minConvergeNewOffset: 0,
+              offsetDelta: 0,
+              prevBoundaries: ResumableBoundaryTable.flat(Int32List(0), 0),
+              idPrefix: '',
+            ).phase1,
+          };
+      for (final MapEntry<String, Phase1Result Function()> loop
+          in loops.entries) {
+        final Phase1Result result = loop.value();
+        expect(result.omittedFrom, (
+          offset: source.indexOf(': def2'),
+          line: 3,
+          lineCount: 5,
+        ), reason: loop.key);
+        expect(
+          result.blocks.single,
+          isA<RawDefinitionList>(),
+          reason: loop.key,
+        );
+      }
+
+      // The convergence loop's early exit at a previous record: the dirty
+      // parse meets the record at `more` idle, the list and `after` having
+      // closed, and the pass refuses `: def3` in the partial result.
+      const String converging =
+          'Term\n: def1\n: def2\n: def3\n\nafter\n\nmore\n';
+      final int more = converging.indexOf('more');
+      final Int32List record = Int32List(boundaryRecordStride)
+        ..[0] = more
+        ..[1] = 8;
+      final IncrementalBlockConvergenceResult early =
+          parseBlocksWithConvergence(
+            newNorm: converging,
+            options: MarkdownOptions(budgets: MarkdownBudgets(maxBlocks: 3)),
+            resumeOffset: 0,
+            resumeLine: 1,
+            minConvergeNewOffset: 0,
+            offsetDelta: 0,
+            prevBoundaries: ResumableBoundaryTable.flat(record, 1),
+            idPrefix: '',
+          );
+      expect(early.converged, isTrue);
+      expect(early.convergedNewOffset, more);
+      expect(early.phase1.omittedFrom, (
+        offset: converging.indexOf(': def3'),
+        line: 4,
+        lineCount: 8,
+      ));
+      expect(early.phase1.blocks.single, isA<RawDefinitionList>());
+    });
+
     // Mutation: slice the raw source with the normalized offset; the CRLF
     // oracle reddens (the cut lands six units early, inside `p2`).
     test('CRLF and BOM sources count the rest as spans count offsets', () {
@@ -1317,6 +1423,411 @@ void main() {
       expect(identical(copy, cut), isFalse);
       expect(copy.omittedRest, cut.omittedRest);
       expect(copy, cut);
+    });
+  });
+
+  group('maxBlocks rest, definition lists', () {
+    // [source] under `maxBlocks: [maxBlocks]` keeps the definition list of
+    // [term] with the definitions [kept] (each one body's rendered text),
+    // and its rest starts at the start of the line that holds [restLine]
+    // (the first such line at or after [from]), the document being the
+    // parse of the source before that line.
+    void expectListCut(
+      String source,
+      int maxBlocks, {
+      required String restLine,
+      int from = 0,
+      required List<String> kept,
+    }) {
+      final MarkdownEngine engine = _engine(maxBlocks);
+      final MarkdownDocument doc = engine.parse(source);
+      final int at = source.indexOf(restLine, from);
+      expect(at, greaterThan(0), reason: source);
+      final int lineStart = source.lastIndexOf('\n', at - 1) + 1;
+      _expectRest(doc, offset: lineStart, line: _lineAt(source, lineStart));
+      _expectPrefixOracle(engine, doc);
+      final DefinitionListNode list = doc.blocks.last as DefinitionListNode;
+      expect(
+        <String>[
+          for (final List<MarkdownBlockNode> body
+              in list.groups.last.definitions)
+            body.map((MarkdownBlockNode b) => b.toPlainText().trim()).join('|'),
+        ],
+        kept,
+        reason: source,
+      );
+    }
+
+    // Mutation: refuse in the line reader without the cut; `after` stays
+    // as a paragraph past the rest and the oracle reddens.
+    test('a refused definition ends the list and the blocks after it', () {
+      const String source = 'Term\n: def1\n: def2\n\nafter\n';
+      expectListCut(source, 2, restLine: ': def2', kept: <String>['def1']);
+      final MarkdownDocument doc = _engine(2).parse(source);
+      expect(doc.blocks.single, isA<DefinitionListNode>());
+      expect(doc.omittedRest!.startLine, 3);
+    });
+
+    // The cut leaves the block count and the boundary records of the
+    // parse of the source before the rest (the oracle compares both); the
+    // line loop records `more`, idle after `after` closed the list's run.
+    // Mutations: keep the line loop's charges for `after` and `more`,
+    // which the cut removes (the count is 3, the prefix's 1); keep the
+    // boundary record at `more` (a record past the rest).
+    test('the cut returns the charges and records past the rest', () {
+      const String source = 'Term\n: def1\n: def2\n\nafter\n\nmore\n';
+      final MarkdownDocument doc = _engine(3).parse(source);
+      expect(documentTotalBlockCount(doc), 1);
+      final ResumableBoundaryTable table = cachedResumableBoundaries(doc)!;
+      expect(
+        table.offsetAt(table.length - 1),
+        lessThan(source.indexOf(': def2')),
+      );
+      expectListCut(source, 3, restLine: ': def2', kept: <String>['def1']);
+    });
+
+    // Once a definition is refused the pass takes no further block: the
+    // indented code block and the `:` paragraph after the refused line go
+    // in the cut. Mutation: keep taking blocks after the refusal (drop the
+    // refusal test from the taking loop); the code block continues def2's
+    // body past the rest, and def4 comes back.
+    test(
+      'a refused definition in a follow-up paragraph takes nothing more',
+      () {
+        const String source =
+            'Term\n: def1\n\n: def2\n: def3\n\n    code\n\n: def4\n';
+        for (final int maxBlocks in <int>[3, 4]) {
+          expectListCut(
+            source,
+            maxBlocks,
+            restLine: ': def3',
+            kept: <String>['def1', 'def2'],
+          );
+        }
+      },
+    );
+
+    // A body cut by its parse drops the definitions after it with their
+    // charges; the count is the prefix parse's (the oracle compares it).
+    // Mutations: return no charge for the dropped definitions (a count of
+    // 2 where the prefix has 1, both cases); return one charge fewer when
+    // no definition is kept (`kept` in place of at least one; the count is
+    // 0 in the second case).
+    test('a body cut drops the later definitions with their charges', () {
+      expectListCut(
+        'Term\n: def1\n    > q\n: def2\n',
+        3,
+        restLine: '    > q',
+        kept: <String>['def1'],
+      );
+      final MarkdownEngine two = _engine(2);
+      const String source = 'Term\n: > q\n: def2\n';
+      final MarkdownDocument doc = two.parse(source);
+      expect(doc.blocks.single, isA<ParagraphNode>());
+      _expectRest(doc, offset: 5, line: 2);
+      expect(documentTotalBlockCount(doc), 1);
+      _expectPrefixOracle(two, doc);
+    });
+
+    // One reusable parser parses two documents: the second is cut at a
+    // refused definition and uses an abbreviation only the first defined,
+    // with an abbreviation definition past its rest. Mutation: keep the
+    // log of the abbreviation definitions across parses; the cut takes the
+    // first document's definition back into the second.
+    test('a reused parser logs only its own abbreviation definitions', () {
+      final MarkdownOptions options = MarkdownOptions(
+        budgets: MarkdownBudgets(maxBlocks: 2),
+      );
+      final ReusableNormalizedBlockParser parser =
+          ReusableNormalizedBlockParser(options);
+      expect(
+        parser.parse('*[ABBR]: First\n\nTerm\n: ABBR\n').abbreviations,
+        <String, String>{'ABBR': 'First'},
+      );
+      const String source = 'Term\n: ABBR\n: def2\n\n*[OTHER]: x\n';
+      final Phase1Result second = parser.parse(source);
+      expect(second.omittedFrom?.offset, source.indexOf(': def2'));
+      expect(second.abbreviations, isEmpty);
+      expect(
+        second.abbreviations,
+        parseNormalizedBlocks(source, options).abbreviations,
+      );
+    });
+
+    // Mutation: keep the line loop's charge for the absorbed code block as
+    // well as the body's; the body's second block is refused and the
+    // document gains a rest. The sub-parse's one-block allowance is not
+    // reachable once charges match (a body is parsed with at least one
+    // slot), which an assertion in the body parse guards.
+    test('an absorbed code block returns its slot to its body', () {
+      const String source = 'Term\n: def1\n\n    code\n';
+      final MarkdownDocument doc = _engine(2).parse(source);
+      expect(doc.omittedRest, isNull);
+      final MarkdownDocument whole = MarkdownEngine().parse(source);
+      expect(_blockTree(doc.blocks), _blockTree(whole.blocks));
+      expect(doc.toHtml(), whole.toHtml());
+      expect(
+        (doc.blocks.single as DefinitionListNode)
+            .groups
+            .single
+            .definitions
+            .single
+            .length,
+        2,
+      );
+    });
+
+    // The body's sub-parse stops with nothing refused, text after it.
+    // Mutation: record the mapped first character of the line instead of
+    // its start; the offset lands four columns into the line.
+    test('a code body cut by its sub-parse starts the rest at its line', () {
+      expectListCut(
+        'Term\n: def1\n\n    a\n\n    b\n',
+        2,
+        restLine: '    b',
+        kept: <String>['def1|a'],
+      );
+      expectListCut(
+        'Term\n: def1\n\n    a\n\n    b\n\nafter\n',
+        2,
+        restLine: '    b',
+        kept: <String>['def1|a'],
+      );
+    });
+
+    // The body's sub-parse refuses a line (its mapped loop position).
+    // Mutation: record the mapped first character of the line instead of
+    // its start; the offset lands four columns into the line.
+    test('a code body refused by its sub-parse starts the rest at its '
+        'line', () {
+      expectListCut(
+        'Term\n: def1\n\n    > # h\n\nafter\n',
+        2,
+        restLine: '    > # h',
+        kept: <String>['def1'],
+      );
+      expectListCut(
+        'Term\n: def1\n\n    a\n    > # h\n\nafter\n',
+        3,
+        restLine: '    > # h',
+        kept: <String>['def1|a'],
+      );
+    });
+
+    // Mutation: record the mapped first character of the refused line
+    // instead of its start; the offset lands after the two spaces.
+    test('a refused line of a follow-up paragraph with leading spaces', () {
+      expectListCut(
+        'Term\n: def1\n\n  : def2\n  : def3\n\nafter\n',
+        2,
+        restLine: '  : def3',
+        kept: <String>['def1', 'def2'],
+      );
+    });
+
+    // Mutation: count the lines of the paragraph's text from its start
+    // line; the text lost a line before the refused one, so the rest
+    // starts at line 3.
+    test('a term paragraph whose text lost lines', () {
+      expectListCut(
+        '[r]: /u\nTerm\n: def1\n: def2\n\nafter\n',
+        2,
+        restLine: ': def2',
+        kept: <String>['def1'],
+      );
+      expectListCut(
+        'Term\n: def1\n*[ABBR]: Full\n: def2\n\nafter\n',
+        2,
+        restLine: ': def2',
+        kept: <String>['def1'],
+      );
+      expect(
+        _engine(2)
+            .parse('[r]: /u\nTerm\n: def1\n: def2\n\nafter\n')
+            .omittedRest!
+            .startLine,
+        4,
+      );
+    });
+
+    // A body line refused inside the paragraph that holds the body: the
+    // body ends where the paragraph's text ends before that line, which
+    // leaves out the abbreviation definition the paragraph removed.
+    // Mutation: parse the body again to the refused line's start; the body
+    // paragraph then spans the definition line.
+    test('a body cut inside its paragraph ends with the paragraph text', () {
+      expectListCut(
+        'Term\n: d\n*[A]: T\n    - s\n',
+        1,
+        restLine: '    - s',
+        kept: <String>['d'],
+      );
+      expectListCut(
+        'Term\n: d\n*[A]: T\n    - s\n\nafter\n',
+        2,
+        restLine: '    - s',
+        kept: <String>['d'],
+      );
+    });
+
+    // Mutation: cut after the container pass; the `<details>` closes over
+    // the list and its span reaches past the rest.
+    test('the cut runs before the container pass', () {
+      const String source = '<details>\n\nTerm\n: def1\n: def2\n\n</details>\n';
+      final MarkdownEngine engine = _engine(3);
+      final MarkdownDocument doc = engine.parse(source);
+      expect(doc.blocks.whereType<DetailsBlockNode>(), isEmpty);
+      _expectRest(doc, offset: source.indexOf(': def2'), line: 5);
+      _expectPrefixOracle(engine, doc);
+    });
+
+    // A body refused at its first line drops its definition and returns
+    // its charge; with no definition kept the term lines stay a paragraph.
+    // Mutation: keep the refused definition with an empty body (the list
+    // keeps a definition the prefix does not hold).
+    test('a body refused at its first line drops its definition', () {
+      final MarkdownEngine one = _engine(1);
+      const String alone = 'Term\n: > # h\n\nafter\n';
+      final MarkdownDocument doc = one.parse(alone);
+      expect(doc.blocks.single, isA<ParagraphNode>());
+      _expectRest(doc, offset: 5, line: 2);
+      _expectPrefixOracle(one, doc);
+
+      expectListCut(
+        'Term\n: d1\n: > # h\n',
+        2,
+        restLine: ': > # h',
+        kept: <String>['d1'],
+      );
+      expectListCut(
+        'Term\n: d1\n\n[x]: /u\n: > # h\n',
+        2,
+        restLine: ': > # h',
+        kept: <String>['d1'],
+      );
+    });
+
+    // The blocks the pass builds before a refusal take the ids the parse
+    // of the source before the rest gives them. Mutation: leave the ids
+    // the line loop gave the blocks past the rest counted; every list
+    // takes an id past the prefix parse's.
+    test('lists before a refusal take the ids of the parse before the '
+        'rest', () {
+      expectListCut(
+        'T1\n: a\n\nT2\n: b\n: c\n\nafter\n',
+        3,
+        restLine: ': c',
+        kept: <String>['b'],
+      );
+      expectListCut(
+        'T1\n: a\n\np\n\nT2\n: b\n: c\n\nafter\n',
+        4,
+        restLine: ': c',
+        kept: <String>['b'],
+      );
+      expectListCut(
+        'T1\n:\n\np\n\nT2\n: b\n: c\n\nafter\n\nmore\n',
+        4,
+        restLine: ': c',
+        kept: <String>['b'],
+      );
+    });
+
+    // Mutation: leave the ids of the dropped top-level slots counted; the
+    // list takes an id past the prefix parse's.
+    test('a top-level slot cut returns the ids of the slots it drops', () {
+      final MarkdownEngine two = _engine(2);
+      const String source = '---\na: 1\n---\nTerm\n: d\n\np1\n';
+      final MarkdownDocument doc = two.parse(source);
+      _expectRest(doc, offset: source.indexOf('p1'), line: 7);
+      _expectPrefixOracle(two, doc);
+    });
+
+    // Definitions past the rest define nothing. Mutations: keep the link,
+    // footnote or abbreviation definitions past the rest (the kept
+    // definition renders a link, a footnote or an abbreviation the prefix
+    // does not); rebuild the abbreviations without the earlier definition
+    // a later one replaced (the abbreviation loses its title).
+    test('definitions past the rest define nothing', () {
+      expectListCut(
+        'Term\n: [x] [^1] ABBR\n: def2\n\n[x]: /u\n\n[^1]: n\n\n'
+        '*[ABBR]: Full\n',
+        5,
+        restLine: ': def2',
+        kept: <String>['[x] [^1] ABBR'],
+      );
+      expectListCut(
+        '*[ABBR]: One\n\nTerm\n: ABBR\n: def2\n\n*[ABBR]: Two\n',
+        3,
+        restLine: ': def2',
+        kept: <String>['ABBR'],
+      );
+      final MarkdownDocument doc = _engine(
+        3,
+      ).parse('*[ABBR]: One\n\nTerm\n: ABBR\n: def2\n\n*[ABBR]: Two\n');
+      expect(doc.toHtml(), contains('title="One"'));
+    });
+
+    // Mutation: pass no fact at the incremental fallback's full parse; the
+    // edit that makes the list cross the budget loses its rest.
+    test('an incremental edit that makes a list cross maxBlocks', () {
+      final MarkdownEngine two = _engine(2);
+      final IncrementalMarkdownParser incremental = IncrementalMarkdownParser(
+        engine: two,
+      );
+      const String fits = 'Term\n: def1\n\nafter\n';
+      final IncrementalParseResult r0 = incremental.parseIncremental(fits);
+      expect(r0.document.omittedRest, isNull);
+      const String over = 'Term\n: def1\n: def2\n\nafter\n';
+      final IncrementalParseResult r1 = incremental.parseIncremental(
+        over,
+        previousResult: r0,
+        edit: const MarkdownTextEdit(
+          startOffset: 12,
+          oldEndOffset: 12,
+          newEndOffset: 19,
+        ),
+      );
+      final MarkdownDocument full = two.parse(over);
+      expect(r1.document.omittedRest, full.omittedRest);
+      expect(r1.document.omittedRest!.startLine, 3);
+      expect(r1.document.toJson()['omittedRest'], full.toJson()['omittedRest']);
+      expect(r1.document.toHtml(), full.toHtml());
+      expect(_rendered(r1.document), _rendered(full));
+      // The edit keeps the list's identity, so its id is the one the
+      // previous document gave it; everything else is the full parse's.
+      List<String> withoutIds(MarkdownDocument doc) => <String>[
+        for (final String line in _blockTree(doc.blocks))
+          line.replaceFirst(RegExp(r' \S+ (?=\d+\.\.)'), ' '),
+      ];
+      expect(withoutIds(r1.document), withoutIds(full));
+    });
+
+    // The boundary records after a list count the blocks the parse of the
+    // source before each record opens, with a list whose absorbed code
+    // block adds no block to its body (a net change of -1). Mutation:
+    // credit only a positive net change; the records after the list count
+    // the absorbed block's slot.
+    test('boundary block counts after a list whose body absorbed a code '
+        'block', () {
+      final MarkdownEngine engine = MarkdownEngine();
+      for (final String source in <String>[
+        'Term\n: ~~~\n\n    y\n\nafter\n\nmore\n',
+        'Term\n: def\n\n    code\n\nafter\n\nmore\n',
+        'Term\n: - a\n\n      b\n\nafter\n\nmore\n',
+      ]) {
+        final MarkdownDocument doc = engine.parse(source);
+        final ResumableBoundaryTable table = cachedResumableBoundaries(doc)!;
+        expect(table.length, greaterThan(1), reason: source);
+        for (int q = 0; q < table.length; q++) {
+          final int offset = table.offsetAt(q);
+          expect(
+            table.blocksBeforeAt(q),
+            documentTotalBlockCount(engine.parse(source.substring(0, offset))),
+            reason: '$source record at $offset',
+          );
+        }
+      }
     });
   });
 }

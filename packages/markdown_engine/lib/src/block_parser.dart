@@ -109,8 +109,10 @@ final class Phase1Result {
   ///
   /// It is the start of the first line a block budget refusal dropped, of
   /// the first line holding text past the line where the line loop stopped,
-  /// of a dropped frontmatter block, or of the first top-level block past
-  /// the budget, whichever comes first.
+  /// of a dropped frontmatter block, of the first top-level block past the
+  /// budget, of a `:` line whose definition the definition-list pass
+  /// refused, or of the line holding the first body line a definition's
+  /// parse refused or stopped before, whichever comes first.
   ///
   /// A parse given a source map (a definition body) reports the document
   /// offset the map gives the first character of the refused body line,
@@ -119,9 +121,9 @@ final class Phase1Result {
   final int omittedFromOffset;
 
   /// The 1-based document line that starts at [omittedFromOffset], or 0 when
-  /// the parse omitted nothing. A parse given a source map reports the
-  /// refused body line's index past its start line instead, which counts
-  /// body lines, and the definition pass converts it to the document line.
+  /// the parse omitted nothing. A parse given a source map reports the line
+  /// that holds the refused body line, as its lines are consecutive source
+  /// lines from `baseLine`.
   final int omittedFromLine;
 
   /// The document line of the parsed source's last character, which ends the
@@ -1966,6 +1968,17 @@ sealed class _OpenBlock {
   bool lastLineBlank = false;
   bool endsWithBlank = false;
 
+  /// The ids the parse had given when this block last closed as a
+  /// top-level block, or -1 before then: the ids of the blocks opened
+  /// before the next top-level block, as the parse of the source before
+  /// that block gives them.
+  int idCountAtClose = -1;
+
+  /// The blocks the parse had opened when this block last closed as a
+  /// top-level block, or -1 before then: the blocks the parse of the
+  /// source before the next top-level block opens.
+  int blockCountAtClose = -1;
+
   bool get acceptsLines => false;
 
   /// The end this container had before the line that last continued it
@@ -3041,6 +3054,18 @@ final class _BlockEngine {
   /// coordinates [Phase1Result.omittedFromLine] gives.
   int _loopLineNumber = 0;
 
+  /// The ids the line loop gave, which [finalize] keeps before it builds
+  /// the top-level blocks, as building takes ids of its own for the
+  /// containers it extracts; a top-level slot cut lowers it to the ids of
+  /// the blocks it keeps.
+  int _idCountAfterLoop = 0;
+
+  /// The blocks the line loop opened, which [finalize] keeps before the
+  /// definition-list pass changes the count; a cut at the omitted rest
+  /// returns those of the top-level blocks at or after it
+  /// ([_cutAtOmittedRest]).
+  int _blockCountAfterLoop = 0;
+
   /// The document line whose first block open [_noteLineOpen] kept, or 0.
   int _lineOpenLine = 0;
 
@@ -3160,6 +3185,7 @@ final class _BlockEngine {
     _linkDefinitions = null;
     _footnoteDefs = null;
     _abbreviations = null;
+    _abbreviationLog = null;
     _idCounter = 0;
     firstBlockId = null;
     _blockCount = 0;
@@ -3255,6 +3281,20 @@ final class _BlockEngine {
   Map<String, MarkdownLinkDefinition>? _linkDefinitions;
   Map<String, RawFootnoteDef>? _footnoteDefs;
   Map<String, String>? _abbreviations;
+
+  /// Every abbreviation definition [_abbreviations] took, in order: its
+  /// abbreviation, its title and the document offset where its line
+  /// starts, so a cut at the omitted rest can take back those past it
+  /// ([_cutAtOmittedRest]). Null until a definition is taken, and while
+  /// [_logsAbbreviations] is false.
+  List<(String, String, int)>? _abbreviationLog;
+
+  /// Whether the definitions [_abbreviations] takes are logged: only a
+  /// refusal of the definition-list pass leaves definitions past the rest,
+  /// as building the top-level blocks takes them from blocks the line loop
+  /// kept, so the log is kept when that pass runs.
+  bool get _logsAbbreviations =>
+      options.definitionLists && _hasPotentialDefList;
 
   int _idCounter = 0;
 
@@ -3817,6 +3857,7 @@ final class _BlockEngine {
         if (oldBoundaryIdx < prevBoundaryCount &&
             prevBoundaries.offsetAt(oldBoundaryIdx) == targetOldOff) {
           _lazyScanningActive = false;
+          _loopLineOffset = -1;
           final Phase1Result partial = finalize(
             normalizedSource: source,
             frontmatter: frontmatter,
@@ -3956,7 +3997,8 @@ final class _BlockEngine {
     required FrontmatterNode? frontmatter,
     bool buildBoundaryTable = true,
   }) {
-    _loopLineOffset = -1;
+    _idCountAfterLoop = _idCounter;
+    _blockCountAfterLoop = _blockCount;
     final List<RawBlock> topBlocks = <RawBlock>[];
     final List<_OpenBlock> rootChildren = _root.children;
     Int32List? entryRoots;
@@ -3989,6 +4031,12 @@ final class _BlockEngine {
         _budgetExceeded = true;
         final _OpenBlock dropped = rootChildren[i];
         _refuseAt(dropped.startOffset, dropped.startLine);
+        // The dropped blocks' ids return, so the blocks built from here on
+        // take the ids the parse of the source before them gives, unless
+        // building took ids of its own ([_returnIdsPast]).
+        if (_idCounter == _idCountAfterLoop) {
+          _idCounter = _idCountAfterLoop = _idCountBefore(dropped.startOffset);
+        }
         break;
       }
       final RawBlock? built = _buildBlock(rootChildren[i], isTopLevel: true);
@@ -5610,8 +5658,12 @@ final class _BlockEngine {
     }
     final _OpenBlock closed = _stack.removeLast();
     _finalizeOpenBlock(closed);
-    if (topCloseLog != null && _stack.length == 1) {
-      _logTopClose();
+    if (_stack.length == 1) {
+      closed.idCountAtClose = _idCounter;
+      closed.blockCountAtClose = _blockCount;
+      if (topCloseLog != null) {
+        _logTopClose();
+      }
     }
   }
 
@@ -5621,9 +5673,42 @@ final class _BlockEngine {
     }
     final _OpenBlock closed = _stack.removeLast();
     _finalizeOpenBlock(closed);
-    if (topCloseLog != null && _stack.length == 1) {
-      _logTopClose();
+    if (_stack.length == 1) {
+      closed.idCountAtClose = _idCounter;
+      closed.blockCountAtClose = _blockCount;
+      if (topCloseLog != null) {
+        _logTopClose();
+      }
     }
+  }
+
+  /// The ids the parse of the source before the document offset [offset]
+  /// gives the blocks its line loop opens: the count when the last
+  /// top-level block starting before [offset] closed, as no block opens
+  /// past that close before the next top-level block. [offset] is the
+  /// start of a top-level block, or of a line in a top-level paragraph or
+  /// code block, whose lines from [offset] on opened nothing.
+  int _idCountBefore(int offset) =>
+      _lastSlotBefore(offset)?.idCountAtClose ?? 0;
+
+  /// The blocks the parse of the source before the document offset
+  /// [offset] opens in its line loop, for an [offset] as [_idCountBefore]
+  /// takes it.
+  int _blockCountBefore(int offset) =>
+      _lastSlotBefore(offset)?.blockCountAtClose ?? _blockCountStart;
+
+  /// The last top-level block that starts before the document offset
+  /// [offset], which the line loop has closed, or null when none does.
+  _OpenBlock? _lastSlotBefore(int offset) {
+    final List<_OpenBlock> slots = _root.children;
+    for (int k = slots.length - 1; k >= 0; k--) {
+      final _OpenBlock slot = slots[k];
+      if (slot.startOffset < offset) {
+        assert(slot.idCountAtClose >= 0, 'a top-level block left open');
+        return slot;
+      }
+    }
+    return null;
   }
 
   void _closeStackDownTo(int targetDepth) {
@@ -6468,7 +6553,11 @@ final class _BlockEngine {
           isTopLevel &&
           text.contains('*[')) {
         final ({String text, Int32List? keptLines})? extracted =
-            _extractAbbreviationDefs(text);
+            _extractAbbreviationDefs(
+              text,
+              recordedTextSourceMap(span, textStartRel, textSegs),
+              span.startOffset,
+            );
         if (extracted == null) {
           return null;
         }
@@ -6802,11 +6891,19 @@ final class _BlockEngine {
 
   /// Records the abbreviation definitions among the lines of [text] and
   /// returns the text of the other lines, or null when every line is one.
+  /// [map] maps [text] to the source, or is null when the paragraph that
+  /// holds it, starting at the document offset [blockStart], records no
+  /// map; each definition is logged with where its line starts
+  /// ([_abbreviationLog]).
   ///
   /// When a line was removed, `keptLines` holds the `(start, end)` positions
   /// in [text] of each kept line, line end excluded; it is null when [text]
   /// is kept whole.
-  ({String text, Int32List? keptLines})? _extractAbbreviationDefs(String text) {
+  ({String text, Int32List? keptLines})? _extractAbbreviationDefs(
+    String text,
+    TextSourceMap? map,
+    int blockStart,
+  ) {
     final List<String> lines = text.split('\n');
     final List<String> remaining = <String>[];
     List<int>? keptRanges;
@@ -6824,6 +6921,13 @@ final class _BlockEngine {
           final String title = m.group(2)!.trim();
           if (abbr.isNotEmpty) {
             (_abbreviations ??= <String, String>{})[abbr] = title;
+            if (_logsAbbreviations) {
+              (_abbreviationLog ??= <(String, String, int)>[]).add((
+                abbr,
+                title,
+                map == null ? blockStart : map.sourceStartOf(start),
+              ));
+            }
             if (!strippedAny) {
               strippedAny = true;
               keptRanges = <int>[];
@@ -6861,6 +6965,9 @@ final class _BlockEngine {
     if (options.definitionLists && _hasPotentialDefList) {
       current = _extractDefinitionLists(current);
     }
+    if (_refusedOffset >= 0) {
+      current = _cutAtOmittedRest(current);
+    }
     if (_hasTopLevelHtmlBlock &&
         (options.detailsBlocks || _foldsFigures || options.alignedBlocks)) {
       current = _extractHtmlContainerExtensions(current);
@@ -6868,10 +6975,90 @@ final class _BlockEngine {
     return current;
   }
 
+  /// Removes the top-level [blocks] that start at or after the omitted rest
+  /// ([_refusedOffset]), the link reference, footnote and abbreviation
+  /// definitions that start there, the blocks the line loop charged for
+  /// the top-level blocks there, and the boundary records there, so the
+  /// result, its block count and its records are the parse of the source
+  /// before the rest. After the line loop stops, no block starts there;
+  /// after a top-level slot cut, the slots past it were never built; after
+  /// a refusal of the definition-list pass, the blocks the line loop built
+  /// past the refused line go here, before a container extension could
+  /// wrap them into a container that starts before the rest.
+  ///
+  /// The definition-list pass returns the charge of each block it takes
+  /// that keeps a definition and keeps the charge of each other one, which
+  /// the cut returns with the others at or after the rest.
+  List<RawBlock> _cutAtOmittedRest(List<RawBlock> blocks) {
+    final int rest = _refusedOffset;
+    int kept = blocks.length;
+    while (kept > 0 && blocks[kept - 1].span.startOffset >= rest) {
+      kept--;
+    }
+    _blockCount -= _blockCountAfterLoop - _blockCountBefore(rest);
+    if (recordBoundaries) {
+      final Int32List? buf = _boundaryBuffer;
+      int count = _boundaryCount;
+      while (count > 0 &&
+          (buf == null
+                  ? _firstBoundaryOffset
+                  : buf[(count - 1) * boundaryRecordStride]) >=
+              rest) {
+        count--;
+      }
+      _boundaryCount = count;
+    }
+    _linkDefinitions?.removeWhere(
+      (String _, MarkdownLinkDefinition d) => d.span.startOffset >= rest,
+    );
+    _footnoteDefs?.removeWhere(
+      (String _, RawFootnoteDef d) => d.span.startOffset >= rest,
+    );
+    final List<(String, String, int)>? log = _abbreviationLog;
+    if (log != null && log.any(((String, String, int) e) => e.$3 >= rest)) {
+      // A later definition replaces an earlier one, so the definitions
+      // before the rest are taken again in order.
+      Map<String, String>? abbreviations;
+      for (final (String abbr, String title, int start) in log) {
+        if (start < rest) {
+          (abbreviations ??= <String, String>{})[abbr] = title;
+        }
+      }
+      _abbreviations = abbreviations;
+    }
+    return kept == blocks.length ? blocks : blocks.sublist(0, kept);
+  }
+
+  /// Turns each top-level paragraph whose lines after its first hold a
+  /// definition (a `:` line) into a definition list, taking the indented
+  /// code blocks after it (which continue its last definition's body) and
+  /// the paragraphs after it that start with `:` (which add definitions).
+  ///
+  /// Under `budgets.maxBlocks` the list keeps a prefix of its source. The
+  /// line loop charged one block for each block the pass takes; each
+  /// returns that charge before its own blocks are charged. A definition
+  /// after a group's first charges one block when its `:` line is read,
+  /// and a body's blocks after its first are charged when it is parsed,
+  /// which is after every `:` line of the group is read: the group's
+  /// definitions are charged before any of its bodies, so a body that
+  /// needs more than one block can find the budget spent by the
+  /// definitions after it, and the list then ends at that body. A definition
+  /// the budget refuses, or a body line its parse refuses, records the
+  /// start of its line as the omitted rest ([_refuseAt]) and ends the list
+  /// there: the definitions after it are dropped with their charges, no
+  /// further block is taken, and the group ends where the parse of the
+  /// source before that line ends it. The blocks after it stay in the
+  /// result for [_cutAtOmittedRest], and a block it took whose definitions
+  /// all start at or after that line keeps the line loop's charge.
   List<RawBlock> _extractDefinitionLists(List<RawBlock> blocks) {
     // Definition lists form at the top level of a parse, whose positions
     // are source offsets from baseOffset.
     assert(sourceMap == null);
+    assert(
+      _loopLineOffset < 0,
+      'the definition-list pass runs after the line loop, so a refusal '
+      'records no loop line',
+    );
     final List<RawBlock> out = <RawBlock>[];
     int i = 0;
     while (i < blocks.length) {
@@ -6893,23 +7080,50 @@ final class _BlockEngine {
           final String termLines = lines.sublist(0, firstColonIdx).join('\n');
           final String term = termLines.trim();
           final int termStart = termLines.length - termLines.trimLeft().length;
-          // Each definition's body as three ints: the local source position
-          // after its marker, the local end of its source and the line it
-          // starts on.
+          // Each definition's body as five ints: the local source position
+          // after its marker, the local end of its source, the line it
+          // starts on, and where the group ends when the list ends at the
+          // start of the definition's line, as a document offset and line,
+          // or -1 and 0 when it ends at that line's start.
           final List<int> bodies = <int>[];
-          // Whether the last definition the budget refused is the last one
-          // read, so the lines and blocks after it are dropped with it.
-          bool lastRefused = false;
           // A local source position and its line, moved forward to each
           // body start, so the group's lines are counted once.
           int linePos = b.span.startOffset - baseOffset;
           int lineAtPos = b.span.startLine;
+          // Where the group ends: the end of the last block it takes, or,
+          // once a refusal ends the list, where the parse of the source
+          // before the refused line ends it.
+          int endOffset = b.span.endOffset;
+          int endLine = b.span.endLine;
+          // The document offset of the start of the line a refusal ended
+          // the list at, or -1.
+          int refusedAt = -1;
+
+          // Ends the list at the start of the line [lineStart] (a local
+          // source position) on [line]: records it as the omitted rest,
+          // and ends the group at [keptEnd] and [keptEndLine], or at the
+          // line's start when [keptEnd] is negative.
+          void refuseLine(
+            int lineStart,
+            int line,
+            int keptEnd,
+            int keptEndLine,
+          ) {
+            refusedAt = baseOffset + lineStart;
+            _refuseAt(refusedAt, line);
+            if (keptEnd < 0) {
+              endOffset = refusedAt;
+              endLine = line - 1;
+            } else {
+              endOffset = keptEnd;
+              endLine = keptEndLine;
+            }
+          }
 
           // Reads the lines of [p] from line [from] on: each `:` line opens
           // a definition after its marker and ends the one open in [p] at
           // the end of the line before it, and [p]'s end ends the last. A
-          // definition the budget refuses drops its lines and every later
-          // definition in the group.
+          // definition the budget refuses ends the list at its line.
           void readDefinitionLines(
             RawParagraph p,
             List<String> pLines,
@@ -6929,18 +7143,37 @@ final class _BlockEngine {
               final String line = pLines[k];
               if (line.startsWith(':')) {
                 if (open) {
-                  bodies[bodies.length - 2] =
+                  bodies[bodies.length - 4] =
                       map.sourceEndOf(pos - 1) - baseOffset;
                   open = false;
                 }
+                // A `:` line that starts [p]'s text ends a list cut at it
+                // where the blocks before [p] end: the parse of the source
+                // before it holds only [p]'s definitions, if any, which
+                // define and leave no block. Any other ends it at its
+                // line's start, inside [p].
+                final int cutEnd = k == 0 ? endOffset : -1;
+                final int cutEndLine = k == 0 ? endLine : 0;
                 if (bodies.isNotEmpty && !_canOpenBlock()) {
-                  lastRefused = true;
+                  final int lineStart = _lineStartOf(
+                    map.sourceStartOf(pos) - baseOffset,
+                  );
+                  refuseLine(
+                    lineStart,
+                    p.span.startLine +
+                        countNewlinesSlice(
+                          source,
+                          p.span.startOffset - baseOffset,
+                          lineStart,
+                        ),
+                    cutEnd,
+                    cutEndLine,
+                  );
                   return;
                 }
                 if (bodies.isNotEmpty) {
                   _blockCount++;
                 }
-                lastRefused = false;
                 final int start =
                     map.sourceEndOf(pos + _colonPrefixLength(line)) -
                     baseOffset;
@@ -6949,13 +7182,15 @@ final class _BlockEngine {
                 bodies
                   ..add(start)
                   ..add(start)
-                  ..add(lineAtPos);
+                  ..add(lineAtPos)
+                  ..add(cutEnd)
+                  ..add(cutEndLine);
                 open = true;
               }
               pos += line.length + 1;
             }
             if (open) {
-              bodies[bodies.length - 2] =
+              bodies[bodies.length - 4] =
                   map.sourceEndOf(p.rawText.length) - baseOffset;
             }
           }
@@ -6964,94 +7199,217 @@ final class _BlockEngine {
 
           // Indented blocks after the paragraph continue the last
           // definition's body; a following `:` paragraph adds definitions.
-          int endOffset = b.span.endOffset;
-          int endLine = b.span.endLine;
+          // Each returns the block the line loop charged for it.
           int j = i + 1;
-          while (j < blocks.length) {
+          while (refusedAt < 0 && j < blocks.length) {
             final RawBlock next = blocks[j];
             if (next is RawCodeBlock && !next.isFenced) {
-              if (!lastRefused) {
-                bodies[bodies.length - 2] = next.span.endOffset - baseOffset;
-              }
+              _blockCount--;
+              bodies[bodies.length - 4] = next.span.endOffset - baseOffset;
               endOffset = next.span.endOffset;
               endLine = next.span.endLine;
               j++;
               continue;
             }
             if (next is RawParagraph && next.rawText.startsWith(':')) {
-              readDefinitionLines(next, next.rawText.split('\n'), 0);
-              endOffset = next.span.endOffset;
-              endLine = next.span.endLine;
+              _blockCount--;
               j++;
+              readDefinitionLines(next, next.rawText.split('\n'), 0);
+              if (refusedAt < 0) {
+                endOffset = next.span.endOffset;
+                endLine = next.span.endLine;
+              }
               continue;
             }
             break;
           }
 
-          final List<List<RawBlock>> frozenDefs = <List<RawBlock>>[
-            for (int d = 0; d < bodies.length; d += 3)
-              freezeFreshList(
-                _parseDefinitionBody(bodies[d], bodies[d + 1], bodies[d + 2]),
-              ),
-          ];
-          final Int32List? termSegs = _sliceParagraphMap(
-            b,
-            termStart,
-            termStart + term.length,
-          );
-          final int termStartRel = _mapStartRel;
-          groups.add(
-            RawDefGroup(
-              termRaw: term,
-              termStartRel: termStartRel,
-              termSegs: termSegs,
-              definitions: freezeFreshList(frozenDefs),
-              span: SourceSpan(
-                startOffset: b.span.startOffset,
-                endOffset: endOffset,
-                startLine: b.span.startLine,
-                endLine: endLine,
-              ),
-            ),
-          );
-
-          // Merge consecutive RawDefinitionList groups if adjacent.
-          if (out.isNotEmpty && out.last is RawDefinitionList) {
-            final RawDefinitionList prevList = out.last as RawDefinitionList;
-            out[out.length - 1] = RawDefinitionList(
-              blockId: prevList.blockId,
-              span: SourceSpan(
-                startOffset: prevList.span.startOffset,
-                endOffset: endOffset,
-                startLine: prevList.span.startLine,
-                endLine: endLine,
-              ),
-              groups: freezeFreshList(<RawDefGroup>[
-                ...prevList.groups,
-                ...groups,
-              ]),
+          final int defCount = bodies.length ~/ 5;
+          final List<List<RawBlock>> frozenDefs = <List<RawBlock>>[];
+          for (int d = 0; d < defCount; d++) {
+            final int at = d * 5;
+            final int countBefore = _blockCount;
+            List<RawBlock> body = _parseDefinitionBody(
+              bodies[at],
+              bodies[at + 1],
+              bodies[at + 2],
             );
-          } else {
+            final int bodyRefused = _bodyRefusedOffset;
+            if (bodyRefused < 0) {
+              frozenDefs.add(freezeFreshList(body));
+              continue;
+            }
+            // The body's parse refused a line, or stopped before one: the
+            // list ends at the start of that line. A refusal at the body's
+            // first line, where nothing of it was kept, drops this
+            // definition too.
+            final bool firstLine = bodyRefused == baseOffset + bodies[at];
+            final int lineStart = _lineStartOf(bodyRefused - baseOffset);
+            if (firstLine) {
+              refuseLine(
+                lineStart,
+                _bodyRefusedLine,
+                bodies[at + 3],
+                bodies[at + 4],
+              );
+            } else {
+              // The last block the group takes that starts before the
+              // refused line holds the body's last kept line.
+              final int lineOffset = baseOffset + lineStart;
+              RawBlock holder = b;
+              for (int k = j - 1; k > i; k--) {
+                if (blocks[k].span.startOffset < lineOffset) {
+                  holder = blocks[k];
+                  break;
+                }
+              }
+              // The body the parse of the source before the refused line
+              // reads ends there: in a paragraph, at the end of its text
+              // before that line, which leaves out any definition line it
+              // removed; in a code block, at the line. It is parsed again
+              // to there, with the same ids and the same charges.
+              final int refusedLine = _bodyRefusedLine;
+              _blockCount = countBefore;
+              _subIdCounter--;
+              body = _parseDefinitionBody(
+                bodies[at],
+                holder is RawParagraph
+                    ? _textEndBefore(holder, lineOffset) - baseOffset
+                    : lineStart,
+                bodies[at + 2],
+              );
+              assert(_bodyRefusedOffset < 0);
+              frozenDefs.add(freezeFreshList(body));
+              // The group ends at the end of that block, or, when the block
+              // reaches past the line, at the line's start, where the parse
+              // of the source before it ends the block.
+              if (holder.span.endOffset <= lineOffset) {
+                refuseLine(
+                  lineStart,
+                  refusedLine,
+                  holder.span.endOffset,
+                  holder.span.endLine,
+                );
+              } else {
+                refuseLine(lineStart, refusedLine, -1, 0);
+              }
+            }
+            // The definitions after the kept ones return their charges:
+            // every definition after a group's first charged one block.
+            final int kept = frozenDefs.length;
+            _blockCount -= defCount - (kept > 0 ? kept : 1);
+            break;
+          }
+
+          if (refusedAt >= 0) {
+            _returnIdsPast(refusedAt, out);
+            // A block taken whose definitions all start at or after the
+            // refused line keeps the charge the line loop gave it: one at
+            // or after the line goes in the cut, which returns it with the
+            // top-level blocks there, and a paragraph that starts before
+            // it holds only link reference or abbreviation definitions
+            // before it, a paragraph of its own in the parse of the source
+            // before the line.
+            for (int k = i + 1; k < j; k++) {
+              final RawBlock taken = blocks[k];
+              final int from = taken is RawParagraph
+                  ? recordedTextSourceMap(
+                      taken.span,
+                      taken.textStartRel,
+                      taken.textSegs,
+                    )!.sourceStartOf(0)
+                  : taken.span.startOffset;
+              if (from >= refusedAt) {
+                _blockCount++;
+              }
+            }
+          }
+          if (frozenDefs.isEmpty) {
+            // No definition is kept: the term's lines stay a paragraph, as
+            // the parse of the source before the refused line reads them.
+            final String text = trimTrailingSpacesAndTabs(termLines);
+            final Int32List? textSegs = _sliceParagraphMap(b, 0, text.length);
             out.add(
-              RawDefinitionList(
-                blockId: _nextId(),
+              RawParagraph(
+                blockId: b.blockId,
                 span: SourceSpan(
                   startOffset: b.span.startOffset,
                   endOffset: endOffset,
                   startLine: b.span.startLine,
                   endLine: endLine,
                 ),
-                groups: freezeFreshList(groups),
+                rawText: text,
+                textStartRel: _mapStartRel,
+                textSegs: textSegs,
               ),
             );
+          } else {
+            final Int32List? termSegs = _sliceParagraphMap(
+              b,
+              termStart,
+              termStart + term.length,
+            );
+            final int termStartRel = _mapStartRel;
+            groups.add(
+              RawDefGroup(
+                termRaw: term,
+                termStartRel: termStartRel,
+                termSegs: termSegs,
+                definitions: freezeFreshList(frozenDefs),
+                span: SourceSpan(
+                  startOffset: b.span.startOffset,
+                  endOffset: endOffset,
+                  startLine: b.span.startLine,
+                  endLine: endLine,
+                ),
+              ),
+            );
+
+            // Merge consecutive RawDefinitionList groups if adjacent.
+            if (out.isNotEmpty && out.last is RawDefinitionList) {
+              final RawDefinitionList prevList = out.last as RawDefinitionList;
+              out[out.length - 1] = RawDefinitionList(
+                blockId: prevList.blockId,
+                span: SourceSpan(
+                  startOffset: prevList.span.startOffset,
+                  endOffset: endOffset,
+                  startLine: prevList.span.startLine,
+                  endLine: endLine,
+                ),
+                groups: freezeFreshList(<RawDefGroup>[
+                  ...prevList.groups,
+                  ...groups,
+                ]),
+              );
+            } else {
+              out.add(
+                RawDefinitionList(
+                  blockId: _nextId(),
+                  span: SourceSpan(
+                    startOffset: b.span.startOffset,
+                    endOffset: endOffset,
+                    startLine: b.span.startLine,
+                    endLine: endLine,
+                  ),
+                  groups: freezeFreshList(groups),
+                ),
+              );
+            }
+            if (reportBlockUse) {
+              _noteDefListUse(out.last.span.startOffset);
+            }
           }
+          // The blocks the pass opened or returned net of what the line
+          // loop charged; a returned block makes it negative.
           final int defListBlocks = _blockCount - blocksBeforeDefList;
-          if (defListBlocks > 0) {
+          if (defListBlocks != 0) {
             _creditDefListBlocksBefore(endOffset);
             _defListBlocksAdded += defListBlocks;
           }
-          if (reportBlockUse) {
-            _noteDefListUse(out.last.span.startOffset);
+          if (refusedAt >= 0) {
+            // Everything after the refused line goes in the cut.
+            out.addAll(blocks.getRange(j, blocks.length));
+            break;
           }
           i = j;
           continue;
@@ -7060,24 +7418,101 @@ final class _BlockEngine {
       out.add(b);
       i++;
     }
-    if (_defListBlocksAdded > 0) {
+    if (_defListBlocksAdded != 0) {
       _creditDefListBlocksBefore(source.length + 1);
     }
     return out;
   }
 
+  /// The document offset where the text of [paragraph] ends before the
+  /// document offset [limit]: the end of its last text line that starts
+  /// before [limit], through the paragraph's map.
+  int _textEndBefore(RawParagraph paragraph, int limit) {
+    final TextSourceMap map = recordedTextSourceMap(
+      paragraph.span,
+      paragraph.textStartRel,
+      paragraph.textSegs,
+    )!;
+    final String text = paragraph.rawText;
+    int end = map.sourceStartOf(0);
+    int pos = 0;
+    while (pos < text.length && map.sourceStartOf(pos) < limit) {
+      int lineEnd = text.indexOf('\n', pos);
+      if (lineEnd < 0) {
+        lineEnd = text.length;
+      }
+      end = map.sourceEndOf(lineEnd);
+      pos = lineEnd + 1;
+    }
+    return end;
+  }
+
+  /// The local position where the line of [source] that holds the local
+  /// position [at] starts: one past the last line end before [at].
+  int _lineStartOf(int at) =>
+      at == 0 ? 0 : source.lastIndexOf('\n', at - 1) + 1;
+
+  /// Returns the ids the line loop gave the blocks it opened at or after
+  /// the document offset [rest], where a refusal of the definition-list
+  /// pass ends the document: the definition lists the pass built in [out]
+  /// take their ids again from the count before [rest], so every block
+  /// before the rest has the id the parse of the source before it gives.
+  ///
+  /// Building the top-level blocks takes ids of its own after the line
+  /// loop's for the containers it extracts inside a quote, a list item or
+  /// a footnote definition. When it took any, the count stays, so every id
+  /// stays unique, and the lists keep the ids they took.
+  void _returnIdsPast(int rest, List<RawBlock> out) {
+    int built = 0;
+    for (int k = 0; k < out.length; k++) {
+      if (out[k] is RawDefinitionList) {
+        built++;
+      }
+    }
+    if (_idCounter - built != _idCountAfterLoop) {
+      return;
+    }
+    final int before = _idCountBefore(rest);
+    if (before == _idCountAfterLoop) {
+      return;
+    }
+    _idCounter = before;
+    for (int k = 0; k < out.length; k++) {
+      final RawBlock block = out[k];
+      if (block is RawDefinitionList) {
+        out[k] = RawDefinitionList(
+          blockId: _nextId(),
+          span: block.span,
+          groups: block.groups,
+          endsWithBlankLine: block.endsWithBlankLine,
+        );
+      }
+    }
+  }
+
+  /// Where the last [_parseDefinitionBody] parse left out the rest of its
+  /// body: the document offset the body's map gives the first character of
+  /// the first line it left out, or -1 when it kept the whole body.
+  int _bodyRefusedOffset = -1;
+
+  /// The document line of [_bodyRefusedOffset].
+  int _bodyRefusedLine = 0;
+
   /// The blocks of the definition body whose source is the local positions
   /// [start] to [end] of [source], starting on line [line], parsed once
   /// through the map [_definitionBody] records, so each block spans its own
   /// source and lines. The definition's first block is already counted
-  /// against the block budget. A body that parses to no block (an empty
-  /// one, or one of link reference definitions only) holds one empty
-  /// paragraph spanning the empty range at its start.
+  /// against the block budget, and the parse has exactly the blocks the
+  /// budget leaves after it; when it leaves out the rest of the body it
+  /// says where in [_bodyRefusedOffset]. A body that parses to no block
+  /// (an empty one, or one of link reference definitions only) holds one
+  /// empty paragraph spanning the empty range at its start.
   ///
   /// A body of one line that opens a paragraph ([_opensParagraph]) parses
   /// to that paragraph alone, its text the line and its map the line's own
   /// source run, so it is built here as the parse would build it.
   List<RawBlock> _parseDefinitionBody(int start, int end, int line) {
+    _bodyRefusedOffset = -1;
     while (end > start) {
       final int cu = source.codeUnitAt(end - 1);
       if (!isSpaceOrTab(cu) && cu != 0x0A) {
@@ -7117,10 +7552,10 @@ final class _BlockEngine {
     }
     // The definition's first block is counted, so the body counts the
     // blocks before it as opened before the body, leaving that block room
-    // under the budget.
-    final int maxBlocks = budgets.maxBlocks;
-    final int blocksBefore =
-        (_blockCount <= maxBlocks ? _blockCount : maxBlocks) - 1;
+    // under the budget. Each block the pass takes returned its charge
+    // before this one, so the count is within the budget.
+    assert(_blockCount <= budgets.maxBlocks);
+    final int blocksBefore = _blockCount - 1;
     final (String text, TextSourceMap map) = _definitionBody(start, end);
     final Phase1Result sub = parseBlocks(
       text,
@@ -7139,11 +7574,13 @@ final class _BlockEngine {
     if (sub.budgetExceeded) {
       _budgetExceeded = true;
     }
+    _bodyRefusedOffset = sub.omittedFromOffset;
+    _bodyRefusedLine = sub.omittedFromLine;
     if (sub.blocks.isEmpty) {
       final int at = baseOffset + start;
       return <RawBlock>[
         RawParagraph(
-          blockId: _nextId(),
+          blockId: _definitionBodyFirstId(idPrefix, bodyIndex),
           span: SourceSpan(
             startOffset: at,
             endOffset: at,

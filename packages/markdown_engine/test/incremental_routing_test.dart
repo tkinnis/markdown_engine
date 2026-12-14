@@ -2644,13 +2644,15 @@ line2[^a]](https://example.com/i.png)
         );
 
         // 2. Leaving maxBlocks when _extractDefinitionLists sub-parse hit maxBlocks.
+        // The indented code block the list takes returns its slot, so the
+        // body's sub-parse keeps `Def` and `Sub 1` in the two slots left.
         final String leaveS0 =
-            '${List<String>.filled(24996, '* a').join('\n')}\n\nIntro\n\nLead 1\n\nLead 2\n\nTerm\n: Def\n\n    Sub 1\n\n    Sub 2\n\n    Sub 3\n';
+            '${List<String>.filled(24997, '* a').join('\n')}\n\nIntro\n\nLead 1\n\nLead 2\n\nTerm\n: Def\n\n    Sub 1\n\n    Sub 2\n\n    Sub 3\n';
         final MarkdownDocument leaveD0 = engine.parse(leaveS0);
         expect(hasDocumentHitBudget(leaveD0), isTrue);
         final DefinitionListNode prevDefList =
             leaveD0.blocks.last as DefinitionListNode;
-        expect(prevDefList.groups.single.definitions.single.length, equals(3));
+        expect(prevDefList.groups.single.definitions.single.length, equals(2));
 
         final _EditStep leaveEdit = _replaceFirstEdit(
           leaveS0,
@@ -2695,7 +2697,7 @@ line2[^a]](https://example.com/i.png)
 
         // Sub-parse hitting maxBlocks on a 2-block list starter while totalBlockCount (49999) stays strictly below maxBlocks (50000).
         final String subListS0 =
-            '${List<String>.filled(24997, '* a').join('\n')}\n\nIntro\n\nLead 1\n\nTerm\n: Def\n\n    * s1\n';
+            '${List<String>.filled(24997, '* a').join('\n')}\n\nIntro\n\nLead 1\n\nLead 2\n\nTerm\n: Def\n\n    * s1\n';
         final MarkdownDocument subListD0 = engine.parse(subListS0);
         expect(documentTotalBlockCount(subListD0), equals(49999));
         expect(hasDocumentHitBudget(subListD0), isTrue);
@@ -2721,7 +2723,7 @@ line2[^a]](https://example.com/i.png)
         // the document to exactly maxBlocks: the stored bound reaches the
         // budget, so deleting earlier blocks takes the full parse.
         final String lazyS0 =
-            '${List<String>.filled(24996, '* a').join('\n')}\n\nIntro\n\nLead 1\n\nLead 2\n\nTerm\n: Def\n    Sub 1\n\n    Sub 2\n\n    Sub 3\n';
+            '${List<String>.filled(24996, '* a').join('\n')}\n\nIntro\n\nLead 1\n\nLead 2\n\nLead 3\n\nTerm\n: Def\n    Sub 1\n\n    Sub 2\n\n    Sub 3\n';
         final MarkdownDocument lazyD0 = engine.parse(lazyS0);
         expect(
           documentTotalBlockCount(lazyD0),

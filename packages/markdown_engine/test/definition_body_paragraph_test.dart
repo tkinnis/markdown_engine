@@ -209,135 +209,41 @@ void main() {
   });
 
   // Bodies that open blocks parse in full, each counting the blocks the
-  // document opened before it against the block budget, so the budget cuts
-  // the definitions where the document total reaches it. A body line the
-  // budget refuses is dropped whole, with the blocks it opened before the
-  // refusal, so a later body that fits what is left still parses.
+  // document opened before it against the block budget. The budget keeps a
+  // prefix of the source: a body line it refuses ends the list at the start
+  // of that line, so a body refused at its first line drops its definition,
+  // the definitions after it go with their charges, and with no definition
+  // left the term's lines stay a paragraph.
   test('a block budget counts every body against the document total', () {
     const String source =
         'Term\n: > one\n: - two\n: > three\n: four\n\nAfter\n';
+    const String one =
+        '<dl>\n'
+        '<dt>Term</dt>\n'
+        '<dd>\n'
+        '<blockquote>\n'
+        '<p>one</p>\n'
+        '</blockquote>\n'
+        '</dd>\n';
+    const String two =
+        '<dd>\n'
+        '<ul>\n'
+        '<li>two</li>\n'
+        '</ul>\n'
+        '</dd>\n';
     const List<(int, bool, String)> rows = <(int, bool, String)>[
-      (
-        1,
-        true,
-        '<dl>\n'
-            '<dt>Term</dt>\n'
-            '<dd></dd>\n'
-            '</dl>\n',
-      ),
-      (
-        2,
-        true,
-        '<dl>\n'
-            '<dt>Term</dt>\n'
-            '<dd></dd>\n'
-            '</dl>\n'
-            '<p>After</p>\n',
-      ),
-      (
-        3,
-        true,
-        '<dl>\n'
-            '<dt>Term</dt>\n'
-            '<dd></dd>\n'
-            '<dd></dd>\n'
-            '</dl>\n'
-            '<p>After</p>\n',
-      ),
-      (
-        4,
-        true,
-        '<dl>\n'
-            '<dt>Term</dt>\n'
-            '<dd></dd>\n'
-            '<dd></dd>\n'
-            '<dd></dd>\n'
-            '</dl>\n'
-            '<p>After</p>\n',
-      ),
-      (
-        5,
-        true,
-        '<dl>\n'
-            '<dt>Term</dt>\n'
-            '<dd></dd>\n'
-            '<dd></dd>\n'
-            '<dd></dd>\n'
-            '<dd>four</dd>\n'
-            '</dl>\n'
-            '<p>After</p>\n',
-      ),
-      (
-        6,
-        true,
-        '<dl>\n'
-            '<dt>Term</dt>\n'
-            '<dd>\n'
-            '<blockquote>\n'
-            '<p>one</p>\n'
-            '</blockquote>\n'
-            '</dd>\n'
-            '<dd></dd>\n'
-            '<dd></dd>\n'
-            '<dd>four</dd>\n'
-            '</dl>\n'
-            '<p>After</p>\n',
-      ),
-      (
-        7,
-        true,
-        '<dl>\n'
-            '<dt>Term</dt>\n'
-            '<dd>\n'
-            '<blockquote>\n'
-            '<p>one</p>\n'
-            '</blockquote>\n'
-            '</dd>\n'
-            '<dd></dd>\n'
-            '<dd>\n'
-            '<blockquote>\n'
-            '<p>three</p>\n'
-            '</blockquote>\n'
-            '</dd>\n'
-            '<dd>four</dd>\n'
-            '</dl>\n'
-            '<p>After</p>\n',
-      ),
-      (
-        8,
-        true,
-        '<dl>\n'
-            '<dt>Term</dt>\n'
-            '<dd>\n'
-            '<blockquote>\n'
-            '<p>one</p>\n'
-            '</blockquote>\n'
-            '</dd>\n'
-            '<dd>\n'
-            '<ul>\n'
-            '<li>two</li>\n'
-            '</ul>\n'
-            '</dd>\n'
-            '<dd></dd>\n'
-            '<dd>four</dd>\n'
-            '</dl>\n'
-            '<p>After</p>\n',
-      ),
+      (1, true, '<p>Term</p>\n'),
+      (2, true, '<p>Term</p>\n'),
+      (3, true, '<p>Term</p>\n'),
+      (4, true, '<p>Term</p>\n'),
+      (5, true, '<p>Term</p>\n'),
+      (6, true, '$one</dl>\n'),
+      (7, true, '$one</dl>\n'),
+      (8, true, '$one$two</dl>\n'),
       (
         9,
         false,
-        '<dl>\n'
-            '<dt>Term</dt>\n'
-            '<dd>\n'
-            '<blockquote>\n'
-            '<p>one</p>\n'
-            '</blockquote>\n'
-            '</dd>\n'
-            '<dd>\n'
-            '<ul>\n'
-            '<li>two</li>\n'
-            '</ul>\n'
-            '</dd>\n'
+        '$one$two'
             '<dd>\n'
             '<blockquote>\n'
             '<p>three</p>\n'
