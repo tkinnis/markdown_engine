@@ -1633,8 +1633,16 @@ void main() {
               (MarkdownChromeMetrics m, double v) =>
                   m.copyWith(mermaidToolbarDividerHeight: v),
             ),
+            _doubleField(
+              'mermaidControlSize',
+              28.0,
+              36.0,
+              (MarkdownChromeMetrics m) => m.mermaidControlSize,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(mermaidControlSize: v),
+            ),
           ];
-      expect(chromeFields, hasLength(88));
+      expect(chromeFields, hasLength(89));
       _verifyFieldContracts<MarkdownChromeMetrics>(
         className: 'MarkdownChromeMetrics',
         defaults: const MarkdownChromeMetrics(),

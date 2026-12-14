@@ -1362,6 +1362,7 @@ final class MarkdownChromeMetrics {
     this.mermaidToolbarButtonPaddingVertical = 2.0,
     this.mermaidToolbarBackgroundAlpha = 0.94,
     this.mermaidToolbarDividerHeight = 12.0,
+    this.mermaidControlSize = 28.0,
     this.scrollbarThickness = 6.0,
     this.scrollbarRadius = 3.0,
     this.scrollbarMinThumbLength = 24.0,
@@ -1673,6 +1674,10 @@ final class MarkdownChromeMetrics {
   /// Vertical divider height between Mermaid hover toolbar actions.
   final double mermaidToolbarDividerHeight;
 
+  /// The side of every diagram viewer control; the diagram card's minimum
+  /// height with controls is one control row.
+  final double mermaidControlSize;
+
   /// Cross-axis thickness of the horizontal overflow scrollbar thumb and track.
   final double scrollbarThickness;
 
@@ -1796,6 +1801,7 @@ final class MarkdownChromeMetrics {
     double? mermaidToolbarButtonPaddingVertical,
     double? mermaidToolbarBackgroundAlpha,
     double? mermaidToolbarDividerHeight,
+    double? mermaidControlSize,
     double? scrollbarThickness,
     double? scrollbarRadius,
     double? scrollbarMinThumbLength,
@@ -1975,6 +1981,7 @@ final class MarkdownChromeMetrics {
           mermaidToolbarBackgroundAlpha ?? this.mermaidToolbarBackgroundAlpha,
       mermaidToolbarDividerHeight:
           mermaidToolbarDividerHeight ?? this.mermaidToolbarDividerHeight,
+      mermaidControlSize: mermaidControlSize ?? this.mermaidControlSize,
       scrollbarThickness: scrollbarThickness ?? this.scrollbarThickness,
       scrollbarRadius: scrollbarRadius ?? this.scrollbarRadius,
       scrollbarMinThumbLength:
@@ -2410,6 +2417,11 @@ final class MarkdownChromeMetrics {
         b.mermaidToolbarDividerHeight,
         t,
       ),
+      mermaidControlSize: _lerpDouble(
+        a.mermaidControlSize,
+        b.mermaidControlSize,
+        t,
+      ),
       scrollbarThickness: _lerpDouble(
         a.scrollbarThickness,
         b.scrollbarThickness,
@@ -2583,6 +2595,7 @@ final class MarkdownChromeMetrics {
           mermaidToolbarBackgroundAlpha ==
               other.mermaidToolbarBackgroundAlpha &&
           mermaidToolbarDividerHeight == other.mermaidToolbarDividerHeight &&
+          mermaidControlSize == other.mermaidControlSize &&
           scrollbarThickness == other.scrollbarThickness &&
           scrollbarRadius == other.scrollbarRadius &&
           scrollbarMinThumbLength == other.scrollbarMinThumbLength &&
@@ -2694,6 +2707,7 @@ final class MarkdownChromeMetrics {
       mermaidToolbarButtonPaddingVertical,
       mermaidToolbarBackgroundAlpha,
       mermaidToolbarDividerHeight,
+      mermaidControlSize,
       scrollbarThickness,
       scrollbarRadius,
       scrollbarMinThumbLength,
