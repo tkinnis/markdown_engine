@@ -74,18 +74,19 @@ enum MarkdownAlertPlacement {
   topLevel,
 }
 
-/// Delimiter rule applied to single-tilde `~...~` spans when
-/// [MarkdownOptions.subscript] is `true`.
-enum MarkdownSubscriptRule {
-  /// Default `markdown_engine` rule: every matched single-tilde `~...~` span
-  /// resolves to `SubscriptNode`.
+/// Whitespace rule for single-tilde `~...~` subscript spans, read when
+/// [MarkdownOptions.subscript] is `true`, and caret `^...^` superscript spans,
+/// read when [MarkdownOptions.superscript] is `true`.
+enum MarkdownScriptRule {
+  /// Every matched single-tilde `~...~` span resolves to `SubscriptNode` and
+  /// every matched caret `^...^` span to `SuperscriptNode`.
   any,
 
-  /// Tight subscript rule: a matched single-tilde `~...~` span resolves to
-  /// `SubscriptNode` only when its decoded inline content contains no
-  /// whitespace or line breaks; otherwise it falls through to
-  /// `StrikethroughNode` when [MarkdownOptions.gfmStrikethrough] is `true` or
-  /// literal text when `false`.
+  /// A matched single-tilde `~...~` or caret `^...^` span whose decoded inline
+  /// content holds whitespace or a line break is not a script. Such a tilde
+  /// span resolves to `StrikethroughNode` when
+  /// [MarkdownOptions.gfmStrikethrough] is `true` and stays literal text when
+  /// it is `false`; such a caret span stays literal text.
   tight,
 }
 
@@ -199,7 +200,7 @@ final class MarkdownOptions {
     this.footnoteLabelMatching = MarkdownFootnoteLabelMatching.exact,
     this.mathSyntax = MarkdownMathSyntax.engine,
     this.alertPlacement = MarkdownAlertPlacement.anyDepth,
-    this.subscriptRule = MarkdownSubscriptRule.any,
+    this.scriptRule = MarkdownScriptRule.any,
     this.emojiSet = MarkdownEmojiSet.compact,
     this.softBreakAsHardBreak = false,
   }) : _maxInputLength = maxInputLength,
@@ -254,7 +255,7 @@ final class MarkdownOptions {
        footnoteLabelMatching = MarkdownFootnoteLabelMatching.exact,
        mathSyntax = MarkdownMathSyntax.engine,
        alertPlacement = MarkdownAlertPlacement.anyDepth,
-       subscriptRule = MarkdownSubscriptRule.any,
+       scriptRule = MarkdownScriptRule.any,
        emojiSet = MarkdownEmojiSet.compact,
        _maxInputLength = maxInputLength,
        _maxNestingDepth = maxNestingDepth,
@@ -302,7 +303,7 @@ final class MarkdownOptions {
     this.footnoteLabelMatching = MarkdownFootnoteLabelMatching.exact,
     this.mathSyntax = MarkdownMathSyntax.engine,
     this.alertPlacement = MarkdownAlertPlacement.anyDepth,
-    this.subscriptRule = MarkdownSubscriptRule.any,
+    this.scriptRule = MarkdownScriptRule.any,
     this.emojiSet = MarkdownEmojiSet.compact,
     this.softBreakAsHardBreak = false,
   }) : gfmTables = true,
@@ -338,7 +339,7 @@ final class MarkdownOptions {
     this.footnoteLabelMatching = MarkdownFootnoteLabelMatching.exact,
     this.mathSyntax = MarkdownMathSyntax.engine,
     this.alertPlacement = MarkdownAlertPlacement.anyDepth,
-    this.subscriptRule = MarkdownSubscriptRule.any,
+    this.scriptRule = MarkdownScriptRule.any,
     this.emojiSet = MarkdownEmojiSet.compact,
     this.softBreakAsHardBreak = false,
   }) : gfmTables = true,
@@ -426,7 +427,7 @@ final class MarkdownOptions {
        footnoteLabelMatching = MarkdownFootnoteLabelMatching.normalized,
        mathSyntax = MarkdownMathSyntax.github,
        alertPlacement = MarkdownAlertPlacement.topLevel,
-       subscriptRule = MarkdownSubscriptRule.any,
+       scriptRule = MarkdownScriptRule.any,
        emojiSet = MarkdownEmojiSet.gemoji,
        softBreakAsHardBreak = false;
 
@@ -475,7 +476,7 @@ final class MarkdownOptions {
        footnoteLabelMatching = MarkdownFootnoteLabelMatching.normalized,
        mathSyntax = MarkdownMathSyntax.github,
        alertPlacement = MarkdownAlertPlacement.topLevel,
-       subscriptRule = MarkdownSubscriptRule.any,
+       scriptRule = MarkdownScriptRule.any,
        emojiSet = MarkdownEmojiSet.gemoji,
        softBreakAsHardBreak = true;
 
@@ -535,10 +536,10 @@ final class MarkdownOptions {
   final bool highlight;
 
   /// Enables inline subscript syntax (`~text~`) without breaking `~~strike~~`,
-  /// governed by [subscriptRule].
+  /// governed by [scriptRule].
   final bool subscript;
 
-  /// Enables inline superscript syntax (`^text^`).
+  /// Enables inline superscript syntax (`^text^`), governed by [scriptRule].
   final bool superscript;
 
   /// Enables standard emoji shortcode expansion (`:rocket:`, etc.).
@@ -642,9 +643,9 @@ final class MarkdownOptions {
   /// Nesting depth rule used when [alerts] is enabled.
   final MarkdownAlertPlacement alertPlacement;
 
-  /// Whitespace rule applied to single-tilde subscript spans when [subscript]
-  /// is enabled.
-  final MarkdownSubscriptRule subscriptRule;
+  /// Whitespace rule for single-tilde subscript spans when [subscript] is
+  /// enabled and caret superscript spans when [superscript] is enabled.
+  final MarkdownScriptRule scriptRule;
 
   /// Shortcode table used when [emoji] is enabled.
   final MarkdownEmojiSet emojiSet;
@@ -715,7 +716,7 @@ final class MarkdownOptions {
     MarkdownFootnoteLabelMatching? footnoteLabelMatching,
     MarkdownMathSyntax? mathSyntax,
     MarkdownAlertPlacement? alertPlacement,
-    MarkdownSubscriptRule? subscriptRule,
+    MarkdownScriptRule? scriptRule,
     MarkdownEmojiSet? emojiSet,
     bool? softBreakAsHardBreak,
   }) {
@@ -759,7 +760,7 @@ final class MarkdownOptions {
           footnoteLabelMatching ?? this.footnoteLabelMatching,
       mathSyntax: mathSyntax ?? this.mathSyntax,
       alertPlacement: alertPlacement ?? this.alertPlacement,
-      subscriptRule: subscriptRule ?? this.subscriptRule,
+      scriptRule: scriptRule ?? this.scriptRule,
       emojiSet: emojiSet ?? this.emojiSet,
       softBreakAsHardBreak: softBreakAsHardBreak ?? this.softBreakAsHardBreak,
     );
@@ -807,7 +808,7 @@ final class MarkdownOptions {
           footnoteLabelMatching == other.footnoteLabelMatching &&
           mathSyntax == other.mathSyntax &&
           alertPlacement == other.alertPlacement &&
-          subscriptRule == other.subscriptRule &&
+          scriptRule == other.scriptRule &&
           softBreakAsHardBreak == other.softBreakAsHardBreak &&
           emojiSet == other.emojiSet;
 
@@ -851,11 +852,12 @@ final class MarkdownOptions {
     footnoteLabelMatching,
     mathSyntax,
     alertPlacement,
-    subscriptRule,
+    scriptRule,
     softBreakAsHardBreak,
     emojiSet,
   ]);
 
+  /// Names every field [operator ==] compares, in the order it compares them.
   @override
   String toString() =>
       'MarkdownOptions('
@@ -873,6 +875,31 @@ final class MarkdownOptions {
       'highlight: $highlight, '
       'subscript: $subscript, '
       'superscript: $superscript, '
+      'emoji: $emoji, '
+      'smartPunctuation: $smartPunctuation, '
+      'explicitHeadingIds: $explicitHeadingIds, '
+      'detailsBlocks: $detailsBlocks, '
+      'figureBlocks: $figureBlocks, '
+      'alignedBlocks: $alignedBlocks, '
+      'kbd: $kbd, '
+      'abbreviations: $abbreviations, '
+      'inlineBreaks: $inlineBreaks, '
       'resolveHtml: $resolveHtml, '
-      'githubSurface: $githubSurface)';
+      'htmlTagSet: $htmlTagSet, '
+      'githubSurface: $githubSurface, '
+      'sanitizeHtml: $sanitizeHtml, '
+      'sanitizeUrls: $sanitizeUrls, '
+      'collapseNestedStrong: $collapseNestedStrong, '
+      'maxInputLength: $maxInputLength, '
+      'maxNestingDepth: $maxNestingDepth, '
+      'budgets: $budgets, '
+      'urlPolicy: $urlPolicy, '
+      'imageUrlPolicy: $imageUrlPolicy, '
+      'headingSlugStyle: $headingSlugStyle, '
+      'footnoteLabelMatching: $footnoteLabelMatching, '
+      'mathSyntax: $mathSyntax, '
+      'alertPlacement: $alertPlacement, '
+      'scriptRule: $scriptRule, '
+      'softBreakAsHardBreak: $softBreakAsHardBreak, '
+      'emojiSet: $emojiSet)';
 }

@@ -389,6 +389,20 @@ final class MarkdownUrlPolicy {
     allowUserInfo,
     allowDriveLetterPaths,
   );
+
+  /// Names every field [operator ==] compares, in the order it compares them.
+  @override
+  String toString() =>
+      'MarkdownUrlPolicy('
+      'blockedSchemes: $blockedSchemes, '
+      'allowedSchemes: $allowedSchemes, '
+      'allowedHosts: $allowedHosts, '
+      'allowRelative: $allowRelative, '
+      'allowFragments: $allowFragments, '
+      'allowSafeImageDataUrls: $allowSafeImageDataUrls, '
+      'allowProtocolRelative: $allowProtocolRelative, '
+      'allowUserInfo: $allowUserInfo, '
+      'allowDriveLetterPaths: $allowDriveLetterPaths)';
 }
 
 /// Returns whether [address] targets a remote or external URI destination

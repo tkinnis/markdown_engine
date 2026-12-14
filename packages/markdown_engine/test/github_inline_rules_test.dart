@@ -1,5 +1,5 @@
 // GitHub inline and block rules selected through `MarkdownOptions`
-// (`mathSyntax`, `alertPlacement`, `subscriptRule`, `softBreakAsHardBreak`).
+// (`mathSyntax`, `alertPlacement`, `scriptRule`, `softBreakAsHardBreak`).
 //
 // Each test names the one-line mutation that fails it.
 import 'dart:io';
@@ -23,10 +23,10 @@ const MarkdownOptions _ghAlerts = MarkdownOptions(
 );
 const MarkdownOptions _anyStrike = MarkdownOptions(gfmStrikethrough: false);
 const MarkdownOptions _tight = MarkdownOptions(
-  subscriptRule: MarkdownSubscriptRule.tight,
+  scriptRule: MarkdownScriptRule.tight,
 );
 const MarkdownOptions _tightNoStrike = MarkdownOptions(
-  subscriptRule: MarkdownSubscriptRule.tight,
+  scriptRule: MarkdownScriptRule.tight,
   gfmStrikethrough: false,
 );
 
@@ -98,7 +98,7 @@ void main() {
       const MarkdownOptions explicit = MarkdownOptions(
         mathSyntax: MarkdownMathSyntax.engine,
         alertPlacement: MarkdownAlertPlacement.anyDepth,
-        subscriptRule: MarkdownSubscriptRule.any,
+        scriptRule: MarkdownScriptRule.any,
         softBreakAsHardBreak: false,
       );
       expect(const MarkdownOptions(), explicit);
@@ -135,7 +135,7 @@ void main() {
         base.copyWith(mathSyntax: MarkdownMathSyntax.github),
         base.copyWith(mathSyntax: MarkdownMathSyntax.both),
         base.copyWith(alertPlacement: MarkdownAlertPlacement.topLevel),
-        base.copyWith(subscriptRule: MarkdownSubscriptRule.tight),
+        base.copyWith(scriptRule: MarkdownScriptRule.tight),
         base.copyWith(softBreakAsHardBreak: true),
       ];
       for (final MarkdownOptions o in changed) {
@@ -437,7 +437,7 @@ void main() {
     });
   });
 
-  group('MarkdownSubscriptRule.tight', () {
+  group('MarkdownScriptRule.tight', () {
     // Mutation: scan the raw input instead of the decoded items, or alter
     // `_handleDelimiterRun` under `any`.
     test('whitespace in the decoded content makes a span strikethrough', () {
@@ -521,7 +521,7 @@ void main() {
     const MarkdownOptions all = MarkdownOptions(
       mathSyntax: MarkdownMathSyntax.github,
       alertPlacement: MarkdownAlertPlacement.topLevel,
-      subscriptRule: MarkdownSubscriptRule.tight,
+      scriptRule: MarkdownScriptRule.tight,
       softBreakAsHardBreak: true,
     );
 
@@ -584,7 +584,7 @@ void main() {
       for (final MarkdownOptions other in <MarkdownOptions>[
         all.copyWith(mathSyntax: MarkdownMathSyntax.engine),
         all.copyWith(alertPlacement: MarkdownAlertPlacement.anyDepth),
-        all.copyWith(subscriptRule: MarkdownSubscriptRule.any),
+        all.copyWith(scriptRule: MarkdownScriptRule.any),
         all.copyWith(softBreakAsHardBreak: false),
       ]) {
         expect(

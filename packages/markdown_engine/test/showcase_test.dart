@@ -292,11 +292,10 @@ final Map<String, _SnippetOption> _snippetOptions = <String, _SnippetOption>{
     copy: (MarkdownOptions i, MarkdownOptions f) =>
         i.copyWith(alertPlacement: f.alertPlacement),
   ),
-  'subscriptRule': (
-    write: (MarkdownOptions o) =>
-        'MarkdownSubscriptRule.${o.subscriptRule.name}',
+  'scriptRule': (
+    write: (MarkdownOptions o) => 'MarkdownScriptRule.${o.scriptRule.name}',
     copy: (MarkdownOptions i, MarkdownOptions f) =>
-        i.copyWith(subscriptRule: f.subscriptRule),
+        i.copyWith(scriptRule: f.scriptRule),
   ),
   'emojiSet': (
     write: (MarkdownOptions o) => 'MarkdownEmojiSet.${o.emojiSet.name}',

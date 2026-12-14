@@ -80,7 +80,7 @@ export 'src/options.dart'
         MarkdownHtmlTagSet,
         MarkdownMathSyntax,
         MarkdownOptions,
-        MarkdownSubscriptRule;
+        MarkdownScriptRule;
 export 'src/reconcile.dart' show reconcileBlockIds;
 export 'src/rendered_text.dart' show MarkdownRenderedSpan, MarkdownRenderedText;
 export 'src/security.dart'

@@ -613,10 +613,10 @@ void main() {
   group('whitespace cache', () {
     const MarkdownEngine engine = MarkdownEngine();
     const MarkdownOptions tight = MarkdownOptions(
-      subscriptRule: MarkdownSubscriptRule.tight,
+      scriptRule: MarkdownScriptRule.tight,
     );
     const MarkdownOptions tightNoStrike = MarkdownOptions(
-      subscriptRule: MarkdownSubscriptRule.tight,
+      scriptRule: MarkdownScriptRule.tight,
       gfmStrikethrough: false,
     );
 
@@ -793,7 +793,7 @@ void main() {
       expectSpan(sup[2], TextNode, 4, 6, 1, 1);
 
       const MarkdownOptions tightOpts = MarkdownOptions(
-        subscriptRule: MarkdownSubscriptRule.tight,
+        scriptRule: MarkdownScriptRule.tight,
       );
       final List<MarkdownInlineNode> tight = paragraphInlines(
         'p\n\nH~2~O ~a b~ ~*c*~',

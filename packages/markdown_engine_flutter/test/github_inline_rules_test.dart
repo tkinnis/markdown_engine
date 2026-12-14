@@ -44,12 +44,12 @@ void main() {
       const MarkdownOptions options = MarkdownOptions(
         mathSyntax: MarkdownMathSyntax.github,
         alertPlacement: MarkdownAlertPlacement.topLevel,
-        subscriptRule: MarkdownSubscriptRule.tight,
+        scriptRule: MarkdownScriptRule.tight,
         softBreakAsHardBreak: true,
       );
       expect(options.mathSyntax, MarkdownMathSyntax.github);
       expect(options.alertPlacement, MarkdownAlertPlacement.topLevel);
-      expect(options.subscriptRule, MarkdownSubscriptRule.tight);
+      expect(options.scriptRule, MarkdownScriptRule.tight);
     });
   });
 

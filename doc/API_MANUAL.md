@@ -135,7 +135,7 @@ final String page = HtmlRenderer(
 | `footnoteLabelMatching` | `MarkdownFootnoteLabelMatching.normalized` |
 | `mathSyntax` | `MarkdownMathSyntax.github` |
 | `alertPlacement` | `MarkdownAlertPlacement.topLevel` |
-| `subscriptRule` | `MarkdownSubscriptRule.any` |
+| `scriptRule` | `MarkdownScriptRule.any` |
 | `htmlTagSet` | `MarkdownHtmlTagSet.github` |
 | `githubSurface` | `MarkdownGithubSurface.fileView` |
 | `emojiSet` | `MarkdownEmojiSet.gemoji` |
@@ -162,8 +162,8 @@ See the [Markdown Showcase](SHOWCASE.md) for every supported construct, drawn, w
 | `math` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses inline and display LaTeX math into `MathInlineNode` and `MathBlockNode`, governed by `mathSyntax` (`engine`: `$...$`, `\(...\)`, `$$...$$`, `\[...\]`; `github`: `$...$`, inline `$$...$$`, `` $`...`$ ``, `$$...$$` and fenced `math` blocks; `both`: every `github` form plus `\(...\)` and `\[...\]`). |
 | `headingSlugs` | `bool` | `true` (`false` in `.commonMark()`) | Populates deduplicated GitHub-style anchor slugs on `HeadingNode.slug` and `MarkdownDocument.outline`. |
 | `highlight` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses `==text==` into `HighlightNode` (`<mark>`). |
-| `subscript` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses `~text~` into `SubscriptNode` (`<sub>`) without breaking `~~strike~~`, governed by `subscriptRule`. |
-| `superscript` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses `^text^` into `SuperscriptNode` (`<sup>`). |
+| `subscript` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses `~text~` into `SubscriptNode` (`<sub>`) without breaking `~~strike~~`, governed by `scriptRule`. |
+| `superscript` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Parses `^text^` into `SuperscriptNode` (`<sup>`), governed by `scriptRule`. |
 | `emoji` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Expands `:shortcode:` emoji tokens (`:rocket:`, `:tada:`, etc.) from the table `emojiSet` selects. |
 | `emojiSet` | `MarkdownEmojiSet` | `MarkdownEmojiSet.compact` (`gemoji` in `.github()` / `.githubComment()`) | Shortcode table used when `emoji` is enabled: `compact` is the 40-entry table; `gemoji` is GitHub's 1,913 Unicode aliases (gemoji `v4.1.0`); `gemojiPlusCompact` expands every gemoji alias plus the four codes only `compact` defines (`:check_mark:`, `:clock:`, `:info:`, `:pin:`). A code gemoji defines always takes gemoji's glyph, so `gemojiPlusCompact` renders every `gemoji` code exactly as `gemoji` does; no preset selects it, since GitHub leaves the four compact-only codes typed. Image-only codes such as `:octocat:` stay typed under every set. A heading that starts with a shortcode slugs from the expanded text, so under `MarkdownSlugStyle.github` `# :pin: Notes` gets `-notes` under `gemojiPlusCompact` and `pin-notes` under `gemoji`. |
 | `smartPunctuation` | `bool` | `true` (`false` in `.commonMark()` / `.gfm()`) | Converts `--`, `---`, `...`, and straight quotes into typographic punctuation. |
@@ -189,7 +189,7 @@ See the [Markdown Showcase](SHOWCASE.md) for every supported construct, drawn, w
 | `footnoteLabelMatching` | `MarkdownFootnoteLabelMatching` | `MarkdownFootnoteLabelMatching.exact` | Footnote citation-to-definition label comparison rule (`exact` case-sensitive code-unit matching or `normalized` CommonMark link-label normalization). |
 | `mathSyntax` | `MarkdownMathSyntax` | `MarkdownMathSyntax.engine` | Delimiter and fence syntax used when `math` is enabled (`engine`, `github` or `both`; see [Math Syntaxes](#math-syntaxes)). |
 | `alertPlacement` | `MarkdownAlertPlacement` | `MarkdownAlertPlacement.anyDepth` | Container depth at which `alerts` are extracted (`anyDepth`, or `topLevel` for top-level blockquotes only). |
-| `subscriptRule` | `MarkdownSubscriptRule` | `MarkdownSubscriptRule.any` | Whitespace rule for single-tilde spans when `subscript` is enabled (`any`, or `tight` so a span holding whitespace is strikethrough or literal). |
+| `scriptRule` | `MarkdownScriptRule` | `MarkdownScriptRule.any` | Whitespace rule for single-tilde spans when `subscript` is enabled and caret spans when `superscript` is enabled (`any`, or `tight` so a span holding whitespace is not a script: a tilde span is strikethrough or literal, a caret span literal). |
 | `softBreakAsHardBreak` | `bool` | `false` | Renders soft line breaks as hard line breaks (`<br />` in HTML, `\n` in rendered text and Flutter views). |
 
 Which HTML traits each `MarkdownGithubSurface` selects when `resolveHtml` is `true`:
@@ -385,7 +385,7 @@ MarkdownDocument consumeStream(Iterable<String> chunks) {
 | `MarkdownFootnoteLabelMatching` | `exact`, `normalized` | Selects exact code-unit vs CommonMark link-label normalized footnote citation-to-definition matching. |
 | `MarkdownMathSyntax` | `engine`, `github`, `both` | Selects the default `markdown_engine` math delimiters, GitHub math (inline `$$...$$`, `` $`...`$ ``, fenced `math` blocks, math suppressed inside links, images and HTML `<a>`, `\(...\)` and `\[...\]` literal), or both (every GitHub form read as GitHub reads it, plus `\(...\)` and `\[...\]` around them). |
 | `MarkdownAlertPlacement` | `anyDepth`, `topLevel` | Selects alert extraction at any blockquote depth vs top-level blockquotes only. |
-| `MarkdownSubscriptRule` | `any`, `tight` | Selects every single-tilde span as subscript vs only spans whose decoded content holds no whitespace. |
+| `MarkdownScriptRule` | `any`, `tight` | Selects every single-tilde span as subscript and every caret span as superscript vs only spans whose decoded content holds no whitespace or line break. |
 | `MarkdownHtmlTagSet` | `github`, `engine` | Selects the tag allowlist `resolveHtml` applies: GitHub's `html-pipeline` tags, or those plus `<abbr>`, `<cite>`, `<dfn>`, `<mark>`, `<small>`, `<u>`, a table's `<caption>`, `<center>`, `<figure>` and `<figcaption>`, each resolved as with `resolveHtml` off. |
 | `MarkdownLinkDefinition` | `label`, `normalizedLabel`, `destination`, `title`, `span` | Resolved CommonMark link reference definition exposed via `MarkdownDocument.linkDefinitions`. |
 
@@ -428,7 +428,7 @@ Every `MarkdownInlineNode` exposes `span` (see `SourceSpan` for where it is exac
 | `StrongNode` | `children`, `delimiter` (`'**'` / `'__'`) | Bold strong emphasis (`<strong>`). |
 | `StrikethroughNode` | `children` | GFM strikethrough (`<del>`). |
 | `HighlightNode` | `children` | Highlighted text (`==text==` -> `<mark>`). |
-| `SubscriptNode` | `children` | Subscript span (`~text~` -> `<sub>`), only when its content holds no whitespace under `subscriptRule: tight`. |
+| `SubscriptNode` | `children` | Subscript span (`~text~` -> `<sub>`), only when its content holds no whitespace under `scriptRule: tight`. |
 | `SuperscriptNode` | `children` | Superscript span (`^text^` -> `<sup>`). |
 | `LinkNode` | `destination`, `title`, `children`, `isAutolink` | Inline, reference, or autolink hyperlink (`<a>`). |
 | `ImageNode` | `destination`, `alt`, `title`, `width`, `height`, `widthText`, `heightText`, `align`, `children` | Markdown or HTML image (`<img>`), capturing percentage/raw `widthText`/`heightText` and `align` when `resolveHtml` is `true`. `align` is the attribute exactly as written, from HTML blocks and paragraphs alike, with its character references decoded, each control character GitHub writes as U+FFFD replaced with it, and no trimming or case change (`null` with no attribute, `''` for `align=""`), and the HTML export writes it back unchanged; the image's placement reads it as one of the eleven HTML values `baseline`, `bottom`, `top`, `texttop`, `absbottom`, `middle`, `center`, `absmiddle`, `abscenter`, `left` and `right`, matched without regard to ASCII case, and any other value places the image as no value does. The Flutter renderer draws a percentage `widthText` as that share of the container width (with `height` as a maximum height) and places a standalone image whose `align` reads as `left` or `right` at that physical edge; `center` is not a placement. |
@@ -496,7 +496,7 @@ Importing `markdown_engine_flutter` also re-exports 41 core symbols from `markdo
 
 | Re-Export Category | Symbols |
 | :--- | :--- |
-| **Engine, Options & Document** | `MarkdownEngine`, `MarkdownOptions`, `MarkdownSlugStyle`, `MarkdownEmojiSet`, `MarkdownHtmlTagSet`, `MarkdownFootnoteLabelMatching`, `MarkdownMathSyntax`, `MarkdownAlertPlacement`, `MarkdownSubscriptRule`, `MarkdownDocument`, `MarkdownDocumentFacet`, `MarkdownOutlineItem`, `MarkdownFootnoteReference`, `MarkdownFrontmatter`, `MarkdownTextStyle` |
+| **Engine, Options & Document** | `MarkdownEngine`, `MarkdownOptions`, `MarkdownSlugStyle`, `MarkdownEmojiSet`, `MarkdownHtmlTagSet`, `MarkdownFootnoteLabelMatching`, `MarkdownMathSyntax`, `MarkdownAlertPlacement`, `MarkdownScriptRule`, `MarkdownDocument`, `MarkdownDocumentFacet`, `MarkdownOutlineItem`, `MarkdownFootnoteReference`, `MarkdownFrontmatter`, `MarkdownTextStyle` |
 | **Security & Budgets** | `MarkdownBudgets`, `MarkdownUrlPolicy`, `isRemoteImageAddress` |
 | **Incremental & Streaming** | `IncrementalMarkdownParser`, `IncrementalParseResult`, `MarkdownReparsePlan`, `MarkdownTextEdit`, `reconcileBlockIds`, `StreamingMarkdownController` |
 | **AST Nodes & Value Types** | `MarkdownBlockNode`, `MarkdownInlineNode`, `CodeBlockNode`, `ImageNode`, `MathBlockNode`, `MathInlineNode`, `AlertKind`, `AlertNode`, `AbbrInlineNode`, `DefinitionGroup`, `DefinitionListNode`, `FootnoteDefinitionNode`, `FootnoteSectionNode`, `FrontmatterNode`, `HtmlBlockNode`, `TableAlignment`, `SourceSpan` |

@@ -1151,9 +1151,9 @@ final class _InlineResolver {
   bool get _mathWalk => options.math && options.mathSyntax.readsGithubForms;
 
   /// Whether single-tilde spans holding whitespace are not subscript
-  /// ([MarkdownSubscriptRule.tight]).
+  /// ([MarkdownScriptRule.tight]).
   bool get _tightSubscript =>
-      options.subscript && options.subscriptRule == MarkdownSubscriptRule.tight;
+      options.subscript && options.scriptRule == MarkdownScriptRule.tight;
 
   /// Whether [_tightSubscript] applies with GFM strikethrough off, where a
   /// tilde span that is not subscript stays literal.

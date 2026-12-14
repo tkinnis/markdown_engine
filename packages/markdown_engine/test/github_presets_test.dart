@@ -4,6 +4,7 @@
 import 'dart:io';
 
 import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/incremental.dart' show fellBackToFullParse;
 import 'package:test/test.dart';
 
 import '../../../tool/src/github_corpus.dart';
@@ -49,10 +50,165 @@ const MarkdownOptions _expectedGithub = MarkdownOptions(
   footnoteLabelMatching: MarkdownFootnoteLabelMatching.normalized,
   mathSyntax: MarkdownMathSyntax.github,
   alertPlacement: MarkdownAlertPlacement.topLevel,
-  subscriptRule: MarkdownSubscriptRule.any,
+  scriptRule: MarkdownScriptRule.any,
   emojiSet: MarkdownEmojiSet.gemoji,
   softBreakAsHardBreak: false,
 );
+
+/// The fields the `==` of [className] compares, in the order it compares
+/// them, read from that operator's source in [libraryPath] under this
+/// package's root.
+List<String> _equalityFields(String libraryPath, String className) {
+  final String source = File(packagePath(libraryPath)).readAsStringSync();
+  final int classStart = source.indexOf('final class $className ');
+  final int start = classStart < 0
+      ? -1
+      : source.indexOf('bool operator ==(Object other)', classStart);
+  if (start < 0) {
+    throw StateError('no == for $className in $libraryPath');
+  }
+  final String body = source.substring(start, source.indexOf(';', start));
+  return <String>[
+    for (final RegExpMatch m in RegExp(r'other\.(\w+)').allMatches(body))
+      m.group(1)!,
+  ];
+}
+
+/// The field labels [printed] names at its top level, in order, for a
+/// `toString` of the form `ClassName(a: 1, b: Nested(c: 2), d: {x, y})`.
+List<String> _printedFields(String printed, String className) {
+  expect(printed, startsWith('$className('));
+  expect(printed, endsWith(')'));
+  final String body = printed.substring(
+    className.length + 1,
+    printed.length - 1,
+  );
+  final List<String> labels = <String>[];
+  int depth = 0;
+  int start = 0;
+  for (int i = 0; i <= body.length; i++) {
+    if (i == body.length || (depth == 0 && body.startsWith(', ', i))) {
+      final String part = body.substring(start, i);
+      labels.add(part.substring(0, part.indexOf(': ')));
+      start = i + 2;
+      continue;
+    }
+    switch (body[i]) {
+      case '(' || '{' || '[':
+        depth++;
+      case ')' || '}' || ']':
+        depth--;
+    }
+  }
+  return labels;
+}
+
+/// The value after [current] in [values], wrapping round.
+T _next<T extends Enum>(List<T> values, T current) =>
+    values[(current.index + 1) % values.length];
+
+/// For every field `MarkdownOptions.==` compares, keyed by name, the options
+/// with that one field changed through `copyWith`.
+final Map<String, MarkdownOptions Function(MarkdownOptions)>
+_oneFieldChanged = <String, MarkdownOptions Function(MarkdownOptions)>{
+  'gfmTables': (MarkdownOptions o) => o.copyWith(gfmTables: !o.gfmTables),
+  'gfmStrikethrough': (MarkdownOptions o) =>
+      o.copyWith(gfmStrikethrough: !o.gfmStrikethrough),
+  'gfmTaskLists': (MarkdownOptions o) =>
+      o.copyWith(gfmTaskLists: !o.gfmTaskLists),
+  'gfmAutolinks': (MarkdownOptions o) =>
+      o.copyWith(gfmAutolinks: !o.gfmAutolinks),
+  'gfmTagFilter': (MarkdownOptions o) =>
+      o.copyWith(gfmTagFilter: !o.gfmTagFilter),
+  'footnotes': (MarkdownOptions o) => o.copyWith(footnotes: !o.footnotes),
+  'alerts': (MarkdownOptions o) => o.copyWith(alerts: !o.alerts),
+  'frontmatter': (MarkdownOptions o) => o.copyWith(frontmatter: !o.frontmatter),
+  'definitionLists': (MarkdownOptions o) =>
+      o.copyWith(definitionLists: !o.definitionLists),
+  'math': (MarkdownOptions o) => o.copyWith(math: !o.math),
+  'headingSlugs': (MarkdownOptions o) =>
+      o.copyWith(headingSlugs: !o.headingSlugs),
+  'highlight': (MarkdownOptions o) => o.copyWith(highlight: !o.highlight),
+  'subscript': (MarkdownOptions o) => o.copyWith(subscript: !o.subscript),
+  'superscript': (MarkdownOptions o) => o.copyWith(superscript: !o.superscript),
+  'emoji': (MarkdownOptions o) => o.copyWith(emoji: !o.emoji),
+  'smartPunctuation': (MarkdownOptions o) =>
+      o.copyWith(smartPunctuation: !o.smartPunctuation),
+  'explicitHeadingIds': (MarkdownOptions o) =>
+      o.copyWith(explicitHeadingIds: !o.explicitHeadingIds),
+  'detailsBlocks': (MarkdownOptions o) =>
+      o.copyWith(detailsBlocks: !o.detailsBlocks),
+  'figureBlocks': (MarkdownOptions o) =>
+      o.copyWith(figureBlocks: !o.figureBlocks),
+  'alignedBlocks': (MarkdownOptions o) =>
+      o.copyWith(alignedBlocks: !o.alignedBlocks),
+  'kbd': (MarkdownOptions o) => o.copyWith(kbd: !o.kbd),
+  'abbreviations': (MarkdownOptions o) =>
+      o.copyWith(abbreviations: !o.abbreviations),
+  'inlineBreaks': (MarkdownOptions o) =>
+      o.copyWith(inlineBreaks: !o.inlineBreaks),
+  'resolveHtml': (MarkdownOptions o) => o.copyWith(resolveHtml: !o.resolveHtml),
+  'htmlTagSet': (MarkdownOptions o) =>
+      o.copyWith(htmlTagSet: _next(MarkdownHtmlTagSet.values, o.htmlTagSet)),
+  'githubSurface': (MarkdownOptions o) => o.copyWith(
+    githubSurface: _next(MarkdownGithubSurface.values, o.githubSurface),
+  ),
+  'sanitizeHtml': (MarkdownOptions o) =>
+      o.copyWith(sanitizeHtml: !o.sanitizeHtml),
+  'sanitizeUrls': (MarkdownOptions o) =>
+      o.copyWith(sanitizeUrls: !o.sanitizeUrls),
+  'collapseNestedStrong': (MarkdownOptions o) =>
+      o.copyWith(collapseNestedStrong: !o.collapseNestedStrong),
+  'maxInputLength': (MarkdownOptions o) =>
+      o.copyWith(maxInputLength: o.maxInputLength - 1),
+  'maxNestingDepth': (MarkdownOptions o) =>
+      o.copyWith(maxNestingDepth: o.maxNestingDepth - 1),
+  'budgets': (MarkdownOptions o) =>
+      o.copyWith(budgets: MarkdownBudgets(maxBlocks: o.budgets.maxBlocks - 1)),
+  'urlPolicy': (MarkdownOptions o) => o.copyWith(
+    urlPolicy: const MarkdownUrlPolicy(allowedHosts: <String>{'links.example'}),
+  ),
+  'imageUrlPolicy': (MarkdownOptions o) => o.copyWith(
+    imageUrlPolicy: const MarkdownUrlPolicy(
+      allowedHosts: <String>{'images.example'},
+    ),
+  ),
+  'headingSlugStyle': (MarkdownOptions o) => o.copyWith(
+    headingSlugStyle: _next(MarkdownSlugStyle.values, o.headingSlugStyle),
+  ),
+  'footnoteLabelMatching': (MarkdownOptions o) => o.copyWith(
+    footnoteLabelMatching: _next(
+      MarkdownFootnoteLabelMatching.values,
+      o.footnoteLabelMatching,
+    ),
+  ),
+  'mathSyntax': (MarkdownOptions o) =>
+      o.copyWith(mathSyntax: _next(MarkdownMathSyntax.values, o.mathSyntax)),
+  'alertPlacement': (MarkdownOptions o) => o.copyWith(
+    alertPlacement: _next(MarkdownAlertPlacement.values, o.alertPlacement),
+  ),
+  'scriptRule': (MarkdownOptions o) =>
+      o.copyWith(scriptRule: _next(MarkdownScriptRule.values, o.scriptRule)),
+  'softBreakAsHardBreak': (MarkdownOptions o) =>
+      o.copyWith(softBreakAsHardBreak: !o.softBreakAsHardBreak),
+  'emojiSet': (MarkdownOptions o) =>
+      o.copyWith(emojiSet: _next(MarkdownEmojiSet.values, o.emojiSet)),
+};
+
+/// For every field `MarkdownUrlPolicy.==` compares, keyed by name, a policy
+/// that differs from `const MarkdownUrlPolicy()` in that field alone.
+const Map<String, MarkdownUrlPolicy> _policyFieldChanged =
+    <String, MarkdownUrlPolicy>{
+      'blockedSchemes': MarkdownUrlPolicy(blockedSchemes: <String>{'ftp'}),
+      'allowedSchemes': MarkdownUrlPolicy(allowedSchemes: <String>{'https'}),
+      'allowedHosts': MarkdownUrlPolicy(allowedHosts: <String>{'a.example'}),
+      'allowRelative': MarkdownUrlPolicy(allowRelative: false),
+      'allowFragments': MarkdownUrlPolicy(allowFragments: false),
+      'allowSafeImageDataUrls': MarkdownUrlPolicy(allowSafeImageDataUrls: true),
+      'allowProtocolRelative': MarkdownUrlPolicy(allowProtocolRelative: true),
+      'allowUserInfo': MarkdownUrlPolicy(allowUserInfo: true),
+      'allowDriveLetterPaths': MarkdownUrlPolicy(allowDriveLetterPaths: true),
+    };
 
 void main() {
   group('preset field tables', () {
@@ -116,6 +272,107 @@ void main() {
         MarkdownOptions.githubComment(),
       ];
       expect(presets, hasLength(2));
+    });
+  });
+
+  group('equality, hashing, copyWith and toString hold every field', () {
+    final List<String> fields = _equalityFields(
+      'lib/src/options.dart',
+      'MarkdownOptions',
+    );
+
+    // Mutation: drop any field from `MarkdownOptions.==` (`scriptRule`
+    // included), or add one there without a variant here.
+    test('one variant per field that == compares', () {
+      expect(fields.toSet(), hasLength(fields.length));
+      expect(_oneFieldChanged.keys.toSet(), fields.toSet());
+    });
+
+    // Mutation: drop `scriptRule` (or `emojiSet`) from
+    // `MarkdownOptions.toString`, or print a field out of `==`'s order.
+    test('toString names every field == compares, in its order', () {
+      for (final MarkdownOptions base in <MarkdownOptions>[
+        const MarkdownOptions(),
+        const MarkdownOptions.github(),
+      ]) {
+        expect(_printedFields(base.toString(), 'MarkdownOptions'), fields);
+      }
+    });
+
+    // Mutation: drop `scriptRule` from `==`, `hashCode`, `toString` or
+    // `copyWith` (or any other field from any of the four).
+    for (final MapEntry<String, MarkdownOptions Function(MarkdownOptions)> entry
+        in _oneFieldChanged.entries) {
+      test('changing ${entry.key} is seen by ==, hashCode and toString, '
+          'and copyWith() keeps it', () {
+        for (final MarkdownOptions base in <MarkdownOptions>[
+          const MarkdownOptions(),
+          const MarkdownOptions.github(),
+        ]) {
+          final MarkdownOptions changed = entry.value(base);
+          expect(changed, isNot(base));
+          expect(changed.hashCode, isNot(base.hashCode));
+          expect(changed.toString(), isNot(base.toString()));
+          expect(changed.copyWith(), changed);
+          expect(changed.copyWith().hashCode, changed.hashCode);
+          expect(changed.copyWith().toString(), changed.toString());
+          expect(base.copyWith(), base);
+        }
+      });
+    }
+
+    // Mutation: drop `scriptRule` from `MarkdownOptions.==`, so the
+    // incremental parser keeps the document parsed under the other rule.
+    test('a scriptRule change routes parseIncremental to a full reparse', () {
+      const String source = 'Chemical H~a phrase~O.\n';
+      const MarkdownOptions any = MarkdownOptions();
+      final MarkdownOptions tight = any.copyWith(
+        scriptRule: MarkdownScriptRule.tight,
+      );
+      final MarkdownDocument previous = _engine.parse(source, options: any);
+      expect(previous.toHtml(), contains('<sub>a phrase</sub>'));
+      const IncrementalMarkdownParser parser = IncrementalMarkdownParser();
+      expect(
+        parser.plan(previous, source, options: tight),
+        MarkdownReparsePlan.full,
+      );
+      final IncrementalParseResult result = parser.parseIncremental(
+        source,
+        previousDocument: previous,
+        options: tight,
+      );
+      expect(fellBackToFullParse(result), isTrue);
+      expect(result.document.options, tight);
+      expect(result.document.toHtml(), contains('<del>a phrase</del>'));
+      expect(
+        result.document.toHtml(),
+        _engine.parse(source, options: tight).toHtml(),
+      );
+    });
+
+    final List<String> policyFields = _equalityFields(
+      'lib/src/security.dart',
+      'MarkdownUrlPolicy',
+    );
+
+    // Mutation: drop any field from `MarkdownUrlPolicy.toString`, or from
+    // its `==`.
+    test('MarkdownUrlPolicy.toString names every field == compares', () {
+      expect(_policyFieldChanged.keys.toSet(), policyFields.toSet());
+      const MarkdownUrlPolicy base = MarkdownUrlPolicy();
+      expect(
+        _printedFields(base.toString(), 'MarkdownUrlPolicy'),
+        policyFields,
+      );
+      for (final MapEntry<String, MarkdownUrlPolicy> entry
+          in _policyFieldChanged.entries) {
+        expect(entry.value, isNot(base), reason: entry.key);
+        expect(
+          entry.value.toString(),
+          isNot(base.toString()),
+          reason: entry.key,
+        );
+      }
     });
   });
 

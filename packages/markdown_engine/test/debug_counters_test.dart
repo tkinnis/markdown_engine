@@ -42,7 +42,7 @@ void main() {
           r'a $x$ b H~2 O~',
           options: const MarkdownOptions(
             mathSyntax: MarkdownMathSyntax.github,
-            subscriptRule: MarkdownSubscriptRule.tight,
+            scriptRule: MarkdownScriptRule.tight,
           ),
         ),
       );
