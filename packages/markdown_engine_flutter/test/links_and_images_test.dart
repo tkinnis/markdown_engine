@@ -16,7 +16,7 @@ import 'package:markdown_engine_flutter/src/delegates.dart'
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show FastMarkdownText;
 import 'package:markdown_engine_flutter/src/image_sizing.dart'
-    show MarkdownPercentSizedImage;
+    show MarkdownPercentSizedImage, RenderPercentSizedImage;
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show
         buildMarkdownImageWidget,
@@ -1033,14 +1033,19 @@ void main() {
         File('${_resolveRepoRoot()}/corpus/github/expected/$name.html')
             .readAsStringSync();
 
-    Finder percentWrappers() =>
-        find.byType(MarkdownPercentSizedImage, skipOffstage: false);
+    // The image boxes that size by a percentage. Every engine image and
+    // placeholder sits in an image box; one with no fraction lays its child
+    // out as it is.
+    Finder percentWrappers() => find.byWidgetPredicate(
+      (Widget w) => w is MarkdownPercentSizedImage && w.fraction != null,
+      skipOffstage: false,
+    );
 
     Future<Size> imageSize(WidgetTester tester) async =>
         tester.getSize(find.byType(Image, skipOffstage: false));
 
     // T7. Mutations: (a) ignore widthText; (b) treat '50%' as 50 px; (c)
-    // fraction without the clamp; (d) wrap every image in the percent widget;
+    // fraction without the clamp; (d) give every image box a fraction;
     // (e) swap the render box for a LayoutBuilder.
     test('the recorded GitHub output keeps the percentage and max-width', () {
       final String html = expected('html-img-percent-width');
@@ -1204,7 +1209,10 @@ void main() {
           ),
         );
         if (fraction == null) {
-          expect(drawn, isNot(isA<MarkdownPercentSizedImage>()));
+          final MarkdownPercentSizedImage box =
+              drawn as MarkdownPercentSizedImage;
+          expect(box.fraction, isNull);
+          expect(box.maxHeight, isNull);
         } else {
           expect((drawn as MarkdownPercentSizedImage).fraction, fraction);
           expect(
@@ -1566,8 +1574,10 @@ void main() {
             heightText: heightText,
           );
 
-      test('a node without a percentage width returns the child itself', () {
-        // Mutation: always wrap, for example with a default fraction of 1.0.
+      test('a node without a percentage width returns the box with no '
+          'fraction around the child', () {
+        // Mutations: a default fraction of 1.0; the height cap applied
+        // without a fraction; the child returned itself.
         const SizedBox child = SizedBox();
         for (final String? text in <String?>[
           null,
@@ -1578,11 +1588,16 @@ void main() {
           '50',
           'abc%',
         ]) {
-          expect(
-            sizeMarkdownImage(node(widthText: text), child),
-            same(child),
-            reason: '$text',
+          final Widget sized = sizeMarkdownImage(
+            node(widthText: text, height: 60),
+            child,
           );
+          expect(sized, isA<MarkdownPercentSizedImage>(), reason: '$text');
+          final MarkdownPercentSizedImage box =
+              sized as MarkdownPercentSizedImage;
+          expect(box.fraction, isNull, reason: '$text');
+          expect(box.maxHeight, isNull, reason: '$text');
+          expect(box.child, same(child), reason: '$text');
         }
       });
 
@@ -1599,15 +1614,11 @@ void main() {
           );
           expect(request.widthFraction, fraction, reason: '$text');
           final Widget sizedChild = sizeMarkdownImage(n, child);
-          if (fraction == null) {
-            expect(sizedChild, same(child), reason: '$text');
-          } else {
-            expect(
-              (sizedChild as MarkdownPercentSizedImage).fraction,
-              fraction,
-              reason: '$text',
-            );
-          }
+          expect(
+            (sizedChild as MarkdownPercentSizedImage).fraction,
+            fraction,
+            reason: '$text',
+          );
         }
       });
 
@@ -2049,6 +2060,134 @@ void main() {
         expect(calls, 2);
         expect(percentWrappers(), findsNothing);
       });
+    });
+  });
+
+  group('images in a narrow column', () {
+    // Raw imageBuilder output keeps its own min-content width: the engine
+    // places it by the paragraph and does not size it. Mutation: wrap the
+    // builder's output in percentSizedImage(null, node, output) -> a
+    // RenderPercentSizedImage sits above the builder's box and the
+    // paragraph's min intrinsic width is 0.
+    testWidgets('raw builder output keeps its min-content width', (
+      WidgetTester tester,
+    ) async {
+      const ValueKey<String> key = ValueKey<String>('builder');
+      await _pump(
+        tester,
+        _View.scrollable,
+        '![x](a.png)\n',
+        delegates: MarkdownBuilderDelegates(
+          imageBuilder: (BuildContext c, ImageNode n) =>
+              const SizedBox(key: key, width: 300, height: 20),
+        ),
+      );
+      final RenderBox builderBox = tester.renderObject<RenderBox>(
+        find.byKey(key, skipOffstage: false),
+      );
+      RenderObject? above = builderBox.parent;
+      while (above != null && above is! RenderPositionedBox) {
+        expect(above, isNot(isA<RenderPercentSizedImage>()));
+        above = above.parent;
+      }
+      expect(above, isA<RenderPositionedBox>());
+      expect((above! as RenderBox).getMinIntrinsicWidth(double.infinity), 300);
+    });
+
+    // A builder child sized through sizeMarkdownImage reports no min-content
+    // width, so a table column shrinks it. Mutation: sizeMarkdownImage
+    // returns its child unchanged when there is no fraction -> the box is
+    // the Image's, whose min intrinsic width is 2400.
+    testWidgets('a sized builder image reports no min-content width', (
+      WidgetTester tester,
+    ) async {
+      final Uint8List bytes = base64Decode(_png.split(',').last);
+      Widget? returned;
+      await _pump(
+        tester,
+        _View.scrollable,
+        '![x](a.png)\n',
+        width: 900,
+        delegates: MarkdownBuilderDelegates(
+          imageRequestBuilder: (BuildContext c, MarkdownImageRequest r) =>
+              returned = sizeMarkdownImage(
+                r.node,
+                Image.memory(bytes, width: 2400, height: 1600),
+              ),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      final RenderBox box = tester.renderObject<RenderBox>(
+        find.byWidget(returned!, skipOffstage: false),
+      );
+      expect(box.getMinIntrinsicWidth(double.infinity), 0);
+      expect(box.getMaxIntrinsicWidth(double.infinity), 2400);
+      expect(box.size.width, lessThanOrEqualTo(900));
+    });
+
+    // Every card the engine draws in place of an image goes through the
+    // image box: it reports no min-content width and lays out at a narrow
+    // column's width without overflowing. Mutations: return any of the
+    // refusal cards or the local-image card outside percentSizedImage ->
+    // that card's box reports its longest word as its min intrinsic width;
+    // return the remote image outside it -> the failed image's card does.
+    testWidgets('image placeholder cards report no min-content width', (
+      WidgetTester tester,
+    ) async {
+      for (final (String destination, MarkdownImagePolicy policy, String title)
+          in <(String, MarkdownImagePolicy, String)>[
+            (
+              'https://x.test/a-long-remote-image-name.png',
+              MarkdownImagePolicy.load,
+              'Image unavailable',
+            ),
+            ('javascript:alert(1)', MarkdownImagePolicy.load, 'Image blocked'),
+            (
+              'https://x.test/a-long-remote-image-name.png',
+              MarkdownImagePolicy.block,
+              'Remote image blocked',
+            ),
+            (
+              'https://x.test/a-long-remote-image-name.png',
+              MarkdownImagePolicy.ask,
+              'Remote image',
+            ),
+            (
+              'images/a-long-local-image-name.png',
+              MarkdownImagePolicy.load,
+              'Local image',
+            ),
+          ]) {
+        late Widget drawn;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Builder(
+              builder: (BuildContext context) {
+                drawn = buildMarkdownImageWidget(
+                  context: context,
+                  node: ImageNode(destination: destination, alt: ''),
+                  theme: MarkdownTheme.of(context),
+                  delegates: MarkdownBuilderDelegates(imagePolicy: policy),
+                  urlPolicy: const MarkdownUrlPolicy(),
+                  remoteImagesApproved: false,
+                );
+                return Align(
+                  alignment: Alignment.topLeft,
+                  child: SizedBox(width: 120, child: drawn),
+                );
+              },
+            ),
+          ),
+        );
+        await _decodeImages(tester);
+        expect(find.text(title), findsOneWidget, reason: destination);
+        expect(tester.takeException(), isNull, reason: title);
+        final RenderBox box = tester.renderObject<RenderBox>(
+          find.byWidget(drawn),
+        );
+        expect(box.size.width, 120, reason: title);
+        expect(box.getMinIntrinsicWidth(double.infinity), 0, reason: title);
+      }
     });
   });
 

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -15,9 +16,13 @@ import 'package:markdown_engine_flutter/src/block_renderer.dart'
         debugNestedInsetPrePassCount,
         debugVisuallyEmptyCheckCount;
 // ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/code_tab_stops.dart'
+    show codeTabStopsMinIntrinsicWidth;
+// ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show
         FastMarkdownText,
+        FastTextChrome,
         MarkdownHorizontalOverflowBox,
         MarkdownParagraphLeaf,
         MarkdownRenderEnvironment,
@@ -1720,4 +1725,379 @@ void main() {
       expect(directCanvas.debugHorizontalScrollRegions, hasLength(1));
     },
   );
+  // A table measures every cell's min-content and max-content widths; a fast
+  // leaf answers both from one layout at no width limit and keeps them
+  // through relayouts that clear its render object's intrinsic cache.
+  // Mutation: no memo, each intrinsic width query laying the text out at no
+  // width limit -> two such layouts per leaf on the first layout, and more on
+  // each relayout.
+  testWidgets(
+    'a table lays each fast leaf out once at no width limit for its intrinsic widths',
+    (WidgetTester tester) async {
+      const String table =
+          '| Parameter | Default | Scope | Description |\n'
+          '| :--- | :---: | :--- | :--- |\n'
+          '| `gfmTables` | `true` | Block | Enables pipe table alignment and '
+          'cell escaping in chapter 1 |\n'
+          '| `gfmAutolinks` | `true` | Inline | Expands bare `https://` and '
+          '`www.` links with trailing-punctuation trim |\n'
+          '| `sanitizeUrls` | `true` | Export | Applies `MarkdownUrlPolicy` '
+          'before emitting `href` or `src` attributes |\n';
+
+      Future<void> pumpAt(double width) => tester.pumpWidget(
+        _wrapViewport(
+          size: Size(width, 600.0),
+          child: const MarkdownView(table),
+        ),
+      );
+
+      List<RenderMarkdownParagraph> leaves() => tester
+          .renderObjectList<RenderMarkdownParagraph>(
+            find.byType(MarkdownParagraphLeaf, skipOffstage: false),
+          )
+          .toList();
+
+      await pumpAt(800.0);
+      final List<RenderMarkdownParagraph> first = leaves();
+      // The header and the three rows, four cells each.
+      expect(first, hasLength(16));
+      // The memo's min-content width is the longest word with the cell's
+      // padding, below the max-content width, which the cell's width cap
+      // holds. The padding is read from a body cell that stays under the
+      // cap. Mutation: the min reads the memo's max.
+      final RenderMarkdownParagraph description = first.singleWhere(
+        (RenderMarkdownParagraph leaf) => leaf.leafText.startsWith('Enables'),
+      );
+      final RenderMarkdownParagraph scope = first.singleWhere(
+        (RenderMarkdownParagraph leaf) => leaf.leafText == 'Block',
+      );
+      double measured(InlineSpan span) {
+        final TextPainter painter = TextPainter(
+          text: span,
+          textDirection: TextDirection.ltr,
+        )..layout();
+        final double width = painter.width;
+        painter.dispose();
+        return width;
+      }
+
+      final double padding =
+          scope.getMaxIntrinsicWidth(double.infinity) -
+          measured(scope.paintedText);
+      final TextStyle? descriptionStyle =
+          (description.paintedText as TextSpan).style;
+      final double longestWord = <String>['alignment', 'escaping']
+          .map(
+            (String word) =>
+                measured(TextSpan(text: word, style: descriptionStyle)),
+          )
+          .reduce(math.max);
+      expect(
+        description.getMinIntrinsicWidth(double.infinity),
+        closeTo(longestWord + padding, 0.01),
+      );
+      expect(
+        description.getMinIntrinsicWidth(double.infinity),
+        lessThan(description.getMaxIntrinsicWidth(double.infinity)),
+      );
+      expect(
+        first.map(
+          (RenderMarkdownParagraph leaf) =>
+              leaf.debugUnboundedIntrinsicLayoutCount,
+        ),
+        everyElement(1),
+      );
+
+      for (final double width in <double>[700.0, 900.0]) {
+        // A relayout that clears each leaf's intrinsic cache, as any
+        // relayout of the leaf itself does, makes the table measure every
+        // cell again.
+        for (final RenderMarkdownParagraph leaf in leaves()) {
+          leaf.markNeedsLayout();
+        }
+        await pumpAt(width);
+        final List<RenderMarkdownParagraph> relaid = leaves();
+        expect(relaid, hasLength(16));
+        for (int i = 0; i < relaid.length; i++) {
+          expect(relaid[i], same(first[i]), reason: 'leaf $i at $width');
+          expect(
+            relaid[i].debugUnboundedIntrinsicLayoutCount,
+            1,
+            reason: 'leaf $i at $width',
+          );
+        }
+      }
+    },
+  );
+
+  group('a fast leaf measures its intrinsic widths again', () {
+    Widget leafIn(
+      Key key,
+      InlineSpan text, {
+      FastTextChrome chrome = FastTextChrome.none,
+      bool codeTabStops = false,
+      TextScaler textScaler = TextScaler.noScaling,
+    }) => Directionality(
+      textDirection: TextDirection.ltr,
+      child: Align(
+        alignment: Alignment.topLeft,
+        child: IntrinsicWidth(
+          child: MarkdownParagraphLeaf(
+            key: key,
+            text: text,
+            plainText: text.toPlainText(),
+            textAlign: TextAlign.start,
+            textDirection: TextDirection.ltr,
+            textScaler: textScaler,
+            chrome: chrome,
+            codeTabStops: codeTabStops,
+          ),
+        ),
+      ),
+    );
+
+    RenderMarkdownParagraph leafOf(WidgetTester tester, Key key) =>
+        tester.renderObject<RenderMarkdownParagraph>(find.byKey(key));
+
+    // Each case pumps one leaf, rebuilds it with one change to its text
+    // layout, and checks that the same render object answers both intrinsic
+    // widths and lays out as a leaf built with that change from the start,
+    // after one more layout at no width limit. Mutations: the layout change
+    // leaves the memo in place (drop `_intrinsicWidths = null` from the one
+    // place a text layout change lands, or skip that place from
+    // `updateContent`'s layout branch or the `codeTabStops` setter) -> the
+    // leaf answers the widths of its old text layout.
+    const TextSpan short = TextSpan(
+      text: 'tab\tstop',
+      style: TextStyle(fontSize: 10),
+    );
+    final Map<String, (Widget Function(Key), Widget Function(Key))> cases =
+        <String, (Widget Function(Key), Widget Function(Key))>{
+          'longer text': (
+            (Key k) => leafIn(k, short),
+            (Key k) => leafIn(
+              k,
+              const TextSpan(
+                text: 'a longer line of text in the same leaf',
+                style: TextStyle(fontSize: 10),
+              ),
+            ),
+          ),
+          'a larger text scaler': (
+            (Key k) => leafIn(k, short),
+            (Key k) =>
+                leafIn(k, short, textScaler: const TextScaler.linear(2.0)),
+          ),
+          'wider content padding': (
+            (Key k) => leafIn(
+              k,
+              short,
+              chrome: const FastTextChrome(contentPadding: EdgeInsets.all(2)),
+            ),
+            (Key k) => leafIn(
+              k,
+              short,
+              chrome: const FastTextChrome(
+                contentPadding: EdgeInsets.symmetric(horizontal: 24),
+              ),
+            ),
+          ),
+          'a min width': (
+            (Key k) => leafIn(k, short),
+            (Key k) =>
+                leafIn(k, short, chrome: const FastTextChrome(minWidth: 300)),
+          ),
+          'a max width': (
+            (Key k) => leafIn(k, short),
+            (Key k) =>
+                leafIn(k, short, chrome: const FastTextChrome(maxWidth: 40)),
+          ),
+          'code tab stops': (
+            (Key k) => leafIn(k, short),
+            (Key k) => leafIn(k, short, codeTabStops: true),
+          ),
+        };
+    for (final MapEntry<String, (Widget Function(Key), Widget Function(Key))>
+        entry
+        in cases.entries) {
+      testWidgets('after ${entry.key}', (WidgetTester tester) async {
+        const Key reused = ValueKey<String>('reused');
+        const Key fresh = ValueKey<String>('fresh');
+        final (Widget Function(Key) before, Widget Function(Key) after) =
+            entry.value;
+
+        await tester.pumpWidget(before(reused));
+        final RenderMarkdownParagraph leaf = leafOf(tester, reused);
+        expect(leaf.debugUnboundedIntrinsicLayoutCount, 1);
+        final double oldMax = leaf.getMaxIntrinsicWidth(double.infinity);
+
+        await tester.pumpWidget(after(reused));
+        expect(leafOf(tester, reused), same(leaf));
+        expect(leaf.debugUnboundedIntrinsicLayoutCount, 2);
+        final double min = leaf.getMinIntrinsicWidth(double.infinity);
+        final double max = leaf.getMaxIntrinsicWidth(double.infinity);
+        final Size size = leaf.size;
+
+        await tester.pumpWidget(after(fresh));
+        final RenderMarkdownParagraph expected = leafOf(tester, fresh);
+        expect(expected, isNot(same(leaf)));
+        expect(max, expected.getMaxIntrinsicWidth(double.infinity));
+        expect(min, expected.getMinIntrinsicWidth(double.infinity));
+        expect(size, expected.size);
+        if (entry.key != 'code tab stops') {
+          expect(max, isNot(oldMax), reason: 'the change moves the width');
+        }
+      });
+    }
+
+    // A table reuses a cell's leaf when the cell's text changes, and sizes
+    // the column from the leaf's intrinsic widths. Mutation: drop
+    // `_intrinsicWidths = null` from the one place a text layout change
+    // lands -> the column keeps the width of the old text and the new text
+    // wraps in it.
+    testWidgets('in a table cell whose text grows', (
+      WidgetTester tester,
+    ) async {
+      Future<void> pumpCell(String cell) => tester.pumpWidget(
+        _wrapViewport(
+          child: MarkdownView('| a | b |\n| - | - |\n| $cell | y |\n'),
+        ),
+      );
+      RenderMarkdownParagraph cellLeaf(String text) => tester
+          .renderObjectList<RenderMarkdownParagraph>(
+            find.byType(MarkdownParagraphLeaf, skipOffstage: false),
+          )
+          .singleWhere((RenderMarkdownParagraph leaf) => leaf.leafText == text);
+
+      await pumpCell('x');
+      final RenderMarkdownParagraph leaf = cellLeaf('x');
+      final Size shortSize = leaf.size;
+      expect(leaf.debugUnboundedIntrinsicLayoutCount, 1);
+
+      final String long = 'x' * 24;
+      await pumpCell(long);
+      expect(cellLeaf(long), same(leaf));
+      expect(leaf.debugUnboundedIntrinsicLayoutCount, 2);
+      final double max = leaf.getMaxIntrinsicWidth(double.infinity);
+      expect(leaf.size.width, greaterThan(shortSize.width * 4));
+      expect(leaf.size.width, greaterThanOrEqualTo(max - 0.01));
+      expect(leaf.size.height, shortSize.height, reason: 'one line');
+    });
+
+    // Mutation: drop `_intrinsicWidths = null` from the one place a text
+    // layout change lands -> the system fonts change keeps the memo, and the
+    // leaf lays nothing out at no width limit again.
+    testWidgets('after a system fonts change', (WidgetTester tester) async {
+      const Key key = ValueKey<String>('leaf');
+      await tester.pumpWidget(leafIn(key, short));
+      final RenderMarkdownParagraph leaf = leafOf(tester, key);
+      expect(leaf.debugUnboundedIntrinsicLayoutCount, 1);
+      await _notifySystemFontsChanged(tester);
+      await tester.pump();
+      expect(leaf.debugUnboundedIntrinsicLayoutCount, 2);
+    });
+
+    // Mutation: as above -> the span swap keeps the memo.
+    testWidgets('after a find highlight swaps its span', (
+      WidgetTester tester,
+    ) async {
+      const Key key = ValueKey<String>('leaf');
+      await tester.pumpWidget(leafIn(key, short));
+      final RenderMarkdownParagraph leaf = leafOf(tester, key);
+      leaf.setHighlightRanges(
+        <(int, int)>[(0, 3)],
+        0,
+        const Color(0xFFFFFF00),
+        const Color(0xFFFF8800),
+      );
+      await tester.pump();
+      expect(leaf.debugUnboundedIntrinsicLayoutCount, 2);
+      leaf.clearHighlightRanges();
+      await tester.pump();
+      expect(leaf.debugUnboundedIntrinsicLayoutCount, 3);
+    });
+
+    // The min-content width of code text with tab stops whose lines start
+    // with a letter-spaced character holds each line's inset, and the memo
+    // keeps it. Mutation: the memo's min takes the painter's own
+    // min-content width with tab stops on -> the inset is lost.
+    testWidgets('code text with tab stops keeps its line insets in its min', (
+      WidgetTester tester,
+    ) async {
+      const Key key = ValueKey<String>('leaf');
+      const TextSpan spaced = TextSpan(
+        text: 'ab cd\tef\ngh ij',
+        style: TextStyle(fontSize: 10, letterSpacing: 8),
+      );
+      await tester.pumpWidget(
+        leafIn(
+          key,
+          spaced,
+          codeTabStops: true,
+          chrome: const FastTextChrome(
+            contentPadding: EdgeInsets.symmetric(horizontal: 6),
+          ),
+        ),
+      );
+      final RenderMarkdownParagraph leaf = leafOf(tester, key);
+      final TextPainter painter = TextPainter(
+        text: spaced,
+        textDirection: TextDirection.ltr,
+      )..layout();
+      addTearDown(painter.dispose);
+      final double plainMin = painter.minIntrinsicWidth;
+      final double tabStopMin = codeTabStopsMinIntrinsicWidth(
+        painter,
+        plainMin,
+      );
+      expect(tabStopMin, greaterThan(plainMin + 0.01));
+      expect(
+        leaf.getMinIntrinsicWidth(double.infinity),
+        closeTo(tabStopMin + 12, 0.01),
+      );
+    });
+
+    // An intrinsic width query on a laid-out leaf lays its text out at no
+    // width limit and then lays it out again at its own width, so what it
+    // paints and reports keeps its wrapped lines. Mutation: drop the
+    // `_restoreLayoutIfSized()` that follows the memo's layout -> the text
+    // stays on one line until the next layout.
+    testWidgets('an intrinsic width query keeps the wrapped layout', (
+      WidgetTester tester,
+    ) async {
+      const Key key = ValueKey<String>('leaf');
+      const String text = 'one two three four five six seven eight';
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: 80,
+              child: MarkdownParagraphLeaf(
+                key: key,
+                text: const TextSpan(
+                  text: text,
+                  style: TextStyle(fontSize: 10),
+                ),
+                plainText: text,
+                textAlign: TextAlign.start,
+                textDirection: TextDirection.ltr,
+                textScaler: TextScaler.noScaling,
+              ),
+            ),
+          ),
+        ),
+      );
+      final RenderMarkdownParagraph leaf = leafOf(tester, key);
+      expect(leaf.debugUnboundedIntrinsicLayoutCount, 0);
+      final Rect lastWord = leaf.textRangeRect(text.length - 5, text.length)!;
+      expect(lastWord.top, greaterThan(0), reason: 'the text wraps');
+
+      leaf.getMinIntrinsicWidth(double.infinity);
+      expect(leaf.debugUnboundedIntrinsicLayoutCount, 1);
+      expect(leaf.isLayoutClean, isTrue);
+      expect(leaf.textRangeRect(text.length - 5, text.length), lastWord);
+    });
+  });
 }

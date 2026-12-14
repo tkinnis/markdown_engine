@@ -6,9 +6,81 @@
 
 import 'dart:math' as math;
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/inline_renderer.dart'
+    show buildMarkdownImageWidget;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/table_auto_layout.dart';
+
+/// A 1 by 1 PNG as a data URL.
+const String _png =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADU'
+    'lEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+
+/// The min-content and max-content widths of the box the engine draws for
+/// [node], read once its image is decoded.
+Future<({double min, double max})> _engineImageWidths(
+  WidgetTester tester,
+  ImageNode node,
+) async {
+  late Widget drawn;
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Builder(
+        builder: (BuildContext context) {
+          drawn = buildMarkdownImageWidget(
+            context: context,
+            node: node,
+            theme: MarkdownTheme.of(context),
+            delegates: const MarkdownBuilderDelegates(),
+            urlPolicy: const MarkdownUrlPolicy.strict(
+              allowSafeImageDataUrls: true,
+            ),
+            remoteImagesApproved: false,
+          );
+          return Align(alignment: Alignment.topLeft, child: drawn);
+        },
+      ),
+    ),
+  );
+  final Element image = find.byType(Image).evaluate().single;
+  await tester.runAsync(
+    () => precacheImage((image.widget as Image).image, image),
+  );
+  await tester.pump();
+  final RenderBox box = tester.renderObject<RenderBox>(find.byWidget(drawn));
+  return (
+    min: box.getMinIntrinsicWidth(double.infinity),
+    max: box.getMaxIntrinsicWidth(double.infinity),
+  );
+}
+
+/// The column widths of a table with one image per column, each cell's
+/// min-content and max-content widths being the image's plus the cell
+/// padding, under the default table metrics.
+List<double> _imageColumns(
+  List<({double min, double max})> images,
+  double available,
+) {
+  const MarkdownTableMetrics metrics = MarkdownTableMetrics();
+  final double padding = 2 * metrics.cellPaddingHorizontal;
+  final List<double> mins = <double>[
+    for (final ({double min, double max}) image in images)
+      math.max(metrics.minColumnWidth, image.min + padding),
+  ];
+  return resolveAutoTableColumnWidths(
+    columnMin: mins,
+    columnMax: <double>[
+      for (int c = 0; c < images.length; c++)
+        math.max(mins[c], images[c].max + padding),
+    ],
+    spanning: const <SpanningCell>[],
+    available: available,
+  );
+}
 
 double _sum(List<double> widths) {
   double total = 0.0;
@@ -406,5 +478,62 @@ void main() {
       ),
       isEmpty,
     );
+  });
+  group('engine images in table columns', () {
+    // An image's pixel width is its max-content width, never its
+    // min-content width, so a table column shrinks an image to the
+    // available width. Mutation: the engine's image box reports its child's
+    // min intrinsic width -> the min is 2400 (1600 for the height-only
+    // image, decoded at 1600 x 1600), and the column is that plus the
+    // padding, wider than the available width.
+    testWidgets('a wide image reports no min-content width and its column '
+        'takes the available width', (WidgetTester tester) async {
+      final ({double min, double max}) both = await _engineImageWidths(
+        tester,
+        const ImageNode(destination: _png, alt: '', width: 2400, height: 1600),
+      );
+      expect(both, (min: 0.0, max: 2400.0));
+      expect(_imageColumns(<({double min, double max})>[both], 900), <double>[
+        900,
+      ]);
+
+      final ({double min, double max}) heightOnly = await _engineImageWidths(
+        tester,
+        const ImageNode(destination: _png, alt: '', height: 1600),
+      );
+      expect(heightOnly, (min: 0.0, max: 1600.0));
+      expect(
+        _imageColumns(<({double min, double max})>[heightOnly], 900),
+        <double>[900],
+      );
+    });
+
+    // Two images whose max-content widths pass the available width share
+    // it, and the widths summed in order never pass it. Mutations: the
+    // image's min intrinsic width is its attribute width -> both columns
+    // take their mins, 1298 in all; the last column interpolated as the
+    // others with no remainder taken -> 500 and 750 sum to 899.5000000000001.
+    testWidgets('two wide images fit a fractional available width', (
+      WidgetTester tester,
+    ) async {
+      final List<({double min, double max})>
+      images = <({double min, double max})>[
+        await _engineImageWidths(
+          tester,
+          const ImageNode(destination: _png, alt: '', width: 500, height: 300),
+        ),
+        await _engineImageWidths(
+          tester,
+          const ImageNode(destination: _png, alt: '', width: 750, height: 300),
+        ),
+      ];
+      expect(images, <({double min, double max})>[
+        (min: 0.0, max: 500.0),
+        (min: 0.0, max: 750.0),
+      ]);
+      final List<double> widths = _imageColumns(images, 899.5);
+      expect(_sum(widths) <= 899.5, isTrue, reason: '$widths');
+      expect(_sum(widths), closeTo(899.5, 1e-9));
+    });
   });
 }

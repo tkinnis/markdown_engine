@@ -28,13 +28,16 @@ double? markdownPercentFraction(String? text) {
   return value >= 100 ? 1.0 : value / 100;
 }
 
-// The percent-width rule. When an image's width is a percentage, the image
+// The image box rule. Every image and image placeholder the engine draws
+// sits in the box built by `percentSizedImage`, which reports no min-content
+// width, so a table column shrinks it as a browser shrinks an image with a
+// percentage `max-width`. When an image's width is a percentage, the image
 // takes that share of the width its parent offers, and its pixel height is a
-// maximum height, not a fixed one: the box built by `percentSizedImage`
-// applies both, and the image widget inside it takes no pixel width or height
-// of its own, because a pixel width would override the share and a pixel
-// height would turn the cap into a fixed height. Without a percentage, the
-// pixel width and height go to the image widget and no box is drawn.
+// maximum height, not a fixed one: the box applies both, and the image widget
+// inside it takes no pixel width or height of its own, because a pixel width
+// would override the share and a pixel height would turn the cap into a
+// fixed height. Without a percentage, the pixel width and height go to the
+// image widget and the box lays it out as it is.
 
 /// The pixel width the image widget takes for [node]: [ImageNode.width], or
 /// `null` when [fraction] is set.
@@ -46,28 +49,30 @@ double? imagePixelWidth(double? fraction, ImageNode node) =>
 double? imagePixelHeight(double? fraction, ImageNode node) =>
     fraction == null ? node.height?.toDouble() : null;
 
-/// Wraps [child] in a [MarkdownPercentSizedImage] when [fraction] is set, with
-/// [node]'s pixel height as the cap; returns [child] otherwise.
+/// Wraps [child] in the engine's image box, a [MarkdownPercentSizedImage]: at
+/// [fraction] of the width its parent offers with [node]'s pixel height as
+/// the cap when [fraction] is set, and laid out as it is otherwise. Either
+/// way the box reports no min-content width.
 Widget percentSizedImage(double? fraction, ImageNode node, Widget child) =>
-    fraction == null
-    ? child
-    : MarkdownPercentSizedImage(
-        fraction: fraction,
-        maxHeight: node.height?.toDouble(),
-        child: child,
-      );
+    MarkdownPercentSizedImage(
+      fraction: fraction,
+      maxHeight: fraction == null ? null : node.height?.toDouble(),
+      child: child,
+    );
 
-/// Sizes [child] as the engine sizes an image it draws for [node].
+/// Sizes [child] as the engine sizes an image it draws for [node], through
+/// the same render box the engine uses for its own images.
+///
+/// The sized child reports no min-content width, so it shrinks to a table
+/// column, as a browser shrinks an image with a percentage `max-width`; its
+/// max-content width is the child's own.
 ///
 /// When [node]'s `width` is a percentage ([MarkdownImageRequest.widthFraction]
 /// is non-null), [child] takes that share of the width its parent offers, with
-/// [ImageNode.height] as a maximum height, through the same render box the
-/// engine uses for its own images: under an unbounded width the child keeps
-/// its natural size, and intrinsic and dry-layout queries answer with the
-/// child's own, so the result is safe in table cells.
-///
-/// Returns [child] itself when [node] has no percentage width, so a builder
-/// can wrap every image it draws at no cost.
+/// [ImageNode.height] as a maximum height: under an unbounded width the child
+/// keeps its natural size, and dry-layout queries answer with the child's
+/// own, so the result is safe in table cells. Without a percentage width the
+/// box lays [child] out as it is.
 ///
 /// When [node] has a percentage width, [child] takes no pixel width or height
 /// of its own, because this function applies [ImageNode.height] as a cap: a
@@ -80,9 +85,9 @@ Widget percentSizedImage(double? fraction, ImageNode node, Widget child) =>
 /// It sizes only. A standalone image paragraph already places builder output
 /// by the image's `align`; wrapping the child in an [Align] as well is not
 /// needed. Wrap a child once: two calls nest two boxes, a share of a share.
-/// The engine draws its own refusal placeholders unsized: a builder that
-/// wants the same result wraps only the image it draws
-/// ([MarkdownImageRequest.refusal] is `null`).
+/// The engine applies a percentage width only to the images it draws, not to
+/// its refusal placeholders: a builder that wants the same result wraps only
+/// the image it draws ([MarkdownImageRequest.refusal] is `null`).
 ///
 /// ```dart
 /// imageRequestBuilder: (BuildContext context, MarkdownImageRequest request) =>
@@ -93,14 +98,16 @@ Widget percentSizedImage(double? fraction, ImageNode node, Widget child) =>
 Widget sizeMarkdownImage(ImageNode node, Widget child) =>
     percentSizedImage(markdownPercentFraction(node.widthText), node, child);
 
-/// Sizes [child] to [fraction] of the width its parent offers, as an HTML
-/// `width="50%"` image with `height: auto` does, and caps its height at
-/// [maxHeight] when set.
+/// The engine's image box: it sizes [child] to [fraction] of the width its
+/// parent offers, as an HTML `width="50%"` image with `height: auto` does,
+/// and caps its height at [maxHeight] when set; with no [fraction] it lays
+/// [child] out as it is and [maxHeight] does not apply.
 ///
-/// Under an unbounded width there is no container to take a percentage of, so
-/// the child keeps its natural size; intrinsic queries answer with the
-/// child's natural size for the same reason. The engine applies it only
-/// through [percentSizedImage].
+/// The box reports no min-content width in either mode, so a table column
+/// shrinks it. Under an unbounded width there is no container to take a
+/// percentage of, so the child keeps its natural size; the max-content width
+/// is the child's natural width for the same reason. The engine applies it
+/// only through [percentSizedImage].
 @visibleForTesting
 final class MarkdownPercentSizedImage extends SingleChildRenderObjectWidget {
   /// Creates a [MarkdownPercentSizedImage].
@@ -111,10 +118,12 @@ final class MarkdownPercentSizedImage extends SingleChildRenderObjectWidget {
     required Widget super.child,
   });
 
-  /// Share of the available width, in `(0, 1]`.
-  final double fraction;
+  /// Share of the available width, in `(0, 1]`, or `null` to lay the child
+  /// out as it is.
+  final double? fraction;
 
-  /// Largest height the child may take, or `null` for no cap.
+  /// Largest height the child may take under a [fraction], or `null` for no
+  /// cap.
   final double? maxHeight;
 
   @override
@@ -136,10 +145,10 @@ final class MarkdownPercentSizedImage extends SingleChildRenderObjectWidget {
 final class RenderPercentSizedImage extends RenderProxyBox {
   RenderPercentSizedImage(this._fraction, this._maxHeight);
 
-  double _fraction;
+  double? _fraction;
   double? _maxHeight;
 
-  set fraction(double value) {
+  set fraction(double? value) {
     if (_fraction != value) {
       _fraction = value;
       markNeedsLayout();
@@ -154,6 +163,10 @@ final class RenderPercentSizedImage extends RenderProxyBox {
   }
 
   BoxConstraints _childConstraints(BoxConstraints c) {
+    final double? fraction = _fraction;
+    if (fraction == null) {
+      return c;
+    }
     final double cap = _maxHeight == null
         ? c.maxHeight
         : math.min(c.maxHeight, _maxHeight!);
@@ -165,7 +178,7 @@ final class RenderPercentSizedImage extends RenderProxyBox {
         maxHeight: cap,
       );
     }
-    final double width = (c.maxWidth * _fraction).clamp(c.minWidth, c.maxWidth);
+    final double width = (c.maxWidth * fraction).clamp(c.minWidth, c.maxWidth);
     return BoxConstraints(
       minWidth: width,
       maxWidth: width,
@@ -173,6 +186,9 @@ final class RenderPercentSizedImage extends RenderProxyBox {
       maxHeight: cap,
     );
   }
+
+  @override
+  double computeMinIntrinsicWidth(double height) => 0.0;
 
   @override
   void performLayout() {

@@ -4316,10 +4316,7 @@ final class RenderMarkdownParagraph extends RenderBox
       return;
     }
     _codeTabStops = value;
-    _laidOutMinWidth = null;
-    _laidOutMaxWidth = null;
-    _cachedAlphabeticBaseline = null;
-    markNeedsLayout();
+    _markTextLayoutChanged();
   }
 
   @override
@@ -4378,10 +4375,7 @@ final class RenderMarkdownParagraph extends RenderBox
   }
 
   void _relayoutAfterSpanSwap() {
-    _laidOutMinWidth = null;
-    _laidOutMaxWidth = null;
-    _cachedAlphabeticBaseline = null;
-    markNeedsLayout();
+    _markTextLayoutChanged();
     _selectable?.didUpdateContent();
   }
 
@@ -4418,6 +4412,20 @@ final class RenderMarkdownParagraph extends RenderBox
   double? _laidOutMaxWidth;
   double? _cachedAlphabeticBaseline;
   bool _needsLayoutFlag = true;
+
+  /// The min-content and max-content widths, padding and width caps
+  /// included, from one layout at no width limit; `null` until an intrinsic
+  /// width is asked for, and cleared by every change that changes the text
+  /// layout.
+  ({double min, double max})? _intrinsicWidths;
+
+  int _debugUnboundedIntrinsicLayoutCount = 0;
+
+  /// How many times this leaf has laid its text out at no width limit to
+  /// answer its intrinsic widths.
+  @visibleForTesting
+  int get debugUnboundedIntrinsicLayoutCount =>
+      _debugUnboundedIntrinsicLayoutCount;
 
   /// Whether this paragraph is attached, sized, and has clean layout state in
   /// debug, profile, and release builds.
@@ -4545,10 +4553,7 @@ final class RenderMarkdownParagraph extends RenderBox
     }
 
     if (needsLayout) {
-      _laidOutMinWidth = null;
-      _laidOutMaxWidth = null;
-      _cachedAlphabeticBaseline = null;
-      markNeedsLayout();
+      _markTextLayoutChanged();
       _selectable?.didUpdateContent();
     } else if (semanticsChanged) {
       _selectable?.didUpdateContent();
@@ -4708,10 +4713,7 @@ final class RenderMarkdownParagraph extends RenderBox
   void _handleSystemFontsChange() {
     _needsLayoutFlag = true;
     _textPainter.markNeedsLayout();
-    _laidOutMinWidth = null;
-    _laidOutMaxWidth = null;
-    _cachedAlphabeticBaseline = null;
-    markNeedsLayout();
+    _markTextLayoutChanged();
   }
 
   double get _padLeft => _resolvedContentPadding?.left ?? 0.0;
@@ -4759,52 +4761,85 @@ final class RenderMarkdownParagraph extends RenderBox
     _cachedAlphabeticBaseline = null;
   }
 
+  /// Forgets the widths the painter was last laid out at, so the next
+  /// [_layoutFor] lays it out again.
+  void _forgetPainterLayout() {
+    _laidOutMinWidth = null;
+    _laidOutMaxWidth = null;
+    _cachedAlphabeticBaseline = null;
+  }
+
+  /// The one place a change to the text layout lands: the text, its style,
+  /// scaler, locale or direction, the chrome's padding or width bounds, the
+  /// tab stops or the system fonts. It forgets the painter's layout and the
+  /// intrinsic widths measured from it, and marks the leaf for layout.
+  void _markTextLayoutChanged() {
+    _forgetPainterLayout();
+    _intrinsicWidths = null;
+    markNeedsLayout();
+  }
+
   void _restoreLayoutIfSized() {
     if (hasSize) {
       _layoutFor(constraints.minWidth, constraints.maxWidth);
     }
   }
 
-  @override
-  double computeMinIntrinsicWidth(double height) {
+  /// The min-content and max-content widths, measured from one layout at no
+  /// width limit and kept until the text layout changes, so both intrinsic
+  /// width queries cost that one layout and a relayout that clears the
+  /// render object's intrinsic cache costs none.
+  ({double min, double max}) _unboundedIntrinsicWidths() {
+    final ({double min, double max})? memo = _intrinsicWidths;
+    if (memo != null) {
+      return memo;
+    }
     _layoutFor(0.0, double.infinity);
-    final double text;
+    assert(() {
+      _debugUnboundedIntrinsicLayoutCount++;
+      return true;
+    }());
+    // With code tab stops the layout at no width limit is as wide as every
+    // line needs, past the text's own max intrinsic width.
+    final double maxText = _codeTabStops
+        ? math.max(_textPainter.maxIntrinsicWidth, _textPainter.width)
+        : _textPainter.maxIntrinsicWidth;
+    final double minText;
     if (_codeTabStops) {
       // Lays the painter out at the widths it tries, so the next layout
       // starts afresh.
-      text = codeTabStopsMinIntrinsicWidth(
+      minText = codeTabStopsMinIntrinsicWidth(
         _textPainter,
         _textPainter.minIntrinsicWidth,
       );
-      _laidOutMinWidth = null;
-      _laidOutMaxWidth = null;
-      _cachedAlphabeticBaseline = null;
+      _forgetPainterLayout();
     } else {
-      text = _textPainter.minIntrinsicWidth;
+      minText = _textPainter.minIntrinsicWidth;
     }
-    final double raw = text + _horizontalPad;
+    final ({double min, double max}) widths = (
+      min: _capIntrinsicWidth(minText + _horizontalPad),
+      max: _capIntrinsicWidth(maxText + _horizontalPad),
+    );
+    _intrinsicWidths = widths;
+    _restoreLayoutIfSized();
+    return widths;
+  }
+
+  /// [raw] raised to the chrome's min width and then held to its max width.
+  double _capIntrinsicWidth(double raw) {
     final double w = _chrome.minWidth != null
         ? math.max(raw, _chrome.minWidth!)
         : raw;
-    _restoreLayoutIfSized();
     return _chrome.maxWidth != null ? math.min(w, _chrome.maxWidth!) : w;
   }
 
   @override
-  double computeMaxIntrinsicWidth(double height) {
-    _layoutFor(0.0, double.infinity);
-    // With code tab stops the layout at no width limit is as wide as every
-    // line needs, past the text's own max intrinsic width.
-    final double text = _codeTabStops
-        ? math.max(_textPainter.maxIntrinsicWidth, _textPainter.width)
-        : _textPainter.maxIntrinsicWidth;
-    final double raw = text + _horizontalPad;
-    final double w = _chrome.minWidth != null
-        ? math.max(raw, _chrome.minWidth!)
-        : raw;
-    _restoreLayoutIfSized();
-    return _chrome.maxWidth != null ? math.min(w, _chrome.maxWidth!) : w;
-  }
+  double computeMinIntrinsicWidth(double height) =>
+      _unboundedIntrinsicWidths().min;
+
+  @override
+  double computeMaxIntrinsicWidth(double height) =>
+      _unboundedIntrinsicWidths().max;
 
   @override
   double computeMinIntrinsicHeight(double width) {

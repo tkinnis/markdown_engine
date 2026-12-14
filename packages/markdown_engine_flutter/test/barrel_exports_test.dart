@@ -1,6 +1,14 @@
 import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter/widgets.dart'
-    show BuildContext, Canvas, Color, Rect, SizedBox, TextDirection, Widget;
+    show
+        BuildContext,
+        Canvas,
+        Color,
+        Rect,
+        SingleChildRenderObjectWidget,
+        SizedBox,
+        TextDirection,
+        Widget;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 
@@ -49,7 +57,11 @@ void main() {
     const SizedBox child = SizedBox();
     expect(
       sizeMarkdownImage(const ImageNode(destination: 'a.png', alt: ''), child),
-      same(child),
+      isA<SingleChildRenderObjectWidget>().having(
+        (SingleChildRenderObjectWidget box) => box.child,
+        'child',
+        same(child),
+      ),
     );
   });
 

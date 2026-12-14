@@ -3499,32 +3499,44 @@ Widget _drawImage({
 }) {
   switch (refusal) {
     case MarkdownImageRefusal.disallowedUrl:
-      return _ImagePlaceholderCard(
-        theme: theme,
-        title: node.alt.isNotEmpty ? node.alt : 'Image blocked',
-        subtitle: 'Disallowed URL scheme',
-        allowLoadAction: false,
+      return percentSizedImage(
+        null,
+        node,
+        _ImagePlaceholderCard(
+          theme: theme,
+          title: node.alt.isNotEmpty ? node.alt : 'Image blocked',
+          subtitle: 'Disallowed URL scheme',
+          allowLoadAction: false,
+        ),
       );
     case MarkdownImageRefusal.remoteBlocked:
-      return _ImagePlaceholderCard(
-        theme: theme,
-        title: node.alt.isNotEmpty ? node.alt : 'Remote image blocked',
-        subtitle: _displayHostOrPath(destination),
-        allowLoadAction: false,
+      return percentSizedImage(
+        null,
+        node,
+        _ImagePlaceholderCard(
+          theme: theme,
+          title: node.alt.isNotEmpty ? node.alt : 'Remote image blocked',
+          subtitle: _displayHostOrPath(destination),
+          allowLoadAction: false,
+        ),
       );
     case MarkdownImageRefusal.remoteNeedsApproval:
-      return _ImagePlaceholderCard(
-        theme: theme,
-        title: node.alt.isNotEmpty ? node.alt : 'Remote image',
-        subtitle: _displayHostOrPath(destination),
-        allowLoadAction: true,
-        link: siblingLink,
-        onLoadPressed: () {
-          delegates.onLoadRemoteImages?.call();
-          if (delegates.onLoadRemoteImages == null) {
-            onRequestLoadRemoteImages?.call();
-          }
-        },
+      return percentSizedImage(
+        null,
+        node,
+        _ImagePlaceholderCard(
+          theme: theme,
+          title: node.alt.isNotEmpty ? node.alt : 'Remote image',
+          subtitle: _displayHostOrPath(destination),
+          allowLoadAction: true,
+          link: siblingLink,
+          onLoadPressed: () {
+            delegates.onLoadRemoteImages?.call();
+            if (delegates.onLoadRemoteImages == null) {
+              onRequestLoadRemoteImages?.call();
+            }
+          },
+        ),
       );
     case null:
       break;
@@ -3597,11 +3609,15 @@ Widget _drawImage({
     return percentSizedImage(fraction, node, image);
   }
 
-  return _ImagePlaceholderCard(
-    theme: theme,
-    title: node.alt.isNotEmpty ? node.alt : 'Local image',
-    subtitle: destination,
-    allowLoadAction: false,
+  return percentSizedImage(
+    null,
+    node,
+    _ImagePlaceholderCard(
+      theme: theme,
+      title: node.alt.isNotEmpty ? node.alt : 'Local image',
+      subtitle: destination,
+      allowLoadAction: false,
+    ),
   );
 }
 
