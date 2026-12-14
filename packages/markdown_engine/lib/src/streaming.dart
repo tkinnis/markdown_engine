@@ -119,6 +119,21 @@ int debugStreamingTailParseUnits = 0;
 @visibleForTesting
 int debugStreamingFrozenListItems = 0;
 
+/// Code units the omitted-rest bookkeeping of `StreamingMarkdownController`
+/// read after a block-budget stop since the last
+/// [debugResetStreamingCounters]: the tail once when the stop is recorded
+/// with nothing left out yet, then each chunk appended after the stop. A
+/// stream with no stop reads none. Counted only while asserts are enabled.
+/// Package-internal.
+@visibleForTesting
+int debugStreamingStopRestUnits = 0;
+
+/// Whether [controller] holds omitted-rest bookkeeping, which exists only
+/// while a block-budget stop is recorded. Package-internal.
+@visibleForTesting
+bool debugHasStopRest(StreamingMarkdownController controller) =>
+    controller._stopRest != null;
+
 /// Number of frozen leading `ListItemNode`s held in [controller]'s active
 /// open list. Package-internal.
 @visibleForTesting
@@ -135,6 +150,7 @@ void debugResetStreamingCounters() {
   debugStreamingCloserScanUnits = 0;
   debugStreamingTailParseUnits = 0;
   debugStreamingFrozenListItems = 0;
+  debugStreamingStopRestUnits = 0;
 }
 
 /// The normalized text [controller] holds: the settled and frozen-item prefix,
@@ -373,6 +389,21 @@ final class StreamingMarkdownController {
   /// `append`, kept apart from the tail so an `append` copies nothing.
   List<String> _deadChunks = <String>[];
   int _deadLength = 0;
+
+  /// While a stop is recorded, what the published omitted rest reads from
+  /// the text after it; null otherwise, so a stream with no stop keeps
+  /// none of it.
+  _StopRest? _stopRest;
+
+  /// Where the omitted rest the last tail parse of `append` or
+  /// `replaceText` reported starts (its normalized offset, -1 when that
+  /// parse left nothing out, and its line), and the line of the tail's
+  /// last character, which ends it. The tail parse's block parser is
+  /// seeded at the tail's offset and line, so these are document
+  /// coordinates. A publish reads them only after such a parse.
+  int _tailRestOffset = -1;
+  int _tailRestLine = 0;
+  int _tailRestEndLine = 0;
 
   static const int _metaStride = 8;
   static const int _metaBlocksOpened = 0;
@@ -1506,16 +1537,19 @@ final class StreamingMarkdownController {
   /// Budgets count across the whole document, as in a full parse. Once the
   /// buffer reaches `maxBlocks` at a terminated line, the document's blocks
   /// stop growing while its `source` follows the buffer, and every append
-  /// still publishes a document and notifies listeners; inline markup past
-  /// `maxTokens` is literal text from the chunk where the buffer reaches
-  /// it. A frontmatter closer that arrives after blocks settled, after
-  /// leading list items froze, or after such a stop restarts the stream at
-  /// the document start. When that restart discards published settled blocks
-  /// and blocks settle again in the same call, the call notifies twice,
-  /// first with a settled prefix of 0 (see [settledPrefixBlockCount]); a
-  /// restart that discards no published settled block, as after a stop or
-  /// frozen list items with nothing settled, or that leaves nothing settled
-  /// notifies once.
+  /// still publishes a document and notifies listeners. Each published
+  /// document's `MarkdownDocument.omittedRest` is the one a full parse of
+  /// the buffer gives, except while the buffer's unterminated last line
+  /// would close a frontmatter opener, which the stream decides when that
+  /// line ends or at finish. Inline markup past `maxTokens` is literal text
+  /// from the chunk where the buffer reaches it. A frontmatter closer that
+  /// arrives after blocks settled, after leading list items froze, or after
+  /// such a stop restarts the stream at the document start. When that
+  /// restart discards published settled blocks and blocks settle again in
+  /// the same call, the call notifies twice, first with a settled prefix of
+  /// 0 (see [settledPrefixBlockCount]); a restart that discards no published
+  /// settled block, as after a stop or frozen list items with nothing
+  /// settled, or that leaves nothing settled notifies once.
   ///
   /// Throws [RangeError] without mutating internal state if appending [chunk]
   /// would exceed `effectiveOptions.maxInputLength`.
@@ -1649,6 +1683,11 @@ final class StreamingMarkdownController {
     }
     _deadChunks.add(added);
     _deadLength += added.length;
+    _stopRest!.track(added, _tailOffset + _tail.length + _deadLength);
+    assert(() {
+      debugStreamingStopRestUnits += added.length;
+      return true;
+    }());
     if (_fmCheckFrom >= 0 && _scanDeadChunk()) {
       _restartAtDocumentStart(_normalizedBuffer());
       return _reparseTail(opts);
@@ -1814,7 +1853,44 @@ final class StreamingMarkdownController {
       frontmatter: _frontmatter,
       hasBlocks: _settledBlocks.isNotEmpty || _activeBlocks.isNotEmpty,
       undefinedFootnoteReferences: _buildStreamingUndefinedFootnotes(),
-      omittedRest: null,
+      omittedRest: _publishedOmittedRest(),
+    );
+  }
+
+  /// The omitted rest of the document a publish builds from the parsing
+  /// state, as `MarkdownDocument.omittedRest` of `MarkdownEngine.parse`
+  /// over the buffer gives it, or null when that parse leaves nothing out.
+  ///
+  /// It starts where the last tail parse's block parser refused a line or
+  /// found the first line holding text past its stop. While a stop is
+  /// recorded and that parse left nothing out, it starts at the start of
+  /// the first line appended after the stop that holds a character other
+  /// than a space or a tab, the spaces and tabs before that character
+  /// included, and is null until such a line arrives. It ends at the end
+  /// of the normalized buffer, on the line of its last character.
+  SourceSpan? _publishedOmittedRest() {
+    final _StopRest? stopRest = _stopRest;
+    if (stopRest != null) {
+      if (stopRest.startOffset < 0) {
+        return null;
+      }
+      return SourceSpan(
+        startOffset: stopRest.startOffset,
+        endOffset: _tailOffset + _tail.length + _deadLength,
+        startLine: stopRest.startLine,
+        endLine: stopRest.endsWithLineFeed
+            ? stopRest.lineAtEnd - 1
+            : stopRest.lineAtEnd,
+      );
+    }
+    if (_tailRestOffset < 0) {
+      return null;
+    }
+    return SourceSpan(
+      startOffset: _tailRestOffset,
+      endOffset: _tailOffset + _tail.length,
+      startLine: _tailRestLine,
+      endLine: _tailRestEndLine,
     );
   }
 
@@ -1901,7 +1977,7 @@ final class StreamingMarkdownController {
         hasBlocks: _settledBlocks.isNotEmpty || _activeBlocks.isNotEmpty,
         undefinedFootnoteReferences: _buildStreamingUndefinedFootnotes(),
         normalizedSource: newNorm,
-        omittedRest: null,
+        omittedRest: _publishedOmittedRest(),
       );
     }
     _notifyListeners();
@@ -2150,7 +2226,7 @@ final class StreamingMarkdownController {
       totalBlockCount: table == null ? 0 : totBlocks,
       inlineTokenCount: table == null ? 0 : totTokens,
       expandedOutputBytes: table == null ? 0 : totBytes,
-      omittedFrom: null,
+      omittedFrom: phase1.omittedFrom,
     );
     _notifyListeners();
     return _currentDocument;
@@ -2402,10 +2478,53 @@ final class StreamingMarkdownController {
     return false;
   }
 
+  /// The omitted-rest bookkeeping for a stop the tail parse [phase1] just
+  /// recorded, once the tail holds the whole unsettled text. When that
+  /// parse left nothing out, every line from the stop line on holds only
+  /// spaces and tabs, so the tail is read once for the line of its end and
+  /// the start of its last line, which text appended later completes.
+  @pragma('vm:never-inline')
+  _StopRest _startStopRest(Phase1Result phase1) {
+    final String tail = _tail;
+    final bool endsWithLineFeed =
+        tail.isNotEmpty && tail.codeUnitAt(tail.length - 1) == 0x0A;
+    if (phase1.omittedFromOffset >= 0) {
+      return _StopRest(
+        startOffset: phase1.omittedFromOffset,
+        startLine: phase1.omittedFromLine,
+        lineAtEnd: endsWithLineFeed ? phase1.lineCount + 1 : phase1.lineCount,
+        openLineOffset: -1,
+        endsWithLineFeed: endsWithLineFeed,
+      );
+    }
+    assert(() {
+      debugStreamingStopRestUnits += tail.length;
+      return true;
+    }());
+    int lineAtEnd = _tailLine;
+    int openLine = 0;
+    for (
+      int nl = tail.indexOf('\n');
+      nl != -1;
+      nl = tail.indexOf('\n', nl + 1)
+    ) {
+      lineAtEnd++;
+      openLine = nl + 1;
+    }
+    return _StopRest(
+      startOffset: -1,
+      startLine: 0,
+      lineAtEnd: lineAtEnd,
+      openLineOffset: _tailOffset + openLine,
+      endsWithLineFeed: endsWithLineFeed,
+    );
+  }
+
   /// Ends a recorded block-budget stop, dropping the text appended after
   /// it; the caller replaces or rebuilds the tail.
   void _clearStop() {
     _stopOffset = -1;
+    _stopRest = null;
     if (_deadLength > 0 || _deadChunks.isNotEmpty) {
       _deadChunks = <String>[];
       _deadLength = 0;
@@ -2532,6 +2651,9 @@ final class StreamingMarkdownController {
       settledBeforeParse,
       slugs: opts.headingSlugs,
     );
+    _tailRestOffset = phase1.omittedFromOffset;
+    _tailRestLine = phase1.omittedFromLine;
+    _tailRestEndLine = phase1.lineCount;
     if (maybePhase2 == null) {
       _hasDefinitions = true;
       _reparseTailColdFallback(opts);
@@ -2584,6 +2706,9 @@ final class StreamingMarkdownController {
       phase2: phase2,
       stop: stop,
     );
+    if (stop >= 0) {
+      _stopRest = _startStopRest(phase1);
+    }
 
     if (_openListItems.isNotEmpty) {
       final ListNode tailList = _activeBlocks[0] as ListNode;
@@ -3436,5 +3561,69 @@ final class StreamingMarkdownController {
       html: '',
       omittedFrom: null,
     );
+  }
+}
+
+/// The omitted rest of a stream while a block-budget stop is recorded and
+/// appends parse nothing: where it starts once fixed, the line of the
+/// buffer's end, and while no start is fixed, the start of the line open
+/// at the end of the buffer.
+final class _StopRest {
+  _StopRest({
+    required this.startOffset,
+    required this.startLine,
+    required this.lineAtEnd,
+    required this.openLineOffset,
+    required this.endsWithLineFeed,
+  });
+
+  /// The normalized offset where the omitted rest starts, or -1 while only
+  /// spaces, tabs and line feeds follow the stop.
+  int startOffset;
+
+  /// The line [startOffset] lies on (0 while it is -1).
+  int startLine;
+
+  /// The line a character appended at the end of the buffer lies on.
+  int lineAtEnd;
+
+  /// The normalized offset where the line open at the end of the buffer
+  /// starts, while [startOffset] is -1.
+  int openLineOffset;
+
+  /// Whether the buffer ends with a line feed, so its last character lies
+  /// on the line before [lineAtEnd].
+  bool endsWithLineFeed;
+
+  /// Reads [added], the normalized text an `append` adds after the stop,
+  /// which ends at normalized offset [end]: its line feeds move the end's
+  /// line on, and while no start is fixed, its first character other than
+  /// a space, a tab or a line feed fixes the start at the start of the
+  /// line that holds it.
+  void track(String added, int end) {
+    final int len = added.length;
+    final int chunkStart = end - len;
+    int i = 0;
+    if (startOffset < 0) {
+      for (; i < len; i++) {
+        final int cu = added.codeUnitAt(i);
+        if (cu == 0x0A) {
+          lineAtEnd++;
+          openLineOffset = chunkStart + i + 1;
+        } else if (cu != 0x20 && cu != 0x09) {
+          startOffset = openLineOffset;
+          startLine = lineAtEnd;
+          break;
+        }
+      }
+    }
+    for (
+      int nl = added.indexOf('\n', i);
+      nl != -1;
+      nl = added.indexOf('\n', nl + 1)
+    ) {
+      lineAtEnd++;
+    }
+    endsWithLineFeed = added.codeUnitAt(len - 1) == 0x0A;
   }
 }

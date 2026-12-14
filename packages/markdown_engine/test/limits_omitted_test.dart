@@ -36,6 +36,13 @@ import 'package:markdown_engine/src/html_block_parser.dart'
         htmlTagNameOf;
 import 'package:markdown_engine/src/resumable_boundaries.dart'
     show ResumableBoundaryTable, boundaryRecordStride;
+import 'package:markdown_engine/src/streaming.dart'
+    show
+        debugHasStopRest,
+        debugResetStreamingCounters,
+        debugStreamingRestartsAfterStop,
+        debugStreamingStopRestUnits,
+        debugStreamingTailParses;
 import 'package:test/test.dart';
 
 import 'support/html_tree_dump.dart';
@@ -243,29 +250,42 @@ List<(int, int, int)> _recordsBefore(MarkdownDocument doc, int limit) {
 /// HTML, the same rendered text, the same count of blocks opened and the
 /// same boundary records, with none at or after the rest. No kept block
 /// reaches the rest.
-void _expectPrefixOracle(MarkdownEngine engine, MarkdownDocument doc) {
+///
+/// A [streamed] document numbers its blocks as the stream settled them
+/// and keeps no block count or boundary records, so the cut parse takes
+/// its ids through `reconcileBlockIds` and those two are not compared.
+void _expectPrefixOracle(
+  MarkdownEngine engine,
+  MarkdownDocument doc, {
+  bool streamed = false,
+  String why = '',
+}) {
   final SourceSpan rest = doc.omittedRest!;
   final String prefix = doc.source.substring(
     0,
     doc.sourceOffsetOf(rest.startOffset),
   );
-  final MarkdownDocument cut = engine.parse(prefix);
-  const String reason =
-      'the document is the parse of the source before its '
-      'rest';
+  final MarkdownDocument parsed = engine.parse(prefix);
+  final MarkdownDocument cut = streamed
+      ? reconcileBlockIds(doc, parsed)
+      : parsed;
+  final String reason =
+      '${why}the document is the parse of the source before its rest';
   expect(_blockTree(doc.blocks), _blockTree(cut.blocks), reason: reason);
   expect(doc.toHtml(), cut.toHtml(), reason: reason);
   expect(_rendered(doc), _rendered(cut), reason: reason);
-  expect(
-    documentTotalBlockCount(doc),
-    documentTotalBlockCount(cut),
-    reason: reason,
-  );
-  expect(
-    _recordsBefore(doc, doc.source.length + 1),
-    _recordsBefore(cut, rest.startOffset),
-    reason: reason,
-  );
+  if (!streamed) {
+    expect(
+      documentTotalBlockCount(doc),
+      documentTotalBlockCount(cut),
+      reason: reason,
+    );
+    expect(
+      _recordsBefore(doc, doc.source.length + 1),
+      _recordsBefore(cut, rest.startOffset),
+      reason: reason,
+    );
+  }
   for (final String line in _blockTree(doc.blocks)) {
     final int end = int.parse(RegExp(r'\.\.(\d+) L').firstMatch(line)![1]!);
     expect(end, lessThanOrEqualTo(rest.startOffset), reason: line);
@@ -376,6 +396,124 @@ const List<_Case> _droppedLineCases = <_Case>[
     '  b',
   ),
 ];
+
+// The sources of the line-loop, table-split, frontmatter, top-level slot
+// and definition-list cases above that are not in [_siteCases] or
+// [_droppedLineCases], each with its `maxBlocks`, streamed by the
+// streaming group below.
+const List<(String, int)> _streamedSources = <(String, int)>[
+  ('# H\n\np1\n\np2\n\np3\n', 3),
+  ('> q1\n>\n> q2\n>\n> q3\n\nafter\n', 3),
+  ('# H\n\np1\n\np2\n\n\n \t\n', 3),
+  ('# H\n\np1\n\np2\n\n\n  x\n', 3),
+  ('# H\r\n\r\np1\r\n\r\np2\r\n\r\np3\r\n', 3),
+  ('\uFEFF# H\n\np1\n\np2\n\np3\n', 3),
+  ('\uFEFF# H\r\n\r\np1\r\n\r\np2\r\n\r\np3', 3),
+  ('a\n\nx\n| h |\n|---|\n| c |\n\nmore\n', 2),
+  ('---\na: 1\n---\n# H\n', 0),
+  ('\uFEFF---\na: 1\n---\n# H\n', 0),
+  ('---\na: 1\n---\n# H\n\np1\n', 2),
+  ('Term\n: def1\n: def2\n\nafter\n', 2),
+  ('Term\n: def1\n: def2\n\nafter\n\nmore\n', 3),
+  ('Term\n: def1\n\n: def2\n: def3\n\n    code\n\n: def4\n', 3),
+  ('Term\n: def1\n\n: def2\n: def3\n\n    code\n\n: def4\n', 4),
+  ('Term\n: def1\n    > q\n: def2\n', 3),
+  ('Term\n: > q\n: def2\n', 2),
+  ('Term\n: ABBR\n: def2\n\n*[OTHER]: x\n', 2),
+  ('Term\n: def1\n\n    code\n', 2),
+  ('Term\n: def1\n\n    a\n\n    b\n', 2),
+  ('Term\n: def1\n\n    a\n\n    b\n\nafter\n', 2),
+  ('Term\n: def1\n\n    > # h\n\nafter\n', 2),
+  ('Term\n: def1\n\n    a\n    > # h\n\nafter\n', 3),
+  ('Term\n: def1\n\n  : def2\n  : def3\n\nafter\n', 2),
+  ('[r]: /u\nTerm\n: def1\n: def2\n\nafter\n', 2),
+  ('Term\n: def1\n*[ABBR]: Full\n: def2\n\nafter\n', 2),
+  ('Term\n: d\n*[A]: T\n    - s\n', 1),
+  ('Term\n: d\n*[A]: T\n    - s\n\nafter\n', 2),
+  ('<details>\n\nTerm\n: def1\n: def2\n\n</details>\n', 3),
+  ('Term\n: > # h\n\nafter\n', 1),
+  ('Term\n: d1\n: > # h\n', 2),
+  ('Term\n: d1\n\n[x]: /u\n: > # h\n', 2),
+  ('T1\n: a\n\nT2\n: b\n: c\n\nafter\n', 3),
+  ('T1\n: a\n\np\n\nT2\n: b\n: c\n\nafter\n', 4),
+  ('T1\n:\n\np\n\nT2\n: b\n: c\n\nafter\n\nmore\n', 4),
+  ('---\na: 1\n---\nTerm\n: d\n\np1\n', 2),
+  ('Term\n: [x] [^1] ABBR\n: def2\n\n[x]: /u\n\n[^1]: n\n\n*[ABBR]: Full\n', 5),
+  ('*[ABBR]: One\n\nTerm\n: ABBR\n: def2\n\n*[ABBR]: Two\n', 3),
+];
+
+/// [source] cut into chunks of one character each.
+List<String> _byCharacter(String source) => <String>[
+  for (int i = 0; i < source.length; i++) source[i],
+];
+
+/// [source] cut after each line feed.
+List<String> _byLine(String source) => <String>[
+  for (final Match m in RegExp(r'[^\n]*\n|[^\n]+$').allMatches(source)) m[0]!,
+];
+
+/// Expects [doc], published by a stream over [source], to equal the full
+/// parse of [source] under [engine]: the whole document once the stream's
+/// block ids are given to that parse, its omitted rest (start and end,
+/// offsets and lines) and its JSON for it, and its HTML; a document with
+/// a rest is also the parse of the source before it.
+void _expectStreamedEqualsFull(
+  MarkdownEngine engine,
+  MarkdownDocument doc,
+  String source,
+  String why,
+) {
+  final MarkdownDocument full = engine.parse(source);
+  expect(doc.source, source, reason: why);
+  expect(doc.omittedRest, full.omittedRest, reason: why);
+  expect(
+    doc.toJson()['omittedRest'],
+    full.toJson()['omittedRest'],
+    reason: why,
+  );
+  expect(doc.toHtml(), full.toHtml(), reason: why);
+  expect(doc == reconcileBlockIds(doc, full), isTrue, reason: why);
+  if (full.omittedRest != null) {
+    _expectPrefixOracle(engine, doc, streamed: true, why: '$why: ');
+  }
+}
+
+/// Whether the full parse of [source] under [engine] reads the last line
+/// of [source], which has no line ending, as a frontmatter closer. A stream
+/// that settled blocks under the opener decides that line when its line
+/// ending arrives or at finish, so the document it publishes before then
+/// holds the blocks it parsed without the closer.
+bool _closesOnUnterminatedLine(MarkdownEngine engine, String source) {
+  final String norm = _normalized(source);
+  final int lastLineFeed = norm.lastIndexOf('\n');
+  if (lastLineFeed < 0 || lastLineFeed == norm.length - 1) {
+    return false;
+  }
+  return engine.parse(source).frontmatter != null &&
+      engine.parse(norm.substring(0, lastLineFeed + 1)).frontmatter == null;
+}
+
+/// Streams [chunks] under [engine], expecting every published document
+/// and the finished one to equal the full parse of the buffer, except a
+/// document published while the buffer's unterminated last line is the
+/// frontmatter closer ([_closesOnUnterminatedLine]).
+void _expectStreamEqualsFull(
+  MarkdownEngine engine,
+  List<String> chunks,
+  String why,
+) {
+  final StreamingMarkdownController c = StreamingMarkdownController(
+    engine: engine,
+  );
+  for (int i = 0; i < chunks.length; i++) {
+    c.append(chunks[i]);
+    if (_closesOnUnterminatedLine(engine, c.buffer)) {
+      continue;
+    }
+    _expectStreamedEqualsFull(engine, c.currentDocument, c.buffer, '$why #$i');
+  }
+  _expectStreamedEqualsFull(engine, c.finish(), c.buffer, '$why finish');
+}
 
 void main() {
   group('past-limit rule, tree', () {
@@ -1828,6 +1966,289 @@ void main() {
           );
         }
       }
+    });
+  });
+
+  group('maxBlocks rest, streamed', () {
+    // A streamed document carries the rest a full parse of the buffer
+    // gives after every append and after finish: from a tail parse's own
+    // refusal, or, once a stop at a terminated line leaves appends
+    // unparsed, from the first text appended after it. A CRLF source's
+    // finished document defers its normalized source, so its rest's end
+    // is mapped from the raw length. Mutations: pass no rest where the
+    // tail document is published (every case with a rest reddens); pass
+    // none where finish publishes the parsed tail (the finished cases
+    // redden); map the deferred end to 0 (the CRLF cases' finished
+    // documents redden).
+    final List<(String, int)> sources = <(String, int)>[
+      for (final _Case c in _siteCases) (c.source, c.maxBlocks),
+      for (final _Case c in _droppedLineCases) (c.source, c.maxBlocks),
+      ..._streamedSources,
+    ];
+    for (final (String source, int maxBlocks) in sources) {
+      final String name = source
+          .replaceAll('\r', r'\r')
+          .replaceAll('\n', r'\n');
+      test('streamed by character and by line: $name ($maxBlocks)', () {
+        final MarkdownEngine engine = _engine(maxBlocks);
+        _expectStreamEqualsFull(engine, _byCharacter(source), 'by character');
+        _expectStreamEqualsFull(engine, _byLine(source), 'by line');
+      });
+    }
+
+    // The stop on a blank line after `p2` leaves the appends after it unparsed;
+    // blank chunks add nothing, and the chunk that brings `x` sets the
+    // rest at the start of its line, whose spaces arrived in an earlier
+    // chunk. Mutations: end the rest where the stop's tail ends (the end
+    // offset reddens); count no line end in the appended text (the start
+    // and end lines redden).
+    test('a stop, blank chunks, then text', () {
+      final MarkdownEngine three = _engine(3);
+      final StreamingMarkdownController c = StreamingMarkdownController(
+        engine: three,
+      );
+      c.append('# H\n\np1\n\np2\n\n\n');
+      expect(c.currentDocument.omittedRest, isNull);
+      debugResetStreamingCounters();
+      final List<(String, SourceSpan?)> steps = <(String, SourceSpan?)>[
+        (' \t\n', null),
+        ('  ', null),
+        (
+          ' x',
+          const SourceSpan(
+            startOffset: 17,
+            endOffset: 21,
+            startLine: 9,
+            endLine: 9,
+          ),
+        ),
+        (
+          '\n',
+          const SourceSpan(
+            startOffset: 17,
+            endOffset: 22,
+            startLine: 9,
+            endLine: 9,
+          ),
+        ),
+        (
+          'more\n',
+          const SourceSpan(
+            startOffset: 17,
+            endOffset: 27,
+            startLine: 9,
+            endLine: 10,
+          ),
+        ),
+      ];
+      for (final (String chunk, SourceSpan? rest) in steps) {
+        c.append(chunk);
+        final String why = 'after ${chunk.replaceAll('\n', r'\n')}';
+        expect(c.currentDocument.omittedRest, rest, reason: why);
+        _expectStreamedEqualsFull(three, c.currentDocument, c.buffer, why);
+      }
+      expect(debugStreamingTailParses, 0, reason: 'the appends are unparsed');
+      _expectStreamedEqualsFull(three, c.finish(), c.buffer, 'finish');
+    });
+
+    // The spaces of the line open when the stop is recorded belong to the
+    // omitted line that `x` completes. Mutation: start the open line where
+    // the tail ends; the rest starts at `x`, two units on.
+    test('the open line at the stop starts the rest', () {
+      final MarkdownEngine one = _engine(1);
+      final StreamingMarkdownController c = StreamingMarkdownController(
+        engine: one,
+      );
+      c.append('# H\n   \n  ');
+      expect(c.currentDocument.omittedRest, isNull);
+      debugResetStreamingCounters();
+      c.append('x');
+      expect(debugStreamingTailParses, 0, reason: 'the append is unparsed');
+      expect(
+        c.currentDocument.omittedRest,
+        const SourceSpan(
+          startOffset: 8,
+          endOffset: 11,
+          startLine: 3,
+          endLine: 3,
+        ),
+      );
+      _expectStreamedEqualsFull(one, c.currentDocument, c.buffer, 'x');
+    });
+
+    // The chunk that records the stop also holds the refused line and ends
+    // inside it, so the rest's start comes from the tail parse's refusal
+    // and its end line is the line the chunk ends on. Mutation: take the
+    // end line as `lineAtEnd: phase1.lineCount + 1` for a refusal recorded
+    // with the stop (the first span ends on line 5, and after `w` on line
+    // 6).
+    test('a stop recorded with a refusal on an unterminated line', () {
+      final MarkdownEngine one = _engine(1);
+      final StreamingMarkdownController c = StreamingMarkdownController(
+        engine: one,
+      );
+      final List<(String, SourceSpan)> steps = <(String, SourceSpan)>[
+        (
+          '# H\n\nx\ny',
+          const SourceSpan(
+            startOffset: 5,
+            endOffset: 8,
+            startLine: 3,
+            endLine: 4,
+          ),
+        ),
+        (
+          'z',
+          const SourceSpan(
+            startOffset: 5,
+            endOffset: 9,
+            startLine: 3,
+            endLine: 4,
+          ),
+        ),
+        (
+          '\n',
+          const SourceSpan(
+            startOffset: 5,
+            endOffset: 10,
+            startLine: 3,
+            endLine: 4,
+          ),
+        ),
+        (
+          'w',
+          const SourceSpan(
+            startOffset: 5,
+            endOffset: 11,
+            startLine: 3,
+            endLine: 5,
+          ),
+        ),
+      ];
+      for (final (String chunk, SourceSpan rest) in steps) {
+        c.append(chunk);
+        final String why = 'after ${chunk.replaceAll('\n', r'\n')}';
+        expect(c.currentDocument.omittedRest, rest, reason: why);
+        _expectStreamedEqualsFull(one, c.currentDocument, c.buffer, why);
+      }
+      _expectStreamedEqualsFull(one, c.finish(), c.buffer, 'finish');
+    });
+
+    // A frontmatter closer appended after a stop restarts the stream at
+    // the document start, and the rest is the restarted parse's: the stop
+    // under the unclosed opener leaves `p1` out, the closer makes the
+    // lines before it frontmatter with nothing left out, and `more` takes
+    // a top-level slot past the budget. Mutation: keep the bookkeeping of
+    // the discarded stop across the restart (the closer chunk keeps the
+    // rest at `p1`).
+    test('a frontmatter restart after a stop', () {
+      final MarkdownEngine two = _engine(2);
+      const String source = '---\na: 1\n\np1\n\np2\n\np3\n---\nafter\n\nmore\n';
+      for (final (String mode, List<String> chunks) in <(String, List<String>)>[
+        (
+          'chunks',
+          <String>[
+            '---\na: 1\n\np1\n\np2\n\n',
+            'p3\n',
+            '---\n',
+            'after\n',
+            '\nmore\n',
+          ],
+        ),
+        ('by character', _byCharacter(source)),
+        ('by line', _byLine(source)),
+      ]) {
+        debugResetStreamingCounters();
+        _expectStreamEqualsFull(two, chunks, mode);
+        expect(debugStreamingRestartsAfterStop, 1, reason: mode);
+      }
+    });
+
+    // `replaceText`, `reset` and `finish` after a stop each publish the
+    // rest a full parse gives. Mutations: keep the bookkeeping of the
+    // discarded stop when `replaceText` or `reset` clears it (the replaced
+    // or reset text reports the old rest); end the finished rest where the
+    // stop's tail ends.
+    test('replaceText, reset and finish after a stop', () {
+      final MarkdownEngine three = _engine(3);
+      final StreamingMarkdownController c = StreamingMarkdownController(
+        engine: three,
+      );
+      void check(String why) =>
+          _expectStreamedEqualsFull(three, c.currentDocument, c.buffer, why);
+
+      c.append('# H\n\np1\n\np2\n\n\n');
+      check('stopped');
+      c.append('  x\n');
+      expect(c.currentDocument.omittedRest, isNotNull);
+      check('text after the stop');
+      c.replaceText('# H\n\np1\n\np2\n\n\nmore\n\nlast\n');
+      expect(c.currentDocument.omittedRest!.startLine, 8);
+      check('replaced with a longer rest');
+      c.replaceText('# H\n\np2\n\n\n');
+      expect(c.currentDocument.omittedRest, isNull);
+      check('replaced with no rest');
+      c.append('p3\n\n');
+      check('appended to the replaced text');
+      c.append('p4\n');
+      expect(c.currentDocument.omittedRest, isNotNull);
+      check('appended past the budget');
+
+      c.reset();
+      expect(c.currentDocument.omittedRest, isNull);
+      check('reset');
+      for (final String chunk in _byCharacter('# H\n\np1\n\np2\n\np3\n')) {
+        c.append(chunk);
+        check('after reset, ${chunk.replaceAll('\n', r'\n')}');
+      }
+
+      c.reset();
+      c.append('# H\r\n\r\np1\r\n\r\np2\r\n\r\n\r\n');
+      c.append('  x\r\n');
+      c.append('more');
+      check('CRLF text after the stop');
+      final MarkdownDocument finished = c.finish();
+      expect(finished.omittedRest, isNotNull);
+      _expectStreamedEqualsFull(three, finished, c.buffer, 'finish');
+      c.append('\nlast\n');
+      check('append after finish');
+    });
+
+    // The bookkeeping exists only after a stop. Mutations: hold the
+    // bookkeeping from the stream's start (the no-stop stream holds it);
+    // start it on every tail parse (the no-stop stream reads its tails).
+    test('a stream with no stop keeps no rest bookkeeping', () {
+      const String source =
+          '# Title\n\nSome *text* here.\n\n- a\n- b\n\n```\ncode\n```\n\n'
+          '> quote\n\nTerm\n: def\n';
+      debugResetStreamingCounters();
+      final StreamingMarkdownController plain = StreamingMarkdownController(
+        engine: const MarkdownEngine(),
+      );
+      expect(debugHasStopRest(plain), isFalse, reason: 'new');
+      for (final String chunk in _byCharacter(source)) {
+        plain.append(chunk);
+        expect(debugHasStopRest(plain), isFalse, reason: plain.buffer);
+      }
+      plain.finish();
+      expect(debugHasStopRest(plain), isFalse, reason: 'finish');
+      _expectStreamEqualsFull(
+        const MarkdownEngine(),
+        _byCharacter(source),
+        'no stop',
+      );
+      expect(debugStreamingStopRestUnits, 0);
+
+      // The stopped stream reads the tail once and each appended chunk.
+      final StreamingMarkdownController c = StreamingMarkdownController(
+        engine: _engine(1),
+      );
+      c.append('# H\n\n');
+      expect(debugHasStopRest(c), isTrue);
+      final int atStop = debugStreamingStopRestUnits;
+      expect(atStop, greaterThan(0));
+      c.append('x\n');
+      expect(debugStreamingStopRestUnits, atStop + 2);
     });
   });
 }
