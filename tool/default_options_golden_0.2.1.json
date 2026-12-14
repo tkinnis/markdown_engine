@@ -22,6 +22,10 @@
       "changelog": "A `<figure>` whose `<figcaption>` comes before or between its other content keeps the caption at that place in `toHtml()`, plain text, rendered text, find offsets, footnote numbering and `remoteImageAddresses` (Fixed).",
       "output": "<figure>\n<figcaption>Caption first</figcaption>\n<img src=\"a.png\" alt=\"A\">\n</figure>\n<p>After.</p>\n"
     },
+    "corpus/github/inputs/html5-entities.md": {
+      "changelog": "A backslash-escaped or character-reference quote, apostrophe, hyphen or period is not smartened (Fixed).",
+      "output": "<div>a &apos; b &amp c &copy d &notin; e &lt f &nbsp g</div>\n<p>Inline <span>' &amp;amp x &amp;copy y</span> end.</p>\n"
+    },
     "corpus/github/inputs/inline-kbd-bare-vs-attributed.md": {
       "changelog": "A `<kbd>` start tag with attributes under `resolveHtml: false` parses to a `KbdInlineNode`, which the HTML export writes as `<kbd>` (Fixed).",
       "output": "<p>Press <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd>.</p>\n"
@@ -34,6 +38,18 @@
       "changelog": "A single-tilde or caret span whose content holds whitespace is not a subscript or superscript in any preset; `MarkdownScriptRule.any` keeps the earlier reading (Changed).",
       "output": "<p>Single-tilde <del>a phrase</del> and <sub><strong>marked</strong></sub> alongside double-tilde <del>struck text</del>.</p>\n"
     },
+    "corpus/spec/commonmark_0.31.2.json#106": {
+      "changelog": "A backslash-escaped or character-reference quote, apostrophe, hyphen or period is not smartened (Fixed).",
+      "output": "<p>Foo\nbar\n-–\nbaz</p>\n"
+    },
+    "corpus/spec/commonmark_0.31.2.json#12": {
+      "changelog": "A backslash-escaped or character-reference quote, apostrophe, hyphen or period is not smartened (Fixed).",
+      "output": "<p>!&quot;#$%&amp;'()*+,-./:;&lt;=&gt;?@[\\]^_`{|}~</p>\n"
+    },
+    "corpus/spec/commonmark_0.31.2.json#27": {
+      "changelog": "A backslash-escaped or character-reference quote, apostrophe, hyphen or period is not smartened (Fixed).",
+      "output": "<p>&quot; ആ ಫ</p>\n"
+    },
     "corpus/spec/commonmark_0.31.2.json#343": {
       "changelog": "Smart quotes after an inline element read the character before it, and text inside raw `<code>`, or `<tt>` under `resolveHtml`, with the elements they contain, is not smartened (Fixed).",
       "output": "<p><code>&lt;a href=&quot;</code>”&gt;`</p>\n"
@@ -41,6 +57,14 @@
     "corpus/spec/commonmark_0.31.2.json#395": {
       "changelog": "Smart quotes after an inline element read the character before it, and text inside raw `<code>`, or `<tt>` under `resolveHtml`, with the elements they contain, is not smartened (Fixed).",
       "output": "<p><strong>foo “<em>bar</em>” foo</strong></p>\n"
+    },
+    "corpus/spec/commonmark_0.31.2.json#41": {
+      "changelog": "A backslash-escaped or character-reference quote, apostrophe, hyphen or period is not smartened (Fixed).",
+      "output": "<p>[a](url &quot;tit&quot;)</p>\n"
+    },
+    "corpus/spec/commonmark_0.31.2.json#632": {
+      "changelog": "A backslash-escaped or character-reference quote, apostrophe, hyphen or period is not smartened (Fixed).",
+      "output": "<p>&lt;a href=”&quot;”&gt;</p>\n"
     },
     "corpus/spec/gfm_0.29.0_extensions.txt#18": {
       "changelog": "A single-tilde or caret span whose content holds whitespace is not a subscript or superscript in any preset; `MarkdownScriptRule.any` keeps the earlier reading (Changed).",
@@ -50,6 +74,18 @@
       "changelog": "Smart quotes after an inline element read the character before it, and text inside raw `<code>`, or `<tt>` under `resolveHtml`, with the elements they contain, is not smartened (Fixed).",
       "output": "<p>: <a href=\"http://google.com\">http://google.com</a> <a href=\"https://google.com\">https://google.com</a></p>\n<p><a href=\"http://google.com/%C3%A5\">http://google.com/å</a> <a href=\"http://google.com/%C3%A5\">http://google.com/å</a></p>\n<p><a href=\"mailto:scyther@pokemon.com\">scyther@pokemon.com</a></p>\n<p><a href=\"mailto:scy.the_rbe-edr+ill@pokemon.com\">scy.the_rbe-edr+ill@pokemon.com</a></p>\n<p><a href=\"mailto:scyther@pokemon.com\">scyther@pokemon.com</a>.</p>\n<p><a href=\"mailto:scyther@pokemon.com\">scyther@pokemon.com</a>/</p>\n<p><a href=\"mailto:scyther@pokemon.com\">scyther@pokemon.com</a>/<a href=\"mailto:beedrill@pokemon.com\">beedrill@pokemon.com</a></p>\n<p><a href=\"mailto:scyther@pokemon.com\">mailto:scyther@pokemon.com</a></p>\n<p>This is a <a href=\"mailto:scyther@pokemon.com\">mailto:scyther@pokemon.com</a></p>\n<p><a href=\"mailto:scyther@pokemon.com\">mailto:scyther@pokemon.com</a>.</p>\n<p>mmmmailto:<a href=\"mailto:scyther@pokemon.com\">scyther@pokemon.com</a></p>\n<p><a href=\"mailto:scyther@pokemon.com\">mailto:scyther@pokemon.com</a>/</p>\n<p><a href=\"mailto:scyther@pokemon.com\">mailto:scyther@pokemon.com</a>/message</p>\n<p><a href=\"mailto:scyther@pokemon.com\">mailto:scyther@pokemon.com</a>/<a href=\"mailto:beedrill@pokemon.com\">mailto:beedrill@pokemon.com</a></p>\n<p><a>xmpp:scyther@pokemon.com</a></p>\n<p><a>xmpp:scyther@pokemon.com</a>.</p>\n<p><a>xmpp:scyther@pokemon.com/message</a></p>\n<p><a>xmpp:scyther@pokemon.com/message</a>.</p>\n<p>Email me at:<a href=\"mailto:scyther@pokemon.com\">scyther@pokemon.com</a></p>\n<p><a href=\"http://www.github.com\">www.github.com</a> <a href=\"http://www.github.com/%C3%A1\">www.github.com/á</a></p>\n<p><a href=\"http://www.google.com/a_b\">www.google.com/a_b</a></p>\n<p>Underscores not allowed in host name www.xxx.yyy._zzz</p>\n<p>Underscores not allowed in host name www.xxx._yyy.zzz</p>\n<p>Underscores allowed in domain name <a href=\"http://www._xxx.yyy.zzz\">www._xxx.yyy.zzz</a></p>\n<p><strong>Autolink and <a href=\"http://inlines\">http://inlines</a></strong></p>\n<p><img src=\"http://inline.com/image\" alt=\"http://inline.com/image\" /></p>\n<p><a href=\"mailto:a.w@b.c\">a.w@b.c</a></p>\n<p>Full stop outside parens shouldn’t be included <a href=\"http://google.com/ok\">http://google.com/ok</a>.</p>\n<p>(Full stop inside parens shouldn’t be included <a href=\"http://google.com/ok\">http://google.com/ok</a>.)</p>\n<p>“<a href=\"http://google.com\">http://google.com</a>”</p>\n<p>‘<a href=\"http://google.com\">http://google.com</a>’</p>\n<p><a href=\"http://%F0%9F%8D%84.ga/\">http://🍄.ga/</a> <a href=\"http://x%F0%9F%8D%84.ga/\">http://x🍄.ga/</a></p>\n"
     },
+    "corpus/spec/gfm_0.29.0_spec.txt#308": {
+      "changelog": "A backslash-escaped or character-reference quote, apostrophe, hyphen or period is not smartened (Fixed).",
+      "output": "<p>!&quot;#$%&amp;'()*+,-./:;&lt;=&gt;?@[\\]^_`{|}~</p>\n"
+    },
+    "corpus/spec/gfm_0.29.0_spec.txt#323": {
+      "changelog": "A backslash-escaped or character-reference quote, apostrophe, hyphen or period is not smartened (Fixed).",
+      "output": "<p>&quot; ആ ಫ</p>\n"
+    },
+    "corpus/spec/gfm_0.29.0_spec.txt#337": {
+      "changelog": "A backslash-escaped or character-reference quote, apostrophe, hyphen or period is not smartened (Fixed).",
+      "output": "<p>[a](url &quot;tit&quot;)</p>\n"
+    },
     "corpus/spec/gfm_0.29.0_spec.txt#353": {
       "changelog": "Smart quotes after an inline element read the character before it, and text inside raw `<code>`, or `<tt>` under `resolveHtml`, with the elements they contain, is not smartened (Fixed).",
       "output": "<p><code>&lt;a href=&quot;</code>”&gt;`</p>\n"
@@ -57,6 +93,14 @@
     "corpus/spec/gfm_0.29.0_spec.txt#404": {
       "changelog": "Smart quotes after an inline element read the character before it, and text inside raw `<code>`, or `<tt>` under `resolveHtml`, with the elements they contain, is not smartened (Fixed).",
       "output": "<p><strong>foo “<em>bar</em>” foo</strong></p>\n"
+    },
+    "corpus/spec/gfm_0.29.0_spec.txt#651": {
+      "changelog": "A backslash-escaped or character-reference quote, apostrophe, hyphen or period is not smartened (Fixed).",
+      "output": "<p>&lt;a href=”&quot;”&gt;</p>\n"
+    },
+    "corpus/spec/gfm_0.29.0_spec.txt#76": {
+      "changelog": "A backslash-escaped or character-reference quote, apostrophe, hyphen or period is not smartened (Fixed).",
+      "output": "<p>Foo\nbar\n-–\nbaz</p>\n"
     }
   },
   "outputs": {

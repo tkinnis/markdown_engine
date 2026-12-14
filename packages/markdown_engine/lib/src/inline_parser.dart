@@ -3817,6 +3817,50 @@ void _countInlineRuleSteps([int delta = 1]) {
   }());
 }
 
+/// The smart punctuation work a counted action did: the walks run and the
+/// records of escaped and referenced punctuation made.
+final class _SmartPunctuationWork {
+  int passes = 0;
+  int literalTables = 0;
+}
+
+final DebugCounterSlot<_SmartPunctuationWork> _smartPunctuationWork =
+    DebugCounterSlot<_SmartPunctuationWork>();
+
+/// Runs [action] and returns its result paired with the smart punctuation
+/// work done inside [action]: `passes`, the blocks the smart punctuation walk
+/// ran over, and `literalTables`, the records of where a block's text holds a
+/// quote, apostrophe, hyphen or period written as a backslash escape or a
+/// character reference, each made for a block whose walk reads it. Counted in
+/// debug builds only.
+@visibleForTesting
+(T, ({int passes, int literalTables})) countSmartPunctuationWork<T>(
+  T Function() action,
+) {
+  final _SmartPunctuationWork counter = _SmartPunctuationWork();
+  final T result = _smartPunctuationWork.run(counter, action);
+  return (
+    result,
+    (passes: counter.passes, literalTables: counter.literalTables),
+  );
+}
+
+@pragma('vm:prefer-inline')
+void _countSmartPunctuationPass() {
+  assert(() {
+    _smartPunctuationWork.current?.passes++;
+    return true;
+  }());
+}
+
+@pragma('vm:prefer-inline')
+void _countSmartLiteralTable() {
+  assert(() {
+    _smartPunctuationWork.current?.literalTables++;
+    return true;
+  }());
+}
+
 final DebugCounterSlot<DebugStepCount> _parenMathScanSteps =
     DebugCounterSlot<DebugStepCount>();
 
@@ -4045,6 +4089,12 @@ final class _InlineItem {
   int prevActive = -1;
   int nextActive = -1;
 
+  /// Whether this text item is a backslash escape or a character reference
+  /// whose text holds a `'`, `"`, `-` or `.`, read under `smartPunctuation`:
+  /// smart punctuation keeps its text as written (see
+  /// [_InlineScanner._smartLiterals]).
+  bool smartLiteral = false;
+
   /// For a deferred `\(` item ([delimChar] `0x28`): the scanner-local offset
   /// of the `\)` the engine closer rule found. Stored in [delimCount], which
   /// such an item never uses as a run length.
@@ -4170,6 +4220,28 @@ final class _InlineScanner {
   /// meets: a code point, [_smartBeforeSpace] or [_smartBeforeAtom].
   int _smartBefore = _smartBeforeSpace;
 
+  /// Where the text of this block's text nodes holds a `'`, `"`, `-` or `.`
+  /// written as a backslash escape or a character reference, by node
+  /// identity: the ascending positions of those characters in the node's
+  /// text, which smart punctuation keeps as written. Made by the first
+  /// collection that takes in such an item ([_InlineItem.smartLiteral])
+  /// while the block holds a smart candidate (see [_keepsSmartLiterals]),
+  /// carried through every collection, cut and rewrite of a text node before
+  /// the smart punctuation walk, and dropped after the walk and by [reset];
+  /// null when none is kept.
+  Map<TextNode, Int32List>? _smartLiterals;
+
+  /// While the scan collects a link's content, the offset after the link,
+  /// its destination, title or reference label included, from which
+  /// [_keepsSmartLiterals] looks ahead for an unescaped smart candidate; -1
+  /// once the scan is done.
+  int _unscannedFrom = -1;
+
+  /// The answer of the block's look-ahead for an unescaped smart candidate
+  /// (see [_smartCandidateAhead]): 1 when one was found, 0 when none was,
+  /// and -1 before the first look-ahead.
+  int _smartAhead = -1;
+
   /// Scanner-local starts of the unmatched `[^label]` references recorded
   /// for the math walk, parallel to the tail of the resolver's
   /// undefined-reference list; null until one is recorded.
@@ -4277,6 +4349,9 @@ final class _InlineScanner {
       _runsByNode!.clear();
       _hasRuns = false;
     }
+    _smartLiterals = null;
+    _unscannedFrom = -1;
+    _smartAhead = -1;
     _pictureClose.reset();
     _kbdClose.reset();
     _pictureRun = null;
@@ -4689,6 +4764,7 @@ final class _InlineScanner {
           pos = _scanPlainText(pos);
       }
     }
+    _unscannedFrom = -1;
 
     if (_needsMathWalk) {
       _resolveGithubMathInActiveList();
@@ -4765,6 +4841,10 @@ final class _InlineScanner {
     required bool runSmart,
     required bool runAbbr,
   }) {
+    if (!runSmart) {
+      // No walk reads the escaped smart punctuation a look-ahead kept.
+      _smartLiterals = null;
+    }
     if (runHtmlPairing) {
       nodes = _resolveRawHtmlInlinePairs(nodes);
     }
@@ -4779,6 +4859,7 @@ final class _InlineScanner {
     }
     if (runSmart) {
       nodes = _applySmartPunctuation(nodes);
+      _smartLiterals = null;
     }
     if (runAbbr) {
       _runsReadLater = false;
@@ -4885,7 +4966,10 @@ final class _InlineScanner {
 
   /// Appends the text node of [text], decoded from the text positions
   /// [textStart] to [textEnd] (exclusive), whose source is [span]: an escape
-  /// or a character reference, recorded as one run.
+  /// or a character reference, recorded as one run. Under
+  /// `smartPunctuation`, an item whose text holds a `'`, `"`, `-` or `.` is
+  /// marked as kept as written ([_InlineItem.smartLiteral]); its own item
+  /// holds nothing else that smart punctuation could rewrite.
   void _appendDecodedText(
     String text,
     SourceSpan span,
@@ -4894,9 +4978,26 @@ final class _InlineScanner {
   ) {
     final TextNode node = TextNode(resolver._finalText(text), span: span);
     _recordWholeRun(node);
-    _appendActiveItem(
-      _InlineItem.node(node, textStart: textStart, textEnd: textEnd),
+    final _InlineItem item = _InlineItem.node(
+      node,
+      textStart: textStart,
+      textEnd: textEnd,
     );
+    if (options.smartPunctuation && _holdsSmartPunctuation(text)) {
+      item.smartLiteral = true;
+    }
+    _appendActiveItem(item);
+  }
+
+  /// Whether [text] holds a `'`, `"`, `-` or `.`.
+  static bool _holdsSmartPunctuation(String text) {
+    for (int i = 0; i < text.length; i++) {
+      final int cu = text.codeUnitAt(i);
+      if (cu == 0x22 || cu == 0x27 || cu == 0x2D || cu == 0x2E) {
+        return true;
+      }
+    }
+    return false;
   }
 
   int _handleNewline(int pos) {
@@ -4977,14 +5078,13 @@ final class _InlineScanner {
       }
     }
     if (isAsciiPunctuation(next)) {
+      // An escaped `'`, `"`, `-` or `.` is kept as written, so it is no
+      // smart candidate.
       if (next == 0x3A) {
         _sawEmojiColon = true;
         _sawAutolinkCandidate = true;
       } else if (next == 0x40 || next == 0x2E) {
         _sawAutolinkCandidate = true;
-        _sawSmartPunct = true;
-      } else if (next == 0x22 || next == 0x27 || next == 0x2D) {
-        _sawSmartPunct = true;
       }
       _appendDecodedText(
         String.fromCharCode(next),
@@ -5092,9 +5192,10 @@ final class _InlineScanner {
       pos,
     );
     if (decoded != null) {
+      // A reference is no smart candidate: a `'`, `"`, `-` or `.` it decodes
+      // to is kept as written, and no other character is one.
       _sawAutolinkCandidate = true;
       _sawEmojiColon = true;
-      _sawSmartPunct = true;
       _appendDecodedText(
         decoded.text,
         _span(pos, decoded.nextIndex),
@@ -6660,6 +6761,7 @@ final class _InlineScanner {
     }
 
     final int maxAllowedInside = budgets.maxNestingDepth - brackets.length - 1;
+    _unscannedFrom = afterBracket;
 
     // Process emphasis strictly inside `[openerItemIdx + 1 ..]` in O(active).
     final int firstInsideDelim = opener.savedDelimTail == -1
@@ -7327,7 +7429,11 @@ final class _InlineScanner {
   /// The nodes of the active items from [startIdx] up to [stopIdx], with
   /// each run of adjacent text merged into one text node spanning the union
   /// of their spans, which meet in the source. A merged node's runs are its
-  /// parts' runs, moved to their place in its text.
+  /// parts' runs, moved to their place in its text. When the block keeps
+  /// escaped smart punctuation ([_keepsSmartLiterals]), each item marked
+  /// [_InlineItem.smartLiteral] is recorded in [_smartLiterals], at its
+  /// place in the merged node or over the whole text of the node it gives
+  /// alone.
   List<MarkdownInlineNode> _collectActiveSliceCoalesced(
     int startIdx,
     int stopIdx, {
@@ -7341,6 +7447,10 @@ final class _InlineScanner {
     // The runs of the merged text so far, and its length.
     List<int>? mergedRuns;
     int mergedLength = 0;
+    // The positions of escaped smart punctuation in the merged text so far,
+    // and whether this block keeps them, asked at the first marked item.
+    List<int>? mergedLiterals;
+    bool? keepLiterals;
 
     int cur = startIdx;
     while (cur != -1 && cur != stopIdx) {
@@ -7396,6 +7506,12 @@ final class _InlineScanner {
                 ..add(addRuns[k + 3]);
             }
           }
+          if (item.smartLiteral && (keepLiterals ??= _keepsSmartLiterals())) {
+            final List<int> literals = mergedLiterals ??= <int>[];
+            for (int k = 0; k < addText.length; k++) {
+              literals.add(mergedLength + k);
+            }
+          }
           buf!.write(addText);
           mergedLength += addText.length;
           _countInlineSpanAllocation();
@@ -7409,18 +7525,29 @@ final class _InlineScanner {
           pending = addTextNode ?? TextNode(addText, span: span);
           pendingSpan = span;
           mergedLength = addText.length;
+          mergedLiterals =
+              item.smartLiteral && (keepLiterals ??= _keepsSmartLiterals())
+              ? <int>[for (int k = 0; k < addText.length; k++) k]
+              : null;
         }
       } else if (nonTextNode != null) {
         if (buf != null) {
           out ??= <MarkdownInlineNode>[];
-          out.add(_mergedText(buf, pendingSpan!, mergedRuns));
+          out.add(
+            _keptLiterals(
+              _mergedText(buf, pendingSpan!, mergedRuns),
+              mergedLiterals,
+            ),
+          );
           buf = null;
           mergedRuns = null;
+          mergedLiterals = null;
           pending = null;
           pendingSpan = null;
         } else if (pending != null) {
           out ??= <MarkdownInlineNode>[];
-          out.add(pending);
+          out.add(_keptLiterals(pending, mergedLiterals));
+          mergedLiterals = null;
           pending = null;
           pendingSpan = null;
         }
@@ -7439,15 +7566,21 @@ final class _InlineScanner {
       if (only == null) {
         return emptyFrozenInlineList;
       }
+      _keptLiterals(only, mergedLiterals);
       return freezeResult
           ? freezeSingleton<MarkdownInlineNode>(only)
           : <MarkdownInlineNode>[only];
     }
 
     if (buf != null) {
-      out.add(_mergedText(buf, pendingSpan!, mergedRuns));
+      out.add(
+        _keptLiterals(
+          _mergedText(buf, pendingSpan!, mergedRuns),
+          mergedLiterals,
+        ),
+      );
     } else if (pending != null) {
-      out.add(pending);
+      out.add(_keptLiterals(pending, mergedLiterals));
     }
     if (!freezeResult) {
       return out;
@@ -7466,6 +7599,141 @@ final class _InlineScanner {
       _recordRuns(node, runs);
     }
     return node;
+  }
+
+  // ===========================================================================
+  // Escaped smart punctuation: the characters smart punctuation keeps
+  // ===========================================================================
+
+  /// [node], with [literals], the positions of escaped smart punctuation in
+  /// its text, recorded in [_smartLiterals] when there are any.
+  TextNode _keptLiterals(TextNode node, List<int>? literals) {
+    if (literals != null) {
+      _recordSmartLiterals(node, Int32List.fromList(literals));
+    }
+    return node;
+  }
+
+  /// Records [literals] as the positions of escaped smart punctuation in
+  /// [node]'s text, making [_smartLiterals] when it is null.
+  void _recordSmartLiterals(TextNode node, Int32List literals) {
+    Map<TextNode, Int32List>? table = _smartLiterals;
+    if (table == null) {
+      _countSmartLiteralTable();
+      table = _smartLiterals = Map<TextNode, Int32List>.identity();
+    }
+    table[node] = literals;
+  }
+
+  /// The positions of escaped smart punctuation recorded for [node]'s text,
+  /// or null when it holds none.
+  @pragma('vm:prefer-inline')
+  Int32List? _smartLiteralsOf(TextNode node) => _smartLiterals?[node];
+
+  /// Whether the block keeps the positions of the escaped smart punctuation
+  /// a collection takes in: when a smart punctuation walk may read them,
+  /// because the block holds an unescaped smart candidate. Once the scan is
+  /// done that is the scan's own answer; while it collects a link's content,
+  /// a candidate after the link also counts, found ahead in the input as
+  /// written, so a quote in a later code span or raw HTML counts too and the
+  /// positions are then dropped unread (see [_finishPostPasses]).
+  bool _keepsSmartLiterals() =>
+      _sawSmartPunct || (_unscannedFrom >= 0 && _smartCandidateAhead());
+
+  /// Whether the input from [_unscannedFrom] holds a `'` or `"`, a `--` or a
+  /// `...` that no backslash escapes. The first answer is kept for the
+  /// block: the first look-ahead finding one makes the record of positions,
+  /// so a later answer changes nothing but how many positions are recorded,
+  /// and one finding none means none lies after any later link either. A
+  /// block reads its input ahead at most once.
+  bool _smartCandidateAhead() {
+    if (_smartAhead == -1) {
+      _smartAhead = _nextSmartCandidate(input, _unscannedFrom) == -1 ? 0 : 1;
+    }
+    return _smartAhead == 1;
+  }
+
+  /// The offset of the first `'` or `"`, `--` or `...` in [s] from [from]
+  /// that no backslash escapes, or -1. [from] is where a scan unit starts,
+  /// so a backslash read there starts an escape.
+  static int _nextSmartCandidate(String s, int from) {
+    final int len = s.length;
+    int i = from;
+    while (i < len) {
+      final int cu = s.codeUnitAt(i);
+      if (cu == 0x5C) {
+        i += i + 1 < len && isAsciiPunctuation(s.codeUnitAt(i + 1)) ? 2 : 1;
+        continue;
+      }
+      if (cu == 0x22 ||
+          cu == 0x27 ||
+          (cu == 0x2D && i + 1 < len && s.codeUnitAt(i + 1) == 0x2D) ||
+          (cu == 0x2E &&
+              i + 2 < len &&
+              s.codeUnitAt(i + 1) == 0x2E &&
+              s.codeUnitAt(i + 2) == 0x2E)) {
+        return i;
+      }
+      i++;
+    }
+    return -1;
+  }
+
+  /// The positions of [literals], those of one text, that lie from [start]
+  /// to [end] (exclusive), moved to their place in that slice, or null when
+  /// none does.
+  static Int32List? _sliceSmartLiterals(
+    Int32List literals,
+    int start,
+    int end,
+  ) {
+    int lo = 0;
+    int hi = literals.length;
+    while (lo < hi) {
+      final int mid = (lo + hi) >> 1;
+      if (literals[mid] < start) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    int k = lo;
+    while (k < literals.length && literals[k] < end) {
+      k++;
+    }
+    if (k == lo) {
+      return null;
+    }
+    final Int32List slice = Int32List(k - lo);
+    for (int j = lo; j < k; j++) {
+      slice[j - lo] = literals[j] - start;
+    }
+    return slice;
+  }
+
+  /// The positions of [literals] in a text rewritten by [edits] (see
+  /// [_DecodedRuns.rewrite]), each moved past the edits before it; a
+  /// position inside an edit goes with the text the edit replaces. Null when
+  /// none is left.
+  static Int32List? _rewrittenSmartLiterals(
+    Int32List literals,
+    List<int> edits,
+  ) {
+    final List<int> moved = <int>[];
+    int e = 0;
+    int shift = 0;
+    for (int k = 0; k < literals.length; k++) {
+      final int p = literals[k];
+      while (e < edits.length && edits[e + 1] <= p) {
+        shift += edits[e + 2] - (edits[e + 1] - edits[e]);
+        e += 3;
+      }
+      if (e < edits.length && edits[e] <= p) {
+        continue;
+      }
+      moved.add(p + shift);
+    }
+    return moved.isEmpty ? null : Int32List.fromList(moved);
   }
 
   // ===========================================================================
@@ -7631,14 +7899,17 @@ final class _InlineScanner {
   /// Pieces of one node are cut in text order.
   ///
   /// Every table kept per text node is cut here, so each cut point is
-  /// computed once.
+  /// computed once: the runs, and the positions of escaped smart punctuation
+  /// ([_smartLiterals]), which a piece keeps unless [keepLiterals] is false
+  /// (an autolink's label, which smart punctuation never rewrites).
   TextNode _cutText(
     TextNode node,
     _DecodedRunReader? reader,
     int start,
     int end,
-    bool keepRuns,
-  ) {
+    bool keepRuns, {
+    bool keepLiterals = true,
+  }) {
     final SourceSpan span = node.span;
     final int sourceStart;
     final int sourceEnd;
@@ -7659,6 +7930,15 @@ final class _InlineScanner {
     );
     if (runs != null) {
       _recordRuns(piece, runs);
+    }
+    if (keepLiterals) {
+      final Int32List? literals = _smartLiteralsOf(node);
+      if (literals != null) {
+        final Int32List? slice = _sliceSmartLiterals(literals, start, end);
+        if (slice != null) {
+          _recordSmartLiterals(piece, slice);
+        }
+      }
     }
     return piece;
   }
@@ -7972,7 +8252,14 @@ final class _InlineScanner {
     if (start > lastEmit) {
       out.add(_cutText(node, reader, lastEmit, start, _runsReadLater));
     }
-    final TextNode label = _cutText(node, reader, start, end, _runsReadLater);
+    final TextNode label = _cutText(
+      node,
+      reader,
+      start,
+      end,
+      _runsReadLater,
+      keepLiterals: false,
+    );
     out.add(
       resolver._makeLinkNode(
         rawDestination: destination,
@@ -8247,7 +8534,8 @@ final class _InlineScanner {
   /// Replaces each emoji shortcode of the options' set in a text node by its
   /// emoji. The rewritten node keeps the node's span and, when the
   /// abbreviation pass reads runs after it, records each replacement as a
-  /// run (see [_rewriteRunsOf]).
+  /// run, and keeps the node's escaped smart punctuation outside the
+  /// shortcodes (see [_rewriteRunsOf]).
   List<MarkdownInlineNode> _applyEmojiShortcodes(
     List<MarkdownInlineNode> nodes,
   ) {
@@ -8257,6 +8545,8 @@ final class _InlineScanner {
       if (!text.contains(':')) {
         return null;
       }
+      final Int32List? literals = _smartLiteralsOf(t);
+      final bool recordEdits = _runsReadLater || literals != null;
       StringBuffer? out;
       List<int>? edits;
       int last = 0;
@@ -8268,7 +8558,7 @@ final class _InlineScanner {
         (out ??= StringBuffer())
           ..write(text.substring(last, m.start))
           ..write(emoji);
-        if (_runsReadLater) {
+        if (recordEdits) {
           (edits ??= <int>[])
             ..add(m.start)
             ..add(m.end)
@@ -8281,7 +8571,12 @@ final class _InlineScanner {
       }
       out.write(text.substring(last));
       return freezeSingleton<MarkdownInlineNode>(
-        _rewriteRunsOf(t, TextNode(out.toString(), span: t.span), edits),
+        _rewriteRunsOf(
+          t,
+          TextNode(out.toString(), span: t.span),
+          edits,
+          literals: literals,
+        ),
       );
     });
   }
@@ -8290,8 +8585,21 @@ final class _InlineScanner {
   /// (see [_DecodedRuns.rewrite]; null when it made none that change the
   /// length), with its runs recorded when the abbreviation pass reads runs
   /// after the pass at hand: [node]'s runs moved past the edits, with one
-  /// run per edit.
-  TextNode _rewriteRunsOf(TextNode node, TextNode rewritten, List<int>? edits) {
+  /// run per edit. [literals], [node]'s escaped smart punctuation when the
+  /// smart punctuation walk reads it later, is recorded for [rewritten]
+  /// moved past the edits; [edits] is not null when [literals] is given.
+  TextNode _rewriteRunsOf(
+    TextNode node,
+    TextNode rewritten,
+    List<int>? edits, {
+    Int32List? literals,
+  }) {
+    if (literals != null) {
+      final Int32List? moved = _rewrittenSmartLiterals(literals, edits!);
+      if (moved != null) {
+        _recordSmartLiterals(rewritten, moved);
+      }
+    }
     if (!_runsReadLater) {
       return rewritten;
     }
@@ -8333,6 +8641,7 @@ final class _InlineScanner {
   List<MarkdownInlineNode> _applySmartPunctuation(
     List<MarkdownInlineNode> nodes,
   ) {
+    _countSmartPunctuationPass();
     _smartBefore = _smartBeforeSpace;
     return _smartWalk(nodes, false, 0);
   }
@@ -8564,7 +8873,9 @@ final class _InlineScanner {
 
   /// [node] with smart punctuation applied, or null when its text does not
   /// change or [inCode] says it is code; moves [_smartBefore] to the last
-  /// character of its text.
+  /// character of its text. A character recorded in [_smartLiterals] for
+  /// [node] is kept as written and is never part of a dash or an ellipsis;
+  /// it is read as the character before what follows, as any other is.
   TextNode? _smartText(TextNode node, bool inCode) {
     final String text = node.text;
     final int len = text.length;
@@ -8576,14 +8887,20 @@ final class _InlineScanner {
     if (inCode) {
       return null;
     }
+    final Int32List? literals = _smartLiteralsOf(node);
+    // Turning a quote keeps the length, and a quote reads a dash or a dot
+    // before it as it reads the dash or ellipsis that replaces it (neither
+    // is white space, `(` or `[`), so the quotes are turned in [text] and
+    // the dash edits, found in [text], apply to the result at the same
+    // positions.
     String s = text;
-    final List<int>? edits = _smartDashAndEllipsisEdits(s);
+    if (text.contains('"') || text.contains("'")) {
+      s = _smartQuotes(text, before, literals);
+    }
+    final List<int>? edits = _smartDashAndEllipsisEdits(text, literals);
     if (edits != null) {
       s = _writeSmartDashesAndEllipses(s, edits);
-    }
-    if (s.contains('"') || s.contains("'")) {
-      s = _smartQuotes(s, before);
-    } else if (edits == null) {
+    } else if (identical(s, text)) {
       return null;
     }
     return _rewriteRunsOf(node, TextNode(s, span: node.span), edits);
@@ -8593,10 +8910,20 @@ final class _InlineScanner {
   /// replaces the dashes and dots of [text], or null when it replaces none:
   /// in each run of `-`, every `---` from its start by an em dash and a `--`
   /// left over by an en dash; in each run of `.`, every `...` from its start
-  /// by an ellipsis. Each edit writes one unit.
-  static List<int>? _smartDashAndEllipsisEdits(String text) {
+  /// by an ellipsis. Each edit writes one unit. A position in [literals]
+  /// (ascending, or null for none) belongs to no run.
+  static List<int>? _smartDashAndEllipsisEdits(
+    String text,
+    Int32List? literals,
+  ) {
     List<int>? edits;
     final int len = text.length;
+    // The next literal position at or after the one read, or len.
+    int literalAt = len;
+    int literal = 0;
+    if (literals != null && literals.isNotEmpty) {
+      literalAt = literals[0];
+    }
     int i = 0;
     while (i < len) {
       final int cu = text.codeUnitAt(i);
@@ -8604,8 +8931,18 @@ final class _InlineScanner {
         i++;
         continue;
       }
+      while (literalAt < i) {
+        literal++;
+        literalAt = literal < literals!.length ? literals[literal] : len;
+      }
+      if (literalAt == i) {
+        i++;
+        continue;
+      }
+      // A run ends at the next literal position.
+      final int runLimit = literalAt;
       int end = i + 1;
-      while (end < len && text.codeUnitAt(end) == cu) {
+      while (end < runLimit && text.codeUnitAt(end) == cu) {
         end++;
       }
       while (end - i >= 3) {
@@ -8651,12 +8988,26 @@ final class _InlineScanner {
   /// [s] with each straight quote turned: one that opens where the
   /// character before it is the start, white space, `(` or `[`, and one that
   /// closes everywhere else, so an apostrophe between two letters closes.
-  /// [before] is the character before [s], as [_smartBefore] holds it.
-  static String _smartQuotes(String s, int before) {
+  /// [before] is the character before [s], as [_smartBefore] holds it. A
+  /// quote at a position in [literals] (ascending, or null for none) is kept
+  /// as written. Returns [s] itself when no quote turns.
+  static String _smartQuotes(String s, int before, Int32List? literals) {
     final StringBuffer out = StringBuffer();
+    bool turned = false;
+    int literal = 0;
     for (int i = 0; i < s.length; i++) {
       final int cu = s.codeUnitAt(i);
       if (cu == 0x22 || cu == 0x27) {
+        if (literals != null) {
+          while (literal < literals.length && literals[literal] < i) {
+            literal++;
+          }
+          if (literal < literals.length && literals[literal] == i) {
+            out.writeCharCode(cu);
+            continue;
+          }
+        }
+        turned = true;
         final bool open = _smartQuoteOpensAfter(
           i == 0 ? before : codePointBefore(s, i),
         );
@@ -8669,7 +9020,7 @@ final class _InlineScanner {
         out.writeCharCode(cu);
       }
     }
-    return out.toString();
+    return turned ? out.toString() : s;
   }
 
   /// Whether a straight quote after [before], a value of [_smartBefore],

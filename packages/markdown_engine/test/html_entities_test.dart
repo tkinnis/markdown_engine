@@ -244,7 +244,8 @@ void main() {
           "a ' b &amp c &copy d \u2209 e &lt f &nbsp g",
         );
         final ParagraphNode legacyInline = legacyDoc.blocks[1] as ParagraphNode;
-        expect(legacyInline.toPlainText(), 'Inline \u2018 &amp x &copy y end.');
+        // A referenced apostrophe stays as written under smart punctuation.
+        expect(legacyInline.toPlainText(), expectedInlineText);
 
         final MarkdownDocument gfmDoc = engine.parse(
           source,

@@ -1,8 +1,11 @@
 // Smart quotes read the character the reader sees before them, across the
 // inline elements of a block, and leave code alone: a code span, the text
 // inside a raw `<code>` (or `<tt>` under `resolveHtml`), and every element
-// that raw code contains.
+// that raw code contains. A quote, apostrophe, hyphen or period written as a
+// backslash escape or a character reference stays as written.
 import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/inline_parser.dart'
+    show countSmartPunctuationWork;
 import 'package:test/test.dart';
 
 String _html(String source, MarkdownOptions options) =>
@@ -231,6 +234,154 @@ void main() {
       _html('<a id="x"></a>\'s', githubSmart),
       '<p><a id="user-content-x"></a>‘s</p>\n',
     );
+  });
+
+  // An escaped or referenced `'`, `"`, `-` or `.` is a literal character:
+  // the walk reads it as the character before what follows and never
+  // rewrites it or reads it as part of a dash or an ellipsis.
+  //
+  // Mutation A: drop the escaped positions where the inline collection
+  // merges or emits text (the coalesced, link and emphasis cases smarten).
+  // Mutation B: drop them where the autolink pass cuts a text node (the
+  // autolink case smartens). Mutation C: drop them where the emoji pass
+  // rewrites a text node (the emoji case smartens). Mutation D: the smart
+  // walk ignores the recorded positions (every case with an unescaped
+  // candidate smartens). Mutation E: decide a merge during the scan on the
+  // candidates seen so far alone (the link texts, merged when the scan reads
+  // the link, before the later `"y"`, smarten). Mutation F: record positions
+  // only for an item merged with a text neighbour (the escaped quote that is
+  // a whole emphasis, link text or text after a code span smartens).
+  // Mutation G: a dash or dot run reads on past a recorded position (a run
+  // from a typed `-` or `.` into an escaped one becomes a dash or an
+  // ellipsis). Mutation H: the emoji rewrite keeps a position that falls
+  // inside a shortcode, unmoved, where it marks another character (the
+  // typed quote after the emoji stays straight).
+  group('escaped and referenced punctuation stays as written', () {
+    final List<(String, String)> cases = <(String, String)>[
+      (r'\"a\"', '<p>&quot;a&quot;</p>\n'),
+      (r"don\'t", "<p>don't</p>\n"),
+      (r'a\-\-b', '<p>a--b</p>\n'),
+      (r'a\.\.\.', '<p>a...</p>\n'),
+      ('&quot;a&quot;', '<p>&quot;a&quot;</p>\n'),
+      ('&#39;a&#39;', "<p>'a'</p>\n"),
+      ('&#x2D;&#x2D;', '<p>--</p>\n'),
+      (r'"\"a\""', '<p>“&quot;a&quot;”</p>\n'),
+      (r'\---', '<p>-–</p>\n'),
+      // A run from a typed character ends at an escaped one.
+      (r'-\-- "a"', '<p>--- “a”</p>\n'),
+      (r'--\- "a"', '<p>–- “a”</p>\n'),
+      (r'.\.. "a"', '<p>... “a”</p>\n'),
+      // Beside an unescaped candidate, so the walk runs over them.
+      (r'\"a\" "b"', '<p>&quot;a&quot; “b”</p>\n'),
+      (r"don\'t 'b'", "<p>don't ‘b’</p>\n"),
+      (r'a\-\-b c--d', '<p>a--b c–d</p>\n'),
+      (r'a\.\.\. b...', '<p>a... b…</p>\n'),
+      ('&quot;a&quot; "b"', '<p>&quot;a&quot; “b”</p>\n'),
+      ('&#39;a&#39; \'b\'', "<p>'a' ‘b’</p>\n"),
+      ('&#x2D;&#x2D; c--d', '<p>-- c–d</p>\n'),
+      // Coalesced text: the escape merges with the text around it.
+      (r'*x\"y\"*', '<p><em>x&quot;y&quot;</em></p>\n'),
+      (r'a\"b', '<p>a&quot;b</p>\n'),
+      (r'*x\"y\"* "z"', '<p><em>x&quot;y&quot;</em> “z”</p>\n'),
+      (r'a\"b "c"', '<p>a&quot;b “c”</p>\n'),
+      // A link text merged while the scan reads it, before the later "y".
+      (r'[\"x\"](u) "y"', '<p><a href="u">&quot;x&quot;</a> “y”</p>\n'),
+      // The escaped item has no text neighbour and is a text of its own.
+      (r'*\"* "y"', '<p><em>&quot;</em> “y”</p>\n'),
+      (r'[\"](u) "y"', '<p><a href="u">&quot;</a> “y”</p>\n'),
+      (r'`a`\" "y"', '<p><code>a</code>&quot; “y”</p>\n'),
+      // The emoji pass rewrites the text that holds the escapes.
+      (r':smile: \"x\"', '<p>\u{1F604} &quot;x&quot;</p>\n'),
+      (r':smile: \"x\" "y"', '<p>\u{1F604} &quot;x&quot; “y”</p>\n'),
+    ];
+    for (final (String name, MarkdownOptions options)
+        in <(String, MarkdownOptions)>[
+          ('MarkdownOptions()', defaults),
+          ('extended()', extended),
+        ]) {
+      for (final (String source, String html) in cases) {
+        test('$source under $name', () {
+          expect(_html(source, options), html);
+        });
+      }
+    }
+
+    // The emoji pass replaces a shortcode that holds an escape.
+    test(':smile: :t\\-rex:"a" under $_githubName', () {
+      expect(
+        _html(r':smile: :t\-rex:"a"', githubSmart),
+        '<p>\u{1F604} \u{1F996}”a”</p>\n',
+      );
+    });
+
+    // The autolink pass cuts the text that holds the escapes.
+    for (final (String source, String html) in <(String, String)>[
+      (
+        r'www.example.com \"x\"',
+        '<p><a href="http://www.example.com">www.example.com</a> '
+            '&quot;x&quot;</p>\n',
+      ),
+      (
+        r'www.example.com \"x\" "y"',
+        '<p><a href="http://www.example.com">www.example.com</a> '
+            '&quot;x&quot; “y”</p>\n',
+      ),
+    ]) {
+      test('$source under extended()', () {
+        expect(_html(source, extended), html);
+      });
+    }
+  });
+
+  // Mutation A: an escape of the four characters keeps marking the block as
+  // holding a smart candidate (the escaped block runs a walk and records its
+  // escape). Mutation B: make the record of escapes as soon as the scanner
+  // reads an escape of the four (the escaped block makes one). Mutation C:
+  // the look-ahead from a link reads an escaped quote as a candidate (the
+  // link case makes a record). Mutation D: the look-ahead starts at the
+  // link's closing bracket, before its destination and title (the title
+  // case makes a record). Mutation E: the look-ahead stays set after the
+  // scan (the code span case makes a record at the final collection).
+  group('the smart walk and its record of escapes cost nothing unneeded', () {
+    test('a block whose only candidates are escaped runs no walk', () {
+      final (_, ({int passes, int literalTables}) work) =
+          countSmartPunctuationWork(() => _html(r'\"a\"', defaults));
+      expect(work, (passes: 0, literalTables: 0));
+    });
+    test('a block with a quote and no escape records no escapes', () {
+      final (_, ({int passes, int literalTables}) work) =
+          countSmartPunctuationWork(() => _html("'a", defaults));
+      expect(work, (passes: 1, literalTables: 0));
+    });
+    // A link's text is collected while the scan reads its closing bracket,
+    // before the rest of the block, so whether a walk will run is read
+    // ahead in the input that follows the link.
+    for (final String source in <String>[
+      r'[\"x\"](u) \"y\"',
+      r'[\"x\"](u "t")',
+      r'[\"x\"][r] \"y\"'
+          '\n\n[r]: u "t"',
+      r'[a](u) `"y"` \"x\"',
+    ]) {
+      test('$source runs no walk and records no escapes', () {
+        final (_, ({int passes, int literalTables}) work) =
+            countSmartPunctuationWork(() => _html(source, defaults));
+        expect(work, (passes: 0, literalTables: 0));
+      });
+    }
+    // The look-ahead reads the input as written, so a quote in a code span
+    // or raw HTML after the link counts: the record is made and dropped
+    // unread.
+    test('a quote in a code span after a link makes an unread record', () {
+      final (_, ({int passes, int literalTables}) work) =
+          countSmartPunctuationWork(() => _html(r'[\"x\"](u) `"y"`', defaults));
+      expect(work, (passes: 0, literalTables: 1));
+    });
+    test('a block with an escape and an unescaped quote records once', () {
+      final (_, ({int passes, int literalTables}) work) =
+          countSmartPunctuationWork(() => _html(r'\"a\" "b"', defaults));
+      expect(work, (passes: 1, literalTables: 1));
+    });
   });
 }
 
