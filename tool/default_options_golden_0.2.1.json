@@ -22,6 +22,10 @@
       "changelog": "A `<figure>` whose `<figcaption>` comes before or between its other content keeps the caption at that place in `toHtml()`, plain text, rendered text, find offsets, footnote numbering and `remoteImageAddresses` (Fixed).",
       "output": "<figure>\n<figcaption>Caption first</figcaption>\n<img src=\"a.png\" alt=\"A\">\n</figure>\n<p>After.</p>\n"
     },
+    "corpus/github/inputs/inline-kbd-bare-vs-attributed.md": {
+      "changelog": "A `<kbd>` start tag with attributes under `resolveHtml: false` parses to a `KbdInlineNode`, which the HTML export writes as `<kbd>` (Fixed).",
+      "output": "<p>Press <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd>.</p>\n"
+    },
     "corpus/github/inputs/superscript-spaces-and-brackets.md": {
       "changelog": "A single-tilde or caret span whose content holds whitespace is not a subscript or superscript in any preset; `MarkdownScriptRule.any` keeps the earlier reading (Changed).",
       "output": "<p>Caret x<sup>2</sup>, spaced ^a b^, bracketed x^[1]^, and undefined footnote [^missing]<sup>2</sup>.</p>\n"

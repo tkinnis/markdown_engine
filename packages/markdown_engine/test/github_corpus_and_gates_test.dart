@@ -3543,6 +3543,7 @@ final class ExtraTableNode extends TableNode {
             'corpus/extensions/figure-two-captions.md',
             'corpus/github/inputs/html-tag-set-figure-between.md',
             'corpus/github/inputs/html-tag-set-figure-first.md',
+            'corpus/github/inputs/inline-kbd-bare-vs-attributed.md',
             'corpus/github/inputs/superscript-spaces-and-brackets.md',
             'corpus/github/inputs/tilde-spaced-strikethrough.md',
             'corpus/spec/gfm_0.29.0_extensions.txt#18',

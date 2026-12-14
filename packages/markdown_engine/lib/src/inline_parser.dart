@@ -6005,7 +6005,7 @@ final class _InlineScanner {
     if (tagHint == 0x6B &&
         options.kbd &&
         !options.resolveHtml &&
-        _equalsAsciiIgnoreCase(rawHtml, '<kbd>')) {
+        _opensKeycap(rawHtml)) {
       final int closeKbd = _kbdClose.find(input, htmlEnd);
       if (closeKbd != -1) {
         final String inner = input.substring(htmlEnd, closeKbd);
@@ -6089,6 +6089,20 @@ final class _InlineScanner {
       alt: alt,
       span: span,
     );
+  }
+
+  /// Whether the raw tag [rawHtml] opens a keycap: a `kbd` start tag with a
+  /// `>` and no self-closing slash, whatever its attributes, read in place
+  /// by the tag cursor as [readHtmlTag] reads it. The keycap keeps none of
+  /// the attributes. The scanner reads keycaps only under
+  /// `resolveHtml: false`, so the cursor reads under the legacy profile.
+  bool _opensKeycap(String rawHtml) {
+    final HtmlTagCursor tag = _tagCursor..controlFree = resolver._controlFree;
+    return tag.start(rawHtml, 0) &&
+        !tag.isEnd &&
+        tag.nameIs('kbd') &&
+        tag.skipToEnd() >= 0 &&
+        !tag.selfClosingSlash;
   }
 
   /// The image the `<img>` tag [rawHtml] gives, read in place by the tag
@@ -9948,26 +9962,6 @@ bool _isBrTag(String rawHtml) {
     return true;
   }
   return i == len - 2 && rawHtml.codeUnitAt(i) == 0x2F;
-}
-
-bool _equalsAsciiIgnoreCase(String a, String b) {
-  if (a.length != b.length) {
-    return false;
-  }
-  for (int i = 0; i < a.length; i++) {
-    int ca = a.codeUnitAt(i);
-    int cb = b.codeUnitAt(i);
-    if (ca >= 0x41 && ca <= 0x5A) {
-      ca += 0x20;
-    }
-    if (cb >= 0x41 && cb <= 0x5A) {
-      cb += 0x20;
-    }
-    if (ca != cb) {
-      return false;
-    }
-  }
-  return true;
 }
 
 int _indexOfAsciiIgnoreCase(String haystack, String lowerNeedle, int start) {
