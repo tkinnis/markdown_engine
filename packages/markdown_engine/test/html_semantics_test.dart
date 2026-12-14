@@ -2681,5 +2681,176 @@ void main() {
         );
       }
     });
+
+    test('the parts keep source order in plain text, rendered text, '
+        'blockPathAt, rendered match offsets and remoteImageAddresses', () {
+      // Mutations that must turn this red:
+      // - the rendered-text walk visits the children before the caption, or
+      //   writes its separator only before a caption (a leading caption
+      //   runs into the child after it);
+      // - `FigureBlockNode.toPlainText` writes the caption last;
+      // - `collectRemoteImagesInto` walks the children before the caption.
+      const String imgA = '<img src="https://x.test/a.png" alt="a">';
+      const String imgB = '<img src="https://x.test/b.png" alt="b">';
+      const String imgC = '<img src="https://x.test/c.png" alt="c">';
+      const List<
+        ({String name, String figure, String text, List<String> images})
+      >
+      orders =
+          <({String name, String figure, String text, List<String> images})>[
+            (
+              name: 'caption first',
+              figure:
+                  '<figure>\n<figcaption>Cap $imgC</figcaption>\n$imgA\n'
+                  '<p>Body</p>\n</figure>\n',
+              text: 'Cap c\na\n\nBody',
+              images: <String>['https://x.test/c.png', 'https://x.test/a.png'],
+            ),
+            (
+              name: 'caption between',
+              figure:
+                  '<figure>\n$imgA\n<figcaption>Cap $imgC</figcaption>\n'
+                  '$imgB\n</figure>\n',
+              text: 'a\nCap c\nb',
+              images: <String>[
+                'https://x.test/a.png',
+                'https://x.test/c.png',
+                'https://x.test/b.png',
+              ],
+            ),
+          ];
+      for (final c in configurations) {
+        for (final o in orders) {
+          final String label = '${c.name}, ${o.name}';
+          final String source = '${c.wrapStart}${o.figure}${c.wrapEnd}';
+          final MarkdownDocument doc = engine.parse(source, options: c.options);
+          final HtmlBlockNode html = doc.blocks.single as HtmlBlockNode;
+          final FigureBlockNode figure =
+              html.resolvedBlocks.single as FigureBlockNode;
+          expect(figure.toPlainText(), o.text, reason: label);
+          final MarkdownRenderedText rendered = doc.renderedTextOf(html);
+          expect(rendered.text, o.text, reason: label);
+          expect(
+            doc.toPlainText(style: MarkdownTextStyle.rendered),
+            o.text,
+            reason: label,
+          );
+          final int capAt = rendered.text.indexOf('Cap');
+          expect(rendered.blockPathAt(capAt), <MarkdownBlockNode>[
+            html,
+            figure,
+          ], reason: '$label: the caption belongs to the figure itself');
+          expect(
+            rendered.inlineAt(capAt),
+            equals(figure.captionInlines.first),
+            reason: '$label: a match in the caption is the caption\'s text',
+          );
+          // The first child's image alt, `a`, starts the text or a line.
+          final int aAt = rendered.text.startsWith('a\n')
+              ? 0
+              : rendered.text.indexOf('\na\n') + 1;
+          expect(
+            rendered.blockPathAt(aAt).last,
+            figure.children.first,
+            reason: label,
+          );
+          expect(
+            rendered.inlineAt(aAt),
+            equals(
+              (figure.children.first as ParagraphNode).children
+                  .whereType<ImageNode>()
+                  .first,
+            ),
+            reason: '$label: a match in the first child is its image',
+          );
+          expect(
+            capAt < aAt,
+            o.name == 'caption first',
+            reason: '$label: rendered offsets keep source order',
+          );
+          // Under `.gfm()` raw HTML images are not remote image addresses;
+          // under the engine tag set the resolved figure's images are.
+          expect(
+            doc.remoteImageAddresses,
+            c.options.resolveHtml ? o.images : isEmpty,
+            reason: label,
+          );
+          // The export writes the HTML block's source, in source order.
+          expect(
+            doc.toHtml().indexOf('<figcaption>'),
+            o.name == 'caption first'
+                ? lessThan(doc.toHtml().indexOf('https://x.test/a.png'))
+                : greaterThan(doc.toHtml().indexOf('https://x.test/a.png')),
+            reason: label,
+          );
+        }
+      }
+    });
+
+    test('the export writes a caption that holds only an image, in source '
+        'order', () {
+      // Mutation that must turn this red: the export gates the caption on
+      // `caption != null` (the converter leaves `caption` null when the
+      // caption has no text, so the image is dropped).
+      final MarkdownOptions options = const MarkdownOptions.github().copyWith(
+        htmlTagSet: MarkdownHtmlTagSet.engine,
+      );
+      final MarkdownDocument doc = engine.parse(
+        '<div>\n<figure>\n<figcaption><img src="https://x.test/c.png" '
+        'alt=""></figcaption>\n<p>A</p>\n</figure>\n</div>\n',
+        options: options,
+      );
+      final HtmlBlockNode html = doc.blocks.single as HtmlBlockNode;
+      final FigureBlockNode figure =
+          html.resolvedBlocks.single as FigureBlockNode;
+      expect(figure.caption, isNull);
+      expect(figure.hasCaption, isTrue);
+      expect(
+        HtmlRenderer(options: options).render(html.resolvedBlocks),
+        '<figure>\n<figcaption><img src="https://x.test/c.png" alt="" />'
+        '</figcaption>\n<p>A</p>\n</figure>\n',
+      );
+    });
+
+    test('an element\'s anchor goes on the first part in source order', () {
+      // Mutation that must turn this red: prepend the anchor to
+      // `children.first` whatever the caption's position.
+      final MarkdownOptions options = const MarkdownOptions.github().copyWith(
+        htmlTagSet: MarkdownHtmlTagSet.engine,
+      );
+      FigureBlockNode anchored(String figure) {
+        final MarkdownDocument doc = engine.parse(
+          '<div>\n$figure</div>\n',
+          options: options,
+        );
+        final HtmlBlockNode html = doc.blocks.single as HtmlBlockNode;
+        return html.resolvedBlocks.single as FigureBlockNode;
+      }
+
+      bool startsWithAnchor(List<MarkdownInlineNode> inlines) =>
+          inlines.isNotEmpty &&
+          inlines.first is AnchorInlineNode &&
+          (inlines.first as AnchorInlineNode).id == 'f';
+
+      final FigureBlockNode leading = anchored(
+        '<figure id="f">\n<figcaption>Cap</figcaption>\n<p>A</p>\n</figure>\n',
+      );
+      expect(leading.captionPosition, 0);
+      expect(startsWithAnchor(leading.captionInlines), isTrue);
+      expect(
+        startsWithAnchor((leading.children.first as ParagraphNode).children),
+        isFalse,
+      );
+
+      final FigureBlockNode trailing = anchored(
+        '<figure id="f">\n<p>A</p>\n<figcaption>Cap</figcaption>\n</figure>\n',
+      );
+      expect(trailing.captionPosition, 1);
+      expect(startsWithAnchor(trailing.captionInlines), isFalse);
+      expect(
+        startsWithAnchor((trailing.children.first as ParagraphNode).children),
+        isTrue,
+      );
+    });
   });
 }

@@ -2444,4 +2444,214 @@ Line 2</figcaption>
       }
     });
   });
+
+  group('figure parts in source order', () {
+    const MarkdownEngine defaultEngine = MarkdownEngine();
+    const String imgA = '<img src="https://x.test/a.png" alt="a" />';
+    const String imgB = '<img src="https://x.test/b.png" alt="b" />';
+    const String imgC = '<img src="https://x.test/c.png" alt="c" />';
+
+    const List<
+      ({
+        String name,
+        String source,
+        String html,
+        String text,
+        List<String> images,
+      })
+    >
+    cases =
+        <
+          ({
+            String name,
+            String source,
+            String html,
+            String text,
+            List<String> images,
+          })
+        >[
+          (
+            name: 'caption first',
+            source:
+                '<figure>\n\n'
+                '<figcaption>Cap ![c](https://x.test/c.png)</figcaption>\n\n'
+                '![a](https://x.test/a.png)\n\nBody\n\n</figure>\n',
+            html:
+                '<figure>\n<figcaption>Cap $imgC</figcaption>\n'
+                '<p>$imgA</p>\n<p>Body</p>\n</figure>\n',
+            text: 'Cap c\na\n\nBody',
+            images: <String>['https://x.test/c.png', 'https://x.test/a.png'],
+          ),
+          (
+            name: 'caption between',
+            source:
+                '<figure>\n\n![a](https://x.test/a.png)\n\n'
+                '<figcaption>Cap ![c](https://x.test/c.png)</figcaption>\n\n'
+                '![b](https://x.test/b.png)\n\n</figure>\n',
+            html:
+                '<figure>\n<p>$imgA</p>\n<figcaption>Cap $imgC</figcaption>\n'
+                '<p>$imgB</p>\n</figure>\n',
+            text: 'a\nCap c\nb',
+            images: <String>[
+              'https://x.test/a.png',
+              'https://x.test/c.png',
+              'https://x.test/b.png',
+            ],
+          ),
+          (
+            name: 'caption last',
+            source:
+                '<figure>\n\n![a](https://x.test/a.png)\n\n'
+                '<figcaption>Cap ![c](https://x.test/c.png)</figcaption>\n\n'
+                '</figure>\n',
+            html:
+                '<figure>\n<p>$imgA</p>\n<figcaption>Cap $imgC</figcaption>\n'
+                '</figure>\n',
+            text: 'a\nCap c',
+            images: <String>['https://x.test/a.png', 'https://x.test/c.png'],
+          ),
+        ];
+
+    test('toHtml, plain text, rendered text and remoteImageAddresses follow '
+        'source order', () {
+      // Mutations that must turn this red:
+      // - the export, the plain text or the rendered text visits the children
+      //   before the caption (a leading or middle caption moves last);
+      // - `collectRemoteImagesInto` walks the children before the caption
+      //   (the caption's image address moves last);
+      // - the rendered text writes its separator only before a caption (a
+      //   leading caption runs into the child after it).
+      for (final c in cases) {
+        final MarkdownDocument doc = defaultEngine.parse(c.source);
+        final FigureBlockNode figure = doc.blocks.single as FigureBlockNode;
+        expect(doc.toHtml(), c.html, reason: c.name);
+        expect(figure.toPlainText(), c.text, reason: c.name);
+        expect(doc.toPlainText(), c.text, reason: c.name);
+        expect(
+          doc.toPlainText(style: MarkdownTextStyle.rendered),
+          c.text,
+          reason: c.name,
+        );
+        expect(doc.renderedTextOf(figure).text, c.text, reason: c.name);
+        expect(doc.remoteImageAddresses, c.images, reason: c.name);
+      }
+    });
+
+    test('blockPathAt and the source offsets of rendered matches follow '
+        'source order', () {
+      // Mutation that must turn this red: the rendered-text walk visits the
+      // children before the caption (the offset of `Cap` lands in a child,
+      // and the child's offset in the caption).
+      for (final c in cases) {
+        final MarkdownDocument doc = defaultEngine.parse(c.source);
+        final FigureBlockNode figure = doc.blocks.single as FigureBlockNode;
+        final MarkdownRenderedText rendered = doc.renderedTextOf(figure);
+        final int capAt = rendered.text.indexOf('Cap');
+        expect(capAt, c.text.indexOf('Cap'), reason: c.name);
+        expect(rendered.blockPathAt(capAt), <MarkdownBlockNode>[
+          figure,
+        ], reason: '${c.name}: the caption belongs to the figure itself');
+        expect(
+          rendered.inlineAt(capAt),
+          same(figure.captionInlines.first),
+          reason: '${c.name}: a match in the caption is the caption\'s text',
+        );
+        // The first child's image alt, `a`, starts the text or a line.
+        final int aAt = rendered.text.startsWith('a\n')
+            ? 0
+            : rendered.text.indexOf('\na\n') + 1;
+        final List<MarkdownBlockNode> aPath = rendered.blockPathAt(aAt);
+        expect(aPath, hasLength(2), reason: c.name);
+        expect(aPath.last, figure.children.first, reason: c.name);
+        expect(
+          rendered.inlineAt(aAt)!.span.startOffset,
+          c.source.indexOf('![a]'),
+          reason: '${c.name}: a match in the first child maps to its source',
+        );
+        expect(
+          capAt < aAt,
+          c.source.indexOf('Cap') < c.source.indexOf('![a]'),
+          reason: '${c.name}: rendered offsets keep source order',
+        );
+      }
+    });
+
+    test('footnote numbers follow source order across the caption and the '
+        'children', () {
+      // Mutation that must turn this red: resolve the caption inlines before
+      // the children (the caption's reference takes number 1 whatever its
+      // place).
+      final MarkdownDocument last = defaultEngine.parse(
+        '<figure>\n\nBody[^a]\n\n<figcaption>Cap[^b]</figcaption>\n\n'
+        '</figure>\n\n[^a]: A.\n[^b]: B.\n',
+      );
+      final FigureBlockNode lastFigure = last.blocks.first as FigureBlockNode;
+      expect(lastFigure.toPlainText(), 'Body[1]\nCap[2]');
+      expect(
+        last.footnotes.map((FootnoteDefinitionNode f) => f.label),
+        <String>['a', 'b'],
+      );
+      final MarkdownDocument first = defaultEngine.parse(
+        '<figure>\n\n<figcaption>Cap[^b]</figcaption>\n\nBody[^a]\n\n'
+        '</figure>\n\n[^a]: A.\n[^b]: B.\n',
+      );
+      final FigureBlockNode firstFigure = first.blocks.first as FigureBlockNode;
+      expect(firstFigure.toPlainText(), 'Cap[1]\nBody[2]');
+      expect(
+        first.footnotes.map((FootnoteDefinitionNode f) => f.label),
+        <String>['b', 'a'],
+      );
+    });
+
+    test('an empty caption takes no separator in plain or rendered text', () {
+      final MarkdownDocument doc = defaultEngine.parse(
+        '<figure>\n\n![a](https://x.test/a.png)\n\n<figcaption></figcaption>'
+        '\n\n![b](https://x.test/b.png)\n\n</figure>\n',
+      );
+      final FigureBlockNode figure = doc.blocks.single as FigureBlockNode;
+      expect(figure.captionPosition, 1);
+      expect(figure.toPlainText(), 'a\n\nb');
+      expect(doc.renderedTextOf(figure).text, 'a\n\nb');
+    });
+
+    test('a part that writes no rendered text takes no separator beside the '
+        'caption', () {
+      // Mutation that must turn this red: the rendered text writes the
+      // separator before every part after the first (`_emitRun(sep)` then the
+      // part) in place of `_writeWithTentativeSep`, so an HTML comment beside
+      // the caption leaves `Cap\n\n\nBody` and `One\n\n\nCap`.
+      for (final ({String name, String source, String text}) c
+          in const <({String name, String source, String text})>[
+            (
+              name: 'a comment after a leading caption',
+              source:
+                  '<figure>\n\n<figcaption>Cap</figcaption>\n\n<!-- c -->\n\n'
+                  'Body\n\n</figure>\n',
+              text: 'Cap\nBody',
+            ),
+            (
+              name: 'a comment before a trailing caption',
+              source:
+                  '<figure>\n\nOne\n\n<!-- c -->\n\n'
+                  '<figcaption>Cap</figcaption>\n\n</figure>\n',
+              text: 'One\nCap',
+            ),
+          ]) {
+        final MarkdownDocument doc = defaultEngine.parse(c.source);
+        final FigureBlockNode figure = doc.blocks.single as FigureBlockNode;
+        expect(figure.children, hasLength(2), reason: c.name);
+        expect(
+          figure.children.whereType<HtmlBlockNode>(),
+          hasLength(1),
+          reason: '${c.name}: the comment is a child that writes no text',
+        );
+        expect(doc.renderedTextOf(figure).text, c.text, reason: c.name);
+        expect(
+          doc.toPlainText(style: MarkdownTextStyle.rendered),
+          c.text,
+          reason: c.name,
+        );
+      }
+    });
+  });
 }

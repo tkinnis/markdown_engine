@@ -2644,39 +2644,76 @@ final class _InlineResolver {
     _CarryContext? carry,
     MarkdownBlockNode? prev,
   ) {
+    // The parts resolve in source order (the children before the caption,
+    // the caption, the children after it), so footnote numbers, heading
+    // slugs and budgeted link expansion follow the source.
     final String? cap = raw.captionRaw;
+    final List<RawBlock> rawChildren = raw.children;
+    final int count = rawChildren.length;
+    final int position = _rawFigureCaptionPosition(raw);
+    final List<MarkdownBlockNode>? prevChildren = prev == null
+        ? null
+        : rawFigureChildren(prev as FigureBlockNode);
+    List<MarkdownBlockNode> resolveChildren(int start, int end) {
+      if (start == 0 && end == count) {
+        return prevChildren == null
+            ? _resolveBlockListFresh(rawChildren)
+            : _resolveBlockList(rawChildren, carry, prevChildren);
+      }
+      final List<RawBlock> slice = rawChildren.sublist(start, end);
+      return prevChildren == null
+          ? _resolveBlockListFresh(slice)
+          : _resolveBlockList(slice, carry, prevChildren.sublist(start, end));
+    }
+
+    List<MarkdownBlockNode> before = emptyFrozenBlockList;
+    bool beforeKept = true;
+    if (position > 0) {
+      before = resolveChildren(0, position);
+      beforeKept = _carryKept;
+    }
     final TagBodySlice? capBody = raw.captionBody;
-    final List<MarkdownInlineNode> capInlines = cap == null || capBody == null
-        ? emptyFrozenInlineList
-        : _resolveInline(
-            cap,
-            raw.span,
-            carry,
-            capBody.mapBase,
-            capBody.mapSegs,
-          );
+    final List<MarkdownInlineNode> capInlines;
+    bool capKept = true;
+    if (cap == null || capBody == null) {
+      capInlines = emptyFrozenInlineList;
+    } else {
+      capInlines = _resolveInline(
+        cap,
+        raw.span,
+        carry,
+        capBody.mapBase,
+        capBody.mapSegs,
+      );
+      capKept = _carryKept;
+    }
+    List<MarkdownBlockNode> after = emptyFrozenBlockList;
+    bool afterKept = true;
+    if (position < count) {
+      after = resolveChildren(position, count);
+      afterKept = _carryKept;
+    }
+    final List<MarkdownBlockNode> children = after.isEmpty
+        ? before
+        : before.isEmpty
+        ? after
+        : freezeFreshList(<MarkdownBlockNode>[...before, ...after]);
     if (prev == null) {
       return createFrozenFigureBlockNode(
         blockId: raw.blockId,
         span: raw.span,
-        children: _resolveBlockListFresh(raw.children),
+        children: children,
         caption: cap == null ? null : _extractPlainText(capInlines),
         captionInlines: capInlines,
         captionIndex: _rawFigureCaptionIndex(raw),
       );
     }
-    final bool capKept = cap == null || _carryKept;
-    final List<MarkdownBlockNode> ch = _resolveBlockList(
-      raw.children,
-      carry,
-      rawFigureChildren(prev as FigureBlockNode),
-    );
-    final bool keepId = capKept && _carryKept;
+    final bool keepId = beforeKept && capKept && afterKept;
     _carryKept = keepId;
     return createFrozenFigureBlockNode(
       blockId: prev.blockId,
       span: raw.span,
-      children: ch,
+      children: children,
       caption: cap == null ? null : _extractPlainText(capInlines),
       captionInlines: capInlines,
       captionIndex: _rawFigureCaptionIndex(raw),

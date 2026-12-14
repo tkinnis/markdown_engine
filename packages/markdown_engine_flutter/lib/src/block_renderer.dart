@@ -11,6 +11,7 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart'
     show
         forEachActiveTableCell,
+        forEachFigurePart,
         htmlBlockResolutionOptions,
         rawAlignedAnchorId,
         rawDetailsHasSummaryElement,
@@ -4347,6 +4348,26 @@ Widget _buildAlignedBlock(
   return alignedWidget;
 }
 
+/// Whether any block of [run] draws: a block takes room unless
+/// [isVisuallyEmptyBlock] holds for it.
+bool _figureRunDraws(
+  List<MarkdownBlockNode> run,
+  MarkdownOptions? fallbackOptions,
+) {
+  for (int i = 0; i < run.length; i++) {
+    final MarkdownBlockNode block = run[i];
+    if (!_canBeVisuallyEmpty(block, false) ||
+        !isVisuallyEmptyBlock(
+          block,
+          showFrontmatter: false,
+          fallbackOptions: fallbackOptions,
+        )) {
+      return true;
+    }
+  }
+  return false;
+}
+
 Widget _buildFigureBlock(
   BuildContext context,
   FigureBlockNode node,
@@ -4362,7 +4383,83 @@ Widget _buildFigureBlock(
       : (node.caption != null && node.caption!.isNotEmpty
             ? <MarkdownInlineNode>[TextNode(node.caption!)]
             : const <MarkdownInlineNode>[]);
+  final List<MarkdownBlockNode> children = node.children;
+  if (captionNodes.isEmpty) {
+    return _buildFigureCard(chrome, theme, <Widget>[
+      _buildBlockColumn(
+        context,
+        children,
+        figureContext,
+        crossAxisAlignment: CrossAxisAlignment.center,
+      ),
+    ]);
+  }
 
+  // The parts draw in source order: the children before the caption, the
+  // caption, the children after it. The walk visits the stored children; the
+  // view builds the (possibly shifted) children at the same indices.
+  int split = children.length;
+  int visited = 0;
+  forEachFigurePart(
+    node,
+    onChild: (MarkdownBlockNode _) => visited++,
+    onCaption: () => split = visited,
+  );
+  final List<MarkdownBlockNode> before = split == children.length
+      ? children
+      : children.sublist(0, split);
+  final List<MarkdownBlockNode> after = split == children.length
+      ? const <MarkdownBlockNode>[]
+      : children.sublist(split);
+  final MarkdownOptions? fallbackOptions = renderContext.documentOptions;
+  final Widget gap = chrome.figureCaptionTopSpacing == 8.0
+      ? const SizedBox(height: 8.0)
+      : SizedBox(height: chrome.figureCaptionTopSpacing);
+  Widget column(List<MarkdownBlockNode> run) => _buildBlockColumn(
+    context,
+    run,
+    figureContext,
+    crossAxisAlignment: CrossAxisAlignment.center,
+  );
+
+  return _buildFigureCard(chrome, theme, <Widget>[
+    if (before.isNotEmpty) column(before),
+    // The caption gap sits between the caption and a part beside it that
+    // draws, never above a leading caption or below a trailing one.
+    if (_figureRunDraws(before, fallbackOptions)) gap,
+    buildFastOrRichInlineText(
+      context,
+      nodes: captionNodes,
+      baseStyle: theme
+          .bodyTextStyle(color: theme.muted)
+          .copyWith(
+            fontSize: theme.fontSize * chrome.figureCaptionFontScale,
+            fontStyle: FontStyle.italic,
+          ),
+      theme: theme,
+      delegates: renderContext.delegates,
+      urlPolicy: renderContext.urlPolicy,
+      controller: renderContext.controller,
+      textAlign: TextAlign.center,
+      remoteImagesApproved: renderContext.remoteImagesApproved,
+      onRequestLoadRemoteImages: renderContext.onRequestLoadRemoteImages,
+      environment: renderContext.environment,
+      positionSpan: renderContext.inlinePositionSpan,
+      resolveHtml: renderContext.resolveHtml,
+      softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
+      selectionToken: _selectionTokenOf(node, renderContext),
+    ),
+    if (_figureRunDraws(after, fallbackOptions)) gap,
+    if (after.isNotEmpty) column(after),
+  ]);
+}
+
+/// The bordered card a figure draws its [parts] in, top to bottom.
+Widget _buildFigureCard(
+  MarkdownChromeMetrics chrome,
+  MarkdownThemeData theme,
+  List<Widget> parts,
+) {
   return Container(
     width: double.infinity,
     padding: chrome.figurePadding == 12.0
@@ -4375,41 +4472,7 @@ Widget _buildFigureBlock(
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.center,
       mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        _buildBlockColumn(
-          context,
-          node.children,
-          figureContext,
-          crossAxisAlignment: CrossAxisAlignment.center,
-        ),
-        if (captionNodes.isNotEmpty) ...<Widget>[
-          chrome.figureCaptionTopSpacing == 8.0
-              ? const SizedBox(height: 8.0)
-              : SizedBox(height: chrome.figureCaptionTopSpacing),
-          buildFastOrRichInlineText(
-            context,
-            nodes: captionNodes,
-            baseStyle: theme
-                .bodyTextStyle(color: theme.muted)
-                .copyWith(
-                  fontSize: theme.fontSize * chrome.figureCaptionFontScale,
-                  fontStyle: FontStyle.italic,
-                ),
-            theme: theme,
-            delegates: renderContext.delegates,
-            urlPolicy: renderContext.urlPolicy,
-            controller: renderContext.controller,
-            textAlign: TextAlign.center,
-            remoteImagesApproved: renderContext.remoteImagesApproved,
-            onRequestLoadRemoteImages: renderContext.onRequestLoadRemoteImages,
-            environment: renderContext.environment,
-            positionSpan: renderContext.inlinePositionSpan,
-            resolveHtml: renderContext.resolveHtml,
-            softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
-            selectionToken: _selectionTokenOf(node, renderContext),
-          ),
-        ],
-      ],
+      children: parts,
     ),
   );
 }

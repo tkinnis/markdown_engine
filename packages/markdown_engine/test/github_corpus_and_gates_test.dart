@@ -3494,6 +3494,8 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
           unorderedEquals(<String>[
             'corpus/extensions/definition_list_bodies.md',
             'corpus/extensions/figure-two-captions.md',
+            'corpus/github/inputs/html-tag-set-figure-between.md',
+            'corpus/github/inputs/html-tag-set-figure-first.md',
           ]),
         );
 

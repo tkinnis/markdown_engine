@@ -3563,13 +3563,16 @@ final class MarkdownThemeData {
     css.writeln('  text-align: center;');
     css.writeln('}');
     css.writeln('figcaption {');
-    css.writeln('  margin-top: ${_cssPx(cm.figureCaptionTopSpacing)};');
     css.writeln('  color: var(--md-muted);');
     css.writeln(
       '  font-size: ${_cssPx(fontSize * cm.figureCaptionFontScale)};',
     );
     css.writeln('  font-style: italic;');
     css.writeln('}');
+    // The caption gap sits on each side the caption meets content.
+    final String captionGap = _cssPx(cm.figureCaptionTopSpacing);
+    css.writeln('figcaption:not(:first-child) { margin-top: $captionGap; }');
+    css.writeln('figcaption:not(:last-child) { margin-bottom: $captionGap; }');
 
     css.writeln('dl { margin: 0 0 ${_cssPx(blockSpacing)}; }');
     css.writeln('dt { font-weight: ${definitionTermFontWeight.value}; }');

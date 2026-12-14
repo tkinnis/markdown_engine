@@ -686,28 +686,44 @@ final class _RenderedTextAstBuilder {
       case FigureBlockNode():
         final int nextOffD = offD + rawFigureChildOffsetDelta(block);
         final int nextLineD = lineD + rawFigureChildLineDelta(block);
-        final int beforeBody = _renderedLen;
-        _writeBlockList(rawFigureChildren(block), nextOffD, nextLineD);
-        final bool hadBody = _renderedLen > beforeBody;
         final List<MarkdownInlineNode> capInlines = rawFigureCaptionInlines(
           block,
         );
         final String? cap = block.caption;
-        if (capInlines.isNotEmpty || (cap != null && cap.isNotEmpty)) {
-          void writeCaption() {
-            if (capInlines.isNotEmpty) {
-              _writeInlines(capInlines, nextOffD, nextLineD);
-            } else {
-              _emitRun(cap!);
-            }
-          }
-
-          if (hadBody) {
-            _writeWithTentativeSep('\n', writeCaption);
+        // Two adjacent parts that both write text are joined: two children
+        // with `\n\n`, a child and the caption with `\n`.
+        bool wroteAny = false;
+        bool lastWasCaption = false;
+        void writePart(void Function() write, {required bool isCaption}) {
+          final int before = _renderedLen;
+          if (!wroteAny) {
+            write();
           } else {
-            writeCaption();
+            _writeWithTentativeSep(
+              isCaption || lastWasCaption ? '\n' : '\n\n',
+              write,
+            );
+          }
+          if (_renderedLen > before) {
+            wroteAny = true;
+            lastWasCaption = isCaption;
           }
         }
+
+        forEachFigurePart(
+          block,
+          onChild: (MarkdownBlockNode child) => writePart(
+            () => _writeBlock(child, nextOffD, nextLineD),
+            isCaption: false,
+          ),
+          onCaption: () => writePart(() {
+            if (capInlines.isNotEmpty) {
+              _writeInlines(capInlines, nextOffD, nextLineD);
+            } else if (cap != null && cap.isNotEmpty) {
+              _emitRun(cap);
+            }
+          }, isCaption: true),
+        );
       case DefinitionListNode():
         final int nextOffD = offD + rawDefinitionListChildOffsetDelta(block);
         final int nextLineD = lineD + rawDefinitionListChildLineDelta(block);

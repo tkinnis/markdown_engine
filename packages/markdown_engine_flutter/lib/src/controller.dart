@@ -30,6 +30,7 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart'
     show
         blockContentEquals,
+        forEachFigurePart,
         rawAlignedAnchorId,
         rawAnchorHasExplicitId,
         rawLinkAnchorId,
@@ -3076,10 +3077,34 @@ final class MarkdownController extends ChangeNotifier {
         }
         return within(block.children);
       case FigureBlockNode():
-        if (_inlinesMatchAnchor(block.captionInlines, key)) {
-          return self;
-        }
-        return within(block.children);
+        // The parts are searched in source order, so the first part that
+        // defines the anchor answers. The walk visits the stored children;
+        // the path holds the figure's children at the same indices.
+        final List<MarkdownBlockNode> children = block.children;
+        List<MarkdownBlockNode>? found;
+        int index = 0;
+        forEachFigurePart(
+          block,
+          onChild: (MarkdownBlockNode _) {
+            final MarkdownBlockNode child = children[index++];
+            if (found == null) {
+              final List<MarkdownBlockNode>? path = _anchorPathInBlock(
+                child,
+                key,
+              );
+              if (path != null) {
+                found = <MarkdownBlockNode>[block, ...path];
+              }
+            }
+          },
+          onCaption: () {
+            if (found == null &&
+                _inlinesMatchAnchor(block.captionInlines, key)) {
+              found = self;
+            }
+          },
+        );
+        return found;
       case DefinitionListNode():
         for (final DefinitionGroup g in block.groups) {
           if (_inlinesMatchAnchor(g.term, key)) {

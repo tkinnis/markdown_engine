@@ -5530,10 +5530,31 @@ final class _HtmlAstBuilder {
           span: block.span,
         );
       case FigureBlockNode():
+        // The anchor goes on the first part in source order: the caption
+        // when it leads, else the first child; the other part takes it when
+        // the first cannot.
         final List<MarkdownBlockNode> children = rawFigureChildren(block);
         final List<MarkdownInlineNode> capInlines = rawFigureCaptionInlines(
           block,
         );
+        final String? captionText = block.caption;
+        final bool captionTakesAnchor =
+            capInlines.isNotEmpty ||
+            (captionText != null && captionText.isNotEmpty);
+        FigureBlockNode anchorOnCaption() => rebindFrozenFigure(
+          block,
+          children: children,
+          captionInlines: _freezeInlines(<MarkdownInlineNode>[
+            anchor,
+            if (capInlines.isNotEmpty)
+              ...capInlines
+            else
+              TextNode(captionText!),
+          ]),
+        );
+        if (captionTakesAnchor && block.captionPosition == 0) {
+          return anchorOnCaption();
+        }
         if (children.isNotEmpty) {
           final MarkdownBlockNode? first = _prependAnchorToBlock(
             children.first,
@@ -5551,21 +5572,7 @@ final class _HtmlAstBuilder {
             );
           }
         }
-        if (capInlines.isNotEmpty ||
-            (block.caption != null && block.caption!.isNotEmpty)) {
-          final List<MarkdownInlineNode> caption = capInlines.isNotEmpty
-              ? capInlines
-              : <MarkdownInlineNode>[TextNode(block.caption!)];
-          return rebindFrozenFigure(
-            block,
-            children: children,
-            captionInlines: _freezeInlines(<MarkdownInlineNode>[
-              anchor,
-              ...caption,
-            ]),
-          );
-        }
-        return null;
+        return captionTakesAnchor ? anchorOnCaption() : null;
       case DetailsBlockNode():
         final List<MarkdownInlineNode> rawSummary = rawDetailsSummaryInlines(
           block,

@@ -2742,7 +2742,9 @@ Body
       () {
         // Mutations that must fail this test: writing the bracket rule on
         // `.footnote-ref a`; writing the inline-code rule as `code {` alone;
-        // writing a literal weight for `dt` while the shared constant changes.
+        // writing a literal weight for `dt` while the shared constant changes;
+        // keeping only the caption's `margin-top` (a caption that leads its
+        // figure takes a gap above it and none below).
         const MarkdownThemeData theme = MarkdownThemeData.light(
           listMetrics: MarkdownListMetrics(
             unorderedMarkerWidth: 20.0,
@@ -2812,6 +2814,27 @@ Body
         expect(
           _cssRuleBody(css, 'tbody td'),
           contains('font-weight: ${bodyRunFontWeight.value};'),
+        );
+
+        // The caption gap sits on each side the caption meets content.
+        final String captionCss = const MarkdownThemeData.light(
+          chromeMetrics: MarkdownChromeMetrics(figureCaptionTopSpacing: 10.0),
+        ).toCss();
+        expect(
+          _cssRuleBody(captionCss, 'figcaption:not(:first-child)'),
+          <String>['margin-top: 10px;'],
+        );
+        expect(
+          _cssRuleBody(captionCss, 'figcaption:not(:last-child)'),
+          <String>['margin-bottom: 10px;'],
+        );
+        expect(
+          _cssRuleBody(
+            captionCss,
+            'figcaption',
+          ).where((String d) => d.startsWith('margin')),
+          isEmpty,
+          reason: 'the caption carries no margin on a side with no content',
         );
       },
     );

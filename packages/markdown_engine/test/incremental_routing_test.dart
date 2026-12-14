@@ -2165,67 +2165,256 @@ line2[^a]](https://example.com/i.png)
     );
 
     test(
-      'resolves carried outside-window figure captions before figure children for footnotes, heading slugs, and maxOutputBytes',
+      'resolves carried outside-window figures in source order for footnotes, heading slugs, and maxOutputBytes',
       () {
-        // Mutation: resolve RawFigureBlock.children before RawFigureBlock.captionRaw on carried outside-window figures (maintaining a separate carry resolution order from _resolveFigureBlock) — inverting footnote citation numbering, deduplicated heading slugs, contentIdentity, and maxOutputBytes reference expansion.
-        const String s0 =
-            '<figure>\n\n# Intro[^a]\n\n<figcaption>Cap[^b]</figcaption>\n\n</figure>\n\n# Intro1\n\n[^a]: Alpha.\n';
-        final MarkdownDocument d0 = engine.parse(s0);
-        final FigureBlockNode fig0 = d0.blocks[0] as FigureBlockNode;
-        final HeadingNode fig0H = fig0.children.single as HeadingNode;
-        final HeadingNode d0H1 = d0.blocks[1] as HeadingNode;
-        expect(fig0.caption, equals('Cap[^b]'));
-        expect(fig0H.text, equals('Intro[1]'));
-        expect(fig0H.slug, equals('intro1'));
-        expect(d0H1.slug, equals('intro1-1'));
-        fig0.contentHash;
-        fig0H.contentHash;
-        d0H1.contentHash;
-
+        // Mutations: resolve RawFigureBlock.captionRaw before every child of a
+        // carried outside-window figure (the caption-last figure's caption
+        // takes footnote 1, its heading becomes Intro[2] with the slug
+        // intro2, and the budget expands the caption's reference link before
+        // the body's), or resolve every child before the caption (the
+        // caption-first figure's heading takes footnote 1 and the slug
+        // intro1, and the budget expands the body's link first).
         const String appendedFn = '[^b]: Beta.\n';
-        const String s1 = '$s0$appendedFn';
-        const MarkdownTextEdit appendEdit = MarkdownTextEdit(
-          startOffset: s0.length,
-          oldEndOffset: s0.length,
-          newEndOffset: s1.length,
+        const String lastS0 =
+            '<figure>\n\n# Intro[^a]\n\n<figcaption>Cap[^b]</figcaption>\n\n</figure>\n\n# Intro1\n\n[^a]: Alpha.\n';
+        final MarkdownDocument lastD0 = engine.parse(lastS0);
+        final FigureBlockNode lastFig0 = lastD0.blocks[0] as FigureBlockNode;
+        final HeadingNode lastFig0H = lastFig0.children.single as HeadingNode;
+        final HeadingNode lastD0H1 = lastD0.blocks[1] as HeadingNode;
+        expect(lastFig0.captionPosition, equals(1));
+        expect(lastFig0.caption, equals('Cap[^b]'));
+        expect(lastFig0H.text, equals('Intro[1]'));
+        expect(lastFig0H.slug, equals('intro1'));
+        expect(lastD0H1.slug, equals('intro1-1'));
+        lastFig0.contentHash;
+        lastFig0H.contentHash;
+        lastD0H1.contentHash;
+
+        const String lastS1 = '$lastS0$appendedFn';
+        final IncrementalParseResult lastR1 = parser.parseIncremental(
+          lastS1,
+          previousDocument: lastD0,
+          edit: const MarkdownTextEdit(
+            startOffset: lastS0.length,
+            oldEndOffset: lastS0.length,
+            newEndOffset: lastS1.length,
+          ),
         );
-        final IncrementalParseResult r1 = parser.parseIncremental(
-          s1,
-          previousDocument: d0,
-          edit: appendEdit,
-        );
-        expect(fellBackToFullParse(r1), isTrue);
-        final FigureBlockNode fig1 = r1.document.blocks[0] as FigureBlockNode;
-        final HeadingNode fig1H = fig1.children.single as HeadingNode;
-        final HeadingNode r1H1 = r1.document.blocks[1] as HeadingNode;
-        expect(fig1.blockId, equals(fig0.blockId));
-        expect(fig1H.blockId, equals(fig0H.blockId));
-        expect(r1H1.blockId, equals(d0H1.blockId));
-        expect(fig1.caption, equals('Cap[1]'));
-        expect(fig1H.text, equals('Intro[2]'));
-        expect(fig1H.slug, equals('intro2'));
-        expect(r1H1.text, equals('Intro1'));
-        expect(r1H1.slug, equals('intro1'));
-        expect(identical(fig1.contentIdentity, fig0.contentIdentity), isFalse);
+        expect(fellBackToFullParse(lastR1), isTrue);
+        final FigureBlockNode lastFig1 =
+            lastR1.document.blocks[0] as FigureBlockNode;
+        final HeadingNode lastFig1H = lastFig1.children.single as HeadingNode;
+        final HeadingNode lastR1H1 = lastR1.document.blocks[1] as HeadingNode;
+        expect(lastFig1.blockId, equals(lastFig0.blockId));
+        expect(lastFig1H.blockId, equals(lastFig0H.blockId));
+        expect(lastR1H1.blockId, equals(lastD0H1.blockId));
+        expect(lastFig1H.text, equals('Intro[1]'));
+        expect(lastFig1H.slug, equals('intro1'));
+        expect(lastFig1.caption, equals('Cap[2]'));
+        expect(lastR1H1.text, equals('Intro1'));
+        expect(lastR1H1.slug, equals('intro1-1'));
         expect(
-          identical(fig1H.contentIdentity, fig0H.contentIdentity),
+          identical(lastFig1.contentIdentity, lastFig0.contentIdentity),
           isFalse,
         );
-        expect(identical(r1H1.contentIdentity, d0H1.contentIdentity), isFalse);
-        expect(blockContentEquals(r1H1, d0H1), isFalse);
-        final MarkdownDocument full1 = engine.parse(s1);
+        final MarkdownDocument lastFull1 = engine.parse(lastS1);
         _assertFullDocumentParity(
-          r1.document,
-          full1,
-          reason: 'figure-caption-before-children-footnote-hinted',
+          lastR1.document,
+          lastFull1,
+          reason: 'figure-caption-last-source-order-footnote-hinted',
         );
         _assertFullDocumentParity(
-          parser.parseIncremental(s1, previousDocument: d0).document,
-          full1,
-          reason: 'figure-caption-before-children-footnote-unhinted',
+          parser.parseIncremental(lastS1, previousDocument: lastD0).document,
+          lastFull1,
+          reason: 'figure-caption-last-source-order-footnote-unhinted',
         );
 
-        // 2. Under maxOutputBytes: 80, carried outside-window <figure> expands <figcaption> before body children.
+        const String firstS0 =
+            '<figure>\n\n<figcaption>Cap[^b]</figcaption>\n\n# Intro[^a]\n\n</figure>\n\n# Intro2\n\n[^a]: Alpha.\n';
+        final MarkdownDocument firstD0 = engine.parse(firstS0);
+        final FigureBlockNode firstFig0 = firstD0.blocks[0] as FigureBlockNode;
+        final HeadingNode firstFig0H = firstFig0.children.single as HeadingNode;
+        final HeadingNode firstD0H1 = firstD0.blocks[1] as HeadingNode;
+        expect(firstFig0.captionPosition, equals(0));
+        expect(firstFig0H.text, equals('Intro[1]'));
+        expect(firstFig0H.slug, equals('intro1'));
+        expect(firstD0H1.slug, equals('intro2'));
+        firstFig0.contentHash;
+        firstFig0H.contentHash;
+        firstD0H1.contentHash;
+
+        const String firstS1 = '$firstS0$appendedFn';
+        final IncrementalParseResult firstR1 = parser.parseIncremental(
+          firstS1,
+          previousDocument: firstD0,
+          edit: const MarkdownTextEdit(
+            startOffset: firstS0.length,
+            oldEndOffset: firstS0.length,
+            newEndOffset: firstS1.length,
+          ),
+        );
+        expect(fellBackToFullParse(firstR1), isTrue);
+        final FigureBlockNode firstFig1 =
+            firstR1.document.blocks[0] as FigureBlockNode;
+        final HeadingNode firstFig1H = firstFig1.children.single as HeadingNode;
+        final HeadingNode firstR1H1 = firstR1.document.blocks[1] as HeadingNode;
+        expect(firstFig1.blockId, equals(firstFig0.blockId));
+        expect(firstFig1H.blockId, equals(firstFig0H.blockId));
+        expect(firstR1H1.blockId, equals(firstD0H1.blockId));
+        expect(firstFig1.caption, equals('Cap[1]'));
+        expect(firstFig1H.text, equals('Intro[2]'));
+        expect(firstFig1H.slug, equals('intro2'));
+        expect(firstR1H1.text, equals('Intro2'));
+        expect(firstR1H1.slug, equals('intro2-1'));
+        expect(
+          identical(firstFig1.contentIdentity, firstFig0.contentIdentity),
+          isFalse,
+        );
+        expect(
+          identical(firstFig1H.contentIdentity, firstFig0H.contentIdentity),
+          isFalse,
+        );
+        expect(
+          identical(firstR1H1.contentIdentity, firstD0H1.contentIdentity),
+          isFalse,
+        );
+        expect(blockContentEquals(firstR1H1, firstD0H1), isFalse);
+        final MarkdownDocument firstFull1 = engine.parse(firstS1);
+        _assertFullDocumentParity(
+          firstR1.document,
+          firstFull1,
+          reason: 'figure-caption-first-source-order-footnote-hinted',
+        );
+        _assertFullDocumentParity(
+          parser.parseIncremental(firstS1, previousDocument: firstD0).document,
+          firstFull1,
+          reason: 'figure-caption-first-source-order-footnote-unhinted',
+        );
+
+        // One part of a carried figure changes while the others keep their
+        // text. Mutations that must turn this red:
+        // - the figure keeps its content identity from the caption and the
+        //   run after it alone (`beforeKept` left out of `keepId`): the
+        //   caption-last figure's body gains its number, yet the figure keeps
+        //   prev's contentIdentity and its stale contentHash;
+        // - the same with the run after the caption left out (`afterKept`
+        //   left out of `keepId`): the caption-first figure's body changes
+        //   under a kept identity;
+        // - each run of children is paired with prev's children from index 0
+        //   (`prevChildren` in place of `prevChildren.sublist(start, end)`):
+        //   the caption-between figure's `Two` takes `One`'s blockId, so two
+        //   children share one id.
+        for (final ({
+              String name,
+              String s0,
+              String append,
+              List<String> body,
+              String caption,
+            })
+            part
+            in const <
+              ({
+                String name,
+                String s0,
+                String append,
+                List<String> body,
+                String caption,
+              })
+            >[
+              (
+                name: 'caption-last-body-only',
+                s0: '<figure>\n\nBody[^a]\n\n<figcaption>Cap</figcaption>\n\n</figure>\n\nTail\n',
+                append: '\n[^a]: A.\n',
+                body: <String>['Body[1]'],
+                caption: 'Cap',
+              ),
+              (
+                name: 'caption-first-after-only',
+                s0: '<figure>\n\n<figcaption>Cap</figcaption>\n\nBody[^a]\n\n</figure>\n\nTail\n',
+                append: '\n[^a]: A.\n',
+                body: <String>['Body[1]'],
+                caption: 'Cap',
+              ),
+              (
+                name: 'caption-between',
+                s0: '<figure>\n\nOne[^a]\n\n<figcaption>Cap[^b]</figcaption>\n\nTwo[^c]\n\n</figure>\n\nTail\n\n[^a]: A.\n\n[^c]: C.\n',
+                append: '\n[^b]: B.\n',
+                body: <String>['One[1]', 'Two[3]'],
+                caption: 'Cap[2]',
+              ),
+            ]) {
+          final MarkdownDocument partD0 = engine.parse(part.s0);
+          final FigureBlockNode partFig0 = partD0.blocks[0] as FigureBlockNode;
+          partFig0.contentHash;
+          for (final MarkdownBlockNode child in partFig0.children) {
+            child.contentHash;
+          }
+          final String partS1 = '${part.s0}${part.append}';
+          final FigureBlockNode partFull1 =
+              engine.parse(partS1).blocks[0] as FigureBlockNode;
+          for (final ({String label, MarkdownDocument doc}) run
+              in <({String label, MarkdownDocument doc})>[
+                (
+                  label: 'hinted',
+                  doc: parser
+                      .parseIncremental(
+                        partS1,
+                        previousDocument: partD0,
+                        edit: MarkdownTextEdit(
+                          startOffset: part.s0.length,
+                          oldEndOffset: part.s0.length,
+                          newEndOffset: partS1.length,
+                        ),
+                      )
+                      .document,
+                ),
+                (
+                  label: 'unhinted',
+                  doc: parser
+                      .parseIncremental(partS1, previousDocument: partD0)
+                      .document,
+                ),
+              ]) {
+            final String reason = 'figure-${part.name}-${run.label}';
+            final FigureBlockNode partFig1 =
+                run.doc.blocks[0] as FigureBlockNode;
+            expect(partFig1.blockId, partFig0.blockId, reason: reason);
+            expect(
+              partFig1.children.map((MarkdownBlockNode c) => c.toPlainText()),
+              part.body,
+              reason: reason,
+            );
+            expect(partFig1.caption, part.caption, reason: reason);
+            expect(
+              partFig1.children.map((MarkdownBlockNode c) => c.blockId),
+              partFig0.children.map((MarkdownBlockNode c) => c.blockId),
+              reason: '$reason: each child keeps the blockId at its own index',
+            );
+            expect(
+              partFig1.children.map((MarkdownBlockNode c) => c.blockId).toSet(),
+              hasLength(partFig1.children.length),
+              reason: '$reason: the children keep distinct blockIds',
+            );
+            expect(
+              identical(partFig1.contentIdentity, partFig0.contentIdentity),
+              isFalse,
+              reason: '$reason: a changed part drops the figure identity',
+            );
+            expect(
+              partFig1.contentHash,
+              partFull1.contentHash,
+              reason: '$reason: contentHash',
+            );
+            _assertFullDocumentParity(
+              run.doc,
+              engine.parse(partS1),
+              reason: reason,
+            );
+          }
+        }
+
+        // Under maxOutputBytes: 80, a carried outside-window <figure>
+        // expands its parts' reference links in source order.
         const MarkdownOptions budgetOpts = MarkdownOptions(
           budgets: MarkdownBudgets(maxOutputBytes: 80),
         );
@@ -2234,55 +2423,76 @@ line2[^a]](https://example.com/i.png)
         );
         const IncrementalMarkdownParser budgetParser =
             IncrementalMarkdownParser(engine: budgetEngine);
-        const String figBudgetS0 =
-            '[x]: https://example.com/01234567890123456789012345\n\n<figure>\n\nBody [x]\n\n<figcaption>Cap [x]</figcaption>\n\n</figure>\n\nTail [x]\n';
-        final MarkdownDocument figBudgetD0 = budgetEngine.parse(figBudgetS0);
-        final FigureBlockNode prevBudgetFig =
-            figBudgetD0.blocks[0] as FigureBlockNode;
-        expect(prevBudgetFig.captionInlines.whereType<LinkNode>(), isNotEmpty);
-        expect(
-          (prevBudgetFig.children.single as ParagraphNode).children.single,
-          isA<TextNode>(),
-        );
-
-        final _EditStep figTailEdit = _replaceFirstEdit(
-          figBudgetS0,
-          'Tail [x]',
-          'Updated [x]',
-        );
-        final IncrementalParseResult figBudgetRes = budgetParser
-            .parseIncremental(
-              figTailEdit.source,
-              previousDocument: figBudgetD0,
-              edit: figTailEdit.edit,
+        const String linkDef =
+            '[x]: https://example.com/01234567890123456789012345\n\n';
+        for (final ({String name, String figure, bool captionLinked}) budgetCase
+            in const <({String name, String figure, bool captionLinked})>[
+              (
+                name: 'caption-last',
+                figure:
+                    '<figure>\n\nBody [x]\n\n<figcaption>Cap [x]</figcaption>\n\n</figure>\n',
+                captionLinked: false,
+              ),
+              (
+                name: 'caption-first',
+                figure:
+                    '<figure>\n\n<figcaption>Cap [x]</figcaption>\n\nBody [x]\n\n</figure>\n',
+                captionLinked: true,
+              ),
+            ]) {
+          final String budgetS0 = '$linkDef${budgetCase.figure}\nTail [x]\n';
+          final MarkdownDocument budgetD0 = budgetEngine.parse(budgetS0);
+          final FigureBlockNode prevBudgetFig =
+              budgetD0.blocks[0] as FigureBlockNode;
+          void expectExpansion(FigureBlockNode fig, String label) {
+            expect(
+              fig.captionInlines.whereType<LinkNode>(),
+              budgetCase.captionLinked ? isNotEmpty : isEmpty,
+              reason: '${budgetCase.name} $label caption',
             );
-        expect(fellBackToFullParse(figBudgetRes), isTrue);
-        final FigureBlockNode nextBudgetFig =
-            figBudgetRes.document.blocks[0] as FigureBlockNode;
-        expect(nextBudgetFig.blockId, equals(prevBudgetFig.blockId));
-        expect(nextBudgetFig.captionInlines.whereType<LinkNode>(), isNotEmpty);
-        expect(
-          (nextBudgetFig.children.single as ParagraphNode).children.single,
-          isA<TextNode>(),
-        );
-        final MarkdownDocument fullFigBudget = budgetEngine.parse(
-          figTailEdit.source,
-        );
-        _assertFullDocumentParity(
-          figBudgetRes.document,
-          fullFigBudget,
-          reason: 'figure-caption-before-children-maxOutputBytes-hinted',
-        );
-        _assertFullDocumentParity(
-          budgetParser
+            expect(
+              (fig.children.single as ParagraphNode).children
+                  .whereType<LinkNode>(),
+              budgetCase.captionLinked ? isEmpty : isNotEmpty,
+              reason: '${budgetCase.name} $label body',
+            );
+          }
+
+          expectExpansion(prevBudgetFig, 'before the edit');
+          final _EditStep tailEdit = _replaceFirstEdit(
+            budgetS0,
+            'Tail [x]',
+            'Updated [x]',
+          );
+          final IncrementalParseResult budgetRes = budgetParser
               .parseIncremental(
-                figTailEdit.source,
-                previousDocument: figBudgetD0,
-              )
-              .document,
-          fullFigBudget,
-          reason: 'figure-caption-before-children-maxOutputBytes-unhinted',
-        );
+                tailEdit.source,
+                previousDocument: budgetD0,
+                edit: tailEdit.edit,
+              );
+          expect(fellBackToFullParse(budgetRes), isTrue);
+          final FigureBlockNode nextBudgetFig =
+              budgetRes.document.blocks[0] as FigureBlockNode;
+          expect(nextBudgetFig.blockId, equals(prevBudgetFig.blockId));
+          expectExpansion(nextBudgetFig, 'after the edit');
+          final MarkdownDocument fullBudget = budgetEngine.parse(
+            tailEdit.source,
+          );
+          _assertFullDocumentParity(
+            budgetRes.document,
+            fullBudget,
+            reason:
+                'figure-${budgetCase.name}-source-order-maxOutputBytes-hinted',
+          );
+          _assertFullDocumentParity(
+            budgetParser
+                .parseIncremental(tailEdit.source, previousDocument: budgetD0)
+                .document,
+            fullBudget,
+            reason:
+                'figure-${budgetCase.name}-source-order-maxOutputBytes-unhinted',
+          );
+        }
       },
     );
 

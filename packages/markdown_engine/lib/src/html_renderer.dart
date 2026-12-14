@@ -413,19 +413,22 @@ final class _HtmlRenderState {
         buffer.writeln(isCenter ? '</center>' : '</div>');
       case FigureBlockNode():
         buffer.writeln('<figure>');
-        renderBlocks(rawFigureChildren(block));
-        if (block.caption != null) {
-          buffer.write('<figcaption>');
-          final List<MarkdownInlineNode> capInlines = rawFigureCaptionInlines(
-            block,
-          );
-          if (capInlines.isNotEmpty) {
-            renderInlines(capInlines);
-          } else {
-            writeEscapedHtml(buffer, block.caption!);
-          }
-          buffer.writeln('</figcaption>');
-        }
+        forEachFigurePart(
+          block,
+          onChild: renderBlock,
+          onCaption: () {
+            buffer.write('<figcaption>');
+            final List<MarkdownInlineNode> capInlines = rawFigureCaptionInlines(
+              block,
+            );
+            if (capInlines.isNotEmpty) {
+              renderInlines(capInlines);
+            } else {
+              writeEscapedHtml(buffer, block.caption ?? '');
+            }
+            buffer.writeln('</figcaption>');
+          },
+        );
         buffer.writeln('</figure>');
       case MathBlockNode():
         final MarkdownHtmlMathHook? mathHook = _mathHook;

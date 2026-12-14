@@ -1205,72 +1205,78 @@ final class _LazyRemoteImageCollector {
 
   void walkBlockRange(List<MarkdownBlockNode> list, int start, int end) {
     for (int i = start; i < end; i++) {
-      final MarkdownBlockNode b = list[i];
-      switch (b) {
-        case ParagraphNode():
-          walkInlines(rawParagraphInlines(b));
-        case HeadingNode():
-          walkInlines(rawHeadingInlines(b));
-        case BlockQuoteNode():
-          walkBlocks(rawBlockQuoteChildren(b));
-        case AlertNode():
-          walkBlocks(rawAlertChildren(b));
-        case ListNode():
-          final List<ListItemNode> items = rawListItems(b);
-          for (int j = 0; j < items.length; j++) {
-            walkBlocks(rawListItemChildren(items[j]));
+      walkBlock(list[i]);
+    }
+  }
+
+  void walkBlock(MarkdownBlockNode b) {
+    switch (b) {
+      case ParagraphNode():
+        walkInlines(rawParagraphInlines(b));
+      case HeadingNode():
+        walkInlines(rawHeadingInlines(b));
+      case BlockQuoteNode():
+        walkBlocks(rawBlockQuoteChildren(b));
+      case AlertNode():
+        walkBlocks(rawAlertChildren(b));
+      case ListNode():
+        final List<ListItemNode> items = rawListItems(b);
+        for (int j = 0; j < items.length; j++) {
+          walkBlocks(rawListItemChildren(items[j]));
+        }
+      case ListItemNode():
+        walkBlocks(rawListItemChildren(b));
+      case TableNode():
+        final List<TableCellNode> headers = rawTableHeaders(b);
+        for (int j = 0; j < headers.length; j++) {
+          walkInlines(rawTableCellInlines(headers[j]));
+        }
+        final List<List<TableCellNode>> rows = rawTableRows(b);
+        for (int r = 0; r < rows.length; r++) {
+          final List<TableCellNode> row = rows[r];
+          for (int c = 0; c < row.length; c++) {
+            walkInlines(rawTableCellInlines(row[c]));
           }
-        case ListItemNode():
-          walkBlocks(rawListItemChildren(b));
-        case TableNode():
-          final List<TableCellNode> headers = rawTableHeaders(b);
-          for (int j = 0; j < headers.length; j++) {
-            walkInlines(rawTableCellInlines(headers[j]));
+        }
+      case DetailsBlockNode():
+        walkInlines(rawDetailsSummaryInlines(b));
+        walkBlocks(rawDetailsChildren(b));
+      case AlignedBlockNode():
+        walkBlocks(rawAlignedChildren(b));
+      case FigureBlockNode():
+        forEachFigurePart(
+          b,
+          onChild: walkBlock,
+          onCaption: () => walkInlines(rawFigureCaptionInlines(b)),
+        );
+      case DefinitionListNode():
+        final List<DefinitionGroup> groups = rawDefinitionGroups(b);
+        for (int j = 0; j < groups.length; j++) {
+          final DefinitionGroup g = groups[j];
+          walkInlines(rawDefinitionTerm(g));
+          final List<List<MarkdownBlockNode>> defs = rawDefinitionBodies(g);
+          for (int k = 0; k < defs.length; k++) {
+            walkBlocks(defs[k]);
           }
-          final List<List<TableCellNode>> rows = rawTableRows(b);
-          for (int r = 0; r < rows.length; r++) {
-            final List<TableCellNode> row = rows[r];
-            for (int c = 0; c < row.length; c++) {
-              walkInlines(rawTableCellInlines(row[c]));
-            }
-          }
-        case DetailsBlockNode():
-          walkInlines(rawDetailsSummaryInlines(b));
-          walkBlocks(rawDetailsChildren(b));
-        case AlignedBlockNode():
-          walkBlocks(rawAlignedChildren(b));
-        case FigureBlockNode():
-          walkBlocks(rawFigureChildren(b));
-          walkInlines(rawFigureCaptionInlines(b));
-        case DefinitionListNode():
-          final List<DefinitionGroup> groups = rawDefinitionGroups(b);
-          for (int j = 0; j < groups.length; j++) {
-            final DefinitionGroup g = groups[j];
-            walkInlines(rawDefinitionTerm(g));
-            final List<List<MarkdownBlockNode>> defs = rawDefinitionBodies(g);
-            for (int k = 0; k < defs.length; k++) {
-              walkBlocks(defs[k]);
-            }
-          }
-        case FootnoteDefinitionNode():
-          walkBlocks(rawFootnoteDefChildren(b));
-        case FootnoteSectionNode():
-          final List<FootnoteDefinitionNode> defs = rawFootnoteSectionDefs(b);
-          for (int j = 0; j < defs.length; j++) {
-            walkBlocks(rawFootnoteDefChildren(defs[j]));
-          }
-        case FrontmatterNode():
-        case CodeBlockNode():
-        case ThematicBreakNode():
-        case MathBlockNode():
-          break;
-        case HtmlBlockNode():
-          if (options?.resolveHtml ?? false) {
-            final ResolvedHtmlFragment fragment =
-                rawPreResolvedHtmlFragment(b) ?? resolveHtmlBlockFragment(b);
-            walkBlocks(fragment.blocks);
-          }
-      }
+        }
+      case FootnoteDefinitionNode():
+        walkBlocks(rawFootnoteDefChildren(b));
+      case FootnoteSectionNode():
+        final List<FootnoteDefinitionNode> defs = rawFootnoteSectionDefs(b);
+        for (int j = 0; j < defs.length; j++) {
+          walkBlocks(rawFootnoteDefChildren(defs[j]));
+        }
+      case FrontmatterNode():
+      case CodeBlockNode():
+      case ThematicBreakNode():
+      case MathBlockNode():
+        break;
+      case HtmlBlockNode():
+        if (options?.resolveHtml ?? false) {
+          final ResolvedHtmlFragment fragment =
+              rawPreResolvedHtmlFragment(b) ?? resolveHtmlBlockFragment(b);
+          walkBlocks(fragment.blocks);
+        }
     }
   }
 }

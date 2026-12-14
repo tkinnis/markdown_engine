@@ -3004,12 +3004,36 @@ final class FigureBlockNode extends MarkdownBlockNode {
 
   @override
   String toPlainText() {
-    final String body = _blocksToPlainText(_children);
     final String? cap = caption;
     if (cap == null || cap.isEmpty) {
-      return body;
+      return _blocksToPlainText(_children);
     }
-    return body.isEmpty ? cap : '$body\n$cap';
+    final StringBuffer out = StringBuffer();
+    bool written = false;
+    bool lastWasCaption = false;
+    forEachFigurePart(
+      this,
+      onChild: (MarkdownBlockNode child) {
+        if (_writeBlockPlainTextIfNonEmpty(
+          out,
+          child,
+          hasWritten: written,
+          separator: lastWasCaption ? '\n' : '\n\n',
+        )) {
+          written = true;
+          lastWasCaption = false;
+        }
+      },
+      onCaption: () {
+        if (written) {
+          out.write('\n');
+        }
+        out.write(cap);
+        written = true;
+        lastWasCaption = true;
+      },
+    );
+    return out.toString();
   }
 
   @override
@@ -5735,6 +5759,33 @@ FigureBlockNode rebindFrozenFigure(
 /// caption follows every child, else [blocksBeforeCaption].
 int? figureCaptionIndex(int blocksBeforeCaption, int blockCount) =>
     blocksBeforeCaption >= blockCount ? null : blocksBeforeCaption;
+
+/// Package-internal: visits the parts of [figure] in source order, the one
+/// walk order over a figure's children and its caption.
+///
+/// Calls [onChild] for each stored child (unshifted, as `rawFigureChildren`
+/// returns them) and [onCaption] at [FigureBlockNode.captionPosition], only
+/// when [FigureBlockNode.hasCaption] holds.
+@pragma('vm:prefer-inline')
+void forEachFigurePart(
+  FigureBlockNode figure, {
+  required void Function(MarkdownBlockNode child) onChild,
+  required void Function() onCaption,
+}) {
+  final List<MarkdownBlockNode> children = figure._children;
+  final int count = children.length;
+  final bool hasCaption = figure.hasCaption;
+  final int position = figure.captionPosition;
+  for (int i = 0; i < count; i++) {
+    if (hasCaption && i == position) {
+      onCaption();
+    }
+    onChild(children[i]);
+  }
+  if (hasCaption && position == count) {
+    onCaption();
+  }
+}
 
 DefinitionGroup createFrozenDefinitionGroup({
   required List<MarkdownInlineNode> term,
