@@ -2803,7 +2803,8 @@ Body
       // Mutation that must fail this test: omitting
       // @media (prefers-color-scheme: dark), hardcoding font-weight: 700,
       // failing to escape </style><script> in fontFamily, omitting color on
-      // code, or emitting foreground instead of inherit for highlight/code.
+      // code, emitting foreground instead of inherit for inherited inline
+      // code, or writing inherit as the marked text colour.
       const MarkdownThemeData light = MarkdownThemeData.light(
         headingFontWeight: FontWeight.w600,
         inheritInlineCodeForeground: true,
@@ -2817,7 +2818,7 @@ Body
       expect(singleCss, isNot(contains('@media (prefers-color-scheme: dark)')));
       expect(singleCss, contains('font-weight: 600;'));
       expect(singleCss, contains('--md-inline-code-fg: inherit;'));
-      expect(singleCss, contains('--md-highlight-fg: inherit;'));
+      expect(singleCss, contains('--md-highlight-fg: var(--md-fg);'));
       expect(singleCss, contains('color: var(--md-inline-code-fg);'));
       expect(singleCss, contains('color: var(--md-code-fg);'));
       expect(singleCss, contains('border-inline-start:'));
@@ -2872,6 +2873,28 @@ Body
       expect(safeCss, isNot(contains('<script>')));
       expect(safeCss, contains(r'\3c /style\3e \3c script\3e '));
       expect(safeCss, contains(r'\"'));
+    });
+
+    test('toCss marks text in the root text colour unless highlightStyle '
+        'sets one', () {
+      // Mutation: keep inherit as the default --md-highlight-fg (red: a mark
+      // inside a quote would take the quote's colour in a browser). Mutation:
+      // ignore highlightStyle.color (red on the hex case).
+      final String lightCss = const MarkdownThemeData.light().toCss();
+      expect(lightCss, contains('--md-highlight-fg: var(--md-fg);'));
+      expect(lightCss, contains('color: var(--md-highlight-fg);'));
+      final String dualCss = const MarkdownThemeData.light().toCss(
+        dark: const MarkdownThemeData.dark(),
+      );
+      expect(
+        RegExp(r'--md-highlight-fg: var\(--md-fg\);').allMatches(dualCss),
+        hasLength(2),
+      );
+      final String styledCss = const MarkdownThemeData.light(
+        highlightStyle: TextStyle(color: Color(0xFF7C3AED)),
+      ).toCss();
+      expect(styledCss, contains('--md-highlight-fg: #7c3aed;'));
+      expect(styledCss, isNot(contains('--md-highlight-fg: var(--md-fg);')));
     });
 
     test(

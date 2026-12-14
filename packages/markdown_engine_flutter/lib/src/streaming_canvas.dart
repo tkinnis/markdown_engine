@@ -4103,9 +4103,9 @@ final class _ResolvedCanvasStyles {
   }
 
   MarkdownThemeData? _quoteTheme;
-  MarkdownThemeData get quoteTheme => _quoteTheme ??= theme.copyWith(
+  MarkdownThemeData get quoteTheme => _quoteTheme ??= markdownContainerTheme(
+    theme,
     foreground: theme.effectiveBlockquoteForeground,
-    codeForeground: theme.codeForeground ?? theme.foreground,
   );
 
   TextStyle? _quoteBodyStyle;
@@ -4532,10 +4532,9 @@ final class _ResolvedCanvasStyles {
         final MarkdownBlockMetrics bm = activeTheme.blockMetrics;
         final MarkdownThemeData quoteThemeResolved = themeOverride == null
             ? quoteTheme
-            : activeTheme.copyWith(
+            : markdownContainerTheme(
+                activeTheme,
                 foreground: activeTheme.effectiveBlockquoteForeground,
-                codeForeground:
-                    activeTheme.codeForeground ?? activeTheme.foreground,
               );
         final TextStyle quoteBodyResolved = themeOverride == null
             ? quoteBodyStyle

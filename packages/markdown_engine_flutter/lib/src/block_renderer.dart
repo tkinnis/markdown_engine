@@ -3227,9 +3227,9 @@ Widget _buildBlockQuote(
   );
   final MarkdownThemeData theme = effectiveContext.theme;
   final MarkdownBlockMetrics bm = theme.blockMetrics;
-  final MarkdownThemeData quoteTheme = theme.copyWith(
+  final MarkdownThemeData quoteTheme = markdownContainerTheme(
+    theme,
     foreground: theme.effectiveBlockquoteForeground,
-    codeForeground: theme.codeForeground ?? theme.foreground,
   );
   if (effectiveContext.nestedBlockWrap & 2 == 0 &&
       node.children.length == 1 &&
@@ -4703,9 +4703,9 @@ Widget _buildFootnoteSection(
   }
   final MarkdownThemeData theme = renderContext.theme;
   final MarkdownBlockMetrics bm = theme.blockMetrics;
-  final MarkdownThemeData noteTheme = theme.copyWith(
+  final MarkdownThemeData noteTheme = markdownContainerTheme(
+    theme,
     foreground: theme.effectiveFootnoteForeground,
-    codeForeground: theme.codeForeground ?? theme.foreground,
     fontSize: theme.fontSize * bm.footnoteFontScale,
   );
   final MarkdownBlockRenderContext noteContext = _footnoteNoteContext(
@@ -4802,9 +4802,9 @@ Widget _buildFootnoteDefinition(
   final MarkdownChromeMetrics chrome = theme.chromeMetrics;
   final MarkdownThemeData noteTheme =
       noteThemeOverride ??
-      theme.copyWith(
+      markdownContainerTheme(
+        theme,
         foreground: theme.effectiveFootnoteForeground,
-        codeForeground: theme.codeForeground ?? theme.foreground,
         fontSize: theme.fontSize * bm.footnoteFontScale,
       );
   final MarkdownBlockRenderContext noteContext =

@@ -2780,7 +2780,7 @@ final class MarkdownThemeData {
     this.listMetrics = const MarkdownListMetrics(),
     this.tableMetrics = const MarkdownTableMetrics(),
     this.chromeMetrics = const MarkdownChromeMetrics(),
-  });
+  }) : _markForeground = null;
 
   /// Built-in high-contrast light Markdown theme.
   ///
@@ -2833,7 +2833,8 @@ final class MarkdownThemeData {
        tableHeaderBackground = const Color(0xFFF1F5F9),
        tableStripeBackground = const Color(0xFFF8FAFC),
        highlightFill = const Color(0x66FDE047),
-       alertPalette = const MarkdownAlertPalette.light();
+       alertPalette = const MarkdownAlertPalette.light(),
+       _markForeground = null;
 
   /// Built-in high-contrast dark Markdown theme.
   ///
@@ -2886,7 +2887,8 @@ final class MarkdownThemeData {
        tableHeaderBackground = const Color(0xFF1E293B),
        tableStripeBackground = const Color(0xFF162032),
        highlightFill = const Color(0x55CA8A04),
-       alertPalette = const MarkdownAlertPalette.dark();
+       alertPalette = const MarkdownAlertPalette.dark(),
+       _markForeground = null;
 
   /// Derives a [MarkdownThemeData] from a Material [ColorScheme].
   ///
@@ -3026,6 +3028,115 @@ final class MarkdownThemeData {
     );
   }
 
+  /// Copies [source] with the given fields replaced and the text colour of
+  /// marked text set to `markForeground`.
+  ///
+  /// [copyWith] and [markdownContainerTheme] build every derived theme
+  /// through it, so the field list is written once.
+  MarkdownThemeData._copy(
+    MarkdownThemeData source, {
+    Brightness? brightness,
+    Color? foreground,
+    Color? muted,
+    Color? accent,
+    Color? linkColor,
+    Color? codeBackground,
+    Color? codeForeground,
+    Color? border,
+    Color? blockquoteBorder,
+    Color? blockquoteBackground,
+    Color? tableBorder,
+    Color? tableHeaderBackground,
+    Color? tableStripeBackground,
+    Color? highlightFill,
+    MarkdownAlertPalette? alertPalette,
+    double? fontSize,
+    double? lineHeight,
+    double? codeFontSize,
+    double? codeLineHeight,
+    double? blockSpacing,
+    double? h1Scale,
+    double? h2Scale,
+    double? h3Scale,
+    double? h4Scale,
+    double? h5Scale,
+    double? h6Scale,
+    double? headingLineHeight,
+    String? fontFamily,
+    String? codeFontFamily,
+    FontWeight? headingFontWeight,
+    TextStyle? highlightStyle,
+    Color? findMatchColor,
+    Color? currentFindMatchColor,
+    Color? taskCheckColor,
+    Color? pageBackground,
+    Color? inlineCodeForeground,
+    Color? inlineCodeBackground,
+    bool? inheritInlineCodeForeground,
+    Color? blockquoteForeground,
+    Color? footnoteForeground,
+    Color? scrollbarThumbColor,
+    Color? scrollbarTrackColor,
+    MarkdownBlockMetrics? blockMetrics,
+    MarkdownListMetrics? listMetrics,
+    MarkdownTableMetrics? tableMetrics,
+    MarkdownChromeMetrics? chromeMetrics,
+    required this._markForeground,
+  }) : brightness = brightness ?? source.brightness,
+       foreground = foreground ?? source.foreground,
+       muted = muted ?? source.muted,
+       accent = accent ?? source.accent,
+       linkColor = linkColor ?? source.linkColor,
+       codeBackground = codeBackground ?? source.codeBackground,
+       codeForeground = codeForeground ?? source.codeForeground,
+       border = border ?? source.border,
+       blockquoteBorder = blockquoteBorder ?? source.blockquoteBorder,
+       blockquoteBackground =
+           blockquoteBackground ?? source.blockquoteBackground,
+       tableBorder = tableBorder ?? source.tableBorder,
+       tableHeaderBackground =
+           tableHeaderBackground ?? source.tableHeaderBackground,
+       tableStripeBackground =
+           tableStripeBackground ?? source.tableStripeBackground,
+       highlightFill = highlightFill ?? source.highlightFill,
+       alertPalette = alertPalette ?? source.alertPalette,
+       fontSize = fontSize ?? source.fontSize,
+       lineHeight = lineHeight ?? source.lineHeight,
+       codeFontSize = codeFontSize ?? source.codeFontSize,
+       codeLineHeight = codeLineHeight ?? source.codeLineHeight,
+       blockSpacing = blockSpacing ?? source.blockSpacing,
+       h1Scale = h1Scale ?? source.h1Scale,
+       h2Scale = h2Scale ?? source.h2Scale,
+       h3Scale = h3Scale ?? source.h3Scale,
+       h4Scale = h4Scale ?? source.h4Scale,
+       h5Scale = h5Scale ?? source.h5Scale,
+       h6Scale = h6Scale ?? source.h6Scale,
+       headingLineHeight = headingLineHeight ?? source.headingLineHeight,
+       fontFamily = fontFamily ?? source.fontFamily,
+       codeFontFamily = codeFontFamily ?? source.codeFontFamily,
+       headingFontWeight = headingFontWeight ?? source.headingFontWeight,
+       highlightStyle = highlightStyle ?? source.highlightStyle,
+       findMatchColor = findMatchColor ?? source.findMatchColor,
+       currentFindMatchColor =
+           currentFindMatchColor ?? source.currentFindMatchColor,
+       taskCheckColor = taskCheckColor ?? source.taskCheckColor,
+       pageBackground = pageBackground ?? source.pageBackground,
+       inlineCodeForeground =
+           inlineCodeForeground ?? source.inlineCodeForeground,
+       inlineCodeBackground =
+           inlineCodeBackground ?? source.inlineCodeBackground,
+       inheritInlineCodeForeground =
+           inheritInlineCodeForeground ?? source.inheritInlineCodeForeground,
+       blockquoteForeground =
+           blockquoteForeground ?? source.blockquoteForeground,
+       footnoteForeground = footnoteForeground ?? source.footnoteForeground,
+       scrollbarThumbColor = scrollbarThumbColor ?? source.scrollbarThumbColor,
+       scrollbarTrackColor = scrollbarTrackColor ?? source.scrollbarTrackColor,
+       blockMetrics = blockMetrics ?? source.blockMetrics,
+       listMetrics = listMetrics ?? source.listMetrics,
+       tableMetrics = tableMetrics ?? source.tableMetrics,
+       chromeMetrics = chromeMetrics ?? source.chromeMetrics;
+
   /// Default fallback theme used when no ancestor theme is configured.
   static const MarkdownThemeData fallback = MarkdownThemeData.light();
 
@@ -3087,7 +3198,12 @@ final class MarkdownThemeData {
   /// Optional alternating zebra stripe background color for table body rows.
   final Color? tableStripeBackground;
 
-  /// Background fill color applied to highlighted inline spans (`==text==`).
+  /// Background fill color applied to highlighted inline spans (`==text==`
+  /// and `<mark>`).
+  ///
+  /// Marked text draws in the [foreground] of the theme the view was given,
+  /// also inside block quotes and footnotes, unless [highlightStyle] sets a
+  /// colour; see [resolveHighlightStyle] for links and decorations.
   final Color highlightFill;
 
   /// Palette styling all five GitHub-style alert callouts.
@@ -3140,6 +3256,13 @@ final class MarkdownThemeData {
 
   /// Optional text style merged onto highlighted spans (`==text==` and
   /// `<mark>`).
+  ///
+  /// Its colour takes precedence over the marked text colour, the [foreground]
+  /// of the theme the view was given. When it sets a decoration without a
+  /// colour, the run's decorations share one colour: the colour of a
+  /// decoration inherited from outside the mark, else the marked text's
+  /// colour. A style with `inherit: false` replaces the marked style, keeping
+  /// [highlightFill] unless it sets its own background.
   final TextStyle? highlightStyle;
 
   /// Background fill color painted behind inactive find-in-preview matches.
@@ -3219,6 +3342,11 @@ final class MarkdownThemeData {
   /// Code card, frontmatter, disclosure, figure, math, inline chip, image
   /// placeholder, and Mermaid geometry.
   final MarkdownChromeMetrics chromeMetrics;
+
+  // The text colour of marked text in a container sub-theme: the foreground
+  // of the theme the view was given. Only markdownContainerTheme sets it, and
+  // null means marked text draws in [foreground].
+  final Color? _markForeground;
 
   /// Resolved link foreground color (`linkColor ?? accent`).
   Color get effectiveLinkColor => linkColor ?? accent;
@@ -3309,12 +3437,31 @@ final class MarkdownThemeData {
   }
 
   /// Applies [highlightFill] and optional [highlightStyle] to [base].
+  ///
+  /// Marked text draws in the document's default text colour, the
+  /// [foreground] of the theme the view was given, also inside block quotes
+  /// and footnotes, as GitHub draws `mark`; a link inside a mark keeps the
+  /// link colour because the link's own style is applied inside the mark. A
+  /// text decoration inherited from outside the mark (a strikethrough or link
+  /// underline that encloses it) keeps the colour it has outside. A
+  /// [highlightStyle] colour takes precedence. When [highlightStyle] sets a
+  /// decoration without a colour, the run's decorations share one colour: the
+  /// colour of a decoration inherited from outside the mark, else the marked
+  /// text's colour.
   TextStyle resolveHighlightStyle(TextStyle base) {
+    final bool inheritsLine =
+        base.decoration != null && base.decoration != TextDecoration.none;
+    final TextStyle marked = base.copyWith(
+      color: _markForeground ?? foreground,
+      decorationColor: inheritsLine
+          ? (base.decorationColor ?? base.color)
+          : null,
+    );
     final TextStyle? extra = highlightStyle;
     if (extra == null) {
-      return base.copyWith(backgroundColor: highlightFill);
+      return marked.copyWith(backgroundColor: highlightFill);
     }
-    return base
+    return marked
         .merge(extra)
         .copyWith(backgroundColor: extra.backgroundColor ?? highlightFill);
   }
@@ -3750,7 +3897,7 @@ final class MarkdownThemeData {
     final Color highlightBg =
         theme.highlightStyle?.backgroundColor ?? theme.highlightFill;
     final String highlightFg = theme.highlightStyle?.color == null
-        ? 'inherit'
+        ? 'var(--md-fg)'
         : _formatCssColor(theme.highlightStyle!.color!);
 
     css.writeln('$indent--md-fg: ${_formatCssColor(theme.foreground)};');
@@ -3899,6 +4046,10 @@ final class MarkdownThemeData {
   static String _cssPx(double value) => '${_cssNum(value)}px';
 
   /// Returns a copy of this theme with selected fields replaced.
+  ///
+  /// A theme given a new [foreground] marks text (`==text==` and `<mark>`) in
+  /// that foreground; any other copy marks text in the colour this theme
+  /// marks it in.
   MarkdownThemeData copyWith({
     Brightness? brightness,
     Color? foreground,
@@ -3947,61 +4098,65 @@ final class MarkdownThemeData {
     MarkdownTableMetrics? tableMetrics,
     MarkdownChromeMetrics? chromeMetrics,
   }) {
-    return MarkdownThemeData(
-      brightness: brightness ?? this.brightness,
-      foreground: foreground ?? this.foreground,
-      muted: muted ?? this.muted,
-      accent: accent ?? this.accent,
-      linkColor: linkColor ?? this.linkColor,
-      codeBackground: codeBackground ?? this.codeBackground,
-      codeForeground: codeForeground ?? this.codeForeground,
-      border: border ?? this.border,
-      blockquoteBorder: blockquoteBorder ?? this.blockquoteBorder,
-      blockquoteBackground: blockquoteBackground ?? this.blockquoteBackground,
-      tableBorder: tableBorder ?? this.tableBorder,
-      tableHeaderBackground:
-          tableHeaderBackground ?? this.tableHeaderBackground,
-      tableStripeBackground:
-          tableStripeBackground ?? this.tableStripeBackground,
-      highlightFill: highlightFill ?? this.highlightFill,
-      alertPalette: alertPalette ?? this.alertPalette,
-      fontSize: fontSize ?? this.fontSize,
-      lineHeight: lineHeight ?? this.lineHeight,
-      codeFontSize: codeFontSize ?? this.codeFontSize,
-      codeLineHeight: codeLineHeight ?? this.codeLineHeight,
-      blockSpacing: blockSpacing ?? this.blockSpacing,
-      h1Scale: h1Scale ?? this.h1Scale,
-      h2Scale: h2Scale ?? this.h2Scale,
-      h3Scale: h3Scale ?? this.h3Scale,
-      h4Scale: h4Scale ?? this.h4Scale,
-      h5Scale: h5Scale ?? this.h5Scale,
-      h6Scale: h6Scale ?? this.h6Scale,
-      headingLineHeight: headingLineHeight ?? this.headingLineHeight,
-      fontFamily: fontFamily ?? this.fontFamily,
-      codeFontFamily: codeFontFamily ?? this.codeFontFamily,
-      headingFontWeight: headingFontWeight ?? this.headingFontWeight,
-      highlightStyle: highlightStyle ?? this.highlightStyle,
-      findMatchColor: findMatchColor ?? this.findMatchColor,
-      currentFindMatchColor:
-          currentFindMatchColor ?? this.currentFindMatchColor,
-      taskCheckColor: taskCheckColor ?? this.taskCheckColor,
-      pageBackground: pageBackground ?? this.pageBackground,
-      inlineCodeForeground: inlineCodeForeground ?? this.inlineCodeForeground,
-      inlineCodeBackground: inlineCodeBackground ?? this.inlineCodeBackground,
-      inheritInlineCodeForeground:
-          inheritInlineCodeForeground ?? this.inheritInlineCodeForeground,
-      blockquoteForeground: blockquoteForeground ?? this.blockquoteForeground,
-      footnoteForeground: footnoteForeground ?? this.footnoteForeground,
-      scrollbarThumbColor: scrollbarThumbColor ?? this.scrollbarThumbColor,
-      scrollbarTrackColor: scrollbarTrackColor ?? this.scrollbarTrackColor,
-      blockMetrics: blockMetrics ?? this.blockMetrics,
-      listMetrics: listMetrics ?? this.listMetrics,
-      tableMetrics: tableMetrics ?? this.tableMetrics,
-      chromeMetrics: chromeMetrics ?? this.chromeMetrics,
+    return MarkdownThemeData._copy(
+      this,
+      brightness: brightness,
+      foreground: foreground,
+      muted: muted,
+      accent: accent,
+      linkColor: linkColor,
+      codeBackground: codeBackground,
+      codeForeground: codeForeground,
+      border: border,
+      blockquoteBorder: blockquoteBorder,
+      blockquoteBackground: blockquoteBackground,
+      tableBorder: tableBorder,
+      tableHeaderBackground: tableHeaderBackground,
+      tableStripeBackground: tableStripeBackground,
+      highlightFill: highlightFill,
+      alertPalette: alertPalette,
+      fontSize: fontSize,
+      lineHeight: lineHeight,
+      codeFontSize: codeFontSize,
+      codeLineHeight: codeLineHeight,
+      blockSpacing: blockSpacing,
+      h1Scale: h1Scale,
+      h2Scale: h2Scale,
+      h3Scale: h3Scale,
+      h4Scale: h4Scale,
+      h5Scale: h5Scale,
+      h6Scale: h6Scale,
+      headingLineHeight: headingLineHeight,
+      fontFamily: fontFamily,
+      codeFontFamily: codeFontFamily,
+      headingFontWeight: headingFontWeight,
+      highlightStyle: highlightStyle,
+      findMatchColor: findMatchColor,
+      currentFindMatchColor: currentFindMatchColor,
+      taskCheckColor: taskCheckColor,
+      pageBackground: pageBackground,
+      inlineCodeForeground: inlineCodeForeground,
+      inlineCodeBackground: inlineCodeBackground,
+      inheritInlineCodeForeground: inheritInlineCodeForeground,
+      blockquoteForeground: blockquoteForeground,
+      footnoteForeground: footnoteForeground,
+      scrollbarThumbColor: scrollbarThumbColor,
+      scrollbarTrackColor: scrollbarTrackColor,
+      blockMetrics: blockMetrics,
+      listMetrics: listMetrics,
+      tableMetrics: tableMetrics,
+      chromeMetrics: chromeMetrics,
+      markForeground: foreground == null ? _markForeground : null,
     );
   }
 
   /// Linearly interpolates between two [MarkdownThemeData] instances.
+  ///
+  /// When [a] and [b] are identical, or [t] is `0.0` or `1.0`, the end theme
+  /// is returned as given. Between the ends the result is built from the
+  /// public fields, so a theme the engine derives for a block quote or
+  /// footnote loses the document text colour it marks text in, and marks
+  /// text in the interpolated [foreground].
   static MarkdownThemeData lerp(
     MarkdownThemeData a,
     MarkdownThemeData b,
@@ -4213,7 +4368,8 @@ final class MarkdownThemeData {
           blockMetrics == other.blockMetrics &&
           listMetrics == other.listMetrics &&
           tableMetrics == other.tableMetrics &&
-          chromeMetrics == other.chromeMetrics;
+          chromeMetrics == other.chromeMetrics &&
+          _markForeground == other._markForeground;
 
   @override
   int get hashCode => Object.hash(
@@ -4267,6 +4423,7 @@ final class MarkdownThemeData {
     tableMetrics,
     chromeMetrics,
     pageBackground,
+    _markForeground,
   );
 }
 
@@ -4302,3 +4459,22 @@ final class MarkdownTheme extends InheritedTheme {
   @override
   bool updateShouldNotify(MarkdownTheme oldWidget) => data != oldWidget.data;
 }
+
+/// Returns the theme a block quote or a footnote renders its blocks with:
+/// [theme] with [foreground] as its text colour and, when given, [fontSize].
+///
+/// Code keeps the code colour of [theme] (`codeForeground ?? foreground`), and
+/// marked text keeps the default text colour of the theme the view was given,
+/// so a sub-theme of a sub-theme (a quote in a footnote) marks text in the
+/// root theme's [MarkdownThemeData.foreground].
+MarkdownThemeData markdownContainerTheme(
+  MarkdownThemeData theme, {
+  required Color foreground,
+  double? fontSize,
+}) => MarkdownThemeData._copy(
+  theme,
+  foreground: foreground,
+  fontSize: fontSize,
+  codeForeground: theme.codeForeground ?? theme.foreground,
+  markForeground: theme._markForeground ?? theme.foreground,
+);
