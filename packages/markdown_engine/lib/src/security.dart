@@ -607,6 +607,10 @@ int _normalizedSetHash(Set<String> set) {
 }
 
 /// Lowercase tag names escaped by the GFM `tagfilter` extension.
+///
+/// Every name is made of the ASCII letters `a` to `z`, which is what lets
+/// [applyGfmTagFilter] and [applyResolvedGfmTagFilter] compare a name in
+/// place by folding only `A` to `Z`.
 const Set<String> gfmTagFilterNames = <String>{
   'title',
   'textarea',
@@ -619,40 +623,127 @@ const Set<String> gfmTagFilterNames = <String>{
   'plaintext',
 };
 
-/// Whether [codeUnit] terminates a GFM `tagfilter` tag name per
-/// [applyGfmTagFilter] and [applyResolvedGfmTagFilter] (`[\x00-\x20/>]`).
+/// Whether [codeUnit] terminates a GFM `tagfilter` tag name: a code unit up
+/// to U+0020, `/` or `>`. The end of the text terminates a name as well.
 bool isGfmTagFilterBoundaryCodeUnit(int codeUnit) =>
     codeUnit <= 0x20 || codeUnit == 0x2F || codeUnit == 0x3E;
 
-final String _gfmTagFilterAlternation = gfmTagFilterNames.join('|');
+/// [gfmTagFilterNames] grouped by first letter, `a` at index 0, so a scan
+/// compares at one position only the names that start with its letter.
+final List<List<String>> _gfmTagFilterNamesByInitial =
+    _groupGfmTagFilterNames();
 
-final RegExp _gfmTagFilterPattern = RegExp(
-  '<(?=(?:$_gfmTagFilterAlternation)(?:[\\x00-\\x20/>]|\$))',
-  caseSensitive: false,
-);
-
-final RegExp _resolvedGfmTagFilterPattern = RegExp(
-  '<(?=/??(?:$_gfmTagFilterAlternation)(?:[\\x00-\\x20/>]|\$))',
-  caseSensitive: false,
-);
+List<List<String>> _groupGfmTagFilterNames() {
+  final List<List<String>> groups = List<List<String>>.generate(
+    26,
+    (_) => <String>[],
+  );
+  for (final String name in gfmTagFilterNames) {
+    assert(
+      name.isNotEmpty &&
+          name.codeUnits.every((int c) => c >= 0x61 && c <= 0x7A),
+      'a tag filter name is made of the ASCII letters a to z',
+    );
+    groups[name.codeUnitAt(0) - 0x61].add(name);
+  }
+  return groups;
+}
 
 /// Escapes GFM disallowed raw HTML opening tags (`<script`, `<style`, `<iframe`,
 /// etc.) by replacing the leading `<` with `&lt;`.
-String applyGfmTagFilter(String html) {
-  if (!html.contains('<')) {
-    return html;
-  }
-  return html.replaceAll(_gfmTagFilterPattern, '&lt;');
-}
+///
+/// A `<` is escaped when a name of [gfmTagFilterNames] follows it directly,
+/// compared without regard to ASCII case (only `A` to `Z` fold, to `a` to
+/// `z`), and that name ends the text or is followed by a code unit
+/// [isGfmTagFilterBoundaryCodeUnit] accepts. Returns [html] itself when no
+/// `<` is escaped.
+String applyGfmTagFilter(String html) =>
+    _escapeGfmFilteredTags(html, closingTags: false);
 
 /// Escapes both opening and closing GFM disallowed raw HTML tags (`<script`,
 /// `</script`, `<iframe`, `</iframe`, etc.) by replacing the leading `<` with
 /// `&lt;` for resolved HTML blocks.
-String applyResolvedGfmTagFilter(String html) {
-  if (!html.contains('<')) {
+///
+/// The rule is [applyGfmTagFilter]'s, with one `/` allowed between the `<`
+/// and the name. Returns [html] itself when no `<` is escaped.
+String applyResolvedGfmTagFilter(String html) =>
+    _escapeGfmFilteredTags(html, closingTags: true);
+
+/// The one scan behind [applyGfmTagFilter] and [applyResolvedGfmTagFilter]:
+/// finds each `<`, skips one `/` after it when [closingTags] is set, and
+/// escapes the `<` when [_startsGfmFilteredTagName] holds at the name. The
+/// text is copied only from the first escaped `<` on.
+String _escapeGfmFilteredTags(String html, {required bool closingTags}) {
+  int lt = html.indexOf('<');
+  if (lt < 0) {
     return html;
   }
-  return html.replaceAll(_resolvedGfmTagFilterPattern, '&lt;');
+  final int length = html.length;
+  final List<List<String>> namesByInitial = _gfmTagFilterNamesByInitial;
+  StringBuffer? out;
+  int copied = 0;
+  while (lt >= 0) {
+    int nameStart = lt + 1;
+    if (closingTags &&
+        nameStart < length &&
+        html.codeUnitAt(nameStart) == 0x2F) {
+      nameStart++;
+    }
+    if (_startsGfmFilteredTagName(html, nameStart, namesByInitial)) {
+      out ??= StringBuffer();
+      if (lt > copied) {
+        out.write(html.substring(copied, lt));
+      }
+      out.write('&lt;');
+      copied = lt + 1;
+    }
+    lt = html.indexOf('<', lt + 1);
+  }
+  if (out == null) {
+    return html;
+  }
+  if (copied < length) {
+    out.write(html.substring(copied));
+  }
+  return out.toString();
+}
+
+/// Whether a filtered tag name starts at [start] in [html], by the rule
+/// [applyGfmTagFilter] states.
+///
+/// `cu | 0x20` equals a lowercase ASCII letter only when `cu` is that letter
+/// or its uppercase form, so no other code unit folds.
+bool _startsGfmFilteredTagName(
+  String html,
+  int start,
+  List<List<String>> namesByInitial,
+) {
+  final int length = html.length;
+  if (start >= length) {
+    return false;
+  }
+  final int initial = (html.codeUnitAt(start) | 0x20) - 0x61;
+  if (initial < 0 || initial >= 26) {
+    return false;
+  }
+  for (final String name in namesByInitial[initial]) {
+    final int nameLength = name.length;
+    final int end = start + nameLength;
+    if (end > length) {
+      continue;
+    }
+    int k = 1;
+    while (k < nameLength &&
+        (html.codeUnitAt(start + k) | 0x20) == name.codeUnitAt(k)) {
+      k++;
+    }
+    if (k == nameLength &&
+        (end == length ||
+            isGfmTagFilterBoundaryCodeUnit(html.codeUnitAt(end)))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 const Set<String> _allowedHtmlTags = <String>{
