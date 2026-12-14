@@ -33,6 +33,8 @@ import 'package:markdown_engine/src/inline_parser.dart'
         countTablePipeCursorSteps;
 import 'package:markdown_engine/src/rendered_text.dart'
     show buildRenderedText, renderedTextRulesOf;
+import 'package:markdown_engine/src/streaming.dart'
+    show debugResetStreamingCounters, debugStreamingFastTableAppends;
 import 'package:markdown_engine/src/text_source_map.dart'
     show TextSourceMap, TextSourceMapBuilder, countMappedSpanSteps;
 import 'package:test/test.dart';
@@ -351,7 +353,8 @@ int? _delimiterLength(MarkdownInlineNode node, String slice) => switch (node) {
 };
 
 /// Every node of [nodes] covers exactly its own construct in [source]: a
-/// text node its text, a soft break `\n`, a hard break `\n` or a backslash
+/// text node its text, where a table cell's escaped pipe spans its backslash
+/// and pipe, a soft break `\n`, a hard break `\n` or a backslash
 /// and `\n`, a code span its backticks around its code, a footnote reference
 /// its brackets and label, and a delimited node the same delimiter run at
 /// both ends with its children inside them; siblings do not overlap.
@@ -369,7 +372,7 @@ void _expectExactLeaves(
     previousEnd = span.endOffset;
     switch (node) {
       case TextNode(:final String text):
-        expect(slice, text, reason: what);
+        expect(slice.replaceAll(r'\|', '|'), text, reason: what);
       case SoftBreakNode():
         expect(slice, '\n', reason: what);
       case HardBreakNode():
@@ -408,6 +411,32 @@ void _expectExactLeaves(
   }
 }
 
+/// [cell] described as the slice of [source] its span covers and its
+/// lines, then the lines of each of its inlines at any depth that are not
+/// that one line.
+String _cellAndInlineLines(TableCellNode cell, String source) {
+  final SourceSpan span = cell.span;
+  final StringBuffer out = StringBuffer(
+    '${_sliceOf(source, span)} L${span.startLine}-${span.endLine}',
+  );
+  void walk(List<MarkdownInlineNode> nodes) {
+    for (final MarkdownInlineNode node in nodes) {
+      final SourceSpan s = node.span;
+      if (s.startLine != span.startLine || s.endLine != span.startLine) {
+        out.write(' ${node.runtimeType} L${s.startLine}-${s.endLine}');
+      }
+      walk(_inlineChildren(node));
+    }
+  }
+
+  walk(cell.children);
+  return out.toString();
+}
+
+/// What [_cellAndInlineLines] gives a cell spanning [slice] on [line] whose
+/// inlines are all on that line.
+String _cellLines(String slice, int line) => '$slice L$line-$line';
+
 /// [_expectExactLeaves] over every block of [doc] that holds inlines.
 void _expectDocumentExact(MarkdownDocument doc, String source, String why) {
   final List<List<MarkdownInlineNode>> lists = _blockInlines(doc);
@@ -425,6 +454,24 @@ const List<(String, MarkdownOptions)> _containerPresets =
       ('github', MarkdownOptions.github()),
       ('githubComment', MarkdownOptions.githubComment()),
     ];
+
+/// [source] cut into chunks of one to four code units, the lengths drawn
+/// from [rng].
+List<String> _randomChunks(String source, Random rng) {
+  final List<String> chunks = <String>[];
+  int pos = 0;
+  while (pos < source.length) {
+    final int end = min(source.length, pos + 1 + rng.nextInt(4));
+    chunks.add(source.substring(pos, end));
+    pos = end;
+  }
+  return chunks;
+}
+
+/// [source] cut into chunks of one code unit each.
+List<String> _characterChunks(String source) => <String>[
+  for (int i = 0; i < source.length; i++) source[i],
+];
 
 /// The source [span] covers in [source].
 String _sliceOf(String source, SourceSpan span) =>
@@ -1473,9 +1520,10 @@ void main() {
   });
 
   group('table cells', () {
-    // A table cell keeps the table's span; its inlines span their own
-    // source through every container prefix, without the cell's pipes or
-    // padding, and an unescaped pipe spans its backslash and pipe.
+    // A table cell spans its own source on its row's line, and its inlines
+    // span their own source on that line through every container prefix,
+    // without the cell's pipes or padding; an unescaped pipe spans its
+    // backslash and pipe.
     const MarkdownEngine engine = MarkdownEngine();
     const MarkdownOptions gfm = MarkdownOptions.gfm();
 
@@ -1513,18 +1561,49 @@ void main() {
     }
 
     test('header and body cells are exact at the top level, in a quote and '
-        'in a list item, and each cell keeps the table span (mutations: cells '
-        'parse against the table span with no map; the header row read '
-        'without the link definitions before it)', () {
-      final List<String> bases = <String>[
-        '| h *e* | `c` | [l](/u) |\n|---|:-:|---|\n| x *z* | a | b |\n'
-            '| short |',
-        '[r]: /u\n| a | b |\n|---|---|\n| c | d |',
-        'p *q*\n| a *b* | c |\n|---|---|\n| d | e |',
-        '[r]: /u\np\n| [a][r] | **b** |\n|---|---|\n| c | ~~d~~ |',
-        '| `x` | y |\n|---|---|\n|`z`| w |',
-      ];
-      for (final String base in bases) {
+        "in a list item, and each cell spans its own source on its row's "
+        'line, a cell its row lacks being empty at the end of the cell before '
+        'it, with every inline on that line (mutations: cells parse against '
+        'the table span with no map; the header row read without the link '
+        "definitions before it; a cell keeps the table's span; a cell's "
+        "inlines keep the table's lines; the header row's line taken from the "
+        "table's first line; a body row's line counted from the delimiter "
+        "row's; a lacking cell placed at the start of the cell before it; a "
+        'lacking cell after a cell holding an escaped pipe placed by the '
+        'length of its unescaped text)', () {
+      // Each base, with the slice of the source each cell spans, the header
+      // row first.
+      final Map<String, List<List<String>>> bases =
+          <String, List<List<String>>>{
+            '| h *e* | `c` | [l](/u) |\n|---|:-:|---|\n| x *z* | a | b |\n'
+                '| short |': <List<String>>[
+              <String>['h *e*', '`c`', '[l](/u)'],
+              <String>['x *z*', 'a', 'b'],
+              <String>['short', '', ''],
+            ],
+            '[r]: /u\n| a | b |\n|---|---|\n| c | d |': <List<String>>[
+              <String>['a', 'b'],
+              <String>['c', 'd'],
+            ],
+            'p *q*\n| a *b* | c |\n|---|---|\n| d | e |': <List<String>>[
+              <String>['a *b*', 'c'],
+              <String>['d', 'e'],
+            ],
+            '[r]: /u\np\n| [a][r] | **b** |\n|---|---|\n| c | ~~d~~ |':
+                <List<String>>[
+                  <String>['[a][r]', '**b**'],
+                  <String>['c', '~~d~~'],
+                ],
+            '| `x` | y |\n|---|---|\n|`z`| w |': <List<String>>[
+              <String>['`x`', 'y'],
+              <String>['`z`', 'w'],
+            ],
+            '| a | b |\n|---|---|\n| x\\|y |': <List<String>>[
+              <String>['a', 'b'],
+              <String>[r'x\|y', ''],
+            ],
+          };
+      bases.forEach((String base, List<List<String>> slices) {
         placements(base).forEach((String where, String source) {
           for (final (String preset, MarkdownOptions options)
               in _containerPresets) {
@@ -1533,13 +1612,51 @@ void main() {
             final MarkdownDocument doc = engine.parse(source, options: options);
             final List<TableNode> tables = tablesIn(doc.blocks);
             expect(tables, hasLength(1), reason: why);
-            for (final TableCellNode cell in cellsOf(tables.single)) {
-              expect(cell.span, tables.single.span, reason: why);
+            final TableNode table = tables.single;
+            final List<List<TableCellNode>> rows = <List<TableCellNode>>[
+              table.headers,
+              ...table.rows,
+            ];
+            // The header row is on the line before the delimiter row, which
+            // is not the table's first line after link definitions.
+            final int headerLine = source
+                .split('\n')
+                .indexWhere((String line) => line.contains('|---'));
+            expect(
+              <List<String>>[
+                for (int r = 0; r < rows.length; r++)
+                  <String>[
+                    for (final TableCellNode cell in rows[r])
+                      _cellAndInlineLines(cell, source),
+                  ],
+              ],
+              <List<String>>[
+                for (int r = 0; r < slices.length; r++)
+                  <String>[
+                    for (final String slice in slices[r])
+                      _cellLines(
+                        slice,
+                        r == 0 ? headerLine : headerLine + r + 1,
+                      ),
+                  ],
+              ],
+              reason: why,
+            );
+            for (final List<TableCellNode> row in rows) {
+              for (int c = 1; c < row.length; c++) {
+                if (row[c].span.length == 0 && row[c].children.isEmpty) {
+                  expect(
+                    row[c].span.startOffset,
+                    row[c - 1].span.endOffset,
+                    reason: '$why: an empty cell at the end of the one before',
+                  );
+                }
+              }
             }
             _expectDocumentExact(doc, source, why);
           }
         });
-      }
+      });
     });
 
     test('a text holding an unescaped pipe spans the backslash and the pipe '
@@ -1578,8 +1695,8 @@ void main() {
     });
 
     test('a cell lone text spans its text, without the pipes, the padding or '
-        'the line end (mutation: the plain path keeps the table span when a '
-        'map is bound)', () {
+        'the line end (mutation: the cell start recorded before its '
+        'padding)', () {
       placements('| a |\n|---|\n|  b  |\n').forEach((
         String where,
         String source,
@@ -1593,7 +1710,7 @@ void main() {
     });
 
     test('a cell holding only a code span gives the code span its own source '
-        '(mutation: the whole-text code span counts from the table start)', () {
+        '(mutation: the cell start recorded before its padding)', () {
       for (final String source in <String>[
         '| `code` |\n|---|\n| `x` |',
         '> | Column | `b` |\n> |---|---|\n> |`c`| d |',
@@ -1616,9 +1733,10 @@ void main() {
     });
 
     test('a cell that meets a spent budget before its scan spans its own '
-        'text (mutation: the pre-scan cut keeps the table span)', () {
+        'text, an unescaped pipe its backslash and pipe (mutation: the '
+        'pre-scan cut spans its text length from the cell start)', () {
       final int firstTokens = documentInlineTokenCount(engine.parse('a *b* c'));
-      const String source = 'a *b* c\n\n> | a *b* |\n> |-|';
+      const String source = 'a *b* c\n\n> | a\\|*b* |\n> |-|';
       final MarkdownDocument doc = engine.parse(
         source,
         options: MarkdownOptions.gfm(
@@ -1627,8 +1745,8 @@ void main() {
       );
       final TableNode table = tablesIn(doc.blocks).single;
       final TextNode cut = table.headers.single.children.single as TextNode;
-      expect(cut.text, 'a *b*');
-      expect(_sliceOf(source, cut.span), 'a *b*');
+      expect(cut.text, 'a|*b*');
+      expect(_sliceOf(source, cut.span), r'a\|*b*');
     });
 
     test('an undefined reference in a cell spans its source on its own line '
@@ -2204,17 +2322,6 @@ void main() {
       expect(controller.buffer, source, reason: why);
     }
 
-    List<String> randomChunks(String source, Random rng) {
-      final List<String> chunks = <String>[];
-      int pos = 0;
-      while (pos < source.length) {
-        final int end = min(source.length, pos + 1 + rng.nextInt(4));
-        chunks.add(source.substring(pos, end));
-        pos = end;
-      }
-      return chunks;
-    }
-
     for (final (String name, MarkdownOptions options) in _containerPresets) {
       test('$name: every published document equals a fresh parse, inline '
           'spans included (mutation: parseParagraph ignores contentStart for '
@@ -2222,14 +2329,14 @@ void main() {
         for (final String source in sources) {
           expectStreamMatchesFreshParse(
             source,
-            <String>[for (int i = 0; i < source.length; i++) source[i]],
+            _characterChunks(source),
             options,
             '$name ${source.replaceAll('\n', r'\n')} by character',
           );
           for (int seed = 1; seed <= 20; seed++) {
             expectStreamMatchesFreshParse(
               source,
-              randomChunks(source, Random(seed)),
+              _randomChunks(source, Random(seed)),
               options,
               '$name ${source.replaceAll('\n', r'\n')} seed $seed',
             );
@@ -2237,6 +2344,227 @@ void main() {
         }
       });
     }
+  });
+
+  group('streamed table rows', () {
+    const MarkdownOptions gfm = MarkdownOptions.gfm();
+    const String table =
+        '| a | *b* |\n|---|---|\n| c [^u] | d\\|e |\n| `f` | g |\n| h |\n';
+    // The table alone; after a paragraph the stream settles first, so the
+    // table and the unsettled tail start past the start of the stream; and
+    // after blank lines that open the stream, which the tail keeps, so the
+    // table starts past the tail's start.
+    const List<String> sources = <String>[
+      table,
+      'p *q*\n\n$table',
+      '\n\n$table',
+    ];
+
+    /// The undefined references of [doc], each as its label, the slice of
+    /// [source] it spans and its lines.
+    List<String> references(MarkdownDocument doc, String source) => <String>[
+      for (final MarkdownFootnoteReference r in doc.undefinedFootnoteReferences)
+        '${r.label} ${_sliceOf(source, r.span)} '
+            'L${r.span.startLine}-${r.span.endLine}',
+    ];
+
+    /// Every inline node of every block of [doc] that holds inlines, in
+    /// pre-order, described by its type, its span's offsets and its lines.
+    List<String> inlineOffsets(MarkdownDocument doc) {
+      final List<String> out = <String>[];
+      void walk(List<MarkdownInlineNode> nodes, int depth) {
+        for (final MarkdownInlineNode node in nodes) {
+          final SourceSpan s = node.span;
+          out.add(
+            '${'.' * depth}${node.runtimeType} '
+            '${s.startOffset}..${s.endOffset} L${s.startLine}-${s.endLine}',
+          );
+          walk(_inlineChildren(node), depth + 1);
+        }
+      }
+
+      for (final List<MarkdownInlineNode> nodes in _blockInlines(doc)) {
+        walk(nodes, 0);
+      }
+      return out;
+    }
+
+    /// Feeds [chunks] to a controller under [options], checks after every
+    /// append that [check] holds for its document and that an append the
+    /// open-table fast path published keeps the header cells and every row
+    /// before the last of the table it extends, then checks that the
+    /// finished document equals a fresh parse of the buffer under
+    /// [options], block ids reconciled, and returns the appends the fast
+    /// path published.
+    int stream(
+      List<String> chunks,
+      MarkdownOptions options,
+      void Function(MarkdownDocument streamed, String buffer) check,
+    ) {
+      final StreamingMarkdownController controller =
+          StreamingMarkdownController(options: options);
+      debugResetStreamingCounters();
+      TableNode? previous;
+      for (final String chunk in chunks) {
+        final int fastBefore = debugStreamingFastTableAppends;
+        controller.append(chunk);
+        final MarkdownDocument streamed = controller.currentDocument;
+        check(streamed, controller.buffer);
+        final MarkdownBlockNode? last = streamed.blocks.lastOrNull;
+        final TableNode? table = last is TableNode ? last : null;
+        if (previous != null &&
+            table != null &&
+            debugStreamingFastTableAppends > fastBefore) {
+          final String at = 'kept at ${controller.buffer.length}';
+          for (int c = 0; c < previous.headers.length; c++) {
+            expect(
+              identical(table.headers[c], previous.headers[c]),
+              isTrue,
+              reason: '$at header $c',
+            );
+          }
+          for (int r = 0; r < previous.rows.length - 1; r++) {
+            for (int c = 0; c < previous.rows[r].length; c++) {
+              expect(
+                identical(table.rows[r][c], previous.rows[r][c]),
+                isTrue,
+                reason: '$at row $r cell $c',
+              );
+            }
+          }
+        }
+        previous = table;
+      }
+      final int fastAppends = debugStreamingFastTableAppends;
+      final MarkdownDocument finished = controller.finish();
+      final MarkdownDocument fresh = MarkdownEngine(
+        defaultOptions: options,
+      ).parse(controller.buffer);
+      expect(
+        finished == reconcileBlockIds(finished, fresh),
+        isTrue,
+        reason: 'finished ${controller.buffer.replaceAll('\n', r'\n')}',
+      );
+      return fastAppends;
+    }
+
+    for (final (String name, MarkdownOptions options) in _containerPresets) {
+      test('$name: every published document equals a fresh parse, block ids '
+          'reconciled, every inline spanning the source and lines a fresh '
+          'parse gives it and every undefined reference matching, while the '
+          'open-table fast path appends the rows and keeps the earlier ones '
+          '(mutations: the fast row passes no cell maps; the fast row maps '
+          "its cells from the table start; a fast row's cells keep the "
+          "table's span; a fast row's line taken from the table's end line "
+          'before the append)', () {
+        final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
+        for (final String source in sources) {
+          final String what = '$name ${source.replaceAll('\n', r'\n')}';
+          void matchesFreshParse(MarkdownDocument streamed, String buffer) {
+            final MarkdownDocument fresh = engine.parse(buffer);
+            final String at = '$what at ${buffer.length}';
+            expect(inlineOffsets(streamed), inlineOffsets(fresh), reason: at);
+            expect(
+              references(streamed, buffer),
+              references(fresh, buffer),
+              reason: at,
+            );
+            expect(
+              <SourceSpan>[
+                for (final MarkdownBlockNode b in streamed.blocks) b.span,
+              ],
+              <SourceSpan>[
+                for (final MarkdownBlockNode b in fresh.blocks) b.span,
+              ],
+              reason: at,
+            );
+            expect(
+              streamed == reconcileBlockIds(streamed, fresh),
+              isTrue,
+              reason: at,
+            );
+          }
+
+          expect(
+            stream(_characterChunks(source), options, matchesFreshParse),
+            greaterThan(0),
+            reason: '$what by character: the fast path appends rows',
+          );
+          for (int seed = 1; seed <= 20; seed++) {
+            expect(
+              stream(
+                _randomChunks(source, Random(seed)),
+                options,
+                matchesFreshParse,
+              ),
+              greaterThan(0),
+              reason: '$what seed $seed: the fast path appends rows',
+            );
+          }
+        }
+      });
+    }
+
+    test('an undefined reference in a streamed row spans its source on its '
+        "row's line (mutation: the reference line taken from the table start "
+        'line)', () {
+      for (final String source in sources) {
+        // The reference is on the table's third line.
+        final String before = source.substring(0, source.length - table.length);
+        final int line = 3 + '\n'.allMatches(before).length;
+        final String what = source.replaceAll('\n', r'\n');
+        void spansItsRow(MarkdownDocument streamed, String buffer) {
+          expect(
+            references(streamed, buffer),
+            buffer.contains('[^u]') ? <String>['u [^u] L$line-$line'] : isEmpty,
+            reason: '$what at ${buffer.length}',
+          );
+        }
+
+        expect(
+          stream(_characterChunks(source), gfm, spansItsRow),
+          greaterThan(0),
+          reason: what,
+        );
+        for (int seed = 1; seed <= 20; seed++) {
+          stream(_randomChunks(source, Random(seed)), gfm, spansItsRow);
+        }
+      }
+    });
+
+    test('a streamed row whose cell holds only a code span gives the code '
+        'span its own source (mutations: the fast row passes no cell maps; '
+        'the whole-text code span counts from the table start)', () {
+      for (final (String name, MarkdownOptions options) in _containerPresets) {
+        for (final String source in sources) {
+          final String what = '$name ${source.replaceAll('\n', r'\n')}';
+          final List<String> last = <String>[];
+          void codeSpansItsSource(MarkdownDocument streamed, String buffer) {
+            final List<String> codes = <String>[
+              for (final String slice in _documentSlices(streamed, buffer))
+                if (slice.startsWith('CodeSpanNode:')) slice,
+            ];
+            for (final String code in codes) {
+              expect(
+                code,
+                'CodeSpanNode:`f`',
+                reason: '$what at ${buffer.length}',
+              );
+            }
+            last
+              ..clear()
+              ..addAll(codes);
+          }
+
+          expect(
+            stream(_characterChunks(source), options, codeSpansItsSource),
+            greaterThan(0),
+            reason: what,
+          );
+          expect(last, <String>['CodeSpanNode:`f`'], reason: what);
+        }
+      }
+    });
   });
 
   group('undefined footnote references in mapped texts', () {

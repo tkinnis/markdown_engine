@@ -682,7 +682,10 @@ final class TableCellNode {
   /// sibling cells in manually constructed unpadded rows.
   final int colspan;
 
-  /// Source span of this cell.
+  /// Source span of this cell. A cell of a parsed pipe table spans its own
+  /// source, from its first unit after its padding to its last before it, on
+  /// its row's line; a cell its row lacks spans nothing at the end of the
+  /// cell before it.
   final SourceSpan span;
 
   /// Extracts normalized plain text from this cell.
@@ -3916,11 +3919,12 @@ sealed class MarkdownInlineNode {
   /// text, escapes and character references included; a delimited node
   /// covers its opener through its closer; a soft or hard break covers its
   /// line end. Its [SourceSpan.startLine] and [SourceSpan.endLine] are its
-  /// block's lines.
+  /// block's lines. A table cell spans its own source on its row's line; its
+  /// inlines follow the rule and take that line.
   ///
-  /// That rule does not bind nodes in table cells, nodes built from HTML, or
-  /// nodes a later pass cuts from a text (an extended autolink and its
-  /// label, an abbreviation and the text around them).
+  /// That rule does not bind nodes built from HTML, or nodes a later pass
+  /// cuts from a text (an extended autolink and its label, an abbreviation
+  /// and the text around them).
   final SourceSpan span;
 
   /// Extracts plain text content from this inline node.

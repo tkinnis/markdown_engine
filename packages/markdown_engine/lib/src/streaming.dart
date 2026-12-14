@@ -134,6 +134,13 @@ int debugStreamingStopRestUnits = 0;
 bool debugHasStopRest(StreamingMarkdownController controller) =>
     controller._stopRest != null;
 
+/// Appends that `StreamingMarkdownController` published through its
+/// open-table fast path, which resolves only the table rows the append
+/// starts or extends, since the last [debugResetStreamingCounters]. Counted
+/// only while asserts are enabled. Package-internal.
+@visibleForTesting
+int debugStreamingFastTableAppends = 0;
+
 /// Number of frozen leading `ListItemNode`s held in [controller]'s active
 /// open list. Package-internal.
 @visibleForTesting
@@ -151,6 +158,7 @@ void debugResetStreamingCounters() {
   debugStreamingTailParseUnits = 0;
   debugStreamingFrozenListItems = 0;
   debugStreamingStopRestUnits = 0;
+  debugStreamingFastTableAppends = 0;
 }
 
 /// The normalized text [controller] holds: the settled and frozen-item prefix,
@@ -1220,7 +1228,6 @@ final class StreamingMarkdownController {
     }
     final TableNode prevTable = _activeBlocks[0] as TableNode;
     final List<TableAlignment> alignments = prevTable.alignments;
-    final int colCount = alignments.length;
     final List<List<TableCellNode>> prevRows = rawTableRows(prevTable);
     final int maxRows = opts.effectiveBudgets.maxTableRows;
 
@@ -1234,29 +1241,19 @@ final class StreamingMarkdownController {
         _tail = nextTail;
         _fastTableEndedWithNl = false;
         _fastTableLastLineStart = oldTailLen;
-        final List<String> cells = splitTableRowSpan(
-          nextTail,
-          oldTailLen,
-          nextLen,
-          maxColumns: colCount,
-        );
         final SourceSpan newSpan = createUncheckedSpan(
           startOffset: prevTable.span.startOffset,
           endOffset: _tailOffset + nextLen,
           startLine: prevTable.span.startLine,
           endLine: prevTable.span.endLine + 1,
         );
-        final List<TableCellNode> builtRow = _blockInlineResolver
-            .resolveTableRow(
-              cells,
-              alignments,
-              newSpan,
-              normalizedSource: nextTail,
-              sourceBaseOffset: _tailOffset,
-              tableRowLocalStart: oldTailLen,
-              tableRowLocalEnd: nextLen,
-              tableRowLine: newSpan.endLine,
-            );
+        final List<TableCellNode> builtRow = _resolveFastTableRow(
+          nextTail,
+          oldTailLen,
+          nextLen,
+          alignments,
+          newSpan.endLine,
+        );
         _syncActiveUndefinedFootnotesFrom(_tailOffset + oldTailLen);
         _publishFastTable(
           prevTable,
@@ -1274,29 +1271,19 @@ final class StreamingMarkdownController {
         _tail = nextTail;
         _fastTableEndedWithNl = true;
         _fastTableLastLineStart = nextLen;
-        final List<String> cells = splitTableRowSpan(
-          nextTail,
-          oldTailLen,
-          oldTailLen + firstNlIdx,
-          maxColumns: colCount,
-        );
         final SourceSpan newSpan = createUncheckedSpan(
           startOffset: prevTable.span.startOffset,
           endOffset: _tailOffset + nextLen,
           startLine: prevTable.span.startLine,
           endLine: prevTable.span.endLine + 1,
         );
-        final List<TableCellNode> builtRow = _blockInlineResolver
-            .resolveTableRow(
-              cells,
-              alignments,
-              newSpan,
-              normalizedSource: nextTail,
-              sourceBaseOffset: _tailOffset,
-              tableRowLocalStart: oldTailLen,
-              tableRowLocalEnd: oldTailLen + firstNlIdx,
-              tableRowLine: newSpan.endLine,
-            );
+        final List<TableCellNode> builtRow = _resolveFastTableRow(
+          nextTail,
+          oldTailLen,
+          oldTailLen + firstNlIdx,
+          alignments,
+          newSpan.endLine,
+        );
         _syncActiveUndefinedFootnotesFrom(_tailOffset + oldTailLen);
         _publishFastTable(
           prevTable,
@@ -1316,12 +1303,6 @@ final class StreamingMarkdownController {
     if (nlCount == 0) {
       final String nextTail = '$_tail$chunk';
       _tail = nextTail;
-      final List<String> cells = splitTableRowSpan(
-        nextTail,
-        _fastTableLastLineStart,
-        nextLen,
-        maxColumns: colCount,
-      );
       final SourceSpan newSpan = createUncheckedSpan(
         startOffset: prevTable.span.startOffset,
         endOffset: _tailOffset + nextLen,
@@ -1331,15 +1312,12 @@ final class StreamingMarkdownController {
       final List<List<TableCellNode>> nextRows = List<List<TableCellNode>>.of(
         prevRows,
       );
-      final List<TableCellNode> builtRow = _blockInlineResolver.resolveTableRow(
-        cells,
+      final List<TableCellNode> builtRow = _resolveFastTableRow(
+        nextTail,
+        _fastTableLastLineStart,
+        nextLen,
         alignments,
-        newSpan,
-        normalizedSource: nextTail,
-        sourceBaseOffset: _tailOffset,
-        tableRowLocalStart: _fastTableLastLineStart,
-        tableRowLocalEnd: nextLen,
-        tableRowLine: newSpan.endLine,
+        newSpan.endLine,
       );
       _syncActiveUndefinedFootnotesFrom(_tailOffset + _fastTableLastLineStart);
       nextRows[nextRows.length - 1] = builtRow;
@@ -1368,23 +1346,13 @@ final class StreamingMarkdownController {
       if (firstNlIdx == 0) {
         nextRows = prevRows;
       } else {
-        final List<String> cells = splitTableRowSpan(
+        final List<TableCellNode> builtRow = _resolveFastTableRow(
           nextTail,
           prevRowStart,
           nextLen - 1,
-          maxColumns: colCount,
+          alignments,
+          newSpan.endLine,
         );
-        final List<TableCellNode> builtRow = _blockInlineResolver
-            .resolveTableRow(
-              cells,
-              alignments,
-              newSpan,
-              normalizedSource: nextTail,
-              sourceBaseOffset: _tailOffset,
-              tableRowLocalStart: prevRowStart,
-              tableRowLocalEnd: nextLen - 1,
-              tableRowLine: newSpan.endLine,
-            );
         _syncActiveUndefinedFootnotesFrom(_tailOffset + prevRowStart);
         final List<List<TableCellNode>> copied = List<List<TableCellNode>>.of(
           prevRows,
@@ -1414,64 +1382,34 @@ final class StreamingMarkdownController {
     );
     final List<List<TableCellNode>> nextRows;
     if (firstNlIdx == 0) {
-      final List<String> newRowCells = splitTableRowSpan(
+      final List<TableCellNode> newBuiltRow = _resolveFastTableRow(
         nextTail,
         nlPos + 1,
         nextLen,
-        maxColumns: colCount,
+        alignments,
+        newSpan.endLine,
       );
-      final List<TableCellNode> newBuiltRow = _blockInlineResolver
-          .resolveTableRow(
-            newRowCells,
-            alignments,
-            newSpan,
-            normalizedSource: nextTail,
-            sourceBaseOffset: _tailOffset,
-            tableRowLocalStart: nlPos + 1,
-            tableRowLocalEnd: nextLen,
-            tableRowLine: newSpan.endLine,
-          );
       _syncActiveUndefinedFootnotesFrom(_tailOffset + nlPos + 1);
       nextRows = freezeFreshList(<List<TableCellNode>>[
         ...prevRows,
         newBuiltRow,
       ]);
     } else {
-      final List<String> updatedLastCells = splitTableRowSpan(
+      final List<TableCellNode> updatedLastRow = _resolveFastTableRow(
         nextTail,
         prevRowStart,
         nlPos,
-        maxColumns: colCount,
+        alignments,
+        newSpan.endLine - 1,
       );
-      final List<String> newRowCells = splitTableRowSpan(
+      final List<TableCellNode> newBuiltRow = _resolveFastTableRow(
         nextTail,
         nlPos + 1,
         nextLen,
-        maxColumns: colCount,
+        alignments,
+        newSpan.endLine,
+        reset: false,
       );
-      final List<TableCellNode> updatedLastRow = _blockInlineResolver
-          .resolveTableRow(
-            updatedLastCells,
-            alignments,
-            newSpan,
-            normalizedSource: nextTail,
-            sourceBaseOffset: _tailOffset,
-            tableRowLocalStart: prevRowStart,
-            tableRowLocalEnd: nlPos,
-            tableRowLine: newSpan.endLine - 1,
-          );
-      final List<TableCellNode> newBuiltRow = _blockInlineResolver
-          .resolveTableRow(
-            newRowCells,
-            alignments,
-            newSpan,
-            reset: false,
-            normalizedSource: nextTail,
-            sourceBaseOffset: _tailOffset,
-            tableRowLocalStart: nlPos + 1,
-            tableRowLocalEnd: nextLen,
-            tableRowLine: newSpan.endLine,
-          );
       _syncActiveUndefinedFootnotesFrom(_tailOffset + prevRowStart);
       nextRows = freezeFreshList(<List<TableCellNode>>[
         for (int i = 0; i < prevRows.length - 1; i++) prevRows[i],
@@ -1483,12 +1421,60 @@ final class StreamingMarkdownController {
     return true;
   }
 
+  /// The record [_resolveFastTableRow] splits each row into, kept for the
+  /// next row of a table with as many columns.
+  TableCellSources? _fastTableRowSources;
+
+  /// Resolves the cells of the row at [rowStart] to [rowEnd] of [tail], the
+  /// unsettled tail, as a row on document line [line] of the table whose
+  /// columns [alignments] gives: splits it, recording where each cell starts
+  /// in the source, and gives each cell its own source on [line], mapping
+  /// its text through that record, as the cells of a parsed table do, so a
+  /// row never changes once a later row starts. Without [reset], keeps the
+  /// undefined footnote references the previous row recorded.
+  List<TableCellNode> _resolveFastTableRow(
+    String tail,
+    int rowStart,
+    int rowEnd,
+    List<TableAlignment> alignments,
+    int line, {
+    bool reset = true,
+  }) {
+    final int columns = alignments.length;
+    TableCellSources? cellSources = _fastTableRowSources;
+    if (cellSources == null || cellSources.columns != columns) {
+      cellSources = _fastTableRowSources = TableCellSources(columns);
+    } else {
+      cellSources.clear();
+    }
+    final int tailOffset = _tailOffset;
+    final List<String> cells = splitTableRowRecording(
+      tail,
+      rowStart,
+      rowEnd,
+      cellSources,
+      sourceMap: null,
+      sourceBase: tailOffset,
+    );
+    return _blockInlineResolver.resolveTableRow(
+      cells,
+      alignments,
+      line: line,
+      cellSources: cellSources,
+      reset: reset,
+    );
+  }
+
   void _publishFastTable(
     TableNode prevTable,
     List<TableAlignment> alignments,
     List<List<TableCellNode>> nextRows,
     SourceSpan newSpan,
   ) {
+    assert(() {
+      debugStreamingFastTableAppends++;
+      return true;
+    }());
     _activeBlocks = freezeFreshList(<MarkdownBlockNode>[
       rebindFrozenTable(
         prevTable,

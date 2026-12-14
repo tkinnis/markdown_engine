@@ -1029,11 +1029,11 @@ void main() {
         'matches full parse across settled blocks, frozen list items, fast paths, replaceText, finish(), post-finish append, late def, and reset() reuse',
         () {
           // Corpus fixture: footnote-undefined-reference.
-          // Mutation: omit baseLine on Phase1Result, drop row coordinates on
-          // resolveTableRow(..., reset: false), prune _activeUndefinedFootnotes
-          // on firstNlIdx == 0, omit sort in parseStreaming, leave stale
-          // _activeUndefinedFootnotes in _reparseTailColdFallback, or leave
-          // non-null empty lists after reset()/replaceText('').
+          // Mutation: drop the cell maps on resolveTableRow(..., reset:
+          // false), prune _activeUndefinedFootnotes on firstNlIdx == 0, omit
+          // sort in parseStreaming, leave stale _activeUndefinedFootnotes in
+          // _reparseTailColdFallback, or leave non-null empty lists after
+          // reset()/replaceText('').
           final StreamingMarkdownController stream =
               StreamingMarkdownController(engine: defaultEngine);
 
