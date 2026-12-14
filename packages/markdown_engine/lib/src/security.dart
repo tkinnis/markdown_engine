@@ -706,6 +706,12 @@ String _escapeGfmFilteredTags(String html, {required bool closingTags}) {
   return out.toString();
 }
 
+/// Whether a name of [gfmTagFilterNames] starts at [start] in [html], by
+/// the rule [applyGfmTagFilter] states: the one test of a filtered name,
+/// which the export's filter and the HTML tokenizer read.
+bool startsGfmFilteredTagName(String html, int start) =>
+    _startsGfmFilteredTagName(html, start, _gfmTagFilterNamesByInitial);
+
 /// Whether a filtered tag name starts at [start] in [html], by the rule
 /// [applyGfmTagFilter] states.
 ///

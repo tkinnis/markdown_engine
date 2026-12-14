@@ -2313,25 +2313,51 @@ int _tagNameEnd(String html, int from) {
   return end;
 }
 
-/// The tag name from [start] to [end] of [html], ASCII-lowercased, as the
-/// tokenizer reads it. A name of [_sharedTagNames] is answered with that
-/// list's string, compared in place, so reading it copies nothing.
-String _tagNameOf(String html, int start, int end) =>
-    _sharedTagNameAt(html, start, end) ??
-    html.substring(start, end).toLowerCase();
+/// The tag name from [start] to [end] of [html] as the tokenizer reads it,
+/// HTML5's way: ASCII-lowercased, with U+0000 read as U+FFFD. A name of the
+/// element model ([_HtmlTag]) is answered with that model's string,
+/// compared in place, so reading it copies nothing.
+String _tagNameOf(String html, int start, int end) {
+  final String? shared = _sharedTagNameAt(html, start, end);
+  if (shared != null) {
+    return shared;
+  }
+  for (int k = start; k < end; k++) {
+    final int cu = html.codeUnitAt(k);
+    if (cu == 0 || cu >= 0x80) {
+      return String.fromCharCodes(<int>[
+        for (int j = start; j < end; j++)
+          switch (html.codeUnitAt(j)) {
+            final int c when c >= 0x41 && c <= 0x5A => c + 0x20,
+            0x00 => 0xFFFD,
+            final int c => c,
+          },
+      ]);
+    }
+  }
+  // An ASCII name with no U+0000, which lowercasing folds only `A` to `Z`.
+  return html.substring(start, end).toLowerCase();
+}
 
-/// The string of [_sharedTagNames] that the name from [start] to [end] of
-/// [html] is without regard to ASCII case, or `null` when it is none.
-String? _sharedTagNameAt(String html, int start, int end) {
+/// The name of the element model ([_HtmlTag]) that the name from [start] to
+/// [end] of [html] is without regard to ASCII case, or `null` when it is
+/// none.
+String? _sharedTagNameAt(String html, int start, int end) =>
+    _knownHtmlTagAt(html, start, end)?.tagName;
+
+/// The element of the element model ([_HtmlTag]) that the name from [start]
+/// to [end] of [html] names without regard to ASCII case, or `null` when it
+/// names none.
+_HtmlTag? _knownHtmlTagAt(String html, int start, int end) {
   final int key = _sharedTagNameKey(html, start, end);
-  return key < 0 ? null : _sharedTagNamesByKey[key];
+  return key < 0 ? null : _htmlTagsByKey[key];
 }
 
 /// The name from [start] to [end] of [html] as a number in base 37 whose
 /// digits are its code units, an ASCII letter without regard to case coded
 /// 1 to 26 and a digit 27 to 36; or -1 when the name is longer than
 /// [_sharedTagNameMaxLength] or holds any other code unit, as no name of
-/// [_sharedTagNames] does.
+/// the element model ([_HtmlTag]) does.
 ///
 /// No digit is 0, so no two names share a number. The number is below
 /// 37^10, under 2^53, and is reached by multiplying and adding alone, so a
@@ -2359,164 +2385,297 @@ int _sharedTagNameKey(String html, int start, int end) {
   return key;
 }
 
-/// The element names [_tagNameOf] answers without a copy: HTML5's elements
-/// and the obsolete ones pages still write. Any other name is read as well,
-/// as a copy.
-const List<String> _sharedTagNames = <String>[
-  'a',
-  'abbr',
-  'acronym',
-  'address',
-  'applet',
-  'area',
-  'article',
-  'aside',
-  'audio',
-  'b',
-  'base',
-  'basefont',
-  'bdi',
-  'bdo',
-  'big',
-  'blink',
-  'blockquote',
-  'body',
-  'br',
-  'button',
-  'canvas',
-  'caption',
-  'center',
-  'cite',
-  'code',
-  'col',
-  'colgroup',
-  'data',
-  'datalist',
-  'dd',
-  'del',
-  'details',
-  'dfn',
-  'dialog',
-  'dir',
-  'div',
-  'dl',
-  'dt',
-  'em',
-  'embed',
-  'fieldset',
-  'figcaption',
-  'figure',
-  'font',
-  'footer',
-  'form',
-  'frame',
-  'frameset',
-  'h1',
-  'h2',
-  'h3',
-  'h4',
-  'h5',
-  'h6',
-  'head',
-  'header',
-  'hgroup',
-  'hr',
-  'html',
-  'i',
-  'iframe',
-  'image',
-  'img',
-  'input',
-  'ins',
-  'isindex',
-  'kbd',
-  'label',
-  'legend',
-  'li',
-  'link',
-  'listing',
-  'main',
-  'map',
-  'mark',
-  'marquee',
-  'math',
-  'menu',
-  'meta',
-  'meter',
-  'nav',
-  'nobr',
-  'noembed',
-  'noframes',
-  'noscript',
-  'object',
-  'ol',
-  'optgroup',
-  'option',
-  'output',
-  'p',
-  'param',
-  'picture',
-  'plaintext',
-  'pre',
-  'progress',
-  'q',
-  'rb',
-  'rp',
-  'rt',
-  'rtc',
-  'ruby',
-  's',
-  'samp',
-  'script',
-  'search',
-  'section',
-  'select',
-  'slot',
-  'small',
-  'source',
-  'spacer',
-  'span',
-  'strike',
-  'strong',
-  'style',
-  'sub',
-  'summary',
-  'sup',
-  'svg',
-  'table',
-  'tbody',
-  'td',
-  'template',
-  'textarea',
-  'tfoot',
-  'th',
-  'thead',
-  'time',
-  'title',
-  'tr',
-  'track',
-  'tt',
-  'u',
-  'ul',
-  'var',
-  'video',
-  'wbr',
-  'xmp',
-];
+/// The facts the element model ([_HtmlTag]) declares for an element. Each
+/// is one bit of [_HtmlTag.declared]; [_htmlTagFactsOf] answers the facts
+/// the builder and the converter read, which these give.
+///
+/// [_p]: HTML5 phrasing content (an element HTML5 lets a paragraph hold,
+/// `area`, `link` and `meta`, which it lets a paragraph hold in some
+/// places, among them; `rb`, `rp`, `rt` and `rtc`, which only a `ruby`
+/// holds, not), the obsolete inline elements with it. [_s]: HTML5's "special" category.
+/// [_f]: HTML5's formatting elements, those the list of active formatting
+/// elements holds. [_d]: a boundary of "has an element in scope", and so of
+/// the list-item and button scopes. [_l]: a boundary of list-item scope
+/// alone. [_b]: a boundary of button scope alone. [_t]: a boundary of table
+/// scope. [_o]: an element select scope looks through (every other element
+/// bounds it). [_e]: an element "generate implied end tags" pops.
+const int _p = 1 << 0;
+const int _s = 1 << 1;
+const int _f = 1 << 2;
+const int _d = 1 << 3;
+const int _l = 1 << 4;
+const int _b = 1 << 5;
+const int _t = 1 << 6;
+const int _o = 1 << 7;
+const int _e = 1 << 8;
 
-/// The length of the longest name of [_sharedTagNames].
+/// An element's facts as [_htmlTagFactsOf] answers them, one bit each.
+///
+/// [_phrasingFact], [_specialFact] and [_formattingFact] are [_p], [_s] and
+/// [_f]. [_voidFact] is HTML5's void elements, read from [_voidHtmlTags].
+/// [_defaultScopeFact], [_listItemScopeFact], [_buttonScopeFact],
+/// [_tableScopeFact] and [_selectScopeFact] say the element bounds that
+/// scope of "has an element in scope". [_impliedEndFact] is [_e].
+const int _phrasingFact = 1 << 0;
+const int _specialFact = 1 << 1;
+const int _formattingFact = 1 << 2;
+const int _voidFact = 1 << 3;
+const int _defaultScopeFact = 1 << 4;
+const int _listItemScopeFact = 1 << 5;
+const int _buttonScopeFact = 1 << 6;
+const int _tableScopeFact = 1 << 7;
+const int _selectScopeFact = 1 << 8;
+const int _impliedEndFact = 1 << 9;
+
+/// The element model: every HTML element name the library knows, each
+/// interned to its [index] as its tag id, with the facts HTML5 gives it.
+///
+/// This is the one table of tag facts: the tokenizer answers a known name
+/// with its [tagName] without a copy, and the tree builder dispatches on it
+/// and reads [_htmlTagFactsOf]. A name it does not hold gets an id above
+/// [_HtmlTag.values] from the tree's own [HtmlTagNames], and is phrasing
+/// content, as HTML5 treats an unknown element.
+enum _HtmlTag {
+  a('a', _p | _f),
+  abbr('abbr', _p),
+  acronym('acronym', _p),
+  address('address', _s),
+  applet('applet', _p | _s | _d),
+  area('area', _p | _s),
+  article('article', _s),
+  aside('aside', _s),
+  audio('audio', _p),
+  b('b', _p | _f),
+  base('base', _s),
+  basefont('basefont', _s),
+  bdi('bdi', _p),
+  bdo('bdo', _p),
+  bgsound('bgsound', _s),
+  big('big', _p | _f),
+  blink('blink', _p),
+  blockquote('blockquote', _s),
+  body('body', _s),
+  br('br', _p | _s),
+  button('button', _p | _s | _b),
+  canvas('canvas', _p),
+  caption('caption', _s | _d),
+  center('center', _s),
+  cite('cite', _p),
+  code('code', _p | _f),
+  col('col', _s),
+  colgroup('colgroup', _s),
+  data('data', _p),
+  datalist('datalist', _p),
+  dd('dd', _s | _e),
+  del('del', _p),
+  details('details', _s),
+  dfn('dfn', _p),
+  dialog('dialog', 0),
+  dir('dir', _s),
+  div('div', _s),
+  dl('dl', _s),
+  dt('dt', _s | _e),
+  em('em', _p | _f),
+  embed('embed', _p | _s),
+  fieldset('fieldset', _s),
+  figcaption('figcaption', _s),
+  figure('figure', _s),
+  font('font', _p | _f),
+  footer('footer', _s),
+  form('form', _s),
+  frame('frame', _s),
+  frameset('frameset', _s),
+  h1('h1', _s),
+  h2('h2', _s),
+  h3('h3', _s),
+  h4('h4', _s),
+  h5('h5', _s),
+  h6('h6', _s),
+  head('head', _s),
+  header('header', _s),
+  hgroup('hgroup', _s),
+  hr('hr', _s),
+  html('html', _s | _d | _t),
+  i('i', _p | _f),
+  iframe('iframe', _p | _s),
+  image('image', _p),
+  img('img', _p | _s),
+  input('input', _p | _s),
+  ins('ins', _p),
+  isindex('isindex', _p),
+  kbd('kbd', _p),
+  keygen('keygen', _p | _s),
+  label('label', _p),
+  legend('legend', 0),
+  li('li', _s | _e),
+  link('link', _p | _s),
+  listing('listing', _s),
+  main('main', _s),
+  map('map', _p),
+  mark('mark', _p),
+  marquee('marquee', _s | _d),
+  math('math', _p),
+  menu('menu', _s),
+  meta('meta', _p | _s),
+  meter('meter', _p),
+  nav('nav', _s),
+  nobr('nobr', _p | _f),
+  noembed('noembed', _s),
+  noframes('noframes', _s),
+  noscript('noscript', _p | _s),
+  object('object', _p | _s | _d),
+  ol('ol', _s | _l),
+  optgroup('optgroup', _o | _e),
+  option('option', _o | _e),
+  output('output', _p),
+  p('p', _s | _e),
+  param('param', _s),
+  picture('picture', _p),
+  plaintext('plaintext', _s),
+  pre('pre', _s),
+  progress('progress', _p),
+  q('q', _p),
+  rb('rb', _e),
+  rp('rp', _e),
+  rt('rt', _e),
+  rtc('rtc', _e),
+  ruby('ruby', _p),
+  s('s', _p | _f),
+  samp('samp', _p),
+  script('script', _p | _s),
+  search('search', _s),
+  section('section', _s),
+  select('select', _p | _s),
+  slot('slot', _p),
+  small('small', _p | _f),
+  source('source', _s),
+  spacer('spacer', _p),
+  span('span', _p),
+  strike('strike', _p | _f),
+  strong('strong', _p | _f),
+  style('style', _s),
+  sub('sub', _p),
+  summary('summary', _s),
+  sup('sup', _p),
+  svg('svg', _p),
+  table('table', _s | _d | _t),
+  tbody('tbody', _s),
+  td('td', _s | _d),
+  template('template', _p | _s | _d | _t),
+  textarea('textarea', _p | _s),
+  tfoot('tfoot', _s),
+  th('th', _s | _d),
+  thead('thead', _s),
+  time('time', _p),
+  title('title', _s),
+  tr('tr', _s),
+  track('track', _s),
+  tt('tt', _p | _f),
+  u('u', _p | _f),
+  ul('ul', _s | _l),
+  varElement('var', _p),
+  video('video', _p),
+  wbr('wbr', _p | _s),
+  xmp('xmp', _s);
+
+  const _HtmlTag(this.tagName, this.declared);
+
+  /// The element's name, lowercase.
+  final String tagName;
+
+  /// The facts the table declares for the element, as [_p] and its
+  /// siblings.
+  final int declared;
+}
+
+/// The length of the longest name of the element model ([_HtmlTag]).
 const int _sharedTagNameMaxLength = 10;
 
-/// [_sharedTagNames] by [_sharedTagNameKey].
-final Map<int, String> _sharedTagNamesByKey = () {
-  final Map<int, String> byKey = <int, String>{};
-  for (final String name in _sharedTagNames) {
-    final String shared = byKey[_sharedTagNameKey(name, 0, name.length)] ??=
-        name;
-    assert(identical(shared, name), '$name shares a key with $shared');
+/// The element model's elements ([_HtmlTag]) by [_sharedTagNameKey].
+final Map<int, _HtmlTag> _htmlTagsByKey = () {
+  final Map<int, _HtmlTag> byKey = <int, _HtmlTag>{};
+  for (final _HtmlTag tag in _HtmlTag.values) {
+    final String name = tag.tagName;
+    final _HtmlTag shared = byKey[_sharedTagNameKey(name, 0, name.length)] ??=
+        tag;
+    assert(identical(shared, tag), '$name shares a key with ${shared.tagName}');
   }
   return byKey;
 }();
+
+/// The facts of each element of the element model, by tag id, as
+/// [_htmlTagFactsOf] answers them.
+final List<int> _htmlTagFactTable = List<int>.unmodifiable(<int>[
+  for (final _HtmlTag tag in _HtmlTag.values) _factsOfDeclared(tag),
+]);
+
+/// The facts [_htmlTagFactsOf] answers for an element of the element model
+/// whose declared facts are [_HtmlTag.declared].
+int _factsOfDeclared(_HtmlTag tag) {
+  final int declared = tag.declared;
+  int facts = declared & (_p | _s | _f);
+  if (_voidHtmlTags.contains(tag.tagName)) {
+    facts |= _voidFact;
+  }
+  if (declared & _d != 0) {
+    facts |= _defaultScopeFact | _listItemScopeFact | _buttonScopeFact;
+  }
+  if (declared & _l != 0) {
+    facts |= _listItemScopeFact;
+  }
+  if (declared & _b != 0) {
+    facts |= _buttonScopeFact;
+  }
+  if (declared & _t != 0) {
+    facts |= _tableScopeFact;
+  }
+  if (declared & _o == 0) {
+    facts |= _selectScopeFact;
+  }
+  if (declared & _e != 0) {
+    facts |= _impliedEndFact;
+  }
+  return facts;
+}
+
+/// The facts of an element whose name the element model does not hold: it
+/// is phrasing content, as HTML5 treats an unknown element, and bounds
+/// select scope, as every element but `optgroup` and `option` does.
+const int _unknownTagFacts = _phrasingFact | _selectScopeFact;
+
+/// The facts of the HTML element whose tag id is [tagId], one bit each
+/// ([_phrasingFact] and its siblings).
+int _htmlTagFactsOf(int tagId) => tagId < _htmlTagFactTable.length
+    ? _htmlTagFactTable[tagId]
+    : _unknownTagFacts;
+
+/// The element model's facts as [_htmlTagFactsOf] answers them, each named
+/// with the names of the elements that have it: `phrasing`, `special`,
+/// `formatting`, `void`, `impliedEnd`, and the boundaries of `scope`,
+/// `listItemScope`, `buttonScope`, `tableScope` and `selectScope`, which
+/// tests hold against HTML5's lists.
+@visibleForTesting
+Map<String, Set<String>> debugHtmlElementModelFacts() {
+  const Map<String, int> facts = <String, int>{
+    'phrasing': _phrasingFact,
+    'special': _specialFact,
+    'formatting': _formattingFact,
+    'void': _voidFact,
+    'impliedEnd': _impliedEndFact,
+    'scope': _defaultScopeFact,
+    'listItemScope': _listItemScopeFact,
+    'buttonScope': _buttonScopeFact,
+    'tableScope': _tableScopeFact,
+    'selectScope': _selectScopeFact,
+  };
+  return <String, Set<String>>{
+    for (final MapEntry<String, int> fact in facts.entries)
+      fact.key: <String>{
+        for (final _HtmlTag tag in _HtmlTag.values)
+          if (_htmlTagFactsOf(tag.index) & fact.value != 0) tag.tagName,
+      },
+  };
+}
 
 bool _matchesAsciiIgnoreCase(String input, int offset, String lowerTarget) {
   final int targetLen = lowerTarget.length;
@@ -3218,6 +3377,30 @@ const List<String> _htmlImgAlignKeywords = <String>[
   'right',
 ];
 
+/// Where the name of the tag whose `<` is at [offset] in [html] ends as
+/// HTML5's tokenizer reads a tag name, or -1 when no tag starts there: a
+/// tag starts with `<` or `</` and an ASCII letter, and its name runs to
+/// the first white space, `/` or `>`, or the end of [html].
+int _html5TagNameEndAt(String html, int offset) {
+  final int len = html.length;
+  int nameStart = offset + 1;
+  if (nameStart < len && html.codeUnitAt(nameStart) == 0x2F) {
+    nameStart++;
+  }
+  if (nameStart >= len || !_isAsciiAlpha(html.codeUnitAt(nameStart))) {
+    return -1;
+  }
+  int end = nameStart + 1;
+  while (end < len) {
+    final int cu = html.codeUnitAt(end);
+    if (isHtmlAsciiWhitespace(cu) || cu == 0x2F || cu == 0x3E) {
+      break;
+    }
+    end++;
+  }
+  return end;
+}
+
 /// Where the name of the tag whose `<` is at [offset] in [html] ends, or -1
 /// when no tag starts there (see [readHtmlTag]).
 int _htmlTagNameEndAt(String html, int offset) {
@@ -3358,7 +3541,12 @@ final class _HtmlTokenizer {
     required this.trackSpans,
     this.keptAttributes,
     this.controlFree = false,
-  }) : profile = htmlTokenProfileFor(resolveHtml: resolveHtml);
+    this.attributeBuffer,
+  }) : profile = htmlTokenProfileFor(resolveHtml: resolveHtml),
+       _readsHtml5 =
+           attributeBuffer != null &&
+           htmlTokenProfileFor(resolveHtml: resolveHtml) ==
+               HtmlTokenProfile.html5;
 
   final String html;
   final bool resolveHtml;
@@ -3395,10 +3583,38 @@ final class _HtmlTokenizer {
   /// Fills the map of attributes of each start tag [_tag] reads.
   late final _HtmlAttributeMap _attributes = _HtmlAttributeMap();
 
+  /// When set, the buffer each start tag's attributes are read into in
+  /// place of its token's map: the tree builder's reading ([pull]), which
+  /// reads the attributes of the start tag a step ends with before the next
+  /// step reuses the buffer.
+  final HtmlAttributeBuffer? attributeBuffer;
+
+  /// Whether [step] reads as HTML5's tokenizer does: the tree builder's
+  /// reading ([attributeBuffer] set) under [HtmlTokenProfile.html5].
+  ///
+  /// The token list reads a tag name as the block and inline parsers
+  /// recognize one (ASCII letters, digits, `-` and `:`, then white space,
+  /// `/`, `>` or the end), reads a `<` that starts no such name as text,
+  /// writes a tag the text ends in as text, and drops the dangerous
+  /// elements with their content. HTML5's reading reads a tag name to
+  /// white space, `/` or `>` ([_html5TagNameEndAt]), reads `</>` as
+  /// nothing and `</` before a code unit that is not an ASCII letter as a
+  /// bogus comment, drops a tag the text ends in, lets every element reach
+  /// the tree, and keeps a start tag's `/>` as written. Every other rule of
+  /// [step] is the same for both.
+  final bool _readsHtml5;
+
+  /// Whether the last [pull] read past a construct HTML5's tokenizer reads
+  /// as a comment or DOCTYPE token, which no token of [tokens] stands for:
+  /// a comment, a CDATA section, a processing instruction, a declaration
+  /// or a bogus comment. It comes after every token the step appended.
+  bool readCommentToken = false;
+
   int _line = 0;
 
   /// Reads the construct at [pos] into [tokens] and answers where the next
-  /// one begins, or the length of [html] when none does.
+  /// one begins, or the length of [html] when none does. [_readsHtml5]
+  /// says which reading of a tag it takes.
   int step(int pos) {
     final int len = html.length;
     final int lt = html.indexOf('<', pos);
@@ -3449,6 +3665,7 @@ final class _HtmlTokenizer {
     // each skipped to its end as the profile reads it, or to the end of the
     // text when it is not closed.
     if (nextCu == 0x21 || nextCu == 0x3F) {
+      readCommentToken = true;
       final int nextPos = _markupDeclarationEnd(html, pos, profile, index);
       if (nextPos < 0) {
         return len;
@@ -3459,25 +3676,47 @@ final class _HtmlTokenizer {
       return nextPos;
     }
 
-    final int nameEnd = _htmlTagNameEndAt(html, pos);
+    final bool closing = nextCu == 0x2F;
+    if (gfmTagFilter &&
+        startsGfmFilteredTagName(html, closing ? pos + 2 : pos + 1)) {
+      tokens.add(_strayLessThanToken(trackSpans, pos, pos + 1, _line));
+      return pos + 1;
+    }
+
+    // HTML5 reads `</>` as nothing, and `</` before a code unit that is not
+    // an ASCII letter as a bogus comment that ends at the first `>`.
+    if (closing &&
+        _readsHtml5 &&
+        pos + 2 < len &&
+        !_isAsciiAlpha(html.codeUnitAt(pos + 2))) {
+      if (html.codeUnitAt(pos + 2) == 0x3E) {
+        return pos + 3;
+      }
+      readCommentToken = true;
+      final int gt = index?.indexOf('>', pos + 2) ?? html.indexOf('>', pos + 2);
+      final int nextPos = gt < 0 ? len : gt + 1;
+      if (trackSpans) {
+        _line += _countNewlinesInRange(html, pos, nextPos);
+      }
+      return nextPos;
+    }
+
+    final int nameEnd = _readsHtml5
+        ? _html5TagNameEndAt(html, pos)
+        : _htmlTagNameEndAt(html, pos);
     if (nameEnd < 0) {
       tokens.add(_strayLessThanToken(trackSpans, pos, pos + 1, _line));
       return pos + 1;
     }
 
     // Closing tag (`</tag>`).
-    if (nextCu == 0x2F) {
-      if (gfmTagFilter &&
-          (nameEnd >= len ||
-              isGfmTagFilterBoundaryCodeUnit(html.codeUnitAt(nameEnd)))) {
-        final String filteredName = _tagNameOf(html, pos + 2, nameEnd);
-        if (gfmTagFilterNames.contains(filteredName)) {
-          tokens.add(_strayLessThanToken(trackSpans, pos, pos + 1, _line));
-          return pos + 1;
-        }
-      }
+    if (closing) {
       final int nextPos = _tag._endTagEnd(html, nameEnd, index);
       if (nextPos < 0) {
+        if (_readsHtml5) {
+          // HTML5 drops a tag the text ends in.
+          return len;
+        }
         final int endLine = trackSpans
             ? _line + _countNewlinesInRange(html, pos, len)
             : 0;
@@ -3497,7 +3736,7 @@ final class _HtmlTokenizer {
           ? _line + _countNewlinesInRange(html, pos, nextPos)
           : 0;
       final String tagName = _tagNameOf(html, pos + 2, nameEnd);
-      if (!_isDangerousTag(tagName, resolveHtml: resolveHtml)) {
+      if (_readsHtml5 || !_isDangerousTag(tagName, resolveHtml: resolveHtml)) {
         tokens.add(
           trackSpans
               ? _SpannedHtmlToken.close(
@@ -3520,16 +3759,15 @@ final class _HtmlTokenizer {
 
     // Opening tag (`<tag ...>`).
     final String tagName = _tagNameOf(html, pos + 1, nameEnd);
-    if (gfmTagFilter && gfmTagFilterNames.contains(tagName)) {
-      tokens.add(_strayLessThanToken(trackSpans, pos, pos + 1, _line));
-      return pos + 1;
-    }
     final Set<String>? keptAttributes = this.keptAttributes;
     final bool keepsAttributes =
         keptAttributes == null || keptAttributes.contains(tagName);
     final Map<String, String> attrs = <String, String>{};
     final HtmlTagCursor tag = _tag.._beginTail(html, nameEnd, index);
-    if (keepsAttributes) {
+    final HtmlAttributeBuffer? attributeBuffer = this.attributeBuffer;
+    if (attributeBuffer != null) {
+      tag.readAttributes(attributeBuffer);
+    } else if (keepsAttributes) {
       tag.readAttributes(_attributes..map = attrs);
     } else {
       tag.skipToEnd();
@@ -3538,7 +3776,9 @@ final class _HtmlTokenizer {
     final int? tagEnd = tag.end < 0 ? null : tag.end;
 
     if (tagEnd == null) {
-      if (_isDangerousTag(tagName, resolveHtml: resolveHtml)) {
+      // HTML5 drops a tag the text ends in; the token list drops a
+      // dangerous one.
+      if (_readsHtml5 || _isDangerousTag(tagName, resolveHtml: resolveHtml)) {
         return len;
       }
       final int endLine = trackSpans
@@ -3557,41 +3797,49 @@ final class _HtmlTokenizer {
       return len;
     }
 
-    if (_dangerousVoidTags.contains(tagName)) {
-      if (trackSpans) {
-        _line += _countNewlinesInRange(html, pos, tagEnd);
+    // The token list drops the dangerous elements, with their content;
+    // HTML5's reading lets every element reach the tree.
+    if (!_readsHtml5) {
+      if (_dangerousVoidTags.contains(tagName)) {
+        if (trackSpans) {
+          _line += _countNewlinesInRange(html, pos, tagEnd);
+        }
+        return tagEnd;
       }
-      return tagEnd;
-    }
-    if (_dangerousRawTextTags.contains(tagName)) {
-      final int nextPos =
-          index?.rawTextEnd(tagName, tagEnd) ??
-          _skipDangerousElement(html, tagEnd, tagName, allowNesting: false);
-      if (trackSpans) {
-        _line += _countNewlinesInRange(html, pos, nextPos);
+      if (_dangerousRawTextTags.contains(tagName)) {
+        final int nextPos =
+            index?.rawTextEnd(tagName, tagEnd) ??
+            _skipDangerousElement(html, tagEnd, tagName, allowNesting: false);
+        if (trackSpans) {
+          _line += _countNewlinesInRange(html, pos, nextPos);
+        }
+        return nextPos;
       }
-      return nextPos;
-    }
-    if (_isDangerousContainerTag(tagName, resolveHtml: resolveHtml)) {
-      final int nextPos = selfClosing
-          ? tagEnd
-          : index?.nestedEnd(tagName, tagEnd) ??
-                _skipDangerousElement(
-                  html,
-                  tagEnd,
-                  tagName,
-                  allowNesting: true,
-                );
-      if (trackSpans) {
-        _line += _countNewlinesInRange(html, pos, nextPos);
+      if (_isDangerousContainerTag(tagName, resolveHtml: resolveHtml)) {
+        final int nextPos = selfClosing
+            ? tagEnd
+            : index?.nestedEnd(tagName, tagEnd) ??
+                  _skipDangerousElement(
+                    html,
+                    tagEnd,
+                    tagName,
+                    allowNesting: true,
+                  );
+        if (trackSpans) {
+          _line += _countNewlinesInRange(html, pos, nextPos);
+        }
+        return nextPos;
       }
-      return nextPos;
     }
 
     final int endLine = trackSpans
         ? _line + _countNewlinesInRange(html, pos, tagEnd)
         : 0;
-    final bool isVoid = opensEmptyElement(tagName, selfClosing, profile);
+    // HTML5's reading keeps the slash as written, which only foreign
+    // content reads.
+    final bool isVoid = _readsHtml5
+        ? selfClosing
+        : opensEmptyElement(tagName, selfClosing, profile);
     tokens.add(
       trackSpans
           ? _SpannedHtmlToken.open(
@@ -3615,6 +3863,128 @@ final class _HtmlTokenizer {
       _line = endLine;
     }
     return tagEnd;
+  }
+
+  /// The state the tree builder's reading ([pull]) reads the text after a
+  /// start tag in, which the builder sets after each start tag
+  /// ([enterState]); [HtmlTokenizerState.data] at the start and after the
+  /// text of a raw-text element is read.
+  HtmlTokenizerState state = HtmlTokenizerState.data;
+
+  /// The name of the element whose text [state] reads, which its end tag
+  /// names.
+  String _rawTextName = '';
+
+  /// Reads the text after the start tag named [name] that a step ended with
+  /// in [state], as [tokenizerStateAfter] gives it for that tag, and
+  /// answers whether it does: under [HtmlTokenProfile.legacy] the tokenizer
+  /// has no raw-text state (it drops the raw-text elements with their
+  /// content), so it answers `false` and [state] stays
+  /// [HtmlTokenizerState.data].
+  bool enterState(HtmlTokenizerState state, String name) {
+    if (profile != HtmlTokenProfile.html5) {
+      return false;
+    }
+    this.state = state;
+    _rawTextName = name;
+    return true;
+  }
+
+  /// The tree builder's reading: reads the construct at [pos] into
+  /// [tokens] and answers where the next one begins, or the length of
+  /// [html] when none does.
+  ///
+  /// In the data state a step is a [step], which appends at most a text
+  /// token and a tag token after it, so the builder reads the tokens of
+  /// each step, and sets [state] after a start tag, before the next. A
+  /// start tag's attributes are read into [attributeBuffer], and a text
+  /// token holds its text decoded by [decodeRawHtmlText] under the profile.
+  /// In a raw-text state a step reads the element's text
+  /// ([_pullRawText]). [readCommentToken] says whether the step read past a
+  /// comment.
+  int pull(int pos) {
+    readCommentToken = false;
+    if (state != HtmlTokenizerState.data) {
+      return _pullRawText(pos);
+    }
+    final int first = tokens.length;
+    final int next = step(pos);
+    for (int i = first; i < tokens.length; i++) {
+      final _HtmlToken token = tokens[i];
+      if (token.kind == _HtmlTokenKind.text) {
+        tokens[i] = _htmlTextToken(
+          decodeRawHtmlText(
+            token.rawText,
+            profile,
+            attribute: false,
+            controlFree: controlFree,
+          ),
+          trackSpans,
+          token.startOffset,
+          token.endOffset,
+          token.startLineDelta,
+          token.endLineDelta,
+        );
+      }
+    }
+    return next;
+  }
+
+  /// Appends the text from [start] to [end] of [html] as one token holding
+  /// [text], and counts its lines.
+  void _addText(String text, int start, int end) {
+    final int endLine = trackSpans
+        ? _line + _countNewlinesInRange(html, start, end)
+        : 0;
+    tokens.add(_htmlTextToken(text, trackSpans, start, end, _line, endLine));
+    if (trackSpans) {
+      _line = endLine;
+    }
+  }
+
+  /// [pull] in [state], a raw-text state: reads the text from [pos] to the
+  /// end tag that ends it, or to the end of [html], as one token, and goes
+  /// back to the data state, in which the next step reads that end tag.
+  ///
+  /// The RCDATA and RAWTEXT states end at `</` and the element's name,
+  /// ASCII case-insensitive, followed by white space, `/` or `>`
+  /// ([_rawTextEnd]); the script data state ends there too, outside its
+  /// escaped text ([_scriptDataEnd]); the PLAINTEXT state never ends. Each
+  /// state reads U+0000 as U+FFFD, as HTML5 reads it. The RCDATA state's
+  /// text is decoded by [decodeRawHtmlText]; the others' text is kept as
+  /// written, its controls replaced by [replaceGithubControlCharacters].
+  int _pullRawText(int pos) {
+    final int len = html.length;
+    final HtmlTokenizerState state = this.state;
+    final int end = switch (state) {
+      HtmlTokenizerState.plaintext => len,
+      HtmlTokenizerState.scriptData => _scriptDataEnd(html, pos),
+      _ => _rawTextEnd(html, pos, _rawTextName),
+    };
+    if (end > pos) {
+      final String run = html.substring(pos, end);
+      final String written = run.contains('\u0000')
+          ? run.replaceAll('\u0000', '\uFFFD')
+          : run;
+      _addText(
+        state == HtmlTokenizerState.rcdata
+            ? decodeRawHtmlText(
+                written,
+                profile,
+                attribute: false,
+                controlFree: controlFree,
+              )
+            : controlFree
+            ? written
+            : replaceGithubControlCharacters(written),
+        pos,
+        end,
+      );
+    }
+    if (state != HtmlTokenizerState.plaintext) {
+      this.state = HtmlTokenizerState.data;
+    }
+    return end;
   }
 }
 
@@ -8744,4 +9114,1636 @@ bool sameResolvedHtmlHeadingSlugs(
     }
   }
   return true;
+}
+
+/// Whether the end tag of the raw-text element named [lowerName] begins
+/// at [lt] of [html]: `</`, [lowerName] without regard to ASCII case, and
+/// white space, `/` or `>`, as HTML5's "appropriate end tag" ends a
+/// raw-text state.
+bool _isRawTextEndTagAt(String html, int lt, String lowerName) {
+  final int after = lt + 2 + lowerName.length;
+  if (after >= html.length ||
+      html.codeUnitAt(lt + 1) != 0x2F ||
+      !_matchesAsciiIgnoreCase(html, lt + 2, lowerName)) {
+    return false;
+  }
+  final int cu = html.codeUnitAt(after);
+  return isHtmlAsciiWhitespace(cu) || cu == 0x2F || cu == 0x3E;
+}
+
+/// Where the RCDATA or RAWTEXT text of the element named [lowerName] that
+/// begins at [from] of [html] ends: at the `<` of its end tag
+/// ([_isRawTextEndTagAt]), or the end of [html].
+int _rawTextEnd(String html, int from, String lowerName) {
+  int lt = html.indexOf('</', from);
+  while (lt != -1) {
+    if (_isRawTextEndTagAt(html, lt, lowerName)) {
+      return lt;
+    }
+    lt = html.indexOf('</', lt + 2);
+  }
+  return html.length;
+}
+
+/// The states of HTML5's script data reading that [_scriptDataEnd] tells
+/// apart: the script data state; its escaped state with the escaped dash
+/// and escaped dash dash states; and its double escaped state with the
+/// double escaped dash, dash dash and less-than sign states.
+const int _scriptData = 0;
+const int _scriptEscaped = 1;
+const int _scriptEscapedDash = 2;
+const int _scriptEscapedDashDash = 3;
+const int _scriptDoubleEscaped = 4;
+const int _scriptDoubleEscapedDash = 5;
+const int _scriptDoubleEscapedDashDash = 6;
+const int _scriptDoubleEscapedLessThan = 7;
+
+/// Where the script data that begins at [from] of [html] ends: at the `<`
+/// of the first `</script` followed by white space, `/` or `>` that HTML5's
+/// script data states reach outside double escaped text, or the end of
+/// [html].
+///
+/// `<!--` escapes the text, and in escaped text `<script` followed by white
+/// space, `/` or `>` double escapes it, so a `</script>` there is text,
+/// until `</script` followed by white space, `/` or `>` ends the double
+/// escape and `-->` the escape.
+int _scriptDataEnd(String html, int from) {
+  const String name = 'script';
+  final int len = html.length;
+  int state = _scriptData;
+  int i = from;
+  while (i < len) {
+    final int cu = html.codeUnitAt(i);
+    switch (state) {
+      case _scriptData:
+        if (cu == 0x3C) {
+          if (_isRawTextEndTagAt(html, i, name)) {
+            return i;
+          }
+          if (html.startsWith('<!--', i)) {
+            state = _scriptEscapedDashDash;
+            i += 4;
+            continue;
+          }
+        }
+        i++;
+      case _scriptEscaped || _scriptEscapedDash || _scriptEscapedDashDash:
+        if (cu == 0x2D) {
+          state = state == _scriptEscaped
+              ? _scriptEscapedDash
+              : _scriptEscapedDashDash;
+          i++;
+        } else if (cu == 0x3C) {
+          if (_isRawTextEndTagAt(html, i, name)) {
+            return i;
+          }
+          final (int next, bool doubled) = _scriptEscapeNameAt(html, i + 1);
+          state = doubled ? _scriptDoubleEscaped : _scriptEscaped;
+          i = next;
+        } else {
+          state = cu == 0x3E && state == _scriptEscapedDashDash
+              ? _scriptData
+              : _scriptEscaped;
+          i++;
+        }
+      case _scriptDoubleEscaped ||
+          _scriptDoubleEscapedDash ||
+          _scriptDoubleEscapedDashDash:
+        if (cu == 0x2D) {
+          state = state == _scriptDoubleEscaped
+              ? _scriptDoubleEscapedDash
+              : _scriptDoubleEscapedDashDash;
+        } else if (cu == 0x3C) {
+          state = _scriptDoubleEscapedLessThan;
+        } else {
+          state = cu == 0x3E && state == _scriptDoubleEscapedDashDash
+              ? _scriptData
+              : _scriptDoubleEscaped;
+        }
+        i++;
+      default:
+        // The double escaped less-than sign state.
+        if (cu == 0x2F) {
+          final (int next, bool named) = _scriptEscapeNameAt(html, i + 1);
+          state = named ? _scriptEscaped : _scriptDoubleEscaped;
+          i = next;
+        } else {
+          state = _scriptDoubleEscaped;
+        }
+    }
+  }
+  return len;
+}
+
+/// Reads the ASCII letters from [from] of [html], after a `<` in escaped
+/// script data or a `</` in double escaped script data, and answers where
+/// the reading goes on and whether they spell `script` (without regard to
+/// ASCII case) followed by white space, `/` or `>`, which HTML5 reads
+/// past. With no letter there, the reading goes on at [from].
+(int, bool) _scriptEscapeNameAt(String html, int from) {
+  final int len = html.length;
+  int end = from;
+  while (end < len && _isAsciiAlpha(html.codeUnitAt(end))) {
+    end++;
+  }
+  if (end == from || end >= len) {
+    return (end, false);
+  }
+  final int cu = html.codeUnitAt(end);
+  if (isHtmlAsciiWhitespace(cu) || cu == 0x2F || cu == 0x3E) {
+    return (
+      end + 1,
+      end - from == 6 && _matchesAsciiIgnoreCase(html, from, 'script'),
+    );
+  }
+  return (end, false);
+}
+
+/// The state of HTML5's tokenizer that the text after a start tag is read
+/// in.
+enum HtmlTokenizerState {
+  /// Markup: tags, comments and character references.
+  data,
+
+  /// Text with character references, to the element's end tag (`textarea`,
+  /// `title`).
+  rcdata,
+
+  /// Text as written, to the element's end tag (`style`, `xmp`, `iframe`,
+  /// `noembed`, `noframes`).
+  rawtext,
+
+  /// A script's text, to its end tag outside escaped text.
+  scriptData,
+
+  /// Text as written, to the end of the input (`plaintext`).
+  plaintext,
+}
+
+/// The tokenizer state a start tag of the HTML element whose tag id is
+/// [tagId] switches to: the one answer, read wherever the tree builder
+/// takes a start tag.
+///
+/// `textarea` and `title` switch to [HtmlTokenizerState.rcdata]; `style`,
+/// `xmp`, `iframe`, `noembed` and `noframes` to
+/// [HtmlTokenizerState.rawtext]; `script` to
+/// [HtmlTokenizerState.scriptData]; `plaintext` to
+/// [HtmlTokenizerState.plaintext]. Scripting is off, so `noscript` holds
+/// markup. In foreign content ([inForeignContent]) and for every other tag
+/// the state stays [HtmlTokenizerState.data].
+HtmlTokenizerState tokenizerStateAfter(
+  int tagId, {
+  required bool inForeignContent,
+}) {
+  if (inForeignContent || tagId >= _HtmlTag.values.length) {
+    return HtmlTokenizerState.data;
+  }
+  return switch (_HtmlTag.values[tagId]) {
+    _HtmlTag.textarea || _HtmlTag.title => HtmlTokenizerState.rcdata,
+    _HtmlTag.style ||
+    _HtmlTag.xmp ||
+    _HtmlTag.iframe ||
+    _HtmlTag.noembed ||
+    _HtmlTag.noframes => HtmlTokenizerState.rawtext,
+    _HtmlTag.script => HtmlTokenizerState.scriptData,
+    _HtmlTag.plaintext => HtmlTokenizerState.plaintext,
+    _ => HtmlTokenizerState.data,
+  };
+}
+
+/// The names of the elements of one [HtmlTree] by tag id: the element
+/// model's names, and the names it does not hold, each interned to an id
+/// above the model's the first time the tree meets it.
+///
+/// Each tree carries its own table, so a parse interns nothing another
+/// parse sees.
+final class HtmlTagNames {
+  /// Creates a table holding only the element model's names.
+  HtmlTagNames();
+
+  final Map<String, int> _unknownIds = <String, int>{};
+  final List<String> _unknownNames = <String>[];
+
+  /// The tag id of the element named [lowerName], a name as the tokenizer
+  /// reads it, interning it when the element model does not hold it.
+  int idOf(String lowerName) {
+    final _HtmlTag? known = _knownHtmlTagAt(lowerName, 0, lowerName.length);
+    if (known != null) {
+      return known.index;
+    }
+    return _unknownIds[lowerName] ??= () {
+      _unknownNames.add(lowerName);
+      return _HtmlTag.values.length + _unknownNames.length - 1;
+    }();
+  }
+
+  /// The name of the element whose tag id is [tagId].
+  String nameOf(int tagId) {
+    final int known = _HtmlTag.values.length;
+    return tagId < known
+        ? _HtmlTag.values[tagId].tagName
+        : _unknownNames[tagId - known];
+  }
+}
+
+/// The name of the element whose tag id is [tagId] in [names], the table of
+/// the tree that holds it.
+String htmlTagNameOf(int tagId, HtmlTagNames names) => names.nameOf(tagId);
+
+/// The namespace of an [HtmlElement].
+enum HtmlNamespace {
+  /// An HTML element.
+  html,
+
+  /// An element of SVG content.
+  svg,
+
+  /// An element of MathML content.
+  mathml,
+}
+
+/// A node of the tree [buildHtmlTree] builds.
+///
+/// [literalStart] and [literalEnd] are offsets into the HTML text the tree
+/// is built from, the block's literal, and [startLineDelta] and
+/// [endLineDelta] the lines of the literal they are on; a node's span in the
+/// source maps through these offsets. They are recorded when the tree is
+/// built with `trackSpans`, and are zero otherwise.
+sealed class HtmlNode {
+  HtmlNode({
+    required this.literalStart,
+    required this.literalEnd,
+    required this.startLineDelta,
+    required this.endLineDelta,
+  });
+
+  /// The offset in the literal where the node begins.
+  final int literalStart;
+
+  /// The offset in the literal just past the node.
+  int literalEnd;
+
+  /// The line of the literal the node begins on.
+  final int startLineDelta;
+
+  /// The line of the literal the node ends on.
+  int endLineDelta;
+
+  /// The element whose [HtmlElement.children] hold the node, while one
+  /// does.
+  HtmlElement? _parent;
+}
+
+/// An element of an [HtmlTree].
+final class HtmlElement extends HtmlNode {
+  HtmlElement(
+    this.tagId,
+    this.attrs, {
+    this.namespace = HtmlNamespace.html,
+    super.literalStart = 0,
+    super.literalEnd = 0,
+    super.startLineDelta = 0,
+    super.endLineDelta = 0,
+  });
+
+  /// The element's tag id, whose name [htmlTagNameOf] answers through the
+  /// tree's [HtmlTree.names].
+  final int tagId;
+
+  /// The element's attributes in source order, the first of a repeated name
+  /// kept, as [readHtmlTag] reads them.
+  final List<HtmlAttribute> attrs;
+
+  /// The element's namespace.
+  final HtmlNamespace namespace;
+
+  /// The element's children in document order.
+  final List<HtmlNode> children = <HtmlNode>[];
+
+  /// Whether the element is on the builder's stack of open elements.
+  bool _open = false;
+
+  /// The value of the attribute named [lowerName], or `null` when the
+  /// element has none.
+  String? attr(String lowerName) {
+    for (final HtmlAttribute attribute in attrs) {
+      if (attribute.name == lowerName) {
+        return attribute.value;
+      }
+    }
+    return null;
+  }
+}
+
+/// A run of text of an [HtmlTree]: the characters HTML5 inserts one after
+/// another into the same place, merged into one node as "insert a
+/// character" merges them.
+final class HtmlText extends HtmlNode {
+  HtmlText(
+    String text, {
+    super.literalStart = 0,
+    super.literalEnd = 0,
+    super.startLineDelta = 0,
+    super.endLineDelta = 0,
+  }) : _text = text;
+
+  String _text;
+
+  /// The text appended since [text] was last read, which [text] joins once.
+  StringBuffer? _more;
+
+  /// The node's text, decoded.
+  String get text {
+    final StringBuffer? more = _more;
+    if (more != null) {
+      _text = more.toString();
+      _more = null;
+    }
+    return _text;
+  }
+
+  void _append(String more) {
+    (_more ??= StringBuffer(_text)).write(more);
+  }
+}
+
+/// The tree [buildHtmlTree] builds from one HTML fragment.
+final class HtmlTree {
+  HtmlTree._(this.root, this.names);
+
+  /// The fragment's root, the `html` element HTML5's fragment parsing
+  /// builds under, whose children are the fragment's nodes.
+  final HtmlElement root;
+
+  /// The names of the tree's elements by tag id.
+  final HtmlTagNames names;
+}
+
+/// The facts on which the tree builder's rows differ: GitHub's parser, the
+/// legacy profile, and the HTML5 specification, which the conformance
+/// suite runs on.
+enum HtmlBuilderFacts {
+  /// GitHub's parser, under the html5 profile.
+  github(preLineFeeds: 3, copiesAnchors: false),
+
+  /// The legacy profile: the `a` rule as GitHub's, and no line feed dropped
+  /// after a `pre` (the converter drops one, as 0.2.1's view does).
+  legacy(preLineFeeds: 0, copiesAnchors: false),
+
+  /// The HTML5 specification.
+  specification(preLineFeeds: 1, copiesAnchors: true);
+
+  const HtmlBuilderFacts({
+    required this.preLineFeeds,
+    required this.copiesAnchors,
+  });
+
+  /// How many leading line feeds the builder drops, one at a time, from the
+  /// text right after a `pre`, `listing` or `textarea` start tag; any other
+  /// character, a space among them, stops the drop.
+  final int preLineFeeds;
+
+  /// Whether the builder creates an `a` element other than for an `<a>`
+  /// start tag: a copy of an `a` in the adoption agency's furthest-block
+  /// step and inner loop, and an `a` from "reconstruct the active formatting
+  /// elements". HTML5 creates each; GitHub creates none, while it creates
+  /// every other formatting element where HTML5 does.
+  final bool copiesAnchors;
+}
+
+/// Builds the tree of the HTML fragment [html] in a `body` context: the
+/// tree builder's entry.
+///
+/// [profile] is the tokenizer's ([HtmlTokenProfile]); [gfmTagFilter]
+/// escapes the tags the GFM tag filter names before they open; [facts] is
+/// the builder's row; [trackSpans] records each node's literal offsets and
+/// lines.
+HtmlTree buildHtmlTree(
+  String html, {
+  required HtmlTokenProfile profile,
+  required bool gfmTagFilter,
+  required HtmlBuilderFacts facts,
+  bool trackSpans = false,
+}) => HtmlTreeBuilder(
+  html,
+  profile: profile,
+  gfmTagFilter: gfmTagFilter,
+  facts: facts,
+  trackSpans: trackSpans,
+).build();
+
+/// The insertion modes of [HtmlTreeBuilder]: HTML5's "in body" and "text".
+enum _HtmlInsertionMode { inBody, text }
+
+/// A start or end tag as [HtmlTreeBuilder] takes it from the tokenizer.
+final class _BuilderTag {
+  _BuilderTag(
+    this.tagId,
+    this.attrs, {
+    required this.selfClosing,
+    required this.start,
+    required this.end,
+    required this.startLine,
+    required this.endLine,
+  });
+
+  final int tagId;
+  final List<HtmlAttribute> attrs;
+
+  /// Under [HtmlTokenProfile.html5], whether the start tag ends with `/>`
+  /// as written; under [HtmlTokenProfile.legacy], whether the profile makes
+  /// the element empty ([opensEmptyElement]).
+  final bool selfClosing;
+  final int start;
+  final int end;
+  final int startLine;
+  final int endLine;
+}
+
+/// HTML5's tree construction for a fragment in a `body` context: an `html`
+/// root, the context `body`, and the insertion mode "in body".
+///
+/// The builder pulls tokens from the tokenizer ([_HtmlTokenizer.pull]) and,
+/// after each start tag, sets the tokenizer's state from
+/// [tokenizerStateAfter]. It implements the "in body" and "text" insertion
+/// modes with "any other start tag" and "any other end tag"; the stack of
+/// open elements with a count of open elements per tag id, so "has an
+/// element in scope" answers at once when no element of its target is open
+/// and otherwise walks only to the first boundary; and the list of active
+/// formatting elements with its markers, Noah's Ark, "reconstruct the active
+/// formatting elements" and the adoption agency algorithm, whose outer loop
+/// runs at most 8 times and whose inner loop keeps a node's entry for at
+/// most 3 passes. [facts] gives the row's leading line feeds after `pre`,
+/// `listing` and `textarea` and whether an `a` is copied
+/// ([_createsCopyOf]).
+///
+/// A start tag of `table`, `select`, `option`, `optgroup`, `template`,
+/// `svg`, `math` or `frameset`, whose handling needs another insertion mode
+/// or foreign content, is inserted as "any other start tag" inserts an
+/// element.
+final class HtmlTreeBuilder {
+  /// Creates a builder for the fragment [html]; [build] builds its tree.
+  HtmlTreeBuilder(
+    this.html, {
+    required this.profile,
+    required this.gfmTagFilter,
+    required this.facts,
+    this.trackSpans = false,
+  }) {
+    _push(root);
+  }
+
+  /// The fragment.
+  final String html;
+
+  /// The tokenizer's profile.
+  final HtmlTokenProfile profile;
+
+  /// Whether the tags the GFM tag filter names are escaped before they
+  /// open.
+  final bool gfmTagFilter;
+
+  /// The builder's row.
+  final HtmlBuilderFacts facts;
+
+  /// Whether nodes record their literal offsets and lines.
+  final bool trackSpans;
+
+  /// The names of the tree's elements.
+  final HtmlTagNames names = HtmlTagNames();
+
+  /// The `html` element the fragment is built under.
+  late final HtmlElement root = HtmlElement(
+    _HtmlTag.html.index,
+    <HtmlAttribute>[],
+  );
+
+  late final HtmlAttributeBuffer _attributes = HtmlAttributeBuffer();
+
+  late final _HtmlTokenizer _tokenizer = _HtmlTokenizer(
+    html,
+    resolveHtml: profile == HtmlTokenProfile.html5,
+    gfmTagFilter: gfmTagFilter,
+    trackSpans: trackSpans,
+    attributeBuffer: _attributes,
+  );
+
+  /// The stack of open elements, [root] first.
+  final List<HtmlElement> _stack = <HtmlElement>[];
+
+  /// How many elements of each tag id are open, by tag id.
+  final List<int> _openCounts = List<int>.filled(
+    _HtmlTag.values.length,
+    0,
+    growable: true,
+  );
+
+  /// The list of active formatting elements; `null` is a marker.
+  final List<HtmlElement?> _formatting = <HtmlElement?>[];
+
+  /// HTML5's form element pointer.
+  HtmlElement? _form;
+
+  /// HTML5's frameset-ok flag.
+  bool _framesetOk = true;
+
+  _HtmlInsertionMode _mode = _HtmlInsertionMode.inBody;
+  _HtmlInsertionMode _originalMode = _HtmlInsertionMode.inBody;
+
+  /// How many more leading line feeds the next text drops ([facts]).
+  int _lineFeedsToDrop = 0;
+
+  /// Where the token the builder takes begins, for the elements it creates
+  /// that no tag of theirs begins.
+  int _at = 0;
+  int _atLine = 0;
+
+  /// Builds the fragment's tree.
+  HtmlTree build() {
+    int pos = 0;
+    final List<_HtmlToken> tokens = _tokenizer.tokens;
+    while (pos < html.length) {
+      pos = _tokenizer.pull(pos);
+      for (final _HtmlToken token in tokens) {
+        _take(token);
+      }
+      tokens.clear();
+      if (_tokenizer.readCommentToken) {
+        _takeComment();
+      }
+    }
+    _endOfFile();
+    return HtmlTree._(root, names);
+  }
+
+  /// Takes a comment or DOCTYPE token, which the tree does not hold: like
+  /// any token, it ends the leading line feeds a `pre`, `listing` or
+  /// `textarea` start tag drops, which HTML5 drops only from the token
+  /// right after the start tag and GitHub from the character tokens that
+  /// follow it.
+  void _takeComment() {
+    _lineFeedsToDrop = 0;
+  }
+
+  /// Takes one token from the tokenizer.
+  ///
+  /// A text token holds every character from where the step began to the
+  /// next construct, so the leading line feeds to drop go on into the next
+  /// text token only when no token came between them, as after `</>`,
+  /// which HTML5 reads as nothing.
+  void _take(_HtmlToken token) {
+    _at = token.startOffset;
+    _atLine = token.startLineDelta;
+    final int drop = _lineFeedsToDrop;
+    _lineFeedsToDrop = 0;
+    switch (token.kind) {
+      case _HtmlTokenKind.text:
+        String text = token.rawText;
+        if (drop > 0) {
+          int dropped = 0;
+          while (dropped < drop &&
+              dropped < text.length &&
+              text.codeUnitAt(dropped) == 0x0A) {
+            dropped++;
+          }
+          if (dropped == text.length) {
+            _lineFeedsToDrop = drop - dropped;
+          }
+          text = text.substring(dropped);
+        }
+        if (text.isNotEmpty) {
+          _text(text, token);
+        }
+      case _HtmlTokenKind.openTag:
+        final List<HtmlAttribute> attrs = _attributes.isEmpty
+            ? const <HtmlAttribute>[]
+            : List<HtmlAttribute>.unmodifiable(_attributes.toList());
+        final _BuilderTag tag = _tagOf(token, attrs);
+        final bool inForeignContent =
+            _stack.last.namespace != HtmlNamespace.html;
+        _startTag(tag);
+        final HtmlTokenizerState state = tokenizerStateAfter(
+          tag.tagId,
+          inForeignContent: inForeignContent,
+        );
+        if (state != HtmlTokenizerState.data &&
+            _tokenizer.enterState(state, token.name) &&
+            state != HtmlTokenizerState.plaintext) {
+          _originalMode = _mode;
+          _mode = _HtmlInsertionMode.text;
+        }
+      case _HtmlTokenKind.closeTag:
+        _endTag(_tagOf(token, const <HtmlAttribute>[]));
+    }
+  }
+
+  _BuilderTag _tagOf(_HtmlToken token, List<HtmlAttribute> attrs) =>
+      _BuilderTag(
+        names.idOf(token.name),
+        attrs,
+        selfClosing: token.selfClosing,
+        start: token.startOffset,
+        end: token.endOffset,
+        startLine: token.startLineDelta,
+        endLine: token.endLineDelta,
+      );
+
+  /// Whether the builder creates a copy of [formatting], an element on the
+  /// list of active formatting elements, where HTML5 creates one: in the
+  /// adoption agency's furthest-block step and inner loop, and in
+  /// "reconstruct the active formatting elements". It does for every
+  /// element but an `a`, and for an `a` only under a row that copies
+  /// anchors ([HtmlBuilderFacts.copiesAnchors]).
+  bool _createsCopyOf(HtmlElement formatting) =>
+      facts.copiesAnchors || formatting.tagId != _HtmlTag.a.index;
+
+  // The stack of open elements.
+
+  HtmlElement get _current => _stack.last;
+
+  void _push(HtmlElement element) {
+    _stack.add(element);
+    element._open = true;
+    _countOpen(element.tagId, 1);
+  }
+
+  void _countOpen(int tagId, int delta) {
+    while (tagId >= _openCounts.length) {
+      _openCounts.add(0);
+    }
+    _openCounts[tagId] += delta;
+  }
+
+  int _openCount(int tagId) =>
+      tagId < _openCounts.length ? _openCounts[tagId] : 0;
+
+  /// Pops the current node. [endTag], when given, is the end tag that
+  /// closes it, which ends its span; otherwise its span ends with its last
+  /// child.
+  HtmlElement _pop([_BuilderTag? endTag]) {
+    final HtmlElement element = _stack.removeLast();
+    element._open = false;
+    _countOpen(element.tagId, -1);
+    if (trackSpans) {
+      if (endTag != null) {
+        _extend(element, endTag.end, endTag.endLine);
+      } else if (element.children.isNotEmpty) {
+        final HtmlNode last = element.children.last;
+        _extend(element, last.literalEnd, last.endLineDelta);
+      }
+      final HtmlElement? parent = element._parent;
+      if (parent != null) {
+        _extend(parent, element.literalEnd, element.endLineDelta);
+      }
+    }
+    return element;
+  }
+
+  /// Removes [element] from the stack wherever it is.
+  void _removeFromStack(HtmlElement element) {
+    final int index = _stack.lastIndexOf(element);
+    if (index > 0) {
+      _stack.removeAt(index);
+      element._open = false;
+      _countOpen(element.tagId, -1);
+    }
+  }
+
+  /// Pops elements until an HTML element with [tagId] is popped; [endTag]
+  /// is the end tag that closes it.
+  void _popUntil(int tagId, [_BuilderTag? endTag]) {
+    while (_stack.length > 1) {
+      final HtmlElement element = _current;
+      final bool found =
+          element.tagId == tagId && element.namespace == HtmlNamespace.html;
+      _pop(found ? endTag : null);
+      if (found) {
+        return;
+      }
+    }
+  }
+
+  bool _bounds(HtmlElement element, int scopeFact) =>
+      element.namespace == HtmlNamespace.html &&
+      _htmlTagFactsOf(element.tagId) & scopeFact != 0;
+
+  /// Whether an HTML element with [tagId] is in the scope [scopeFact]
+  /// bounds: HTML5's "has an element in scope" and its list-item, button,
+  /// table and select variants.
+  bool _inScope(int tagId, int scopeFact) {
+    if (_openCount(tagId) == 0) {
+      return false;
+    }
+    for (int i = _stack.length - 1; i >= 0; i--) {
+      final HtmlElement element = _stack[i];
+      if (element.tagId == tagId && element.namespace == HtmlNamespace.html) {
+        return true;
+      }
+      if (_bounds(element, scopeFact)) {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  /// Whether a heading element (`h1` to `h6`) is in scope.
+  bool _headingInScope() {
+    int open = 0;
+    for (final _HtmlTag heading in _headingTagIds) {
+      open += _openCount(heading.index);
+    }
+    if (open == 0) {
+      return false;
+    }
+    for (int i = _stack.length - 1; i >= 0; i--) {
+      final HtmlElement element = _stack[i];
+      if (_isHeading(element)) {
+        return true;
+      }
+      if (_bounds(element, _defaultScopeFact)) {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  /// Whether [target], an element, is in scope.
+  bool _elementInScope(HtmlElement target) {
+    for (int i = _stack.length - 1; i >= 0; i--) {
+      final HtmlElement element = _stack[i];
+      if (identical(element, target)) {
+        return true;
+      }
+      if (_bounds(element, _defaultScopeFact)) {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  static const List<_HtmlTag> _headingTagIds = <_HtmlTag>[
+    _HtmlTag.h1,
+    _HtmlTag.h2,
+    _HtmlTag.h3,
+    _HtmlTag.h4,
+    _HtmlTag.h5,
+    _HtmlTag.h6,
+  ];
+
+  static bool _isHeading(HtmlElement element) =>
+      element.namespace == HtmlNamespace.html &&
+      element.tagId >= _HtmlTag.h1.index &&
+      element.tagId <= _HtmlTag.h6.index;
+
+  bool _isSpecial(HtmlElement element) =>
+      element.namespace == HtmlNamespace.html &&
+      _htmlTagFactsOf(element.tagId) & _specialFact != 0;
+
+  /// HTML5's "generate implied end tags", popping no element with
+  /// [exceptTagId].
+  void _generateImpliedEndTags([int exceptTagId = -1]) {
+    while (_stack.length > 1) {
+      final HtmlElement element = _current;
+      if (element.tagId == exceptTagId ||
+          element.namespace != HtmlNamespace.html ||
+          _htmlTagFactsOf(element.tagId) & _impliedEndFact == 0) {
+        return;
+      }
+      _pop();
+    }
+  }
+
+  /// HTML5's "close a p element".
+  void _closeParagraph([_BuilderTag? endTag]) {
+    _generateImpliedEndTags(_HtmlTag.p.index);
+    _popUntil(_HtmlTag.p.index, endTag);
+  }
+
+  void _closeParagraphInButtonScope() {
+    if (_inScope(_HtmlTag.p.index, _buttonScopeFact)) {
+      _closeParagraph();
+    }
+  }
+
+  // Inserting nodes.
+
+  void _extend(HtmlNode node, int end, int endLine) {
+    if (end > node.literalEnd) {
+      node.literalEnd = end;
+    }
+    if (endLine > node.endLineDelta) {
+      node.endLineDelta = endLine;
+    }
+  }
+
+  /// Appends [node] to [parent]'s children, taking it from where it is.
+  void _appendChild(HtmlElement parent, HtmlNode node) {
+    final HtmlElement? from = node._parent;
+    if (from != null) {
+      from.children.removeAt(from.children.lastIndexOf(node));
+    }
+    parent.children.add(node);
+    node._parent = parent;
+    if (trackSpans) {
+      _extend(parent, node.literalEnd, node.endLineDelta);
+    }
+  }
+
+  /// Creates the element [tag] starts.
+  HtmlElement _elementFor(_BuilderTag tag) => HtmlElement(
+    tag.tagId,
+    tag.attrs,
+    literalStart: tag.start,
+    literalEnd: tag.end,
+    startLineDelta: tag.startLine,
+    endLineDelta: tag.endLine,
+  );
+
+  /// Creates an element for the token [element] was created for, which
+  /// begins where the token the builder takes begins.
+  HtmlElement _copyOf(HtmlElement element) => HtmlElement(
+    element.tagId,
+    element.attrs,
+    namespace: element.namespace,
+    literalStart: _at,
+    literalEnd: _at,
+    startLineDelta: _atLine,
+    endLineDelta: _atLine,
+  );
+
+  /// HTML5's "insert an HTML element": appends [element] to the current
+  /// node and pushes it.
+  HtmlElement _insert(HtmlElement element) {
+    _appendChild(_current, element);
+    _push(element);
+    return element;
+  }
+
+  HtmlElement _insertTag(_BuilderTag tag) => _insert(_elementFor(tag));
+
+  /// Inserts the element [tag] starts and pops it at once.
+  void _insertEmpty(_BuilderTag tag) {
+    _insertTag(tag);
+    _pop();
+  }
+
+  /// HTML5's "insert a character", for a run of characters: appends [text]
+  /// to the current node's last child when it is text, or as a new text
+  /// child.
+  void _insertText(String text, _HtmlToken token) {
+    final HtmlElement parent = _current;
+    final List<HtmlNode> children = parent.children;
+    final HtmlNode? last = children.isEmpty ? null : children.last;
+    if (last is HtmlText) {
+      last._append(text);
+      if (trackSpans) {
+        _extend(last, token.endOffset, token.endLineDelta);
+        _extend(parent, token.endOffset, token.endLineDelta);
+      }
+      return;
+    }
+    _appendChild(
+      parent,
+      HtmlText(
+        text,
+        literalStart: token.startOffset,
+        literalEnd: token.endOffset,
+        startLineDelta: token.startLineDelta,
+        endLineDelta: token.endLineDelta,
+      ),
+    );
+  }
+
+  // The list of active formatting elements.
+
+  /// Pushes [element] onto the list of active formatting elements, first
+  /// removing the earliest of three entries after the last marker with its
+  /// tag, namespace and attributes (Noah's Ark).
+  void _pushFormatting(HtmlElement element) {
+    int same = 0;
+    int earliest = -1;
+    for (int i = _formatting.length - 1; i >= 0; i--) {
+      final HtmlElement? entry = _formatting[i];
+      if (entry == null) {
+        break;
+      }
+      if (entry.tagId == element.tagId &&
+          entry.namespace == element.namespace &&
+          _sameAttributes(entry.attrs, element.attrs)) {
+        same++;
+        earliest = i;
+      }
+    }
+    if (same >= 3) {
+      _formatting.removeAt(earliest);
+    }
+    _formatting.add(element);
+  }
+
+  static bool _sameAttributes(List<HtmlAttribute> a, List<HtmlAttribute> b) {
+    if (a.length != b.length) {
+      return false;
+    }
+    for (final HtmlAttribute attribute in a) {
+      bool found = false;
+      for (final HtmlAttribute other in b) {
+        if (other.name == attribute.name) {
+          found = other.value == attribute.value;
+          break;
+        }
+      }
+      if (!found) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// HTML5's "clear the list of active formatting elements up to the last
+  /// marker".
+  void _clearFormattingToMarker() {
+    while (_formatting.isNotEmpty) {
+      if (_formatting.removeLast() == null) {
+        return;
+      }
+    }
+  }
+
+  /// The index of the last element with [tagId] after the last marker on
+  /// the list of active formatting elements, or -1.
+  int _lastFormattingAfterMarker(int tagId) {
+    for (int i = _formatting.length - 1; i >= 0; i--) {
+      final HtmlElement? entry = _formatting[i];
+      if (entry == null) {
+        return -1;
+      }
+      if (entry.tagId == tagId && entry.namespace == HtmlNamespace.html) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  /// HTML5's "reconstruct the active formatting elements": creates an
+  /// element for each entry after the last entry that is a marker or open,
+  /// in order, and opens it. An entry the builder does not copy
+  /// ([_createsCopyOf]) creates no element and leaves the list.
+  void _reconstructFormatting() {
+    final List<HtmlElement?> list = _formatting;
+    if (list.isEmpty) {
+      return;
+    }
+    final HtmlElement? last = list.last;
+    if (last == null || last._open) {
+      return;
+    }
+    int i = list.length - 1;
+    while (i > 0) {
+      final HtmlElement? before = list[i - 1];
+      if (before == null || before._open) {
+        break;
+      }
+      i--;
+    }
+    while (i < list.length) {
+      final HtmlElement entry = list[i]!;
+      if (!_createsCopyOf(entry)) {
+        list.removeAt(i);
+        continue;
+      }
+      list[i] = _insert(_copyOf(entry));
+      i++;
+    }
+  }
+
+  /// HTML5's adoption agency algorithm for the tag with [subject]; answers
+  /// `false` when the token is to be handled as "any other end tag".
+  bool _adoptionAgency(int subject) {
+    final HtmlElement current = _current;
+    if (current.tagId == subject &&
+        current.namespace == HtmlNamespace.html &&
+        !_formatting.contains(current)) {
+      _pop();
+      return true;
+    }
+    for (int outer = 0; outer < 8; outer++) {
+      final int formattingIndex = _lastFormattingAfterMarker(subject);
+      if (formattingIndex < 0) {
+        return false;
+      }
+      final HtmlElement formatting = _formatting[formattingIndex]!;
+      if (!formatting._open) {
+        _formatting.removeAt(formattingIndex);
+        return true;
+      }
+      if (!_elementInScope(formatting)) {
+        return true;
+      }
+      final int formattingAt = _stack.lastIndexOf(formatting);
+      int furthestAt = -1;
+      for (int i = formattingAt + 1; i < _stack.length; i++) {
+        if (_isSpecial(_stack[i])) {
+          furthestAt = i;
+          break;
+        }
+      }
+      if (furthestAt < 0) {
+        while (!identical(_pop(), formatting)) {}
+        _formatting.remove(formatting);
+        return true;
+      }
+      final HtmlElement furthest = _stack[furthestAt];
+      final HtmlElement commonAncestor = _stack[formattingAt - 1];
+      int bookmark = formattingIndex;
+      HtmlElement lastNode = furthest;
+      int nodeAt = furthestAt;
+      for (int inner = 1; ; inner++) {
+        nodeAt--;
+        final HtmlElement node = _stack[nodeAt];
+        if (identical(node, formatting)) {
+          break;
+        }
+        int entry = _formatting.indexOf(node);
+        if (entry >= 0 && (inner > 3 || !_createsCopyOf(node))) {
+          _formatting.removeAt(entry);
+          if (entry < bookmark) {
+            bookmark--;
+          }
+          entry = -1;
+        }
+        if (entry < 0) {
+          _stack.removeAt(nodeAt);
+          node._open = false;
+          _countOpen(node.tagId, -1);
+          continue;
+        }
+        final HtmlElement copy = _copyOf(node);
+        _formatting[entry] = copy;
+        _stack[nodeAt] = copy;
+        node._open = false;
+        copy._open = true;
+        if (identical(lastNode, furthest)) {
+          bookmark = entry + 1;
+        }
+        _appendChild(copy, lastNode);
+        lastNode = copy;
+      }
+      _appendChild(commonAncestor, lastNode);
+      if (!_createsCopyOf(formatting)) {
+        _formatting.remove(formatting);
+        _removeFromStack(formatting);
+        return true;
+      }
+      final HtmlElement copy = _copyOf(formatting);
+      for (final HtmlNode child in furthest.children) {
+        copy.children.add(child);
+        child._parent = copy;
+      }
+      furthest.children.clear();
+      _appendChild(furthest, copy);
+      final int formattingEntry = _formatting.indexOf(formatting);
+      _formatting.removeAt(formattingEntry);
+      if (formattingEntry < bookmark) {
+        bookmark--;
+      }
+      _formatting.insert(bookmark, copy);
+      _removeFromStack(formatting);
+      _stack.insert(_stack.lastIndexOf(furthest) + 1, copy);
+      copy._open = true;
+      _countOpen(copy.tagId, 1);
+    }
+    return true;
+  }
+
+  // The insertion modes.
+
+  /// Takes a run of characters.
+  void _text(String text, _HtmlToken token) {
+    if (_mode == _HtmlInsertionMode.text) {
+      _insertText(text, token);
+      return;
+    }
+    // "In body" ignores U+0000.
+    final String kept = text.contains('\u0000')
+        ? text.replaceAll('\u0000', '')
+        : text;
+    if (kept.isEmpty) {
+      return;
+    }
+    _reconstructFormatting();
+    _insertText(kept, token);
+    if (_framesetOk) {
+      for (int i = 0; i < kept.length; i++) {
+        if (!isHtmlAsciiWhitespace(kept.codeUnitAt(i))) {
+          _framesetOk = false;
+          break;
+        }
+      }
+    }
+  }
+
+  /// Takes the end of the input.
+  void _endOfFile() {
+    if (_mode == _HtmlInsertionMode.text) {
+      _pop();
+      _mode = _originalMode;
+    }
+    if (trackSpans) {
+      for (int i = _stack.length - 1; i > 0; i--) {
+        final HtmlElement element = _stack[i];
+        if (element.children.isNotEmpty) {
+          final HtmlNode last = element.children.last;
+          _extend(element, last.literalEnd, last.endLineDelta);
+        }
+        _extend(_stack[i - 1], element.literalEnd, element.endLineDelta);
+      }
+    }
+  }
+
+  /// Takes a start tag in "in body".
+  void _startTag(_BuilderTag tag) {
+    final int tagId = tag.tagId;
+    if (tag.selfClosing &&
+        profile == HtmlTokenProfile.legacy &&
+        _htmlTagFactsOf(tagId) & _voidFact == 0) {
+      // Under the legacy profile `/>` makes an element empty.
+      _reconstructFormatting();
+      _insertEmpty(tag);
+      return;
+    }
+    final _HtmlTag? known = tagId < _HtmlTag.values.length
+        ? _HtmlTag.values[tagId]
+        : null;
+    switch (known) {
+      case _HtmlTag.html:
+        if (_openCount(_HtmlTag.template.index) == 0) {
+          for (final HtmlAttribute attribute in tag.attrs) {
+            if (root.attr(attribute.name) == null) {
+              root.attrs.add(attribute);
+            }
+          }
+        }
+      case _HtmlTag.base ||
+          _HtmlTag.basefont ||
+          _HtmlTag.bgsound ||
+          _HtmlTag.link ||
+          _HtmlTag.meta:
+        _insertEmpty(tag);
+      case _HtmlTag.title ||
+          _HtmlTag.noframes ||
+          _HtmlTag.style ||
+          _HtmlTag.script:
+        _insertTag(tag);
+      case _HtmlTag.body:
+        // The stack of a fragment never holds a `body`, so a `<body>` is
+        // ignored.
+        break;
+      case _HtmlTag.address ||
+          _HtmlTag.article ||
+          _HtmlTag.aside ||
+          _HtmlTag.blockquote ||
+          _HtmlTag.center ||
+          _HtmlTag.details ||
+          _HtmlTag.dialog ||
+          _HtmlTag.dir ||
+          _HtmlTag.div ||
+          _HtmlTag.dl ||
+          _HtmlTag.fieldset ||
+          _HtmlTag.figcaption ||
+          _HtmlTag.figure ||
+          _HtmlTag.footer ||
+          _HtmlTag.header ||
+          _HtmlTag.hgroup ||
+          _HtmlTag.main ||
+          _HtmlTag.menu ||
+          _HtmlTag.nav ||
+          _HtmlTag.ol ||
+          _HtmlTag.p ||
+          _HtmlTag.search ||
+          _HtmlTag.section ||
+          _HtmlTag.summary ||
+          _HtmlTag.ul:
+        _closeParagraphInButtonScope();
+        _insertTag(tag);
+      case _HtmlTag.h1 ||
+          _HtmlTag.h2 ||
+          _HtmlTag.h3 ||
+          _HtmlTag.h4 ||
+          _HtmlTag.h5 ||
+          _HtmlTag.h6:
+        _closeParagraphInButtonScope();
+        if (_isHeading(_current)) {
+          _pop();
+        }
+        _insertTag(tag);
+      case _HtmlTag.pre || _HtmlTag.listing:
+        _closeParagraphInButtonScope();
+        _insertTag(tag);
+        _lineFeedsToDrop = facts.preLineFeeds;
+        _framesetOk = false;
+      case _HtmlTag.form:
+        final bool templateOpen = _openCount(_HtmlTag.template.index) > 0;
+        if (_form != null && !templateOpen) {
+          break;
+        }
+        _closeParagraphInButtonScope();
+        final HtmlElement form = _insertTag(tag);
+        if (!templateOpen) {
+          _form = form;
+        }
+      case _HtmlTag.li:
+        _closeListItem(const <_HtmlTag>[_HtmlTag.li]);
+        _insertTag(tag);
+      case _HtmlTag.dd || _HtmlTag.dt:
+        _closeListItem(const <_HtmlTag>[_HtmlTag.dd, _HtmlTag.dt]);
+        _insertTag(tag);
+      case _HtmlTag.plaintext:
+        _closeParagraphInButtonScope();
+        _insertTag(tag);
+      case _HtmlTag.button:
+        if (_inScope(tagId, _defaultScopeFact)) {
+          _generateImpliedEndTags();
+          _popUntil(tagId);
+        }
+        _reconstructFormatting();
+        _insertTag(tag);
+        _framesetOk = false;
+      case _HtmlTag.a:
+        final int open = _lastFormattingAfterMarker(tagId);
+        if (open >= 0) {
+          final HtmlElement anchor = _formatting[open]!;
+          _adoptionAgency(tagId);
+          _formatting.remove(anchor);
+          _removeFromStack(anchor);
+        }
+        _reconstructFormatting();
+        _pushFormatting(_insertTag(tag));
+      case _HtmlTag.b ||
+          _HtmlTag.big ||
+          _HtmlTag.code ||
+          _HtmlTag.em ||
+          _HtmlTag.font ||
+          _HtmlTag.i ||
+          _HtmlTag.s ||
+          _HtmlTag.small ||
+          _HtmlTag.strike ||
+          _HtmlTag.strong ||
+          _HtmlTag.tt ||
+          _HtmlTag.u:
+        _reconstructFormatting();
+        _pushFormatting(_insertTag(tag));
+      case _HtmlTag.nobr:
+        _reconstructFormatting();
+        if (_inScope(tagId, _defaultScopeFact)) {
+          _adoptionAgency(tagId);
+          _reconstructFormatting();
+        }
+        _pushFormatting(_insertTag(tag));
+      case _HtmlTag.applet || _HtmlTag.marquee || _HtmlTag.object:
+        _reconstructFormatting();
+        _insertTag(tag);
+        _formatting.add(null);
+        _framesetOk = false;
+      case _HtmlTag.area ||
+          _HtmlTag.br ||
+          _HtmlTag.embed ||
+          _HtmlTag.img ||
+          _HtmlTag.keygen ||
+          _HtmlTag.wbr:
+        _reconstructFormatting();
+        _insertEmpty(tag);
+        _framesetOk = false;
+      case _HtmlTag.input:
+        _reconstructFormatting();
+        _insertEmpty(tag);
+        final String? type = _elementFor(tag).attr('type');
+        if (type == null ||
+            type.length != 6 ||
+            !_matchesAsciiIgnoreCase(type, 0, 'hidden')) {
+          _framesetOk = false;
+        }
+      case _HtmlTag.param || _HtmlTag.source || _HtmlTag.track:
+        _insertEmpty(tag);
+      case _HtmlTag.hr:
+        _closeParagraphInButtonScope();
+        _insertEmpty(tag);
+        _framesetOk = false;
+      case _HtmlTag.image:
+        _startTag(
+          _BuilderTag(
+            _HtmlTag.img.index,
+            tag.attrs,
+            selfClosing: tag.selfClosing,
+            start: tag.start,
+            end: tag.end,
+            startLine: tag.startLine,
+            endLine: tag.endLine,
+          ),
+        );
+      case _HtmlTag.textarea:
+        _insertTag(tag);
+        _lineFeedsToDrop = facts.preLineFeeds;
+        _framesetOk = false;
+      case _HtmlTag.xmp:
+        _closeParagraphInButtonScope();
+        _reconstructFormatting();
+        _framesetOk = false;
+        _insertTag(tag);
+      case _HtmlTag.iframe:
+        _framesetOk = false;
+        _insertTag(tag);
+      case _HtmlTag.noembed:
+        _insertTag(tag);
+      case _HtmlTag.rb || _HtmlTag.rtc:
+        if (_inScope(_HtmlTag.ruby.index, _defaultScopeFact)) {
+          _generateImpliedEndTags();
+        }
+        _insertTag(tag);
+      case _HtmlTag.rp || _HtmlTag.rt:
+        if (_inScope(_HtmlTag.ruby.index, _defaultScopeFact)) {
+          _generateImpliedEndTags(_HtmlTag.rtc.index);
+        }
+        _insertTag(tag);
+      case _HtmlTag.caption ||
+          _HtmlTag.col ||
+          _HtmlTag.colgroup ||
+          _HtmlTag.frame ||
+          _HtmlTag.head ||
+          _HtmlTag.tbody ||
+          _HtmlTag.td ||
+          _HtmlTag.tfoot ||
+          _HtmlTag.th ||
+          _HtmlTag.thead ||
+          _HtmlTag.tr:
+        // "In body" ignores these.
+        break;
+      case _HtmlTag.table:
+        _otherStartTag(tag);
+      case _HtmlTag.select || _HtmlTag.option || _HtmlTag.optgroup:
+        _otherStartTag(tag);
+      case _HtmlTag.template:
+        _otherStartTag(tag);
+      case _HtmlTag.svg || _HtmlTag.math:
+        _otherStartTag(tag);
+      case _HtmlTag.frameset:
+        _otherStartTag(tag);
+      default:
+        _otherStartTag(tag);
+    }
+  }
+
+  /// "Any other start tag".
+  void _otherStartTag(_BuilderTag tag) {
+    _reconstructFormatting();
+    _insertTag(tag);
+  }
+
+  /// The steps of an `li`, `dd` or `dt` start tag before its element is
+  /// inserted: closes the nearest open element of [closes] that no special
+  /// element but `address`, `div` and `p` stands above, then a `p` in
+  /// button scope.
+  void _closeListItem(List<_HtmlTag> closes) {
+    _framesetOk = false;
+    for (int i = _stack.length - 1; i > 0; i--) {
+      final HtmlElement node = _stack[i];
+      final int tagId = node.tagId;
+      if (node.namespace == HtmlNamespace.html &&
+          closes.any((_HtmlTag close) => close.index == tagId)) {
+        _generateImpliedEndTags(tagId);
+        _popUntil(tagId);
+        break;
+      }
+      if (_isSpecial(node) &&
+          tagId != _HtmlTag.address.index &&
+          tagId != _HtmlTag.div.index &&
+          tagId != _HtmlTag.p.index) {
+        break;
+      }
+    }
+    _closeParagraphInButtonScope();
+  }
+
+  /// Takes an end tag in "in body" or "text".
+  void _endTag(_BuilderTag tag) {
+    if (_mode == _HtmlInsertionMode.text) {
+      _pop(tag);
+      _mode = _originalMode;
+      return;
+    }
+    final int tagId = tag.tagId;
+    final _HtmlTag? known = tagId < _HtmlTag.values.length
+        ? _HtmlTag.values[tagId]
+        : null;
+    switch (known) {
+      case _HtmlTag.body || _HtmlTag.html:
+        // A fragment's stack never holds a `body` in scope.
+        break;
+      case _HtmlTag.address ||
+          _HtmlTag.article ||
+          _HtmlTag.aside ||
+          _HtmlTag.blockquote ||
+          _HtmlTag.button ||
+          _HtmlTag.center ||
+          _HtmlTag.details ||
+          _HtmlTag.dialog ||
+          _HtmlTag.dir ||
+          _HtmlTag.div ||
+          _HtmlTag.dl ||
+          _HtmlTag.fieldset ||
+          _HtmlTag.figcaption ||
+          _HtmlTag.figure ||
+          _HtmlTag.footer ||
+          _HtmlTag.header ||
+          _HtmlTag.hgroup ||
+          _HtmlTag.listing ||
+          _HtmlTag.main ||
+          _HtmlTag.menu ||
+          _HtmlTag.nav ||
+          _HtmlTag.ol ||
+          _HtmlTag.pre ||
+          _HtmlTag.search ||
+          _HtmlTag.section ||
+          _HtmlTag.summary ||
+          _HtmlTag.ul:
+        if (_inScope(tagId, _defaultScopeFact)) {
+          _generateImpliedEndTags();
+          _popUntil(tagId, tag);
+        }
+      case _HtmlTag.form:
+        if (_openCount(_HtmlTag.template.index) > 0) {
+          if (_inScope(tagId, _defaultScopeFact)) {
+            _generateImpliedEndTags();
+            _popUntil(tagId, tag);
+          }
+          break;
+        }
+        final HtmlElement? form = _form;
+        _form = null;
+        if (form == null || !_elementInScope(form)) {
+          break;
+        }
+        _generateImpliedEndTags();
+        if (identical(_current, form)) {
+          _pop(tag);
+        } else {
+          _removeFromStack(form);
+        }
+      case _HtmlTag.p:
+        if (!_inScope(tagId, _buttonScopeFact)) {
+          _insertTag(
+            _BuilderTag(
+              tagId,
+              const <HtmlAttribute>[],
+              selfClosing: false,
+              start: tag.start,
+              end: tag.start,
+              startLine: tag.startLine,
+              endLine: tag.startLine,
+            ),
+          );
+        }
+        _closeParagraph(tag);
+      case _HtmlTag.li:
+        if (_inScope(tagId, _listItemScopeFact)) {
+          _generateImpliedEndTags(tagId);
+          _popUntil(tagId, tag);
+        }
+      case _HtmlTag.dd || _HtmlTag.dt:
+        if (_inScope(tagId, _defaultScopeFact)) {
+          _generateImpliedEndTags(tagId);
+          _popUntil(tagId, tag);
+        }
+      case _HtmlTag.h1 ||
+          _HtmlTag.h2 ||
+          _HtmlTag.h3 ||
+          _HtmlTag.h4 ||
+          _HtmlTag.h5 ||
+          _HtmlTag.h6:
+        if (_headingInScope()) {
+          _generateImpliedEndTags();
+          while (_stack.length > 1) {
+            final HtmlElement element = _current;
+            _pop(element.tagId == tagId ? tag : null);
+            if (_isHeading(element)) {
+              break;
+            }
+          }
+        }
+      case _ when _htmlTagFactsOf(tagId) & _formattingFact != 0:
+        if (!_adoptionAgency(tagId)) {
+          _otherEndTag(tag);
+        }
+      case _HtmlTag.applet || _HtmlTag.marquee || _HtmlTag.object:
+        if (_inScope(tagId, _defaultScopeFact)) {
+          _generateImpliedEndTags();
+          _popUntil(tagId, tag);
+          _clearFormattingToMarker();
+        }
+      case _HtmlTag.br:
+        // `</br>` is taken as `<br>`.
+        _startTag(
+          _BuilderTag(
+            tagId,
+            const <HtmlAttribute>[],
+            selfClosing: false,
+            start: tag.start,
+            end: tag.end,
+            startLine: tag.startLine,
+            endLine: tag.endLine,
+          ),
+        );
+      default:
+        _otherEndTag(tag);
+    }
+  }
+
+  /// "Any other end tag": closes the nearest open element with the tag's
+  /// name, unless a special element stands above it.
+  void _otherEndTag(_BuilderTag tag) {
+    final int tagId = tag.tagId;
+    for (int i = _stack.length - 1; i > 0; i--) {
+      final HtmlElement node = _stack[i];
+      if (node.tagId == tagId && node.namespace == HtmlNamespace.html) {
+        _generateImpliedEndTags(tagId);
+        while (_stack.length > i) {
+          _pop(_stack.length == i + 1 ? tag : null);
+        }
+        return;
+      }
+      if (_isSpecial(node)) {
+        return;
+      }
+    }
+  }
+}
+
+/// The tokens of [html] under [profile], each described as `<name a="v">`
+/// (with ` /` before the `>` when the token's `selfClosing` holds),
+/// `</name>` or `"text"`: those the tree builder's reading
+/// ([_HtmlTokenizer.pull]) reads when [builder] holds, entering after each
+/// start tag the state [tokenizerStateAfter] gives it outside foreign
+/// content, as the builder does, and those `_tokenizeHtml`, the view's
+/// token list, reads otherwise. Tests compare the two readings.
+@visibleForTesting
+List<String> debugHtmlTokenReadings(
+  String html, {
+  required HtmlTokenProfile profile,
+  required bool builder,
+}) {
+  String describe(
+    _HtmlToken token,
+    Iterable<(String, String)> attrs,
+  ) => switch (token.kind) {
+    _HtmlTokenKind.text => '"${token.rawText}"',
+    _HtmlTokenKind.closeTag => '</${token.name}>',
+    _HtmlTokenKind.openTag =>
+      '<${token.name}'
+          '${attrs.map(((String, String) a) => ' ${a.$1}="${a.$2}"').join()}'
+          '${token.selfClosing ? ' /' : ''}>',
+  };
+  if (!builder) {
+    return <String>[
+      for (final _HtmlToken token in _tokenizeHtml(
+        html,
+        resolveHtml: profile == HtmlTokenProfile.html5,
+      ))
+        describe(token, <(String, String)>[
+          for (final MapEntry<String, String> a in token.attrs.entries)
+            (a.key, a.value),
+        ]),
+    ];
+  }
+  final HtmlAttributeBuffer attributes = HtmlAttributeBuffer();
+  final HtmlTagNames names = HtmlTagNames();
+  final _HtmlTokenizer tokenizer = _HtmlTokenizer(
+    html,
+    resolveHtml: profile == HtmlTokenProfile.html5,
+    trackSpans: false,
+    attributeBuffer: attributes,
+  );
+  final List<String> readings = <String>[];
+  int pos = 0;
+  while (pos < html.length) {
+    pos = tokenizer.pull(pos);
+    for (final _HtmlToken token in tokenizer.tokens) {
+      if (token.kind != _HtmlTokenKind.openTag) {
+        readings.add(describe(token, const <(String, String)>[]));
+        continue;
+      }
+      readings.add(
+        describe(token, <(String, String)>[
+          for (final HtmlAttribute a in attributes.toList()) (a.name, a.value),
+        ]),
+      );
+      final HtmlTokenizerState state = tokenizerStateAfter(
+        names.idOf(token.name),
+        inForeignContent: false,
+      );
+      if (state != HtmlTokenizerState.data) {
+        tokenizer.enterState(state, token.name);
+      }
+    }
+    tokenizer.tokens.clear();
+  }
+  return readings;
 }
