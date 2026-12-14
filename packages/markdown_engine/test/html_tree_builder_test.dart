@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math';
 
 import 'package:markdown_engine/src/entities.dart'
     show replaceGithubControlCharacters;
@@ -177,33 +178,6 @@ List<_Entry>? _bodyChildrenOf(List<_Entry> entries) {
   return children;
 }
 
-/// The start tags whose handling needs an insertion mode or foreign content
-/// the builder does not build: a case whose input holds one is skipped.
-const Set<String> _casesForLaterModes = <String>{
-  'table',
-  'caption',
-  'colgroup',
-  'col',
-  'tbody',
-  'thead',
-  'tfoot',
-  'tr',
-  'td',
-  'th',
-  'select',
-  'option',
-  'optgroup',
-  'template',
-  'svg',
-  'math',
-  'frameset',
-};
-
-final RegExp _laterModeStartTag = RegExp(
-  '<(${_casesForLaterModes.join('|')})(?=[\\t\\n\\f\\r />]|\$)',
-  caseSensitive: false,
-);
-
 /// The elements whose start tag, before the first body content, makes a
 /// document parse other than a `body` fragment does.
 const Set<String> _beforeBodyTags = <String>{
@@ -236,6 +210,12 @@ final RegExp _noQuirksDoctype = RegExp(
   caseSensitive: false,
 );
 
+/// A `p` start tag, then a `table` start tag later in the input.
+final RegExp _quirksTablePair = RegExp(
+  r'<p(?=[\t\n\f\r />]|$)[\s\S]*<table(?=[\t\n\f\r />]|$)',
+  caseSensitive: false,
+);
+
 /// A leading `<html>` start tag with no attributes, which creates the
 /// document's root as the fragment's root is.
 final RegExp _bareHtmlStartTag = RegExp(r'^<html>', caseSensitive: false);
@@ -252,7 +232,9 @@ final RegExp _bareHtmlStartTag = RegExp(r'^<html>', caseSensitive: false);
 /// out when what follows is a doctype, a comment, a processing
 /// instruction, a bogus comment, or a start tag of [_beforeBodyTags]. A
 /// document without a doctype is in quirks mode, which changes "in body"
-/// only for a `table` start tag ([_casesForLaterModes]).
+/// only where a `table` start tag finds a `p` open, so a document case
+/// with no doctype whose input has a `p` start tag before a `table` start
+/// tag is left out too.
 String? _documentAsFragment(String data, List<_Entry> entries) {
   String input = data;
   final RegExpMatch? doctype = _noQuirksDoctype.firstMatch(input);
@@ -277,6 +259,9 @@ String? _documentAsFragment(String data, List<_Entry> entries) {
     r'^<([A-Za-z][^\t\n\f\r />]*)',
   ).firstMatch(input);
   if (tag != null && _beforeBodyTags.contains(tag[1]!.toLowerCase())) {
+    return null;
+  }
+  if (doctype == null && _quirksTablePair.hasMatch(input)) {
     return null;
   }
   return input;
@@ -467,6 +452,580 @@ final Map<String, String> _githubTrees = <String, String>{
   ].join('\n'),
 };
 
+/// How many of the suite's cases with no `pre`, `listing` or `textarea`
+/// start tag the specification builds with a copy of an `a`, which the
+/// legacy row does not make.
+const int _anchorCopyingCases = 30;
+
+/// The tags of the generated table soups.
+const List<String> _soupTags = <String>['table', 'tr', 'td', 'b', 'i', 'p'];
+
+/// The texts of the generated table soups.
+const List<String> _soupTexts = <String>['x', ' ', 'y z', '\n'];
+
+/// A table soup for [seed]: start and end tags of [_soupTags] and texts of
+/// [_soupTexts], each text a token of its own after any token but a text,
+/// as the tokenizer reads a run of text between two tags as one token.
+List<String> _tableSoup(int seed) {
+  final Random random = Random(seed);
+  final List<String> tokens = <String>[];
+  final int length = 8 + random.nextInt(32);
+  while (tokens.length < length) {
+    final int pick = random.nextInt(_soupTags.length * 2 + 2);
+    if (pick >= _soupTags.length * 2) {
+      if (tokens.isNotEmpty && !tokens.last.startsWith('<')) {
+        continue;
+      }
+      tokens.add(_soupTexts[random.nextInt(_soupTexts.length)]);
+      continue;
+    }
+    final String tag = _soupTags[pick ~/ 2];
+    tokens.add(pick.isEven ? '<$tag>' : '</$tag>');
+  }
+  return tokens;
+}
+
+/// An element or text of [_ReferenceBuilder]'s tree.
+final class _RefNode {
+  _RefNode(this.name, [this.text = '']);
+
+  /// The element's name, or `null` for text.
+  final String? name;
+  String text;
+  final List<_RefNode> children = <_RefNode>[];
+  _RefNode? parent;
+}
+
+/// A reference HTML5 tree builder for the tags of [_tableSoup], written
+/// from the standard's steps for those tags: "in body", "in table", "in
+/// table text", "in table body", "in row" and "in cell", the active
+/// formatting elements with the adoption agency, and foster parenting that
+/// inserts each node before the table at once.
+final class _ReferenceBuilder {
+  _ReferenceBuilder(List<String> tokens) {
+    stack.add(root);
+    for (final String token in tokens) {
+      if (!token.startsWith('<')) {
+        text(token);
+      } else if (token.startsWith('</')) {
+        end(token.substring(2, token.length - 1));
+      } else {
+        start(token.substring(1, token.length - 1));
+      }
+    }
+    flushTableText();
+  }
+
+  final _RefNode root = _RefNode('html');
+  final List<_RefNode> stack = <_RefNode>[];
+  final List<_RefNode?> formatting = <_RefNode?>[];
+  String mode = 'body';
+  String originalMode = 'body';
+  final StringBuffer pending = StringBuffer();
+  bool foster = false;
+
+  _RefNode get current => stack.last;
+
+  static const Set<String> special = <String>{
+    'html',
+    'p',
+    'table',
+    'tbody',
+    'tr',
+    'td',
+  };
+
+  bool inScope(String name, Set<String> boundaries) {
+    for (int i = stack.length - 1; i >= 0; i--) {
+      if (stack[i].name == name) {
+        return true;
+      }
+      if (boundaries.contains(stack[i].name)) {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  static const Set<String> scope = <String>{'html', 'table', 'td'};
+  static const Set<String> tableScope = <String>{'html', 'table'};
+
+  /// Inserts [node] at the appropriate place for [target].
+  void insertNode(_RefNode node, [_RefNode? target]) {
+    node.parent?.children.remove(node);
+    node.parent = null;
+    final _RefNode into = target ?? current;
+    _RefNode parent = into;
+    int at = into.children.length;
+    if ((foster || target != null) &&
+        const <String>{'table', 'tbody', 'tr'}.contains(into.name)) {
+      final int t = stack.lastIndexWhere((_RefNode e) => e.name == 'table');
+      final _RefNode table = stack[t];
+      if (table.parent != null) {
+        parent = table.parent!;
+        at = parent.children.indexOf(table);
+      } else {
+        parent = stack[t - 1];
+        at = parent.children.length;
+      }
+    }
+    if (node.name == null && at > 0 && parent.children[at - 1].name == null) {
+      parent.children[at - 1].text += node.text;
+      return;
+    }
+    parent.children.insert(at, node);
+    node.parent = parent;
+  }
+
+  _RefNode insertElement(String name) {
+    final _RefNode element = _RefNode(name);
+    insertNode(element);
+    stack.add(element);
+    return element;
+  }
+
+  void popUntil(String name) {
+    while (stack.length > 1 && stack.removeLast().name != name) {}
+  }
+
+  void clearTo(Set<String> names) {
+    while (!names.contains(current.name)) {
+      stack.removeLast();
+    }
+  }
+
+  void reset() {
+    for (int i = stack.length - 1; i > 0; i--) {
+      switch (stack[i].name) {
+        case 'td':
+          mode = 'cell';
+          return;
+        case 'tr':
+          mode = 'row';
+          return;
+        case 'tbody':
+          mode = 'tableBody';
+          return;
+        case 'table':
+          mode = 'table';
+          return;
+      }
+    }
+    mode = 'body';
+  }
+
+  void reconstruct() {
+    if (formatting.isEmpty) {
+      return;
+    }
+    int i = formatting.length - 1;
+    final _RefNode? last = formatting[i];
+    if (last == null || stack.contains(last)) {
+      return;
+    }
+    while (i > 0) {
+      final _RefNode? before = formatting[i - 1];
+      if (before == null || stack.contains(before)) {
+        break;
+      }
+      i--;
+    }
+    for (; i < formatting.length; i++) {
+      formatting[i] = insertElement(formatting[i]!.name!);
+    }
+  }
+
+  void pushFormatting(_RefNode element) {
+    int same = 0;
+    int earliest = -1;
+    for (int i = formatting.length - 1; i >= 0; i--) {
+      final _RefNode? entry = formatting[i];
+      if (entry == null) {
+        break;
+      }
+      if (entry.name == element.name) {
+        same++;
+        earliest = i;
+      }
+    }
+    if (same >= 3) {
+      formatting.removeAt(earliest);
+    }
+    formatting.add(element);
+  }
+
+  void closeP() {
+    popUntil('p');
+  }
+
+  void text(String data) {
+    switch (mode) {
+      case 'table' || 'tableBody' || 'row':
+        if (const <String>{'table', 'tbody', 'tr'}.contains(current.name)) {
+          originalMode = mode;
+          mode = 'tableText';
+          pending.write(data);
+          return;
+        }
+        foster = true;
+        bodyText(data);
+        foster = false;
+      case 'tableText':
+        pending.write(data);
+      default:
+        bodyText(data);
+    }
+  }
+
+  void bodyText(String data) {
+    reconstruct();
+    insertNode(_RefNode(null, data));
+  }
+
+  void flushTableText() {
+    if (mode != 'tableText') {
+      return;
+    }
+    mode = originalMode;
+    final String data = pending.toString();
+    pending.clear();
+    if (data.trim().isEmpty) {
+      insertNode(_RefNode(null, data));
+      return;
+    }
+    foster = true;
+    bodyText(data);
+    foster = false;
+  }
+
+  void start(String name) {
+    flushTableText();
+    switch (mode) {
+      case 'body' || 'cell' when mode == 'body' || !_cellCloses(name):
+        bodyStart(name);
+      case 'cell':
+        if (inScope('td', tableScope)) {
+          closeCell();
+          start(name);
+        }
+      case 'table':
+        tableStart(name);
+      case 'tableBody':
+        if (name == 'tr') {
+          clearTo(const <String>{'tbody', 'html'});
+          insertElement('tr');
+          mode = 'row';
+        } else if (name == 'td') {
+          clearTo(const <String>{'tbody', 'html'});
+          insertElement('tr');
+          mode = 'row';
+          start(name);
+        } else {
+          tableStart(name);
+        }
+      case 'row':
+        if (name == 'td') {
+          clearTo(const <String>{'tr', 'html'});
+          insertElement('td');
+          mode = 'cell';
+          formatting.add(null);
+        } else if (name == 'tr') {
+          if (inScope('tr', tableScope)) {
+            clearTo(const <String>{'tr', 'html'});
+            stack.removeLast();
+            mode = 'tableBody';
+            start(name);
+          }
+        } else {
+          tableStart(name);
+        }
+    }
+  }
+
+  static bool _cellCloses(String name) => name == 'td' || name == 'tr';
+
+  void closeCell() {
+    popUntil('td');
+    while (formatting.isNotEmpty && formatting.removeLast() != null) {}
+    mode = 'row';
+  }
+
+  void tableStart(String name) {
+    switch (name) {
+      case 'td' || 'tr':
+        clearTo(const <String>{'table', 'html'});
+        insertElement('tbody');
+        mode = 'tableBody';
+        start(name);
+      case 'table':
+        if (inScope('table', tableScope)) {
+          popUntil('table');
+          reset();
+          start(name);
+        }
+      default:
+        foster = true;
+        bodyStart(name);
+        foster = false;
+    }
+  }
+
+  void bodyStart(String name) {
+    switch (name) {
+      case 'b' || 'i':
+        reconstruct();
+        pushFormatting(insertElement(name));
+      case 'p':
+        if (inScope('p', scope)) {
+          closeP();
+        }
+        insertElement('p');
+      case 'table':
+        if (inScope('p', scope)) {
+          closeP();
+        }
+        insertElement('table');
+        mode = 'table';
+      default:
+        // `td` and `tr` are ignored "in body".
+        break;
+    }
+  }
+
+  void end(String name) {
+    flushTableText();
+    switch (mode) {
+      case 'body':
+        bodyEnd(name);
+      case 'cell':
+        if (name == 'td') {
+          if (inScope('td', tableScope)) {
+            closeCell();
+          }
+        } else if (name == 'tr' || name == 'table') {
+          if (inScope(name, tableScope)) {
+            closeCell();
+            end(name);
+          }
+        } else {
+          bodyEnd(name);
+        }
+      case 'table':
+        tableEnd(name);
+      case 'tableBody':
+        if (name == 'table') {
+          if (inScope('tbody', tableScope)) {
+            clearTo(const <String>{'tbody', 'html'});
+            stack.removeLast();
+            mode = 'table';
+            end(name);
+          }
+        } else {
+          tableEnd(name);
+        }
+      case 'row':
+        if (name == 'tr') {
+          if (inScope('tr', tableScope)) {
+            clearTo(const <String>{'tr', 'html'});
+            stack.removeLast();
+            mode = 'tableBody';
+          }
+        } else if (name == 'table') {
+          if (inScope('tr', tableScope)) {
+            clearTo(const <String>{'tr', 'html'});
+            stack.removeLast();
+            mode = 'tableBody';
+            end(name);
+          }
+        } else {
+          tableEnd(name);
+        }
+    }
+  }
+
+  void tableEnd(String name) {
+    switch (name) {
+      case 'table':
+        if (inScope('table', tableScope)) {
+          popUntil('table');
+          reset();
+        }
+      case 'td' || 'tr':
+        break;
+      default:
+        foster = true;
+        bodyEnd(name);
+        foster = false;
+    }
+  }
+
+  void bodyEnd(String name) {
+    switch (name) {
+      case 'p':
+        if (!inScope('p', scope)) {
+          insertElement('p');
+        }
+        closeP();
+      case 'b' || 'i':
+        adoptionAgency(name);
+      default:
+        otherEnd(name);
+    }
+  }
+
+  void otherEnd(String name) {
+    for (int i = stack.length - 1; i > 0; i--) {
+      final _RefNode node = stack[i];
+      if (node.name == name) {
+        if (name != 'p') {
+          while (current.name == 'p') {
+            stack.removeLast();
+          }
+        }
+        stack.removeRange(i, stack.length);
+        return;
+      }
+      if (special.contains(node.name)) {
+        return;
+      }
+    }
+  }
+
+  void adoptionAgency(String subject) {
+    if (current.name == subject && !formatting.contains(current)) {
+      stack.removeLast();
+      return;
+    }
+    for (int outer = 0; outer < 8; outer++) {
+      int fi = -1;
+      for (int i = formatting.length - 1; i >= 0; i--) {
+        if (formatting[i] == null) {
+          break;
+        }
+        if (formatting[i]!.name == subject) {
+          fi = i;
+          break;
+        }
+      }
+      if (fi < 0) {
+        otherEnd(subject);
+        return;
+      }
+      final _RefNode element = formatting[fi]!;
+      if (!stack.contains(element)) {
+        formatting.removeAt(fi);
+        return;
+      }
+      if (!_elementInScope(element)) {
+        return;
+      }
+      final int ei = stack.indexOf(element);
+      int furthestAt = -1;
+      for (int i = ei + 1; i < stack.length; i++) {
+        if (special.contains(stack[i].name)) {
+          furthestAt = i;
+          break;
+        }
+      }
+      if (furthestAt < 0) {
+        stack.removeRange(ei, stack.length);
+        formatting.remove(element);
+        return;
+      }
+      final _RefNode furthest = stack[furthestAt];
+      final _RefNode common = stack[ei - 1];
+      int bookmark = fi;
+      _RefNode lastNode = furthest;
+      _RefNode node = furthest;
+      int nodeAt = furthestAt;
+      for (int inner = 1; ; inner++) {
+        nodeAt--;
+        node = stack[nodeAt];
+        if (identical(node, element)) {
+          break;
+        }
+        int entry = formatting.indexOf(node);
+        if (inner > 3 && entry >= 0) {
+          formatting.removeAt(entry);
+          if (entry < bookmark) {
+            bookmark--;
+          }
+          entry = -1;
+        }
+        if (entry < 0) {
+          stack.removeAt(nodeAt);
+          continue;
+        }
+        final _RefNode copy = _RefNode(node.name);
+        formatting[entry] = copy;
+        stack[nodeAt] = copy;
+        node = copy;
+        if (identical(lastNode, furthest)) {
+          bookmark = entry + 1;
+        }
+        lastNode.parent?.children.remove(lastNode);
+        copy.children.add(lastNode);
+        lastNode.parent = copy;
+        lastNode = copy;
+      }
+      if (const <String>{'table', 'tbody', 'tr'}.contains(common.name)) {
+        insertNode(lastNode, common);
+      } else {
+        lastNode.parent?.children.remove(lastNode);
+        common.children.add(lastNode);
+        lastNode.parent = common;
+      }
+      final _RefNode copy = _RefNode(element.name);
+      for (final _RefNode child in furthest.children) {
+        child.parent = copy;
+      }
+      copy.children.addAll(furthest.children);
+      furthest.children
+        ..clear()
+        ..add(copy);
+      copy.parent = furthest;
+      final int at = formatting.indexOf(element);
+      formatting.removeAt(at);
+      if (at < bookmark) {
+        bookmark--;
+      }
+      formatting.insert(bookmark, copy);
+      stack.remove(element);
+      stack.insert(stack.indexOf(furthest) + 1, copy);
+    }
+  }
+
+  bool _elementInScope(_RefNode target) {
+    for (int i = stack.length - 1; i >= 0; i--) {
+      if (identical(stack[i], target)) {
+        return true;
+      }
+      if (scope.contains(stack[i].name)) {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  /// The tree in the format of [dumpHtmlTree].
+  String dump() {
+    final List<String> lines = <String>[];
+    void write(_RefNode node, int depth) {
+      lines.add(
+        '| ${'  ' * depth}${node.name == null ? '"${node.text}"' : '<${node.name}>'}',
+      );
+      for (final _RefNode child in node.children) {
+        write(child, depth + 1);
+      }
+    }
+
+    for (final _RefNode child in root.children) {
+      write(child, 0);
+    }
+    return lines.join('\n');
+  }
+}
+
 void main() {
   final List<File> files =
       Directory('test/fixtures/html5lib/tree-construction')
@@ -476,11 +1035,15 @@ void main() {
           .toList()
         ..sort((File a, File b) => a.path.compareTo(b.path));
   final List<_Run> runs = <_Run>[];
-  int skippedForLaterModes = 0;
   int skippedByRule = 0;
+  int skippedScriptOn = 0;
   for (final File file in files) {
     for (final _Html5libCase c in _readCases(file)) {
-      if (c.scriptOn || (c.context != null && c.context != 'body')) {
+      if (c.scriptOn) {
+        skippedScriptOn++;
+        continue;
+      }
+      if (c.context != null && c.context != 'body') {
         skippedByRule++;
         continue;
       }
@@ -498,17 +1061,13 @@ void main() {
         skippedByRule++;
         continue;
       }
-      if (_laterModeStartTag.hasMatch(input)) {
-        skippedForLaterModes++;
-        continue;
-      }
       runs.add(_Run(c.name, input, _dumpOf(_asBuilt(expected))));
     }
   }
 
   group('html5lib tree construction, specification row '
-      '(${runs.length} run, $skippedForLaterModes skipped for later modes, '
-      '$skippedByRule skipped by rule)', () {
+      '(${runs.length} run, $skippedByRule skipped by rule, '
+      '$skippedScriptOn by #script-on)', () {
     for (final _Run run in runs) {
       test(run.name, () {
         printOnFailure('input: ${run.input}');
@@ -517,26 +1076,36 @@ void main() {
     }
   });
 
-  // One builder, two rows: the legacy row builds the suite's trees for the
-  // inputs where the rows agree, those holding no `a`, `pre`, `listing` or
-  // `textarea` start tag (the two facts the rows differ on).
-  final RegExp rowFactStartTag = RegExp(
-    r'<(a|pre|listing|textarea)(?=[\t\n\f\r />]|$)',
+  // One builder, two rows: the legacy row builds the suite's tree for
+  // every input with no `pre`, `listing` or `textarea` start tag (the
+  // leading line feed fact) but where the specification copies an `a`,
+  // which the legacy row never does. Those cases are counted, so a legacy
+  // row that copies anchors builds them all and reddens the count.
+  // Mutation: give the legacy row `copiesAnchors: true` (red: the count).
+  final RegExp preFactStartTag = RegExp(
+    r'<(pre|listing|textarea)(?=[\t\n\f\r />]|$)',
+    caseSensitive: false,
+  );
+  final RegExp anchorStartTag = RegExp(
+    r'<a(?=[\t\n\f\r />]|$)',
     caseSensitive: false,
   );
   final List<_Run> sharedRuns = <_Run>[
     for (final _Run run in runs)
-      if (!rowFactStartTag.hasMatch(run.input)) run,
+      if (!preFactStartTag.hasMatch(run.input)) run,
   ];
   test('the legacy row builds the html5lib trees of the '
-      '${sharedRuns.length} cases with no a, pre, listing or textarea', () {
+      '${sharedRuns.length} cases with no pre, listing or textarea, but '
+      'where an a is copied', () {
+    final List<String> copying = <String>[];
     for (final _Run run in sharedRuns) {
-      expect(
-        _tree(run.input, HtmlBuilderFacts.legacy),
-        run.expected,
-        reason: run.name,
-      );
+      if (_tree(run.input, HtmlBuilderFacts.legacy) == run.expected) {
+        continue;
+      }
+      expect(anchorStartTag.hasMatch(run.input), isTrue, reason: run.name);
+      copying.add(run.name);
     }
+    expect(copying, hasLength(_anchorCopyingCases), reason: '$copying');
   });
 
   group('builder facts, the pre field', () {
@@ -846,9 +1415,9 @@ void main() {
     // return at once anyway, the `b` being open but out of the scope the
     // `marquee` bounds. Mutation: drop both the marker and that return
     // (red: the `marquee` becomes the furthest block). Either alone stays
-    // green; the return alone is reached only past a `table` or a foreign
-    // element, which push no marker and which the later insertion modes
-    // build.
+    // green here; the return alone is reached past a scope boundary that
+    // pushes no marker, a `table` or a foreign boundary such as `mi`, and
+    // the conformance suite holds those cases.
     test('an end tag whose formatting element is out of scope is ignored', () {
       expect(
         spec('<b>x<marquee>y</b>z'),
@@ -905,10 +1474,84 @@ void main() {
     test('an end tag that starts with no letter is a bogus comment', () {
       expect(spec('</ "x>y">z'), '| "y">z"');
     });
+
+    // An SVG `template` is no HTML `template`: `</template>` met in the
+    // `div` (HTML content, "in body") finds no HTML `template` open, so
+    // "in head" ignores it and `x` stays in the `div`. Mutation: count
+    // SVG and MathML elements in the per-tag open counts (red: the end tag
+    // pops every open element, looking for an HTML `template`, and `x`
+    // lands at the root).
+    test('a foreign element named template is no open template', () {
+      expect(
+        spec('<svg><template><foreignObject><div></template>x</div>'),
+        <String>[
+          '| <svg svg>',
+          '|   <svg template>',
+          '|     <svg foreignObject>',
+          '|       <div>',
+          '|         "x"',
+        ].join('\n'),
+      );
+    });
+
+    // "In column group" inserts white space and, when the current node is
+    // not a `colgroup` (a `col` in a `template` leaves the `template`
+    // current), ignores every other character; the spaces on both sides of
+    // `a` are kept. Mutation: drop the white space kept from such text
+    // (red: only the space before `a` is kept).
+    test('column-group text in a template keeps its white space', () {
+      expect(
+        spec('<template><col> a '),
+        <String>[
+          '| <template>',
+          '|   content',
+          '|     <col>',
+          '|     "  "',
+        ].join('\n'),
+      );
+    });
   });
 
-  // The element model's facts, each against HTML5's list. Mutations:
-  // move any element in or out of a list (red on that list).
+  // Under the legacy profile `/>` empties an element in every mode: a
+  // `<tr/>` a table mode inserts is popped at once, so the `td` opens a
+  // second row. Mutation: pop such an element only in "in body" (red: the
+  // `td` opens in the first row).
+  test('the legacy profile empties a self-closed element a table mode '
+      'inserts', () {
+    expect(
+      _tree(
+        '<table><tr/><td>x',
+        HtmlBuilderFacts.legacy,
+        profile: HtmlTokenProfile.legacy,
+      ),
+      <String>[
+        '| <table>',
+        '|   <tbody>',
+        '|     <tr>',
+        '|     <tr>',
+        '|       <td>',
+        '|         "x"',
+      ].join('\n'),
+    );
+  });
+
+  // In SVG content a CDATA section is text, and its control characters are
+  // written as GitHub writes them in any text. Mutation: keep the CDATA
+  // text's control characters (red: U+0001 stays).
+  test('CDATA text in foreign content writes its control characters as '
+      'GitHub does', () {
+    expect(
+      _tree('<svg><![CDATA[a\u0001b]]>', HtmlBuilderFacts.github),
+      '| <svg svg>\n|   "a\uFFFDb"',
+    );
+  });
+
+  // The element model's facts, each against HTML5's list. `select` is
+  // left out of the scope boundaries: whether it bounds them is a builder
+  // fact, which the conformance suite runs on the specification row
+  // (mutation: never let a `select` bound them there, red in that suite)
+  // and the github row's `in select` group below holds. Mutations: move
+  // any element in or out of a list (red on that list).
   test('the element model holds HTML5\'s element facts', () {
     final Map<String, Set<String>> facts = debugHtmlElementModelFacts();
     Set<String> words(String text) => text.split(RegExp(r'\s+')).toSet();
@@ -1110,5 +1753,537 @@ void main() {
       <int>[5, 7, 0],
     );
     expect(<int>[after.literalStart, after.literalEnd], <int>[13, 14]);
+  });
+
+  // The repair-flag set the second pass reads: a node fostered, the
+  // adoption agency's furthest-block step, and a table closed by a
+  // `<table>` start tag; nothing else sets a bit. Mutations: set "fostered"
+  // for white-space-only table text (red: the `<table>\n<tr>` case sets
+  // it); keep the bits across builds in a field every builder shares (red:
+  // the cases after the first repair set it).
+  test('the repair flags record fostering, the furthest block and a table '
+      'closed by <table>', () {
+    int repairsOf(String input) => buildHtmlTree(
+      input,
+      profile: HtmlTokenProfile.html5,
+      gfmTagFilter: false,
+      facts: HtmlBuilderFacts.github,
+    ).repairs;
+    expect(
+      repairsOf('<table><tr><td>a</td>x<td>b</td></tr></table>'),
+      HtmlTree.fosteredRepair,
+    );
+    expect(repairsOf('<b>x<div>y</b>z</div>'), HtmlTree.furthestBlockRepair);
+    expect(
+      repairsOf('<table><tr><td>x</td></tr><table>'),
+      HtmlTree.tableClosedByTableRepair,
+    );
+    for (final String input in <String>[
+      '<table><tr><td>x</td></tr></table>',
+      '<table>\n<tr><td>x</td></tr>\n</table>\n',
+      '<pre>\n\nline</pre>',
+      '<b>x</b>',
+    ]) {
+      expect(repairsOf(input), 0, reason: input);
+    }
+  });
+
+  // Foster parenting keeps one foster list per open table and splices it
+  // before the table in one step; the tree is the standard's, where each
+  // fostered node is inserted before the table at once. The reference
+  // builder below inserts that way. Mutation: splice the foster list after
+  // the table (red).
+  test('per-table foster lists build the trees of insert-before', () {
+    for (int seed = 0; seed < 200; seed++) {
+      final List<String> soup = _tableSoup(seed);
+      final String input = soup.join();
+      expect(
+        _tree(input, HtmlBuilderFacts.specification),
+        _ReferenceBuilder(soup).dump(),
+        reason: 'seed $seed: $input',
+      );
+    }
+  });
+
+  // GitHub's table, cell and select rows as the builder's pass-1 trees on
+  // the github row, each input the HTML cmark-gfm writes for its Markdown
+  // (an HTML block verbatim with its line feed, a paragraph inside
+  // `<p>`…`</p>` and a line feed). Each tree is worked from the standard
+  // and holds what the file view shows; where the sanitizer still changes
+  // it (it unwraps `select`, `option`, `svg` and `template`), the comment
+  // says so.
+  group('GitHub rows, pass-1 trees', () {
+    String github(String input) => _tree(input, HtmlBuilderFacts.github);
+
+    // The text between `</td>` and `<td>` is fostered before the table.
+    // Mutation: append text met in a row to the row's last cell (red).
+    test('after-td: stray text is fostered before the table', () {
+      expect(
+        github('<table><tr><td>a</td>stray text<td>b</td></tr></table>\n'),
+        <String>[
+          '| "stray text"',
+          '| <table>',
+          '|   <tbody>',
+          '|     <tr>',
+          '|       <td>',
+          '|         "a"',
+          '|       <td>',
+          '|         "b"',
+          '| "\n"',
+        ].join('\n'),
+      );
+    });
+
+    // A table in a cell nests; a `<table>` right after `</tr>` closes the
+    // first table and starts a second. Mutation: ignore a `<table>` met "in
+    // table" (red: `y`'s table is lost).
+    test('table-in-table: a nested table, then two sibling tables', () {
+      expect(
+        github(
+          '<table><tr><td>a<table><tr><td>inner</td></tr></table>b</td></tr>'
+          '</table>\n'
+          '<table><tr><td>x</td></tr><table><tr><td>y</td></tr></table>\n',
+        ),
+        <String>[
+          '| <table>',
+          '|   <tbody>',
+          '|     <tr>',
+          '|       <td>',
+          '|         "a"',
+          '|         <table>',
+          '|           <tbody>',
+          '|             <tr>',
+          '|               <td>',
+          '|                 "inner"',
+          '|         "b"',
+          '| "\n"',
+          '| <table>',
+          '|   <tbody>',
+          '|     <tr>',
+          '|       <td>',
+          '|         "x"',
+          '| <table>',
+          '|   <tbody>',
+          '|     <tr>',
+          '|       <td>',
+          '|         "y"',
+          '| "\n"',
+        ].join('\n'),
+      );
+    });
+
+    // `<tr><b><td>`: the `b` is fostered and closed by the cell, so an
+    // empty `b` stands before the table.
+    test('td-in-b-table: an empty b is fostered before the table', () {
+      expect(
+        github(
+          '<table><tr><b><td>cell</td></b></tr></table>\n'
+          '<p>Next paragraph.</p>\n',
+        ),
+        <String>[
+          '| <b>',
+          '| <table>',
+          '|   <tbody>',
+          '|     <tr>',
+          '|       <td>',
+          '|         "cell"',
+          '| "\n"',
+          '| <p>',
+          '|   "Next paragraph."',
+          '| "\n"',
+        ].join('\n'),
+      );
+    });
+
+    // `<td><b>x<td>y</b>`: the second cell closes the first with its `b`.
+    test('td-in-b-cell: the b closes at the cell boundary', () {
+      expect(
+        github(
+          '<table><tr><td><b>x<td>y</b></td></tr></table>\n'
+          '<p>Next paragraph.</p>\n',
+        ),
+        <String>[
+          '| <table>',
+          '|   <tbody>',
+          '|     <tr>',
+          '|       <td>',
+          '|         <b>',
+          '|           "x"',
+          '|       <td>',
+          '|         "y"',
+          '| "\n"',
+          '| <p>',
+          '|   "Next paragraph."',
+          '| "\n"',
+        ].join('\n'),
+      );
+    });
+
+    // Outside a table "in body" ignores the `td` tags. Mutation: insert a
+    // `td` start tag met in body as an element (red).
+    test('td-in-b-bare: the td tags are ignored', () {
+      expect(
+        github(
+          '<p><b><td>cell</td> after</b></p>\n'
+          '<p>Next paragraph.</p>\n',
+        ),
+        <String>[
+          '| <p>',
+          '|   <b>',
+          '|     "cell after"',
+          '| "\n"',
+          '| <p>',
+          '|   "Next paragraph."',
+          '| "\n"',
+        ].join('\n'),
+      );
+    });
+
+    // "In select" ignores the `b`, `div` and `p` tags and keeps their text;
+    // the sanitizer unwraps `select` and `option`, leaving GitHub's
+    // `abolddp after`. Mutation: insert a `p` met "in select" (red).
+    test('select: in select ignores the b, div and p tags', () {
+      expect(
+        github(
+          '<p><select><option>a</option><b>bold</b><div>d</div><p>p</p>'
+          '</select> after</p>\n'
+          '<p>Next paragraph.</p>\n',
+        ),
+        <String>[
+          '| <p>',
+          '|   <select>',
+          '|     <option>',
+          '|       "a"',
+          '|     "bolddp"',
+          '|   " after"',
+          '| "\n"',
+          '| <p>',
+          '|   "Next paragraph."',
+          '| "\n"',
+        ].join('\n'),
+      );
+    });
+
+    // An unclosed `select` in a paragraph takes in the rest of the
+    // document: every later tag is ignored and the text joins the
+    // `option`, line feeds kept; the sanitizer unwraps `select` and
+    // `option`, leaving GitHub's one paragraph.
+    test('unclosed-select-then-para: the select takes in the rest', () {
+      expect(
+        github(
+          '<p><select><option>a</p>\n'
+          '<p>Next paragraph with <strong>bold</strong> and '
+          '<a href="https://example.com">a link</a>.</p>\n'
+          '<p>Last paragraph.</p>\n',
+        ),
+        <String>[
+          '| <p>',
+          '|   <select>',
+          '|     <option>',
+          '|       "a\nNext paragraph with bold and a link.\n'
+              'Last paragraph.\n"',
+        ].join('\n'),
+      );
+    });
+
+    // The builder half of the removing-set captures, fed verbatim. The
+    // sanitizer unwraps each `select`, `svg` and `template`, leaving
+    // GitHub's `secret bold after` and `secret <b>bold</b> after`.
+    // Mutation: insert a `b` met "in select" (red: the select case).
+    test('removes-select-block: in select drops the b and keeps its text', () {
+      expect(
+        github('<div><select>secret <b>bold</b></select> after</div>\n'),
+        <String>[
+          '| <div>',
+          '|   <select>',
+          '|     "secret bold"',
+          '|   " after"',
+          '| "\n"',
+        ].join('\n'),
+      );
+    });
+
+    // Mutation: skip the breakout for `b` (red: the `b` stays an
+    // `<svg b>`).
+    test('removes-svg-block: a b breaks out of the svg', () {
+      expect(
+        github('<div><svg>secret <b>bold</b></svg> after</div>\n'),
+        <String>[
+          '| <div>',
+          '|   <svg svg>',
+          '|     "secret "',
+          '|   <b>',
+          '|     "bold"',
+          '|   " after"',
+          '| "\n"',
+        ].join('\n'),
+      );
+    });
+
+    test('removes-template-block: the template holds its contents', () {
+      expect(
+        github('<div><template>secret <b>bold</b></template> after</div>\n'),
+        <String>[
+          '| <div>',
+          '|   <template>',
+          '|     content',
+          '|       "secret "',
+          '|       <b>',
+          '|         "bold"',
+          '|   " after"',
+          '| "\n"',
+        ].join('\n'),
+      );
+    });
+
+    // The specification parses a `select` as holding markup, so the same
+    // input keeps the `b`: the third builder fact.
+    test('the specification row keeps markup in a select', () {
+      expect(
+        _tree(
+          '<div><select>secret <b>bold</b></select> after</div>\n',
+          HtmlBuilderFacts.specification,
+        ),
+        <String>[
+          '| <div>',
+          '|   <select>',
+          '|     "secret "',
+          '|     <b>',
+          '|       "bold"',
+          '|   " after"',
+          '| "\n"',
+        ].join('\n'),
+      );
+    });
+  });
+
+  // The "in select" and "in select in table" modes on the github row, one
+  // case per rule, each tree worked from those two insertion modes of the
+  // HTML standard's tree construction, the select parsing GitHub's parser
+  // follows. The conformance suite runs the specification row, which
+  // parses a `select` without these modes, so these cases are what holds
+  // them.
+  group('github row, in select and in select in table', () {
+    String github(String input) => _tree(input, HtmlBuilderFacts.github);
+
+    // "In select in table": a `caption`, `table`, `tbody`, `tfoot`,
+    // `thead`, `tr`, `td` or `th` start tag pops the `select`, resets the
+    // insertion mode and is reprocessed. Mutation: let "in select" take
+    // these tags in a table (red: the `td` is ignored and `y` joins `x`).
+    test('a td start tag closes a select in a cell', () {
+      expect(
+        github('<table><tr><td><select>x<td>y'),
+        <String>[
+          '| <table>',
+          '|   <tbody>',
+          '|     <tr>',
+          '|       <td>',
+          '|         <select>',
+          '|           "x"',
+          '|       <td>',
+          '|         "y"',
+        ].join('\n'),
+      );
+    });
+
+    // The same tags' end tags close the `select` when an element of their
+    // name is in table scope: `</td>` closes the `select` and the cell,
+    // and `y`, met in the row, is fostered. Mutation: let "in select" take
+    // these end tags in a table (red: `y` joins `x` in the `select`).
+    test('a td end tag in table scope closes the select and the cell', () {
+      expect(
+        github('<table><tr><td><select>x</td>y'),
+        <String>[
+          '| "y"',
+          '| <table>',
+          '|   <tbody>',
+          '|     <tr>',
+          '|       <td>',
+          '|         <select>',
+          '|           "x"',
+        ].join('\n'),
+      );
+    });
+
+    // With no `caption` in table scope `</caption>` is ignored and the
+    // `select` stays open. Mutation: skip the table-scope check (red: the
+    // `select` closes and `y` lands in the cell).
+    test('an end tag out of table scope leaves the select open', () {
+      expect(
+        github('<table><tr><td><select>x</caption>y'),
+        <String>[
+          '| <table>',
+          '|   <tbody>',
+          '|     <tr>',
+          '|       <td>',
+          '|         <select>',
+          '|           "xy"',
+        ].join('\n'),
+      );
+    });
+
+    // `<select>` met in a table mode switches to "in select in table":
+    // the `select` is fostered, and `<tr>` closes it and opens a row.
+    // Mutation: switch to "in select" from every mode (red: the `tr` is
+    // ignored and `x` lands in the `select`).
+    test('a select in a table parses in select in table', () {
+      expect(
+        github('<table><select><tr>x'),
+        <String>[
+          '| <select>',
+          '| "x"',
+          '| <table>',
+          '|   <tbody>',
+          '|     <tr>',
+        ].join('\n'),
+      );
+    });
+
+    // "Reset the insertion mode appropriately" meets the `select` when a
+    // `template` in it closes, and picks "in select in table" for a
+    // `select` with a `table` above it, so the `td` closes the `select`.
+    // Mutation: always pick "in select" (red: the `td` is ignored and `x`
+    // lands in the `select`).
+    test('reset picks in select in table for a select in a table', () {
+      expect(
+        github('<table><tr><td><select><template></template><td>x'),
+        <String>[
+          '| <table>',
+          '|   <tbody>',
+          '|     <tr>',
+          '|       <td>',
+          '|         <select>',
+          '|           <template>',
+          '|             content',
+          '|       <td>',
+          '|         "x"',
+        ].join('\n'),
+      );
+    });
+
+    // A `template` above the `select` stops reset's search for a `table`,
+    // so the `select` in a template in a cell parses "in select" and the
+    // `td` is ignored. Mutation: look past the `template` (red: the `td`
+    // closes the `select` and `x` follows it in the template's contents).
+    test('reset stops at a template above the select', () {
+      expect(
+        github('<table><tr><td><template><select><template></template><td>x'),
+        <String>[
+          '| <table>',
+          '|   <tbody>',
+          '|     <tr>',
+          '|       <td>',
+          '|         <template>',
+          '|           content',
+          '|             <select>',
+          '|               <template>',
+          '|                 content',
+          '|               "x"',
+        ].join('\n'),
+      );
+    });
+
+    // An `input`, `keygen` or `textarea` start tag closes the `select` and
+    // is reprocessed. Mutation: ignore these tags (red: each tag is
+    // dropped and `b` joins `a` in the `select`).
+    test('input, keygen and textarea close the select', () {
+      for (final String tag in <String>['input', 'keygen']) {
+        expect(
+          github('<select>a<$tag>b'),
+          '| <select>\n|   "a"\n| <$tag>\n| "b"',
+          reason: tag,
+        );
+      }
+      expect(
+        github('<select>a<textarea>b'),
+        '| <select>\n|   "a"\n| <textarea>\n|   "b"',
+      );
+    });
+
+    // A `select` start tag closes the open `select` and inserts nothing.
+    // Mutation: ignore it (red: `b` joins `a`).
+    test('a select start tag closes the select', () {
+      expect(github('<select>a<select>b'), '| <select>\n|   "a"\n| "b"');
+    });
+
+    // `<option>` closes an open `option`; `<optgroup>` and `<hr>` close an
+    // open `option` and then an open `optgroup`. Mutation: let `<hr>` or
+    // `<optgroup>` leave the `optgroup` open (red: the `hr` or the second
+    // `optgroup` nests in the first).
+    test('option, optgroup and hr close the option and optgroup', () {
+      expect(
+        github('<select><option>a<option>b'),
+        '| <select>\n|   <option>\n|     "a"\n|   <option>\n|     "b"',
+      );
+      for (final String tag in <String>['hr', 'optgroup']) {
+        expect(
+          github('<select><optgroup><option>a<$tag>b'),
+          <String>[
+            '| <select>',
+            '|   <optgroup>',
+            '|     <option>',
+            '|       "a"',
+            if (tag == 'hr') ...<String>['|   <hr>', '|   "b"'],
+            if (tag == 'optgroup') ...<String>['|   <optgroup>', '|     "b"'],
+          ].join('\n'),
+          reason: tag,
+        );
+      }
+    });
+
+    // `</optgroup>` pops an `option` whose parent is an `optgroup`, then
+    // the `optgroup`. Mutation: drop the `option` step (red: the second
+    // `option` opens in the `optgroup`).
+    test('an optgroup end tag closes the option in it', () {
+      expect(
+        github('<select><optgroup><option>a</optgroup><option>b'),
+        <String>[
+          '| <select>',
+          '|   <optgroup>',
+          '|     <option>',
+          '|       "a"',
+          '|   <option>',
+          '|     "b"',
+        ].join('\n'),
+      );
+    });
+
+    // `</option>` and `</optgroup>` are ignored when the current node is
+    // not that element (and, for `</optgroup>`, no `option` in an
+    // `optgroup`). Mutation: pop the current node for either (red: the
+    // `optgroup` or `option` closes and `b` lands in the `select`).
+    test('option and optgroup end tags with no such current node are '
+        'ignored', () {
+      expect(
+        github('<select><optgroup>a</option>b'),
+        '| <select>\n|   <optgroup>\n|     "ab"',
+      );
+      expect(
+        github('<select><option>a</optgroup>b'),
+        '| <select>\n|   <option>\n|     "ab"',
+      );
+    });
+
+    // `script` and `template` take their "in head" handling: a `script`
+    // holds its text as script data, a `template` holds markup.
+    // Mutation: ignore either (red: `a<b` is read as markup, and the `b`
+    // and `template` tags are dropped).
+    test('script and template parse in a select', () {
+      expect(
+        github('<select><script>a<b</script>c'),
+        '| <select>\n|   <script>\n|     "a<b"\n|   "c"',
+      );
+      expect(
+        github('<select><template><b>x</b></template>y'),
+        <String>[
+          '| <select>',
+          '|   <template>',
+          '|     content',
+          '|       <b>',
+          '|         "x"',
+          '|   "y"',
+        ].join('\n'),
+      );
+    });
   });
 }

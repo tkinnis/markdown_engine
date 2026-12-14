@@ -2655,6 +2655,10 @@ int _htmlTagFactsOf(int tagId) => tagId < _htmlTagFactTable.length
 /// `formatting`, `void`, `impliedEnd`, and the boundaries of `scope`,
 /// `listItemScope`, `buttonScope`, `tableScope` and `selectScope`, which
 /// tests hold against HTML5's lists.
+///
+/// `select` is not among the `scope`, `listItemScope` and `buttonScope`
+/// boundaries: whether it bounds them depends on how a `select` parses,
+/// which is a builder fact ([HtmlBuilderFacts.selectInsertionModes]).
 @visibleForTesting
 Map<String, Set<String>> debugHtmlElementModelFacts() {
   const Map<String, int> facts = <String, int>{
@@ -2777,7 +2781,9 @@ final class HtmlAttribute {
   /// Creates the attribute [name] with [value].
   const HtmlAttribute(this.name, this.value, {this.hasValue = true});
 
-  /// The attribute's name, ASCII-lowercased.
+  /// The attribute's name, ASCII-lowercased as a tag reader reads it; on
+  /// an SVG or MathML element of an [HtmlTree], in the case HTML5's
+  /// attribute adjustments give it (`viewBox`).
   final String name;
 
   /// The attribute's value with its character references decoded by the
@@ -3478,8 +3484,9 @@ int _markupDeclarationEnd(
     from = offset + 2;
   } else if (html.startsWith('<![CDATA[', offset)) {
     // HTML5 reads CDATA as text inside `svg` or `math` content, which only
-    // a tree builder knows. The tokenizer does not know the element it is
-    // in, so under html5 it reads CDATA as a bogus comment everywhere.
+    // a tree builder knows: the builder's reading takes that case before it
+    // comes here (`_HtmlTokenizer.cdataAsText`), so under html5 a CDATA
+    // section here is a bogus comment.
     closer = html5 ? '>' : ']]>';
     from = offset + 9;
   } else {
@@ -3604,6 +3611,12 @@ final class _HtmlTokenizer {
   /// the tree, and keeps a start tag's `/>` as written. Every other rule of
   /// [step] is the same for both.
   final bool _readsHtml5;
+
+  /// Whether [pull] reads a CDATA section as text, as HTML5's tokenizer
+  /// reads one while the adjusted current node is an SVG or MathML element;
+  /// the tree builder sets it before each step. Otherwise a CDATA section
+  /// is read as the profile reads it ([htmlMarkupDeclarationEnd]).
+  bool cdataAsText = false;
 
   /// Whether the last [pull] read past a construct HTML5's tokenizer reads
   /// as a comment or DOCTYPE token, which no token of [tokens] stands for:
@@ -3908,6 +3921,12 @@ final class _HtmlTokenizer {
     if (state != HtmlTokenizerState.data) {
       return _pullRawText(pos);
     }
+    if (cdataAsText && _readsHtml5) {
+      final int lt = html.indexOf('<', pos);
+      if (lt >= 0 && html.startsWith('<![CDATA[', lt)) {
+        return _pullCdata(pos, lt);
+      }
+    }
     final int first = tokens.length;
     final int next = step(pos);
     for (int i = first; i < tokens.length; i++) {
@@ -3929,6 +3948,41 @@ final class _HtmlTokenizer {
       }
     }
     return next;
+  }
+
+  /// [pull] at [pos] when the next construct is a CDATA section at [lt]
+  /// and [cdataAsText] holds: reads the text before it, decoded, or else
+  /// the section's text, as written to its `]]>` or the end of [html], each
+  /// control character written as [replaceGithubControlCharacters] writes
+  /// it.
+  int _pullCdata(int pos, int lt) {
+    if (lt > pos) {
+      _addText(
+        decodeRawHtmlText(
+          html.substring(pos, lt),
+          profile,
+          attribute: false,
+          controlFree: controlFree,
+        ),
+        pos,
+        lt,
+      );
+      return lt;
+    }
+    final int close = html.indexOf(']]>', lt + 9);
+    final int textEnd = close < 0 ? html.length : close;
+    final int end = close < 0 ? html.length : close + 3;
+    if (textEnd > lt + 9) {
+      final String text = html.substring(lt + 9, textEnd);
+      _addText(
+        controlFree ? text : replaceGithubControlCharacters(text),
+        lt,
+        end,
+      );
+    } else if (trackSpans) {
+      _line += _countNewlinesInRange(html, lt, end);
+    }
+    return end;
   }
 
   /// Appends the text from [start] to [end] of [html] as one token holding
@@ -9376,11 +9430,18 @@ sealed class HtmlNode {
   int endLineDelta;
 
   /// The element whose [HtmlElement.children] hold the node, while one
-  /// does.
+  /// does, or will once the foster list that holds it is spliced.
   HtmlElement? _parent;
+
+  /// The open `table` whose foster list holds the node, while one does: the
+  /// node goes into [_parent]'s children just before that table when the
+  /// list is spliced.
+  HtmlElement? _fosteredBefore;
 }
 
 /// An element of an [HtmlTree].
+///
+/// The children of a `template` element are its template contents.
 final class HtmlElement extends HtmlNode {
   HtmlElement(
     this.tagId,
@@ -9393,11 +9454,14 @@ final class HtmlElement extends HtmlNode {
   });
 
   /// The element's tag id, whose name [htmlTagNameOf] answers through the
-  /// tree's [HtmlTree.names].
+  /// tree's [HtmlTree.names]. The name of an SVG element is in the case
+  /// HTML5's SVG tag-name adjustments give it (`foreignObject`).
   final int tagId;
 
   /// The element's attributes in source order, the first of a repeated name
-  /// kept, as [readHtmlTag] reads them.
+  /// kept, as [readHtmlTag] reads them; on an SVG or MathML element, with
+  /// the names HTML5's SVG and MathML attribute adjustments give them
+  /// (`viewBox`, `definitionURL`).
   final List<HtmlAttribute> attrs;
 
   /// The element's namespace.
@@ -9408,6 +9472,10 @@ final class HtmlElement extends HtmlNode {
 
   /// Whether the element is on the builder's stack of open elements.
   bool _open = false;
+
+  /// For an open `table`, the nodes fostered before it, in order, which
+  /// the builder splices into the table's parent in one step.
+  List<HtmlNode>? _fostered;
 
   /// The value of the attribute named [lowerName], or `null` when the
   /// element has none.
@@ -9455,7 +9523,7 @@ final class HtmlText extends HtmlNode {
 
 /// The tree [buildHtmlTree] builds from one HTML fragment.
 final class HtmlTree {
-  HtmlTree._(this.root, this.names);
+  HtmlTree._(this.root, this.names, this.repairs);
 
   /// The fragment's root, the `html` element HTML5's fragment parsing
   /// builds under, whose children are the fragment's nodes.
@@ -9463,6 +9531,25 @@ final class HtmlTree {
 
   /// The names of the tree's elements by tag id.
   final HtmlTagNames names;
+
+  /// The repairs the builder made while building the tree, one bit each:
+  /// [fosteredRepair], [furthestBlockRepair] and
+  /// [tableClosedByTableRepair]; 0 when it made none.
+  final int repairs;
+
+  /// The bit of [repairs] for a node fostered: inserted, as HTML5's foster
+  /// parenting inserts it, before the open `table` it was met in rather
+  /// than inside it.
+  static const int fosteredRepair = 1 << 0;
+
+  /// The bit of [repairs] for the adoption agency's furthest-block step,
+  /// which moves a furthest block out of the formatting element it was
+  /// opened in.
+  static const int furthestBlockRepair = 1 << 1;
+
+  /// The bit of [repairs] for a `table` closed by a `<table>` start tag met
+  /// while it was open.
+  static const int tableClosedByTableRepair = 1 << 2;
 }
 
 /// The facts on which the tree builder's rows differ: GitHub's parser, the
@@ -9470,18 +9557,26 @@ final class HtmlTree {
 /// suite runs on.
 enum HtmlBuilderFacts {
   /// GitHub's parser, under the html5 profile.
-  github(preLineFeeds: 3, copiesAnchors: false),
+  github(preLineFeeds: 3, copiesAnchors: false, selectInsertionModes: true),
 
-  /// The legacy profile: the `a` rule as GitHub's, and no line feed dropped
-  /// after a `pre` (the converter drops one, as 0.2.1's view does).
-  legacy(preLineFeeds: 0, copiesAnchors: false),
+  /// The legacy profile: the `a` rule as GitHub's, `select` as the
+  /// specification parses it (the legacy tokenizer drops a `select` with
+  /// its content, so no `select` start tag reaches the builder), and no
+  /// line feed dropped after a `pre` (the converter drops one, as 0.2.1's
+  /// view does).
+  legacy(preLineFeeds: 0, copiesAnchors: false, selectInsertionModes: false),
 
   /// The HTML5 specification.
-  specification(preLineFeeds: 1, copiesAnchors: true);
+  specification(
+    preLineFeeds: 1,
+    copiesAnchors: true,
+    selectInsertionModes: false,
+  );
 
   const HtmlBuilderFacts({
     required this.preLineFeeds,
     required this.copiesAnchors,
+    required this.selectInsertionModes,
   });
 
   /// How many leading line feeds the builder drops, one at a time, from the
@@ -9495,6 +9590,21 @@ enum HtmlBuilderFacts {
   /// elements". HTML5 creates each; GitHub creates none, while it creates
   /// every other formatting element where HTML5 does.
   final bool copiesAnchors;
+
+  /// Whether a `select` start tag switches the builder to the "in select"
+  /// and "in select in table" insertion modes, in which a `select` holds
+  /// text and `option`, `optgroup`, `hr`, `script` and `template` elements
+  /// and every other tag is ignored, as GitHub's parser builds it.
+  ///
+  /// Otherwise the builder parses a `select` as the specification that the
+  /// pinned html5lib tree-construction data follows parses it: it holds
+  /// markup as any element does, bounds "has an element in scope", a
+  /// `select`, `input` or end tag of its own closes it, and when its
+  /// selected `option` (its last `option` with a `selected` attribute, else
+  /// its first) closes, that option's children are copied into its
+  /// `selectedcontent` elements: the `selectedcontent` steps the pinned
+  /// data exercises, and no others.
+  final bool selectInsertionModes;
 }
 
 /// Builds the tree of the HTML fragment [html] in a `body` context: the
@@ -9518,8 +9628,22 @@ HtmlTree buildHtmlTree(
   trackSpans: trackSpans,
 ).build();
 
-/// The insertion modes of [HtmlTreeBuilder]: HTML5's "in body" and "text".
-enum _HtmlInsertionMode { inBody, text }
+/// The insertion modes of [HtmlTreeBuilder]: the ones HTML5 reaches from
+/// a fragment in a `body` context.
+enum _HtmlInsertionMode {
+  inBody,
+  text,
+  inTable,
+  inTableText,
+  inCaption,
+  inColumnGroup,
+  inTableBody,
+  inRow,
+  inCell,
+  inSelect,
+  inSelectInTable,
+  inTemplate,
+}
 
 /// A start or end tag as [HtmlTreeBuilder] takes it from the tokenizer.
 final class _BuilderTag {
@@ -9546,27 +9670,200 @@ final class _BuilderTag {
   final int endLine;
 }
 
+/// The SVG element names HTML5's tag-name adjustment writes in mixed case,
+/// by the lowercase name the tokenizer reads.
+const Map<String, String> _svgTagNameAdjustments = <String, String>{
+  'altglyph': 'altGlyph',
+  'altglyphdef': 'altGlyphDef',
+  'altglyphitem': 'altGlyphItem',
+  'animatecolor': 'animateColor',
+  'animatemotion': 'animateMotion',
+  'animatetransform': 'animateTransform',
+  'clippath': 'clipPath',
+  'feblend': 'feBlend',
+  'fecolormatrix': 'feColorMatrix',
+  'fecomponenttransfer': 'feComponentTransfer',
+  'fecomposite': 'feComposite',
+  'feconvolvematrix': 'feConvolveMatrix',
+  'fediffuselighting': 'feDiffuseLighting',
+  'fedisplacementmap': 'feDisplacementMap',
+  'fedistantlight': 'feDistantLight',
+  'fedropshadow': 'feDropShadow',
+  'feflood': 'feFlood',
+  'fefunca': 'feFuncA',
+  'fefuncb': 'feFuncB',
+  'fefuncg': 'feFuncG',
+  'fefuncr': 'feFuncR',
+  'fegaussianblur': 'feGaussianBlur',
+  'feimage': 'feImage',
+  'femerge': 'feMerge',
+  'femergenode': 'feMergeNode',
+  'femorphology': 'feMorphology',
+  'feoffset': 'feOffset',
+  'fepointlight': 'fePointLight',
+  'fespecularlighting': 'feSpecularLighting',
+  'fespotlight': 'feSpotLight',
+  'fetile': 'feTile',
+  'feturbulence': 'feTurbulence',
+  'foreignobject': 'foreignObject',
+  'glyphref': 'glyphRef',
+  'lineargradient': 'linearGradient',
+  'radialgradient': 'radialGradient',
+  'textpath': 'textPath',
+};
+
+/// The SVG attribute names HTML5's attribute adjustment writes in mixed
+/// case, by the lowercase name the tokenizer reads.
+const Map<String, String> _svgAttributeAdjustments = <String, String>{
+  'attributename': 'attributeName',
+  'attributetype': 'attributeType',
+  'basefrequency': 'baseFrequency',
+  'baseprofile': 'baseProfile',
+  'calcmode': 'calcMode',
+  'clippathunits': 'clipPathUnits',
+  'diffuseconstant': 'diffuseConstant',
+  'edgemode': 'edgeMode',
+  'filterunits': 'filterUnits',
+  'glyphref': 'glyphRef',
+  'gradienttransform': 'gradientTransform',
+  'gradientunits': 'gradientUnits',
+  'kernelmatrix': 'kernelMatrix',
+  'kernelunitlength': 'kernelUnitLength',
+  'keypoints': 'keyPoints',
+  'keysplines': 'keySplines',
+  'keytimes': 'keyTimes',
+  'lengthadjust': 'lengthAdjust',
+  'limitingconeangle': 'limitingConeAngle',
+  'markerheight': 'markerHeight',
+  'markerunits': 'markerUnits',
+  'markerwidth': 'markerWidth',
+  'maskcontentunits': 'maskContentUnits',
+  'maskunits': 'maskUnits',
+  'numoctaves': 'numOctaves',
+  'pathlength': 'pathLength',
+  'patterncontentunits': 'patternContentUnits',
+  'patterntransform': 'patternTransform',
+  'patternunits': 'patternUnits',
+  'pointsatx': 'pointsAtX',
+  'pointsaty': 'pointsAtY',
+  'pointsatz': 'pointsAtZ',
+  'preservealpha': 'preserveAlpha',
+  'preserveaspectratio': 'preserveAspectRatio',
+  'primitiveunits': 'primitiveUnits',
+  'refx': 'refX',
+  'refy': 'refY',
+  'repeatcount': 'repeatCount',
+  'repeatdur': 'repeatDur',
+  'requiredextensions': 'requiredExtensions',
+  'requiredfeatures': 'requiredFeatures',
+  'specularconstant': 'specularConstant',
+  'specularexponent': 'specularExponent',
+  'spreadmethod': 'spreadMethod',
+  'startoffset': 'startOffset',
+  'stddeviation': 'stdDeviation',
+  'stitchtiles': 'stitchTiles',
+  'surfacescale': 'surfaceScale',
+  'systemlanguage': 'systemLanguage',
+  'tablevalues': 'tableValues',
+  'targetx': 'targetX',
+  'targety': 'targetY',
+  'textlength': 'textLength',
+  'viewbox': 'viewBox',
+  'viewtarget': 'viewTarget',
+  'xchannelselector': 'xChannelSelector',
+  'ychannelselector': 'yChannelSelector',
+  'zoomandpan': 'zoomAndPan',
+};
+
+/// The start tags that end foreign content: met in SVG or MathML content
+/// outside an integration point, each pops the foreign elements and is
+/// taken in HTML content (a `font` start tag only with a `color`, `face` or
+/// `size` attribute).
+const Set<_HtmlTag> _foreignBreakoutTags = <_HtmlTag>{
+  _HtmlTag.b,
+  _HtmlTag.big,
+  _HtmlTag.blockquote,
+  _HtmlTag.body,
+  _HtmlTag.br,
+  _HtmlTag.center,
+  _HtmlTag.code,
+  _HtmlTag.dd,
+  _HtmlTag.div,
+  _HtmlTag.dl,
+  _HtmlTag.dt,
+  _HtmlTag.em,
+  _HtmlTag.embed,
+  _HtmlTag.h1,
+  _HtmlTag.h2,
+  _HtmlTag.h3,
+  _HtmlTag.h4,
+  _HtmlTag.h5,
+  _HtmlTag.h6,
+  _HtmlTag.head,
+  _HtmlTag.hr,
+  _HtmlTag.i,
+  _HtmlTag.img,
+  _HtmlTag.li,
+  _HtmlTag.listing,
+  _HtmlTag.menu,
+  _HtmlTag.meta,
+  _HtmlTag.nobr,
+  _HtmlTag.ol,
+  _HtmlTag.p,
+  _HtmlTag.pre,
+  _HtmlTag.ruby,
+  _HtmlTag.s,
+  _HtmlTag.small,
+  _HtmlTag.span,
+  _HtmlTag.strong,
+  _HtmlTag.strike,
+  _HtmlTag.sub,
+  _HtmlTag.sup,
+  _HtmlTag.table,
+  _HtmlTag.tt,
+  _HtmlTag.u,
+  _HtmlTag.ul,
+  _HtmlTag.varElement,
+};
+
 /// HTML5's tree construction for a fragment in a `body` context: an `html`
 /// root, the context `body`, and the insertion mode "in body".
 ///
 /// The builder pulls tokens from the tokenizer ([_HtmlTokenizer.pull]) and,
-/// after each start tag, sets the tokenizer's state from
-/// [tokenizerStateAfter]. It implements the "in body" and "text" insertion
-/// modes with "any other start tag" and "any other end tag"; the stack of
-/// open elements with a count of open elements per tag id, so "has an
-/// element in scope" answers at once when no element of its target is open
-/// and otherwise walks only to the first boundary; and the list of active
-/// formatting elements with its markers, Noah's Ark, "reconstruct the active
-/// formatting elements" and the adoption agency algorithm, whose outer loop
-/// runs at most 8 times and whose inner loop keeps a node's entry for at
-/// most 3 passes. [facts] gives the row's leading line feeds after `pre`,
-/// `listing` and `textarea` and whether an `a` is copied
-/// ([_createsCopyOf]).
+/// after each start tag that inserts an element, sets the tokenizer's state
+/// from [tokenizerStateAfter], and before each step tells the tokenizer
+/// whether the current node is foreign, where a CDATA section is text. It
+/// implements every insertion mode a `body` fragment reaches: "in body" and
+/// "text"; "in table", "in table text", "in caption", "in column group",
+/// "in table body", "in row" and "in cell"; "in select" and "in select in
+/// table" (under [HtmlBuilderFacts.selectInsertionModes]); "in template"
+/// with its stack of template insertion modes; and the rules for tokens in
+/// SVG and MathML content, with their tag-name and attribute adjustments,
+/// the tags that break out of it, and the HTML and MathML text integration
+/// points. `head` and `frameset` start tags take their "in body" handling,
+/// which in a fragment ignores them.
 ///
-/// A start tag of `table`, `select`, `option`, `optgroup`, `template`,
-/// `svg`, `math` or `frameset`, whose handling needs another insertion mode
-/// or foreign content, is inserted as "any other start tag" inserts an
-/// element.
+/// The stack of open elements keeps a count of open elements per tag id, so
+/// "has an element in scope" (and the table and select scopes) answers at
+/// once when no element of its target is open and otherwise walks only to
+/// the first boundary; dispatch is a switch on tag ids; the table modes run
+/// only while a `table` (or a `template`) is open. The list of active
+/// formatting elements has its markers, Noah's Ark, "reconstruct the active
+/// formatting elements" and the adoption agency algorithm, whose outer
+/// loop runs at most 8 times and whose inner loop keeps a node's entry for
+/// at most 3 passes. [facts] gives the row's leading line feeds after
+/// `pre`, `listing` and `textarea`, whether an `a` is copied
+/// ([_createsCopyOf]) and how a `select` parses.
+///
+/// Foster parenting keeps one foster list per open `table`: a node fostered
+/// while the table is open is appended to its list, and the list is spliced
+/// into the table's parent, just before the table, in one step when the
+/// table leaves the stack of open elements, as every open element does
+/// when the parse ends, so each fostered node costs a constant. The tree is the one HTML5's insert-before builds.
+///
+/// [HtmlTree.repairs] records the repairs that change the tree from the
+/// one its tags nest to: a fostered node, the adoption agency's
+/// furthest-block step, and a `table` closed by a `<table>` start tag.
 final class HtmlTreeBuilder {
   /// Creates a builder for the fragment [html]; [build] builds its tree.
   HtmlTreeBuilder(
@@ -9614,10 +9911,36 @@ final class HtmlTreeBuilder {
     attributeBuffer: _attributes,
   );
 
+  /// The ids of the SVG and MathML names the builder reads, which the
+  /// element model does not hold.
+  late final int _foreignObjectId = names.idOf('foreignObject');
+  late final int _descId = names.idOf('desc');
+  late final int _miId = names.idOf('mi');
+  late final int _moId = names.idOf('mo');
+  late final int _mnId = names.idOf('mn');
+  late final int _msId = names.idOf('ms');
+  late final int _mtextId = names.idOf('mtext');
+  late final int _annotationXmlId = names.idOf('annotation-xml');
+  late final int _mglyphId = names.idOf('mglyph');
+  late final int _malignmarkId = names.idOf('malignmark');
+  late final int _selectedcontentId = names.idOf('selectedcontent');
+
+  /// The scopes a `select` bounds besides select scope, by
+  /// [HtmlBuilderFacts.selectInsertionModes]: none under the "in select"
+  /// modes, which leave a `select` open only where a `template` or a table
+  /// element bounds those scopes first, and otherwise "has an element in
+  /// scope" and with it the list-item and button scopes.
+  late final int _selectBoundsScopes = facts.selectInsertionModes
+      ? 0
+      : _defaultScopeFact | _listItemScopeFact | _buttonScopeFact;
+
   /// The stack of open elements, [root] first.
   final List<HtmlElement> _stack = <HtmlElement>[];
 
-  /// How many elements of each tag id are open, by tag id.
+  /// How many HTML elements of each tag id are open, by tag id: the counts
+  /// that let the scope checks and the `template`, `select` and `form`
+  /// tests answer at once, each of which looks for an HTML element, so an
+  /// SVG or MathML element of the same name is not counted.
   final List<int> _openCounts = List<int>.filled(
     _HtmlTag.values.length,
     0,
@@ -9627,17 +9950,42 @@ final class HtmlTreeBuilder {
   /// The list of active formatting elements; `null` is a marker.
   final List<HtmlElement?> _formatting = <HtmlElement?>[];
 
+  /// The stack of template insertion modes.
+  final List<_HtmlInsertionMode> _templateModes = <_HtmlInsertionMode>[];
+
+  /// The pending table character tokens of "in table text".
+  final List<(String, _HtmlToken)> _pendingTableText = <(String, _HtmlToken)>[];
+
   /// HTML5's form element pointer.
   HtmlElement? _form;
 
   /// HTML5's frameset-ok flag.
   bool _framesetOk = true;
 
+  /// Whether foster parenting is enabled: while "in table" hands a token to
+  /// "in body".
+  bool _fosterParenting = false;
+
+  /// The bits of [HtmlTree.repairs] set so far.
+  int _repairs = 0;
+
   _HtmlInsertionMode _mode = _HtmlInsertionMode.inBody;
   _HtmlInsertionMode _originalMode = _HtmlInsertionMode.inBody;
 
   /// How many more leading line feeds the next text drops ([facts]).
   int _lineFeedsToDrop = 0;
+
+  /// The element the last start tag's handling inserted for that tag, if
+  /// any.
+  HtmlElement? _lastInserted;
+
+  /// Under the specification's select parsing, the selected `option` of
+  /// each `select` that has one, and the `selectedcontent` elements of each
+  /// `select` that holds one.
+  final Map<HtmlElement, HtmlElement> _selectedOptions =
+      <HtmlElement, HtmlElement>{};
+  final Map<HtmlElement, List<HtmlElement>> _selectedContents =
+      <HtmlElement, List<HtmlElement>>{};
 
   /// Where the token the builder takes begins, for the elements it creates
   /// that no tag of theirs begins.
@@ -9646,9 +9994,22 @@ final class HtmlTreeBuilder {
 
   /// Builds the fragment's tree.
   HtmlTree build() {
+    // Intern the foreign names first, so every tree gives them the same ids.
+    _foreignObjectId;
+    _descId;
+    _miId;
+    _moId;
+    _mnId;
+    _msId;
+    _mtextId;
+    _annotationXmlId;
+    _mglyphId;
+    _malignmarkId;
+    _selectedcontentId;
     int pos = 0;
     final List<_HtmlToken> tokens = _tokenizer.tokens;
     while (pos < html.length) {
+      _tokenizer.cdataAsText = _current.namespace != HtmlNamespace.html;
       pos = _tokenizer.pull(pos);
       for (final _HtmlToken token in tokens) {
         _take(token);
@@ -9659,16 +10020,17 @@ final class HtmlTreeBuilder {
       }
     }
     _endOfFile();
-    return HtmlTree._(root, names);
+    return HtmlTree._(root, names, _repairs);
   }
 
   /// Takes a comment or DOCTYPE token, which the tree does not hold: like
   /// any token, it ends the leading line feeds a `pre`, `listing` or
   /// `textarea` start tag drops, which HTML5 drops only from the token
   /// right after the start tag and GitHub from the character tokens that
-  /// follow it.
+  /// follow it, and the pending table character tokens.
   void _takeComment() {
     _lineFeedsToDrop = 0;
+    _flushTableText();
   }
 
   /// Takes one token from the tokenizer.
@@ -9705,12 +10067,27 @@ final class HtmlTreeBuilder {
             ? const <HtmlAttribute>[]
             : List<HtmlAttribute>.unmodifiable(_attributes.toList());
         final _BuilderTag tag = _tagOf(token, attrs);
-        final bool inForeignContent =
-            _stack.last.namespace != HtmlNamespace.html;
+        _flushTableText();
+        _lastInserted = null;
         _startTag(tag);
+        final HtmlElement? inserted = _lastInserted;
+        if (inserted == null ||
+            !inserted._open ||
+            inserted.tagId != tag.tagId) {
+          break;
+        }
+        if (tag.selfClosing &&
+            profile == HtmlTokenProfile.legacy &&
+            _htmlTagFactsOf(tag.tagId) & _voidFact == 0) {
+          // Under the legacy profile `/>` makes an element empty; "in body"
+          // inserts it empty itself, and any other mode pops it here.
+          while (!identical(_pop(), inserted)) {}
+          _resetInsertionMode();
+          break;
+        }
         final HtmlTokenizerState state = tokenizerStateAfter(
           tag.tagId,
-          inForeignContent: inForeignContent,
+          inForeignContent: inserted.namespace != HtmlNamespace.html,
         );
         if (state != HtmlTokenizerState.data &&
             _tokenizer.enterState(state, token.name) &&
@@ -9719,6 +10096,7 @@ final class HtmlTreeBuilder {
           _mode = _HtmlInsertionMode.text;
         }
       case _HtmlTokenKind.closeTag:
+        _flushTableText();
         _endTag(_tagOf(token, const <HtmlAttribute>[]));
     }
   }
@@ -9733,6 +10111,18 @@ final class HtmlTreeBuilder {
         startLine: token.startLineDelta,
         endLine: token.endLineDelta,
       );
+
+  /// A start tag of [tag] with no attributes, as HTML5 inserts for a tag
+  /// it implies, at the start of [at].
+  _BuilderTag _impliedTag(_HtmlTag tag, _BuilderTag at) => _BuilderTag(
+    tag.index,
+    const <HtmlAttribute>[],
+    selfClosing: false,
+    start: at.start,
+    end: at.start,
+    startLine: at.startLine,
+    endLine: at.startLine,
+  );
 
   /// Whether the builder creates a copy of [formatting], an element on the
   /// list of active formatting elements, where HTML5 creates one: in the
@@ -9750,10 +10140,14 @@ final class HtmlTreeBuilder {
   void _push(HtmlElement element) {
     _stack.add(element);
     element._open = true;
-    _countOpen(element.tagId, 1);
+    _countOpen(element, 1);
   }
 
-  void _countOpen(int tagId, int delta) {
+  void _countOpen(HtmlElement element, int delta) {
+    if (element.namespace != HtmlNamespace.html) {
+      return;
+    }
+    final int tagId = element.tagId;
     while (tagId >= _openCounts.length) {
       _openCounts.add(0);
     }
@@ -9763,13 +10157,16 @@ final class HtmlTreeBuilder {
   int _openCount(int tagId) =>
       tagId < _openCounts.length ? _openCounts[tagId] : 0;
 
+  /// Whether [element] is the HTML element [tag].
+  static bool _isHtml(HtmlElement element, _HtmlTag tag) =>
+      element.tagId == tag.index && element.namespace == HtmlNamespace.html;
+
   /// Pops the current node. [endTag], when given, is the end tag that
   /// closes it, which ends its span; otherwise its span ends with its last
   /// child.
   HtmlElement _pop([_BuilderTag? endTag]) {
     final HtmlElement element = _stack.removeLast();
-    element._open = false;
-    _countOpen(element.tagId, -1);
+    _closed(element);
     if (trackSpans) {
       if (endTag != null) {
         _extend(element, endTag.end, endTag.endLine);
@@ -9785,13 +10182,27 @@ final class HtmlTreeBuilder {
     return element;
   }
 
+  /// The steps for [element] leaving the stack of open elements: its foster
+  /// list is spliced, and under the specification's select parsing a
+  /// selected `option`'s children are copied into its `select`'s
+  /// `selectedcontent` elements.
+  void _closed(HtmlElement element) {
+    element._open = false;
+    _countOpen(element, -1);
+    if (element._fostered != null) {
+      _spliceFostered(element);
+    }
+    if (_selectedContents.isNotEmpty && _isHtml(element, _HtmlTag.option)) {
+      _optionChildrenParsed(element);
+    }
+  }
+
   /// Removes [element] from the stack wherever it is.
   void _removeFromStack(HtmlElement element) {
     final int index = _stack.lastIndexOf(element);
     if (index > 0) {
       _stack.removeAt(index);
-      element._open = false;
-      _countOpen(element.tagId, -1);
+      _closed(element);
     }
   }
 
@@ -9809,9 +10220,74 @@ final class HtmlTreeBuilder {
     }
   }
 
-  bool _bounds(HtmlElement element, int scopeFact) =>
-      element.namespace == HtmlNamespace.html &&
-      _htmlTagFactsOf(element.tagId) & scopeFact != 0;
+  /// Whether [element] bounds the scope [scopeFact] names: an HTML element
+  /// by its facts, a `select` also by [_selectBoundsScopes]; an SVG or MathML element bounds select scope, and the
+  /// default, list-item and button scopes when it is one of HTML5's foreign
+  /// scope boundaries.
+  bool _bounds(HtmlElement element, int scopeFact) {
+    if (element.namespace == HtmlNamespace.html) {
+      return _htmlTagFactsOf(element.tagId) & scopeFact != 0 ||
+          (element.tagId == _HtmlTag.select.index &&
+              _selectBoundsScopes & scopeFact != 0);
+    }
+    if (scopeFact == _selectScopeFact) {
+      return true;
+    }
+    return scopeFact != _tableScopeFact && _isForeignBoundary(element);
+  }
+
+  /// Whether [element], an SVG or MathML element, is one HTML5 lists among
+  /// the scope boundaries and the special elements: MathML `mi`, `mo`,
+  /// `mn`, `ms`, `mtext` and `annotation-xml`, and SVG `foreignObject`,
+  /// `desc` and `title`.
+  bool _isForeignBoundary(HtmlElement element) => switch (element.namespace) {
+    HtmlNamespace.html => false,
+    HtmlNamespace.mathml =>
+      _isMathTextIntegrationPoint(element) || element.tagId == _annotationXmlId,
+    HtmlNamespace.svg =>
+      element.tagId == _foreignObjectId ||
+          element.tagId == _descId ||
+          element.tagId == _HtmlTag.title.index,
+  };
+
+  /// Whether [element] is a MathML text integration point.
+  bool _isMathTextIntegrationPoint(HtmlElement element) {
+    if (element.namespace != HtmlNamespace.mathml) {
+      return false;
+    }
+    final int tagId = element.tagId;
+    return tagId == _miId ||
+        tagId == _moId ||
+        tagId == _mnId ||
+        tagId == _msId ||
+        tagId == _mtextId;
+  }
+
+  /// Whether [element] is an HTML integration point: SVG `foreignObject`,
+  /// `desc` and `title`, and a MathML `annotation-xml` whose `encoding` is
+  /// `text/html` or `application/xhtml+xml`, ASCII case-insensitive.
+  bool _isHtmlIntegrationPoint(HtmlElement element) {
+    switch (element.namespace) {
+      case HtmlNamespace.html:
+        return false;
+      case HtmlNamespace.svg:
+        return _isForeignBoundary(element);
+      case HtmlNamespace.mathml:
+        if (element.tagId != _annotationXmlId) {
+          return false;
+        }
+        final String? encoding = element.attr('encoding');
+        return encoding != null &&
+            ((encoding.length == 9 &&
+                    _matchesAsciiIgnoreCase(encoding, 0, 'text/html')) ||
+                (encoding.length == 21 &&
+                    _matchesAsciiIgnoreCase(
+                      encoding,
+                      0,
+                      'application/xhtml+xml',
+                    )));
+    }
+  }
 
   /// Whether an HTML element with [tagId] is in the scope [scopeFact]
   /// bounds: HTML5's "has an element in scope" and its list-item, button,
@@ -9831,6 +10307,8 @@ final class HtmlTreeBuilder {
     }
     return false;
   }
+
+  bool _inTableScope(_HtmlTag tag) => _inScope(tag.index, _tableScopeFact);
 
   /// Whether a heading element (`h1` to `h6`) is in scope.
   bool _headingInScope() {
@@ -9882,8 +10360,9 @@ final class HtmlTreeBuilder {
       element.tagId <= _HtmlTag.h6.index;
 
   bool _isSpecial(HtmlElement element) =>
-      element.namespace == HtmlNamespace.html &&
-      _htmlTagFactsOf(element.tagId) & _specialFact != 0;
+      element.namespace == HtmlNamespace.html
+      ? _htmlTagFactsOf(element.tagId) & _specialFact != 0
+      : _isForeignBoundary(element);
 
   /// HTML5's "generate implied end tags", popping no element with
   /// [exceptTagId].
@@ -9911,6 +10390,88 @@ final class HtmlTreeBuilder {
     }
   }
 
+  /// Pops elements while the current node is not an HTML element of
+  /// [stops] or the root: HTML5's "clear the stack back to" a table, table
+  /// body or table row context.
+  void _clearStackBackTo(List<_HtmlTag> stops) {
+    while (_stack.length > 1) {
+      final HtmlElement element = _current;
+      if (element.namespace == HtmlNamespace.html &&
+          stops.any((_HtmlTag stop) => stop.index == element.tagId)) {
+        return;
+      }
+      _pop();
+    }
+  }
+
+  static const List<_HtmlTag> _tableContext = <_HtmlTag>[
+    _HtmlTag.table,
+    _HtmlTag.template,
+  ];
+
+  static const List<_HtmlTag> _tableBodyContext = <_HtmlTag>[
+    _HtmlTag.tbody,
+    _HtmlTag.tfoot,
+    _HtmlTag.thead,
+    _HtmlTag.template,
+  ];
+
+  static const List<_HtmlTag> _tableRowContext = <_HtmlTag>[
+    _HtmlTag.tr,
+    _HtmlTag.template,
+  ];
+
+  /// HTML5's "reset the insertion mode appropriately" for a fragment whose
+  /// context is a `body`.
+  void _resetInsertionMode() {
+    for (int i = _stack.length - 1; i > 0; i--) {
+      final HtmlElement node = _stack[i];
+      if (node.namespace != HtmlNamespace.html ||
+          node.tagId >= _HtmlTag.values.length) {
+        continue;
+      }
+      switch (_HtmlTag.values[node.tagId]) {
+        case _HtmlTag.select when facts.selectInsertionModes:
+          for (int j = i - 1; j > 0; j--) {
+            final HtmlElement ancestor = _stack[j];
+            if (_isHtml(ancestor, _HtmlTag.template)) {
+              break;
+            }
+            if (_isHtml(ancestor, _HtmlTag.table)) {
+              _mode = _HtmlInsertionMode.inSelectInTable;
+              return;
+            }
+          }
+          _mode = _HtmlInsertionMode.inSelect;
+          return;
+        case _HtmlTag.td || _HtmlTag.th:
+          _mode = _HtmlInsertionMode.inCell;
+          return;
+        case _HtmlTag.tr:
+          _mode = _HtmlInsertionMode.inRow;
+          return;
+        case _HtmlTag.tbody || _HtmlTag.thead || _HtmlTag.tfoot:
+          _mode = _HtmlInsertionMode.inTableBody;
+          return;
+        case _HtmlTag.caption:
+          _mode = _HtmlInsertionMode.inCaption;
+          return;
+        case _HtmlTag.colgroup:
+          _mode = _HtmlInsertionMode.inColumnGroup;
+          return;
+        case _HtmlTag.table:
+          _mode = _HtmlInsertionMode.inTable;
+          return;
+        case _HtmlTag.template:
+          _mode = _templateModes.last;
+          return;
+        default:
+          break;
+      }
+    }
+    _mode = _HtmlInsertionMode.inBody;
+  }
+
   // Inserting nodes.
 
   void _extend(HtmlNode node, int end, int endLine) {
@@ -9922,17 +10483,126 @@ final class HtmlTreeBuilder {
     }
   }
 
-  /// Appends [node] to [parent]'s children, taking it from where it is.
-  void _appendChild(HtmlElement parent, HtmlNode node) {
+  /// Takes [node] from where it is: its parent's children or the foster
+  /// list that holds it.
+  void _detach(HtmlNode node) {
+    final HtmlElement? table = node._fosteredBefore;
+    if (table != null) {
+      table._fostered!.remove(node);
+      node._fosteredBefore = null;
+      node._parent = null;
+      return;
+    }
     final HtmlElement? from = node._parent;
     if (from != null) {
       from.children.removeAt(from.children.lastIndexOf(node));
+      node._parent = null;
     }
+  }
+
+  /// Appends [node] to [parent]'s children, taking it from where it is.
+  ///
+  /// [node] holds no foster list: only an open `table` holds one, and the
+  /// adoption agency, the one step that moves a node, never moves an open
+  /// `table`, which bounds the scope its formatting element must be in.
+  void _appendChild(HtmlElement parent, HtmlNode node) {
+    assert(node is! HtmlElement || node._fostered == null);
+    _detach(node);
     parent.children.add(node);
     node._parent = parent;
     if (trackSpans) {
       _extend(parent, node.literalEnd, node.endLineDelta);
     }
+  }
+
+  /// Whether a node inserted into [target] while foster parenting is
+  /// enabled is fostered: a `table`, `tbody`, `tfoot`, `thead` or `tr`.
+  static bool _isFosterTarget(HtmlElement target) {
+    if (target.namespace != HtmlNamespace.html) {
+      return false;
+    }
+    final int tagId = target.tagId;
+    return tagId == _HtmlTag.table.index ||
+        tagId == _HtmlTag.tbody.index ||
+        tagId == _HtmlTag.tfoot.index ||
+        tagId == _HtmlTag.thead.index ||
+        tagId == _HtmlTag.tr.index;
+  }
+
+  /// The place HTML5's foster parenting inserts a node: the open `table`
+  /// whose foster list takes it (`before`), or the element to append it to
+  /// (`parent`) when the last `template` is open inside the last `table`,
+  /// the table has no parent, or no table is open.
+  ({HtmlElement? before, HtmlElement parent}) _fosterPlace() {
+    _repairs |= HtmlTree.fosteredRepair;
+    for (int i = _stack.length - 1; i > 0; i--) {
+      final HtmlElement element = _stack[i];
+      if (_isHtml(element, _HtmlTag.template)) {
+        return (before: null, parent: element);
+      }
+      if (_isHtml(element, _HtmlTag.table)) {
+        final HtmlElement? parent = element._parent;
+        return parent == null
+            ? (before: null, parent: _stack[i - 1])
+            : (before: element, parent: parent);
+      }
+    }
+    return (before: null, parent: root);
+  }
+
+  /// Inserts [node] at HTML5's "appropriate place for inserting a node",
+  /// [target] or the current node, fostering it when foster parenting is
+  /// enabled and the target is a table element.
+  void _place(HtmlNode node, {HtmlElement? target}) {
+    final HtmlElement into = target ?? _current;
+    if (_fosterParenting && _isFosterTarget(into)) {
+      final ({HtmlElement? before, HtmlElement parent}) place = _fosterPlace();
+      final HtmlElement? table = place.before;
+      if (table == null) {
+        _appendChild(place.parent, node);
+        return;
+      }
+      assert(node is! HtmlElement || node._fostered == null);
+      _detach(node);
+      (table._fostered ??= <HtmlNode>[]).add(node);
+      node._parent = place.parent;
+      node._fosteredBefore = table;
+      return;
+    }
+    _appendChild(into, node);
+  }
+
+  /// Splices [table]'s foster list into the table's parent, just before
+  /// the table, joining a fostered text at its start to a text before the
+  /// table, as HTML5's "insert a character" joins it.
+  void _spliceFostered(HtmlElement table) {
+    final List<HtmlNode> fostered = table._fostered!;
+    table._fostered = null;
+    if (fostered.isEmpty) {
+      return;
+    }
+    final HtmlElement parent = fostered.first._parent!;
+    final List<HtmlNode> children = parent.children;
+    final int at = children.lastIndexOf(table);
+    for (final HtmlNode node in fostered) {
+      node._fosteredBefore = null;
+    }
+    int from = 0;
+    final HtmlNode first = fostered.first;
+    if (at > 0 && first is HtmlText) {
+      final HtmlNode before = children[at - 1];
+      if (before is HtmlText) {
+        before._append(first.text);
+        if (trackSpans) {
+          _extend(before, first.literalEnd, first.endLineDelta);
+        }
+        from = 1;
+      }
+    }
+    children.insertAll(
+      at < 0 ? children.length : at,
+      from == 0 ? fostered : fostered.sublist(from),
+    );
   }
 
   /// Creates the element [tag] starts.
@@ -9957,15 +10627,24 @@ final class HtmlTreeBuilder {
     endLineDelta: _atLine,
   );
 
-  /// HTML5's "insert an HTML element": appends [element] to the current
-  /// node and pushes it.
+  /// HTML5's "insert an HTML element": inserts [element] at the
+  /// appropriate place and pushes it.
   HtmlElement _insert(HtmlElement element) {
-    _appendChild(_current, element);
+    _place(element);
     _push(element);
     return element;
   }
 
-  HtmlElement _insertTag(_BuilderTag tag) => _insert(_elementFor(tag));
+  /// Inserts the element [tag] starts, the element of the tag the builder
+  /// takes ([_lastInserted]).
+  HtmlElement _insertTag(_BuilderTag tag) {
+    final HtmlElement element = _insert(_elementFor(tag));
+    _lastInserted = element;
+    if (!facts.selectInsertionModes && _openCount(_HtmlTag.select.index) > 0) {
+      _selectChildInserted(element);
+    }
+    return element;
+  }
 
   /// Inserts the element [tag] starts and pops it at once.
   void _insertEmpty(_BuilderTag tag) {
@@ -9974,12 +10653,35 @@ final class HtmlTreeBuilder {
   }
 
   /// HTML5's "insert a character", for a run of characters: appends [text]
-  /// to the current node's last child when it is text, or as a new text
-  /// child.
+  /// at the appropriate place, to the text before it when there is one, or
+  /// as a new text node.
   void _insertText(String text, _HtmlToken token) {
-    final HtmlElement parent = _current;
-    final List<HtmlNode> children = parent.children;
-    final HtmlNode? last = children.isEmpty ? null : children.last;
+    final HtmlElement current = _current;
+    HtmlElement parent = current;
+    List<HtmlNode> before = current.children;
+    if (_fosterParenting && _isFosterTarget(current)) {
+      final ({HtmlElement? before, HtmlElement parent}) place = _fosterPlace();
+      parent = place.parent;
+      final HtmlElement? table = place.before;
+      if (table != null) {
+        final List<HtmlNode> fostered = table._fostered ??= <HtmlNode>[];
+        final HtmlNode? last = fostered.isEmpty ? null : fostered.last;
+        if (last is HtmlText) {
+          last._append(text);
+          if (trackSpans) {
+            _extend(last, token.endOffset, token.endLineDelta);
+          }
+          return;
+        }
+        final HtmlText node = _textNode(text, token);
+        fostered.add(node);
+        node._parent = parent;
+        node._fosteredBefore = table;
+        return;
+      }
+      before = parent.children;
+    }
+    final HtmlNode? last = before.isEmpty ? null : before.last;
     if (last is HtmlText) {
       last._append(text);
       if (trackSpans) {
@@ -9988,17 +10690,16 @@ final class HtmlTreeBuilder {
       }
       return;
     }
-    _appendChild(
-      parent,
-      HtmlText(
-        text,
-        literalStart: token.startOffset,
-        literalEnd: token.endOffset,
-        startLineDelta: token.startLineDelta,
-        endLineDelta: token.endLineDelta,
-      ),
-    );
+    _appendChild(parent, _textNode(text, token));
   }
+
+  HtmlText _textNode(String text, _HtmlToken token) => HtmlText(
+    text,
+    literalStart: token.startOffset,
+    literalEnd: token.endOffset,
+    startLineDelta: token.startLineDelta,
+    endLineDelta: token.endLineDelta,
+  );
 
   // The list of active formatting elements.
 
@@ -10138,6 +10839,7 @@ final class HtmlTreeBuilder {
         _formatting.remove(formatting);
         return true;
       }
+      _repairs |= HtmlTree.furthestBlockRepair;
       final HtmlElement furthest = _stack[furthestAt];
       final HtmlElement commonAncestor = _stack[formattingAt - 1];
       int bookmark = formattingIndex;
@@ -10159,8 +10861,7 @@ final class HtmlTreeBuilder {
         }
         if (entry < 0) {
           _stack.removeAt(nodeAt);
-          node._open = false;
-          _countOpen(node.tagId, -1);
+          _closed(node);
           continue;
         }
         final HtmlElement copy = _copyOf(node);
@@ -10174,7 +10875,7 @@ final class HtmlTreeBuilder {
         _appendChild(copy, lastNode);
         lastNode = copy;
       }
-      _appendChild(commonAncestor, lastNode);
+      _place(lastNode, target: commonAncestor);
       if (!_createsCopyOf(formatting)) {
         _formatting.remove(formatting);
         _removeFromStack(formatting);
@@ -10182,6 +10883,7 @@ final class HtmlTreeBuilder {
       }
       final HtmlElement copy = _copyOf(formatting);
       for (final HtmlNode child in furthest.children) {
+        assert(child is! HtmlElement || child._fostered == null);
         copy.children.add(child);
         child._parent = copy;
       }
@@ -10196,43 +10898,176 @@ final class HtmlTreeBuilder {
       _removeFromStack(formatting);
       _stack.insert(_stack.lastIndexOf(furthest) + 1, copy);
       copy._open = true;
-      _countOpen(copy.tagId, 1);
+      _countOpen(copy, 1);
     }
     return true;
   }
 
-  // The insertion modes.
+  // The tree construction dispatcher.
+
+  /// Whether a token goes to the rules for foreign content rather than the
+  /// current insertion mode: the current node is an SVG or MathML element,
+  /// other than an integration point the token is taken at in HTML content.
+  /// [startTagId] is a start tag's id, or -1 for any other token, and
+  /// [text] says whether the token is characters.
+  bool _isForeignFor({int startTagId = -1, bool text = false}) {
+    final HtmlElement node = _current;
+    if (node.namespace == HtmlNamespace.html) {
+      return false;
+    }
+    final bool start = startTagId >= 0;
+    if (_isMathTextIntegrationPoint(node) &&
+        (text ||
+            (start &&
+                startTagId != _mglyphId &&
+                startTagId != _malignmarkId))) {
+      return false;
+    }
+    if (start &&
+        startTagId == _HtmlTag.svg.index &&
+        node.namespace == HtmlNamespace.mathml &&
+        node.tagId == _annotationXmlId) {
+      return false;
+    }
+    return !((start || text) && _isHtmlIntegrationPoint(node));
+  }
 
   /// Takes a run of characters.
   void _text(String text, _HtmlToken token) {
-    if (_mode == _HtmlInsertionMode.text) {
-      _insertText(text, token);
+    switch (_mode) {
+      case _HtmlInsertionMode.text:
+        _insertText(text, token);
+        return;
+      case _HtmlInsertionMode.inTableText:
+        _pendingTableText.add((text, token));
+        return;
+      default:
+        break;
+    }
+    if (_isForeignFor(text: true)) {
+      final String kept = text.contains('\u0000')
+          ? text.replaceAll('\u0000', '�')
+          : text;
+      _insertText(kept, token);
+      if (_framesetOk && !_isAllHtmlWhitespace(kept)) {
+        _framesetOk = false;
+      }
       return;
     }
-    // "In body" ignores U+0000.
-    final String kept = text.contains('\u0000')
-        ? text.replaceAll('\u0000', '')
-        : text;
-    if (kept.isEmpty) {
-      return;
-    }
-    _reconstructFormatting();
-    _insertText(kept, token);
-    if (_framesetOk) {
-      for (int i = 0; i < kept.length; i++) {
-        if (!isHtmlAsciiWhitespace(kept.codeUnitAt(i))) {
-          _framesetOk = false;
-          break;
+    _htmlText(text, token);
+  }
+
+  /// Takes a run of characters in the current insertion mode.
+  void _htmlText(String text, _HtmlToken token) {
+    switch (_mode) {
+      case _HtmlInsertionMode.inTable ||
+          _HtmlInsertionMode.inTableBody ||
+          _HtmlInsertionMode.inRow:
+        final HtmlElement current = _current;
+        if (_isFosterTarget(current) || _isHtml(current, _HtmlTag.template)) {
+          _originalMode = _mode;
+          _mode = _HtmlInsertionMode.inTableText;
+          _pendingTableText.add((text, token));
+          return;
         }
+        _fosterParenting = true;
+        _bodyText(text, token);
+        _fosterParenting = false;
+      case _HtmlInsertionMode.inColumnGroup:
+        int spaces = 0;
+        while (spaces < text.length &&
+            isHtmlAsciiWhitespace(text.codeUnitAt(spaces))) {
+          spaces++;
+        }
+        if (spaces > 0) {
+          _insertText(text.substring(0, spaces), token);
+        }
+        if (spaces == text.length) {
+          return;
+        }
+        if (!_isHtml(_current, _HtmlTag.colgroup)) {
+          // Each character is ignored and each space inserted.
+          final String kept = text
+              .substring(spaces)
+              .split('')
+              .where((String c) => isHtmlAsciiWhitespace(c.codeUnitAt(0)))
+              .join();
+          if (kept.isNotEmpty) {
+            _insertText(kept, token);
+          }
+          return;
+        }
+        _pop();
+        _mode = _HtmlInsertionMode.inTable;
+        _text(text.substring(spaces), token);
+      case _HtmlInsertionMode.inSelect || _HtmlInsertionMode.inSelectInTable:
+        final String kept = text.contains('\u0000')
+            ? text.replaceAll('\u0000', '')
+            : text;
+        if (kept.isNotEmpty) {
+          _insertText(kept, token);
+        }
+      default:
+        _bodyText(text, token);
+    }
+  }
+
+  /// Ends "in table text": inserts the pending characters, fostered when
+  /// any is not white space, and goes back to the original insertion mode.
+  void _flushTableText() {
+    if (_mode != _HtmlInsertionMode.inTableText) {
+      return;
+    }
+    _mode = _originalMode;
+    bool spaceOnly = true;
+    for (final (String text, _) in _pendingTableText) {
+      if (!_isAllHtmlWhitespace(text.replaceAll('\u0000', ''))) {
+        spaceOnly = false;
+        break;
       }
     }
+    for (final (String text, _HtmlToken token) in _pendingTableText) {
+      if (spaceOnly) {
+        final String kept = text.replaceAll('\u0000', '');
+        if (kept.isNotEmpty) {
+          _insertText(kept, token);
+        }
+      } else {
+        _fosterParenting = true;
+        _bodyText(text, token);
+        _fosterParenting = false;
+      }
+    }
+    _pendingTableText.clear();
+  }
+
+  static bool _isAllHtmlWhitespace(String text) {
+    for (int i = 0; i < text.length; i++) {
+      if (!isHtmlAsciiWhitespace(text.codeUnitAt(i))) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /// Takes the end of the input.
   void _endOfFile() {
+    _flushTableText();
     if (_mode == _HtmlInsertionMode.text) {
       _pop();
       _mode = _originalMode;
+    }
+    while (_templateModes.isNotEmpty &&
+        _openCount(_HtmlTag.template.index) > 0) {
+      _popUntil(_HtmlTag.template.index);
+      _clearFormattingToMarker();
+      _templateModes.removeLast();
+      _resetInsertionMode();
+    }
+    // Parsing stops: every open element leaves the stack, the current node
+    // first.
+    for (int i = _stack.length - 1; i > 0; i--) {
+      _closed(_stack[i]);
     }
     if (trackSpans) {
       for (int i = _stack.length - 1; i > 0; i--) {
@@ -10246,8 +11081,109 @@ final class HtmlTreeBuilder {
     }
   }
 
-  /// Takes a start tag in "in body".
+  /// Takes a start tag.
   void _startTag(_BuilderTag tag) {
+    if (_isForeignFor(startTagId: tag.tagId)) {
+      _foreignStartTag(tag);
+    } else {
+      _htmlStartTag(tag);
+    }
+  }
+
+  /// Takes an end tag.
+  void _endTag(_BuilderTag tag) {
+    if (_mode == _HtmlInsertionMode.text) {
+      _pop(tag);
+      _mode = _originalMode;
+      return;
+    }
+    if (_isForeignFor()) {
+      _foreignEndTag(tag);
+    } else {
+      _htmlEndTag(tag);
+    }
+  }
+
+  /// Takes a start tag in the current insertion mode.
+  void _htmlStartTag(_BuilderTag tag) {
+    switch (_mode) {
+      case _HtmlInsertionMode.inTable:
+        _tableStartTag(tag);
+      case _HtmlInsertionMode.inCaption:
+        _captionStartTag(tag);
+      case _HtmlInsertionMode.inColumnGroup:
+        _columnGroupStartTag(tag);
+      case _HtmlInsertionMode.inTableBody:
+        _tableBodyStartTag(tag);
+      case _HtmlInsertionMode.inRow:
+        _rowStartTag(tag);
+      case _HtmlInsertionMode.inCell:
+        _cellStartTag(tag);
+      case _HtmlInsertionMode.inSelect:
+        _selectStartTag(tag);
+      case _HtmlInsertionMode.inSelectInTable:
+        _selectInTableStartTag(tag);
+      case _HtmlInsertionMode.inTemplate:
+        _templateStartTag(tag);
+      default:
+        _bodyStartTag(tag);
+    }
+  }
+
+  /// Takes an end tag in the current insertion mode.
+  void _htmlEndTag(_BuilderTag tag) {
+    switch (_mode) {
+      case _HtmlInsertionMode.inTable:
+        _tableEndTag(tag);
+      case _HtmlInsertionMode.inCaption:
+        _captionEndTag(tag);
+      case _HtmlInsertionMode.inColumnGroup:
+        _columnGroupEndTag(tag);
+      case _HtmlInsertionMode.inTableBody:
+        _tableBodyEndTag(tag);
+      case _HtmlInsertionMode.inRow:
+        _rowEndTag(tag);
+      case _HtmlInsertionMode.inCell:
+        _cellEndTag(tag);
+      case _HtmlInsertionMode.inSelect:
+        _selectEndTag(tag);
+      case _HtmlInsertionMode.inSelectInTable:
+        _selectInTableEndTag(tag);
+      case _HtmlInsertionMode.inTemplate:
+        if (_isHtmlTag(tag, _HtmlTag.template)) {
+          _templateEndTag(tag);
+        }
+      default:
+        _bodyEndTag(tag);
+    }
+  }
+
+  static _HtmlTag? _known(_BuilderTag tag) =>
+      tag.tagId < _HtmlTag.values.length ? _HtmlTag.values[tag.tagId] : null;
+
+  static bool _isHtmlTag(_BuilderTag tag, _HtmlTag known) =>
+      tag.tagId == known.index;
+
+  // "In body".
+
+  /// Takes a run of characters in "in body".
+  void _bodyText(String text, _HtmlToken token) {
+    // "In body" ignores U+0000.
+    final String kept = text.contains('\u0000')
+        ? text.replaceAll('\u0000', '')
+        : text;
+    if (kept.isEmpty) {
+      return;
+    }
+    _reconstructFormatting();
+    _insertText(kept, token);
+    if (_framesetOk && !_isAllHtmlWhitespace(kept)) {
+      _framesetOk = false;
+    }
+  }
+
+  /// Takes a start tag in "in body".
+  void _bodyStartTag(_BuilderTag tag) {
     final int tagId = tag.tagId;
     if (tag.selfClosing &&
         profile == HtmlTokenProfile.legacy &&
@@ -10257,10 +11193,7 @@ final class HtmlTreeBuilder {
       _insertEmpty(tag);
       return;
     }
-    final _HtmlTag? known = tagId < _HtmlTag.values.length
-        ? _HtmlTag.values[tagId]
-        : null;
-    switch (known) {
+    switch (_known(tag)) {
       case _HtmlTag.html:
         if (_openCount(_HtmlTag.template.index) == 0) {
           for (final HtmlAttribute attribute in tag.attrs) {
@@ -10273,16 +11206,16 @@ final class HtmlTreeBuilder {
           _HtmlTag.basefont ||
           _HtmlTag.bgsound ||
           _HtmlTag.link ||
-          _HtmlTag.meta:
-        _insertEmpty(tag);
-      case _HtmlTag.title ||
+          _HtmlTag.meta ||
+          _HtmlTag.title ||
           _HtmlTag.noframes ||
           _HtmlTag.style ||
-          _HtmlTag.script:
-        _insertTag(tag);
-      case _HtmlTag.body:
-        // The stack of a fragment never holds a `body`, so a `<body>` is
-        // ignored.
+          _HtmlTag.script ||
+          _HtmlTag.template:
+        _headStartTag(tag);
+      case _HtmlTag.body || _HtmlTag.frameset:
+        // The stack of a fragment never holds a `body`, so a `<body>` and a
+        // `<frameset>` are ignored.
         break;
       case _HtmlTag.address ||
           _HtmlTag.article ||
@@ -10381,7 +11314,9 @@ final class HtmlTreeBuilder {
       case _HtmlTag.nobr:
         _reconstructFormatting();
         if (_inScope(tagId, _defaultScopeFact)) {
-          _adoptionAgency(tagId);
+          if (!_adoptionAgency(tagId)) {
+            _otherEndTag(tag);
+          }
           _reconstructFormatting();
         }
         _pushFormatting(_insertTag(tag));
@@ -10390,6 +11325,12 @@ final class HtmlTreeBuilder {
         _insertTag(tag);
         _formatting.add(null);
         _framesetOk = false;
+      case _HtmlTag.table:
+        // A fragment is parsed in no-quirks mode.
+        _closeParagraphInButtonScope();
+        _insertTag(tag);
+        _framesetOk = false;
+        _mode = _HtmlInsertionMode.inTable;
       case _HtmlTag.area ||
           _HtmlTag.br ||
           _HtmlTag.embed ||
@@ -10400,18 +11341,21 @@ final class HtmlTreeBuilder {
         _insertEmpty(tag);
         _framesetOk = false;
       case _HtmlTag.input:
+        if (_closesSelect()) {
+          _popUntil(_HtmlTag.select.index);
+        }
         _reconstructFormatting();
         _insertEmpty(tag);
-        final String? type = _elementFor(tag).attr('type');
-        if (type == null ||
-            type.length != 6 ||
-            !_matchesAsciiIgnoreCase(type, 0, 'hidden')) {
+        if (!_isHiddenInput(tag)) {
           _framesetOk = false;
         }
       case _HtmlTag.param || _HtmlTag.source || _HtmlTag.track:
         _insertEmpty(tag);
       case _HtmlTag.hr:
         _closeParagraphInButtonScope();
+        if (_closesSelect()) {
+          _generateImpliedEndTags();
+        }
         _insertEmpty(tag);
         _framesetOk = false;
       case _HtmlTag.image:
@@ -10440,6 +11384,24 @@ final class HtmlTreeBuilder {
         _insertTag(tag);
       case _HtmlTag.noembed:
         _insertTag(tag);
+      case _HtmlTag.select:
+        _bodySelectStartTag(tag);
+      case _HtmlTag.option:
+        if (_closesSelect()) {
+          _generateImpliedEndTags(_HtmlTag.optgroup.index);
+        } else if (_isHtml(_current, _HtmlTag.option)) {
+          _pop();
+        }
+        _reconstructFormatting();
+        _insertTag(tag);
+      case _HtmlTag.optgroup:
+        if (_closesSelect()) {
+          _generateImpliedEndTags();
+        } else if (_isHtml(_current, _HtmlTag.option)) {
+          _pop();
+        }
+        _reconstructFormatting();
+        _insertTag(tag);
       case _HtmlTag.rb || _HtmlTag.rtc:
         if (_inScope(_HtmlTag.ruby.index, _defaultScopeFact)) {
           _generateImpliedEndTags();
@@ -10450,6 +11412,12 @@ final class HtmlTreeBuilder {
           _generateImpliedEndTags(_HtmlTag.rtc.index);
         }
         _insertTag(tag);
+      case _HtmlTag.math:
+        _reconstructFormatting();
+        _insertForeign(tag, tag.tagId, HtmlNamespace.mathml);
+      case _HtmlTag.svg:
+        _reconstructFormatting();
+        _insertForeign(tag, tag.tagId, HtmlNamespace.svg);
       case _HtmlTag.caption ||
           _HtmlTag.col ||
           _HtmlTag.colgroup ||
@@ -10463,25 +11431,53 @@ final class HtmlTreeBuilder {
           _HtmlTag.tr:
         // "In body" ignores these.
         break;
-      case _HtmlTag.table:
-        _otherStartTag(tag);
-      case _HtmlTag.select || _HtmlTag.option || _HtmlTag.optgroup:
-        _otherStartTag(tag);
-      case _HtmlTag.template:
-        _otherStartTag(tag);
-      case _HtmlTag.svg || _HtmlTag.math:
-        _otherStartTag(tag);
-      case _HtmlTag.frameset:
-        _otherStartTag(tag);
       default:
-        _otherStartTag(tag);
+        // "Any other start tag".
+        _reconstructFormatting();
+        _insertTag(tag);
     }
   }
 
-  /// "Any other start tag".
-  void _otherStartTag(_BuilderTag tag) {
+  static bool _isHiddenInput(_BuilderTag tag) {
+    for (final HtmlAttribute attribute in tag.attrs) {
+      if (attribute.name == 'type') {
+        final String type = attribute.value;
+        return type.length == 6 && _matchesAsciiIgnoreCase(type, 0, 'hidden');
+      }
+    }
+    return false;
+  }
+
+  /// Whether a `select` is in scope under the specification's select
+  /// parsing, where the start tags of `input`, `hr`, `option` and
+  /// `optgroup` treat an open `select` apart.
+  bool _closesSelect() =>
+      !facts.selectInsertionModes &&
+      _inScope(_HtmlTag.select.index, _defaultScopeFact);
+
+  /// A `select` start tag in "in body".
+  void _bodySelectStartTag(_BuilderTag tag) {
+    if (facts.selectInsertionModes) {
+      _reconstructFormatting();
+      _insertTag(tag);
+      _framesetOk = false;
+      _mode = switch (_mode) {
+        _HtmlInsertionMode.inTable ||
+        _HtmlInsertionMode.inCaption ||
+        _HtmlInsertionMode.inTableBody ||
+        _HtmlInsertionMode.inRow ||
+        _HtmlInsertionMode.inCell => _HtmlInsertionMode.inSelectInTable,
+        _ => _HtmlInsertionMode.inSelect,
+      };
+      return;
+    }
+    if (_inScope(_HtmlTag.select.index, _defaultScopeFact)) {
+      _popUntil(_HtmlTag.select.index);
+      return;
+    }
     _reconstructFormatting();
     _insertTag(tag);
+    _framesetOk = false;
   }
 
   /// The steps of an `li`, `dd` or `dt` start tag before its element is
@@ -10500,30 +11496,27 @@ final class HtmlTreeBuilder {
         break;
       }
       if (_isSpecial(node) &&
-          tagId != _HtmlTag.address.index &&
-          tagId != _HtmlTag.div.index &&
-          tagId != _HtmlTag.p.index) {
+          !(node.namespace == HtmlNamespace.html &&
+              (tagId == _HtmlTag.address.index ||
+                  tagId == _HtmlTag.div.index ||
+                  tagId == _HtmlTag.p.index))) {
         break;
       }
     }
     _closeParagraphInButtonScope();
   }
 
-  /// Takes an end tag in "in body" or "text".
-  void _endTag(_BuilderTag tag) {
-    if (_mode == _HtmlInsertionMode.text) {
-      _pop(tag);
-      _mode = _originalMode;
-      return;
-    }
+  /// Takes an end tag in "in body".
+  void _bodyEndTag(_BuilderTag tag) {
     final int tagId = tag.tagId;
-    final _HtmlTag? known = tagId < _HtmlTag.values.length
-        ? _HtmlTag.values[tagId]
-        : null;
-    switch (known) {
+    switch (_known(tag)) {
       case _HtmlTag.body || _HtmlTag.html:
         // A fragment's stack never holds a `body` in scope.
         break;
+      case _HtmlTag.template:
+        _templateEndTag(tag);
+      case _HtmlTag.select when facts.selectInsertionModes:
+        _otherEndTag(tag);
       case _HtmlTag.address ||
           _HtmlTag.article ||
           _HtmlTag.aside ||
@@ -10549,6 +11542,7 @@ final class HtmlTreeBuilder {
           _HtmlTag.pre ||
           _HtmlTag.search ||
           _HtmlTag.section ||
+          _HtmlTag.select ||
           _HtmlTag.summary ||
           _HtmlTag.ul:
         if (_inScope(tagId, _defaultScopeFact)) {
@@ -10576,17 +11570,7 @@ final class HtmlTreeBuilder {
         }
       case _HtmlTag.p:
         if (!_inScope(tagId, _buttonScopeFact)) {
-          _insertTag(
-            _BuilderTag(
-              tagId,
-              const <HtmlAttribute>[],
-              selfClosing: false,
-              start: tag.start,
-              end: tag.start,
-              startLine: tag.startLine,
-              endLine: tag.startLine,
-            ),
-          );
+          _insertTag(_impliedTag(_HtmlTag.p, tag));
         }
         _closeParagraph(tag);
       case _HtmlTag.li:
@@ -10627,7 +11611,7 @@ final class HtmlTreeBuilder {
         }
       case _HtmlTag.br:
         // `</br>` is taken as `<br>`.
-        _startTag(
+        _bodyStartTag(
           _BuilderTag(
             tagId,
             const <HtmlAttribute>[],
@@ -10659,6 +11643,772 @@ final class HtmlTreeBuilder {
       if (_isSpecial(node)) {
         return;
       }
+    }
+  }
+
+  // "In head", for the start tags "in body" and the table modes hand it.
+
+  void _headStartTag(_BuilderTag tag) {
+    switch (_known(tag)) {
+      case _HtmlTag.base ||
+          _HtmlTag.basefont ||
+          _HtmlTag.bgsound ||
+          _HtmlTag.link ||
+          _HtmlTag.meta:
+        _insertEmpty(tag);
+      case _HtmlTag.template:
+        _formatting.add(null);
+        _framesetOk = false;
+        _mode = _HtmlInsertionMode.inTemplate;
+        _templateModes.add(_HtmlInsertionMode.inTemplate);
+        _insertTag(tag);
+      default:
+        // `title`, `noframes`, `style` and `script`, whose text the
+        // tokenizer's state reads.
+        _insertTag(tag);
+    }
+  }
+
+  void _templateEndTag(_BuilderTag tag) {
+    if (_openCount(_HtmlTag.template.index) == 0) {
+      return;
+    }
+    // HTML5 generates all implied end tags thoroughly first; every element
+    // that pops is above the `template`, which popping to it pops alike.
+    _popUntil(_HtmlTag.template.index, tag);
+    _clearFormattingToMarker();
+    if (_templateModes.isNotEmpty) {
+      _templateModes.removeLast();
+    }
+    _resetInsertionMode();
+  }
+
+  // "In table".
+
+  void _tableStartTag(_BuilderTag tag) {
+    switch (_known(tag)) {
+      case _HtmlTag.caption:
+        _clearStackBackTo(_tableContext);
+        _formatting.add(null);
+        _insertTag(tag);
+        _mode = _HtmlInsertionMode.inCaption;
+      case _HtmlTag.colgroup:
+        _clearStackBackTo(_tableContext);
+        _insertTag(tag);
+        _mode = _HtmlInsertionMode.inColumnGroup;
+      case _HtmlTag.col:
+        _clearStackBackTo(_tableContext);
+        _insertTag(_impliedTag(_HtmlTag.colgroup, tag));
+        _mode = _HtmlInsertionMode.inColumnGroup;
+        _startTag(tag);
+      case _HtmlTag.tbody || _HtmlTag.tfoot || _HtmlTag.thead:
+        _clearStackBackTo(_tableContext);
+        _insertTag(tag);
+        _mode = _HtmlInsertionMode.inTableBody;
+      case _HtmlTag.td || _HtmlTag.th || _HtmlTag.tr:
+        _clearStackBackTo(_tableContext);
+        _insertTag(_impliedTag(_HtmlTag.tbody, tag));
+        _mode = _HtmlInsertionMode.inTableBody;
+        _startTag(tag);
+      case _HtmlTag.table:
+        if (!_inTableScope(_HtmlTag.table)) {
+          break;
+        }
+        _repairs |= HtmlTree.tableClosedByTableRepair;
+        _popUntil(_HtmlTag.table.index);
+        _resetInsertionMode();
+        _startTag(tag);
+      case _HtmlTag.style || _HtmlTag.script || _HtmlTag.template:
+        _headStartTag(tag);
+      case _HtmlTag.input when _isHiddenInput(tag):
+        _insertEmpty(tag);
+      case _HtmlTag.form:
+        final bool templateOpen = _openCount(_HtmlTag.template.index) > 0;
+        if (_form != null && !templateOpen) {
+          break;
+        }
+        final HtmlElement form = _insertTag(tag);
+        if (!templateOpen) {
+          _form = form;
+        }
+        _pop();
+      default:
+        _fosterParenting = true;
+        _bodyStartTag(tag);
+        _fosterParenting = false;
+    }
+  }
+
+  void _tableEndTag(_BuilderTag tag) {
+    switch (_known(tag)) {
+      case _HtmlTag.table:
+        if (_inTableScope(_HtmlTag.table)) {
+          _popUntil(_HtmlTag.table.index, tag);
+          _resetInsertionMode();
+        }
+      case _HtmlTag.body ||
+          _HtmlTag.caption ||
+          _HtmlTag.col ||
+          _HtmlTag.colgroup ||
+          _HtmlTag.html ||
+          _HtmlTag.tbody ||
+          _HtmlTag.td ||
+          _HtmlTag.tfoot ||
+          _HtmlTag.th ||
+          _HtmlTag.thead ||
+          _HtmlTag.tr:
+        break;
+      case _HtmlTag.template:
+        _templateEndTag(tag);
+      default:
+        _fosterParenting = true;
+        _bodyEndTag(tag);
+        _fosterParenting = false;
+    }
+  }
+
+  // "In caption".
+
+  /// Closes the open `caption` and answers whether one was in table scope.
+  bool _closeCaption([_BuilderTag? endTag]) {
+    if (!_inTableScope(_HtmlTag.caption)) {
+      return false;
+    }
+    _generateImpliedEndTags();
+    _popUntil(_HtmlTag.caption.index, endTag);
+    _clearFormattingToMarker();
+    _mode = _HtmlInsertionMode.inTable;
+    return true;
+  }
+
+  void _captionStartTag(_BuilderTag tag) {
+    switch (_known(tag)) {
+      case _HtmlTag.caption ||
+          _HtmlTag.col ||
+          _HtmlTag.colgroup ||
+          _HtmlTag.tbody ||
+          _HtmlTag.td ||
+          _HtmlTag.tfoot ||
+          _HtmlTag.th ||
+          _HtmlTag.thead ||
+          _HtmlTag.tr:
+        if (_closeCaption()) {
+          _startTag(tag);
+        }
+      default:
+        _bodyStartTag(tag);
+    }
+  }
+
+  void _captionEndTag(_BuilderTag tag) {
+    switch (_known(tag)) {
+      case _HtmlTag.caption:
+        _closeCaption(tag);
+      case _HtmlTag.table:
+        if (_closeCaption()) {
+          _endTag(tag);
+        }
+      case _HtmlTag.body ||
+          _HtmlTag.col ||
+          _HtmlTag.colgroup ||
+          _HtmlTag.html ||
+          _HtmlTag.tbody ||
+          _HtmlTag.td ||
+          _HtmlTag.tfoot ||
+          _HtmlTag.th ||
+          _HtmlTag.thead ||
+          _HtmlTag.tr:
+        break;
+      default:
+        _bodyEndTag(tag);
+    }
+  }
+
+  // "In column group".
+
+  void _columnGroupStartTag(_BuilderTag tag) {
+    switch (_known(tag)) {
+      case _HtmlTag.html:
+        _bodyStartTag(tag);
+      case _HtmlTag.col:
+        _insertEmpty(tag);
+      case _HtmlTag.template:
+        _headStartTag(tag);
+      default:
+        if (_leaveColumnGroup()) {
+          _startTag(tag);
+        }
+    }
+  }
+
+  void _columnGroupEndTag(_BuilderTag tag) {
+    switch (_known(tag)) {
+      case _HtmlTag.colgroup:
+        if (_isHtml(_current, _HtmlTag.colgroup)) {
+          _pop(tag);
+          _mode = _HtmlInsertionMode.inTable;
+        }
+      case _HtmlTag.col:
+        break;
+      case _HtmlTag.template:
+        _templateEndTag(tag);
+      default:
+        if (_leaveColumnGroup()) {
+          _endTag(tag);
+        }
+    }
+  }
+
+  /// "Anything else" in "in column group": pops the current `colgroup` and
+  /// answers `true`, so the token is taken again "in table", or answers
+  /// `false` to ignore it when the current node is not a `colgroup`.
+  bool _leaveColumnGroup() {
+    if (!_isHtml(_current, _HtmlTag.colgroup)) {
+      return false;
+    }
+    _pop();
+    _mode = _HtmlInsertionMode.inTable;
+    return true;
+  }
+
+  // "In table body".
+
+  bool _tableSectionInScope() =>
+      _inTableScope(_HtmlTag.tbody) ||
+      _inTableScope(_HtmlTag.thead) ||
+      _inTableScope(_HtmlTag.tfoot);
+
+  /// Pops the open table section and answers whether one was in table
+  /// scope.
+  bool _closeTableSection([_BuilderTag? endTag]) {
+    if (!_tableSectionInScope()) {
+      return false;
+    }
+    _clearStackBackTo(_tableBodyContext);
+    _pop(endTag);
+    _mode = _HtmlInsertionMode.inTable;
+    return true;
+  }
+
+  void _tableBodyStartTag(_BuilderTag tag) {
+    switch (_known(tag)) {
+      case _HtmlTag.tr:
+        _clearStackBackTo(_tableBodyContext);
+        _insertTag(tag);
+        _mode = _HtmlInsertionMode.inRow;
+      case _HtmlTag.th || _HtmlTag.td:
+        _clearStackBackTo(_tableBodyContext);
+        _insertTag(_impliedTag(_HtmlTag.tr, tag));
+        _mode = _HtmlInsertionMode.inRow;
+        _startTag(tag);
+      case _HtmlTag.caption ||
+          _HtmlTag.col ||
+          _HtmlTag.colgroup ||
+          _HtmlTag.tbody ||
+          _HtmlTag.tfoot ||
+          _HtmlTag.thead:
+        if (_closeTableSection()) {
+          _startTag(tag);
+        }
+      default:
+        _tableStartTag(tag);
+    }
+  }
+
+  void _tableBodyEndTag(_BuilderTag tag) {
+    switch (_known(tag)) {
+      case _HtmlTag.tbody || _HtmlTag.tfoot || _HtmlTag.thead:
+        if (_inScope(tag.tagId, _tableScopeFact)) {
+          _clearStackBackTo(_tableBodyContext);
+          _pop(tag);
+          _mode = _HtmlInsertionMode.inTable;
+        }
+      case _HtmlTag.table:
+        if (_closeTableSection()) {
+          _endTag(tag);
+        }
+      case _HtmlTag.body ||
+          _HtmlTag.caption ||
+          _HtmlTag.col ||
+          _HtmlTag.colgroup ||
+          _HtmlTag.html ||
+          _HtmlTag.td ||
+          _HtmlTag.th ||
+          _HtmlTag.tr:
+        break;
+      default:
+        _tableEndTag(tag);
+    }
+  }
+
+  // "In row".
+
+  /// Pops the open `tr` and answers whether one was in table scope.
+  bool _closeRow([_BuilderTag? endTag]) {
+    if (!_inTableScope(_HtmlTag.tr)) {
+      return false;
+    }
+    _clearStackBackTo(_tableRowContext);
+    _pop(endTag);
+    _mode = _HtmlInsertionMode.inTableBody;
+    return true;
+  }
+
+  void _rowStartTag(_BuilderTag tag) {
+    switch (_known(tag)) {
+      case _HtmlTag.th || _HtmlTag.td:
+        _clearStackBackTo(_tableRowContext);
+        _insertTag(tag);
+        _mode = _HtmlInsertionMode.inCell;
+        _formatting.add(null);
+      case _HtmlTag.caption ||
+          _HtmlTag.col ||
+          _HtmlTag.colgroup ||
+          _HtmlTag.tbody ||
+          _HtmlTag.tfoot ||
+          _HtmlTag.thead ||
+          _HtmlTag.tr:
+        if (_closeRow()) {
+          _startTag(tag);
+        }
+      default:
+        _tableStartTag(tag);
+    }
+  }
+
+  void _rowEndTag(_BuilderTag tag) {
+    switch (_known(tag)) {
+      case _HtmlTag.tr:
+        _closeRow(tag);
+      case _HtmlTag.table:
+        if (_closeRow()) {
+          _endTag(tag);
+        }
+      case _HtmlTag.tbody || _HtmlTag.tfoot || _HtmlTag.thead:
+        if (_inScope(tag.tagId, _tableScopeFact) && _closeRow()) {
+          _endTag(tag);
+        }
+      case _HtmlTag.body ||
+          _HtmlTag.caption ||
+          _HtmlTag.col ||
+          _HtmlTag.colgroup ||
+          _HtmlTag.html ||
+          _HtmlTag.td ||
+          _HtmlTag.th:
+        break;
+      default:
+        _tableEndTag(tag);
+    }
+  }
+
+  // "In cell".
+
+  /// HTML5's "close the cell".
+  void _closeCell() {
+    _generateImpliedEndTags();
+    while (_stack.length > 1) {
+      final HtmlElement element = _pop();
+      if (_isHtml(element, _HtmlTag.td) || _isHtml(element, _HtmlTag.th)) {
+        break;
+      }
+    }
+    _clearFormattingToMarker();
+    _mode = _HtmlInsertionMode.inRow;
+  }
+
+  void _cellStartTag(_BuilderTag tag) {
+    switch (_known(tag)) {
+      case _HtmlTag.caption ||
+          _HtmlTag.col ||
+          _HtmlTag.colgroup ||
+          _HtmlTag.tbody ||
+          _HtmlTag.td ||
+          _HtmlTag.tfoot ||
+          _HtmlTag.th ||
+          _HtmlTag.thead ||
+          _HtmlTag.tr:
+        if (_inTableScope(_HtmlTag.td) || _inTableScope(_HtmlTag.th)) {
+          _closeCell();
+          _startTag(tag);
+        }
+      default:
+        _bodyStartTag(tag);
+    }
+  }
+
+  void _cellEndTag(_BuilderTag tag) {
+    switch (_known(tag)) {
+      case _HtmlTag.td || _HtmlTag.th:
+        if (_inScope(tag.tagId, _tableScopeFact)) {
+          _generateImpliedEndTags();
+          _popUntil(tag.tagId, tag);
+          _clearFormattingToMarker();
+          _mode = _HtmlInsertionMode.inRow;
+        }
+      case _HtmlTag.body ||
+          _HtmlTag.caption ||
+          _HtmlTag.col ||
+          _HtmlTag.colgroup ||
+          _HtmlTag.html:
+        break;
+      case _HtmlTag.table ||
+          _HtmlTag.tbody ||
+          _HtmlTag.tfoot ||
+          _HtmlTag.thead ||
+          _HtmlTag.tr:
+        if (_inScope(tag.tagId, _tableScopeFact)) {
+          _closeCell();
+          _endTag(tag);
+        }
+      default:
+        _bodyEndTag(tag);
+    }
+  }
+
+  // "In select" and "in select in table", under
+  // [HtmlBuilderFacts.selectInsertionModes].
+
+  /// Pops the open `select` and answers whether one was in select scope.
+  bool _closeSelect([_BuilderTag? endTag]) {
+    if (!_inScope(_HtmlTag.select.index, _selectScopeFact)) {
+      return false;
+    }
+    _popUntil(_HtmlTag.select.index, endTag);
+    _resetInsertionMode();
+    return true;
+  }
+
+  void _selectStartTag(_BuilderTag tag) {
+    switch (_known(tag)) {
+      case _HtmlTag.html:
+        _bodyStartTag(tag);
+      case _HtmlTag.option:
+        if (_isHtml(_current, _HtmlTag.option)) {
+          _pop();
+        }
+        _insertTag(tag);
+      case _HtmlTag.optgroup || _HtmlTag.hr:
+        if (_isHtml(_current, _HtmlTag.option)) {
+          _pop();
+        }
+        if (_isHtml(_current, _HtmlTag.optgroup)) {
+          _pop();
+        }
+        if (_isHtmlTag(tag, _HtmlTag.hr)) {
+          _insertEmpty(tag);
+        } else {
+          _insertTag(tag);
+        }
+      case _HtmlTag.select:
+        _closeSelect();
+      case _HtmlTag.input || _HtmlTag.keygen || _HtmlTag.textarea:
+        if (_closeSelect()) {
+          _startTag(tag);
+        }
+      case _HtmlTag.script || _HtmlTag.template:
+        _headStartTag(tag);
+      default:
+        // "In select" ignores every other start tag.
+        break;
+    }
+  }
+
+  void _selectEndTag(_BuilderTag tag) {
+    switch (_known(tag)) {
+      case _HtmlTag.optgroup:
+        if (_isHtml(_current, _HtmlTag.option) &&
+            _stack.length > 2 &&
+            _isHtml(_stack[_stack.length - 2], _HtmlTag.optgroup)) {
+          _pop();
+        }
+        if (_isHtml(_current, _HtmlTag.optgroup)) {
+          _pop(tag);
+        }
+      case _HtmlTag.option:
+        if (_isHtml(_current, _HtmlTag.option)) {
+          _pop(tag);
+        }
+      case _HtmlTag.select:
+        _closeSelect(tag);
+      case _HtmlTag.template:
+        _templateEndTag(tag);
+      default:
+        break;
+    }
+  }
+
+  static const Set<_HtmlTag> _tableTagsClosingSelect = <_HtmlTag>{
+    _HtmlTag.caption,
+    _HtmlTag.table,
+    _HtmlTag.tbody,
+    _HtmlTag.tfoot,
+    _HtmlTag.thead,
+    _HtmlTag.tr,
+    _HtmlTag.td,
+    _HtmlTag.th,
+  };
+
+  void _selectInTableStartTag(_BuilderTag tag) {
+    if (_tableTagsClosingSelect.contains(_known(tag))) {
+      _popUntil(_HtmlTag.select.index);
+      _resetInsertionMode();
+      _startTag(tag);
+      return;
+    }
+    _selectStartTag(tag);
+  }
+
+  void _selectInTableEndTag(_BuilderTag tag) {
+    if (_tableTagsClosingSelect.contains(_known(tag))) {
+      if (_inScope(tag.tagId, _tableScopeFact)) {
+        _popUntil(_HtmlTag.select.index);
+        _resetInsertionMode();
+        _endTag(tag);
+      }
+      return;
+    }
+    _selectEndTag(tag);
+  }
+
+  // "In template".
+
+  void _templateStartTag(_BuilderTag tag) {
+    final _HtmlInsertionMode mode;
+    switch (_known(tag)) {
+      case _HtmlTag.base ||
+          _HtmlTag.basefont ||
+          _HtmlTag.bgsound ||
+          _HtmlTag.link ||
+          _HtmlTag.meta ||
+          _HtmlTag.noframes ||
+          _HtmlTag.script ||
+          _HtmlTag.style ||
+          _HtmlTag.template ||
+          _HtmlTag.title:
+        _headStartTag(tag);
+        return;
+      case _HtmlTag.caption ||
+          _HtmlTag.colgroup ||
+          _HtmlTag.tbody ||
+          _HtmlTag.tfoot ||
+          _HtmlTag.thead:
+        mode = _HtmlInsertionMode.inTable;
+      case _HtmlTag.col:
+        mode = _HtmlInsertionMode.inColumnGroup;
+      case _HtmlTag.tr:
+        mode = _HtmlInsertionMode.inTableBody;
+      case _HtmlTag.td || _HtmlTag.th:
+        mode = _HtmlInsertionMode.inRow;
+      default:
+        mode = _HtmlInsertionMode.inBody;
+    }
+    _templateModes
+      ..removeLast()
+      ..add(mode);
+    _mode = mode;
+    _startTag(tag);
+  }
+
+  // Foreign content.
+
+  /// Takes a start tag in SVG or MathML content.
+  void _foreignStartTag(_BuilderTag tag) {
+    final _HtmlTag? known = _known(tag);
+    if (_foreignBreakoutTags.contains(known) ||
+        (known == _HtmlTag.font &&
+            tag.attrs.any(
+              (HtmlAttribute a) =>
+                  a.name == 'color' || a.name == 'face' || a.name == 'size',
+            ))) {
+      _popForeign();
+      _startTag(tag);
+      return;
+    }
+    final HtmlNamespace namespace = _current.namespace;
+    int tagId = tag.tagId;
+    if (namespace == HtmlNamespace.svg) {
+      final String? adjusted = _svgTagNameAdjustments[names.nameOf(tagId)];
+      if (adjusted != null) {
+        tagId = names.idOf(adjusted);
+      }
+    }
+    _insertForeign(tag, tagId, namespace);
+  }
+
+  /// Pops the current node until it is an HTML element or an integration
+  /// point: the foreign elements a breakout tag ends.
+  void _popForeign() {
+    while (_stack.length > 1) {
+      final HtmlElement node = _current;
+      if (node.namespace == HtmlNamespace.html ||
+          _isMathTextIntegrationPoint(node) ||
+          _isHtmlIntegrationPoint(node)) {
+        return;
+      }
+      _pop();
+    }
+  }
+
+  /// HTML5's "insert a foreign element" for [tag] in [namespace], named by
+  /// [tagId], its attributes adjusted; a start tag written `/>` pops it.
+  void _insertForeign(_BuilderTag tag, int tagId, HtmlNamespace namespace) {
+    List<HtmlAttribute> attrs = tag.attrs;
+    if (attrs.isNotEmpty) {
+      attrs = <HtmlAttribute>[
+        for (final HtmlAttribute a in attrs)
+          switch (namespace) {
+            HtmlNamespace.svg
+                when _svgAttributeAdjustments.containsKey(a.name) =>
+              HtmlAttribute(
+                _svgAttributeAdjustments[a.name]!,
+                a.value,
+                hasValue: a.hasValue,
+              ),
+            HtmlNamespace.mathml when a.name == 'definitionurl' =>
+              HtmlAttribute('definitionURL', a.value, hasValue: a.hasValue),
+            _ => a,
+          },
+      ];
+    }
+    final HtmlElement element = _insert(
+      HtmlElement(
+        tagId,
+        attrs,
+        namespace: namespace,
+        literalStart: tag.start,
+        literalEnd: tag.end,
+        startLineDelta: tag.startLine,
+        endLineDelta: tag.endLine,
+      ),
+    );
+    _lastInserted = element;
+    if (tag.selfClosing) {
+      _pop();
+    }
+  }
+
+  /// Takes an end tag in SVG or MathML content.
+  void _foreignEndTag(_BuilderTag tag) {
+    final _HtmlTag? known = _known(tag);
+    if (known == _HtmlTag.br || known == _HtmlTag.p) {
+      _popForeign();
+      _endTag(tag);
+      return;
+    }
+    final String name = names.nameOf(tag.tagId);
+    int i = _stack.length - 1;
+    while (i > 0) {
+      final HtmlElement node = _stack[i];
+      if (names.nameOf(node.tagId).toLowerCase() == name) {
+        while (_stack.length > i) {
+          _pop(_stack.length == i + 1 ? tag : null);
+        }
+        return;
+      }
+      i--;
+      if (_stack[i].namespace == HtmlNamespace.html) {
+        _htmlEndTag(tag);
+        return;
+      }
+    }
+  }
+
+  // The specification's select parsing: `selectedcontent`.
+  //
+  // The builder runs the `selectedcontent` steps the pinned html5lib data
+  // exercises, and no others: a `select`'s selected `option` is its last
+  // `option` with a `selected` attribute, else its first `option`; when
+  // that `option` leaves the stack of open elements, its children are
+  // deep-copied into each `selectedcontent` its `select` holds by then,
+  // replacing theirs. An `option` and a `selectedcontent` belong to their
+  // nearest ancestor `select`.
+
+  /// Records [element], an element inserted while a `select` is open under
+  /// the specification's select parsing, when it is an `option` or a
+  /// `selectedcontent` inside a `select`.
+  void _selectChildInserted(HtmlElement element) {
+    if (element.namespace != HtmlNamespace.html) {
+      return;
+    }
+    final bool selectedcontent = element.tagId == _selectedcontentId;
+    if (!selectedcontent && element.tagId != _HtmlTag.option.index) {
+      return;
+    }
+    final HtmlElement? select = _selectOf(element);
+    if (select == null) {
+      return;
+    }
+    if (selectedcontent) {
+      (_selectedContents[select] ??= <HtmlElement>[]).add(element);
+    } else if (element.attr('selected') != null) {
+      _selectedOptions[select] = element;
+    } else {
+      _selectedOptions.putIfAbsent(select, () => element);
+    }
+  }
+
+  /// The nearest ancestor `select` of [element], if any.
+  static HtmlElement? _selectOf(HtmlElement element) {
+    for (HtmlElement? at = element._parent; at != null; at = at._parent) {
+      if (_isHtml(at, _HtmlTag.select)) {
+        return at;
+      }
+    }
+    return null;
+  }
+
+  /// The steps for [option] leaving the stack of open elements: when it is
+  /// its `select`'s selected option, its children are copied into each of
+  /// the select's `selectedcontent` elements, replacing theirs.
+  void _optionChildrenParsed(HtmlElement option) {
+    final HtmlElement? select = _selectOf(option);
+    if (select == null || !identical(_selectedOptions[select], option)) {
+      return;
+    }
+    final List<HtmlElement>? contents = _selectedContents[select];
+    if (contents == null) {
+      return;
+    }
+    for (final HtmlElement content in contents) {
+      for (final HtmlNode child in content.children) {
+        child._parent = null;
+      }
+      content.children.clear();
+      for (final HtmlNode child in option.children) {
+        final HtmlNode copy = _deepCopy(child);
+        content.children.add(copy);
+        copy._parent = content;
+      }
+    }
+  }
+
+  /// A deep copy of [node].
+  static HtmlNode _deepCopy(HtmlNode node) {
+    switch (node) {
+      case HtmlText():
+        return HtmlText(
+          node.text,
+          literalStart: node.literalStart,
+          literalEnd: node.literalEnd,
+          startLineDelta: node.startLineDelta,
+          endLineDelta: node.endLineDelta,
+        );
+      case HtmlElement():
+        final HtmlElement copy = HtmlElement(
+          node.tagId,
+          node.attrs,
+          namespace: node.namespace,
+          literalStart: node.literalStart,
+          literalEnd: node.literalEnd,
+          startLineDelta: node.startLineDelta,
+          endLineDelta: node.endLineDelta,
+        );
+        for (final HtmlNode child in node.children) {
+          final HtmlNode childCopy = _deepCopy(child);
+          copy.children.add(childCopy);
+          childCopy._parent = copy;
+        }
+        return copy;
     }
   }
 }
