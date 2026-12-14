@@ -3,8 +3,8 @@ import 'package:meta/meta.dart';
 import 'entities.dart';
 import 'html_block_parser.dart'
     show
-        HtmlAttribute,
-        HtmlTagRead,
+        HtmlAttributeBuffer,
+        HtmlTagCursor,
         HtmlTokenProfile,
         htmlCellCloseStopTags,
         htmlCellCloseTargets,
@@ -16,9 +16,7 @@ import 'html_block_parser.dart'
         htmlMarkupDeclarationEnd,
         htmlTokenProfileOf,
         isVoidHtmlElement,
-        opensEmptyElement,
-        readHtmlTag,
-        startsHtmlTag;
+        opensEmptyElement;
 import 'options.dart';
 import 'slugs.dart' show MarkdownSlugStyle;
 import 'unicode.dart';
@@ -1811,6 +1809,10 @@ String sanitizeGithubHtmlFragment(
 
   final int len = source.length;
   int i = 0;
+  // One cursor reads every tag, and one buffer holds the attributes each
+  // allowed start tag keeps.
+  final HtmlTagCursor tag = HtmlTagCursor(profile);
+  final HtmlAttributeBuffer attrs = HtmlAttributeBuffer();
 
   while (i < len) {
     final int lt = source.indexOf('<', i);
@@ -1837,21 +1839,20 @@ String sanitizeGithubHtmlFragment(
 
     // 2. A `<` that starts no tag is text; a tag with no `>` ends the
     // fragment.
-    if (!startsHtmlTag(source, lt)) {
+    if (!tag.start(source, lt)) {
       writeText('&lt;');
       i = lt + 1;
       continue;
     }
-    final HtmlTagRead? tag = readHtmlTag(source, lt, profile);
-    if (tag == null) {
-      i = len;
-      continue;
-    }
-    i = tag.end;
     final String lowerTag = tag.name;
 
-    // 3. Closing tag.
+    // 3. Closing tag, read to its end by the cursor.
     if (tag.isEnd) {
+      if (tag.end < 0) {
+        i = len;
+        continue;
+      }
+      i = tag.end;
       if (!allowedTags.contains(lowerTag) || isVoidHtmlElement(lowerTag)) {
         if (captionKept && lowerTag == 'colgroup') {
           // Only a `<colgroup>` opened inside a caption has a frame.
@@ -1910,9 +1911,24 @@ String sanitizeGithubHtmlFragment(
       continue;
     }
 
-    // 4. Opening tag.
+    // 4. Opening tag. A dropped tag's attributes are read past; an allowed
+    // tag keeps the attributes GitHub's attribute allowlist keeps.
     final bool isAllowed = allowedTags.contains(lowerTag);
-    final bool isVoid = opensEmptyElement(tag, profile);
+    if (isAllowed) {
+      tag.readAttributes(attrs, isGithubAllowedHtmlAttr);
+    } else {
+      tag.skipToEnd();
+    }
+    if (tag.end < 0) {
+      i = len;
+      continue;
+    }
+    i = tag.end;
+    final bool isVoid = opensEmptyElement(
+      lowerTag,
+      tag.selfClosingSlash,
+      profile,
+    );
 
     if (lowerTag == 'plaintext') {
       i = len;
@@ -2054,13 +2070,10 @@ String sanitizeGithubHtmlFragment(
       ..write(lowerTag);
 
     bool emittedIdAttr = false;
-    if (tag.attributes.isNotEmpty) {
-      for (final HtmlAttribute attr in tag.attributes) {
-        final String lowerName = attr.name;
-        if (!isGithubAllowedHtmlAttr(lowerTag, lowerName)) {
-          continue;
-        }
-        if (!attr.hasValue) {
+    if (!attrs.isEmpty) {
+      for (int a = 0; a < attrs.length; a++) {
+        final String lowerName = attrs.nameAt(a);
+        if (!attrs.hasValueAt(a)) {
           if (_githubBooleanHtmlAttrs.contains(lowerName)) {
             target
               ..write(' ')
@@ -2073,7 +2086,7 @@ String sanitizeGithubHtmlFragment(
           }
           continue;
         }
-        final String decoded = attr.value;
+        final String decoded = attrs.valueAt(a);
         if (lowerName == 'href' || lowerName == 'cite') {
           final String trimmedUrl = decoded.trim();
           if (trimmedUrl.isEmpty ||

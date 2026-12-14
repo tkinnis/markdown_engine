@@ -2282,9 +2282,210 @@ int _tagNameEnd(String html, int from) {
   return end;
 }
 
-/// The tag name from [start] to [end] of [html], as the tokenizer reads it.
+/// The tag name from [start] to [end] of [html], ASCII-lowercased, as the
+/// tokenizer reads it. A name of [_sharedTagNames] is answered with that
+/// list's string, compared in place, so reading it copies nothing.
 String _tagNameOf(String html, int start, int end) =>
+    _sharedTagNameAt(html, start, end) ??
     html.substring(start, end).toLowerCase();
+
+/// The string of [_sharedTagNames] that the name from [start] to [end] of
+/// [html] is without regard to ASCII case, or `null` when it is none.
+String? _sharedTagNameAt(String html, int start, int end) {
+  final int key = _sharedTagNameKey(html, start, end);
+  return key < 0 ? null : _sharedTagNamesByKey[key];
+}
+
+/// The name from [start] to [end] of [html] as a number in base 37 whose
+/// digits are its code units, an ASCII letter without regard to case coded
+/// 1 to 26 and a digit 27 to 36; or -1 when the name is longer than
+/// [_sharedTagNameMaxLength] or holds any other code unit, as no name of
+/// [_sharedTagNames] does.
+///
+/// No digit is 0, so no two names share a number. The number is below
+/// 37^10, under 2^53, and is reached by multiplying and adding alone, so a
+/// JavaScript number holds each step exactly and the number is the same on
+/// every platform.
+int _sharedTagNameKey(String html, int start, int end) {
+  if (end - start > _sharedTagNameMaxLength) {
+    return -1;
+  }
+  int key = 0;
+  for (int k = start; k < end; k++) {
+    final int cu = html.codeUnitAt(k);
+    final int code;
+    if (cu >= 0x61 && cu <= 0x7A) {
+      code = cu - 0x60;
+    } else if (cu >= 0x41 && cu <= 0x5A) {
+      code = cu - 0x40;
+    } else if (cu >= 0x30 && cu <= 0x39) {
+      code = cu - 0x30 + 27;
+    } else {
+      return -1;
+    }
+    key = key * 37 + code;
+  }
+  return key;
+}
+
+/// The element names [_tagNameOf] answers without a copy: HTML5's elements
+/// and the obsolete ones pages still write. Any other name is read as well,
+/// as a copy.
+const List<String> _sharedTagNames = <String>[
+  'a',
+  'abbr',
+  'acronym',
+  'address',
+  'applet',
+  'area',
+  'article',
+  'aside',
+  'audio',
+  'b',
+  'base',
+  'basefont',
+  'bdi',
+  'bdo',
+  'big',
+  'blink',
+  'blockquote',
+  'body',
+  'br',
+  'button',
+  'canvas',
+  'caption',
+  'center',
+  'cite',
+  'code',
+  'col',
+  'colgroup',
+  'data',
+  'datalist',
+  'dd',
+  'del',
+  'details',
+  'dfn',
+  'dialog',
+  'dir',
+  'div',
+  'dl',
+  'dt',
+  'em',
+  'embed',
+  'fieldset',
+  'figcaption',
+  'figure',
+  'font',
+  'footer',
+  'form',
+  'frame',
+  'frameset',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'head',
+  'header',
+  'hgroup',
+  'hr',
+  'html',
+  'i',
+  'iframe',
+  'image',
+  'img',
+  'input',
+  'ins',
+  'isindex',
+  'kbd',
+  'label',
+  'legend',
+  'li',
+  'link',
+  'listing',
+  'main',
+  'map',
+  'mark',
+  'marquee',
+  'math',
+  'menu',
+  'meta',
+  'meter',
+  'nav',
+  'nobr',
+  'noembed',
+  'noframes',
+  'noscript',
+  'object',
+  'ol',
+  'optgroup',
+  'option',
+  'output',
+  'p',
+  'param',
+  'picture',
+  'plaintext',
+  'pre',
+  'progress',
+  'q',
+  'rb',
+  'rp',
+  'rt',
+  'rtc',
+  'ruby',
+  's',
+  'samp',
+  'script',
+  'search',
+  'section',
+  'select',
+  'slot',
+  'small',
+  'source',
+  'spacer',
+  'span',
+  'strike',
+  'strong',
+  'style',
+  'sub',
+  'summary',
+  'sup',
+  'svg',
+  'table',
+  'tbody',
+  'td',
+  'template',
+  'textarea',
+  'tfoot',
+  'th',
+  'thead',
+  'time',
+  'title',
+  'tr',
+  'track',
+  'tt',
+  'u',
+  'ul',
+  'var',
+  'video',
+  'wbr',
+  'xmp',
+];
+
+/// The length of the longest name of [_sharedTagNames].
+const int _sharedTagNameMaxLength = 10;
+
+/// [_sharedTagNames] by [_sharedTagNameKey].
+final Map<int, String> _sharedTagNamesByKey = () {
+  final Map<int, String> byKey = <int, String>{};
+  for (final String name in _sharedTagNames) {
+    final String shared = byKey[_sharedTagNameKey(name, 0, name.length)] ??=
+        name;
+    assert(identical(shared, name), '$name shares a key with $shared');
+  }
+  return byKey;
+}();
 
 bool _matchesAsciiIgnoreCase(String input, int offset, String lowerTarget) {
   final int targetLen = lowerTarget.length;
@@ -2360,17 +2561,16 @@ HtmlTokenProfile htmlTokenProfileFor({required bool resolveHtml}) =>
 /// elements, which hold no content and take no end tag.
 bool isVoidHtmlElement(String name) => _voidHtmlTags.contains(name);
 
-/// Whether the start tag [tag] opens an element that holds nothing under
-/// [profile].
+/// Whether a start tag named [name], ASCII-lowercased, and ending with `/>`
+/// as written when [selfClosingSlash], opens an element that holds nothing
+/// under [profile].
 ///
-/// A void element holds nothing under both profiles. Under
-/// [HtmlTokenProfile.legacy] a tag written with `/>` holds nothing as well;
-/// under [HtmlTokenProfile.html5] the `/>` of an element that is not void is
-/// ignored, as HTML5 reads it, so `<kbd/>y z` opens a `kbd` that holds `y z`.
-bool opensEmptyElement(HtmlTagRead tag, HtmlTokenProfile profile) =>
-    _opensEmptyElement(tag.name, tag.selfClosingSlash, profile);
-
-bool _opensEmptyElement(
+/// This is the one rule for an element that holds nothing. A void element
+/// holds nothing under both profiles. Under [HtmlTokenProfile.legacy] a tag
+/// written with `/>` holds nothing as well; under [HtmlTokenProfile.html5]
+/// the `/>` of an element that is not void is ignored, as HTML5 reads it, so
+/// `<kbd/>y z` opens a `kbd` that holds `y z`.
+bool opensEmptyElement(
   String name,
   bool selfClosingSlash,
   HtmlTokenProfile profile,
@@ -2445,17 +2645,20 @@ final class HtmlTagRead {
 /// [profile], or returns `null` when no tag starts there or the tag has no
 /// closing `>`.
 ///
-/// This is the one reading of a tag's name, attributes, slash and end: a
-/// start tag is `<` and an ASCII letter, its name runs over ASCII letters,
-/// digits, `-` and `:` and is followed by white space, `/`, `>` or the end
-/// of [source]; its attributes are read with double-quoted, single-quoted
+/// This is the reference reading of a whole tag, as a record: the library
+/// reads every tag through an [HtmlTagCursor], the one tag reader, which
+/// this function reads through as well, and the tests hold each of the
+/// library's readers against what it answers. A start tag is `<` and an
+/// ASCII letter, its name runs over ASCII letters, digits, `-` and `:` and
+/// is followed by white space, `/`, `>` or the end of [source]; its
+/// attributes are read with double-quoted, single-quoted
 /// and unquoted values, a `/` that does not end the tag is skipped, and the
 /// values are decoded by [decodeRawHtmlText] under [profile]. An end tag
 /// is `</` and an ASCII letter; under [HtmlTokenProfile.html5] what follows
 /// its name is read as a start tag's attributes are, so a quoted `>` does not
 /// end it, and under [HtmlTokenProfile.legacy] it ends at the first `>` after
-/// its name. [startsHtmlTag] answers whether a tag starts at an offset whatever its
-/// end.
+/// its name. [HtmlTagCursor.start] answers whether a tag starts at an
+/// offset whatever its end.
 HtmlTagRead? readHtmlTag(String source, int offset, HtmlTokenProfile profile) {
   final HtmlTagCursor tag = HtmlTagCursor(profile);
   if (!tag.start(source, offset)) {
@@ -2474,9 +2677,8 @@ HtmlTagRead? readHtmlTag(String source, int offset, HtmlTokenProfile profile) {
       end: end,
     );
   }
-  final Map<String, String> attributes = <String, String>{};
-  final Set<String> valueless = <String>{};
-  tag._readAttributesInto(attributes, valueless);
+  final HtmlAttributeBuffer attributes = HtmlAttributeBuffer();
+  tag.readAttributes(attributes);
   final int end = tag.end;
   if (end < 0) {
     return null;
@@ -2486,14 +2688,7 @@ HtmlTagRead? readHtmlTag(String source, int offset, HtmlTokenProfile profile) {
     isEnd: false,
     attributes: attributes.isEmpty
         ? const <HtmlAttribute>[]
-        : List<HtmlAttribute>.unmodifiable(<HtmlAttribute>[
-            for (final MapEntry<String, String> entry in attributes.entries)
-              HtmlAttribute(
-                entry.key,
-                entry.value,
-                hasValue: !valueless.contains(entry.key),
-              ),
-          ]),
+        : List<HtmlAttribute>.unmodifiable(attributes.toList()),
     selfClosingSlash: tag.selfClosingSlash,
     end: end,
   );
@@ -2509,9 +2704,10 @@ HtmlTagRead? readHtmlTag(String source, int offset, HtmlTokenProfile profile) {
 /// attribute of a start tag and answers `true`, or answers `false` once the
 /// tag ends; while it answers `true`, [attributeNameIs], [attributeName],
 /// [attributeHasValue] and [attributeValue] answer for the attribute it
-/// read. Once the tag ends, [end] is the offset just past its `>`, or -1
-/// when it has none, and [selfClosingSlash] says whether it ends with `/>`
-/// as written. An end tag has no attributes: [start] reads it to its end.
+/// read, and [readAttributes] reads the rest of them into a buffer, keeping
+/// those a filter keeps. Once the tag ends, [end] is the offset just past
+/// its `>`, or -1 when it has none, and [selfClosingSlash] says whether it
+/// ends with `/>` as written. An end tag has no attributes: [start] reads it to its end.
 /// One cursor reads any number of tags under its [profile], one after
 /// another.
 final class HtmlTagCursor {
@@ -2531,6 +2727,9 @@ final class HtmlTagCursor {
   bool _reading = false;
   int _nameStart = 0;
   int _nameEnd = 0;
+
+  /// The tag's [name] once it is read, until the cursor is placed again.
+  String? _name;
   bool _isEnd = false;
   int _attrStart = 0;
   int _attrEnd = 0;
@@ -2544,7 +2743,8 @@ final class HtmlTagCursor {
   bool _selfClosingSlash = false;
 
   /// Places the cursor on the start or end tag whose `<` is at [offset] in
-  /// [source] and answers whether a tag starts there (see [startsHtmlTag]).
+  /// [source] and answers whether a tag starts there, whether or not it has
+  /// a closing `>`.
   bool start(String source, int offset) {
     final int nameEnd = _htmlTagNameEndAt(source, offset);
     if (nameEnd < 0) {
@@ -2556,6 +2756,11 @@ final class HtmlTagCursor {
       _end = _endTagEnd(source, nameEnd, null);
       _selfClosingSlash = false;
       _reading = false;
+    } else if (nameEnd < source.length && source.codeUnitAt(nameEnd) == 0x3E) {
+      // A `>` right after the name ends a start tag with no attributes.
+      _end = nameEnd + 1;
+      _selfClosingSlash = false;
+      _reading = false;
     } else {
       _beginTail(source, nameEnd, null);
     }
@@ -2563,6 +2768,7 @@ final class HtmlTagCursor {
     _isEnd = isEnd;
     _nameStart = offset + (isEnd ? 2 : 1);
     _nameEnd = nameEnd;
+    _name = null;
     return true;
   }
 
@@ -2570,7 +2776,7 @@ final class HtmlTagCursor {
   bool get isEnd => _isEnd;
 
   /// The tag's name, ASCII-lowercased.
-  String get name => _tagNameOf(_html, _nameStart, _nameEnd);
+  String get name => _name ??= _tagNameOf(_html, _nameStart, _nameEnd);
 
   /// Whether the tag's name is [lowerName], a lowercase name, without regard
   /// to ASCII case.
@@ -2752,6 +2958,7 @@ final class HtmlTagCursor {
   void _beginTail(String html, int nameEnd, _HtmlScanIndex? index) {
     _html = html;
     _index = index;
+    _name = null;
     _end = -1;
     _selfClosingSlash = false;
     _reading = true;
@@ -2763,6 +2970,10 @@ final class HtmlTagCursor {
   /// [nameEnd] in [html], or -1 when it has none, as [profile] reads it (see
   /// [readHtmlTag]). [index], when given, answers the searches.
   int _endTagEnd(String html, int nameEnd, _HtmlScanIndex? index) {
+    // A `>` right after the name ends the tag under both profiles.
+    if (nameEnd < html.length && html.codeUnitAt(nameEnd) == 0x3E) {
+      return nameEnd + 1;
+    }
     if (profile == HtmlTokenProfile.html5) {
       // HTML5 reads an end tag's attributes as it reads a start tag's, and
       // then drops them.
@@ -2773,21 +2984,158 @@ final class HtmlTagCursor {
     return gt == -1 ? -1 : gt + 1;
   }
 
-  /// Reads the rest of the start tag's attributes into [attributes]: each
-  /// name not read before, lowercased, with its value decoded (`''` with no
-  /// `=`), and into [valueless], when given, each such name written with no
-  /// `=`.
-  void _readAttributesInto(
-    Map<String, String> attributes,
-    Set<String>? valueless,
-  ) {
+  /// Reads the rest of the start tag's attributes into [into], which it
+  /// clears first when it is a buffer, and reads the tag to its end.
+  ///
+  /// This is the one rule for which attributes of a tag are kept: each
+  /// attribute [keep] keeps on the tag's [name], or every attribute when
+  /// [keep] is `null`, the first of each name, in source order, its name
+  /// lowercased and its value decoded under [profile] (`''` with no `=`).
+  /// An attribute it does not keep, a repeated name among them, is read past
+  /// with its value undecoded.
+  void readAttributes(
+    HtmlAttributeSink into, [
+    bool Function(String tagName, String attributeName)? keep,
+  ]) {
+    into._clear();
+    final String? tagName = keep == null ? null : name;
     while (moveNextAttribute()) {
-      final String name = attributeName;
-      if (!attributes.containsKey(name)) {
-        attributes[name] = attributeValue;
-        if (!_hasValue) {
-          valueless?.add(name);
-        }
+      final String attributeName = this.attributeName;
+      if ((tagName != null && !keep!(tagName, attributeName)) ||
+          into._holds(attributeName)) {
+        continue;
+      }
+      into._add(attributeName, attributeValue, _hasValue);
+    }
+  }
+}
+
+/// Where [HtmlTagCursor.readAttributes] puts the attributes it keeps of one
+/// start tag: an [HtmlAttributeBuffer], or a map of names to values.
+sealed class HtmlAttributeSink {
+  /// Empties the sink before a reading.
+  void _clear();
+
+  /// Whether an attribute named [name] is kept.
+  bool _holds(String name);
+
+  /// Keeps the attribute [name] with [value], written with a value when
+  /// [hasValue].
+  void _add(String name, String value, bool hasValue);
+}
+
+/// The attributes kept of a start tag as a map of names to decoded values,
+/// in source order: the map each start tag of the view tokenizer holds.
+final class _HtmlAttributeMap extends HtmlAttributeSink {
+  /// The map the next reading fills; a new one for each tag.
+  Map<String, String> map = const <String, String>{};
+
+  @override
+  void _clear() {}
+
+  @override
+  bool _holds(String name) => map.containsKey(name);
+
+  @override
+  void _add(String name, String value, bool hasValue) {
+    map[name] = value;
+  }
+}
+
+/// The attributes [HtmlTagCursor.readAttributes] keeps of one start tag, in
+/// source order, each with its name lowercased, its decoded value and
+/// whether it is written with a value. One buffer is read into tag after
+/// tag; each reading clears it.
+final class HtmlAttributeBuffer extends HtmlAttributeSink {
+  /// The kept attributes are the first [_length] entries of the three lists,
+  /// which keep their entries past it so that a reading reuses them.
+  final List<String> _names = <String>[];
+  final List<String> _values = <String>[];
+  final List<bool> _hasValues = <bool>[];
+  int _length = 0;
+
+  /// The names kept while more than [_scanLimit] are, which answer
+  /// [_holds] in place of a scan of [_names]; made when first needed.
+  Set<String>? _nameSet;
+
+  /// How many names [_holds] compares one by one.
+  static const int _scanLimit = 8;
+
+  /// How many attributes are kept.
+  int get length => _length;
+
+  /// Whether no attribute is kept.
+  bool get isEmpty => _length == 0;
+
+  /// The lowercased name of the attribute kept at [index], below [length].
+  String nameAt(int index) {
+    assert(index < _length, 'index $index past $_length kept');
+    return _names[index];
+  }
+
+  /// The decoded value of the attribute kept at [index], below [length], or
+  /// `''` when it is written with no value.
+  String valueAt(int index) {
+    assert(index < _length, 'index $index past $_length kept');
+    return _values[index];
+  }
+
+  /// Whether the attribute kept at [index], below [length], is written with
+  /// `=` and a value, which may be empty (`title=""`), rather than as a bare
+  /// name (`open`).
+  bool hasValueAt(int index) {
+    assert(index < _length, 'index $index past $_length kept');
+    return _hasValues[index];
+  }
+
+  /// The attributes kept, as a new list.
+  List<HtmlAttribute> toList() => <HtmlAttribute>[
+    for (int i = 0; i < _length; i++)
+      HtmlAttribute(_names[i], _values[i], hasValue: _hasValues[i]),
+  ];
+
+  @override
+  void _clear() {
+    if (_length > _scanLimit) {
+      _nameSet!.clear();
+    }
+    _length = 0;
+  }
+
+  @override
+  bool _holds(String name) {
+    final int length = _length;
+    if (length > _scanLimit) {
+      return _nameSet!.contains(name);
+    }
+    final List<String> names = _names;
+    for (int i = 0; i < length; i++) {
+      if (names[i] == name) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  @override
+  void _add(String name, String value, bool hasValue) {
+    final int at = _length;
+    if (at < _names.length) {
+      _names[at] = name;
+      _values[at] = value;
+      _hasValues[at] = hasValue;
+    } else {
+      _names.add(name);
+      _values.add(value);
+      _hasValues.add(hasValue);
+    }
+    _length = at + 1;
+    if (at + 1 > _scanLimit) {
+      final Set<String> nameSet = _nameSet ??= <String>{};
+      if (nameSet.isEmpty) {
+        nameSet.addAll(_names.take(at + 1));
+      } else {
+        nameSet.add(name);
       }
     }
   }
@@ -2829,11 +3177,6 @@ const List<String> _htmlImgAlignKeywords = <String>[
   'left',
   'right',
 ];
-
-/// Whether a start or end tag starts at [offset] in [source], as
-/// [readHtmlTag] reads one, whether or not it has a closing `>`.
-bool startsHtmlTag(String source, int offset) =>
-    _htmlTagNameEndAt(source, offset) >= 0;
 
 /// Where the name of the tag whose `<` is at [offset] in [html] ends, or -1
 /// when no tag starts there (see [readHtmlTag]).
@@ -3002,6 +3345,9 @@ final class _HtmlTokenizer {
   /// Reads each tag's attributes and end.
   late final HtmlTagCursor _tag = HtmlTagCursor(profile);
 
+  /// Fills the map of attributes of each start tag [_tag] reads.
+  late final _HtmlAttributeMap _attributes = _HtmlAttributeMap();
+
   int _line = 0;
 
   /// Reads the construct at [pos] into [tokens] and answers where the next
@@ -3137,7 +3483,7 @@ final class _HtmlTokenizer {
     final Map<String, String> attrs = <String, String>{};
     final HtmlTagCursor tag = _tag.._beginTail(html, nameEnd, index);
     if (keepsAttributes) {
-      tag._readAttributesInto(attrs, null);
+      tag.readAttributes(_attributes..map = attrs);
     } else {
       tag.skipToEnd();
     }
@@ -3198,7 +3544,7 @@ final class _HtmlTokenizer {
     final int endLine = trackSpans
         ? _line + _countNewlinesInRange(html, pos, tagEnd)
         : 0;
-    final bool isVoid = _opensEmptyElement(tagName, selfClosing, profile);
+    final bool isVoid = opensEmptyElement(tagName, selfClosing, profile);
     tokens.add(
       trackSpans
           ? _SpannedHtmlToken.open(

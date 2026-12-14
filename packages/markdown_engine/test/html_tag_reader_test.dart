@@ -2,6 +2,7 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/html_block_parser.dart'
     show
         HtmlAttribute,
+        HtmlAttributeBuffer,
         HtmlTagCursor,
         HtmlTagRead,
         HtmlTokenProfile,
@@ -9,6 +10,7 @@ import 'package:markdown_engine/src/html_block_parser.dart'
         isVoidHtmlElement,
         opensEmptyElement,
         readHtmlTag;
+import 'package:markdown_engine/src/security.dart' show isGithubAllowedHtmlAttr;
 import 'package:test/test.dart';
 
 /// A tag as a case expects it read.
@@ -295,6 +297,111 @@ final List<_Case> _cases = <_Case>[
     profile: _html5,
     tag: null,
   ),
+  // A `>` right after the name ends the tag at once.
+  // Mutation: end a start tag whose name meets its `>` one code unit later
+  // -> `end` is 5, and 6 for the tag read at an offset.
+  for (final HtmlTokenProfile profile in HtmlTokenProfile.values) ...<_Case>[
+    // Mutation: answer a name past the buffer's scan limit as never kept ->
+    // the repeated `a3` and `a10` are kept a second time.
+    (
+      why: 'the first of a repeated name is kept past eight attributes',
+      source: '<div a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 A3=x a11 a10=y a12=z>',
+      offset: 0,
+      profile: profile,
+      tag: _start(
+        'div',
+        57,
+        attributes: <HtmlAttribute>[
+          for (int n = 1; n <= 11; n++)
+            HtmlAttribute('a$n', '', hasValue: false),
+          const HtmlAttribute('a12', 'z'),
+        ],
+      ),
+    ),
+    (
+      why: 'a > right after a start tag name ends it',
+      source: '<TD>x',
+      offset: 0,
+      profile: profile,
+      tag: _start('td', 4),
+    ),
+    (
+      why: 'a > right after a start tag name, read at an offset',
+      source: 'a <p>',
+      offset: 2,
+      profile: profile,
+      tag: _start('p', 5),
+    ),
+    // Mutation: end an end tag whose name meets its `>` one code unit later
+    // -> `end` is 6.
+    (
+      why: 'a > right after an end tag name ends it',
+      source: '</Td>x',
+      offset: 0,
+      profile: profile,
+      tag: _endTag('td', 5),
+    ),
+    (
+      why: 'a start tag name at the end of the text has no end',
+      source: 'x <td',
+      offset: 2,
+      profile: profile,
+      tag: null,
+    ),
+    (
+      why: 'an end tag name at the end of the text has no end',
+      source: '</td',
+      offset: 0,
+      profile: profile,
+      tag: null,
+    ),
+  ],
+];
+
+/// Names the tag reader answers: element names in every case, names that
+/// differ from one in a single code unit, and names no element has.
+const List<String> _names = <String>[
+  'a',
+  'b',
+  'i',
+  'td',
+  'th',
+  'tr',
+  'tt',
+  'h1',
+  'h6',
+  'div',
+  'img',
+  'kbd',
+  'sub',
+  'sup',
+  'span',
+  'table',
+  'thead',
+  'tbody',
+  'details',
+  'summary',
+  'picture',
+  'source',
+  'figure',
+  'plaintext',
+  'figcaption',
+  'blockquote',
+  'blockquotes',
+  'xpblockquote',
+  'my-element',
+  'x:y',
+  'h7',
+  'h10',
+  'td1',
+  'z',
+  'caption',
+  'colgroup',
+  'optgroup',
+  'script',
+  'textarea',
+  'ccript',
+  'zzzcaption',
 ];
 
 /// One form of the tag reader: the tag read at an offset of a text, or null.
@@ -368,6 +475,10 @@ Map<String, Object>? _fields(_Tag? tag) => tag == null
         'selfClosingSlash': tag.selfClosingSlash,
         'end': tag.end,
       };
+
+/// Whether [tag] opens an element that holds nothing under [profile].
+bool _opensEmpty(HtmlTagRead tag, HtmlTokenProfile profile) =>
+    opensEmptyElement(tag.name, tag.selfClosingSlash, profile);
 
 /// The value [read] gives the attribute [name], or null when it has none.
 String? _attribute(HtmlTagRead read, String name) {
@@ -461,6 +572,148 @@ void main() {
     });
   });
 
+  group('readAttributes', () {
+    /// The attributes [readHtmlTag] reads of the start tag at [offset] of
+    /// [source] that [keep] keeps.
+    List<HtmlAttribute> keptAsRead(
+      String source,
+      int offset,
+      HtmlTokenProfile profile,
+      bool Function(String tagName, String attributeName) keep,
+    ) {
+      final HtmlTagRead read = readHtmlTag(source, offset, profile)!;
+      return <HtmlAttribute>[
+        for (final HtmlAttribute attribute in read.attributes)
+          if (keep(read.name, attribute.name)) attribute,
+      ];
+    }
+
+    final Map<String, bool Function(String, String)> filters =
+        <String, bool Function(String, String)>{
+          'GitHub allowlist': isGithubAllowedHtmlAttr,
+          'even-length names': (String tagName, String name) =>
+              name.length.isEven,
+        };
+
+    for (final MapEntry<String, bool Function(String, String)> filter
+        in filters.entries) {
+      test('keeps what readHtmlTag reads that the filter keeps, '
+          '${filter.key}, one buffer for every tag', () {
+        final HtmlAttributeBuffer kept = HtmlAttributeBuffer();
+        for (final _Case c in _cases) {
+          final _Tag? expected = c.tag;
+          if (expected == null || expected.isEnd) {
+            continue;
+          }
+          final HtmlTagCursor tag = HtmlTagCursor(c.profile);
+          expect(tag.start(c.source, c.offset), isTrue, reason: c.source);
+          tag.readAttributes(kept, filter.value);
+          expect(tag.end, expected.end, reason: c.source);
+          expect(
+            kept.toList(),
+            keptAsRead(c.source, c.offset, c.profile, filter.value),
+            reason: '${c.why}: ${c.source}',
+          );
+        }
+      });
+    }
+
+    test('clears what it kept of the tag before', () {
+      // Mutation: leave the names of the tag before in the buffer's name set
+      // -> `a10` and `a11` of the second tag are taken as repeated.
+      const List<String> tags = <String>[
+        '<div a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12>',
+        '<div b1 b2 b3 b4 b5 b6 b7 b8 b9 a10 a11>',
+        '<div a1 a2>',
+        '<div a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a1 a11>',
+      ];
+      final HtmlAttributeBuffer kept = HtmlAttributeBuffer();
+      final HtmlTagCursor tag = HtmlTagCursor(HtmlTokenProfile.html5);
+      for (final String text in tags) {
+        expect(tag.start(text, 0), isTrue);
+        tag.readAttributes(kept);
+        expect(
+          kept.toList(),
+          readHtmlTag(text, 0, HtmlTokenProfile.html5)!.attributes,
+          reason: text,
+        );
+      }
+    });
+  });
+
+  group('a tag name', () {
+    // Every variant of each name: the name in three cases, and the name with
+    // one code unit replaced by a letter in either case, a digit, `-` or
+    // `:`, each read as a start and an end tag.
+    // Mutation: give a digit the code of a letter in the shared-name key
+    // (`cu - 0x30 + 1`, so `3` codes as `d`) -> `t3` reads as `td`.
+    // Mutation: pack the shared-name key six bits a code unit with `<<` and
+    // `|` -> where bitwise operators work on 32 bits, as on the Chrome run,
+    // the key table's assertion fails, and without it `ccript` reads as
+    // `script` and `zzzcaption` as `figcaption`.
+    final List<String> variants = <String>[
+      for (final String name in _names) ...<String>[
+        name,
+        name.toUpperCase(),
+        name[0].toUpperCase() + name.substring(1),
+        for (int at = 0; at < name.length; at++)
+          for (final int cu in <int>[
+            for (int c = 0x61; c <= 0x7A; c++) c,
+            for (int c = 0x41; c <= 0x5A; c++) c,
+            for (int c = 0x30; c <= 0x39; c++) c,
+            0x2D,
+            0x3A,
+          ])
+            if (at > 0 || (cu >= 0x41 && cu <= 0x7A))
+              name.substring(0, at) +
+                  String.fromCharCode(cu) +
+                  name.substring(at + 1),
+      ],
+    ];
+
+    test('is read lowercased, the same in place and whole', () {
+      final HtmlTagCursor tag = HtmlTagCursor(HtmlTokenProfile.html5);
+      for (final String name in variants) {
+        final String lower = name.toLowerCase();
+        for (final String text in <String>['<$name x>', '</$name>']) {
+          expect(tag.start(text, 0), isTrue, reason: text);
+          expect(tag.name, lower, reason: text);
+          expect(tag.nameIs(lower), isTrue, reason: text);
+          expect(
+            readHtmlTag(text, 0, HtmlTokenProfile.html5)!.name,
+            lower,
+            reason: text,
+          );
+        }
+      }
+    });
+
+    test('of an element is read as one shared string, copied from none', () {
+      // Mutation: answer every name as a copy -> no name is the literal.
+      // Mutation: give two element names one key, as six bits a code unit
+      // packed with `<<` and `|` do where bitwise operators work on 32 bits
+      // (`caption` and `figcaption`, on the Chrome run) -> the key table's
+      // assertion fails.
+      final HtmlTagCursor tag = HtmlTagCursor(HtmlTokenProfile.html5);
+      for (final String name in <String>[
+        'td',
+        'h1',
+        'blockquote',
+        'a',
+        'caption',
+        'figcaption',
+        'colgroup',
+        'optgroup',
+        'script',
+        'textarea',
+        'template',
+      ]) {
+        expect(tag.start('<${name.toUpperCase()}>', 0), isTrue);
+        expect(identical(tag.name, name), isTrue, reason: name);
+      }
+    });
+  });
+
   group('a paragraph <img> reads its tag as readHtmlTag does', () {
     // Mutation: keep the last of a repeated attribute in _tryParseImgTag ->
     // the image takes `b.png` and `second`.
@@ -530,6 +783,45 @@ void main() {
     });
   });
 
+  group('an HTML block resolves each tag as readHtmlTag reads it', () {
+    // Mutation: keep the last of a repeated attribute in the view
+    // tokenizer's attribute map -> the link goes to `/2` and the image
+    // takes `b.png` and `y`.
+    const String link =
+        '<a href="https://example.com/1" HREF="https://example.com/2">';
+    const String image =
+        '<img src="https://example.com/a.png" SRC="https://example.com/b.png" '
+        'alt="x" alt="y">';
+    const MarkdownEngine engine = MarkdownEngine();
+    for (final MarkdownOptions options in <MarkdownOptions>[
+      const MarkdownOptions(),
+      const MarkdownOptions.github(),
+    ]) {
+      test('resolveHtml: ${options.resolveHtml}', () {
+        final HtmlTokenProfile profile = htmlTokenProfileOf(options);
+        final HtmlBlockNode block =
+            engine
+                    .parse(
+                      '<div>\n${link}l</a> $image\n</div>\n',
+                      options: options,
+                    )
+                    .blocks
+                    .single
+                as HtmlBlockNode;
+        final ParagraphNode paragraph =
+            block.resolvedBlocks.single as ParagraphNode;
+        expect(
+          paragraph.children.whereType<LinkNode>().single.destination,
+          _attribute(readHtmlTag(link, 0, profile)!, 'href'),
+        );
+        final ImageNode img = paragraph.children.whereType<ImageNode>().single;
+        final HtmlTagRead imageRead = readHtmlTag(image, 0, profile)!;
+        expect(img.destination, _attribute(imageRead, 'src'));
+        expect(img.alt, _attribute(imageRead, 'alt'));
+      });
+    }
+  });
+
   group('opensEmptyElement', () {
     test('honours void elements and the profile slash rule', () {
       // Mutation: ignore profile in `opensEmptyElement` and treat `/>` as
@@ -539,8 +831,8 @@ void main() {
         0,
         HtmlTokenProfile.html5,
       )!;
-      expect(opensEmptyElement(uSlash, HtmlTokenProfile.legacy), isTrue);
-      expect(opensEmptyElement(uSlash, HtmlTokenProfile.html5), isFalse);
+      expect(_opensEmpty(uSlash, HtmlTokenProfile.legacy), isTrue);
+      expect(_opensEmpty(uSlash, HtmlTokenProfile.html5), isFalse);
 
       final HtmlTagRead unquotedTrailingSlash = readHtmlTag(
         '<u title=a/>',
@@ -548,7 +840,7 @@ void main() {
         HtmlTokenProfile.legacy,
       )!;
       expect(
-        opensEmptyElement(unquotedTrailingSlash, HtmlTokenProfile.legacy),
+        _opensEmpty(unquotedTrailingSlash, HtmlTokenProfile.legacy),
         isFalse,
       );
 
@@ -564,10 +856,10 @@ void main() {
       )!;
       expect(isVoidHtmlElement('br'), isTrue);
       expect(isVoidHtmlElement('u'), isFalse);
-      expect(opensEmptyElement(brPlain, HtmlTokenProfile.legacy), isTrue);
-      expect(opensEmptyElement(brPlain, HtmlTokenProfile.html5), isTrue);
-      expect(opensEmptyElement(brSlash, HtmlTokenProfile.legacy), isTrue);
-      expect(opensEmptyElement(brSlash, HtmlTokenProfile.html5), isTrue);
+      expect(_opensEmpty(brPlain, HtmlTokenProfile.legacy), isTrue);
+      expect(_opensEmpty(brPlain, HtmlTokenProfile.html5), isTrue);
+      expect(_opensEmpty(brSlash, HtmlTokenProfile.legacy), isTrue);
+      expect(_opensEmpty(brSlash, HtmlTokenProfile.html5), isTrue);
     });
   });
 }

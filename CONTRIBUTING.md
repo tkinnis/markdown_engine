@@ -52,7 +52,7 @@ dart analyze --fatal-infos
 (cd studio && flutter test)
 ```
 
-Frontmatter number boundary tests in `packages/markdown_engine` also run on the web via `dart test -p chrome test/frontmatter_numbers_test.dart` to verify JavaScript integer precision handling.
+The frontmatter number boundary tests and the tag-reading tests in `packages/markdown_engine` also run on the web via `dart test -p chrome test/frontmatter_numbers_test.dart test/html_tag_reader_test.dart test/github_export_tag_reading_test.dart`, where JavaScript numbers hold integers to 53 bits and bitwise operators work on 32.
 
 ### Version, API Compatibility, Reference, Spec & Benchmark Gates
 

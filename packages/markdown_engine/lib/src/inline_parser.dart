@@ -8131,6 +8131,12 @@ final class _InlineHtmlStackBuilder {
   MarkdownOptions get options => resolver.options;
   HtmlTokenProfile get _profile => htmlTokenProfileOf(options);
 
+  /// Reads every raw tag of the list in place, made when the first is read.
+  late final HtmlTagCursor _rawTag = HtmlTagCursor(_profile);
+
+  /// The attributes [_rawTag] keeps of each start tag that uses them.
+  late final HtmlAttributeBuffer _rawTagAttributes = HtmlAttributeBuffer();
+
   /// The anchor an author `id` or `name` attribute [value] names, lowercased
   /// where the options name anchors as GitHub does.
   String _authorIdOf(String value) =>
@@ -8559,17 +8565,34 @@ final class _InlineHtmlStackBuilder {
       return;
     }
 
-    final HtmlTagRead? tag = readHtmlTag(raw, 0, profile);
-    if (tag == null) {
+    final HtmlTagCursor tag = _rawTag;
+    if (!tag.start(raw, 0)) {
       return;
     }
     final String tagName = tag.name;
+    // Only an `<a>` and a kept phrasing tag read attributes, and only those
+    // GitHub's attribute allowlist keeps; every other start tag is read past.
+    List<HtmlAttribute> attrs = const <HtmlAttribute>[];
+    if (!tag.isEnd) {
+      if (tagName == 'a' || _keptPhrasingTags.contains(tagName)) {
+        final HtmlAttributeBuffer kept = _rawTagAttributes;
+        tag.readAttributes(kept, isGithubAllowedHtmlAttr);
+        if (!kept.isEmpty) {
+          attrs = kept.toList();
+        }
+      } else {
+        tag.skipToEnd();
+      }
+    }
+    if (tag.end < 0) {
+      return;
+    }
     if (options.gfmTagFilter && gfmTagFilterNames.contains(tagName)) {
       _emit(TextNode(replaceGithubControlCharacters(raw), span: node.span));
       return;
     }
 
-    // Closing tag `</tag>`.
+    // Closing tag `</tag>`, read to its end by the cursor.
     if (tag.isEnd) {
       if (tagName == 'a') {
         if (_openHtmlLinks > 0) {
@@ -8590,7 +8613,11 @@ final class _InlineHtmlStackBuilder {
     }
 
     // Opening tag `<tag ...>`.
-    final bool isEmpty = opensEmptyElement(tag, profile);
+    final bool isEmpty = opensEmptyElement(
+      tagName,
+      tag.selfClosingSlash,
+      profile,
+    );
     // An element a raw tag opens past the depth limit is kept as text. An
     // `<a>` first closes the open link, so it opens one level shallower. An
     // element that holds nothing adds at most one leaf level and is read at
@@ -8603,8 +8630,6 @@ final class _InlineHtmlStackBuilder {
       _emit(TextNode(replaceGithubControlCharacters(raw), span: node.span));
       return;
     }
-
-    final List<HtmlAttribute> attrs = tag.attributes;
 
     if (tagName == 'a') {
       _closeEnclosingLink();
@@ -8730,9 +8755,9 @@ final class _InlineHtmlStackBuilder {
     return null;
   }
 
-  /// The opening tag `<tagName ...>` with the attributes of [attrs] that
-  /// GitHub's attribute allowlist and the URL policy keep, leaving out `id`
-  /// when [omitId].
+  /// The opening tag `<tagName ...>` with the attributes of [attrs], which
+  /// hold only those GitHub's attribute allowlist keeps, that the URL policy
+  /// keeps, leaving out `id` when [omitId].
   String _formatSanitizedInlineOpenTag(
     String tagName,
     List<HtmlAttribute> attrs, {
@@ -8746,8 +8771,7 @@ final class _InlineHtmlStackBuilder {
       ..write(tagName);
     for (final HtmlAttribute attr in attrs) {
       final String lowerName = attr.name;
-      if (!isGithubAllowedHtmlAttr(tagName, lowerName) ||
-          (omitId && lowerName == 'id')) {
+      if (omitId && lowerName == 'id') {
         continue;
       }
       if (!attr.hasValue) {
