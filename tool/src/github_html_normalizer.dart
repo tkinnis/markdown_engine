@@ -41,13 +41,25 @@
 ///    `<a data-footnote-backref>` only (preserving repeat suffixes such as `-2`
 ///    and unprefixed footnote labels). Heading ids, author anchors, and
 ///    non-footnote links stay compared as written.
+///    c. [collapseListItemWhiteSpace]: white space right before a `</li>`
+///    is removed and white space between a `</li>` and the next `<li>`
+///    becomes one line feed, because a browser draws neither: the first is
+///    collapsible white space at the end of the item's last line, the second
+///    sits between two list items.
 /// 8. [stripFileViewPageWrapper]: file-view outer `<div id="file" class="md"
 ///    data-path="..."><article class="markdown-body ..." itemprop="text">` ...
 ///    `</article></div>` document wrapper (applied first).
 /// 9. [stripAccessibilityTableChrome]: `<markdown-accessiblity-table>` custom
 ///    element wrapper (preserving inner content and fostered caption text) and
 ///    `role="table"` on `<table>` outside `<pre>`.
-String normalizeGithubHtmlForComparison(String html, {required String mode}) {
+///
+/// [keepListItemWhiteSpace] skips rule 7c, for a caller that builds a tree
+/// from the result and compares its text nodes, white space ones included.
+String normalizeGithubHtmlForComparison(
+  String html, {
+  required String mode,
+  bool keepListItemWhiteSpace = false,
+}) {
   String out = html.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
   out = stripFileViewPageWrapper(out);
   out = stripAccessibilityTableChrome(out);
@@ -60,8 +72,27 @@ String normalizeGithubHtmlForComparison(String html, {required String mode}) {
   out = _transformOutsidePre(out, canonicalizeElementChrome);
   out = _transformOutsidePre(out, decodeTextNodeQuotes);
   out = _transformOutsidePre(out, _normalizeInterBlockBlankLines);
+  if (!keepListItemWhiteSpace) {
+    out = _transformOutsidePre(out, collapseListItemWhiteSpace);
+  }
   return out.trim();
 }
+
+final RegExp _spaceBeforeItemEnd = RegExp(r'\s+</li>', caseSensitive: false);
+
+final RegExp _spaceBetweenItems = RegExp(
+  r'</li>\s*<li\b',
+  caseSensitive: false,
+);
+
+/// Rule 7c: removes the white space right before each `</li>` in [segment]
+/// and writes the white space between a `</li>` and the next `<li>` as one
+/// line feed. A browser draws neither: the first is collapsible white space
+/// at the end of the item's last line, the second sits between two list
+/// items. Applied outside `<pre>` only.
+String collapseListItemWhiteSpace(String segment) => segment
+    .replaceAll(_spaceBeforeItemEnd, '</li>')
+    .replaceAll(_spaceBetweenItems, '</li>\n<li');
 
 final RegExp _fileViewPageWrapper = RegExp(
   r'^\s*<div\s+id="file"\s+class="md"\s+data-path="[^"]*"\s*>\s*'
@@ -904,7 +935,6 @@ String _normalizeInterBlockBlankLines(String segment) {
         ),
         '>\n<',
       )
-      .replaceAll(RegExp(r'</a>\n+</li>'), '</a></li>')
       .replaceAll(RegExp(r'</p>(?=<p(?:\s|>))'), '</p>\n');
 }
 

@@ -342,6 +342,38 @@ void main() {
   );
 
   group('IncrementalMarkdownParser.plan and MarkdownTextEdit', () {
+    // Mutation: omit `listNesting` from `MarkdownOptions.==` (red: `plan`
+    // returns `incremental` and the result keeps the previous nesting).
+    test('changing listNesting routes to a full reparse', () {
+      final String deep = <String>[
+        for (int i = 0; i < 12; i++) '${'  ' * i}- L${i + 1}',
+      ].join('\n');
+      const MarkdownOptions github = MarkdownOptions.github();
+      final MarkdownOptions asWritten = github.copyWith(
+        listNesting: MarkdownListNesting.asWritten,
+      );
+      final MarkdownDocument previous = engine.parse(deep, options: github);
+      expect(
+        parser.plan(previous, deep, options: github),
+        MarkdownReparsePlan.incremental,
+      );
+      expect(
+        parser.plan(previous, deep, options: asWritten),
+        MarkdownReparsePlan.full,
+      );
+      final IncrementalParseResult result = parser.parseIncremental(
+        deep,
+        previousDocument: previous,
+        options: asWritten,
+      );
+      expect(fellBackToFullParse(result), isTrue);
+      expect(
+        result.document.toHtml(),
+        engine.parse(deep, options: asWritten).toHtml(),
+      );
+      expect(result.document.toHtml(), isNot(previous.toHtml()));
+    });
+
     test('MarkdownTextEdit constructors, getters, and value equality', () {
       // Mutation: compute deletedLength/insertedLength with swapped endpoints or omit fields from ==.
       const MarkdownTextEdit rangeEdit = MarkdownTextEdit(

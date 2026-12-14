@@ -78,6 +78,7 @@ export 'src/options.dart'
         MarkdownFootnoteLabelMatching,
         MarkdownGithubSurface,
         MarkdownHtmlTagSet,
+        MarkdownListNesting,
         MarkdownMathSyntax,
         MarkdownOptions,
         MarkdownScriptRule;

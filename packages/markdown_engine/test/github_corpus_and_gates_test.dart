@@ -855,6 +855,41 @@ void main() {
     );
 
     test(
+      'Rule 7c (collapseListItemWhiteSpace) drops white space before </li> and between items',
+      () {
+        // Mutations: keep the white space before `</li>` (red: `L10\n</li>`
+        // differs from `L10</li>`); keep the white space between items or
+        // drop it entirely (red: `</li><li>` differs from `</li>\n<li>`);
+        // apply the rule inside `<pre>` (red: the code keeps its line feed).
+        const String github =
+            '<ul dir="auto">\n<li>L10\n\n</li><li>L11\n\n</li><li>L12</li>\n</ul>';
+        const String engine =
+            '<ul>\n<li>L10</li>\n<li>L11</li>\n<li>L12</li>\n</ul>';
+        expect(
+          normalizeGithubHtmlForComparison(github, mode: 'markdown'),
+          '<ul>\n<li>L10</li>\n<li>L11</li>\n<li>L12</li>\n</ul>',
+        );
+        expect(
+          normalizeGithubHtmlForComparison(engine, mode: 'markdown'),
+          normalizeGithubHtmlForComparison(github, mode: 'markdown'),
+        );
+        expect(
+          collapseListItemWhiteSpace(
+            '<li>\n<p>a</p>\n</li>  <li><code>b </code></li>',
+          ),
+          '<li>\n<p>a</p></li>\n<li><code>b </code></li>',
+        );
+        expect(
+          normalizeGithubHtmlForComparison(
+            '<pre><code>&lt;li&gt;a\n</li>\n</code></pre>',
+            mode: 'markdown',
+          ),
+          '<pre><code>&lt;li&gt;a\n</li>\n</code></pre>',
+        );
+      },
+    );
+
+    test(
       'Rule 3 (stripMathRendererChrome) strips <math-renderer> and data-run-id while keeping dollar delimiters',
       () {
         // Mutation: strip outer $ delimiters from <math-renderer> or keep data-run-id.
@@ -5284,7 +5319,7 @@ final class ExtraTableNode extends TableNode {
     });
 
     // Mutation: delete one recorded exception, or restore MarkdownOptions().
-    test('the corpus is green with 150 passed and 189 recorded exceptions', () {
+    test('the corpus is green with 160 passed and 179 recorded exceptions', () {
       final GithubCorpusEvaluation e = evaluateGithubCorpus(
         manifestPath: manifestPath,
         workspaceRoot: repoRoot,
@@ -5293,8 +5328,8 @@ final class ExtraTableNode extends TableNode {
       expect(e.isGreen, isTrue);
       expect(e.failed, 0);
       expect(e.uncaptured, 0);
-      expect(e.passed, 150);
-      expect(e.recordedExceptions, 189);
+      expect(e.passed, 160);
+      expect(e.recordedExceptions, 179);
     });
 
     // Mutation: add an exception with neither engine HTML nor a digest.
@@ -5338,7 +5373,7 @@ final class ExtraTableNode extends TableNode {
         expect(e.failed, 1);
         expect(e.failures.single.id, 'html-table-structure-and-rows');
         expect(e.failures.single.reason, 'recorded_exception_mismatch');
-        expect(e.recordedExceptions, 188);
+        expect(e.recordedExceptions, 178);
       } finally {
         temp.deleteSync(recursive: true);
       }

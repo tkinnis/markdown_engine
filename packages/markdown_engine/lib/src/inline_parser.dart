@@ -12,6 +12,7 @@ import 'emoji.dart';
 import 'entities.dart';
 import 'html_block_parser.dart';
 import 'link_definitions.dart';
+import 'list_nesting.dart';
 import 'options.dart';
 import 'raw_inline_directive.dart';
 import 'security.dart';
@@ -184,7 +185,7 @@ final class FallbackIdCarryOver {
 
   FootnoteDefinitionNode? _matchOutside(RawFootnoteDef rawDef) {
     final FootnoteDefinitionNode? prevDef = prevFootnotesByLabel[rawDef.label];
-    if (prevDef == null) {
+    if (prevDef == null || isListNestingRebuilt(prevDef)) {
       return null;
     }
     final SourceSpan rawSpan = rawDef.span;
@@ -849,7 +850,7 @@ final class ReusableBlockInlineResolver {
           ),
         );
       } else {
-        out.add(r._resolveBlockFresh(b));
+        out.add(r._finishTopLevel(b, r._resolveBlockFresh(b)));
       }
       a[2 * i] = r._totalTokens;
       a[2 * i + 1] = r._expandedOutputBytes;
@@ -1355,7 +1356,7 @@ final class _InlineResolver {
     _CarryContext? suffixCarry;
     if (carry == null) {
       resolvedBlocks = records == null
-          ? _resolveBlockListFresh(rawBlocks)
+          ? _resolveTopLevelBlocksFresh(rawBlocks)
           : _resolveTopLevelBlocks(rawBlocks, records, recordCount);
     } else {
       _leafSawOpenBracket = false;
@@ -1441,14 +1442,17 @@ final class _InlineResolver {
               prevDef.referenceCount == fnRefCount;
           carry!._markFootnoteCarried(label);
           orderedCited.add(
-            createFrozenFootnoteDefinitionNode(
-              blockId: prevDef.blockId,
-              span: rawDef.span,
-              label: rawDef.label,
-              index: fnIndex,
-              referenceCount: fnRefCount,
-              children: body,
-              contentIdentity: keepDefId ? prevDef.contentIdentity : null,
+            _finishFootnoteDefinition(
+              rawDef,
+              createFrozenFootnoteDefinitionNode(
+                blockId: prevDef.blockId,
+                span: rawDef.span,
+                label: rawDef.label,
+                index: fnIndex,
+                referenceCount: fnRefCount,
+                children: body,
+                contentIdentity: keepDefId ? prevDef.contentIdentity : null,
+              ),
             ),
           );
         } else {
@@ -1456,13 +1460,16 @@ final class _InlineResolver {
             carry.uncarriedFootnoteCount++;
           }
           orderedCited.add(
-            createFrozenFootnoteDefinitionNode(
-              blockId: rawDef.blockId,
-              span: rawDef.span,
-              label: rawDef.label,
-              index: fnIndex,
-              referenceCount: fnRefCount,
-              children: body,
+            _finishFootnoteDefinition(
+              rawDef,
+              createFrozenFootnoteDefinitionNode(
+                blockId: rawDef.blockId,
+                span: rawDef.span,
+                label: rawDef.label,
+                index: fnIndex,
+                referenceCount: fnRefCount,
+                children: body,
+              ),
             ),
           );
         }
@@ -1550,14 +1557,17 @@ final class _InlineResolver {
               _carryKept && prevDef.index == 0 && prevDef.referenceCount == 0;
           carry!._markFootnoteCarried(rawDef.label);
           allFootnotes.add(
-            createFrozenFootnoteDefinitionNode(
-              blockId: prevDef.blockId,
-              span: rawDef.span,
-              label: rawDef.label,
-              index: 0,
-              referenceCount: 0,
-              children: body,
-              contentIdentity: keepDefId ? prevDef.contentIdentity : null,
+            _finishFootnoteDefinition(
+              rawDef,
+              createFrozenFootnoteDefinitionNode(
+                blockId: prevDef.blockId,
+                span: rawDef.span,
+                label: rawDef.label,
+                index: 0,
+                referenceCount: 0,
+                children: body,
+                contentIdentity: keepDefId ? prevDef.contentIdentity : null,
+              ),
             ),
           );
         } else {
@@ -1565,13 +1575,16 @@ final class _InlineResolver {
             carry.uncarriedFootnoteCount++;
           }
           allFootnotes.add(
-            createFrozenFootnoteDefinitionNode(
-              blockId: rawDef.blockId,
-              span: rawDef.span,
-              label: rawDef.label,
-              index: 0,
-              referenceCount: 0,
-              children: _resolveBlockListFresh(rawDef.children),
+            _finishFootnoteDefinition(
+              rawDef,
+              createFrozenFootnoteDefinitionNode(
+                blockId: rawDef.blockId,
+                span: rawDef.span,
+                label: rawDef.label,
+                index: 0,
+                referenceCount: 0,
+                children: _resolveBlockListFresh(rawDef.children),
+              ),
             ),
           );
         }
@@ -1587,6 +1600,45 @@ final class _InlineResolver {
       budgetTruncated: _budgetTruncated,
       headingCount: _resolvedHeadingCount,
     );
+  }
+
+  /// [resolved], the block the top-level raw block or footnote definition
+  /// [raw] resolved to, with GitHub's list nesting applied when the options
+  /// select it ([MarkdownListNesting.github]) and [raw] holds a list it may
+  /// move ([rawBlockMayHoistLists]); otherwise [resolved] itself.
+  ///
+  /// Every top-level block and footnote definition a parse resolves passes
+  /// through here once, fresh or carried.
+  @pragma('vm:prefer-inline')
+  MarkdownBlockNode _finishTopLevel(RawBlock raw, MarkdownBlockNode resolved) {
+    if (options.listNesting != MarkdownListNesting.github ||
+        !rawBlockMayHoistLists(raw)) {
+      return resolved;
+    }
+    return applyGitHubListNesting(resolved);
+  }
+
+  /// [_finishTopLevel] for the footnote definition [def] that [raw]
+  /// resolved to.
+  FootnoteDefinitionNode _finishFootnoteDefinition(
+    RawFootnoteDef raw,
+    FootnoteDefinitionNode def,
+  ) => _finishTopLevel(raw, def) as FootnoteDefinitionNode;
+
+  /// Resolves the top-level [rawBlocks] in order with no previous document
+  /// to carry from and no boundary records to fill.
+  List<MarkdownBlockNode> _resolveTopLevelBlocksFresh(
+    List<RawBlock> rawBlocks,
+  ) {
+    final int len = rawBlocks.length;
+    if (len == 0) {
+      return emptyFrozenBlockList;
+    }
+    final List<MarkdownBlockNode> out = <MarkdownBlockNode>[
+      for (int i = 0; i < len; i++)
+        _finishTopLevel(rawBlocks[i], _resolveBlockFresh(rawBlocks[i])),
+    ];
+    return freezeFreshList(out);
   }
 
   /// Resolves the top-level [rawBlocks] in order, writing into each of the
@@ -1612,7 +1664,7 @@ final class _InlineResolver {
         slot = _fillRecordsBefore(records, slot, end, raw.span.endOffset, i);
         nextOffset = slot < end ? records[slot] : _noRecordOffset;
       }
-      out.add(_resolveBlockFresh(raw));
+      out.add(_finishTopLevel(raw, _resolveBlockFresh(raw)));
     }
     _fillRemainingRecords(records, slot, end, len);
     return freezeFreshList(out);
@@ -1705,6 +1757,7 @@ final class _InlineResolver {
         if (p >= 0 && carry.usedPrevMask[p] == 0) {
           final MarkdownBlockNode prev = carry.prevBlocks[p];
           if (prev.span.endOffset == raw.span.endOffset &&
+              !isListNestingRebuilt(prev) &&
               _rawTreeMatchesBlock(raw, prev)) {
             matchedPrevIdx = p;
           }
@@ -1716,6 +1769,7 @@ final class _InlineResolver {
           if (p >= 0 && carry.usedPrevMask[p] == 0) {
             final MarkdownBlockNode prev = carry.prevBlocks[p];
             if (prev.span.length == raw.span.length &&
+                !isListNestingRebuilt(prev) &&
                 _rawTreeMatchesBlock(raw, prev)) {
               matchedPrevIdx = p;
             }
@@ -1725,7 +1779,7 @@ final class _InlineResolver {
 
       if (matchedPrevIdx < 0) {
         _blockCreatedHeading = false;
-        out.add(_resolveBlockFresh(raw));
+        out.add(_finishTopLevel(raw, _resolveBlockFresh(raw)));
         if (_blockCreatedHeading) {
           _headingsStable = false;
         }
@@ -1749,10 +1803,13 @@ final class _InlineResolver {
         prevCheckedCursor = matchedPrevIdx + 1;
       }
       out.add(
-        _resolveBlock(
+        _finishTopLevel(
           raw,
-          isPrefixOutside ? prefixCarry : suffixCarry,
-          carry.prevBlocks[matchedPrevIdx],
+          _resolveBlock(
+            raw,
+            isPrefixOutside ? prefixCarry : suffixCarry,
+            carry.prevBlocks[matchedPrevIdx],
+          ),
         ),
       );
     }

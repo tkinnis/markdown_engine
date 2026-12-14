@@ -37,6 +37,15 @@ void main() {
     expect(reader.resolveInBackground, hasLength(1));
   });
 
+  test('the barrel exports the list nesting rule', () {
+    // Mutation: drop MarkdownListNesting from the barrel's show list.
+    expect(
+      const MarkdownOptions.github().listNesting,
+      MarkdownListNesting.github,
+    );
+    expect(MarkdownListNesting.values, hasLength(2));
+  });
+
   test('the barrel exports the link and image delegate types', () {
     // Mutation: drop MarkdownImageRefusal, MarkdownImageRequest,
     // MarkdownImageRequestBuilder or MarkdownLinkFilter from the show list.

@@ -9,6 +9,7 @@ import 'entities.dart';
 import 'frontmatter.dart';
 import 'html_block_parser.dart' show HtmlTokenProfile, htmlTokenProfileOf;
 import 'link_definitions.dart';
+import 'list_nesting.dart' show ListAncestry;
 import 'options.dart';
 import 'resumable_boundaries.dart';
 import 'security.dart'
@@ -143,8 +144,9 @@ final class Phase1Result {
 }
 
 /// Streaming-only metadata for the [RawList] ending `Phase1Result.blocks` when
-/// that list is the parser's trailing root child (`rootChildren.last`) and
-/// holds at least two items.
+/// that list is the parser's trailing root child (`rootChildren.last`),
+/// holds at least two items and holds no list GitHub's list nesting may move
+/// ([rawBlockMayHoistLists]).
 final class TrailingListMeta {
   TrailingListMeta({
     required this.list,
@@ -207,6 +209,16 @@ sealed class RawBlock {
   final SourceSpan span;
   final bool endsWithBlankLine;
 }
+
+/// The top-level raw blocks and footnote definitions that hold a list inside
+/// ten lists of its own kind.
+final Expando<bool> _rawMayHoistLists = Expando<bool>();
+
+/// Whether the top-level raw block or footnote definition [raw] holds a list
+/// inside ten lists of its own kind, so GitHub's list nesting may move it.
+/// Always false unless the parse ran under [MarkdownListNesting.github].
+@pragma('vm:prefer-inline')
+bool rawBlockMayHoistLists(RawBlock raw) => _rawMayHoistLists[raw] ?? false;
 
 /// The map from positions in a raw block's text to normalized-source offsets
 /// that [textStartRel] and [textSegs] record for a block spanning [span], or
@@ -1979,6 +1991,11 @@ sealed class _OpenBlock {
   /// source before the next top-level block opens.
   int blockCountAtClose = -1;
 
+  /// Whether a list inside this top-level block or footnote definition sits
+  /// inside ten lists of its own kind, so GitHub's list nesting may move it
+  /// ([rawBlockMayHoistLists]). Set only under [MarkdownListNesting.github].
+  bool mayHoistLists = false;
+
   bool get acceptsLines => false;
 
   /// The end this container had before the line that last continued it
@@ -2826,7 +2843,8 @@ final class _BlockEngine {
        _fencedMath = options.math && options.mathSyntax.readsGithubForms,
        _topLevelAlertsOnly =
            options.alerts &&
-           options.alertPlacement == MarkdownAlertPlacement.topLevel;
+           options.alertPlacement == MarkdownAlertPlacement.topLevel,
+       _githubListNesting = options.listNesting == MarkdownListNesting.github;
 
   String source;
   int lineCount;
@@ -2996,6 +3014,14 @@ final class _BlockEngine {
   /// Whether alerts are extracted from top-level blockquotes only
   /// ([MarkdownAlertPlacement.topLevel]).
   final bool _topLevelAlertsOnly;
+
+  /// Whether lists nest as GitHub draws them ([MarkdownListNesting.github]),
+  /// so a list open checks whether it is over-deep.
+  final bool _githubListNesting;
+
+  /// Whether a top-level block of this parse was marked
+  /// [rawBlockMayHoistLists].
+  bool _anyMayHoistLists = false;
 
   /// The options a definition body parses with: [options] without
   /// definition lists or frontmatter, and with alerts only where they may
@@ -3999,6 +4025,7 @@ final class _BlockEngine {
   }) {
     _idCountAfterLoop = _idCounter;
     _blockCountAfterLoop = _blockCount;
+    _anyMayHoistLists = false;
     final List<RawBlock> topBlocks = <RawBlock>[];
     final List<_OpenBlock> rootChildren = _root.children;
     Int32List? entryRoots;
@@ -4039,10 +4066,15 @@ final class _BlockEngine {
         }
         break;
       }
-      final RawBlock? built = _buildBlock(rootChildren[i], isTopLevel: true);
+      final _OpenBlock root = rootChildren[i];
+      final RawBlock? built = _buildBlock(root, isTopLevel: true);
       if (built != null) {
         if (entryRoots != null) {
           entryRoots[topBlocks.length] = i;
+        }
+        if (root.mayHoistLists) {
+          _rawMayHoistLists[built] = true;
+          _anyMayHoistLists = true;
         }
         topBlocks.add(built);
         if (built is RawHtmlBlock) {
@@ -4051,6 +4083,9 @@ final class _BlockEngine {
       }
     }
     final List<RawBlock> transformed = _postProcessBlocks(topBlocks);
+    if (_anyMayHoistLists && !identical(transformed, topBlocks)) {
+      _markTransformedMayHoist(topBlocks, transformed);
+    }
     if (entryRoots != null) {
       _fillBlockUse(topBlocks, entryRoots, transformed);
       _trailingListMeta = _buildTrailingListMeta(rootChildren, transformed);
@@ -4234,6 +4269,7 @@ final class _BlockEngine {
         transformed.last is! RawList ||
         rootChildren.isEmpty ||
         rootChildren.last is! _ListOpenBlock ||
+        rootChildren.last.mayHoistLists ||
         transformed.last.blockId != rootChildren.last.blockId) {
       return null;
     }
@@ -5017,6 +5053,9 @@ final class _BlockEngine {
       if (tipNow is _ListOpenBlock) {
         _closeTopBlock();
       }
+      if (_githubListNesting) {
+        _noteListNesting(ordered: _listOrdered);
+      }
       listBlock = _ListOpenBlock(
         blockId: _nextId(),
         startOffset: cursor.spanStartOffset,
@@ -5047,6 +5086,38 @@ final class _BlockEngine {
     }
     _addChild(itemBlock, cursor);
     return 1;
+  }
+
+  /// Marks the block an opening list belongs to as
+  /// [_OpenBlock.mayHoistLists] when the list, of the kind [ordered] names,
+  /// is over-deep: the innermost open footnote definition, counted as one
+  /// ordered list as GitHub draws footnotes, or else the top-level block.
+  /// The open-block stack is the list's ancestry.
+  @pragma('vm:never-inline')
+  void _noteListNesting({required bool ordered}) {
+    if (_stack.length < 2) {
+      return;
+    }
+    _OpenBlock host = _stack[1];
+    int ul = 0;
+    int ol = 0;
+    for (int d = 1; d < _stack.length; d++) {
+      final _OpenBlock open = _stack[d];
+      if (open is _ListOpenBlock) {
+        if (open.ordered) {
+          ol++;
+        } else {
+          ul++;
+        }
+      } else if (open is _FootnoteDefOpenBlock) {
+        host = open;
+        ul = ListAncestry.footnote.ul;
+        ol = ListAncestry.footnote.ol;
+      }
+    }
+    if (ListAncestry(ul, ol).overDeep(ordered: ordered)) {
+      host.mayHoistLists = true;
+    }
   }
 
   bool _tryOpenFencedCode(
@@ -6874,13 +6945,17 @@ final class _BlockEngine {
         final Map<String, RawFootnoteDef> fnDefs = (_footnoteDefs ??=
             <String, RawFootnoteDef>{});
         if (!fnDefs.containsKey(key)) {
-          fnDefs[key] = RawFootnoteDef(
+          final RawFootnoteDef def = RawFootnoteDef(
             blockId: block.blockId,
             span: span,
             label: key,
             children: children,
             endsWithBlankLine: block.endsWithBlank,
           );
+          if (block.mayHoistLists) {
+            _rawMayHoistLists[def] = true;
+          }
+          fnDefs[key] = def;
         }
       }
       return null;
@@ -6958,6 +7033,22 @@ final class _BlockEngine {
       text: remaining.length == 1 ? remaining.first : remaining.join('\n'),
       keptLines: Int32List.fromList(keptRanges!),
     );
+  }
+
+  /// Marks every block of [transformed] that is not one of [built] as
+  /// [rawBlockMayHoistLists]: a block the top-level folds made may hold a
+  /// marked block's lists.
+  void _markTransformedMayHoist(
+    List<RawBlock> built,
+    List<RawBlock> transformed,
+  ) {
+    final Set<RawBlock> kept = Set<RawBlock>.identity()..addAll(built);
+    for (int i = 0; i < transformed.length; i++) {
+      final RawBlock block = transformed[i];
+      if (!kept.contains(block)) {
+        _rawMayHoistLists[block] = true;
+      }
+    }
   }
 
   List<RawBlock> _postProcessBlocks(List<RawBlock> blocks) {

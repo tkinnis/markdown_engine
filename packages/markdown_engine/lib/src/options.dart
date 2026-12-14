@@ -139,6 +139,23 @@ enum MarkdownHtmlTagSet {
   engine,
 }
 
+/// How lists nested inside lists are drawn.
+enum MarkdownListNesting {
+  /// Every list nests where it is written.
+  asWritten,
+
+  /// Lists nest as GitHub draws them: a bullet list inside ten bullet lists,
+  /// or an ordered list inside ten ordered lists, does not nest any deeper.
+  /// When its parent is a list item, its items join the list that holds that
+  /// item, right after it, taking that list's kind and numbering, and the
+  /// item's later blocks join the last of them; elsewhere it stays in place
+  /// and holds the items of the lists below it. Bullet and ordered lists are
+  /// counted separately; block quotes, alerts and disclosures do not reset
+  /// the count, and a footnote definition counts as one ordered list. The
+  /// limit is ten lists of one kind.
+  github,
+}
+
 /// Which GitHub rendering surface [MarkdownOptions.resolveHtml] follows where
 /// GitHub's repository file view and its comments render raw HTML differently.
 ///
@@ -188,6 +205,7 @@ final class MarkdownOptions {
     this.resolveHtml = false,
     this.htmlTagSet = MarkdownHtmlTagSet.github,
     this.githubSurface = MarkdownGithubSurface.fileView,
+    this.listNesting = MarkdownListNesting.asWritten,
     this.sanitizeHtml = false,
     this.sanitizeUrls = true,
     this.collapseNestedStrong = false,
@@ -219,6 +237,7 @@ final class MarkdownOptions {
     this.resolveHtml = false,
     this.htmlTagSet = MarkdownHtmlTagSet.github,
     this.githubSurface = MarkdownGithubSurface.fileView,
+    this.listNesting = MarkdownListNesting.asWritten,
     this.sanitizeHtml = false,
     this.sanitizeUrls = true,
     this.collapseNestedStrong = false,
@@ -291,6 +310,7 @@ final class MarkdownOptions {
     this.resolveHtml = false,
     this.htmlTagSet = MarkdownHtmlTagSet.github,
     this.githubSurface = MarkdownGithubSurface.fileView,
+    this.listNesting = MarkdownListNesting.asWritten,
     this.sanitizeHtml = false,
     this.sanitizeUrls = true,
     this.collapseNestedStrong = false,
@@ -327,6 +347,7 @@ final class MarkdownOptions {
     this.resolveHtml = false,
     this.htmlTagSet = MarkdownHtmlTagSet.github,
     this.githubSurface = MarkdownGithubSurface.fileView,
+    this.listNesting = MarkdownListNesting.asWritten,
     this.sanitizeHtml = false,
     this.sanitizeUrls = true,
     this.collapseNestedStrong = false,
@@ -418,6 +439,7 @@ final class MarkdownOptions {
        resolveHtml = true,
        htmlTagSet = MarkdownHtmlTagSet.github,
        githubSurface = MarkdownGithubSurface.fileView,
+       listNesting = MarkdownListNesting.github,
        sanitizeHtml = true,
        sanitizeUrls = true,
        collapseNestedStrong = false,
@@ -467,6 +489,7 @@ final class MarkdownOptions {
        resolveHtml = true,
        htmlTagSet = MarkdownHtmlTagSet.github,
        githubSurface = MarkdownGithubSurface.comment,
+       listNesting = MarkdownListNesting.github,
        sanitizeHtml = true,
        sanitizeUrls = true,
        collapseNestedStrong = false,
@@ -607,6 +630,16 @@ final class MarkdownOptions {
   /// frontmatter, which also differ between the two, are their own options.
   final MarkdownGithubSurface githubSurface;
 
+  /// How a list nested inside lists is drawn: as written, or as GitHub draws
+  /// a list inside ten lists of its own kind ([MarkdownListNesting.github]).
+  ///
+  /// [MarkdownOptions.github] and [MarkdownOptions.githubComment] select
+  /// [MarkdownListNesting.github]; every other preset keeps
+  /// [MarkdownListNesting.asWritten]. The rule applies to the AST and to the
+  /// HTML export written from it. Nesting past [maxNestingDepth] reads as
+  /// text under either rule.
+  final MarkdownListNesting listNesting;
+
   /// Strips or escapes unsafe raw HTML elements and event-handler attributes.
   final bool sanitizeHtml;
 
@@ -707,6 +740,7 @@ final class MarkdownOptions {
     bool? resolveHtml,
     MarkdownHtmlTagSet? htmlTagSet,
     MarkdownGithubSurface? githubSurface,
+    MarkdownListNesting? listNesting,
     bool? sanitizeHtml,
     bool? sanitizeUrls,
     bool? collapseNestedStrong,
@@ -750,6 +784,7 @@ final class MarkdownOptions {
       resolveHtml: resolveHtml ?? this.resolveHtml,
       htmlTagSet: htmlTagSet ?? this.htmlTagSet,
       githubSurface: githubSurface ?? this.githubSurface,
+      listNesting: listNesting ?? this.listNesting,
       sanitizeHtml: sanitizeHtml ?? this.sanitizeHtml,
       sanitizeUrls: sanitizeUrls ?? this.sanitizeUrls,
       collapseNestedStrong: collapseNestedStrong ?? this.collapseNestedStrong,
@@ -799,6 +834,7 @@ final class MarkdownOptions {
           resolveHtml == other.resolveHtml &&
           htmlTagSet == other.htmlTagSet &&
           githubSurface == other.githubSurface &&
+          listNesting == other.listNesting &&
           sanitizeHtml == other.sanitizeHtml &&
           sanitizeUrls == other.sanitizeUrls &&
           collapseNestedStrong == other.collapseNestedStrong &&
@@ -843,6 +879,7 @@ final class MarkdownOptions {
     resolveHtml,
     htmlTagSet,
     githubSurface,
+    listNesting,
     sanitizeHtml,
     sanitizeUrls,
     collapseNestedStrong,
@@ -890,6 +927,7 @@ final class MarkdownOptions {
       'resolveHtml: $resolveHtml, '
       'htmlTagSet: $htmlTagSet, '
       'githubSurface: $githubSurface, '
+      'listNesting: $listNesting, '
       'sanitizeHtml: $sanitizeHtml, '
       'sanitizeUrls: $sanitizeUrls, '
       'collapseNestedStrong: $collapseNestedStrong, '

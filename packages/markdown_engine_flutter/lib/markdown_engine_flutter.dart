@@ -31,6 +31,7 @@ export 'package:markdown_engine/markdown_engine.dart'
         MarkdownGithubSurface,
         MarkdownHtmlTagSet,
         MarkdownInlineNode,
+        MarkdownListNesting,
         MarkdownMathSyntax,
         MarkdownOptions,
         MarkdownOutlineItem,

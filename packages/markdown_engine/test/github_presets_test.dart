@@ -41,6 +41,7 @@ const MarkdownOptions _expectedGithub = MarkdownOptions(
   resolveHtml: true,
   htmlTagSet: MarkdownHtmlTagSet.github,
   githubSurface: MarkdownGithubSurface.fileView,
+  listNesting: MarkdownListNesting.github,
   sanitizeHtml: true,
   sanitizeUrls: true,
   collapseNestedStrong: false,
@@ -153,6 +154,8 @@ _oneFieldChanged = <String, MarkdownOptions Function(MarkdownOptions)>{
   'githubSurface': (MarkdownOptions o) => o.copyWith(
     githubSurface: _next(MarkdownGithubSurface.values, o.githubSurface),
   ),
+  'listNesting': (MarkdownOptions o) =>
+      o.copyWith(listNesting: _next(MarkdownListNesting.values, o.listNesting)),
   'sanitizeHtml': (MarkdownOptions o) =>
       o.copyWith(sanitizeHtml: !o.sanitizeHtml),
   'sanitizeUrls': (MarkdownOptions o) =>

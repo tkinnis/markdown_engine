@@ -14,11 +14,16 @@ import 'html_tree_dump.dart';
 /// The tree of a GitHub rendering: [renderedHtml], an excerpt of what
 /// GitHub wrote (its decorations kept), normalised as the corpus compares
 /// it ([normalizeGithubHtmlForComparison], which drops the decorations and
-/// trims the edges) and built under the specification's builder row, the
+/// trims the edges, keeping the white space around list items that a tree
+/// holds as text) and built under the specification's builder row, the
 /// tree a browser reads from it.
 HtmlTree githubRenderingTree(String renderedHtml, {String mode = 'file'}) =>
     buildHtmlTree(
-      normalizeGithubHtmlForComparison(renderedHtml, mode: mode),
+      normalizeGithubHtmlForComparison(
+        renderedHtml,
+        mode: mode,
+        keepListItemWhiteSpace: true,
+      ),
       profile: HtmlTokenProfile.html5,
       gfmTagFilter: false,
       facts: HtmlBuilderFacts.specification,
