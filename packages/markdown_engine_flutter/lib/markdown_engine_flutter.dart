@@ -55,6 +55,7 @@ export 'src/block_decorations.dart'
         MarkdownBlockDecorations;
 export 'src/block_scope.dart' show MarkdownBlockScope;
 export 'src/built_in_renderers.dart' show MarkdownBuiltInRenderers;
+export 'src/code_tab_stops.dart' show applyMarkdownCodeTabStops;
 export 'src/controller.dart'
     show
         MarkdownBlockRange,

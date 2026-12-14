@@ -54,6 +54,17 @@ import 'package:markdown_engine/src/unicode_bidi.dart'
         neutralContextDirection,
         neutralContextEuropeanNumber;
 
+import 'code_tab_stops.dart'
+    show
+        applyMarkdownCodeTabStops,
+        codeTabStopsAlignsLeft,
+        codeTabStopsClearWidth,
+        codeTabStopsInsetsLines,
+        codeTabStopsMinIntrinsicWidth,
+        codeTabStopsReach,
+        codeTabStopsReachWidth,
+        codeTabStopsReachesPast,
+        layoutCodeTabStopsText;
 import 'find_highlight.dart';
 import 'row_repaint.dart'
     show DirectAlphabeticBaselineBox, paintInsideHorizontalScroll;
@@ -464,6 +475,86 @@ final class _SafeRenderParagraph extends RenderParagraph
   bool _needsLayoutFlag = true;
   VoidCallback? onDidLayout;
   InlineSpan? _highlightBase;
+
+  /// Whether the paragraph is laid out wide enough for each line of its code
+  /// text, as `codeTabStopsLayoutWidth` gives the width.
+  bool get codeTabStops => _codeTabStops;
+  bool _codeTabStops = false;
+  set codeTabStops(bool value) {
+    if (_codeTabStops == value) {
+      return;
+    }
+    _codeTabStops = value;
+    markNeedsLayout();
+  }
+
+  /// The width this layout lays its text out at, from
+  /// `codeTabStopsReachWidth` or `codeTabStopsClearWidth`, or null for the
+  /// width the constraints give.
+  double? _codeTabStopsWidth;
+
+  /// Whether the text is laid out at [_codeTabStopsWidth] as a finite width,
+  /// which lines aligned to the right or the centre need, since a line that
+  /// fills a paragraph laid out at its own width keeps its inset.
+  bool _codeTabStopsFinite = false;
+
+  /// Whether this layout reads its own text layout, which it completed
+  /// before the read.
+  bool _readingCodeTabStopsLayout = false;
+
+  /// Whether an intrinsic height is being measured, at a width of its own, so
+  /// [softWrap] is the given one.
+  bool _measuringAtOtherConstraints = false;
+
+  /// The painter that measures the intrinsic widths and the dry layout of a
+  /// paragraph whose layout [codeTabStops] widens.
+  TextPainter? _codeTabStopsProbe;
+
+  /// The constraints the text is laid out at: the given ones, with both
+  /// widths [_codeTabStopsWidth] when the layout sets the paragraph's width
+  /// for its lines.
+  @override
+  BoxConstraints get constraints {
+    final BoxConstraints given = super.constraints;
+    final double? width = _codeTabStopsWidth;
+    return width == null
+        ? given
+        : BoxConstraints(
+            minWidth: width,
+            maxWidth: width,
+            minHeight: given.minHeight,
+            maxHeight: given.maxHeight,
+          );
+  }
+
+  /// Whether the text wraps at the width of [constraints]: as given, and also
+  /// while the layout lays lines aligned to the right or the centre out at a
+  /// finite width no line fills, at which no line wraps.
+  @override
+  bool get softWrap =>
+      super.softWrap || (_codeTabStopsFinite && !_measuringAtOtherConstraints);
+
+  T _atOtherConstraints<T>(T Function() measure) {
+    final bool outer = _measuringAtOtherConstraints;
+    _measuringAtOtherConstraints = true;
+    try {
+      return measure();
+    } finally {
+      _measuringAtOtherConstraints = outer;
+    }
+  }
+
+  @override
+  double computeMinIntrinsicHeight(double width) =>
+      _atOtherConstraints(() => super.computeMinIntrinsicHeight(width));
+
+  @override
+  double computeMaxIntrinsicHeight(double width) =>
+      _atOtherConstraints(() => super.computeMaxIntrinsicHeight(width));
+
+  @override
+  bool get debugNeedsLayout =>
+      !_readingCodeTabStopsLayout && super.debugNeedsLayout;
   List<int>? _remappedPlaceholderOffsets;
   List<ui.TextBox>? _remappedPlaceholderBoxes;
 
@@ -665,6 +756,8 @@ final class _SafeRenderParagraph extends RenderParagraph
     _needsLayoutFlag = true;
     _remappedPlaceholderOffsets = null;
     _remappedPlaceholderBoxes = null;
+    _codeTabStopsWidth = null;
+    _codeTabStopsFinite = false;
     super.markNeedsLayout();
   }
 
@@ -888,6 +981,165 @@ final class _SafeRenderParagraph extends RenderParagraph
 
   @override
   void performLayout() {
+    _codeTabStopsWidth = null;
+    _codeTabStopsFinite = false;
+    if (!_codeTabStops || !codeTabStopsInsetsLines(text)) {
+      _layoutParagraph();
+    } else if (codeTabStopsAlignsLeft(textAlign, textDirection)) {
+      _layoutParagraph();
+      final BoxConstraints given = super.constraints;
+      final double? width = _readCodeTabStopsLayout(
+        () => codeTabStopsReachWidth(
+          text,
+          boxes: getBoxesForSelection,
+          width: size.width,
+          minWidth: given.minWidth,
+          maxWidth: given.maxWidth,
+        ),
+      );
+      if (width != null) {
+        _codeTabStopsWidth = width;
+        _layoutParagraph();
+      }
+    } else {
+      _layoutClearOfInsets();
+    }
+    _needsLayoutFlag = false;
+    onDidLayout?.call();
+  }
+
+  /// Lays out lines aligned to the right or the centre that do not wrap at
+  /// `codeTabStopsClearWidth`, so no line fills the paragraph and keeps its
+  /// inset.
+  void _layoutClearOfInsets() {
+    final BoxConstraints given = super.constraints;
+    if ((super.softWrap || overflow == TextOverflow.ellipsis) &&
+        given.maxWidth.isFinite) {
+      _layoutParagraph();
+      return;
+    }
+    final double extent = super.computeMaxIntrinsicWidth(double.infinity);
+    final double? width = codeTabStopsClearWidth(
+      lineExtent: extent,
+      minWidth: given.minWidth,
+      maxWidth: given.maxWidth,
+    );
+    _codeTabStopsWidth = width;
+    _codeTabStopsFinite = width != null;
+    _layoutParagraph();
+    if (width == null ||
+        !_readCodeTabStopsLayout(
+          () => codeTabStopsReachesPast(
+            codeTabStopsReach(text, getBoxesForSelection),
+            size.width,
+          ),
+        )) {
+      return;
+    }
+    // The text layout keeps a layout made at the widest line's width for any
+    // wider width, inset included; one at half that width breaks its lines
+    // again.
+    _codeTabStopsWidth = extent / 2;
+    _readCodeTabStopsLayout(
+      () => getBoxesForSelection(const TextSelection.collapsed(offset: 0)),
+    );
+    _codeTabStopsWidth = width;
+    _layoutParagraph();
+  }
+
+  /// Runs [read] on the text layout this layout has just made.
+  T _readCodeTabStopsLayout<T>(T Function() read) {
+    _readingCodeTabStopsLayout = true;
+    try {
+      return read();
+    } finally {
+      _readingCodeTabStopsLayout = false;
+    }
+  }
+
+  /// [_codeTabStopsProbe], configured as this paragraph's text, or null when
+  /// [codeTabStops] is off or no line of the text is inset.
+  TextPainter? _codeTabStopsPainter() {
+    if (!_codeTabStops || !codeTabStopsInsetsLines(text)) {
+      return null;
+    }
+    return (_codeTabStopsProbe ??= TextPainter())
+      ..text = text
+      ..textAlign = textAlign
+      ..textDirection = textDirection
+      ..textScaler = textScaler
+      ..maxLines = maxLines
+      ..ellipsis = overflow == TextOverflow.ellipsis ? '\u2026' : null
+      ..locale = locale
+      ..strutStyle = strutStyle
+      ..textWidthBasis = textWidthBasis
+      ..textHeightBehavior = textHeightBehavior;
+  }
+
+  @override
+  double computeMaxIntrinsicWidth(double height) {
+    final double width = super.computeMaxIntrinsicWidth(height);
+    final TextPainter? probe = _codeTabStopsPainter();
+    if (probe == null) {
+      return width;
+    }
+    probe.setPlaceholderDimensions(
+      layoutInlineChildren(
+        double.infinity,
+        (RenderBox child, BoxConstraints constraints) =>
+            Size(child.getMaxIntrinsicWidth(double.infinity), 0.0),
+        ChildLayoutHelper.getDryBaseline,
+      ),
+    );
+    layoutCodeTabStopsText(probe, lineExtent: () => width);
+    return math.max(width, probe.width);
+  }
+
+  @override
+  double computeMinIntrinsicWidth(double height) {
+    final double width = super.computeMinIntrinsicWidth(height);
+    final TextPainter? probe = _codeTabStopsPainter();
+    if (probe == null) {
+      return width;
+    }
+    probe.setPlaceholderDimensions(
+      layoutInlineChildren(
+        double.infinity,
+        (RenderBox child, BoxConstraints constraints) =>
+            Size(child.getMinIntrinsicWidth(double.infinity), 0.0),
+        ChildLayoutHelper.getDryBaseline,
+      ),
+    );
+    return codeTabStopsMinIntrinsicWidth(probe, width);
+  }
+
+  @override
+  @protected
+  Size computeDryLayout(covariant BoxConstraints constraints) {
+    final TextPainter? probe = _codeTabStopsPainter();
+    if (probe == null) {
+      return super.computeDryLayout(constraints);
+    }
+    probe.setPlaceholderDimensions(
+      layoutInlineChildren(
+        constraints.maxWidth,
+        ChildLayoutHelper.dryLayoutChild,
+        ChildLayoutHelper.getDryBaseline,
+      ),
+    );
+    layoutCodeTabStopsText(
+      probe,
+      minWidth: constraints.minWidth,
+      maxWidth: super.softWrap || overflow == TextOverflow.ellipsis
+          ? constraints.maxWidth
+          : double.infinity,
+      lineExtent: () => super.computeMaxIntrinsicWidth(double.infinity),
+    );
+    return constraints.constrain(probe.size);
+  }
+
+  /// Lays the paragraph and its inline children out at [constraints].
+  void _layoutParagraph() {
     _remappedPlaceholderOffsets = null;
     _remappedPlaceholderBoxes = null;
     _activeRtlPermutation = null;
@@ -938,8 +1190,6 @@ final class _SafeRenderParagraph extends RenderParagraph
       _activeRtlLogicalDims = null;
       _activeRtlPlaceholderOffsets = null;
     }
-    _needsLayoutFlag = false;
-    onDidLayout?.call();
   }
 
   /// Computes the neighbour-derived permutation σ mapping each logical inline
@@ -1356,6 +1606,8 @@ final class _SafeRenderParagraph extends RenderParagraph
 
   @override
   void dispose() {
+    _codeTabStopsProbe?.dispose();
+    _codeTabStopsProbe = null;
     onDidLayout = null;
     onHighlightDropped = null;
     _remappedPlaceholderOffsets = null;
@@ -2305,29 +2557,37 @@ final class _SafeRichText extends RichText {
     super.textHeightBehavior,
     super.selectionRegistrar,
     super.selectionColor,
+    this.codeTabStops = false,
     this.onDidLayout,
   }) : super(text: _wrapMixedAlignmentWidgetSpans(text));
 
   final VoidCallback? onDidLayout;
 
+  /// Whether the paragraph is laid out wide enough for each line of code text
+  /// that the layout insets (see `codeTabStopsInsetsLines`).
+  final bool codeTabStops;
+
   @override
   _SafeRenderParagraph createRenderObject(BuildContext context) {
     assert(textDirection != null || debugCheckHasDirectionality(context));
-    final _SafeRenderParagraph renderObject = _SafeRenderParagraph(
-      text,
-      textAlign: textAlign,
-      textDirection: textDirection ?? Directionality.of(context),
-      softWrap: softWrap,
-      overflow: overflow,
-      textScaler: textScaler,
-      maxLines: maxLines,
-      strutStyle: strutStyle,
-      textWidthBasis: textWidthBasis,
-      textHeightBehavior: textHeightBehavior,
-      locale: locale ?? Localizations.maybeLocaleOf(context),
-      registrar: selectionRegistrar,
-      selectionColor: selectionColor,
-    )..onDidLayout = onDidLayout;
+    final _SafeRenderParagraph renderObject =
+        _SafeRenderParagraph(
+            text,
+            textAlign: textAlign,
+            textDirection: textDirection ?? Directionality.of(context),
+            softWrap: softWrap,
+            overflow: overflow,
+            textScaler: textScaler,
+            maxLines: maxLines,
+            strutStyle: strutStyle,
+            textWidthBasis: textWidthBasis,
+            textHeightBehavior: textHeightBehavior,
+            locale: locale ?? Localizations.maybeLocaleOf(context),
+            registrar: selectionRegistrar,
+            selectionColor: selectionColor,
+          )
+          ..onDidLayout = onDidLayout
+          ..codeTabStops = codeTabStops;
     super.updateRenderObject(context, renderObject);
     return renderObject;
   }
@@ -2336,7 +2596,9 @@ final class _SafeRichText extends RichText {
   void updateRenderObject(BuildContext context, RenderParagraph renderObject) {
     super.updateRenderObject(context, renderObject);
     if (renderObject is _SafeRenderParagraph) {
-      renderObject.onDidLayout = onDidLayout;
+      renderObject
+        ..onDidLayout = onDidLayout
+        ..codeTabStops = codeTabStops;
     }
   }
 }
@@ -2384,6 +2646,7 @@ final class MarkdownRichText extends Text {
     super.textWidthBasis,
     super.textHeightBehavior,
     super.selectionColor,
+    this.codeTabStops = false,
   });
 
   /// Creates a layout-safe selectable text widget with an [InlineSpan] tree.
@@ -2415,7 +2678,24 @@ final class MarkdownRichText extends Text {
     super.textWidthBasis,
     super.textHeightBehavior,
     super.selectionColor,
+    this.codeTabStops = false,
   }) : super.rich();
+
+  /// Whether each tab in the text draws to the next stop of eight space
+  /// advances, as code text does in a browser (`tab-size: 8`).
+  ///
+  /// When true, [build] passes its span to `applyMarkdownCodeTabStops` after
+  /// merging the [MediaQuery] text-spacing overrides into it, with the
+  /// resolved text scaler, direction ([textDirection], else the ambient
+  /// [Directionality], else left-to-right) and alignment. This is the one
+  /// place the two meet in this order, since an override merged after the tab
+  /// stops would replace each tab's letter spacing; a builder that lays its
+  /// code text out through [MarkdownRichText] sets this flag and does not call
+  /// the function itself. The text keeps its tab characters. The paragraph is laid out at
+  /// a width that holds each line the layout insets by half its first
+  /// character's letter spacing, such as a line that starts with a tab, in its
+  /// layout, its intrinsic widths and its dry layout. Defaults to false.
+  final bool codeTabStops;
 
   @override
   Widget build(BuildContext context) {
@@ -2435,7 +2715,7 @@ final class MarkdownRichText extends Text {
       context,
     );
     final double? wordSpacing = MediaQuery.maybeWordSpacingOverrideOf(context);
-    final TextSpan effectiveTextSpan = _applyTextSpacingOverrides(
+    final TextSpan spacedTextSpan = _applyTextSpacingOverrides(
       lineHeightScaleFactor: lineHeightScaleFactor,
       letterSpacing: letterSpacing,
       wordSpacing: wordSpacing,
@@ -2462,6 +2742,17 @@ final class MarkdownRichText extends Text {
     };
     final TextAlign resolvedTextAlign =
         textAlign ?? defaultTextStyle.textAlign ?? TextAlign.start;
+    final TextSpan effectiveTextSpan = codeTabStops
+        ? applyMarkdownCodeTabStops(
+            spacedTextSpan,
+            textScaler: resolvedTextScaler,
+            textDirection:
+                textDirection ??
+                Directionality.maybeOf(context) ??
+                TextDirection.ltr,
+            textAlign: resolvedTextAlign,
+          )
+        : spacedTextSpan;
     final bool resolvedSoftWrap = softWrap ?? defaultTextStyle.softWrap;
     final TextOverflow resolvedOverflow =
         overflow ?? effectiveTextStyle?.overflow ?? defaultTextStyle.overflow;
@@ -2495,6 +2786,7 @@ final class MarkdownRichText extends Text {
           textWidthBasis: resolvedTextWidthBasis,
           textHeightBehavior: resolvedTextHeightBehavior,
           selectionColor: resolvedSelectionColor,
+          codeTabStops: codeTabStops,
           text: effectiveTextSpan,
         ),
       );
@@ -2511,6 +2803,7 @@ final class MarkdownRichText extends Text {
         textWidthBasis: resolvedTextWidthBasis,
         textHeightBehavior: resolvedTextHeightBehavior,
         selectionColor: resolvedSelectionColor,
+        codeTabStops: codeTabStops,
         text: effectiveTextSpan,
       );
     }
@@ -2543,6 +2836,7 @@ final class _SafeSelectableTextContainer extends StatefulWidget {
     required this.textWidthBasis,
     this.textHeightBehavior,
     required this.selectionColor,
+    this.codeTabStops = false,
   });
 
   final TextSpan text;
@@ -2557,6 +2851,7 @@ final class _SafeSelectableTextContainer extends StatefulWidget {
   final TextWidthBasis textWidthBasis;
   final ui.TextHeightBehavior? textHeightBehavior;
   final Color selectionColor;
+  final bool codeTabStops;
 
   @override
   State<_SafeSelectableTextContainer> createState() =>
@@ -2597,6 +2892,7 @@ final class _SafeSelectableTextContainerState
         textWidthBasis: widget.textWidthBasis,
         textHeightBehavior: widget.textHeightBehavior,
         selectionColor: widget.selectionColor,
+        codeTabStops: widget.codeTabStops,
         text: widget.text,
         onDidLayout: _selectionDelegate._handleParagraphDidLayout,
       ),
@@ -2619,6 +2915,7 @@ final class _SafeRichTextScope extends StatelessWidget {
     required this.textWidthBasis,
     this.textHeightBehavior,
     required this.selectionColor,
+    this.codeTabStops = false,
     this.onDidLayout,
   });
 
@@ -2635,6 +2932,7 @@ final class _SafeRichTextScope extends StatelessWidget {
   final TextWidthBasis textWidthBasis;
   final ui.TextHeightBehavior? textHeightBehavior;
   final Color selectionColor;
+  final bool codeTabStops;
   final VoidCallback? onDidLayout;
 
   @override
@@ -2654,6 +2952,7 @@ final class _SafeRichTextScope extends StatelessWidget {
       textHeightBehavior: textHeightBehavior,
       selectionRegistrar: registrar,
       selectionColor: selectionColor,
+      codeTabStops: codeTabStops,
       text: text,
       onDidLayout: onDidLayout,
     );
