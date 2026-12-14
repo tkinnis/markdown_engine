@@ -63,9 +63,16 @@ String _documentWithControls(Random random, int length) {
     '\u000C',
     '\u0001',
     '\u000B',
+    '\u000E',
     '\u001F',
+    '!',
+    '%',
+    "'",
+    '~',
     '\u007F',
+    '\u0080',
     '\u0085',
+    '\u009F',
     '\u00A0',
     'é',
     '中',
@@ -120,6 +127,54 @@ void main() {
       }
       expect(found, greaterThan(500));
       expect(none, greaterThan(500));
+    });
+
+    test('finds a site at every code unit exactly where the site rule '
+        'begins one, from the start and from an offset', () {
+      // Mutations: miss a C1 code unit or U+007F above `&`, take a code unit
+      // between the space and `&` for a site, miss a C0 control, or skip the
+      // reference test at `&`.
+      int found = 0;
+      for (int cu = 0; cu <= 0xFFFF; cu++) {
+        final String unit = String.fromCharCode(cu);
+        for (final String s in <String>[
+          'a #\n$unit b',
+          'a #\n$unit#1; b',
+          'a #\n${unit}x\u0085',
+        ]) {
+          for (final int? start in <int?>[null, 2]) {
+            final ({
+              ({List<int> ranges, int lineCount}) split,
+              int controlSite,
+            })?
+            searched = debugTrySplitCleanFindingControlSite(
+              s,
+              startOffset: start,
+            );
+            final ({List<int> ranges, int lineCount})? plain =
+                debugTrySplitCleanNormalizedLines(s, startOffset: start);
+            final String reason = 'U+${cu.toRadixString(16)} in ${s.codeUnits}';
+            if (plain == null) {
+              expect(searched, isNull, reason: reason);
+              continue;
+            }
+            expect(_pairs(searched!.split), _pairs(plain), reason: reason);
+            final int expected = firstGithubControlSite(
+              s,
+              start ?? 0,
+              s.length,
+            );
+            expect(searched.controlSite, expected, reason: reason);
+            if (expected == 4) {
+              found++;
+            }
+          }
+        }
+      }
+      // Each of the 60 controls GitHub writes as U+FFFD begins a site at
+      // offset 4 in all three documents from both starts, and `&` does in the
+      // second document from both starts.
+      expect(found, 60 * 6 + 2);
     });
 
     test('returns null for a carriage return or NUL, as the plain split', () {

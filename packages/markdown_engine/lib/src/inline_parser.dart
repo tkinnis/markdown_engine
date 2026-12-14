@@ -1268,14 +1268,13 @@ final class _InlineResolver {
   /// document holds none; otherwise [text] itself.
   @pragma('vm:prefer-inline')
   String _finalText(String text) =>
-      options.resolveHtml ? _replaceControlsUnlessFree(text) : text;
+      options.resolveHtml && !_controlFree ? _replaceControls(text) : text;
 
-  /// [text] with the control replacement, or [text] itself when
-  /// [_controlFree] says the document holds no control site. Kept out of
-  /// line, so each inlined [_finalText] tests `resolveHtml` alone.
+  /// [text] with the control replacement. Kept out of line, so each inlined
+  /// [_finalText] makes its two tests in place and calls out only for a
+  /// document that holds a control site.
   @pragma('vm:never-inline')
-  String _replaceControlsUnlessFree(String text) =>
-      _controlFree ? text : replaceGithubControlCharacters(text);
+  String _replaceControls(String text) => replaceGithubControlCharacters(text);
 
   /// Whether the document being resolved has no control site
   /// ([Phase1Result.githubControlSite] is -1), which leaves no final text

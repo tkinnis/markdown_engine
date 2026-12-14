@@ -680,9 +680,10 @@ Phase1Result parseBlocks(
       srcLen >= bom + 3 &&
       (firstAfterBom == 0x2D || firstAfterBom == 0x2B);
 
-  // The control site is read by the line split of a clean source, which
-  // already reads every code unit; a source the split cannot take as it is
-  // records 0, and its texts take the control replacement.
+  // The control site is read in the one pass that splits a clean source
+  // into lines, a loop of its own that the plain split does not share; a
+  // source the split cannot take as it is records 0, and its texts take the
+  // control replacement.
   final _ControlSiteSearch? controls =
       findGithubControlSite && options.resolveHtml
       ? _ControlSiteSearch()
@@ -1374,7 +1375,7 @@ bool _isCleanLfPrefix(String source, int end) {
 ({Int32List ranges, int lineCount})? _trySplitCleanFindingControlSite(
   String source,
   _ControlSiteSearch controls,
-) => _trySplitCleanNormalizedLinesFrom(source, 0, controls: controls);
+) => _trySplitCleanFindingControlSiteInline(source, 0, controls);
 
 /// [_trySplitCleanFindingControlSite] from [startOffset].
 @pragma('vm:never-inline')
@@ -1382,25 +1383,27 @@ bool _isCleanLfPrefix(String source, int end) {
   String source,
   int startOffset,
   _ControlSiteSearch controls,
-) => _trySplitCleanNormalizedLinesFrom(source, startOffset, controls: controls);
+) => _trySplitCleanFindingControlSiteInline(source, startOffset, controls);
 
-/// Splits [source] from [startOffset] to its end into line ranges, or returns
-/// null when that part holds a carriage return or NUL.
+/// Splits [source] from [startOffset] to its end into line ranges as
+/// [_trySplitCleanNormalizedLinesFrom] does, and in the same reading of each
+/// code unit finds the first control site from [startOffset] on
+/// ([beginsGithubControlSite]), which it puts in [controls] when the split
+/// succeeds; [controls] keeps -1 when there is none.
 ///
-/// Each line is a `(start, end)` pair of offsets into [source], `end`
-/// excluding the line feed. Throws a [RangeError] when [startOffset] is
-/// negative; a [startOffset] at or past the end gives no lines.
-///
-/// With [controls], the same reading of each code unit finds the first
-/// control site from [startOffset] on ([beginsGithubControlSite]) and puts
-/// it in [controls] when the split succeeds. A split that does not search
-/// leaves [controls] out, so its inlined loop tests nothing more.
+/// Its loop is its own, so a split that does not search keeps a loop that
+/// tests nothing more than line ends. Here a code unit above `&` begins a
+/// site only as a delete or C1 control ([isGithubReplacedDeleteOrC1Control]),
+/// so printable ASCII past `&` takes two comparisons and the space one more.
+/// Every other code unit takes the line-end tests and then, until a site is
+/// found, the C0 test ([isGithubReplacedC0Control]) or at `&` the reference
+/// test ([referencesGithubControl]).
 @pragma('vm:prefer-inline')
-({Int32List ranges, int lineCount})? _trySplitCleanNormalizedLinesFrom(
+({Int32List ranges, int lineCount})? _trySplitCleanFindingControlSiteInline(
   String source,
-  int startOffset, {
-  _ControlSiteSearch? controls,
-}) {
+  int startOffset,
+  _ControlSiteSearch controls,
+) {
   final int len = source.length;
   if (startOffset < 0) {
     throw RangeError.range(startOffset, 0, len, 'startOffset');
@@ -1422,16 +1425,14 @@ bool _isCleanLfPrefix(String source, int end) {
   int site = -1;
   for (int i = startOffset; i < len; i++) {
     final int cu = source.codeUnitAt(i);
-    // A search takes every code unit up to `&` down the line-end tests
-    // below, and above it tests only for a delete or C1 control: printable
-    // ASCII past `&` begins no control site ([beginsGithubControlSite]).
-    if (cu > (controls == null ? 0x0D : 0x26)) {
-      if (controls == null ||
-          !isGithubReplacedDeleteOrC1Control(cu) ||
-          site >= 0) {
+    if (cu > 0x26) {
+      if (!isGithubReplacedDeleteOrC1Control(cu) || site >= 0) {
         continue;
       }
       site = i;
+      continue;
+    }
+    if (cu == 0x20) {
       continue;
     }
     if (cu == 0x0A) {
@@ -1446,12 +1447,12 @@ bool _isCleanLfPrefix(String source, int end) {
       lineStart = i + 1;
     } else if (cu == 0x0D || cu == 0x00) {
       return null;
-    } else if (controls != null) {
+    } else if (site < 0) {
       if (cu < 0x20) {
-        if (site < 0 && isGithubReplacedC0Control(cu)) {
+        if (isGithubReplacedC0Control(cu)) {
           site = i;
         }
-      } else if (cu == 0x26 && site < 0 && referencesGithubControl(source, i)) {
+      } else if (cu == 0x26 && referencesGithubControl(source, i)) {
         site = i;
       }
     }
@@ -1465,7 +1466,67 @@ bool _isCleanLfPrefix(String source, int end) {
     ranges[slot++] = lineStart;
     ranges[slot++] = len;
   }
-  controls?.site = site;
+  controls.site = site;
+  return (ranges: ranges, lineCount: slot >> 1);
+}
+
+/// Splits [source] from [startOffset] to its end into line ranges, or returns
+/// null when that part holds a carriage return or NUL.
+///
+/// Each line is a `(start, end)` pair of offsets into [source], `end`
+/// excluding the line feed. Throws a [RangeError] when [startOffset] is
+/// negative; a [startOffset] at or past the end gives no lines.
+@pragma('vm:prefer-inline')
+({Int32List ranges, int lineCount})? _trySplitCleanNormalizedLinesFrom(
+  String source,
+  int startOffset,
+) {
+  final int len = source.length;
+  if (startOffset < 0) {
+    throw RangeError.range(startOffset, 0, len, 'startOffset');
+  }
+  if (startOffset >= len) {
+    return (ranges: _emptyInt32List, lineCount: 0);
+  }
+  final int rem = len - startOffset;
+  int cap = (rem >> 5) + 32;
+  if (rem < 256) {
+    cap = 16;
+  } else if (cap < 32) {
+    cap = 32;
+  }
+  Int32List ranges = Int32List(cap * 2);
+  int rangesLen = ranges.length;
+  int slot = 0;
+  int lineStart = startOffset;
+  for (int i = startOffset; i < len; i++) {
+    final int cu = source.codeUnitAt(i);
+    if (cu > 0x0D) {
+      continue;
+    }
+    if (cu == 0x0A) {
+      if (slot + 1 >= rangesLen) {
+        final Int32List grown = Int32List(rangesLen * 2);
+        grown.setRange(0, rangesLen, ranges);
+        ranges = grown;
+        rangesLen = grown.length;
+      }
+      ranges[slot++] = lineStart;
+      ranges[slot++] = i;
+      lineStart = i + 1;
+    } else if (cu == 0x0D || cu == 0x00) {
+      return null;
+    }
+  }
+  if (lineStart < len) {
+    if (slot + 1 >= rangesLen) {
+      final Int32List grown = Int32List(rangesLen * 2);
+      grown.setRange(0, rangesLen, ranges);
+      ranges = grown;
+    }
+    ranges[slot++] = lineStart;
+    ranges[slot++] = len;
+  }
   return (ranges: ranges, lineCount: slot >> 1);
 }
 
