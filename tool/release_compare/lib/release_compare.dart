@@ -10,6 +10,7 @@ export 'core_workloads.dart';
 export 'counted_workloads.dart';
 export 'driver.dart';
 export 'gate_report.dart';
+export 'github_preset_workloads.dart';
 export 'host_cpu.dart';
 export 'layouts.dart';
 export 'ledger.dart';

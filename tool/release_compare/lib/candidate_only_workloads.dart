@@ -1,4 +1,5 @@
 import 'core_workloads.dart';
+import 'github_preset_workloads.dart' show githubPresetApi;
 
 /// A Flutter workload that exercises API `0.2.1` lacks.
 ///
@@ -55,9 +56,14 @@ const List<CandidateOnlyFlutterWorkload> candidateOnlyFlutterWorkloads =
     ];
 
 /// The report's note on [candidateOnlyFlutterWorkloads]: each id with the
-/// API that keeps it out of the comparison.
-String candidateOnlyLimitation() =>
+/// API that keeps it out of the comparison; then [githubPresetRows], the
+/// GitHub-preset rows a run selected and does not compare because its base
+/// lacks [githubPresetApi].
+String candidateOnlyLimitation({
+  List<String> githubPresetRows = const <String>[],
+}) =>
     'Candidate-only, not compared: '
     '${candidateOnlyFlutterWorkloads.map((CandidateOnlyFlutterWorkload w) => '${w.descriptor.id} (${w.api})').join(', ')}. '
     'They exercise API 0.2.1 lacks, so no side of a run builds or times '
-    'them and no verdict covers them.';
+    'them and no verdict covers them.'
+    '${githubPresetRows.isEmpty ? '' : ' The GitHub-preset rows ${githubPresetRows.join(', ')} exercise $githubPresetApi, which this run\'s base lacks, so no side builds or counts them and no verdict covers them.'}';

@@ -345,6 +345,143 @@ const List<String> stagedWorkloadFiles = <String>[
   'bin/core_worker.dart',
 ];
 
+/// The library of the GitHub-preset rows, relative to the harness package.
+/// It is not in [stagedWorkloadFiles]: the gate stages it only into the
+/// sides that compare those rows, the sides [probeGithubPresets] finds the
+/// presets on, where the stage's compile check must then build it.
+const String githubPresetWorkloadFile = 'lib/github_preset_workloads.dart';
+
+/// The capability probe's file, relative to a staged package: written for
+/// [probeGithubPresets] and removed once the probe has answered.
+const String githubPresetProbeFile = 'lib/github_preset_probe.dart';
+
+/// The constructor names [githubPresetProbeSource] calls: the GitHub presets.
+const List<String> githubPresetConstructors = <String>[
+  'github',
+  'githubComment',
+];
+
+/// The capability probe: a library that only calls each of
+/// [githubPresetConstructors] on `MarkdownOptions`, so a side's analyzer
+/// errors on it name a missing preset and nothing else.
+const String githubPresetProbeSource =
+    "import 'package:markdown_engine/markdown_engine.dart';\n"
+    '\n'
+    '/// The GitHub presets the GitHub-preset rows run under.\n'
+    'final List<MarkdownOptions> githubPresetProbe = <MarkdownOptions>[\n'
+    '  MarkdownOptions.github(),\n'
+    '  MarkdownOptions.githubComment(),\n'
+    '];\n';
+
+/// Copies [githubPresetWorkloadFile] from [templatePackageDir] into the staged
+/// package [targetDir].
+void stageGithubPresetWorkloads({
+  required Directory targetDir,
+  required String templatePackageDir,
+}) {
+  final File src = File('$templatePackageDir/$githubPresetWorkloadFile');
+  if (!src.existsSync()) {
+    throw StateError('Missing template workload file: ${src.path}');
+  }
+  File('${targetDir.path}/$githubPresetWorkloadFile')
+    ..parent.createSync(recursive: true)
+    ..writeAsStringSync(src.readAsStringSync());
+}
+
+/// Writes [githubPresetProbeSource] to [githubPresetProbeFile] in the staged
+/// package [targetDir].
+void stageGithubPresetProbe(Directory targetDir) {
+  File('${targetDir.path}/$githubPresetProbeFile')
+    ..parent.createSync(recursive: true)
+    ..writeAsStringSync(githubPresetProbeSource);
+}
+
+/// Removes [githubPresetProbeFile] from the staged package [targetDir].
+void unstageGithubPresetProbe(Directory targetDir) {
+  final File staged = File('${targetDir.path}/$githubPresetProbeFile');
+  if (staged.existsSync()) {
+    staged.deleteSync();
+  }
+}
+
+/// The capability probe on the staged package [stagedDir], which carries
+/// [githubPresetProbeFile] and has its dependencies resolved: `dart analyze
+/// --format=machine` on that file alone, failing on errors only. Read its
+/// result with [githubPresetProbeOutcome].
+Future<ApiSubsetCheckResult> probeGithubPresets(String stagedDir) async {
+  final ProcessResult res = await Process.run('dart', const <String>[
+    '--suppress-analytics',
+    'analyze',
+    '--no-fatal-warnings',
+    '--format=machine',
+    githubPresetProbeFile,
+  ], workingDirectory: stagedDir);
+  return ApiSubsetCheckResult(
+    passed: res.exitCode == 0,
+    exitCode: res.exitCode,
+    stdout: res.stdout as String,
+    stderr: res.stderr as String,
+  );
+}
+
+/// What a [probeGithubPresets] result says about a side.
+enum GithubPresetProbeOutcome {
+  /// The probe builds: the side has the GitHub presets.
+  present,
+
+  /// The probe fails, and each of its errors lies on one of
+  /// [githubPresetConstructors] in [githubPresetProbeSource]: the side lacks
+  /// the presets.
+  absent,
+
+  /// The probe fails with no error, or with an error anywhere else: the probe
+  /// did not answer the question, and the run must not guess.
+  fault,
+}
+
+/// Reads a [probeGithubPresets] result: [GithubPresetProbeOutcome.absent]
+/// only when the analyzer reports at least one error and every error, in
+/// `--format=machine` form
+/// (`ERROR|<type>|<code>|<file>|<line>|<column>|<length>|<message>`), lies in
+/// [githubPresetProbeFile] on the exact span of a name in
+/// [githubPresetConstructors]; any other failure is
+/// [GithubPresetProbeOutcome.fault].
+GithubPresetProbeOutcome githubPresetProbeOutcome(ApiSubsetCheckResult r) {
+  if (r.passed) {
+    return GithubPresetProbeOutcome.present;
+  }
+  final List<String> sourceLines = githubPresetProbeSource.split('\n');
+  final String probeName = githubPresetProbeFile.split('/').last;
+  int errors = 0;
+  for (final String line in r.stdout.split('\n')) {
+    final List<String> f = line.trim().split('|');
+    if (f.length < 8 || f[0] != 'ERROR') {
+      continue;
+    }
+    errors++;
+    final int? row = int.tryParse(f[4]);
+    final int? column = int.tryParse(f[5]);
+    final int? length = int.tryParse(f[6]);
+    final bool inProbe = f[3] == probeName || f[3].endsWith('/$probeName');
+    if (!inProbe ||
+        row == null ||
+        column == null ||
+        length == null ||
+        row < 1 ||
+        row > sourceLines.length ||
+        column < 1 ||
+        column - 1 + length > sourceLines[row - 1].length ||
+        !githubPresetConstructors.contains(
+          sourceLines[row - 1].substring(column - 1, column - 1 + length),
+        )) {
+      return GithubPresetProbeOutcome.fault;
+    }
+  }
+  return errors == 0
+      ? GithubPresetProbeOutcome.fault
+      : GithubPresetProbeOutcome.absent;
+}
+
 /// Populates [targetDir] with a generated `pubspec.yaml`, `analysis_options.yaml`,
 /// shared `0.2.1`-API workload libraries, `bin/core_worker.dart`, and
 /// `test/flutter_bench_test.dart`.

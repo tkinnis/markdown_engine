@@ -68,6 +68,7 @@ LayoutSnapshotBuilder _fakeBuilder({
       String? fileStem,
       List<String> defines = const <String>[],
       bool counted = false,
+      bool githubPresets = false,
     }) async {
       calls?.add('$stagedDir $outDir/$fileStem');
       final int slot = int.parse(fileStem!.substring(1));

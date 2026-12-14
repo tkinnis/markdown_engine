@@ -130,20 +130,23 @@ AcceptedAllowance? acceptedAllowanceOf(
   );
 }
 
-/// Checks [table] against [coreWorkloadIds] and [flutterWorkloadIds],
-/// returning one diagnostic message per broken entry and an empty list when
-/// the table is sound.
+/// Checks [table] against [coreWorkloadIds], [flutterWorkloadIds] and
+/// [countedWorkloadIds] (the counted core rows, judged on work alone, such as
+/// the GitHub-preset rows), returning one diagnostic message per broken entry
+/// and an empty list when the table is sound.
 List<String> checkAcceptedRows(
   List<AcceptedRow> table, {
   required Set<String> coreWorkloadIds,
   required Set<String> flutterWorkloadIds,
+  Set<String> countedWorkloadIds = const <String>{},
 }) {
   final List<String> problems = <String>[];
   final Set<String> seenTimeRows = <String>{};
   for (int i = 0; i < table.length; i++) {
     final AcceptedRow row = table[i];
     final List<String> reasons = <String>[];
-    final bool isCore = coreWorkloadIds.contains(row.workload);
+    final bool isCounted = countedWorkloadIds.contains(row.workload);
+    final bool isCore = isCounted || coreWorkloadIds.contains(row.workload);
     final bool isFlutter = flutterWorkloadIds.contains(row.workload);
     if (!isCore && !isFlutter) {
       reasons.add('unknown workload "${row.workload}"');
@@ -154,6 +157,8 @@ List<String> checkAcceptedRows(
       );
     } else if (isFlutter && row.measure == AcceptedMeasure.work) {
       reasons.add('Flutter workload "${row.workload}" has no work count');
+    } else if (isCounted && row.measure == AcceptedMeasure.time) {
+      reasons.add('counted row "${row.workload}" has no time measure');
     }
     if (row.decision.trim().isEmpty) {
       reasons.add('empty decision');

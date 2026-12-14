@@ -356,6 +356,53 @@ void main() {
       },
       timeout: const Timeout(Duration(minutes: 3)),
     );
+
+    test('the GitHub-preset probe finds the presets absent from 0.2.1, every '
+        'error on a preset constructor, and present in the checkout, whose '
+        'stage then builds the row library '
+        '(Mutation: read any probe failure as absent, or probe the row '
+        'library in place of the probe file)', () async {
+      // Mutation: read any probe failure as absent, or probe the row
+      // library in place of the probe file.
+      stageGithubPresetProbe(stagedRefDir);
+      try {
+        final ApiSubsetCheckResult onRef = await probeGithubPresets(
+          stagedRefDir.path,
+        );
+        expect(onRef.passed, isFalse);
+        expect(
+          githubPresetProbeOutcome(onRef),
+          GithubPresetProbeOutcome.absent,
+          reason: onRef.combinedOutput,
+        );
+      } finally {
+        unstageGithubPresetProbe(stagedRefDir);
+      }
+      final Directory head = Directory('${tempRoot.path}/preset_probe_head');
+      stageSingleComparisonPackage(
+        targetDir: head,
+        templatePackageDir: templateDir,
+        packagePaths: candidatePaths,
+      );
+      stageGithubPresetProbe(head);
+      final ProcessResult pub = await runFlutterPubGet(head.path);
+      expect(pub.exitCode, 0, reason: '${pub.stdout}\n${pub.stderr}');
+      final ApiSubsetCheckResult onHead = await probeGithubPresets(head.path);
+      expect(
+        githubPresetProbeOutcome(onHead),
+        GithubPresetProbeOutcome.present,
+        reason: onHead.combinedOutput,
+      );
+      unstageGithubPresetProbe(head);
+      stageGithubPresetWorkloads(
+        targetDir: head,
+        templatePackageDir: templateDir,
+      );
+      final ApiSubsetCheckResult built = await defaultStagedCompileCheck(
+        head.path,
+      );
+      expect(built.passed, isTrue, reason: built.combinedOutput);
+    }, timeout: const Timeout(Duration(minutes: 4)));
   });
 }
 

@@ -9,7 +9,7 @@ import 'verdict.dart';
 import 'work_counts.dart';
 
 /// JSON schema version of the run report.
-const int gateReportSchemaVersion = 9;
+const int gateReportSchemaVersion = 10;
 
 /// The whole run: purpose, ledger attempt, CPU, layout builds, the core
 /// layouts suite and the Flutter suite, with VOID and DIAGNOSTIC overriding
@@ -33,6 +33,7 @@ final class GateRunReport {
     this.layouts,
     this.core = const <CoreLayoutResult>[],
     this.flutter,
+    this.githubPresetRowsNotCompared = const <String>[],
   });
 
   /// Purpose of the run.
@@ -82,6 +83,11 @@ final class GateRunReport {
 
   /// Flutter suite report.
   final ReleaseGateReport? flutter;
+
+  /// The GitHub-preset rows the run selected and does not compare, because
+  /// its base lacks the presets; the limitations list them as
+  /// candidate-only.
+  final List<String> githubPresetRowsNotCompared;
 
   /// Whether the run is DIAGNOSTIC.
   bool get diagnostic => diagnosticReasons.isNotEmpty;
@@ -133,7 +139,7 @@ final class GateRunReport {
             '${foreignBoundCores.toStringAsFixed(2)} foreign cores after their '
             'repeat';
 
-  /// Serializes the report (schema 9); a VOID run withholds statistics and
+  /// Serializes the report (schema 10); a VOID run withholds statistics and
   /// verdicts.
   Map<String, Object?> toJson({Map<String, Object?>? host}) {
     final Map<String, Object?> meta = <String, Object?>{
@@ -199,12 +205,23 @@ final class GateRunReport {
           'counted samples, the steady regime after the '
           '$firstEditCountNewGenSemiSizeMb MB semi-space\'s first-touch '
           'faults and 2 scavenges before sample 8.',
-    candidateOnlyLimitation(),
+    candidateOnlyLimitation(githubPresetRows: githubPresetRowsNotCompared),
+    if (_countedRows.isNotEmpty)
+      'The GitHub-preset rows are counted rows: each is judged on its '
+          '${_countedRows.first.work.keys.single} work alone, with no time, '
+          "RSS or A/A (R'/R) measure, since every timed palindrome holds the "
+          "0.2.1 sides R and R', which cannot run them: "
+          '${_countedRows.map((CoreLayoutResult r) => r.id).join(', ')}.',
     if (purpose == LayoutPurpose.card)
       'Flutter in a card run compares H with B only: a base-only Flutter '
           'slowdown does not hold the card, and a Flutter H/B above 1.03 '
           'blocks it even when H is not slower than 0.2.1; Flutter rows have '
           'no work count (flutter_tester runs JIT under Rosetta).',
+  ];
+
+  List<CoreLayoutResult> get _countedRows => <CoreLayoutResult>[
+    for (final CoreLayoutResult r in core)
+      if (r.countedOnly) r,
   ];
 
   /// Formats the human-readable report; a VOID run withholds statistics and
@@ -347,6 +364,36 @@ final class GateRunReport {
     }
   }
 
+  void _writeCountedRow(
+    StringBuffer out,
+    CoreLayoutResult r,
+    String Function(double) pct,
+  ) {
+    final List<String> labels = r.decision.labels;
+    out.writeln(
+      '${r.id.padRight(44)} ${r.gated ? 'gated   ' : 'reported'} counted  '
+      '${r.verdict.label}${labels.isEmpty ? '' : ': ${labels.join('; ')}'}',
+    );
+    final StringBuffer work = StringBuffer('    work');
+    for (final MapEntry<String, WorkDelta> e in r.work.entries) {
+      work.write(
+        '  ${e.key} ${pct(e.value.delta)}'
+        '${e.value.meanDelta == null ? '' : ' mean ${pct(e.value.meanDelta!)}'}',
+      );
+    }
+    out
+      ..writeln(work.toString())
+      ..writeln('    no time, RSS or A/A measure (counted row)');
+    if (r.decision.acceptedLabel != null) {
+      final String pair = r.work.keys.single;
+      final String causes = r.decision.acceptedCauses.join('; ');
+      out.writeln(
+        '    ${r.decision.acceptedLabel}: work $pair '
+        '${pct(r.work[pair]!.delta)}${causes.isEmpty ? '' : ' ($causes)'}',
+      );
+    }
+  }
+
   void _writeCore(StringBuffer out) {
     String ratio(double log) => '${math.exp(log).toStringAsFixed(4)}x';
     String pct(double d) =>
@@ -409,6 +456,10 @@ final class GateRunReport {
     );
     for (final CoreLayoutResult r in core) {
       final List<String> labels = r.decision.labels;
+      if (r.countedOnly) {
+        _writeCountedRow(out, r, pct);
+        continue;
+      }
       out.writeln(
         '${r.id.padRight(44)} ${r.gated ? 'gated   ' : 'reported'} '
         'n=${r.pools.values.first.n}${r.extended ? ' (extended)' : ''}  '

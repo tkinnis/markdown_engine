@@ -610,7 +610,7 @@ void main() {
       expect(report.verdictLabel, 'VOID');
       expect(report.exitCode, 3);
       final Map<String, Object?> json = report.toJson();
-      expect(json['schemaVersion'], 9);
+      expect(json['schemaVersion'], 10);
       expect(json['voided'], isTrue);
       expect(json.containsKey('core'), isFalse);
       final String text = report.formatText(

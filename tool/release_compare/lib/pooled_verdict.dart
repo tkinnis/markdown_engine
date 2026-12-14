@@ -584,14 +584,34 @@ final class CoreWorkRuleDecision {
 /// `([timeBlockRatio], acceptedTime.allowance]` carries `acceptedTime.label`
 /// in place of [overReferenceLabel]. Passing a non-null [acceptedTime] on a
 /// card run throws an [ArgumentError].
+///
+/// With [countedOnly] the row is a counted row (a GitHub-preset row): [work]
+/// holds its gated pair alone (`H/B` in a card run, `H/R` otherwise) and
+/// [time] is empty, so the work line, the non-finite void and [acceptedWork]
+/// decide it, with no A/A, time, base-debt or RSS measure; with no `0.2.1`
+/// figure a card's base has spent none of [acceptedWork]. Any other shape
+/// throws an [ArgumentError].
 CoreWorkRuleDecision decideWorkRule({
   required Map<String, PooledStats> time,
   required Map<String, WorkDelta> work,
   double rssRatio = 1.0,
   AcceptedAllowance? acceptedWork,
   AcceptedAllowance? acceptedTime,
+  bool countedOnly = false,
 }) {
   final bool card = work.containsKey('H/B');
+  if (countedOnly &&
+      (time.isNotEmpty ||
+          work.length != 1 ||
+          !(card || work.containsKey('H/R')) ||
+          acceptedTime != null)) {
+    throw ArgumentError.value(
+      work.keys.toList(),
+      'work',
+      'A counted row has one work pair (H/B or H/R), no time and no time '
+          'allowance.',
+    );
+  }
   if (card && acceptedTime != null) {
     throw ArgumentError.value(
       acceptedTime,
@@ -603,18 +623,18 @@ CoreWorkRuleDecision decideWorkRule({
       work[pair]!.delta >= line - 1e-12;
   final bool countsFinite = _workCountsFinite(
     work,
-    includeBaseVsRef: card && acceptedWork != null,
+    includeBaseVsRef: card && acceptedWork != null && !countedOnly,
   );
   final bool workVoid =
       !countsFinite ||
       _workSpreadVoid(work) ||
       work.values.any((WorkDelta d) => d.stepMissing) ||
-      work["R'/R"]!.delta.abs() > workVoidBand + 1e-12;
+      (!countedOnly && work["R'/R"]!.delta.abs() > workVoidBand + 1e-12);
   final double workAllowance = acceptedWork?.allowance ?? 0.0;
   final double refWorkLine = workLine + workAllowance;
   final double gatedWorkLine;
   if (card && acceptedWork != null) {
-    final double spent = math.max(0.0, work['B/R']!.delta);
+    final double spent = countedOnly ? 0.0 : math.max(0.0, work['B/R']!.delta);
     final double remaining = math.max(0.0, workAllowance - spent);
     gatedWorkLine = workLine + remaining;
   } else {
@@ -629,7 +649,7 @@ CoreWorkRuleDecision decideWorkRule({
       atLine(gatedPair, workLine);
   final bool sameWork = !workBlocks && !workVoid;
   bool estimateOver(String pair, double ratio) =>
-      time[pair]!.mean > math.log(ratio) + 1e-12;
+      !countedOnly && time[pair]!.mean > math.log(ratio) + 1e-12;
   final bool timeOverReference = estimateOver('H/R', timeBlockRatio);
   final bool timeOverBlockLine = estimateOver(
     'H/R',
@@ -638,12 +658,13 @@ CoreWorkRuleDecision decideWorkRule({
   final bool timeBlocks = !card && timeOverBlockLine && !sameWork;
   final bool timeWithinAccepted =
       acceptedTime != null && timeOverReference && !timeOverBlockLine;
-  final PooledStats listing = time[gatedPair]!;
+  final PooledStats? listing = time[gatedPair];
   final bool timeListed =
-      listing.mean > math.log(timeListEstimate) + 1e-12 ||
-      listing.upper > math.log(timeListUpper) + 1e-12;
+      !countedOnly &&
+      (listing!.mean > math.log(timeListEstimate) + 1e-12 ||
+          listing.upper > math.log(timeListUpper) + 1e-12);
   final List<BaseDebt> baseDebt = <BaseDebt>[];
-  if (card) {
+  if (card && !countedOnly) {
     final String? workDebt = workVoid
         ? null
         : baseDebtCause(

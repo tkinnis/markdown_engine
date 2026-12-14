@@ -176,13 +176,32 @@ String _body(List<PadStatement> statements) =>
 ///
 /// With [counted] the worker runs `runCountedWorkerMain`
 /// (`counted_workloads.dart`), the count builds' worker; the timed worker's
-/// source never imports that library.
-String layoutWorkerSource(LayoutPadSpec pad, {bool counted = false}) {
-  final String imports = counted
-      ? "import 'package:markdown_engine_release_compare/core_workloads.dart';\n"
-            "import 'package:markdown_engine_release_compare/counted_workloads.dart';\n"
-      : "import 'package:markdown_engine_release_compare/core_workloads.dart';\n";
-  final String run = counted
+/// source never imports that library. With [githubPresets] as well, the
+/// counted worker runs the GitHub-preset rows
+/// (`github_preset_workloads.dart`) in place of the core rows; no other
+/// worker imports that library, and a timed worker never runs them (an
+/// [ArgumentError] otherwise).
+String layoutWorkerSource(
+  LayoutPadSpec pad, {
+  bool counted = false,
+  bool githubPresets = false,
+}) {
+  if (githubPresets && !counted) {
+    throw ArgumentError.value(
+      githubPresets,
+      'githubPresets',
+      'The GitHub-preset rows run in a counted worker only.',
+    );
+  }
+  const String package = 'package:markdown_engine_release_compare';
+  final String imports = <String>[
+    "import '$package/core_workloads.dart';\n",
+    if (counted) "import '$package/counted_workloads.dart';\n",
+    if (githubPresets) "import '$package/github_preset_workloads.dart';\n",
+  ].join();
+  final String run = githubPresets
+      ? 'runCountedWorkerMain(args, catalog: buildGithubPresetWorkloadSpecs)'
+      : counted
       ? 'runCountedWorkerMain(args)'
       : 'runCoreWorkloadsWorkerMain(args)';
   return '''
@@ -504,7 +523,8 @@ String? findNm() {
 /// `<outDir>/<fileStem>.aot` (`L<index>` by default) with
 /// `dart compile aot-snapshot` and [defines] (`-D` pairs, none for a timed
 /// build), writes its `nm` dump next to it, and returns its symbols.
-/// [counted] builds the count builds' worker ([layoutWorkerSource]).
+/// [counted] builds the count builds' worker, over the GitHub-preset rows
+/// with [githubPresets] ([layoutWorkerSource]).
 Future<List<LayoutSymbol>> buildLayoutSnapshot({
   required String stagedDir,
   required String outDir,
@@ -512,12 +532,14 @@ Future<List<LayoutSymbol>> buildLayoutSnapshot({
   String? fileStem,
   List<String> defines = const <String>[],
   bool counted = false,
+  bool githubPresets = false,
 }) async {
   final String stem = fileStem ?? 'L${pad.index}';
   final String nm = findNm() ?? (throw LayoutBuildError('nm not found.'));
   Directory(outDir).createSync(recursive: true);
-  File('$stagedDir/bin/core_worker.dart')
-      .writeAsStringSync(layoutWorkerSource(pad, counted: counted));
+  File('$stagedDir/bin/core_worker.dart').writeAsStringSync(
+    layoutWorkerSource(pad, counted: counted, githubPresets: githubPresets),
+  );
   final String aot = '$outDir/$stem.aot';
   final ProcessResult compile = await Process.run('dart', <String>[
     'compile',
@@ -629,10 +651,15 @@ final class CoreLayoutResult {
     required this.decision,
     this.rssSpread = const <String, RssSideSpread>{},
     this.worstLayout,
+    this.countedOnly = false,
   });
 
   /// Workload id.
   final String id;
+
+  /// Whether the row is a counted row: it has a work count on its gated
+  /// pair and no time, RSS or A/A measure (the GitHub-preset rows).
+  final bool countedOnly;
 
   /// Whether this workload decides the verdict (reported ones never do).
   final bool gated;
@@ -674,6 +701,7 @@ final class CoreLayoutResult {
   Map<String, Object?> toJson() => <String, Object?>{
     'id': id,
     'gated': gated,
+    if (countedOnly) 'countedOnly': true,
     ...decision.toJson(),
     if (rssSpread.isNotEmpty)
       'rssSpread': <String, Object?>{
@@ -1099,6 +1127,7 @@ typedef LayoutSnapshotBuilder = Future<List<LayoutSymbol>> Function({
   String? fileStem,
   List<String> defines,
   bool counted,
+  bool githubPresets,
 });
 
 /// Builds all [slotCount] layouts of every side of [purpose] into
@@ -1204,20 +1233,33 @@ const List<String> countBuildDefines = <String>[
   'release_compare.timed_rusage=true',
 ];
 
-/// Builds the count builds of every side of [purpose]: the counted worker
-/// with [countBuildDefines] at slots `0`-`workCountSlots - 1`, on the pads
-/// the timed builds of the same slots use, into
-/// `<runDir>/<side>/count/L<slot>.aot`. Returns each build's path.
+/// The directory under a side's run directory that holds its GitHub-preset
+/// count builds.
+const String githubPresetCountDir = 'count_github';
+
+/// Builds the count builds of every side of [purpose] (or of [sides]): the
+/// counted worker with [countBuildDefines] at slots `0`-`workCountSlots - 1`,
+/// on the pads the timed builds of the same slots use, into
+/// `<runDir>/<side>/count/L<slot>.aot`, or with [githubPresets] the counted
+/// worker over the GitHub-preset rows into
+/// `<runDir>/<side>/`[githubPresetCountDir]`/L<slot>.aot`. Returns each
+/// build's path.
 Future<String Function(String side, int slot)> buildCountLayouts({
   required LayoutPurpose purpose,
   required String Function(String side) stagedDirOf,
   required String runDir,
   LayoutSnapshotBuilder build = buildLayoutSnapshot,
   void Function(String line)? log,
+  List<String>? sides,
+  bool githubPresets = false,
 }) async {
-  String outDirOf(String side) => '$runDir/$side/count';
-  for (final String side in layoutSides(purpose)) {
-    log?.call('Building $workCountSlots count builds for $side...');
+  final String dirName = githubPresets ? githubPresetCountDir : 'count';
+  String outDirOf(String side) => '$runDir/$side/$dirName';
+  for (final String side in sides ?? layoutSides(purpose)) {
+    log?.call(
+      'Building $workCountSlots ${githubPresets ? 'GitHub-preset ' : ''}'
+      'count builds for $side...',
+    );
     for (int slot = 0; slot < workCountSlots; slot++) {
       final ({LayoutRole role, int index}) p = layoutSlotPad(
         purpose,
@@ -1234,6 +1276,7 @@ Future<String Function(String side, int slot)> buildCountLayouts({
         fileStem: 'L$slot',
         defines: countBuildDefines,
         counted: true,
+        githubPresets: githubPresets,
       );
     }
   }

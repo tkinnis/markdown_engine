@@ -80,10 +80,18 @@ final class TimedWork {
   };
 }
 
+/// Builds the workloads one worker can run; `--tiny` passes [tiny].
+typedef CoreWorkloadCatalog = List<CoreWorkloadSpec> Function({bool tiny});
+
 /// CLI entrypoint of the count builds' worker: [runCoreWorkloadsWorkerMain]'s
 /// arguments and output, with each sample's JSON carrying [TimedWork]'s keys
-/// in a build with [kTimedRusage] on. Returns the process exit code.
-int runCountedWorkerMain(List<String> args) {
+/// in a build with [kTimedRusage] on, over the workloads of [catalog] (the
+/// core rows unless a count build names another list). Returns the process
+/// exit code.
+int runCountedWorkerMain(
+  List<String> args, {
+  CoreWorkloadCatalog catalog = buildCoreWorkloadSpecs,
+}) {
   final CoreWorkerCliOptions options;
   try {
     options = parseCoreWorkerArgs(args);
@@ -98,7 +106,7 @@ int runCountedWorkerMain(List<String> args) {
   final List<CoreWorkloadSpec> selected;
   try {
     selected = selectCoreWorkloads(
-      buildCoreWorkloadSpecs(tiny: options.tiny),
+      catalog(tiny: options.tiny),
       workloadIds: options.workloadIds,
     );
   } on ArgumentError catch (e) {

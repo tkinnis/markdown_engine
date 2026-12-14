@@ -524,8 +524,10 @@ void main() {
 
     test(
       '6. checkAcceptedRows reports one message per broken entry and accepts '
-      'the shipped acceptedRows table '
-      '(Mutation: skip a validation rule in checkAcceptedRows)',
+      'the shipped acceptedRows table, a work entry on a GitHub-preset row '
+      'and no time entry on one '
+      '(Mutation: skip a validation rule in checkAcceptedRows, or check the '
+      'table against the core rows alone)',
       () {
         final Set<String> coreIds = <String>{
           for (final CoreWorkloadSpec s in buildCoreWorkloadSpecs(tiny: true))
@@ -535,14 +537,51 @@ void main() {
           for (final FlutterWorkloadDescriptor d in flutterWorkloadDescriptors)
             d.id,
         };
+        final Set<String> countedIds = <String>{
+          for (final CoreWorkloadSpec s in buildGithubPresetWorkloadSpecs(
+            tiny: true,
+          ))
+            s.id,
+        };
 
         List<String> check(List<AcceptedRow> table) => checkAcceptedRows(
           table,
           coreWorkloadIds: coreIds,
           flutterWorkloadIds: flutterIds,
+          countedWorkloadIds: countedIds,
         );
 
         expect(check(acceptedRows), isEmpty);
+        // A GitHub-preset row takes a work entry and refuses a time entry:
+        // it is counted, with no time measure to accept.
+        expect(
+          check(const <AcceptedRow>[
+            AcceptedRow(
+              workload: 'core_showcase_parse_html_github',
+              measure: AcceptedMeasure.work,
+              allowance: 0.05,
+              decision: 'test decision',
+              cause: 'test cause',
+            ),
+          ]),
+          isEmpty,
+        );
+        expect(
+          check(const <AcceptedRow>[
+            AcceptedRow(
+              workload: 'core_showcase_parse_html_github',
+              measure: AcceptedMeasure.time,
+              allowance: 1.05,
+              decision: 'test decision',
+              cause: 'test cause',
+            ),
+          ]),
+          <String>[
+            'acceptedRows[0] (core_showcase_parse_html_github, time): '
+                'counted row "core_showcase_parse_html_github" has no time '
+                'measure',
+          ],
+        );
         expect(
           check(const <AcceptedRow>[
             AcceptedRow(

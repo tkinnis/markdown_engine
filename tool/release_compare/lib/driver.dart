@@ -6,6 +6,7 @@ import 'accepted_rows.dart';
 import 'candidate_only_workloads.dart';
 import 'core_workloads.dart';
 import 'gate_report.dart';
+import 'github_preset_workloads.dart';
 import 'host_cpu.dart';
 import 'layouts.dart';
 import 'ledger.dart';
@@ -197,10 +198,15 @@ final class SelectedGateWorkloads {
   const SelectedGateWorkloads({
     required this.coreWorkloads,
     required this.flutterWorkloads,
+    this.githubPresetWorkloads = const <CoreWorkloadSpec>[],
   });
 
   /// Selected pure-Dart core workloads.
   final List<CoreWorkloadSpec> coreWorkloads;
+
+  /// Selected GitHub-preset rows ([buildGithubPresetWorkloadSpecs]); a run
+  /// compares them only when its base has the presets ([githubPresetPair]).
+  final List<CoreWorkloadSpec> githubPresetWorkloads;
 
   /// Selected Flutter widget workload descriptors.
   final List<FlutterWorkloadDescriptor> flutterWorkloads;
@@ -481,6 +487,9 @@ SelectedGateWorkloads selectGateWorkloads({
   final List<CoreWorkloadSpec> corePool = options.flutterOnly
       ? const <CoreWorkloadSpec>[]
       : (availableCoreWorkloads ?? buildCoreWorkloadSpecs(tiny: options.tiny));
+  final List<CoreWorkloadSpec> presetPool = options.flutterOnly
+      ? const <CoreWorkloadSpec>[]
+      : buildGithubPresetWorkloadSpecs(tiny: options.tiny);
   final List<FlutterWorkloadDescriptor> flutterPool = options.coreOnly
       ? const <FlutterWorkloadDescriptor>[]
       : (availableFlutterWorkloads ?? flutterWorkloadDescriptors);
@@ -491,11 +500,13 @@ SelectedGateWorkloads selectGateWorkloads({
       flutterWorkloads: List<FlutterWorkloadDescriptor>.unmodifiable(
         flutterPool,
       ),
+      githubPresetWorkloads: List<CoreWorkloadSpec>.unmodifiable(presetPool),
     );
   }
 
   final List<String> availableIds = <String>[
     for (final CoreWorkloadSpec spec in corePool) spec.id,
+    for (final CoreWorkloadSpec spec in presetPool) spec.id,
     for (final FlutterWorkloadDescriptor spec in flutterPool) spec.id,
   ];
   final Set<String> availableSet = availableIds.toSet();
@@ -528,7 +539,51 @@ SelectedGateWorkloads selectGateWorkloads({
     flutterWorkloads: flutterPool
         .where((FlutterWorkloadDescriptor spec) => requested.contains(spec.id))
         .toList(growable: false),
+    githubPresetWorkloads: presetPool
+        .where((CoreWorkloadSpec spec) => requested.contains(spec.id))
+        .toList(growable: false),
   );
+}
+
+/// The sides a [purpose] run probes for the GitHub presets
+/// ([probeGithubPresets]): the head and the base the rows would be compared
+/// against (B in a card run, R in a release run). Calibration compares
+/// `0.2.1` with itself and probes none.
+List<String> githubPresetProbeSides(LayoutPurpose purpose) => switch (purpose) {
+  LayoutPurpose.card => const <String>['H', 'B'],
+  LayoutPurpose.release => const <String>['H', 'R'],
+  LayoutPurpose.calibration => const <String>[],
+};
+
+/// The pair (head, base) a [purpose] run compares the GitHub-preset rows on,
+/// from each probed side's [support]: `(H, B)` in a card run and `(H, R)` in
+/// a release run when both sides have the presets, and `null` (the rows are
+/// listed as candidate-only, not compared) when the base does not, when no
+/// side was probed, and in calibration.
+///
+/// Throws a [LayoutBuildError] when the base has the presets and the head
+/// does not: a head that drops what its base has must not pass by leaving
+/// the rows out.
+(String, String)? githubPresetPair({
+  required LayoutPurpose purpose,
+  required Map<String, bool> support,
+}) {
+  final List<String> sides = githubPresetProbeSides(purpose);
+  if (sides.isEmpty) {
+    return null;
+  }
+  final String head = sides.first;
+  final String base = sides.last;
+  if (support[base] != true) {
+    return null;
+  }
+  if (support[head] != true) {
+    throw LayoutBuildError(
+      'The base side $base has the GitHub presets ($githubPresetApi) and the '
+      'head side $head does not.',
+    );
+  }
+  return (head, base);
 }
 
 /// Environment variable naming the default ledger file; a run that appends to
@@ -947,6 +1002,12 @@ Future<int> runReleaseCompareCli(
       topProcessesAtVoid: cpuVoid ? topForeignProcesses() : const <String>[],
       layouts: suites.layouts,
       core: suites.core,
+      githubPresetRowsNotCompared: staging.githubPresetPair == null
+          ? <String>[
+              for (final CoreWorkloadSpec w in selected.githubPresetWorkloads)
+                w.id,
+            ]
+          : const <String>[],
       flutter: suites.flutter.isEmpty && suites.flutterRss.isEmpty
           ? null
           : ReleaseGateReport(
@@ -975,6 +1036,10 @@ Future<int> runReleaseCompareCli(
                         'se': e.value.se,
                         'work': r.work[e.key]?.delta,
                       },
+                    if (r.countedOnly)
+                      for (final MapEntry<String, WorkDelta> e
+                          in r.work.entries)
+                        e.key: <String, Object?>{'work': e.value.delta},
                     'verdict': r.verdict.label,
                     'labels': r.decision.labels,
                   },
@@ -1023,6 +1088,7 @@ Future<int> runBuildOnly({
   PackagePairPaths? basePaths,
   StagedBuildCheck? compileCheck,
   StagedBuildCheck? flutterLoad,
+  StagedBuildCheck? githubPresetProbe,
   Future<ProcessResult> Function(String workingDirectory)? pubGet,
   void Function(String line)? log,
 }) async {
@@ -1041,7 +1107,12 @@ Future<int> runBuildOnly({
       runDir: root.path,
       templatePackageDir: templatePackageDir,
       pubGet: pubGet,
+      githubPresetProbe: githubPresetProbe,
+      requestedWorkloadIds: options.workloadIds,
     );
+    if (selected.githubPresetWorkloads.isNotEmpty) {
+      out(githubPresetSelectionLine(staging, options.purpose));
+    }
     final List<StagedBuildResult> results = await checkGateStaging(
       staging,
       compileCheck: compileCheck,
@@ -1077,6 +1148,25 @@ Future<int> runBuildOnly({
       root.deleteSync(recursive: true);
     }
   }
+}
+
+/// The line `--build-only` prints about the GitHub-preset rows: the pair a
+/// run on [staging] compares them on, or that it lists them as
+/// candidate-only, with each probed side's result.
+String githubPresetSelectionLine(GateStaging staging, LayoutPurpose purpose) {
+  final String probes = staging.githubPresetSupport.isEmpty
+      ? 'no side probed'
+      : staging.githubPresetSupport.entries
+            .map(
+              (MapEntry<String, bool> e) =>
+                  '${e.key} ${e.value ? 'has them' : 'lacks them'}',
+            )
+            .join(', ');
+  final (String, String)? pair = staging.githubPresetPair;
+  return pair == null
+      ? 'GitHub-preset rows: candidate-only, not compared in a '
+            '${purpose.name} run ($probes)'
+      : 'GitHub-preset rows: compared on ${pair.$1}/${pair.$2} ($probes)';
 }
 
 /// Runs one Flutter benchmark worker invocation in a staged directory and
@@ -1116,12 +1206,14 @@ GateStager defaultGateStager({
   Future<ProcessResult> Function(String workingDirectory)? pubGet,
   StagedBuildCheck? compileCheck,
   StagedBuildCheck? flutterLoad,
+  StagedBuildCheck? githubPresetProbe,
 }) =>
     (GateRunPlan plan) => stageCheckedGateSides(
       plan,
       pubGet: pubGet,
       compileCheck: compileCheck,
       flutterLoad: flutterLoad,
+      githubPresetProbe: githubPresetProbe,
     );
 
 /// Stages every side [plan] builds ([stageGateSides]) and checks that each
@@ -1135,6 +1227,7 @@ Future<GateStaging> stageCheckedGateSides(
   Future<ProcessResult> Function(String workingDirectory)? pubGet,
   StagedBuildCheck? compileCheck,
   StagedBuildCheck? flutterLoad,
+  StagedBuildCheck? githubPresetProbe,
 }) async {
   final GateStaging staging = await stageGateSides(
     purpose: plan.options.purpose,
@@ -1145,6 +1238,8 @@ Future<GateStaging> stageCheckedGateSides(
     runDir: plan.runDir,
     templatePackageDir: plan.templatePackageDir,
     pubGet: pubGet,
+    githubPresetProbe: githubPresetProbe,
+    requestedWorkloadIds: plan.options.workloadIds,
   );
   try {
     throwIfStagedBuildsFail(
@@ -1206,6 +1301,8 @@ final class GateStaging {
     required this.coreDirs,
     this.flutter,
     this.flutterTempRoot,
+    this.githubPresetSupport = const <String, bool>{},
+    this.githubPresetPair,
   });
 
   /// Every staged package, core stages first.
@@ -1219,6 +1316,14 @@ final class GateStaging {
 
   /// The temporary root of [flutter], removed by [dispose].
   final Directory? flutterTempRoot;
+
+  /// Each probed core side's GitHub-preset probe result: whether the side has
+  /// the presets, so its stage carries the rows' library.
+  final Map<String, bool> githubPresetSupport;
+
+  /// The pair the run compares the GitHub-preset rows on ([githubPresetPair]),
+  /// or `null` when it lists them as candidate-only.
+  final (String, String)? githubPresetPair;
 
   /// Removes the Flutter stages.
   void dispose() {
@@ -1294,7 +1399,19 @@ flutterStageSides({
 /// and the Flutter stages under a temporary root, and resolves each one's
 /// dependencies.
 ///
-/// Throws a [LayoutBuildError] when dependency resolution fails.
+/// When the run selects GitHub-preset rows, each side of
+/// [githubPresetProbeSides] is probed with [githubPresetProbe]
+/// ([probeGithubPresets] by default) on [githubPresetProbeFile] alone, read
+/// by [githubPresetProbeOutcome]: a side with the presets gets
+/// [githubPresetWorkloadFile], which the stage's compile check must then
+/// build, a side without them gets nothing, and [githubPresetPair] decides
+/// from the results whether the run compares the rows.
+///
+/// Throws a [LayoutBuildError] when dependency resolution fails, when a
+/// probe fails for a reason other than a missing preset (with the analyzer's
+/// output), when the base has the presets and the head does not, or when
+/// [requestedWorkloadIds] (the run's `--workload` ids) names a GitHub-preset
+/// row the run does not compare.
 Future<GateStaging> stageGateSides({
   required LayoutPurpose purpose,
   required SelectedGateWorkloads selected,
@@ -1304,12 +1421,20 @@ Future<GateStaging> stageGateSides({
   required String templatePackageDir,
   PackagePairPaths? basePaths,
   Future<ProcessResult> Function(String workingDirectory)? pubGet,
+  StagedBuildCheck? githubPresetProbe,
+  List<String> requestedWorkloadIds = const <String>[],
 }) async {
   final Future<ProcessResult> Function(String) resolve =
       pubGet ?? runFlutterPubGet;
+  final StagedBuildCheck probe = githubPresetProbe ?? probeGithubPresets;
   final List<StagedSide> sides = <StagedSide>[];
   final Map<String, String> coreDirs = <String, String>{};
-  if (selected.coreWorkloads.isNotEmpty) {
+  final Map<String, bool> presetSupport = <String, bool>{};
+  final Set<String> presetSides = selected.githubPresetWorkloads.isEmpty
+      ? const <String>{}
+      : githubPresetProbeSides(purpose).toSet();
+  if (selected.coreWorkloads.isNotEmpty ||
+      selected.githubPresetWorkloads.isNotEmpty) {
     for (final MapEntry<String, PackagePairPaths> e in coreStageSides(
       purpose: purpose,
       referencePaths: referencePaths,
@@ -1328,6 +1453,20 @@ Future<GateStaging> stageGateSides({
           'flutter pub get failed for ${e.key}:\n${pub.stdout}\n${pub.stderr}',
         );
       }
+      if (presetSides.contains(e.key)) {
+        final bool supported = await _probeGithubPresetSide(
+          dir,
+          side: e.key,
+          probe: probe,
+        );
+        if (supported) {
+          stageGithubPresetWorkloads(
+            targetDir: dir,
+            templatePackageDir: templatePackageDir,
+          );
+        }
+        presetSupport[e.key] = supported;
+      }
       coreDirs[e.key] = dir.path;
       sides.add(
         StagedSide(
@@ -1339,8 +1478,25 @@ Future<GateStaging> stageGateSides({
       );
     }
   }
+  final (String, String)? presetPair = githubPresetPair(
+    purpose: purpose,
+    support: presetSupport,
+  );
+  if (presetPair == null) {
+    refuseUncomparedGithubPresetWorkloads(
+      purpose: purpose,
+      selected: selected,
+      requestedWorkloadIds: requestedWorkloadIds,
+      support: presetSupport,
+    );
+  }
   if (selected.flutterWorkloads.isEmpty) {
-    return GateStaging(sides: sides, coreDirs: coreDirs);
+    return GateStaging(
+      sides: sides,
+      coreDirs: coreDirs,
+      githubPresetSupport: presetSupport,
+      githubPresetPair: presetPair,
+    );
   }
   final ({
     String refSide,
@@ -1395,12 +1551,77 @@ Future<GateStaging> stageGateSides({
       coreDirs: coreDirs,
       flutter: flutter,
       flutterTempRoot: tempRoot,
+      githubPresetSupport: presetSupport,
+      githubPresetPair: presetPair,
     );
   } on Object {
     tempRoot.deleteSync(recursive: true);
     rethrow;
   }
   return staging;
+}
+
+/// Probes the staged core package [dir] of [side] for the GitHub presets
+/// with [probe] on [githubPresetProbeFile], which is written for the probe
+/// and removed after it, and returns whether the side has them.
+///
+/// Throws a [LayoutBuildError] with the analyzer's output when the probe
+/// fails for a reason other than a missing preset
+/// ([GithubPresetProbeOutcome.fault]).
+Future<bool> _probeGithubPresetSide(
+  Directory dir, {
+  required String side,
+  required StagedBuildCheck probe,
+}) async {
+  stageGithubPresetProbe(dir);
+  final ApiSubsetCheckResult result;
+  try {
+    result = await probe(dir.path);
+  } finally {
+    unstageGithubPresetProbe(dir);
+  }
+  return switch (githubPresetProbeOutcome(result)) {
+    GithubPresetProbeOutcome.present => true,
+    GithubPresetProbeOutcome.absent => false,
+    GithubPresetProbeOutcome.fault => throw LayoutBuildError(
+      'The GitHub-preset probe on $side failed for a reason other than a '
+      'missing preset (exit ${result.exitCode}), so the run cannot tell '
+      'whether $side has $githubPresetApi:\n${result.combinedOutput}',
+    ),
+  };
+}
+
+/// Refuses a run that names a GitHub-preset row with `--workload`
+/// ([requestedWorkloadIds]) when it does not compare those rows, as
+/// selection refuses a candidate-only Flutter workload: the run would
+/// compare nothing for it. [support] is each probed side's result.
+///
+/// Throws a [LayoutBuildError] naming each such row and why the run does not
+/// compare it.
+void refuseUncomparedGithubPresetWorkloads({
+  required LayoutPurpose purpose,
+  required SelectedGateWorkloads selected,
+  required List<String> requestedWorkloadIds,
+  required Map<String, bool> support,
+}) {
+  final List<String> named = <String>[
+    for (final CoreWorkloadSpec w in selected.githubPresetWorkloads)
+      if (requestedWorkloadIds.contains(w.id)) w.id,
+  ];
+  if (named.isEmpty) {
+    return;
+  }
+  final List<String> sides = githubPresetProbeSides(purpose);
+  final String why = sides.isEmpty
+      ? 'a ${purpose.name} run compares no GitHub-preset row'
+      : 'the base side ${sides.last} lacks it';
+  throw LayoutBuildError(
+    'Workload${named.length == 1 ? '' : 's'} ${named.map((String id) => '"$id"').join(', ')} '
+    '${named.length == 1 ? 'is' : 'are'} candidate-only in this run: '
+    '${named.length == 1 ? 'it exercises' : 'they exercise'} '
+    '$githubPresetApi, and $why, so no run on this base compares '
+    '${named.length == 1 ? 'it' : 'them'}.',
+  );
 }
 
 /// Checks that every staged package compiles against its own packages before
@@ -1489,18 +1710,30 @@ _executeGateSuites(
 }) async {
   final ReleaseCompareCliOptions options = plan.options;
   final LayoutPurpose purpose = options.purpose;
-  final String? aotRuntime = plan.selected.coreWorkloads.isEmpty
+  final (String, String)? presetPair =
+      plan.selected.githubPresetWorkloads.isEmpty
       ? null
-      : aotRuntimeOverride ?? findDartAotRuntime();
-  if (plan.selected.coreWorkloads.isNotEmpty &&
-      (aotRuntime == null || (nmOverride ?? findNm()) == null)) {
+      : staging.githubPresetPair;
+  final bool countsCore =
+      plan.selected.coreWorkloads.isNotEmpty || presetPair != null;
+  final String? aotRuntime = countsCore
+      ? aotRuntimeOverride ?? findDartAotRuntime()
+      : null;
+  if (countsCore && (aotRuntime == null || (nmOverride ?? findNm()) == null)) {
     throw LayoutBuildError('dartaotruntime or nm not found.');
   }
+  final Map<String, String> staged = staging.coreDirs;
+  String stagedDirOf(String side) => staged[side] ?? staged['R']!;
+  final CountedWorkerRunner? countRunner = countsCore
+      ? processCountedWorkerRunner(
+          aotRuntime: aotRuntime!,
+          runDir: plan.runDir,
+          extraArgs: <String>[if (options.tiny) '--tiny'],
+        )
+      : null;
   List<CoreLayoutResult> core = const <CoreLayoutResult>[];
   LayoutBuildSummary? layouts;
   if (plan.selected.coreWorkloads.isNotEmpty) {
-    final Map<String, String> staged = staging.coreDirs;
-    String stagedDirOf(String side) => staged[side] ?? staged['R']!;
     final LayoutBuildSummary built = await buildRunLayouts(
       purpose: purpose,
       stagedDirOf: stagedDirOf,
@@ -1526,11 +1759,6 @@ _executeGateSuites(
           build: buildSnapshot ?? buildLayoutSnapshot,
           log: options.jsonOutput ? null : stdout.writeln,
         );
-    final CountedWorkerRunner countRunner = processCountedWorkerRunner(
-      aotRuntime: aotRuntime!,
-      runDir: plan.runDir,
-      extraArgs: <String>[if (options.tiny) '--tiny'],
-    );
     final List<String> ids = <String>[
       for (final CoreWorkloadSpec w in plan.selected.coreWorkloads) w.id,
     ];
@@ -1541,13 +1769,13 @@ _executeGateSuites(
         for (final String id in ids)
           if (purpose != LayoutPurpose.card || !reportedInCard.contains(id)) id,
       },
-      aotRuntime: aotRuntime,
+      aotRuntime: aotRuntime!,
       aotPathOf: (String side, int slot) => summary.side(side).aotPath(slot),
       countWork: (String w) => measureInstructionDelta(
         aotOf: countAotOf,
         pairs: layoutPairs(purpose),
         workload: w,
-        run: countRunner,
+        run: countRunner!,
         tiny: options.tiny,
       ),
       cpu: plan.runner,
@@ -1561,6 +1789,36 @@ _executeGateSuites(
         tiny: options.tiny,
       ),
     );
+  }
+  if (presetPair != null) {
+    core = <CoreLayoutResult>[
+      ...core,
+      ...await runGithubPresetRows(
+        purpose: purpose,
+        pair: presetPair,
+        workloads: <String>[
+          for (final CoreWorkloadSpec w in plan.selected.githubPresetWorkloads)
+            w.id,
+        ],
+        countAotOf: await buildCountLayouts(
+          purpose: purpose,
+          stagedDirOf: stagedDirOf,
+          runDir: plan.runDir,
+          build: buildSnapshot ?? buildLayoutSnapshot,
+          log: options.jsonOutput ? null : stdout.writeln,
+          sides: <String>[presetPair.$1, presetPair.$2],
+          githubPresets: true,
+        ),
+        run: countRunner!,
+        runDir: plan.runDir,
+        showcaseSource:
+            '${Directory(plan.templatePackageDir).parent.parent.path}/'
+            '$githubPresetShowcaseSource',
+        tiny: options.tiny,
+        log: options.jsonOutput ? null : stdout.writeln,
+        acceptedRowTable: acceptedRowTable,
+      ),
+    ];
   }
 
   List<WorkloadComparisonResult> flutter = const <WorkloadComparisonResult>[];
@@ -1592,6 +1850,71 @@ _executeGateSuites(
     flutter: flutter,
     flutterRss: flutterRss,
   );
+}
+
+/// The harness checkout's showcase, relative to its repository root, which
+/// the GitHub-preset showcase rows parse.
+const String githubPresetShowcaseSource = 'doc/SHOWCASE.md';
+
+/// Counts and decides the GitHub-preset rows [workloads] on [pair] (head,
+/// base): copies [showcaseSource] to `<runDir>/`[githubPresetShowcaseFile],
+/// counts each row's work on the preset count builds [countAotOf] of the two
+/// sides through [run] ([measureInstructionDelta], the counting every core
+/// row's work uses), and decides it with [decideWorkRule] as a counted row,
+/// reading owner-accepted work entries from [acceptedRowTable] when the
+/// purpose applies them. Every row is gated.
+Future<List<CoreLayoutResult>> runGithubPresetRows({
+  required LayoutPurpose purpose,
+  required (String, String) pair,
+  required List<String> workloads,
+  required String Function(String side, int slot) countAotOf,
+  required CountedWorkerRunner run,
+  required String runDir,
+  required String showcaseSource,
+  bool tiny = false,
+  void Function(String line)? log,
+  List<AcceptedRow> acceptedRowTable = acceptedRows,
+}) async {
+  File('$runDir/$githubPresetShowcaseFile')
+    ..parent.createSync(recursive: true)
+    ..writeAsStringSync(File(showcaseSource).readAsStringSync());
+  log?.call(
+    'GitHub-preset work: ${pair.$1}/${pair.$2} timed instructions per op, '
+    'L0-L${workCountSlots - 1} x $workCountRounds rounds per side',
+  );
+  return <CoreLayoutResult>[
+    for (final String w in workloads)
+      await () async {
+        final Map<String, WorkDelta> work = await measureInstructionDelta(
+          aotOf: countAotOf,
+          pairs: <(String, String)>[pair],
+          workload: w,
+          run: run,
+          tiny: tiny,
+        );
+        return CoreLayoutResult(
+          id: w,
+          gated: true,
+          pools: const <String, PooledStats>{},
+          meanLogPools: const <String, PooledStats>{},
+          perLayout: const <String, List<double>>{},
+          extended: false,
+          countedOnly: true,
+          decision: decideWorkRule(
+            time: const <String, PooledStats>{},
+            work: work,
+            countedOnly: true,
+            acceptedWork: acceptedMeasureApplies(AcceptedMeasure.work, purpose)
+                ? acceptedAllowanceOf(
+                    w,
+                    AcceptedMeasure.work,
+                    table: acceptedRowTable,
+                  )
+                : null,
+          ),
+        );
+      }(),
+  ];
 }
 
 /// Executes an unmeasured warmup pass across [targetIds] followed by [rounds]
