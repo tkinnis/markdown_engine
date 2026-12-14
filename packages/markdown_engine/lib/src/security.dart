@@ -1127,9 +1127,9 @@ bool lowercasesAuthorIds(MarkdownOptions o) =>
 /// `resolveHtml`, before any id prefix is added.
 ///
 /// [value] is the attribute value as the tag reader gives it, already
-/// decoded; it is not decoded again. Each control character GitHub writes as
-/// U+FFFD becomes U+FFFD ([replaceGithubControlCharacters]), ASCII
-/// whitespace is trimmed from both ends, and, when [lowercase] holds (see
+/// decoded; it is not decoded again. Each control character is written as
+/// [replaceGithubControlCharacters] writes it, ASCII whitespace is trimmed
+/// from both ends, and, when [lowercase] holds (see
 /// [lowercasesAuthorIds]), the value is lowercased with full Unicode case
 /// mapping that gives the same result on every platform: U+0130 becomes
 /// U+0069 U+0307 and U+03A3 becomes U+03C3 in every position, with no
@@ -1656,11 +1656,11 @@ final class _GithubSanitizeFrame {
 /// make it the table's caption by the HTML tree builder's rules; see
 /// [_captionTableIndex]), nested `<a>` closing, and GFM autolinking.
 ///
-/// Each control character GitHub writes as U+FFFD, literal or a numeric
-/// reference, is written as U+FFFD in text and attribute values, unless
-/// [controlFree] says [html] comes from a document whose normalized source
-/// has no control site ([firstGithubControlSite]), which leaves none to
-/// write.
+/// Each control character GitHub writes as another character, literal or a
+/// numeric reference, is written as [replaceGithubControlCharacters] writes
+/// it in text and attribute values, unless [controlFree] says [html] comes
+/// from a document whose normalized source has no control site
+/// ([firstGithubControlSite]), which leaves none to write.
 String sanitizeGithubHtmlFragment(
   String html, {
   required MarkdownOptions options,

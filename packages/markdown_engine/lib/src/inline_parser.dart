@@ -1263,9 +1263,8 @@ final class _InlineResolver {
   _InlineScanner get scanner => _scanner ??= _InlineScanner(resolver: this);
 
   /// [text] as the final text of a leaf: under `resolveHtml`, each control
-  /// character GitHub writes as U+FFFD is replaced
-  /// ([replaceGithubControlCharacters]) unless [_controlFree] says the
-  /// document holds none; otherwise [text] itself.
+  /// character as [replaceGithubControlCharacters] writes it, unless
+  /// [_controlFree] says the document holds none; otherwise [text] itself.
   @pragma('vm:prefer-inline')
   String _finalText(String text) =>
       options.resolveHtml && !_controlFree ? _replaceControls(text) : text;

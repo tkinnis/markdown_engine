@@ -243,12 +243,13 @@ String decodeRawHtmlEntities(
 }
 
 /// Decodes raw HTML [text] by [decodeRawHtmlEntities] under [profile] and,
-/// under [HtmlTokenProfile.html5] (`MarkdownOptions.resolveHtml`), replaces
-/// each control character left in the decoded text by
-/// [replaceGithubControlCharacters]: the final text of raw-HTML character
-/// data, or of an attribute value when [attribute] is `true`. A C1 reference
-/// maps through HTML5's windows-1252 table before the replacement, so
-/// `&#x80;` gives `€` and a literal U+0080 or `&#x81;` gives U+FFFD.
+/// under [HtmlTokenProfile.html5] (`MarkdownOptions.resolveHtml`), writes
+/// each control character left in the decoded text as
+/// [replaceGithubControlCharacters] writes it: the final text of raw-HTML
+/// character data, or of an attribute value when [attribute] is `true`. A C1
+/// reference maps through HTML5's windows-1252 table before the replacement,
+/// so `&#x80;` gives `€` and a literal U+0080 or `&#x81;` gives U+FFFD, and
+/// `&#13;` gives a line feed.
 ///
 /// [controlFree] says [text] comes from a document whose normalized source
 /// has no control site ([firstGithubControlSite]): its decoded text then
@@ -269,21 +270,25 @@ String decodeRawHtmlText(
       : decoded;
 }
 
-/// The C0 controls GitHub writes as U+FFFD, one bit per code unit U+0000 to
-/// U+001F: U+0001-U+0008, U+000B and U+000E-U+001F. Tab, line feed, form feed
-/// and carriage return are kept, and U+0000 never reaches final text.
-const int _githubReplacedC0Bits = 0xFFFFC9FE;
+/// The C0 controls GitHub writes as another character, one bit per code
+/// unit U+0000 to U+001F: U+0001-U+0008, U+000B and U+000E-U+001F, which it
+/// writes as U+FFFD, and U+000D, which it writes as U+000A
+/// ([_githubWrittenCodeUnit]). Tab, line feed and form feed are kept, and
+/// U+0000 never reaches final text. Line endings are normalised before
+/// parsing, so only a character reference (`&#13;`, `&#x0D;`) leaves a
+/// U+000D in text.
+const int _githubReplacedC0Bits = 0xFFFFE9FE;
 
-/// Whether GitHub writes the code unit [cu] as U+FFFD when it is left in
-/// final text: a C0 control in [_githubReplacedC0Bits], U+007F, or a C1
-/// control U+0080-U+009F.
+/// Whether GitHub writes the code unit [cu] as another character when it is
+/// left in final text ([_githubWrittenCodeUnit]): a C0 control in
+/// [_githubReplacedC0Bits], U+007F, or a C1 control U+0080-U+009F.
 @pragma('vm:prefer-inline')
 bool _isGithubReplacedControl(int cu) => cu < 0x20
     ? isGithubReplacedC0Control(cu)
     : isGithubReplacedDeleteOrC1Control(cu);
 
-/// Whether GitHub writes the C0 code unit [cu], below U+0020, as U+FFFD: the
-/// C0 half of [_isGithubReplacedControl].
+/// Whether GitHub writes the C0 code unit [cu], below U+0020, as another
+/// character: the C0 half of [_isGithubReplacedControl].
 @pragma('vm:prefer-inline')
 bool isGithubReplacedC0Control(int cu) =>
     (_githubReplacedC0Bits >> cu) & 1 == 1;
@@ -294,9 +299,23 @@ bool isGithubReplacedC0Control(int cu) =>
 @pragma('vm:prefer-inline')
 bool isGithubReplacedDeleteOrC1Control(int cu) => cu >= 0x7F && cu <= 0x9F;
 
-/// Replaces each control character in [text] that GitHub writes as U+FFFD
-/// (U+0001-U+0008, U+000B, U+000E-U+001F, U+007F and U+0080-U+009F) with
-/// U+FFFD, keeping tab, line feed and form feed.
+/// The code unit GitHub writes for the code unit [cu] left in final text:
+/// U+000A for U+000D, U+FFFD for every other control in
+/// [_isGithubReplacedControl], and [cu] itself for every other code unit.
+@pragma('vm:prefer-inline')
+int _githubWrittenCodeUnit(int cu) {
+  if (!_isGithubReplacedControl(cu)) {
+    return cu;
+  }
+  return cu == 0x0D ? 0x0A : 0xFFFD;
+}
+
+/// Writes each control character in [text] as GitHub writes it
+/// ([_githubWrittenCodeUnit]): U+0001-U+0008, U+000B, U+000E-U+001F, U+007F
+/// and U+0080-U+009F become U+FFFD, and U+000D becomes U+000A, a character
+/// of the text and not a line break; tab, line feed and form feed are kept.
+/// Line endings are normalised before parsing, so a U+000D reaches final
+/// text only from a character reference.
 ///
 /// It scans code units and returns [text] itself when nothing is replaced.
 /// Each replacement is one code unit for one, so positions in the result
@@ -313,11 +332,12 @@ String replaceGithubControlCharacters(String text) {
   final StringBuffer out = StringBuffer();
   int last = 0;
   for (; i < len; i++) {
-    if (_isGithubReplacedControl(text.codeUnitAt(i))) {
+    final int cu = text.codeUnitAt(i);
+    if (_isGithubReplacedControl(cu)) {
       if (i > last) {
         out.write(text.substring(last, i));
       }
-      out.writeCharCode(0xFFFD);
+      out.writeCharCode(_githubWrittenCodeUnit(cu));
       last = i + 1;
     }
   }
@@ -327,11 +347,12 @@ String replaceGithubControlCharacters(String text) {
   return out.toString();
 }
 
-/// Replaces in raw HTML [text], written as it stands, each control
-/// character GitHub writes as U+FFFD ([replaceGithubControlCharacters]),
+/// Writes in raw HTML [text], written as it stands, each control character
+/// GitHub writes as another character ([replaceGithubControlCharacters]),
 /// whether literal or a numeric character reference that HTML5 decodes to
-/// one (`&#x01;`, `&#x81;`), with U+FFFD; every other character and
-/// reference is kept as written, so `&#x80;` still reads `€`.
+/// one, as GitHub writes it ([_githubWrittenCodeUnit]): `&#x01;` and
+/// `&#x81;` as U+FFFD, and `&#13;` and `&#x0D;` as a line feed. Every other
+/// character and reference is kept as written, so `&#x80;` still reads `€`.
 String replaceGithubControlCharactersInRawHtml(String text) {
   final String literal = replaceGithubControlCharacters(text);
   if (!literal.contains('&#')) {
@@ -342,13 +363,15 @@ String replaceGithubControlCharactersInRawHtml(String text) {
   int i = literal.indexOf('&#');
   while (i != -1) {
     final ({int value, int end})? numeric = _scanNumericReference(literal, i);
-    if (numeric != null &&
-        _isGithubReplacedControl(_decodeHtml5NumericCodePoint(numeric.value))) {
+    final int decoded = numeric == null
+        ? -1
+        : _decodeHtml5NumericCodePoint(numeric.value);
+    if (numeric != null && _isGithubReplacedControl(decoded)) {
       out ??= StringBuffer();
       if (i > last) {
         out.write(literal.substring(last, i));
       }
-      out.writeCharCode(0xFFFD);
+      out.writeCharCode(_githubWrittenCodeUnit(decoded));
       last = numeric.end;
       i = literal.indexOf('&#', last);
       continue;
@@ -368,7 +391,7 @@ String replaceGithubControlCharactersInRawHtml(String text) {
 /// when there is none ([beginsGithubControlSite]).
 ///
 /// A normalized source with no control site gives a document none of whose
-/// final texts holds a character GitHub writes as U+FFFD
+/// final texts holds a character GitHub writes as another character
 /// ([replaceGithubControlCharacters]), so replacing them there changes
 /// nothing: every final text is source text, source text with its character
 /// references decoded, or text the engine writes, which holds none.
@@ -382,10 +405,10 @@ int firstGithubControlSite(String text, int start, int end) {
 }
 
 /// Whether a control site begins at [i] in [text], whose code unit there is
-/// [cu]: a character GitHub writes as U+FFFD
+/// [cu]: a character GitHub writes as another character
 /// ([replaceGithubControlCharacters]), or the `&` of a numeric character
-/// reference whose value is one (`&#1;`, `&#x9F;`, with or without the `;`,
-/// its digits read to their end).
+/// reference whose value is one (`&#1;`, `&#x9F;`, `&#13;`, with or without
+/// the `;`, its digits read to their end).
 ///
 /// Every value in the set counts, those HTML5 maps through its windows-1252
 /// table included, because Markdown text decodes a reference to the value
@@ -403,7 +426,7 @@ bool beginsGithubControlSite(String text, int i, int cu) {
 }
 
 /// Whether the `&` at [ampersand] in [text] begins a numeric character
-/// reference whose value GitHub writes as U+FFFD
+/// reference whose value GitHub writes as another character
 /// ([beginsGithubControlSite]). Kept out of line, so a scan that tests each
 /// code unit in place calls it only at an `&`.
 @pragma('vm:never-inline')

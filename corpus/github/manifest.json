@@ -5325,6 +5325,36 @@
       "capturedMode": "gfm",
       "inputSha256": "212f8712fbd8b6f2fe8f2ede465157a9ef252a3c33789a4ddabe6d084226549e",
       "expectedSha256": "cd578eeeebbad8a633f74f8ce56471824e1e2a2631e1961cd7d6d7cdf0f311bf"
+    },
+    {
+      "id": "github-text-cr-entity-both",
+      "mode": "file",
+      "authority": "github",
+      "section": "github_text",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/github-text-cr-entity-both.md",
+      "expectedPath": "corpus/github/expected/github-text-cr-entity-both.html",
+      "differenceIds": [],
+      "description": "A carriage return from a character reference becomes a line feed in text, the spaces around it kept, and is not a line break.",
+      "capturedAt": "2026-12-14",
+      "capturedMode": "file",
+      "inputSha256": "7efb7a7ec1be53bb67cc7103420b1e71129ad292708a914fb08d4c1539019f13",
+      "expectedSha256": "d200a491612c2e926946b7d13f75d3573a18e3faa5fc9c082332b72cb01c06c2"
+    },
+    {
+      "id": "github-text-cr-entity-both-comment",
+      "mode": "gfm",
+      "authority": "github",
+      "section": "github_text",
+      "targetCard": "engine-html-semantics",
+      "inputPath": "corpus/github/inputs/github-text-cr-entity-both.md",
+      "expectedPath": "corpus/github/expected/github-text-cr-entity-both-comment.html",
+      "differenceIds": [],
+      "description": "A carriage return from a character reference becomes a line feed in text, the spaces around it kept, and is not a line break.",
+      "capturedAt": "2026-12-14",
+      "capturedMode": "gfm",
+      "inputSha256": "7efb7a7ec1be53bb67cc7103420b1e71129ad292708a914fb08d4c1539019f13",
+      "expectedSha256": "640b3b4111cced5de4bb980c9bd99453a554d543e597fa199afca2721fd4e1ae"
     }
   ]
 }

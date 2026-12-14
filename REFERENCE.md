@@ -47,7 +47,7 @@ The official CommonMark 0.31.2 JSON test suite covers:
 
 | Suite | Path | Scope |
 | :--- | :--- | :--- |
-| **GitHub Renderer** | `corpus/github/` | `315` recorded GitHub renderer fixtures (the repository file view, read back through the contents API (`Accept: application/vnd.github.html`) for `file` rows and `POST /markdown` with `mode=gfm` for `gfm` rows) captured via `tool/capture_github_corpus.dart` and evaluated via `tool/verify_spec.dart --github`. |
+| **GitHub Renderer** | `corpus/github/` | `317` recorded GitHub renderer fixtures (the repository file view, read back through the contents API (`Accept: application/vnd.github.html`) for `file` rows and `POST /markdown` with `mode=gfm` for `gfm` rows) captured via `tool/capture_github_corpus.dart` and evaluated via `tool/verify_spec.dart --github`. |
 | **Extensions** | `corpus/extensions/` | GitHub alerts, YAML/TOML frontmatter, footnotes, definition lists, inline/display math in each math syntax, subscript/superscript/highlight/emoji/smartypants formatting, heading slugs, HTML blocks, and the tags and table captions each `htmlTagSet` keeps. |
 | **Security** | `corpus/security/` | XSS HTML injection vectors, unsafe URL schemes (`javascript:`, `vbscript:`, `data:`), deep block, Markdown inline and inline HTML nesting stress tests, large GFM (`large_table.md`) and HTML (`html_large_table.md`) table bounds, and handler, style and URL vectors on the tags `MarkdownHtmlTagSet.engine` adds. |
 | **Streaming** | `corpus/streaming/` | Chunked streaming response sequences and incremental editor diff updates. |
@@ -56,7 +56,7 @@ The official CommonMark 0.31.2 JSON test suite covers:
 
 ## GitHub Renderer Corpus (`corpus/github/`)
 
-`tool/capture_github_corpus.dart` records verbatim GitHub HTML — the repository file view, read back through the contents API (`Accept: application/vnd.github.html`) for `file` rows and `POST /markdown` with `mode=gfm` for `gfm` rows (`X-GitHub-Api-Version: 2022-11-28`) — across `315` fixtures (`315` captured, `0` pending), and `tool/sync_reference.dart --verify --require-github-captured` validates every captured digest below:
+`tool/capture_github_corpus.dart` records verbatim GitHub HTML — the repository file view, read back through the contents API (`Accept: application/vnd.github.html`) for `file` rows and `POST /markdown` with `mode=gfm` for `gfm` rows (`X-GitHub-Api-Version: 2022-11-28`) — across `317` fixtures (`317` captured, `0` pending), and `tool/sync_reference.dart --verify --require-github-captured` validates every captured digest below:
 
 | Fixture ID | Mode | Authority | Capture Date | Expected HTML SHA-256 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -375,6 +375,8 @@ The official CommonMark 0.31.2 JSON test suite covers:
 | `html-tag-set-reach-td-comment` | `gfm` | `github` | `2026-12-12` | `e5f6a32789ed7bd5fe71b7201b6e3f1a5ac9b8b57ac6b83e3095c6b2f4b9a6ab` |
 | `github-text-id-final-sigma` | `file` | `github` | `2026-12-12` | `b53a8ad9afc62d363923b7b91571c3baf4e9bf9dd66133ec81e9b9bb84463145` |
 | `github-text-id-final-sigma-comment` | `gfm` | `github` | `2026-12-12` | `cd578eeeebbad8a633f74f8ce56471824e1e2a2631e1961cd7d6d7cdf0f311bf` |
+| `github-text-cr-entity-both` | `file` | `github` | `2026-12-14` | `d200a491612c2e926946b7d13f75d3573a18e3faa5fc9c082332b72cb01c06c2` |
+| `github-text-cr-entity-both-comment` | `gfm` | `github` | `2026-12-14` | `640b3b4111cced5de4bb980c9bd99453a554d543e597fa199afca2721fd4e1ae` |
 
 ### Recorded Exceptions
 

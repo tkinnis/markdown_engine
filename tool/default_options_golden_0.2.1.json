@@ -4,7 +4,7 @@
   "originMainCommit": "3ab36c9",
   "generatedBy": "dart run tool/generate_default_options_golden.dart",
   "generatorEngineRef": "3ab36c9e372340ef56d8ff76daa57993f4a82bd7",
-  "entryCount": 1608,
+  "entryCount": 1609,
   "intendedDifferences": {
     "corpus/extensions/definition_list_bodies.md": {
       "changelog": "A definition's body parses as blocks: a list, quote, heading or indented code after a definition's `:` marker draws as that block, the four-column continuation lines included, and a body split by a blank line before indented continuation lines is one run of blocks (Fixed).",
@@ -44,6 +44,7 @@
     "corpus/github/inputs/footnote-case-insensitive-label.md": "<p>Citation with uppercase initial[^Note] and all-caps[^NOTE].</p>\n",
     "corpus/github/inputs/footnote-undefined-reference.md": "<p>Paragraph citing an undefined footnote[^nope] inline.</p>\n",
     "corpus/github/inputs/frontmatter-nested-yaml.md": "<h1>Body After Nested Frontmatter</h1>\n",
+    "corpus/github/inputs/github-text-cr-entity-both.md": "<p>x <span>\r</span> y \r z</p>\n",
     "corpus/github/inputs/github-text-ctl-cr-text.md": "<p>Markdown text\nafter cr.</p>\n<div>raw\ncr text</div>\n<p><span title=\"a\nb\">s</span></p>\n",
     "corpus/github/inputs/github-text-ctl-crlf-attr.md": "<div title=\"a\nb\">x</div>\n<div>y\nz</div>\n",
     "corpus/github/inputs/github-text-ctl-del-c1-attrs.md": "<p><a href=\"https://example.com/x\" id=\"ab\" name=\"ac\">del</a></p>\n<p><a href=\"https://example.com/x\" id=\"ab\" name=\"ac\">nel</a></p>\n",

@@ -1,6 +1,9 @@
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/entities.dart'
-    show decodeRawHtmlEntities, replaceGithubControlCharacters;
+    show
+        decodeRawHtmlEntities,
+        replaceGithubControlCharacters,
+        replaceGithubControlCharactersInRawHtml;
 import 'package:markdown_engine/src/html_block_parser.dart'
     show HtmlTokenProfile;
 import 'package:markdown_engine/src/security.dart' show githubDropsImageSource;
@@ -73,9 +76,9 @@ List<MarkdownInlineNode> paragraphInlines(MarkdownBlockNode block) {
 void main() {
   group('replaceGithubControlCharacters', () {
     test('replaces exactly U+0001-U+0008, U+000B, U+000E-U+001F, U+007F and '
-        'U+0080-U+009F', () {
-      // Mutation: drop any range from the set, or add tab, line feed, form
-      // feed or carriage return to it.
+        'U+0080-U+009F with U+FFFD, and U+000D with U+000A', () {
+      // Mutation: drop any range from the set, add tab, line feed or form
+      // feed to it, or keep the carriage return.
       final Set<int> replaced = <int>{
         for (int cu = 0x01; cu <= 0x08; cu++) cu,
         0x0B,
@@ -87,7 +90,11 @@ void main() {
         final String input = 'a${String.fromCharCode(cu)}b';
         expect(
           replaceGithubControlCharacters(input),
-          replaced.contains(cu) ? 'a${r}b' : input,
+          cu == 0x0D
+              ? 'a\nb'
+              : replaced.contains(cu)
+              ? 'a${r}b'
+              : input,
           reason: 'U+${cu.toRadixString(16)}',
         );
       }
@@ -100,11 +107,33 @@ void main() {
     test('returns its argument when nothing is replaced', () {
       // Mutation: always build a new string.
       final String plain = String.fromCharCodes(<int>[
-        0x61, 0x09, 0x0A, 0x0C, 0x0D, 0x20, 0x7E, 0xA0, 0x20AC, 0xFFFD, //
+        0x61, 0x09, 0x0A, 0x0C, 0x20, 0x7E, 0xA0, 0x20AC, 0xFFFD, //
       ]);
       expect(identical(replaceGithubControlCharacters(plain), plain), isTrue);
       const String empty = '';
       expect(identical(replaceGithubControlCharacters(empty), empty), isTrue);
+    });
+
+    test('writes a carriage return as a line feed, the last code unit '
+        'included', () {
+      // Mutation: leave U+000D out of the code units the scan tests, so a
+      // string whose only change is a carriage return comes back unchanged.
+      expect(replaceGithubControlCharacters('a\rb'), 'a\nb');
+      expect(replaceGithubControlCharacters('a\r'), 'a\n');
+      expect(replaceGithubControlCharacters('\r\u0001\r'), '\n$r\n');
+    });
+
+    test('the export\'s raw text writes a reference to a carriage return as a '
+        'line feed and keeps every other kept reference as written', () {
+      // Mutation: keep a reference to U+000D as written.
+      expect(
+        replaceGithubControlCharactersInRawHtml('a&#13;b&#x0D;c&#xd;d&#13e'),
+        'a\nb\nc\nd\ne',
+      );
+      expect(
+        replaceGithubControlCharactersInRawHtml('&#10; &#x80; &amp; &#x01;'),
+        '&#10; &#x80; &amp; $r',
+      );
     });
   });
 
@@ -757,6 +786,75 @@ void main() {
     });
   }
 
+  for (final MarkdownOptions opts in githubPresets) {
+    group('a carriage return from a character reference under '
+        '${presetName(opts)}', () {
+      test('in Markdown text is one line feed in one text leaf, the spaces '
+          'around it kept', () {
+        // Mutations: keep U+000D; turn the reference into a soft break (the
+        // node kinds, and `<br />` under githubComment, which writes a soft
+        // break as a line break); drop the spaces around it.
+        final MarkdownDocument doc = engine.parse('x &#13; y\n', options: opts);
+        final List<MarkdownInlineNode> inlines =
+            (doc.blocks.single as ParagraphNode).children;
+        expect(inlines, hasLength(1));
+        expect(inlines.single, isA<TextNode>());
+        expect((inlines.single as TextNode).text, 'x \n y');
+        expect(doc.toHtml(), '<p>x \n y</p>\n');
+      });
+
+      test('between two inline tags and in the text after them', () {
+        // Mutation: keep U+000D.
+        final MarkdownDocument doc = engine.parse(
+          'x <span>&#x0D;</span> y\n',
+          options: opts,
+        );
+        final List<MarkdownInlineNode> inlines =
+            (doc.blocks.single as ParagraphNode).children;
+        expect(inlines, hasLength(5));
+        expect(inlines[1], isA<RawHtmlInlineNode>());
+        expect((inlines[2] as TextNode).text, '\n');
+        expect(inlines[3], isA<RawHtmlInlineNode>());
+        expect(doc.toHtml(), '<p>x <span>\n</span> y</p>\n');
+        expect(
+          engine
+              .parse('x <span>&#x0D;</span> y &#13; z\n', options: opts)
+              .toHtml(),
+          '<p>x <span>\n</span> y \n z</p>\n',
+        );
+      });
+
+      test('in an HTML block\'s text and its attribute value, and in a link '
+          'title', () {
+        // Mutations: leave decodeRawHtmlText's output unmapped (the block
+        // text and the title); keep the export's reference to U+000D as
+        // written (the block export); leave an export attribute site that
+        // bypasses the owner unrouted (the title export).
+        final MarkdownDocument block = engine.parse(
+          '<div title="a&#13;b">t &#x0D;u</div>\n',
+          options: opts,
+        );
+        expect(
+          (block.blocks.single as HtmlBlockNode).resolvedBlocks.single
+              .toPlainText(),
+          't \nu',
+        );
+        expect(block.toHtml(), '<div title="a\nb">t \nu</div>\n');
+        final MarkdownDocument link = engine.parse(
+          '[l](/u "a&#13;b")\n',
+          options: opts,
+        );
+        expect(
+          inlineOf<LinkNode>(
+            (link.blocks.single as ParagraphNode).children,
+          ).title,
+          'a\nb',
+        );
+        expect(attributesOf(link.toHtml(), 'a')['title'], 'a\nb');
+      });
+    });
+  }
+
   test('githubDropsImageSource holds for a src with a tab only', () {
     // Mutation: test for any white space.
     expect(githubDropsImageSource('https://example.com/a\tb.png'), isTrue);
@@ -791,6 +889,41 @@ void main() {
         '<p>A\u0080B \u0080 <code>c\u0007</code></p>\n'
         '<div>A\u0080B</div>\n'
         '<pre><code>x\u0085\n</code></pre>\n',
+      );
+    });
+
+    test('a carriage return from a character reference stays U+000D', () {
+      // Mutation: apply the line-feed mapping under resolveHtml: false.
+      final MarkdownDocument text = engine.parse('x &#13; y\n');
+      expect(
+        ((text.blocks.single as ParagraphNode).children.single as TextNode)
+            .text,
+        'x \r y',
+      );
+      expect(text.toHtml(), '<p>x \r y</p>\n');
+      final MarkdownDocument span = engine.parse('x <span>&#x0D;</span> y\n');
+      expect(
+        ((span.blocks.single as ParagraphNode).children[2] as TextNode).text,
+        '\r',
+      );
+      expect(span.toHtml(), '<p>x <span>\r</span> y</p>\n');
+      expect(
+        engine.parse('x <span>&#x0D;</span> y &#13; z\n').toHtml(),
+        '<p>x <span>\r</span> y \r z</p>\n',
+      );
+      final MarkdownDocument div = engine.parse('<div>a &#13; b</div>\n');
+      expect(
+        (div.blocks.single as HtmlBlockNode).resolvedBlocks.single
+            .toPlainText(),
+        'a \r b',
+      );
+      expect(div.toHtml(), '<div>a &#13; b</div>\n');
+      final MarkdownDocument link = engine.parse('[l](/u "a&#13;b")\n');
+      expect(
+        inlineOf<LinkNode>(
+          (link.blocks.single as ParagraphNode).children,
+        ).title,
+        'a\rb',
       );
     });
 

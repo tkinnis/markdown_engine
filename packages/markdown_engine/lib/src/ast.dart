@@ -4085,12 +4085,13 @@ final class ImageNode extends MarkdownInlineNode {
   ///
   /// Filled only under `MarkdownOptions.resolveHtml`, from HTML blocks and
   /// paragraphs alike, with its character references decoded, each control
-  /// character GitHub writes as U+FFFD replaced with it, and no trimming or
-  /// case change. The image's placement reads it through `htmlImgAlignOf`,
-  /// which names one of the eleven HTML values, `baseline`, `bottom`, `top`,
-  /// `texttop`, `absbottom`, `middle`, `center`, `absmiddle`, `abscenter`,
-  /// `left` and `right`, matched without regard to ASCII case; any other
-  /// value places the image as no value does.
+  /// character GitHub writes as another character written as GitHub writes
+  /// it (a carriage return as a line feed, the others as U+FFFD), and no
+  /// trimming or case change. The image's placement reads it through
+  /// `htmlImgAlignOf`, which names one of the eleven HTML values,
+  /// `baseline`, `bottom`, `top`, `texttop`, `absbottom`, `middle`, `center`,
+  /// `absmiddle`, `abscenter`, `left` and `right`, matched without regard to
+  /// ASCII case; any other value places the image as no value does.
   final String? align;
 
   final List<MarkdownInlineNode> _children;
@@ -4466,13 +4467,14 @@ final class PictureInlineNode extends MarkdownInlineNode {
   /// written, or `null` when it has none (`''` for `align=""`).
   ///
   /// Filled only under `MarkdownOptions.resolveHtml`, with its character
-  /// references decoded, each control character GitHub writes as U+FFFD
-  /// replaced with it, and no trimming or case change. The picture's
-  /// placement reads it through `htmlImgAlignOf`, which names one of the
-  /// eleven HTML values, `baseline`, `bottom`, `top`, `texttop`, `absbottom`,
-  /// `middle`, `center`, `absmiddle`, `abscenter`, `left` and `right`,
-  /// matched without regard to ASCII case; any other value places the picture
-  /// as no value does.
+  /// references decoded, each control character GitHub writes as another
+  /// character written as GitHub writes it (a carriage return as a line
+  /// feed, the others as U+FFFD), and no trimming or case change. The
+  /// picture's placement reads it through `htmlImgAlignOf`, which names one
+  /// of the eleven HTML values, `baseline`, `bottom`, `top`, `texttop`,
+  /// `absbottom`, `middle`, `center`, `absmiddle`, `abscenter`, `left` and
+  /// `right`, matched without regard to ASCII case; any other value places
+  /// the picture as no value does.
   final String? align;
 
   @override

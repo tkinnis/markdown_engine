@@ -464,8 +464,8 @@ final List<PlacedControl> placedControls = <PlacedControl>[
 void main() {
   group('A control site', () {
     test('begins at a code unit exactly when the replacement changes it', () {
-      // Mutations: drop U+007F, U+0080-U+009F or U+000B from the test, or
-      // count tab, line feed, form feed or carriage return.
+      // Mutations: drop U+007F, U+0080-U+009F, U+000B or carriage return
+      // from the test, or count tab, line feed or form feed.
       for (int cu = 0; cu <= 0xFFFF; cu++) {
         if (cu == 0x26) {
           continue;
@@ -480,7 +480,8 @@ void main() {
     });
 
     test('begins at the & of a numeric reference exactly when its value is '
-        'written as U+FFFD, decimal or hex, with or without the ;', () {
+        'written as another character, decimal or hex, with or without the '
+        ';', () {
       // Mutations: decode the value through HTML5's windows-1252 table
       // before the test, so &#x80; holds none; require the `;`; or stop
       // reading digits at the end of the range.
@@ -551,7 +552,7 @@ void main() {
         const String source =
             '# Title &amp; &#169;\n\n'
             '<div align="center" id="top" title="&#x2014;">\n\n'
-            '**bold** &#9;tab\tand\u000Cfeed &#13;\n\n'
+            '**bold** &#9;tab\tand\u000Cfeed &#10;\n\n'
             '</div>\n\n'
             '<p>raw &lt;text&gt; &#32;</p>\n\n'
             'x <a href="https://example.com" title="t">l</a> `c` '
@@ -580,6 +581,7 @@ void main() {
           ('decimal reference in text', 'x &#1; y\n'),
           ('hex reference in text', 'x &#x9F; y\n'),
           ('hex reference without ;', 'x &#x9f y\n'),
+          ('reference to a carriage return', 'x &#13; y\n'),
           ('C1 reference HTML5 maps', 'x &#x80; y\n'),
           (
             'decimal reference in an attribute',

@@ -139,8 +139,8 @@ final class MarkdownDocument {
 
   /// A control site of the normalized source ([firstGithubControlSite]): -1
   /// when the parse found none, so no final text holds a control character
-  /// GitHub writes as U+FFFD, otherwise at or before the first, and 0 when
-  /// the document was not read for one.
+  /// GitHub writes as another character, otherwise at or before the first,
+  /// and 0 when the document was not read for one.
   final int _githubControlSite;
 
   /// The resumable boundary table and exact budget totals, or `null` for a
