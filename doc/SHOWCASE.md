@@ -215,6 +215,20 @@ Ordered lists inside ordered lists and bullets:
    - Bullet in ordered
      1. Ordered in a bullet
 
+A bullet list nested eleven levels; the eleventh level draws as an item of the tenth list, as GitHub draws it:
+
+- 1
+  - 2
+    - 3
+      - 4
+        - 5
+          - 6
+            - 7
+              - 8
+                - 9
+                  - 10
+                    - 11
+
 ## 6. Block quotes and alerts
 
 > A block quote with **formatting**.

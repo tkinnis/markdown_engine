@@ -27,6 +27,7 @@ import 'html_block_parser.dart'
         htmlTokenProfileOf,
         isVoidHtmlElement,
         opensEmptyElement;
+import 'list_nesting.dart' show ListAncestry, ListPlacement, placementOf;
 import 'options.dart';
 import 'slugs.dart' show MarkdownSlugStyle;
 import 'unicode.dart';
@@ -2049,12 +2050,18 @@ final class _GithubSanitizeFrame {
   final StringBuffer? foster;
   final bool implicit;
 
-  /// A table section, row or cell the HTML tree builder opens inside an open
-  /// `<caption>`, whose content the AST keeps in the caption: the frame
-  /// writes neither its opening nor its closing tag, and its content stays in
-  /// the caption.
+  /// A frame that writes neither its opening nor its closing tag, whose
+  /// content stays in the frame below it: a table section, row or cell the
+  /// HTML tree builder opens inside an open `<caption>`, whose content the
+  /// AST keeps in the caption, or an over-deep `ul` or `ol` spliced into the
+  /// list that holds its parent item under GitHub's list nesting.
   final bool silent;
   bool needsDivLeadingNewline = false;
+
+  /// Whether this list frame holds the tail of an item a spliced list
+  /// closed: the item is still open in the tree as written, so a list
+  /// opening here has that item as its parent.
+  bool holdsSplicedItemTail = false;
 }
 
 /// Sanitizes an HTML block fragment under the tag allowlist
@@ -2070,6 +2077,24 @@ final class _GithubSanitizeFrame {
 /// it in text and attribute values, unless [controlFree] says [html] comes
 /// from a document whose normalized source has no control site
 /// ([firstGithubControlSite]), which leaves none to write.
+///
+/// The export of a raw HTML block applies GitHub's list nesting here under
+/// [MarkdownListNesting.github], with [inherited] the lists around the
+/// block: a `ul` or `ol` opening inside ten lists of its own kind, counting
+/// [inherited] and the list frames open in the fragment, is over-deep. One
+/// whose parent frame is an `li` ([ListPlacement.spliceIntoParentList])
+/// opens as a silent frame and writes neither of its tags; an `li` opening
+/// inside it closes the parent `li`, which pops the silent frame, and is
+/// written into the list that holds the parent, so the spliced list owes
+/// one end tag of its kind. The next `</ul>` or `</ol>` of that kind with no
+/// silent frame open above the nearest written list of its kind pays the
+/// debt and writes nothing, so the parent's later content lands bare in
+/// that list, as GitHub writes it. The parent stays open in the tree as
+/// written until its own `</li>` or the next `<li>` of that list, so an
+/// over-deep list opening in its tail is spliced the same way. Any other
+/// over-deep list keeps its tags
+/// ([ListPlacement.keepAsHost]). Under [MarkdownListNesting.asWritten] no
+/// list is over-deep.
 String sanitizeGithubHtmlFragment(
   String html, {
   required MarkdownOptions options,
@@ -2078,6 +2103,7 @@ String sanitizeGithubHtmlFragment(
   MarkdownLinkFilter? linkFilter,
   bool injectHeadingSlugIds = true,
   bool controlFree = false,
+  ListAncestry inherited = ListAncestry.none,
 }) {
   if (html.isEmpty) {
     return '';
@@ -2102,6 +2128,14 @@ String sanitizeGithubHtmlFragment(
   int autolinkSkipDepth = 0;
   int headingCursor = 0;
 
+  // GitHub's list nesting: the `ul` and `ol` frames open, silent ones
+  // included, and the end tags the spliced lists owe, by kind.
+  final bool nestsLists = options.listNesting == MarkdownListNesting.github;
+  int openUl = 0;
+  int openOl = 0;
+  int owedUl = 0;
+  int owedOl = 0;
+
   // Under `captionKept`, one entry per open table frame (`false`) and kept
   // caption frame (`true`), innermost last, so the last entry says whether
   // the innermost of them is a caption.
@@ -2118,11 +2152,32 @@ String sanitizeGithubHtmlFragment(
     return top.out;
   }
 
-  void popTop() {
+  // Pops the top frame, writing its end tag unless it is silent. A silent
+  // list popped by anything but its own end tag ([ownEndTag]) owes that end
+  // tag.
+  void popTop({bool ownEndTag = false}) {
     if (stack.length <= 1) {
       return;
     }
     final _GithubSanitizeFrame popped = stack.removeLast();
+    if (popped.tag == 'ul' || popped.tag == 'ol') {
+      final bool ordered = popped.tag == 'ol';
+      if (ordered) {
+        openOl--;
+      } else {
+        openUl--;
+      }
+      if (popped.silent) {
+        if (!ownEndTag) {
+          if (ordered) {
+            owedOl++;
+          } else {
+            owedUl++;
+          }
+        }
+        return;
+      }
+    }
     if (captionKept) {
       if (popped.silent) {
         return;
@@ -2163,19 +2218,73 @@ String sanitizeGithubHtmlFragment(
     }
   }
 
+  // [passSilentLists] lets the search pass a silent list frame, which
+  // stands for no element of the tree GitHub writes.
   void closeIfOpenWithin(
     Set<String> targets, {
     Set<String> stopAt = _githubTableBoundaryTags,
+    bool passSilentLists = false,
   }) {
     for (int i = stack.length - 1; i >= 1; i--) {
-      final String t = stack[i].tag;
+      final _GithubSanitizeFrame frame = stack[i];
+      final String t = frame.tag;
       if (targets.contains(t)) {
         popDownTo(i);
         return;
       }
-      if (stopAt.contains(t)) {
+      if (stopAt.contains(t) &&
+          !(passSilentLists && frame.silent && (t == 'ul' || t == 'ol'))) {
         return;
       }
+    }
+  }
+
+  // Closes the list a `</ul>` or `</ol>` ([kind]) ends under GitHub's list
+  // nesting: a silent list's own end tag pops it and writes nothing; with
+  // the nearest list of [kind] written and no silent frame above it, an end
+  // tag a spliced list owes is paid and writes nothing, and the list on top
+  // then holds the tail of the item the spliced list closed; otherwise the
+  // nearest list of [kind] closes.
+  void closeNestedList(String kind) {
+    final bool ordered = kind == 'ol';
+    bool silentAbove = false;
+    for (int i = stack.length - 1; i >= 1; i--) {
+      final _GithubSanitizeFrame frame = stack[i];
+      final String t = frame.tag;
+      if (t == kind) {
+        if (frame.silent) {
+          popDownTo(i + 1);
+          popTop(ownEndTag: true);
+          return;
+        }
+        if (!silentAbove && (ordered ? owedOl : owedUl) > 0) {
+          break;
+        }
+        popDownTo(i);
+        return;
+      }
+      if (t == 'table' || t == 'td' || t == 'th' || t == 'dl') {
+        break;
+      }
+      if (frame.silent) {
+        silentAbove = true;
+      }
+    }
+    if (silentAbove) {
+      return;
+    }
+    final int owed = ordered ? owedOl : owedUl;
+    if (owed == 0) {
+      return;
+    }
+    if (ordered) {
+      owedOl--;
+    } else {
+      owedUl--;
+    }
+    final _GithubSanitizeFrame top = stack.last;
+    if (!top.silent && (top.tag == 'ul' || top.tag == 'ol')) {
+      top.holdsSplicedItemTail = true;
     }
   }
 
@@ -2311,15 +2420,24 @@ String sanitizeGithubHtmlFragment(
           stopAt: const <String>{'tr', 'table'},
         );
       } else if (lowerTag == 'ul' || lowerTag == 'ol') {
-        closeIfOpenWithin(
-          <String>{lowerTag},
-          stopAt: const <String>{'table', 'td', 'th', 'dl'},
-        );
+        if (nestsLists) {
+          closeNestedList(lowerTag);
+        } else {
+          closeIfOpenWithin(
+            <String>{lowerTag},
+            stopAt: const <String>{'table', 'td', 'th', 'dl'},
+          );
+        }
       } else if (lowerTag == 'li') {
-        closeIfOpenWithin(
-          const <String>{'li'},
-          stopAt: const <String>{'ul', 'ol', 'table', 'td', 'th'},
-        );
+        // The `</li>` of an item whose tail a list holds ends that item.
+        if (stack.last.holdsSplicedItemTail) {
+          stack.last.holdsSplicedItemTail = false;
+        } else {
+          closeIfOpenWithin(
+            const <String>{'li'},
+            stopAt: const <String>{'ul', 'ol', 'table', 'td', 'th'},
+          );
+        }
       } else if (lowerTag == 'dl') {
         closeIfOpenWithin(
           const <String>{'dl'},
@@ -2410,7 +2528,10 @@ String sanitizeGithubHtmlFragment(
       closeIfOpenWithin(
         const <String>{'li'},
         stopAt: const <String>{'ul', 'ol', 'table', 'td', 'th', 'dl'},
+        passSilentLists: true,
       );
+      // An `<li>` in the list that holds an item's tail ends that item.
+      stack.last.holdsSplicedItemTail = false;
     } else if (lowerTag == 'dt' || lowerTag == 'dd') {
       closeIfOpenWithin(
         const <String>{'dt', 'dd'},
@@ -2460,6 +2581,28 @@ String sanitizeGithubHtmlFragment(
         );
       }
       continue;
+    }
+    if (nestsLists && (lowerTag == 'ul' || lowerTag == 'ol')) {
+      final bool ordered = lowerTag == 'ol';
+      if (ListAncestry(
+            inherited.ul + openUl,
+            inherited.ol + openOl,
+          ).overDeep(ordered: ordered) &&
+          placementOf(
+                parentIsItem:
+                    stack.last.tag == 'li' || stack.last.holdsSplicedItemTail,
+              ) ==
+              ListPlacement.spliceIntoParentList) {
+        stack.add(
+          _GithubSanitizeFrame(lowerTag, out: stack.last.out, silent: true),
+        );
+        if (ordered) {
+          openOl++;
+        } else {
+          openUl++;
+        }
+        continue;
+      }
     }
 
     // Emit leading newline after `<div>` when immediately followed by a child
@@ -2597,6 +2740,10 @@ String sanitizeGithubHtmlFragment(
         );
         if (lowerTag == 'div') {
           frame.needsDivLeadingNewline = true;
+        } else if (lowerTag == 'ul') {
+          openUl++;
+        } else if (lowerTag == 'ol') {
+          openOl++;
         }
         stack.add(frame);
         if (lowerTag == 'td' || lowerTag == 'th') {

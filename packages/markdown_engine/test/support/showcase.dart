@@ -154,6 +154,19 @@ final List<ShowcaseCombination> showcaseCombinations = <ShowcaseCombination>[
     (List<Object> a, Object n) =>
         n is ListNode && _within<FootnoteDefinitionNode>(a),
   ),
+  // Under the GitHub presets a list inside ten bullet lists draws as items
+  // of the tenth.
+  ShowcaseCombination(
+    'a list item hoisted past ten levels of its kind',
+    (List<Object> a, Object n) =>
+        n is ListNode &&
+        a.whereType<ListNode>().length == 9 &&
+        n.items.any(
+          (ListItemNode item) =>
+              item.children.isNotEmpty &&
+              item.children.first.toPlainText() == '11',
+        ),
+  ),
   // Code. A tab after other text on its line ends at a stop that text
   // decides; a tab that starts a line always ends at the first stop.
   ShowcaseCombination(

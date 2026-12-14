@@ -766,25 +766,9 @@ recomputeSlugsAndOutline(
         if (identical(updatedInner, pre.blocks)) {
           return b;
         }
-        final List<HtmlBlockEntry>? rawEntries = pre.entries;
-        final List<HtmlBlockEntry>? updatedEntries = rawEntries == null
-            ? null
-            : freezeFreshList<HtmlBlockEntry>(<HtmlBlockEntry>[
-                for (int i = 0; i < rawEntries.length; i++)
-                  HtmlBlockEntry(
-                    updatedInner[i],
-                    tableCaption: rawEntries[i].tableCaption,
-                  ),
-              ]);
-        final ResolvedHtmlFragment updatedPre = ResolvedHtmlFragment(
-          blocks: updatedInner,
-          entries: updatedEntries,
-          fallbackPlainText: pre.fallbackPlainText,
-          hasHeadings: pre.hasHeadings,
-        );
         return rebindFrozenHtmlBlock(
           b,
-          preResolved: updatedPre,
+          preResolved: withResolvedHtmlFragmentBlocks(pre, updatedInner),
           contentIdentity: null,
         );
       case BlockQuoteNode():

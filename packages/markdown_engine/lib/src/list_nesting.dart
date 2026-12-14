@@ -10,6 +10,8 @@ import 'package:meta/meta.dart';
 
 import 'ast.dart';
 import 'debug_counters.dart';
+import 'html_block_parser.dart'
+    show ResolvedHtmlFragment, withResolvedHtmlFragmentBlocks;
 
 /// How many lists of one kind a list may sit inside before it is over-deep.
 const int _limit = 10;
@@ -41,6 +43,15 @@ final class ListAncestry {
   /// Whether a list of the kind [ordered] names, with this ancestry around
   /// it, is over-deep: it sits inside at least ten lists of its own kind.
   bool overDeep({required bool ordered}) => (ordered ? ol : ul) >= _limit;
+
+  /// Whether a block with this ancestry around it can hold an over-deep
+  /// list when its deepest bullet list sits [ulDepth] lists deep in it and
+  /// its deepest ordered list [olDepth] lists deep: the deepest list of a
+  /// kind has this ancestry's lists of that kind plus the ones above it in
+  /// the block around it.
+  bool reachesLimit({required int ulDepth, required int olDepth}) =>
+      (ulDepth > 0 && ul + ulDepth - 1 >= _limit) ||
+      (olDepth > 0 && ol + olDepth - 1 >= _limit);
 
   @override
   bool operator ==(Object other) =>
@@ -99,7 +110,9 @@ bool isListNestingRebuilt(MarkdownBlockNode block) =>
 ///
 /// A footnote definition starts at [ListAncestry.footnote], every other
 /// block at [ListAncestry.none]. Every list adds to the count; block quotes,
-/// alerts, disclosures, figures and aligned blocks pass it on. Inner lists
+/// alerts, disclosures, figures and aligned blocks pass it on, and so does
+/// an HTML block resolved at parse time to the lists among its resolved
+/// blocks, which count as Markdown lists do. Inner lists
 /// are placed first, so a list hoisted from deep inside moves up one list at
 /// a time. A node the pass leaves unchanged is returned as the same
 /// instance; a node whose items or children change is rebuilt with its block
@@ -178,6 +191,8 @@ MarkdownBlockNode _nestBlock(MarkdownBlockNode node, ListAncestry around) {
       return children == null
           ? node
           : rebindFrozenFigure(node, children: children);
+    case HtmlBlockNode():
+      return _nestHtmlBlock(node, around);
     case FootnoteDefinitionNode():
       final List<MarkdownBlockNode>? children = _nestChildren(
         node.children,
@@ -196,6 +211,39 @@ MarkdownBlockNode _nestBlock(MarkdownBlockNode node, ListAncestry around) {
     default:
       return node;
   }
+}
+
+/// [block] with the over-deep lists among its resolved blocks placed, given
+/// the lists [around] it, or [block] itself when it was not resolved at
+/// parse time or its fragment's recorded list depths cannot reach the limit
+/// (one check, with no walk).
+///
+/// The fragment's top-level blocks are not an item's children, so a list
+/// among them stays in place ([ListPlacement.keepAsHost]), also when the
+/// block sits in a list item. A rebuilt block keeps every field through
+/// [rebindFrozenHtmlBlock], its fragment every field but its blocks through
+/// [withResolvedHtmlFragmentBlocks], and takes its own content identity.
+MarkdownBlockNode _nestHtmlBlock(HtmlBlockNode block, ListAncestry around) {
+  final ResolvedHtmlFragment? pre = rawPreResolvedHtmlFragment(block);
+  if (pre == null ||
+      !around.reachesLimit(ulDepth: pre.maxUlDepth, olDepth: pre.maxOlDepth)) {
+    return block;
+  }
+  final ResolvedHtmlFragment fragment = resolveHtmlBlockFragment(block);
+  final List<MarkdownBlockNode>? blocks = _nestChildren(
+    fragment.blocks,
+    around,
+  );
+  if (blocks == null) {
+    return block;
+  }
+  return rebindFrozenHtmlBlock(
+    block,
+    preResolved: withResolvedHtmlFragmentBlocks(fragment, blocks),
+    childOffsetDelta: 0,
+    childLineDelta: 0,
+    contentIdentity: null,
+  );
 }
 
 /// [children] of a block that is not a list item, with the over-deep lists

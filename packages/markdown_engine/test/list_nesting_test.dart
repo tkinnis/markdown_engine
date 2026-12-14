@@ -7,6 +7,8 @@ import 'dart:io';
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart';
 import 'package:markdown_engine/src/block_direction.dart' show HtmlDirection;
+import 'package:markdown_engine/src/html_block_parser.dart'
+    show ResolvedHtmlFragment;
 import 'package:markdown_engine/src/list_nesting.dart';
 import 'package:test/test.dart';
 
@@ -47,9 +49,10 @@ String _bulletLevels(int levels, {String Function(int level)? marker}) {
 }
 
 /// The blocks directly inside [b]: a list's items, a container's children,
-/// a footnote section's definitions.
+/// a footnote section's definitions, an HTML block's resolved blocks.
 List<MarkdownBlockNode> _childrenOf(MarkdownBlockNode b) => switch (b) {
   ListNode() => b.items,
+  HtmlBlockNode() => b.resolvedBlocks,
   ListItemNode() => b.children,
   BlockQuoteNode() => b.children,
   AlertNode() => b.children,
@@ -98,6 +101,17 @@ ListNode _listHolding(List<MarkdownBlockNode> blocks, String text) {
 /// The names of the items of the list holding the item named [text].
 List<String> _siblingsOf(List<MarkdownBlockNode> blocks, String text) =>
     _listHolding(blocks, text).items.map(_nameOf).toList();
+
+/// The HTML blocks of [blocks] and every block below them, in document
+/// order.
+Iterable<HtmlBlockNode> _htmlBlocks(List<MarkdownBlockNode> blocks) sync* {
+  for (final MarkdownBlockNode b in blocks) {
+    if (b is HtmlBlockNode) {
+      yield b;
+    }
+    yield* _htmlBlocks(_childrenOf(b));
+  }
+}
 
 /// The depth of the deepest list in [blocks]: one for a list that holds no
 /// list.
@@ -232,12 +246,19 @@ void main() {
     //
     // Mutations: count both kinds together (mixed-kinds-22 red); limit 9 or
     // 11 (ten-per-kind red); reset the count in quotes (through-quote red);
-    // start a footnote definition at `none` (footnote-ordered red).
+    // start a footnote definition at `none` (footnote-ordered red); pass
+    // `ListAncestry.none` to the export's scanner (html-in-markdown red: the
+    // nine Markdown lists around its HTML lists go uncounted); let the end
+    // tag a spliced list owes close the written host list (html-tail red:
+    // `tail of H10` and `H10b` leave the tenth list).
     for (final String name in const <String>[
       'list-nesting-ten-per-kind',
       'list-nesting-mixed-kinds-22',
       'list-nesting-through-quote',
       'list-nesting-footnote-ordered',
+      'list-nesting-html-lists',
+      'list-nesting-html-in-markdown',
+      'list-nesting-html-tail',
     ]) {
       for (final String id in <String>[name, '$name-comment']) {
         test('$id draws as GitHub draws it', () {
@@ -254,6 +275,80 @@ void main() {
         });
       }
     }
+
+    // Mutations: skip `resolvedBlocks` in the pass (red: the HTML items stay
+    // nested); drop the trigger an HTML block sets (red: html-in-markdown
+    // holds no over-deep Markdown list, so its block is never walked).
+    test('raw HTML lists flatten in the parsed tree', () {
+      const Map<String, List<String>> tenthLists = <String, List<String>>{
+        'list-nesting-html-lists': <String>['H10', 'H11', 'H12', 'H13', 'H14'],
+        'list-nesting-html-in-markdown': <String>['H1', 'H2', 'H3'],
+        'list-nesting-html-tail': <String>['H10', 'H11a', 'H11b', 'H10b'],
+      };
+      for (final MapEntry<String, List<String>> row in tenthLists.entries) {
+        for (final MarkdownOptions options in const <MarkdownOptions>[
+          MarkdownOptions.github(),
+          MarkdownOptions.githubComment(),
+        ]) {
+          final MarkdownDocument doc = _engine.parse(
+            _input(row.key),
+            options: options,
+          );
+          expect(
+            _siblingsOf(doc.blocks, row.value.first),
+            row.value,
+            reason: row.key,
+          );
+          expect(_listDepth(doc.blocks), 10, reason: row.key);
+        }
+      }
+      final MarkdownDocument tail = _engine.parse(
+        _input('list-nesting-html-tail'),
+        options: _github,
+      );
+      final ListItemNode h11b = _itemNamed(tail.blocks, 'H11b');
+      expect(h11b.children.last.toPlainText(), 'tail of H10');
+      expect(_itemNamed(tail.blocks, 'H10').children, hasLength(1));
+    });
+
+    // Mutation: none of the rule's; the engine's HTML for an edge drifting
+    // from its recording.
+    for (final String name in const <String>[
+      'list-nesting-parent-tail',
+      'list-nesting-quote-host',
+      'list-nesting-html-top-in-item',
+      'list-nesting-loose-into-tight',
+    ]) {
+      for (final String id in <String>[name, '$name-comment']) {
+        test('$id draws its recorded engine HTML', () {
+          final GithubCorpusFixture fixture = _fixtures[id]!;
+          expect(fixture.recordedException, isNotNull);
+          expect(fixture.expectedEngineHtml, isNotNull);
+          final MarkdownOptions options = fixture.mode == 'gfm'
+              ? const MarkdownOptions.githubComment()
+              : _github;
+          String comparable(String html) =>
+              normalizeGithubHtmlForComparison(html, mode: fixture.mode);
+          expect(
+            comparable(_engine.renderToHtml(_input(id), options: options)),
+            comparable(fixture.expectedEngineHtml!),
+          );
+        });
+      }
+    }
+
+    // Mutation: none of the rule's; the tree the edge's recorded HTML stands
+    // for drifting.
+    test('a raw list opening an HTML block in an item stays a list', () {
+      final MarkdownDocument doc = _engine.parse(
+        _input('list-nesting-html-top-in-item'),
+        options: _github,
+      );
+      expect(_siblingsOf(doc.blocks, 'R1'), <String>['R1', 'R2']);
+      expect(_siblingsOf(doc.blocks, 'L10'), <String>['L10']);
+      final ListItemNode l10 = _itemNamed(doc.blocks, 'L10');
+      expect(l10.children.last, isA<HtmlBlockNode>());
+    });
 
     // Mutation: the rule off in `.github()`.
     test(
@@ -317,6 +412,117 @@ void main() {
           );
         }
       }
+    });
+
+    // Mutation: evaluate `overDeep` in the export's scanner whatever
+    // `listNesting` is (red: the export drops the tags of the lists past
+    // the tenth).
+    test('raw HTML lists nest as written without the rule', () {
+      const Map<String, int> bulletLists = <String, int>{
+        'list-nesting-html-lists': 14,
+        'list-nesting-html-in-markdown': 12,
+        'list-nesting-html-tail': 11,
+        'list-nesting-html-top-in-item': 11,
+      };
+      for (final MarkdownOptions options in <MarkdownOptions>[
+        const MarkdownOptions(resolveHtml: true),
+        _githubAsWritten,
+      ]) {
+        for (final MapEntry<String, int> row in bulletLists.entries) {
+          final MarkdownDocument doc = _engine.parse(
+            _input(row.key),
+            options: options,
+          );
+          expect(_listDepth(doc.blocks), row.value, reason: row.key);
+          final String html = doc.toHtml();
+          expect('<ul'.allMatches(html), hasLength(row.value), reason: row.key);
+          expect(
+            '</ul>'.allMatches(html),
+            hasLength(row.value),
+            reason: row.key,
+          );
+        }
+      }
+    });
+
+    // Mutations: rebuild the HTML block without its literal map, through
+    // `createFrozenHtmlBlockNode(literalMap: null, …)` (red: the map reads
+    // null); rebuild an HTML item's paragraph (red: its inline spans move).
+    test(
+      'a hoisted item\'s rebuilt HTML block keeps its literal map and inline spans',
+      () {
+        final String indent = ' ' * 22;
+        final String source =
+            '${_bulletLevels(11)}'
+            '$indent<ul><li>A<ul><li>B\n'
+            '$indent</li></ul></li></ul>\n';
+        final MarkdownDocument doc = _engine.parse(source, options: _github);
+        final MarkdownDocument asWritten = _engine.parse(
+          source,
+          options: _githubAsWritten,
+        );
+        expect(_siblingsOf(doc.blocks, 'L10'), <String>['L10', 'L11']);
+        expect(_siblingsOf(doc.blocks, 'A'), <String>['A', 'B']);
+        expect(_siblingsOf(asWritten.blocks, 'B'), <String>['B']);
+        final HtmlBlockNode block = _htmlBlocks(doc.blocks).single;
+        final HtmlBlockNode before = _htmlBlocks(asWritten.blocks).single;
+        expect(_itemNamed(doc.blocks, 'L11').children.last, same(block));
+        expect(htmlBlockLiteralMapOf(before), isNotNull);
+        expect(htmlBlockLiteralMapOf(block), htmlBlockLiteralMapOf(before));
+        expect(block, before);
+        for (final String name in const <String>['A', 'B']) {
+          final ParagraphNode paragraph =
+              _itemNamed(doc.blocks, name).children.first as ParagraphNode;
+          final ParagraphNode written =
+              _itemNamed(asWritten.blocks, name).children.first
+                  as ParagraphNode;
+          expect(paragraph, written);
+          expect(
+            paragraph.children.map((MarkdownInlineNode n) => n.span),
+            written.children.map((MarkdownInlineNode n) => n.span),
+          );
+        }
+      },
+    );
+
+    // Mutation: drop `maxUlDepth` and `maxOlDepth` from
+    // `shiftResolvedHtmlFragment` (red: the shifted fragment reads 0).
+    test('a fragment\'s list depths survive a shift', () {
+      const String html =
+          '<ul><li>a<ul><li>b<ul><li>c</li></ul></li></ul></li></ul>\n'
+          '<ol><li>x<ol><li>y</li></ol></li></ol>\n';
+      const IncrementalMarkdownParser parser = IncrementalMarkdownParser(
+        engine: _engine,
+      );
+      const String source = 'Intro\n\n$html';
+      final IncrementalParseResult first = parser.parseIncremental(
+        source,
+        options: _github,
+      );
+      final HtmlBlockNode parsed = first.document.blocks.last as HtmlBlockNode;
+      expect(rawPreResolvedHtmlFragment(parsed)!.maxUlDepth, 3);
+      expect(rawPreResolvedHtmlFragment(parsed)!.maxOlDepth, 2);
+      final IncrementalParseResult edited = parser.parseIncremental(
+        'Intro, longer\n\nMore\n\n$html',
+        previousResult: first,
+        options: _github,
+      );
+      final HtmlBlockNode shifted =
+          edited.document.blocks.last as HtmlBlockNode;
+      expect(rawHtmlChildOffsetDelta(shifted), isNot(0));
+      final ResolvedHtmlFragment fragment = resolveHtmlBlockFragment(shifted);
+      expect(
+        fragment.blocks.first.span,
+        isNot(parsed.resolvedBlocks.first.span),
+      );
+      expect(fragment.maxUlDepth, 3);
+      expect(fragment.maxOlDepth, 2);
+      expect(
+        edited.document.toHtml(),
+        _engine
+            .parse('Intro, longer\n\nMore\n\n$html', options: _github)
+            .toHtml(),
+      );
     });
 
     // Mutation: skip the parent-span trim (red: L10 still spans L11's line,
@@ -459,6 +665,68 @@ void main() {
         'B1',
         'B2',
       ]);
+    });
+
+    /// Raw HTML lists of [tag] nested [levels] deep, item `i` named
+    /// `<prefix><i>`, with [inner] written at the end of the deepest item.
+    String rawLevels(int levels, String tag, String prefix, String inner) {
+      String out = inner;
+      for (int i = levels; i >= 1; i--) {
+        out = '<$tag><li>$prefix$i$out</li></$tag>';
+      }
+      return out;
+    }
+
+    // Mutation: start the HTML renderer's footnote ancestry at none (red:
+    // the export draws `O10` nested inside `O9` while the tree splices it).
+    test('a raw HTML list in a footnote definition counts the definition', () {
+      final String source =
+          'x[^1]\n\n[^1]: Note\n\n    ${rawLevels(10, 'ol', 'O', '')}\n';
+      final MarkdownDocument doc = _engine.parse(source, options: _github);
+      expect(_siblingsOf(doc.blocks, 'O10'), <String>['O9', 'O10']);
+      expect(
+        _engine.renderToHtml(source, options: _github),
+        contains('<li>O9</li><li>O10</li></ol>'),
+      );
+    });
+
+    // Mutation: leave the HTML renderer's ancestry as the list set it after
+    // the list ends (red: the later block's inner list counts ten more
+    // lists around it, so the export splices `b` while the tree nests it).
+    test('a raw HTML list after a deep Markdown list nests as written', () {
+      final String source =
+          '${_bulletLevels(10)}\n<ul><li>a<ul><li>b</li></ul></li></ul>\n';
+      final MarkdownDocument doc = _engine.parse(source, options: _github);
+      expect(_siblingsOf(doc.blocks, 'a'), <String>['a']);
+      expect(_siblingsOf(doc.blocks, 'b'), <String>['b']);
+      expect(
+        _engine.renderToHtml(source, options: _github),
+        contains('<ul><li>a<ul><li>b</li></ul></li></ul>'),
+      );
+    });
+
+    // Mutation: place an over-deep raw list by the export's top frame alone,
+    // without the parent item whose tail the export is in (red: `B` keeps
+    // its list inside the tenth list while the tree splices it).
+    test('two over-deep raw lists in one item both join the tenth list', () {
+      for (final (String between, String drawn) in const <(String, String)>[
+        ('mid', '<li>H10</li><li>A</li>mid<li>B</li></ul>'),
+        ('', '<li>H10</li><li>A</li><li>B</li></ul>'),
+      ]) {
+        final String source =
+            '${rawLevels(9, 'ul', 'H', '<ul><li>H10<ul><li>A</li></ul>$between<ul><li>B</li></ul></li></ul>')}\n';
+        final MarkdownDocument doc = _engine.parse(source, options: _github);
+        expect(_siblingsOf(doc.blocks, 'H10'), <String>[
+          'H10',
+          'A',
+          'B',
+        ], reason: between);
+        expect(
+          _engine.renderToHtml(source, options: _github),
+          contains(drawn),
+          reason: between,
+        );
+      }
     });
 
     // Mutation: keep the last hoisted item's own span when the parent's
@@ -632,6 +900,55 @@ void main() {
         _listHolding(previous.document.blocks, 'L11'),
         same(_listHolding(previous.document.blocks, 'L10')),
       );
+    });
+
+    // Mutation: drop the trigger an HTML block sets (red: the last version's
+    // HTML items stay nested). The carry guard on a rebuilt block is not
+    // what keeps these edits equal to a full parse: a carried fragment the
+    // pass flattened holds no over-deep list, so the pass draws it again
+    // unchanged.
+    test('an HTML block moving out of range and back equals a full parse', () {
+      final String source = _input('list-nesting-html-in-markdown');
+      final List<String> lines = source.split('\n');
+      final String shallower = <String>[
+        for (int i = 1; i < lines.length; i++)
+          lines[i].isEmpty ? lines[i] : lines[i].substring(2),
+      ].join('\n');
+      final String followed = '$source\nAfter.\n';
+      IncrementalParseResult previous = parser.parseIncremental(
+        source,
+        options: _github,
+      );
+      for (final String next in <String>[
+        'Before.\n\n$source',
+        shallower,
+        source,
+        followed,
+      ]) {
+        final IncrementalParseResult result = parser.parseIncremental(
+          next,
+          previousResult: previous,
+          options: _github,
+        );
+        final MarkdownDocument full = _engine.parse(next, options: _github);
+        expect(result.document.toHtml(), full.toHtml());
+        expect(_shape(result.document), _shape(full));
+        expect(
+          _siblingsOf(result.document.blocks, 'H1'),
+          _siblingsOf(full.blocks, 'H1'),
+        );
+        previous = result;
+      }
+      final List<MarkdownBlockNode> eightLevels = _engine
+          .parse(shallower, options: _github)
+          .blocks;
+      expect(_siblingsOf(eightLevels, 'H1'), <String>['H1']);
+      expect(_siblingsOf(eightLevels, 'H2'), <String>['H2', 'H3']);
+      expect(_siblingsOf(previous.document.blocks, 'H1'), <String>[
+        'H1',
+        'H2',
+        'H3',
+      ]);
     });
 
     // Mutation: let the trailing-list fast path ignore the bit (red: the

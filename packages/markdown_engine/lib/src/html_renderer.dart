@@ -3,6 +3,7 @@ import 'budgets.dart';
 import 'entities.dart' show firstGithubControlSite;
 import 'html_block_parser.dart';
 import 'html_render_options.dart';
+import 'list_nesting.dart' show ListAncestry;
 import 'options.dart';
 import 'security.dart';
 import 'url_utils.dart';
@@ -159,7 +160,8 @@ final class _HtmlRenderState {
        },
        _linkFilter = render?.linkFilter,
        _codeBlockHook = render?.codeBlockHtml,
-       _mathHook = render?.mathHtml {
+       _mathHook = render?.mathHtml,
+       _nestsLists = options.listNesting == MarkdownListNesting.github {
     _rebaseBakedIds = options.resolveHtml && _idPrefix != userContentIdPrefix;
   }
 
@@ -176,6 +178,15 @@ final class _HtmlRenderState {
   final MarkdownHtmlCodeBlockHook? _codeBlockHook;
   final MarkdownHtmlMathHook? _mathHook;
   late final bool _rebaseBakedIds;
+
+  /// Whether the export of a raw HTML block applies GitHub's list nesting
+  /// ([MarkdownListNesting.github]), reading [_listAncestry].
+  final bool _nestsLists;
+
+  /// The lists around the block being written, kept under [_nestsLists]
+  /// only: each list enters it, and a footnote definition starts at
+  /// [ListAncestry.footnote].
+  ListAncestry _listAncestry = ListAncestry.none;
   int _rawHtmlBytesEmitted = 0;
   bool _inStrong = false;
 
@@ -291,12 +302,17 @@ final class _HtmlRenderState {
           buffer.writeln('<ul>');
         }
         final List<ListItemNode> listItems = rawListItems(block);
+        final ListAncestry around = _listAncestry;
+        if (_nestsLists) {
+          _listAncestry = around.enter(ordered: block.ordered);
+        }
         for (int i = 0; i < listItems.length; i++) {
           if (_outputBudgetReached) {
             break;
           }
           _renderListItem(listItems[i], tight: block.tight);
         }
+        _listAncestry = around;
         buffer.writeln(block.ordered ? '</ol>' : '</ul>');
       case ListItemNode():
         _renderListItem(block, tight: false);
@@ -581,6 +597,15 @@ final class _HtmlRenderState {
   }
 
   void _renderFootnoteDefinition(FootnoteDefinitionNode def) {
+    final ListAncestry around = _listAncestry;
+    if (_nestsLists) {
+      _listAncestry = ListAncestry.footnote;
+    }
+    _writeFootnoteDefinition(def);
+    _listAncestry = around;
+  }
+
+  void _writeFootnoteDefinition(FootnoteDefinitionNode def) {
     final String escapedLabel = percentEncodeHrefFragment(def.label);
     buffer
       ..write('<li id="fn-')
@@ -1031,6 +1056,7 @@ final class _HtmlRenderState {
       linkFilter: _linkFilter,
       injectHeadingSlugIds: _slugIds,
       controlFree: _controlFree,
+      inherited: _listAncestry,
     );
     if (output.isEmpty) {
       return;

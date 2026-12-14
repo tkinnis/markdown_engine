@@ -5120,6 +5120,24 @@ final class _BlockEngine {
     }
   }
 
+  /// Marks the block the HTML block just opened belongs to as
+  /// [_OpenBlock.mayHoistLists]: the innermost open footnote definition, or
+  /// else the top-level block, which is the HTML block itself at the top
+  /// level. A fragment's list depth is known only once it is resolved, so
+  /// the list-nesting pass checks it then.
+  @pragma('vm:never-inline')
+  void _noteHtmlBlockNesting() {
+    _OpenBlock host = _stack[1];
+    for (int d = _stack.length - 1; d > 1; d--) {
+      final _OpenBlock open = _stack[d];
+      if (open is _FootnoteDefOpenBlock) {
+        host = open;
+        break;
+      }
+    }
+    host.mayHoistLists = true;
+  }
+
   bool _tryOpenFencedCode(
     _LineCursor cursor, {
     required int lastMatched,
@@ -5326,6 +5344,9 @@ final class _BlockEngine {
     htmlBlock.appendLine(source, cursor);
     htmlBlock.extendSpan(cursor.spanEndOffset, cursor.lineNumber);
     _addChild(htmlBlock, cursor);
+    if (_githubListNesting && options.resolveHtml) {
+      _noteHtmlBlockNesting();
+    }
     if (htmlType <= 5 &&
         _matchHtmlBlockEndSpan(
           htmlType,

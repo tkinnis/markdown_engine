@@ -42,6 +42,8 @@ final class ResolvedHtmlFragment {
     this.entries,
     this.fallbackPlainText = '',
     this.hasHeadings = false,
+    this.maxUlDepth = 0,
+    this.maxOlDepth = 0,
   });
 
   /// Shared empty result for whitespace, comment, or stripped HTML fragments.
@@ -63,6 +65,19 @@ final class ResolvedHtmlFragment {
 
   /// Whether [blocks] contains at least one [HeadingNode] at any depth.
   final bool hasHeadings;
+
+  /// The deepest nesting of `ul` elements the converter read in the
+  /// fragment: 1 for a `ul` inside no other `ul`, 0 when it read none.
+  ///
+  /// A property of the literal, recorded whatever
+  /// `MarkdownOptions.listNesting` is, so a fragment carried from one parse
+  /// to the next keeps it. GitHub's list nesting reads it to skip a fragment
+  /// whose lists cannot reach the limit.
+  final int maxUlDepth;
+
+  /// The deepest nesting of `ol` elements the converter read in the
+  /// fragment, as [maxUlDepth] counts `ul` elements.
+  final int maxOlDepth;
 }
 
 int _debugHtmlFragmentParseCount = 0;
@@ -4874,6 +4889,15 @@ final class _HtmlAstBuilder {
   HeadingSlugBatch? _localSlugBatch;
   bool _hasHeadings = false;
 
+  /// The `ul` and `ol` elements open around the list being converted.
+  int _ulDepth = 0;
+  int _olDepth = 0;
+
+  /// The deepest [_ulDepth] and [_olDepth] the conversion reached
+  /// ([ResolvedHtmlFragment.maxUlDepth], [ResolvedHtmlFragment.maxOlDepth]).
+  int _maxUlDepth = 0;
+  int _maxOlDepth = 0;
+
   int _blockCount = 0;
   int _inlineCount = 0;
   int _listItemCount = 0;
@@ -5018,6 +5042,8 @@ final class _HtmlAstBuilder {
       return ResolvedHtmlFragment(
         blocks: frozenBlocks,
         hasHeadings: _hasHeadings,
+        maxUlDepth: _maxUlDepth,
+        maxOlDepth: _maxOlDepth,
       );
     }
     final List<HtmlBlockEntry> indexed = <HtmlBlockEntry>[
@@ -5031,6 +5057,8 @@ final class _HtmlAstBuilder {
       blocks: frozenBlocks,
       entries: freezeFreshList<HtmlBlockEntry>(indexed),
       hasHeadings: _hasHeadings,
+      maxUlDepth: _maxUlDepth,
+      maxOlDepth: _maxOlDepth,
     );
   }
 
@@ -6362,6 +6390,13 @@ final class _HtmlAstBuilder {
         : 1;
     final List<ListItemNode> items = <ListItemNode>[];
     bool tight = true;
+    if (ordered) {
+      if (++_olDepth > _maxOlDepth) {
+        _maxOlDepth = _olDepth;
+      }
+    } else if (++_ulDepth > _maxUlDepth) {
+      _maxUlDepth = _ulDepth;
+    }
 
     for (final HtmlNode child in elem.children) {
       if (_listItemCount >= budgets.maxHtmlListItems || !_canAddBlock) {
@@ -6430,6 +6465,11 @@ final class _HtmlAstBuilder {
           ),
         );
       }
+    }
+    if (ordered) {
+      _olDepth--;
+    } else {
+      _ulDepth--;
     }
 
     if (items.isEmpty || !_canAddBlock) {
@@ -8912,6 +8952,36 @@ ResolvedHtmlFragment shiftResolvedHtmlFragment(
     entries: shiftedEntries,
     fallbackPlainText: fragment.fallbackPlainText,
     hasHeadings: fragment.hasHeadings,
+    maxUlDepth: fragment.maxUlDepth,
+    maxOlDepth: fragment.maxOlDepth,
+  );
+}
+
+/// [fragment] holding [blocks] in place of its own blocks, one for one, with
+/// every other field kept: each entry's caption, the fallback text, the
+/// heading flag and the list depths.
+ResolvedHtmlFragment withResolvedHtmlFragmentBlocks(
+  ResolvedHtmlFragment fragment,
+  List<MarkdownBlockNode> blocks,
+) {
+  assert(blocks.length == fragment.blocks.length);
+  final List<HtmlBlockEntry>? rawEntries = fragment.entries;
+  return ResolvedHtmlFragment(
+    blocks: blocks,
+    entries: rawEntries == null
+        ? null
+        : freezeFreshList<HtmlBlockEntry>(<HtmlBlockEntry>[
+            for (int i = 0; i < rawEntries.length; i++)
+              HtmlBlockEntry(
+                blocks[i],
+                tableCaption: rawEntries[i].tableCaption,
+                captionIsFostered: rawEntries[i].captionIsFostered,
+              ),
+          ]),
+    fallbackPlainText: fragment.fallbackPlainText,
+    hasHeadings: fragment.hasHeadings,
+    maxUlDepth: fragment.maxUlDepth,
+    maxOlDepth: fragment.maxOlDepth,
   );
 }
 
@@ -8943,23 +9013,7 @@ ResolvedHtmlFragment rebindResolvedHtmlFragmentIds(
   if (out == null) {
     return fragment;
   }
-  final List<MarkdownBlockNode> frozenBlocks = _freezeBlocks(out);
-  final List<HtmlBlockEntry>? rawEntries = fragment.entries;
-  final List<HtmlBlockEntry>? reboundEntries = rawEntries == null
-      ? null
-      : freezeFreshList<HtmlBlockEntry>(<HtmlBlockEntry>[
-          for (int i = 0; i < rawEntries.length; i++)
-            HtmlBlockEntry(
-              frozenBlocks[i],
-              tableCaption: rawEntries[i].tableCaption,
-            ),
-        ]);
-  return ResolvedHtmlFragment(
-    blocks: frozenBlocks,
-    entries: reboundEntries,
-    fallbackPlainText: fragment.fallbackPlainText,
-    hasHeadings: fragment.hasHeadings,
-  );
+  return withResolvedHtmlFragmentBlocks(fragment, _freezeBlocks(out));
 }
 
 /// Re-registers carried non-explicit HTML headings inside [fragment] onto the
@@ -9159,23 +9213,8 @@ rebindCarriedHtmlFragmentHeadings(
   if (identical(updatedBlocks, fragment.blocks)) {
     return (fragment: fragment, allHeadingsSlugSafe: allSafe);
   }
-  final List<HtmlBlockEntry>? rawEntries = fragment.entries;
-  final List<HtmlBlockEntry>? updatedEntries = rawEntries == null
-      ? null
-      : freezeFreshList<HtmlBlockEntry>(<HtmlBlockEntry>[
-          for (int i = 0; i < rawEntries.length; i++)
-            HtmlBlockEntry(
-              updatedBlocks[i],
-              tableCaption: rawEntries[i].tableCaption,
-            ),
-        ]);
   return (
-    fragment: ResolvedHtmlFragment(
-      blocks: updatedBlocks,
-      entries: updatedEntries,
-      fallbackPlainText: fragment.fallbackPlainText,
-      hasHeadings: fragment.hasHeadings,
-    ),
+    fragment: withResolvedHtmlFragmentBlocks(fragment, updatedBlocks),
     allHeadingsSlugSafe: allSafe,
   );
 }
