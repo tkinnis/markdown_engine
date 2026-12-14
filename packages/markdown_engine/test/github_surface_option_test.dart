@@ -3,8 +3,11 @@
 // Each test names the mutation that fails it.
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart' show sameHtmlResolutionOptions;
+import 'package:markdown_engine/src/html_block_parser.dart'
+    show htmlModelTagIdOf;
 import 'package:markdown_engine/src/incremental.dart' show fellBackToFullParse;
-import 'package:markdown_engine/src/security.dart' show githubSurfaceFacts;
+import 'package:markdown_engine/src/security.dart'
+    show githubSurfaceFacts, htmlRemovesWithContent;
 import 'package:test/test.dart';
 
 const MarkdownEngine _engine = MarkdownEngine();
@@ -128,13 +131,71 @@ void main() {
         expect(githubSurfaceFacts(MarkdownGithubSurface.fileView), (
           autolinksRawHtmlText: true,
           feedsFinalNewline: true,
+          removesVideo: true,
         ));
         expect(githubSurfaceFacts(MarkdownGithubSurface.comment), (
           autolinksRawHtmlText: false,
           feedsFinalNewline: false,
+          removesVideo: false,
         ));
       },
     );
+
+    // The removing set GitHub's file view and comments show: the tag
+    // filter's names, which GitHub always escapes and which stay removing
+    // when the filter is off, and `video` under the file view only; every
+    // other element GitHub drops keeps its content. Mutations: `removesVideo`
+    // true for `comment` (red: the `comment` video row); `video` removing
+    // under `null` (red: its `null` row); any of the nine captured names or
+    // `audio` in the set (red on its row); a tag-filter name dropped from
+    // the set (red on its row).
+    test('htmlRemovesWithContent: the tag filter names, and video under the '
+        'file view', () {
+      const List<MarkdownGithubSurface?> surfaces = <MarkdownGithubSurface?>[
+        MarkdownGithubSurface.fileView,
+        MarkdownGithubSurface.comment,
+        null,
+      ];
+      const List<String> tagFilter = <String>[
+        'script',
+        'style',
+        'iframe',
+        'title',
+        'textarea',
+        'xmp',
+        'noembed',
+        'noframes',
+        'plaintext',
+      ];
+      const List<String> kept = <String>[
+        'applet',
+        'button',
+        'form',
+        'noscript',
+        'object',
+        'option',
+        'select',
+        'svg',
+        'template',
+        'audio',
+      ];
+      final Map<(String, MarkdownGithubSurface?), bool> expected =
+          <(String, MarkdownGithubSurface?), bool>{
+            for (final MarkdownGithubSurface? surface in surfaces) ...{
+              for (final String name in tagFilter) (name, surface): true,
+              for (final String name in kept) (name, surface): false,
+              ('video', surface): surface == MarkdownGithubSurface.fileView,
+            },
+          };
+      expect(<(String, MarkdownGithubSurface?), bool>{
+        for (final (String name, MarkdownGithubSurface? surface)
+            in expected.keys)
+          (name, surface): htmlRemovesWithContent(
+            htmlModelTagIdOf(name),
+            surface,
+          ),
+      }, expected);
+    });
 
     // Mutations: omit `githubSurface` from `MarkdownOptions.==` (so `plan`
     // returns `incremental` and `parseIncremental` skips `_fullReparseUnwindowed`);

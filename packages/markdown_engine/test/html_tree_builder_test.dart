@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:math';
 
+import 'package:markdown_engine/markdown_engine.dart' show MarkdownBudgets;
 import 'package:markdown_engine/src/entities.dart'
     show replaceGithubControlCharacters;
 import 'package:markdown_engine/src/html_block_parser.dart'
@@ -281,6 +282,15 @@ HtmlTree _specificationTree(String input) => buildHtmlTree(
   profile: HtmlTokenProfile.html5,
   gfmTagFilter: false,
   facts: HtmlBuilderFacts.specification,
+  budgets: _unbounded,
+  surface: null,
+);
+
+/// Depth bounds no case reaches, so the suite runs on HTML5's tree
+/// construction alone.
+const MarkdownBudgets _unbounded = MarkdownBudgets(
+  maxHtmlBlockDepth: 1 << 20,
+  maxHtmlInlineDepth: 1 << 20,
 );
 
 /// The dump of the tree [buildHtmlTree] builds from [input] on [facts].
@@ -295,6 +305,8 @@ String _tree(
     profile: profile,
     gfmTagFilter: gfmTagFilter,
     facts: facts,
+    budgets: _unbounded,
+    surface: null,
   ),
 );
 
@@ -1710,6 +1722,26 @@ void main() {
     );
   });
 
+  // HTML5 takes an `</p>` or `</br>` in foreign content in HTML content
+  // once the foreign elements above an integration point are popped.
+  // Mutation: take it again through the foreign-content check (red: the
+  // build overflows the stack at an integration point).
+  test('</p> and </br> at an integration point are taken in HTML content', () {
+    expect(
+      _tree('<svg><desc></p>x', HtmlBuilderFacts.github),
+      '| <svg svg>\n|   <svg desc>\n|     <p>\n|     "x"',
+    );
+    expect(
+      _tree('<math><mi></br>x', HtmlBuilderFacts.github),
+      '| <math math>\n|   <math mi>\n|     <br>\n|     "x"',
+    );
+    expect(
+      _tree('<svg><g><foreignObject><b></p>x', HtmlBuilderFacts.github),
+      '| <svg svg>\n|   <svg g>\n|     <svg foreignObject>\n|       <b>\n'
+      '|         <p>\n|         "x"',
+    );
+  });
+
   // Mutation: a top-level intern map shared by every parse (red: the
   // second tree's `bar` gets the id after `foo`'s).
   test('each tree interns its own unknown names', () {
@@ -1718,12 +1750,16 @@ void main() {
       profile: HtmlTokenProfile.html5,
       gfmTagFilter: false,
       facts: HtmlBuilderFacts.github,
+      budgets: _unbounded,
+      surface: null,
     );
     final HtmlTree second = buildHtmlTree(
       '<bar>x</bar>',
       profile: HtmlTokenProfile.html5,
       gfmTagFilter: false,
       facts: HtmlBuilderFacts.github,
+      budgets: _unbounded,
+      surface: null,
     );
     final int foo = (first.root.children.single as HtmlElement).tagId;
     final int bar = (second.root.children.single as HtmlElement).tagId;
@@ -1739,6 +1775,8 @@ void main() {
       profile: HtmlTokenProfile.html5,
       gfmTagFilter: false,
       facts: HtmlBuilderFacts.github,
+      budgets: _unbounded,
+      surface: null,
       trackSpans: true,
     );
     final HtmlElement div = tree.root.children.first as HtmlElement;
@@ -1768,6 +1806,8 @@ void main() {
       profile: HtmlTokenProfile.html5,
       gfmTagFilter: false,
       facts: HtmlBuilderFacts.github,
+      budgets: _unbounded,
+      surface: null,
     ).repairs;
     expect(
       repairsOf('<table><tr><td>a</td>x<td>b</td></tr></table>'),

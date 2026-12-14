@@ -4,10 +4,19 @@ import 'dart:math' as math;
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/html_block_parser.dart'
     show
+        HtmlBuilderFacts,
+        HtmlElement,
+        HtmlNode,
+        HtmlText,
+        HtmlTokenProfile,
+        HtmlTree,
+        buildHtmlTree,
         debugHtmlInlineTrimSteps,
+        debugHtmlSkippedTagOf,
         debugParseWholePictureFragment,
         debugResetHtmlInlineTrimSteps,
         debugWholePictureFragmentTokens,
+        htmlTagNameOf,
         InlinePictureSweeps;
 import 'package:markdown_engine/src/inline_parser.dart'
     show countInlineHtmlPairingSteps, countInlineHtmlScanSteps;
@@ -1564,6 +1573,193 @@ void main() {
           reason: text(1),
         );
       }
+    });
+  });
+
+  // The tree half of the inline bound inside an HTML block: the builder
+  // creates at most `maxHtmlInlineDepth` phrasing elements and writes a
+  // marker for each tag past the bound; no tag's text is ever text.
+  group('builder', () {
+    HtmlTree build(String html, MarkdownBudgets budgets) => buildHtmlTree(
+      html,
+      profile: HtmlTokenProfile.html5,
+      gfmTagFilter: true,
+      facts: HtmlBuilderFacts.github,
+      budgets: budgets,
+      surface: MarkdownGithubSurface.fileView,
+    );
+
+    /// The tags of the elements nested from the fragment's `div` down
+    /// along each first child element, and the markers and texts of the
+    /// deepest, in order.
+    ({List<String> chain, List<String> deepest}) shape(HtmlTree tree) {
+      final List<String> chain = <String>[];
+      HtmlElement at = tree.root.children.whereType<HtmlElement>().single;
+      while (true) {
+        final Iterable<HtmlElement> next = at.children.whereType<HtmlElement>();
+        if (next.isEmpty) {
+          break;
+        }
+        at = next.first;
+        chain.add(htmlTagNameOf(at.tagId, tree.names));
+      }
+      return (
+        chain: chain,
+        deepest: <String>[
+          for (final HtmlNode node in at.children)
+            if (node is HtmlText)
+              '"${node.text}"'
+            else if (debugHtmlSkippedTagOf(node) case final marker?)
+              '[${marker.isEnd ? '/' : ''}'
+                  '${htmlTagNameOf(marker.tagId, tree.names)}]',
+        ],
+      );
+    }
+
+    /// Every text of [tree] in document order.
+    List<String> texts(HtmlTree tree) {
+      final List<String> out = <String>[];
+      void walk(HtmlElement element) {
+        for (final HtmlNode node in element.children) {
+          if (node is HtmlText) {
+            out.add(node.text);
+          } else if (node is HtmlElement) {
+            walk(node);
+          }
+        }
+      }
+
+      walk(tree.root);
+      return out;
+    }
+
+    // Mutations: create elements past the inline bound (red: 70 `b`s);
+    // drop text past the bound (red: the texts after the excess `</b>`s are
+    // missing).
+    test('70 nested <b> with text after each excess </b>: 64 elements, '
+        'then markers', () {
+      final String html =
+          '<div>${'<b>' * 70}x'
+          '${<String>[for (int k = 0; k < 70; k++) '</b>t$k'].join()}</div>';
+      final HtmlTree tree = build(html, const MarkdownBudgets());
+      final ({List<String> chain, List<String> deepest}) built = shape(tree);
+      expect(built.chain, List<String>.filled(64, 'b'));
+      expect(built.deepest, <String>[
+        ...List<String>.filled(6, '[b]'),
+        '"x"',
+        for (int k = 0; k < 6; k++) ...<String>['[/b]', '"t$k"'],
+      ]);
+      expect(texts(tree), <String>['x', for (int k = 0; k < 70; k++) 't$k']);
+      expect(texts(tree).where((String t) => t.contains('<')), isEmpty);
+    });
+
+    // Mutation: create elements past the inline bound (red: 70 `kbd`s).
+    test('70 nested <kbd/>: 64 elements, then markers', () {
+      final HtmlTree tree = build(
+        '<div>${'<kbd/>' * 70}x</div>',
+        const MarkdownBudgets(),
+      );
+      final ({List<String> chain, List<String> deepest}) built = shape(tree);
+      expect(built.chain, List<String>.filled(64, 'kbd'));
+      expect(built.deepest, <String>[
+        ...List<String>.filled(6, '[kbd]'),
+        '"x"',
+        ...List<String>.filled(6, '[/kbd]'),
+      ]);
+      expect(texts(tree), <String>['x']);
+    });
+
+    // Mutation: create elements past the inline bound (red: the chain
+    // runs past 64).
+    test('alternating <b><i> 70 deep keeps an unbounded build\'s structure '
+        'to depth 64', () {
+      final String html = '<div>${'<b><i>' * 35}x${'</i></b>' * 35}tail</div>';
+      final ({List<String> chain, List<String> deepest}) bounded = shape(
+        build(html, const MarkdownBudgets()),
+      );
+      final ({List<String> chain, List<String> deepest}) unbounded = shape(
+        build(html, const MarkdownBudgets(maxHtmlInlineDepth: 1 << 20)),
+      );
+      expect(unbounded.chain, hasLength(70));
+      expect(bounded.chain, unbounded.chain.sublist(0, 64));
+      expect(bounded.deepest, <String>[
+        for (int k = 0; k < 3; k++) ...<String>['[b]', '[i]'],
+        '"x"',
+        for (int k = 0; k < 3; k++) ...<String>['[/i]', '[/b]'],
+      ]);
+      expect(texts(build(html, const MarkdownBudgets())), <String>[
+        'x',
+        'tail',
+      ]);
+    });
+
+    // 62 `b`s, each with its own attributes, stay on the list of active
+    // formatting elements when the `p` holding them closes; text inside a
+    // second `foreignObject`, under the `svg` and 61 `g`s, reconstructs
+    // them there, 63 phrasing levels down. Mutation: reconstruct every
+    // pending entry whatever the depth (red: 62 `b`s open there, 61 past
+    // the bound).
+    test('reconstruction creates no element past the bound', () {
+      final String formatting = <String>[
+        for (int k = 0; k < 62; k++) '<b class="c$k">',
+      ].join();
+      final String html =
+          '<svg><foreignObject><p>$formatting</p></foreignObject>'
+          '${'<g>' * 61}<foreignObject>x';
+      final HtmlTree tree = buildHtmlTree(
+        html,
+        profile: HtmlTokenProfile.html5,
+        gfmTagFilter: true,
+        facts: HtmlBuilderFacts.github,
+        budgets: const MarkdownBudgets(),
+        surface: MarkdownGithubSurface.fileView,
+        trackSpans: true,
+      );
+      String name(int tagId) => htmlTagNameOf(tagId, tree.names);
+
+      // The most phrasing elements on any path: every element of the
+      // fragment but the `p` is one.
+      int deepest = 0;
+      void walk(HtmlElement element, int levels) {
+        for (final HtmlElement child
+            in element.children.whereType<HtmlElement>()) {
+          final int inside = levels + (name(child.tagId) == 'p' ? 0 : 1);
+          deepest = math.max(deepest, inside);
+          walk(child, inside);
+        }
+      }
+
+      walk(tree.root, 0);
+      expect(deepest, MarkdownBudgets.defaultMaxHtmlInlineDepth);
+
+      HtmlElement at = tree.root.children.single as HtmlElement;
+      expect(name(at.tagId), 'svg');
+      for (int k = 0; k < 61; k++) {
+        at = at.children.whereType<HtmlElement>().last;
+        expect(name(at.tagId), 'g');
+      }
+      at = at.children.single as HtmlElement;
+      expect(name(at.tagId), 'foreignObject');
+      final HtmlElement kept = at.children.single as HtmlElement;
+      expect(name(kept.tagId), 'b');
+      expect(kept.attr('class'), 'c0');
+
+      // The other 61 are zero-width start markers where the text begins,
+      // each with its entry's attributes, closed at the fragment's end.
+      final int x = html.length - 1;
+      final List<HtmlNode> children = kept.children;
+      expect(children, hasLength(61 + 1 + 61));
+      for (int k = 0; k < 61; k++) {
+        final marker = debugHtmlSkippedTagOf(children[k])!;
+        expect(marker.isEnd, isFalse);
+        expect(name(marker.tagId), 'b');
+        expect(marker.attrs.single.value, 'c${k + 1}');
+        expect((marker.literalStart, marker.literalEnd), (x, x));
+        final end = debugHtmlSkippedTagOf(children[61 + 1 + k])!;
+        expect(end.isEnd, isTrue);
+        expect((end.literalStart, end.literalEnd), (html.length, html.length));
+      }
+      expect((children[61] as HtmlText).text, 'x');
     });
   });
 }

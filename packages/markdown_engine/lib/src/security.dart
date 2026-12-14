@@ -14,6 +14,7 @@ import 'html_block_parser.dart'
         htmlTagClosesOpenCaption,
         htmlTagClosesOpenParagraph,
         htmlMarkupDeclarationEnd,
+        htmlModelTagIdOf,
         htmlTokenProfileOf,
         isVoidHtmlElement,
         opensEmptyElement;
@@ -1321,21 +1322,59 @@ bool foldsFigureContainers(MarkdownOptions o) =>
 ///   text of raw HTML when [MarkdownOptions.gfmAutolinks] is `true`.
 /// - `feedsFinalNewline`: whether the final newline of the rendered Markdown
 ///   reaches the HTML stage. Nothing reads it yet.
-///
-/// The `<video>` disposition belongs in this table as a third fact.
+/// - `removesVideo`: whether a `<video>` element is removed together with
+///   its content, as the file view removes it; the comment surface keeps
+///   it, with its fallback content. [htmlRemovesWithContent] reads it.
 @pragma('vm:prefer-inline')
-({bool autolinksRawHtmlText, bool feedsFinalNewline}) githubSurfaceFacts(
-  MarkdownGithubSurface surface,
-) => switch (surface) {
+({bool autolinksRawHtmlText, bool feedsFinalNewline, bool removesVideo})
+githubSurfaceFacts(MarkdownGithubSurface surface) => switch (surface) {
   MarkdownGithubSurface.fileView => const (
     autolinksRawHtmlText: true,
     feedsFinalNewline: true,
+    removesVideo: true,
   ),
   MarkdownGithubSurface.comment => const (
     autolinksRawHtmlText: false,
     feedsFinalNewline: false,
+    removesVideo: false,
   ),
 };
+
+/// The tag ids of the elements removed together with their content under
+/// every surface: the GFM tag filter's names ([gfmTagFilterNames]), which
+/// GitHub always escapes and which reach the tree only with the filter off.
+final Set<int> _removedWithContentTagIds = <int>{
+  for (final String name in gfmTagFilterNames) htmlModelTagIdOf(name),
+};
+
+/// The tag id of `video`, which the file view removes together with its
+/// content (`removesVideo` of [githubSurfaceFacts]).
+final int _videoTagId = htmlModelTagIdOf('video');
+
+/// Whether the element whose tag id is [tagId] is removed together with its
+/// content, under [surface] or, when it is `null`, where no surface
+/// applies: the one answer the HTML tree builder reads for an element past
+/// a depth bound.
+///
+/// The set, by member:
+/// - `script`, `style`, `iframe`, `title`, `textarea`, `xmp`, `noembed`,
+///   `noframes`, `plaintext`: the GFM tag filter's names, which GitHub
+///   always escapes, removed with their content when the filter is off;
+/// - `video`: removed with its content by the file view (`removesVideo`).
+///
+/// No other element is: GitHub drops `applet`, `audio`, `button`, `form`,
+/// `noscript`, `object`, `option`, `select`, `svg` and `template` as tags and
+/// keeps their content, under both surfaces.
+///
+/// [tagId] names the element in any namespace: an SVG or MathML element
+/// named like a member (an SVG `script`, `style` or `title`) is removed with
+/// its content too, as the tag filter, which matches names, escapes it, and
+/// as a browser runs an SVG `script`.
+bool htmlRemovesWithContent(int tagId, MarkdownGithubSurface? surface) =>
+    _removedWithContentTagIds.contains(tagId) ||
+    (tagId == _videoTagId &&
+        surface != null &&
+        githubSurfaceFacts(surface).removesVideo);
 
 const Set<String> _githubBooleanHtmlAttrs = <String>{
   'checked',

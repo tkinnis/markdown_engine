@@ -2399,7 +2399,13 @@ int _sharedTagNameKey(String html, int start, int end) {
 /// the list-item and button scopes. [_l]: a boundary of list-item scope
 /// alone. [_b]: a boundary of button scope alone. [_t]: a boundary of table
 /// scope. [_o]: an element select scope looks through (every other element
-/// bounds it). [_e]: an element "generate implied end tags" pops.
+/// bounds it). [_e]: an element "generate implied end tags" pops. [_lf]: a
+/// leaf block, which holds only phrasing content (`p`, `h1` to `h6`,
+/// `pre`). [_r1], [_r2] and [_r3]: the content room, the levels an element
+/// needs below itself before it holds flow content: 3 for `table` (row
+/// group, row, cell), 2 for a row group and for `dl` (a `div` group, then
+/// `dt` or `dd`), 1 for `tr`, `ul`, `ol`, `menu` and `details` (for its
+/// summary), and 0 for every other element.
 const int _p = 1 << 0;
 const int _s = 1 << 1;
 const int _f = 1 << 2;
@@ -2409,6 +2415,10 @@ const int _b = 1 << 5;
 const int _t = 1 << 6;
 const int _o = 1 << 7;
 const int _e = 1 << 8;
+const int _lf = 1 << 9;
+const int _r1 = 1 << 10;
+const int _r2 = 1 << 11;
+const int _r3 = _r1 | _r2;
 
 /// An element's facts as [_htmlTagFactsOf] answers them, one bit each.
 ///
@@ -2417,6 +2427,9 @@ const int _e = 1 << 8;
 /// [_defaultScopeFact], [_listItemScopeFact], [_buttonScopeFact],
 /// [_tableScopeFact] and [_selectScopeFact] say the element bounds that
 /// scope of "has an element in scope". [_impliedEndFact] is [_e].
+/// [_leafBlockFact] is [_lf]. The two bits from [_contentRoomShift] hold the
+/// content room [_r1], [_r2] and [_r3] declare, which [_contentRoomOf]
+/// reads.
 const int _phrasingFact = 1 << 0;
 const int _specialFact = 1 << 1;
 const int _formattingFact = 1 << 2;
@@ -2427,6 +2440,8 @@ const int _buttonScopeFact = 1 << 6;
 const int _tableScopeFact = 1 << 7;
 const int _selectScopeFact = 1 << 8;
 const int _impliedEndFact = 1 << 9;
+const int _leafBlockFact = 1 << 10;
+const int _contentRoomShift = 11;
 
 /// The element model: every HTML element name the library knows, each
 /// interned to its [index] as its tag id, with the facts HTML5 gives it.
@@ -2469,12 +2484,12 @@ enum _HtmlTag {
   datalist('datalist', _p),
   dd('dd', _s | _e),
   del('del', _p),
-  details('details', _s),
+  details('details', _s | _r1),
   dfn('dfn', _p),
   dialog('dialog', 0),
   dir('dir', _s),
   div('div', _s),
-  dl('dl', _s),
+  dl('dl', _s | _r2),
   dt('dt', _s | _e),
   em('em', _p | _f),
   embed('embed', _p | _s),
@@ -2486,12 +2501,12 @@ enum _HtmlTag {
   form('form', _s),
   frame('frame', _s),
   frameset('frameset', _s),
-  h1('h1', _s),
-  h2('h2', _s),
-  h3('h3', _s),
-  h4('h4', _s),
-  h5('h5', _s),
-  h6('h6', _s),
+  h1('h1', _s | _lf),
+  h2('h2', _s | _lf),
+  h3('h3', _s | _lf),
+  h4('h4', _s | _lf),
+  h5('h5', _s | _lf),
+  h6('h6', _s | _lf),
   head('head', _s),
   header('header', _s),
   hgroup('hgroup', _s),
@@ -2516,7 +2531,7 @@ enum _HtmlTag {
   mark('mark', _p),
   marquee('marquee', _s | _d),
   math('math', _p),
-  menu('menu', _s),
+  menu('menu', _s | _r1),
   meta('meta', _p | _s),
   meter('meter', _p),
   nav('nav', _s),
@@ -2525,15 +2540,15 @@ enum _HtmlTag {
   noframes('noframes', _s),
   noscript('noscript', _p | _s),
   object('object', _p | _s | _d),
-  ol('ol', _s | _l),
+  ol('ol', _s | _l | _r1),
   optgroup('optgroup', _o | _e),
   option('option', _o | _e),
   output('output', _p),
-  p('p', _s | _e),
+  p('p', _s | _e | _lf),
   param('param', _s),
   picture('picture', _p),
   plaintext('plaintext', _s),
-  pre('pre', _s),
+  pre('pre', _s | _lf),
   progress('progress', _p),
   q('q', _p),
   rb('rb', _e),
@@ -2559,21 +2574,21 @@ enum _HtmlTag {
   summary('summary', _s),
   sup('sup', _p),
   svg('svg', _p),
-  table('table', _s | _d | _t),
-  tbody('tbody', _s),
+  table('table', _s | _d | _t | _r3),
+  tbody('tbody', _s | _r2),
   td('td', _s | _d),
   template('template', _p | _s | _d | _t),
   textarea('textarea', _p | _s),
-  tfoot('tfoot', _s),
+  tfoot('tfoot', _s | _r2),
   th('th', _s | _d),
-  thead('thead', _s),
+  thead('thead', _s | _r2),
   time('time', _p),
   title('title', _s),
-  tr('tr', _s),
+  tr('tr', _s | _r1),
   track('track', _s),
   tt('tt', _p | _f),
   u('u', _p | _f),
-  ul('ul', _s | _l),
+  ul('ul', _s | _l | _r1),
   varElement('var', _p),
   video('video', _p),
   wbr('wbr', _p | _s),
@@ -2636,7 +2651,10 @@ int _factsOfDeclared(_HtmlTag tag) {
   if (declared & _e != 0) {
     facts |= _impliedEndFact;
   }
-  return facts;
+  if (declared & _lf != 0) {
+    facts |= _leafBlockFact;
+  }
+  return facts | ((declared & _r3) ~/ _r1) << _contentRoomShift;
 }
 
 /// The facts of an element whose name the element model does not hold: it
@@ -2649,6 +2667,23 @@ const int _unknownTagFacts = _phrasingFact | _selectScopeFact;
 int _htmlTagFactsOf(int tagId) => tagId < _htmlTagFactTable.length
     ? _htmlTagFactTable[tagId]
     : _unknownTagFacts;
+
+/// The content room of the HTML element whose tag id is [tagId]: the levels
+/// it needs below itself before it holds flow content ([_r1] and its
+/// siblings), 0 for an element the element model does not hold.
+int _contentRoomOf(int tagId) =>
+    (_htmlTagFactsOf(tagId) >> _contentRoomShift) & 3;
+
+/// The tag id the element model gives the element named [lowerName], a
+/// lowercase name it holds: the id every tree gives that element.
+int htmlModelTagIdOf(String lowerName) =>
+    _knownHtmlTagAt(lowerName, 0, lowerName.length)!.index;
+
+/// The tag ids of the element model's elements whose facts include [fact].
+List<int> _modelTagIdsWith(int fact) => List<int>.unmodifiable(<int>[
+  for (final _HtmlTag tag in _HtmlTag.values)
+    if (_htmlTagFactsOf(tag.index) & fact != 0) tag.index,
+]);
 
 /// The element model's facts as [_htmlTagFactsOf] answers them, each named
 /// with the names of the elements that have it: `phrasing`, `special`,
@@ -9402,7 +9437,10 @@ enum HtmlNamespace {
   mathml,
 }
 
-/// A node of the tree [buildHtmlTree] builds.
+/// A node of the tree [buildHtmlTree] builds: an [HtmlElement], an
+/// [HtmlText], or the marker of a tag met past one of the HTML depth bounds
+/// ([debugHtmlSkippedTagOf] reads one), which stands in the children of the
+/// element that holds it, in document order with the other nodes.
 ///
 /// [literalStart] and [literalEnd] are offsets into the HTML text the tree
 /// is built from, the block's literal, and [startLineDelta] and
@@ -9473,6 +9511,12 @@ final class HtmlElement extends HtmlNode {
   /// Whether the element is on the builder's stack of open elements.
   bool _open = false;
 
+  /// The element's place in the order of the builder's stack of open
+  /// elements, which the entries past the depth bounds share: an entry
+  /// above another has a greater number, and a copy the adoption agency
+  /// puts next to an element takes that element's number.
+  int _seq = 0;
+
   /// For an open `table`, the nodes fostered before it, in order, which
   /// the builder splices into the table's parent in one step.
   List<HtmlNode>? _fostered;
@@ -9519,6 +9563,94 @@ final class HtmlText extends HtmlNode {
   void _append(String more) {
     (_more ??= StringBuffer(_text)).write(more);
   }
+}
+
+/// The marker of a start or end tag the tree builder met past one of the
+/// HTML depth bounds ([MarkdownBudgets.maxHtmlBlockDepth] and
+/// [MarkdownBudgets.maxHtmlInlineDepth]): the tag creates no element, and
+/// its marker stands where its element would begin or end, in the children
+/// of the deepest open element.
+///
+/// An end marker the builder writes for an entry closed by anything but its
+/// own end tag ([isEnd]) is zero-width, at the start of the token that
+/// closes the entry or at the end of the fragment, and holds no attributes.
+final class _HtmlSkippedTag extends HtmlNode {
+  _HtmlSkippedTag(
+    this.tagId,
+    this.attrs, {
+    required this.isEnd,
+    super.literalStart = 0,
+    super.literalEnd = 0,
+    super.startLineDelta = 0,
+    super.endLineDelta = 0,
+  });
+
+  /// Whether the marker stands for an end tag.
+  final bool isEnd;
+
+  /// The tag's id, whose name [htmlTagNameOf] answers through the tree's
+  /// [HtmlTree.names].
+  final int tagId;
+
+  /// The start tag's attributes, as an element of the tag would hold them;
+  /// none on an end marker.
+  final List<HtmlAttribute> attrs;
+}
+
+/// The fields of [node] when it is the marker of a tag met past an HTML
+/// depth bound, or `null` for an element or a text.
+@visibleForTesting
+({
+  bool isEnd,
+  int tagId,
+  List<HtmlAttribute> attrs,
+  int literalStart,
+  int literalEnd,
+})?
+debugHtmlSkippedTagOf(HtmlNode node) => node is _HtmlSkippedTag
+    ? (
+        isEnd: node.isEnd,
+        tagId: node.tagId,
+        attrs: node.attrs,
+        literalStart: node.literalStart,
+        literalEnd: node.literalEnd,
+      )
+    : null;
+
+/// A run of consecutive entries of one tag on [HtmlTreeBuilder]'s stack of
+/// open elements that the builder met past an HTML depth bound: it stands
+/// on the stack as [count] elements of its tag would, and creates none.
+///
+/// [block] says the tag is not phrasing content. A [removing] entry is one
+/// whose element is removed together with its content
+/// ([htmlRemovesWithContent]); a [discarded] entry is one met inside a
+/// removing entry. Neither writes a marker, and while a removing entry is
+/// open every text, element and marker is discarded. The other runs write
+/// a start marker for each entry pushed and an end marker for each popped,
+/// into the element that holds the last start marker ([startMarker]).
+final class _SkippedRun extends HtmlElement {
+  _SkippedRun(
+    super.tagId,
+    super.attrs, {
+    required super.namespace,
+    required this.block,
+    required this.removing,
+    required this.discarded,
+  });
+
+  final bool block;
+  final bool removing;
+  final bool discarded;
+
+  /// How many entries the run holds.
+  int count = 1;
+
+  /// The start marker of the run's last entry, which every entry's markers
+  /// share a place with.
+  _HtmlSkippedTag? startMarker;
+
+  /// Whether the run's entries write markers.
+  bool get writesMarkers => !removing && !discarded;
 }
 
 /// The tree [buildHtmlTree] builds from one HTML fragment.
@@ -9612,19 +9744,27 @@ enum HtmlBuilderFacts {
 ///
 /// [profile] is the tokenizer's ([HtmlTokenProfile]); [gfmTagFilter]
 /// escapes the tags the GFM tag filter names before they open; [facts] is
-/// the builder's row; [trackSpans] records each node's literal offsets and
-/// lines.
+/// the builder's row; [budgets] gives the two HTML depth bounds
+/// ([MarkdownBudgets.maxHtmlBlockDepth] and
+/// [MarkdownBudgets.maxHtmlInlineDepth]) the past-limit rule reads;
+/// [surface] is the GitHub surface whose remove-with-content set applies
+/// past those bounds ([htmlRemovesWithContent]), `null` where no surface
+/// applies; [trackSpans] records each node's literal offsets and lines.
 HtmlTree buildHtmlTree(
   String html, {
   required HtmlTokenProfile profile,
   required bool gfmTagFilter,
   required HtmlBuilderFacts facts,
+  required MarkdownBudgets budgets,
+  required MarkdownGithubSurface? surface,
   bool trackSpans = false,
 }) => HtmlTreeBuilder(
   html,
   profile: profile,
   gfmTagFilter: gfmTagFilter,
   facts: facts,
+  budgets: budgets,
+  surface: surface,
   trackSpans: trackSpans,
 ).build();
 
@@ -9845,8 +9985,9 @@ const Set<_HtmlTag> _foreignBreakoutTags = <_HtmlTag>{
 ///
 /// The stack of open elements keeps a count of open elements per tag id, so
 /// "has an element in scope" (and the table and select scopes) answers at
-/// once when no element of its target is open and otherwise walks only to
-/// the first boundary; dispatch is a switch on tag ids; the table modes run
+/// once when no element of its target is open and otherwise walks only the
+/// elements to the first boundary, the skipped entries answered by their
+/// index; dispatch is a switch on tag ids; the table modes run
 /// only while a `table` (or a `template`) is open. The list of active
 /// formatting elements has its markers, Noah's Ark, "reconstruct the active
 /// formatting elements" and the adoption agency algorithm, whose outer
@@ -9864,6 +10005,15 @@ const Set<_HtmlTag> _foreignBreakoutTags = <_HtmlTag>{
 /// [HtmlTree.repairs] records the repairs that change the tree from the
 /// one its tags nest to: a fostered node, the adoption agency's
 /// furthest-block step, and a `table` closed by a `<table>` start tag.
+///
+/// The past-limit rule bounds the tree by the two HTML depth bounds of its
+/// [MarkdownBudgets]: an element opens only where it has room
+/// ([_hasRoomFor]), and a tag past a bound is a skipped entry on the stack
+/// of open elements, which acts as an element of its tag and writes
+/// markers in the children of the deepest open element, or, for an
+/// element [htmlRemovesWithContent] names under [surface], a removing
+/// entry whose content is discarded (see the section "The past-limit
+/// rule" below).
 final class HtmlTreeBuilder {
   /// Creates a builder for the fragment [html]; [build] builds its tree.
   HtmlTreeBuilder(
@@ -9871,8 +10021,11 @@ final class HtmlTreeBuilder {
     required this.profile,
     required this.gfmTagFilter,
     required this.facts,
+    required MarkdownBudgets budgets,
+    required this.surface,
     this.trackSpans = false,
-  }) {
+  }) : _maxBlockDepth = budgets.maxHtmlBlockDepth,
+       _maxInlineDepth = budgets.maxHtmlInlineDepth {
     _push(root);
   }
 
@@ -9889,8 +10042,17 @@ final class HtmlTreeBuilder {
   /// The builder's row.
   final HtmlBuilderFacts facts;
 
+  /// The GitHub surface whose remove-with-content set applies past the
+  /// depth bounds ([htmlRemovesWithContent]), or `null`.
+  final MarkdownGithubSurface? surface;
+
   /// Whether nodes record their literal offsets and lines.
   final bool trackSpans;
+
+  /// [MarkdownBudgets.maxHtmlBlockDepth] and
+  /// [MarkdownBudgets.maxHtmlInlineDepth].
+  final int _maxBlockDepth;
+  final int _maxInlineDepth;
 
   /// The names of the tree's elements.
   final HtmlTagNames names = HtmlTagNames();
@@ -9934,8 +10096,66 @@ final class HtmlTreeBuilder {
       ? 0
       : _defaultScopeFact | _listItemScopeFact | _buttonScopeFact;
 
-  /// The stack of open elements, [root] first.
+  /// The stack of open elements, [root] first: the elements, and the runs
+  /// of entries past a depth bound ([_SkippedRun]) in their order among
+  /// them.
   final List<HtmlElement> _stack = <HtmlElement>[];
+
+  /// The elements of [_stack], in its order, without its skipped runs.
+  final List<HtmlElement> _openReal = <HtmlElement>[];
+
+  /// The next number of the stack's order ([HtmlElement._seq]).
+  int _nextSeq = 0;
+
+  /// The past-limit rule's two counters: the open elements that are not
+  /// phrasing content, and the open phrasing elements (an SVG or MathML
+  /// element among them), [root] not counted.
+  int _htmlBlockDepth = 0;
+  int _htmlInlineDepth = 0;
+
+  // The position indexes of the open skipped runs, each in the stack's
+  // order; [_indexSkipped] alone adds a run to them and removes it.
+
+  /// The skipped runs of [_stack].
+  final List<_SkippedRun> _skippedRuns = <_SkippedRun>[];
+
+  /// While a skipped run is open, the open skipped runs of each HTML tag
+  /// id, the index that answers "is a target open above every stop?"
+  /// without walking the skipped entries; `null` while none is open.
+  Map<int, List<_SkippedRun>>? _skippedByTag;
+
+  /// The open skipped runs of HTML elements.
+  final List<_SkippedRun> _skippedHtml = <_SkippedRun>[];
+
+  /// The open skipped runs of SVG and MathML elements by lowercased name
+  /// ([_foreignNameOf]), which an end tag in foreign content matches.
+  final Map<String, List<_SkippedRun>> _skippedForeignByName =
+      <String, List<_SkippedRun>>{};
+
+  /// The open skipped runs of the SVG and MathML elements that bound the
+  /// default, list-item and button scopes and are special
+  /// ([_isForeignBoundary]).
+  final List<_SkippedRun> _skippedForeignBoundaries = <_SkippedRun>[];
+
+  /// The open skipped runs that bound select scope by themselves: all but
+  /// those of an HTML `optgroup` or `option`.
+  final List<_SkippedRun> _skippedSelectBounds = <_SkippedRun>[];
+
+  /// How many open skipped entries are not phrasing content (skipped block
+  /// entries), and how many are removing entries.
+  int _skippedBlockUnits = 0;
+  int _removingUnits = 0;
+
+  /// The skipped run the last start tag pushed or added to, if any.
+  _SkippedRun? _lastSkipped;
+
+  /// The skipped run whose start tag put the tokenizer in a raw-text state
+  /// its end tag ends.
+  _SkippedRun? _rawTextSkipped;
+
+  /// How many elements have left the stack: the past-limit steps reset the
+  /// insertion mode when theirs closes one.
+  int _realPops = 0;
 
   /// How many HTML elements of each tag id are open, by tag id: the counts
   /// that let the scope checks and the `template`, `select` and `form`
@@ -10069,18 +10289,40 @@ final class HtmlTreeBuilder {
         final _BuilderTag tag = _tagOf(token, attrs);
         _flushTableText();
         _lastInserted = null;
+        _lastSkipped = null;
         _startTag(tag);
+        final _SkippedRun? skipped = _lastSkipped;
+        if (skipped != null &&
+            identical(_stack.last, skipped) &&
+            (skipped.namespace != HtmlNamespace.html ||
+                skipped.tagId == tag.tagId)) {
+          if (_legacyEmpty(tag)) {
+            // A skipped entry holds nothing after `/>` as its element would.
+            _popSkippedAtEndOf(tag);
+            break;
+          }
+          // A tag past a bound keeps its tokenizer state: the state belongs
+          // to the tag, so a skipped `script` body is text to its end tag.
+          final HtmlTokenizerState state = tokenizerStateAfter(
+            tag.tagId,
+            inForeignContent: skipped.namespace != HtmlNamespace.html,
+          );
+          if (state != HtmlTokenizerState.data &&
+              _tokenizer.enterState(state, token.name) &&
+              state != HtmlTokenizerState.plaintext) {
+            _rawTextSkipped = skipped;
+          }
+          break;
+        }
         final HtmlElement? inserted = _lastInserted;
         if (inserted == null ||
             !inserted._open ||
             inserted.tagId != tag.tagId) {
           break;
         }
-        if (tag.selfClosing &&
-            profile == HtmlTokenProfile.legacy &&
-            _htmlTagFactsOf(tag.tagId) & _voidFact == 0) {
-          // Under the legacy profile `/>` makes an element empty; "in body"
-          // inserts it empty itself, and any other mode pops it here.
+        if (_legacyEmpty(tag)) {
+          // "In body" inserts the element empty itself, and any other mode
+          // pops it here.
           while (!identical(_pop(), inserted)) {}
           _resetInsertionMode();
           break;
@@ -10100,6 +10342,15 @@ final class HtmlTreeBuilder {
         _endTag(_tagOf(token, const <HtmlAttribute>[]));
     }
   }
+
+  /// Whether [tag] opens an element that is not void and holds nothing,
+  /// which happens under the legacy profile alone ([opensEmptyElement],
+  /// which [_BuilderTag.selfClosing] carries there): its element, or the
+  /// skipped entry that takes its place, closes at the tag's end.
+  bool _legacyEmpty(_BuilderTag tag) =>
+      tag.selfClosing &&
+      profile == HtmlTokenProfile.legacy &&
+      _htmlTagFactsOf(tag.tagId) & _voidFact == 0;
 
   _BuilderTag _tagOf(_HtmlToken token, List<HtmlAttribute> attrs) =>
       _BuilderTag(
@@ -10135,15 +10386,26 @@ final class HtmlTreeBuilder {
 
   // The stack of open elements.
 
+  /// The current node: the top of the stack, a skipped run among them,
+  /// which acts as an element of its tag.
   HtmlElement get _current => _stack.last;
 
   void _push(HtmlElement element) {
     _stack.add(element);
+    _openReal.add(element);
+    element._seq = _nextSeq++;
     element._open = true;
     _countOpen(element, 1);
   }
 
   void _countOpen(HtmlElement element, int delta) {
+    if (!identical(element, root)) {
+      if (_isPhrasingEntry(element)) {
+        _htmlInlineDepth += delta;
+      } else {
+        _htmlBlockDepth += delta;
+      }
+    }
     if (element.namespace != HtmlNamespace.html) {
       return;
     }
@@ -10153,6 +10415,13 @@ final class HtmlTreeBuilder {
     }
     _openCounts[tagId] += delta;
   }
+
+  /// Whether [element], an element or a skipped run, is phrasing content
+  /// for the past-limit rule: an HTML element the element model classes as
+  /// phrasing (an unknown element among them), or an SVG or MathML element.
+  static bool _isPhrasingEntry(HtmlElement element) =>
+      element.namespace != HtmlNamespace.html ||
+      _htmlTagFactsOf(element.tagId) & _phrasingFact != 0;
 
   int _openCount(int tagId) =>
       tagId < _openCounts.length ? _openCounts[tagId] : 0;
@@ -10165,7 +10434,13 @@ final class HtmlTreeBuilder {
   /// closes it, which ends its span; otherwise its span ends with its last
   /// child.
   HtmlElement _pop([_BuilderTag? endTag]) {
+    final HtmlElement top = _stack.last;
+    if (top is _SkippedRun) {
+      _popSkippedUnit(top, endTag: endTag);
+      return top;
+    }
     final HtmlElement element = _stack.removeLast();
+    _openReal.removeLast();
     _closed(element);
     if (trackSpans) {
       if (endTag != null) {
@@ -10188,6 +10463,7 @@ final class HtmlTreeBuilder {
   /// `selectedcontent` elements.
   void _closed(HtmlElement element) {
     element._open = false;
+    _realPops++;
     _countOpen(element, -1);
     if (element._fostered != null) {
       _spliceFostered(element);
@@ -10198,10 +10474,26 @@ final class HtmlTreeBuilder {
   }
 
   /// Removes [element] from the stack wherever it is.
+  ///
+  /// The skipped runs above it whose content goes into it close first, each
+  /// entry with a zero-width end marker: their content would otherwise keep
+  /// going into an element that has left the stack, deeper than the
+  /// counters see.
   void _removeFromStack(HtmlElement element) {
     final int index = _stack.lastIndexOf(element);
+    for (int i = _stack.length - 1; i > index && index > 0; i--) {
+      final HtmlElement entry = _stack[i];
+      if (entry is _SkippedRun &&
+          entry.writesMarkers &&
+          identical(entry.startMarker!._parent, element)) {
+        while (entry._open) {
+          _popSkippedUnit(entry);
+        }
+      }
+    }
     if (index > 0) {
       _stack.removeAt(index);
+      _openReal.removeAt(_openReal.lastIndexOf(element));
       _closed(element);
     }
   }
@@ -10293,20 +10585,160 @@ final class HtmlTreeBuilder {
   /// bounds: HTML5's "has an element in scope" and its list-item, button,
   /// table and select variants.
   bool _inScope(int tagId, int scopeFact) {
-    if (_openCount(tagId) == 0) {
+    if (_openCount(tagId) == 0 && !_skippedOpen(tagId)) {
       return false;
     }
-    for (int i = _stack.length - 1; i >= 0; i--) {
-      final HtmlElement element = _stack[i];
-      if (element.tagId == tagId && element.namespace == HtmlNamespace.html) {
-        return true;
+    bool accepts(HtmlElement element) =>
+        (element.tagId == tagId && element.namespace == HtmlNamespace.html) ||
+        _bounds(element, scopeFact);
+    final HtmlElement? nearest = _nearestOpen(
+      accepts,
+      _skippedRuns.isEmpty
+          ? null
+          : scopeFact == _selectScopeFact
+          ? _topSkippedInSelectScope(tagId)
+          : _topSkippedAmong(
+              _scopeStopTagIds(scopeFact),
+              foreignStops: scopeFact != _tableScopeFact,
+              target: tagId,
+              stop: _selectStopFor(scopeFact),
+            ),
+    );
+    return nearest != null &&
+        nearest.tagId == tagId &&
+        nearest.namespace == HtmlNamespace.html;
+  }
+
+  // The order of the stack past the depth bounds.
+  //
+  // The scope searches and the end tags of foreign content answer from the
+  // elements, at most the two depth bounds and a leaf block of them, and
+  // from the position indexes of the skipped runs ([_indexSkipped]): the
+  // nearest skipped run that a search accepts is the one of greatest order
+  // among the last open run of each tag, name or kind it accepts, so a
+  // search costs the tags it names and the elements, never the skipped
+  // entries between them.
+
+  /// Whether a skipped run of the HTML tag [tagId] is open.
+  bool _skippedOpen(int tagId) => _skippedByTag?[tagId]?.isNotEmpty ?? false;
+
+  /// The nearest open entry that [accepts] takes, walking the stack from
+  /// the top: an element, or [skipped], the nearest skipped run [accepts]
+  /// takes, when it stands above the element.
+  HtmlElement? _nearestOpen(
+    bool Function(HtmlElement element) accepts,
+    _SkippedRun? skipped,
+  ) {
+    for (int i = _openReal.length - 1; i >= 0; i--) {
+      final HtmlElement element = _openReal[i];
+      if (skipped != null && skipped._seq > element._seq) {
+        return skipped;
       }
-      if (_bounds(element, scopeFact)) {
-        return false;
+      if (accepts(element)) {
+        return element;
       }
     }
-    return false;
+    return skipped;
   }
+
+  /// The nearest open skipped run of an HTML tag of [stops], [targets],
+  /// [target] or [stop] (each id that is not -1), or, when [foreignStops]
+  /// holds, of an SVG or MathML element that bounds scope
+  /// ([_isForeignBoundary]): the search a default, list-item, button or
+  /// special-element scope makes, where table scope stops at no SVG or
+  /// MathML element.
+  _SkippedRun? _topSkippedAmong(
+    List<int> stops, {
+    required bool foreignStops,
+    List<int> targets = const <int>[],
+    int target = -1,
+    int stop = -1,
+  }) {
+    _SkippedRun? top;
+    final Map<int, List<_SkippedRun>>? index = _skippedByTag;
+    if (index != null) {
+      void consider(int tagId) {
+        final List<_SkippedRun>? runs = index[tagId];
+        if (runs != null &&
+            runs.isNotEmpty &&
+            (top == null || runs.last._seq > top!._seq)) {
+          top = runs.last;
+        }
+      }
+
+      stops.forEach(consider);
+      targets.forEach(consider);
+      if (target >= 0) {
+        consider(target);
+      }
+      if (stop >= 0) {
+        consider(stop);
+      }
+    }
+    if (foreignStops && _skippedForeignBoundaries.isNotEmpty) {
+      final _SkippedRun run = _skippedForeignBoundaries.last;
+      if (top == null || run._seq > top!._seq) {
+        top = run;
+      }
+    }
+    return top;
+  }
+
+  /// The nearest open skipped run a select-scope search for [tagId] takes:
+  /// one of [tagId], or any but an `optgroup` or `option`, which alone do
+  /// not bound select scope.
+  _SkippedRun? _topSkippedInSelectScope(int tagId) {
+    _SkippedRun? top = _skippedSelectBounds.isEmpty
+        ? null
+        : _skippedSelectBounds.last;
+    final List<_SkippedRun>? runs = _skippedByTag?[tagId];
+    if (runs != null &&
+        runs.isNotEmpty &&
+        (top == null || runs.last._seq > top._seq)) {
+      top = runs.last;
+    }
+    return top;
+  }
+
+  /// The tag ids of the element model's elements that bound the scope
+  /// [scopeFact] names, one of the default, list-item, button and table
+  /// scopes; [_selectStopFor] adds the `select` the builder's row lets
+  /// bound it.
+  static List<int> _scopeStopTagIds(int scopeFact) => switch (scopeFact) {
+    _defaultScopeFact => _defaultScopeStopTagIds,
+    _listItemScopeFact => _listItemScopeStopTagIds,
+    _buttonScopeFact => _buttonScopeStopTagIds,
+    _ => _tableScopeStopTagIds,
+  };
+
+  static final List<int> _defaultScopeStopTagIds = _modelTagIdsWith(
+    _defaultScopeFact,
+  );
+  static final List<int> _listItemScopeStopTagIds = _modelTagIdsWith(
+    _listItemScopeFact,
+  );
+  static final List<int> _buttonScopeStopTagIds = _modelTagIdsWith(
+    _buttonScopeFact,
+  );
+  static final List<int> _tableScopeStopTagIds = _modelTagIdsWith(
+    _tableScopeFact,
+  );
+
+  /// The tag id of `select` when it bounds the scope [scopeFact] names
+  /// ([_selectBoundsScopes]), or -1.
+  int _selectStopFor(int scopeFact) =>
+      _selectBoundsScopes & scopeFact != 0 ? _HtmlTag.select.index : -1;
+
+  /// The tag ids of the element model's special elements, and of those but
+  /// `address`, `div` and `p`.
+  static final List<int> _specialTagIds = _modelTagIdsWith(_specialFact);
+  static final List<int> _listItemStopTagIds = List<int>.unmodifiable(<int>[
+    for (final int tagId in _specialTagIds)
+      if (tagId != _HtmlTag.address.index &&
+          tagId != _HtmlTag.div.index &&
+          tagId != _HtmlTag.p.index)
+        tagId,
+  ]);
 
   bool _inTableScope(_HtmlTag tag) => _inScope(tag.index, _tableScopeFact);
 
@@ -10315,35 +10747,43 @@ final class HtmlTreeBuilder {
     int open = 0;
     for (final _HtmlTag heading in _headingTagIds) {
       open += _openCount(heading.index);
+      if (_skippedOpen(heading.index)) {
+        open++;
+      }
     }
     if (open == 0) {
       return false;
     }
-    for (int i = _stack.length - 1; i >= 0; i--) {
-      final HtmlElement element = _stack[i];
-      if (_isHeading(element)) {
-        return true;
-      }
-      if (_bounds(element, _defaultScopeFact)) {
-        return false;
-      }
-    }
-    return false;
+    final HtmlElement? nearest = _nearestOpen(
+      (HtmlElement element) =>
+          _isHeading(element) || _bounds(element, _defaultScopeFact),
+      _skippedRuns.isEmpty
+          ? null
+          : _topSkippedAmong(
+              _defaultScopeStopTagIds,
+              foreignStops: true,
+              targets: _headingTagIndexes,
+              stop: _selectStopFor(_defaultScopeFact),
+            ),
+    );
+    return nearest != null && _isHeading(nearest);
   }
 
   /// Whether [target], an element, is in scope.
-  bool _elementInScope(HtmlElement target) {
-    for (int i = _stack.length - 1; i >= 0; i--) {
-      final HtmlElement element = _stack[i];
-      if (identical(element, target)) {
-        return true;
-      }
-      if (_bounds(element, _defaultScopeFact)) {
-        return false;
-      }
-    }
-    return false;
-  }
+  bool _elementInScope(HtmlElement target) => identical(
+    _nearestOpen(
+      (HtmlElement element) =>
+          identical(element, target) || _bounds(element, _defaultScopeFact),
+      _skippedRuns.isEmpty
+          ? null
+          : _topSkippedAmong(
+              _defaultScopeStopTagIds,
+              foreignStops: true,
+              stop: _selectStopFor(_defaultScopeFact),
+            ),
+    ),
+    target,
+  );
 
   static const List<_HtmlTag> _headingTagIds = <_HtmlTag>[
     _HtmlTag.h1,
@@ -10353,6 +10793,10 @@ final class HtmlTreeBuilder {
     _HtmlTag.h5,
     _HtmlTag.h6,
   ];
+
+  static final List<int> _headingTagIndexes = List<int>.unmodifiable(<int>[
+    for (final _HtmlTag heading in _headingTagIds) heading.index,
+  ]);
 
   static bool _isHeading(HtmlElement element) =>
       element.namespace == HtmlNamespace.html &&
@@ -10424,8 +10868,8 @@ final class HtmlTreeBuilder {
   /// HTML5's "reset the insertion mode appropriately" for a fragment whose
   /// context is a `body`.
   void _resetInsertionMode() {
-    for (int i = _stack.length - 1; i > 0; i--) {
-      final HtmlElement node = _stack[i];
+    for (int i = _openReal.length - 1; i > 0; i--) {
+      final HtmlElement node = _openReal[i];
       if (node.namespace != HtmlNamespace.html ||
           node.tagId >= _HtmlTag.values.length) {
         continue;
@@ -10433,7 +10877,7 @@ final class HtmlTreeBuilder {
       switch (_HtmlTag.values[node.tagId]) {
         case _HtmlTag.select when facts.selectInsertionModes:
           for (int j = i - 1; j > 0; j--) {
-            final HtmlElement ancestor = _stack[j];
+            final HtmlElement ancestor = _openReal[j];
             if (_isHtml(ancestor, _HtmlTag.template)) {
               break;
             }
@@ -10535,26 +10979,63 @@ final class HtmlTreeBuilder {
   /// the table has no parent, or no table is open.
   ({HtmlElement? before, HtmlElement parent}) _fosterPlace() {
     _repairs |= HtmlTree.fosteredRepair;
-    for (int i = _stack.length - 1; i > 0; i--) {
-      final HtmlElement element = _stack[i];
+    for (int i = _openReal.length - 1; i > 0; i--) {
+      final HtmlElement element = _openReal[i];
       if (_isHtml(element, _HtmlTag.template)) {
         return (before: null, parent: element);
       }
       if (_isHtml(element, _HtmlTag.table)) {
         final HtmlElement? parent = element._parent;
         return parent == null
-            ? (before: null, parent: _stack[i - 1])
+            ? (before: null, parent: _openReal[i - 1])
             : (before: element, parent: parent);
       }
     }
     return (before: null, parent: root);
   }
 
+  /// Where a node goes when the top of the stack is a skipped run: with
+  /// the run's start markers, in the element that holds them (`parent`),
+  /// or in the foster list of the open `table` they wait before
+  /// (`before`). Every entry above a skipped run is popped before it, so
+  /// its content and its end markers go where its start marker went.
+  static ({HtmlElement? before, HtmlElement parent}) _skippedPlace(
+    _SkippedRun run,
+  ) {
+    final _HtmlSkippedTag marker = run.startMarker!;
+    return (before: marker._fosteredBefore, parent: marker._parent!);
+  }
+
+  /// Adds [node] to the foster list of [table], to go into [parent] before
+  /// it.
+  static void _foster(HtmlNode node, HtmlElement table, HtmlElement parent) {
+    (table._fostered ??= <HtmlNode>[]).add(node);
+    node._parent = parent;
+    node._fosteredBefore = table;
+  }
+
   /// Inserts [node] at HTML5's "appropriate place for inserting a node",
   /// [target] or the current node, fostering it when foster parenting is
   /// enabled and the target is a table element.
+  ///
+  /// A skipped run, as the current node or as [target] (the adoption
+  /// agency's common ancestor, when a formatting element was reconstructed
+  /// above a skipped entry), places [node] where the run's content goes.
   void _place(HtmlNode node, {HtmlElement? target}) {
     final HtmlElement into = target ?? _current;
+    if (into is _SkippedRun) {
+      final ({HtmlElement? before, HtmlElement parent}) place = _skippedPlace(
+        into,
+      );
+      final HtmlElement? table = place.before;
+      if (table == null) {
+        _appendChild(place.parent, node);
+      } else {
+        _detach(node);
+        _foster(node, table, place.parent);
+      }
+      return;
+    }
     if (_fosterParenting && _isFosterTarget(into)) {
       final ({HtmlElement? before, HtmlElement parent}) place = _fosterPlace();
       final HtmlElement? table = place.before;
@@ -10564,9 +11045,7 @@ final class HtmlTreeBuilder {
       }
       assert(node is! HtmlElement || node._fostered == null);
       _detach(node);
-      (table._fostered ??= <HtmlNode>[]).add(node);
-      node._parent = place.parent;
-      node._fosteredBefore = table;
+      _foster(node, table, place.parent);
       return;
     }
     _appendChild(into, node);
@@ -10636,8 +11115,21 @@ final class HtmlTreeBuilder {
   }
 
   /// Inserts the element [tag] starts, the element of the tag the builder
-  /// takes ([_lastInserted]).
-  HtmlElement _insertTag(_BuilderTag tag) {
+  /// takes ([_lastInserted]), when the past-limit rule opens it
+  /// ([_hasRoomFor]). Otherwise the tag becomes a skipped entry ([_skip]),
+  /// or, inside a removing entry, a discarded one, and the answer is
+  /// `null`: the caller then takes none of the steps that follow the
+  /// element's insertion, so a tag past a bound changes no insertion mode.
+  HtmlElement? _insertTag(_BuilderTag tag) {
+    _lastSkipped = null;
+    if (_removingUnits > 0) {
+      _discard(tag.tagId);
+      return null;
+    }
+    if (!_hasRoomFor(tag.tagId, HtmlNamespace.html)) {
+      _skip(tag, tag.tagId, HtmlNamespace.html);
+      return null;
+    }
     final HtmlElement element = _insert(_elementFor(tag));
     _lastInserted = element;
     if (!facts.selectInsertionModes && _openCount(_HtmlTag.select.index) > 0) {
@@ -10646,10 +11138,35 @@ final class HtmlTreeBuilder {
     return element;
   }
 
-  /// Inserts the element [tag] starts and pops it at once.
+  /// Inserts the element [tag] starts and pops it at once; a skipped entry
+  /// that takes its place is closed at the tag's end.
   void _insertEmpty(_BuilderTag tag) {
-    _insertTag(tag);
-    _pop();
+    if (_insertTag(tag) != null) {
+      _pop();
+      return;
+    }
+    _popSkippedAtEndOf(tag);
+  }
+
+  /// Pops the skipped entry the start tag [tag] just pushed, if any, with a
+  /// zero-width end marker at the tag's end: a start tag that closes its own
+  /// element at once.
+  void _popSkippedAtEndOf(_BuilderTag tag) {
+    final _SkippedRun? skipped = _lastSkipped;
+    if (skipped != null && identical(_current, skipped)) {
+      _popSkippedUnit(
+        skipped,
+        endTag: _BuilderTag(
+          skipped.tagId,
+          const <HtmlAttribute>[],
+          selfClosing: false,
+          start: tag.end,
+          end: tag.end,
+          startLine: tag.endLine,
+          endLine: tag.endLine,
+        ),
+      );
+    }
   }
 
   /// HTML5's "insert a character", for a run of characters: appends [text]
@@ -10659,8 +11176,13 @@ final class HtmlTreeBuilder {
     final HtmlElement current = _current;
     HtmlElement parent = current;
     List<HtmlNode> before = current.children;
-    if (_fosterParenting && _isFosterTarget(current)) {
-      final ({HtmlElement? before, HtmlElement parent}) place = _fosterPlace();
+    final ({HtmlElement? before, HtmlElement parent})? place =
+        current is _SkippedRun
+        ? _skippedPlace(current)
+        : _fosterParenting && _isFosterTarget(current)
+        ? _fosterPlace()
+        : null;
+    if (place != null) {
       parent = place.parent;
       final HtmlElement? table = place.before;
       if (table != null) {
@@ -10673,10 +11195,7 @@ final class HtmlTreeBuilder {
           }
           return;
         }
-        final HtmlText node = _textNode(text, token);
-        fostered.add(node);
-        node._parent = parent;
-        node._fosteredBefore = table;
+        _foster(_textNode(text, token), table, parent);
         return;
       }
       before = parent.children;
@@ -10700,6 +11219,487 @@ final class HtmlTreeBuilder {
     startLineDelta: token.startLineDelta,
     endLineDelta: token.endLineDelta,
   );
+
+  // The past-limit rule.
+  //
+  // Two counters, [_htmlBlockDepth] and [_htmlInlineDepth], count the open
+  // elements, not the root. A start tag's implied closes run first; then
+  // [_hasRoomFor] decides whether its element opens. A tag that does not
+  // open is skipped: it creates no element, a marker
+  // ([_HtmlSkippedTag]) stands for it in the deepest open element, and an
+  // entry of its tag goes on the one ordered stack, where it acts as an
+  // element of its tag for implied closes, scope and end tags. While a
+  // skipped entry that is not phrasing content (a skipped block entry) is
+  // open, a start tag is taken by the rule before the insertion modes
+  // ([_skippedRegionStartTag]), so no insertion mode changes inside the
+  // skipped region. An element removed together with its content
+  // ([htmlRemovesWithContent]) met past a bound is a removing entry: while
+  // it is open, everything inside it is discarded, its tags still taking
+  // their places on the stack.
+
+  /// Whether an element of [tagId] in [namespace] opens at the current
+  /// depths: a void element at any depth; a phrasing element (an SVG or
+  /// MathML element among them) while [_htmlInlineDepth] is below
+  /// [MarkdownBudgets.maxHtmlInlineDepth]; a leaf block (`p`, `h1` to `h6`,
+  /// `pre`) while [_htmlBlockDepth] is below one past
+  /// [MarkdownBudgets.maxHtmlBlockDepth], inside a skipped region too; any
+  /// other element while no skipped block entry is open and
+  /// [_htmlBlockDepth] plus the levels its content needs ([_contentRoomOf])
+  /// is below [MarkdownBudgets.maxHtmlBlockDepth].
+  bool _hasRoomFor(int tagId, HtmlNamespace namespace) {
+    if (namespace != HtmlNamespace.html) {
+      return _htmlInlineDepth < _maxInlineDepth;
+    }
+    final int tagFacts = _htmlTagFactsOf(tagId);
+    if (tagFacts & _voidFact != 0) {
+      return true;
+    }
+    if (tagFacts & _phrasingFact != 0) {
+      return _htmlInlineDepth < _maxInlineDepth;
+    }
+    if (tagFacts & _leafBlockFact != 0) {
+      return _htmlBlockDepth < _maxBlockDepth + 1;
+    }
+    // While a skipped block entry is open such a tag becomes a skipped
+    // entry before it gets here ([_skippedRegionStartTag]); the first clause
+    // states the rule where the room is decided, so no caller depends on
+    // that routing.
+    return _skippedBlockUnits == 0 &&
+        _htmlBlockDepth + _contentRoomOf(tagId) < _maxBlockDepth;
+  }
+
+  /// Takes the start tag [tag], whose element of [tagId] in [namespace]
+  /// does not open, as a skipped entry.
+  ///
+  /// A skipped block entry is never pushed directly above an open phrasing
+  /// entry: the phrasing entries above the nearest entry that is not
+  /// phrasing are popped first, as a `<p>` close pops them, down to one
+  /// that bounds the default scope (`applet`, `object`, `template`, and
+  /// the SVG and MathML elements that bound it), whose own tags close it:
+  /// popping one would end it at a tag that cannot end its element, and
+  /// move an integration point's HTML content out of its SVG or MathML
+  /// element. The formatting elements among them stay on the list
+  /// of active formatting elements, so phrasing content after the tag
+  /// reconstructs them above the entry. An element removed together with
+  /// its content ([htmlRemovesWithContent], by tag name in any namespace)
+  /// is a removing entry, which writes no marker.
+  void _skip(_BuilderTag tag, int tagId, HtmlNamespace namespace) {
+    final bool block =
+        namespace == HtmlNamespace.html &&
+        _htmlTagFactsOf(tagId) & _phrasingFact == 0;
+    if (block) {
+      final int pops = _realPops;
+      while (_stack.length > 1) {
+        final HtmlElement top = _current;
+        if (!_isPhrasingEntry(top) || _bounds(top, _defaultScopeFact)) {
+          break;
+        }
+        _pop();
+      }
+      if (_realPops != pops) {
+        _resetInsertionMode();
+      }
+    }
+    final bool removing = htmlRemovesWithContent(tagId, surface);
+    _HtmlSkippedTag? marker;
+    if (!removing) {
+      marker = _HtmlSkippedTag(
+        tagId,
+        tag.attrs,
+        isEnd: false,
+        literalStart: tag.start,
+        literalEnd: tag.end,
+        startLineDelta: tag.startLine,
+        endLineDelta: tag.endLine,
+      );
+      _place(marker);
+    }
+    final _SkippedRun run = _pushRun(
+      tagId,
+      tag.attrs,
+      namespace,
+      block: block,
+      removing: removing,
+      discarded: false,
+    );
+    if (marker != null) {
+      run.startMarker = marker;
+    }
+  }
+
+  /// Takes a start tag of [tagId] met inside a removing entry: an entry
+  /// whose output is discarded, so its end tag closes it and not the
+  /// removing entry; a void element leaves nothing.
+  void _discard(int tagId) {
+    final int tagFacts = _htmlTagFactsOf(tagId);
+    if (tagFacts & _voidFact != 0) {
+      return;
+    }
+    _pushRun(
+      tagId,
+      const <HtmlAttribute>[],
+      HtmlNamespace.html,
+      block: tagFacts & _phrasingFact == 0,
+      removing: false,
+      discarded: true,
+    );
+  }
+
+  /// Pushes a skipped entry of [tagId] in [namespace], adding it to the run
+  /// at the top of the stack when that run is of the same HTML tag and
+  /// kind.
+  _SkippedRun _pushRun(
+    int tagId,
+    List<HtmlAttribute> attrs,
+    HtmlNamespace namespace, {
+    required bool block,
+    required bool removing,
+    required bool discarded,
+  }) {
+    final HtmlElement top = _current;
+    final _SkippedRun run;
+    if (top is _SkippedRun &&
+        namespace == HtmlNamespace.html &&
+        top.namespace == HtmlNamespace.html &&
+        top.tagId == tagId &&
+        top.removing == removing &&
+        top.discarded == discarded) {
+      top.count++;
+      run = top;
+    } else {
+      run = _SkippedRun(
+        tagId,
+        attrs,
+        namespace: namespace,
+        block: block,
+        removing: removing,
+        discarded: discarded,
+      );
+      run
+        .._seq = _nextSeq++
+        .._open = true;
+      _stack.add(run);
+      _indexSkipped(run, open: true);
+    }
+    if (block && !discarded) {
+      _skippedBlockUnits++;
+    }
+    if (removing) {
+      _removingUnits++;
+    }
+    _lastSkipped = run;
+    return run;
+  }
+
+  /// Pops one entry of [run]: with its end marker, which [endTag] spans
+  /// when its own end tag (or a tag that ends it at once) closes it, and
+  /// which is otherwise zero-width at [at] (on [atLine]), by default the
+  /// start of the token the builder takes.
+  void _popSkippedUnit(
+    _SkippedRun run, {
+    _BuilderTag? endTag,
+    int? at,
+    int? atLine,
+  }) {
+    if (run.writesMarkers) {
+      final int start = endTag?.start ?? at ?? _at;
+      final int startLine = endTag?.startLine ?? atLine ?? _atLine;
+      final _HtmlSkippedTag marker = _HtmlSkippedTag(
+        run.tagId,
+        const <HtmlAttribute>[],
+        isEnd: true,
+        literalStart: start,
+        literalEnd: endTag?.end ?? start,
+        startLineDelta: startLine,
+        endLineDelta: endTag?.endLine ?? startLine,
+      );
+      final ({HtmlElement? before, HtmlElement parent}) place = _skippedPlace(
+        run,
+      );
+      final HtmlElement? table = place.before;
+      if (table == null) {
+        _appendChild(place.parent, marker);
+      } else {
+        _foster(marker, table, place.parent);
+      }
+    }
+    if (run.block && !run.discarded) {
+      _skippedBlockUnits--;
+    }
+    if (run.removing) {
+      _removingUnits--;
+    }
+    run.count--;
+    if (run.count > 0) {
+      return;
+    }
+    run._open = false;
+    if (identical(_stack.last, run)) {
+      _stack.removeLast();
+    } else {
+      _stack.removeAt(_stack.lastIndexOf(run));
+    }
+    _indexSkipped(run, open: false);
+    if (identical(_rawTextSkipped, run)) {
+      _rawTextSkipped = null;
+    }
+  }
+
+  /// Adds [run], a skipped run just pushed, to the position indexes of the
+  /// open skipped runs, or, when [open] is `false`, removes it from them as
+  /// its last entry leaves the stack.
+  void _indexSkipped(_SkippedRun run, {required bool open}) {
+    void update(List<_SkippedRun> runs) {
+      if (open) {
+        runs.add(run);
+      } else {
+        _removeLast(runs, run);
+      }
+    }
+
+    update(_skippedRuns);
+    if (run.namespace == HtmlNamespace.html) {
+      update(
+        (_skippedByTag ??= <int, List<_SkippedRun>>{})[run.tagId] ??=
+            <_SkippedRun>[],
+      );
+      update(_skippedHtml);
+      if (run.tagId != _HtmlTag.optgroup.index &&
+          run.tagId != _HtmlTag.option.index) {
+        update(_skippedSelectBounds);
+      }
+    } else {
+      update(_skippedForeignByName[_foreignNameOf(run)] ??= <_SkippedRun>[]);
+      update(_skippedSelectBounds);
+      if (_isForeignBoundary(run)) {
+        update(_skippedForeignBoundaries);
+      }
+    }
+    if (_skippedRuns.isEmpty) {
+      _skippedByTag = null;
+    }
+  }
+
+  /// The name an end tag in foreign content matches [element] by: its tag
+  /// name, lowercased, as the tokenizer lowercases the end tag's.
+  String _foreignNameOf(HtmlElement element) =>
+      names.nameOf(element.tagId).toLowerCase();
+
+  /// Removes [run] from [runs], where it is the last more often than not.
+  static void _removeLast(List<_SkippedRun> runs, _SkippedRun run) {
+    if (identical(runs.last, run)) {
+      runs.removeLast();
+    } else {
+      runs.removeAt(runs.lastIndexOf(run));
+    }
+  }
+
+  /// Takes a start tag while a skipped block entry is open, before the
+  /// insertion modes: its implied closes come from the element model's
+  /// close table ([_skippedRegionCloses]); a void element, a phrasing
+  /// element, a leaf block and an SVG or MathML element then take their
+  /// insertion mode's steps, which open them where the counters let them,
+  /// and every other tag becomes a skipped entry. When the closes end the
+  /// skipped region, the tag takes its insertion mode's steps.
+  void _skippedRegionStartTag(_BuilderTag tag) {
+    final int tagFacts = _htmlTagFactsOf(tag.tagId);
+    if (tagFacts & (_voidFact | _phrasingFact | _leafBlockFact) != 0 ||
+        (_isForeignFor(startTagId: tag.tagId) &&
+            !_foreignBreakoutTags.contains(_known(tag)))) {
+      _dispatchStartTag(tag);
+      return;
+    }
+    final int pops = _realPops;
+    _skippedRegionCloses(tag);
+    if (_skippedBlockUnits == 0) {
+      _resetInsertionMode();
+      _dispatchStartTag(tag);
+      return;
+    }
+    if (_realPops != pops) {
+      _resetInsertionMode();
+    }
+    _lastSkipped = null;
+    _skip(tag, tag.tagId, HtmlNamespace.html);
+  }
+
+  /// The element model's close table: the implied closes a start tag runs
+  /// inside a skipped region, on the one ordered stack, where a skipped
+  /// entry acts as an element of its tag. They are "in body"'s, and for
+  /// the table parts, which "in body" ignores, the closes of the table
+  /// modes: a cell, a row and a row group close the cell, row and row group
+  /// open in table scope that their own element would close.
+  void _skippedRegionCloses(_BuilderTag tag) {
+    switch (_known(tag)) {
+      case _HtmlTag.td || _HtmlTag.th:
+        _closeSkippedTableParts(const <_HtmlTag>[_HtmlTag.td, _HtmlTag.th]);
+      case _HtmlTag.tr:
+        _closeSkippedTableParts(const <_HtmlTag>[
+          _HtmlTag.td,
+          _HtmlTag.th,
+          _HtmlTag.tr,
+        ]);
+      case _HtmlTag.tbody ||
+          _HtmlTag.thead ||
+          _HtmlTag.tfoot ||
+          _HtmlTag.caption ||
+          _HtmlTag.colgroup:
+        _closeSkippedTableParts(const <_HtmlTag>[
+          _HtmlTag.td,
+          _HtmlTag.th,
+          _HtmlTag.tr,
+          _HtmlTag.tbody,
+          _HtmlTag.thead,
+          _HtmlTag.tfoot,
+          _HtmlTag.caption,
+          _HtmlTag.colgroup,
+        ]);
+      case _HtmlTag.li:
+        _closeListItem(const <_HtmlTag>[_HtmlTag.li]);
+      case _HtmlTag.dd || _HtmlTag.dt:
+        _closeListItem(const <_HtmlTag>[_HtmlTag.dd, _HtmlTag.dt]);
+      case _HtmlTag.option || _HtmlTag.optgroup:
+        if (_isHtml(_current, _HtmlTag.option)) {
+          _pop();
+        }
+      case _HtmlTag.rb || _HtmlTag.rtc:
+        if (_inScope(_HtmlTag.ruby.index, _defaultScopeFact)) {
+          _generateImpliedEndTags();
+        }
+      case _HtmlTag.rp || _HtmlTag.rt:
+        if (_inScope(_HtmlTag.ruby.index, _defaultScopeFact)) {
+          _generateImpliedEndTags(_HtmlTag.rtc.index);
+        }
+      case _HtmlTag.address ||
+          _HtmlTag.article ||
+          _HtmlTag.aside ||
+          _HtmlTag.blockquote ||
+          _HtmlTag.center ||
+          _HtmlTag.details ||
+          _HtmlTag.dialog ||
+          _HtmlTag.dir ||
+          _HtmlTag.div ||
+          _HtmlTag.dl ||
+          _HtmlTag.fieldset ||
+          _HtmlTag.figcaption ||
+          _HtmlTag.figure ||
+          _HtmlTag.footer ||
+          _HtmlTag.form ||
+          _HtmlTag.header ||
+          _HtmlTag.hgroup ||
+          _HtmlTag.listing ||
+          _HtmlTag.main ||
+          _HtmlTag.menu ||
+          _HtmlTag.nav ||
+          _HtmlTag.ol ||
+          _HtmlTag.plaintext ||
+          _HtmlTag.search ||
+          _HtmlTag.section ||
+          _HtmlTag.summary ||
+          _HtmlTag.table ||
+          _HtmlTag.ul ||
+          _HtmlTag.xmp:
+        _closeParagraphInButtonScope();
+      default:
+        break;
+    }
+  }
+
+  /// Closes, in turn, the nearest open entry of [closes] in table scope
+  /// while it is a skipped entry; at an element of [closes] it pops the
+  /// entries above it and stops, leaving the element to its insertion
+  /// mode's steps.
+  void _closeSkippedTableParts(List<_HtmlTag> closes) {
+    bool isClose(HtmlElement element) =>
+        element.namespace == HtmlNamespace.html &&
+        closes.any((_HtmlTag close) => close.index == element.tagId);
+    final List<int> closeIds = <int>[
+      for (final _HtmlTag close in closes) close.index,
+    ];
+    while (true) {
+      final HtmlElement? nearest = _nearestOpen(
+        (HtmlElement element) =>
+            isClose(element) || _bounds(element, _tableScopeFact),
+        _skippedRuns.isEmpty
+            ? null
+            : _topSkippedAmong(
+                _tableScopeStopTagIds,
+                foreignStops: false,
+                targets: closeIds,
+              ),
+      );
+      if (nearest == null || !isClose(nearest)) {
+        return;
+      }
+      while (!identical(_current, nearest)) {
+        _pop();
+      }
+      if (nearest is! _SkippedRun) {
+        return;
+      }
+      _pop();
+    }
+  }
+
+  /// Takes an end tag whose nearest open entry of its tag is a skipped
+  /// entry, for the tags whose insertion-mode steps keep state about their
+  /// element (the list of active formatting elements, the insertion mode,
+  /// the template modes, the form pointer): the entry is closed as its
+  /// element's end tag closes it, in the scope that tag reads, and the
+  /// state is left as it is. Answers whether it took [tag].
+  bool _endsSkippedEntry(_BuilderTag tag) {
+    final int tagId = tag.tagId;
+    final List<_SkippedRun>? runs = _skippedByTag?[tagId];
+    if (runs == null || runs.isEmpty) {
+      return false;
+    }
+    final int scope;
+    switch (_known(tag)) {
+      case _HtmlTag.td ||
+          _HtmlTag.th ||
+          _HtmlTag.tr ||
+          _HtmlTag.tbody ||
+          _HtmlTag.thead ||
+          _HtmlTag.tfoot ||
+          _HtmlTag.table ||
+          _HtmlTag.caption ||
+          _HtmlTag.colgroup:
+        scope = _tableScopeFact;
+      case _HtmlTag.select:
+        scope = facts.selectInsertionModes
+            ? _selectScopeFact
+            : _defaultScopeFact;
+      case _HtmlTag.applet ||
+          _HtmlTag.marquee ||
+          _HtmlTag.object ||
+          _HtmlTag.form:
+        scope = _defaultScopeFact;
+      case _HtmlTag.template:
+        scope = 0;
+      default:
+        return false;
+    }
+    final _SkippedRun run = runs.last;
+    for (int i = _openReal.length - 1; i > 0; i--) {
+      final HtmlElement element = _openReal[i];
+      if (element._seq < run._seq) {
+        break;
+      }
+      if (element.tagId == tagId && element.namespace == HtmlNamespace.html) {
+        return false;
+      }
+    }
+    if (scope != 0 && !_inScope(tagId, scope)) {
+      return true;
+    }
+    final int pops = _realPops;
+    _generateImpliedEndTags();
+    _popUntil(tagId, tag);
+    if (_realPops != pops) {
+      _resetInsertionMode();
+    }
+    return true;
+  }
 
   // The list of active formatting elements.
 
@@ -10725,6 +11725,15 @@ final class HtmlTreeBuilder {
       _formatting.removeAt(earliest);
     }
     _formatting.add(element);
+  }
+
+  /// Pushes [element] onto the list of active formatting elements when the
+  /// tag opened one; a formatting tag past the inline bound is a skipped
+  /// entry, which the list never holds.
+  void _pushFormattingOf(HtmlElement? element) {
+    if (element != null) {
+      _pushFormatting(element);
+    }
   }
 
   static bool _sameAttributes(List<HtmlAttribute> a, List<HtmlAttribute> b) {
@@ -10775,9 +11784,14 @@ final class HtmlTreeBuilder {
   /// element for each entry after the last entry that is a marker or open,
   /// in order, and opens it. An entry the builder does not copy
   /// ([_createsCopyOf]) creates no element and leaves the list.
+  ///
+  /// Reconstruction creates no element past the inline bound: an entry it
+  /// reaches there leaves the list and becomes a skipped entry of its tag,
+  /// with a zero-width start marker. Inside a removing entry it creates
+  /// nothing.
   void _reconstructFormatting() {
     final List<HtmlElement?> list = _formatting;
-    if (list.isEmpty) {
+    if (list.isEmpty || _removingUnits > 0) {
       return;
     }
     final HtmlElement? last = list.last;
@@ -10798,6 +11812,23 @@ final class HtmlTreeBuilder {
         list.removeAt(i);
         continue;
       }
+      if (!_hasRoomFor(entry.tagId, entry.namespace)) {
+        list.removeAt(i);
+        _skip(
+          _BuilderTag(
+            entry.tagId,
+            entry.attrs,
+            selfClosing: false,
+            start: _at,
+            end: _at,
+            startLine: _atLine,
+            endLine: _atLine,
+          ),
+          entry.tagId,
+          entry.namespace,
+        );
+        continue;
+      }
       list[i] = _insert(_copyOf(entry));
       i++;
     }
@@ -10805,12 +11836,20 @@ final class HtmlTreeBuilder {
 
   /// HTML5's adoption agency algorithm for the tag with [subject]; answers
   /// `false` when the token is to be handled as "any other end tag".
-  bool _adoptionAgency(int subject) {
+  /// [endTag] is the end tag the algorithm runs for, if any.
+  ///
+  /// A skipped entry is never on the list of active formatting elements and
+  /// is never a furthest block: one at the top of the stack with
+  /// [subject]'s tag is popped by the first step, and a skipped phrasing
+  /// entry between the formatting element and the top of the stack is
+  /// popped or removed with its end marker, as HTML5 pops a phrasing
+  /// element there.
+  bool _adoptionAgency(int subject, [_BuilderTag? endTag]) {
     final HtmlElement current = _current;
     if (current.tagId == subject &&
         current.namespace == HtmlNamespace.html &&
         !_formatting.contains(current)) {
-      _pop();
+      _pop(endTag);
       return true;
     }
     for (int outer = 0; outer < 8; outer++) {
@@ -10829,7 +11868,8 @@ final class HtmlTreeBuilder {
       final int formattingAt = _stack.lastIndexOf(formatting);
       int furthestAt = -1;
       for (int i = formattingAt + 1; i < _stack.length; i++) {
-        if (_isSpecial(_stack[i])) {
+        final HtmlElement entry = _stack[i];
+        if (entry is! _SkippedRun && _isSpecial(entry)) {
           furthestAt = i;
           break;
         }
@@ -10851,6 +11891,14 @@ final class HtmlTreeBuilder {
         if (identical(node, formatting)) {
           break;
         }
+        if (node is _SkippedRun) {
+          // Each entry of the run is a node the step removes.
+          inner += node.count - 1;
+          while (node._open) {
+            _popSkippedUnit(node);
+          }
+          continue;
+        }
         int entry = _formatting.indexOf(node);
         if (entry >= 0 && (inner > 3 || !_createsCopyOf(node))) {
           _formatting.removeAt(entry);
@@ -10861,12 +11909,15 @@ final class HtmlTreeBuilder {
         }
         if (entry < 0) {
           _stack.removeAt(nodeAt);
+          _openReal.removeAt(_openReal.lastIndexOf(node));
           _closed(node);
           continue;
         }
         final HtmlElement copy = _copyOf(node);
         _formatting[entry] = copy;
         _stack[nodeAt] = copy;
+        _openReal[_openReal.lastIndexOf(node)] = copy;
+        copy._seq = node._seq;
         node._open = false;
         copy._open = true;
         if (identical(lastNode, furthest)) {
@@ -10897,6 +11948,8 @@ final class HtmlTreeBuilder {
       _formatting.insert(bookmark, copy);
       _removeFromStack(formatting);
       _stack.insert(_stack.lastIndexOf(furthest) + 1, copy);
+      _openReal.insert(_openReal.lastIndexOf(furthest) + 1, copy);
+      copy._seq = furthest._seq;
       copy._open = true;
       _countOpen(copy, 1);
     }
@@ -10932,8 +11985,11 @@ final class HtmlTreeBuilder {
     return !((start || text) && _isHtmlIntegrationPoint(node));
   }
 
-  /// Takes a run of characters.
+  /// Takes a run of characters; inside a removing entry it is discarded.
   void _text(String text, _HtmlToken token) {
+    if (_removingUnits > 0) {
+      return;
+    }
     switch (_mode) {
       case _HtmlInsertionMode.text:
         _insertText(text, token);
@@ -11059,30 +12115,64 @@ final class HtmlTreeBuilder {
     }
     while (_templateModes.isNotEmpty &&
         _openCount(_HtmlTag.template.index) > 0) {
-      _popUntil(_HtmlTag.template.index);
+      HtmlElement template = root;
+      for (int i = _openReal.length - 1; i > 0; i--) {
+        if (_isHtml(_openReal[i], _HtmlTag.template)) {
+          template = _openReal[i];
+          break;
+        }
+      }
+      while (!identical(_pop(), template)) {}
       _clearFormattingToMarker();
       _templateModes.removeLast();
       _resetInsertionMode();
     }
     // Parsing stops: every open element leaves the stack, the current node
-    // first.
+    // first, and every skipped entry closes with an end marker at the end
+    // of the fragment.
+    final int endLine = trackSpans
+        ? _countNewlinesInRange(html, 0, html.length)
+        : 0;
     for (int i = _stack.length - 1; i > 0; i--) {
-      _closed(_stack[i]);
+      final HtmlElement entry = _stack[i];
+      if (entry is _SkippedRun) {
+        while (entry._open) {
+          _popSkippedUnit(entry, at: html.length, atLine: endLine);
+        }
+      } else {
+        _closed(entry);
+      }
     }
     if (trackSpans) {
-      for (int i = _stack.length - 1; i > 0; i--) {
-        final HtmlElement element = _stack[i];
+      for (int i = _openReal.length - 1; i > 0; i--) {
+        final HtmlElement element = _openReal[i];
         if (element.children.isNotEmpty) {
           final HtmlNode last = element.children.last;
           _extend(element, last.literalEnd, last.endLineDelta);
         }
-        _extend(_stack[i - 1], element.literalEnd, element.endLineDelta);
+        _extend(_openReal[i - 1], element.literalEnd, element.endLineDelta);
       }
     }
   }
 
-  /// Takes a start tag.
+  /// Takes a start tag: inside a removing entry as a discarded entry,
+  /// inside a skipped region by the past-limit rule
+  /// ([_skippedRegionStartTag]), and otherwise in the current insertion
+  /// mode or foreign content.
   void _startTag(_BuilderTag tag) {
+    if (_removingUnits > 0) {
+      _discard(tag.tagId);
+      return;
+    }
+    if (_skippedBlockUnits > 0) {
+      _skippedRegionStartTag(tag);
+      return;
+    }
+    _dispatchStartTag(tag);
+  }
+
+  /// Takes a start tag in foreign content or the current insertion mode.
+  void _dispatchStartTag(_BuilderTag tag) {
     if (_isForeignFor(startTagId: tag.tagId)) {
       _foreignStartTag(tag);
     } else {
@@ -11092,9 +12182,22 @@ final class HtmlTreeBuilder {
 
   /// Takes an end tag.
   void _endTag(_BuilderTag tag) {
+    final _SkippedRun? rawText = _rawTextSkipped;
+    if (rawText != null) {
+      // The tokenizer leaves a raw-text state only at the element's end
+      // tag, which closes the skipped entry that set the state.
+      _rawTextSkipped = null;
+      if (identical(_current, rawText)) {
+        _pop(tag);
+      }
+      return;
+    }
     if (_mode == _HtmlInsertionMode.text) {
       _pop(tag);
       _mode = _originalMode;
+      return;
+    }
+    if (_endsSkippedEntry(tag)) {
       return;
     }
     if (_isForeignFor()) {
@@ -11185,10 +12288,7 @@ final class HtmlTreeBuilder {
   /// Takes a start tag in "in body".
   void _bodyStartTag(_BuilderTag tag) {
     final int tagId = tag.tagId;
-    if (tag.selfClosing &&
-        profile == HtmlTokenProfile.legacy &&
-        _htmlTagFactsOf(tagId) & _voidFact == 0) {
-      // Under the legacy profile `/>` makes an element empty.
+    if (_legacyEmpty(tag)) {
       _reconstructFormatting();
       _insertEmpty(tag);
       return;
@@ -11257,17 +12357,18 @@ final class HtmlTreeBuilder {
         _insertTag(tag);
       case _HtmlTag.pre || _HtmlTag.listing:
         _closeParagraphInButtonScope();
-        _insertTag(tag);
-        _lineFeedsToDrop = facts.preLineFeeds;
-        _framesetOk = false;
+        if (_insertTag(tag) != null) {
+          _lineFeedsToDrop = facts.preLineFeeds;
+          _framesetOk = false;
+        }
       case _HtmlTag.form:
         final bool templateOpen = _openCount(_HtmlTag.template.index) > 0;
         if (_form != null && !templateOpen) {
           break;
         }
         _closeParagraphInButtonScope();
-        final HtmlElement form = _insertTag(tag);
-        if (!templateOpen) {
+        final HtmlElement? form = _insertTag(tag);
+        if (form != null && !templateOpen) {
           _form = form;
         }
       case _HtmlTag.li:
@@ -11296,7 +12397,7 @@ final class HtmlTreeBuilder {
           _removeFromStack(anchor);
         }
         _reconstructFormatting();
-        _pushFormatting(_insertTag(tag));
+        _pushFormattingOf(_insertTag(tag));
       case _HtmlTag.b ||
           _HtmlTag.big ||
           _HtmlTag.code ||
@@ -11310,7 +12411,7 @@ final class HtmlTreeBuilder {
           _HtmlTag.tt ||
           _HtmlTag.u:
         _reconstructFormatting();
-        _pushFormatting(_insertTag(tag));
+        _pushFormattingOf(_insertTag(tag));
       case _HtmlTag.nobr:
         _reconstructFormatting();
         if (_inScope(tagId, _defaultScopeFact)) {
@@ -11319,18 +12420,20 @@ final class HtmlTreeBuilder {
           }
           _reconstructFormatting();
         }
-        _pushFormatting(_insertTag(tag));
+        _pushFormattingOf(_insertTag(tag));
       case _HtmlTag.applet || _HtmlTag.marquee || _HtmlTag.object:
         _reconstructFormatting();
-        _insertTag(tag);
-        _formatting.add(null);
-        _framesetOk = false;
+        if (_insertTag(tag) != null) {
+          _formatting.add(null);
+          _framesetOk = false;
+        }
       case _HtmlTag.table:
         // A fragment is parsed in no-quirks mode.
         _closeParagraphInButtonScope();
-        _insertTag(tag);
-        _framesetOk = false;
-        _mode = _HtmlInsertionMode.inTable;
+        if (_insertTag(tag) != null) {
+          _framesetOk = false;
+          _mode = _HtmlInsertionMode.inTable;
+        }
       case _HtmlTag.area ||
           _HtmlTag.br ||
           _HtmlTag.embed ||
@@ -11371,9 +12474,10 @@ final class HtmlTreeBuilder {
           ),
         );
       case _HtmlTag.textarea:
-        _insertTag(tag);
-        _lineFeedsToDrop = facts.preLineFeeds;
-        _framesetOk = false;
+        if (_insertTag(tag) != null) {
+          _lineFeedsToDrop = facts.preLineFeeds;
+          _framesetOk = false;
+        }
       case _HtmlTag.xmp:
         _closeParagraphInButtonScope();
         _reconstructFormatting();
@@ -11459,7 +12563,9 @@ final class HtmlTreeBuilder {
   void _bodySelectStartTag(_BuilderTag tag) {
     if (facts.selectInsertionModes) {
       _reconstructFormatting();
-      _insertTag(tag);
+      if (_insertTag(tag) == null) {
+        return;
+      }
       _framesetOk = false;
       _mode = switch (_mode) {
         _HtmlInsertionMode.inTable ||
@@ -11486,22 +12592,28 @@ final class HtmlTreeBuilder {
   /// button scope.
   void _closeListItem(List<_HtmlTag> closes) {
     _framesetOk = false;
-    for (int i = _stack.length - 1; i > 0; i--) {
-      final HtmlElement node = _stack[i];
-      final int tagId = node.tagId;
-      if (node.namespace == HtmlNamespace.html &&
-          closes.any((_HtmlTag close) => close.index == tagId)) {
-        _generateImpliedEndTags(tagId);
-        _popUntil(tagId);
-        break;
-      }
-      if (_isSpecial(node) &&
-          !(node.namespace == HtmlNamespace.html &&
-              (tagId == _HtmlTag.address.index ||
-                  tagId == _HtmlTag.div.index ||
-                  tagId == _HtmlTag.p.index))) {
-        break;
-      }
+    bool isClose(HtmlElement element) =>
+        element.namespace == HtmlNamespace.html &&
+        closes.any((_HtmlTag close) => close.index == element.tagId);
+    bool stops(HtmlElement element) =>
+        _isSpecial(element) &&
+        !(element.namespace == HtmlNamespace.html &&
+            (element.tagId == _HtmlTag.address.index ||
+                element.tagId == _HtmlTag.div.index ||
+                element.tagId == _HtmlTag.p.index));
+    final HtmlElement? node = _nearestOpen(
+      (HtmlElement element) => isClose(element) || stops(element),
+      _skippedRuns.isEmpty
+          ? null
+          : _topSkippedAmong(
+              _listItemStopTagIds,
+              foreignStops: true,
+              targets: <int>[for (final _HtmlTag close in closes) close.index],
+            ),
+    );
+    if (node != null && !identical(node, root) && isClose(node)) {
+      _generateImpliedEndTags(node.tagId);
+      _popUntil(node.tagId);
     }
     _closeParagraphInButtonScope();
   }
@@ -11600,7 +12712,7 @@ final class HtmlTreeBuilder {
           }
         }
       case _ when _htmlTagFactsOf(tagId) & _formattingFact != 0:
-        if (!_adoptionAgency(tagId)) {
+        if (!_adoptionAgency(tagId, tag)) {
           _otherEndTag(tag);
         }
       case _HtmlTag.applet || _HtmlTag.marquee || _HtmlTag.object:
@@ -11631,19 +12743,22 @@ final class HtmlTreeBuilder {
   /// name, unless a special element stands above it.
   void _otherEndTag(_BuilderTag tag) {
     final int tagId = tag.tagId;
-    for (int i = _stack.length - 1; i > 0; i--) {
-      final HtmlElement node = _stack[i];
-      if (node.tagId == tagId && node.namespace == HtmlNamespace.html) {
-        _generateImpliedEndTags(tagId);
-        while (_stack.length > i) {
-          _pop(_stack.length == i + 1 ? tag : null);
-        }
-        return;
-      }
-      if (_isSpecial(node)) {
-        return;
-      }
+    bool isTarget(HtmlElement element) =>
+        element.tagId == tagId && element.namespace == HtmlNamespace.html;
+    final HtmlElement? node = _nearestOpen(
+      (HtmlElement element) => isTarget(element) || _isSpecial(element),
+      _skippedRuns.isEmpty
+          ? null
+          : _topSkippedAmong(_specialTagIds, foreignStops: true, target: tagId),
+    );
+    if (node == null || identical(node, root) || !isTarget(node)) {
+      return;
     }
+    _generateImpliedEndTags(tagId);
+    while (!identical(_current, node)) {
+      _pop();
+    }
+    _pop(tag);
   }
 
   // "In head", for the start tags "in body" and the table modes hand it.
@@ -11657,11 +12772,12 @@ final class HtmlTreeBuilder {
           _HtmlTag.meta:
         _insertEmpty(tag);
       case _HtmlTag.template:
-        _formatting.add(null);
-        _framesetOk = false;
-        _mode = _HtmlInsertionMode.inTemplate;
-        _templateModes.add(_HtmlInsertionMode.inTemplate);
-        _insertTag(tag);
+        if (_insertTag(tag) != null) {
+          _formatting.add(null);
+          _framesetOk = false;
+          _mode = _HtmlInsertionMode.inTemplate;
+          _templateModes.add(_HtmlInsertionMode.inTemplate);
+        }
       default:
         // `title`, `noframes`, `style` and `script`, whose text the
         // tokenizer's state reads.
@@ -11689,26 +12805,35 @@ final class HtmlTreeBuilder {
     switch (_known(tag)) {
       case _HtmlTag.caption:
         _clearStackBackTo(_tableContext);
-        _formatting.add(null);
-        _insertTag(tag);
-        _mode = _HtmlInsertionMode.inCaption;
+        if (_insertTag(tag) != null) {
+          _formatting.add(null);
+          _mode = _HtmlInsertionMode.inCaption;
+        }
       case _HtmlTag.colgroup:
         _clearStackBackTo(_tableContext);
-        _insertTag(tag);
-        _mode = _HtmlInsertionMode.inColumnGroup;
+        if (_insertTag(tag) != null) {
+          _mode = _HtmlInsertionMode.inColumnGroup;
+        }
       case _HtmlTag.col:
+        // A table's room ([_contentRoomOf]) holds the elements its parts
+        // imply, so the implied element opens; were it skipped, the `col`,
+        // a void element, would leave nothing inside it.
         _clearStackBackTo(_tableContext);
-        _insertTag(_impliedTag(_HtmlTag.colgroup, tag));
+        if (_insertTag(_impliedTag(_HtmlTag.colgroup, tag)) == null) {
+          break;
+        }
         _mode = _HtmlInsertionMode.inColumnGroup;
         _startTag(tag);
       case _HtmlTag.tbody || _HtmlTag.tfoot || _HtmlTag.thead:
         _clearStackBackTo(_tableContext);
-        _insertTag(tag);
-        _mode = _HtmlInsertionMode.inTableBody;
+        if (_insertTag(tag) != null) {
+          _mode = _HtmlInsertionMode.inTableBody;
+        }
       case _HtmlTag.td || _HtmlTag.th || _HtmlTag.tr:
         _clearStackBackTo(_tableContext);
-        _insertTag(_impliedTag(_HtmlTag.tbody, tag));
-        _mode = _HtmlInsertionMode.inTableBody;
+        if (_insertTag(_impliedTag(_HtmlTag.tbody, tag)) != null) {
+          _mode = _HtmlInsertionMode.inTableBody;
+        }
         _startTag(tag);
       case _HtmlTag.table:
         if (!_inTableScope(_HtmlTag.table)) {
@@ -11727,7 +12852,11 @@ final class HtmlTreeBuilder {
         if (_form != null && !templateOpen) {
           break;
         }
-        final HtmlElement form = _insertTag(tag);
+        final HtmlElement? form = _insertTag(tag);
+        if (form == null) {
+          _popSkippedAtEndOf(tag);
+          break;
+        }
         if (!templateOpen) {
           _form = form;
         }
@@ -11894,12 +13023,14 @@ final class HtmlTreeBuilder {
     switch (_known(tag)) {
       case _HtmlTag.tr:
         _clearStackBackTo(_tableBodyContext);
-        _insertTag(tag);
-        _mode = _HtmlInsertionMode.inRow;
+        if (_insertTag(tag) != null) {
+          _mode = _HtmlInsertionMode.inRow;
+        }
       case _HtmlTag.th || _HtmlTag.td:
         _clearStackBackTo(_tableBodyContext);
-        _insertTag(_impliedTag(_HtmlTag.tr, tag));
-        _mode = _HtmlInsertionMode.inRow;
+        if (_insertTag(_impliedTag(_HtmlTag.tr, tag)) != null) {
+          _mode = _HtmlInsertionMode.inRow;
+        }
         _startTag(tag);
       case _HtmlTag.caption ||
           _HtmlTag.col ||
@@ -11958,9 +13089,10 @@ final class HtmlTreeBuilder {
     switch (_known(tag)) {
       case _HtmlTag.th || _HtmlTag.td:
         _clearStackBackTo(_tableRowContext);
-        _insertTag(tag);
-        _mode = _HtmlInsertionMode.inCell;
-        _formatting.add(null);
+        if (_insertTag(tag) != null) {
+          _mode = _HtmlInsertionMode.inCell;
+          _formatting.add(null);
+        }
       case _HtmlTag.caption ||
           _HtmlTag.col ||
           _HtmlTag.colgroup ||
@@ -12252,6 +13384,14 @@ final class HtmlTreeBuilder {
   /// HTML5's "insert a foreign element" for [tag] in [namespace], named by
   /// [tagId], its attributes adjusted; a start tag written `/>` pops it.
   void _insertForeign(_BuilderTag tag, int tagId, HtmlNamespace namespace) {
+    _lastSkipped = null;
+    if (!_hasRoomFor(tagId, namespace)) {
+      _skip(tag, tagId, namespace);
+      if (tag.selfClosing) {
+        _popSkippedAtEndOf(tag);
+      }
+      return;
+    }
     List<HtmlAttribute> attrs = tag.attrs;
     if (attrs.isNotEmpty) {
       attrs = <HtmlAttribute>[
@@ -12291,26 +13431,70 @@ final class HtmlTreeBuilder {
   void _foreignEndTag(_BuilderTag tag) {
     final _HtmlTag? known = _known(tag);
     if (known == _HtmlTag.br || known == _HtmlTag.p) {
+      // HTML5 takes the tag in HTML content once the foreign elements above
+      // an integration point or an HTML element are popped.
       _popForeign();
-      _endTag(tag);
+      _htmlEndTag(tag);
       return;
     }
+    // HTML5 walks down from the current node, which it matches whatever its
+    // namespace, through the SVG and MathML entries below it, and takes the
+    // tag in HTML content at the first HTML entry. The entries that walk
+    // reaches lie above the nearest HTML entry below the current node (its
+    // floor): a few elements, within the depth bounds, and skipped runs,
+    // which the name index answers for.
     final String name = names.nameOf(tag.tagId);
-    int i = _stack.length - 1;
-    while (i > 0) {
-      final HtmlElement node = _stack[i];
-      if (names.nameOf(node.tagId).toLowerCase() == name) {
-        while (_stack.length > i) {
-          _pop(_stack.length == i + 1 ? tag : null);
+    final HtmlElement current = _current;
+    HtmlElement? match;
+    if (_foreignNameOf(current) == name) {
+      match = current;
+    } else {
+      int floor = -1;
+      for (int i = _openReal.length - 1; i >= 0; i--) {
+        final HtmlElement element = _openReal[i];
+        if (!identical(element, current) &&
+            element.namespace == HtmlNamespace.html) {
+          floor = element._seq;
+          break;
         }
-        return;
       }
-      i--;
-      if (_stack[i].namespace == HtmlNamespace.html) {
-        _htmlEndTag(tag);
-        return;
+      for (int i = _skippedHtml.length - 1; i >= 0; i--) {
+        final _SkippedRun run = _skippedHtml[i];
+        if (!identical(run, current)) {
+          if (run._seq > floor) {
+            floor = run._seq;
+          }
+          break;
+        }
+      }
+      for (int i = _openReal.length - 1; i >= 0; i--) {
+        final HtmlElement element = _openReal[i];
+        if (element._seq <= floor) {
+          break;
+        }
+        if (_foreignNameOf(element) == name) {
+          match = element;
+          break;
+        }
+      }
+      final List<_SkippedRun>? runs = _skippedForeignByName[name];
+      if (runs != null && runs.isNotEmpty) {
+        final _SkippedRun run = runs.last;
+        if (run._seq > floor &&
+            !identical(run, current) &&
+            (match == null || run._seq > match._seq)) {
+          match = run;
+        }
       }
     }
+    if (match == null) {
+      _htmlEndTag(tag);
+      return;
+    }
+    while (!identical(_current, match)) {
+      _pop();
+    }
+    _pop(tag);
   }
 
   // The specification's select parsing: `selectedcontent`.
@@ -12409,6 +13593,16 @@ final class HtmlTreeBuilder {
           childCopy._parent = copy;
         }
         return copy;
+      case _HtmlSkippedTag():
+        return _HtmlSkippedTag(
+          node.tagId,
+          node.attrs,
+          isEnd: node.isEnd,
+          literalStart: node.literalStart,
+          literalEnd: node.literalEnd,
+          startLineDelta: node.startLineDelta,
+          endLineDelta: node.endLineDelta,
+        );
     }
   }
 }
