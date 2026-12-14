@@ -25,7 +25,7 @@ const Map<String, double> _resolveHtmlPresetRowCeilingsUs = <String, double>{
   // HTML-heavy README under resolveHtml: 1.5x html_heavy_readme_parse_and_html
   // (50 ms) for the same ~19 KB document with HTML5 resolution + sanitization.
   'html_heavy_readme_parse_and_html': 75000.0,
-  // doc/SHOWCASE.md (~14 KB, ~0.75x html_heavy_readme bytes, every construct):
+  // doc/SHOWCASE.md as it stands when the suite runs (every construct):
   // 1.0x html_heavy_readme_parse_and_html (50 ms).
   'showcase_parse_and_html': 50000.0,
   // Medium README (~25 KB) wrapped or prefixed with HTML under resolveHtml:
