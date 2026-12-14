@@ -675,11 +675,12 @@ void main() {
         final List<ImageNode> blockImages = resolvedPara.children
             .whereType<ImageNode>()
             .toList();
-        expect(blockLinks, hasLength(2));
+        // GitHub unwraps an `a` whose `href` the policy dropped, so the
+        // link texts are plain text; each image keeps its alt with no
+        // address.
+        expect(blockLinks, isEmpty);
+        expect(resolvedPara.toPlainText(), contains('colon link tab link'));
         expect(blockImages, hasLength(2));
-        for (final LinkNode link in blockLinks) {
-          expect(link.destination, isEmpty);
-        }
         for (final ImageNode img in blockImages) {
           expect(img.destination, isEmpty);
         }

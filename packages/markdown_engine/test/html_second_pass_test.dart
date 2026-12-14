@@ -8,6 +8,8 @@ import 'dart:math';
 
 import 'package:markdown_engine/markdown_engine.dart'
     show
+        CodeBlockNode,
+        MarkdownBlockNode,
         MarkdownBudgets,
         MarkdownGithubSurface,
         MarkdownHtmlTagSet,
@@ -29,6 +31,7 @@ import 'package:markdown_engine/src/html_block_parser.dart'
 import 'package:markdown_engine/src/security.dart' show sanitizeHtmlTree;
 import 'package:test/test.dart';
 
+import 'support/html_block_shape.dart';
 import 'support/html_capture_tree.dart';
 import 'support/html_tree_dump.dart';
 
@@ -448,6 +451,45 @@ void main() {
           image.endLineDelta,
         ),
         (9, 26, 1, 1),
+      );
+    });
+  });
+
+  group('view', () {
+    /// The literal of the code block [source]'s one HTML block draws.
+    String drawnLiteral(String source, MarkdownOptions options) {
+      final List<MarkdownBlockNode> blocks = resolvedBlocksOf(source, options);
+      return (blocks.single as CodeBlockNode).literal;
+    }
+
+    // GitHub's builder drops up to three leading line feeds; the converter
+    // drops one more, as a browser reading `<pre>\n\nline` does, so five
+    // draw `\nline`. Mutation: drop the converter's line feed (five draw
+    // `\n\nline`).
+    for (final MarkdownOptions options in <MarkdownOptions>[
+      _github,
+      _comment,
+    ]) {
+      final String preset = options == _github ? 'github' : 'githubComment';
+      test('$preset: a pre draws GitHub\'s leading line feeds', () {
+        for (int feeds = 1; feeds <= 3; feeds++) {
+          expect(
+            drawnLiteral('<pre>${'\n' * feeds}line</pre>\n', options),
+            'line',
+            reason: '$feeds line feeds',
+          );
+        }
+        expect(drawnLiteral('<pre>\n\n\n\n\nline</pre>\n', options), '\nline');
+      });
+    }
+
+    // With resolveHtml off the builder drops no line feed and the converter
+    // drops one, as 0.2.1's view does. Mutation: let the legacy builder row
+    // drop a line feed (the default options draw `line`).
+    test('resolveHtml off draws <pre>\\n\\nline as \\nline', () {
+      expect(
+        drawnLiteral('<pre>\n\nline</pre>\n', const MarkdownOptions()),
+        '\nline',
       );
     });
   });

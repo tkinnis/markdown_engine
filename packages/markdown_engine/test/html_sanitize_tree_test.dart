@@ -284,10 +284,24 @@ void main() {
     });
   });
 
-  group('an a with neither href nor name', () {
+  group('an a with none of href, name and id', () {
     // Mutation: keep every `a` (the `a` stays, holding the text).
     for (final MarkdownOptions options in _presets) {
       final String preset = _presetName(options);
+      // GitHub keeps an `a` that holds an `id` alone
+      // (`<a id="user-content-…"></a>`). Mutation: keep an `a` for `href`
+      // or `name` only (the `a id` is unwrapped).
+      test('$preset: an a id is kept and an a title is unwrapped', () {
+        expect(
+          edgeTrimmedDump(
+            _resolve(
+              '<div><a id="x">t</a> <a title="t">u</a></div>\n',
+              options,
+            ),
+          ),
+          '| <div>\n|   <a>\n|     id="x"\n|     "t"\n|   " u"',
+        );
+      });
       test('$preset: an open <a title> block is unwrapped', () {
         // GitHub writes the block's line feed alone.
         _expectRendering('<a title="t">\n', options, '');

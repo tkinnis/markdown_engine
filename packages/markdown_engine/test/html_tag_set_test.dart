@@ -22,6 +22,7 @@ import 'package:markdown_engine/src/security.dart'
 import 'package:test/test.dart';
 
 import '../../../tool/src/default_options_golden.dart';
+import 'support/html_block_shape.dart';
 
 const MarkdownEngine _engine = MarkdownEngine();
 
@@ -321,8 +322,8 @@ void main() {
       workspaceRoot: _repoRoot(),
     );
 
-    // Mutation: gate the abbr branch on `!_engineKeepsPhrasing(tag)` alone,
-    // without `_resolveHtml`.
+    // Mutation: drop the `resolveHtml` term from `keepsHtmlElement` (the
+    // block parser's figure fold then reads the tag set).
     test('htmlTagSet is ignored without resolveHtml', () {
       const MarkdownOptions engine = MarkdownOptions(
         htmlTagSet: MarkdownHtmlTagSet.engine,
@@ -489,34 +490,57 @@ void main() {
       );
     });
 
-    // Mutation: drop `_appendElementIdAnchor` from the engine arm of the
-    // unwrap branch.
-    test('<u id>, <cite id> and <dfn id> keep their targets', () {
+    // The engine set keeps `u`, `cite` and `dfn` with their ids; GitHub's
+    // sanitizer unwraps them, and their ids go with them, in the AST as in
+    // the export. Mutation: drop `_appendElementIdAnchor` from the engine
+    // set's phrasing arm (the engine set loses its targets).
+    test('<u id>, <cite id> and <dfn id> keep their targets where the tag '
+        'set keeps the element', () {
       const String source =
           '<div><u id="x">u</u> <cite id="y">c</cite> <dfn id="z">d</dfn></div>';
       for (final MarkdownOptions options in <MarkdownOptions>[
         _github,
         _engineSet,
       ]) {
+        final bool kept = options.htmlTagSet == MarkdownHtmlTagSet.engine;
         final List<String> shape = _inlineShape(
           _onlyParagraph(_htmlBlock(source, options).resolvedBlocks),
         );
+        final String html = _engine.parse(source, options: options).toHtml();
         for (final String id in <String>['x', 'y', 'z']) {
-          expect(shape, contains('Anchor($id)'), reason: '$options');
+          expect(
+            shape.contains('Anchor($id)'),
+            kept,
+            reason: '$options: $shape',
+          );
+          expect(
+            html.contains('id="user-content-$id"'),
+            kept,
+            reason: '$options: $html',
+          );
         }
       }
     });
 
-    // Mutation: gate the whole ten-tag unwrap branch on the engine set, so
-    // the `switch` default emits the anchor a second time.
-    test('an unwrapped element gives one anchor', () {
-      final List<String> shape = _inlineShape(
-        _onlyParagraph(
-          _htmlBlock(_case('unwrap-ids'), _engineSet).resolvedBlocks,
-        ),
-      );
-      expect(shape.where((String s) => s == 'Anchor(x)'), hasLength(1));
-      expect(shape.where((String s) => s == 'Anchor(y)'), hasLength(1));
+    // An element no tag set keeps is unwrapped by the sanitizer with its
+    // id, so the AST, like the export, holds no target for it. Mutation:
+    // put `label` in GitHub's tag allowlist (its id is drawn and written).
+    test('an unwrapped element gives no anchor', () {
+      for (final MarkdownOptions options in <MarkdownOptions>[
+        _github,
+        _engineSet,
+      ]) {
+        final List<String> shape = _inlineShape(
+          _onlyParagraph(
+            _htmlBlock(_case('unwrap-ids'), options).resolvedBlocks,
+          ),
+        );
+        expect(shape.where((String s) => s.startsWith('Anchor(')), isEmpty);
+        expect(
+          _engine.parse(_case('unwrap-ids'), options: options).toHtml(),
+          isNot(contains('id=')),
+        );
+      }
     });
   });
 
@@ -525,7 +549,7 @@ void main() {
         'Aligned(center, null, L1)-b1[P(Cap, L1)-b2], Table(a)-b0';
 
     // Mutations: leave the engine nested arm on the paragraph (the
-    // <section> and <blockquote> cases fail); leave the engine row-less arm
+    // <blockquote> case fails); leave the engine row-less arm
     // on the paragraph (the row-less cases fail); route the engine top-level
     // table through `_convertBlockElement` (the top-level and <div> cases
     // fail); build the paragraph before the aligned block in
@@ -543,21 +567,25 @@ void main() {
           reason: name,
         );
       }
+      // Neither tag set keeps `section`: the sanitizer unwraps it, and its
+      // table resolves as a top-level one.
       expect(
         _resolved(_case('caption-section'), _engineSet),
-        'Aligned(none, null, L1)-h0[$engineInner]',
+        'Aligned(center, null, L1)-h0[P(Cap, L1)-b2], Table(a)-h1',
       );
       expect(
         _resolved(_case('caption-section'), _github),
-        'Aligned(none, null, L1)-h0[P(Cap, L1)-b1, Table(a)-b0]',
+        'P(Cap, L1)-h0, Table(a)-h1',
       );
       expect(
         _resolved(_case('caption-blockquote'), _engineSet),
         'Quote-h0[$engineInner]',
       );
+      // GitHub's set unwraps the caption; the second pass fosters its text
+      // before the table, so the paragraph comes first.
       expect(
         _resolved(_case('caption-blockquote'), _github),
-        'Quote-h0[P(Cap, L1)-b1, Table(a)-b0]',
+        'Quote-h0[P(Cap, L1)-b0, Table(a)-b1]',
       );
       expect(
         _resolved(_case('caption-rowless-blockquote'), _engineSet),
@@ -681,9 +709,12 @@ void main() {
     // scope open (the nested-table case writes the outer caption's row
     // inside it and the outer row's text in a bare <tbody>).
     test('the caption ends where the tree builder ends it', () {
+      // HTML5's "in caption" mode closes the caption at `<tr>` and at a
+      // cell, so the view keeps the row the export (read by its frames)
+      // writes into the caption.
       expect(
         _resolved(_case('caption-unclosed-tr'), _engineSet),
-        'Aligned(center, null, L1)-h0[P(Capa, L1)-b1]',
+        'Aligned(center, null, L1)-h0[P(Cap, L1)-b2], Table(a)-h1',
       );
       expect(
         html(_case('caption-unclosed-tr')),
@@ -691,7 +722,7 @@ void main() {
       );
       expect(
         _resolved(_case('caption-unclosed-cell-tbody'), _engineSet),
-        'Aligned(center, null, L1)-h0[P(Axa, L1)-b1]',
+        'Aligned(center, null, L1)-h0[P(A, L1)-b2], Table(x/a)-h1',
       );
       expect(
         html(_case('caption-unclosed-cell-tbody')),
@@ -713,7 +744,7 @@ void main() {
       // after it is the caption's again, as in the tree builder.
       expect(
         _resolved(_case('caption-nested-table'), _engineSet),
-        'Aligned(center, null, L1)-h0[P(AxBc, L1)-b2], Table(a)-h1',
+        'Aligned(center, null, L1)-h0[P(AxB, L1)-b2], Table(c/a)-h1',
       );
       expect(
         html(_case('caption-nested-table')),
@@ -751,9 +782,12 @@ void main() {
         html(_case('caption-in-cell')),
         '<table><tbody><tr><td>xCapy</td><td>z</td></tr></tbody></table>',
       );
+      // HTML5 closes the cell and the row at the caption: `y` is fostered
+      // before the table and `z` starts a row of its own.
       expect(
         _resolved(_case('caption-in-cell'), _engineSet),
-        'Table(xCapy|z)-h0',
+        'P(y, L1)-h0, Aligned(center, null, L1)-h1[P(Cap, L1)-b3], '
+        'Table(x/z)-h2',
       );
 
       expect(
@@ -810,9 +844,11 @@ void main() {
         html(colgroupInCaptionTr),
         '<table><caption>AxB</caption><tbody><tr><td>C</td></tr></tbody></table>',
       );
+      // HTML5 closes the caption at the cell and the cell at the colgroup,
+      // so the view keeps every row.
       expect(
         _resolved(colgroupInCaptionTr, _engineSet),
-        'Aligned(center, null, L1)-h0[P(AxB, L1)-b2], Table(C)-h1',
+        'Aligned(center, null, L1)-h0[P(A, L1)-b2], Table(x/B/C)-h1',
       );
 
       const String colgroupInCaptionTd =
@@ -824,7 +860,7 @@ void main() {
       );
       expect(
         _resolved(colgroupInCaptionTd, _engineSet),
-        'Aligned(center, null, L1)-h0[P(AxB, L1)-b2], Table(C)-h1',
+        'Aligned(center, null, L1)-h0[P(A, L1)-b2], Table(x/B/C)-h1',
       );
 
       const String colgroupThenDirectCell =
@@ -838,10 +874,12 @@ void main() {
         'Aligned(center, null, L1)-h0[P(Cap, L1)-b2], Table(a)-h1',
       );
 
-      // Mutation: recurse into allowed non-table wrappers (`<div>`, `<blockquote>`)
-      // inside `walkTableChildren` without marking nested captions as fostered ->
-      // attaches `X` as a centered caption under `_engineSet` while `toHtml()`
-      // drops `<caption>` and foster-parents `<div>X</div>` before `<table>`.
+      // A `<div>` or `<blockquote>` met in a table is fostered before it, and
+      // HTML5 clears the stack back to the table at `<caption>`, so the
+      // caption is the table's: centred under the engine set, its text
+      // fostered by the second pass under GitHub's, which unwraps it. The
+      // export, read by its frames, writes the wrapper's text before the
+      // table.
       const String captionInAllowedDiv =
           '<table><div><caption>X</caption></div><tr><td>a</td></tr></table>';
       expect(
@@ -854,7 +892,7 @@ void main() {
       );
       expect(
         _resolved(captionInAllowedDiv, _engineSet),
-        'P(X, L1)-h0, Table(a)-h1',
+        'Aligned(center, null, L1)-h0[P(X, L1)-b2], Table(a)-h1',
       );
       expect(
         _resolved(captionInAllowedDiv, _github),
@@ -866,7 +904,7 @@ void main() {
           '<tr><td>a</td></tr></table>';
       expect(
         _resolved(captionInAllowedQuote, _engineSet),
-        'P(X, L1)-h0, Table(a)-h1',
+        'Aligned(center, null, L1)-h0[P(X, L1)-b2], Table(a)-h1',
       );
     });
   });
@@ -1981,15 +2019,13 @@ void main() {
           .toList();
     }
 
-    // Mutation: the engine arm of the unwrap branch reading the literal
-    // {'cite', 'u'} in place of `engineHtmlPhrasingTags` (`<dfn>` then
-    // unwraps in HTML blocks only).
+    // Mutation: put `mark` in GitHub's tag allowlist (the GitHub set keeps
+    // it on every path).
     test('every engine tag is kept on every path, and only there', () {
       final Set<String> union = <String>{
         ...engineHtmlPhrasingTags,
         ...engineHtmlBlockTags,
       };
-      const Set<String> githubBlockPhrasing = <String>{'mark', 'small'};
       for (final String tag in union) {
         final bool phrasing = engineHtmlPhrasingTags.contains(tag);
         final String block = switch (tag) {
@@ -2023,10 +2059,9 @@ void main() {
             );
           } else {
             final List<String> off = blockShape(block, const MarkdownOptions());
-            final bool same = engine || githubBlockPhrasing.contains(tag);
             expect(
               shape.join() == off.join(),
-              same,
+              engine,
               reason: '$tag $set $shape',
             );
           }
@@ -2109,6 +2144,141 @@ void main() {
           _resolved('<div>$_r</div>', options),
           'Aligned(center, null, zero)-h0[P(Cap, zero)-b1]',
         );
+      });
+    }
+  });
+
+  group('a top-level image is its own paragraph', () {
+    const Map<String, MarkdownOptions> presets = <String, MarkdownOptions>{
+      'github': MarkdownOptions.github(),
+      'githubComment': MarkdownOptions.githubComment(),
+    };
+    const String img = '<img src="a.png">';
+
+    // Each figure capture as GitHub's file view draws it: the caption is
+    // bare text and each image a paragraph of its own, in source order.
+    const Map<String, ({String source, List<String> shape})> figures =
+        <String, ({String source, List<String> shape})>{
+          'figure-between': (
+            source:
+                '<figure>\n<img src="a.png" alt="A">\n'
+                '<figcaption>Caption between</figcaption>\n'
+                '<img src="b.png" alt="B">\n</figure>\n\nAfter.\n',
+            shape: <String>[
+              'P($img)',
+              'P(Caption between)',
+              'P(<img src="b.png">)',
+              'P(After.)',
+            ],
+          ),
+          'figure-first': (
+            source:
+                '<figure>\n<figcaption>Caption first</figcaption>\n'
+                '<img src="a.png" alt="A">\n</figure>\n\nAfter.\n',
+            shape: <String>['P(Caption first)', 'P($img)', 'P(After.)'],
+          ),
+          'figure-last': (
+            source:
+                '<figure>\n<img src="a.png" alt="A">\n'
+                '<figcaption>Caption last</figcaption>\n</figure>\n\n'
+                'After.\n',
+            shape: <String>['P($img)', 'P(Caption last)', 'P(After.)'],
+          ),
+          'figure-markdown': (
+            source:
+                '<figure>\n\n![x](a.png)\n\n'
+                '<figcaption>Markdown figure caption</figcaption>\n'
+                '</figure>\n\nAfter.\n',
+            shape: <String>[
+              'P($img)',
+              'P(Markdown figure caption)',
+              'P(After.)',
+            ],
+          ),
+          'figure-none': (
+            source:
+                '<figure>\n<img src="a.png" alt="A">\n</figure>\n\n'
+                'After.\n',
+            shape: <String>['P($img)', 'P(After.)'],
+          ),
+        };
+
+    for (final MapEntry<String, MarkdownOptions> preset in presets.entries) {
+      final MarkdownOptions options = preset.value;
+
+      test('${preset.key}: a root image is one paragraph', () {
+        final List<MarkdownBlockNode> blocks = resolvedBlocksOf(
+          '$img\n',
+          options,
+        );
+        expect(blocks.map(blockShape), <String>['P($img)']);
+        expect(
+          (blocks.single as ParagraphNode).children.single,
+          isA<ImageNode>(),
+        );
+      });
+
+      // Mutation: wrap before tag filtering (the image is in the `center`
+      // until the filter unwraps it, so text and image stay one run).
+      test('${preset.key}: an image a dropped center leaves at the top', () {
+        expect(
+          resolvedShapeOf('<center>text $img more</center>\n', options),
+          <String>['P(text)', 'P($img)', 'P(more)'],
+        );
+      });
+
+      test('${preset.key}: two root images are two paragraphs', () {
+        expect(resolvedShapeOf('$img\n<img src="b.png">\n', options), <String>[
+          'P($img)',
+          'P(<img src="b.png">)',
+        ]);
+      });
+
+      // Mutations: wrap images inside a kept container, or inside an `a` at
+      // the top of the block (the text around each image becomes
+      // paragraphs of its own).
+      test('${preset.key}: an image in a container or a link is not '
+          'wrapped', () {
+        expect(
+          resolvedShapeOf('<div>text $img more</div>\n', options),
+          <String>['P(text $img more)'],
+        );
+        expect(resolvedShapeOf('<div>$img</div>\n', options), <String>[
+          'P($img)',
+        ]);
+        // A line that starts with an `a` holding the image is a Markdown
+        // paragraph; the `a` alone on its first line starts an HTML block
+        // whose root is the `a`.
+        expect(
+          resolvedShapeOf(
+            '<a href="https://example.com/u">\n$img\n</a>\n',
+            options,
+          ),
+          <String>['P(<a href="https://example.com/u">$img</a>)'],
+        );
+        expect(
+          resolvedShapeOf(
+            '<a href="https://example.com/u">\nx $img y\n</a>\n',
+            options,
+          ),
+          <String>['P(<a href="https://example.com/u">x $img y</a>)'],
+        );
+        expect(
+          resolvedShapeOf(
+            '<div><a href="https://example.com/u">x $img y</a></div>\n',
+            options,
+          ),
+          <String>['P(<a href="https://example.com/u">x $img y</a>)'],
+        );
+      });
+
+      figures.forEach((
+        String name,
+        ({String source, List<String> shape}) figure,
+      ) {
+        test('${preset.key}: $name draws its caption and image paragraphs', () {
+          expect(documentShapeOf(figure.source, options), figure.shape);
+        });
       });
     }
   });

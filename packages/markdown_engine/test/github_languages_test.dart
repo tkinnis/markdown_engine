@@ -183,16 +183,25 @@ void main() {
     });
 
     // A raw HTML `<pre>` is plain in the file view whatever its class names
-    // (the `html-pre-leading-newline` fixture records one naming dart).
-    // Mutation: drop the isFenced check (the block names dart).
+    // (the `html-pre-leading-newline` fixture records one naming dart):
+    // under the GitHub presets the sanitizer drops the class, so the block
+    // names no language, and where no sanitizer runs the class names one
+    // and the block is still plain. Mutation: drop the isFenced check (the
+    // block naming dart is highlighted).
     test('a raw HTML <pre> naming a highlighted language is plain', () {
-      final CodeBlockNode node = _onlyCodeBlock(
-        '<pre><code class="language-dart">a = 1</code></pre>\n',
+      const String source =
+          '<pre><code class="language-dart">a = 1</code></pre>\n';
+      final CodeBlockNode github = _onlyCodeBlock(
+        source,
         options: const MarkdownOptions.github(),
       );
-      expect(node.isFenced, isFalse);
-      expect(node.language, 'dart');
-      expect(githubHighlightsFence(node), isFalse);
+      expect(github.isFenced, isFalse);
+      expect(github.language, isNull);
+      expect(githubHighlightsFence(github), isFalse);
+      final CodeBlockNode unfiltered = _onlyCodeBlock(source);
+      expect(unfiltered.isFenced, isFalse);
+      expect(unfiltered.language, 'dart');
+      expect(githubHighlightsFence(unfiltered), isFalse);
     });
   });
 

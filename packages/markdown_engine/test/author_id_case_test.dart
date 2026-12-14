@@ -2,8 +2,10 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart'
     show rawAlignedAnchorId, rawLinkAnchorId, rawLinkAnchorName;
 import 'package:markdown_engine/src/security.dart'
-    show githubAuthorIdOf, lowercasesAuthorIds;
+    show githubAuthorIdOf, isGithubAllowedHtmlAttr, lowercasesAuthorIds;
 import 'package:test/test.dart';
+
+import 'support/html_block_shape.dart';
 
 const MarkdownEngine engine = MarkdownEngine();
 
@@ -522,6 +524,89 @@ void main() {
         expect(attributeValues(heading.toHtml(), 'id'), <String>[
           'user-content-Intro',
         ]);
+      });
+    });
+  });
+
+  group('name on every element', () {
+    // GitHub's sanitizer keeps `name` on every element. Mutation: keep
+    // `name` on `a` only.
+    test('the allowlist keeps name on a div', () {
+      expect(isGithubAllowedHtmlAttr('div', 'name'), isTrue);
+      expect(isGithubAllowedHtmlAttr('a', 'name'), isTrue);
+    });
+
+    githubPresets.forEach((String preset, MarkdownOptions options) {
+      // Mutations: keep `name` on `a` only (the `div` loses it); prefix
+      // `name` on `a` only in the export (the `div` writes `Setup`).
+      test('$preset: a div name is written converted and prefixed', () {
+        final String html = engine
+            .parse('<div name="Setup">t</div>\n', options: options)
+            .toHtml();
+        expect(attributeValues(html, 'name'), <String>['user-content-setup']);
+      });
+
+      // A browser's fragment lookup reads `name` on `a` alone. Mutation:
+      // record an anchor for `name` on every element (the `div` records
+      // `x`).
+      test('$preset: the view records an anchor for name on a only', () {
+        expect(
+          anchorsOf(engine.parse('<div name="x">t</div>\n', options: options)),
+          isEmpty,
+        );
+        expect(
+          anchorsOf(engine.parse('<a name="x"></a>\n', options: options)),
+          <String>['x'],
+        );
+      });
+
+      // An `a` holding block content is read by the block readers: the
+      // top-level reader, at the top of the block and inside a `div`, and
+      // the container reader, inside a `blockquote` or a list item, whose
+      // anchors the shape shows. Mutations: read only the `id` of such an
+      // `a` at either reader (drop `?? _extractCleanName`), which records
+      // no anchor.
+      test('$preset: an a name around block content records the anchor', () {
+        for (final String source in <String>[
+          '<a name="Setup">\n<div>t</div>\n</a>\n',
+          '<div><a name="Setup"><div>t</div></a></div>\n',
+          '<div><a name="Setup"><p>t</p></a></div>\n',
+        ]) {
+          expect(anchorsOf(engine.parse(source, options: options)), <String>[
+            'setup',
+          ], reason: source);
+        }
+        expect(
+          resolvedShapeOf(
+            '<blockquote><a name="Setup"><div>t</div></a></blockquote>\n',
+            options,
+          ),
+          <String>['Quote[P(<a id="setup"></a>t)]'],
+        );
+        expect(
+          resolvedShapeOf(
+            '<ul><li><a name="Setup"><p>t</p></a></li></ul>\n',
+            options,
+          ),
+          <String>['List[P(<a id="setup"></a>t)]'],
+        );
+        for (final String source in <String>[
+          '<div name="x"><div>t</div></div>\n',
+          '<div><div name="x"><div>t</div></div></div>\n',
+        ]) {
+          expect(
+            anchorsOf(engine.parse(source, options: options)),
+            isEmpty,
+            reason: source,
+          );
+        }
+        expect(
+          resolvedShapeOf(
+            '<blockquote><div name="x"><div>t</div></div></blockquote>\n',
+            options,
+          ),
+          <String>['Quote[P(t)]'],
+        );
       });
     });
   });

@@ -1762,4 +1762,65 @@ void main() {
       expect((children[61] as HtmlText).text, 'x');
     });
   });
+
+  group('view', () {
+    /// Each text of [nodes] in order, with the number of strong nodes
+    /// around it.
+    List<(String, int)> boldDepths(List<MarkdownInlineNode> nodes) {
+      final List<(String, int)> out = <(String, int)>[];
+      void walk(List<MarkdownInlineNode> list, int bold) {
+        for (final MarkdownInlineNode node in list) {
+          switch (node) {
+            case TextNode(:final String text):
+              out.add((text, bold));
+            case StrongNode(:final List<MarkdownInlineNode> children):
+              walk(children, bold + 1);
+            default:
+              walk(_childrenOf(node), bold);
+          }
+        }
+      }
+
+      walk(nodes, 0);
+      return out;
+    }
+
+    // The tree past the inline bound holds markers where its elements
+    // would be, and their text in the deepest open element: the view draws
+    // that text, every piece in order, bold as deep as the elements go.
+    // Mutation: write tags past the bound as text (the AST holds `<b>`).
+    for (final MapEntry<String, MarkdownOptions> preset
+        in <String, MarkdownOptions>{
+          'github': const MarkdownOptions.github(),
+          'githubComment': const MarkdownOptions.githubComment(),
+        }.entries) {
+      test('${preset.key}: 70 nested <b> in a div draw every text, bold to '
+          'the bound', () {
+        final String source =
+            '<div>${'<b>' * 70}x'
+            '${<String>[for (int k = 0; k < 70; k++) '</b>t$k'].join()}'
+            '</div>\n';
+        final MarkdownDocument doc = _engine.parse(
+          source,
+          options: preset.value,
+        );
+        final List<MarkdownBlockNode> blocks =
+            (doc.blocks.single as HtmlBlockNode).resolvedBlocks;
+        final List<(String, int)> texts = boldDepths(
+          (blocks.single as ParagraphNode).children,
+        );
+        expect(
+          texts.map(((String, int) t) => t.$1).join(),
+          <String>['x', for (int k = 0; k < 70; k++) 't$k'].join(),
+        );
+        expect(texts.where(((String, int) t) => t.$1.contains('<')), isEmpty);
+        const int bound = MarkdownBudgets.defaultMaxHtmlInlineDepth;
+        // `x` and the texts after the six excess `</b>`s are in the
+        // deepest `b`, one run.
+        expect(texts.first, ('xt0t1t2t3t4t5', bound));
+        expect(texts.last, ('t69', 0));
+        expect(texts.map(((String, int) t) => t.$2).reduce(math.max), bound);
+      });
+    }
+  });
 }

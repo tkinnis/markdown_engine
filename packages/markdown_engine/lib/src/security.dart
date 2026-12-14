@@ -1477,7 +1477,8 @@ bool htmlRemovesWithContent(int tagId, MarkdownGithubSurface? surface) =>
 ///   dropped where that gives none. An `id` or `name` stays as read: its
 ///   value is converted where it is read, and its prefix written by the
 ///   export.
-/// - An `a` left with neither `href` nor `name` is unwrapped.
+/// - An `a` left with none of `href`, `name` and `id` is unwrapped, as
+///   GitHub keeps `<a id>` and unwraps `<a title>`.
 /// - The marker of a tag met past an HTML depth bound is filtered as an
 ///   element of its tag: dropped where its tag is unwrapped, its attributes
 ///   filtered by the same rules otherwise.
@@ -1577,7 +1578,7 @@ final class _HtmlTreeSanitizer {
       return;
     }
     final List<HtmlAttribute> attrs = _attributes(tag, element.attrs);
-    if (tag == 'a' && !_holdsHrefOrName(attrs)) {
+    if (tag == 'a' && !_holdsAnchorAttribute(attrs)) {
       filtered = true;
       copyChildren(element.children, into);
       return;
@@ -1614,9 +1615,13 @@ final class _HtmlTreeSanitizer {
   bool _keeps(int tagId, String tag) =>
       allowedTags.contains(tag) || tagId == _videoTagId;
 
-  static bool _holdsHrefOrName(List<HtmlAttribute> attrs) {
+  /// Whether [attrs], an `a`'s filtered attributes, hold an `href`, a
+  /// `name` or an `id`, which keep the `a` in GitHub's tree.
+  static bool _holdsAnchorAttribute(List<HtmlAttribute> attrs) {
     for (final HtmlAttribute attribute in attrs) {
-      if (attribute.name == 'href' || attribute.name == 'name') {
+      if (attribute.name == 'href' ||
+          attribute.name == 'name' ||
+          attribute.name == 'id') {
         return true;
       }
     }
@@ -1779,6 +1784,7 @@ const Set<String> _githubGlobalAllowedAttrs = <String>{
   'media',
   'method',
   'multiple',
+  'name',
   'nohref',
   'noshade',
   'nowrap',
@@ -1875,7 +1881,7 @@ bool isGithubAllowedHtmlAttr(String lowerTag, String lowerAttr) {
   }
   switch (lowerTag) {
     case 'a':
-      return lowerAttr == 'href' || lowerAttr == 'name';
+      return lowerAttr == 'href';
     case 'img':
       return lowerAttr == 'src' ||
           lowerAttr == 'longdesc' ||
@@ -2527,7 +2533,7 @@ String sanitizeGithubHtmlFragment(
           target.write('"');
           continue;
         }
-        if (lowerName == 'id' || (lowerTag == 'a' && lowerName == 'name')) {
+        if (lowerName == 'id' || lowerName == 'name') {
           final String cleanedId = githubAuthorIdOf(
             decoded,
             lowercase: lowercaseIds,

@@ -1247,14 +1247,23 @@ void main() {
       },
     );
 
-    // Mutation: drop post-cell stray nodes in `parseTr` or skip unlisted
-    // wrapper elements in `_convertTable` -> `'xCapy'` or `'X'` disappears from
-    // `MarkdownView`.
+    // The fixture draws without an exception and keeps the caption of its
+    // `caption-in-unlisted-wrapper` case (`X`). Its `caption-in-cell` case,
+    // drawn alone: HTML5 tree construction closes the cell and the row at
+    // a caption met in a cell, fosters the text after it before the table,
+    // and starts a row for the next cell; GitHub's tag set unwraps the
+    // caption, whose text the second reading fosters after `y`. Mutation:
+    // drop foster parenting from the tree builder -> `y` stays in the row
+    // and no `y` or `yCap` paragraph is drawn.
     testWidgets('renders malformed HTML table captions and cell text from '
         'corpus/extensions/html_tag_sets.md', (WidgetTester tester) async {
       final String tagSetsFixture = File(
         '${_resolveRepoRoot()}/corpus/extensions/html_tag_sets.md',
       ).readAsStringSync();
+      final List<String> fixtureLines = tagSetsFixture.split('\n');
+      final String captionInCell =
+          fixtureLines[fixtureLines.indexOf('<!-- caption-in-cell -->') + 1];
+      expect(captionInCell, startsWith('<table><tr><td>x<caption>'));
 
       for (final MarkdownOptions options in <MarkdownOptions>[
         const MarkdownOptions(
@@ -1279,8 +1288,30 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull, reason: '$options');
-        expect(find.text('xCapy'), findsOneWidget, reason: '$options');
         expect(find.text('X'), findsOneWidget, reason: '$options');
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(
+                captionInCell,
+                options: options,
+                scrollable: false,
+                selectable: false,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: '$options');
+        final bool engineSet = options.htmlTagSet == MarkdownHtmlTagSet.engine;
+        for (final String text in <String>[
+          'x',
+          'z',
+          if (engineSet) ...<String>['y', 'Cap'] else 'yCap',
+        ]) {
+          expect(find.text(text), findsOneWidget, reason: '$options $text');
+        }
       }
 
       // Verify unclosed <colgroup> before <tr> renders both caption and row.

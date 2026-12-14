@@ -16,6 +16,7 @@ import '../../../tool/src/github_corpus.dart';
 import '../../../tool/src/github_corpus_eval.dart'
     show defaultOptionsForGithubFixture;
 import '../../../tool/src/github_html_normalizer.dart';
+import 'support/html_block_shape.dart';
 import 'support/repo_root.dart';
 
 MarkdownDocument _streamAll(
@@ -2857,6 +2858,72 @@ void main() {
       expect(
         startsWithAnchor((trailing.children.first as ParagraphNode).children),
         isTrue,
+      );
+    });
+  });
+
+  group('the view reads sanitized trees', () {
+    const MarkdownEngine engine = MarkdownEngine();
+    const MarkdownOptions github = MarkdownOptions.github();
+    const MarkdownOptions comment = MarkdownOptions.githubComment();
+
+    String drawn(String source, MarkdownOptions options) => engine
+        .parse(source, options: options)
+        .toPlainText(style: MarkdownTextStyle.rendered);
+
+    // The `video-block` capture: the file view removes `<video>` with its
+    // fallback text, the comment view keeps it and draws its text as
+    // ordinary content. Mutations: unwrap `video` under the file view (the
+    // text is drawn); remove it under the comment view (the text is gone).
+    const String video =
+        '<div><video src="https://example.com/demo.mp4" controls '
+        'poster="https://example.com/p.png">Video fallback text</video>'
+        '</div>\n';
+
+    test('github: a <video> in a block is removed with its text', () {
+      expect(resolvedShapeOf(video, github), isEmpty);
+      expect(drawn(video, github), isNot(contains('Video fallback text')));
+    });
+
+    test('githubComment: a <video> in a block draws its text', () {
+      expect(resolvedShapeOf(video, comment), <String>[
+        'P(Video fallback text)',
+      ]);
+      expect(drawn(video, comment), contains('Video fallback text'));
+    });
+
+    // GitHub's sanitizer drops `class` before the code block's language is
+    // read; with resolveHtml off there is no sanitizer and the class names
+    // the language. Mutation: read `class` from the tree before sanitizing
+    // (`.github()` reads `js`).
+    test('a code block language comes from the sanitized tree', () {
+      const String source = '<pre><code class="language-js">x</code></pre>\n';
+      expect(resolvedShapeOf(source, github), <String>['Code(x|)']);
+      expect(resolvedShapeOf(source, const MarkdownOptions()), <String>[
+        'Code(x|js)',
+      ]);
+    });
+
+    // With the GFM tag filter off, a `<script>` reaches the tree and is
+    // removed with its content; a `<select>` is a tag GitHub drops and
+    // keeps the text of. Mutation: drop the dangerous elements in the
+    // html5 tokenizer and skip the sanitizer (`select`'s text is lost).
+    test('dangerous elements are removed by the sanitizer, not the '
+        'tokenizer', () {
+      final MarkdownOptions unfiltered = github.copyWith(gfmTagFilter: false);
+      expect(
+        resolvedShapeOf(
+          '<div><script>alert(1)</script>after</div>\n',
+          unfiltered,
+        ),
+        <String>['P(after)'],
+      );
+      expect(
+        resolvedShapeOf(
+          '<div><select><option>a</option></select>after</div>\n',
+          unfiltered,
+        ),
+        <String>['P(aafter)'],
       );
     });
   });

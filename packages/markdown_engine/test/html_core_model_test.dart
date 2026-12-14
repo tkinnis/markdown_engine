@@ -1647,20 +1647,22 @@ void main() {
         expect(t.omittedRowCount, 1, reason: wrapped);
       }
 
-      final TableNode nonEmptyStray =
+      // HTML5 tree construction fosters a `<span>` met in a row before the
+      // table, so its row is empty and only `R2` is omitted.
+      final List<MarkdownBlockNode> strayBlocks =
           (engine
-                          .parse(
-                            '<table><tr><td>R1</td></tr>'
-                            '<tr><span>stray</span></tr><tr><td>R2</td></tr></table>\n',
-                            options: capOneRow,
-                          )
-                          .blocks
-                          .single
-                      as HtmlBlockNode)
-                  .resolvedBlocks
-                  .single
-              as TableNode;
-      expect(nonEmptyStray.omittedRowCount, 2);
+                      .parse(
+                        '<table><tr><td>R1</td></tr>'
+                        '<tr><span>stray</span></tr><tr><td>R2</td></tr></table>\n',
+                        options: capOneRow,
+                      )
+                      .blocks
+                      .single
+                  as HtmlBlockNode)
+              .resolvedBlocks;
+      expect(strayBlocks, hasLength(2));
+      expect(strayBlocks.first.toPlainText(), 'stray');
+      expect((strayBlocks.last as TableNode).omittedRowCount, 1);
 
       // Omitted rows must not consume maxHtmlInlines budget.
       final HtmlBlockNode budgetBlock =
@@ -1668,7 +1670,7 @@ void main() {
                   .parse(
                     '<table><tr><td>R1</td></tr>'
                     '<tr><td><b>O1</b><i>O2</i><u>O3</u></td></tr>'
-                    '<tr><span>StrayOmitted</span></tr></table>'
+                    '<tr><td>Omitted</td></tr></table>'
                     '<p>After</p>\n',
                     options: const MarkdownOptions(
                       budgets: MarkdownBudgets(
@@ -1832,31 +1834,34 @@ void main() {
       expect(unclosedCdataFrag.fallbackPlainText, isEmpty);
     });
 
+    // HTML5 tree construction fosters text and elements met in a table
+    // before it: text after a column-capped cell and `section` wrappers
+    // around a row leave the table, which holds its cells alone.
     // Mutations:
-    // (a) Remove `if (!lastCellIncluded) continue;` in `parseTr` -> stray text
-    //     after a `maxHtmlTableColumns`-dropped cell merges onto the last kept
-    //     cell (`'C1StrayAfterCap'`).
-    // (b) Remove `if (walkDepth >= budgets.maxHtmlBlockDepth) return;` or pass
-    //     `walkDepth` instead of `walkDepth + 1` in `walkTableChildren` ->
-    //     deeply nested unlisted table wrappers resolve past `maxHtmlBlockDepth`.
+    // (a) Drop foster parenting from the tree builder -> the stray text
+    //     stays in the row and merges onto the kept cell.
+    // (b) Drop the block-depth bounds of `_convertBlockElement`,
+    //     `_convertTable` and `walkTableChildren` -> the quoted table
+    //     resolves under `maxHtmlBlockDepth: 9`.
     test('drops stray nodes after column-capped cells and bounds unlisted table '
         'wrapper recursion to maxHtmlBlockDepth', () {
-      final TableNode colCapped =
+      final List<MarkdownBlockNode> colCapped =
           (engine
-                          .parse(
-                            '<table><tr><td>C1</td><td>C2</td>StrayAfterCap</tr></table>\n',
-                            options: const MarkdownOptions(
-                              budgets: MarkdownBudgets(maxHtmlTableColumns: 1),
-                            ),
-                          )
-                          .blocks
-                          .single
-                      as HtmlBlockNode)
-                  .resolvedBlocks
-                  .single
-              as TableNode;
-      expect(colCapped.rows.single, hasLength(1));
-      expect(colCapped.rows.single.single.toPlainText(), 'C1');
+                      .parse(
+                        '<table><tr><td>C1</td><td>C2</td>StrayAfterCap</tr></table>\n',
+                        options: const MarkdownOptions(
+                          budgets: MarkdownBudgets(maxHtmlTableColumns: 1),
+                        ),
+                      )
+                      .blocks
+                      .single
+                  as HtmlBlockNode)
+              .resolvedBlocks;
+      expect(colCapped, hasLength(2));
+      expect(colCapped.first.toPlainText(), 'StrayAfterCap');
+      final TableNode cappedTable = colCapped.last as TableNode;
+      expect(cappedTable.rows.single, hasLength(1));
+      expect(cappedTable.rows.single.single.toPlainText(), 'C1');
 
       final String deepWrapped =
           '${'<blockquote>' * 4}<table>${'<section>' * 4}'
@@ -1867,7 +1872,7 @@ void main() {
                   .parse(
                     deepWrapped,
                     options: const MarkdownOptions(
-                      budgets: MarkdownBudgets(maxHtmlBlockDepth: 12),
+                      budgets: MarkdownBudgets(maxHtmlBlockDepth: 9),
                     ),
                   )
                   .blocks
@@ -1880,7 +1885,7 @@ void main() {
                   .parse(
                     deepWrapped,
                     options: const MarkdownOptions(
-                      budgets: MarkdownBudgets(maxHtmlBlockDepth: 14),
+                      budgets: MarkdownBudgets(maxHtmlBlockDepth: 12),
                     ),
                   )
                   .blocks
